@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use parangsae_collector::civil::{CivilDay, DayRange};
+use parangsae_collector::civil::{day_of, CivilDay, DayRange};
 use parangsae_collector::fetch::MapBlob;
 use parangsae_collector::run::{self, RunRequest, VerifyFilter, VerifyReport};
 use parangsae_collector::store;
@@ -87,8 +87,16 @@ struct ArchiveFile {
 }
 
 fn prefix(dataset: VisionDataset, cadence: Cadence) -> Result<String, Box<dyn std::error::Error>> {
+    symbol_prefix("BTCUSDT", dataset, cadence)
+}
+
+fn symbol_prefix(
+    symbol: &str,
+    dataset: VisionDataset,
+    cadence: Cadence,
+) -> Result<String, Box<dyn std::error::Error>> {
     dataset
-        .prefixes("BTCUSDT")
+        .prefixes(symbol)
         .into_iter()
         .find(|(kind, _)| *kind == cadence)
         .map(|(_, text)| text)
@@ -102,8 +110,19 @@ fn ingest(
     to: CivilDay,
     files: &[ArchiveFile],
 ) -> Result<(), Box<dyn std::error::Error>> {
+    ingest_symbol(dir, "BTCUSDT", dataset, from, to, files)
+}
+
+fn ingest_symbol(
+    dir: &Path,
+    symbol: &str,
+    dataset: VisionDataset,
+    from: CivilDay,
+    to: CivilDay,
+    files: &[ArchiveFile],
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut map = HashMap::new();
-    for (_, listed) in dataset.prefixes("BTCUSDT") {
+    for (_, listed) in dataset.prefixes(symbol) {
         map.insert(list_url(&listed, "")?, empty_list());
     }
     let mut by_prefix: BTreeMap<String, Vec<(String, u64)>> = BTreeMap::new();
@@ -128,7 +147,7 @@ fn ingest(
     }
     let request = RunRequest {
         datasets: vec![dataset],
-        symbol: Symbol::new("BTCUSDT").map_err(|err| err.to_string())?,
+        symbol: Symbol::new(symbol).map_err(|err| err.to_string())?,
         range: DayRange::new(from, to)?,
         data_dir: dir.to_path_buf(),
         jobs: 1,
@@ -916,7 +935,13 @@ fn funding_parquet_legacy_scope_remains_conservative() -> Result<(), Box<dyn std
 }
 
 fn conflict(open_us: i64) -> String {
-    format!("conflict {open_us}")
+    let day = day_of(UtcMicros::from_micros(open_us)).expect("open time has a UTC day");
+    format!("conflict um-kline/BTCUSDT/{day} {open_us}")
+}
+
+fn missing(open_us: i64) -> String {
+    let day = day_of(UtcMicros::from_micros(open_us)).expect("open time has a UTC day");
+    format!("missing parquet row um-kline/BTCUSDT/{day} {open_us}")
 }
 
 #[test]
@@ -1518,10 +1543,7 @@ fn partial_month_verify_checks_only_materialized_days_and_still_detects_deletion
     for filter in [&scoped, &VerifyFilter::all()] {
         let deleted = run::verify(dir.path(), filter)?;
         assert!(!deleted.ok(), "{deleted}");
-        assert_eq!(
-            deleted.fault_lines,
-            [format!("missing parquet row {}", june1.start_us().micros())]
-        );
+        assert_eq!(deleted.fault_lines, [missing(june1.start_us().micros())]);
     }
     Ok(())
 }
@@ -1568,7 +1590,7 @@ fn partial_month_repeated_and_overlapping_ingests_preserve_coverage(
         damaged.fault_lines,
         [
             conflict(june1.start_us().micros()),
-            format!("missing parquet row {}", june3.start_us().micros()),
+            missing(june3.start_us().micros()),
         ]
     );
     assert!(!damaged.ok());
@@ -1632,10 +1654,7 @@ fn partial_month_interrupted_write_remains_in_the_verification_scope(
     assert!(failed.is_err());
     std::fs::remove_dir_all(blocked)?;
     let verified = run::verify(dir.path(), &VerifyFilter::all())?;
-    assert_eq!(
-        verified.fault_lines,
-        [format!("missing parquet row {}", june2.start_us().micros())]
-    );
+    assert_eq!(verified.fault_lines, [missing(june2.start_us().micros())]);
     assert!(!verified.ok());
     Ok(())
 }
@@ -1666,17 +1685,13 @@ fn partial_month_legacy_manifest_does_not_infer_coverage_from_remaining_files(
     std::fs::remove_file(store::fact_path(dir.path(), "um-kline", "BTCUSDT", june1))?;
     let deleted = run::verify(dir.path(), &VerifyFilter::all())?;
     assert_eq!(deleted.fault_lines.len(), 2);
-    assert!(deleted.fault_lines.contains(&format!(
-        "missing parquet row {}",
-        june1.start_us().micros()
-    )));
+    assert!(deleted
+        .fault_lines
+        .contains(&missing(june1.start_us().micros())));
 
     ingest(dir.path(), VisionDataset::UmKline, june1, june1, &files)?;
     let legacy = run::verify(dir.path(), &VerifyFilter::all())?;
-    assert_eq!(
-        legacy.fault_lines,
-        [format!("missing parquet row {}", june2.start_us().micros())]
-    );
+    assert_eq!(legacy.fault_lines, [missing(june2.start_us().micros())]);
     assert!(!legacy.ok());
     Ok(())
 }
@@ -1706,7 +1721,7 @@ fn missing_in_scope_kline_partition_fails_verify() -> Result<(), Box<dyn std::er
     let report = run::verify(dir.path(), &filter)?;
     let expected: Vec<String> = [0, 60_000_000, 120_000_000]
         .into_iter()
-        .map(|offset| format!("missing parquet row {}", june1.start_us().micros() + offset))
+        .map(|offset| missing(june1.start_us().micros() + offset))
         .collect();
     assert!(!report.ok(), "{report}");
     assert_eq!(report.fault_lines, expected);
@@ -1843,6 +1858,180 @@ fn assert_usage(
     assert!(
         !stdout.contains("faults="),
         "usage error printed a verify summary: {stdout}"
+    );
+    Ok(())
+}
+
+fn kline_archive(
+    symbol: &str,
+    day: CivilDay,
+    minutes: i64,
+) -> Result<ArchiveFile, Box<dyn std::error::Error>> {
+    Ok(ArchiveFile {
+        prefix: symbol_prefix(symbol, VisionDataset::UmKline, Cadence::Daily)?,
+        file_name: format!("{symbol}-1m-{day}.zip"),
+        csv: day_csv(day, minutes),
+    })
+}
+
+#[test]
+fn symbol_filter_skips_other_symbols_and_still_fails_the_selected_one(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let june1 = day(2021, 6, 1)?;
+    for symbol in ["BTCUSDT", "SOLUSDT"] {
+        ingest_symbol(
+            dir.path(),
+            symbol,
+            VisionDataset::UmKline,
+            june1,
+            june1,
+            &[kline_archive(symbol, june1, 1)?],
+        )?;
+    }
+    assert!(run::verify(dir.path(), &VerifyFilter::all())?.ok());
+    std::fs::remove_file(store::fact_path(dir.path(), "um-kline", "BTCUSDT", june1))?;
+
+    let sol = run::verify(dir.path(), &VerifyFilter::all().with_symbols(&["SOLUSDT"])?)?;
+    assert!(
+        sol.ok(),
+        "BTCUSDT fault leaked into a SOLUSDT verify: {sol}"
+    );
+    assert_eq!(sol.partition_loads, ["um-kline/SOLUSDT/2021-06-01"]);
+    assert_eq!(sol.archives_in_scope * 2, sol.archives_total, "{sol}");
+    scope_contains(&sol, "symbols=SOLUSDT, datasets=all, days=all");
+
+    for selected in [
+        VerifyFilter::all(),
+        VerifyFilter::all().with_symbols(&["BTCUSDT", "SOLUSDT"])?,
+    ] {
+        let report = run::verify(dir.path(), &selected)?;
+        assert!(
+            !report.ok(),
+            "deleted BTCUSDT partition was accepted: {report}"
+        );
+        assert_eq!(report.fault_lines, [missing(june1.start_us().micros())]);
+    }
+    Ok(())
+}
+
+#[test]
+fn kline_and_funding_faults_name_dataset_symbol_and_day() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let june1 = day(2021, 6, 1)?;
+    let september1 = day(2026, 9, 1)?;
+    ingest_symbol(
+        dir.path(),
+        "SOLUSDT",
+        VisionDataset::UmKline,
+        june1,
+        june1,
+        &[kline_archive("SOLUSDT", june1, 2)?],
+    )?;
+    ingest_symbol(
+        dir.path(),
+        "SOLUSDT",
+        VisionDataset::FundingRate,
+        september1,
+        september1,
+        &[ArchiveFile {
+            prefix: symbol_prefix("SOLUSDT", VisionDataset::FundingRate, Cadence::Monthly)?,
+            file_name: "SOLUSDT-fundingRate-2026-09.zip".to_owned(),
+            csv: funding_csv(&[september1]),
+        }],
+    )?;
+    assert!(run::verify(dir.path(), &VerifyFilter::all())?.ok());
+
+    let mut klines = store::load_klines(dir.path(), "um-kline", "SOLUSDT", june1)?;
+    klines[0].open_ticks = klines[0]
+        .open_ticks
+        .checked_add(1)
+        .ok_or("open ticks overflow")?;
+    let dropped_kline = klines.remove(1);
+    std::fs::remove_file(store::fact_path(dir.path(), "um-kline", "SOLUSDT", june1))?;
+    store::upsert_klines(dir.path(), "um-kline", klines.clone())?;
+
+    let mut funding = store::load_funding(dir.path(), "funding-rate", "SOLUSDT", september1)?;
+    funding[0].rate = Ratio::from_ticks(funding[0].rate.ticks() + 1);
+    let dropped_funding = funding.remove(1);
+    std::fs::remove_file(store::fact_path(
+        dir.path(),
+        "funding-rate",
+        "SOLUSDT",
+        september1,
+    ))?;
+    store::upsert_funding(dir.path(), "funding-rate", funding.clone())?;
+
+    let report = run::verify(dir.path(), &VerifyFilter::all())?;
+    assert!(!report.ok(), "{report}");
+    let mut lines = report.fault_lines.clone();
+    lines.sort();
+    let mut expected = vec![
+        format!(
+            "conflict um-kline/SOLUSDT/2021-06-01 {}",
+            klines[0].open_time.micros()
+        ),
+        format!(
+            "missing parquet row um-kline/SOLUSDT/2021-06-01 {}",
+            dropped_kline.open_time.micros()
+        ),
+        format!(
+            "conflict funding-rate/SOLUSDT/2026-09-01 {}",
+            funding[0].funding_time.micros()
+        ),
+        format!(
+            "missing parquet row funding-rate/SOLUSDT/2026-09-01 {}",
+            dropped_funding.funding_time.micros()
+        ),
+    ];
+    expected.sort();
+    assert_eq!(lines, expected, "{report}");
+    assert_eq!(
+        report.summary.first_fault.as_deref(),
+        report.fault_lines.first().map(String::as_str)
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_invalid_symbol_exits_2() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().to_str().ok_or("data dir is not utf-8")?;
+    let bin = collect_bin();
+    let verify = Command::new(bin)
+        .args([
+            "verify",
+            "--data-dir",
+            path,
+            "--symbol",
+            "SOLUSDT",
+            "--symbol",
+            "sol",
+        ])
+        .output()?;
+    assert_usage(&verify, "invalid symbol sol")?;
+    let vision = Command::new(bin)
+        .args([
+            "vision",
+            "--dataset",
+            "funding-rate",
+            "--from",
+            "2024-09-01",
+            "--to",
+            "2024-09-01",
+            "--data-dir",
+            path,
+            "--symbol",
+            "ETHUSDT",
+            "--symbol",
+            "eth",
+        ])
+        .output()?;
+    assert_usage(&vision, "invalid symbol eth")?;
+    assert!(
+        std::fs::read_dir(dir.path())?.next().is_none(),
+        "vision touched the data dir before rejecting a symbol"
     );
     Ok(())
 }

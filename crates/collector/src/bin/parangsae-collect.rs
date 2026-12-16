@@ -39,8 +39,9 @@ struct VisionArgs {
     to: String,
     #[arg(long, default_value = "./data")]
     data_dir: PathBuf,
-    #[arg(long, default_value = "BTCUSDT")]
-    symbol: String,
+    /// Symbol, repeatable. Each symbol runs in turn, in the order given.
+    #[arg(long = "symbol", default_value = "BTCUSDT")]
+    symbol: Vec<String>,
     #[arg(long, default_value_t = 2)]
     jobs: usize,
     #[arg(long, default_value_t = 200)]
@@ -54,6 +55,9 @@ struct VerifyArgs {
     /// Dataset name, repeatable. Same names as `vision --dataset`.
     #[arg(long = "dataset")]
     dataset: Vec<String>,
+    /// Symbol, repeatable. Omit to verify every symbol.
+    #[arg(long = "symbol")]
+    symbol: Vec<String>,
     /// First UTC day, inclusive. YYYY-MM-DD.
     #[arg(long)]
     from: Option<String>,
@@ -77,8 +81,8 @@ fn vision(args: VisionArgs) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let symbol = match Symbol::new(&args.symbol) {
-        Ok(symbol) => symbol,
+    let symbols = match symbols(&args.symbol) {
+        Ok(symbols) => symbols,
         Err(err) => {
             eprintln!("{err}");
             return ExitCode::from(2);
@@ -119,26 +123,35 @@ fn vision(args: VisionArgs) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let request = RunRequest {
-        datasets,
-        symbol,
-        range,
-        data_dir: args.data_dir,
-        jobs: args.jobs,
-        min_interval: Duration::from_millis(args.min_interval_ms),
-        fetched_at,
-    };
-    match run::run_vision(&request, &client) {
-        Ok(rows) => print_rows(&rows),
-        Err(err) => {
-            eprintln!("{err}");
-            ExitCode::from(2)
+    let mut failed = false;
+    for symbol in symbols {
+        let request = RunRequest {
+            datasets: datasets.clone(),
+            symbol,
+            range,
+            data_dir: args.data_dir.clone(),
+            jobs: args.jobs,
+            min_interval: Duration::from_millis(args.min_interval_ms),
+            fetched_at,
+        };
+        match run::run_vision(&request, &client) {
+            Ok(rows) => failed |= print_rows(&request.symbol, &rows),
+            Err(err) => {
+                eprintln!("{} {err}", request.symbol);
+                return ExitCode::from(2);
+            }
         }
+    }
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
 fn verify(args: VerifyArgs) -> ExitCode {
     let filter = match VerifyFilter::parse(&args.dataset, args.from.as_deref(), args.to.as_deref())
+        .and_then(|filter| filter.with_symbols(&args.symbol))
     {
         Ok(filter) => filter,
         Err(err) => {
@@ -162,19 +175,27 @@ fn verify(args: VerifyArgs) -> ExitCode {
     }
 }
 
-fn print_rows(rows: &[(VisionDataset, run::RunSummary)]) -> ExitCode {
+/// Prints one `SYMBOL dataset summary` row per dataset. Returns true when any row failed.
+fn print_rows(symbol: &Symbol, rows: &[(VisionDataset, run::RunSummary)]) -> bool {
     let mut failed = false;
     for (dataset, summary) in rows {
-        println!("{dataset} {summary}");
+        println!("{symbol} {dataset} {summary}");
         if !summary.ok() {
             failed = true;
         }
     }
-    if failed {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
+    failed
+}
+
+fn symbols(names: &[String]) -> Result<Vec<Symbol>, String> {
+    let mut symbols = Vec::new();
+    for name in names {
+        let symbol = Symbol::new(name).map_err(|err| format!("invalid symbol {name}: {err}"))?;
+        if !symbols.contains(&symbol) {
+            symbols.push(symbol);
+        }
     }
+    Ok(symbols)
 }
 
 fn datasets(text: &str) -> Result<Vec<VisionDataset>, String> {

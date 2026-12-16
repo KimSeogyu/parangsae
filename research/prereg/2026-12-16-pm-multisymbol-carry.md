@@ -79,7 +79,8 @@ proxied from another symbol.
 | `mark-price-kline` 1m | funding notional proxy, risk rail, valuation | close plus 1 ms |
 | `funding-rate` | settled funding rate and settlement key | settlement plus 60 s floor |
 
-Collection uses `parangsae-collect vision --symbol <SYM>` per symbol. The
+Collection uses `parangsae-collect vision`, with `--symbol` repeated once per
+symbol, and `verify --symbol` to check one symbol's archives. The
 2-day probe in `docs/data/multisymbol-vision-probe.md` is evidence that the
 collector path works for all five symbols. It is not source admission. Source
 admission per symbol uses the same gap, quarantine, and conflict policy style as
@@ -197,9 +198,14 @@ returns at 00:00 UTC, ddof 1, times sqrt(365), T calendar days.
 - [ ] G1: net Sharpe at least 1.5.
 - [ ] G2: maximum drawdown of daily equity at most 5%.
 - [ ] G3: DSR above 0.95 with N from section 6.
-- [ ] G4: positive cumulative net return over low-funding days. A low-funding
-  day is one where the trailing 30-day median annualized funding of the core
-  three symbols is below 5% APR.
+- [ ] G4: cumulative net return over low-funding days is at least zero
+  (`>= 0`). A low-funding day is one where the trailing 30-day median
+  annualized funding of the core three symbols is below 5% APR, which includes
+  every persistent negative-funding regime. A policy that stays flat and holds
+  USDT on those days scores exactly zero and passes. Any net loss on those days
+  fails, including fees, slippage, and borrow interest from entries and exits
+  that churn without earning. G4 does not relax G1 to G3, which still apply to
+  the full Dev OOS account.
 - [ ] G5: positive cumulative net return at stress cost (necessary local
   screen).
 - [ ] G6: net income is not concentrated. No single symbol supplies more than
@@ -234,10 +240,9 @@ passing on Dev gives `DEV_PASS`, which only permits asking for the holdout.
 
 ## 11. Open decisions before freeze
 
-- G4 with zero exposure: a fully flat strategy has exactly zero return on
-  low-funding days and fails "positive" by construction. Decide whether G4 is
-  `>= 0` or `> 0` before freeze.
 - Optional-symbol liquidity threshold (25% of `SOLUSDT`) is a placeholder.
 - Collateral ratio snapshot source and its pinned date.
 - Per-symbol certified gap profiles from the M1-2 backfill.
+- The pinned content hash of the full M1-2 backfill. The status stays
+  `DRAFT_PRE_OUTCOME_UNFROZEN` until it is recorded here.
 - The ledger `N_global` value at freeze.
