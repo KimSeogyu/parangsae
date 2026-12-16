@@ -50,3 +50,16 @@ Binance's default positive funding rate is `+1 bp / 8h = +9 bps / 72h (+10.95% A
 - **Post-hoc selection risk.** `k=0.35, p=6` was discovered on Dev. Freeze it in a revised protocol file before touching the unopened Holdout (`2025-10-01..present`) once.
 - **UM sub-wallet borrow interest (updated after measurement).** At measurement commit `d66d15a5`, `sim.rs` called unified `accrue_negative_usdt_interest` and reported `0.00 USDT` here. Commit `a74a615` deleted `accrue_negative_usdt_interest` and wired `sim.rs` to `PmCarryLedger::accrue_subwallet_interest` with `PmCostModel.um_free_threshold = Cash(0)`. Re-run this Dev grid at current HEAD before freezing a revised preregistration so the numbers include UM sub-wallet negative-balance interest during rallies.
 - **Live post-only fill probability.** 1m strict trade-through can overstate post-only maker fills. Milestone 3 Shadow Live on the personal Linux host must measure real maker fill rates and spreads.
+
+## 5. Post-`a74a615` Sub-Wallet Borrow Interest Re-Measurement (2026-12-16, `20,000 USDT`)
+
+Re-running the exact same 884-day Dev window (`--warmup-from 2023-04-01 --from 2023-05-01 --to 2025-09-30`, Headline cost, `20,000 USDT`) after commit `a74a615` wired `PmCarryLedger::accrue_subwallet_interest` (`um_free_threshold = Cash(0)`, with no CM-to-UM USDT transfer in `sim.rs`) invalidated the pre-`a74a615` Sections 2 and 3 tables above. All four tested configs failed `PmGateVerdict`:
+
+| `k` | `p` | `H_min` | Net % | APR % | Ann Sharpe | Daily MDD | LowF (bps) | Funding (USDT) | Fees (USDT) | Sub-wallet Interest (USDT) | Flat / 884d | Machine Verdict |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1.0 | 3 | 72 | -7.73% | -3.19% | -3.62 | 15.61% | -652 | +2,777.94 | 43.09 | 4,277.84 | 615/884 | `FAIL(NON_POSITIVE_NET_RETURN,G1,G2,G3,G4)` |
+| 1.5 | 3 | 72 | +2.32% | +0.95% | +1.53 | 4.33% | -170 | +1,887.84 | 45.67 | 1,389.09 | 649/884 | `FAIL(G4_LOW_FUNDING_NEGATIVE)` |
+| 0.50 | 6 | 72 | -11.22% | -4.63% | -3.66 | 20.56% | -1,071 | +5,295.28 | 63.66 | 7,418.45 | 432/884 | `FAIL(NON_POSITIVE_NET_RETURN,G1,G2,G3,G4,G6)` |
+| 0.35 | 6 | 72 | -17.36% | -7.16% | -5.18 | 27.63% | -1,323 | +5,641.82 | 98.00 | 8,952.20 | 422/884 | `FAIL(NON_POSITIVE_NET_RETURN,G1,G2,G3,G4)` |
+
+**Root cause:** Without transferring CM USDT (or realized spot rally profits) into UM, unrealized perp short losses during the 2023–2025 bull rallies drive `um_effective_usdt` deeply negative and accrue 20% APR hourly borrow interest exceeding 100% of cumulative funding income. Do not treat Section 2 or Section 3 returns as valid profit evidence until CM-to-UM treasury sweeping, VIP0 free-band sensitivity, and rally rebalancing are modeled and re-evaluated with a `PASS` verdict.
