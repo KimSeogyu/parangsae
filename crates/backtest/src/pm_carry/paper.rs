@@ -9,9 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use parangsae_core::pm_universe::{quantize_maker_price, PmSymbolRule, PmUniverse};
 use parangsae_core::{notional, Price, Qty, Ratio, Side, Symbol, UtcMicros, SCALE};
-use parangsae_execution::papi::{
-    PapiMethod, ShadowClock, ShadowJournalRecord, ShadowMarketEvent, DEFAULT_HEARTBEAT_TIMEOUT_US,
-};
+use parangsae_execution::papi::{PapiMethod, ShadowClock, ShadowJournalRecord, ShadowMarketEvent};
 use parangsae_execution::pm_carry::{CarryIntent, HedgePolicy, PhaseTag, PmCarryEngine};
 use parangsae_execution::Mono;
 use parangsae_risk::pm_gate::{PmHaltCause, PmRiskGate, PmRiskLimits, PmRiskMode};
@@ -19,6 +17,7 @@ use parangsae_sim::pm_carry::{PmCarryLedger, PmFeeSchedule, PmMarks, PmMmr, PmSy
 use parangsae_sim::{round_against_trader, Cash, FeeBps};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 
 use super::allocator::{
     entry_eligible, entry_qty, exit_due, funding_signal, target_notional, PmCarryStrategyConfig,
@@ -248,7 +247,65 @@ fn parse_positive_price(raw: &str, field: &str) -> Result<Price, String> {
     Price::from_ticks(ticks).map_err(|err| format!("{field}: {err}"))
 }
 
-/// Configuration for [`PmPaperSession`].
+/// Explicit provenance of the strategy parameters driving [`PmPaperSession`].
+///
+/// Intentionally has no `Default`: callers must either pass a backtest report
+/// JSON whose `gate_verdict.status == "PASS"` or explicitly opt into
+/// `UnverifiedManual` so unverified or failing parameters can never be framed
+/// as a validated default.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StrategyProvenance {
+    VerifiedPassReport { report_digest: String },
+    UnverifiedManual,
+}
+
+impl StrategyProvenance {
+    pub fn label(&self) -> String {
+        match self {
+            Self::VerifiedPassReport { report_digest } => {
+                let short = &report_digest[..report_digest.len().min(12)];
+                format!("VERIFIED_PASS:{short}")
+            }
+            Self::UnverifiedManual => "UNVERIFIED_MANUAL".to_owned(),
+        }
+    }
+}
+
+/// Validates that a `pm_carry_batch` report JSON carries
+/// `gate_verdict.status == "PASS"` and zero failures. Refuses any report with a
+/// missing or failing verdict.
+pub fn verify_passing_report_json(json: &str) -> Result<StrategyProvenance, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid report JSON: {err}"))?;
+    let verdict = value
+        .get("gate_verdict")
+        .ok_or_else(|| "report JSON is missing machine-checked gate_verdict".to_owned())?;
+    let status = verdict
+        .get("status")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "report gate_verdict.status is missing or not a string".to_owned())?;
+    let failures: Vec<&str> = verdict
+        .get("failures")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "report gate_verdict.failures is missing or not an array".to_owned())?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    if status != "PASS" || !failures.is_empty() {
+        return Err(format!(
+            "refused report with gate_verdict status={status} failures=[{}]",
+            failures.join(",")
+        ));
+    }
+    let digest = Sha256::digest(json.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    Ok(StrategyProvenance::VerifiedPassReport { report_digest: hex })
+}
+
+/// Configuration for [`PmPaperSession`]. Has no silent strategy default.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PmPaperConfig {
     pub symbols: Vec<Symbol>,
@@ -256,22 +313,7 @@ pub struct PmPaperConfig {
     pub strategy: PmCarryStrategyConfig,
     pub costs: PmCostModel,
     pub heartbeat_timeout_us: u64,
-}
-
-impl PmPaperConfig {
-    pub fn default_core(initial_usdt: Cash, strategy: PmCarryStrategyConfig) -> Self {
-        Self {
-            symbols: vec![
-                Symbol::new("BTCUSDT").expect("valid symbol"),
-                Symbol::new("ETHUSDT").expect("valid symbol"),
-                Symbol::new("SOLUSDT").expect("valid symbol"),
-            ],
-            initial_usdt,
-            strategy,
-            costs: PmCostModel::headline(),
-            heartbeat_timeout_us: DEFAULT_HEARTBEAT_TIMEOUT_US,
-        }
-    }
+    pub provenance: StrategyProvenance,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -332,6 +374,7 @@ pub struct PaperSymbolStatus {
 pub struct PaperStatusSnapshot {
     pub utc_ms: u64,
     pub tick_count: u64,
+    pub strategy_provenance: String,
     pub risk_mode: String,
     pub halt_epoch: u64,
     pub initial_usdt_ticks: i64,
@@ -389,6 +432,7 @@ impl PaperStatusSnapshot {
             "net_pnl_ticks": self.net_pnl_ticks,
             "net_return_bps": self.net_return_bps,
             "risk_mode": self.risk_mode,
+            "strategy_provenance": self.strategy_provenance,
             "symbols": Value::Object(sym_map),
             "tick_count": self.tick_count,
             "total_equity_ticks": self.total_equity_ticks,
@@ -440,8 +484,8 @@ impl PaperStatusSnapshot {
             ));
         }
         format!(
-            "[tick={} mode={} epoch={}] eq={} USDT pnl={} ({}bp) fund={} fees={} int={} mmr={} || {}",
-            self.tick_count, self.risk_mode, self.halt_epoch, eq, pnl, self.net_return_bps, fund, fees, intr, mmr, syms
+            "[tick={} prov={} mode={} epoch={}] eq={} USDT pnl={} ({}bp) fund={} fees={} int={} mmr={} || {}",
+            self.tick_count, self.strategy_provenance, self.risk_mode, self.halt_epoch, eq, pnl, self.net_return_bps, fund, fees, intr, mmr, syms
         )
     }
 }
@@ -1096,6 +1140,7 @@ impl PmPaperSession {
         Ok(PaperStatusSnapshot {
             utc_ms: now_utc_ms,
             tick_count: self.tick_count,
+            strategy_provenance: self.cfg.provenance.label(),
             risk_mode: format!("{:?}", self.engine.risk_mode()),
             halt_epoch: self.engine.halt_epoch().get(),
             initial_usdt_ticks: self.cfg.initial_usdt.0,

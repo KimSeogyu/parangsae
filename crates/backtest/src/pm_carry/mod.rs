@@ -33,8 +33,8 @@ pub use metrics::{
 };
 pub use paper::{
     parse_book_tickers, parse_funding_history, parse_premium_index, parse_server_time_ms,
-    LiveMarkFunding, LiveQuote, PaperStatusSnapshot, PaperSymbolStatus, PaperTickOutcome,
-    PmPaperConfig, PmPaperSession,
+    verify_passing_report_json, LiveMarkFunding, LiveQuote, PaperStatusSnapshot, PaperSymbolStatus,
+    PaperTickOutcome, PmPaperConfig, PmPaperSession, StrategyProvenance,
 };
 pub use sim::{
     run_pm_carry, ExitReason, PmAction, PmCostModel, PmDay, PmDecision, PmFill, PmLeg, PmSimConfig,
