@@ -224,25 +224,69 @@ fn paper_session_blocks_negative_entry_basis_and_reports_typed_block_reasons() {
 
 #[test]
 fn verify_passing_report_json_refuses_failing_dev_reports_and_accepts_pass() {
+    let syms = vec![sym("BTCUSDT"), sym("ETHUSDT"), sym("SOLUSDT")];
+    let strat = PmCarryStrategyConfig::pm1(15_000, 3, 72);
+
     // Exact past failure: k=1.0, p=3 failed G4 (and under sub-wallet interest failed 5 gates).
     let failed_g4 = r#"{
         "net_return_bps": -773,
+        "trial_count_total": 12,
+        "strategy": {"entry_cost_multiple_bps": 10000, "negative_exit_persistence": 3, "min_hold_hours": 72},
+        "per_symbol_funding_net": {"BTCUSDT": 1, "ETHUSDT": 1, "SOLUSDT": 1},
         "gate_verdict": {
             "status": "FAIL",
             "failures": ["NON_POSITIVE_NET_RETURN", "G1_SHARPE_BELOW_FLOOR", "G4_LOW_FUNDING_NEGATIVE"]
         }
     }"#;
-    let err = verify_passing_report_json(failed_g4).unwrap_err();
+    let err =
+        verify_passing_report_json(failed_g4, &PmCarryStrategyConfig::pm1(10_000, 3, 72), &syms)
+            .unwrap_err();
     assert!(err.contains("FAIL"), "{err}");
     assert!(err.contains("G4_LOW_FUNDING_NEGATIVE"), "{err}");
 
-    // Missing gate_verdict is also refused.
-    assert!(verify_passing_report_json(r#"{"net_return_bps": 1525}"#).is_err());
+    // Forged minimal 2-field PASS JSON (missing strategy/symbols/trials) is refused.
+    assert!(verify_passing_report_json(
+        r#"{"net_return_bps": 1600, "gate_verdict": {"status": "PASS", "failures": []}}"#,
+        &strat,
+        &syms,
+    )
+    .is_err());
 
-    // Passing report yields VerifiedPassReport with deterministic 64-hex SHA-256 digest.
-    let pass_json =
-        r#"{"net_return_bps": 1600, "gate_verdict": {"status": "PASS", "failures": []}}"#;
-    let prov = verify_passing_report_json(pass_json).unwrap();
+    // Throwaway single-trial report (trial_count_total = 1) is refused.
+    let single_trial = r#"{
+        "net_return_bps": 1600,
+        "trial_count_total": 1,
+        "strategy": {"entry_cost_multiple_bps": 15000, "negative_exit_persistence": 3, "min_hold_hours": 72},
+        "per_symbol_funding_net": {"BTCUSDT": 100, "ETHUSDT": 100, "SOLUSDT": 100},
+        "gate_verdict": {"status": "PASS", "failures": []}
+    }"#;
+    assert!(verify_passing_report_json(single_trial, &strat, &syms)
+        .unwrap_err()
+        .contains("trial_count_total"));
+
+    // Valid PASS report for k=1.5, p=3, H=72 is refused when caller asks for k=0.35 or different symbols.
+    let pass_json = r#"{
+        "net_return_bps": 1600,
+        "trial_count_total": 12,
+        "strategy": {"entry_cost_multiple_bps": 15000, "negative_exit_persistence": 3, "min_hold_hours": 72},
+        "per_symbol_funding_net": {"BTCUSDT": 100, "ETHUSDT": 100, "SOLUSDT": 100},
+        "gate_verdict": {"status": "PASS", "failures": []}
+    }"#;
+    assert!(verify_passing_report_json(
+        pass_json,
+        &PmCarryStrategyConfig::pm1(3_500, 6, 72),
+        &syms,
+    )
+    .unwrap_err()
+    .contains("does not match requested"));
+    assert!(
+        verify_passing_report_json(pass_json, &strat, &[sym("BTCUSDT"), sym("ETHUSDT")],)
+            .unwrap_err()
+            .contains("symbol set")
+    );
+
+    // Exact match on PASS + trials >= 2 + strategy + symbol set succeeds.
+    let prov = verify_passing_report_json(pass_json, &strat, &syms).unwrap();
     assert!(matches!(
         prov,
         StrategyProvenance::VerifiedPassReport { ref report_digest } if report_digest.len() == 64

@@ -160,6 +160,7 @@ pub struct PmDay {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PmSimOutput {
+    pub strategy: PmCarryStrategyConfig,
     pub initial_usdt: Cash,
     pub final_equity: Cash,
     pub days: Vec<PmDay>,
@@ -899,6 +900,7 @@ impl<'a> Sim<'a> {
         }
         self.days.extend(self.day.take());
         Ok(PmSimOutput {
+            strategy: self.cfg.strategy,
             initial_usdt: self.cfg.initial_usdt,
             final_equity: self.equity,
             days: self.days,
