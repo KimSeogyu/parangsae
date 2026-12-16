@@ -46,6 +46,9 @@ struct VisionArgs {
     jobs: usize,
     #[arg(long, default_value_t = 200)]
     min_interval_ms: u64,
+    /// Fetch monthly Vision archives only (skip redundant daily archives for closed historical months).
+    #[arg(long)]
+    monthly_only: bool,
 }
 
 #[derive(Parser)]
@@ -134,7 +137,12 @@ fn vision(args: VisionArgs) -> ExitCode {
             min_interval: Duration::from_millis(args.min_interval_ms),
             fetched_at,
         };
-        match run::run_vision(&request, &client) {
+        let run_result = if args.monthly_only {
+            run::run_vision_monthly(&request, &client)
+        } else {
+            run::run_vision(&request, &client)
+        };
+        match run_result {
             Ok(rows) => failed |= print_rows(&request.symbol, &rows),
             Err(err) => {
                 eprintln!("{} {err}", request.symbol);

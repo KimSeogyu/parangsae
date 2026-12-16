@@ -306,12 +306,30 @@ pub fn run_vision<G: BlobGet>(
     request: &RunRequest,
     getter: &G,
 ) -> Result<Vec<(VisionDataset, RunSummary)>, Error> {
+    run_vision_cadence(request, getter, false)
+}
+
+pub fn run_vision_monthly<G: BlobGet>(
+    request: &RunRequest,
+    getter: &G,
+) -> Result<Vec<(VisionDataset, RunSummary)>, Error> {
+    run_vision_cadence(request, getter, true)
+}
+
+fn run_vision_cadence<G: BlobGet>(
+    request: &RunRequest,
+    getter: &G,
+    monthly_only: bool,
+) -> Result<Vec<(VisionDataset, RunSummary)>, Error> {
     if request.jobs == 0 {
         return Err(Error::Usage("jobs must be at least 1".into()));
     }
     let mut out = Vec::new();
     for dataset in &request.datasets {
-        out.push((*dataset, run_dataset(request, *dataset, getter)?));
+        out.push((
+            *dataset,
+            run_dataset(request, *dataset, getter, monthly_only)?,
+        ));
     }
     Ok(out)
 }
@@ -340,6 +358,7 @@ fn run_dataset<G: BlobGet>(
     request: &RunRequest,
     dataset: VisionDataset,
     getter: &G,
+    monthly_only: bool,
 ) -> Result<RunSummary, Error> {
     let pace = Pace::new(request.min_interval);
     let mut summary = RunSummary::default();
@@ -347,7 +366,9 @@ fn run_dataset<G: BlobGet>(
     let mut planned = Vec::new();
     let mut quarantined = Vec::new();
     for (cadence, prefix) in dataset.prefixes(request.symbol.as_str()) {
-        let _ = cadence;
+        if monthly_only && cadence == Cadence::Daily {
+            continue;
+        }
         let listed = list_prefix(
             &Paced {
                 inner: getter,
@@ -414,6 +435,7 @@ fn run_dataset<G: BlobGet>(
 
     let mut daily: BTreeMap<crate::civil::CivilDay, DayStatus> = BTreeMap::new();
     let mut months: BTreeSet<(i32, u8)> = BTreeSet::new();
+    let mut accepted_months: BTreeSet<(i32, u8)> = BTreeSet::new();
     let mut funding_gaps: BTreeMap<crate::civil::CivilDay, Vec<Gap>> = BTreeMap::new();
 
     for (item, result) in planned.iter().zip(fetched) {
@@ -454,6 +476,9 @@ fn run_dataset<G: BlobGet>(
         ) {
             Ok(accepted) => {
                 if accepted {
+                    if item.name.cadence == Cadence::Monthly {
+                        accepted_months.insert((item.name.month.year, item.name.month.month));
+                    }
                     if let Some(day) = item.name.day {
                         daily.insert(
                             day,
@@ -482,17 +507,22 @@ fn run_dataset<G: BlobGet>(
         dataset,
         &daily,
         &months,
+        &accepted_months,
+        monthly_only,
         &funding_gaps,
         &mut summary,
     )?;
     Ok(summary)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_coverage(
     request: &RunRequest,
     dataset: VisionDataset,
     daily: &BTreeMap<crate::civil::CivilDay, DayStatus>,
     months: &BTreeSet<(i32, u8)>,
+    accepted_months: &BTreeSet<(i32, u8)>,
+    monthly_only: bool,
     funding_gaps: &BTreeMap<crate::civil::CivilDay, Vec<Gap>>,
     summary: &mut RunSummary,
 ) -> Result<(), Error> {
@@ -527,10 +557,18 @@ fn finish_coverage(
 
     let book = dataset == VisionDataset::BookDepth;
     for day in request.range.days() {
-        let status = daily.get(&day).copied().unwrap_or(DayStatus {
-            listed: false,
-            accepted: false,
-        });
+        let status = if monthly_only {
+            let key = (day.year(), day.month());
+            DayStatus {
+                listed: months.contains(&key),
+                accepted: accepted_months.contains(&key),
+            }
+        } else {
+            daily.get(&day).copied().unwrap_or(DayStatus {
+                listed: false,
+                accepted: false,
+            })
+        };
         if !status.listed {
             let gap = missing_coverage(day, book);
             store::write_gaps(
