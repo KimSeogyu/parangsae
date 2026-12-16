@@ -105,13 +105,14 @@ impl std::fmt::Display for RunSummary {
     }
 }
 
-/// Limits [`verify`] to datasets and inclusive UTC days.
+/// Limits [`verify`] to datasets, symbols, and inclusive UTC days.
 ///
-/// An empty `datasets` list checks every dataset. A missing `from` or `to`
-/// leaves that side of the range open.
+/// An empty `datasets` or `symbols` list checks every dataset or symbol. A
+/// missing `from` or `to` leaves that side of the range open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifyFilter {
     pub datasets: Vec<VisionDataset>,
+    pub symbols: Vec<Symbol>,
     pub from: Option<CivilDay>,
     pub to: Option<CivilDay>,
 }
@@ -120,9 +121,25 @@ impl VerifyFilter {
     pub fn all() -> Self {
         Self {
             datasets: Vec::new(),
+            symbols: Vec::new(),
             from: None,
             to: None,
         }
+    }
+
+    /// Narrows the filter to `symbols`. An empty list keeps every symbol. An
+    /// invalid symbol is [`Error::Usage`].
+    pub fn with_symbols(mut self, symbols: &[impl AsRef<str>]) -> Result<Self, Error> {
+        let mut selected = Vec::new();
+        for name in symbols {
+            let symbol = Symbol::new(name.as_ref())
+                .map_err(|err| Error::Usage(format!("invalid symbol {}: {err}", name.as_ref())))?;
+            if !selected.contains(&symbol) {
+                selected.push(symbol);
+            }
+        }
+        self.symbols = selected;
+        Ok(self)
     }
 
     /// `datasets` uses the same names as `vision --dataset`, including aliases.
@@ -159,11 +176,21 @@ impl VerifyFilter {
         if let (Some(from), Some(to)) = (from, to) {
             let _ = DayRange::new(from, to)?;
         }
-        Ok(Self { datasets, from, to })
+        Ok(Self {
+            datasets,
+            symbols: Vec::new(),
+            from,
+            to,
+        })
     }
 
     fn allows_dataset(&self, dataset: VisionDataset) -> bool {
         self.datasets.is_empty() || self.datasets.contains(&dataset)
+    }
+
+    /// A manifest symbol that does not parse matches only an unfiltered run.
+    fn allows_symbol(&self, symbol: Option<&Symbol>) -> bool {
+        self.symbols.is_empty() || symbol.is_some_and(|symbol| self.symbols.contains(symbol))
     }
 
     fn contains_day(&self, day: CivilDay) -> bool {
@@ -192,6 +219,7 @@ impl VerifyFilter {
 pub struct VerifyReport {
     pub summary: RunSummary,
     pub fault_lines: Vec<String>,
+    pub symbols_label: String,
     pub datasets_label: String,
     pub days_label: String,
     pub archives_in_scope: u64,
@@ -209,8 +237,9 @@ impl std::fmt::Display for VerifyReport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{summary} datasets={datasets}, days={days}, archives={in_scope}/{total} in scope",
+            "{summary} symbols={symbols}, datasets={datasets}, days={days}, archives={in_scope}/{total} in scope",
             summary = self.summary,
+            symbols = self.symbols_label,
             datasets = self.datasets_label,
             days = self.days_label,
             in_scope = self.archives_in_scope,
@@ -226,6 +255,18 @@ fn datasets_label(datasets: &[VisionDataset]) -> String {
         datasets
             .iter()
             .map(|dataset| dataset.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+fn symbols_label(symbols: &[Symbol]) -> String {
+    if symbols.is_empty() {
+        "all".to_owned()
+    } else {
+        symbols
+            .iter()
+            .map(Symbol::as_str)
             .collect::<Vec<_>>()
             .join(",")
     }
@@ -1466,6 +1507,7 @@ pub fn verify(data_dir: &Path, filter: &VerifyFilter) -> Result<VerifyReport, Er
     Ok(VerifyReport {
         summary,
         fault_lines,
+        symbols_label: symbols_label(&filter.symbols),
         datasets_label: datasets_label(&filter.datasets),
         days_label: days_label(filter.from, filter.to),
         archives_in_scope,
@@ -1623,12 +1665,16 @@ fn verify_kline_archive(
         {
             StoredRow::Equal => {}
             StoredRow::Conflict => {
-                ctx.out
-                    .fault(format!("conflict {}", row.open_time.micros()));
+                ctx.out.fault(format!(
+                    "conflict {dataset}/{symbol}/{day} {}",
+                    row.open_time.micros()
+                ));
             }
             StoredRow::FileMissing | StoredRow::Missing => {
-                ctx.out
-                    .fault(format!("missing parquet row {}", row.open_time.micros()));
+                ctx.out.fault(format!(
+                    "missing parquet row {dataset}/{symbol}/{day} {}",
+                    row.open_time.micros()
+                ));
             }
         }
     }
@@ -1708,12 +1754,16 @@ fn verify_funding_archive(
                 .find(|kept| kept.funding_time == row.funding_time)
             {
                 Some(kept) if kept == row => {}
-                Some(_) => ctx
-                    .out
-                    .fault(format!("conflict {}", row.funding_time.micros())),
-                None => ctx
-                    .out
-                    .fault(format!("missing parquet row {}", row.funding_time.micros())),
+                Some(_) => ctx.out.fault(format!(
+                    "conflict {}/{symbol}/{day} {}",
+                    VisionDataset::FundingRate,
+                    row.funding_time.micros()
+                )),
+                None => ctx.out.fault(format!(
+                    "missing parquet row {}/{symbol}/{day} {}",
+                    VisionDataset::FundingRate,
+                    row.funding_time.micros()
+                )),
             }
         }
     }
@@ -1838,6 +1888,13 @@ fn kline_faults_in_scope(
 }
 
 fn decide(object: &ObjectManifest, filter: &VerifyFilter) -> Result<Decision, Error> {
+    let symbol = Symbol::new(&object.symbol).ok();
+    if !filter.allows_symbol(symbol.as_ref()) {
+        return Ok(Decision {
+            in_scope: false,
+            archive: None,
+        });
+    }
     let Some(dataset) = VisionDataset::parse(&object.dataset) else {
         return Ok(Decision {
             in_scope: filter.datasets.is_empty(),
@@ -1850,7 +1907,7 @@ fn decide(object: &ObjectManifest, filter: &VerifyFilter) -> Result<Decision, Er
             archive: None,
         });
     }
-    let Ok(symbol) = Symbol::new(&object.symbol) else {
+    let Some(symbol) = symbol else {
         return Ok(Decision {
             in_scope: true,
             archive: None,
