@@ -94,6 +94,15 @@ impl SlicePhase {
         )
     }
 
+    /// True while a perp maker order still rests on the book.
+    pub const fn has_open_maker(&self) -> bool {
+        match self {
+            Self::PerpMakerWorking { .. } => true,
+            Self::AwaitingSpotHedge { maker_open, .. } => *maker_open,
+            _ => false,
+        }
+    }
+
     /// Perp lots not matched by spot.
     pub fn unhedged_qty(&self) -> i64 {
         match self {
@@ -185,6 +194,14 @@ impl PmSliceFsm {
 
     pub fn commit(&mut self, transition: &Transition) {
         self.phase = transition.next.clone();
+    }
+
+    /// Resets a non-active terminal phase (`Completed`, `Canceled`,
+    /// `FlattenedAndHalted`) back to `Idle` after an operator reset.
+    pub fn reset_to_idle(&mut self) {
+        if !self.phase.is_active() {
+            self.phase = SlicePhase::Idle;
+        }
     }
 
     fn unexpected<T>(&self) -> Result<T, PmExecError> {

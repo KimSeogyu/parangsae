@@ -191,6 +191,7 @@ impl From<PmRiskMode> for RiskModeTag {
 /// The engine input that produced a trace record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PmTraceAction {
+    PrepareSlice,
     DispatchSlice,
     PerpFill,
     MakerCanceled,

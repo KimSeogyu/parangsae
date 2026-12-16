@@ -58,9 +58,11 @@ Init ==
 \* saturated halt cannot revalidate an approval (the Rust gate poisons itself).
 Bump(e) == IF e < MaxEpoch THEN e + 1 ELSE e
 
+\* Always bumps on halt (saturating at MaxEpoch), even if already Halted,
+\* matching PmRiskGate::latch_halt.
 LatchHalt ==
   /\ riskMode' = "Halted"
-  /\ haltEpoch' = IF riskMode = "Halted" THEN haltEpoch ELSE Bump(haltEpoch)
+  /\ haltEpoch' = Bump(haltEpoch)
 
 \* Cancel the resting maker. A slice with no fill left to hedge goes back to Idle.
 CancelMaker ==
@@ -91,6 +93,16 @@ DispatchPerpMaker ==
   /\ phase' = "PerpMakerWorking"
   /\ UNCHANGED <<riskMode, haltEpoch, unhedgedQty, retriesUsed, sliceFilled>>
 
+\* Risk-reducing maker slice allowed while in DeleverOnly (never in Halted,
+\* preserving NoOpenMakerWhileHalted). Leaves opening approvedEpoch untouched.
+DispatchReduceInDelever ==
+  /\ phase = "Idle"
+  /\ riskMode = "DeleverOnly"
+  /\ openMakerExists' = TRUE
+  /\ phase' = "PerpMakerWorking"
+  /\ UNCHANGED <<riskMode, haltEpoch, approvedEpoch, unhedgedQty, retriesUsed,
+                 sliceFilled, staleApprovalUsed>>
+
 \* The gate refuses a stale or out-of-mode approval; consuming it spends it.
 RejectApproval ==
   /\ approvedEpoch # NoApproval
@@ -109,15 +121,19 @@ PerpMakerCancel ==
   /\ UNCHANGED <<riskMode, haltEpoch, approvedEpoch, unhedgedQty, retriesUsed,
                  staleApprovalUsed>>
 
-\* Partial or full fill, bounded by what is left of the maker order. A fill
-\* while a hedge is pending adds to the same exposure and keeps its retry count.
+\* Partial or full fill, bounded by what is left of the maker order. A slice
+\* may have target_qty < MaxSliceQty, so a fill below MaxSliceQty can also
+\* complete the resting maker order. A fill while a hedge is pending adds to
+\* the same exposure and keeps its retry count.
 PerpMakerFill ==
   /\ phase \in {"PerpMakerWorking", "AwaitingSpotHedge"}
   /\ openMakerExists
   /\ \E q \in 1..(MaxSliceQty - sliceFilled) :
        /\ unhedgedQty' = unhedgedQty + q
        /\ sliceFilled' = sliceFilled + q
-       /\ openMakerExists' = (sliceFilled + q < MaxSliceQty)
+       /\ openMakerExists' \in (IF sliceFilled + q < MaxSliceQty
+                                THEN {TRUE, FALSE}
+                                ELSE {FALSE})
   /\ phase' = "AwaitingSpotHedge"
   /\ retriesUsed' = IF phase = "PerpMakerWorking" THEN 0 ELSE retriesUsed
   /\ UNCHANGED <<riskMode, haltEpoch, approvedEpoch, staleApprovalUsed>>
@@ -134,26 +150,48 @@ SpotHedgeSuccess ==
   /\ UNCHANGED <<riskMode, haltEpoch, approvedEpoch, openMakerExists,
                  staleApprovalUsed>>
 
+\* Missed or partially filled spot IOC: spends one retry and may reduce
+\* unhedgedQty if the IOC partially filled.
 SpotHedgeFailRetry ==
   /\ phase = "AwaitingSpotHedge"
   /\ retriesUsed < MaxRetries
+  /\ \E u \in 1..unhedgedQty : unhedgedQty' = u
   /\ retriesUsed' = retriesUsed + 1
-  /\ UNCHANGED <<phase, riskMode, haltEpoch, approvedEpoch, unhedgedQty,
+  /\ UNCHANGED <<phase, riskMode, haltEpoch, approvedEpoch,
+                 openMakerExists, sliceFilled, staleApprovalUsed>>
+
+\* In-flight spot IOC filled its full request while a later perp fill queued
+\* behind it: strictly reduces unhedgedQty and opens a fresh retry budget.
+SpotHedgePartialQueued ==
+  /\ phase = "AwaitingSpotHedge"
+  /\ unhedgedQty > 1
+  /\ \E u \in 1..(unhedgedQty - 1) : unhedgedQty' = u
+  /\ retriesUsed' = 0
+  /\ UNCHANGED <<phase, riskMode, haltEpoch, approvedEpoch,
                  openMakerExists, sliceFilled, staleApprovalUsed>>
 
 \* Fires when the last retry fails (retriesUsed = MaxRetries) or the 2-3 s
-\* hedge deadline passes. The deadline can pass at any retry count, so the
-\* action is enabled throughout AwaitingSpotHedge.
+\* hedge deadline passes. A final partial IOC fill may reduce unhedgedQty
+\* before auto-flatten starts; retriesUsed resets to 0 outside a hedge.
 SpotHedgeExhaustedOrTimeout ==
   /\ phase = "AwaitingSpotHedge"
   /\ LatchHalt
   /\ openMakerExists' = FALSE
   /\ phase' = "AutoFlatteningPerp"
-  /\ UNCHANGED <<approvedEpoch, unhedgedQty, retriesUsed, sliceFilled,
-                 staleApprovalUsed>>
+  /\ retriesUsed' = 0
+  /\ \E u \in 1..unhedgedQty : unhedgedQty' = u
+  /\ UNCHANGED <<approvedEpoch, sliceFilled, staleApprovalUsed>>
 
-\* Reduce-only close of the unhedged perp lots. No risk-mode guard: a halt
-\* must never block the flatten.
+\* Partial fill of the auto-flatten market order: strictly reduces unhedgedQty.
+AutoFlattenPartial ==
+  /\ phase = "AutoFlatteningPerp"
+  /\ unhedgedQty > 1
+  /\ \E q \in 1..(unhedgedQty - 1) : unhedgedQty' = unhedgedQty - q
+  /\ UNCHANGED <<phase, riskMode, haltEpoch, approvedEpoch, retriesUsed,
+                 openMakerExists, sliceFilled, staleApprovalUsed>>
+
+\* Final reduce-only close of the unhedged perp lots. No risk-mode guard: a
+\* halt must never block the flatten.
 AutoFlattenComplete ==
   /\ phase = "AutoFlatteningPerp"
   /\ unhedgedQty' = 0
@@ -166,16 +204,17 @@ AutoFlattenComplete ==
 -----------------------------------------------------------------------------
 \* Risk events.
 
+\* Escalating from Normal to DeleverOnly cancels resting makers atomically.
 UniMmrDelever ==
   /\ riskMode = "Normal"
   /\ riskMode' = "DeleverOnly"
-  /\ UNCHANGED <<phase, haltEpoch, approvedEpoch, unhedgedQty, retriesUsed,
-                 openMakerExists, sliceFilled, staleApprovalUsed>>
+  /\ CancelMaker
+  /\ UNCHANGED <<haltEpoch, approvedEpoch, unhedgedQty, retriesUsed,
+                 staleApprovalUsed>>
 
-\* Cancel all open orders and latch Halted. The epoch bump invalidates any
-\* held approval without taking the token back.
+\* Cancel all open orders and latch Halted. Bumps haltEpoch even when already
+\* Halted, invalidating any held approval without taking the token back.
 HaltAll ==
-  /\ riskMode # "Halted"
   /\ LatchHalt
   /\ CancelMaker
   /\ UNCHANGED <<approvedEpoch, unhedgedQty, retriesUsed, staleApprovalUsed>>
@@ -184,20 +223,23 @@ UniMmrOrDrawdownEmergency == HaltAll
 WatchdogTimeout == HaltAll
 
 \* Never rewinds haltEpoch, so a pre-halt approval stays invalid for good.
+\* From Halted, may de-escalate to Normal or DeleverOnly (if uniMMR is still
+\* in the delever band); from DeleverOnly, de-escalates to Normal.
 OperatorReset ==
   /\ riskMode # "Normal"
   /\ unhedgedQty = 0
   /\ ~openMakerExists
-  /\ riskMode' = "Normal"
+  /\ riskMode' \in IF riskMode = "Halted" THEN {"Normal", "DeleverOnly"} ELSE {"Normal"}
   /\ phase' = "Idle"
   /\ UNCHANGED <<haltEpoch, approvedEpoch, unhedgedQty, retriesUsed,
                  openMakerExists, sliceFilled, staleApprovalUsed>>
 
 Next ==
-  \/ ApproveOpen \/ DispatchPerpMaker \/ RejectApproval
+  \/ ApproveOpen \/ DispatchPerpMaker \/ DispatchReduceInDelever \/ RejectApproval
   \/ PerpMakerCancel \/ PerpMakerFill
-  \/ SpotHedgeSuccess \/ SpotHedgeFailRetry \/ SpotHedgeExhaustedOrTimeout
-  \/ AutoFlattenComplete
+  \/ SpotHedgeSuccess \/ SpotHedgeFailRetry \/ SpotHedgePartialQueued
+  \/ SpotHedgeExhaustedOrTimeout
+  \/ AutoFlattenPartial \/ AutoFlattenComplete
   \/ UniMmrDelever \/ UniMmrOrDrawdownEmergency \/ WatchdogTimeout
   \/ OperatorReset
 
