@@ -6,14 +6,15 @@ use std::collections::BTreeMap;
 use parangsae_core::pm_universe::{PmSymbolRule, PmUniverse};
 use parangsae_core::{Price, Qty, Ratio, Symbol};
 use parangsae_execution::papi::{
-    decode_shadow_frames, encode_shadow_frame, hmac_sha256_hex, parse_decimal_ticks,
-    parse_papi_account, parse_papi_balances, parse_papi_um_positions, reconcile_account,
-    sign_cancel_all_margin_open_orders, sign_cancel_all_um_open_orders, sign_get_account,
-    sign_get_balance, sign_get_um_position_risk, AlertSeverity, DriftReason, PapiAccountStatus,
-    PapiAssetBalance, PapiCodecError, PapiCredentials, PapiMethod, PmShadowRunner,
-    ReconcileTolerance, ReconciliationVerdict, ShadowClock, ShadowConfig, ShadowJournalRecord,
-    ShadowMarketEvent, ShadowRunnerError, ShadowStepOutput, ShadowWalError,
-    DEFAULT_HEARTBEAT_TIMEOUT_US, MAX_SHADOW_FRAME_BYTES, SHADOW_WAL_END, SHADOW_WAL_MAGIC,
+    decode_shadow_frames, encode_shadow_frame, hmac_sha256_hex, parse_api_restrictions,
+    parse_decimal_ticks, parse_papi_account, parse_papi_balances, parse_papi_um_positions,
+    reconcile_account, sign_cancel_all_margin_open_orders, sign_cancel_all_um_open_orders,
+    sign_get_account, sign_get_balance, sign_get_um_position_risk, AlertSeverity, DriftReason,
+    PapiAccountStatus, PapiAssetBalance, PapiCodecError, PapiCredentials, PapiMethod,
+    PapiRestrictionError, PmShadowRunner, ReconcileTolerance, ReconciliationVerdict, ShadowClock,
+    ShadowConfig, ShadowJournalRecord, ShadowMarketEvent, ShadowRunnerError, ShadowStepOutput,
+    ShadowWalError, DEFAULT_HEARTBEAT_TIMEOUT_US, MAX_SHADOW_FRAME_BYTES, SHADOW_WAL_END,
+    SHADOW_WAL_MAGIC,
 };
 use parangsae_execution::pm_carry::{CarryIntent, HedgePolicy, PhaseTag, PmCarryEngine};
 use parangsae_execution::Mono;
@@ -1523,4 +1524,184 @@ fn shadow_wal_crash_restart_replay_produces_identical_ledger_and_halt_epoch() {
         recovered_runner.engine().export_trace_jsonl().unwrap(),
         live_runner.engine().export_trace_jsonl().unwrap()
     );
+}
+
+#[test]
+fn mainnet_zero_margin_unimmr_sentinel_normalizes_to_none_and_reconciles_cleanly() {
+    // Exact mainnet response shape observed on a flat Standard Portfolio Margin account.
+    let account = parse_papi_account(
+        r#"{
+            "uniMMR": "99999999",
+            "accountEquity": "0.0",
+            "actualEquity": "0.0",
+            "accountMaintMargin": "0.0",
+            "accountStatus": "NORMAL"
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(account.uni_mmr_bps, None);
+    assert_eq!(account.total_maint_margin_ticks, 0);
+
+    // Zero uniMMR with zero maint margin also normalizes to None.
+    let zero_mmr = parse_papi_account(
+        r#"{
+            "uniMMR": "0.0",
+            "accountEquity": "0.0",
+            "actualEquity": "0.0",
+            "accountMaintMargin": "0.0",
+            "accountStatus": "NORMAL"
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(zero_mmr.uni_mmr_bps, None);
+
+    // Reconciling the normalized flat mainnet snapshot (30,000 USDT flat account with
+    // uniMMR == "99999999" and accountMaintMargin == "0.0") against a flat ledger is Clean.
+    let flat_funded = parse_papi_account(
+        r#"{
+            "uniMMR": "99999999",
+            "accountEquity": "30000.0",
+            "actualEquity": "30000.0",
+            "accountMaintMargin": "0.0",
+            "accountStatus": "NORMAL"
+        }"#,
+    )
+    .unwrap();
+    let flat_balances = parse_papi_balances(
+        r#"[
+            {"asset":"USDT","crossMarginFree":"30000.0","crossMarginLocked":"0","umWalletBalance":"0","umUnrealizedPNL":"0"}
+        ]"#,
+    )
+    .unwrap();
+    let engine = build_engine(false);
+    let report = reconcile_account(
+        engine.ledger(),
+        engine.marks(),
+        &flat_funded,
+        &flat_balances,
+        &[],
+        default_tolerance(),
+    )
+    .unwrap();
+    assert_eq!(report.verdict, ReconciliationVerdict::Clean);
+    assert_eq!(report.local_uni_mmr_bps, None);
+    assert_eq!(report.remote_uni_mmr_bps, None);
+
+    // Conversely, the 99999999 sentinel with non-zero maintenance margin is refused.
+    assert_eq!(
+        parse_papi_account(
+            r#"{
+                "uniMMR": "99999999",
+                "accountEquity": "30000.0",
+                "actualEquity": "29500.0",
+                "accountMaintMargin": "40.0",
+                "accountStatus": "NORMAL"
+            }"#,
+        ),
+        Err(PapiCodecError::InvalidField("uniMMR"))
+    );
+
+    // A finite non-sentinel uniMMR with zero maintenance margin is contradictory and refused.
+    assert_eq!(
+        parse_papi_account(
+            r#"{
+                "uniMMR": "5.0",
+                "accountEquity": "30000.0",
+                "actualEquity": "30000.0",
+                "accountMaintMargin": "0.0",
+                "accountStatus": "NORMAL"
+            }"#,
+        ),
+        Err(PapiCodecError::InvalidField("uniMMR"))
+    );
+}
+
+#[test]
+fn api_restrictions_guard_refuses_live_trading_and_unsafe_flags_in_shadow_mode() {
+    // Observed live PM key shape where Portfolio Margin trading is enabled.
+    let pm_trading_enabled = parse_api_restrictions(
+        r#"{
+            "ipRestrict": true,
+            "enableWithdrawals": false,
+            "enableInternalTransfer": false,
+            "permitsUniversalTransfer": false,
+            "enableReading": true,
+            "enableFutures": false,
+            "enableSpotAndMarginTrading": false,
+            "enablePortfolioMarginTrading": true
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        pm_trading_enabled.assert_shadow_safe(true),
+        Err(PapiRestrictionError::TradingEnabledInReadOnlyMode(
+            "enablePortfolioMarginTrading"
+        ))
+    );
+    assert_eq!(pm_trading_enabled.assert_shadow_safe(false), Ok(()));
+
+    // Withdrawals are always refused, even when require_read_only is false.
+    let with_withdrawals = parse_api_restrictions(
+        r#"{
+            "ipRestrict": true,
+            "enableWithdrawals": true,
+            "enableReading": true,
+            "enableFutures": false,
+            "enableSpotAndMarginTrading": false
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        with_withdrawals.assert_shadow_safe(false),
+        Err(PapiRestrictionError::WithdrawalsEnabled)
+    );
+
+    // Unrestricted IP is always refused.
+    let no_ip_restrict = parse_api_restrictions(
+        r#"{
+            "ipRestrict": false,
+            "enableWithdrawals": false,
+            "enableReading": true,
+            "enableFutures": false,
+            "enableSpotAndMarginTrading": false
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        no_ip_restrict.assert_shadow_safe(true),
+        Err(PapiRestrictionError::IpRestrictionDisabled)
+    );
+
+    // Universal transfer is always refused.
+    let transfer_enabled = parse_api_restrictions(
+        r#"{
+            "ipRestrict": true,
+            "enableWithdrawals": false,
+            "permitsUniversalTransfer": true,
+            "enableReading": true,
+            "enableFutures": false,
+            "enableSpotAndMarginTrading": false
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        transfer_enabled.assert_shadow_safe(false),
+        Err(PapiRestrictionError::TransferEnabled)
+    );
+
+    // Strict read-only IP-restricted key passes Shadow Live guard.
+    let clean_read_only = parse_api_restrictions(
+        r#"{
+            "ipRestrict": true,
+            "enableWithdrawals": false,
+            "enableInternalTransfer": false,
+            "permitsUniversalTransfer": false,
+            "enableReading": true,
+            "enableFutures": false,
+            "enableSpotAndMarginTrading": false,
+            "enablePortfolioMarginTrading": false
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(clean_read_only.assert_shadow_safe(true), Ok(()));
 }
