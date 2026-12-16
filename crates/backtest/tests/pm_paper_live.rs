@@ -447,3 +447,31 @@ fn paper_session_enforces_600s_maker_timeout_and_15s_watchdog_halt() {
     );
     assert_eq!(status.halt_epoch, 1);
 }
+
+#[test]
+fn blueprint_and_dev_eval_docs_reflect_shipped_paper_binary_and_subwallet_remeasurement() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let blueprint = std::fs::read_to_string(manifest_dir.join("../../docs/blueprint-pm-carry.md"))
+        .expect("read docs/blueprint-pm-carry.md");
+    assert!(
+        !blueprint.contains("No live network transport, host daemon binary"),
+        "docs/blueprint-pm-carry.md still claims no live paper binary exists"
+    );
+    assert!(
+        blueprint.contains("pm_paper_live"),
+        "docs/blueprint-pm-carry.md must reference shipped pm_paper_live"
+    );
+
+    let dev_eval = std::fs::read_to_string(
+        manifest_dir.join("../../docs/data/pm1-dev-2023-2025-evaluation.md"),
+    )
+    .expect("read docs/data/pm1-dev-2023-2025-evaluation.md");
+    assert!(
+        dev_eval.contains("Post-`a74a615` Sub-Wallet Borrow Interest Re-Measurement"),
+        "Dev evaluation doc must include post-subwallet re-measurement truth table"
+    );
+    assert!(
+        dev_eval.contains("4,277.84"),
+        "Dev evaluation doc must record observed sub-wallet interest drag for k=1.0, p=3"
+    );
+}
