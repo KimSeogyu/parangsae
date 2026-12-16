@@ -10,6 +10,7 @@ pub mod bar;
 pub mod causal;
 pub mod fixed;
 pub mod instrument_spec;
+pub mod pm_universe;
 pub mod resample;
 pub mod side;
 pub mod symbol;
