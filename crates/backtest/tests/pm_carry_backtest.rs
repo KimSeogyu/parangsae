@@ -9,8 +9,9 @@ use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray, UInt32Array};
 use arrow_schema::{Field, Schema};
 use parangsae_backtest::pm_carry::{
     build_report, load_mark_absences_csv, run_pm_batch, run_pm_carry, trial_count_total,
-    ExitReason, PmAction, PmBatchError, PmBatchRequest, PmCarryStrategyConfig, PmCostModel, PmLeg,
-    PmOverlay, PmSimConfig, PmSimError, PmSimOutput, PmSymbolTape,
+    ExitReason, PmAction, PmBacktestReport, PmBatchError, PmBatchRequest, PmCarryStrategyConfig,
+    PmCostModel, PmGateFailure, PmGatePolicy, PmGateVerdict, PmLeg, PmOverlay, PmSimConfig,
+    PmSimError, PmSimOutput, PmSymbolTape,
 };
 use parangsae_backtest::{FundingStamp, MarkAbsence, UtcDate, HOLDOUT_START_US};
 use parangsae_core::pm_universe::{PmSymbolRule, PmUniverse};
@@ -1074,4 +1075,146 @@ fn write_batch(path: &Path, columns: Vec<(&str, ArrayRef)>) {
         ArrowWriter::try_new(std::fs::File::create(path).unwrap(), schema, None).unwrap();
     writer.write(&batch).unwrap();
     writer.close().unwrap();
+}
+
+fn passing_pm_report() -> PmBacktestReport {
+    PmBacktestReport {
+        initial_usdt: Cash(30_000 * USDT),
+        final_equity: Cash(34_575 * USDT),
+        net_return_bps: 1_525,
+        annualized_return_bps: 740,
+        daily_sharpe_ticks: Some(35_500_000),
+        annual_sharpe_ticks: Some(678_000_000),
+        max_drawdown_bps: 13,
+        max_minute_drawdown_bps: 45,
+        min_uni_mmr_bps: Some(1_100_000),
+        total_funding_net: Cash(5_000 * USDT),
+        total_fees_paid: Cash(425 * USDT),
+        total_interest_paid: Cash(0),
+        n_entries: 18,
+        n_exits: 18,
+        n_maker_timeouts: 0,
+        n_days: 752,
+        n_flat_days: 380,
+        n_low_funding_days: 220,
+        per_symbol_funding_net: BTreeMap::from([
+            (Symbol::new("BTCUSDT").unwrap(), Cash(1_500 * USDT)),
+            (Symbol::new("ETHUSDT").unwrap(), Cash(1_750 * USDT)),
+            (Symbol::new("SOLUSDT").unwrap(), Cash(1_750 * USDT)),
+        ]),
+        per_symbol_fees_paid: BTreeMap::new(),
+        low_funding_regime_return_bps: 0,
+        trial_count_total: 12,
+        psr_z_ticks: Some(900_000_000),
+        dsr_prob_ticks: Some(100_000_000),
+        dsr_threshold_ticks: Some(150_000_000),
+    }
+}
+
+#[test]
+fn pm_gate_verdict_fails_past_dev_draft_k1_p3_on_g4_and_trial_budget() {
+    // Exact observed Dev 2023-2025 draft metrics where k=1.0, p=3 passed Sharpe/MDD/DSR
+    // yet lost 1 bp in the low-funding regime (G4) and exceeded the 13-trial budget (30).
+    let mut report = passing_pm_report();
+    report.low_funding_regime_return_bps = -1;
+    report.trial_count_total = 30;
+
+    let headline_verdict = report.evaluate_gates(&PmGatePolicy::prereg_dev_headline());
+    assert_eq!(
+        headline_verdict,
+        PmGateVerdict::Fail(vec![PmGateFailure::G4LowFundingNegative {
+            return_bps: -1,
+            min_bps: 0,
+        }])
+    );
+    assert_eq!(
+        headline_verdict.to_string(),
+        "FAIL(G4_LOW_FUNDING_NEGATIVE)"
+    );
+
+    let json = report.canonical_json();
+    assert!(
+        json.contains(r#""gate_verdict":{"failures":["G4_LOW_FUNDING_NEGATIVE"],"status":"FAIL"}"#),
+        "canonical_json must embed the machine-checked gate verdict: {json}"
+    );
+
+    let budgeted_verdict =
+        report.evaluate_gates(&PmGatePolicy::prereg_dev_headline().with_max_trials(13));
+    assert_eq!(
+        budgeted_verdict,
+        PmGateVerdict::Fail(vec![
+            PmGateFailure::G4LowFundingNegative {
+                return_bps: -1,
+                min_bps: 0,
+            },
+            PmGateFailure::TrialBudgetExceeded {
+                observed: 30,
+                max_trials: 13,
+            },
+        ])
+    );
+}
+
+#[test]
+fn pm_gate_verdict_enforces_g1_g2_g3_g6_net_return_and_passes_clean_report() {
+    let policy = PmGatePolicy::prereg_dev_headline().with_max_trials(13);
+    let clean = passing_pm_report();
+    assert_eq!(clean.evaluate_gates(&policy), PmGateVerdict::Pass);
+    assert!(clean
+        .canonical_json()
+        .contains(r#""gate_verdict":{"failures":[],"status":"PASS"}"#));
+
+    let mut bad_sharpe = clean.clone();
+    bad_sharpe.annual_sharpe_ticks = Some(149_999_999);
+    assert_eq!(
+        bad_sharpe.evaluate_gates(&policy),
+        PmGateVerdict::Fail(vec![PmGateFailure::G1SharpeBelowFloor {
+            annual_sharpe_ticks: Some(149_999_999),
+            min_ticks: 150_000_000,
+        }])
+    );
+
+    let mut bad_mdd = clean.clone();
+    bad_mdd.max_drawdown_bps = 501;
+    assert_eq!(
+        bad_mdd.evaluate_gates(&policy),
+        PmGateVerdict::Fail(vec![PmGateFailure::G2DrawdownExceeded {
+            max_drawdown_bps: 501,
+            max_allowed_bps: 500,
+        }])
+    );
+
+    let mut bad_dsr = clean.clone();
+    bad_dsr.dsr_prob_ticks = Some(95_000_000);
+    assert_eq!(
+        bad_dsr.evaluate_gates(&policy),
+        PmGateVerdict::Fail(vec![PmGateFailure::G3DsrBelowFloor {
+            dsr_prob_ticks: Some(95_000_000),
+            min_ticks: 95_000_000,
+        }])
+    );
+
+    let mut concentrated = clean.clone();
+    concentrated.per_symbol_funding_net = BTreeMap::from([
+        (Symbol::new("BTCUSDT").unwrap(), Cash(6_001 * USDT)),
+        (Symbol::new("ETHUSDT").unwrap(), Cash(2_000 * USDT)),
+        (Symbol::new("SOLUSDT").unwrap(), Cash(1_999 * USDT)),
+    ]);
+    assert_eq!(
+        concentrated.evaluate_gates(&policy),
+        PmGateVerdict::Fail(vec![PmGateFailure::G6FundingConcentration {
+            symbol: Some(Symbol::new("BTCUSDT").unwrap()),
+            share_bps: 6_001,
+            max_share_bps: 6_000,
+        }])
+    );
+
+    let mut non_positive = clean;
+    non_positive.net_return_bps = 0;
+    assert_eq!(
+        non_positive.evaluate_gates(&policy),
+        PmGateVerdict::Fail(vec![PmGateFailure::NonPositiveNetReturn {
+            net_return_bps: 0,
+        }])
+    );
 }

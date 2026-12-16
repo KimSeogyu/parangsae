@@ -5,6 +5,7 @@
 //! end-of-day equity, with the initial cash as the first level.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::path::Path;
 
 use parangsae_core::{Symbol, SCALE};
@@ -18,6 +19,139 @@ use crate::stats::{deflated_sharpe, dsr_hurdle_sr_ann, skew_kurt, sr_var_ann_tic
 use crate::trial_log::{distinct_trial_count, TrialError};
 
 const TICKS_PER_BP: i128 = 10_000;
+const PREREG_G1_MIN_SHARPE_TICKS: i64 = 150_000_000;
+const PREREG_G2_MAX_MDD_BPS: i64 = 500;
+const PREREG_G3_MIN_DSR_TICKS: i64 = 95_000_000;
+const PREREG_G4_MIN_LOW_FUNDING_BPS: i64 = 0;
+const PREREG_G6_MAX_SYMBOL_SHARE_BPS: u64 = 6_000;
+
+/// Machine-checked promotion gate thresholds from
+/// `research/prereg/2026-12-16-pm-multisymbol-carry.md` section 8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PmGatePolicy {
+    pub min_net_return_bps: i64,
+    pub min_annual_sharpe_ticks: i64,
+    pub max_daily_drawdown_bps: i64,
+    pub min_dsr_prob_ticks: i64,
+    pub min_low_funding_return_bps: i64,
+    pub max_symbol_funding_share_bps: u64,
+    pub max_trials: Option<u64>,
+}
+
+impl PmGatePolicy {
+    /// Headline Dev OOS thresholds (G1..G4, G6, positive net return).
+    pub const fn prereg_dev_headline() -> Self {
+        Self {
+            min_net_return_bps: 1,
+            min_annual_sharpe_ticks: PREREG_G1_MIN_SHARPE_TICKS,
+            max_daily_drawdown_bps: PREREG_G2_MAX_MDD_BPS,
+            min_dsr_prob_ticks: PREREG_G3_MIN_DSR_TICKS,
+            min_low_funding_return_bps: PREREG_G4_MIN_LOW_FUNDING_BPS,
+            max_symbol_funding_share_bps: PREREG_G6_MAX_SYMBOL_SHARE_BPS,
+            max_trials: None,
+        }
+    }
+
+    /// Attaches a hard trial-budget ceiling (`trial_count_total <= max_trials`).
+    pub const fn with_max_trials(mut self, max_trials: u64) -> Self {
+        self.max_trials = Some(max_trials);
+        self
+    }
+}
+
+/// Specific prereg promotion gate failure detected on a [`PmBacktestReport`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PmGateFailure {
+    NonPositiveNetReturn {
+        net_return_bps: i64,
+    },
+    G1SharpeBelowFloor {
+        annual_sharpe_ticks: Option<i64>,
+        min_ticks: i64,
+    },
+    G2DrawdownExceeded {
+        max_drawdown_bps: i64,
+        max_allowed_bps: i64,
+    },
+    G3DsrBelowFloor {
+        dsr_prob_ticks: Option<i64>,
+        min_ticks: i64,
+    },
+    G4LowFundingNegative {
+        return_bps: i64,
+        min_bps: i64,
+    },
+    G6FundingConcentration {
+        symbol: Option<Symbol>,
+        share_bps: u64,
+        max_share_bps: u64,
+    },
+    TrialBudgetExceeded {
+        observed: u64,
+        max_trials: u64,
+    },
+}
+
+impl PmGateFailure {
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::NonPositiveNetReturn { .. } => "NON_POSITIVE_NET_RETURN",
+            Self::G1SharpeBelowFloor { .. } => "G1_SHARPE_BELOW_FLOOR",
+            Self::G2DrawdownExceeded { .. } => "G2_DRAWDOWN_EXCEEDED",
+            Self::G3DsrBelowFloor { .. } => "G3_DSR_BELOW_FLOOR",
+            Self::G4LowFundingNegative { .. } => "G4_LOW_FUNDING_NEGATIVE",
+            Self::G6FundingConcentration { .. } => "G6_FUNDING_CONCENTRATION",
+            Self::TrialBudgetExceeded { .. } => "TRIAL_BUDGET_EXCEEDED",
+        }
+    }
+}
+
+/// Machine-checked outcome of evaluating a [`PmBacktestReport`] against a [`PmGatePolicy`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PmGateVerdict {
+    Pass,
+    Fail(Vec<PmGateFailure>),
+}
+
+impl PmGateVerdict {
+    pub const fn is_pass(&self) -> bool {
+        matches!(self, Self::Pass)
+    }
+
+    pub fn failures(&self) -> &[PmGateFailure] {
+        match self {
+            Self::Pass => &[],
+            Self::Fail(failures) => failures,
+        }
+    }
+
+    pub fn to_json_value(&self) -> Value {
+        let codes: Vec<&'static str> = self.failures().iter().map(PmGateFailure::code).collect();
+        let status = if self.is_pass() { "PASS" } else { "FAIL" };
+        json!({
+            "failures": codes,
+            "status": status,
+        })
+    }
+}
+
+impl fmt::Display for PmGateVerdict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pass => f.write_str("PASS"),
+            Self::Fail(failures) => {
+                f.write_str("FAIL(")?;
+                for (index, failure) in failures.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str(",")?;
+                    }
+                    f.write_str(failure.code())?;
+                }
+                f.write_str(")")
+            }
+        }
+    }
+}
 
 /// One run's figures. `n_days` is the sample size `T`; `trial_count_total`
 /// is the DSR denominator `N`, distinct `run_id`s (plus legacy exploratory
@@ -128,6 +262,90 @@ pub fn build_report(
 }
 
 impl PmBacktestReport {
+    /// Evaluates every numerical promotion gate against `policy`.
+    pub fn evaluate_gates(&self, policy: &PmGatePolicy) -> PmGateVerdict {
+        let mut failures = Vec::new();
+        if self.net_return_bps < policy.min_net_return_bps {
+            failures.push(PmGateFailure::NonPositiveNetReturn {
+                net_return_bps: self.net_return_bps,
+            });
+        }
+        if !self
+            .annual_sharpe_ticks
+            .is_some_and(|sharpe| sharpe >= policy.min_annual_sharpe_ticks)
+        {
+            failures.push(PmGateFailure::G1SharpeBelowFloor {
+                annual_sharpe_ticks: self.annual_sharpe_ticks,
+                min_ticks: policy.min_annual_sharpe_ticks,
+            });
+        }
+        if self.max_drawdown_bps > policy.max_daily_drawdown_bps {
+            failures.push(PmGateFailure::G2DrawdownExceeded {
+                max_drawdown_bps: self.max_drawdown_bps,
+                max_allowed_bps: policy.max_daily_drawdown_bps,
+            });
+        }
+        if !self
+            .dsr_prob_ticks
+            .is_some_and(|prob| prob > policy.min_dsr_prob_ticks)
+        {
+            failures.push(PmGateFailure::G3DsrBelowFloor {
+                dsr_prob_ticks: self.dsr_prob_ticks,
+                min_ticks: policy.min_dsr_prob_ticks,
+            });
+        }
+        if self.low_funding_regime_return_bps < policy.min_low_funding_return_bps {
+            failures.push(PmGateFailure::G4LowFundingNegative {
+                return_bps: self.low_funding_regime_return_bps,
+                min_bps: policy.min_low_funding_return_bps,
+            });
+        }
+        let mut positive_funding_sum = 0i128;
+        for cash in self.per_symbol_funding_net.values() {
+            if cash.0 > 0 {
+                positive_funding_sum += i128::from(cash.0);
+            }
+        }
+        if positive_funding_sum <= 0 {
+            failures.push(PmGateFailure::G6FundingConcentration {
+                symbol: None,
+                share_bps: 10_000,
+                max_share_bps: policy.max_symbol_funding_share_bps,
+            });
+        } else {
+            for (symbol, cash) in &self.per_symbol_funding_net {
+                if cash.0 <= 0 {
+                    continue;
+                }
+                let scaled = i128::from(cash.0) * TICKS_PER_BP;
+                if scaled > positive_funding_sum * i128::from(policy.max_symbol_funding_share_bps) {
+                    // Round up so share_bps never understates concentration.
+                    let share_bps =
+                        u64::try_from((scaled + positive_funding_sum - 1) / positive_funding_sum)
+                            .unwrap_or(10_000);
+                    failures.push(PmGateFailure::G6FundingConcentration {
+                        symbol: Some(symbol.clone()),
+                        share_bps,
+                        max_share_bps: policy.max_symbol_funding_share_bps,
+                    });
+                }
+            }
+        }
+        if let Some(max_trials) = policy.max_trials {
+            if self.trial_count_total > max_trials {
+                failures.push(PmGateFailure::TrialBudgetExceeded {
+                    observed: self.trial_count_total,
+                    max_trials,
+                });
+            }
+        }
+        if failures.is_empty() {
+            PmGateVerdict::Pass
+        } else {
+            PmGateVerdict::Fail(failures)
+        }
+    }
+
     /// Compact JSON with keys in byte order. Every number is an integer.
     pub fn canonical_json(&self) -> String {
         let cash_map = |map: &BTreeMap<Symbol, Cash>| {
@@ -137,6 +355,9 @@ impl PmBacktestReport {
             }
             Value::Object(out)
         };
+        let gate_verdict = self
+            .evaluate_gates(&PmGatePolicy::prereg_dev_headline())
+            .to_json_value();
         json!({
             "annual_sharpe_ticks": self.annual_sharpe_ticks,
             "annualized_return_bps": self.annualized_return_bps,
@@ -144,6 +365,7 @@ impl PmBacktestReport {
             "dsr_prob_ticks": self.dsr_prob_ticks,
             "dsr_threshold_ticks": self.dsr_threshold_ticks,
             "final_equity": self.final_equity.0,
+            "gate_verdict": gate_verdict,
             "initial_usdt": self.initial_usdt.0,
             "low_funding_regime_return_bps": self.low_funding_regime_return_bps,
             "max_drawdown_bps": self.max_drawdown_bps,
