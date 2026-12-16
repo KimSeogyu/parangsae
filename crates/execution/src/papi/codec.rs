@@ -14,6 +14,9 @@ const MAX_RECV_WINDOW_MS: u32 = 60_000;
 const MAX_JSON_BYTES: usize = 1_048_576;
 const API_KEY_HEADER_NAME: &str = "X-MBX-APIKEY";
 const TICKS_PER_BPS_RATIO: i64 = 10_000;
+/// Binance `/papi/v1/account` sentinel (`"99999999"`, scale `10^8`) returned
+/// for `uniMMR` when `accountMaintMargin == 0`.
+const BINANCE_UNI_MMR_INFINITE_TICKS: i64 = 9_999_999_900_000_000;
 
 /// HTTP methods supported by the read-only and cancel-all `/papi/v1` codec.
 ///
@@ -499,20 +502,31 @@ pub fn parse_papi_account(json: &str) -> Result<PapiAccountSnapshot, PapiCodecEr
         parse_non_negative_decimal(&wire.total_maint_margin, "accountMaintMargin")?;
     let account_status = PapiAccountStatus::parse(&wire.account_status)?;
 
-    let uni_mmr_bps = match wire.uni_mmr.as_deref() {
-        None | Some("") => {
-            if total_maint_margin_ticks == 0 {
-                None
-            } else {
-                return Err(PapiCodecError::InvalidField("uniMMR"));
+    let uni_mmr_bps = if total_maint_margin_ticks == 0 {
+        match wire.uni_mmr.as_deref() {
+            None | Some("") => None,
+            Some(raw) => {
+                let ratio_ticks = parse_non_negative_decimal(raw, "uniMMR")?;
+                if ratio_ticks == 0 || ratio_ticks == BINANCE_UNI_MMR_INFINITE_TICKS {
+                    None
+                } else {
+                    return Err(PapiCodecError::InvalidField("uniMMR"));
+                }
             }
         }
-        Some(raw) => {
-            let ratio_ticks = parse_non_negative_decimal(raw, "uniMMR")?;
-            // Floor conservatively so uniMMR is never overstated.
-            let bps = u64::try_from(ratio_ticks / TICKS_PER_BPS_RATIO)
-                .map_err(|_| PapiCodecError::DecimalOverflow)?;
-            Some(bps)
+    } else {
+        match wire.uni_mmr.as_deref() {
+            None | Some("") => return Err(PapiCodecError::InvalidField("uniMMR")),
+            Some(raw) => {
+                let ratio_ticks = parse_non_negative_decimal(raw, "uniMMR")?;
+                if ratio_ticks >= BINANCE_UNI_MMR_INFINITE_TICKS {
+                    return Err(PapiCodecError::InvalidField("uniMMR"));
+                }
+                // Floor conservatively so uniMMR is never overstated.
+                let bps = u64::try_from(ratio_ticks / TICKS_PER_BPS_RATIO)
+                    .map_err(|_| PapiCodecError::DecimalOverflow)?;
+                Some(bps)
+            }
         }
     };
 
@@ -587,6 +601,127 @@ pub fn parse_papi_um_positions(json: &str) -> Result<Vec<PapiUmPosition>, PapiCo
         });
     }
     Ok(out)
+}
+
+/// Parsed API key capability flags from `GET /sapi/v1/account/apiRestrictions`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PapiApiRestrictions {
+    pub ip_restrict: bool,
+    pub enable_reading: bool,
+    pub enable_withdrawals: bool,
+    pub enable_internal_transfer: bool,
+    pub permits_universal_transfer: bool,
+    pub enable_spot_and_margin_trading: bool,
+    pub enable_futures: bool,
+    pub enable_portfolio_margin_trading: bool,
+}
+
+/// Violation reported by [`PapiApiRestrictions::assert_shadow_safe`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PapiRestrictionError {
+    WithdrawalsEnabled,
+    IpRestrictionDisabled,
+    ReadingDisabled,
+    TransferEnabled,
+    TradingEnabledInReadOnlyMode(&'static str),
+}
+
+impl fmt::Display for PapiRestrictionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WithdrawalsEnabled => f.write_str("API key must not enable withdrawals"),
+            Self::IpRestrictionDisabled => {
+                f.write_str("API key must enforce IP allowlist restriction")
+            }
+            Self::ReadingDisabled => f.write_str("API key must enable reading"),
+            Self::TransferEnabled => f.write_str("API key must not enable fund transfers"),
+            Self::TradingEnabledInReadOnlyMode(flag) => {
+                write!(
+                    f,
+                    "read-only shadow mode refuses trading permission: {flag}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for PapiRestrictionError {}
+
+impl PapiApiRestrictions {
+    /// Verifies that the API key satisfies Shadow Live hygiene rules.
+    ///
+    /// Withdrawals, unrestricted IPs, disabled reading, and transfer flags are
+    /// always refused. When `require_read_only` is `true`, every trading flag
+    /// (`enablePortfolioMarginTrading`, `enableFutures`,
+    /// `enableSpotAndMarginTrading`) is also refused.
+    pub const fn assert_shadow_safe(
+        &self,
+        require_read_only: bool,
+    ) -> Result<(), PapiRestrictionError> {
+        if self.enable_withdrawals {
+            return Err(PapiRestrictionError::WithdrawalsEnabled);
+        }
+        if !self.ip_restrict {
+            return Err(PapiRestrictionError::IpRestrictionDisabled);
+        }
+        if !self.enable_reading {
+            return Err(PapiRestrictionError::ReadingDisabled);
+        }
+        if self.enable_internal_transfer || self.permits_universal_transfer {
+            return Err(PapiRestrictionError::TransferEnabled);
+        }
+        if require_read_only {
+            if self.enable_portfolio_margin_trading {
+                return Err(PapiRestrictionError::TradingEnabledInReadOnlyMode(
+                    "enablePortfolioMarginTrading",
+                ));
+            }
+            if self.enable_futures {
+                return Err(PapiRestrictionError::TradingEnabledInReadOnlyMode(
+                    "enableFutures",
+                ));
+            }
+            if self.enable_spot_and_margin_trading {
+                return Err(PapiRestrictionError::TradingEnabledInReadOnlyMode(
+                    "enableSpotAndMarginTrading",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireApiRestrictions {
+    ip_restrict: bool,
+    enable_reading: bool,
+    enable_withdrawals: bool,
+    #[serde(default)]
+    enable_internal_transfer: bool,
+    #[serde(default)]
+    permits_universal_transfer: bool,
+    enable_spot_and_margin_trading: bool,
+    enable_futures: bool,
+    #[serde(default)]
+    enable_portfolio_margin_trading: bool,
+}
+
+/// Parses a `GET /sapi/v1/account/apiRestrictions` JSON payload.
+pub fn parse_api_restrictions(json: &str) -> Result<PapiApiRestrictions, PapiCodecError> {
+    check_payload_len(json)?;
+    let wire: WireApiRestrictions =
+        serde_json::from_str(json).map_err(|_| PapiCodecError::InvalidJson)?;
+    Ok(PapiApiRestrictions {
+        ip_restrict: wire.ip_restrict,
+        enable_reading: wire.enable_reading,
+        enable_withdrawals: wire.enable_withdrawals,
+        enable_internal_transfer: wire.enable_internal_transfer,
+        permits_universal_transfer: wire.permits_universal_transfer,
+        enable_spot_and_margin_trading: wire.enable_spot_and_margin_trading,
+        enable_futures: wire.enable_futures,
+        enable_portfolio_margin_trading: wire.enable_portfolio_margin_trading,
+    })
 }
 
 fn check_payload_len(json: &str) -> Result<(), PapiCodecError> {
