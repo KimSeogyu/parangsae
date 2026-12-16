@@ -1,0 +1,2247 @@
+{
+  "classification": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+  "status": "ISSUES",
+  "date_utc": "2026-12-16",
+  "base_sha": "f512be6d505ded3c94b925de64e4666680b73f09",
+  "prereg_draft": {
+    "path": "research/prereg/2026-12-16-pm-multisymbol-carry.md",
+    "sha256": "cfea9b9bc36453d4cff3ca6da8609e2e19e5cebe09e8feb4233d606677d0980a",
+    "status": "DRAFT_PRE_OUTCOME_UNFROZEN"
+  },
+  "production_trials_log_modified": false,
+  "pilot_trials_log_rows": 48,
+  "universe": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT"
+  ],
+  "initial_usdt": 30000,
+  "fixed_pins": {
+    "trailing_funding_window_hours": 72,
+    "max_symbol_weight_bps": 3500,
+    "min_usdt_buffer_bps": 1500,
+    "maker_timeout_seconds": 600,
+    "perp_maker_fee_bps": 1.8,
+    "spot_taker_fee_bps": 7.5,
+    "negative_usdt_hourly_rate_ticks": 2283,
+    "extra_collateral_haircut_bps": 500
+  },
+  "data_ingest": {
+    "source": "data.binance.vision",
+    "temp_data_dir": "/tmp/parangsae-pm1-pilot/data",
+    "temp_data_dir_deleted": true,
+    "disk_size_before_delete": "167M",
+    "manifest_archives_total": 660,
+    "verify_full": {
+      "exit_code": 0,
+      "archives_in_scope": 660,
+      "archives_total": 660,
+      "gaps_reported": 0,
+      "conflicts_reported": 0,
+      "faults_reported": 0,
+      "elapsed_seconds": 5
+    },
+    "verify_filtered_gap_partition": {
+      "filter": "symbol=BTCUSDT dataset=mark-price-kline days=2024-08-12..2024-08-12",
+      "exit_code": 0,
+      "archives_in_scope": 2,
+      "gaps_reported": 0,
+      "faults_reported": 0
+    },
+    "windows": {
+      "window_a_2024_02_27_to_2024_03_31": {
+        "days": 34,
+        "expected_1m_bars_per_symbol": 48960,
+        "expected_funding_settlements_per_symbol": 102,
+        "datasets": {
+          "funding-rate": {
+            "exit_code": 0,
+            "rows_inserted_per_symbol": 102,
+            "rows_unchanged_per_symbol": 0,
+            "gaps_per_symbol": 0,
+            "conflicts": 0,
+            "faults": 0,
+            "archives_per_symbol": 2,
+            "elapsed_seconds": 3
+          },
+          "um-kline": {
+            "exit_code": 0,
+            "rows_inserted_per_symbol": 48960,
+            "rows_unchanged_per_symbol": 48960,
+            "gaps_per_symbol": 0,
+            "conflicts": 0,
+            "faults": 0,
+            "archives_per_symbol": 36,
+            "elapsed_seconds": 65
+          },
+          "spot-kline": {
+            "exit_code": 0,
+            "rows_inserted_per_symbol": 48960,
+            "rows_unchanged_per_symbol": 48960,
+            "gaps_per_symbol": 0,
+            "conflicts": 0,
+            "faults": 0,
+            "archives_per_symbol": 36,
+            "elapsed_seconds": 70
+          },
+          "mark-price-kline": {
+            "exit_code": 0,
+            "rows_inserted_per_symbol": 48960,
+            "rows_unchanged_per_symbol": 48960,
+            "gaps_per_symbol": 0,
+            "conflicts": 0,
+            "faults": 0,
+            "archives_per_symbol": 36,
+            "elapsed_seconds": 67
+          }
+        }
+      },
+      "window_b_2024_07_29_to_2024_08_31": {
+        "days": 34,
+        "expected_1m_bars_per_symbol": 48960,
+        "expected_funding_settlements_per_symbol": 102,
+        "datasets": {
+          "funding-rate": {
+            "exit_code": 0,
+            "rows_inserted_per_symbol": 102,
+            "rows_unchanged_per_symbol": 0,
+            "gaps_per_symbol": 0,
+            "conflicts": 0,
+            "faults": 0,
+            "archives_per_symbol": 2,
+            "elapsed_seconds": 2
+          },
+          "um-kline": {
+            "exit_code": 0,
+            "rows_inserted_per_symbol": 48960,
+            "rows_unchanged_per_symbol": 48960,
+            "gaps_per_symbol": 0,
+            "conflicts": 0,
+            "faults": 0,
+            "archives_per_symbol": 36,
+            "elapsed_seconds": 66
+          },
+          "spot-kline": {
+            "exit_code": 0,
+            "rows_inserted_per_symbol": 48960,
+            "rows_unchanged_per_symbol": 48960,
+            "gaps_per_symbol": 0,
+            "conflicts": 0,
+            "faults": 0,
+            "archives_per_symbol": 36,
+            "elapsed_seconds": 67
+          },
+          "mark-price-kline": {
+            "exit_code": 1,
+            "rows_inserted_per_symbol": 48958,
+            "rows_unchanged_per_symbol": 48958,
+            "gaps_per_symbol": 1,
+            "conflicts": 0,
+            "faults": 0,
+            "archives_per_symbol": 36,
+            "elapsed_seconds": 67,
+            "first_fault": "grid missing slots 1723456920000000..=1723456980000000",
+            "missing_utc_minutes": [
+              "2024-08-12T10:02:00Z",
+              "2024-08-12T10:03:00Z"
+            ],
+            "affected_symbols": [
+              "BTCUSDT",
+              "ETHUSDT",
+              "SOLUSDT"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "observed_regime_stats": {
+    "window_a_2024_02_27_to_2024_03_31": {
+      "settlements_per_symbol": 102,
+      "cadence_hours": 8,
+      "symbols": {
+        "BTCUSDT": {
+          "spot_open": 54476.48,
+          "spot_close": 71280.01,
+          "spot_return_pct": 30.85,
+          "nonpositive_settlements": 0,
+          "sum_funding_bps": 357.53,
+          "mean_funding_bps": 3.505,
+          "simple_apr_pct": 38.38,
+          "min_funding_bps": 1,
+          "max_funding_bps": 8.815,
+          "max_72h_sum_bps": 57.59,
+          "min_72h_sum_bps": 3.23
+        },
+        "ETHUSDT": {
+          "spot_open": 3175.95,
+          "spot_close": 3645.29,
+          "spot_return_pct": 14.78,
+          "nonpositive_settlements": 0,
+          "sum_funding_bps": 366.78,
+          "mean_funding_bps": 3.596,
+          "simple_apr_pct": 39.38,
+          "min_funding_bps": 1,
+          "max_funding_bps": 10.172,
+          "max_72h_sum_bps": 56.15,
+          "min_72h_sum_bps": 2.86
+        },
+        "SOLUSDT": {
+          "spot_open": 109.9,
+          "spot_close": 202.45,
+          "spot_return_pct": 84.21,
+          "nonpositive_settlements": 0,
+          "sum_funding_bps": 451.92,
+          "mean_funding_bps": 4.431,
+          "simple_apr_pct": 48.51,
+          "min_funding_bps": 1,
+          "max_funding_bps": 11.926,
+          "max_72h_sum_bps": 77.35,
+          "min_72h_sum_bps": 6.02
+        }
+      }
+    },
+    "window_b_2024_07_29_to_2024_08_31": {
+      "settlements_per_symbol": 102,
+      "cadence_hours": 8,
+      "symbols": {
+        "BTCUSDT": {
+          "spot_open": 68249.88,
+          "spot_close": 58973.99,
+          "spot_return_pct": -13.59,
+          "nonpositive_settlements": 37,
+          "sum_funding_bps": 17.58,
+          "mean_funding_bps": 0.172,
+          "simple_apr_pct": 1.89,
+          "min_funding_bps": -1.123,
+          "max_funding_bps": 1,
+          "max_72h_sum_bps": 9.22,
+          "min_72h_sum_bps": -3.94
+        },
+        "ETHUSDT": {
+          "spot_open": 3270.16,
+          "spot_close": 2513.01,
+          "spot_return_pct": -23.15,
+          "nonpositive_settlements": 33,
+          "sum_funding_bps": 23.59,
+          "mean_funding_bps": 0.231,
+          "simple_apr_pct": 2.53,
+          "min_funding_bps": -1.067,
+          "max_funding_bps": 1,
+          "max_72h_sum_bps": 9.82,
+          "min_72h_sum_bps": -3.81
+        },
+        "SOLUSDT": {
+          "spot_open": 184.91,
+          "spot_close": 135.35,
+          "spot_return_pct": -26.8,
+          "nonpositive_settlements": 32,
+          "sum_funding_bps": 25.55,
+          "mean_funding_bps": 0.251,
+          "simple_apr_pct": 2.74,
+          "min_funding_bps": -1.029,
+          "max_funding_bps": 1,
+          "max_72h_sum_bps": 8.94,
+          "min_72h_sum_bps": -3.01
+        }
+      }
+    }
+  },
+  "runs": [
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_a_bull_34d_with_72h_warmup",
+      "segment": "2024-02-27..=2024-03-31",
+      "run_id": "pm1-0a534d2cacfd-2024-02-27-2024-03-31-a1",
+      "config_id_prefix": "0a534d2cacfd",
+      "attempt": 1,
+      "config": {
+        "entry_multiple_bps": 15000,
+        "entry_multiple_k": 1.5,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "headline",
+        "c_rt_bps": 22.6,
+        "taker_slippage_bps": 2
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "922d6df5692f9692abedb052c3cf142d86be5fffb74495357f0cd2d4eec7cf18",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": 2719424956,
+        "annualized_return_bps": 3564,
+        "daily_sharpe_ticks": 142341207,
+        "dsr_prob_ticks": null,
+        "dsr_threshold_ticks": null,
+        "final_equity": 3099649904908,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 4,
+        "max_minute_drawdown_bps": 80,
+        "min_uni_mmr_bps": 1299428,
+        "n_days": 34,
+        "n_entries": 3,
+        "n_exits": 0,
+        "n_flat_days": 2,
+        "n_low_funding_days": 1,
+        "n_maker_timeouts": 1,
+        "net_return_bps": 332,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 695608889,
+          "ETHUSDT": 700176490,
+          "SOLUSDT": 967765504
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 25683572279,
+          "ETHUSDT": 26195555183,
+          "SOLUSDT": 53768787175
+        },
+        "psr_z_ticks": 673815639,
+        "total_fees_paid": 2363550883,
+        "total_funding_net": 105647914637,
+        "total_interest_paid": 0,
+        "trial_count_total": 1
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30996.49904908,
+        "net_pnl_usdt": 996.49904908,
+        "net_return_pct": 3.32,
+        "annualized_return_pct": 35.64,
+        "daily_sharpe": 1.42341207,
+        "annual_sharpe": 27.19424956,
+        "max_drawdown_pct": 0.04,
+        "max_minute_drawdown_pct": 0.8,
+        "min_uni_mmr_x": 129.9428,
+        "total_funding_net_usdt": 1056.47914637,
+        "total_fees_paid_usdt": 23.63550883,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": -36.34458846,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 256.83572279,
+          "ETHUSDT": 261.95555183,
+          "SOLUSDT": 537.68787175
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 6.95608889,
+          "ETHUSDT": 7.0017649,
+          "SOLUSDT": 9.67765504
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 24.31,
+          "ETHUSDT": 24.8,
+          "SOLUSDT": 50.89
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_a_bull_34d_with_72h_warmup",
+      "segment": "2024-02-27..=2024-03-31",
+      "run_id": "pm1-3e669d08945f-2024-02-27-2024-03-31-a1",
+      "config_id_prefix": "3e669d08945f",
+      "attempt": 1,
+      "config": {
+        "entry_multiple_bps": 15000,
+        "entry_multiple_k": 1.5,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "stress",
+        "c_rt_bps": 28.6,
+        "taker_slippage_bps": 5
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "285db82f067f71c6c693adda05a860efa371c720cdfe1da0cb32b3191bb50f61",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": 2635043452,
+        "annualized_return_bps": 3542,
+        "daily_sharpe_ticks": 137924478,
+        "dsr_prob_ticks": 100000000,
+        "dsr_threshold_ticks": 584200150,
+        "final_equity": 3098887060436,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 7,
+        "max_minute_drawdown_bps": 80,
+        "min_uni_mmr_bps": 1299053,
+        "n_days": 34,
+        "n_entries": 3,
+        "n_exits": 0,
+        "n_flat_days": 2,
+        "n_low_funding_days": 1,
+        "n_maker_timeouts": 1,
+        "net_return_bps": 330,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 695777132,
+          "ETHUSDT": 700345856,
+          "SOLUSDT": 967999599
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 25683572279,
+          "ETHUSDT": 26195555183,
+          "SOLUSDT": 53768787175
+        },
+        "psr_z_ticks": 608056343,
+        "total_fees_paid": 2364122587,
+        "total_funding_net": 105647914637,
+        "total_interest_paid": 0,
+        "trial_count_total": 3
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30988.87060436,
+        "net_pnl_usdt": 988.87060436,
+        "net_return_pct": 3.3,
+        "annualized_return_pct": 35.42,
+        "daily_sharpe": 1.37924478,
+        "annual_sharpe": 26.35043452,
+        "max_drawdown_pct": 0.07,
+        "max_minute_drawdown_pct": 0.8,
+        "min_uni_mmr_x": 129.9053,
+        "total_funding_net_usdt": 1056.47914637,
+        "total_fees_paid_usdt": 23.64122587,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": -43.96731614,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 256.83572279,
+          "ETHUSDT": 261.95555183,
+          "SOLUSDT": 537.68787175
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 6.95777132,
+          "ETHUSDT": 7.00345856,
+          "SOLUSDT": 9.67999599
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 24.31,
+          "ETHUSDT": 24.8,
+          "SOLUSDT": 50.89
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_a_bull_34d_with_72h_warmup",
+      "segment": "2024-02-27..=2024-03-31",
+      "run_id": "pm1-dca465c5207e-2024-02-27-2024-03-31-a1",
+      "config_id_prefix": "dca465c5207e",
+      "attempt": 1,
+      "config": {
+        "entry_multiple_bps": 10000,
+        "entry_multiple_k": 1,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "headline",
+        "c_rt_bps": 22.6,
+        "taker_slippage_bps": 2
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "8caaadc7529713bc919a0f3590a95b1d8ce1d7720d16d79b0ac3ba74a74bd7a2",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": 2248129559,
+        "annualized_return_bps": 3886,
+        "daily_sharpe_ticks": 117672479,
+        "dsr_prob_ticks": 99973876,
+        "dsr_threshold_ticks": 722855627,
+        "final_equity": 3108477068531,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 21,
+        "max_minute_drawdown_bps": 83,
+        "min_uni_mmr_bps": 1199807,
+        "n_days": 34,
+        "n_entries": 3,
+        "n_exits": 0,
+        "n_flat_days": 1,
+        "n_low_funding_days": 1,
+        "n_maker_timeouts": 1,
+        "net_return_bps": 362,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 698609095,
+          "ETHUSDT": 698715464,
+          "SOLUSDT": 970247848
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 26992288004,
+          "ETHUSDT": 27594153442,
+          "SOLUSDT": 61343408940
+        },
+        "psr_z_ticks": 356352649,
+        "total_fees_paid": 2367572407,
+        "total_funding_net": 115929850386,
+        "total_interest_paid": 0,
+        "trial_count_total": 5
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 31084.77068531,
+        "net_pnl_usdt": 1084.77068531,
+        "net_return_pct": 3.62,
+        "annualized_return_pct": 38.86,
+        "daily_sharpe": 1.17672479,
+        "annual_sharpe": 22.48129559,
+        "max_drawdown_pct": 0.21,
+        "max_minute_drawdown_pct": 0.83,
+        "min_uni_mmr_x": 119.9807,
+        "total_funding_net_usdt": 1159.29850386,
+        "total_fees_paid_usdt": 23.67572407,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": -50.85209448,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 269.92288004,
+          "ETHUSDT": 275.94153442,
+          "SOLUSDT": 613.4340894
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 6.98609095,
+          "ETHUSDT": 6.98715464,
+          "SOLUSDT": 9.70247848
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 23.28,
+          "ETHUSDT": 23.8,
+          "SOLUSDT": 52.91
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_a_bull_34d_with_72h_warmup",
+      "segment": "2024-02-27..=2024-03-31",
+      "run_id": "pm1-50ebfe2c7f78-2024-02-27-2024-03-31-a1",
+      "config_id_prefix": "50ebfe2c7f78",
+      "attempt": 1,
+      "config": {
+        "entry_multiple_bps": 10000,
+        "entry_multiple_k": 1,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "stress",
+        "c_rt_bps": 28.6,
+        "taker_slippage_bps": 5
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "fe244c28ddb351eca2349c231576033709b1b1a935f54664ce9d600211560b24",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": 2165353291,
+        "annualized_return_bps": 3853,
+        "daily_sharpe_ticks": 113339771,
+        "dsr_prob_ticks": 99924324,
+        "dsr_threshold_ticks": 768101393,
+        "final_equity": 3107700775209,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 23,
+        "max_minute_drawdown_bps": 83,
+        "min_uni_mmr_bps": 1199569,
+        "n_days": 34,
+        "n_entries": 3,
+        "n_exits": 0,
+        "n_flat_days": 1,
+        "n_low_funding_days": 1,
+        "n_maker_timeouts": 1,
+        "net_return_bps": 359,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 698778124,
+          "ETHUSDT": 698565615,
+          "SOLUSDT": 970482563
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 26992288004,
+          "ETHUSDT": 27581564872,
+          "SOLUSDT": 61343408940
+        },
+        "psr_z_ticks": 327704066,
+        "total_fees_paid": 2367826302,
+        "total_funding_net": 115917261816,
+        "total_interest_paid": 0,
+        "trial_count_total": 7
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 31077.00775209,
+        "net_pnl_usdt": 1077.00775209,
+        "net_return_pct": 3.59,
+        "annualized_return_pct": 38.53,
+        "daily_sharpe": 1.13339771,
+        "annual_sharpe": 21.65353291,
+        "max_drawdown_pct": 0.23,
+        "max_minute_drawdown_pct": 0.83,
+        "min_uni_mmr_x": 119.9569,
+        "total_funding_net_usdt": 1159.17261816,
+        "total_fees_paid_usdt": 23.67826302,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": -58.48660305,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 269.92288004,
+          "ETHUSDT": 275.81564872,
+          "SOLUSDT": 613.4340894
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 6.98778124,
+          "ETHUSDT": 6.98565615,
+          "SOLUSDT": 9.70482563
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 23.29,
+          "ETHUSDT": 23.79,
+          "SOLUSDT": 52.92
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_a_bull_34d_with_72h_warmup",
+      "segment": "2024-02-27..=2024-03-31",
+      "run_id": "pm1-09958b2e792e-2024-02-27-2024-03-31-a1",
+      "config_id_prefix": "09958b2e792e",
+      "attempt": 1,
+      "config": {
+        "entry_multiple_bps": 20000,
+        "entry_multiple_k": 2,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "headline",
+        "c_rt_bps": 22.6,
+        "taker_slippage_bps": 2
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "9e479c2c0cc1bb7dc1ed8dbaa23eef85a6556ec35b0300d02dd1910062628d0b",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": 2312664049,
+        "annualized_return_bps": 3306,
+        "daily_sharpe_ticks": 121050368,
+        "dsr_prob_ticks": 99994106,
+        "dsr_threshold_ticks": 702182232,
+        "final_equity": 3092428357095,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 15,
+        "max_minute_drawdown_bps": 80,
+        "min_uni_mmr_bps": 1338492,
+        "n_days": 34,
+        "n_entries": 3,
+        "n_exits": 0,
+        "n_flat_days": 2,
+        "n_low_funding_days": 1,
+        "n_maker_timeouts": 3,
+        "net_return_bps": 308,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 697858633,
+          "ETHUSDT": 698258921,
+          "SOLUSDT": 971482316
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 25704882553,
+          "ETHUSDT": 25968730154,
+          "SOLUSDT": 49586487731
+        },
+        "psr_z_ticks": 398148981,
+        "total_fees_paid": 2367599870,
+        "total_funding_net": 101260100438,
+        "total_interest_paid": 0,
+        "trial_count_total": 9
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30924.28357095,
+        "net_pnl_usdt": 924.28357095,
+        "net_return_pct": 3.08,
+        "annualized_return_pct": 33.06,
+        "daily_sharpe": 1.21050368,
+        "annual_sharpe": 23.12664049,
+        "max_drawdown_pct": 0.15,
+        "max_minute_drawdown_pct": 0.8,
+        "min_uni_mmr_x": 133.8492,
+        "total_funding_net_usdt": 1012.60100438,
+        "total_fees_paid_usdt": 23.6759987,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": -64.64143473,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 257.04882553,
+          "ETHUSDT": 259.68730154,
+          "SOLUSDT": 495.86487731
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 6.97858633,
+          "ETHUSDT": 6.98258921,
+          "SOLUSDT": 9.71482316
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 25.39,
+          "ETHUSDT": 25.65,
+          "SOLUSDT": 48.97
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_a_bull_34d_with_72h_warmup",
+      "segment": "2024-02-27..=2024-03-31",
+      "run_id": "pm1-4c8b58eb7718-2024-02-27-2024-03-31-a1",
+      "config_id_prefix": "4c8b58eb7718",
+      "attempt": 1,
+      "config": {
+        "entry_multiple_bps": 20000,
+        "entry_multiple_k": 2,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "stress",
+        "c_rt_bps": 28.6,
+        "taker_slippage_bps": 5
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "b881765713321ee505d2133a3c43b6c6c6224570228e9317462a5d58892faba4",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": 2260819802,
+        "annualized_return_bps": 3285,
+        "daily_sharpe_ticks": 118336716,
+        "dsr_prob_ticks": 99988310,
+        "dsr_threshold_ticks": 719888683,
+        "final_equity": 3091652932743,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 16,
+        "max_minute_drawdown_bps": 80,
+        "min_uni_mmr_bps": 1338242,
+        "n_days": 34,
+        "n_entries": 3,
+        "n_exits": 0,
+        "n_flat_days": 2,
+        "n_low_funding_days": 1,
+        "n_maker_timeouts": 3,
+        "net_return_bps": 306,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 698027398,
+          "ETHUSDT": 698113620,
+          "SOLUSDT": 971717479
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 25704882553,
+          "ETHUSDT": 25957048316,
+          "SOLUSDT": 49586487731
+        },
+        "psr_z_ticks": 381636490,
+        "total_fees_paid": 2367858497,
+        "total_funding_net": 101248418600,
+        "total_interest_paid": 0,
+        "trial_count_total": 11
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30916.52932743,
+        "net_pnl_usdt": 916.52932743,
+        "net_return_pct": 3.06,
+        "annualized_return_pct": 32.85,
+        "daily_sharpe": 1.18336716,
+        "annual_sharpe": 22.60819802,
+        "max_drawdown_pct": 0.16,
+        "max_minute_drawdown_pct": 0.8,
+        "min_uni_mmr_x": 133.8242,
+        "total_funding_net_usdt": 1012.484186,
+        "total_fees_paid_usdt": 23.67858497,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": -72.2762736,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 257.04882553,
+          "ETHUSDT": 259.57048316,
+          "SOLUSDT": 495.86487731
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 6.98027398,
+          "ETHUSDT": 6.9811362,
+          "SOLUSDT": 9.71717479
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 25.39,
+          "ETHUSDT": 25.64,
+          "SOLUSDT": 48.98
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_a_bull_31d_calendar",
+      "segment": "2024-03-01..=2024-03-31",
+      "run_id": "pm1-0a534d2cacfd-2024-03-01-2024-03-31-a2",
+      "config_id_prefix": "0a534d2cacfd",
+      "attempt": 2,
+      "config": {
+        "entry_multiple_bps": 15000,
+        "entry_multiple_k": 1.5,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "headline",
+        "c_rt_bps": 22.6,
+        "taker_slippage_bps": 2
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "4c0864d5f5e4636d5bb3b21f6a5bc650976da58a0bdc15c9988ebbc1afe04d6a",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": 2451544115,
+        "annualized_return_bps": 3402,
+        "daily_sharpe_ticks": 128319683,
+        "dsr_prob_ticks": 99999770,
+        "dsr_threshold_ticks": 684636275,
+        "final_equity": 3086568133103,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 11,
+        "max_minute_drawdown_bps": 80,
+        "min_uni_mmr_bps": 1319687,
+        "n_days": 31,
+        "n_entries": 3,
+        "n_exits": 0,
+        "n_flat_days": 1,
+        "n_low_funding_days": 1,
+        "n_maker_timeouts": 0,
+        "net_return_bps": 289,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 695086284,
+          "ETHUSDT": 699800171,
+          "SOLUSDT": 967891442
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 23012073859,
+          "ETHUSDT": 23440015283,
+          "SOLUSDT": 45772247017
+        },
+        "psr_z_ticks": 474752236,
+        "total_fees_paid": 2362777897,
+        "total_funding_net": 92224336159,
+        "total_interest_paid": 0,
+        "trial_count_total": 13
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30865.68133103,
+        "net_pnl_usdt": 865.68133103,
+        "net_return_pct": 2.89,
+        "annualized_return_pct": 34.02,
+        "daily_sharpe": 1.28319683,
+        "annual_sharpe": 24.51544115,
+        "max_drawdown_pct": 0.11,
+        "max_minute_drawdown_pct": 0.8,
+        "min_uni_mmr_x": 131.9687,
+        "total_funding_net_usdt": 922.24336159,
+        "total_fees_paid_usdt": 23.62777897,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": -32.93425159,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 230.12073859,
+          "ETHUSDT": 234.40015283,
+          "SOLUSDT": 457.72247017
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 6.95086284,
+          "ETHUSDT": 6.99800171,
+          "SOLUSDT": 9.67891442
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 24.95,
+          "ETHUSDT": 25.42,
+          "SOLUSDT": 49.63
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_a_bull_31d_calendar",
+      "segment": "2024-03-01..=2024-03-31",
+      "run_id": "pm1-3e669d08945f-2024-03-01-2024-03-31-a2",
+      "config_id_prefix": "3e669d08945f",
+      "attempt": 2,
+      "config": {
+        "entry_multiple_bps": 15000,
+        "entry_multiple_k": 1.5,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "stress",
+        "c_rt_bps": 28.6,
+        "taker_slippage_bps": 5
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "d243f5ad7496d6957809e1d2288fcae196a545f6e0001659e24f1ad8f897b5e7",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": 2387412920,
+        "annualized_return_bps": 3367,
+        "daily_sharpe_ticks": 124962903,
+        "dsr_prob_ticks": 99999346,
+        "dsr_threshold_ticks": 698455284,
+        "final_equity": 3085795462140,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 12,
+        "max_minute_drawdown_bps": 80,
+        "min_uni_mmr_bps": 1319439,
+        "n_days": 31,
+        "n_entries": 3,
+        "n_exits": 0,
+        "n_flat_days": 1,
+        "n_low_funding_days": 1,
+        "n_maker_timeouts": 0,
+        "net_return_bps": 286,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 695254397,
+          "ETHUSDT": 699650389,
+          "SOLUSDT": 968125578
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 23012073859,
+          "ETHUSDT": 23429331592,
+          "SOLUSDT": 45772247017
+        },
+        "psr_z_ticks": 452667190,
+        "total_fees_paid": 2363030364,
+        "total_funding_net": 92213652468,
+        "total_interest_paid": 0,
+        "trial_count_total": 15
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30857.9546214,
+        "net_pnl_usdt": 857.9546214,
+        "net_return_pct": 2.86,
+        "annualized_return_pct": 33.67,
+        "daily_sharpe": 1.24962903,
+        "annual_sharpe": 23.8741292,
+        "max_drawdown_pct": 0.12,
+        "max_minute_drawdown_pct": 0.8,
+        "min_uni_mmr_x": 131.9439,
+        "total_funding_net_usdt": 922.13652468,
+        "total_fees_paid_usdt": 23.63030364,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": -40.55159964,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 230.12073859,
+          "ETHUSDT": 234.29331592,
+          "SOLUSDT": 457.72247017
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 6.95254397,
+          "ETHUSDT": 6.99650389,
+          "SOLUSDT": 9.68125578
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 24.96,
+          "ETHUSDT": 25.41,
+          "SOLUSDT": 49.64
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_b_chop_34d_full",
+      "segment": "2024-07-29..=2024-08-31",
+      "run_id": "pm1-0a534d2cacfd-2024-07-29-2024-08-31-a3",
+      "config_id_prefix": "0a534d2cacfd",
+      "attempt": 3,
+      "config": {
+        "entry_multiple_bps": 15000,
+        "entry_multiple_k": 1.5,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "headline",
+        "c_rt_bps": 22.6,
+        "taker_slippage_bps": 2
+      },
+      "outcome": "RunAborted",
+      "abort_reason": "BTCUSDT bars are not aligned at row 48960",
+      "metrics_digest": null,
+      "report_fixed_point": null,
+      "report_decimal": null
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_b_chop_31d_full",
+      "segment": "2024-08-01..=2024-08-31",
+      "run_id": "pm1-0a534d2cacfd-2024-08-01-2024-08-31-a4",
+      "config_id_prefix": "0a534d2cacfd",
+      "attempt": 4,
+      "config": {
+        "entry_multiple_bps": 15000,
+        "entry_multiple_k": 1.5,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "headline",
+        "c_rt_bps": 22.6,
+        "taker_slippage_bps": 2
+      },
+      "outcome": "RunAborted",
+      "abort_reason": "BTCUSDT bars are not aligned at row 44640",
+      "metrics_digest": null,
+      "report_fixed_point": null,
+      "report_decimal": null
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_b_pre_gap_14d",
+      "segment": "2024-07-29..=2024-08-11",
+      "run_id": "pm1-0a534d2cacfd-2024-07-29-2024-08-11-a5",
+      "config_id_prefix": "0a534d2cacfd",
+      "attempt": 5,
+      "config": {
+        "entry_multiple_bps": 15000,
+        "entry_multiple_k": 1.5,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "headline",
+        "c_rt_bps": 22.6,
+        "taker_slippage_bps": 2
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "6a2aedd167584cc912840a9bb6f530eda876ce19aa1c72e9d963323c7f6a976e",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": null,
+        "annualized_return_bps": 0,
+        "daily_sharpe_ticks": null,
+        "dsr_prob_ticks": null,
+        "dsr_threshold_ticks": null,
+        "final_equity": 3000000000000,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 0,
+        "max_minute_drawdown_bps": 0,
+        "min_uni_mmr_bps": null,
+        "n_days": 14,
+        "n_entries": 0,
+        "n_exits": 0,
+        "n_flat_days": 14,
+        "n_low_funding_days": 3,
+        "n_maker_timeouts": 0,
+        "net_return_bps": 0,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "psr_z_ticks": null,
+        "total_fees_paid": 0,
+        "total_funding_net": 0,
+        "total_interest_paid": 0,
+        "trial_count_total": 21
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30000,
+        "net_pnl_usdt": 0,
+        "net_return_pct": 0,
+        "annualized_return_pct": 0,
+        "daily_sharpe": null,
+        "annual_sharpe": null,
+        "max_drawdown_pct": 0,
+        "max_minute_drawdown_pct": 0,
+        "min_uni_mmr_x": null,
+        "total_funding_net_usdt": 0,
+        "total_fees_paid_usdt": 0,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": 0,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_b_pre_gap_14d",
+      "segment": "2024-07-29..=2024-08-11",
+      "run_id": "pm1-3e669d08945f-2024-07-29-2024-08-11-a5",
+      "config_id_prefix": "3e669d08945f",
+      "attempt": 5,
+      "config": {
+        "entry_multiple_bps": 15000,
+        "entry_multiple_k": 1.5,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "stress",
+        "c_rt_bps": 28.6,
+        "taker_slippage_bps": 5
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "2d5653876632916a57f4e1c3acce8e30449a51cdf13748ad1c9b822a34771843",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": null,
+        "annualized_return_bps": 0,
+        "daily_sharpe_ticks": null,
+        "dsr_prob_ticks": null,
+        "dsr_threshold_ticks": null,
+        "final_equity": 3000000000000,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 0,
+        "max_minute_drawdown_bps": 0,
+        "min_uni_mmr_bps": null,
+        "n_days": 14,
+        "n_entries": 0,
+        "n_exits": 0,
+        "n_flat_days": 14,
+        "n_low_funding_days": 3,
+        "n_maker_timeouts": 0,
+        "net_return_bps": 0,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "psr_z_ticks": null,
+        "total_fees_paid": 0,
+        "total_funding_net": 0,
+        "total_interest_paid": 0,
+        "trial_count_total": 23
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30000,
+        "net_pnl_usdt": 0,
+        "net_return_pct": 0,
+        "annualized_return_pct": 0,
+        "daily_sharpe": null,
+        "annual_sharpe": null,
+        "max_drawdown_pct": 0,
+        "max_minute_drawdown_pct": 0,
+        "min_uni_mmr_x": null,
+        "total_funding_net_usdt": 0,
+        "total_fees_paid_usdt": 0,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": 0,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_b_pre_gap_14d",
+      "segment": "2024-07-29..=2024-08-11",
+      "run_id": "pm1-dca465c5207e-2024-07-29-2024-08-11-a5",
+      "config_id_prefix": "dca465c5207e",
+      "attempt": 5,
+      "config": {
+        "entry_multiple_bps": 10000,
+        "entry_multiple_k": 1,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "headline",
+        "c_rt_bps": 22.6,
+        "taker_slippage_bps": 2
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "b0d7e280954c3cdb938699015bf2555c00e2226b679e94f1f66617d781e2dce5",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": null,
+        "annualized_return_bps": 0,
+        "daily_sharpe_ticks": null,
+        "dsr_prob_ticks": null,
+        "dsr_threshold_ticks": null,
+        "final_equity": 3000000000000,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 0,
+        "max_minute_drawdown_bps": 0,
+        "min_uni_mmr_bps": null,
+        "n_days": 14,
+        "n_entries": 0,
+        "n_exits": 0,
+        "n_flat_days": 14,
+        "n_low_funding_days": 3,
+        "n_maker_timeouts": 0,
+        "net_return_bps": 0,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "psr_z_ticks": null,
+        "total_fees_paid": 0,
+        "total_funding_net": 0,
+        "total_interest_paid": 0,
+        "trial_count_total": 25
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30000,
+        "net_pnl_usdt": 0,
+        "net_return_pct": 0,
+        "annualized_return_pct": 0,
+        "daily_sharpe": null,
+        "annual_sharpe": null,
+        "max_drawdown_pct": 0,
+        "max_minute_drawdown_pct": 0,
+        "min_uni_mmr_x": null,
+        "total_funding_net_usdt": 0,
+        "total_fees_paid_usdt": 0,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": 0,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_b_pre_gap_14d",
+      "segment": "2024-07-29..=2024-08-11",
+      "run_id": "pm1-09958b2e792e-2024-07-29-2024-08-11-a5",
+      "config_id_prefix": "09958b2e792e",
+      "attempt": 5,
+      "config": {
+        "entry_multiple_bps": 20000,
+        "entry_multiple_k": 2,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "headline",
+        "c_rt_bps": 22.6,
+        "taker_slippage_bps": 2
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "b77ec1ccd63246c4532851444be15ea9770c065ea04cd818f4eaa14c05582d0e",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": null,
+        "annualized_return_bps": 0,
+        "daily_sharpe_ticks": null,
+        "dsr_prob_ticks": null,
+        "dsr_threshold_ticks": null,
+        "final_equity": 3000000000000,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 0,
+        "max_minute_drawdown_bps": 0,
+        "min_uni_mmr_bps": null,
+        "n_days": 14,
+        "n_entries": 0,
+        "n_exits": 0,
+        "n_flat_days": 14,
+        "n_low_funding_days": 3,
+        "n_maker_timeouts": 0,
+        "net_return_bps": 0,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "psr_z_ticks": null,
+        "total_fees_paid": 0,
+        "total_funding_net": 0,
+        "total_interest_paid": 0,
+        "trial_count_total": 27
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30000,
+        "net_pnl_usdt": 0,
+        "net_return_pct": 0,
+        "annualized_return_pct": 0,
+        "daily_sharpe": null,
+        "annual_sharpe": null,
+        "max_drawdown_pct": 0,
+        "max_minute_drawdown_pct": 0,
+        "min_uni_mmr_x": null,
+        "total_funding_net_usdt": 0,
+        "total_fees_paid_usdt": 0,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": 0,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_b_post_gap_19d",
+      "segment": "2024-08-13..=2024-08-31",
+      "run_id": "pm1-0a534d2cacfd-2024-08-13-2024-08-31-a6",
+      "config_id_prefix": "0a534d2cacfd",
+      "attempt": 6,
+      "config": {
+        "entry_multiple_bps": 15000,
+        "entry_multiple_k": 1.5,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "headline",
+        "c_rt_bps": 22.6,
+        "taker_slippage_bps": 2
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "f6a480208d012d4de69a97fb28b432c2a81bf37d99b12d33a456dba223efc70e",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": null,
+        "annualized_return_bps": 0,
+        "daily_sharpe_ticks": null,
+        "dsr_prob_ticks": null,
+        "dsr_threshold_ticks": null,
+        "final_equity": 3000000000000,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 0,
+        "max_minute_drawdown_bps": 0,
+        "min_uni_mmr_bps": null,
+        "n_days": 19,
+        "n_entries": 0,
+        "n_exits": 0,
+        "n_flat_days": 19,
+        "n_low_funding_days": 8,
+        "n_maker_timeouts": 0,
+        "net_return_bps": 0,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "psr_z_ticks": null,
+        "total_fees_paid": 0,
+        "total_funding_net": 0,
+        "total_interest_paid": 0,
+        "trial_count_total": 29
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30000,
+        "net_pnl_usdt": 0,
+        "net_return_pct": 0,
+        "annualized_return_pct": 0,
+        "daily_sharpe": null,
+        "annual_sharpe": null,
+        "max_drawdown_pct": 0,
+        "max_minute_drawdown_pct": 0,
+        "min_uni_mmr_x": null,
+        "total_funding_net_usdt": 0,
+        "total_fees_paid_usdt": 0,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": 0,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_b_post_gap_19d",
+      "segment": "2024-08-13..=2024-08-31",
+      "run_id": "pm1-3e669d08945f-2024-08-13-2024-08-31-a6",
+      "config_id_prefix": "3e669d08945f",
+      "attempt": 6,
+      "config": {
+        "entry_multiple_bps": 15000,
+        "entry_multiple_k": 1.5,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "stress",
+        "c_rt_bps": 28.6,
+        "taker_slippage_bps": 5
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "976f677cebc586d3face09d35c00a432db3a6bf0167192959c983489a37cf93f",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": null,
+        "annualized_return_bps": 0,
+        "daily_sharpe_ticks": null,
+        "dsr_prob_ticks": null,
+        "dsr_threshold_ticks": null,
+        "final_equity": 3000000000000,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 0,
+        "max_minute_drawdown_bps": 0,
+        "min_uni_mmr_bps": null,
+        "n_days": 19,
+        "n_entries": 0,
+        "n_exits": 0,
+        "n_flat_days": 19,
+        "n_low_funding_days": 8,
+        "n_maker_timeouts": 0,
+        "net_return_bps": 0,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "psr_z_ticks": null,
+        "total_fees_paid": 0,
+        "total_funding_net": 0,
+        "total_interest_paid": 0,
+        "trial_count_total": 31
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30000,
+        "net_pnl_usdt": 0,
+        "net_return_pct": 0,
+        "annualized_return_pct": 0,
+        "daily_sharpe": null,
+        "annual_sharpe": null,
+        "max_drawdown_pct": 0,
+        "max_minute_drawdown_pct": 0,
+        "min_uni_mmr_x": null,
+        "total_funding_net_usdt": 0,
+        "total_fees_paid_usdt": 0,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": 0,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_b_post_gap_19d",
+      "segment": "2024-08-13..=2024-08-31",
+      "run_id": "pm1-dca465c5207e-2024-08-13-2024-08-31-a6",
+      "config_id_prefix": "dca465c5207e",
+      "attempt": 6,
+      "config": {
+        "entry_multiple_bps": 10000,
+        "entry_multiple_k": 1,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "headline",
+        "c_rt_bps": 22.6,
+        "taker_slippage_bps": 2
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "e0a9e3ac9542808b9627a5e079a8a6a49aebb287adc51018edfccf9e00be3454",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": null,
+        "annualized_return_bps": 0,
+        "daily_sharpe_ticks": null,
+        "dsr_prob_ticks": null,
+        "dsr_threshold_ticks": null,
+        "final_equity": 3000000000000,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 0,
+        "max_minute_drawdown_bps": 0,
+        "min_uni_mmr_bps": null,
+        "n_days": 19,
+        "n_entries": 0,
+        "n_exits": 0,
+        "n_flat_days": 19,
+        "n_low_funding_days": 8,
+        "n_maker_timeouts": 0,
+        "net_return_bps": 0,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "psr_z_ticks": null,
+        "total_fees_paid": 0,
+        "total_funding_net": 0,
+        "total_interest_paid": 0,
+        "trial_count_total": 33
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30000,
+        "net_pnl_usdt": 0,
+        "net_return_pct": 0,
+        "annualized_return_pct": 0,
+        "daily_sharpe": null,
+        "annual_sharpe": null,
+        "max_drawdown_pct": 0,
+        "max_minute_drawdown_pct": 0,
+        "min_uni_mmr_x": null,
+        "total_funding_net_usdt": 0,
+        "total_fees_paid_usdt": 0,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": 0,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_b_post_gap_19d",
+      "segment": "2024-08-13..=2024-08-31",
+      "run_id": "pm1-50ebfe2c7f78-2024-08-13-2024-08-31-a6",
+      "config_id_prefix": "50ebfe2c7f78",
+      "attempt": 6,
+      "config": {
+        "entry_multiple_bps": 10000,
+        "entry_multiple_k": 1,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "stress",
+        "c_rt_bps": 28.6,
+        "taker_slippage_bps": 5
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "553456f66a07bdb3e354913400e080e32271e11534ca458995affed8283c4efb",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": null,
+        "annualized_return_bps": 0,
+        "daily_sharpe_ticks": null,
+        "dsr_prob_ticks": null,
+        "dsr_threshold_ticks": null,
+        "final_equity": 3000000000000,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 0,
+        "max_minute_drawdown_bps": 0,
+        "min_uni_mmr_bps": null,
+        "n_days": 19,
+        "n_entries": 0,
+        "n_exits": 0,
+        "n_flat_days": 19,
+        "n_low_funding_days": 8,
+        "n_maker_timeouts": 0,
+        "net_return_bps": 0,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "psr_z_ticks": null,
+        "total_fees_paid": 0,
+        "total_funding_net": 0,
+        "total_interest_paid": 0,
+        "trial_count_total": 35
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30000,
+        "net_pnl_usdt": 0,
+        "net_return_pct": 0,
+        "annualized_return_pct": 0,
+        "daily_sharpe": null,
+        "annual_sharpe": null,
+        "max_drawdown_pct": 0,
+        "max_minute_drawdown_pct": 0,
+        "min_uni_mmr_x": null,
+        "total_funding_net_usdt": 0,
+        "total_fees_paid_usdt": 0,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": 0,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_b_post_gap_19d",
+      "segment": "2024-08-13..=2024-08-31",
+      "run_id": "pm1-09958b2e792e-2024-08-13-2024-08-31-a6",
+      "config_id_prefix": "09958b2e792e",
+      "attempt": 6,
+      "config": {
+        "entry_multiple_bps": 20000,
+        "entry_multiple_k": 2,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "headline",
+        "c_rt_bps": 22.6,
+        "taker_slippage_bps": 2
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "5ab43b75573ba456fcd386879d79ad4ef7422f8b1836d8d6d2f7b45c90c20e42",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": null,
+        "annualized_return_bps": 0,
+        "daily_sharpe_ticks": null,
+        "dsr_prob_ticks": null,
+        "dsr_threshold_ticks": null,
+        "final_equity": 3000000000000,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 0,
+        "max_minute_drawdown_bps": 0,
+        "min_uni_mmr_bps": null,
+        "n_days": 19,
+        "n_entries": 0,
+        "n_exits": 0,
+        "n_flat_days": 19,
+        "n_low_funding_days": 8,
+        "n_maker_timeouts": 0,
+        "net_return_bps": 0,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "psr_z_ticks": null,
+        "total_fees_paid": 0,
+        "total_funding_net": 0,
+        "total_interest_paid": 0,
+        "trial_count_total": 37
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30000,
+        "net_pnl_usdt": 0,
+        "net_return_pct": 0,
+        "annualized_return_pct": 0,
+        "daily_sharpe": null,
+        "annual_sharpe": null,
+        "max_drawdown_pct": 0,
+        "max_minute_drawdown_pct": 0,
+        "min_uni_mmr_x": null,
+        "total_funding_net_usdt": 0,
+        "total_fees_paid_usdt": 0,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": 0,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_b_post_gap_19d",
+      "segment": "2024-08-13..=2024-08-31",
+      "run_id": "pm1-4c8b58eb7718-2024-08-13-2024-08-31-a6",
+      "config_id_prefix": "4c8b58eb7718",
+      "attempt": 6,
+      "config": {
+        "entry_multiple_bps": 20000,
+        "entry_multiple_k": 2,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "stress",
+        "c_rt_bps": 28.6,
+        "taker_slippage_bps": 5
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "641083da68803fa1e2382050f4783a76a4b397f7358a34a2a4f1d88bedf5ad99",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": null,
+        "annualized_return_bps": 0,
+        "daily_sharpe_ticks": null,
+        "dsr_prob_ticks": null,
+        "dsr_threshold_ticks": null,
+        "final_equity": 3000000000000,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 0,
+        "max_minute_drawdown_bps": 0,
+        "min_uni_mmr_bps": null,
+        "n_days": 19,
+        "n_entries": 0,
+        "n_exits": 0,
+        "n_flat_days": 19,
+        "n_low_funding_days": 8,
+        "n_maker_timeouts": 0,
+        "net_return_bps": 0,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "psr_z_ticks": null,
+        "total_fees_paid": 0,
+        "total_funding_net": 0,
+        "total_interest_paid": 0,
+        "trial_count_total": 39
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30000,
+        "net_pnl_usdt": 0,
+        "net_return_pct": 0,
+        "annualized_return_pct": 0,
+        "daily_sharpe": null,
+        "annual_sharpe": null,
+        "max_drawdown_pct": 0,
+        "max_minute_drawdown_pct": 0,
+        "min_uni_mmr_x": null,
+        "total_funding_net_usdt": 0,
+        "total_fees_paid_usdt": 0,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": 0,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_b_pre_gap_14d",
+      "segment": "2024-07-29..=2024-08-11",
+      "run_id": "pm1-149e6bfcd5dd-2024-07-29-2024-08-11-a7",
+      "config_id_prefix": "149e6bfcd5dd",
+      "attempt": 7,
+      "config": {
+        "entry_multiple_bps": 10000,
+        "entry_multiple_k": 1,
+        "exit_persistence": 1,
+        "min_hold_hours": 24,
+        "scenario": "headline",
+        "c_rt_bps": 22.6,
+        "taker_slippage_bps": 2
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "27e9f6b0b4f6a7c8d7785bfc5775a8412f0263ebf782fb06dc9aac64764896cc",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": null,
+        "annualized_return_bps": 0,
+        "daily_sharpe_ticks": null,
+        "dsr_prob_ticks": null,
+        "dsr_threshold_ticks": null,
+        "final_equity": 3000000000000,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 0,
+        "max_minute_drawdown_bps": 0,
+        "min_uni_mmr_bps": null,
+        "n_days": 14,
+        "n_entries": 0,
+        "n_exits": 0,
+        "n_flat_days": 14,
+        "n_low_funding_days": 3,
+        "n_maker_timeouts": 0,
+        "net_return_bps": 0,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "psr_z_ticks": null,
+        "total_fees_paid": 0,
+        "total_funding_net": 0,
+        "total_interest_paid": 0,
+        "trial_count_total": 41
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30000,
+        "net_pnl_usdt": 0,
+        "net_return_pct": 0,
+        "annualized_return_pct": 0,
+        "daily_sharpe": null,
+        "annual_sharpe": null,
+        "max_drawdown_pct": 0,
+        "max_minute_drawdown_pct": 0,
+        "min_uni_mmr_x": null,
+        "total_funding_net_usdt": 0,
+        "total_fees_paid_usdt": 0,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": 0,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_b_post_gap_19d",
+      "segment": "2024-08-13..=2024-08-31",
+      "run_id": "pm1-149e6bfcd5dd-2024-08-13-2024-08-31-a8",
+      "config_id_prefix": "149e6bfcd5dd",
+      "attempt": 8,
+      "config": {
+        "entry_multiple_bps": 10000,
+        "entry_multiple_k": 1,
+        "exit_persistence": 1,
+        "min_hold_hours": 24,
+        "scenario": "headline",
+        "c_rt_bps": 22.6,
+        "taker_slippage_bps": 2
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "da1363c2bcf9ba6c919dbcdef7d09d6921c822337aaafe8d8771967235280eb6",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": null,
+        "annualized_return_bps": 0,
+        "daily_sharpe_ticks": null,
+        "dsr_prob_ticks": null,
+        "dsr_threshold_ticks": null,
+        "final_equity": 3000000000000,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 0,
+        "max_minute_drawdown_bps": 0,
+        "min_uni_mmr_bps": null,
+        "n_days": 19,
+        "n_entries": 0,
+        "n_exits": 0,
+        "n_flat_days": 19,
+        "n_low_funding_days": 8,
+        "n_maker_timeouts": 0,
+        "net_return_bps": 0,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "psr_z_ticks": null,
+        "total_fees_paid": 0,
+        "total_funding_net": 0,
+        "total_interest_paid": 0,
+        "trial_count_total": 43
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30000,
+        "net_pnl_usdt": 0,
+        "net_return_pct": 0,
+        "annualized_return_pct": 0,
+        "daily_sharpe": null,
+        "annual_sharpe": null,
+        "max_drawdown_pct": 0,
+        "max_minute_drawdown_pct": 0,
+        "min_uni_mmr_x": null,
+        "total_funding_net_usdt": 0,
+        "total_fees_paid_usdt": 0,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": 0,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_b_pre_gap_14d",
+      "segment": "2024-07-29..=2024-08-11",
+      "run_id": "pm1-50ebfe2c7f78-2024-07-29-2024-08-11-a5",
+      "config_id_prefix": "50ebfe2c7f78",
+      "attempt": 5,
+      "config": {
+        "entry_multiple_bps": 10000,
+        "entry_multiple_k": 1,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "stress",
+        "c_rt_bps": 28.6,
+        "taker_slippage_bps": 5
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "5cfa0b11ec6d7096e81cf6fc134a587c5a6239e9406b57d9273c33c7676fd5b6",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": null,
+        "annualized_return_bps": 0,
+        "daily_sharpe_ticks": null,
+        "dsr_prob_ticks": null,
+        "dsr_threshold_ticks": null,
+        "final_equity": 3000000000000,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 0,
+        "max_minute_drawdown_bps": 0,
+        "min_uni_mmr_bps": null,
+        "n_days": 14,
+        "n_entries": 0,
+        "n_exits": 0,
+        "n_flat_days": 14,
+        "n_low_funding_days": 3,
+        "n_maker_timeouts": 0,
+        "net_return_bps": 0,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "psr_z_ticks": null,
+        "total_fees_paid": 0,
+        "total_funding_net": 0,
+        "total_interest_paid": 0,
+        "trial_count_total": 45
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30000,
+        "net_pnl_usdt": 0,
+        "net_return_pct": 0,
+        "annualized_return_pct": 0,
+        "daily_sharpe": null,
+        "annual_sharpe": null,
+        "max_drawdown_pct": 0,
+        "max_minute_drawdown_pct": 0,
+        "min_uni_mmr_x": null,
+        "total_funding_net_usdt": 0,
+        "total_fees_paid_usdt": 0,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": 0,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        }
+      }
+    },
+    {
+      "label": "PILOT_DIAGNOSTIC_NOT_FROZEN_PREREG",
+      "window": "window_b_pre_gap_14d",
+      "segment": "2024-07-29..=2024-08-11",
+      "run_id": "pm1-4c8b58eb7718-2024-07-29-2024-08-11-a5",
+      "config_id_prefix": "4c8b58eb7718",
+      "attempt": 5,
+      "config": {
+        "entry_multiple_bps": 20000,
+        "entry_multiple_k": 2,
+        "exit_persistence": 3,
+        "min_hold_hours": 72,
+        "scenario": "stress",
+        "c_rt_bps": 28.6,
+        "taker_slippage_bps": 5
+      },
+      "outcome": "RunFinished",
+      "abort_reason": null,
+      "metrics_digest": "725109817398ef842b6fc01c22b2b3d12bb025cd4b4845b5201c16859f9cbbce",
+      "report_fixed_point": {
+        "annual_sharpe_ticks": null,
+        "annualized_return_bps": 0,
+        "daily_sharpe_ticks": null,
+        "dsr_prob_ticks": null,
+        "dsr_threshold_ticks": null,
+        "final_equity": 3000000000000,
+        "initial_usdt": 3000000000000,
+        "low_funding_regime_return_bps": 0,
+        "max_drawdown_bps": 0,
+        "max_minute_drawdown_bps": 0,
+        "min_uni_mmr_bps": null,
+        "n_days": 14,
+        "n_entries": 0,
+        "n_exits": 0,
+        "n_flat_days": 14,
+        "n_low_funding_days": 3,
+        "n_maker_timeouts": 0,
+        "net_return_bps": 0,
+        "per_symbol_fees_paid": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_net": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "psr_z_ticks": null,
+        "total_fees_paid": 0,
+        "total_funding_net": 0,
+        "total_interest_paid": 0,
+        "trial_count_total": 47
+      },
+      "report_decimal": {
+        "initial_usdt": 30000,
+        "final_equity_usdt": 30000,
+        "net_pnl_usdt": 0,
+        "net_return_pct": 0,
+        "annualized_return_pct": 0,
+        "daily_sharpe": null,
+        "annual_sharpe": null,
+        "max_drawdown_pct": 0,
+        "max_minute_drawdown_pct": 0,
+        "min_uni_mmr_x": null,
+        "total_funding_net_usdt": 0,
+        "total_fees_paid_usdt": 0,
+        "total_interest_paid_usdt": 0,
+        "slippage_and_basis_mtm_usdt": 0,
+        "per_symbol_funding_net_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_fees_paid_usdt": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        },
+        "per_symbol_funding_share_pct": {
+          "BTCUSDT": 0,
+          "ETHUSDT": 0,
+          "SOLUSDT": 0
+        }
+      }
+    }
+  ],
+  "pipeline_and_model_findings": [
+    {
+      "id": "PM-PILOT-01",
+      "severity": "BLOCKER_FOR_5Y_BACKFILL",
+      "component": "pm_carry_batch",
+      "title": "Full Window B aborts on real 2024-08-12 2-minute mark-price-kline Binance Vision gap",
+      "locations": [
+        "crates/backtest/src/pm_carry/mod.rs:247-266",
+        "crates/backtest/src/pm_carry/sim.rs:297-302",
+        "crates/backtest/src/engine.rs:1095-1120"
+      ],
+      "summary": "Binance Vision daily and monthly mark-price-kline archives omit 2024-08-12 10:02 and 10:03 UTC (1723456920000000..=1723456980000000) across BTCUSDT, ETHUSDT, and SOLUSDT while um-kline and spot-kline remain complete (previously recorded for BTCUSDT in docs/data/coverage-exclusions.csv). pm_carry_batch has no MarkAbsence carry-forward or overlay CLI wiring (mod.rs:249 hardcodes overlays: Vec::new()), so check_tapes fails with Misaligned { symbol: BTCUSDT, index: 48960 } (index reports tape length n rather than the first misaligned bar index)."
+    },
+    {
+      "id": "PM-PILOT-02",
+      "severity": "HIGH",
+      "component": "parangsae-collect verify",
+      "title": "verify exits 0 with gaps=0 despite 3 unallowlisted kline grid gaps on disk",
+      "locations": [
+        "crates/collector/src/run.rs:1456-1517",
+        "crates/collector/src/run.rs:1608-1682",
+        "crates/collector/src/run.rs:1695-1716"
+      ],
+      "summary": "parangsae-collect vision exited 1 and wrote gaps/mark-price-kline/symbol={BTCUSDT,ETHUSDT,SOLUSDT}/date=2024-08-12/part.parquet, but parangsae-collect verify exited 0 with gaps=0 faults=0 on both full (660 archives) and filtered (2 archives on 2024-08-12) runs because verify_kline_archive only checks CSV-to-Parquet row equality and never executes kline_day_gaps or checks stored gap partitions (unlike verify_funding_archive at lines 1695-1716)."
+    },
+    {
+      "id": "PM-PILOT-03",
+      "severity": "MEDIUM",
+      "component": "pm_carry_batch",
+      "title": "day.low_funding rule drifts from Prereg section 8 Gate G4 and always flags day 0",
+      "locations": [
+        "crates/backtest/src/pm_carry/sim.rs:401-408",
+        "crates/backtest/src/pm_carry/sim.rs:469-479",
+        "research/prereg/2026-12-16-pm-multisymbol-carry.md"
+      ],
+      "summary": "sim.rs marks day.low_funding when 72h trailing visible basket funding sum <= 0, rather than Prereg G4 trailing 30-day median annualized funding < 5% APR. Because PmBatchRequest has no separate warmup_start, bar 0 at 00:00 UTC has zero visible funding rows and evaluates 0 <= 0, labeling day 0 as low_funding even in a 38-49% APR bull month. In August 2024 (1.89-2.74% APR), only 3/14 B-pre days and 8/19 B-post days were marked low_funding."
+    },
+    {
+      "id": "PM-PILOT-04",
+      "severity": "MEDIUM",
+      "component": "pm_carry allocator and Gate G6",
+      "title": "First-mover 35% cap allocation plus rally drove SOLUSDT to 50.9-52.9% of gross funding",
+      "locations": [
+        "crates/backtest/src/pm_carry/allocator.rs:173-193"
+      ],
+      "summary": "SOLUSDT cleared k*C_rt first while n_active=1 and received the full 35% cap (~10,406 USDT), leaving ~25% (~7,500 USDT) each for BTCUSDT and ETHUSDT when they entered later. Combined with SOLUSDT +84.21% spot rally and 48.51% APR funding, SOLUSDT produced 50.89% of gross funding at k=1.5 (52.91% at k=1.0), close to Prereg Gate G6 60% concentration limit."
+    },
+    {
+      "id": "PM-PILOT-05",
+      "severity": "INFO",
+      "component": "pm_carry_batch metrics and PmCarryLedger",
+      "title": "Documented modeling behaviors observed: zero negative-USDT interest and 2-rows-per-run trial_count_total",
+      "locations": [
+        "crates/sim/src/pm_carry.rs:260-280",
+        "crates/backtest/src/pm_carry/metrics.rs:172-180"
+      ],
+      "summary": "total_interest_paid remained 0 across all March 2024 runs despite +31% BTC and +84% SOL rallies because PmCarryLedger tracks one unified usdt_balance with a 15% buffer, unrealized perp PnL affects equity and uniMMR rather than usdt_balance, and Window A had 0 exits and 0 negative funding settlements. Separately, trial_count_total counts every non-empty trials.jsonl line (RunStarted + RunFinished + RunAborted), incrementing by 2 per completed run (conservative upper bound for DSR N)."
+    }
+  ]
+}
