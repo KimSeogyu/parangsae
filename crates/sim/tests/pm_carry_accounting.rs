@@ -95,12 +95,27 @@ fn entry_marks() -> PmMarks {
     ])
 }
 
+fn assert_subwallet_conservation(ledger: &PmCarryLedger) {
+    let state = ledger.state();
+    assert_eq!(
+        state.cm_usdt_balance.0.checked_add(state.um_usdt_balance.0),
+        Some(state.usdt_balance.0),
+        "cm_usdt_balance + um_usdt_balance must equal usdt_balance"
+    );
+}
+
 #[test]
 fn three_symbol_carry_round_trip_conserves_cash_to_the_tick() {
     let mut ledger = PmCarryLedger::new(Cash(30_000 * U), specs(), fees()).unwrap();
+    assert_eq!(ledger.state().cm_usdt_balance, Cash(30_000 * U));
+    assert_eq!(ledger.state().um_usdt_balance, Cash(0));
+    assert_subwallet_conservation(&ledger);
     enter(&mut ledger);
-    // 30_000 - 26_031.2026
+    // 30_000 - 26_031.2026 = 3_974 (CM) + (-5.2026) (UM)
+    assert_eq!(ledger.state().cm_usdt_balance, Cash(397_400_000_000));
+    assert_eq!(ledger.state().um_usdt_balance, Cash(-520_260_000));
     assert_eq!(ledger.state().usdt_balance, Cash(396_879_740_000));
+    assert_subwallet_conservation(&ledger);
 
     let at_entry = entry_marks();
     // 3_968.7974 + 26_000 spot, perp unrealized is zero at entry marks.
@@ -146,7 +161,10 @@ fn three_symbol_carry_round_trip_conserves_cash_to_the_tick() {
         .apply_funding(&sol(), price(20_000_000_001), Ratio::from_ticks(-5_000))
         .unwrap();
     assert_eq!(credit, Cash(-40_000_001));
+    assert_eq!(ledger.state().cm_usdt_balance, Cash(397_400_000_000));
+    assert_eq!(ledger.state().um_usdt_balance, Cash(-380_257_532));
     assert_eq!(ledger.state().usdt_balance, Cash(397_019_742_468));
+    assert_subwallet_conservation(&ledger);
 
     // Partial BTC unwind: half the short closes at 101_000 (taker 2.525),
     // half the spot sells at 100_950 (fee 5.0475).
@@ -170,7 +188,10 @@ fn three_symbol_carry_round_trip_conserves_cash_to_the_tick() {
         )
         .unwrap();
     assert_eq!(ledger.state().realized_perp, Cash(-4_750_000_000));
+    assert_eq!(ledger.state().cm_usdt_balance, Cash(901_645_250_000));
+    assert_eq!(ledger.state().um_usdt_balance, Cash(-5_382_757_532));
     assert_eq!(ledger.state().usdt_balance, Cash(896_262_492_468));
+    assert_subwallet_conservation(&ledger);
     let half = ledger.state().positions[&btc()];
     assert_eq!(half.spot_qty, qty(U / 20));
     assert_eq!(half.perp_short_qty, qty(U / 20));
@@ -214,8 +235,11 @@ fn three_symbol_carry_round_trip_conserves_cash_to_the_tick() {
     assert_eq!(state.realized_perp, Cash(-18_700_000_001));
     // Conservation: 30_000 + spot PnL 189 + perp PnL -187.00000001
     //             + funding 1.40002468 - fees 70.4916 = 29_932.90842467
+    assert_eq!(state.cm_usdt_balance, Cash(3_013_681_100_000));
+    assert_eq!(state.um_usdt_balance, Cash(-20_390_257_533));
     assert_eq!(state.usdt_balance, Cash(2_993_290_842_467));
     assert_eq!(state.interest_paid, Cash(0));
+    assert_subwallet_conservation(&ledger);
 
     let fees_paid: i64 = state.positions.values().map(|p| p.fees_paid.0).sum();
     let funding: i64 = state.positions.values().map(|p| p.funding_net.0).sum();
@@ -296,7 +320,10 @@ fn sol_rally_drives_usdt_negative_while_shared_collateral_keeps_uni_mmr_healthy(
     let charged = ledger.accrue_negative_usdt_interest(3).unwrap();
     assert_eq!(charged, Cash(1_397_562));
     assert_eq!(ledger.state().interest_paid, Cash(1_397_562));
+    assert_eq!(ledger.state().cm_usdt_balance, Cash(7_398_602_438));
+    assert_eq!(ledger.state().um_usdt_balance, Cash(-100_570_260_000));
     assert_eq!(ledger.state().usdt_balance, Cash(-93_171_657_562));
+    assert_subwallet_conservation(&ledger);
 
     // Spot leg catches up: sell 10 SOL at 300 (fee 3). The debt is repaid.
     ledger
@@ -365,6 +392,11 @@ fn open_positions_need_a_mark_for_every_risk_view() {
         Some(missing)
     );
     assert_eq!(ledger.usdt_buffer_bps(&partial).err(), Some(missing));
+    assert_eq!(ledger.um_effective_usdt(&partial).err(), Some(missing));
+    assert_eq!(
+        ledger.accrue_subwallet_interest(1, &partial, Cash(0)).err(),
+        Some(missing)
+    );
 }
 
 #[test]
@@ -441,4 +473,341 @@ fn config_outside_bounds_is_rejected() {
     );
     let full_spec = BTreeMap::from([(btc(), spec(btc(), 10_000, 9_999))]);
     assert!(PmCarryLedger::new(Cash(U), full_spec, fees()).is_ok());
+}
+
+#[test]
+fn subwallet_conservation_holds_after_every_fill_funding_transfer_and_interest() {
+    let mut ledger = PmCarryLedger::new(Cash(30_000 * U), specs(), fees()).unwrap();
+    assert_subwallet_conservation(&ledger);
+
+    // Spot buy debits CM only.
+    ledger
+        .apply_spot_fill(&sol(), Side::Buy, qty(40 * U), price(200 * U), Cash(8 * U))
+        .unwrap();
+    assert_eq!(ledger.state().cm_usdt_balance, Cash(21_992 * U));
+    assert_eq!(ledger.state().um_usdt_balance, Cash(0));
+    assert_subwallet_conservation(&ledger);
+
+    // Perp short open debits UM fee only.
+    ledger
+        .apply_perp_fill(
+            &sol(),
+            Side::Sell,
+            qty(40 * U),
+            price(20_010_000_000),
+            Cash(160_080_000),
+        )
+        .unwrap();
+    assert_eq!(ledger.state().cm_usdt_balance, Cash(21_992 * U));
+    assert_eq!(ledger.state().um_usdt_balance, Cash(-160_080_000));
+    assert_subwallet_conservation(&ledger);
+
+    // Positive funding credits UM only.
+    let credit = ledger
+        .apply_funding(&sol(), price(200 * U), Ratio::from_ticks(10_000))
+        .unwrap();
+    assert_eq!(credit, Cash(80_000_000));
+    assert_eq!(ledger.state().cm_usdt_balance, Cash(21_992 * U));
+    assert_eq!(ledger.state().um_usdt_balance, Cash(-80_080_000));
+    assert_subwallet_conservation(&ledger);
+
+    // Explicit CM -> UM transfer preserves unified usdt_balance.
+    let before_total = ledger.state().usdt_balance;
+    ledger.transfer_usdt_cm_to_um(Cash(5_000 * U)).unwrap();
+    assert_eq!(ledger.state().cm_usdt_balance, Cash(16_992 * U));
+    assert_eq!(ledger.state().um_usdt_balance, Cash(499_919_920_000));
+    assert_eq!(ledger.state().usdt_balance, before_total);
+    assert_subwallet_conservation(&ledger);
+
+    // Explicit UM -> CM transfer preserves unified usdt_balance.
+    ledger.transfer_usdt_um_to_cm(Cash(1_000 * U)).unwrap();
+    assert_eq!(ledger.state().cm_usdt_balance, Cash(17_992 * U));
+    assert_eq!(ledger.state().um_usdt_balance, Cash(399_919_920_000));
+    assert_eq!(ledger.state().usdt_balance, before_total);
+    assert_subwallet_conservation(&ledger);
+
+    // Perp close realizes PnL and fee into UM; spot sell credits CM.
+    ledger
+        .apply_perp_fill(
+            &sol(),
+            Side::Buy,
+            qty(40 * U),
+            price(210 * U),
+            Cash(420_000_000),
+        )
+        .unwrap();
+    assert_subwallet_conservation(&ledger);
+    ledger
+        .apply_spot_fill(
+            &sol(),
+            Side::Sell,
+            qty(40 * U),
+            price(210 * U),
+            Cash(840_000_000),
+        )
+        .unwrap();
+    assert_subwallet_conservation(&ledger);
+
+    // Sub-wallet interest accrual on flat marks keeps conservation intact.
+    let empty = PmMarks::new();
+    assert_eq!(
+        ledger
+            .accrue_subwallet_interest(4, &empty, Cash(0))
+            .unwrap(),
+        Cash(0)
+    );
+    assert_subwallet_conservation(&ledger);
+}
+
+#[test]
+fn sol_rally_accrues_um_interest_despite_positive_unified_usdt_until_cm_transfer() {
+    // 30_600 USDT initial gives ~15% USDT buffer after 26_031.2026 deployment.
+    let mut ledger = PmCarryLedger::new(Cash(30_600 * U), specs(), fees()).unwrap();
+    enter(&mut ledger);
+    assert_eq!(ledger.state().cm_usdt_balance, Cash(457_400_000_000));
+    assert_eq!(ledger.state().um_usdt_balance, Cash(-520_260_000));
+    assert_eq!(ledger.state().usdt_balance, Cash(456_879_740_000));
+    assert_subwallet_conservation(&ledger);
+
+    // SOL rallies +50% (200 -> 300); BTC and ETH stay at entry marks.
+    let rally = marks(&[
+        (btc(), 100_000 * U, 100_050 * U),
+        (eth(), 4_000 * U, 4_002 * U),
+        (sol(), 300 * U, 300 * U),
+    ]);
+
+    // Unified usdt_balance is strongly positive (+4_568.7974 USDT), so the
+    // legacy unified-balance method charges nothing.
+    assert!(ledger.state().usdt_balance.0 > 0);
+    assert_eq!(ledger.accrue_negative_usdt_interest(3).unwrap(), Cash(0));
+
+    // Yet UM effective USDT is -5.2026 + (-3_996) = -4_001.2026 USDT.
+    assert_eq!(
+        ledger.um_effective_usdt(&rally).unwrap(),
+        Cash(-400_120_260_000)
+    );
+
+    // Clone to verify 3-hour batch accrual matches 3 sequential 1-hour calls.
+    let mut step_ledger = PmCarryLedger::new(Cash(30_600 * U), specs(), fees()).unwrap();
+    enter(&mut step_ledger);
+    let mut stepped_total = 0i64;
+    for _ in 0..3 {
+        stepped_total += step_ledger
+            .accrue_subwallet_interest(1, &rally, Cash(0))
+            .unwrap()
+            .0;
+        assert_subwallet_conservation(&step_ledger);
+    }
+
+    // Three hours at 0.000005/hr compounding on 4_001.2026, rounded up each hour:
+    // hour 1: ceil(400_120_260_000 * 500 / 10^8) = 2_000_602
+    // hour 2: ceil(400_122_260_602 * 500 / 10^8) = 2_000_612
+    // hour 3: ceil(400_124_261_214 * 500 / 10^8) = 2_000_622
+    // total: 6_001_836 ticks (0.06001836 USDT), deducted from UM only.
+    let charged = ledger
+        .accrue_subwallet_interest(3, &rally, Cash(0))
+        .unwrap();
+    assert_eq!(charged, Cash(6_001_836));
+    assert_eq!(stepped_total, charged.0);
+    assert_eq!(ledger.state(), step_ledger.state());
+    assert_eq!(ledger.state().cm_usdt_balance, Cash(457_400_000_000));
+    assert_eq!(ledger.state().um_usdt_balance, Cash(-526_261_836));
+    assert_eq!(ledger.state().usdt_balance, Cash(456_873_738_164));
+    assert_eq!(ledger.state().interest_paid, Cash(6_001_836));
+    assert_subwallet_conservation(&ledger);
+
+    // Transfer 4_050 USDT from CM into UM to cover the unrealized short loss.
+    ledger.transfer_usdt_cm_to_um(Cash(4_050 * U)).unwrap();
+    assert_eq!(ledger.state().cm_usdt_balance, Cash(52_400_000_000));
+    assert_eq!(ledger.state().um_usdt_balance, Cash(404_473_738_164));
+    assert_eq!(ledger.state().usdt_balance, Cash(456_873_738_164));
+    assert_subwallet_conservation(&ledger);
+
+    // UM effective USDT is now positive (+48.73738164 USDT); no further interest.
+    assert_eq!(
+        ledger.um_effective_usdt(&rally).unwrap(),
+        Cash(4_873_738_164)
+    );
+    assert_eq!(
+        ledger
+            .accrue_subwallet_interest(24, &rally, Cash(0))
+            .unwrap(),
+        Cash(0)
+    );
+    assert_eq!(ledger.state().interest_paid, Cash(6_001_836));
+    assert_subwallet_conservation(&ledger);
+}
+
+#[test]
+fn subwallet_interest_respects_um_threshold_and_charges_both_subwallets() {
+    let rally = marks(&[
+        (btc(), 100_000 * U, 100_050 * U),
+        (eth(), 4_000 * U, 4_002 * U),
+        (sol(), 300 * U, 300 * U),
+    ]);
+
+    // Exact boundary and 1-tick breach of um_free_threshold.
+    let mut boundary = PmCarryLedger::new(Cash(30_600 * U), specs(), fees()).unwrap();
+    enter(&mut boundary);
+    assert_eq!(
+        boundary.um_effective_usdt(&rally).unwrap(),
+        Cash(-400_120_260_000)
+    );
+    assert_eq!(
+        boundary
+            .accrue_subwallet_interest(4, &rally, Cash(400_120_260_000))
+            .unwrap(),
+        Cash(0)
+    );
+    assert_eq!(
+        boundary
+            .accrue_subwallet_interest(1, &rally, Cash(400_120_259_999))
+            .unwrap(),
+        Cash(1)
+    );
+    assert_subwallet_conservation(&boundary);
+
+    // Simultaneous negative CM and negative UM past threshold:
+    // 25_000 initial -> CM = -1_026 USDT, UM effective = -4_001.2026 USDT.
+    let mut both = PmCarryLedger::new(Cash(25_000 * U), specs(), fees()).unwrap();
+    enter(&mut both);
+    assert_eq!(both.state().cm_usdt_balance, Cash(-102_600_000_000));
+    assert_eq!(both.state().um_usdt_balance, Cash(-520_260_000));
+    assert_eq!(
+        both.um_effective_usdt(&rally).unwrap(),
+        Cash(-400_120_260_000)
+    );
+
+    // With 1_000 USDT UM free threshold, 1 hour at 0.000005/hr:
+    // CM debt = 1_026 -> 513_000 ticks exact.
+    // UM excess = 3_001.2026 -> ceil(300_120_260_000 * 500 / 10^8) = 1_500_602 ticks.
+    let charged = both
+        .accrue_subwallet_interest(1, &rally, Cash(1_000 * U))
+        .unwrap();
+    assert_eq!(charged, Cash(2_013_602));
+    assert_eq!(both.state().cm_usdt_balance, Cash(-102_600_513_000));
+    assert_eq!(both.state().um_usdt_balance, Cash(-521_760_602));
+    assert_eq!(both.state().interest_paid, Cash(2_013_602));
+    assert_subwallet_conservation(&both);
+
+    // Positive UM funding while CM is negative still accrues CM interest until
+    // UM -> CM transfer repays the Cross Margin debt.
+    let mut cm_only = PmCarryLedger::new(Cash(100 * U), specs(), fees()).unwrap();
+    cm_only
+        .apply_spot_fill(&btc(), Side::Buy, qty(U / 100), price(100_000 * U), Cash(U))
+        .unwrap();
+    cm_only
+        .apply_perp_fill(
+            &btc(),
+            Side::Sell,
+            qty(U / 100),
+            price(100_000 * U),
+            Cash(0),
+        )
+        .unwrap();
+    // Large positive funding puts UM at +1_000 USDT, so unified usdt_balance = +99 > 0,
+    // while CM remains -901 USDT.
+    let btc_marks = marks(&[(btc(), 100_000 * U, 100_000 * U)]);
+    let _ = cm_only
+        .apply_funding(&btc(), price(100_000 * U), Ratio::from_ticks(100_000_000))
+        .unwrap();
+    assert_eq!(cm_only.state().cm_usdt_balance, Cash(-901 * U));
+    assert_eq!(cm_only.state().um_usdt_balance, Cash(1_000 * U));
+    assert_eq!(cm_only.state().usdt_balance, Cash(99 * U));
+    assert_eq!(
+        cm_only
+            .accrue_subwallet_interest(1, &btc_marks, Cash(0))
+            .unwrap(),
+        Cash(450_500)
+    );
+    assert_eq!(cm_only.state().cm_usdt_balance, Cash(-90_100_450_500));
+    assert_eq!(cm_only.state().um_usdt_balance, Cash(1_000 * U));
+    assert_subwallet_conservation(&cm_only);
+
+    // Repay CM debt from UM sub-wallet.
+    cm_only
+        .transfer_usdt_um_to_cm(Cash(90_100_450_500))
+        .unwrap();
+    assert_eq!(cm_only.state().cm_usdt_balance, Cash(0));
+    assert_eq!(cm_only.state().um_usdt_balance, Cash(9_899_549_500));
+    assert_eq!(
+        cm_only
+            .accrue_subwallet_interest(24, &btc_marks, Cash(0))
+            .unwrap(),
+        Cash(0)
+    );
+    assert_subwallet_conservation(&cm_only);
+}
+
+#[test]
+fn invalid_transfers_and_subwallet_interest_inputs_leave_state_unchanged() {
+    let mut ledger = PmCarryLedger::new(Cash(30_000 * U), specs(), fees()).unwrap();
+    enter(&mut ledger);
+    let before = ledger.state().clone();
+
+    assert_eq!(
+        ledger.transfer_usdt_cm_to_um(Cash(0)),
+        Err(PmAccountingError::InvalidTransferAmount)
+    );
+    assert_eq!(
+        ledger.transfer_usdt_cm_to_um(Cash(-1)),
+        Err(PmAccountingError::InvalidTransferAmount)
+    );
+    assert_eq!(
+        ledger.transfer_usdt_um_to_cm(Cash(0)),
+        Err(PmAccountingError::InvalidTransferAmount)
+    );
+    assert_eq!(
+        ledger.transfer_usdt_um_to_cm(Cash(-10 * U)),
+        Err(PmAccountingError::InvalidTransferAmount)
+    );
+
+    // Exceeding available CM balance fails cleanly.
+    let too_much_cm = Cash(before.cm_usdt_balance.0 + 1);
+    assert_eq!(
+        ledger.transfer_usdt_cm_to_um(too_much_cm),
+        Err(PmAccountingError::InsufficientSubwalletBalance)
+    );
+    // UM is negative (-5.2026), so any positive transfer out of UM fails cleanly.
+    assert_eq!(
+        ledger.transfer_usdt_um_to_cm(Cash(1)),
+        Err(PmAccountingError::InsufficientSubwalletBalance)
+    );
+
+    // Negative UM threshold and missing marks fail without mutating state.
+    let at_entry = entry_marks();
+    assert_eq!(
+        ledger.accrue_subwallet_interest(1, &at_entry, Cash(-1)),
+        Err(PmAccountingError::InvalidConfig)
+    );
+    let partial = marks(&[(btc(), 100_000 * U, 100_050 * U)]);
+    assert_eq!(
+        ledger.accrue_subwallet_interest(0, &partial, Cash(0)),
+        Err(PmAccountingError::MissingMark)
+    );
+
+    assert_eq!(ledger.state(), &before);
+
+    // Negative CM balance also rejects any CM -> UM transfer, while 0-hour accrual
+    // and spot-only um_effective_usdt (no open perp short) succeed cleanly.
+    let mut negative_cm = PmCarryLedger::new(Cash(100 * U), specs(), fees()).unwrap();
+    negative_cm
+        .apply_spot_fill(&btc(), Side::Buy, qty(U / 100), price(100_000 * U), Cash(U))
+        .unwrap();
+    let neg_before = negative_cm.state().clone();
+    assert_eq!(
+        negative_cm.transfer_usdt_cm_to_um(Cash(1)),
+        Err(PmAccountingError::InsufficientSubwalletBalance)
+    );
+    assert_eq!(
+        negative_cm.um_effective_usdt(&PmMarks::new()).unwrap(),
+        Cash(0)
+    );
+    assert_eq!(
+        negative_cm
+            .accrue_subwallet_interest(0, &PmMarks::new(), Cash(0))
+            .unwrap(),
+        Cash(0)
+    );
+    assert_eq!(negative_cm.state(), &neg_before);
 }
