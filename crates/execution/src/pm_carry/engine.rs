@@ -368,14 +368,16 @@ impl PmCarryEngine {
         Ok(actions)
     }
 
-    /// Charges `hours` of interest on a negative USDT balance.
+    /// Charges `hours` of sub-wallet interest on negative CM and UM effective
+    /// USDT balances using the engine's current marks and zero free threshold.
     pub fn on_interest_hours(
         &mut self,
         hours: u32,
         now: Mono,
     ) -> Result<Vec<PmExecAction>, PmExecError> {
         self.check_clock(now)?;
-        self.ledger.accrue_negative_usdt_interest(hours)?;
+        self.ledger
+            .accrue_subwallet_interest(hours, &self.marks, Cash(0))?;
         self.now = now;
         self.record_all(PmTraceAction::Interest);
         let mut actions = Vec::new();

@@ -199,7 +199,7 @@ jq -c -s \
   def project_phase:
     if . == "Completed" or . == "Canceled" then "Idle" else . end;
   def project_mode:
-    if . == "EmergencyUnwind" then "Halted" else . end;
+    .;
   def scale_qty($ticks):
     if ($ticks | type) != "number" then
       error("unhedged_qty must be a number")

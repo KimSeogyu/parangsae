@@ -315,17 +315,20 @@ fn sol_rally_drives_usdt_negative_while_shared_collateral_keeps_uni_mmr_healthy(
     // floor(-931.7026 / 26_080.2974 * 10_000) = floor(-357.2...) = -358.
     assert_eq!(ledger.usdt_buffer_bps(&rally).unwrap(), -358);
 
-    // Three hours at 0.000005, compounding, each hour rounded up:
-    // 465_852 + 465_854 + 465_856 ticks.
-    let charged = ledger.accrue_negative_usdt_interest(3).unwrap();
-    assert_eq!(charged, Cash(1_397_562));
-    assert_eq!(ledger.state().interest_paid, Cash(1_397_562));
-    assert_eq!(ledger.state().cm_usdt_balance, Cash(7_398_602_438));
-    assert_eq!(ledger.state().um_usdt_balance, Cash(-100_570_260_000));
-    assert_eq!(ledger.state().usdt_balance, Cash(-93_171_657_562));
+    // Three hours at 0.000005 on UM effective debt (-1_005.7026 - 2_988 = -3_993.7026),
+    // compounding, each hour rounded up: 1_996_852 + 1_996_862 + 1_996_872 ticks.
+    let charged = ledger
+        .accrue_subwallet_interest(3, &rally, Cash(0))
+        .unwrap();
+    assert_eq!(charged, Cash(5_990_586));
+    assert_eq!(ledger.state().interest_paid, Cash(5_990_586));
+    assert_eq!(ledger.state().cm_usdt_balance, Cash(7_400_000_000));
+    assert_eq!(ledger.state().um_usdt_balance, Cash(-100_576_250_586));
+    assert_eq!(ledger.state().usdt_balance, Cash(-93_176_250_586));
     assert_subwallet_conservation(&ledger);
 
-    // Spot leg catches up: sell 10 SOL at 300 (fee 3). The debt is repaid.
+    // Spot leg catches up: sell 10 SOL at 300 (fee 3). Unified USDT turns positive,
+    // yet UM effective balance stays negative until CM USDT is transferred in.
     ledger
         .apply_spot_fill(
             &sol(),
@@ -335,9 +338,18 @@ fn sol_rally_drives_usdt_negative_while_shared_collateral_keeps_uni_mmr_healthy(
             Cash(300_000_000),
         )
         .unwrap();
-    assert_eq!(ledger.state().usdt_balance, Cash(206_528_342_438));
-    assert_eq!(ledger.accrue_negative_usdt_interest(8).unwrap(), Cash(0));
-    assert_eq!(ledger.state().interest_paid, Cash(1_397_562));
+    assert_eq!(ledger.state().usdt_balance, Cash(206_523_749_414));
+    // Transfer CM surplus to UM; remaining UM deficit sits inside a 1_000 USDT free band.
+    ledger
+        .transfer_usdt_cm_to_um(Cash(307_100_000_000))
+        .unwrap();
+    assert_eq!(
+        ledger
+            .accrue_subwallet_interest(8, &rally, Cash(1_000 * U))
+            .unwrap(),
+        Cash(0)
+    );
+    assert_eq!(ledger.state().interest_paid, Cash(5_990_586));
 }
 
 #[test]
@@ -404,7 +416,12 @@ fn fresh_ledger_requires_no_margin_and_charges_no_interest() {
     let mut ledger = PmCarryLedger::new(Cash(0), specs(), fees()).unwrap();
     let none = PmMarks::new();
     assert_eq!(ledger.uni_mmr(&none).unwrap(), PmMmr::NoMarginRequired);
-    assert_eq!(ledger.accrue_negative_usdt_interest(24).unwrap(), Cash(0));
+    assert_eq!(
+        ledger
+            .accrue_subwallet_interest(24, &none, Cash(0))
+            .unwrap(),
+        Cash(0)
+    );
     assert_eq!(
         ledger.usdt_buffer_bps(&none),
         Err(PmAccountingError::NonPositiveEquity)
@@ -428,9 +445,11 @@ fn spot_buy_may_borrow_usdt_and_funding_settles_against_the_debt() {
         .apply_funding(&btc(), price(100_000 * U), Ratio::from_ticks(10_000))
         .unwrap();
     assert_eq!(credit, Cash(0));
-    // One hour at 0.000005 on 901: 0.004505 exactly.
+    // One hour at 0.000005 on CM debt 901: 0.004505 exactly.
     assert_eq!(
-        ledger.accrue_negative_usdt_interest(1).unwrap(),
+        ledger
+            .accrue_subwallet_interest(1, &PmMarks::new(), Cash(0))
+            .unwrap(),
         Cash(450_500)
     );
 }
@@ -576,12 +595,9 @@ fn sol_rally_accrues_um_interest_despite_positive_unified_usdt_until_cm_transfer
         (sol(), 300 * U, 300 * U),
     ]);
 
-    // Unified usdt_balance is strongly positive (+4_568.7974 USDT), so the
-    // legacy unified-balance method charges nothing.
+    // Unified usdt_balance is strongly positive (+4_568.7974 USDT), yet UM
+    // effective USDT is -5.2026 + (-3_996) = -4_001.2026 USDT.
     assert!(ledger.state().usdt_balance.0 > 0);
-    assert_eq!(ledger.accrue_negative_usdt_interest(3).unwrap(), Cash(0));
-
-    // Yet UM effective USDT is -5.2026 + (-3_996) = -4_001.2026 USDT.
     assert_eq!(
         ledger.um_effective_usdt(&rally).unwrap(),
         Cash(-400_120_260_000)

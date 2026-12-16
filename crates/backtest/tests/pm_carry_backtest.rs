@@ -218,7 +218,11 @@ fn bear_regime_exits_after_p_nonpositive_settlements_then_parks_in_usdt() {
     assert!(report.n_low_funding_days >= 2);
     assert!(report.low_funding_regime_return_bps >= 0);
     assert_eq!(report.n_flat_days, 8);
-    assert_eq!(report.total_interest_paid, Cash(0));
+    // Perp maker fees leave UM slightly negative until funding credits offset them;
+    // with conservative um_free_threshold = 0, sub-wallet interest is nonzero even
+    // while unified USDT stays positive.
+    assert!(out.account.usdt_balance.0 > 0);
+    assert!(report.total_interest_paid.0 > 0);
 
     let slow = run_pm_carry(&tapes, &config(PmCarryStrategyConfig::pm1(10_000, 3, 24))).unwrap();
     let third_negative_seen = T0 + 4 * DAY + 17 * HOUR + 1_000;
@@ -289,6 +293,55 @@ fn sol_rally_on_shared_collateral_stays_solvent_accrues_borrow_and_conserves_equ
         (exact - actual) / SCALE,
         rounding_steps
     );
+}
+
+#[test]
+fn sol_rally_with_positive_unified_usdt_still_accrues_um_subwallet_interest() {
+    let days = 5;
+    let mut sol = flat(100, days);
+    let rally_start = usize::try_from(3 * 1_440).unwrap();
+    for (offset, close) in sol[rally_start..].iter_mut().enumerate() {
+        let step = i64::try_from(offset.min(1_440)).unwrap();
+        *close = 100 * USDT + (50 * USDT * step / 1_440) / 1_000_000 * 1_000_000;
+    }
+    let positive = |_| 30_000;
+    let tapes = vec![
+        tape(
+            "BTCUSDT",
+            &flat(50_000, days),
+            stamps(T0, T0 + days * DAY, &positive),
+        ),
+        tape(
+            "ETHUSDT",
+            &flat(3_000, days),
+            stamps(T0, T0 + days * DAY, &positive),
+        ),
+        tape("SOLUSDT", &sol, stamps(T0, T0 + days * DAY, &positive)),
+    ];
+    // Default 15% USDT buffer keeps unified usdt_balance strictly positive throughout
+    // the rally, yet the +50% SOL short drawdown drives UM effective balance negative.
+    let strategy = PmCarryStrategyConfig::pm1(10_000, 1, 72);
+    let out = run_pm_carry(&tapes, &config(strategy)).unwrap();
+    let report = build_report(&out, 0).unwrap();
+    assert_eq!((out.n_entries, out.n_exits), (3, 0));
+    assert!(
+        out.account.usdt_balance.0 > 0,
+        "unified USDT remains positive via CM buffer"
+    );
+    assert!(
+        out.account.cm_usdt_balance.0 + out.account.um_usdt_balance.0 == out.account.usdt_balance.0,
+        "sub-wallet conservation holds"
+    );
+    assert!(
+        report.total_interest_paid.0 > 0,
+        "UM unrealized rally loss must accrue sub-wallet borrow interest"
+    );
+    // Raising um_free_threshold above the ~141.5k USDT SOL short unrealized loss
+    // eliminates UM interest while keeping CM positive.
+    let mut cfg_high_band = config(strategy);
+    cfg_high_band.costs.um_free_threshold = Cash(200_000 * USDT);
+    let out_high = run_pm_carry(&tapes, &cfg_high_band).unwrap();
+    assert_eq!(out_high.account.interest_paid, Cash(0));
 }
 
 fn single_btc(perp_high_bump_at: Option<usize>) -> Vec<PmSymbolTape> {

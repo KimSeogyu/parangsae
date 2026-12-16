@@ -173,7 +173,6 @@ pub enum PhaseTag {
 pub enum RiskModeTag {
     Normal,
     DeleverOnly,
-    EmergencyUnwind,
     Halted,
 }
 
@@ -182,7 +181,6 @@ impl From<PmRiskMode> for RiskModeTag {
         match mode {
             PmRiskMode::Normal => Self::Normal,
             PmRiskMode::DeleverOnly => Self::DeleverOnly,
-            PmRiskMode::EmergencyUnwind => Self::EmergencyUnwind,
             PmRiskMode::Halted(_) => Self::Halted,
         }
     }

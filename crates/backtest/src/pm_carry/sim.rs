@@ -47,13 +47,16 @@ const DD_UNWIND_BPS: i64 = 600;
 const MMR_HALT_BPS: u64 = 25_000;
 const MMR_UNWIND_BPS: u64 = 18_000;
 
-/// Fees and slippage as exact `10^8` ratios: 1.8 bps is `18_000` ticks.
+/// Fees, slippage, and sub-wallet borrow settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PmCostModel {
     pub perp_maker_fee: Ratio,
     pub spot_taker_fee: Ratio,
     pub taker_slippage: Ratio,
     pub negative_usdt_hourly_rate: Ratio,
+    /// Interest-free band on USD-M Futures effective negative USDT balance.
+    /// Defaults to `Cash(0)` so backtests never understate sub-wallet borrow.
+    pub um_free_threshold: Cash,
 }
 
 impl PmCostModel {
@@ -64,6 +67,7 @@ impl PmCostModel {
             spot_taker_fee: Ratio::from_ticks(75_000),
             taker_slippage: Ratio::from_ticks(20_000),
             negative_usdt_hourly_rate: Ratio::from_ticks(2_283),
+            um_free_threshold: Cash(0),
         }
     }
 
@@ -566,7 +570,11 @@ impl<'a> Sim<'a> {
         let hour_key = i > 0 && open.micros().rem_euclid(HOUR_US) == 0;
         self.settle_funding(i, open)?;
         if hour_key {
-            self.ledger.accrue_negative_usdt_interest(1)?;
+            self.ledger.accrue_subwallet_interest(
+                1,
+                &self.marks,
+                self.cfg.costs.um_free_threshold,
+            )?;
         }
         self.fill_hedges(i, open)?;
         if self.day.is_none() || open.micros().rem_euclid(DAY_US) == 0 {
