@@ -23,7 +23,7 @@ use crate::vision::{
     funding_window, kline_day_gaps, kline_row_faults, metrics_day_gaps, metrics_row_faults,
     missing_coverage, parse_book, parse_checksum, parse_funding, parse_klines, parse_metrics,
     require_sha256, sha256_bytes, unzip_csv, ArchiveName, BookFact, Cadence, Classified,
-    FaultReport, Gap, KlineFact, MetricsFact, VisionDataset,
+    FaultReport, Gap, GapKind, KlineFact, MetricsFact, VisionDataset,
 };
 use crate::Error;
 
@@ -73,10 +73,22 @@ impl RunSummary {
     }
 
     fn add_gap(&mut self, gap: &Gap) {
+        self.add_gap_with_prefix(None, gap);
+    }
+
+    fn add_gap_for(&mut self, scope: &str, gap: &Gap) {
+        self.add_gap_with_prefix(Some(scope), gap);
+    }
+
+    fn add_gap_with_prefix(&mut self, scope: Option<&str>, gap: &Gap) {
         if gap.kind.fails_command() {
             self.gaps += 1;
             if self.first_fault.is_none() {
-                self.first_fault = Some(format!("{} {}", gap.kind.as_str(), gap.detail));
+                let message = match scope {
+                    Some(prefix) => format!("{prefix} {} {}", gap.kind.as_str(), gap.detail),
+                    None => format!("{} {}", gap.kind.as_str(), gap.detail),
+                };
+                self.first_fault = Some(message);
             }
         } else {
             self.allowlisted_gaps += 1;
@@ -105,13 +117,14 @@ impl std::fmt::Display for RunSummary {
     }
 }
 
-/// Limits [`verify`] to datasets and inclusive UTC days.
+/// Limits [`verify`] to datasets, symbols, and inclusive UTC days.
 ///
-/// An empty `datasets` list checks every dataset. A missing `from` or `to`
-/// leaves that side of the range open.
+/// An empty `datasets` or `symbols` list checks every dataset or symbol. A
+/// missing `from` or `to` leaves that side of the range open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifyFilter {
     pub datasets: Vec<VisionDataset>,
+    pub symbols: Vec<Symbol>,
     pub from: Option<CivilDay>,
     pub to: Option<CivilDay>,
 }
@@ -120,9 +133,25 @@ impl VerifyFilter {
     pub fn all() -> Self {
         Self {
             datasets: Vec::new(),
+            symbols: Vec::new(),
             from: None,
             to: None,
         }
+    }
+
+    /// Narrows the filter to `symbols`. An empty list keeps every symbol. An
+    /// invalid symbol is [`Error::Usage`].
+    pub fn with_symbols(mut self, symbols: &[impl AsRef<str>]) -> Result<Self, Error> {
+        let mut selected = Vec::new();
+        for name in symbols {
+            let symbol = Symbol::new(name.as_ref())
+                .map_err(|err| Error::Usage(format!("invalid symbol {}: {err}", name.as_ref())))?;
+            if !selected.contains(&symbol) {
+                selected.push(symbol);
+            }
+        }
+        self.symbols = selected;
+        Ok(self)
     }
 
     /// `datasets` uses the same names as `vision --dataset`, including aliases.
@@ -159,11 +188,21 @@ impl VerifyFilter {
         if let (Some(from), Some(to)) = (from, to) {
             let _ = DayRange::new(from, to)?;
         }
-        Ok(Self { datasets, from, to })
+        Ok(Self {
+            datasets,
+            symbols: Vec::new(),
+            from,
+            to,
+        })
     }
 
     fn allows_dataset(&self, dataset: VisionDataset) -> bool {
         self.datasets.is_empty() || self.datasets.contains(&dataset)
+    }
+
+    /// A manifest symbol that does not parse matches only an unfiltered run.
+    fn allows_symbol(&self, symbol: Option<&Symbol>) -> bool {
+        self.symbols.is_empty() || symbol.is_some_and(|symbol| self.symbols.contains(symbol))
     }
 
     fn contains_day(&self, day: CivilDay) -> bool {
@@ -192,6 +231,7 @@ impl VerifyFilter {
 pub struct VerifyReport {
     pub summary: RunSummary,
     pub fault_lines: Vec<String>,
+    pub symbols_label: String,
     pub datasets_label: String,
     pub days_label: String,
     pub archives_in_scope: u64,
@@ -209,8 +249,9 @@ impl std::fmt::Display for VerifyReport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{summary} datasets={datasets}, days={days}, archives={in_scope}/{total} in scope",
+            "{summary} symbols={symbols}, datasets={datasets}, days={days}, archives={in_scope}/{total} in scope",
             summary = self.summary,
+            symbols = self.symbols_label,
             datasets = self.datasets_label,
             days = self.days_label,
             in_scope = self.archives_in_scope,
@@ -226,6 +267,18 @@ fn datasets_label(datasets: &[VisionDataset]) -> String {
         datasets
             .iter()
             .map(|dataset| dataset.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+fn symbols_label(symbols: &[Symbol]) -> String {
+    if symbols.is_empty() {
+        "all".to_owned()
+    } else {
+        symbols
+            .iter()
+            .map(Symbol::as_str)
             .collect::<Vec<_>>()
             .join(",")
     }
@@ -253,12 +306,30 @@ pub fn run_vision<G: BlobGet>(
     request: &RunRequest,
     getter: &G,
 ) -> Result<Vec<(VisionDataset, RunSummary)>, Error> {
+    run_vision_cadence(request, getter, false)
+}
+
+pub fn run_vision_monthly<G: BlobGet>(
+    request: &RunRequest,
+    getter: &G,
+) -> Result<Vec<(VisionDataset, RunSummary)>, Error> {
+    run_vision_cadence(request, getter, true)
+}
+
+fn run_vision_cadence<G: BlobGet>(
+    request: &RunRequest,
+    getter: &G,
+    monthly_only: bool,
+) -> Result<Vec<(VisionDataset, RunSummary)>, Error> {
     if request.jobs == 0 {
         return Err(Error::Usage("jobs must be at least 1".into()));
     }
     let mut out = Vec::new();
     for dataset in &request.datasets {
-        out.push((*dataset, run_dataset(request, *dataset, getter)?));
+        out.push((
+            *dataset,
+            run_dataset(request, *dataset, getter, monthly_only)?,
+        ));
     }
     Ok(out)
 }
@@ -287,6 +358,7 @@ fn run_dataset<G: BlobGet>(
     request: &RunRequest,
     dataset: VisionDataset,
     getter: &G,
+    monthly_only: bool,
 ) -> Result<RunSummary, Error> {
     let pace = Pace::new(request.min_interval);
     let mut summary = RunSummary::default();
@@ -294,7 +366,9 @@ fn run_dataset<G: BlobGet>(
     let mut planned = Vec::new();
     let mut quarantined = Vec::new();
     for (cadence, prefix) in dataset.prefixes(request.symbol.as_str()) {
-        let _ = cadence;
+        if monthly_only && cadence == Cadence::Daily {
+            continue;
+        }
         let listed = list_prefix(
             &Paced {
                 inner: getter,
@@ -361,6 +435,7 @@ fn run_dataset<G: BlobGet>(
 
     let mut daily: BTreeMap<crate::civil::CivilDay, DayStatus> = BTreeMap::new();
     let mut months: BTreeSet<(i32, u8)> = BTreeSet::new();
+    let mut accepted_months: BTreeSet<(i32, u8)> = BTreeSet::new();
     let mut funding_gaps: BTreeMap<crate::civil::CivilDay, Vec<Gap>> = BTreeMap::new();
 
     for (item, result) in planned.iter().zip(fetched) {
@@ -401,6 +476,9 @@ fn run_dataset<G: BlobGet>(
         ) {
             Ok(accepted) => {
                 if accepted {
+                    if item.name.cadence == Cadence::Monthly {
+                        accepted_months.insert((item.name.month.year, item.name.month.month));
+                    }
                     if let Some(day) = item.name.day {
                         daily.insert(
                             day,
@@ -429,17 +507,22 @@ fn run_dataset<G: BlobGet>(
         dataset,
         &daily,
         &months,
+        &accepted_months,
+        monthly_only,
         &funding_gaps,
         &mut summary,
     )?;
     Ok(summary)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_coverage(
     request: &RunRequest,
     dataset: VisionDataset,
     daily: &BTreeMap<crate::civil::CivilDay, DayStatus>,
     months: &BTreeSet<(i32, u8)>,
+    accepted_months: &BTreeSet<(i32, u8)>,
+    monthly_only: bool,
     funding_gaps: &BTreeMap<crate::civil::CivilDay, Vec<Gap>>,
     summary: &mut RunSummary,
 ) -> Result<(), Error> {
@@ -474,10 +557,18 @@ fn finish_coverage(
 
     let book = dataset == VisionDataset::BookDepth;
     for day in request.range.days() {
-        let status = daily.get(&day).copied().unwrap_or(DayStatus {
-            listed: false,
-            accepted: false,
-        });
+        let status = if monthly_only {
+            let key = (day.year(), day.month());
+            DayStatus {
+                listed: months.contains(&key),
+                accepted: accepted_months.contains(&key),
+            }
+        } else {
+            daily.get(&day).copied().unwrap_or(DayStatus {
+                listed: false,
+                accepted: false,
+            })
+        };
         if !status.listed {
             let gap = missing_coverage(day, book);
             store::write_gaps(
@@ -1202,6 +1293,8 @@ struct KlinePartition {
     rows: BTreeMap<i64, KlineFact>,
     unmatched: BTreeSet<i64>,
     duplicates: BTreeSet<i64>,
+    expected_any: bool,
+    had_row_fault: bool,
 }
 
 struct StoredFacts<K, T> {
@@ -1307,6 +1400,8 @@ impl PartitionCache {
                         rows,
                         unmatched,
                         duplicates,
+                        expected_any: false,
+                        had_row_fault: false,
                     }),
                 );
             } else {
@@ -1333,24 +1428,30 @@ impl PartitionCache {
         let Some(partition) = self.loaded.get_mut(&key).and_then(Option::as_mut) else {
             return Ok(StoredRow::FileMissing);
         };
+        partition.expected_any = true;
         partition.unmatched.remove(&row.open_time.micros());
-        Ok(match partition.rows.get(&row.open_time.micros()) {
+        let status = match partition.rows.get(&row.open_time.micros()) {
             Some(kept) if kept == row => StoredRow::Equal,
             Some(_) => StoredRow::Conflict,
             None => StoredRow::Missing,
-        })
+        };
+        if !matches!(status, StoredRow::Equal) {
+            partition.had_row_fault = true;
+        }
+        Ok(status)
     }
 
     fn release_archive(
         &mut self,
+        data_dir: &Path,
         dataset: VisionDataset,
         symbol: &str,
         name: &ArchiveName,
         filter: &VerifyFilter,
         out: &mut VerifyOut<'_>,
-    ) {
+    ) -> Result<(), Error> {
         if !tracks_partition_facts(dataset) {
-            return;
+            return Ok(());
         }
         for day in covered_days(name, filter) {
             let key = PartitionKey {
@@ -1372,9 +1473,21 @@ impl PartitionCache {
             if finished {
                 self.pending.remove(&key);
                 if let Some(Some(partition)) = self.loaded.remove(&key) {
+                    let clean_rows = !partition.had_row_fault
+                        && partition.duplicates.is_empty()
+                        && partition.unmatched.is_empty();
                     // Monthly and daily archives contribute one union. Only the
                     // last applicable archive can establish that a key is extra.
                     report_unmatched(&key, partition.duplicates, partition.unmatched, out);
+                    if partition.expected_any {
+                        verify_kline_partition_gaps(
+                            data_dir,
+                            &key,
+                            partition.rows,
+                            clean_rows,
+                            out,
+                        )?;
+                    }
                 }
                 if let Some(partition) = self.metrics.remove(&key) {
                     report_unmatched(&key, partition.duplicates, partition.unmatched, out);
@@ -1384,7 +1497,35 @@ impl PartitionCache {
                 }
             }
         }
+        Ok(())
     }
+}
+
+fn verify_kline_partition_gaps(
+    data_dir: &Path,
+    key: &PartitionKey,
+    rows: BTreeMap<i64, KlineFact>,
+    clean_rows: bool,
+    out: &mut VerifyOut<'_>,
+) -> Result<(), Error> {
+    let rows: Vec<KlineFact> = rows.into_values().collect();
+    let gaps = kline_day_gaps(&rows, key.day);
+    if clean_rows {
+        let stored_gaps = store::load_gaps(data_dir, &key.dataset, &key.symbol, key.day)?;
+        let missing_file_only = stored_gaps
+            .iter()
+            .all(|gap| gap.kind == GapKind::MissingFile);
+        if !stored_gaps.is_empty() && !missing_file_only && stored_gaps != gaps {
+            out.fault(format!(
+                "grid gap mismatch {}/{}/{}",
+                key.dataset, key.symbol, key.day
+            ));
+        }
+    }
+    for gap in &gaps {
+        out.gap(key, gap);
+    }
+    Ok(())
 }
 
 struct VerifyOut<'a> {
@@ -1397,6 +1538,11 @@ impl VerifyOut<'_> {
         let fault = fault.into();
         self.fault_lines.push(fault.clone());
         self.summary.note_fault(fault);
+    }
+
+    fn gap(&mut self, key: &PartitionKey, gap: &Gap) {
+        let scope = format!("{}/{}/{}", key.dataset, key.symbol, key.day);
+        self.summary.add_gap_for(&scope, gap);
     }
 }
 
@@ -1455,8 +1601,14 @@ pub fn verify(data_dir: &Path, filter: &VerifyFilter) -> Result<VerifyReport, Er
             }
             let checked = verify_object(&mut ctx, object)?;
             if let Some((dataset, name)) = &decision.archive {
-                ctx.cache
-                    .release_archive(*dataset, &object.symbol, name, ctx.filter, &mut ctx.out);
+                ctx.cache.release_archive(
+                    ctx.data_dir,
+                    *dataset,
+                    &object.symbol,
+                    name,
+                    ctx.filter,
+                    &mut ctx.out,
+                )?;
             }
             if checked {
                 ctx.out.summary.archives += 1;
@@ -1466,6 +1618,7 @@ pub fn verify(data_dir: &Path, filter: &VerifyFilter) -> Result<VerifyReport, Er
     Ok(VerifyReport {
         summary,
         fault_lines,
+        symbols_label: symbols_label(&filter.symbols),
         datasets_label: datasets_label(&filter.datasets),
         days_label: days_label(filter.from, filter.to),
         archives_in_scope,
@@ -1623,12 +1776,16 @@ fn verify_kline_archive(
         {
             StoredRow::Equal => {}
             StoredRow::Conflict => {
-                ctx.out
-                    .fault(format!("conflict {}", row.open_time.micros()));
+                ctx.out.fault(format!(
+                    "conflict {dataset}/{symbol}/{day} {}",
+                    row.open_time.micros()
+                ));
             }
             StoredRow::FileMissing | StoredRow::Missing => {
-                ctx.out
-                    .fault(format!("missing parquet row {}", row.open_time.micros()));
+                ctx.out.fault(format!(
+                    "missing parquet row {dataset}/{symbol}/{day} {}",
+                    row.open_time.micros()
+                ));
             }
         }
     }
@@ -1708,12 +1865,16 @@ fn verify_funding_archive(
                 .find(|kept| kept.funding_time == row.funding_time)
             {
                 Some(kept) if kept == row => {}
-                Some(_) => ctx
-                    .out
-                    .fault(format!("conflict {}", row.funding_time.micros())),
-                None => ctx
-                    .out
-                    .fault(format!("missing parquet row {}", row.funding_time.micros())),
+                Some(_) => ctx.out.fault(format!(
+                    "conflict {}/{symbol}/{day} {}",
+                    VisionDataset::FundingRate,
+                    row.funding_time.micros()
+                )),
+                None => ctx.out.fault(format!(
+                    "missing parquet row {}/{symbol}/{day} {}",
+                    VisionDataset::FundingRate,
+                    row.funding_time.micros()
+                )),
             }
         }
     }
@@ -1838,6 +1999,13 @@ fn kline_faults_in_scope(
 }
 
 fn decide(object: &ObjectManifest, filter: &VerifyFilter) -> Result<Decision, Error> {
+    let symbol = Symbol::new(&object.symbol).ok();
+    if !filter.allows_symbol(symbol.as_ref()) {
+        return Ok(Decision {
+            in_scope: false,
+            archive: None,
+        });
+    }
     let Some(dataset) = VisionDataset::parse(&object.dataset) else {
         return Ok(Decision {
             in_scope: filter.datasets.is_empty(),
@@ -1850,7 +2018,7 @@ fn decide(object: &ObjectManifest, filter: &VerifyFilter) -> Result<Decision, Er
             archive: None,
         });
     }
-    let Ok(symbol) = Symbol::new(&object.symbol) else {
+    let Some(symbol) = symbol else {
         return Ok(Decision {
             in_scope: true,
             archive: None,
@@ -2020,5 +2188,34 @@ mod tests {
             assert!(!store::fact_path(dir.path(), dataset.as_str(), "BTCUSDT", day).exists());
         }
         Ok(())
+    }
+
+    #[test]
+    fn add_gap_for_distinguishes_failing_and_allowlisted_gaps() {
+        let day = CivilDay::new(2024, 8, 12).unwrap();
+        let allowlisted = missing_coverage(CivilDay::new(2023, 2, 8).unwrap(), true);
+        let mut summary = RunSummary::default();
+        summary.add_gap_for("book-depth/BTCUSDT/2023-02-08", &allowlisted);
+        assert!(summary.ok());
+        assert_eq!(summary.gaps, 0);
+        assert_eq!(summary.allowlisted_gaps, 1);
+        assert_eq!(summary.first_fault, None);
+
+        let grid = Gap {
+            kind: GapKind::Grid,
+            start: UtcMicros::from_micros(day.start_us().micros() + 602 * 60_000_000),
+            end: UtcMicros::from_micros(day.start_us().micros() + 604 * 60_000_000),
+            detail: "missing slots 1723456920000000..=1723456980000000".into(),
+        };
+        summary.add_gap_for("mark-price-kline/SOLUSDT/2024-08-12", &grid);
+        assert!(!summary.ok());
+        assert_eq!(summary.gaps, 1);
+        assert_eq!(summary.allowlisted_gaps, 1);
+        assert_eq!(
+            summary.first_fault.as_deref(),
+            Some(
+                "mark-price-kline/SOLUSDT/2024-08-12 grid missing slots 1723456920000000..=1723456980000000"
+            )
+        );
     }
 }

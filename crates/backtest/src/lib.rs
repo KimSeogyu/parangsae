@@ -28,6 +28,7 @@ pub mod fixture;
 pub mod h4_report;
 mod metrics;
 pub mod offline_replay;
+pub mod pm_carry;
 mod report;
 mod signal;
 mod sizing;

@@ -773,16 +773,16 @@ fn excluded_declared_module_cannot_be_replaced_by_plain_registry_source() {
     let text = fs::read_to_string(&manifest).unwrap();
     fs::write(
         manifest,
-        text.replace("b = { path = \"../b\" }", "serde = \"=1.0.229\""),
+        text.replace("b = { path = \"../b\" }", "hex = \"=0.4.3\""),
     )
     .unwrap();
     let policy = fixture.root().join("spec/arch/ArchitecturePolicy.tla");
     let text = fs::read_to_string(&policy).unwrap();
-    fs::write(policy, text.replace("\"b\"", "\"serde\"")).unwrap();
+    fs::write(policy, text.replace("\"b\"", "\"hex\"")).unwrap();
     let diags = enforce_at(&fixture.root());
     assert!(
         diags.iter().any(|diag| diag.rule_id == "ARCH-DEP-001"
-            && diag.symbol == "a -> serde"
+            && diag.symbol == "a -> hex"
             && diag.message.contains("unknown")),
         "{diags:#?}"
     );

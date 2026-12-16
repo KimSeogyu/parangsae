@@ -1,0 +1,50 @@
+# PM1 Multi-Symbol Carry Dev Evaluation (2023-05-01 to 2025-09-30)
+
+Classification: `DEV_OOS_UNFROZEN_DIAGNOSTIC` (Holdout `2025-10-01..present` untouched and locked).
+Date: 2026-12-16 (UTC).
+Code head: `d66d15a5e727107141e0c536c882564d7256371d` (`feat/pm-multisymbol-carry` + `--monthly-only` collector flag).
+
+## 1. 5-Year Backfill Inventory (2020-12-18 to 2025-09-30, 58 Months, 3 Symbols)
+
+Backfill ran via `parangsae-collect vision --monthly-only --jobs 8 --min-interval-ms 25` across `BTCUSDT`, `ETHUSDT`, `SOLUSDT` and `funding-rate`, `um-kline`, `spot-kline`, `mark-price-kline` (6m 29s wall clock, 2.6 GB on disk in `./data`).
+
+Observed data completeness:
+- **`2023-04-01..2025-09-30` (914 days, 2.5 years):** 914/914 days present on disk for all 3 symbols and all 4 datasets. `parangsae-collect verify --from 2023-04-01 --to 2025-09-30` verified 360/360 monthly archives with `faults=0`, `conflicts=0`, and `gaps=3` — solely the certified 2-minute `2024-08-12 10:02..10:03 UTC` Binance Vision `mark-price-kline` absence across BTC/ETH/SOL (`docs/data/coverage-exclusions.csv`).
+- **`2020-12-18..2023-03-31` (historical anomalies observed, not patched yet):**
+  - `spot-kline`: 6 monthly archives rejected per symbol on Binance spot maintenance days where one 1m bar had a truncated `close_time` (`2020-12`, `2021-02`, `2021-04`, `2021-08`, `2021-12`, `2023-03`, matching the 6 daily-only dates documented in C1).
+  - `SOLUSDT funding-rate` `2022-11`: rejected because Binance switched SOL funding from 8h to 4h mid-month during the Nov 2022 FTX collapse (`line 29 funding_interval_hours is 4, declared 8`).
+  - `SOLUSDT um-kline` (`2022-02-26..28`, `2022-04-01..02`) and `mark-price-kline` (2021–2023 outages): real Vision source absences logged in `./data/gaps/`.
+
+## 2. Draft Prereg Grid Results (884 Scored Days + 30-Day Warmup, `30,000 USDT`)
+
+Window: `--warmup-from 2023-04-01 --from 2023-05-01 --to 2025-09-30` (`T = 884` scored days = 2.42 years, 1,272,960 1m bars per symbol). Costs: Headline `22.6 bps` (2 bps taker slip) and Stress `28.6 bps` (5 bps taker slip), BNB-discounted fees (1.8 bps perp maker, 7.5 bps spot taker), 35% cap, 15% USDT buffer, equal-slot sizing, extra 500 bps spot collateral haircut.
+
+| Cost | `k` | `p` | `H_min` | Net % | APR % | Ann Sharpe | Daily MDD | Min MDD | Min `uniMMR` | Funding (USDT) | Fees (USDT) | Ent/Ext/TO | Flat / 884d | LowF (bps) | DSR prob | BTC / ETH / SOL % |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: | ---: | --- |
+| Headline | 1.0 | 1 | 72 | +14.11% | +5.82% | 5.85 | 0.38% | 1.63% | 71.6x | +4,464.61 | 120.87 | 6/6/2 | 644/884 | 0 | 1.000 | 22.5 / 30.7 / 46.8 |
+| Headline | 1.0 | 3 | 72 | +16.23% | +6.70% | 6.78 | 0.17% | 1.63% | 71.6x | +5,004.96 | 115.39 | 6/6/2 | 505/884 | -1 | 1.000 | 23.0 / 34.9 / 42.0 |
+| Headline | 1.5 | 3 | 72 | +9.30% | +3.83% | 5.57 | 0.08% | 1.17% | 108.1x | +2,842.79 | 69.52 | 4/4/0 | 649/884 | 0 | 1.000 | 28.2 / 38.4 / 33.4 |
+| Headline | 2.0 | 3 | 72 | +6.13% | +2.53% | 4.90 | 0.08% | 1.03% | 125.7x | +1,871.89 | 48.86 | 3/3/3 | 663/884 | 0 | 1.000 | 20.0 / 31.1 / 48.8 |
+| Stress | 1.0 | 3 | 72 | +16.10% | +6.64% | 6.70 | 0.20% | 1.63% | 71.5x | +5,004.75 | 115.38 | 6/6/2 | 505/884 | -2 | 1.000 | 23.0 / 34.9 / 42.0 |
+| Stress | 1.5 | 3 | 72 | +9.22% | +3.80% | 5.51 | 0.09% | 1.17% | 108.0x | +2,842.79 | 69.51 | 4/4/0 | 649/884 | 0 | 1.000 | 28.2 / 38.4 / 33.4 |
+
+All `H_min = 24` configs with `k >= 1.5` stayed 100% flat (884/884 days) because `F_72h * (24/72) >= 1.5 * 22.6 bps` requires `F_72h >= 101.7 bps` (~123% APR).
+
+## 3. Post-Hoc Hurdle Diagnostic (Explaining the 6.7% APR Ceiling)
+
+Binance's default positive funding rate is `+1 bp / 8h = +9 bps / 72h (+10.95% APR)`. Requiring `k = 1.0` (`22.6 bps / 72h`, ~27.5% APR) kept the strategy flat in 0% USDT for 57% to 73% of all days. Testing lower 72h entry hurdles (`k in {0.35, 0.50, 0.70}`) and persistence `p in {3, 6}` at Headline cost (`H_min = 72`, same 884-day Dev window):
+
+| Label | `k` | `p` | `H_min` | Net % | APR % | Ann Sharpe | Daily MDD | Min MDD | Min `uniMMR` | Funding (USDT) | Fees (USDT) | Ent/Ext/TO | Flat / 884d | LowF (bps) | BTC / ETH / SOL % |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: | --- |
+| Post-hoc | 0.35 | 3 | 72 | +28.98% | +11.96% | 7.75 | 0.39% | 2.44% | 40.9x | +9,299.47 | 424.97 | 21/21/2 | 187/884 | +25 | 24.7 / 28.5 / 46.8 |
+| Post-hoc | 0.35 | 6 | 72 | +38.86% | +16.04% | 9.01 | 0.56% | 2.44% | 38.9x | +12,040.60 | 250.61 | 13/10/1 | 71/884 | +98 | 21.0 / 23.8 / 55.2 |
+| Post-hoc | 0.50 | 3 | 72 | +21.51% | +8.88% | 7.07 | 0.18% | 2.05% | 52.6x | +6,630.78 | 161.05 | 8/8/1 | 435/884 | -2 | 22.7 / 30.5 / 46.8 |
+| Post-hoc | 0.50 | 6 | 72 | +29.44% | +12.15% | 8.44 | 0.45% | 2.05% | 52.6x | +9,037.98 | 125.38 | 6/5/1 | 149/884 | +68 | 20.4 / 26.0 / 53.6 |
+| Post-hoc | 0.70 | 3 | 72 | +17.80% | +7.34% | 7.02 | 0.22% | 1.70% | 67.5x | +5,533.23 | 134.85 | 7/7/0 | 479/884 | -3 | 25.9 / 31.5 / 42.6 |
+| Post-hoc | 0.70 | 6 | 72 | +24.02% | +9.91% | 8.45 | 0.36% | 1.70% | 67.5x | +7,428.44 | 99.73 | 5/4/1 | 193/884 | +56 | 23.8 / 27.3 / 48.9 |
+
+## 4. Known Modeling Limits Before Holdout & Shadow Live
+
+- **Post-hoc selection risk:** `k=0.35, p=6` was discovered on Dev. It must be frozen in a revised protocol before touching the unopened Holdout (`2025-10-01..present`) exactly once.
+- **UM sub-wallet borrow interest:** `sim.rs` currently calls unified `accrue_negative_usdt_interest` (reporting `0.00 USDT` here). Wiring `PmCarryLedger::accrue_subwallet_interest` (PR-14) before Holdout will measure whether unrealized UM rally losses incur real Binance PM negative-balance interest if CM USDT is not transferred.
+- **Live post-only fill probability:** 1m strict trade-through can overstate post-only maker fills; Milestone 3 Shadow Live on the personal Linux host must measure real maker fill rates and spreads.

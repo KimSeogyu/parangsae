@@ -119,3 +119,12 @@ Feature: Collector verify scope
       | scope    |
       | recorded |
       | legacy   |
+
+  Scenario: verify fails on an unallowlisted kline grid gap inside its scope
+    Given a mark-price-kline store with a complete ETHUSDT day and a 2-minute SOLUSDT gap on 2024-08-12
+    When verify is limited to symbol "ETHUSDT"
+    Then verify reports no faults
+    When verify is limited to symbol "SOLUSDT"
+    Then verify reports a kline grid gap for "mark-price-kline/SOLUSDT/2024-08-12"
+    When verify has no filters
+    Then verify reports a kline grid gap for "mark-price-kline/SOLUSDT/2024-08-12"

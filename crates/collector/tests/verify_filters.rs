@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use parangsae_collector::civil::{CivilDay, DayRange};
+use parangsae_collector::civil::{day_of, CivilDay, DayRange};
 use parangsae_collector::fetch::MapBlob;
 use parangsae_collector::run::{self, RunRequest, VerifyFilter, VerifyReport};
 use parangsae_collector::store;
@@ -29,10 +29,26 @@ fn fixture(name: &str) -> Result<String, Box<dyn std::error::Error>> {
     Ok(std::fs::read_to_string(path)?)
 }
 
+const MINUTES_PER_DAY: i64 = 1_440;
+
 fn day_csv(day: CivilDay, minutes: i64) -> String {
     let start_ms = day.start_us().micros() / 1_000;
     let mut csv = String::new();
     for index in 0..minutes {
+        let open = start_ms + index * 60_000;
+        let close = open + 59_999;
+        csv.push_str(&format!("{open},10,10,10,10,0,{close},0,0,0,0,0\n"));
+    }
+    csv
+}
+
+fn day_csv_skipping(day: CivilDay, skip_minutes: &[i64]) -> String {
+    let start_ms = day.start_us().micros() / 1_000;
+    let mut csv = String::new();
+    for index in 0..MINUTES_PER_DAY {
+        if skip_minutes.contains(&index) {
+            continue;
+        }
         let open = start_ms + index * 60_000;
         let close = open + 59_999;
         csv.push_str(&format!("{open},10,10,10,10,0,{close},0,0,0,0,0\n"));
@@ -87,8 +103,16 @@ struct ArchiveFile {
 }
 
 fn prefix(dataset: VisionDataset, cadence: Cadence) -> Result<String, Box<dyn std::error::Error>> {
+    symbol_prefix("BTCUSDT", dataset, cadence)
+}
+
+fn symbol_prefix(
+    symbol: &str,
+    dataset: VisionDataset,
+    cadence: Cadence,
+) -> Result<String, Box<dyn std::error::Error>> {
     dataset
-        .prefixes("BTCUSDT")
+        .prefixes(symbol)
         .into_iter()
         .find(|(kind, _)| *kind == cadence)
         .map(|(_, text)| text)
@@ -102,8 +126,19 @@ fn ingest(
     to: CivilDay,
     files: &[ArchiveFile],
 ) -> Result<(), Box<dyn std::error::Error>> {
+    ingest_symbol(dir, "BTCUSDT", dataset, from, to, files)
+}
+
+fn ingest_symbol(
+    dir: &Path,
+    symbol: &str,
+    dataset: VisionDataset,
+    from: CivilDay,
+    to: CivilDay,
+    files: &[ArchiveFile],
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut map = HashMap::new();
-    for (_, listed) in dataset.prefixes("BTCUSDT") {
+    for (_, listed) in dataset.prefixes(symbol) {
         map.insert(list_url(&listed, "")?, empty_list());
     }
     let mut by_prefix: BTreeMap<String, Vec<(String, u64)>> = BTreeMap::new();
@@ -128,7 +163,7 @@ fn ingest(
     }
     let request = RunRequest {
         datasets: vec![dataset],
-        symbol: Symbol::new("BTCUSDT").map_err(|err| err.to_string())?,
+        symbol: Symbol::new(symbol).map_err(|err| err.to_string())?,
         range: DayRange::new(from, to)?,
         data_dir: dir.to_path_buf(),
         jobs: 1,
@@ -916,7 +951,13 @@ fn funding_parquet_legacy_scope_remains_conservative() -> Result<(), Box<dyn std
 }
 
 fn conflict(open_us: i64) -> String {
-    format!("conflict {open_us}")
+    let day = day_of(UtcMicros::from_micros(open_us)).expect("open time has a UTC day");
+    format!("conflict um-kline/BTCUSDT/{day} {open_us}")
+}
+
+fn missing(open_us: i64) -> String {
+    let day = day_of(UtcMicros::from_micros(open_us)).expect("open time has a UTC day");
+    format!("missing parquet row um-kline/BTCUSDT/{day} {open_us}")
 }
 
 #[test]
@@ -1045,20 +1086,24 @@ fn extra_stored_kline_minute_fails_verify() -> Result<(), Box<dyn std::error::Er
             &[ArchiveFile {
                 prefix: prefix(dataset, Cadence::Daily)?,
                 file_name: "BTCUSDT-1m-2021-06-01.zip".to_owned(),
-                csv: day_csv(june1, 1),
+                csv: day_csv(june1, MINUTES_PER_DAY - 1),
             }],
         )?;
-        assert!(run::verify(dir.path(), &VerifyFilter::all())?.ok());
+        let baseline = run::verify(dir.path(), &VerifyFilter::all())?;
+        assert!(baseline.fault_lines.is_empty(), "{baseline}");
+        assert_eq!(baseline.summary.gaps, 1, "{baseline}");
         let mut extra =
             store::load_klines(dir.path(), dataset.as_str(), "BTCUSDT", june1)?[0].clone();
-        extra.open_time = UtcMicros::from_micros(extra.open_time.micros() + 60_000_000);
-        extra.close_time = UtcMicros::from_micros(extra.close_time.micros() + 60_000_000);
+        extra.open_time =
+            UtcMicros::from_micros(june1.start_us().micros() + (MINUTES_PER_DAY - 1) * 60_000_000);
+        extra.close_time = UtcMicros::from_micros(extra.open_time.micros() + 59_999_000);
         extra.event_ts = EventTs::from_micros(extra.open_time);
         extra.available_ts =
             AvailableTs::from_micros(UtcMicros::from_micros(extra.close_time.micros() + 1_000));
         store::upsert_klines(dir.path(), dataset.as_str(), vec![extra.clone()])?;
         let report = run::verify(dir.path(), &VerifyFilter::all())?;
         assert!(!report.ok(), "extra stored minute was accepted: {report}");
+        assert_eq!(report.summary.gaps, 0, "{report}");
         assert_eq!(
             report.fault_lines,
             [format!(
@@ -1134,7 +1179,7 @@ fn kline_source_union_accepts_overlap_raw_duplicates_and_schema_equivalence(
         let daily = ArchiveFile {
             prefix: prefix(VisionDataset::UmKline, Cadence::Daily)?,
             file_name: "BTCUSDT-1m-2021-06-01.zip".to_owned(),
-            csv: format!("{HEADER}{}", day_csv(june1, 2)),
+            csv: format!("{HEADER}{}", day_csv(june1, MINUTES_PER_DAY)),
         };
         let archives = if daily_first {
             [daily, monthly]
@@ -1156,7 +1201,7 @@ fn kline_source_union_accepts_overlap_raw_duplicates_and_schema_equivalence(
         assert!(report.ok(), "{report}");
         assert_eq!(report.partition_loads, ["um-kline/BTCUSDT/2021-06-01"]);
         let rows = store::load_klines(dir.path(), "um-kline", "BTCUSDT", june1)?;
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), MINUTES_PER_DAY as usize);
         assert_eq!(rows[0].schema_version, if daily_first { 2 } else { 1 });
         assert_eq!(
             std::fs::read(path)?,
@@ -1181,7 +1226,7 @@ fn kline_set_verification_keeps_partial_month_and_filter_exclusions(
         &[ArchiveFile {
             prefix: prefix(VisionDataset::UmKline, Cadence::Monthly)?,
             file_name: "BTCUSDT-1m-2021-06.zip".to_owned(),
-            csv: format!("{}{}", day_csv(june1, 1), day_csv(june2, 1)),
+            csv: format!("{}{}", day_csv(june1, MINUTES_PER_DAY), day_csv(june2, 1)),
         }],
     )?;
     let mut outside = store::load_klines(dir.path(), "um-kline", "BTCUSDT", june1)?[0].clone();
@@ -1221,7 +1266,7 @@ fn legacy_kline_scope_checks_extra_rows_on_raw_empty_days() -> Result<(), Box<dy
         &[ArchiveFile {
             prefix: prefix(VisionDataset::UmKline, Cadence::Monthly)?,
             file_name: "BTCUSDT-1m-2021-06.zip".to_owned(),
-            csv: day_csv(june1, 1),
+            csv: day_csv(june1, MINUTES_PER_DAY),
         }],
     )?;
     legacy_manifest_scope(dir.path())?;
@@ -1241,6 +1286,7 @@ fn legacy_kline_scope_checks_extra_rows_on_raw_empty_days() -> Result<(), Box<dy
             !report.ok(),
             "extra row on a legacy raw-empty day was accepted: {report}"
         );
+        assert_eq!(report.summary.gaps, 0, "{report}");
         assert_eq!(
             report.fault_lines,
             [format!(
@@ -1265,7 +1311,7 @@ fn headed_and_headerless_archives_ingest_and_verify_as_the_same_market_facts(
 ) -> Result<(), Box<dyn std::error::Error>> {
     const HEADER: &str = "open_time,open,high,low,close,volume,close_time,quote_volume,count,taker_buy_volume,taker_buy_quote_volume,ignore\n";
     let june1 = day(2021, 6, 1)?;
-    let bare = day_csv(june1, 1);
+    let bare = day_csv(june1, MINUTES_PER_DAY);
     let headed = format!("{HEADER}{bare}");
     for (monthly_csv, daily_csv, first_schema) in [(&bare, &headed, 1), (&headed, &bare, 2)] {
         let dir = tempfile::tempdir()?;
@@ -1295,7 +1341,7 @@ fn headed_and_headerless_archives_ingest_and_verify_as_the_same_market_facts(
         source_schemas.sort_unstable();
         assert_eq!(source_schemas, [1, 2]);
 
-        daily[0].csv = daily_csv.replace(",10,10,10,10,", ",11,11,11,11,");
+        daily[0].csv = daily_csv.replacen(",10,10,10,10,", ",11,11,11,11,", 1);
         let changed = ingest(dir.path(), VisionDataset::UmKline, june1, june1, &daily);
         assert!(changed.unwrap_err().to_string().contains("conflicts=1"));
         assert!(!run::verify(dir.path(), &VerifyFilter::all())?.ok());
@@ -1500,7 +1546,11 @@ fn partial_month_verify_checks_only_materialized_days_and_still_detects_deletion
     let files = [ArchiveFile {
         prefix: prefix(VisionDataset::UmKline, Cadence::Monthly)?,
         file_name: "BTCUSDT-1m-2021-06.zip".to_owned(),
-        csv: format!("{}{}", day_csv(june1, 1), day_csv(june2, 1)),
+        csv: format!(
+            "{}{}",
+            day_csv(june1, MINUTES_PER_DAY),
+            day_csv(june2, MINUTES_PER_DAY)
+        ),
     }];
     ingest(dir.path(), VisionDataset::UmKline, june1, june1, &files)?;
 
@@ -1515,13 +1565,13 @@ fn partial_month_verify_checks_only_materialized_days_and_still_detects_deletion
     assert_eq!(full.partition_loads, ["um-kline/BTCUSDT/2021-06-01"]);
 
     std::fs::remove_file(store::fact_path(dir.path(), "um-kline", "BTCUSDT", june1))?;
+    let expected: Vec<String> = (0..MINUTES_PER_DAY)
+        .map(|minute| missing(june1.start_us().micros() + minute * 60_000_000))
+        .collect();
     for filter in [&scoped, &VerifyFilter::all()] {
         let deleted = run::verify(dir.path(), filter)?;
         assert!(!deleted.ok(), "{deleted}");
-        assert_eq!(
-            deleted.fault_lines,
-            [format!("missing parquet row {}", june1.start_us().micros())]
-        );
+        assert_eq!(deleted.fault_lines, expected);
     }
     Ok(())
 }
@@ -1539,7 +1589,7 @@ fn partial_month_repeated_and_overlapping_ingests_preserve_coverage(
         file_name: "BTCUSDT-1m-2021-06.zip".to_owned(),
         csv: [june1, june2, june3, june4]
             .into_iter()
-            .map(|day| day_csv(day, 1))
+            .map(|day| day_csv(day, MINUTES_PER_DAY))
             .collect(),
     }];
     for (from, to) in [(june1, june1), (june3, june4), (june3, june4)] {
@@ -1564,13 +1614,11 @@ fn partial_month_repeated_and_overlapping_ingests_preserve_coverage(
     corrupt_open(dir.path(), "um-kline", june1, june1.start_us().micros())?;
     std::fs::remove_file(store::fact_path(dir.path(), "um-kline", "BTCUSDT", june3))?;
     let damaged = run::verify(dir.path(), &VerifyFilter::all())?;
-    assert_eq!(
-        damaged.fault_lines,
-        [
-            conflict(june1.start_us().micros()),
-            format!("missing parquet row {}", june3.start_us().micros()),
-        ]
+    let mut expected = vec![conflict(june1.start_us().micros())];
+    expected.extend(
+        (0..MINUTES_PER_DAY).map(|minute| missing(june3.start_us().micros() + minute * 60_000_000)),
     );
+    assert_eq!(damaged.fault_lines, expected);
     assert!(!damaged.ok());
     Ok(())
 }
@@ -1632,10 +1680,7 @@ fn partial_month_interrupted_write_remains_in_the_verification_scope(
     assert!(failed.is_err());
     std::fs::remove_dir_all(blocked)?;
     let verified = run::verify(dir.path(), &VerifyFilter::all())?;
-    assert_eq!(
-        verified.fault_lines,
-        [format!("missing parquet row {}", june2.start_us().micros())]
-    );
+    assert_eq!(verified.fault_lines, [missing(june2.start_us().micros())]);
     assert!(!verified.ok());
     Ok(())
 }
@@ -1666,17 +1711,13 @@ fn partial_month_legacy_manifest_does_not_infer_coverage_from_remaining_files(
     std::fs::remove_file(store::fact_path(dir.path(), "um-kline", "BTCUSDT", june1))?;
     let deleted = run::verify(dir.path(), &VerifyFilter::all())?;
     assert_eq!(deleted.fault_lines.len(), 2);
-    assert!(deleted.fault_lines.contains(&format!(
-        "missing parquet row {}",
-        june1.start_us().micros()
-    )));
+    assert!(deleted
+        .fault_lines
+        .contains(&missing(june1.start_us().micros())));
 
     ingest(dir.path(), VisionDataset::UmKline, june1, june1, &files)?;
     let legacy = run::verify(dir.path(), &VerifyFilter::all())?;
-    assert_eq!(
-        legacy.fault_lines,
-        [format!("missing parquet row {}", june2.start_us().micros())]
-    );
+    assert_eq!(legacy.fault_lines, [missing(june2.start_us().micros())]);
     assert!(!legacy.ok());
     Ok(())
 }
@@ -1693,7 +1734,7 @@ fn missing_in_scope_kline_partition_fails_verify() -> Result<(), Box<dyn std::er
         &[ArchiveFile {
             prefix: prefix(VisionDataset::UmKline, Cadence::Daily)?,
             file_name: "BTCUSDT-1m-2021-06-01.zip".to_owned(),
-            csv: fixture("um_kline_2021-06-01_headerless.csv")?,
+            csv: day_csv(june1, MINUTES_PER_DAY),
         }],
     )?;
     let filter = VerifyFilter::parse(&["um-kline"], Some("2021-06-01"), Some("2021-06-01"))?;
@@ -1704,13 +1745,12 @@ fn missing_in_scope_kline_partition_fails_verify() -> Result<(), Box<dyn std::er
     std::fs::remove_file(store::fact_path(dir.path(), "um-kline", "BTCUSDT", june1))?;
 
     let report = run::verify(dir.path(), &filter)?;
-    let expected: Vec<String> = [0, 60_000_000, 120_000_000]
-        .into_iter()
-        .map(|offset| format!("missing parquet row {}", june1.start_us().micros() + offset))
+    let expected: Vec<String> = (0..MINUTES_PER_DAY)
+        .map(|minute| missing(june1.start_us().micros() + minute * 60_000_000))
         .collect();
     assert!(!report.ok(), "{report}");
     assert_eq!(report.fault_lines, expected);
-    assert_eq!(report.summary.faults, 3);
+    assert_eq!(report.summary.faults, MINUTES_PER_DAY as u64);
     assert_eq!(
         report.summary.first_fault.as_deref(),
         Some(expected[0].as_str())
@@ -1722,7 +1762,7 @@ fn missing_in_scope_kline_partition_fails_verify() -> Result<(), Box<dyn std::er
         .output()?;
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8(output.stdout)?;
-    assert!(stdout.contains("faults=3"), "{stdout}");
+    assert!(stdout.contains("faults=1440"), "{stdout}");
     assert!(stdout.contains(&expected[0]), "{stdout}");
     Ok(())
 }
@@ -1738,7 +1778,7 @@ fn each_fact_partition_loads_once() -> Result<(), Box<dyn std::error::Error>> {
         csv: String::new(),
     }];
     for civil in days {
-        let csv = day_csv(civil, 2);
+        let csv = day_csv(civil, MINUTES_PER_DAY);
         monthly.push_str(&csv);
         files.push(ArchiveFile {
             prefix: prefix(VisionDataset::UmKline, Cadence::Daily)?,
@@ -1843,6 +1883,388 @@ fn assert_usage(
     assert!(
         !stdout.contains("faults="),
         "usage error printed a verify summary: {stdout}"
+    );
+    Ok(())
+}
+
+fn kline_archive(
+    symbol: &str,
+    day: CivilDay,
+    minutes: i64,
+) -> Result<ArchiveFile, Box<dyn std::error::Error>> {
+    Ok(ArchiveFile {
+        prefix: symbol_prefix(symbol, VisionDataset::UmKline, Cadence::Daily)?,
+        file_name: format!("{symbol}-1m-{day}.zip"),
+        csv: day_csv(day, minutes),
+    })
+}
+
+#[test]
+fn symbol_filter_skips_other_symbols_and_still_fails_the_selected_one(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let june1 = day(2021, 6, 1)?;
+    for symbol in ["BTCUSDT", "SOLUSDT"] {
+        ingest_symbol(
+            dir.path(),
+            symbol,
+            VisionDataset::UmKline,
+            june1,
+            june1,
+            &[kline_archive(symbol, june1, MINUTES_PER_DAY)?],
+        )?;
+    }
+    assert!(run::verify(dir.path(), &VerifyFilter::all())?.ok());
+    std::fs::remove_file(store::fact_path(dir.path(), "um-kline", "BTCUSDT", june1))?;
+
+    let sol = run::verify(dir.path(), &VerifyFilter::all().with_symbols(&["SOLUSDT"])?)?;
+    assert!(
+        sol.ok(),
+        "BTCUSDT fault leaked into a SOLUSDT verify: {sol}"
+    );
+    assert_eq!(sol.partition_loads, ["um-kline/SOLUSDT/2021-06-01"]);
+    assert_eq!(sol.archives_in_scope * 2, sol.archives_total, "{sol}");
+    scope_contains(&sol, "symbols=SOLUSDT, datasets=all, days=all");
+
+    let expected: Vec<String> = (0..MINUTES_PER_DAY)
+        .map(|minute| missing(june1.start_us().micros() + minute * 60_000_000))
+        .collect();
+    for selected in [
+        VerifyFilter::all(),
+        VerifyFilter::all().with_symbols(&["BTCUSDT", "SOLUSDT"])?,
+    ] {
+        let report = run::verify(dir.path(), &selected)?;
+        assert!(
+            !report.ok(),
+            "deleted BTCUSDT partition was accepted: {report}"
+        );
+        assert_eq!(report.fault_lines, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn kline_and_funding_faults_name_dataset_symbol_and_day() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let june1 = day(2021, 6, 1)?;
+    let september1 = day(2026, 9, 1)?;
+    ingest_symbol(
+        dir.path(),
+        "SOLUSDT",
+        VisionDataset::UmKline,
+        june1,
+        june1,
+        &[kline_archive("SOLUSDT", june1, MINUTES_PER_DAY)?],
+    )?;
+    ingest_symbol(
+        dir.path(),
+        "SOLUSDT",
+        VisionDataset::FundingRate,
+        september1,
+        september1,
+        &[ArchiveFile {
+            prefix: symbol_prefix("SOLUSDT", VisionDataset::FundingRate, Cadence::Monthly)?,
+            file_name: "SOLUSDT-fundingRate-2026-09.zip".to_owned(),
+            csv: funding_csv(&[september1]),
+        }],
+    )?;
+    assert!(run::verify(dir.path(), &VerifyFilter::all())?.ok());
+
+    let mut klines = store::load_klines(dir.path(), "um-kline", "SOLUSDT", june1)?;
+    klines[0].open_ticks = klines[0]
+        .open_ticks
+        .checked_add(1)
+        .ok_or("open ticks overflow")?;
+    let dropped_kline = klines.remove(1);
+    std::fs::remove_file(store::fact_path(dir.path(), "um-kline", "SOLUSDT", june1))?;
+    store::upsert_klines(dir.path(), "um-kline", klines.clone())?;
+
+    let mut funding = store::load_funding(dir.path(), "funding-rate", "SOLUSDT", september1)?;
+    funding[0].rate = Ratio::from_ticks(funding[0].rate.ticks() + 1);
+    let dropped_funding = funding.remove(1);
+    std::fs::remove_file(store::fact_path(
+        dir.path(),
+        "funding-rate",
+        "SOLUSDT",
+        september1,
+    ))?;
+    store::upsert_funding(dir.path(), "funding-rate", funding.clone())?;
+
+    let report = run::verify(dir.path(), &VerifyFilter::all())?;
+    assert!(!report.ok(), "{report}");
+    let mut lines = report.fault_lines.clone();
+    lines.sort();
+    let mut expected = vec![
+        format!(
+            "conflict um-kline/SOLUSDT/2021-06-01 {}",
+            klines[0].open_time.micros()
+        ),
+        format!(
+            "missing parquet row um-kline/SOLUSDT/2021-06-01 {}",
+            dropped_kline.open_time.micros()
+        ),
+        format!(
+            "conflict funding-rate/SOLUSDT/2026-09-01 {}",
+            funding[0].funding_time.micros()
+        ),
+        format!(
+            "missing parquet row funding-rate/SOLUSDT/2026-09-01 {}",
+            dropped_funding.funding_time.micros()
+        ),
+    ];
+    expected.sort();
+    assert_eq!(lines, expected, "{report}");
+    assert_eq!(
+        report.summary.first_fault.as_deref(),
+        report.fault_lines.first().map(String::as_str)
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_invalid_symbol_exits_2() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().to_str().ok_or("data dir is not utf-8")?;
+    let bin = collect_bin();
+    let verify = Command::new(bin)
+        .args([
+            "verify",
+            "--data-dir",
+            path,
+            "--symbol",
+            "SOLUSDT",
+            "--symbol",
+            "sol",
+        ])
+        .output()?;
+    assert_usage(&verify, "invalid symbol sol")?;
+    let vision = Command::new(bin)
+        .args([
+            "vision",
+            "--dataset",
+            "funding-rate",
+            "--from",
+            "2024-09-01",
+            "--to",
+            "2024-09-01",
+            "--data-dir",
+            path,
+            "--symbol",
+            "ETHUSDT",
+            "--symbol",
+            "eth",
+        ])
+        .output()?;
+    assert_usage(&vision, "invalid symbol eth")?;
+    assert!(
+        std::fs::read_dir(dir.path())?.next().is_none(),
+        "vision touched the data dir before rejecting a symbol"
+    );
+    Ok(())
+}
+
+#[test]
+fn kline_source_absence_fails_verify_with_gap_and_cli_exit_1(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let aug12 = day(2024, 8, 12)?;
+    // 2024-08-12 10:02:00 UTC (minute 602) and 10:03:00 UTC (minute 603) missing:
+    // 1,438/1,440 rows in both raw archives and stored Parquet (PM-PILOT-02).
+    let absent_csv = day_csv_skipping(aug12, &[602, 603]);
+    ingest_symbol(
+        dir.path(),
+        "SOLUSDT",
+        VisionDataset::MarkPriceKline,
+        aug12,
+        aug12,
+        &[
+            ArchiveFile {
+                prefix: symbol_prefix("SOLUSDT", VisionDataset::MarkPriceKline, Cadence::Monthly)?,
+                file_name: "SOLUSDT-1m-2024-08.zip".to_owned(),
+                csv: absent_csv.clone(),
+            },
+            ArchiveFile {
+                prefix: symbol_prefix("SOLUSDT", VisionDataset::MarkPriceKline, Cadence::Daily)?,
+                file_name: "SOLUSDT-1m-2024-08-12.zip".to_owned(),
+                csv: absent_csv,
+            },
+        ],
+    )?;
+    assert_eq!(
+        store::load_klines(dir.path(), "mark-price-kline", "SOLUSDT", aug12)?.len(),
+        1_438
+    );
+
+    let report = run::verify(dir.path(), &VerifyFilter::all())?;
+    assert!(!report.ok(), "kline grid gap was accepted: {report}");
+    assert_eq!(report.summary.gaps, 1, "{report}");
+    assert_eq!(report.summary.allowlisted_gaps, 0, "{report}");
+    assert_eq!(report.summary.faults, 0, "{report}");
+    assert!(report.fault_lines.is_empty(), "{report}");
+    assert_eq!(
+        report.summary.first_fault.as_deref(),
+        Some(
+            "mark-price-kline/SOLUSDT/2024-08-12 grid missing slots 1723456920000000..=1723456980000000"
+        )
+    );
+    assert_eq!(
+        report.partition_loads,
+        ["mark-price-kline/SOLUSDT/2024-08-12"]
+    );
+
+    let excluded_day = run::verify(
+        dir.path(),
+        &VerifyFilter::parse(
+            &["mark-price-kline"],
+            Some("2024-08-11"),
+            Some("2024-08-11"),
+        )?,
+    )?;
+    assert!(excluded_day.ok(), "{excluded_day}");
+    assert_eq!(excluded_day.summary.gaps, 0, "{excluded_day}");
+
+    let scoped_day = run::verify(
+        dir.path(),
+        &VerifyFilter::parse(
+            &["mark-price-kline"],
+            Some("2024-08-12"),
+            Some("2024-08-12"),
+        )?,
+    )?;
+    assert!(!scoped_day.ok(), "{scoped_day}");
+    assert_eq!(scoped_day.summary.gaps, 1, "{scoped_day}");
+
+    let output = Command::new(collect_bin())
+        .args(["verify", "--data-dir"])
+        .arg(dir.path())
+        .output()?;
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.contains("gaps=1"), "{stdout}");
+    assert!(
+        stdout.contains("mark-price-kline/SOLUSDT/2024-08-12"),
+        "{stdout}"
+    );
+
+    // Tampering with stored gaps/ parquet also fails verification.
+    let mut stored_gaps = store::load_gaps(dir.path(), "mark-price-kline", "SOLUSDT", aug12)?;
+    assert_eq!(stored_gaps.len(), 1);
+    stored_gaps[0].detail.push_str(" tampered");
+    store::write_gaps(
+        dir.path(),
+        "mark-price-kline",
+        "SOLUSDT",
+        aug12,
+        &stored_gaps,
+    )?;
+    let tampered = run::verify(dir.path(), &VerifyFilter::all())?;
+    assert!(!tampered.ok(), "{tampered}");
+    assert_eq!(tampered.summary.gaps, 1, "{tampered}");
+    assert_eq!(
+        tampered.fault_lines,
+        ["grid gap mismatch mark-price-kline/SOLUSDT/2024-08-12"]
+    );
+    Ok(())
+}
+
+#[test]
+fn complete_kline_day_passes_verify_with_zero_gaps() -> Result<(), Box<dyn std::error::Error>> {
+    let aug12 = day(2024, 8, 12)?;
+    let full_csv = day_csv(aug12, MINUTES_PER_DAY);
+    for dataset in [
+        VisionDataset::UmKline,
+        VisionDataset::SpotKline,
+        VisionDataset::MarkPriceKline,
+        VisionDataset::IndexPriceKline,
+        VisionDataset::PremiumIndexKline,
+    ] {
+        let dir = tempfile::tempdir()?;
+        ingest_symbol(
+            dir.path(),
+            "SOLUSDT",
+            dataset,
+            aug12,
+            aug12,
+            &[ArchiveFile {
+                prefix: symbol_prefix("SOLUSDT", dataset, Cadence::Daily)?,
+                file_name: "SOLUSDT-1m-2024-08-12.zip".to_owned(),
+                csv: full_csv.clone(),
+            }],
+        )?;
+        let report = run::verify(dir.path(), &VerifyFilter::all())?;
+        assert!(report.ok(), "{dataset} complete day failed: {report}");
+        assert_eq!(report.summary.gaps, 0, "{report}");
+        assert_eq!(report.summary.allowlisted_gaps, 0, "{report}");
+        assert_eq!(report.summary.faults, 0, "{report}");
+    }
+    Ok(())
+}
+
+#[test]
+fn symbol_filter_isolates_kline_grid_gaps() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let aug12 = day(2024, 8, 12)?;
+    ingest_symbol(
+        dir.path(),
+        "ETHUSDT",
+        VisionDataset::MarkPriceKline,
+        aug12,
+        aug12,
+        &[ArchiveFile {
+            prefix: symbol_prefix("ETHUSDT", VisionDataset::MarkPriceKline, Cadence::Daily)?,
+            file_name: "ETHUSDT-1m-2024-08-12.zip".to_owned(),
+            csv: day_csv(aug12, MINUTES_PER_DAY),
+        }],
+    )?;
+    ingest_symbol(
+        dir.path(),
+        "SOLUSDT",
+        VisionDataset::MarkPriceKline,
+        aug12,
+        aug12,
+        &[ArchiveFile {
+            prefix: symbol_prefix("SOLUSDT", VisionDataset::MarkPriceKline, Cadence::Daily)?,
+            file_name: "SOLUSDT-1m-2024-08-12.zip".to_owned(),
+            csv: day_csv_skipping(aug12, &[602, 603]),
+        }],
+    )?;
+
+    let eth = run::verify(dir.path(), &VerifyFilter::all().with_symbols(&["ETHUSDT"])?)?;
+    assert!(eth.ok(), "SOLUSDT gap leaked into ETHUSDT verify: {eth}");
+    assert_eq!(eth.summary.gaps, 0, "{eth}");
+    assert_eq!(eth.summary.faults, 0, "{eth}");
+
+    let sol = run::verify(dir.path(), &VerifyFilter::all().with_symbols(&["SOLUSDT"])?)?;
+    assert!(!sol.ok(), "SOLUSDT gap was missed: {sol}");
+    assert_eq!(sol.summary.gaps, 1, "{sol}");
+    assert!(
+        sol.summary
+            .first_fault
+            .as_deref()
+            .is_some_and(|fault| fault.contains("mark-price-kline/SOLUSDT/2024-08-12")),
+        "{sol}"
+    );
+
+    let bin = collect_bin();
+    let eth_cli = Command::new(bin)
+        .args(["verify", "--data-dir"])
+        .arg(dir.path())
+        .args(["--symbol", "ETHUSDT"])
+        .output()?;
+    assert_eq!(eth_cli.status.code(), Some(0));
+
+    let sol_cli = Command::new(bin)
+        .args(["verify", "--data-dir"])
+        .arg(dir.path())
+        .args(["--symbol", "SOLUSDT"])
+        .output()?;
+    assert_eq!(sol_cli.status.code(), Some(1));
+    let sol_stdout = String::from_utf8(sol_cli.stdout)?;
+    assert!(sol_stdout.contains("gaps=1"), "{sol_stdout}");
+    assert!(
+        sol_stdout.contains("mark-price-kline/SOLUSDT/2024-08-12"),
+        "{sol_stdout}"
     );
     Ok(())
 }

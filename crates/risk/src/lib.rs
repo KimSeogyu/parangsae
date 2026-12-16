@@ -10,6 +10,7 @@
 #![deny(clippy::cast_precision_loss)]
 
 mod gate;
+pub mod pm_gate;
 mod types;
 
 pub use gate::{
