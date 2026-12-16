@@ -38,7 +38,7 @@ const FUNDING_REFRESH_TICKS: u64 = 12;
 const USAGE: &str =
     "pm_paper_live --entry-multiple-bps <N> --exit-persistence <N> --min-hold-hours <N> \
 (--from-passing-report <report.json> | --allow-unverified) \
-[--symbols BTCUSDT,ETHUSDT,SOLUSDT] [--initial-usdt 20000] \
+[--symbols BTCUSDT,ETHUSDT,SOLUSDT] [--initial-usdt 20000] [--min-entry-basis-bps 0] \
 [--poll-interval-sec 5] [--heartbeat-timeout-sec 15] [--slippage-bps 2] \
 [--max-clock-skew-ms 500] [--state-dir <dir>] [--max-ticks <N>]";
 
@@ -55,6 +55,7 @@ struct CliConfig {
     exit_persistence: u32,
     min_hold_hours: u32,
     provenance: ProvenanceArg,
+    min_entry_basis_bps: i64,
     poll_interval_sec: u64,
     heartbeat_timeout_sec: u64,
     slippage_bps: i64,
@@ -71,6 +72,7 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CliConfig, String>
     let mut min_hold_hours: Option<u32> = None;
     let mut passing_report: Option<PathBuf> = None;
     let mut allow_unverified = false;
+    let mut min_entry_basis_bps: i64 = 0;
     let mut poll_interval_sec: u64 = 5;
     let mut heartbeat_timeout_sec: u64 = 15;
     let mut slippage_bps: i64 = 2;
@@ -119,6 +121,11 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CliConfig, String>
                         .parse()
                         .map_err(|_| "--min-hold-hours must be an integer")?,
                 );
+            }
+            "--min-entry-basis-bps" => {
+                min_entry_basis_bps = next_val(&mut iter, "--min-entry-basis-bps")?
+                    .parse()
+                    .map_err(|_| "--min-entry-basis-bps must be a signed integer")?;
             }
             "--poll-interval-sec" => {
                 poll_interval_sec = next_val(&mut iter, "--poll-interval-sec")?
@@ -211,6 +218,7 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CliConfig, String>
         exit_persistence,
         min_hold_hours,
         provenance,
+        min_entry_basis_bps,
         poll_interval_sec,
         heartbeat_timeout_sec,
         slippage_bps,
@@ -405,6 +413,7 @@ fn run(cli: CliConfig) -> Result<(), String> {
         strategy,
         costs,
         heartbeat_timeout_us: cli.heartbeat_timeout_sec.saturating_mul(1_000_000),
+        min_entry_basis_bps: cli.min_entry_basis_bps,
         provenance: provenance.clone(),
     };
 

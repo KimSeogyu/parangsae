@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use parangsae_backtest::pm_carry::{
     parse_book_tickers, parse_funding_history, parse_premium_index, parse_server_time_ms,
-    verify_passing_report_json, LiveQuote, PmCarryStrategyConfig, PmCostModel, PmPaperConfig,
-    PmPaperSession, StrategyProvenance,
+    verify_passing_report_json, EntryBlockReason, LiveQuote, PmCarryStrategyConfig, PmCostModel,
+    PmPaperConfig, PmPaperSession, StrategyProvenance,
 };
 use parangsae_backtest::FundingStamp;
 use parangsae_core::{Price, Ratio, Symbol, UtcMicros};
@@ -45,9 +45,9 @@ fn quote_at(spot_mid_cents: i64, perp_bid_cents: i64, perp_ask_cents: i64) -> Li
 
 fn core_quotes() -> BTreeMap<Symbol, LiveQuote> {
     BTreeMap::from([
-        (sym("BTCUSDT"), quote_at(5_000_000, 5_000_000, 5_000_010)),
-        (sym("ETHUSDT"), quote_at(300_000, 300_000, 300_005)),
-        (sym("SOLUSDT"), quote_at(10_000, 10_000, 10_002)),
+        (sym("BTCUSDT"), quote_at(5_000_000, 5_000_002, 5_000_010)),
+        (sym("ETHUSDT"), quote_at(300_000, 300_002, 300_005)),
+        (sym("SOLUSDT"), quote_at(10_000, 10_002, 10_004)),
     ])
 }
 
@@ -124,8 +124,102 @@ fn paper_cfg(strategy: PmCarryStrategyConfig) -> PmPaperConfig {
         strategy,
         costs: PmCostModel::headline(),
         heartbeat_timeout_us: DEFAULT_HEARTBEAT_TIMEOUT_US,
+        min_entry_basis_bps: 0,
         provenance: StrategyProvenance::UnverifiedManual,
     }
+}
+
+#[test]
+fn paper_session_blocks_negative_entry_basis_and_reports_typed_block_reasons() {
+    // Exact observed live drill mistake: ETHUSDT had -6 bps negative entry basis
+    // (spot_ask=1375.30, perp_bid=1374.47) while funding was positive.
+    let neg_basis_quotes = BTreeMap::from([
+        (sym("BTCUSDT"), quote_at(4_420_000, 4_417_348, 4_417_358)),
+        (sym("ETHUSDT"), quote_at(137_529, 137_447, 137_450)),
+        (sym("SOLUSDT"), quote_at(5_539, 5_535, 5_536)),
+    ]);
+    // High funding (clears k=1.0) yet negative basis -> must be blocked by BasisBelowFloor!
+    let high_funding = BTreeMap::from([
+        (sym("BTCUSDT"), funding_series(30_000, BASE_UTC_MS)),
+        (sym("ETHUSDT"), funding_series(30_000, BASE_UTC_MS)),
+        (sym("SOLUSDT"), funding_series(30_000, BASE_UTC_MS)),
+    ]);
+    let cfg = paper_cfg(PmCarryStrategyConfig::pm1(10_000, 3, 72));
+    let mut session = PmPaperSession::new(
+        cfg,
+        &neg_basis_quotes,
+        high_funding,
+        Mono::from_micros(0),
+        BASE_UTC_MS,
+    )
+    .unwrap();
+    let out = session
+        .on_poll(
+            &neg_basis_quotes,
+            &BTreeMap::new(),
+            Mono::from_micros(5_000_000),
+            BASE_UTC_MS + 5_000,
+        )
+        .unwrap();
+    assert!(
+        out.events.is_empty(),
+        "negative basis must block entry quoting: {:?}",
+        out.events
+    );
+    for s in &out.status.symbols {
+        assert!(!s.entry_eligible);
+        assert_eq!(s.maker_quotes_placed, 0);
+        assert!(
+            s.entry_block_reasons
+                .iter()
+                .any(|r| matches!(r, EntryBlockReason::BasisBelowFloor { .. })),
+            "expected BasisBelowFloor for {}, got {:?}",
+            s.symbol,
+            s.entry_block_reasons
+        );
+    }
+    let line = out.status.format_human_line();
+    assert!(line.contains("prov=UNVERIFIED_MANUAL"), "{line}");
+    assert!(line.contains("block=BASIS_BELOW_FLOOR"), "{line}");
+
+    // Low funding (3.44 bps / 72h < 22.6 bps) AND negative basis -> both reasons reported!
+    let weak_funding = BTreeMap::from([
+        (sym("BTCUSDT"), funding_series(3_800, BASE_UTC_MS)),
+        (sym("ETHUSDT"), funding_series(2_000, BASE_UTC_MS)),
+        (sym("SOLUSDT"), funding_series(1_900, BASE_UTC_MS)),
+    ]);
+    let mut weak_session = PmPaperSession::new(
+        paper_cfg(PmCarryStrategyConfig::pm1(10_000, 3, 72)),
+        &neg_basis_quotes,
+        weak_funding,
+        Mono::from_micros(0),
+        BASE_UTC_MS,
+    )
+    .unwrap();
+    let weak_out = weak_session
+        .on_poll(
+            &neg_basis_quotes,
+            &BTreeMap::new(),
+            Mono::from_micros(5_000_000),
+            BASE_UTC_MS + 5_000,
+        )
+        .unwrap();
+    let btc = weak_out
+        .status
+        .symbols
+        .iter()
+        .find(|s| s.symbol.as_str() == "BTCUSDT")
+        .unwrap();
+    assert!(btc
+        .entry_block_reasons
+        .contains(&EntryBlockReason::FundingBelowHurdle));
+    assert!(btc
+        .entry_block_reasons
+        .iter()
+        .any(|r| matches!(r, EntryBlockReason::BasisBelowFloor { .. })));
+    let json = weak_out.status.to_json_string();
+    assert!(json.contains("FUNDING_BELOW_HURDLE"), "{json}");
+    assert!(json.contains("BASIS_BELOW_FLOOR"), "{json}");
 }
 
 #[test]
