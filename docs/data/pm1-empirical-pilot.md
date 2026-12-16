@@ -10,6 +10,8 @@ Result: the real `parangsae-collect` and `pm_carry_batch` release binaries ran c
 
 This 2-month diagnostic run does not freeze `research/prereg/2026-12-16-pm-multisymbol-carry.md`, does not modify `research/trials.jsonl`, does not touch the 2025-10-01 holdout, and is not statistical promotion evidence.
 
+> **Post-pilot resolution status (2026-12-16).** The measurements below remain preserved as recorded at commit `f512be6d`. Every diagnostic item in Section 4 (`PM-PILOT-01` through `PM-PILOT-05`) has since been resolved on `main` (`a0c1ce6` through `ec48352`): certified `--mark-absence-csv` and `--overlay` wiring in `pm_carry_batch`, kline partition gap verification (`verify_kline_partition_gaps` plus 3 `--monthly-only` tests in `a7df775`), 30-day trailing median `basket_low_funding` with `--warmup-from`, equal-slot allocation (`1 / n_universe`), single-path sub-wallet borrow interest (`accrue_subwallet_interest` in `a74a615`), and distinct `run_id` counting in `trial_count_total`.
+
 ## 1. Scope and fixed setup
 
 All runs used the compiled release binaries from commit `f512be6d505ded3c94b925de64e4666680b73f09` against public `data.binance.vision` archives downloaded into a temporary directory `/tmp/parangsae-pm1-pilot/data` (deleted after the pilot). Every `pm_carry_batch` invocation wrote to a throwaway trial ledger `/tmp/parangsae-pm1-pilot/pilot_trials_full.jsonl` (48 lines across 24 invocations: 22 `RunFinished` and 2 `RunAborted`). Production `research/trials.jsonl` was untouched.
