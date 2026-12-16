@@ -4,7 +4,7 @@
 //! basis point is `10_000` ticks. Daily returns are taken at 00:00 UTC from
 //! end-of-day equity, with the initial cash as the first level.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use parangsae_core::{Symbol, SCALE};
@@ -20,7 +20,8 @@ use crate::trial_log::{distinct_trial_count, TrialError};
 const TICKS_PER_BP: i128 = 10_000;
 
 /// One run's figures. `n_days` is the sample size `T`; `trial_count_total`
-/// is the DSR denominator `N`, every `trials.jsonl` row at evaluation.
+/// is the DSR denominator `N`, distinct `run_id`s (plus legacy exploratory
+/// rows) recorded in `trials.jsonl` at evaluation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PmBacktestReport {
     pub initial_usdt: Cash,
@@ -46,8 +47,9 @@ pub struct PmBacktestReport {
     pub n_low_funding_days: u64,
     pub per_symbol_funding_net: BTreeMap<Symbol, Cash>,
     pub per_symbol_fees_paid: BTreeMap<Symbol, Cash>,
-    /// Sum of daily returns over days whose basket trailing funding, seen at
-    /// the day open, is at or below zero.
+    /// Sum of daily returns over days whose trailing 30-day (720h) median
+    /// annualized core-symbol funding, seen causally at the day open, is below
+    /// 5% APR (Prereg section 8 Gate G4).
     pub low_funding_regime_return_bps: i64,
     pub trial_count_total: u64,
     /// PSR z against a zero benchmark: `SR·√(T−1) / √(1 − γ₃SR + (γ₄−1)/4·SR²)`, daily SR.
@@ -166,17 +168,46 @@ impl PmBacktestReport {
     }
 }
 
-/// Every non-empty row of `trials.jsonl`: `RunStarted`, `RunFinished`,
-/// `RunAborted`, and legacy rows. A missing file is zero rows. The file is
-/// parsed first, so a torn or unknown row is refused rather than counted.
+/// Count distinct `run_id`s in `trials.jsonl` (so `RunStarted` plus
+/// `RunFinished` or `RunAborted` counts as 1 trial, and an orphan `RunStarted`
+/// still counts as 1 trial), plus one per legacy `exploratory` row without a
+/// `run_id`. A missing file is zero. The file is parsed first, so a torn or
+/// unknown row is refused rather than counted.
 pub fn trial_count_total(path: &Path) -> Result<u64, TrialError> {
     distinct_trial_count(path)?;
     if !path.exists() {
         return Ok(0);
     }
     let text = std::fs::read_to_string(path).map_err(|err| TrialError::Io(err.to_string()))?;
-    let rows = text.lines().filter(|line| !line.is_empty()).count();
-    u64::try_from(rows).map_err(|_| TrialError::Io("trial count".to_owned()))
+    let mut run_ids = BTreeSet::new();
+    let mut legacy = 0u64;
+    for (index, line) in text.lines().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let line_no = index + 1;
+        let value: Value =
+            serde_json::from_str(line).map_err(|_| TrialError::Corrupt { line: line_no })?;
+        match value.get("kind").and_then(Value::as_str) {
+            Some("exploratory") => {
+                legacy = legacy
+                    .checked_add(1)
+                    .ok_or_else(|| TrialError::Io("trial count".to_owned()))?;
+            }
+            Some("RunStarted" | "RunFinished" | "RunAborted") => {
+                let run_id = value
+                    .get("run_id")
+                    .and_then(Value::as_str)
+                    .ok_or(TrialError::Corrupt { line: line_no })?;
+                run_ids.insert(run_id.to_owned());
+            }
+            _ => return Err(TrialError::Corrupt { line: line_no }),
+        }
+    }
+    let runs =
+        u64::try_from(run_ids.len()).map_err(|_| TrialError::Io("trial count".to_owned()))?;
+    runs.checked_add(legacy)
+        .ok_or_else(|| TrialError::Io("trial count".to_owned()))
 }
 
 /// `trunc((next - prev) * 10^8 / prev)` per day.

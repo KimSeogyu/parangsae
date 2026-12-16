@@ -27,15 +27,18 @@ use parangsae_sim::pm_carry::{
 use parangsae_sim::{round_against_trader, Cash, FeeBps};
 
 use super::allocator::{
-    entry_eligible, entry_qty, exit_due, funding_signal, target_notional, PmCarryStrategyConfig,
-    HOUR_US,
+    entry_eligible, entry_qty, exit_due, funding_signal, median_annualized_funding_ticks,
+    median_i128, target_notional, PmCarryStrategyConfig, HOUR_US, LOW_FUNDING_THRESHOLD_APR_TICKS,
+    LOW_FUNDING_WINDOW_US,
 };
 use super::PmSimError;
-use crate::{FundingStamp, HOLDOUT_START_US};
+use crate::{FundingStamp, MarkAbsence, HOLDOUT_START_US};
 
 const MINUTE_US: i64 = 60_000_000;
 const DAY_US: i64 = 86_400_000_000;
 const DECISION_OFFSET_US: i64 = 1_000;
+const MAX_MARK_ABSENCE_MINUTES: i64 = 5;
+const CORE_SYMBOLS: [&str; 3] = ["BTCUSDT", "ETHUSDT", "SOLUSDT"];
 /// Prereg section 3: a uniform extra 5-point haircut on the pinned ratio.
 const EXTRA_HAIRCUT_BPS: u32 = 500;
 /// Blueprint section 1 rails, sampled every minute between decisions.
@@ -72,8 +75,9 @@ impl PmCostModel {
     }
 }
 
-/// One symbol's inputs. The three bar series share one gap-free 1m grid
-/// with every other symbol. `funding` is sorted by `funding_time`.
+/// One symbol's inputs. Spot and perp share one gap-free 1m grid across every
+/// symbol; `mark` may omit minutes covered by a certified short
+/// [`MarkAbsence`] in `mark_absences`. `funding` is sorted by `funding_time`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PmSymbolTape {
     pub rule: PmSymbolRule,
@@ -81,6 +85,7 @@ pub struct PmSymbolTape {
     pub perp: Vec<Bar>,
     pub mark: Vec<Bar>,
     pub funding: Vec<FundingStamp>,
+    pub mark_absences: Vec<MarkAbsence>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +93,10 @@ pub struct PmSimConfig {
     pub strategy: PmCarryStrategyConfig,
     pub costs: PmCostModel,
     pub initial_usdt: Cash,
+    /// Optional start of the scored window. Bars before this instant warm up
+    /// causal funding history without trading, settling funding, or recording
+    /// scored days. `None` scores from the first bar.
+    pub score_start: Option<UtcMicros>,
     /// Rows at or after 2025-10-01 are refused unless this is set.
     pub allow_holdout: bool,
 }
@@ -251,8 +260,16 @@ impl Risk {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ResolvedMark {
+    open: Price,
+    close: Price,
+}
+
 struct Sim<'a> {
     tapes: &'a [PmSymbolTape],
+    resolved_marks: Vec<Vec<ResolvedMark>>,
+    score_start: UtcMicros,
     cfg: &'a PmSimConfig,
     ledger: PmCarryLedger,
     marks: PmMarks,
@@ -275,15 +292,18 @@ struct Sim<'a> {
 /// and no partial output.
 pub fn run_pm_carry(tapes: &[PmSymbolTape], cfg: &PmSimConfig) -> Result<PmSimOutput, PmSimError> {
     cfg.strategy.validate()?;
-    let n = check_tapes(tapes, cfg.allow_holdout)?;
-    let mut sim = Sim::new(tapes, cfg)?;
+    let (n, resolved_marks) = check_tapes(tapes, cfg)?;
+    let mut sim = Sim::new(tapes, resolved_marks, cfg)?;
     for i in 0..n {
         sim.step(i)?;
     }
     sim.finish()
 }
 
-fn check_tapes(tapes: &[PmSymbolTape], allow_holdout: bool) -> Result<usize, PmSimError> {
+fn check_tapes(
+    tapes: &[PmSymbolTape],
+    cfg: &PmSimConfig,
+) -> Result<(usize, Vec<Vec<ResolvedMark>>), PmSimError> {
     let first = tapes.first().ok_or(PmSimError::EmptyTape)?;
     let n = first.perp.len();
     if n == 0 || first.perp[0].open_time.micros().rem_euclid(MINUTE_US) != 0 {
@@ -294,55 +314,186 @@ fn check_tapes(tapes: &[PmSymbolTape], allow_holdout: bool) -> Result<usize, PmS
         if tapes[..k].iter().any(|other| &other.rule.symbol == symbol) {
             return Err(PmSimError::DuplicateSymbol(symbol.clone()));
         }
-        if tape.spot.len() != n || tape.perp.len() != n || tape.mark.len() != n {
-            return Err(PmSimError::Misaligned {
-                symbol: symbol.clone(),
-                index: n,
-            });
-        }
         let ordered = tape.funding.windows(2).all(|pair| {
             pair[0].funding_time < pair[1].funding_time && pair[0].available <= pair[1].available
         });
         if !ordered {
             return Err(PmSimError::UnsortedFunding(symbol.clone()));
         }
+        if tape.funding.iter().any(|stamp| stamp.interval_hours <= 0) {
+            return Err(PmSimError::InvalidConfig);
+        }
     }
-    for i in 0..n {
+    for i in 1..n {
         let at = first.perp[i].open_time;
-        if i > 0 && at.micros() != first.perp[i - 1].open_time.micros() + MINUTE_US {
+        let expected = add_us(first.perp[i - 1].open_time, MINUTE_US)?;
+        if at != expected {
             return Err(PmSimError::Gap { at });
         }
-        for tape in tapes {
-            let same = [&tape.spot[i], &tape.perp[i], &tape.mark[i]]
-                .iter()
-                .all(|bar| bar.open_time == at);
-            if !same {
+    }
+    if let Some(score_start) = cfg.score_start {
+        let first_open = first.perp[0].open_time;
+        let last_open = first.perp[n - 1].open_time;
+        if score_start < first_open
+            || score_start > last_open
+            || score_start.micros().rem_euclid(MINUTE_US) != 0
+        {
+            return Err(PmSimError::InvalidConfig);
+        }
+    }
+    let mut resolved_marks = Vec::with_capacity(tapes.len());
+    for tape in tapes {
+        let symbol = &tape.rule.symbol;
+        for i in 0..n {
+            let expected = first.perp[i].open_time;
+            if tape.spot.get(i).is_none_or(|bar| bar.open_time != expected)
+                || tape.perp.get(i).is_none_or(|bar| bar.open_time != expected)
+            {
                 return Err(PmSimError::Misaligned {
-                    symbol: tape.rule.symbol.clone(),
+                    symbol: symbol.clone(),
                     index: i,
+                    open_time: expected,
                 });
             }
         }
+        if let Some(extra) = tape.spot.get(n) {
+            return Err(PmSimError::Misaligned {
+                symbol: symbol.clone(),
+                index: n,
+                open_time: extra.open_time,
+            });
+        }
+        if let Some(extra) = tape.perp.get(n) {
+            return Err(PmSimError::Misaligned {
+                symbol: symbol.clone(),
+                index: n,
+                open_time: extra.open_time,
+            });
+        }
+        resolved_marks.push(resolve_marks(
+            symbol,
+            &first.perp,
+            &tape.mark,
+            &tape.mark_absences,
+        )?);
     }
-    if !allow_holdout {
+    if !cfg.allow_holdout {
         let last_bar = first.perp[n - 1].open_time;
+        let last_mark = tapes
+            .iter()
+            .filter_map(|tape| tape.mark.last().map(|bar| bar.open_time))
+            .max();
         let last_funding = tapes
             .iter()
             .filter_map(|tape| tape.funding.last().map(|stamp| stamp.funding_time))
             .max();
-        let last = last_funding.map_or(last_bar, |stamp| stamp.max(last_bar));
+        let last = [Some(last_bar), last_mark, last_funding]
+            .into_iter()
+            .flatten()
+            .max()
+            .unwrap_or(last_bar);
         if last.micros() >= HOLDOUT_START_US {
             return Err(PmSimError::HoldoutLocked { at: last });
         }
     }
-    Ok(n)
+    Ok((n, resolved_marks))
+}
+
+fn resolve_marks(
+    symbol: &Symbol,
+    grid: &[Bar],
+    marks: &[Bar],
+    absences: &[MarkAbsence],
+) -> Result<Vec<ResolvedMark>, PmSimError> {
+    let n = grid.len();
+    let mut out = Vec::with_capacity(n);
+    let mut m = 0usize;
+    let mut last_real: Option<&Bar> = None;
+    let mut carried_run: i64 = 0;
+    for (i, ref_bar) in grid.iter().enumerate() {
+        let expected = ref_bar.open_time;
+        match marks.get(m) {
+            Some(bar) if bar.open_time == expected => {
+                out.push(ResolvedMark {
+                    open: bar.open,
+                    close: bar.close,
+                });
+                last_real = Some(bar);
+                carried_run = 0;
+                m += 1;
+            }
+            Some(bar) if bar.open_time < expected => {
+                return Err(PmSimError::Misaligned {
+                    symbol: symbol.clone(),
+                    index: i,
+                    open_time: bar.open_time,
+                });
+            }
+            _ => {
+                let Some(prev) = last_real else {
+                    return Err(PmSimError::Misaligned {
+                        symbol: symbol.clone(),
+                        index: i,
+                        open_time: expected,
+                    });
+                };
+                if !is_certified_mark_absence(absences, expected) {
+                    return Err(PmSimError::Misaligned {
+                        symbol: symbol.clone(),
+                        index: i,
+                        open_time: expected,
+                    });
+                }
+                carried_run += 1;
+                if carried_run > MAX_MARK_ABSENCE_MINUTES {
+                    return Err(PmSimError::Misaligned {
+                        symbol: symbol.clone(),
+                        index: i,
+                        open_time: expected,
+                    });
+                }
+                out.push(ResolvedMark {
+                    open: prev.close,
+                    close: prev.close,
+                });
+            }
+        }
+    }
+    if let Some(extra) = marks.get(m) {
+        return Err(PmSimError::Misaligned {
+            symbol: symbol.clone(),
+            index: n,
+            open_time: extra.open_time,
+        });
+    }
+    Ok(out)
+}
+
+fn is_certified_mark_absence(absences: &[MarkAbsence], open: UtcMicros) -> bool {
+    absences.iter().any(|gap| {
+        if !gap.known_source_absence || open < gap.first_open || open > gap.last_open {
+            return false;
+        }
+        let Some(span) = gap.last_open.micros().checked_sub(gap.first_open.micros()) else {
+            return false;
+        };
+        if span < 0 || span % MINUTE_US != 0 {
+            return false;
+        }
+        let minutes = span / MINUTE_US + 1;
+        minutes <= MAX_MARK_ABSENCE_MINUTES
+    })
 }
 
 impl<'a> Sim<'a> {
-    fn new(tapes: &'a [PmSymbolTape], cfg: &'a PmSimConfig) -> Result<Self, PmSimError> {
+    fn new(
+        tapes: &'a [PmSymbolTape],
+        resolved_marks: Vec<Vec<ResolvedMark>>,
+        cfg: &'a PmSimConfig,
+    ) -> Result<Self, PmSimError> {
         let mut specs = std::collections::BTreeMap::new();
         let mut marks = PmMarks::new();
-        for tape in tapes {
+        for (k, tape) in tapes.iter().enumerate() {
             let rule = &tape.rule;
             specs.insert(
                 rule.symbol.clone(),
@@ -355,7 +506,10 @@ impl<'a> Sim<'a> {
                     maint_margin_bps: rule.maint_margin_bps,
                 },
             );
-            marks.insert(rule.symbol.clone(), (tape.spot[0].open, tape.mark[0].open));
+            marks.insert(
+                rule.symbol.clone(),
+                (tape.spot[0].open, resolved_marks[k][0].open),
+            );
         }
         // The integer bps fields are not read: every fill passes its exact fee.
         let fees = PmFeeSchedule {
@@ -365,8 +519,11 @@ impl<'a> Sim<'a> {
             negative_usdt_hourly_rate: cfg.costs.negative_usdt_hourly_rate,
         };
         let ledger = PmCarryLedger::new(cfg.initial_usdt, specs, fees)?;
+        let score_start = cfg.score_start.unwrap_or(tapes[0].perp[0].open_time);
         Ok(Self {
             tapes,
+            resolved_marks,
+            score_start,
             cfg,
             ledger,
             marks,
@@ -392,6 +549,20 @@ impl<'a> Sim<'a> {
 
     fn step(&mut self, i: usize) -> Result<(), PmSimError> {
         let open = self.tapes[0].perp[i].open_time;
+        if open < self.score_start {
+            for (k, tape) in self.tapes.iter().enumerate() {
+                while let Some(stamp) = tape.funding.get(self.cursors[k]) {
+                    if stamp.funding_time > open {
+                        break;
+                    }
+                    self.cursors[k] += 1;
+                }
+                if let Some(slot) = self.marks.get_mut(&tape.rule.symbol) {
+                    *slot = (tape.spot[i].close, self.resolved_marks[k][i].close);
+                }
+            }
+            return Ok(());
+        }
         let hour_key = i > 0 && open.micros().rem_euclid(HOUR_US) == 0;
         self.settle_funding(i, open)?;
         if hour_key {
@@ -419,9 +590,11 @@ impl<'a> Sim<'a> {
                 if stamp.funding_time > open {
                     break;
                 }
-                let credit =
-                    self.ledger
-                        .apply_funding(&tape.rule.symbol, tape.mark[i].open, stamp.rate)?;
+                let credit = self.ledger.apply_funding(
+                    &tape.rule.symbol,
+                    self.resolved_marks[k][i].open,
+                    stamp.rate,
+                )?;
                 if credit.0 != 0 {
                     self.unseen.push((stamp.available, credit.0));
                 }
@@ -467,15 +640,25 @@ impl<'a> Sim<'a> {
     }
 
     fn basket_low_funding(&self, at: UtcMicros) -> Result<bool, PmSimError> {
-        let window = self.cfg.strategy.window_us();
-        let mut basket = 0i64;
+        let has_core = self
+            .tapes
+            .iter()
+            .any(|tape| CORE_SYMBOLS.contains(&tape.rule.symbol.as_str()));
+        let mut medians = Vec::with_capacity(self.tapes.len());
         for tape in self.tapes {
-            let signal = funding_signal(&tape.funding, at, window, 0)?;
-            basket = basket
-                .checked_add(signal.trailing_sum.ticks())
-                .ok_or(PmSimError::Overflow)?;
+            if has_core && !CORE_SYMBOLS.contains(&tape.rule.symbol.as_str()) {
+                continue;
+            }
+            if let Some(median) =
+                median_annualized_funding_ticks(&tape.funding, at, LOW_FUNDING_WINDOW_US)?
+            {
+                medians.push(median);
+            }
         }
-        Ok(basket <= 0)
+        match median_i128(&mut medians) {
+            Some(basket_median) => Ok(basket_median < LOW_FUNDING_THRESHOLD_APR_TICKS),
+            None => Ok(false),
+        }
     }
 
     fn decide(&mut self, i: usize, at: UtcMicros) -> Result<(), PmSimError> {
@@ -527,21 +710,23 @@ impl<'a> Sim<'a> {
         if entrants.is_empty() {
             return Ok(());
         }
-        let busy = self
-            .states
-            .iter()
-            .filter(|state| !matches!(state, LegState::Flat { .. }))
-            .count();
         let n_new = u32::try_from(entrants.len()).map_err(|_| PmSimError::Overflow)?;
-        let n_active = u32::try_from(busy + entrants.len()).map_err(|_| PmSimError::Overflow)?;
+        let n_universe =
+            u32::try_from(self.tapes.len().max(1)).map_err(|_| PmSimError::Overflow)?;
         let unseen = self.unseen_credit(at)?;
         let equity = Cash(sub(self.ledger.total_equity(&self.marks)?.0, unseen)?);
         let usdt = Cash(sub(self.ledger.state().usdt_balance.0, unseen)?);
-        let notional = target_notional(&strategy, equity, usdt, n_active, n_new)?;
+        let notional = target_notional(&strategy, equity, usdt, n_universe, n_new)?;
         for (k, last_exit_settlement) in entrants {
             let tape = &self.tapes[k];
             let limit = maker_limit(tape, i, Side::Sell)?;
-            let Some(qty) = entry_qty(notional, limit, tape.mark[i - 1].close, &tape.rule)? else {
+            let Some(qty) = entry_qty(
+                notional,
+                limit,
+                self.resolved_marks[k][i - 1].close,
+                &tape.rule,
+            )?
+            else {
                 continue;
             };
             let order = self.order(at, Side::Sell, qty, limit)?;
@@ -644,9 +829,9 @@ impl<'a> Sim<'a> {
     }
 
     fn sample(&mut self, i: usize, open: UtcMicros) -> Result<(), PmSimError> {
-        for tape in self.tapes {
+        for (k, tape) in self.tapes.iter().enumerate() {
             if let Some(slot) = self.marks.get_mut(&tape.rule.symbol) {
-                *slot = (tape.spot[i].close, tape.mark[i].close);
+                *slot = (tape.spot[i].close, self.resolved_marks[k][i].close);
             }
         }
         self.equity = self.ledger.total_equity(&self.marks)?;

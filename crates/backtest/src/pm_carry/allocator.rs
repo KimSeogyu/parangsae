@@ -13,6 +13,10 @@ use super::PmSimError;
 use crate::FundingStamp;
 
 pub(crate) const HOUR_US: i64 = 3_600_000_000;
+pub(crate) const HOURS_PER_YEAR: i128 = 365 * 24;
+pub(crate) const LOW_FUNDING_WINDOW_US: i64 = 30 * 24 * HOUR_US;
+/// Prereg section 8 G4 threshold: 5% APR at `10^8` scale (`0.05 * 10^8`).
+pub(crate) const LOW_FUNDING_THRESHOLD_APR_TICKS: i128 = 5_000_000;
 const BPS: i128 = 10_000;
 
 /// One grid point of the PM1 rule plus its fixed pins.
@@ -126,6 +130,51 @@ pub fn funding_signal(
     })
 }
 
+/// Median annualized funding rate (at `10^8` ticks) over causally visible
+/// settlements with `funding_time` in `[at - window_us, at]`.
+/// Returns `None` when fewer than 1 settlement is visible in the window.
+pub(crate) fn median_annualized_funding_ticks(
+    stamps: &[FundingStamp],
+    at: UtcMicros,
+    window_us: i64,
+) -> Result<Option<i128>, PmSimError> {
+    let seen = visible(stamps, at);
+    let from = at
+        .micros()
+        .checked_sub(window_us)
+        .ok_or(PmSimError::Overflow)?;
+    let start = seen.partition_point(|stamp| stamp.funding_time.micros() < from);
+    let mut rates = Vec::with_capacity(seen.len().saturating_sub(start));
+    for stamp in &seen[start..] {
+        if stamp.funding_time > at {
+            break;
+        }
+        if stamp.interval_hours <= 0 {
+            return Err(PmSimError::InvalidConfig);
+        }
+        let annualized = i128::from(stamp.rate.ticks())
+            .checked_mul(HOURS_PER_YEAR)
+            .ok_or(PmSimError::Overflow)?
+            / i128::from(stamp.interval_hours);
+        rates.push(annualized);
+    }
+    Ok(median_i128(&mut rates))
+}
+
+/// Exact integer median (floor-averaged when `values.len()` is even).
+pub(crate) fn median_i128(values: &mut [i128]) -> Option<i128> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_unstable();
+    let mid = values.len() / 2;
+    if values.len() % 2 == 1 {
+        Some(values[mid])
+    } else {
+        Some((values[mid - 1] + values[mid]).div_euclid(2))
+    }
+}
+
 /// Prereg section 5 entry test for a flat symbol:
 /// the latest visible rate is positive, it is a newer settlement than the one
 /// seen at the last exit, and `trailing * H_min / window >= k * C_rt`.
@@ -163,27 +212,28 @@ pub fn exit_due(
 }
 
 /// Per-leg notional for one new entry:
-/// `min(equity * cap, equity * (1 - buffer) / n_active, spendable / n_new)`
+/// `min(equity * cap, equity * (1 - buffer) / n_universe, spendable / n_new)`
 /// with `spendable = (usdt - equity * buffer) / (1 + C_rt)`.
 ///
-/// `n_active` counts symbols already holding or working an order plus the
-/// new entrants. The last term keeps the USDT buffer after the spot buys and
-/// their costs, using one `C_rt` as the cost reserve. Every division floors,
-/// so the leg never exceeds a limit.
+/// `n_universe` is the admitted universe size (`>= 1`), so an early entrant
+/// receives an equal slot of deployable capital instead of taking the full
+/// single-symbol cap and starving later entrants. The last term keeps the USDT
+/// buffer after the spot buys and their costs, using one `C_rt` as the cost
+/// reserve. Every division floors, so the leg never exceeds a limit.
 pub fn target_notional(
     cfg: &PmCarryStrategyConfig,
     equity: Cash,
     usdt: Cash,
-    n_active: u32,
+    n_universe: u32,
     n_new: u32,
 ) -> Result<Cash, PmSimError> {
-    if equity.0 <= 0 || n_active == 0 || n_new == 0 {
+    if equity.0 <= 0 || n_universe == 0 || n_new == 0 {
         return Ok(Cash(0));
     }
     let equity = i128::from(equity.0);
     let cap = equity * i128::from(cfg.max_symbol_weight_bps) / BPS;
     let deployable = equity * (BPS - i128::from(cfg.min_usdt_buffer_bps)) / BPS;
-    let share = deployable / i128::from(n_active);
+    let share = deployable / i128::from(n_universe);
     let reserve = equity * i128::from(cfg.min_usdt_buffer_bps) / BPS;
     let spendable =
         (i128::from(usdt.0) - reserve).max(0) * SCALE / (SCALE + i128::from(cfg.c_rt.ticks()));

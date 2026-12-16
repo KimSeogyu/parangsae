@@ -13,6 +13,7 @@ mod allocator;
 mod metrics;
 mod sim;
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -23,6 +24,7 @@ use parangsae_sim::pm_carry::PmAccountingError;
 use parangsae_sim::{Cash, SimError};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 pub use allocator::PmCarryStrategyConfig;
 pub use metrics::{build_report, trial_count_total, PmBacktestReport};
@@ -33,7 +35,8 @@ pub use sim::{
 
 use crate::canon::{sha256_file, sha256_hex};
 use crate::trial_log::{trial_id, StartRecord, TrialError, TrialLog};
-use crate::{Tape, TapeConfig, UtcDate, HOLDOUT_START_US};
+pub use crate::MarkAbsence;
+use crate::{Overlay, Tape, TapeConfig, UtcDate, HOLDOUT_START_US};
 
 const FAMILY: &str = "PM1";
 const ONE_MINUTE_US: i64 = 60_000_000;
@@ -43,10 +46,18 @@ pub enum PmSimError {
     InvalidConfig,
     EmptyTape,
     DuplicateSymbol(Symbol),
-    Misaligned { symbol: Symbol, index: usize },
-    Gap { at: UtcMicros },
+    Misaligned {
+        symbol: Symbol,
+        index: usize,
+        open_time: UtcMicros,
+    },
+    Gap {
+        at: UtcMicros,
+    },
     UnsortedFunding(Symbol),
-    HoldoutLocked { at: UtcMicros },
+    HoldoutLocked {
+        at: UtcMicros,
+    },
     HedgeUnavailable(Symbol),
     NonPositiveEquity,
     Accounting(PmAccountingError),
@@ -60,8 +71,15 @@ impl std::fmt::Display for PmSimError {
             Self::InvalidConfig => write!(f, "invalid PM carry config"),
             Self::EmptyTape => write!(f, "tape is empty or off the minute grid"),
             Self::DuplicateSymbol(symbol) => write!(f, "{symbol} is listed twice"),
-            Self::Misaligned { symbol, index } => {
-                write!(f, "{symbol} bars are not aligned at row {index}")
+            Self::Misaligned {
+                symbol,
+                index,
+                open_time,
+            } => {
+                write!(
+                    f,
+                    "{symbol} bars are not aligned at row {index} (open_time {open_time})"
+                )
             }
             Self::Gap { at } => write!(f, "1m grid gap before {at}"),
             Self::UnsortedFunding(symbol) => write!(f, "{symbol} funding rows are not ordered"),
@@ -99,10 +117,156 @@ impl From<SimError> for PmSimError {
     }
 }
 
+/// One resolved overlay parquet file for `run_pm_batch`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmOverlay {
+    pub dataset: String,
+    pub path: PathBuf,
+    /// Optional pinned SHA-256 digest. When `None`, the file is hashed at load.
+    pub sha256: Option<[u8; 32]>,
+}
+
+/// Certified mark-price absences parsed from a CSV file (such as
+/// `docs/data/coverage-exclusions.csv`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ParsedMarkAbsences {
+    pub venue_wide: Vec<MarkAbsence>,
+    pub per_symbol: BTreeMap<Symbol, Vec<MarkAbsence>>,
+}
+
+/// Parse mark-price exclusions from a coverage CSV (e.g.
+/// `docs/data/coverage-exclusions.csv`). Rows with `dataset == "mark-price-kline"`
+/// or `view_name == "mark_1m"` are extracted; rows for other datasets are skipped.
+/// An optional `symbol` column scopes a row to one symbol (empty, `*`, or `ALL`
+/// applies across the venue).
+pub fn load_mark_absences_csv(path: &Path) -> Result<ParsedMarkAbsences, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| format!("mark-absence csv {}: {err}", path.display()))?;
+    let mut lines = text
+        .lines()
+        .enumerate()
+        .map(|(idx, line)| (idx + 1, line.trim_end_matches('\r')))
+        .filter(|(_, line)| !line.trim().is_empty());
+    let Some((_, header_line)) = lines.next() else {
+        return Err(format!("mark-absence csv {} is empty", path.display()));
+    };
+    let headers: Vec<&str> = header_line.split(',').map(str::trim).collect();
+    let col = |name: &str| headers.iter().position(|&h| h == name);
+    let dataset_col = col("dataset");
+    let view_col = col("view_name");
+    if dataset_col.is_none() && view_col.is_none() {
+        return Err(format!(
+            "mark-absence csv {} missing dataset or view_name column",
+            path.display()
+        ));
+    }
+    let first_col = col("first_missing_open_us").ok_or_else(|| {
+        format!(
+            "mark-absence csv {} missing first_missing_open_us column",
+            path.display()
+        )
+    })?;
+    let last_col = col("last_missing_open_us").ok_or_else(|| {
+        format!(
+            "mark-absence csv {} missing last_missing_open_us column",
+            path.display()
+        )
+    })?;
+    let status_col = col("source_status").ok_or_else(|| {
+        format!(
+            "mark-absence csv {} missing source_status column",
+            path.display()
+        )
+    })?;
+    let minutes_col = col("missing_minutes");
+    let symbol_col = col("symbol");
+
+    let mut out = ParsedMarkAbsences::default();
+    for (line_no, line) in lines {
+        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        if fields.len() != headers.len() {
+            return Err(format!(
+                "mark-absence csv {} line {line_no}: expected {} columns, got {}",
+                path.display(),
+                headers.len(),
+                fields.len()
+            ));
+        }
+        let is_mark = dataset_col.is_some_and(|i| fields[i] == "mark-price-kline")
+            || view_col.is_some_and(|i| fields[i] == "mark_1m");
+        if !is_mark {
+            continue;
+        }
+        let first_us = fields[first_col].parse::<i64>().map_err(|_| {
+            format!(
+                "mark-absence csv {} line {line_no}: bad first_missing_open_us",
+                path.display()
+            )
+        })?;
+        let last_us = fields[last_col].parse::<i64>().map_err(|_| {
+            format!(
+                "mark-absence csv {} line {line_no}: bad last_missing_open_us",
+                path.display()
+            )
+        })?;
+        let span = last_us.checked_sub(first_us).ok_or_else(|| {
+            format!(
+                "mark-absence csv {} line {line_no}: timestamp overflow",
+                path.display()
+            )
+        })?;
+        if span < 0 || span % ONE_MINUTE_US != 0 {
+            return Err(format!(
+                "mark-absence csv {} line {line_no}: invalid missing range {first_us}..={last_us}",
+                path.display()
+            ));
+        }
+        let expected_minutes = span / ONE_MINUTE_US + 1;
+        if let Some(col_idx) = minutes_col {
+            let declared = fields[col_idx].parse::<i64>().map_err(|_| {
+                format!(
+                    "mark-absence csv {} line {line_no}: bad missing_minutes",
+                    path.display()
+                )
+            })?;
+            if declared != expected_minutes {
+                return Err(format!(
+                    "mark-absence csv {} line {line_no}: missing_minutes {declared} != {expected_minutes}",
+                    path.display()
+                ));
+            }
+        }
+        let absence = MarkAbsence {
+            first_open: UtcMicros::from_micros(first_us),
+            last_open: UtcMicros::from_micros(last_us),
+            known_source_absence: fields[status_col] == "known_source_absence",
+        };
+        if let Some(col_idx) = symbol_col {
+            let sym = fields[col_idx];
+            if sym.is_empty() || sym == "*" || sym.eq_ignore_ascii_case("ALL") {
+                out.venue_wide.push(absence);
+            } else {
+                let symbol = Symbol::new(sym).map_err(|err| {
+                    format!(
+                        "mark-absence csv {} line {line_no}: bad symbol {sym}: {err}",
+                        path.display()
+                    )
+                })?;
+                out.per_symbol.entry(symbol).or_default().push(absence);
+            }
+        } else {
+            out.venue_wide.push(absence);
+        }
+    }
+    Ok(out)
+}
+
 /// One CLI invocation. `to` is the last UTC day, inclusive.
 #[derive(Clone, Debug)]
 pub struct PmBatchRequest {
     pub symbols: Vec<Symbol>,
+    /// Optional earlier UTC day to warm up causal funding history before `from`.
+    pub warmup_from: Option<UtcDate>,
     pub from: UtcDate,
     pub to: UtcDate,
     pub data_dir: PathBuf,
@@ -114,6 +278,15 @@ pub struct PmBatchRequest {
     pub strategy: PmCarryStrategyConfig,
     pub initial_usdt: Cash,
     pub attempt: u64,
+    /// Optional CSV file (e.g. `docs/data/coverage-exclusions.csv`) of certified
+    /// mark-price absences.
+    pub mark_absence_csv: Option<PathBuf>,
+    /// Explicit per-symbol certified mark-price absences (merged with any CSV).
+    pub mark_absences: BTreeMap<Symbol, Vec<MarkAbsence>>,
+    /// Explicit venue-wide certified mark-price absences (applied to all symbols).
+    pub venue_mark_absences: Vec<MarkAbsence>,
+    /// Optional resolved overlay parquet files (`um-kline` or `mark-price-kline`).
+    pub overlays: Vec<PmOverlay>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,6 +345,11 @@ pub fn run_pm_batch(req: &PmBatchRequest) -> Result<PmBatchOutcome, PmBatchError
     if req.to < req.from {
         return Err(refuse("--to is before --from"));
     }
+    if let Some(warmup) = req.warmup_from {
+        if warmup > req.from {
+            return Err(refuse("--warmup-from is after --from"));
+        }
+    }
     if req.to.start_us().micros() >= HOLDOUT_START_US && !req.unlock_holdout {
         return Err(refuse(
             "--to reaches the 2025-10-01 holdout; pass --unlock-holdout",
@@ -191,6 +369,13 @@ pub fn run_pm_batch(req: &PmBatchRequest) -> Result<PmBatchOutcome, PmBatchError
     }
     let prereg_sha256 = sha256_file(&req.prereg)
         .map_err(|err| refuse(&format!("prereg {}: {err}", req.prereg.display())))?;
+    let parsed_absences = match &req.mark_absence_csv {
+        Some(path) => load_mark_absences_csv(path).map_err(|err| refuse(&err))?,
+        None => ParsedMarkAbsences::default(),
+    };
+    let load_from = req.warmup_from.unwrap_or(req.from);
+    let resolved_overlays =
+        prepare_overlays(&req.overlays, load_from, req.to).map_err(|err| refuse(&err))?;
     let config_id = pm_config_id(&req.symbols, &req.strategy, req.stress);
     let pinned_root = req.data_dir.display().to_string();
     let trial = trial_id(&config_id, &pinned_root, req.attempt);
@@ -217,7 +402,7 @@ pub fn run_pm_batch(req: &PmBatchRequest) -> Result<PmBatchOutcome, PmBatchError
         role: None,
     })
     .map_err(PmBatchError::Trial)?;
-    match execute(req, rules, &run_id) {
+    match execute(req, rules, &parsed_absences, &resolved_overlays, &run_id) {
         Ok((report, digest, report_path)) => {
             log.finish(&run_id, &digest).map_err(PmBatchError::Trial)?;
             Ok(PmBatchOutcome {
@@ -237,6 +422,8 @@ pub fn run_pm_batch(req: &PmBatchRequest) -> Result<PmBatchOutcome, PmBatchError
 fn execute(
     req: &PmBatchRequest,
     rules: Vec<parangsae_core::pm_universe::PmSymbolRule>,
+    parsed_absences: &ParsedMarkAbsences,
+    resolved_overlays: &BTreeMap<Symbol, Vec<Overlay>>,
     run_id: &str,
 ) -> Result<(PmBacktestReport, String, PathBuf), String> {
     let holdout = if req.unlock_holdout {
@@ -244,24 +431,34 @@ fn execute(
     } else {
         UtcMicros::from_micros(HOLDOUT_START_US)
     };
-    let cfg = TapeConfig {
-        holdout_start: holdout,
-        overlays: Vec::new(),
-        funding_root: req.data_dir.clone(),
-        include_premium: false,
-    };
+    let load_from = req.warmup_from.unwrap_or(req.from);
     let mut tapes = Vec::with_capacity(rules.len());
     for rule in rules {
         let symbol = rule.symbol.clone();
-        let tape = Tape::load(&req.data_dir, &symbol, req.from, req.to, &cfg)
+        let cfg = TapeConfig {
+            holdout_start: holdout,
+            overlays: resolved_overlays.get(&symbol).cloned().unwrap_or_default(),
+            funding_root: req.data_dir.clone(),
+            include_premium: false,
+        };
+        let tape = Tape::load(&req.data_dir, &symbol, load_from, req.to, &cfg)
             .map_err(|err| format!("{symbol}: {err}"))?;
-        let spot = read_spot(&req.data_dir, &symbol, req.from, req.to, holdout)?;
+        let spot = read_spot(&req.data_dir, &symbol, load_from, req.to, holdout)?;
+        let mut mark_absences = parsed_absences.venue_wide.clone();
+        mark_absences.extend(req.venue_mark_absences.iter().copied());
+        if let Some(csv_sym) = parsed_absences.per_symbol.get(&symbol) {
+            mark_absences.extend(csv_sym.iter().copied());
+        }
+        if let Some(req_sym) = req.mark_absences.get(&symbol) {
+            mark_absences.extend(req_sym.iter().copied());
+        }
         tapes.push(PmSymbolTape {
             rule,
             spot,
             perp: tape.bars,
             mark: tape.marks,
             funding: tape.funding,
+            mark_absences,
         });
     }
     let sim_cfg = PmSimConfig {
@@ -272,6 +469,7 @@ fn execute(
             PmCostModel::headline()
         },
         initial_usdt: req.initial_usdt,
+        score_start: (load_from < req.from).then(|| req.from.start_us()),
         allow_holdout: req.unlock_holdout,
     };
     let output = run_pm_carry(&tapes, &sim_cfg).map_err(|err| err.to_string())?;
@@ -283,6 +481,74 @@ fn execute(
     let path = req.out_dir.join(format!("{run_id}.json"));
     std::fs::write(&path, format!("{body}\n")).map_err(|err| err.to_string())?;
     Ok((report, digest, path))
+}
+
+fn prepare_overlays(
+    specs: &[PmOverlay],
+    load_from: UtcDate,
+    to: UtcDate,
+) -> Result<BTreeMap<Symbol, Vec<Overlay>>, String> {
+    let window_start = load_from.start_us().micros();
+    let window_end = to.next().start_us().micros();
+    let mut by_symbol: BTreeMap<Symbol, Vec<Overlay>> = BTreeMap::new();
+    for spec in specs {
+        if spec.dataset != "um-kline" && spec.dataset != "mark-price-kline" {
+            return Err(format!(
+                "unsupported overlay dataset {}: expected um-kline or mark-price-kline",
+                spec.dataset
+            ));
+        }
+        let shown = spec.path.display();
+        let bytes = std::fs::read(&spec.path).map_err(|err| format!("overlay {shown}: {err}"))?;
+        let digest = Sha256::digest(&bytes);
+        let mut sha256 = [0u8; 32];
+        sha256.copy_from_slice(&digest);
+        if let Some(expected) = spec.sha256 {
+            if sha256 != expected {
+                return Err(format!("overlay {shown}: sha256 mismatch"));
+            }
+        }
+        let file = File::open(&spec.path).map_err(|err| format!("overlay {shown}: {err}"))?;
+        let reader = ParquetRecordBatchReaderBuilder::try_new(file)
+            .map_err(|err| format!("overlay {shown}: {err}"))?
+            .build()
+            .map_err(|err| format!("overlay {shown}: {err}"))?;
+        let mut overlay_symbol: Option<Symbol> = None;
+        let mut overlaps = false;
+        for batch in reader {
+            let batch = batch.map_err(|err| format!("overlay {shown}: {err}"))?;
+            let symbols = column::<StringArray>(&batch, "symbol")
+                .map_err(|err| format!("overlay {shown}: {err}"))?;
+            let opens = column::<Int64Array>(&batch, "open_time_us")
+                .map_err(|err| format!("overlay {shown}: {err}"))?;
+            for row in 0..batch.num_rows() {
+                let sym = Symbol::new(symbols.value(row))
+                    .map_err(|err| format!("overlay {shown}: row {row} symbol: {err}"))?;
+                match &overlay_symbol {
+                    Some(seen) if seen != &sym => {
+                        return Err(format!("overlay {shown}: mixes symbols {seen} and {sym}"));
+                    }
+                    None => overlay_symbol = Some(sym),
+                    Some(_) => {}
+                }
+                let open_us = opens.value(row);
+                if open_us >= window_start && open_us < window_end {
+                    overlaps = true;
+                }
+            }
+        }
+        let Some(symbol) = overlay_symbol else {
+            return Err(format!("overlay {shown}: contains no rows"));
+        };
+        if overlaps {
+            by_symbol.entry(symbol).or_default().push(Overlay {
+                dataset: spec.dataset.clone(),
+                path: spec.path.clone(),
+                sha256,
+            });
+        }
+    }
+    Ok(by_symbol)
 }
 
 fn now_us() -> i64 {
