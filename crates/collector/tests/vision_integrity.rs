@@ -574,13 +574,50 @@ fn stored_open(world: &mut VisionWorld) {
     assert_eq!(rows[0].open_ticks, world.open_ticks);
 }
 
-fn verify_prefix(dataset: VisionDataset, cadence: Cadence) -> Result<String, String> {
+fn verify_prefix_for(
+    symbol: &str,
+    dataset: VisionDataset,
+    cadence: Cadence,
+) -> Result<String, String> {
     dataset
-        .prefixes("BTCUSDT")
+        .prefixes(symbol)
         .into_iter()
         .find(|(kind, _)| *kind == cadence)
         .map(|(_, text)| text)
         .ok_or_else(|| format!("missing prefix for {dataset}"))
+}
+
+fn verify_prefix(dataset: VisionDataset, cadence: Cadence) -> Result<String, String> {
+    verify_prefix_for("BTCUSDT", dataset, cadence)
+}
+
+fn complete_june1_um_kline_csv() -> String {
+    let june1 = CivilDay::new(2021, 6, 1).expect("june");
+    let mut csv = fixture("um_kline_2021-06-01_headerless.csv");
+    if !csv.ends_with('\n') {
+        csv.push('\n');
+    }
+    let start_ms = june1.start_us().micros() / 1_000;
+    for index in 3..1_440i64 {
+        let open = start_ms + index * 60_000;
+        let close = open + 59_999;
+        csv.push_str(&format!("{open},10,10,10,10,0,{close},0,0,0,0,0\n"));
+    }
+    csv
+}
+
+fn kline_day_csv_skipping(day: CivilDay, skip_minutes: &[i64]) -> String {
+    let start_ms = day.start_us().micros() / 1_000;
+    let mut csv = String::new();
+    for index in 0..1_440i64 {
+        if skip_minutes.contains(&index) {
+            continue;
+        }
+        let open = start_ms + index * 60_000;
+        let close = open + 59_999;
+        csv.push_str(&format!("{open},10,10,10,10,0,{close},0,0,0,0,0\n"));
+    }
+    csv
 }
 
 fn verify_zip(csv: &str) -> Result<Vec<u8>, String> {
@@ -607,6 +644,20 @@ fn verify_ingest(
     file_name: &str,
     csv: &str,
 ) -> Result<(), String> {
+    verify_ingest_symbol(dir, "BTCUSDT", dataset, from, to, prefix, file_name, csv)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_ingest_symbol(
+    dir: &Path,
+    symbol_name: &str,
+    dataset: VisionDataset,
+    from: CivilDay,
+    to: CivilDay,
+    prefix: &str,
+    file_name: &str,
+    csv: &str,
+) -> Result<(), String> {
     let zip_bytes = verify_zip(csv)?;
     let digest = sha256_bytes(&zip_bytes);
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -614,7 +665,7 @@ fn verify_ingest(
     let key = format!("{prefix}{file_name}");
     let checksum_key = format!("{key}.CHECKSUM");
     let mut map = HashMap::new();
-    for (_, listed) in dataset.prefixes("BTCUSDT") {
+    for (_, listed) in dataset.prefixes(symbol_name) {
         let url = list_url(&listed, "").map_err(|err| err.to_string())?;
         map.insert(
             url,
@@ -637,7 +688,7 @@ fn verify_ingest(
     map.insert(download_url(&checksum_key), checksum);
     let request = RunRequest {
         datasets: vec![dataset],
-        symbol: symbol(),
+        symbol: Symbol::new(symbol_name).map_err(|err| err.to_string())?,
         range: DayRange::new(from, to).map_err(|err| err.to_string())?,
         data_dir: dir.to_path_buf(),
         jobs: 1,
@@ -688,7 +739,7 @@ fn given_verify_store(world: &mut VisionWorld) {
         june1,
         &verify_prefix(VisionDataset::UmKline, Cadence::Daily).expect("prefix"),
         "BTCUSDT-1m-2021-06-01.zip",
-        &fixture("um_kline_2021-06-01_headerless.csv"),
+        &complete_june1_um_kline_csv(),
     )
     .expect("um ingest");
     verify_ingest(
@@ -727,7 +778,7 @@ fn given_partial_month_store(world: &mut VisionWorld) {
     let june2_ms = CivilDay::new(2021, 6, 2).expect("june").start_us().micros() / 1_000;
     let csv = format!(
         "{}{june2_ms},10,10,10,10,0,{},0,0,0,0,0\n",
-        fixture("um_kline_2021-06-01_headerless.csv"),
+        complete_june1_um_kline_csv(),
         june2_ms + 59_999,
     );
     verify_ingest(
@@ -743,9 +794,47 @@ fn given_partial_month_store(world: &mut VisionWorld) {
     world.verify_dir = Some(dir);
 }
 
+#[given(
+    "a mark-price-kline store with a complete ETHUSDT day and a 2-minute SOLUSDT gap on 2024-08-12"
+)]
+fn given_mark_kline_gap_store(world: &mut VisionWorld) {
+    let dir = tempfile::tempdir().expect("temp");
+    let aug12 = CivilDay::new(2024, 8, 12).expect("aug12");
+    verify_ingest_symbol(
+        dir.path(),
+        "ETHUSDT",
+        VisionDataset::MarkPriceKline,
+        aug12,
+        aug12,
+        &verify_prefix_for("ETHUSDT", VisionDataset::MarkPriceKline, Cadence::Daily)
+            .expect("prefix"),
+        "ETHUSDT-1m-2024-08-12.zip",
+        &kline_day_csv_skipping(aug12, &[]),
+    )
+    .expect("eth mark kline ingest");
+    verify_ingest_symbol(
+        dir.path(),
+        "SOLUSDT",
+        VisionDataset::MarkPriceKline,
+        aug12,
+        aug12,
+        &verify_prefix_for("SOLUSDT", VisionDataset::MarkPriceKline, Cadence::Daily)
+            .expect("prefix"),
+        "SOLUSDT-1m-2024-08-12.zip",
+        &kline_day_csv_skipping(aug12, &[602, 603]),
+    )
+    .expect("sol mark kline ingest");
+    world.verify_dir = Some(dir);
+}
+
 #[when("verify has no filters")]
 fn when_verify_all(world: &mut VisionWorld) {
     run_verify(world, Ok(VerifyFilter::all()));
+}
+
+#[when(regex = r#"^verify is limited to symbol "([^"]+)"$"#)]
+fn when_verify_symbol(world: &mut VisionWorld, symbol_name: String) {
+    run_verify(world, VerifyFilter::all().with_symbols(&[symbol_name]));
 }
 
 #[when("an extra stored um-kline minute is injected on 2021-06-01")]
@@ -754,10 +843,11 @@ fn inject_extra_stored_kline(world: &mut VisionWorld) {
     let day = CivilDay::new(2021, 6, 1).expect("day");
     let mut row = store::load_klines(dir, "um-kline", "BTCUSDT", day)
         .expect("rows")
-        .pop()
-        .expect("last row");
-    row.open_time = UtcMicros::from_micros(row.open_time.micros() + 60_000_000);
-    row.close_time = UtcMicros::from_micros(row.close_time.micros() + 60_000_000);
+        .into_iter()
+        .next()
+        .expect("first row");
+    row.open_time = UtcMicros::from_micros(row.open_time.micros() + 30_000_000);
+    row.close_time = UtcMicros::from_micros(row.open_time.micros() + 59_999_000);
     row.event_ts = EventTs::from_micros(row.open_time);
     row.available_ts =
         AvailableTs::from_micros(UtcMicros::from_micros(row.close_time.micros() + 1_000));
@@ -1110,12 +1200,42 @@ fn then_verify_conflict(world: &mut VisionWorld) {
 fn then_verify_missing_rows(world: &mut VisionWorld) {
     let report = world.verify_report.as_ref().expect("report");
     assert!(!report.ok(), "{report}");
-    assert_eq!(report.summary.faults, 3);
-    assert_eq!(report.fault_lines.len(), 3);
+    let expected = if report
+        .fault_lines
+        .first()
+        .is_some_and(|line| line.contains("um-kline/"))
+    {
+        1_440
+    } else {
+        3
+    };
+    assert_eq!(report.summary.faults, expected as u64);
+    assert_eq!(report.fault_lines.len(), expected);
     assert!(report
         .fault_lines
         .iter()
         .all(|line| line.starts_with("missing parquet row ")));
+}
+
+#[then(regex = r#"^verify reports a kline grid gap for "([^"]+)"$"#)]
+fn then_verify_kline_grid_gap(world: &mut VisionWorld, scope: String) {
+    let report = world
+        .verify_report
+        .as_ref()
+        .unwrap_or_else(|| panic!("verify error: {:?}", world.verify_error));
+    assert!(!report.ok(), "{report}");
+    assert_eq!(report.summary.gaps, 1, "{report}");
+    assert_eq!(report.summary.faults, 0, "{report}");
+    assert!(report.fault_lines.is_empty(), "{report}");
+    let expected_prefix = format!("{scope} grid missing slots ");
+    assert!(
+        report
+            .summary
+            .first_fault
+            .as_deref()
+            .is_some_and(|fault| fault.starts_with(&expected_prefix)),
+        "{report}"
+    );
 }
 
 #[then("verify reports one missing parquet row")]
