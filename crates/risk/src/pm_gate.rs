@@ -54,8 +54,6 @@ pub enum PmHaltCause {
 pub enum PmRiskMode {
     Normal,
     DeleverOnly,
-    /// No gate transition enters this mode yet. It behaves like `DeleverOnly`.
-    EmergencyUnwind,
     Halted(PmHaltCause),
 }
 

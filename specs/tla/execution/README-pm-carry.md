@@ -100,7 +100,7 @@ The pinned `tla2tools.jar` has no JSON module and no `POSTCONDITION`. `specs/tla
 ./specs/tla/execution/pm-trace-check.sh <trace.jsonl> [max_slice_qty] [max_retries]
 
 # Raw PmCarryEngine::export_trace_jsonl() trace (projects Completed/Canceled -> Idle,
-# EmergencyUnwind -> Halted, exact-divides unhedged_qty by --lot-ticks, prepends Init):
+# exact-divides unhedged_qty by --lot-ticks, prepends Init):
 ./specs/tla/execution/pm-trace-check.sh \
   --symbol BTCUSDT --lot-ticks 1000000 --max-slice-qty 4 --max-retries 3 \
   <raw-engine-trace.jsonl>

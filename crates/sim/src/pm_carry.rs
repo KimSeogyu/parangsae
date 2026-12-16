@@ -321,24 +321,6 @@ impl PmCarryLedger {
         Ok(Cash(fit_i64(total)?))
     }
 
-    /// Charges `hours` of interest on a negative unified USDT balance,
-    /// compounding hourly with each hour rounded up against the trader.
-    /// Deducts from `cm_usdt_balance` so `cm + um == usdt_balance` always holds.
-    pub fn accrue_negative_usdt_interest(&mut self, hours: u32) -> Result<Cash, PmAccountingError> {
-        let rate = i128::from(self.fees.negative_usdt_hourly_rate.ticks());
-        let debt = i128::from(self.state.usdt_balance.0)
-            .checked_neg()
-            .ok_or(PmAccountingError::Overflow)?;
-        let charged = compound_interest(debt, rate, hours)?;
-        let cm_usdt = sub(self.state.cm_usdt_balance.0, charged)?;
-        let usdt = add(cm_usdt, self.state.um_usdt_balance.0)?;
-        let paid = add(self.state.interest_paid.0, charged)?;
-        self.state.cm_usdt_balance = Cash(cm_usdt);
-        self.state.usdt_balance = Cash(usdt);
-        self.state.interest_paid = Cash(paid);
-        Ok(Cash(charged))
-    }
-
     /// Charges `hours` of compounding hourly interest on negative Cross Margin
     /// USDT (`cm_usdt_balance < 0`) and on USD-M Futures effective negative
     /// balance past the interest-free threshold (`um_effective_usdt < -um_free_threshold`).
