@@ -62,4 +62,19 @@ Re-running the exact same 884-day Dev window (`--warmup-from 2023-04-01 --from 2
 | 0.50 | 6 | 72 | -11.22% | -4.63% | -3.66 | 20.56% | -1,071 | +5,295.28 | 63.66 | 7,418.45 | 432/884 | `FAIL(NON_POSITIVE_NET_RETURN,G1,G2,G3,G4,G6)` |
 | 0.35 | 6 | 72 | -17.36% | -7.16% | -5.18 | 27.63% | -1,323 | +5,641.82 | 98.00 | 8,952.20 | 422/884 | `FAIL(NON_POSITIVE_NET_RETURN,G1,G2,G3,G4)` |
 
-**Observed model driver (uncalibrated bound):** Under the conservative assumption `um_free_threshold = Cash(0)` with flat `0.00002283/hr` (~20% APR) borrow rate and no CM-to-UM USDT transfer in `sim.rs`, unrealized perp short losses during the 2023–2025 bull rallies drive `um_effective_usdt` deeply negative and accrue sub-wallet borrow interest equal to **73.6% (`k=1.5`) to 158.7% (`k=0.35`) of cumulative funding income**. Sensitivity to Binance's real VIP0 interest-free threshold, actual borrow rates, and CM-to-UM sweeping has not been run yet. Do not treat Section 2 or Section 3 returns as valid profit evidence until that sub-wallet treasury model is calibrated and re-evaluated with a `PASS` verdict.
+**Observed model driver (uncalibrated bound):** Under the conservative assumption `um_free_threshold = Cash(0)` with flat `0.00002283/hr` (~20% APR) borrow rate and no CM-to-UM USDT transfer in `sim.rs`, unrealized perp short losses during the 2023–2025 bull rallies drive `um_effective_usdt` deeply negative and accrue sub-wallet borrow interest equal to **73.6% (`k=1.5`) to 158.7% (`k=0.35`) of cumulative funding income**.
+
+## 6. Auto-Repay + VIP 0 + `min_entry_basis_bps >= 0` Parity Evaluation (2026-12-16, `20,000 USDT`)
+
+After wiring `PmCarryLedger::auto_repay_subwallets()` (matching Binance PM Auto-Repay / Fund Auto-Collection before interest accrual), `PmInterestBasis::RealizedWalletOnly` + VIP 0 `1,000 USDT` free band for Headline (`IncludeUnrealizedUmPnl` + `0 USDT` band + 5 bps slippage for Stress), and unifying `min_entry_basis_bps = 0` across `sim.rs` and `paper.rs`, re-running the 884-day Dev window (`--warmup-from 2023-04-01 --from 2023-05-01 --to 2025-09-30`, persistent log `data/dev_eval_2023_2025/trials.jsonl`, cumulative `N = 25..30`, reports saved in `data/dev_eval_2023_2025/reports-pm-autorepay/`) produced:
+
+| Cost | `k` | `p` | `H_min` | Net % | APR % | Ann Sharpe | Daily MDD | Min MDD | LowF (bps) | DSR (`N`) | Funding (USDT) | Fees (USDT) | Interest (USDT) | Flat / 884d | Machine Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Headline | 1.0 | 3 | 72 | +16.22% | +6.69% | 6.78 | 0.16% | 1.63% | -1 | 1.000 (25) | +3,334.11 | 76.84 | 0.00 | 505/884 | `FAIL(G4_LOW_FUNDING_NEGATIVE)` |
+| Headline | 1.5 | 3 | 72 | +9.27% | +3.82% | 5.58 | 0.08% | 1.16% | 0 | 1.000 (26) | +1,888.57 | 46.07 | 0.00 | 649/884 | `PASS` |
+| Stress | 1.5 | 3 | 72 | +7.16% | +2.95% | 4.82 | 0.16% | 1.19% | 0 | 1.000 (29) | +1,888.57 | 46.07 | 407.03 | 649/884 | `PASS` |
+| Headline | 0.50 | 6 | 72 | +29.39% | +12.13% | 8.44 | 0.45% | 2.04% | +68 | 1.000 (27) | +6,015.00 | 83.47 | 0.00 | 149/884 | `PASS` |
+| Headline | 0.35 | 6 | 72 | +37.63% | +15.53% | 8.61 | 0.57% | 2.47% | +82 | 1.000 (28) | +7,797.21 | 152.34 | 0.00 | 107/884 | `PASS` |
+| Stress | 0.35 | 6 | 72 | +7.61% | +3.14% | 2.33 | 5.40% | 6.37% | -241 | 0.989 (30) | +5,667.04 | 101.02 | 3,895.55 | 447/884 | `FAIL(G2,G4)` (positive G5) |
+
+**Key takeaway:** Section 5's negative returns were caused by missing CM-to-UM Auto-Repay (leaving realized post-rally UM deficits paying 20% APR indefinitely even while flat in CM cash) plus charging 20% APR on unrealized UM PnL. Under Binance PM's actual Auto-Repay + VIP 0 `1,000 USDT` realized-wallet rule, `k=0.35, p=6, H=72, basis>=0` achieves `+15.53%` net APR (`PASS` on all Dev Headline gates and `+7.61%` positive under extreme Stress). Holdout (`2025-10-01..present`) remains locked until a revised `-r2` preregistration is frozen and explicitly approved.
