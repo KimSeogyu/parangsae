@@ -2268,3 +2268,182 @@ fn symbol_filter_isolates_kline_grid_gaps() -> Result<(), Box<dyn std::error::Er
     );
     Ok(())
 }
+
+fn run_monthly_only(
+    dir: &Path,
+    symbol: &str,
+    dataset: VisionDataset,
+    from: CivilDay,
+    to: CivilDay,
+    monthly_files: &[ArchiveFile],
+) -> Result<run::RunSummary, Box<dyn std::error::Error>> {
+    // Deliberately omit Cadence::Daily listings from MapBlob so any accidental
+    // daily-prefix query fails immediately.
+    let monthly_prefix = symbol_prefix(symbol, dataset, Cadence::Monthly)?;
+    let mut map = HashMap::new();
+    let mut entries: Vec<(String, u64)> = Vec::new();
+    for file in monthly_files {
+        assert_eq!(file.prefix, monthly_prefix);
+        let zip_bytes = zip_csv("rows.csv", &file.csv)?;
+        let checksum = checksum_bytes(&file.file_name, &zip_bytes);
+        let key = format!("{}{}", file.prefix, file.file_name);
+        let checksum_key = format!("{key}.CHECKSUM");
+        entries.push((key.clone(), zip_bytes.len() as u64));
+        entries.push((checksum_key.clone(), checksum.len() as u64));
+        map.insert(download_url(&key), zip_bytes);
+        map.insert(download_url(&checksum_key), checksum);
+    }
+    map.insert(
+        list_url(&monthly_prefix, "")?,
+        if entries.is_empty() {
+            empty_list()
+        } else {
+            listing(&entries)
+        },
+    );
+    let request = RunRequest {
+        datasets: vec![dataset],
+        symbol: Symbol::new(symbol).map_err(|err| err.to_string())?,
+        range: DayRange::new(from, to)?,
+        data_dir: dir.to_path_buf(),
+        jobs: 1,
+        min_interval: Duration::from_millis(0),
+        fetched_at: ReceivedTs::from_micros(UtcMicros::from_micros(10)),
+    };
+    let summary = run::run_vision_monthly(&request, &MapBlob::new(map))?
+        .into_iter()
+        .next()
+        .ok_or("monthly ingest returned no dataset")?
+        .1;
+    Ok(summary)
+}
+
+#[test]
+fn monthly_only_complete_range_skips_daily_prefix_and_passes_verify(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let d1 = day(2024, 8, 12)?;
+    let d2 = day(2024, 8, 13)?;
+    let mut csv = day_csv(d1, MINUTES_PER_DAY);
+    csv.push_str(&day_csv(d2, MINUTES_PER_DAY));
+    let summary = run_monthly_only(
+        dir.path(),
+        "SOLUSDT",
+        VisionDataset::MarkPriceKline,
+        d1,
+        d2,
+        &[ArchiveFile {
+            prefix: symbol_prefix("SOLUSDT", VisionDataset::MarkPriceKline, Cadence::Monthly)?,
+            file_name: "SOLUSDT-1m-2024-08.zip".to_owned(),
+            csv,
+        }],
+    )?;
+    assert_eq!(summary.faults, 0, "{summary}");
+    assert_eq!(summary.conflicts, 0, "{summary}");
+    assert_eq!(summary.gaps, 0, "{summary}");
+    assert_eq!(
+        summary.rows_inserted,
+        2 * MINUTES_PER_DAY as u64,
+        "{summary}"
+    );
+
+    let report = run::verify(dir.path(), &VerifyFilter::all())?;
+    assert!(
+        report.ok(),
+        "complete monthly-only ingest failed verify: {report}"
+    );
+    assert_eq!(report.summary.gaps, 0, "{report}");
+    assert_eq!(report.summary.faults, 0, "{report}");
+    Ok(())
+}
+
+#[test]
+fn monthly_only_two_minute_outage_fails_ingest_and_verify_with_symbol_fault(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let aug11 = day(2024, 8, 11)?;
+    let aug12 = day(2024, 8, 12)?;
+    let mut csv = day_csv(aug11, MINUTES_PER_DAY);
+    // Exact PM-PILOT-01/02 outage shape: 10:02..10:03 UTC missing (minutes 602, 603).
+    csv.push_str(&day_csv_skipping(aug12, &[602, 603]));
+    let summary = run_monthly_only(
+        dir.path(),
+        "SOLUSDT",
+        VisionDataset::MarkPriceKline,
+        aug11,
+        aug12,
+        &[ArchiveFile {
+            prefix: symbol_prefix("SOLUSDT", VisionDataset::MarkPriceKline, Cadence::Monthly)?,
+            file_name: "SOLUSDT-1m-2024-08.zip".to_owned(),
+            csv,
+        }],
+    )?;
+    assert_eq!(summary.faults, 0, "{summary}");
+    assert_eq!(
+        summary.gaps, 1,
+        "monthly-only must record the 2m grid gap: {summary}"
+    );
+    assert_eq!(
+        store::load_gaps(dir.path(), "mark-price-kline", "SOLUSDT", aug11)?.len(),
+        0
+    );
+    assert_eq!(
+        store::load_gaps(dir.path(), "mark-price-kline", "SOLUSDT", aug12)?.len(),
+        1
+    );
+
+    let report = run::verify(dir.path(), &VerifyFilter::all())?;
+    assert!(
+        !report.ok(),
+        "monthly-only 2m outage slipped past verify: {report}"
+    );
+    assert_eq!(report.summary.gaps, 1, "{report}");
+    assert!(
+        report
+            .summary
+            .first_fault
+            .as_deref()
+            .is_some_and(|fault| fault.contains("mark-price-kline/SOLUSDT/2024-08-12")),
+        "{report}"
+    );
+    Ok(())
+}
+
+#[test]
+fn monthly_only_missing_month_records_missing_file_gap() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let aug31 = day(2024, 8, 31)?;
+    let sep01 = day(2024, 9, 1)?;
+    let summary = run_monthly_only(
+        dir.path(),
+        "ETHUSDT",
+        VisionDataset::UmKline,
+        aug31,
+        sep01,
+        &[ArchiveFile {
+            prefix: symbol_prefix("ETHUSDT", VisionDataset::UmKline, Cadence::Monthly)?,
+            file_name: "ETHUSDT-1m-2024-08.zip".to_owned(),
+            csv: day_csv(aug31, MINUTES_PER_DAY),
+        }],
+    )?;
+    assert_eq!(summary.faults, 0, "{summary}");
+    assert_eq!(
+        summary.gaps, 1,
+        "missing 2024-09 month must count as a gap: {summary}"
+    );
+    assert!(
+        store::load_gaps(dir.path(), "um-kline", "ETHUSDT", aug31)?.is_empty(),
+        "covered day 2024-08-31 must have zero gaps"
+    );
+    let sep_gaps = store::load_gaps(dir.path(), "um-kline", "ETHUSDT", sep01)?;
+    assert_eq!(sep_gaps.len(), 1);
+    assert_eq!(
+        sep_gaps[0].kind,
+        parangsae_collector::vision::GapKind::MissingFile
+    );
+    assert!(
+        !store::fact_path(dir.path(), "um-kline", "ETHUSDT", sep01).exists(),
+        "missing month must not fabricate a fact partition"
+    );
+    Ok(())
+}
