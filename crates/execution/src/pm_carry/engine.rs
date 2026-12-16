@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use parangsae_core::pm_universe::{quantize_hedge_qty, quantize_maker_price, PmUniverse};
 use parangsae_core::{notional, Price, Qty, Ratio, Side, Symbol, SCALE};
 use parangsae_risk::pm_gate::{
-    PmApprovedSlice, PmHaltCause, PmPortfolioSnapshot, PmRiskGate, PmRiskMode, PmSliceIntent,
-    PmSliceRequest,
+    PmApprovedSlice, PmHaltCause, PmPortfolioSnapshot, PmRiskError, PmRiskGate, PmRiskMode,
+    PmSliceIntent, PmSliceRequest,
 };
 use parangsae_risk::HaltEpoch;
 use parangsae_sim::pm_carry::{PmCarryLedger, PmMarks, PmMmr};
@@ -204,6 +204,7 @@ impl PmCarryEngine {
             now,
         };
         let approval = self.gate.request_slice(request, &snap)?;
+        self.record(symbol, PmTraceAction::PrepareSlice);
         Ok(PmPreparedSlice {
             approval,
             intent,
@@ -404,8 +405,9 @@ impl PmCarryEngine {
         Ok(actions)
     }
 
-    /// Clears a halt once the portfolio is safe and no perp delta is unhedged.
-    /// The halt epoch stays, so approvals from before the halt stay void.
+    /// Clears a halt once the portfolio is safe, no perp delta is unhedged,
+    /// and no maker order rests on the book. Resets terminal phases back to
+    /// `Idle`. The halt epoch stays, so approvals from before the halt stay void.
     pub fn operator_reset(&mut self, now: Mono) -> Result<(), PmExecError> {
         self.check_clock(now)?;
         if self
@@ -415,10 +417,16 @@ impl PmCarryEngine {
         {
             return Err(PmExecError::UnhedgedExposure);
         }
+        if self.fsms.values().any(|fsm| fsm.phase().has_open_maker()) {
+            return Err(PmExecError::Risk(PmRiskError::ResetUnsafe));
+        }
         let snap = self.snapshot(&self.marks, None, now)?;
         self.gate.operator_reset(&snap)?;
         self.now = now;
         self.last_snapshot = snap;
+        for fsm in self.fsms.values_mut() {
+            fsm.reset_to_idle();
+        }
         self.record_all(PmTraceAction::OperatorReset);
         Ok(())
     }
@@ -479,62 +487,76 @@ impl PmCarryEngine {
         now: Mono,
     ) -> Result<Vec<PmExecAction>, PmExecError> {
         self.now = now;
-        self.commit(symbol, transition)?;
-        self.record(symbol, action);
         let mut actions = Vec::new();
-        self.direct(symbol, &transition.directive, &mut actions)?;
+        self.commit_and_direct(symbol, transition, Some(action), &mut actions)?;
         self.settle(&mut actions)?;
         Ok(actions)
     }
 
-    fn direct(
+    fn commit_and_direct(
         &mut self,
         symbol: &Symbol,
-        directive: &Directive,
+        transition: &Transition,
+        action: Option<PmTraceAction>,
         actions: &mut Vec<PmExecAction>,
     ) -> Result<(), PmExecError> {
-        if *directive == Directive::None {
-            return Ok(());
-        }
-        let phase = self.fsm(symbol)?.phase();
-        let slice_id = phase
-            .slice_id()
-            .ok_or(PmExecError::UnexpectedEvent(phase.tag()))?;
-        match directive {
-            Directive::None => Ok(()),
+        match transition.directive {
+            Directive::AutoFlatten { side, qty, cause } => {
+                let slice_id = transition
+                    .next
+                    .slice_id()
+                    .ok_or(PmExecError::UnexpectedEvent(transition.next.tag()))?;
+                self.auto_flatten(symbol, transition, slice_id, side, qty, cause, actions)
+            }
             Directive::SpotIoc { side, qty } => {
+                self.commit(symbol, transition)?;
+                if let Some(action) = action {
+                    self.record(symbol, action);
+                }
+                let phase = self.fsm(symbol)?.phase();
+                let slice_id = phase
+                    .slice_id()
+                    .ok_or(PmExecError::UnexpectedEvent(phase.tag()))?;
                 actions.push(PmExecAction::SubmitSpotIoc {
                     slice_id,
                     symbol: symbol.clone(),
-                    side: *side,
-                    qty: *qty,
+                    side,
+                    qty,
                 });
                 Ok(())
             }
-            Directive::AutoFlatten { side, qty, cause } => {
-                self.auto_flatten(symbol, slice_id, *side, *qty, *cause, actions)
+            Directive::None => {
+                self.commit(symbol, transition)?;
+                if let Some(action) = action {
+                    self.record(symbol, action);
+                }
+                Ok(())
             }
         }
     }
 
-    /// Latches the halt first, then spends a fresh `AutoFlattenPerp` approval
-    /// under the new epoch, proving the close stays approvable while halted.
+    /// Latches the halt before committing `AutoFlatteningPerp` so the engine
+    /// and trace never expose an unhalted auto-flatten state, then cancels all
+    /// resting orders and spends a fresh `AutoFlattenPerp` approval.
+    #[allow(clippy::too_many_arguments)]
     fn auto_flatten(
         &mut self,
         symbol: &Symbol,
+        transition: &Transition,
         slice_id: SliceId,
         side: Side,
         qty: Qty,
         cause: PmHaltCause,
         actions: &mut Vec<PmExecAction>,
     ) -> Result<(), PmExecError> {
-        self.gate.latch_halt(cause);
-        self.cancel_all(actions)?;
         let (_, perp) = self.mark(symbol)?;
         let notional_ticks = notional(perp, qty)
             .map_err(|_| PmExecError::Overflow)?
             .ticks();
         let snap = self.snapshot(&self.marks, None, self.now)?;
+        self.gate.latch_halt(cause);
+        self.commit(symbol, transition)?;
+        self.cancel_all(actions)?;
         let request = PmSliceRequest {
             symbol: symbol.clone(),
             intent: PmSliceIntent::AutoFlattenPerp,
@@ -571,8 +593,7 @@ impl PmCarryEngine {
         let symbols: Vec<Symbol> = self.fsms.keys().cloned().collect();
         for symbol in symbols {
             if let Some(transition) = self.fsm(&symbol)?.on_tick(self.now) {
-                self.commit(&symbol, &transition)?;
-                self.direct(&symbol, &transition.directive, actions)?;
+                self.commit_and_direct(&symbol, &transition, None, actions)?;
             }
         }
         self.observe(actions)
@@ -677,4 +698,199 @@ fn share_bps(notional: i128, equity: i64) -> Result<u64, PmExecError> {
     let scaled = notional.checked_mul(BPS).ok_or(PmExecError::Overflow)?;
     let bps = scaled / equity + i128::from(scaled % equity != 0);
     u64::try_from(bps.max(0)).map_err(|_| PmExecError::Overflow)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pm_carry::types::RiskModeTag;
+    use parangsae_core::pm_universe::PmSymbolRule;
+    use parangsae_risk::pm_gate::PmRiskLimits;
+    use parangsae_sim::pm_carry::{PmFeeSchedule, PmSymbolSpec};
+    use parangsae_sim::FeeBps;
+
+    const SCALE_I64: i64 = 100_000_000;
+    const BTC_PRICE: i64 = 50_000;
+
+    fn btc() -> Symbol {
+        Symbol::new("BTCUSDT").unwrap()
+    }
+    fn usdt(whole: i64) -> i64 {
+        whole * SCALE_I64
+    }
+    fn price(whole: i64) -> Price {
+        Price::from_ticks(usdt(whole)).unwrap()
+    }
+    fn milli(n: i64) -> Qty {
+        Qty::from_ticks(n * 100_000).unwrap()
+    }
+    fn at(ms: u64) -> Mono {
+        Mono::from_micros(ms * 1_000)
+    }
+
+    fn test_engine() -> PmCarryEngine {
+        let defaults = PmUniverse::default_large_cap_whitelist().unwrap();
+        let rule: PmSymbolRule = defaults.rule(&btc()).unwrap().clone();
+        let spec = PmSymbolSpec {
+            symbol: btc(),
+            collateral_ratio_bps: rule.collateral_ratio_bps,
+            maint_margin_bps: rule.maint_margin_bps,
+        };
+        let fees = PmFeeSchedule {
+            spot_taker_bps: FeeBps(0),
+            perp_maker_bps: FeeBps(0),
+            perp_taker_bps: FeeBps(0),
+            negative_usdt_hourly_rate: Ratio::from_ticks(500),
+        };
+        let limits = PmRiskLimits {
+            uni_mmr_delever_bps: 25_000,
+            uni_mmr_emergency_bps: 18_000,
+            drawdown_delever_bps: 400,
+            drawdown_emergency_bps: 600,
+            max_symbol_weight_bps: 4_000,
+            min_usdt_buffer_bps: 1_000,
+            max_slice_notional_ticks: usdt(2_500),
+        };
+        let ledger =
+            PmCarryLedger::new(Cash(usdt(20_000)), BTreeMap::from([(btc(), spec)]), fees).unwrap();
+        let gate = PmRiskGate::new(limits, usdt(20_000)).unwrap();
+        let marks: PmMarks = BTreeMap::from([(btc(), (price(BTC_PRICE), price(BTC_PRICE)))]);
+        PmCarryEngine::new(
+            HedgePolicy::default(),
+            BTreeMap::from([(btc(), milli(40))]),
+            ledger,
+            gate,
+            PmUniverse::new([rule]).unwrap(),
+            marks,
+            at(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn prepare_slice_emits_trace_record_before_dispatch() {
+        let mut engine = test_engine();
+        let prepared = engine
+            .prepare_slice(&btc(), CarryIntent::OpenCarry, milli(40), price(BTC_PRICE))
+            .unwrap();
+        engine.dispatch_slice(prepared).unwrap();
+        let actions: Vec<PmTraceAction> = engine.trace().iter().map(|e| e.action).collect();
+        assert_eq!(
+            actions,
+            vec![PmTraceAction::PrepareSlice, PmTraceAction::DispatchSlice]
+        );
+        assert_eq!(engine.trace()[0].phase, PhaseTag::Idle);
+        assert_eq!(engine.trace()[1].phase, PhaseTag::PerpMakerWorking);
+    }
+
+    #[test]
+    fn retry_exhaustion_never_emits_unhalted_auto_flatten_trace_record() {
+        let mut engine = test_engine();
+        let px = price(BTC_PRICE);
+        let prepared = engine
+            .prepare_slice(&btc(), CarryIntent::OpenCarry, milli(40), px)
+            .unwrap();
+        engine.dispatch_slice(prepared).unwrap();
+        engine
+            .on_perp_fill(&btc(), milli(40), px, Cash(0), at(1_000))
+            .unwrap();
+        let zero = Qty::from_ticks(0).unwrap();
+        for ms in [1_100, 1_200, 1_300, 1_400] {
+            engine
+                .on_spot_ioc_report(&btc(), zero, px, Cash(0), at(ms))
+                .unwrap();
+        }
+        assert!(
+            engine
+                .trace()
+                .iter()
+                .any(|e| e.phase == PhaseTag::AutoFlatteningPerp),
+            "expected AutoFlatteningPerp trace event"
+        );
+        for event in engine.trace() {
+            if event.phase == PhaseTag::AutoFlatteningPerp {
+                assert_eq!(
+                    event.risk_mode,
+                    RiskModeTag::Halted,
+                    "AutoFlatteningPerp emitted while unhalted at step {}",
+                    event.step
+                );
+                assert!(
+                    event.halt_epoch > 0,
+                    "AutoFlatteningPerp emitted with halt_epoch 0 at step {}",
+                    event.step
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn operator_reset_returns_flattened_fsm_to_idle_and_blocks_open_maker() {
+        let mut engine = test_engine();
+        let px = price(BTC_PRICE);
+        // Open and hedge a full slice so a ReduceCarry maker can later rest under Halted.
+        let open = engine
+            .prepare_slice(&btc(), CarryIntent::OpenCarry, milli(40), px)
+            .unwrap();
+        engine.dispatch_slice(open).unwrap();
+        engine
+            .on_perp_fill(&btc(), milli(40), px, Cash(0), at(10))
+            .unwrap();
+        engine
+            .on_spot_ioc_report(&btc(), milli(40), px, Cash(0), at(20))
+            .unwrap();
+
+        // Exhaust a second open slice to reach FlattenedAndHalted.
+        let open2 = engine
+            .prepare_slice(&btc(), CarryIntent::OpenCarry, milli(40), px)
+            .unwrap();
+        engine.dispatch_slice(open2).unwrap();
+        engine
+            .on_perp_fill(&btc(), milli(40), px, Cash(0), at(100))
+            .unwrap();
+        let zero = Qty::from_ticks(0).unwrap();
+        for ms in [110, 120, 130, 140] {
+            engine
+                .on_spot_ioc_report(&btc(), zero, px, Cash(0), at(ms))
+                .unwrap();
+        }
+        engine
+            .on_flatten_fill(&btc(), milli(40), px, Cash(0), at(150))
+            .unwrap();
+        assert_eq!(
+            engine.phase(&btc()).unwrap().tag(),
+            PhaseTag::FlattenedAndHalted
+        );
+
+        // Operator reset transitions FlattenedAndHalted -> Idle.
+        engine.operator_reset(at(160)).unwrap();
+        assert_eq!(engine.risk_mode(), PmRiskMode::Normal);
+        assert_eq!(engine.phase(&btc()).unwrap().tag(), PhaseTag::Idle);
+        let reset_rec = engine.trace().last().unwrap();
+        assert_eq!(reset_rec.action, PmTraceAction::OperatorReset);
+        assert_eq!(reset_rec.phase, PhaseTag::Idle);
+        assert_eq!(reset_rec.risk_mode, RiskModeTag::Normal);
+
+        // Watchdog halt followed by a ReduceCarry resting maker must refuse operator_reset.
+        engine.on_watchdog_timeout(at(200)).unwrap();
+        let reduce = engine
+            .prepare_slice(&btc(), CarryIntent::ReduceCarry, milli(40), px)
+            .unwrap();
+        engine.dispatch_slice(reduce).unwrap();
+        assert_eq!(
+            engine.phase(&btc()).unwrap().tag(),
+            PhaseTag::PerpMakerWorking
+        );
+        assert_eq!(
+            engine.operator_reset(at(210)),
+            Err(PmExecError::Risk(PmRiskError::ResetUnsafe))
+        );
+        assert!(matches!(engine.risk_mode(), PmRiskMode::Halted(_)));
+
+        // Once the resting maker is canceled, operator_reset succeeds and returns to Idle.
+        engine.on_maker_canceled(&btc(), at(220)).unwrap();
+        engine.operator_reset(at(230)).unwrap();
+        assert_eq!(engine.risk_mode(), PmRiskMode::Normal);
+        assert_eq!(engine.phase(&btc()).unwrap().tag(), PhaseTag::Idle);
+    }
 }
