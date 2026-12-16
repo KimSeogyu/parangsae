@@ -4,11 +4,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use parangsae_backtest::pm_carry::{
     parse_book_tickers, parse_funding_history, parse_premium_index, parse_server_time_ms,
-    LiveQuote, PmCarryStrategyConfig, PmPaperConfig, PmPaperSession,
+    verify_passing_report_json, LiveQuote, PmCarryStrategyConfig, PmCostModel, PmPaperConfig,
+    PmPaperSession, StrategyProvenance,
 };
 use parangsae_backtest::FundingStamp;
 use parangsae_core::{Price, Ratio, Symbol, UtcMicros};
-use parangsae_execution::papi::{decode_shadow_frames, encode_shadow_frame};
+use parangsae_execution::papi::{
+    decode_shadow_frames, encode_shadow_frame, DEFAULT_HEARTBEAT_TIMEOUT_US,
+};
 use parangsae_execution::pm_carry::PhaseTag;
 use parangsae_execution::Mono;
 use parangsae_risk::pm_gate::{PmHaltCause, PmRiskMode};
@@ -114,6 +117,45 @@ fn public_binance_wire_parsers_decode_valid_payloads_and_reject_crossed_book() {
     assert_eq!(hist[1].rate.ticks(), 7_199);
 }
 
+fn paper_cfg(strategy: PmCarryStrategyConfig) -> PmPaperConfig {
+    PmPaperConfig {
+        symbols: vec![sym("BTCUSDT"), sym("ETHUSDT"), sym("SOLUSDT")],
+        initial_usdt: Cash(20_000 * USDT),
+        strategy,
+        costs: PmCostModel::headline(),
+        heartbeat_timeout_us: DEFAULT_HEARTBEAT_TIMEOUT_US,
+        provenance: StrategyProvenance::UnverifiedManual,
+    }
+}
+
+#[test]
+fn verify_passing_report_json_refuses_failing_dev_reports_and_accepts_pass() {
+    // Exact past failure: k=1.0, p=3 failed G4 (and under sub-wallet interest failed 5 gates).
+    let failed_g4 = r#"{
+        "net_return_bps": -773,
+        "gate_verdict": {
+            "status": "FAIL",
+            "failures": ["NON_POSITIVE_NET_RETURN", "G1_SHARPE_BELOW_FLOOR", "G4_LOW_FUNDING_NEGATIVE"]
+        }
+    }"#;
+    let err = verify_passing_report_json(failed_g4).unwrap_err();
+    assert!(err.contains("FAIL"), "{err}");
+    assert!(err.contains("G4_LOW_FUNDING_NEGATIVE"), "{err}");
+
+    // Missing gate_verdict is also refused.
+    assert!(verify_passing_report_json(r#"{"net_return_bps": 1525}"#).is_err());
+
+    // Passing report yields VerifiedPassReport with deterministic 64-hex SHA-256 digest.
+    let pass_json =
+        r#"{"net_return_bps": 1600, "gate_verdict": {"status": "PASS", "failures": []}}"#;
+    let prov = verify_passing_report_json(pass_json).unwrap();
+    assert!(matches!(
+        prov,
+        StrategyProvenance::VerifiedPassReport { ref report_digest } if report_digest.len() == 64
+    ));
+    assert!(prov.label().starts_with("VERIFIED_PASS:"));
+}
+
 #[test]
 fn paper_session_quotes_strict_fills_hedges_settles_funding_and_writes_valid_wal() {
     let quotes = core_quotes();
@@ -123,10 +165,7 @@ fn paper_session_quotes_strict_fills_hedges_settles_funding_and_writes_valid_wal
         (sym("ETHUSDT"), funding_series(30_000, BASE_UTC_MS)),
         (sym("SOLUSDT"), funding_series(30_000, BASE_UTC_MS)),
     ]);
-    let cfg = PmPaperConfig::default_core(
-        Cash(20_000 * USDT),
-        PmCarryStrategyConfig::pm1(10_000, 3, 72),
-    );
+    let cfg = paper_cfg(PmCarryStrategyConfig::pm1(10_000, 3, 72));
     let mut session = PmPaperSession::new(
         cfg,
         &quotes,
@@ -264,10 +303,7 @@ fn paper_session_enforces_600s_maker_timeout_and_15s_watchdog_halt() {
         (sym("ETHUSDT"), funding_series(30_000, BASE_UTC_MS)),
         (sym("SOLUSDT"), funding_series(30_000, BASE_UTC_MS)),
     ]);
-    let cfg = PmPaperConfig::default_core(
-        Cash(20_000 * USDT),
-        PmCarryStrategyConfig::pm1(10_000, 3, 72),
-    );
+    let cfg = paper_cfg(PmCarryStrategyConfig::pm1(10_000, 3, 72));
     let mut session = PmPaperSession::new(
         cfg,
         &quotes,

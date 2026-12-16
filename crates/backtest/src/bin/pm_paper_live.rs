@@ -20,7 +20,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use parangsae_backtest::pm_carry::{
     parse_book_tickers, parse_funding_history, parse_premium_index, parse_server_time_ms,
-    LiveQuote, PmCarryStrategyConfig, PmCostModel, PmPaperConfig, PmPaperSession,
+    verify_passing_report_json, LiveQuote, PmCarryStrategyConfig, PmCostModel, PmPaperConfig,
+    PmPaperSession, StrategyProvenance,
 };
 use parangsae_backtest::FundingStamp;
 use parangsae_core::{Ratio, Symbol};
@@ -34,10 +35,18 @@ const FAPI_BASE: &str = "https://fapi.binance.com";
 const SCALE_I64: i64 = 100_000_000;
 const FUNDING_REFRESH_TICKS: u64 = 12;
 
-const USAGE: &str = "pm_paper_live [--symbols BTCUSDT,ETHUSDT,SOLUSDT] [--initial-usdt 20000] \
-[--entry-multiple-bps 10000] [--exit-persistence 3] [--min-hold-hours 72] \
+const USAGE: &str =
+    "pm_paper_live --entry-multiple-bps <N> --exit-persistence <N> --min-hold-hours <N> \
+(--from-passing-report <report.json> | --allow-unverified) \
+[--symbols BTCUSDT,ETHUSDT,SOLUSDT] [--initial-usdt 20000] \
 [--poll-interval-sec 5] [--heartbeat-timeout-sec 15] [--slippage-bps 2] \
 [--max-clock-skew-ms 500] [--state-dir <dir>] [--max-ticks <N>]";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ProvenanceArg {
+    PassingReport(PathBuf),
+    UnverifiedManual,
+}
 
 struct CliConfig {
     symbols: Vec<Symbol>,
@@ -45,6 +54,7 @@ struct CliConfig {
     entry_multiple_bps: u32,
     exit_persistence: u32,
     min_hold_hours: u32,
+    provenance: ProvenanceArg,
     poll_interval_sec: u64,
     heartbeat_timeout_sec: u64,
     slippage_bps: i64,
@@ -56,9 +66,11 @@ struct CliConfig {
 fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CliConfig, String> {
     let mut symbols_raw = "BTCUSDT,ETHUSDT,SOLUSDT".to_owned();
     let mut initial_usdt_whole: u64 = 20_000;
-    let mut entry_multiple_bps: u32 = 10_000;
-    let mut exit_persistence: u32 = 3;
-    let mut min_hold_hours: u32 = 72;
+    let mut entry_multiple_bps: Option<u32> = None;
+    let mut exit_persistence: Option<u32> = None;
+    let mut min_hold_hours: Option<u32> = None;
+    let mut passing_report: Option<PathBuf> = None;
+    let mut allow_unverified = false;
     let mut poll_interval_sec: u64 = 5;
     let mut heartbeat_timeout_sec: u64 = 15;
     let mut slippage_bps: i64 = 2;
@@ -77,6 +89,10 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CliConfig, String>
                     .map_err(|_| format!("non-UTF-8 value for {name}"))
             };
         match flag.as_str() {
+            "--allow-unverified" => allow_unverified = true,
+            "--from-passing-report" => {
+                passing_report = Some(PathBuf::from(next_val(&mut iter, "--from-passing-report")?));
+            }
             "--symbols" => symbols_raw = next_val(&mut iter, "--symbols")?,
             "--initial-usdt" => {
                 initial_usdt_whole = next_val(&mut iter, "--initial-usdt")?
@@ -84,19 +100,25 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CliConfig, String>
                     .map_err(|_| "--initial-usdt must be an integer")?;
             }
             "--entry-multiple-bps" => {
-                entry_multiple_bps = next_val(&mut iter, "--entry-multiple-bps")?
-                    .parse()
-                    .map_err(|_| "--entry-multiple-bps must be an integer")?;
+                entry_multiple_bps = Some(
+                    next_val(&mut iter, "--entry-multiple-bps")?
+                        .parse()
+                        .map_err(|_| "--entry-multiple-bps must be an integer")?,
+                );
             }
             "--exit-persistence" => {
-                exit_persistence = next_val(&mut iter, "--exit-persistence")?
-                    .parse()
-                    .map_err(|_| "--exit-persistence must be an integer")?;
+                exit_persistence = Some(
+                    next_val(&mut iter, "--exit-persistence")?
+                        .parse()
+                        .map_err(|_| "--exit-persistence must be an integer")?,
+                );
             }
             "--min-hold-hours" => {
-                min_hold_hours = next_val(&mut iter, "--min-hold-hours")?
-                    .parse()
-                    .map_err(|_| "--min-hold-hours must be an integer")?;
+                min_hold_hours = Some(
+                    next_val(&mut iter, "--min-hold-hours")?
+                        .parse()
+                        .map_err(|_| "--min-hold-hours must be an integer")?,
+                );
             }
             "--poll-interval-sec" => {
                 poll_interval_sec = next_val(&mut iter, "--poll-interval-sec")?
@@ -134,6 +156,29 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CliConfig, String>
         }
     }
 
+    let entry_multiple_bps = entry_multiple_bps.ok_or_else(|| {
+        "missing --entry-multiple-bps (silent strategy defaults are forbidden)".to_owned()
+    })?;
+    let exit_persistence = exit_persistence.ok_or_else(|| {
+        "missing --exit-persistence (silent strategy defaults are forbidden)".to_owned()
+    })?;
+    let min_hold_hours = min_hold_hours.ok_or_else(|| {
+        "missing --min-hold-hours (silent strategy defaults are forbidden)".to_owned()
+    })?;
+    let provenance = match (passing_report, allow_unverified) {
+        (Some(_), true) => {
+            return Err("cannot pass both --from-passing-report and --allow-unverified".to_owned());
+        }
+        (Some(path), false) => ProvenanceArg::PassingReport(path),
+        (None, true) => ProvenanceArg::UnverifiedManual,
+        (None, false) => {
+            return Err(
+                "missing provenance: pass --from-passing-report <report.json> (gate PASS required) or --allow-unverified"
+                    .to_owned(),
+            );
+        }
+    };
+
     if poll_interval_sec == 0 {
         return Err("--poll-interval-sec must be >= 1".to_owned());
     }
@@ -165,6 +210,7 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CliConfig, String>
         entry_multiple_bps,
         exit_persistence,
         min_hold_hours,
+        provenance,
         poll_interval_sec,
         heartbeat_timeout_sec,
         slippage_bps,
@@ -314,6 +360,15 @@ fn append_line(path: &Path, line: &str) -> Result<(), String> {
 }
 
 fn run(cli: CliConfig) -> Result<(), String> {
+    let provenance = match &cli.provenance {
+        ProvenanceArg::PassingReport(path) => {
+            let body = fs::read_to_string(path)
+                .map_err(|err| format!("read --from-passing-report {}: {err}", path.display()))?;
+            verify_passing_report_json(&body)?
+        }
+        ProvenanceArg::UnverifiedManual => StrategyProvenance::UnverifiedManual,
+    };
+
     fs::create_dir_all(&cli.state_dir)
         .map_err(|err| format!("create state dir {}: {err}", cli.state_dir.display()))?;
 
@@ -350,6 +405,7 @@ fn run(cli: CliConfig) -> Result<(), String> {
         strategy,
         costs,
         heartbeat_timeout_us: cli.heartbeat_timeout_sec.saturating_mul(1_000_000),
+        provenance: provenance.clone(),
     };
 
     let start = Instant::now();
@@ -363,7 +419,8 @@ fn run(cli: CliConfig) -> Result<(), String> {
     )?;
 
     println!(
-        "pm_paper_live started: symbols={} initial_usdt={} k_bps={} p={} h_min={}h poll={}s state_dir={}",
+        "pm_paper_live started: prov={} symbols={} initial_usdt={} k_bps={} p={} h_min={}h poll={}s state_dir={}",
+        provenance.label(),
         cli.symbols
             .iter()
             .map(Symbol::as_str)
@@ -502,20 +559,60 @@ mod tests {
     }
 
     #[test]
-    fn defaults_match_30m_krw_core_basket() {
-        let cfg = parse_args(argv(&[])).unwrap();
-        assert_eq!(cfg.symbols.len(), 3);
-        assert_eq!(cfg.initial_usdt, Cash(20_000 * SCALE_I64));
-        assert_eq!(cfg.entry_multiple_bps, 10_000);
-        assert_eq!(cfg.exit_persistence, 3);
-        assert_eq!(cfg.min_hold_hours, 72);
-        assert_eq!(cfg.poll_interval_sec, 5);
-        assert_eq!(cfg.heartbeat_timeout_sec, 15);
+    fn silent_strategy_defaults_and_missing_provenance_are_refused() {
+        // Past mistake: launching with no strategy flags silently ran unverified k=1.0, p=3.
+        assert!(parse_args(argv(&[])).is_err());
+        assert!(parse_args(argv(&[
+            "--entry-multiple-bps",
+            "10000",
+            "--exit-persistence",
+            "3",
+            "--min-hold-hours",
+            "72",
+        ]))
+        .is_err());
+        assert!(parse_args(argv(&[
+            "--entry-multiple-bps",
+            "10000",
+            "--exit-persistence",
+            "3",
+            "--min-hold-hours",
+            "72",
+            "--allow-unverified",
+            "--from-passing-report",
+            "/tmp/report.json",
+        ]))
+        .is_err());
+
+        let manual = parse_args(argv(&[
+            "--entry-multiple-bps",
+            "3500",
+            "--exit-persistence",
+            "6",
+            "--min-hold-hours",
+            "72",
+            "--allow-unverified",
+        ]))
+        .unwrap();
+        assert_eq!(manual.symbols.len(), 3);
+        assert_eq!(manual.initial_usdt, Cash(20_000 * SCALE_I64));
+        assert_eq!(manual.provenance, ProvenanceArg::UnverifiedManual);
     }
 
     #[test]
     fn zero_max_ticks_and_unknown_flag_are_refused() {
-        assert!(parse_args(argv(&["--max-ticks", "0"])).is_err());
+        assert!(parse_args(argv(&[
+            "--entry-multiple-bps",
+            "3500",
+            "--exit-persistence",
+            "6",
+            "--min-hold-hours",
+            "72",
+            "--allow-unverified",
+            "--max-ticks",
+            "0",
+        ]))
+        .is_err());
         assert!(parse_args(argv(&["--unknown"])).is_err());
     }
 }
