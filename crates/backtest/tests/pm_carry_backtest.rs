@@ -1,17 +1,18 @@
 //! PM1 multi-symbol carry backtest on synthetic tapes: regimes, the maker
 //! deadline, causality, the holdout lock, and `trials.jsonl` row counting.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray, UInt32Array};
 use arrow_schema::{Field, Schema};
 use parangsae_backtest::pm_carry::{
-    build_report, run_pm_batch, run_pm_carry, trial_count_total, ExitReason, PmAction,
-    PmBatchError, PmBatchRequest, PmCarryStrategyConfig, PmCostModel, PmLeg, PmSimConfig,
-    PmSimError, PmSimOutput, PmSymbolTape,
+    build_report, load_mark_absences_csv, run_pm_batch, run_pm_carry, trial_count_total,
+    ExitReason, PmAction, PmBatchError, PmBatchRequest, PmCarryStrategyConfig, PmCostModel, PmLeg,
+    PmOverlay, PmSimConfig, PmSimError, PmSimOutput, PmSymbolTape,
 };
-use parangsae_backtest::{FundingStamp, UtcDate, HOLDOUT_START_US};
+use parangsae_backtest::{FundingStamp, MarkAbsence, UtcDate, HOLDOUT_START_US};
 use parangsae_core::pm_universe::{PmSymbolRule, PmUniverse};
 use parangsae_core::{Bar, Price, Qty, Ratio, Side, Symbol, UtcMicros, SCALE};
 use parangsae_sim::Cash;
@@ -89,6 +90,7 @@ fn tape(name: &str, closes: &[i64], funding: Vec<FundingStamp>) -> PmSymbolTape 
         perp: series.clone(),
         mark: series,
         funding,
+        mark_absences: Vec::new(),
     }
 }
 
@@ -114,6 +116,7 @@ fn config(strategy: PmCarryStrategyConfig) -> PmSimConfig {
         strategy,
         costs: PmCostModel::headline(),
         initial_usdt: INITIAL,
+        score_start: None,
         allow_holdout: false,
     }
 }
@@ -192,7 +195,7 @@ fn exit_ts(out: &PmSimOutput) -> Vec<i64> {
 
 #[test]
 fn bear_regime_exits_after_p_nonpositive_settlements_then_parks_in_usdt() {
-    let tapes = basket(9, &bear_rate);
+    let tapes = basket(11, &bear_rate);
     let out = run_pm_carry(&tapes, &config(PmCarryStrategyConfig::pm1(10_000, 1, 24))).unwrap();
     let report = build_report(&out, 0).unwrap();
     let first_negative_seen = T0 + 4 * DAY + HOUR + 1_000;
@@ -214,7 +217,7 @@ fn bear_regime_exits_after_p_nonpositive_settlements_then_parks_in_usdt() {
         .all(|pos| pos.spot_qty.ticks() == 0 && pos.perp_short_qty.ticks() == 0));
     assert!(report.n_low_funding_days >= 2);
     assert!(report.low_funding_regime_return_bps >= 0);
-    assert_eq!(report.n_flat_days, 6);
+    assert_eq!(report.n_flat_days, 8);
     assert_eq!(report.total_interest_paid, Cash(0));
 
     let slow = run_pm_carry(&tapes, &config(PmCarryStrategyConfig::pm1(10_000, 3, 24))).unwrap();
@@ -476,6 +479,7 @@ fn request(root: &Path, to: &str, attempt: u64) -> PmBatchRequest {
             .iter()
             .map(|(name, _)| Symbol::new(name).unwrap())
             .collect(),
+        warmup_from: None,
         from: UtcDate::parse("2024-01-01").unwrap(),
         to: UtcDate::parse(to).unwrap(),
         data_dir: root.join("data"),
@@ -487,6 +491,10 @@ fn request(root: &Path, to: &str, attempt: u64) -> PmBatchRequest {
         strategy: PmCarryStrategyConfig::pm1(10_000, 1, 72),
         initial_usdt: INITIAL,
         attempt,
+        mark_absence_csv: None,
+        mark_absences: BTreeMap::new(),
+        venue_mark_absences: Vec::new(),
+        overlays: Vec::new(),
     }
 }
 
@@ -503,19 +511,19 @@ fn the_batch_refuses_the_holdout_and_counts_started_finished_and_aborted_rows() 
 
     let aborted = run_pm_batch(&request(root, "2024-01-04", 0)).unwrap_err();
     assert!(matches!(aborted, PmBatchError::Aborted { .. }));
-    assert_eq!(trial_count_total(&trials).unwrap(), 2);
+    assert_eq!(trial_count_total(&trials).unwrap(), 1);
 
     for tape in basket(4, &|_| 30_000) {
         write_tape(&root.join("data"), &tape);
     }
     let outcome = run_pm_batch(&request(root, "2024-01-04", 1)).unwrap();
     assert_eq!(
-        outcome.report.trial_count_total, 3,
-        "two rows plus this RunStarted"
+        outcome.report.trial_count_total, 2,
+        "one aborted run plus this run"
     );
     assert_eq!(outcome.report.n_entries, 3);
     assert_eq!(outcome.report.n_days, 4);
-    assert_eq!(trial_count_total(&trials).unwrap(), 4);
+    assert_eq!(trial_count_total(&trials).unwrap(), 2);
     let text = std::fs::read_to_string(&trials).unwrap();
     for kind in ["RunStarted", "RunAborted", "RunFinished"] {
         assert!(text.contains(&format!("\"kind\":\"{kind}\"")), "{kind}");
@@ -528,6 +536,347 @@ fn the_batch_refuses_the_holdout_and_counts_started_finished_and_aborted_rows() 
         outcome.digest,
         "the ledger digest is the report body"
     );
+}
+
+#[test]
+fn certified_mark_absence_carries_forward_and_uncertified_gap_names_exact_row_and_timestamp() {
+    let aug12 = UtcDate::parse("2024-08-12").unwrap().start_us().micros();
+    let gap_first = UtcMicros::from_micros(aug12 + 10 * HOUR + 2 * MIN);
+    let gap_last = UtcMicros::from_micros(aug12 + 10 * HOUR + 3 * MIN);
+    assert_eq!(gap_first.micros(), 1_723_456_920_000_000);
+    assert_eq!(gap_last.micros(), 1_723_456_980_000_000);
+    let first_missing_idx = usize::try_from((10 * HOUR + 2 * MIN) / MIN).unwrap();
+    assert_eq!(first_missing_idx, 602);
+
+    let build_tapes = |drop_mark: bool, absences: Vec<MarkAbsence>| -> Vec<PmSymbolTape> {
+        BASKET
+            .iter()
+            .map(|&(name, price)| {
+                let sym_rule = rule(name);
+                let mut closes = flat(price, 1);
+                // Move price just before the gap so carry-forward uses 10:01 close.
+                let bump = 10 * USDT;
+                closes[first_missing_idx - 1] = price * USDT + bump;
+                let series = bars(aug12, &closes, 2 * sym_rule.perp_tick_size.ticks());
+                let mut mark = series.clone();
+                if drop_mark {
+                    mark.retain(|bar| bar.open_time < gap_first || bar.open_time > gap_last);
+                    assert_eq!(mark.len(), 1_438);
+                } else {
+                    let carried = mark[first_missing_idx - 1].close;
+                    for bar in &mut mark[first_missing_idx..=first_missing_idx + 1] {
+                        bar.open = carried;
+                        bar.close = carried;
+                    }
+                }
+                PmSymbolTape {
+                    rule: sym_rule,
+                    spot: series.clone(),
+                    perp: series,
+                    mark,
+                    funding: stamps(aug12, aug12 + DAY, &|_| 2_283),
+                    mark_absences: absences.clone(),
+                }
+            })
+            .collect()
+    };
+
+    let cfg = config(PmCarryStrategyConfig::pm1(15_000, 3, 72));
+
+    // Uncertified missing mark minutes fail loudly at the exact first missing index & timestamp.
+    let uncertified = build_tapes(true, Vec::new());
+    let err = run_pm_carry(&uncertified, &cfg).unwrap_err();
+    assert_eq!(
+        err,
+        PmSimError::Misaligned {
+            symbol: Symbol::new("BTCUSDT").unwrap(),
+            index: first_missing_idx,
+            open_time: gap_first,
+        }
+    );
+
+    // A non-certified (known_source_absence = false) entry must still fail loudly.
+    let not_known = build_tapes(
+        true,
+        vec![MarkAbsence {
+            first_open: gap_first,
+            last_open: gap_last,
+            known_source_absence: false,
+        }],
+    );
+    assert_eq!(
+        run_pm_carry(&not_known, &cfg).unwrap_err(),
+        PmSimError::Misaligned {
+            symbol: Symbol::new("BTCUSDT").unwrap(),
+            index: first_missing_idx,
+            open_time: gap_first,
+        }
+    );
+
+    // A 6-minute mark absence exceeds the short-carry cap and must fail loudly.
+    let too_long = build_tapes(
+        true,
+        vec![MarkAbsence {
+            first_open: gap_first,
+            last_open: UtcMicros::from_micros(gap_first.micros() + 5 * MIN),
+            known_source_absence: true,
+        }],
+    );
+    assert_eq!(
+        run_pm_carry(&too_long, &cfg).unwrap_err(),
+        PmSimError::Misaligned {
+            symbol: Symbol::new("BTCUSDT").unwrap(),
+            index: first_missing_idx,
+            open_time: gap_first,
+        }
+    );
+
+    // Certified 2-minute absence carries forward cleanly and matches explicit carried marks.
+    let certified = build_tapes(
+        true,
+        vec![MarkAbsence {
+            first_open: gap_first,
+            last_open: gap_last,
+            known_source_absence: true,
+        }],
+    );
+    let expected = build_tapes(false, Vec::new());
+    let out_carried = run_pm_carry(&certified, &cfg).unwrap();
+    let out_expected = run_pm_carry(&expected, &cfg).unwrap();
+    assert_eq!(out_carried.final_equity, out_expected.final_equity);
+    assert_eq!(out_carried.fills, out_expected.fills);
+    assert_eq!(out_carried.days, out_expected.days);
+
+    // End-to-end batch test using the real docs/data/coverage-exclusions.csv file.
+    let csv_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/data/coverage-exclusions.csv");
+    let parsed = load_mark_absences_csv(&csv_path).unwrap();
+    assert!(parsed.venue_wide.contains(&MarkAbsence {
+        first_open: gap_first,
+        last_open: gap_last,
+        known_source_absence: true,
+    }));
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("prereg.md"), "PM1 draft\n").unwrap();
+    for sym_tape in &uncertified {
+        write_tape_by_day(&root.join("data"), sym_tape);
+    }
+    let mut batch_req = request(root, "2024-08-12", 0);
+    batch_req.from = UtcDate::parse("2024-08-12").unwrap();
+    batch_req.mark_absence_csv = Some(csv_path);
+    let outcome = run_pm_batch(&batch_req).unwrap();
+    assert_eq!(outcome.report.n_days, 1);
+    assert_eq!(outcome.report.n_entries, 0);
+}
+
+#[test]
+fn batch_applies_symbol_overlay_without_breaking_other_symbols() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("prereg.md"), "PM1 draft\n").unwrap();
+    let tapes = basket(1, &|_| 2_283);
+    for sym_tape in &tapes {
+        write_tape(&root.join("data"), sym_tape);
+    }
+    // Create a BTCUSDT um-kline overlay replacing minute 5; ETHUSDT & SOLUSDT must not fail.
+    let mut patched = tapes[0].perp[5];
+    patched.high = px(patched.high.ticks() + 5 * USDT);
+    let overlay_path = root.join("um-kline-2024-01-01.parquet");
+    write_overlay(&overlay_path, "BTCUSDT", &[patched]);
+
+    let mut req = request(root, "2024-01-01", 0);
+    req.overlays = vec![PmOverlay {
+        dataset: "um-kline".to_owned(),
+        path: overlay_path,
+        sha256: None,
+    }];
+    let outcome = run_pm_batch(&req).unwrap();
+    assert_eq!(outcome.report.n_days, 1);
+}
+
+#[test]
+fn low_funding_matches_prereg_g4_with_warmup_and_avoids_false_day_zero() {
+    // 3 days warmup (2024-02-27..=2024-02-29) + 5 scored days (2024-03-01..=2024-03-05).
+    let warmup_start = UtcDate::parse("2024-02-27").unwrap().start_us().micros();
+    let score_start = UtcDate::parse("2024-03-01").unwrap().start_us();
+    let total_days = 8i64;
+    let build_regime = |rate_ticks: i64| -> Vec<PmSymbolTape> {
+        BASKET
+            .iter()
+            .map(|&(name, price)| {
+                let sym_rule = rule(name);
+                let series = bars(
+                    warmup_start,
+                    &flat(price, total_days),
+                    2 * sym_rule.perp_tick_size.ticks(),
+                );
+                PmSymbolTape {
+                    rule: sym_rule,
+                    spot: series.clone(),
+                    perp: series.clone(),
+                    mark: series,
+                    funding: stamps(warmup_start, warmup_start + total_days * DAY, &|_| {
+                        rate_ticks
+                    }),
+                    mark_absences: Vec::new(),
+                }
+            })
+            .collect()
+    };
+
+    let mut cfg = config(PmCarryStrategyConfig::pm1(15_000, 3, 72));
+    cfg.score_start = Some(score_start);
+
+    // 2.5% APR regime (~2_283 ticks per 8h -> 2_499_885 < 5_000_000): every scored day flagged.
+    let low_tapes = build_regime(2_283);
+    let low_out = run_pm_carry(&low_tapes, &cfg).unwrap();
+    let low_report = build_report(&low_out, 0).unwrap();
+    assert_eq!(low_report.n_days, 5);
+    assert_eq!(low_report.n_low_funding_days, 5);
+    assert!(low_out.days.iter().all(|day| day.low_funding));
+    assert_eq!(low_out.n_entries, 0);
+    assert_eq!(low_report.low_funding_regime_return_bps, 0);
+
+    // 35% APR March regime (~31_963 ticks per 8h -> 34_999_485 >= 5_000_000): zero false flags.
+    let high_tapes = build_regime(31_963);
+    let high_out = run_pm_carry(&high_tapes, &cfg).unwrap();
+    let high_report = build_report(&high_out, 0).unwrap();
+    assert_eq!(high_report.n_days, 5);
+    assert_eq!(high_report.n_low_funding_days, 0);
+    assert!(high_out.days.iter().all(|day| !day.low_funding));
+
+    // Without warmup (< 1 visible settlement at day 0 open), day 0 must NOT be flagged low_funding.
+    let no_warmup_cfg = config(PmCarryStrategyConfig::pm1(15_000, 3, 72));
+    let cold_low = basket(4, &|_| 2_283);
+    let cold_out = run_pm_carry(&cold_low, &no_warmup_cfg).unwrap();
+    assert!(!cold_out.days[0].low_funding, "day 0 has 0 visible rows");
+    assert!(cold_out.days[1..].iter().all(|day| day.low_funding));
+
+    // End-to-end batch warmup_from test: only scored days [from..=to] appear in report.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("prereg.md"), "PM1 draft\n").unwrap();
+    for sym_tape in &high_tapes {
+        write_tape(&root.join("data"), sym_tape);
+    }
+    let mut batch_req = request(root, "2024-03-05", 0);
+    batch_req.warmup_from = Some(UtcDate::parse("2024-02-27").unwrap());
+    batch_req.from = UtcDate::parse("2024-03-01").unwrap();
+    batch_req.strategy = PmCarryStrategyConfig::pm1(15_000, 3, 72);
+    let outcome = run_pm_batch(&batch_req).unwrap();
+    assert_eq!(outcome.report.n_days, 5);
+    assert_eq!(outcome.report.n_low_funding_days, 0);
+}
+
+#[test]
+fn equal_slot_sizing_eliminates_first_mover_concentration_bias() {
+    // SOL crosses the k=1.5 hurdle first (alone); BTC and ETH cross later.
+    let days = 6i64;
+    let sol_funding = stamps(T0, T0 + days * DAY, &|_| 90_000);
+    let late_funding = stamps(T0, T0 + days * DAY, &|at| {
+        if at < T0 + 2 * DAY {
+            10_000
+        } else {
+            60_000
+        }
+    });
+    let tapes = vec![
+        tape("BTCUSDT", &flat(50_000, days), late_funding.clone()),
+        tape("ETHUSDT", &flat(3_000, days), late_funding),
+        tape("SOLUSDT", &flat(100, days), sol_funding),
+    ];
+    let initial = Cash(30_000 * USDT);
+    let mut cfg = config(PmCarryStrategyConfig::pm1(15_000, 3, 72));
+    cfg.initial_usdt = initial;
+
+    let out = run_pm_carry(&tapes, &cfg).unwrap();
+    assert_eq!((out.n_entries, out.n_exits), (3, 0));
+
+    let entry_ts = |sym: &str| {
+        out.decisions
+            .iter()
+            .find(|d| d.symbol.as_str() == sym)
+            .unwrap()
+            .ts
+    };
+    assert!(
+        entry_ts("SOLUSDT") < entry_ts("BTCUSDT") && entry_ts("SOLUSDT") < entry_ts("ETHUSDT"),
+        "SOL must enter strictly first to test first-mover sizing"
+    );
+
+    let deployable = i128::from(initial.0) * 8_500 / 10_000;
+    let equal_slot = deployable / 3;
+    let initial_scaled = i128::from(initial.0) * SCALE;
+
+    let mut leg_notional = BTreeMap::new();
+    for fill in out.fills.iter().filter(|f| f.leg == PmLeg::Spot) {
+        let value = notional(fill.qty, fill.price) / SCALE;
+        leg_notional.insert(fill.symbol.as_str(), value);
+    }
+    let sol_notional = leg_notional["SOLUSDT"];
+    let btc_notional = leg_notional["BTCUSDT"];
+    let eth_notional = leg_notional["ETHUSDT"];
+
+    // Allow 2 bps taker slippage above equal_slot on the spot fill price, still strictly << 35% cap.
+    assert!(
+        sol_notional <= equal_slot + equal_slot * 5 / 10_000,
+        "SOL first-mover notional {sol_notional} must stay near deployable/3 ({equal_slot}), not 35% cap"
+    );
+    for (sym, value) in [
+        ("SOLUSDT", sol_notional),
+        ("BTCUSDT", btc_notional),
+        ("ETHUSDT", eth_notional),
+    ] {
+        assert!(
+            value * SCALE * 10_000 >= initial_scaled * 2_750
+                && value * SCALE * 10_000 <= initial_scaled * 2_850,
+            "{sym} notional {value} should be balanced near 28.3% of equity"
+        );
+    }
+
+    // Remaining USDT right after all three spot+perp entry fills must respect the 15% buffer.
+    let mut spent = 0i128;
+    for fill in &out.fills {
+        spent += i128::from(fill.fee.0) * SCALE;
+        if fill.leg == PmLeg::Spot && fill.side == Side::Buy {
+            spent += notional(fill.qty, fill.price);
+        }
+    }
+    let remaining_usdt = initial_scaled - spent;
+    assert!(
+        remaining_usdt * 10_000 >= initial_scaled * 1_500,
+        "15% USDT buffer must stay strictly respected"
+    );
+}
+
+#[test]
+fn trial_count_total_counts_distinct_run_ids_across_finished_aborted_and_orphan() {
+    let dir = tempfile::tempdir().unwrap();
+    let trials = dir.path().join("trials.jsonl");
+
+    // 1 finished + 1 aborted = 4 physical lines, but 2 distinct run_ids.
+    let base = concat!(
+        "{\"kind\":\"RunStarted\",\"run_id\":\"pm1-r1\",\"trial_id\":\"t1\",\"config_id\":\"c1\",\"pinned_root\":\"/d\",\"prereg_sha256\":\"aa\",\"attempt\":0,\"family\":\"PM1\",\"ts\":1}\n",
+        "{\"kind\":\"RunFinished\",\"run_id\":\"pm1-r1\",\"metrics_digest\":\"d1\"}\n",
+        "{\"kind\":\"RunStarted\",\"run_id\":\"pm1-r2\",\"trial_id\":\"t2\",\"config_id\":\"c2\",\"pinned_root\":\"/d\",\"prereg_sha256\":\"aa\",\"attempt\":0,\"family\":\"PM1\",\"ts\":2}\n",
+        "{\"kind\":\"RunAborted\",\"run_id\":\"pm1-r2\",\"reason\":\"boom\"}\n",
+    );
+    std::fs::write(&trials, base).unwrap();
+    assert_eq!(trial_count_total(&trials).unwrap(), 2);
+
+    // Adding an orphan RunStarted (no terminal row) bumps distinct trial count to 3.
+    let with_orphan = format!(
+        "{base}{{\"kind\":\"RunStarted\",\"run_id\":\"pm1-r3\",\"trial_id\":\"t3\",\"config_id\":\"c3\",\"pinned_root\":\"/d\",\"prereg_sha256\":\"aa\",\"attempt\":0,\"family\":\"PM1\",\"ts\":3}}\n"
+    );
+    std::fs::write(&trials, &with_orphan).unwrap();
+    assert_eq!(trial_count_total(&trials).unwrap(), 3);
+
+    // Legacy exploratory rows without a run_id still count 1 each.
+    let with_legacy = format!("{with_orphan}{{\"kind\":\"exploratory\",\"note\":\"legacy\"}}\n");
+    std::fs::write(&trials, with_legacy).unwrap();
+    assert_eq!(trial_count_total(&trials).unwrap(), 4);
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -552,6 +901,59 @@ fn write_tape(root: &Path, tape: &PmSymbolTape) {
     for day in tape.funding.chunks(3) {
         write_funding(root, symbol, day);
     }
+}
+
+fn write_tape_by_day(root: &Path, tape: &PmSymbolTape) {
+    let symbol = tape.rule.symbol.as_str();
+    for (dataset, series) in [
+        ("spot-kline", &tape.spot),
+        ("um-kline", &tape.perp),
+        ("mark-price-kline", &tape.mark),
+    ] {
+        let mut by_day: BTreeMap<UtcDate, Vec<Bar>> = BTreeMap::new();
+        for &bar in series {
+            by_day
+                .entry(UtcDate::from_micros(bar.open_time))
+                .or_default()
+                .push(bar);
+        }
+        for day_bars in by_day.values() {
+            write_klines(root, dataset, symbol, day_bars);
+        }
+    }
+    let mut funding_by_day: BTreeMap<UtcDate, Vec<FundingStamp>> = BTreeMap::new();
+    for &stamp in &tape.funding {
+        funding_by_day
+            .entry(UtcDate::from_micros(stamp.funding_time))
+            .or_default()
+            .push(stamp);
+    }
+    for day_stamps in funding_by_day.values() {
+        write_funding(root, symbol, day_stamps);
+    }
+}
+
+fn write_overlay(path: &Path, symbol: &str, rows: &[Bar]) {
+    let n = rows.len();
+    let col = |f: fn(&Bar) -> i64| -> ArrayRef {
+        Arc::new(Int64Array::from(rows.iter().map(f).collect::<Vec<_>>()))
+    };
+    let columns: Vec<(&str, ArrayRef)> = vec![
+        ("resolution", Arc::new(StringArray::from(vec!["daily"; n]))),
+        ("symbol", Arc::new(StringArray::from(vec![symbol; n]))),
+        ("interval_us", Arc::new(Int64Array::from(vec![MIN; n]))),
+        ("open_time_us", col(|bar| bar.open_time.micros())),
+        ("close_time_us", col(|bar| bar.close_time.micros())),
+        ("available_ts_us", col(|bar| bar.available.micros())),
+        ("open_ticks", col(|bar| bar.open.ticks())),
+        ("high_ticks", col(|bar| bar.high.ticks())),
+        ("low_ticks", col(|bar| bar.low.ticks())),
+        ("close_ticks", col(|bar| bar.close.ticks())),
+        ("volume_ticks", col(|bar| bar.volume.ticks())),
+        ("count", col(|bar| bar.count)),
+        ("schema_version", Arc::new(UInt32Array::from(vec![2u32; n]))),
+    ];
+    write_batch(path, columns);
 }
 
 fn part(root: &Path, dataset: &str, symbol: &str, at: UtcMicros) -> std::path::PathBuf {
