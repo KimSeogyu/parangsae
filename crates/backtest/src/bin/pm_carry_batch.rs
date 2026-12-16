@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use parangsae_backtest::pm_carry::{
-    run_pm_batch, PmBatchRequest, PmCarryStrategyConfig, PmOverlay,
+    run_pm_batch, PmBatchRequest, PmCarryStrategyConfig, PmGatePolicy, PmOverlay,
 };
 use parangsae_backtest::UtcDate;
 use parangsae_core::Symbol;
@@ -218,11 +218,15 @@ fn main() -> ExitCode {
     };
     match run_pm_batch(&request) {
         Ok(outcome) => {
+            let verdict = outcome
+                .report
+                .evaluate_gates(&PmGatePolicy::prereg_dev_headline());
             println!(
-                "{} {} {}",
+                "{} {} {} {}",
                 outcome.run_id,
                 outcome.digest,
-                outcome.report_path.display()
+                outcome.report_path.display(),
+                verdict
             );
             ExitCode::SUCCESS
         }

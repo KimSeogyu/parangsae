@@ -71,6 +71,10 @@ There is no readiness verdict. Research code does not read live fills, balances,
 | Enforce architecture policy before push | agents run `cargo xtask spec enforce` |
 | Break policy by changing the .tla | `spec/arch/ArchitecturePolicy.tla` is the only policy copy; propose a `.tla` change instead of a `#[allow]`, a comment, or a YAML workaround |
 | Architecture spec and engine need review | `spec/arch/*.tla` and `xtask/**` need Ops/Release review |
+| Single PM sub-wallet borrow interest path and no dead risk modes | `PmCarryLedger::accrue_subwallet_interest` is the sole interest API (`accrue_negative_usdt_interest` and dead `EmergencyUnwind` deleted); `sol_rally_with_positive_unified_usdt_still_accrues_um_subwallet_interest` |
+| Normalize `/papi/v1` zero-margin `uniMMR` sentinel and guard Shadow API key restrictions | `parse_papi_account` normalizes `99999999` only when `accountMaintMargin == 0` and refuses it otherwise; `PapiApiRestrictions::assert_shadow_safe` refuses withdrawals, open IPs, transfers, and read-only trading flags; `papi_shadow.rs` |
+| Monthly-only collector path enforces kline day gaps and missing months | `monthly_only_complete_range_skips_daily_prefix_and_passes_verify`, `monthly_only_two_minute_outage_fails_ingest_and_verify_with_symbol_fault`, `monthly_only_missing_month_records_missing_file_gap` in `crates/collector/tests/verify_filters.rs` |
+| PM backtest reports carry a machine-checked promotion gate verdict | `PmBacktestReport::evaluate_gates` and `canonical_json` emit `PmGateVerdict` (G1..G4, G6, net return, trial budget) and `pm_carry_batch` prints it; `pm_gate_verdict_fails_past_dev_draft_k1_p3_on_g4_and_trial_budget` |
 
 ## Checks
 

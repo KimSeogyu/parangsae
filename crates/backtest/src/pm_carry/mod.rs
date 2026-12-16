@@ -27,7 +27,9 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 pub use allocator::PmCarryStrategyConfig;
-pub use metrics::{build_report, trial_count_total, PmBacktestReport};
+pub use metrics::{
+    build_report, trial_count_total, PmBacktestReport, PmGateFailure, PmGatePolicy, PmGateVerdict,
+};
 pub use sim::{
     run_pm_carry, ExitReason, PmAction, PmCostModel, PmDay, PmDecision, PmFill, PmLeg, PmSimConfig,
     PmSimOutput, PmSymbolTape,
