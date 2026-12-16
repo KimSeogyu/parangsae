@@ -1449,6 +1449,7 @@ dependencies = [
  "parangsae-strategies",
  "parquet",
  "proptest",
+ "reqwest",
  "serde",
  "serde_json",
  "sgd-domain-0089cad30e97",

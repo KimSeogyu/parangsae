@@ -11,6 +11,7 @@
 
 mod allocator;
 mod metrics;
+pub mod paper;
 mod sim;
 
 use std::collections::BTreeMap;
@@ -29,6 +30,11 @@ use sha2::{Digest, Sha256};
 pub use allocator::PmCarryStrategyConfig;
 pub use metrics::{
     build_report, trial_count_total, PmBacktestReport, PmGateFailure, PmGatePolicy, PmGateVerdict,
+};
+pub use paper::{
+    parse_book_tickers, parse_funding_history, parse_premium_index, parse_server_time_ms,
+    LiveMarkFunding, LiveQuote, PaperStatusSnapshot, PaperSymbolStatus, PaperTickOutcome,
+    PmPaperConfig, PmPaperSession,
 };
 pub use sim::{
     run_pm_carry, ExitReason, PmAction, PmCostModel, PmDay, PmDecision, PmFill, PmLeg, PmSimConfig,
