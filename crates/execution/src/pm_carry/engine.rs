@@ -393,16 +393,28 @@ impl PmCarryEngine {
         Ok(actions)
     }
 
-    /// Heartbeat loss: cancel every resting order and halt.
-    pub fn on_watchdog_timeout(&mut self, now: Mono) -> Result<Vec<PmExecAction>, PmExecError> {
+    /// Latches `cause` on the risk gate (bumping `HaltEpoch`), cancels every
+    /// resting maker across all symbols, and settles expired hedge windows.
+    pub fn latch_halt(
+        &mut self,
+        cause: PmHaltCause,
+        now: Mono,
+    ) -> Result<Vec<PmExecAction>, PmExecError> {
         self.check_clock(now)?;
         self.now = now;
-        self.gate.latch_halt(PmHaltCause::ExternalWatchdog);
+        self.gate.latch_halt(cause);
         let mut actions = Vec::new();
         self.cancel_all(&mut actions)?;
-        self.record_all(PmTraceAction::Watchdog);
+        if cause == PmHaltCause::ExternalWatchdog {
+            self.record_all(PmTraceAction::Watchdog);
+        }
         self.settle(&mut actions)?;
         Ok(actions)
+    }
+
+    /// Heartbeat loss: cancel every resting order and halt.
+    pub fn on_watchdog_timeout(&mut self, now: Mono) -> Result<Vec<PmExecAction>, PmExecError> {
+        self.latch_halt(PmHaltCause::ExternalWatchdog, now)
     }
 
     /// Clears a halt once the portfolio is safe, no perp delta is unhedged,
@@ -892,5 +904,51 @@ mod tests {
         engine.operator_reset(at(230)).unwrap();
         assert_eq!(engine.risk_mode(), PmRiskMode::Normal);
         assert_eq!(engine.phase(&btc()).unwrap().tag(), PhaseTag::Idle);
+    }
+
+    #[test]
+    fn latch_halt_cancels_resting_makers_and_preserves_first_cause() {
+        let mut engine = test_engine();
+        let px = price(BTC_PRICE);
+        let prepared = engine
+            .prepare_slice(&btc(), CarryIntent::OpenCarry, milli(40), px)
+            .unwrap();
+        engine.dispatch_slice(prepared).unwrap();
+
+        let actions = engine
+            .latch_halt(PmHaltCause::ReconciliationMismatch, at(50))
+            .unwrap();
+        assert_eq!(actions, vec![PmExecAction::CancelAllOpen]);
+        assert_eq!(
+            engine.risk_mode(),
+            PmRiskMode::Halted(PmHaltCause::ReconciliationMismatch)
+        );
+        assert_eq!(engine.halt_epoch().get(), 1);
+        assert_eq!(engine.now(), at(50));
+        assert_eq!(engine.phase(&btc()).unwrap().tag(), PhaseTag::Canceled);
+        let last = engine.trace().last().unwrap();
+        assert_eq!(last.action, PmTraceAction::CancelAll);
+        assert_eq!(last.risk_mode, RiskModeTag::Halted);
+        assert_eq!(last.halt_epoch, 1);
+
+        // Backwards clock is rejected without bumping halt epoch.
+        assert_eq!(
+            engine.latch_halt(PmHaltCause::ManualKill, at(40)),
+            Err(PmExecError::ClockWentBackwards)
+        );
+        assert_eq!(engine.halt_epoch().get(), 1);
+
+        // Subsequent watchdog halt bumps epoch while preserving original cause.
+        let second = engine.on_watchdog_timeout(at(60)).unwrap();
+        assert_eq!(second, vec![PmExecAction::CancelAllOpen]);
+        assert_eq!(
+            engine.risk_mode(),
+            PmRiskMode::Halted(PmHaltCause::ReconciliationMismatch)
+        );
+        assert_eq!(engine.halt_epoch().get(), 2);
+
+        engine.operator_reset(at(70)).unwrap();
+        assert_eq!(engine.risk_mode(), PmRiskMode::Normal);
+        assert_eq!(engine.halt_epoch().get(), 2);
     }
 }
