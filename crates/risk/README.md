@@ -1,4 +1,8 @@
-# Paper risk authority
+# Risk authority crate
+
+`parangsae-risk` is a pure approval authority crate whose only normal dependency is `parangsae-core`. It denies `clippy::float_arithmetic` and grants no network or storage effects.
+
+## Single-symbol paper risk (`RiskGate`)
 
 `RiskGate` owns a single BTCUSDT paper session's approvals, reservations, settled
 position, and halt epoch. Its only normal dependency is `parangsae-core`.
@@ -49,4 +53,14 @@ cover a fixed positive price, full fills, finite intents, and no reset. They do
 not prove this runtime, moving marks, approval age, partial fills, receipt
 reconciliation, or restart. Runtime Gherkin, properties, and authority checks
 exercise those interfaces. End-to-end execution and durable ingress replay need
-their own integration evidence. This crate grants no network or storage effect.
+their own integration evidence.
+
+## Multi-symbol Portfolio Margin risk (`pm_gate::PmRiskGate`)
+
+`crates/risk/src/pm_gate.rs` enforces multi-symbol Portfolio Margin limits without floating-point arithmetic.
+
+- **Risk modes (`PmRiskMode`).** `Normal`, `DeleverOnly`, and `Halted(PmHaltCause)`. There is no separate `EmergencyUnwind` mode.
+- **Thresholds (`PmRiskLimits`).** `uniMMR` delever and emergency bounds (for example `25_000` and `18_000` bps), drawdown delever and emergency bounds (`400` and `600` bps), maximum per-symbol notional weight, minimum USDT buffer, and maximum slice notional.
+- **Affine slice approvals (`PmApprovedSlice`).** `request_slice` issues a `#[must_use]`, non-`Clone`, non-`Copy` approval bound to a private issuer instance, single-use ticket, and current `HaltEpoch`. `consume_for_dispatch` rejects foreign-gate tokens, replayed tickets, and pre-halt epochs.
+- **Fencing and reset (`operator_reset`).** Any halt increments `HaltEpoch` monotonically. `operator_reset` requires `snap.equity_ticks > 0` and `uniMMR` outside the emergency band, rebases `peak_equity_ticks` to `snap.equity_ticks` (accepting realized drawdown), and transitions to `DeleverOnly` if `uniMMR` is in the delever band or `Normal` otherwise. The incremented `HaltEpoch` stays in place so pre-halt approvals remain invalid.
+- **Evidence.** `crates/risk/tests/pm_gate_behavior.rs` tests threshold transitions, peak rebase on reset, foreign-token rejection, and epoch fencing. Compile-fail affine doctests live on `PmApprovedSlice` in `crates/risk/src/pm_gate.rs`.

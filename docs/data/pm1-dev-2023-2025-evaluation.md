@@ -30,6 +30,8 @@ Window: `--warmup-from 2023-04-01 --from 2023-05-01 --to 2025-09-30` (`T = 884` 
 
 All `H_min = 24` configs with `k >= 1.5` stayed 100% flat (884/884 days) because `F_72h * (24/72) >= 1.5 * 22.6 bps` requires `F_72h >= 101.7 bps` (~123% APR).
 
+Machine-checked gate note (added after this measurement in `ec48352`). `PmBacktestReport::evaluate_gates` and `pm_carry_batch` now emit `PmGateVerdict` (`PASS` or `FAIL(...)`) against `PmGatePolicy::prereg_dev_headline()`. Under that check, the Headline `k=1.0, p=3` row (`LowF = -1 bps`) fails with `FAIL(G4_LOW_FUNDING_NEGATIVE)`, and against the observed Dev diagnostic count (`trial_count_total = 30`) it also fails `TRIAL_BUDGET_EXCEEDED` when `with_max_trials(13)` is applied (verified by `pm_gate_verdict_fails_past_dev_draft_k1_p3_on_g4_and_trial_budget` in `crates/backtest/tests/pm_carry_backtest.rs`).
+
 ## 3. Post-Hoc Hurdle Diagnostic (Explaining the 6.7% APR Ceiling)
 
 Binance's default positive funding rate is `+1 bp / 8h = +9 bps / 72h (+10.95% APR)`. Requiring `k = 1.0` (`22.6 bps / 72h`, ~27.5% APR) kept the strategy flat in 0% USDT for 57% to 73% of all days. Testing lower 72h entry hurdles (`k in {0.35, 0.50, 0.70}`) and persistence `p in {3, 6}` at Headline cost (`H_min = 72`, same 884-day Dev window):
@@ -43,8 +45,8 @@ Binance's default positive funding rate is `+1 bp / 8h = +9 bps / 72h (+10.95% A
 | Post-hoc | 0.70 | 3 | 72 | +17.80% | +7.34% | 7.02 | 0.22% | 1.70% | 67.5x | +5,533.23 | 134.85 | 7/7/0 | 479/884 | -3 | 25.9 / 31.5 / 42.6 |
 | Post-hoc | 0.70 | 6 | 72 | +24.02% | +9.91% | 8.45 | 0.36% | 1.70% | 67.5x | +7,428.44 | 99.73 | 5/4/1 | 193/884 | +56 | 23.8 / 27.3 / 48.9 |
 
-## 4. Known Modeling Limits Before Holdout & Shadow Live
+## 4. Known modeling limits before Holdout and Shadow Live
 
-- **Post-hoc selection risk:** `k=0.35, p=6` was discovered on Dev. It must be frozen in a revised protocol before touching the unopened Holdout (`2025-10-01..present`) exactly once.
-- **UM sub-wallet borrow interest:** `sim.rs` currently calls unified `accrue_negative_usdt_interest` (reporting `0.00 USDT` here). Wiring `PmCarryLedger::accrue_subwallet_interest` (PR-14) before Holdout will measure whether unrealized UM rally losses incur real Binance PM negative-balance interest if CM USDT is not transferred.
-- **Live post-only fill probability:** 1m strict trade-through can overstate post-only maker fills; Milestone 3 Shadow Live on the personal Linux host must measure real maker fill rates and spreads.
+- **Post-hoc selection risk.** `k=0.35, p=6` was discovered on Dev. Freeze it in a revised protocol file before touching the unopened Holdout (`2025-10-01..present`) once.
+- **UM sub-wallet borrow interest (updated after measurement).** At measurement commit `d66d15a5`, `sim.rs` called unified `accrue_negative_usdt_interest` and reported `0.00 USDT` here. Commit `a74a615` deleted `accrue_negative_usdt_interest` and wired `sim.rs` to `PmCarryLedger::accrue_subwallet_interest` with `PmCostModel.um_free_threshold = Cash(0)`. Re-run this Dev grid at current HEAD before freezing a revised preregistration so the numbers include UM sub-wallet negative-balance interest during rallies.
+- **Live post-only fill probability.** 1m strict trade-through can overstate post-only maker fills. Milestone 3 Shadow Live on the personal Linux host must measure real maker fill rates and spreads.

@@ -6,10 +6,10 @@ alwaysApply: false
 
 # Live gate
 
-`crates/execution` is paper-only. Do not add a socket, an HTTP client, a signed Binance request, a mainnet or testnet order URL, or an API key.
+`crates/execution` cannot submit orders. Do not add a socket, an HTTP client, a non-test `POST` order request, a mainnet or testnet order URL, or an API key. Signed request codecs in `demo` and `papi` remain pure, read-only or cancel-all only.
 
 Do not put a real key in `.env` or in any file matching `*secret*` or `*credential*`. `.env.example` stays empty.
 
 A change that enables live submission, touches required CI checks, changes branch protection, force-pushes, or deletes stored market data needs a human's explicit approval. Do not auto-merge it.
 
-`tests/no_live_client.rs` fails if execution sources gain a transport. Do not weaken that test to make a client compile.
+`crates/execution/tests/no_live_client.rs` fails if execution sources gain a transport. Do not weaken that test to make a client compile.

@@ -1,6 +1,6 @@
 # parangsae
 
-Binance USD-M, BTCUSDT first. Mid-frequency: holds of tens of minutes to days, bars from 1m to 4h. Build order is collector, then signal generators, then regime, then execution. Paper first. This tree cannot submit an order.
+Binance USD-M (BTCUSDT first) and multi-symbol Binance Portfolio Margin (`/papi/v1`) funding carry modules. Mid-frequency horizon: holds of tens of minutes to days, bars from 1m to 4h. Build order is collector, then signal generators, then regime, then execution. Paper first. This tree cannot submit an order.
 
 Specs that do not run are not specs. TLA+ is checked with TLC. Behavior is checked with Gherkin via cucumber-rs. Rust invariants are checked with proptest and Kani. `python-legacy` is reference only: do not port it and do not run it.
 
@@ -22,7 +22,7 @@ Specs that do not run are not specs. TLA+ is checked with TLC. Behavior is check
 
 8. **Test what an observer can see.** Assert values and error types, not call order.
 
-9. **A number needs its denominator.** A backtest or latency figure states the sample count, what was held constant, and that lookahead, fees, funding, and slippage were not dropped. This scaffold has no such figure.
+9. **A number needs its denominator.** A backtest or latency figure states the sample count, what was held constant, and that lookahead, fees, funding, and slippage were not dropped. Record the exact denominator and held constants alongside every reported figure.
 
 10. **Fix the cause.** Reproduce first. A clamp that hides a bad value is not a fix. Two failures under the same premise mean the premise is wrong.
 
@@ -51,7 +51,7 @@ There is no readiness verdict. Research code does not read live fills, balances,
 
 | Rule | Where it is forced |
 | --- | --- |
-| No live submit | `crates/execution` has no socket or HTTP client; `tests/no_live_client.rs`; `.cursor/rules/live-gate.mdc` |
+| No live submit | `crates/execution` has no socket or HTTP client and no `POST` order method in non-test builds; `crates/execution/tests/no_live_client.rs`; `#[cfg(test)]` and `compile_fail` doctests in `crates/execution/src/demo/mod.rs` and `crates/execution/src/papi/mod.rs`; `.cursor/rules/live-gate.mdc` |
 | No lookahead in signals | `Causal<T>` has no public constructor; `crates/signals`; proptest in `causal_gate.rs`; `.cursor/rules/signals-no-lookahead.mdc` |
 | Closed bars only in the first-batch families | `Cursor::admit` returns the `Causal` view (`available_ts = close + 1 ms`, open at or after 2020-12-18); families read that view; truncation proptest mutates close, high, and low |
 | Fixed quantity until the target or accept changes | `run_targets` sizes when the target ticks change or `SignalOutput.accept` changes; `a_clipped_short_rebalances_once_after_a_twelve_percent_rally` |
@@ -63,7 +63,7 @@ There is no readiness verdict. Research code does not read live fills, balances,
 | Gap rejects rows until resync; duplicate id is a no-op | `specs/tla/IngestSegment.tla`, TLC, one worker |
 | Vision fact write keeps complete rows and refuses a conflicting partition trial | `specs/tla/ManifestWrite.tla`, `specs/tla/FactWriteEnvelope.tla`, `spec/sgd/PartitionMergeControl.tla`, generated closed data fold, collector integrity tests |
 | Format and lints | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` |
-| no f64 in money path | `deny(clippy::float_arithmetic)` in sim, backtest, and `crates/backtest/src/bin/batch.rs` |
+| no f64 in money path | `deny(clippy::float_arithmetic)` in `crates/sim`, `crates/risk`, `crates/execution`, `crates/backtest`, and bins `batch.rs`, `wf_batch.rs`, `pm_carry_batch.rs` |
 | Holdout-crossing entries are counted | `Hold::arm` increments the drop count; `ResultRow.n_dropped_entries` |
 | costs explicit | `Costs` has no `Default` |
 | fills at next open | G2 + P7 |
