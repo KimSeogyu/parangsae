@@ -23,7 +23,7 @@ use crate::vision::{
     funding_window, kline_day_gaps, kline_row_faults, metrics_day_gaps, metrics_row_faults,
     missing_coverage, parse_book, parse_checksum, parse_funding, parse_klines, parse_metrics,
     require_sha256, sha256_bytes, unzip_csv, ArchiveName, BookFact, Cadence, Classified,
-    FaultReport, Gap, KlineFact, MetricsFact, VisionDataset,
+    FaultReport, Gap, GapKind, KlineFact, MetricsFact, VisionDataset,
 };
 use crate::Error;
 
@@ -73,10 +73,22 @@ impl RunSummary {
     }
 
     fn add_gap(&mut self, gap: &Gap) {
+        self.add_gap_with_prefix(None, gap);
+    }
+
+    fn add_gap_for(&mut self, scope: &str, gap: &Gap) {
+        self.add_gap_with_prefix(Some(scope), gap);
+    }
+
+    fn add_gap_with_prefix(&mut self, scope: Option<&str>, gap: &Gap) {
         if gap.kind.fails_command() {
             self.gaps += 1;
             if self.first_fault.is_none() {
-                self.first_fault = Some(format!("{} {}", gap.kind.as_str(), gap.detail));
+                let message = match scope {
+                    Some(prefix) => format!("{prefix} {} {}", gap.kind.as_str(), gap.detail),
+                    None => format!("{} {}", gap.kind.as_str(), gap.detail),
+                };
+                self.first_fault = Some(message);
             }
         } else {
             self.allowlisted_gaps += 1;
@@ -1243,6 +1255,8 @@ struct KlinePartition {
     rows: BTreeMap<i64, KlineFact>,
     unmatched: BTreeSet<i64>,
     duplicates: BTreeSet<i64>,
+    expected_any: bool,
+    had_row_fault: bool,
 }
 
 struct StoredFacts<K, T> {
@@ -1348,6 +1362,8 @@ impl PartitionCache {
                         rows,
                         unmatched,
                         duplicates,
+                        expected_any: false,
+                        had_row_fault: false,
                     }),
                 );
             } else {
@@ -1374,24 +1390,30 @@ impl PartitionCache {
         let Some(partition) = self.loaded.get_mut(&key).and_then(Option::as_mut) else {
             return Ok(StoredRow::FileMissing);
         };
+        partition.expected_any = true;
         partition.unmatched.remove(&row.open_time.micros());
-        Ok(match partition.rows.get(&row.open_time.micros()) {
+        let status = match partition.rows.get(&row.open_time.micros()) {
             Some(kept) if kept == row => StoredRow::Equal,
             Some(_) => StoredRow::Conflict,
             None => StoredRow::Missing,
-        })
+        };
+        if !matches!(status, StoredRow::Equal) {
+            partition.had_row_fault = true;
+        }
+        Ok(status)
     }
 
     fn release_archive(
         &mut self,
+        data_dir: &Path,
         dataset: VisionDataset,
         symbol: &str,
         name: &ArchiveName,
         filter: &VerifyFilter,
         out: &mut VerifyOut<'_>,
-    ) {
+    ) -> Result<(), Error> {
         if !tracks_partition_facts(dataset) {
-            return;
+            return Ok(());
         }
         for day in covered_days(name, filter) {
             let key = PartitionKey {
@@ -1413,9 +1435,21 @@ impl PartitionCache {
             if finished {
                 self.pending.remove(&key);
                 if let Some(Some(partition)) = self.loaded.remove(&key) {
+                    let clean_rows = !partition.had_row_fault
+                        && partition.duplicates.is_empty()
+                        && partition.unmatched.is_empty();
                     // Monthly and daily archives contribute one union. Only the
                     // last applicable archive can establish that a key is extra.
                     report_unmatched(&key, partition.duplicates, partition.unmatched, out);
+                    if partition.expected_any {
+                        verify_kline_partition_gaps(
+                            data_dir,
+                            &key,
+                            partition.rows,
+                            clean_rows,
+                            out,
+                        )?;
+                    }
                 }
                 if let Some(partition) = self.metrics.remove(&key) {
                     report_unmatched(&key, partition.duplicates, partition.unmatched, out);
@@ -1425,7 +1459,35 @@ impl PartitionCache {
                 }
             }
         }
+        Ok(())
     }
+}
+
+fn verify_kline_partition_gaps(
+    data_dir: &Path,
+    key: &PartitionKey,
+    rows: BTreeMap<i64, KlineFact>,
+    clean_rows: bool,
+    out: &mut VerifyOut<'_>,
+) -> Result<(), Error> {
+    let rows: Vec<KlineFact> = rows.into_values().collect();
+    let gaps = kline_day_gaps(&rows, key.day);
+    if clean_rows {
+        let stored_gaps = store::load_gaps(data_dir, &key.dataset, &key.symbol, key.day)?;
+        let missing_file_only = stored_gaps
+            .iter()
+            .all(|gap| gap.kind == GapKind::MissingFile);
+        if !stored_gaps.is_empty() && !missing_file_only && stored_gaps != gaps {
+            out.fault(format!(
+                "grid gap mismatch {}/{}/{}",
+                key.dataset, key.symbol, key.day
+            ));
+        }
+    }
+    for gap in &gaps {
+        out.gap(key, gap);
+    }
+    Ok(())
 }
 
 struct VerifyOut<'a> {
@@ -1438,6 +1500,11 @@ impl VerifyOut<'_> {
         let fault = fault.into();
         self.fault_lines.push(fault.clone());
         self.summary.note_fault(fault);
+    }
+
+    fn gap(&mut self, key: &PartitionKey, gap: &Gap) {
+        let scope = format!("{}/{}/{}", key.dataset, key.symbol, key.day);
+        self.summary.add_gap_for(&scope, gap);
     }
 }
 
@@ -1496,8 +1563,14 @@ pub fn verify(data_dir: &Path, filter: &VerifyFilter) -> Result<VerifyReport, Er
             }
             let checked = verify_object(&mut ctx, object)?;
             if let Some((dataset, name)) = &decision.archive {
-                ctx.cache
-                    .release_archive(*dataset, &object.symbol, name, ctx.filter, &mut ctx.out);
+                ctx.cache.release_archive(
+                    ctx.data_dir,
+                    *dataset,
+                    &object.symbol,
+                    name,
+                    ctx.filter,
+                    &mut ctx.out,
+                )?;
             }
             if checked {
                 ctx.out.summary.archives += 1;
@@ -2077,5 +2150,34 @@ mod tests {
             assert!(!store::fact_path(dir.path(), dataset.as_str(), "BTCUSDT", day).exists());
         }
         Ok(())
+    }
+
+    #[test]
+    fn add_gap_for_distinguishes_failing_and_allowlisted_gaps() {
+        let day = CivilDay::new(2024, 8, 12).unwrap();
+        let allowlisted = missing_coverage(CivilDay::new(2023, 2, 8).unwrap(), true);
+        let mut summary = RunSummary::default();
+        summary.add_gap_for("book-depth/BTCUSDT/2023-02-08", &allowlisted);
+        assert!(summary.ok());
+        assert_eq!(summary.gaps, 0);
+        assert_eq!(summary.allowlisted_gaps, 1);
+        assert_eq!(summary.first_fault, None);
+
+        let grid = Gap {
+            kind: GapKind::Grid,
+            start: UtcMicros::from_micros(day.start_us().micros() + 602 * 60_000_000),
+            end: UtcMicros::from_micros(day.start_us().micros() + 604 * 60_000_000),
+            detail: "missing slots 1723456920000000..=1723456980000000".into(),
+        };
+        summary.add_gap_for("mark-price-kline/SOLUSDT/2024-08-12", &grid);
+        assert!(!summary.ok());
+        assert_eq!(summary.gaps, 1);
+        assert_eq!(summary.allowlisted_gaps, 1);
+        assert_eq!(
+            summary.first_fault.as_deref(),
+            Some(
+                "mark-price-kline/SOLUSDT/2024-08-12 grid missing slots 1723456920000000..=1723456980000000"
+            )
+        );
     }
 }
