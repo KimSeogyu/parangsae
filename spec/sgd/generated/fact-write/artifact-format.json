@@ -8,5 +8,5 @@
     "rust/adapter.rs",
     "rust/src/lib.rs"
   ],
-  "formatterVersion": "rustfmt 1.8.0-stable (ded5c06cf2 2025-12-08)"
+  "formatterVersion": "rustfmt 1.10.0-stable (58cf8f9c35 2026-10-13)"
 }

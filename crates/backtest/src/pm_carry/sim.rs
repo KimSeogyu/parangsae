@@ -344,8 +344,8 @@ fn check_tapes(
     let mut resolved_marks = Vec::with_capacity(tapes.len());
     for tape in tapes {
         let symbol = &tape.rule.symbol;
-        for i in 0..n {
-            let expected = first.perp[i].open_time;
+        for (i, first_bar) in first.perp.iter().enumerate() {
+            let expected = first_bar.open_time;
             if tape.spot.get(i).is_none_or(|bar| bar.open_time != expected)
                 || tape.perp.get(i).is_none_or(|bar| bar.open_time != expected)
             {
