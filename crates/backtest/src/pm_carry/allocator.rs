@@ -35,12 +35,15 @@ pub struct PmCarryStrategyConfig {
     pub min_usdt_buffer_bps: u32,
     pub maker_timeout_us: u64,
     pub c_rt: Ratio,
+    /// Minimum entry basis `(perp - spot) / spot` in bps required before quoting
+    /// a new carry entry. `0` refuses negative-basis entry (`perp < spot`).
+    pub min_entry_basis_bps: i64,
 }
 
 impl PmCarryStrategyConfig {
     /// PM1 prereg pins: 72-hour window, 35% cap, 15% buffer, 600-second
-    /// slice deadline, 22.6 bps headline `C_rt`. The three swept values are
-    /// the arguments.
+    /// slice deadline, 22.6 bps headline `C_rt`, `0` bps entry basis floor.
+    /// The three swept values are the arguments.
     pub const fn pm1(
         entry_cost_multiple_bps: u32,
         negative_exit_persistence: u32,
@@ -55,7 +58,13 @@ impl PmCarryStrategyConfig {
             min_usdt_buffer_bps: 1_500,
             maker_timeout_us: 600_000_000,
             c_rt: Ratio::from_ticks(226_000),
+            min_entry_basis_bps: 0,
         }
+    }
+
+    pub const fn with_min_entry_basis_bps(mut self, min_entry_basis_bps: i64) -> Self {
+        self.min_entry_basis_bps = min_entry_basis_bps;
+        self
     }
 
     pub(crate) fn validate(&self) -> Result<(), PmSimError> {

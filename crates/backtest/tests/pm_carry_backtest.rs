@@ -219,11 +219,10 @@ fn bear_regime_exits_after_p_nonpositive_settlements_then_parks_in_usdt() {
     assert!(report.n_low_funding_days >= 2);
     assert!(report.low_funding_regime_return_bps >= 0);
     assert_eq!(report.n_flat_days, 8);
-    // Perp maker fees leave UM slightly negative until funding credits offset them;
-    // with conservative um_free_threshold = 0, sub-wallet interest is nonzero even
-    // while unified USDT stays positive.
+    // Binance PM Auto-Repay sweeps CM USDT to cover entry/exit perp maker fees,
+    // so a well-buffered account pays zero borrow interest under Headline costs.
     assert!(out.account.usdt_balance.0 > 0);
-    assert!(report.total_interest_paid.0 > 0);
+    assert_eq!(report.total_interest_paid, Cash(0));
 
     let slow = run_pm_carry(&tapes, &config(PmCarryStrategyConfig::pm1(10_000, 3, 24))).unwrap();
     let third_negative_seen = T0 + 4 * DAY + 17 * HOUR + 1_000;
@@ -320,9 +319,17 @@ fn sol_rally_with_positive_unified_usdt_still_accrues_um_subwallet_interest() {
         tape("SOLUSDT", &sol, stamps(T0, T0 + days * DAY, &positive)),
     ];
     // Default 15% USDT buffer keeps unified usdt_balance strictly positive throughout
-    // the rally, yet the +50% SOL short drawdown drives UM effective balance negative.
+    // the rally. Under Headline (Binance PM official RealizedWalletOnly + Auto-Repay),
+    // unrealized perp loss incurs 0 borrow interest; under Stress (IncludeUnrealizedUmPnl
+    // + zero free band), UM unrealized rally loss accrues positive sub-wallet interest.
     let strategy = PmCarryStrategyConfig::pm1(10_000, 1, 72);
-    let out = run_pm_carry(&tapes, &config(strategy)).unwrap();
+    let out_headline = run_pm_carry(&tapes, &config(strategy)).unwrap();
+    assert_eq!((out_headline.n_entries, out_headline.n_exits), (3, 0));
+    assert_eq!(out_headline.account.interest_paid, Cash(0));
+
+    let mut cfg_stress = config(strategy);
+    cfg_stress.costs = PmCostModel::stress();
+    let out = run_pm_carry(&tapes, &cfg_stress).unwrap();
     let report = build_report(&out, 0).unwrap();
     assert_eq!((out.n_entries, out.n_exits), (3, 0));
     assert!(
@@ -335,11 +342,11 @@ fn sol_rally_with_positive_unified_usdt_still_accrues_um_subwallet_interest() {
     );
     assert!(
         report.total_interest_paid.0 > 0,
-        "UM unrealized rally loss must accrue sub-wallet borrow interest"
+        "stress mode must accrue sub-wallet borrow interest on UM unrealized rally loss"
     );
     // Raising um_free_threshold above the ~141.5k USDT SOL short unrealized loss
     // eliminates UM interest while keeping CM positive.
-    let mut cfg_high_band = config(strategy);
+    let mut cfg_high_band = cfg_stress;
     cfg_high_band.costs.um_free_threshold = Cash(200_000 * USDT);
     let out_high = run_pm_carry(&tapes, &cfg_high_band).unwrap();
     assert_eq!(out_high.account.interest_paid, Cash(0));

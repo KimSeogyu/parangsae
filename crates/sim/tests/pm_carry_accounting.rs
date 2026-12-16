@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use parangsae_core::{Price, Qty, Ratio, Side, Symbol};
 use parangsae_sim::pm_carry::{
-    PmAccountingError, PmCarryLedger, PmFeeSchedule, PmMarks, PmMmr, PmSymbolSpec,
+    PmAccountingError, PmCarryLedger, PmFeeSchedule, PmInterestBasis, PmMarks, PmMmr, PmSymbolSpec,
 };
 use parangsae_sim::{Cash, FeeBps};
 
@@ -318,7 +318,7 @@ fn sol_rally_drives_usdt_negative_while_shared_collateral_keeps_uni_mmr_healthy(
     // Three hours at 0.000005 on UM effective debt (-1_005.7026 - 2_988 = -3_993.7026),
     // compounding, each hour rounded up: 1_996_852 + 1_996_862 + 1_996_872 ticks.
     let charged = ledger
-        .accrue_subwallet_interest(3, &rally, Cash(0))
+        .accrue_subwallet_interest(3, &rally, Cash(0), PmInterestBasis::IncludeUnrealizedUmPnl)
         .unwrap();
     assert_eq!(charged, Cash(5_990_586));
     assert_eq!(ledger.state().interest_paid, Cash(5_990_586));
@@ -345,7 +345,12 @@ fn sol_rally_drives_usdt_negative_while_shared_collateral_keeps_uni_mmr_healthy(
         .unwrap();
     assert_eq!(
         ledger
-            .accrue_subwallet_interest(8, &rally, Cash(1_000 * U))
+            .accrue_subwallet_interest(
+                8,
+                &rally,
+                Cash(1_000 * U),
+                PmInterestBasis::IncludeUnrealizedUmPnl,
+            )
             .unwrap(),
         Cash(0)
     );
@@ -406,7 +411,14 @@ fn open_positions_need_a_mark_for_every_risk_view() {
     assert_eq!(ledger.usdt_buffer_bps(&partial).err(), Some(missing));
     assert_eq!(ledger.um_effective_usdt(&partial).err(), Some(missing));
     assert_eq!(
-        ledger.accrue_subwallet_interest(1, &partial, Cash(0)).err(),
+        ledger
+            .accrue_subwallet_interest(
+                1,
+                &partial,
+                Cash(0),
+                PmInterestBasis::IncludeUnrealizedUmPnl
+            )
+            .err(),
         Some(missing)
     );
 }
@@ -418,7 +430,7 @@ fn fresh_ledger_requires_no_margin_and_charges_no_interest() {
     assert_eq!(ledger.uni_mmr(&none).unwrap(), PmMmr::NoMarginRequired);
     assert_eq!(
         ledger
-            .accrue_subwallet_interest(24, &none, Cash(0))
+            .accrue_subwallet_interest(24, &none, Cash(0), PmInterestBasis::IncludeUnrealizedUmPnl)
             .unwrap(),
         Cash(0)
     );
@@ -448,7 +460,12 @@ fn spot_buy_may_borrow_usdt_and_funding_settles_against_the_debt() {
     // One hour at 0.000005 on CM debt 901: 0.004505 exactly.
     assert_eq!(
         ledger
-            .accrue_subwallet_interest(1, &PmMarks::new(), Cash(0))
+            .accrue_subwallet_interest(
+                1,
+                &PmMarks::new(),
+                Cash(0),
+                PmInterestBasis::IncludeUnrealizedUmPnl,
+            )
             .unwrap(),
         Cash(450_500)
     );
@@ -571,7 +588,7 @@ fn subwallet_conservation_holds_after_every_fill_funding_transfer_and_interest()
     let empty = PmMarks::new();
     assert_eq!(
         ledger
-            .accrue_subwallet_interest(4, &empty, Cash(0))
+            .accrue_subwallet_interest(4, &empty, Cash(0), PmInterestBasis::IncludeUnrealizedUmPnl)
             .unwrap(),
         Cash(0)
     );
@@ -609,7 +626,7 @@ fn sol_rally_accrues_um_interest_despite_positive_unified_usdt_until_cm_transfer
     let mut stepped_total = 0i64;
     for _ in 0..3 {
         stepped_total += step_ledger
-            .accrue_subwallet_interest(1, &rally, Cash(0))
+            .accrue_subwallet_interest(1, &rally, Cash(0), PmInterestBasis::IncludeUnrealizedUmPnl)
             .unwrap()
             .0;
         assert_subwallet_conservation(&step_ledger);
@@ -621,7 +638,7 @@ fn sol_rally_accrues_um_interest_despite_positive_unified_usdt_until_cm_transfer
     // hour 3: ceil(400_124_261_214 * 500 / 10^8) = 2_000_622
     // total: 6_001_836 ticks (0.06001836 USDT), deducted from UM only.
     let charged = ledger
-        .accrue_subwallet_interest(3, &rally, Cash(0))
+        .accrue_subwallet_interest(3, &rally, Cash(0), PmInterestBasis::IncludeUnrealizedUmPnl)
         .unwrap();
     assert_eq!(charged, Cash(6_001_836));
     assert_eq!(stepped_total, charged.0);
@@ -646,7 +663,7 @@ fn sol_rally_accrues_um_interest_despite_positive_unified_usdt_until_cm_transfer
     );
     assert_eq!(
         ledger
-            .accrue_subwallet_interest(24, &rally, Cash(0))
+            .accrue_subwallet_interest(24, &rally, Cash(0), PmInterestBasis::IncludeUnrealizedUmPnl)
             .unwrap(),
         Cash(0)
     );
@@ -671,13 +688,23 @@ fn subwallet_interest_respects_um_threshold_and_charges_both_subwallets() {
     );
     assert_eq!(
         boundary
-            .accrue_subwallet_interest(4, &rally, Cash(400_120_260_000))
+            .accrue_subwallet_interest(
+                4,
+                &rally,
+                Cash(400_120_260_000),
+                PmInterestBasis::IncludeUnrealizedUmPnl,
+            )
             .unwrap(),
         Cash(0)
     );
     assert_eq!(
         boundary
-            .accrue_subwallet_interest(1, &rally, Cash(400_120_259_999))
+            .accrue_subwallet_interest(
+                1,
+                &rally,
+                Cash(400_120_259_999),
+                PmInterestBasis::IncludeUnrealizedUmPnl,
+            )
             .unwrap(),
         Cash(1)
     );
@@ -698,7 +725,12 @@ fn subwallet_interest_respects_um_threshold_and_charges_both_subwallets() {
     // CM debt = 1_026 -> 513_000 ticks exact.
     // UM excess = 3_001.2026 -> ceil(300_120_260_000 * 500 / 10^8) = 1_500_602 ticks.
     let charged = both
-        .accrue_subwallet_interest(1, &rally, Cash(1_000 * U))
+        .accrue_subwallet_interest(
+            1,
+            &rally,
+            Cash(1_000 * U),
+            PmInterestBasis::IncludeUnrealizedUmPnl,
+        )
         .unwrap();
     assert_eq!(charged, Cash(2_013_602));
     assert_eq!(both.state().cm_usdt_balance, Cash(-102_600_513_000));
@@ -732,7 +764,12 @@ fn subwallet_interest_respects_um_threshold_and_charges_both_subwallets() {
     assert_eq!(cm_only.state().usdt_balance, Cash(99 * U));
     assert_eq!(
         cm_only
-            .accrue_subwallet_interest(1, &btc_marks, Cash(0))
+            .accrue_subwallet_interest(
+                1,
+                &btc_marks,
+                Cash(0),
+                PmInterestBasis::IncludeUnrealizedUmPnl,
+            )
             .unwrap(),
         Cash(450_500)
     );
@@ -748,7 +785,12 @@ fn subwallet_interest_respects_um_threshold_and_charges_both_subwallets() {
     assert_eq!(cm_only.state().um_usdt_balance, Cash(9_899_549_500));
     assert_eq!(
         cm_only
-            .accrue_subwallet_interest(24, &btc_marks, Cash(0))
+            .accrue_subwallet_interest(
+                24,
+                &btc_marks,
+                Cash(0),
+                PmInterestBasis::IncludeUnrealizedUmPnl,
+            )
             .unwrap(),
         Cash(0)
     );
@@ -793,12 +835,22 @@ fn invalid_transfers_and_subwallet_interest_inputs_leave_state_unchanged() {
     // Negative UM threshold and missing marks fail without mutating state.
     let at_entry = entry_marks();
     assert_eq!(
-        ledger.accrue_subwallet_interest(1, &at_entry, Cash(-1)),
+        ledger.accrue_subwallet_interest(
+            1,
+            &at_entry,
+            Cash(-1),
+            PmInterestBasis::IncludeUnrealizedUmPnl,
+        ),
         Err(PmAccountingError::InvalidConfig)
     );
     let partial = marks(&[(btc(), 100_000 * U, 100_050 * U)]);
     assert_eq!(
-        ledger.accrue_subwallet_interest(0, &partial, Cash(0)),
+        ledger.accrue_subwallet_interest(
+            0,
+            &partial,
+            Cash(0),
+            PmInterestBasis::IncludeUnrealizedUmPnl,
+        ),
         Err(PmAccountingError::MissingMark)
     );
 
@@ -821,9 +873,69 @@ fn invalid_transfers_and_subwallet_interest_inputs_leave_state_unchanged() {
     );
     assert_eq!(
         negative_cm
-            .accrue_subwallet_interest(0, &PmMarks::new(), Cash(0))
+            .accrue_subwallet_interest(
+                0,
+                &PmMarks::new(),
+                Cash(0),
+                PmInterestBasis::IncludeUnrealizedUmPnl,
+            )
             .unwrap(),
         Cash(0)
     );
     assert_eq!(negative_cm.state(), &neg_before);
+}
+
+#[test]
+fn auto_repay_subwallets_clears_post_rally_realized_um_deficit_and_realized_wallet_basis_skips_unrealized(
+) {
+    let mut ledger = PmCarryLedger::new(Cash(30_600 * U), specs(), fees()).unwrap();
+    enter(&mut ledger);
+    let rally = marks(&[
+        (btc(), 100_000 * U, 100_050 * U),
+        (eth(), 4_000 * U, 4_002 * U),
+        (sol(), 300 * U, 300 * U),
+    ]);
+
+    // While open in a +50% SOL rally: CM holds +4_574 USDT, UM holds -5.2026 USDT realized
+    // fees and -3_996 USDT unrealized loss. Auto-repay sweeps 5.2026 USDT CM -> UM.
+    let swept = ledger.auto_repay_subwallets().unwrap();
+    assert_eq!(swept, Cash(520_260_000));
+    assert_eq!(ledger.state().um_usdt_balance, Cash(0));
+    assert_subwallet_conservation(&ledger);
+
+    // RealizedWalletOnly charges zero on unrealized PnL; IncludeUnrealizedUmPnl charges on it.
+    assert_eq!(
+        ledger
+            .accrue_subwallet_interest(24, &rally, Cash(0), PmInterestBasis::RealizedWalletOnly)
+            .unwrap(),
+        Cash(0)
+    );
+    assert!(
+        ledger
+            .accrue_subwallet_interest(1, &rally, Cash(0), PmInterestBasis::IncludeUnrealizedUmPnl,)
+            .unwrap()
+            .0
+            > 0
+    );
+
+    // Close the rallied SOL position: perp realizes -4_000 USDT loss in UM while spot realizes
+    // +12_000 USDT proceeds in CM. Auto-repay clears UM completely so flat cash pays 0 interest.
+    ledger
+        .apply_perp_fill(&sol(), Side::Buy, qty(40 * U), price(300 * U), Cash(0))
+        .unwrap();
+    ledger
+        .apply_spot_fill(&sol(), Side::Sell, qty(40 * U), price(300 * U), Cash(0))
+        .unwrap();
+    assert!(ledger.state().um_usdt_balance.0 < 0);
+    assert!(ledger.state().cm_usdt_balance.0 > 0);
+    let post_close_sweep = ledger.auto_repay_subwallets().unwrap();
+    assert!(post_close_sweep.0 > 0);
+    assert_eq!(ledger.state().um_usdt_balance, Cash(0));
+    assert_eq!(
+        ledger
+            .accrue_subwallet_interest(24, &rally, Cash(0), PmInterestBasis::RealizedWalletOnly,)
+            .unwrap(),
+        Cash(0)
+    );
+    assert_subwallet_conservation(&ledger);
 }

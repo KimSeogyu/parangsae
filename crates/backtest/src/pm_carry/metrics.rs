@@ -386,6 +386,7 @@ impl PmBacktestReport {
             "psr_z_ticks": self.psr_z_ticks,
             "strategy": {
                 "entry_cost_multiple_bps": self.strategy.entry_cost_multiple_bps,
+                "min_entry_basis_bps": self.strategy.min_entry_basis_bps,
                 "min_hold_hours": self.strategy.min_hold_hours,
                 "negative_exit_persistence": self.strategy.negative_exit_persistence,
             },
