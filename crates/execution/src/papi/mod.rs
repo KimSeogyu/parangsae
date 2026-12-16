@@ -37,7 +37,9 @@ pub use reconcile::{
     ReconciliationVerdict, SymbolDrift,
 };
 pub use shadow::{
-    AlertSeverity, OpsAlert, PmShadowRunner, ShadowClock, ShadowConfig, ShadowMarketEvent,
-    ShadowMarketOutcome, ShadowReconcileOutcome, ShadowRunnerError, ShadowSymbolQuote,
-    ShadowTickOutcome, DEFAULT_HEARTBEAT_TIMEOUT_US, DEFAULT_RECV_WINDOW_MS,
+    decode_shadow_frames, encode_shadow_frame, AlertSeverity, OpsAlert, PmShadowRunner,
+    ShadowClock, ShadowConfig, ShadowError, ShadowJournalRecord, ShadowMarketEvent,
+    ShadowMarketOutcome, ShadowReconcileOutcome, ShadowRunnerError, ShadowStepOutput,
+    ShadowSymbolQuote, ShadowTickOutcome, ShadowWalError, DEFAULT_HEARTBEAT_TIMEOUT_US,
+    DEFAULT_RECV_WINDOW_MS, MAX_SHADOW_FRAME_BYTES, SHADOW_WAL_END, SHADOW_WAL_MAGIC,
 };

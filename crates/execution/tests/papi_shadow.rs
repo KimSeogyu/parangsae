@@ -6,20 +6,23 @@ use std::collections::BTreeMap;
 use parangsae_core::pm_universe::{PmSymbolRule, PmUniverse};
 use parangsae_core::{Price, Qty, Ratio, Symbol};
 use parangsae_execution::papi::{
-    hmac_sha256_hex, parse_decimal_ticks, parse_papi_account, parse_papi_balances,
-    parse_papi_um_positions, reconcile_account, sign_cancel_all_margin_open_orders,
-    sign_cancel_all_um_open_orders, sign_get_account, sign_get_balance, sign_get_um_position_risk,
-    AlertSeverity, DriftReason, PapiAccountStatus, PapiCodecError, PapiCredentials, PapiMethod,
-    PmShadowRunner, ReconcileTolerance, ReconciliationVerdict, ShadowClock, ShadowConfig,
-    ShadowMarketEvent, ShadowRunnerError, DEFAULT_HEARTBEAT_TIMEOUT_US,
+    decode_shadow_frames, encode_shadow_frame, hmac_sha256_hex, parse_decimal_ticks,
+    parse_papi_account, parse_papi_balances, parse_papi_um_positions, reconcile_account,
+    sign_cancel_all_margin_open_orders, sign_cancel_all_um_open_orders, sign_get_account,
+    sign_get_balance, sign_get_um_position_risk, AlertSeverity, DriftReason, PapiAccountStatus,
+    PapiAssetBalance, PapiCodecError, PapiCredentials, PapiMethod, PmShadowRunner,
+    ReconcileTolerance, ReconciliationVerdict, ShadowClock, ShadowConfig, ShadowJournalRecord,
+    ShadowMarketEvent, ShadowRunnerError, ShadowStepOutput, ShadowWalError,
+    DEFAULT_HEARTBEAT_TIMEOUT_US, MAX_SHADOW_FRAME_BYTES, SHADOW_WAL_END, SHADOW_WAL_MAGIC,
 };
-use parangsae_execution::pm_carry::{CarryIntent, HedgePolicy, PmCarryEngine};
+use parangsae_execution::pm_carry::{CarryIntent, HedgePolicy, PhaseTag, PmCarryEngine};
 use parangsae_execution::Mono;
 use parangsae_risk::pm_gate::{PmHaltCause, PmRiskGate, PmRiskLimits, PmRiskMode};
 use parangsae_risk::HaltEpoch;
 use parangsae_sim::pm_carry::{PmCarryLedger, PmFeeSchedule, PmMarks, PmMmr, PmSymbolSpec};
 use parangsae_sim::{Cash, FeeBps};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 const SCALE_I64: i64 = 100_000_000;
 const BASE_UTC_MS: u64 = 1_735_000_000_000;
@@ -569,6 +572,10 @@ fn reconciliation_passes_when_active_hedged_portfolio_matches_and_halts_on_drift
         runner.risk_mode(),
         PmRiskMode::Halted(PmHaltCause::ReconciliationMismatch)
     );
+    assert_eq!(
+        runner.engine().risk_mode(),
+        PmRiskMode::Halted(PmHaltCause::ReconciliationMismatch)
+    );
     assert_eq!(usdt_out.halt_epoch.get(), 1);
     assert_eq!(runner.halt_epoch().get(), 1);
     assert_eq!(usdt_out.cancel_requests.len(), 4);
@@ -635,6 +642,10 @@ fn reconciliation_passes_when_active_hedged_portfolio_matches_and_halts_on_drift
     ));
     assert_eq!(
         runner.risk_mode(),
+        PmRiskMode::Halted(PmHaltCause::ReconciliationMismatch)
+    );
+    assert_eq!(
+        runner.engine().risk_mode(),
         PmRiskMode::Halted(PmHaltCause::ReconciliationMismatch)
     );
     assert_eq!(runner.halt_epoch().get(), 2);
@@ -838,5 +849,678 @@ fn market_events_refresh_heartbeat_and_15s_watchdog_timeout_emits_cancel_all_and
     assert_eq!(
         alert.to_telegram_json("").unwrap_err(),
         ShadowRunnerError::InvalidAlertTarget
+    );
+}
+
+fn format_ticks_8dp(value: i64) -> String {
+    let neg = value < 0;
+    let abs = value.unsigned_abs();
+    let whole = abs / 100_000_000;
+    let frac = abs % 100_000_000;
+    if neg {
+        format!("-{whole}.{frac:08}")
+    } else {
+        format!("{whole}.{frac:08}")
+    }
+}
+
+fn build_raw_wal_frame(seq: u64, payload: &[u8]) -> Vec<u8> {
+    let payload_len = u32::try_from(payload.len()).unwrap();
+    let mut frame = Vec::with_capacity(52 + payload.len());
+    frame.extend_from_slice(SHADOW_WAL_MAGIC);
+    frame.extend_from_slice(&seq.to_le_bytes());
+    frame.extend_from_slice(&payload_len.to_le_bytes());
+    frame.extend_from_slice(payload);
+    let digest = Sha256::digest(&frame);
+    frame.extend_from_slice(&digest);
+    frame.extend_from_slice(SHADOW_WAL_END);
+    frame
+}
+
+#[test]
+fn reconciliation_mismatch_latches_engine_directly_and_cancels_resting_maker() {
+    let creds = PapiCredentials::from_str_pair("KEY_DIRECT_HALT", "SECRET_DIRECT_HALT").unwrap();
+    let btc = sym("BTCUSDT");
+    let eth = sym("ETHUSDT");
+    let mut engine = build_engine(false);
+    let prepared = engine
+        .prepare_slice(&btc, CarryIntent::OpenCarry, qty_milli(100), price(50_000))
+        .unwrap();
+    engine.dispatch_slice(prepared).unwrap();
+    assert_eq!(
+        engine.phase(&btc).unwrap().tag(),
+        PhaseTag::PerpMakerWorking
+    );
+
+    let config = ShadowConfig::new(default_tolerance(), vec![btc.clone(), eth]);
+    let mut runner = PmShadowRunner::new(engine, config).unwrap();
+
+    let account = parse_papi_account(
+        r#"{
+            "uniMMR": "",
+            "accountEquity": "29500.00000000",
+            "actualEquity": "29500.00000000",
+            "accountMaintMargin": "0.00000000",
+            "accountStatus": "NORMAL"
+        }"#,
+    )
+    .unwrap();
+    let drifted_balances = parse_papi_balances(
+        r#"[
+            {"asset":"USDT","crossMarginFree":"29500.00000000","crossMarginLocked":"0","umWalletBalance":"0","umUnrealizedPNL":"0"}
+        ]"#,
+    )
+    .unwrap();
+
+    let out = runner
+        .on_account_reconciliation(
+            &account,
+            &drifted_balances,
+            &[],
+            ShadowClock::new(mono_us(5_000), BASE_UTC_MS),
+            &creds,
+        )
+        .unwrap();
+
+    assert_eq!(
+        out.risk_mode,
+        PmRiskMode::Halted(PmHaltCause::ReconciliationMismatch)
+    );
+    assert_eq!(
+        runner.risk_mode(),
+        PmRiskMode::Halted(PmHaltCause::ReconciliationMismatch)
+    );
+    assert_eq!(
+        runner.engine().risk_mode(),
+        PmRiskMode::Halted(PmHaltCause::ReconciliationMismatch)
+    );
+    assert_eq!(runner.engine().halt_epoch().get(), 1);
+    assert_eq!(
+        runner.engine().phase(&btc).unwrap().tag(),
+        PhaseTag::Canceled
+    );
+    assert_eq!(out.cancel_requests.len(), 4);
+}
+
+#[test]
+fn shadow_wal_round_trips_all_record_variants_with_exact_wire_format() {
+    let btc = sym("BTCUSDT");
+    let eth = sym("ETHUSDT");
+    let account = parse_papi_account(
+        r#"{
+            "uniMMR": "250.0000",
+            "accountEquity": "30000.00000000",
+            "actualEquity": "29500.00000000",
+            "accountMaintMargin": "40.00000000",
+            "accountStatus": "NORMAL"
+        }"#,
+    )
+    .unwrap();
+    let balances = parse_papi_balances(
+        r#"[
+            {"asset":"USDT","crossMarginFree":"20000.00000000","crossMarginLocked":"0","umWalletBalance":"0","umUnrealizedPNL":"0"},
+            {"asset":"BTC","crossMarginFree":"0.20000000","crossMarginLocked":"0","umWalletBalance":"0","umUnrealizedPNL":"0"}
+        ]"#,
+    )
+    .unwrap();
+    let positions = parse_papi_um_positions(
+        r#"[{
+            "symbol": "BTCUSDT",
+            "positionAmt": "-0.20000000",
+            "entryPrice": "50000.00000000",
+            "markPrice": "50000.00000000",
+            "unRealizedProfit": "0.00000000",
+            "positionSide": "BOTH"
+        }]"#,
+    )
+    .unwrap();
+
+    let records = vec![
+        ShadowJournalRecord::MarketEvent {
+            event: ShadowMarketEvent::BookTicker {
+                symbol: btc.clone(),
+                spot_bid: price(50_000),
+                spot_ask: price(50_005),
+                perp_bid: price(50_055),
+                perp_ask: price(50_060),
+                now: mono_us(100_000),
+            },
+            utc_ms: BASE_UTC_MS,
+        },
+        ShadowJournalRecord::MarketEvent {
+            event: ShadowMarketEvent::MarkPrice {
+                symbol: eth,
+                spot_mark: price(3_000),
+                perp_mark: price(3_002),
+                now: mono_us(200_000),
+            },
+            utc_ms: BASE_UTC_MS + 100,
+        },
+        ShadowJournalRecord::MarketEvent {
+            event: ShadowMarketEvent::Funding {
+                symbol: btc,
+                rate: Ratio::from_ticks(10_000),
+                now: mono_us(300_000),
+            },
+            utc_ms: BASE_UTC_MS + 200,
+        },
+        ShadowJournalRecord::AccountReconciliation {
+            account,
+            balances,
+            positions,
+            clock: ShadowClock::new(mono_us(400_000), BASE_UTC_MS + 300),
+        },
+        ShadowJournalRecord::Heartbeat {
+            now: mono_us(500_000),
+        },
+        ShadowJournalRecord::Tick {
+            clock: ShadowClock::new(mono_us(600_000), BASE_UTC_MS + 500),
+        },
+        ShadowJournalRecord::OperatorReset {
+            now: mono_us(700_000),
+        },
+    ];
+
+    // Empty WAL decodes cleanly to zero records and offset 0.
+    assert_eq!(decode_shadow_frames(&[]).unwrap(), (Vec::new(), 0));
+
+    // Verify exact binary layout and byte-for-byte determinism on frame 0.
+    let frame0_a = encode_shadow_frame(0, &records[0]).unwrap();
+    let frame0_b = encode_shadow_frame(0, &records[0]).unwrap();
+    assert_eq!(frame0_a, frame0_b);
+    assert_eq!(&frame0_a[0..4], b"PMS1");
+    assert_eq!(&frame0_a[4..12], &0u64.to_le_bytes());
+    let payload_len =
+        usize::try_from(u32::from_le_bytes(frame0_a[12..16].try_into().unwrap())).unwrap();
+    assert_eq!(frame0_a.len(), 16 + payload_len + 32 + 4);
+    let expected_checksum = Sha256::digest(&frame0_a[..16 + payload_len]);
+    assert_eq!(
+        &frame0_a[16 + payload_len..16 + payload_len + 32],
+        expected_checksum.as_slice()
+    );
+    assert_eq!(&frame0_a[frame0_a.len() - 4..], b"DONE");
+
+    let mut wal = Vec::new();
+    for (seq, record) in records.iter().enumerate() {
+        let frame = encode_shadow_frame(u64::try_from(seq).unwrap(), record).unwrap();
+        wal.extend_from_slice(&frame);
+    }
+
+    let (decoded, valid_bytes) = decode_shadow_frames(&wal).unwrap();
+    assert_eq!(decoded, records);
+    assert_eq!(valid_bytes, wal.len());
+
+    // Enforce MAX_SHADOW_FRAME_BYTES on encode and decode.
+    let huge_balances: Vec<PapiAssetBalance> = (0..10_000)
+        .map(|i| PapiAssetBalance {
+            asset: format!("ASSET{i:05}"),
+            cross_margin_free: 1,
+            cross_margin_locked: 0,
+            cross_margin_borrowed: 0,
+            cross_margin_interest: 0,
+            um_wallet_balance: 0,
+            um_unrealized_pnl: 0,
+        })
+        .collect();
+    let huge_record = ShadowJournalRecord::AccountReconciliation {
+        account: parse_papi_account(
+            r#"{
+                "uniMMR": "",
+                "accountEquity": "1.0",
+                "actualEquity": "1.0",
+                "accountMaintMargin": "0.0",
+                "accountStatus": "NORMAL"
+            }"#,
+        )
+        .unwrap(),
+        balances: huge_balances,
+        positions: Vec::new(),
+        clock: ShadowClock::new(mono_us(1), BASE_UTC_MS),
+    };
+    assert!(matches!(
+        encode_shadow_frame(0, &huge_record),
+        Err(ShadowWalError::FrameTooLarge { actual, max })
+            if actual > MAX_SHADOW_FRAME_BYTES && max == MAX_SHADOW_FRAME_BYTES
+    ));
+
+    let mut oversized_header = Vec::with_capacity(20);
+    oversized_header.extend_from_slice(SHADOW_WAL_MAGIC);
+    oversized_header.extend_from_slice(&0u64.to_le_bytes());
+    oversized_header
+        .extend_from_slice(&u32::try_from(MAX_SHADOW_FRAME_BYTES).unwrap().to_le_bytes());
+    oversized_header.extend_from_slice(b"xxxx");
+    assert!(matches!(
+        decode_shadow_frames(&oversized_header),
+        Err(ShadowWalError::Corrupt { seq: 0, .. })
+    ));
+}
+
+#[test]
+fn shadow_wal_recovers_torn_trailing_frame_at_every_byte_boundary_and_rejects_trailing_garbage() {
+    let r0 = ShadowJournalRecord::Heartbeat {
+        now: mono_us(1_000),
+    };
+    let r1 = ShadowJournalRecord::Tick {
+        clock: ShadowClock::new(mono_us(2_000), BASE_UTC_MS + 1),
+    };
+    let r2 = ShadowJournalRecord::OperatorReset {
+        now: mono_us(3_000),
+    };
+
+    let f0 = encode_shadow_frame(0, &r0).unwrap();
+    let f1 = encode_shadow_frame(1, &r1).unwrap();
+    let f2 = encode_shadow_frame(2, &r2).unwrap();
+    let valid_prefix_len = f0.len() + f1.len();
+
+    let mut full = Vec::with_capacity(valid_prefix_len + f2.len());
+    full.extend_from_slice(&f0);
+    full.extend_from_slice(&f1);
+    full.extend_from_slice(&f2);
+
+    // Every incomplete truncation of the trailing frame drops only frame 2 and returns exact offset.
+    for cut in 1..f2.len() {
+        let torn = &full[..valid_prefix_len + cut];
+        let (decoded, valid_bytes) = decode_shadow_frames(torn)
+            .unwrap_or_else(|err| panic!("cut={cut} should recover torn tail, got {err}"));
+        assert_eq!(decoded, vec![r0.clone(), r1.clone()], "cut={cut}");
+        assert_eq!(valid_bytes, valid_prefix_len, "cut={cut}");
+    }
+
+    // Truncating to valid_bytes and appending a replacement seq=2 frame succeeds cleanly.
+    let mut repaired = full[..valid_prefix_len + 17].to_vec();
+    let (_, valid_bytes) = decode_shadow_frames(&repaired).unwrap();
+    repaired.truncate(valid_bytes);
+    let r2_new = ShadowJournalRecord::Heartbeat {
+        now: mono_us(4_000),
+    };
+    repaired.extend_from_slice(&encode_shadow_frame(2, &r2_new).unwrap());
+    let (decoded, end_offset) = decode_shadow_frames(&repaired).unwrap();
+    assert_eq!(decoded, vec![r0, r1, r2_new]);
+    assert_eq!(end_offset, repaired.len());
+
+    // Arbitrary non-magic trailing garbage after valid frames is Corrupt, never silently dropped.
+    for garbage in [
+        b"X".as_slice(),
+        b"PMX1".as_slice(),
+        b"GARBAGE_BYTES".as_slice(),
+    ] {
+        let mut with_garbage = full[..valid_prefix_len].to_vec();
+        with_garbage.extend_from_slice(garbage);
+        assert!(
+            matches!(
+                decode_shadow_frames(&with_garbage),
+                Err(ShadowWalError::Corrupt { seq: 2, .. })
+            ),
+            "expected Corrupt for trailing garbage {garbage:?}"
+        );
+    }
+}
+
+#[test]
+fn shadow_wal_rejects_bit_flip_corruption_bad_json_and_out_of_sequence_frames() {
+    let r0 = ShadowJournalRecord::Heartbeat {
+        now: mono_us(1_000),
+    };
+    let r1 = ShadowJournalRecord::MarketEvent {
+        event: ShadowMarketEvent::Funding {
+            symbol: sym("BTCUSDT"),
+            rate: Ratio::from_ticks(12_500),
+            now: mono_us(2_000),
+        },
+        utc_ms: BASE_UTC_MS + 10,
+    };
+    let r2 = ShadowJournalRecord::Tick {
+        clock: ShadowClock::new(mono_us(3_000), BASE_UTC_MS + 20),
+    };
+
+    let f0 = encode_shadow_frame(0, &r0).unwrap();
+    let f1 = encode_shadow_frame(1, &r1).unwrap();
+    let f2 = encode_shadow_frame(2, &r2).unwrap();
+
+    let mut valid_stream = Vec::with_capacity(f0.len() + f1.len() + f2.len());
+    valid_stream.extend_from_slice(&f0);
+    valid_stream.extend_from_slice(&f1);
+    valid_stream.extend_from_slice(&f2);
+
+    let f1_start = f0.len();
+    let f1_end = f1_start + f1.len();
+
+    // Mid-stream bit-flips in magic, payload, checksum, and end sentinel must all fail at seq=1.
+    for (label, index) in [
+        ("magic", f1_start),
+        ("payload", f1_start + 20),
+        ("checksum", f1_end - 10),
+        ("end_sentinel", f1_end - 1),
+    ] {
+        let mut corrupted = valid_stream.clone();
+        corrupted[index] ^= 0x01;
+        assert!(
+            matches!(
+                decode_shadow_frames(&corrupted),
+                Err(ShadowWalError::Corrupt { seq: 1, .. })
+            ),
+            "expected Corrupt(seq=1) for {label} flip at byte {index}"
+        );
+    }
+
+    // Valid framing + checksum over corrupt JSON syntax is rejected.
+    let bad_json_frame = build_raw_wal_frame(0, br#"{"kind":"heartbeat","now_us":not_json}"#);
+    assert!(matches!(
+        decode_shadow_frames(&bad_json_frame),
+        Err(ShadowWalError::Corrupt { seq: 0, .. })
+    ));
+
+    // Valid framing + checksum + valid JSON syntax, but invalid negative Price ticks is rejected.
+    let invalid_domain_frame = build_raw_wal_frame(
+        0,
+        br#"{"kind":"market_event","event":{"event_type":"mark_price","symbol":"BTCUSDT","spot_mark_ticks":-1,"perp_mark_ticks":100,"now_us":1},"utc_ms":1}"#,
+    );
+    assert!(matches!(
+        decode_shadow_frames(&invalid_domain_frame),
+        Err(ShadowWalError::Corrupt { seq: 0, .. })
+    ));
+
+    // Out-of-sequence: starting at seq=1 instead of 0.
+    let start_at_one = encode_shadow_frame(1, &r0).unwrap();
+    assert!(matches!(
+        decode_shadow_frames(&start_at_one),
+        Err(ShadowWalError::Corrupt { seq: 0, .. })
+    ));
+
+    // Out-of-sequence: gap (0 -> 2).
+    let mut gap = f0.clone();
+    gap.extend_from_slice(&f2);
+    assert!(matches!(
+        decode_shadow_frames(&gap),
+        Err(ShadowWalError::Corrupt { seq: 1, .. })
+    ));
+
+    // Out-of-sequence: duplicate (0 -> 0).
+    let mut dup = f0.clone();
+    dup.extend_from_slice(&f0);
+    assert!(matches!(
+        decode_shadow_frames(&dup),
+        Err(ShadowWalError::Corrupt { seq: 1, .. })
+    ));
+}
+
+#[test]
+fn shadow_wal_crash_restart_replay_produces_identical_ledger_and_halt_epoch() {
+    let sentinel_key = "WAL_RECOVERY_KEY_776655";
+    let sentinel_secret = "WAL_RECOVERY_SECRET_443322";
+    let creds = PapiCredentials::from_str_pair(sentinel_key, sentinel_secret).unwrap();
+    let btc = sym("BTCUSDT");
+    let eth = sym("ETHUSDT");
+    let config = ShadowConfig::new(default_tolerance(), vec![btc.clone(), eth.clone()]);
+
+    let mut live_runner = PmShadowRunner::new(build_engine(true), config.clone()).unwrap();
+    let mut journal_records = Vec::new();
+    let mut live_outputs = Vec::new();
+
+    // Step 0: BookTicker updates shadow quote and heartbeat.
+    let r0 = ShadowJournalRecord::MarketEvent {
+        event: ShadowMarketEvent::BookTicker {
+            symbol: btc.clone(),
+            spot_bid: price(50_000),
+            spot_ask: price(50_005),
+            perp_bid: price(50_050),
+            perp_ask: price(50_055),
+            now: mono_us(1_000_000),
+        },
+        utc_ms: BASE_UTC_MS,
+    };
+    if let ShadowJournalRecord::MarketEvent { ref event, utc_ms } = r0 {
+        live_outputs.push(ShadowStepOutput::MarketEvent(
+            live_runner.on_market_event(event.clone(), utc_ms).unwrap(),
+        ));
+    }
+    journal_records.push(r0);
+
+    // Step 1: MarkPrice updates BTC marks slightly.
+    let r1 = ShadowJournalRecord::MarketEvent {
+        event: ShadowMarketEvent::MarkPrice {
+            symbol: btc.clone(),
+            spot_mark: price(50_100),
+            perp_mark: price(50_100),
+            now: mono_us(2_000_000),
+        },
+        utc_ms: BASE_UTC_MS + 1_000,
+    };
+    if let ShadowJournalRecord::MarketEvent { ref event, utc_ms } = r1 {
+        live_outputs.push(ShadowStepOutput::MarketEvent(
+            live_runner.on_market_event(event.clone(), utc_ms).unwrap(),
+        ));
+    }
+    journal_records.push(r1);
+
+    // Step 2: Funding settles on the 0.200 BTC short, changing PmCarryLedger usdt_balance & funding_net.
+    let r2 = ShadowJournalRecord::MarketEvent {
+        event: ShadowMarketEvent::Funding {
+            symbol: btc.clone(),
+            rate: Ratio::from_ticks(100_000), // 0.001 (10 bps) -> +10.02 USDT
+            now: mono_us(3_000_000),
+        },
+        utc_ms: BASE_UTC_MS + 2_000,
+    };
+    if let ShadowJournalRecord::MarketEvent { ref event, utc_ms } = r2 {
+        live_outputs.push(ShadowStepOutput::MarketEvent(
+            live_runner.on_market_event(event.clone(), utc_ms).unwrap(),
+        ));
+    }
+    journal_records.push(r2);
+    assert!(live_runner.engine().ledger().state().usdt_balance.0 > ticks(20_000));
+
+    // Step 3: Clean reconciliation matching post-funding ledger and post-mark uniMMR.
+    let live_usdt_str = format_ticks_8dp(live_runner.engine().ledger().state().usdt_balance.0);
+    let live_mmr_bps = match live_runner
+        .engine()
+        .ledger()
+        .uni_mmr(live_runner.engine().marks())
+        .unwrap()
+    {
+        PmMmr::RatioBps(bps) => bps,
+        PmMmr::NoMarginRequired => panic!("expected active uniMMR"),
+    };
+    let clean_account = parse_papi_account(&format!(
+        r#"{{
+            "uniMMR": "{}",
+            "accountEquity": "30010.00000000",
+            "actualEquity": "29500.00000000",
+            "accountMaintMargin": "40.08000000",
+            "accountStatus": "NORMAL"
+        }}"#,
+        format_ratio_from_bps(live_mmr_bps)
+    ))
+    .unwrap();
+    let clean_balances = parse_papi_balances(&format!(
+        r#"[
+            {{"asset":"USDT","crossMarginFree":"{live_usdt_str}","crossMarginLocked":"0","umWalletBalance":"0","umUnrealizedPNL":"0"}},
+            {{"asset":"BTC","crossMarginFree":"0.20000000","crossMarginLocked":"0","umWalletBalance":"0","umUnrealizedPNL":"0"}}
+        ]"#
+    ))
+    .unwrap();
+    let clean_positions = parse_papi_um_positions(
+        r#"[{
+            "symbol": "BTCUSDT",
+            "positionAmt": "-0.20000000",
+            "entryPrice": "50000.00000000",
+            "markPrice": "50100.00000000",
+            "unRealizedProfit": "-20.00000000",
+            "positionSide": "BOTH"
+        }]"#,
+    )
+    .unwrap();
+    let r3 = ShadowJournalRecord::AccountReconciliation {
+        account: clean_account.clone(),
+        balances: clean_balances,
+        positions: clean_positions.clone(),
+        clock: ShadowClock::new(mono_us(4_000_000), BASE_UTC_MS + 3_000),
+    };
+    if let ShadowJournalRecord::AccountReconciliation {
+        ref account,
+        ref balances,
+        ref positions,
+        clock,
+    } = r3
+    {
+        let outcome = live_runner
+            .on_account_reconciliation(account, balances, positions, clock, &creds)
+            .unwrap();
+        assert_eq!(outcome.report.verdict, ReconciliationVerdict::Clean);
+        live_outputs.push(ShadowStepOutput::AccountReconciliation(outcome));
+    }
+    journal_records.push(r3);
+
+    // Step 4: Explicit heartbeat.
+    let r4 = ShadowJournalRecord::Heartbeat {
+        now: mono_us(5_000_000),
+    };
+    live_runner.record_heartbeat(mono_us(5_000_000)).unwrap();
+    live_outputs.push(ShadowStepOutput::Heartbeat);
+    journal_records.push(r4);
+
+    // Step 5: Healthy tick well within the 15s timeout.
+    let r5 = ShadowJournalRecord::Tick {
+        clock: ShadowClock::new(mono_us(10_000_000), BASE_UTC_MS + 9_000),
+    };
+    live_outputs.push(ShadowStepOutput::Tick(
+        live_runner
+            .on_tick(
+                ShadowClock::new(mono_us(10_000_000), BASE_UTC_MS + 9_000),
+                &creds,
+            )
+            .unwrap(),
+    ));
+    journal_records.push(r5);
+
+    // Step 6: Reconciliation mismatch directly latches ReconciliationMismatch on engine (HaltEpoch 0 -> 1).
+    let drifted_balances = parse_papi_balances(
+        r#"[
+            {"asset":"USDT","crossMarginFree":"19900.00000000","crossMarginLocked":"0","umWalletBalance":"0","umUnrealizedPNL":"0"},
+            {"asset":"BTC","crossMarginFree":"0.20000000","crossMarginLocked":"0","umWalletBalance":"0","umUnrealizedPNL":"0"}
+        ]"#,
+    )
+    .unwrap();
+    let r6 = ShadowJournalRecord::AccountReconciliation {
+        account: clean_account,
+        balances: drifted_balances,
+        positions: clean_positions,
+        clock: ShadowClock::new(mono_us(11_000_000), BASE_UTC_MS + 10_000),
+    };
+    if let ShadowJournalRecord::AccountReconciliation {
+        ref account,
+        ref balances,
+        ref positions,
+        clock,
+    } = r6
+    {
+        let outcome = live_runner
+            .on_account_reconciliation(account, balances, positions, clock, &creds)
+            .unwrap();
+        assert_eq!(
+            live_runner.engine().risk_mode(),
+            PmRiskMode::Halted(PmHaltCause::ReconciliationMismatch)
+        );
+        assert_eq!(live_runner.halt_epoch().get(), 1);
+        live_outputs.push(ShadowStepOutput::AccountReconciliation(outcome));
+    }
+    journal_records.push(r6);
+
+    // Step 7: OperatorReset clears the halt while keeping HaltEpoch == 1.
+    let r7 = ShadowJournalRecord::OperatorReset {
+        now: mono_us(12_000_000),
+    };
+    live_runner.operator_reset(mono_us(12_000_000)).unwrap();
+    live_outputs.push(ShadowStepOutput::OperatorReset);
+    journal_records.push(r7);
+
+    // Step 8: Stale tick (>15s after reset) triggers watchdog (HaltEpoch 1 -> 2).
+    let r8 = ShadowJournalRecord::Tick {
+        clock: ShadowClock::new(
+            mono_us(12_000_000 + DEFAULT_HEARTBEAT_TIMEOUT_US + 1),
+            BASE_UTC_MS + 30_000,
+        ),
+    };
+    if let ShadowJournalRecord::Tick { clock } = r8 {
+        let outcome = live_runner.on_tick(clock, &creds).unwrap();
+        assert!(outcome.watchdog_triggered);
+        assert_eq!(
+            live_runner.engine().risk_mode(),
+            PmRiskMode::Halted(PmHaltCause::ExternalWatchdog)
+        );
+        assert_eq!(live_runner.halt_epoch().get(), 2);
+        live_outputs.push(ShadowStepOutput::Tick(outcome));
+    }
+    journal_records.push(r8);
+
+    // Serialize all 9 records to WAL bytes, then append a simulated torn 10th frame from a crash.
+    let mut wal_bytes = Vec::new();
+    for (seq, record) in journal_records.iter().enumerate() {
+        wal_bytes
+            .extend_from_slice(&encode_shadow_frame(u64::try_from(seq).unwrap(), record).unwrap());
+    }
+    let committed_len = wal_bytes.len();
+
+    // Confirm no API credentials ever appear in persisted WAL bytes.
+    let wal_text = String::from_utf8_lossy(&wal_bytes);
+    assert!(!wal_text.contains(sentinel_key));
+    assert!(!wal_text.contains(sentinel_secret));
+
+    let torn_tail = encode_shadow_frame(
+        u64::try_from(journal_records.len()).unwrap(),
+        &ShadowJournalRecord::Heartbeat {
+            now: mono_us(99_000_000),
+        },
+    )
+    .unwrap();
+    wal_bytes.extend_from_slice(&torn_tail[..torn_tail.len() / 2]);
+
+    // Simulate process restart: decode WAL, verify exact truncation offset, and replay onto fresh runner.
+    let (recovered_records, valid_bytes) = decode_shadow_frames(&wal_bytes).unwrap();
+    assert_eq!(valid_bytes, committed_len);
+    assert_eq!(recovered_records, journal_records);
+
+    let mut recovered_runner = PmShadowRunner::new(build_engine(true), config).unwrap();
+    let recovered_outputs = recovered_runner
+        .replay_records(&recovered_records, &creds)
+        .unwrap();
+
+    // Every step output, ledger state, marks, risk mode, halt epoch, quote, counters, and trace match identically.
+    assert_eq!(recovered_outputs, live_outputs);
+    assert_eq!(
+        recovered_runner.engine().ledger().state(),
+        live_runner.engine().ledger().state()
+    );
+    assert_eq!(
+        recovered_runner.engine().marks(),
+        live_runner.engine().marks()
+    );
+    assert_eq!(
+        recovered_runner.engine().risk_mode(),
+        live_runner.engine().risk_mode()
+    );
+    assert_eq!(recovered_runner.risk_mode(), live_runner.risk_mode());
+    assert_eq!(recovered_runner.halt_epoch(), live_runner.halt_epoch());
+    assert_eq!(recovered_runner.halt_epoch().get(), 2);
+    assert_eq!(
+        recovered_runner.last_heartbeat(),
+        live_runner.last_heartbeat()
+    );
+    assert_eq!(recovered_runner.quote(&btc), live_runner.quote(&btc));
+    assert_eq!(
+        recovered_runner.events_processed(),
+        live_runner.events_processed()
+    );
+    assert_eq!(
+        recovered_runner.reconciliations_clean(),
+        live_runner.reconciliations_clean()
+    );
+    assert_eq!(
+        recovered_runner.reconciliations_mismatched(),
+        live_runner.reconciliations_mismatched()
+    );
+    assert_eq!(
+        recovered_runner.engine().export_trace_jsonl().unwrap(),
+        live_runner.engine().export_trace_jsonl().unwrap()
     );
 }
