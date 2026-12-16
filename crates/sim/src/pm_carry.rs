@@ -1,8 +1,11 @@
 //! Multi-symbol Binance Portfolio Margin carry ledger.
 //!
-//! One signed USDT balance backs every symbol: spot inventory is collateral
-//! after its haircut, and USD-M shorts draw maintenance margin. The balance may
-//! go negative, which Portfolio Margin funds as an hourly-interest USDT debt.
+//! USDT is split across Cross Margin (`cm_usdt_balance`) and USD-M Futures
+//! (`um_usdt_balance`) while maintaining the conservation invariant
+//! `cm_usdt_balance + um_usdt_balance == usdt_balance`. Spot inventory is
+//! collateral after its haircut, and USD-M shorts draw maintenance margin.
+//! Negative Cross Margin USDT or negative effective USD-M USDT beyond the
+//! interest-free threshold accrues hourly USDT interest.
 //!
 //! Every amount is an integer at scale `10^8`. Products use `i128`. A result
 //! that does not fit is [`PmAccountingError::Overflow`]. Rounding never favors
@@ -50,8 +53,14 @@ pub struct PmPosition {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PmAccountState {
-    /// Signed. Negative is a Portfolio Margin USDT debt that accrues interest.
+    /// Signed unified USDT balance. Always equals `cm_usdt_balance + um_usdt_balance`.
     pub usdt_balance: Cash,
+    /// Cross Margin USDT sub-wallet. Starts at `initial_usdt`; updated by spot
+    /// fills, spot fees, explicit transfers, and Cross Margin interest.
+    pub cm_usdt_balance: Cash,
+    /// USD-M Futures USDT sub-wallet. Starts at `0`; updated by perp realized
+    /// PnL, perp fees, funding settlements, explicit transfers, and UM interest.
+    pub um_usdt_balance: Cash,
     pub positions: BTreeMap<Symbol, PmPosition>,
     pub interest_paid: Cash,
     pub realized_perp: Cash,
@@ -71,10 +80,12 @@ pub enum PmAccountingError {
     Overflow,
     UnknownSymbol,
     InsufficientSpotQty,
+    InsufficientSubwalletBalance,
     NotShort,
     ZeroQuantity,
     InvalidConfig,
     InvalidFee,
+    InvalidTransferAmount,
     MissingMark,
     NonPositiveEquity,
 }
@@ -140,6 +151,8 @@ impl PmCarryLedger {
         Ok(Self {
             state: PmAccountState {
                 usdt_balance: initial_usdt,
+                cm_usdt_balance: initial_usdt,
+                um_usdt_balance: Cash(0),
                 positions,
                 interest_paid: Cash(0),
                 realized_perp: Cash(0),
@@ -181,9 +194,11 @@ impl PmCarryLedger {
                 (received, sub(pos.spot_qty.ticks(), qty_in.ticks())?)
             }
         };
-        let usdt = add(self.state.usdt_balance.0, cash_delta)?;
+        let cm_usdt = add(self.state.cm_usdt_balance.0, cash_delta)?;
+        let usdt = add(cm_usdt, self.state.um_usdt_balance.0)?;
         pos.spot_qty = qty(spot)?;
         pos.fees_paid = Cash(add(pos.fees_paid.0, fee_usdt.0)?);
+        self.state.cm_usdt_balance = Cash(cm_usdt);
         self.state.usdt_balance = Cash(usdt);
         self.state.positions.insert(symbol.clone(), pos);
         Ok(())
@@ -202,7 +217,9 @@ impl PmCarryLedger {
         check_fill(qty_in, fee_usdt)?;
         let mut pos: PmPosition = self.position(symbol)?;
         let lots = qty_in.ticks();
-        let mut usdt = sub(self.state.usdt_balance.0, fee_usdt.0)?;
+        let mut um_usdt = i128::from(self.state.um_usdt_balance.0)
+            .checked_sub(i128::from(fee_usdt.0))
+            .ok_or(PmAccountingError::Overflow)?;
         let mut realized = self.state.realized_perp.0;
         match side {
             Side::Sell => {
@@ -222,7 +239,9 @@ impl PmCarryLedger {
                     .checked_sub(product(lots, price.ticks())?)
                     .ok_or(PmAccountingError::Overflow)?;
                 let pnl = fit_i64(div_floor(pnl_scaled, SCALE)?)?;
-                usdt = add(usdt, pnl)?;
+                um_usdt = um_usdt
+                    .checked_add(i128::from(pnl))
+                    .ok_or(PmAccountingError::Overflow)?;
                 realized = add(realized, pnl)?;
                 pos.perp_entry_cost_scaled = pos
                     .perp_entry_cost_scaled
@@ -231,7 +250,10 @@ impl PmCarryLedger {
                 pos.perp_short_qty = qty(sub(open, lots)?)?;
             }
         }
+        let um_usdt = fit_i64(um_usdt)?;
+        let usdt = add(self.state.cm_usdt_balance.0, um_usdt)?;
         pos.fees_paid = Cash(add(pos.fees_paid.0, fee_usdt.0)?);
+        self.state.um_usdt_balance = Cash(um_usdt);
         self.state.usdt_balance = Cash(usdt);
         self.state.realized_perp = Cash(realized);
         self.state.positions.insert(symbol.clone(), pos);
@@ -248,35 +270,108 @@ impl PmCarryLedger {
     ) -> Result<Cash, PmAccountingError> {
         let mut pos: PmPosition = self.position(symbol)?;
         let credit = crate::carry::funding_credit(pos.perp_short_qty, mark, rate)?;
-        let usdt = add(self.state.usdt_balance.0, credit.0)?;
+        let um_usdt = add(self.state.um_usdt_balance.0, credit.0)?;
+        let usdt = add(self.state.cm_usdt_balance.0, um_usdt)?;
         pos.funding_net = Cash(add(pos.funding_net.0, credit.0)?);
+        self.state.um_usdt_balance = Cash(um_usdt);
         self.state.usdt_balance = Cash(usdt);
         self.state.positions.insert(symbol.clone(), pos);
         Ok(credit)
     }
 
-    /// Charges `hours` of interest on a negative balance, compounding hourly
-    /// with each hour rounded up against the trader. Returns the total charged.
+    /// Transfers positive USDT from Cross Margin to USD-M Futures, preserving
+    /// total `usdt_balance`.
+    pub fn transfer_usdt_cm_to_um(&mut self, amount: Cash) -> Result<(), PmAccountingError> {
+        let (cm, um) = transfer(
+            self.state.cm_usdt_balance,
+            self.state.um_usdt_balance,
+            amount,
+        )?;
+        self.state.cm_usdt_balance = cm;
+        self.state.um_usdt_balance = um;
+        Ok(())
+    }
+
+    /// Transfers positive USDT from USD-M Futures to Cross Margin, preserving
+    /// total `usdt_balance`.
+    pub fn transfer_usdt_um_to_cm(&mut self, amount: Cash) -> Result<(), PmAccountingError> {
+        let (um, cm) = transfer(
+            self.state.um_usdt_balance,
+            self.state.cm_usdt_balance,
+            amount,
+        )?;
+        self.state.cm_usdt_balance = cm;
+        self.state.um_usdt_balance = um;
+        Ok(())
+    }
+
+    /// `um_usdt_balance + sum(unrealized_perp_pnl)` across open perp shorts,
+    /// with each symbol's unrealized PnL floored.
+    pub fn um_effective_usdt(&self, marks: &PmMarks) -> Result<Cash, PmAccountingError> {
+        let mut total = i128::from(self.state.um_usdt_balance.0);
+        for (symbol, pos) in &self.state.positions {
+            if pos.perp_short_qty.ticks() == 0 {
+                continue;
+            }
+            let (_, perp) = mark(marks, symbol)?;
+            total = total
+                .checked_add(unrealized_perp_pnl(pos, perp)?)
+                .ok_or(PmAccountingError::Overflow)?;
+        }
+        Ok(Cash(fit_i64(total)?))
+    }
+
+    /// Charges `hours` of interest on a negative unified USDT balance,
+    /// compounding hourly with each hour rounded up against the trader.
+    /// Deducts from `cm_usdt_balance` so `cm + um == usdt_balance` always holds.
     pub fn accrue_negative_usdt_interest(&mut self, hours: u32) -> Result<Cash, PmAccountingError> {
         let rate = i128::from(self.fees.negative_usdt_hourly_rate.ticks());
-        let start = self.state.usdt_balance.0;
-        if start >= 0 || rate == 0 {
-            return Ok(Cash(0));
-        }
-        let mut debt = i128::from(start)
+        let debt = i128::from(self.state.usdt_balance.0)
             .checked_neg()
             .ok_or(PmAccountingError::Overflow)?;
-        for _ in 0..hours {
-            let scaled = debt.checked_mul(rate).ok_or(PmAccountingError::Overflow)?;
-            let hour = round_against_trader(scaled, SCALE, true)?;
-            debt = debt.checked_add(hour).ok_or(PmAccountingError::Overflow)?;
-        }
-        let balance = fit_i64(debt.checked_neg().ok_or(PmAccountingError::Overflow)?)?;
-        let charged = sub(start, balance)?;
+        let charged = compound_interest(debt, rate, hours)?;
+        let cm_usdt = sub(self.state.cm_usdt_balance.0, charged)?;
+        let usdt = add(cm_usdt, self.state.um_usdt_balance.0)?;
         let paid = add(self.state.interest_paid.0, charged)?;
-        self.state.usdt_balance = Cash(balance);
+        self.state.cm_usdt_balance = Cash(cm_usdt);
+        self.state.usdt_balance = Cash(usdt);
         self.state.interest_paid = Cash(paid);
         Ok(Cash(charged))
+    }
+
+    /// Charges `hours` of compounding hourly interest on negative Cross Margin
+    /// USDT (`cm_usdt_balance < 0`) and on USD-M Futures effective negative
+    /// balance past the interest-free threshold (`um_effective_usdt < -um_free_threshold`).
+    pub fn accrue_subwallet_interest(
+        &mut self,
+        hours: u32,
+        marks: &PmMarks,
+        um_free_threshold: Cash,
+    ) -> Result<Cash, PmAccountingError> {
+        if um_free_threshold.0 < 0 {
+            return Err(PmAccountingError::InvalidConfig);
+        }
+        let um_effective = i128::from(self.um_effective_usdt(marks)?.0);
+        let rate = i128::from(self.fees.negative_usdt_hourly_rate.ticks());
+        let cm_debt = i128::from(self.state.cm_usdt_balance.0)
+            .checked_neg()
+            .ok_or(PmAccountingError::Overflow)?;
+        let um_debt = um_effective
+            .checked_add(i128::from(um_free_threshold.0))
+            .and_then(i128::checked_neg)
+            .ok_or(PmAccountingError::Overflow)?;
+        let cm_charged = compound_interest(cm_debt, rate, hours)?;
+        let um_charged = compound_interest(um_debt, rate, hours)?;
+        let total_charged = add(cm_charged, um_charged)?;
+        let cm_usdt = sub(self.state.cm_usdt_balance.0, cm_charged)?;
+        let um_usdt = sub(self.state.um_usdt_balance.0, um_charged)?;
+        let usdt = add(cm_usdt, um_usdt)?;
+        let paid = add(self.state.interest_paid.0, total_charged)?;
+        self.state.cm_usdt_balance = Cash(cm_usdt);
+        self.state.um_usdt_balance = Cash(um_usdt);
+        self.state.usdt_balance = Cash(usdt);
+        self.state.interest_paid = Cash(paid);
+        Ok(Cash(total_charged))
     }
 
     /// `usdt_balance + spot value + perp unrealized PnL`, valuations floored.
@@ -393,12 +488,8 @@ impl PmCarryLedger {
             let spot_scaled = product(pos.spot_qty.ticks(), spot.ticks())?
                 .checked_mul(haircut_bps(spec))
                 .ok_or(PmAccountingError::Overflow)?;
-            let unrealized_scaled = pos
-                .perp_entry_cost_scaled
-                .checked_sub(product(pos.perp_short_qty.ticks(), perp.ticks())?)
-                .ok_or(PmAccountingError::Overflow)?;
             let spot_value = div_floor(spot_scaled, SCALE * BPS)?;
-            let unrealized = div_floor(unrealized_scaled, SCALE)?;
+            let unrealized = unrealized_perp_pnl(pos, perp)?;
             total = total
                 .checked_add(spot_value)
                 .and_then(|t| t.checked_add(unrealized))
@@ -406,6 +497,42 @@ impl PmCarryLedger {
         }
         Ok(Cash(fit_i64(total)?))
     }
+}
+
+fn transfer(from: Cash, to: Cash, amount: Cash) -> Result<(Cash, Cash), PmAccountingError> {
+    if amount.0 <= 0 {
+        return Err(PmAccountingError::InvalidTransferAmount);
+    }
+    if from.0 < amount.0 {
+        return Err(PmAccountingError::InsufficientSubwalletBalance);
+    }
+    let next_from = sub(from.0, amount.0)?;
+    let next_to = add(to.0, amount.0)?;
+    Ok((Cash(next_from), Cash(next_to)))
+}
+
+fn unrealized_perp_pnl(pos: &PmPosition, perp: Price) -> Result<i128, PmAccountingError> {
+    let scaled = pos
+        .perp_entry_cost_scaled
+        .checked_sub(product(pos.perp_short_qty.ticks(), perp.ticks())?)
+        .ok_or(PmAccountingError::Overflow)?;
+    Ok(div_floor(scaled, SCALE)?)
+}
+
+fn compound_interest(start_debt: i128, rate: i128, hours: u32) -> Result<i64, PmAccountingError> {
+    if start_debt <= 0 || rate == 0 || hours == 0 {
+        return Ok(0);
+    }
+    let mut debt = start_debt;
+    for _ in 0..hours {
+        let scaled = debt.checked_mul(rate).ok_or(PmAccountingError::Overflow)?;
+        let hour = round_against_trader(scaled, SCALE, true)?;
+        debt = debt.checked_add(hour).ok_or(PmAccountingError::Overflow)?;
+    }
+    let charged = debt
+        .checked_sub(start_debt)
+        .ok_or(PmAccountingError::Overflow)?;
+    Ok(fit_i64(charged)?)
 }
 
 fn check_fill(qty_in: Qty, fee: Cash) -> Result<(), PmAccountingError> {
