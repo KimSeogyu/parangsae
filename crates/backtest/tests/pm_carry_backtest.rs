@@ -1079,6 +1079,7 @@ fn write_batch(path: &Path, columns: Vec<(&str, ArrayRef)>) {
 
 fn passing_pm_report() -> PmBacktestReport {
     PmBacktestReport {
+        strategy: PmCarryStrategyConfig::pm1(10_000, 3, 72),
         initial_usdt: Cash(30_000 * USDT),
         final_equity: Cash(34_575 * USDT),
         net_return_bps: 1_525,

@@ -12,6 +12,7 @@ use parangsae_core::{Symbol, SCALE};
 use parangsae_sim::{round_against_trader, Cash};
 use serde_json::{json, Map, Value};
 
+use super::allocator::PmCarryStrategyConfig;
 use super::sim::PmSimOutput;
 use super::PmSimError;
 use crate::metrics::{div_half_even, max_drawdown, sharpe_ticks};
@@ -158,6 +159,7 @@ impl fmt::Display for PmGateVerdict {
 /// rows) recorded in `trials.jsonl` at evaluation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PmBacktestReport {
+    pub strategy: PmCarryStrategyConfig,
     pub initial_usdt: Cash,
     pub final_equity: Cash,
     pub net_return_bps: i64,
@@ -233,6 +235,7 @@ pub fn build_report(
     let (psr_z_ticks, dsr_prob_ticks, dsr_threshold_ticks) =
         dsr_figures(&returns, daily, annual, n_days, trial_count_total)?;
     Ok(PmBacktestReport {
+        strategy: out.strategy,
         initial_usdt: out.initial_usdt,
         final_equity: out.final_equity,
         net_return_bps,
@@ -381,6 +384,11 @@ impl PmBacktestReport {
             "per_symbol_fees_paid": cash_map(&self.per_symbol_fees_paid),
             "per_symbol_funding_net": cash_map(&self.per_symbol_funding_net),
             "psr_z_ticks": self.psr_z_ticks,
+            "strategy": {
+                "entry_cost_multiple_bps": self.strategy.entry_cost_multiple_bps,
+                "min_hold_hours": self.strategy.min_hold_hours,
+                "negative_exit_persistence": self.strategy.negative_exit_persistence,
+            },
             "total_fees_paid": self.total_fees_paid.0,
             "total_funding_net": self.total_funding_net.0,
             "total_interest_paid": self.total_interest_paid.0,

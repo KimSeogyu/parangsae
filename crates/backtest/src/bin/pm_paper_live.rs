@@ -368,11 +368,16 @@ fn append_line(path: &Path, line: &str) -> Result<(), String> {
 }
 
 fn run(cli: CliConfig) -> Result<(), String> {
+    let strategy = PmCarryStrategyConfig::pm1(
+        cli.entry_multiple_bps,
+        cli.exit_persistence,
+        cli.min_hold_hours,
+    );
     let provenance = match &cli.provenance {
         ProvenanceArg::PassingReport(path) => {
             let body = fs::read_to_string(path)
                 .map_err(|err| format!("read --from-passing-report {}: {err}", path.display()))?;
-            verify_passing_report_json(&body)?
+            verify_passing_report_json(&body, &strategy, &cli.symbols)?
         }
         ProvenanceArg::UnverifiedManual => StrategyProvenance::UnverifiedManual,
     };
@@ -402,11 +407,6 @@ fn run(cli: CliConfig) -> Result<(), String> {
 
     let mut costs = PmCostModel::headline();
     costs.taker_slippage = Ratio::from_ticks(cli.slippage_bps * 10_000);
-    let strategy = PmCarryStrategyConfig::pm1(
-        cli.entry_multiple_bps,
-        cli.exit_persistence,
-        cli.min_hold_hours,
-    );
     let paper_cfg = PmPaperConfig {
         symbols: cli.symbols.clone(),
         initial_usdt: cli.initial_usdt,
