@@ -372,7 +372,8 @@ fn run(cli: CliConfig) -> Result<(), String> {
         cli.entry_multiple_bps,
         cli.exit_persistence,
         cli.min_hold_hours,
-    );
+    )
+    .with_min_entry_basis_bps(cli.min_entry_basis_bps);
     let provenance = match &cli.provenance {
         ProvenanceArg::PassingReport(path) => {
             let body = fs::read_to_string(path)
@@ -413,7 +414,6 @@ fn run(cli: CliConfig) -> Result<(), String> {
         strategy,
         costs,
         heartbeat_timeout_us: cli.heartbeat_timeout_sec.saturating_mul(1_000_000),
-        min_entry_basis_bps: cli.min_entry_basis_bps,
         provenance: provenance.clone(),
     };
 

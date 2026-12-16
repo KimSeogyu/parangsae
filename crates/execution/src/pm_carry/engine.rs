@@ -16,7 +16,7 @@ use parangsae_risk::pm_gate::{
     PmSliceIntent, PmSliceRequest,
 };
 use parangsae_risk::HaltEpoch;
-use parangsae_sim::pm_carry::{PmCarryLedger, PmMarks, PmMmr};
+use parangsae_sim::pm_carry::{PmCarryLedger, PmInterestBasis, PmMarks, PmMmr};
 use parangsae_sim::Cash;
 
 use super::fsm::{Directive, PmSliceFsm, SliceOrder, SlicePhase, Transition};
@@ -368,16 +368,21 @@ impl PmCarryEngine {
         Ok(actions)
     }
 
-    /// Charges `hours` of sub-wallet interest on negative CM and UM effective
-    /// USDT balances using the engine's current marks and zero free threshold.
+    /// Sweeps free USDT between CM and UM (Binance PM Auto-Repay) and charges
+    /// `hours` of sub-wallet interest on remaining negative realized balances.
     pub fn on_interest_hours(
         &mut self,
         hours: u32,
         now: Mono,
     ) -> Result<Vec<PmExecAction>, PmExecError> {
         self.check_clock(now)?;
-        self.ledger
-            .accrue_subwallet_interest(hours, &self.marks, Cash(0))?;
+        self.ledger.auto_repay_subwallets()?;
+        self.ledger.accrue_subwallet_interest(
+            hours,
+            &self.marks,
+            Cash(0),
+            PmInterestBasis::RealizedWalletOnly,
+        )?;
         self.now = now;
         self.record_all(PmTraceAction::Interest);
         let mut actions = Vec::new();

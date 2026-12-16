@@ -329,15 +329,21 @@ pub fn verify_passing_report_json(
         .get("min_hold_hours")
         .and_then(Value::as_u64)
         .ok_or_else(|| "report missing strategy.min_hold_hours".to_owned())?;
+    let rep_basis = strat
+        .get("min_entry_basis_bps")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "report missing strategy.min_entry_basis_bps".to_owned())?;
     if rep_k != u64::from(expected_strategy.entry_cost_multiple_bps)
         || rep_p != u64::from(expected_strategy.negative_exit_persistence)
         || rep_h != u64::from(expected_strategy.min_hold_hours)
+        || rep_basis != expected_strategy.min_entry_basis_bps
     {
         return Err(format!(
-            "report strategy (k={rep_k}, p={rep_p}, h={rep_h}) does not match requested (k={}, p={}, h={})",
+            "report strategy (k={rep_k}, p={rep_p}, h={rep_h}, basis={rep_basis}) does not match requested (k={}, p={}, h={}, basis={})",
             expected_strategy.entry_cost_multiple_bps,
             expected_strategy.negative_exit_persistence,
-            expected_strategy.min_hold_hours
+            expected_strategy.min_hold_hours,
+            expected_strategy.min_entry_basis_bps
         ));
     }
     let rep_syms: BTreeSet<String> = value
@@ -403,9 +409,6 @@ pub struct PmPaperConfig {
     pub strategy: PmCarryStrategyConfig,
     pub costs: PmCostModel,
     pub heartbeat_timeout_us: u64,
-    /// Minimum `(perp_bid - spot_ask) / spot_ask` in bps required before quoting
-    /// a new carry entry. `0` refuses entering into negative basis (`perp < spot`).
-    pub min_entry_basis_bps: i64,
     pub provenance: StrategyProvenance,
 }
 
@@ -1216,10 +1219,10 @@ impl PmPaperSession {
             }
         }
         let basis_bps = st.latest_quote.entry_basis_bps();
-        if basis_bps < self.cfg.min_entry_basis_bps {
+        if basis_bps < self.cfg.strategy.min_entry_basis_bps {
             reasons.push(EntryBlockReason::BasisBelowFloor {
                 entry_basis_bps: basis_bps,
-                min_entry_basis_bps: self.cfg.min_entry_basis_bps,
+                min_entry_basis_bps: self.cfg.strategy.min_entry_basis_bps,
             });
         }
         reasons

@@ -124,7 +124,6 @@ fn paper_cfg(strategy: PmCarryStrategyConfig) -> PmPaperConfig {
         strategy,
         costs: PmCostModel::headline(),
         heartbeat_timeout_us: DEFAULT_HEARTBEAT_TIMEOUT_US,
-        min_entry_basis_bps: 0,
         provenance: StrategyProvenance::UnverifiedManual,
     }
 }
@@ -231,7 +230,7 @@ fn verify_passing_report_json_refuses_failing_dev_reports_and_accepts_pass() {
     let failed_g4 = r#"{
         "net_return_bps": -773,
         "trial_count_total": 12,
-        "strategy": {"entry_cost_multiple_bps": 10000, "negative_exit_persistence": 3, "min_hold_hours": 72},
+        "strategy": {"entry_cost_multiple_bps": 10000, "min_entry_basis_bps": 0, "negative_exit_persistence": 3, "min_hold_hours": 72},
         "per_symbol_funding_net": {"BTCUSDT": 1, "ETHUSDT": 1, "SOLUSDT": 1},
         "gate_verdict": {
             "status": "FAIL",
@@ -256,7 +255,7 @@ fn verify_passing_report_json_refuses_failing_dev_reports_and_accepts_pass() {
     let single_trial = r#"{
         "net_return_bps": 1600,
         "trial_count_total": 1,
-        "strategy": {"entry_cost_multiple_bps": 15000, "negative_exit_persistence": 3, "min_hold_hours": 72},
+        "strategy": {"entry_cost_multiple_bps": 15000, "min_entry_basis_bps": 0, "negative_exit_persistence": 3, "min_hold_hours": 72},
         "per_symbol_funding_net": {"BTCUSDT": 100, "ETHUSDT": 100, "SOLUSDT": 100},
         "gate_verdict": {"status": "PASS", "failures": []}
     }"#;
@@ -268,7 +267,7 @@ fn verify_passing_report_json_refuses_failing_dev_reports_and_accepts_pass() {
     let pass_json = r#"{
         "net_return_bps": 1600,
         "trial_count_total": 12,
-        "strategy": {"entry_cost_multiple_bps": 15000, "negative_exit_persistence": 3, "min_hold_hours": 72},
+        "strategy": {"entry_cost_multiple_bps": 15000, "min_entry_basis_bps": 0, "negative_exit_persistence": 3, "min_hold_hours": 72},
         "per_symbol_funding_net": {"BTCUSDT": 100, "ETHUSDT": 100, "SOLUSDT": 100},
         "gate_verdict": {"status": "PASS", "failures": []}
     }"#;

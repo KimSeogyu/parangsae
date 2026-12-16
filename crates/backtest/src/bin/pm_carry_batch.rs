@@ -25,7 +25,7 @@ const USAGE: &str = "pm_carry_batch --symbols BTCUSDT,ETHUSDT,SOLUSDT [--warmup-
 --data-dir <root> --prereg <file> --trials-log <trials.jsonl> --out-dir <dir> \
 --entry-multiple-bps <10000|15000|20000> --exit-persistence <1|3> --min-hold-hours <24|72> \
 --initial-usdt <integer> --attempt <integer> \
-[--mark-absence-csv <csv>] [--overlay <[dataset=]path[@sha256]>]... [--stress] [--unlock-holdout]";
+[--min-entry-basis-bps <signed-int>] [--mark-absence-csv <csv>] [--overlay <[dataset=]path[@sha256]>]... [--stress] [--unlock-holdout]";
 
 #[derive(Default)]
 struct Args {
@@ -40,6 +40,7 @@ struct Args {
     entry_multiple_bps: Option<String>,
     exit_persistence: Option<String>,
     min_hold_hours: Option<String>,
+    min_entry_basis_bps: Option<String>,
     initial_usdt: Option<String>,
     attempt: Option<String>,
     mark_absence_csv: Option<String>,
@@ -133,6 +134,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<PmBatchRequest, String>
             "--entry-multiple-bps" => &mut raw.entry_multiple_bps,
             "--exit-persistence" => &mut raw.exit_persistence,
             "--min-hold-hours" => &mut raw.min_hold_hours,
+            "--min-entry-basis-bps" => &mut raw.min_entry_basis_bps,
             "--initial-usdt" => &mut raw.initial_usdt,
             "--attempt" => &mut raw.attempt,
             "--mark-absence-csv" => &mut raw.mark_absence_csv,
@@ -174,6 +176,12 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<PmBatchRequest, String>
     for spec in &raw.overlays {
         overlays.push(parse_overlay(spec)?);
     }
+    let min_entry_basis_bps = match raw.min_entry_basis_bps {
+        Some(text) => text
+            .parse::<i64>()
+            .map_err(|_| "--min-entry-basis-bps is not a signed integer".to_owned())?,
+        None => 0,
+    };
     let usdt = i64::try_from(int(raw.initial_usdt, "--initial-usdt")?)
         .ok()
         .and_then(|value| value.checked_mul(100_000_000))
@@ -193,7 +201,8 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<PmBatchRequest, String>
             small(raw.entry_multiple_bps, "--entry-multiple-bps")?,
             small(raw.exit_persistence, "--exit-persistence")?,
             small(raw.min_hold_hours, "--min-hold-hours")?,
-        ),
+        )
+        .with_min_entry_basis_bps(min_entry_basis_bps),
         initial_usdt: Cash(usdt),
         attempt: int(raw.attempt, "--attempt")?,
         mark_absence_csv: raw.mark_absence_csv.map(PathBuf::from),

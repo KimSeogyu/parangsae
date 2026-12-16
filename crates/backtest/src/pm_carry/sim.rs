@@ -22,7 +22,7 @@
 use parangsae_core::pm_universe::{quantize_maker_price, PmSymbolRule};
 use parangsae_core::{Bar, Price, Qty, Ratio, Side, Symbol, UtcMicros, SCALE};
 use parangsae_sim::pm_carry::{
-    PmAccountState, PmCarryLedger, PmFeeSchedule, PmMarks, PmMmr, PmSymbolSpec,
+    PmAccountState, PmCarryLedger, PmFeeSchedule, PmInterestBasis, PmMarks, PmMmr, PmSymbolSpec,
 };
 use parangsae_sim::{round_against_trader, Cash, FeeBps};
 
@@ -54,27 +54,34 @@ pub struct PmCostModel {
     pub spot_taker_fee: Ratio,
     pub taker_slippage: Ratio,
     pub negative_usdt_hourly_rate: Ratio,
-    /// Interest-free band on USD-M Futures effective negative USDT balance.
-    /// Defaults to `Cash(0)` so backtests never understate sub-wallet borrow.
+    /// Interest-free band on USD-M Futures negative USDT balance.
     pub um_free_threshold: Cash,
+    /// Whether UM negative-balance interest uses realized wallet balance only
+    /// (Binance PM official rule) or includes unrealized perp PnL (stress bound).
+    pub interest_basis: PmInterestBasis,
 }
 
 impl PmCostModel {
-    /// Prereg section 4 headline: 1.8 bps maker, 7.5 bps taker, 2 bps slippage.
+    /// Prereg section 4 headline: 1.8 bps maker, 7.5 bps taker, 2 bps slippage,
+    /// Binance VIP 0 `1,000 USDT` free band, realized wallet basis + Auto-Repay.
     pub const fn headline() -> Self {
         Self {
             perp_maker_fee: Ratio::from_ticks(18_000),
             spot_taker_fee: Ratio::from_ticks(75_000),
             taker_slippage: Ratio::from_ticks(20_000),
             negative_usdt_hourly_rate: Ratio::from_ticks(2_283),
-            um_free_threshold: Cash(0),
+            um_free_threshold: Cash(1_000 * 100_000_000),
+            interest_basis: PmInterestBasis::RealizedWalletOnly,
         }
     }
 
-    /// Prereg section 4 stress: taker slippage 5 bps, the rest unchanged.
+    /// Prereg section 4 stress: taker slippage 5 bps, zero UM free threshold,
+    /// and unrealized perp PnL included in UM borrow debt.
     pub const fn stress() -> Self {
         let mut costs = Self::headline();
         costs.taker_slippage = Ratio::from_ticks(50_000);
+        costs.um_free_threshold = Cash(0);
+        costs.interest_basis = PmInterestBasis::IncludeUnrealizedUmPnl;
         costs
     }
 }
@@ -571,10 +578,12 @@ impl<'a> Sim<'a> {
         let hour_key = i > 0 && open.micros().rem_euclid(HOUR_US) == 0;
         self.settle_funding(i, open)?;
         if hour_key {
+            self.ledger.auto_repay_subwallets()?;
             self.ledger.accrue_subwallet_interest(
                 1,
                 &self.marks,
                 self.cfg.costs.um_free_threshold,
+                self.cfg.costs.interest_basis,
             )?;
         }
         self.fill_hedges(i, open)?;
@@ -709,7 +718,8 @@ impl<'a> Sim<'a> {
                     last_exit_settlement,
                 } if rail == Rail::Normal
                     && !self.risk.halted
-                    && entry_eligible(&strategy, &signal, last_exit_settlement) =>
+                    && entry_eligible(&strategy, &signal, last_exit_settlement)
+                    && causal_entry_basis_bps(tape, i) >= strategy.min_entry_basis_bps =>
                 {
                     entrants.push((k, last_exit_settlement));
                 }
@@ -917,6 +927,18 @@ impl<'a> Sim<'a> {
 }
 
 /// Post-only price at the last visible perp close, rounded to the passive side.
+/// Causal entry basis `floor((perp_close - spot_close) * 10_000 / spot_close)`
+/// from bar `i - 1`, matching `paper.rs::LiveQuote::entry_basis_bps`.
+fn causal_entry_basis_bps(tape: &PmSymbolTape, i: usize) -> i64 {
+    let spot = i128::from(tape.spot[i - 1].close.ticks());
+    if spot <= 0 {
+        return i64::MIN;
+    }
+    let perp = i128::from(tape.perp[i - 1].close.ticks());
+    let num = (perp - spot) * 10_000;
+    i64::try_from(num.div_euclid(spot)).unwrap_or(i64::MIN)
+}
+
 fn maker_limit(tape: &PmSymbolTape, i: usize, side: Side) -> Result<Price, PmSimError> {
     Ok(quantize_maker_price(
         tape.perp[i - 1].close,

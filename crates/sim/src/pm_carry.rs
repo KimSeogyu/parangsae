@@ -75,6 +75,17 @@ pub enum PmMmr {
     RatioBps(u64),
 }
 
+/// Which USD-M Futures USDT balance basis is checked against `um_free_threshold`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PmInterestBasis {
+    /// Realized wallet balance only (`um_usdt_balance`), matching Binance Portfolio
+    /// Margin daily negative-balance interest on wallet deficits.
+    RealizedWalletOnly,
+    /// Realized wallet balance plus floored unrealized perp PnL (`um_effective_usdt`),
+    /// a conservative stress bound.
+    IncludeUnrealizedUmPnl,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PmAccountingError {
     Overflow,
@@ -305,6 +316,36 @@ impl PmCarryLedger {
         Ok(())
     }
 
+    /// Binance Portfolio Margin Auto-Repay / Fund Auto-Collection: sweeps free
+    /// USDT from Cross Margin to cover a negative USD-M wallet balance (or from
+    /// USD-M to cover a negative Cross Margin balance), preserving total
+    /// `usdt_balance`. Returns the transferred amount (`Cash(0)` if no sweep).
+    pub fn auto_repay_subwallets(&mut self) -> Result<Cash, PmAccountingError> {
+        let cm = self.state.cm_usdt_balance.0;
+        let um = self.state.um_usdt_balance.0;
+        if cm > 0 && um < 0 {
+            let need = i128::from(um)
+                .checked_neg()
+                .ok_or(PmAccountingError::Overflow)?;
+            let amt = Cash(fit_i64(i128::from(cm).min(need))?);
+            if amt.0 > 0 {
+                self.transfer_usdt_cm_to_um(amt)?;
+            }
+            Ok(amt)
+        } else if um > 0 && cm < 0 {
+            let need = i128::from(cm)
+                .checked_neg()
+                .ok_or(PmAccountingError::Overflow)?;
+            let amt = Cash(fit_i64(i128::from(um).min(need))?);
+            if amt.0 > 0 {
+                self.transfer_usdt_um_to_cm(amt)?;
+            }
+            Ok(amt)
+        } else {
+            Ok(Cash(0))
+        }
+    }
+
     /// `um_usdt_balance + sum(unrealized_perp_pnl)` across open perp shorts,
     /// with each symbol's unrealized PnL floored.
     pub fn um_effective_usdt(&self, marks: &PmMarks) -> Result<Cash, PmAccountingError> {
@@ -322,23 +363,27 @@ impl PmCarryLedger {
     }
 
     /// Charges `hours` of compounding hourly interest on negative Cross Margin
-    /// USDT (`cm_usdt_balance < 0`) and on USD-M Futures effective negative
-    /// balance past the interest-free threshold (`um_effective_usdt < -um_free_threshold`).
+    /// USDT (`cm_usdt_balance < 0`) and on USD-M Futures negative balance past
+    /// `um_free_threshold` under `basis`.
     pub fn accrue_subwallet_interest(
         &mut self,
         hours: u32,
         marks: &PmMarks,
         um_free_threshold: Cash,
+        basis: PmInterestBasis,
     ) -> Result<Cash, PmAccountingError> {
         if um_free_threshold.0 < 0 {
             return Err(PmAccountingError::InvalidConfig);
         }
-        let um_effective = i128::from(self.um_effective_usdt(marks)?.0);
+        let um_balance = match basis {
+            PmInterestBasis::RealizedWalletOnly => i128::from(self.state.um_usdt_balance.0),
+            PmInterestBasis::IncludeUnrealizedUmPnl => i128::from(self.um_effective_usdt(marks)?.0),
+        };
         let rate = i128::from(self.fees.negative_usdt_hourly_rate.ticks());
         let cm_debt = i128::from(self.state.cm_usdt_balance.0)
             .checked_neg()
             .ok_or(PmAccountingError::Overflow)?;
-        let um_debt = um_effective
+        let um_debt = um_balance
             .checked_add(i128::from(um_free_threshold.0))
             .and_then(i128::checked_neg)
             .ok_or(PmAccountingError::Overflow)?;
