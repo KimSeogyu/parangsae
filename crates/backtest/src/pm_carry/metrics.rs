@@ -1,0 +1,270 @@
+//! PM carry report: returns, daily Sharpe, drawdown, DSR inputs, trial count.
+//!
+//! Every statistic is an integer. Returns and Sharpe use `10^8` ticks; a
+//! basis point is `10_000` ticks. Daily returns are taken at 00:00 UTC from
+//! end-of-day equity, with the initial cash as the first level.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use parangsae_core::{Symbol, SCALE};
+use parangsae_sim::{round_against_trader, Cash};
+use serde_json::{json, Map, Value};
+
+use super::sim::PmSimOutput;
+use super::PmSimError;
+use crate::metrics::{div_half_even, max_drawdown, sharpe_ticks};
+use crate::stats::{deflated_sharpe, dsr_hurdle_sr_ann, skew_kurt, sr_var_ann_ticks};
+use crate::trial_log::{distinct_trial_count, TrialError};
+
+const TICKS_PER_BP: i128 = 10_000;
+
+/// One run's figures. `n_days` is the sample size `T`; `trial_count_total`
+/// is the DSR denominator `N`, every `trials.jsonl` row at evaluation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmBacktestReport {
+    pub initial_usdt: Cash,
+    pub final_equity: Cash,
+    pub net_return_bps: i64,
+    /// `net_return_bps * 365 / n_days`, simple, not compounded.
+    pub annualized_return_bps: i64,
+    pub daily_sharpe_ticks: Option<i64>,
+    pub annual_sharpe_ticks: Option<i64>,
+    /// Daily equity, rounded up.
+    pub max_drawdown_bps: i64,
+    /// Minute equity, rounded up.
+    pub max_minute_drawdown_bps: i64,
+    pub min_uni_mmr_bps: Option<u64>,
+    pub total_funding_net: Cash,
+    pub total_fees_paid: Cash,
+    pub total_interest_paid: Cash,
+    pub n_entries: u64,
+    pub n_exits: u64,
+    pub n_maker_timeouts: u64,
+    pub n_days: u64,
+    pub n_flat_days: u64,
+    pub n_low_funding_days: u64,
+    pub per_symbol_funding_net: BTreeMap<Symbol, Cash>,
+    pub per_symbol_fees_paid: BTreeMap<Symbol, Cash>,
+    /// Sum of daily returns over days whose basket trailing funding, seen at
+    /// the day open, is at or below zero.
+    pub low_funding_regime_return_bps: i64,
+    pub trial_count_total: u64,
+    /// PSR z against a zero benchmark: `SR·√(T−1) / √(1 − γ₃SR + (γ₄−1)/4·SR²)`, daily SR.
+    pub psr_z_ticks: Option<i64>,
+    /// `Φ(z)` against the expected maximum Sharpe of `N` trials, `10^8` ticks.
+    pub dsr_prob_ticks: Option<i64>,
+    /// Smallest annual Sharpe whose DSR reaches 0.95 at this `N` and `T`.
+    pub dsr_threshold_ticks: Option<i64>,
+}
+
+pub fn build_report(
+    out: &PmSimOutput,
+    trial_count_total: u64,
+) -> Result<PmBacktestReport, PmSimError> {
+    let initial = out.initial_usdt.0;
+    if initial <= 0 {
+        return Err(PmSimError::InvalidConfig);
+    }
+    let mut levels = vec![initial];
+    levels.extend(out.days.iter().map(|day| day.equity_end.0));
+    let returns = daily_returns(&levels)?;
+    let n_days = u64::try_from(returns.len()).map_err(|_| PmSimError::Overflow)?;
+    let net = (i128::from(out.final_equity.0) - i128::from(initial)) * TICKS_PER_BP;
+    let net_return_bps = fit(div_half_even(net, i128::from(initial))?)?;
+    let annualized_return_bps = if n_days == 0 {
+        0
+    } else {
+        fit(i128::from(net_return_bps) * 365 / i128::from(n_days))?
+    };
+    let (daily, annual) = sharpe_ticks(&levels)?;
+    let daily = daily.map(|ratio| ratio.ticks());
+    let annual = annual.map(|ratio| ratio.ticks());
+    let equity: Vec<Cash> = levels.iter().copied().map(Cash).collect();
+    let mdd_ticks = i128::from(max_drawdown(&equity)?.ticks());
+    let mut low_ticks = 0i128;
+    for (day, ret) in out.days.iter().zip(&returns) {
+        if day.low_funding {
+            low_ticks += i128::from(*ret);
+        }
+    }
+    let mut funding = BTreeMap::new();
+    let mut fees = BTreeMap::new();
+    for (symbol, pos) in &out.account.positions {
+        funding.insert(symbol.clone(), pos.funding_net);
+        fees.insert(symbol.clone(), pos.fees_paid);
+    }
+    let (psr_z_ticks, dsr_prob_ticks, dsr_threshold_ticks) =
+        dsr_figures(&returns, daily, annual, n_days, trial_count_total)?;
+    Ok(PmBacktestReport {
+        initial_usdt: out.initial_usdt,
+        final_equity: out.final_equity,
+        net_return_bps,
+        annualized_return_bps,
+        daily_sharpe_ticks: daily,
+        annual_sharpe_ticks: annual,
+        max_drawdown_bps: fit(round_against_trader(mdd_ticks, TICKS_PER_BP, true)?)?,
+        max_minute_drawdown_bps: out.max_minute_drawdown_bps,
+        min_uni_mmr_bps: out.min_uni_mmr_bps,
+        total_funding_net: sum(funding.values())?,
+        total_fees_paid: sum(fees.values())?,
+        total_interest_paid: out.account.interest_paid,
+        n_entries: out.n_entries,
+        n_exits: out.n_exits,
+        n_maker_timeouts: out.n_maker_timeouts,
+        n_days,
+        n_flat_days: count(out.days.iter().filter(|day| !day.exposed))?,
+        n_low_funding_days: count(out.days.iter().filter(|day| day.low_funding))?,
+        per_symbol_funding_net: funding,
+        per_symbol_fees_paid: fees,
+        low_funding_regime_return_bps: fit(low_ticks / TICKS_PER_BP)?,
+        trial_count_total,
+        psr_z_ticks,
+        dsr_prob_ticks,
+        dsr_threshold_ticks,
+    })
+}
+
+impl PmBacktestReport {
+    /// Compact JSON with keys in byte order. Every number is an integer.
+    pub fn canonical_json(&self) -> String {
+        let cash_map = |map: &BTreeMap<Symbol, Cash>| {
+            let mut out = Map::new();
+            for (symbol, cash) in map {
+                out.insert(symbol.as_str().to_owned(), json!(cash.0));
+            }
+            Value::Object(out)
+        };
+        json!({
+            "annual_sharpe_ticks": self.annual_sharpe_ticks,
+            "annualized_return_bps": self.annualized_return_bps,
+            "daily_sharpe_ticks": self.daily_sharpe_ticks,
+            "dsr_prob_ticks": self.dsr_prob_ticks,
+            "dsr_threshold_ticks": self.dsr_threshold_ticks,
+            "final_equity": self.final_equity.0,
+            "initial_usdt": self.initial_usdt.0,
+            "low_funding_regime_return_bps": self.low_funding_regime_return_bps,
+            "max_drawdown_bps": self.max_drawdown_bps,
+            "max_minute_drawdown_bps": self.max_minute_drawdown_bps,
+            "min_uni_mmr_bps": self.min_uni_mmr_bps,
+            "n_days": self.n_days,
+            "n_entries": self.n_entries,
+            "n_exits": self.n_exits,
+            "n_flat_days": self.n_flat_days,
+            "n_low_funding_days": self.n_low_funding_days,
+            "n_maker_timeouts": self.n_maker_timeouts,
+            "net_return_bps": self.net_return_bps,
+            "per_symbol_fees_paid": cash_map(&self.per_symbol_fees_paid),
+            "per_symbol_funding_net": cash_map(&self.per_symbol_funding_net),
+            "psr_z_ticks": self.psr_z_ticks,
+            "total_fees_paid": self.total_fees_paid.0,
+            "total_funding_net": self.total_funding_net.0,
+            "total_interest_paid": self.total_interest_paid.0,
+            "trial_count_total": self.trial_count_total,
+        })
+        .to_string()
+    }
+}
+
+/// Every non-empty row of `trials.jsonl`: `RunStarted`, `RunFinished`,
+/// `RunAborted`, and legacy rows. A missing file is zero rows. The file is
+/// parsed first, so a torn or unknown row is refused rather than counted.
+pub fn trial_count_total(path: &Path) -> Result<u64, TrialError> {
+    distinct_trial_count(path)?;
+    if !path.exists() {
+        return Ok(0);
+    }
+    let text = std::fs::read_to_string(path).map_err(|err| TrialError::Io(err.to_string()))?;
+    let rows = text.lines().filter(|line| !line.is_empty()).count();
+    u64::try_from(rows).map_err(|_| TrialError::Io("trial count".to_owned()))
+}
+
+/// `trunc((next - prev) * 10^8 / prev)` per day.
+fn daily_returns(levels: &[i64]) -> Result<Vec<i64>, PmSimError> {
+    let mut out = Vec::with_capacity(levels.len().saturating_sub(1));
+    for pair in levels.windows(2) {
+        let prev = i128::from(pair[0]);
+        if prev <= 0 {
+            return Err(PmSimError::NonPositiveEquity);
+        }
+        out.push(fit((i128::from(pair[1]) - prev) * SCALE / prev)?);
+    }
+    Ok(out)
+}
+
+type DsrFigures = (Option<i64>, Option<i64>, Option<i64>);
+
+/// PSR z, DSR probability, and DSR hurdle. `None` when `T < 4` (no moments),
+/// a Sharpe is undefined, or `N < 2` (no selection bracket). The Sharpe
+/// variance across trials is the 0.25 floor: one config has no column set.
+fn dsr_figures(
+    returns: &[i64],
+    daily: Option<i64>,
+    annual: Option<i64>,
+    days_t: u64,
+    n_trials: u64,
+) -> Result<DsrFigures, PmSimError> {
+    let (Some(daily), Some(annual)) = (daily, annual) else {
+        return Ok((None, None, None));
+    };
+    let Some((skew, kurt)) = skew_kurt(returns).map_err(|_| PmSimError::Overflow)? else {
+        return Ok((None, None, None));
+    };
+    let psr = psr_z_ticks(daily, days_t, skew, kurt)?;
+    if n_trials < 2 {
+        return Ok((psr, None, None));
+    }
+    let var = sr_var_ann_ticks(&[]).map_err(|_| PmSimError::Overflow)?;
+    let prob = deflated_sharpe(annual, n_trials, var, days_t, skew, kurt)
+        .map_err(|_| PmSimError::Overflow)?;
+    let hurdle =
+        dsr_hurdle_sr_ann(n_trials, var, days_t, skew, kurt).map_err(|_| PmSimError::Overflow)?;
+    Ok((psr, prob, hurdle))
+}
+
+fn psr_z_ticks(sr: i64, days_t: u64, skew: i64, kurt: i64) -> Result<Option<i64>, PmSimError> {
+    if days_t < 2 {
+        return Ok(None);
+    }
+    let (sr, skew, kurt) = (i128::from(sr), i128::from(skew), i128::from(kurt));
+    let skew_term = skew.checked_mul(sr).ok_or(PmSimError::Overflow)? / SCALE;
+    let kurt_term = ((kurt - SCALE) / 4)
+        .checked_mul(sr.checked_mul(sr).ok_or(PmSimError::Overflow)?)
+        .ok_or(PmSimError::Overflow)?
+        / (SCALE * SCALE);
+    let inside = SCALE - skew_term + kurt_term;
+    if inside <= 0 {
+        return Ok(None);
+    }
+    let denom = isqrt(inside.checked_mul(SCALE).ok_or(PmSimError::Overflow)?)?;
+    let width = isqrt(
+        i128::from(days_t - 1)
+            .checked_mul(SCALE * SCALE)
+            .ok_or(PmSimError::Overflow)?,
+    )?;
+    let num = sr.checked_mul(width).ok_or(PmSimError::Overflow)?;
+    Ok(Some(fit(num / denom)?))
+}
+
+fn isqrt(value: i128) -> Result<i128, PmSimError> {
+    let root = u128::try_from(value)
+        .map_err(|_| PmSimError::Overflow)?
+        .isqrt();
+    i128::try_from(root).map_err(|_| PmSimError::Overflow)
+}
+
+fn sum<'a>(values: impl Iterator<Item = &'a Cash>) -> Result<Cash, PmSimError> {
+    let mut total = 0i64;
+    for value in values {
+        total = total.checked_add(value.0).ok_or(PmSimError::Overflow)?;
+    }
+    Ok(Cash(total))
+}
+
+fn count<T>(items: impl Iterator<Item = T>) -> Result<u64, PmSimError> {
+    u64::try_from(items.count()).map_err(|_| PmSimError::Overflow)
+}
+
+fn fit(value: i128) -> Result<i64, PmSimError> {
+    i64::try_from(value).map_err(|_| PmSimError::Overflow)
+}
