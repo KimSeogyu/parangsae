@@ -18,6 +18,7 @@ mod ids;
 mod lifecycle;
 mod paper;
 mod paper_event;
+pub mod papi;
 pub mod pm_carry;
 
 pub use authority::{Elapsed, Mono, NotFoundAuthority};
