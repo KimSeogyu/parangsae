@@ -20,7 +20,8 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use super::allocator::{
-    entry_eligible, entry_qty, exit_due, funding_signal, target_notional, PmCarryStrategyConfig,
+    entry_eligible, entry_qty, exit_due, funding_signal, target_notional, FundingSignal,
+    PmCarryStrategyConfig,
 };
 use super::sim::PmCostModel;
 use crate::FundingStamp;
@@ -305,6 +306,37 @@ pub fn verify_passing_report_json(json: &str) -> Result<StrategyProvenance, Stri
     Ok(StrategyProvenance::VerifiedPassReport { report_digest: hex })
 }
 
+/// Explicit reason why a symbol did not quote a new carry entry on a poll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryBlockReason {
+    RiskModeNotNormal,
+    AlreadyHeld,
+    SliceActive,
+    NoFundingHistory,
+    LatestFundingNonPositive,
+    SameSettlementCooldown,
+    FundingBelowHurdle,
+    BasisBelowFloor {
+        entry_basis_bps: i64,
+        min_entry_basis_bps: i64,
+    },
+}
+
+impl EntryBlockReason {
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::RiskModeNotNormal => "RISK_MODE_NOT_NORMAL",
+            Self::AlreadyHeld => "ALREADY_HELD",
+            Self::SliceActive => "SLICE_ACTIVE",
+            Self::NoFundingHistory => "NO_FUNDING_HISTORY",
+            Self::LatestFundingNonPositive => "LATEST_FUNDING_NONPOSITIVE",
+            Self::SameSettlementCooldown => "SAME_SETTLEMENT_COOLDOWN",
+            Self::FundingBelowHurdle => "FUNDING_BELOW_HURDLE",
+            Self::BasisBelowFloor { .. } => "BASIS_BELOW_FLOOR",
+        }
+    }
+}
+
 /// Configuration for [`PmPaperSession`]. Has no silent strategy default.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PmPaperConfig {
@@ -313,6 +345,9 @@ pub struct PmPaperConfig {
     pub strategy: PmCarryStrategyConfig,
     pub costs: PmCostModel,
     pub heartbeat_timeout_us: u64,
+    /// Minimum `(perp_bid - spot_ask) / spot_ask` in bps required before quoting
+    /// a new carry entry. `0` refuses entering into negative basis (`perp < spot`).
+    pub min_entry_basis_bps: i64,
     pub provenance: StrategyProvenance,
 }
 
@@ -359,6 +394,7 @@ pub struct PaperSymbolStatus {
     pub last_funding_rate_ticks: i64,
     pub trailing_72h_funding_ticks: i64,
     pub entry_eligible: bool,
+    pub entry_block_reasons: Vec<EntryBlockReason>,
     pub resting_maker_limit_ticks: Option<i64>,
     pub funding_net_ticks: i64,
     pub fees_paid_ticks: i64,
@@ -400,6 +436,11 @@ impl PaperStatusSnapshot {
                 s.symbol.as_str().to_owned(),
                 json!({
                     "entry_basis_bps": s.entry_basis_bps,
+                    "entry_block_reasons": s
+                        .entry_block_reasons
+                        .iter()
+                        .map(EntryBlockReason::code)
+                        .collect::<Vec<_>>(),
                     "entry_eligible": s.entry_eligible,
                     "fees_paid_ticks": s.fees_paid_ticks,
                     "funding_net_ticks": s.funding_net_ticks,
@@ -471,14 +512,24 @@ impl PaperStatusSnapshot {
             } else {
                 "FLAT"
             };
+            let gate_text = if s.entry_eligible {
+                "elig=Y".to_owned()
+            } else {
+                let codes: Vec<&str> = s
+                    .entry_block_reasons
+                    .iter()
+                    .map(EntryBlockReason::code)
+                    .collect();
+                format!("block={}", codes.join("+"))
+            };
             syms.push_str(&format!(
-                "{}:{} f72={}.{:02}bp basis={}bp elig={} fill={}/{}",
+                "{}:{} f72={}.{:02}bp basis={}bp {} fill={}/{}",
                 s.symbol,
                 short_flag,
                 f72_bp,
                 f72_frac,
                 s.entry_basis_bps,
-                if s.entry_eligible { "Y" } else { "N" },
+                gate_text,
                 s.maker_quotes_filled,
                 s.maker_quotes_placed,
             ));
@@ -985,9 +1036,7 @@ impl PmPaperSession {
                         }
                     }
                 }
-            } else if matches!(risk_mode, PmRiskMode::Normal)
-                && entry_eligible(&self.cfg.strategy, &signal, st.last_exit_settlement)
-            {
+            } else if self.entry_block_reasons(symbol, &signal).is_empty() {
                 entrants.push(symbol.clone());
             }
         }
@@ -1055,6 +1104,69 @@ impl PmPaperSession {
         Ok(())
     }
 
+    /// Single source of truth for both entry gating and status diagnostics.
+    fn entry_block_reasons(&self, symbol: &Symbol, sig: &FundingSignal) -> Vec<EntryBlockReason> {
+        let mut reasons = Vec::new();
+        if !matches!(self.engine.risk_mode(), PmRiskMode::Normal) {
+            reasons.push(EntryBlockReason::RiskModeNotNormal);
+        }
+        let phase = self
+            .engine
+            .phase(symbol)
+            .map(|p| p.tag())
+            .unwrap_or(PhaseTag::Idle);
+        if matches!(
+            phase,
+            PhaseTag::PerpMakerWorking
+                | PhaseTag::AwaitingSpotHedge
+                | PhaseTag::AutoFlatteningPerp
+                | PhaseTag::FlattenedAndHalted
+        ) {
+            reasons.push(EntryBlockReason::SliceActive);
+        }
+        if self
+            .engine
+            .ledger()
+            .state()
+            .positions
+            .get(symbol)
+            .is_some_and(|p| p.perp_short_qty.ticks() > 0)
+        {
+            reasons.push(EntryBlockReason::AlreadyHeld);
+        }
+        let st = &self.states[symbol];
+        match sig.latest {
+            None => reasons.push(EntryBlockReason::NoFundingHistory),
+            Some(latest) => {
+                if latest.rate.ticks() <= 0 {
+                    reasons.push(EntryBlockReason::LatestFundingNonPositive);
+                }
+                if st
+                    .last_exit_settlement
+                    .is_some_and(|seen| latest.funding_time <= seen)
+                {
+                    reasons.push(EntryBlockReason::SameSettlementCooldown);
+                }
+                if latest.rate.ticks() > 0
+                    && !st
+                        .last_exit_settlement
+                        .is_some_and(|seen| latest.funding_time <= seen)
+                    && !entry_eligible(&self.cfg.strategy, sig, st.last_exit_settlement)
+                {
+                    reasons.push(EntryBlockReason::FundingBelowHurdle);
+                }
+            }
+        }
+        let basis_bps = st.latest_quote.entry_basis_bps();
+        if basis_bps < self.cfg.min_entry_basis_bps {
+            reasons.push(EntryBlockReason::BasisBelowFloor {
+                entry_basis_bps: basis_bps,
+                min_entry_basis_bps: self.cfg.min_entry_basis_bps,
+            });
+        }
+        reasons
+    }
+
     pub fn status(&self, now_utc_ms: u64) -> Result<PaperStatusSnapshot, String> {
         let now_us = UtcMicros::from_micros(
             i64::try_from(now_utc_ms)
@@ -1101,7 +1213,8 @@ impl PmPaperSession {
                 self.cfg.strategy.negative_exit_persistence,
             )
             .map_err(|err| format!("signal({symbol}): {err}"))?;
-            let eligible = entry_eligible(&self.cfg.strategy, &sig, st.last_exit_settlement);
+            let block_reasons = self.entry_block_reasons(symbol, &sig);
+            let eligible = block_reasons.is_empty();
             let phase = self
                 .engine
                 .phase(symbol)
@@ -1123,6 +1236,7 @@ impl PmPaperSession {
                 last_funding_rate_ticks: st.latest_quote.last_funding_rate.ticks(),
                 trailing_72h_funding_ticks: sig.trailing_sum.ticks(),
                 entry_eligible: eligible,
+                entry_block_reasons: block_reasons,
                 resting_maker_limit_ticks: st.resting_maker.map(|m| m.limit.ticks()),
                 funding_net_ticks: pos.funding_net.0,
                 fees_paid_ticks: pos.fees_paid.0,
