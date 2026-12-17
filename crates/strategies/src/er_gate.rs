@@ -9,22 +9,22 @@ use std::collections::{BTreeMap, VecDeque};
 use libm::fabs;
 use parangsae_core::{BarInterval, Observation, ResampledBar};
 
-use crate::donchian::{channel_side, positive_usize};
+use crate::donchian::{ChannelReading, DonchianChannel};
 use crate::error::StrategyError;
 use crate::quantile::type7;
 use crate::series::{
-    decision_micros, emitted, price_f64, side_target, ticks_to_unit, Cursor, Hold, WARMUP_373D_US,
+    decision_micros, emitted, position_target, positive_usize, price_f64, ticks_to_unit, Cursor,
+    Hold, WARMUP_373D_US,
 };
 
 const ER_WINDOW: usize = 8_760;
 const MIN_DEFINED: usize = 8_000;
 
 pub(crate) struct ErGate {
-    n: usize,
     er_l: usize,
     er_q: f64,
     cursor: Cursor,
-    prev: VecDeque<(i64, i64)>,
+    channel: DonchianChannel,
     closes: VecDeque<f64>,
     ers: VecDeque<Option<f64>>,
     hold: Hold,
@@ -44,11 +44,10 @@ impl ErGate {
         }
         let hold_h = *params.get("hold_h").ok_or(StrategyError::Param("hold_h"))?;
         Ok(Self {
-            n,
             er_l,
             er_q,
             cursor: Cursor::new(BarInterval::H1),
-            prev: VecDeque::new(),
+            channel: DonchianChannel::new(n),
             closes: VecDeque::new(),
             ers: VecDeque::new(),
             hold: Hold::new(hold_h, true)?,
@@ -66,15 +65,18 @@ impl ErGate {
         _book: Option<crate::DecisionBook>,
     ) -> Result<Option<parangsae_signals::SignalOutput>, StrategyError> {
         let ready = self.ingest(row)?;
-        if !ready.channel_ready || ready.decision_us < WARMUP_373D_US {
+        let ChannelReading::Ready(breakout) = ready.channel else {
+            return Ok(None);
+        };
+        if ready.decision_us < WARMUP_373D_US {
             return Ok(None);
         }
-        let signal = if ready.gate_open { ready.break_side } else { 0 };
+        let signal = if ready.gate_open { breakout } else { None };
         let side = self.hold.step(ready.decision_us, signal)?;
         Ok(Some(emitted(
             &ready.bar,
             ready.decision_us,
-            side_target(side)?,
+            position_target(side)?,
         )))
     }
 
@@ -86,15 +88,10 @@ impl ErGate {
         let view = self.cursor.admit(row)?;
         let decision_us = decision_micros(&view);
         let bar = *view.value();
-        let channel_ready = self.prev.len() >= self.n;
-        let break_side = channel_side(&self.prev, self.n, bar.close().ticks());
         let close = price_f64(bar.close())?;
         let er = efficiency(&self.closes, close, self.er_l);
         let gate_open = self.gate_open(er)?;
-        self.prev.push_back((bar.high().ticks(), bar.low().ticks()));
-        if self.prev.len() > self.n {
-            self.prev.pop_front();
-        }
+        let channel = self.channel.step(&bar);
         self.closes.push_back(close);
         if self.closes.len() > self.er_l.saturating_add(1) {
             self.closes.pop_front();
@@ -106,8 +103,7 @@ impl ErGate {
         Ok(Ready {
             bar,
             decision_us,
-            channel_ready,
-            break_side,
+            channel,
             gate_open,
         })
     }
@@ -128,8 +124,7 @@ impl ErGate {
 struct Ready {
     bar: ResampledBar,
     decision_us: i64,
-    channel_ready: bool,
-    break_side: i8,
+    channel: ChannelReading,
     gate_open: bool,
 }
 

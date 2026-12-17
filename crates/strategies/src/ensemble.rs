@@ -6,7 +6,9 @@ use parangsae_core::{BarInterval, Observation, Price, ResampledBar};
 use parangsae_signals::Target;
 
 use crate::error::StrategyError;
-use crate::series::{decision_micros, emitted, utc_hour, Cursor, DecisionBook, WARMUP_30D_US};
+use crate::series::{
+    decision_micros, utc_hour, Cursor, DeadbandTarget, DecisionBook, WARMUP_30D_US,
+};
 use crate::tsmom::TsmomLeg;
 
 /// `(interval minutes, n bars, c ticks)` of S01 grid points 0..11.
@@ -45,9 +47,7 @@ pub(crate) struct Ensemble {
     cursor: Cursor,
     legs: Vec<Member>,
     h1_chunk: Vec<Observation<ResampledBar>>,
-    deadband: i64,
-    held: Target,
-    accept: u64,
+    target: DeadbandTarget,
 }
 
 struct Member {
@@ -66,9 +66,7 @@ impl Ensemble {
         let deadband = *params
             .get("deadband")
             .ok_or(StrategyError::Param("deadband"))?;
-        if deadband <= 0 {
-            return Err(StrategyError::Param("deadband"));
-        }
+        let target = DeadbandTarget::new(deadband)?;
         let mut legs = Vec::with_capacity(MEMBERS.len());
         for (minutes, n, c) in MEMBERS {
             let interval = match minutes {
@@ -85,9 +83,7 @@ impl Ensemble {
             cursor: Cursor::new(BarInterval::H1),
             legs,
             h1_chunk: Vec::new(),
-            deadband,
-            held: Target::FLAT,
-            accept: 0,
+            target,
         })
     }
 
@@ -108,17 +104,8 @@ impl Ensemble {
             return Ok(None);
         }
         let blended = mean_target(&self.legs)?;
-        let current = match book {
-            Some(book) => signed_weight(book)?,
-            None => self.held.ticks(),
-        };
-        if (i128::from(blended.ticks()) - i128::from(current)).abs() >= i128::from(self.deadband) {
-            self.held = blended;
-            self.accept = self.accept.checked_add(1).ok_or(StrategyError::Overflow)?;
-        }
-        let mut output = emitted(&ready.bar, ready.decision_us, self.held);
-        output.accept = self.accept;
-        Ok(Some(output))
+        self.target.update(blended, book)?;
+        Ok(Some(self.target.emit(&ready.bar, ready.decision_us)))
     }
 
     fn ingest(&mut self, row: &Observation<ResampledBar>) -> Result<Option<Ready>, StrategyError> {
@@ -203,15 +190,4 @@ fn mean_target(legs: &[Member]) -> Result<Target, StrategyError> {
     let mean = sum / width;
     let ticks = i64::try_from(mean).map_err(|_| StrategyError::Overflow)?;
     Target::from_ticks(ticks).map_err(|_| StrategyError::Price)
-}
-
-fn signed_weight(book: DecisionBook) -> Result<i64, StrategyError> {
-    if book.equity_ticks <= 0 || book.mark_ticks <= 0 {
-        return Err(StrategyError::Price);
-    }
-    let weight = i128::from(book.position_lots)
-        .checked_mul(i128::from(book.mark_ticks))
-        .ok_or(StrategyError::Overflow)?
-        / i128::from(book.equity_ticks);
-    i64::try_from(weight).map_err(|_| StrategyError::Overflow)
 }

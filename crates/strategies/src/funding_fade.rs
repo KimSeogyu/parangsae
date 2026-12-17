@@ -15,19 +15,23 @@ use crate::aux::FundingPrint;
 use crate::error::StrategyError;
 use crate::quantile::type7;
 use crate::series::{
-    decision_micros, emitted, log_ratio, price_f64, signed_unit, ticks_to_unit, Cursor,
-    WARMUP_366D_US,
+    decision_micros, emitted, log_ratio, positive_usize, price_f64, signed_unit, ticks_to_unit,
+    Cursor, DAY_US, HOUR_US, SLOT_US, WARMUP_366D_US,
 };
 use crate::{
     ActualHold, DecisionBook, ExecutionDirective, ExecutionPhase, H4Event, H4Observation,
     H4ObservationKind, H4Opportunity, PositionSide, StrategyOutput, H4_OBSERVATIONS_PER_EVENT,
 };
 
-const DAY_US: i64 = 86_400_000_000;
-const HOUR_US: i64 = 3_600_000_000;
 const WINDOW_DAYS: i64 = 365;
 const WINDOW_COUNT: usize = 1_095;
-const SLOT_US: i64 = 8 * HOUR_US;
+
+#[derive(Clone, Copy, Debug)]
+enum EpisodeState {
+    AfterGap,
+    Clear,
+    Active(H4Event),
+}
 
 pub(crate) struct FundingFade {
     q: f64,
@@ -38,8 +42,7 @@ pub(crate) struct FundingFade {
     f24: VecDeque<F24>,
     closes: VecDeque<(i64, f64)>,
     hold: ActualHold,
-    last_tail: Option<H4Event>,
-    gap_boundary: bool,
+    episode: EpisodeState,
     pending_tails: VecDeque<(H4Event, i64)>,
     observations: VecDeque<H4Observation>,
     observation_cap: usize,
@@ -61,7 +64,7 @@ impl FundingFade {
         if !(0.0..1.0).contains(&q) {
             return Err(StrategyError::Param("q"));
         }
-        let sum_n = positive(
+        let sum_n = positive_usize(
             *params
                 .get("sum_settlements")
                 .ok_or(StrategyError::Param("sum_settlements"))?,
@@ -94,8 +97,7 @@ impl FundingFade {
             f24: VecDeque::new(),
             closes: VecDeque::with_capacity(close_cap),
             hold: ActualHold::from_hours(hold_h)?,
-            last_tail: None,
-            gap_boundary: true,
+            episode: EpisodeState::AfterGap,
             pending_tails: VecDeque::new(),
             observations: VecDeque::new(),
             observation_cap: seed_cap
@@ -120,8 +122,7 @@ impl FundingFade {
                 .back()
                 .is_some_and(|(time, _, _)| time.checked_add(SLOT_US) != Some(row.funding_time_us))
             {
-                self.last_tail = None;
-                self.gap_boundary = true;
+                self.episode = EpisodeState::AfterGap;
             }
             let rate = signed_unit(row.rate_ticks)? / 100_000_000.0;
             let available_us = row.available_us.max(
@@ -132,50 +133,56 @@ impl FundingFade {
             self.rates
                 .push_back((row.funding_time_us, rate, available_us));
             if self.rates.len() >= self.sum_n {
-                let mut sum = 0.0;
-                let mut available_us = i64::MIN;
-                let mut expected = row.funding_time_us;
-                let mut complete = true;
-                for (time, value, available) in self.rates.iter().rev().take(self.sum_n) {
-                    complete &= *time == expected && *time % SLOT_US == 0;
-                    expected = expected
-                        .checked_sub(SLOT_US)
-                        .ok_or(StrategyError::Overflow)?;
-                    sum += *value;
-                    available_us = available_us.max(*available);
-                }
-                if sum.is_finite() && complete {
-                    let (tail, tail_available_us) =
-                        self.classify_tail(row.funding_time_us, sum, available_us)?;
-                    if let Some(event) = tail {
-                        if self.pending_tails.len()
-                            >= self.observation_cap / H4_OBSERVATIONS_PER_EVENT
-                        {
-                            return Err(StrategyError::H4ObservationCapacity);
-                        }
-                        self.pending_tails.push_back((event, tail_available_us));
-                    }
-                    self.f24.push_back(F24 {
-                        time: row.funding_time_us,
-                        value: sum,
-                        available_us,
-                        tail,
-                        tail_available_us,
-                    });
-                } else {
-                    self.last_tail = None;
-                    self.gap_boundary = true;
-                }
+                self.record_f24(row.funding_time_us)?;
             }
-            let keep = self.sum_n.saturating_add(WINDOW_COUNT).saturating_add(4);
-            while self.f24.len() > keep {
-                self.f24.pop_front();
-            }
-            while self.rates.len() > keep {
-                self.rates.pop_front();
-            }
+            self.trim_funding_buffers();
         }
         Ok(())
+    }
+
+    fn record_f24(&mut self, funding_time_us: i64) -> Result<(), StrategyError> {
+        let mut sum = 0.0;
+        let mut available_us = i64::MIN;
+        let mut expected = funding_time_us;
+        let mut complete = true;
+        for (time, value, available) in self.rates.iter().rev().take(self.sum_n) {
+            complete &= *time == expected && *time % SLOT_US == 0;
+            expected = expected
+                .checked_sub(SLOT_US)
+                .ok_or(StrategyError::Overflow)?;
+            sum += *value;
+            available_us = available_us.max(*available);
+        }
+        if sum.is_finite() && complete {
+            let (tail, tail_available_us) =
+                self.classify_tail(funding_time_us, sum, available_us)?;
+            if let Some(event) = tail {
+                if self.pending_tails.len() >= self.observation_cap / H4_OBSERVATIONS_PER_EVENT {
+                    return Err(StrategyError::H4ObservationCapacity);
+                }
+                self.pending_tails.push_back((event, tail_available_us));
+            }
+            self.f24.push_back(F24 {
+                time: funding_time_us,
+                value: sum,
+                available_us,
+                tail,
+                tail_available_us,
+            });
+        } else {
+            self.episode = EpisodeState::AfterGap;
+        }
+        Ok(())
+    }
+
+    fn trim_funding_buffers(&mut self) {
+        let keep = self.sum_n.saturating_add(WINDOW_COUNT).saturating_add(4);
+        while self.f24.len() > keep {
+            self.f24.pop_front();
+        }
+        while self.rates.len() > keep {
+            self.rates.pop_front();
+        }
     }
 
     pub(crate) fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
@@ -375,8 +382,7 @@ impl FundingFade {
             }
         }
         if sample.len() != WINDOW_COUNT {
-            self.last_tail = None;
-            self.gap_boundary = true;
+            self.episode = EpisodeState::AfterGap;
             return Ok((None, tail_available_us));
         }
         let q_lo = type7(&sample, self.q)?;
@@ -388,8 +394,7 @@ impl FundingFade {
         } else if short_crowded {
             PositionSide::Short
         } else {
-            self.last_tail = None;
-            self.gap_boundary = false;
+            self.episode = EpisodeState::Clear;
             return Ok((None, tail_available_us));
         };
         let confirmation_due = ft
@@ -399,8 +404,7 @@ impl FundingFade {
         if tail_available_us > confirmation_due {
             // Preserve the later-discovered tail, without treating an unavailable
             // confirmation event as an observed bridge between episodes.
-            self.last_tail = None;
-            self.gap_boundary = true;
+            self.episode = EpisodeState::AfterGap;
             return Ok((
                 Some(H4Event {
                     settlement: UtcMicros::from_micros(ft),
@@ -411,13 +415,15 @@ impl FundingFade {
                 tail_available_us,
             ));
         }
-        let (episode, gap_boundary) = if let Some(previous) = self.last_tail.filter(|previous| {
-            previous.crowd_side == crowd_side
-                && previous.settlement.micros().checked_add(SLOT_US) == Some(ft)
-        }) {
-            (previous.episode, previous.gap_boundary)
-        } else {
-            (UtcMicros::from_micros(ft), self.gap_boundary)
+        let (episode, gap_boundary) = match self.episode {
+            EpisodeState::Active(previous)
+                if previous.crowd_side == crowd_side
+                    && previous.settlement.micros().checked_add(SLOT_US) == Some(ft) =>
+            {
+                (previous.episode, previous.gap_boundary)
+            }
+            EpisodeState::AfterGap => (UtcMicros::from_micros(ft), true),
+            EpisodeState::Clear | EpisodeState::Active(_) => (UtcMicros::from_micros(ft), false),
         };
         let event = H4Event {
             settlement: UtcMicros::from_micros(ft),
@@ -425,8 +431,7 @@ impl FundingFade {
             crowd_side,
             gap_boundary,
         };
-        self.last_tail = Some(event);
-        self.gap_boundary = false;
+        self.episode = EpisodeState::Active(event);
         Ok((Some(event), tail_available_us))
     }
 
@@ -460,11 +465,4 @@ struct Ready {
     bar: ResampledBar,
     decision_us: i64,
     close: f64,
-}
-
-fn positive(value: i64, name: &'static str) -> Result<usize, StrategyError> {
-    if value <= 0 {
-        return Err(StrategyError::Param(name));
-    }
-    usize::try_from(value).map_err(|_| StrategyError::Param(name))
 }

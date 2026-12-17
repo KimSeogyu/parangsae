@@ -6,15 +6,15 @@ use std::collections::{BTreeMap, VecDeque};
 use libm::fabs;
 use parangsae_core::{BarInterval, Observation, ResampledBar};
 
-use crate::donchian::positive_usize;
 use crate::error::StrategyError;
+use crate::execution::PositionSide;
 use crate::series::{
-    decision_micros, emitted, hold_fits, log_ratio, mean_t, price_f64, side_target, sign_of,
-    ticks_to_unit, Cursor, WARMUP_365D_US,
+    decision_micros, emitted, hold_fits, log_ratio, mean_t, position_target, positive_usize,
+    price_f64, sign_side, ticks_to_unit, Cursor, HOUR_US, WARMUP_365D_US,
 };
 
 const BLOCKS: usize = 6;
-const H4_US: i64 = 14_400_000_000;
+const H4_US: i64 = 4 * HOUR_US;
 
 pub(crate) struct Season {
     w: usize,
@@ -59,13 +59,13 @@ impl Season {
         if !ready.armed || ready.decision_us < WARMUP_365D_US {
             return Ok(None);
         }
-        if ready.side != 0 && !hold_fits(ready.decision_us, H4_US) {
-            ready.side = 0;
+        if ready.side.is_some() && !hold_fits(ready.decision_us, H4_US) {
+            ready.side = None;
         }
         Ok(Some(emitted(
             &ready.bar,
             ready.decision_us,
-            side_target(ready.side)?,
+            position_target(ready.side)?,
         )))
     }
 
@@ -76,11 +76,11 @@ impl Season {
         let block = block_index(bar.open_time().micros())?;
         let next = (block + 1) % BLOCKS;
         let armed = self.hist[next].len() >= self.w;
-        let mut side = 0i8;
+        let mut side = None;
         if armed {
             if let Some((mean, t)) = mean_t(&self.hist[next]) {
                 if fabs(t) >= self.k {
-                    side = sign_of(mean);
+                    side = sign_side(mean);
                 }
             }
         }
@@ -102,11 +102,11 @@ struct SeasonReady {
     bar: ResampledBar,
     decision_us: i64,
     armed: bool,
-    side: i8,
+    side: Option<PositionSide>,
 }
 
 fn block_index(open_us: i64) -> Result<usize, StrategyError> {
-    let hour = open_us.div_euclid(3_600_000_000).rem_euclid(24);
+    let hour = open_us.div_euclid(HOUR_US).rem_euclid(24);
     match hour {
         0 => Ok(0),
         4 => Ok(1),
