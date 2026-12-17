@@ -22,7 +22,7 @@ const DAY_US: i64 = 86_400_000_000;
 const MIN_VALID_MINUTES: u32 = 1_380;
 const MIN_DAYS: usize = 80;
 
-pub struct PremiumReversal {
+pub(crate) struct PremiumReversal {
     lookback: usize,
     k: f64,
     cursor: Cursor,
@@ -39,7 +39,7 @@ struct DayAcc {
 }
 
 impl PremiumReversal {
-    pub fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
+    pub(crate) fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
         let lookback_d = *params
             .get("lookback_d")
             .ok_or(StrategyError::Param("lookback_d"))?;
@@ -65,7 +65,7 @@ impl PremiumReversal {
         })
     }
 
-    pub fn ingest_premium(&mut self, rows: &[PremiumMinute]) -> Result<(), StrategyError> {
+    pub(crate) fn ingest_premium(&mut self, rows: &[PremiumMinute]) -> Result<(), StrategyError> {
         let mut ordered = rows.to_vec();
         ordered.sort_by_key(|row| (row.open_us, row.available_us));
         for row in ordered {
@@ -78,12 +78,12 @@ impl PremiumReversal {
         Ok(())
     }
 
-    pub fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
+    pub(crate) fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
         let _ready = self.features(row)?;
         Ok(())
     }
 
-    pub fn push(
+    pub(crate) fn push(
         &mut self,
         row: &Observation<ResampledBar>,
         _book: Option<crate::DecisionBook>,

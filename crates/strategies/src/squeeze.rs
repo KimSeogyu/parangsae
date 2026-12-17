@@ -12,7 +12,7 @@ use crate::vol::rank_of;
 
 const VOL_CAP: usize = 24 + 168 + 1;
 
-pub struct Squeeze {
+pub(crate) struct Squeeze {
     n: usize,
     theta_ticks: i64,
     cursor: Cursor,
@@ -24,7 +24,7 @@ pub struct Squeeze {
 }
 
 impl Squeeze {
-    pub fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
+    pub(crate) fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
         let n = positive_usize(*params.get("n").ok_or(StrategyError::Param("n"))?, "n")?;
         let theta = *params.get("theta").ok_or(StrategyError::Param("theta"))?;
         if theta < 0 {
@@ -44,12 +44,12 @@ impl Squeeze {
     }
 
     /// Channel and vol rank only. The hold is not stepped.
-    pub fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
+    pub(crate) fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
         let _ready = self.ingest(row)?;
         Ok(())
     }
 
-    pub fn push(
+    pub(crate) fn push(
         &mut self,
         row: &Observation<ResampledBar>,
         _book: Option<crate::DecisionBook>,

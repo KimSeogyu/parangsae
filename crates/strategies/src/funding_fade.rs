@@ -29,7 +29,7 @@ const WINDOW_DAYS: i64 = 365;
 const WINDOW_COUNT: usize = 1_095;
 const SLOT_US: i64 = 8 * HOUR_US;
 
-pub struct FundingFade {
+pub(crate) struct FundingFade {
     q: f64,
     sum_n: usize,
     confirm_us: i64,
@@ -55,7 +55,7 @@ struct F24 {
 }
 
 impl FundingFade {
-    pub fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
+    pub(crate) fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
         let q_ticks = *params.get("q").ok_or(StrategyError::Param("q"))?;
         let q = ticks_to_unit(q_ticks)?;
         if !(0.0..1.0).contains(&q) {
@@ -104,7 +104,7 @@ impl FundingFade {
         })
     }
 
-    pub fn ingest_funding(&mut self, rows: &[FundingPrint]) -> Result<(), StrategyError> {
+    pub(crate) fn ingest_funding(&mut self, rows: &[FundingPrint]) -> Result<(), StrategyError> {
         let mut ordered = rows.to_vec();
         ordered.sort_by_key(|row| row.funding_time_us);
         for row in ordered {
@@ -178,12 +178,12 @@ impl FundingFade {
         Ok(())
     }
 
-    pub fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
+    pub(crate) fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
         let _ready = self.evaluate(row)?;
         Ok(())
     }
 
-    pub fn push(
+    pub(crate) fn push(
         &mut self,
         row: &Observation<ResampledBar>,
         book: Option<DecisionBook>,
@@ -233,18 +233,18 @@ impl FundingFade {
         }))
     }
 
-    pub fn opportunity(
+    pub(crate) fn opportunity(
         &mut self,
         row: &Observation<ResampledBar>,
     ) -> Result<Option<H4Opportunity>, StrategyError> {
         self.evaluate(row).map(|(_, opportunity)| opportunity)
     }
 
-    pub fn take_observations(&mut self) -> Vec<H4Observation> {
+    pub(crate) fn take_observations(&mut self) -> Vec<H4Observation> {
         self.observations.drain(..).collect()
     }
 
-    pub fn observation_capacity(&self) -> usize {
+    pub(crate) fn observation_capacity(&self) -> usize {
         self.observation_cap
     }
 

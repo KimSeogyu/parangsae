@@ -14,7 +14,7 @@ use crate::series::{
 
 const DEFAULT_DEADBAND_TICKS: i64 = 25_000_000;
 
-pub struct TsmomSlow {
+pub(crate) struct TsmomSlow {
     leg: TsmomLeg,
     deadband: i64,
     decision_hour: Option<i64>,
@@ -25,7 +25,7 @@ pub struct TsmomSlow {
 }
 
 impl TsmomSlow {
-    pub fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
+    pub(crate) fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
         Self::build(params, false)
     }
 
@@ -71,17 +71,17 @@ impl TsmomSlow {
         })
     }
 
-    pub fn interval(&self) -> BarInterval {
+    pub(crate) fn interval(&self) -> BarInterval {
         self.leg.interval
     }
 
     /// Ring only. `held` and `accept` stay put, so a warmup target cannot reopen.
-    pub fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
+    pub(crate) fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
         let _ready = self.leg.push_row(row)?;
         Ok(())
     }
 
-    pub fn push(
+    pub(crate) fn push(
         &mut self,
         row: &Observation<ResampledBar>,
         book: Option<DecisionBook>,

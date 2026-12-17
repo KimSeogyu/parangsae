@@ -3,19 +3,20 @@
 use std::array;
 use std::collections::{BTreeMap, VecDeque};
 
+use libm::fabs;
 use parangsae_core::{BarInterval, Observation, ResampledBar};
 
 use crate::donchian::positive_usize;
 use crate::error::StrategyError;
 use crate::series::{
-    at_least, decision_micros, emitted, hold_fits, log_ratio, mean_t, price_f64, side_target,
-    sign_of, ticks_to_unit, Cursor, WARMUP_365D_US,
+    decision_micros, emitted, hold_fits, log_ratio, mean_t, price_f64, side_target, sign_of,
+    ticks_to_unit, Cursor, WARMUP_365D_US,
 };
 
 const BLOCKS: usize = 6;
 const H4_US: i64 = 14_400_000_000;
 
-pub struct Season {
+pub(crate) struct Season {
     w: usize,
     k: f64,
     cursor: Cursor,
@@ -23,7 +24,7 @@ pub struct Season {
 }
 
 impl Season {
-    pub fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
+    pub(crate) fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
         let w = positive_usize(
             *params.get("w_days").ok_or(StrategyError::Param("w_days"))?,
             "w_days",
@@ -44,12 +45,12 @@ impl Season {
     }
 
     /// Block histogram only. No target is emitted.
-    pub fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
+    pub(crate) fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
         let _ready = self.ingest(row)?;
         Ok(())
     }
 
-    pub fn push(
+    pub(crate) fn push(
         &mut self,
         row: &Observation<ResampledBar>,
         _book: Option<crate::DecisionBook>,
@@ -78,7 +79,7 @@ impl Season {
         let mut side = 0i8;
         if armed {
             if let Some((mean, t)) = mean_t(&self.hist[next]) {
-                if at_least(t, self.k) {
+                if fabs(t) >= self.k {
                     side = sign_of(mean);
                 }
             }

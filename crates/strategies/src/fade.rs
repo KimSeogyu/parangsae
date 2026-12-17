@@ -2,15 +2,15 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use libm::sqrt;
+use libm::{fabs, sqrt};
 use parangsae_core::{BarInterval, Observation, ResampledBar};
 use parangsae_signals::VolRegime;
 
 use crate::donchian::positive_usize;
 use crate::error::StrategyError;
 use crate::series::{
-    at_least, decision_micros, emitted, log_ratio, price_f64, sample_sd, side_target, sign_of,
-    ticks_to_unit, Cursor, Hold, Ring, WARMUP_30D_US,
+    decision_micros, emitted, log_ratio, price_f64, sample_sd, side_target, sign_of, ticks_to_unit,
+    Cursor, Hold, Ring, WARMUP_30D_US,
 };
 use crate::vol::rank_of;
 
@@ -18,7 +18,7 @@ const SIGMA_BARS: usize = 720;
 const QUIET_TICKS: i64 = 50_000_000;
 const VOL_CAP: usize = 24 + 168 + 1;
 
-pub struct Fade {
+pub(crate) struct Fade {
     l: usize,
     k: f64,
     cursor: Cursor,
@@ -30,7 +30,7 @@ pub struct Fade {
 }
 
 impl Fade {
-    pub fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
+    pub(crate) fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
         let l = positive_usize(*params.get("l").ok_or(StrategyError::Param("l"))?, "l")?;
         if l > SIGMA_BARS {
             return Err(StrategyError::Param("l"));
@@ -54,12 +54,12 @@ impl Fade {
     }
 
     /// Returns and vol rank only. The hold is not stepped.
-    pub fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
+    pub(crate) fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
         let _ready = self.ingest(row)?;
         Ok(())
     }
 
-    pub fn push(
+    pub(crate) fn push(
         &mut self,
         row: &Observation<ResampledBar>,
         _book: Option<crate::DecisionBook>,
@@ -125,7 +125,7 @@ impl Fade {
             return 0;
         }
         let z = move_l / sigma;
-        if !z.is_finite() || !at_least(z, self.k) {
+        if !z.is_finite() || fabs(z) < self.k {
             return 0;
         }
         -sign_of(z)

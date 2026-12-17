@@ -132,22 +132,6 @@ pub enum C1KeyClass {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum C1FalseReason {
-    LatestNonPositive,
-    ForecastNotAboveCost,
-    NegativeBasis,
-}
-
-/// A read-only actor assessment, never cash, a fill, or dispatch authority.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum C1EntryAssessment {
-    Pass,
-    KnownFalse(C1FalseReason),
-    Unavailable,
-    Refused,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum C1FeatureError {
     AfterDecision { available: AvailableTs },
     FutureSettlement { key: UtcMicros },

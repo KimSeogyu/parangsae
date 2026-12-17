@@ -7,7 +7,7 @@ use parangsae_core::{BarInterval, Observation, ResampledBar};
 use crate::error::StrategyError;
 use crate::series::{decision_micros, emitted, side_target, Cursor, Hold, WARMUP_30D_US};
 
-pub struct Donchian {
+pub(crate) struct Donchian {
     n: usize,
     cursor: Cursor,
     prev: VecDeque<(i64, i64)>,
@@ -15,7 +15,7 @@ pub struct Donchian {
 }
 
 impl Donchian {
-    pub fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
+    pub(crate) fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
         let n = positive_usize(*params.get("n").ok_or(StrategyError::Param("n"))?, "n")?;
         let hold_h = *params.get("hold_h").ok_or(StrategyError::Param("hold_h"))?;
         Ok(Self {
@@ -27,12 +27,12 @@ impl Donchian {
     }
 
     /// Channel only. The hold is not stepped.
-    pub fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
+    pub(crate) fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
         let _ready = self.ingest(row)?;
         Ok(())
     }
 
-    pub fn push(
+    pub(crate) fn push(
         &mut self,
         row: &Observation<ResampledBar>,
         _book: Option<crate::DecisionBook>,

@@ -41,14 +41,13 @@ pub fn h2_member_params() -> Vec<BTreeMap<String, i64>> {
         .collect()
 }
 
-pub struct Ensemble {
+pub(crate) struct Ensemble {
     cursor: Cursor,
     legs: Vec<Member>,
     h1_chunk: Vec<Observation<ResampledBar>>,
     deadband: i64,
     held: Target,
     accept: u64,
-    live: bool,
 }
 
 struct Member {
@@ -57,7 +56,7 @@ struct Member {
 }
 
 impl Ensemble {
-    pub fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
+    pub(crate) fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
         let n_members = *params
             .get("n_members")
             .ok_or(StrategyError::Param("n_members"))?;
@@ -89,16 +88,15 @@ impl Ensemble {
             deadband,
             held: Target::FLAT,
             accept: 0,
-            live: false,
         })
     }
 
-    pub fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
+    pub(crate) fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
         let _ready = self.ingest(row)?;
         Ok(())
     }
 
-    pub fn push(
+    pub(crate) fn push(
         &mut self,
         row: &Observation<ResampledBar>,
         book: Option<DecisionBook>,
@@ -118,7 +116,6 @@ impl Ensemble {
             self.held = blended;
             self.accept = self.accept.checked_add(1).ok_or(StrategyError::Overflow)?;
         }
-        self.live = true;
         let mut output = emitted(&ready.bar, ready.decision_us, self.held);
         output.accept = self.accept;
         Ok(Some(output))

@@ -19,7 +19,7 @@ use crate::series::{
 const ER_WINDOW: usize = 8_760;
 const MIN_DEFINED: usize = 8_000;
 
-pub struct ErGate {
+pub(crate) struct ErGate {
     n: usize,
     er_l: usize,
     er_q: f64,
@@ -31,7 +31,7 @@ pub struct ErGate {
 }
 
 impl ErGate {
-    pub fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
+    pub(crate) fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
         let n = positive_usize(*params.get("n").ok_or(StrategyError::Param("n"))?, "n")?;
         let er_l = positive_usize(
             *params.get("er_l").ok_or(StrategyError::Param("er_l"))?,
@@ -55,12 +55,12 @@ impl ErGate {
         })
     }
 
-    pub fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
+    pub(crate) fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
         let _ready = self.ingest(row)?;
         Ok(())
     }
 
-    pub fn push(
+    pub(crate) fn push(
         &mut self,
         row: &Observation<ResampledBar>,
         _book: Option<crate::DecisionBook>,

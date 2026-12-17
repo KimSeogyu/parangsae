@@ -5,7 +5,7 @@ use parangsae_signals::{drive_feature, VolRegime};
 
 use crate::error::StrategyError;
 
-pub fn rank_of(
+pub(crate) fn rank_of(
     vol: &VolRegime<24, 168>,
     rows: &[Observation<ResampledBar>],
 ) -> Result<Option<i64>, StrategyError> {
