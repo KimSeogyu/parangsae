@@ -5,12 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use parangsae_core::{Price, Ratio, Symbol, UtcMicros};
 use serde::Deserialize;
 
+use super::super::allocator::{is_special_dividend_offset_us, HOUR_US};
 use super::super::math::basis_bps;
 use crate::FundingStamp;
 
 const MINUTE_US: i64 = 60_000_000;
-const HOUR_US: i64 = 3_600_000_000;
-const SPECIAL_DIVIDEND_OFFSET_US: i64 = 1_000_000;
 
 /// Parsed live mark and funding data from `GET /fapi/v1/premiumIndex`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,22 +184,28 @@ pub fn parse_funding_history(json: &str, symbol: &Symbol) -> Result<Vec<FundingS
 
     let mut out = Vec::with_capacity(parsed.len());
     for (idx, &(ts_us, rate)) in parsed.iter().enumerate() {
-        let interval_hours =
-            if ts_us.rem_euclid(HOUR_US) == SPECIAL_DIVIDEND_OFFSET_US && rate.ticks() < 0 {
-                1
-            } else if idx > 0 {
-                let delta_us = ts_us
-                    .checked_sub(parsed[idx - 1].0)
-                    .ok_or_else(|| "funding interval overflow".to_owned())?;
-                let delta_h = delta_us / HOUR_US;
-                if delta_h > 0 {
-                    delta_h
-                } else {
-                    8
-                }
+        let interval_hours = if is_special_dividend_offset_us(ts_us) && rate.ticks() < 0 {
+            1
+        } else if idx > 0 {
+            let delta_us = ts_us
+                .checked_sub(parsed[idx - 1].0)
+                .ok_or_else(|| "funding interval overflow".to_owned())?;
+            let delta_h = if delta_us > 0 {
+                delta_us
+                    .checked_add(HOUR_US / 2)
+                    .ok_or_else(|| "funding interval overflow".to_owned())?
+                    / HOUR_US
+            } else {
+                0
+            };
+            if delta_h > 0 {
+                delta_h
             } else {
                 8
-            };
+            }
+        } else {
+            8
+        };
         let available_us = ts_us
             .checked_add(MINUTE_US)
             .ok_or_else(|| "funding available overflow".to_owned())?;

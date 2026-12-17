@@ -2345,3 +2345,318 @@ fn ts_pm2_r2_paper_session_handles_zero_funding_plateau_special_dividend_and_f72
         loss
     );
 }
+
+#[test]
+fn funding_history_rounds_jittered_intervals_and_detects_jittered_special_dividends() {
+    let nvda = sym("NVDAUSDT");
+    // Exact live Binance jitter pattern observed in paper-live-tspm2/paper.wal:
+    // 00:00:00.002 -> 08:00:00.001 (delta = 28_799_999 ms = 7h59m59.999s) -> must round to 8h
+    // 08:00:00.001 -> 15:59:59.999 (delta = 28_799_998 ms = 7h59m59.998s) -> must round to 8h
+    // 15:59:59.999 -> 20:00:00.000 (delta = 14_400_001 ms) -> 4h
+    // 20:00:00.000 -> 23:59:59.999 (delta = 14_399_999 ms) -> 4h
+    // 23:59:59.999 -> next hour + 0.002s (delta = 3_600_003 ms) -> 1h
+    // next hour + 0.002s -> +1h - 0.001s (delta = 3_599_997 ms) -> 1h
+    let h0 = 1_797_408_000_000i64; // exact UTC hour in ms
+    let hour_ms = 3_600_000i64;
+    let regular_json = format!(
+        r#"[
+            {{"symbol":"NVDAUSDT","fundingTime":{},"fundingRate":"0.00010000"}},
+            {{"symbol":"NVDAUSDT","fundingTime":{},"fundingRate":"0.00010000"}},
+            {{"symbol":"NVDAUSDT","fundingTime":{},"fundingRate":"0.00010000"}},
+            {{"symbol":"NVDAUSDT","fundingTime":{},"fundingRate":"0.00010000"}},
+            {{"symbol":"NVDAUSDT","fundingTime":{},"fundingRate":"0.00010000"}},
+            {{"symbol":"NVDAUSDT","fundingTime":{},"fundingRate":"-0.00020000"}},
+            {{"symbol":"NVDAUSDT","fundingTime":{},"fundingRate":"-0.00020000"}}
+        ]"#,
+        h0 + 2,
+        h0 + 8 * hour_ms + 1,
+        h0 + 16 * hour_ms - 1,
+        h0 + 20 * hour_ms,
+        h0 + 24 * hour_ms - 1,
+        h0 + 25 * hour_ms + 2,
+        h0 + 26 * hour_ms - 1,
+    );
+    let parsed_regular = parse_funding_history(&regular_json, &nvda).unwrap();
+    let intervals: Vec<i64> = parsed_regular.iter().map(|s| s.interval_hours).collect();
+    assert_eq!(intervals, vec![8, 8, 8, 4, 4, 1, 1]);
+
+    // Jittered SpecialDividend timestamps (+999ms, +1001ms, +1002ms past the hour) with negative rate
+    // must parse as interval_hours=1, and a following regular 8h funding row must still round to 8h.
+    let div_json = format!(
+        r#"[
+            {{"symbol":"NVDAUSDT","fundingTime":{},"fundingRate":"-0.01000000"}},
+            {{"symbol":"NVDAUSDT","fundingTime":{},"fundingRate":"-0.01000000"}},
+            {{"symbol":"NVDAUSDT","fundingTime":{},"fundingRate":"-0.01000000"}},
+            {{"symbol":"NVDAUSDT","fundingTime":{},"fundingRate":"0.00010000"}}
+        ]"#,
+        h0 + 30 * hour_ms + 999,
+        h0 + 38 * hour_ms + 1_001,
+        h0 + 46 * hour_ms + 1_002,
+        h0 + 54 * hour_ms,
+    );
+    let parsed_divs = parse_funding_history(&div_json, &nvda).unwrap();
+    assert_eq!(
+        parsed_divs
+            .iter()
+            .map(|s| s.interval_hours)
+            .collect::<Vec<_>>(),
+        vec![1, 1, 1, 8]
+    );
+
+    // End-to-end paper session check: +999ms, +1001ms, +1002ms trigger SPECIAL_DIVIDEND_SETTLED (30% tax),
+    // while regular +2ms negative 1h funding triggers FUNDING_SETTLED (100% regular funding, NOT special dividend).
+    let base_ms = 1_765_000_800_000u64;
+    let quotes = BTreeMap::from([(nvda.clone(), quote_at(20_000, 20_002, 20_004))]);
+    let initial_funding = BTreeMap::from([(nvda.clone(), funding_series(40_000, base_ms))]);
+    let cfg = PmPaperConfig {
+        symbols: vec![nvda.clone()],
+        initial_usdt: Cash(20_000 * USDT),
+        strategy: PmCarryStrategyConfig::ts_pm2(5_000, 3, 72).with_max_symbol_weight_bps(2_500),
+        costs: PmCostModel::headline(),
+        heartbeat_timeout_us: DEFAULT_HEARTBEAT_TIMEOUT_US,
+        provenance: StrategyProvenance::UnverifiedManual,
+    };
+    let mut session =
+        PmPaperSession::new(cfg, &quotes, initial_funding, Mono::from_micros(0), base_ms).unwrap();
+
+    // Tick 1: quote entry.
+    session
+        .on_poll(
+            &quotes,
+            &BTreeMap::new(),
+            Mono::from_micros(5_000_000),
+            base_ms + 5_000,
+        )
+        .unwrap();
+    // Tick 2: cross & fill.
+    let mut crossed = quotes.clone();
+    crossed.get_mut(&nvda).unwrap().perp_bid = px(20_010);
+    crossed.get_mut(&nvda).unwrap().perp_ask = px(20_012);
+    let fill_out = session
+        .on_poll(
+            &crossed,
+            &BTreeMap::new(),
+            Mono::from_micros(10_000_000),
+            base_ms + 10_000,
+        )
+        .unwrap();
+    let held_qty = fill_out.status.symbols[0].perp_short_qty_ticks;
+    assert!(held_qty > 0);
+    let mark_px = crossed[&nvda].mark_price.ticks();
+    let gross_div_1pct = ceil_div_i128(
+        i128::from(held_qty) * i128::from(mark_px) * 1_000_000i128,
+        SCALE * SCALE,
+    );
+    let expected_tax_30pct = ceil_div_i128(gross_div_1pct * 3_000, 10_000);
+
+    // Next exact UTC hour boundary after base_ms.
+    let first_hour_ms = ((base_ms / 3_600_000) + 2) * 3_600_000;
+    let mut mono_us = 20_000_000u64;
+
+    // 1. Test +999ms, +1001ms, +1002ms jitter SpecialDividend rows via real wire parser.
+    for (idx, offset_ms) in [999u64, 1_001u64, 1_002u64].into_iter().enumerate() {
+        let div_hour_ms = first_hour_ms + (idx as u64) * 3_600_000;
+        let div_ts_ms = div_hour_ms + offset_ms;
+        let json = format!(
+            r#"[{{"symbol":"NVDAUSDT","fundingTime":{div_ts_ms},"fundingRate":"-0.01000000"}}]"#
+        );
+        let parsed = parse_funding_history(&json, &nvda).unwrap();
+        assert_eq!(parsed[0].interval_hours, 1);
+
+        let eq_before = session
+            .engine()
+            .ledger()
+            .total_equity(session.engine().marks())
+            .unwrap();
+        let interest_before = session.engine().ledger().state().interest_paid.0;
+        mono_us += 5_000_000;
+        let out = session
+            .on_poll(
+                &crossed,
+                &BTreeMap::from([(nvda.clone(), parsed)]),
+                Mono::from_micros(mono_us),
+                div_hour_ms + 120_000,
+            )
+            .unwrap();
+        assert!(
+            out.events
+                .iter()
+                .any(|e| e.starts_with("SPECIAL_DIVIDEND_SETTLED NVDAUSDT")),
+            "offset +{offset_ms}ms must trigger SPECIAL_DIVIDEND_SETTLED, got {:?}",
+            out.events
+        );
+        let eq_after = session
+            .engine()
+            .ledger()
+            .total_equity(session.engine().marks())
+            .unwrap();
+        let interest_delta = session.engine().ledger().state().interest_paid.0 - interest_before;
+        let div_loss = i128::from(eq_before.0 - eq_after.0 - interest_delta);
+        assert_eq!(
+            div_loss, expected_tax_30pct,
+            "offset +{offset_ms}ms must charge exact 30% withholding tax (not 100%)"
+        );
+    }
+
+    // 2. Regular +2ms negative 1h funding (00:00:00.002) must NOT be misclassified as SpecialDividend.
+    let reg_hour_ms = first_hour_ms + 4 * 3_600_000;
+    let reg_json = format!(
+        r#"[
+            {{"symbol":"NVDAUSDT","fundingTime":{},"fundingRate":"0.00010000"}},
+            {{"symbol":"NVDAUSDT","fundingTime":{},"fundingRate":"-0.00500000"}}
+        ]"#,
+        reg_hour_ms - 3_600_000 + 1,
+        reg_hour_ms + 2,
+    );
+    let parsed_reg = parse_funding_history(&reg_json, &nvda).unwrap();
+    assert_eq!(parsed_reg.len(), 2);
+    assert_eq!(parsed_reg[1].interval_hours, 1);
+
+    let eq_before_reg = session
+        .engine()
+        .ledger()
+        .total_equity(session.engine().marks())
+        .unwrap();
+    let interest_before_reg = session.engine().ledger().state().interest_paid.0;
+    mono_us += 5_000_000;
+    let out_reg = session
+        .on_poll(
+            &crossed,
+            &BTreeMap::from([(nvda.clone(), vec![parsed_reg[1]])]),
+            Mono::from_micros(mono_us),
+            reg_hour_ms + 120_000,
+        )
+        .unwrap();
+    assert!(
+        out_reg
+            .events
+            .iter()
+            .any(|e| e.starts_with("FUNDING_SETTLED NVDAUSDT")),
+        "regular +2ms funding must emit FUNDING_SETTLED, got {:?}",
+        out_reg.events
+    );
+    assert!(
+        !out_reg
+            .events
+            .iter()
+            .any(|e| e.starts_with("SPECIAL_DIVIDEND_SETTLED")),
+        "regular +2ms funding must NOT emit SPECIAL_DIVIDEND_SETTLED"
+    );
+    let eq_after_reg = session
+        .engine()
+        .ledger()
+        .total_equity(session.engine().marks())
+        .unwrap();
+    let interest_delta_reg =
+        session.engine().ledger().state().interest_paid.0 - interest_before_reg;
+    let reg_loss = i128::from(eq_before_reg.0 - eq_after_reg.0 - interest_delta_reg);
+    let expected_full_reg = ceil_div_i128(
+        i128::from(held_qty) * i128::from(mark_px) * 500_000i128,
+        SCALE * SCALE,
+    );
+    assert_eq!(
+        reg_loss, expected_full_reg,
+        "regular +2ms funding must charge full 100% rate"
+    );
+}
+
+#[test]
+fn async_wal_sink_bounded_rotation_preserves_line_order_bounds_files_and_flushes_on_shutdown_and_drop(
+) {
+    use parangsae_backtest::tradfi200::{AsyncWalConfig, AsyncWalError, AsyncWalSink};
+
+    let dir = tempfile::tempdir().unwrap();
+    let telemetry_path = dir.path().join("telemetry.jsonl");
+    let backup = |idx: usize| {
+        let mut os = telemetry_path.as_os_str().to_os_string();
+        os.push(format!(".{idx}"));
+        std::path::PathBuf::from(os)
+    };
+
+    // Boundary validation: max_bytes == 0 must be refused at open().
+    assert!(matches!(
+        AsyncWalSink::open(
+            &telemetry_path,
+            AsyncWalConfig::paper_default().with_rotation(0, 3)
+        ),
+        Err(AsyncWalError::InvalidConfig(_))
+    ));
+
+    // Each line is 20 bytes ("{\"tick\":0000000000}\n"). With max_bytes = 60, each file holds 3 lines.
+    // Keep 3 rotated files (.1, .2, .3) + active file = at most 4 files / 12 lines retained.
+    let cfg = AsyncWalConfig::paper_default().with_rotation(60, 3);
+    let sink = AsyncWalSink::open(&telemetry_path, cfg).unwrap();
+    for tick in 0..20u64 {
+        sink.write_line(&format!("{{\"tick\":{tick:010}}}"))
+            .unwrap();
+    }
+    let stats = sink.shutdown().unwrap();
+    assert_eq!(stats.enqueued, 20);
+    assert_eq!(stats.written, 20);
+    assert_eq!(stats.dropped, 0);
+    assert_eq!(stats.io_errors, 0);
+    assert!(
+        stats.rotations >= 6,
+        "expected >= 6 rotations, got {}",
+        stats.rotations
+    );
+
+    // Bounded backups: .1, .2, .3 exist; .4 must never exist.
+    assert!(telemetry_path.exists());
+    assert!(backup(1).exists());
+    assert!(backup(2).exists());
+    assert!(backup(3).exists());
+    assert!(!backup(4).exists());
+
+    // Verify every file stays within max_bytes and preserves exact chronological line order.
+    let mut ordered_lines = Vec::new();
+    for path in [backup(3), backup(2), backup(1), telemetry_path.clone()] {
+        let meta = std::fs::metadata(&path).unwrap();
+        assert!(
+            meta.len() <= 60,
+            "{} exceeded max_bytes=60: {} bytes",
+            path.display(),
+            meta.len()
+        );
+        let content = std::fs::read_to_string(&path).unwrap();
+        ordered_lines.extend(content.lines().map(str::to_owned));
+    }
+    let expected_tail: Vec<String> = (9..20u64)
+        .map(|tick| format!("{{\"tick\":{tick:010}}}"))
+        .collect();
+    assert_eq!(ordered_lines, expected_tail);
+
+    // Implicit Drop path also rotates, drains, and flushes cleanly without losing queued records.
+    let drop_path = dir.path().join("drop_telemetry.jsonl");
+    let drop_backup = |idx: usize| {
+        let mut os = drop_path.as_os_str().to_os_string();
+        os.push(format!(".{idx}"));
+        std::path::PathBuf::from(os)
+    };
+    {
+        let drop_sink = AsyncWalSink::open(
+            &drop_path,
+            AsyncWalConfig::new(64, 128, false).with_rotation(40, 2),
+        )
+        .unwrap();
+        for tick in 0..7u64 {
+            drop_sink
+                .write_line(&format!("{{\"tick\":{tick:010}}}"))
+                .unwrap();
+        }
+    }
+    assert!(drop_path.exists());
+    assert!(drop_backup(1).exists());
+    assert!(drop_backup(2).exists());
+    assert!(!drop_backup(3).exists());
+
+    let mut drop_lines = Vec::new();
+    for path in [drop_backup(2), drop_backup(1), drop_path] {
+        let content = std::fs::read_to_string(&path).unwrap();
+        drop_lines.extend(content.lines().map(str::to_owned));
+    }
+    let expected_drop: Vec<String> = (2..7u64)
+        .map(|tick| format!("{{\"tick\":{tick:010}}}"))
+        .collect();
+    assert_eq!(drop_lines, expected_drop);
+}
