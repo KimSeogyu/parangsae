@@ -12,7 +12,9 @@ mod wire;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use parangsae_core::pm_universe::{quantize_maker_price, PmSymbolRule, PmUniverse};
+use parangsae_core::pm_universe::{
+    quantize_maker_price, CarryAssetClass, PmSymbolRule, PmUniverse,
+};
 use parangsae_core::{Price, Qty, Ratio, Side, Symbol, UtcMicros, SCALE};
 use parangsae_execution::papi::{ShadowClock, ShadowJournalRecord, ShadowMarketEvent};
 use parangsae_execution::pm_carry::{
@@ -32,8 +34,8 @@ pub use wire::{
 };
 
 use super::allocator::{
-    entry_qty, exit_due, funding_meets_hurdle, funding_signal, target_notional, FundingSignal,
-    PmCarryStrategyConfig,
+    entry_qty, exit_due, funding_meets_hurdle, funding_signal, is_special_dividend,
+    target_notional, FundingSignal, PmCarryStrategyConfig,
 };
 use super::math::{
     haircut_collateral_ratio_bps, pm_fee_schedule, slipped_price, BPS, DD_HALT_BPS, DD_UNWIND_BPS,
@@ -178,8 +180,6 @@ impl PmPaperSession {
         if cfg.symbols.is_empty() {
             return Err("at least one symbol is required".to_owned());
         }
-        let whitelist = PmUniverse::default_large_cap_whitelist()
-            .map_err(|err| format!("whitelist error: {err}"))?;
         let mut rules = Vec::with_capacity(cfg.symbols.len());
         let mut specs = BTreeMap::new();
         let mut marks: PmMarks = BTreeMap::new();
@@ -190,10 +190,9 @@ impl PmPaperSession {
             dynamic_slice_notional_ticks(cfg.initial_usdt, cfg.strategy.max_symbol_weight_bps)?;
 
         for symbol in &cfg.symbols {
-            let rule = whitelist
-                .rule(symbol)
-                .ok_or_else(|| format!("{symbol} is not in PM large-cap whitelist"))?
-                .clone();
+            let rule = PmUniverse::default_paper_rule(symbol)
+                .map_err(|err| format!("whitelist error: {err}"))?
+                .ok_or_else(|| format!("{symbol} is not in PM large-cap or TS-PM2-r2 whitelist"))?;
             let quote = *initial_quotes
                 .get(symbol)
                 .ok_or_else(|| format!("missing initial quote for {symbol}"))?;
@@ -538,11 +537,33 @@ impl PmPaperSession {
                     st.funding_history.dedup_by_key(|s| s.funding_time);
                 }
             }
+            let asset_class = self.state(symbol)?.rule.asset_class();
             for stamp in newly_settled {
-                let actions = self
-                    .engine
-                    .on_funding(symbol, stamp.rate, now_mono)
-                    .map_err(|err| format!("on_funding({symbol}): {err:?}"))?;
+                let (actions, tag) = match (is_special_dividend(&stamp), asset_class) {
+                    (
+                        true,
+                        CarryAssetClass::TokenizedEquity {
+                            dividend_withholding_bps,
+                            ..
+                        },
+                    ) => (
+                        self.engine
+                            .on_special_dividend(
+                                symbol,
+                                stamp.rate,
+                                dividend_withholding_bps,
+                                now_mono,
+                            )
+                            .map_err(|err| format!("on_special_dividend({symbol}): {err:?}"))?,
+                        "SPECIAL_DIVIDEND_SETTLED",
+                    ),
+                    _ => (
+                        self.engine
+                            .on_funding(symbol, stamp.rate, now_mono)
+                            .map_err(|err| format!("on_funding({symbol}): {err:?}"))?,
+                        "FUNDING_SETTLED",
+                    ),
+                };
                 self.sync_canceled_makers(&actions, &mut events)?;
                 self.state_mut(symbol)?.funding_settlements_applied += 1;
                 wal_records.push(ShadowJournalRecord::MarketEvent {
@@ -554,7 +575,7 @@ impl PmPaperSession {
                     utc_ms: now_utc_ms,
                 });
                 events.push(format!(
-                    "FUNDING_SETTLED {symbol} rate_ticks={} funding_time_us={}",
+                    "{tag} {symbol} rate_ticks={} funding_time_us={}",
                     stamp.rate.ticks(),
                     stamp.funding_time.micros()
                 ));
@@ -850,7 +871,7 @@ impl PmPaperSession {
         let live_max_slice_notional_ticks = self.refresh_dynamic_caps()?;
         let risk_mode = self.engine.risk_mode();
         let symbols = self.cfg.symbols.clone();
-        let mut entrants: Vec<Symbol> = Vec::new();
+        let mut entrants: Vec<(Symbol, i64)> = Vec::new();
 
         for symbol in &symbols {
             if is_active_slice(self.phase_tag(symbol)) {
@@ -913,13 +934,16 @@ impl PmPaperSession {
                     }
                 }
             } else if self.entry_block_reasons(symbol, st, &signal).is_empty() {
-                entrants.push(symbol.clone());
+                entrants.push((symbol.clone(), signal.trailing_sum.ticks()));
             }
         }
 
         if entrants.is_empty() {
             return Ok(());
         }
+        entrants.sort_by(|(sym_a, sum_a), (sym_b, sum_b)| {
+            sum_b.cmp(sum_a).then_with(|| sym_a.cmp(sym_b))
+        });
 
         let n_universe = u32::try_from(self.cfg.symbols.len().max(1))
             .map_err(|_| "universe count overflow".to_owned())?;
@@ -935,7 +959,7 @@ impl PmPaperSession {
             .map_err(|err| format!("target_notional: {err}"))?;
         let leg_notional = Cash(leg_notional.0.min(live_max_slice_notional_ticks));
 
-        for symbol in entrants {
+        for (symbol, _) in entrants {
             let (limit, qty) = {
                 let st = self.state(&symbol)?;
                 let limit = quantize_maker_price(

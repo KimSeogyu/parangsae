@@ -496,6 +496,101 @@ impl PmUniverse {
         Self::new(rules)
     }
 
+    /// Pure non-crypto `TS-PM2-r2` tokenized-equity basket (`NVDA`, `GOOGL`, `MU`,
+    /// `INTC`, `TSLA`, `SPCX`, `SNDK`) with Binance Spot `*BUSDT` and USD-M `*USDT`
+    /// grids, `30%` US dividend withholding, and conservative PM collateral floors.
+    pub fn default_ts_pm2_r2_whitelist() -> Result<Self, PmUniverseError> {
+        type Grid = (i64, i64, i64);
+        const ROWS: [(&str, &str, Grid, Grid, u32, u32); 7] = [
+            (
+                "NVDABUSDT",
+                "NVDAUSDT",
+                (1_000_000, 100_000, 500_000_000),
+                (1_000_000, 1_000_000, 500_000_000),
+                6_000,
+                500,
+            ),
+            (
+                "GOOGLBUSDT",
+                "GOOGLUSDT",
+                (1_000_000, 100_000, 500_000_000),
+                (1_000_000, 1_000_000, 500_000_000),
+                6_000,
+                500,
+            ),
+            (
+                "MUBUSDT",
+                "MUUSDT",
+                (1_000_000, 100_000, 500_000_000),
+                (1_000_000, 1_000_000, 500_000_000),
+                4_000,
+                500,
+            ),
+            (
+                "INTCBUSDT",
+                "INTCUSDT",
+                (1_000_000, 100_000, 500_000_000),
+                (1_000_000, 1_000_000, 500_000_000),
+                4_000,
+                500,
+            ),
+            (
+                "TSLABUSDT",
+                "TSLAUSDT",
+                (1_000_000, 100_000, 500_000_000),
+                (1_000_000, 1_000_000, 500_000_000),
+                4_000,
+                500,
+            ),
+            (
+                "SPCXBUSDT",
+                "SPCXUSDT",
+                (1_000_000, 100_000, 500_000_000),
+                (1_000_000, 1_000_000, 500_000_000),
+                4_000,
+                500,
+            ),
+            (
+                "SNDKBUSDT",
+                "SNDKUSDT",
+                (1_000_000, 1_000_000, 500_000_000),
+                (1_000_000, 1_000_000, 500_000_000),
+                4_000,
+                500,
+            ),
+        ];
+        let mut rules = Vec::with_capacity(ROWS.len());
+        for (spot_name, perp_name, spot, perp, collateral, maint) in ROWS {
+            let pair = CarryPair::tokenized_equity(
+                SpotSymbol::new(spot_name)?,
+                PerpSymbol::new(perp_name)?,
+                3_000,
+                100,
+            )?;
+            rules.push(PmSymbolRule {
+                pair,
+                spot_tick_size: Price::from_ticks(spot.0)?,
+                spot_step_size: Qty::from_ticks(spot.1)?,
+                spot_min_notional_ticks: spot.2,
+                perp_tick_size: Price::from_ticks(perp.0)?,
+                perp_step_size: Qty::from_ticks(perp.1)?,
+                perp_min_notional_ticks: perp.2,
+                collateral_ratio_bps: collateral,
+                maint_margin_bps: maint,
+                provenance: PmRuleProvenance::AssumedDefault,
+            });
+        }
+        Self::new(rules)
+    }
+
+    /// Resolves `symbol` from the PM1 large-cap whitelist or the TS-PM2-r2 tokenized-equity whitelist.
+    pub fn default_paper_rule(symbol: &Symbol) -> Result<Option<PmSymbolRule>, PmUniverseError> {
+        if let Some(rule) = Self::default_large_cap_whitelist()?.rule(symbol).cloned() {
+            return Ok(Some(rule));
+        }
+        Ok(Self::default_ts_pm2_r2_whitelist()?.rule(symbol).cloned())
+    }
+
     pub fn rule(&self, symbol: &Symbol) -> Option<&PmSymbolRule> {
         self.rules.get(symbol)
     }
