@@ -248,7 +248,13 @@ impl PmRiskGate {
         req: PmSliceRequest,
         snap: &PmPortfolioSnapshot,
     ) -> Result<PmApprovedSlice, PmRiskError> {
+        if self.exhausted {
+            return Err(PmRiskError::EpochExhausted);
+        }
         self.observe_snapshot(snap)?;
+        if self.exhausted {
+            return Err(PmRiskError::EpochExhausted);
+        }
         self.advance_clock(req.now)?;
         if req.qty.ticks() <= 0 {
             return Err(PmRiskError::InvalidQuantity);
@@ -401,4 +407,76 @@ fn drawdown_bps(peak: i64, equity: i64) -> u32 {
     let scaled = loss * BPS;
     let bps = scaled / peak + i128::from(scaled % peak != 0);
     u32::try_from(bps).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_limits() -> PmRiskLimits {
+        PmRiskLimits {
+            uni_mmr_delever_bps: 25_000,
+            uni_mmr_emergency_bps: 18_000,
+            drawdown_delever_bps: 400,
+            drawdown_emergency_bps: 600,
+            max_symbol_weight_bps: 4_000,
+            min_usdt_buffer_bps: 1_000,
+            max_slice_notional_ticks: 5_000,
+        }
+    }
+
+    fn test_snap(now: u64, uni_mmr_bps: Option<u64>) -> PmPortfolioSnapshot {
+        PmPortfolioSnapshot {
+            equity_ticks: 100_000,
+            uni_mmr_bps,
+            usdt_buffer_bps: 1_500,
+            symbol_notional_share_bps: 2_000,
+            now: Mono::from_micros(now),
+        }
+    }
+
+    fn test_req(intent: PmSliceIntent, now: u64) -> PmSliceRequest {
+        PmSliceRequest {
+            symbol: Symbol::new("ETHUSDT").unwrap(),
+            intent,
+            qty: Qty::from_ticks(10).unwrap(),
+            notional_ticks: 1_000,
+            now: Mono::from_micros(now),
+        }
+    }
+
+    #[test]
+    fn request_slice_refuses_all_intents_once_epoch_is_exhausted() {
+        let mut gate = PmRiskGate::new(test_limits(), 100_000).unwrap();
+        gate.epoch = HaltEpoch::MAX;
+        gate.latch_halt(PmHaltCause::ManualKill);
+        assert!(gate.exhausted);
+
+        let snap = test_snap(10, Some(40_000));
+        for intent in [
+            PmSliceIntent::OpenCarry,
+            PmSliceIntent::ReduceCarry,
+            PmSliceIntent::AutoFlattenPerp,
+        ] {
+            assert_eq!(
+                gate.request_slice(test_req(intent, 10), &snap).unwrap_err(),
+                PmRiskError::EpochExhausted
+            );
+        }
+        assert!(gate.outstanding.is_empty());
+    }
+
+    #[test]
+    fn request_slice_refuses_when_snapshot_observation_exhausts_epoch() {
+        let mut gate = PmRiskGate::new(test_limits(), 100_000).unwrap();
+        gate.epoch = HaltEpoch::MAX;
+        let emergency = test_snap(10, Some(18_000));
+        assert_eq!(
+            gate.request_slice(test_req(PmSliceIntent::ReduceCarry, 10), &emergency)
+                .unwrap_err(),
+            PmRiskError::EpochExhausted
+        );
+        assert!(gate.exhausted);
+        assert!(gate.outstanding.is_empty());
+    }
 }
