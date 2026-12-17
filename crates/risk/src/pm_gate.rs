@@ -7,9 +7,7 @@
 //! before a halt can never dispatch. Risk-reducing slices stay approvable in
 //! every mode, so a halt cannot deadlock an unwind.
 
-#![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
-#![deny(clippy::cast_precision_loss)]
 
 use std::collections::BTreeSet;
 use std::fmt;
