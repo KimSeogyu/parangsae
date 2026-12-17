@@ -2,6 +2,7 @@
 
 Status: `READY_FOR_HUMAN_FREEZE_APPROVAL`.
 Protocol version: `PM1-2026-12-17-r2`.
+Code commit pin: `d5333de` (PR `#55` on `main`).
 Repository path: `research/prereg/2026-12-17-pm1-multisymbol-carry-r2.md`.
 Supersedes: `research/prereg/2026-12-16-pm-multisymbol-carry.md` (preserved unchanged, SHA-256 `cfea9b9bc36453d4cff3ca6da8609e2e19e5cebe09e8feb4233d606677d0980a`).
 Dev outcomes seen before drafting: `docs/data/pm1-dev-2023-2025-evaluation.md` (`2023-05-01` to `2025-09-30` Dev window only).
@@ -149,30 +150,30 @@ No pyramiding, no rebalance while held, and no same-settlement re-entry after an
 
 ## 6. Dev evidence summary and cumulative trial count (`N_global`)
 
-On the verified Dev scored window (`2023-05-01` to `2025-09-30`, `T = 884` days, 30-day warmup from `2023-04-01`, `20,000 USDT` initial capital, `docs/data/coverage-exclusions.csv`), the frozen `PM1-r2` policy produced these observed results (`data/dev_eval_2023_2025/reports-pm-autorepay/`):
+On the verified Dev scored window (`2023-05-01` to `2025-09-30`, `T = 884` days, 30-day warmup from `2023-04-01`, `20,000 USDT` initial capital, `docs/data/coverage-exclusions.csv`), the frozen `PM1-r2` policy at commit `d5333de` produced these observed results. The persisted Headline report lives in `data/dev_eval_2023_2025/reports-pm-post55/`, and the Stress row was verified at the same commit:
 
 | Scenario | Net return | Simple APR | Ann. Sharpe | Daily MDD | Minute MDD | Min `uniMMR` | LowF return | Funding (USDT) | Fees (USDT) | Interest (USDT) | Machine verdict |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| Headline (`RealizedWalletOnly`, VIP 0 `1,000 USDT`, `22.6 bps`) | `+37.63%` | `+15.53%` | `8.61` | `0.57%` | `2.47%` | `38.98x` | `+82 bps` | `+7,797.21` | `152.34` | `0.00` | `PASS` |
-| Stress (`IncludeUnrealizedUmPnl`, `0 USDT`, `28.6 bps`) | `+7.61%` | `+3.14%` | `2.33` | `5.40%` | `6.37%` | `37.74x` | `-241 bps` | `+5,667.04` | `101.02` | `3,895.55` | `FAIL(G2,G4)` (clears G5 `> 0`) |
+| Headline (`RealizedWalletOnly`, VIP 0 `1,000 USDT`, `22.6 bps`) | `+37.63%` | `+15.54%` | `8.61` | `0.58%` | `2.47%` | `38.98x` | `+82 bps` | `+7,797.21` | `152.34` | `0.54` | `PASS` |
+| Stress (`IncludeUnrealizedUmPnl`, `0 USDT`, `28.6 bps`) | `+7.61%` | `+3.14%` | `2.33` | `5.41%` | `6.37%` | `37.74x` | `-239 bps` | `+5,667.04` | `101.02` | `3,896.30` | `FAIL(G2,G4)` (clears G5 `> 0`) |
 
 All cumulative trials across observed repository ledgers are accounted for below so DSR never understates selection bias:
 
 | Source ledger or record | Status | Counted trials | Details |
 | --- | --- | ---: | --- |
-| `data/dev_eval_2023_2025/trials.jsonl` | Observed on disk | `30` | 60 lines: 24 pre-Auto-Repay Dev grid runs + 6 Auto-Repay/VIP 0 Dev runs |
+| `data/dev_eval_2023_2025/trials.jsonl` | Observed on disk | `31` | 62 lines. 24 pre-Auto-Repay Dev grid runs, 6 Auto-Repay and VIP 0 Dev runs, and 1 post-PR-#55 Dev Headline run |
 | `data/dev_eval_2023_2025/diag/diag_trials.jsonl` | Observed on disk | `6` | 12 lines: 6 post-hoc hurdle diagnostic runs (`5` unique `run_id`s beyond `trials.jsonl`) |
 | `research/runs/pm1-pilot-2024/summary.json` | Observed on disk | `24` | 2024 pilot (`22 RunFinished`, `2 RunAborted` in deleted `/tmp` log) |
 | `docs/data/pm1-dev-2023-2025-evaluation.md` Section 5 | Observed in report | `4` | Post-`a74a615` sub-wallet interest re-measurement runs (unpersisted) |
-| **Subtotal. PM1 family pre-Holdout** | **Observed** | **`64`** | `30` persisted in `data/dev_eval_2023_2025/trials.jsonl` plus `34` diagnostic and pilot invocations |
+| **Subtotal. PM1 family pre-Holdout** | **Observed** | **`65`** | `31` persisted in `data/dev_eval_2023_2025/trials.jsonl` plus `34` diagnostic and pilot invocations |
 | Legacy directional exploratory rows (`research/strategy-queue-v2.md`) | Observed in report | `13` | Legacy `exploratory` rows before attempt-0 |
 | `research/ledger/wf-batch/attempt0-06ea184-trials.jsonl` | Observed on disk | `37` | 37 distinct `trial_id`s (`967` fold `run_id`s, `1,933` lines) |
 | `research/runs/wf-batch-attempt1-8afa8d1/trials.jsonl` | Observed on disk | `43` | 43 distinct `trial_id`s (`1,242` fold `run_id`s, `2,484` lines) |
-| **Cumulative `N_global` floor before Holdout** | **Observed** | **`157`** | `93` historical directional + `64` PM1 family |
+| **Cumulative `N_global` floor before Holdout** | **Observed** | **`158`** | `93` historical directional plus `65` PM1 family |
 | Planned one-shot Holdout runs (Headline + Stress, 1 config) | Budgeted | `2` | `1` Headline + `1` Stress for `k=0.35, p=6, H=72` |
-| **Post-Holdout `N_global` ceiling** | **Frozen pin** | **`159`** | `157 + 2`; any `RunAborted` increments `N` and is never deleted |
+| **Post-Holdout `N_global` ceiling** | **Frozen pin** | **`160`** | `158 + 2`. Any `RunAborted` increments `N` and is never deleted |
 
-Unknown outside this checkout: `research/trials.jsonl` for the sealed H1 to H5 and C1 studies is not present on disk in this branch (`docs/data/h1-h2-reconstructed-snapshot.md` notes 3 local `attempt2` H1/H2 IDs). When evaluating Holdout DSR, pass `N = max(trial_count_total(trials_log), 159)`. At `N = 159` and `T = 884`, Dev Headline DSR remains `1.000` (verified in `crates/backtest/tests/pm_paper_live.rs` and `pm_carry_batch`).
+Unknown outside this checkout. `research/trials.jsonl` for the sealed H1 to H5 and C1 studies is not present on disk in this branch (`docs/data/h1-h2-reconstructed-snapshot.md` notes 3 local `attempt2` H1 and H2 IDs). When evaluating Holdout DSR, pass `N = max(trial_count_total(trials_log), 160)`. At `N = 160` and `T = 884`, Dev Headline DSR remains `1.000` (`annual_sharpe = 8.61` clears the `N = 160` threshold cleanly).
 
 ## 7. Splits and one-shot Holdout discipline
 
@@ -188,8 +189,8 @@ Unknown outside this checkout: `research/trials.jsonl` for the sealed H1 to H5 a
 All gates use daily 00:00 UTC equity returns (`ddof = 1`, `sqrt(365)`, exact `T` calendar days) evaluated by `PmBacktestReport::evaluate_gates(&PmGatePolicy::prereg_dev_headline())` unless noted.
 
 - [x] **G1 (Dev Sharpe).** Dev Headline annualized net Sharpe `>= 1.5` (observed: `8.61`).
-- [x] **G2 (Dev MDD).** Dev Headline daily equity MDD `<= 5.0%` (observed: `0.57%`).
-- [x] **G3 (Dev DSR).** Dev Headline DSR `> 0.95` at `N >= 159` (observed: `1.000`).
+- [x] **G2 (Dev MDD).** Dev Headline daily equity MDD `<= 5.0%` (observed `0.58%`).
+- [x] **G3 (Dev DSR).** Dev Headline DSR `> 0.95` at `N >= 160` (observed `1.000`).
 - [x] **G4 (Dev low-funding resilience).** Cumulative Headline return over low-funding days (trailing 30-day median core annualized funding `< 5%` APR) `>= 0 bps` (observed: `+82 bps`).
 - [x] **G5 (Dev Stress survival).** Cumulative Dev Stress net return `> 0` (observed: `+7.61%`).
 - [x] **G6 (Dev concentration).** No single symbol supplies more than `60%` of cumulative positive funding income (observed: `BTCUSDT` `20.63%`, `ETHUSDT` `22.63%`, `SOLUSDT` `56.74%`).
@@ -286,7 +287,7 @@ Pass the verified `PASS` report JSON produced by `pm_carry_batch` (either the De
 		--symbols BTCUSDT,ETHUSDT,SOLUSDT \
 		--entry-multiple-bps 3500 --exit-persistence 6 --min-hold-hours 72 \
 		--min-entry-basis-bps 0 --initial-usdt 20000 \
-		--from-passing-report data/dev_eval_2023_2025/reports-pm-autorepay/pm1-268a6e0afd72-2023-05-01-2025-09-30-a2.json \
+		--from-passing-report data/dev_eval_2023_2025/reports-pm-post55/pm1-094a5bdb6058-2023-05-01-2025-09-30-a3.json \
 		--poll-interval-sec 5 --heartbeat-timeout-sec 15 --slippage-bps 2 \
 		--max-clock-skew-ms 250 \
 		--state-dir /var/lib/parangsae/paper-live
