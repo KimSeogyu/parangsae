@@ -8,6 +8,7 @@ use std::path::Path;
 use parangsae_core::{Ratio, Side, UtcMicros};
 use parangsae_sim::{Cash, Costs, Fill, FundingEvent};
 use parangsae_strategies::{ActualHold, H4Event, H4Observation};
+use serde::Serialize;
 
 use crate::date::UtcDate;
 use crate::engine::{MarkAbsence, UtcRange};
@@ -133,7 +134,7 @@ impl Report {
             path.join("signal_outputs.csv"),
             signal_csv(&self.signal_outputs),
         )?;
-        fs::write(path.join("metrics.json"), metrics_json(self))?;
+        fs::write(path.join("metrics.json"), metrics_json(self)?)?;
         Ok(())
     }
 }
@@ -210,56 +211,106 @@ fn funding_csv(events: &[FundingEvent]) -> String {
     out
 }
 
-fn metrics_json(report: &Report) -> String {
-    let metrics = &report.metrics;
-    let fields = vec![
-        format!("  \"days\": \"{}\"", metrics.days),
-        format!(
-            "  \"total_return_ticks\": \"{}\"",
-            metrics.total_return.ticks()
-        ),
-        format!(
-            "  \"max_drawdown_ticks\": \"{}\"",
-            metrics.max_drawdown.ticks()
-        ),
-        json_ratio("sharpe_daily_ticks", metrics.sharpe_daily),
-        json_ratio("sharpe_annual_ticks", metrics.sharpe_annual),
-        format!("  \"turnover_ticks\": \"{}\"", metrics.turnover.ticks()),
-        format!("  \"fees_paid_ticks\": \"{}\"", metrics.fees_paid.0),
-        format!("  \"funding_net_ticks\": \"{}\"", metrics.funding_net.0),
-        format!("  \"fills\": \"{}\"", metrics.fills),
-        format!("  \"trades\": \"{}\"", metrics.trades),
-        format!("  \"taker_fee_bps\": \"{}\"", report.costs.taker_fee.0),
-        format!("  \"slippage_bps\": \"{}\"", report.costs.slippage.0),
-        format!("  \"bars\": \"{}\"", report.bars),
-        "  \"scale\": \"100000000\"".to_owned(),
-        match report.ruined {
-            Some(ts) => format!("  \"ruined_us\": \"{}\"", ts.micros()),
-            None => "  \"ruined_us\": null".to_owned(),
-        },
-        format!("  \"dropped_orders\": \"{}\"", report.dropped_orders),
-        format!("  \"warmup_bars\": \"{}\"", report.warmup_bars),
-        format!(
-            "  \"flat_funding_stale\": \"{}\"",
-            report.flat_funding_stale
-        ),
-        format!(
-            "  \"flat_funding_slot_missing\": \"{}\"",
-            report.flat_funding_slot_missing
-        ),
-        format!("  \"n_refused_fills\": \"{}\"", report.n_refused_fills),
-        format!("  \"overlays\": {}", overlays_json(&report.overlays)),
-        format!("  \"mark_gaps\": {}", gaps_json(&report.mark_gaps)),
-        format!("  \"forced_flat\": {}", ranges_json(&report.forced_flat)),
-    ];
-    format!("{{\n{}\n}}\n", fields.join(",\n"))
+#[derive(Serialize)]
+struct MetricsJson<'a> {
+    days: String,
+    total_return_ticks: String,
+    max_drawdown_ticks: String,
+    sharpe_daily_ticks: Option<String>,
+    sharpe_annual_ticks: Option<String>,
+    turnover_ticks: String,
+    fees_paid_ticks: String,
+    funding_net_ticks: String,
+    fills: String,
+    trades: String,
+    taker_fee_bps: String,
+    slippage_bps: String,
+    bars: String,
+    scale: &'static str,
+    ruined_us: Option<String>,
+    dropped_orders: String,
+    warmup_bars: String,
+    flat_funding_stale: String,
+    flat_funding_slot_missing: String,
+    n_refused_fills: String,
+    overlays: Vec<OverlayJson<'a>>,
+    mark_gaps: Vec<MarkGapJson>,
+    forced_flat: Vec<RangeJson>,
 }
 
-fn json_ratio(key: &str, value: Option<Ratio>) -> String {
-    match value {
-        Some(ratio) => format!("  \"{key}\": \"{}\"", ratio.ticks()),
-        None => format!("  \"{key}\": null"),
-    }
+#[derive(Serialize)]
+struct OverlayJson<'a> {
+    dataset: &'a str,
+    path: &'a str,
+    sha256: &'a str,
+}
+
+#[derive(Serialize)]
+struct MarkGapJson {
+    first_open_us: String,
+    last_open_us: String,
+    known_source_absence: bool,
+}
+
+#[derive(Serialize)]
+struct RangeJson {
+    start_us: String,
+    end_us: String,
+}
+
+fn metrics_json(report: &Report) -> io::Result<String> {
+    let metrics = &report.metrics;
+    let payload = MetricsJson {
+        days: metrics.days.to_string(),
+        total_return_ticks: metrics.total_return.ticks().to_string(),
+        max_drawdown_ticks: metrics.max_drawdown.ticks().to_string(),
+        sharpe_daily_ticks: metrics.sharpe_daily.map(|r| r.ticks().to_string()),
+        sharpe_annual_ticks: metrics.sharpe_annual.map(|r| r.ticks().to_string()),
+        turnover_ticks: metrics.turnover.ticks().to_string(),
+        fees_paid_ticks: metrics.fees_paid.0.to_string(),
+        funding_net_ticks: metrics.funding_net.0.to_string(),
+        fills: metrics.fills.to_string(),
+        trades: metrics.trades.to_string(),
+        taker_fee_bps: report.costs.taker_fee.0.to_string(),
+        slippage_bps: report.costs.slippage.0.to_string(),
+        bars: report.bars.to_string(),
+        scale: "100000000",
+        ruined_us: report.ruined.map(|ts| ts.micros().to_string()),
+        dropped_orders: report.dropped_orders.to_string(),
+        warmup_bars: report.warmup_bars.to_string(),
+        flat_funding_stale: report.flat_funding_stale.to_string(),
+        flat_funding_slot_missing: report.flat_funding_slot_missing.to_string(),
+        n_refused_fills: report.n_refused_fills.to_string(),
+        overlays: report
+            .overlays
+            .iter()
+            .map(|overlay| OverlayJson {
+                dataset: &overlay.dataset,
+                path: &overlay.path,
+                sha256: &overlay.sha256,
+            })
+            .collect(),
+        mark_gaps: report
+            .mark_gaps
+            .iter()
+            .map(|gap| MarkGapJson {
+                first_open_us: gap.first_open.micros().to_string(),
+                last_open_us: gap.last_open.micros().to_string(),
+                known_source_absence: gap.known_source_absence,
+            })
+            .collect(),
+        forced_flat: report
+            .forced_flat
+            .iter()
+            .map(|range| RangeJson {
+                start_us: range.start.micros().to_string(),
+                end_us: range.end.micros().to_string(),
+            })
+            .collect(),
+    };
+    let mut text = serde_json::to_string_pretty(&payload).map_err(io::Error::other)?;
+    text.push('\n');
+    Ok(text)
 }
 
 fn signal_csv(outputs: &[SignalOutput]) -> String {
@@ -287,63 +338,70 @@ fn signal_csv(outputs: &[SignalOutput]) -> String {
     out
 }
 
-fn overlays_json(overlays: &[AppliedOverlay]) -> String {
-    if overlays.is_empty() {
-        return "[]".to_owned();
-    }
-    let parts: Vec<String> = overlays
-        .iter()
-        .map(|overlay| {
-            format!(
-                "{{\"dataset\":\"{}\",\"path\":\"{}\",\"sha256\":\"{}\"}}",
-                json_escape(&overlay.dataset),
-                json_escape(&overlay.path),
-                overlay.sha256
-            )
-        })
-        .collect();
-    format!("[{}]", parts.join(","))
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parangsae_sim::{FeeBps, SlippageBps};
 
-fn gaps_json(gaps: &[MarkAbsence]) -> String {
-    if gaps.is_empty() {
-        return "[]".to_owned();
+    #[test]
+    fn metrics_json_escapes_control_characters_and_parses_as_valid_json() {
+        let report = Report {
+            equity_curve: Vec::new(),
+            daily_equity: Vec::new(),
+            fills: Vec::new(),
+            funding: Vec::new(),
+            trades: Vec::new(),
+            metrics: Metrics {
+                days: 1,
+                total_return: Ratio::from_ticks(0),
+                max_drawdown: Ratio::from_ticks(0),
+                sharpe_daily: None,
+                sharpe_annual: Some(Ratio::from_ticks(123)),
+                turnover: Ratio::from_ticks(0),
+                fees_paid: Cash(0),
+                funding_net: Cash(0),
+                fills: 0,
+                trades: 0,
+            },
+            costs: Costs {
+                taker_fee: FeeBps(5),
+                slippage: SlippageBps(2),
+            },
+            bars: 3,
+            ruined: None,
+            dropped_orders: 0,
+            warmup_bars: 0,
+            flat_funding_stale: 0,
+            flat_funding_slot_missing: 0,
+            n_refused_fills: 0,
+            slippage_cost: Cash(0),
+            n_rebalances: 0,
+            n_sign_changes: 0,
+            n_forced_exits: 0,
+            forced_exits: Vec::new(),
+            h4: None,
+            signal_outputs: Vec::new(),
+            overlays: vec![AppliedOverlay {
+                dataset: "um-kline".to_owned(),
+                path: "bad\n\t\"path\\file".to_owned(),
+                sha256: "0".repeat(64),
+            }],
+            mark_gaps: vec![MarkAbsence {
+                first_open: UtcMicros::from_micros(60_000_000),
+                last_open: UtcMicros::from_micros(120_000_000),
+                known_source_absence: true,
+            }],
+            forced_flat: vec![UtcRange {
+                start: UtcMicros::from_micros(0),
+                end: UtcMicros::from_micros(60_000_000),
+            }],
+        };
+        let rendered = metrics_json(&report).unwrap();
+        assert!(rendered.ends_with('\n'));
+        let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(parsed["overlays"][0]["path"], "bad\n\t\"path\\file");
+        assert_eq!(parsed["sharpe_daily_ticks"], serde_json::Value::Null);
+        assert_eq!(parsed["sharpe_annual_ticks"], "123");
+        assert_eq!(parsed["mark_gaps"][0]["known_source_absence"], true);
     }
-    let parts: Vec<String> = gaps
-        .iter()
-        .map(|gap| {
-            format!(
-                "{{\"first_open_us\":\"{}\",\"last_open_us\":\"{}\",\"known_source_absence\":{}}}",
-                gap.first_open.micros(),
-                gap.last_open.micros(),
-                if gap.known_source_absence {
-                    "true"
-                } else {
-                    "false"
-                }
-            )
-        })
-        .collect();
-    format!("[{}]", parts.join(","))
-}
-
-fn ranges_json(ranges: &[UtcRange]) -> String {
-    if ranges.is_empty() {
-        return "[]".to_owned();
-    }
-    let parts: Vec<String> = ranges
-        .iter()
-        .map(|range| {
-            format!(
-                "{{\"start_us\":\"{}\",\"end_us\":\"{}\"}}",
-                range.start.micros(),
-                range.end.micros()
-            )
-        })
-        .collect();
-    format!("[{}]", parts.join(","))
-}
-
-fn json_escape(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('"', "\\\"")
 }
