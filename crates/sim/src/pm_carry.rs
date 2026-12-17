@@ -16,7 +16,10 @@ use std::collections::BTreeMap;
 
 use parangsae_core::{Price, Qty, Ratio, Side, Symbol, SCALE};
 
-use crate::round::{div_floor, fit_i64, round_against_trader};
+use crate::round::{
+    checked_add, checked_neg, checked_sub, div_floor, fit_i64, notional, product, proportional,
+    qty_from_ticks, round_against_trader,
+};
 use crate::{Cash, FeeBps};
 
 const BPS: i128 = 10_000;
@@ -66,6 +69,32 @@ pub struct PmAccountState {
     pub realized_perp: Cash,
 }
 
+impl PmAccountState {
+    fn set_subwallets(&mut self, wallets: Subwallets) {
+        self.cm_usdt_balance = wallets.cm;
+        self.um_usdt_balance = wallets.um;
+        self.usdt_balance = wallets.total;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Subwallets {
+    cm: Cash,
+    um: Cash,
+    total: Cash,
+}
+
+impl Subwallets {
+    fn new(cm: i64, um: i64) -> Result<Self, PmAccountingError> {
+        let total = checked_add(cm, um)?;
+        Ok(Self {
+            cm: Cash(cm),
+            um: Cash(um),
+            total: Cash(total),
+        })
+    }
+}
+
 /// Unified maintenance margin ratio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PmMmr {
@@ -102,14 +131,29 @@ pub enum PmAccountingError {
 }
 
 impl From<crate::SimError> for PmAccountingError {
-    fn from(_: crate::SimError) -> Self {
-        Self::Overflow
+    fn from(error: crate::SimError) -> Self {
+        match error {
+            crate::SimError::Overflow | crate::SimError::Negative => Self::Overflow,
+            crate::SimError::ZeroQty => Self::ZeroQuantity,
+        }
     }
 }
 
 impl From<crate::carry::CarryAccountingError> for PmAccountingError {
-    fn from(_: crate::carry::CarryAccountingError) -> Self {
-        Self::Overflow
+    fn from(error: crate::carry::CarryAccountingError) -> Self {
+        use crate::carry::CarryAccountingError;
+        match error {
+            CarryAccountingError::Overflow => Self::Overflow,
+            CarryAccountingError::ZeroQuantity => Self::ZeroQuantity,
+            CarryAccountingError::NotShort => Self::NotShort,
+            CarryAccountingError::InvalidFee
+            | CarryAccountingError::WrongFeeAsset
+            | CarryAccountingError::FeeExceedsFill => Self::InvalidFee,
+            CarryAccountingError::InvalidAllocation => Self::InvalidConfig,
+            CarryAccountingError::InsufficientSpotCash
+            | CarryAccountingError::InsufficientPerpCash => Self::InsufficientSubwalletBalance,
+            CarryAccountingError::InsufficientBtc => Self::InsufficientSpotQty,
+        }
     }
 }
 
@@ -152,18 +196,19 @@ impl PmCarryLedger {
             return Err(PmAccountingError::InvalidConfig);
         }
         let flat = PmPosition {
-            spot_qty: qty(0)?,
-            perp_short_qty: qty(0)?,
+            spot_qty: qty_from_ticks(0)?,
+            perp_short_qty: qty_from_ticks(0)?,
             perp_entry_cost_scaled: 0,
             funding_net: Cash(0),
             fees_paid: Cash(0),
         };
+        let wallets = Subwallets::new(initial_usdt.0, 0)?;
         let positions = specs.keys().map(|s| (s.clone(), flat)).collect();
         Ok(Self {
             state: PmAccountState {
-                usdt_balance: initial_usdt,
-                cm_usdt_balance: initial_usdt,
-                um_usdt_balance: Cash(0),
+                usdt_balance: wallets.total,
+                cm_usdt_balance: wallets.cm,
+                um_usdt_balance: wallets.um,
                 positions,
                 interest_paid: Cash(0),
                 realized_perp: Cash(0),
@@ -194,23 +239,27 @@ impl PmCarryLedger {
         let mut pos: PmPosition = self.position(symbol)?;
         let (cash_delta, spot) = match side {
             Side::Buy => {
-                let paid = add(notional(price, qty_in, true)?, fee_usdt.0)?;
-                (neg(paid)?, add(pos.spot_qty.ticks(), qty_in.ticks())?)
+                let paid = checked_add(notional(price, qty_in, true)?, fee_usdt.0)?;
+                (
+                    checked_neg(paid)?,
+                    checked_add(pos.spot_qty.ticks(), qty_in.ticks())?,
+                )
             }
             Side::Sell => {
                 if qty_in > pos.spot_qty {
                     return Err(PmAccountingError::InsufficientSpotQty);
                 }
-                let received = sub(notional(price, qty_in, false)?, fee_usdt.0)?;
-                (received, sub(pos.spot_qty.ticks(), qty_in.ticks())?)
+                let received = checked_sub(notional(price, qty_in, false)?, fee_usdt.0)?;
+                (received, checked_sub(pos.spot_qty.ticks(), qty_in.ticks())?)
             }
         };
-        let cm_usdt = add(self.state.cm_usdt_balance.0, cash_delta)?;
-        let usdt = add(cm_usdt, self.state.um_usdt_balance.0)?;
-        pos.spot_qty = qty(spot)?;
-        pos.fees_paid = Cash(add(pos.fees_paid.0, fee_usdt.0)?);
-        self.state.cm_usdt_balance = Cash(cm_usdt);
-        self.state.usdt_balance = Cash(usdt);
+        let wallets = Subwallets::new(
+            checked_add(self.state.cm_usdt_balance.0, cash_delta)?,
+            self.state.um_usdt_balance.0,
+        )?;
+        pos.spot_qty = qty_from_ticks(spot)?;
+        pos.fees_paid = Cash(checked_add(pos.fees_paid.0, fee_usdt.0)?);
+        self.state.set_subwallets(wallets);
         self.state.positions.insert(symbol.clone(), pos);
         Ok(())
     }
@@ -238,7 +287,8 @@ impl PmCarryLedger {
                     .perp_entry_cost_scaled
                     .checked_add(product(lots, price.ticks())?)
                     .ok_or(PmAccountingError::Overflow)?;
-                pos.perp_short_qty = qty(add(pos.perp_short_qty.ticks(), lots)?)?;
+                pos.perp_short_qty =
+                    qty_from_ticks(checked_add(pos.perp_short_qty.ticks(), lots)?)?;
             }
             Side::Buy => {
                 let open = pos.perp_short_qty.ticks();
@@ -253,19 +303,17 @@ impl PmCarryLedger {
                 um_usdt = um_usdt
                     .checked_add(i128::from(pnl))
                     .ok_or(PmAccountingError::Overflow)?;
-                realized = add(realized, pnl)?;
+                realized = checked_add(realized, pnl)?;
                 pos.perp_entry_cost_scaled = pos
                     .perp_entry_cost_scaled
                     .checked_sub(basis)
                     .ok_or(PmAccountingError::Overflow)?;
-                pos.perp_short_qty = qty(sub(open, lots)?)?;
+                pos.perp_short_qty = qty_from_ticks(checked_sub(open, lots)?)?;
             }
         }
-        let um_usdt = fit_i64(um_usdt)?;
-        let usdt = add(self.state.cm_usdt_balance.0, um_usdt)?;
-        pos.fees_paid = Cash(add(pos.fees_paid.0, fee_usdt.0)?);
-        self.state.um_usdt_balance = Cash(um_usdt);
-        self.state.usdt_balance = Cash(usdt);
+        let wallets = Subwallets::new(self.state.cm_usdt_balance.0, fit_i64(um_usdt)?)?;
+        pos.fees_paid = Cash(checked_add(pos.fees_paid.0, fee_usdt.0)?);
+        self.state.set_subwallets(wallets);
         self.state.realized_perp = Cash(realized);
         self.state.positions.insert(symbol.clone(), pos);
         Ok(())
@@ -281,11 +329,12 @@ impl PmCarryLedger {
     ) -> Result<Cash, PmAccountingError> {
         let mut pos: PmPosition = self.position(symbol)?;
         let credit = crate::carry::funding_credit(pos.perp_short_qty, mark, rate)?;
-        let um_usdt = add(self.state.um_usdt_balance.0, credit.0)?;
-        let usdt = add(self.state.cm_usdt_balance.0, um_usdt)?;
-        pos.funding_net = Cash(add(pos.funding_net.0, credit.0)?);
-        self.state.um_usdt_balance = Cash(um_usdt);
-        self.state.usdt_balance = Cash(usdt);
+        let wallets = Subwallets::new(
+            self.state.cm_usdt_balance.0,
+            checked_add(self.state.um_usdt_balance.0, credit.0)?,
+        )?;
+        pos.funding_net = Cash(checked_add(pos.funding_net.0, credit.0)?);
+        self.state.set_subwallets(wallets);
         self.state.positions.insert(symbol.clone(), pos);
         Ok(credit)
     }
@@ -298,8 +347,8 @@ impl PmCarryLedger {
             self.state.um_usdt_balance,
             amount,
         )?;
-        self.state.cm_usdt_balance = cm;
-        self.state.um_usdt_balance = um;
+        let wallets = Subwallets::new(cm.0, um.0)?;
+        self.state.set_subwallets(wallets);
         Ok(())
     }
 
@@ -311,8 +360,8 @@ impl PmCarryLedger {
             self.state.cm_usdt_balance,
             amount,
         )?;
-        self.state.cm_usdt_balance = cm;
-        self.state.um_usdt_balance = um;
+        let wallets = Subwallets::new(cm.0, um.0)?;
+        self.state.set_subwallets(wallets);
         Ok(())
     }
 
@@ -324,19 +373,13 @@ impl PmCarryLedger {
         let cm = self.state.cm_usdt_balance.0;
         let um = self.state.um_usdt_balance.0;
         if cm > 0 && um < 0 {
-            let need = i128::from(um)
-                .checked_neg()
-                .ok_or(PmAccountingError::Overflow)?;
-            let amt = Cash(fit_i64(i128::from(cm).min(need))?);
+            let amt = sweep_amount(cm, um)?;
             if amt.0 > 0 {
                 self.transfer_usdt_cm_to_um(amt)?;
             }
             Ok(amt)
         } else if um > 0 && cm < 0 {
-            let need = i128::from(cm)
-                .checked_neg()
-                .ok_or(PmAccountingError::Overflow)?;
-            let amt = Cash(fit_i64(i128::from(um).min(need))?);
+            let amt = sweep_amount(um, cm)?;
             if amt.0 > 0 {
                 self.transfer_usdt_um_to_cm(amt)?;
             }
@@ -389,14 +432,13 @@ impl PmCarryLedger {
             .ok_or(PmAccountingError::Overflow)?;
         let cm_charged = compound_interest(cm_debt, rate, hours)?;
         let um_charged = compound_interest(um_debt, rate, hours)?;
-        let total_charged = add(cm_charged, um_charged)?;
-        let cm_usdt = sub(self.state.cm_usdt_balance.0, cm_charged)?;
-        let um_usdt = sub(self.state.um_usdt_balance.0, um_charged)?;
-        let usdt = add(cm_usdt, um_usdt)?;
-        let paid = add(self.state.interest_paid.0, total_charged)?;
-        self.state.cm_usdt_balance = Cash(cm_usdt);
-        self.state.um_usdt_balance = Cash(um_usdt);
-        self.state.usdt_balance = Cash(usdt);
+        let total_charged = checked_add(cm_charged, um_charged)?;
+        let wallets = Subwallets::new(
+            checked_sub(self.state.cm_usdt_balance.0, cm_charged)?,
+            checked_sub(self.state.um_usdt_balance.0, um_charged)?,
+        )?;
+        let paid = checked_add(self.state.interest_paid.0, total_charged)?;
+        self.state.set_subwallets(wallets);
         self.state.interest_paid = Cash(paid);
         Ok(Cash(total_charged))
     }
@@ -414,7 +456,8 @@ impl PmCarryLedger {
     /// Sum over symbols of `ceil(short notional at perp mark * maint_margin_bps / 10_000)`.
     pub fn total_maint_margin(&self, marks: &PmMarks) -> Result<Cash, PmAccountingError> {
         let mut total = 0i128;
-        for (symbol, pos, spec) in self.open_positions() {
+        for entry in self.open_positions() {
+            let (symbol, pos, spec) = entry?;
             let (_, perp) = mark(marks, symbol)?;
             let scaled = product(pos.perp_short_qty.ticks(), perp.ticks())?
                 .checked_mul(i128::from(spec.maint_margin_bps))
@@ -453,7 +496,8 @@ impl PmCarryLedger {
         }
         let mut target = 0i128;
         let mut total = 0i128;
-        for (key, pos, _) in self.open_positions() {
+        for entry in self.open_positions() {
+            let (key, pos, _) = entry?;
             let (spot, perp) = mark(marks, key)?;
             let gross = product(pos.spot_qty.ticks(), spot.ticks())?
                 .checked_add(product(pos.perp_short_qty.ticks(), perp.ticks())?)
@@ -497,10 +541,18 @@ impl PmCarryLedger {
     }
 
     /// Positions holding spot or a short. Only these need marks.
-    fn open_positions(&self) -> impl Iterator<Item = (&Symbol, &PmPosition, &PmSymbolSpec)> {
+    fn open_positions(
+        &self,
+    ) -> impl Iterator<Item = Result<(&Symbol, &PmPosition, &PmSymbolSpec), PmAccountingError>>
+    {
         self.state.positions.iter().filter_map(|(symbol, pos)| {
             let open = pos.spot_qty.ticks() != 0 || pos.perp_short_qty.ticks() != 0;
-            open.then(|| (symbol, pos, &self.specs[symbol]))
+            open.then(|| {
+                self.specs
+                    .get(symbol)
+                    .map(|spec| (symbol, pos, spec))
+                    .ok_or(PmAccountingError::UnknownSymbol)
+            })
         })
     }
 
@@ -510,7 +562,8 @@ impl PmCarryLedger {
         haircut_bps: impl Fn(&PmSymbolSpec) -> i128,
     ) -> Result<Cash, PmAccountingError> {
         let mut total = i128::from(self.state.usdt_balance.0);
-        for (symbol, pos, spec) in self.open_positions() {
+        for entry in self.open_positions() {
+            let (symbol, pos, spec) = entry?;
             let (spot, perp) = mark(marks, symbol)?;
             let spot_scaled = product(pos.spot_qty.ticks(), spot.ticks())?
                 .checked_mul(haircut_bps(spec))
@@ -526,6 +579,13 @@ impl PmCarryLedger {
     }
 }
 
+fn sweep_amount(donor: i64, deficit: i64) -> Result<Cash, PmAccountingError> {
+    let need = i128::from(deficit)
+        .checked_neg()
+        .ok_or(PmAccountingError::Overflow)?;
+    Ok(Cash(fit_i64(i128::from(donor).min(need))?))
+}
+
 fn transfer(from: Cash, to: Cash, amount: Cash) -> Result<(Cash, Cash), PmAccountingError> {
     if amount.0 <= 0 {
         return Err(PmAccountingError::InvalidTransferAmount);
@@ -533,8 +593,8 @@ fn transfer(from: Cash, to: Cash, amount: Cash) -> Result<(Cash, Cash), PmAccoun
     if from.0 < amount.0 {
         return Err(PmAccountingError::InsufficientSubwalletBalance);
     }
-    let next_from = sub(from.0, amount.0)?;
-    let next_to = add(to.0, amount.0)?;
+    let next_from = checked_sub(from.0, amount.0)?;
+    let next_to = checked_add(to.0, amount.0)?;
     Ok((Cash(next_from), Cash(next_to)))
 }
 
@@ -579,35 +639,74 @@ fn mark(marks: &PmMarks, symbol: &Symbol) -> Result<(Price, Price), PmAccounting
         .ok_or(PmAccountingError::MissingMark)
 }
 
-fn notional(price: Price, qty_in: Qty, round_up: bool) -> Result<i64, PmAccountingError> {
-    let value = product(price.ticks(), qty_in.ticks())?;
-    Ok(fit_i64(round_against_trader(value, SCALE, round_up)?)?)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::carry::CarryAccountingError;
+    use crate::SimError;
 
-/// Floor `(value * part) / whole` without widening the already-scaled value.
-fn proportional(value: i128, part: i64, whole: i64) -> Result<i128, PmAccountingError> {
-    let (part, whole) = (i128::from(part), i128::from(whole));
-    (value / whole)
-        .checked_mul(part)
-        .and_then(|a| (value % whole).checked_mul(part).map(|r| (a, r)))
-        .and_then(|(a, r)| a.checked_add(r / whole))
-        .ok_or(PmAccountingError::Overflow)
-}
+    #[test]
+    fn explicit_error_conversions_preserve_variants() {
+        assert_eq!(
+            CarryAccountingError::from(SimError::ZeroQty),
+            CarryAccountingError::ZeroQuantity
+        );
+        assert_eq!(
+            PmAccountingError::from(SimError::ZeroQty),
+            PmAccountingError::ZeroQuantity
+        );
+        assert_eq!(
+            PmAccountingError::from(CarryAccountingError::NotShort),
+            PmAccountingError::NotShort
+        );
+        assert_eq!(
+            PmAccountingError::from(CarryAccountingError::InsufficientBtc),
+            PmAccountingError::InsufficientSpotQty
+        );
+    }
 
-fn product(a: i64, b: i64) -> Result<i128, PmAccountingError> {
-    i128::from(a)
-        .checked_mul(i128::from(b))
-        .ok_or(PmAccountingError::Overflow)
-}
-fn add(a: i64, b: i64) -> Result<i64, PmAccountingError> {
-    a.checked_add(b).ok_or(PmAccountingError::Overflow)
-}
-fn sub(a: i64, b: i64) -> Result<i64, PmAccountingError> {
-    a.checked_sub(b).ok_or(PmAccountingError::Overflow)
-}
-fn neg(a: i64) -> Result<i64, PmAccountingError> {
-    a.checked_neg().ok_or(PmAccountingError::Overflow)
-}
-fn qty(ticks: i64) -> Result<Qty, PmAccountingError> {
-    Qty::from_ticks(ticks).map_err(|_| PmAccountingError::Overflow)
+    #[test]
+    fn open_positions_returns_unknown_symbol_if_spec_missing() {
+        let btc = Symbol::new("BTCUSDT").unwrap();
+        let specs = BTreeMap::from([(
+            btc.clone(),
+            PmSymbolSpec {
+                symbol: btc.clone(),
+                collateral_ratio_bps: 9_500,
+                maint_margin_bps: 40,
+            },
+        )]);
+        let fees = PmFeeSchedule {
+            spot_taker_bps: FeeBps(10),
+            perp_maker_bps: FeeBps(2),
+            perp_taker_bps: FeeBps(5),
+            negative_usdt_hourly_rate: Ratio::from_ticks(500),
+        };
+        let mut ledger = PmCarryLedger::new(Cash(1_000_000_000), specs, fees).unwrap();
+        ledger
+            .apply_spot_fill(
+                &btc,
+                Side::Buy,
+                Qty::from_ticks(100_000_000).unwrap(),
+                Price::from_ticks(100_000_000).unwrap(),
+                Cash(0),
+            )
+            .unwrap();
+        ledger.specs.remove(&btc);
+        let marks = BTreeMap::from([(
+            btc.clone(),
+            (
+                Price::from_ticks(100_000_000).unwrap(),
+                Price::from_ticks(100_000_000).unwrap(),
+            ),
+        )]);
+        assert_eq!(
+            ledger.total_equity(&marks),
+            Err(PmAccountingError::UnknownSymbol)
+        );
+        assert_eq!(
+            ledger.total_maint_margin(&marks),
+            Err(PmAccountingError::UnknownSymbol)
+        );
+    }
 }
