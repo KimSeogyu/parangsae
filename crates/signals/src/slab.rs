@@ -1768,8 +1768,7 @@ fn populate_funding_features(
 
     // Strict negative streak ignoring 0.00% plateaus
     let mut streak = 0u16;
-    for i in (0..buf.reg_len).rev() {
-        let r = buf.reg_rate_ticks[i];
+    for &r in buf.reg_rate_ticks[..buf.reg_len].iter().rev() {
         if r == 0 {
             continue;
         }
@@ -1957,9 +1956,9 @@ fn populate_basis_features(
         let mut ema24 = buf.basis_bps[0];
         let a6 = 2.0 / 7.0;
         let a24 = 2.0 / 25.0;
-        for i in 1..n {
-            ema6 = a6 * buf.basis_bps[i] + (1.0 - a6) * ema6;
-            ema24 = a24 * buf.basis_bps[i] + (1.0 - a24) * ema24;
+        for &b in &buf.basis_bps[1..n] {
+            ema6 = a6 * b + (1.0 - a6) * ema6;
+            ema24 = a24 * b + (1.0 - a24) * ema24;
         }
         let sd = slab.basis_sd_7d_bps.unwrap_or(10.0).max(5.0);
         slab.premium_ema_cross_6_24 = Some((ema6 - ema24) / sd);
