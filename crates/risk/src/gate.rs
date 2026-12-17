@@ -6,6 +6,7 @@ use parangsae_core::instrument_spec::{
 };
 use parangsae_core::{Price, Qty, Side, Symbol, UtcMicros, SCALE};
 
+use crate::tradfi_gate::InstrumentRiskRule;
 use crate::types::*;
 
 /// Dispatch authority. There is deliberately no Clone, Copy, Default, or parser.
@@ -29,6 +30,34 @@ pub struct ApprovedOrder {
 }
 
 impl ApprovedOrder {
+    pub(crate) fn issue(
+        issuer: Arc<()>,
+        request: OrderRequest,
+        ticket: u64,
+        epoch: HaltEpoch,
+        issued_at: Mono,
+    ) -> Self {
+        Self {
+            issuer,
+            request,
+            ticket,
+            epoch,
+            issued_at,
+        }
+    }
+
+    pub(crate) fn issuer(&self) -> &Arc<()> {
+        &self.issuer
+    }
+
+    pub(crate) const fn ticket(&self) -> u64 {
+        self.ticket
+    }
+
+    pub(crate) fn into_request(self) -> OrderRequest {
+        self.request
+    }
+
     pub fn request(&self) -> &OrderRequest {
         &self.request
     }
@@ -95,6 +124,12 @@ struct RiskState {
     fills: BTreeMap<FillKey, FillReceipt>,
 }
 
+#[derive(Clone, Debug)]
+enum InstrumentPolicy {
+    BtcUsdtDatedTable,
+    TradFiRule(InstrumentRiskRule),
+}
+
 /// Owns the paper portfolio's risk authority. The accounting ledger remains in
 /// the owning execution engine; every context must report the same position.
 /// No mutable snapshot or public state restoration exists.
@@ -103,6 +138,7 @@ pub struct RiskGate {
     issuer: Arc<()>,
     limits: Limits,
     symbol: Symbol,
+    instrument_policy: InstrumentPolicy,
     initial_equity: i64,
     portfolio: RiskState,
 }
@@ -152,10 +188,34 @@ impl PreparedSettlement<'_> {
 
 impl RiskGate {
     pub fn new(limits: Limits, initial: InitialPortfolio, now: Mono) -> Result<Self, RiskError> {
-        if initial.symbol.as_str() != "BTCUSDT"
-            || initial.equity_ticks <= 0
-            || initial.valuation.ticks() == 0
-        {
+        if initial.symbol.as_str() != "BTCUSDT" {
+            return Err(RiskError::InvalidInitialState);
+        }
+        Self::build(limits, initial, now, InstrumentPolicy::BtcUsdtDatedTable)
+    }
+
+    /// Construct a single-symbol paper [`RiskGate`] bound to any validated TradFi
+    /// or crypto [`InstrumentRiskRule`] (e.g. `XAUUSDT`, `SPYUSDT`, `NVDAUSDT`).
+    pub fn new_for_symbol(
+        symbol: Symbol,
+        rule: InstrumentRiskRule,
+        limits: Limits,
+        initial: InitialPortfolio,
+        now: Mono,
+    ) -> Result<Self, RiskError> {
+        if rule.symbol() != &symbol || initial.symbol != symbol {
+            return Err(RiskError::InvalidInitialState);
+        }
+        Self::build(limits, initial, now, InstrumentPolicy::TradFiRule(rule))
+    }
+
+    fn build(
+        limits: Limits,
+        initial: InitialPortfolio,
+        now: Mono,
+        instrument_policy: InstrumentPolicy,
+    ) -> Result<Self, RiskError> {
+        if initial.equity_ticks <= 0 || initial.valuation.ticks() == 0 {
             return Err(RiskError::InvalidInitialState);
         }
         let state = RiskState {
@@ -181,9 +241,14 @@ impl RiskGate {
             issuer: Arc::new(()),
             limits,
             symbol: initial.symbol,
+            instrument_policy,
             initial_equity: initial.equity_ticks,
             portfolio: state,
         })
+    }
+
+    pub fn symbol(&self) -> &Symbol {
+        &self.symbol
     }
 
     pub const fn limits(&self) -> Limits {
@@ -234,7 +299,7 @@ impl RiskGate {
         let decision = self
             .validate_request(&request)
             .and_then(|()| allows(&self.portfolio, &request, *cx.mark.value(), self.limits))
-            .and_then(|()| instrument(&request, cx));
+            .and_then(|()| instrument(&self.instrument_policy, &request, cx));
         if let Err(error) = decision {
             self.record_refusal(request)?;
             return Err(error);
@@ -313,7 +378,7 @@ impl RiskGate {
                 return Err(RiskError::ExpiredApproval);
             }
             allows(&next, &approval.request, *cx.mark.value(), self.limits)?;
-            instrument(&approval.request, cx)
+            instrument(&self.instrument_policy, &approval.request, cx)
         });
         let record = next
             .orders
@@ -625,20 +690,27 @@ fn allows(
     check_envelope(bounds, mark, limits)
 }
 
-fn instrument(request: &OrderRequest, cx: &RiskContext<'_>) -> Result<(), RiskError> {
-    check_paper_order(
-        BTCUSDT_RULES,
-        PAPER_BLOCKED,
-        &PaperOrder {
-            symbol: request.symbol().as_str(),
-            at: UtcDateTime::from_micros(cx.decision.micros()),
-            price: Decimal::from_ticks(cx.mark.value().ticks()),
-            qty: Decimal::from_ticks(request.qty().ticks()),
-            market: true,
-            reduce_only: request.reduce_only(),
-        },
-    )
-    .map_err(|_| RiskError::InstrumentRules)
+fn instrument(
+    policy: &InstrumentPolicy,
+    request: &OrderRequest,
+    cx: &RiskContext<'_>,
+) -> Result<(), RiskError> {
+    match policy {
+        InstrumentPolicy::BtcUsdtDatedTable => check_paper_order(
+            BTCUSDT_RULES,
+            PAPER_BLOCKED,
+            &PaperOrder {
+                symbol: request.symbol().as_str(),
+                at: UtcDateTime::from_micros(cx.decision.micros()),
+                price: Decimal::from_ticks(cx.mark.value().ticks()),
+                qty: Decimal::from_ticks(request.qty().ticks()),
+                market: true,
+                reduce_only: request.reduce_only(),
+            },
+        )
+        .map_err(|_| RiskError::InstrumentRules),
+        InstrumentPolicy::TradFiRule(rule) => rule.validate_order(request, *cx.mark.value()),
+    }
 }
 
 fn check_retry(
