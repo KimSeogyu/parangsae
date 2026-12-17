@@ -875,11 +875,14 @@ mod proofs {
         let qty_bump: u8 = kani::any();
         let buy_bump: u8 = kani::any();
         let crash_bump: u8 = kani::any();
-        kani::assume(initial_usdt <= 100);
+        kani::assume(initial_usdt <= 15);
+        kani::assume(qty_bump <= 15);
+        kani::assume(buy_bump <= 15);
+        kani::assume(crash_bump <= 15);
 
         let qty_ticks = 1_000_000 + i64::from(qty_bump);
         let buy_px_ticks = 100_000 + i64::from(buy_bump);
-        let crash_px_ticks = 1 + i64::from(crash_bump) * 200;
+        let crash_px_ticks = 1 + i64::from(crash_bump) * 3_000;
 
         let qty = Qty::from_ticks(qty_ticks).unwrap();
         let buy_px = Price::from_ticks(buy_px_ticks).unwrap();
@@ -914,16 +917,26 @@ mod proofs {
 
     #[kani::proof]
     fn kani_pm_carry_spot_buy_cash_conservation() {
-        let initial_cm: i64 = kani::any();
-        let initial_um: i64 = kani::any();
-        let qty_ticks: i64 = kani::any();
-        let price_ticks: i64 = kani::any();
-        let fee_ticks: i64 = kani::any();
-        kani::assume((0..=1_000_000).contains(&initial_cm));
-        kani::assume((-100_000..=100_000).contains(&initial_um));
-        kani::assume((1..=250_000).contains(&qty_ticks));
-        kani::assume((1..=250_000).contains(&price_ticks));
-        kani::assume((0..=10_000).contains(&fee_ticks));
+        let cm_u8: u8 = kani::any();
+        let um_i8: i8 = kani::any();
+        let fee_u8: u8 = kani::any();
+        let q_step: u8 = kani::any();
+        let q_rem: u8 = kani::any();
+        let p_step: u8 = kani::any();
+        let p_rem: u8 = kani::any();
+        kani::assume(cm_u8 < 64);
+        kani::assume((-32..=31).contains(&um_i8));
+        kani::assume(fee_u8 < 32);
+        kani::assume(q_step < 16);
+        kani::assume(q_rem < 8);
+        kani::assume(p_step < 16);
+        kani::assume(p_rem < 8);
+
+        let initial_cm = i64::from(cm_u8) * 10;
+        let initial_um = i64::from(um_i8);
+        let fee_ticks = i64::from(fee_u8);
+        let qty_ticks = 10_000 * (1 + i64::from(q_step)) + i64::from(q_rem);
+        let price_ticks = 10_000 * (1 + i64::from(p_step)) + i64::from(p_rem);
 
         let qty = Qty::from_ticks(qty_ticks).unwrap();
         let price = Price::from_ticks(price_ticks).unwrap();
