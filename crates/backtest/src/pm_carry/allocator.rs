@@ -9,6 +9,7 @@ use parangsae_core::pm_universe::{quantize_hedge_qty, PmSymbolRule, PmUniverseEr
 use parangsae_core::{Price, Qty, Ratio, UtcMicros, SCALE};
 use parangsae_sim::Cash;
 
+use super::math::BPS;
 use super::PmSimError;
 use crate::FundingStamp;
 
@@ -17,7 +18,6 @@ pub(crate) const HOURS_PER_YEAR: i128 = 365 * 24;
 pub(crate) const LOW_FUNDING_WINDOW_US: i64 = 30 * 24 * HOUR_US;
 /// Prereg section 8 G4 threshold: 5% APR at `10^8` scale (`0.05 * 10^8`).
 pub(crate) const LOW_FUNDING_THRESHOLD_APR_TICKS: i128 = 5_000_000;
-const BPS: i128 = 10_000;
 
 /// One grid point of the PM1 rule plus its fixed pins.
 ///
@@ -184,6 +184,15 @@ pub(crate) fn median_i128(values: &mut [i128]) -> Option<i128> {
     }
 }
 
+/// Checks `trailing * H_min / window >= k * C_rt` using exact integer cross-multiplication.
+pub(super) fn funding_meets_hurdle(cfg: &PmCarryStrategyConfig, signal: &FundingSignal) -> bool {
+    let income = i128::from(signal.trailing_sum.ticks()) * i128::from(cfg.min_hold_hours) * BPS;
+    let hurdle = i128::from(cfg.entry_cost_multiple_bps)
+        * i128::from(cfg.c_rt.ticks())
+        * i128::from(cfg.trailing_funding_window_hours);
+    income >= hurdle
+}
+
 /// Prereg section 5 entry test for a flat symbol:
 /// the latest visible rate is positive, it is a newer settlement than the one
 /// seen at the last exit, and `trailing * H_min / window >= k * C_rt`.
@@ -201,11 +210,7 @@ pub(super) fn entry_eligible(
     if last_exit_settlement.is_some_and(|seen| latest.funding_time <= seen) {
         return false;
     }
-    let income = i128::from(signal.trailing_sum.ticks()) * i128::from(cfg.min_hold_hours) * BPS;
-    let hurdle = i128::from(cfg.entry_cost_multiple_bps)
-        * i128::from(cfg.c_rt.ticks())
-        * i128::from(cfg.trailing_funding_window_hours);
-    income >= hurdle
+    funding_meets_hurdle(cfg, signal)
 }
 
 /// Held at least `H_min` hours and the last `p` visible settlements are nonpositive.

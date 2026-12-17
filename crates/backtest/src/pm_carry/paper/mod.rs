@@ -1,0 +1,906 @@
+//! Live public-market paper trading session for PM1 multi-symbol carry.
+//!
+//! Drives the real [`PmCarryEngine`] (with [`PmRiskGate`], [`PmCarryLedger`],
+//! and 2-leg Maker-Taker slice FSM) from parsed Binance Spot and USD-M public
+//! market snapshots. Never submits any exchange order, reads no API keys, and
+//! performs zero network or filesystem I/O inside this module.
+
+mod format;
+mod verify;
+mod wire;
+
+use std::collections::BTreeMap;
+
+use parangsae_core::pm_universe::{quantize_maker_price, PmSymbolRule, PmUniverse};
+use parangsae_core::{notional, Price, Qty, Ratio, Side, Symbol, UtcMicros, SCALE};
+use parangsae_execution::papi::{ShadowClock, ShadowJournalRecord, ShadowMarketEvent};
+use parangsae_execution::pm_carry::{
+    CarryIntent, HedgePolicy, PhaseTag, PmCarryEngine, PmExecError, SlicePhase,
+};
+use parangsae_execution::Mono;
+use parangsae_risk::pm_gate::{PmHaltCause, PmRiskGate, PmRiskLimits, PmRiskMode};
+use parangsae_sim::pm_carry::{PmCarryLedger, PmMarks, PmMmr, PmSymbolSpec};
+use parangsae_sim::{round_against_trader, Cash};
+
+pub use format::{PaperStatusSnapshot, PaperSymbolStatus};
+pub use verify::{verify_passing_report_json, StrategyProvenance};
+pub use wire::{
+    parse_book_tickers, parse_funding_history, parse_premium_index, parse_server_time_ms,
+    LiveMarkFunding, LiveQuote,
+};
+
+use super::allocator::{
+    entry_qty, exit_due, funding_meets_hurdle, funding_signal, target_notional, FundingSignal,
+    PmCarryStrategyConfig,
+};
+use super::math::{
+    haircut_collateral_ratio_bps, pm_fee_schedule, slipped_price, BPS, DD_HALT_BPS, DD_UNWIND_BPS,
+    MMR_HALT_BPS, MMR_UNWIND_BPS,
+};
+use super::sim::PmCostModel;
+use crate::FundingStamp;
+
+const HOUR_MS: u64 = 3_600_000;
+const SCALE_I64: i64 = 100_000_000;
+
+/// Explicit reason why a symbol did not quote a new carry entry on a poll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryBlockReason {
+    RiskModeNotNormal,
+    AlreadyHeld,
+    SliceActive,
+    NoFundingHistory,
+    LatestFundingNonPositive,
+    SameSettlementCooldown,
+    FundingBelowHurdle,
+    BasisBelowFloor {
+        entry_basis_bps: i64,
+        min_entry_basis_bps: i64,
+    },
+}
+
+impl EntryBlockReason {
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::RiskModeNotNormal => "RISK_MODE_NOT_NORMAL",
+            Self::AlreadyHeld => "ALREADY_HELD",
+            Self::SliceActive => "SLICE_ACTIVE",
+            Self::NoFundingHistory => "NO_FUNDING_HISTORY",
+            Self::LatestFundingNonPositive => "LATEST_FUNDING_NONPOSITIVE",
+            Self::SameSettlementCooldown => "SAME_SETTLEMENT_COOLDOWN",
+            Self::FundingBelowHurdle => "FUNDING_BELOW_HURDLE",
+            Self::BasisBelowFloor { .. } => "BASIS_BELOW_FLOOR",
+        }
+    }
+}
+
+/// Configuration for [`PmPaperSession`]. Has no silent strategy default.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmPaperConfig {
+    pub symbols: Vec<Symbol>,
+    pub initial_usdt: Cash,
+    pub strategy: PmCarryStrategyConfig,
+    pub costs: PmCostModel,
+    pub heartbeat_timeout_us: u64,
+    pub provenance: StrategyProvenance,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RestingPaperMaker {
+    intent: CarryIntent,
+    qty: Qty,
+    limit: Price,
+    deadline_mono: Mono,
+    exit_settlement: Option<UtcMicros>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PositionHoldState {
+    Flat {
+        last_exit_settlement: Option<UtcMicros>,
+    },
+    Held {
+        since: UtcMicros,
+    },
+}
+
+impl PositionHoldState {
+    const fn held_since(self) -> Option<UtcMicros> {
+        match self {
+            Self::Held { since } => Some(since),
+            Self::Flat { .. } => None,
+        }
+    }
+
+    const fn last_exit_settlement(self) -> Option<UtcMicros> {
+        match self {
+            Self::Flat {
+                last_exit_settlement,
+            } => last_exit_settlement,
+            Self::Held { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PaperSymbolState {
+    rule: PmSymbolRule,
+    funding_history: Vec<FundingStamp>,
+    last_settled_funding_ts: Option<UtcMicros>,
+    hold_state: PositionHoldState,
+    resting_maker: Option<RestingPaperMaker>,
+    latest_quote: LiveQuote,
+    maker_quotes_placed: u64,
+    maker_quotes_filled: u64,
+    maker_quotes_timed_out: u64,
+    spot_hedges_filled: u64,
+    funding_settlements_applied: u64,
+}
+
+/// Output of one live poll cycle.
+#[derive(Clone, Debug)]
+pub struct PaperTickOutcome {
+    pub status: PaperStatusSnapshot,
+    pub wal_records: Vec<ShadowJournalRecord>,
+    pub events: Vec<String>,
+}
+
+/// Live paper trading driver wrapping [`PmCarryEngine`].
+#[derive(Debug)]
+pub struct PmPaperSession {
+    cfg: PmPaperConfig,
+    engine: PmCarryEngine,
+    states: BTreeMap<Symbol, PaperSymbolState>,
+    last_feed_mono: Mono,
+    last_interest_hour: u64,
+    tick_count: u64,
+}
+
+impl PmPaperSession {
+    pub fn new(
+        cfg: PmPaperConfig,
+        initial_quotes: &BTreeMap<Symbol, LiveQuote>,
+        initial_funding: BTreeMap<Symbol, Vec<FundingStamp>>,
+        now_mono: Mono,
+        now_utc_ms: u64,
+    ) -> Result<Self, String> {
+        cfg.strategy
+            .validate()
+            .map_err(|err| format!("invalid strategy config: {err}"))?;
+        if cfg.initial_usdt.0 <= 0 {
+            return Err("initial_usdt must be positive".to_owned());
+        }
+        if cfg.symbols.is_empty() {
+            return Err("at least one symbol is required".to_owned());
+        }
+        let whitelist = PmUniverse::default_large_cap_whitelist()
+            .map_err(|err| format!("whitelist error: {err}"))?;
+        let mut rules = Vec::with_capacity(cfg.symbols.len());
+        let mut specs = BTreeMap::new();
+        let mut marks: PmMarks = BTreeMap::new();
+        let mut slice_caps = BTreeMap::new();
+        let mut states = BTreeMap::new();
+
+        let max_slice_notional =
+            i128::from(cfg.initial_usdt.0) * i128::from(cfg.strategy.max_symbol_weight_bps) / BPS;
+        let max_slice_notional_ticks =
+            i64::try_from(max_slice_notional.max(1_000 * i128::from(SCALE_I64)))
+                .map_err(|_| "max slice notional overflow".to_owned())?;
+
+        for symbol in &cfg.symbols {
+            let rule = whitelist
+                .rule(symbol)
+                .ok_or_else(|| format!("{symbol} is not in PM large-cap whitelist"))?
+                .clone();
+            let quote = *initial_quotes
+                .get(symbol)
+                .ok_or_else(|| format!("missing initial quote for {symbol}"))?;
+            let spot_mid = quote.spot_mid()?;
+            specs.insert(
+                symbol.clone(),
+                PmSymbolSpec {
+                    symbol: symbol.clone(),
+                    collateral_ratio_bps: haircut_collateral_ratio_bps(rule.collateral_ratio_bps),
+                    maint_margin_bps: rule.maint_margin_bps,
+                },
+            );
+            marks.insert(symbol.clone(), (spot_mid, quote.mark_price));
+
+            // Allow a single slice up to 2x max_slice_notional at current mark so
+            // price swings never block legitimate exits.
+            let cap_raw = (i128::from(max_slice_notional_ticks) * 2 * SCALE)
+                / i128::from(quote.mark_price.ticks());
+            let cap_ticks = i64::try_from(cap_raw.max(i128::from(rule.perp_step_size.ticks())))
+                .map_err(|_| format!("{symbol} slice cap overflow"))?;
+            let cap_qty =
+                Qty::from_ticks(cap_ticks).map_err(|err| format!("{symbol} slice cap: {err}"))?;
+            slice_caps.insert(symbol.clone(), cap_qty);
+
+            let mut history = initial_funding.get(symbol).cloned().unwrap_or_default();
+            history.sort_by_key(|s| s.funding_time);
+            history.dedup_by_key(|s| s.funding_time);
+            let last_settled_funding_ts = history.last().map(|s| s.funding_time);
+
+            states.insert(
+                symbol.clone(),
+                PaperSymbolState {
+                    rule: rule.clone(),
+                    funding_history: history,
+                    last_settled_funding_ts,
+                    hold_state: PositionHoldState::Flat {
+                        last_exit_settlement: None,
+                    },
+                    resting_maker: None,
+                    latest_quote: quote,
+                    maker_quotes_placed: 0,
+                    maker_quotes_filled: 0,
+                    maker_quotes_timed_out: 0,
+                    spot_hedges_filled: 0,
+                    funding_settlements_applied: 0,
+                },
+            );
+            rules.push(rule);
+        }
+
+        let fees = pm_fee_schedule(cfg.costs.negative_usdt_hourly_rate);
+        let ledger = PmCarryLedger::new(cfg.initial_usdt, specs, fees)
+            .map_err(|err| format!("ledger init: {err:?}"))?;
+        let limits = PmRiskLimits {
+            uni_mmr_delever_bps: MMR_HALT_BPS,
+            uni_mmr_emergency_bps: MMR_UNWIND_BPS,
+            drawdown_delever_bps: DD_HALT_BPS,
+            drawdown_emergency_bps: DD_UNWIND_BPS,
+            max_symbol_weight_bps: cfg.strategy.max_symbol_weight_bps,
+            min_usdt_buffer_bps: i64::from(cfg.strategy.min_usdt_buffer_bps),
+            max_slice_notional_ticks,
+        };
+        let gate = PmRiskGate::new(limits, cfg.initial_usdt.0)
+            .map_err(|err| format!("risk gate init: {err:?}"))?;
+        let universe = PmUniverse::new(rules).map_err(|err| format!("universe init: {err}"))?;
+        let engine = PmCarryEngine::new(
+            HedgePolicy::default(),
+            slice_caps,
+            ledger,
+            gate,
+            universe,
+            marks,
+            now_mono,
+        )
+        .map_err(|err| format!("engine init: {err:?}"))?;
+
+        Ok(Self {
+            cfg,
+            engine,
+            states,
+            last_feed_mono: now_mono,
+            last_interest_hour: now_utc_ms / HOUR_MS,
+            tick_count: 0,
+        })
+    }
+
+    pub const fn engine(&self) -> &PmCarryEngine {
+        &self.engine
+    }
+
+    pub fn export_trace_jsonl(&self) -> Result<String, String> {
+        self.engine
+            .export_trace_jsonl()
+            .map_err(|err| format!("trace export: {err}"))
+    }
+
+    /// Processes one fresh live public-market poll snapshot.
+    pub fn on_poll(
+        &mut self,
+        quotes: &BTreeMap<Symbol, LiveQuote>,
+        fresh_funding: &BTreeMap<Symbol, Vec<FundingStamp>>,
+        now_mono: Mono,
+        now_utc_ms: u64,
+    ) -> Result<PaperTickOutcome, String> {
+        self.tick_count = self.tick_count.saturating_add(1);
+        let mut wal_records = Vec::new();
+        let mut events = Vec::new();
+        let now_us = utc_ms_to_micros(now_utc_ms)?;
+
+        // 1. Update marks & BookTicker quotes on the engine and record WAL frames.
+        let symbols = self.cfg.symbols.clone();
+        for symbol in &symbols {
+            let quote = *quotes
+                .get(symbol)
+                .ok_or_else(|| format!("missing poll quote for {symbol}"))?;
+            let spot_mid = quote.spot_mid()?;
+            self.engine
+                .on_mark(symbol, spot_mid, quote.mark_price, now_mono)
+                .map_err(|err| format!("on_mark({symbol}): {err:?}"))?;
+            self.state_mut(symbol)?.latest_quote = quote;
+            wal_records.push(ShadowJournalRecord::MarketEvent {
+                event: ShadowMarketEvent::BookTicker {
+                    symbol: symbol.clone(),
+                    spot_bid: quote.spot_bid,
+                    spot_ask: quote.spot_ask,
+                    perp_bid: quote.perp_bid,
+                    perp_ask: quote.perp_ask,
+                    now: now_mono,
+                },
+                utc_ms: now_utc_ms,
+            });
+            wal_records.push(ShadowJournalRecord::MarketEvent {
+                event: ShadowMarketEvent::MarkPrice {
+                    symbol: symbol.clone(),
+                    spot_mark: spot_mid,
+                    perp_mark: quote.mark_price,
+                    now: now_mono,
+                },
+                utc_ms: now_utc_ms,
+            });
+        }
+        self.last_feed_mono = now_mono;
+        wal_records.push(ShadowJournalRecord::Heartbeat { now: now_mono });
+
+        // 2. Apply any newly settled funding rows idempotently (deduplicated by funding_time).
+        for symbol in &symbols {
+            let Some(rows) = fresh_funding.get(symbol) else {
+                continue;
+            };
+            let mut newly_settled = Vec::new();
+            {
+                let st = self.state_mut(symbol)?;
+                for stamp in rows {
+                    if st
+                        .last_settled_funding_ts
+                        .is_none_or(|last| stamp.funding_time > last)
+                    {
+                        st.funding_history.push(*stamp);
+                        st.last_settled_funding_ts = Some(stamp.funding_time);
+                        newly_settled.push(*stamp);
+                    }
+                }
+                if !newly_settled.is_empty() {
+                    st.funding_history.sort_by_key(|s| s.funding_time);
+                    st.funding_history.dedup_by_key(|s| s.funding_time);
+                }
+            }
+            for stamp in newly_settled {
+                self.engine
+                    .on_funding(symbol, stamp.rate, now_mono)
+                    .map_err(|err| format!("on_funding({symbol}): {err:?}"))?;
+                self.state_mut(symbol)?.funding_settlements_applied += 1;
+                wal_records.push(ShadowJournalRecord::MarketEvent {
+                    event: ShadowMarketEvent::Funding {
+                        symbol: symbol.clone(),
+                        rate: stamp.rate,
+                        now: now_mono,
+                    },
+                    utc_ms: now_utc_ms,
+                });
+                events.push(format!(
+                    "FUNDING_SETTLED {symbol} rate_ticks={} funding_time_us={}",
+                    stamp.rate.ticks(),
+                    stamp.funding_time.micros()
+                ));
+            }
+        }
+
+        // 3. Accrue sub-wallet borrow interest whenever a UTC hour boundary passes.
+        let current_hour = now_utc_ms / HOUR_MS;
+        if current_hour > self.last_interest_hour {
+            let delta = u32::try_from(current_hour - self.last_interest_hour)
+                .map_err(|_| "interest hours overflow".to_owned())?;
+            let before = self.engine.ledger().state().interest_paid;
+            self.engine
+                .on_interest_hours(delta, now_mono)
+                .map_err(|err| format!("on_interest_hours({delta}): {err:?}"))?;
+            self.last_interest_hour = current_hour;
+            let after = self.engine.ledger().state().interest_paid;
+            if after.0 > before.0 {
+                let charged = after
+                    .0
+                    .checked_sub(before.0)
+                    .ok_or_else(|| "interest delta overflow".to_owned())?;
+                events.push(format!(
+                    "INTEREST_ACCRUED hours={delta} charged_ticks={charged}"
+                ));
+            }
+        }
+
+        // 4. Advance any resting Post-Only paper maker orders against live book ticks.
+        self.process_resting_makers(now_mono, now_us, &mut events)?;
+
+        // 5. Evaluate PM1 entries and exits for Idle symbols.
+        self.evaluate_strategy(now_mono, now_us, &mut events)?;
+
+        wal_records.push(ShadowJournalRecord::Tick {
+            clock: ShadowClock::new(now_mono, now_utc_ms),
+        });
+        let status = self.status(now_utc_ms)?;
+        Ok(PaperTickOutcome {
+            status,
+            wal_records,
+            events,
+        })
+    }
+
+    /// Invoked when live polling fails or stalls; enforces the 15-second watchdog.
+    pub fn on_feed_error(
+        &mut self,
+        now_mono: Mono,
+        now_utc_ms: u64,
+    ) -> Result<(bool, PaperStatusSnapshot), String> {
+        let elapsed = now_mono
+            .micros()
+            .saturating_sub(self.last_feed_mono.micros());
+        let mut halted_now = false;
+        if elapsed > self.cfg.heartbeat_timeout_us
+            && !matches!(self.engine.risk_mode(), PmRiskMode::Halted(_))
+        {
+            self.engine
+                .latch_halt(PmHaltCause::ExternalWatchdog, now_mono)
+                .map_err(|err| format!("watchdog latch_halt: {err:?}"))?;
+            let symbols = self.cfg.symbols.clone();
+            for symbol in &symbols {
+                if self.state(symbol)?.resting_maker.is_some() {
+                    let phase = self
+                        .engine
+                        .phase(symbol)
+                        .ok_or_else(|| format!("missing engine phase for {symbol}"))?;
+                    // `latch_halt` cancels open makers via `cancel_all`; only cancel
+                    // explicitly if the engine still reports an open maker, and
+                    // propagate any real error rather than discarding it.
+                    if phase.has_open_maker() {
+                        self.engine
+                            .on_maker_canceled(symbol, now_mono)
+                            .map_err(|err| {
+                                format!("watchdog on_maker_canceled({symbol}): {err:?}")
+                            })?;
+                    }
+                    let st = self.state_mut(symbol)?;
+                    st.resting_maker = None;
+                    st.maker_quotes_timed_out += 1;
+                }
+            }
+            halted_now = true;
+        }
+        Ok((halted_now, self.status(now_utc_ms)?))
+    }
+
+    fn state(&self, symbol: &Symbol) -> Result<&PaperSymbolState, String> {
+        self.states
+            .get(symbol)
+            .ok_or_else(|| format!("missing paper state for {symbol}"))
+    }
+
+    fn state_mut(&mut self, symbol: &Symbol) -> Result<&mut PaperSymbolState, String> {
+        self.states
+            .get_mut(symbol)
+            .ok_or_else(|| format!("missing paper state for {symbol}"))
+    }
+
+    fn phase_tag(&self, symbol: &Symbol) -> PhaseTag {
+        self.engine
+            .phase(symbol)
+            .map(SlicePhase::tag)
+            .unwrap_or(PhaseTag::Idle)
+    }
+
+    fn process_resting_makers(
+        &mut self,
+        now_mono: Mono,
+        now_us: UtcMicros,
+        events: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let symbols = self.cfg.symbols.clone();
+        for symbol in symbols {
+            let (maker, quote) = {
+                let st = self.state(&symbol)?;
+                let Some(maker) = st.resting_maker else {
+                    continue;
+                };
+                (maker, st.latest_quote)
+            };
+            let crossed = match maker.intent {
+                CarryIntent::OpenCarry => quote.perp_bid > maker.limit,
+                CarryIntent::ReduceCarry => quote.perp_ask < maker.limit,
+            };
+            if crossed {
+                let perp_fee = fee_usdt(maker.qty, maker.limit, self.cfg.costs.perp_maker_fee)?;
+                self.engine
+                    .on_perp_fill(&symbol, maker.qty, maker.limit, perp_fee, now_mono)
+                    .map_err(|err| format!("on_perp_fill({symbol}): {err:?}"))?;
+                let spot_side = maker.intent.spot_side();
+                let spot_base = match spot_side {
+                    Side::Buy => quote.spot_ask,
+                    Side::Sell => quote.spot_bid,
+                };
+                let spot_fill_px =
+                    slipped_price(spot_base, self.cfg.costs.taker_slippage, spot_side)
+                        .map_err(|err| format!("slipped price({symbol}): {err}"))?;
+                let spot_fee = fee_usdt(maker.qty, spot_fill_px, self.cfg.costs.spot_taker_fee)?;
+                self.engine
+                    .on_spot_ioc_report(&symbol, maker.qty, spot_fill_px, spot_fee, now_mono)
+                    .map_err(|err| format!("on_spot_ioc_report({symbol}): {err:?}"))?;
+
+                let st = self.state_mut(&symbol)?;
+                st.resting_maker = None;
+                st.maker_quotes_filled += 1;
+                st.spot_hedges_filled += 1;
+                st.hold_state = match maker.intent {
+                    CarryIntent::OpenCarry => PositionHoldState::Held { since: now_us },
+                    CarryIntent::ReduceCarry => PositionHoldState::Flat {
+                        last_exit_settlement: maker.exit_settlement,
+                    },
+                };
+                events.push(format!(
+                    "MAKER_FILLED_AND_HEDGED {symbol} intent={:?} qty_ticks={} perp_px={} spot_px={}",
+                    maker.intent,
+                    maker.qty.ticks(),
+                    maker.limit.ticks(),
+                    spot_fill_px.ticks()
+                ));
+            } else if now_mono >= maker.deadline_mono {
+                self.engine
+                    .on_maker_canceled(&symbol, now_mono)
+                    .map_err(|err| format!("on_maker_canceled({symbol}): {err:?}"))?;
+                let st = self.state_mut(&symbol)?;
+                st.resting_maker = None;
+                st.maker_quotes_timed_out += 1;
+                events.push(format!(
+                    "MAKER_TIMED_OUT {symbol} intent={:?} limit_ticks={}",
+                    maker.intent,
+                    maker.limit.ticks()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn dispatch_paper_slice(
+        &mut self,
+        symbol: &Symbol,
+        intent: CarryIntent,
+        qty: Qty,
+        limit: Price,
+        now_mono: Mono,
+        exit_settlement: Option<UtcMicros>,
+    ) -> Result<Result<(Qty, Price), PmExecError>, String> {
+        let prepared = match self.engine.prepare_slice(symbol, intent, qty, limit) {
+            Ok(prepared) => prepared,
+            Err(err) => return Ok(Err(err)),
+        };
+        let approved_qty = prepared.qty();
+        let approved_limit = prepared.limit_price();
+        let label = match intent {
+            CarryIntent::OpenCarry => "entry",
+            CarryIntent::ReduceCarry => "exit",
+        };
+        self.engine
+            .dispatch_slice(prepared)
+            .map_err(|err| format!("dispatch {label}({symbol}): {err:?}"))?;
+        let deadline = Mono::from_micros(
+            now_mono
+                .micros()
+                .saturating_add(self.cfg.strategy.maker_timeout_us),
+        );
+        let st_mut = self.state_mut(symbol)?;
+        st_mut.resting_maker = Some(RestingPaperMaker {
+            intent,
+            qty: approved_qty,
+            limit: approved_limit,
+            deadline_mono: deadline,
+            exit_settlement,
+        });
+        st_mut.maker_quotes_placed += 1;
+        Ok(Ok((approved_qty, approved_limit)))
+    }
+
+    fn evaluate_strategy(
+        &mut self,
+        now_mono: Mono,
+        now_us: UtcMicros,
+        events: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let risk_mode = self.engine.risk_mode();
+        let symbols = self.cfg.symbols.clone();
+        let mut entrants: Vec<Symbol> = Vec::new();
+
+        for symbol in &symbols {
+            if is_active_slice(self.phase_tag(symbol)) {
+                continue;
+            }
+            let pos = self
+                .engine
+                .ledger()
+                .state()
+                .positions
+                .get(symbol)
+                .copied()
+                .ok_or_else(|| format!("missing position for {symbol}"))?;
+            let st = self.state(symbol)?;
+            let signal = funding_signal(
+                &st.funding_history,
+                now_us,
+                self.cfg.strategy.window_us(),
+                self.cfg.strategy.negative_exit_persistence,
+            )
+            .map_err(|err| format!("funding_signal({symbol}): {err}"))?;
+
+            let is_held = pos.perp_short_qty.ticks() > 0;
+            if is_held {
+                let risk_exit = !matches!(risk_mode, PmRiskMode::Normal);
+                let funding_exit = st
+                    .hold_state
+                    .held_since()
+                    .is_some_and(|since| exit_due(&self.cfg.strategy, &signal, since, now_us));
+                if risk_exit || funding_exit {
+                    let limit = quantize_maker_price(
+                        st.latest_quote.perp_bid,
+                        st.rule.perp_tick_size,
+                        Side::Buy,
+                    )
+                    .map_err(|err| format!("exit maker price({symbol}): {err}"))?;
+                    let qty = pos.perp_short_qty.min(pos.spot_qty);
+                    if qty.ticks() > 0 {
+                        match self.dispatch_paper_slice(
+                            symbol,
+                            CarryIntent::ReduceCarry,
+                            qty,
+                            limit,
+                            now_mono,
+                            signal.latest.map(|s| s.funding_time),
+                        )? {
+                            Ok((approved_qty, approved_limit)) => {
+                                events.push(format!(
+                                    "EXIT_QUOTED {symbol} qty_ticks={} limit_ticks={} reason={}",
+                                    approved_qty.ticks(),
+                                    approved_limit.ticks(),
+                                    if risk_exit { "RISK_RAIL" } else { "FUNDING" }
+                                ));
+                            }
+                            Err(err) => {
+                                events.push(format!("EXIT_SKIPPED {symbol} err={err:?}"));
+                            }
+                        }
+                    }
+                }
+            } else if self.entry_block_reasons(symbol, st, &signal).is_empty() {
+                entrants.push(symbol.clone());
+            }
+        }
+
+        if entrants.is_empty() {
+            return Ok(());
+        }
+
+        let n_universe = u32::try_from(self.cfg.symbols.len().max(1))
+            .map_err(|_| "universe count overflow".to_owned())?;
+        let n_new =
+            u32::try_from(entrants.len()).map_err(|_| "entrant count overflow".to_owned())?;
+        let equity = self
+            .engine
+            .ledger()
+            .total_equity(self.engine.marks())
+            .map_err(|err| format!("total_equity: {err:?}"))?;
+        let usdt = self.engine.ledger().state().usdt_balance;
+        let leg_notional = target_notional(&self.cfg.strategy, equity, usdt, n_universe, n_new)
+            .map_err(|err| format!("target_notional: {err}"))?;
+
+        for symbol in entrants {
+            let (limit, qty) = {
+                let st = self.state(&symbol)?;
+                let limit = quantize_maker_price(
+                    st.latest_quote.perp_ask,
+                    st.rule.perp_tick_size,
+                    Side::Sell,
+                )
+                .map_err(|err| format!("entry maker price({symbol}): {err}"))?;
+                let Some(qty) =
+                    entry_qty(leg_notional, limit, st.latest_quote.mark_price, &st.rule)
+                        .map_err(|err| format!("entry_qty({symbol}): {err}"))?
+                else {
+                    continue;
+                };
+                (limit, qty)
+            };
+            match self.dispatch_paper_slice(
+                &symbol,
+                CarryIntent::OpenCarry,
+                qty,
+                limit,
+                now_mono,
+                None,
+            )? {
+                Ok((approved_qty, approved_limit)) => {
+                    events.push(format!(
+                        "ENTRY_QUOTED {symbol} qty_ticks={} limit_ticks={}",
+                        approved_qty.ticks(),
+                        approved_limit.ticks()
+                    ));
+                }
+                Err(err) => {
+                    events.push(format!("ENTRY_REFUSED {symbol} err={err:?}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Single source of truth for both entry gating and status diagnostics.
+    fn entry_block_reasons(
+        &self,
+        symbol: &Symbol,
+        st: &PaperSymbolState,
+        sig: &FundingSignal,
+    ) -> Vec<EntryBlockReason> {
+        let mut reasons = Vec::new();
+        if !matches!(self.engine.risk_mode(), PmRiskMode::Normal) {
+            reasons.push(EntryBlockReason::RiskModeNotNormal);
+        }
+        if is_active_slice(self.phase_tag(symbol)) {
+            reasons.push(EntryBlockReason::SliceActive);
+        }
+        if self
+            .engine
+            .ledger()
+            .state()
+            .positions
+            .get(symbol)
+            .is_some_and(|p| p.perp_short_qty.ticks() > 0)
+        {
+            reasons.push(EntryBlockReason::AlreadyHeld);
+        }
+        match sig.latest {
+            None => reasons.push(EntryBlockReason::NoFundingHistory),
+            Some(latest) => {
+                let nonpositive = latest.rate.ticks() <= 0;
+                if nonpositive {
+                    reasons.push(EntryBlockReason::LatestFundingNonPositive);
+                }
+                let on_cooldown = st
+                    .hold_state
+                    .last_exit_settlement()
+                    .is_some_and(|seen| latest.funding_time <= seen);
+                if on_cooldown {
+                    reasons.push(EntryBlockReason::SameSettlementCooldown);
+                }
+                if !nonpositive && !on_cooldown && !funding_meets_hurdle(&self.cfg.strategy, sig) {
+                    reasons.push(EntryBlockReason::FundingBelowHurdle);
+                }
+            }
+        }
+        let basis_bps = st.latest_quote.entry_basis_bps();
+        if basis_bps < self.cfg.strategy.min_entry_basis_bps {
+            reasons.push(EntryBlockReason::BasisBelowFloor {
+                entry_basis_bps: basis_bps,
+                min_entry_basis_bps: self.cfg.strategy.min_entry_basis_bps,
+            });
+        }
+        reasons
+    }
+
+    pub fn status(&self, now_utc_ms: u64) -> Result<PaperStatusSnapshot, String> {
+        let now_us = utc_ms_to_micros(now_utc_ms)?;
+        let ledger = self.engine.ledger();
+        let marks = self.engine.marks();
+        let total_equity = ledger
+            .total_equity(marks)
+            .map_err(|err| format!("total_equity: {err:?}"))?;
+        let adjusted_equity = ledger
+            .adjusted_equity(marks)
+            .map_err(|err| format!("adjusted_equity: {err:?}"))?;
+        let uni_mmr_bps = match ledger
+            .uni_mmr(marks)
+            .map_err(|err| format!("uni_mmr: {err:?}"))?
+        {
+            PmMmr::NoMarginRequired => None,
+            PmMmr::RatioBps(bps) => Some(bps),
+        };
+        let state = ledger.state();
+        let mut total_funding_net_ticks = 0i64;
+        let mut total_fees_paid_ticks = 0i64;
+        let mut symbols = Vec::with_capacity(self.cfg.symbols.len());
+        for symbol in &self.cfg.symbols {
+            let pos = state
+                .positions
+                .get(symbol)
+                .copied()
+                .ok_or_else(|| format!("missing position {symbol}"))?;
+            total_funding_net_ticks = total_funding_net_ticks
+                .checked_add(pos.funding_net.0)
+                .ok_or_else(|| "funding sum overflow".to_owned())?;
+            total_fees_paid_ticks = total_fees_paid_ticks
+                .checked_add(pos.fees_paid.0)
+                .ok_or_else(|| "fees sum overflow".to_owned())?;
+            let st = self.state(symbol)?;
+            let sig = funding_signal(
+                &st.funding_history,
+                now_us,
+                self.cfg.strategy.window_us(),
+                self.cfg.strategy.negative_exit_persistence,
+            )
+            .map_err(|err| format!("signal({symbol}): {err}"))?;
+            let block_reasons = self.entry_block_reasons(symbol, st, &sig);
+            let eligible = block_reasons.is_empty();
+            let phase = self.phase_tag(symbol);
+            symbols.push(PaperSymbolStatus {
+                symbol: symbol.clone(),
+                phase,
+                spot_qty_ticks: pos.spot_qty.ticks(),
+                perp_short_qty_ticks: pos.perp_short_qty.ticks(),
+                spot_bid_ticks: st.latest_quote.spot_bid.ticks(),
+                spot_ask_ticks: st.latest_quote.spot_ask.ticks(),
+                perp_bid_ticks: st.latest_quote.perp_bid.ticks(),
+                perp_ask_ticks: st.latest_quote.perp_ask.ticks(),
+                mark_price_ticks: st.latest_quote.mark_price.ticks(),
+                spot_spread_bps: st.latest_quote.spot_spread_bps(),
+                perp_spread_bps: st.latest_quote.perp_spread_bps(),
+                entry_basis_bps: st.latest_quote.entry_basis_bps(),
+                last_funding_rate_ticks: st.latest_quote.last_funding_rate.ticks(),
+                trailing_72h_funding_ticks: sig.trailing_sum.ticks(),
+                entry_eligible: eligible,
+                entry_block_reasons: block_reasons,
+                resting_maker_limit_ticks: st.resting_maker.map(|m| m.limit.ticks()),
+                funding_net_ticks: pos.funding_net.0,
+                fees_paid_ticks: pos.fees_paid.0,
+                maker_quotes_placed: st.maker_quotes_placed,
+                maker_quotes_filled: st.maker_quotes_filled,
+                maker_quotes_timed_out: st.maker_quotes_timed_out,
+                spot_hedges_filled: st.spot_hedges_filled,
+                funding_settlements_applied: st.funding_settlements_applied,
+            });
+        }
+        let net_pnl_ticks = total_equity
+            .0
+            .checked_sub(self.cfg.initial_usdt.0)
+            .ok_or_else(|| "net pnl overflow".to_owned())?;
+        let net_return_bps =
+            i64::try_from((i128::from(net_pnl_ticks) * BPS) / i128::from(self.cfg.initial_usdt.0))
+                .map_err(|_| "net return bps overflow".to_owned())?;
+        Ok(PaperStatusSnapshot {
+            utc_ms: now_utc_ms,
+            tick_count: self.tick_count,
+            strategy_provenance: self.cfg.provenance.label(),
+            risk_mode: format!("{:?}", self.engine.risk_mode()),
+            halt_epoch: self.engine.halt_epoch().get(),
+            initial_usdt_ticks: self.cfg.initial_usdt.0,
+            total_equity_ticks: total_equity.0,
+            adjusted_equity_ticks: adjusted_equity.0,
+            cm_usdt_ticks: state.cm_usdt_balance.0,
+            um_usdt_ticks: state.um_usdt_balance.0,
+            usdt_balance_ticks: state.usdt_balance.0,
+            uni_mmr_bps,
+            total_funding_net_ticks,
+            total_fees_paid_ticks,
+            total_interest_paid_ticks: state.interest_paid.0,
+            net_pnl_ticks,
+            net_return_bps,
+            symbols,
+        })
+    }
+}
+
+const fn is_active_slice(phase: PhaseTag) -> bool {
+    matches!(
+        phase,
+        PhaseTag::PerpMakerWorking
+            | PhaseTag::AwaitingSpotHedge
+            | PhaseTag::AutoFlatteningPerp
+            | PhaseTag::FlattenedAndHalted
+    )
+}
+
+fn utc_ms_to_micros(utc_ms: u64) -> Result<UtcMicros, String> {
+    let us = i64::try_from(utc_ms)
+        .ok()
+        .and_then(|ms| ms.checked_mul(1_000))
+        .ok_or_else(|| "utc_ms overflow".to_owned())?;
+    Ok(UtcMicros::from_micros(us))
+}
+
+fn fee_usdt(qty: Qty, price: Price, rate: Ratio) -> Result<Cash, String> {
+    let notl = notional(price, qty).map_err(|err| format!("notional: {err}"))?;
+    let scaled = i128::from(notl.ticks())
+        .checked_mul(i128::from(rate.ticks()))
+        .ok_or_else(|| "fee overflow".to_owned())?;
+    let rounded =
+        round_against_trader(scaled, SCALE, true).map_err(|err| format!("fee rounding: {err}"))?;
+    let ticks = i64::try_from(rounded).map_err(|_| "fee ticks overflow".to_owned())?;
+    Ok(Cash(ticks))
+}
