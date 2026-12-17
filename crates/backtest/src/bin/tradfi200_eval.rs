@@ -35,7 +35,15 @@ use zip::ZipArchive;
 
 const SCALE_F64: f64 = 100_000_000.0;
 const DAY_US: i64 = 86_400_000_000;
+const HOUR_US: i64 = 3_600_000_000;
 const MIN_US: i64 = 60_000_000;
+const FUND_XSEC_LOOKBACK_US: i64 = 72 * HOUR_US;
+const SPECIAL_DIV_OFFSET_MIN_US: i64 = 500_000;
+const SPECIAL_DIV_OFFSET_MAX_US: i64 = 2_500_000;
+const GK_COEFF: f64 = 2.0 * std::f64::consts::LN_2 - 1.0;
+const DISP_MIN_HISTORY: usize = 20;
+const DISP_MAX_HISTORY: usize = 60;
+const DISP_RATIO_MAX_BPS: f64 = 1_000_000.0;
 const INITIAL_EQUITY_TICKS: i64 = 100_000 * SCALE as i64;
 const YAHOO_WARMUP_DAYS: usize = 252;
 const PURGE_DAYS: usize = 10;
@@ -489,7 +497,6 @@ fn load_binance_funding_zips(
                 if ts_us >= TRADFI_HOLDOUT_START_US {
                     continue;
                 }
-                let iv_h = cols[1].parse::<u8>().unwrap_or(default_interval_hours);
                 let Ok(rate_f) = cols[2].parse::<f64>() else {
                     continue;
                 };
@@ -497,6 +504,15 @@ fn load_binance_funding_zips(
                     continue;
                 }
                 let rate_ticks = (rate_f * SCALE_F64).round() as i64;
+                let offset_us = ts_us.rem_euclid(HOUR_US);
+                let iv_h = if (SPECIAL_DIV_OFFSET_MIN_US..=SPECIAL_DIV_OFFSET_MAX_US)
+                    .contains(&offset_us)
+                    && rate_ticks < 0
+                {
+                    1
+                } else {
+                    cols[1].parse::<u8>().unwrap_or(default_interval_hours)
+                };
                 let fund_ts = UtcMicros::from_micros(ts_us);
                 if let Ok(obs) = funding_observation(
                     fund_ts,
@@ -586,25 +602,230 @@ fn resample_klines(klines: &[RawKline], interval: BarInterval) -> Vec<Observatio
     out
 }
 
-/// Populate causal `CrossAssetSnapshot`s (cluster-demeaned momentum/reversal ranks +
-/// pair spread z-scores) strictly from bars `<= t` across `sym_tapes`.
+#[derive(Clone, Copy)]
+struct DailyBarSample {
+    close: f64,
+    gk_var: f64,
+    close_ts_us: i64,
+    avail_ts_us: i64,
+}
+
+fn is_special_dividend_funding_row(row: &FundingRow) -> bool {
+    if row.is_special_dividend() {
+        return true;
+    }
+    let offset_us = row.funding_time().micros().rem_euclid(HOUR_US);
+    (SPECIAL_DIV_OFFSET_MIN_US..=SPECIAL_DIV_OFFSET_MAX_US).contains(&offset_us)
+        && row.rate().ticks() < 0
+}
+
+fn bar_gk_var(open: f64, high: f64, low: f64, close: f64) -> f64 {
+    let hl = if high > 0.0 && low > 0.0 {
+        (high / low).ln()
+    } else {
+        0.0
+    };
+    let co = if close > 0.0 && open > 0.0 {
+        (close / open).ln()
+    } else {
+        0.0
+    };
+    let gk_raw = 0.5 * hl * hl - GK_COEFF * co * co;
+    if gk_raw.is_finite() && gk_raw > 0.0 {
+        gk_raw
+    } else {
+        0.0
+    }
+}
+
+fn efficiency_ratio_20(closes: &[f64]) -> Option<f64> {
+    if closes.len() < 21 {
+        return None;
+    }
+    let last = closes.len() - 1;
+    let disp = (closes[last] - closes[last - 20]).abs();
+    let mut path = 0.0_f64;
+    for k in (last - 19)..=last {
+        path += (closes[k] - closes[k - 1]).abs();
+    }
+    if path > 1e-12 {
+        Some((disp / path).clamp(0.0, 1.0))
+    } else {
+        Some(0.0)
+    }
+}
+
+fn trailing_vol_20(closes: &[f64], gk_vars: &[f64]) -> Option<f64> {
+    let l = gk_vars.len();
+    if l < 20 {
+        return None;
+    }
+    let gk_mean = gk_vars[l - 20..l].iter().sum::<f64>() / 20.0;
+    let gk_sd = gk_mean.sqrt();
+    if gk_sd.is_finite() && gk_sd > 1e-12 {
+        return Some(gk_sd);
+    }
+    if closes.len() >= 21 {
+        let cl = closes.len();
+        let mut rs = [0.0_f64; 20];
+        let mut sum = 0.0_f64;
+        for k in 0..20 {
+            let r = (closes[cl - 20 + k] / closes[cl - 21 + k]).ln();
+            rs[k] = r;
+            sum += r;
+        }
+        let mean = sum / 20.0;
+        let var = rs.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / 20.0;
+        let sd = var.sqrt();
+        if sd.is_finite() && sd > 1e-12 {
+            return Some(sd);
+        }
+    }
+    None
+}
+
+fn median_f64(vals: &[f64]) -> f64 {
+    if vals.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = vals.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let mid = sorted.len() / 2;
+    if sorted.len().is_multiple_of(2) {
+        0.5 * (sorted[mid - 1] + sorted[mid])
+    } else {
+        sorted[mid]
+    }
+}
+
+fn causal_rank_ticks(vals: &[Option<f64>]) -> Vec<Option<i64>> {
+    let mut active: Vec<(usize, f64)> = vals
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| v.filter(|x| x.is_finite()).map(|x| (i, x)))
+        .collect();
+    let mut out = vec![None; vals.len()];
+    if active.len() < 4 {
+        return out;
+    }
+    active.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let m = active.len() as f64;
+    let mut start = 0usize;
+    while start < active.len() {
+        let mut end = start + 1;
+        while end < active.len() && (active[end].1 - active[start].1).abs() <= 1e-12 {
+            end += 1;
+        }
+        let avg_pos = 0.5 * ((start + end - 1) as f64);
+        let u = (2.0 * avg_pos / (m - 1.0)) - 1.0;
+        let ticks = (u * SCALE_F64).round() as i64;
+        for &(sym_idx, _) in &active[start..end] {
+            out[sym_idx] = Some(ticks);
+        }
+        start = end;
+    }
+    out
+}
+
+fn pair_level_z(hist: &[f64], win: usize) -> Option<f64> {
+    if hist.len() < win {
+        return None;
+    }
+    let slice = &hist[hist.len() - win..];
+    let mean = slice.iter().sum::<f64>() / slice.len() as f64;
+    let var = slice.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / slice.len() as f64;
+    let sd = var.sqrt();
+    if !sd.is_finite() || sd <= 1e-12 {
+        return None;
+    }
+    Some((slice[slice.len() - 1] - mean) / sd)
+}
+
+fn pair_mom_z(hist: &[f64], win: usize) -> Option<f64> {
+    if hist.len() <= win {
+        return None;
+    }
+    let end = hist.len() - 1;
+    let start = end - win;
+    let total_move = hist[end] - hist[start];
+    let mut sq_sum = 0.0_f64;
+    for k in (start + 1)..=end {
+        let d = hist[k] - hist[k - 1];
+        sq_sum += d * d;
+    }
+    let daily_rms = (sq_sum / win as f64).sqrt();
+    if !daily_rms.is_finite() || daily_rms <= 1e-12 {
+        return None;
+    }
+    let z = total_move / (daily_rms * (win as f64).sqrt());
+    z.is_finite().then_some(z)
+}
+
+/// Populate causal `CrossAssetSnapshot`s strictly from bars and funding with `available_ts <= t`:
+/// - `cluster_dispersion_ratio_bps`: today's cross-sectional 1d return std divided by the causal
+///   trailing 20..=60d median of prior cross-sectional stds (for `SignalId(191)` and regime crisis).
+/// - `xsec_rank_ticks[0..9]`: distinct causal ranks `[mom5, mom20, mom60, mom20_ex5, rev1, rev3,
+///   er_mom20, lowvol20, fund72h]` matching `registry.rs` and `kernels/cross_asset.rs`.
+/// - `pair_spread_z_ticks[0..8]`: distinct pair spread level-z and momentum-z slots for IDs `64..=71`.
 fn attach_causal_cross_asset_d1(sym_tapes: &mut [PreparedSymbolTape]) {
+    let n_sym = sym_tapes.len();
     let mut all_days = BTreeSet::new();
-    let mut close_maps: Vec<BTreeMap<i64, (f64, i64)>> = Vec::with_capacity(sym_tapes.len());
-    for st in sym_tapes.iter() {
+    let mut bar_maps: Vec<BTreeMap<i64, DailyBarSample>> = Vec::with_capacity(n_sym);
+    let mut active_funding: Vec<Vec<(i64, i64, f64)>> = Vec::with_capacity(n_sym);
+
+    for st in sym_tapes.iter_mut() {
+        st.cross_asset.clear();
         let mut m = BTreeMap::new();
         for obs in &st.bars_d1 {
-            let day = obs.value().open_time().micros();
-            let close = obs.value().close().ticks() as f64 / SCALE_F64;
-            let close_ts = obs.value().close_time().micros();
+            let bar = obs.value();
+            let day = bar.open_time().micros();
+            let open = bar.open().ticks() as f64 / SCALE_F64;
+            let high = bar.high().ticks() as f64 / SCALE_F64;
+            let low = bar.low().ticks() as f64 / SCALE_F64;
+            let close = bar.close().ticks() as f64 / SCALE_F64;
+            let close_ts_us = bar.close_time().micros();
+            let avail_ts_us = obs.timestamps().available_ts.micros().micros();
             all_days.insert(day);
-            m.insert(day, (close, close_ts));
+            m.insert(
+                day,
+                DailyBarSample {
+                    close,
+                    gk_var: bar_gk_var(open, high, low, close),
+                    close_ts_us,
+                    avail_ts_us,
+                },
+            );
         }
-        close_maps.push(m);
+        bar_maps.push(m);
+
+        let mut f_rows = Vec::new();
+        for obs in &st.funding {
+            let row = obs.value();
+            if is_special_dividend_funding_row(row) || row.rate().ticks() == 0 {
+                continue;
+            }
+            let Some(cadence) = row.cadence() else {
+                continue;
+            };
+            let ann = (row.rate().ticks() as f64 / SCALE_F64)
+                * f64::from(cadence.periods_per_day())
+                * 365.0;
+            if ann.is_finite() {
+                f_rows.push((
+                    obs.timestamps().available_ts.micros().micros(),
+                    row.funding_time().micros(),
+                    ann,
+                ));
+            }
+        }
+        f_rows.sort_by_key(|&(avail, ft, _)| (avail, ft));
+        active_funding.push(f_rows);
     }
 
-    let n_sym = sym_tapes.len();
     let mut histories: Vec<Vec<f64>> = vec![Vec::new(); n_sym];
+    let mut gk_histories: Vec<Vec<f64>> = vec![Vec::new(); n_sym];
+    let mut fund_ends: Vec<usize> = vec![0; n_sym];
+    let mut disp_hist: Vec<f64> = Vec::new();
     let mut pair_hist: [Vec<f64>; 5] = [Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()];
 
     let find_pair_legs = |pair: PairId| -> Option<(usize, usize)> {
@@ -636,96 +857,130 @@ fn attach_causal_cross_asset_d1(sym_tapes: &mut [PreparedSymbolTape]) {
     ];
 
     for day in all_days {
-        let mut present = vec![None::<(f64, i64)>; n_sym];
+        let snap_ts_us = day + DAY_US;
+        let mut present = vec![None::<DailyBarSample>; n_sym];
         for i in 0..n_sym {
-            if let Some(&(c, cts)) = close_maps[i].get(&day) {
-                histories[i].push(c);
-                present[i] = Some((c, cts));
+            if let Some(&sample) = bar_maps[i].get(&day) {
+                if sample.avail_ts_us <= snap_ts_us {
+                    histories[i].push(sample.close);
+                    gk_histories[i].push(sample.gk_var);
+                    present[i] = Some(sample);
+                }
             }
         }
-        // Update causal log-ratio pair histories.
+        // Update causal log-ratio pair histories strictly from bars available <= snap_ts_us.
         for p_idx in 0..5 {
             if let Some((a, b)) = pair_legs[p_idx] {
-                if let (Some((ca, _)), Some((cb, _))) = (present[a], present[b]) {
-                    if ca > 0.0 && cb > 0.0 {
-                        pair_hist[p_idx].push((ca / cb).ln());
+                if let (Some(sa), Some(sb)) = (present[a], present[b]) {
+                    if sa.close > 0.0 && sb.close > 0.0 {
+                        pair_hist[p_idx].push((sa.close / sb.close).ln());
                     }
                 }
             }
         }
-        let pair_z = |p_idx: usize, win: usize| -> Option<f64> {
-            let h = &pair_hist[p_idx];
-            if h.len() < win {
-                return None;
-            }
-            let slice = &h[h.len() - win..];
-            let mean = slice.iter().sum::<f64>() / slice.len() as f64;
-            let var = slice.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / slice.len() as f64;
-            let sd = var.sqrt();
-            if sd <= 1e-12 {
-                return None;
-            }
-            Some((slice[slice.len() - 1] - mean) / sd)
-        };
 
-        // Compute per-symbol trailing log returns strictly from histories[i] up to `day`.
+        // Compute per-symbol trailing features strictly from observations <= snap_ts_us.
         let mut ret1 = vec![None; n_sym];
         let mut ret3 = vec![None; n_sym];
-        let mut ret5 = vec![None; n_sym];
-        let mut ret20 = vec![None; n_sym];
-        let mut ret60 = vec![None; n_sym];
+        let mut mom5 = vec![None; n_sym];
+        let mut mom20 = vec![None; n_sym];
+        let mut mom60 = vec![None; n_sym];
         let mut ret20_ex5 = vec![None; n_sym];
+        let mut er_mom20 = vec![None; n_sym];
+        let mut lowvol20 = vec![None; n_sym];
+        let mut fund72h = vec![None; n_sym];
+        let mut active_ret1 = Vec::with_capacity(n_sym);
+
+        let fund_cutoff_us = snap_ts_us - FUND_XSEC_LOOKBACK_US;
         for i in 0..n_sym {
+            while fund_ends[i] < active_funding[i].len()
+                && active_funding[i][fund_ends[i]].0 <= snap_ts_us
+            {
+                fund_ends[i] += 1;
+            }
             if present[i].is_none() {
                 continue;
             }
             let h = &histories[i];
             let l = h.len();
             if l >= 2 {
-                ret1[i] = Some((h[l - 1] / h[l - 2]).ln());
+                let r1 = (h[l - 1] / h[l - 2]).ln();
+                if r1.is_finite() {
+                    ret1[i] = Some(r1);
+                    active_ret1.push(r1);
+                }
             }
             if l >= 4 {
                 ret3[i] = Some((h[l - 1] / h[l - 4]).ln());
             }
-            if l >= 6 {
-                ret5[i] = Some((h[l - 1] / h[l - 6]).ln());
+            let vol20 = trailing_vol_20(h, &gk_histories[i]);
+            if let Some(v20) = vol20 {
+                lowvol20[i] = Some(-v20);
+                if l >= 6 {
+                    mom5[i] = Some((h[l - 1] / h[l - 6]).ln() / v20);
+                }
+                if l >= 21 {
+                    mom20[i] = Some((h[l - 1] / h[l - 21]).ln() / v20);
+                }
+                if l >= 61 {
+                    mom60[i] = Some((h[l - 1] / h[l - 61]).ln() / v20);
+                }
             }
             if l >= 21 {
-                ret20[i] = Some((h[l - 1] / h[l - 21]).ln());
-            }
-            if l >= 61 {
-                ret60[i] = Some((h[l - 1] / h[l - 61]).ln());
-            }
-            if l >= 21 {
+                let r20 = (h[l - 1] / h[l - 21]).ln();
                 ret20_ex5[i] = Some((h[l - 6] / h[l - 21]).ln());
+                if let Some(er20) = efficiency_ratio_20(h) {
+                    er_mom20[i] = Some(r20 * er20);
+                }
+            }
+            if fund_ends[i] > 0 {
+                let mut f_sum = 0.0_f64;
+                let mut f_cnt = 0u32;
+                for &(_, ft, ann) in &active_funding[i][..fund_ends[i]] {
+                    if ft >= fund_cutoff_us {
+                        f_sum += ann;
+                        f_cnt += 1;
+                    }
+                }
+                if f_cnt > 0 {
+                    fund72h[i] = Some(f_sum / f64::from(f_cnt));
+                }
             }
         }
 
-        let rank_vec = |vals: &[Option<f64>]| -> Vec<Option<i64>> {
-            let mut active: Vec<(usize, f64)> = vals
-                .iter()
-                .enumerate()
-                .filter_map(|(i, v)| v.map(|x| (i, x)))
-                .collect();
-            let mut out = vec![None; vals.len()];
-            if active.len() < 4 {
-                return out;
-            }
-            active.sort_by(|a, b| a.1.total_cmp(&b.1));
-            let m = active.len() as f64;
-            for (rank_pos, (sym_idx, _)) in active.into_iter().enumerate() {
-                let u = (2.0 * (rank_pos as f64) / (m - 1.0)) - 1.0;
-                out[sym_idx] = Some((u * SCALE_F64).round() as i64);
-            }
-            out
+        // Causal cross-sectional 1d return dispersion ratio (today's std / prior 20..60d median).
+        let disp_ratio_bps = if active_ret1.len() >= 4 {
+            let m = active_ret1.len() as f64;
+            let mean = active_ret1.iter().sum::<f64>() / m;
+            let var = active_ret1.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / m;
+            let today_std = var.sqrt();
+            let ratio_bps = if disp_hist.len() >= DISP_MIN_HISTORY {
+                let w_start = disp_hist.len().saturating_sub(DISP_MAX_HISTORY);
+                let baseline = median_f64(&disp_hist[w_start..]);
+                let ratio = if today_std <= 1e-9 && baseline <= 1e-9 {
+                    1.0
+                } else {
+                    today_std / baseline.max(1e-6)
+                };
+                (ratio * 10_000.0).round().clamp(0.0, DISP_RATIO_MAX_BPS) as u32
+            } else {
+                10_000
+            };
+            disp_hist.push(today_std);
+            ratio_bps
+        } else {
+            10_000
         };
 
-        let r_m5 = rank_vec(&ret5);
-        let r_m20 = rank_vec(&ret20);
-        let r_m60 = rank_vec(&ret60);
-        let r_m20ex5 = rank_vec(&ret20_ex5);
-        let r_rev1 = rank_vec(&ret1);
-        let r_rev3 = rank_vec(&ret3);
+        let r_m5 = causal_rank_ticks(&mom5);
+        let r_m20 = causal_rank_ticks(&mom20);
+        let r_m60 = causal_rank_ticks(&mom60);
+        let r_m20ex5 = causal_rank_ticks(&ret20_ex5);
+        let r_rev1 = causal_rank_ticks(&ret1);
+        let r_rev3 = causal_rank_ticks(&ret3);
+        let r_er_mom20 = causal_rank_ticks(&er_mom20);
+        let r_lowvol20 = causal_rank_ticks(&lowvol20);
+        let r_fund72h = causal_rank_ticks(&fund72h);
         let active_count = present.iter().filter(|p| p.is_some()).count() as u16;
 
         let cp_count = sym_tapes
@@ -744,24 +999,24 @@ fn attach_causal_cross_asset_d1(sym_tapes: &mut [PreparedSymbolTape]) {
         };
 
         let p_z_vals: [Option<f64>; 8] = [
-            pair_z(0, 20),
-            pair_z(0, 60),
-            pair_z(0, 20),
-            pair_z(1, 10),
-            pair_z(1, 30),
-            pair_z(2, 20),
-            pair_z(3, 30),
-            pair_z(4, 20),
+            pair_level_z(&pair_hist[0], 20), // 64: metal_ratio_xag_xau_mr20
+            pair_level_z(&pair_hist[0], 60), // 65: metal_ratio_xag_xau_mr60
+            pair_mom_z(&pair_hist[0], 20),   // 66: metal_ratio_xag_xau_mom20
+            pair_level_z(&pair_hist[1], 10), // 67: crude_spread_cl_bz_mr10
+            pair_level_z(&pair_hist[1], 30), // 68: crude_spread_cl_bz_mr30
+            pair_level_z(&pair_hist[2], 20), // 69: energy_ratio_ng_cl_mr20
+            pair_level_z(&pair_hist[3], 30), // 70: metal_ratio_xpt_xau_mr30
+            pair_mom_z(&pair_hist[4], 20),   // 71: index_ratio_qqq_spy_mom20
         ];
         let pair_map_idx = [0usize, 0, 0, 1, 1, 2, 3, 4];
 
         for i in 0..n_sym {
-            let Some((_, close_ts_us)) = present[i] else {
+            let Some(sample) = present[i] else {
                 continue;
             };
             let mut snap = CrossAssetSnapshot::empty();
             snap.cluster_breadth = active_count;
-            snap.cluster_dispersion_ratio_bps = 10_000;
+            snap.cluster_dispersion_ratio_bps = disp_ratio_bps;
             snap.crypto_proxy_active_share_bps = cp_share_bps;
             snap.xsec_rank_ticks = [
                 r_m5[i],
@@ -770,9 +1025,9 @@ fn attach_causal_cross_asset_d1(sym_tapes: &mut [PreparedSymbolTape]) {
                 r_m20ex5[i],
                 r_rev1[i],
                 r_rev3[i],
-                r_m20[i],
-                r_m20[i],
-                None,
+                r_er_mom20[i],
+                r_lowvol20[i],
+                r_fund72h[i],
             ];
             for k in 0..8 {
                 let leg_sign = sym_tapes[i].spec.meta.pair_leg_sign[pair_map_idx[k]];
@@ -783,7 +1038,7 @@ fn attach_causal_cross_asset_d1(sym_tapes: &mut [PreparedSymbolTape]) {
                     }
                 }
             }
-            let ts = UtcMicros::from_micros(close_ts_us);
+            let ts = UtcMicros::from_micros(sample.close_ts_us);
             sym_tapes[i].cross_asset.push(Observation::new(
                 Timestamps {
                     event_ts: EventTs::from_micros(ts),
@@ -2535,5 +2790,542 @@ fn main() -> ExitCode {
             eprintln!("tradfi200_eval error: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::num::NonZeroUsize;
+
+    use parangsae_core::{DecisionTime, RuleAction, VetoReason};
+    use parangsae_signals::{evaluate_all_200, CausalFrame, CausalWindow, FeatureScratch};
+
+    const BASE_DAY_US: i64 = 1_767_225_600 * 1_000_000; // 2026-01-01T00:00:00Z
+
+    fn mk_d1_bar(
+        day_idx: i64,
+        open: f64,
+        high: f64,
+        low: f64,
+        close: f64,
+    ) -> Observation<ResampledBar> {
+        let open_us = BASE_DAY_US + day_idx * DAY_US;
+        let bar = ResampledBar::new_with_flow(
+            UtcMicros::from_micros(open_us),
+            BarInterval::D1,
+            f64_to_price(open).expect("open"),
+            f64_to_price(high.max(open).max(close)).expect("high"),
+            f64_to_price(low.min(open).min(close)).expect("low"),
+            f64_to_price(close).expect("close"),
+            f64_to_qty(10_000.0),
+            1_000,
+            f64_to_notional(2_000_000.0),
+            None,
+        )
+        .expect("d1 bar");
+        let close_ts = bar.close_time();
+        Observation::new(
+            Timestamps {
+                event_ts: EventTs::from_micros(close_ts),
+                available_ts: AvailableTs::from_micros(close_ts),
+                received_ts: ReceivedTs::from_micros(close_ts),
+            },
+            bar,
+        )
+    }
+
+    fn mk_funding(ft_us: i64, rate_ticks: i64, iv_h: u8) -> Observation<FundingRow> {
+        let ts = UtcMicros::from_micros(ft_us);
+        funding_observation(
+            ts,
+            Ratio::from_ticks(rate_ticks),
+            iv_h,
+            ReceivedTs::from_micros(UtcMicros::from_micros(ft_us + MIN_US)),
+        )
+        .expect("funding obs")
+    }
+
+    #[test]
+    fn dispersion_shock_pushes_ratio_above_4x_and_triggers_signal_191_veto() {
+        let syms = ["AAPL", "MSFT", "NVDA", "AMD", "META", "AMZN"];
+        let mut tapes: Vec<PreparedSymbolTape> = syms
+            .iter()
+            .map(|&s| {
+                PreparedSymbolTape::new(SymbolSpec::new(
+                    clean_symbol(s),
+                    InstrumentMeta::us_equity_perp(),
+                ))
+            })
+            .collect();
+
+        // Days 0..=24: calm ~0.3% daily cross-sectional dispersion; day 25: +/-12% dispersion shock.
+        for (i, st) in tapes.iter_mut().enumerate() {
+            let mut px = 100.0_f64;
+            for d in 0..=25_i64 {
+                let r = if d == 0 {
+                    0.0
+                } else if d == 25 {
+                    if i.is_multiple_of(2) {
+                        0.12
+                    } else {
+                        -0.12
+                    }
+                } else {
+                    let sign = if (i + d as usize).is_multiple_of(2) {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    sign * (0.002 + 0.0005 * (i as f64))
+                };
+                px *= (1.0 + r).max(0.1);
+                st.bars_d1
+                    .push(mk_d1_bar(d, px * 0.998, px * 1.004, px * 0.996, px));
+            }
+        }
+
+        attach_causal_cross_asset_d1(&mut tapes);
+
+        let calm_snap = *tapes[0].cross_asset[24].value();
+        let shock_snap = *tapes[0].cross_asset[25].value();
+        assert!(
+            calm_snap.cluster_dispersion_ratio_bps < 25_000,
+            "calm day dispersion ratio should stay well below 2.5x, got {} bps",
+            calm_snap.cluster_dispersion_ratio_bps
+        );
+        assert!(
+            shock_snap.cluster_dispersion_ratio_bps > 40_000,
+            "dispersion shock must exceed 40_000 bps (4.0x), got {} bps",
+            shock_snap.cluster_dispersion_ratio_bps
+        );
+
+        let cap = NonZeroUsize::new(64).unwrap();
+        let mut scratch = FeatureScratch::new();
+
+        // Verify SignalId(191) passes on calm day 24 and vetoes DispersionShock on shock day 25.
+        let calm_dec = DecisionTime::from_micros(tapes[0].bars_d1[24].value().close_time());
+        let w_bar_calm = CausalWindow::from_views(
+            calm_dec,
+            cap,
+            tapes[0]
+                .bars_d1
+                .iter()
+                .filter_map(|o| o.causal_at(calm_dec)),
+        )
+        .unwrap();
+        let w_xa_calm = CausalWindow::from_views(
+            calm_dec,
+            cap,
+            tapes[0]
+                .cross_asset
+                .iter()
+                .filter_map(|o| o.causal_at(calm_dec)),
+        )
+        .unwrap();
+        let frame_calm = CausalFrame::builder(calm_dec, BarInterval::D1, tapes[0].spec.meta)
+            .bars_d1(&w_bar_calm)
+            .cross_asset(&w_xa_calm)
+            .build()
+            .unwrap();
+        let (bundle_calm, _) = evaluate_all_200(&frame_calm, &mut scratch).unwrap();
+        assert_eq!(
+            bundle_calm.rule_outputs()[191 - 184].action(),
+            RuleAction::Pass
+        );
+
+        let shock_dec = DecisionTime::from_micros(tapes[0].bars_d1[25].value().close_time());
+        let w_bar_shock = CausalWindow::from_views(
+            shock_dec,
+            cap,
+            tapes[0]
+                .bars_d1
+                .iter()
+                .filter_map(|o| o.causal_at(shock_dec)),
+        )
+        .unwrap();
+        let w_xa_shock = CausalWindow::from_views(
+            shock_dec,
+            cap,
+            tapes[0]
+                .cross_asset
+                .iter()
+                .filter_map(|o| o.causal_at(shock_dec)),
+        )
+        .unwrap();
+        let frame_shock = CausalFrame::builder(shock_dec, BarInterval::D1, tapes[0].spec.meta)
+            .bars_d1(&w_bar_shock)
+            .cross_asset(&w_xa_shock)
+            .build()
+            .unwrap();
+        let (bundle_shock, _) = evaluate_all_200(&frame_shock, &mut scratch).unwrap();
+        assert_eq!(
+            bundle_shock.rule_outputs()[191 - 184].action(),
+            RuleAction::Veto(VetoReason::DispersionShock)
+        );
+    }
+
+    #[test]
+    fn xsec_ranks_and_pair_spread_slots_are_distinct_and_funding_rank_drives_signal_95() {
+        let specs = [
+            (
+                "XAGUSDT",
+                InstrumentMeta::metals_perp().with_pair_leg(PairId::XagXau, 1),
+            ),
+            (
+                "XAUUSDT",
+                InstrumentMeta::metals_perp()
+                    .with_pair_leg(PairId::XagXau, -1)
+                    .with_pair_leg(PairId::XptXau, -1),
+            ),
+            (
+                "XPTUSDT",
+                InstrumentMeta::metals_perp().with_pair_leg(PairId::XptXau, 1),
+            ),
+            (
+                "CLUSDT",
+                InstrumentMeta::energy_perp()
+                    .with_pair_leg(PairId::ClBz, 1)
+                    .with_pair_leg(PairId::NgCl, -1),
+            ),
+            (
+                "BZUSDT",
+                InstrumentMeta::energy_perp().with_pair_leg(PairId::ClBz, -1),
+            ),
+            (
+                "NATGASUSDT",
+                InstrumentMeta::energy_perp().with_pair_leg(PairId::NgCl, 1),
+            ),
+            (
+                "QQQUSDT",
+                InstrumentMeta::broad_index(true).with_pair_leg(PairId::QqqSpy, 1),
+            ),
+            (
+                "SPYUSDT",
+                InstrumentMeta::broad_index(true).with_pair_leg(PairId::QqqSpy, -1),
+            ),
+        ];
+        let mut tapes: Vec<PreparedSymbolTape> = specs
+            .iter()
+            .map(|&(s, meta)| PreparedSymbolTape::new(SymbolSpec::new(clean_symbol(s), meta)))
+            .collect();
+
+        // Construct 66 days with deliberately distinct return, efficiency-ratio, intraday volatility,
+        // pair spread trajectory, and funding profiles across the 8 symbols.
+        // - Sym 0 (XAG): smooth moderate uptrend, low intraday range, pullback on last 2 days
+        //   (so XAG/XAU mr20 level z != mom20 momentum z!).
+        // - Sym 1 (XAU): ultra-low volatility steady mild rise (lowest vol -> lowvol20 = +1.0).
+        // - Sym 2 (XPT): choppy high-volatility zigzag ending slightly above Sym 0's 20d return
+        //   (higher raw ret20, lower ER20 -> ranks BELOW Sym 0 on er_mom20!).
+        // - Sym 3..7: varied drifts and intraday ranges so all 5 pairs and all 9 rank slots vary.
+        let n_days = 66_i64;
+        for d in 0..n_days {
+            let df = d as f64;
+            let closes = [
+                // 0: XAG — rises smoothly then pulls back slightly on days 64..65
+                if d >= 64 {
+                    100.0 * (1.0 + 0.004 * 63.0) * (1.0 - 0.015 * (d - 63) as f64)
+                } else {
+                    100.0 * (1.0 + 0.004 * df)
+                },
+                // 1: XAU — ultra-calm slow drift
+                100.0 * (1.0 + 0.0008 * df),
+                // 2: XPT — big zigzag (choppy, low ER) with high intraday range
+                100.0 * (1.0 + 0.0045 * df) * if d % 2 == 0 { 1.03 } else { 0.97 },
+                // 3: CL — sinusoidal + upward tilt
+                80.0 * (1.0 + 0.0015 * df + 0.04 * (df * 0.25).sin()),
+                // 4: BZ — smoother drift
+                82.0 * (1.0 + 0.0010 * df + 0.015 * (df * 0.20).cos()),
+                // 5: NATGAS — high volatility downward drift
+                50.0 * (1.0 - 0.002 * df + 0.06 * (df * 0.4).sin()).max(0.2),
+                // 6: QQQ — steady growth with wave
+                200.0 * (1.0 + 0.003 * df + 0.01 * (df * 0.3).sin()),
+                // 7: SPY — slower growth
+                190.0 * (1.0 + 0.0012 * df),
+            ];
+            let half_ranges = [0.004, 0.0015, 0.035, 0.015, 0.012, 0.045, 0.008, 0.005];
+
+            for i in 0..tapes.len() {
+                let c = closes[i];
+                let hr = half_ranges[i];
+                tapes[i].bars_d1.push(mk_d1_bar(
+                    d,
+                    c * (1.0 - 0.3 * hr),
+                    c * (1.0 + hr),
+                    c * (1.0 - hr),
+                    c,
+                ));
+
+                // Emit regular 8h funding settlements (3/day); include 0.00% plateau on slot 0
+                // and distinct active funding levels across symbols (Sym 0 highest, Sym 7 lowest).
+                let active_rate_ticks: i64 = match i {
+                    0 => 90_000, // highest positive regular funding
+                    1 => 60_000,
+                    2 => 40_000,
+                    3 => 20_000,
+                    4 => 10_000,
+                    5 => -10_000,
+                    6 => -35_000,
+                    _ => -80_000, // lowest (most negative) regular funding
+                };
+                for slot in 0..3_i64 {
+                    let ft_us = BASE_DAY_US + d * DAY_US + slot * 8 * HOUR_US;
+                    let rate = if slot == 0 { 0 } else { active_rate_ticks };
+                    tapes[i].funding.push(mk_funding(ft_us, rate, 8));
+                }
+            }
+        }
+
+        // Inject a jittered +1001ms negative SpecialDividend row on Sym 0 on day 64 (interval_hours=8)
+        // to prove it is excluded from active funding rank (Sym 0 must still rank highest!).
+        let sd_ft = BASE_DAY_US + 64 * DAY_US + 12 * HOUR_US + 1_001_000;
+        tapes[0].funding.push(mk_funding(sd_ft, -900_000, 8));
+        tapes[0]
+            .funding
+            .sort_by_key(|o| o.timestamps().available_ts.micros().micros());
+
+        attach_causal_cross_asset_d1(&mut tapes);
+
+        let d_idx = 65usize;
+        let snaps: Vec<CrossAssetSnapshot> = tapes
+            .iter()
+            .map(|st| *st.cross_asset[d_idx].value())
+            .collect();
+
+        // 1. All 9 xsec_rank_ticks slots are populated for every symbol.
+        for (i, snap) in snaps.iter().enumerate() {
+            for (slot, rank) in snap.xsec_rank_ticks.iter().enumerate() {
+                assert!(
+                    rank.is_some(),
+                    "symbol {i} slot {slot} must be populated on day {d_idx}"
+                );
+            }
+        }
+
+        // 2. Verify slots [1] (mom20), [6] (er_mom20), [7] (lowvol20), [8] (fund72h) are distinct vectors.
+        let col = |slot: usize| -> Vec<i64> {
+            snaps
+                .iter()
+                .map(|s| s.xsec_rank_ticks[slot].unwrap())
+                .collect()
+        };
+        assert_ne!(col(1), col(6), "mom20 [1] and er_mom20 [6] must differ");
+        assert_ne!(col(1), col(7), "mom20 [1] and lowvol20 [7] must differ");
+        assert_ne!(col(6), col(7), "er_mom20 [6] and lowvol20 [7] must differ");
+        assert_ne!(col(1), col(8), "mom20 [1] and fund72h [8] must differ");
+        assert_ne!(col(7), col(8), "lowvol20 [7] and fund72h [8] must differ");
+
+        // Lowest-volatility XAU (sym 1) gets +1.0 on lowvol20 [7]; highest-vol NATGAS (sym 5) gets -1.0.
+        assert_eq!(snaps[1].xsec_rank_ticks[7], Some(100_000_000));
+        assert_eq!(snaps[5].xsec_rank_ticks[7], Some(-100_000_000));
+
+        // Active funding rank [8]: Sym 0 (+90_000, ignoring jittered SpecialDividend & 0% plateau) is +1.0;
+        // Sym 7 (-80_000) is -1.0.
+        assert_eq!(snaps[0].xsec_rank_ticks[8], Some(100_000_000));
+        assert_eq!(snaps[7].xsec_rank_ticks[8], Some(-100_000_000));
+
+        // 3. Evaluate SignalId(95) through evaluate_all_200 on Sym 1 (high funding, no SD) and Sym 7 (lowest funding):
+        // contrarian funding rank must vote negative on high-funding and positive on low-funding!
+        let cap = NonZeroUsize::new(256).unwrap();
+        let mut scratch = FeatureScratch::new();
+        let mut eval_sig95 = |sym_idx: usize| -> i64 {
+            let dec = DecisionTime::from_micros(tapes[sym_idx].bars_d1[d_idx].value().close_time());
+            let wb = CausalWindow::from_views(
+                dec,
+                cap,
+                tapes[sym_idx]
+                    .bars_d1
+                    .iter()
+                    .filter_map(|o| o.causal_at(dec)),
+            )
+            .unwrap();
+            let wf = CausalWindow::from_views(
+                dec,
+                cap,
+                tapes[sym_idx]
+                    .funding
+                    .iter()
+                    .filter_map(|o| o.causal_at(dec)),
+            )
+            .unwrap();
+            let wxa = CausalWindow::from_views(
+                dec,
+                cap,
+                tapes[sym_idx]
+                    .cross_asset
+                    .iter()
+                    .filter_map(|o| o.causal_at(dec)),
+            )
+            .unwrap();
+            let frame = CausalFrame::builder(dec, BarInterval::D1, tapes[sym_idx].spec.meta)
+                .bars_d1(&wb)
+                .funding(&wf)
+                .cross_asset(&wxa)
+                .build()
+                .unwrap();
+            let (bundle, _) = evaluate_all_200(&frame, &mut scratch).unwrap();
+            bundle.alpha_votes()[95]
+                .active_score_ticks()
+                .expect("SignalId(95) must be active")
+        };
+        assert!(
+            eval_sig95(1) < 0,
+            "high funding sym 1 must get contrarian negative SignalId(95)"
+        );
+        assert!(
+            eval_sig95(7) > 0,
+            "low funding sym 7 must get contrarian positive SignalId(95)"
+        );
+
+        // 4. Verify all 8 pair_spread_z_ticks slots are populated distinctly on their pair legs:
+        let xag_p = snaps[0].pair_spread_z_ticks;
+        let xau_p = snaps[1].pair_spread_z_ticks;
+        let cl_p = snaps[3].pair_spread_z_ticks;
+        let ng_p = snaps[5].pair_spread_z_ticks;
+        let qqq_p = snaps[6].pair_spread_z_ticks;
+
+        assert!(xag_p[0].is_some() && xag_p[1].is_some() && xag_p[2].is_some());
+        assert_ne!(
+            xag_p[0], xag_p[2],
+            "xag_xau_mr20 [0] and xag_xau_mom20 [2] must be distinct (got {:?})",
+            xag_p[0]
+        );
+        assert_ne!(
+            xag_p[0], xag_p[1],
+            "xag_xau_mr20 [0] and mr60 [1] must differ"
+        );
+        // Opposite leg XAU carries opposite sign for pair 0 (XagXau) and populates slot 6 (XptXau).
+        assert_eq!(xau_p[0], xag_p[0].map(|v| -v));
+        assert_eq!(xau_p[2], xag_p[2].map(|v| -v));
+        assert!(
+            xau_p[6].is_some(),
+            "xpt_xau_mr30 [6] must be populated on XAU"
+        );
+        assert!(
+            cl_p[3].is_some() && cl_p[4].is_some(),
+            "cl_bz mr10 [3] and mr30 [4] must be populated"
+        );
+        assert_ne!(
+            cl_p[3], cl_p[4],
+            "cl_bz_mr10 [3] and cl_bz_mr30 [4] must differ"
+        );
+        assert!(ng_p[5].is_some(), "ng_cl_mr20 [5] must be populated");
+        assert!(qqq_p[7].is_some(), "qqq_spy_mom20 [7] must be populated");
+    }
+
+    #[test]
+    fn attach_causal_cross_asset_d1_is_future_row_mutation_invariant() {
+        let specs = [
+            (
+                "XAGUSDT",
+                InstrumentMeta::metals_perp().with_pair_leg(PairId::XagXau, 1),
+            ),
+            (
+                "XAUUSDT",
+                InstrumentMeta::metals_perp().with_pair_leg(PairId::XagXau, -1),
+            ),
+            (
+                "CLUSDT",
+                InstrumentMeta::energy_perp().with_pair_leg(PairId::ClBz, 1),
+            ),
+            (
+                "BZUSDT",
+                InstrumentMeta::energy_perp().with_pair_leg(PairId::ClBz, -1),
+            ),
+            (
+                "QQQUSDT",
+                InstrumentMeta::broad_index(true).with_pair_leg(PairId::QqqSpy, 1),
+            ),
+            (
+                "SPYUSDT",
+                InstrumentMeta::broad_index(true).with_pair_leg(PairId::QqqSpy, -1),
+            ),
+        ];
+        let build_base = || -> Vec<PreparedSymbolTape> {
+            let mut tapes: Vec<PreparedSymbolTape> = specs
+                .iter()
+                .map(|&(s, meta)| PreparedSymbolTape::new(SymbolSpec::new(clean_symbol(s), meta)))
+                .collect();
+            for d in 0..70_i64 {
+                for (i, st) in tapes.iter_mut().enumerate() {
+                    let px = 100.0
+                        * (1.0 + 0.002 * (d as f64) + 0.01 * ((d + i as i64) as f64 * 0.3).sin());
+                    st.bars_d1
+                        .push(mk_d1_bar(d, px * 0.995, px * 1.01, px * 0.99, px));
+                    for slot in 0..3_i64 {
+                        let ft = BASE_DAY_US + d * DAY_US + slot * 8 * HOUR_US;
+                        let rate = ((i as i64) - 2) * 15_000 + d * 100;
+                        st.funding.push(mk_funding(ft, rate, 8));
+                    }
+                }
+            }
+            tapes
+        };
+
+        let mut base = build_base();
+        let mut mutated = build_base();
+
+        // Cutoff at day 40 (close_ts = BASE_DAY_US + 41 * DAY_US).
+        // Aggressively mutate every bar and funding row strictly after cutoff, plus add a funding
+        // row with funding_time = cutoff_close - 30s (so available_ts = cutoff_close + 30s > cutoff_close!).
+        let cutoff_day = 40usize;
+        let cutoff_close_us = BASE_DAY_US + (cutoff_day as i64 + 1) * DAY_US;
+        for (i, st) in mutated.iter_mut().enumerate() {
+            for (d, bar) in st
+                .bars_d1
+                .iter_mut()
+                .enumerate()
+                .take(70)
+                .skip(cutoff_day + 1)
+            {
+                let shocked = if i.is_multiple_of(2) { 450.0 } else { 15.0 };
+                *bar = mk_d1_bar(
+                    d as i64,
+                    shocked * 0.95,
+                    shocked * 1.15,
+                    shocked * 0.85,
+                    shocked,
+                );
+            }
+            for f in &mut st.funding {
+                if f.timestamps().available_ts.micros().micros() > cutoff_close_us {
+                    let ft = f.value().funding_time().micros();
+                    let flipped = if i.is_multiple_of(2) {
+                        -999_000
+                    } else {
+                        999_000
+                    };
+                    *f = mk_funding(ft, flipped, 8);
+                }
+            }
+            // Boundary funding row: event_ts < cutoff_close_us, but available_ts = event_ts + 60s > cutoff_close_us!
+            st.funding.push(mk_funding(
+                cutoff_close_us - 30_000_000,
+                777_000 * (i as i64 + 1),
+                8,
+            ));
+            st.funding
+                .sort_by_key(|o| o.timestamps().available_ts.micros().micros());
+        }
+
+        attach_causal_cross_asset_d1(&mut base);
+        attach_causal_cross_asset_d1(&mut mutated);
+
+        for i in 0..base.len() {
+            for d in 0..=cutoff_day {
+                assert_eq!(
+                    base[i].cross_asset[d], mutated[i].cross_asset[d],
+                    "future mutation leaked into symbol {i} day {d}"
+                );
+            }
+        }
+        // Confirm the future mutation actually changed post-cutoff snapshots (non-vacuous test).
+        let post_changed = (0..base.len()).any(|i| {
+            ((cutoff_day + 1)..70).any(|d| base[i].cross_asset[d] != mutated[i].cross_asset[d])
+        });
+        assert!(
+            post_changed,
+            "future mutation must alter post-cutoff snapshots"
+        );
     }
 }

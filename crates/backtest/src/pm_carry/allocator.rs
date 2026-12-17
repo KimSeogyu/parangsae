@@ -22,15 +22,23 @@ use crate::FundingStamp;
 pub(crate) const HOUR_US: i64 = 3_600_000_000;
 const MIN_MAKER_TIMEOUT_US: u64 = 120_000_000;
 const MAX_MAKER_TIMEOUT_US: u64 = 3_540_000_000;
+/// Nominal Binance SpecialDividend timestamp offset (+1s past the hour) and
+/// tight jitter tolerance window (`[+500ms, +2500ms]` past the hour).
 pub(crate) const SPECIAL_DIVIDEND_OFFSET_US: i64 = 1_000_000;
+pub(crate) const SPECIAL_DIVIDEND_OFFSET_MIN_US: i64 = SPECIAL_DIVIDEND_OFFSET_US - 500_000;
+pub(crate) const SPECIAL_DIVIDEND_OFFSET_MAX_US: i64 = SPECIAL_DIVIDEND_OFFSET_US + 1_500_000;
 pub(crate) const HOURS_PER_YEAR: i128 = 365 * 24;
 pub(crate) const LOW_FUNDING_WINDOW_US: i64 = 30 * 24 * HOUR_US;
 /// Prereg section 8 G4 threshold: 5% APR at `10^8` scale (`0.05 * 10^8`).
 pub(crate) const LOW_FUNDING_THRESHOLD_APR_TICKS: i128 = 5_000_000;
 
+pub(crate) const fn is_special_dividend_offset_us(funding_time_us: i64) -> bool {
+    let offset = funding_time_us.rem_euclid(HOUR_US);
+    offset >= SPECIAL_DIVIDEND_OFFSET_MIN_US && offset <= SPECIAL_DIVIDEND_OFFSET_MAX_US
+}
+
 pub(crate) const fn is_special_dividend(stamp: &FundingStamp) -> bool {
-    stamp.interval_hours == 1
-        && stamp.funding_time.micros().rem_euclid(HOUR_US) == SPECIAL_DIVIDEND_OFFSET_US
+    stamp.interval_hours == 1 && is_special_dividend_offset_us(stamp.funding_time.micros())
 }
 
 /// One grid point of the PM1 rule plus its fixed pins.

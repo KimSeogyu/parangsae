@@ -236,6 +236,22 @@ pub fn drive_funding_z<const M: u16>(
 /// 24h mask horizon around a 1h `SpecialDividend` funding row.
 pub const SPECIAL_DIVIDEND_MASK_US: i64 = 24 * 3_600_000_000;
 
+const HOUR_US: i64 = 3_600_000_000;
+/// Lower bound of the tight jitter window around Binance's +1s `SpecialDividend` offset.
+const SPECIAL_DIVIDEND_OFFSET_MIN_US: i64 = 500_000;
+/// Upper bound of the tight jitter window around Binance's +1s `SpecialDividend` offset.
+const SPECIAL_DIVIDEND_OFFSET_MAX_US: i64 = 2_500_000;
+
+const fn is_special_dividend_funding_row(row: &FundingRow) -> bool {
+    if matches!(row.cadence(), Some(FundingCadence::Hours1SpecialDividend)) {
+        return true;
+    }
+    let offset_us = row.funding_time().micros().rem_euclid(HOUR_US);
+    offset_us >= SPECIAL_DIVIDEND_OFFSET_MIN_US
+        && offset_us <= SPECIAL_DIVIDEND_OFFSET_MAX_US
+        && row.rate().ticks() < 0
+}
+
 /// Cadence-aware active-only contrarian funding z-score for Binance TradFi perpetuals.
 ///
 /// Unlike legacy 8h-only [`FundingZ`]:
@@ -324,7 +340,7 @@ impl<const M: u16> TradFiFundingZ<M> {
                     interval_hours: row.interval_hours(),
                 });
             };
-            if matches!(row_cadence, FundingCadence::Hours1SpecialDividend) {
+            if is_special_dividend_funding_row(row) {
                 let delta = decision_us
                     .checked_sub(ft.micros())
                     .ok_or(SignalError::Overflow)?;

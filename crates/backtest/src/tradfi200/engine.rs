@@ -6,15 +6,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
 use parangsae_core::{
-    Amount, AvailableTs, BarInterval, DecisionTime, EventTs, Observation, Price, Qty,
-    RegimeVerdict, ResampledBar, RuleOutput, Side, SignalBundle, Symbol, Timestamps, UtcMicros,
-    VoteValue, BPS_SCALE, SCALE, SIGNAL_SCORE_SCALE,
+    Amount, AvailableTs, BarInterval, DecisionTime, EventTs, Notional, Observation, Price, Qty,
+    Ratio, ReceivedTs, RegimeMetrics, RegimeVerdict, ResampledBar, RuleOutput, Side, SignalBundle,
+    Symbol, Timestamps, TradFiSession, UtcMicros, VoteValue, BPS_SCALE, SCALE, SIGNAL_SCORE_SCALE,
 };
 use parangsae_regime::RthRegimeClassifier;
+use parangsae_risk::tradfi_gate::MultiSymbolGateState;
 use parangsae_risk::{
-    AssetCluster as RiskCluster, ClusterLimit, DispatchDecision, FillKey, FillReceipt,
-    InstrumentRiskRule, Mono, MultiSymbolRiskConfig, MultiSymbolRiskContext, MultiSymbolRiskGate,
-    OrderId, OrderRequest, Settlement, TerminalEvidence, TerminalStatus,
+    AssetCluster as RiskCluster, ClusterLimit, DispatchDecision, ExposureState, FillKey,
+    FillReceipt, HaltCause, HaltEpoch, InstrumentRiskRule, Mono, MultiSymbolRiskConfig,
+    MultiSymbolRiskContext, MultiSymbolRiskGate, OrderId, OrderRequest, RiskError, Settlement,
+    TerminalEvidence, TerminalStatus,
 };
 use parangsae_signals::{
     evaluate_all_200, evaluate_all_200_into, BasisRow, CausalFeed, CausalFrame, CrossAssetSnapshot,
@@ -41,6 +43,11 @@ const BASIS_WINDOW_CAP: usize = 768;
 const XASSET_WINDOW_CAP: usize = 16;
 const BPS_I128: i128 = BPS_SCALE as i128;
 const DAY_US: i64 = 86_400_000_000;
+const RISK_GATE_COMPACT_THRESHOLD: usize = 1024;
+const RISK_GATE_KEEP_RECENT_TERMINAL: usize = 256;
+
+/// Version tag embedded in [`TradFi200EngineSnapshot`] so incompatible schemas fail closed.
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 
 /// Durable idempotency record for one committed `(symbol, decision_key)` decision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +59,171 @@ pub struct CommittedDecision {
     pub decision_key: [u8; 32],
     pub target_ticks: i64,
     pub emit_count: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SnapshotBarInterval {
+    M1,
+    M5,
+    M15,
+    H1,
+    H4,
+    D1,
+}
+
+impl SnapshotBarInterval {
+    const fn from_core(iv: BarInterval) -> Self {
+        match iv {
+            BarInterval::M1 => Self::M1,
+            BarInterval::M5 => Self::M5,
+            BarInterval::M15 => Self::M15,
+            BarInterval::H1 => Self::H1,
+            BarInterval::H4 => Self::H4,
+            BarInterval::D1 => Self::D1,
+        }
+    }
+
+    const fn to_core(self) -> BarInterval {
+        match self {
+            Self::M1 => BarInterval::M1,
+            Self::M5 => BarInterval::M5,
+            Self::M15 => BarInterval::M15,
+            Self::H1 => BarInterval::H1,
+            Self::H4 => BarInterval::H4,
+            Self::D1 => BarInterval::D1,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BarObsSnapshot {
+    pub available_ts_us: i64,
+    pub open_time_us: i64,
+    pub interval: SnapshotBarInterval,
+    pub open_ticks: i64,
+    pub high_ticks: i64,
+    pub low_ticks: i64,
+    pub close_ticks: i64,
+    pub volume_ticks: i64,
+    pub count: u64,
+    pub quote_volume_ticks: Option<i64>,
+    pub taker_buy_quote_volume_ticks: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FundingObsSnapshot {
+    pub available_ts_us: i64,
+    pub funding_time_us: i64,
+    pub rate_ticks: i64,
+    pub interval_hours: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BasisObsSnapshot {
+    pub available_ts_us: i64,
+    pub timestamp_us: i64,
+    pub mark_price_ticks: i64,
+    pub index_price_ticks: i64,
+    pub last_price_ticks: i64,
+    pub spot_price_ticks: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossAssetObsSnapshot {
+    pub available_ts_us: i64,
+    pub beta_resid_bench_ticks: [Option<i64>; 6],
+    pub beta_resid_qqq_ticks: [Option<i64>; 2],
+    pub beta_resid_bench_h1_21_ticks: Option<i64>,
+    pub beta_resid_btc_5d_ticks: Option<i64>,
+    pub pair_spread_z_ticks: [Option<i64>; 8],
+    pub xsec_rank_ticks: [Option<i64>; 9],
+    pub cluster_breadth: u16,
+    pub cluster_dispersion_ratio_bps: u32,
+    pub crypto_proxy_active_share_bps: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingTargetSnapshot {
+    pub decision_ts_us: i64,
+    pub target_ticks: i64,
+    pub remaining_delay_bars: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymbolStreamSnapshot {
+    pub bars_m1: Vec<BarObsSnapshot>,
+    pub bars_m5: Vec<BarObsSnapshot>,
+    pub bars_m15: Vec<BarObsSnapshot>,
+    pub bars_h1: Vec<BarObsSnapshot>,
+    pub bars_h4: Vec<BarObsSnapshot>,
+    pub bars_d1: Vec<BarObsSnapshot>,
+    pub funding: Vec<FundingObsSnapshot>,
+    pub basis: Vec<BasisObsSnapshot>,
+    pub cross_asset: Vec<CrossAssetObsSnapshot>,
+    pub last_rth_vol_short_bps: Option<u32>,
+    pub last_rth_vol_long_bps: Option<u32>,
+    pub prev_target_ticks: i64,
+    pub watermark_seq: u64,
+    pub last_mark_price: Option<(i64, i64)>,
+    pub last_funding_settled_us: Option<i64>,
+    pub last_bar_close_us: Option<i64>,
+    pub pending_target: Option<PendingTargetSnapshot>,
+    pub unsettled_funding_queue: Vec<FundingObsSnapshot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RiskGateSnapshotDto {
+    pub initial_equity: i64,
+    pub positions: BTreeMap<String, i64>,
+    pub equity: i64,
+    pub epoch: u64,
+    pub halted: bool,
+    pub loss_latched: bool,
+    pub bound_violation: bool,
+    pub exhausted: bool,
+    pub exposure_known: bool,
+    pub last_now_us: u64,
+    pub last_decision_us: Option<i64>,
+    pub version: u64,
+    pub next_ticket: u64,
+    pub reconciled_version: Option<u64>,
+}
+
+/// Full durable engine checkpoint persisted atomically by [`crate::tradfi200::TradFi200PaperSession`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TradFi200EngineSnapshot {
+    pub schema_version: u32,
+    pub initial_equity_ticks: i64,
+    pub primary_interval: SnapshotBarInterval,
+    pub symbols: BTreeMap<String, SymbolStreamSnapshot>,
+    pub benchmark_d1: Vec<BarObsSnapshot>,
+    pub benchmark_h1: Vec<BarObsSnapshot>,
+    pub qqq_d1: Vec<BarObsSnapshot>,
+    pub btc_d1: Vec<BarObsSnapshot>,
+    pub risk_gate: RiskGateSnapshotDto,
+    pub cash_ticks: i64,
+    pub positions_ticks: BTreeMap<String, i64>,
+    pub mono_us: u64,
+    pub next_intent_id: u128,
+    pub next_fill_id: u64,
+    pub last_risk_gate_day: Option<i64>,
+    pub committed: Vec<CommittedDecision>,
+    pub held_ack_keys: Vec<[u8; 32]>,
+    pub total_turnover_ticks: i128,
+    pub total_fees_ticks: i64,
+    pub total_slippage_ticks: i64,
+    pub total_funding_ticks: i64,
+    pub bars_evaluated: u64,
+    pub symbol_bars_evaluated: u64,
+    pub trades_executed: u64,
+    pub veto_count: u64,
+    pub standdown_count: u64,
+    pub conflict_count: u64,
+    pub deadband_hold_count: u64,
+    pub abstain_total: u64,
+    pub regime_counts: BTreeMap<String, u64>,
+    pub equity_curve: Vec<i64>,
+    pub daily_eod: BTreeMap<i64, i64>,
 }
 
 #[derive(Clone, Debug)]
@@ -83,6 +255,10 @@ pub struct SymbolStreamState {
     pending_target: Option<PendingTarget>,
     funding_queue: Vec<Observation<FundingRow>>,
     funding_cursor: usize,
+    last_bar_ingest: [Option<(i64, i64)>; 6],
+    last_funding_ingest: Option<(i64, i64)>,
+    last_basis_ingest: Option<(i64, i64)>,
+    last_xasset_ingest_avail: Option<i64>,
 }
 
 impl SymbolStreamState {
@@ -110,13 +286,20 @@ impl SymbolStreamState {
             pending_target: None,
             funding_queue: Vec::new(),
             funding_cursor: 0,
+            last_bar_ingest: [None; 6],
+            last_funding_ingest: None,
+            last_basis_ingest: None,
+            last_xasset_ingest_avail: None,
         }
     }
 
     pub fn push_bar(&mut self, obs: Observation<ResampledBar>) -> Result<(), TradFi200Error> {
         let bar = obs.value();
+        let open_us = bar.open_time().micros();
+        let avail_us = obs.timestamps().available_ts.micros().micros();
         let close_ts = bar.close_time();
         let close_px = bar.close();
+        let iv_idx = interval_slot(bar.interval());
         match bar.interval() {
             BarInterval::M1 => self.bars_m1.push(obs)?,
             BarInterval::M5 => self.bars_m5.push(obs)?,
@@ -125,6 +308,7 @@ impl SymbolStreamState {
             BarInterval::H4 => self.bars_h4.push(obs)?,
             BarInterval::D1 => self.bars_d1.push(obs)?,
         }
+        self.last_bar_ingest[iv_idx] = Some((open_us, avail_us));
         if self
             .last_mark_price
             .is_none_or(|(prev_ts, _)| close_ts.micros() >= prev_ts.micros())
@@ -134,23 +318,99 @@ impl SymbolStreamState {
         Ok(())
     }
 
+    pub fn push_bar_idempotent(
+        &mut self,
+        obs: Observation<ResampledBar>,
+    ) -> Result<(), TradFi200Error> {
+        let bar = obs.value();
+        let open_us = bar.open_time().micros();
+        let avail_us = obs.timestamps().available_ts.micros().micros();
+        let iv_idx = interval_slot(bar.interval());
+        if let Some((prev_open, prev_avail)) = self.last_bar_ingest[iv_idx] {
+            if open_us <= prev_open || avail_us < prev_avail {
+                return Ok(());
+            }
+        }
+        self.push_bar(obs)
+    }
+
     pub fn push_funding(&mut self, obs: Observation<FundingRow>) -> Result<(), TradFi200Error> {
-        self.funding_queue.push(obs.clone());
-        self.funding.push(obs)?;
+        let fund_us = obs.value().funding_time().micros();
+        let avail_us = obs.timestamps().available_ts.micros().micros();
+        self.funding.push(obs.clone())?;
+        self.funding_queue.push(obs);
+        self.last_funding_ingest = Some((fund_us, avail_us));
         Ok(())
     }
 
+    pub fn push_funding_idempotent(
+        &mut self,
+        obs: Observation<FundingRow>,
+    ) -> Result<(), TradFi200Error> {
+        let fund_us = obs.value().funding_time().micros();
+        let avail_us = obs.timestamps().available_ts.micros().micros();
+        if let Some((prev_fund, prev_avail)) = self.last_funding_ingest {
+            if fund_us <= prev_fund || avail_us < prev_avail {
+                return Ok(());
+            }
+        }
+        self.push_funding(obs)
+    }
+
     pub fn push_basis(&mut self, obs: Observation<BasisRow>) -> Result<(), TradFi200Error> {
+        let ts_us = obs.value().timestamp.micros();
+        let avail_us = obs.timestamps().available_ts.micros().micros();
         self.basis.push(obs)?;
+        self.last_basis_ingest = Some((ts_us, avail_us));
         Ok(())
+    }
+
+    pub fn push_basis_idempotent(
+        &mut self,
+        obs: Observation<BasisRow>,
+    ) -> Result<(), TradFi200Error> {
+        let ts_us = obs.value().timestamp.micros();
+        let avail_us = obs.timestamps().available_ts.micros().micros();
+        if let Some((prev_ts, prev_avail)) = self.last_basis_ingest {
+            if ts_us <= prev_ts || avail_us < prev_avail {
+                return Ok(());
+            }
+        }
+        self.push_basis(obs)
     }
 
     pub fn push_cross_asset(
         &mut self,
         obs: Observation<CrossAssetSnapshot>,
     ) -> Result<(), TradFi200Error> {
+        let avail_us = obs.timestamps().available_ts.micros().micros();
         self.cross_asset.push(obs)?;
+        self.last_xasset_ingest_avail = Some(avail_us);
         Ok(())
+    }
+
+    pub fn push_cross_asset_idempotent(
+        &mut self,
+        obs: Observation<CrossAssetSnapshot>,
+    ) -> Result<(), TradFi200Error> {
+        let avail_us = obs.timestamps().available_ts.micros().micros();
+        if let Some(prev_avail) = self.last_xasset_ingest_avail {
+            if avail_us <= prev_avail {
+                return Ok(());
+            }
+        }
+        self.push_cross_asset(obs)
+    }
+}
+
+const fn interval_slot(iv: BarInterval) -> usize {
+    match iv {
+        BarInterval::M1 => 0,
+        BarInterval::M5 => 1,
+        BarInterval::M15 => 2,
+        BarInterval::H1 => 3,
+        BarInterval::H4 => 4,
+        BarInterval::D1 => 5,
     }
 }
 
@@ -171,6 +431,7 @@ pub struct TradFi200Engine {
     benchmark_h1: CausalFeed<ResampledBar>,
     qqq_d1: CausalFeed<ResampledBar>,
     btc_d1: CausalFeed<ResampledBar>,
+    last_bench_ingest: [Option<(i64, i64)>; 4],
     risk_gate: MultiSymbolRiskGate,
     cash_ticks: i64,
     positions_ticks: BTreeMap<Symbol, i64>,
@@ -224,6 +485,11 @@ impl TradFi200Engine {
                 "session_loss_bps must be in 1..=10_000",
             ));
         }
+        if config.max_mark_age_us == 0 {
+            return Err(TradFi200Error::InvalidConfig(
+                "max_mark_age_us must be positive",
+            ));
+        }
 
         let mut symbols = BTreeMap::new();
         let mut positions = BTreeMap::new();
@@ -254,6 +520,7 @@ impl TradFi200Engine {
             benchmark_h1: CausalFeed::new(nz(BAR_WINDOW_CAP)),
             qqq_d1: CausalFeed::new(nz(BAR_WINDOW_CAP)),
             btc_d1: CausalFeed::new(nz(BAR_WINDOW_CAP)),
+            last_bench_ingest: [None; 4],
             risk_gate,
             cash_ticks: config.initial_equity_ticks,
             positions_ticks: positions,
@@ -303,6 +570,383 @@ impl TradFi200Engine {
         &self.risk_gate
     }
 
+    /// Monotonically latch a sticky risk halt on the embedded [`MultiSymbolRiskGate`].
+    pub fn latch_risk_halt(&mut self, cause: HaltCause) -> HaltEpoch {
+        self.risk_gate.latch(cause)
+    }
+
+    /// Export a complete lossless snapshot of all engine state (cash, positions,
+    /// pending targets, marks, funding cursors, `CausalFeed` warmups, `RthRegimeClassifier`
+    /// anchors, `MultiSymbolRiskGate` state/halt latch, and committed decisions).
+    pub fn export_snapshot(&self) -> Result<TradFi200EngineSnapshot, TradFi200Error> {
+        let mut symbols = BTreeMap::new();
+        for (sym, state) in &self.symbols {
+            let unsettled_funding_queue = state.funding_queue[state.funding_cursor..]
+                .iter()
+                .map(funding_obs_to_snapshot)
+                .collect();
+            symbols.insert(
+                sym.as_str().to_owned(),
+                SymbolStreamSnapshot {
+                    bars_m1: export_bar_feed(&state.bars_m1)?,
+                    bars_m5: export_bar_feed(&state.bars_m5)?,
+                    bars_m15: export_bar_feed(&state.bars_m15)?,
+                    bars_h1: export_bar_feed(&state.bars_h1)?,
+                    bars_h4: export_bar_feed(&state.bars_h4)?,
+                    bars_d1: export_bar_feed(&state.bars_d1)?,
+                    funding: export_funding_feed(&state.funding)?,
+                    basis: export_basis_feed(&state.basis)?,
+                    cross_asset: export_xasset_feed(&state.cross_asset)?,
+                    last_rth_vol_short_bps: state.regime.last_rth_vol_short_bps(),
+                    last_rth_vol_long_bps: state.regime.last_rth_vol_long_bps(),
+                    prev_target_ticks: state.prev_target_ticks,
+                    watermark_seq: state.watermark_seq,
+                    last_mark_price: state
+                        .last_mark_price
+                        .map(|(ts, px)| (ts.micros(), px.ticks())),
+                    last_funding_settled_us: state.last_funding_settled_us,
+                    last_bar_close_us: state.last_bar_close_us,
+                    pending_target: state
+                        .pending_target
+                        .as_ref()
+                        .map(|p| PendingTargetSnapshot {
+                            decision_ts_us: p.decision_ts.micros().micros(),
+                            target_ticks: p.target_ticks,
+                            remaining_delay_bars: p.remaining_delay_bars,
+                        }),
+                    unsettled_funding_queue,
+                },
+            );
+        }
+
+        let gate_state = self.risk_gate.export_durable_state();
+        let risk_gate = RiskGateSnapshotDto {
+            initial_equity: gate_state.initial_equity,
+            positions: gate_state
+                .positions
+                .into_iter()
+                .map(|(s, p)| (s.as_str().to_owned(), p))
+                .collect(),
+            equity: gate_state.equity,
+            epoch: gate_state.epoch,
+            halted: gate_state.halted,
+            loss_latched: gate_state.loss_latched,
+            bound_violation: gate_state.bound_violation,
+            exhausted: gate_state.exhausted,
+            exposure_known: gate_state.exposure == ExposureState::Known,
+            last_now_us: gate_state.last_now.micros(),
+            last_decision_us: gate_state.last_decision.map(UtcMicros::micros),
+            version: gate_state.version,
+            next_ticket: gate_state.next_ticket,
+            reconciled_version: gate_state.reconciled_version,
+        };
+
+        let mut committed: Vec<CommittedDecision> =
+            self.committed_by_seq.values().cloned().collect();
+        committed.sort_by(|a, b| {
+            a.symbol
+                .cmp(&b.symbol)
+                .then_with(|| a.watermark_seq.cmp(&b.watermark_seq))
+        });
+
+        Ok(TradFi200EngineSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            initial_equity_ticks: self.config.initial_equity_ticks,
+            primary_interval: SnapshotBarInterval::from_core(self.config.primary_interval),
+            symbols,
+            benchmark_d1: export_bar_feed(&self.benchmark_d1)?,
+            benchmark_h1: export_bar_feed(&self.benchmark_h1)?,
+            qqq_d1: export_bar_feed(&self.qqq_d1)?,
+            btc_d1: export_bar_feed(&self.btc_d1)?,
+            risk_gate,
+            cash_ticks: self.cash_ticks,
+            positions_ticks: self
+                .positions_ticks
+                .iter()
+                .map(|(s, &p)| (s.as_str().to_owned(), p))
+                .collect(),
+            mono_us: self.mono_us,
+            next_intent_id: self.next_intent_id,
+            next_fill_id: self.next_fill_id,
+            last_risk_gate_day: self.last_risk_gate_day,
+            committed,
+            held_ack_keys: self.held_ack_keys.iter().copied().collect(),
+            total_turnover_ticks: self.total_turnover_ticks,
+            total_fees_ticks: self.total_fees_ticks,
+            total_slippage_ticks: self.total_slippage_ticks,
+            total_funding_ticks: self.total_funding_ticks,
+            bars_evaluated: self.bars_evaluated,
+            symbol_bars_evaluated: self.symbol_bars_evaluated,
+            trades_executed: self.trades_executed,
+            veto_count: self.veto_count,
+            standdown_count: self.standdown_count,
+            conflict_count: self.conflict_count,
+            deadband_hold_count: self.deadband_hold_count,
+            abstain_total: self.abstain_total,
+            regime_counts: self.regime_counts.clone(),
+            equity_curve: self.equity_curve.iter().map(|c| c.0).collect(),
+            daily_eod: self.daily_eod.clone(),
+        })
+    }
+
+    /// Restore full engine state atomically from a persisted [`TradFi200EngineSnapshot`].
+    ///
+    /// Validates schema version, config compatibility, symbol universe, and position
+    /// parity between the engine and risk gate before mutating `self`.
+    pub fn restore_snapshot(
+        &mut self,
+        snapshot: TradFi200EngineSnapshot,
+    ) -> Result<(), TradFi200Error> {
+        if snapshot.schema_version != SNAPSHOT_SCHEMA_VERSION {
+            return Err(TradFi200Error::Io(format!(
+                "unsupported snapshot schema version {}",
+                snapshot.schema_version
+            )));
+        }
+        if snapshot.initial_equity_ticks != self.config.initial_equity_ticks {
+            return Err(TradFi200Error::InvalidConfig(
+                "snapshot initial_equity_ticks mismatches engine config",
+            ));
+        }
+        if snapshot.primary_interval.to_core() != self.config.primary_interval {
+            return Err(TradFi200Error::InvalidConfig(
+                "snapshot primary_interval mismatches engine config",
+            ));
+        }
+
+        // Validate symbol universe and build restored per-symbol states first (atomic swap).
+        let mut restored_symbols: BTreeMap<Symbol, SymbolStreamState> = BTreeMap::new();
+        for (sym, existing) in &self.symbols {
+            restored_symbols.insert(
+                sym.clone(),
+                SymbolStreamState::new(existing.spec.clone(), &self.config),
+            );
+        }
+        for (sym_str, snap) in snapshot.symbols {
+            let sym = Symbol::new(&sym_str)
+                .map_err(|_| TradFi200Error::UnknownSymbol(sym_str.clone()))?;
+            let state = restored_symbols
+                .get_mut(&sym)
+                .ok_or_else(|| TradFi200Error::UnknownSymbol(sym_str.clone()))?;
+
+            for bar_snap in snap
+                .bars_m1
+                .into_iter()
+                .chain(snap.bars_m5)
+                .chain(snap.bars_m15)
+                .chain(snap.bars_h1)
+                .chain(snap.bars_h4)
+                .chain(snap.bars_d1)
+            {
+                let obs = bar_obs_from_snapshot(&bar_snap)?;
+                state.push_bar(obs)?;
+            }
+            for fund_snap in snap.funding {
+                let obs = funding_obs_from_snapshot(&fund_snap)?;
+                let fund_us = obs.value().funding_time().micros();
+                let avail_us = obs.timestamps().available_ts.micros().micros();
+                state.funding.push(obs)?;
+                state.last_funding_ingest = Some((fund_us, avail_us));
+            }
+            state.funding_queue.clear();
+            state.funding_cursor = 0;
+            for fund_snap in snap.unsettled_funding_queue {
+                let obs = funding_obs_from_snapshot(&fund_snap)?;
+                state.funding_queue.push(obs);
+            }
+            for basis_snap in snap.basis {
+                let obs = basis_obs_from_snapshot(&basis_snap)?;
+                state.push_basis(obs)?;
+            }
+            for xasset_snap in snap.cross_asset {
+                let obs = xasset_obs_from_snapshot(&xasset_snap);
+                state.push_cross_asset(obs)?;
+            }
+
+            // Restore RthRegimeClassifier RTH volatility anchors losslessly.
+            match (snap.last_rth_vol_short_bps, snap.last_rth_vol_long_bps) {
+                (Some(short), Some(long)) => {
+                    let seed = RegimeMetrics {
+                        gk_vol_short_bps: short,
+                        gk_vol_long_bps: long,
+                        efficiency_ratio_bps: 0,
+                        vov_z_scaled: 0,
+                        dispersion_ratio_bps: 0,
+                        basis_abs_bps: 0,
+                    };
+                    let _ = state.regime.classify(
+                        DecisionTime::from_micros(UtcMicros::from_micros(0)),
+                        TradFiSession::RthLiquid,
+                        &seed,
+                    )?;
+                }
+                (None, None) => {}
+                _ => {
+                    return Err(TradFi200Error::Io(
+                        "corrupt snapshot: partial regime rth vol anchor".to_owned(),
+                    ));
+                }
+            }
+
+            state.prev_target_ticks = snap.prev_target_ticks;
+            state.watermark_seq = snap.watermark_seq;
+            state.last_mark_price = match snap.last_mark_price {
+                Some((ts, px_ticks)) => {
+                    let px = Price::from_ticks(px_ticks).map_err(|_| {
+                        TradFi200Error::Io("corrupt snapshot: invalid last_mark_price".to_owned())
+                    })?;
+                    Some((UtcMicros::from_micros(ts), px))
+                }
+                None => None,
+            };
+            state.last_funding_settled_us = snap.last_funding_settled_us;
+            state.last_bar_close_us = snap.last_bar_close_us;
+            state.pending_target = snap.pending_target.map(|p| PendingTarget {
+                decision_ts: DecisionTime::from_micros(UtcMicros::from_micros(p.decision_ts_us)),
+                target_ticks: p.target_ticks,
+                remaining_delay_bars: p.remaining_delay_bars,
+            });
+        }
+
+        // Restore benchmark feeds.
+        let mut benchmark_d1 = CausalFeed::new(nz(BAR_WINDOW_CAP));
+        let mut benchmark_h1 = CausalFeed::new(nz(BAR_WINDOW_CAP));
+        let mut qqq_d1 = CausalFeed::new(nz(BAR_WINDOW_CAP));
+        let mut btc_d1 = CausalFeed::new(nz(BAR_WINDOW_CAP));
+        let mut last_bench_ingest = [None; 4];
+
+        for (slot, (rows, feed)) in [
+            (snapshot.benchmark_d1, &mut benchmark_d1),
+            (snapshot.benchmark_h1, &mut benchmark_h1),
+            (snapshot.qqq_d1, &mut qqq_d1),
+            (snapshot.btc_d1, &mut btc_d1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for bar_snap in rows {
+                let obs = bar_obs_from_snapshot(&bar_snap)?;
+                let open_us = obs.value().open_time().micros();
+                let avail_us = obs.timestamps().available_ts.micros().micros();
+                feed.push(obs)?;
+                last_bench_ingest[slot] = Some((open_us, avail_us));
+            }
+        }
+
+        // Restore engine positions and risk gate state, enforcing strict position parity.
+        let mut restored_positions = BTreeMap::new();
+        for sym in self.symbols.keys() {
+            restored_positions.insert(sym.clone(), 0i64);
+        }
+        for (sym_str, pos) in snapshot.positions_ticks {
+            let sym = Symbol::new(&sym_str)
+                .map_err(|_| TradFi200Error::UnknownSymbol(sym_str.clone()))?;
+            if !restored_positions.contains_key(&sym) {
+                return Err(TradFi200Error::UnknownSymbol(sym_str));
+            }
+            restored_positions.insert(sym, pos);
+        }
+
+        let mut gate_positions = BTreeMap::new();
+        for (sym_str, pos) in snapshot.risk_gate.positions {
+            let sym = Symbol::new(&sym_str)
+                .map_err(|_| TradFi200Error::UnknownSymbol(sym_str.clone()))?;
+            if !restored_positions.contains_key(&sym) {
+                return Err(TradFi200Error::UnknownSymbol(sym_str));
+            }
+            gate_positions.insert(sym, pos);
+        }
+        for (sym, &eng_pos) in &restored_positions {
+            let gate_pos = gate_positions.get(sym).copied().unwrap_or(0);
+            if gate_pos != eng_pos {
+                return Err(TradFi200Error::Risk(RiskError::PositionMismatch));
+            }
+        }
+
+        let durable_gate = MultiSymbolGateState {
+            initial_equity: snapshot.risk_gate.initial_equity,
+            positions: gate_positions,
+            equity: snapshot.risk_gate.equity,
+            epoch: snapshot.risk_gate.epoch,
+            halted: snapshot.risk_gate.halted,
+            loss_latched: snapshot.risk_gate.loss_latched,
+            bound_violation: snapshot.risk_gate.bound_violation,
+            exhausted: snapshot.risk_gate.exhausted,
+            exposure: if snapshot.risk_gate.exposure_known {
+                ExposureState::Known
+            } else {
+                ExposureState::Unknown
+            },
+            last_now: Mono::from_micros(snapshot.risk_gate.last_now_us),
+            last_decision: snapshot
+                .risk_gate
+                .last_decision_us
+                .map(UtcMicros::from_micros),
+            version: snapshot.risk_gate.version,
+            next_ticket: snapshot.risk_gate.next_ticket,
+            reconciled_version: snapshot.risk_gate.reconciled_version,
+        };
+        let restored_gate =
+            MultiSymbolRiskGate::from_durable_state(self.risk_gate.config().clone(), durable_gate)?;
+
+        // Restore committed decision indices.
+        let mut committed_by_key = BTreeMap::new();
+        let mut committed_by_seq = BTreeMap::new();
+        for rec in snapshot.committed {
+            let sym = Symbol::new(&rec.symbol)
+                .map_err(|_| TradFi200Error::UnknownSymbol(rec.symbol.clone()))?;
+            let state = restored_symbols
+                .get_mut(&sym)
+                .ok_or_else(|| TradFi200Error::UnknownSymbol(rec.symbol.clone()))?;
+            if rec.watermark_seq > state.watermark_seq {
+                state.watermark_seq = rec.watermark_seq;
+                state.prev_target_ticks = rec.target_ticks;
+            }
+            committed_by_seq.insert((sym, rec.watermark_seq), rec.clone());
+            committed_by_key.insert(rec.decision_key, rec);
+        }
+
+        let equity_curve = if snapshot.equity_curve.is_empty() {
+            vec![Cash(self.config.initial_equity_ticks)]
+        } else {
+            snapshot.equity_curve.into_iter().map(Cash).collect()
+        };
+
+        // Commit all validated restored components atomically.
+        self.symbols = restored_symbols;
+        self.benchmark_d1 = benchmark_d1;
+        self.benchmark_h1 = benchmark_h1;
+        self.qqq_d1 = qqq_d1;
+        self.btc_d1 = btc_d1;
+        self.last_bench_ingest = last_bench_ingest;
+        self.risk_gate = restored_gate;
+        self.cash_ticks = snapshot.cash_ticks;
+        self.positions_ticks = restored_positions;
+        self.mono_us = snapshot.mono_us;
+        self.next_intent_id = snapshot.next_intent_id;
+        self.next_fill_id = snapshot.next_fill_id;
+        self.last_risk_gate_day = snapshot.last_risk_gate_day;
+        self.committed_by_key = committed_by_key;
+        self.committed_by_seq = committed_by_seq;
+        self.held_ack_keys = snapshot.held_ack_keys.into_iter().collect();
+        self.total_turnover_ticks = snapshot.total_turnover_ticks;
+        self.total_fees_ticks = snapshot.total_fees_ticks;
+        self.total_slippage_ticks = snapshot.total_slippage_ticks;
+        self.total_funding_ticks = snapshot.total_funding_ticks;
+        self.bars_evaluated = snapshot.bars_evaluated;
+        self.symbol_bars_evaluated = snapshot.symbol_bars_evaluated;
+        self.trades_executed = snapshot.trades_executed;
+        self.veto_count = snapshot.veto_count;
+        self.standdown_count = snapshot.standdown_count;
+        self.conflict_count = snapshot.conflict_count;
+        self.deadband_hold_count = snapshot.deadband_hold_count;
+        self.abstain_total = snapshot.abstain_total;
+        self.regime_counts = snapshot.regime_counts;
+        self.equity_curve = equity_curve;
+        self.daily_eod = snapshot.daily_eod;
+        Ok(())
+    }
+
     pub fn committed_decisions(&self) -> &BTreeMap<[u8; 32], CommittedDecision> {
         &self.committed_by_key
     }
@@ -336,10 +980,10 @@ impl TradFi200Engine {
                 .symbols
                 .get_mut(&sym)
                 .ok_or_else(|| TradFi200Error::UnknownSymbol(rec.symbol.clone()))?;
-            if rec.watermark_seq > state.watermark_seq {
+            if rec.watermark_seq >= state.watermark_seq {
                 state.watermark_seq = rec.watermark_seq;
+                state.prev_target_ticks = rec.target_ticks;
             }
-            state.prev_target_ticks = rec.target_ticks;
             self.committed_by_seq
                 .insert((sym, rec.watermark_seq), rec.clone());
             self.committed_by_key.insert(rec.decision_key, rec);
@@ -364,6 +1008,24 @@ impl TradFi200Engine {
         state.push_bar(obs)
     }
 
+    /// Push a symbol bar observation idempotently (dropping already-ingested bars
+    /// with `open_time <= last_open_time` or `available_ts < last_available_ts`).
+    pub fn push_bar_idempotent(
+        &mut self,
+        symbol: &Symbol,
+        obs: Observation<ResampledBar>,
+    ) -> Result<(), TradFi200Error> {
+        if self.enforce_fence {
+            enforce_tradfi_fence(obs.value().open_time())?;
+            enforce_tradfi_fence(obs.value().close_time())?;
+        }
+        let state = self
+            .symbols
+            .get_mut(symbol)
+            .ok_or_else(|| TradFi200Error::UnknownSymbol(symbol.as_str().to_owned()))?;
+        state.push_bar_idempotent(obs)
+    }
+
     pub fn push_funding(
         &mut self,
         symbol: &Symbol,
@@ -377,6 +1039,21 @@ impl TradFi200Engine {
             .get_mut(symbol)
             .ok_or_else(|| TradFi200Error::UnknownSymbol(symbol.as_str().to_owned()))?;
         state.push_funding(obs)
+    }
+
+    pub fn push_funding_idempotent(
+        &mut self,
+        symbol: &Symbol,
+        obs: Observation<FundingRow>,
+    ) -> Result<(), TradFi200Error> {
+        if self.enforce_fence {
+            enforce_tradfi_fence(obs.value().funding_time())?;
+        }
+        let state = self
+            .symbols
+            .get_mut(symbol)
+            .ok_or_else(|| TradFi200Error::UnknownSymbol(symbol.as_str().to_owned()))?;
+        state.push_funding_idempotent(obs)
     }
 
     pub fn push_basis(
@@ -394,6 +1071,21 @@ impl TradFi200Engine {
         state.push_basis(obs)
     }
 
+    pub fn push_basis_idempotent(
+        &mut self,
+        symbol: &Symbol,
+        obs: Observation<BasisRow>,
+    ) -> Result<(), TradFi200Error> {
+        if self.enforce_fence {
+            enforce_tradfi_fence(obs.value().timestamp)?;
+        }
+        let state = self
+            .symbols
+            .get_mut(symbol)
+            .ok_or_else(|| TradFi200Error::UnknownSymbol(symbol.as_str().to_owned()))?;
+        state.push_basis_idempotent(obs)
+    }
+
     pub fn push_cross_asset(
         &mut self,
         symbol: &Symbol,
@@ -409,6 +1101,21 @@ impl TradFi200Engine {
         state.push_cross_asset(obs)
     }
 
+    pub fn push_cross_asset_idempotent(
+        &mut self,
+        symbol: &Symbol,
+        obs: Observation<CrossAssetSnapshot>,
+    ) -> Result<(), TradFi200Error> {
+        if self.enforce_fence {
+            enforce_tradfi_fence(obs.timestamps().available_ts.micros())?;
+        }
+        let state = self
+            .symbols
+            .get_mut(symbol)
+            .ok_or_else(|| TradFi200Error::UnknownSymbol(symbol.as_str().to_owned()))?;
+        state.push_cross_asset_idempotent(obs)
+    }
+
     pub fn push_benchmark_d1(
         &mut self,
         obs: Observation<ResampledBar>,
@@ -416,8 +1123,25 @@ impl TradFi200Engine {
         if self.enforce_fence {
             enforce_tradfi_fence(obs.value().close_time())?;
         }
+        let open_us = obs.value().open_time().micros();
+        let avail_us = obs.timestamps().available_ts.micros().micros();
         self.benchmark_d1.push(obs)?;
+        self.last_bench_ingest[0] = Some((open_us, avail_us));
         Ok(())
+    }
+
+    pub fn push_benchmark_d1_idempotent(
+        &mut self,
+        obs: Observation<ResampledBar>,
+    ) -> Result<(), TradFi200Error> {
+        let open_us = obs.value().open_time().micros();
+        let avail_us = obs.timestamps().available_ts.micros().micros();
+        if let Some((prev_open, prev_avail)) = self.last_bench_ingest[0] {
+            if open_us <= prev_open || avail_us < prev_avail {
+                return Ok(());
+            }
+        }
+        self.push_benchmark_d1(obs)
     }
 
     pub fn push_benchmark_h1(
@@ -427,24 +1151,75 @@ impl TradFi200Engine {
         if self.enforce_fence {
             enforce_tradfi_fence(obs.value().close_time())?;
         }
+        let open_us = obs.value().open_time().micros();
+        let avail_us = obs.timestamps().available_ts.micros().micros();
         self.benchmark_h1.push(obs)?;
+        self.last_bench_ingest[1] = Some((open_us, avail_us));
         Ok(())
+    }
+
+    pub fn push_benchmark_h1_idempotent(
+        &mut self,
+        obs: Observation<ResampledBar>,
+    ) -> Result<(), TradFi200Error> {
+        let open_us = obs.value().open_time().micros();
+        let avail_us = obs.timestamps().available_ts.micros().micros();
+        if let Some((prev_open, prev_avail)) = self.last_bench_ingest[1] {
+            if open_us <= prev_open || avail_us < prev_avail {
+                return Ok(());
+            }
+        }
+        self.push_benchmark_h1(obs)
     }
 
     pub fn push_qqq_d1(&mut self, obs: Observation<ResampledBar>) -> Result<(), TradFi200Error> {
         if self.enforce_fence {
             enforce_tradfi_fence(obs.value().close_time())?;
         }
+        let open_us = obs.value().open_time().micros();
+        let avail_us = obs.timestamps().available_ts.micros().micros();
         self.qqq_d1.push(obs)?;
+        self.last_bench_ingest[2] = Some((open_us, avail_us));
         Ok(())
+    }
+
+    pub fn push_qqq_d1_idempotent(
+        &mut self,
+        obs: Observation<ResampledBar>,
+    ) -> Result<(), TradFi200Error> {
+        let open_us = obs.value().open_time().micros();
+        let avail_us = obs.timestamps().available_ts.micros().micros();
+        if let Some((prev_open, prev_avail)) = self.last_bench_ingest[2] {
+            if open_us <= prev_open || avail_us < prev_avail {
+                return Ok(());
+            }
+        }
+        self.push_qqq_d1(obs)
     }
 
     pub fn push_btc_d1(&mut self, obs: Observation<ResampledBar>) -> Result<(), TradFi200Error> {
         if self.enforce_fence {
             enforce_tradfi_fence(obs.value().close_time())?;
         }
+        let open_us = obs.value().open_time().micros();
+        let avail_us = obs.timestamps().available_ts.micros().micros();
         self.btc_d1.push(obs)?;
+        self.last_bench_ingest[3] = Some((open_us, avail_us));
         Ok(())
+    }
+
+    pub fn push_btc_d1_idempotent(
+        &mut self,
+        obs: Observation<ResampledBar>,
+    ) -> Result<(), TradFi200Error> {
+        let open_us = obs.value().open_time().micros();
+        let avail_us = obs.timestamps().available_ts.micros().micros();
+        if let Some((prev_open, prev_avail)) = self.last_bench_ingest[3] {
+            if open_us <= prev_open || avail_us < prev_avail {
+                return Ok(());
+            }
+        }
+        self.push_btc_d1(obs)
     }
 
     /// Evaluate the 200-signal bank directly into a stack-resident [`SignalEvaluation`]
@@ -496,7 +1271,20 @@ impl TradFi200Engine {
             } else {
                 strip_rule_filters(&raw_bundle)?
             };
-            let verdict = state.regime.classify_bundle(&bundle)?;
+            let decision_key = compute_decision_key(
+                ENGINE_VERSION,
+                symbol.as_str(),
+                bundle.decision_ts(),
+                bundle.bar_close_time(),
+                self.config.aggregation.config_id(),
+            );
+            let verdict = if self.committed_by_key.contains_key(&decision_key) {
+                // Replaying an already-committed bar must not overwrite live RTH vol anchors.
+                let mut scratch_regime = state.regime;
+                scratch_regime.classify_bundle(&bundle)?
+            } else {
+                state.regime.classify_bundle(&bundle)?
+            };
             (bundle, verdict)
         };
         self.commit_symbol_bundle(symbol, bundle, verdict, event_kind)
@@ -843,6 +1631,13 @@ impl TradFi200Engine {
             self.next_intent_id = self.next_intent_id.saturating_add(1);
             let request = OrderRequest::new(order_id, sym.clone(), side, qty, reduce_only)?;
 
+            // Safely compact aged terminal orders in long-running live paper sessions
+            // without rotating the gate (sticky halt/loss latches stay intact).
+            if self.risk_gate.terminal_order_count() >= RISK_GATE_COMPACT_THRESHOLD {
+                self.risk_gate
+                    .compact_terminal_orders(RISK_GATE_KEEP_RECENT_TERMINAL);
+            }
+
             self.mono_us = self.mono_us.saturating_add(1);
             let equity_now = self.mark_to_market_equity(&raw_marks)?;
             let causal_marks = build_causal_marks(&mark_obs, exec_decision);
@@ -986,6 +1781,11 @@ impl TradFi200Engine {
             });
         }
 
+        if self.risk_gate.terminal_order_count() > RISK_GATE_COMPACT_THRESHOLD {
+            self.risk_gate
+                .compact_terminal_orders(RISK_GATE_KEEP_RECENT_TERMINAL);
+        }
+
         Ok(ExecutionBatch {
             trades,
             fee_ticks: total_fees,
@@ -1047,6 +1847,10 @@ impl TradFi200Engine {
                     .checked_add(cash_flow_i64)
                     .ok_or(TradFi200Error::ArithmeticOverflow)?;
             }
+            if state.funding_cursor >= 256 {
+                state.funding_queue.drain(..state.funding_cursor);
+                state.funding_cursor = 0;
+            }
         }
         Ok(total_funding_pnl)
     }
@@ -1074,13 +1878,16 @@ impl TradFi200Engine {
         }
 
         let allocation = self.allocate_and_queue(decision, &decisions)?;
-        self.bars_evaluated = self.bars_evaluated.saturating_add(1);
-
+        let all_duplicates =
+            !decisions.is_empty() && decisions.values().all(|step| step.duplicate_suppressed);
         let marks = self.current_marks_map();
         let equity_ticks = self.mark_to_market_equity(&marks)?;
-        self.equity_curve.push(Cash(equity_ticks));
-        let day_idx = decision.micros().micros().div_euclid(DAY_US);
-        self.daily_eod.insert(day_idx, equity_ticks);
+        if !(all_duplicates && exec.trades.is_empty() && funding_pnl_ticks == 0) {
+            self.bars_evaluated = self.bars_evaluated.saturating_add(1);
+            self.equity_curve.push(Cash(equity_ticks));
+            let day_idx = decision.micros().micros().div_euclid(DAY_US);
+            self.daily_eod.insert(day_idx, equity_ticks);
+        }
 
         Ok(PortfolioStepOutcome {
             decision_ts: decision,
@@ -1135,13 +1942,16 @@ impl TradFi200Engine {
         }
 
         let allocation = self.allocate_and_queue(decision, &decisions)?;
-        self.bars_evaluated = self.bars_evaluated.saturating_add(1);
-
+        let all_duplicates =
+            !decisions.is_empty() && decisions.values().all(|step| step.duplicate_suppressed);
         let marks = self.current_marks_map();
         let equity_ticks = self.mark_to_market_equity(&marks)?;
-        self.equity_curve.push(Cash(equity_ticks));
-        let day_idx = decision.micros().micros().div_euclid(DAY_US);
-        self.daily_eod.insert(day_idx, equity_ticks);
+        if !(all_duplicates && exec.trades.is_empty() && funding_pnl_ticks == 0) {
+            self.bars_evaluated = self.bars_evaluated.saturating_add(1);
+            self.equity_curve.push(Cash(equity_ticks));
+            let day_idx = decision.micros().micros().div_euclid(DAY_US);
+            self.daily_eod.insert(day_idx, equity_ticks);
+        }
 
         Ok(PortfolioStepOutcome {
             decision_ts: decision,
@@ -1696,8 +2506,7 @@ fn build_multi_risk_config(
     let max_session_loss =
         Amount::from_ticks(loss_ticks).map_err(|_| TradFi200Error::ArithmeticOverflow)?;
 
-    // Allow weekend/holiday mark gaps on daily/hourly tapes while preserving causal admission.
-    let max_mark_age_us: u64 = 14 * 86_400 * 1_000_000;
+    let max_mark_age_us = config.max_mark_age_us;
     Ok(MultiSymbolRiskConfig::new(
         rules,
         clusters,
@@ -1707,6 +2516,227 @@ fn build_multi_risk_config(
         max_mark_age_us,
         1_000_000,
     )?)
+}
+
+fn export_bar_feed(feed: &CausalFeed<ResampledBar>) -> Result<Vec<BarObsSnapshot>, TradFi200Error> {
+    if feed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let window = feed.window_at(DecisionTime::from_micros(UtcMicros::from_micros(i64::MAX)))?;
+    let mut out = Vec::with_capacity(window.len());
+    for view in window.iter() {
+        let bar = *view.value();
+        out.push(BarObsSnapshot {
+            available_ts_us: view.available_ts().micros().micros(),
+            open_time_us: bar.open_time().micros(),
+            interval: SnapshotBarInterval::from_core(bar.interval()),
+            open_ticks: bar.open().ticks(),
+            high_ticks: bar.high().ticks(),
+            low_ticks: bar.low().ticks(),
+            close_ticks: bar.close().ticks(),
+            volume_ticks: bar.volume().ticks(),
+            count: bar.count(),
+            quote_volume_ticks: bar.quote_volume().map(Notional::ticks),
+            taker_buy_quote_volume_ticks: bar.taker_buy_quote_volume().map(Notional::ticks),
+        });
+    }
+    Ok(out)
+}
+
+fn bar_obs_from_snapshot(
+    snap: &BarObsSnapshot,
+) -> Result<Observation<ResampledBar>, TradFi200Error> {
+    let parse_px = |t: i64| {
+        Price::from_ticks(t)
+            .map_err(|_| TradFi200Error::Io("corrupt snapshot: invalid bar price".to_owned()))
+    };
+    let volume = Qty::from_ticks(snap.volume_ticks)
+        .map_err(|_| TradFi200Error::Io("corrupt snapshot: invalid bar volume".to_owned()))?;
+    let quote_volume = snap
+        .quote_volume_ticks
+        .map(|t| {
+            Notional::from_ticks(t).map_err(|_| {
+                TradFi200Error::Io("corrupt snapshot: invalid quote_volume".to_owned())
+            })
+        })
+        .transpose()?;
+    let taker_buy_quote_volume = snap
+        .taker_buy_quote_volume_ticks
+        .map(|t| {
+            Notional::from_ticks(t).map_err(|_| {
+                TradFi200Error::Io("corrupt snapshot: invalid taker_buy_quote_volume".to_owned())
+            })
+        })
+        .transpose()?;
+    let bar = ResampledBar::new_with_flow(
+        UtcMicros::from_micros(snap.open_time_us),
+        snap.interval.to_core(),
+        parse_px(snap.open_ticks)?,
+        parse_px(snap.high_ticks)?,
+        parse_px(snap.low_ticks)?,
+        parse_px(snap.close_ticks)?,
+        volume,
+        snap.count,
+        quote_volume,
+        taker_buy_quote_volume,
+    )
+    .map_err(|err| TradFi200Error::Io(format!("corrupt snapshot bar: {err:?}")))?;
+    let close_ts = bar.close_time();
+    let avail_ts = UtcMicros::from_micros(snap.available_ts_us);
+    Ok(Observation::new(
+        Timestamps {
+            event_ts: EventTs::from_micros(close_ts),
+            available_ts: AvailableTs::from_micros(avail_ts),
+            received_ts: ReceivedTs::from_micros(avail_ts),
+        },
+        bar,
+    ))
+}
+
+fn funding_obs_to_snapshot(obs: &Observation<FundingRow>) -> FundingObsSnapshot {
+    let row = *obs.value();
+    FundingObsSnapshot {
+        available_ts_us: obs.timestamps().available_ts.micros().micros(),
+        funding_time_us: row.funding_time().micros(),
+        rate_ticks: row.rate().ticks(),
+        interval_hours: row.interval_hours(),
+    }
+}
+
+fn export_funding_feed(
+    feed: &CausalFeed<FundingRow>,
+) -> Result<Vec<FundingObsSnapshot>, TradFi200Error> {
+    if feed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let window = feed.window_at(DecisionTime::from_micros(UtcMicros::from_micros(i64::MAX)))?;
+    let mut out = Vec::with_capacity(window.len());
+    for view in window.iter() {
+        let row = *view.value();
+        out.push(FundingObsSnapshot {
+            available_ts_us: view.available_ts().micros().micros(),
+            funding_time_us: row.funding_time().micros(),
+            rate_ticks: row.rate().ticks(),
+            interval_hours: row.interval_hours(),
+        });
+    }
+    Ok(out)
+}
+
+fn funding_obs_from_snapshot(
+    snap: &FundingObsSnapshot,
+) -> Result<Observation<FundingRow>, TradFi200Error> {
+    let funding_ts = UtcMicros::from_micros(snap.funding_time_us);
+    let avail_ts = UtcMicros::from_micros(snap.available_ts_us);
+    let row = FundingRow::new(
+        funding_ts,
+        Ratio::from_ticks(snap.rate_ticks),
+        snap.interval_hours,
+    );
+    Ok(Observation::new(
+        Timestamps {
+            event_ts: EventTs::from_micros(funding_ts),
+            available_ts: AvailableTs::from_micros(avail_ts),
+            received_ts: ReceivedTs::from_micros(avail_ts),
+        },
+        row,
+    ))
+}
+
+fn export_basis_feed(feed: &CausalFeed<BasisRow>) -> Result<Vec<BasisObsSnapshot>, TradFi200Error> {
+    if feed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let window = feed.window_at(DecisionTime::from_micros(UtcMicros::from_micros(i64::MAX)))?;
+    let mut out = Vec::with_capacity(window.len());
+    for view in window.iter() {
+        let row = *view.value();
+        out.push(BasisObsSnapshot {
+            available_ts_us: view.available_ts().micros().micros(),
+            timestamp_us: row.timestamp.micros(),
+            mark_price_ticks: row.mark_price.ticks(),
+            index_price_ticks: row.index_price.ticks(),
+            last_price_ticks: row.last_price.ticks(),
+            spot_price_ticks: row.spot_price.map(Price::ticks),
+        });
+    }
+    Ok(out)
+}
+
+fn basis_obs_from_snapshot(
+    snap: &BasisObsSnapshot,
+) -> Result<Observation<BasisRow>, TradFi200Error> {
+    let parse_px = |t: i64| {
+        Price::from_ticks(t)
+            .map_err(|_| TradFi200Error::Io("corrupt snapshot: invalid basis price".to_owned()))
+    };
+    let spot = snap.spot_price_ticks.map(parse_px).transpose()?;
+    let ts = UtcMicros::from_micros(snap.timestamp_us);
+    let avail = UtcMicros::from_micros(snap.available_ts_us);
+    let row = BasisRow::new(
+        ts,
+        parse_px(snap.mark_price_ticks)?,
+        parse_px(snap.index_price_ticks)?,
+        parse_px(snap.last_price_ticks)?,
+        spot,
+    );
+    Ok(Observation::new(
+        Timestamps {
+            event_ts: EventTs::from_micros(ts),
+            available_ts: AvailableTs::from_micros(avail),
+            received_ts: ReceivedTs::from_micros(avail),
+        },
+        row,
+    ))
+}
+
+fn export_xasset_feed(
+    feed: &CausalFeed<CrossAssetSnapshot>,
+) -> Result<Vec<CrossAssetObsSnapshot>, TradFi200Error> {
+    if feed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let window = feed.window_at(DecisionTime::from_micros(UtcMicros::from_micros(i64::MAX)))?;
+    let mut out = Vec::with_capacity(window.len());
+    for view in window.iter() {
+        let row = *view.value();
+        out.push(CrossAssetObsSnapshot {
+            available_ts_us: view.available_ts().micros().micros(),
+            beta_resid_bench_ticks: row.beta_resid_bench_ticks,
+            beta_resid_qqq_ticks: row.beta_resid_qqq_ticks,
+            beta_resid_bench_h1_21_ticks: row.beta_resid_bench_h1_21_ticks,
+            beta_resid_btc_5d_ticks: row.beta_resid_btc_5d_ticks,
+            pair_spread_z_ticks: row.pair_spread_z_ticks,
+            xsec_rank_ticks: row.xsec_rank_ticks,
+            cluster_breadth: row.cluster_breadth,
+            cluster_dispersion_ratio_bps: row.cluster_dispersion_ratio_bps,
+            crypto_proxy_active_share_bps: row.crypto_proxy_active_share_bps,
+        });
+    }
+    Ok(out)
+}
+
+fn xasset_obs_from_snapshot(snap: &CrossAssetObsSnapshot) -> Observation<CrossAssetSnapshot> {
+    let avail = UtcMicros::from_micros(snap.available_ts_us);
+    let row = CrossAssetSnapshot {
+        beta_resid_bench_ticks: snap.beta_resid_bench_ticks,
+        beta_resid_qqq_ticks: snap.beta_resid_qqq_ticks,
+        beta_resid_bench_h1_21_ticks: snap.beta_resid_bench_h1_21_ticks,
+        beta_resid_btc_5d_ticks: snap.beta_resid_btc_5d_ticks,
+        pair_spread_z_ticks: snap.pair_spread_z_ticks,
+        xsec_rank_ticks: snap.xsec_rank_ticks,
+        cluster_breadth: snap.cluster_breadth,
+        cluster_dispersion_ratio_bps: snap.cluster_dispersion_ratio_bps,
+        crypto_proxy_active_share_bps: snap.crypto_proxy_active_share_bps,
+    };
+    Observation::new(
+        Timestamps {
+            event_ts: EventTs::from_micros(avail),
+            available_ts: AvailableTs::from_micros(avail),
+            received_ts: ReceivedTs::from_micros(avail),
+        },
+        row,
+    )
 }
 
 fn build_causal_marks<'a>(

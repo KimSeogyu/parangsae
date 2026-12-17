@@ -29,6 +29,13 @@ pub const TRADFI_HOLDOUT_START_US: i64 = 1_793_491_200_000_000;
 /// Locked legacy crypto Holdout start: `2025-10-01T00:00:00Z` in UTC microseconds.
 pub const CRYPTO_HOLDOUT_START_US: i64 = 1_759_276_800_000_000;
 
+/// Default maximum mark staleness for offline multi-year research tapes (14 days,
+/// accommodating holiday/weekend gaps in daily and hourly historical series).
+pub const DEFAULT_RESEARCH_MAX_MARK_AGE_US: u64 = 14 * 86_400 * 1_000_000;
+
+/// Default maximum mark staleness for live paper polling sessions (5 minutes).
+pub const DEFAULT_LIVE_PAPER_MAX_MARK_AGE_US: u64 = 300_000_000;
+
 /// Directory name substrings that must never be opened during Dev runs.
 pub const FORBIDDEN_HOLDOUT_DIRS: &[&str] = &[
     "holdout_tradfi8_2026_11",
@@ -231,6 +238,9 @@ pub struct TradFi200Config {
     pub conflict_deadband_enabled: bool,
     /// Extra bar delay beyond next-bar-open (`0` = standard next tradable bar open).
     pub fill_delay_bars: usize,
+    /// Maximum allowed mark age in microseconds enforced by `MultiSymbolRiskGate`.
+    /// Defaults to 14 days for offline research tapes; live paper sessions default to 5 minutes.
+    pub max_mark_age_us: u64,
     /// When `true`, record every decision event into the TLA+ JSONL trace buffer.
     pub record_tla_trace: bool,
 }
@@ -291,8 +301,14 @@ impl TradFi200Config {
             rule_filter_enabled: true,
             conflict_deadband_enabled: true,
             fill_delay_bars: 0,
+            max_mark_age_us: DEFAULT_RESEARCH_MAX_MARK_AGE_US,
             record_tla_trace: false,
         })
+    }
+
+    pub const fn with_max_mark_age_us(mut self, max_mark_age_us: u64) -> Self {
+        self.max_mark_age_us = max_mark_age_us;
+        self
     }
 
     pub const fn with_tla_trace(mut self, enabled: bool) -> Self {

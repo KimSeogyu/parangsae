@@ -483,6 +483,29 @@ pub struct MultiSymbolSnapshot {
     pub orders: Vec<ReconciledOrder>,
 }
 
+/// Complete durable state of [`MultiSymbolRiskGate`] for crash/restart recovery.
+///
+/// Captures positions, equity, sticky halt/loss latches, monotonic `HaltEpoch`,
+/// `ExposureState`, clocks, version, and ticket counters without exposing internal
+/// issuer tokens or requiring serialization dependencies in `parangsae-risk`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MultiSymbolGateState {
+    pub initial_equity: i64,
+    pub positions: BTreeMap<Symbol, i64>,
+    pub equity: i64,
+    pub epoch: u64,
+    pub halted: bool,
+    pub loss_latched: bool,
+    pub bound_violation: bool,
+    pub exhausted: bool,
+    pub exposure: ExposureState,
+    pub last_now: Mono,
+    pub last_decision: Option<parangsae_core::UtcMicros>,
+    pub version: u64,
+    pub next_ticket: u64,
+    pub reconciled_version: Option<u64>,
+}
+
 #[derive(Clone, Debug)]
 struct MultiReservation {
     request: OrderRequest,
@@ -491,6 +514,7 @@ struct MultiReservation {
     phase: ReservationPhase,
     ticket: u64,
     terminal: Option<TerminalEvidence>,
+    terminal_seq: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -509,6 +533,10 @@ struct MultiRiskState {
     next_ticket: u64,
     reconciled_version: Option<u64>,
     orders: BTreeMap<OrderId, MultiReservation>,
+    active_orders: BTreeSet<OrderId>,
+    intent_orders: BTreeMap<u128, BTreeSet<OrderId>>,
+    next_terminal_seq: u64,
+    terminal_queue: BTreeMap<u64, OrderId>,
     fills: BTreeMap<FillKey, FillReceipt>,
 }
 
@@ -611,6 +639,10 @@ impl MultiSymbolRiskGate {
             next_ticket: 0,
             reconciled_version: None,
             orders: BTreeMap::new(),
+            active_orders: BTreeSet::new(),
+            intent_orders: BTreeMap::new(),
+            next_terminal_seq: 0,
+            terminal_queue: BTreeMap::new(),
             fills: BTreeMap::new(),
         };
         check_portfolio_bounds(&state, &config, &initial_marks, initial_equity_ticks, None)
@@ -656,6 +688,181 @@ impl MultiSymbolRiskGate {
             version: self.state.version,
             orders: multi_outstanding(&self.state),
         }
+    }
+
+    /// Export durable risk-gate state for crash/restart persistence.
+    pub fn export_durable_state(&self) -> MultiSymbolGateState {
+        MultiSymbolGateState {
+            initial_equity: self.initial_equity,
+            positions: self.state.positions.clone(),
+            equity: self.state.equity,
+            epoch: self.state.epoch.get(),
+            halted: self.state.halted,
+            loss_latched: self.state.loss_latched,
+            bound_violation: self.state.bound_violation,
+            exhausted: self.state.exhausted,
+            exposure: self.state.exposure,
+            last_now: self.state.last_now,
+            last_decision: self.state.last_decision,
+            version: self.state.version,
+            next_ticket: self.state.next_ticket,
+            reconciled_version: self.state.reconciled_version,
+        }
+    }
+
+    /// Restore a [`MultiSymbolRiskGate`] from persisted [`MultiSymbolGateState`].
+    ///
+    /// Preserves sticky halt/loss latches, `HaltEpoch`, positions, equity, and clocks
+    /// without clearing latched faults on restart. Fails closed on unknown symbols or
+    /// invalid initial equity.
+    pub fn from_durable_state(
+        config: MultiSymbolRiskConfig,
+        durable: MultiSymbolGateState,
+    ) -> Result<Self, RiskError> {
+        if durable.initial_equity <= 0 {
+            return Err(RiskError::InvalidInitialState);
+        }
+        let mut normalized_positions = BTreeMap::new();
+        for symbol in config.instruments.keys() {
+            normalized_positions.insert(symbol.clone(), 0);
+        }
+        for (sym, pos) in durable.positions {
+            if !config.instruments.contains_key(&sym) {
+                return Err(RiskError::UnknownSymbol);
+            }
+            normalized_positions.insert(sym, pos);
+        }
+        let epoch = halt_epoch_from_u64(durable.epoch)?;
+        let state = MultiRiskState {
+            positions: normalized_positions,
+            equity: durable.equity,
+            epoch,
+            halted: durable.halted,
+            loss_latched: durable.loss_latched,
+            bound_violation: durable.bound_violation,
+            exhausted: durable.exhausted,
+            exposure: durable.exposure,
+            last_now: durable.last_now,
+            last_decision: durable.last_decision,
+            version: durable.version,
+            next_ticket: durable.next_ticket,
+            reconciled_version: durable.reconciled_version,
+            orders: BTreeMap::new(),
+            active_orders: BTreeSet::new(),
+            intent_orders: BTreeMap::new(),
+            next_terminal_seq: 0,
+            terminal_queue: BTreeMap::new(),
+            fills: BTreeMap::new(),
+        };
+        Ok(Self {
+            issuer: Arc::new(()),
+            config,
+            initial_equity: durable.initial_equity,
+            state,
+        })
+    }
+
+    /// Total number of order reservations currently retained (active + terminal).
+    pub fn retained_order_count(&self) -> usize {
+        self.state.orders.len()
+    }
+
+    /// Total number of fill receipts currently retained.
+    pub fn retained_fill_count(&self) -> usize {
+        self.state.fills.len()
+    }
+
+    /// Number of non-terminal (`Approved`, `Submitted`, `Unknown`) orders currently active.
+    pub fn active_order_count(&self) -> usize {
+        self.state.active_orders.len()
+    }
+
+    /// Number of retained [`ReservationPhase::Terminal`] orders eligible for compaction.
+    pub fn terminal_order_count(&self) -> usize {
+        self.state.terminal_queue.len()
+    }
+
+    /// Safely prune oldest [`ReservationPhase::Terminal`] orders and their fill receipts
+    /// until at most `keep_recent_terminal` terminal orders remain.
+    ///
+    /// Never prunes any active order or any terminal order belonging to an intent that
+    /// still has an active order. Evicts multi-attempt intents atomically once the intent's
+    /// newest terminal attempt ages out, strictly preserving retry-quantity invariants,
+    /// positions, equity, sticky halt/loss latches, `HaltEpoch`, `version`, and `next_ticket`.
+    pub fn compact_terminal_orders(&mut self, keep_recent_terminal: usize) -> usize {
+        let mut total_terminal = self.state.terminal_queue.len();
+        if total_terminal <= keep_recent_terminal {
+            return 0;
+        }
+        let candidates: Vec<(u64, OrderId)> = self
+            .state
+            .terminal_queue
+            .iter()
+            .map(|(&seq, &id)| (seq, id))
+            .collect();
+        let mut pruned = 0usize;
+        let mut skipped_intents: BTreeSet<u128> = BTreeSet::new();
+
+        for (seq, order_id) in candidates {
+            if total_terminal <= keep_recent_terminal {
+                break;
+            }
+            let intent = order_id.intent();
+            if skipped_intents.contains(&intent) {
+                continue;
+            }
+            let Some(intent_set) = self.state.intent_orders.get(&intent) else {
+                continue;
+            };
+            let has_active = intent_set
+                .iter()
+                .any(|id| self.state.active_orders.contains(id));
+            if has_active {
+                skipped_intents.insert(intent);
+                continue;
+            }
+            // Wait until the scan reaches the intent's newest terminal order so a recent
+            // retry attempt is never evicted early due to an older attempt's sequence number.
+            let max_seq = intent_set
+                .iter()
+                .filter_map(|id| self.state.orders.get(id).and_then(|r| r.terminal_seq))
+                .max();
+            if max_seq != Some(seq) {
+                continue;
+            }
+            let intent_ids: Vec<OrderId> = intent_set.iter().copied().collect();
+            if total_terminal.saturating_sub(intent_ids.len()) < keep_recent_terminal {
+                break;
+            }
+            for id in intent_ids {
+                if let Some(removed) = self.state.orders.remove(&id) {
+                    if let Some(t_seq) = removed.terminal_seq {
+                        self.state.terminal_queue.remove(&t_seq);
+                    }
+                    let fill_keys: Vec<FillKey> = self
+                        .state
+                        .fills
+                        .range(
+                            FillKey {
+                                order: id,
+                                fill_id: 0,
+                            }..=FillKey {
+                                order: id,
+                                fill_id: u64::MAX,
+                            },
+                        )
+                        .map(|(k, _)| *k)
+                        .collect();
+                    for fk in fill_keys {
+                        self.state.fills.remove(&fk);
+                    }
+                    pruned += 1;
+                    total_terminal = total_terminal.saturating_sub(1);
+                }
+            }
+            self.state.intent_orders.remove(&intent);
+        }
+        pruned
     }
 
     /// Monotonically increments [`HaltEpoch`] and latches halted. Epoch exhaustion
@@ -720,8 +927,9 @@ impl MultiSymbolRiskGate {
         self.state.next_ticket = ticket;
         self.state.version = version;
         self.state.reconciled_version = None;
+        let order_id = request.id();
         self.state.orders.insert(
-            request.id(),
+            order_id,
             MultiReservation {
                 remaining: request.qty(),
                 cumulative,
@@ -729,8 +937,15 @@ impl MultiSymbolRiskGate {
                 request: request.clone(),
                 ticket,
                 terminal: None,
+                terminal_seq: None,
             },
         );
+        self.state.active_orders.insert(order_id);
+        self.state
+            .intent_orders
+            .entry(order_id.intent())
+            .or_default()
+            .insert(order_id);
         Ok(ApprovedOrder::issue(
             Arc::clone(&self.issuer),
             request,
@@ -782,12 +997,12 @@ impl MultiSymbolRiskGate {
         let order_id = approval.request().id();
         let approved_at = approval.approved_at();
         let request = approval.into_request();
-        let record = next
-            .orders
-            .get_mut(&order_id)
-            .ok_or(RiskError::UnknownOrder)?;
         let decision = match checked {
             Ok(()) => {
+                let record = next
+                    .orders
+                    .get_mut(&order_id)
+                    .ok_or(RiskError::UnknownOrder)?;
                 record.phase = ReservationPhase::Submitted;
                 DispatchDecision::Authorized(SpentApproval {
                     request,
@@ -797,8 +1012,14 @@ impl MultiSymbolRiskGate {
                 })
             }
             Err(reason) => {
+                let zero = zero_qty()?;
+                let record = next
+                    .orders
+                    .get_mut(&order_id)
+                    .ok_or(RiskError::UnknownOrder)?;
                 record.phase = ReservationPhase::Terminal;
-                record.remaining = zero_qty()?;
+                record.remaining = zero;
+                mark_order_terminal(&mut next, order_id)?;
                 DispatchDecision::Refused { request, reason }
             }
         };
@@ -930,15 +1151,21 @@ impl MultiSymbolRiskGate {
     }
 
     fn record_refusal(&mut self, request: OrderRequest) -> Result<(), RiskError> {
-        if !self.state.orders.contains_key(&request.id())
+        let order_id = request.id();
+        if !self.state.orders.contains_key(&order_id)
             && self.state.orders.len() >= self.config.capacity
         {
             return Err(RiskError::Capacity);
         }
         let zero = zero_qty()?;
         bump_multi_version(&mut self.state)?;
+        if let Some(old) = self.state.orders.get(&order_id) {
+            if let Some(old_seq) = old.terminal_seq {
+                self.state.terminal_queue.remove(&old_seq);
+            }
+        }
         self.state.orders.insert(
-            request.id(),
+            order_id,
             MultiReservation {
                 request,
                 remaining: zero,
@@ -946,10 +1173,48 @@ impl MultiSymbolRiskGate {
                 phase: ReservationPhase::Terminal,
                 ticket: 0,
                 terminal: None,
+                terminal_seq: None,
             },
         );
+        self.state
+            .intent_orders
+            .entry(order_id.intent())
+            .or_default()
+            .insert(order_id);
+        mark_order_terminal(&mut self.state, order_id)?;
         Ok(())
     }
+}
+
+fn halt_epoch_from_u64(raw: u64) -> Result<HaltEpoch, RiskError> {
+    const MAX_RESTORE_EPOCH: u64 = 1_000_000;
+    if raw > MAX_RESTORE_EPOCH {
+        return Err(RiskError::InvalidInitialState);
+    }
+    let mut epoch = HaltEpoch::ZERO;
+    for _ in 0..raw {
+        epoch = epoch.checked_next().ok_or(RiskError::Overflow)?;
+    }
+    Ok(epoch)
+}
+
+fn mark_order_terminal(state: &mut MultiRiskState, order_id: OrderId) -> Result<(), RiskError> {
+    state.active_orders.remove(&order_id);
+    let seq = state
+        .next_terminal_seq
+        .checked_add(1)
+        .ok_or(RiskError::Overflow)?;
+    state.next_terminal_seq = seq;
+    let row = state
+        .orders
+        .get_mut(&order_id)
+        .ok_or(RiskError::UnknownOrder)?;
+    if let Some(prev_seq) = row.terminal_seq {
+        state.terminal_queue.remove(&prev_seq);
+    }
+    row.terminal_seq = Some(seq);
+    state.terminal_queue.insert(seq, order_id);
+    Ok(())
 }
 
 fn zero_qty() -> Result<Qty, RiskError> {
@@ -985,14 +1250,19 @@ fn bump_multi_version(state: &mut MultiRiskState) -> Result<(), RiskError> {
 
 fn multi_outstanding(state: &MultiRiskState) -> Vec<ReconciledOrder> {
     state
-        .orders
+        .active_orders
         .iter()
-        .filter(|(_, row)| row.phase != ReservationPhase::Terminal)
-        .map(|(id, row)| ReconciledOrder {
-            order: *id,
-            cumulative: row.cumulative,
-            remaining: row.remaining,
-            phase: row.phase,
+        .filter_map(|id| {
+            let row = state.orders.get(id)?;
+            if row.phase == ReservationPhase::Terminal {
+                return None;
+            }
+            Some(ReconciledOrder {
+                order: *id,
+                cumulative: row.cumulative,
+                remaining: row.remaining,
+                phase: row.phase,
+            })
         })
         .collect()
 }
@@ -1005,11 +1275,14 @@ fn symbol_envelope(
     let base = i128::from(state.positions.get(symbol).copied().unwrap_or(0));
     let mut low = base;
     let mut high = base;
-    for (id, record) in &state.orders {
-        if Some(*id) == except
-            || record.phase == ReservationPhase::Terminal
-            || record.request.symbol() != symbol
-        {
+    for id in &state.active_orders {
+        if Some(*id) == except {
+            continue;
+        }
+        let Some(record) = state.orders.get(id) else {
+            continue;
+        };
+        if record.phase == ReservationPhase::Terminal || record.request.symbol() != symbol {
             continue;
         }
         match record.request.side() {
@@ -1247,10 +1520,14 @@ fn check_multi_retry(
         return Err(RiskError::Capacity);
     }
     let previous: Vec<_> = state
-        .orders
-        .values()
-        .filter(|row| row.request.id().intent() == request.id().intent())
-        .collect();
+        .intent_orders
+        .get(&request.id().intent())
+        .map(|ids| {
+            ids.iter()
+                .filter_map(|id| state.orders.get(id))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let Some(first) = previous.iter().min_by_key(|row| row.request.id().attempt()) else {
         return if request.id().attempt() == 0 {
             Ok(())
@@ -1376,9 +1653,16 @@ fn apply_multi_terminal(
         .ok_or(RiskError::UnknownOrder)?;
     let wanted: BTreeSet<_> = state
         .fills
-        .keys()
-        .filter(|key| key.order == cut.order)
-        .copied()
+        .range(
+            FillKey {
+                order: cut.order,
+                fill_id: 0,
+            }..=FillKey {
+                order: cut.order,
+                fill_id: u64::MAX,
+            },
+        )
+        .map(|(key, _)| *key)
         .collect();
     let given: BTreeSet<_> = cut.receipts.iter().copied().collect();
     if !cut.complete
@@ -1411,6 +1695,7 @@ fn apply_multi_terminal(
     row.remaining = zero;
     row.phase = ReservationPhase::Terminal;
     row.terminal = Some(cut.clone());
+    mark_order_terminal(state, cut.order)?;
     Ok(SettlementOutcome::Terminal(cut))
 }
 

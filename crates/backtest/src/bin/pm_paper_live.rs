@@ -37,6 +37,12 @@ use reqwest::blocking::Client;
 const SPOT_BASE: &str = "https://api.binance.com";
 const FAPI_BASE: &str = "https://fapi.binance.com";
 const FUNDING_REFRESH_TICKS: u64 = 12;
+const TELEMETRY_MAX_BYTES: u64 = 16 * 1024 * 1024;
+const TELEMETRY_MAX_ROTATED_FILES: usize = 3;
+
+const fn telemetry_wal_config() -> AsyncWalConfig {
+    AsyncWalConfig::paper_default().with_rotation(TELEMETRY_MAX_BYTES, TELEMETRY_MAX_ROTATED_FILES)
+}
 
 const USAGE: &str =
     "pm_paper_live --entry-multiple-bps <N> --exit-persistence <N> --min-hold-hours <N> \
@@ -420,7 +426,7 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
         .map_err(|err| format!("open paper wal sink: {err}"))?;
     let shadow_wal_sink = AsyncWalSink::open(&wal_path, AsyncWalConfig::paper_default())
         .map_err(|err| format!("open shadow wal sink: {err}"))?;
-    let telemetry_sink = AsyncWalSink::open(&telemetry_path, AsyncWalConfig::paper_default())
+    let telemetry_sink = AsyncWalSink::open(&telemetry_path, telemetry_wal_config())
         .map_err(|err| format!("open telemetry sink: {err}"))?;
 
     println!(
@@ -710,5 +716,16 @@ mod tests {
             resolve_state_dir(None, None),
             PathBuf::from("./paper-live-state")
         );
+    }
+
+    #[test]
+    fn telemetry_sink_uses_bounded_rotation_without_changing_wal_defaults() {
+        let cfg = telemetry_wal_config();
+        assert_eq!(cfg.max_bytes, Some(16 * 1024 * 1024));
+        assert_eq!(cfg.max_rotated_files, 3);
+        assert_eq!(AsyncWalConfig::paper_default().max_bytes, None);
+        assert_eq!(AsyncWalConfig::paper_default().max_rotated_files, 0);
+        assert_eq!(AsyncWalConfig::durable_wal().max_bytes, None);
+        assert_eq!(AsyncWalConfig::durable_wal().max_rotated_files, 0);
     }
 }
