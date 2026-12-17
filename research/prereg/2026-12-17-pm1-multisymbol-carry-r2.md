@@ -1,14 +1,16 @@
 # PM1 multi-symbol positive-funding carry protocol (r2)
 
-Status: `READY_FOR_HUMAN_FREEZE_APPROVAL`.
+Status: `FROZEN_APPROVED_ONE_SHOT_HOLDOUT`.
+Human approval and Holdout launch grant: `2026-12-17T14:14:52Z` (operator granted freeze of `PM1-r2` and one-shot Headline plus Stress Holdout execution).
 Protocol version: `PM1-2026-12-17-r2`.
-Code commit pin: `d5333de` (PR `#55` on `main`).
+Code commit pin: `9dfe60d` (PR `#57` on `main`, syncing `d5333de` PR `#55` and `c53553b` PR `#56`).
 Repository path: `research/prereg/2026-12-17-pm1-multisymbol-carry-r2.md`.
 Supersedes: `research/prereg/2026-12-16-pm-multisymbol-carry.md` (preserved unchanged, SHA-256 `cfea9b9bc36453d4cff3ca6da8609e2e19e5cebe09e8feb4233d606677d0980a`).
-Dev outcomes seen before drafting: `docs/data/pm1-dev-2023-2025-evaluation.md` (`2023-05-01` to `2025-09-30` Dev window only).
-Holdout status: `2025-10-01` to present is locked, untouched, and absent from disk (`holdout_files=0`).
+Dev outcomes seen before freezing: `docs/data/pm1-dev-2023-2025-evaluation.md` (`2023-05-01` to `2025-09-30` Dev window only).
+Holdout window grant: `2025-10-01` through `2026-11-30` inclusive (`E = 2026-11-30`, 14 complete calendar months, `T = 426` scored Holdout days, 30-day causal warmup `2025-09-01` to `2025-09-30`). Binance Vision HTTP checks at freeze time returned `200` for `2026-11` and `404` for `2026-12` across all four datasets and all three core symbols.
+Holdout status at freeze: untouched and absent from disk (`holdout_files=0`).
 
-This revision closes every open decision from Section 11 of `2026-12-16-pm-multisymbol-carry.md`. Do not run `chmod 444` or unlock Holdout until a human approves this file. Freezing grants no dataset, Holdout, API key, or live-order authority.
+This revision closes every open decision from Section 11 of `2026-12-16-pm-multisymbol-carry.md`. The human approval on `2026-12-17T14:14:52Z` authorizes freezing this file (`chmod 444`) and running the one-shot Holdout (`Headline` and `Stress`, once each) on `2025-10-01` through `2026-11-30`. Freezing grants no API key or live-order authority.
 
 The sealed H1 to H5 and C1 studies remain unchanged. `TS-PM2` (`research/prereg/2026-12-17-ts-pm2-tokenized-stock-carry.md`) remains a separate tokenized-equity protocol. Standalone `PM1-r2` Holdout scoring uses only the three core crypto symbols below.
 
@@ -178,9 +180,9 @@ Unknown outside this checkout. `research/trials.jsonl` for the sealed H1 to H5 a
 ## 7. Splits and one-shot Holdout discipline
 
 1. **Verified Dev window (scored, read).** `[2023-05-01T00:00:00Z, 2025-10-01T00:00:00Z)` (`T = 884` calendar days) with 30-day causal warmup `[2023-04-01T00:00:00Z, 2023-05-01T00:00:00Z)`.
-2. **Locked Holdout window (one shot, untouched).** `[2025-10-01T00:00:00Z, E)` with 30-day causal warmup `[2025-09-01T00:00:00Z, 2025-10-01T00:00:00Z)`. `E` is the last complete UTC day before the human Holdout launch grant. Opening Holdout requires:
-   - Human approval and `chmod 444` freeze of this file.
-   - Explicit written human Holdout grant recording end date `E`.
+2. **Approved one-shot Holdout window (untouched at freeze).** `[2025-10-01T00:00:00Z, 2026-12-01T00:00:00Z)` (`2025-10-01` through `2026-11-30` inclusive, `E = 2026-11-30`, 14 complete calendar months, `T = 426` scored days) with 30-day causal warmup `[2025-09-01T00:00:00Z, 2025-10-01T00:00:00Z)`. `E = 2026-11-30` is the last complete Vision-admissible UTC day before the `2026-12-17T14:14:52Z` human Holdout launch grant because Binance Vision publishes monthly `fundingRate` archives (`2026-11` returns HTTP 200 and `2026-12` returns HTTP 404). Opening Holdout satisfies all three rules:
+   - Human approval and `chmod 444` freeze of this file (`2026-12-17T14:14:52Z`).
+   - Explicit human Holdout grant recording end date `E = 2026-11-30`.
    - Exactly two runs (`Headline` and `Stress`) of the frozen config `k = 0.35`, `p = 6`, `H_min = 72`, `min_entry_basis_bps = 0`. No parameter changes follow any Holdout outcome.
 3. **Shadow Live and public-feed paper validation (Milestone 3).** Minimum 7 to 14 continuous days of public-feed paper (`pm_paper_live`) plus signed read-only `/papi/v1` Shadow Live (`parangsae-pm-shadow` once built), verifying maker fill parity, realized entry basis, `uniMMR` parity within `50 bps`, zero reconciliation drift, and watchdog drills per `docs/ops/pm-shadow-live-runbook.md`.
 
@@ -194,7 +196,7 @@ All gates use daily 00:00 UTC equity returns (`ddof = 1`, `sqrt(365)`, exact `T`
 - [x] **G4 (Dev low-funding resilience).** Cumulative Headline return over low-funding days (trailing 30-day median core annualized funding `< 5%` APR) `>= 0 bps` (observed: `+82 bps`).
 - [x] **G5 (Dev Stress survival).** Cumulative Dev Stress net return `> 0` (observed: `+7.61%`).
 - [x] **G6 (Dev concentration).** No single symbol supplies more than `60%` of cumulative positive funding income (observed: `BTCUSDT` `20.63%`, `ETHUSDT` `22.63%`, `SOLUSDT` `56.74%`).
-- [ ] **G7 (Holdout Headline + Stress).** On one-shot Holdout `[2025-10-01, E)`:
+- [ ] **G7 (Holdout Headline + Stress).** On one-shot Holdout `2025-10-01` through `2026-11-30` (`E = 2026-11-30`, `T = 426` days):
   - Headline net return `> 0` and daily equity MDD `<= 5.0%` (and machine-checked `PmGateVerdict::Pass` preferred; positive return + `MDD <= 5%` is the hard G7 floor).
   - Stress cumulative net return `> 0` (G5 on Holdout).
   - No single symbol supplies `> 60%` of Holdout positive funding income (G6 on Holdout).
@@ -225,10 +227,10 @@ Do not run Steps 1 to 3 below without explicit human approval.
 	sha256sum research/prereg/2026-12-17-pm1-multisymbol-carry-r2.md
 ```
 
-### Step 2. Backfill and verify Holdout archives (only after written Holdout grant with end date `E`)
+### Step 2. Backfill and verify Holdout archives (approved `2026-12-17T14:14:52Z`, `E = 2026-11-30`)
 
 ```bash
-	export HOLDOUT_END="YYYY-MM-DD" # Set to approved last complete UTC day E
+	export HOLDOUT_END="2026-11-30"
 
 	sto-heavy -- cargo build --release \
 		-p parangsae-collector --bin parangsae-collect \
@@ -237,19 +239,19 @@ Do not run Steps 1 to 3 below without explicit human approval.
 	for ds in funding-rate um-kline spot-kline mark-price-kline; do
 		target/release/parangsae-collect vision --dataset "$ds" --monthly-only \
 			--symbol BTCUSDT --symbol ETHUSDT --symbol SOLUSDT \
-			--from 2025-10-01 --to "$HOLDOUT_END" --data-dir ./data
+			--from 2025-10-01 --to "$HOLDOUT_END" --jobs 8 --min-interval-ms 25 --data-dir ./data
 	done
 
 	target/release/parangsae-collect verify --data-dir ./data \
 		--symbol BTCUSDT --symbol ETHUSDT --symbol SOLUSDT \
-		--from 2025-09-01 --to "$HOLDOUT_END"
+		--from 2025-10-01 --to "$HOLDOUT_END"
 ```
 
 ### Step 3. Execute one-shot Holdout (Headline and Stress, single frozen config)
 
 ```bash
-	export HOLDOUT_END="YYYY-MM-DD"
-	mkdir -p data/holdout_pm1_r2/reports
+	export HOLDOUT_END="2026-11-30"
+	mkdir -p data/holdout_2025_2026/reports
 
 	# Headline (RealizedWalletOnly, VIP 0 1,000 USDT band, 22.6 bps RT)
 	target/release/pm_carry_batch \
@@ -258,7 +260,7 @@ Do not run Steps 1 to 3 below without explicit human approval.
 		--data-dir ./data \
 		--prereg research/prereg/2026-12-17-pm1-multisymbol-carry-r2.md \
 		--trials-log data/dev_eval_2023_2025/trials.jsonl \
-		--out-dir data/holdout_pm1_r2/reports \
+		--out-dir data/holdout_2025_2026/reports \
 		--mark-absence-csv docs/data/coverage-exclusions.csv \
 		--entry-multiple-bps 3500 --exit-persistence 6 --min-hold-hours 72 \
 		--min-entry-basis-bps 0 --initial-usdt 20000 --attempt 1 \
@@ -271,7 +273,7 @@ Do not run Steps 1 to 3 below without explicit human approval.
 		--data-dir ./data \
 		--prereg research/prereg/2026-12-17-pm1-multisymbol-carry-r2.md \
 		--trials-log data/dev_eval_2023_2025/trials.jsonl \
-		--out-dir data/holdout_pm1_r2/reports \
+		--out-dir data/holdout_2025_2026/reports \
 		--mark-absence-csv docs/data/coverage-exclusions.csv \
 		--entry-multiple-bps 3500 --exit-persistence 6 --min-hold-hours 72 \
 		--min-entry-basis-bps 0 --initial-usdt 20000 --attempt 1 \
