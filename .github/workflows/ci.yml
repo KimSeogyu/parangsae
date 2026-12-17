@@ -182,6 +182,14 @@ jobs:
             -metadir "${{ runner.temp }}/tlc-order-lifecycle" \
             -config OrderLifecycle.cfg \
             OrderLifecycle.tla
+      - name: Model-check execution PmCarrySlice
+        working-directory: specs/tla/execution
+        run: |
+          java -XX:+UseParallelGC -Xmx2g -cp ../tla2tools.jar tlc2.TLC \
+            -workers 1 \
+            -metadir "${{ runner.temp }}/tlc-pm-carry-slice" \
+            -config PmCarrySlice.cfg \
+            PmCarrySlice.tla
 
   kani:
     name: kani
@@ -200,6 +208,8 @@ jobs:
           cargo kani setup
       - name: Prove notional arithmetic
         run: cargo kani -p parangsae-core
+      - name: Prove PM carry ledger and rounding
+        run: cargo kani -p parangsae-sim
 
   spec-arch:
     name: spec-arch

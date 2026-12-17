@@ -85,7 +85,8 @@ jobs:
                       kani.append({'package': package})
 
           # GitHub paths cannot filter source contents. On source-only pushes,
-          # run heavy checks only for Kani code/crates at either end of the diff.
+          # run heavy checks for Kani code/crates at either end of the diff and
+          # for core simulation/backtest crates (crates/sim, crates/backtest).
           relevant = True
           if os.environ['EVENT_NAME'] == 'push':
               before = os.environ.get('PUSH_BEFORE', '')
@@ -96,6 +97,7 @@ jobs:
                       ['git', 'diff', '--name-only', '--no-renames', before, 'HEAD'], text=True).splitlines()
                   relevant = any(p == 'Cargo.lock' or p.startswith('specs/tla/') for p in changed)
                   kani_roots = {str(packages[row['package']]) for row in kani}
+                  heavy_roots = {'crates/sim', 'crates/backtest'}
                   for path in changed:
                       parts = Path(path).parts
                       if len(parts) < 4 or parts[0] != 'crates' or parts[2] != 'src':
@@ -103,14 +105,20 @@ jobs:
                       root = '/'.join(parts[:2])
                       old = subprocess.run(['git', 'grep', '-q', '-e', 'kani', before, '--', f'{root}/src'], capture_output=True)
                       current = Path(path)
-                      relevant |= root in kani_roots or old.returncode == 0 or (current.is_file() and 'kani' in current.read_text())
+                      relevant |= (
+                          root in heavy_roots
+                          or root in kani_roots
+                          or old.returncode == 0
+                          or (current.is_file() and 'kani' in current.read_text())
+                      )
               # An unavailable base fails safe: run every selected suite.
 
           tlc = []
           for module in sorted(Path('specs/tla').rglob('*.tla')):
-              # Negative fixtures are intentionally false. Dump/Small configs
-              # are obsolete or reduced render inputs, not full verification.
-              if {'mutants', 'findings'} & set(module.parts):
+              # Negative fixtures are intentionally false. Trace wrappers extend a
+              # model with generated MC*Trace configs (e.g. pm-trace-check.sh).
+              # Dump/Small configs are obsolete or reduced render inputs, not full verification.
+              if {'mutants', 'findings'} & set(module.parts) or module.stem.endswith('Trace'):
                   continue
               configs = [p for p in sorted(module.parent.glob(f'{module.stem}*.cfg'))
                          if not p.stem.endswith(('Dump', 'Small'))]
@@ -123,7 +131,7 @@ jobs:
           # Test targets only: no examples, batch binaries, or backtest sweeps.
           proptest = [{'package': name} for name, root in sorted(packages.items()) if root.parts[0] == 'crates']
           mutants = [{'package': name, 'shard': shard} for name in
-                     ('parangsae-core', 'parangsae-backtest', 'parangsae-execution', 'parangsae-risk')
+                     ('parangsae-core', 'parangsae-sim', 'parangsae-backtest', 'parangsae-execution', 'parangsae-risk')
                      if name in packages for shard in range(4)]
           plans = {'tlc': tlc, 'kani': kani, 'proptest': proptest, 'mutants': mutants}
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
