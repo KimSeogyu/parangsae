@@ -2,7 +2,34 @@
 
 use parangsae_core::{Amount, AvailableTs, EventTs, Qty, Ratio, ReceivedTs, Symbol, UtcMicros};
 
-use super::{SCHEMA_KLINE_HEADER, SCHEMA_KLINE_HEADERLESS};
+use super::{FaultReport, SCHEMA_KLINE_HEADER, SCHEMA_KLINE_HEADERLESS};
+
+pub const ONE_HOUR_US: i64 = 3_600_000_000;
+pub const EIGHT_HOURS_US: i64 = 8 * ONE_HOUR_US;
+pub const SPECIAL_DIVIDEND_OFFSET_US: i64 = 1_000_000;
+
+/// Exhaustive settlement kind parsed from a Vision funding row at the boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FundingSettlementKind {
+    Regular { interval_hours: u8 },
+    SpecialDividend,
+}
+
+impl FundingSettlementKind {
+    pub const fn interval_hours(self) -> u8 {
+        match self {
+            Self::Regular { interval_hours } => interval_hours,
+            Self::SpecialDividend => 1,
+        }
+    }
+
+    pub const fn is_special_dividend(self) -> bool {
+        match self {
+            Self::Regular { .. } => false,
+            Self::SpecialDividend => true,
+        }
+    }
+}
 
 /// OHLC domain. Premium bars are ratios. Trade, mark, index, and spot bars are prices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +134,46 @@ impl PartialEq for FundingFact {
 }
 
 impl Eq for FundingFact {}
+
+impl FundingFact {
+    /// Classifies a stored funding fact into its settlement kind and verifies
+    /// that `interval_hours` and `funding_time` agree with the settlement grid.
+    pub fn settlement_kind(&self) -> Result<FundingSettlementKind, FaultReport> {
+        let micros = self.funding_time.micros();
+        if micros < 0 {
+            return Err(FaultReport {
+                name: "funding_snap",
+                detail: format!("funding_time {micros} is before the unix epoch"),
+            });
+        }
+        match self.interval_hours {
+            8 => {
+                if micros % EIGHT_HOURS_US == 0 {
+                    Ok(FundingSettlementKind::Regular { interval_hours: 8 })
+                } else {
+                    Err(FaultReport {
+                        name: "funding_extra",
+                        detail: format!("funding_time {micros} is not on the 8h grid"),
+                    })
+                }
+            }
+            1 => match micros % ONE_HOUR_US {
+                0 => Ok(FundingSettlementKind::Regular { interval_hours: 1 }),
+                SPECIAL_DIVIDEND_OFFSET_US => Ok(FundingSettlementKind::SpecialDividend),
+                _ => Err(FaultReport {
+                    name: "funding_extra",
+                    detail: format!(
+                        "funding_time {micros} is neither on the 1h grid nor a +1s special dividend slot"
+                    ),
+                }),
+            },
+            other => Err(FaultReport {
+                name: "funding_interval",
+                detail: format!("interval_hours is {other}"),
+            }),
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct MetricsFact {

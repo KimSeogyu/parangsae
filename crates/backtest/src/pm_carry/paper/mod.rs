@@ -10,17 +10,19 @@ mod verify;
 mod wire;
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use parangsae_core::pm_universe::{quantize_maker_price, PmSymbolRule, PmUniverse};
-use parangsae_core::{notional, Price, Qty, Ratio, Side, Symbol, UtcMicros, SCALE};
+use parangsae_core::{Price, Qty, Ratio, Side, Symbol, UtcMicros, SCALE};
 use parangsae_execution::papi::{ShadowClock, ShadowJournalRecord, ShadowMarketEvent};
 use parangsae_execution::pm_carry::{
-    CarryIntent, HedgePolicy, PhaseTag, PmCarryEngine, PmExecError, SlicePhase,
+    CarryIntent, HedgePolicy, PhaseTag, PmCarryEngine, PmExecAction, PmExecError, SlicePhase,
 };
 use parangsae_execution::Mono;
 use parangsae_risk::pm_gate::{PmHaltCause, PmRiskGate, PmRiskLimits, PmRiskMode};
 use parangsae_sim::pm_carry::{PmCarryLedger, PmMarks, PmMmr, PmSymbolSpec};
 use parangsae_sim::{round_against_trader, Cash};
+use serde::{Deserialize, Serialize};
 
 pub use format::{PaperStatusSnapshot, PaperSymbolStatus};
 pub use verify::{verify_passing_report_json, StrategyProvenance};
@@ -38,10 +40,12 @@ use super::math::{
     MMR_HALT_BPS, MMR_UNWIND_BPS,
 };
 use super::sim::PmCostModel;
+use crate::canon::sha256_hex;
 use crate::FundingStamp;
 
 const HOUR_MS: u64 = 3_600_000;
 const SCALE_I64: i64 = 100_000_000;
+const PAPER_WAL_VERSION: u32 = 1;
 
 /// Explicit reason why a symbol did not quote a new carry entry on a poll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,6 +158,7 @@ pub struct PmPaperSession {
     last_feed_mono: Mono,
     last_interest_hour: u64,
     tick_count: u64,
+    wal_digests: Vec<String>,
 }
 
 impl PmPaperSession {
@@ -181,11 +186,8 @@ impl PmPaperSession {
         let mut slice_caps = BTreeMap::new();
         let mut states = BTreeMap::new();
 
-        let max_slice_notional =
-            i128::from(cfg.initial_usdt.0) * i128::from(cfg.strategy.max_symbol_weight_bps) / BPS;
-        let max_slice_notional_ticks =
-            i64::try_from(max_slice_notional.max(1_000 * i128::from(SCALE_I64)))
-                .map_err(|_| "max slice notional overflow".to_owned())?;
+        let initial_slice_notional_ticks =
+            dynamic_slice_notional_ticks(cfg.initial_usdt, cfg.strategy.max_symbol_weight_bps)?;
 
         for symbol in &cfg.symbols {
             let rule = whitelist
@@ -206,14 +208,12 @@ impl PmPaperSession {
             );
             marks.insert(symbol.clone(), (spot_mid, quote.mark_price));
 
-            // Allow a single slice up to 2x max_slice_notional at current mark so
-            // price swings never block legitimate exits.
-            let cap_raw = (i128::from(max_slice_notional_ticks) * 2 * SCALE)
-                / i128::from(quote.mark_price.ticks());
-            let cap_ticks = i64::try_from(cap_raw.max(i128::from(rule.perp_step_size.ticks())))
-                .map_err(|_| format!("{symbol} slice cap overflow"))?;
-            let cap_qty =
-                Qty::from_ticks(cap_ticks).map_err(|err| format!("{symbol} slice cap: {err}"))?;
+            let cap_qty = dynamic_slice_cap(
+                initial_slice_notional_ticks,
+                quote.mark_price,
+                Qty::from_ticks(0).map_err(|err| format!("{symbol} zero qty: {err}"))?,
+                rule.perp_step_size,
+            )?;
             slice_caps.insert(symbol.clone(), cap_qty);
 
             let mut history = initial_funding.get(symbol).cloned().unwrap_or_default();
@@ -252,7 +252,7 @@ impl PmPaperSession {
             drawdown_emergency_bps: DD_UNWIND_BPS,
             max_symbol_weight_bps: cfg.strategy.max_symbol_weight_bps,
             min_usdt_buffer_bps: i64::from(cfg.strategy.min_usdt_buffer_bps),
-            max_slice_notional_ticks,
+            max_slice_notional_ticks: i64::MAX,
         };
         let gate = PmRiskGate::new(limits, cfg.initial_usdt.0)
             .map_err(|err| format!("risk gate init: {err:?}"))?;
@@ -266,6 +266,9 @@ impl PmPaperSession {
             marks,
             now_mono,
         )
+        .and_then(|eng| {
+            eng.with_interest_policy(cfg.costs.um_free_threshold, cfg.costs.interest_basis)
+        })
         .map_err(|err| format!("engine init: {err:?}"))?;
 
         Ok(Self {
@@ -275,11 +278,183 @@ impl PmPaperSession {
             last_feed_mono: now_mono,
             last_interest_hour: now_utc_ms / HOUR_MS,
             tick_count: 0,
+            wal_digests: Vec::new(),
         })
     }
 
     pub const fn engine(&self) -> &PmCarryEngine {
         &self.engine
+    }
+
+    pub const fn last_mono(&self) -> Mono {
+        self.engine.now()
+    }
+
+    pub fn wal_next_seq(&self) -> u64 {
+        u64::try_from(self.wal_digests.len()).unwrap_or(u64::MAX)
+    }
+
+    pub fn encode_wal_init(
+        initial_quotes: &BTreeMap<Symbol, LiveQuote>,
+        initial_funding: &BTreeMap<Symbol, Vec<FundingStamp>>,
+        now_mono: Mono,
+        now_utc_ms: u64,
+    ) -> Result<String, String> {
+        encode_wal_frame(
+            0,
+            WalPayload::Init {
+                now_mono_us: now_mono.micros(),
+                now_utc_ms,
+                initial_quotes: quotes_to_wal(initial_quotes),
+                initial_funding: funding_to_wal(initial_funding),
+            },
+        )
+    }
+
+    pub fn encode_wal_poll(
+        seq: u64,
+        quotes: &BTreeMap<Symbol, LiveQuote>,
+        fresh_funding: &BTreeMap<Symbol, Vec<FundingStamp>>,
+        now_mono: Mono,
+        now_utc_ms: u64,
+    ) -> Result<String, String> {
+        if seq == 0 {
+            return Err("paper wal poll seq must be >= 1".to_owned());
+        }
+        encode_wal_frame(
+            seq,
+            WalPayload::Poll {
+                now_mono_us: now_mono.micros(),
+                now_utc_ms,
+                quotes: quotes_to_wal(quotes),
+                fresh_funding: funding_to_wal(fresh_funding),
+            },
+        )
+    }
+
+    pub fn encode_wal_feed_error(
+        seq: u64,
+        now_mono: Mono,
+        now_utc_ms: u64,
+    ) -> Result<String, String> {
+        if seq == 0 {
+            return Err("paper wal feed_error seq must be >= 1".to_owned());
+        }
+        encode_wal_frame(
+            seq,
+            WalPayload::FeedError {
+                now_mono_us: now_mono.micros(),
+                now_utc_ms,
+            },
+        )
+    }
+
+    pub fn recover_from_wal_bytes(cfg: PmPaperConfig, wal_text: &str) -> Result<Self, String> {
+        let frames = parse_wal_frames(wal_text)?;
+        let Some(first) = frames.first() else {
+            return Err("corrupt paper wal: empty WAL".to_owned());
+        };
+        let WalPayload::Init {
+            now_mono_us,
+            now_utc_ms,
+            initial_quotes,
+            initial_funding,
+        } = &first.payload
+        else {
+            return Err("corrupt paper wal: seq 0 must be Init".to_owned());
+        };
+        let quotes = quotes_from_wal(initial_quotes)?;
+        let funding = funding_from_wal(initial_funding)?;
+        let mut session = Self::new(
+            cfg,
+            &quotes,
+            funding,
+            Mono::from_micros(*now_mono_us),
+            *now_utc_ms,
+        )?;
+        session.wal_digests.push(first.sha256.clone());
+        session.apply_verified_frames(&frames[1..])?;
+        Ok(session)
+    }
+
+    pub fn recover_from_wal_file(cfg: PmPaperConfig, path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|err| format!("read paper wal {}: {err}", path.display()))?;
+        Self::recover_from_wal_bytes(cfg, &text)
+    }
+
+    pub fn replay_wal_bytes(&mut self, wal_text: &str) -> Result<u64, String> {
+        let frames = parse_wal_frames(wal_text)?;
+        if frames.is_empty() {
+            return Err("corrupt paper wal: empty WAL".to_owned());
+        }
+        let applied = self.wal_digests.len();
+        if frames.len() < applied {
+            return Err(format!(
+                "corrupt paper wal: truncated history ({} frames < {} already applied)",
+                frames.len(),
+                applied
+            ));
+        }
+        for (idx, existing_digest) in self.wal_digests.iter().enumerate() {
+            if frames[idx].sha256 != *existing_digest {
+                return Err(format!(
+                    "corrupt paper wal: checksum divergence at already-applied seq {idx}"
+                ));
+            }
+        }
+        self.apply_verified_frames(&frames[applied..])
+    }
+
+    pub fn replay_wal_file(&mut self, path: &Path) -> Result<u64, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|err| format!("read paper wal {}: {err}", path.display()))?;
+        self.replay_wal_bytes(&text)
+    }
+
+    fn apply_verified_frames(&mut self, frames: &[WalEnvelope]) -> Result<u64, String> {
+        let mut applied = 0u64;
+        for frame in frames {
+            let expected_seq = self.wal_next_seq();
+            if frame.seq != expected_seq {
+                return Err(format!(
+                    "corrupt paper wal: expected seq {expected_seq}, got {}",
+                    frame.seq
+                ));
+            }
+            match &frame.payload {
+                WalPayload::Init { .. } => {
+                    return Err(format!(
+                        "corrupt paper wal: duplicate Init at seq {}",
+                        frame.seq
+                    ));
+                }
+                WalPayload::Poll {
+                    now_mono_us,
+                    now_utc_ms,
+                    quotes,
+                    fresh_funding,
+                } => {
+                    let parsed_quotes = quotes_from_wal(quotes)?;
+                    let parsed_funding = funding_from_wal(fresh_funding)?;
+                    self.on_poll(
+                        &parsed_quotes,
+                        &parsed_funding,
+                        Mono::from_micros(*now_mono_us),
+                        *now_utc_ms,
+                    )?;
+                }
+                WalPayload::FeedError {
+                    now_mono_us,
+                    now_utc_ms,
+                } => {
+                    self.on_feed_error(Mono::from_micros(*now_mono_us), *now_utc_ms)?;
+                }
+            }
+            self.wal_digests.push(frame.sha256.clone());
+            applied = applied.saturating_add(1);
+        }
+        Ok(applied)
     }
 
     pub fn export_trace_jsonl(&self) -> Result<String, String> {
@@ -308,9 +483,11 @@ impl PmPaperSession {
                 .get(symbol)
                 .ok_or_else(|| format!("missing poll quote for {symbol}"))?;
             let spot_mid = quote.spot_mid()?;
-            self.engine
+            let actions = self
+                .engine
                 .on_mark(symbol, spot_mid, quote.mark_price, now_mono)
                 .map_err(|err| format!("on_mark({symbol}): {err:?}"))?;
+            self.sync_canceled_makers(&actions, &mut events)?;
             self.state_mut(symbol)?.latest_quote = quote;
             wal_records.push(ShadowJournalRecord::MarketEvent {
                 event: ShadowMarketEvent::BookTicker {
@@ -336,22 +513,24 @@ impl PmPaperSession {
         self.last_feed_mono = now_mono;
         wal_records.push(ShadowJournalRecord::Heartbeat { now: now_mono });
 
-        // 2. Apply any newly settled funding rows idempotently (deduplicated by funding_time).
         for symbol in &symbols {
             let Some(rows) = fresh_funding.get(symbol) else {
                 continue;
             };
+            let mut sorted_rows = rows.clone();
+            sorted_rows.sort_by_key(|s| s.funding_time);
+            sorted_rows.dedup_by_key(|s| s.funding_time);
             let mut newly_settled = Vec::new();
             {
                 let st = self.state_mut(symbol)?;
-                for stamp in rows {
+                for stamp in sorted_rows {
                     if st
                         .last_settled_funding_ts
                         .is_none_or(|last| stamp.funding_time > last)
                     {
-                        st.funding_history.push(*stamp);
+                        st.funding_history.push(stamp);
                         st.last_settled_funding_ts = Some(stamp.funding_time);
-                        newly_settled.push(*stamp);
+                        newly_settled.push(stamp);
                     }
                 }
                 if !newly_settled.is_empty() {
@@ -360,9 +539,11 @@ impl PmPaperSession {
                 }
             }
             for stamp in newly_settled {
-                self.engine
+                let actions = self
+                    .engine
                     .on_funding(symbol, stamp.rate, now_mono)
                     .map_err(|err| format!("on_funding({symbol}): {err:?}"))?;
+                self.sync_canceled_makers(&actions, &mut events)?;
                 self.state_mut(symbol)?.funding_settlements_applied += 1;
                 wal_records.push(ShadowJournalRecord::MarketEvent {
                     event: ShadowMarketEvent::Funding {
@@ -386,9 +567,11 @@ impl PmPaperSession {
             let delta = u32::try_from(current_hour - self.last_interest_hour)
                 .map_err(|_| "interest hours overflow".to_owned())?;
             let before = self.engine.ledger().state().interest_paid;
-            self.engine
+            let actions = self
+                .engine
                 .on_interest_hours(delta, now_mono)
                 .map_err(|err| format!("on_interest_hours({delta}): {err:?}"))?;
+            self.sync_canceled_makers(&actions, &mut events)?;
             self.last_interest_hour = current_hour;
             let after = self.engine.ledger().state().interest_paid;
             if after.0 > before.0 {
@@ -502,7 +685,8 @@ impl PmPaperSession {
             };
             if crossed {
                 let perp_fee = fee_usdt(maker.qty, maker.limit, self.cfg.costs.perp_maker_fee)?;
-                self.engine
+                let perp_actions = self
+                    .engine
                     .on_perp_fill(&symbol, maker.qty, maker.limit, perp_fee, now_mono)
                     .map_err(|err| format!("on_perp_fill({symbol}): {err:?}"))?;
                 let spot_side = maker.intent.spot_side();
@@ -514,7 +698,8 @@ impl PmPaperSession {
                     slipped_price(spot_base, self.cfg.costs.taker_slippage, spot_side)
                         .map_err(|err| format!("slipped price({symbol}): {err}"))?;
                 let spot_fee = fee_usdt(maker.qty, spot_fill_px, self.cfg.costs.spot_taker_fee)?;
-                self.engine
+                let spot_actions = self
+                    .engine
                     .on_spot_ioc_report(&symbol, maker.qty, spot_fill_px, spot_fee, now_mono)
                     .map_err(|err| format!("on_spot_ioc_report({symbol}): {err:?}"))?;
 
@@ -535,6 +720,8 @@ impl PmPaperSession {
                     maker.limit.ticks(),
                     spot_fill_px.ticks()
                 ));
+                self.sync_canceled_makers(&perp_actions, events)?;
+                self.sync_canceled_makers(&spot_actions, events)?;
             } else if now_mono >= maker.deadline_mono {
                 self.engine
                     .on_maker_canceled(&symbol, now_mono)
@@ -591,12 +778,76 @@ impl PmPaperSession {
         Ok(Ok((approved_qty, approved_limit)))
     }
 
+    fn sync_canceled_makers(
+        &mut self,
+        actions: &[PmExecAction],
+        events: &mut Vec<String>,
+    ) -> Result<(), String> {
+        if !actions
+            .iter()
+            .any(|action| matches!(action, PmExecAction::CancelAllOpen))
+        {
+            return Ok(());
+        }
+        let symbols = self.cfg.symbols.clone();
+        for symbol in symbols {
+            let phase_has_open = self
+                .engine
+                .phase(&symbol)
+                .is_some_and(SlicePhase::has_open_maker);
+            if phase_has_open {
+                continue;
+            }
+            let st = self.state_mut(&symbol)?;
+            if let Some(maker) = st.resting_maker.take() {
+                st.maker_quotes_timed_out += 1;
+                events.push(format!(
+                    "MAKER_CANCELED_BY_RISK {symbol} intent={:?} limit_ticks={}",
+                    maker.intent,
+                    maker.limit.ticks()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn refresh_dynamic_caps(&mut self) -> Result<i64, String> {
+        let equity = self
+            .engine
+            .ledger()
+            .total_equity(self.engine.marks())
+            .map_err(|err| format!("total_equity: {err:?}"))?;
+        let max_slice_notional_ticks =
+            dynamic_slice_notional_ticks(equity, self.cfg.strategy.max_symbol_weight_bps)?;
+        let symbols = self.cfg.symbols.clone();
+        for symbol in symbols {
+            let held_qty = self
+                .engine
+                .ledger()
+                .state()
+                .positions
+                .get(&symbol)
+                .map(|p| p.perp_short_qty.max(p.spot_qty))
+                .ok_or_else(|| format!("missing position for {symbol}"))?;
+            let (mark_price, step_size) = {
+                let st = self.state(&symbol)?;
+                (st.latest_quote.mark_price, st.rule.perp_step_size)
+            };
+            let cap = dynamic_slice_cap(max_slice_notional_ticks, mark_price, held_qty, step_size)?;
+            self.engine
+                .set_slice_cap(&symbol, cap)
+                .map_err(|err| format!("set_slice_cap({symbol}): {err:?}"))?;
+        }
+        Ok(max_slice_notional_ticks)
+    }
+
     fn evaluate_strategy(
         &mut self,
         now_mono: Mono,
         now_us: UtcMicros,
         events: &mut Vec<String>,
     ) -> Result<(), String> {
+        let live_max_slice_notional_ticks = self.refresh_dynamic_caps()?;
         let risk_mode = self.engine.risk_mode();
         let symbols = self.cfg.symbols.clone();
         let mut entrants: Vec<Symbol> = Vec::new();
@@ -619,6 +870,7 @@ impl PmPaperSession {
                 now_us,
                 self.cfg.strategy.window_us(),
                 self.cfg.strategy.negative_exit_persistence,
+                self.cfg.strategy.exit_predicate,
             )
             .map_err(|err| format!("funding_signal({symbol}): {err}"))?;
 
@@ -681,6 +933,7 @@ impl PmPaperSession {
         let usdt = self.engine.ledger().state().usdt_balance;
         let leg_notional = target_notional(&self.cfg.strategy, equity, usdt, n_universe, n_new)
             .map_err(|err| format!("target_notional: {err}"))?;
+        let leg_notional = Cash(leg_notional.0.min(live_max_slice_notional_ticks));
 
         for symbol in entrants {
             let (limit, qty) = {
@@ -814,6 +1067,7 @@ impl PmPaperSession {
                 now_us,
                 self.cfg.strategy.window_us(),
                 self.cfg.strategy.negative_exit_persistence,
+                self.cfg.strategy.exit_predicate,
             )
             .map_err(|err| format!("signal({symbol}): {err}"))?;
             let block_reasons = self.entry_block_reasons(symbol, st, &sig);
@@ -894,13 +1148,277 @@ fn utc_ms_to_micros(utc_ms: u64) -> Result<UtcMicros, String> {
     Ok(UtcMicros::from_micros(us))
 }
 
+fn dynamic_slice_notional_ticks(equity: Cash, max_symbol_weight_bps: u32) -> Result<i64, String> {
+    let raw = i128::from(equity.0.max(0)) * i128::from(max_symbol_weight_bps) / BPS;
+    i64::try_from(raw.max(1_000 * i128::from(SCALE_I64)))
+        .map_err(|_| "max slice notional overflow".to_owned())
+}
+
+fn dynamic_slice_cap(
+    max_slice_notional_ticks: i64,
+    mark_price: Price,
+    held_qty: Qty,
+    step_size: Qty,
+) -> Result<Qty, String> {
+    if mark_price.ticks() <= 0 {
+        return Err("non-positive mark price for slice cap".to_owned());
+    }
+    let cap_raw =
+        (i128::from(max_slice_notional_ticks) * 2 * SCALE) / i128::from(mark_price.ticks());
+    let floor = i128::from(step_size.ticks()).max(i128::from(held_qty.ticks()));
+    let cap_ticks =
+        i64::try_from(cap_raw.max(floor)).map_err(|_| "slice cap overflow".to_owned())?;
+    Qty::from_ticks(cap_ticks).map_err(|err| format!("slice cap: {err}"))
+}
+
 fn fee_usdt(qty: Qty, price: Price, rate: Ratio) -> Result<Cash, String> {
-    let notl = notional(price, qty).map_err(|err| format!("notional: {err}"))?;
-    let scaled = i128::from(notl.ticks())
-        .checked_mul(i128::from(rate.ticks()))
+    if rate.ticks() < 0 {
+        return Err("negative fee rate".to_owned());
+    }
+    let num = i128::from(qty.ticks())
+        .checked_mul(i128::from(price.ticks()))
+        .and_then(|value| value.checked_mul(i128::from(rate.ticks())))
         .ok_or_else(|| "fee overflow".to_owned())?;
-    let rounded =
-        round_against_trader(scaled, SCALE, true).map_err(|err| format!("fee rounding: {err}"))?;
+    let rounded = round_against_trader(num, SCALE * SCALE, true)
+        .map_err(|err| format!("fee rounding: {err}"))?;
     let ticks = i64::try_from(rounded).map_err(|_| "fee ticks overflow".to_owned())?;
     Ok(Cash(ticks))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct WalQuote {
+    spot_bid: i64,
+    spot_ask: i64,
+    perp_bid: i64,
+    perp_ask: i64,
+    mark_price: i64,
+    index_price: i64,
+    last_funding_rate: i64,
+    next_funding_time_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct WalFundingStamp {
+    funding_time_us: i64,
+    available_us: i64,
+    rate_ticks: i64,
+    interval_hours: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+enum WalPayload {
+    Init {
+        now_mono_us: u64,
+        now_utc_ms: u64,
+        initial_quotes: BTreeMap<String, WalQuote>,
+        initial_funding: BTreeMap<String, Vec<WalFundingStamp>>,
+    },
+    Poll {
+        now_mono_us: u64,
+        now_utc_ms: u64,
+        quotes: BTreeMap<String, WalQuote>,
+        fresh_funding: BTreeMap<String, Vec<WalFundingStamp>>,
+    },
+    FeedError {
+        now_mono_us: u64,
+        now_utc_ms: u64,
+    },
+}
+
+#[derive(Serialize)]
+struct WalDigestBody<'a> {
+    v: u32,
+    seq: u64,
+    payload: &'a WalPayload,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct WalEnvelope {
+    v: u32,
+    seq: u64,
+    payload: WalPayload,
+    sha256: String,
+}
+
+fn wal_digest(v: u32, seq: u64, payload: &WalPayload) -> Result<String, String> {
+    let bytes = serde_json::to_vec(&WalDigestBody { v, seq, payload })
+        .map_err(|err| format!("serialize paper wal body: {err}"))?;
+    Ok(sha256_hex(&bytes))
+}
+
+fn encode_wal_frame(seq: u64, payload: WalPayload) -> Result<String, String> {
+    let sha256 = wal_digest(PAPER_WAL_VERSION, seq, &payload)?;
+    let env = WalEnvelope {
+        v: PAPER_WAL_VERSION,
+        seq,
+        payload,
+        sha256,
+    };
+    serde_json::to_string(&env).map_err(|err| format!("serialize paper wal frame: {err}"))
+}
+
+fn parse_wal_frames(wal_text: &str) -> Result<Vec<WalEnvelope>, String> {
+    if wal_text.is_empty() {
+        return Err("corrupt paper wal: empty WAL".to_owned());
+    }
+    if !wal_text.ends_with('\n') {
+        return Err("corrupt paper wal: truncated trailing line (missing newline)".to_owned());
+    }
+    let mut out: Vec<WalEnvelope> = Vec::new();
+    for (line_idx, line) in wal_text.lines().enumerate() {
+        let line_no = line_idx + 1;
+        if line.is_empty() {
+            return Err(format!("corrupt paper wal: empty line at {line_no}"));
+        }
+        let env: WalEnvelope = serde_json::from_str(line)
+            .map_err(|err| format!("corrupt paper wal line {line_no}: {err}"))?;
+        if env.v != PAPER_WAL_VERSION {
+            return Err(format!(
+                "corrupt paper wal line {line_no}: unsupported version {}",
+                env.v
+            ));
+        }
+        let expected_digest = wal_digest(env.v, env.seq, &env.payload)?;
+        if env.sha256 != expected_digest {
+            return Err(format!(
+                "corrupt paper wal line {line_no}: checksum mismatch at seq {}",
+                env.seq
+            ));
+        }
+        let expected_seq = u64::try_from(out.len()).unwrap_or(u64::MAX);
+        if env.seq == expected_seq {
+            out.push(env);
+        } else if let Some(prev) = out.last() {
+            if env.seq == prev.seq && env.sha256 == prev.sha256 {
+                continue;
+            }
+            return Err(format!(
+                "corrupt paper wal line {line_no}: nonconsecutive or conflicting seq {} (expected {expected_seq})",
+                env.seq
+            ));
+        } else {
+            return Err(format!(
+                "corrupt paper wal line {line_no}: first frame must have seq 0, got {}",
+                env.seq
+            ));
+        }
+    }
+    Ok(out)
+}
+
+fn quotes_to_wal(quotes: &BTreeMap<Symbol, LiveQuote>) -> BTreeMap<String, WalQuote> {
+    quotes
+        .iter()
+        .map(|(sym, q)| {
+            (
+                sym.as_str().to_owned(),
+                WalQuote {
+                    spot_bid: q.spot_bid.ticks(),
+                    spot_ask: q.spot_ask.ticks(),
+                    perp_bid: q.perp_bid.ticks(),
+                    perp_ask: q.perp_ask.ticks(),
+                    mark_price: q.mark_price.ticks(),
+                    index_price: q.index_price.ticks(),
+                    last_funding_rate: q.last_funding_rate.ticks(),
+                    next_funding_time_ms: q.next_funding_time_ms,
+                },
+            )
+        })
+        .collect()
+}
+
+fn quotes_from_wal(
+    quotes: &BTreeMap<String, WalQuote>,
+) -> Result<BTreeMap<Symbol, LiveQuote>, String> {
+    let mut out = BTreeMap::new();
+    for (raw_sym, q) in quotes {
+        let sym = Symbol::new(raw_sym)
+            .map_err(|err| format!("corrupt paper wal symbol {raw_sym}: {err}"))?;
+        let pos_price = |ticks: i64, field: &str| -> Result<Price, String> {
+            if ticks <= 0 {
+                return Err(format!(
+                    "corrupt paper wal {sym}.{field}: non-positive price {ticks}"
+                ));
+            }
+            Price::from_ticks(ticks)
+                .map_err(|err| format!("corrupt paper wal {sym}.{field}: {err}"))
+        };
+        let spot_bid = pos_price(q.spot_bid, "spot_bid")?;
+        let spot_ask = pos_price(q.spot_ask, "spot_ask")?;
+        let perp_bid = pos_price(q.perp_bid, "perp_bid")?;
+        let perp_ask = pos_price(q.perp_ask, "perp_ask")?;
+        if spot_bid > spot_ask || perp_bid > perp_ask {
+            return Err(format!("corrupt paper wal {sym}: crossed bid/ask"));
+        }
+        let mark_price = pos_price(q.mark_price, "mark_price")?;
+        let index_price = pos_price(q.index_price, "index_price")?;
+        out.insert(
+            sym,
+            LiveQuote {
+                spot_bid,
+                spot_ask,
+                perp_bid,
+                perp_ask,
+                mark_price,
+                index_price,
+                last_funding_rate: Ratio::from_ticks(q.last_funding_rate),
+                next_funding_time_ms: q.next_funding_time_ms,
+            },
+        );
+    }
+    Ok(out)
+}
+
+fn funding_to_wal(
+    funding: &BTreeMap<Symbol, Vec<FundingStamp>>,
+) -> BTreeMap<String, Vec<WalFundingStamp>> {
+    funding
+        .iter()
+        .map(|(sym, rows)| {
+            (
+                sym.as_str().to_owned(),
+                rows.iter()
+                    .map(|s| WalFundingStamp {
+                        funding_time_us: s.funding_time.micros(),
+                        available_us: s.available.micros(),
+                        rate_ticks: s.rate.ticks(),
+                        interval_hours: s.interval_hours,
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn funding_from_wal(
+    funding: &BTreeMap<String, Vec<WalFundingStamp>>,
+) -> Result<BTreeMap<Symbol, Vec<FundingStamp>>, String> {
+    let mut out = BTreeMap::new();
+    for (raw_sym, rows) in funding {
+        let sym = Symbol::new(raw_sym)
+            .map_err(|err| format!("corrupt paper wal symbol {raw_sym}: {err}"))?;
+        let mut parsed = Vec::with_capacity(rows.len());
+        for row in rows {
+            if row.interval_hours <= 0 {
+                return Err(format!(
+                    "corrupt paper wal {sym}: non-positive interval_hours {}",
+                    row.interval_hours
+                ));
+            }
+            if row.available_us < row.funding_time_us {
+                return Err(format!(
+                    "corrupt paper wal {sym}: available_us < funding_time_us"
+                ));
+            }
+            parsed.push(FundingStamp {
+                funding_time: UtcMicros::from_micros(row.funding_time_us),
+                available: UtcMicros::from_micros(row.available_us),
+                rate: Ratio::from_ticks(row.rate_ticks),
+                interval_hours: row.interval_hours,
+            });
+        }
+        out.insert(sym, parsed);
+    }
+    Ok(out)
 }

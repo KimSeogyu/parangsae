@@ -8,10 +8,11 @@ use std::sync::Arc;
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray, UInt32Array};
 use arrow_schema::{Field, Schema};
 use parangsae_backtest::pm_carry::{
-    build_report, load_mark_absences_csv, run_pm_batch, run_pm_carry, trial_count_total,
-    ExitReason, PmAction, PmBacktestReport, PmBatchError, PmBatchRequest, PmCarryStrategyConfig,
-    PmCostModel, PmGateFailure, PmGatePolicy, PmGateVerdict, PmLeg, PmOverlay, PmSimConfig,
-    PmSimError, PmSimOutput, PmSymbolTape,
+    build_report, load_mark_absences_csv, run_pm_batch, run_pm_carry, run_pm_carry_prepared,
+    run_pm_carry_sweep_prepared, trial_count_total, ExitReason, PmAction, PmBacktestReport,
+    PmBatchError, PmBatchRequest, PmCarryStrategyConfig, PmCostModel, PmGateFailure, PmGatePolicy,
+    PmGateVerdict, PmLeg, PmOverlay, PmSimConfig, PmSimError, PmSimOutput, PmSymbolTape,
+    PreparedPmTape,
 };
 use parangsae_backtest::{FundingStamp, MarkAbsence, UtcDate, HOLDOUT_START_US};
 use parangsae_core::pm_universe::{PmSymbolRule, PmUniverse};
@@ -279,7 +280,7 @@ fn sol_rally_on_shared_collateral_stays_solvent_accrues_borrow_and_conserves_equ
         rounding_steps += 1;
     }
     for tape in &tapes {
-        let pos = &out.account.positions[&tape.rule.symbol];
+        let pos = &out.account.positions[tape.rule.perp_symbol().as_symbol()];
         let last = tape.spot.len() - 1;
         exact += notional(pos.spot_qty, tape.spot[last].close);
         exact -= notional(pos.perp_short_qty, tape.mark[last].close);
@@ -584,6 +585,11 @@ fn the_batch_refuses_the_holdout_and_counts_started_finished_and_aborted_rows() 
     );
     assert_eq!(outcome.report.n_entries, 3);
     assert_eq!(outcome.report.n_days, 4);
+    assert_eq!(outcome.report.costs, Some(PmCostModel::headline()));
+    assert!(outcome
+        .report
+        .canonical_json()
+        .contains(r#""costs":{"entry_basis_spread_bps":0,"#));
     assert_eq!(trial_count_total(&trials).unwrap(), 2);
     let text = std::fs::read_to_string(&trials).unwrap();
     for kind in ["RunStarted", "RunAborted", "RunFinished"] {
@@ -949,27 +955,29 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn write_tape(root: &Path, tape: &PmSymbolTape) {
-    let symbol = tape.rule.symbol.as_str();
-    for (dataset, series) in [
-        ("spot-kline", &tape.spot),
-        ("um-kline", &tape.perp),
-        ("mark-price-kline", &tape.mark),
+    let spot_symbol = tape.rule.spot_symbol().as_str();
+    let perp_symbol = tape.rule.perp_symbol().as_str();
+    for (dataset, symbol, series) in [
+        ("spot-kline", spot_symbol, &tape.spot),
+        ("um-kline", perp_symbol, &tape.perp),
+        ("mark-price-kline", perp_symbol, &tape.mark),
     ] {
         for day in series.chunks(1_440) {
             write_klines(root, dataset, symbol, day);
         }
     }
     for day in tape.funding.chunks(3) {
-        write_funding(root, symbol, day);
+        write_funding(root, perp_symbol, day);
     }
 }
 
 fn write_tape_by_day(root: &Path, tape: &PmSymbolTape) {
-    let symbol = tape.rule.symbol.as_str();
-    for (dataset, series) in [
-        ("spot-kline", &tape.spot),
-        ("um-kline", &tape.perp),
-        ("mark-price-kline", &tape.mark),
+    let spot_symbol = tape.rule.spot_symbol().as_str();
+    let perp_symbol = tape.rule.perp_symbol().as_str();
+    for (dataset, symbol, series) in [
+        ("spot-kline", spot_symbol, &tape.spot),
+        ("um-kline", perp_symbol, &tape.perp),
+        ("mark-price-kline", perp_symbol, &tape.mark),
     ] {
         let mut by_day: BTreeMap<UtcDate, Vec<Bar>> = BTreeMap::new();
         for &bar in series {
@@ -990,7 +998,7 @@ fn write_tape_by_day(root: &Path, tape: &PmSymbolTape) {
             .push(stamp);
     }
     for day_stamps in funding_by_day.values() {
-        write_funding(root, symbol, day_stamps);
+        write_funding(root, perp_symbol, day_stamps);
     }
 }
 
@@ -1087,6 +1095,7 @@ fn write_batch(path: &Path, columns: Vec<(&str, ArrayRef)>) {
 fn passing_pm_report() -> PmBacktestReport {
     PmBacktestReport {
         strategy: PmCarryStrategyConfig::pm1(10_000, 3, 72),
+        costs: None,
         initial_usdt: Cash(30_000 * USDT),
         final_equity: Cash(34_575 * USDT),
         net_return_bps: 1_525,
@@ -1225,4 +1234,420 @@ fn pm_gate_verdict_enforces_g1_g2_g3_g6_net_return_and_passes_clean_report() {
             net_return_bps: 0,
         }])
     );
+}
+
+#[test]
+fn p0_1_insolvency_and_liquidation_halt_prevent_zombie_recovery() {
+    // 5 days: enters around hour 57; at day 3 perp spikes 4x while spot stays flat
+    // (driving adjusted_equity <= 0 and uniMMR <= 1.05x), then reverts to 1x on day 4.
+    let days = 6i64;
+    let mut btc = tape(
+        "BTCUSDT",
+        &flat(50_000, days),
+        stamps(T0, T0 + days * DAY, &|_| 80_000),
+    );
+    let spike_start = usize::try_from(3 * 1_440 + 5).unwrap();
+    let spike_end = usize::try_from(3 * 1_440 + 35).unwrap();
+    for i in spike_start..spike_end {
+        let p = 250_000 * USDT;
+        btc.perp[i].open = px(p);
+        btc.perp[i].high = px(p + 10 * USDT);
+        btc.perp[i].low = px(p - 10 * USDT);
+        btc.perp[i].close = px(p);
+        btc.mark[i].open = px(p);
+        btc.mark[i].high = px(p + 10 * USDT);
+        btc.mark[i].low = px(p - 10 * USDT);
+        btc.mark[i].close = px(p);
+    }
+    let mut cfg = config(PmCarryStrategyConfig::pm1(10_000, 1, 24));
+    cfg.strategy.max_symbol_weight_bps = 8_500;
+    let out = run_pm_carry(&[btc], &cfg).unwrap();
+    assert_eq!(out.n_entries, 1);
+    assert!(
+        out.account
+            .positions
+            .values()
+            .all(|pos| pos.spot_qty.ticks() == 0 && pos.perp_short_qty.ticks() == 0),
+        "liquidated account must be flattened and stay flat"
+    );
+    assert!(
+        out.final_equity.0 <= 0,
+        "account wiped out during 5x basis squeeze must not zombie-recover to positive final_equity={}",
+        out.final_equity.0
+    );
+}
+
+#[test]
+fn p0_2_filler_zero_volume_bars_do_not_fill_makers_and_invalid_timeouts_rejected() {
+    let mut tapes = single_btc(None);
+    let first_hour_bar = usize::try_from((FIRST_ENTRY - T0) / MIN).unwrap();
+    // Put a high > limit on a zero-volume bar inside the 600s window.
+    let bar = &mut tapes[0].perp[first_hour_bar + 2];
+    bar.high = px(bar.close.ticks() + 10 * USDT);
+    bar.volume = Qty::from_ticks(0).unwrap();
+    bar.count = 0;
+
+    let out = run_pm_carry(&tapes, &config(PmCarryStrategyConfig::pm1(10_000, 1, 72))).unwrap();
+    assert_eq!(
+        out.n_entries, 0,
+        "zero-volume / filler bar must never fill a resting maker order"
+    );
+
+    let mut too_short = config(PmCarryStrategyConfig::pm1(10_000, 1, 72));
+    too_short.strategy.maker_timeout_us = 60_000_000;
+    assert_eq!(
+        run_pm_carry(&tapes, &too_short),
+        Err(PmSimError::InvalidConfig)
+    );
+
+    let mut too_long = config(PmCarryStrategyConfig::pm1(10_000, 1, 72));
+    too_long.strategy.maker_timeout_us = 3_600_000_000;
+    assert_eq!(
+        run_pm_carry(&tapes, &too_long),
+        Err(PmSimError::InvalidConfig)
+    );
+}
+
+#[test]
+fn p0_3_future_available_before_funding_time_rejected_and_unseen_funding_cannot_leak_via_interest()
+{
+    // 1) available < funding_time must be rejected at tape boundary.
+    let mut bad = basket(1, &|_| 30_000);
+    bad[0].funding[0].available =
+        UtcMicros::from_micros(bad[0].funding[0].funding_time.micros() - 1);
+    assert_eq!(
+        run_pm_carry(&bad, &config(PmCarryStrategyConfig::pm1(10_000, 1, 72))),
+        Err(PmSimError::UnsortedFunding(Symbol::new("BTCUSDT").unwrap()))
+    );
+
+    // 2) Under stress (um_free_threshold = 0, negative UM balance from entry fee),
+    // mutating an unseen settlement at BTC's entry hour must NOT leak into BTC's sizing via interest!
+    let days = 4;
+    let hourly = |rate: i64| -> Vec<FundingStamp> {
+        (0..days * 24)
+            .map(|k| T0 + k * HOUR)
+            .map(|at| FundingStamp {
+                funding_time: UtcMicros::from_micros(at),
+                available: UtcMicros::from_micros(at + MIN),
+                rate: Ratio::from_ticks(rate),
+                interval_hours: 1,
+            })
+            .collect()
+    };
+    let tapes = vec![
+        tape("SOLUSDT", &flat(100, days), hourly(10_000)),
+        tape("BTCUSDT", &flat(50_000, days), hourly(4_000)),
+    ];
+    let mut cfg = config(PmCarryStrategyConfig::pm1(10_000, 1, 72));
+    cfg.costs = PmCostModel::stress();
+    // Force full deployment so every tick of equity/usdt changes BTC entry qty.
+    cfg.strategy.min_usdt_buffer_bps = 0;
+    let btc_entry = T0 + 57 * HOUR + 1_000;
+    assert_prefix_unchanged(&tapes, &cfg, &[btc_entry]);
+}
+
+#[test]
+fn p0_4_and_p0_5_invalid_cost_model_and_corrupt_bars_rejected_upfront() {
+    let short_tape = vec![tape("BTCUSDT", &flat(50_000, 1)[..10], Vec::new())];
+    let base_cfg = config(PmCarryStrategyConfig::pm1(10_000, 1, 72));
+
+    let mut neg_slip = base_cfg;
+    neg_slip.costs.taker_slippage = Ratio::from_ticks(-1);
+    assert_eq!(
+        run_pm_carry(&short_tape, &neg_slip),
+        Err(PmSimError::InvalidConfig)
+    );
+
+    let mut neg_maker = base_cfg;
+    neg_maker.costs.perp_maker_fee = Ratio::from_ticks(-1);
+    assert_eq!(
+        run_pm_carry(&short_tape, &neg_maker),
+        Err(PmSimError::InvalidConfig)
+    );
+
+    let mut neg_band = base_cfg;
+    neg_band.costs.um_free_threshold = Cash(-1);
+    assert_eq!(
+        run_pm_carry(&short_tape, &neg_band),
+        Err(PmSimError::InvalidConfig)
+    );
+
+    let mut zero_px = short_tape.clone();
+    zero_px[0].spot[3].close = px(0);
+    zero_px[0].spot[3].low = px(0);
+    assert!(run_pm_carry(&zero_px, &base_cfg).is_err());
+
+    let mut inverted = short_tape;
+    inverted[0].perp[2].high = px(49_000 * USDT);
+    inverted[0].perp[2].low = px(51_000 * USDT);
+    assert!(run_pm_carry(&inverted, &base_cfg).is_err());
+}
+
+#[test]
+fn p0_6_negative_um_realized_loss_accrues_borrow_interest_before_auto_repay() {
+    // Enter BTC at 50_000, then price rallies to 60_000 before bear exit.
+    // Closing short realizes > 1_000 USDT loss in UM while CM receives huge positive proceeds.
+    // Under Headline (RealizedWalletOnly, 1_000 USDT free band), the hour-end interest charge
+    // must accrue on the UM realized deficit BEFORE auto_repay_subwallets sweeps CM -> UM.
+    let days = 8i64;
+    let mut closes = flat(50_000, days);
+    let rally_bar = usize::try_from(3 * 1_440).unwrap();
+    for close in &mut closes[rally_bar..] {
+        *close = 60_000 * USDT;
+    }
+    let tapes = vec![tape(
+        "BTCUSDT",
+        &closes,
+        stamps(T0, T0 + days * DAY, &bear_rate),
+    )];
+    let out = run_pm_carry(&tapes, &config(PmCarryStrategyConfig::pm1(10_000, 1, 24))).unwrap();
+    assert_eq!((out.n_entries, out.n_exits), (1, 1));
+    assert!(out.account.usdt_balance.0 > 0);
+    assert!(
+        out.account.interest_paid.0 > 0,
+        "UM realized loss > 1_000 USDT must accrue hourly borrow interest before auto-repay sweeps CM->UM"
+    );
+}
+
+#[test]
+fn p0_7_batch_config_id_covers_all_fields_and_is_order_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("prereg.md"), "PM1 draft\n").unwrap();
+    for t in basket(4, &|_| 30_000) {
+        write_tape(&root.join("data"), &t);
+    }
+
+    let r_base = request(root, "2024-01-04", 0);
+    let out_base = run_pm_batch(&r_base).unwrap();
+
+    let mut r_basis = request(root, "2024-01-04", 0);
+    r_basis.strategy = r_basis.strategy.with_min_entry_basis_bps(5);
+    let out_basis = run_pm_batch(&r_basis).unwrap();
+    assert_ne!(
+        out_base.run_id, out_basis.run_id,
+        "different min_entry_basis_bps must produce distinct run_id/config_id"
+    );
+    assert_ne!(out_base.report_path, out_basis.report_path);
+
+    let mut r_pred = request(root, "2024-01-04", 0);
+    r_pred.strategy = r_pred
+        .strategy
+        .with_exit_predicate(parangsae_core::pm_universe::FundingExitPredicate::StrictlyNegative);
+    let out_pred = run_pm_batch(&r_pred).unwrap();
+    assert_ne!(out_base.run_id, out_pred.run_id);
+
+    let mut r_init = request(root, "2024-01-04", 0);
+    r_init.initial_usdt = Cash(500_000 * USDT);
+    let out_init = run_pm_batch(&r_init).unwrap();
+    assert_ne!(out_base.run_id, out_init.run_id);
+
+    let mut r_reordered = request(root, "2024-01-04", 1);
+    r_reordered.symbols.reverse();
+    let out_reordered = run_pm_batch(&r_reordered).unwrap();
+    assert_eq!(
+        &out_base.run_id[..16],
+        &out_reordered.run_id[..16],
+        "symbol permutation must share the same config_id prefix"
+    );
+}
+
+#[test]
+fn par_01_halt_new_is_sticky_and_cancels_resting_entering_makers() {
+    // SOL enters first at hour 23. BTC attempts entry at hour 57 (limit = 50_000),
+    // but on bar 57:01 SOL basis spikes to trigger a 4.5% drawdown (HaltNew) BEFORE BTC
+    // trades through its limit on bar 57:02. Even after SOL recovers on day 4,
+    // HaltNew must stay sticky so BTC never enters.
+    let days = 5i64;
+    let hourly = |rate: i64| -> Vec<FundingStamp> {
+        (0..days * 24)
+            .map(|k| T0 + k * HOUR)
+            .map(|at| FundingStamp {
+                funding_time: UtcMicros::from_micros(at),
+                available: UtcMicros::from_micros(at + MIN),
+                rate: Ratio::from_ticks(rate),
+                interval_hours: 1,
+            })
+            .collect()
+    };
+    let mut sol = tape("SOLUSDT", &flat(100, days), hourly(10_000));
+    let mut btc = tape("BTCUSDT", &flat(50_000, days), hourly(4_000));
+    // Suppress BTC wiggles except on bar 57:02 (so BTC can only fill on 57:02, or later).
+    let btc_entry_bar = usize::try_from(57 * 60).unwrap();
+    for bar in &mut btc.perp[btc_entry_bar..btc_entry_bar + 10] {
+        bar.high = bar.close;
+        bar.low = bar.close;
+    }
+    btc.perp[btc_entry_bar + 2].high = px(50_000 * USDT + 10 * USDT);
+
+    // At bar 57:01, SOL perp+mark spikes +15% while spot is flat -> ~5.2% DD (HaltNew, < 6% Unwind),
+    // then immediately reverts to 100 at bar 57:02!
+    let dip_bar = btc_entry_bar + 1;
+    let spike_px = px(115 * USDT);
+    sol.perp[dip_bar].close = spike_px;
+    sol.perp[dip_bar].high = spike_px;
+    sol.mark[dip_bar].close = spike_px;
+    sol.mark[dip_bar].high = spike_px;
+
+    let out = run_pm_carry(
+        &[sol, btc],
+        &config(PmCarryStrategyConfig::pm1(10_000, 1, 72)),
+    )
+    .unwrap();
+    // SOL entered once at hour 23; BTC's resting maker at 57:00 must be canceled at 57:01
+    // and sticky HaltNew must block BTC from ever entering after recovery.
+    assert_eq!(
+        out.n_entries, 1,
+        "HaltNew must cancel resting BTC maker and remain sticky after recovery"
+    );
+}
+
+#[test]
+fn fast_prepared_engine_and_parallel_sweep_match_reference_bit_for_bit() {
+    // 1) Bull + bear + rally + stress + warmup + liquidation scenarios:
+    //    `run_pm_carry_prepared` MUST match `run_pm_carry` on every single PmSimOutput field.
+    let days = 9i64;
+    let mut sol = flat(100, days);
+    let rally_start = usize::try_from(3 * 1_440).unwrap();
+    for (offset, close) in sol[rally_start..].iter_mut().enumerate() {
+        let step = i64::try_from(offset.min(1_440)).unwrap();
+        *close = 100 * USDT + (50 * USDT * step / 1_440) / 1_000_000 * 1_000_000;
+    }
+    let tapes = vec![
+        tape(
+            "BTCUSDT",
+            &flat(50_000, days),
+            stamps(T0, T0 + days * DAY, &bear_rate),
+        ),
+        tape(
+            "ETHUSDT",
+            &flat(3_000, days),
+            stamps(T0, T0 + days * DAY, &bear_rate),
+        ),
+        tape("SOLUSDT", &sol, stamps(T0, T0 + days * DAY, &bear_rate)),
+    ];
+    let prepared = PreparedPmTape::new(&tapes).unwrap();
+
+    // Build a 16-config grid spanning headline, stress, warmup, 0-buffer CM debt,
+    // different k / p / H_min, and min_entry_basis_bps.
+    let mut configs = Vec::new();
+    for &k in &[5_000u32, 10_000, 15_000] {
+        for &p in &[1u32, 2] {
+            for &stress in &[false, true] {
+                let mut cfg = config(PmCarryStrategyConfig::pm1(k, p, 24));
+                if stress {
+                    cfg.costs = PmCostModel::stress();
+                }
+                configs.push(cfg);
+            }
+        }
+    }
+    // Add warmup config + 0-buffer CM debt config + liquidation config.
+    let mut warmup_cfg = config(PmCarryStrategyConfig::pm1(10_000, 1, 24));
+    warmup_cfg.score_start = Some(UtcMicros::from_micros(T0 + 2 * DAY));
+    configs.push(warmup_cfg);
+
+    let mut zero_buf = config(PmCarryStrategyConfig::pm1(10_000, 1, 72));
+    zero_buf.strategy.min_usdt_buffer_bps = 0;
+    zero_buf.strategy.c_rt = Ratio::from_ticks(0);
+    configs.push(zero_buf);
+
+    let sweep_results = run_pm_carry_sweep_prepared(&prepared, &configs);
+    assert_eq!(sweep_results.len(), configs.len());
+    for (idx, (cfg, fast_res)) in configs.iter().zip(sweep_results).enumerate() {
+        let ref_out = run_pm_carry(&tapes, cfg).unwrap();
+        let fast_out = fast_res.unwrap();
+        assert_eq!(
+            fast_out, ref_out,
+            "bit-exact mismatch on sweep config {idx}"
+        );
+    }
+
+    // 2) Verify liquidation trajectory matches bit-for-bit too.
+    let mut liq_btc = tape(
+        "BTCUSDT",
+        &flat(50_000, 6),
+        stamps(T0, T0 + 6 * DAY, &|_| 80_000),
+    );
+    let spike_start = usize::try_from(3 * 1_440 + 5).unwrap();
+    let spike_end = usize::try_from(3 * 1_440 + 35).unwrap();
+    for i in spike_start..spike_end {
+        let p = 250_000 * USDT;
+        liq_btc.perp[i].open = px(p);
+        liq_btc.perp[i].high = px(p + 10 * USDT);
+        liq_btc.perp[i].low = px(p - 10 * USDT);
+        liq_btc.perp[i].close = px(p);
+        liq_btc.mark[i].open = px(p);
+        liq_btc.mark[i].high = px(p + 10 * USDT);
+        liq_btc.mark[i].low = px(p - 10 * USDT);
+        liq_btc.mark[i].close = px(p);
+    }
+    let mut liq_cfg = config(PmCarryStrategyConfig::pm1(10_000, 1, 24));
+    liq_cfg.strategy.max_symbol_weight_bps = 8_500;
+    let liq_slice = [liq_btc];
+    let liq_prepared = PreparedPmTape::new(&liq_slice).unwrap();
+    let liq_ref = run_pm_carry(&liq_slice, &liq_cfg).unwrap();
+    let liq_fast = run_pm_carry_prepared(&liq_prepared, &liq_cfg).unwrap();
+    assert_eq!(
+        liq_fast, liq_ref,
+        "liquidation trajectory must match bit-for-bit"
+    );
+}
+
+#[test]
+fn par_03_entry_basis_spread_bps_gates_narrow_basis_and_matches_fast_engine() {
+    let days = 4i64;
+    let spot_px = 50_000 * USDT;
+    // +3 bps raw basis: (50_015 - 50_000) / 50_000 = 3 bps.
+    let perp_px = 50_015 * USDT;
+    let sym_rule = rule("BTCUSDT");
+    let wiggle = 2 * sym_rule.perp_tick_size.ticks();
+    let spot_series = bars(
+        T0,
+        &vec![spot_px; usize::try_from(days * 1_440).unwrap()],
+        wiggle,
+    );
+    let perp_series = bars(
+        T0,
+        &vec![perp_px; usize::try_from(days * 1_440).unwrap()],
+        wiggle,
+    );
+    let tapes = vec![PmSymbolTape {
+        rule: sym_rule,
+        spot: spot_series,
+        perp: perp_series.clone(),
+        mark: perp_series,
+        funding: stamps(T0, T0 + days * DAY, &|_| 30_000),
+        mark_absences: Vec::new(),
+    }];
+    let prepared = PreparedPmTape::new(&tapes).unwrap();
+
+    // Negative L1 spread must be rejected upfront on both reference and fast engines.
+    let mut neg_cfg = config(PmCarryStrategyConfig::pm1(10_000, 1, 72));
+    neg_cfg.costs = neg_cfg.costs.with_entry_basis_spread_bps(-1);
+    assert_eq!(
+        run_pm_carry(&tapes, &neg_cfg),
+        Err(PmSimError::InvalidConfig)
+    );
+    assert_eq!(
+        run_pm_carry_prepared(&prepared, &neg_cfg),
+        Err(PmSimError::InvalidConfig)
+    );
+
+    // 0 bps and 3 bps spread allow entry (+3 - 0 >= 0, +3 - 3 >= 0);
+    // 4 bps spread blocks entry (+3 - 4 = -1 < 0).
+    for (spread_bps, expected_entries) in [(0i64, 1u64), (3, 1), (4, 0)] {
+        let mut cfg = config(PmCarryStrategyConfig::pm1(10_000, 1, 72));
+        cfg.costs = cfg.costs.with_entry_basis_spread_bps(spread_bps);
+        let ref_out = run_pm_carry(&tapes, &cfg).unwrap();
+        let fast_out = run_pm_carry_prepared(&prepared, &cfg).unwrap();
+        assert_eq!(
+            ref_out.n_entries, expected_entries,
+            "spread={spread_bps} bps entry count mismatch"
+        );
+        assert_eq!(
+            fast_out, ref_out,
+            "spread={spread_bps} bps fast engine must match reference bit-for-bit"
+        );
+    }
 }

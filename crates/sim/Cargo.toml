@@ -6,6 +6,9 @@ publish.workspace = true
 rust-version.workspace = true
 description = "Fixed-point fill, fee, funding, and cash ledger. No I/O."
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
 [lints.clippy]
 float_arithmetic = "deny"
 

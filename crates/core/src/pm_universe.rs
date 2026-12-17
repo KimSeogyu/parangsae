@@ -12,7 +12,8 @@
 //! This module does not touch `instrument_spec::BTCUSDT_RULES`. That table is
 //! the dated USD-M history for backtests. This one is the live PM universe.
 
-use std::collections::BTreeMap;
+use std::borrow::Borrow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::fixed::{notional, FixedError, Price, Qty};
@@ -20,8 +21,11 @@ use crate::side::Side;
 use crate::symbol::{Symbol, SymbolError};
 use crate::time::UtcMicros;
 
-/// Basis points in one whole.
 const BPS_DENOMINATOR: u32 = 10_000;
+const MICROS_PER_DAY: i64 = 86_400_000_000;
+
+/// Maximum trailing annual dividend yield admitted for tokenized equity carry (`1.0%`/yr).
+pub const MAX_EQUITY_DIVIDEND_YIELD_BPS: u32 = 100;
 
 /// Default single-symbol cap: 40% of equity.
 pub const PM_DEFAULT_MAX_WEIGHT_BPS: u32 = 4_000;
@@ -36,6 +40,178 @@ const MAX_SYMBOL_WEIGHT_BPS_RANGE: std::ops::RangeInclusive<u32> = 1_000..=5_000
 const USDT_BUFFER_BPS_RANGE: std::ops::RangeInclusive<u32> = 500..=5_000;
 const MAX_ACTIVE_SYMBOLS_RANGE: std::ops::RangeInclusive<usize> = 3..=5;
 
+/// Branded spot-leg symbol (e.g. `NVDABUSDT` or `BTCUSDT`).
+///
+/// Distinct from [`PerpSymbol`] at compile time so spot lookups and orders
+/// cannot silently receive a perpetual ticker:
+///
+/// ```compile_fail
+/// use parangsae_core::pm_universe::{CarryPair, PerpSymbol, SpotSymbol};
+///
+/// let perp = PerpSymbol::new("NVDAUSDT").unwrap();
+/// let spot = SpotSymbol::new("NVDABUSDT").unwrap();
+/// let _ = CarryPair::tokenized_equity(perp, spot, 3_000, 10);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SpotSymbol(Symbol);
+
+impl SpotSymbol {
+    pub fn new(raw: &str) -> Result<Self, SymbolError> {
+        Symbol::new(raw).map(Self)
+    }
+
+    pub fn from_symbol(symbol: Symbol) -> Self {
+        Self(symbol)
+    }
+
+    pub fn as_symbol(&self) -> &Symbol {
+        &self.0
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl Borrow<Symbol> for SpotSymbol {
+    fn borrow(&self) -> &Symbol {
+        &self.0
+    }
+}
+
+impl fmt::Display for SpotSymbol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+/// Branded perpetual-leg symbol (e.g. `NVDAUSDT` or `BTCUSDT`).
+///
+/// Cannot be compared directly with [`SpotSymbol`]:
+///
+/// ```compile_fail
+/// use parangsae_core::pm_universe::{PerpSymbol, SpotSymbol};
+///
+/// let spot = SpotSymbol::new("NVDABUSDT").unwrap();
+/// let perp = PerpSymbol::new("NVDAUSDT").unwrap();
+/// let _ = spot == perp;
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PerpSymbol(Symbol);
+
+impl PerpSymbol {
+    pub fn new(raw: &str) -> Result<Self, SymbolError> {
+        Symbol::new(raw).map(Self)
+    }
+
+    pub fn from_symbol(symbol: Symbol) -> Self {
+        Self(symbol)
+    }
+
+    pub fn as_symbol(&self) -> &Symbol {
+        &self.0
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl Borrow<Symbol> for PerpSymbol {
+    fn borrow(&self) -> &Symbol {
+        &self.0
+    }
+}
+
+impl fmt::Display for PerpSymbol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+/// Asset class of a hedged carry pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CarryAssetClass {
+    Crypto,
+    TokenizedEquity {
+        dividend_withholding_bps: u32,
+        max_dividend_yield_bps: u32,
+    },
+}
+
+/// Validated spot-and-perp carry instrument pair.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CarryPair {
+    spot: SpotSymbol,
+    perp: PerpSymbol,
+    asset_class: CarryAssetClass,
+}
+
+impl CarryPair {
+    pub fn crypto(symbol: Symbol) -> Self {
+        Self {
+            spot: SpotSymbol::from_symbol(symbol.clone()),
+            perp: PerpSymbol::from_symbol(symbol),
+            asset_class: CarryAssetClass::Crypto,
+        }
+    }
+
+    pub fn tokenized_equity(
+        spot: SpotSymbol,
+        perp: PerpSymbol,
+        dividend_withholding_bps: u32,
+        max_dividend_yield_bps: u32,
+    ) -> Result<Self, PmUniverseError> {
+        if dividend_withholding_bps > BPS_DENOMINATOR {
+            return Err(PmUniverseError::InvalidDividendWithholdingBps(
+                dividend_withholding_bps,
+            ));
+        }
+        if max_dividend_yield_bps > MAX_EQUITY_DIVIDEND_YIELD_BPS {
+            return Err(PmUniverseError::DividendYieldExceedsCap {
+                bps: max_dividend_yield_bps,
+                max_bps: MAX_EQUITY_DIVIDEND_YIELD_BPS,
+            });
+        }
+        Ok(Self {
+            spot,
+            perp,
+            asset_class: CarryAssetClass::TokenizedEquity {
+                dividend_withholding_bps,
+                max_dividend_yield_bps,
+            },
+        })
+    }
+
+    pub fn spot(&self) -> &SpotSymbol {
+        &self.spot
+    }
+
+    pub fn perp(&self) -> &PerpSymbol {
+        &self.perp
+    }
+
+    pub const fn asset_class(&self) -> CarryAssetClass {
+        self.asset_class
+    }
+}
+
+/// Condition that counts a settled funding rate toward an exit streak.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FundingExitPredicate {
+    NonPositive,
+    StrictlyNegative,
+}
+
+impl FundingExitPredicate {
+    pub const fn matches(&self, rate_ticks: i64) -> bool {
+        match self {
+            Self::NonPositive => rate_ticks <= 0,
+            Self::StrictlyNegative => rate_ticks < 0,
+        }
+    }
+}
+
 /// Where a [`PmSymbolRule`] came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PmRuleProvenance {
@@ -48,13 +224,13 @@ pub enum PmRuleProvenance {
     },
 }
 
-/// Order grid and margin parameters for one carry symbol.
+/// Order grid and margin parameters for one carry pair.
 ///
 /// `*_min_notional_ticks` is quote-asset notional at scale `10^8`, so
 /// 5 USDT is `500_000_000`. [`PmUniverse::new`] validates every field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PmSymbolRule {
-    pub symbol: Symbol,
+    pub pair: CarryPair,
     pub spot_tick_size: Price,
     pub spot_step_size: Qty,
     pub spot_min_notional_ticks: i64,
@@ -69,6 +245,18 @@ pub struct PmSymbolRule {
 }
 
 impl PmSymbolRule {
+    pub fn spot_symbol(&self) -> &SpotSymbol {
+        self.pair.spot()
+    }
+
+    pub fn perp_symbol(&self) -> &PerpSymbol {
+        self.pair.perp()
+    }
+
+    pub const fn asset_class(&self) -> CarryAssetClass {
+        self.pair.asset_class()
+    }
+
     /// Smallest quantity that sits on both the spot and the perp step grid.
     pub fn common_step(&self) -> Result<Qty, PmUniverseError> {
         lcm_step(self.spot_step_size, self.perp_step_size)
@@ -81,7 +269,7 @@ impl PmSymbolRule {
     }
 
     fn validate(&self) -> Result<(), PmUniverseError> {
-        let symbol = || self.symbol.clone();
+        let symbol = || self.perp_symbol().as_symbol().clone();
         if !(1..=BPS_DENOMINATOR).contains(&self.collateral_ratio_bps) {
             return Err(PmUniverseError::InvalidCollateralRatio {
                 symbol: symbol(),
@@ -168,36 +356,91 @@ impl PmAllocationPolicy {
     }
 }
 
-/// Validated set of carry symbols, ordered by symbol name.
+/// Provenance of a [`PmUniverse`] membership and rule table.
 ///
-/// [`Symbol`] has no `Ord`, so the map key is the symbol's string. Each value
-/// still carries its typed [`Symbol`].
+/// Separates static hand-entered assumptions from point-in-time historical
+/// snapshots so historical backtests cannot silently present a static
+/// large-cap whitelist as survivor-free PIT data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UniverseProvenance {
+    StaticAssumed,
+    PointInTimeSnapshot { as_of_day: UtcMicros },
+}
+
+/// Validated set of carry pairs, ordered by perpetual symbol.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PmUniverse {
-    rules: BTreeMap<String, PmSymbolRule>,
+    rules: BTreeMap<PerpSymbol, PmSymbolRule>,
+    provenance: UniverseProvenance,
 }
 
 impl PmUniverse {
-    /// Rejects a duplicate symbol or any rule with an invalid field.
+    /// Rejects duplicate perpetual or spot symbols, or any rule with an invalid field.
+    /// Defaults provenance to [`UniverseProvenance::StaticAssumed`]; use
+    /// [`Self::point_in_time_snapshot`] to certify a point-in-time historical universe.
     pub fn new(rules: impl IntoIterator<Item = PmSymbolRule>) -> Result<Self, PmUniverseError> {
-        let mut map = BTreeMap::new();
-        for rule in rules {
-            rule.validate()?;
-            let key = rule.symbol.as_str().to_owned();
-            if map.contains_key(&key) {
-                return Err(PmUniverseError::DuplicateSymbol(rule.symbol));
-            }
-            map.insert(key, rule);
+        let map = validate_rule_map(rules)?;
+        Ok(Self {
+            rules: map,
+            provenance: UniverseProvenance::StaticAssumed,
+        })
+    }
+
+    /// Builds a certified point-in-time universe as of `as_of_day` (UTC midnight).
+    ///
+    /// Refuses non-midnight `as_of_day`, empty rule sets, any rule with
+    /// [`PmRuleProvenance::AssumedDefault`], and any exchange snapshot captured
+    /// after `as_of_day` (preventing future-rule lookahead).
+    pub fn point_in_time_snapshot(
+        as_of_day: UtcMicros,
+        rules: impl IntoIterator<Item = PmSymbolRule>,
+    ) -> Result<Self, PmUniverseError> {
+        if as_of_day.micros().rem_euclid(MICROS_PER_DAY) != 0 {
+            return Err(PmUniverseError::MisalignedSnapshotDay(as_of_day));
         }
-        Ok(Self { rules: map })
+        let map = validate_rule_map(rules)?;
+        if map.is_empty() {
+            return Err(PmUniverseError::EmptyUniverse);
+        }
+        for rule in map.values() {
+            match rule.provenance {
+                PmRuleProvenance::AssumedDefault => {
+                    return Err(PmUniverseError::UnverifiedSnapshotRule {
+                        symbol: rule.perp_symbol().as_symbol().clone(),
+                    });
+                }
+                PmRuleProvenance::VerifiedExchangeSnapshot { captured_at, .. } => {
+                    if captured_at > as_of_day {
+                        return Err(PmUniverseError::FutureSnapshotRule {
+                            symbol: rule.perp_symbol().as_symbol().clone(),
+                            captured_at,
+                            as_of_day,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            rules: map,
+            provenance: UniverseProvenance::PointInTimeSnapshot { as_of_day },
+        })
+    }
+
+    pub const fn provenance(&self) -> UniverseProvenance {
+        self.provenance
+    }
+
+    pub const fn is_point_in_time(&self) -> bool {
+        matches!(
+            self.provenance,
+            UniverseProvenance::PointInTimeSnapshot { .. }
+        )
     }
 
     /// `BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `BNBUSDT`, `XRPUSDT` with assumed
     /// conservative rules. Every rule is [`PmRuleProvenance::AssumedDefault`].
     pub fn default_large_cap_whitelist() -> Result<Self, PmUniverseError> {
-        // (tick, step, min notional) at scale 10^8.
         type Grid = (i64, i64, i64);
-        // (symbol, spot grid, perp grid, collateral bps, maint bps).
         const ROWS: [(&str, Grid, Grid, u32, u32); 5] = [
             (
                 "BTCUSDT",
@@ -238,7 +481,7 @@ impl PmUniverse {
         let mut rules = Vec::with_capacity(ROWS.len());
         for (name, spot, perp, collateral, maint) in ROWS {
             rules.push(PmSymbolRule {
-                symbol: Symbol::new(name)?,
+                pair: CarryPair::crypto(Symbol::new(name)?),
                 spot_tick_size: Price::from_ticks(spot.0)?,
                 spot_step_size: Qty::from_ticks(spot.1)?,
                 spot_min_notional_ticks: spot.2,
@@ -254,16 +497,25 @@ impl PmUniverse {
     }
 
     pub fn rule(&self, symbol: &Symbol) -> Option<&PmSymbolRule> {
-        self.rules.get(symbol.as_str())
+        self.rules.get(symbol)
+    }
+
+    pub fn rule_by_perp(&self, perp: &PerpSymbol) -> Option<&PmSymbolRule> {
+        self.rules.get(perp)
     }
 
     pub fn contains(&self, symbol: &Symbol) -> bool {
-        self.rules.contains_key(symbol.as_str())
+        self.rules.contains_key(symbol)
     }
 
-    /// Symbols in ascending name order.
+    /// Perpetual symbols in ascending name order.
     pub fn symbols(&self) -> impl Iterator<Item = &Symbol> {
-        self.rules.values().map(|rule| &rule.symbol)
+        self.rules.keys().map(PerpSymbol::as_symbol)
+    }
+
+    /// Carry pairs in ascending perpetual symbol order.
+    pub fn pairs(&self) -> impl Iterator<Item = &CarryPair> {
+        self.rules.values().map(|rule| &rule.pair)
     }
 
     pub fn len(&self) -> usize {
@@ -333,6 +585,26 @@ pub fn validate_notional(
     Ok(notional_ticks)
 }
 
+fn validate_rule_map(
+    rules: impl IntoIterator<Item = PmSymbolRule>,
+) -> Result<BTreeMap<PerpSymbol, PmSymbolRule>, PmUniverseError> {
+    let mut map = BTreeMap::new();
+    let mut spots = BTreeSet::new();
+    for rule in rules {
+        rule.validate()?;
+        let perp = rule.perp_symbol().clone();
+        if map.contains_key(&perp) {
+            return Err(PmUniverseError::DuplicateSymbol(perp.as_symbol().clone()));
+        }
+        let spot = rule.spot_symbol().clone();
+        if !spots.insert(spot.clone()) {
+            return Err(PmUniverseError::DuplicateSpotSymbol(spot));
+        }
+        map.insert(perp, rule);
+    }
+    Ok(map)
+}
+
 fn positive(ticks: i64) -> Result<i64, PmUniverseError> {
     if ticks > 0 {
         Ok(ticks)
@@ -355,6 +627,7 @@ fn lcm_step(a: Qty, b: Qty) -> Result<Qty, PmUniverseError> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PmUniverseError {
     DuplicateSymbol(Symbol),
+    DuplicateSpotSymbol(SpotSymbol),
     InvalidCollateralRatio {
         symbol: Symbol,
         bps: u32,
@@ -369,6 +642,11 @@ pub enum PmUniverseError {
     InvalidMinNotional {
         symbol: Symbol,
     },
+    InvalidDividendWithholdingBps(u32),
+    DividendYieldExceedsCap {
+        bps: u32,
+        max_bps: u32,
+    },
     InvalidSymbol(SymbolError),
     MaxSymbolWeightOutOfRange(u32),
     UsdtBufferOutOfRange(u32),
@@ -381,6 +659,16 @@ pub enum PmUniverseError {
     },
     Negative,
     Overflow,
+    EmptyUniverse,
+    MisalignedSnapshotDay(UtcMicros),
+    UnverifiedSnapshotRule {
+        symbol: Symbol,
+    },
+    FutureSnapshotRule {
+        symbol: Symbol,
+        captured_at: UtcMicros,
+        as_of_day: UtcMicros,
+    },
 }
 
 impl From<FixedError> for PmUniverseError {
@@ -402,6 +690,7 @@ impl fmt::Display for PmUniverseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DuplicateSymbol(symbol) => write!(f, "{symbol} is listed twice"),
+            Self::DuplicateSpotSymbol(spot) => write!(f, "spot symbol {spot} is listed twice"),
             Self::InvalidCollateralRatio { symbol, bps } => {
                 write!(
                     f,
@@ -419,6 +708,12 @@ impl fmt::Display for PmUniverseError {
             }
             Self::InvalidMinNotional { symbol } => {
                 write!(f, "{symbol} has a minimum notional that is not positive")
+            }
+            Self::InvalidDividendWithholdingBps(bps) => {
+                write!(f, "dividend withholding {bps} bps is outside 0..=10000")
+            }
+            Self::DividendYieldExceedsCap { bps, max_bps } => {
+                write!(f, "dividend yield {bps} bps exceeds cap {max_bps} bps")
             }
             Self::InvalidSymbol(err) => write!(f, "invalid symbol: {err}"),
             Self::MaxSymbolWeightOutOfRange(bps) => {
@@ -441,6 +736,22 @@ impl fmt::Display for PmUniverseError {
             ),
             Self::Negative => write!(f, "negative fixed-point value"),
             Self::Overflow => write!(f, "fixed-point overflow"),
+            Self::EmptyUniverse => write!(f, "point-in-time universe snapshot cannot be empty"),
+            Self::MisalignedSnapshotDay(ts) => {
+                write!(f, "snapshot as_of_day {ts} is not aligned to UTC midnight")
+            }
+            Self::UnverifiedSnapshotRule { symbol } => write!(
+                f,
+                "{symbol} uses AssumedDefault rules and cannot enter a point-in-time snapshot"
+            ),
+            Self::FutureSnapshotRule {
+                symbol,
+                captured_at,
+                as_of_day,
+            } => write!(
+                f,
+                "{symbol} rule captured at {captured_at} is after snapshot day {as_of_day}"
+            ),
         }
     }
 }

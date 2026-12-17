@@ -6,13 +6,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use parangsae_core::{validate_close_time, Interval, KlineSpan, TimeUnit, UtcMicros};
 
-use super::rows::{BookFact, FundingFact, KlineFact, MetricsFact};
+use super::rows::{
+    BookFact, FundingFact, FundingSettlementKind, KlineFact, MetricsFact, EIGHT_HOURS_US,
+    ONE_HOUR_US,
+};
 use crate::civil::{CivilDay, YearMonth};
 
 pub const BOOK_GAP_LIMIT_US: i64 = 90_000_000;
 const ONE_MINUTE_US: i64 = 60_000_000;
 const FIVE_MINUTES_US: i64 = 300_000_000;
-const EIGHT_HOURS_US: i64 = 8 * 3_600_000_000;
 const MINUTES_PER_DAY: i64 = 1_440;
 const METRICS_PER_DAY: i64 = 288;
 const PCT_SCALE: i64 = 100_000_000;
@@ -281,39 +283,88 @@ pub fn funding_window(
     month: YearMonth,
 ) -> Result<Vec<Gap>, Vec<FaultReport>> {
     let expected = expected_funding_slots(month);
-    let expected_set: BTreeSet<i64> = expected.iter().map(|slot| slot.micros()).collect();
-    let mut present: BTreeSet<i64> = BTreeSet::new();
+    let month_start = month.first().start_us().micros();
+    let month_end = month.last().end_us().micros();
+    let mut present_regular: BTreeSet<i64> = BTreeSet::new();
+    let mut missing_slots: BTreeSet<i64> = BTreeSet::new();
     let mut faults = Vec::new();
+    let mut prev_row: Option<(i64, i64)> = None;
+    let mut prev_regular: Option<(FundingSettlementKind, i64)> = None;
+
     for row in rows {
-        if row.interval_hours != 8 {
-            faults.push(FaultReport {
-                name: "funding_interval",
-                detail: format!("interval_hours is {}", row.interval_hours),
-            });
+        let funding_us = row.funding_time.micros();
+        let raw_us = row.raw_calc_time.micros();
+        if let Some((prev_funding, prev_raw)) = prev_row {
+            if funding_us <= prev_funding || raw_us < prev_raw {
+                faults.push(FaultReport {
+                    name: "funding_order",
+                    detail: format!(
+                        "funding_time {funding_us} (raw {raw_us}) is not strictly after {prev_funding} (raw {prev_raw})"
+                    ),
+                });
+            }
         }
-        if !expected_set.contains(&row.funding_time.micros()) {
+        prev_row = Some((funding_us, raw_us));
+
+        if funding_us < month_start || funding_us >= month_end {
             faults.push(FaultReport {
                 name: "funding_extra",
-                detail: format!(
-                    "funding_time {} is outside {}",
-                    row.funding_time.micros(),
-                    month.first()
-                ),
+                detail: format!("funding_time {funding_us} is outside {}", month.first()),
             });
         }
-        present.insert(row.funding_time.micros());
+
+        match row.settlement_kind() {
+            Ok(kind @ FundingSettlementKind::Regular { interval_hours: 8 }) => {
+                present_regular.insert(funding_us);
+                prev_regular = Some((kind, funding_us));
+            }
+            Ok(kind @ FundingSettlementKind::Regular { interval_hours: 1 }) => {
+                if let Some((FundingSettlementKind::Regular { interval_hours: 1 }, prev_us)) =
+                    prev_regular
+                {
+                    let delta = funding_us - prev_us;
+                    if delta > ONE_HOUR_US && delta < EIGHT_HOURS_US {
+                        let mut slot = prev_us + ONE_HOUR_US;
+                        while slot < funding_us {
+                            missing_slots.insert(slot);
+                            slot += ONE_HOUR_US;
+                        }
+                    }
+                }
+                present_regular.insert(funding_us);
+                prev_regular = Some((kind, funding_us));
+            }
+            Ok(FundingSettlementKind::Regular { interval_hours }) => {
+                faults.push(FaultReport {
+                    name: "funding_interval",
+                    detail: format!("interval_hours is {interval_hours}"),
+                });
+            }
+            Ok(FundingSettlementKind::SpecialDividend) => {}
+            Err(fault) => faults.push(fault),
+        }
     }
+
     if !faults.is_empty() {
         return Err(faults);
     }
-    let gaps = expected
+
+    for slot in expected {
+        if !present_regular.contains(&slot.micros()) {
+            missing_slots.insert(slot.micros());
+        }
+    }
+
+    let gaps = missing_slots
         .into_iter()
-        .filter(|slot| !present.contains(&slot.micros()))
-        .map(|slot| Gap {
-            kind: GapKind::FundingSlot,
-            start: slot,
-            end: slot,
-            detail: format!("missing settlement {}", slot.micros()),
+        .map(|slot| {
+            let ts = UtcMicros::from_micros(slot);
+            Gap {
+                kind: GapKind::FundingSlot,
+                start: ts,
+                end: ts,
+                detail: format!("missing settlement {slot}"),
+            }
         })
         .collect();
     Ok(gaps)
@@ -828,5 +879,67 @@ mod tests {
             sorted[0].available_ts.micros().micros(),
             sorted[0].create_time.micros() + FIVE_MINUTES_US
         );
+    }
+
+    fn september_2026_googl_rows(drop_slot_ms: Option<i64>) -> Vec<FundingFact> {
+        let mut csv = String::from("calc_time,funding_interval_hours,last_funding_rate\n");
+        let mut day = CivilDay::new(2026, 9, 1).unwrap();
+        let sep3 = CivilDay::new(2026, 9, 3).unwrap();
+        let sep4 = CivilDay::new(2026, 9, 4).unwrap();
+        for _ in 0..30 {
+            for hour in [0i64, 8, 16] {
+                if day == sep4 && hour == 0 {
+                    continue;
+                }
+                let slot_ms = day.start_us().micros() / 1_000 + hour * 3_600_000;
+                if drop_slot_ms != Some(slot_ms) {
+                    csv.push_str(&format!("{},8,0.00005000\n", slot_ms + 1));
+                }
+                if day == sep3 && hour == 16 {
+                    let transition = [
+                        (1_788_465_600_000i64, 1, "0.00002724"),
+                        (1_788_469_200_000, 1, "0.00005469"),
+                        (1_788_472_800_000, 1, "0.00001703"),
+                        (1_788_476_400_000, 1, "0.00001050"),
+                        (1_788_480_000_000, 1, "0E-8"),
+                        (1_788_480_001_000, 2, "-0.00064104"),
+                    ];
+                    for (slot_ms, jitter, rate) in transition {
+                        if drop_slot_ms != Some(slot_ms) {
+                            csv.push_str(&format!("{},1,{rate}\n", slot_ms + jitter));
+                        }
+                    }
+                }
+            }
+            day = day.next();
+        }
+        parse_funding(&csv, &Symbol::new("GOOGLUSDT").unwrap(), received())
+            .unwrap()
+            .rows
+    }
+
+    #[test]
+    fn funding_window_accepts_ex_dividend_transition_and_detects_missing_1h_or_8h_slots() {
+        let september = YearMonth::new(2026, 9).unwrap();
+        let full = september_2026_googl_rows(None);
+        assert_eq!(full.len(), 95);
+        assert!(funding_window(&full, september).unwrap().is_empty());
+
+        let missing_1h = september_2026_googl_rows(Some(1_788_472_800_000));
+        let gaps_1h = funding_window(&missing_1h, september).unwrap();
+        assert_eq!(gaps_1h.len(), 1);
+        assert_eq!(gaps_1h[0].kind, GapKind::FundingSlot);
+        assert_eq!(gaps_1h[0].start.micros(), 1_788_472_800_000_000);
+
+        let missing_8h_under_dividend = september_2026_googl_rows(Some(1_788_480_000_000));
+        let gaps_8h = funding_window(&missing_8h_under_dividend, september).unwrap();
+        assert_eq!(gaps_8h.len(), 1);
+        assert_eq!(gaps_8h[0].kind, GapKind::FundingSlot);
+        assert_eq!(gaps_8h[0].start.micros(), 1_788_480_000_000_000);
+
+        let mut swapped = full;
+        swapped.swap(0, 1);
+        let faults = funding_window(&swapped, september).unwrap_err();
+        assert!(faults.iter().any(|fault| fault.name == "funding_order"));
     }
 }

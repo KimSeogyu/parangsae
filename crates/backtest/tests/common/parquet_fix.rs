@@ -152,14 +152,18 @@ fn write_klines(
         &mut fields,
         &mut columns,
         "high_ticks",
-        (0..n).map(|index| (100 + index) * 100_000_000).collect(),
+        (0..n)
+            .map(|index| ((100 + index) * 100_000_000).max(close_of(index)))
+            .collect(),
         false,
     );
     push_i64(
         &mut fields,
         &mut columns,
         "low_ticks",
-        (0..n).map(|index| (100 + index) * 100_000_000).collect(),
+        (0..n)
+            .map(|index| ((100 + index) * 100_000_000).min(close_of(index)))
+            .collect(),
         false,
     );
     push_i64(

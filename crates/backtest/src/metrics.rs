@@ -3,8 +3,6 @@
 use parangsae_core::{Ratio, SCALE};
 use parangsae_sim::{round_against_trader, Cash, SimError};
 
-use crate::sizing::abs_notional_ticks;
-
 /// Half-even division. Ties resolve to the even quotient.
 pub(crate) fn div_half_even(num: i128, den: i128) -> Result<i128, SimError> {
     if den <= 0 {
@@ -16,27 +14,15 @@ pub(crate) fn div_half_even(num: i128, den: i128) -> Result<i128, SimError> {
         return Ok(quot);
     }
     let rem_abs = rem.checked_abs().ok_or(SimError::Overflow)?;
-    let twice = rem_abs.checked_mul(2).ok_or(SimError::Overflow)?;
     let sign = if num > 0 { 1 } else { -1 };
-    if twice < den || (twice == den && quot.rem_euclid(2) == 0) {
+    let half_cmp = rem_abs.cmp(&(den - rem_abs));
+    if half_cmp == std::cmp::Ordering::Less
+        || (half_cmp == std::cmp::Ordering::Equal && quot.rem_euclid(2) == 0)
+    {
         Ok(quot)
     } else {
         quot.checked_add(sign).ok_or(SimError::Overflow)
     }
-}
-
-/// `(end - initial) * 1e8 / initial`, half-even.
-pub(crate) fn total_return(initial: Cash, end: Cash) -> Result<Ratio, SimError> {
-    if initial.0 <= 0 {
-        return Err(SimError::Negative);
-    }
-    let num = (i128::from(end.0) - i128::from(initial.0))
-        .checked_mul(SCALE)
-        .ok_or(SimError::Overflow)?;
-    let ticks = div_half_even(num, i128::from(initial.0))?;
-    Ok(Ratio::from_ticks(
-        i64::try_from(ticks).map_err(|_| SimError::Overflow)?,
-    ))
 }
 
 /// `ceil((peak - equity) * 1e8 / peak)` over the per-bar curve. Never understates drawdown.
@@ -134,28 +120,12 @@ pub(crate) fn daily_returns_i64(levels: &[i64]) -> Result<Vec<i64>, SimError> {
     Ok(out)
 }
 
-/// Compound `initial` through `returns` (`level += level * ret / 1e8`) without allocating a path.
-pub(crate) fn compound_final(initial: i64, returns: &[i64]) -> Result<i64, SimError> {
-    let mut level = initial;
-    for &ret in returns {
-        let delta = i128::from(level)
-            .checked_mul(i128::from(ret))
-            .ok_or(SimError::Overflow)?
-            / SCALE;
-        let next = i128::from(level)
-            .checked_add(delta)
-            .ok_or(SimError::Overflow)?;
-        level = i64::try_from(next).map_err(|_| SimError::Overflow)?;
-    }
-    Ok(level)
-}
-
 fn daily_returns(levels_ticks: &[i64]) -> Result<Vec<i128>, SimError> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(levels_ticks.len().saturating_sub(1));
     for pair in levels_ticks.windows(2) {
         let prev = i128::from(pair[0]);
-        if prev == 0 {
-            return Err(SimError::Overflow);
+        if prev <= 0 {
+            return Err(SimError::Negative);
         }
         let next = i128::from(pair[1]);
         let num = (next - prev).checked_mul(SCALE).ok_or(SimError::Overflow)?;
@@ -224,46 +194,9 @@ fn floor_times_scale_sq(sum2: u128, periods: u128, squares: u128) -> Result<u128
         .ok_or(SimError::Overflow)
 }
 
-/// Annualised one-way turnover in multiples of equity, at `10^8`.
-///
-/// `sum(|fill notional|) * 365 / sum(daily equity)`.
-pub(crate) fn turnover_ticks(
-    notional_ticks: i128,
-    daily_equity: &[i64],
-) -> Result<Ratio, SimError> {
-    if daily_equity.is_empty() || notional_ticks == 0 {
-        return Ok(Ratio::from_ticks(0));
-    }
-    let mut equity_sum: i128 = 0;
-    for value in daily_equity {
-        equity_sum = equity_sum
-            .checked_add(i128::from(*value))
-            .ok_or(SimError::Overflow)?;
-    }
-    if equity_sum <= 0 {
-        return Ok(Ratio::from_ticks(0));
-    }
-    let num = notional_ticks
-        .checked_mul(365)
-        .and_then(|value| value.checked_mul(SCALE))
-        .ok_or(SimError::Overflow)?;
-    let ticks = num / equity_sum;
-    Ok(Ratio::from_ticks(
-        i64::try_from(ticks).map_err(|_| SimError::Overflow)?,
-    ))
-}
-
-/// `|price * qty| / 1e8` in cash ticks.
-pub(crate) fn fill_notional_ticks(price_ticks: i64, qty_ticks: i64) -> Result<i128, SimError> {
-    abs_notional_ticks(qty_ticks, price_ticks)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        compound_final, daily_return_tick, daily_returns_i64, div_half_even, fill_notional_ticks,
-        turnover_ticks,
-    };
+    use super::{daily_return_tick, daily_returns_i64, div_half_even};
     use parangsae_sim::SimError;
 
     #[test]
@@ -276,29 +209,12 @@ mod tests {
         assert_eq!(div_half_even(-5, 2).unwrap(), -2);
     }
 
-    /// T8. One 1 BTC round trip at 100 USDT, equity 1_000 for 365 days, is 0.2x.
     #[test]
-    fn t8_round_trip_turnover_is_point_two() {
-        let tick = 100_000_000i64;
-        let notional = 200 * i128::from(tick);
-        let daily = vec![1_000 * tick; 365];
-        assert_eq!(
-            turnover_ticks(notional, &daily).unwrap().ticks(),
-            20_000_000
-        );
-    }
-
-    #[test]
-    fn compound_final_and_daily_returns_match_integer_rules() {
+    fn daily_returns_match_integer_rules() {
         let tick = 100_000_000i64;
         let levels = [100 * tick, 110 * tick, 99 * tick];
         let returns = daily_returns_i64(&levels).unwrap();
         assert_eq!(returns, vec![10_000_000, -10_000_000]);
         assert_eq!(daily_return_tick(0, tick), Err(SimError::Negative));
-        assert_eq!(compound_final(100 * tick, &returns).unwrap(), 99 * tick);
-        assert_eq!(
-            fill_notional_ticks(100 * tick, -2 * tick).unwrap(),
-            200 * i128::from(tick)
-        );
     }
 }

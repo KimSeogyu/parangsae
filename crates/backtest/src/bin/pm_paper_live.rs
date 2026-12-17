@@ -24,8 +24,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use parangsae_backtest::pm_carry::{
     parse_book_tickers, parse_funding_history, parse_premium_index, parse_server_time_ms,
-    verify_passing_report_json, LiveQuote, PmCarryStrategyConfig, PmCostModel, PmPaperConfig,
-    PmPaperSession, StrategyProvenance,
+    LiveQuote, PmCarryStrategyConfig, PmCostModel, PmPaperConfig, PmPaperSession,
+    StrategyProvenance,
 };
 use parangsae_backtest::FundingStamp;
 use parangsae_core::{Ratio, Symbol};
@@ -324,16 +324,20 @@ fn append_line(path: &Path, line: &str) -> Result<(), String> {
         .open(path)
         .map_err(|err| format!("open {}: {err}", path.display()))?;
     writeln!(file, "{line}").map_err(|err| format!("append {}: {err}", path.display()))?;
+    file.flush()
+        .map_err(|err| format!("flush {}: {err}", path.display()))?;
     Ok(())
 }
 
 fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
     let strategy = cli.strategy;
+    let mut costs = PmCostModel::headline();
+    costs.taker_slippage = cli.taker_slippage;
     let provenance = match &cli.provenance {
         ProvenanceArg::PassingReport(path) => {
             let body = fs::read_to_string(path)
                 .map_err(|err| format!("read --from-passing-report {}: {err}", path.display()))?;
-            verify_passing_report_json(&body, &strategy, &cli.symbols)?
+            StrategyProvenance::verify_with_costs(&body, &strategy, &costs, &cli.symbols)?
         }
         ProvenanceArg::UnverifiedManual => StrategyProvenance::UnverifiedManual,
     };
@@ -342,6 +346,7 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
         .map_err(|err| format!("create state dir {}: {err}", state_dir.display()))?;
 
     let wal_path = state_dir.join("shadow.wal");
+    let paper_wal_path = state_dir.join("paper.wal");
     let telemetry_path = state_dir.join("telemetry.jsonl");
     let status_path = state_dir.join("latest-status.json");
     let trace_path = state_dir.join("trace.jsonl");
@@ -358,11 +363,6 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
     preflight_check(&client, cli.max_clock_skew_ms)?;
 
     let symbol_set: BTreeSet<Symbol> = cli.symbols.iter().cloned().collect();
-    let initial_quotes = fetch_live_quotes(&client, &symbol_set)?;
-    let initial_funding = fetch_funding_history(&client, &cli.symbols, 30)?;
-
-    let mut costs = PmCostModel::headline();
-    costs.taker_slippage = cli.taker_slippage;
     let paper_cfg = PmPaperConfig {
         symbols: cli.symbols.clone(),
         initial_usdt: cli.initial_usdt,
@@ -373,14 +373,40 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
     };
 
     let start = Instant::now();
-    let init_utc_ms = now_utc_ms()?;
-    let mut session = PmPaperSession::new(
-        paper_cfg,
-        &initial_quotes,
-        initial_funding,
-        elapsed_mono(start),
-        init_utc_ms,
-    )?;
+    let has_paper_wal = paper_wal_path.exists()
+        && fs::metadata(&paper_wal_path)
+            .map_err(|err| format!("stat {}: {err}", paper_wal_path.display()))?
+            .len()
+            > 0;
+    let (mut session, mono_base_us, mut paper_wal_seq) = if has_paper_wal {
+        let recovered = PmPaperSession::recover_from_wal_file(paper_cfg, &paper_wal_path)?;
+        let base_mono = recovered.last_mono().micros().saturating_add(1);
+        let next_seq = recovered.wal_next_seq();
+        println!(
+            "pm_paper_live recovered paper.wal: replayed_frames={next_seq} resume_mono_us={base_mono}"
+        );
+        (recovered, base_mono, next_seq)
+    } else {
+        let initial_quotes = fetch_live_quotes(&client, &symbol_set)?;
+        let initial_funding = fetch_funding_history(&client, &cli.symbols, 30)?;
+        let init_mono = elapsed_mono(start);
+        let init_utc_ms = now_utc_ms()?;
+        let init_line = PmPaperSession::encode_wal_init(
+            &initial_quotes,
+            &initial_funding,
+            init_mono,
+            init_utc_ms,
+        )?;
+        let fresh = PmPaperSession::new(
+            paper_cfg,
+            &initial_quotes,
+            initial_funding,
+            init_mono,
+            init_utc_ms,
+        )?;
+        append_line(&paper_wal_path, &init_line)?;
+        (fresh, 0u64, 1u64)
+    };
 
     println!(
         "pm_paper_live started: prov={} symbols={} initial_usdt={} k_bps={} p={} h_min={}h poll={}s state_dir={}",
@@ -405,7 +431,7 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
 
     loop {
         tick = tick.saturating_add(1);
-        let mono = elapsed_mono(start);
+        let mono = Mono::from_micros(mono_base_us.saturating_add(elapsed_mono(start).micros()));
         let utc_ms = now_utc_ms()?;
 
         let quotes_res = fetch_live_quotes(&client, &symbol_set);
@@ -427,6 +453,15 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
         match quotes_res {
             Ok(quotes) => {
                 let outcome = session.on_poll(&quotes, &funding_map, mono, utc_ms)?;
+                let wal_line = PmPaperSession::encode_wal_poll(
+                    paper_wal_seq,
+                    &quotes,
+                    &funding_map,
+                    mono,
+                    utc_ms,
+                )?;
+                append_line(&paper_wal_path, &wal_line)?;
+                paper_wal_seq = paper_wal_seq.saturating_add(1);
                 let mut wal_file = OpenOptions::new()
                     .create(true)
                     .append(true)
@@ -470,6 +505,9 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
             Err(err) => {
                 eprintln!("[WARN tick={tick} utc_ms={utc_ms}] feed error: {err}");
                 let (halted_now, status) = session.on_feed_error(mono, utc_ms)?;
+                let wal_line = PmPaperSession::encode_wal_feed_error(paper_wal_seq, mono, utc_ms)?;
+                append_line(&paper_wal_path, &wal_line)?;
+                paper_wal_seq = paper_wal_seq.saturating_add(1);
                 let status_json = status.to_json_string();
                 write_atomic(&status_path, &format!("{status_json}\n"))?;
                 append_line(&telemetry_path, &status_json)?;

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 rust-version.workspace = true
-description = "Event-driven BTCUSDT backtest. Reads a parquet tape. No order route."
+description = "Portfolio Margin funding-carry backtest and offline paper replay. No order route."
 
 [dependencies]
 arrow-array = { version = "60", default-features = false }
@@ -13,13 +13,8 @@ parquet = { version = "60.0.0", default-features = false, features = ["arrow", "
 parangsae-core = { path = "../core" }
 parangsae-execution = { path = "../execution" }
 parangsae-risk = { path = "../risk" }
-parangsae-signals = { path = "../signals" }
 parangsae-sim = { path = "../sim" }
-parangsae-strategies = { path = "../strategies" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
-sgd-owned-c1opportunitycontrol-50dd0338899d = { path = "../../spec/sgd/generated/c1-control/rust" }
-c1_report_custody = { package = "sgd-owned-reportcustody-0089cad30e97", path = "../../spec/sgd/generated/c1-report-custody/rust" }
-c1_report_domain = { package = "sgd-domain-0089cad30e97", path = "../../spec/sgd/generated/c1-report-domain/rust" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
@@ -31,41 +26,9 @@ tempfile = "3.27.0"
 tokio = { version = "1.40", features = ["macros", "rt-multi-thread"] }
 
 [[test]]
-name = "backtest_engine"
-harness = false
-
-[[test]]
 name = "paper_replay_behavior"
 harness = false
 
 [[test]]
 name = "paper_input_admission"
-harness = false
-
-[[test]]
-name = "walkforward_flat"
-harness = false
-
-[[test]]
-name = "h4_timing"
-harness = false
-
-[[test]]
-name = "h4_terminal_boundary"
-harness = false
-
-[[test]]
-name = "h4_admission_extra"
-harness = false
-
-[[test]]
-name = "astra_range_signal"
-harness = false
-
-[[test]]
-name = "astra_shock_signal"
-harness = false
-
-[[test]]
-name = "astra_inference"
 harness = false

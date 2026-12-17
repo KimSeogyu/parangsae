@@ -1444,17 +1444,12 @@ dependencies = [
  "parangsae-core",
  "parangsae-execution",
  "parangsae-risk",
- "parangsae-signals",
  "parangsae-sim",
- "parangsae-strategies",
  "parquet",
  "proptest",
  "reqwest",
  "serde",
  "serde_json",
- "sgd-domain-0089cad30e97",
- "sgd-owned-c1opportunitycontrol-50dd0338899d",
- "sgd-owned-reportcustody-0089cad30e97",
  "sha2",
  "tempfile",
  "tokio",
@@ -1539,16 +1534,6 @@ name = "parangsae-sim"
 version = "0.0.0"
 dependencies = [
  "parangsae-core",
- "proptest",
-]
-
-[[package]]
-name = "parangsae-strategies"
-version = "0.0.0"
-dependencies = [
- "libm",
- "parangsae-core",
- "parangsae-signals",
  "proptest",
 ]
 
@@ -2091,24 +2076,6 @@ dependencies = [
  "form_urlencoded",
  "itoa",
  "ryu",
- "serde",
-]
-
-[[package]]
-name = "sgd-domain-0089cad30e97"
-version = "0.1.0"
-
-[[package]]
-name = "sgd-owned-c1opportunitycontrol-50dd0338899d"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "sgd-owned-reportcustody-0089cad30e97"
-version = "0.1.0"
-dependencies = [
  "serde",
 ]
 

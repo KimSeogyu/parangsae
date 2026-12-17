@@ -10,24 +10,31 @@
 //! checked integers at scale `10^8`.
 
 mod allocator;
+pub mod fast;
 mod math;
 mod metrics;
 mod paper;
 mod sim;
 
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use arrow_array::{Array, Int64Array, RecordBatch, StringArray};
-use parangsae_core::pm_universe::{PmUniverse, PmUniverseError};
+use parangsae_core::pm_universe::{
+    FundingExitPredicate, PmSymbolRule, PmUniverse, PmUniverseError, SpotSymbol,
+};
 use parangsae_core::{Bar, Price, Qty, Symbol, UtcMicros};
 use parangsae_sim::pm_carry::PmAccountingError;
 use parangsae_sim::{Cash, SimError};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::arrow::ProjectionMask;
 use serde_json::json;
 
-pub use allocator::PmCarryStrategyConfig;
+pub use allocator::{
+    IdleUsdtHandoff, IdleUsdtSleeveAllocator, PmCarryStrategyConfig, SleeveAllocationError,
+    TS_PM2_MAX_PAIR_WEIGHT_BPS, TS_PM2_MIN_USDT_BUFFER_BPS,
+};
+pub use fast::{run_pm_carry_prepared, run_pm_carry_sweep_prepared, PreparedPmTape};
 pub use metrics::{
     build_report, trial_count_total, PmBacktestReport, PmGateFailure, PmGatePolicy, PmGateVerdict,
 };
@@ -38,7 +45,7 @@ pub use paper::{
 };
 pub use sim::{
     run_pm_carry, ExitReason, PmAction, PmCostModel, PmDay, PmDecision, PmFill, PmLeg, PmSimConfig,
-    PmSimOutput, PmSymbolTape,
+    PmSimOutput, PmSymbolTape, TS_PM2_HOLDOUT_START_US,
 };
 
 use crate::canon::{sha256_bytes, sha256_file, sha256_hex};
@@ -323,20 +330,48 @@ impl std::fmt::Display for PmBatchError {
 impl std::error::Error for PmBatchError {}
 
 /// `sha256` of the JCS config without dates, so folds of one config share a trial.
-fn pm_config_id(symbols: &[Symbol], strategy: &PmCarryStrategyConfig, stress: bool) -> String {
-    let names: Vec<&str> = symbols.iter().map(Symbol::as_str).collect();
+fn pm_config_id(
+    symbols: &[Symbol],
+    strategy: &PmCarryStrategyConfig,
+    stress: bool,
+    initial_usdt: Cash,
+    warmup_from: Option<UtcDate>,
+) -> String {
+    let mut names: Vec<&str> = symbols.iter().map(Symbol::as_str).collect();
+    names.sort_unstable();
+    let PmCarryStrategyConfig {
+        entry_cost_multiple_bps,
+        trailing_funding_window_hours,
+        negative_exit_persistence,
+        min_hold_hours,
+        max_symbol_weight_bps,
+        min_usdt_buffer_bps,
+        maker_timeout_us,
+        c_rt,
+        min_entry_basis_bps,
+        exit_predicate,
+    } = *strategy;
+    let exit_predicate_str = match exit_predicate {
+        FundingExitPredicate::NonPositive => "non_positive",
+        FundingExitPredicate::StrictlyNegative => "strictly_negative",
+    };
+    let warmup = warmup_from.map(|day| day.to_string());
     let body = json!({
-        "c_rt_ticks": strategy.c_rt.ticks(),
-        "entry_cost_multiple_bps": strategy.entry_cost_multiple_bps,
+        "c_rt_ticks": c_rt.ticks(),
+        "entry_cost_multiple_bps": entry_cost_multiple_bps,
+        "exit_predicate": exit_predicate_str,
         "family": FAMILY,
-        "maker_timeout_us": strategy.maker_timeout_us,
-        "max_symbol_weight_bps": strategy.max_symbol_weight_bps,
-        "min_hold_hours": strategy.min_hold_hours,
-        "min_usdt_buffer_bps": strategy.min_usdt_buffer_bps,
-        "negative_exit_persistence": strategy.negative_exit_persistence,
+        "initial_usdt_ticks": initial_usdt.0,
+        "maker_timeout_us": maker_timeout_us,
+        "max_symbol_weight_bps": max_symbol_weight_bps,
+        "min_entry_basis_bps": min_entry_basis_bps,
+        "min_hold_hours": min_hold_hours,
+        "min_usdt_buffer_bps": min_usdt_buffer_bps,
+        "negative_exit_persistence": negative_exit_persistence,
         "scenario": if stress { "stress" } else { "headline" },
         "symbols": names,
-        "trailing_funding_window_hours": strategy.trailing_funding_window_hours,
+        "trailing_funding_window_hours": trailing_funding_window_hours,
+        "warmup_from": warmup,
     });
     sha256_hex(body.to_string().as_bytes())
 }
@@ -359,10 +394,19 @@ pub fn run_pm_batch(req: &PmBatchRequest) -> Result<PmBatchOutcome, PmBatchError
     req.strategy
         .validate()
         .map_err(|err| refuse(&err.to_string()))?;
+    if req.initial_usdt.0 < 0 {
+        return Err(refuse("initial_usdt must be non-negative"));
+    }
+    if req.symbols.is_empty() {
+        return Err(refuse("symbols must not be empty"));
+    }
     let universe =
         PmUniverse::default_large_cap_whitelist().map_err(|err| refuse(&err.to_string()))?;
     let mut rules = Vec::with_capacity(req.symbols.len());
-    for symbol in &req.symbols {
+    for (idx, symbol) in req.symbols.iter().enumerate() {
+        if req.symbols[..idx].contains(symbol) {
+            return Err(refuse(&format!("{symbol} is listed twice")));
+        }
         let rule = universe
             .rule(symbol)
             .ok_or_else(|| refuse(&format!("{symbol} is not in the PM universe")))?;
@@ -377,7 +421,13 @@ pub fn run_pm_batch(req: &PmBatchRequest) -> Result<PmBatchOutcome, PmBatchError
     let load_from = req.warmup_from.unwrap_or(req.from);
     let resolved_overlays =
         prepare_overlays(&req.overlays, load_from, req.to).map_err(|err| refuse(&err))?;
-    let config_id = pm_config_id(&req.symbols, &req.strategy, req.stress);
+    let config_id = pm_config_id(
+        &req.symbols,
+        &req.strategy,
+        req.stress,
+        req.initial_usdt,
+        req.warmup_from,
+    );
     let pinned_root = req.data_dir.display().to_string();
     let trial = trial_id(&config_id, &pinned_root, req.attempt);
     let run_id = format!(
@@ -423,7 +473,7 @@ pub fn run_pm_batch(req: &PmBatchRequest) -> Result<PmBatchOutcome, PmBatchError
 
 fn execute(
     req: &PmBatchRequest,
-    rules: Vec<parangsae_core::pm_universe::PmSymbolRule>,
+    rules: Vec<PmSymbolRule>,
     parsed_absences: &ParsedMarkAbsences,
     resolved_overlays: &BTreeMap<Symbol, Vec<Overlay>>,
     run_id: &str,
@@ -434,34 +484,41 @@ fn execute(
         UtcMicros::from_micros(HOLDOUT_START_US)
     };
     let load_from = req.warmup_from.unwrap_or(req.from);
-    let mut tapes = Vec::with_capacity(rules.len());
-    for rule in rules {
-        let symbol = rule.symbol.clone();
-        let cfg = TapeConfig {
-            holdout_start: holdout,
-            overlays: resolved_overlays.get(&symbol).cloned().unwrap_or_default(),
-            funding_root: req.data_dir.clone(),
-            include_premium: false,
-        };
-        let tape = Tape::load(&req.data_dir, &symbol, load_from, req.to, &cfg)
-            .map_err(|err| format!("{symbol}: {err}"))?;
-        let spot = read_spot(&req.data_dir, &symbol, load_from, req.to, holdout)?;
-        let mut mark_absences = parsed_absences.venue_wide.clone();
-        mark_absences.extend(req.venue_mark_absences.iter().copied());
-        if let Some(csv_sym) = parsed_absences.per_symbol.get(&symbol) {
-            mark_absences.extend(csv_sym.iter().copied());
+    let mut tape_slots: Vec<Option<Result<PmSymbolTape, String>>> =
+        (0..rules.len()).map(|_| None).collect();
+    std::thread::scope(|scope| {
+        for (rule, slot) in rules.into_iter().zip(tape_slots.iter_mut()) {
+            let data_dir = &req.data_dir;
+            let to = req.to;
+            scope.spawn(move || {
+                let perp_symbol = rule.perp_symbol().as_symbol().clone();
+                let mut mark_absences = parsed_absences.venue_wide.clone();
+                mark_absences.extend(req.venue_mark_absences.iter().copied());
+                if let Some(csv_sym) = parsed_absences.per_symbol.get(&perp_symbol) {
+                    mark_absences.extend(csv_sym.iter().copied());
+                }
+                if let Some(req_sym) = req.mark_absences.get(&perp_symbol) {
+                    mark_absences.extend(req_sym.iter().copied());
+                }
+                let overlays = resolved_overlays
+                    .get(&perp_symbol)
+                    .cloned()
+                    .unwrap_or_default();
+                *slot = Some(load_pm_symbol_tape(
+                    data_dir,
+                    rule,
+                    load_from,
+                    to,
+                    holdout,
+                    overlays,
+                    mark_absences,
+                ));
+            });
         }
-        if let Some(req_sym) = req.mark_absences.get(&symbol) {
-            mark_absences.extend(req_sym.iter().copied());
-        }
-        tapes.push(PmSymbolTape {
-            rule,
-            spot,
-            perp: tape.bars,
-            mark: tape.marks,
-            funding: tape.funding,
-            mark_absences,
-        });
+    });
+    let mut tapes = Vec::with_capacity(tape_slots.len());
+    for slot in tape_slots {
+        tapes.push(slot.expect("every symbol load slot populated")?);
     }
     let sim_cfg = PmSimConfig {
         strategy: req.strategy,
@@ -474,9 +531,12 @@ fn execute(
         score_start: (load_from < req.from).then(|| req.from.start_us()),
         allow_holdout: req.unlock_holdout,
     };
-    let output = run_pm_carry(&tapes, &sim_cfg).map_err(|err| err.to_string())?;
+    let prepared = PreparedPmTape::new(&tapes).map_err(|err| err.to_string())?;
+    let output = run_pm_carry_prepared(&prepared, &sim_cfg).map_err(|err| err.to_string())?;
     let n_trials = trial_count_total(&req.trials_log).map_err(|err| err.to_string())?;
-    let report = build_report(&output, n_trials).map_err(|err| err.to_string())?;
+    let report = build_report(&output, n_trials)
+        .map_err(|err| err.to_string())?
+        .with_costs(sim_cfg.costs);
     let body = report.canonical_json();
     let digest = sha256_hex(body.as_bytes());
     std::fs::create_dir_all(&req.out_dir).map_err(|err| err.to_string())?;
@@ -508,9 +568,20 @@ fn prepare_overlays(
                 return Err(format!("overlay {shown}: sha256 mismatch"));
             }
         }
-        let file = File::open(&spec.path).map_err(|err| format!("overlay {shown}: {err}"))?;
-        let reader = ParquetRecordBatchReaderBuilder::try_new(file)
-            .map_err(|err| format!("overlay {shown}: {err}"))?
+        let builder =
+            ParquetRecordBatchReaderBuilder::try_new(crate::tape::into_parquet_bytes(bytes))
+                .map_err(|err| format!("overlay {shown}: {err}"))?;
+        let mut col_indices = Vec::with_capacity(2);
+        for name in ["symbol", "open_time_us"] {
+            let idx = builder
+                .schema()
+                .index_of(name)
+                .map_err(|_| format!("overlay {shown}: missing column {name}"))?;
+            col_indices.push(idx);
+        }
+        let mask = ProjectionMask::roots(builder.parquet_schema(), col_indices);
+        let reader = builder
+            .with_projection(mask)
             .build()
             .map_err(|err| format!("overlay {shown}: {err}"))?;
         let mut overlay_symbol: Option<Symbol> = None;
@@ -558,42 +629,150 @@ fn now_us() -> Result<i64, String> {
     i64::try_from(elapsed.as_micros()).map_err(|_| "system clock timestamp overflow".to_owned())
 }
 
+pub fn load_pm_symbol_tape(
+    data_dir: &Path,
+    rule: PmSymbolRule,
+    from: UtcDate,
+    to: UtcDate,
+    holdout: UtcMicros,
+    overlays: Vec<Overlay>,
+    mark_absences: Vec<MarkAbsence>,
+) -> Result<PmSymbolTape, String> {
+    let perp_symbol = rule.perp_symbol().as_symbol();
+    let cfg = TapeConfig {
+        holdout_start: holdout,
+        overlays,
+        funding_root: data_dir.to_path_buf(),
+        include_premium: false,
+    };
+    let (tape_res, spot_res) = std::thread::scope(|scope| {
+        let spot_handle =
+            scope.spawn(|| read_spot(data_dir, rule.spot_symbol(), from, to, holdout));
+        let tape = Tape::load(data_dir, perp_symbol, from, to, &cfg)
+            .map_err(|err| format!("{perp_symbol}: {err}"));
+        let spot = spot_handle.join().expect("spot reader thread panicked");
+        (tape, spot)
+    });
+    let tape = tape_res?;
+    let spot = spot_res?;
+    Ok(PmSymbolTape {
+        rule,
+        spot,
+        perp: tape.bars,
+        mark: tape.marks,
+        funding: tape.funding,
+        mark_absences,
+    })
+}
+
 /// `{root}/parquet/spot-kline/symbol=<SYM>/date=<day>/part.parquet` for each
 /// inclusive day. Same column contract as the um-kline reader in `tape`.
 fn read_spot(
     root: &Path,
-    symbol: &Symbol,
+    symbol: &SpotSymbol,
     from: UtcDate,
     to: UtcDate,
     holdout: UtcMicros,
 ) -> Result<Vec<Bar>, String> {
-    let mut bars = Vec::new();
+    let mut days = Vec::new();
     let mut day = from;
     loop {
-        let path = root
-            .join("parquet/spot-kline")
-            .join(format!("symbol={symbol}"))
-            .join(format!("date={day}"))
-            .join("part.parquet");
-        bars.extend(read_kline_file(&path, symbol, holdout)?);
+        days.push(day);
         if day == to {
-            return Ok(bars);
+            break;
         }
         day = day.next();
     }
+    let workers = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+        .min(days.len().max(1));
+    if workers <= 1 || days.len() <= 2 {
+        let mut bars = Vec::with_capacity(days.len().saturating_mul(1_440));
+        for d in days {
+            let path = root
+                .join("parquet/spot-kline")
+                .join(format!("symbol={symbol}"))
+                .join(format!("date={d}"))
+                .join("part.parquet");
+            bars.extend(read_kline_file(&path, symbol, holdout)?);
+        }
+        return Ok(bars);
+    }
+    let chunk_size = days.len().div_ceil(workers);
+    let mut chunks: Vec<Option<Result<Vec<Bar>, String>>> =
+        (0..days.chunks(chunk_size).len()).map(|_| None).collect();
+    std::thread::scope(|scope| {
+        for (day_chunk, slot) in days.chunks(chunk_size).zip(chunks.iter_mut()) {
+            scope.spawn(move || {
+                let mut local = Vec::with_capacity(day_chunk.len().saturating_mul(1_440));
+                for &d in day_chunk {
+                    let path = root
+                        .join("parquet/spot-kline")
+                        .join(format!("symbol={symbol}"))
+                        .join(format!("date={d}"))
+                        .join("part.parquet");
+                    match read_kline_file(&path, symbol, holdout) {
+                        Ok(day_bars) => local.extend(day_bars),
+                        Err(err) => {
+                            *slot = Some(Err(err));
+                            return;
+                        }
+                    }
+                }
+                *slot = Some(Ok(local));
+            });
+        }
+    });
+    let mut bars = Vec::with_capacity(days.len().saturating_mul(1_440));
+    for slot in chunks {
+        bars.extend(slot.expect("every spot chunk populated")?);
+    }
+    Ok(bars)
 }
 
-fn read_kline_file(path: &Path, symbol: &Symbol, holdout: UtcMicros) -> Result<Vec<Bar>, String> {
+fn read_kline_file(
+    path: &Path,
+    symbol: &SpotSymbol,
+    holdout: UtcMicros,
+) -> Result<Vec<Bar>, String> {
     let shown = path.display();
-    let file = File::open(path).map_err(|err| format!("missing parquet file {shown}: {err}"))?;
-    let builder =
-        ParquetRecordBatchReaderBuilder::try_new(file).map_err(|err| format!("{shown}: {err}"))?;
+    let bytes =
+        std::fs::read(path).map_err(|err| format!("missing parquet file {shown}: {err}"))?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(crate::tape::into_parquet_bytes(bytes))
+        .map_err(|err| format!("{shown}: {err}"))?;
     let scale = builder.schema().metadata().get("parangsae.scale").cloned();
     if scale.as_deref() != Some("100000000") {
         return Err(format!("{shown}: parquet scale is {scale:?}"));
     }
-    let reader = builder.build().map_err(|err| format!("{shown}: {err}"))?;
-    let mut bars = Vec::new();
+    const COLS: [&str; 11] = [
+        "symbol",
+        "interval_us",
+        "open_time_us",
+        "close_time_us",
+        "available_ts_us",
+        "open_ticks",
+        "high_ticks",
+        "low_ticks",
+        "close_ticks",
+        "volume_ticks",
+        "count",
+    ];
+    let mut col_indices = Vec::with_capacity(COLS.len());
+    for name in COLS {
+        let idx = builder
+            .schema()
+            .index_of(name)
+            .map_err(|_| format!("missing column {name}"))?;
+        col_indices.push(idx);
+    }
+    let mask = ProjectionMask::roots(builder.parquet_schema(), col_indices);
+    let reader = builder
+        .with_projection(mask)
+        .with_batch_size(1_440)
+        .build()
+        .map_err(|err| format!("{shown}: {err}"))?;
+    let mut bars = Vec::with_capacity(1_440);
     for batch in reader {
         let batch = batch.map_err(|err| format!("{shown}: {err}"))?;
         let symbols = column::<StringArray>(&batch, "symbol")?;
@@ -622,19 +801,47 @@ fn read_kline_file(path: &Path, symbol: &Symbol, holdout: UtcMicros) -> Result<V
                 return Err(format!("{shown}: row {row} is in the holdout"));
             }
             let price = |array: &Int64Array| {
-                Price::from_ticks(array.value(row)).map_err(|_| format!("{shown}: bad price"))
+                let raw = array.value(row);
+                if raw <= 0 {
+                    return Err(format!("{shown}: non-positive price at row {row}"));
+                }
+                Price::from_ticks(raw).map_err(|_| format!("{shown}: bad price"))
             };
+            let open_us = open_t.value(row);
+            let close_us = close_t.value(row);
+            let avail_us = avail.value(row);
+            let min_avail = open_us
+                .checked_add(ONE_MINUTE_US)
+                .ok_or_else(|| format!("{shown}: open_time overflow at row {row}"))?;
+            if close_us < open_us || avail_us <= close_us || avail_us < min_avail {
+                return Err(format!("{shown}: invalid bar timestamps at row {row}"));
+            }
+            let bar_open = price(open)?;
+            let bar_high = price(high)?;
+            let bar_low = price(low)?;
+            let bar_close = price(close)?;
+            if bar_low > bar_open
+                || bar_open > bar_high
+                || bar_low > bar_close
+                || bar_close > bar_high
+            {
+                return Err(format!("{shown}: invalid OHLC order at row {row}"));
+            }
+            let bar_count = count.value(row);
+            if bar_count < 0 {
+                return Err(format!("{shown}: negative trade count at row {row}"));
+            }
             bars.push(Bar {
-                open_time: UtcMicros::from_micros(open_t.value(row)),
-                close_time: UtcMicros::from_micros(close_t.value(row)),
-                available: UtcMicros::from_micros(avail.value(row)),
-                open: price(open)?,
-                high: price(high)?,
-                low: price(low)?,
-                close: price(close)?,
+                open_time: UtcMicros::from_micros(open_us),
+                close_time: UtcMicros::from_micros(close_us),
+                available: UtcMicros::from_micros(avail_us),
+                open: bar_open,
+                high: bar_high,
+                low: bar_low,
+                close: bar_close,
                 volume: Qty::from_ticks(volume.value(row))
                     .map_err(|_| format!("{shown}: bad volume"))?,
-                count: count.value(row),
+                count: bar_count,
             });
         }
     }

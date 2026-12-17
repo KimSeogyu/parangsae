@@ -49,6 +49,13 @@ pub enum ResampleError {
         expected: UtcMicros,
         got: UtcMicros,
     },
+    CloseTime {
+        expected: UtcMicros,
+        got: UtcMicros,
+    },
+    OhlcOrder {
+        open_time: UtcMicros,
+    },
 }
 
 impl fmt::Display for ResampleError {
@@ -65,6 +72,12 @@ impl fmt::Display for ResampleError {
             Self::Overflow => write!(f, "resample volume overflow"),
             Self::Available { expected, got } => {
                 write!(f, "resample available {got} is not {expected}")
+            }
+            Self::CloseTime { expected, got } => {
+                write!(f, "resample close_time {got} is not {expected}")
+            }
+            Self::OhlcOrder { open_time } => {
+                write!(f, "resample minute at {open_time} has invalid OHLC order")
             }
         }
     }
@@ -129,6 +142,22 @@ impl ResampledBar {
                     got: bar.available,
                 });
             }
+            let expected_close = expected
+                .checked_add_micros(-MICROS_PER_MILLIS)
+                .ok_or(ResampleError::Overflow)?;
+            if bar.close_time != expected_close {
+                return Err(ResampleError::CloseTime {
+                    expected: expected_close,
+                    got: bar.close_time,
+                });
+            }
+            let open_t = bar.open.ticks();
+            let close_t = bar.close.ticks();
+            if bar.low.ticks() > open_t.min(close_t) || bar.high.ticks() < open_t.max(close_t) {
+                return Err(ResampleError::OhlcOrder {
+                    open_time: bar.open_time,
+                });
+            }
             high = high.max(bar.high.ticks());
             low = low.min(bar.low.ticks());
             volume = volume
@@ -191,8 +220,23 @@ pub fn resample_series(
         });
     }
     let mut out = Vec::with_capacity(minutes.len() / width);
+    let mut expected_open: Option<UtcMicros> = None;
     for chunk in minutes.chunks(width) {
-        out.push(ResampledBar::from_minutes(chunk, interval)?);
+        let bar = ResampledBar::from_minutes(chunk, interval)?;
+        if let Some(expected) = expected_open {
+            if bar.open_time() != expected {
+                return Err(ResampleError::Gap {
+                    expected,
+                    got: Some(bar.open_time()),
+                });
+            }
+        }
+        expected_open = Some(
+            bar.open_time()
+                .checked_add_micros(interval.micros())
+                .ok_or(ResampleError::Overflow)?,
+        );
+        out.push(bar);
     }
     Ok(out)
 }

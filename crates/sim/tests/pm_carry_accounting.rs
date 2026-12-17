@@ -939,3 +939,163 @@ fn auto_repay_subwallets_clears_post_rally_realized_um_deficit_and_realized_wall
     );
     assert_subwallet_conservation(&ledger);
 }
+
+#[test]
+fn special_dividend_thirty_percent_withholding_settles_asymmetry_without_overflow() {
+    let nvda = sym("NVDAUSDT");
+    let equity_specs = BTreeMap::from([(
+        nvda.clone(),
+        PmSymbolSpec {
+            symbol: nvda.clone(),
+            collateral_ratio_bps: 5_500,
+            maint_margin_bps: 500,
+        },
+    )]);
+    let mut ledger = PmCarryLedger::new(Cash(20_000 * U), equity_specs, fees()).unwrap();
+    let position_qty = qty(100 * U);
+    let fill_px = price(100 * U);
+    ledger
+        .apply_spot_fill(&nvda, Side::Buy, position_qty, fill_px, Cash(0))
+        .unwrap();
+    ledger
+        .apply_perp_fill(&nvda, Side::Sell, position_qty, fill_px, Cash(0))
+        .unwrap();
+
+    let cm_before = ledger.state().cm_usdt_balance;
+    let um_before = ledger.state().um_usdt_balance;
+    let total_before = ledger.state().usdt_balance;
+
+    let settled = ledger
+        .apply_special_dividend(&nvda, fill_px, Ratio::from_ticks(-1_000_000), 3_000)
+        .unwrap();
+    assert_eq!(settled.perp_cash, Cash(-100 * U));
+    assert_eq!(settled.spot_cash, Cash(70 * U));
+    assert_eq!(settled.withholding_drag, Cash(30 * U));
+    assert_eq!(ledger.state().um_usdt_balance, Cash(um_before.0 - 100 * U));
+    assert_eq!(ledger.state().cm_usdt_balance, Cash(cm_before.0 + 70 * U));
+    assert_eq!(ledger.state().usdt_balance, Cash(total_before.0 - 30 * U));
+    assert_eq!(ledger.state().positions[&nvda].funding_net, Cash(-30 * U));
+    assert_subwallet_conservation(&ledger);
+
+    let small = ledger
+        .apply_special_dividend(&nvda, fill_px, Ratio::from_ticks(-64_104), 3_000)
+        .unwrap();
+    assert_eq!(small.perp_cash, Cash(-641_040_000));
+    assert_eq!(small.spot_cash, Cash(448_728_000));
+    assert_eq!(small.withholding_drag, Cash(192_312_000));
+    assert_subwallet_conservation(&ledger);
+
+    let snapshot = ledger.state().clone();
+    assert_eq!(
+        ledger.apply_special_dividend(&nvda, fill_px, Ratio::from_ticks(-64_104), 10_001),
+        Err(PmAccountingError::InvalidConfig)
+    );
+    assert_eq!(ledger.state(), &snapshot);
+
+    assert_eq!(
+        ledger.apply_special_dividend(&nvda, price(i64::MAX), Ratio::from_ticks(i64::MIN), 3_000),
+        Err(PmAccountingError::Overflow)
+    );
+    assert_eq!(ledger.state(), &snapshot);
+}
+
+#[test]
+fn zero_price_is_rejected_on_fills_funding_and_marks_without_mutating_state() {
+    let mut ledger = PmCarryLedger::new(Cash(30_000 * U), specs(), fees()).unwrap();
+    enter(&mut ledger);
+    let before = ledger.state().clone();
+    let zero = price(0);
+
+    assert_eq!(
+        ledger.apply_spot_fill(&btc(), Side::Buy, qty(U / 10), zero, Cash(0)),
+        Err(PmAccountingError::InvalidPrice)
+    );
+    assert_eq!(
+        ledger.apply_perp_fill(&btc(), Side::Sell, qty(U / 10), zero, Cash(0)),
+        Err(PmAccountingError::InvalidPrice)
+    );
+    assert_eq!(
+        ledger.apply_funding(&btc(), zero, Ratio::from_ticks(10_000)),
+        Err(PmAccountingError::InvalidPrice)
+    );
+    assert_eq!(
+        ledger.apply_special_dividend(&btc(), zero, Ratio::from_ticks(-10_000), 3_000),
+        Err(PmAccountingError::InvalidPrice)
+    );
+
+    let zero_spot_marks = marks(&[
+        (btc(), 0, 100_000 * U),
+        (eth(), 4_000 * U, 4_000 * U),
+        (sol(), 200 * U, 200 * U),
+    ]);
+    let zero_perp_marks = marks(&[
+        (btc(), 100_000 * U, 0),
+        (eth(), 4_000 * U, 4_000 * U),
+        (sol(), 200 * U, 200 * U),
+    ]);
+    assert_eq!(
+        ledger.total_equity(&zero_spot_marks),
+        Err(PmAccountingError::InvalidPrice)
+    );
+    assert_eq!(
+        ledger.adjusted_equity(&zero_spot_marks),
+        Err(PmAccountingError::InvalidPrice)
+    );
+    assert_eq!(
+        ledger.total_maint_margin(&zero_perp_marks),
+        Err(PmAccountingError::InvalidPrice)
+    );
+    assert_eq!(
+        ledger.uni_mmr(&zero_perp_marks),
+        Err(PmAccountingError::InvalidPrice)
+    );
+    assert_eq!(
+        ledger.um_effective_usdt(&zero_perp_marks),
+        Err(PmAccountingError::InvalidPrice)
+    );
+    assert_eq!(ledger.state(), &before);
+}
+
+#[test]
+fn negative_cm_debt_requires_maint_margin_and_insolvent_account_never_gets_no_margin_required() {
+    let mut ledger = PmCarryLedger::new(Cash(100 * U), specs(), fees()).unwrap();
+    // Buy 0.01 BTC @ 100_000 (+ 1 USDT fee) -> cm_usdt_balance = -901 USDT, perp_short_qty = 0.
+    ledger
+        .apply_spot_fill(&btc(), Side::Buy, qty(U / 100), price(100_000 * U), Cash(U))
+        .unwrap();
+    assert_eq!(ledger.state().cm_usdt_balance, Cash(-901 * U));
+
+    // Spot crashes to 10_000 -> spot value 100 USDT, adjusted = 95 - 901 = -806 USDT (insolvent!).
+    let crash = marks(&[(btc(), 10_000 * U, 10_000 * U)]);
+    let mm = ledger.total_maint_margin(&crash).unwrap();
+    assert!(
+        mm.0 > 0,
+        "negative Cross Margin USDT debt must contribute maintenance margin, got {mm:?}"
+    );
+    assert_eq!(
+        ledger.uni_mmr(&crash).unwrap(),
+        PmMmr::RatioBps(0),
+        "insolvent account with CM debt must report RatioBps(0), never NoMarginRequired"
+    );
+
+    // Flat account with realized negative UM debt (insolvent, zero positions) also must not
+    // report NoMarginRequired.
+    let mut flat_insolvent = PmCarryLedger::new(Cash(100 * U), specs(), fees()).unwrap();
+    flat_insolvent
+        .apply_perp_fill(
+            &btc(),
+            Side::Sell,
+            qty(U / 100),
+            price(100_000 * U),
+            Cash(0),
+        )
+        .unwrap();
+    flat_insolvent
+        .apply_perp_fill(&btc(), Side::Buy, qty(U / 100), price(200_000 * U), Cash(0))
+        .unwrap();
+    assert_eq!(flat_insolvent.state().usdt_balance, Cash(-900 * U));
+    assert_eq!(
+        flat_insolvent.uni_mmr(&PmMarks::new()).unwrap(),
+        PmMmr::RatioBps(0)
+    );
+}

@@ -2,10 +2,11 @@
 
 use parangsae_core::pm_universe::{
     quantize_hedge_qty, quantize_maker_price, quantize_qty_floor, validate_notional,
-    PmAllocationPolicy, PmRuleProvenance, PmSymbolRule, PmUniverse, PmUniverseError,
-    PM_DEFAULT_MAX_WEIGHT_BPS, PM_DEFAULT_USDT_BUFFER_BPS,
+    CarryAssetClass, CarryPair, FundingExitPredicate, PerpSymbol, PmAllocationPolicy,
+    PmRuleProvenance, PmSymbolRule, PmUniverse, PmUniverseError, SpotSymbol, UniverseProvenance,
+    MAX_EQUITY_DIVIDEND_YIELD_BPS, PM_DEFAULT_MAX_WEIGHT_BPS, PM_DEFAULT_USDT_BUFFER_BPS,
 };
-use parangsae_core::{Price, Qty, Side, Symbol, UtcMicros};
+use parangsae_core::{Price, Qty, Side, Symbol, SymbolError, UtcMicros};
 use proptest::prelude::*;
 
 const UNIT: i64 = 100_000_000;
@@ -44,6 +45,9 @@ fn default_whitelist_lists_five_assumed_symbols_in_name_order() {
     for symbol in universe.symbols() {
         let rule = universe.rule(symbol).unwrap();
         assert_eq!(rule.provenance, PmRuleProvenance::AssumedDefault);
+        assert_eq!(rule.asset_class(), CarryAssetClass::Crypto);
+        assert_eq!(rule.spot_symbol().as_symbol(), symbol);
+        assert_eq!(rule.perp_symbol().as_symbol(), symbol);
         assert!((8_500..=9_500).contains(&rule.collateral_ratio_bps));
         assert!((40..=100).contains(&rule.maint_margin_bps));
     }
@@ -280,6 +284,108 @@ fn allocation_policy_rejects_out_of_range_limits() {
     assert!(PmAllocationPolicy::new(1_000, 5_000, 5).is_ok());
 }
 
+#[test]
+fn spot_and_perp_symbols_preserve_distinct_legs_and_validate_charset() {
+    let spot = SpotSymbol::new("NVDABUSDT").unwrap();
+    let perp = PerpSymbol::new("NVDAUSDT").unwrap();
+    assert_eq!(spot.as_str(), "NVDABUSDT");
+    assert_eq!(perp.as_str(), "NVDAUSDT");
+    assert_eq!(spot.as_symbol(), &sym("NVDABUSDT"));
+    assert_eq!(perp.as_symbol(), &sym("NVDAUSDT"));
+    assert_ne!(spot.as_symbol(), perp.as_symbol());
+    assert_eq!(spot.to_string(), "NVDABUSDT");
+    assert_eq!(perp.to_string(), "NVDAUSDT");
+    assert!(SpotSymbol::new("GOOGLBUSDT").unwrap() < spot);
+    assert!(PerpSymbol::new("GOOGLUSDT").unwrap() < perp);
+    assert_eq!(SpotSymbol::new("nvdabusdt"), Err(SymbolError::Charset));
+    assert_eq!(PerpSymbol::new(""), Err(SymbolError::Length));
+}
+
+#[test]
+fn tokenized_equity_pair_keeps_distinct_legs_and_enforces_dividend_bounds() {
+    let spot = SpotSymbol::new("NVDABUSDT").unwrap();
+    let perp = PerpSymbol::new("NVDAUSDT").unwrap();
+    let pair = CarryPair::tokenized_equity(spot.clone(), perp.clone(), 3_000, 100).unwrap();
+    assert_eq!(pair.spot(), &spot);
+    assert_eq!(pair.perp(), &perp);
+    assert_eq!(
+        pair.asset_class(),
+        CarryAssetClass::TokenizedEquity {
+            dividend_withholding_bps: 3_000,
+            max_dividend_yield_bps: 100,
+        }
+    );
+
+    assert!(CarryPair::tokenized_equity(spot.clone(), perp.clone(), 0, 0).is_ok());
+    assert!(CarryPair::tokenized_equity(spot.clone(), perp.clone(), 10_000, 100).is_ok());
+    assert_eq!(
+        CarryPair::tokenized_equity(spot.clone(), perp.clone(), 10_001, 50),
+        Err(PmUniverseError::InvalidDividendWithholdingBps(10_001))
+    );
+    assert_eq!(
+        CarryPair::tokenized_equity(spot, perp, 3_000, MAX_EQUITY_DIVIDEND_YIELD_BPS + 1),
+        Err(PmUniverseError::DividendYieldExceedsCap {
+            bps: 101,
+            max_bps: 100,
+        })
+    );
+}
+
+#[test]
+fn universe_admits_tokenized_equity_rule_and_rejects_duplicate_spot_leg() {
+    let nvda_pair = CarryPair::tokenized_equity(
+        SpotSymbol::new("NVDABUSDT").unwrap(),
+        PerpSymbol::new("NVDAUSDT").unwrap(),
+        3_000,
+        25,
+    )
+    .unwrap();
+    let mut nvda_rule = rule("BTCUSDT");
+    nvda_rule.pair = nvda_pair.clone();
+    nvda_rule.collateral_ratio_bps = 5_500;
+
+    let universe = PmUniverse::new([nvda_rule.clone()]).unwrap();
+    let stored = universe.rule(&sym("NVDAUSDT")).unwrap();
+    assert_eq!(stored.spot_symbol().as_str(), "NVDABUSDT");
+    assert_eq!(stored.perp_symbol().as_str(), "NVDAUSDT");
+    assert_eq!(stored.asset_class(), nvda_pair.asset_class());
+    assert_eq!(
+        universe.rule_by_perp(&PerpSymbol::new("NVDAUSDT").unwrap()),
+        Some(&nvda_rule)
+    );
+    assert!(universe.rule(&sym("NVDABUSDT")).is_none());
+    let pairs: Vec<&CarryPair> = universe.pairs().collect();
+    assert_eq!(pairs, vec![&nvda_pair]);
+
+    let mut aliased_spot = nvda_rule.clone();
+    aliased_spot.pair = CarryPair::tokenized_equity(
+        SpotSymbol::new("NVDABUSDT").unwrap(),
+        PerpSymbol::new("NVDA2USDT").unwrap(),
+        3_000,
+        25,
+    )
+    .unwrap();
+    assert_eq!(
+        PmUniverse::new([nvda_rule, aliased_spot]),
+        Err(PmUniverseError::DuplicateSpotSymbol(
+            SpotSymbol::new("NVDABUSDT").unwrap()
+        ))
+    );
+}
+
+#[test]
+fn funding_exit_predicate_distinguishes_zero_and_strictly_negative_rates() {
+    assert!(!FundingExitPredicate::StrictlyNegative.matches(1));
+    assert!(!FundingExitPredicate::StrictlyNegative.matches(0));
+    assert!(FundingExitPredicate::StrictlyNegative.matches(-1));
+    assert!(FundingExitPredicate::StrictlyNegative.matches(i64::MIN));
+
+    assert!(!FundingExitPredicate::NonPositive.matches(1));
+    assert!(FundingExitPredicate::NonPositive.matches(0));
+    assert!(FundingExitPredicate::NonPositive.matches(-1));
+    assert!(FundingExitPredicate::NonPositive.matches(i64::MIN));
+}
+
 proptest! {
     #[test]
     fn hedge_qty_is_the_largest_common_grid_size_at_or_below_input(
@@ -306,4 +412,73 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn funding_exit_predicates_differ_only_at_zero(rate in any::<i64>()) {
+        let non_pos = FundingExitPredicate::NonPositive.matches(rate);
+        let strictly_neg = FundingExitPredicate::StrictlyNegative.matches(rate);
+        if rate == 0 {
+            prop_assert!(non_pos && !strictly_neg);
+        } else {
+            prop_assert_eq!(non_pos, strictly_neg);
+        }
+    }
+}
+
+#[test]
+fn default_whitelist_is_tagged_static_assumed_and_pit_snapshot_enforces_causality() {
+    let static_u = whitelist();
+    assert_eq!(static_u.provenance(), UniverseProvenance::StaticAssumed);
+    assert!(!static_u.is_point_in_time());
+
+    let as_of = UtcMicros::from_micros(1_704_067_200_000_000); // 2024-01-01 00:00:00 UTC
+    let mut btc = rule("BTCUSDT");
+    btc.provenance = PmRuleProvenance::VerifiedExchangeSnapshot {
+        captured_at: UtcMicros::from_micros(1_704_067_200_000_000),
+        source: "exchangeInfo-2024-01-01",
+    };
+    let pit = PmUniverse::point_in_time_snapshot(as_of, [btc.clone()]).unwrap();
+    assert_eq!(
+        pit.provenance(),
+        UniverseProvenance::PointInTimeSnapshot { as_of_day: as_of }
+    );
+    assert!(pit.is_point_in_time());
+    assert_eq!(pit.rule(&sym("BTCUSDT")), Some(&btc));
+
+    // Non-midnight timestamp is rejected.
+    let misaligned = UtcMicros::from_micros(as_of.micros() + 1_000);
+    assert_eq!(
+        PmUniverse::point_in_time_snapshot(misaligned, [btc.clone()]),
+        Err(PmUniverseError::MisalignedSnapshotDay(misaligned))
+    );
+
+    // Empty universe is rejected for PIT snapshots.
+    assert_eq!(
+        PmUniverse::point_in_time_snapshot(as_of, []),
+        Err(PmUniverseError::EmptyUniverse)
+    );
+
+    // AssumedDefault rule is rejected for PIT snapshots.
+    assert_eq!(
+        PmUniverse::point_in_time_snapshot(as_of, [rule("ETHUSDT")]),
+        Err(PmUniverseError::UnverifiedSnapshotRule {
+            symbol: sym("ETHUSDT")
+        })
+    );
+
+    // Future-captured exchange snapshot is rejected (no rule lookahead).
+    let future_ts = UtcMicros::from_micros(as_of.micros() + 60_000_000);
+    let mut future_rule = rule("SOLUSDT");
+    future_rule.provenance = PmRuleProvenance::VerifiedExchangeSnapshot {
+        captured_at: future_ts,
+        source: "exchangeInfo-future",
+    };
+    assert_eq!(
+        PmUniverse::point_in_time_snapshot(as_of, [future_rule]),
+        Err(PmUniverseError::FutureSnapshotRule {
+            symbol: sym("SOLUSDT"),
+            captured_at: future_ts,
+            as_of_day: as_of,
+        })
+    );
 }

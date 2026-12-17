@@ -1,6 +1,5 @@
-//! DSR, skew, kurtosis, fee slope, and CSCV PBO. Integer ratios only.
+//! DSR, skew, and kurtosis. Integer ratios only.
 //!
-//! The formulas are runner-inputs v2 §5.2 and the second-batch PBO reading.
 //! Probabilities and the normal tail use a fixed scale of `10^15`. No `f64`.
 
 use parangsae_core::SCALE;
@@ -20,8 +19,6 @@ const ERF_A4_Q: i128 = -1_453_152_027_000_000;
 const ERF_A5_Q: i128 = 1_061_405_429_000_000;
 const SQRT365_Q: i128 = 19_104_973_174_542_200;
 
-const CSCV_BLOCKS: usize = 16;
-const CSCV_SPLITS: i128 = 12_870;
 const VAR_FLOOR_TICKS: i64 = 25_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +47,7 @@ fn div_q(num: i128, den: i128) -> Result<i128, StatsError> {
         return Err(StatsError);
     }
     let prod = num.checked_mul(Q).ok_or(StatsError)?;
-    let half = den.abs() / 2;
+    let half = den.checked_abs().ok_or(StatsError)? / 2;
     let rounded = if prod >= 0 {
         prod.checked_add(half)
     } else {
@@ -106,8 +103,14 @@ fn exp_neg(x_q: i128) -> Result<i128, StatsError> {
 }
 
 fn erf_q(z_q: i128) -> Result<i128, StatsError> {
+    if z_q <= -9 * Q {
+        return Ok(-Q);
+    }
     if z_q < 0 {
         return Ok(-erf_q(-z_q)?);
+    }
+    if z_q >= 9 * Q {
+        return Ok(Q);
     }
     let t = div_q(Q, Q + mul_q(ERF_P_Q, z_q)?)?;
     let mut poly = ERF_A5_Q;
@@ -231,82 +234,206 @@ pub(crate) fn dsr_hurdle_sr_ann(
     skew_ticks: i64,
     kurt_ticks: i64,
 ) -> Result<Option<i64>, StatsError> {
+    if days_t < 2 {
+        return Ok(None);
+    }
+    const MAX_SR_ANN: i64 = 10_000_000_000;
     let target = (Q * 95) / 100;
     let bracket = selection_bracket_q(n_global)?;
     let sr0 = sr0_ann_q(var_ann_ticks, bracket)?;
-    let mut lo = 0i64;
-    let mut hi = 10_000_000_000i64;
-    let top = dsr_z_q(hi, days_t, skew_ticks, kurt_ticks, sr0)?;
-    if top.is_none() || phi_q(top.unwrap_or(0))? < target {
+    let sr0_d = div_q(sr0, SQRT365_Q)?;
+    let z95 = inv_phi_q(target)?;
+    let z95_sq = mul_q(z95, z95)?;
+    let t_minus_1 = i128::from(days_t - 1);
+    let k_q = z95_sq / t_minus_1;
+    let g3 = ticks_to_q(i128::from(skew_ticks))?;
+    let g4 = ticks_to_q(i128::from(kurt_ticks))?;
+
+    let a_q = Q.checked_sub(mul_q(k_q, (g4 - Q) / 4)?).ok_or(StatsError)?;
+    let b_q = mul_q(k_q, g3)?
+        .checked_sub(sr0_d.checked_mul(2).ok_or(StatsError)?)
+        .ok_or(StatsError)?;
+    let c_q = mul_q(sr0_d, sr0_d)?.checked_sub(k_q).ok_or(StatsError)?;
+
+    let passes = |sr_ann: i64| -> Result<bool, StatsError> {
+        Ok(
+            match dsr_z_q(sr_ann, days_t, skew_ticks, kurt_ticks, sr0)? {
+                Some(z) => phi_q(z)? >= target,
+                None => false,
+            },
+        )
+    };
+
+    let min_sr_d = sr0_d.max(0);
+    let cand_d: Option<i128> = if a_q == 0 {
+        if b_q > 0 {
+            Some(div_q(-c_q, b_q)?.max(min_sr_d))
+        } else if b_q < 0 {
+            let upper = div_q(-c_q, b_q)?;
+            (upper >= min_sr_d).then_some(min_sr_d)
+        } else {
+            (c_q >= 0).then_some(min_sr_d)
+        }
+    } else {
+        let disc_q = mul_q(b_q, b_q)?
+            .checked_sub(mul_q(a_q, c_q)?.checked_mul(4).ok_or(StatsError)?)
+            .ok_or(StatsError)?;
+        if disc_q < 0 {
+            if a_q > 0 {
+                Some(min_sr_d)
+            } else {
+                None
+            }
+        } else {
+            let root = isqrt_q(disc_q)?;
+            let two_a = a_q.checked_mul(2).ok_or(StatsError)?;
+            if a_q > 0 {
+                let r_lo = div_q(-b_q - root, two_a)?;
+                let r_hi = div_q(-b_q + root, two_a)?;
+                if min_sr_d <= r_lo {
+                    Some(min_sr_d)
+                } else {
+                    Some(r_hi.max(min_sr_d))
+                }
+            } else {
+                let r_lo = div_q(-b_q + root, two_a)?;
+                let r_hi = div_q(-b_q - root, two_a)?;
+                if r_hi < min_sr_d {
+                    None
+                } else {
+                    Some(r_lo.max(min_sr_d))
+                }
+            }
+        }
+    };
+
+    let Some(cand_d) = cand_d else {
+        return Ok(None);
+    };
+    let approx_ann = q_to_ticks(mul_q(cand_d, SQRT365_Q)?)?;
+    if approx_ann > MAX_SR_ANN {
         return Ok(None);
     }
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        let pass = match dsr_z_q(mid, days_t, skew_ticks, kurt_ticks, sr0)? {
-            Some(z) => phi_q(z)? >= target,
-            None => false,
-        };
-        if pass {
-            hi = mid;
-        } else {
-            lo = mid + 1;
+    let mut best = approx_ann.max(0);
+    let mut step_up = 0i64;
+    while !passes(best)? {
+        step_up += 1;
+        if step_up > 1_000 || best >= MAX_SR_ANN {
+            return Ok(None);
         }
+        best += 1;
     }
-    Ok(Some(lo))
+    while best > 0 && passes(best - 1)? {
+        best -= 1;
+    }
+    Ok(Some(best))
 }
 
-/// Sample moments of daily-return ticks. Kurtosis is non-excess (`3` for a normal).
 pub(crate) fn skew_kurt(returns: &[i64]) -> Result<Option<(i64, i64)>, StatsError> {
+    const NORM: i128 = 10_000_000;
+    const SCALE_U: u128 = 100_000_000;
+    const SCALE_SQ_U: u128 = 10_000_000_000_000_000;
+
     let n_us = returns.len();
     if n_us < 4 {
         return Ok(None);
     }
     let n = i128::try_from(n_us).map_err(|_| StatsError)?;
     let mut sum = 0i128;
-    for value in returns {
-        sum = sum.checked_add(i128::from(*value)).ok_or(StatsError)?;
+    for &value in returns {
+        sum = sum.checked_add(i128::from(value)).ok_or(StatsError)?;
     }
-    let mut s2 = 0i128;
-    let mut s3 = 0i128;
-    let mut s4 = 0i128;
-    for value in returns {
-        let dev = (i128::from(*value)
+
+    let mut max_abs = 0i128;
+    for &value in returns {
+        let d = i128::from(value)
             .checked_mul(n)
             .ok_or(StatsError)?
             .checked_sub(sum)
-            .ok_or(StatsError)?)
-            / n;
-        let d2 = dev.checked_mul(dev).ok_or(StatsError)?;
-        s2 = s2.checked_add(d2).ok_or(StatsError)?;
-        s3 = s3
-            .checked_add(d2.checked_mul(dev).ok_or(StatsError)?)
             .ok_or(StatsError)?;
-        s4 = s4
-            .checked_add(d2.checked_mul(d2).ok_or(StatsError)?)
-            .ok_or(StatsError)?;
+        let abs_d = d.checked_abs().ok_or(StatsError)?;
+        if abs_d > max_abs {
+            max_abs = abs_d;
+        }
     }
-    let m2 = s2 / n;
-    let m3 = s3 / n;
-    let m4 = s4 / n;
-    if m2 <= 0 {
+    if max_abs == 0 {
         return Ok(None);
     }
-    let sd = u128::try_from(m2).map_err(|_| StatsError)?.isqrt();
-    let sd = i128::try_from(sd).map_err(|_| StatsError)?;
-    if sd == 0 {
+
+    let mut shift = 0u32;
+    let mut denom = max_abs;
+    while denom > i128::MAX / NORM {
+        denom >>= 1;
+        shift += 1;
+    }
+    if denom == 0 {
         return Ok(None);
     }
-    let sd3 = sd
-        .checked_mul(sd)
-        .and_then(|value| value.checked_mul(sd))
-        .ok_or(StatsError)?;
-    let skew_q = m3.checked_mul(Q).ok_or(StatsError)? / sd3;
-    let kurt_q = m4
-        .checked_div(m2)
-        .and_then(|value| value.checked_mul(Q))
+
+    let mut s2: u128 = 0;
+    let mut s3: i128 = 0;
+    let mut s4: u128 = 0;
+    for &value in returns {
+        let d = i128::from(value)
+            .checked_mul(n)
+            .ok_or(StatsError)?
+            .checked_sub(sum)
+            .ok_or(StatsError)?
+            >> shift;
+        let scaled = d.checked_mul(NORM).ok_or(StatsError)?;
+        let half = denom / 2;
+        let u = if scaled >= 0 {
+            (scaled + half) / denom
+        } else {
+            (scaled - half) / denom
+        };
+        let u_abs = u.unsigned_abs();
+        let u2 = u_abs.checked_mul(u_abs).ok_or(StatsError)?;
+        s2 = s2.checked_add(u2).ok_or(StatsError)?;
+        let u3 = i128::try_from(u2)
+            .map_err(|_| StatsError)?
+            .checked_mul(u)
+            .ok_or(StatsError)?;
+        s3 = s3.checked_add(u3).ok_or(StatsError)?;
+        let u4 = u2.checked_mul(u2).ok_or(StatsError)?;
+        s4 = s4.checked_add(u4).ok_or(StatsError)?;
+    }
+    if s2 == 0 {
+        return Ok(None);
+    }
+
+    let n_u = u128::try_from(n_us).map_err(|_| StatsError)?;
+    let (q4, r4) = (s4 / s2, s4 % s2);
+    let r4_scaled = r4.checked_mul(SCALE_U).ok_or(StatsError)?;
+    let x4 = q4
+        .checked_mul(SCALE_U)
         .ok_or(StatsError)?
-        / m2;
-    Ok(Some((q_to_ticks(skew_q)?, q_to_ticks(kurt_q)?)))
+        .checked_add((r4_scaled + s2 / 2) / s2)
+        .ok_or(StatsError)?;
+    let kurt_u = (x4.checked_mul(n_u).ok_or(StatsError)? + s2 / 2) / s2;
+
+    let abs_s3 = s3.unsigned_abs();
+    let (q3, r3) = (abs_s3 / s2, abs_s3 % s2);
+    let r3_scaled = r3.checked_mul(SCALE_U).ok_or(StatsError)?;
+    let y3 = q3
+        .checked_mul(SCALE_U)
+        .ok_or(StatsError)?
+        .checked_add((r3_scaled + s2 / 2) / s2)
+        .ok_or(StatsError)?;
+    let sqrt_n = n_u.checked_mul(SCALE_SQ_U).ok_or(StatsError)?.isqrt();
+    let sqrt_s2 = s2.checked_mul(SCALE_SQ_U).ok_or(StatsError)?.isqrt();
+    if sqrt_s2 == 0 {
+        return Ok(None);
+    }
+    let skew_mag = (y3.checked_mul(sqrt_n).ok_or(StatsError)? + sqrt_s2 / 2) / sqrt_s2;
+    let skew_i = i64::try_from(skew_mag).map_err(|_| StatsError)?;
+    let skew_ticks = if s3 < 0 {
+        skew_i.checked_neg().ok_or(StatsError)?
+    } else {
+        skew_i
+    };
+    let kurt_ticks = i64::try_from(kurt_u).map_err(|_| StatsError)?;
+    Ok(Some((skew_ticks, kurt_ticks)))
 }
 
 /// `max(sample variance of the column annual Sharpes, 0.25)`, in `10^8` ticks.
@@ -342,295 +469,6 @@ pub(crate) fn sr_var_ann_ticks(columns: &[Vec<i64>]) -> Result<i64, StatsError> 
     let var_ticks = acc / den;
     let floored = var_ticks.max(i128::from(VAR_FLOOR_TICKS));
     i64::try_from(floored).map_err(|_| StatsError)
-}
-
-/// OLS slope of annual Sharpe ticks against `{2, 4, 5, 6}` bps. Ticks of Sharpe per bps.
-pub(crate) fn fee_slope_ticks(sharpes: [i64; 4]) -> Result<i64, StatsError> {
-    let xs = [2i128, 4, 5, 6];
-    let n = 4i128;
-    let sum_x = 17i128;
-    let sum_y: i128 = sharpes.iter().map(|value| i128::from(*value)).sum();
-    let mut num = 0i128;
-    let mut den = 0i128;
-    for (x, y) in xs.iter().zip(sharpes) {
-        let dx = *x * n - sum_x;
-        let dy = i128::from(y) * n - sum_y;
-        num = num
-            .checked_add(dx.checked_mul(dy).ok_or(StatsError)?)
-            .ok_or(StatsError)?;
-        den = den
-            .checked_add(dx.checked_mul(dx).ok_or(StatsError)?)
-            .ok_or(StatsError)?;
-    }
-    if den == 0 {
-        return Err(StatsError);
-    }
-    i64::try_from(num / den).map_err(|_| StatsError)
-}
-
-/// Fee, in `10^8` bps-ticks, where interpolated net Sharpe is 0.
-/// `None` means the root is outside `{2, 4, 5, 6}`: `above` is `>6`.
-pub(crate) fn breakeven_fee(sharpes: [Option<i64>; 4]) -> Option<Breakeven> {
-    let xs = [2i128, 4, 5, 6];
-    let ys: [i128; 4] = match sharpes {
-        [Some(a), Some(b), Some(c), Some(d)] => {
-            [i128::from(a), i128::from(b), i128::from(c), i128::from(d)]
-        }
-        _ => return None,
-    };
-    for index in 0..3 {
-        let left = ys[index];
-        let right = ys[index + 1];
-        if left == 0 {
-            return Some(Breakeven::Fee(xs[index] * SCALE));
-        }
-        if left.signum() != right.signum() && right != 0 {
-            let span = xs[index + 1] - xs[index];
-            let num = left.checked_mul(span)?;
-            let den = left - right;
-            let fee = xs[index] * SCALE + num * SCALE / den;
-            return Some(Breakeven::Fee(fee));
-        }
-        if right == 0 {
-            return Some(Breakeven::Fee(xs[index + 1] * SCALE));
-        }
-    }
-    if ys[0] > 0 && ys[3] >= ys[0] {
-        return Some(Breakeven::Below2);
-    }
-    if ys[0] < 0 && ys[3] <= ys[0] {
-        return Some(Breakeven::Below2);
-    }
-    if ys[3] > 0 && ys[3] < ys[0] {
-        return Some(Breakeven::Above6);
-    }
-    if ys[3] < 0 && ys[3] > ys[0] {
-        return Some(Breakeven::Above6);
-    }
-    if ys[0] > 0 {
-        Some(Breakeven::Above6)
-    } else {
-        Some(Breakeven::Below2)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Breakeven {
-    Fee(i128),
-    Above6,
-    Below2,
-}
-
-pub(crate) fn block_ranges(days: usize) -> Option<Vec<(usize, usize)>> {
-    if days < CSCV_BLOCKS {
-        return None;
-    }
-    let base = days / CSCV_BLOCKS;
-    let mut cursor = 0;
-    let mut out = Vec::with_capacity(CSCV_BLOCKS);
-    for index in 0..CSCV_BLOCKS {
-        let len = if index + 1 == CSCV_BLOCKS {
-            days - cursor
-        } else {
-            base
-        };
-        out.push((cursor, cursor + len));
-        cursor += len;
-    }
-    Some(out)
-}
-
-fn is_days(blocks: &[(usize, usize)], chosen: &[usize], gap: usize) -> Vec<usize> {
-    let mut days = Vec::new();
-    for (index, (start, end)) in blocks.iter().enumerate() {
-        if chosen.binary_search(&index).is_err() {
-            continue;
-        }
-        let mut lo = *start;
-        let mut hi = *end;
-        if index > 0 && chosen.binary_search(&(index - 1)).is_err() {
-            lo = lo.saturating_add(gap).min(hi);
-        }
-        if index + 1 < blocks.len() && chosen.binary_search(&(index + 1)).is_err() {
-            hi = hi.saturating_sub(gap).max(lo);
-        }
-        days.extend(lo..hi);
-    }
-    days
-}
-
-fn oos_days(blocks: &[(usize, usize)], chosen: &[usize]) -> Vec<usize> {
-    let mut days = Vec::new();
-    for (index, (start, end)) in blocks.iter().enumerate() {
-        if chosen.binary_search(&index).is_err() {
-            days.extend(*start..*end);
-        }
-    }
-    days
-}
-
-fn column_sharpe(columns: &[Vec<i64>], days: &[usize]) -> Result<Vec<Option<i64>>, StatsError> {
-    let mut scores = Vec::with_capacity(columns.len());
-    for column in columns {
-        let series: Vec<i64> = days.iter().map(|day| column[*day]).collect();
-        let annual = sharpe_of_return_ticks(&series)
-            .map_err(|_| StatsError)?
-            .0
-            .map(|ratio| ratio.ticks());
-        scores.push(annual);
-    }
-    Ok(scores)
-}
-
-fn is_best(scores: &[Option<i64>]) -> usize {
-    let mut best = 0;
-    for index in 1..scores.len() {
-        let better = match (scores[index], scores[best]) {
-            (Some(left), Some(right)) => left > right,
-            (Some(_), None) => true,
-            _ => false,
-        };
-        if better {
-            best = index;
-        }
-    }
-    best
-}
-
-fn lamda_nonpositive(scores: &[Option<i64>], chosen: usize) -> bool {
-    let mut worse = 0i128;
-    let mut ties = 0i128;
-    for score in scores {
-        let order = match (score, scores[chosen]) {
-            (None, None) => 0,
-            (None, Some(_)) => -1,
-            (Some(_), None) => 1,
-            (Some(left), Some(right)) => match left.cmp(&right) {
-                std::cmp::Ordering::Less => -1,
-                std::cmp::Ordering::Equal => 0,
-                std::cmp::Ordering::Greater => 1,
-            },
-        };
-        if order < 0 {
-            worse += 1;
-        } else if order == 0 {
-            ties += 1;
-        }
-    }
-    let k = i128::try_from(scores.len()).unwrap_or(i128::MAX);
-    worse * 2 + ties <= k
-}
-
-/// PBO in `10^8` ticks. `None` when there are fewer than 2 configs or 16 days.
-pub(crate) fn pbo_ticks(columns: &[Vec<i64>], gap: usize) -> Result<Option<i64>, StatsError> {
-    if columns.len() < 2 {
-        return Ok(None);
-    }
-    let days = columns[0].len();
-    if columns.iter().any(|column| column.len() != days) {
-        return Err(StatsError);
-    }
-    let Some(blocks) = block_ranges(days) else {
-        return Ok(None);
-    };
-    let mut failures = 0i128;
-    for_each_is_split(&mut |chosen| {
-        let is_rows = is_days(&blocks, chosen, gap);
-        let oos_rows = oos_days(&blocks, chosen);
-        let is_scores = column_sharpe(columns, &is_rows)?;
-        let oos_scores = column_sharpe(columns, &oos_rows)?;
-        let best = is_best(&is_scores);
-        if lamda_nonpositive(&oos_scores, best) {
-            failures += 1;
-        }
-        Ok(())
-    })?;
-    let ticks = failures.checked_mul(SCALE).ok_or(StatsError)? / CSCV_SPLITS;
-    i64::try_from(ticks).map(Some).map_err(|_| StatsError)
-}
-
-fn for_each_is_split(
-    body: &mut dyn FnMut(&[usize]) -> Result<(), StatsError>,
-) -> Result<(), StatsError> {
-    let mut pick = [0usize; 8];
-    fn walk(
-        start: usize,
-        filled: usize,
-        pick: &mut [usize],
-        body: &mut dyn FnMut(&[usize]) -> Result<(), StatsError>,
-    ) -> Result<(), StatsError> {
-        if filled == 8 {
-            return body(pick);
-        }
-        let last = CSCV_BLOCKS - (8 - filled);
-        for index in start..=last {
-            pick[filled] = index;
-            walk(index + 1, filled + 1, pick, body)?;
-        }
-        Ok(())
-    }
-    walk(0, 0, &mut pick, body)
-}
-
-const DAY_US: i64 = 86_400_000_000;
-
-/// `(day open microseconds, one column of daily-return ticks per config)`.
-///
-/// Fold 1 contributes its train days. Each later fold contributes the train
-/// days that are not in the previous fold's train window.
-pub(crate) fn is_matrix(
-    folds: &[Vec<(i64, Vec<i64>)>],
-) -> Result<(Vec<i64>, Vec<Vec<i64>>), StatsError> {
-    if folds.is_empty() || folds[0].is_empty() {
-        return Err(StatsError);
-    }
-    let configs = folds[0].len();
-    let mut columns = vec![Vec::new(); configs];
-    let mut dates = Vec::new();
-    let (start, returns) = &folds[0][0];
-    for day in 0..returns.len() {
-        let offset = i64::try_from(day).map_err(|_| StatsError)? * DAY_US;
-        dates.push(start.checked_add(offset).ok_or(StatsError)?);
-    }
-    for (index, (_start, returns)) in folds[0].iter().enumerate() {
-        columns[index].extend_from_slice(returns);
-    }
-    for pair in folds.windows(2) {
-        if pair[0].len() != configs || pair[1].len() != configs {
-            return Err(StatsError);
-        }
-        let (start, returns) = &pair[1][0];
-        let from = suffix_from(&pair[0][0], *start, returns)?;
-        for day in from..returns.len() {
-            let offset = i64::try_from(day).map_err(|_| StatsError)? * DAY_US;
-            dates.push(start.checked_add(offset).ok_or(StatsError)?);
-        }
-        for (index, column) in columns.iter_mut().enumerate() {
-            let from = suffix_from(&pair[0][index], pair[1][index].0, &pair[1][index].1)?;
-            column.extend_from_slice(&pair[1][index].1[from..]);
-        }
-    }
-    let width = columns[0].len();
-    if columns.iter().any(|column| column.len() != width) || dates.len() != width {
-        return Err(StatsError);
-    }
-    Ok((dates, columns))
-}
-
-fn suffix_from(prev: &(i64, Vec<i64>), start: i64, returns: &[i64]) -> Result<usize, StatsError> {
-    let prev_end = prev
-        .0
-        .checked_add(i64::try_from(prev.1.len()).map_err(|_| StatsError)? * DAY_US)
-        .ok_or(StatsError)?;
-    let suffix = if start >= prev_end {
-        returns.len()
-    } else {
-        let overlap = (prev_end - start) / DAY_US;
-        returns
-            .len()
-            .saturating_sub(usize::try_from(overlap).unwrap_or(usize::MAX))
-    };
-    Ok(returns.len() - suffix)
 }
 
 #[cfg(test)]
@@ -699,32 +537,6 @@ mod tests {
     }
 
     #[test]
-    fn pbo_is_zero_when_the_same_config_wins_both_halves() {
-        // A scalar multiple has the same Sharpe, so the weak column is the
-        // opposite shape. Each 4-day block keeps a positive middle after the
-        // 1-day embargo, and that middle has variance.
-        let mut strong = Vec::new();
-        let mut weak = Vec::new();
-        for _ in 0..16 {
-            strong.extend_from_slice(&[-100_000, 800_000, 1_200_000, 1_000_000]);
-            weak.extend_from_slice(&[100_000, -800_000, -1_200_000, -1_000_000]);
-        }
-        let pbo = pbo_ticks(&[strong, weak], 1).unwrap().unwrap();
-        assert_eq!(pbo, 0);
-    }
-
-    #[test]
-    fn pbo_counts_a_tie_as_a_failure() {
-        let column = vec![1_000_000i64, -500_000, 250_000, -100_000];
-        let mut days = Vec::new();
-        for _ in 0..8 {
-            days.extend_from_slice(&column);
-        }
-        let pbo = pbo_ticks(&[days.clone(), days], 1).unwrap().unwrap();
-        assert_eq!(pbo, 100_000_000);
-    }
-
-    #[test]
     fn cross_trial_variance_is_the_sharpe_sample_over_1e8() {
         let flat = sr_var_ann_ticks(&[vec![1, -1, 1, -1]]).unwrap();
         assert_eq!(flat, 25_000_000);
@@ -742,59 +554,45 @@ mod tests {
     }
 
     #[test]
-    fn one_config_has_no_pbo() {
-        assert_eq!(pbo_ticks(&[vec![1, 2, 3]], 1).unwrap(), None);
+    fn skew_kurt_small_variance_and_extreme_crash_stay_exact_without_overflow() {
+        let (s1, k1) = skew_kurt(&[0, 0, 0, 1])
+            .expect("must not overflow")
+            .expect("non-zero variance must not return None");
+        assert!((s1 - 115_470_054).abs() <= 20, "skew [0,0,0,1] got {s1}");
+        assert!((k1 - 233_333_333).abs() <= 20, "kurt [0,0,0,1] got {k1}");
+
+        let (s10, k10) = skew_kurt(&[0, 0, 0, 10]).unwrap().unwrap();
+        assert!((s10 - 115_470_054).abs() <= 20, "skew [0,0,0,10] got {s10}");
+        assert!((k10 - 233_333_333).abs() <= 20, "kurt [0,0,0,10] got {k10}");
+
+        let crash = [-95_000_000i64, 200_000_000, 10_000, 10_000];
+        let (sc, kc) = skew_kurt(&crash)
+            .expect("extreme crash must not overflow")
+            .expect("must return moments");
+        assert!(sc > 0 && kc >= 100_000_000, "got skew={sc}, kurt={kc}");
     }
 
     #[test]
-    fn embargo_drops_the_is_day_touching_an_oos_block() {
-        let blocks = block_ranges(16).unwrap();
-        let chosen: Vec<usize> = (0..8).collect();
-        let days = is_days(&blocks, &chosen, 1);
-        assert_eq!(days.len(), 7);
-        assert!(!days.contains(&7));
-    }
-
-    #[test]
-    fn breakeven_outside_the_grid_uses_the_prereg_tokens() {
-        assert_eq!(
-            breakeven_fee([Some(10), Some(8), Some(7), Some(6)]),
-            Some(Breakeven::Above6)
+    fn erf_q_large_z_clamps_without_overflow_and_hurdle_handles_positive_skew_asymptote() {
+        assert_eq!(phi_q(100_000 * Q).unwrap(), Q);
+        assert_eq!(phi_q(-100_000 * Q).unwrap(), 0);
+        let hurdle = dsr_hurdle_sr_ann(2, 25_000_000, 30, 500_000_000, 4_500_000_000).unwrap();
+        assert!(
+            hurdle.is_some(),
+            "positive-skew finite-asymptote case must find the reachable DSR >= 0.95 hurdle"
         );
-        assert_eq!(
-            breakeven_fee([Some(-4), Some(-5), Some(-6), Some(-7)]),
-            Some(Breakeven::Below2)
-        );
-        match breakeven_fee([Some(100_000_000), Some(0), Some(-1), Some(-2)]) {
-            Some(Breakeven::Fee(ticks)) => assert_eq!(ticks, 4 * SCALE),
-            other => panic!("{other:?}"),
-        }
-    }
-}
-
-// Family-specific CSCV policy is exercised independently of the walk-forward gap.
-/// Frozen preregs §5: max hold plus one-day embargo. Separate from WF purge.
-pub(crate) fn cscv_gap_days(family: &str) -> usize {
-    match family {
-        "H3" => 5,
-        "H4" | "H5" => 8,
-        _ => 1,
-    }
-}
-
-#[cfg(test)]
-mod qr_purge_regression {
-    use super::*;
-    #[test]
-    fn qr2_preregistered_gap_excludes_near_boundary_days() {
-        let blocks = vec![(0, 20), (20, 40), (40, 60)];
-        for (family, gap) in [("H1", 1), ("H3", 5), ("H4", 8), ("H5", 8)] {
-            let kept = is_days(&blocks, &[1], cscv_gap_days(family));
-            let policy = cscv_gap_days(family);
-            assert_eq!(
-                (policy, kept.first().copied(), kept.last().copied()),
-                (gap, Some(20 + gap), Some(39 - gap)),
-                "{family}"
+        let sr = hurdle.unwrap();
+        let dsr_at = deflated_sharpe(sr, 2, 25_000_000, 30, 500_000_000, 4_500_000_000)
+            .unwrap()
+            .unwrap();
+        assert!(dsr_at >= 95_000_000, "hurdle {sr} gave dsr={dsr_at}");
+        if sr > 0 {
+            let dsr_below = deflated_sharpe(sr - 1, 2, 25_000_000, 30, 500_000_000, 4_500_000_000)
+                .unwrap()
+                .unwrap();
+            assert!(
+                dsr_below <= 95_000_000,
+                "hurdle {sr} should be minimal; sr-1 gave {dsr_below}"
             );
         }
     }

@@ -2447,3 +2447,322 @@ fn monthly_only_missing_month_records_missing_file_gap() -> Result<(), Box<dyn s
     );
     Ok(())
 }
+
+fn googl_september_2026_dividend_csv(
+    special_dividend_rate: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut csv = String::from("calc_time,funding_interval_hours,last_funding_rate\n");
+    let mut cursor = day(2026, 9, 1)?;
+    let sep3 = day(2026, 9, 3)?;
+    let sep4 = day(2026, 9, 4)?;
+    for _ in 0..30 {
+        for hour in [0i64, 8, 16] {
+            if cursor == sep4 && hour == 0 {
+                continue;
+            }
+            let millis = cursor.start_us().micros() / 1_000 + hour * 3_600_000 + 1;
+            csv.push_str(&format!("{millis},8,0.00005000\n"));
+            if cursor == sep3 && hour == 16 {
+                let transition = [
+                    (1_788_465_600_001i64, "0.00002724"),
+                    (1_788_469_200_001, "0.00005469"),
+                    (1_788_472_800_001, "0.00001703"),
+                    (1_788_476_400_001, "0.00001050"),
+                    (1_788_480_000_001, "0E-8"),
+                    (1_788_480_001_002, special_dividend_rate),
+                ];
+                for (ts_ms, rate) in transition {
+                    csv.push_str(&format!("{ts_ms},1,{rate}\n"));
+                }
+            }
+        }
+        cursor = cursor.next();
+    }
+    Ok(csv)
+}
+
+fn run_funding_symbol(
+    dir: &Path,
+    symbol: &str,
+    from: CivilDay,
+    to: CivilDay,
+    file_name: &str,
+    csv: &str,
+) -> Result<run::RunSummary, Box<dyn std::error::Error>> {
+    let monthly_prefix = symbol_prefix(symbol, VisionDataset::FundingRate, Cadence::Monthly)?;
+    let zip_bytes = zip_csv("rows.csv", csv)?;
+    let checksum = checksum_bytes(file_name, &zip_bytes);
+    let key = format!("{monthly_prefix}{file_name}");
+    let checksum_key = format!("{key}.CHECKSUM");
+    let mut map = HashMap::new();
+    map.insert(
+        list_url(&monthly_prefix, "")?,
+        listing(&[
+            (key.clone(), zip_bytes.len() as u64),
+            (checksum_key.clone(), checksum.len() as u64),
+        ]),
+    );
+    map.insert(download_url(&key), zip_bytes);
+    map.insert(download_url(&checksum_key), checksum);
+    let request = RunRequest {
+        datasets: vec![VisionDataset::FundingRate],
+        symbol: Symbol::new(symbol).map_err(|err| err.to_string())?,
+        range: DayRange::new(from, to)?,
+        data_dir: dir.to_path_buf(),
+        jobs: 1,
+        min_interval: Duration::from_millis(0),
+        fetched_at: ReceivedTs::from_micros(UtcMicros::from_micros(10)),
+    };
+    let summary = run::run_vision(&request, &MapBlob::new(map))?
+        .into_iter()
+        .next()
+        .ok_or("funding ingest returned no dataset")?
+        .1;
+    Ok(summary)
+}
+
+#[test]
+fn tradfi_special_dividend_archive_ingests_verifies_replays_idempotently_and_rejects_tamper(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use parangsae_collector::vision::FundingSettlementKind;
+
+    let dir = tempfile::tempdir()?;
+    let sep1 = day(2026, 9, 1)?;
+    let sep4 = day(2026, 9, 4)?;
+    let sep30 = day(2026, 9, 30)?;
+    let csv = googl_september_2026_dividend_csv("-0.00064104")?;
+
+    let first = run_funding_symbol(
+        dir.path(),
+        "GOOGLUSDT",
+        sep1,
+        sep30,
+        "GOOGLUSDT-fundingRate-2026-09.zip",
+        &csv,
+    )?;
+    assert!(first.ok(), "{first}");
+    assert_eq!(first.rows_inserted, 95, "{first}");
+    assert_eq!(first.rows_unchanged, 0, "{first}");
+    assert_eq!(first.gaps, 0, "{first}");
+    assert_eq!(first.conflicts, 0, "{first}");
+    assert_eq!(first.faults, 0, "{first}");
+
+    let verified = run::verify(dir.path(), &VerifyFilter::all())?;
+    assert!(verified.ok(), "{verified}");
+    assert_eq!(verified.summary.gaps, 0, "{verified}");
+    assert_eq!(verified.summary.faults, 0, "{verified}");
+
+    let sep4_path = store::fact_path(dir.path(), "funding-rate", "GOOGLUSDT", sep4);
+    let sep4_bytes = std::fs::read(&sep4_path)?;
+    let sep4_rows = store::load_funding(dir.path(), "funding-rate", "GOOGLUSDT", sep4)?;
+    assert_eq!(sep4_rows.len(), 4);
+    assert_eq!(
+        sep4_rows[0].settlement_kind(),
+        Ok(FundingSettlementKind::Regular { interval_hours: 1 })
+    );
+    assert_eq!(
+        sep4_rows[1].settlement_kind(),
+        Ok(FundingSettlementKind::SpecialDividend)
+    );
+    assert_eq!(sep4_rows[1].funding_time.micros(), 1_788_480_001_000_000);
+    assert_eq!(sep4_rows[1].rate.ticks(), -64_104);
+
+    let replay = run_funding_symbol(
+        dir.path(),
+        "GOOGLUSDT",
+        sep1,
+        sep30,
+        "GOOGLUSDT-fundingRate-2026-09.zip",
+        &csv,
+    )?;
+    assert!(replay.ok(), "{replay}");
+    assert_eq!(replay.rows_inserted, 0, "{replay}");
+    assert_eq!(replay.rows_unchanged, 95, "{replay}");
+    assert_eq!(replay.conflicts, 0, "{replay}");
+    assert_eq!(std::fs::read(&sep4_path)?, sep4_bytes);
+
+    let tampered_csv = googl_september_2026_dividend_csv("-0.00099999")?;
+    let tampered = run_funding_symbol(
+        dir.path(),
+        "GOOGLUSDT",
+        sep1,
+        sep30,
+        "GOOGLUSDT-fundingRate-2026-09.zip",
+        &tampered_csv,
+    )?;
+    assert!(!tampered.ok(), "{tampered}");
+    assert_eq!(tampered.conflicts, 1, "{tampered}");
+    assert_eq!(tampered.rows_inserted, 0, "{tampered}");
+    assert_eq!(std::fs::read(&sep4_path)?, sep4_bytes);
+    let conflict_log = std::fs::read_to_string(dir.path().join("conflicts/funding-rate.jsonl"))?;
+    assert!(conflict_log.contains("1788480001000000"), "{conflict_log}");
+    assert!(
+        conflict_log.contains("kind=special_dividend"),
+        "{conflict_log}"
+    );
+
+    let mut verify_store = tempfile::tempdir()?;
+    let clean = run_funding_symbol(
+        verify_store.path(),
+        "GOOGLUSDT",
+        sep1,
+        sep30,
+        "GOOGLUSDT-fundingRate-2026-09.zip",
+        &csv,
+    )?;
+    assert!(clean.ok(), "{clean}");
+    let clean_sep4 = store::fact_path(verify_store.path(), "funding-rate", "GOOGLUSDT", sep4);
+    let mut clean_rows =
+        store::load_funding(verify_store.path(), "funding-rate", "GOOGLUSDT", sep4)?;
+    clean_rows[1].rate = Ratio::from_ticks(clean_rows[1].rate.ticks() - 1);
+    std::fs::remove_file(&clean_sep4)?;
+    store::upsert_funding(verify_store.path(), "funding-rate", clean_rows)?;
+    let bad_verify = run::verify(verify_store.path(), &VerifyFilter::all())?;
+    assert!(!bad_verify.ok(), "{bad_verify}");
+    assert!(
+        bad_verify
+            .fault_lines
+            .iter()
+            .any(|line| line == "conflict funding-rate/GOOGLUSDT/2026-09-04 1788480001000000"),
+        "{bad_verify:?}"
+    );
+
+    verify_store = tempfile::tempdir()?;
+    let clean2 = run_funding_symbol(
+        verify_store.path(),
+        "GOOGLUSDT",
+        sep1,
+        sep30,
+        "GOOGLUSDT-fundingRate-2026-09.zip",
+        &csv,
+    )?;
+    assert!(clean2.ok(), "{clean2}");
+    let clean2_sep4 = store::fact_path(verify_store.path(), "funding-rate", "GOOGLUSDT", sep4);
+    let mut remaining =
+        store::load_funding(verify_store.path(), "funding-rate", "GOOGLUSDT", sep4)?;
+    remaining.retain(|row| row.settlement_kind() != Ok(FundingSettlementKind::SpecialDividend));
+    std::fs::remove_file(&clean2_sep4)?;
+    store::upsert_funding(verify_store.path(), "funding-rate", remaining)?;
+    let missing_verify = run::verify(verify_store.path(), &VerifyFilter::all())?;
+    assert!(!missing_verify.ok(), "{missing_verify}");
+    assert!(
+        missing_verify
+            .fault_lines
+            .iter()
+            .any(|line| line
+                == "missing parquet row funding-rate/GOOGLUSDT/2026-09-04 1788480001000000"),
+        "{missing_verify:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn sol_2022_11_four_hour_funding_interval_stays_rejected() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let nov1 = day(2022, 11, 1)?;
+    let nov30 = day(2022, 11, 30)?;
+    let csv = "\
+calc_time,funding_interval_hours,last_funding_rate
+1667260800000,8,0.00010000
+1667275200000,4,-0.00050000
+";
+    let summary = run_funding_symbol(
+        dir.path(),
+        "SOLUSDT",
+        nov1,
+        nov30,
+        "SOLUSDT-fundingRate-2022-11.zip",
+        csv,
+    )?;
+    assert!(!summary.ok(), "{summary}");
+    assert_eq!(summary.rows_inserted, 0, "{summary}");
+    assert!(summary.faults > 0, "{summary}");
+    assert!(
+        summary
+            .first_fault
+            .as_deref()
+            .is_some_and(|fault| fault.contains("funding_interval")),
+        "{summary}"
+    );
+    assert!(!store::fact_path(dir.path(), "funding-rate", "SOLUSDT", nov1).exists());
+    Ok(())
+}
+
+#[test]
+fn real_dev_tradfi_dividend_archives_ingest_and_verify() -> Result<(), Box<dyn std::error::Error>> {
+    use parangsae_collector::vision::{unzip_csv, FundingSettlementKind};
+
+    let raw_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/ts_arena/raw");
+    let cases = [
+        (
+            "GOOGLUSDT",
+            "fund_GOOGLUSDT_2026-09.zip",
+            "GOOGLUSDT-fundingRate-2026-09.zip",
+            day(2026, 9, 1)?,
+            day(2026, 9, 30)?,
+            day(2026, 9, 4)?,
+            95u64,
+            -64_104i64,
+        ),
+        (
+            "NVDAUSDT",
+            "fund_NVDAUSDT_2026-09.zip",
+            "NVDAUSDT-fundingRate-2026-09.zip",
+            day(2026, 9, 1)?,
+            day(2026, 9, 30)?,
+            day(2026, 9, 10)?,
+            95u64,
+            -111_667i64,
+        ),
+        (
+            "MUUSDT",
+            "fund_MUUSDT_2026-10.zip",
+            "MUUSDT-fundingRate-2026-10.zip",
+            day(2026, 10, 1)?,
+            day(2026, 10, 31)?,
+            day(2026, 10, 14)?,
+            98u64,
+            -15_680i64,
+        ),
+    ];
+
+    for (symbol, local_zip, archive_name, from, to, div_day, expected_rows, expected_div_ticks) in
+        cases
+    {
+        let zip_path = raw_dir.join(local_zip);
+        if !zip_path.exists() {
+            continue;
+        }
+        let raw_bytes = std::fs::read(&zip_path)?;
+        let csv = unzip_csv(&raw_bytes)?;
+        let dir = tempfile::tempdir()?;
+        let summary = run_funding_symbol(dir.path(), symbol, from, to, archive_name, &csv)?;
+        assert!(summary.ok(), "{symbol}: {summary}");
+        assert_eq!(summary.rows_inserted, expected_rows, "{symbol}: {summary}");
+        assert_eq!(summary.gaps, 0, "{symbol}: {summary}");
+        assert_eq!(summary.conflicts, 0, "{symbol}: {summary}");
+        assert_eq!(summary.faults, 0, "{symbol}: {summary}");
+
+        let replay = run_funding_symbol(dir.path(), symbol, from, to, archive_name, &csv)?;
+        assert!(replay.ok(), "{symbol} replay: {replay}");
+        assert_eq!(replay.rows_inserted, 0, "{symbol} replay: {replay}");
+        assert_eq!(
+            replay.rows_unchanged, expected_rows,
+            "{symbol} replay: {replay}"
+        );
+
+        let verified = run::verify(dir.path(), &VerifyFilter::all())?;
+        assert!(verified.ok(), "{symbol} verify: {verified}");
+        assert_eq!(verified.summary.gaps, 0, "{symbol} verify: {verified}");
+        assert_eq!(verified.summary.faults, 0, "{symbol} verify: {verified}");
+
+        let div_rows = store::load_funding(dir.path(), "funding-rate", symbol, div_day)?;
+        let dividend = div_rows
+            .iter()
+            .find(|row| row.settlement_kind() == Ok(FundingSettlementKind::SpecialDividend))
+            .ok_or_else(|| format!("{symbol} missing SpecialDividend on {div_day}"))?;
+        assert_eq!(dividend.rate.ticks(), expected_div_ticks, "{symbol}");
+    }
+    Ok(())
+}
