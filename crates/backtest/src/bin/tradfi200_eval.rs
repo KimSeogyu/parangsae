@@ -3094,9 +3094,9 @@ mod tests {
 
         // 1. All 9 xsec_rank_ticks slots are populated for every symbol.
         for (i, snap) in snaps.iter().enumerate() {
-            for slot in 0..9 {
+            for (slot, rank) in snap.xsec_rank_ticks.iter().enumerate() {
                 assert!(
-                    snap.xsec_rank_ticks[slot].is_some(),
+                    rank.is_some(),
                     "symbol {i} slot {slot} must be populated on day {d_idx}"
                 );
             }
@@ -3271,9 +3271,15 @@ mod tests {
         let cutoff_day = 40usize;
         let cutoff_close_us = BASE_DAY_US + (cutoff_day as i64 + 1) * DAY_US;
         for (i, st) in mutated.iter_mut().enumerate() {
-            for d in (cutoff_day + 1)..70 {
+            for (d, bar) in st
+                .bars_d1
+                .iter_mut()
+                .enumerate()
+                .take(70)
+                .skip(cutoff_day + 1)
+            {
                 let shocked = if i.is_multiple_of(2) { 450.0 } else { 15.0 };
-                st.bars_d1[d] = mk_d1_bar(
+                *bar = mk_d1_bar(
                     d as i64,
                     shocked * 0.95,
                     shocked * 1.15,
