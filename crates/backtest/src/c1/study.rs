@@ -8,11 +8,11 @@ use super::admission::{
 };
 use super::metrics::{selection_statistics, series_metrics, SelectionStatistics, SeriesMetrics};
 use super::report::{replay_diagnostic, ReplayResult};
-use super::sizing::Scenario;
+use super::sizing::{Scenario, INITIAL_TOTAL_CASH};
 use crate::c1_source::C1SourceView;
 use crate::canon::{json_string, sha256_hex};
 use crate::trial_log::{trial_id, StartRecord, TrialLog, TrialRoleKind, TrialRoleMetadata};
-use crate::UtcRange;
+use crate::{fold_schedule, Fold, ScheduleSpec, UtcDate, UtcRange};
 use parangsae_core::UtcMicros;
 use parangsae_strategies::c1::C1MaxHold;
 use serde::Serialize;
@@ -21,6 +21,8 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+
+pub(super) const RUNTIME_SETTINGS_JSON: &str = include_str!("runtime-settings.json");
 
 #[derive(Debug)]
 struct StudyFailure(String);
@@ -39,18 +41,6 @@ struct FinalizedBatch {
     snapshot: c1_report_custody::Snapshot,
 }
 
-impl FinalizedBatch {
-    fn payload(&self) -> &BatchEvidence {
-        &self.payload
-    }
-    fn status(&self) -> &c1_report_custody::FinalizationStatus<ReportAck, ReportFailure> {
-        &self.status
-    }
-    fn snapshot(&self) -> &c1_report_custody::Snapshot {
-        &self.snapshot
-    }
-}
-
 struct ReportWriter<F>(Option<F>);
 
 impl<F: FnOnce(&BatchEvidence) -> Result<ReportAck, ReportFailure>> c1_report_domain::SyncPorts
@@ -62,9 +52,11 @@ impl<F: FnOnce(&BatchEvidence) -> Result<ReportAck, ReportFailure>> c1_report_do
     type Port0Error = ReportFailure;
 
     fn writer(&mut self, payload: &BatchEvidence, _: ()) -> Result<ReportAck, ReportFailure> {
-        self.0
+        let writer = self
+            .0
             .take()
-            .expect("report writer can be called only once")(payload)
+            .ok_or_else(|| StudyFailure("report writer can be called only once".to_owned()))?;
+        writer(payload)
     }
 }
 
@@ -142,7 +134,7 @@ impl C1BatchError {
                 "handoff_meaning":"write_and_flush_only_not_crash_durability",
             }),
             BatchFailure::Finalized(finalized) => {
-                let report_status = match finalized.status() {
+                let report_status = match &finalized.status {
                     FinalizationStatus::Refused(error) => json!({
                         "kind":"refused", "transition_error":format!("{error:?}"),
                         "writer_invoked":false, "whole_report_acknowledged":false,
@@ -155,8 +147,8 @@ impl C1BatchError {
                 };
                 json!({
                     "schema":"parangsae-c1-failure-handoff-v1",
-                    "batch":finalized.payload().diagnostic(),
-                    "report_status":report_status,"custody_snapshot":finalized.snapshot(),
+                    "batch":finalized.payload.diagnostic(),
+                    "report_status":report_status,"custody_snapshot":&finalized.snapshot,
                     "handoff_meaning":"write_and_flush_only_not_crash_durability",
                 })
             }
@@ -185,10 +177,10 @@ impl std::fmt::Display for C1BatchError {
         match &self.failure {
             BatchFailure::Entry { error, .. } => error.fmt(f),
             BatchFailure::Finalized(finalized) => {
-                if let Some(error) = &finalized.payload().original_failure {
+                if let Some(error) = &finalized.payload.original_failure {
                     write!(f, "execution: {error}; ")?;
                 }
-                match finalized.status() {
+                match &finalized.status {
                     FinalizationStatus::Refused(error) => {
                         write!(f, "report admission refused: {error:?}")
                     }
@@ -560,10 +552,10 @@ fn execute_batch(batch: &mut BatchEvidence, request: &C1BatchRequest) -> Result<
     let admitted = &batch.admitted;
     let source = C1SourceView::load_exact(&admitted.source_manifest)
         .map_err(|error| StudyFailure(format!("source admission: {error:?}")))?;
-    let folds = schedule().map_err(|error| StudyFailure(error.to_string()))?;
+    let folds = &admitted.folds;
     let log = TrialLog::new(&admitted.ledger);
     let mut training = Vec::with_capacity(15);
-    for fold in &folds {
+    for fold in folds {
         let mut columns = Vec::with_capacity(2);
         let mut scores = [None, None];
         for (grid, hold) in [C1MaxHold::Hours168, C1MaxHold::Hours336]
@@ -668,8 +660,8 @@ fn finalize_batch(
         status,
         snapshot,
     };
-    if finalized.payload().original_failure.is_none()
-        && matches!(finalized.status(), FinalizationStatus::Completed(Ok(_)))
+    if finalized.payload.original_failure.is_none()
+        && matches!(finalized.status, FinalizationStatus::Completed(Ok(_)))
     {
         Ok(())
     } else {
@@ -844,8 +836,8 @@ fn write_outputs_with(
     let fatal = batch.original_failure.as_deref();
     let common = json!({"study_id":admitted.inputs.study_id.0,"attempt":4_u64,"pin":admitted.pin,"prereg":admitted.prereg_identity});
     let diagnostics: Vec<_> = units.iter().map(Unit::diagnostic).collect();
-    let policy_windows = policy_windows(units)?;
-    let report_schedule = schedule().map_err(|error| StudyFailure(error.to_string()))?;
+    let report_schedule = &admitted.folds;
+    let policy_windows = policy_windows(units, report_schedule)?;
     let failed_role = units.iter().rev().find_map(|unit| {
         unit.complete()
             .is_err()
@@ -1021,9 +1013,8 @@ fn write_outputs_with(
     Ok(ack)
 }
 
-fn policy_windows(units: &[Unit]) -> Result<Vec<Value>, StudyFailure> {
+fn policy_windows(units: &[Unit], folds: &[Fold]) -> Result<Vec<Value>, StudyFailure> {
     use parangsae_sim::Cash;
-    let folds = schedule().map_err(|error| StudyFailure(error.to_string()))?;
     let mut rows = Vec::new();
     for unit in units
         .iter()
@@ -1032,7 +1023,7 @@ fn policy_windows(units: &[Unit]) -> Result<Vec<Value>, StudyFailure> {
         let Ok((run, _)) = unit.complete() else {
             continue;
         };
-        for fold in &folds {
+        for fold in folds {
             let from = usize::try_from(
                 (fold.test.start.micros() - unit.range.start.micros()) / 86_400_000_000_i64,
             )
@@ -1051,7 +1042,7 @@ fn policy_windows(units: &[Unit]) -> Result<Vec<Value>, StudyFailure> {
                 .get(from..end)
                 .ok_or_else(|| StudyFailure("policy report window is incomplete".to_owned()))?;
             let opening = if from == 0 {
-                100_000_000_000_000_i64
+                INITIAL_TOTAL_CASH
             } else {
                 run.daily[from - 1].equity
             };
@@ -1080,8 +1071,6 @@ fn policy_windows(units: &[Unit]) -> Result<Vec<Value>, StudyFailure> {
     }
     Ok(rows)
 }
-use crate::{fold_schedule, Fold, ScheduleSpec, UtcDate};
-
 pub(super) fn schedule() -> Result<Vec<Fold>, C1AdmissionError> {
     let date = |text| UtcDate::parse(text).ok_or_else(|| refusal("native calendar date"));
     fold_schedule(&ScheduleSpec {
@@ -1104,13 +1093,11 @@ fn refusal(path: &str) -> C1AdmissionError {
     }
 }
 
-pub(super) fn validate_runtime_settings(actual: &Value) -> Result<(), C1AdmissionError> {
+pub(super) fn validate_runtime_settings(actual: &Value) -> Result<Vec<Fold>, C1AdmissionError> {
     // This binds the selected native profile; parsing this data grants no run permission.
     // Source profile names/calendars have one separate Data-owned validator.
-    let expected: Value = serde_json::from_str(include_str!(
-        "../../tests/fixtures/c1/runtime-settings.json"
-    ))
-    .map_err(|_| refusal("compiled native profile"))?;
+    let expected: Value = serde_json::from_str(RUNTIME_SETTINGS_JSON)
+        .map_err(|_| refusal("compiled native profile"))?;
     let expected_fields = expected
         .as_object()
         .ok_or_else(|| refusal("native profile"))?;
@@ -1142,7 +1129,7 @@ pub(super) fn validate_runtime_settings(actual: &Value) -> Result<(), C1Admissio
     if declared.len() != native.len() {
         return Err(refusal("folds.schedule count"));
     }
-    for (row, fold) in declared.iter().zip(native) {
+    for (row, fold) in declared.iter().zip(&native) {
         let expected = json!({
             "fold": fold.index,
             "test_days": (fold.test.end.micros() - fold.test.start.micros()) / 86_400_000_000_i64,
@@ -1159,7 +1146,7 @@ pub(super) fn validate_runtime_settings(actual: &Value) -> Result<(), C1Admissio
             }
         }
     }
-    Ok(())
+    Ok(native)
 }
 
 #[cfg(test)]
@@ -1427,10 +1414,7 @@ mod tests {
             .create_new(true)
             .open(&ledger)
             .unwrap();
-        let settings: Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/c1/runtime-settings.json"
-        ))
-        .unwrap();
+        let settings: Value = serde_json::from_str(RUNTIME_SETTINGS_JSON).unwrap();
         let roles:Vec<Value>=["TRAIN_MAX168","TRAIN_MAX336","OOS_HEADLINE","OOS_HIGHER_PERP_FEE","OOS_SLIPPAGE_STRESS"].into_iter().enumerate()
             .map(|(index,role)|json!({"role":role,"config_id":format!("{index:x}").repeat(64),"config_preimage":{}})).collect();
         // Synthetic report binding only. It is never offered as admitted market input.
@@ -1441,6 +1425,7 @@ mod tests {
             "source_manifest":{"path":"c1-source-manifest.json","sha256":"c".repeat(64)},"contracts":[],"objects":[],"pinned_root_expected":"d".repeat(64)})).unwrap();
         let admitted = AdmittedC1 {
             inputs,
+            folds: schedule().unwrap(),
             pin: "d".repeat(64),
             prereg_identity: ArtifactRef {
                 path: "synthetic-prereg.md".to_owned(),
@@ -1553,13 +1538,13 @@ mod tests {
         let BatchFailure::Finalized(owner) = error.failure else {
             panic!("the owning report error must return the actual batch");
         };
-        assert_eq!(owner.payload().units[0].diagnostic(), completed);
+        assert_eq!(owner.payload.units[0].diagnostic(), completed);
         assert_eq!(
-            owner.payload().original_failure.as_deref(),
+            owner.payload.original_failure.as_deref(),
             Some("synthetic original execution cause")
         );
-        assert_eq!(owner.payload().selected, vec![Some(C1MaxHold::Hours168)]);
-        let c1_report_custody::FinalizationStatus::Completed(Err(report)) = owner.status() else {
+        assert_eq!(owner.payload.selected, vec![Some(C1MaxHold::Hours168)]);
+        let c1_report_custody::FinalizationStatus::Completed(Err(report)) = &owner.status else {
             panic!("the actual failed writer result must remain separate");
         };
         assert_eq!(report.stage, ReportStage::Open);
@@ -1680,10 +1665,7 @@ mod tests {
 
     #[test]
     fn fixed_mark_registry_keys_match_the_declared_utc_day() {
-        let value: Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/c1/runtime-settings.json"
-        ))
-        .unwrap();
+        let value: Value = serde_json::from_str(RUNTIME_SETTINGS_JSON).unwrap();
         crate::c1_source::validate_source_settings(&value["sources"]).unwrap();
         for key in value["sources"]["perp_mark_gap_keys_us"]
             .as_array()
@@ -1698,10 +1680,7 @@ mod tests {
 
     #[test]
     fn actual_selected_settings_and_calendar_match_the_native_binding() {
-        let value: Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/c1/runtime-settings.json"
-        ))
-        .unwrap();
+        let value: Value = serde_json::from_str(RUNTIME_SETTINGS_JSON).unwrap();
         validate_runtime_settings(&value).unwrap();
         let folds = schedule().unwrap();
         assert_eq!(folds.len(), 15);
@@ -1721,11 +1700,22 @@ mod tests {
     }
 
     #[test]
+    fn report_writer_returns_preparation_error_if_invoked_twice() {
+        use c1_report_domain::SyncPorts;
+        let (_directory, admitted, request, _) = synthetic_report_batch();
+        let batch = BatchEvidence::new(admitted, request);
+        let mut writer = ReportWriter(Some(|_: &BatchEvidence| Ok(ReportAck::default())));
+        assert!(writer.writer(&batch, ()).is_ok());
+        let error = writer.writer(&batch, ()).unwrap_err();
+        assert_eq!(error.stage, ReportStage::Prepare);
+        assert!(error
+            .to_string()
+            .contains("report writer can be called only once"));
+    }
+
+    #[test]
     fn self_consistent_hashes_cannot_change_runtime_capital_costs_or_calendar() {
-        let original: Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/c1/runtime-settings.json"
-        ))
-        .unwrap();
+        let original: Value = serde_json::from_str(RUNTIME_SETTINGS_JSON).unwrap();
         for path in [
             "/capital/initial_total_cash_ticks",
             "/risk/session_loss_bps_of_original_C0",

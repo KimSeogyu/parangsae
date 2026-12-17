@@ -10,15 +10,19 @@ use std::path::{Component, Path, PathBuf};
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
-use crate::canon::{json_string, sha256_hex};
+use crate::c1_source::{
+    canonical_data_path, is_independent_readonly_file, open_and_hash_checked, C1DataRole,
+    FileIdentity, OpenCheckedError, SourceManifest, OVERLAY_DAY, SOURCE_MANIFEST_NAME,
+    SOURCE_MANIFEST_SCHEMA, SOURCE_SYMBOL,
+};
+use crate::canon::{is_lower_hex64, json_string, sha256_hex, sync_parent};
 use crate::date::UtcDate;
+use crate::Fold;
 
 const START: i64 = 1_608_249_600_000_000;
 const END: i64 = 1_759_276_800_000_000;
 const LIMIT: u64 = 16 * 1024 * 1024;
-const CATALOG: &str = "c1-source-manifest.json";
 const PREREG: &str = "research/prereg/2026-10-24-c1-positive-funding-carry.md";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,11 +76,7 @@ pub(super) struct Hash64(pub String);
 impl<'de> Deserialize<'de> for Hash64 {
     fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         let value = String::deserialize(d)?;
-        if value.len() != 64
-            || !value
-                .bytes()
-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        {
+        if !is_lower_hex64(&value) {
             return Err(de::Error::custom("64 lowercase hex characters required"));
         }
         Ok(Self(value))
@@ -196,6 +196,19 @@ pub(super) enum C1InputKind {
     Contract,
 }
 
+impl From<C1DataRole> for C1InputKind {
+    fn from(role: C1DataRole) -> Self {
+        match role {
+            C1DataRole::SpotTrade => Self::SpotTrade,
+            C1DataRole::UmTrade => Self::UmTrade,
+            C1DataRole::PerpMark => Self::PerpMark,
+            C1DataRole::Funding => Self::Funding,
+            C1DataRole::SpotStatus => Self::SpotStatus,
+            C1DataRole::UmResolution => Self::UmResolution,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct C1PinnedObject {
@@ -231,34 +244,13 @@ pub(super) struct C1Inputs {
 #[derive(Debug)]
 pub(super) struct AdmittedC1 {
     pub inputs: C1Inputs,
+    pub folds: Vec<Fold>,
     pub pin: String,
     pub prereg_identity: ArtifactRef,
     pub source_manifest: PathBuf,
     pub out: PathBuf,
     pub ledger: PathBuf,
     pub _ledger_file: File,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SourceObject {
-    path: String,
-    sha256: Hash64,
-    role: C1InputKind,
-    date: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SourceManifest {
-    schema: String,
-    source_start_us: i64,
-    source_end_us_exclusive: i64,
-    symbol: String,
-    source_policy_id: String,
-    daily_rebuilt_days: Vec<String>,
-    spot_status_days: Vec<String>,
-    data_objects: Vec<SourceObject>,
 }
 
 fn canonical_id(value: &Value) -> String {
@@ -351,36 +343,9 @@ fn walk(path: &Path, missing_ok: bool) -> Result<Option<Metadata>> {
     Ok(last)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct FileIdentity {
-    dev: u64,
-    ino: u64,
-    len: u64,
-    mode: u32,
-    nlink: u64,
-    mtime: i64,
-    mtime_ns: i64,
-    ctime: i64,
-    ctime_ns: i64,
-}
-
-fn identity(meta: &Metadata) -> FileIdentity {
-    FileIdentity {
-        dev: meta.dev(),
-        ino: meta.ino(),
-        len: meta.len(),
-        mode: meta.mode(),
-        nlink: meta.nlink(),
-        mtime: meta.mtime(),
-        mtime_ns: meta.mtime_nsec(),
-        ctime: meta.ctime(),
-        ctime_ns: meta.ctime_nsec(),
-    }
-}
-
 fn readonly_file(path: &Path, meta: &Metadata) -> Result<()> {
     require(
-        meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o222 == 0,
+        is_independent_readonly_file(meta),
         "SNAPSHOT_FILE",
         path.display().to_string(),
     )
@@ -393,9 +358,10 @@ fn checked_read(path: &Path, expected: &Metadata, limit: u64) -> Result<Vec<u8>>
         "METADATA_SIZE",
         path.display().to_string(),
     )?;
+    let expected_id = FileIdentity::from_metadata(expected);
     let mut file = File::open(path).map_err(io)?;
     require(
-        identity(&file.metadata().map_err(io)?) == identity(expected),
+        FileIdentity::from_metadata(&file.metadata().map_err(io)?) == expected_id,
         "FILE_CHANGED",
         path.display().to_string(),
     )?;
@@ -410,13 +376,13 @@ fn checked_read(path: &Path, expected: &Metadata, limit: u64) -> Result<Vec<u8>>
         path.display().to_string(),
     )?;
     require(
-        identity(&file.metadata().map_err(io)?) == identity(expected),
+        FileIdentity::from_metadata(&file.metadata().map_err(io)?) == expected_id,
         "FILE_CHANGED",
         path.display().to_string(),
     )?;
     let after = walk(path, false)?.ok_or_else(|| refuse("FILE_CHANGED", "missing"))?;
     require(
-        identity(&after) == identity(expected),
+        FileIdentity::from_metadata(&after) == expected_id,
         "FILE_CHANGED",
         path.display().to_string(),
     )?;
@@ -497,48 +463,34 @@ fn data_names(selection: &C1SourceSelection) -> Result<DataNames> {
     )
     .map_err(|error| refuse("SOURCE_PROFILE", format!("{error:?}")))?;
     let mut result = BTreeMap::new();
+    let mut insert = |role: C1DataRole, date: String| -> Result<()> {
+        let path = canonical_data_path(role, &date)
+            .ok_or_else(|| refuse("SOURCE_PROFILE", "canonical data path"))?;
+        result.insert(path, (C1InputKind::from(role), date));
+        Ok(())
+    };
     let mut day =
         UtcDate::parse("2020-12-18").ok_or_else(|| refuse("SOURCE_PROFILE", "start date"))?;
     while day.start_us().micros() < END {
         let date = day.to_string();
-        for (prefix, kind) in [
-            ("parquet/um-kline", C1InputKind::UmTrade),
-            ("parquet/mark-price-kline", C1InputKind::PerpMark),
-            (
-                "runs/funding-4db8a75/parquet/funding-rate",
-                C1InputKind::Funding,
-            ),
+        for role in [
+            C1DataRole::UmTrade,
+            C1DataRole::PerpMark,
+            C1DataRole::Funding,
+            C1DataRole::SpotTrade,
         ] {
-            result.insert(
-                format!("{prefix}/symbol=BTCUSDT/date={date}/part.parquet"),
-                (kind, date.clone()),
-            );
+            insert(role, date.clone())?;
         }
-        let prefix = if selection.daily_rebuilt_days.contains(&date) {
-            "research/c1/spot-valid"
-        } else {
-            "parquet/spot-kline"
-        };
-        result.insert(
-            format!("{prefix}/symbol=BTCUSDT/date={date}/part.parquet"),
-            (C1InputKind::SpotTrade, date),
-        );
         day = day.next();
     }
     for date in &selection.spot_status_days {
-        result.insert(
-            format!("research/c1/spot-status/symbol=BTCUSDT/date={date}/status.jsonl"),
-            (C1InputKind::SpotStatus, date.clone()),
-        );
+        insert(C1DataRole::SpotStatus, date.clone())?;
     }
-    result.insert(
-        "runs/resolutions/um-kline-2023-11-10.parquet".to_owned(),
-        (C1InputKind::UmResolution, "2023-11-10".to_owned()),
-    );
+    insert(C1DataRole::UmResolution, OVERLAY_DAY.to_owned())?;
     Ok(result)
 }
 
-fn validate_metadata(inputs: &C1Inputs) -> Result<DataNames> {
+fn validate_metadata(inputs: &C1Inputs) -> Result<(DataNames, Vec<Fold>)> {
     require(
         inputs.schema == "parangsae-c1-inputs-v1" && inputs.protocol_version == "C1-2026-10-24-v1",
         "SCHEMA",
@@ -550,7 +502,7 @@ fn validate_metadata(inputs: &C1Inputs) -> Result<DataNames> {
         "STUDY_ID",
         "canonical settings differ",
     )?;
-    super::study::validate_runtime_settings(&inputs.settings.0)?;
+    let folds = super::study::validate_runtime_settings(&inputs.settings.0)?;
     require(
         inputs.settings.0.pointer("/scope/family") == Some(&json!("C1"))
             && inputs.settings.0.pointer("/scope/development_start_us") == Some(&json!(START))
@@ -582,7 +534,7 @@ fn validate_metadata(inputs: &C1Inputs) -> Result<DataNames> {
         )?;
     }
     require(
-        inputs.source_manifest.path == CATALOG,
+        inputs.source_manifest.path == SOURCE_MANIFEST_NAME,
         "SOURCE_MANIFEST",
         "fixed root catalog required",
     )?;
@@ -659,7 +611,7 @@ fn validate_metadata(inputs: &C1Inputs) -> Result<DataNames> {
         "PIN_MISMATCH",
         "declared portable pin differs",
     )?;
-    Ok(data)
+    Ok((data, folds))
 }
 
 fn pin_from_declared(inputs: &C1Inputs) -> String {
@@ -747,10 +699,10 @@ fn inventory(root: &Path, allowed: &BTreeSet<String>) -> Result<BTreeMap<String,
 fn validate_catalog(catalog: &SourceManifest, inputs: &C1Inputs, data: &DataNames) -> Result<()> {
     let selected = &inputs.source_selection;
     require(
-        catalog.schema == "parangsae-c1-source-manifest-v1"
+        catalog.schema == SOURCE_MANIFEST_SCHEMA
             && catalog.source_start_us == START
             && catalog.source_end_us_exclusive == END
-            && catalog.symbol == "BTCUSDT"
+            && catalog.symbol == SOURCE_SYMBOL
             && catalog.source_policy_id == selected.source_policy_id
             && catalog.daily_rebuilt_days == selected.daily_rebuilt_days
             && catalog.spot_status_days == selected.spot_status_days,
@@ -765,6 +717,11 @@ fn validate_catalog(catalog: &SourceManifest, inputs: &C1Inputs, data: &DataName
     let objects: BTreeMap<_, _> = inputs.objects.iter().map(|o| (&o.path, o)).collect();
     let mut seen = BTreeSet::new();
     for row in &catalog.data_objects {
+        require(
+            is_lower_hex64(&row.sha256),
+            "SCHEMA",
+            "64 lowercase hex characters required",
+        )?;
         logical(&row.path)?;
         require(seen.insert(&row.path), "DUPLICATE_PATH", &row.path)?;
         let expected = data
@@ -773,10 +730,11 @@ fn validate_catalog(catalog: &SourceManifest, inputs: &C1Inputs, data: &DataName
         let full = objects
             .get(&row.path)
             .ok_or_else(|| refuse("SOURCE_MANIFEST", &row.path))?;
+        let role = C1InputKind::from(row.role);
         require(
-            expected == &(row.role, row.date.clone())
-                && row.sha256 == full.sha256
-                && row.role == full.kind,
+            expected == &(role, row.date.clone())
+                && row.sha256 == full.sha256.0
+                && role == full.kind,
             "SOURCE_MANIFEST",
             &row.path,
         )?;
@@ -785,38 +743,20 @@ fn validate_catalog(catalog: &SourceManifest, inputs: &C1Inputs, data: &DataName
 }
 
 fn hash_checked(path: &Path, expected: &Metadata) -> Result<String> {
-    let mut file = File::open(path).map_err(io)?;
-    require(
-        identity(&file.metadata().map_err(io)?) == identity(expected),
-        "FILE_CHANGED",
-        path.display().to_string(),
-    )?;
-    let mut sha = Sha256::new();
-    let mut buffer = [0u8; 8192];
-    loop {
-        let count = file.read(&mut buffer).map_err(io)?;
-        if count == 0 {
-            break;
-        }
-        sha.update(&buffer[..count]);
-    }
-    require(
-        identity(&file.metadata().map_err(io)?) == identity(expected),
-        "FILE_CHANGED",
-        path.display().to_string(),
-    )?;
+    let expected_id = FileIdentity::from_metadata(expected);
+    let (_file, digest) =
+        open_and_hash_checked(path, &expected_id).map_err(|error| match error {
+            OpenCheckedError::Io(e) => io(e),
+            OpenCheckedError::IdentityChanged => refuse("FILE_CHANGED", path.display().to_string()),
+        })?;
     let after =
         walk(path, false)?.ok_or_else(|| refuse("FILE_CHANGED", "missing snapshot member"))?;
     require(
-        identity(&after) == identity(expected),
+        FileIdentity::from_metadata(&after) == expected_id,
         "FILE_CHANGED",
         path.display().to_string(),
     )?;
-    Ok(sha
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(digest)
 }
 
 pub(super) fn admit(request: &C1BatchRequest) -> Result<AdmittedC1> {
@@ -854,7 +794,7 @@ pub(super) fn admit(request: &C1BatchRequest) -> Result<AdmittedC1> {
         walk(&request.inputs, false)?.ok_or_else(|| refuse("PATH", "missing input control"))?;
     let control_bytes = checked_read(&request.inputs, &control_meta, LIMIT)?;
     let inputs: C1Inputs = parse(&control_bytes)?;
-    let data = validate_metadata(&inputs)?;
+    let (data, folds) = validate_metadata(&inputs)?;
     let control_name = request
         .inputs
         .file_name()
@@ -874,19 +814,19 @@ pub(super) fn admit(request: &C1BatchRequest) -> Result<AdmittedC1> {
         .collect();
     let before = inventory(&request.data_root, &allowed)?;
     require(
-        identity(
+        FileIdentity::from_metadata(
             before
                 .get(control_name)
                 .ok_or_else(|| refuse("CONTROL", "missing control"))?,
-        ) == identity(&control_meta),
+        ) == FileIdentity::from_metadata(&control_meta),
         "FILE_CHANGED",
         "control changed during metadata admission",
     )?;
-    let source_manifest = request.data_root.join(CATALOG);
+    let source_manifest = request.data_root.join(SOURCE_MANIFEST_NAME);
     let catalog: SourceManifest = parse(&checked_read(
         &source_manifest,
         before
-            .get(CATALOG)
+            .get(SOURCE_MANIFEST_NAME)
             .ok_or_else(|| refuse("SOURCE_MANIFEST", "missing catalog"))?,
         LIMIT,
     )?)?;
@@ -903,9 +843,11 @@ pub(super) fn admit(request: &C1BatchRequest) -> Result<AdmittedC1> {
     }
     let after = inventory(&request.data_root, &allowed)?;
     require(
-        before
-            .iter()
-            .all(|(p, m)| after.get(p).is_some_and(|a| identity(a) == identity(m))),
+        before.iter().all(|(p, m)| {
+            after
+                .get(p)
+                .is_some_and(|a| FileIdentity::from_metadata(a) == FileIdentity::from_metadata(m))
+        }),
         "FILE_CHANGED",
         "snapshot changed while hashing",
     )?;
@@ -916,9 +858,7 @@ pub(super) fn admit(request: &C1BatchRequest) -> Result<AdmittedC1> {
             io(e)
         }
     })?;
-    if let Some(parent) = request.out.parent() {
-        File::open(parent).and_then(|f| f.sync_all()).map_err(io)?;
-    }
+    sync_parent(&request.out).map_err(io)?;
     let ledger_file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -934,16 +874,13 @@ pub(super) fn admit(request: &C1BatchRequest) -> Result<AdmittedC1> {
             }
         })?;
     ledger_file.sync_all().map_err(io)?;
-    File::open(&request.out)
-        .and_then(|f| f.sync_all())
-        .map_err(io)?;
-    if let Some(parent) = request.out.parent() {
-        File::open(parent).and_then(|f| f.sync_all()).map_err(io)?;
-    }
+    sync_parent(&request.ledger).map_err(io)?;
+    sync_parent(&request.out).map_err(io)?;
     Ok(AdmittedC1 {
         pin: inputs.pinned_root_expected.0.clone(),
         prereg_identity: inputs.prereg.clone(),
         inputs,
+        folds,
         source_manifest,
         out: request.out.clone(),
         ledger: request.ledger.clone(),
@@ -962,10 +899,8 @@ mod tests {
     }
 
     fn fixture_inputs() -> C1Inputs {
-        let settings: Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/c1/runtime-settings.json"
-        ))
-        .unwrap();
+        let settings: Value =
+            serde_json::from_str(super::super::study::RUNTIME_SETTINGS_JSON).unwrap();
         let sources = &settings["sources"];
         let selection = C1SourceSelection {
             source_policy_id: sources["source_policy_id"].as_str().unwrap().to_owned(),
@@ -1043,7 +978,7 @@ mod tests {
             roles,
             source_selection: selection,
             source_manifest: ArtifactRef {
-                path: CATALOG.to_owned(),
+                path: SOURCE_MANIFEST_NAME.to_owned(),
                 sha256: hash(b"x"),
             },
             contracts: vec![ArtifactRef {
@@ -1153,7 +1088,7 @@ mod tests {
             let mut inputs = fixture_inputs();
             let data = data_names(&inputs.source_selection).unwrap();
             let rows: Vec<_> = data.iter().map(|(path, (role, date))| json!({"path":path,"sha256":hash(b"x"),"role":role,"date":date})).collect();
-            let catalog = serde_json::to_vec(&json!({"schema":"parangsae-c1-source-manifest-v1", "source_start_us":START,"source_end_us_exclusive":END,"symbol":"BTCUSDT","source_policy_id":inputs.source_selection.source_policy_id,"daily_rebuilt_days":inputs.source_selection.daily_rebuilt_days,"spot_status_days":inputs.source_selection.spot_status_days,"data_objects":rows})).unwrap();
+            let catalog = serde_json::to_vec(&json!({"schema":SOURCE_MANIFEST_SCHEMA, "source_start_us":START,"source_end_us_exclusive":END,"symbol":SOURCE_SYMBOL,"source_policy_id":inputs.source_selection.source_policy_id,"daily_rebuilt_days":inputs.source_selection.daily_rebuilt_days,"spot_status_days":inputs.source_selection.spot_status_days,"data_objects":rows})).unwrap();
             inputs.source_manifest.sha256 = hash(&catalog);
             for (artifact, kind) in [
                 (&inputs.prereg, C1InputKind::Prereg),
@@ -1173,7 +1108,7 @@ mod tests {
                     fs::create_dir_all(path.parent().unwrap()).unwrap();
                     fs::write(
                         path,
-                        if object.path == CATALOG {
+                        if object.path == SOURCE_MANIFEST_NAME {
                             catalog.as_slice()
                         } else {
                             b"x"
@@ -1235,7 +1170,11 @@ mod tests {
         fixture.write_control();
         assert_eq!(admit(&fixture.request).unwrap_err().code, "CONFIG_ID");
         assert!(!fixture.request.out.exists());
-        assert!(!fixture.request.data_root.join(CATALOG).exists());
+        assert!(!fixture
+            .request
+            .data_root
+            .join(SOURCE_MANIFEST_NAME)
+            .exists());
     }
 
     #[test]
@@ -1247,7 +1186,11 @@ mod tests {
         rebind_settings(&mut fixture.inputs);
         fixture.write_control();
         assert_eq!(admit(&fixture.request).unwrap_err().code, "SOURCE_PROFILE");
-        assert!(!fixture.request.data_root.join(CATALOG).exists());
+        assert!(!fixture
+            .request
+            .data_root
+            .join(SOURCE_MANIFEST_NAME)
+            .exists());
         assert!(!fixture.request.out.exists());
     }
 
@@ -1270,7 +1213,11 @@ mod tests {
                 admit(&fixture.request).unwrap_err().code,
                 "RUNTIME_SETTINGS"
             );
-            assert!(!fixture.request.data_root.join(CATALOG).exists());
+            assert!(!fixture
+                .request
+                .data_root
+                .join(SOURCE_MANIFEST_NAME)
+                .exists());
             assert!(!fixture.request.out.exists());
             assert!(!fixture.request.ledger.exists());
         }
@@ -1290,7 +1237,11 @@ mod tests {
             rebind_settings(&mut fixture.inputs);
             fixture.write_control();
             observed.push(admit(&fixture.request).unwrap_err().code);
-            assert!(!fixture.request.data_root.join(CATALOG).exists());
+            assert!(!fixture
+                .request
+                .data_root
+                .join(SOURCE_MANIFEST_NAME)
+                .exists());
             assert!(!fixture.request.out.exists());
             assert!(!fixture.request.ledger.exists());
         }
@@ -1415,7 +1366,7 @@ mod tests {
         assert_eq!(admitted.prereg_identity, fixture.inputs.prereg);
         assert_eq!(
             admitted.source_manifest,
-            fixture.request.data_root.join(CATALOG)
+            fixture.request.data_root.join(SOURCE_MANIFEST_NAME)
         );
         assert_eq!(
             crate::canon::sha256_file(&admitted.source_manifest).unwrap(),
@@ -1476,7 +1427,7 @@ mod tests {
     fn identity_refusal(world: &mut AdmissionWorld) {
         assert_eq!(world.error.as_ref().unwrap().code, "CONFIG_ID");
         let request = &world.fixture.as_ref().unwrap().request;
-        assert!(!request.data_root.join(CATALOG).exists());
+        assert!(!request.data_root.join(SOURCE_MANIFEST_NAME).exists());
         assert!(!request.out.exists());
     }
 
@@ -1511,7 +1462,7 @@ mod tests {
     fn unsupported_profile_refused(world: &mut AdmissionWorld) {
         assert_eq!(world.error.as_ref().unwrap().code, "SOURCE_PROFILE");
         let request = &world.fixture.as_ref().unwrap().request;
-        assert!(!request.data_root.join(CATALOG).exists());
+        assert!(!request.data_root.join(SOURCE_MANIFEST_NAME).exists());
         assert!(!request.out.exists());
     }
 
@@ -1528,7 +1479,7 @@ mod tests {
     fn unsupported_runtime_refused(world: &mut AdmissionWorld) {
         assert_eq!(world.error.as_ref().unwrap().code, "RUNTIME_SETTINGS");
         let request = &world.fixture.as_ref().unwrap().request;
-        assert!(!request.data_root.join(CATALOG).exists());
+        assert!(!request.data_root.join(SOURCE_MANIFEST_NAME).exists());
         assert!(!request.out.exists());
     }
 

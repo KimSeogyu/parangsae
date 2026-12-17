@@ -7,7 +7,7 @@ use parangsae_execution::carry::*;
 use parangsae_execution::{
     ApprovalTiming, ExecutionConfig, MaxAttempts, Mono, NotFoundAuthority, PositiveMicros,
 };
-use parangsae_sim::carry::{Allocation, CarryAccountState, FeeCharge};
+use parangsae_sim::carry::CarryAccountState;
 use parangsae_sim::Cash;
 use parangsae_strategies::c1::{
     classify_c1_key, evaluate_c1_funding, C1FeatureError, C1FundingEvaluation, C1FundingFeature,
@@ -20,10 +20,12 @@ use crate::c1_source::{
 };
 use crate::{daily_return_tick, UtcDate};
 
-use super::report::{stage, ActorRecord, DailyCapital, ExitReason, PairRecord, ReplayResult};
+use super::report::{
+    fee_charge, stage, ActorRecord, DailyCapital, ExitReason, PairRecord, ReplayResult,
+};
 use super::sizing::{
-    forecast_above_cost, quote_entry, EntryPrices, EntryQuote, EntrySizing, PriceBand, Scenario,
-    SizingError,
+    forecast_above_cost, initial_account_state, initial_allocation, quote_entry, EntryPrices,
+    EntryQuote, EntrySizing, PriceBand, Scenario, SizingError, INITIAL_TOTAL_CASH,
 };
 use super::venue::{consider, Candidate, OrderTerms, RawExecution, VenueError};
 
@@ -37,7 +39,7 @@ const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 const SLOT: i64 = 8 * HOUR;
 const LEGGING: i64 = 600 * 1_000_000;
-const C0: i64 = 100_000_000_000_000;
+const C0: i64 = INITIAL_TOTAL_CASH;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ReplayError {
@@ -1021,10 +1023,7 @@ impl<'a> C1Replay<'a> {
                     }
                     self.command(at, CarryAction::Reconcile(fill.filled_cut()))?;
                     self.pending = None;
-                    let (asset, fee) = match recorded.fee {
-                        FeeCharge::Usdt(value) => ("USDT", value.0),
-                        FeeCharge::Btc(value) => ("BTC", value.ticks()),
-                    };
+                    let (asset, fee) = fee_charge(recorded.fee);
                     let snap = self.snapshot()?.clone();
                     self.record(ActorRecord::Fill {
                         at,
@@ -1225,7 +1224,7 @@ impl<'a> C1Replay<'a> {
         let end = at - MS;
         let account = match &self.observed {
             Some(snap) => snap.account.clone(),
-            None => initial_account()?,
+            None => initial_account_state()?,
         };
         let pending = self.observed.as_ref().map_or(0, |snapshot| {
             snapshot
@@ -1284,24 +1283,6 @@ fn decision(at: i64) -> DecisionTime {
     DecisionTime::from_micros(UtcMicros::from_micros(at))
 }
 
-fn initial_account() -> Result<CarryAccountState, ReplayError> {
-    let zero = Qty::from_ticks(0).map_err(|_| ReplayError::Arithmetic)?;
-    Ok(CarryAccountState {
-        spot_quote: Cash(47_500_000_000_000),
-        spot_btc: zero,
-        perp_wallet: Cash(47_500_000_000_000),
-        perp_short: zero,
-        idle: Cash(5_000_000_000_000),
-        spot_quote_fees: Cash(0),
-        spot_btc_fees: zero,
-        perp_fees: Cash(0),
-        funding_net: Cash(0),
-        realized_perp: Cash(0),
-        perp_entry_cost_scaled: 0,
-        realized_perp_scaled: 0,
-    })
-}
-
 fn session(
     marks: C1Marks,
     scenario: Scenario,
@@ -1325,12 +1306,7 @@ fn session(
     .map_err(|_| ReplayError::Arithmetic)?;
     let capacity = pair_cap.checked_mul(4).ok_or(ReplayError::Arithmetic)?;
     Ok(CarrySession {
-        allocation: Allocation {
-            total: Cash(C0),
-            spot_quote: Cash(47_500_000_000_000),
-            perp_collateral: Cash(47_500_000_000_000),
-            idle: Cash(5_000_000_000_000),
-        },
+        allocation: initial_allocation(),
         fees: scenario.fees(),
         spot_grid: CarryGrid {
             lot: qty(1_000)?,

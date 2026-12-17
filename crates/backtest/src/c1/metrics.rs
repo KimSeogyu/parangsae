@@ -10,10 +10,11 @@ use crate::{daily_return_tick, metrics, stats, UtcRange};
 
 use super::actor::ReplayFailure;
 use super::report::{AccountRecord, ActorRecord, ExitReason, ReplayResult};
+use super::sizing::{initial_account_state, INITIAL_TOTAL_CASH};
 
 const DAY: i64 = 86_400_000_000;
 const MS: i64 = 1_000;
-const C0: i64 = 100_000_000_000_000;
+const C0: i64 = INITIAL_TOTAL_CASH;
 const TRAIN_START: i64 = 1_608_508_800_000_000;
 const OOS_START: i64 = 1_640_131_200_000_000;
 const OOS_END: i64 = 1_759_276_800_000_000;
@@ -343,7 +344,8 @@ fn count_pairs(
         }
     }
     let mut seen = BTreeSet::new();
-    let mut previous_account = initial_account_record();
+    let mut previous_account =
+        AccountRecord::from(&initial_account_state().map_err(|_| MetricError::Reconciliation)?);
     let mut previous_close = start;
     for pair in &result.pairs {
         let at = pair.closed_observed_at.ok_or(MetricError::Pair)?;
@@ -394,23 +396,6 @@ fn count_pairs(
         return Err(MetricError::Reconciliation);
     }
     Ok(())
-}
-
-fn initial_account_record() -> AccountRecord {
-    AccountRecord {
-        spot_quote: 47_500_000_000_000,
-        spot_btc: 0,
-        perp_wallet: 47_500_000_000_000,
-        perp_short: 0,
-        idle: 5_000_000_000_000,
-        spot_quote_fees: 0,
-        spot_btc_fees: 0,
-        perp_fees: 0,
-        funding_net: 0,
-        realized_perp: 0,
-        perp_entry_cost_scaled: "0".into(),
-        realized_perp_scaled: "0".into(),
-    }
 }
 
 pub(super) fn selection_statistics(

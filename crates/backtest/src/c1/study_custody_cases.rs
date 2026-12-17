@@ -209,17 +209,17 @@ fn owned_report_custody_retains_a_real_metrics_refusal_prefix() {
     let BatchFailure::Finalized(owner) = &error.failure else {
         panic!("missing real batch owner");
     };
-    assert_eq!(owner.payload().diagnostic(), expected);
+    assert_eq!(owner.payload.diagnostic(), expected);
     let Outcome::Technical {
         prefix: Some(prefix),
         ..
-    } = &owner.payload().units[1].outcome
+    } = &owner.payload.units[1].outcome
     else {
         panic!("the original technical prefix was lost");
     };
     assert_eq!(prefix.daily.len(), 1);
     assert!(matches!(
-        owner.status(),
+        &owner.status,
         FinalizationStatus::Completed(Err(_))
     ));
 }
@@ -282,7 +282,7 @@ fn assert_retained(value: &Observation) {
     let BatchFailure::Finalized(owner) = &value.error.failure else {
         panic!("the owning error must retain the real finalized batch");
     };
-    let batch = owner.payload();
+    let batch = &owner.payload;
     assert_eq!(batch.diagnostic(), value.expected);
     let (first, metrics) = batch.units[0].complete().unwrap();
     assert_eq!(first.daily.len(), 1);
@@ -301,7 +301,7 @@ fn assert_retained(value: &Observation) {
         std::fs::read(&value.retained_ledger).unwrap(),
         value.ledger_bytes
     );
-    let FinalizationStatus::Completed(outcome) = owner.status() else {
+    let FinalizationStatus::Completed(outcome) = &owner.status else {
         panic!("the actual writer result must drive the generated completion");
     };
     let expected_count = match value.fault {
@@ -426,8 +426,8 @@ fn owned_report_custody_handoff_returns_the_same_owner_on_write_and_flush_failur
         let BatchFailure::Finalized(owner) = retained.failure else {
             panic!("the CLI handoff must not erase the batch owner");
         };
-        assert_eq!(owner.payload().units.len(), 2);
-        assert_eq!(owner.payload().diagnostic(), value.expected);
+        assert_eq!(owner.payload.units.len(), 2);
+        assert_eq!(owner.payload.diagnostic(), value.expected);
     }
 }
 

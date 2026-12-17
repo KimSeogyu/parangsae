@@ -11,6 +11,7 @@ use parangsae_sim::carry::Market;
 use parangsae_sim::{fill_price, SlippageBps};
 
 use super::sizing::PriceBand;
+use crate::c1_source::ceil_to_ms;
 
 const MILLIS: i64 = 1_000;
 const MINUTE: i64 = 60_000_000;
@@ -104,7 +105,7 @@ pub(super) fn consider(
     if raw.open <= terms.dispatched.micros() {
         return Ok(Candidate::Wait(WaitReason::NotForward));
     }
-    let delivery = ceil_ms(raw.source_available)?;
+    let delivery = ceil_to_ms(raw.source_available).map_err(|_| VenueError::Overflow)?;
     if at.micros() < delivery {
         return Ok(Candidate::Wait(WaitReason::NotVisible));
     }
@@ -146,16 +147,6 @@ pub(super) fn consider(
         source,
         expected_executed: executed,
         delivery: DecisionTime::from_micros(delivery),
-    }))
-}
-
-pub(super) fn ceil_ms(value: UtcMicros) -> Result<UtcMicros, VenueError> {
-    let raw = value.micros();
-    let rem = raw.rem_euclid(MILLIS);
-    Ok(UtcMicros::from_micros(if rem == 0 {
-        raw
-    } else {
-        raw.checked_add(MILLIS - rem).ok_or(VenueError::Overflow)?
     }))
 }
 
@@ -213,7 +204,7 @@ mod tests {
     #[test]
     fn no_fill_is_exposed_before_exact_ceil_ms_publication() {
         assert_eq!(
-            ceil_ms(ts(2 * MINUTE + 999)).expect("ceil"),
+            ceil_to_ms(ts(2 * MINUTE + 999)).expect("ceil"),
             ts(2 * MINUTE + 1_000)
         );
         assert_eq!(

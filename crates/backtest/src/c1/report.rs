@@ -2,7 +2,7 @@ use parangsae_execution::carry::{
     CarryAssessmentPoint, CarryHaltEvidence, CarryPhase, CarrySnapshot, CarryStage,
 };
 use parangsae_execution::HaltCause;
-use parangsae_sim::carry::CarryAccountState;
+use parangsae_sim::carry::{CarryAccountState, FeeCharge};
 use serde::Serialize;
 
 use crate::c1_source::SourceRef;
@@ -254,6 +254,13 @@ pub(super) fn stage(stage: CarryStage) -> &'static str {
     }
 }
 
+pub(super) fn fee_charge(fee: FeeCharge) -> (&'static str, i64) {
+    match fee {
+        FeeCharge::Usdt(amount) => ("USDT", amount.0),
+        FeeCharge::Btc(amount) => ("BTC", amount.ticks()),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(super) struct PairRecord {
     pub pair: String,
@@ -317,7 +324,6 @@ pub(super) struct ReplayResult {
 
 pub(super) fn replay_diagnostic(result: &ReplayResult) -> serde_json::Value {
     use parangsae_execution::carry::CarryStage;
-    use parangsae_sim::carry::FeeCharge;
     use serde_json::json;
 
     let snapshot = result.snapshot.as_ref().map(|snapshot| {
@@ -330,10 +336,7 @@ pub(super) fn replay_diagnostic(result: &ReplayResult) -> serde_json::Value {
         })).collect();
         let fills: Vec<_> = snapshot.fills.iter().map(|fill| {
             let source = fill.source.value();
-            let (asset, fee) = match fill.fee {
-                FeeCharge::Usdt(amount) => ("USDT", amount.0),
-                FeeCharge::Btc(amount) => ("BTC", amount.ticks()),
-            };
+            let (asset, fee) = fee_charge(fill.fee);
             json!({"pair": source.order.pair.to_string(), "stage": stage(source.order.stage),
                 "fill_id":source.fill_id, "qty_ticks":source.qty.ticks(),
                 "raw_reference_ticks":source.reference_price.ticks(), "executed_price_ticks":fill.price.ticks(),
