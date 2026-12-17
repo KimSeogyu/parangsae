@@ -3,9 +3,10 @@
 //! `ExecutionConfig::new` takes the approval age reported by the risk limit so
 //! timing checks stay self-contained.
 
-use crate::authority::NotFoundAuthority;
+use crate::authority::{Mono, NotFoundAuthority};
 use crate::error::ConfigError;
 use crate::ids::MaxAttempts;
+use crate::lifecycle::CellContext;
 
 /// A non-zero duration in microseconds. Zero is rejected, not substituted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -96,5 +97,13 @@ impl ExecutionConfig {
 
     pub const fn max_attempts(self) -> MaxAttempts {
         self.max_attempts
+    }
+
+    pub(crate) fn cell_context(&self, now: Mono) -> CellContext<'_> {
+        CellContext {
+            now,
+            authority: &self.authority,
+            max_attempts: self.max_attempts,
+        }
     }
 }

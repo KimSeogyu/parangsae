@@ -9,9 +9,10 @@ use parangsae_sim::carry::{
 use parangsae_sim::{fill_price, taker_fee, Cash};
 
 use super::types::*;
+use crate::lifecycle::{reconcile_terminal_progress, TerminalOutcome, TerminalProgressError};
 use crate::{
-    transition, Attempt, CellContext, HaltCause, HaltEpoch, Mono, OrderProgress, OrderState,
-    ValidatedEvent,
+    same_observation, transition, Attempt, HaltCause, HaltEpoch, Mono, OrderProgress, OrderState,
+    ValidatedEvent, BPS,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -771,7 +772,7 @@ impl CarryEngine {
         let fill = source.value();
         let key = (fill.order, fill.fill_id);
         if let Some(old) = self.fills.get(&key) {
-            return if same_fill(&old.source, source) {
+            return if same_observation(&old.source, source) {
                 Ok(CarryOutcome::Duplicate)
             } else {
                 Err(CarryError::ReceiptConflict)
@@ -786,19 +787,13 @@ impl CarryEngine {
             .ok_or(CarryError::UnknownOrder)?;
         validate_fill(order, source)?;
         self.validate_boundary_order(source)?;
-        let event = if order.progress.state() == OrderState::Canceled {
-            ValidatedEvent::RaceFill {
-                qty: fill.qty,
-                fill_id: fill.fill_id,
-            }
-        } else {
-            ValidatedEvent::Fill {
-                qty: fill.qty,
-                fill_id: fill.fill_id,
-            }
-        };
-        let progress = transition(&order.progress, &event, &cell(&self.session, command.now))
-            .map_err(CarryError::Transition)?;
+        let event = ValidatedEvent::fill_for_state(order.progress.state(), fill.qty, fill.fill_id);
+        let progress = transition(
+            &order.progress,
+            &event,
+            &self.session.execution.cell_context(command.now),
+        )
+        .map_err(CarryError::Transition)?;
         let accounted = account_fill(
             &self.session,
             &order.request,
@@ -852,8 +847,12 @@ impl CarryEngine {
         if !order.progress.sent() && event != ValidatedEvent::CancelRequested {
             return Err(CarryError::MissingApproval);
         }
-        let next = transition(&order.progress, &event, &cell(&self.session, command.now))
-            .map_err(CarryError::Transition)?;
+        let next = transition(
+            &order.progress,
+            &event,
+            &self.session.execution.cell_context(command.now),
+        )
+        .map_err(CarryError::Transition)?;
         let local = !order.progress.sent();
         let unknown = next.state() == OrderState::Unknown;
         let projection = self.projection(Some((id, &next, local)), None, false)?;
@@ -929,7 +928,7 @@ impl CarryEngine {
             cumulative = add(cumulative, value.qty.ticks())?;
             let key = (value.order, value.fill_id);
             if let Some(old) = self.fills.get(&key) {
-                if !same_fill(&old.source, receipt) {
+                if !same_observation(&old.source, receipt) {
                     return Err(CarryError::ReceiptConflict);
                 }
                 continue;
@@ -946,19 +945,14 @@ impl CarryEngine {
                 value.reference_price,
             )?;
             if !unknown {
-                let event = if progress.state() == OrderState::Canceled {
-                    ValidatedEvent::RaceFill {
-                        qty: value.qty,
-                        fill_id: value.fill_id,
-                    }
-                } else {
-                    ValidatedEvent::Fill {
-                        qty: value.qty,
-                        fill_id: value.fill_id,
-                    }
-                };
-                progress = transition(&progress, &event, &cell(&self.session, command.now))
-                    .map_err(CarryError::Transition)?;
+                let event =
+                    ValidatedEvent::fill_for_state(progress.state(), value.qty, value.fill_id);
+                progress = transition(
+                    &progress,
+                    &event,
+                    &self.session.execution.cell_context(command.now),
+                )
+                .map_err(CarryError::Transition)?;
             }
             events.push(AccountEvent::Fill(accounted));
             records.push((
@@ -986,7 +980,23 @@ impl CarryEngine {
         {
             return Err(CarryError::Capacity);
         }
-        progress = terminal_progress(progress, cut, &cell(&self.session, command.now))?;
+        let status = match cut.status {
+            CarryTerminal::Filled => TerminalOutcome::Filled,
+            CarryTerminal::Canceled => TerminalOutcome::Canceled,
+            CarryTerminal::Expired => TerminalOutcome::Expired,
+            CarryTerminal::Rejected => TerminalOutcome::Rejected,
+        };
+        progress = reconcile_terminal_progress(
+            progress,
+            status,
+            cut.cumulative,
+            cut.evidence_id,
+            &self.session.execution.cell_context(command.now),
+        )
+        .map_err(|err| match err {
+            TerminalProgressError::IncompleteCut => CarryError::IncompleteCut,
+            TerminalProgressError::Transition(e) => CarryError::Transition(e),
+        })?;
         let projection = self.projection(Some((cut.order, &progress, true)), None, false)?;
         let prior = self.risk_prior();
         let draft = self.ledger.prepare(&events)?;
@@ -1639,14 +1649,6 @@ fn visible<T>(source: &Observation<T>, d: DecisionTime) -> Result<(), CarryError
     }
     Ok(())
 }
-fn same_observation<T: PartialEq>(a: &Observation<T>, b: &Observation<T>) -> bool {
-    a.value() == b.value()
-        && a.timestamps().event_ts == b.timestamps().event_ts
-        && a.timestamps().available_ts == b.timestamps().available_ts
-}
-fn same_fill(a: &Observation<CarryFill>, b: &Observation<CarryFill>) -> bool {
-    same_observation(a, b)
-}
 fn same_cut(a: &CarryTerminalCut, b: &CarryTerminalCut) -> bool {
     if a.order != b.order
         || a.status != b.status
@@ -1658,7 +1660,7 @@ fn same_cut(a: &CarryTerminalCut, b: &CarryTerminalCut) -> bool {
     }
     a.receipts
         .iter()
-        .all(|left| b.receipts.iter().any(|right| same_fill(left, right)))
+        .all(|left| b.receipts.iter().any(|right| same_observation(left, right)))
 }
 fn order_id(pair: u128, stage: CarryStage) -> CarryOrderId {
     CarryOrderId {
@@ -1679,13 +1681,6 @@ fn side(stage: CarryStage) -> Side {
         CarryStage::PerpEntry | CarryStage::SpotExit => Side::Sell,
     }
 }
-fn cell(session: &CarrySession, now: Mono) -> CellContext<'_> {
-    CellContext {
-        now,
-        authority: session.execution.authority(),
-        max_attempts: session.execution.max_attempts(),
-    }
-}
 fn quantity(ticks: i64) -> Result<Qty, CarryError> {
     Qty::from_ticks(ticks).map_err(|_| CarryError::Overflow)
 }
@@ -1696,7 +1691,7 @@ fn bps(value: i64, rate: u32) -> Result<i64, CarryError> {
     let num = i128::from(value)
         .checked_mul(i128::from(rate))
         .ok_or(CarryError::Overflow)?;
-    i64::try_from(num / 10_000 + i128::from(num % 10_000 != 0)).map_err(|_| CarryError::Overflow)
+    i64::try_from(num / BPS + i128::from(num % BPS != 0)).map_err(|_| CarryError::Overflow)
 }
 fn fee_for(
     s: &CarrySession,
@@ -1795,49 +1790,6 @@ fn account_fill_at_executed_price(
         price,
         fee: fee_for(s, market, side, qty, price)?,
     })
-}
-fn terminal_progress(
-    progress: OrderProgress,
-    cut: &CarryTerminalCut,
-    cx: &CellContext<'_>,
-) -> Result<OrderProgress, CarryError> {
-    let target = match cut.status {
-        CarryTerminal::Filled => OrderState::Filled,
-        CarryTerminal::Canceled => OrderState::Canceled,
-        CarryTerminal::Rejected => OrderState::Rejected,
-        CarryTerminal::Expired => OrderState::Expired,
-    };
-    if progress.state() == OrderState::Unknown {
-        let event = match cut.status {
-            CarryTerminal::Filled => ValidatedEvent::QueryFilled {
-                cum: cut.cumulative,
-                evidence: cut.evidence_id,
-            },
-            CarryTerminal::Canceled => ValidatedEvent::QueryCanceled {
-                cum: cut.cumulative,
-                evidence: cut.evidence_id,
-            },
-            CarryTerminal::Expired => ValidatedEvent::QueryExpired {
-                cum: cut.cumulative,
-                evidence: cut.evidence_id,
-            },
-            CarryTerminal::Rejected => return Err(CarryError::IncompleteCut),
-        };
-        return transition(&progress, &event, cx).map_err(CarryError::Transition);
-    }
-    if progress.cum() != cut.cumulative {
-        return Err(CarryError::IncompleteCut);
-    }
-    if progress.state() == target {
-        return Ok(progress);
-    }
-    let event = match cut.status {
-        CarryTerminal::Canceled => ValidatedEvent::CancelConfirmed,
-        CarryTerminal::Expired => ValidatedEvent::Expire,
-        CarryTerminal::Rejected => ValidatedEvent::Reject,
-        CarryTerminal::Filled => return Err(CarryError::IncompleteCut),
-    };
-    transition(&progress, &event, cx).map_err(CarryError::Transition)
 }
 
 #[cfg(test)]

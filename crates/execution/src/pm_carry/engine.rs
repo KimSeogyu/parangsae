@@ -24,9 +24,7 @@ use super::types::{
     CarryIntent, HedgePolicy, PhaseTag, PmExecAction, PmExecError, PmTraceAction, PmTraceEvent,
     SliceId,
 };
-use crate::Mono;
-
-const BPS: i128 = 10_000;
+use crate::{Mono, BPS};
 
 /// A gate-approved slice not yet dispatched. It holds single-use authority,
 /// so it has no Clone and no public constructor.

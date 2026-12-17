@@ -64,10 +64,7 @@ fn hmac_matches_public_short_and_long_key_vectors() {
         let length = usize::try_from(vector["key_length"].as_u64().unwrap()).unwrap();
         let key = vec![byte; length];
         assert_eq!(
-            hex(&hmac_sha256(
-                &key,
-                vector["message"].as_str().unwrap().as_bytes()
-            )),
+            hmac_sha256_hex(&key, vector["message"].as_str().unwrap().as_bytes()),
             vector["sha256"].as_str().unwrap()
         );
     }

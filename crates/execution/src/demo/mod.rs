@@ -25,8 +25,8 @@ mod response;
 use std::fmt;
 
 use parangsae_core::{Symbol, UtcMicros};
-use sha2::{Digest, Sha256};
 
+use crate::signing::{credentials_valid, hmac_sha256_hex, API_KEY_HEADER_NAME};
 use crate::{ClientOrderId, NotFoundAuthority};
 
 pub use response::{OrderReport, Reply};
@@ -54,10 +54,7 @@ pub struct Credentials<'a> {
 
 impl<'a> Credentials<'a> {
     pub fn new(api_key: &'a str, signing_bytes: &'a [u8]) -> Result<Self, DemoError> {
-        if api_key.is_empty()
-            || !api_key.bytes().all(|byte| byte.is_ascii_graphic())
-            || signing_bytes.is_empty()
-        {
+        if !credentials_valid(api_key, signing_bytes) {
             return Err(DemoError::InvalidCredentials);
         }
         Ok(Self {
@@ -127,7 +124,7 @@ impl SignedRequest {
     }
 
     pub fn api_key_header(&self) -> (&'static str, &str) {
-        ("X-MBX-APIKEY", &self.api_key)
+        (API_KEY_HEADER_NAME, &self.api_key)
     }
 }
 
@@ -197,10 +194,7 @@ fn signed_request(
         "{params}&recvWindow={}&timestamp={}",
         timing.recv_window_ms, timing.timestamp_ms
     );
-    let signature = hex(&hmac_sha256(
-        credentials.signing_bytes,
-        unsigned_query.as_bytes(),
-    ));
+    let signature = hmac_sha256_hex(credentials.signing_bytes, unsigned_query.as_bytes());
     let query = format!("{unsigned_query}&signature={signature}");
     SignedRequest {
         method,
@@ -210,42 +204,6 @@ fn signed_request(
         query,
         api_key: credentials.api_key.to_owned(),
     }
-}
-
-/// RFC 2104 composition over the existing SHA-256 dependency. Fixture vectors
-/// cover short keys and keys longer than SHA-256's 64-byte block.
-fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
-    let mut block = [0u8; 64];
-    if key.len() > block.len() {
-        block[..32].copy_from_slice(&Sha256::digest(key));
-    } else {
-        block[..key.len()].copy_from_slice(key);
-    }
-    let mut inner_pad = [0x36u8; 64];
-    let mut outer_pad = [0x5cu8; 64];
-    for ((inner, outer), byte) in inner_pad.iter_mut().zip(&mut outer_pad).zip(block) {
-        *inner ^= byte;
-        *outer ^= byte;
-    }
-    let inner = Sha256::new()
-        .chain_update(inner_pad)
-        .chain_update(message)
-        .finalize();
-    Sha256::new()
-        .chain_update(outer_pad)
-        .chain_update(inner)
-        .finalize()
-        .into()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        out.push(char::from(DIGITS[usize::from(byte & 15)]));
-    }
-    out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

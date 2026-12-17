@@ -30,11 +30,9 @@ use super::reconcile::{
     reconcile_account, DriftReason, PapiReconcileError, ReconcileTolerance, ReconciliationReport,
     ReconciliationVerdict,
 };
+use crate::authority::MAX_RECV_WINDOW_MS;
 use crate::pm_carry::{PmCarryEngine, PmExecError};
-use crate::Mono;
-
-const BPS: i128 = 10_000;
-const MAX_RECV_WINDOW_MS: u32 = 60_000;
+use crate::{Mono, BPS};
 
 /// Default heartbeat staleness window: 15 seconds in microseconds.
 pub const DEFAULT_HEARTBEAT_TIMEOUT_US: u64 = 15_000_000;
