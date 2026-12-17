@@ -9,6 +9,10 @@
 #![deny(clippy::float_arithmetic)]
 #![deny(clippy::cast_precision_loss)]
 
+mod common;
+#[path = "common/pm_args.rs"]
+mod pm_args;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -32,7 +36,6 @@ use reqwest::blocking::Client;
 
 const SPOT_BASE: &str = "https://api.binance.com";
 const FAPI_BASE: &str = "https://fapi.binance.com";
-const SCALE_I64: i64 = 100_000_000;
 const FUNDING_REFRESH_TICKS: u64 = 12;
 
 const USAGE: &str =
@@ -51,126 +54,91 @@ enum ProvenanceArg {
 struct CliConfig {
     symbols: Vec<Symbol>,
     initial_usdt: Cash,
-    entry_multiple_bps: u32,
-    exit_persistence: u32,
-    min_hold_hours: u32,
+    strategy: PmCarryStrategyConfig,
     provenance: ProvenanceArg,
-    min_entry_basis_bps: i64,
     poll_interval_sec: u64,
     heartbeat_timeout_sec: u64,
-    slippage_bps: i64,
+    taker_slippage: Ratio,
     max_clock_skew_ms: u64,
-    state_dir: PathBuf,
+    state_dir: Option<PathBuf>,
     max_ticks: Option<u64>,
 }
 
 fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CliConfig, String> {
-    let mut symbols_raw = "BTCUSDT,ETHUSDT,SOLUSDT".to_owned();
-    let mut initial_usdt_whole: u64 = 20_000;
-    let mut entry_multiple_bps: Option<u32> = None;
-    let mut exit_persistence: Option<u32> = None;
-    let mut min_hold_hours: Option<u32> = None;
+    let mut pm_common = pm_args::PmCommonRaw::default();
     let mut passing_report: Option<PathBuf> = None;
     let mut allow_unverified = false;
-    let mut min_entry_basis_bps: i64 = 0;
-    let mut poll_interval_sec: u64 = 5;
-    let mut heartbeat_timeout_sec: u64 = 15;
-    let mut slippage_bps: i64 = 2;
-    let mut max_clock_skew_ms: u64 = 500;
-    let mut state_dir = default_state_dir();
+    let mut poll_interval_sec: Option<u64> = None;
+    let mut heartbeat_timeout_sec: Option<u64> = None;
+    let mut slippage_bps: Option<i64> = None;
+    let mut max_clock_skew_ms: Option<u64> = None;
+    let mut state_dir: Option<PathBuf> = None;
     let mut max_ticks: Option<u64> = None;
 
     let mut iter = args;
-    while let Some(flag) = iter.next() {
-        let flag = flag.into_string().map_err(|_| "non-UTF-8 argument")?;
-        let next_val =
-            |it: &mut dyn Iterator<Item = OsString>, name: &str| -> Result<String, String> {
-                it.next()
-                    .ok_or_else(|| format!("missing value for {name}"))?
-                    .into_string()
-                    .map_err(|_| format!("non-UTF-8 value for {name}"))
-            };
-        match flag.as_str() {
-            "--allow-unverified" => allow_unverified = true,
+    while let Some(arg) = iter.next() {
+        let arg = arg.into_string().map_err(|_| "non-UTF-8 argument")?;
+        let (flag, inline) = common::split_long_flag(&arg);
+        if pm_common.try_consume(flag, inline, &mut iter)? {
+            continue;
+        }
+        match flag {
+            "--allow-unverified" => pm_args::set_flag_once(&mut allow_unverified, flag, inline)?,
             "--from-passing-report" => {
-                passing_report = Some(PathBuf::from(next_val(&mut iter, "--from-passing-report")?));
-            }
-            "--symbols" => symbols_raw = next_val(&mut iter, "--symbols")?,
-            "--initial-usdt" => {
-                initial_usdt_whole = next_val(&mut iter, "--initial-usdt")?
-                    .parse()
-                    .map_err(|_| "--initial-usdt must be an integer")?;
-            }
-            "--entry-multiple-bps" => {
-                entry_multiple_bps = Some(
-                    next_val(&mut iter, "--entry-multiple-bps")?
-                        .parse()
-                        .map_err(|_| "--entry-multiple-bps must be an integer")?,
-                );
-            }
-            "--exit-persistence" => {
-                exit_persistence = Some(
-                    next_val(&mut iter, "--exit-persistence")?
-                        .parse()
-                        .map_err(|_| "--exit-persistence must be an integer")?,
-                );
-            }
-            "--min-hold-hours" => {
-                min_hold_hours = Some(
-                    next_val(&mut iter, "--min-hold-hours")?
-                        .parse()
-                        .map_err(|_| "--min-hold-hours must be an integer")?,
-                );
-            }
-            "--min-entry-basis-bps" => {
-                min_entry_basis_bps = next_val(&mut iter, "--min-entry-basis-bps")?
-                    .parse()
-                    .map_err(|_| "--min-entry-basis-bps must be a signed integer")?;
+                let value = pm_args::next_utf8_value(inline, &mut iter, flag)?;
+                common::set_once(&mut passing_report, flag, PathBuf::from(value))?;
             }
             "--poll-interval-sec" => {
-                poll_interval_sec = next_val(&mut iter, "--poll-interval-sec")?
-                    .parse()
-                    .map_err(|_| "--poll-interval-sec must be an integer")?;
+                let value = pm_args::next_utf8_value(inline, &mut iter, flag)?;
+                common::set_once(
+                    &mut poll_interval_sec,
+                    flag,
+                    pm_args::parse_u64_flag(&value, flag)?,
+                )?;
             }
             "--heartbeat-timeout-sec" => {
-                heartbeat_timeout_sec = next_val(&mut iter, "--heartbeat-timeout-sec")?
-                    .parse()
-                    .map_err(|_| "--heartbeat-timeout-sec must be an integer")?;
+                let value = pm_args::next_utf8_value(inline, &mut iter, flag)?;
+                common::set_once(
+                    &mut heartbeat_timeout_sec,
+                    flag,
+                    pm_args::parse_u64_flag(&value, flag)?,
+                )?;
             }
             "--slippage-bps" => {
-                slippage_bps = next_val(&mut iter, "--slippage-bps")?
-                    .parse()
+                let value = pm_args::next_utf8_value(inline, &mut iter, flag)?;
+                let parsed = value
+                    .parse::<i64>()
                     .map_err(|_| "--slippage-bps must be an integer")?;
+                common::set_once(&mut slippage_bps, flag, parsed)?;
             }
             "--max-clock-skew-ms" => {
-                max_clock_skew_ms = next_val(&mut iter, "--max-clock-skew-ms")?
-                    .parse()
-                    .map_err(|_| "--max-clock-skew-ms must be an integer")?;
+                let value = pm_args::next_utf8_value(inline, &mut iter, flag)?;
+                common::set_once(
+                    &mut max_clock_skew_ms,
+                    flag,
+                    pm_args::parse_u64_flag(&value, flag)?,
+                )?;
             }
             "--state-dir" => {
-                state_dir = PathBuf::from(next_val(&mut iter, "--state-dir")?);
+                let value = pm_args::next_utf8_value(inline, &mut iter, flag)?;
+                common::set_once(&mut state_dir, flag, PathBuf::from(value))?;
             }
             "--max-ticks" => {
-                let n: u64 = next_val(&mut iter, "--max-ticks")?
-                    .parse()
-                    .map_err(|_| "--max-ticks must be an integer")?;
+                let value = pm_args::next_utf8_value(inline, &mut iter, flag)?;
+                let n = pm_args::parse_u64_flag(&value, flag)?;
                 if n == 0 {
                     return Err("--max-ticks must be >= 1".to_owned());
                 }
-                max_ticks = Some(n);
+                common::set_once(&mut max_ticks, flag, n)?;
             }
             _ => return Err(format!("unknown argument: {flag}")),
         }
     }
 
-    let entry_multiple_bps = entry_multiple_bps.ok_or_else(|| {
-        "missing --entry-multiple-bps (silent strategy defaults are forbidden)".to_owned()
-    })?;
-    let exit_persistence = exit_persistence.ok_or_else(|| {
-        "missing --exit-persistence (silent strategy defaults are forbidden)".to_owned()
-    })?;
-    let min_hold_hours = min_hold_hours.ok_or_else(|| {
-        "missing --min-hold-hours (silent strategy defaults are forbidden)".to_owned()
+    let shared = pm_common.resolve(pm_args::PmDefaults {
+        symbols: Some("BTCUSDT,ETHUSDT,SOLUSDT"),
+        initial_usdt_whole: Some(20_000),
+        missing_strategy_note: "silent strategy defaults are forbidden",
     })?;
     let provenance = match (passing_report, allow_unverified) {
         (Some(_), true) => {
@@ -186,6 +154,11 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CliConfig, String>
         }
     };
 
+    let poll_interval_sec = poll_interval_sec.unwrap_or(5);
+    let heartbeat_timeout_sec = heartbeat_timeout_sec.unwrap_or(15);
+    let slippage_bps = slippage_bps.unwrap_or(2);
+    let max_clock_skew_ms = max_clock_skew_ms.unwrap_or(500);
+
     if poll_interval_sec == 0 {
         return Err("--poll-interval-sec must be >= 1".to_owned());
     }
@@ -195,52 +168,39 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CliConfig, String>
     if slippage_bps < 0 {
         return Err("--slippage-bps must be >= 0".to_owned());
     }
-    let mut symbols = Vec::new();
-    for raw in symbols_raw.split(',') {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        symbols.push(Symbol::new(trimmed).map_err(|err| format!("--symbols {trimmed}: {err}"))?);
-    }
-    if symbols.is_empty() {
-        return Err("--symbols must list at least one symbol".to_owned());
-    }
-    let initial_ticks = i64::try_from(initial_usdt_whole)
-        .ok()
-        .and_then(|v| v.checked_mul(SCALE_I64))
-        .ok_or("--initial-usdt overflow")?;
+    let slippage_ticks = slippage_bps
+        .checked_mul(10_000)
+        .ok_or_else(|| "--slippage-bps overflow".to_owned())?;
 
     Ok(CliConfig {
-        symbols,
-        initial_usdt: Cash(initial_ticks),
-        entry_multiple_bps,
-        exit_persistence,
-        min_hold_hours,
+        symbols: shared.symbols,
+        initial_usdt: shared.initial_usdt,
+        strategy: shared.strategy,
         provenance,
-        min_entry_basis_bps,
         poll_interval_sec,
         heartbeat_timeout_sec,
-        slippage_bps,
+        taker_slippage: Ratio::from_ticks(slippage_ticks),
         max_clock_skew_ms,
         state_dir,
         max_ticks,
     })
 }
 
-fn default_state_dir() -> PathBuf {
-    match std::env::var_os("HOME") {
-        Some(home) => PathBuf::from(home).join(".local/state/parangsae/paper-live"),
-        None => PathBuf::from("./paper-live-state"),
+fn resolve_state_dir(explicit: Option<PathBuf>, home: Option<OsString>) -> PathBuf {
+    match explicit {
+        Some(path) => path,
+        None => match home {
+            Some(home) => PathBuf::from(home).join(".local/state/parangsae/paper-live"),
+            None => PathBuf::from("./paper-live-state"),
+        },
     }
 }
 
-fn now_utc_ms() -> u64 {
-    SystemTime::now()
+fn now_utc_ms() -> Result<u64, String> {
+    let dur = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| u64::try_from(d.as_millis()).ok())
-        .unwrap_or(0)
+        .map_err(|err| format!("system clock before unix epoch: {err}"))?;
+    u64::try_from(dur.as_millis()).map_err(|_| "system clock millis overflow".to_owned())
 }
 
 fn elapsed_mono(start: Instant) -> Mono {
@@ -270,7 +230,7 @@ fn preflight_check(client: &Client, max_clock_skew_ms: u64) -> Result<(), String
     ] {
         let body = get_public_text(client, &url)?;
         let server_ms = parse_server_time_ms(&body)?;
-        let local_ms = now_utc_ms();
+        let local_ms = now_utc_ms()?;
         let skew = local_ms.abs_diff(server_ms);
         if skew > max_clock_skew_ms {
             return Err(format!(
@@ -367,13 +327,8 @@ fn append_line(path: &Path, line: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn run(cli: CliConfig) -> Result<(), String> {
-    let strategy = PmCarryStrategyConfig::pm1(
-        cli.entry_multiple_bps,
-        cli.exit_persistence,
-        cli.min_hold_hours,
-    )
-    .with_min_entry_basis_bps(cli.min_entry_basis_bps);
+fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
+    let strategy = cli.strategy;
     let provenance = match &cli.provenance {
         ProvenanceArg::PassingReport(path) => {
             let body = fs::read_to_string(path)
@@ -383,14 +338,14 @@ fn run(cli: CliConfig) -> Result<(), String> {
         ProvenanceArg::UnverifiedManual => StrategyProvenance::UnverifiedManual,
     };
 
-    fs::create_dir_all(&cli.state_dir)
-        .map_err(|err| format!("create state dir {}: {err}", cli.state_dir.display()))?;
+    fs::create_dir_all(state_dir)
+        .map_err(|err| format!("create state dir {}: {err}", state_dir.display()))?;
 
-    let wal_path = cli.state_dir.join("shadow.wal");
-    let telemetry_path = cli.state_dir.join("telemetry.jsonl");
-    let status_path = cli.state_dir.join("latest-status.json");
-    let trace_path = cli.state_dir.join("trace.jsonl");
-    let heartbeat_path = cli.state_dir.join("heartbeat.epoch");
+    let wal_path = state_dir.join("shadow.wal");
+    let telemetry_path = state_dir.join("telemetry.jsonl");
+    let status_path = state_dir.join("latest-status.json");
+    let trace_path = state_dir.join("trace.jsonl");
+    let heartbeat_path = state_dir.join("heartbeat.epoch");
 
     let mut wal_seq = prepare_wal(&wal_path)?;
 
@@ -407,7 +362,7 @@ fn run(cli: CliConfig) -> Result<(), String> {
     let initial_funding = fetch_funding_history(&client, &cli.symbols, 30)?;
 
     let mut costs = PmCostModel::headline();
-    costs.taker_slippage = Ratio::from_ticks(cli.slippage_bps * 10_000);
+    costs.taker_slippage = cli.taker_slippage;
     let paper_cfg = PmPaperConfig {
         symbols: cli.symbols.clone(),
         initial_usdt: cli.initial_usdt,
@@ -418,7 +373,7 @@ fn run(cli: CliConfig) -> Result<(), String> {
     };
 
     let start = Instant::now();
-    let init_utc_ms = now_utc_ms();
+    let init_utc_ms = now_utc_ms()?;
     let mut session = PmPaperSession::new(
         paper_cfg,
         &initial_quotes,
@@ -435,26 +390,36 @@ fn run(cli: CliConfig) -> Result<(), String> {
             .map(Symbol::as_str)
             .collect::<Vec<_>>()
             .join(","),
-        cli.initial_usdt.0 / SCALE_I64,
-        cli.entry_multiple_bps,
-        cli.exit_persistence,
-        cli.min_hold_hours,
+        cli.initial_usdt.0 / pm_args::USDT_SCALE_I64,
+        strategy.entry_cost_multiple_bps,
+        strategy.negative_exit_persistence,
+        strategy.min_hold_hours,
         cli.poll_interval_sec,
-        cli.state_dir.display()
+        state_dir.display()
     );
 
     let mut tick: u64 = 0;
     let mut last_print_sec: u64 = 0;
+    let mut funding_refresh_errors: u64 = 0;
     let empty_funding: BTreeMap<Symbol, Vec<FundingStamp>> = BTreeMap::new();
 
     loop {
         tick = tick.saturating_add(1);
         let mono = elapsed_mono(start);
-        let utc_ms = now_utc_ms();
+        let utc_ms = now_utc_ms()?;
 
         let quotes_res = fetch_live_quotes(&client, &symbol_set);
         let funding_map = if tick == 1 || tick.is_multiple_of(FUNDING_REFRESH_TICKS) {
-            fetch_funding_history(&client, &cli.symbols, 5).unwrap_or_default()
+            match fetch_funding_history(&client, &cli.symbols, 5) {
+                Ok(map) => map,
+                Err(err) => {
+                    funding_refresh_errors = funding_refresh_errors.saturating_add(1);
+                    eprintln!(
+                        "[WARN tick={tick} utc_ms={utc_ms} funding_errors={funding_refresh_errors}] funding history refresh failed: {err}"
+                    );
+                    empty_funding.clone()
+                }
+            }
         } else {
             empty_funding.clone()
         };
@@ -539,14 +504,21 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let cli = match parse_args(args.into_iter()) {
+    let mut cli = match parse_args(args.into_iter()) {
         Ok(cfg) => cfg,
         Err(err) => {
             eprintln!("{err}\n{USAGE}");
             return ExitCode::FAILURE;
         }
     };
-    match run(cli) {
+    let explicit_state_dir = cli.state_dir.take();
+    let home = if explicit_state_dir.is_none() {
+        std::env::var_os("HOME")
+    } else {
+        None
+    };
+    let state_dir = resolve_state_dir(explicit_state_dir, home);
+    match run(cli, &state_dir) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("pm_paper_live failed: {err}");
@@ -604,8 +576,9 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(manual.symbols.len(), 3);
-        assert_eq!(manual.initial_usdt, Cash(20_000 * SCALE_I64));
+        assert_eq!(manual.initial_usdt, Cash(20_000 * pm_args::USDT_SCALE_I64));
         assert_eq!(manual.provenance, ProvenanceArg::UnverifiedManual);
+        assert_eq!(manual.state_dir, None);
     }
 
     #[test]
@@ -623,5 +596,46 @@ mod tests {
         ]))
         .is_err());
         assert!(parse_args(argv(&["--unknown"])).is_err());
+    }
+
+    #[test]
+    fn duplicate_flags_and_slippage_overflow_are_refused() {
+        let base = [
+            "--entry-multiple-bps",
+            "3500",
+            "--exit-persistence",
+            "6",
+            "--min-hold-hours",
+            "72",
+            "--allow-unverified",
+        ];
+
+        for extra in [
+            vec!["--allow-unverified"],
+            vec!["--symbols", "BTCUSDT", "--symbols", "ETHUSDT"],
+            vec!["--slippage-bps", "2", "--slippage-bps", "3"],
+            vec!["--state-dir", "/tmp/a", "--state-dir", "/tmp/b"],
+            vec!["--slippage-bps", "9223372036854775807"],
+        ] {
+            let mut args = base.to_vec();
+            args.extend(extra);
+            assert!(parse_args(argv(&args)).is_err());
+        }
+    }
+
+    #[test]
+    fn state_dir_resolution_uses_explicit_or_home_or_fallback() {
+        assert_eq!(
+            resolve_state_dir(Some(PathBuf::from("/custom")), Some(OsString::from("/h"))),
+            PathBuf::from("/custom")
+        );
+        assert_eq!(
+            resolve_state_dir(None, Some(OsString::from("/home/tester"))),
+            PathBuf::from("/home/tester/.local/state/parangsae/paper-live")
+        );
+        assert_eq!(
+            resolve_state_dir(None, None),
+            PathBuf::from("./paper-live-state")
+        );
     }
 }

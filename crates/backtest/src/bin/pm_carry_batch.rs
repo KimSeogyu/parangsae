@@ -8,17 +8,17 @@
 #![deny(clippy::float_arithmetic)]
 #![deny(clippy::cast_precision_loss)]
 
+mod common;
+#[path = "common/pm_args.rs"]
+mod pm_args;
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use parangsae_backtest::pm_carry::{
-    run_pm_batch, PmBatchRequest, PmCarryStrategyConfig, PmGatePolicy, PmOverlay,
-};
+use parangsae_backtest::pm_carry::{run_pm_batch, PmBatchRequest, PmGatePolicy, PmOverlay};
 use parangsae_backtest::UtcDate;
-use parangsae_core::Symbol;
-use parangsae_sim::Cash;
 
 const USAGE: &str = "pm_carry_batch --symbols BTCUSDT,ETHUSDT,SOLUSDT [--warmup-from YYYY-MM-DD] \
 --from YYYY-MM-DD --to YYYY-MM-DD \
@@ -29,7 +29,7 @@ const USAGE: &str = "pm_carry_batch --symbols BTCUSDT,ETHUSDT,SOLUSDT [--warmup-
 
 #[derive(Default)]
 struct Args {
-    symbols: Option<String>,
+    common: pm_args::PmCommonRaw,
     warmup_from: Option<String>,
     from: Option<String>,
     to: Option<String>,
@@ -37,11 +37,6 @@ struct Args {
     prereg: Option<String>,
     trials_log: Option<String>,
     out_dir: Option<String>,
-    entry_multiple_bps: Option<String>,
-    exit_persistence: Option<String>,
-    min_hold_hours: Option<String>,
-    min_entry_basis_bps: Option<String>,
-    initial_usdt: Option<String>,
     attempt: Option<String>,
     mark_absence_csv: Option<String>,
     overlays: Vec<String>,
@@ -103,27 +98,26 @@ fn parse_sha256_hex(hex: &str) -> Result<[u8; 32], String> {
 fn parse(args: impl Iterator<Item = OsString>) -> Result<PmBatchRequest, String> {
     let mut raw = Args::default();
     let mut args = args;
-    while let Some(flag) = args.next() {
-        let flag = flag.into_string().map_err(|_| "argument is not UTF-8")?;
-        let slot = match flag.as_str() {
+    while let Some(arg) = args.next() {
+        let arg = arg.into_string().map_err(|_| "argument is not UTF-8")?;
+        let (flag, inline) = common::split_long_flag(&arg);
+        if raw.common.try_consume(flag, inline, &mut args)? {
+            continue;
+        }
+        let slot = match flag {
             "--stress" => {
-                raw.stress = true;
+                pm_args::set_flag_once(&mut raw.stress, flag, inline)?;
                 continue;
             }
             "--unlock-holdout" => {
-                raw.unlock_holdout = true;
+                pm_args::set_flag_once(&mut raw.unlock_holdout, flag, inline)?;
                 continue;
             }
             "--overlay" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| format!("missing value: {flag}"))?
-                    .into_string()
-                    .map_err(|_| format!("{flag} value is not UTF-8"))?;
+                let value = pm_args::next_utf8_value(inline, &mut args, flag)?;
                 raw.overlays.push(value);
                 continue;
             }
-            "--symbols" => &mut raw.symbols,
             "--warmup-from" => &mut raw.warmup_from,
             "--from" => &mut raw.from,
             "--to" => &mut raw.to,
@@ -131,41 +125,23 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<PmBatchRequest, String>
             "--prereg" => &mut raw.prereg,
             "--trials-log" => &mut raw.trials_log,
             "--out-dir" => &mut raw.out_dir,
-            "--entry-multiple-bps" => &mut raw.entry_multiple_bps,
-            "--exit-persistence" => &mut raw.exit_persistence,
-            "--min-hold-hours" => &mut raw.min_hold_hours,
-            "--min-entry-basis-bps" => &mut raw.min_entry_basis_bps,
-            "--initial-usdt" => &mut raw.initial_usdt,
             "--attempt" => &mut raw.attempt,
             "--mark-absence-csv" => &mut raw.mark_absence_csv,
             _ => return Err(format!("unknown argument: {flag}")),
         };
-        let value = args
-            .next()
-            .ok_or_else(|| format!("missing value: {flag}"))?
-            .into_string()
-            .map_err(|_| format!("{flag} value is not UTF-8"))?;
-        if slot.replace(value).is_some() {
-            return Err(format!("duplicate argument: {flag}"));
-        }
+        let value = pm_args::next_utf8_value(inline, &mut args, flag)?;
+        common::set_once(slot, flag, value)?;
     }
-    let need = |value: Option<String>, flag: &str| value.ok_or(format!("missing {flag}"));
+    let need = |value: Option<String>, flag: &str| value.ok_or_else(|| format!("missing {flag}"));
     let date = |value: Option<String>, flag: &str| {
         let text = need(value, flag)?;
-        UtcDate::parse(&text).ok_or(format!("{flag} is not YYYY-MM-DD"))
+        UtcDate::parse(&text).ok_or_else(|| format!("{flag} is not YYYY-MM-DD"))
     };
-    let int = |value: Option<String>, flag: &str| {
-        need(value, flag)?
-            .parse::<u64>()
-            .map_err(|_| format!("{flag} is not an unsigned integer"))
-    };
-    let small = |value: Option<String>, flag: &str| {
-        u32::try_from(int(value, flag)?).map_err(|_| format!("{flag} is too large"))
-    };
-    let mut symbols = Vec::new();
-    for name in need(raw.symbols, "--symbols")?.split(',') {
-        symbols.push(Symbol::new(name).map_err(|err| format!("--symbols {name}: {err}"))?);
-    }
+    let shared = raw.common.resolve(pm_args::PmDefaults {
+        symbols: None,
+        initial_usdt_whole: None,
+        missing_strategy_note: "",
+    })?;
     let warmup_from = match raw.warmup_from {
         Some(text) => Some(
             UtcDate::parse(&text).ok_or_else(|| "--warmup-from is not YYYY-MM-DD".to_owned())?,
@@ -176,18 +152,9 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<PmBatchRequest, String>
     for spec in &raw.overlays {
         overlays.push(parse_overlay(spec)?);
     }
-    let min_entry_basis_bps = match raw.min_entry_basis_bps {
-        Some(text) => text
-            .parse::<i64>()
-            .map_err(|_| "--min-entry-basis-bps is not a signed integer".to_owned())?,
-        None => 0,
-    };
-    let usdt = i64::try_from(int(raw.initial_usdt, "--initial-usdt")?)
-        .ok()
-        .and_then(|value| value.checked_mul(100_000_000))
-        .ok_or("--initial-usdt is too large")?;
+    let attempt = pm_args::parse_u64_flag(&need(raw.attempt, "--attempt")?, "--attempt")?;
     Ok(PmBatchRequest {
-        symbols,
+        symbols: shared.symbols,
         warmup_from,
         from: date(raw.from, "--from")?,
         to: date(raw.to, "--to")?,
@@ -197,14 +164,9 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<PmBatchRequest, String>
         out_dir: PathBuf::from(need(raw.out_dir, "--out-dir")?),
         stress: raw.stress,
         unlock_holdout: raw.unlock_holdout,
-        strategy: PmCarryStrategyConfig::pm1(
-            small(raw.entry_multiple_bps, "--entry-multiple-bps")?,
-            small(raw.exit_persistence, "--exit-persistence")?,
-            small(raw.min_hold_hours, "--min-hold-hours")?,
-        )
-        .with_min_entry_basis_bps(min_entry_basis_bps),
-        initial_usdt: Cash(usdt),
-        attempt: int(raw.attempt, "--attempt")?,
+        strategy: shared.strategy,
+        initial_usdt: shared.initial_usdt,
+        attempt,
         mark_absence_csv: raw.mark_absence_csv.map(PathBuf::from),
         mark_absences: BTreeMap::new(),
         venue_mark_absences: Vec::new(),
@@ -248,6 +210,9 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use parangsae_backtest::pm_carry::PmCarryStrategyConfig;
+    use parangsae_sim::Cash;
+
     use super::*;
 
     fn argv(items: &[&str]) -> impl Iterator<Item = OsString> {
@@ -330,5 +295,11 @@ mod tests {
         let mut bad_overlay = FULL.to_vec();
         bad_overlay.extend(["--overlay", "/data/ambiguous.parquet"]);
         assert!(parse(argv(&bad_overlay)).is_err());
+        let mut dup_bool = FULL.to_vec();
+        dup_bool.extend(["--stress", "--stress"]);
+        assert!(parse(argv(&dup_bool)).is_err());
+        let mut dup_shared = FULL.to_vec();
+        dup_shared.extend(["--symbols=BTCUSDT"]);
+        assert!(parse(argv(&dup_shared)).is_err());
     }
 }

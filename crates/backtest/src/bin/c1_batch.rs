@@ -1,3 +1,8 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+mod common;
+
 use std::ffi::OsString;
 use std::fs::File;
 use std::os::fd::AsFd;
@@ -15,34 +20,30 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<C1BatchRequest, String>
     let mut out = None;
     let mut ledger = None;
     let mut attempt = None;
-    while let Some(flag) = args.next() {
-        let value = args
-            .next()
-            .ok_or_else(|| format!("missing value: {}", flag.to_string_lossy()))?;
-        let slot = match flag.to_str() {
-            Some("--inputs") => &mut inputs,
-            Some("--data-root") => &mut root,
-            Some("--out") => &mut out,
-            Some("--ledger") => &mut ledger,
-            Some("--attempt") => {
-                if attempt.is_some() {
-                    return Err("duplicate --attempt".to_owned());
-                }
-                attempt = Some(
-                    value
-                        .to_str()
-                        .ok_or("attempt is not UTF8")?
-                        .parse::<u64>()
-                        .map_err(|_| "attempt is not an unsigned integer")?,
-                );
+    while let Some(raw_flag) = args.next() {
+        let flag_text = raw_flag
+            .to_str()
+            .ok_or_else(|| format!("unknown argument: {}", raw_flag.to_string_lossy()))?;
+        let (flag, inline) = common::split_long_flag(flag_text);
+        let slot = match flag {
+            "--inputs" => &mut inputs,
+            "--data-root" => &mut root,
+            "--out" => &mut out,
+            "--ledger" => &mut ledger,
+            "--attempt" => {
+                let value = common::take_value(inline.map(OsString::from), &mut args, flag)?;
+                let parsed = value
+                    .to_str()
+                    .ok_or("attempt is not UTF8")?
+                    .parse::<u64>()
+                    .map_err(|_| "attempt is not an unsigned integer")?;
+                common::set_once(&mut attempt, flag, parsed)?;
                 continue;
             }
-            _ => return Err(format!("unknown argument: {}", flag.to_string_lossy())),
+            _ => return Err(format!("unknown argument: {}", raw_flag.to_string_lossy())),
         };
-        if slot.is_some() {
-            return Err(format!("duplicate argument: {}", flag.to_string_lossy()));
-        }
-        *slot = Some(PathBuf::from(value));
+        let value = common::take_value(inline.map(OsString::from), &mut args, flag)?;
+        common::set_once(slot, flag, PathBuf::from(value))?;
     }
     Ok(C1BatchRequest {
         inputs: inputs.ok_or("missing --inputs")?,

@@ -1,13 +1,20 @@
 //! Scripted engineering replay. This binary reads no operational market data.
 
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
 use parangsae_backtest::offline_replay::{OfflineReplay, PaperFixture};
 use std::io::Read;
 use std::path::Path;
+use std::process::ExitCode;
 
-fn main() {
-    if let Err(error) = run() {
-        eprintln!("paper replay refused: {error}");
-        std::process::exit(1);
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("paper replay refused: {error}");
+            ExitCode::from(1)
+        }
     }
 }
 
