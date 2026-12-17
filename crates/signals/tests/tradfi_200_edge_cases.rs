@@ -621,3 +621,93 @@ fn rule_crypto_proxy_cap_and_leveraged_etf_exclusion_enforce_exact_bounds() {
         RuleAction::Veto(VetoReason::ExcludedInstrument)
     );
 }
+
+#[test]
+fn tradfi_funding_z_masks_jittered_special_dividend_and_preserves_regular_jitter() {
+    let decision_us = 1_784_073_600 * 1_000_000 + 19 * HOUR_US;
+    let decision = DecisionTime::from_micros(us(decision_us));
+    let bars = [bar_obs_flow(
+        decision_us - HOUR_US,
+        BarInterval::H1,
+        100_000_000_000,
+        100_000_000_000,
+        50,
+    )];
+
+    let slot_8h = 8 * HOUR_US;
+    let end_8h = ((decision_us - 120_000_000) / slot_8h) * slot_8h;
+    let mut base_rows = Vec::new();
+    for i in 0..16_i64 {
+        let ft = end_8h - (15 - i) * slot_8h;
+        // Include realistic +2ms jitter on the newest regular 8h negative settlement.
+        let jittered_ft = if i == 15 { ft + 2_000 } else { ft };
+        let rate = if i == 15 { -50_000 } else { 10_000 + i * 2_000 };
+        base_rows.push(
+            funding_observation(
+                us(jittered_ft),
+                Ratio::from_ticks(rate),
+                8,
+                ReceivedTs::from_micros(us(jittered_ft)),
+            )
+            .unwrap(),
+        );
+    }
+
+    let tf_fz =
+        TradFiFundingZ::<15>::new(BarInterval::H1, FundingCadence::Hours8, 10, 2.0).unwrap();
+
+    // 1. Regular 8h negative settlement with +2ms jitter must NOT be misclassified as SpecialDividend.
+    let regular_out = drive_tradfi_funding_z(&tf_fz, &bars, &base_rows, decision)
+        .expect("regular jitter must evaluate cleanly");
+    assert!(
+        regular_out.is_some(),
+        "regular 8h settlement with +2ms jitter should emit a computed signal"
+    );
+
+    // 2. Jittered SpecialDividend rows (+999ms, +1001ms, +2500ms) with negative rate mask output even if interval_hours=8.
+    let hour_boundary = ((decision_us - 2 * HOUR_US) / HOUR_US) * HOUR_US;
+    for &(offset_us, iv_h) in &[
+        (500_000_i64, 8_u8),
+        (999_000, 8),
+        (1_001_000, 8),
+        (2_500_000, 8),
+        (1_002_000, 1),
+    ] {
+        let mut rows = base_rows.clone();
+        let sd_ft = hour_boundary + offset_us;
+        rows.push(
+            funding_observation(
+                us(sd_ft),
+                Ratio::from_ticks(-400_000),
+                iv_h,
+                ReceivedTs::from_micros(us(sd_ft)),
+            )
+            .unwrap(),
+        );
+        rows.sort_by_key(|o| o.timestamps().available_ts.micros().micros());
+        let masked_out = drive_tradfi_funding_z(&tf_fz, &bars, &rows, decision).unwrap();
+        assert_eq!(
+            masked_out, None,
+            "SpecialDividend at offset={offset_us}us iv={iv_h} must mask TradFiFundingZ"
+        );
+    }
+
+    // 3. A +1001ms row with positive rate and interval_hours=8 is outside the negative-rate dividend rule.
+    let mut pos_rows = base_rows;
+    let pos_ft = hour_boundary + 1_001_000;
+    pos_rows.push(
+        funding_observation(
+            us(pos_ft),
+            Ratio::from_ticks(150_000),
+            8,
+            ReceivedTs::from_micros(us(pos_ft)),
+        )
+        .unwrap(),
+    );
+    pos_rows.sort_by_key(|o| o.timestamps().available_ts.micros().micros());
+    let pos_out = drive_tradfi_funding_z(&tf_fz, &bars, &pos_rows, decision).unwrap();
+    assert!(
+        pos_out.is_some(),
+        "positive rate with interval_hours=8 must not be treated as SpecialDividend"
+    );
+}
