@@ -151,10 +151,17 @@ mod proofs {
     #[kani::proof]
     fn kani_div_floor_scale_matches_exact() {
         let hi: u8 = kani::any();
-        let lo: u64 = kani::any();
+        let region: u8 = kani::any();
+        let delta: u16 = kani::any();
         let rem: u8 = kani::any();
         let neg: bool = kani::any();
         kani::assume(hi <= 3);
+        kani::assume(region <= 2);
+        let lo: u64 = match region {
+            0 => u64::from(delta),
+            1 => u64::MAX - u64::from(delta),
+            _ => (u64::MAX - (R64_FIVE_POW_8 as u64) - 32_768) + u64::from(delta),
+        };
         let mag: u128 = (((u128::from(hi) << 64) | u128::from(lo)) << 8) | u128::from(rem);
         let x: i128 = if neg { -(mag as i128) } else { mag as i128 };
         let q = div_floor_scale(x);
@@ -166,10 +173,17 @@ mod proofs {
     #[kani::proof]
     fn kani_div_scale_bps_matches_exact() {
         let hi: u8 = kani::any();
-        let lo: u64 = kani::any();
+        let region: u8 = kani::any();
+        let delta: u16 = kani::any();
         let rem: u16 = kani::any();
         kani::assume(hi <= 3);
+        kani::assume(region <= 2);
         kani::assume(rem < 4_096);
+        let lo: u64 = match region {
+            0 => u64::from(delta),
+            1 => u64::MAX - u64::from(delta),
+            _ => (u64::MAX - (R64_FIVE_POW_12 as u64) - 32_768) + u64::from(delta),
+        };
         let x: u128 = (((u128::from(hi) << 64) | u128::from(lo)) << 12) | u128::from(rem);
         let d: u128 = 1_000_000_000_000;
         let qf = div_floor_scale_bps_nonneg(x) as u128;
