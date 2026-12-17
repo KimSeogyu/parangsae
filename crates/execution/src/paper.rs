@@ -123,7 +123,7 @@ pub struct PaperEngine {
     session: PaperSession,
     risk: RiskGate,
     ledger: Ledger,
-    orders: BTreeMap<String, TrackedOrder>,
+    orders: BTreeMap<ClientOrderId, TrackedOrder>,
     fills: BTreeMap<FillKey, RecordedFill>,
     last_now: Mono,
     last_decision: DecisionTime,
@@ -174,9 +174,8 @@ impl PaperEngine {
             orders: self
                 .orders
                 .iter()
-                .map(|(text, order)| PaperOrderSnapshot {
-                    client_order_id: ClientOrderId::parse(text)
-                        .expect("engine stores canonical ids"),
+                .map(|(client_order_id, order)| PaperOrderSnapshot {
+                    client_order_id: client_order_id.clone(),
                     progress: order.progress.clone(),
                 })
                 .collect(),
@@ -250,7 +249,7 @@ impl PaperEngine {
                 qty,
                 reduce_only,
             } => {
-                if self.orders.contains_key(client_order_id.as_str()) {
+                if self.orders.contains_key(client_order_id) {
                     return Err(PaperError::AlreadyPlanned);
                 }
                 let progress = OrderProgress::new_pending_attempt(
@@ -272,7 +271,7 @@ impl PaperEngine {
                     .check(request.clone(), cx)
                     .map_err(PaperError::Risk)?;
                 self.orders.insert(
-                    client_order_id.to_string(),
+                    client_order_id.clone(),
                     TrackedOrder {
                         request,
                         approval: Some(approval),
@@ -332,9 +331,13 @@ impl PaperEngine {
                     .filter(|order| !finalized(order))
                     .map(|order| {
                         let cumulative = order.progress.cum();
-                        let remaining =
-                            Qty::from_ticks(order.request.qty().ticks() - cumulative.ticks())
-                                .expect("validated cumulative quantity");
+                        let remaining = order
+                            .request
+                            .qty()
+                            .ticks()
+                            .checked_sub(cumulative.ticks())
+                            .and_then(|ticks| Qty::from_ticks(ticks).ok())
+                            .ok_or(PaperError::InvalidEvidence)?;
                         let phase = if order.progress.state() == OrderState::Unknown {
                             ReservationPhase::Unknown
                         } else if order.progress.sent() {
@@ -342,14 +345,14 @@ impl PaperEngine {
                         } else {
                             ReservationPhase::Approved
                         };
-                        ReconciledOrder {
+                        Ok(ReconciledOrder {
                             order: order.request.id(),
                             cumulative,
                             remaining,
                             phase,
-                        }
+                        })
                     })
-                    .collect();
+                    .collect::<Result<Vec<_>, PaperError>>()?;
                 self.risk
                     .reconcile(
                         &Reconciliation {
@@ -378,10 +381,7 @@ impl PaperEngine {
         id: &ClientOrderId,
         cx: &RiskContext<'_>,
     ) -> Result<PaperOutcome, PaperError> {
-        let order = self
-            .orders
-            .get_mut(id.as_str())
-            .ok_or(PaperError::UnknownOrder)?;
+        let order = self.orders.get_mut(id).ok_or(PaperError::UnknownOrder)?;
         let sent = order
             .progress
             .record_dispatch(cx.now)
@@ -420,10 +420,7 @@ impl PaperEngine {
         event: ValidatedEvent,
         cx: &RiskContext<'_>,
     ) -> Result<PaperOutcome, PaperError> {
-        let order = self
-            .orders
-            .get_mut(id.as_str())
-            .ok_or(PaperError::UnknownOrder)?;
+        let order = self.orders.get_mut(id).ok_or(PaperError::UnknownOrder)?;
         if finalized(order) {
             return Err(PaperError::NotDispatched);
         }
@@ -444,7 +441,7 @@ impl PaperEngine {
                 } else {
                     TerminalStatus::Canceled
                 },
-                cumulative: Qty::from_ticks(0).expect("zero quantity"),
+                cumulative: Qty::from_ticks(0).map_err(|_| PaperError::InvalidEvidence)?,
                 receipts: Vec::new(),
                 complete: true,
             };
@@ -499,10 +496,7 @@ impl PaperEngine {
         cx: &RiskContext<'_>,
     ) -> Result<PaperOutcome, PaperError> {
         let id = &source.value().client_order_id;
-        let order = self
-            .orders
-            .get(id.as_str())
-            .ok_or(PaperError::UnknownOrder)?;
+        let order = self.orders.get_mut(id).ok_or(PaperError::UnknownOrder)?;
         let key = FillKey {
             order: order.request.id(),
             fill_id: source.value().fill_id,
@@ -547,10 +541,7 @@ impl PaperEngine {
             .map_err(PaperError::Risk)?;
         draft.commit();
         self.ledger = ledger;
-        self.orders
-            .get_mut(id.as_str())
-            .expect("order remained present")
-            .progress = progress;
+        order.progress = progress;
         let fill = recorded.accounted;
         self.fills.insert(key, recorded);
         Ok(PaperOutcome::FillApplied(fill))
@@ -570,10 +561,7 @@ impl PaperEngine {
             return Err(PaperError::Capacity);
         }
         let id = &cut.client_order_id;
-        let order = self
-            .orders
-            .get(id.as_str())
-            .ok_or(PaperError::UnknownOrder)?;
+        let order = self.orders.get_mut(id).ok_or(PaperError::UnknownOrder)?;
         let mut keys = BTreeSet::new();
         let mut cumulative = 0i64;
         for source in &cut.receipts {
@@ -693,10 +681,6 @@ impl PaperEngine {
         draft.commit();
         self.ledger = ledger;
         self.fills = fills;
-        let order = self
-            .orders
-            .get_mut(id.as_str())
-            .expect("order remained present");
         order.progress = progress;
         order.terminal = Some(evidence);
         Ok(PaperOutcome::TerminalReconciled(id.clone()))

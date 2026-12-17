@@ -753,7 +753,7 @@ impl CarryEngine {
                 }
             }
         }
-        let order = self.orders.get_mut(&id).expect("known order");
+        let order = self.orders.get_mut(&id).ok_or(CarryError::UnknownOrder)?;
         let sent = order
             .progress
             .record_dispatch(command.now)
@@ -828,7 +828,7 @@ impl CarryEngine {
         self.fills.insert(key, recorded.clone());
         self.orders
             .get_mut(&fill.order)
-            .expect("known order")
+            .ok_or(CarryError::UnknownOrder)?
             .progress = progress;
         self.reconciled_epoch = None;
         Ok(CarryOutcome::FillApplied(recorded))
@@ -872,7 +872,7 @@ impl CarryEngine {
         if unknown {
             self.latch(HaltCause::UnknownOrder, command)?;
         }
-        let order = self.orders.get_mut(&id).expect("known order");
+        let order = self.orders.get_mut(&id).ok_or(CarryError::UnknownOrder)?;
         order.progress = next;
         if local {
             order.authority = None;
@@ -1018,7 +1018,10 @@ impl CarryEngine {
         for (key, record) in records {
             self.fills.insert(key, record);
         }
-        let order = self.orders.get_mut(&cut.order).expect("known order");
+        let order = self
+            .orders
+            .get_mut(&cut.order)
+            .ok_or(CarryError::UnknownOrder)?;
         order.progress = progress;
         order.terminal = Some(cut.clone());
         order.terminal_visible_at = Some(command.decision);
@@ -1117,7 +1120,10 @@ impl CarryEngine {
         draft.commit();
         self.commit_guard(stamp);
         self.set_reservations(reserved);
-        let boundary = self.funding.get_mut(&value.key).expect("known boundary");
+        let boundary = self
+            .funding
+            .get_mut(&value.key)
+            .ok_or(CarryError::MissingFundingBoundary)?;
         boundary.receipt = Some(source.clone());
         boundary.cashflow = Some(amount);
         self.reconciled_epoch = None;

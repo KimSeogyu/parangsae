@@ -26,6 +26,13 @@ use super::types::{
 };
 use crate::{Mono, BPS};
 
+struct AutoFlattenParams {
+    slice_id: SliceId,
+    side: Side,
+    qty: Qty,
+    cause: PmHaltCause,
+}
+
 /// A gate-approved slice not yet dispatched. It holds single-use authority,
 /// so it has no Clone and no public constructor.
 #[must_use]
@@ -521,7 +528,17 @@ impl PmCarryEngine {
                     .next
                     .slice_id()
                     .ok_or(PmExecError::UnexpectedEvent(transition.next.tag()))?;
-                self.auto_flatten(symbol, transition, slice_id, side, qty, cause, actions)
+                self.auto_flatten(
+                    symbol,
+                    transition,
+                    AutoFlattenParams {
+                        slice_id,
+                        side,
+                        qty,
+                        cause,
+                    },
+                    actions,
+                )
             }
             Directive::SpotIoc { side, qty } => {
                 self.commit(symbol, transition)?;
@@ -553,29 +570,25 @@ impl PmCarryEngine {
     /// Latches the halt before committing `AutoFlatteningPerp` so the engine
     /// and trace never expose an unhalted auto-flatten state, then cancels all
     /// resting orders and spends a fresh `AutoFlattenPerp` approval.
-    #[allow(clippy::too_many_arguments)]
     fn auto_flatten(
         &mut self,
         symbol: &Symbol,
         transition: &Transition,
-        slice_id: SliceId,
-        side: Side,
-        qty: Qty,
-        cause: PmHaltCause,
+        params: AutoFlattenParams,
         actions: &mut Vec<PmExecAction>,
     ) -> Result<(), PmExecError> {
         let (_, perp) = self.mark(symbol)?;
-        let notional_ticks = notional(perp, qty)
+        let notional_ticks = notional(perp, params.qty)
             .map_err(|_| PmExecError::Overflow)?
             .ticks();
         let snap = self.snapshot(&self.marks, None, self.now)?;
-        self.gate.latch_halt(cause);
+        self.gate.latch_halt(params.cause);
         self.commit(symbol, transition)?;
         self.cancel_all(actions)?;
         let request = PmSliceRequest {
             symbol: symbol.clone(),
             intent: PmSliceIntent::AutoFlattenPerp,
-            qty,
+            qty: params.qty,
             notional_ticks,
             now: self.now,
         };
@@ -583,10 +596,10 @@ impl PmCarryEngine {
         self.gate.consume_for_dispatch(approval, self.now)?;
         self.record(symbol, PmTraceAction::AutoFlatten);
         actions.push(PmExecAction::SubmitPerpMarketAutoFlatten {
-            slice_id,
+            slice_id: params.slice_id,
             symbol: symbol.clone(),
-            side,
-            qty,
+            side: params.side,
+            qty: params.qty,
         });
         Ok(())
     }
