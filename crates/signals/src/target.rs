@@ -50,7 +50,7 @@ impl Target {
 /// Convert an already-truncated finite f64 into i64 without a float cast.
 ///
 /// The value is integral and, for [`Target::from_f64`], inside `[-1e8, 1e8]`.
-fn trunc_to_i64(value: f64) -> Result<i64, TargetError> {
+pub(crate) fn trunc_to_i64(value: f64) -> Result<i64, TargetError> {
     let bits = value.to_bits();
     let negative = (bits >> 63) == 1;
     let exponent = match i32::try_from((bits >> 52) & 0x7ff) {

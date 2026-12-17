@@ -443,13 +443,17 @@ impl SignalBundle {
                 bps: regime_metrics.efficiency_ratio_bps,
             });
         }
-        alpha_votes.sort_by_key(|vote| vote.id());
+        if !alpha_votes.is_sorted_by_key(|vote| vote.id()) {
+            alpha_votes.sort_by_key(|vote| vote.id());
+        }
         for pair in alpha_votes.windows(2) {
             if pair[0].id() == pair[1].id() {
                 return Err(SignalContractError::DuplicateSignalId(pair[0].id()));
             }
         }
-        rule_outputs.sort_by_key(|rule| rule.id());
+        if !rule_outputs.is_sorted_by_key(|rule| rule.id()) {
+            rule_outputs.sort_by_key(|rule| rule.id());
+        }
         for pair in rule_outputs.windows(2) {
             if pair[0].id() == pair[1].id() {
                 return Err(SignalContractError::DuplicateSignalId(pair[0].id()));

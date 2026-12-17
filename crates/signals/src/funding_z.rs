@@ -5,7 +5,9 @@
 //! error. The sign is contrarian and fixed: `clamp(-z / z_scale)`.
 
 use libm::sqrt;
-use parangsae_core::{BarInterval, DecisionTime, Observation, Ratio, ResampledBar, UtcMicros};
+use parangsae_core::{
+    BarInterval, DecisionTime, FundingCadence, Observation, Ratio, ResampledBar, UtcMicros,
+};
 use std::cmp::Ordering;
 use std::num::NonZeroUsize;
 
@@ -228,5 +230,194 @@ pub fn drive_funding_z<const M: u16>(
     let fund_views = funding.iter().filter_map(|row| row.causal_at(decision));
     let bar_window = CausalWindow::from_views(decision, FundingZ::<M>::BAR_CAP, bar_views)?;
     let fund_window = CausalWindow::from_views(decision, FundingZ::<M>::FUNDING_CAP, fund_views)?;
+    signal.evaluate(&bar_window, &fund_window)
+}
+
+/// 24h mask horizon around a 1h `SpecialDividend` funding row.
+pub const SPECIAL_DIVIDEND_MASK_US: i64 = 24 * 3_600_000_000;
+
+/// Cadence-aware active-only contrarian funding z-score for Binance TradFi perpetuals.
+///
+/// Unlike legacy 8h-only [`FundingZ`]:
+/// - accepts both [`FundingCadence::Hours4`] (commodities) and [`FundingCadence::Hours8`] (equities)
+/// - masks [`FundingCadence::Hours1SpecialDividend`] corporate-action rows within 24h
+/// - excludes `0.00%` funding plateaus so z-scores are computed strictly over active settlements
+/// - scales staleness to `cadence.micros() + 60s`
+#[derive(Clone, Debug)]
+pub struct TradFiFundingZ<const M: u16> {
+    interval: BarInterval,
+    cadence: FundingCadence,
+    min_active: u16,
+    z_scale: f64,
+    max_age_us: i64,
+}
+
+impl<const M: u16> TradFiFundingZ<M> {
+    pub const BAR_CAP: NonZeroUsize = nonzero(1);
+    pub const FUNDING_CAP: NonZeroUsize = nonzero((M as usize) * 4);
+
+    pub fn new(
+        interval: BarInterval,
+        cadence: FundingCadence,
+        min_active: u16,
+        z_scale: f64,
+    ) -> Result<Self, ParamError> {
+        if M < 2 || min_active < 2 || min_active > M {
+            return Err(ParamError::Lookback);
+        }
+        if matches!(cadence, FundingCadence::Hours1SpecialDividend) {
+            return Err(ParamError::MaxAge);
+        }
+        if !scale_ok(z_scale) {
+            return Err(ParamError::Scale);
+        }
+        let max_age_us = cadence.micros() + 60_000_000;
+        Ok(Self {
+            interval,
+            cadence,
+            min_active,
+            z_scale,
+            max_age_us,
+        })
+    }
+
+    pub const fn cadence(&self) -> FundingCadence {
+        self.cadence
+    }
+
+    pub const fn max_age_us(&self) -> i64 {
+        self.max_age_us
+    }
+
+    pub fn evaluate(
+        &self,
+        bars: &CausalWindow<'_, ResampledBar>,
+        funding: &CausalWindow<'_, FundingRow>,
+    ) -> Result<Option<SignalOutput>, SignalError> {
+        if bars.decision() != funding.decision() {
+            return Err(SignalError::DecisionMismatch);
+        }
+        let timing = trigger(bars, self.interval)?;
+        let decision_us = timing.decision.micros().micros();
+
+        let mut previous: Option<UtcMicros> = None;
+        let mut active_ann = Vec::with_capacity(usize::from(M));
+        let mut newest_regular_avail_us: Option<i64> = None;
+        let mut special_div_masked = false;
+
+        for view in funding.iter() {
+            let row = view.value();
+            let ft = row.funding_time();
+            if let Some(prev) = previous {
+                if ft == prev {
+                    return Err(SignalError::DuplicateFunding);
+                }
+                if ft < prev {
+                    return Err(SignalError::Window(WindowError::Unordered));
+                }
+            }
+            previous = Some(ft);
+
+            let Some(row_cadence) = row.cadence() else {
+                return Err(SignalError::FundingIntervalChange {
+                    funding_time: ft,
+                    interval_hours: row.interval_hours(),
+                });
+            };
+            if matches!(row_cadence, FundingCadence::Hours1SpecialDividend) {
+                let delta = decision_us
+                    .checked_sub(ft.micros())
+                    .ok_or(SignalError::Overflow)?;
+                if (0..=SPECIAL_DIVIDEND_MASK_US).contains(&delta) {
+                    special_div_masked = true;
+                }
+                continue;
+            }
+            newest_regular_avail_us = Some(view.available_ts().micros().micros());
+            if row.rate().ticks() != 0 {
+                let ann = (row.rate().ticks() as f64 / 100_000_000.0)
+                    * f64::from(row_cadence.periods_per_day())
+                    * 365.0;
+                if !ann.is_finite() {
+                    return Err(SignalError::InvalidFeature);
+                }
+                active_ann.push(ann);
+            }
+        }
+
+        if special_div_masked {
+            return Ok(None);
+        }
+
+        let Some(avail_us) = newest_regular_avail_us else {
+            return Ok(None);
+        };
+        let age = decision_us
+            .checked_sub(avail_us)
+            .ok_or(SignalError::Overflow)?;
+        if age > self.max_age_us {
+            return Ok(Some(SignalOutput::flat(
+                timing.decision,
+                timing.close_time,
+                timing.interval,
+                FlatReason::FundingStale,
+            )));
+        }
+
+        if active_ann.len() < usize::from(self.min_active) {
+            return Ok(None);
+        }
+        let start = active_ann.len().saturating_sub(usize::from(M));
+        let slice = &active_ann[start..];
+        let count_f = f64::from(u16::try_from(slice.len()).map_err(|_| SignalError::Overflow)?);
+        let mut sum = 0.0;
+        for &v in slice {
+            sum += v;
+        }
+        let mean = sum / count_f;
+        let mut sq = 0.0;
+        for &v in slice {
+            let d = v - mean;
+            sq += d * d;
+        }
+        let sigma = sqrt(sq / count_f);
+        if !mean.is_finite() || !sigma.is_finite() {
+            return Err(SignalError::InvalidFeature);
+        }
+        if sigma.partial_cmp(&0.0) == Some(Ordering::Equal) {
+            return Ok(Some(SignalOutput::computed(
+                timing.decision,
+                timing.close_time,
+                timing.interval,
+                Target::FLAT,
+            )));
+        }
+        let last = slice[slice.len() - 1];
+        let scaled = -((last - mean) / sigma) / self.z_scale;
+        if !scaled.is_finite() {
+            return Err(SignalError::InvalidFeature);
+        }
+        let target = Target::from_f64(scaled).map_err(SignalError::Target)?;
+        Ok(Some(SignalOutput::computed(
+            timing.decision,
+            timing.close_time,
+            timing.interval,
+            target,
+        )))
+    }
+}
+
+/// Cadence-aware driver gating bars and funding at one `decision`.
+pub fn drive_tradfi_funding_z<const M: u16>(
+    signal: &TradFiFundingZ<M>,
+    bars: &[Observation<ResampledBar>],
+    funding: &[Observation<FundingRow>],
+    decision: DecisionTime,
+) -> Result<Option<SignalOutput>, SignalError> {
+    let bar_views = bars.iter().filter_map(|row| row.causal_at(decision));
+    let fund_views = funding.iter().filter_map(|row| row.causal_at(decision));
+    let bar_window = CausalWindow::from_views(decision, TradFiFundingZ::<M>::BAR_CAP, bar_views)?;
+    let fund_window =
+        CausalWindow::from_views(decision, TradFiFundingZ::<M>::FUNDING_CAP, fund_views)?;
     signal.evaluate(&bar_window, &fund_window)
 }
