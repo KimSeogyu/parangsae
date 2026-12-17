@@ -1,8 +1,8 @@
 //! Single-order book used to halt on an illegal cell.
 //!
-//! Dispatch, reconciliation, and kill wait on `crates/risk`. This book applies
-//! [`transition`](crate::transition) and, on failure or on entry to `Unknown`,
-//! reports the cause through [`HaltSink`]. Nothing here clears the latch.
+//! This book applies [`transition`](crate::transition) and, on failure or on
+//! entry to `Unknown`, reports the cause through [`HaltSink`]. Nothing here
+//! clears the latch.
 
 use crate::lifecycle::{
     transition, CellContext, Event, OrderProgress, OrderState, TransitionError, ValidatedEvent,
@@ -13,7 +13,7 @@ const MAX_ALERTS: usize = 64;
 
 pub use parangsae_risk::{HaltCause, HaltEpoch};
 
-/// Execution-local halt port. Commit 2 binds this to `RiskGate::latch`.
+/// Execution-local halt port, implemented by `parangsae_risk::RiskGate`.
 pub trait HaltSink {
     fn latch(&mut self, cause: HaltCause) -> HaltEpoch;
 }

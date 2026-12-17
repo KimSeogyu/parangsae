@@ -636,7 +636,7 @@ impl PmShadowRunner {
         &mut self,
         records: &[ShadowJournalRecord],
         creds: &PapiCredentials<'_>,
-    ) -> Result<Vec<ShadowStepOutput>, ShadowError> {
+    ) -> Result<Vec<ShadowStepOutput>, ShadowRunnerError> {
         let mut outputs = Vec::with_capacity(records.len());
         for record in records {
             let output = match record {
@@ -799,9 +799,6 @@ impl fmt::Display for ShadowRunnerError {
 }
 
 impl std::error::Error for ShadowRunnerError {}
-
-/// Public type synonym pointing to [`ShadowRunnerError`].
-pub type ShadowError = ShadowRunnerError;
 
 /// Errors returned by pure Shadow Live WAL frame encoding and decoding.
 #[derive(Clone, Debug, PartialEq, Eq)]

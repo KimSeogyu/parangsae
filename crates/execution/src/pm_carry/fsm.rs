@@ -10,7 +10,7 @@
 //! not a retry: what queued behind it starts a new episode with a fresh window
 //! and fresh retries. An IOC that misses any part spends one retry.
 
-use parangsae_core::{Price, Qty, Side, Symbol};
+use parangsae_core::{Qty, Side, Symbol};
 use parangsae_risk::pm_gate::PmHaltCause;
 
 use super::types::{CarryIntent, HedgePolicy, PhaseTag, PmExecError, SliceId};
@@ -23,8 +23,6 @@ pub struct SliceOrder {
     pub intent: CarryIntent,
     pub symbol: Symbol,
     pub target_qty: Qty,
-    pub limit_price: Price,
-    pub sent_at: Mono,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,7 +51,6 @@ pub enum SlicePhase {
         /// Fill time of the oldest perp quantity that arrived while the IOC
         /// was in flight, and so is not covered by it.
         queued_since: Option<Mono>,
-        last_attempt_at: Mono,
     },
     /// A market order is closing the unhedged perp delta.
     AutoFlatteningPerp {
@@ -244,7 +241,6 @@ impl PmSliceFsm {
                         retries_used: 0,
                         first_fill_at: now,
                         queued_since: None,
-                        last_attempt_at: now,
                     },
                     directive: Directive::SpotIoc {
                         side: order.intent.spot_side(),
@@ -367,7 +363,6 @@ impl PmSliceFsm {
                 retries_used: retries,
                 first_fill_at: oldest,
                 queued_since: None,
-                last_attempt_at: now,
             },
             directive: Directive::SpotIoc {
                 side: order.intent.spot_side(),

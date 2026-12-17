@@ -151,21 +151,6 @@ pub struct Checkpoint {
     pub fill_ids: Vec<u64>,
 }
 
-/// In-crate checkpoint. Not a public constructor: external callers use
-/// [`Checkpoint`] and [`OrderProgress::from_checkpoint`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ProgressRestore {
-    pub(crate) state: OrderState,
-    pub(crate) qty: Qty,
-    pub(crate) cum: Qty,
-    pub(crate) attempt: Attempt,
-    pub(crate) max_attempts: MaxAttempts,
-    pub(crate) sent: bool,
-    pub(crate) acked: bool,
-    pub(crate) last_sent_at: Option<Mono>,
-    pub(crate) fill_ids: Vec<u64>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProgressError {
     InvalidQuantity,
@@ -224,20 +209,6 @@ impl OrderProgress {
     }
 
     pub fn from_checkpoint(parts: Checkpoint) -> Result<Self, ProgressError> {
-        Self::restore(ProgressRestore {
-            state: parts.state,
-            qty: parts.qty,
-            cum: parts.cum,
-            attempt: parts.attempt,
-            max_attempts: parts.max_attempts,
-            sent: parts.sent,
-            acked: parts.acked,
-            last_sent_at: parts.last_sent_at,
-            fill_ids: parts.fill_ids,
-        })
-    }
-
-    pub(crate) fn restore(parts: ProgressRestore) -> Result<Self, ProgressError> {
         if parts.qty.ticks() <= 0 {
             return Err(ProgressError::InvalidQuantity);
         }

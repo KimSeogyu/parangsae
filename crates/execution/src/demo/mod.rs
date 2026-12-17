@@ -1,10 +1,10 @@
 //! Offline USD-M demo protocol codec. No transport or URL resolution exists.
 //!
-//! The existing sealed `Venue` remains a refusing paper stub. The real risk
-//! crate and its `ApprovedOrder` do not exist in this tree, so this module
+//! The existing sealed `Venue` remains a refusing paper stub, and this module
 //! exposes no order-submit API. New-order encoding is compiled only for unit
-//! fixtures. Binding it to `Venue` requires the real risk token and a current
-//! risk-gate check; a paper order is not approval.
+//! fixtures. Binding a live transport to `Venue` requires consuming an
+//! `ApprovedOrder` with a current risk-gate check; a paper order is not
+//! approval.
 //!
 //! ```compile_fail
 //! use parangsae_execution::demo::DemoClient;

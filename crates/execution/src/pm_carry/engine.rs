@@ -230,8 +230,6 @@ impl PmCarryEngine {
             intent,
             symbol: symbol.clone(),
             target_qty: qty,
-            limit_price: prepared.limit_price,
-            sent_at: now,
         };
         let transition = self.fsm(&symbol)?.start(order)?;
         let next_slice = self

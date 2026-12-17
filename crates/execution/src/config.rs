@@ -1,7 +1,7 @@
 //! Execution configuration that is known before any order exists.
 //!
-//! `ExecutionConfig::new` takes the approval age the risk limit would report.
-//! This crate does not depend on `crates/risk`; the caller passes that age in.
+//! `ExecutionConfig::new` takes the approval age reported by the risk limit so
+//! timing checks stay self-contained.
 
 use crate::authority::NotFoundAuthority;
 use crate::error::ConfigError;
@@ -29,7 +29,6 @@ impl PositiveMicros {
 ///
 /// A reapproval is dispatched in the same `submit` that receives it, so the
 /// internal gap is zero. `max_dispatch_latency` bounds only the venue round trip.
-/// That submit path is not in this crate until risk exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ApprovalTiming {
     max_approval_age: PositiveMicros,
