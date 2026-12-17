@@ -162,3 +162,28 @@ PnL. Under Binance PM's Auto-Repay and VIP 0 `1,000 USDT` realized-wallet rule,
 Headline gates (`PASS`), and remained `+7.61%` positive under extreme Stress.
 Holdout (`2025-10-01..present`) remains locked until a revised `-r2`
 preregistration is frozen and explicitly approved.
+
+## 7. Post-PR-#55 re-measurement (2026-12-17, commit `d5333de`, `20,000 USDT`)
+
+PR `#55` (`d5333de`) hardened sub-wallet interest accrual, switched low-funding
+regime return to compounded equity, and added all 10 `strategy` fields and all 7
+`costs` fields to `pm_carry_batch` report JSON. Historical rows in Sections 2,
+3, 5, and 6 remain unchanged above.
+
+Re-running the frozen `PM1-r2` policy (`k = 0.35`, `p = 6`, `H_min = 72`,
+`min_entry_basis_bps = 0`, `20,000 USDT`) on the same 884-day Dev window
+(`--warmup-from 2023-04-01 --from 2023-05-01 --to 2025-09-30`) logged one
+persisted Headline run to `data/dev_eval_2023_2025/trials.jsonl` (`N = 31`,
+report
+`data/dev_eval_2023_2025/reports-pm-post55/pm1-094a5bdb6058-2023-05-01-2025-09-30-a3.json`)
+and verified Stress at the same commit:
+
+| Cost | `k` | `p` | `H_min` | Net % | APR % | Ann Sharpe | Daily MDD | Min MDD | LowF (bps) | DSR (`N`) | Funding (USDT) | Fees (USDT) | Interest (USDT) | Flat / 884d | Machine Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Headline | 0.35 | 6 | 72 | +37.63% | +15.54% | 8.61 | 0.58% | 2.47% | +82 | 1.000 (31) | +7,797.21 | 152.34 | 0.54 | 107/884 | `PASS` |
+| Stress | 0.35 | 6 | 72 | +7.61% | +3.14% | 2.33 | 5.41% | 6.37% | -239 | 0.988 (32, unpersisted) | +5,667.04 | 101.02 | 3,896.30 | 447/884 | `FAIL(G2,G4)` (positive G5) |
+
+The post-PR-#55 Headline report passes `pm_paper_live --from-passing-report`
+with provenance `VERIFIED_PASS:5d7b1ef34455`. Pre-PR-#55 reports in
+`reports-pm-autorepay/` fail that check because they omit
+`strategy.trailing_funding_window_hours` and the `costs` block.
