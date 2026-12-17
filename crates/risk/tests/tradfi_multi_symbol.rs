@@ -530,6 +530,363 @@ fn foreign_approval_and_stale_or_missing_marks_are_rejected() {
     assert!(gate_c.is_halted());
 }
 
+#[test]
+fn compaction_supports_thousands_of_terminal_orders_with_bounded_memory() {
+    // Deliberately tiny capacity (64) so unbounded retention fails at order #65.
+    let rule = InstrumentRiskRule::tradfi_preset("XAUUSDT", amount_usd(25_000), qty_whole(10))
+        .expect("xau preset");
+    let mut clusters = BTreeMap::new();
+    clusters.insert(
+        AssetCluster::PreciousMetals,
+        ClusterLimit::new(amount_usd(40_000), 4_000).expect("cluster limit"),
+    );
+    let config = MultiSymbolRiskConfig::new(
+        vec![rule],
+        clusters,
+        amount_usd(100_000),
+        amount_usd(6_000),
+        5_000_000,
+        60_000_000,
+        64,
+    )
+    .expect("small capacity config");
+    let mut gate = MultiSymbolRiskGate::new(
+        config,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        EQUITY_100K,
+        Mono::from_micros(0),
+    )
+    .expect("gate");
+
+    let mut obs = BTreeMap::new();
+    obs.insert(sym("XAUUSDT"), obs_price(3_000, BASE_TS));
+    let mut positions = BTreeMap::new();
+    positions.insert(sym("XAUUSDT"), 0i64);
+
+    let total_orders: u128 = 2_000;
+    let mut now_us: u64 = 1;
+
+    for (fill_id, intent) in (1_u64..).zip(1..=total_orders) {
+        if gate.terminal_order_count() >= 32 {
+            let pruned = gate.compact_terminal_orders(16);
+            assert!(pruned >= 16);
+        }
+        let side = if intent % 2 == 1 {
+            Side::Buy
+        } else {
+            Side::Sell
+        };
+        let order_req = req(intent, 0, "XAUUSDT", side, qty_whole(1), false);
+        now_us += 1;
+        let cx = make_ctx(now_us, BASE_TS, &obs, positions.clone(), EQUITY_100K);
+        let approval = gate.check(order_req.clone(), &cx).expect("order approved");
+        now_us += 1;
+        let cx_disp = make_ctx(now_us, BASE_TS, &obs, positions.clone(), EQUITY_100K);
+        let dec = gate
+            .prepare_dispatch(approval, &cx_disp)
+            .expect("dispatch")
+            .commit();
+        assert!(matches!(dec, DispatchDecision::Authorized(_)));
+
+        let next_pos = if side == Side::Buy {
+            SCALE as i64
+        } else {
+            0i64
+        };
+        let mut resulting = positions.clone();
+        resulting.insert(sym("XAUUSDT"), next_pos);
+        let fill = FillReceipt {
+            key: FillKey {
+                order: order_req.id(),
+                fill_id,
+            },
+            qty: qty_whole(1),
+            price: price_usd(3_000),
+            fee: amount_usd(1),
+            at: UtcMicros::from_micros(BASE_TS),
+        };
+        let term = TerminalEvidence {
+            order: order_req.id(),
+            status: TerminalStatus::Filled,
+            cumulative: qty_whole(1),
+            receipts: vec![fill.key],
+            complete: true,
+        };
+        now_us += 1;
+        let cx_settle = make_ctx(now_us, BASE_TS, &obs, positions.clone(), EQUITY_100K);
+        gate.prepare_settlement(
+            &[Settlement::Fill(fill), Settlement::Terminal(term)],
+            &cx_settle,
+            &resulting,
+            EQUITY_100K,
+        )
+        .expect("settlement ok")
+        .commit();
+        positions = resulting;
+    }
+
+    assert!(gate.retained_order_count() <= 32);
+    assert!(gate.retained_fill_count() <= 32);
+    assert_eq!(gate.active_order_count(), 0);
+    assert_eq!(gate.position_ticks(&sym("XAUUSDT")), Some(0));
+
+    // Recent terminal order replay is still rejected as TerminalOrder.
+    now_us += 1;
+    let cx_recent = make_ctx(now_us, BASE_TS, &obs, positions, EQUITY_100K);
+    let err = gate
+        .check(
+            req(total_orders, 0, "XAUUSDT", Side::Sell, qty_whole(1), false),
+            &cx_recent,
+        )
+        .expect_err("recent terminal order must not replay");
+    assert_eq!(err, RiskError::TerminalOrder);
+}
+
+#[test]
+fn compaction_preserves_sticky_halt_active_orders_and_retry_safety() {
+    let mut gate = make_tradfi_gate();
+    let mut obs = BTreeMap::new();
+    obs.insert(sym("XAUUSDT"), obs_price(3_000, BASE_TS));
+    obs.insert(sym("SPYUSDT"), obs_price(500, BASE_TS));
+    let mut positions = BTreeMap::new();
+    positions.insert(sym("XAUUSDT"), 0i64);
+    positions.insert(sym("SPYUSDT"), 0i64);
+
+    let mut now_us: u64 = 1;
+    let mut fill_id: u64 = 1;
+
+    // Create 1) an intent with partial-fill terminal attempt 0 + active attempt 1.
+    let retry_intent = 500u128;
+    let att0 = req(retry_intent, 0, "SPYUSDT", Side::Buy, qty_whole(10), false);
+    now_us += 1;
+    let cx = make_ctx(now_us, BASE_TS, &obs, positions.clone(), EQUITY_100K);
+    let app0 = gate.check(att0.clone(), &cx).expect("att0 approved");
+    let _ = gate.prepare_dispatch(app0, &cx).expect("disp0").commit();
+    let fill0 = FillReceipt {
+        key: FillKey {
+            order: att0.id(),
+            fill_id,
+        },
+        qty: qty_whole(4),
+        price: price_usd(500),
+        fee: amount_usd(1),
+        at: UtcMicros::from_micros(BASE_TS),
+    };
+    fill_id += 1;
+    let mut pos_after_att0 = positions.clone();
+    pos_after_att0.insert(sym("SPYUSDT"), 4 * SCALE as i64);
+    gate.prepare_settlement(
+        &[
+            Settlement::Fill(fill0.clone()),
+            Settlement::Terminal(TerminalEvidence {
+                order: att0.id(),
+                status: TerminalStatus::Canceled,
+                cumulative: qty_whole(4),
+                receipts: vec![fill0.key],
+                complete: true,
+            }),
+        ],
+        &cx,
+        &pos_after_att0,
+        EQUITY_100K,
+    )
+    .expect("settle att0")
+    .commit();
+    positions = pos_after_att0;
+
+    // Submit retry attempt 1 for remaining qty = 6 (remains active Submitted).
+    let att1 = req(retry_intent, 1, "SPYUSDT", Side::Buy, qty_whole(6), false);
+    now_us += 1;
+    let cx1 = make_ctx(now_us, BASE_TS, &obs, positions.clone(), EQUITY_100K);
+    let app1 = gate.check(att1.clone(), &cx1).expect("att1 approved");
+    let _ = gate.prepare_dispatch(app1, &cx1).expect("disp1").commit();
+
+    // Create 40 unrelated completed terminal orders on XAUUSDT.
+    for k in 1..=40u128 {
+        let side = if k % 2 == 1 { Side::Buy } else { Side::Sell };
+        let r = req(k, 0, "XAUUSDT", side, qty_whole(1), false);
+        now_us += 1;
+        let c = make_ctx(now_us, BASE_TS, &obs, positions.clone(), EQUITY_100K);
+        let a = gate.check(r.clone(), &c).expect("ok");
+        let _ = gate.prepare_dispatch(a, &c).expect("disp").commit();
+        let next_xau = if side == Side::Buy { SCALE as i64 } else { 0 };
+        let mut next_pos = positions.clone();
+        next_pos.insert(sym("XAUUSDT"), next_xau);
+        let f = FillReceipt {
+            key: FillKey {
+                order: r.id(),
+                fill_id,
+            },
+            qty: qty_whole(1),
+            price: price_usd(3_000),
+            fee: amount_usd(1),
+            at: UtcMicros::from_micros(BASE_TS),
+        };
+        fill_id += 1;
+        gate.prepare_settlement(
+            &[
+                Settlement::Fill(f.clone()),
+                Settlement::Terminal(TerminalEvidence {
+                    order: r.id(),
+                    status: TerminalStatus::Filled,
+                    cumulative: qty_whole(1),
+                    receipts: vec![f.key],
+                    complete: true,
+                }),
+            ],
+            &c,
+            &next_pos,
+            EQUITY_100K,
+        )
+        .expect("settle")
+        .commit();
+        positions = next_pos;
+    }
+
+    // Latch sticky session loss + Kill halt before compaction.
+    now_us += 1;
+    let cx_loss = make_ctx(now_us, BASE_TS, &obs, positions.clone(), usd(93_000));
+    gate.observe(&cx_loss).expect("observe loss");
+    let epoch_before = gate.latch(HaltCause::Kill);
+    let snap_before = gate.snapshot();
+    assert!(snap_before.halted);
+    assert!(snap_before.loss_latched);
+    assert_eq!(gate.active_order_count(), 1);
+
+    // Compact aggressively keeping only 4 recent terminal orders.
+    let pruned = gate.compact_terminal_orders(4);
+    assert!(pruned >= 35);
+    assert_eq!(gate.snapshot(), snap_before);
+    assert_eq!(gate.halt_epoch(), epoch_before);
+    assert!(gate.is_halted());
+    assert_eq!(gate.active_order_count(), 1);
+
+    // Cancel active attempt 1 with partial fill of 2 -> remaining expected for attempt 2 is 4.
+    let fill1 = FillReceipt {
+        key: FillKey {
+            order: att1.id(),
+            fill_id,
+        },
+        qty: qty_whole(2),
+        price: price_usd(500),
+        fee: amount_usd(1),
+        at: UtcMicros::from_micros(BASE_TS),
+    };
+    let mut pos_after_att1 = positions.clone();
+    pos_after_att1.insert(sym("SPYUSDT"), 6 * SCALE as i64);
+    now_us += 1;
+    let cx_s1 = make_ctx(now_us, BASE_TS, &obs, positions.clone(), usd(93_000));
+    gate.prepare_settlement(
+        &[
+            Settlement::Fill(fill1.clone()),
+            Settlement::Terminal(TerminalEvidence {
+                order: att1.id(),
+                status: TerminalStatus::Canceled,
+                cumulative: qty_whole(2),
+                receipts: vec![fill1.key],
+                complete: true,
+            }),
+        ],
+        &cx_s1,
+        &pos_after_att1,
+        usd(93_000),
+    )
+    .expect("settle att1")
+    .commit();
+    positions = pos_after_att1;
+
+    // Because att0 was preserved while att1 was active, wrong retry qty (6) is caught as InvalidRetry!
+    now_us += 1;
+    let cx_retry = make_ctx(now_us, BASE_TS, &obs, positions.clone(), usd(93_000));
+    assert_eq!(
+        gate.check(
+            req(retry_intent, 2, "SPYUSDT", Side::Buy, qty_whole(6), false),
+            &cx_retry
+        )
+        .expect_err("wrong retry qty must fail"),
+        RiskError::InvalidRetry
+    );
+    // And a new non-reduce-only open is still blocked by the sticky halt latch.
+    assert_eq!(
+        gate.check(
+            req(999, 0, "XAUUSDT", Side::Buy, qty_whole(1), false),
+            &cx_retry
+        )
+        .expect_err("sticky halt must survive compaction"),
+        RiskError::Halted
+    );
+}
+
+#[test]
+fn durable_state_export_and_restore_preserves_positions_and_sticky_halt() {
+    let mut gate = make_tradfi_gate();
+    let mut obs = BTreeMap::new();
+    obs.insert(sym("XAUUSDT"), obs_price(3_000, BASE_TS));
+    let cx0 = make_ctx(1_000, BASE_TS, &obs, BTreeMap::new(), EQUITY_100K);
+
+    let open_req = req(1, 0, "XAUUSDT", Side::Buy, qty_whole(2), false);
+    let app = gate.check(open_req.clone(), &cx0).expect("approved");
+    let _ = gate.prepare_dispatch(app, &cx0).expect("dispatch").commit();
+    let fill = FillReceipt {
+        key: FillKey {
+            order: open_req.id(),
+            fill_id: 1,
+        },
+        qty: qty_whole(2),
+        price: price_usd(3_000),
+        fee: amount_usd(1),
+        at: UtcMicros::from_micros(BASE_TS),
+    };
+    let mut pos = BTreeMap::new();
+    pos.insert(sym("XAUUSDT"), 2 * SCALE as i64);
+    gate.prepare_settlement(
+        &[
+            Settlement::Fill(fill.clone()),
+            Settlement::Terminal(TerminalEvidence {
+                order: open_req.id(),
+                status: TerminalStatus::Filled,
+                cumulative: qty_whole(2),
+                receipts: vec![fill.key],
+                complete: true,
+            }),
+        ],
+        &cx0,
+        &pos,
+        EQUITY_100K,
+    )
+    .expect("settle")
+    .commit();
+
+    // Trigger sticky session loss + Kill halt, then export & restore durable state.
+    let cx_loss = make_ctx(2_000, BASE_TS + 1_000, &obs, pos.clone(), usd(93_000));
+    gate.observe(&cx_loss).expect("observe loss");
+    let expected_epoch = gate.latch(HaltCause::Kill);
+
+    let durable = gate.export_durable_state();
+    let mut restored = MultiSymbolRiskGate::from_durable_state(gate.config().clone(), durable)
+        .expect("restore durable gate");
+
+    assert_eq!(
+        restored.position_ticks(&sym("XAUUSDT")),
+        Some(2 * SCALE as i64)
+    );
+    assert_eq!(restored.halt_epoch(), expected_epoch);
+    assert!(restored.is_halted());
+    assert!(restored.snapshot().loss_latched);
+
+    let cx_after = make_ctx(3_000, BASE_TS + 2_000, &obs, pos, EQUITY_100K);
+    assert_eq!(
+        restored
+            .check(
+                req(2, 0, "XAUUSDT", Side::Buy, qty_whole(1), false),
+                &cx_after
+            )
+            .expect_err("restored halted gate must block opens"),
+        RiskError::Halted
+    );
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 

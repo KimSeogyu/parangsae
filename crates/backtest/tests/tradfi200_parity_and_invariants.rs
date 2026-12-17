@@ -4,6 +4,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use parangsae_backtest::tradfi200::types::{
+    DEFAULT_LIVE_PAPER_MAX_MARK_AGE_US, DEFAULT_RESEARCH_MAX_MARK_AGE_US,
+};
 use parangsae_backtest::tradfi200::{
     check_not_holdout_path, d1_rth_open_us, enforce_crypto_fence, enforce_tradfi_fence, run_batch,
     run_sweep, AsyncWalConfig, AsyncWalSink, PreparedSymbolTape, PreparedTradFiTape, SymbolSpec,
@@ -14,6 +17,7 @@ use parangsae_core::{
     AvailableTs, BarInterval, EventTs, Notional, Observation, Price, Qty, Ratio, ReceivedTs,
     ResampledBar, Symbol, Timestamps, UtcMicros,
 };
+use parangsae_risk::{HaltCause, HaltEpoch};
 use parangsae_signals::{basis_observation, funding_observation, BasisRow, InstrumentMeta, PairId};
 use parangsae_strategies::AggregationConfig;
 use tempfile::tempdir;
@@ -566,4 +570,467 @@ fn holdout_path_and_timestamp_fences_fail_closed() {
         enforce_crypto_fence(UtcMicros::from_micros(CRYPTO_HOLDOUT_START_US)),
         Err(TradFi200Error::HoldoutTimestampRefused { .. })
     ));
+}
+
+struct PaperTapeCursor {
+    bench_idx: usize,
+    bar_idx: Vec<usize>,
+    fund_idx: Vec<usize>,
+    basis_idx: Vec<usize>,
+}
+
+impl PaperTapeCursor {
+    fn new(num_symbols: usize) -> Self {
+        Self {
+            bench_idx: 0,
+            bar_idx: vec![0; num_symbols],
+            fund_idx: vec![0; num_symbols],
+            basis_idx: vec![0; num_symbols],
+        }
+    }
+
+    fn step_session(
+        &mut self,
+        session: &mut TradFi200PaperSession,
+        tape: &PreparedTradFiTape,
+        decision: parangsae_core::DecisionTime,
+    ) -> parangsae_backtest::tradfi200::PortfolioStepOutcome {
+        let d_us = decision.micros().micros();
+        while self.bench_idx < tape.benchmark_d1.len()
+            && tape.benchmark_d1[self.bench_idx]
+                .timestamps()
+                .available_ts
+                .micros()
+                .micros()
+                <= d_us
+        {
+            session
+                .push_benchmark_d1(tape.benchmark_d1[self.bench_idx].clone())
+                .unwrap();
+            session
+                .push_qqq_d1(tape.qqq_d1[self.bench_idx].clone())
+                .unwrap();
+            self.bench_idx += 1;
+        }
+
+        let mut active = Vec::new();
+        let mut opens = BTreeMap::new();
+        let mut open_ts_opt = None;
+        for (i, st) in tape.symbols.iter().enumerate() {
+            let symbol = &st.spec.symbol;
+            while self.bar_idx[i] < st.bars_d1.len()
+                && st.bars_d1[self.bar_idx[i]]
+                    .timestamps()
+                    .available_ts
+                    .micros()
+                    .micros()
+                    <= d_us
+            {
+                let obs = st.bars_d1[self.bar_idx[i]].clone();
+                let bar = *obs.value();
+                session.push_bar(symbol, obs).unwrap();
+                active.push(symbol.clone());
+                opens.insert(symbol.clone(), (bar.open(), bar.count()));
+                open_ts_opt = Some(d1_rth_open_us(bar.open_time()));
+                self.bar_idx[i] += 1;
+            }
+            while self.fund_idx[i] < st.funding.len()
+                && st.funding[self.fund_idx[i]]
+                    .timestamps()
+                    .available_ts
+                    .micros()
+                    .micros()
+                    <= d_us
+            {
+                session
+                    .push_funding(symbol, st.funding[self.fund_idx[i]].clone())
+                    .unwrap();
+                self.fund_idx[i] += 1;
+            }
+            while self.basis_idx[i] < st.basis.len()
+                && st.basis[self.basis_idx[i]]
+                    .timestamps()
+                    .available_ts
+                    .micros()
+                    .micros()
+                    <= d_us
+            {
+                session
+                    .push_basis(symbol, st.basis[self.basis_idx[i]].clone())
+                    .unwrap();
+                self.basis_idx[i] += 1;
+            }
+        }
+        session
+            .on_bar_step(decision, &active, open_ts_opt.map(|t| (t, &opens)))
+            .unwrap()
+    }
+}
+
+#[test]
+fn crash_restart_with_live_positions_preserves_zero_tick_parity_on_continuation() {
+    let tape = build_synthetic_tape(140, None);
+    let specs: Vec<SymbolSpec> = tape.symbols.iter().map(|s| s.spec.clone()).collect();
+    let cfg = TradFi200Config::tradfi_primary(
+        100_000 * SCALE,
+        BarInterval::D1,
+        TradFi200Config::headline_costs(),
+    )
+    .unwrap();
+    let timeline = tape.decision_timeline();
+
+    // 1. Unbroken reference paper session over the entire timeline with real fills.
+    let ref_dir = tempdir().expect("ref tempdir");
+    let mut ref_session = TradFi200PaperSession::open_or_recover(
+        specs.clone(),
+        TradFi200PaperConfig::new(ref_dir.path(), cfg)
+            .with_session_loss_bps(10_000)
+            .with_max_mark_age_us(DEFAULT_RESEARCH_MAX_MARK_AGE_US),
+    )
+    .unwrap();
+    let mut ref_cur = PaperTapeCursor::new(tape.symbols.len());
+    let mut ref_outcomes = Vec::with_capacity(timeline.len());
+    let mut split_idx: Option<usize> = None;
+
+    for (idx, decision) in timeline.iter().enumerate() {
+        let out = ref_cur.step_session(&mut ref_session, &tape, *decision);
+        let has_open_pos = ref_session
+            .engine()
+            .positions_ticks()
+            .values()
+            .any(|&p| p != 0);
+        if split_idx.is_none() && idx >= timeline.len() / 2 && has_open_pos {
+            split_idx = Some(idx + 1);
+        }
+        ref_outcomes.push(out);
+    }
+    let split = split_idx.expect("reference run must open non-zero positions before end");
+    assert!(split < timeline.len(), "must have suffix bars after split");
+    let ref_summary = ref_session.engine().summary().unwrap();
+    assert!(ref_summary.trades_executed > 0);
+
+    // 2. Session 1 runs up to `split`, builds real live positions, and crashes abruptly (drop).
+    let live_dir = tempdir().expect("live tempdir");
+    let mut snap_before_last: Option<String> = None;
+    let (pre_crash_cash, pre_crash_positions, pre_crash_summary) = {
+        let mut session1 = TradFi200PaperSession::open_or_recover(
+            specs.clone(),
+            TradFi200PaperConfig::new(live_dir.path(), cfg)
+                .with_session_loss_bps(10_000)
+                .with_max_mark_age_us(DEFAULT_RESEARCH_MAX_MARK_AGE_US),
+        )
+        .unwrap();
+        let mut cur1 = PaperTapeCursor::new(tape.symbols.len());
+        for (idx, decision) in timeline[..split].iter().enumerate() {
+            let out = cur1.step_session(&mut session1, &tape, *decision);
+            assert_eq!(out, ref_outcomes[idx], "pre-crash step {idx} parity");
+            if idx + 2 == split {
+                snap_before_last = Some(fs::read_to_string(session1.snapshot_path()).unwrap());
+            }
+        }
+        let cash = session1.engine().cash_ticks();
+        let positions = session1.engine().positions_ticks().clone();
+        let summary = session1.engine().summary().unwrap();
+        assert!(
+            positions.values().any(|&p| p != 0),
+            "must crash with live non-zero positions"
+        );
+        // Drop without calling shutdown() to simulate abrupt crash.
+        (cash, positions, summary)
+    };
+
+    // Plant a half-written temp snapshot to verify idempotent stale-file cleanup on recovery.
+    let stale_tmp = live_dir.path().join("state.snapshot.json.tmp");
+    fs::write(&stale_tmp, b"{partial-crash-write").unwrap();
+
+    // 3. Recover Session 2 and verify immediate 0-tick state parity before any new bars.
+    let mut session2 = TradFi200PaperSession::open_or_recover(
+        specs.clone(),
+        TradFi200PaperConfig::new(live_dir.path(), cfg)
+            .with_session_loss_bps(10_000)
+            .with_max_mark_age_us(DEFAULT_RESEARCH_MAX_MARK_AGE_US),
+    )
+    .unwrap();
+    assert!(
+        !stale_tmp.exists(),
+        "stale .tmp must be cleaned up on recovery"
+    );
+    assert_eq!(session2.engine().cash_ticks(), pre_crash_cash);
+    assert_eq!(session2.engine().positions_ticks(), &pre_crash_positions);
+    assert_eq!(session2.engine().summary().unwrap(), pre_crash_summary);
+
+    // 4. Replay the entire prefix `[..split]` WITH opens_for_pending into Session 2:
+    //    must suppress all duplicates, execute zero orders, and leave state untouched.
+    let mut replay_cur = PaperTapeCursor::new(tape.symbols.len());
+    for decision in &timeline[..split] {
+        let rep = replay_cur.step_session(&mut session2, &tape, *decision);
+        assert!(
+            rep.executed_trades.is_empty(),
+            "replayed bar after crash recovery must emit zero duplicate fills"
+        );
+        for step in rep.decisions.values() {
+            assert!(
+                step.duplicate_suppressed,
+                "replayed decision must be duplicate_suppressed"
+            );
+        }
+    }
+    assert_eq!(session2.engine().cash_ticks(), pre_crash_cash);
+    assert_eq!(session2.engine().positions_ticks(), &pre_crash_positions);
+    assert_eq!(session2.engine().summary().unwrap(), pre_crash_summary);
+
+    // 5. Continue Session 2 over all remaining NEW bars `[split..]` and assert 0-tick parity
+    //    on every step and final summary against the unbroken reference session!
+    for (offset, decision) in timeline[split..].iter().enumerate() {
+        let idx = split + offset;
+        let out = replay_cur.step_session(&mut session2, &tape, *decision);
+        assert_eq!(
+            out, ref_outcomes[idx],
+            "recovered continuation diverged at step {idx}"
+        );
+    }
+    assert_eq!(session2.engine().summary().unwrap(), ref_summary);
+    assert_eq!(
+        session2.engine().cash_ticks(),
+        ref_session.engine().cash_ticks()
+    );
+    assert_eq!(
+        session2.engine().positions_ticks(),
+        ref_session.engine().positions_ticks()
+    );
+    let _ = session2.shutdown().unwrap();
+
+    // 6. Verify WAL-tail recovery when snapshot lags behind decisions.wal by 1 step.
+    if let Some(older_snap) = snap_before_last {
+        let tail_dir = tempdir().expect("wal tail tempdir");
+        fs::write(tail_dir.path().join("state.snapshot.json"), older_snap).unwrap();
+        fs::copy(
+            live_dir.path().join("decisions.wal"),
+            tail_dir.path().join("decisions.wal"),
+        )
+        .unwrap();
+        let recovered_tail = TradFi200PaperSession::open_or_recover(
+            specs,
+            TradFi200PaperConfig::new(tail_dir.path(), cfg)
+                .with_session_loss_bps(10_000)
+                .with_max_mark_age_us(DEFAULT_RESEARCH_MAX_MARK_AGE_US),
+        )
+        .unwrap();
+        let last_step_decisions = &ref_outcomes[split - 1].decisions;
+        for step in last_step_decisions.values() {
+            assert!(
+                recovered_tail
+                    .engine()
+                    .committed_decisions()
+                    .contains_key(&step.decision.decision_key()),
+                "WAL tail decision beyond snapshot must be restored"
+            );
+        }
+        let _ = recovered_tail.shutdown().unwrap();
+    }
+    let _ = ref_session.shutdown().unwrap();
+}
+
+#[test]
+fn risk_gate_halt_latch_persists_across_crash_restart() {
+    let tape = build_synthetic_tape(140, None);
+    let specs: Vec<SymbolSpec> = tape.symbols.iter().map(|s| s.spec.clone()).collect();
+    let cfg = TradFi200Config::tradfi_primary(
+        100_000 * SCALE,
+        BarInterval::D1,
+        TradFi200Config::headline_costs(),
+    )
+    .unwrap();
+    let timeline = tape.decision_timeline();
+
+    // Find the first step where an opening trade would occur in an unhalted run.
+    let probe_dir = tempdir().expect("probe dir");
+    let mut probe = TradFi200PaperSession::open_or_recover(
+        specs.clone(),
+        TradFi200PaperConfig::new(probe_dir.path(), cfg)
+            .with_session_loss_bps(10_000)
+            .with_max_mark_age_us(DEFAULT_RESEARCH_MAX_MARK_AGE_US),
+    )
+    .unwrap();
+    let mut probe_cur = PaperTapeCursor::new(tape.symbols.len());
+    let mut first_trade_idx = None;
+    for (idx, decision) in timeline.iter().enumerate() {
+        let out = probe_cur.step_session(&mut probe, &tape, *decision);
+        if !out.executed_trades.is_empty() {
+            first_trade_idx = Some(idx);
+            break;
+        }
+    }
+    let trade_idx = first_trade_idx.expect("tape must trigger at least one trade");
+    assert!(trade_idx > 0);
+    let _ = probe.shutdown().unwrap();
+
+    // Run session1 up to right before `trade_idx`, latch a Kill halt, then crash (drop).
+    let dir = tempdir().expect("halt dir");
+    let expected_epoch = {
+        let mut session1 = TradFi200PaperSession::open_or_recover(
+            specs.clone(),
+            TradFi200PaperConfig::new(dir.path(), cfg)
+                .with_max_mark_age_us(DEFAULT_RESEARCH_MAX_MARK_AGE_US),
+        )
+        .unwrap();
+        let mut cur1 = PaperTapeCursor::new(tape.symbols.len());
+        for decision in &timeline[..trade_idx] {
+            let _ = cur1.step_session(&mut session1, &tape, *decision);
+        }
+        let epoch = session1.latch_risk_halt(HaltCause::Kill).unwrap();
+        assert!(epoch > HaltEpoch::ZERO);
+        assert!(session1.engine().risk_gate().is_halted());
+        epoch
+        // Dropped abruptly without shutdown()
+    };
+
+    // Recover session2 and verify halt latch persists and blocks the pending open trade.
+    let mut session2 = TradFi200PaperSession::open_or_recover(
+        specs,
+        TradFi200PaperConfig::new(dir.path(), cfg)
+            .with_max_mark_age_us(DEFAULT_RESEARCH_MAX_MARK_AGE_US),
+    )
+    .unwrap();
+    assert!(
+        session2.engine().risk_gate().is_halted(),
+        "recovered session must remain halted"
+    );
+    assert_eq!(session2.engine().risk_gate().halt_epoch(), expected_epoch);
+
+    let mut cur2 = PaperTapeCursor::new(tape.symbols.len());
+    for decision in &timeline[..trade_idx] {
+        let _ = cur2.step_session(&mut session2, &tape, *decision);
+    }
+    let blocked = cur2.step_session(&mut session2, &tape, timeline[trade_idx]);
+    assert!(blocked.risk_halted);
+    assert!(
+        blocked.executed_trades.is_empty(),
+        "recovered halted session must refuse new opening orders"
+    );
+    assert!(
+        blocked.risk_refusals > 0,
+        "risk gate must record refusal on attempted open while halted"
+    );
+    assert!(
+        session2
+            .engine()
+            .positions_ticks()
+            .values()
+            .all(|&p| p == 0),
+        "halted session must remain flat"
+    );
+    let _ = session2.shutdown().unwrap();
+}
+
+#[test]
+fn live_paper_max_mark_age_us_rejects_stale_marks_and_respects_builder() {
+    let tape = build_synthetic_tape(140, None);
+    let specs: Vec<SymbolSpec> = tape.symbols.iter().map(|s| s.spec.clone()).collect();
+    let cfg = TradFi200Config::tradfi_primary(
+        100_000 * SCALE,
+        BarInterval::D1,
+        TradFi200Config::headline_costs(),
+    )
+    .unwrap();
+    assert_eq!(cfg.max_mark_age_us, DEFAULT_RESEARCH_MAX_MARK_AGE_US);
+
+    let default_paper_cfg = TradFi200PaperConfig::new(Path::new("/tmp/unused"), cfg);
+    assert_eq!(
+        default_paper_cfg.max_mark_age_us,
+        DEFAULT_LIVE_PAPER_MAX_MARK_AGE_US
+    );
+    assert_eq!(default_paper_cfg.max_mark_age_us, 300_000_000);
+
+    // Find the first step that executes an order when marks are fresh.
+    let timeline = tape.decision_timeline();
+    let probe_dir = tempdir().expect("probe dir");
+    let mut probe = TradFi200PaperSession::open_or_recover(
+        specs.clone(),
+        TradFi200PaperConfig::new(probe_dir.path(), cfg)
+            .with_session_loss_bps(10_000)
+            .with_max_mark_age_us(DEFAULT_RESEARCH_MAX_MARK_AGE_US),
+    )
+    .unwrap();
+    let mut probe_cur = PaperTapeCursor::new(tape.symbols.len());
+    let mut first_trade_step = None;
+    for (idx, decision) in timeline.iter().enumerate() {
+        let out = probe_cur.step_session(&mut probe, &tape, *decision);
+        if !out.executed_trades.is_empty() {
+            first_trade_step = Some((idx, out.executed_trades[0].symbol.clone()));
+            break;
+        }
+    }
+    let (trade_idx, traded_sym_str) =
+        first_trade_step.expect("tape must trigger at least one trade");
+    let traded_sym = sym(&traded_sym_str);
+    let _ = probe.shutdown().unwrap();
+
+    // Build a helper that runs up to `trade_idx` with fresh marks, then executes `trade_idx`
+    // with ONLY `traded_sym` in `opens` while the other symbols' `last_mark_price` is > 5 min
+    // older than `open_ts` (14h 30m older on D1 bars — well under the old 14d hardcode,
+    // strictly above the live 5m default).
+    let run_with_timeout = |max_mark_age_us: Option<u64>| {
+        let dir = tempdir().expect("dir");
+        let mut pcfg = TradFi200PaperConfig::new(dir.path(), cfg).with_session_loss_bps(10_000);
+        if let Some(limit) = max_mark_age_us {
+            pcfg = pcfg.with_max_mark_age_us(limit);
+        }
+        let mut session = TradFi200PaperSession::open_or_recover(specs.clone(), pcfg).unwrap();
+        let mut cur = PaperTapeCursor::new(tape.symbols.len());
+        for decision in &timeline[..trade_idx] {
+            let _ = cur.step_session(&mut session, &tape, *decision);
+        }
+        // Feed only `traded_sym`'s open mark at `trade_idx` so non-traded symbols carry
+        // their stale prior-bar close mark (~14.5h old).
+        let decision = timeline[trade_idx];
+        let d_us = decision.micros().micros();
+        let mut opens = BTreeMap::new();
+        let mut open_ts = None;
+        for (i, st) in tape.symbols.iter().enumerate() {
+            if st.spec.symbol == traded_sym {
+                while cur.bar_idx[i] < st.bars_d1.len()
+                    && st.bars_d1[cur.bar_idx[i]]
+                        .timestamps()
+                        .available_ts
+                        .micros()
+                        .micros()
+                        <= d_us
+                {
+                    let obs = st.bars_d1[cur.bar_idx[i]].clone();
+                    let bar = *obs.value();
+                    session.push_bar(&traded_sym, obs).unwrap();
+                    opens.insert(traded_sym.clone(), (bar.open(), bar.count()));
+                    open_ts = Some(d1_rth_open_us(bar.open_time()));
+                    cur.bar_idx[i] += 1;
+                }
+            }
+        }
+        let out = session
+            .on_bar_step(
+                decision,
+                std::slice::from_ref(&traded_sym),
+                open_ts.map(|t| (t, &opens)),
+            )
+            .unwrap();
+        let _ = session.shutdown().unwrap();
+        out
+    };
+
+    // Default live paper timeout (5 min) MUST reject the ~14.5h stale sibling mark and latch halt.
+    let stale_out = run_with_timeout(None);
+    assert!(
+        stale_out.executed_trades.is_empty(),
+        "default 5m live paper max_mark_age_us must reject stale mark"
+    );
+    assert!(stale_out.risk_refusals > 0);
+    assert!(stale_out.risk_halted);
+
+    // Explicitly widening max_mark_age_us via builder (e.g., 4 days for D1 cadence) allows execution.
+    let wide_out = run_with_timeout(Some(4 * DAY_US as u64));
+    assert!(
+        !wide_out.executed_trades.is_empty(),
+        "custom .with_max_mark_age_us(...) must permit execution within configured cadence"
+    );
+    assert!(!wide_out.risk_halted);
 }
