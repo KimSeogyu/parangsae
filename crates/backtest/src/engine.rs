@@ -2,17 +2,16 @@
 //! undelayed closed-bar decisions follow the close mark.
 
 use parangsae_core::{
-    require_regular_grid, resample_series, DecisionTime, Interval, Observation, Qty, Side,
-    TimeError, Timestamps, UtcMicros,
+    require_regular_grid, resample_series, AvailableTs, DecisionTime, EventTs, Interval,
+    Observation, Price, Qty, ReceivedTs, Side, TimeError, Timestamps, UtcMicros,
 };
-use parangsae_core::{AvailableTs, EventTs, ReceivedTs};
 use parangsae_sim::{
     fill_price, slippage_cost, Cash, Costs, Fill, FundingEvent, Ledger, MarketOrder, SimError,
 };
 
 use crate::bar::{Bar, BarView, FundingStamp, Strategy, Tape, ONE_MINUTE_US};
+use crate::batch::HOLDOUT_START_US;
 use crate::cash_view::{CashVisibility, FundingDependency, VisibleEquity};
-use crate::date::UtcDate;
 use crate::error::EngineError;
 use crate::metrics::{
     fill_notional_ticks, max_drawdown, sharpe_ticks, total_return, turnover_ticks,
@@ -23,13 +22,44 @@ use crate::report::{
 };
 use crate::signal::{
     funding_visible, ActualHold, BookState, Decision, ExecutionDirective, ExecutionPhase,
-    FlatReason, FundingObs, H4Event, PositionSide, SignalOutput, TargetSignal,
+    FlatReason, FundingObs, H4Event, PositionSide, SignalOutput, StrategyOutput, TargetSignal,
 };
 use crate::sizing::target_qty;
 use crate::tape::{sample_start, TapeError};
 
 /// Headline fee is 5 bps. The grid reruns 2, 4, 5, and 6 with a fresh strategy.
 pub const FEE_GRID_BPS: [u32; 4] = [2, 4, 5, 6];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunLifecycle {
+    Active,
+    Liquidating { trigger: UtcMicros },
+    Frozen { trigger: UtcMicros, equity: Cash },
+}
+
+impl RunLifecycle {
+    fn is_active(self) -> bool {
+        matches!(self, Self::Active)
+    }
+
+    fn is_frozen(self) -> bool {
+        matches!(self, Self::Frozen { .. })
+    }
+
+    fn frozen_cash(self) -> Option<Cash> {
+        match self {
+            Self::Frozen { equity, .. } => Some(equity),
+            Self::Active | Self::Liquidating { .. } => None,
+        }
+    }
+
+    fn ruined(self) -> Option<UtcMicros> {
+        match self {
+            Self::Active => None,
+            Self::Liquidating { trigger } | Self::Frozen { trigger, .. } => Some(trigger),
+        }
+    }
+}
 
 pub fn run<S: Strategy>(
     tape: &Tape,
@@ -53,8 +83,7 @@ pub fn run<S: Strategy>(
     let mut equity_curve = Vec::with_capacity(window.len());
     let mut pending: Option<HeldOrder> = None;
     let mut funding_i = 0usize;
-    let mut ruined: Option<UtcMicros> = None;
-    let mut frozen: Option<Cash> = None;
+    let mut lifecycle = RunLifecycle::Active;
     let mut dropped_orders = 0u64;
     let mut refused_fills = 0u64;
     let mut slippage_ticks = 0i64;
@@ -64,7 +93,7 @@ pub fn run<S: Strategy>(
         if bar.open_time < cfg.start {
             continue;
         }
-        if ruined.is_none() {
+        if lifecycle.is_active() {
             funding_i = settle_funding(
                 &FundingPass {
                     tape,
@@ -93,7 +122,7 @@ pub fn run<S: Strategy>(
         }
 
         let mark = resolve_mark(&tape.marks, bar.open_time, &cfg.mark_gaps)?;
-        if let Some(cash) = frozen {
+        if let Some(cash) = lifecycle.frozen_cash() {
             equity_curve.push((bar.close_time, cash));
             continue;
         }
@@ -110,8 +139,10 @@ pub fn run<S: Strategy>(
                 bar.close_time,
             )?;
             let after = ledger.equity(mark.close).map_err(EngineError::Sim)?;
-            ruined = Some(bar.close_time);
-            frozen = Some(after);
+            lifecycle = RunLifecycle::Frozen {
+                trigger: bar.close_time,
+                equity: after,
+            };
             equity_curve.push((bar.close_time, after));
             pending = None;
             continue;
@@ -140,7 +171,7 @@ pub fn run<S: Strategy>(
             equity_curve,
             fills,
             funding,
-            ruined,
+            ruined: lifecycle.ruined(),
             dropped_orders,
             refused_fills,
             warmup_bars: 0,
@@ -219,468 +250,661 @@ pub fn run_targets<S: TargetSignal>(
     }
     let step = funding_step(&tape.funding)?;
     require_coverage(tape, window, step, cfg)?;
-    let resampled = resample_series(window, cfg.interval).map_err(EngineError::Resample)?;
-    let width = usize::try_from(cfg.interval.micros() / ONE_MINUTE_US)
-        .map_err(|_| EngineError::Sim(SimError::Overflow))?;
-    let funding_rows: Vec<FundingObs> = tape
-        .funding
-        .iter()
-        .map(|stamp| FundingObs {
-            funding_time: stamp.funding_time,
-            available: stamp.available,
-            rate: stamp.rate,
-        })
-        .collect();
-    let forced_opens: Vec<UtcMicros> = cfg
-        .forced_flat
-        .iter()
-        .filter_map(|range| {
-            window
-                .iter()
-                .find(|bar| bar.open_time >= range.start)
-                .map(|bar| bar.open_time)
-        })
-        .collect();
-    let window_flat = window_flat_open(window, cfg)?;
-    let end_open = development_flat_open(window, cfg)?;
-
-    let mut ledger = Ledger::new(cfg.initial_cash);
-    let mut book = Book::default();
-    let mut fills = Vec::new();
-    let mut funding = Vec::new();
-    let mut equity_curve = Vec::with_capacity(window.len());
-    let mut pending: Option<HeldOrder> = None;
-    let mut funding_i = 0usize;
-    let mut ruined: Option<UtcMicros> = None;
-    let mut frozen: Option<Cash> = None;
-    let mut dropped_orders = 0u64;
-    let mut refused_fills = 0u64;
-    let mut sized: Option<(i64, i64, u64)> = None;
-    let mut seen = false;
-    let mut warmup_bars = 0u64;
-    let mut flat_funding_stale = 0u64;
-    let mut flat_funding_slot_missing = 0u64;
-    let mut signal_outputs = Vec::new();
-    let mut slippage_ticks = 0i64;
-    let mut n_rebalances = 0u64;
-    let mut n_sign_changes = 0u64;
-    let mut n_forced_exits = 0u64;
-    let mut forced_exits = Vec::new();
-    let mut cash_visibility = CashVisibility::new(tape.funding.len());
-    let trace_capacity = tape
-        .funding
-        .len()
-        .checked_mul(parangsae_strategies::H4_OBSERVATIONS_PER_EVENT)
-        .ok_or(EngineError::TraceCapacity { at: cfg.start })?;
-    let mut h4 = (signal.h4_observation_capacity() > 0).then(|| H4Trace {
-        scored: UtcRange {
-            start: cfg.start,
-            end: cfg.end,
-        },
-        observations: Vec::new(),
-        trades: Vec::new(),
-        entry_drops: Vec::new(),
-    });
-    book.trace_capacity = trace_capacity;
-
+    let ctx = TargetContext::new(tape, costs, cfg, window, delay)?;
+    let mut state = TargetState::new(&ctx, signal.h4_observation_capacity() > 0);
     let scored_bars = scored_len(window, cfg.start);
+
     for (index, bar) in window.iter().enumerate() {
         if bar.open_time < cfg.start {
-            if width > 0 && (index + 1) % width == 0 && !resampled.is_empty() {
-                let hour_index = (index + 1) / width - 1;
-                let hour = &resampled[hour_index];
-                let decision = hour
-                    .close_time()
-                    .checked_add_micros(1_000 + delay)
-                    .ok_or(EngineError::Sim(SimError::Overflow))?;
-                let bars_prefix = &resampled[..=hour_index];
-                let fund_prefix = funding_visible(&funding_rows, decision);
-                let bar_obs = Observation::new(decision_stamps(decision), bars_prefix);
-                let fund_obs = Observation::new(decision_stamps(decision), fund_prefix);
-                let view = bar_obs
-                    .causal_at(DecisionTime::from_micros(decision))
-                    .expect("the prefix is stamped available at the decision");
-                let funding_view = fund_obs
-                    .causal_at(DecisionTime::from_micros(decision))
-                    .expect("the prefix is stamped available at the decision");
-                if delay == 0 || decision < cfg.start {
-                    signal.on_warmup_bar(view, funding_view);
-                    drain_observations(signal, &mut h4, trace_capacity, decision)?;
-                }
-            }
+            state.step_warmup(&ctx, signal, index)?;
             continue;
         }
-        if frozen.is_none() {
-            funding_i = settle_funding(
-                &FundingPass {
-                    tape,
-                    gaps: &cfg.mark_gaps,
-                    index: funding_i,
+        if !state.lifecycle.is_frozen() {
+            state.step_open(&ctx, index, bar)?;
+        }
+        state.step_decisions(&ctx, signal, index, bar)?;
+    }
+
+    state.finalize_boundary(&ctx)?;
+    finish(cfg, tape, costs, scored_bars, state.into_accum())
+}
+
+struct TargetContext<'a> {
+    tape: &'a Tape,
+    costs: &'a Costs,
+    cfg: &'a RunConfig,
+    window: &'a [Bar],
+    resampled: Vec<parangsae_core::ResampledBar>,
+    width: usize,
+    delay: i64,
+    funding_rows: Vec<FundingObs>,
+    forced_opens: Vec<UtcMicros>,
+    window_flat: Option<UtcMicros>,
+    end_open: Option<UtcMicros>,
+    trace_capacity: usize,
+}
+
+impl<'a> TargetContext<'a> {
+    fn new(
+        tape: &'a Tape,
+        costs: &'a Costs,
+        cfg: &'a RunConfig,
+        window: &'a [Bar],
+        delay: i64,
+    ) -> Result<Self, EngineError> {
+        let resampled = resample_series(window, cfg.interval).map_err(EngineError::Resample)?;
+        let width = usize::try_from(cfg.interval.micros() / ONE_MINUTE_US)
+            .map_err(|_| EngineError::Sim(SimError::Overflow))?;
+        let funding_rows = tape
+            .funding
+            .iter()
+            .map(|stamp| FundingObs {
+                funding_time: stamp.funding_time,
+                available: stamp.available,
+                rate: stamp.rate,
+            })
+            .collect();
+        let forced_opens = cfg
+            .forced_flat
+            .iter()
+            .filter_map(|range| {
+                window
+                    .iter()
+                    .find(|bar| bar.open_time >= range.start)
+                    .map(|bar| bar.open_time)
+            })
+            .collect();
+        let window_flat = window_flat_open(window, cfg)?;
+        let end_open = development_flat_open(window, cfg)?;
+        let trace_capacity = tape
+            .funding
+            .len()
+            .checked_mul(parangsae_strategies::H4_OBSERVATIONS_PER_EVENT)
+            .ok_or(EngineError::TraceCapacity { at: cfg.start })?;
+        Ok(Self {
+            tape,
+            costs,
+            cfg,
+            window,
+            resampled,
+            width,
+            delay,
+            funding_rows,
+            forced_opens,
+            window_flat,
+            end_open,
+            trace_capacity,
+        })
+    }
+
+    fn is_boundary_open(&self, open_time: UtcMicros) -> bool {
+        self.window_flat == Some(open_time)
+            || self.end_open == Some(open_time)
+            || self.forced_opens.contains(&open_time)
+    }
+
+    fn in_forced_flat(&self, decision: UtcMicros, bar_open: UtcMicros) -> bool {
+        self.cfg
+            .forced_flat
+            .iter()
+            .any(|range| decision >= range.start && decision < range.end)
+            || in_window_flat(self.window_flat, self.cfg.flatten_before, bar_open)
+            || self
+                .end_open
+                .is_some_and(|open| bar_open >= open && bar_open <= sample_end_open())
+    }
+}
+
+struct SignalDecision {
+    bar_open: UtcMicros,
+    hour_close: UtcMicros,
+    decision: UtcMicros,
+    decision_close: Price,
+    sizing_equity: VisibleEquity,
+    execution: ExecutionPhase,
+}
+
+struct TargetState {
+    ledger: Ledger,
+    book: Book,
+    fills: Vec<Fill>,
+    funding: Vec<FundingEvent>,
+    equity_curve: Vec<(UtcMicros, Cash)>,
+    pending: Option<HeldOrder>,
+    funding_i: usize,
+    lifecycle: RunLifecycle,
+    dropped_orders: u64,
+    refused_fills: u64,
+    sized: Option<(i64, i64, u64)>,
+    seen: bool,
+    warmup_bars: u64,
+    flat_funding_stale: u64,
+    flat_funding_slot_missing: u64,
+    signal_outputs: Vec<SignalOutput>,
+    slippage_ticks: i64,
+    n_rebalances: u64,
+    n_sign_changes: u64,
+    n_forced_exits: u64,
+    forced_exits: Vec<ForcedExit>,
+    cash_visibility: CashVisibility,
+    h4: Option<H4Trace>,
+}
+
+impl TargetState {
+    fn new(ctx: &TargetContext<'_>, track_h4: bool) -> Self {
+        let book = Book {
+            trace_capacity: ctx.trace_capacity,
+            ..Book::default()
+        };
+        Self {
+            ledger: Ledger::new(ctx.cfg.initial_cash),
+            book,
+            fills: Vec::new(),
+            funding: Vec::new(),
+            equity_curve: Vec::with_capacity(ctx.window.len()),
+            pending: None,
+            funding_i: 0,
+            lifecycle: RunLifecycle::Active,
+            dropped_orders: 0,
+            refused_fills: 0,
+            sized: None,
+            seen: false,
+            warmup_bars: 0,
+            flat_funding_stale: 0,
+            flat_funding_slot_missing: 0,
+            signal_outputs: Vec::new(),
+            slippage_ticks: 0,
+            n_rebalances: 0,
+            n_sign_changes: 0,
+            n_forced_exits: 0,
+            forced_exits: Vec::new(),
+            cash_visibility: CashVisibility::new(ctx.tape.funding.len()),
+            h4: track_h4.then(|| H4Trace {
+                scored: UtcRange {
+                    start: ctx.cfg.start,
+                    end: ctx.cfg.end,
                 },
-                &mut ledger,
-                &mut book,
-                &mut funding,
-                Some(&mut cash_visibility),
-                window,
-                index,
+                observations: Vec::new(),
+                trades: Vec::new(),
+                entry_drops: Vec::new(),
+            }),
+        }
+    }
+
+    fn step_warmup<S: TargetSignal>(
+        &mut self,
+        ctx: &TargetContext<'_>,
+        signal: &mut S,
+        index: usize,
+    ) -> Result<(), EngineError> {
+        if ctx.width == 0 || !(index + 1).is_multiple_of(ctx.width) || ctx.resampled.is_empty() {
+            return Ok(());
+        }
+        let hour_index = (index + 1) / ctx.width - 1;
+        let hour = &ctx.resampled[hour_index];
+        let decision = hour
+            .close_time()
+            .checked_add_micros(1_000 + ctx.delay)
+            .ok_or(EngineError::Sim(SimError::Overflow))?;
+        let bars_prefix = &ctx.resampled[..=hour_index];
+        let fund_prefix = funding_visible(&ctx.funding_rows, decision);
+        let bar_obs = Observation::new(decision_stamps(decision), bars_prefix);
+        let fund_obs = Observation::new(decision_stamps(decision), fund_prefix);
+        let decision_time = DecisionTime::from_micros(decision);
+        let view = bar_obs
+            .causal_at(decision_time)
+            .ok_or(EngineError::InvalidExecution)?;
+        let funding_view = fund_obs
+            .causal_at(decision_time)
+            .ok_or(EngineError::InvalidExecution)?;
+        if ctx.delay == 0 || decision < ctx.cfg.start {
+            signal.on_warmup_bar(view, funding_view);
+            drain_observations(signal, &mut self.h4, ctx.trace_capacity, decision)?;
+        }
+        Ok(())
+    }
+
+    fn step_open(
+        &mut self,
+        ctx: &TargetContext<'_>,
+        index: usize,
+        bar: &Bar,
+    ) -> Result<(), EngineError> {
+        self.funding_i = settle_funding(
+            &FundingPass {
+                tape: ctx.tape,
+                gaps: &ctx.cfg.mark_gaps,
+                index: self.funding_i,
+            },
+            &mut self.ledger,
+            &mut self.book,
+            &mut self.funding,
+            Some(&mut self.cash_visibility),
+            ctx.window,
+            index,
+        )?;
+        let halt = self.lifecycle.is_active()
+            && control_wants_halt(
+                ctx.tape,
+                &self.ledger,
+                &mut self.cash_visibility,
+                bar.open_time,
+                index.checked_sub(1).map(|i| ctx.window[i].open_time),
+                &ctx.cfg.mark_gaps,
             )?;
-            let halt = ruined.is_none()
-                && control_wants_halt(
-                    tape,
-                    &ledger,
-                    &mut cash_visibility,
-                    bar.open_time,
-                    index.checked_sub(1).map(|i| window[i].open_time),
-                    &cfg.mark_gaps,
-                )?;
-            if halt {
-                start_liquidation(
-                    &ledger,
-                    &mut pending,
-                    &mut ruined,
-                    &mut frozen,
-                    bar.open_time,
-                )?;
-            }
-            if window_flat == Some(bar.open_time)
-                || end_open == Some(bar.open_time)
-                || forced_opens.contains(&bar.open_time)
-            {
-                // A calendar boundary cancels risk even while the actual position is flat.
-                if let Some(canceled) = pending.take() {
-                    if let Some(entry) = canceled.entry {
-                        record_entry_drop(
-                            &mut h4,
-                            H4EntryDrop {
-                                event: entry.event,
-                                at: bar.open_time,
-                                reason: H4EntryDropReason::Terminal,
-                            },
-                            trace_capacity,
-                        )?;
-                    }
-                    if ledger.position().0 == 0 {
-                        dropped_orders = dropped_orders
-                            .checked_add(1)
-                            .ok_or(EngineError::Sim(SimError::Overflow))?;
-                    }
-                }
-                if let Some(order) = flatten_order(&ledger)? {
-                    let mut held = HeldOrder::new(PendingIntent::Fixed(order));
-                    held.reason = OrderReason::Terminal;
-                    held.trigger = Some(bar.open_time);
-                    pending = Some(held);
-                }
-            }
-            let before_settlement = ledger.position().0;
-            let forced_exit = pending
-                .as_ref()
-                .is_some_and(|order| order.reason != OrderReason::Strategy);
-            let forced_event = pending.as_ref().and_then(|order| {
-                let reason = match order.reason {
-                    OrderReason::Strategy => return None,
-                    OrderReason::Terminal => ForcedExitReason::Terminal,
-                    OrderReason::Ruin => ForcedExitReason::Ruin,
-                };
-                Some(ForcedExit {
-                    trigger: order.trigger.expect("forced order has its trigger"),
-                    filled_at: bar.open_time,
-                    reason,
-                })
-            });
-            let outcome = settle_pending(
-                &mut pending,
-                &mut refused_fills,
-                &mut FillSink {
-                    fills: &mut fills,
-                    slippage_ticks: &mut slippage_ticks,
-                },
-                &mut ledger,
-                &mut book,
-                bar,
-                costs,
+        if halt {
+            start_liquidation(
+                &self.ledger,
+                &mut self.pending,
+                &mut self.lifecycle,
+                bar.open_time,
             )?;
-            if let Some(resolved) = outcome.sized {
-                sized = Some(resolved);
-            }
-            if let Some(drop) = outcome.entry_drop {
-                dropped_orders = dropped_orders
-                    .checked_add(1)
-                    .ok_or(EngineError::Sim(SimError::Overflow))?;
-                record_entry_drop(&mut h4, drop, trace_capacity)?;
-                sized = None;
-            }
-            note_settlement(
-                &mut n_rebalances,
-                &mut n_sign_changes,
-                &mut n_forced_exits,
-                forced_exit,
-                before_settlement,
-                ledger.position().0,
-            )?;
-            if before_settlement != 0 && ledger.position().0 == 0 {
-                if let Some(event) = forced_event {
-                    forced_exits.push(event);
-                }
-            }
-            if ruined.is_some() && ledger.position().0 == 0 {
-                frozen = Some(ledger.cash());
-                pending = None;
+        }
+        if ctx.is_boundary_open(bar.open_time) {
+            self.apply_calendar_boundary(ctx, bar.open_time)?;
+        }
+        let before_settlement = self.ledger.position().0;
+        let forced_event = self.pending.as_ref().and_then(|order| match order.reason {
+            OrderReason::Strategy => None,
+            OrderReason::Terminal { trigger } => Some(ForcedExit {
+                trigger,
+                filled_at: bar.open_time,
+                reason: ForcedExitReason::Terminal,
+            }),
+            OrderReason::Ruin { trigger } => Some(ForcedExit {
+                trigger,
+                filled_at: bar.open_time,
+                reason: ForcedExitReason::Ruin,
+            }),
+        });
+        let forced_exit = forced_event.is_some();
+        let outcome = settle_pending(
+            &mut self.pending,
+            &mut self.refused_fills,
+            &mut FillSink {
+                fills: &mut self.fills,
+                slippage_ticks: &mut self.slippage_ticks,
+            },
+            &mut self.ledger,
+            &mut self.book,
+            bar,
+            ctx.costs,
+        )?;
+        if let Some(resolved) = outcome.sized {
+            self.sized = Some(resolved);
+        }
+        if let Some(drop) = outcome.entry_drop {
+            self.dropped_orders = self
+                .dropped_orders
+                .checked_add(1)
+                .ok_or(EngineError::Sim(SimError::Overflow))?;
+            record_entry_drop(&mut self.h4, drop, ctx.trace_capacity)?;
+            self.sized = None;
+        }
+        note_settlement(
+            &mut self.n_rebalances,
+            &mut self.n_sign_changes,
+            &mut self.n_forced_exits,
+            forced_exit,
+            before_settlement,
+            self.ledger.position().0,
+        )?;
+        if before_settlement != 0 && self.ledger.position().0 == 0 {
+            if let Some(event) = forced_event {
+                self.forced_exits.push(event);
             }
         }
+        if let RunLifecycle::Liquidating { trigger } = self.lifecycle {
+            if self.ledger.position().0 == 0 {
+                self.lifecycle = RunLifecycle::Frozen {
+                    trigger,
+                    equity: self.ledger.cash(),
+                };
+                self.pending = None;
+            }
+        }
+        Ok(())
+    }
 
+    fn apply_calendar_boundary(
+        &mut self,
+        ctx: &TargetContext<'_>,
+        open_time: UtcMicros,
+    ) -> Result<(), EngineError> {
+        // A calendar boundary cancels risk even while the actual position is flat.
+        if let Some(canceled) = self.pending.take() {
+            if let Some(entry) = canceled.entry {
+                record_entry_drop(
+                    &mut self.h4,
+                    H4EntryDrop {
+                        event: entry.event,
+                        at: open_time,
+                        reason: H4EntryDropReason::Terminal,
+                    },
+                    ctx.trace_capacity,
+                )?;
+            }
+            if self.ledger.position().0 == 0 {
+                self.dropped_orders = self
+                    .dropped_orders
+                    .checked_add(1)
+                    .ok_or(EngineError::Sim(SimError::Overflow))?;
+            }
+        }
+        if let Some(order) = flatten_order(&self.ledger)? {
+            let mut held = HeldOrder::new(PendingIntent::Fixed(order));
+            held.reason = OrderReason::Terminal { trigger: open_time };
+            self.pending = Some(held);
+        }
+        Ok(())
+    }
+
+    fn step_decisions<S: TargetSignal>(
+        &mut self,
+        ctx: &TargetContext<'_>,
+        signal: &mut S,
+        index: usize,
+        bar: &Bar,
+    ) -> Result<(), EngineError> {
         for before_close in [true, false] {
             if !before_close {
                 // This is a retrospective economic curve label, never an action clock.
-                let equity = if let Some(cash) = frozen {
+                let equity = if let Some(cash) = self.lifecycle.frozen_cash() {
                     cash
                 } else {
-                    let mark = resolve_mark(&tape.marks, bar.open_time, &cfg.mark_gaps)?;
-                    ledger
+                    let mark = resolve_mark(&ctx.tape.marks, bar.open_time, &ctx.cfg.mark_gaps)?;
+                    self.ledger
                         .equity(mark.close)
                         .map_err(|_| EngineError::EconomicArithmetic { at: bar.close_time })?
                 };
-                equity_curve.push((bar.close_time, equity));
+                self.equity_curve.push((bar.close_time, equity));
             }
-            if ruined.is_some() {
+            if !self.lifecycle.is_active() {
                 continue;
             }
             let hour_index = if before_close {
-                if delay == 0 || width == 0 || index == 0 || index % width != 0 {
+                if ctx.delay == 0
+                    || ctx.width == 0
+                    || index == 0
+                    || !index.is_multiple_of(ctx.width)
+                {
                     continue;
                 }
-                index / width - 1
+                index / ctx.width - 1
             } else {
-                if delay != 0 || width == 0 || (index + 1) % width != 0 {
+                if ctx.delay != 0 || ctx.width == 0 || !(index + 1).is_multiple_of(ctx.width) {
                     continue;
                 }
-                (index + 1) / width - 1
+                (index + 1) / ctx.width - 1
             };
-            if resampled.is_empty() {
+            if ctx.resampled.is_empty() {
                 continue;
             }
-            let hour = &resampled[hour_index];
+            let hour = &ctx.resampled[hour_index];
             let decision = hour
                 .close_time()
-                .checked_add_micros(1_000 + delay)
+                .checked_add_micros(1_000 + ctx.delay)
                 .ok_or(EngineError::Sim(SimError::Overflow))?;
+            let economic_open = if before_close {
+                index.checked_sub(1).map(|i| ctx.window[i].open_time)
+            } else {
+                Some(bar.open_time)
+            };
             if control_wants_halt(
-                tape,
-                &ledger,
-                &mut cash_visibility,
+                ctx.tape,
+                &self.ledger,
+                &mut self.cash_visibility,
                 decision,
-                if before_close {
-                    index.checked_sub(1).map(|i| window[i].open_time)
-                } else {
-                    Some(bar.open_time)
-                },
-                &cfg.mark_gaps,
+                economic_open,
+                &ctx.cfg.mark_gaps,
             )? {
                 // A zero-delay callback is the prevenue phase at the next open.
                 // Its failed admission withholds this callback only. Pending and
                 // final liquidation state stay unchanged until funding is booked
                 // and the normal boundary control admits the complete money view.
-                if delay == 0 {
+                if ctx.delay == 0 {
                     continue;
                 }
-                start_liquidation(&ledger, &mut pending, &mut ruined, &mut frozen, decision)?;
+                start_liquidation(
+                    &self.ledger,
+                    &mut self.pending,
+                    &mut self.lifecycle,
+                    decision,
+                )?;
                 continue;
             }
-            let bars_prefix = &resampled[..=hour_index];
-            let fund_prefix = funding_visible(&funding_rows, decision);
+            let bars_prefix = &ctx.resampled[..=hour_index];
+            let fund_prefix = funding_visible(&ctx.funding_rows, decision);
             let bar_obs = Observation::new(decision_stamps(decision), bars_prefix);
             let fund_obs = Observation::new(decision_stamps(decision), fund_prefix);
+            let decision_time = DecisionTime::from_micros(decision);
             let view = bar_obs
-                .causal_at(DecisionTime::from_micros(decision))
-                .expect("the prefix is stamped available at the decision");
+                .causal_at(decision_time)
+                .ok_or(EngineError::InvalidExecution)?;
             let funding_view = fund_obs
-                .causal_at(DecisionTime::from_micros(decision))
-                .expect("the prefix is stamped available at the decision");
+                .causal_at(decision_time)
+                .ok_or(EngineError::InvalidExecution)?;
             let decision_close = hour.close();
-            let visible_money = cash_visibility.project(&ledger, decision_close, decision)?;
+            let visible_money =
+                self.cash_visibility
+                    .project(&self.ledger, decision_close, decision)?;
             let sizing_equity = visible_money.equity();
-            let execution = book.execution_phase(&ledger, pending.as_ref())?;
+            let execution = self
+                .book
+                .execution_phase(&self.ledger, self.pending.as_ref())?;
             let book_state = BookState::new(
                 visible_money,
-                ledger.position().0,
+                self.ledger.position().0,
                 decision_close.ticks(),
                 execution,
             );
             let next = signal.on_bar(view, funding_view, book_state);
-            drain_observations(signal, &mut h4, trace_capacity, decision)?;
+            drain_observations(signal, &mut self.h4, ctx.trace_capacity, decision)?;
             match next {
-                None if !seen => warmup_bars += 1,
+                None if !self.seen => self.warmup_bars += 1,
                 None => return Err(EngineError::MissingSignal(decision)),
-                Some(envelope) => {
-                    let output = envelope.signal;
-                    if output.bar_close_time_us != hour.close_time()
-                        || output.decision_ts.micros() != decision
-                    {
-                        return Err(EngineError::MissingSignal(decision));
-                    }
-                    seen = true;
-                    signal_outputs.push(output);
-                    // Keep is an execution no-op even when its diagnostic target differs.
-                    let entry = match envelope.directive {
-                        ExecutionDirective::Keep => continue,
-                        ExecutionDirective::SetTarget => None,
-                        ExecutionDirective::Enter { event, hold } => {
-                            if h4.is_none() {
-                                return Err(EngineError::InvalidExecution);
-                            }
-                            if execution != ExecutionPhase::Flat
-                                || pending.is_some()
-                                || output.decision.target_ticks()
-                                    != event.crowd_side.opposite().target_ticks()
-                            {
-                                return Err(EngineError::InvalidExecution);
-                            }
-                            Some(H4EntryPlan {
-                                event,
-                                hold,
-                                development_end: cfg.holdout_start.min(sample_end()),
-                            })
-                        }
-                    };
-                    let inside = cfg
-                        .forced_flat
-                        .iter()
-                        .any(|range| decision >= range.start && decision < range.end)
-                        || in_window_flat(window_flat, cfg.flatten_before, bar.open_time)
-                        || end_open.is_some_and(|open| {
-                            bar.open_time >= open && bar.open_time <= sample_end_open()
-                        });
-                    match output.decision {
-                        Decision::Flat(FlatReason::FundingStale) => flat_funding_stale += 1,
-                        Decision::Flat(FlatReason::FundingSlotMissing) => {
-                            flat_funding_slot_missing += 1
-                        }
-                        Decision::Target(_) => {}
-                    }
-                    let suppressed = inside || matches!(output.decision, Decision::Flat(_));
-                    let key = (output.decision.target_ticks(), output.accept);
-                    let resize = !suppressed
-                        && key.0 != 0
-                        && sized.is_none_or(|(target, _, accept)| (target, accept) != key);
-                    let lots = held_lots(
-                        &mut sized,
-                        inside || matches!(output.decision, Decision::Flat(_)),
-                        output.decision.target_ticks(),
-                        output.accept,
-                        sizing_equity.ticks(),
-                        decision_close.ticks(),
-                        cfg.lot_ticks,
-                    )
-                    .map_err(EngineError::Sim)?;
-                    if book.open.as_ref().is_some_and(|open| open.h4.is_some())
-                        && output.decision.target_ticks() != 0
-                    {
-                        return Err(EngineError::InvalidExecution);
-                    }
-                    // A sized intent has no provisional market side or quantity. An
-                    // unchanged request retains frozen money and its refusal history.
-                    if !suppressed
-                        && pending.as_ref().is_some_and(|held| {
-                            matches!(held.intent,
-                        PendingIntent::Sized(sizing) if (sizing.target, sizing.accept) == key)
-                        })
-                    {
-                        continue;
-                    }
-                    let diff = lots
-                        .checked_sub(ledger.position().0)
-                        .ok_or(EngineError::Sim(SimError::Overflow))?;
-                    if diff == 0 && !resize {
-                        pending = None;
-                    } else {
-                        let intent = if resize {
-                            PendingIntent::Sized(FillSizing {
-                                target: key.0,
-                                equity: sizing_equity,
-                                lot: cfg.lot_ticks,
-                                accept: key.1,
-                            })
-                        } else {
-                            let side = if diff > 0 { Side::Buy } else { Side::Sell };
-                            let qty_ticks = diff
-                                .checked_abs()
-                                .ok_or(EngineError::Sim(SimError::Overflow))?;
-                            let qty = Qty::from_ticks(qty_ticks)
-                                .map_err(|_| EngineError::Sim(SimError::Negative))?;
-                            PendingIntent::Fixed(MarketOrder { side, qty })
-                        };
-                        if resize || !pending.as_ref().is_some_and(|held| held.intent == intent) {
-                            let mut held = HeldOrder::new(intent);
-                            held.not_before = Some(decision);
-                            held.entry = entry;
-                            pending = Some(held);
-                        }
-                    }
+                Some(envelope) => self.apply_signal_envelope(
+                    ctx,
+                    SignalDecision {
+                        bar_open: bar.open_time,
+                        hour_close: hour.close_time(),
+                        decision,
+                        decision_close,
+                        sizing_equity,
+                        execution,
+                    },
+                    envelope,
+                )?,
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_signal_envelope(
+        &mut self,
+        ctx: &TargetContext<'_>,
+        step: SignalDecision,
+        envelope: StrategyOutput,
+    ) -> Result<(), EngineError> {
+        let output = envelope.signal;
+        if output.bar_close_time_us != step.hour_close
+            || output.decision_ts.micros() != step.decision
+        {
+            return Err(EngineError::MissingSignal(step.decision));
+        }
+        self.seen = true;
+        self.signal_outputs.push(output);
+        // Keep is an execution no-op even when its diagnostic target differs.
+        let entry = match envelope.directive {
+            ExecutionDirective::Keep => return Ok(()),
+            ExecutionDirective::SetTarget => None,
+            ExecutionDirective::Enter { event, hold } => {
+                if self.h4.is_none() {
+                    return Err(EngineError::InvalidExecution);
+                }
+                if step.execution != ExecutionPhase::Flat
+                    || self.pending.is_some()
+                    || output.decision.target_ticks() != event.crowd_side.opposite().target_ticks()
+                {
+                    return Err(EngineError::InvalidExecution);
+                }
+                Some(H4EntryPlan {
+                    event,
+                    hold,
+                    development_end: ctx
+                        .cfg
+                        .holdout_start
+                        .min(UtcMicros::from_micros(HOLDOUT_START_US)),
+                })
+            }
+        };
+        let inside = ctx.in_forced_flat(step.decision, step.bar_open);
+        match output.decision {
+            Decision::Flat(FlatReason::FundingStale) => self.flat_funding_stale += 1,
+            Decision::Flat(FlatReason::FundingSlotMissing) => self.flat_funding_slot_missing += 1,
+            Decision::Target(_) => {}
+        }
+        let suppressed = inside || matches!(output.decision, Decision::Flat(_));
+        let key = (output.decision.target_ticks(), output.accept);
+        let resize = !suppressed
+            && key.0 != 0
+            && self
+                .sized
+                .is_none_or(|(target, _, accept)| (target, accept) != key);
+        let lots = held_lots(
+            &mut self.sized,
+            suppressed,
+            output.decision.target_ticks(),
+            output.accept,
+            step.sizing_equity.ticks(),
+            step.decision_close.ticks(),
+            ctx.cfg.lot_ticks,
+        )
+        .map_err(EngineError::Sim)?;
+        if self
+            .book
+            .open
+            .as_ref()
+            .is_some_and(|open| open.h4.is_some())
+            && output.decision.target_ticks() != 0
+        {
+            return Err(EngineError::InvalidExecution);
+        }
+        // A sized intent has no provisional market side or quantity. An
+        // unchanged request retains frozen money and its refusal history.
+        if !suppressed
+            && self.pending.as_ref().is_some_and(|held| {
+                matches!(
+                    held.intent,
+                    PendingIntent::Sized(sizing) if (sizing.target, sizing.accept) == key
+                )
+            })
+        {
+            return Ok(());
+        }
+        let diff = lots
+            .checked_sub(self.ledger.position().0)
+            .ok_or(EngineError::Sim(SimError::Overflow))?;
+        if diff == 0 && !resize {
+            self.pending = None;
+        } else {
+            let intent = if resize {
+                PendingIntent::Sized(FillSizing {
+                    target: key.0,
+                    equity: step.sizing_equity,
+                    lot: ctx.cfg.lot_ticks,
+                    accept: key.1,
+                })
+            } else {
+                let side = if diff > 0 { Side::Buy } else { Side::Sell };
+                let qty_ticks = diff
+                    .checked_abs()
+                    .ok_or(EngineError::Sim(SimError::Overflow))?;
+                let qty =
+                    Qty::from_ticks(qty_ticks).map_err(|_| EngineError::Sim(SimError::Negative))?;
+                PendingIntent::Fixed(MarketOrder { side, qty })
+            };
+            if resize
+                || !self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|held| held.intent == intent)
+            {
+                let mut held = HeldOrder::new(intent);
+                held.not_before = Some(step.decision);
+                held.entry = entry;
+                self.pending = Some(held);
+            }
+        }
+        Ok(())
+    }
+
+    fn finalize_boundary(&mut self, ctx: &TargetContext<'_>) -> Result<(), EngineError> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|order| matches!(order.reason, OrderReason::Terminal { .. }))
+        {
+            return Err(EngineError::UnfilledBoundaryClose {
+                boundary: ctx.window_flat.or(ctx.end_open).unwrap_or(ctx.cfg.end),
+            });
+        }
+        if self.lifecycle.is_active() {
+            if let Some(last) = ctx.window.last() {
+                let boundary = last
+                    .open_time
+                    .checked_add_micros(ONE_MINUTE_US)
+                    .ok_or(EngineError::Sim(SimError::Overflow))?;
+                if control_wants_halt(
+                    ctx.tape,
+                    &self.ledger,
+                    &mut self.cash_visibility,
+                    boundary,
+                    Some(last.open_time),
+                    &ctx.cfg.mark_gaps,
+                )? {
+                    start_liquidation(
+                        &self.ledger,
+                        &mut self.pending,
+                        &mut self.lifecycle,
+                        boundary,
+                    )?;
                 }
             }
         }
-    }
-
-    if pending
-        .as_ref()
-        .is_some_and(|order| order.reason == OrderReason::Terminal)
-    {
-        return Err(EngineError::UnfilledBoundaryClose {
-            boundary: window_flat.or(end_open).unwrap_or(cfg.end),
-        });
-    }
-    if ruined.is_none() {
-        if let Some(last) = window.last() {
-            let boundary = last
-                .open_time
-                .checked_add_micros(ONE_MINUTE_US)
-                .ok_or(EngineError::Sim(SimError::Overflow))?;
-            if control_wants_halt(
-                tape,
-                &ledger,
-                &mut cash_visibility,
-                boundary,
-                Some(last.open_time),
-                &cfg.mark_gaps,
-            )? {
-                start_liquidation(&ledger, &mut pending, &mut ruined, &mut frozen, boundary)?;
+        if let Some(trigger) = self.lifecycle.ruined() {
+            if self.ledger.position().0 != 0 {
+                return Err(EngineError::UnfilledLiquidation { trigger });
             }
         }
+        if self.pending.is_some() {
+            self.dropped_orders += 1;
+        }
+        Ok(())
     }
-    if let Some(trigger) = ruined {
-        if ledger.position().0 != 0 {
-            return Err(EngineError::UnfilledLiquidation { trigger });
+
+    fn into_accum(self) -> Accum {
+        Accum {
+            ledger: self.ledger,
+            book: self.book,
+            equity_curve: self.equity_curve,
+            fills: self.fills,
+            funding: self.funding,
+            ruined: self.lifecycle.ruined(),
+            dropped_orders: self.dropped_orders,
+            refused_fills: self.refused_fills,
+            warmup_bars: self.warmup_bars,
+            flat_funding_stale: self.flat_funding_stale,
+            flat_funding_slot_missing: self.flat_funding_slot_missing,
+            signal_outputs: self.signal_outputs,
+            slippage_ticks: self.slippage_ticks,
+            n_rebalances: self.n_rebalances,
+            n_sign_changes: self.n_sign_changes,
+            n_forced_exits: self.n_forced_exits,
+            forced_exits: self.forced_exits,
+            h4: self.h4,
         }
     }
-    if pending.is_some() {
-        dropped_orders += 1;
-    }
-    finish(
-        cfg,
-        tape,
-        costs,
-        scored_bars,
-        Accum {
-            ledger,
-            book,
-            equity_curve,
-            fills,
-            funding,
-            ruined,
-            dropped_orders,
-            refused_fills,
-            warmup_bars,
-            flat_funding_stale,
-            flat_funding_slot_missing,
-            signal_outputs,
-            slippage_ticks,
-            n_rebalances,
-            n_sign_changes,
-            n_forced_exits,
-            forced_exits,
-            h4,
-        },
-    )
 }
 
 fn drain_observations<S: TargetSignal>(
@@ -733,7 +957,7 @@ fn control_wants_halt(
     let (price, economic) = if ledger.position().0 == 0 {
         // A known flat position has no price dependency; this is structural zero.
         (
-            parangsae_core::Price::from_ticks(0).expect("zero price"),
+            Price::from_ticks(0).map_err(|_| EngineError::InvalidExecution)?,
             ledger.cash(),
         )
     } else {
@@ -769,11 +993,9 @@ fn control_wants_halt(
 fn start_liquidation(
     ledger: &Ledger,
     pending: &mut Option<HeldOrder>,
-    ruined: &mut Option<UtcMicros>,
-    frozen: &mut Option<Cash>,
+    lifecycle: &mut RunLifecycle,
     trigger: UtcMicros,
 ) -> Result<(), EngineError> {
-    *ruined = Some(trigger);
     *pending = None;
     if let Some(order) = flatten_order(ledger)? {
         let mut close = HeldOrder::new(PendingIntent::Fixed(order));
@@ -782,11 +1004,14 @@ fn start_liquidation(
                 .checked_add_micros(1)
                 .ok_or(EngineError::EconomicArithmetic { at: trigger })?,
         );
-        close.reason = OrderReason::Ruin;
-        close.trigger = Some(trigger);
+        close.reason = OrderReason::Ruin { trigger };
         *pending = Some(close);
+        *lifecycle = RunLifecycle::Liquidating { trigger };
     } else {
-        *frozen = Some(ledger.cash());
+        *lifecycle = RunLifecycle::Frozen {
+            trigger,
+            equity: ledger.cash(),
+        };
     }
     Ok(())
 }
@@ -864,7 +1089,6 @@ struct HeldOrder {
     refused: bool,
     not_before: Option<UtcMicros>,
     reason: OrderReason,
-    trigger: Option<UtcMicros>,
     entry: Option<H4EntryPlan>,
 }
 
@@ -878,8 +1102,8 @@ struct H4EntryPlan {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OrderReason {
     Strategy,
-    Terminal,
-    Ruin,
+    Terminal { trigger: UtcMicros },
+    Ruin { trigger: UtcMicros },
 }
 
 impl HeldOrder {
@@ -889,7 +1113,6 @@ impl HeldOrder {
             refused: false,
             not_before: None,
             reason: OrderReason::Strategy,
-            trigger: None,
             entry: None,
         }
     }
@@ -923,7 +1146,7 @@ fn settle_pending(
         return Ok(PendingOutcome::default());
     }
     if bar.count == 0 {
-        if held.reason == OrderReason::Terminal {
+        if matches!(held.reason, OrderReason::Terminal { .. }) {
             return Err(EngineError::UnfilledBoundaryClose {
                 boundary: bar.open_time,
             });
@@ -1047,14 +1270,8 @@ fn require_terminal_key(window: &[Bar], key: UtcMicros) -> Result<(), EngineErro
     Ok(())
 }
 
-fn sample_end() -> UtcMicros {
-    UtcDate::parse("2025-10-01")
-        .expect("valid development boundary")
-        .start_us()
-}
-
 fn sample_end_open() -> UtcMicros {
-    UtcMicros::from_micros(sample_end().micros() - ONE_MINUTE_US)
+    UtcMicros::from_micros(HOLDOUT_START_US - ONE_MINUTE_US)
 }
 
 fn in_window_flat(open: Option<UtcMicros>, limit: Option<UtcMicros>, bar_open: UtcMicros) -> bool {
@@ -1098,6 +1315,23 @@ pub struct MarkAbsence {
     pub first_open: UtcMicros,
     pub last_open: UtcMicros,
     pub known_source_absence: bool,
+}
+
+impl MarkAbsence {
+    /// Inclusive minute count if `first_open..=last_open` is a valid non-negative 1m grid span.
+    pub(crate) fn validated_minutes(&self) -> Result<i64, EngineError> {
+        let span = self
+            .last_open
+            .micros()
+            .checked_sub(self.first_open.micros())
+            .ok_or(EngineError::Sim(SimError::Overflow))?;
+        if span < 0 || span % ONE_MINUTE_US != 0 {
+            return Err(EngineError::MissingMark(self.first_open));
+        }
+        (span / ONE_MINUTE_US)
+            .checked_add(1)
+            .ok_or(EngineError::Sim(SimError::Overflow))
+    }
 }
 
 /// Inclusive start, exclusive end, on bar open time.
@@ -1229,15 +1463,11 @@ fn require_coverage(
 }
 
 fn expected_funding(window: &[Bar], step: i64) -> Result<Vec<i64>, EngineError> {
-    if window.is_empty() {
+    let Some(last_bar) = window.last() else {
         return Ok(Vec::new());
-    }
+    };
     let mut grid = next_grid(bar_prev(window, 0)?, step)?;
-    let last = window
-        .last()
-        .expect("window is non-empty")
-        .open_time
-        .micros();
+    let last = last_bar.open_time.micros();
     let mut out = Vec::new();
     while grid <= last {
         out.push(grid);
@@ -1285,7 +1515,7 @@ fn resolve_mark<'a>(
     else {
         return Err(EngineError::MissingMark(open));
     };
-    let minutes = gap_minutes(gap)?;
+    let minutes = gap.validated_minutes()?;
     if !gap.known_source_absence || minutes > 5 {
         return Err(EngineError::MissingMark(open));
     }
@@ -1294,18 +1524,6 @@ fn resolve_mark<'a>(
         return Err(EngineError::MissingMark(open));
     }
     Ok(&marks[carry - 1])
-}
-
-fn gap_minutes(gap: &MarkAbsence) -> Result<i64, EngineError> {
-    let span = gap
-        .last_open
-        .micros()
-        .checked_sub(gap.first_open.micros())
-        .ok_or(EngineError::Sim(SimError::Overflow))?;
-    if span < 0 || span % ONE_MINUTE_US != 0 {
-        return Err(EngineError::MissingMark(gap.first_open));
-    }
-    Ok(span / ONE_MINUTE_US + 1)
 }
 
 fn refuse_holdout(tape: &Tape, cfg: &RunConfig) -> Result<(), EngineError> {
@@ -1397,8 +1615,8 @@ fn settle_funding(
             reservation.commit(event.amount);
         }
         *ledger = staged_ledger;
-        if let Some(pnl) = next_pnl {
-            book.open.as_mut().expect("staged open trade").pnl = pnl;
+        if let (Some(open), Some(pnl)) = (book.open.as_mut(), next_pnl) {
+            open.pnl = pnl;
         }
         if let Some(raw) = book.open.as_mut().and_then(|open| open.h4.as_mut()) {
             raw.funding.push(event);
@@ -1414,19 +1632,13 @@ fn force_flat(
     book: &mut Book,
     fills: &mut Vec<Fill>,
     slippage_ticks: &mut i64,
-    price: parangsae_core::Price,
+    price: Price,
     costs: &Costs,
     ts: UtcMicros,
 ) -> Result<(), EngineError> {
-    let pos = ledger.position().0;
-    if pos == 0 {
+    let Some(order) = flatten_order(ledger)? else {
         return Ok(());
-    }
-    let side = if pos > 0 { Side::Sell } else { Side::Buy };
-    let lots = pos
-        .checked_abs()
-        .ok_or(EngineError::Sim(SimError::Overflow))?;
-    let qty = Qty::from_ticks(lots).map_err(|_| EngineError::Sim(SimError::Negative))?;
+    };
     execute(
         ledger,
         book,
@@ -1434,7 +1646,7 @@ fn force_flat(
             fills,
             slippage_ticks,
         },
-        MarketOrder { side, qty },
+        order,
         price,
         costs,
         ts,
@@ -1619,8 +1831,11 @@ fn finish(
     let points: Vec<Cash> = equity_curve.iter().map(|(_, cash)| *cash).collect();
     let mut notional = 0i128;
     for fill in &fills {
-        notional +=
+        let fill_notional =
             fill_notional_ticks(fill.price.ticks(), fill.qty.ticks()).map_err(EngineError::Sim)?;
+        notional = notional
+            .checked_add(fill_notional)
+            .ok_or(EngineError::Sim(SimError::Overflow))?;
     }
     let daily_ticks: Vec<i64> = daily.iter().map(|(_, cash)| cash.0).collect();
     let turnover = turnover_ticks(notional, &daily_ticks).map_err(EngineError::Sim)?;
@@ -1791,10 +2006,10 @@ impl Book {
             .checked_add(signed)
             .ok_or(EngineError::Sim(SimError::Overflow))?;
         if pos_after == 0 {
-            let done = self.open.take().expect("checked open trip");
+            let done = self.open.take().ok_or(EngineError::InvalidExecution)?;
             self.closed.push(done.into_trip(Some(fill.ts))?);
         } else if same_side {
-            let open = self.open.as_mut().expect("open trip");
+            let open = self.open.as_mut().ok_or(EngineError::InvalidExecution)?;
             open.qty = open
                 .qty
                 .checked_add(fill.qty.ticks())
@@ -1851,7 +2066,7 @@ impl OpenTrade {
 #[cfg(test)]
 mod staged_trace_tests {
     use super::*;
-    use parangsae_core::Price;
+    use crate::date::UtcDate;
     use parangsae_sim::{FeeBps, SlippageBps};
 
     #[test]
@@ -1910,7 +2125,7 @@ mod staged_trace_tests {
                     gap_boundary: false,
                 },
                 hold: ActualHold::from_hours(72).expect("fixture hold"),
-                development_end: sample_end(),
+                development_end: UtcMicros::from_micros(HOLDOUT_START_US),
             });
             let outcome = settle_pending(
                 &mut Some(entry),
