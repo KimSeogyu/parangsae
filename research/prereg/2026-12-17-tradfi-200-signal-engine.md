@@ -41,11 +41,11 @@ Neighboring fields that carry over:
 ### Premises Attacked and Replaced (`principle-attack-the-premise`)
 
 1. **Rejected Premise A (Attempt 1 BTC failures & naive 200-signal voting):** *"Combining 200 raw indicators by equal vote adds diversification."*
-   - **Observed falsification:** Attempt 1 trend/breakout families lost their gross edge to `120x–165x` annual turnover fees (`strategy-queue-v2.md` §0). 30 correlated momentum lookbacks have effective rank ~2–4 and overwhelm funding or microstructure votes by 10:1 while triggering constant chattering.
+   - **Observed falsification:** Attempt 1 trend/breakout families lost their gross edge to `120x-165x` annual turnover fees (`strategy-queue-v2.md` §0). 30 correlated momentum lookbacks have effective rank ~2 to 4 and overwhelm funding or microstructure votes by 10:1 while triggering constant chattering.
    - **Structural fix:** Sub-cluster deduplication into 7 capped families, conflict floor (`agreement_bps < 3_000 -> Flat(SignalConflict)`), and one single Schmitt-trigger deadband (`entry 0.20 / exit 0.10 / delta 0.15`) at the strategy boundary.
 2. **Rejected Premise B (Binance `TRADIFI_PERPETUAL` = 24/7 Crypto Perp):** *"Standard 24/7 UTC-clock crypto signals (`last_f <= 0`, hardcoded `20:00Z`, 8h-only funding, equal-weight equity rank) transfer directly to Binance TradFi."*
    - **Observed falsification (`tokenized-stock-strategy-arena.md`, `new-strategy-exploration.md`):**
-     - `47.5%–71.4%` of single-stock funding settlements are `0.00%` plateaus; `last_f <= 0` caused 56 churn entries (`-1.05%` vs `+1.12%` fixed).
+     - `47.5%-71.4%` of single-stock funding settlements are `0.00%` plateaus; `last_f <= 0` caused 56 churn entries (`-1.05%` vs `+1.12%` fixed).
      - `NVDAUSDT`, `GOOGLUSDT`, `MUUSDT`, `QQQUSDT` emitted `interval=1` `SpecialDividend` rows 1 second past the hour; commodities settle every `4h`, equities every `8h`.
      - Weekend TradFi oracle closure drove `-312.5 bps` `XAU - PAXG` basis shocks; US DST ends `2026-11-01`, shifting `16:00 EDT` from `20:00Z` to `21:00Z`.
      - Four crypto-proxy stocks (`COIN`, `CRCL`, `HOOD`, `MSTR`) generated `109.3%` of `TS-XSEC-REV` Dev return while the other 15 equities lost `-1.39%`.
@@ -327,11 +327,11 @@ All volume generators exclude `count == 0` / `volume == 0` bars (`Abstain(ZeroVo
 | 182 | `zscore_ret_3d_d1` | 6C | `RegimeGatedMeanRev` | D1 | `-r3d / (gk20*sqrt3*2)` | `ret_d1[3], gk[20]` | `ER_20 < 0.35`, RTH |
 | 183 | `ema_pullback_20_d1` | 6C | `RegimeGatedMeanRev` | D1 | `-(C-EMA20)/(2*ATR14)` | `close, ema[20], atr[14]` | `ER_20 < 0.35`, RTH |
 
-### Family 7: `RuleFilter` (`SignalId(184)..SignalId(199)`, 16 generators — `RuleOutput` ONLY, NEVER `Target`)
+### Family 7: `RuleFilter` (`SignalId(184)..SignalId(199)`, 16 generators, `RuleOutput` ONLY, NEVER `Target`)
 
 | ID | Name | `RuleOutput` When Triggered | Exact Predicate |
 | ---: | --- | --- | --- |
-| 184 | `rule_underlying_closed_weekend` | `Veto(UnderlyingClosed)` | `session == TradFiSession::UnderlyingClosed` (US equity weekends/holidays/overnight halt; CME Fri 17:00 ET–Sun 18:00 ET) |
+| 184 | `rule_underlying_closed_weekend` | `Veto(UnderlyingClosed)` | `session == TradFiSession::UnderlyingClosed` (US equity weekends/holidays/overnight halt; CME Fri 17:00 ET to Sun 18:00 ET) |
 | 185 | `rule_extended_hours_dampen` | `Dampen { scale_bps: 5_000 }` | `session == TradFiSession::ExtendedHours` (US `04:00-09:30 ET` or `16:00-20:00 ET`) |
 | 186 | `rule_pre_reopen_auction_veto` | `Veto(PreReopenAuction)` | `session == TradFiSession::PreReopenAuction` (15m pre-open through 5m post-reopen auction) |
 | 187 | `rule_gap_shock_veto` | `Veto(GapShock)` | `|overnight_gap_ret| > 3.5 * (atr_14 / prev_close)` OR `|overnight_gap_ret| > 0.08` |
@@ -356,7 +356,7 @@ All 200 generators read from one stack-resident `FeatureSlab` (plus read-only `C
 
 | Group | # Fields | Exact Precomputed Base Features | Consumers |
 | --- | ---: | --- | --- |
-| 1. Context & Metadata | 4 | `session: TradFiSession`, `funding_cadence: FundingCadence`, `bar_count: u64`, `is_zero_volume / has_gap`, `asset_cluster: AssetCluster` | All families + RuleFilter (184–199) |
+| 1. Context & Metadata | 4 | `session: TradFiSession`, `funding_cadence: FundingCadence`, `bar_count: u64`, `is_zero_volume / has_gap`, `asset_cluster: AssetCluster` | All families + RuleFilter (184 to 199) |
 | 2. Log Returns | 2 | `ret_d1: [Option<f64>; 7]` (`1,3,5,10,20,60,120`), `ret_h1/h4: [Option<f64>; 5]` (`h1:1,4,7,21; h4:6`) | Families 0, 1, 3, 4, 5, 6 |
 | 3. Moving Averages | 4 | `ema_d1[9]` (`5,8,10,14,20,40,50,60,120`), `dema[6]` (`8,10,12,21,30,36`), `ema_20_slope_5`, `sma_close/std_close[3]` (`5,10,20`) | Families 0B, 0C, 1A, 6C |
 | 4. Channel Extrema | 2 | `donchian_hi/lo[5]` (`10,14,20,21,55`) + `prev_bar_breach_mask: u16` | Families 0C, 6A |
@@ -418,7 +418,7 @@ Let $N = \sum_{f} u_f$, $G = \sum_{f} |u_f|$, and $W = \sum_{f} w_f$ over active
    $$R_{\text{ruled}} = \frac{R_{\text{damped}} \cdot \text{dampen\_bps}}{10\_000}, \quad R_{\text{vol}} = \frac{R_{\text{ruled}} \cdot \text{i128::from}(\text{regime.vol\_scale\_bps})}{10\_000}$$
    $$T_{\text{cand}} = \text{clamp}(R_{\text{vol}},\; -\text{max\_target},\; +\text{max\_target})$$
 
-### Stage 4: Single Deadband (`0.15`–`0.25`), Hysteresis & Caps
+### Stage 4: Single Deadband (`0.15` to `0.25`), Hysteresis & Caps
 
 Defaults (`AggregationConfig`): `entry_deadband_ticks = 20_000_000` (`0.20`, pre-registered sweep band `0.15..=0.25`), `exit_hysteresis_ticks = 10_000_000` (`0.10`), `rebalance_delta_ticks = 15_000_000` (`0.15`), `conflict_floor_bps = 3_000`, `min_active_families = 2`, `family_cap_ticks = 100_000_000`, `max_target_ticks = 100_000_000`.
 
@@ -495,6 +495,6 @@ Given `prev = prev_target_ticks` and `cand = T_cand`:
 
 - **`reframe`:** Disambiguated "200 signals" from a 200-trial data-mining grid into a fixed Hierarchical Signal Taxonomy with Effective-Rank Collapse (`184 -> 7` + 16 safety interlocks), anchoring each stage to established quant and control-theory mechanisms.
 - **`principle-attack-the-premise`:** Named and rejected two failed premises from prior `parangsae` attempts (naive 200-way voting causing turnover blowup; treating Binance TradFi perps as 24/7 crypto perps) and replaced them with sub-cluster deduplication, active-only funding z-scores, `FundingCadence`, integer DST `TradFiSession`, and `CryptoProxy` capping.
-- **`principle-model-the-domain`:** Separated directional `AlphaVote` (Families 0–6) from non-voting `RuleOutput` (Family 7) and unsigned `RegimeMetrics` at the type level, and encoded all 200 generators as a declarative table over 20 reusable `KernelKind` primitives reading one shared `FeatureSlab`.
+- **`principle-model-the-domain`:** Separated directional `AlphaVote` (Families 0 to 6) from non-voting `RuleOutput` (Family 7) and unsigned `RegimeMetrics` at the type level, and encoded all 200 generators as a declarative table over 20 reusable `KernelKind` primitives reading one shared `FeatureSlab`.
 - **`principle-explain-the-number`:** Locked exact Sharpe denominators (`sqrt(252)` Yahoo RTH vs `sqrt(365)` Binance 24/7), exact costs, `N_gate = max(202, N_ledger)` DSR math, the `200 -> 7` effective-rank audit, and mandatory LOCO/LCPO/ex-top-3-day ablations before any run starts.
 - **`principle-build-the-lever`:** Specified one deterministic Rust + bash/jq evaluation lever (`tradfi200_eval` / `research/tools/tradfi200_eval.sh`) enforcing Holdout fences, causality checks, and all ablations reproducibly with zero Python.
