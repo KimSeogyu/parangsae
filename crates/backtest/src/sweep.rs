@@ -32,6 +32,7 @@ use crate::batch::{
     metrics_from_grid, run_batch_digest, with_headline, FlatBars, SweepPins, TargetRunner,
     TrialMetrics, TrialSpec, HOLDOUT_START_US,
 };
+use crate::canon::parse_sha256_hex;
 use crate::engine::{run_targets, MarkAbsence, RunConfig, FEE_GRID_BPS};
 use crate::signal::{BookState, FundingObs, TargetSignal};
 use crate::tape::{planned_paths, Overlay, TapeConfig};
@@ -655,17 +656,7 @@ fn daily_return_ticks(initial: i64, daily: &[i64]) -> Result<Vec<i64>, String> {
 }
 
 fn parse_sha(hex_text: &str) -> Result<[u8; 32], String> {
-    if hex_text.len() != 64 {
-        return Err(format!("sha length {}", hex_text.len()));
-    }
-    let mut out = [0u8; 32];
-    for (index, byte) in out.iter_mut().enumerate() {
-        let digits = hex_text
-            .get(index * 2..index * 2 + 2)
-            .ok_or("sha is short")?;
-        *byte = u8::from_str_radix(digits, 16).map_err(|_| format!("bad sha {hex_text}"))?;
-    }
-    Ok(out)
+    parse_sha256_hex(hex_text)
 }
 
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {

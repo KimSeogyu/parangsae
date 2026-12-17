@@ -9,13 +9,13 @@
 //! A hard crash that leaves `RunStarted` with no terminal line counts as aborted.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::canon::{json_string, sha256_hex};
+use crate::canon::{json_string, sha256_hex, sync_parent};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrialError {
@@ -127,9 +127,16 @@ pub fn trial_id(config_id: &str, pinned_root: &str, attempt: u64) -> String {
 /// terminal line still counts: aborted and invalid runs count. Two legacy
 /// rows with the same body still count as two trials. The 13 legacy rows in
 /// `research/trials.jsonl` are this shape; this function does not rewrite them.
-pub(crate) fn distinct_trial_count(path: &Path) -> Result<u64, TrialError> {
+struct LedgerCounts {
+    distinct_trial_ids: u64,
+    distinct_run_ids: u64,
+    legacy: u64,
+}
+
+fn scan_ledger_counts(path: &Path) -> Result<LedgerCounts, TrialError> {
     let text = read_text(path)?;
-    let mut ids = BTreeSet::new();
+    let mut trial_ids = BTreeSet::new();
+    let mut run_ids = BTreeSet::new();
     let mut legacy = 0u64;
     for (index, line) in text.lines().enumerate() {
         if line.is_empty() {
@@ -150,17 +157,47 @@ pub(crate) fn distinct_trial_count(path: &Path) -> Result<u64, TrialError> {
             Some("RunStarted" | "RunFinished" | "RunAborted") => {
                 let parsed: Line = serde_json::from_value(value)
                     .map_err(|_| TrialError::Corrupt { line: line_no })?;
-                if let Line::Started { trial_id, .. } = parsed {
-                    ids.insert(trial_id);
+                match parsed {
+                    Line::Started {
+                        run_id, trial_id, ..
+                    } => {
+                        trial_ids.insert(trial_id);
+                        run_ids.insert(run_id);
+                    }
+                    Line::Finished { run_id, .. } | Line::Aborted { run_id, .. } => {
+                        run_ids.insert(run_id);
+                    }
                 }
             }
             _ => return Err(TrialError::Corrupt { line: line_no }),
         }
     }
-    let distinct =
-        u64::try_from(ids.len()).map_err(|_| TrialError::Io("trial count".to_owned()))?;
-    distinct
-        .checked_add(legacy)
+    let distinct_trial_ids =
+        u64::try_from(trial_ids.len()).map_err(|_| TrialError::Io("trial count".to_owned()))?;
+    let distinct_run_ids =
+        u64::try_from(run_ids.len()).map_err(|_| TrialError::Io("trial count".to_owned()))?;
+    Ok(LedgerCounts {
+        distinct_trial_ids,
+        distinct_run_ids,
+        legacy,
+    })
+}
+
+pub(crate) fn distinct_trial_count(path: &Path) -> Result<u64, TrialError> {
+    let counts = scan_ledger_counts(path)?;
+    counts
+        .distinct_trial_ids
+        .checked_add(counts.legacy)
+        .ok_or_else(|| TrialError::Io("trial count".to_owned()))
+}
+
+/// Distinct `run_id` values across all lifecycle rows plus legacy `exploratory` rows,
+/// validated in a single pass.
+pub(crate) fn distinct_run_and_legacy_count(path: &Path) -> Result<u64, TrialError> {
+    let counts = scan_ledger_counts(path)?;
+    counts
+        .distinct_run_ids
+        .checked_add(counts.legacy)
         .ok_or_else(|| TrialError::Io("trial count".to_owned()))
 }
 
@@ -322,24 +359,13 @@ pub(crate) fn append_fsync(path: &Path, line: &str) -> Result<(), TrialError> {
         .map_err(|err| TrialError::Io(err.to_string()))?;
     file.sync_all()
         .map_err(|err| TrialError::Io(err.to_string()))?;
-    sync_parent(path)?;
+    sync_parent(path).map_err(|err| TrialError::Io(err.to_string()))?;
     Ok(())
 }
 
 fn append_value(path: &Path, value: &impl Serialize) -> Result<(), TrialError> {
     let line = serde_json::to_string(value).map_err(|err| TrialError::Io(err.to_string()))?;
     append_fsync(path, &line)
-}
-
-fn sync_parent(path: &Path) -> Result<(), TrialError> {
-    let parent = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    let dir = File::open(parent).map_err(|err| TrialError::Io(err.to_string()))?;
-    dir.sync_all()
-        .map_err(|err| TrialError::Io(err.to_string()))?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -446,6 +472,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(distinct_trial_count(&path).unwrap(), 4);
+        assert_eq!(distinct_run_and_legacy_count(&path).unwrap(), 5);
     }
 
     fn write_role_rows(path: &Path) {

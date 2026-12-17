@@ -24,7 +24,7 @@ use parangsae_core::{notional, FixedError, Ratio, UtcMicros, SCALE};
 use parangsae_sim::{Cash, Costs, FeeBps, SimError};
 use serde::Deserialize;
 
-use crate::canon::{json_string, sha256_file, sha256_hex};
+use crate::canon::{is_lower_hex64, json_i64_map, json_string, sha256_file, sha256_hex};
 use crate::engine::{run, run_fee_grid, RunConfig, FEE_GRID_BPS};
 use crate::error::EngineError;
 use crate::metrics::{div_half_even, sharpe_ticks};
@@ -268,13 +268,6 @@ where
 struct PinObject {
     path: String,
     sha256: String,
-}
-
-fn is_lower_hex64(text: &str) -> bool {
-    text.len() == 64
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn pin_preimage(objects: &[(String, String)]) -> String {
@@ -563,16 +556,7 @@ pub fn canonical_config_id(spec: &TrialSpec) -> String {
 }
 
 fn config_preimage(spec: &TrialSpec) -> String {
-    let mut params = String::from("{");
-    for (index, (key, value)) in spec.params.iter().enumerate() {
-        if index > 0 {
-            params.push(',');
-        }
-        params.push_str(&json_string(key));
-        params.push(':');
-        params.push_str(&value.to_string());
-    }
-    params.push('}');
+    let params = json_i64_map(&spec.params);
     format!(
         "{{\"end_us\":{},\"family\":{},\"initial_cash\":{},\"params\":{params},\"start_us\":{}}}",
         spec.run.end.micros(),

@@ -25,7 +25,7 @@ use serde::Serialize;
 
 use crate::batch::{canonical_config_id, SweepPins, TrialSpec, HOLDOUT_START_US};
 use crate::engine::RunConfig;
-use crate::metrics::total_return;
+use crate::metrics::{compound_final, total_return};
 use crate::sweep::WindowConfig;
 use crate::sweep::{load_configs, prepare_pinned_tape, ConfigRow};
 use crate::walkforward::{
@@ -903,35 +903,13 @@ fn oos_metrics(
     sharpe_annual_ticks: Option<i64>,
     turnover_ticks: i64,
 ) -> Result<OosMetrics, String> {
-    let path = compound(initial, returns)?;
-    let end = path.last().copied().ok_or("oos path is empty")?;
+    let end = compound_final(initial, returns).map_err(|_| "oos equity overflow".to_owned())?;
     let total = total_return(Cash(initial), Cash(end)).map_err(|err| err.to_string())?;
     Ok(OosMetrics {
         total_return_ticks: total.ticks(),
         sharpe_annual_ticks,
-
         turnover_ticks,
     })
-}
-
-fn compound(initial: i64, returns: &[i64]) -> Result<Vec<i64>, String> {
-    let mut level = initial;
-    let mut path = Vec::with_capacity(returns.len().saturating_add(1));
-    path.push(level);
-    for ret in returns {
-        let delta = i128::from(level)
-            .checked_mul(i128::from(*ret))
-            .ok_or("oos equity overflow")?
-            / SCALE;
-        level = i64::try_from(
-            i128::from(level)
-                .checked_add(delta)
-                .ok_or("oos equity overflow")?,
-        )
-        .map_err(|_| "oos equity overflow".to_owned())?;
-        path.push(level);
-    }
-    Ok(path)
 }
 
 #[derive(Serialize)]
