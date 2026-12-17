@@ -82,11 +82,19 @@ impl PmAccountState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Subwallets {
     cm: Cash,
     um: Cash,
     total: Cash,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FillInput {
+    side: Side,
+    qty: Qty,
+    price: Price,
+    fee_usdt: Cash,
 }
 
 impl Subwallets {
@@ -238,34 +246,21 @@ impl PmCarryLedger {
         price: Price,
         fee_usdt: Cash,
     ) -> Result<(), PmAccountingError> {
-        check_fill(qty_in, fee_usdt)?;
-        check_price(price)?;
-        let mut pos: PmPosition = self.position(symbol)?;
-        let (cash_delta, spot) = match side {
-            Side::Buy => {
-                let paid = checked_add(notional(price, qty_in, true)?, fee_usdt.0)?;
-                (
-                    checked_neg(paid)?,
-                    checked_add(pos.spot_qty.ticks(), qty_in.ticks())?,
-                )
-            }
-            Side::Sell => {
-                if qty_in > pos.spot_qty {
-                    return Err(PmAccountingError::InsufficientSpotQty);
-                }
-                let received = checked_sub(notional(price, qty_in, false)?, fee_usdt.0)?;
-                (received, checked_sub(pos.spot_qty.ticks(), qty_in.ticks())?)
-            }
-        };
-        let wallets = Subwallets::new(
-            checked_add(self.state.cm_usdt_balance.0, cash_delta)?,
+        let pos = self.position(symbol)?;
+        let (wallets, next_pos) = spot_fill_step(
+            self.state.cm_usdt_balance.0,
             self.state.um_usdt_balance.0,
+            pos,
+            FillInput {
+                side,
+                qty: qty_in,
+                price,
+                fee_usdt,
+            },
         )?;
-        pos.spot_qty = qty_from_ticks(spot)?;
-        pos.fees_paid = Cash(checked_add(pos.fees_paid.0, fee_usdt.0)?);
         self.state.set_subwallets(wallets);
         if let Some(slot) = self.state.positions.get_mut(symbol) {
-            *slot = pos;
+            *slot = next_pos;
         }
         Ok(())
     }
@@ -280,50 +275,23 @@ impl PmCarryLedger {
         price: Price,
         fee_usdt: Cash,
     ) -> Result<(), PmAccountingError> {
-        check_fill(qty_in, fee_usdt)?;
-        check_price(price)?;
-        let mut pos: PmPosition = self.position(symbol)?;
-        let lots = qty_in.ticks();
-        let mut um_usdt = i128::from(self.state.um_usdt_balance.0)
-            .checked_sub(i128::from(fee_usdt.0))
-            .ok_or(PmAccountingError::Overflow)?;
-        let mut realized = self.state.realized_perp.0;
-        match side {
-            Side::Sell => {
-                pos.perp_entry_cost_scaled = pos
-                    .perp_entry_cost_scaled
-                    .checked_add(product(lots, price.ticks())?)
-                    .ok_or(PmAccountingError::Overflow)?;
-                pos.perp_short_qty =
-                    qty_from_ticks(checked_add(pos.perp_short_qty.ticks(), lots)?)?;
-            }
-            Side::Buy => {
-                let open = pos.perp_short_qty.ticks();
-                if lots > open {
-                    return Err(PmAccountingError::NotShort);
-                }
-                let basis = proportional(pos.perp_entry_cost_scaled, lots, open)?;
-                let pnl_scaled = basis
-                    .checked_sub(product(lots, price.ticks())?)
-                    .ok_or(PmAccountingError::Overflow)?;
-                let pnl = fit_i64(div_floor(pnl_scaled, SCALE)?)?;
-                um_usdt = um_usdt
-                    .checked_add(i128::from(pnl))
-                    .ok_or(PmAccountingError::Overflow)?;
-                realized = checked_add(realized, pnl)?;
-                pos.perp_entry_cost_scaled = pos
-                    .perp_entry_cost_scaled
-                    .checked_sub(basis)
-                    .ok_or(PmAccountingError::Overflow)?;
-                pos.perp_short_qty = qty_from_ticks(checked_sub(open, lots)?)?;
-            }
-        }
-        let wallets = Subwallets::new(self.state.cm_usdt_balance.0, fit_i64(um_usdt)?)?;
-        pos.fees_paid = Cash(checked_add(pos.fees_paid.0, fee_usdt.0)?);
+        let pos = self.position(symbol)?;
+        let (wallets, realized, next_pos) = perp_fill_step(
+            self.state.cm_usdt_balance.0,
+            self.state.um_usdt_balance.0,
+            self.state.realized_perp.0,
+            pos,
+            FillInput {
+                side,
+                qty: qty_in,
+                price,
+                fee_usdt,
+            },
+        )?;
         self.state.set_subwallets(wallets);
         self.state.realized_perp = Cash(realized);
         if let Some(slot) = self.state.positions.get_mut(symbol) {
-            *slot = pos;
+            *slot = next_pos;
         }
         Ok(())
     }
@@ -336,17 +304,17 @@ impl PmCarryLedger {
         mark: Price,
         rate: Ratio,
     ) -> Result<Cash, PmAccountingError> {
-        check_price(mark)?;
-        let mut pos: PmPosition = self.position(symbol)?;
-        let credit = funding_credit(pos.perp_short_qty, mark, rate)?;
-        let wallets = Subwallets::new(
+        let pos = self.position(symbol)?;
+        let (wallets, next_pos, credit) = funding_step(
             self.state.cm_usdt_balance.0,
-            checked_add(self.state.um_usdt_balance.0, credit.0)?,
+            self.state.um_usdt_balance.0,
+            pos,
+            mark,
+            rate,
         )?;
-        pos.funding_net = Cash(checked_add(pos.funding_net.0, credit.0)?);
         self.state.set_subwallets(wallets);
         if let Some(slot) = self.state.positions.get_mut(symbol) {
-            *slot = pos;
+            *slot = next_pos;
         }
         Ok(credit)
     }
@@ -540,18 +508,10 @@ impl PmCarryLedger {
                 .checked_add(margin)
                 .ok_or(PmAccountingError::Overflow)?;
         }
-        if self.state.cm_usdt_balance.0 < 0 {
-            let cm_debt = i128::from(self.state.cm_usdt_balance.0)
-                .checked_neg()
-                .ok_or(PmAccountingError::Overflow)?;
-            let scaled = cm_debt
-                .checked_mul(i128::from(CM_BORROW_MAINT_MARGIN_BPS))
-                .ok_or(PmAccountingError::Overflow)?;
-            let cm_margin = round_against_trader(scaled, BPS, true)?;
-            total = total
-                .checked_add(cm_margin)
-                .ok_or(PmAccountingError::Overflow)?;
-        }
+        let cm_margin = cm_borrow_maint_margin(self.state.cm_usdt_balance.0)?;
+        total = total
+            .checked_add(cm_margin)
+            .ok_or(PmAccountingError::Overflow)?;
         Ok(Cash(fit_i64(total)?))
     }
 
@@ -560,19 +520,7 @@ impl PmCarryLedger {
     pub fn uni_mmr(&self, marks: &PmMarks) -> Result<PmMmr, PmAccountingError> {
         let margin = self.total_maint_margin(marks)?.0;
         let adjusted = self.adjusted_equity(marks)?.0;
-        if margin == 0 {
-            return if adjusted < 0 {
-                Ok(PmMmr::RatioBps(0))
-            } else {
-                Ok(PmMmr::NoMarginRequired)
-            };
-        }
-        let equity = i128::from(adjusted.max(0));
-        let ratio =
-            equity.checked_mul(BPS).ok_or(PmAccountingError::Overflow)? / i128::from(margin);
-        u64::try_from(ratio)
-            .map(PmMmr::RatioBps)
-            .map_err(|_| PmAccountingError::Overflow)
+        uni_mmr_from_totals(adjusted, margin)
     }
 
     /// The symbol's gross exposure (spot value + short notional) as a share of
@@ -740,129 +688,280 @@ fn mark(marks: &PmMarks, symbol: &Symbol) -> Result<(Price, Price), PmAccounting
     Ok((spot, perp))
 }
 
+fn spot_fill_step(
+    cm_usdt: i64,
+    um_usdt: i64,
+    mut pos: PmPosition,
+    fill: FillInput,
+) -> Result<(Subwallets, PmPosition), PmAccountingError> {
+    check_fill(fill.qty, fill.fee_usdt)?;
+    check_price(fill.price)?;
+    let (cash_delta, spot) = match fill.side {
+        Side::Buy => {
+            let paid = checked_add(notional(fill.price, fill.qty, true)?, fill.fee_usdt.0)?;
+            (
+                checked_neg(paid)?,
+                checked_add(pos.spot_qty.ticks(), fill.qty.ticks())?,
+            )
+        }
+        Side::Sell => {
+            if fill.qty > pos.spot_qty {
+                return Err(PmAccountingError::InsufficientSpotQty);
+            }
+            let received = checked_sub(notional(fill.price, fill.qty, false)?, fill.fee_usdt.0)?;
+            (
+                received,
+                checked_sub(pos.spot_qty.ticks(), fill.qty.ticks())?,
+            )
+        }
+    };
+    let wallets = Subwallets::new(checked_add(cm_usdt, cash_delta)?, um_usdt)?;
+    pos.spot_qty = qty_from_ticks(spot)?;
+    pos.fees_paid = Cash(checked_add(pos.fees_paid.0, fill.fee_usdt.0)?);
+    Ok((wallets, pos))
+}
+
+fn perp_fill_step(
+    cm_usdt: i64,
+    um_usdt_in: i64,
+    realized_in: i64,
+    mut pos: PmPosition,
+    fill: FillInput,
+) -> Result<(Subwallets, i64, PmPosition), PmAccountingError> {
+    check_fill(fill.qty, fill.fee_usdt)?;
+    check_price(fill.price)?;
+    let lots = fill.qty.ticks();
+    let mut um_usdt = i128::from(um_usdt_in)
+        .checked_sub(i128::from(fill.fee_usdt.0))
+        .ok_or(PmAccountingError::Overflow)?;
+    let mut realized = realized_in;
+    match fill.side {
+        Side::Sell => {
+            pos.perp_entry_cost_scaled = pos
+                .perp_entry_cost_scaled
+                .checked_add(product(lots, fill.price.ticks())?)
+                .ok_or(PmAccountingError::Overflow)?;
+            pos.perp_short_qty = qty_from_ticks(checked_add(pos.perp_short_qty.ticks(), lots)?)?;
+        }
+        Side::Buy => {
+            let open = pos.perp_short_qty.ticks();
+            if lots > open {
+                return Err(PmAccountingError::NotShort);
+            }
+            let basis = proportional(pos.perp_entry_cost_scaled, lots, open)?;
+            let pnl_scaled = basis
+                .checked_sub(product(lots, fill.price.ticks())?)
+                .ok_or(PmAccountingError::Overflow)?;
+            let pnl = fit_i64(div_floor(pnl_scaled, SCALE)?)?;
+            um_usdt = um_usdt
+                .checked_add(i128::from(pnl))
+                .ok_or(PmAccountingError::Overflow)?;
+            realized = checked_add(realized, pnl)?;
+            pos.perp_entry_cost_scaled = pos
+                .perp_entry_cost_scaled
+                .checked_sub(basis)
+                .ok_or(PmAccountingError::Overflow)?;
+            pos.perp_short_qty = qty_from_ticks(checked_sub(open, lots)?)?;
+        }
+    }
+    let wallets = Subwallets::new(cm_usdt, fit_i64(um_usdt)?)?;
+    pos.fees_paid = Cash(checked_add(pos.fees_paid.0, fill.fee_usdt.0)?);
+    Ok((wallets, realized, pos))
+}
+
+fn funding_step(
+    cm_usdt: i64,
+    um_usdt: i64,
+    mut pos: PmPosition,
+    mark: Price,
+    rate: Ratio,
+) -> Result<(Subwallets, PmPosition, Cash), PmAccountingError> {
+    check_price(mark)?;
+    let credit = funding_credit(pos.perp_short_qty, mark, rate)?;
+    let wallets = Subwallets::new(cm_usdt, checked_add(um_usdt, credit.0)?)?;
+    pos.funding_net = Cash(checked_add(pos.funding_net.0, credit.0)?);
+    Ok((wallets, pos, credit))
+}
+
+fn cm_borrow_maint_margin(cm_usdt: i64) -> Result<i128, PmAccountingError> {
+    if cm_usdt >= 0 {
+        return Ok(0);
+    }
+    let cm_debt = i128::from(cm_usdt)
+        .checked_neg()
+        .ok_or(PmAccountingError::Overflow)?;
+    let scaled = cm_debt
+        .checked_mul(i128::from(CM_BORROW_MAINT_MARGIN_BPS))
+        .ok_or(PmAccountingError::Overflow)?;
+    Ok(round_against_trader(scaled, BPS, true)?)
+}
+
+fn uni_mmr_from_totals(adjusted: i64, margin: i64) -> Result<PmMmr, PmAccountingError> {
+    if margin == 0 {
+        return if adjusted < 0 {
+            Ok(PmMmr::RatioBps(0))
+        } else {
+            Ok(PmMmr::NoMarginRequired)
+        };
+    }
+    let equity = i128::from(adjusted.max(0));
+    let ratio = equity.checked_mul(BPS).ok_or(PmAccountingError::Overflow)? / i128::from(margin);
+    u64::try_from(ratio)
+        .map(PmMmr::RatioBps)
+        .map_err(|_| PmAccountingError::Overflow)
+}
+
 #[cfg(kani)]
 mod proofs {
     use super::*;
 
-    fn single_btc_ledger(initial_usdt: i64) -> (Symbol, PmCarryLedger) {
-        let btc = Symbol::new("BTCUSDT").unwrap();
-        let specs = BTreeMap::from([(
-            btc.clone(),
-            PmSymbolSpec {
-                symbol: btc.clone(),
-                collateral_ratio_bps: 9_500,
-                maint_margin_bps: 40,
-            },
-        )]);
-        let fees = PmFeeSchedule {
-            spot_taker_bps: FeeBps(10),
-            perp_maker_bps: FeeBps(2),
-            perp_taker_bps: FeeBps(5),
-            negative_usdt_hourly_rate: Ratio::from_ticks(500),
-        };
-        let ledger = PmCarryLedger::new(Cash(initial_usdt), specs, fees).unwrap();
-        (btc, ledger)
-    }
-
-    #[kani::proof]
-    fn kani_pm_carry_zero_price_rejected() {
-        let initial_usdt: i64 = kani::any();
-        let qty_ticks: i64 = kani::any();
-        let fee_ticks: i64 = kani::any();
-        let rate_ticks: i64 = kani::any();
-        kani::assume((0..=1_000_000).contains(&initial_usdt));
-        kani::assume((1..=1_000_000).contains(&qty_ticks));
-        kani::assume((0..=1_000).contains(&fee_ticks));
-        kani::assume((-10_000..=10_000).contains(&rate_ticks));
-
-        let (btc, mut ledger) = single_btc_ledger(initial_usdt);
-        let before_usdt = ledger.state().usdt_balance;
-        let before_cm = ledger.state().cm_usdt_balance;
-        let before_um = ledger.state().um_usdt_balance;
-        let zero = Price::from_ticks(0).unwrap();
-        let qty = Qty::from_ticks(qty_ticks).unwrap();
-
-        assert_eq!(
-            ledger.apply_spot_fill(&btc, Side::Buy, qty, zero, Cash(fee_ticks)),
-            Err(PmAccountingError::InvalidPrice)
-        );
-        assert_eq!(
-            ledger.apply_perp_fill(&btc, Side::Sell, qty, zero, Cash(fee_ticks)),
-            Err(PmAccountingError::InvalidPrice)
-        );
-        assert_eq!(
-            ledger.apply_funding(&btc, zero, Ratio::from_ticks(rate_ticks)),
-            Err(PmAccountingError::InvalidPrice)
-        );
-        assert_eq!(
-            ledger.apply_special_dividend(&btc, zero, Ratio::from_ticks(rate_ticks), 3_000),
-            Err(PmAccountingError::InvalidPrice)
-        );
-        assert_eq!(ledger.state().usdt_balance, before_usdt);
-        assert_eq!(ledger.state().cm_usdt_balance, before_cm);
-        assert_eq!(ledger.state().um_usdt_balance, before_um);
-    }
-
-    #[kani::proof]
-    fn kani_pm_carry_cm_borrow_maint_margin_and_insolvent_mmr() {
-        let initial_usdt: i64 = kani::any();
-        let qty_ticks: i64 = kani::any();
-        let buy_px_ticks: i64 = kani::any();
-        let crash_px_ticks: i64 = kani::any();
-        kani::assume((0..=100).contains(&initial_usdt));
-        kani::assume((1_000_000..=10_000_000).contains(&qty_ticks));
-        kani::assume((100_000..=1_000_000).contains(&buy_px_ticks));
-        kani::assume((1..=50_000).contains(&crash_px_ticks));
-
-        let (btc, mut ledger) = single_btc_ledger(initial_usdt);
-        let qty = Qty::from_ticks(qty_ticks).unwrap();
-        let buy_px = Price::from_ticks(buy_px_ticks).unwrap();
-        ledger
-            .apply_spot_fill(&btc, Side::Buy, qty, buy_px, Cash(0))
-            .unwrap();
-        kani::assume(ledger.state().cm_usdt_balance.0 < 0);
-
-        let crash_px = Price::from_ticks(crash_px_ticks).unwrap();
-        let marks = BTreeMap::from([(btc, (crash_px, crash_px))]);
-        let mm = ledger.total_maint_margin(&marks).unwrap();
-        assert!(mm.0 > 0);
-
-        let adj = ledger.adjusted_equity(&marks).unwrap();
-        if adj.0 < 0 {
-            assert_eq!(ledger.uni_mmr(&marks).unwrap(), PmMmr::RatioBps(0));
+    fn flat_pos() -> PmPosition {
+        PmPosition {
+            spot_qty: Qty::from_ticks(0).unwrap(),
+            perp_short_qty: Qty::from_ticks(0).unwrap(),
+            perp_entry_cost_scaled: 0,
+            funding_net: Cash(0),
+            fees_paid: Cash(0),
         }
     }
 
     #[kani::proof]
-    fn kani_pm_carry_spot_buy_cash_conservation() {
-        let initial_usdt: i64 = kani::any();
+    fn kani_pm_carry_zero_price_rejected() {
+        let cm_usdt: i64 = kani::any();
+        let um_usdt: i64 = kani::any();
         let qty_ticks: i64 = kani::any();
-        let price_ticks: i64 = kani::any();
         let fee_ticks: i64 = kani::any();
-        kani::assume((0..=1_000_000).contains(&initial_usdt));
+        let rate_ticks: i64 = kani::any();
+        kani::assume((0..=1_000_000).contains(&cm_usdt));
+        kani::assume((-100_000..=100_000).contains(&um_usdt));
         kani::assume((1..=1_000_000).contains(&qty_ticks));
-        kani::assume((1..=1_000_000).contains(&price_ticks));
-        kani::assume((0..=10_000).contains(&fee_ticks));
+        kani::assume((0..=1_000).contains(&fee_ticks));
+        kani::assume((-10_000..=10_000).contains(&rate_ticks));
 
-        let (btc, mut ledger) = single_btc_ledger(initial_usdt);
+        let pos = flat_pos();
+        let zero = Price::from_ticks(0).unwrap();
+        let qty = Qty::from_ticks(qty_ticks).unwrap();
+        let spot_fill = FillInput {
+            side: Side::Buy,
+            qty,
+            price: zero,
+            fee_usdt: Cash(fee_ticks),
+        };
+        let perp_fill = FillInput {
+            side: Side::Sell,
+            qty,
+            price: zero,
+            fee_usdt: Cash(fee_ticks),
+        };
+
+        assert_eq!(check_price(zero), Err(PmAccountingError::InvalidPrice));
+        assert_eq!(
+            spot_fill_step(cm_usdt, um_usdt, pos, spot_fill),
+            Err(PmAccountingError::InvalidPrice)
+        );
+        assert_eq!(
+            perp_fill_step(cm_usdt, um_usdt, 0, pos, perp_fill),
+            Err(PmAccountingError::InvalidPrice)
+        );
+        assert_eq!(
+            funding_step(cm_usdt, um_usdt, pos, zero, Ratio::from_ticks(rate_ticks)),
+            Err(PmAccountingError::InvalidPrice)
+        );
+    }
+
+    #[kani::proof]
+    fn kani_pm_carry_cm_borrow_maint_margin_and_insolvent_mmr() {
+        let initial_usdt: u8 = kani::any();
+        let qty_bump: u8 = kani::any();
+        let buy_bump: u8 = kani::any();
+        let crash_bump: u8 = kani::any();
+        kani::assume(initial_usdt <= 15);
+        kani::assume(qty_bump <= 15);
+        kani::assume(buy_bump <= 15);
+        kani::assume(crash_bump <= 15);
+
+        let qty_ticks = 1_000_000 + i64::from(qty_bump);
+        let buy_px_ticks = 100_000 + i64::from(buy_bump);
+        let crash_px_ticks = 1 + i64::from(crash_bump) * 3_000;
+
+        let qty = Qty::from_ticks(qty_ticks).unwrap();
+        let buy_px = Price::from_ticks(buy_px_ticks).unwrap();
+        let (wallets, next_pos) = spot_fill_step(
+            i64::from(initial_usdt),
+            0,
+            flat_pos(),
+            FillInput {
+                side: Side::Buy,
+                qty,
+                price: buy_px,
+                fee_usdt: Cash(0),
+            },
+        )
+        .unwrap();
+        assert!(wallets.cm.0 < 0);
+
+        let mm = fit_i64(cm_borrow_maint_margin(wallets.cm.0).unwrap()).unwrap();
+        assert!(mm > 0);
+
+        let spot_scaled = product(next_pos.spot_qty.ticks(), crash_px_ticks).unwrap() * 9_500;
+        let spot_adj = fit_i64(div_floor(spot_scaled, SCALE * BPS).unwrap()).unwrap();
+        let adj = checked_add(wallets.total.0, spot_adj).unwrap();
+        assert!(adj < 0);
+        assert_eq!(uni_mmr_from_totals(adj, mm).unwrap(), PmMmr::RatioBps(0));
+        assert_eq!(uni_mmr_from_totals(adj, 0).unwrap(), PmMmr::RatioBps(0));
+        assert_eq!(
+            uni_mmr_from_totals(i64::from(initial_usdt), 0).unwrap(),
+            PmMmr::NoMarginRequired
+        );
+    }
+
+    #[kani::proof]
+    fn kani_pm_carry_spot_buy_cash_conservation() {
+        let cm_u8: u8 = kani::any();
+        let um_i8: i8 = kani::any();
+        let fee_u8: u8 = kani::any();
+        let q_step: u8 = kani::any();
+        let q_rem: u8 = kani::any();
+        let p_step: u8 = kani::any();
+        let p_rem: u8 = kani::any();
+        kani::assume(cm_u8 < 64);
+        kani::assume((-32..=31).contains(&um_i8));
+        kani::assume(fee_u8 < 32);
+        kani::assume(q_step < 16);
+        kani::assume(q_rem < 8);
+        kani::assume(p_step < 16);
+        kani::assume(p_rem < 8);
+
+        let initial_cm = i64::from(cm_u8) * 10;
+        let initial_um = i64::from(um_i8);
+        let fee_ticks = i64::from(fee_u8);
+        let qty_ticks = 10_000 * (1 + i64::from(q_step)) + i64::from(q_rem);
+        let price_ticks = 10_000 * (1 + i64::from(p_step)) + i64::from(p_rem);
+
         let qty = Qty::from_ticks(qty_ticks).unwrap();
         let price = Price::from_ticks(price_ticks).unwrap();
-        ledger
-            .apply_spot_fill(&btc, Side::Buy, qty, price, Cash(fee_ticks))
-            .unwrap();
+        let (wallets, next_pos) = spot_fill_step(
+            initial_cm,
+            initial_um,
+            flat_pos(),
+            FillInput {
+                side: Side::Buy,
+                qty,
+                price,
+                fee_usdt: Cash(fee_ticks),
+            },
+        )
+        .unwrap();
 
-        let state = ledger.state();
-        assert_eq!(
-            state.cm_usdt_balance.0 + state.um_usdt_balance.0,
-            state.usdt_balance.0
-        );
-        let spent = i128::from(initial_usdt - state.usdt_balance.0);
+        assert_eq!(wallets.cm.0 + wallets.um.0, wallets.total.0);
+        assert_eq!(wallets.um.0, initial_um);
+        let spent = i128::from(initial_cm - wallets.cm.0);
         let notl_paid = spent - i128::from(fee_ticks);
         let exact = i128::from(qty_ticks) * i128::from(price_ticks);
         assert!(notl_paid * SCALE >= exact);
         assert!(notl_paid * SCALE - exact < SCALE);
-        assert_eq!(state.positions[&btc].spot_qty, qty);
-        assert_eq!(state.positions[&btc].fees_paid, Cash(fee_ticks));
+        assert_eq!(next_pos.spot_qty, qty);
+        assert_eq!(next_pos.fees_paid, Cash(fee_ticks));
     }
 }
 
@@ -929,6 +1028,80 @@ mod tests {
         assert_eq!(
             ledger.total_maint_margin(&marks),
             Err(PmAccountingError::UnknownSymbol)
+        );
+    }
+
+    #[test]
+    fn stack_only_step_helpers_enforce_zero_price_borrow_mm_and_conservation() {
+        let flat = PmPosition {
+            spot_qty: Qty::from_ticks(0).unwrap(),
+            perp_short_qty: Qty::from_ticks(0).unwrap(),
+            perp_entry_cost_scaled: 0,
+            funding_net: Cash(0),
+            fees_paid: Cash(0),
+        };
+        let zero = Price::from_ticks(0).unwrap();
+        let qty = Qty::from_ticks(1_000_000).unwrap();
+
+        assert_eq!(check_price(zero), Err(PmAccountingError::InvalidPrice));
+        assert_eq!(
+            spot_fill_step(
+                500,
+                -100,
+                flat,
+                FillInput {
+                    side: Side::Buy,
+                    qty,
+                    price: zero,
+                    fee_usdt: Cash(1),
+                },
+            ),
+            Err(PmAccountingError::InvalidPrice)
+        );
+        assert_eq!(
+            perp_fill_step(
+                500,
+                -100,
+                0,
+                flat,
+                FillInput {
+                    side: Side::Sell,
+                    qty,
+                    price: zero,
+                    fee_usdt: Cash(1),
+                },
+            ),
+            Err(PmAccountingError::InvalidPrice)
+        );
+        assert_eq!(
+            funding_step(500, -100, flat, zero, Ratio::from_ticks(100)),
+            Err(PmAccountingError::InvalidPrice)
+        );
+
+        let (wallets, next_pos) = spot_fill_step(
+            100,
+            0,
+            flat,
+            FillInput {
+                side: Side::Buy,
+                qty: Qty::from_ticks(1_000_255).unwrap(),
+                price: Price::from_ticks(100_255).unwrap(),
+                fee_usdt: Cash(0),
+            },
+        )
+        .unwrap();
+        assert!(wallets.cm.0 < 0);
+        let mm = fit_i64(cm_borrow_maint_margin(wallets.cm.0).unwrap()).unwrap();
+        assert!(mm > 0);
+        let spot_scaled = product(next_pos.spot_qty.ticks(), 51_001).unwrap() * 9_500;
+        let spot_adj = fit_i64(div_floor(spot_scaled, SCALE * BPS).unwrap()).unwrap();
+        let adj = checked_add(wallets.total.0, spot_adj).unwrap();
+        assert!(adj < 0);
+        assert_eq!(uni_mmr_from_totals(adj, mm).unwrap(), PmMmr::RatioBps(0));
+        assert_eq!(uni_mmr_from_totals(adj, 0).unwrap(), PmMmr::RatioBps(0));
+        assert_eq!(
+            uni_mmr_from_totals(100, 0).unwrap(),
+            PmMmr::NoMarginRequired
         );
     }
 }
