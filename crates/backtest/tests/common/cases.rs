@@ -2,8 +2,8 @@
 
 #![allow(dead_code)]
 
+use crate::support::fixture::AlwaysFlat;
 use crate::support::{at, bar_at, btc, cfg, costs, px, series, stamp, tape_marked, tape_of};
-use parangsae_backtest::fixture::AlwaysFlat;
 use parangsae_backtest::{
     funding_visible, run, run_targets, BookState, Decision, EngineError, FlatReason, FundingObs,
     FundingStamp, MarkAbsence, Report, SignalOutput, StrategyOutput, TargetSignal, UtcDate,

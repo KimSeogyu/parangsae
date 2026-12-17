@@ -1,6 +1,9 @@
 #![allow(dead_code)]
 
-use parangsae_backtest::fixture::Scripted;
+#[path = "fixture.rs"]
+pub mod fixture;
+
+use fixture::Scripted;
 use parangsae_backtest::{
     run, run_fee_grid, Bar, EngineError, FundingStamp, Report, RunConfig, Tape, UtcDate,
 };

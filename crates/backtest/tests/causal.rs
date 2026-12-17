@@ -1,12 +1,13 @@
 //! P7 prefix invariance and P8 cost monotonicity. 100 cases each.
 
+#[path = "common/support.rs"]
 mod support;
 
-use parangsae_backtest::fixture::{FlipEveryN, Recorder};
 use parangsae_backtest::run;
 use parangsae_backtest::{funding_visible, FundingObs};
 use parangsae_core::{Price, Ratio, UtcMicros};
 use proptest::prelude::*;
+use support::fixture::{FlipEveryN, Recorder};
 use support::{at, btc, cfg, costs, series, tape_of};
 
 const CASES: u32 = 100;

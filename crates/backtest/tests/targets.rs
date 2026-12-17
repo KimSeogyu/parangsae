@@ -2,7 +2,7 @@
 
 #[path = "common/cases.rs"]
 mod cases;
-#[path = "support.rs"]
+#[path = "common/support.rs"]
 mod support;
 
 use parangsae_backtest::{abs_notional_ticks, sharpe_ticks, target_qty, EngineError};

@@ -5,6 +5,7 @@
 //! config is the known train winner on annual Sharpe. A window that includes
 //! the purge crash would pick the short config instead.
 
+#[path = "common/support.rs"]
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};

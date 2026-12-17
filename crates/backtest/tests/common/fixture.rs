@@ -3,7 +3,7 @@
 use parangsae_core::{Qty, Side};
 use parangsae_sim::MarketOrder;
 
-use crate::{BarView, Strategy};
+use parangsae_backtest::{BarView, Strategy};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AlwaysFlat;
