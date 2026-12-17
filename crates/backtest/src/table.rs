@@ -4,7 +4,6 @@
 //! second-batch preregs. Ratios are decimal strings of `10^8` ticks. The CSCV
 //! file is one integer daily-return tick per config per in-sample day.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -12,9 +11,9 @@ use parangsae_core::{Ratio, UtcMicros, SCALE};
 use parangsae_sim::Cash;
 
 use crate::batch::SweepPins;
-use crate::canon::json_string;
+use crate::canon::json_i64_map;
 use crate::date::UtcDate;
-use crate::metrics::{sharpe_of_return_ticks, total_return, turnover_ticks};
+use crate::metrics::{compound_final, sharpe_of_return_ticks, total_return, turnover_ticks};
 use crate::stats::{
     breakeven_fee, cscv_gap_days, deflated_sharpe, dsr_hurdle_sr_ann, fee_slope_ticks, is_matrix,
     pbo_ticks, skew_kurt, sr_var_ann_ticks, Breakeven,
@@ -71,19 +70,23 @@ pub(crate) fn write_tables<C>(
             .iter()
             .find(|family| family.family == output.family)
             .ok_or_else(|| format!("{} has no grid", output.family))?;
-        let slug = if grid.slug.is_empty() {
-            grid.family.clone()
-        } else {
-            grid.slug.clone()
-        };
+        let slug = grid_slug(grid);
         if slug.is_empty() || slug.contains(['/', '\\']) || slug.contains("..") {
             return Err(format!("slug {slug} is not a file name"));
         }
-        let text = family_table(grid, output, pinned_root, read_path_sha, n_global)?;
+        let is_cols = is_columns(output);
+        let text = family_table(
+            grid,
+            output,
+            pinned_root,
+            read_path_sha,
+            n_global,
+            is_cols.as_ref().map(|cols| cols.columns.as_slice()),
+        )?;
         let table_path = dir.join(format!("table_{slug}.csv"));
         fs::write(&table_path, text)
             .map_err(|err| format!("write {}: {err}", table_path.display()))?;
-        let cscv = cscv_csv(output)?;
+        let cscv = cscv_csv(output, is_cols.as_ref())?;
         let cscv_path = dir.join(format!("cscv_is_{slug}.csv"));
         fs::write(&cscv_path, cscv)
             .map_err(|err| format!("write {}: {err}", cscv_path.display()))?;
@@ -106,13 +109,13 @@ fn family_table<C>(
     pinned_root: &str,
     read_path_sha: &str,
     n_global: u64,
+    columns: Option<&[Vec<i64>]>,
 ) -> Result<String, String> {
-    let (_dates, columns) = is_columns(output);
-    let sr_var = match &columns {
+    let sr_var = match columns {
         Some(columns) => sr_var_ann_ticks(columns).map_err(|_| "sr variance overflowed")?,
         None => 25_000_000,
     };
-    let pbo = match &columns {
+    let pbo = match columns {
         Some(columns) => {
             pbo_ticks(columns, cscv_gap_days(&output.family)).map_err(|_| "pbo overflowed")?
         }
@@ -120,6 +123,11 @@ fn family_table<C>(
     };
     let (fee_sens, breakeven) = fee_cells(&output.fee_replays)?;
     let gate = gate_cell(output, n_global, sr_var, pbo)?;
+    let printed = Printed {
+        slug: grid_slug(grid),
+        pinned_root,
+        read_path_sha,
+    };
     let mut lines = vec![TABLE_HEADER.to_owned()];
     for fold in &output.folds {
         let s_j = s_j_cell(fold);
@@ -146,17 +154,13 @@ fn family_table<C>(
             let params = grid
                 .points
                 .get(run.grid_index)
-                .map(|point| params_json(&point.params))
+                .map(|point| json_i64_map(&point.params))
                 .ok_or_else(|| {
                     format!("{} grid index {} is missing", run.run_id, run.grid_index)
                 })?;
             lines.push(segment_row(
                 run,
-                &Printed {
-                    slug: &grid_slug(grid),
-                    pinned_root,
-                    read_path_sha,
-                },
+                &printed,
                 &params,
                 &window,
                 (fee, slip),
@@ -173,11 +177,7 @@ fn family_table<C>(
         lines.push(stitched_row(
             output,
             replay,
-            &Printed {
-                slug: &grid_slug(grid),
-                pinned_root,
-                read_path_sha,
-            },
+            &printed,
             &StitchedStats {
                 n_global,
                 sr_var,
@@ -192,15 +192,20 @@ fn family_table<C>(
     Ok(lines.join("\n"))
 }
 
-fn grid_slug<C>(grid: &FamilyGrid<C>) -> String {
+fn grid_slug<C>(grid: &FamilyGrid<C>) -> &str {
     if grid.slug.is_empty() {
-        grid.family.clone()
+        &grid.family
     } else {
-        grid.slug.clone()
+        &grid.slug
     }
 }
 
-fn is_columns(output: &FamilyOutput) -> (Option<Vec<i64>>, Option<Vec<Vec<i64>>>) {
+struct IsColumns {
+    dates: Vec<i64>,
+    columns: Vec<Vec<i64>>,
+}
+
+fn is_columns(output: &FamilyOutput) -> Option<IsColumns> {
     let folds: Vec<Vec<(i64, Vec<i64>)>> = output
         .folds
         .iter()
@@ -212,12 +217,11 @@ fn is_columns(output: &FamilyOutput) -> (Option<Vec<i64>>, Option<Vec<Vec<i64>>>
         })
         .collect();
     if folds.is_empty() || folds.iter().any(|fold| fold.is_empty()) {
-        return (None, None);
+        return None;
     }
-    match is_matrix(&folds) {
-        Ok((dates, columns)) => (Some(dates), Some(columns)),
-        Err(_) => (None, None),
-    }
+    is_matrix(&folds)
+        .ok()
+        .map(|(dates, columns)| IsColumns { dates, columns })
 }
 
 struct Printed<'a> {
@@ -253,13 +257,16 @@ fn segment_row(
     let end = inclusive_end(run.start_us, days)?;
     let (daily, annual) = sharpes(&run.daily_returns)?;
     let (skew, kurt) = moment_cells(&run.daily_returns)?;
-    let total = ratio_cell(total_of(
+    let total = opt_scale(total_of(
         run.equity_ticks.first().copied(),
         run.equity_ticks.last().copied(),
     )?);
-    let turnover = turnover_ticks(run.fill_notional_ticks, &run.equity_ticks[1..])
-        .map(|ratio| format_scale(i128::from(ratio.ticks())))
-        .map_err(|err| err.to_string())?;
+    let turnover = turnover_ticks(
+        run.fill_notional_ticks,
+        run.equity_ticks.get(1..).unwrap_or(&[]),
+    )
+    .map(|ratio| format_scale(i128::from(ratio.ticks())))
+    .map_err(|err| err.to_string())?;
     let exposure = exposure_cell(run.accounting.position_us, run.accounting.window_us)?;
     Ok(join_row(&[
         &run.trial_id,
@@ -428,8 +435,7 @@ fn stitched_row(
     ]))
 }
 
-fn cscv_csv(output: &FamilyOutput) -> Result<String, String> {
-    let (dates, columns) = is_columns(output);
+fn cscv_csv(output: &FamilyOutput, is_cols: Option<&IsColumns>) -> Result<String, String> {
     let ids: Vec<String> = output
         .folds
         .first()
@@ -441,10 +447,10 @@ fn cscv_csv(output: &FamilyOutput) -> Result<String, String> {
         header.push_str(&csv_field(id));
     }
     let mut lines = vec![header];
-    if let (Some(dates), Some(columns)) = (dates, columns) {
-        for (index, date) in dates.iter().enumerate() {
+    if let Some(is_cols) = is_cols {
+        for (index, date) in is_cols.dates.iter().enumerate() {
             let mut line = date_string(*date);
-            for column in &columns {
+            for column in &is_cols.columns {
                 line.push(',');
                 line.push_str(
                     &column
@@ -639,40 +645,15 @@ fn total_of(first: Option<i64>, last: Option<i64>) -> Result<Option<i64>, String
     }
 }
 
-fn ratio_cell(ticks: Option<i64>) -> String {
-    opt_scale(ticks)
-}
-
 fn compounded_return(initial: i64, returns: &[i64]) -> Result<String, String> {
     Ok(opt_scale(compounded_return_ticks(initial, returns)?))
 }
 
 fn compounded_return_ticks(initial: i64, returns: &[i64]) -> Result<Option<i64>, String> {
-    let path = compound(initial, returns)?;
-    let end = path.last().copied().ok_or("oos path is empty")?;
+    let end = compound_final(initial, returns).map_err(|_| "oos equity overflow".to_owned())?;
     total_return(Cash(initial), Cash(end))
         .map(|ratio| Some(ratio.ticks()))
         .map_err(|err| err.to_string())
-}
-
-fn compound(initial: i64, returns: &[i64]) -> Result<Vec<i64>, String> {
-    let mut level = initial;
-    let mut path = Vec::with_capacity(returns.len().saturating_add(1));
-    path.push(level);
-    for ret in returns {
-        let delta = i128::from(level)
-            .checked_mul(i128::from(*ret))
-            .ok_or("oos equity overflow")?
-            / SCALE;
-        level = i64::try_from(
-            i128::from(level)
-                .checked_add(delta)
-                .ok_or("oos equity overflow")?,
-        )
-        .map_err(|_| "oos equity overflow".to_owned())?;
-        path.push(level);
-    }
-    Ok(path)
 }
 
 fn opening_cash(output: &FamilyOutput) -> Result<i64, String> {
@@ -748,20 +729,6 @@ fn date_string(us: i64) -> String {
     UtcDate::from_micros(UtcMicros::from_micros(us)).to_string()
 }
 
-fn params_json(params: &BTreeMap<String, i64>) -> String {
-    let mut body = String::from("{");
-    for (index, (key, value)) in params.iter().enumerate() {
-        if index > 0 {
-            body.push(',');
-        }
-        body.push_str(&json_string(key));
-        body.push(':');
-        body.push_str(&value.to_string());
-    }
-    body.push('}');
-    body
-}
-
 fn breakeven_cell(value: Option<Breakeven>) -> String {
     match value {
         Some(Breakeven::Fee(ticks)) => format_scale(ticks),
@@ -817,7 +784,7 @@ fn format_div(num: i128, den: i128) -> String {
 }
 
 fn csv_field(value: &str) -> String {
-    if value.contains([',', '"', '\n']) {
+    if value.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
         value.to_owned()
@@ -1140,7 +1107,16 @@ mod tests {
     #[test]
     fn qr5_every_config_window_has_all_five_cost_scenarios() {
         let (grid, output) = qr_fixture("H1");
-        let text = family_table(&grid, &output, "pin", "sql", 202).unwrap();
+        let is_cols = is_columns(&output);
+        let text = family_table(
+            &grid,
+            &output,
+            "pin",
+            "sql",
+            202,
+            is_cols.as_ref().map(|cols| cols.columns.as_slice()),
+        )
+        .unwrap();
         let header: Vec<_> = TABLE_HEADER.split(',').collect();
         let column = |key| header.iter().position(|v| *v == key).unwrap();
         let rows: Vec<_> = text
@@ -1237,6 +1213,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn csv_field_quotes_carriage_return_and_segment_row_handles_empty_equity() {
+        assert_eq!(csv_field("a\rb"), "\"a\rb\"");
+        let mut empty = run("cfg-empty", 0, Vec::new(), 0);
+        empty.equity_ticks.clear();
+        let row = segment_row(
+            &empty,
+            &Printed {
+                slug: "s01",
+                pinned_root: "pin",
+                read_path_sha: "sha",
+            },
+            "{}",
+            "IS_fold_1",
+            (5, 2),
+            &Selection {
+                s_j: "",
+                selected_index: "0",
+                selected_id: "cfg-empty",
+            },
+        )
+        .unwrap();
+        assert!(row.starts_with("trial-cfg-empty,cfg-empty,s01,{},pin,sha,IS_fold_1,"));
+    }
+
     #[derive(Debug, Default, cucumber::World)]
     struct DiagnosticWorld {
         csv: String,
@@ -1244,7 +1245,7 @@ mod tests {
 
     fn report_csv(grid: FamilyGrid<()>, output: FamilyOutput) -> String {
         let dir = tempfile::tempdir().unwrap();
-        let slug = grid_slug(&grid);
+        let slug = grid_slug(&grid).to_owned();
         write_tables(
             dir.path(),
             &[grid],
@@ -1334,6 +1335,17 @@ mod tests {
         );
     }
 
+    fn compound_path(initial: i64, returns: &[i64]) -> Vec<i64> {
+        let mut level = initial;
+        let mut path = Vec::with_capacity(returns.len().saturating_add(1));
+        path.push(level);
+        for &ret in returns {
+            level = compound_final(level, &[ret]).unwrap();
+            path.push(level);
+        }
+        path
+    }
+
     #[when(
         regex = r"^H2 is reported with middle members 200000001 and (\d+) and blend 200000001 ticks$"
     )]
@@ -1346,7 +1358,7 @@ mod tests {
             let run = &mut fold.test[0];
             run.start_us += i64::try_from(index).unwrap() * 2 * DAY_US;
             run.daily_returns = pair.clone();
-            run.equity_ticks = compound(run.equity_ticks[0], &pair).unwrap();
+            run.equity_ticks = compound_path(run.equity_ticks[0], &pair);
             run.net_result_ticks = run.equity_ticks[2] - run.equity_ticks[0];
             run.sharpe_annual_ticks = annual_ticks(&pair).unwrap();
             run.accounting.window_us = 2 * DAY_US;
@@ -1354,7 +1366,7 @@ mod tests {
         output.stitched_oos_daily_returns = returns.clone();
         for replay in &mut output.fee_replays {
             replay.daily_returns = returns.clone();
-            replay.equity_ticks = compound(replay.equity_ticks[0], &returns).unwrap();
+            replay.equity_ticks = compound_path(replay.equity_ticks[0], &returns);
             replay.sharpe_annual_ticks = annual_ticks(&returns).unwrap();
         }
         output.h2_member_sharpes = [vec![Some(200_000_001); 6], vec![Some(upper); 6]].concat();

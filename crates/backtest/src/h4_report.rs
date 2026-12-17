@@ -8,6 +8,7 @@ use parangsae_sim::{Cash, Fill};
 use parangsae_strategies::{H4Event, H4ObservationKind, PositionSide};
 use serde::{Serialize, Serializer};
 
+use crate::metrics::compound_final;
 use crate::report::{ForcedExitReason, H4EntryDropReason, Report};
 
 const SCALE: i128 = 100_000_000;
@@ -794,14 +795,7 @@ pub fn aggregate_selected(
                 cash = cash.checked_add(window.cash)?;
                 sides[0].checked_add(&window.crowded_long_fades)?;
                 sides[1].checked_add(&window.crowded_short_fades)?;
-                for ret in returns {
-                    let delta = i128::from(level)
-                        .checked_mul(i128::from(*ret))
-                        .ok_or(H4ReportError::Overflow)?
-                        / SCALE;
-                    level = i64::try_from(add(i128::from(level), delta)?)
-                        .map_err(|_| H4ReportError::Overflow)?;
-                }
+                level = compound_final(level, returns).map_err(|_| H4ReportError::Overflow)?;
                 for episode in &window.episodes {
                     let key = EpisodeKey {
                         episode_us: episode.episode_us,
