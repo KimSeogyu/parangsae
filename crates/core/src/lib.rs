@@ -20,6 +20,7 @@ pub mod timestamps;
 pub use bar::{BarError, BarInterval, ResampledBar};
 pub use causal::{Causal, DecisionTime, Observation};
 pub use fixed::{notional, Amount, FixedError, Notional, Price, Qty, Ratio, SCALE};
+pub use pm_universe::{CarryAssetClass, CarryPair, FundingExitPredicate, PerpSymbol, SpotSymbol};
 pub use resample::{resample_series, Bar, ResampleError};
 pub use side::Side;
 pub use symbol::{Symbol, SymbolError};

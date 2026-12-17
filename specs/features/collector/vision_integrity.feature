@@ -172,3 +172,17 @@ Feature: Vision archive integrity
     Then the partition trial fails with fact_authority
     And the complete original kline and Parquet bytes remain unchanged
     And no new key or conflict log is created
+
+  Scenario: TradFi ex-dividend funding transitions ingest, verify, replay idempotently, and reject tampered special dividends
+    Given a fresh data directory with a September 2026 GOOGLUSDT funding archive containing an ex-dividend 1h transition and SpecialDividend row
+    When the GOOGLUSDT funding archive is verified
+    Then verify reports no faults
+    And the stored 2026-09-04 funding rows include both the regular 00:00:00 and SpecialDividend 00:00:01 settlements
+    When the identical GOOGLUSDT funding archive is ingested again
+    Then the re-ingest inserts 0 rows and leaves 95 rows unchanged with 0 conflicts
+    When a GOOGLUSDT funding archive with a tampered SpecialDividend rate is ingested
+    Then the tampered SpecialDividend ingest reports 1 conflict and leaves the stored SpecialDividend rate unchanged
+
+  Scenario: an unsupported funding interval of 4 hours is rejected
+    When a funding CSV with funding_interval_hours 4 is parsed
+    Then parsing fails the "funding_interval" check

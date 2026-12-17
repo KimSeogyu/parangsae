@@ -11,12 +11,11 @@
 \*
 \* Encoded so the current tree passes, and recorded here because they are not
 \* the intent:
-\* parangsae-strategies is in FloatAllowed because the first-batch families
-\* compute with f64. parangsae-backtest stays in FloatAllowed: v1a removed
-\* sharpe_f64 from the library, and tests and examples still spell f64, so
-\* dropping it does not leave enforce clean.
-\* parangsae-backtest is allowed process because examples/readpath_parity.rs
-\* spawns a command. It does not submit an order.
+\* parangsae-backtest stays in FloatAllowed: v1a removed sharpe_f64 from the
+\* library, and tests/sharpe_ref.rs still spells f64, so dropping it does not
+\* leave enforce clean.
+\* parangsae-backtest is allowed process because tests/paper_input_admission.rs
+\* and tests/pm_carry_tlc_trace.rs spawn commands. It does not submit an order.
 \* parangsae-core, parangsae-signals, and parangsae-backtest are allowed net
 \* because their tokio dev-dependency keeps Cargo default features, and tokio
 \* defaults include net. parangsae-execution is not allowed net or process.
@@ -37,10 +36,6 @@ Modules == {
   "parangsae-risk",
   "parangsae-signals",
   "parangsae-sim",
-  "parangsae-strategies",
-  "sgd-owned-c1opportunitycontrol-50dd0338899d",
-  "sgd-owned-reportcustody-0089cad30e97",
-  "sgd-domain-0089cad30e97",
   "sgd-symbolic-factwriteenvelope-281ebc3217c8",
   "xtask"
 }
@@ -59,18 +54,13 @@ Effects == {"env", "fs_write", "net", "process"}
 
 Capabilities == {"holdout_read", "network_order_submit"}
 
-FloatAllowed == {"parangsae-backtest", "parangsae-signals", "parangsae-strategies"}
+FloatAllowed == {"parangsae-backtest", "parangsae-signals"}
 
 AllowedDependencies == {
   <<"parangsae-backtest", "parangsae-core">>,
   <<"parangsae-backtest", "parangsae-execution">>,
   <<"parangsae-backtest", "parangsae-risk">>,
-  <<"parangsae-backtest", "parangsae-signals">>,
   <<"parangsae-backtest", "parangsae-sim">>,
-  <<"parangsae-backtest", "parangsae-strategies">>,
-  <<"parangsae-backtest", "sgd-owned-c1opportunitycontrol-50dd0338899d">>,
-  <<"parangsae-backtest", "sgd-owned-reportcustody-0089cad30e97">>,
-  <<"parangsae-backtest", "sgd-domain-0089cad30e97">>,
   <<"parangsae-collector", "parangsae-core">>,
   <<"parangsae-collector", "sgd-symbolic-factwriteenvelope-281ebc3217c8">>,
   <<"parangsae-execution", "parangsae-core">>,
@@ -78,14 +68,11 @@ AllowedDependencies == {
   <<"parangsae-execution", "parangsae-sim">>,
   <<"parangsae-risk", "parangsae-core">>,
   <<"parangsae-signals", "parangsae-core">>,
-  <<"parangsae-sim", "parangsae-core">>,
-  <<"parangsae-strategies", "parangsae-core">>,
-  <<"parangsae-strategies", "parangsae-signals">>
+  <<"parangsae-sim", "parangsae-core">>
 }
 
 AllowedStateWriters == {
   <<"parangsae-risk", "RiskGate.portfolio">>,
-  <<"parangsae-sim", "CarryLedger.account_state">>,
   <<"parangsae-sim", "Ledger.cash">>,
   <<"parangsae-sim", "Ledger.fees_paid">>,
   <<"parangsae-sim", "Ledger.funding_net">>,

@@ -9,7 +9,7 @@
     },
     {
       "path": "Cargo.toml",
-      "sha256": "538580e8db335effd31286f9884f545c3326e1e1b15ddb96829b71507da75f62"
+      "sha256": "a4f3db29f8ee789fce6c9fbe89738a2de419c4754e7aec739f83a6c8f6bfbb66"
     },
     {
       "path": "crates/collector/Cargo.toml",
@@ -49,7 +49,7 @@
     },
     {
       "path": "crates/collector/src/run.rs",
-      "sha256": "d8dd0e34a36834772c828953dfc6a3760a3a9cfbeb670b6eb4b9769543ec7064"
+      "sha256": "57b2a2e1fef24a1261ad9621a2789429ee1adb528334a6b0728c5b3627ca45cb"
     },
     {
       "path": "crates/collector/src/scale.rs",
@@ -61,11 +61,11 @@
     },
     {
       "path": "crates/collector/src/store.rs",
-      "sha256": "92afb8cbf0e2e0665240948deed2fa396bad4c1db8e274c368de96bf73b974a7"
+      "sha256": "b917385c95a042c995333168eea632acd107402ebf7aaa2c2d9a09e8b5ddc9ad"
     },
     {
       "path": "crates/collector/src/vision/check.rs",
-      "sha256": "78acd5ab4e364d6e33d4a1487adf56eb9bfa4147f3eaf13f3bb4538effa36417"
+      "sha256": "4dc0a7b3c3cb834107df216eb019455f2fce1bbe8f7ebc9b52cd9fa1f375f0c8"
     },
     {
       "path": "crates/collector/src/vision/checksum.rs",
@@ -77,7 +77,7 @@
     },
     {
       "path": "crates/collector/src/vision/mod.rs",
-      "sha256": "50349408590989c9c3b23d325f51dbad5943530f62afda851a1834e6ec0efaac"
+      "sha256": "f45011ba705e12ef3953bf387fa6ead6ecdb85adf3314d243b64ab6ae97de973"
     },
     {
       "path": "crates/collector/src/vision/name.rs",
@@ -85,11 +85,11 @@
     },
     {
       "path": "crates/collector/src/vision/parse.rs",
-      "sha256": "5ccb6532c8ea436aa749fbb2cf78b4ce61c9c5783facb80831f0374dbdd33731"
+      "sha256": "0dc4dfdc29ab0bfb50b91d376c9d67dd52a5381dc85bf0720c0aed30f9fa5c49"
     },
     {
       "path": "crates/collector/src/vision/rows.rs",
-      "sha256": "593eb1b2bbb8d452d725e97dcc3b48a49cf47a39e4429d8b301d15717efc0193"
+      "sha256": "e475e460c09acf74baeb85d48a042e5d2016b609480c97cfd9c40155254f3cb8"
     },
     {
       "path": "crates/collector/src/ws.rs",
@@ -141,15 +141,15 @@
     },
     {
       "path": "crates/core/src/lib.rs",
-      "sha256": "d28ad1b82016d5ea413d5ffa29bd279772e1457cb6ac3467c9fb02e50eb9a9a9"
+      "sha256": "2f853881541933d34db0c6c601aa65a99688ecb319719874366584ed4ee7399a"
     },
     {
       "path": "crates/core/src/pm_universe.rs",
-      "sha256": "05b04899b3f69b01d344dff0ec24832576092bcd959b1b6dae69aec63f33fdb4"
+      "sha256": "15b37cdc2a6a25828509429284c8c728bbd1c95184496775267eb8751c9327c3"
     },
     {
       "path": "crates/core/src/resample.rs",
-      "sha256": "6b7bdd4a841b78cd78041ead5e349be1797eb8dd32af1f82762476e93499c53b"
+      "sha256": "e95dd1f9fdd271f8457de51af5a15222cd598c6c2f1059f801895ace3c5bbe3d"
     },
     {
       "path": "crates/core/src/side.rs",

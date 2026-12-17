@@ -22,8 +22,13 @@ pub use check::{
 pub use checksum::{parse_checksum, require_sha256, sha256_bytes};
 pub use listxml::{list_page, ListPage, ListedObject};
 pub use name::{basename, classify, ArchiveName, Cadence, Classified};
-pub use parse::{parse_book, parse_funding, parse_klines, parse_metrics, unzip_csv};
-pub use rows::{BookFact, FundingFact, KlineFact, MetricsFact, TickDomain};
+pub use parse::{
+    classify_funding_settlement, parse_book, parse_funding, parse_klines, parse_metrics, unzip_csv,
+};
+pub use rows::{
+    BookFact, FundingFact, FundingSettlementKind, KlineFact, MetricsFact, TickDomain,
+    EIGHT_HOURS_US, ONE_HOUR_US, SPECIAL_DIVIDEND_OFFSET_US,
+};
 
 /// Column-schema versions recorded on the manifest. Book level sets are a
 /// separate per-timestamp version in [`BookFact::level_schema`].

@@ -12,9 +12,9 @@ mod common;
 #[path = "common/pm_args.rs"]
 mod pm_args;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use parangsae_backtest::pm_carry::{run_pm_batch, PmBatchRequest, PmGatePolicy, PmOverlay};
@@ -48,14 +48,20 @@ fn parse_overlay(spec: &str) -> Result<PmOverlay, String> {
     let (dataset, rest) = match spec.split_once('=') {
         Some((ds, rest)) => (ds.to_owned(), rest),
         None => {
-            let inferred = if spec.contains("mark-price-kline") {
-                "mark-price-kline"
-            } else if spec.contains("um-kline") {
-                "um-kline"
-            } else {
-                return Err(format!(
-                    "--overlay {spec}: pass <dataset>=<path> (um-kline or mark-price-kline)"
-                ));
+            let file_name = Path::new(spec)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(spec);
+            let has_mark = file_name.contains("mark-price-kline");
+            let has_um = file_name.contains("um-kline");
+            let inferred = match (has_mark, has_um) {
+                (true, false) => "mark-price-kline",
+                (false, true) => "um-kline",
+                _ => {
+                    return Err(format!(
+                        "--overlay {spec}: pass <dataset>=<path> (um-kline or mark-price-kline)"
+                    ));
+                }
             };
             (inferred.to_owned(), spec)
         }
@@ -66,8 +72,8 @@ fn parse_overlay(spec: &str) -> Result<PmOverlay, String> {
         ));
     }
     let (path_str, sha256) = match rest.rsplit_once('@') {
-        Some((path_part, hex)) if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
-            (path_part, Some(parse_sha256_hex(hex)?))
+        Some((path_part, suffix)) if !suffix.contains('/') && !suffix.contains('\\') => {
+            (path_part, Some(parse_sha256_hex(suffix)?))
         }
         _ => (rest, None),
     };
@@ -142,6 +148,15 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<PmBatchRequest, String>
         initial_usdt_whole: None,
         missing_strategy_note: "",
     })?;
+    let mut seen_symbols = BTreeSet::new();
+    for symbol in &shared.symbols {
+        if !seen_symbols.insert(symbol.clone()) {
+            return Err(format!("--symbols lists {symbol} more than once"));
+        }
+    }
+    if shared.initial_usdt.0 <= 0 {
+        return Err("--initial-usdt must be positive".to_owned());
+    }
     let warmup_from = match raw.warmup_from {
         Some(text) => Some(
             UtcDate::parse(&text).ok_or_else(|| "--warmup-from is not YYYY-MM-DD".to_owned())?,
@@ -301,5 +316,33 @@ mod tests {
         let mut dup_shared = FULL.to_vec();
         dup_shared.extend(["--symbols=BTCUSDT"]);
         assert!(parse(argv(&dup_shared)).is_err());
+    }
+
+    #[test]
+    fn malformed_overlay_sha_ambiguous_dataset_duplicate_symbols_and_zero_capital_are_refused() {
+        let mut bad_sha = FULL.to_vec();
+        bad_sha.extend(["--overlay", "um-kline=/data/res.parquet@deadbeef"]);
+        let err = parse(argv(&bad_sha)).unwrap_err();
+        assert!(err.contains("sha256"), "expected sha256 error, got: {err}");
+
+        let valid_hex = "a".repeat(64);
+        let pinned_spec = format!("um-kline=/data/res.parquet@{valid_hex}");
+        let mut pinned = FULL.to_vec();
+        pinned.extend(["--overlay", &pinned_spec]);
+        let req = parse(argv(&pinned)).unwrap();
+        assert_eq!(req.overlays[0].path, PathBuf::from("/data/res.parquet"));
+        assert_eq!(req.overlays[0].sha256, Some([0xaa; 32]));
+
+        let mut ambig = FULL.to_vec();
+        ambig.extend(["--overlay", "/data/um-kline-and-mark-price-kline.parquet"]);
+        assert!(parse(argv(&ambig)).is_err());
+
+        let mut dup_syms = FULL.to_vec();
+        dup_syms[1] = "BTCUSDT,BTCUSDT";
+        assert!(parse(argv(&dup_syms)).is_err());
+
+        let mut zero_cap = FULL.to_vec();
+        zero_cap[21] = "0";
+        assert!(parse(argv(&zero_cap)).is_err());
     }
 }

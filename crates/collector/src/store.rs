@@ -18,7 +18,9 @@ use serde::Serialize;
 
 use crate::civil::{day_of, CivilDay};
 use crate::manifest::{fold_partition, PartitionFact, UnboundPartitionReport};
-use crate::vision::{BookFact, FundingFact, Gap, GapKind, KlineFact, MetricsFact, TickDomain};
+use crate::vision::{
+    BookFact, FundingFact, FundingSettlementKind, Gap, GapKind, KlineFact, MetricsFact, TickDomain,
+};
 use crate::Error;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -414,8 +416,15 @@ fn funding_key(row: &FundingFact) -> String {
 }
 
 fn funding_payload(row: &FundingFact) -> String {
+    let kind = match row.settlement_kind() {
+        Ok(FundingSettlementKind::Regular { interval_hours }) => {
+            format!("regular({interval_hours}h)")
+        }
+        Ok(FundingSettlementKind::SpecialDividend) => "special_dividend".to_owned(),
+        Err(_) => "invalid".to_owned(),
+    };
     format!(
-        "raw={} rate={} interval={}",
+        "raw={} rate={} interval={} kind={kind}",
         row.raw_calc_time.micros(),
         row.rate.ticks(),
         row.interval_hours

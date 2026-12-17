@@ -172,6 +172,9 @@ impl Ledger {
         if order.qty.ticks() == 0 {
             return Err(SimError::ZeroQty);
         }
+        if open.ticks() <= 0 {
+            return Err(SimError::Negative);
+        }
         let price = fill_price(open, order.side, costs.slippage)?;
         let fee = taker_fee(price, order.qty, costs.taker_fee)?;
         let notion = signed_notional(order.side, price, order.qty)?;
@@ -211,6 +214,9 @@ impl Ledger {
         mark: Price,
         ts: UtcMicros,
     ) -> Result<FundingEvent, SimError> {
+        if mark.ticks() <= 0 {
+            return Err(SimError::Negative);
+        }
         self.apply_funding_position(self.position, rate, mark, ts)
     }
 
@@ -372,6 +378,9 @@ impl Ledger {
 
     /// `cash + floor(position * mark / 1e8)` toward −∞.
     pub fn equity(&self, mark: Price) -> Result<Cash, SimError> {
+        if mark.ticks() <= 0 {
+            return Err(SimError::Negative);
+        }
         let num = i128::from(self.position.0)
             .checked_mul(i128::from(mark.ticks()))
             .ok_or(SimError::Overflow)?;
@@ -417,11 +426,14 @@ pub fn taker_fee(price: Price, qty: Qty, bps: FeeBps) -> Result<Cash, SimError> 
 
 /// Adverse execution quote shared by fill sizing and ledger settlement.
 pub fn fill_price(open: Price, side: Side, slip: SlippageBps) -> Result<Price, SimError> {
+    if open.ticks() <= 0 {
+        return Err(SimError::Negative);
+    }
     let slip = i128::from(slip.0);
     let (factor, pays) = match side {
         Side::Buy => (BPS_DENOM + slip, true),
         Side::Sell => {
-            if slip > BPS_DENOM {
+            if slip >= BPS_DENOM {
                 return Err(SimError::Negative);
             }
             (BPS_DENOM - slip, false)
@@ -431,7 +443,7 @@ pub fn fill_price(open: Price, side: Side, slip: SlippageBps) -> Result<Price, S
         .checked_mul(factor)
         .ok_or(SimError::Overflow)?;
     let ticks = round_against_trader(num, BPS_DENOM, pays)?;
-    if ticks < 0 {
+    if ticks <= 0 {
         return Err(SimError::Negative);
     }
     Price::from_ticks(fit_i64(ticks)?).map_err(|_| SimError::Negative)

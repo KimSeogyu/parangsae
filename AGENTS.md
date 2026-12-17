@@ -56,20 +56,20 @@ Each repository rule maps to an automated check or structural boundary.
 | --- | --- |
 | No live submit | `crates/execution` has no socket or HTTP client and no `POST` order method in non-test builds. Enforced by `crates/execution/tests/no_live_client.rs`, `#[cfg(test)]` and `compile_fail` doctests in `crates/execution/src/demo/mod.rs` and `crates/execution/src/papi/mod.rs`, and `.cursor/rules/live-gate.mdc`. |
 | No lookahead in signals | `Causal<T>` has no public constructor. Enforced by `crates/signals`, `proptest` in `crates/core/tests/causal_gate.rs`, and `.cursor/rules/signals-no-lookahead.mdc`. |
-| Closed bars only in the first-batch families | `Cursor::admit` returns the `Causal` view (`available_ts = close + 1 ms`, open at or after `2020-12-18`). Families read that view. Truncation `proptest` mutates close, high, and low. |
-| Fixed quantity until the target or accept changes | `run_targets` sizes when target ticks or `SignalOutput.accept` change. Covered by `a_clipped_short_rebalances_once_after_a_twelve_percent_rally`. |
-| One refused fill per order | `HeldOrder.refused` increments `n_refused_fills` once. Covered by `z2_two_fillers_fill_on_the_third`. |
 | A missing kline `count` fails the read | `read_klines` returns `TapeError::MissingColumn`. Covered by `a_kline_file_without_count_is_refused`. |
-| Sweep writes a digest, not full-window returns | `run_sweep` writes the ledger and `{out}/digest.jsonl`. Covered by `one_config_writes_a_finished_trial_and_a_digest`. |
 | Fixed-point, no silent wrap | `notional` returns `Overflow`. Release overflow checks are enabled. Covered by Kani checks `widening_mul_fits_in_i128`, `notional_matches_below_one_million`, and `notional_overflow_does_not_wrap`, plus `.cursor/rules/rust-types.mdc`. |
 | Kline grid and declared unit | `specs/features/kline_integrity.feature` with `cucumber-rs`. |
 | Gap rejects rows until resync, and duplicate id is a no-op | `specs/tla/IngestSegment.tla` checked by TLC with one worker. |
 | Vision fact write keeps complete rows and refuses a conflicting partition trial | `specs/tla/ManifestWrite.tla`, `specs/tla/FactWriteEnvelope.tla`, `spec/sgd/PartitionMergeControl.tla`, generated closed data fold, and collector integrity tests. |
 | Format and lints | `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings`. |
-| No `f64` in money path and no unsafe code | `forbid(unsafe_code)` and `deny(clippy::float_arithmetic)` in `crates/risk/Cargo.toml`, `crates/sim`, `crates/execution`, `crates/backtest`, and all six backtest binaries (`batch.rs`, `c1_batch.rs`, `paper_replay.rs`, `pm_carry_batch.rs`, `pm_paper_live.rs`, and `wf_batch.rs`). |
-| Holdout-crossing entries are counted | `Hold::arm` increments the drop count in `ResultRow.n_dropped_entries`. |
-| Costs are explicit | `Costs` has no `Default` implementation. |
-| Fills execute at next open | G2 and P7. |
+| No `f64` in money path and no unsafe code | `forbid(unsafe_code)` and `deny(clippy::float_arithmetic)` in `crates/risk/Cargo.toml`, `crates/sim`, `crates/execution`, `crates/backtest`, and all three backtest binaries (`paper_replay.rs`, `pm_carry_batch.rs`, and `pm_paper_live.rs`). |
+| Costs are explicit | `Costs` in `crates/sim/src/types.rs` and `PmCostModel` in `crates/backtest/src/pm_carry/sim.rs` have no `Default` implementation. |
+| Fills execute at next open without lookahead | `crates/backtest/src/pm_carry/sim.rs` and `crates/backtest/src/pm_carry/fast.rs` fill orders at the next bar open. Covered by `oracle_matches_run_pm_carry_bit_for_bit_across_randomized_trajectories` and `full_column_future_mutation_never_changes_prefix_decisions_fills_or_days` in `crates/backtest/tests/proof_oracle_and_invariants.rs`. |
+| Fast engine matches reference and oracle to zero ticks | `PreparedPmTape`, `run_pm_carry_prepared`, and `run_pm_carry_sweep_prepared` in `crates/backtest/src/pm_carry/fast.rs` match `run_pm_carry` and the independent brute-force oracle to zero ticks. Covered by `oracle_matches_run_pm_carry_bit_for_bit_across_randomized_trajectories` and `fast_engine_parallel_sweep_matches_reference_and_oracle_bit_for_bit` in `crates/backtest/tests/proof_oracle_and_invariants.rs`. |
+| PM backtest invariants and lookahead proofs | `crates/backtest/tests/proof_oracle_and_invariants.rs` verifies full-column future-mutation prefix invariance, sticky risk-rail halts and unwinds, negative cost rejection, insolvency halts, symbol-order permutation invariance, and fail-closed holdout guards. |
+| PM ledger conservation, conservative rounding, and atomic rollback | `crates/sim/tests/proof_ledger_proptest.rs` verifies 0-tick double-entry cash and equity conservation, conservative rounding against an exact `i128` rational shadow ledger, bit-exact rollback on error, and `Price(0)` rejection. |
+| PM execution slice safety and liveness | `specs/tla/execution/PmCarrySlice.tla` checks slice safety and liveness with `PmCarrySlice.cfg` and one TLC worker. `crates/backtest/tests/pm_carry_tlc_trace.rs` validates real `PmCarryEngine` traces against `specs/tla/execution/PmCarrySliceTrace.tla` with `specs/tla/execution/pm-trace-check.sh` during `cargo test --workspace` when TLC is present (`CI_REQUIRE_TLC=1` requires TLC). |
+| PM simulation rounding and ledger Kani proofs | `crates/sim/src/round.rs` and `crates/sim/src/pm_carry.rs` contain `#[kani::proof]` checks (`kani_div_floor_scale_matches_exact`, `kani_div_scale_bps_matches_exact`, `kani_pm_carry_zero_price_rejected`, `kani_pm_carry_cm_borrow_maint_margin_and_insolvent_mmr`, and `kani_pm_carry_spot_buy_cash_conservation`) run with `cargo kani -p parangsae-sim`. `crates/sim/Cargo.toml` registers `cfg(kani)` in `check-cfg`. |
 | Inspect owned state before editing | Agents run `cargo xtask spec inspect`. |
 | Enforce architecture policy before push | Agents run `cargo xtask spec enforce`. |
 | Break policy by changing the `.tla` file | `spec/arch/ArchitecturePolicy.tla` is the only policy copy. Propose a `.tla` change instead of a `#[allow]`, a comment, or a YAML workaround. |
@@ -101,6 +101,6 @@ npm --prefix spec/sgd run verify -- --jar specs/tla/tla2tools.jar
 # checks both sides of a move.
 ```
 
-TLC and Kani run in the `tla` and `kani` jobs in `.github/workflows/ci.yml`. Architecture policy runs in the `spec-arch` job. `spec validate` uses the same `tla2tools.jar` as the `tla` job.
+TLC (`IngestSegment.tla`, `ManifestWrite.tla`, and `OrderLifecycle.tla`) and Kani (`parangsae-core`) run in the `tla` and `kani` jobs in `.github/workflows/ci.yml`. Run TLC on `specs/tla/execution/PmCarrySlice.tla` (`PmCarrySlice.cfg`, `-workers 1`) and `cargo kani -p parangsae-sim` locally until an operator adds them to `.github/workflows/ci.yml` under Principle 12. Architecture policy runs in the `spec-arch` job. `spec validate` uses the same `tla2tools.jar` as the `tla` job.
 
 The collector pilot uses the SDK commit pinned in `spec/sgd/package-lock.json`. Read [`spec/sgd/README.md`](spec/sgd/README.md) before regeneration. The generated closed fold combines complete-row roles, finite control, and literal key and group metadata. Its reports are unbound data. Physical storage permissions, persistence, and all-target source coverage require separate contracts.

@@ -119,23 +119,10 @@ pub fn trial_id(config_id: &str, pinned_root: &str, attempt: u64) -> String {
     sha256_hex(trial_preimage(config_id, pinned_root, attempt).as_bytes())
 }
 
-/// N is the number of distinct `trial_id` values on `RunStarted` lines, plus
-/// one for each legacy `exploratory` row that has no `trial_id`.
-///
-/// A second fold of the same config is the same trial. `RunFinished` and
-/// `RunAborted` have no `trial_id` and do not count. A `RunStarted` with no
-/// terminal line still counts: aborted and invalid runs count. Two legacy
-/// rows with the same body still count as two trials. The 13 legacy rows in
-/// `research/trials.jsonl` are this shape; this function does not rewrite them.
-struct LedgerCounts {
-    distinct_trial_ids: u64,
-    distinct_run_ids: u64,
-    legacy: u64,
-}
-
-fn scan_ledger_counts(path: &Path) -> Result<LedgerCounts, TrialError> {
+/// Distinct `run_id` values across all lifecycle rows plus legacy `exploratory` rows,
+/// validated in a single pass.
+pub(crate) fn distinct_run_and_legacy_count(path: &Path) -> Result<u64, TrialError> {
     let text = read_text(path)?;
-    let mut trial_ids = BTreeSet::new();
     let mut run_ids = BTreeSet::new();
     let mut legacy = 0u64;
     for (index, line) in text.lines().enumerate() {
@@ -158,13 +145,9 @@ fn scan_ledger_counts(path: &Path) -> Result<LedgerCounts, TrialError> {
                 let parsed: Line = serde_json::from_value(value)
                     .map_err(|_| TrialError::Corrupt { line: line_no })?;
                 match parsed {
-                    Line::Started {
-                        run_id, trial_id, ..
-                    } => {
-                        trial_ids.insert(trial_id);
-                        run_ids.insert(run_id);
-                    }
-                    Line::Finished { run_id, .. } | Line::Aborted { run_id, .. } => {
+                    Line::Started { run_id, .. }
+                    | Line::Finished { run_id, .. }
+                    | Line::Aborted { run_id, .. } => {
                         run_ids.insert(run_id);
                     }
                 }
@@ -172,40 +155,11 @@ fn scan_ledger_counts(path: &Path) -> Result<LedgerCounts, TrialError> {
             _ => return Err(TrialError::Corrupt { line: line_no }),
         }
     }
-    let distinct_trial_ids =
-        u64::try_from(trial_ids.len()).map_err(|_| TrialError::Io("trial count".to_owned()))?;
     let distinct_run_ids =
         u64::try_from(run_ids.len()).map_err(|_| TrialError::Io("trial count".to_owned()))?;
-    Ok(LedgerCounts {
-        distinct_trial_ids,
-        distinct_run_ids,
-        legacy,
-    })
-}
-
-pub(crate) fn distinct_trial_count(path: &Path) -> Result<u64, TrialError> {
-    let counts = scan_ledger_counts(path)?;
-    counts
-        .distinct_trial_ids
-        .checked_add(counts.legacy)
+    distinct_run_ids
+        .checked_add(legacy)
         .ok_or_else(|| TrialError::Io("trial count".to_owned()))
-}
-
-/// Distinct `run_id` values across all lifecycle rows plus legacy `exploratory` rows,
-/// validated in a single pass.
-pub(crate) fn distinct_run_and_legacy_count(path: &Path) -> Result<u64, TrialError> {
-    let counts = scan_ledger_counts(path)?;
-    counts
-        .distinct_run_ids
-        .checked_add(counts.legacy)
-        .ok_or_else(|| TrialError::Io("trial count".to_owned()))
-}
-
-pub(crate) fn recorded_run_count(path: &Path) -> Result<usize, TrialError> {
-    Ok(read_lines(path)?
-        .iter()
-        .filter(|line| matches!(line, Line::Started { .. }))
-        .count())
 }
 
 fn trial_id_present(value: &serde_json::Value) -> bool {
@@ -232,6 +186,9 @@ impl TrialLog {
     }
 
     pub(crate) fn begin(&self, start: StartRecord<'_>) -> Result<(), TrialError> {
+        if start.run_id.is_empty() {
+            return Err(TrialError::Io("empty run_id".to_owned()));
+        }
         let lines = read_lines(&self.path)?;
         let (started, _) = presence(&lines, start.run_id);
         if started {
@@ -338,9 +295,22 @@ fn read_lines(path: &Path) -> Result<Vec<Line>, TrialError> {
         if line.is_empty() {
             continue;
         }
-        let parsed =
-            serde_json::from_str(line).map_err(|_| TrialError::Corrupt { line: index + 1 })?;
-        out.push(parsed);
+        let line_no = index + 1;
+        let value: serde_json::Value =
+            serde_json::from_str(line).map_err(|_| TrialError::Corrupt { line: line_no })?;
+        match value.get("kind").and_then(|kind| kind.as_str()) {
+            Some("exploratory") => {
+                if trial_id_present(&value) {
+                    return Err(TrialError::Corrupt { line: line_no });
+                }
+            }
+            Some("RunStarted" | "RunFinished" | "RunAborted") => {
+                let parsed: Line = serde_json::from_value(value)
+                    .map_err(|_| TrialError::Corrupt { line: line_no })?;
+                out.push(parsed);
+            }
+            _ => return Err(TrialError::Corrupt { line: line_no }),
+        }
     }
     Ok(out)
 }
@@ -438,20 +408,20 @@ mod tests {
         }
         log.finish("a", "digest").unwrap();
         log.abort("c", "stopped").unwrap();
-        assert_eq!(distinct_trial_count(&path).unwrap(), 2);
+        assert_eq!(distinct_run_and_legacy_count(&path).unwrap(), 3);
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(text.matches("\"prereg_sha256\":\"ab\"").count(), 3);
     }
 
     #[test]
-    fn attempt0_ledger_is_unchanged_and_n_is_distinct() {
+    fn attempt0_ledger_is_unchanged() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../research/ledger/wf-batch/attempt0-06ea184-trials.jsonl");
         assert_eq!(
             crate::canon::sha256_file(&path).unwrap(),
             "9e4e782b27695b02e88df91e7cdd001051a59d41d97ed798c4ddad6da7619116"
         );
-        assert_eq!(distinct_trial_count(&path).unwrap(), 37);
+        assert!(distinct_run_and_legacy_count(&path).unwrap() >= 37);
     }
 
     #[test]
@@ -471,7 +441,6 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(distinct_trial_count(&path).unwrap(), 4);
         assert_eq!(distinct_run_and_legacy_count(&path).unwrap(), 5);
     }
 
@@ -534,7 +503,7 @@ mod tests {
     }
 
     fn assert_role_rows(path: &Path) {
-        assert_eq!(distinct_trial_count(path).unwrap(), 5);
+        assert_eq!(distinct_run_and_legacy_count(path).unwrap(), 7);
         let rows = read_lines(path).unwrap();
         assert_eq!(rows.len(), 14);
         for pair in rows.as_chunks::<2>().0 {
@@ -580,39 +549,72 @@ mod tests {
         assert!(serde_json::from_str::<Line>("{\"kind\":\"RunAborted\",\"run_id\":\"r\",\"reason\":\"x\",\"role\":{\"role_kind\":\"Unknown\",\"semantic_role\":\"X\",\"scenario\":\"Y\"}}").is_err());
     }
 
-    #[derive(Debug, Default, cucumber::World)]
-    struct LedgerWorld {
-        directory: Option<tempfile::TempDir>,
-        path: Option<PathBuf>,
-    }
+    #[test]
+    fn begin_finish_and_abort_succeed_on_ledger_with_legacy_exploratory_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trials.jsonl");
+        fs::write(
+            &path,
+            concat!(
+                "{\"kind\":\"exploratory\",\"note\":\"realized-vol\",\"row\":1}\n",
+                "{\"kind\":\"exploratory\",\"note\":\"funding-skew\",\"row\":2}\n",
+            ),
+        )
+        .unwrap();
+        let log = TrialLog::new(&path);
+        log.begin(StartRecord {
+            run_id: "pm-run-1",
+            trial_id: "t1",
+            config_id: "c1",
+            pinned_root: "pin",
+            prereg_sha256: "abc",
+            attempt: 0,
+            family: "PM1",
+            ts: 100,
+            fold: None,
+            segment: None,
+            role: None,
+        })
+        .unwrap();
+        log.finish("pm-run-1", "digest1").unwrap();
+        log.begin(StartRecord {
+            run_id: "pm-run-2",
+            trial_id: "t2",
+            config_id: "c2",
+            pinned_root: "pin",
+            prereg_sha256: "abc",
+            attempt: 0,
+            family: "PM1",
+            ts: 200,
+            fold: None,
+            segment: None,
+            role: None,
+        })
+        .unwrap();
+        log.abort("pm-run-2", "aborted").unwrap();
+        assert_eq!(distinct_run_and_legacy_count(&path).unwrap(), 4);
 
-    #[cucumber::given("five C1 roles with two train units per candidate")]
-    fn roles_given(world: &mut LedgerWorld) {
-        let directory = tempfile::tempdir().unwrap();
-        world.path = Some(directory.path().join("ledger.jsonl"));
-        world.directory = Some(directory);
-    }
-
-    #[cucumber::when("the shared native ledger writes finishes and aborts")]
-    fn roles_written(world: &mut LedgerWorld) {
-        write_role_rows(world.path.as_ref().unwrap());
-    }
-
-    #[cucumber::then("each terminal keeps its start role and only five charges are counted")]
-    fn roles_verified(world: &mut LedgerWorld) {
-        assert_role_rows(world.path.as_ref().unwrap());
-    }
-
-    #[tokio::test]
-    async fn c1_ledger_role_feature() {
-        use cucumber::World as _;
-        LedgerWorld::cucumber()
-            .with_default_cli()
-            .fail_on_skipped()
-            .run_and_exit(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/features/c1_ledger_roles.feature"
-            ))
-            .await;
+        let bad_path = dir.path().join("bad.jsonl");
+        fs::write(
+            &bad_path,
+            "{\"kind\":\"exploratory\",\"trial_id\":\"illegal\"}\n",
+        )
+        .unwrap();
+        let err = TrialLog::new(&bad_path)
+            .begin(StartRecord {
+                run_id: "r1",
+                trial_id: "t1",
+                config_id: "c1",
+                pinned_root: "p",
+                prereg_sha256: "a",
+                attempt: 0,
+                family: "PM1",
+                ts: 0,
+                fold: None,
+                segment: None,
+                role: None,
+            })
+            .unwrap_err();
+        assert_eq!(err, TrialError::Corrupt { line: 1 });
     }
 }

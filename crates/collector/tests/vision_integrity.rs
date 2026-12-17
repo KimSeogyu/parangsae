@@ -8,14 +8,14 @@ use std::time::Duration;
 use cucumber::{given, then, when, World as _};
 use parangsae_collector::civil::{parse_day, CivilDay, DayRange, YearMonth};
 use parangsae_collector::fetch::MapBlob;
-use parangsae_collector::run::{self, RunRequest, VerifyFilter, VerifyReport};
+use parangsae_collector::run::{self, RunRequest, RunSummary, VerifyFilter, VerifyReport};
 use parangsae_collector::store;
 use parangsae_collector::vision::{
     book_day_gaps, book_row_faults, classify, collapse_by, download_url, funding_window,
     kline_day_gaps, kline_row_faults, list_url, metrics_row_faults, missing_coverage, parse_book,
     parse_checksum, parse_funding, parse_klines, parse_metrics, require_sha256, sha256_bytes,
-    Cadence, Classified, FundingFact, Gap, KlineFact, MetricsFact, TickDomain, VisionDataset,
-    BOOK_GAP_LIMIT_US,
+    Cadence, Classified, FundingFact, FundingSettlementKind, Gap, KlineFact, MetricsFact,
+    TickDomain, VisionDataset, BOOK_GAP_LIMIT_US,
 };
 use parangsae_collector::Error;
 use parangsae_core::{
@@ -54,6 +54,8 @@ struct VisionWorld {
     merge_counts: Option<store::WriteCounts>,
     merge_original: Option<KlineFact>,
     merge_original_bytes: Vec<u8>,
+    last_summary: Option<RunSummary>,
+    dividend_bytes_before: Vec<u8>,
 }
 
 fn symbol() -> Symbol {
@@ -1434,6 +1436,224 @@ fn bar(open: i64, close: i64, price: i64) -> KlineFact {
         received_ts: received(),
         schema_version: 1,
         tick_domain: TickDomain::Price,
+    }
+}
+
+fn googl_september_2026_dividend_csv(special_dividend_rate: &str) -> String {
+    let mut csv = String::from("calc_time,funding_interval_hours,last_funding_rate\n");
+    let mut day = CivilDay::new(2026, 9, 1).expect("sep 1");
+    let sep3 = CivilDay::new(2026, 9, 3).expect("sep 3");
+    let sep4 = CivilDay::new(2026, 9, 4).expect("sep 4");
+    for _ in 0..30 {
+        for hour in [0i64, 8, 16] {
+            if day == sep4 && hour == 0 {
+                continue;
+            }
+            let millis = day.start_us().micros() / 1_000 + hour * 3_600_000 + 1;
+            csv.push_str(&format!("{millis},8,0.00005000\n"));
+            if day == sep3 && hour == 16 {
+                let transition = [
+                    (1_788_465_600_001i64, "0.00002724"),
+                    (1_788_469_200_001, "0.00005469"),
+                    (1_788_472_800_001, "0.00001703"),
+                    (1_788_476_400_001, "0.00001050"),
+                    (1_788_480_000_001, "0E-8"),
+                    (1_788_480_001_002, special_dividend_rate),
+                ];
+                for (ts_ms, rate) in transition {
+                    csv.push_str(&format!("{ts_ms},1,{rate}\n"));
+                }
+            }
+        }
+        day = day.next();
+    }
+    csv
+}
+
+fn run_funding_ingest(
+    dir: &Path,
+    symbol_name: &str,
+    from: CivilDay,
+    to: CivilDay,
+    file_name: &str,
+    csv: &str,
+) -> Result<RunSummary, String> {
+    let prefix = verify_prefix_for(symbol_name, VisionDataset::FundingRate, Cadence::Monthly)?;
+    let zip_bytes = verify_zip(csv)?;
+    let digest = sha256_bytes(&zip_bytes);
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let checksum = format!("{hex}  {file_name}\n").into_bytes();
+    let key = format!("{prefix}{file_name}");
+    let checksum_key = format!("{key}.CHECKSUM");
+    let mut map = HashMap::new();
+    let mut xml = String::from("<ListBucketResult><IsTruncated>false</IsTruncated>");
+    for (entry, size) in [
+        (&key, zip_bytes.len() as u64),
+        (&checksum_key, checksum.len() as u64),
+    ] {
+        xml.push_str(&format!(
+            "<Contents><Key>{entry}</Key><Size>{size}</Size></Contents>"
+        ));
+    }
+    xml.push_str("</ListBucketResult>");
+    let list = list_url(&prefix, "").map_err(|err| err.to_string())?;
+    map.insert(list, xml.into_bytes());
+    map.insert(download_url(&key), zip_bytes);
+    map.insert(download_url(&checksum_key), checksum);
+    let request = RunRequest {
+        datasets: vec![VisionDataset::FundingRate],
+        symbol: Symbol::new(symbol_name).map_err(|err| err.to_string())?,
+        range: DayRange::new(from, to).map_err(|err| err.to_string())?,
+        data_dir: dir.to_path_buf(),
+        jobs: 1,
+        min_interval: Duration::from_millis(0),
+        fetched_at: received(),
+    };
+    Ok(run::run_vision(&request, &MapBlob::new(map))
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "ingest returned no dataset".to_owned())?
+        .1)
+}
+
+#[given("a fresh data directory with a September 2026 GOOGLUSDT funding archive containing an ex-dividend 1h transition and SpecialDividend row")]
+fn given_googl_dividend_archive(world: &mut VisionWorld) {
+    let dir = tempfile::tempdir().expect("temp");
+    let from = CivilDay::new(2026, 9, 1).expect("sep 1");
+    let to = CivilDay::new(2026, 9, 30).expect("sep 30");
+    let csv = googl_september_2026_dividend_csv("-0.00064104");
+    let summary = run_funding_ingest(
+        dir.path(),
+        "GOOGLUSDT",
+        from,
+        to,
+        "GOOGLUSDT-fundingRate-2026-09.zip",
+        &csv,
+    )
+    .expect("googl dividend ingest");
+    assert!(summary.ok(), "{summary}");
+    assert_eq!(summary.rows_inserted, 95, "{summary}");
+    assert_eq!(summary.gaps, 0, "{summary}");
+    assert_eq!(summary.conflicts, 0, "{summary}");
+    let sep4 = CivilDay::new(2026, 9, 4).expect("sep 4");
+    let path = store::fact_path(dir.path(), "funding-rate", "GOOGLUSDT", sep4);
+    world.dividend_bytes_before = std::fs::read(path).expect("sep 4 parquet");
+    world.last_summary = Some(summary);
+    world.verify_dir = Some(dir);
+}
+
+#[when("the GOOGLUSDT funding archive is verified")]
+fn when_verify_googl(world: &mut VisionWorld) {
+    run_verify(
+        world,
+        VerifyFilter::parse(&["funding-rate"], None, None)
+            .and_then(|filter| filter.with_symbols(&["GOOGLUSDT"])),
+    );
+}
+
+#[then("the stored 2026-09-04 funding rows include both the regular 00:00:00 and SpecialDividend 00:00:01 settlements")]
+fn then_sep4_has_regular_and_special_dividend(world: &mut VisionWorld) {
+    let dir = world.verify_dir.as_ref().expect("store").path();
+    let sep4 = CivilDay::new(2026, 9, 4).expect("sep 4");
+    let rows = store::load_funding(dir, "funding-rate", "GOOGLUSDT", sep4).expect("sep 4 rows");
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].funding_time.micros(), 1_788_480_000_000_000);
+    assert_eq!(
+        rows[0].settlement_kind(),
+        Ok(FundingSettlementKind::Regular { interval_hours: 1 })
+    );
+    assert_eq!(rows[1].funding_time.micros(), 1_788_480_001_000_000);
+    assert_eq!(
+        rows[1].settlement_kind(),
+        Ok(FundingSettlementKind::SpecialDividend)
+    );
+    assert_eq!(rows[1].rate.ticks(), -64_104);
+    assert_eq!(
+        rows[2].settlement_kind(),
+        Ok(FundingSettlementKind::Regular { interval_hours: 8 })
+    );
+}
+
+#[when("the identical GOOGLUSDT funding archive is ingested again")]
+fn when_reingest_googl_dividend(world: &mut VisionWorld) {
+    let dir = world.verify_dir.as_ref().expect("store").path();
+    let from = CivilDay::new(2026, 9, 1).expect("sep 1");
+    let to = CivilDay::new(2026, 9, 30).expect("sep 30");
+    let csv = googl_september_2026_dividend_csv("-0.00064104");
+    let summary = run_funding_ingest(
+        dir,
+        "GOOGLUSDT",
+        from,
+        to,
+        "GOOGLUSDT-fundingRate-2026-09.zip",
+        &csv,
+    )
+    .expect("re-ingest");
+    world.last_summary = Some(summary);
+}
+
+#[then(
+    regex = r"^the re-ingest inserts (\d+) rows and leaves (\d+) rows unchanged with (\d+) conflicts$"
+)]
+fn then_reingest_counts(world: &mut VisionWorld, inserted: u64, unchanged: u64, conflicts: u64) {
+    let summary = world.last_summary.as_ref().expect("summary");
+    assert!(summary.ok(), "{summary}");
+    assert_eq!(summary.rows_inserted, inserted, "{summary}");
+    assert_eq!(summary.rows_unchanged, unchanged, "{summary}");
+    assert_eq!(summary.conflicts, conflicts, "{summary}");
+}
+
+#[when("a GOOGLUSDT funding archive with a tampered SpecialDividend rate is ingested")]
+fn when_tampered_special_dividend_ingested(world: &mut VisionWorld) {
+    let dir = world.verify_dir.as_ref().expect("store").path();
+    let from = CivilDay::new(2026, 9, 1).expect("sep 1");
+    let to = CivilDay::new(2026, 9, 30).expect("sep 30");
+    let csv = googl_september_2026_dividend_csv("-0.00099999");
+    let summary = run_funding_ingest(
+        dir,
+        "GOOGLUSDT",
+        from,
+        to,
+        "GOOGLUSDT-fundingRate-2026-09.zip",
+        &csv,
+    )
+    .expect("tampered ingest");
+    world.last_summary = Some(summary);
+}
+
+#[then("the tampered SpecialDividend ingest reports 1 conflict and leaves the stored SpecialDividend rate unchanged")]
+fn then_tampered_special_dividend_rejected(world: &mut VisionWorld) {
+    let summary = world.last_summary.as_ref().expect("summary");
+    assert!(!summary.ok(), "{summary}");
+    assert_eq!(summary.conflicts, 1, "{summary}");
+    assert_eq!(summary.rows_inserted, 0, "{summary}");
+    let dir = world.verify_dir.as_ref().expect("store").path();
+    let sep4 = CivilDay::new(2026, 9, 4).expect("sep 4");
+    let path = store::fact_path(dir, "funding-rate", "GOOGLUSDT", sep4);
+    assert_eq!(
+        std::fs::read(path).expect("sep 4 parquet"),
+        world.dividend_bytes_before
+    );
+    let rows = store::load_funding(dir, "funding-rate", "GOOGLUSDT", sep4).expect("sep 4 rows");
+    let dividend = rows
+        .iter()
+        .find(|row| row.settlement_kind() == Ok(FundingSettlementKind::SpecialDividend))
+        .expect("special dividend row");
+    assert_eq!(dividend.rate.ticks(), -64_104);
+}
+
+#[when(regex = r"^a funding CSV with funding_interval_hours (\d+) is parsed$")]
+fn when_parse_funding_with_interval(world: &mut VisionWorld, interval: u64) {
+    let csv = format!(
+        "calc_time,funding_interval_hours,last_funding_rate\n1788220800001,{interval},0.00010000\n"
+    );
+    match parse_funding(&csv, &Symbol::new("SOLUSDT").expect("symbol"), received()) {
+        Ok(parsed) => {
+            world.check = None;
+            world.loaded = Loaded::Funding(parsed.rows);
+        }
+        Err(err) => note_error(world, err),
     }
 }
 

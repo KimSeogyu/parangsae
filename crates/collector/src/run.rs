@@ -1803,7 +1803,14 @@ fn verify_funding_archive(
     if parsed.rows.len() as u64 != object.row_count {
         ctx.out.fault(format!("manifest_row_count {}", object.path));
     }
-    let gaps = match funding_window(&parsed.rows, name.month) {
+    let rows = match collapse_by(parsed.rows, |row| row.funding_time.micros()) {
+        Ok(rows) => rows,
+        Err(fault) => {
+            ctx.out.fault(format!("{} {}", object.path, fault.name));
+            return Ok(());
+        }
+    };
+    let gaps = match funding_window(&rows, name.month) {
         Ok(gaps) => gaps,
         Err(faults) => {
             ctx.out.fault(format!("{} {}", object.path, faults[0].name));
@@ -1825,13 +1832,6 @@ fn verify_funding_archive(
             ctx.out.fault(format!("funding_slot gap mismatch {day}"));
         }
     }
-    let rows = match collapse_by(parsed.rows, |row| row.funding_time.micros()) {
-        Ok(rows) => rows,
-        Err(fault) => {
-            ctx.out.fault(format!("{} {}", object.path, fault.name));
-            return Ok(());
-        }
-    };
     let mut by_day = BTreeMap::new();
     for day in covered_days(name, ctx.filter) {
         if object

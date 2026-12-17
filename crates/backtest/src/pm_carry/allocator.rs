@@ -5,19 +5,33 @@
 //! not rows, so a symbol that moves from 8-hour to 4-hour funding keeps
 //! every observed settlement.
 
-use parangsae_core::pm_universe::{quantize_hedge_qty, PmSymbolRule, PmUniverseError};
-use parangsae_core::{Price, Qty, Ratio, UtcMicros, SCALE};
-use parangsae_sim::Cash;
+use std::collections::BTreeSet;
+use std::fmt;
+
+use parangsae_core::pm_universe::{
+    quantize_hedge_qty, CarryAssetClass, CarryPair, FundingExitPredicate, PerpSymbol, PmSymbolRule,
+    PmUniverseError,
+};
+use parangsae_core::{Price, Qty, Ratio, Symbol, UtcMicros, SCALE};
+use parangsae_sim::{round_against_trader, Cash};
 
 use super::math::BPS;
 use super::PmSimError;
 use crate::FundingStamp;
 
 pub(crate) const HOUR_US: i64 = 3_600_000_000;
+const MIN_MAKER_TIMEOUT_US: u64 = 120_000_000;
+const MAX_MAKER_TIMEOUT_US: u64 = 3_540_000_000;
+pub(crate) const SPECIAL_DIVIDEND_OFFSET_US: i64 = 1_000_000;
 pub(crate) const HOURS_PER_YEAR: i128 = 365 * 24;
 pub(crate) const LOW_FUNDING_WINDOW_US: i64 = 30 * 24 * HOUR_US;
 /// Prereg section 8 G4 threshold: 5% APR at `10^8` scale (`0.05 * 10^8`).
 pub(crate) const LOW_FUNDING_THRESHOLD_APR_TICKS: i128 = 5_000_000;
+
+pub(crate) const fn is_special_dividend(stamp: &FundingStamp) -> bool {
+    stamp.interval_hours == 1
+        && stamp.funding_time.micros().rem_euclid(HOUR_US) == SPECIAL_DIVIDEND_OFFSET_US
+}
 
 /// One grid point of the PM1 rule plus its fixed pins.
 ///
@@ -28,7 +42,7 @@ pub struct PmCarryStrategyConfig {
     /// `10_000` is 1.0x of `c_rt`.
     pub entry_cost_multiple_bps: u32,
     pub trailing_funding_window_hours: u32,
-    /// Consecutive nonpositive visible settlements that trigger an exit.
+    /// Consecutive visible settlements matching [`FundingExitPredicate`] that trigger an exit.
     pub negative_exit_persistence: u32,
     pub min_hold_hours: u32,
     pub max_symbol_weight_bps: u32,
@@ -38,6 +52,7 @@ pub struct PmCarryStrategyConfig {
     /// Minimum entry basis `(perp - spot) / spot` in bps required before quoting
     /// a new carry entry. `0` refuses negative-basis entry (`perp < spot`).
     pub min_entry_basis_bps: i64,
+    pub exit_predicate: FundingExitPredicate,
 }
 
 impl PmCarryStrategyConfig {
@@ -59,11 +74,36 @@ impl PmCarryStrategyConfig {
             maker_timeout_us: 600_000_000,
             c_rt: Ratio::from_ticks(226_000),
             min_entry_basis_bps: 0,
+            exit_predicate: FundingExitPredicate::NonPositive,
+        }
+    }
+
+    pub const fn ts_pm2(
+        entry_cost_multiple_bps: u32,
+        negative_exit_persistence: u32,
+        min_hold_hours: u32,
+    ) -> Self {
+        Self {
+            entry_cost_multiple_bps,
+            trailing_funding_window_hours: 72,
+            negative_exit_persistence,
+            min_hold_hours,
+            max_symbol_weight_bps: 2_500,
+            min_usdt_buffer_bps: 1_500,
+            maker_timeout_us: 600_000_000,
+            c_rt: Ratio::from_ticks(226_000),
+            min_entry_basis_bps: 0,
+            exit_predicate: FundingExitPredicate::StrictlyNegative,
         }
     }
 
     pub const fn with_min_entry_basis_bps(mut self, min_entry_basis_bps: i64) -> Self {
         self.min_entry_basis_bps = min_entry_basis_bps;
+        self
+    }
+
+    pub const fn with_exit_predicate(mut self, exit_predicate: FundingExitPredicate) -> Self {
+        self.exit_predicate = exit_predicate;
         self
     }
 
@@ -73,8 +113,7 @@ impl PmCarryStrategyConfig {
             && self.negative_exit_persistence > 0
             && (1..=10_000).contains(&self.max_symbol_weight_bps)
             && self.min_usdt_buffer_bps < 10_000
-            && self.maker_timeout_us > 0
-            && i64::try_from(self.maker_timeout_us).is_ok()
+            && (MIN_MAKER_TIMEOUT_US..=MAX_MAKER_TIMEOUT_US).contains(&self.maker_timeout_us)
             && self.c_rt.ticks() >= 0;
         if ok {
             Ok(())
@@ -93,11 +132,11 @@ impl PmCarryStrategyConfig {
 pub(super) struct FundingSignal {
     /// Sum of visible rates with `funding_time` in `[decision - window, decision]`.
     pub(super) trailing_sum: Ratio,
-    /// Latest visible settlement.
+    /// Latest visible regular settlement.
     pub(super) latest: Option<FundingStamp>,
-    /// Visible settlements, newest first, that are at or below zero, capped
-    /// at `cap`.
-    pub(super) nonpositive_streak: u32,
+    /// Visible regular settlements, newest first, matching the configured
+    /// [`FundingExitPredicate`], capped at `cap`.
+    pub(super) exit_streak: u32,
 }
 
 /// Rows of `stamps` visible at `decision`. `stamps` must be sorted by
@@ -112,8 +151,11 @@ pub(super) fn funding_signal(
     decision: UtcMicros,
     window_us: i64,
     cap: u32,
+    predicate: FundingExitPredicate,
 ) -> Result<FundingSignal, PmSimError> {
     let seen = visible(stamps, decision);
+    let causal_end = seen.partition_point(|stamp| stamp.funding_time <= decision);
+    let seen = &seen[..causal_end];
     let from = decision
         .micros()
         .checked_sub(window_us)
@@ -121,21 +163,32 @@ pub(super) fn funding_signal(
     let start = seen.partition_point(|stamp| stamp.funding_time.micros() < from);
     let mut sum = 0i64;
     for stamp in &seen[start..] {
+        if is_special_dividend(stamp) {
+            continue;
+        }
         sum = sum
             .checked_add(stamp.rate.ticks())
             .ok_or(PmSimError::Overflow)?;
     }
     let mut streak = 0u32;
     for stamp in seen.iter().rev() {
-        if streak >= cap || stamp.rate.ticks() > 0 {
+        if is_special_dividend(stamp) {
+            continue;
+        }
+        if streak >= cap || !predicate.matches(stamp.rate.ticks()) {
             break;
         }
         streak += 1;
     }
+    let latest = seen
+        .iter()
+        .rev()
+        .find(|stamp| !is_special_dividend(stamp))
+        .copied();
     Ok(FundingSignal {
         trailing_sum: Ratio::from_ticks(sum),
-        latest: seen.last().copied(),
-        nonpositive_streak: streak,
+        latest,
+        exit_streak: streak,
     })
 }
 
@@ -157,6 +210,9 @@ pub(crate) fn median_annualized_funding_ticks(
     for stamp in &seen[start..] {
         if stamp.funding_time > at {
             break;
+        }
+        if is_special_dividend(stamp) {
+            continue;
         }
         if stamp.interval_hours <= 0 {
             return Err(PmSimError::InvalidConfig);
@@ -213,7 +269,7 @@ pub(super) fn entry_eligible(
     funding_meets_hurdle(cfg, signal)
 }
 
-/// Held at least `H_min` hours and the last `p` visible settlements are nonpositive.
+/// Held at least `H_min` hours and the last `p` visible settlements match [`FundingExitPredicate`].
 pub(super) fn exit_due(
     cfg: &PmCarryStrategyConfig,
     signal: &FundingSignal,
@@ -222,7 +278,7 @@ pub(super) fn exit_due(
 ) -> bool {
     let held = i128::from(decision.micros()) - i128::from(held_since.micros());
     held >= i128::from(cfg.min_hold_hours) * i128::from(HOUR_US)
-        && signal.nonpositive_streak >= cfg.negative_exit_persistence
+        && signal.exit_streak >= cfg.negative_exit_persistence
 }
 
 /// Per-leg notional for one new entry:
@@ -248,7 +304,7 @@ pub(super) fn target_notional(
     let cap = equity * i128::from(cfg.max_symbol_weight_bps) / BPS;
     let deployable = equity * (BPS - i128::from(cfg.min_usdt_buffer_bps)) / BPS;
     let share = deployable / i128::from(n_universe);
-    let reserve = equity * i128::from(cfg.min_usdt_buffer_bps) / BPS;
+    let reserve = round_against_trader(equity * i128::from(cfg.min_usdt_buffer_bps), BPS, true)?;
     let spendable =
         (i128::from(usdt.0) - reserve).max(0) * SCALE / (SCALE + i128::from(cfg.c_rt.ticks()));
     let free = spendable / i128::from(n_new);
@@ -275,4 +331,255 @@ pub(super) fn entry_qty(
         Err(PmUniverseError::BelowMinNotional { .. }) => Ok(None),
         Err(err) => Err(PmSimError::Universe(err)),
     }
+}
+
+pub const TS_PM2_MAX_PAIR_WEIGHT_BPS: u32 = 2_500;
+pub const TS_PM2_MIN_USDT_BUFFER_BPS: u32 = 1_500;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SleeveAllocationError {
+    EmptySleeve,
+    InvalidAssetClass(Symbol),
+    OverlappingSymbol(Symbol),
+    InvalidCapBps(u32),
+    InvalidBufferBps(u32),
+    InvalidInput,
+    UnauthorizedSleeveSymbol(Symbol),
+    DuplicateEntrant(Symbol),
+    Overflow,
+}
+
+impl fmt::Display for SleeveAllocationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptySleeve => write!(f, "both PM1 and TS-PM2 sleeves must be non-empty"),
+            Self::InvalidAssetClass(sym) => {
+                write!(f, "{sym} asset class does not match its assigned sleeve")
+            }
+            Self::OverlappingSymbol(sym) => {
+                write!(f, "{sym} appears more than once across sleeve universes")
+            }
+            Self::InvalidCapBps(bps) => {
+                write!(f, "per-pair cap {bps} bps is outside 1..=10000")
+            }
+            Self::InvalidBufferBps(bps) => {
+                write!(f, "USDT buffer {bps} bps must be below 10000")
+            }
+            Self::InvalidInput => write!(f, "negative notional or cost input"),
+            Self::UnauthorizedSleeveSymbol(sym) => {
+                write!(f, "{sym} does not belong to the TS-PM2 sleeve")
+            }
+            Self::DuplicateEntrant(sym) => write!(f, "{sym} listed twice in entrant request"),
+            Self::Overflow => write!(f, "fixed-point overflow in sleeve allocation"),
+        }
+    }
+}
+
+impl std::error::Error for SleeveAllocationError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdleUsdtHandoff {
+    pub total_equity: Cash,
+    pub usdt_buffer_reserve: Cash,
+    pub deployable_capital: Cash,
+    pub pm1_used_notional: Cash,
+    pub idle_usdt_budget: Cash,
+    pub per_pair_cap: Cash,
+}
+
+/// Priority-2 idle-USDT allocator pairing disjoint `PM1` (crypto) and
+/// `TS-PM2` (tokenized equity) sleeves via a single immutable budget handoff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdleUsdtSleeveAllocator {
+    pm1_perps: BTreeSet<PerpSymbol>,
+    pm2_perps: BTreeSet<PerpSymbol>,
+    pm2_max_pair_weight_bps: u32,
+    min_usdt_buffer_bps: u32,
+}
+
+impl IdleUsdtSleeveAllocator {
+    pub fn new(
+        pm1_pairs: &[CarryPair],
+        pm2_pairs: &[CarryPair],
+        pm2_max_pair_weight_bps: u32,
+        min_usdt_buffer_bps: u32,
+    ) -> Result<Self, SleeveAllocationError> {
+        if pm1_pairs.is_empty() || pm2_pairs.is_empty() {
+            return Err(SleeveAllocationError::EmptySleeve);
+        }
+        if !(1..=10_000).contains(&pm2_max_pair_weight_bps) {
+            return Err(SleeveAllocationError::InvalidCapBps(
+                pm2_max_pair_weight_bps,
+            ));
+        }
+        if min_usdt_buffer_bps >= 10_000 {
+            return Err(SleeveAllocationError::InvalidBufferBps(min_usdt_buffer_bps));
+        }
+        let mut seen_symbols = BTreeSet::new();
+        let mut pm1_perps = BTreeSet::new();
+        for pair in pm1_pairs {
+            if !matches!(pair.asset_class(), CarryAssetClass::Crypto) {
+                return Err(SleeveAllocationError::InvalidAssetClass(
+                    pair.perp().as_symbol().clone(),
+                ));
+            }
+            register_pair_symbols(pair, &mut seen_symbols)?;
+            pm1_perps.insert(pair.perp().clone());
+        }
+        let mut pm2_perps = BTreeSet::new();
+        for pair in pm2_pairs {
+            if !matches!(pair.asset_class(), CarryAssetClass::TokenizedEquity { .. }) {
+                return Err(SleeveAllocationError::InvalidAssetClass(
+                    pair.perp().as_symbol().clone(),
+                ));
+            }
+            register_pair_symbols(pair, &mut seen_symbols)?;
+            pm2_perps.insert(pair.perp().clone());
+        }
+        Ok(Self {
+            pm1_perps,
+            pm2_perps,
+            pm2_max_pair_weight_bps,
+            min_usdt_buffer_bps,
+        })
+    }
+
+    pub fn ts_pm2_default(
+        pm1_pairs: &[CarryPair],
+        pm2_pairs: &[CarryPair],
+    ) -> Result<Self, SleeveAllocationError> {
+        Self::new(
+            pm1_pairs,
+            pm2_pairs,
+            TS_PM2_MAX_PAIR_WEIGHT_BPS,
+            TS_PM2_MIN_USDT_BUFFER_BPS,
+        )
+    }
+
+    pub const fn pm2_max_pair_weight_bps(&self) -> u32 {
+        self.pm2_max_pair_weight_bps
+    }
+
+    pub const fn min_usdt_buffer_bps(&self) -> u32 {
+        self.min_usdt_buffer_bps
+    }
+
+    pub fn owns_pm1(&self, perp: &PerpSymbol) -> bool {
+        self.pm1_perps.contains(perp)
+    }
+
+    pub fn owns_pm2(&self, perp: &PerpSymbol) -> bool {
+        self.pm2_perps.contains(perp)
+    }
+
+    pub fn compute_handoff(
+        &self,
+        total_equity: Cash,
+        free_usdt: Cash,
+        pm1_used_notional: Cash,
+        pm2_used_notional: Cash,
+        pm2_c_rt: Ratio,
+    ) -> Result<IdleUsdtHandoff, SleeveAllocationError> {
+        if pm1_used_notional.0 < 0 || pm2_used_notional.0 < 0 || pm2_c_rt.ticks() < 0 {
+            return Err(SleeveAllocationError::InvalidInput);
+        }
+        if total_equity.0 <= 0 {
+            return Ok(IdleUsdtHandoff {
+                total_equity,
+                usdt_buffer_reserve: Cash(0),
+                deployable_capital: Cash(0),
+                pm1_used_notional,
+                idle_usdt_budget: Cash(0),
+                per_pair_cap: Cash(0),
+            });
+        }
+        let equity = i128::from(total_equity.0);
+        let buf_bps = i128::from(self.min_usdt_buffer_bps);
+        let reserve_num = equity
+            .checked_mul(buf_bps)
+            .ok_or(SleeveAllocationError::Overflow)?;
+        let reserve = round_against_trader(reserve_num, BPS, true)
+            .map_err(|_| SleeveAllocationError::Overflow)?;
+        let deployable = equity
+            .checked_mul(BPS - buf_bps)
+            .ok_or(SleeveAllocationError::Overflow)?
+            / BPS;
+        let used = i128::from(pm1_used_notional.0)
+            .checked_add(i128::from(pm2_used_notional.0))
+            .ok_or(SleeveAllocationError::Overflow)?;
+        let remaining_deployable = (deployable - used).max(0);
+        let cost_denom = SCALE
+            .checked_add(i128::from(pm2_c_rt.ticks()))
+            .ok_or(SleeveAllocationError::Overflow)?;
+        let spendable_usdt = (i128::from(free_usdt.0) - reserve)
+            .max(0)
+            .checked_mul(SCALE)
+            .ok_or(SleeveAllocationError::Overflow)?
+            / cost_denom;
+        let idle_budget = remaining_deployable.min(spendable_usdt);
+        let per_pair_cap = deployable
+            .checked_mul(i128::from(self.pm2_max_pair_weight_bps))
+            .ok_or(SleeveAllocationError::Overflow)?
+            / BPS;
+        Ok(IdleUsdtHandoff {
+            total_equity,
+            usdt_buffer_reserve: Cash(fit_sleeve_i64(reserve)?),
+            deployable_capital: Cash(fit_sleeve_i64(deployable)?),
+            pm1_used_notional,
+            idle_usdt_budget: Cash(fit_sleeve_i64(idle_budget)?),
+            per_pair_cap: Cash(fit_sleeve_i64(per_pair_cap)?),
+        })
+    }
+
+    pub fn allocate_pm2_entrants(
+        &self,
+        handoff: &IdleUsdtHandoff,
+        entrants: &[PerpSymbol],
+    ) -> Result<Vec<(PerpSymbol, Cash)>, SleeveAllocationError> {
+        let mut seen = BTreeSet::new();
+        for entrant in entrants {
+            if !self.pm2_perps.contains(entrant) {
+                return Err(SleeveAllocationError::UnauthorizedSleeveSymbol(
+                    entrant.as_symbol().clone(),
+                ));
+            }
+            if !seen.insert(entrant) {
+                return Err(SleeveAllocationError::DuplicateEntrant(
+                    entrant.as_symbol().clone(),
+                ));
+            }
+        }
+        if entrants.is_empty() || handoff.idle_usdt_budget.0 <= 0 || handoff.per_pair_cap.0 <= 0 {
+            return Ok(Vec::new());
+        }
+        let n = i128::try_from(entrants.len()).map_err(|_| SleeveAllocationError::Overflow)?;
+        let equal_share = i128::from(handoff.idle_usdt_budget.0) / n;
+        let per_leg = fit_sleeve_i64(equal_share.min(i128::from(handoff.per_pair_cap.0)))?;
+        if per_leg <= 0 {
+            return Ok(Vec::new());
+        }
+        Ok(entrants
+            .iter()
+            .map(|perp| (perp.clone(), Cash(per_leg)))
+            .collect())
+    }
+}
+
+fn register_pair_symbols(
+    pair: &CarryPair,
+    seen: &mut BTreeSet<Symbol>,
+) -> Result<(), SleeveAllocationError> {
+    let perp = pair.perp().as_symbol();
+    if !seen.insert(perp.clone()) {
+        return Err(SleeveAllocationError::OverlappingSymbol(perp.clone()));
+    }
+    let spot = pair.spot().as_symbol();
+    if spot != perp && !seen.insert(spot.clone()) {
+        return Err(SleeveAllocationError::OverlappingSymbol(spot.clone()));
+    }
+    Ok(())
+}
+
+fn fit_sleeve_i64(value: i128) -> Result<i64, SleeveAllocationError> {
+    i64::try_from(value).map_err(|_| SleeveAllocationError::Overflow)
 }

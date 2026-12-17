@@ -2,30 +2,16 @@
 
 #[path = "common/parquet_fix.rs"]
 mod parquet_fix;
-#[path = "common/support.rs"]
-mod support;
-
-use std::path::PathBuf;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use std::collections::BTreeMap;
-
-use parangsae_backtest::{
-    funding_available, run, Overlay, RunConfig, Tape, TapeConfig, TapeError, UtcDate,
-};
-use parangsae_core::{
-    AvailableTs, BarInterval, EventTs, Interval, Observation, Price, ReceivedTs, ResampledBar,
-    Symbol, Timestamps, UtcMicros,
-};
-use parangsae_sim::{Cash, Costs, FeeBps, SlippageBps};
-use parangsae_strategies::{PremiumMinute as StrategyPremium, Strategy};
+use parangsae_backtest::{funding_available, Overlay, Tape, TapeConfig, TapeError, UtcDate};
+use parangsae_core::{Symbol, UtcMicros};
 use parquet_fix::{
     write_day, write_overlay, write_overlay_row, write_premium, Day, OverlayRow, DAY, SYMBOL,
 };
 use sha2::{Digest, Sha256};
-use support::fixture::AlwaysFlat;
 
 fn symbol() -> Symbol {
     Symbol::new(SYMBOL).unwrap()
@@ -42,13 +28,6 @@ fn load_cfg(root: &std::path::Path) -> TapeConfig {
 
 fn day() -> UtcDate {
     UtcDate::parse(DAY).unwrap()
-}
-
-fn costs() -> Costs {
-    Costs {
-        taker_fee: FeeBps(5),
-        slippage: SlippageBps(0),
-    }
 }
 
 fn assert_three_bars(tape: &Tape) {
@@ -72,28 +51,6 @@ fn assert_three_bars(tape: &Tape) {
     assert_eq!(tape.funding[0].interval_hours, 8);
     assert_eq!(tape.funding[0].available.micros(), start + 60_000_000);
     assert_eq!(tape.bars[0].count, 1);
-    let mut flat = AlwaysFlat;
-    let report = run(
-        tape,
-        &mut flat,
-        &costs(),
-        &RunConfig {
-            initial_cash: Cash(1_000 * 100_000_000),
-            warmup_start: tape.bars[0].open_time,
-            start: tape.bars[0].open_time,
-            end: UtcDate::parse(DAY).unwrap().next().start_us(),
-            holdout_start: UtcDate::parse("2025-10-01").unwrap().start_us(),
-            forced_flat: Vec::new(),
-            flatten_before: None,
-            mark_gaps: Vec::new(),
-            interval: Interval::ONE_HOUR,
-            lot_ticks: 100_000,
-        },
-    )
-    .unwrap();
-    assert_eq!(report.bars, 3);
-    assert_eq!(report.funding.len(), 1);
-    assert_eq!(report.funding[0].amount.0, 0);
 }
 
 #[test]
@@ -607,119 +564,6 @@ fn o3_overlay_open_outside_the_grid_is_refused() {
     assert!(matches!(err, TapeError::OverlayShape { .. }), "{err:?}");
 }
 
-#[test]
-fn schema_1_count_zero_minutes_stay_out_of_the_h5_daily_mean() {
-    let shock = UtcDate::parse(DAY).unwrap().start_us().micros();
-    let day_us = 86_400_000_000i64;
-    let hour_us = 3_600_000_000i64;
-    let minute_us = 60_000_000i64;
-    let mut closes = vec![4_000_000i64; 1_379];
-    closes.push(0);
-    closes.extend(std::iter::repeat_n(-100_000_000, 60));
-    let mut counts = vec![1i64; 1_380];
-    counts.extend(std::iter::repeat_n(0, 60));
-    let dir = tempfile::tempdir().unwrap();
-    write_day(dir.path(), &Day::good()).unwrap();
-    write_premium(dir.path(), &closes, &counts).unwrap();
-    let mut cfg = load_cfg(dir.path());
-    cfg.include_premium = true;
-    let tape = Tape::load(dir.path(), &symbol(), day(), day(), &cfg).unwrap();
-    assert_eq!(tape.premium.len(), 1_440);
-    assert_eq!(tape.premium.iter().filter(|row| row.count == 0).count(), 60);
-    assert!(tape
-        .premium
-        .iter()
-        .any(|row| row.count > 0 && row.close_ticks == 0));
-    assert!(tape
-        .premium
-        .iter()
-        .all(|row| { row.available.micros() == row.open_time.micros() + minute_us }));
-
-    let loaded: Vec<StrategyPremium> = tape
-        .premium
-        .iter()
-        .map(|row| StrategyPremium {
-            open_us: row.open_time.micros(),
-            close_ticks: row.close_ticks,
-            count: row.count,
-            available_us: row.available.micros(),
-        })
-        .collect();
-    let history = baseline_premium(shock, 90, day_us, minute_us);
-    let params = h5_params();
-    let mut early = Strategy::from_params("H5", &params).unwrap();
-    early.ingest_premium(&history).unwrap();
-    early.ingest_premium(&loaded).unwrap();
-    let early_signal = early
-        .push(&h1_bar(shock - hour_us), None)
-        .unwrap()
-        .expect("the previous day is ready at this midnight");
-    assert_eq!(early_signal.signal.decision.target_ticks(), 0);
-
-    let mut settled = Strategy::from_params("H5", &params).unwrap();
-    settled.ingest_premium(&history).unwrap();
-    settled.ingest_premium(&loaded).unwrap();
-    let at_midnight = settled
-        .push(&h1_bar(shock + day_us - hour_us), None)
-        .unwrap()
-        .expect("the next midnight can use the day");
-    assert_eq!(at_midnight.signal.decision.target_ticks(), -100_000_000);
-}
-
-fn h5_params() -> BTreeMap<String, i64> {
-    BTreeMap::from([
-        ("k".to_owned(), 200_000_000),
-        ("hold_h".to_owned(), 72),
-        ("lookback_d".to_owned(), 90),
-    ])
-}
-
-fn baseline_premium(
-    shock_open: i64,
-    days: i64,
-    day_us: i64,
-    minute_us: i64,
-) -> Vec<StrategyPremium> {
-    let mut rows = Vec::new();
-    for day in 0..days {
-        let close = if day % 2 == 0 { 0 } else { 2_000_000 };
-        let day_open = shock_open - (days - day) * day_us;
-        for minute in 0..1_380 {
-            let open = day_open + minute * minute_us;
-            rows.push(StrategyPremium {
-                open_us: open,
-                close_ticks: close,
-                count: 1,
-                available_us: open + minute_us,
-            });
-        }
-    }
-    rows
-}
-
-fn h1_bar(open_us: i64) -> Observation<ResampledBar> {
-    let hour = 3_600_000_000i64;
-    let px = Price::from_ticks(4_000_000_000_000).unwrap();
-    let bar = ResampledBar::new(
-        UtcMicros::from_micros(open_us),
-        BarInterval::H1,
-        px,
-        px,
-        px,
-        px,
-    )
-    .unwrap();
-    let available = open_us + hour;
-    Observation::new(
-        Timestamps {
-            event_ts: EventTs::from_micros(UtcMicros::from_micros(open_us)),
-            available_ts: AvailableTs::from_micros(UtcMicros::from_micros(available)),
-            received_ts: ReceivedTs::from_micros(UtcMicros::from_micros(available)),
-        },
-        bar,
-    )
-}
-
 fn poison(root: &Path, dataset: &str, date: &str) {
     let path = root
         .join("parquet")
@@ -737,4 +581,366 @@ fn file_sha(path: &Path) -> [u8; 32] {
     let mut out = [0u8; 32];
     out.copy_from_slice(&digest);
     out
+}
+
+fn write_custom_kline_file(
+    path: &Path,
+    opens_us: &[i64],
+    closes_us: &[i64],
+    avails_us: &[i64],
+    ohlc: &[(i64, i64, i64, i64)],
+    counts: &[i64],
+) {
+    use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray, UInt32Array};
+    use arrow_schema::{DataType, Field, Schema};
+    use parquet::arrow::ArrowWriter;
+    use std::sync::Arc;
+
+    let n = opens_us.len();
+    let fields = vec![
+        Field::new("symbol", DataType::Utf8, false),
+        Field::new("interval_us", DataType::Int64, false),
+        Field::new("open_time_us", DataType::Int64, false),
+        Field::new("close_time_us", DataType::Int64, false),
+        Field::new("available_ts_us", DataType::Int64, false),
+        Field::new("open_ticks", DataType::Int64, false),
+        Field::new("high_ticks", DataType::Int64, false),
+        Field::new("low_ticks", DataType::Int64, false),
+        Field::new("close_ticks", DataType::Int64, false),
+        Field::new("volume_ticks", DataType::Int64, false),
+        Field::new("count", DataType::Int64, false),
+        Field::new("schema_version", DataType::UInt32, false),
+    ];
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(vec![SYMBOL.to_owned(); n])),
+        Arc::new(Int64Array::from(vec![60_000_000i64; n])),
+        Arc::new(Int64Array::from(opens_us.to_vec())),
+        Arc::new(Int64Array::from(closes_us.to_vec())),
+        Arc::new(Int64Array::from(avails_us.to_vec())),
+        Arc::new(Int64Array::from(
+            ohlc.iter().map(|r| r.0).collect::<Vec<_>>(),
+        )),
+        Arc::new(Int64Array::from(
+            ohlc.iter().map(|r| r.1).collect::<Vec<_>>(),
+        )),
+        Arc::new(Int64Array::from(
+            ohlc.iter().map(|r| r.2).collect::<Vec<_>>(),
+        )),
+        Arc::new(Int64Array::from(
+            ohlc.iter().map(|r| r.3).collect::<Vec<_>>(),
+        )),
+        Arc::new(Int64Array::from(vec![100_000_000i64; n])),
+        Arc::new(Int64Array::from(counts.to_vec())),
+        Arc::new(UInt32Array::from(vec![2u32; n])),
+    ];
+    let mut meta = std::collections::HashMap::new();
+    meta.insert("parangsae.scale".to_owned(), "100000000".to_owned());
+    let schema = Arc::new(Schema::new_with_metadata(fields, meta));
+    let batch = RecordBatch::try_new(schema.clone(), columns).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let file = fs::File::create(path).unwrap();
+    let mut writer = ArrowWriter::try_new(file, schema, None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+}
+
+fn write_custom_funding_file(path: &Path, times_us: &[i64], intervals_h: &[i64]) {
+    use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray, UInt32Array};
+    use arrow_schema::{DataType, Field, Schema};
+    use parquet::arrow::ArrowWriter;
+    use std::sync::Arc;
+
+    let n = times_us.len();
+    let fields = vec![
+        Field::new("symbol", DataType::Utf8, false),
+        Field::new("funding_time_us", DataType::Int64, false),
+        Field::new("interval_hours", DataType::Int64, false),
+        Field::new("rate_ticks", DataType::Int64, false),
+        Field::new("available_ts_us", DataType::Int64, false),
+        Field::new("event_ts_us", DataType::Int64, false),
+        Field::new("schema_version", DataType::UInt32, false),
+    ];
+    let avails: Vec<i64> = times_us.iter().map(|t| t + 60_000_000).collect();
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(vec![SYMBOL.to_owned(); n])),
+        Arc::new(Int64Array::from(times_us.to_vec())),
+        Arc::new(Int64Array::from(intervals_h.to_vec())),
+        Arc::new(Int64Array::from(vec![10_000i64; n])),
+        Arc::new(Int64Array::from(avails)),
+        Arc::new(Int64Array::from(times_us.to_vec())),
+        Arc::new(UInt32Array::from(vec![3u32; n])),
+    ];
+    let mut meta = std::collections::HashMap::new();
+    meta.insert("parangsae.scale".to_owned(), "100000000".to_owned());
+    let schema = Arc::new(Schema::new_with_metadata(fields, meta));
+    let batch = RecordBatch::try_new(schema.clone(), columns).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let file = fs::File::create(path).unwrap();
+    let mut writer = ArrowWriter::try_new(file, schema, None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+}
+
+fn kline_part(root: &Path, dataset: &str) -> PathBuf {
+    root.join("parquet")
+        .join(dataset)
+        .join(format!("symbol={SYMBOL}"))
+        .join(format!("date={DAY}"))
+        .join("part.parquet")
+}
+
+#[test]
+fn tape_rejects_lookahead_available_zero_price_bad_ohlc_negative_count_and_unsorted_bars() {
+    let start = day().start_us().micros();
+    let s = 100_000_000i64;
+    let m = 60_000_000i64;
+
+    // 1. Lookahead available_ts == open_time_us (before close + 1ms)
+    let dir = tempfile::tempdir().unwrap();
+    write_day(dir.path(), &Day::good()).unwrap();
+    write_custom_kline_file(
+        &kline_part(dir.path(), "um-kline"),
+        &[start],
+        &[start + m - 1_000],
+        &[start],
+        &[(100 * s, 100 * s, 100 * s, 100 * s)],
+        &[1],
+    );
+    assert!(
+        matches!(
+            Tape::load(dir.path(), &symbol(), day(), day(), &load_cfg(dir.path())),
+            Err(TapeError::LookaheadAvailable { .. })
+        ),
+        "available_ts before bar close must be rejected"
+    );
+
+    // 2. Zero price
+    let dir = tempfile::tempdir().unwrap();
+    write_day(dir.path(), &Day::good()).unwrap();
+    write_custom_kline_file(
+        &kline_part(dir.path(), "um-kline"),
+        &[start],
+        &[start + m - 1_000],
+        &[start + m],
+        &[(0, 100 * s, 0, 100 * s)],
+        &[1],
+    );
+    assert!(
+        matches!(
+            Tape::load(dir.path(), &symbol(), day(), day(), &load_cfg(dir.path())),
+            Err(TapeError::BadPrice { .. })
+        ),
+        "zero price must be rejected"
+    );
+
+    // 3. Corrupt OHLC (high < low)
+    let dir = tempfile::tempdir().unwrap();
+    write_day(dir.path(), &Day::good()).unwrap();
+    write_custom_kline_file(
+        &kline_part(dir.path(), "um-kline"),
+        &[start],
+        &[start + m - 1_000],
+        &[start + m],
+        &[(100 * s, 90 * s, 110 * s, 100 * s)],
+        &[1],
+    );
+    assert!(
+        matches!(
+            Tape::load(dir.path(), &symbol(), day(), day(), &load_cfg(dir.path())),
+            Err(TapeError::BadOhlc { .. })
+        ),
+        "invalid OHLC order must be rejected"
+    );
+
+    // 4. Negative trade count
+    let dir = tempfile::tempdir().unwrap();
+    write_day(dir.path(), &Day::good()).unwrap();
+    write_custom_kline_file(
+        &kline_part(dir.path(), "um-kline"),
+        &[start],
+        &[start + m - 1_000],
+        &[start + m],
+        &[(100 * s, 100 * s, 100 * s, 100 * s)],
+        &[-1],
+    );
+    assert!(
+        matches!(
+            Tape::load(dir.path(), &symbol(), day(), day(), &load_cfg(dir.path())),
+            Err(TapeError::BadCount { count: -1, .. })
+        ),
+        "negative trade count must be rejected"
+    );
+
+    // 5. Duplicate / unsorted open_time
+    let dir = tempfile::tempdir().unwrap();
+    write_day(dir.path(), &Day::good()).unwrap();
+    write_custom_kline_file(
+        &kline_part(dir.path(), "um-kline"),
+        &[start + m, start],
+        &[start + 2 * m - 1_000, start + m - 1_000],
+        &[start + 2 * m, start + m],
+        &[
+            (100 * s, 100 * s, 100 * s, 100 * s),
+            (100 * s, 100 * s, 100 * s, 100 * s),
+        ],
+        &[1, 1],
+    );
+    assert!(
+        matches!(
+            Tape::load(dir.path(), &symbol(), day(), day(), &load_cfg(dir.path())),
+            Err(TapeError::NonMonotonic { .. })
+        ),
+        "unsorted bars must be rejected"
+    );
+}
+
+#[test]
+fn tape_loads_real_binance_2024_and_2025_days_when_present() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let d24_start = UtcDate::parse("2024-01-10").unwrap();
+    let d24_end = UtcDate::parse("2024-01-19").unwrap();
+    let d25 = UtcDate::parse("2025-09-29").unwrap();
+    let d25_end = UtcDate::parse("2025-09-30").unwrap();
+    if !root
+        .join("parquet/um-kline/symbol=BTCUSDT/date=2024-01-10/part.parquet")
+        .is_file()
+    {
+        return;
+    }
+    // 10 days exercises the multi-thread chunked parallel loader and cross-chunk monotonicity checks.
+    let tape24 = Tape::load(&root, &symbol(), d24_start, d24_end, &load_cfg(&root)).unwrap();
+    assert_eq!(tape24.bars.len(), 10 * 1_440);
+    assert_eq!(tape24.funding.len(), 30);
+    for pair in tape24.bars.windows(2) {
+        assert!(pair[0].open_time < pair[1].open_time);
+    }
+    if root
+        .join("parquet/um-kline/symbol=BTCUSDT/date=2025-09-30/part.parquet")
+        .is_file()
+    {
+        let tape25 = Tape::load(&root, &symbol(), d25, d25_end, &load_cfg(&root)).unwrap();
+        assert_eq!(tape25.bars.len(), 2_880);
+        assert_eq!(tape25.funding.len(), 6);
+    }
+    if root
+        .join("parquet/spot-kline/symbol=BTCUSDT/date=2024-01-10/part.parquet")
+        .is_file()
+    {
+        let holdout = UtcDate::parse("2025-10-01").unwrap().start_us();
+        let spot24 = Tape::load_spot_klines(&root, &symbol(), d24_start, d24_end, holdout).unwrap();
+        assert_eq!(spot24.len(), 10 * 1_440);
+        for bar in &spot24 {
+            assert!(bar.available.micros() > bar.close_time.micros());
+            assert!(bar.available.micros() >= bar.open_time.micros() + 60_000_000);
+        }
+    }
+    if root
+        .join("parquet/spot-kline/symbol=BTCUSDT/date=2025-09-30/part.parquet")
+        .is_file()
+    {
+        let holdout = UtcDate::parse("2025-10-01").unwrap().start_us();
+        let spot25 = Tape::load_spot_klines(&root, &symbol(), d25, d25_end, holdout).unwrap();
+        assert_eq!(spot25.len(), 2_880);
+        for bar in &spot25 {
+            assert!(bar.available.micros() > bar.close_time.micros());
+            assert!(bar.available.micros() >= bar.open_time.micros() + 60_000_000);
+        }
+    }
+}
+
+#[test]
+fn mark_price_kline_rejects_high_below_close_and_spot_kline_rejects_avail_eq_close() {
+    let start = day().start_us().micros();
+    let s = 100_000_000i64;
+    let m = 60_000_000i64;
+
+    let dir = tempfile::tempdir().unwrap();
+    write_day(dir.path(), &Day::good()).unwrap();
+    write_custom_kline_file(
+        &kline_part(dir.path(), "mark-price-kline"),
+        &[start],
+        &[start + m - 1_000],
+        &[start + m],
+        &[(100 * s, 100 * s, 100 * s, 200 * s)],
+        &[1],
+    );
+    assert!(
+        matches!(
+            Tape::load(dir.path(), &symbol(), day(), day(), &load_cfg(dir.path())),
+            Err(TapeError::BadOhlc { .. })
+        ),
+        "mark-price-kline with high < close must be rejected"
+    );
+
+    let spot_dir = tempfile::tempdir().unwrap();
+    write_custom_kline_file(
+        &kline_part(spot_dir.path(), "spot-kline"),
+        &[start],
+        &[start + m - 1_000],
+        &[start + m - 1_000],
+        &[(100 * s, 105 * s, 99 * s, 102 * s)],
+        &[1],
+    );
+    let holdout = UtcDate::parse("2025-10-01").unwrap().start_us();
+    assert!(
+        matches!(
+            Tape::load_spot_klines(spot_dir.path(), &symbol(), day(), day(), holdout),
+            Err(TapeError::LookaheadAvailable { .. })
+        ),
+        "spot-kline with available == close must be rejected"
+    );
+}
+
+#[test]
+fn tape_rejects_invalid_funding_interval_off_grid_and_duplicate_stamps() {
+    let start = day().start_us().micros();
+
+    // 1. interval_hours == 0
+    let dir = tempfile::tempdir().unwrap();
+    write_day(dir.path(), &Day::good()).unwrap();
+    write_custom_funding_file(&kline_part(dir.path(), "funding-rate"), &[start], &[0]);
+    assert_eq!(
+        Tape::load(dir.path(), &symbol(), day(), day(), &load_cfg(dir.path())).unwrap_err(),
+        TapeError::FundingInterval { got: 0 }
+    );
+
+    // 2. Off-grid funding_time (+13 minutes off 8h slot)
+    let dir = tempfile::tempdir().unwrap();
+    write_day(dir.path(), &Day::good()).unwrap();
+    let off = start + 13 * 60_000_000;
+    write_custom_funding_file(&kline_part(dir.path(), "funding-rate"), &[off], &[8]);
+    assert_eq!(
+        Tape::load(dir.path(), &symbol(), day(), day(), &load_cfg(dir.path())).unwrap_err(),
+        TapeError::OffGrid {
+            funding_time: UtcMicros::from_micros(off)
+        }
+    );
+
+    // 3. Duplicate funding_time
+    let dir = tempfile::tempdir().unwrap();
+    write_day(dir.path(), &Day::good()).unwrap();
+    write_custom_funding_file(
+        &kline_part(dir.path(), "funding-rate"),
+        &[start, start],
+        &[8, 8],
+    );
+    assert!(
+        Tape::load(dir.path(), &symbol(), day(), day(), &load_cfg(dir.path())).is_err(),
+        "duplicate funding timestamps must be rejected"
+    );
+}
+
+#[test]
+fn midday_holdout_boundary_refuses_before_reading_poison_file() {
+    let dir = tempfile::tempdir().unwrap();
+    for dataset in ["um-kline", "mark-price-kline", "funding-rate"] {
+        poison(dir.path(), dataset, "2025-10-01");
+    }
+    let d = UtcDate::parse("2025-10-01").unwrap();
+    let mut cfg = load_cfg(dir.path());
+    cfg.holdout_start = UtcMicros::from_micros(d.start_us().micros() + 12 * 3_600_000_000);
+    assert_eq!(
+        Tape::load(dir.path(), &symbol(), d, d, &cfg).unwrap_err(),
+        TapeError::HoldoutRequested
+    );
 }

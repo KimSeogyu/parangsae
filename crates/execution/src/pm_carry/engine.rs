@@ -66,6 +66,8 @@ pub struct PmCarryEngine {
     marks: PmMarks,
     slice_caps: BTreeMap<Symbol, Qty>,
     fsms: BTreeMap<Symbol, PmSliceFsm>,
+    um_free_threshold: Cash,
+    interest_basis: PmInterestBasis,
     trace: Vec<PmTraceEvent>,
     next_slice: u64,
     now: Mono,
@@ -106,6 +108,8 @@ impl PmCarryEngine {
             marks,
             slice_caps,
             fsms,
+            um_free_threshold: Cash(0),
+            interest_basis: PmInterestBasis::RealizedWalletOnly,
             trace: Vec::new(),
             next_slice: 0,
             now,
@@ -120,6 +124,43 @@ impl PmCarryEngine {
         let mut actions = Vec::new();
         engine.observe(&mut actions)?;
         Ok(engine)
+    }
+
+    /// Configures the USD-M interest-free band and interest basis used by
+    /// [`Self::on_interest_hours`], matching `PmCostModel`.
+    pub fn with_interest_policy(
+        mut self,
+        um_free_threshold: Cash,
+        interest_basis: PmInterestBasis,
+    ) -> Result<Self, PmExecError> {
+        if um_free_threshold.0 < 0 {
+            return Err(PmExecError::InvalidConfig);
+        }
+        self.um_free_threshold = um_free_threshold;
+        self.interest_basis = interest_basis;
+        Ok(self)
+    }
+
+    pub const fn um_free_threshold(&self) -> Cash {
+        self.um_free_threshold
+    }
+    pub const fn interest_basis(&self) -> PmInterestBasis {
+        self.interest_basis
+    }
+
+    /// Updates a known symbol's per-slice quantity cap dynamically (for example
+    /// as live equity or mark price moves). Rejects non-positive caps or
+    /// unknown symbols without mutating state.
+    pub fn set_slice_cap(&mut self, symbol: &Symbol, cap: Qty) -> Result<(), PmExecError> {
+        if cap.ticks() <= 0 {
+            return Err(PmExecError::InvalidConfig);
+        }
+        let slot = self
+            .slice_caps
+            .get_mut(symbol)
+            .ok_or(PmExecError::UnknownSymbol)?;
+        *slot = cap;
+        Ok(())
     }
 
     pub const fn ledger(&self) -> &PmCarryLedger {
@@ -371,21 +412,35 @@ impl PmCarryEngine {
         Ok(actions)
     }
 
-    /// Sweeps free USDT between CM and UM (Binance PM Auto-Repay) and charges
-    /// `hours` of sub-wallet interest on remaining negative realized balances.
+    /// Charges `hours` of sub-wallet borrow interest using the configured
+    /// `um_free_threshold` and `interest_basis`, sweeping free USDT between CM
+    /// and UM (Binance PM Auto-Repay) after the hour's accrual so deficits
+    /// carried during the hour honestly pay borrow interest before the sweep.
     pub fn on_interest_hours(
         &mut self,
         hours: u32,
         now: Mono,
     ) -> Result<Vec<PmExecAction>, PmExecError> {
         self.check_clock(now)?;
-        self.ledger.auto_repay_subwallets()?;
-        self.ledger.accrue_subwallet_interest(
-            hours,
-            &self.marks,
-            Cash(0),
-            PmInterestBasis::RealizedWalletOnly,
-        )?;
+        if hours == 0 {
+            self.ledger.auto_repay_subwallets()?;
+        } else {
+            self.ledger.accrue_subwallet_interest(
+                1,
+                &self.marks,
+                self.um_free_threshold,
+                self.interest_basis,
+            )?;
+            self.ledger.auto_repay_subwallets()?;
+            if hours > 1 {
+                self.ledger.accrue_subwallet_interest(
+                    hours - 1,
+                    &self.marks,
+                    self.um_free_threshold,
+                    self.interest_basis,
+                )?;
+            }
+        }
         self.now = now;
         self.record_all(PmTraceAction::Interest);
         let mut actions = Vec::new();
@@ -966,5 +1021,35 @@ mod tests {
         engine.operator_reset(at(70)).unwrap();
         assert_eq!(engine.risk_mode(), PmRiskMode::Normal);
         assert_eq!(engine.halt_epoch().get(), 2);
+    }
+
+    #[test]
+    fn with_interest_policy_and_set_slice_cap_validate_and_apply() {
+        let engine = test_engine();
+        assert_eq!(
+            engine
+                .with_interest_policy(Cash(-1), PmInterestBasis::RealizedWalletOnly)
+                .unwrap_err(),
+            PmExecError::InvalidConfig
+        );
+
+        let mut engine = test_engine()
+            .with_interest_policy(Cash(usdt(1_000)), PmInterestBasis::IncludeUnrealizedUmPnl)
+            .unwrap();
+        assert_eq!(engine.um_free_threshold(), Cash(usdt(1_000)));
+        assert_eq!(
+            engine.interest_basis(),
+            PmInterestBasis::IncludeUnrealizedUmPnl
+        );
+        assert_eq!(
+            engine.set_slice_cap(&btc(), Qty::from_ticks(0).unwrap()),
+            Err(PmExecError::InvalidConfig)
+        );
+        assert_eq!(
+            engine.set_slice_cap(&Symbol::new("ETHUSDT").unwrap(), milli(10)),
+            Err(PmExecError::UnknownSymbol)
+        );
+        engine.set_slice_cap(&btc(), milli(80)).unwrap();
+        assert_eq!(engine.slice_cap(&btc()), Some(milli(80)));
     }
 }
