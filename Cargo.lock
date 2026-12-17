@@ -1507,6 +1507,10 @@ dependencies = [
 [[package]]
 name = "parangsae-regime"
 version = "0.0.0"
+dependencies = [
+ "parangsae-core",
+ "proptest",
+]
 
 [[package]]
 name = "parangsae-risk"

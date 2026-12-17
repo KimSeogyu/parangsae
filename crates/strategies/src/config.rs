@@ -139,4 +139,38 @@ impl AggregationConfig {
     pub const fn max_target_ticks(&self) -> i64 {
         self.max_target_ticks
     }
+
+    /// Deterministic 64-bit FNV-1a configuration identifier bound into `decision_key`.
+    pub const fn config_id(&self) -> u64 {
+        const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+        let h = fnv1a_i64(FNV_OFFSET, self.entry_deadband_ticks);
+        let h = fnv1a_i64(h, self.exit_hysteresis_ticks);
+        let h = fnv1a_i64(h, self.rebalance_delta_ticks);
+        let h = fnv1a_u16(h, self.conflict_floor_bps);
+        let h = fnv1a_u8(h, self.min_active_families);
+        let h = fnv1a_i64(h, self.family_cap_ticks);
+        fnv1a_i64(h, self.max_target_ticks)
+    }
+}
+
+const fn fnv1a_u8(hash: u64, byte: u8) -> u64 {
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    (hash ^ (byte as u64)).wrapping_mul(FNV_PRIME)
+}
+
+const fn fnv1a_u16(hash: u64, value: u16) -> u64 {
+    let bytes = value.to_be_bytes();
+    let h = fnv1a_u8(hash, bytes[0]);
+    fnv1a_u8(h, bytes[1])
+}
+
+const fn fnv1a_i64(hash: u64, value: i64) -> u64 {
+    let bytes = value.to_be_bytes();
+    let mut h = hash;
+    let mut i = 0;
+    while i < 8 {
+        h = fnv1a_u8(h, bytes[i]);
+        i += 1;
+    }
+    h
 }

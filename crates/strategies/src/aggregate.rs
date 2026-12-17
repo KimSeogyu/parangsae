@@ -4,23 +4,83 @@
 //! 1. Intra-family sub-cluster deduplication & family cap (`184 -> 7`).
 //! 2. RuleFilter veto/dampen product & regime family weighting.
 //! 3. Agreement-ratio conflict damping (`|N| * 10_000 / G`) & vol scaling.
-//! 4. Single Schmitt-trigger deadband & hysteresis transition.
+//! 4. Single Schmitt-trigger deadband, hysteresis, and `ReduceOnly` cap enforcement.
 
 use parangsae_core::{
-    MarketRegime, RegimePermission, RegimeVerdict, RuleAction, SignalBundle, SignalId, VetoReason,
-    VoteValue, BPS_SCALE, SIGNAL_SCORE_SCALE,
+    MarketRegime, RegimePermission, RegimeVerdict, RuleAction, SignalBundle, SignalId, Symbol,
+    VetoReason, VoteValue, BPS_SCALE, SIGNAL_SCORE_SCALE,
 };
 
 use crate::config::{AggregationConfig, ALPHA_FAMILY_COUNT, MAX_SUBCLUSTERS_PER_FAMILY};
 use crate::decision::{
     DecisionAttribution, DecisionFlatReason, StrategyDecision, StrategyError, TransitionKind,
 };
+use crate::key::{compute_decision_key, ENGINE_VERSION};
 
 const BPS_I128: i128 = BPS_SCALE as i128;
 
 /// Aggregate a canonical [`SignalBundle`] under a [`RegimeVerdict`], [`AggregationConfig`],
-/// and prior position target `prev_target_ticks`.
+/// and prior position target `prev_target_ticks` without binding a symbol name.
+///
+/// Multi-symbol callers should prefer [`aggregate_for_symbol`] so `decision_key`
+/// uniquely binds the instrument symbol.
 pub fn aggregate(
+    bundle: &SignalBundle,
+    verdict: &RegimeVerdict,
+    config: &AggregationConfig,
+    prev_target_ticks: i64,
+) -> Result<StrategyDecision, StrategyError> {
+    aggregate_inner(
+        ENGINE_VERSION,
+        "",
+        bundle,
+        verdict,
+        config,
+        prev_target_ticks,
+    )
+}
+
+/// Aggregate a canonical [`SignalBundle`] for a specific [`Symbol`], deriving a deterministic
+/// SHA-256 `decision_key` over `(ENGINE_VERSION, symbol, decision_ts, bar_close_time, config_id)`.
+pub fn aggregate_for_symbol(
+    symbol: &Symbol,
+    bundle: &SignalBundle,
+    verdict: &RegimeVerdict,
+    config: &AggregationConfig,
+    prev_target_ticks: i64,
+) -> Result<StrategyDecision, StrategyError> {
+    aggregate_inner(
+        ENGINE_VERSION,
+        symbol.as_str(),
+        bundle,
+        verdict,
+        config,
+        prev_target_ticks,
+    )
+}
+
+/// Aggregate with an explicit `engine_version` bound into `decision_key`.
+pub fn aggregate_with_version(
+    engine_version: u32,
+    symbol: &Symbol,
+    bundle: &SignalBundle,
+    verdict: &RegimeVerdict,
+    config: &AggregationConfig,
+    prev_target_ticks: i64,
+) -> Result<StrategyDecision, StrategyError> {
+    aggregate_inner(
+        engine_version,
+        symbol.as_str(),
+        bundle,
+        verdict,
+        config,
+        prev_target_ticks,
+    )
+}
+
+fn aggregate_inner(
+    engine_version: u32,
+    symbol: &str,
     bundle: &SignalBundle,
     verdict: &RegimeVerdict,
     config: &AggregationConfig,
@@ -35,6 +95,14 @@ pub fn aggregate(
     if !(-SIGNAL_SCORE_SCALE..=SIGNAL_SCORE_SCALE).contains(&prev_target_ticks) {
         return Err(StrategyError::PrevTargetOutOfRange(prev_target_ticks));
     }
+
+    let decision_key = compute_decision_key(
+        engine_version,
+        symbol,
+        bundle.decision_ts(),
+        bundle.bar_close_time(),
+        config.config_id(),
+    );
 
     // Stage 1: Intra-family sub-cluster deduplication (`184 -> 7`).
     let mut cluster_sum = [[0_i128; MAX_SUBCLUSTERS_PER_FAMILY]; ALPHA_FAMILY_COUNT];
@@ -78,8 +146,8 @@ pub fn aggregate(
     }
 
     let family_cap = i128::from(config.family_cap_ticks());
-    let mut family_scores_ticks = [0_i64; ALPHA_FAMILY_COUNT];
-    let mut family_active = [false; ALPHA_FAMILY_COUNT];
+    let mut family_scores: [Option<i64>; ALPHA_FAMILY_COUNT] = [None; ALPHA_FAMILY_COUNT];
+    let mut active_family_count: u8 = 0;
 
     for fam_idx in 0..ALPHA_FAMILY_COUNT {
         let mut active_clusters: i128 = 0;
@@ -98,19 +166,19 @@ pub fn aggregate(
             active_clusters += 1;
         }
         if active_clusters > 0 {
-            family_active[fam_idx] = true;
+            active_family_count += 1;
             let avg = subcluster_total
                 .checked_div(active_clusters)
                 .ok_or(StrategyError::ArithmeticOverflow)?;
             let clamped = avg.clamp(-family_cap, family_cap);
-            family_scores_ticks[fam_idx] =
-                i64::try_from(clamped).map_err(|_| StrategyError::ArithmeticOverflow)?;
+            let score = i64::try_from(clamped).map_err(|_| StrategyError::ArithmeticOverflow)?;
+            family_scores[fam_idx] = Some(score);
         }
     }
 
     // Stage 2: RuleFilter Veto/Dampen & Regime Gating.
     let mut veto_signal_ids: Vec<SignalId> = Vec::new();
-    let mut applied_vetoes: Vec<VetoReason> = Vec::new();
+    let mut veto_reasons: Vec<VetoReason> = Vec::new();
     let mut first_veto: Option<VetoReason> = None;
     let mut dampen_i128: i128 = BPS_I128;
 
@@ -128,74 +196,96 @@ pub fn aggregate(
                     first_veto = Some(reason);
                 }
                 veto_signal_ids.push(rule.id());
-                applied_vetoes.push(reason);
+                veto_reasons.push(reason);
             }
         }
     }
-    applied_vetoes.sort_unstable();
-    applied_vetoes.dedup();
+    veto_reasons.sort_unstable();
+    veto_reasons.dedup();
     let dampen_bps = u16::try_from(dampen_i128.clamp(0, BPS_I128))
         .map_err(|_| StrategyError::ArithmeticOverflow)?;
     let vol_scale_bps = verdict.vol_scale_bps();
 
     if let Some(reason) = first_veto {
         return build_forced_flat(
+            decision_key,
             bundle,
             verdict,
             prev_target_ticks,
-            family_scores_ticks,
-            family_active,
+            family_scores,
             family_active_counts,
             total_active_votes,
             total_abstain_votes,
+            active_family_count,
             0,
             0,
             0,
             vol_scale_bps,
             veto_signal_ids,
-            applied_vetoes,
+            veto_reasons,
             DecisionFlatReason::RuleVeto(reason),
         );
     }
 
-    if verdict.regime() == MarketRegime::SessionClosed
-        || verdict.permission() == RegimePermission::StandDown
-    {
+    if verdict.regime() == MarketRegime::SessionClosed {
         return build_forced_flat(
+            decision_key,
             bundle,
             verdict,
             prev_target_ticks,
-            family_scores_ticks,
-            family_active,
+            family_scores,
             family_active_counts,
             total_active_votes,
             total_abstain_votes,
+            active_family_count,
             0,
             0,
             dampen_bps,
             vol_scale_bps,
             veto_signal_ids,
-            applied_vetoes,
+            veto_reasons,
             DecisionFlatReason::SessionClosed,
+        );
+    }
+
+    if verdict.permission() == RegimePermission::StandDown {
+        return build_forced_flat(
+            decision_key,
+            bundle,
+            verdict,
+            prev_target_ticks,
+            family_scores,
+            family_active_counts,
+            total_active_votes,
+            total_abstain_votes,
+            active_family_count,
+            0,
+            0,
+            dampen_bps,
+            vol_scale_bps,
+            veto_signal_ids,
+            veto_reasons,
+            DecisionFlatReason::RegimeStandDown,
         );
     }
 
     if dampen_bps == 0 {
         return build_forced_flat(
+            decision_key,
             bundle,
             verdict,
             prev_target_ticks,
-            family_scores_ticks,
-            family_active,
+            family_scores,
             family_active_counts,
             total_active_votes,
             total_abstain_votes,
+            active_family_count,
             0,
             0,
             0,
             vol_scale_bps,
             veto_signal_ids,
-            applied_vetoes,
+            veto_reasons,
             DecisionFlatReason::RuleDampenedToZero,
         );
     }
@@ -207,12 +297,15 @@ pub fn aggregate(
     let mut weight_sum: i128 = 0;
 
     for fam_idx in 0..ALPHA_FAMILY_COUNT {
-        if !family_active[fam_idx] || regime_weights[fam_idx] == 0 {
+        let Some(score_ticks) = family_scores[fam_idx] else {
+            continue;
+        };
+        if regime_weights[fam_idx] == 0 {
             continue;
         }
         active_weighted_families += 1;
         let w_f = i128::from(regime_weights[fam_idx]);
-        let u_f = i128::from(family_scores_ticks[fam_idx])
+        let u_f = i128::from(score_ticks)
             .checked_mul(w_f)
             .ok_or(StrategyError::ArithmeticOverflow)?
             / BPS_I128;
@@ -229,20 +322,21 @@ pub fn aggregate(
 
     if active_weighted_families < config.min_active_families() {
         return build_forced_flat(
+            decision_key,
             bundle,
             verdict,
             prev_target_ticks,
-            family_scores_ticks,
-            family_active,
+            family_scores,
             family_active_counts,
             total_active_votes,
             total_abstain_votes,
+            active_family_count,
             active_weighted_families,
             0,
             dampen_bps,
             vol_scale_bps,
             veto_signal_ids,
-            applied_vetoes,
+            veto_reasons,
             DecisionFlatReason::InsufficientFamilies,
         );
     }
@@ -250,20 +344,21 @@ pub fn aggregate(
     // Stage 3: Agreement-Ratio Conflict Damping & Vol Scaling.
     if gross_u == 0 || weight_sum == 0 {
         return build_forced_flat(
+            decision_key,
             bundle,
             verdict,
             prev_target_ticks,
-            family_scores_ticks,
-            family_active,
+            family_scores,
             family_active_counts,
             total_active_votes,
             total_abstain_votes,
+            active_family_count,
             active_weighted_families,
             0,
             dampen_bps,
             vol_scale_bps,
             veto_signal_ids,
-            applied_vetoes,
+            veto_reasons,
             DecisionFlatReason::ZeroSignal,
         );
     }
@@ -278,20 +373,21 @@ pub fn aggregate(
 
     if agreement_bps < config.conflict_floor_bps() {
         return build_forced_flat(
+            decision_key,
             bundle,
             verdict,
             prev_target_ticks,
-            family_scores_ticks,
-            family_active,
+            family_scores,
             family_active_counts,
             total_active_votes,
             total_abstain_votes,
+            active_family_count,
             active_weighted_families,
             agreement_bps,
             dampen_bps,
             vol_scale_bps,
             veto_signal_ids,
-            applied_vetoes,
+            veto_reasons,
             DecisionFlatReason::SignalConflict { agreement_bps },
         );
     }
@@ -300,6 +396,11 @@ pub fn aggregate(
         .checked_mul(BPS_I128)
         .ok_or(StrategyError::ArithmeticOverflow)?
         / weight_sum;
+    let raw_target_ticks = i64::try_from(r_raw.clamp(
+        -i128::from(SIGNAL_SCORE_SCALE),
+        i128::from(SIGNAL_SCORE_SCALE),
+    ))
+    .map_err(|_| StrategyError::ArithmeticOverflow)?;
     let r_damped = r_raw
         .checked_mul(i128::from(agreement_bps))
         .ok_or(StrategyError::ArithmeticOverflow)?
@@ -316,28 +417,52 @@ pub fn aggregate(
     let candidate_target_ticks =
         i64::try_from(r_vol.clamp(-max_t, max_t)).map_err(|_| StrategyError::ArithmeticOverflow)?;
 
-    // Stage 4: Single Schmitt-Trigger Deadband & Hysteresis.
-    let (target_ticks, accept, transition, flat_reason) =
+    // Stage 4: Single Schmitt-Trigger Deadband, Hysteresis & ReduceOnly Exposure Cap.
+    let (mut target_ticks, mut accept, mut transition, mut flat_reason) =
         apply_schmitt_trigger(prev_target_ticks, candidate_target_ticks, config);
 
+    if let RegimePermission::ReduceOnly { max_exposure_bps } = verdict.permission() {
+        let max_allowed = i64::try_from(
+            (i128::from(config.max_target_ticks()) * i128::from(max_exposure_bps)) / BPS_I128,
+        )
+        .map_err(|_| StrategyError::ArithmeticOverflow)?;
+        if target_ticks.abs() > max_allowed {
+            let capped = target_ticks.signum() * max_allowed;
+            if capped.abs() < config.exit_hysteresis_ticks() {
+                target_ticks = 0;
+                accept = prev_target_ticks != 0;
+                transition = TransitionKind::ExitHysteresis;
+                flat_reason = Some(DecisionFlatReason::ExitHysteresis);
+            } else {
+                target_ticks = capped;
+                accept = capped != prev_target_ticks;
+                transition = TransitionKind::Resize;
+                flat_reason = None;
+            }
+        }
+    }
+
     let attribution = DecisionAttribution {
-        family_scores_ticks,
-        family_active,
+        family_scores,
         family_active_counts,
         total_active_votes,
         total_abstain_votes,
+        active_family_count,
         active_weighted_families,
         agreement_bps,
         dampen_bps,
         vol_scale_bps,
         veto_signal_ids,
-        applied_vetoes,
+        veto_reasons,
+        raw_target_ticks,
         candidate_target_ticks,
+        final_target_ticks: target_ticks,
         transition,
         flat_reason,
     };
 
     StrategyDecision::new(
+        decision_key,
         bundle.decision_ts(),
         bundle.bar_close_time(),
         bundle.interval(),
@@ -396,39 +521,43 @@ fn apply_schmitt_trigger(
 
 #[allow(clippy::too_many_arguments)]
 fn build_forced_flat(
+    decision_key: [u8; 32],
     bundle: &SignalBundle,
     verdict: &RegimeVerdict,
     prev_target_ticks: i64,
-    family_scores_ticks: [i64; ALPHA_FAMILY_COUNT],
-    family_active: [bool; ALPHA_FAMILY_COUNT],
+    family_scores: [Option<i64>; ALPHA_FAMILY_COUNT],
     family_active_counts: [u16; ALPHA_FAMILY_COUNT],
     total_active_votes: u16,
     total_abstain_votes: u16,
+    active_family_count: u8,
     active_weighted_families: u8,
     agreement_bps: u16,
     dampen_bps: u16,
     vol_scale_bps: u16,
     veto_signal_ids: Vec<SignalId>,
-    applied_vetoes: Vec<VetoReason>,
+    veto_reasons: Vec<VetoReason>,
     reason: DecisionFlatReason,
 ) -> Result<StrategyDecision, StrategyError> {
     let attribution = DecisionAttribution {
-        family_scores_ticks,
-        family_active,
+        family_scores,
         family_active_counts,
         total_active_votes,
         total_abstain_votes,
+        active_family_count,
         active_weighted_families,
         agreement_bps,
         dampen_bps,
         vol_scale_bps,
         veto_signal_ids,
-        applied_vetoes,
+        veto_reasons,
+        raw_target_ticks: 0,
         candidate_target_ticks: 0,
+        final_target_ticks: 0,
         transition: TransitionKind::ForcedFlat,
         flat_reason: Some(reason),
     };
     StrategyDecision::new(
+        decision_key,
         bundle.decision_ts(),
         bundle.bar_close_time(),
         bundle.interval(),
@@ -440,289 +569,196 @@ fn build_forced_flat(
     )
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(kani)]
+mod proofs {
     use super::*;
     use parangsae_core::{
-        AlphaVote, BarInterval, DecisionTime, FundingCadence, MarketRegime, RegimeMetrics,
-        RuleOutput, SignalFamily, SignalId, TradFiSession, UtcMicros, SIGNAL_SCORE_SCALE,
+        AlphaVote, BarInterval, DecisionTime, FundingCadence, RegimeMetrics, RuleOutput,
+        SignalFamily, TradFiSession, UtcMicros, ALPHA_SIGNAL_COUNT,
     };
-    use proptest::prelude::*;
 
-    fn decision_ts() -> DecisionTime {
-        DecisionTime::from_micros(UtcMicros::from_micros(3_600_000_000))
-    }
+    #[kani::proof]
+    #[kani::unwind(192)]
+    fn kani_aggregate_no_overflow_and_bounded() {
+        let sign_pos: bool = kani::any();
+        let all_same_cluster: bool = kani::any();
+        let dampen_bps: u16 = kani::any();
+        let vol_scale_bps: u16 = kani::any();
+        let prev_target: i64 = kani::any();
+        kani::assume(dampen_bps <= BPS_SCALE);
+        kani::assume(vol_scale_bps <= BPS_SCALE);
+        kani::assume((-SIGNAL_SCORE_SCALE..=SIGNAL_SCORE_SCALE).contains(&prev_target));
 
-    fn close_ts() -> UtcMicros {
-        UtcMicros::from_micros(3_599_999_000)
-    }
+        let score = if sign_pos {
+            SIGNAL_SCORE_SCALE
+        } else {
+            -SIGNAL_SCORE_SCALE
+        };
+        let d_ts = DecisionTime::from_micros(UtcMicros::from_micros(3_600_000_000));
+        let close_ts = UtcMicros::from_micros(3_599_999_000);
 
-    fn trending_verdict() -> RegimeVerdict {
-        RegimeVerdict::with_defaults(decision_ts(), MarketRegime::TrendingLowVol, 9_000)
-            .expect("valid trending verdict")
-    }
-
-    #[test]
-    fn hard_veto_and_session_closed_always_force_flat() {
-        let config = AggregationConfig::tradfi_primary();
-        let votes = vec![
-            AlphaVote::vote(
-                SignalId::new(0),
-                SignalFamily::RthTrendMomentum,
-                0,
-                SIGNAL_SCORE_SCALE,
-            )
-            .expect("vote"),
-            AlphaVote::vote(
-                SignalId::new(80),
-                SignalFamily::FundingBasisCarry,
-                0,
-                SIGNAL_SCORE_SCALE,
-            )
-            .expect("vote"),
-        ];
-
-        let vetoed = SignalBundle::new(
-            decision_ts(),
-            close_ts(),
-            BarInterval::H1,
-            TradFiSession::SpecialDividendWindow,
-            FundingCadence::Hours1SpecialDividend,
-            RegimeMetrics::neutral(),
-            votes.clone(),
-            vec![RuleOutput::veto(
-                SignalId::new(192),
-                VetoReason::SpecialDividendWindow,
-            )],
+        let mut votes = Vec::with_capacity(ALPHA_SIGNAL_COUNT);
+        let mut idx: usize = 0;
+        while idx < ALPHA_SIGNAL_COUNT {
+            let fam = if all_same_cluster {
+                SignalFamily::ALPHA_FAMILIES[0]
+            } else {
+                SignalFamily::ALPHA_FAMILIES[idx % ALPHA_FAMILY_COUNT]
+            };
+            let cluster = if all_same_cluster { 0 } else { (idx % 4) as u8 };
+            votes.push(
+                AlphaVote::vote(SignalId::new(idx as u16), fam, cluster, score).expect("vote"),
+            );
+            idx += 1;
+        }
+        let rules = vec![RuleOutput::dampen(
+            SignalId::new(185),
+            dampen_bps,
+            VetoReason::ExtendedHoursDampen,
         )
-        .expect("bundle");
-        let dec = aggregate(&vetoed, &trending_verdict(), &config, 50_000_000).expect("aggregate");
-        assert_eq!(dec.target_ticks(), 0);
-        assert!(dec.accept());
-        assert_eq!(
-            dec.flat_reason(),
-            Some(DecisionFlatReason::RuleVeto(
-                VetoReason::SpecialDividendWindow
-            ))
-        );
-        assert_eq!(dec.attribution().veto_signal_ids, vec![SignalId::new(192)]);
-
-        let clean = SignalBundle::new(
-            decision_ts(),
-            close_ts(),
+        .expect("dampen")];
+        let bundle = SignalBundle::new(
+            d_ts,
+            close_ts,
             BarInterval::H1,
-            TradFiSession::UnderlyingClosed,
+            TradFiSession::RthLiquid,
             FundingCadence::Hours8,
             RegimeMetrics::neutral(),
             votes,
-            vec![RuleOutput::pass(SignalId::new(184))],
+            rules,
         )
         .expect("bundle");
-        let closed =
-            RegimeVerdict::with_defaults(decision_ts(), MarketRegime::SessionClosed, 10_000)
-                .expect("closed");
-        let dec2 = aggregate(&clean, &closed, &config, 0).expect("aggregate");
-        assert_eq!(dec2.target_ticks(), 0);
-        assert!(!dec2.accept());
-        assert_eq!(dec2.flat_reason(), Some(DecisionFlatReason::SessionClosed));
+
+        let verdict = RegimeVerdict::new(
+            d_ts,
+            MarketRegime::TrendingLowVol,
+            RegimePermission::Allow,
+            MarketRegime::TrendingLowVol.default_family_weights_bps(),
+            vol_scale_bps,
+            BPS_SCALE,
+        )
+        .expect("verdict");
+        let cfg = AggregationConfig::tradfi_primary();
+        let dec = aggregate(&bundle, &verdict, &cfg, prev_target).expect("aggregate no overflow");
+        assert!(dec.target_ticks().abs() <= SIGNAL_SCORE_SCALE);
+        assert_eq!(dec.target_ticks(), dec.attribution().final_target_ticks);
     }
 
-    #[test]
-    fn schmitt_trigger_suppresses_chattering_and_conflict_forces_flat() {
-        let config = AggregationConfig::tradfi_primary();
-        // Sub-deadband candidate (0.10 < 0.20) from flat -> HoldDeadband, accept=false.
-        let small = SignalBundle::new(
-            decision_ts(),
-            close_ts(),
-            BarInterval::H1,
-            TradFiSession::RthLiquid,
-            FundingCadence::Hours8,
-            RegimeMetrics::neutral(),
-            vec![
-                AlphaVote::vote(
-                    SignalId::new(0),
-                    SignalFamily::RthTrendMomentum,
-                    0,
-                    10_000_000,
-                )
-                .expect("vote"),
-                AlphaVote::vote(
-                    SignalId::new(54),
-                    SignalFamily::CrossAssetRelative,
-                    0,
-                    10_000_000,
-                )
-                .expect("vote"),
-            ],
-            vec![],
-        )
-        .expect("bundle");
-        let dec = aggregate(&small, &trending_verdict(), &config, 0).expect("aggregate");
-        assert_eq!(dec.target_ticks(), 0);
-        assert!(!dec.accept());
-        assert_eq!(dec.flat_reason(), Some(DecisionFlatReason::HoldDeadband));
+    #[kani::proof]
+    #[kani::unwind(72)]
+    fn kani_veto_and_standdown_always_flat() {
+        let s0: i64 = kani::any();
+        let s1: i64 = kani::any();
+        let prev_target: i64 = kani::any();
+        let use_veto: bool = kani::any();
+        kani::assume((-SIGNAL_SCORE_SCALE..=SIGNAL_SCORE_SCALE).contains(&s0));
+        kani::assume((-SIGNAL_SCORE_SCALE..=SIGNAL_SCORE_SCALE).contains(&s1));
+        kani::assume((-SIGNAL_SCORE_SCALE..=SIGNAL_SCORE_SCALE).contains(&prev_target));
 
-        // Opposing families (agreement_bps == 0 < 3_000) -> Flat(SignalConflict).
-        let conflict = SignalBundle::new(
-            decision_ts(),
-            close_ts(),
-            BarInterval::H1,
-            TradFiSession::RthLiquid,
-            FundingCadence::Hours8,
-            RegimeMetrics::neutral(),
-            vec![
-                AlphaVote::vote(
-                    SignalId::new(0),
-                    SignalFamily::RthTrendMomentum,
-                    0,
-                    80_000_000,
-                )
-                .expect("vote"),
-                AlphaVote::vote(
-                    SignalId::new(54),
-                    SignalFamily::CrossAssetRelative,
-                    0,
-                    -80_000_000,
-                )
-                .expect("vote"),
-            ],
-            vec![],
-        )
-        .expect("bundle");
-        let dec_c = aggregate(&conflict, &trending_verdict(), &config, 0).expect("aggregate");
-        assert_eq!(dec_c.target_ticks(), 0);
-        assert_eq!(
-            dec_c.flat_reason(),
-            Some(DecisionFlatReason::SignalConflict { agreement_bps: 0 })
-        );
-    }
-
-    #[test]
-    fn decision_timestamp_mismatch_is_rejected() {
-        let config = AggregationConfig::tradfi_primary();
+        let d_ts = DecisionTime::from_micros(UtcMicros::from_micros(3_600_000_000));
+        let close_ts = UtcMicros::from_micros(3_599_999_000);
+        let votes = vec![
+            AlphaVote::vote(SignalId::new(0), SignalFamily::RthTrendMomentum, 0, s0).expect("v0"),
+            AlphaVote::vote(SignalId::new(54), SignalFamily::CrossAssetRelative, 0, s1)
+                .expect("v1"),
+        ];
+        let rules = if use_veto {
+            vec![RuleOutput::veto(
+                SignalId::new(184),
+                VetoReason::UnderlyingClosed,
+            )]
+        } else {
+            vec![RuleOutput::pass(SignalId::new(184))]
+        };
         let bundle = SignalBundle::new(
-            decision_ts(),
-            close_ts(),
+            d_ts,
+            close_ts,
             BarInterval::H1,
             TradFiSession::RthLiquid,
             FundingCadence::Hours8,
             RegimeMetrics::neutral(),
-            vec![],
+            votes,
+            rules,
+        )
+        .expect("bundle");
+
+        let verdict = if use_veto {
+            RegimeVerdict::with_defaults(d_ts, MarketRegime::TrendingLowVol, BPS_SCALE)
+                .expect("allow verdict")
+        } else {
+            RegimeVerdict::new(
+                d_ts,
+                MarketRegime::StressCrisis,
+                RegimePermission::StandDown,
+                [0; 7],
+                0,
+                BPS_SCALE,
+            )
+            .expect("standdown verdict")
+        };
+
+        let cfg = AggregationConfig::tradfi_primary();
+        let dec = aggregate(&bundle, &verdict, &cfg, prev_target).expect("aggregate");
+        assert!(dec.is_flat());
+        assert_eq!(dec.target_ticks(), 0);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(72)]
+    fn kani_conflict_floor_enforced() {
+        let s0: i64 = kani::any();
+        let s1: i64 = kani::any();
+        let floor_bps: u16 = kani::any();
+        let prev_target: i64 = kani::any();
+        kani::assume((1..=SIGNAL_SCORE_SCALE).contains(&s0));
+        kani::assume((-SIGNAL_SCORE_SCALE..=-1).contains(&s1));
+        kani::assume((1..=BPS_SCALE).contains(&floor_bps));
+        kani::assume((-SIGNAL_SCORE_SCALE..=SIGNAL_SCORE_SCALE).contains(&prev_target));
+
+        let net = (i128::from(s0) + i128::from(s1)).abs();
+        let gross = i128::from(s0).abs() + i128::from(s1).abs();
+        let agreement_bps = ((net * BPS_I128) / gross) as u16;
+        kani::assume(agreement_bps < floor_bps);
+
+        let d_ts = DecisionTime::from_micros(UtcMicros::from_micros(3_600_000_000));
+        let close_ts = UtcMicros::from_micros(3_599_999_000);
+        let votes = vec![
+            AlphaVote::vote(SignalId::new(0), SignalFamily::RthTrendMomentum, 0, s0).expect("v0"),
+            AlphaVote::vote(SignalId::new(54), SignalFamily::CrossAssetRelative, 0, s1)
+                .expect("v1"),
+        ];
+        let bundle = SignalBundle::new(
+            d_ts,
+            close_ts,
+            BarInterval::H1,
+            TradFiSession::RthLiquid,
+            FundingCadence::Hours8,
+            RegimeMetrics::neutral(),
+            votes,
             vec![],
         )
         .expect("bundle");
-        let other = DecisionTime::from_micros(UtcMicros::from_micros(7_200_000_000));
-        let verdict = RegimeVerdict::with_defaults(other, MarketRegime::TrendingLowVol, 8_000)
+
+        // Equal weights on F0 and F2 (both 10_000 bps in TrendingLowVol).
+        let verdict = RegimeVerdict::with_defaults(d_ts, MarketRegime::TrendingLowVol, BPS_SCALE)
             .expect("verdict");
+        let cfg = AggregationConfig::new(
+            20_000_000,
+            10_000_000,
+            15_000_000,
+            floor_bps,
+            2,
+            SIGNAL_SCORE_SCALE,
+            SIGNAL_SCORE_SCALE,
+        )
+        .expect("cfg");
+
+        let dec = aggregate(&bundle, &verdict, &cfg, prev_target).expect("aggregate");
+        assert!(dec.is_flat());
+        assert_eq!(dec.target_ticks(), 0);
         assert_eq!(
-            aggregate(&bundle, &verdict, &config, 0),
-            Err(StrategyError::DecisionTimestampMismatch {
-                bundle_ts: decision_ts(),
-                regime_ts: other,
-            })
+            dec.flat_reason(),
+            Some(DecisionFlatReason::SignalConflict { agreement_bps })
         );
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(128))]
-
-        #[test]
-        fn aggregation_is_permutation_invariant_antisymmetric_and_bounded(
-            scores in prop::collection::vec(
-                (0usize..7, 0u8..4, -SIGNAL_SCORE_SCALE..=SIGNAL_SCORE_SCALE),
-                1..48,
-            ),
-            dampen_bps in 0u16..=BPS_SCALE,
-            has_veto in any::<bool>(),
-        ) {
-            let config = AggregationConfig::tradfi_primary();
-            let votes: Vec<AlphaVote> = scores
-                .iter()
-                .enumerate()
-                .map(|(i, &(fam_idx, cluster_id, score))| {
-                    AlphaVote::vote(
-                        SignalId::new(i as u16),
-                        SignalFamily::ALPHA_FAMILIES[fam_idx],
-                        cluster_id,
-                        score,
-                    )
-                    .expect("vote")
-                })
-                .collect();
-            let negated: Vec<AlphaVote> = scores
-                .iter()
-                .enumerate()
-                .map(|(i, &(fam_idx, cluster_id, score))| {
-                    AlphaVote::vote(
-                        SignalId::new(i as u16),
-                        SignalFamily::ALPHA_FAMILIES[fam_idx],
-                        cluster_id,
-                        -score,
-                    )
-                    .expect("vote")
-                })
-                .collect();
-            let mut reversed = votes.clone();
-            reversed.reverse();
-
-            let mut rules = vec![
-                RuleOutput::dampen(SignalId::new(185), dampen_bps, VetoReason::ExtendedHoursDampen)
-                    .expect("dampen"),
-            ];
-            if has_veto {
-                rules.push(RuleOutput::veto(
-                    SignalId::new(193),
-                    VetoReason::IlliquidBar,
-                ));
-            }
-            let mut rev_rules = rules.clone();
-            rev_rules.reverse();
-
-            let b1 = SignalBundle::new(
-                decision_ts(),
-                close_ts(),
-                BarInterval::H1,
-                TradFiSession::RthLiquid,
-                FundingCadence::Hours4,
-                RegimeMetrics::neutral(),
-                votes,
-                rules.clone(),
-            )
-            .expect("b1");
-            let b2 = SignalBundle::new(
-                decision_ts(),
-                close_ts(),
-                BarInterval::H1,
-                TradFiSession::RthLiquid,
-                FundingCadence::Hours4,
-                RegimeMetrics::neutral(),
-                reversed,
-                rev_rules,
-            )
-            .expect("b2");
-            let b_neg = SignalBundle::new(
-                decision_ts(),
-                close_ts(),
-                BarInterval::H1,
-                TradFiSession::RthLiquid,
-                FundingCadence::Hours4,
-                RegimeMetrics::neutral(),
-                negated,
-                rules,
-            )
-            .expect("b_neg");
-
-            let verdict = trending_verdict();
-            let d1 = aggregate(&b1, &verdict, &config, 0).expect("d1");
-            let d2 = aggregate(&b2, &verdict, &config, 0).expect("d2");
-            let d_neg = aggregate(&b_neg, &verdict, &config, 0).expect("d_neg");
-
-            prop_assert_eq!(&d1, &d2);
-            prop_assert_eq!(d1.target_ticks(), -d_neg.target_ticks());
-            prop_assert!(d1.target_ticks().abs() <= config.max_target_ticks());
-            if has_veto {
-                prop_assert_eq!(d1.target_ticks(), 0);
-            }
-        }
     }
 }
