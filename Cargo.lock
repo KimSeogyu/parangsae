@@ -1538,6 +1538,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "parangsae-strategies"
+version = "0.0.0"
+dependencies = [
+ "parangsae-core",
+ "parangsae-regime",
+ "parangsae-signals",
+ "proptest",
+]
+
+[[package]]
 name = "parquet"
 version = "60.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

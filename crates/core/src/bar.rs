@@ -1,24 +1,55 @@
-//! Resampled UTC bars. The tape reader is the only producer.
+//! Resampled UTC bars. The tape reader and resampler are the producers.
 //!
 //! `available_ts` is not a field. It lives on the enclosing observation and is
 //! the last 1-minute bar's availability, which equals `close_time + 1 ms`.
 
-use crate::fixed::Price;
-use crate::time::{UtcMicros, MICROS_PER_MILLIS};
+use crate::fixed::{Notional, Price, Qty};
+use crate::time::{Interval, UtcMicros, MICROS_PER_MILLIS};
 use std::fmt;
 
 /// Width of one resampled bar. Opens are aligned to the UTC epoch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BarInterval {
+    M1,
+    M5,
+    M15,
     H1,
     H4,
+    D1,
 }
 
 impl BarInterval {
     pub const fn micros(self) -> i64 {
         match self {
+            Self::M1 => 60_000_000,
+            Self::M5 => 300_000_000,
+            Self::M15 => 900_000_000,
             Self::H1 => 3_600_000_000,
             Self::H4 => 14_400_000_000,
+            Self::D1 => 86_400_000_000,
+        }
+    }
+
+    pub const fn as_interval(self) -> Interval {
+        match self {
+            Self::M1 => Interval::ONE_MINUTE,
+            Self::M5 => Interval::FIVE_MINUTES,
+            Self::M15 => Interval::FIFTEEN_MINUTES,
+            Self::H1 => Interval::ONE_HOUR,
+            Self::H4 => Interval::FOUR_HOURS,
+            Self::D1 => Interval::ONE_DAY,
+        }
+    }
+
+    pub const fn from_interval(interval: Interval) -> Option<Self> {
+        match interval.micros() {
+            60_000_000 => Some(Self::M1),
+            300_000_000 => Some(Self::M5),
+            900_000_000 => Some(Self::M15),
+            3_600_000_000 => Some(Self::H1),
+            14_400_000_000 => Some(Self::H4),
+            86_400_000_000 => Some(Self::D1),
+            _ => None,
         }
     }
 }
@@ -26,14 +57,23 @@ impl BarInterval {
 impl fmt::Display for BarInterval {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::M1 => write!(f, "1m"),
+            Self::M5 => write!(f, "5m"),
+            Self::M15 => write!(f, "15m"),
             Self::H1 => write!(f, "1h"),
             Self::H4 => write!(f, "4h"),
+            Self::D1 => write!(f, "1d"),
         }
     }
 }
 
-/// One closed OHLC bar. Fields stay private so a value only exists when the
-/// grid and the price order have been checked.
+/// Alias for [`ResampledBar`] representing a closed market OHLCV + flow bar.
+pub type MarketBar = ResampledBar;
+
+/// One closed OHLCV bar with optional quote-flow breakdown.
+///
+/// Fields stay private so a value only exists when the grid, price order,
+/// close time, and quote-volume bounds have been checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ResampledBar {
     open_time: UtcMicros,
@@ -42,6 +82,10 @@ pub struct ResampledBar {
     high: Price,
     low: Price,
     close: Price,
+    volume: Qty,
+    count: u64,
+    quote_volume: Option<Notional>,
+    taker_buy_quote_volume: Option<Notional>,
 }
 
 impl ResampledBar {
@@ -52,6 +96,33 @@ impl ResampledBar {
         high: Price,
         low: Price,
         close: Price,
+    ) -> Result<Self, BarError> {
+        Self::new_with_flow(
+            open_time,
+            interval,
+            open,
+            high,
+            low,
+            close,
+            Qty::ZERO,
+            0,
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_flow(
+        open_time: UtcMicros,
+        interval: BarInterval,
+        open: Price,
+        high: Price,
+        low: Price,
+        close: Price,
+        volume: Qty,
+        count: u64,
+        quote_volume: Option<Notional>,
+        taker_buy_quote_volume: Option<Notional>,
     ) -> Result<Self, BarError> {
         if open_time.micros() % interval.micros() != 0 {
             return Err(BarError::Misaligned);
@@ -64,6 +135,7 @@ impl ResampledBar {
         if close_of(open_time, interval).is_none() {
             return Err(BarError::Overflow);
         }
+        validate_flow(quote_volume, taker_buy_quote_volume)?;
         Ok(Self {
             open_time,
             interval,
@@ -71,6 +143,27 @@ impl ResampledBar {
             high,
             low,
             close,
+            volume,
+            count,
+            quote_volume,
+            taker_buy_quote_volume,
+        })
+    }
+
+    pub fn with_flow(
+        self,
+        volume: Qty,
+        count: u64,
+        quote_volume: Option<Notional>,
+        taker_buy_quote_volume: Option<Notional>,
+    ) -> Result<Self, BarError> {
+        validate_flow(quote_volume, taker_buy_quote_volume)?;
+        Ok(Self {
+            volume,
+            count,
+            quote_volume,
+            taker_buy_quote_volume,
+            ..self
         })
     }
 
@@ -86,7 +179,7 @@ impl ResampledBar {
     pub fn close_time(self) -> UtcMicros {
         match close_of(self.open_time, self.interval) {
             Some(close) => close,
-            None => unreachable!("close_time checked in ResampledBar::new"),
+            None => unreachable!("close_time checked in ResampledBar::new_with_flow"),
         }
     }
 
@@ -105,6 +198,35 @@ impl ResampledBar {
     pub const fn close(self) -> Price {
         self.close
     }
+
+    pub const fn volume(self) -> Qty {
+        self.volume
+    }
+
+    pub const fn count(self) -> u64 {
+        self.count
+    }
+
+    pub const fn quote_volume(self) -> Option<Notional> {
+        self.quote_volume
+    }
+
+    pub const fn taker_buy_quote_volume(self) -> Option<Notional> {
+        self.taker_buy_quote_volume
+    }
+}
+
+fn validate_flow(
+    quote_volume: Option<Notional>,
+    taker_buy_quote_volume: Option<Notional>,
+) -> Result<(), BarError> {
+    match (quote_volume, taker_buy_quote_volume) {
+        (None, Some(_)) => Err(BarError::TakerVolumeWithoutQuoteVolume),
+        (Some(total), Some(taker_buy)) if taker_buy > total => {
+            Err(BarError::TakerVolumeExceedsTotal)
+        }
+        _ => Ok(()),
+    }
 }
 
 fn close_of(open_time: UtcMicros, interval: BarInterval) -> Option<UtcMicros> {
@@ -118,6 +240,8 @@ pub enum BarError {
     Misaligned,
     OhlcOrder,
     Overflow,
+    TakerVolumeExceedsTotal,
+    TakerVolumeWithoutQuoteVolume,
 }
 
 impl fmt::Display for BarError {
@@ -126,6 +250,12 @@ impl fmt::Display for BarError {
             Self::Misaligned => write!(f, "bar open is not aligned to the interval"),
             Self::OhlcOrder => write!(f, "bar OHLC order is invalid"),
             Self::Overflow => write!(f, "bar close time overflowed"),
+            Self::TakerVolumeExceedsTotal => {
+                write!(f, "taker buy quote volume exceeds total quote volume")
+            }
+            Self::TakerVolumeWithoutQuoteVolume => {
+                write!(f, "taker buy quote volume requires total quote volume")
+            }
         }
     }
 }
@@ -157,6 +287,89 @@ mod tests {
         let bar = flat(0, BarInterval::H1, 1).unwrap();
         assert_eq!(bar.close_time().micros(), 3_600_000_000 - 1_000);
         assert_eq!(bar.interval(), BarInterval::H1);
+        assert_eq!(bar.volume(), Qty::ZERO);
+        assert_eq!(bar.count(), 0);
+        assert_eq!(bar.quote_volume(), None);
+        assert_eq!(bar.taker_buy_quote_volume(), None);
+    }
+
+    #[test]
+    fn all_bar_intervals_roundtrip_micros_and_display() {
+        let cases = [
+            (BarInterval::M1, 60_000_000_i64, "1m"),
+            (BarInterval::M5, 300_000_000, "5m"),
+            (BarInterval::M15, 900_000_000, "15m"),
+            (BarInterval::H1, 3_600_000_000, "1h"),
+            (BarInterval::H4, 14_400_000_000, "4h"),
+            (BarInterval::D1, 86_400_000_000, "1d"),
+        ];
+        for (interval, expected_us, label) in cases {
+            assert_eq!(interval.micros(), expected_us);
+            assert_eq!(
+                BarInterval::from_interval(interval.as_interval()),
+                Some(interval)
+            );
+            assert_eq!(interval.to_string(), label);
+            let bar = flat(expected_us, interval, 100).unwrap();
+            assert_eq!(bar.close_time().micros(), 2 * expected_us - 1_000);
+        }
+    }
+
+    #[test]
+    fn flow_bounds_reject_invalid_taker_quote_volume() {
+        let open = UtcMicros::from_micros(0);
+        let qv = Notional::from_ticks(1_000).unwrap();
+        let over = Notional::from_ticks(1_001).unwrap();
+        let half = Notional::from_ticks(500).unwrap();
+
+        assert_eq!(
+            ResampledBar::new_with_flow(
+                open,
+                BarInterval::M5,
+                px(10),
+                px(12),
+                px(9),
+                px(11),
+                Qty::from_ticks(20).unwrap(),
+                7,
+                Some(qv),
+                Some(over),
+            ),
+            Err(BarError::TakerVolumeExceedsTotal)
+        );
+        assert_eq!(
+            ResampledBar::new_with_flow(
+                open,
+                BarInterval::M5,
+                px(10),
+                px(12),
+                px(9),
+                px(11),
+                Qty::from_ticks(20).unwrap(),
+                7,
+                None,
+                Some(half),
+            ),
+            Err(BarError::TakerVolumeWithoutQuoteVolume)
+        );
+
+        let bar = ResampledBar::new_with_flow(
+            open,
+            BarInterval::M5,
+            px(10),
+            px(12),
+            px(9),
+            px(11),
+            Qty::from_ticks(20).unwrap(),
+            7,
+            Some(qv),
+            Some(half),
+        )
+        .unwrap();
+        assert_eq!(bar.volume().ticks(), 20);
+        assert_eq!(bar.count(), 7);
+        assert_eq!(bar.quote_volume(), Some(qv));
+        assert_eq!(bar.taker_buy_quote_volume(), Some(half));
     }
 
     #[test]
@@ -224,9 +437,16 @@ mod tests {
             close_px in 0i64..1_000_000_000,
             high_extra in 0i64..10_000,
             low_cut in 0i64..10_000,
-            h4 in any::<bool>(),
+            kind in 0u8..6,
         ) {
-            let interval = if h4 { BarInterval::H4 } else { BarInterval::H1 };
+            let interval = match kind {
+                0 => BarInterval::M1,
+                1 => BarInterval::M5,
+                2 => BarInterval::M15,
+                3 => BarInterval::H1,
+                4 => BarInterval::H4,
+                _ => BarInterval::D1,
+            };
             let open_us = steps * interval.micros();
             let low_ticks = open_px.min(close_px).saturating_sub(low_cut);
             let high_ticks = open_px.max(close_px).saturating_add(high_extra);
@@ -246,8 +466,15 @@ mod tests {
         }
 
         #[test]
-        fn unaligned_opens_are_misaligned(open in 1i64..5_000_000_000_000i64, h4 in any::<bool>()) {
-            let interval = if h4 { BarInterval::H4 } else { BarInterval::H1 };
+        fn unaligned_opens_are_misaligned(open in 1i64..5_000_000_000_000i64, kind in 0u8..6) {
+            let interval = match kind {
+                0 => BarInterval::M1,
+                1 => BarInterval::M5,
+                2 => BarInterval::M15,
+                3 => BarInterval::H1,
+                4 => BarInterval::H4,
+                _ => BarInterval::D1,
+            };
             prop_assume!(open % interval.micros() != 0);
             prop_assert_eq!(flat(open, interval, 1), Err(BarError::Misaligned));
         }

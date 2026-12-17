@@ -67,6 +67,14 @@ pub struct Causal<'a, T> {
     value: &'a T,
 }
 
+impl<T> Clone for Causal<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Causal<'_, T> {}
+
 impl<'a, T> Causal<'a, T> {
     pub const fn available_ts(&self) -> AvailableTs {
         self.available_ts

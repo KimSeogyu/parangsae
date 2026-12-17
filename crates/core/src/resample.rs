@@ -1,7 +1,7 @@
-//! Resample a contiguous 1m grid into one 1h or 4h bar.
+//! Resample a contiguous 1m grid into a supported [`BarInterval`] bar.
 //!
 //! A missing minute is [`ResampleError::Gap`]. The constructor never emits a
-//! partial bar. 4h bars open at 00:00, 04:00, 08:00, 12:00, 16:00, or 20:00 UTC.
+//! partial bar. Supported intervals are `1m`, `5m`, `15m`, `1h`, `4h`, and `1d`.
 
 use std::fmt;
 
@@ -68,8 +68,8 @@ impl fmt::Display for ResampleError {
             Self::Misaligned { open_time } => {
                 write!(f, "resample open {open_time} is not on the interval grid")
             }
-            Self::Interval => write!(f, "resample interval is not 1h or 4h"),
-            Self::Overflow => write!(f, "resample volume overflow"),
+            Self::Interval => write!(f, "resample interval is not a supported BarInterval"),
+            Self::Overflow => write!(f, "resample volume or count overflow"),
             Self::Available { expected, got } => {
                 write!(f, "resample available {got} is not {expected}")
             }
@@ -89,12 +89,11 @@ impl ResampledBar {
     /// Fold exactly one interval of consecutive 1m bars.
     ///
     /// OHLC is the first open, the max high, the min low, and the last close.
-    /// Volume is a checked sum. `close_time` is `open + interval - 1ms`.
+    /// Volume and trade count are checked sums preserved on the emitted bar.
+    /// `close_time` is `open + interval - 1ms`.
     /// Every minute must be available at its own open + 1m before folding.
     pub fn from_minutes(minutes: &[Bar], interval: Interval) -> Result<Self, ResampleError> {
-        if interval != Interval::ONE_HOUR && interval != Interval::FOUR_HOURS {
-            return Err(ResampleError::Interval);
-        }
+        let bar_interval = BarInterval::from_interval(interval).ok_or(ResampleError::Interval)?;
         let minute = Interval::ONE_MINUTE.micros();
         let width =
             usize::try_from(interval.micros() / minute).map_err(|_| ResampleError::Overflow)?;
@@ -130,7 +129,8 @@ impl ResampledBar {
         }
         let mut high = minutes[0].high.ticks();
         let mut low = minutes[0].low.ticks();
-        let mut volume: i64 = 0;
+        let mut volume_ticks: i64 = 0;
+        let mut trade_count: u64 = 0;
         for bar in minutes {
             let expected = bar
                 .open_time
@@ -160,30 +160,36 @@ impl ResampledBar {
             }
             high = high.max(bar.high.ticks());
             low = low.min(bar.low.ticks());
-            volume = volume
+            volume_ticks = volume_ticks
                 .checked_add(bar.volume.ticks())
                 .ok_or(ResampleError::Overflow)?;
+            let bar_count = u64::try_from(bar.count).map_err(|_| ResampleError::Overflow)?;
+            trade_count = trade_count
+                .checked_add(bar_count)
+                .ok_or(ResampleError::Overflow)?;
         }
-        let _ = volume;
+        let volume = Qty::from_ticks(volume_ticks).map_err(|_| ResampleError::Overflow)?;
         let last = minutes[minutes.len() - 1];
-        let bar_interval = match interval {
-            Interval::ONE_HOUR => BarInterval::H1,
-            Interval::FOUR_HOURS => BarInterval::H4,
-            _ => return Err(ResampleError::Interval),
-        };
         let high = Price::from_ticks(high).map_err(|_| ResampleError::Overflow)?;
         let low = Price::from_ticks(low).map_err(|_| ResampleError::Overflow)?;
-        let built = ResampledBar::new(
+        let built = ResampledBar::new_with_flow(
             open_time,
             bar_interval,
             minutes[0].open,
             high,
             low,
             last.close,
+            volume,
+            trade_count,
+            None,
+            None,
         )
         .map_err(|err| match err {
             BarError::Misaligned => ResampleError::Misaligned { open_time },
-            BarError::OhlcOrder | BarError::Overflow => ResampleError::Overflow,
+            BarError::OhlcOrder
+            | BarError::Overflow
+            | BarError::TakerVolumeExceedsTotal
+            | BarError::TakerVolumeWithoutQuoteVolume => ResampleError::Overflow,
         })?;
         let expected = built
             .close_time()
@@ -200,12 +206,12 @@ impl ResampledBar {
 }
 
 /// Fold a whole 1m window. The length must be a multiple of the interval.
-/// An empty window is an empty series. A trailing partial hour is a gap.
+/// An empty window is an empty series. A trailing partial interval is a gap.
 pub fn resample_series(
     minutes: &[Bar],
     interval: Interval,
 ) -> Result<Vec<ResampledBar>, ResampleError> {
-    if interval != Interval::ONE_HOUR && interval != Interval::FOUR_HOURS {
+    if BarInterval::from_interval(interval).is_none() {
         return Err(ResampleError::Interval);
     }
     if minutes.is_empty() {
