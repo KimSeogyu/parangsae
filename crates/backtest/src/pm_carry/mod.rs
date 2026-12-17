@@ -39,9 +39,10 @@ pub use metrics::{
     build_report, trial_count_total, PmBacktestReport, PmGateFailure, PmGatePolicy, PmGateVerdict,
 };
 pub use paper::{
-    parse_book_tickers, parse_funding_history, parse_premium_index, parse_server_time_ms,
-    verify_passing_report_json, EntryBlockReason, LiveMarkFunding, LiveQuote, PaperStatusSnapshot,
-    PaperSymbolStatus, PaperTickOutcome, PmPaperConfig, PmPaperSession, StrategyProvenance,
+    default_paper_rule, default_ts_pm2_r2_whitelist, parse_book_tickers, parse_funding_history,
+    parse_premium_index, parse_server_time_ms, verify_passing_report_json, EntryBlockReason,
+    LiveMarkFunding, LiveQuote, PaperStatusSnapshot, PaperSymbolStatus, PaperTickOutcome,
+    PmPaperConfig, PmPaperSession, StrategyProvenance,
 };
 pub use sim::{
     run_pm_carry, ExitReason, PmAction, PmCostModel, PmDay, PmDecision, PmFill, PmLeg, PmSimConfig,

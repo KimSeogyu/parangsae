@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 
 use parangsae_backtest::pm_carry::PmCarryStrategyConfig;
-use parangsae_core::Symbol;
+use parangsae_core::{FundingExitPredicate, Symbol};
 use parangsae_sim::Cash;
 
 use crate::common::{set_once, take_value};
@@ -48,6 +48,8 @@ pub struct PmCommonRaw {
     exit_persistence: Option<String>,
     min_hold_hours: Option<String>,
     min_entry_basis_bps: Option<String>,
+    exit_predicate: Option<String>,
+    max_symbol_weight_bps: Option<String>,
 }
 
 /// Caller-specific defaults and error phrasing for shared PM1 flags.
@@ -79,6 +81,8 @@ impl PmCommonRaw {
             "--exit-persistence" => &mut self.exit_persistence,
             "--min-hold-hours" => &mut self.min_hold_hours,
             "--min-entry-basis-bps" => &mut self.min_entry_basis_bps,
+            "--exit-predicate" => &mut self.exit_predicate,
+            "--max-symbol-weight-bps" => &mut self.max_symbol_weight_bps,
             _ => return Ok(false),
         };
         let value = next_utf8_value(inline, args, flag)?;
@@ -140,9 +144,30 @@ impl PmCommonRaw {
             None => 0,
         };
 
-        let strategy =
+        let exit_predicate = match self.exit_predicate.as_deref() {
+            None | Some("non_positive") => FundingExitPredicate::NonPositive,
+            Some("strictly_negative") => FundingExitPredicate::StrictlyNegative,
+            Some(other) => {
+                return Err(format!(
+                    "--exit-predicate must be non_positive or strictly_negative, got {other}"
+                ));
+            }
+        };
+
+        let mut strategy =
             PmCarryStrategyConfig::pm1(entry_multiple_bps, exit_persistence, min_hold_hours)
-                .with_min_entry_basis_bps(min_entry_basis_bps);
+                .with_min_entry_basis_bps(min_entry_basis_bps)
+                .with_exit_predicate(exit_predicate);
+
+        if let Some(raw_weight) = self.max_symbol_weight_bps {
+            let parsed = parse_u64_flag(&raw_weight, "--max-symbol-weight-bps")?;
+            let weight_bps = u32::try_from(parsed)
+                .map_err(|_| "--max-symbol-weight-bps is too large".to_owned())?;
+            if !(1..=10_000).contains(&weight_bps) {
+                return Err("--max-symbol-weight-bps must be in 1..=10000".to_owned());
+            }
+            strategy = strategy.with_max_symbol_weight_bps(weight_bps);
+        }
 
         Ok(PmCommonConfig {
             symbols,

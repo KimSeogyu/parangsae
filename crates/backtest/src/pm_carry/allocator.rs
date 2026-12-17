@@ -107,6 +107,11 @@ impl PmCarryStrategyConfig {
         self
     }
 
+    pub const fn with_max_symbol_weight_bps(mut self, max_symbol_weight_bps: u32) -> Self {
+        self.max_symbol_weight_bps = max_symbol_weight_bps;
+        self
+    }
+
     pub(crate) fn validate(&self) -> Result<(), PmSimError> {
         let ok = self.entry_cost_multiple_bps > 0
             && self.trailing_funding_window_hours > 0

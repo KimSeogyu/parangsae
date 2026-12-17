@@ -23,9 +23,9 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use parangsae_backtest::pm_carry::{
-    parse_book_tickers, parse_funding_history, parse_premium_index, parse_server_time_ms,
-    LiveQuote, PmCarryStrategyConfig, PmCostModel, PmPaperConfig, PmPaperSession,
-    StrategyProvenance,
+    default_paper_rule, parse_book_tickers, parse_funding_history, parse_premium_index,
+    parse_server_time_ms, LiveQuote, PmCarryStrategyConfig, PmCostModel, PmPaperConfig,
+    PmPaperSession, StrategyProvenance,
 };
 use parangsae_backtest::FundingStamp;
 use parangsae_core::{Ratio, Symbol};
@@ -42,6 +42,7 @@ const USAGE: &str =
     "pm_paper_live --entry-multiple-bps <N> --exit-persistence <N> --min-hold-hours <N> \
 (--from-passing-report <report.json> | --allow-unverified) \
 [--symbols BTCUSDT,ETHUSDT,SOLUSDT] [--initial-usdt 20000] [--min-entry-basis-bps 0] \
+[--exit-predicate non_positive|strictly_negative] [--max-symbol-weight-bps 3500] \
 [--poll-interval-sec 5] [--heartbeat-timeout-sec 15] [--slippage-bps 2] \
 [--max-clock-skew-ms 500] [--state-dir <dir>] [--max-ticks <N>]";
 
@@ -245,19 +246,31 @@ fn fetch_live_quotes(
     client: &Client,
     symbols: &BTreeSet<Symbol>,
 ) -> Result<BTreeMap<Symbol, LiveQuote>, String> {
+    let mut spot_lookup: BTreeMap<Symbol, Symbol> = BTreeMap::new();
+    let mut spot_symbols = BTreeSet::new();
+    for sym in symbols {
+        let rule = default_paper_rule(sym)
+            .map_err(|err| format!("whitelist error: {err}"))?
+            .ok_or_else(|| format!("{sym} is not in PM large-cap or TS-PM2-r2 whitelist"))?;
+        let spot_sym = rule.spot_symbol().as_symbol().clone();
+        spot_symbols.insert(spot_sym.clone());
+        spot_lookup.insert(sym.clone(), spot_sym);
+    }
+
     let spot_body = get_public_text(client, &format!("{SPOT_BASE}/api/v3/ticker/bookTicker"))?;
     let perp_body = get_public_text(client, &format!("{FAPI_BASE}/fapi/v1/ticker/bookTicker"))?;
     let prem_body = get_public_text(client, &format!("{FAPI_BASE}/fapi/v1/premiumIndex"))?;
 
-    let spot_map = parse_book_tickers(&spot_body, symbols)?;
+    let spot_map = parse_book_tickers(&spot_body, &spot_symbols)?;
     let perp_map = parse_book_tickers(&perp_body, symbols)?;
     let prem_map = parse_premium_index(&prem_body, symbols)?;
 
     let mut out = BTreeMap::new();
     for sym in symbols {
+        let spot_sym = &spot_lookup[sym];
         let &(spot_bid, spot_ask) = spot_map
-            .get(sym)
-            .ok_or_else(|| format!("missing spot bookTicker for {sym}"))?;
+            .get(spot_sym)
+            .ok_or_else(|| format!("missing spot bookTicker for {spot_sym} (pair {sym})"))?;
         let &(perp_bid, perp_ask) = perp_map
             .get(sym)
             .ok_or_else(|| format!("missing perp bookTicker for {sym}"))?;

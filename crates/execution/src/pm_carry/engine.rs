@@ -412,6 +412,26 @@ impl PmCarryEngine {
         Ok(actions)
     }
 
+    /// Settles one tokenized-equity special-dividend event with withholding tax asymmetry.
+    pub fn on_special_dividend(
+        &mut self,
+        symbol: &Symbol,
+        rate: Ratio,
+        dividend_withholding_bps: u32,
+        now: Mono,
+    ) -> Result<Vec<PmExecAction>, PmExecError> {
+        self.check_clock(now)?;
+        self.fsm(symbol)?;
+        let (_, perp) = self.mark(symbol)?;
+        self.ledger
+            .apply_special_dividend(symbol, perp, rate, dividend_withholding_bps)?;
+        self.now = now;
+        self.record(symbol, PmTraceAction::Funding);
+        let mut actions = Vec::new();
+        self.settle(&mut actions)?;
+        Ok(actions)
+    }
+
     /// Charges `hours` of sub-wallet borrow interest using the configured
     /// `um_free_threshold` and `interest_basis`, sweeping free USDT between CM
     /// and UM (Binance PM Auto-Repay) after the hour's accrual so deficits

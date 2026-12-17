@@ -2160,3 +2160,188 @@ fn paper_wal_corrupt_truncated_or_reordered_frames_fail_closed() {
     assert!(recovered.replay_wal_bytes(&bad_replay).is_err());
     assert_eq!(recovered.status(base_ms + 5_000).unwrap(), before);
 }
+
+#[test]
+fn ts_pm2_r2_whitelist_excludes_crypto_proxies_and_maps_busdt_spot_legs() {
+    let wl = parangsae_backtest::pm_carry::default_ts_pm2_r2_whitelist().unwrap();
+    let expected = [
+        ("NVDAUSDT", "NVDABUSDT", 6_000),
+        ("GOOGLUSDT", "GOOGLBUSDT", 6_000),
+        ("MUUSDT", "MUBUSDT", 4_000),
+        ("INTCUSDT", "INTCBUSDT", 4_000),
+        ("TSLAUSDT", "TSLABUSDT", 4_000),
+        ("SPCXUSDT", "SPCXBUSDT", 4_000),
+        ("SNDKUSDT", "SNDKBUSDT", 4_000),
+    ];
+    assert_eq!(wl.symbols().count(), expected.len());
+    for (perp, spot, col_bps) in expected {
+        let rule = wl
+            .rule(&sym(perp))
+            .expect("expected pair in TS-PM2-r2 whitelist");
+        assert_eq!(rule.spot_symbol().as_str(), spot);
+        assert_eq!(rule.perp_symbol().as_str(), perp);
+        assert_eq!(rule.collateral_ratio_bps, col_bps);
+        assert!(matches!(
+            rule.asset_class(),
+            parangsae_core::pm_universe::CarryAssetClass::TokenizedEquity {
+                dividend_withholding_bps: 3_000,
+                ..
+            }
+        ));
+    }
+    for excluded in ["MSTRUSDT", "CRCLUSDT", "COINUSDT", "SOXLUSDT"] {
+        assert!(
+            wl.rule(&sym(excluded)).is_none(),
+            "{excluded} must be excluded from TS-PM2-r2 non-crypto whitelist"
+        );
+    }
+}
+
+#[test]
+fn ts_pm2_r2_paper_session_handles_zero_funding_plateau_special_dividend_and_f72_rank() {
+    let base_ms = 1_765_000_800_000u64;
+    let nvda = sym("NVDAUSDT");
+    let googl = sym("GOOGLUSDT");
+    let quotes = BTreeMap::from([
+        (nvda.clone(), quote_at(20_000, 20_002, 20_004)),
+        (googl.clone(), quote_at(15_000, 15_002, 15_004)),
+    ]);
+    let initial_funding = BTreeMap::from([
+        (nvda.clone(), funding_series(15_000, base_ms)),
+        (googl.clone(), funding_series(40_000, base_ms)),
+    ]);
+
+    let cfg = PmPaperConfig {
+        symbols: vec![nvda.clone(), googl.clone()],
+        initial_usdt: Cash(20_000 * USDT),
+        strategy: PmCarryStrategyConfig::ts_pm2(5_000, 3, 72).with_max_symbol_weight_bps(1_670),
+        costs: PmCostModel::headline(),
+        heartbeat_timeout_us: DEFAULT_HEARTBEAT_TIMEOUT_US,
+        provenance: StrategyProvenance::UnverifiedManual,
+    };
+    let mut session =
+        PmPaperSession::new(cfg, &quotes, initial_funding, Mono::from_micros(0), base_ms).unwrap();
+
+    // Tick 1: Both qualify; GOOGL has higher F72 than NVDA and must be quoted first.
+    let out1 = session
+        .on_poll(
+            &quotes,
+            &BTreeMap::new(),
+            Mono::from_micros(5_000_000),
+            base_ms + 5_000,
+        )
+        .unwrap();
+    let quoted_order: Vec<&str> = out1
+        .events
+        .iter()
+        .filter_map(|e| e.strip_prefix("ENTRY_QUOTED "))
+        .filter_map(|rest| rest.split_whitespace().next())
+        .collect();
+    assert_eq!(quoted_order, vec!["GOOGLUSDT", "NVDAUSDT"]);
+
+    // Tick 2: Both fill and hedge.
+    let mut crossed = quotes.clone();
+    crossed.get_mut(&nvda).unwrap().perp_bid = px(20_010);
+    crossed.get_mut(&nvda).unwrap().perp_ask = px(20_012);
+    crossed.get_mut(&googl).unwrap().perp_bid = px(15_010);
+    crossed.get_mut(&googl).unwrap().perp_ask = px(15_012);
+    let out2 = session
+        .on_poll(
+            &crossed,
+            &BTreeMap::new(),
+            Mono::from_micros(10_000_000),
+            base_ms + 10_000,
+        )
+        .unwrap();
+    assert!(out2
+        .events
+        .iter()
+        .any(|e| e.starts_with("MAKER_FILLED_AND_HEDGED NVDAUSDT")));
+
+    // Tick 3: 3 consecutive 0.00% funding settlements after 72h hold must NOT trigger exit under StrictlyNegative.
+    let hold_ms = base_ms + 80 * 3_600_000;
+    let zero_rows = vec![
+        FundingStamp {
+            funding_time: UtcMicros::from_micros(
+                i64::try_from(hold_ms - 16 * 3_600_000).unwrap() * 1_000,
+            ),
+            available: UtcMicros::from_micros(
+                i64::try_from(hold_ms - 16 * 3_600_000 + 60_000).unwrap() * 1_000,
+            ),
+            rate: Ratio::from_ticks(0),
+            interval_hours: 8,
+        },
+        FundingStamp {
+            funding_time: UtcMicros::from_micros(
+                i64::try_from(hold_ms - 8 * 3_600_000).unwrap() * 1_000,
+            ),
+            available: UtcMicros::from_micros(
+                i64::try_from(hold_ms - 8 * 3_600_000 + 60_000).unwrap() * 1_000,
+            ),
+            rate: Ratio::from_ticks(0),
+            interval_hours: 8,
+        },
+        FundingStamp {
+            funding_time: UtcMicros::from_micros(i64::try_from(hold_ms - 120_000).unwrap() * 1_000),
+            available: UtcMicros::from_micros(i64::try_from(hold_ms - 60_000).unwrap() * 1_000),
+            rate: Ratio::from_ticks(0),
+            interval_hours: 8,
+        },
+    ];
+    let out3 = session
+        .on_poll(
+            &crossed,
+            &BTreeMap::from([(nvda.clone(), zero_rows)]),
+            Mono::from_micros(80 * 3_600_000_000),
+            hold_ms,
+        )
+        .unwrap();
+    assert!(
+        !out3
+            .events
+            .iter()
+            .any(|e| e.starts_with("EXIT_QUOTED NVDAUSDT")),
+        "StrictlyNegative must not exit on 0.00% funding plateau"
+    );
+
+    // Tick 4: Live REST SpecialDividend row (hour + 1s, negative rate) is parsed as interval_hours=1
+    // and settled via on_special_dividend with 30% withholding tax (net equity drops by 30% of gross div, not 100%).
+    let div_hour_ms = hold_ms + 3_600_000;
+    let div_ts_ms = div_hour_ms + 1_000;
+    let rest_json = format!(
+        r#"[{{"symbol":"NVDAUSDT","fundingTime":{div_ts_ms},"fundingRate":"-0.01000000"}}]"#
+    );
+    let parsed = parse_funding_history(&rest_json, &nvda).unwrap();
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].interval_hours, 1);
+
+    let eq_before = session
+        .engine()
+        .ledger()
+        .total_equity(session.engine().marks())
+        .unwrap();
+    let out4 = session
+        .on_poll(
+            &crossed,
+            &BTreeMap::from([(nvda.clone(), parsed)]),
+            Mono::from_micros(81 * 3_600_000_000 + 120_000_000),
+            div_hour_ms + 120_000,
+        )
+        .unwrap();
+    assert!(out4
+        .events
+        .iter()
+        .any(|e| e.starts_with("SPECIAL_DIVIDEND_SETTLED NVDAUSDT")));
+    let eq_after = session
+        .engine()
+        .ledger()
+        .total_equity(session.engine().marks())
+        .unwrap();
+    let loss = eq_before.0 - eq_after.0;
+    // With ~2,833 USDT notional and -1% special dividend, gross div ~28.33 USDT, 30% withholding tax ~8.50 USDT.
+    assert!(
+        loss > 5 * USDT && loss < 15 * USDT,
+        "expected ~30% withholding tax loss (~8.5 USDT), got {} ticks",
+        loss
+    );
+}
