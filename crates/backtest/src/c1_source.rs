@@ -1,5 +1,6 @@
 //! C1 source clocks and read-only observations. No order or strategy authority.
 
+#[cfg(test)]
 use std::collections::BTreeMap;
 
 use parangsae_core::{
@@ -11,7 +12,13 @@ use parangsae_signals::FundingRow;
 use crate::date::UtcDate;
 
 mod file_source;
+mod manifest;
 mod profile;
+pub(crate) use manifest::{
+    canonical_data_path, is_independent_readonly_file, open_and_hash_checked, C1DataRole,
+    FileIdentity, OpenCheckedError, SourceManifest, OVERLAY_DAY, SOURCE_MANIFEST_NAME,
+    SOURCE_MANIFEST_SCHEMA, SOURCE_SYMBOL,
+};
 pub(crate) use profile::{validate_source_profile, validate_source_settings};
 
 const MINUTE: i64 = profile::BAR_INTERVAL_US;
@@ -201,13 +208,25 @@ pub(crate) struct C1FundingEvidence {
     pub(crate) modeled_delivery: UtcMicros,
 }
 
-/// The actor cannot construct the source facts or inspect future slot maps.
-#[derive(Debug)]
-pub(crate) struct C1SourceView {
+#[cfg(test)]
+#[derive(Debug, Default)]
+struct SyntheticSource {
     bars: BTreeMap<(PriceSource, i64), SourceBar>,
     statuses: BTreeMap<(PriceSource, i64), SourceHealth>,
     funding: BTreeMap<i64, SourceFunding>,
-    files: Option<file_source::FileSource>,
+}
+
+#[derive(Debug)]
+enum SourceBackend {
+    File(file_source::FileSource),
+    #[cfg(test)]
+    Synthetic(SyntheticSource),
+}
+
+/// The actor cannot construct the source facts or inspect future slot maps.
+#[derive(Debug)]
+pub(crate) struct C1SourceView {
+    backend: SourceBackend,
 }
 
 pub(crate) fn ceil_to_ms(value: UtcMicros) -> Result<UtcMicros, SourceError> {
@@ -312,11 +331,15 @@ enum PriceUse {
 impl C1SourceView {
     pub(crate) fn load_exact(manifest: &std::path::Path) -> Result<Self, SourceError> {
         Ok(Self {
-            bars: BTreeMap::new(),
-            statuses: BTreeMap::new(),
-            funding: BTreeMap::new(),
-            files: Some(file_source::FileSource::load(manifest)?),
+            backend: SourceBackend::File(file_source::FileSource::load(manifest)?),
         })
+    }
+
+    #[cfg(test)]
+    fn from_file_source(files: file_source::FileSource) -> Self {
+        Self {
+            backend: SourceBackend::File(files),
+        }
     }
 
     #[cfg(test)]
@@ -328,24 +351,22 @@ impl C1SourceView {
         if bars.len() > 18 * 1440 * 3 || statuses.len() > 18 * 1440 * 3 || funding.len() > 64 {
             return Err(SourceError::Invariant("synthetic source capacity"));
         }
-        let mut view = Self {
-            bars: BTreeMap::new(),
-            statuses: BTreeMap::new(),
-            funding: BTreeMap::new(),
-            files: None,
-        };
+        let mut synthetic = SyntheticSource::default();
         for (kind, bar, source) in bars {
             let key = bar.open_time.micros();
             let row = SourceBar::admit(kind, bar, source)?;
-            if view.bars.insert((kind, key), row).is_some() {
+            if synthetic.bars.insert((kind, key), row).is_some() {
                 return Err(SourceError::Invariant("duplicate synthetic source key"));
             }
         }
         for (kind, key, health) in statuses {
             in_sample(key.micros())?;
             if !matches!(health, SourceHealth::Gap | SourceHealth::Quarantined)
-                || view.bars.contains_key(&(kind, key.micros()))
-                || view.statuses.insert((kind, key.micros()), health).is_some()
+                || synthetic.bars.contains_key(&(kind, key.micros()))
+                || synthetic
+                    .statuses
+                    .insert((kind, key.micros()), health)
+                    .is_some()
             {
                 return Err(SourceError::Invariant("synthetic source status"));
             }
@@ -361,11 +382,13 @@ impl C1SourceView {
                 interval_hours,
                 source,
             };
-            if view.funding.insert(settlement.micros(), row).is_some() {
+            if synthetic.funding.insert(settlement.micros(), row).is_some() {
                 return Err(SourceError::Invariant("duplicate synthetic funding key"));
             }
         }
-        Ok(view)
+        Ok(Self {
+            backend: SourceBackend::Synthetic(synthetic),
+        })
     }
 
     fn row(
@@ -384,31 +407,32 @@ impl C1SourceView {
                 health: SourceHealth::Pending,
             });
         }
-        if let Some(files) = &self.files {
-            return files.bar(source, key);
+        match &self.backend {
+            SourceBackend::File(files) => files.bar(source, key),
+            #[cfg(test)]
+            SourceBackend::Synthetic(synthetic) => {
+                if let Some(health) = synthetic.statuses.get(&(source, key)) {
+                    return Err(SourceError::Unavailable {
+                        source,
+                        key: UtcMicros::from_micros(key),
+                        health: *health,
+                    });
+                }
+                let row = synthetic.bars.get(&(source, key)).cloned().ok_or(
+                    SourceError::Unavailable {
+                        source,
+                        key: UtcMicros::from_micros(key),
+                        health: SourceHealth::Gap,
+                    },
+                )?;
+                if row.source.original.event_ts.micros() > decision.micros()
+                    || row.source.original.available_ts.micros() > decision.micros()
+                {
+                    return Err(SourceError::Clock);
+                }
+                Ok(row)
+            }
         }
-        if let Some(health) = self.statuses.get(&(source, key)) {
-            return Err(SourceError::Unavailable {
-                source,
-                key: UtcMicros::from_micros(key),
-                health: *health,
-            });
-        }
-        let row = self
-            .bars
-            .get(&(source, key))
-            .cloned()
-            .ok_or(SourceError::Unavailable {
-                source,
-                key: UtcMicros::from_micros(key),
-                health: SourceHealth::Gap,
-            })?;
-        if row.source.original.event_ts.micros() > decision.micros()
-            || row.source.original.available_ts.micros() > decision.micros()
-        {
-            return Err(SourceError::Clock);
-        }
-        Ok(row)
     }
 
     fn price_at(
@@ -574,19 +598,24 @@ impl C1SourceView {
         if frame.expected_latest.is_none() {
             return Ok(frame);
         }
+        let backend_start = match &self.backend {
+            SourceBackend::File(files) => files.start(),
+            #[cfg(test)]
+            SourceBackend::Synthetic(_) => SAMPLE,
+        };
         let oldest = expected
             .checked_sub(8 * SLOT)
             .ok_or(SourceError::Overflow)?
-            .max(self.files.as_ref().map_or(SAMPLE, |files| files.start()));
+            .max(backend_start);
         if oldest > expected {
             return Ok(frame);
         }
         let mut slot = oldest;
         while slot <= expected {
-            let row = if let Some(files) = &self.files {
-                Some(files.funding(slot)?)
-            } else {
-                self.funding.get(&slot).cloned()
+            let row = match &self.backend {
+                SourceBackend::File(files) => Some(files.funding(slot)?),
+                #[cfg(test)]
+                SourceBackend::Synthetic(synthetic) => synthetic.funding.get(&slot).cloned(),
             };
             let Some(row) = row else {
                 slot = slot.checked_add(SLOT).ok_or(SourceError::Overflow)?;
@@ -606,13 +635,14 @@ impl C1SourceView {
         settlement: UtcMicros,
         decision: DecisionTime,
     ) -> Result<C1FundingEvidence, SourceError> {
-        let source = if let Some(files) = &self.files {
-            files.funding(settlement.micros())?
-        } else {
-            self.funding
+        let source = match &self.backend {
+            SourceBackend::File(files) => files.funding(settlement.micros())?,
+            #[cfg(test)]
+            SourceBackend::Synthetic(synthetic) => synthetic
+                .funding
                 .get(&settlement.micros())
                 .cloned()
-                .ok_or(SourceError::Invariant("funding source missing"))?
+                .ok_or(SourceError::Invariant("funding source missing"))?,
         };
         let admitted = admitted_funding(&source, decision)?
             .ok_or(SourceError::Invariant("funding rate unavailable"))?;
@@ -714,10 +744,14 @@ mod tests {
     }
     fn empty() -> C1SourceView {
         C1SourceView {
-            bars: BTreeMap::new(),
-            statuses: BTreeMap::new(),
-            funding: BTreeMap::new(),
-            files: None,
+            backend: SourceBackend::Synthetic(SyntheticSource::default()),
+        }
+    }
+
+    fn synthetic_mut(view: &mut C1SourceView) -> &mut SyntheticSource {
+        match &mut view.backend {
+            SourceBackend::Synthetic(synthetic) => synthetic,
+            SourceBackend::File(_) => panic!("expected synthetic backend"),
         }
     }
 
@@ -727,7 +761,9 @@ mod tests {
         let key = SPOT_MICROS;
         let row = fixture(PriceSource::Spot, key);
         let original = row.source.original;
-        view.bars.insert((PriceSource::Spot, key), row);
+        synthetic_mut(&mut view)
+            .bars
+            .insert((PriceSource::Spot, key), row);
         assert_eq!(
             view.execution_at(
                 C1Instrument::Spot,
@@ -773,7 +809,9 @@ mod tests {
             (PriceSource::UmMark, boundary - MINUTE),
             (PriceSource::UmTrade, boundary - MINUTE),
         ] {
-            view.bars.insert((source, key), fixture(source, key));
+            synthetic_mut(&mut view)
+                .bars
+                .insert((source, key), fixture(source, key));
         }
         assert_eq!(
             view.marks_at(at(boundary)).unwrap().spot.key.micros(),
@@ -799,7 +837,9 @@ mod tests {
             (PriceSource::Spot, boundary - MINUTE),
             (PriceSource::UmMark, boundary - 2 * MINUTE),
         ] {
-            view.bars.insert((source, key), fixture(source, key));
+            synthetic_mut(&mut view)
+                .bars
+                .insert((source, key), fixture(source, key));
         }
         assert!(matches!(
             view.marks_at(at(boundary + 1_000)),
@@ -815,7 +855,8 @@ mod tests {
     fn future_gap_and_count_are_not_exposed_before_notice() {
         let mut view = empty();
         let key = SPOT_MICROS;
-        view.statuses
+        synthetic_mut(&mut view)
+            .statuses
             .insert((PriceSource::Spot, key), SourceHealth::Quarantined);
         assert!(matches!(
             view.execution_at(
@@ -833,10 +874,12 @@ mod tests {
             ),
             Ok(ExecutionState::Quarantined { .. })
         ));
-        view.statuses.clear();
+        synthetic_mut(&mut view).statuses.clear();
         let mut row = fixture(PriceSource::Spot, key);
         row.bar.count = 0;
-        view.bars.insert((PriceSource::Spot, key), row);
+        synthetic_mut(&mut view)
+            .bars
+            .insert((PriceSource::Spot, key), row);
         assert!(matches!(
             view.execution_at(
                 C1Instrument::Spot,
@@ -850,7 +893,7 @@ mod tests {
     #[test]
     fn before_first_funding_knowledge_returns_an_empty_frame() {
         let mut view = empty();
-        view.funding.insert(
+        synthetic_mut(&mut view).funding.insert(
             SAMPLE,
             SourceFunding {
                 settlement: UtcMicros::from_micros(SAMPLE),
@@ -871,7 +914,7 @@ mod tests {
         source.original.available_ts = AvailableTs::from_micros(UtcMicros::from_micros(SAMPLE));
         source.original.event_ts = EventTs::from_micros(UtcMicros::from_micros(SAMPLE + 1_000));
         let original = source.original;
-        view.funding.insert(
+        synthetic_mut(&mut view).funding.insert(
             SAMPLE,
             SourceFunding {
                 settlement: UtcMicros::from_micros(SAMPLE),
@@ -909,7 +952,7 @@ mod tests {
                 source.original.available_ts =
                     AvailableTs::from_micros(UtcMicros::from_micros(SAMPLE + 3 * SLOT));
             }
-            view.funding.insert(
+            synthetic_mut(&mut view).funding.insert(
                 slot,
                 SourceFunding {
                     settlement: UtcMicros::from_micros(slot),
@@ -938,7 +981,7 @@ mod tests {
                 row.bar.close = Price::from_ticks(20_000_000_000).unwrap();
                 row.bar.high = row.bar.close;
             }
-            view.bars.insert((source, key), row);
+            synthetic_mut(&mut view).bars.insert((source, key), row);
         }
         let decision = at(boundary + 1_000);
         assert_eq!(
@@ -967,8 +1010,10 @@ mod tests {
         mark.bar.close = Price::from_ticks(11_000_000_000).unwrap();
         mark.bar.high = mark.bar.close;
         let source = mark.source.clone();
-        view.bars.insert((PriceSource::UmMark, SAMPLE), mark);
-        view.funding.insert(
+        synthetic_mut(&mut view)
+            .bars
+            .insert((PriceSource::UmMark, SAMPLE), mark);
+        synthetic_mut(&mut view).funding.insert(
             SAMPLE,
             SourceFunding {
                 settlement: UtcMicros::from_micros(SAMPLE),
@@ -992,11 +1037,11 @@ mod tests {
         let mut view = empty();
         let day = UtcDate::parse("2025-09-30").unwrap();
         let key = END - MINUTE;
-        view.bars.insert(
+        synthetic_mut(&mut view).bars.insert(
             (PriceSource::UmMark, key),
             fixture(PriceSource::UmMark, key),
         );
-        view.bars.insert(
+        synthetic_mut(&mut view).bars.insert(
             (PriceSource::Spot, key - MINUTE),
             fixture(PriceSource::Spot, key - MINUTE),
         );
@@ -1008,7 +1053,8 @@ mod tests {
                 ..
             })
         ));
-        view.bars
+        synthetic_mut(&mut view)
+            .bars
             .insert((PriceSource::Spot, key), fixture(PriceSource::Spot, key));
         assert!(view.daily_marks_at(day, at(END)).is_err());
         let marks = view.daily_marks_at(day, at(END + 1_000)).unwrap();
@@ -1131,7 +1177,7 @@ mod tests {
     #[given("a closed 2025 spot source bar with its original archive receipt")]
     fn spot_source(world: &mut SourceWorld) {
         let mut view = empty();
-        view.bars.insert(
+        synthetic_mut(&mut view).bars.insert(
             (PriceSource::Spot, SPOT_MICROS),
             fixture(PriceSource::Spot, SPOT_MICROS),
         );
@@ -1189,11 +1235,11 @@ mod tests {
     fn risk_gap_source(world: &mut SourceWorld) {
         let mut view = empty();
         let boundary = SPOT_MICROS + HOUR;
-        view.bars.insert(
+        synthetic_mut(&mut view).bars.insert(
             (PriceSource::Spot, boundary - MINUTE),
             fixture(PriceSource::Spot, boundary - MINUTE),
         );
-        view.bars.insert(
+        synthetic_mut(&mut view).bars.insert(
             (PriceSource::UmMark, boundary - 2 * MINUTE),
             fixture(PriceSource::UmMark, boundary - 2 * MINUTE),
         );

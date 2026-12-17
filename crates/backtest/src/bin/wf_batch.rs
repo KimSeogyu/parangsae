@@ -15,7 +15,10 @@
 //! launcher, which requires `pinned_root_expected` in the inputs file and binds
 //! the source and binary identity outside this program.
 
+#![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod common;
 
 use std::env;
 use std::path::PathBuf;
@@ -70,32 +73,24 @@ fn parse_args(raw: impl Iterator<Item = String>) -> Result<WfBatchRequest, Strin
         if arg == "--help" {
             return Err(usage());
         }
-        let (flag, inline) = match arg.split_once('=') {
-            Some((flag, value)) if flag.starts_with("--") => {
-                (flag.to_owned(), Some(value.to_owned()))
-            }
-            _ => (arg, None),
-        };
-        let value = match inline {
-            Some(value) => value,
-            None => raw
-                .next()
-                .ok_or_else(|| format!("missing value for {flag}"))?,
-        };
-        match flag.as_str() {
-            "--inputs" => inputs = Some(PathBuf::from(value)),
-            "--data-root" => data_root = Some(PathBuf::from(value)),
-            "--out" => out_dir = Some(PathBuf::from(value)),
-            "--ledger" => ledger = Some(PathBuf::from(value)),
+        let (flag, inline) = common::split_long_flag(&arg);
+        let slot = match flag {
+            "--inputs" => &mut inputs,
+            "--data-root" => &mut data_root,
+            "--out" => &mut out_dir,
+            "--ledger" => &mut ledger,
             "--attempt" => {
-                attempt = Some(
-                    value
-                        .parse::<u64>()
-                        .map_err(|_| format!("attempt {value} is not a u64"))?,
-                );
+                let value = common::take_value(inline.map(str::to_owned), &mut raw, flag)?;
+                let parsed = value
+                    .parse::<u64>()
+                    .map_err(|_| format!("attempt {value} is not a u64"))?;
+                common::set_once(&mut attempt, flag, parsed)?;
+                continue;
             }
             other => return Err(format!("unknown argument {other}\n{}", usage())),
-        }
+        };
+        let value = common::take_value(inline.map(str::to_owned), &mut raw, flag)?;
+        common::set_once(slot, flag, PathBuf::from(value))?;
     }
     let out_dir = out_dir.ok_or_else(|| format!("missing --out\n{}", usage()))?;
     let ledger = ledger.unwrap_or_else(|| out_dir.join("trials.jsonl"));
@@ -159,5 +154,24 @@ mod tests {
             Err(message) => assert!(message.contains("missing --attempt"), "{message}"),
             Ok(_) => panic!("missing --attempt was accepted"),
         }
+    }
+
+    #[test]
+    fn duplicate_flags_are_refused() {
+        let err = parse_args(
+            owned(&[
+                "--inputs",
+                "in.json",
+                "--out",
+                "out",
+                "--attempt",
+                "1",
+                "--attempt=2",
+            ])
+            .into_iter(),
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert!(err.contains("duplicate argument: --attempt"), "{err}");
     }
 }

@@ -6,6 +6,13 @@ publish.workspace = true
 rust-version.workspace = true
 description = "Pure paper risk authority, reservations, and checked settlements."
 
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+float_arithmetic = "deny"
+cast_precision_loss = "deny"
+
 [dependencies]
 parangsae-core = { path = "../core" }
 

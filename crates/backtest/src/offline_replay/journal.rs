@@ -13,6 +13,8 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::canon::sync_parent;
+
 const MAGIC: &[u8; 4] = b"PRJ1";
 const END: &[u8; 4] = b"DONE";
 const PREFIX_LEN: usize = 16;
@@ -211,15 +213,6 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<(Vec<T>, usize), JournalE
         at += complete;
     }
     Ok((records, at))
-}
-
-fn sync_parent(path: &Path) -> Result<(), JournalError> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    File::open(parent)?.sync_all()?;
-    Ok(())
 }
 
 #[cfg(test)]

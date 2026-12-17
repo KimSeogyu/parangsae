@@ -15,7 +15,10 @@
 //! `status`, `reason`, and `metrics_digest`. Full-window returns are not written.
 //! Returns are not printed.
 
+#![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod common;
 
 use std::env;
 use std::path::PathBuf;
@@ -55,32 +58,24 @@ fn parse_args(mut raw: impl Iterator<Item = String>) -> Result<SweepRequest, Str
         if arg == "--help" {
             return Err(usage());
         }
-        let (flag, inline) = match arg.split_once('=') {
-            Some((flag, value)) if flag.starts_with("--") => {
-                (flag.to_owned(), Some(value.to_owned()))
-            }
-            _ => (arg, None),
-        };
-        let value = match inline {
-            Some(value) => value,
-            None => raw
-                .next()
-                .ok_or_else(|| format!("missing value for {flag}"))?,
-        };
-        match flag.as_str() {
-            "--inputs" => inputs = Some(PathBuf::from(value)),
-            "--data-root" => data_root = Some(PathBuf::from(value)),
-            "--out" => out_dir = Some(PathBuf::from(value)),
-            "--ledger" => ledger = Some(PathBuf::from(value)),
+        let (flag, inline) = common::split_long_flag(&arg);
+        let slot = match flag {
+            "--inputs" => &mut inputs,
+            "--data-root" => &mut data_root,
+            "--out" => &mut out_dir,
+            "--ledger" => &mut ledger,
             "--slippage-bps" => {
-                slippage_bps = Some(
-                    value
-                        .parse::<u32>()
-                        .map_err(|_| format!("bad --slippage-bps {value}"))?,
-                );
+                let value = common::take_value(inline.map(str::to_owned), &mut raw, flag)?;
+                let parsed = value
+                    .parse::<u32>()
+                    .map_err(|_| format!("bad --slippage-bps {value}"))?;
+                common::set_once(&mut slippage_bps, flag, parsed)?;
+                continue;
             }
             other => return Err(format!("unknown argument {other}\n{}", usage())),
-        }
+        };
+        let value = common::take_value(inline.map(str::to_owned), &mut raw, flag)?;
+        common::set_once(slot, flag, PathBuf::from(value))?;
     }
     Ok(SweepRequest {
         inputs: inputs.ok_or_else(|| format!("missing --inputs\n{}", usage()))?,
@@ -131,5 +126,41 @@ mod tests {
         .map(|_| ())
         .unwrap_err();
         assert!(err.contains("missing --slippage-bps"), "{err}");
+    }
+
+    #[test]
+    fn duplicate_flags_are_refused() {
+        let err = parse_args(
+            owned(&[
+                "--inputs",
+                "in.json",
+                "--inputs",
+                "in2.json",
+                "--data-root",
+                "data",
+                "--out",
+                "out",
+                "--slippage-bps",
+                "2",
+            ])
+            .into_iter(),
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert!(err.contains("duplicate argument: --inputs"), "{err}");
+
+        let err = parse_args(
+            owned(&[
+                "--inputs=in.json",
+                "--data-root=data",
+                "--out=out",
+                "--slippage-bps=2",
+                "--slippage-bps=3",
+            ])
+            .into_iter(),
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert!(err.contains("duplicate argument: --slippage-bps"), "{err}");
     }
 }

@@ -8,24 +8,26 @@ use parangsae_signals::{drive, Decision, Target, Tsmom};
 
 use crate::error::StrategyError;
 use crate::series::{
-    decision_micros, emitted, ticks_to_unit, utc_hour, Cursor, DecisionBook, Ring, WARMUP_30D_US,
-    WARMUP_60D_US,
+    decision_micros, ticks_to_unit, utc_hour, Cursor, DeadbandTarget, DecisionBook, Ring,
+    WARMUP_30D_US, WARMUP_60D_US,
 };
 
 const DEFAULT_DEADBAND_TICKS: i64 = 25_000_000;
 
-pub struct TsmomSlow {
+enum Cadence {
+    EveryBar,
+    Daily { hour: i64, live: bool },
+}
+
+pub(crate) struct TsmomSlow {
     leg: TsmomLeg,
-    deadband: i64,
-    decision_hour: Option<i64>,
+    target: DeadbandTarget,
+    cadence: Cadence,
     warmup_us: i64,
-    held: Target,
-    accept: u64,
-    live: bool,
 }
 
 impl TsmomSlow {
-    pub fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
+    pub(crate) fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
         Self::build(params, false)
     }
 
@@ -49,39 +51,36 @@ impl TsmomSlow {
         }
         let c = *params.get("c").ok_or(StrategyError::Param("c"))?;
         let deadband = match params.get("deadband").copied() {
-            Some(ticks) if ticks > 0 => ticks,
-            Some(_) => return Err(StrategyError::Param("deadband")),
+            Some(ticks) => ticks,
             None if hourly => return Err(StrategyError::Param("deadband")),
             None => DEFAULT_DEADBAND_TICKS,
         };
-        let decision_hour = match params.get("decision_hour_utc").copied() {
-            Some(hour) if (0..24).contains(&hour) => Some(hour),
+        let target = DeadbandTarget::new(deadband)?;
+        let cadence = match params.get("decision_hour_utc").copied() {
+            Some(hour) if (0..24).contains(&hour) => Cadence::Daily { hour, live: false },
             Some(_) => return Err(StrategyError::Param("decision_hour_utc")),
             None if hourly => return Err(StrategyError::Param("decision_hour_utc")),
-            None => None,
+            None => Cadence::EveryBar,
         };
         Ok(Self {
             leg: TsmomLeg::new(interval, n, c)?,
-            deadband,
-            decision_hour,
+            target,
+            cadence,
             warmup_us: if hourly { WARMUP_60D_US } else { WARMUP_30D_US },
-            held: Target::FLAT,
-            accept: 0,
-            live: false,
         })
     }
 
-    pub fn interval(&self) -> BarInterval {
+    pub(crate) fn interval(&self) -> BarInterval {
         self.leg.interval
     }
 
     /// Ring only. `held` and `accept` stay put, so a warmup target cannot reopen.
-    pub fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
+    pub(crate) fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
         let _ready = self.leg.push_row(row)?;
         Ok(())
     }
 
-    pub fn push(
+    pub(crate) fn push(
         &mut self,
         row: &Observation<ResampledBar>,
         book: Option<DecisionBook>,
@@ -92,35 +91,22 @@ impl TsmomSlow {
         if ready.decision_us < self.warmup_us {
             return Ok(None);
         }
-        if !self.on_hour(ready.decision_us)? {
-            if !self.live {
-                return Ok(None);
+        match &mut self.cadence {
+            Cadence::EveryBar => {
+                self.target.update(ready.target, book)?;
             }
-            return Ok(Some(self.emit(&ready)));
+            Cadence::Daily { hour, live } => {
+                if utc_hour(ready.decision_us)? != *hour {
+                    if !*live {
+                        return Ok(None);
+                    }
+                    return Ok(Some(self.target.emit(&ready.bar, ready.decision_us)));
+                }
+                self.target.update(ready.target, book)?;
+                *live = true;
+            }
         }
-        let current = match book {
-            Some(book) => signed_weight(book)?,
-            None => self.held.ticks(),
-        };
-        if passes_deadband(current, ready.target.ticks(), self.deadband) {
-            self.held = ready.target;
-            self.accept = self.accept.checked_add(1).ok_or(StrategyError::Overflow)?;
-        }
-        self.live = true;
-        Ok(Some(self.emit(&ready)))
-    }
-
-    fn on_hour(&self, decision_us: i64) -> Result<bool, StrategyError> {
-        match self.decision_hour {
-            None => Ok(true),
-            Some(hour) => Ok(utc_hour(decision_us)? == hour),
-        }
-    }
-
-    fn emit(&self, ready: &LegOut) -> parangsae_signals::SignalOutput {
-        let mut output = emitted(&ready.bar, ready.decision_us, self.held);
-        output.accept = self.accept;
-        output
+        Ok(Some(self.target.emit(&ready.bar, ready.decision_us)))
     }
 }
 
@@ -191,22 +177,6 @@ pub(crate) struct LegOut {
     pub bar: ResampledBar,
     pub decision_us: i64,
     pub target: Target,
-}
-
-fn signed_weight(book: DecisionBook) -> Result<i64, StrategyError> {
-    if book.equity_ticks <= 0 || book.mark_ticks <= 0 {
-        return Err(StrategyError::Price);
-    }
-    let weight = i128::from(book.position_lots)
-        .checked_mul(i128::from(book.mark_ticks))
-        .ok_or(StrategyError::Overflow)?
-        / i128::from(book.equity_ticks);
-    i64::try_from(weight).map_err(|_| StrategyError::Overflow)
-}
-
-fn passes_deadband(held: i64, next: i64, deadband: i64) -> bool {
-    let diff = i128::from(next) - i128::from(held);
-    diff.abs() >= i128::from(deadband)
 }
 
 fn r_scale(interval: BarInterval, n: u16, c_ticks: i64) -> Result<f64, StrategyError> {

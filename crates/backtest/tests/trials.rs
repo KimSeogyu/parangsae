@@ -6,6 +6,7 @@
 //! L3 locks `trial_id` to sha256 of the JCS object `{attempt, config_id, pinned_root}`
 //! for the frozen ledger preimage (64 `a`s, 64 `b`s, attempt 0).
 
+#[path = "common/support.rs"]
 mod support;
 
 use std::collections::BTreeMap;
@@ -15,7 +16,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use parangsae_backtest::fixture::Scripted;
 use parangsae_backtest::{
     canonical_config_id, finish_trial, run_batch, run_fee_grid, trial_id, turnover_ratio,
     BatchError, BookState, Decision, FeeGridRunner, FlatBars, FlatReason, FundingObs, SignalOutput,
@@ -25,6 +25,7 @@ use parangsae_backtest::{
 use parangsae_core::{Causal, DecisionTime, Interval, Ratio, ResampledBar, UtcMicros};
 use parangsae_sim::{Cash, Costs, FeeBps, SlippageBps};
 use serde_json::Value;
+use support::fixture::Scripted;
 use support::{at, btc, buy, cfg, costs, sell, series, tape_of};
 
 const L3_GOLDEN: &str = "f1d676a241133f91c32cfbd9f578c43d475a103194a281c63cee13d3d254b1db";

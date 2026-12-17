@@ -4,7 +4,7 @@ use std::sync::Arc;
 use parangsae_core::instrument_spec::{
     check_paper_order, Decimal, PaperOrder, UtcDateTime, BTCUSDT_RULES, PAPER_BLOCKED,
 };
-use parangsae_core::{Price, Qty, Side, Symbol, SCALE};
+use parangsae_core::{Price, Qty, Side, Symbol, UtcMicros, SCALE};
 
 use crate::types::*;
 
@@ -69,8 +69,8 @@ pub enum SettlementOutcome {
 #[derive(Clone, Debug)]
 struct Reservation {
     request: OrderRequest,
-    remaining: i64,
-    cumulative: i64,
+    remaining: Qty,
+    cumulative: Qty,
     phase: ReservationPhase,
     ticket: u64,
     terminal: Option<TerminalEvidence>,
@@ -87,7 +87,7 @@ struct RiskState {
     exhausted: bool,
     exposure: ExposureState,
     last_now: Mono,
-    last_decision: Option<i64>,
+    last_decision: Option<UtcMicros>,
     version: u64,
     next_ticket: u64,
     reconciled_version: Option<u64>,
@@ -249,14 +249,15 @@ impl RiskGate {
             .version
             .checked_add(1)
             .ok_or(RiskError::Overflow)?;
+        let cumulative = zero_qty()?;
         self.portfolio.next_ticket = ticket;
         self.portfolio.version = version;
         self.portfolio.reconciled_version = None;
         self.portfolio.orders.insert(
             request.id(),
             Reservation {
-                remaining: request.qty().ticks(),
-                cumulative: 0,
+                remaining: request.qty(),
+                cumulative,
                 phase: ReservationPhase::Approved,
                 request: request.clone(),
                 ticket,
@@ -330,7 +331,7 @@ impl RiskGate {
             }
             Err(reason) => {
                 record.phase = ReservationPhase::Terminal;
-                record.remaining = 0;
+                record.remaining = zero_qty()?;
                 DispatchDecision::Refused {
                     request: approval.request,
                     reason,
@@ -484,13 +485,14 @@ impl RiskGate {
         {
             return Err(RiskError::Capacity);
         }
+        let zero = zero_qty()?;
         bump_version(&mut self.portfolio)?;
         self.portfolio.orders.insert(
             request.id(),
             Reservation {
                 request,
-                remaining: 0,
-                cumulative: 0,
+                remaining: zero,
+                cumulative: zero,
                 phase: ReservationPhase::Terminal,
                 ticket: 0,
                 terminal: None,
@@ -542,8 +544,8 @@ fn envelope(state: &RiskState, except: Option<OrderId>) -> ExposureEnvelope {
             continue;
         }
         match record.request.side() {
-            Side::Buy => high += i128::from(record.remaining),
-            Side::Sell => low -= i128::from(record.remaining),
+            Side::Buy => high += i128::from(record.remaining.ticks()),
+            Side::Sell => low -= i128::from(record.remaining.ticks()),
         }
     }
     ExposureEnvelope {
@@ -676,7 +678,10 @@ fn check_retry(
         .map(|row| row.request.id().attempt())
         .max()
         .ok_or(RiskError::InvalidRetry)?;
-    let cumulative: i128 = previous.iter().map(|row| i128::from(row.cumulative)).sum();
+    let cumulative: i128 = previous
+        .iter()
+        .map(|row| i128::from(row.cumulative.ticks()))
+        .sum();
     let expected = i128::from(first.request.qty().ticks()) - cumulative;
     if previous
         .iter()
@@ -701,13 +706,13 @@ fn observe_state(
     if cx.now < state.last_now
         || state
             .last_decision
-            .is_some_and(|at| cx.decision.micros().micros() < at)
+            .is_some_and(|at| cx.decision.micros() < at)
     {
         return Err(RiskError::ClockWentBackwards);
     }
     let mark_at = cx.mark.available_ts().micros().micros();
-    let decision = cx.decision.micros().micros();
-    let age = i128::from(decision) - i128::from(mark_at);
+    let decision = cx.decision.micros();
+    let age = i128::from(decision.micros()) - i128::from(mark_at);
     if age < 0 {
         return Err(RiskError::FutureMark);
     }
@@ -752,6 +757,10 @@ fn observe_limits(
     state.bound_violation = breached;
 }
 
+fn zero_qty() -> Result<Qty, RiskError> {
+    Qty::from_ticks(0).map_err(|_| RiskError::Overflow)
+}
+
 fn outstanding(state: &RiskState) -> Vec<ReconciledOrder> {
     state
         .orders
@@ -759,8 +768,8 @@ fn outstanding(state: &RiskState) -> Vec<ReconciledOrder> {
         .filter(|(_, row)| row.phase != ReservationPhase::Terminal)
         .map(|(id, row)| ReconciledOrder {
             order: *id,
-            cumulative: Qty::from_ticks(row.cumulative).expect("checked nonnegative cumulative"),
-            remaining: Qty::from_ticks(row.remaining).expect("checked nonnegative remaining"),
+            cumulative: row.cumulative,
+            remaining: row.remaining,
             phase: row.phase,
         })
         .collect()
@@ -772,134 +781,141 @@ fn prepare_settlement_state(
     limits: Limits,
     cx: &RiskContext<'_>,
 ) -> Result<SettlementOutcome, RiskError> {
-    let settlement = match settlement {
-        Settlement::Terminal(mut cut) => {
-            cut.receipts.sort();
-            Settlement::Terminal(cut)
+    match settlement {
+        Settlement::Fill(fill) => apply_fill_settlement(state, fill, limits, cx),
+        Settlement::Terminal(cut) => apply_terminal_settlement(state, cut),
+        Settlement::Unknown(id) => apply_unknown_settlement(state, id),
+    }
+}
+
+fn apply_fill_settlement(
+    state: &mut RiskState,
+    fill: FillReceipt,
+    limits: Limits,
+    cx: &RiskContext<'_>,
+) -> Result<SettlementOutcome, RiskError> {
+    if let Some(old) = state.fills.get(&fill.key) {
+        return if old == &fill {
+            Ok(SettlementOutcome::Duplicate)
+        } else {
+            Err(RiskError::ReceiptConflict)
+        };
+    }
+    if fill.key.fill_id == 0
+        || fill.qty.ticks() == 0
+        || fill.price.ticks() == 0
+        || fill.at > cx.decision.micros()
+    {
+        return Err(RiskError::InvalidReceipt);
+    }
+    if state.fills.len() >= limits.capacity {
+        return Err(RiskError::Capacity);
+    }
+    let row = state
+        .orders
+        .get_mut(&fill.key.order)
+        .ok_or(RiskError::UnknownOrder)?;
+    match row.phase {
+        ReservationPhase::Submitted | ReservationPhase::Unknown => {}
+        ReservationPhase::Approved => return Err(RiskError::AlreadyDispatched),
+        ReservationPhase::Terminal => return Err(RiskError::TerminalConflict),
+    }
+    let remaining_ticks = row
+        .remaining
+        .ticks()
+        .checked_sub(fill.qty.ticks())
+        .ok_or(RiskError::Overflow)?;
+    let remaining = Qty::from_ticks(remaining_ticks).map_err(|_| RiskError::Overfill)?;
+    let cumulative_ticks = row
+        .cumulative
+        .ticks()
+        .checked_add(fill.qty.ticks())
+        .ok_or(RiskError::Overflow)?;
+    let cumulative = Qty::from_ticks(cumulative_ticks).map_err(|_| RiskError::Overflow)?;
+    let position = match row.request.side() {
+        Side::Buy => state.position.checked_add(fill.qty.ticks()),
+        Side::Sell => state.position.checked_sub(fill.qty.ticks()),
+    }
+    .ok_or(RiskError::Overflow)?;
+    row.remaining = remaining;
+    row.cumulative = cumulative;
+    state.position = position;
+    state.fills.insert(fill.key, fill.clone());
+    Ok(SettlementOutcome::Filled(fill))
+}
+
+fn apply_terminal_settlement(
+    state: &mut RiskState,
+    mut cut: TerminalEvidence,
+) -> Result<SettlementOutcome, RiskError> {
+    cut.receipts.sort();
+    if let Some(old) = state
+        .orders
+        .get(&cut.order)
+        .and_then(|row| row.terminal.as_ref())
+    {
+        return if old == &cut {
+            Ok(SettlementOutcome::Duplicate)
+        } else {
+            Err(RiskError::TerminalConflict)
+        };
+    }
+    let row = state
+        .orders
+        .get(&cut.order)
+        .ok_or(RiskError::UnknownOrder)?;
+    let wanted: BTreeSet<_> = state
+        .fills
+        .keys()
+        .filter(|key| key.order == cut.order)
+        .copied()
+        .collect();
+    let given: BTreeSet<_> = cut.receipts.iter().copied().collect();
+    if !cut.complete
+        || wanted != given
+        || given.len() != cut.receipts.len()
+        || cut.cumulative != row.cumulative
+    {
+        return Err(RiskError::IncompleteTerminal);
+    }
+    if row.phase == ReservationPhase::Terminal {
+        return Err(RiskError::TerminalConflict);
+    }
+    match cut.status {
+        TerminalStatus::Filled if row.remaining.ticks() != 0 => {
+            return Err(RiskError::IncompleteTerminal);
         }
-        Settlement::Fill(fill) => Settlement::Fill(fill),
-        Settlement::Unknown(id) => Settlement::Unknown(id),
-    };
-    if let Settlement::Fill(fill) = &settlement {
-        if let Some(old) = state.fills.get(&fill.key) {
-            return if old == fill {
-                Ok(SettlementOutcome::Duplicate)
-            } else {
-                Err(RiskError::ReceiptConflict)
-            };
+        TerminalStatus::Rejected if row.cumulative.ticks() != 0 => {
+            return Err(RiskError::TerminalConflict);
+        }
+        TerminalStatus::Filled
+        | TerminalStatus::Canceled
+        | TerminalStatus::Expired
+        | TerminalStatus::Rejected => {}
+    }
+    let zero = zero_qty()?;
+    let row = state
+        .orders
+        .get_mut(&cut.order)
+        .ok_or(RiskError::UnknownOrder)?;
+    row.remaining = zero;
+    row.phase = ReservationPhase::Terminal;
+    row.terminal = Some(cut.clone());
+    Ok(SettlementOutcome::Terminal(cut))
+}
+
+fn apply_unknown_settlement(
+    state: &mut RiskState,
+    id: OrderId,
+) -> Result<SettlementOutcome, RiskError> {
+    let row = state.orders.get_mut(&id).ok_or(RiskError::UnknownOrder)?;
+    match row.phase {
+        ReservationPhase::Submitted => row.phase = ReservationPhase::Unknown,
+        ReservationPhase::Unknown => return Ok(SettlementOutcome::Duplicate),
+        ReservationPhase::Approved | ReservationPhase::Terminal => {
+            return Err(RiskError::TerminalConflict);
         }
     }
-    if let Settlement::Terminal(cut) = &settlement {
-        if let Some(old) = state
-            .orders
-            .get(&cut.order)
-            .and_then(|row| row.terminal.as_ref())
-        {
-            return if old == cut {
-                Ok(SettlementOutcome::Duplicate)
-            } else {
-                Err(RiskError::TerminalConflict)
-            };
-        }
-    }
-    let outcome = match settlement {
-        Settlement::Fill(fill) => {
-            if fill.key.fill_id == 0
-                || fill.qty.ticks() == 0
-                || fill.price.ticks() == 0
-                || fill.at > cx.decision.micros()
-            {
-                return Err(RiskError::InvalidReceipt);
-            }
-            if state.fills.len() >= limits.capacity {
-                return Err(RiskError::Capacity);
-            }
-            let row = state
-                .orders
-                .get_mut(&fill.key.order)
-                .ok_or(RiskError::UnknownOrder)?;
-            match row.phase {
-                ReservationPhase::Submitted | ReservationPhase::Unknown => {}
-                ReservationPhase::Approved => return Err(RiskError::AlreadyDispatched),
-                ReservationPhase::Terminal => return Err(RiskError::TerminalConflict),
-            }
-            let remaining = row
-                .remaining
-                .checked_sub(fill.qty.ticks())
-                .ok_or(RiskError::Overflow)?;
-            if remaining < 0 {
-                return Err(RiskError::Overfill);
-            }
-            let cumulative = row
-                .cumulative
-                .checked_add(fill.qty.ticks())
-                .ok_or(RiskError::Overflow)?;
-            let position = match row.request.side() {
-                Side::Buy => state.position.checked_add(fill.qty.ticks()),
-                Side::Sell => state.position.checked_sub(fill.qty.ticks()),
-            }
-            .ok_or(RiskError::Overflow)?;
-            row.remaining = remaining;
-            row.cumulative = cumulative;
-            state.position = position;
-            state.fills.insert(fill.key, fill.clone());
-            SettlementOutcome::Filled(fill)
-        }
-        Settlement::Terminal(cut) => {
-            let row = state
-                .orders
-                .get(&cut.order)
-                .ok_or(RiskError::UnknownOrder)?;
-            let wanted: BTreeSet<_> = state
-                .fills
-                .keys()
-                .filter(|key| key.order == cut.order)
-                .copied()
-                .collect();
-            let given: BTreeSet<_> = cut.receipts.iter().copied().collect();
-            if !cut.complete
-                || wanted != given
-                || given.len() != cut.receipts.len()
-                || cut.cumulative.ticks() != row.cumulative
-            {
-                return Err(RiskError::IncompleteTerminal);
-            }
-            if row.phase == ReservationPhase::Terminal {
-                return Err(RiskError::TerminalConflict);
-            }
-            match cut.status {
-                TerminalStatus::Filled if row.remaining != 0 => {
-                    return Err(RiskError::IncompleteTerminal)
-                }
-                TerminalStatus::Rejected if row.cumulative != 0 => {
-                    return Err(RiskError::TerminalConflict)
-                }
-                TerminalStatus::Filled
-                | TerminalStatus::Canceled
-                | TerminalStatus::Expired
-                | TerminalStatus::Rejected => {}
-            }
-            let row = state
-                .orders
-                .get_mut(&cut.order)
-                .ok_or(RiskError::UnknownOrder)?;
-            row.remaining = 0;
-            row.phase = ReservationPhase::Terminal;
-            row.terminal = Some(cut.clone());
-            SettlementOutcome::Terminal(cut)
-        }
-        Settlement::Unknown(id) => {
-            let row = state.orders.get_mut(&id).ok_or(RiskError::UnknownOrder)?;
-            match row.phase {
-                ReservationPhase::Submitted => row.phase = ReservationPhase::Unknown,
-                ReservationPhase::Unknown => return Ok(SettlementOutcome::Duplicate),
-                ReservationPhase::Approved | ReservationPhase::Terminal => {
-                    return Err(RiskError::TerminalConflict)
-                }
-            }
-            latch_state(state, HaltCause::UnknownOrder);
-            SettlementOutcome::Unknown(id)
-        }
-    };
-    Ok(outcome)
+    latch_state(state, HaltCause::UnknownOrder);
+    Ok(SettlementOutcome::Unknown(id))
 }

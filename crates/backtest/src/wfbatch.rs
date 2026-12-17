@@ -17,22 +17,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use parangsae_core::{Interval, UtcMicros, SCALE};
+use parangsae_core::{UtcMicros, SCALE};
 
 use crate::date::UtcDate;
 use parangsae_sim::Cash;
 use serde::Serialize;
 
-use crate::batch::{canonical_config_id, SweepPins, TrialSpec, HOLDOUT_START_US};
-use crate::engine::RunConfig;
-use crate::metrics::total_return;
+use crate::batch::{canonical_config_id_parts, SweepPins, HOLDOUT_START_US};
+use crate::metrics::{compound_final, total_return};
+use crate::sweep::WindowConfig;
 use crate::sweep::{load_configs, prepare_pinned_tape, ConfigRow};
 use crate::walkforward::{
     btcusdt_schedule, run_walk_forward, selection_costs, FamilyGrid, FamilyOutput, GridPoint,
     SegmentRun, WalkContext, WalkForward, WindowAccounting, H1_WARMUP_DAYS, H3_WARMUP_DAYS,
     H4_WARMUP_DAYS, H5_WARMUP_DAYS, SESSION_WARMUP_DAYS, WARMUP_DAYS,
 };
-use crate::WindowConfig;
 use parangsae_strategies::{truncation_probe, EARLIEST_US};
 
 /// Parquet root used when `--data-root` is omitted.
@@ -49,10 +48,7 @@ pub struct WfBatchRequest {
 }
 
 /// Load the sweep file, check every `config_id`, and build one grid per family.
-pub fn prepare_families(
-    inputs: &Path,
-    attempt: u64,
-) -> Result<Vec<FamilyGrid<WindowConfig>>, String> {
+fn prepare_families(inputs: &Path, attempt: u64) -> Result<Vec<FamilyGrid<WindowConfig>>, String> {
     let loaded = load_configs(inputs)?;
     if loaded.slippage_bps != selection_costs().slippage.0 {
         return Err(format!(
@@ -89,7 +85,11 @@ pub fn prepare_families(
         }
         let days = warmup_days(&name)?;
         let folds = btcusdt_schedule(days).map_err(|err| err.to_string())?;
-        let start = folds[0].train_warmup.start;
+        let start = folds
+            .first()
+            .ok_or_else(|| format!("{name} has no folds"))?
+            .train_warmup
+            .start;
         let end = folds
             .last()
             .ok_or_else(|| format!("{name} has no folds"))?
@@ -117,14 +117,13 @@ pub fn prepare_families(
                     end.micros()
                 ));
             }
-            let id = window_config_id(
+            let id = canonical_config_id_parts(
                 &row.family,
                 &row.params,
-                row.initial_cash,
+                Cash(row.initial_cash),
                 start,
                 end,
-                attempt,
-            )?;
+            );
             if id != row.config_id {
                 return Err(format!(
                     "{} config_id {} is not the fold-window hash {id}",
@@ -169,15 +168,35 @@ pub fn prepare_families(
 pub fn run_wf_batch(request: &WfBatchRequest) -> Result<(), String> {
     let families = prepare_families(&request.inputs, request.attempt)?;
     let pins = SweepPins::load(&request.inputs).map_err(|err| err.to_string())?;
-    let start_us = families[0].folds[0].train_warmup.start.micros();
-    let end_us = families[0].folds.last().expect("folds").test.end.micros();
+    let first_family = families
+        .first()
+        .ok_or_else(|| "sweep inputs have no configs".to_owned())?;
+    let start_us = first_family
+        .folds
+        .first()
+        .ok_or_else(|| format!("{} has no folds", first_family.family))?
+        .train_warmup
+        .start
+        .micros();
+    let end_us = first_family
+        .folds
+        .last()
+        .ok_or_else(|| format!("{} has no folds", first_family.family))?
+        .test
+        .end
+        .micros();
     let include_premium = families.iter().any(|family| family.family == "H5");
     let tape_read =
         prepare_pinned_tape(&request.data_root, &pins, start_us, end_us, include_premium)?;
     claim_run_paths(request)?;
     let tape = tape_read.load()?;
     write_run_log(&request.out_dir, &families, &tape)?;
-    let cash = families[0].points[0].config.initial_cash;
+    let cash = first_family
+        .points
+        .first()
+        .ok_or_else(|| format!("{} has no configs", first_family.family))?
+        .config
+        .initial_cash;
     let fold = crate::sweep::FoldRunner::new(&tape);
     let ctx = WalkContext {
         pins: &pins,
@@ -362,40 +381,8 @@ fn tape_bounds(tape: &crate::Tape) -> (i64, i64) {
     }
 }
 
-fn window_config_id(
-    family: &str,
-    params: &BTreeMap<String, i64>,
-    cash: i64,
-    start: UtcMicros,
-    end: UtcMicros,
-    attempt: u64,
-) -> Result<String, String> {
-    let spec = TrialSpec {
-        run_id: String::new(),
-        config_id: String::new(),
-        family: family.to_owned(),
-        prereg_sha256: String::new(),
-        params: params.clone(),
-        attempt,
-        ts: start,
-        run: RunConfig {
-            initial_cash: Cash(cash),
-            warmup_start: start,
-            start,
-            end,
-            holdout_start: UtcMicros::from_micros(HOLDOUT_START_US),
-            forced_flat: Vec::new(),
-            flatten_before: None,
-            mark_gaps: Vec::new(),
-            interval: Interval::ONE_HOUR,
-            lot_ticks: 100_000,
-        },
-    };
-    Ok(canonical_config_id(&spec))
-}
-
 /// Write one `{family}.json` of stitched OOS results. Train rows are not written.
-pub fn write_oos(
+pub(crate) fn write_oos(
     dir: &Path,
     result: &WalkForward,
     warmup_days: &BTreeMap<String, i64>,
@@ -643,7 +630,7 @@ const FOLD_DAY_US: i64 = 86_400_000_000;
 ///
 /// Rows are sorted by family, grid index, fold, train then test, then day.
 /// The file ends with a newline. Fields contain no commas.
-pub fn write_fold_daily_returns(dir: &Path, result: &WalkForward) -> Result<(), String> {
+fn write_fold_daily_returns(dir: &Path, result: &WalkForward) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|err| format!("create {}: {err}", dir.display()))?;
     let mut rows = Vec::new();
     for family in &result.families {
@@ -760,12 +747,12 @@ fn family_file(
     warmup_days: i64,
     initial: i64,
 ) -> Result<FamilyFile, String> {
-    let headline = family
+    let headline_index = family
         .fee_replays
         .iter()
-        .find(|row| row.fee_bps == 5 && row.slippage_bps == 2)
+        .position(|row| row.fee_bps == 5 && row.slippage_bps == 2)
         .ok_or_else(|| format!("{} has no 5 bps OOS replay", family.family))?;
-    if headline.daily_returns != family.stitched_oos_daily_returns {
+    if family.fee_replays[headline_index].daily_returns != family.stitched_oos_daily_returns {
         return Err(format!(
             "{} headline daily returns are not the stitched OOS series",
             family.family
@@ -773,20 +760,15 @@ fn family_file(
     }
     let mut replays = Vec::with_capacity(family.fee_replays.len());
     for row in &family.fee_replays {
-        let metrics = oos_metrics(
-            initial,
-            &row.daily_returns,
-            row.sharpe_annual_ticks,
-            row.turnover_ticks,
-        )?;
+        let total_return_ticks = compounded_total_return_ticks(initial, &row.daily_returns)?;
         let costs = cost_file(&row.accounting, row.round_trips)?;
         replays.push(ReplayFile {
             fee_bps: row.fee_bps,
             slippage_bps: row.slippage_bps,
-            total_return_ticks: metrics.total_return_ticks,
-            sharpe_annual_ticks: metrics.sharpe_annual_ticks,
+            total_return_ticks,
+            sharpe_annual_ticks: row.sharpe_annual_ticks,
             max_drawdown_ticks: row.max_dd_ticks,
-            turnover_ticks: metrics.turnover_ticks,
+            turnover_ticks: row.turnover_ticks,
             net_result_ticks: row.net_result_ticks,
             round_trips: row.round_trips,
             daily_returns: row.daily_returns.clone(),
@@ -798,13 +780,7 @@ fn family_file(
             n_dropped_entries: costs.n_dropped_entries,
         });
     }
-    let metrics = oos_metrics(
-        initial,
-        &headline.daily_returns,
-        headline.sharpe_annual_ticks,
-        headline.turnover_ticks,
-    )?;
-    let costs = cost_file(&headline.accounting, headline.round_trips)?;
+    let headline = &replays[headline_index];
     let mut folds = Vec::with_capacity(family.folds.len());
     for fold in &family.folds {
         let is_sharpe = if fold.selected_flat {
@@ -834,18 +810,18 @@ fn family_file(
         family: family.family.clone(),
         n_trials: family.n_trials,
         warmup_days,
-        total_return_ticks: metrics.total_return_ticks,
-        sharpe_annual_ticks: metrics.sharpe_annual_ticks,
-        max_drawdown_ticks: headline.max_dd_ticks,
-        turnover_ticks: metrics.turnover_ticks,
+        total_return_ticks: headline.total_return_ticks,
+        sharpe_annual_ticks: headline.sharpe_annual_ticks,
+        max_drawdown_ticks: headline.max_drawdown_ticks,
+        turnover_ticks: headline.turnover_ticks,
         round_trips: headline.round_trips,
         daily_returns: headline.daily_returns.clone(),
-        fees_paid_ticks: costs.fees_paid_ticks,
-        funding_net_ticks: costs.funding_net_ticks,
-        exposure_ticks: costs.exposure_ticks,
-        avg_hold_us: costs.avg_hold_us,
-        n_refused_fills: costs.n_refused_fills,
-        n_dropped_entries: costs.n_dropped_entries,
+        fees_paid_ticks: headline.fees_paid_ticks,
+        funding_net_ticks: headline.funding_net_ticks,
+        exposure_ticks: headline.exposure_ticks,
+        avg_hold_us: headline.avg_hold_us,
+        n_refused_fills: headline.n_refused_fills,
+        n_dropped_entries: headline.n_dropped_entries,
         folds,
         stay_flat_shadow,
         fee_replays: replays,
@@ -888,53 +864,14 @@ fn avg_hold_us(hold_us_sum: i64, round_trips: u64) -> Result<i64, String> {
         return Ok(0);
     }
     let trips = i64::try_from(round_trips).map_err(|_| "avg hold overflow".to_owned())?;
-    if trips == 0 {
-        return Ok(0);
-    }
     Ok(hold_us_sum / trips)
 }
 
-struct OosMetrics {
-    total_return_ticks: i64,
-    sharpe_annual_ticks: Option<i64>,
-    turnover_ticks: i64,
-}
-
-fn oos_metrics(
-    initial: i64,
-    returns: &[i64],
-    sharpe_annual_ticks: Option<i64>,
-    turnover_ticks: i64,
-) -> Result<OosMetrics, String> {
-    let path = compound(initial, returns)?;
-    let end = path.last().copied().ok_or("oos path is empty")?;
-    let total = total_return(Cash(initial), Cash(end)).map_err(|err| err.to_string())?;
-    Ok(OosMetrics {
-        total_return_ticks: total.ticks(),
-        sharpe_annual_ticks,
-
-        turnover_ticks,
-    })
-}
-
-fn compound(initial: i64, returns: &[i64]) -> Result<Vec<i64>, String> {
-    let mut level = initial;
-    let mut path = Vec::with_capacity(returns.len().saturating_add(1));
-    path.push(level);
-    for ret in returns {
-        let delta = i128::from(level)
-            .checked_mul(i128::from(*ret))
-            .ok_or("oos equity overflow")?
-            / SCALE;
-        level = i64::try_from(
-            i128::from(level)
-                .checked_add(delta)
-                .ok_or("oos equity overflow")?,
-        )
-        .map_err(|_| "oos equity overflow".to_owned())?;
-        path.push(level);
-    }
-    Ok(path)
+fn compounded_total_return_ticks(initial: i64, returns: &[i64]) -> Result<i64, String> {
+    let end = compound_final(initial, returns).map_err(|_| "oos equity overflow".to_owned())?;
+    total_return(Cash(initial), Cash(end))
+        .map(|ratio| ratio.ticks())
+        .map_err(|err| err.to_string())
 }
 
 #[derive(Serialize)]

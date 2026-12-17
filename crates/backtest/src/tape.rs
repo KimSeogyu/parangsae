@@ -9,12 +9,12 @@ use arrow_array::{Array, Int64Array, RecordBatch, StringArray, UInt32Array};
 use arrow_schema::Schema;
 use parangsae_core::{Price, Qty, Ratio, Symbol, UtcMicros};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-use sha2::{Digest, Sha256};
 
 use crate::bar::{Bar, FundingStamp, PremiumMinute, Tape, ONE_MINUTE_US};
+use crate::canon::{hex_encode, sha256_bytes};
 use crate::date::UtcDate;
 
-pub const FUNDING_SCHEMA_VERSION: u32 = 3;
+const FUNDING_SCHEMA_VERSION: u32 = 3;
 const FUNDING_LAG_US: i64 = 60_000_000;
 const POISON: &[u8] = b"PANIC_IF_READ";
 
@@ -130,23 +130,7 @@ impl Tape {
         end_inclusive: UtcDate,
         cfg: &TapeConfig,
     ) -> Result<Self, TapeError> {
-        if end_inclusive < start {
-            return Err(TapeError::Range);
-        }
-        let sample = sample_start();
-        let mut day = start;
-        loop {
-            if day.start_us() < sample {
-                return Err(TapeError::BeforeSampleRequested);
-            }
-            if day.start_us() >= cfg.holdout_start {
-                return Err(TapeError::HoldoutRequested);
-            }
-            if day == end_inclusive {
-                break;
-            }
-            day = day.next();
-        }
+        validate_day_range(start, end_inclusive, cfg.holdout_start)?;
         let mut bars = Vec::new();
         let mut marks = Vec::new();
         let mut funding = Vec::new();
@@ -201,30 +185,14 @@ impl Tape {
 ///
 /// The check does not read the files. A caller can refuse a path that is not pinned
 /// before `load` opens anything.
-pub fn planned_paths(
+pub(crate) fn planned_paths(
     root: &Path,
     symbol: &Symbol,
     start: UtcDate,
     end_inclusive: UtcDate,
     cfg: &TapeConfig,
 ) -> Result<Vec<PathBuf>, TapeError> {
-    if end_inclusive < start {
-        return Err(TapeError::Range);
-    }
-    let sample = sample_start();
-    let mut day = start;
-    loop {
-        if day.start_us() < sample {
-            return Err(TapeError::BeforeSampleRequested);
-        }
-        if day.start_us() >= cfg.holdout_start {
-            return Err(TapeError::HoldoutRequested);
-        }
-        if day == end_inclusive {
-            break;
-        }
-        day = day.next();
-    }
+    validate_day_range(start, end_inclusive, cfg.holdout_start)?;
     let mut paths = Vec::new();
     let mut day = start;
     loop {
@@ -250,6 +218,31 @@ pub(crate) fn sample_start() -> UtcMicros {
     UtcDate::parse("2020-12-18")
         .expect("2020-12-18 is a valid date")
         .start_us()
+}
+
+fn validate_day_range(
+    start: UtcDate,
+    end_inclusive: UtcDate,
+    holdout_start: UtcMicros,
+) -> Result<(), TapeError> {
+    if end_inclusive < start {
+        return Err(TapeError::Range);
+    }
+    let sample = sample_start();
+    let mut day = start;
+    loop {
+        if day.start_us() < sample {
+            return Err(TapeError::BeforeSampleRequested);
+        }
+        if day.start_us() >= holdout_start {
+            return Err(TapeError::HoldoutRequested);
+        }
+        if day == end_inclusive {
+            break;
+        }
+        day = day.next();
+    }
+    Ok(())
 }
 
 fn in_sample(ts: i64, holdout: UtcMicros) -> Result<(), TapeError> {
@@ -584,23 +577,6 @@ fn overlay_rows(file: File, symbol: &Symbol, dataset: &str) -> Result<Vec<Bar>, 
     Ok(bars)
 }
 
-fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
-    let digest = Sha256::digest(bytes);
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&digest);
-    out
-}
-
-fn hex_encode(bytes: &[u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for byte in bytes {
-        out.push(HEX[usize::from(byte >> 4)] as char);
-        out.push(HEX[usize::from(byte & 0x0f)] as char);
-    }
-    out
-}
-
 fn price_at(ticks: i64, column: &str) -> Result<Price, TapeError> {
     Price::from_ticks(ticks).map_err(|_| TapeError::BadPrice {
         column: column.to_owned(),
@@ -670,7 +646,14 @@ fn require_scale(schema: &Schema) -> Result<(), TapeError> {
     }
 }
 
-fn read_i64(batches: &[RecordBatch], name: &str) -> Result<Vec<i64>, TapeError> {
+fn read_column<A, T>(
+    batches: &[RecordBatch],
+    name: &str,
+    read: impl Fn(&A, usize) -> T,
+) -> Result<Vec<T>, TapeError>
+where
+    A: Array + 'static,
+{
     let mut out = Vec::new();
     for batch in batches {
         let column = batch
@@ -680,7 +663,7 @@ fn read_i64(batches: &[RecordBatch], name: &str) -> Result<Vec<i64>, TapeError> 
             })?;
         let array = column
             .as_any()
-            .downcast_ref::<Int64Array>()
+            .downcast_ref::<A>()
             .ok_or_else(|| TapeError::ColumnType {
                 name: name.to_owned(),
             })?;
@@ -690,60 +673,20 @@ fn read_i64(batches: &[RecordBatch], name: &str) -> Result<Vec<i64>, TapeError> 
                     name: name.to_owned(),
                 });
             }
-            out.push(array.value(index));
+            out.push(read(array, index));
         }
     }
     Ok(out)
+}
+
+fn read_i64(batches: &[RecordBatch], name: &str) -> Result<Vec<i64>, TapeError> {
+    read_column::<Int64Array, _>(batches, name, |array, index| array.value(index))
 }
 
 fn read_u32(batches: &[RecordBatch], name: &str) -> Result<Vec<u32>, TapeError> {
-    let mut out = Vec::new();
-    for batch in batches {
-        let column = batch
-            .column_by_name(name)
-            .ok_or_else(|| TapeError::MissingColumn {
-                name: name.to_owned(),
-            })?;
-        let array = column
-            .as_any()
-            .downcast_ref::<UInt32Array>()
-            .ok_or_else(|| TapeError::ColumnType {
-                name: name.to_owned(),
-            })?;
-        for index in 0..array.len() {
-            if array.is_null(index) {
-                return Err(TapeError::NullColumn {
-                    name: name.to_owned(),
-                });
-            }
-            out.push(array.value(index));
-        }
-    }
-    Ok(out)
+    read_column::<UInt32Array, _>(batches, name, |array, index| array.value(index))
 }
 
 fn read_string(batches: &[RecordBatch], name: &str) -> Result<Vec<String>, TapeError> {
-    let mut out = Vec::new();
-    for batch in batches {
-        let column = batch
-            .column_by_name(name)
-            .ok_or_else(|| TapeError::MissingColumn {
-                name: name.to_owned(),
-            })?;
-        let array = column
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .ok_or_else(|| TapeError::ColumnType {
-                name: name.to_owned(),
-            })?;
-        for index in 0..array.len() {
-            if array.is_null(index) {
-                return Err(TapeError::NullColumn {
-                    name: name.to_owned(),
-                });
-            }
-            out.push(array.value(index).to_owned());
-        }
-    }
-    Ok(out)
+    read_column::<StringArray, _>(batches, name, |array, index| array.value(index).to_owned())
 }

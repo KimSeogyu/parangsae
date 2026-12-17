@@ -2,7 +2,7 @@
 
 use parangsae_core::{Price, Qty, Side, SCALE};
 use parangsae_execution::carry::{CarryFees, SpotFeeAsset};
-use parangsae_sim::carry::{notional, CarryAccountState};
+use parangsae_sim::carry::{notional, Allocation, CarryAccountState};
 use parangsae_sim::{fill_price, taker_fee, Cash, FeeBps, SlippageBps};
 
 const BPS: i128 = 10_000;
@@ -14,6 +14,39 @@ const EACH_CAP: i64 = 45_000_000_000_000;
 const SPOT_CLOSE: i64 = 2_500_000_000_000;
 const PERP_CLOSE_AND_FUNDING: i64 = 2_500_000_000_000;
 const MIN_NOTIONAL: i64 = 10_000_000_000;
+
+pub(super) const INITIAL_TOTAL_CASH: i64 = 100_000_000_000_000;
+pub(super) const INITIAL_SPOT_QUOTE: i64 = EACH_CAP + SPOT_CLOSE;
+pub(super) const INITIAL_PERP_COLLATERAL: i64 = EACH_CAP + PERP_CLOSE_AND_FUNDING;
+pub(super) const INITIAL_IDLE_CASH: i64 =
+    INITIAL_TOTAL_CASH - INITIAL_SPOT_QUOTE - INITIAL_PERP_COLLATERAL;
+
+pub(super) const fn initial_allocation() -> Allocation {
+    Allocation {
+        total: Cash(INITIAL_TOTAL_CASH),
+        spot_quote: Cash(INITIAL_SPOT_QUOTE),
+        perp_collateral: Cash(INITIAL_PERP_COLLATERAL),
+        idle: Cash(INITIAL_IDLE_CASH),
+    }
+}
+
+pub(super) fn initial_account_state() -> Result<CarryAccountState, SizingError> {
+    let zero = Qty::from_ticks(0).map_err(|_| SizingError::Account)?;
+    Ok(CarryAccountState {
+        spot_quote: Cash(INITIAL_SPOT_QUOTE),
+        spot_btc: zero,
+        perp_wallet: Cash(INITIAL_PERP_COLLATERAL),
+        perp_short: zero,
+        idle: Cash(INITIAL_IDLE_CASH),
+        spot_quote_fees: Cash(0),
+        spot_btc_fees: zero,
+        perp_fees: Cash(0),
+        funding_net: Cash(0),
+        realized_perp: Cash(0),
+        perp_entry_cost_scaled: 0,
+        realized_perp_scaled: 0,
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Scenario {
@@ -306,17 +339,12 @@ fn lcm(a: i64, b: i64) -> Result<i64, SizingError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use parangsae_sim::carry::{Allocation, CarryLedger};
+    use parangsae_sim::carry::CarryLedger;
 
     fn initial() -> CarryAccountState {
-        CarryLedger::new(Allocation {
-            total: Cash(100_000_000_000_000),
-            spot_quote: Cash(47_500_000_000_000),
-            perp_collateral: Cash(47_500_000_000_000),
-            idle: Cash(5_000_000_000_000),
-        })
-        .expect("selected allocation")
-        .snapshot()
+        CarryLedger::new(initial_allocation())
+            .expect("selected allocation")
+            .snapshot()
     }
 
     fn refs(ticks: i64) -> EntryPrices {

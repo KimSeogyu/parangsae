@@ -13,16 +13,16 @@ use parangsae_core::{BarInterval, Observation, ResampledBar};
 
 use crate::aux::PremiumMinute;
 use crate::error::StrategyError;
+use crate::execution::PositionSide;
 use crate::series::{
-    decision_micros, emitted, sample_sd, side_target, signed_unit, ticks_to_unit, Cursor, Hold,
-    WARMUP_91D_US,
+    decision_micros, emitted, mean_and_sample_sd, position_target, positive_usize, signed_unit,
+    ticks_to_unit, Cursor, Hold, DAY_US, WARMUP_91D_US,
 };
 
-const DAY_US: i64 = 86_400_000_000;
 const MIN_VALID_MINUTES: u32 = 1_380;
 const MIN_DAYS: usize = 80;
 
-pub struct PremiumReversal {
+pub(crate) struct PremiumReversal {
     lookback: usize,
     k: f64,
     cursor: Cursor,
@@ -39,15 +39,13 @@ struct DayAcc {
 }
 
 impl PremiumReversal {
-    pub fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
-        let lookback_d = *params
-            .get("lookback_d")
-            .ok_or(StrategyError::Param("lookback_d"))?;
-        if lookback_d <= 0 {
-            return Err(StrategyError::Param("lookback_d"));
-        }
-        let lookback =
-            usize::try_from(lookback_d).map_err(|_| StrategyError::Param("lookback_d"))?;
+    pub(crate) fn from_params(params: &BTreeMap<String, i64>) -> Result<Self, StrategyError> {
+        let lookback = positive_usize(
+            *params
+                .get("lookback_d")
+                .ok_or(StrategyError::Param("lookback_d"))?,
+            "lookback_d",
+        )?;
         let k_ticks = *params.get("k").ok_or(StrategyError::Param("k"))?;
         let k = ticks_to_unit(k_ticks)?;
         if k <= 0.0 {
@@ -65,7 +63,7 @@ impl PremiumReversal {
         })
     }
 
-    pub fn ingest_premium(&mut self, rows: &[PremiumMinute]) -> Result<(), StrategyError> {
+    pub(crate) fn ingest_premium(&mut self, rows: &[PremiumMinute]) -> Result<(), StrategyError> {
         let mut ordered = rows.to_vec();
         ordered.sort_by_key(|row| (row.open_us, row.available_us));
         for row in ordered {
@@ -78,12 +76,12 @@ impl PremiumReversal {
         Ok(())
     }
 
-    pub fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
+    pub(crate) fn observe(&mut self, row: &Observation<ResampledBar>) -> Result<(), StrategyError> {
         let _ready = self.features(row)?;
         Ok(())
     }
 
-    pub fn push(
+    pub(crate) fn push(
         &mut self,
         row: &Observation<ResampledBar>,
         _book: Option<crate::DecisionBook>,
@@ -93,17 +91,17 @@ impl PremiumReversal {
             return Ok(None);
         }
         let midnight = ready.decision_us.rem_euclid(DAY_US) == 1_000;
-        let occupied = self.hold.side() != 0;
+        let occupied = self.hold.side().is_some();
         let signal = if midnight && !occupied {
-            self.entry_side(ready.decision_us - 1_000)?
+            self.entry_side(ready.decision_us - 1_000)
         } else {
-            0
+            None
         };
         let side = self.hold.step(ready.decision_us, signal)?;
         Ok(Some(emitted(
             &ready.bar,
             ready.decision_us,
-            side_target(side)?,
+            position_target(side)?,
         )))
     }
 
@@ -189,22 +187,16 @@ impl PremiumReversal {
         }
     }
 
-    fn entry_side(&self, decision_us: i64) -> Result<i8, StrategyError> {
-        let Some(day_open) = decision_us.checked_sub(DAY_US) else {
-            return Ok(0);
-        };
-        let Some(premium) = self.day_value(day_open) else {
-            return Ok(0);
-        };
-        let Some(z) = self.z_score(day_open, premium) else {
-            return Ok(0);
-        };
+    fn entry_side(&self, decision_us: i64) -> Option<PositionSide> {
+        let day_open = decision_us.checked_sub(DAY_US)?;
+        let premium = self.day_value(day_open)?;
+        let z = self.z_score(day_open, premium)?;
         if z >= self.k {
-            Ok(-1)
+            Some(PositionSide::Short)
         } else if z <= -self.k {
-            Ok(1)
+            Some(PositionSide::Long)
         } else {
-            Ok(0)
+            None
         }
     }
 
@@ -227,13 +219,7 @@ impl PremiumReversal {
         if values.len() < MIN_DAYS {
             return None;
         }
-        let sd = sample_sd(&values)?;
-        let mut sum = 0.0;
-        for value in &values {
-            sum += *value;
-        }
-        let width = f64::from(u32::try_from(values.len()).ok()?);
-        let mean = sum / width;
+        let (mean, sd) = mean_and_sample_sd(&values)?;
         let z = (premium - mean) / sd;
         if z.is_finite() {
             Some(z)

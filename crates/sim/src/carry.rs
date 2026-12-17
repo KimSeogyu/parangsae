@@ -2,7 +2,9 @@
 
 use parangsae_core::{Price, Qty, Ratio, Side, SCALE};
 
-use crate::round::{div_floor, fit_i64};
+use crate::round::{
+    checked_add, checked_sub, div_floor, fit_i64, product, proportional, qty_from_ticks,
+};
 use crate::{Cash, SimError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,8 +57,11 @@ pub enum CarryAccountingError {
 }
 
 impl From<SimError> for CarryAccountingError {
-    fn from(_: SimError) -> Self {
-        Self::Overflow
+    fn from(error: SimError) -> Self {
+        match error {
+            SimError::Overflow | SimError::Negative => Self::Overflow,
+            SimError::ZeroQty => Self::ZeroQuantity,
+        }
     }
 }
 
@@ -134,12 +139,12 @@ impl CarryLedger {
         Ok(Self {
             account_state: CarryAccountState {
                 spot_quote: allocation.spot_quote,
-                spot_btc: Qty::from_ticks(0).map_err(|_| CarryAccountingError::Overflow)?,
+                spot_btc: qty_from_ticks(0)?,
                 perp_wallet: allocation.perp_collateral,
-                perp_short: Qty::from_ticks(0).map_err(|_| CarryAccountingError::Overflow)?,
+                perp_short: qty_from_ticks(0)?,
                 idle: allocation.idle,
                 spot_quote_fees: Cash(0),
-                spot_btc_fees: Qty::from_ticks(0).map_err(|_| CarryAccountingError::Overflow)?,
+                spot_btc_fees: qty_from_ticks(0)?,
                 perp_fees: Cash(0),
                 funding_net: Cash(0),
                 realized_perp: Cash(0),
@@ -197,12 +202,12 @@ fn apply(state: &mut CarryAccountState, event: AccountEvent) -> Result<(), Carry
             }
         }
         AccountEvent::Funding(amount) => {
-            let wallet = add(state.perp_wallet.0, amount.0)?;
+            let wallet = checked_add(state.perp_wallet.0, amount.0)?;
             if wallet < 0 {
                 return Err(CarryAccountingError::InsufficientPerpCash);
             }
             state.perp_wallet = Cash(wallet);
-            state.funding_net = Cash(add(state.funding_net.0, amount.0)?);
+            state.funding_net = Cash(checked_add(state.funding_net.0, amount.0)?);
             Ok(())
         }
     }
@@ -220,29 +225,32 @@ fn spot(state: &mut CarryAccountState, fill: AccountFill) -> Result<(), CarryAcc
             if btc_fee > lots {
                 return Err(CarryAccountingError::FeeExceedsFill);
             }
-            let paid = add(notional(fill.price, fill.qty, true)?, quote_fee)?;
-            let cash = sub(state.spot_quote.0, paid)?;
+            let paid = checked_add(notional(fill.price, fill.qty, true)?, quote_fee)?;
+            let cash = checked_sub(state.spot_quote.0, paid)?;
             if cash < 0 {
                 return Err(CarryAccountingError::InsufficientSpotCash);
             }
             state.spot_quote = Cash(cash);
-            state.spot_btc = quantity(add(state.spot_btc.ticks(), sub(lots, btc_fee)?)?)?;
+            state.spot_btc = qty_from_ticks(checked_add(
+                state.spot_btc.ticks(),
+                checked_sub(lots, btc_fee)?,
+            )?)?;
         }
         Side::Sell => {
-            let debit = add(lots, btc_fee)?;
+            let debit = checked_add(lots, btc_fee)?;
             if debit > state.spot_btc.ticks() {
                 return Err(CarryAccountingError::InsufficientBtc);
             }
-            let received = sub(notional(fill.price, fill.qty, false)?, quote_fee)?;
+            let received = checked_sub(notional(fill.price, fill.qty, false)?, quote_fee)?;
             if received < 0 {
                 return Err(CarryAccountingError::InvalidFee);
             }
-            state.spot_quote = Cash(add(state.spot_quote.0, received)?);
-            state.spot_btc = quantity(sub(state.spot_btc.ticks(), debit)?)?;
+            state.spot_quote = Cash(checked_add(state.spot_quote.0, received)?);
+            state.spot_btc = qty_from_ticks(checked_sub(state.spot_btc.ticks(), debit)?)?;
         }
     }
-    state.spot_quote_fees = Cash(add(state.spot_quote_fees.0, quote_fee)?);
-    state.spot_btc_fees = quantity(add(state.spot_btc_fees.ticks(), btc_fee)?)?;
+    state.spot_quote_fees = Cash(checked_add(state.spot_quote_fees.0, quote_fee)?);
+    state.spot_btc_fees = qty_from_ticks(checked_add(state.spot_btc_fees.ticks(), btc_fee)?)?;
     Ok(())
 }
 
@@ -253,14 +261,14 @@ fn perp(state: &mut CarryAccountState, fill: AccountFill) -> Result<(), CarryAcc
         FeeCharge::Btc(_) => return Err(CarryAccountingError::WrongFeeAsset),
     };
     let lots = fill.qty.ticks();
-    let mut wallet = sub(state.perp_wallet.0, fee)?;
+    let mut wallet = checked_sub(state.perp_wallet.0, fee)?;
     match fill.side {
         Side::Sell => {
             state.perp_entry_cost_scaled = state
                 .perp_entry_cost_scaled
                 .checked_add(product(lots, fill.price.ticks())?)
                 .ok_or(CarryAccountingError::Overflow)?;
-            state.perp_short = quantity(add(state.perp_short.ticks(), lots)?)?;
+            state.perp_short = qty_from_ticks(checked_add(state.perp_short.ticks(), lots)?)?;
         }
         Side::Buy => {
             let old = state.perp_short.ticks();
@@ -276,58 +284,24 @@ fn perp(state: &mut CarryAccountState, fill: AccountFill) -> Result<(), CarryAcc
                 .checked_add(pnl)
                 .ok_or(CarryAccountingError::Overflow)?;
             let rounded = fit_i64(div_floor(realized, SCALE)?)?;
-            wallet = add(wallet, sub(rounded, state.realized_perp.0)?)?;
+            wallet = checked_add(wallet, checked_sub(rounded, state.realized_perp.0)?)?;
             state.realized_perp_scaled = realized;
             state.realized_perp = Cash(rounded);
             state.perp_entry_cost_scaled = state
                 .perp_entry_cost_scaled
                 .checked_sub(basis)
                 .ok_or(CarryAccountingError::Overflow)?;
-            state.perp_short = quantity(sub(old, lots)?)?;
+            state.perp_short = qty_from_ticks(checked_sub(old, lots)?)?;
         }
     }
     if wallet < 0 {
         return Err(CarryAccountingError::InsufficientPerpCash);
     }
     state.perp_wallet = Cash(wallet);
-    state.perp_fees = Cash(add(state.perp_fees.0, fee)?);
+    state.perp_fees = Cash(checked_add(state.perp_fees.0, fee)?);
     Ok(())
 }
 
-/// Floor `(value * part) / whole` without widening the already-scaled value.
-fn proportional(value: i128, part: i64, whole: i64) -> Result<i128, CarryAccountingError> {
-    let (part, whole) = (i128::from(part), i128::from(whole));
-    (value / whole)
-        .checked_mul(part)
-        .and_then(|a| (value % whole).checked_mul(part).map(|r| (a, r)))
-        .and_then(|(a, r)| a.checked_add(r / whole))
-        .ok_or(CarryAccountingError::Overflow)
-}
-
 pub fn notional(price: Price, qty: Qty, round_up: bool) -> Result<i64, CarryAccountingError> {
-    let value = product(price.ticks(), qty.ticks())?;
-    let rounded = value / SCALE;
-    let rounded = if round_up && value % SCALE != 0 {
-        rounded
-            .checked_add(1)
-            .ok_or(CarryAccountingError::Overflow)?
-    } else {
-        rounded
-    };
-    Ok(fit_i64(rounded)?)
-}
-
-fn product(a: i64, b: i64) -> Result<i128, CarryAccountingError> {
-    i128::from(a)
-        .checked_mul(i128::from(b))
-        .ok_or(CarryAccountingError::Overflow)
-}
-fn add(a: i64, b: i64) -> Result<i64, CarryAccountingError> {
-    a.checked_add(b).ok_or(CarryAccountingError::Overflow)
-}
-fn sub(a: i64, b: i64) -> Result<i64, CarryAccountingError> {
-    a.checked_sub(b).ok_or(CarryAccountingError::Overflow)
-}
-fn quantity(value: i64) -> Result<Qty, CarryAccountingError> {
-    Qty::from_ticks(value).map_err(|_| CarryAccountingError::Overflow)
+    Ok(crate::round::notional(price, qty, round_up)?)
 }

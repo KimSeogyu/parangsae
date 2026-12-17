@@ -1,4 +1,6 @@
+use super::super::profile::REBUILT;
 use super::*;
+use crate::canon::sha256_hex;
 use arrow_array::ArrayRef;
 use arrow_schema::{Field, Schema};
 use cucumber::{given, then, when, World as _};
@@ -45,18 +47,15 @@ fn price_fixture(root: &Path, day: i64, keys: &[i64], poison: bool) -> BoundObje
         .unwrap();
     writer.close().unwrap();
     fs::set_permissions(&path, Permissions::from_mode(0o444)).unwrap();
-    let sha256 = Sha256::digest(fs::read(&path).unwrap())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let sha256 = sha256_hex(&fs::read(&path).unwrap());
     BoundObject {
-        object: Object {
+        object: SourceObject {
             path: "synthetic.parquet".into(),
             sha256,
-            role: Role::Spot,
+            role: C1DataRole::SpotTrade,
             date: UtcDate::from_micros(UtcMicros::from_micros(day)).to_string(),
         },
-        before: Identity::from(&regular(&path).unwrap()),
+        before: FileIdentity::from_metadata(&regular(&path).unwrap()),
         path,
     }
 }
@@ -71,18 +70,15 @@ fn status_fixture(root: &Path, day: i64, rows: &[serde_json::Value]) -> BoundObj
     )
     .unwrap();
     fs::set_permissions(&path, Permissions::from_mode(0o444)).unwrap();
-    let sha256 = Sha256::digest(fs::read(&path).unwrap())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let sha256 = sha256_hex(&fs::read(&path).unwrap());
     BoundObject {
-        object: Object {
+        object: SourceObject {
             path: "status.jsonl".into(),
             sha256,
-            role: Role::SpotStatus,
+            role: C1DataRole::SpotStatus,
             date: UtcDate::from_micros(UtcMicros::from_micros(day)).to_string(),
         },
-        before: Identity::from(&regular(&path).unwrap()),
+        before: FileIdentity::from_metadata(&regular(&path).unwrap()),
         path,
     }
 }
@@ -126,18 +122,15 @@ fn real_funding_parquet_preserves_raw_event_and_applies_floor_once() {
         .unwrap();
     writer.close().unwrap();
     fs::set_permissions(&path, Permissions::from_mode(0o444)).unwrap();
-    let sha256 = Sha256::digest(fs::read(&path).unwrap())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let sha256 = sha256_hex(&fs::read(&path).unwrap());
     let object = BoundObject {
-        object: Object {
+        object: SourceObject {
             path: "funding.parquet".into(),
             sha256,
-            role: Role::Funding,
+            role: C1DataRole::Funding,
             date: "2020-12-18".into(),
         },
-        before: Identity::from(&regular(&path).unwrap()),
+        before: FileIdentity::from_metadata(&regular(&path).unwrap()),
         path,
     };
     let rows = funding_rows(&object, SAMPLE).unwrap();
@@ -192,9 +185,9 @@ fn incomplete_source(world: &mut FileWorld) {
     let root = tempfile::tempdir().unwrap();
     let object = price_fixture(root.path(), SAMPLE, &[SAMPLE], true);
     let source = FileSource {
-        objects: BTreeMap::from([((Role::Spot, SAMPLE), object)]),
-        price_cache: RefCell::new(VecDeque::new()),
-        funding_cache: RefCell::new(VecDeque::new()),
+        objects: BTreeMap::from([((C1DataRole::SpotTrade, SAMPLE), object)]),
+        price_cache: PriceDayCache::new(),
+        funding_cache: BoundedCache::new(FUNDING_CACHE_DAYS),
     };
     world.fixture = Some((root, source));
 }
@@ -215,14 +208,7 @@ fn file_refused(world: &mut FileWorld) {
     assert!(
         matches!(&world.refusal, Some(SourceError::Input { reason, .. }) if reason=="source key set before payload")
     );
-    assert!(world
-        .fixture
-        .as_ref()
-        .unwrap()
-        .1
-        .price_cache
-        .borrow()
-        .is_empty());
+    assert!(world.fixture.as_ref().unwrap().1.price_cache.is_empty());
 }
 
 #[tokio::test]
@@ -250,11 +236,11 @@ fn file_statuses_partition_missing_and_quarantined_keys_without_a_price() {
     let status = status_fixture(root.path(), day, &statuses);
     let source = FileSource {
         objects: BTreeMap::from([
-            ((Role::Spot, day), price),
-            ((Role::SpotStatus, day), status),
+            ((C1DataRole::SpotTrade, day), price),
+            ((C1DataRole::SpotStatus, day), status),
         ]),
-        price_cache: RefCell::new(VecDeque::new()),
-        funding_cache: RefCell::new(VecDeque::new()),
+        price_cache: PriceDayCache::new(),
+        funding_cache: BoundedCache::new(FUNDING_CACHE_DAYS),
     };
     assert!(matches!(
         source.bar(PriceSource::Spot, day),
@@ -279,10 +265,12 @@ fn file_statuses_partition_missing_and_quarantined_keys_without_a_price() {
             .micros(),
         day + 2 * MINUTE
     );
-    let cached = source.price_cache.borrow();
-    let rows = &cached.front().unwrap().1;
-    assert_eq!(rows.bars.len(), 1438);
-    assert_eq!(rows.status.len(), 2);
+    let counts = source
+        .price_cache
+        .for_source(PriceSource::Spot)
+        .with_entry(&day, |rows| (rows.bars.len(), rows.status.len()))
+        .unwrap();
+    assert_eq!(counts, (1438, 2));
 }
 
 #[test]
@@ -325,9 +313,9 @@ fn incomplete_key_set_is_refused_before_poisoned_payload() {
     let root = tempfile::tempdir().unwrap();
     let object = price_fixture(root.path(), SAMPLE, &[SAMPLE], true);
     let source = FileSource {
-        objects: BTreeMap::from([((Role::Spot, SAMPLE), object)]),
-        price_cache: RefCell::new(VecDeque::new()),
-        funding_cache: RefCell::new(VecDeque::new()),
+        objects: BTreeMap::from([((C1DataRole::SpotTrade, SAMPLE), object)]),
+        price_cache: PriceDayCache::new(),
+        funding_cache: BoundedCache::new(FUNDING_CACHE_DAYS),
     };
     let error = source.day(PriceSource::Spot, SAMPLE).unwrap_err();
     assert!(
@@ -361,9 +349,9 @@ fn real_parquet_preserves_original_receipt_and_post2025_clock() {
     let keys: Vec<_> = (0..1440).map(|i| SPOT_MICROS + i * MINUTE).collect();
     let object = price_fixture(root.path(), SPOT_MICROS, &keys, false);
     let source = FileSource {
-        objects: BTreeMap::from([((Role::Spot, SPOT_MICROS), object)]),
-        price_cache: RefCell::new(VecDeque::new()),
-        funding_cache: RefCell::new(VecDeque::new()),
+        objects: BTreeMap::from([((C1DataRole::SpotTrade, SPOT_MICROS), object)]),
+        price_cache: PriceDayCache::new(),
+        funding_cache: BoundedCache::new(FUNDING_CACHE_DAYS),
     };
     let row = source.bar(PriceSource::Spot, SPOT_MICROS).unwrap();
     assert_eq!(row.bar.close_time.micros(), SPOT_MICROS + MINUTE - 1);
@@ -372,12 +360,7 @@ fn real_parquet_preserves_original_receipt_and_post2025_clock() {
         SPOT_MICROS + MINUTE + 999
     );
     assert_eq!(row.source.original.received_ts.micros().micros(), END + DAY);
-    let view = C1SourceView {
-        bars: BTreeMap::new(),
-        statuses: BTreeMap::new(),
-        funding: BTreeMap::new(),
-        files: Some(source),
-    };
+    let view = C1SourceView::from_file_source(source);
     assert!(matches!(
         view.execution_at(
             C1Instrument::Spot,
@@ -429,10 +412,10 @@ fn forbidden_or_escaped_logical_paths_are_rejected_without_opening_them() {
         "../never-open",
         "parquet/spot-kline/symbol=BTCUSDT/date=2025-10-01/part.parquet",
     ] {
-        let object = Object {
+        let object = SourceObject {
             path: path.into(),
             sha256: "0".repeat(64),
-            role: Role::Spot,
+            role: C1DataRole::SpotTrade,
             date: "2025-10-01".into(),
         };
         assert!(logical(&object).is_err());
@@ -491,4 +474,15 @@ fn every_settlement_must_support_the_first_profile_even_without_a_position() {
     row.source.original.available_ts = AvailableTs::from_micros(UtcMicros::from_micros(SAMPLE));
     proxy.bar.open = Price::from_ticks(0).unwrap();
     assert!(cash_profile(&row, &proxy).is_err());
+}
+
+#[test]
+fn bounded_cache_evicts_oldest_entry_per_price_source_without_panicking() {
+    let cache = BoundedCache::new(2);
+    cache.insert(1, "first");
+    cache.insert(2, "second");
+    cache.insert(3, "third");
+    assert!(!cache.contains(&1));
+    assert_eq!(cache.with_entry(&2, |v| *v), Some("second"));
+    assert_eq!(cache.with_entry(&3, |v| *v), Some("third"));
 }

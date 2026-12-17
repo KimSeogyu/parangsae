@@ -1,11 +1,12 @@
 //! Pure offline execution through the actual risk authority and fixed-point ledger.
 
+use crate::lifecycle::{reconcile_terminal_progress, TerminalOutcome, TerminalProgressError};
 use crate::paper_event::{
     PaperAction, PaperCommand, PaperFill, PaperOrderSnapshot, PaperReport, PaperTerminal,
     PaperTerminalCut,
 };
 use crate::{
-    transition, CellContext, ClientOrderId, ExecutionConfig, HaltCause, HaltEpoch, Mono,
+    same_observation, transition, ClientOrderId, ExecutionConfig, HaltCause, HaltEpoch, Mono,
     OrderProgress, OrderState, ProgressError, TransitionError, ValidatedEvent,
 };
 use parangsae_core::{Amount, Causal, DecisionTime, Observation, Price, Qty, Symbol};
@@ -122,7 +123,7 @@ pub struct PaperEngine {
     session: PaperSession,
     risk: RiskGate,
     ledger: Ledger,
-    orders: BTreeMap<String, TrackedOrder>,
+    orders: BTreeMap<ClientOrderId, TrackedOrder>,
     fills: BTreeMap<FillKey, RecordedFill>,
     last_now: Mono,
     last_decision: DecisionTime,
@@ -173,9 +174,8 @@ impl PaperEngine {
             orders: self
                 .orders
                 .iter()
-                .map(|(text, order)| PaperOrderSnapshot {
-                    client_order_id: ClientOrderId::parse(text)
-                        .expect("engine stores canonical ids"),
+                .map(|(client_order_id, order)| PaperOrderSnapshot {
+                    client_order_id: client_order_id.clone(),
                     progress: order.progress.clone(),
                 })
                 .collect(),
@@ -249,7 +249,7 @@ impl PaperEngine {
                 qty,
                 reduce_only,
             } => {
-                if self.orders.contains_key(client_order_id.as_str()) {
+                if self.orders.contains_key(client_order_id) {
                     return Err(PaperError::AlreadyPlanned);
                 }
                 let progress = OrderProgress::new_pending_attempt(
@@ -271,7 +271,7 @@ impl PaperEngine {
                     .check(request.clone(), cx)
                     .map_err(PaperError::Risk)?;
                 self.orders.insert(
-                    client_order_id.to_string(),
+                    client_order_id.clone(),
                     TrackedOrder {
                         request,
                         approval: Some(approval),
@@ -331,9 +331,13 @@ impl PaperEngine {
                     .filter(|order| !finalized(order))
                     .map(|order| {
                         let cumulative = order.progress.cum();
-                        let remaining =
-                            Qty::from_ticks(order.request.qty().ticks() - cumulative.ticks())
-                                .expect("validated cumulative quantity");
+                        let remaining = order
+                            .request
+                            .qty()
+                            .ticks()
+                            .checked_sub(cumulative.ticks())
+                            .and_then(|ticks| Qty::from_ticks(ticks).ok())
+                            .ok_or(PaperError::InvalidEvidence)?;
                         let phase = if order.progress.state() == OrderState::Unknown {
                             ReservationPhase::Unknown
                         } else if order.progress.sent() {
@@ -341,14 +345,14 @@ impl PaperEngine {
                         } else {
                             ReservationPhase::Approved
                         };
-                        ReconciledOrder {
+                        Ok(ReconciledOrder {
                             order: order.request.id(),
                             cumulative,
                             remaining,
                             phase,
-                        }
+                        })
                     })
-                    .collect();
+                    .collect::<Result<Vec<_>, PaperError>>()?;
                 self.risk
                     .reconcile(
                         &Reconciliation {
@@ -377,10 +381,7 @@ impl PaperEngine {
         id: &ClientOrderId,
         cx: &RiskContext<'_>,
     ) -> Result<PaperOutcome, PaperError> {
-        let order = self
-            .orders
-            .get_mut(id.as_str())
-            .ok_or(PaperError::UnknownOrder)?;
+        let order = self.orders.get_mut(id).ok_or(PaperError::UnknownOrder)?;
         let sent = order
             .progress
             .record_dispatch(cx.now)
@@ -388,7 +389,7 @@ impl PaperEngine {
         let refused = transition(
             &order.progress,
             &ValidatedEvent::Reject,
-            &cell(&self.session, cx),
+            &self.session.execution.cell_context(cx.now),
         )
         .map_err(PaperError::Transition)?;
         let approval = order.approval.take().ok_or(PaperError::MissingApproval)?;
@@ -419,15 +420,16 @@ impl PaperEngine {
         event: ValidatedEvent,
         cx: &RiskContext<'_>,
     ) -> Result<PaperOutcome, PaperError> {
-        let order = self
-            .orders
-            .get_mut(id.as_str())
-            .ok_or(PaperError::UnknownOrder)?;
+        let order = self.orders.get_mut(id).ok_or(PaperError::UnknownOrder)?;
         if finalized(order) {
             return Err(PaperError::NotDispatched);
         }
-        let next = transition(&order.progress, &event, &cell(&self.session, cx))
-            .map_err(PaperError::Transition)?;
+        let next = transition(
+            &order.progress,
+            &event,
+            &self.session.execution.cell_context(cx.now),
+        )
+        .map_err(PaperError::Transition)?;
         if !order.progress.sent() || event == ValidatedEvent::Reject {
             if !order.progress.sent() && event != ValidatedEvent::CancelRequested {
                 return Err(PaperError::NotDispatched);
@@ -439,7 +441,7 @@ impl PaperEngine {
                 } else {
                     TerminalStatus::Canceled
                 },
-                cumulative: Qty::from_ticks(0).expect("zero quantity"),
+                cumulative: Qty::from_ticks(0).map_err(|_| PaperError::InvalidEvidence)?,
                 receipts: Vec::new(),
                 complete: true,
             };
@@ -494,16 +496,13 @@ impl PaperEngine {
         cx: &RiskContext<'_>,
     ) -> Result<PaperOutcome, PaperError> {
         let id = &source.value().client_order_id;
-        let order = self
-            .orders
-            .get(id.as_str())
-            .ok_or(PaperError::UnknownOrder)?;
+        let order = self.orders.get_mut(id).ok_or(PaperError::UnknownOrder)?;
         let key = FillKey {
             order: order.request.id(),
             fill_id: source.value().fill_id,
         };
         if let Some(old) = self.fills.get(&key) {
-            return if same_source(&old.source, &source) {
+            return if same_observation(&old.source, &source) {
                 Ok(PaperOutcome::DuplicateReceipt)
             } else {
                 Err(PaperError::ReceiptConflict)
@@ -512,19 +511,17 @@ impl PaperEngine {
         if !order.progress.sent() || finalized(order) {
             return Err(PaperError::NotDispatched);
         }
-        let event = if order.progress.state() == OrderState::Canceled {
-            ValidatedEvent::RaceFill {
-                qty: source.value().qty,
-                fill_id: source.value().fill_id,
-            }
-        } else {
-            ValidatedEvent::Fill {
-                qty: source.value().qty,
-                fill_id: source.value().fill_id,
-            }
-        };
-        let progress = transition(&order.progress, &event, &cell(&self.session, cx))
-            .map_err(PaperError::Transition)?;
+        let event = ValidatedEvent::fill_for_state(
+            order.progress.state(),
+            source.value().qty,
+            source.value().fill_id,
+        );
+        let progress = transition(
+            &order.progress,
+            &event,
+            &self.session.execution.cell_context(cx.now),
+        )
+        .map_err(PaperError::Transition)?;
         let mut ledger = self.ledger.clone();
         let recorded = account(
             &mut ledger,
@@ -544,10 +541,7 @@ impl PaperEngine {
             .map_err(PaperError::Risk)?;
         draft.commit();
         self.ledger = ledger;
-        self.orders
-            .get_mut(id.as_str())
-            .expect("order remained present")
-            .progress = progress;
+        order.progress = progress;
         let fill = recorded.accounted;
         self.fills.insert(key, recorded);
         Ok(PaperOutcome::FillApplied(fill))
@@ -567,10 +561,7 @@ impl PaperEngine {
             return Err(PaperError::Capacity);
         }
         let id = &cut.client_order_id;
-        let order = self
-            .orders
-            .get(id.as_str())
-            .ok_or(PaperError::UnknownOrder)?;
+        let order = self.orders.get_mut(id).ok_or(PaperError::UnknownOrder)?;
         let mut keys = BTreeSet::new();
         let mut cumulative = 0i64;
         for source in &cut.receipts {
@@ -623,7 +614,7 @@ impl PaperEngine {
                 fill_id: source.value().fill_id,
             };
             if let Some(old) = fills.get(&key) {
-                if !same_source(&old.source, source) {
+                if !same_observation(&old.source, source) {
                     return Err(PaperError::ReceiptConflict);
                 }
                 continue;
@@ -643,19 +634,17 @@ impl PaperEngine {
                 cx,
             )?;
             if !unknown {
-                let event = if progress.state() == OrderState::Canceled {
-                    ValidatedEvent::RaceFill {
-                        qty: source.value().qty,
-                        fill_id: source.value().fill_id,
-                    }
-                } else {
-                    ValidatedEvent::Fill {
-                        qty: source.value().qty,
-                        fill_id: source.value().fill_id,
-                    }
-                };
-                progress = transition(&progress, &event, &cell(&self.session, cx))
-                    .map_err(PaperError::Transition)?;
+                let event = ValidatedEvent::fill_for_state(
+                    progress.state(),
+                    source.value().qty,
+                    source.value().fill_id,
+                );
+                progress = transition(
+                    &progress,
+                    &event,
+                    &self.session.execution.cell_context(cx.now),
+                )
+                .map_err(PaperError::Transition)?;
             }
             settlements.push(Settlement::Fill(recorded.receipt.clone()));
             fills.insert(key, recorded);
@@ -667,7 +656,23 @@ impl PaperEngine {
                 Err(PaperError::ReceiptConflict)
             };
         }
-        progress = terminal_progress(progress, cut, &cell(&self.session, cx))?;
+        let status = match cut.status {
+            PaperTerminal::Filled => TerminalOutcome::Filled,
+            PaperTerminal::Canceled => TerminalOutcome::Canceled,
+            PaperTerminal::Expired => TerminalOutcome::Expired,
+            PaperTerminal::Rejected => TerminalOutcome::Rejected,
+        };
+        progress = reconcile_terminal_progress(
+            progress,
+            status,
+            cut.cumulative,
+            cut.evidence_id,
+            &self.session.execution.cell_context(cx.now),
+        )
+        .map_err(|err| match err {
+            TerminalProgressError::IncompleteCut => PaperError::IncompleteCut,
+            TerminalProgressError::Transition(e) => PaperError::Transition(e),
+        })?;
         settlements.push(Settlement::Terminal(evidence.clone()));
         let draft = self
             .risk
@@ -676,10 +681,6 @@ impl PaperEngine {
         draft.commit();
         self.ledger = ledger;
         self.fills = fills;
-        let order = self
-            .orders
-            .get_mut(id.as_str())
-            .expect("order remained present");
         order.progress = progress;
         order.terminal = Some(evidence);
         Ok(PaperOutcome::TerminalReconciled(id.clone()))
@@ -708,13 +709,6 @@ fn order_id(id: &ClientOrderId) -> Result<OrderId, PaperError> {
 fn finalized(order: &TrackedOrder) -> bool {
     order.terminal.is_some() || order.definitive_refusal
 }
-fn cell<'a>(session: &'a PaperSession, cx: &RiskContext<'_>) -> CellContext<'a> {
-    CellContext {
-        now: cx.now,
-        authority: session.execution.authority(),
-        max_attempts: session.execution.max_attempts(),
-    }
-}
 fn visible<T>(source: &Observation<T>, cx: &RiskContext<'_>) -> Result<(), PaperError> {
     if source.timestamps().received_ts.micros() > cx.decision.micros()
         || source.causal_at(cx.decision).is_none()
@@ -722,11 +716,6 @@ fn visible<T>(source: &Observation<T>, cx: &RiskContext<'_>) -> Result<(), Paper
         return Err(PaperError::FutureReport);
     }
     Ok(())
-}
-fn same_source(left: &Observation<PaperFill>, right: &Observation<PaperFill>) -> bool {
-    left.value() == right.value()
-        && left.timestamps().event_ts == right.timestamps().event_ts
-        && left.timestamps().available_ts == right.timestamps().available_ts
 }
 fn account(
     ledger: &mut Ledger,
@@ -790,47 +779,4 @@ fn terminal_status(status: PaperTerminal) -> TerminalStatus {
         PaperTerminal::Expired => TerminalStatus::Expired,
         PaperTerminal::Rejected => TerminalStatus::Rejected,
     }
-}
-fn terminal_progress(
-    progress: OrderProgress,
-    cut: &PaperTerminalCut,
-    cx: &CellContext<'_>,
-) -> Result<OrderProgress, PaperError> {
-    let target = match cut.status {
-        PaperTerminal::Filled => OrderState::Filled,
-        PaperTerminal::Canceled => OrderState::Canceled,
-        PaperTerminal::Expired => OrderState::Expired,
-        PaperTerminal::Rejected => OrderState::Rejected,
-    };
-    if progress.state() == OrderState::Unknown {
-        let event = match cut.status {
-            PaperTerminal::Filled => ValidatedEvent::QueryFilled {
-                cum: cut.cumulative,
-                evidence: cut.evidence_id,
-            },
-            PaperTerminal::Canceled => ValidatedEvent::QueryCanceled {
-                cum: cut.cumulative,
-                evidence: cut.evidence_id,
-            },
-            PaperTerminal::Expired => ValidatedEvent::QueryExpired {
-                cum: cut.cumulative,
-                evidence: cut.evidence_id,
-            },
-            PaperTerminal::Rejected => return Err(PaperError::IncompleteCut),
-        };
-        return transition(&progress, &event, cx).map_err(PaperError::Transition);
-    }
-    if progress.cum() != cut.cumulative {
-        return Err(PaperError::IncompleteCut);
-    }
-    if progress.state() == target {
-        return Ok(progress);
-    }
-    let event = match cut.status {
-        PaperTerminal::Canceled => ValidatedEvent::CancelConfirmed,
-        PaperTerminal::Expired => ValidatedEvent::Expire,
-        PaperTerminal::Rejected => ValidatedEvent::Reject,
-        PaperTerminal::Filled => return Err(PaperError::IncompleteCut),
-    };
-    transition(&progress, &event, cx).map_err(PaperError::Transition)
 }

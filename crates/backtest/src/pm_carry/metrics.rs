@@ -4,20 +4,20 @@
 //! basis point is `10_000` ticks. Daily returns are taken at 00:00 UTC from
 //! end-of-day equity, with the initial cash as the first level.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
 use parangsae_core::{Symbol, SCALE};
-use parangsae_sim::{round_against_trader, Cash};
+use parangsae_sim::{round_against_trader, Cash, SimError};
 use serde_json::{json, Map, Value};
 
 use super::allocator::PmCarryStrategyConfig;
 use super::sim::PmSimOutput;
 use super::PmSimError;
-use crate::metrics::{div_half_even, max_drawdown, sharpe_ticks};
+use crate::metrics::{daily_returns_i64, div_half_even, max_drawdown, sharpe_ticks};
 use crate::stats::{deflated_sharpe, dsr_hurdle_sr_ann, skew_kurt, sr_var_ann_ticks};
-use crate::trial_log::{distinct_trial_count, TrialError};
+use crate::trial_log::{distinct_run_and_legacy_count, TrialError};
 
 const TICKS_PER_BP: i128 = 10_000;
 const PREREG_G1_MIN_SHARPE_TICKS: i64 = 150_000_000;
@@ -405,53 +405,15 @@ impl PmBacktestReport {
 /// `run_id`. A missing file is zero. The file is parsed first, so a torn or
 /// unknown row is refused rather than counted.
 pub fn trial_count_total(path: &Path) -> Result<u64, TrialError> {
-    distinct_trial_count(path)?;
-    if !path.exists() {
-        return Ok(0);
-    }
-    let text = std::fs::read_to_string(path).map_err(|err| TrialError::Io(err.to_string()))?;
-    let mut run_ids = BTreeSet::new();
-    let mut legacy = 0u64;
-    for (index, line) in text.lines().enumerate() {
-        if line.is_empty() {
-            continue;
-        }
-        let line_no = index + 1;
-        let value: Value =
-            serde_json::from_str(line).map_err(|_| TrialError::Corrupt { line: line_no })?;
-        match value.get("kind").and_then(Value::as_str) {
-            Some("exploratory") => {
-                legacy = legacy
-                    .checked_add(1)
-                    .ok_or_else(|| TrialError::Io("trial count".to_owned()))?;
-            }
-            Some("RunStarted" | "RunFinished" | "RunAborted") => {
-                let run_id = value
-                    .get("run_id")
-                    .and_then(Value::as_str)
-                    .ok_or(TrialError::Corrupt { line: line_no })?;
-                run_ids.insert(run_id.to_owned());
-            }
-            _ => return Err(TrialError::Corrupt { line: line_no }),
-        }
-    }
-    let runs =
-        u64::try_from(run_ids.len()).map_err(|_| TrialError::Io("trial count".to_owned()))?;
-    runs.checked_add(legacy)
-        .ok_or_else(|| TrialError::Io("trial count".to_owned()))
+    distinct_run_and_legacy_count(path)
 }
 
 /// `trunc((next - prev) * 10^8 / prev)` per day.
 fn daily_returns(levels: &[i64]) -> Result<Vec<i64>, PmSimError> {
-    let mut out = Vec::with_capacity(levels.len().saturating_sub(1));
-    for pair in levels.windows(2) {
-        let prev = i128::from(pair[0]);
-        if prev <= 0 {
-            return Err(PmSimError::NonPositiveEquity);
-        }
-        out.push(fit((i128::from(pair[1]) - prev) * SCALE / prev)?);
-    }
-    Ok(out)
+    daily_returns_i64(levels).map_err(|err| match err {
+        SimError::Negative => PmSimError::NonPositiveEquity,
+        SimError::Overflow | SimError::ZeroQty => PmSimError::Overflow,
+    })
 }
 
 type DsrFigures = (Option<i64>, Option<i64>, Option<i64>);

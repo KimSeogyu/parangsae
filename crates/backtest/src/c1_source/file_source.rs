@@ -14,79 +14,24 @@ use arrow_schema::DataType;
 use parangsae_core::{EventTs, Qty};
 use parquet::arrow::{arrow_reader::ParquetRecordBatchReaderBuilder, ProjectionMask};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
-use super::profile::{CERTIFIED_NORMAL_GAPS, MARK_GAP_DAY, MARK_GAP_KEYS, REBUILT, STATUS_DAYS};
+use super::manifest::{
+    canonical_data_path, is_independent_readonly_file, open_and_hash_checked, C1DataRole,
+    FileIdentity, OpenCheckedError, SourceManifest, SourceObject, OVERLAY_DAY,
+    SOURCE_MANIFEST_NAME, SOURCE_MANIFEST_SCHEMA, SOURCE_SYMBOL,
+};
+use super::profile::{CERTIFIED_NORMAL_GAPS, MARK_GAP_DAY, MARK_GAP_KEYS, STATUS_DAYS};
 use super::*;
-const OVERLAY_DAY: &str = "2023-11-10";
+use crate::canon::is_lower_hex64;
 const MAX_OBJECT_BYTES: u64 = 16 * 1024 * 1024;
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-enum Role {
-    #[serde(rename = "spot-trade")]
-    Spot,
-    #[serde(rename = "um-trade")]
-    UmTrade,
-    #[serde(rename = "perp-mark")]
-    Mark,
-    #[serde(rename = "funding")]
-    Funding,
-    #[serde(rename = "spot-status")]
-    SpotStatus,
-    #[serde(rename = "um-resolution")]
-    Resolution,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Object {
-    path: String,
-    sha256: String,
-    role: Role,
-    date: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Manifest {
-    schema: String,
-    source_start_us: i64,
-    source_end_us_exclusive: i64,
-    symbol: String,
-    source_policy_id: String,
-    daily_rebuilt_days: Vec<String>,
-    spot_status_days: Vec<String>,
-    data_objects: Vec<Object>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Identity {
-    device: u64,
-    inode: u64,
-    bytes: u64,
-    mtime: (i64, i64),
-    ctime: (i64, i64),
-    mode: u32,
-}
-
-impl Identity {
-    fn from(metadata: &Metadata) -> Self {
-        Self {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            bytes: metadata.len(),
-            mtime: (metadata.mtime(), metadata.mtime_nsec()),
-            ctime: (metadata.ctime(), metadata.ctime_nsec()),
-            mode: metadata.mode(),
-        }
-    }
-}
+const PRICE_CACHE_DAYS_PER_SOURCE: usize = 2;
+const FUNDING_CACHE_DAYS: usize = 4;
 
 #[derive(Clone, Debug)]
 struct BoundObject {
-    object: Object,
+    object: SourceObject,
     path: PathBuf,
-    before: Identity,
+    before: FileIdentity,
 }
 
 #[derive(Debug)]
@@ -95,14 +40,78 @@ struct DayRows {
     status: BTreeMap<i64, SourceHealth>,
 }
 
-type PriceCache = VecDeque<((PriceSource, i64), DayRows)>;
-type FundingCache = VecDeque<(i64, BTreeMap<i64, SourceFunding>)>;
+#[derive(Debug)]
+struct BoundedCache<K, V> {
+    capacity: usize,
+    entries: RefCell<VecDeque<(K, V)>>,
+}
+
+impl<K: PartialEq, V> BoundedCache<K, V> {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            entries: RefCell::new(VecDeque::with_capacity(capacity)),
+        }
+    }
+
+    fn contains(&self, key: &K) -> bool {
+        self.entries.borrow().iter().any(|(k, _)| k == key)
+    }
+
+    fn with_entry<R>(&self, key: &K, f: impl FnOnce(&V) -> R) -> Option<R> {
+        let entries = self.entries.borrow();
+        entries.iter().find(|(k, _)| k == key).map(|(_, v)| f(v))
+    }
+
+    fn insert(&self, key: K, value: V) {
+        let mut entries = self.entries.borrow_mut();
+        if entries.len() >= self.capacity {
+            entries.pop_front();
+        }
+        entries.push_back((key, value));
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.entries.borrow().is_empty()
+    }
+}
+
+#[derive(Debug)]
+struct PriceDayCache {
+    spot: BoundedCache<i64, DayRows>,
+    um_trade: BoundedCache<i64, DayRows>,
+    um_mark: BoundedCache<i64, DayRows>,
+}
+
+impl PriceDayCache {
+    fn new() -> Self {
+        Self {
+            spot: BoundedCache::new(PRICE_CACHE_DAYS_PER_SOURCE),
+            um_trade: BoundedCache::new(PRICE_CACHE_DAYS_PER_SOURCE),
+            um_mark: BoundedCache::new(PRICE_CACHE_DAYS_PER_SOURCE),
+        }
+    }
+
+    fn for_source(&self, source: PriceSource) -> &BoundedCache<i64, DayRows> {
+        match source {
+            PriceSource::Spot => &self.spot,
+            PriceSource::UmTrade => &self.um_trade,
+            PriceSource::UmMark => &self.um_mark,
+        }
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.spot.is_empty() && self.um_trade.is_empty() && self.um_mark.is_empty()
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct FileSource {
-    objects: BTreeMap<(Role, i64), BoundObject>,
-    price_cache: RefCell<PriceCache>,
-    funding_cache: RefCell<FundingCache>,
+    objects: BTreeMap<(C1DataRole, i64), BoundObject>,
+    price_cache: PriceDayCache,
+    funding_cache: BoundedCache<i64, BTreeMap<i64, SourceFunding>>,
 }
 
 fn fault(path: impl AsRef<Path>, reason: impl ToString) -> SourceError {
@@ -120,7 +129,7 @@ fn regular(path: &Path) -> Result<Metadata, SourceError> {
         }
     }
     let metadata = fs::symlink_metadata(path).map_err(|e| fault(path, e))?;
-    if !metadata.is_file() || metadata.nlink() != 1 || metadata.mode() & 0o222 != 0 {
+    if !is_independent_readonly_file(&metadata) {
         return Err(fault(
             path,
             "input must be an independent read-only regular file",
@@ -129,18 +138,14 @@ fn regular(path: &Path) -> Result<Metadata, SourceError> {
     Ok(metadata)
 }
 
-fn logical(object: &Object) -> Result<i64, SourceError> {
+fn logical(object: &SourceObject) -> Result<i64, SourceError> {
     let path = Path::new(&object.path);
     if path.is_absolute()
         || path
             .components()
             .any(|p| !matches!(p, Component::Normal(_)))
         || object.path.contains('\\')
-        || object.sha256.len() != 64
-        || !object
-            .sha256
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || !is_lower_hex64(&object.sha256)
     {
         return Err(fault(path, "noncanonical logical path or digest"));
     }
@@ -150,24 +155,9 @@ fn logical(object: &Object) -> Result<i64, SourceError> {
     if !(SAMPLE..END).contains(&day) {
         return Err(fault(path, "forbidden source date"));
     }
-    let expected = match object.role {
-        Role::Spot if REBUILT.contains(&object.date.as_str()) => {
-            format!("research/c1/spot-valid/symbol=BTCUSDT/date={date}/part.parquet")
-        }
-        Role::Spot => format!("parquet/spot-kline/symbol=BTCUSDT/date={date}/part.parquet"),
-        Role::UmTrade => format!("parquet/um-kline/symbol=BTCUSDT/date={date}/part.parquet"),
-        Role::Mark => format!("parquet/mark-price-kline/symbol=BTCUSDT/date={date}/part.parquet"),
-        Role::Funding => format!(
-            "runs/funding-4db8a75/parquet/funding-rate/symbol=BTCUSDT/date={date}/part.parquet"
-        ),
-        Role::SpotStatus => {
-            format!("research/c1/spot-status/symbol=BTCUSDT/date={date}/status.jsonl")
-        }
-        Role::Resolution if object.date == OVERLAY_DAY => {
-            "runs/resolutions/um-kline-2023-11-10.parquet".into()
-        }
-        Role::Resolution => return Err(fault(path, "unexpected resolution date")),
-    };
+    let canonical_date = date.to_string();
+    let expected = canonical_data_path(object.role, &canonical_date)
+        .ok_or_else(|| fault(path, "unexpected resolution date"))?;
     if object.path != expected {
         return Err(fault(path, "role/date/path mapping"));
     }
@@ -176,29 +166,17 @@ fn logical(object: &Object) -> Result<i64, SourceError> {
 
 impl BoundObject {
     fn open(&self) -> Result<File, SourceError> {
-        if Identity::from(&regular(&self.path)?) != self.before {
+        if FileIdentity::from_metadata(&regular(&self.path)?) != self.before {
             return Err(fault(&self.path, "input metadata changed"));
         }
-        let mut file = File::open(&self.path).map_err(|e| fault(&self.path, e))?;
-        if Identity::from(&file.metadata().map_err(|e| fault(&self.path, e))?) != self.before {
-            return Err(fault(&self.path, "opened input identity changed"));
-        }
-        let mut hash = Sha256::new();
-        let mut buffer = [0_u8; 64 * 1024];
-        loop {
-            let n = file.read(&mut buffer).map_err(|e| fault(&self.path, e))?;
-            if n == 0 {
-                break;
-            }
-            hash.update(&buffer[..n]);
-        }
-        if hash
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-            != self.object.sha256
-        {
+        let (mut file, digest) =
+            open_and_hash_checked(&self.path, &self.before).map_err(|error| match error {
+                OpenCheckedError::Io(e) => fault(&self.path, e),
+                OpenCheckedError::IdentityChanged => {
+                    fault(&self.path, "opened input identity changed")
+                }
+            })?;
+        if digest != self.object.sha256 {
             return Err(fault(&self.path, "input digest mismatch"));
         }
         file.seek(SeekFrom::Start(0))
@@ -208,7 +186,7 @@ impl BoundObject {
     }
 
     fn unchanged(&self) -> Result<(), SourceError> {
-        if Identity::from(&regular(&self.path)?) != self.before {
+        if FileIdentity::from_metadata(&regular(&self.path)?) != self.before {
             return Err(fault(&self.path, "input changed during read"));
         }
         Ok(())
@@ -218,7 +196,7 @@ impl BoundObject {
 impl FileSource {
     pub(super) fn load(path: &Path) -> Result<Self, SourceError> {
         if !path.is_absolute()
-            || path.file_name().and_then(|s| s.to_str()) != Some("c1-source-manifest.json")
+            || path.file_name().and_then(|s| s.to_str()) != Some(SOURCE_MANIFEST_NAME)
         {
             return Err(fault(path, "fixed source manifest filename required"));
         }
@@ -226,10 +204,11 @@ impl FileSource {
         if metadata.len() > 4 * 1024 * 1024 {
             return Err(fault(path, "manifest capacity"));
         }
-        let before = Identity::from(&metadata);
+        let before = FileIdentity::from_metadata(&metadata);
         let bytes = fs::read(path).map_err(|e| fault(path, e))?;
-        let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|e| fault(path, e))?;
-        if Identity::from(&regular(path)?) != before {
+        let manifest: SourceManifest =
+            serde_json::from_slice(&bytes).map_err(|e| fault(path, e))?;
+        if FileIdentity::from_metadata(&regular(path)?) != before {
             return Err(fault(path, "manifest changed"));
         }
         Self::validate_manifest(&manifest, path)?;
@@ -256,14 +235,14 @@ impl FileSource {
                 BoundObject {
                     object: object.clone(),
                     path: full,
-                    before: Identity::from(&metadata),
+                    before: FileIdentity::from_metadata(&metadata),
                 },
             );
         }
         let source = Self {
             objects,
-            price_cache: RefCell::new(VecDeque::new()),
-            funding_cache: RefCell::new(VecDeque::new()),
+            price_cache: PriceDayCache::new(),
+            funding_cache: BoundedCache::new(FUNDING_CACHE_DAYS),
         };
         let mut day = SAMPLE;
         while day < END {
@@ -282,9 +261,9 @@ impl FileSource {
         Ok(source)
     }
 
-    fn validate_manifest(manifest: &Manifest, path: &Path) -> Result<(), SourceError> {
-        if manifest.schema != "parangsae-c1-source-manifest-v1"
-            || manifest.symbol != "BTCUSDT"
+    fn validate_manifest(manifest: &SourceManifest, path: &Path) -> Result<(), SourceError> {
+        if manifest.schema != SOURCE_MANIFEST_SCHEMA
+            || manifest.symbol != SOURCE_SYMBOL
             || manifest.source_start_us != SAMPLE
             || manifest.source_end_us_exclusive != END
         {
@@ -299,22 +278,25 @@ impl FileSource {
         let mut expected = BTreeSet::new();
         let mut day = SAMPLE;
         while day < END {
-            for role in [Role::Spot, Role::UmTrade, Role::Mark, Role::Funding] {
+            for role in [
+                C1DataRole::SpotTrade,
+                C1DataRole::UmTrade,
+                C1DataRole::PerpMark,
+                C1DataRole::Funding,
+            ] {
                 expected.insert((role, day));
             }
             let date = UtcDate::from_micros(UtcMicros::from_micros(day)).to_string();
             if STATUS_DAYS.contains(&date.as_str()) {
-                expected.insert((Role::SpotStatus, day));
+                expected.insert((C1DataRole::SpotStatus, day));
             }
             day += DAY;
         }
-        expected.insert((
-            Role::Resolution,
-            UtcDate::parse(OVERLAY_DAY)
-                .expect("literal date")
-                .start_us()
-                .micros(),
-        ));
+        let overlay_day = UtcDate::parse(OVERLAY_DAY)
+            .ok_or(SourceError::Invariant("invalid overlay date"))?
+            .start_us()
+            .micros();
+        expected.insert((C1DataRole::UmResolution, overlay_day));
         let mut actual = BTreeSet::new();
         for object in &manifest.data_objects {
             if !actual.insert((object.role, logical(object)?)) {
@@ -334,7 +316,7 @@ impl FileSource {
         SAMPLE
     }
 
-    fn object(&self, role: Role, day: i64) -> Result<&BoundObject, SourceError> {
+    fn object(&self, role: C1DataRole, day: i64) -> Result<&BoundObject, SourceError> {
         self.objects
             .get(&(role, day))
             .ok_or(SourceError::Invariant("admitted DATA object missing"))
@@ -344,42 +326,37 @@ impl FileSource {
         in_sample(key)?;
         let day = key.div_euclid(DAY) * DAY;
         self.day(source, day)?;
-        let cache = self.price_cache.borrow();
-        let rows = &cache
-            .iter()
-            .find(|(k, _)| *k == (source, day))
+        self.price_cache
+            .for_source(source)
+            .with_entry(&day, |rows| {
+                if let Some(health) = rows.status.get(&key) {
+                    return Err(SourceError::Unavailable {
+                        source,
+                        key: UtcMicros::from_micros(key),
+                        health: *health,
+                    });
+                }
+                rows.bars.get(&key).cloned().ok_or(SourceError::Invariant(
+                    "admitted minute absent without status",
+                ))
+            })
             .ok_or(SourceError::Invariant("price cache missing"))?
-            .1;
-        if let Some(health) = rows.status.get(&key) {
-            return Err(SourceError::Unavailable {
-                source,
-                key: UtcMicros::from_micros(key),
-                health: *health,
-            });
-        }
-        rows.bars.get(&key).cloned().ok_or(SourceError::Invariant(
-            "admitted minute absent without status",
-        ))
     }
 
     fn day(&self, source: PriceSource, day: i64) -> Result<(), SourceError> {
-        if self
-            .price_cache
-            .borrow()
-            .iter()
-            .any(|(key, _)| *key == (source, day))
-        {
+        let cache = self.price_cache.for_source(source);
+        if cache.contains(&day) {
             return Ok(());
         }
         let role = match source {
-            PriceSource::Spot => Role::Spot,
-            PriceSource::UmTrade => Role::UmTrade,
-            PriceSource::UmMark => Role::Mark,
+            PriceSource::Spot => C1DataRole::SpotTrade,
+            PriceSource::UmTrade => C1DataRole::UmTrade,
+            PriceSource::UmMark => C1DataRole::PerpMark,
         };
         let object = self.object(role, day)?;
         let mut status = BTreeMap::new();
         if source == PriceSource::Spot {
-            if let Some(object) = self.objects.get(&(Role::SpotStatus, day)) {
+            if let Some(object) = self.objects.get(&(C1DataRole::SpotStatus, day)) {
                 status = status_rows(object, day)?;
             }
         }
@@ -396,7 +373,7 @@ impl FileSource {
             .collect();
         let mut bars = price_rows(object, source, day, false, &expected)?;
         if source == PriceSource::UmTrade {
-            if let Some(overlay) = self.objects.get(&(Role::Resolution, day)) {
+            if let Some(overlay) = self.objects.get(&(C1DataRole::UmResolution, day)) {
                 let start = day + (15 * 60 + 6) * MINUTE;
                 let expected = (0..100).map(|i| start + i * MINUTE).collect();
                 let replacements = price_rows(overlay, source, day, true, &expected)?;
@@ -424,15 +401,7 @@ impl FileSource {
                 "price/status key partition is not exact",
             ));
         }
-        let mut cache = self.price_cache.borrow_mut();
-        if cache.iter().filter(|(k, _)| k.0 == source).count() == 2 {
-            let index = cache
-                .iter()
-                .position(|(k, _)| k.0 == source)
-                .expect("counted cache entry");
-            cache.remove(index);
-        }
-        cache.push_back(((source, day), DayRows { bars, status }));
+        cache.insert(day, DayRows { bars, status });
         Ok(())
     }
 
@@ -449,20 +418,11 @@ impl FileSource {
     }
 
     fn funding_day(&self, day: i64) -> Result<BTreeMap<i64, SourceFunding>, SourceError> {
-        if let Some((_, rows)) = self
-            .funding_cache
-            .borrow()
-            .iter()
-            .find(|(key, _)| *key == day)
-        {
-            return Ok(rows.clone());
+        if let Some(rows) = self.funding_cache.with_entry(&day, Clone::clone) {
+            return Ok(rows);
         }
-        let rows = funding_rows(self.object(Role::Funding, day)?, day)?;
-        let mut cache = self.funding_cache.borrow_mut();
-        if cache.len() == 4 {
-            cache.pop_front();
-        }
-        cache.push_back((day, rows.clone()));
+        let rows = funding_rows(self.object(C1DataRole::Funding, day)?, day)?;
+        self.funding_cache.insert(day, rows.clone());
         Ok(rows)
     }
 }

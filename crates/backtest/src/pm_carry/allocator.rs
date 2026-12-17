@@ -9,6 +9,7 @@ use parangsae_core::pm_universe::{quantize_hedge_qty, PmSymbolRule, PmUniverseEr
 use parangsae_core::{Price, Qty, Ratio, UtcMicros, SCALE};
 use parangsae_sim::Cash;
 
+use super::math::BPS;
 use super::PmSimError;
 use crate::FundingStamp;
 
@@ -17,7 +18,6 @@ pub(crate) const HOURS_PER_YEAR: i128 = 365 * 24;
 pub(crate) const LOW_FUNDING_WINDOW_US: i64 = 30 * 24 * HOUR_US;
 /// Prereg section 8 G4 threshold: 5% APR at `10^8` scale (`0.05 * 10^8`).
 pub(crate) const LOW_FUNDING_THRESHOLD_APR_TICKS: i128 = 5_000_000;
-const BPS: i128 = 10_000;
 
 /// One grid point of the PM1 rule plus its fixed pins.
 ///
@@ -90,14 +90,14 @@ impl PmCarryStrategyConfig {
 
 /// What one symbol's visible funding history says at a decision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FundingSignal {
+pub(super) struct FundingSignal {
     /// Sum of visible rates with `funding_time` in `[decision - window, decision]`.
-    pub trailing_sum: Ratio,
+    pub(super) trailing_sum: Ratio,
     /// Latest visible settlement.
-    pub latest: Option<FundingStamp>,
+    pub(super) latest: Option<FundingStamp>,
     /// Visible settlements, newest first, that are at or below zero, capped
     /// at `cap`.
-    pub nonpositive_streak: u32,
+    pub(super) nonpositive_streak: u32,
 }
 
 /// Rows of `stamps` visible at `decision`. `stamps` must be sorted by
@@ -107,7 +107,7 @@ fn visible(stamps: &[FundingStamp], decision: UtcMicros) -> &[FundingStamp] {
     &stamps[..end]
 }
 
-pub fn funding_signal(
+pub(super) fn funding_signal(
     stamps: &[FundingStamp],
     decision: UtcMicros,
     window_us: i64,
@@ -184,10 +184,19 @@ pub(crate) fn median_i128(values: &mut [i128]) -> Option<i128> {
     }
 }
 
+/// Checks `trailing * H_min / window >= k * C_rt` using exact integer cross-multiplication.
+pub(super) fn funding_meets_hurdle(cfg: &PmCarryStrategyConfig, signal: &FundingSignal) -> bool {
+    let income = i128::from(signal.trailing_sum.ticks()) * i128::from(cfg.min_hold_hours) * BPS;
+    let hurdle = i128::from(cfg.entry_cost_multiple_bps)
+        * i128::from(cfg.c_rt.ticks())
+        * i128::from(cfg.trailing_funding_window_hours);
+    income >= hurdle
+}
+
 /// Prereg section 5 entry test for a flat symbol:
 /// the latest visible rate is positive, it is a newer settlement than the one
 /// seen at the last exit, and `trailing * H_min / window >= k * C_rt`.
-pub fn entry_eligible(
+pub(super) fn entry_eligible(
     cfg: &PmCarryStrategyConfig,
     signal: &FundingSignal,
     last_exit_settlement: Option<UtcMicros>,
@@ -201,15 +210,11 @@ pub fn entry_eligible(
     if last_exit_settlement.is_some_and(|seen| latest.funding_time <= seen) {
         return false;
     }
-    let income = i128::from(signal.trailing_sum.ticks()) * i128::from(cfg.min_hold_hours) * BPS;
-    let hurdle = i128::from(cfg.entry_cost_multiple_bps)
-        * i128::from(cfg.c_rt.ticks())
-        * i128::from(cfg.trailing_funding_window_hours);
-    income >= hurdle
+    funding_meets_hurdle(cfg, signal)
 }
 
 /// Held at least `H_min` hours and the last `p` visible settlements are nonpositive.
-pub fn exit_due(
+pub(super) fn exit_due(
     cfg: &PmCarryStrategyConfig,
     signal: &FundingSignal,
     held_since: UtcMicros,
@@ -229,7 +234,7 @@ pub fn exit_due(
 /// single-symbol cap and starving later entrants. The last term keeps the USDT
 /// buffer after the spot buys and their costs, using one `C_rt` as the cost
 /// reserve. Every division floors, so the leg never exceeds a limit.
-pub fn target_notional(
+pub(super) fn target_notional(
     cfg: &PmCarryStrategyConfig,
     equity: Cash,
     usdt: Cash,
@@ -253,7 +258,7 @@ pub fn target_notional(
 
 /// Quantity for `notional` at `limit`, floored onto both leg grids.
 /// `None` when the result is below either leg's minimum notional.
-pub fn entry_qty(
+pub(super) fn entry_qty(
     notional: Cash,
     limit: Price,
     mark: Price,

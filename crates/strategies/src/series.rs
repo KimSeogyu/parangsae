@@ -2,40 +2,44 @@
 
 use std::collections::VecDeque;
 
-use libm::{fabs, log, sqrt};
+use libm::{log, sqrt};
 use parangsae_core::{
     BarInterval, Causal, DecisionTime, Observation, Price, ResampledBar, UtcMicros,
 };
 use parangsae_signals::{Decision, SignalOutput, Target};
 
 use crate::error::StrategyError;
+use crate::execution::PositionSide;
+
+pub(crate) const HOUR_US: i64 = 3_600_000_000;
+pub(crate) const DAY_US: i64 = 24 * HOUR_US;
+pub(crate) const SLOT_US: i64 = 8 * HOUR_US;
 
 /// 2020-12-18 00:00:00 UTC. No bar before this open is read.
 pub const EARLIEST_US: i64 = 1_608_249_600_000_000;
 
 /// 2021-01-17 00:00:00 UTC. S01, S02, S03, and S05 emit nothing earlier.
-pub const WARMUP_30D_US: i64 = EARLIEST_US + 30 * 86_400_000_000;
+pub(crate) const WARMUP_30D_US: i64 = EARLIEST_US + 30 * DAY_US;
 
 /// 2021-02-16 00:00:00 UTC. H1 emits nothing earlier.
-pub const WARMUP_60D_US: i64 = EARLIEST_US + 60 * 86_400_000_000;
+pub(crate) const WARMUP_60D_US: i64 = EARLIEST_US + 60 * DAY_US;
 
 /// 2021-03-19 00:00:00 UTC. H5 emits nothing earlier.
-pub const WARMUP_91D_US: i64 = EARLIEST_US + 91 * 86_400_000_000;
+pub(crate) const WARMUP_91D_US: i64 = EARLIEST_US + 91 * DAY_US;
 
 /// 2021-12-18 00:00:00 UTC. S06 emits nothing earlier.
-pub const WARMUP_365D_US: i64 = EARLIEST_US + 365 * 86_400_000_000;
+pub(crate) const WARMUP_365D_US: i64 = EARLIEST_US + 365 * DAY_US;
 
 /// 2021-12-19 00:00:00 UTC. H4 emits nothing earlier.
-pub const WARMUP_366D_US: i64 = EARLIEST_US + 366 * 86_400_000_000;
+pub(crate) const WARMUP_366D_US: i64 = EARLIEST_US + 366 * DAY_US;
 
 /// 2021-12-26 00:00:00 UTC. H3 emits nothing earlier.
-pub const WARMUP_373D_US: i64 = EARLIEST_US + 373 * 86_400_000_000;
+pub(crate) const WARMUP_373D_US: i64 = EARLIEST_US + 373 * DAY_US;
 
 /// Open of 2025-09-30 23:59 UTC. A hold that ends after this is not opened.
-pub const LAST_TRADABLE_OPEN_US: i64 = 1_759_276_800_000_000 - 60_000_000;
+pub(crate) const LAST_TRADABLE_OPEN_US: i64 = 1_759_276_800_000_000 - 60_000_000;
 
 const MAX_EXACT_PRICE_TICKS: i64 = 1 << 53;
-const HOUR_US: i64 = 3_600_000_000;
 
 /// Equity and position at one decision. `mark_ticks` is the decision close.
 ///
@@ -49,18 +53,78 @@ pub struct DecisionBook {
     pub execution: crate::ExecutionPhase,
 }
 
-/// One position in `{-1, 0, +1}` with a fixed hold. Same-side signals do not extend it.
+/// Rebalance target gated by a minimum tick deadband against current signed weight.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DeadbandTarget {
+    deadband: i64,
+    held: Target,
+    accept: u64,
+}
+
+impl DeadbandTarget {
+    pub(crate) fn new(deadband: i64) -> Result<Self, StrategyError> {
+        if deadband <= 0 {
+            return Err(StrategyError::Param("deadband"));
+        }
+        Ok(Self {
+            deadband,
+            held: Target::FLAT,
+            accept: 0,
+        })
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        next: Target,
+        book: Option<DecisionBook>,
+    ) -> Result<(), StrategyError> {
+        let current = match book {
+            Some(book) => signed_weight(book)?,
+            None => self.held.ticks(),
+        };
+        let diff = i128::from(next.ticks()) - i128::from(current);
+        if diff.abs() >= i128::from(self.deadband) {
+            self.held = next;
+            self.accept = self.accept.checked_add(1).ok_or(StrategyError::Overflow)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn emit(&self, bar: &ResampledBar, decision_us: i64) -> SignalOutput {
+        let mut output = emitted(bar, decision_us, self.held);
+        output.accept = self.accept;
+        output
+    }
+}
+
+fn signed_weight(book: DecisionBook) -> Result<i64, StrategyError> {
+    if book.equity_ticks <= 0 || book.mark_ticks <= 0 {
+        return Err(StrategyError::Price);
+    }
+    let weight = i128::from(book.position_lots)
+        .checked_mul(i128::from(book.mark_ticks))
+        .ok_or(StrategyError::Overflow)?
+        / i128::from(book.equity_ticks);
+    i64::try_from(weight).map_err(|_| StrategyError::Overflow)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HoldState {
+    Flat,
+    Active { side: PositionSide, exit_us: i64 },
+}
+
+/// One position with a fixed hold. Same-side signals do not extend it.
 #[derive(Clone, Debug)]
-pub struct Hold {
-    side: i8,
-    exit_us: i64,
+pub(crate) struct Hold {
+    state: HoldState,
     hold_us: i64,
     flip: bool,
     dropped: u64,
 }
 
 impl Hold {
-    pub fn new(hold_hours: i64, flip: bool) -> Result<Self, StrategyError> {
+    pub(crate) fn new(hold_hours: i64, flip: bool) -> Result<Self, StrategyError> {
         if hold_hours <= 0 {
             return Err(StrategyError::Param("hold_h"));
         }
@@ -68,8 +132,7 @@ impl Hold {
             .checked_mul(HOUR_US)
             .ok_or(StrategyError::Overflow)?;
         Ok(Self {
-            side: 0,
-            exit_us: 0,
+            state: HoldState::Flat,
             hold_us,
             flip,
             dropped: 0,
@@ -77,35 +140,48 @@ impl Hold {
     }
 
     /// Holds `arm` refused because they would end after 2025-09-30 23:59 UTC.
-    pub fn dropped(&self) -> u64 {
+    pub(crate) fn dropped(&self) -> u64 {
         self.dropped
     }
 
-    pub(crate) fn side(&self) -> i8 {
-        self.side
+    pub(crate) fn side(&self) -> Option<PositionSide> {
+        match self.state {
+            HoldState::Flat => None,
+            HoldState::Active { side, .. } => Some(side),
+        }
     }
 
-    /// `signal_side` is the entry direction on this bar, or 0 when there is no event.
-    pub fn step(&mut self, decision_us: i64, signal_side: i8) -> Result<i8, StrategyError> {
-        if self.side != 0 && decision_us >= self.exit_us {
-            self.side = 0;
-        }
-        let opening = self.side == 0 && signal_side != 0;
-        let flipping = self.side != 0 && self.flip && signal_side == -self.side;
-        if opening || flipping {
-            let armed = self.arm(decision_us, signal_side)?;
-            if flipping && !armed {
-                self.side = 0;
+    /// `signal` is the entry direction on this bar, or `None` when there is no event.
+    pub(crate) fn step(
+        &mut self,
+        decision_us: i64,
+        signal: Option<PositionSide>,
+    ) -> Result<Option<PositionSide>, StrategyError> {
+        if let HoldState::Active { exit_us, .. } = self.state {
+            if decision_us >= exit_us {
+                self.state = HoldState::Flat;
             }
         }
-        Ok(self.side)
+        match (self.state, signal) {
+            (HoldState::Flat, Some(next)) => {
+                let _ = self.arm(decision_us, next)?;
+            }
+            (HoldState::Active { side, .. }, Some(next))
+                if self.flip && next == side.opposite() =>
+            {
+                if !self.arm(decision_us, next)? {
+                    self.state = HoldState::Flat;
+                }
+            }
+            (HoldState::Flat, None) | (HoldState::Active { .. }, _) => {}
+        }
+        Ok(self.side())
     }
 
-    fn arm(&mut self, decision_us: i64, side: i8) -> Result<bool, StrategyError> {
+    fn arm(&mut self, decision_us: i64, side: PositionSide) -> Result<bool, StrategyError> {
         match decision_us.checked_add(self.hold_us) {
             Some(end) if end <= LAST_TRADABLE_OPEN_US => {
-                self.side = side;
-                self.exit_us = end;
+                self.state = HoldState::Active { side, exit_us: end };
                 Ok(true)
             }
             _ => {
@@ -116,7 +192,14 @@ impl Hold {
     }
 }
 
-pub fn hold_fits(decision_us: i64, hold_us: i64) -> bool {
+pub(crate) fn positive_usize(value: i64, name: &'static str) -> Result<usize, StrategyError> {
+    if value <= 0 {
+        return Err(StrategyError::Param(name));
+    }
+    usize::try_from(value).map_err(|_| StrategyError::Param(name))
+}
+
+pub(crate) fn hold_fits(decision_us: i64, hold_us: i64) -> bool {
     match decision_us.checked_add(hold_us) {
         Some(end) => end <= LAST_TRADABLE_OPEN_US,
         None => false,
@@ -124,20 +207,20 @@ pub fn hold_fits(decision_us: i64, hold_us: i64) -> bool {
 }
 
 /// Gap and clock checks. Returns the causal view of the closed bar.
-pub struct Cursor {
+pub(crate) struct Cursor {
     interval: BarInterval,
     last_open: Option<i64>,
 }
 
 impl Cursor {
-    pub fn new(interval: BarInterval) -> Self {
+    pub(crate) fn new(interval: BarInterval) -> Self {
         Self {
             interval,
             last_open: None,
         }
     }
 
-    pub fn admit<'a>(
+    pub(crate) fn admit<'a>(
         &mut self,
         row: &'a Observation<ResampledBar>,
     ) -> Result<Causal<'a, ResampledBar>, StrategyError> {
@@ -177,32 +260,32 @@ pub(crate) fn decision_micros(view: &Causal<'_, ResampledBar>) -> i64 {
 }
 
 #[derive(Clone, Debug)]
-pub struct Ring {
+pub(crate) struct Ring {
     cap: usize,
     rows: VecDeque<Observation<ResampledBar>>,
 }
 
 impl Ring {
-    pub fn new(cap: usize) -> Self {
+    pub(crate) fn new(cap: usize) -> Self {
         Self {
             cap,
             rows: VecDeque::new(),
         }
     }
 
-    pub fn push(&mut self, row: Observation<ResampledBar>) {
+    pub(crate) fn push(&mut self, row: Observation<ResampledBar>) {
         self.rows.push_back(row);
         while self.rows.len() > self.cap {
             self.rows.pop_front();
         }
     }
 
-    pub fn to_vec(&self) -> Vec<Observation<ResampledBar>> {
+    pub(crate) fn to_vec(&self) -> Vec<Observation<ResampledBar>> {
         self.rows.iter().cloned().collect()
     }
 }
 
-pub fn price_f64(price: Price) -> Result<f64, StrategyError> {
+pub(crate) fn price_f64(price: Price) -> Result<f64, StrategyError> {
     let ticks = price.ticks();
     if ticks <= 0 || ticks > MAX_EXACT_PRICE_TICKS {
         return Err(StrategyError::Price);
@@ -210,7 +293,7 @@ pub fn price_f64(price: Price) -> Result<f64, StrategyError> {
     Ok(ticks as f64)
 }
 
-pub fn log_ratio(numer: f64, denom: f64) -> Result<f64, StrategyError> {
+pub(crate) fn log_ratio(numer: f64, denom: f64) -> Result<f64, StrategyError> {
     if !numer.is_finite() || !denom.is_finite() || numer <= 0.0 || denom <= 0.0 {
         return Err(StrategyError::Price);
     }
@@ -222,17 +305,14 @@ pub fn log_ratio(numer: f64, denom: f64) -> Result<f64, StrategyError> {
     }
 }
 
-pub fn side_target(side: i8) -> Result<Target, StrategyError> {
-    let value = match side {
-        0 => return Ok(Target::FLAT),
-        1 => 1.0,
-        -1 => -1.0,
-        _ => return Err(StrategyError::Param("side")),
-    };
-    Target::from_f64(value).map_err(|_| StrategyError::Price)
+pub(crate) fn position_target(side: Option<PositionSide>) -> Result<Target, StrategyError> {
+    match side {
+        Some(side) => side.target(),
+        None => Ok(Target::FLAT),
+    }
 }
 
-pub fn emitted(bar: &ResampledBar, decision_us: i64, target: Target) -> SignalOutput {
+pub(crate) fn emitted(bar: &ResampledBar, decision_us: i64, target: Target) -> SignalOutput {
     SignalOutput {
         decision_ts: DecisionTime::from_micros(UtcMicros::from_micros(decision_us)),
         bar_close_time_us: bar.close_time(),
@@ -242,16 +322,13 @@ pub fn emitted(bar: &ResampledBar, decision_us: i64, target: Target) -> SignalOu
     }
 }
 
-/// Sample standard deviation, ddof 1. `None` when it is not strictly positive.
-pub fn sample_sd(values: &VecDeque<f64>) -> Option<f64> {
+/// `(mean, sd)` with ddof 1. `None` when `sd` is not strictly positive.
+pub(crate) fn mean_and_sample_sd(values: &VecDeque<f64>) -> Option<(f64, f64)> {
     let n = values.len();
     if n < 2 {
         return None;
     }
-    let width = match u32::try_from(n) {
-        Ok(width) => width,
-        Err(_) => return None,
-    };
+    let width = u32::try_from(n).ok()?;
     let nf = f64::from(width);
     let mut sum = 0.0;
     for value in values {
@@ -265,31 +342,23 @@ pub fn sample_sd(values: &VecDeque<f64>) -> Option<f64> {
     }
     let denom = f64::from(width - 1);
     let sd = sqrt(squares / denom);
-    if sd.is_finite() && sd > 0.0 {
-        Some(sd)
+    if mean.is_finite() && sd.is_finite() && sd > 0.0 {
+        Some((mean, sd))
     } else {
         None
     }
 }
 
+/// Sample standard deviation, ddof 1. `None` when it is not strictly positive.
+pub(crate) fn sample_sd(values: &VecDeque<f64>) -> Option<f64> {
+    mean_and_sample_sd(values).map(|(_, sd)| sd)
+}
+
 /// `(mean, t)` with `t = mean / (sd / sqrt(n))`. `None` when `sd` is not positive.
-pub fn mean_t(values: &VecDeque<f64>) -> Option<(f64, f64)> {
-    let n = values.len();
-    if n < 2 {
-        return None;
-    }
-    let width = match u32::try_from(n) {
-        Ok(width) => width,
-        Err(_) => return None,
-    };
-    let nf = f64::from(width);
-    let mut sum = 0.0;
-    for value in values {
-        sum += *value;
-    }
-    let mean = sum / nf;
-    let sd = sample_sd(values)?;
-    let t = mean / (sd / sqrt(nf));
+pub(crate) fn mean_t(values: &VecDeque<f64>) -> Option<(f64, f64)> {
+    let (mean, sd) = mean_and_sample_sd(values)?;
+    let width = u32::try_from(values.len()).ok()?;
+    let t = mean / (sd / sqrt(f64::from(width)));
     if t.is_finite() {
         Some((mean, t))
     } else {
@@ -297,21 +366,17 @@ pub fn mean_t(values: &VecDeque<f64>) -> Option<(f64, f64)> {
     }
 }
 
-pub fn at_least(magnitude: f64, threshold: f64) -> bool {
-    fabs(magnitude) >= threshold
-}
-
-pub fn sign_of(value: f64) -> i8 {
+pub(crate) fn sign_side(value: f64) -> Option<PositionSide> {
     if value > 0.0 {
-        1
+        Some(PositionSide::Long)
     } else if value < 0.0 {
-        -1
+        Some(PositionSide::Short)
     } else {
-        0
+        None
     }
 }
 
-pub fn ticks_to_unit(ticks: i64) -> Result<f64, StrategyError> {
+pub(crate) fn ticks_to_unit(ticks: i64) -> Result<f64, StrategyError> {
     if !(0..=MAX_EXACT_PRICE_TICKS).contains(&ticks) {
         return Err(StrategyError::Param("scale"));
     }

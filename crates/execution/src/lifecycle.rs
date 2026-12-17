@@ -151,21 +151,6 @@ pub struct Checkpoint {
     pub fill_ids: Vec<u64>,
 }
 
-/// In-crate checkpoint. Not a public constructor: external callers use
-/// [`Checkpoint`] and [`OrderProgress::from_checkpoint`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ProgressRestore {
-    pub(crate) state: OrderState,
-    pub(crate) qty: Qty,
-    pub(crate) cum: Qty,
-    pub(crate) attempt: Attempt,
-    pub(crate) max_attempts: MaxAttempts,
-    pub(crate) sent: bool,
-    pub(crate) acked: bool,
-    pub(crate) last_sent_at: Option<Mono>,
-    pub(crate) fill_ids: Vec<u64>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProgressError {
     InvalidQuantity,
@@ -224,20 +209,6 @@ impl OrderProgress {
     }
 
     pub fn from_checkpoint(parts: Checkpoint) -> Result<Self, ProgressError> {
-        Self::restore(ProgressRestore {
-            state: parts.state,
-            qty: parts.qty,
-            cum: parts.cum,
-            attempt: parts.attempt,
-            max_attempts: parts.max_attempts,
-            sent: parts.sent,
-            acked: parts.acked,
-            last_sent_at: parts.last_sent_at,
-            fill_ids: parts.fill_ids,
-        })
-    }
-
-    pub(crate) fn restore(parts: ProgressRestore) -> Result<Self, ProgressError> {
         if parts.qty.ticks() <= 0 {
             return Err(ProgressError::InvalidQuantity);
         }
@@ -375,6 +346,74 @@ impl ValidatedEvent {
             Self::RaceFill { .. } => Event::RaceFill,
         }
     }
+
+    pub(crate) const fn fill_for_state(state: OrderState, qty: Qty, fill_id: u64) -> Self {
+        if matches!(state, OrderState::Canceled) {
+            Self::RaceFill { qty, fill_id }
+        } else {
+            Self::Fill { qty, fill_id }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TerminalOutcome {
+    Filled,
+    Canceled,
+    Expired,
+    Rejected,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TerminalProgressError {
+    IncompleteCut,
+    Transition(TransitionError),
+}
+
+pub(crate) fn reconcile_terminal_progress(
+    progress: OrderProgress,
+    status: TerminalOutcome,
+    cumulative: Qty,
+    evidence_id: u64,
+    cx: &CellContext<'_>,
+) -> Result<OrderProgress, TerminalProgressError> {
+    let target = match status {
+        TerminalOutcome::Filled => OrderState::Filled,
+        TerminalOutcome::Canceled => OrderState::Canceled,
+        TerminalOutcome::Expired => OrderState::Expired,
+        TerminalOutcome::Rejected => OrderState::Rejected,
+    };
+    if progress.state() == OrderState::Unknown {
+        let event = match status {
+            TerminalOutcome::Filled => ValidatedEvent::QueryFilled {
+                cum: cumulative,
+                evidence: evidence_id,
+            },
+            TerminalOutcome::Canceled => ValidatedEvent::QueryCanceled {
+                cum: cumulative,
+                evidence: evidence_id,
+            },
+            TerminalOutcome::Expired => ValidatedEvent::QueryExpired {
+                cum: cumulative,
+                evidence: evidence_id,
+            },
+            TerminalOutcome::Rejected => return Err(TerminalProgressError::IncompleteCut),
+        };
+        return transition(&progress, &event, cx).map_err(TerminalProgressError::Transition);
+    }
+    if progress.cum() != cumulative {
+        return Err(TerminalProgressError::IncompleteCut);
+    }
+    if progress.state() == target {
+        return Ok(progress);
+    }
+    let event = match status {
+        TerminalOutcome::Canceled => ValidatedEvent::CancelConfirmed,
+        TerminalOutcome::Expired => ValidatedEvent::Expire,
+        TerminalOutcome::Rejected => ValidatedEvent::Reject,
+        TerminalOutcome::Filled => return Err(TerminalProgressError::IncompleteCut),
+    };
+    transition(&progress, &event, cx).map_err(TerminalProgressError::Transition)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

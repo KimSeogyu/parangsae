@@ -24,7 +24,7 @@ use parangsae_core::{notional, FixedError, Ratio, UtcMicros, SCALE};
 use parangsae_sim::{Cash, Costs, FeeBps, SimError};
 use serde::Deserialize;
 
-use crate::canon::{json_string, sha256_file, sha256_hex};
+use crate::canon::{is_lower_hex64, json_i64_map, json_string, sha256_file, sha256_hex};
 use crate::engine::{run, run_fee_grid, RunConfig, FEE_GRID_BPS};
 use crate::error::EngineError;
 use crate::metrics::{div_half_even, sharpe_ticks};
@@ -270,13 +270,6 @@ struct PinObject {
     sha256: String,
 }
 
-fn is_lower_hex64(text: &str) -> bool {
-    text.len() == 64
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 fn pin_preimage(objects: &[(String, String)]) -> String {
     let mut body = String::from("[");
     for (index, (path, sha)) in objects.iter().enumerate() {
@@ -350,9 +343,8 @@ where
         )?;
         let mut strategy = (self.make)();
         let headline = run(self.tape, &mut strategy, costs, cfg)?;
-        let metrics =
-            metrics_from_grid(cfg.initial_cash, &grid, self.flat_bars).map_err(EngineError::Sim)?;
-        with_headline(metrics, cfg.initial_cash, &headline).map_err(EngineError::Sim)
+        metrics_from_grid(cfg.initial_cash, &grid, &headline, self.flat_bars)
+            .map_err(EngineError::Sim)
     }
 }
 
@@ -402,29 +394,25 @@ where
             funding_stale: headline.flat_funding_stale,
             funding_slot_missing: headline.flat_funding_slot_missing,
         };
-        let metrics =
-            metrics_from_grid(cfg.initial_cash, &grid, flat_bars).map_err(EngineError::Sim)?;
-        with_headline(metrics, cfg.initial_cash, &headline).map_err(EngineError::Sim)
+        metrics_from_grid(cfg.initial_cash, &grid, &headline, flat_bars).map_err(EngineError::Sim)
     }
 }
 
-pub fn metrics_from_grid(
+pub(crate) fn metrics_from_grid(
     initial: Cash,
     grid: &[(FeeBps, Report)],
+    headline: &Report,
     flat_bars: FlatBars,
 ) -> Result<TrialMetrics, SimError> {
     if grid.len() != FEE_GRID_BPS.len() {
         return Err(SimError::Overflow);
     }
+    let mut net_return = [Ratio::from_ticks(0); 4];
     for (index, bps) in FEE_GRID_BPS.iter().enumerate() {
         if grid[index].0 .0 != *bps {
             return Err(SimError::Overflow);
         }
-    }
-    let headline = &grid[2].1;
-    let mut net_return = [Ratio::from_ticks(0); 4];
-    for (index, (_, report)) in grid.iter().enumerate() {
-        net_return[index] = report.metrics.total_return;
+        net_return[index] = grid[index].1.metrics.total_return;
     }
     let daily: Vec<i64> = headline
         .daily_equity
@@ -459,31 +447,6 @@ fn sum_notional(report: &Report) -> Result<i128, SimError> {
             .ok_or(SimError::Overflow)?;
     }
     Ok(sum)
-}
-
-pub(crate) fn with_headline(
-    metrics: TrialMetrics,
-    initial: Cash,
-    headline: &Report,
-) -> Result<TrialMetrics, SimError> {
-    let daily: Vec<i64> = headline
-        .daily_equity
-        .iter()
-        .map(|(_, cash)| cash.0)
-        .collect();
-    let mut levels = Vec::with_capacity(daily.len() + 1);
-    levels.push(initial.0);
-    levels.extend_from_slice(&daily);
-    Ok(TrialMetrics {
-        total_return: headline.metrics.total_return,
-        sharpe_annual_ticks: annual_sharpe_ticks(&levels)?,
-        max_drawdown: headline.metrics.max_drawdown,
-        turnover: turnover_ratio(sum_notional(headline)?, &daily)?,
-        flat_bars: metrics.flat_bars,
-        net_return: metrics.net_return,
-        n_refused_fills: headline.n_refused_fills,
-        n_dropped_entries: metrics.n_dropped_entries,
-    })
 }
 
 /// Annualised Sharpe in `1e8` ticks. This is [`sharpe_ticks`]'s annual value.
@@ -529,7 +492,7 @@ pub fn turnover_ratio(
 }
 
 /// Canonical metrics body hashed into `RunFinished.metrics_digest`.
-pub fn metrics_preimage(metrics: &TrialMetrics) -> String {
+fn metrics_preimage(metrics: &TrialMetrics) -> String {
     let sharpe = match metrics.sharpe_annual_ticks {
         Some(value) => value.to_string(),
         None => "null".to_owned(),
@@ -559,26 +522,39 @@ pub fn metrics_digest(metrics: &TrialMetrics) -> String {
 /// `attempt`, `run_id`, `ts`, and `pinned_root` are not part of the config.
 /// `params` values are JSON integers. Keys are written in byte order.
 pub fn canonical_config_id(spec: &TrialSpec) -> String {
-    sha256_hex(config_preimage(spec).as_bytes())
+    canonical_config_id_parts(
+        &spec.family,
+        &spec.params,
+        spec.run.initial_cash,
+        spec.run.start,
+        spec.run.end,
+    )
 }
 
-fn config_preimage(spec: &TrialSpec) -> String {
-    let mut params = String::from("{");
-    for (index, (key, value)) in spec.params.iter().enumerate() {
-        if index > 0 {
-            params.push(',');
-        }
-        params.push_str(&json_string(key));
-        params.push(':');
-        params.push_str(&value.to_string());
-    }
-    params.push('}');
+pub(crate) fn canonical_config_id_parts(
+    family: &str,
+    params: &BTreeMap<String, i64>,
+    initial_cash: Cash,
+    start: UtcMicros,
+    end: UtcMicros,
+) -> String {
+    sha256_hex(config_preimage_parts(family, params, initial_cash, start, end).as_bytes())
+}
+
+fn config_preimage_parts(
+    family: &str,
+    params: &BTreeMap<String, i64>,
+    initial_cash: Cash,
+    start: UtcMicros,
+    end: UtcMicros,
+) -> String {
+    let params = json_i64_map(params);
     format!(
         "{{\"end_us\":{},\"family\":{},\"initial_cash\":{},\"params\":{params},\"start_us\":{}}}",
-        spec.run.end.micros(),
-        json_string(&spec.family),
-        spec.run.initial_cash.0,
-        spec.run.start.micros(),
+        end.micros(),
+        json_string(family),
+        initial_cash.0,
+        start.micros(),
     )
 }
 
@@ -685,8 +661,9 @@ fn drive<R: TargetRunner>(
     })
     .map_err(map_trial)?;
     if let Some(reason) = gate(spec) {
-        log.abort(&spec.run_id, reason).map_err(map_trial)?;
-        let row = aborted_row(spec, &id, reason, slippage_bps);
+        let text = reason.as_str();
+        log.abort(&spec.run_id, text).map_err(map_trial)?;
+        let row = aborted_row(spec, &id, text, slippage_bps);
         record(recorded, spec, &row, pins.pinned_root(), None)?;
         return Ok(row);
     }
@@ -737,27 +714,56 @@ fn drive<R: TargetRunner>(
     }
 }
 
-fn gate(spec: &TrialSpec) -> Option<&'static str> {
-    let start = spec.run.start.micros();
-    let end = spec.run.end.micros();
-    let holdout = spec.run.holdout_start.micros();
-    if start >= holdout || end > holdout {
-        return Some("holdout");
-    }
-    if end < start {
-        return Some("bad window");
-    }
-    None
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GateRejection {
+    Holdout,
+    BadWindow,
 }
 
-fn gate_error(spec: &TrialSpec, reason: &str) -> BatchError {
+impl GateRejection {
+    pub(crate) fn check(start: i64, end: i64, holdout: i64) -> Option<Self> {
+        Self::check_with_warmup(start, start, end, holdout)
+    }
+
+    pub(crate) fn check_with_warmup(
+        warmup: i64,
+        start: i64,
+        end: i64,
+        holdout: i64,
+    ) -> Option<Self> {
+        if warmup >= holdout || start >= holdout || end > holdout {
+            return Some(Self::Holdout);
+        }
+        if warmup > start || end < start {
+            return Some(Self::BadWindow);
+        }
+        None
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Holdout => "holdout",
+            Self::BadWindow => "bad window",
+        }
+    }
+}
+
+fn gate(spec: &TrialSpec) -> Option<GateRejection> {
+    GateRejection::check(
+        spec.run.start.micros(),
+        spec.run.end.micros(),
+        spec.run.holdout_start.micros(),
+    )
+}
+
+fn gate_error(spec: &TrialSpec, reason: GateRejection) -> BatchError {
     match reason {
-        "holdout" => BatchError::Holdout {
+        GateRejection::Holdout => BatchError::Holdout {
             run_id: spec.run_id.clone(),
             start_us: spec.run.start.micros(),
             end_us: spec.run.end.micros(),
         },
-        _ => BatchError::BadWindow {
+        GateRejection::BadWindow => BatchError::BadWindow {
             run_id: spec.run_id.clone(),
         },
     }
@@ -936,7 +942,13 @@ mod tests {
         };
         left.params.insert("n".to_owned(), 24);
         assert_eq!(
-            config_preimage(&left),
+            config_preimage_parts(
+                &left.family,
+                &left.params,
+                left.run.initial_cash,
+                left.run.start,
+                left.run.end,
+            ),
             "{\"end_us\":2,\"family\":\"S01\",\"initial_cash\":100,\"params\":{\"n\":24},\"start_us\":1}"
         );
         let mut right = left.clone();

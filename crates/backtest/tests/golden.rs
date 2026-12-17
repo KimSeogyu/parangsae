@@ -1,14 +1,15 @@
 //! Hand-computed goldens G1–G12. Slippage is zero. Initial cash is 1_000 USDT
 //! unless a case says otherwise. Prices below are whole USDT; cash is 1e8 ticks.
 
+#[path = "common/support.rs"]
 mod support;
 
-use parangsae_backtest::fixture::{BuyAndHold, FlipEveryN, Scripted};
 use parangsae_backtest::{
     max_drawdown, run, run_fee_grid, sharpe_ticks, EngineError, FEE_GRID_BPS,
 };
 use parangsae_core::{Side, UtcMicros};
 use parangsae_sim::Cash;
+use support::fixture::{BuyAndHold, FlipEveryN, Scripted};
 use support::{
     at, bar_at, btc, cfg, costs, g1, g10_gap, g10_missing_funding, g10_missing_mark, g11, g12, g2,
     g3, g4_flat, g4_short_pays, g4_short_receives, g5, g6, g7, g8, px, series, tape_of, usd, TICK,

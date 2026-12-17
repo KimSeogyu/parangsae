@@ -30,11 +30,9 @@ use super::reconcile::{
     reconcile_account, DriftReason, PapiReconcileError, ReconcileTolerance, ReconciliationReport,
     ReconciliationVerdict,
 };
+use crate::authority::MAX_RECV_WINDOW_MS;
 use crate::pm_carry::{PmCarryEngine, PmExecError};
-use crate::Mono;
-
-const BPS: i128 = 10_000;
-const MAX_RECV_WINDOW_MS: u32 = 60_000;
+use crate::{Mono, BPS};
 
 /// Default heartbeat staleness window: 15 seconds in microseconds.
 pub const DEFAULT_HEARTBEAT_TIMEOUT_US: u64 = 15_000_000;
@@ -636,7 +634,7 @@ impl PmShadowRunner {
         &mut self,
         records: &[ShadowJournalRecord],
         creds: &PapiCredentials<'_>,
-    ) -> Result<Vec<ShadowStepOutput>, ShadowError> {
+    ) -> Result<Vec<ShadowStepOutput>, ShadowRunnerError> {
         let mut outputs = Vec::with_capacity(records.len());
         for record in records {
             let output = match record {
@@ -799,9 +797,6 @@ impl fmt::Display for ShadowRunnerError {
 }
 
 impl std::error::Error for ShadowRunnerError {}
-
-/// Public type synonym pointing to [`ShadowRunnerError`].
-pub type ShadowError = ShadowRunnerError;
 
 /// Errors returned by pure Shadow Live WAL frame encoding and decoding.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -2,17 +2,17 @@
 
 #[path = "common/cases.rs"]
 mod cases;
-#[path = "support.rs"]
+#[path = "common/support.rs"]
 mod support;
 
 use std::path::PathBuf;
 
 use cases::{t3, t5, t5_flags, t7};
 use cucumber::{then, when, World as _};
-use parangsae_backtest::fixture::BuyAndHold;
 use parangsae_backtest::{run, EngineError, Report, FEE_GRID_BPS};
 use parangsae_core::{Side, UtcMicros};
 use parangsae_sim::Cash;
+use support::fixture::BuyAndHold;
 use support::{
     at, btc, costs, g1, g10_gap, g10_missing_funding, g10_missing_mark, g11, g12, g2, g3, g4_flat,
     g4_short_pays, g4_short_receives, g5, g6, g7, g8, g9_book, px,

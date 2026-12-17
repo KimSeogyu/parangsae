@@ -179,7 +179,7 @@ fn native_window(fee: u32, slip: u32) -> WindowResult {
     let tape = Tape::from_parts(bars.clone(), bars, funding);
     crate::sweep::FoldRunner::new(&tape)
         .run_scored(
-            &crate::WindowConfig {
+            &crate::sweep::WindowConfig {
                 family: "H4".to_owned(),
                 initial_cash: INITIAL,
                 params: BTreeMap::from([

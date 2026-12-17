@@ -21,18 +21,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use parangsae_core::{
     AvailableTs, BarInterval, Causal, EventTs, Interval, Observation, ReceivedTs, ResampledBar,
-    Symbol, Timestamps, UtcMicros, SCALE,
+    Symbol, Timestamps, UtcMicros,
 };
-use parangsae_sim::{Cash, Costs, FeeBps, SlippageBps};
+use parangsae_sim::{Cash, Costs, FeeBps, SimError, SlippageBps};
 use parangsae_strategies::StrategyOutput;
 use parangsae_strategies::EARLIEST_US;
 use serde::Deserialize;
 
 use crate::batch::{
-    metrics_from_grid, run_batch_digest, with_headline, FlatBars, SweepPins, TargetRunner,
-    TrialMetrics, TrialSpec, HOLDOUT_START_US,
+    metrics_from_grid, run_batch_digest, FlatBars, SweepPins, TargetRunner, TrialMetrics,
+    TrialSpec, HOLDOUT_START_US,
 };
+use crate::canon::{is_lower_hex64, parse_sha256_hex};
 use crate::engine::{run_targets, MarkAbsence, RunConfig, FEE_GRID_BPS};
+use crate::metrics::daily_returns_i64;
 use crate::signal::{BookState, FundingObs, TargetSignal};
 use crate::tape::{planned_paths, Overlay, TapeConfig};
 use crate::{Report, ResultRow, Tape, UtcDate};
@@ -52,10 +54,10 @@ pub struct SweepRequest {
 
 /// One grid point. `initial_cash` is cash ticks.
 #[derive(Clone, Debug)]
-pub struct WindowConfig {
-    pub family: String,
-    pub params: BTreeMap<String, i64>,
-    pub initial_cash: i64,
+pub(crate) struct WindowConfig {
+    pub(crate) family: String,
+    pub(crate) params: BTreeMap<String, i64>,
+    pub(crate) initial_cash: i64,
 }
 
 /// The trial metrics plus the daily return series for this window.
@@ -63,18 +65,19 @@ pub struct WindowConfig {
 /// `daily_returns[i]` is `(equity_i - prev) * 1e8 / prev`, toward zero. `prev`
 /// starts at `initial_cash`.
 #[derive(Clone, Debug)]
-pub struct WindowOutput {
-    pub trial: TrialMetrics,
-    pub daily_returns: Vec<i64>,
+pub(crate) struct WindowOutput {
+    pub(crate) trial: TrialMetrics,
+    #[cfg(test)]
+    pub(crate) daily_returns: Vec<i64>,
 }
 
 /// One loaded tape. A later fold runner calls [`Self::run_config_window`] per fold.
-pub struct FoldRunner<'a> {
+pub(crate) struct FoldRunner<'a> {
     tape: &'a Tape,
 }
 
 impl<'a> FoldRunner<'a> {
-    pub fn new(tape: &'a Tape) -> Self {
+    pub(crate) fn new(tape: &'a Tape) -> Self {
         Self { tape }
     }
 
@@ -82,7 +85,7 @@ impl<'a> FoldRunner<'a> {
     ///
     /// The 2/4/5/6 grid keeps `costs.slippage`. The returned trial is the
     /// headline at `costs`. The daily series is not printed.
-    pub fn run_config_window(
+    pub(crate) fn run_config_window(
         &self,
         config: &WindowConfig,
         start_us: i64,
@@ -103,20 +106,20 @@ impl<'a> FoldRunner<'a> {
             funding_stale: headline.flat_funding_stale,
             funding_slot_missing: headline.flat_funding_slot_missing,
         };
-        let metrics = metrics_from_grid(Cash(config.initial_cash), &grid, flat_bars)
-            .map_err(|err| err.to_string())?;
-        let mut trial = with_headline(metrics, Cash(config.initial_cash), &headline)
+        let mut trial = metrics_from_grid(Cash(config.initial_cash), &grid, &headline, flat_bars)
             .map_err(|err| err.to_string())?;
         trial.n_dropped_entries = dropped;
-        let daily: Vec<i64> = headline
-            .daily_equity
-            .iter()
-            .map(|(_, cash)| cash.0)
-            .collect();
-        let daily_returns = daily_return_ticks(config.initial_cash, &daily)?;
+        let mut levels = Vec::with_capacity(headline.daily_equity.len().saturating_add(1));
+        levels.push(config.initial_cash);
+        levels.extend(headline.daily_equity.iter().map(|(_, cash)| cash.0));
+        let _daily_returns = daily_returns_i64(&levels).map_err(|err| match err {
+            SimError::Negative => "daily return has no positive base".to_owned(),
+            SimError::Overflow | SimError::ZeroQty => "daily return overflow".to_owned(),
+        })?;
         Ok(WindowOutput {
             trial,
-            daily_returns,
+            #[cfg(test)]
+            daily_returns: _daily_returns,
         })
     }
 
@@ -138,25 +141,7 @@ impl<'a> FoldRunner<'a> {
         end_us: i64,
         costs: &Costs,
     ) -> Result<(Report, u64), String> {
-        let mut signal = FamilySignal::new(&config.family, &config.params, &self.tape.premium)?;
-        let cfg = research_config(
-            config.initial_cash,
-            start_us,
-            start_us,
-            end_us,
-            signal.interval,
-            false,
-        )?;
-        let tape = self.tape;
-        let costs = *costs;
-        let report = match panic::catch_unwind(AssertUnwindSafe(|| {
-            run_targets(tape, &mut signal, &costs, &cfg)
-        })) {
-            Ok(result) => result.map_err(|err| err.to_string())?,
-            Err(payload) => return Err(panic_message(&payload)),
-        };
-        let dropped = runtime_dropped_entries(&report, signal.dropped_entries())?;
-        Ok((report, dropped))
+        self.run_window(config, start_us, start_us, end_us, costs, false)
     }
 
     /// One scored window. Bars from `warmup_us` reach the signal. Fills start at
@@ -169,6 +154,23 @@ impl<'a> FoldRunner<'a> {
         end_us: i64,
         costs: &Costs,
     ) -> Result<crate::walkforward::WindowResult, String> {
+        let (report, dropped) =
+            self.run_window(config, warmup_us, start_us, end_us, costs, true)?;
+        let mut result = crate::walkforward::window_result(Cash(config.initial_cash), &report)
+            .map_err(|err| err.to_string())?;
+        result.accounting.n_dropped_entries = dropped;
+        Ok(result)
+    }
+
+    fn run_window(
+        &self,
+        config: &WindowConfig,
+        warmup_us: i64,
+        start_us: i64,
+        end_us: i64,
+        costs: &Costs,
+        flatten: bool,
+    ) -> Result<(Report, u64), String> {
         let mut signal = FamilySignal::new(&config.family, &config.params, &self.tape.premium)?;
         let cfg = research_config(
             config.initial_cash,
@@ -176,21 +178,23 @@ impl<'a> FoldRunner<'a> {
             start_us,
             end_us,
             signal.interval,
-            true,
+            flatten,
         )?;
         let tape = self.tape;
         let costs = *costs;
         let report = match panic::catch_unwind(AssertUnwindSafe(|| {
             run_targets(tape, &mut signal, &costs, &cfg)
         })) {
-            Ok(result) => result.map_err(|err| err.to_string())?,
+            Ok(result) => {
+                if let Some(err) = signal.take_error() {
+                    return Err(err);
+                }
+                result.map_err(|err| err.to_string())?
+            }
             Err(payload) => return Err(panic_message(&payload)),
         };
-        let mut result = crate::walkforward::window_result(Cash(config.initial_cash), &report)
-            .map_err(|err| err.to_string())?;
-        result.accounting.n_dropped_entries =
-            runtime_dropped_entries(&report, signal.dropped_entries())?;
-        Ok(result)
+        let dropped = runtime_dropped_entries(&report, signal.dropped_entries())?;
+        Ok((report, dropped))
     }
 }
 
@@ -404,13 +408,6 @@ fn resolve_prereg(inputs: &Path, rel: &str) -> Result<PathBuf, String> {
     ))
 }
 
-fn is_lower_hex64(text: &str) -> bool {
-    text.len() == 64
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 fn trial_spec(row: &ConfigRow, ts: UtcMicros, attempt: u64) -> Result<TrialSpec, String> {
     let strategy = parangsae_strategies::Strategy::from_params(&row.family, &row.params)
         .map_err(|err| format!("{}: {err}", row.family))?;
@@ -499,7 +496,7 @@ fn tape_config(root: &Path, pins: &SweepPins, include_premium: bool) -> Result<T
         overlays: vec![Overlay {
             dataset: "um-kline".to_owned(),
             path: overlay_path,
-            sha256: parse_sha(sha_hex)?,
+            sha256: parse_sha256_hex(sha_hex)?,
         }],
         funding_root: root.join(FUNDING_REL),
         include_premium,
@@ -635,37 +632,6 @@ fn mark_gap() -> Result<MarkAbsence, String> {
     })
 }
 
-fn daily_return_ticks(initial: i64, daily: &[i64]) -> Result<Vec<i64>, String> {
-    let mut out = Vec::with_capacity(daily.len());
-    let mut prev = initial;
-    for equity in daily {
-        if prev <= 0 {
-            return Err("daily return has no positive base".to_owned());
-        }
-        let scaled = (i128::from(*equity) - i128::from(prev))
-            .checked_mul(SCALE)
-            .ok_or("daily return overflow")?;
-        let ret = scaled / i128::from(prev);
-        out.push(i64::try_from(ret).map_err(|_| "daily return overflow".to_owned())?);
-        prev = *equity;
-    }
-    Ok(out)
-}
-
-fn parse_sha(hex_text: &str) -> Result<[u8; 32], String> {
-    if hex_text.len() != 64 {
-        return Err(format!("sha length {}", hex_text.len()));
-    }
-    let mut out = [0u8; 32];
-    for (index, byte) in out.iter_mut().enumerate() {
-        let digits = hex_text
-            .get(index * 2..index * 2 + 2)
-            .ok_or("sha is short")?;
-        *byte = u8::from_str_radix(digits, 16).map_err(|_| format!("bad sha {hex_text}"))?;
-    }
-    Ok(out)
-}
-
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(message) = payload.downcast_ref::<String>() {
         return message.clone();
@@ -706,6 +672,7 @@ struct FamilySignal<'a> {
     premium: &'a [crate::bar::PremiumMinute],
     premium_i: usize,
     funding_through: i64,
+    error: Option<String>,
 }
 
 impl<'a> FamilySignal<'a> {
@@ -726,11 +693,16 @@ impl<'a> FamilySignal<'a> {
             premium,
             premium_i: 0,
             funding_through: i64::MIN,
+            error: None,
         })
     }
 
     fn dropped_entries(&self) -> u64 {
         self.strategy.dropped_entries()
+    }
+
+    fn take_error(&mut self) -> Option<String> {
+        self.error.take()
     }
 
     /// Bars already pushed stay put. A broken prefix rebuilds the strategy and
@@ -743,7 +715,26 @@ impl<'a> FamilySignal<'a> {
         book: Option<parangsae_strategies::DecisionBook>,
         funding: &[FundingObs],
     ) -> Option<StrategyOutput> {
-        let fresh = self.fresh_rows(rows);
+        if self.error.is_some() {
+            return None;
+        }
+        match self.try_absorb(rows, decide_last, book, funding) {
+            Ok(output) => output,
+            Err(err) => {
+                self.error = Some(err);
+                None
+            }
+        }
+    }
+
+    fn try_absorb(
+        &mut self,
+        rows: &[ResampledBar],
+        decide_last: bool,
+        book: Option<parangsae_strategies::DecisionBook>,
+        funding: &[FundingObs],
+    ) -> Result<Option<StrategyOutput>, String> {
+        let fresh = self.fresh_rows(rows)?;
         let last = fresh.len().saturating_sub(1);
         let mut output = None;
         for (index, row) in fresh.into_iter().enumerate() {
@@ -753,30 +744,29 @@ impl<'a> FamilySignal<'a> {
                 .micros()
                 .micros()
                 .checked_add(self.decision_delay_us())
-                .expect("strategy decision clock fits");
-            self.feed_aux(decision_us, funding);
+                .ok_or_else(|| "strategy decision clock overflow".to_owned())?;
+            self.feed_aux(decision_us, funding)?;
             if decide_last && index == last {
-                let Some(marked) = book else {
-                    panic::panic_any("scored bar has no book");
-                };
-                output = match self.strategy.push(&row, Some(marked)) {
-                    Ok(value) => value,
-                    Err(err) => panic::panic_any(err.to_string()),
-                };
-            } else if let Err(err) = self.strategy.observe(&row) {
-                panic::panic_any(err.to_string());
+                let marked = book.ok_or_else(|| "scored bar has no book".to_owned())?;
+                output = self
+                    .strategy
+                    .push(&row, Some(marked))
+                    .map_err(|err| err.to_string())?;
+            } else {
+                self.strategy.observe(&row).map_err(|err| err.to_string())?;
             }
             self.seen.push(row);
         }
-        output
+        Ok(output)
     }
 
-    fn fresh_rows(&mut self, rows: &[ResampledBar]) -> Vec<Observation<ResampledBar>> {
+    fn fresh_rows(
+        &mut self,
+        rows: &[ResampledBar],
+    ) -> Result<Vec<Observation<ResampledBar>>, String> {
         if !self.prefix_holds(rows) {
-            match parangsae_strategies::Strategy::from_params(&self.family, &self.params) {
-                Ok(strategy) => self.strategy = strategy,
-                Err(err) => panic::panic_any(err.to_string()),
-            }
+            self.strategy = parangsae_strategies::Strategy::from_params(&self.family, &self.params)
+                .map_err(|err| err.to_string())?;
             self.seen.clear();
             self.premium_i = 0;
             self.funding_through = i64::MIN;
@@ -788,7 +778,7 @@ impl<'a> FamilySignal<'a> {
             .collect()
     }
 
-    fn feed_aux(&mut self, decision_us: i64, funding: &[FundingObs]) {
+    fn feed_aux(&mut self, decision_us: i64, funding: &[FundingObs]) -> Result<(), String> {
         let mut prints = Vec::new();
         let mut through = self.funding_through;
         for row in funding {
@@ -805,9 +795,9 @@ impl<'a> FamilySignal<'a> {
         }
         self.funding_through = through;
         if !prints.is_empty() {
-            if let Err(err) = self.strategy.ingest_funding(&prints) {
-                panic::panic_any(err.to_string());
-            }
+            self.strategy
+                .ingest_funding(&prints)
+                .map_err(|err| err.to_string())?;
         }
         let mut premium = Vec::new();
         while self.premium_i < self.premium.len()
@@ -823,10 +813,11 @@ impl<'a> FamilySignal<'a> {
             self.premium_i += 1;
         }
         if !premium.is_empty() {
-            if let Err(err) = self.strategy.ingest_premium(&premium) {
-                panic::panic_any(err.to_string());
-            }
+            self.strategy
+                .ingest_premium(&premium)
+                .map_err(|err| err.to_string())?;
         }
+        Ok(())
     }
 
     fn prefix_holds(&self, rows: &[ResampledBar]) -> bool {
@@ -878,19 +869,19 @@ impl TargetSignal for FamilySignal<'_> {
     }
 }
 
-fn bar_observation(bar: ResampledBar) -> Observation<ResampledBar> {
+fn bar_observation(bar: ResampledBar) -> Result<Observation<ResampledBar>, String> {
     let close = bar.close_time();
     let available = close
         .checked_add_micros(1_000)
-        .expect("bar availability fits");
-    Observation::new(
+        .ok_or_else(|| "bar availability overflow".to_owned())?;
+    Ok(Observation::new(
         Timestamps {
             event_ts: EventTs::from_micros(close),
             available_ts: AvailableTs::from_micros(available),
             received_ts: ReceivedTs::from_micros(available),
         },
         bar,
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -1103,7 +1094,7 @@ mod tests {
             overlays: vec![Overlay {
                 dataset: "um-kline".to_owned(),
                 path: overlay.clone(),
-                sha256: parse_sha(ALPHA_SHA).unwrap(),
+                sha256: parse_sha256_hex(ALPHA_SHA).unwrap(),
             }],
             funding_root: root.join(FUNDING_REL),
             include_premium: false,
@@ -2097,7 +2088,9 @@ mod tests {
             true,
         )
         .unwrap();
-        run_targets(tape, &mut signal, &selection_costs(), &cfg).unwrap()
+        let report = run_targets(tape, &mut signal, &selection_costs(), &cfg).unwrap();
+        assert_eq!(signal.take_error(), None);
+        report
     }
 
     fn hour_bars(start_us: i64, hours: i64, close_usdt: impl Fn(i64) -> i64) -> Vec<Bar> {

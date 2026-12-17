@@ -1,5 +1,6 @@
 use super::*;
 use cucumber::{then, when, World as _};
+use parangsae_sim::carry::FeeCharge;
 
 const UNIT: i64 = 100_000_000;
 const NET_QTY: i64 = 9_990_000_000;

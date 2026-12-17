@@ -22,14 +22,19 @@
 use parangsae_core::pm_universe::{quantize_maker_price, PmSymbolRule};
 use parangsae_core::{Bar, Price, Qty, Ratio, Side, Symbol, UtcMicros, SCALE};
 use parangsae_sim::pm_carry::{
-    PmAccountState, PmCarryLedger, PmFeeSchedule, PmInterestBasis, PmMarks, PmMmr, PmSymbolSpec,
+    PmAccountState, PmAccountingError, PmCarryLedger, PmInterestBasis, PmMarks, PmMmr, PmPosition,
+    PmSymbolSpec,
 };
-use parangsae_sim::{round_against_trader, Cash, FeeBps};
+use parangsae_sim::{round_against_trader, Cash};
 
 use super::allocator::{
     entry_eligible, entry_qty, exit_due, funding_signal, median_annualized_funding_ticks,
     median_i128, target_notional, PmCarryStrategyConfig, HOUR_US, LOW_FUNDING_THRESHOLD_APR_TICKS,
     LOW_FUNDING_WINDOW_US,
+};
+use super::math::{
+    basis_bps, haircut_collateral_ratio_bps, pm_fee_schedule, slipped_price, DD_HALT_BPS,
+    DD_UNWIND_BPS, MMR_HALT_BPS, MMR_UNWIND_BPS,
 };
 use super::PmSimError;
 use crate::{FundingStamp, MarkAbsence, HOLDOUT_START_US};
@@ -39,13 +44,6 @@ const DAY_US: i64 = 86_400_000_000;
 const DECISION_OFFSET_US: i64 = 1_000;
 const MAX_MARK_ABSENCE_MINUTES: i64 = 5;
 const CORE_SYMBOLS: [&str; 3] = ["BTCUSDT", "ETHUSDT", "SOLUSDT"];
-/// Prereg section 3: a uniform extra 5-point haircut on the pinned ratio.
-const EXTRA_HAIRCUT_BPS: u32 = 500;
-/// Blueprint section 1 rails, sampled every minute between decisions.
-const DD_HALT_BPS: i64 = 400;
-const DD_UNWIND_BPS: i64 = 600;
-const MMR_HALT_BPS: u64 = 25_000;
-const MMR_UNWIND_BPS: u64 = 18_000;
 
 /// Fees, slippage, and sub-wallet borrow settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,10 +216,12 @@ enum LegState {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Rail {
+    #[default]
     Normal,
     HaltNew,
+    /// Latched emergency unwind: once entered, persists for the rest of the run.
     Unwind,
 }
 
@@ -232,7 +232,7 @@ struct Risk {
     dd_since_bps: i64,
     min_mmr: Option<u64>,
     mmr_since: Option<u64>,
-    halted: bool,
+    rail: Rail,
 }
 
 impl Risk {
@@ -254,20 +254,22 @@ impl Risk {
     }
 
     /// Worst minute sample since the last decision, then reset the window.
-    fn rail(&mut self) -> Rail {
+    /// `Rail::Unwind` latches permanently once triggered.
+    fn evaluate_rail(&mut self) -> Rail {
         let mmr = self.mmr_since.unwrap_or(u64::MAX);
-        let rail = if self.dd_since_bps >= DD_UNWIND_BPS || mmr <= MMR_UNWIND_BPS {
+        let rail = if self.rail == Rail::Unwind
+            || self.dd_since_bps >= i64::from(DD_UNWIND_BPS)
+            || mmr <= MMR_UNWIND_BPS
+        {
             Rail::Unwind
-        } else if self.dd_since_bps >= DD_HALT_BPS || mmr <= MMR_HALT_BPS {
+        } else if self.dd_since_bps >= i64::from(DD_HALT_BPS) || mmr <= MMR_HALT_BPS {
             Rail::HaltNew
         } else {
             Rail::Normal
         };
         self.dd_since_bps = 0;
         self.mmr_since = None;
-        if rail == Rail::Unwind {
-            self.halted = true;
-        }
+        self.rail = rail;
         rail
     }
 }
@@ -483,17 +485,12 @@ fn resolve_marks(
 
 fn is_certified_mark_absence(absences: &[MarkAbsence], open: UtcMicros) -> bool {
     absences.iter().any(|gap| {
-        if !gap.known_source_absence || open < gap.first_open || open > gap.last_open {
-            return false;
-        }
-        let Some(span) = gap.last_open.micros().checked_sub(gap.first_open.micros()) else {
-            return false;
-        };
-        if span < 0 || span % MINUTE_US != 0 {
-            return false;
-        }
-        let minutes = span / MINUTE_US + 1;
-        minutes <= MAX_MARK_ABSENCE_MINUTES
+        gap.known_source_absence
+            && open >= gap.first_open
+            && open <= gap.last_open
+            && gap
+                .validated_minutes()
+                .is_ok_and(|minutes| minutes <= MAX_MARK_ABSENCE_MINUTES)
     })
 }
 
@@ -511,10 +508,7 @@ impl<'a> Sim<'a> {
                 rule.symbol.clone(),
                 PmSymbolSpec {
                     symbol: rule.symbol.clone(),
-                    collateral_ratio_bps: rule
-                        .collateral_ratio_bps
-                        .saturating_sub(EXTRA_HAIRCUT_BPS)
-                        .max(1),
+                    collateral_ratio_bps: haircut_collateral_ratio_bps(rule.collateral_ratio_bps),
                     maint_margin_bps: rule.maint_margin_bps,
                 },
             );
@@ -523,13 +517,8 @@ impl<'a> Sim<'a> {
                 (tape.spot[0].open, resolved_marks[k][0].open),
             );
         }
-        // The integer bps fields are not read: every fill passes its exact fee.
-        let fees = PmFeeSchedule {
-            spot_taker_bps: FeeBps(8),
-            perp_maker_bps: FeeBps(2),
-            perp_taker_bps: FeeBps(5),
-            negative_usdt_hourly_rate: cfg.costs.negative_usdt_hourly_rate,
-        };
+        // Every fill passes its exact fee, so the ledger's bps schedule is zeroed.
+        let fees = pm_fee_schedule(cfg.costs.negative_usdt_hourly_rate);
         let ledger = PmCarryLedger::new(cfg.initial_usdt, specs, fees)?;
         let score_start = cfg.score_start.unwrap_or(tapes[0].perp[0].open_time);
         Ok(Self {
@@ -635,7 +624,7 @@ impl<'a> Sim<'a> {
                 ),
                 _ => continue,
             };
-            let price = slipped(tape.spot[i].open, self.cfg.costs.taker_slippage, side)?;
+            let price = slipped_price(tape.spot[i].open, self.cfg.costs.taker_slippage, side)?;
             let fee = fee(qty, price, self.cfg.costs.spot_taker_fee)?;
             self.ledger
                 .apply_spot_fill(&tape.rule.symbol, side, qty, price, fee)?;
@@ -681,7 +670,7 @@ impl<'a> Sim<'a> {
 
     fn decide(&mut self, i: usize, at: UtcMicros) -> Result<(), PmSimError> {
         let strategy = self.cfg.strategy;
-        let rail = self.risk.rail();
+        let rail = self.risk.evaluate_rail();
         let window = strategy.window_us();
         let cap = strategy.negative_exit_persistence;
         let mut entrants = Vec::new();
@@ -689,14 +678,14 @@ impl<'a> Sim<'a> {
             let signal = funding_signal(&tape.funding, at, window, cap)?;
             match self.states[k] {
                 LegState::Held { since } => {
-                    let reason = if self.risk.halted {
+                    let reason = if rail == Rail::Unwind {
                         ExitReason::RiskRail
                     } else if exit_due(&strategy, &signal, since, at) {
                         ExitReason::Funding
                     } else {
                         continue;
                     };
-                    let qty = self.position_qty(&tape.rule.symbol)?;
+                    let qty = self.position(&tape.rule.symbol)?.perp_short_qty;
                     let limit = maker_limit(tape, i, Side::Buy)?;
                     let order = self.order(at, Side::Buy, qty, limit)?;
                     self.states[k] = LegState::Exiting {
@@ -717,7 +706,6 @@ impl<'a> Sim<'a> {
                 LegState::Flat {
                     last_exit_settlement,
                 } if rail == Rail::Normal
-                    && !self.risk.halted
                     && entry_eligible(&strategy, &signal, last_exit_settlement)
                     && causal_entry_basis_bps(tape, i) >= strategy.min_entry_basis_bps =>
                 {
@@ -780,13 +768,12 @@ impl<'a> Sim<'a> {
         })
     }
 
-    fn position_qty(&self, symbol: &Symbol) -> Result<Qty, PmSimError> {
+    fn position(&self, symbol: &Symbol) -> Result<&PmPosition, PmSimError> {
         self.ledger
             .state()
             .positions
             .get(symbol)
-            .map(|pos| pos.perp_short_qty)
-            .ok_or(PmSimError::Overflow)
+            .ok_or(PmSimError::Accounting(PmAccountingError::UnknownSymbol))
     }
 
     fn work_maker_orders(&mut self, i: usize) -> Result<(), PmSimError> {
@@ -835,7 +822,7 @@ impl<'a> Sim<'a> {
             });
             self.states[k] = match self.states[k] {
                 LegState::Exiting { settlement, .. } => {
-                    let spot = self.ledger.state().positions[symbol].spot_qty;
+                    let spot = self.position(symbol)?.spot_qty;
                     LegState::ExitHedge {
                         qty: spot,
                         settlement,
@@ -867,7 +854,7 @@ impl<'a> Sim<'a> {
             day.exposed |= exposed;
             day.equity_end = self.equity;
         }
-        if (open.micros() + MINUTE_US).rem_euclid(DAY_US) == 0 {
+        if add_us(open, MINUTE_US)?.micros().rem_euclid(DAY_US) == 0 {
             self.days.extend(self.day.take());
         }
         Ok(())
@@ -926,35 +913,19 @@ impl<'a> Sim<'a> {
     }
 }
 
-/// Post-only price at the last visible perp close, rounded to the passive side.
 /// Causal entry basis `floor((perp_close - spot_close) * 10_000 / spot_close)`
-/// from bar `i - 1`, matching `paper.rs::LiveQuote::entry_basis_bps`.
+/// from bar `i - 1`, matching `paper::LiveQuote::entry_basis_bps`.
 fn causal_entry_basis_bps(tape: &PmSymbolTape, i: usize) -> i64 {
-    let spot = i128::from(tape.spot[i - 1].close.ticks());
-    if spot <= 0 {
-        return i64::MIN;
-    }
-    let perp = i128::from(tape.perp[i - 1].close.ticks());
-    let num = (perp - spot) * 10_000;
-    i64::try_from(num.div_euclid(spot)).unwrap_or(i64::MIN)
+    basis_bps(tape.perp[i - 1].close, tape.spot[i - 1].close)
 }
 
+/// Post-only price at the last visible perp close, rounded to the passive side.
 fn maker_limit(tape: &PmSymbolTape, i: usize, side: Side) -> Result<Price, PmSimError> {
     Ok(quantize_maker_price(
         tape.perp[i - 1].close,
         tape.rule.perp_tick_size,
         side,
     )?)
-}
-
-/// `open * (1 ± slippage)`, rounded against the trader.
-fn slipped(open: Price, slippage: Ratio, side: Side) -> Result<Price, PmSimError> {
-    let (factor, pays) = match side {
-        Side::Buy => (SCALE + i128::from(slippage.ticks()), true),
-        Side::Sell => (SCALE - i128::from(slippage.ticks()), false),
-    };
-    let ticks = round_against_trader(i128::from(open.ticks()) * factor, SCALE, pays)?;
-    Price::from_ticks(fit(ticks)?).map_err(|_| PmSimError::Overflow)
 }
 
 /// `ceil(qty * price * rate / 10^16)` cash ticks.

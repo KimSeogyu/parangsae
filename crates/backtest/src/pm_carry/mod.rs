@@ -10,8 +10,9 @@
 //! checked integers at scale `10^8`.
 
 mod allocator;
+mod math;
 mod metrics;
-pub mod paper;
+mod paper;
 mod sim;
 
 use std::collections::BTreeMap;
@@ -25,7 +26,6 @@ use parangsae_sim::pm_carry::PmAccountingError;
 use parangsae_sim::{Cash, SimError};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 pub use allocator::PmCarryStrategyConfig;
 pub use metrics::{
@@ -41,7 +41,7 @@ pub use sim::{
     PmSimOutput, PmSymbolTape,
 };
 
-use crate::canon::{sha256_file, sha256_hex};
+use crate::canon::{sha256_bytes, sha256_file, sha256_hex};
 use crate::trial_log::{trial_id, StartRecord, TrialError, TrialLog};
 pub use crate::MarkAbsence;
 use crate::{Overlay, Tape, TapeConfig, UtcDate, HOLDOUT_START_US};
@@ -217,19 +217,17 @@ pub fn load_mark_absences_csv(path: &Path) -> Result<ParsedMarkAbsences, String>
                 path.display()
             )
         })?;
-        let span = last_us.checked_sub(first_us).ok_or_else(|| {
+        let absence = MarkAbsence {
+            first_open: UtcMicros::from_micros(first_us),
+            last_open: UtcMicros::from_micros(last_us),
+            known_source_absence: fields[status_col] == "known_source_absence",
+        };
+        let expected_minutes = absence.validated_minutes().map_err(|_| {
             format!(
-                "mark-absence csv {} line {line_no}: timestamp overflow",
+                "mark-absence csv {} line {line_no}: invalid missing range {first_us}..={last_us}",
                 path.display()
             )
         })?;
-        if span < 0 || span % ONE_MINUTE_US != 0 {
-            return Err(format!(
-                "mark-absence csv {} line {line_no}: invalid missing range {first_us}..={last_us}",
-                path.display()
-            ));
-        }
-        let expected_minutes = span / ONE_MINUTE_US + 1;
         if let Some(col_idx) = minutes_col {
             let declared = fields[col_idx].parse::<i64>().map_err(|_| {
                 format!(
@@ -244,11 +242,6 @@ pub fn load_mark_absences_csv(path: &Path) -> Result<ParsedMarkAbsences, String>
                 ));
             }
         }
-        let absence = MarkAbsence {
-            first_open: UtcMicros::from_micros(first_us),
-            last_open: UtcMicros::from_micros(last_us),
-            known_source_absence: fields[status_col] == "known_source_absence",
-        };
         if let Some(col_idx) = symbol_col {
             let sym = fields[col_idx];
             if sym.is_empty() || sym == "*" || sym.eq_ignore_ascii_case("ALL") {
@@ -395,6 +388,7 @@ pub fn run_pm_batch(req: &PmBatchRequest) -> Result<PmBatchOutcome, PmBatchError
         req.attempt
     );
     let segment = format!("{}..={}", req.from, req.to);
+    let now = now_us().map_err(|err| refuse(&err))?;
     let log = TrialLog::new(&req.trials_log);
     log.begin(StartRecord {
         run_id: &run_id,
@@ -404,7 +398,7 @@ pub fn run_pm_batch(req: &PmBatchRequest) -> Result<PmBatchOutcome, PmBatchError
         prereg_sha256: &prereg_sha256,
         attempt: req.attempt,
         family: FAMILY,
-        ts: now_us(),
+        ts: now,
         fold: None,
         segment: Some(&segment),
         role: None,
@@ -508,9 +502,7 @@ fn prepare_overlays(
         }
         let shown = spec.path.display();
         let bytes = std::fs::read(&spec.path).map_err(|err| format!("overlay {shown}: {err}"))?;
-        let digest = Sha256::digest(&bytes);
-        let mut sha256 = [0u8; 32];
-        sha256.copy_from_slice(&digest);
+        let sha256 = sha256_bytes(&bytes);
         if let Some(expected) = spec.sha256 {
             if sha256 != expected {
                 return Err(format!("overlay {shown}: sha256 mismatch"));
@@ -559,12 +551,11 @@ fn prepare_overlays(
     Ok(by_symbol)
 }
 
-fn now_us() -> i64 {
-    std::time::SystemTime::now()
+fn now_us() -> Result<i64, String> {
+    let elapsed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_micros()).ok())
-        .unwrap_or(0)
+        .map_err(|err| format!("system clock before UNIX_EPOCH: {err}"))?;
+    i64::try_from(elapsed.as_micros()).map_err(|_| "system clock timestamp overflow".to_owned())
 }
 
 /// `{root}/parquet/spot-kline/symbol=<SYM>/date=<day>/part.parquet` for each

@@ -8,6 +8,8 @@ use crate::error::ConfigError;
 
 pub use parangsae_risk::Mono;
 
+pub(crate) const MAX_RECV_WINDOW_MS: u32 = 60_000;
+
 /// Microseconds since the last send of one client order id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Elapsed(u64);
@@ -36,7 +38,7 @@ pub struct NotFoundAuthority {
 
 impl NotFoundAuthority {
     pub fn new(recv_window_ms: u32, margin_ms: u32) -> Result<Self, ConfigError> {
-        if !(1..=60_000).contains(&recv_window_ms) {
+        if !(1..=MAX_RECV_WINDOW_MS).contains(&recv_window_ms) {
             return Err(ConfigError::RecvWindowOutOfRange);
         }
         if margin_ms < 1 {

@@ -3,6 +3,8 @@
 use parangsae_core::{Ratio, SCALE};
 use parangsae_sim::{round_against_trader, Cash, SimError};
 
+use crate::sizing::abs_notional_ticks;
+
 /// Half-even division. Ties resolve to the even quotient.
 pub(crate) fn div_half_even(num: i128, den: i128) -> Result<i128, SimError> {
     if den <= 0 {
@@ -112,6 +114,42 @@ fn sharpe_of_returns(returns: &[i128]) -> Result<(Option<Ratio>, Option<Ratio>),
     Ok((Some(daily), Some(annual)))
 }
 
+/// `trunc((next - prev) * 1e8 / prev)` for a positive base level.
+pub(crate) fn daily_return_tick(prev: i64, next: i64) -> Result<i64, SimError> {
+    if prev <= 0 {
+        return Err(SimError::Negative);
+    }
+    let num = (i128::from(next) - i128::from(prev))
+        .checked_mul(SCALE)
+        .ok_or(SimError::Overflow)?;
+    i64::try_from(num / i128::from(prev)).map_err(|_| SimError::Overflow)
+}
+
+/// Consecutive daily returns in `10^8` ticks for positive levels.
+pub(crate) fn daily_returns_i64(levels: &[i64]) -> Result<Vec<i64>, SimError> {
+    let mut out = Vec::with_capacity(levels.len().saturating_sub(1));
+    for pair in levels.windows(2) {
+        out.push(daily_return_tick(pair[0], pair[1])?);
+    }
+    Ok(out)
+}
+
+/// Compound `initial` through `returns` (`level += level * ret / 1e8`) without allocating a path.
+pub(crate) fn compound_final(initial: i64, returns: &[i64]) -> Result<i64, SimError> {
+    let mut level = initial;
+    for &ret in returns {
+        let delta = i128::from(level)
+            .checked_mul(i128::from(ret))
+            .ok_or(SimError::Overflow)?
+            / SCALE;
+        let next = i128::from(level)
+            .checked_add(delta)
+            .ok_or(SimError::Overflow)?;
+        level = i64::try_from(next).map_err(|_| SimError::Overflow)?;
+    }
+    Ok(level)
+}
+
 fn daily_returns(levels_ticks: &[i64]) -> Result<Vec<i128>, SimError> {
     let mut out = Vec::new();
     for pair in levels_ticks.windows(2) {
@@ -189,7 +227,10 @@ fn floor_times_scale_sq(sum2: u128, periods: u128, squares: u128) -> Result<u128
 /// Annualised one-way turnover in multiples of equity, at `10^8`.
 ///
 /// `sum(|fill notional|) * 365 / sum(daily equity)`.
-pub fn turnover_ticks(notional_ticks: i128, daily_equity: &[i64]) -> Result<Ratio, SimError> {
+pub(crate) fn turnover_ticks(
+    notional_ticks: i128,
+    daily_equity: &[i64],
+) -> Result<Ratio, SimError> {
     if daily_equity.is_empty() || notional_ticks == 0 {
         return Ok(Ratio::from_ticks(0));
     }
@@ -213,16 +254,17 @@ pub fn turnover_ticks(notional_ticks: i128, daily_equity: &[i64]) -> Result<Rati
 }
 
 /// `|price * qty| / 1e8` in cash ticks.
-pub fn fill_notional_ticks(price_ticks: i64, qty_ticks: i64) -> Result<i128, SimError> {
-    let product = i128::from(price_ticks)
-        .checked_mul(i128::from(qty_ticks))
-        .ok_or(SimError::Overflow)?;
-    Ok(product.checked_abs().ok_or(SimError::Overflow)? / SCALE)
+pub(crate) fn fill_notional_ticks(price_ticks: i64, qty_ticks: i64) -> Result<i128, SimError> {
+    abs_notional_ticks(qty_ticks, price_ticks)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{div_half_even, turnover_ticks};
+    use super::{
+        compound_final, daily_return_tick, daily_returns_i64, div_half_even, fill_notional_ticks,
+        turnover_ticks,
+    };
+    use parangsae_sim::SimError;
 
     #[test]
     fn half_even_resolves_ties_to_the_even_quotient() {
@@ -243,6 +285,20 @@ mod tests {
         assert_eq!(
             turnover_ticks(notional, &daily).unwrap().ticks(),
             20_000_000
+        );
+    }
+
+    #[test]
+    fn compound_final_and_daily_returns_match_integer_rules() {
+        let tick = 100_000_000i64;
+        let levels = [100 * tick, 110 * tick, 99 * tick];
+        let returns = daily_returns_i64(&levels).unwrap();
+        assert_eq!(returns, vec![10_000_000, -10_000_000]);
+        assert_eq!(daily_return_tick(0, tick), Err(SimError::Negative));
+        assert_eq!(compound_final(100 * tick, &returns).unwrap(), 99 * tick);
+        assert_eq!(
+            fill_notional_ticks(100 * tick, -2 * tick).unwrap(),
+            200 * i128::from(tick)
         );
     }
 }

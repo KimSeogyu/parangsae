@@ -1,7 +1,9 @@
 //! Tape reader. Committed fixtures stay tiny; rejects are written to a tempdir.
 
-#[path = "parquet_fix.rs"]
+#[path = "common/parquet_fix.rs"]
 mod parquet_fix;
+#[path = "common/support.rs"]
+mod support;
 
 use std::path::PathBuf;
 
@@ -10,7 +12,6 @@ use std::path::Path;
 
 use std::collections::BTreeMap;
 
-use parangsae_backtest::fixture::AlwaysFlat;
 use parangsae_backtest::{
     funding_available, run, Overlay, RunConfig, Tape, TapeConfig, TapeError, UtcDate,
 };
@@ -24,6 +25,7 @@ use parquet_fix::{
     write_day, write_overlay, write_overlay_row, write_premium, Day, OverlayRow, DAY, SYMBOL,
 };
 use sha2::{Digest, Sha256};
+use support::fixture::AlwaysFlat;
 
 fn symbol() -> Symbol {
     Symbol::new(SYMBOL).unwrap()
@@ -735,11 +737,4 @@ fn file_sha(path: &Path) -> [u8; 32] {
     let mut out = [0u8; 32];
     out.copy_from_slice(&digest);
     out
-}
-
-#[test]
-#[ignore]
-fn write_workspace_fixture() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/backtest");
-    write_day(&root, &Day::good()).unwrap();
 }

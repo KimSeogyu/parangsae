@@ -19,7 +19,7 @@
 //! slippage). The closure settles funding. Ties, including two undefined
 //! Sharpes, keep the earlier grid point.
 //!
-//! `config_id` is [`canonical_config_id`] of the grid point: family, params,
+//! `config_id` is [`crate::batch::canonical_config_id`] of the grid point: family, params,
 //! initial cash, and the family's outer window (first warmup start through the
 //! last test end). The fold and the segment are fields on `RunStarted`, so one
 //! config is one trial across every fold. S01's 12 configs stay 12 trials.
@@ -34,15 +34,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 
-use parangsae_core::{Interval, Ratio, UtcMicros, SCALE};
-use parangsae_sim::{Cash, Costs, FeeBps, SlippageBps};
+use parangsae_core::{Ratio, UtcMicros, SCALE};
+use parangsae_sim::{Cash, Costs, FeeBps, SimError, SlippageBps};
 
 use crate::bar::ONE_MINUTE_US;
-use crate::batch::{canonical_config_id, SweepPins, TrialSpec};
+use crate::batch::{canonical_config_id_parts, GateRejection, SweepPins};
 use crate::canon::sha256_hex;
 use crate::date::UtcDate;
-use crate::engine::{RunConfig, UtcRange, FEE_GRID_BPS};
-use crate::metrics::{fill_notional_ticks, sharpe_of_return_ticks, sharpe_ticks, turnover_ticks};
+use crate::engine::{UtcRange, FEE_GRID_BPS};
+use crate::metrics::{
+    daily_returns_i64, fill_notional_ticks, sharpe_of_return_ticks, sharpe_ticks, turnover_ticks,
+};
 use crate::report::Report;
 use crate::trial_log::{trial_id, StartRecord, TrialError, TrialLog};
 
@@ -383,7 +385,7 @@ fn fold_lengths(
 }
 
 /// One grid point, in selection order. `params` keys are ASCII; the map keeps
-/// them in byte order for [`canonical_config_id`].
+/// them in byte order for [`crate::batch::canonical_config_id`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GridPoint<C> {
     pub config: C,
@@ -515,16 +517,16 @@ impl std::fmt::Display for WindowShape {
 
 impl std::error::Error for WindowShape {}
 
+fn map_daily_return_err(err: SimError) -> WindowShape {
+    match err {
+        SimError::Negative => WindowShape::Equity,
+        SimError::Overflow | SimError::ZeroQty => WindowShape::Overflow,
+    }
+}
+
 /// `trunc((next - prev) * 1e8 / prev)`. The same quotient the Sharpe path uses.
 pub fn daily_return_tick(prev: i64, next: i64) -> Result<i64, WindowShape> {
-    if prev <= 0 {
-        return Err(WindowShape::Equity);
-    }
-    let num = (i128::from(next) - i128::from(prev))
-        .checked_mul(SCALE)
-        .ok_or(WindowShape::Overflow)?;
-    let ticks = num / i128::from(prev);
-    i64::try_from(ticks).map_err(|_| WindowShape::Overflow)
+    crate::metrics::daily_return_tick(prev, next).map_err(map_daily_return_err)
 }
 
 /// Build a [`WindowResult`] from a report. Closed trips are the round-trip count.
@@ -539,10 +541,7 @@ pub fn window_result(initial: Cash, report: &Report) -> Result<WindowResult, Win
     if equity_ticks.last().copied() != Some(end.0) {
         return Err(WindowShape::Equity);
     }
-    let mut daily_returns = Vec::with_capacity(equity_ticks.len().saturating_sub(1));
-    for pair in equity_ticks.windows(2) {
-        daily_returns.push(daily_return_tick(pair[0], pair[1])?);
-    }
+    let daily_returns = daily_returns_i64(&equity_ticks).map_err(map_daily_return_err)?;
     let net_result_ticks = end.0.checked_sub(initial.0).ok_or(WindowShape::Overflow)?;
     let closed = report
         .trades
@@ -909,14 +908,16 @@ fn stay_flat_enabled(family: &str) -> bool {
 fn extend_flat_series<E>(
     test: &[SegmentRun],
     daily_returns: &mut Vec<i64>,
-    equity_ticks: &mut Vec<i64>,
-) -> Result<(), WalkError<E>> {
+    equity_ticks: Option<&mut Vec<i64>>,
+) -> Result<(usize, i64), WalkError<E>> {
     let sample = test.first().ok_or(WalkError::Overflow)?;
     let days = sample.daily_returns.len();
     let cash = *sample.equity_ticks.first().ok_or(WalkError::Overflow)?;
     daily_returns.extend(std::iter::repeat_n(0, days));
-    equity_ticks.extend(std::iter::repeat_n(cash, days.saturating_add(1)));
-    Ok(())
+    if let Some(equity) = equity_ticks {
+        equity.extend(std::iter::repeat_n(cash, days.saturating_add(1)));
+    }
+    Ok((days, cash))
 }
 
 fn stay_flat_shadow<E>(folds: &[FoldOutcome]) -> Result<StayFlatShadow, WalkError<E>> {
@@ -931,7 +932,7 @@ fn stay_flat_shadow<E>(folds: &[FoldOutcome]) -> Result<StayFlatShadow, WalkErro
         let flat = sharpe.unwrap_or(0) <= 0;
         fold_flat.push(flat);
         if flat {
-            extend_flat_series(&fold.test, &mut daily_returns, &mut Vec::new())?;
+            extend_flat_series(&fold.test, &mut daily_returns, None)?;
         } else {
             let chosen = &fold.test[fold.selected_index];
             daily_returns.extend_from_slice(&chosen.daily_returns);
@@ -1006,7 +1007,7 @@ impl<F> Drive<'_, F> {
                 extend_flat_series(
                     &test,
                     &mut stitched_oos_daily_returns,
-                    &mut stitched_oos_equity,
+                    Some(&mut stitched_oos_equity),
                 )?;
             } else {
                 let chosen = &test[selected_index];
@@ -1056,7 +1057,7 @@ impl<F> Drive<'_, F> {
                 test,
             });
         }
-        let fee_replays = self.fee_replays(family, &identities, &folds)?;
+        let fee_replays = fee_replays(&folds)?;
         let n_trials = u64::try_from(trial_ids.len()).map_err(|_| WalkError::Overflow)?;
         let stay_flat_shadow = if family.family == "H2" {
             Some(stay_flat_shadow(&folds)?)
@@ -1114,106 +1115,6 @@ impl<F> Drive<'_, F> {
         }
     }
 
-    fn fee_replays<C, E>(
-        &mut self,
-        _family: &FamilyGrid<C>,
-        _identities: &[Identity],
-        folds: &[FoldOutcome],
-    ) -> Result<Vec<FeeReplay>, WalkError<E>>
-    where
-        F: FnMut(&C, i64, i64, i64, &Costs) -> Result<WindowResult, E>,
-        E: std::fmt::Display,
-    {
-        let mut out = Vec::with_capacity(FEE_GRID_BPS.len() + 1);
-        for (fee_bps, slippage_bps) in replay_grid() {
-            if fee_bps == SELECTION_FEE_BPS && slippage_bps == SELECTION_SLIPPAGE_BPS {
-                out.push(replay_from_selection(fee_bps, slippage_bps, folds)?);
-                continue;
-            }
-            let mut daily_returns = Vec::new();
-            let mut equity_ticks = Vec::new();
-            let mut scored_equity = Vec::new();
-            let mut net_result_ticks = 0i64;
-            let mut round_trips = 0u64;
-            let mut fill_notional_ticks = 0i128;
-            let mut accounting = WindowAccounting::ZERO;
-            for outcome in folds {
-                if outcome.selected_flat {
-                    extend_flat_series(&outcome.test, &mut daily_returns, &mut equity_ticks)?;
-                    let days = outcome
-                        .test
-                        .first()
-                        .map(|row| row.daily_returns.len())
-                        .unwrap_or(0);
-                    let cash = outcome
-                        .test
-                        .first()
-                        .and_then(|row| row.equity_ticks.first().copied())
-                        .unwrap_or(0);
-                    scored_equity.extend(std::iter::repeat_n(cash, days));
-                    accounting = accounting
-                        .checked_add_flat_days(days)
-                        .ok_or(WalkError::Overflow)?;
-                    continue;
-                }
-                let index = outcome.selected_index;
-                let row = outcome
-                    .cost_replays
-                    .iter()
-                    .find(|r| {
-                        r.segment == Segment::Test
-                            && r.run.grid_index == index
-                            && r.fee_bps == fee_bps
-                            && r.slippage_bps == slippage_bps
-                    })
-                    .ok_or(WalkError::Overflow)?
-                    .run
-                    .clone();
-                daily_returns.extend_from_slice(&row.daily_returns);
-                equity_ticks.extend_from_slice(&row.equity_ticks);
-                scored_equity.extend(row.equity_ticks.iter().skip(1).copied());
-                net_result_ticks = net_result_ticks
-                    .checked_add(row.net_result_ticks)
-                    .ok_or(WalkError::Overflow)?;
-                round_trips = round_trips
-                    .checked_add(row.round_trips)
-                    .ok_or(WalkError::Overflow)?;
-                fill_notional_ticks = fill_notional_ticks
-                    .checked_add(row.fill_notional_ticks)
-                    .ok_or(WalkError::Overflow)?;
-                accounting = accounting
-                    .checked_add(row.accounting)
-                    .ok_or(WalkError::Overflow)?;
-            }
-            out.push(FeeReplay {
-                fee_bps,
-                slippage_bps,
-                sharpe_annual_ticks: annual_sharpe(&daily_returns)?,
-                daily_returns,
-                equity_ticks,
-                net_result_ticks,
-                round_trips,
-                turnover_ticks: turnover_of(fill_notional_ticks, &scored_equity)?,
-                max_dd_ticks: stitched_drawdown(folds.iter().filter(|f| !f.selected_flat).map(
-                    |f| {
-                        &f.cost_replays
-                            .iter()
-                            .find(|r| {
-                                r.segment == Segment::Test
-                                    && r.run.grid_index == f.selected_index
-                                    && r.fee_bps == fee_bps
-                                    && r.slippage_bps == slippage_bps
-                            })
-                            .expect("replay checked above")
-                            .run
-                    },
-                ))?,
-                accounting,
-            });
-        }
-        Ok(out)
-    }
-
     fn segment<C, E>(&mut self, call: SegmentCall<'_, C>) -> Result<SegmentRun, WalkError<E>>
     where
         F: FnMut(&C, i64, i64, i64, &Costs) -> Result<WindowResult, E>,
@@ -1257,9 +1158,13 @@ impl<F> Drive<'_, F> {
                 })
                 .map_err(map_trial)?;
         }
-        if let Some(reason) = gate(warmup, start, end, self.ctx.holdout_start.micros()) {
+        if let Some(reason) =
+            GateRejection::check_with_warmup(warmup, start, end, self.ctx.holdout_start.micros())
+        {
             if trial {
-                self.log.abort(&run_id, reason).map_err(map_trial)?;
+                self.log
+                    .abort(&run_id, reason.as_str())
+                    .map_err(map_trial)?;
             }
             return Err(gate_error(reason, &run_id, start, end));
         }
@@ -1353,28 +1258,13 @@ fn config_identity<C>(
     point: &GridPoint<C>,
     bounds: UtcRange,
 ) -> Identity {
-    let spec = TrialSpec {
-        run_id: String::new(),
-        config_id: String::new(),
-        family: family.family.clone(),
-        prereg_sha256: family.prereg_sha256.clone(),
-        params: point.params.clone(),
-        attempt: point.attempt,
-        ts: bounds.start,
-        run: RunConfig {
-            initial_cash: ctx.initial_cash,
-            warmup_start: bounds.start,
-            start: bounds.start,
-            end: bounds.end,
-            holdout_start: ctx.holdout_start,
-            forced_flat: Vec::new(),
-            flatten_before: None,
-            mark_gaps: Vec::new(),
-            interval: Interval::ONE_HOUR,
-            lot_ticks: 100_000,
-        },
-    };
-    let config_id = canonical_config_id(&spec);
+    let config_id = canonical_config_id_parts(
+        &family.family,
+        &point.params,
+        ctx.initial_cash,
+        bounds.start,
+        bounds.end,
+    );
     let trial_id = trial_id(&config_id, ctx.pins.pinned_root(), point.attempt);
     Identity {
         config_id,
@@ -1392,10 +1282,46 @@ fn replay_grid() -> [(u32, u32); 5] {
     ]
 }
 
+fn fee_replays<E>(folds: &[FoldOutcome]) -> Result<Vec<FeeReplay>, WalkError<E>> {
+    let mut out = Vec::with_capacity(FEE_GRID_BPS.len() + 1);
+    for (fee_bps, slippage_bps) in replay_grid() {
+        if fee_bps == SELECTION_FEE_BPS && slippage_bps == SELECTION_SLIPPAGE_BPS {
+            out.push(replay_from_selection(fee_bps, slippage_bps, folds)?);
+        } else {
+            out.push(stitch_replay(fee_bps, slippage_bps, folds, |fold| {
+                fold.cost_replays
+                    .iter()
+                    .find(|r| {
+                        r.segment == Segment::Test
+                            && r.run.grid_index == fold.selected_index
+                            && r.fee_bps == fee_bps
+                            && r.slippage_bps == slippage_bps
+                    })
+                    .map(|r| &r.run)
+                    .ok_or(WalkError::Overflow)
+            })?);
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn replay_from_selection<E>(
     fee_bps: u32,
     slippage_bps: u32,
     folds: &[FoldOutcome],
+) -> Result<FeeReplay, WalkError<E>> {
+    stitch_replay(fee_bps, slippage_bps, folds, |fold| {
+        fold.test
+            .get(fold.selected_index)
+            .ok_or(WalkError::Overflow)
+    })
+}
+
+fn stitch_replay<'a, E>(
+    fee_bps: u32,
+    slippage_bps: u32,
+    folds: &'a [FoldOutcome],
+    mut pick: impl FnMut(&'a FoldOutcome) -> Result<&'a SegmentRun, WalkError<E>>,
 ) -> Result<FeeReplay, WalkError<E>> {
     let mut daily_returns = Vec::new();
     let mut equity_ticks = Vec::new();
@@ -1404,40 +1330,33 @@ pub(crate) fn replay_from_selection<E>(
     let mut round_trips = 0u64;
     let mut fill_notional_ticks = 0i128;
     let mut accounting = WindowAccounting::ZERO;
+    let mut selected_rows = Vec::with_capacity(folds.len());
     for fold in folds {
         if fold.selected_flat {
-            extend_flat_series(&fold.test, &mut daily_returns, &mut equity_ticks)?;
-            let days = fold
-                .test
-                .first()
-                .map(|row| row.daily_returns.len())
-                .unwrap_or(0);
-            let cash = fold
-                .test
-                .first()
-                .and_then(|row| row.equity_ticks.first().copied())
-                .unwrap_or(0);
+            let (days, cash) =
+                extend_flat_series(&fold.test, &mut daily_returns, Some(&mut equity_ticks))?;
             scored_equity.extend(std::iter::repeat_n(cash, days));
             accounting = accounting
                 .checked_add_flat_days(days)
                 .ok_or(WalkError::Overflow)?;
             continue;
         }
-        let chosen = &fold.test[fold.selected_index];
-        daily_returns.extend_from_slice(&chosen.daily_returns);
-        equity_ticks.extend_from_slice(&chosen.equity_ticks);
-        scored_equity.extend(chosen.equity_ticks.iter().skip(1).copied());
+        let row = pick(fold)?;
+        selected_rows.push(row);
+        daily_returns.extend_from_slice(&row.daily_returns);
+        equity_ticks.extend_from_slice(&row.equity_ticks);
+        scored_equity.extend(row.equity_ticks.iter().skip(1).copied());
         net_result_ticks = net_result_ticks
-            .checked_add(chosen.net_result_ticks)
+            .checked_add(row.net_result_ticks)
             .ok_or(WalkError::Overflow)?;
         round_trips = round_trips
-            .checked_add(chosen.round_trips)
+            .checked_add(row.round_trips)
             .ok_or(WalkError::Overflow)?;
         fill_notional_ticks = fill_notional_ticks
-            .checked_add(chosen.fill_notional_ticks)
+            .checked_add(row.fill_notional_ticks)
             .ok_or(WalkError::Overflow)?;
         accounting = accounting
-            .checked_add(chosen.accounting)
+            .checked_add(row.accounting)
             .ok_or(WalkError::Overflow)?;
     }
     Ok(FeeReplay {
@@ -1449,12 +1368,7 @@ pub(crate) fn replay_from_selection<E>(
         net_result_ticks,
         round_trips,
         turnover_ticks: turnover_of(fill_notional_ticks, &scored_equity)?,
-        max_dd_ticks: stitched_drawdown(
-            folds
-                .iter()
-                .filter(|f| !f.selected_flat)
-                .map(|f| &f.test[f.selected_index]),
-        )?,
+        max_dd_ticks: stitched_drawdown(selected_rows.into_iter())?,
         accounting,
     })
 }
@@ -1532,24 +1446,14 @@ fn sharpe_beats(candidate: Option<i64>, incumbent: Option<i64>) -> bool {
     }
 }
 
-fn gate(warmup: i64, start: i64, end: i64, holdout: i64) -> Option<&'static str> {
-    if warmup >= holdout || start >= holdout || end > holdout {
-        return Some("holdout");
-    }
-    if warmup > start || end < start {
-        return Some("bad window");
-    }
-    None
-}
-
-fn gate_error<E>(reason: &str, run_id: &str, start: i64, end: i64) -> WalkError<E> {
+fn gate_error<E>(reason: GateRejection, run_id: &str, start: i64, end: i64) -> WalkError<E> {
     match reason {
-        "holdout" => WalkError::Holdout {
+        GateRejection::Holdout => WalkError::Holdout {
             run_id: run_id.to_owned(),
             start_us: start,
             end_us: end,
         },
-        _ => WalkError::BadWindow {
+        GateRejection::BadWindow => WalkError::BadWindow {
             run_id: run_id.to_owned(),
         },
     }
@@ -1592,10 +1496,7 @@ fn json_i64s(values: &[i64]) -> String {
 }
 
 fn map_trial<E>(err: TrialError) -> WalkError<E> {
-    match err {
-        TrialError::DuplicateRunId(id) => WalkError::Trial(format!("duplicate run_id {id}")),
-        other => WalkError::Trial(other.to_string()),
-    }
+    WalkError::Trial(err.to_string())
 }
 
 #[cfg(test)]
