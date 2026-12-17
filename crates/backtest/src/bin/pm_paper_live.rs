@@ -23,12 +23,11 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use parangsae_backtest::pm_carry::{
-    parse_book_tickers, parse_funding_history, parse_premium_index, parse_server_time_ms,
-    LiveQuote, PmCarryStrategyConfig, PmCostModel, PmPaperConfig, PmPaperSession,
-    StrategyProvenance,
+    default_paper_rule, parse_book_tickers, parse_funding_history, parse_premium_index,
+    parse_server_time_ms, LiveQuote, PmCarryStrategyConfig, PmCostModel, PmPaperConfig,
+    PmPaperSession, StrategyProvenance,
 };
 use parangsae_backtest::FundingStamp;
-use parangsae_core::pm_universe::PmUniverse;
 use parangsae_core::{Ratio, Symbol};
 use parangsae_execution::papi::{decode_shadow_frames, encode_shadow_frame};
 use parangsae_execution::Mono;
@@ -250,7 +249,7 @@ fn fetch_live_quotes(
     let mut spot_lookup: BTreeMap<Symbol, Symbol> = BTreeMap::new();
     let mut spot_symbols = BTreeSet::new();
     for sym in symbols {
-        let rule = PmUniverse::default_paper_rule(sym)
+        let rule = default_paper_rule(sym)
             .map_err(|err| format!("whitelist error: {err}"))?
             .ok_or_else(|| format!("{sym} is not in PM large-cap or TS-PM2-r2 whitelist"))?;
         let spot_sym = rule.spot_symbol().as_symbol().clone();

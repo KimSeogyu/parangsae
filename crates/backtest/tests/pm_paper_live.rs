@@ -2163,7 +2163,7 @@ fn paper_wal_corrupt_truncated_or_reordered_frames_fail_closed() {
 
 #[test]
 fn ts_pm2_r2_whitelist_excludes_crypto_proxies_and_maps_busdt_spot_legs() {
-    let wl = parangsae_core::pm_universe::PmUniverse::default_ts_pm2_r2_whitelist().unwrap();
+    let wl = parangsae_backtest::pm_carry::default_ts_pm2_r2_whitelist().unwrap();
     let expected = [
         ("NVDAUSDT", "NVDABUSDT", 6_000),
         ("GOOGLUSDT", "GOOGLBUSDT", 6_000),
