@@ -15,8 +15,7 @@ mod pm_args;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
@@ -27,6 +26,7 @@ use parangsae_backtest::pm_carry::{
     parse_server_time_ms, LiveQuote, PmCarryStrategyConfig, PmCostModel, PmPaperConfig,
     PmPaperSession, StrategyProvenance,
 };
+use parangsae_backtest::tradfi200::{AsyncWalConfig, AsyncWalSink};
 use parangsae_backtest::FundingStamp;
 use parangsae_core::{Ratio, Symbol};
 use parangsae_execution::papi::{decode_shadow_frames, encode_shadow_frame};
@@ -330,18 +330,6 @@ fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn append_line(path: &Path, line: &str) -> Result<(), String> {
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|err| format!("open {}: {err}", path.display()))?;
-    writeln!(file, "{line}").map_err(|err| format!("append {}: {err}", path.display()))?;
-    file.flush()
-        .map_err(|err| format!("flush {}: {err}", path.display()))?;
-    Ok(())
-}
-
 fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
     let strategy = cli.strategy;
     let mut costs = PmCostModel::headline();
@@ -417,9 +405,23 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
             init_mono,
             init_utc_ms,
         )?;
-        append_line(&paper_wal_path, &init_line)?;
+        let init_sink = AsyncWalSink::open(&paper_wal_path, AsyncWalConfig::durable_wal())
+            .map_err(|err| format!("open paper wal: {err}"))?;
+        init_sink
+            .write_line(&init_line)
+            .map_err(|err| format!("append paper wal: {err}"))?;
+        init_sink
+            .shutdown()
+            .map_err(|err| format!("flush paper wal: {err}"))?;
         (fresh, 0u64, 1u64)
     };
+
+    let paper_wal_sink = AsyncWalSink::open(&paper_wal_path, AsyncWalConfig::paper_default())
+        .map_err(|err| format!("open paper wal sink: {err}"))?;
+    let shadow_wal_sink = AsyncWalSink::open(&wal_path, AsyncWalConfig::paper_default())
+        .map_err(|err| format!("open shadow wal sink: {err}"))?;
+    let telemetry_sink = AsyncWalSink::open(&telemetry_path, AsyncWalConfig::paper_default())
+        .map_err(|err| format!("open telemetry sink: {err}"))?;
 
     println!(
         "pm_paper_live started: prov={} symbols={} initial_usdt={} k_bps={} p={} h_min={}h poll={}s state_dir={}",
@@ -473,28 +475,32 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
                     mono,
                     utc_ms,
                 )?;
-                append_line(&paper_wal_path, &wal_line)?;
+                paper_wal_sink
+                    .write_line(&wal_line)
+                    .map_err(|err| format!("write paper wal: {err}"))?;
+                paper_wal_sink
+                    .flush()
+                    .map_err(|err| format!("flush paper wal: {err}"))?;
                 paper_wal_seq = paper_wal_seq.saturating_add(1);
-                let mut wal_file = OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&wal_path)
-                    .map_err(|err| format!("open wal: {err}"))?;
                 for record in &outcome.wal_records {
                     let frame = encode_shadow_frame(wal_seq, record)
                         .map_err(|err| format!("encode wal frame: {err}"))?;
-                    wal_file
-                        .write_all(&frame)
+                    shadow_wal_sink
+                        .write_bytes(frame)
                         .map_err(|err| format!("write wal frame: {err}"))?;
                     wal_seq = wal_seq.saturating_add(1);
                 }
-                wal_file
-                    .flush()
-                    .map_err(|err| format!("flush wal: {err}"))?;
+                if !outcome.wal_records.is_empty() {
+                    shadow_wal_sink
+                        .flush()
+                        .map_err(|err| format!("flush shadow wal: {err}"))?;
+                }
 
                 let status_json = outcome.status.to_json_string();
                 write_atomic(&status_path, &format!("{status_json}\n"))?;
-                append_line(&telemetry_path, &status_json)?;
+                let _ = telemetry_sink
+                    .try_write_line(&status_json)
+                    .map_err(|err| format!("write telemetry: {err}"))?;
                 write_atomic(&heartbeat_path, &format!("{}\n", utc_ms / 1_000))?;
 
                 if tick == 1 || tick.is_multiple_of(12) || !outcome.events.is_empty() {
@@ -519,11 +525,18 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
                 eprintln!("[WARN tick={tick} utc_ms={utc_ms}] feed error: {err}");
                 let (halted_now, status) = session.on_feed_error(mono, utc_ms)?;
                 let wal_line = PmPaperSession::encode_wal_feed_error(paper_wal_seq, mono, utc_ms)?;
-                append_line(&paper_wal_path, &wal_line)?;
+                paper_wal_sink
+                    .write_line(&wal_line)
+                    .map_err(|err| format!("write paper wal: {err}"))?;
+                paper_wal_sink
+                    .flush()
+                    .map_err(|err| format!("flush paper wal: {err}"))?;
                 paper_wal_seq = paper_wal_seq.saturating_add(1);
                 let status_json = status.to_json_string();
                 write_atomic(&status_path, &format!("{status_json}\n"))?;
-                append_line(&telemetry_path, &status_json)?;
+                let _ = telemetry_sink
+                    .try_write_line(&status_json)
+                    .map_err(|err| format!("write telemetry: {err}"))?;
                 if halted_now {
                     eprintln!(
                         "[CRITICAL utc_ms={utc_ms}] WATCHDOG HALT LATCHED (feed stale > {}s)",
@@ -539,6 +552,15 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
             if tick >= max {
                 let trace = session.export_trace_jsonl()?;
                 write_atomic(&trace_path, &trace)?;
+                paper_wal_sink
+                    .shutdown()
+                    .map_err(|err| format!("shutdown paper wal: {err}"))?;
+                shadow_wal_sink
+                    .shutdown()
+                    .map_err(|err| format!("shutdown shadow wal: {err}"))?;
+                telemetry_sink
+                    .shutdown()
+                    .map_err(|err| format!("shutdown telemetry: {err}"))?;
                 println!("pm_paper_live completed {tick} ticks cleanly.");
                 break;
             }

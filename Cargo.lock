@@ -1443,8 +1443,11 @@ dependencies = [
  "cucumber",
  "parangsae-core",
  "parangsae-execution",
+ "parangsae-regime",
  "parangsae-risk",
+ "parangsae-signals",
  "parangsae-sim",
+ "parangsae-strategies",
  "parquet",
  "proptest",
  "reqwest",
@@ -1453,6 +1456,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "zip",
 ]
 
 [[package]]

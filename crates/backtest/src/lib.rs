@@ -14,10 +14,11 @@ pub mod offline_replay;
 pub mod pm_carry;
 mod stats;
 mod tape;
+pub mod tradfi200;
 mod trial_log;
 
 pub use bar::{Bar, FundingStamp, MarkAbsence, PremiumMinute, Tape, HOLDOUT_START_US};
 pub use date::UtcDate;
-pub use metrics::{max_drawdown, sharpe_ticks};
+pub use metrics::{max_drawdown, sharpe_of_return_ticks_with_factor, sharpe_ticks};
 pub use tape::{funding_available, AppliedOverlay, Overlay, TapeConfig, TapeError};
 pub use trial_log::{finish_trial, trial_id, TrialError};

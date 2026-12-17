@@ -66,11 +66,30 @@ pub fn sharpe_ticks(levels_ticks: &[i64]) -> Result<(Option<Ratio>, Option<Ratio
 pub(crate) fn sharpe_of_return_ticks(
     returns: &[i64],
 ) -> Result<(Option<Ratio>, Option<Ratio>), SimError> {
+    sharpe_of_return_ticks_with_factor(returns, 365)
+}
+
+/// Sharpe of returns already in `10^8` ticks with an explicit annualization factor
+/// (`252` for RTH trading days, `365` for 24/7 calendar days).
+pub fn sharpe_of_return_ticks_with_factor(
+    returns: &[i64],
+    annual_factor: i64,
+) -> Result<(Option<Ratio>, Option<Ratio>), SimError> {
+    if annual_factor <= 0 {
+        return Err(SimError::Negative);
+    }
     let wide: Vec<i128> = returns.iter().copied().map(i128::from).collect();
-    sharpe_of_returns(&wide)
+    sharpe_of_returns_with_factor(&wide, i128::from(annual_factor))
 }
 
 fn sharpe_of_returns(returns: &[i128]) -> Result<(Option<Ratio>, Option<Ratio>), SimError> {
+    sharpe_of_returns_with_factor(returns, 365)
+}
+
+fn sharpe_of_returns_with_factor(
+    returns: &[i128],
+    annual_factor: i128,
+) -> Result<(Option<Ratio>, Option<Ratio>), SimError> {
     let n_us = returns.len();
     if n_us < 2 {
         return Ok((None, None));
@@ -96,7 +115,7 @@ fn sharpe_of_returns(returns: &[i128]) -> Result<(Option<Ratio>, Option<Ratio>),
         return Err(SimError::Overflow);
     }
     let daily = sharpe_from_sums(s1, n, d, 1)?;
-    let annual = sharpe_from_sums(s1, n, d, 365)?;
+    let annual = sharpe_from_sums(s1, n, d, annual_factor)?;
     Ok((Some(daily), Some(annual)))
 }
 
