@@ -9,6 +9,7 @@ members = [
     "crates/collector",
     "crates/signals",
     "crates/regime",
+    "crates/strategies",
     "crates/execution",
     "crates/risk",
     "crates/sim",

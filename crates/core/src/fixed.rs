@@ -30,6 +30,8 @@ impl Price {
 pub struct Qty(i64);
 
 impl Qty {
+    pub const ZERO: Self = Self(0);
+
     pub fn from_ticks(ticks: i64) -> Result<Self, FixedError> {
         if ticks < 0 {
             Err(FixedError::Negative)
@@ -47,6 +49,16 @@ impl Qty {
 pub struct Notional(i64);
 
 impl Notional {
+    pub const ZERO: Self = Self(0);
+
+    pub fn from_ticks(ticks: i64) -> Result<Self, FixedError> {
+        if ticks < 0 {
+            Err(FixedError::Negative)
+        } else {
+            Ok(Self(ticks))
+        }
+    }
+
     pub const fn ticks(self) -> i64 {
         self.0
     }

@@ -86,6 +86,26 @@
 //! };
 //! engine_accepts(signal_out);
 //! ```
+//!
+//! ```compile_fail,E0277
+//! use parangsae_core::{AlphaVote, RuleOutput, SignalId};
+//! let rule = RuleOutput::pass(SignalId::new(184));
+//! let _vote: AlphaVote = rule.into();
+//! ```
+//!
+//! ```compile_fail,E0277
+//! use parangsae_core::{RuleOutput, SignalId};
+//! use parangsae_signals::Target;
+//! let rule = RuleOutput::pass(SignalId::new(184));
+//! let _target: Target = rule.into();
+//! ```
+//!
+//! ```compile_fail,E0308
+//! use parangsae_core::{AlphaVote, RuleOutput, SignalId};
+//! fn take_alpha(_: AlphaVote) {}
+//! let rule = RuleOutput::pass(SignalId::new(184));
+//! take_alpha(rule);
+//! ```
 
 use parangsae_core::{BarInterval, DecisionTime, UtcMicros};
 

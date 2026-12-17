@@ -20,11 +20,23 @@
     ],
     [
       "parangsae-backtest",
+      "parangsae-regime"
+    ],
+    [
+      "parangsae-backtest",
       "parangsae-risk"
     ],
     [
       "parangsae-backtest",
+      "parangsae-signals"
+    ],
+    [
+      "parangsae-backtest",
       "parangsae-sim"
+    ],
+    [
+      "parangsae-backtest",
+      "parangsae-strategies"
     ],
     [
       "parangsae-collector",
@@ -47,6 +59,10 @@
       "parangsae-sim"
     ],
     [
+      "parangsae-regime",
+      "parangsae-core"
+    ],
+    [
       "parangsae-risk",
       "parangsae-core"
     ],
@@ -57,6 +73,18 @@
     [
       "parangsae-sim",
       "parangsae-core"
+    ],
+    [
+      "parangsae-strategies",
+      "parangsae-core"
+    ],
+    [
+      "parangsae-strategies",
+      "parangsae-regime"
+    ],
+    [
+      "parangsae-strategies",
+      "parangsae-signals"
     ]
   ],
   "allowed_effects": [
@@ -166,6 +194,7 @@
     "parangsae-risk",
     "parangsae-signals",
     "parangsae-sim",
+    "parangsae-strategies",
     "sgd-symbolic-factwriteenvelope-281ebc3217c8",
     "xtask"
   ],
@@ -320,5 +349,5 @@
       "Ops/Release"
     ]
   ],
-  "spec_sha256": "030c70862e2c870671e53f892bde0231b8d02a62a0f6ef3c310295e9cc6900c8"
+  "spec_sha256": "b2030c5f1c41d9272917d097884b2224b3db3afeb0066798ba284dbaacd8a03f"
 }

@@ -1,10 +1,10 @@
 
 ****** SANY2 Version 2.1 created 24 February 2014
 
-Parsing file /tmp/sgd-symbolic-Wzq1Bm/models/SGDOracle0.tla
-Parsing file /tmp/sgd-symbolic-Wzq1Bm/models/FactWriteEnvelope.tla
-Parsing file /tmp/sgd-symbolic-Wzq1Bm/java-temp/Integers.tla
-Parsing file /tmp/sgd-symbolic-Wzq1Bm/java-temp/Naturals.tla
+Parsing file /tmp/sgd-symbolic-fzVJRE/models/SGDOracle0.tla
+Parsing file /tmp/sgd-symbolic-fzVJRE/models/FactWriteEnvelope.tla
+Parsing file /tmp/sgd-symbolic-fzVJRE/java-temp/Integers.tla
+Parsing file /tmp/sgd-symbolic-fzVJRE/java-temp/Naturals.tla
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module FactWriteEnvelope
@@ -17,15 +17,15 @@ Semantic processing of module SGDOracle0
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 @!@!@ENDMSG 2262 @!@!@
 @!@!@STARTMSG 2187:0 @!@!@
-Running breadth-first search Model-Checking with fp 0 and seed 0 with 1 worker on 8 cores with 473MB heap and 64MB offheap memory [pid: 615359] (Linux 6.1.190-237.442.amzn2023.aarch64 aarch64, Eclipse Adoptium 25.0.5.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 0 and seed 0 with 1 worker on 8 cores with 473MB heap and 64MB offheap memory [pid: 1011389] (Linux 6.1.190-237.442.amzn2023.aarch64 aarch64, Eclipse Adoptium 25.0.5.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 @!@!@ENDMSG 2187 @!@!@
 @!@!@STARTMSG 2220:0 @!@!@
 Starting SANY...
 @!@!@ENDMSG 2220 @!@!@
-Parsing file /tmp/sgd-symbolic-Wzq1Bm/models/SGDOracle0.tla
-Parsing file /tmp/sgd-symbolic-Wzq1Bm/models/FactWriteEnvelope.tla
-Parsing file /tmp/sgd-symbolic-Wzq1Bm/java-temp/Integers.tla
-Parsing file /tmp/sgd-symbolic-Wzq1Bm/java-temp/Naturals.tla
+Parsing file /tmp/sgd-symbolic-fzVJRE/models/SGDOracle0.tla
+Parsing file /tmp/sgd-symbolic-fzVJRE/models/FactWriteEnvelope.tla
+Parsing file /tmp/sgd-symbolic-fzVJRE/java-temp/Integers.tla
+Parsing file /tmp/sgd-symbolic-fzVJRE/java-temp/Naturals.tla
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module FactWriteEnvelope
@@ -34,7 +34,7 @@ Semantic processing of module SGDOracle0
 SANY finished.
 @!@!@ENDMSG 2219 @!@!@
 @!@!@STARTMSG 2185:0 @!@!@
-Starting... (2026-12-17 09:24:49)
+Starting... (2026-12-17 17:28:35)
 @!@!@ENDMSG 2185 @!@!@
 @!@!@STARTMSG 2189:0 @!@!@
 Computing initial states...
@@ -55,7 +55,7 @@ Computed 16 initial states...
 Computed 32 initial states...
 @!@!@ENDMSG 2269 @!@!@
 @!@!@STARTMSG 2190:0 @!@!@
-Finished computing initial states: 52 distinct states generated at 2026-12-17 09:24:49.
+Finished computing initial states: 52 distinct states generated at 2026-12-17 17:28:35.
 @!@!@ENDMSG 2190 @!@!@
 @!@!@STARTMSG 2193:0 @!@!@
 Model checking completed. No error has been found.
@@ -64,7 +64,7 @@ Model checking completed. No error has been found.
   calculated (optimistic):  val = 7.6E-17
 @!@!@ENDMSG 2193 @!@!@
 @!@!@STARTMSG 2200:0 @!@!@
-Progress(2) at 2026-12-17 09:24:49: 104 states generated (14,892 s/min), 88 distinct states found (12,601 ds/min), 0 states left on queue.
+Progress(2) at 2026-12-17 17:28:35: 104 states generated (14,579 s/min), 88 distinct states found (12,336 ds/min), 0 states left on queue.
 @!@!@ENDMSG 2200 @!@!@
 @!@!@STARTMSG 2199:0 @!@!@
 104 states generated, 88 distinct states found, 0 states left on queue.
@@ -76,5 +76,5 @@ The depth of the complete state graph search is 2.
 The average outdegree of the complete state graph is 0 (minimum is 0, the maximum 1 and the 95th percentile is 1).
 @!@!@ENDMSG 2268 @!@!@
 @!@!@STARTMSG 2186:0 @!@!@
-Finished in 424ms at (2026-12-17 09:24:49)
+Finished in 433ms at (2026-12-17 17:28:35)
 @!@!@ENDMSG 2186 @!@!@

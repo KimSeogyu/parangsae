@@ -334,6 +334,10 @@ pub enum RiskError {
     LossLatched,
     EpochMismatch,
     InstrumentRules,
+    UnknownSymbol,
+    MissingMark,
+    ClusterNotionalLimit,
+    PortfolioNotionalLimit,
 }
 
 impl fmt::Display for RiskError {

@@ -28,8 +28,25 @@ fn decision_instant_is_inclusive() {
     let decision = DecisionTime::from_micros(UtcMicros::from_micros(10));
     let at = observation(1, 10, 12, 7);
     let after = observation(1, 11, 12, 9);
-    assert_eq!(at.causal_at(decision).unwrap().value(), &7);
+    let view = at.causal_at(decision).unwrap();
+    let copied = view;
+    assert_eq!(view.value(), &7);
+    assert_eq!(copied.value(), &7);
     assert!(after.causal_at(decision).is_none());
+
+    // Causal<'a, T> is Copy even when T is not Copy.
+    let non_copy = Observation::new(
+        Timestamps {
+            event_ts: EventTs::from_micros(UtcMicros::from_micros(1)),
+            available_ts: AvailableTs::from_micros(UtcMicros::from_micros(10)),
+            received_ts: ReceivedTs::from_micros(UtcMicros::from_micros(12)),
+        },
+        String::from("NVDAUSDT"),
+    );
+    let v1 = non_copy.causal_at(decision).unwrap();
+    let v2 = v1;
+    assert_eq!(v1.value(), "NVDAUSDT");
+    assert_eq!(v2.value(), "NVDAUSDT");
 }
 
 proptest! {

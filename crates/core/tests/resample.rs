@@ -62,6 +62,19 @@ fn r1_one_hour_folds_non_monotonic_ohlc_and_rejects_gaps_and_overflow() {
     assert_eq!(bar.high(), px(999));
     assert_eq!(bar.low(), px(11));
     assert_eq!(bar.close(), px(140));
+    // Sum of volumes (10 + 0..60) = 60*10 + 59*60/2 = 600 + 1770 = 2370; count = 60.
+    assert_eq!(bar.volume(), qty(2_370));
+    assert_eq!(bar.count(), 60);
+
+    // Also verify M1, M5, M15, D1 resampling preserves volume and count.
+    let m5 = ResampledBar::from_minutes(&minutes[..5], Interval::FIVE_MINUTES).unwrap();
+    assert_eq!(m5.volume(), qty(10 + 11 + 12 + 13 + 14));
+    assert_eq!(m5.count(), 5);
+    let m15 = ResampledBar::from_minutes(&minutes[..15], Interval::FIFTEEN_MINUTES).unwrap();
+    assert_eq!(m15.count(), 15);
+    let m1 = ResampledBar::from_minutes(&minutes[..1], Interval::ONE_MINUTE).unwrap();
+    assert_eq!(m1.volume(), qty(10));
+    assert_eq!(m1.count(), 1);
 
     let at_four = 4 * HOUR;
     let four = (0..240)

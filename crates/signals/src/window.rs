@@ -73,6 +73,59 @@ impl<'a, T> CausalWindow<'a, T> {
     pub fn last(&self) -> Option<&Causal<'a, T>> {
         self.rows.back()
     }
+
+    pub fn get(&self, index: usize) -> Option<&Causal<'a, T>> {
+        self.rows.get(index)
+    }
+
+    /// Return the item `back` steps from the newest element (`0` = newest).
+    pub fn from_end(&self, back: usize) -> Option<&Causal<'a, T>> {
+        let len = self.rows.len();
+        if back >= len {
+            None
+        } else {
+            self.rows.get(len - 1 - back)
+        }
+    }
+
+    /// Build a causal window reusing an existing [`VecDeque`] capacity to avoid
+    /// hot-path heap allocations during streaming evaluation.
+    pub fn refill_from_views(
+        &mut self,
+        decision: DecisionTime,
+        views: impl IntoIterator<Item = Causal<'a, T>>,
+    ) -> Result<(), WindowError> {
+        self.rows.clear();
+        self.decision = decision;
+        let mut previous: Option<AvailableTs> = None;
+        for view in views {
+            if view.available_ts().micros() > decision.micros() {
+                self.rows.clear();
+                return Err(WindowError::AfterDecision);
+            }
+            if let Some(prev) = previous {
+                if view.available_ts() < prev {
+                    self.rows.clear();
+                    return Err(WindowError::Unordered);
+                }
+            }
+            previous = Some(view.available_ts());
+            if self.rows.len() == self.cap.get() {
+                self.rows.pop_front();
+            }
+            self.rows.push_back(view);
+        }
+        Ok(())
+    }
+
+    /// Construct an empty window with pre-allocated ring capacity `cap`.
+    pub fn with_capacity(decision: DecisionTime, cap: NonZeroUsize) -> Self {
+        Self {
+            decision,
+            cap,
+            rows: VecDeque::with_capacity(cap.get()),
+        }
+    }
 }
 
 /// A pure target signal. `WINDOW_CAP` is the exact lookback, not a ceiling.

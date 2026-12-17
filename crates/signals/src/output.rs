@@ -4,7 +4,7 @@
 //! funding staleness and a missing funding slot. A constant funding window is
 //! [`Decision::Target`] of [`crate::Target::FLAT`], not [`Decision::Flat`].
 
-use parangsae_core::{BarInterval, DecisionTime, UtcMicros};
+use parangsae_core::{BarInterval, DecisionTime, SignalContractError, UtcMicros};
 use std::fmt;
 
 use crate::rank::RankError;
@@ -139,6 +139,7 @@ pub enum SignalError {
         funding_time: UtcMicros,
         interval_hours: u8,
     },
+    Contract(SignalContractError),
     Overflow,
 }
 
@@ -168,14 +169,23 @@ impl fmt::Display for SignalError {
                 f,
                 "funding interval at {funding_time} is {interval_hours}h, not 8h"
             ),
+            Self::Contract(err) => write!(f, "{err}"),
             Self::Overflow => write!(f, "timestamp arithmetic overflowed"),
         }
     }
 }
 
+impl std::error::Error for SignalError {}
+
 impl From<WindowError> for SignalError {
     fn from(err: WindowError) -> Self {
         Self::Window(err)
+    }
+}
+
+impl From<SignalContractError> for SignalError {
+    fn from(err: SignalContractError) -> Self {
+        Self::Contract(err)
     }
 }
 

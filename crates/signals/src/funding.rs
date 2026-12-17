@@ -1,6 +1,8 @@
 //! Funding rows. Visibility is applied here and nowhere else.
 
-use parangsae_core::{AvailableTs, EventTs, Observation, Ratio, ReceivedTs, Timestamps, UtcMicros};
+use parangsae_core::{
+    AvailableTs, EventTs, FundingCadence, Observation, Ratio, ReceivedTs, Timestamps, UtcMicros,
+};
 
 use crate::output::SignalError;
 
@@ -38,6 +40,18 @@ impl FundingRow {
 
     pub const fn with_rate(self, rate: Ratio) -> Self {
         Self { rate, ..self }
+    }
+
+    pub const fn cadence(self) -> Option<FundingCadence> {
+        FundingCadence::from_hours(self.interval_hours)
+    }
+
+    pub const fn is_special_dividend(self) -> bool {
+        matches!(self.cadence(), Some(FundingCadence::Hours1SpecialDividend))
+    }
+
+    pub const fn is_active_nonzero(self) -> bool {
+        !self.is_special_dividend() && self.rate.ticks() != 0
     }
 }
 
