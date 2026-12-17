@@ -1,49 +1,78 @@
-# parangsae Production Blueprint: Multi-Symbol Portfolio Margin Funding Carry
+# Production blueprint for multi-symbol Portfolio Margin funding carry
 
-This document records the settled architecture, risk policy, verification tiers, and milestone plan for bringing `parangsae` from an offline research prototype to live profitable operation on Binance Portfolio Margin (`/papi/v1`).
+This document records the architecture, risk policy, verification tiers, and milestone plan for `parangsae` multi-symbol funding carry on Binance Portfolio Margin (`/papi/v1`).
 
-All live-trading gates, API keys, and mainnet orders remain behind explicit human approval per `AGENTS.md` principle 12.
+All live-trading gates, API keys, and mainnet orders require explicit human approval per [AGENTS.md](../AGENTS.md) principle 12.
 
-## 1. Settled Targets and Constraints
+## Settled targets and constraints
+
+These decisions govern capital limits, risk limits, execution behavior, and operational controls.
 
 | Dimension | Decision |
 | --- | --- |
-| Initial capital | 10M to 50M KRW (staged after 1M to 3M KRW canary) |
-| Performance & risk target | 15% to 30% net APR, Sharpe >= 1.5, MDD <= 5% to 10%, low leverage |
-| Strategy scope | Positive-funding carry only (Cross Margin spot long + USD-M perp short; no spot borrowing short) |
-| Symbol universe | 3 to 5 large-cap whitelist (`BTCUSDT`, `ETHUSDT`, `SOLUSDT` plus 1 to 2 liquid high-collateral symbols), per-symbol cap 35% to 40% |
-| Venue & margin | Binance Standard Portfolio Margin (`/papi/v1`), shared spot collateral, 10% to 15% USDT interest buffer, `uniMMR` guard |
-| Execution style | Sliced Maker-Taker hedge (USD-M Post-Only maker first, immediate Cross Margin spot IOC/market hedge, BNB fee discount, ~18 to 22 bps round-trip target) |
-| Entry & exit | Hysteresis entry when expected funding clears round-trip cost; unwind to USDT on persistent negative funding (avoid high-turnover rotation) |
-| Verification policy | Tiered: Rust capability types + TLA+ trace validation + seeded DST for money/risk/2-leg execution core; freeze new `spec/sgd/` codegen expansion; fast integration/replay tests for I/O adapters and backtests; keep core `xtask` safety fitness checks |
-| Failure and kill switches | On spot hedge failure, retry up to 3 times within 2 to 3 seconds, then auto-flatten that perp slice and latch `HaltEpoch` (manual `operator_reset` required). `PmRiskMode` has 3 states (`Normal`, `DeleverOnly`, `Halted(PmHaltCause)`). `uniMMR` <= 2.5 triggers `DeleverOnly` and `uniMMR` <= 1.8 latches `Halted`. Drawdown >= 4% triggers `DeleverOnly` and >= 6% latches `Halted`. Watchdog and startup cancel all open orders (`DELETE /papi/v1/um/allOpenOrders`, `DELETE /papi/v1/margin/allOpenOrders`). |
-| Rollout ladder | Multi-symbol PM backtest (Dev + one-shot Holdout) -> Shadow Live (1 to 2 weeks) -> Canary live account (1M to 3M KRW, 2 to 4 weeks) -> Staged capital ramp |
-| Hosting & ops | Personal Linux host + static IP/VPN + systemd watchdog + Telegram/Slack alerts + withdrawal-disabled API key |
+| Initial capital | 10M to 50M KRW, staged after a 1M to 3M KRW canary |
+| Performance and risk target | 15% to 30% net APR, Sharpe at least 1.5, MDD at most 5% to 10%, low leverage |
+| Strategy scope | Positive-funding carry only (Cross Margin spot long and USD-M perpetual short, with no spot borrowing short) |
+| Symbol universe | 3 to 5 large-cap symbols (`BTCUSDT`, `ETHUSDT`, `SOLUSDT`, plus 1 to 2 liquid high-collateral symbols) with a 35% to 40% per-symbol cap |
+| Venue and margin | Binance Standard Portfolio Margin (`/papi/v1`), shared spot collateral, 10% to 15% USDT interest buffer, `uniMMR` guard |
+| Execution style | Sliced maker and taker hedge (USD-M Post-Only maker first, then immediate Cross Margin spot IOC or market hedge, BNB fee discount, about 18 to 22 bps round-trip target) |
+| Entry and exit | Hysteresis entry when expected funding clears round-trip cost, and unwind to USDT on persistent negative funding to avoid high-turnover rotation |
+| Verification policy | Tiered checks. Use Rust capability types, TLA+ trace validation, and seeded deterministic simulation tests for the money, risk, and two-leg execution core. Freeze new `spec/sgd/` codegen expansion. Use fast integration and replay tests for network adapters and backtests, and keep core `xtask` safety checks active. |
+| Failure and kill switches | Spot hedge failures retry up to 3 times within 2 to 3 seconds, then auto-flatten that perpetual slice and latch `HaltEpoch` (manual `operator_reset` required). `PmRiskMode` has 3 states (`Normal`, `DeleverOnly`, `Halted(PmHaltCause)`). `uniMMR` at or below 2.5 triggers `DeleverOnly`, and `uniMMR` at or below 1.8 latches `Halted`. Drawdown at or above 4% triggers `DeleverOnly`, and drawdown at or above 6% latches `Halted`. Watchdog and startup cancel all open orders (`DELETE /papi/v1/um/allOpenOrders` and `DELETE /papi/v1/margin/allOpenOrders`). |
+| Rollout ladder | Multi-symbol PM backtest (Dev and one-shot Holdout), then Shadow Live (1 to 2 weeks), then a live Canary account (1M to 3M KRW, 2 to 4 weeks), then a staged capital ramp |
+| Hosting and operations | Personal Linux host, static IP or WireGuard VPN, `systemd` watchdog, Telegram and Slack alerts, and withdrawal-disabled API keys |
 
-## 2. Milestones and current status (2026-12-16)
+## Architecture design choices
 
-Core Waves 1 to 3 landed in PR `#46` (`a0c1ce6`), guardrail commits (`a74a615` to `ec48352`), and the public-feed paper runner `pm_paper_live` (`crates/backtest/src/bin/pm_paper_live.rs`, PR `#49`). No signed `/papi/v1` host daemon (`parangsae-pm-shadow`) or live order submission path (`POST`) exists in this repository yet.
+Positive-funding carry earns funding while staying delta-neutral across spot and perpetual legs. Negative-funding carry requires borrowing spot assets, which adds borrow-rate volatility and recall risk. Restricting the strategy to positive funding limits risk to collateral haircuts, sub-wallet USDT interest, and basis execution cost.
+
+Sliced maker and taker execution bounds unhedged exposure to one slice at a time. Placing the USD-M Post-Only maker order first avoids taker fees on half the hedge. Immediately hedging filled perpetual size on Cross Margin spot with an IOC or market order limits leg risk to seconds. If the spot hedge fails after 3 retries, the engine flattens that perpetual slice and latches `HaltEpoch`. Stale slice approvals cannot execute after that latch.
+
+Verification effort focuses on the code where a bug loses money. The accounting ledger, risk gate, and two-leg slice state machine use fixed-point integer arithmetic (`SCALE = 10^8`, no `f64`). They also use non-cloneable slice approvals, TLA+ trace validation, and seeded deterministic simulation tests. Network adapters and offline backtest drivers rely on integration and replay tests instead of expanding `spec/sgd/` code generation.
+
+## Milestones and current status (2026-12-17)
+
+Core Waves 1 to 3 landed in PR `#46` (`a0c1ce6`), followed by guardrail commits (`a74a615` to `ec48352`). Later commits added the public-feed paper runner `pm_paper_live` (`crates/backtest/src/bin/pm_paper_live.rs`, PR `#49`), Auto-Repay parity (`f49de29`, `226d962`), and the PR `#53` cleanup refactor (`d757742`).
+
+PR `#53` split the paper module into `crates/backtest/src/pm_carry/paper/` (`mod.rs`, `format.rs`, `verify.rs`, `wire.rs`). It also extracted shared PM CLI flags into `crates/backtest/src/bin/common/pm_args.rs`, shared math into `crates/backtest/src/pm_carry/math.rs`, and shared HMAC signing into `crates/execution/src/signing.rs`.
+
+This repository contains no signed `/papi/v1` host daemon (`parangsae-pm-shadow`) and no live order submission path (`POST`). See the [PM carry delivery plan](graph-plan-pm-carry.md) for the full PR dependency list.
 
 ### Milestone 1. Multi-symbol PM backtest and empirical validation
-1. **M1-1 (`crates/sim/src/pm_carry.rs`, implemented).** Fixed-point (`SCALE = 10^8`, no `f64`) multi-symbol Portfolio Margin ledger (`PmCarryLedger`) with per-symbol collateral ratios, `uniMMR`, sub-wallet negative-USDT borrow interest (`accrue_subwallet_interest`), Maker-Taker fills, and funding settlement.
-2. **M1-2 (Multi-symbol ingestion and universe rules, implemented for 2023-2025 Dev; 2020-2023 cleanup pending).** Added repeatable `--symbol` and `--monthly-only` flags plus kline gap verification to `parangsae-collect`, and added `crates/core/src/pm_universe.rs` (`PmUniverse`, leaving `crates/core/src/instrument_spec/` `BTCUSDT_RULES` untouched). Backfilled `BTCUSDT`, `ETHUSDT`, and `SOLUSDT` into `./data`: `2023-04-01..2025-09-30` verified cleanly (`360/360` monthly archives, 3 allowlisted 2024-08-12 `mark-price-kline` gaps), while `2020-12-18..2023-03-31` still has unpatched historical anomalies logged in `docs/data/pm1-dev-2023-2025-evaluation.md`.
-3. **M1-3 (Multi-symbol PM simulator and draft preregistration, implemented; protocol freeze pending).** Added `crates/backtest/src/pm_carry/` and `pm_carry_batch` with hysteresis entry/exit, equal-slot allocation, 35% symbol cap, 15% USDT buffer, Maker-Taker fee model, sub-wallet interest, and machine-checked `PmGateVerdict` (`PmBacktestReport::evaluate_gates`). Draft preregistration lives at `research/prereg/2026-12-16-pm-multisymbol-carry.md` (unfrozen pre-outcome snapshot; a revised `-r2` protocol is required before Holdout).
-4. **M1-4 (Promotion gate, Dev `PASS` achieved under Auto-Repay; revised prereg freeze and Holdout pending).** After wiring `PmCarryLedger::auto_repay_subwallets()` (Binance PM Auto-Repay), VIP 0 `1,000 USDT` realized-wallet Headline rules, and `min_entry_basis_bps >= 0` parity across `sim.rs` and `paper.rs`, `k=0.35, p=6, H=72` passed all Dev Headline gates on `2023-05-01..2025-09-30` (`20,000 USDT`, `+15.53%` net APR, Sharpe `8.61`, daily MDD `0.57%`, LowF `+82 bps`, DSR `1.000` at `N=28`, Stress `+7.61%`; see `docs/data/pm1-dev-2023-2025-evaluation.md` section 6). Freezing a revised `-r2` preregistration and explicit human approval are still required before opening one-shot Holdout (`2025-10-01..present`).
+
+This milestone covers fixed-point PM accounting, multi-symbol data backfill, simulation parity, and the Dev promotion gate.
+
+1. **M1-1 (`crates/sim/src/pm_carry.rs`, implemented).** The multi-symbol Portfolio Margin ledger (`PmCarryLedger`) uses fixed-point integers (`SCALE = 10^8`, no `f64`). It tracks collateral ratios, `uniMMR`, sub-wallet borrow interest (`accrue_subwallet_interest`), Auto-Repay transfers (`auto_repay_subwallets`), maker and taker fills, and funding settlement.
+2. **M1-2 (Multi-symbol ingestion and universe rules, Dev window implemented).** `parangsae-collect` supports repeatable `--symbol` and `--monthly-only` flags plus kline gap verification. `crates/core/src/pm_universe.rs` adds `PmUniverse` without modifying `BTCUSDT_RULES` in `crates/core/src/instrument_spec/`. Local `./data` holds `BTCUSDT`, `ETHUSDT`, and `SOLUSDT` for `2023-04-01` to `2025-09-30`. All 360 monthly archives verify cleanly with 3 allowlisted `2024-08-12` `mark-price-kline` gaps. Historical anomalies in `2020-12-18` to `2023-03-31` remain open in [the 2023 to 2025 Dev evaluation](data/pm1-dev-2023-2025-evaluation.md).
+3. **M1-3 (`crates/backtest/src/pm_carry/`, draft preregistration freeze pending).** `crates/backtest/src/pm_carry/` and `crates/backtest/src/bin/pm_carry_batch.rs` implement hysteresis entry and exit, equal-slot allocation, a 35% symbol cap, and a 15% USDT buffer. They also model maker and taker fees, sub-wallet interest, and machine-checked `PmGateVerdict` (`PmBacktestReport::evaluate_gates`). The unfrozen draft lives in [the PM carry preregistration draft](../research/prereg/2026-12-16-pm-multisymbol-carry.md). A revised `-r2` protocol must freeze before Holdout opens.
+4. **M1-4 (Promotion gate, Dev `PASS` under Auto-Repay).** We wired `PmCarryLedger::auto_repay_subwallets`, `PmInterestBasis` (VIP 0 `1,000 USDT` realized-wallet Headline rules), and `min_entry_basis_bps >= 0` parity across `sim.rs` and `crates/backtest/src/pm_carry/paper/`. Using `20,000 USDT` capital over `2023-05-01` to `2025-09-30` (884 scored days plus 30-day warmup from `2023-04-01`), `k = 0.35`, `p = 6`, `H = 72` passed all Dev Headline gates. That run recorded `+15.53%` net APR (`+37.63%` net return), Sharpe `8.61`, daily MDD `0.57%`, LowF `+82 bps`, and DSR `1.000` (`N = 28`). Stress returned `+7.61%` net (`+3.14%` APR). See [the 2023 to 2025 Dev evaluation](data/pm1-dev-2023-2025-evaluation.md) section 6. Opening one-shot Holdout (`2025-10-01` to present) requires a frozen `-r2` preregistration and explicit human approval.
 
 ### Milestone 2. Two-leg slice execution core and seeded DST (implemented)
-1. Implemented sliced Perp Maker to Spot IOC hedge with bounded retry, auto-flatten, and `HaltEpoch` state machine in `crates/execution/src/pm_carry/` (`PmCarryEngine`, `PmSliceFsm`).
-2. Implemented `PmRiskGate` in `crates/risk/src/pm_gate.rs` enforcing `uniMMR` (2.5 / 1.8), drawdown (4% / 6%), symbol caps, USDT buffer, and affine `PmApprovedSlice` consumption.
-3. Built seeded deterministic simulation tests (`crates/execution/tests/pm_carry_dst.rs`) and wired TLC trace validation (`specs/tla/execution/PmCarrySlice.tla`, `PmCarrySliceTrace.tla`, `pm-trace-check.sh`).
 
-### Milestone 3. Binance `/papi/v1` adapter and Shadow Live (library + public-feed paper runner implemented, signed `/papi/v1` host daemon pending)
-1. Implemented pure `/papi/v1` read-only and cancel-all codec, zero-margin `uniMMR` `"99999999"` normalization, `parse_api_restrictions` (`assert_shadow_safe`), `reconcile_account`, `PmShadowRunner`, and binary `PMS1` WAL framing in `crates/execution/src/papi/`.
-2. Implemented public-market paper trading binary `pm_paper_live` (`crates/backtest/src/bin/pm_paper_live.rs`) with explicit strategy provenance (`--from-passing-report` requiring `PASS` or `--allow-unverified`), negative entry basis refusal (`--min-entry-basis-bps 0`), typed `EntryBlockReason`, strict-through maker simulation, and `PMS1` WAL persistence.
-3. The remaining Milestone 3 work is to build the signed read-only `/papi/v1` host wrapper (`parangsae-pm-shadow`) after M1-4 produces a `PmGateVerdict::Pass` strategy, and run 1 to 2 weeks of Shadow Live on the personal Linux host.
+This milestone covers the deterministic execution engine, risk gate, and formal trace validation.
+
+1. `crates/execution/src/pm_carry/` implements `PmCarryEngine` and `PmSliceFsm` with sliced perpetual maker to spot IOC hedging, bounded retries, auto-flatten, and `HaltEpoch` latching.
+2. `crates/risk/src/pm_gate.rs` implements `PmRiskGate` with `uniMMR` limits (2.5 and 1.8), drawdown limits (4% and 6%), symbol caps, USDT buffer checks, and affine `PmApprovedSlice` consumption.
+3. `crates/execution/tests/pm_carry_dst.rs` runs seeded deterministic simulation tests. `specs/tla/execution/PmCarrySlice.tla`, `specs/tla/execution/PmCarrySliceTrace.tla`, and `specs/tla/execution/pm-trace-check.sh` validate exported traces with TLC.
+
+### Milestone 3. Binance `/papi/v1` adapter and Shadow Live (library and public-feed paper runner implemented)
+
+This milestone separates the pure library and public-feed paper runner from the planned signed host daemon.
+
+1. `crates/execution/src/papi/` implements the pure `/papi/v1` read-only and cancel-all codec, zero-margin `uniMMR` `"99999999"` normalization, `parse_api_restrictions` (`assert_shadow_safe`), `reconcile_account`, `PmShadowRunner`, and binary `PMS1` WAL framing.
+2. `crates/backtest/src/bin/pm_paper_live.rs` (`pm_paper_live`) and `crates/backtest/src/pm_carry/paper/` implement the public-market paper runner. It requires `--from-passing-report` (verified `PASS`) or `--allow-unverified`, refuses negative entry basis by default (`--min-entry-basis-bps 0`), and reports typed `EntryBlockReason` values. It also simulates strict-through maker fills and writes `PMS1` WAL frames.
+3. Building the signed read-only `/papi/v1` host daemon (`parangsae-pm-shadow`) waits for Holdout sign-off. After building that daemon, run 1 to 2 weeks of Shadow Live on the personal Linux host using the [PM shadow live operations runbook](ops/pm-shadow-live-runbook.md).
 
 ### Milestone 4. Live Canary (1M to 3M KRW, 2 to 4 weeks, human-gated)
-1. Enable live order routing only after explicit human approval per `AGENTS.md` principle 12 with IP-whitelisted, withdrawal-disabled credentials.
-2. Verify a full cycle (entry, 8h funding settlement, sub-wallet USDT buffer, restart recovery, and exit) with zero reconciliation drift and realized round-trip costs within the 18 to 22 bps envelope.
+
+This milestone starts only after Shadow Live passes every gate in the runbook and a human signs off.
+
+1. After explicit human approval per [AGENTS.md](../AGENTS.md) principle 12, enable live order routing with IP-whitelisted, withdrawal-disabled credentials.
+2. Verify one full cycle (entry, 8-hour funding settlement, sub-wallet USDT buffer, restart recovery, and exit). Confirm zero reconciliation drift and realized round-trip costs within the 18 to 22 bps target envelope.
 
 ### Milestone 5. Staged ramp and production operations (human-gated)
+
+This milestone scales capital after a clean Canary period.
+
 1. Ramp capital in 2-week steps (10M, 30M, and 50M KRW) subject to zero reconciliation drift and zero unhedged incidents.
-2. Automate weekly telemetry reports (net APR, fee drag, minimum `uniMMR`, USDT borrow interest, and reconnect count).
+2. Automate weekly telemetry reports that record net APR, fee drag, minimum `uniMMR`, USDT borrow interest, and reconnect count.

@@ -3,27 +3,27 @@ name: tdd-rust
 description: Change parangsae Rust behavior by writing a failing cargo test, proptest, or cucumber scenario first, then making that check pass. Use when fixing a bug or adding a behavior in the Rust crates.
 ---
 
-# TDD for parangsae Rust
+# Run TDD for parangsae Rust crates
 
-Use this when a crate's observable behavior changes. Do not use it for a comment-only edit.
+Follow this workflow whenever observable behavior in a Rust crate changes. Skip it for comment-only edits.
 
-## Order
+## Procedure
 
-1. Name the observable result: a value, an error enum, or a Gherkin `Then`.
-2. Add the smallest check that fails on the current code:
-   - a `#[test]` or a proptest in the crate that owns the behavior
-   - or a scenario in `specs/features/` with a cucumber step in `crates/core/tests/`
-3. Run that check and read the failure. If it cannot fail, it does not count.
-4. Change the production code until that check passes. Do not weaken the check.
-5. Run `cargo test --workspace` for the crates you touched, then `cargo clippy --workspace --all-targets -- -D warnings` when the change is ready.
+1. Name the observable result you want to verify, such as a return value, an error variant, or a Gherkin `Then` assertion.
+2. Write the smallest check that fails against the current code:
+	- Add a `#[test]` or `proptest` in the crate that owns the behavior.
+	- Or add a scenario in `specs/features/` backed by a Cucumber runner in the owning crate's `tests/` directory (such as `crates/core/tests/`).
+3. Run that check and inspect the failure. If the check cannot fail, discard it and write a stronger one.
+4. Change production code until the check passes without weakening any assertion.
+5. Run `cargo test --workspace` and then `cargo clippy --workspace --all-targets -- -D warnings`.
 
-A test that only records call order, or that asserts a private helper's intermediate state, is worse than no test. Delete it.
+Delete any test that only records call order or asserts intermediate state of a private helper.
 
-`cargo test` is the runner in this repo. Do not add a second harness.
+Use `cargo test` as the single test runner in this repository. Do not add a second test runner.
 
 ## Boundaries
 
-- Signal tests go through `Causal`. A test that builds a signal input by skipping `causal_at` is a broken test.
-- Do not add a network client to `crates/execution` to make a test pass.
-- A bug fix that touches live gates, keys, mainnet, CI requirements, branch protection, force-push, or stored data stops for a human.
-- Do not read or run the `python-legacy` tag.
+- Pass signal inputs through `Causal` via `causal_at`. Delete any signal test that bypasses `causal_at`.
+- Never add a network client to `crates/execution` to make a test pass.
+- Stop for human approval before modifying live gates, keys, mainnet settings, CI requirements, branch protection, force-push rules, or stored data.
+- Never read or run the `python-legacy` tag.

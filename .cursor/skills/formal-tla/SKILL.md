@@ -3,31 +3,31 @@ name: formal-tla
 description: Add or change a TLA+ model under specs/tla and check it with TLC. Use when specifying a collector, order, or gate state machine, or when a model and the code disagree.
 ---
 
-# TLA+ for parangsae
+# Check TLA+ models with TLC
 
-TLC is the checker. A spec that has not been model-checked is a note, not a spec. Do not vendor the GPL formal-verify toolkit; the CI job runs `tlc2.TLC` from the pinned `tla2tools.jar` (TLA+ 1.7.4, TLC 2.19).
+TLC is the model checker in this repository. A TLA+ file that has not passed TLC is a note, not a specification. Do not vendor the GPL formal-verify toolkit. CI runs `tlc2.TLC` from the pinned `tla2tools.jar` (TLA+ 1.7.4, TLC 2.19).
 
-## When a model is worth writing
+## Decide when to write a model
 
-Write one when a state machine can accept a bad event: a sequence gap, a duplicate write, a paper-to-live transition. Keep the model small enough that TLC finishes in CI. Finite ids and one feed are enough for the ingest segment.
+Write a TLA+ model when a state machine can accept an invalid event such as a sequence gap, a duplicate write, or a paper-to-live transition. Keep the finite bounds small enough that TLC completes in CI. Finite IDs and a single feed are enough for an ingest segment.
 
-The first checked model is `specs/tla/IngestSegment.tla`. It is not the Rust collector. `crates/collector/src/segment.rs` only names the phases. Say that in the module comment when you add the next model.
+Existing models under `specs/tla/` include `IngestSegment.tla`, `ManifestWrite.tla`, `FactWriteEnvelope.tla`, `execution/OrderLifecycle.tla`, and `execution/PmCarrySlice.tla`. `specs/tla/IngestSegment.tla` models the ingest protocol, while `crates/collector/src/segment.rs` defines only the `SegmentPhase` enum without implementing those transitions. State the exact code-binding scope in the module comment whenever you add a new model.
 
-## A change
+## Update and check a model
 
-1. Write the invariant in words, then in TLA+. An invariant that restates an action's `UNCHANGED` clause without an independent statement does not count.
-2. Put `SPECIFICATION`, `INVARIANT`, and `PROPERTY` in the `.cfg`. Use one TLC worker. TLC 2.19 can miss a liveness violation when several workers run; `-workers 1` stays in CI.
-3. Run TLC from `specs/tla` with `-metadir` outside the repo:
+1. Write each invariant in plain English, then write it in TLA+. Reject any invariant that merely repeats an action's `UNCHANGED` clause.
+2. Put `SPECIFICATION`, `INVARIANT`, and `PROPERTY` in the `.cfg` file.
+3. Run TLC from `specs/tla/` with `-workers 1` and a `-metadir` outside the repository. Keep `-workers 1` because TLC 2.19 can miss a liveness violation with multiple workers:
 
 ```bash
 java -Xmx512m -cp /path/to/tla2tools.jar tlc2.TLC \
-  -workers 1 -metadir /tmp/tlc-ingest \
-  -config IngestSegment.cfg IngestSegment.tla
+	-workers 1 -metadir /tmp/tlc-ingest \
+	-config IngestSegment.cfg IngestSegment.tla
 ```
 
-4. Before trusting a new invariant, break it on purpose (append during `gap`, or accept a duplicate id). TLC must exit non-zero and name the invariant. Restore the spec. Do not weaken the invariant to match a bug.
-5. Record, in the module comment, what the finite model omits. If the Rust transitions start to exist, either update the model in the same change or write that the model was not updated and why.
+4. Before trusting a new invariant, plant a bug that violates it (such as appending during `gap` or accepting a duplicate ID). Confirm TLC exits non-zero and names the invariant, then restore the spec. Never weaken an invariant to match a bug.
+5. Document what the finite model omits in the module comment. When matching Rust transitions exist, either update the model in the same change or record why the model did not change.
 
-## Results
+## Interpret TLC results
 
-Keep TLC's verdict. `No error` is the success line. A violation is a finding, not a reason to delete the property. CI fails when TLC exits non-zero.
+Keep the TLC verdict line. `Model checking completed. No error has been found.` is the passing result. Treat any violation as a real finding rather than deleting the property. CI fails whenever TLC exits non-zero.

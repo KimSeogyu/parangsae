@@ -1,8 +1,8 @@
-# Deferred from execution-v0
+# Deferred items from execution v0
 
-Commit 2 was not written. `crates/risk` does not exist, and this tree does not stub it. The pure lifecycle and the paper stub that refuses orders are in `crates/execution`. These items stay open.
+This checklist tracks items deferred from Commit 2 of [impl-spec-v0.md](./impl-spec-v0.md). Since that original Commit 1 handoff, `crates/risk` and `PaperEngine` in `crates/execution/src/paper.rs` landed, resolving the risk-crate prerequisite and the old unguarded paper stub. The scripted `MockVenue` driver and the Commit 2 order-book tests listed below remain open in `crates/execution/tests/`.
 
-## Invariant rows not implemented
+## Invariant tests not implemented
 
 - Row 2, `NoDuplicateSubmitPerClientOrderId` (`no_duplicate_submit_per_client_order_id`).
 - Row 3, `NoTwoLiveVenueOrdersPerIntent` (`no_two_live_venue_orders_per_intent`).
@@ -16,27 +16,27 @@ Commit 2 was not written. `crates/risk` does not exist, and this tree does not s
 - Row 14, `ReduceOnlyNeverCrossesZero` (`reduce_only_never_crosses_zero`).
 - Row 15, `UnknownHalts` (`unknown_halts`).
 
-## Properties not implemented
+## Property tests not implemented
 
 - P1, `HaltOnlyClearedByOperatorReset` (`halt_only_cleared_by_operator_reset`).
 - P2, `KillEventuallyFlatOrFlagged` (`kill_eventually_flat_or_flagged`).
 - P3, `UnknownResolvesWhenVenueDone` (`unknown_resolves_when_venue_done`).
 
-## Findings not implemented
+## Finding tests not implemented
 
 - F2, `f2_purged_order_not_found_retries_under_fresh_id` (venue submit count, reapproval, dispatch).
 - F8, `f8_recon_halt_invalidates_prior_approval_after_reset` (every `HaltCause`, `RiskGate::latch`).
-- F9 kill driver, `f9_kill_cancels_unsent_locally_and_never_submits` (no venue cancel, `vsubs` = 0). The transition-level unsent cancel is already tested. The kill driver is not.
+- F9 kill driver, `f9_kill_cancels_unsent_locally_and_never_submits` (zero venue cancels, `vsubs = 0`). The transition-level unsent cancel test (`f9_unsent_cancel_is_local_canceled` in `crates/execution/tests/findings.rs`) passes, while the kill driver remains unimplemented.
 
 ## N4 same-step dispatch
 
-`n4_reapproval_dispatched_in_same_step` is not implemented. The config check that approval age is strictly above dispatch latency is in place. The same-step reapproval dispatch is not.
+`n4_reapproval_dispatched_in_same_step` is not implemented. The startup config check requiring `max_approval_age > max_dispatch_latency` is implemented and tested in `crates/execution/tests/n4_config.rs`.
 
-## MockVenue gaps
+## MockVenue gap
 
-There is no `MockVenue`. Nothing records `vst`, `vcum`, `vsubs`, or `infl`. The scripted paths for the rows, properties, and findings above have no venue to drive.
+No `MockVenue` exists in `crates/execution/tests/`. Nothing tracks per-order `vst`, `vcum`, `vsubs`, or `infl` for scripted multi-step tests of the rows, properties, and findings above.
 
-## Must-fix before commit 2 or any persistence
+## Resolved and open prerequisites
 
-1. Paper submit must take `ApprovedOrder` and `&RiskGate`. Today `PaperVenue::submit` (`paper.rs:55`) and `PaperOrder::new` (`paper.rs:96`) take a client id and a quantity only. `Venue::submit` takes a `PaperOrder` and nothing else. A later paper adapter cannot submit around risk.
-2. Decide an exact duplicate fill id before fill evidence is persisted. `apply_fill` returns `ReportConflict` when `fill_ids` already contains the id (`lifecycle.rs`, the `fill_ids.contains` branch), and the book latches that as a halt. The open choice is a no-op or a halt. Do not persist fill ids until that choice is fixed.
+1. **Paper approval boundary (resolved).** The earlier `PaperVenue::submit` and `PaperOrder::new` stub was replaced by `PaperEngine` in `crates/execution/src/paper.rs`, which owns `RiskGate`, consumes `ApprovedOrder`, and updates `sim::Ledger`.
+2. **Duplicate fill ID policy before persistence (open).** `apply_fill` in `crates/execution/src/lifecycle.rs` returns `TransitionError::ReportConflict` when `progress.fill_ids.contains(&fill_id)`, and `OrderBook` latches that conflict as a halt (tested by `duplicate_fill_is_report_conflict` in `crates/execution/tests/invariants.rs`). Decide whether an exact duplicate fill ID should be a no-op or a halt before persisting fill IDs.
