@@ -11,7 +11,7 @@
 
 mod allocator;
 mod metrics;
-pub mod paper;
+mod paper;
 mod sim;
 
 use std::collections::BTreeMap;

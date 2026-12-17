@@ -408,7 +408,7 @@ where
     }
 }
 
-pub fn metrics_from_grid(
+pub(crate) fn metrics_from_grid(
     initial: Cash,
     grid: &[(FeeBps, Report)],
     flat_bars: FlatBars,
@@ -529,7 +529,7 @@ pub fn turnover_ratio(
 }
 
 /// Canonical metrics body hashed into `RunFinished.metrics_digest`.
-pub fn metrics_preimage(metrics: &TrialMetrics) -> String {
+fn metrics_preimage(metrics: &TrialMetrics) -> String {
     let sharpe = match metrics.sharpe_annual_ticks {
         Some(value) => value.to_string(),
         None => "null".to_owned(),

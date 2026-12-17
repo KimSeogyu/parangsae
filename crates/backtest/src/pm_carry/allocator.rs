@@ -90,14 +90,14 @@ impl PmCarryStrategyConfig {
 
 /// What one symbol's visible funding history says at a decision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FundingSignal {
+pub(super) struct FundingSignal {
     /// Sum of visible rates with `funding_time` in `[decision - window, decision]`.
-    pub trailing_sum: Ratio,
+    pub(super) trailing_sum: Ratio,
     /// Latest visible settlement.
-    pub latest: Option<FundingStamp>,
+    pub(super) latest: Option<FundingStamp>,
     /// Visible settlements, newest first, that are at or below zero, capped
     /// at `cap`.
-    pub nonpositive_streak: u32,
+    pub(super) nonpositive_streak: u32,
 }
 
 /// Rows of `stamps` visible at `decision`. `stamps` must be sorted by
@@ -107,7 +107,7 @@ fn visible(stamps: &[FundingStamp], decision: UtcMicros) -> &[FundingStamp] {
     &stamps[..end]
 }
 
-pub fn funding_signal(
+pub(super) fn funding_signal(
     stamps: &[FundingStamp],
     decision: UtcMicros,
     window_us: i64,
@@ -187,7 +187,7 @@ pub(crate) fn median_i128(values: &mut [i128]) -> Option<i128> {
 /// Prereg section 5 entry test for a flat symbol:
 /// the latest visible rate is positive, it is a newer settlement than the one
 /// seen at the last exit, and `trailing * H_min / window >= k * C_rt`.
-pub fn entry_eligible(
+pub(super) fn entry_eligible(
     cfg: &PmCarryStrategyConfig,
     signal: &FundingSignal,
     last_exit_settlement: Option<UtcMicros>,
@@ -209,7 +209,7 @@ pub fn entry_eligible(
 }
 
 /// Held at least `H_min` hours and the last `p` visible settlements are nonpositive.
-pub fn exit_due(
+pub(super) fn exit_due(
     cfg: &PmCarryStrategyConfig,
     signal: &FundingSignal,
     held_since: UtcMicros,
@@ -229,7 +229,7 @@ pub fn exit_due(
 /// single-symbol cap and starving later entrants. The last term keeps the USDT
 /// buffer after the spot buys and their costs, using one `C_rt` as the cost
 /// reserve. Every division floors, so the leg never exceeds a limit.
-pub fn target_notional(
+pub(super) fn target_notional(
     cfg: &PmCarryStrategyConfig,
     equity: Cash,
     usdt: Cash,
@@ -253,7 +253,7 @@ pub fn target_notional(
 
 /// Quantity for `notional` at `limit`, floored onto both leg grids.
 /// `None` when the result is below either leg's minimum notional.
-pub fn entry_qty(
+pub(super) fn entry_qty(
     notional: Cash,
     limit: Price,
     mark: Price,

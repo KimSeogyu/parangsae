@@ -189,7 +189,10 @@ fn floor_times_scale_sq(sum2: u128, periods: u128, squares: u128) -> Result<u128
 /// Annualised one-way turnover in multiples of equity, at `10^8`.
 ///
 /// `sum(|fill notional|) * 365 / sum(daily equity)`.
-pub fn turnover_ticks(notional_ticks: i128, daily_equity: &[i64]) -> Result<Ratio, SimError> {
+pub(crate) fn turnover_ticks(
+    notional_ticks: i128,
+    daily_equity: &[i64],
+) -> Result<Ratio, SimError> {
     if daily_equity.is_empty() || notional_ticks == 0 {
         return Ok(Ratio::from_ticks(0));
     }
@@ -213,7 +216,7 @@ pub fn turnover_ticks(notional_ticks: i128, daily_equity: &[i64]) -> Result<Rati
 }
 
 /// `|price * qty| / 1e8` in cash ticks.
-pub fn fill_notional_ticks(price_ticks: i64, qty_ticks: i64) -> Result<i128, SimError> {
+pub(crate) fn fill_notional_ticks(price_ticks: i64, qty_ticks: i64) -> Result<i128, SimError> {
     let product = i128::from(price_ticks)
         .checked_mul(i128::from(qty_ticks))
         .ok_or(SimError::Overflow)?;

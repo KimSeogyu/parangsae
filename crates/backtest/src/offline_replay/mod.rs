@@ -178,9 +178,12 @@ impl OfflineReplay {
 }
 
 #[cfg(test)]
+#[path = "../../tests/common/paper_core.rs"]
+mod paper_cases;
+
+#[cfg(test)]
 mod tests {
-    use super::{OfflineReplay, PaperFixture, Record, ReplayError};
-    use crate::paper_cases;
+    use super::{paper_cases, OfflineReplay, PaperFixture, Record, ReplayError};
 
     #[test]
     fn a_durable_input_before_engine_application_is_applied_once_on_restart() {

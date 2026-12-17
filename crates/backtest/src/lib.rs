@@ -39,15 +39,11 @@ mod trial_log;
 mod walkforward;
 mod wfbatch;
 
-#[cfg(test)]
-#[path = "../tests/common/paper_cases.rs"]
-pub mod paper_cases;
-
 pub use bar::{Bar, BarView, FundingStamp, PremiumMinute, Strategy, Tape};
 pub use batch::{
-    annual_sharpe_ticks, canonical_config_id, metrics_digest, metrics_from_grid, run_batch,
-    turnover_ratio, BatchError, FeeGridRunner, FlatBars, ResultRow, SweepPins, TargetEngine,
-    TargetRunner, TrialMetrics, TrialSpec, HOLDOUT_START_US,
+    annual_sharpe_ticks, canonical_config_id, metrics_digest, run_batch, turnover_ratio,
+    BatchError, FeeGridRunner, FlatBars, ResultRow, SweepPins, TargetEngine, TargetRunner,
+    TrialMetrics, TrialSpec, HOLDOUT_START_US,
 };
 pub use c1::{run_c1_batch, C1BatchError, C1BatchRequest};
 pub use date::UtcDate;
@@ -64,9 +60,9 @@ pub use signal::{
     Target, TargetSignal,
 };
 pub use sizing::{abs_notional_ticks, target_qty};
-pub use sweep::{run_sweep, FoldRunner, SweepRequest, WindowConfig, WindowOutput};
-pub use tape::{funding_available, planned_paths, AppliedOverlay, Overlay, TapeConfig};
-pub use trial_log::{distinct_trial_count, finish_trial, trial_id, TrialError};
+pub use sweep::{run_sweep, SweepRequest};
+pub use tape::{funding_available, AppliedOverlay, Overlay, TapeConfig};
+pub use trial_log::{finish_trial, trial_id, TrialError};
 pub use walkforward::{
     btcusdt_schedule, check_window_result, daily_return_tick, fold_schedule, forced_flat_at,
     run_walk_forward, selection_costs, window_result, FamilyGrid, FamilyOutput, FeeReplay, Fold,

@@ -52,10 +52,10 @@ pub struct SweepRequest {
 
 /// One grid point. `initial_cash` is cash ticks.
 #[derive(Clone, Debug)]
-pub struct WindowConfig {
-    pub family: String,
-    pub params: BTreeMap<String, i64>,
-    pub initial_cash: i64,
+pub(crate) struct WindowConfig {
+    pub(crate) family: String,
+    pub(crate) params: BTreeMap<String, i64>,
+    pub(crate) initial_cash: i64,
 }
 
 /// The trial metrics plus the daily return series for this window.
@@ -63,18 +63,19 @@ pub struct WindowConfig {
 /// `daily_returns[i]` is `(equity_i - prev) * 1e8 / prev`, toward zero. `prev`
 /// starts at `initial_cash`.
 #[derive(Clone, Debug)]
-pub struct WindowOutput {
-    pub trial: TrialMetrics,
-    pub daily_returns: Vec<i64>,
+pub(crate) struct WindowOutput {
+    pub(crate) trial: TrialMetrics,
+    #[cfg(test)]
+    pub(crate) daily_returns: Vec<i64>,
 }
 
 /// One loaded tape. A later fold runner calls [`Self::run_config_window`] per fold.
-pub struct FoldRunner<'a> {
+pub(crate) struct FoldRunner<'a> {
     tape: &'a Tape,
 }
 
 impl<'a> FoldRunner<'a> {
-    pub fn new(tape: &'a Tape) -> Self {
+    pub(crate) fn new(tape: &'a Tape) -> Self {
         Self { tape }
     }
 
@@ -82,7 +83,7 @@ impl<'a> FoldRunner<'a> {
     ///
     /// The 2/4/5/6 grid keeps `costs.slippage`. The returned trial is the
     /// headline at `costs`. The daily series is not printed.
-    pub fn run_config_window(
+    pub(crate) fn run_config_window(
         &self,
         config: &WindowConfig,
         start_us: i64,
@@ -113,10 +114,11 @@ impl<'a> FoldRunner<'a> {
             .iter()
             .map(|(_, cash)| cash.0)
             .collect();
-        let daily_returns = daily_return_ticks(config.initial_cash, &daily)?;
+        let _daily_returns = daily_return_ticks(config.initial_cash, &daily)?;
         Ok(WindowOutput {
             trial,
-            daily_returns,
+            #[cfg(test)]
+            daily_returns: _daily_returns,
         })
     }
 

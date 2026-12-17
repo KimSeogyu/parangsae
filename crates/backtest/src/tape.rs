@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::bar::{Bar, FundingStamp, PremiumMinute, Tape, ONE_MINUTE_US};
 use crate::date::UtcDate;
 
-pub const FUNDING_SCHEMA_VERSION: u32 = 3;
+const FUNDING_SCHEMA_VERSION: u32 = 3;
 const FUNDING_LAG_US: i64 = 60_000_000;
 const POISON: &[u8] = b"PANIC_IF_READ";
 
@@ -201,7 +201,7 @@ impl Tape {
 ///
 /// The check does not read the files. A caller can refuse a path that is not pinned
 /// before `load` opens anything.
-pub fn planned_paths(
+pub(crate) fn planned_paths(
     root: &Path,
     symbol: &Symbol,
     start: UtcDate,

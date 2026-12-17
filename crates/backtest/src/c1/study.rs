@@ -1285,7 +1285,7 @@ mod tests {
         assert_eq!(rows[0]["kind"], "RunStarted");
         assert_eq!(rows[1]["kind"], "RunFinished");
         assert_eq!(rows[0]["role"], rows[1]["role"]);
-        assert_eq!(crate::distinct_trial_count(&path).unwrap(), 1);
+        assert_eq!(crate::trial_log::distinct_trial_count(&path).unwrap(), 1);
         assert!(run.pairs.is_empty() && run.snapshot.is_none());
     }
 

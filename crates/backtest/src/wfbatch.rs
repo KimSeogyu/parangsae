@@ -26,13 +26,13 @@ use serde::Serialize;
 use crate::batch::{canonical_config_id, SweepPins, TrialSpec, HOLDOUT_START_US};
 use crate::engine::RunConfig;
 use crate::metrics::total_return;
+use crate::sweep::WindowConfig;
 use crate::sweep::{load_configs, prepare_pinned_tape, ConfigRow};
 use crate::walkforward::{
     btcusdt_schedule, run_walk_forward, selection_costs, FamilyGrid, FamilyOutput, GridPoint,
     SegmentRun, WalkContext, WalkForward, WindowAccounting, H1_WARMUP_DAYS, H3_WARMUP_DAYS,
     H4_WARMUP_DAYS, H5_WARMUP_DAYS, SESSION_WARMUP_DAYS, WARMUP_DAYS,
 };
-use crate::WindowConfig;
 use parangsae_strategies::{truncation_probe, EARLIEST_US};
 
 /// Parquet root used when `--data-root` is omitted.
@@ -49,10 +49,7 @@ pub struct WfBatchRequest {
 }
 
 /// Load the sweep file, check every `config_id`, and build one grid per family.
-pub fn prepare_families(
-    inputs: &Path,
-    attempt: u64,
-) -> Result<Vec<FamilyGrid<WindowConfig>>, String> {
+fn prepare_families(inputs: &Path, attempt: u64) -> Result<Vec<FamilyGrid<WindowConfig>>, String> {
     let loaded = load_configs(inputs)?;
     if loaded.slippage_bps != selection_costs().slippage.0 {
         return Err(format!(
@@ -395,7 +392,7 @@ fn window_config_id(
 }
 
 /// Write one `{family}.json` of stitched OOS results. Train rows are not written.
-pub fn write_oos(
+pub(crate) fn write_oos(
     dir: &Path,
     result: &WalkForward,
     warmup_days: &BTreeMap<String, i64>,
@@ -643,7 +640,7 @@ const FOLD_DAY_US: i64 = 86_400_000_000;
 ///
 /// Rows are sorted by family, grid index, fold, train then test, then day.
 /// The file ends with a newline. Fields contain no commas.
-pub fn write_fold_daily_returns(dir: &Path, result: &WalkForward) -> Result<(), String> {
+fn write_fold_daily_returns(dir: &Path, result: &WalkForward) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|err| format!("create {}: {err}", dir.display()))?;
     let mut rows = Vec::new();
     for family in &result.families {

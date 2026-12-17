@@ -107,7 +107,7 @@ pub(crate) struct StartRecord<'a> {
 }
 
 /// `sha256` of the JCS object `{attempt, config_id, pinned_root}`.
-pub fn trial_preimage(config_id: &str, pinned_root: &str, attempt: u64) -> String {
+fn trial_preimage(config_id: &str, pinned_root: &str, attempt: u64) -> String {
     format!(
         "{{\"attempt\":{attempt},\"config_id\":{},\"pinned_root\":{}}}",
         json_string(config_id),
@@ -127,7 +127,7 @@ pub fn trial_id(config_id: &str, pinned_root: &str, attempt: u64) -> String {
 /// terminal line still counts: aborted and invalid runs count. Two legacy
 /// rows with the same body still count as two trials. The 13 legacy rows in
 /// `research/trials.jsonl` are this shape; this function does not rewrite them.
-pub fn distinct_trial_count(path: &Path) -> Result<u64, TrialError> {
+pub(crate) fn distinct_trial_count(path: &Path) -> Result<u64, TrialError> {
     let text = read_text(path)?;
     let mut ids = BTreeSet::new();
     let mut legacy = 0u64;
