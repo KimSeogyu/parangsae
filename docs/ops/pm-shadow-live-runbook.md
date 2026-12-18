@@ -4,15 +4,18 @@ This how-to guide covers the 1 to 2 week Shadow Live stage (`PR-08`) on a person
 
 ## Scope and safety boundary
 
-Two binaries play different roles in this repository. Keep their boundaries separate when operating on the host.
+Two shipped binaries and one pure library play separate roles in this repository. Keep their boundaries separate when you operate on the host.
 
 - **Shipped public-feed paper runner (`pm_paper_live`).** `crates/backtest/src/bin/pm_paper_live.rs` and `crates/backtest/src/pm_carry/paper/` poll public Binance Spot and USD-M feeds without API keys or signed endpoints. Launch requires explicit strategy flags plus `--from-passing-report` (a verified post-PR-#55 `pm_carry_batch` `PASS` report matching all 10 `strategy` fields, all 7 `costs` fields, and the symbol set) or `--allow-unverified`. The current verified Dev report is `data/dev_eval_2023_2025/reports-pm-post55/pm1-094a5bdb6058-2023-05-01-2025-09-30-a3.json`. The runner blocks negative entry basis by default (`--min-entry-basis-bps 0`) and writes `PMS1` WAL frames and JSONL telemetry to `--state-dir`. See [the PM1-r2 preregistration](../../research/prereg/2026-12-17-pm1-multisymbol-carry-r2.md) Section 11 for the exact frozen launch command (`k = 0.35`, `p = 6`, `H = 72`).
-- **Shipped `/papi/v1` pure library.** `crates/execution/src/papi/` (`codec.rs`, `reconcile.rs`, `shadow.rs`) and `crates/execution/src/signing.rs` contain pure Rust code with no network or disk IO. They implement request signing, response parsing, `reconcile_account`, `PmShadowRunner`, and `PMS1` WAL framing.
-- **Planned signed `/papi/v1` host daemon (`parangsae-pm-shadow`).** `/usr/local/bin/parangsae-pm-shadow` does not exist in `Cargo.toml` or `src/bin/` yet. The service unit, watchdog invocation, and recovery commands below target that planned host wrapper.
+- **Shipped `/papi/v1` pure library.** `crates/execution/src/papi/` (`codec.rs`, `reconcile.rs`, `shadow.rs`) and `crates/execution/src/signing.rs` contain pure Rust code with no network or disk IO. They implement request signing, response parsing (`parse_api_restrictions`, `parse_margin_interest_history`, `parse_papi_account`, `parse_papi_balances`, `parse_papi_um_positions`), `reconcile_account`, `PmShadowRunner`, `PmShadowRunner::drain_trace_jsonl`, and `PMS1` WAL framing.
+- **Shipped signed `/papi/v1` host binary (`parangsae-pm-shadow`).** `crates/backtest/src/bin/pm_shadow_live.rs` builds with `cargo build --release --bin parangsae-pm-shadow` and installs to `/usr/local/bin/parangsae-pm-shadow`. It ships three modes.
+  - `--check-preflight` verifies HTTP 451 geo-blocking, `< 250 ms` clock skew, `PapiApiRestrictions::assert_shadow_safe(true)`, and an initial `/papi/v1` account, balance, and margin interest snapshot without printing secrets.
+  - `--mode shadow-readonly` runs the continuous read-only Shadow Live reconciliation, WAL, trace, and heartbeat loop.
+  - `--emergency-cancel-all` defaults to dry-run mode and builds signed cancel-all requests without sending them. Pass `--execute-cancel-all` only after explicit human approval for a cancel-all drill or Canary operation.
 
 Only these Binance endpoints are allowed in Shadow Live.
 
-- Read-only signed queries use `GET /papi/v1/account`, `GET /papi/v1/balance`, `GET /papi/v1/um/positionRisk`, and `GET /sapi/v1/account/apiRestrictions`.
+- Read-only signed queries use `GET /papi/v1/account`, `GET /papi/v1/balance`, `GET /papi/v1/um/positionRisk`, `GET /papi/v1/margin/marginInterestHistory`, and `GET /sapi/v1/account/apiRestrictions`.
 - Emergency cancel-all uses `DELETE /papi/v1/um/allOpenOrders` and `DELETE /papi/v1/margin/allOpenOrders`.
 - Public market feeds use Spot and USD-M `bookTicker`, `markPrice`, and `fundingRate`.
 
@@ -37,6 +40,17 @@ sudo install -d -o parangsae -g parangsae -m 0750 \
 	/var/lib/parangsae/traces \
 	/var/lib/parangsae/run
 sudo install -d -o root -g parangsae -m 0750 /etc/parangsae
+```
+
+### Build and install `parangsae-pm-shadow`
+
+Build the release binary from the repository root and install it to `/usr/local/bin/parangsae-pm-shadow`.
+
+```bash
+cargo build --release --bin parangsae-pm-shadow
+sudo install -o root -g parangsae -m 0750 \
+	target/release/parangsae-pm-shadow \
+	/usr/local/bin/parangsae-pm-shadow
 ```
 
 ### Run the HTTP 451 geo-block and clock skew pre-flight script
@@ -83,6 +97,14 @@ fi
 echo "PRE-FLIGHT PASS"
 ```
 
+### Run the built-in `parangsae-pm-shadow --check-preflight` verification
+
+After you write `/etc/parangsae/shadow.env` in the next section, run the single-command binary pre-flight check as `parangsae`. It checks HTTP 451 geo-blocking, confirms clock skew stays below `250 ms`, enforces `PapiApiRestrictions::assert_shadow_safe(true)`, and fetches an initial `/papi/v1` account, balance, and margin interest snapshot without printing secrets.
+
+```bash
+sudo -u parangsae bash -c 'set -a && source /etc/parangsae/shadow.env && set +a && /usr/local/bin/parangsae-pm-shadow --check-preflight'
+```
+
 ## Configure the Binance Portfolio Margin read-only API key
 
 Complete the account and API key steps in order before starting the shadow daemon.
@@ -116,9 +138,9 @@ SLACK_WEBHOOK_URL=<replace-with-slack-webhook-url>
 
 Never pass API keys, API secrets, or bot tokens on process command lines, because `ps` and `/proc` expose arguments. Never log `PapiCredentials` or raw headers. In Rust, `PapiCredentials`, `PapiSignedRequest`, and `OpsAlert` redact or omit secret values.
 
-## Install the `systemd` service for the target host wrapper
+## Install the `systemd` service for `parangsae-pm-shadow`
 
-After you build `/usr/local/bin/parangsae-pm-shadow` around `parangsae_execution::papi::PmShadowRunner`, write `/etc/systemd/system/parangsae-pm-shadow.service`.
+After `/usr/local/bin/parangsae-pm-shadow` is installed and `/etc/parangsae/shadow.env` is populated, write `/etc/systemd/system/parangsae-pm-shadow.service`.
 
 ```ini
 [Unit]
@@ -133,14 +155,17 @@ Group=parangsae
 EnvironmentFile=/etc/parangsae/shadow.env
 WorkingDirectory=/var/lib/parangsae
 ExecStartPre=/usr/local/bin/parangsae-preflight.sh
+ExecStartPre=/usr/local/bin/parangsae-pm-shadow --check-preflight
 ExecStart=/usr/local/bin/parangsae-pm-shadow \
 	--mode shadow-readonly \
 	--symbols BTCUSDT,ETHUSDT,SOLUSDT \
+	--initial-usdt 20000 \
 	--heartbeat-file /var/lib/parangsae/run/heartbeat.epoch \
 	--wal-dir /var/lib/parangsae/wal \
 	--trace-dir /var/lib/parangsae/traces \
 	--reconcile-interval-sec 30 \
-	--heartbeat-timeout-sec 15
+	--heartbeat-timeout-sec 15 \
+	--max-clock-skew-ms 250
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=20s
@@ -164,7 +189,7 @@ SyslogIdentifier=parangsae-pm-shadow
 WantedBy=multi-user.target
 ```
 
-After the pre-flight script prints `PRE-FLIGHT PASS`, reload `systemd`, enable the service, and follow its logs.
+After both pre-flight checks pass, reload `systemd`, enable the service, and follow its logs.
 
 ```bash
 sudo systemctl daemon-reload
@@ -174,9 +199,11 @@ sudo journalctl -u parangsae-pm-shadow.service -f
 
 ## Install the external independent watchdog
 
-The external watchdog runs outside `parangsae-pm-shadow.service`. It monitors heartbeat freshness against the `15` second limit (`parangsae_execution::papi::DEFAULT_HEARTBEAT_TIMEOUT_US = 15_000_000`). If the daemon deadlocks, stalls on reconnect, or exits from OOM past that limit, the watchdog fires. It signs `DELETE /papi/v1/um/allOpenOrders` and `DELETE /papi/v1/margin/allOpenOrders` for every active symbol, then sends Telegram and Slack alerts.
+The external watchdog runs outside `parangsae-pm-shadow.service`. It monitors heartbeat freshness against the `15` second limit (`parangsae_execution::papi::DEFAULT_HEARTBEAT_TIMEOUT_US = 15_000_000`). If the daemon deadlocks, stalls on reconnect, or exits from OOM past that limit, the watchdog fires. It invokes `parangsae-pm-shadow --emergency-cancel-all` for every active symbol, then sends Telegram and Slack alerts.
 
 ### Create `/usr/local/bin/parangsae-watchdog.sh`
+
+`parangsae-pm-shadow --emergency-cancel-all` runs in dry-run mode by default. During passive Shadow Live with a read-only API key, omit `--execute-cancel-all` so the watchdog logs dry-run cancel-all output and sends alerts without submitting HTTP `DELETE` requests. Add `--execute-cancel-all` only after explicit human approval per [AGENTS.md](../../AGENTS.md) principle 12 for a cancel-all drill on an empty subaccount or for `PR-09` Canary.
 
 Write the watchdog script to `/usr/local/bin/parangsae-watchdog.sh`. It reads credentials only from the `systemd` environment file and passes alert tokens through `curl --config -` stdin so secrets never appear in `argv`.
 
@@ -210,13 +237,16 @@ if [[ -f "${LATCH_FILE}" ]]; then
 fi
 
 cancel_all_via_codec() {
-	# Uses the compiled parangsae-pm-shadow helper reading BINANCE_PAPI_API_KEY and
+	# Uses the shipped parangsae-pm-shadow binary reading BINANCE_PAPI_API_KEY and
 	# BINANCE_PAPI_API_SECRET from the systemd EnvironmentFile (never passed on argv),
 	# signing DELETE /papi/v1/um/allOpenOrders and DELETE /papi/v1/margin/allOpenOrders
 	# via parangsae_execution::papi::sign_cancel_all_um_open_orders and
 	# parangsae_execution::papi::sign_cancel_all_margin_open_orders.
+	# Omit --execute-cancel-all in passive read-only Shadow Live to stay in dry-run mode.
+	# Include --execute-cancel-all only after explicit drill or Canary approval.
 	/usr/local/bin/parangsae-pm-shadow \
 		--emergency-cancel-all \
+		--execute-cancel-all \
 		--symbols "${PARANGSAE_SYMBOLS}" \
 		--base-url "${BINANCE_PAPI_BASE}" \
 		--recv-window-ms 5000
@@ -312,9 +342,9 @@ sudo systemctl enable --now parangsae-watchdog.timer
 
 ### Append-only WAL format and off-host backup
 
-Neither `PmShadowRunner` nor `PmCarryEngine::export_trace_jsonl` performs disk IO. The planned host wrapper encodes `ShadowJournalRecord` entries into binary `PMS1` frames with `encode_shadow_frame`. Recorded variants are `MarketEvent`, `AccountReconciliation` (holding remote account, balance, and position snapshots plus clock), `Tick`, `Heartbeat`, and `OperatorReset`. Each frame holds `b"PMS1"`, `seq` (u64 LE), `payload_len` (u32 LE), JSON payload, 32-byte SHA-256, and `b"DONE"`. Maximum frame size is `1_048_576` bytes. The wrapper writes and calls `fsync` on `/var/lib/parangsae/wal/YYYY-MM-DD.wal`. Plain `jq` cannot read `.wal` files. Use `decode_shadow_frames` to decode and verify them.
+Neither `PmShadowRunner` nor `PmCarryEngine::export_trace_jsonl` performs disk IO. `parangsae-pm-shadow` encodes `ShadowJournalRecord` entries into binary `PMS1` frames with `encode_shadow_frame`. Recorded variants are `MarketEvent`, `AccountReconciliation` (holding remote account, balance, and position snapshots plus clock), `Tick`, `Heartbeat`, and `OperatorReset`. Each frame holds `b"PMS1"`, `seq` (u64 LE), `payload_len` (u32 LE), JSON payload, 32-byte SHA-256, and `b"DONE"`. Maximum frame size is `1_048_576` bytes. `parangsae-pm-shadow` writes and calls `fsync` on `/var/lib/parangsae/wal/YYYY-MM-DD.wal`. Plain `jq` cannot read `.wal` files. Use `decode_shadow_frames` to decode and verify them.
 
-The host wrapper also writes the JSONL `String` returned by `PmCarryEngine::export_trace_jsonl` (`PmTraceEvent` lines) to `/var/lib/parangsae/traces/YYYY-MM-DD.jsonl` for TLC trace checking.
+`parangsae-pm-shadow` drains JSONL lines through `PmShadowRunner::drain_trace_jsonl` (which calls `PmCarryEngine::export_trace_jsonl` and clears the in-memory trace buffer) and writes those `PmTraceEvent` lines to `/var/lib/parangsae/traces/YYYY-MM-DD.jsonl` for TLC trace checking.
 
 Run an hourly backup timer to copy rotated WAL segments, trace files, and daily SHA-256 manifests off-host. Use encrypted storage such as `borg` or `restic` on a secondary NAS or S3 bucket.
 
@@ -331,7 +361,7 @@ sha256sum /var/lib/parangsae/wal/*.wal /var/lib/parangsae/traces/*.jsonl \
 After an unexpected crash, OOM kill, watchdog halt, or `ReconciliationMismatch`, execute these steps in exact order.
 
 1. Stop the daemon and confirm no duplicate process runs (`sudo systemctl stop parangsae-pm-shadow.service && pgrep -af parangsae || true`).
-2. Cancel all open orders on USD-M and Cross Margin (`DELETE /papi/v1/um/allOpenOrders` and `DELETE /papi/v1/margin/allOpenOrders` for every active symbol) and confirm zero resting orders remain.
+2. Cancel all open orders on USD-M and Cross Margin (`DELETE /papi/v1/um/allOpenOrders` and `DELETE /papi/v1/margin/allOpenOrders` for every active symbol) and confirm zero resting orders remain. In an approved drill or Canary environment, run `/usr/local/bin/parangsae-pm-shadow --emergency-cancel-all --execute-cancel-all` with the environment file loaded. In passive read-only Shadow Live, omit `--execute-cancel-all` to verify dry-run output only.
 3. Verify WAL and trace integrity. Decode `/var/lib/parangsae/wal/*.wal` with `parangsae_execution::papi::decode_shadow_frames` to detect corrupted frames or truncated tails, and archive any torn final frame before replay. Validate `/var/lib/parangsae/traces/*.jsonl` with `jq -c . < file.jsonl >/dev/null`.
 4. Fetch live `GET /papi/v1/account`, `GET /papi/v1/balance`, and `GET /papi/v1/um/positionRisk`, then run `reconcile_account` against the replayed `PmCarryLedger`.
 5. Resolve every mismatch before calling `operator_reset`.
@@ -341,6 +371,22 @@ After an unexpected crash, OOM kill, watchdog halt, or `ReconciliationMismatch`,
    - Delete `/var/lib/parangsae/run/watchdog.halted`.
    - Run `operator_reset`. `HaltEpoch` incremented when the halt latched and stays incremented across `operator_reset`, so pre-halt `PmApprovedSlice` approvals remain invalid.
    - Start `parangsae-pm-shadow.service` and confirm fresh heartbeat updates and a `ReconciliationVerdict::Clean` cycle in `journalctl`.
+
+## Verify Binance Portfolio Margin borrow-interest billing (`RealizedWalletOnly` vs `IncludeUnrealizedUmPnl`)
+
+Before you open `PR-09` Canary, verify how Binance Standard Portfolio Margin bills hourly USDT borrow interest against negative unrealized USD-M short PnL. See [the PM1-r2 preregistration](../../research/prereg/2026-12-17-pm1-multisymbol-carry-r2.md) Sections 1, 4, and 6 for the `PmInterestBasis` model definitions (`RealizedWalletOnly` and `IncludeUnrealizedUmPnl`).
+
+Passive `--mode shadow-readonly` on an empty subaccount checks operational uptime, account-to-ledger reconciliation, and `GET /papi/v1/margin/marginInterestHistory` polling. An empty subaccount cannot generate live unrealized USD-M short losses by itself, so passive uptime alone does not settle the billing rule.
+
+Complete this verification procedure before requesting `PR-09` Canary approval.
+
+1. Confirm the current Binance Standard Portfolio Margin negative-balance interest rule in official Binance documentation.
+2. Run a human-verified subaccount observation across an hourly UTC interest boundary (`HH:00 UTC`) while USD-M unrealized PnL is negative and the cross-margin USDT wallet balance remains positive.
+3. Poll `GET /papi/v1/margin/marginInterestHistory` after the hourly UTC boundary (using `sign_get_margin_interest_history` and `parse_margin_interest_history`, or `parangsae-pm-shadow --check-preflight`) alongside `/papi/v1/balance` and `/papi/v1/um/positionRisk`.
+4. Record every returned `PapiMarginInterestRecord` and apply the binary Go or No-Go rule below.
+
+- **NO-GO (`IncludeUnrealizedUmPnl`).** If Binance charges hourly USDT borrow interest on unrealized USD-M short losses while the cross-margin USDT balance stays positive, the combined Stress return is `+2.22%`, which is below the `4.0%` risk-free rate (`Rf`). Stop here and do not open `PR-09` Canary.
+- **GO (`RealizedWalletOnly`).** If Binance charges hourly USDT borrow interest only on realized negative wallet balances, this gate passes. Advance to `PR-09` Canary only when every operational criterion in Section 7 also passes and a human operator grants written approval per [AGENTS.md](../../AGENTS.md) principle 12.
 
 ## Section 7. Sign-off criteria for 1 to 2 week Shadow Live (gate to `PR-09` Canary)
 
@@ -354,6 +400,7 @@ Do not open `PR-09` (live Canary orders, 1M to 3M KRW) until every row below pas
 | Account-to-ledger reconciliation | `0` unexplained `ReconciliationMismatch` events | Total clean and mismatched cycle counts in WAL |
 | `uniMMR` model parity | `\|remote_uni_mmr - local_uni_mmr\| <= 50 bps` (0.005x) on active positions | Paired `/papi/v1/account` and `PmCarryLedger::uni_mmr` samples |
 | Realized spread and round-trip envelope | Observed Spot IOC and Perp Maker spread and slippage consistent with the 18 to 22 bps target | `ShadowSymbolQuote` (`spot_spread_bps`, `perp_spread_bps`, `entry_basis_bps`) distribution |
-| Watchdog and cancel-all drill | At least 2 planned fault drills (`SIGKILL` or stalled heartbeat) detected in `<= 20 s`, Telegram and Slack alerts delivered, clean `operator_reset`, plus signed cancel-all verified offline against a mock server (or against an empty drill subaccount only after explicit `AGENTS.md` principle 12 approval) | Drill timestamps, mock or drill HTTP responses, redacted alert captures |
+| Watchdog and cancel-all drill | At least 2 planned fault drills (`SIGKILL` or stalled heartbeat) detected in `<= 20 s`, Telegram and Slack alerts delivered, clean `operator_reset`, plus signed cancel-all verified offline against a mock server (or via `--emergency-cancel-all --execute-cancel-all` on an empty drill subaccount only after explicit `AGENTS.md` principle 12 approval) | Drill timestamps, mock or drill HTTP responses, redacted alert captures |
+| PM borrow-interest billing (`RealizedWalletOnly` vs `IncludeUnrealizedUmPnl`) | Confirmed `RealizedWalletOnly` from Binance Standard PM billing rules and a human-verified subaccount observation across an hourly UTC boundary with negative UM unrealized PnL and positive cross-margin USDT (`IncludeUnrealizedUmPnl` is an automatic NO-GO because combined Stress `+2.22%` is below `Rf 4.0%`) | `GET /papi/v1/margin/marginInterestHistory` records (`PapiMarginInterestRecord`) with paired `/papi/v1/balance` and `/papi/v1/um/positionRisk` snapshots across `HH:00 UTC` |
 | Secret hygiene audit | `0` API keys, secrets, or tokens in logs, WAL, alerts, or git history | `journalctl` and WAL pattern audit |
 | Human approval (`AGENTS.md` principle 12) | Explicit written operator approval for Canary credentials and 1M to 3M KRW cap | Signed `PR-09` approval note |
