@@ -49,6 +49,7 @@ use crate::FundingStamp;
 const HOUR_MS: u64 = 3_600_000;
 const SCALE_I64: i64 = 100_000_000;
 const PAPER_WAL_VERSION: u32 = 1;
+const PAPER_WAL_IDLE_CHECKPOINT_TICKS: u64 = 120;
 
 /// Pure non-crypto `TS-PM2-r2` tokenized-equity basket (`NVDA`, `GOOGL`, `MU`,
 /// `INTC`, `TSLA`, `SPCX`, `SNDK`) with Binance Spot `*BUSDT` and USD-M `*USDT`
@@ -559,6 +560,42 @@ impl PmPaperSession {
         self.engine
             .export_trace_jsonl()
             .map_err(|err| format!("trace export: {err}"))
+    }
+
+    pub fn clear_trace(&mut self) {
+        let _ = self.engine.drain_trace();
+    }
+
+    pub fn drain_trace_jsonl(&mut self) -> Result<Vec<String>, String> {
+        let events = self.engine.drain_trace();
+        let mut lines = Vec::with_capacity(events.len());
+        for event in &events {
+            lines.push(
+                serde_json::to_string(event).map_err(|err| format!("trace serialize: {err}"))?,
+            );
+        }
+        Ok(lines)
+    }
+
+    pub fn should_persist_paper_wal_poll(
+        tick: u64,
+        outcome: &PaperTickOutcome,
+        funding_map: &BTreeMap<Symbol, Vec<FundingStamp>>,
+    ) -> bool {
+        if tick == 1
+            || tick.is_multiple_of(PAPER_WAL_IDLE_CHECKPOINT_TICKS)
+            || !outcome.events.is_empty()
+            || funding_map.values().any(|rows| !rows.is_empty())
+            || outcome.status.risk_mode != "Normal"
+        {
+            return true;
+        }
+        outcome.status.symbols.iter().any(|sym| {
+            sym.phase != PhaseTag::Idle
+                || sym.spot_qty_ticks != 0
+                || sym.perp_short_qty_ticks != 0
+                || sym.resting_maker_limit_ticks.is_some()
+        })
     }
 
     /// Processes one fresh live public-market poll snapshot.

@@ -5,7 +5,7 @@
 //! effect, commits the FSM phase, closes any expired hedge window, and then
 //! shows the gate a fresh portfolio snapshot. Preparing and dispatching a
 //! slice take no clock; they act at the time of the last input. Any escalation out of `Normal` sends `CancelAllOpen`.
-//! The trace grows by one record per symbol touched and is never truncated.
+//! The trace grows by one record per symbol touched until drained via `drain_trace`.
 
 use std::collections::BTreeMap;
 
@@ -69,6 +69,7 @@ pub struct PmCarryEngine {
     um_free_threshold: Cash,
     interest_basis: PmInterestBasis,
     trace: Vec<PmTraceEvent>,
+    next_trace_step: u64,
     next_slice: u64,
     now: Mono,
     last_snapshot: PmPortfolioSnapshot,
@@ -111,6 +112,7 @@ impl PmCarryEngine {
             um_free_threshold: Cash(0),
             interest_basis: PmInterestBasis::RealizedWalletOnly,
             trace: Vec::new(),
+            next_trace_step: 0,
             next_slice: 0,
             now,
             last_snapshot: PmPortfolioSnapshot {
@@ -183,6 +185,9 @@ impl PmCarryEngine {
     }
     pub fn trace(&self) -> &[PmTraceEvent] {
         &self.trace
+    }
+    pub fn drain_trace(&mut self) -> Vec<PmTraceEvent> {
+        std::mem::take(&mut self.trace)
     }
     pub fn symbols(&self) -> impl Iterator<Item = &Symbol> {
         self.fsms.keys()
@@ -771,8 +776,10 @@ impl PmCarryEngine {
 
     fn record(&mut self, symbol: &Symbol, action: PmTraceAction) {
         let phase = self.fsms.get(symbol).map(PmSliceFsm::phase);
+        let step = self.next_trace_step;
+        self.next_trace_step = self.next_trace_step.saturating_add(1);
         let event = PmTraceEvent {
-            step: u64::try_from(self.trace.len()).unwrap_or(u64::MAX),
+            step,
             symbol: symbol.as_str().to_owned(),
             action,
             phase: phase.map_or(PhaseTag::Idle, SlicePhase::tag),
@@ -1071,5 +1078,29 @@ mod tests {
         );
         engine.set_slice_cap(&btc(), milli(80)).unwrap();
         assert_eq!(engine.slice_cap(&btc()), Some(milli(80)));
+    }
+
+    #[test]
+    fn drain_trace_empties_buffer_and_preserves_monotonic_steps() {
+        let mut engine = test_engine();
+        let px = price(BTC_PRICE);
+        let prepared = engine
+            .prepare_slice(&btc(), CarryIntent::OpenCarry, milli(40), px)
+            .unwrap();
+        engine.dispatch_slice(prepared).unwrap();
+
+        let first = engine.drain_trace();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].step, 0);
+        assert_eq!(first[1].step, 1);
+        assert!(engine.trace().is_empty());
+        assert!(engine.drain_trace().is_empty());
+
+        engine.on_tick(at(1_000)).unwrap();
+        let second = engine.drain_trace();
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].step, 2);
+        assert_eq!(second[0].action, PmTraceAction::Tick);
+        assert!(engine.trace().is_empty());
     }
 }
