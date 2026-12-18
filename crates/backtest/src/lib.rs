@@ -8,6 +8,7 @@
 
 mod bar;
 mod canon;
+pub mod cm_delivery;
 mod date;
 mod metrics;
 pub mod offline_replay;
@@ -16,6 +17,7 @@ mod stats;
 mod tape;
 pub mod tradfi200;
 mod trial_log;
+pub mod xsec_funding;
 
 pub use bar::{Bar, FundingStamp, MarkAbsence, PremiumMinute, Tape, HOLDOUT_START_US};
 pub use date::UtcDate;
