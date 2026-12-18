@@ -426,6 +426,26 @@ mod tests {
         assert_eq!(flat(open, BarInterval::H1, 1), Err(BarError::Overflow));
     }
 
+    fn non_negative_low_ticks(open_px: i64, close_px: i64, low_cut: i64) -> i64 {
+        open_px.min(close_px).saturating_sub(low_cut).max(0)
+    }
+
+    #[test]
+    fn proptest_low_ticks_helper_clamps_below_zero() {
+        let low_ticks = non_negative_low_ticks(0, 5, 100);
+        assert_eq!(low_ticks, 0);
+        let bar = ResampledBar::new(
+            UtcMicros::from_micros(0),
+            BarInterval::M1,
+            px(0),
+            px(10),
+            px(low_ticks),
+            px(5),
+        )
+        .unwrap();
+        assert_eq!(bar.low().ticks(), 0);
+    }
+
     // These generators sample the constructor. They are not a proof.
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
@@ -448,7 +468,7 @@ mod tests {
                 _ => BarInterval::D1,
             };
             let open_us = steps * interval.micros();
-            let low_ticks = open_px.min(close_px).saturating_sub(low_cut);
+            let low_ticks = non_negative_low_ticks(open_px, close_px, low_cut);
             let high_ticks = open_px.max(close_px).saturating_add(high_extra);
             let bar = ResampledBar::new(
                 UtcMicros::from_micros(open_us),

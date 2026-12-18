@@ -31,7 +31,7 @@
   "inputProfile": "disjoint-input-product-v1",
   "rowBinding": {
     "profile": "rust-whole-row-v1",
-    "planSha256": "a69b5766c71b89f61cc0aff54df9993c1f8a4360d41183c7d6cbc1f26c387b9c",
+    "planSha256": "ac2417ec9fd11946d70ce1563afd4efad382c7931a71944ccebe9b4428b0a1c4",
     "sourceScope": "production-library-and-audited-local-type-closure",
     "sources": [
       {
@@ -132,7 +132,7 @@
       },
       {
         "path": "crates/core/src/bar.rs",
-        "sha256": "2bdd616cec74e9ed807a1ec810fcb9a112291647f9edd3d5483ba3d06ade589f"
+        "sha256": "430e24e1281913cfdb3deaa7b6b338782ed2d370d8deb93dd6cc81b9c029790b"
       },
       {
         "path": "crates/core/src/causal.rs",

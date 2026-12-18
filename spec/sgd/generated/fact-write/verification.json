@@ -3,7 +3,7 @@
   "profile": "unbound-partition-v1",
   "generation": "closed-data-fold",
   "projectSha256": "323ac42180f48af7eddd5163cc9e40516a32efe67bdf9a96cd37e6cbc6178c0f",
-  "planSha256": "fe09a79fee5162637af3a2ec88e5e9eed88ce0a01b627e038bf9ef4625b76084",
+  "planSha256": "92684981671e3b678b59483ec79613fb9623ddc8cf1dcd4747d69bb22d3c4475",
   "references": {
     "rowProjectSha256": "883ab3644719df5fb0ea251cdb1600c998891fe9d6f33ab419014587c1c05081",
     "controlProjectSha256": "1cb923914b9fd52bd3ecd529f199a0bc1bf4c7b24c35cde162ee0835c56ba2df",
@@ -164,7 +164,7 @@
     },
     {
       "path": "crates/core/src/bar.rs",
-      "sha256": "2bdd616cec74e9ed807a1ec810fcb9a112291647f9edd3d5483ba3d06ade589f"
+      "sha256": "430e24e1281913cfdb3deaa7b6b338782ed2d370d8deb93dd6cc81b9c029790b"
     },
     {
       "path": "crates/core/src/causal.rs",
