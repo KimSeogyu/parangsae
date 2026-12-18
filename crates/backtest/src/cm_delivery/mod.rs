@@ -356,7 +356,7 @@ pub enum CmWalEvent {
     Open {
         seq: u64,
         ts_ms: i64,
-        position: CmSlotPosition,
+        slot: CmSlotPosition,
         alloc_ticks: i64,
         entry_cost_ticks: i64,
         cash_ticks: i64,
@@ -521,7 +521,7 @@ impl CmDeliverySession {
                 last_event_seq = event.seq();
                 match event {
                     CmWalEvent::Open {
-                        position,
+                        slot,
                         cash_ticks: new_cash,
                         total_fees_ticks: new_fees,
                         trades_executed: new_trades,
@@ -531,10 +531,10 @@ impl CmDeliverySession {
                         total_fees_ticks = new_fees;
                         trades_executed = new_trades;
                         last_marks.insert(
-                            position.pair.clone(),
-                            (position.spot_entry_ticks, position.fut_entry_ticks),
+                            slot.pair.clone(),
+                            (slot.spot_entry_ticks, slot.fut_entry_ticks),
                         );
-                        positions.insert(position.pair.clone(), position);
+                        positions.insert(slot.pair.clone(), slot);
                     }
                     CmWalEvent::Settle {
                         pair,
@@ -1076,7 +1076,7 @@ impl CmDeliverySession {
                     events.push(CmWalEvent::Open {
                         seq: self.last_event_seq,
                         ts_ms: now_ms,
-                        position: pos,
+                        slot: pos,
                         alloc_ticks,
                         entry_cost_ticks,
                         cash_ticks: self.cash_ticks,
