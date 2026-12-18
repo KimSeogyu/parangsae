@@ -7,7 +7,7 @@
 use std::fmt;
 
 use parangsae_core::{Symbol, SCALE};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::authority::MAX_RECV_WINDOW_MS;
 use crate::signing::{credentials_valid, API_KEY_HEADER_NAME};
@@ -161,6 +161,54 @@ pub fn sign_get_um_position_risk(
     build_signed_request(
         PapiMethod::Get,
         "/papi/v1/um/positionRisk",
+        prefix.as_deref(),
+        creds,
+        timestamp_ms,
+        recv_window_ms,
+    )
+}
+
+pub fn sign_get_api_restrictions(
+    creds: &PapiCredentials<'_>,
+    timestamp_ms: u64,
+    recv_window_ms: u32,
+) -> Result<PapiSignedRequest, PapiCodecError> {
+    build_signed_request(
+        PapiMethod::Get,
+        "/sapi/v1/account/apiRestrictions",
+        None,
+        creds,
+        timestamp_ms,
+        recv_window_ms,
+    )
+}
+
+pub fn sign_get_margin_interest_history(
+    creds: &PapiCredentials<'_>,
+    asset: Option<&str>,
+    start_time_ms: Option<u64>,
+    size: Option<u16>,
+    timestamp_ms: u64,
+    recv_window_ms: u32,
+) -> Result<PapiSignedRequest, PapiCodecError> {
+    let mut params = Vec::with_capacity(3);
+    if let Some(asset) = asset {
+        validate_asset_name(asset)?;
+        params.push(format!("asset={asset}"));
+    }
+    if let Some(start_time_ms) = start_time_ms {
+        params.push(format!("startTime={start_time_ms}"));
+    }
+    if let Some(size) = size {
+        if !(1..=100).contains(&size) {
+            return Err(PapiCodecError::InvalidField("size"));
+        }
+        params.push(format!("size={size}"));
+    }
+    let prefix = (!params.is_empty()).then(|| params.join("&"));
+    build_signed_request(
+        PapiMethod::Get,
+        "/papi/v1/margin/marginInterestHistory",
         prefix.as_deref(),
         creds,
         timestamp_ms,
@@ -684,6 +732,67 @@ pub fn parse_api_restrictions(json: &str) -> Result<PapiApiRestrictions, PapiCod
         enable_futures: wire.enable_futures,
         enable_portfolio_margin_trading: wire.enable_portfolio_margin_trading,
     })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PapiMarginInterestRecord {
+    pub tx_id: u64,
+    pub asset: String,
+    pub interest_ticks: i64,
+    pub interest_rate_ticks: i64,
+    pub principal_ticks: i64,
+    pub interest_accrued_time_ms: u64,
+    pub interest_type: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireMarginInterestRow {
+    tx_id: u64,
+    asset: String,
+    interest: String,
+    interest_rate: String,
+    principal: String,
+    interest_accrued_time: u64,
+    #[serde(default, rename = "type")]
+    interest_type: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WireMarginInterestResponse {
+    Wrapped { rows: Vec<WireMarginInterestRow> },
+    Array(Vec<WireMarginInterestRow>),
+}
+
+pub fn parse_margin_interest_history(
+    json: &str,
+) -> Result<Vec<PapiMarginInterestRecord>, PapiCodecError> {
+    check_payload_len(json)?;
+    let wire: WireMarginInterestResponse =
+        serde_json::from_str(json).map_err(|_| PapiCodecError::InvalidJson)?;
+    let rows = match wire {
+        WireMarginInterestResponse::Wrapped { rows } | WireMarginInterestResponse::Array(rows) => {
+            rows
+        }
+    };
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        validate_asset_name(&row.asset)?;
+        let interest_ticks = parse_non_negative_decimal(&row.interest, "interest")?;
+        let interest_rate_ticks = parse_non_negative_decimal(&row.interest_rate, "interestRate")?;
+        let principal_ticks = parse_non_negative_decimal(&row.principal, "principal")?;
+        out.push(PapiMarginInterestRecord {
+            tx_id: row.tx_id,
+            asset: row.asset,
+            interest_ticks,
+            interest_rate_ticks,
+            principal_ticks,
+            interest_accrued_time_ms: row.interest_accrued_time,
+            interest_type: row.interest_type,
+        });
+    }
+    Ok(out)
 }
 
 fn check_payload_len(json: &str) -> Result<(), PapiCodecError> {

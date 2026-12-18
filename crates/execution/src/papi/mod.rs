@@ -26,11 +26,13 @@ pub mod reconcile;
 pub mod shadow;
 
 pub use codec::{
-    hmac_sha256, hmac_sha256_hex, parse_api_restrictions, parse_decimal_ticks, parse_papi_account,
-    parse_papi_balances, parse_papi_um_positions, sign_cancel_all_margin_open_orders,
-    sign_cancel_all_um_open_orders, sign_get_account, sign_get_balance, sign_get_um_position_risk,
-    PapiAccountSnapshot, PapiAccountStatus, PapiApiRestrictions, PapiAssetBalance, PapiCodecError,
-    PapiCredentials, PapiMethod, PapiRestrictionError, PapiSignedRequest, PapiUmPosition,
+    hmac_sha256, hmac_sha256_hex, parse_api_restrictions, parse_decimal_ticks,
+    parse_margin_interest_history, parse_papi_account, parse_papi_balances,
+    parse_papi_um_positions, sign_cancel_all_margin_open_orders, sign_cancel_all_um_open_orders,
+    sign_get_account, sign_get_api_restrictions, sign_get_balance,
+    sign_get_margin_interest_history, sign_get_um_position_risk, PapiAccountSnapshot,
+    PapiAccountStatus, PapiApiRestrictions, PapiAssetBalance, PapiCodecError, PapiCredentials,
+    PapiMarginInterestRecord, PapiMethod, PapiRestrictionError, PapiSignedRequest, PapiUmPosition,
 };
 pub use reconcile::{
     reconcile_account, DriftReason, PapiReconcileError, ReconcileTolerance, ReconciliationReport,

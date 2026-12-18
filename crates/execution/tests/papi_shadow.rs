@@ -7,14 +7,15 @@ use parangsae_core::pm_universe::{PmSymbolRule, PmUniverse};
 use parangsae_core::{Price, Qty, Ratio, Symbol};
 use parangsae_execution::papi::{
     decode_shadow_frames, encode_shadow_frame, hmac_sha256_hex, parse_api_restrictions,
-    parse_decimal_ticks, parse_papi_account, parse_papi_balances, parse_papi_um_positions,
-    reconcile_account, sign_cancel_all_margin_open_orders, sign_cancel_all_um_open_orders,
-    sign_get_account, sign_get_balance, sign_get_um_position_risk, AlertSeverity, DriftReason,
-    PapiAccountStatus, PapiAssetBalance, PapiCodecError, PapiCredentials, PapiMethod,
-    PapiRestrictionError, PmShadowRunner, ReconcileTolerance, ReconciliationVerdict, ShadowClock,
-    ShadowConfig, ShadowJournalRecord, ShadowMarketEvent, ShadowRunnerError, ShadowStepOutput,
-    ShadowWalError, DEFAULT_HEARTBEAT_TIMEOUT_US, MAX_SHADOW_FRAME_BYTES, SHADOW_WAL_END,
-    SHADOW_WAL_MAGIC,
+    parse_decimal_ticks, parse_margin_interest_history, parse_papi_account, parse_papi_balances,
+    parse_papi_um_positions, reconcile_account, sign_cancel_all_margin_open_orders,
+    sign_cancel_all_um_open_orders, sign_get_account, sign_get_api_restrictions, sign_get_balance,
+    sign_get_margin_interest_history, sign_get_um_position_risk, AlertSeverity, DriftReason,
+    PapiAccountStatus, PapiAssetBalance, PapiCodecError, PapiCredentials, PapiMarginInterestRecord,
+    PapiMethod, PapiRestrictionError, PmShadowRunner, ReconcileTolerance, ReconciliationVerdict,
+    ShadowClock, ShadowConfig, ShadowJournalRecord, ShadowMarketEvent, ShadowRunnerError,
+    ShadowStepOutput, ShadowWalError, DEFAULT_HEARTBEAT_TIMEOUT_US, MAX_SHADOW_FRAME_BYTES,
+    SHADOW_WAL_END, SHADOW_WAL_MAGIC,
 };
 use parangsae_execution::pm_carry::{CarryIntent, HedgePolicy, PhaseTag, PmCarryEngine};
 use parangsae_execution::Mono;
@@ -1704,4 +1705,355 @@ fn api_restrictions_guard_refuses_live_trading_and_unsafe_flags_in_shadow_mode()
     )
     .unwrap();
     assert_eq!(clean_read_only.assert_shadow_safe(true), Ok(()));
+}
+
+#[test]
+fn sign_get_api_restrictions_builds_verified_read_only_request_and_rejects_bad_params() {
+    let creds = PapiCredentials::from_str_pair("KEY_RESTRICTIONS", "SECRET_RESTRICTIONS").unwrap();
+    let req = sign_get_api_restrictions(&creds, 1_700_000_000_000, 5_000).unwrap();
+
+    assert_eq!(req.method(), PapiMethod::Get);
+    assert_eq!(req.path(), "/sapi/v1/account/apiRestrictions");
+    assert_eq!(
+        req.unsigned_query(),
+        "recvWindow=5000&timestamp=1700000000000"
+    );
+    assert_eq!(req.api_key_header(), ("X-MBX-APIKEY", "KEY_RESTRICTIONS"));
+    let expected_sig = hmac_sha256_hex(b"SECRET_RESTRICTIONS", req.unsigned_query().as_bytes());
+    assert_eq!(
+        req.query_with_signature(),
+        format!("recvWindow=5000&timestamp=1700000000000&signature={expected_sig}")
+    );
+    let dbg = format!("{req:?}");
+    assert!(!dbg.contains("KEY_RESTRICTIONS"));
+    assert!(!dbg.contains("SECRET_RESTRICTIONS"));
+
+    assert_eq!(
+        sign_get_api_restrictions(&creds, 0, 5_000).unwrap_err(),
+        PapiCodecError::InvalidTimestamp
+    );
+    assert_eq!(
+        sign_get_api_restrictions(&creds, 1, 0).unwrap_err(),
+        PapiCodecError::InvalidRecvWindow
+    );
+    assert_eq!(
+        sign_get_api_restrictions(&creds, 1, 60_001).unwrap_err(),
+        PapiCodecError::InvalidRecvWindow
+    );
+}
+
+#[test]
+fn sign_get_margin_interest_history_covers_option_combinations_and_validates_fields() {
+    let creds = PapiCredentials::from_str_pair("KEY_INTEREST", "SECRET_INTEREST").unwrap();
+    let ts = 1_700_000_000_000u64;
+    let rw = 5_000u32;
+
+    let cases = [
+        (None, None, None, "recvWindow=5000&timestamp=1700000000000"),
+        (
+            Some("USDT"),
+            None,
+            None,
+            "asset=USDT&recvWindow=5000&timestamp=1700000000000",
+        ),
+        (
+            None,
+            Some(1_699_996_400_000),
+            None,
+            "startTime=1699996400000&recvWindow=5000&timestamp=1700000000000",
+        ),
+        (
+            None,
+            None,
+            Some(100),
+            "size=100&recvWindow=5000&timestamp=1700000000000",
+        ),
+        (
+            Some("USDT"),
+            Some(1_699_996_400_000),
+            None,
+            "asset=USDT&startTime=1699996400000&recvWindow=5000&timestamp=1700000000000",
+        ),
+        (
+            Some("USDT"),
+            None,
+            Some(1),
+            "asset=USDT&size=1&recvWindow=5000&timestamp=1700000000000",
+        ),
+        (
+            None,
+            Some(1_699_996_400_000),
+            Some(50),
+            "startTime=1699996400000&size=50&recvWindow=5000&timestamp=1700000000000",
+        ),
+        (
+            Some("BTC"),
+            Some(1_699_996_400_000),
+            Some(25),
+            "asset=BTC&startTime=1699996400000&size=25&recvWindow=5000&timestamp=1700000000000",
+        ),
+    ];
+
+    for (asset, start_time_ms, size, expected_unsigned) in cases {
+        let req =
+            sign_get_margin_interest_history(&creds, asset, start_time_ms, size, ts, rw).unwrap();
+        assert_eq!(req.method(), PapiMethod::Get);
+        assert_eq!(req.path(), "/papi/v1/margin/marginInterestHistory");
+        assert_eq!(req.unsigned_query(), expected_unsigned);
+        let expected_sig = hmac_sha256_hex(b"SECRET_INTEREST", expected_unsigned.as_bytes());
+        assert_eq!(
+            req.query_with_signature(),
+            format!("{expected_unsigned}&signature={expected_sig}")
+        );
+    }
+
+    for bad_asset in [
+        "",
+        "usdt",
+        "USDT&x=1",
+        "BTC-USDT",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    ] {
+        assert_eq!(
+            sign_get_margin_interest_history(&creds, Some(bad_asset), None, None, ts, rw)
+                .unwrap_err(),
+            PapiCodecError::InvalidField("asset")
+        );
+    }
+
+    for bad_size in [0u16, 101, u16::MAX] {
+        assert_eq!(
+            sign_get_margin_interest_history(&creds, Some("USDT"), None, Some(bad_size), ts, rw)
+                .unwrap_err(),
+            PapiCodecError::InvalidField("size")
+        );
+    }
+
+    assert_eq!(
+        sign_get_margin_interest_history(&creds, None, None, None, 0, rw).unwrap_err(),
+        PapiCodecError::InvalidTimestamp
+    );
+    assert_eq!(
+        sign_get_margin_interest_history(&creds, None, None, None, ts, 0).unwrap_err(),
+        PapiCodecError::InvalidRecvWindow
+    );
+    assert_eq!(
+        sign_get_margin_interest_history(&creds, None, None, None, ts, 60_001).unwrap_err(),
+        PapiCodecError::InvalidRecvWindow
+    );
+}
+
+#[test]
+fn parse_margin_interest_history_handles_wrapped_and_array_shapes_and_rejects_invalid_rows() {
+    let wrapped_json = r#"{
+        "rows": [
+            {
+                "txId": 1352286576452864727,
+                "interestAccruedTime": 1672160400000,
+                "asset": "USDT",
+                "rawAsset": "USDT",
+                "principal": "45.33130000",
+                "interest": "0.02499500",
+                "interestRate": "0.00010000",
+                "type": "ON_BORROW"
+            },
+            {
+                "txId": 1352286576452864728,
+                "interestAccruedTime": 1672164000000,
+                "asset": "BTC",
+                "principal": "0.5",
+                "interest": "0.00000001",
+                "interestRate": "0"
+            }
+        ],
+        "total": 2
+    }"#;
+    let wrapped = parse_margin_interest_history(wrapped_json).unwrap();
+    assert_eq!(
+        wrapped,
+        vec![
+            PapiMarginInterestRecord {
+                tx_id: 1_352_286_576_452_864_727,
+                asset: "USDT".to_owned(),
+                interest_ticks: 2_499_500,
+                interest_rate_ticks: 10_000,
+                principal_ticks: 4_533_130_000,
+                interest_accrued_time_ms: 1_672_160_400_000,
+                interest_type: "ON_BORROW".to_owned(),
+            },
+            PapiMarginInterestRecord {
+                tx_id: 1_352_286_576_452_864_728,
+                asset: "BTC".to_owned(),
+                interest_ticks: 1,
+                interest_rate_ticks: 0,
+                principal_ticks: 50_000_000,
+                interest_accrued_time_ms: 1_672_164_000_000,
+                interest_type: String::new(),
+            },
+        ]
+    );
+
+    let round_trip: Vec<PapiMarginInterestRecord> =
+        serde_json::from_str(&serde_json::to_string(&wrapped).unwrap()).unwrap();
+    assert_eq!(round_trip, wrapped);
+
+    let array_json = r#"[
+        {
+            "txId": 42,
+            "interestAccruedTime": 1735000000000,
+            "asset": "ETH",
+            "principal": "1200.12345678",
+            "interest": "0.00125",
+            "interestRate": "0.000005",
+            "type": "PERIODIC"
+        }
+    ]"#;
+    let array = parse_margin_interest_history(array_json).unwrap();
+    assert_eq!(
+        array,
+        vec![PapiMarginInterestRecord {
+            tx_id: 42,
+            asset: "ETH".to_owned(),
+            interest_ticks: 125_000,
+            interest_rate_ticks: 500,
+            principal_ticks: 120_012_345_678,
+            interest_accrued_time_ms: 1_735_000_000_000,
+            interest_type: "PERIODIC".to_owned(),
+        }]
+    );
+
+    assert!(parse_margin_interest_history(r#"{"rows":[]}"#)
+        .unwrap()
+        .is_empty());
+    assert!(parse_margin_interest_history("[]").unwrap().is_empty());
+
+    assert_eq!(
+        parse_margin_interest_history(
+            r#"[{"txId":1,"interestAccruedTime":1,"asset":"USDT","principal":"10","interest":"-0.01","interestRate":"0.0001"}]"#
+        ),
+        Err(PapiCodecError::InvalidField("interest"))
+    );
+    assert_eq!(
+        parse_margin_interest_history(
+            r#"[{"txId":1,"interestAccruedTime":1,"asset":"USDT","principal":"10","interest":"0.01","interestRate":"-0.0001"}]"#
+        ),
+        Err(PapiCodecError::InvalidField("interestRate"))
+    );
+    assert_eq!(
+        parse_margin_interest_history(
+            r#"[{"txId":1,"interestAccruedTime":1,"asset":"USDT","principal":"-10","interest":"0.01","interestRate":"0.0001"}]"#
+        ),
+        Err(PapiCodecError::InvalidField("principal"))
+    );
+    assert_eq!(
+        parse_margin_interest_history(
+            r#"[{"txId":1,"interestAccruedTime":1,"asset":"USDT","principal":"92233720368.54775808","interest":"0","interestRate":"0"}]"#
+        ),
+        Err(PapiCodecError::DecimalOverflow)
+    );
+    assert_eq!(
+        parse_margin_interest_history(
+            r#"[{"txId":1,"interestAccruedTime":1,"asset":"USDT","principal":"1","interest":"0.000000001","interestRate":"0"}]"#
+        ),
+        Err(PapiCodecError::ExcessPrecision)
+    );
+    assert_eq!(
+        parse_margin_interest_history(
+            r#"[{"txId":1,"interestAccruedTime":1,"asset":"usdt","principal":"1","interest":"0","interestRate":"0"}]"#
+        ),
+        Err(PapiCodecError::InvalidField("asset"))
+    );
+    assert_eq!(
+        parse_margin_interest_history(
+            r#"[{"txId":1,"interestAccruedTime":1,"asset":"","principal":"1","interest":"0","interestRate":"0"}]"#
+        ),
+        Err(PapiCodecError::InvalidField("asset"))
+    );
+
+    for bad_json in [
+        "{",
+        "{}",
+        r#"{"rows":"bad"}"#,
+        r#"[{"txId":-1,"interestAccruedTime":1,"asset":"USDT","principal":"1","interest":"0","interestRate":"0"}]"#,
+        r#"[{"txId":"1","interestAccruedTime":1,"asset":"USDT","principal":"1","interest":"0","interestRate":"0"}]"#,
+        r#"[{"txId":1,"interestAccruedTime":-1,"asset":"USDT","principal":"1","interest":"0","interestRate":"0"}]"#,
+    ] {
+        assert_eq!(
+            parse_margin_interest_history(bad_json),
+            Err(PapiCodecError::InvalidJson)
+        );
+    }
+
+    let oversized = format!("[{}]", " ".repeat(1_048_576));
+    assert_eq!(
+        parse_margin_interest_history(&oversized),
+        Err(PapiCodecError::PayloadTooLarge)
+    );
+}
+
+#[test]
+fn shadow_runner_drain_trace_jsonl_drains_incrementally_with_monotonic_steps() {
+    let btc = sym("BTCUSDT");
+    let eth = sym("ETHUSDT");
+    let engine = build_engine(false);
+    let config = ShadowConfig::new(default_tolerance(), vec![btc.clone(), eth.clone()]);
+    let mut runner = PmShadowRunner::new(engine, config).unwrap();
+
+    assert_eq!(runner.drain_trace_jsonl().unwrap(), "");
+
+    runner
+        .on_market_event(
+            ShadowMarketEvent::MarkPrice {
+                symbol: btc.clone(),
+                spot_mark: price(50_010),
+                perp_mark: price(50_020),
+                now: mono_us(1_000_000),
+            },
+            BASE_UTC_MS,
+        )
+        .unwrap();
+    runner
+        .on_market_event(
+            ShadowMarketEvent::Funding {
+                symbol: eth.clone(),
+                rate: Ratio::from_ticks(10_000),
+                now: mono_us(2_000_000),
+            },
+            BASE_UTC_MS + 1_000,
+        )
+        .unwrap();
+
+    let expected_first = runner.engine().export_trace_jsonl().unwrap();
+    let first = runner.drain_trace_jsonl().unwrap();
+    assert_eq!(first, expected_first);
+    assert!(first.ends_with('\n'));
+    let first_steps: Vec<u64> = first
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["step"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(first_steps, vec![0, 1]);
+
+    assert_eq!(runner.drain_trace_jsonl().unwrap(), "");
+    assert!(runner.engine().trace().is_empty());
+
+    runner.record_heartbeat(mono_us(3_000_000)).unwrap();
+    let expected_second = runner.engine().export_trace_jsonl().unwrap();
+    let second = runner.drain_trace_jsonl().unwrap();
+    assert_eq!(second, expected_second);
+    assert!(second.ends_with('\n'));
+    let second_steps: Vec<u64> = second
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["step"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(second_steps, vec![2, 3]);
+
+    assert_eq!(runner.drain_trace_jsonl().unwrap(), "");
 }
