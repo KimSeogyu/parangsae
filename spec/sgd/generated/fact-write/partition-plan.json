@@ -917,7 +917,7 @@
         },
         {
           "path": "crates/core/src/bar.rs",
-          "sha256": "2bdd616cec74e9ed807a1ec810fcb9a112291647f9edd3d5483ba3d06ade589f"
+          "sha256": "430e24e1281913cfdb3deaa7b6b338782ed2d370d8deb93dd6cc81b9c029790b"
         },
         {
           "path": "crates/core/src/causal.rs",
