@@ -25,6 +25,7 @@ pub const BPS_DENOM: i128 = 10_000;
 pub const TENTHS_BPS_DENOM: i128 = 100_000;
 pub const TELEMETRY_MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub const TELEMETRY_MAX_ROTATED_FILES: usize = 3;
+pub const TELEMETRY_FLUSH_INTERVAL_BARS: u64 = 12;
 
 pub const fn cm_telemetry_wal_config() -> AsyncWalConfig {
     AsyncWalConfig::paper_default().with_rotation(TELEMETRY_MAX_BYTES, TELEMETRY_MAX_ROTATED_FILES)
@@ -264,6 +265,35 @@ pub fn compute_annualized_contango_bps(basis_bps: i64, dte_ms: i64) -> Result<i6
         return Err("dte_ms must be positive".to_owned());
     }
     let ann = (i128::from(basis_bps) * 365 * i128::from(DAY_MS)) / i128::from(dte_ms);
+    i64::try_from(ann).map_err(|_| "annualized_contango_bps overflow".to_owned())
+}
+
+pub fn compute_annualized_contango_bps_direct(
+    fut_bid_ticks: i64,
+    spot_ask_ticks: i64,
+    dte_ms: i64,
+) -> Result<i64, String> {
+    if fut_bid_ticks <= 0 || spot_ask_ticks <= 0 {
+        return Err("prices must be positive for contango calculation".to_owned());
+    }
+    if dte_ms <= 0 {
+        return Err("dte_ms must be positive".to_owned());
+    }
+    let diff = i128::from(fut_bid_ticks) - i128::from(spot_ask_ticks);
+    let year_ms = 365_i128 * i128::from(DAY_MS);
+    let scale_factor = BPS_DENOM
+        .checked_mul(year_ms)
+        .ok_or_else(|| "annualized_contango_bps scale overflow".to_owned())?;
+    let ann = match (
+        diff.checked_mul(scale_factor),
+        i128::from(spot_ask_ticks).checked_mul(i128::from(dte_ms)),
+    ) {
+        (Some(num), Some(denom)) => num / denom,
+        _ => {
+            let basis_bps = compute_basis_bps(fut_bid_ticks, spot_ask_ticks)?;
+            i128::from(compute_annualized_contango_bps(basis_bps, dte_ms)?)
+        }
+    };
     i64::try_from(ann).map_err(|_| "annualized_contango_bps overflow".to_owned())
 }
 
@@ -573,7 +603,7 @@ impl CmDeliverySession {
         let telemetry_sink = AsyncWalSink::open(&telemetry_path, cm_telemetry_wal_config())
             .map_err(|err| format!("open telemetry sink: {err}"))?;
 
-        Ok(Self {
+        let session = Self {
             config,
             cash_ticks,
             peak_equity_ticks,
@@ -591,7 +621,11 @@ impl CmDeliverySession {
             snapshot_path,
             wal_sink,
             telemetry_sink,
-        })
+        };
+        if !session.snapshot_path.exists() {
+            session.save_snapshot()?;
+        }
+        Ok(session)
     }
 
     pub fn config(&self) -> &CmDeliveryConfig {
@@ -723,36 +757,49 @@ impl CmDeliverySession {
         let min_dte_ms = i64::from(self.config.min_dte_days).saturating_mul(DAY_MS);
         let pairs = self.config.pairs.clone();
 
-        // Phase 1: Settle/roll open positions reaching roll_dte_days before delivery.
         for pair in &pairs {
-            let should_settle = self
-                .positions
-                .get(pair)
-                .is_some_and(|pos| now_ms.saturating_add(roll_horizon_ms) >= pos.delivery_date_ms);
-            if !should_settle {
+            let Some(pos_ref) = self.positions.get(pair) else {
+                continue;
+            };
+            if now_ms.saturating_add(roll_horizon_ms) < pos_ref.delivery_date_ms {
                 continue;
             }
-            if let Some(pos) = self.positions.remove(pair) {
-                let payoff_128 =
-                    (i128::from(pos.coin_qty_ticks) * i128::from(pos.fut_entry_ticks)) / SCALE_I128;
-                let payoff_ticks =
-                    i64::try_from(payoff_128).map_err(|_| "settle payoff overflow".to_owned())?;
-                let exit_cost_128 =
-                    (payoff_128 * i128::from(self.config.exit_cost_tenths_bps)) / TENTHS_BPS_DENOM;
-                let exit_cost_ticks = i64::try_from(exit_cost_128)
-                    .map_err(|_| "settle exit cost overflow".to_owned())?;
-                let net_payoff = payoff_ticks
-                    .checked_sub(exit_cost_ticks)
-                    .ok_or_else(|| "settle net payoff overflow".to_owned())?;
+            let payoff_ticks = if now_ms >= pos_ref.delivery_date_ms {
+                let payoff_128 = i128::from(pos_ref.coin_qty_ticks)
+                    .checked_mul(i128::from(pos_ref.fut_entry_ticks))
+                    .ok_or_else(|| "settle payoff overflow".to_owned())?
+                    / SCALE_I128;
+                i64::try_from(payoff_128).map_err(|_| "settle payoff overflow".to_owned())?
+            } else {
+                let (spot_exit, fut_exit) =
+                    self.resolve_unwind_pair(pair, pos_ref, dapi_quotes, spot_quotes)?;
+                compute_slot_mtm_ticks(
+                    pos_ref.coin_qty_ticks,
+                    spot_exit,
+                    pos_ref.fut_entry_ticks,
+                    fut_exit,
+                )?
+            };
+            let exit_cost_128 = (i128::from(payoff_ticks)
+                * i128::from(self.config.exit_cost_tenths_bps))
+                / TENTHS_BPS_DENOM;
+            let exit_cost_ticks =
+                i64::try_from(exit_cost_128).map_err(|_| "settle exit cost overflow".to_owned())?;
+            let net_payoff = payoff_ticks
+                .checked_sub(exit_cost_ticks)
+                .ok_or_else(|| "settle net payoff overflow".to_owned())?;
+            let next_cash = self
+                .cash_ticks
+                .checked_add(net_payoff)
+                .ok_or_else(|| "cash_ticks overflow on settle".to_owned())?;
+            let next_fees = self
+                .total_fees_ticks
+                .checked_add(exit_cost_ticks)
+                .ok_or_else(|| "total_fees_ticks overflow on settle".to_owned())?;
 
-                self.cash_ticks = self
-                    .cash_ticks
-                    .checked_add(net_payoff)
-                    .ok_or_else(|| "cash_ticks overflow on settle".to_owned())?;
-                self.total_fees_ticks = self
-                    .total_fees_ticks
-                    .checked_add(exit_cost_ticks)
-                    .ok_or_else(|| "total_fees_ticks overflow on settle".to_owned())?;
+            if let Some(pos) = self.positions.remove(pair) {
+                self.cash_ticks = next_cash;
+                self.total_fees_ticks = next_fees;
                 self.trades_executed = self.trades_executed.saturating_add(1);
                 self.last_marks.remove(pair);
 
@@ -875,7 +922,11 @@ impl CmDeliverySession {
                 let (basis_bps, ann_bps) = match (spot_q, fut_q) {
                     (Some(sq), Some(fq)) if dte_ms > 0 => {
                         let b = compute_basis_bps(fq.bid_ticks, sq.ask_ticks)?;
-                        let a = compute_annualized_contango_bps(b, dte_ms)?;
+                        let a = compute_annualized_contango_bps_direct(
+                            fq.bid_ticks,
+                            sq.ask_ticks,
+                            dte_ms,
+                        )?;
                         (Some(b), Some(a))
                     }
                     _ => (None, None),
@@ -1132,6 +1183,16 @@ impl CmDeliverySession {
             .telemetry_sink
             .try_write_line(&tele_line)
             .map_err(|err| format!("write telemetry: {err}"))?;
+        if self.bars_evaluated == 1
+            || self
+                .bars_evaluated
+                .is_multiple_of(TELEMETRY_FLUSH_INTERVAL_BARS)
+            || !events.is_empty()
+        {
+            self.telemetry_sink
+                .flush()
+                .map_err(|err| format!("flush telemetry: {err}"))?;
+        }
 
         Ok(CmStepOutcome {
             now_ms,
@@ -1269,7 +1330,8 @@ fn select_best_contract(
             continue;
         };
         let basis_bps = compute_basis_bps(fut_q.bid_ticks, spot_q.ask_ticks)?;
-        let ann_bps = compute_annualized_contango_bps(basis_bps, dte_ms)?;
+        let ann_bps =
+            compute_annualized_contango_bps_direct(fut_q.bid_ticks, spot_q.ask_ticks, dte_ms)?;
 
         let replace = match &best {
             None => true,
