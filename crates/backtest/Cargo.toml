@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 rust-version.workspace = true
+autobins = true
 description = "Portfolio Margin funding-carry backtest and offline paper replay. No order route."
 
 [dependencies]
@@ -36,3 +37,7 @@ harness = false
 [[test]]
 name = "paper_input_admission"
 harness = false
+
+[[bin]]
+name = "parangsae-pm-shadow"
+path = "src/bin/pm_shadow_live.rs"
