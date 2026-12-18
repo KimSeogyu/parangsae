@@ -395,6 +395,12 @@ impl PmShadowRunner {
         self.reconciliations_mismatched
     }
 
+    pub fn drain_trace_jsonl(&mut self) -> Result<String, serde_json::Error> {
+        let jsonl = self.engine.export_trace_jsonl()?;
+        let _ = self.engine.drain_trace();
+        Ok(jsonl)
+    }
+
     /// Records an explicit market-feed heartbeat without altering prices.
     pub fn record_heartbeat(&mut self, now: Mono) -> Result<(), ShadowRunnerError> {
         if now < self.engine.now() {
