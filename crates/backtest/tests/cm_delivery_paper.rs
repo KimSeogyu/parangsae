@@ -16,10 +16,10 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use parangsae_backtest::cm_delivery::{
-    compute_annualized_contango_bps, compute_basis_bps, compute_slot_mtm_ticks,
-    parse_dapi_book_tickers, parse_dapi_exchange_info, spot_symbol_for_pair, CmDeliveryConfig,
-    CmDeliverySession, DeliveryBookQuote, DeliveryContract, SpotBookQuote, DAY_MS, SCALE_I128,
-    USDT_SCALE_I64,
+    compute_annualized_contango_bps, compute_annualized_contango_bps_direct, compute_basis_bps,
+    compute_slot_mtm_ticks, parse_dapi_book_tickers, parse_dapi_exchange_info,
+    spot_symbol_for_pair, CmDeliveryConfig, CmDeliverySession, DeliveryBookQuote, DeliveryContract,
+    SpotBookQuote, DAY_MS, SCALE_I128, TELEMETRY_FLUSH_INTERVAL_BARS, USDT_SCALE_I64,
 };
 use parangsae_backtest::pm_carry::parse_book_tickers;
 use parangsae_core::Symbol;
@@ -234,7 +234,7 @@ fn one_x_coin_m_rally_invariance_holds_under_fifty_percent_spot_and_futures_rall
 }
 
 #[test]
-fn roll_expiry_settlement_realizes_parity_payoff_and_reenters_next_quarter() {
+fn roll_early_unwinds_at_live_quotes_and_reenters_next_quarter() {
     let dir = tempdir().expect("tempdir");
     let cfg = CmDeliveryConfig {
         pairs: vec!["BTCUSD".to_owned()],
@@ -291,45 +291,264 @@ fn roll_expiry_settlement_realizes_parity_payoff_and_reenters_next_quarter() {
         "BTCUSD_260626"
     );
 
-    // Advance to 1 day before Q1 expiry (`t0 + 29 days`), triggering roll settlement + Q2 re-entry!
-    // Even if spot rallied to $130,000, parity payoff is coin_qty * fut_entry / SCALE = 0.1 * 102,000 * 10^8 (minus entry/exit fees).
-    spot_quotes.insert("BTCUSDT".to_owned(), quote_pair_spot(130_000, 130_000));
+    spot_quotes.insert("BTCUSDT".to_owned(), quote_pair_spot(129_950, 130_000));
     dapi_quotes.insert(
         "BTCUSD_260626".to_owned(),
-        quote_pair_dapi(130_050, 130_050),
+        quote_pair_dapi(130_000, 130_100),
     );
     dapi_quotes.insert(
         "BTCUSD_260925".to_owned(),
         quote_pair_dapi(133_900, 133_900),
-    ); // 3% over 91d = 1203 bps ann
+    );
+
+    let q1_pos = session.positions()["BTCUSD"].clone();
+    let expected_early_payoff = compute_slot_mtm_ticks(
+        q1_pos.coin_qty_ticks,
+        129_950 * USDT_SCALE_I64,
+        q1_pos.fut_entry_ticks,
+        130_100 * USDT_SCALE_I64,
+    )
+    .expect("early unwind payoff");
+    let parity_payoff = i64::try_from(
+        (i128::from(q1_pos.coin_qty_ticks) * i128::from(q1_pos.fut_entry_ticks)) / SCALE_I128,
+    )
+    .expect("parity payoff");
+    assert!(
+        expected_early_payoff < parity_payoff,
+        "early roll with spread/residual basis must pay strictly less than expiry parity"
+    );
 
     let t_roll = q1_delivery - DAY_MS;
     let step2 = session
         .step(t_roll, &contracts, &dapi_quotes, &spot_quotes)
         .expect("roll step");
-    assert_eq!(step2.events_emitted, 2); // Settle Q1 + Open Q2
+    assert_eq!(step2.events_emitted, 2);
     assert_eq!(step2.trades_executed, 3);
     assert_eq!(
         session.positions()["BTCUSD"].contract_symbol,
         "BTCUSD_260925"
     );
 
-    // Verify net positive carry profit (~$200 gross contango minus ~0.34% roundtrip+roll fees).
-    assert!(step2.equity_ticks > 10_150 * USDT_SCALE_I64);
+    assert!(step2.equity_ticks > 10_140 * USDT_SCALE_I64);
     assert!(step2.equity_ticks < 10_200 * USDT_SCALE_I64);
 
-    // Check WAL contains Settle followed by Open.
     session.flush().expect("flush");
     let wal_text = fs::read_to_string(session.wal_path()).expect("read wal");
-    let kinds: Vec<String> = wal_text
+    let wal_events: Vec<Value> = wal_text
         .lines()
         .filter(|l| !l.trim().is_empty())
-        .map(|l| {
-            let v: Value = serde_json::from_str(l).expect("wal json");
-            v["kind"].as_str().expect("kind").to_owned()
-        })
+        .map(|l| serde_json::from_str(l).expect("wal json"))
+        .collect();
+    let kinds: Vec<&str> = wal_events
+        .iter()
+        .map(|v| v["kind"].as_str().expect("kind"))
         .collect();
     assert_eq!(kinds, vec!["Open", "Settle", "Open"]);
+    assert_eq!(
+        wal_events[1]["payoff_ticks"].as_i64(),
+        Some(expected_early_payoff)
+    );
+
+    session.shutdown().expect("shutdown");
+}
+
+#[test]
+fn exact_expiry_settlement_pays_inverse_parity_while_early_roll_pays_live_unwind() {
+    let dir = tempdir().expect("tempdir");
+    let cfg = CmDeliveryConfig {
+        pairs: vec!["BTCUSD".to_owned()],
+        initial_usdt_ticks: 10_000 * USDT_SCALE_I64,
+        min_annual_contango_bps: 800,
+        min_dte_days: 7,
+        roll_dte_days: 1,
+        entry_cost_tenths_bps: 0,
+        exit_cost_tenths_bps: 0,
+        max_drawdown_bps: 600,
+    };
+    let mut session = CmDeliverySession::open_or_recover(dir.path(), cfg).expect("open session");
+
+    let t0: i64 = 1_800_000_000_000;
+    let delivery_ms = t0 + 30 * DAY_MS;
+    let contracts = vec![DeliveryContract {
+        symbol: "BTCUSD_260626".to_owned(),
+        pair: "BTCUSD".to_owned(),
+        contract_type: "CURRENT_QUARTER".to_owned(),
+        delivery_date_ms: delivery_ms,
+    }];
+
+    let mut spot_quotes = BTreeMap::new();
+    spot_quotes.insert("BTCUSDT".to_owned(), quote_pair_spot(100_000, 100_000));
+    let mut dapi_quotes = BTreeMap::new();
+    dapi_quotes.insert(
+        "BTCUSD_260626".to_owned(),
+        quote_pair_dapi(102_000, 102_000),
+    );
+
+    session
+        .step(t0, &contracts, &dapi_quotes, &spot_quotes)
+        .expect("entry");
+    let pos = session.positions()["BTCUSD"].clone();
+    let expected_parity = i64::try_from(
+        (i128::from(pos.coin_qty_ticks) * i128::from(pos.fut_entry_ticks)) / SCALE_I128,
+    )
+    .expect("parity");
+
+    spot_quotes.insert("BTCUSDT".to_owned(), quote_pair_spot(129_000, 130_000));
+    dapi_quotes.insert(
+        "BTCUSD_260626".to_owned(),
+        quote_pair_dapi(130_000, 131_000),
+    );
+    let settled = session
+        .step(delivery_ms, &contracts, &dapi_quotes, &spot_quotes)
+        .expect("expiry settle");
+    assert_eq!(settled.events_emitted, 1);
+    assert!(session.positions().is_empty());
+    assert_eq!(settled.cash_ticks, expected_parity);
+
+    let wal_text = fs::read_to_string(session.wal_path()).expect("read wal");
+    let settle_evt: Value = serde_json::from_str(
+        wal_text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .nth(1)
+            .expect("settle line"),
+    )
+    .expect("settle json");
+    assert_eq!(settle_evt["kind"], "Settle");
+    assert_eq!(settle_evt["payoff_ticks"].as_i64(), Some(expected_parity));
+
+    session.shutdown().expect("shutdown");
+}
+
+#[test]
+fn direct_contango_annualization_avoids_integer_bp_truncation_at_short_dte() {
+    let dir = tempdir().expect("tempdir");
+    let cfg = CmDeliveryConfig {
+        pairs: vec!["BTCUSD".to_owned()],
+        initial_usdt_ticks: 10_000 * USDT_SCALE_I64,
+        min_annual_contango_bps: 800,
+        min_dte_days: 7,
+        roll_dte_days: 1,
+        entry_cost_tenths_bps: 113,
+        exit_cost_tenths_bps: 113,
+        max_drawdown_bps: 600,
+    };
+    let mut session = CmDeliverySession::open_or_recover(dir.path(), cfg).expect("open session");
+
+    let now_ms: i64 = 1_800_000_000_000;
+    let delivery_ms = now_ms + 7 * DAY_MS;
+    let contracts = vec![DeliveryContract {
+        symbol: "BTCUSD_260626".to_owned(),
+        pair: "BTCUSD".to_owned(),
+        contract_type: "CURRENT_QUARTER".to_owned(),
+        delivery_date_ms: delivery_ms,
+    }];
+
+    let mut spot_quotes = BTreeMap::new();
+    spot_quotes.insert("BTCUSDT".to_owned(), quote_pair_spot(100_000, 100_000));
+    let mut dapi_quotes = BTreeMap::new();
+    dapi_quotes.insert(
+        "BTCUSD_260626".to_owned(),
+        quote_pair_dapi(100_159, 100_160),
+    );
+
+    let direct_ann = compute_annualized_contango_bps_direct(
+        100_159 * USDT_SCALE_I64,
+        100_000 * USDT_SCALE_I64,
+        7 * DAY_MS,
+    )
+    .expect("direct ann");
+    assert_eq!(direct_ann, 829);
+    let truncated_basis =
+        compute_basis_bps(100_159 * USDT_SCALE_I64, 100_000 * USDT_SCALE_I64).expect("basis");
+    assert_eq!(truncated_basis, 15);
+    assert_eq!(
+        compute_annualized_contango_bps(truncated_basis, 7 * DAY_MS).expect("truncated ann"),
+        782
+    );
+
+    let outcome = session
+        .step(now_ms, &contracts, &dapi_quotes, &spot_quotes)
+        .expect("entry step");
+    assert_eq!(outcome.pairs["BTCUSD"].basis_bps, Some(15));
+    assert_eq!(outcome.pairs["BTCUSD"].annualized_contango_bps, Some(829));
+    assert_eq!(outcome.pairs["BTCUSD"].block_reason, None);
+    assert_eq!(outcome.events_emitted, 1);
+    assert_eq!(session.positions().len(), 1);
+
+    session.shutdown().expect("shutdown");
+}
+
+#[test]
+fn open_or_recover_writes_initial_snapshot_and_bar_one_flushes_telemetry() {
+    let dir = tempdir().expect("tempdir");
+    let cfg = default_test_config(20_000);
+    let mut session = CmDeliverySession::open_or_recover(dir.path(), cfg).expect("open session");
+
+    let snap_path = dir.path().join("state.snapshot.json");
+    assert!(
+        snap_path.is_file(),
+        "open_or_recover must immediately persist initial state.snapshot.json"
+    );
+    let snap_json: Value =
+        serde_json::from_str(&fs::read_to_string(&snap_path).expect("read initial snapshot"))
+            .expect("valid snapshot json");
+    assert_eq!(snap_json["cash_ticks"], 20_000 * USDT_SCALE_I64);
+    assert_eq!(snap_json["bars_evaluated"], 0);
+
+    let now_ms: i64 = 1_800_000_000_000;
+    let delivery_ms = now_ms + 90 * DAY_MS;
+    let contracts = vec![DeliveryContract {
+        symbol: "BTCUSD_260626".to_owned(),
+        pair: "BTCUSD".to_owned(),
+        contract_type: "CURRENT_QUARTER".to_owned(),
+        delivery_date_ms: delivery_ms,
+    }];
+    let mut spot_quotes = BTreeMap::new();
+    spot_quotes.insert("BTCUSDT".to_owned(), quote_pair_spot(100_000, 100_000));
+    let mut dapi_quotes = BTreeMap::new();
+    dapi_quotes.insert(
+        "BTCUSD_260626".to_owned(),
+        quote_pair_dapi(100_500, 100_500),
+    );
+
+    let outcome = session
+        .step(now_ms, &contracts, &dapi_quotes, &spot_quotes)
+        .expect("idle bar 1");
+    assert_eq!(outcome.events_emitted, 0);
+    assert_eq!(outcome.bars_evaluated, 1);
+
+    let tele_path = dir.path().join("telemetry.jsonl");
+    let tele_text = fs::read_to_string(&tele_path).expect("read telemetry.jsonl");
+    let lines: Vec<&str> = tele_text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "bar 1 must flush telemetry.jsonl to disk instead of leaving it at 0 B"
+    );
+    let rec: Value = serde_json::from_str(lines[0]).expect("valid telemetry json");
+    assert_eq!(rec["ts_ms"], now_ms);
+    assert_eq!(rec["equity_ticks"], 20_000 * USDT_SCALE_I64);
+
+    for bar in 2..=TELEMETRY_FLUSH_INTERVAL_BARS {
+        session
+            .step(
+                now_ms + i64::try_from(bar).expect("bar i64") * 15_000,
+                &contracts,
+                &dapi_quotes,
+                &spot_quotes,
+            )
+            .expect("idle bar");
+    }
+    let tele_after_interval = fs::read_to_string(&tele_path).expect("read telemetry interval");
+    let interval_lines = tele_after_interval
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .count();
+    assert_eq!(
+        interval_lines,
+        usize::try_from(TELEMETRY_FLUSH_INTERVAL_BARS).expect("interval usize")
+    );
 
     session.shutdown().expect("shutdown");
 }
@@ -714,7 +933,4 @@ fn binary_runs_against_loopback_public_endpoints_and_emits_atomic_status_and_hea
     assert_eq!(wal_text.lines().filter(|l| !l.trim().is_empty()).count(), 1);
     assert!(dir.path().join("state.snapshot.json").is_file());
     assert!(dir.path().join("telemetry.jsonl").is_file());
-
-    // Reference SCALE_I128 to keep import clean if needed
-    let _ = SCALE_I128;
 }
