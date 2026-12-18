@@ -2660,3 +2660,362 @@ fn async_wal_sink_bounded_rotation_preserves_line_order_bounds_files_and_flushes
         .collect();
     assert_eq!(drop_lines, expected_drop);
 }
+
+#[test]
+fn drain_trace_jsonl_bounds_memory_and_emits_monotonic_incremental_jsonl() {
+    use parangsae_execution::pm_carry::PmTraceEvent;
+
+    let quotes = core_quotes();
+    let initial_funding = BTreeMap::from([
+        (sym("BTCUSDT"), funding_series(30_000, BASE_UTC_MS)),
+        (sym("ETHUSDT"), funding_series(30_000, BASE_UTC_MS)),
+        (sym("SOLUSDT"), funding_series(30_000, BASE_UTC_MS)),
+    ]);
+    let cfg = paper_cfg(PmCarryStrategyConfig::pm1(10_000, 3, 72));
+    let mut drained = PmPaperSession::new(
+        cfg.clone(),
+        &quotes,
+        initial_funding.clone(),
+        Mono::from_micros(0),
+        BASE_UTC_MS,
+    )
+    .unwrap();
+    let mut reference = PmPaperSession::new(
+        cfg,
+        &quotes,
+        initial_funding,
+        Mono::from_micros(0),
+        BASE_UTC_MS,
+    )
+    .unwrap();
+
+    let empty = BTreeMap::new();
+    let mut all_drained_lines: Vec<String> = Vec::new();
+
+    drained
+        .on_poll(
+            &quotes,
+            &empty,
+            Mono::from_micros(5_000_000),
+            BASE_UTC_MS + 5_000,
+        )
+        .unwrap();
+    reference
+        .on_poll(
+            &quotes,
+            &empty,
+            Mono::from_micros(5_000_000),
+            BASE_UTC_MS + 5_000,
+        )
+        .unwrap();
+    assert!(!drained.engine().trace().is_empty());
+    let batch1 = drained.drain_trace_jsonl().unwrap();
+    assert!(!batch1.is_empty());
+    assert!(
+        drained.engine().trace().is_empty(),
+        "drain_trace_jsonl must empty in-memory engine trace"
+    );
+    assert!(
+        drained.drain_trace_jsonl().unwrap().is_empty(),
+        "second immediate drain must emit zero duplicate lines"
+    );
+    all_drained_lines.extend(batch1);
+
+    let mut crossed = quotes.clone();
+    for q in crossed.values_mut() {
+        let bumped = Price::from_ticks(q.perp_ask.ticks() + 1_000_000).unwrap();
+        q.perp_bid = bumped;
+        q.perp_ask = Price::from_ticks(bumped.ticks() + 1_000_000).unwrap();
+    }
+    drained
+        .on_poll(
+            &crossed,
+            &empty,
+            Mono::from_micros(10_000_000),
+            BASE_UTC_MS + 10_000,
+        )
+        .unwrap();
+    reference
+        .on_poll(
+            &crossed,
+            &empty,
+            Mono::from_micros(10_000_000),
+            BASE_UTC_MS + 10_000,
+        )
+        .unwrap();
+    let batch2 = drained.drain_trace_jsonl().unwrap();
+    assert!(!batch2.is_empty());
+    assert!(drained.engine().trace().is_empty());
+    all_drained_lines.extend(batch2);
+
+    let mut peak_buffered = 0usize;
+    for tick in 3..=62u64 {
+        let mono = Mono::from_micros(tick * 5_000_000);
+        let utc = BASE_UTC_MS + tick * 5_000;
+        drained.on_poll(&crossed, &empty, mono, utc).unwrap();
+        reference.on_poll(&crossed, &empty, mono, utc).unwrap();
+        peak_buffered = peak_buffered.max(drained.engine().trace().len());
+        if tick.is_multiple_of(12) {
+            all_drained_lines.extend(drained.drain_trace_jsonl().unwrap());
+            assert!(drained.engine().trace().is_empty());
+        }
+    }
+    all_drained_lines.extend(drained.drain_trace_jsonl().unwrap());
+    assert!(drained.engine().trace().is_empty());
+    assert!(
+        peak_buffered <= 12 * 3,
+        "trace buffer exceeded 12-tick bound: {peak_buffered}"
+    );
+    assert!(
+        reference.engine().trace().len() > peak_buffered * 4,
+        "reference undrained trace should have accumulated full history"
+    );
+
+    let ref_jsonl = reference.export_trace_jsonl().unwrap();
+    let expected_lines: Vec<String> = ref_jsonl.lines().map(str::to_owned).collect();
+    assert_eq!(all_drained_lines, expected_lines);
+    for (idx, line) in all_drained_lines.iter().enumerate() {
+        let ev: PmTraceEvent = serde_json::from_str(line).unwrap();
+        assert_eq!(ev.step, u64::try_from(idx).unwrap());
+    }
+}
+
+#[test]
+fn should_persist_paper_wal_poll_filters_idle_polls_and_recovers_identically() {
+    let neg_basis_quotes = BTreeMap::from([
+        (sym("BTCUSDT"), quote_at(4_420_000, 4_417_348, 4_417_358)),
+        (sym("ETHUSDT"), quote_at(137_529, 137_447, 137_450)),
+        (sym("SOLUSDT"), quote_at(5_539, 5_535, 5_536)),
+    ]);
+    let high_funding = BTreeMap::from([
+        (sym("BTCUSDT"), funding_series(30_000, BASE_UTC_MS)),
+        (sym("ETHUSDT"), funding_series(30_000, BASE_UTC_MS)),
+        (sym("SOLUSDT"), funding_series(30_000, BASE_UTC_MS)),
+    ]);
+    let cfg = paper_cfg(PmCarryStrategyConfig::pm1(10_000, 3, 72));
+    let mut session = PmPaperSession::new(
+        cfg.clone(),
+        &neg_basis_quotes,
+        high_funding.clone(),
+        Mono::from_micros(0),
+        BASE_UTC_MS,
+    )
+    .unwrap();
+    let empty_f = BTreeMap::new();
+    let idle = session
+        .on_poll(
+            &neg_basis_quotes,
+            &empty_f,
+            Mono::from_micros(5_000_000),
+            BASE_UTC_MS + 5_000,
+        )
+        .unwrap();
+    assert!(idle.events.is_empty());
+
+    assert!(PmPaperSession::should_persist_paper_wal_poll(
+        1, &idle, &empty_f
+    ));
+    assert!(!PmPaperSession::should_persist_paper_wal_poll(
+        2, &idle, &empty_f
+    ));
+    assert!(!PmPaperSession::should_persist_paper_wal_poll(
+        119, &idle, &empty_f
+    ));
+    assert!(PmPaperSession::should_persist_paper_wal_poll(
+        120, &idle, &empty_f
+    ));
+    assert!(!PmPaperSession::should_persist_paper_wal_poll(
+        121, &idle, &empty_f
+    ));
+    assert!(PmPaperSession::should_persist_paper_wal_poll(
+        240, &idle, &empty_f
+    ));
+
+    let mut with_event = idle.clone();
+    with_event.events.push("ENTRY_QUOTED BTCUSDT".to_owned());
+    assert!(PmPaperSession::should_persist_paper_wal_poll(
+        5,
+        &with_event,
+        &empty_f
+    ));
+
+    let non_empty_funding = BTreeMap::from([(
+        sym("BTCUSDT"),
+        vec![FundingStamp {
+            funding_time: UtcMicros::from_micros(
+                i64::try_from(BASE_UTC_MS + 10_000).unwrap() * 1_000,
+            ),
+            available: UtcMicros::from_micros(i64::try_from(BASE_UTC_MS + 70_000).unwrap() * 1_000),
+            rate: Ratio::from_ticks(25_000),
+            interval_hours: 8,
+        }],
+    )]);
+    assert!(PmPaperSession::should_persist_paper_wal_poll(
+        5,
+        &idle,
+        &non_empty_funding
+    ));
+
+    let mut non_normal_risk = idle.clone();
+    non_normal_risk.status.risk_mode = "DeleverOnly".to_owned();
+    assert!(PmPaperSession::should_persist_paper_wal_poll(
+        5,
+        &non_normal_risk,
+        &empty_f
+    ));
+
+    let mut active_phase = idle.clone();
+    active_phase.status.symbols[0].phase = PhaseTag::PerpMakerWorking;
+    assert!(PmPaperSession::should_persist_paper_wal_poll(
+        5,
+        &active_phase,
+        &empty_f
+    ));
+
+    let mut spot_held = idle.clone();
+    spot_held.status.symbols[1].spot_qty_ticks = 100;
+    assert!(PmPaperSession::should_persist_paper_wal_poll(
+        5, &spot_held, &empty_f
+    ));
+
+    let mut perp_held = idle.clone();
+    perp_held.status.symbols[2].perp_short_qty_ticks = 100;
+    assert!(PmPaperSession::should_persist_paper_wal_poll(
+        5, &perp_held, &empty_f
+    ));
+
+    let mut resting = idle.clone();
+    resting.status.symbols[0].resting_maker_limit_ticks = Some(4_417_358_000_000);
+    assert!(PmPaperSession::should_persist_paper_wal_poll(
+        5, &resting, &empty_f
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    let wal_path = dir.path().join("paper.wal");
+    let mut live = PmPaperSession::new(
+        cfg.clone(),
+        &neg_basis_quotes,
+        high_funding.clone(),
+        Mono::from_micros(0),
+        BASE_UTC_MS,
+    )
+    .unwrap();
+    let mut wal = String::new();
+    wal.push_str(
+        &PmPaperSession::encode_wal_init(
+            &neg_basis_quotes,
+            &high_funding,
+            Mono::from_micros(0),
+            BASE_UTC_MS,
+        )
+        .unwrap(),
+    );
+    wal.push('\n');
+    let mut wal_seq = 1u64;
+
+    for tick in 1..=125u64 {
+        let mono = Mono::from_micros(tick * 5_000_000);
+        let utc = BASE_UTC_MS + tick * 5_000;
+        let out = live
+            .on_poll(&neg_basis_quotes, &empty_f, mono, utc)
+            .unwrap();
+        if PmPaperSession::should_persist_paper_wal_poll(tick, &out, &empty_f) {
+            wal.push_str(
+                &PmPaperSession::encode_wal_poll(wal_seq, &neg_basis_quotes, &empty_f, mono, utc)
+                    .unwrap(),
+            );
+            wal.push('\n');
+            wal_seq += 1;
+        }
+    }
+    assert_eq!(
+        wal_seq, 3,
+        "125 idle polls must persist only init + tick 1 + tick 120"
+    );
+
+    let pos_quotes = core_quotes();
+    let mut crossed = pos_quotes.clone();
+    for q in crossed.values_mut() {
+        let bumped = Price::from_ticks(q.perp_ask.ticks() + 1_000_000).unwrap();
+        q.perp_bid = bumped;
+        q.perp_ask = Price::from_ticks(bumped.ticks() + 1_000_000).unwrap();
+    }
+    let funding_ts = i64::try_from(BASE_UTC_MS + 130 * 5_000).unwrap() * 1_000;
+    let settled_f = BTreeMap::from([(
+        sym("BTCUSDT"),
+        vec![FundingStamp {
+            funding_time: UtcMicros::from_micros(funding_ts),
+            available: UtcMicros::from_micros(funding_ts + 60_000_000),
+            rate: Ratio::from_ticks(25_000),
+            interval_hours: 8,
+        }],
+    )]);
+    let active_steps = [
+        (126u64, &pos_quotes, &empty_f),
+        (127, &pos_quotes, &empty_f),
+        (128, &crossed, &empty_f),
+        (129, &crossed, &empty_f),
+        (130, &crossed, &settled_f),
+    ];
+    for (tick, q, f) in active_steps {
+        let mono = Mono::from_micros(tick * 5_000_000);
+        let utc = BASE_UTC_MS + tick * 5_000;
+        let out = live.on_poll(q, f, mono, utc).unwrap();
+        assert!(
+            PmPaperSession::should_persist_paper_wal_poll(tick, &out, f),
+            "active tick {tick} must always persist to paper.wal"
+        );
+        wal.push_str(&PmPaperSession::encode_wal_poll(wal_seq, q, f, mono, utc).unwrap());
+        wal.push('\n');
+        wal_seq += 1;
+    }
+    std::fs::write(&wal_path, &wal).unwrap();
+
+    let mut recovered = PmPaperSession::recover_from_wal_file(cfg, &wal_path).unwrap();
+    let check_utc = BASE_UTC_MS + 130 * 5_000;
+    let live_snap = live.status(check_utc).unwrap();
+    let rec_snap = recovered.status(check_utc).unwrap();
+    assert_eq!(rec_snap.risk_mode, live_snap.risk_mode);
+    assert_eq!(rec_snap.halt_epoch, live_snap.halt_epoch);
+    assert_eq!(rec_snap.total_equity_ticks, live_snap.total_equity_ticks);
+    assert_eq!(
+        rec_snap.adjusted_equity_ticks,
+        live_snap.adjusted_equity_ticks
+    );
+    assert_eq!(rec_snap.cm_usdt_ticks, live_snap.cm_usdt_ticks);
+    assert_eq!(rec_snap.um_usdt_ticks, live_snap.um_usdt_ticks);
+    assert_eq!(rec_snap.usdt_balance_ticks, live_snap.usdt_balance_ticks);
+    assert_eq!(rec_snap.uni_mmr_bps, live_snap.uni_mmr_bps);
+    assert_eq!(
+        rec_snap.total_funding_net_ticks,
+        live_snap.total_funding_net_ticks
+    );
+    assert_eq!(
+        rec_snap.total_fees_paid_ticks,
+        live_snap.total_fees_paid_ticks
+    );
+    assert_eq!(
+        rec_snap.total_interest_paid_ticks,
+        live_snap.total_interest_paid_ticks
+    );
+    assert_eq!(rec_snap.net_pnl_ticks, live_snap.net_pnl_ticks);
+    assert_eq!(rec_snap.net_return_bps, live_snap.net_return_bps);
+    assert_eq!(rec_snap.symbols, live_snap.symbols);
+    assert!(rec_snap.total_funding_net_ticks > 0);
+    assert!(rec_snap.symbols.iter().all(|s| s.perp_short_qty_ticks > 0));
+
+    let next_mono = Mono::from_micros(131 * 5_000_000);
+    let next_utc = BASE_UTC_MS + 131 * 5_000;
+    let live_next = live
+        .on_poll(&crossed, &empty_f, next_mono, next_utc)
+        .unwrap();
+    let rec_next = recovered
+        .on_poll(&crossed, &empty_f, next_mono, next_utc)
+        .unwrap();
+    assert_eq!(rec_next.events, live_next.events);
+    assert_eq!(
+        rec_next.status.total_equity_ticks,
+        live_next.status.total_equity_ticks
+    );
+    assert_eq!(rec_next.status.symbols, live_next.status.symbols);
+}

@@ -29,19 +29,39 @@ use parangsae_backtest::pm_carry::{
 use parangsae_backtest::tradfi200::{AsyncWalConfig, AsyncWalSink};
 use parangsae_backtest::FundingStamp;
 use parangsae_core::{Ratio, Symbol};
-use parangsae_execution::papi::{decode_shadow_frames, encode_shadow_frame};
+use parangsae_execution::papi::{
+    decode_shadow_frames, encode_shadow_frame, ShadowJournalRecord, MAX_SHADOW_FRAME_BYTES,
+    SHADOW_WAL_END, SHADOW_WAL_MAGIC,
+};
 use parangsae_execution::Mono;
 use parangsae_sim::Cash;
 use reqwest::blocking::Client;
+use sha2::{Digest, Sha256};
 
 const SPOT_BASE: &str = "https://api.binance.com";
 const FAPI_BASE: &str = "https://fapi.binance.com";
 const FUNDING_REFRESH_TICKS: u64 = 12;
 const TELEMETRY_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const TELEMETRY_MAX_ROTATED_FILES: usize = 3;
+const SHADOW_FRAME_HEADER_LEN: usize = 16;
+const SHADOW_FRAME_CHECKSUM_LEN: usize = 32;
+const SHADOW_FRAME_OVERHEAD: usize =
+    SHADOW_FRAME_HEADER_LEN + SHADOW_FRAME_CHECKSUM_LEN + SHADOW_WAL_END.len();
 
 const fn telemetry_wal_config() -> AsyncWalConfig {
     AsyncWalConfig::paper_default().with_rotation(TELEMETRY_MAX_BYTES, TELEMETRY_MAX_ROTATED_FILES)
+}
+
+const fn shadow_wal_config() -> AsyncWalConfig {
+    AsyncWalConfig::paper_default().with_rotation(TELEMETRY_MAX_BYTES, TELEMETRY_MAX_ROTATED_FILES)
+}
+
+const fn trace_wal_config() -> AsyncWalConfig {
+    AsyncWalConfig::paper_default().with_rotation(TELEMETRY_MAX_BYTES, TELEMETRY_MAX_ROTATED_FILES)
+}
+
+const fn paper_wal_config() -> AsyncWalConfig {
+    AsyncWalConfig::durable_wal()
 }
 
 const USAGE: &str =
@@ -315,18 +335,122 @@ fn fetch_funding_history(
     Ok(out)
 }
 
+fn scan_rotated_shadow_wal(bytes: &[u8], first_seq: u64) -> Result<(u64, usize), String> {
+    let mut offset = 0usize;
+    let mut expected_seq = first_seq;
+    while offset < bytes.len() {
+        let remaining = &bytes[offset..];
+        let magic_len = remaining.len().min(SHADOW_WAL_MAGIC.len());
+        if remaining[..magic_len] != SHADOW_WAL_MAGIC[..magic_len] {
+            return Err(format!(
+                "corrupt wal at seq {expected_seq}: invalid frame magic"
+            ));
+        }
+        if remaining.len() >= 12 {
+            let seq_bytes: [u8; 8] = remaining[4..12]
+                .try_into()
+                .map_err(|_| format!("corrupt wal at seq {expected_seq}: invalid seq"))?;
+            let seq = u64::from_le_bytes(seq_bytes);
+            if seq != expected_seq {
+                return Err(format!(
+                    "corrupt wal at seq {expected_seq}: nonconsecutive frame sequence {seq}"
+                ));
+            }
+        }
+        if remaining.len() < SHADOW_FRAME_HEADER_LEN {
+            break;
+        }
+        let len_bytes: [u8; 4] = remaining[12..16]
+            .try_into()
+            .map_err(|_| format!("corrupt wal at seq {expected_seq}: invalid payload length"))?;
+        let payload_len = usize::try_from(u32::from_le_bytes(len_bytes))
+            .map_err(|_| format!("corrupt wal at seq {expected_seq}: payload length overflow"))?;
+        if payload_len == 0 {
+            return Err(format!(
+                "corrupt wal at seq {expected_seq}: empty frame payload"
+            ));
+        }
+        let frame_len = SHADOW_FRAME_OVERHEAD
+            .checked_add(payload_len)
+            .ok_or_else(|| format!("corrupt wal at seq {expected_seq}: frame size overflow"))?;
+        if frame_len > MAX_SHADOW_FRAME_BYTES {
+            return Err(format!(
+                "corrupt wal at seq {expected_seq}: frame exceeds maximum size"
+            ));
+        }
+        if remaining.len() < frame_len {
+            break;
+        }
+        let payload_end = SHADOW_FRAME_HEADER_LEN + payload_len;
+        let checksum_end = payload_end + SHADOW_FRAME_CHECKSUM_LEN;
+        if &remaining[checksum_end..frame_len] != SHADOW_WAL_END {
+            return Err(format!(
+                "corrupt wal at seq {expected_seq}: invalid frame end sentinel"
+            ));
+        }
+        let expected_digest = Sha256::digest(&remaining[..payload_end]);
+        if expected_digest.as_slice() != &remaining[payload_end..checksum_end] {
+            return Err(format!(
+                "corrupt wal at seq {expected_seq}: checksum mismatch"
+            ));
+        }
+        let _: ShadowJournalRecord =
+            serde_json::from_slice(&remaining[SHADOW_FRAME_HEADER_LEN..payload_end])
+                .map_err(|_| format!("corrupt wal at seq {expected_seq}: corrupt JSON payload"))?;
+        offset += frame_len;
+        expected_seq = expected_seq
+            .checked_add(1)
+            .ok_or_else(|| "corrupt wal: sequence overflow".to_owned())?;
+    }
+    Ok((expected_seq, offset))
+}
+
 fn prepare_wal(wal_path: &Path) -> Result<u64, String> {
     if !wal_path.exists() {
         return Ok(0);
     }
     let bytes = fs::read(wal_path).map_err(|err| format!("read wal: {err}"))?;
-    let (records, valid_bytes) =
-        decode_shadow_frames(&bytes).map_err(|err| format!("corrupt wal: {err}"))?;
+    let (next_seq, valid_bytes) = if bytes.len() >= 12 && &bytes[..4] == SHADOW_WAL_MAGIC {
+        let first_seq_bytes: [u8; 8] = bytes[4..12]
+            .try_into()
+            .map_err(|_| "corrupt wal: invalid sequence header".to_owned())?;
+        let first_seq = u64::from_le_bytes(first_seq_bytes);
+        if first_seq == 0 {
+            let (records, valid) =
+                decode_shadow_frames(&bytes).map_err(|err| format!("corrupt wal: {err}"))?;
+            (u64::try_from(records.len()).unwrap_or(0), valid)
+        } else {
+            scan_rotated_shadow_wal(&bytes, first_seq)?
+        }
+    } else {
+        let (records, valid) =
+            decode_shadow_frames(&bytes).map_err(|err| format!("corrupt wal: {err}"))?;
+        (u64::try_from(records.len()).unwrap_or(0), valid)
+    };
     if valid_bytes < bytes.len() {
         fs::write(wal_path, &bytes[..valid_bytes])
             .map_err(|err| format!("truncate torn wal tail: {err}"))?;
     }
-    Ok(u64::try_from(records.len()).unwrap_or(0))
+    Ok(next_seq)
+}
+
+fn flush_drained_trace(
+    session: &mut PmPaperSession,
+    trace_sink: &AsyncWalSink,
+) -> Result<(), String> {
+    let lines = session.drain_trace_jsonl()?;
+    if lines.is_empty() {
+        return Ok(());
+    }
+    for line in &lines {
+        trace_sink
+            .write_line(line)
+            .map_err(|err| format!("write trace: {err}"))?;
+    }
+    trace_sink
+        .flush()
+        .map_err(|err| format!("flush trace: {err}"))?;
+    Ok(())
 }
 
 fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
@@ -386,7 +510,8 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
             .len()
             > 0;
     let (mut session, mono_base_us, mut paper_wal_seq) = if has_paper_wal {
-        let recovered = PmPaperSession::recover_from_wal_file(paper_cfg, &paper_wal_path)?;
+        let mut recovered = PmPaperSession::recover_from_wal_file(paper_cfg, &paper_wal_path)?;
+        recovered.clear_trace();
         let base_mono = recovered.last_mono().micros().saturating_add(1);
         let next_seq = recovered.wal_next_seq();
         println!(
@@ -422,12 +547,14 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
         (fresh, 0u64, 1u64)
     };
 
-    let paper_wal_sink = AsyncWalSink::open(&paper_wal_path, AsyncWalConfig::paper_default())
+    let paper_wal_sink = AsyncWalSink::open(&paper_wal_path, paper_wal_config())
         .map_err(|err| format!("open paper wal sink: {err}"))?;
-    let shadow_wal_sink = AsyncWalSink::open(&wal_path, AsyncWalConfig::paper_default())
+    let shadow_wal_sink = AsyncWalSink::open(&wal_path, shadow_wal_config())
         .map_err(|err| format!("open shadow wal sink: {err}"))?;
     let telemetry_sink = AsyncWalSink::open(&telemetry_path, telemetry_wal_config())
         .map_err(|err| format!("open telemetry sink: {err}"))?;
+    let trace_sink = AsyncWalSink::open(&trace_path, trace_wal_config())
+        .map_err(|err| format!("open trace sink: {err}"))?;
 
     println!(
         "pm_paper_live started: prov={} symbols={} initial_usdt={} k_bps={} p={} h_min={}h poll={}s state_dir={}",
@@ -474,20 +601,22 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
         match quotes_res {
             Ok(quotes) => {
                 let outcome = session.on_poll(&quotes, &funding_map, mono, utc_ms)?;
-                let wal_line = PmPaperSession::encode_wal_poll(
-                    paper_wal_seq,
-                    &quotes,
-                    &funding_map,
-                    mono,
-                    utc_ms,
-                )?;
-                paper_wal_sink
-                    .write_line(&wal_line)
-                    .map_err(|err| format!("write paper wal: {err}"))?;
-                paper_wal_sink
-                    .flush()
-                    .map_err(|err| format!("flush paper wal: {err}"))?;
-                paper_wal_seq = paper_wal_seq.saturating_add(1);
+                if PmPaperSession::should_persist_paper_wal_poll(tick, &outcome, &funding_map) {
+                    let wal_line = PmPaperSession::encode_wal_poll(
+                        paper_wal_seq,
+                        &quotes,
+                        &funding_map,
+                        mono,
+                        utc_ms,
+                    )?;
+                    paper_wal_sink
+                        .write_line(&wal_line)
+                        .map_err(|err| format!("write paper wal: {err}"))?;
+                    paper_wal_sink
+                        .flush()
+                        .map_err(|err| format!("flush paper wal: {err}"))?;
+                    paper_wal_seq = paper_wal_seq.saturating_add(1);
+                }
                 for record in &outcome.wal_records {
                     let frame = encode_shadow_frame(wal_seq, record)
                         .map_err(|err| format!("encode wal frame: {err}"))?;
@@ -510,8 +639,7 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
                 write_atomic(&heartbeat_path, &format!("{}\n", utc_ms / 1_000))?;
 
                 if tick == 1 || tick.is_multiple_of(12) || !outcome.events.is_empty() {
-                    let trace = session.export_trace_jsonl()?;
-                    write_atomic(&trace_path, &trace)?;
+                    flush_drained_trace(&mut session, &trace_sink)?;
                 }
 
                 for ev in &outcome.events {
@@ -530,14 +658,17 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
             Err(err) => {
                 eprintln!("[WARN tick={tick} utc_ms={utc_ms}] feed error: {err}");
                 let (halted_now, status) = session.on_feed_error(mono, utc_ms)?;
-                let wal_line = PmPaperSession::encode_wal_feed_error(paper_wal_seq, mono, utc_ms)?;
-                paper_wal_sink
-                    .write_line(&wal_line)
-                    .map_err(|err| format!("write paper wal: {err}"))?;
-                paper_wal_sink
-                    .flush()
-                    .map_err(|err| format!("flush paper wal: {err}"))?;
-                paper_wal_seq = paper_wal_seq.saturating_add(1);
+                if halted_now {
+                    let wal_line =
+                        PmPaperSession::encode_wal_feed_error(paper_wal_seq, mono, utc_ms)?;
+                    paper_wal_sink
+                        .write_line(&wal_line)
+                        .map_err(|err| format!("write paper wal: {err}"))?;
+                    paper_wal_sink
+                        .flush()
+                        .map_err(|err| format!("flush paper wal: {err}"))?;
+                    paper_wal_seq = paper_wal_seq.saturating_add(1);
+                }
                 let status_json = status.to_json_string();
                 write_atomic(&status_path, &format!("{status_json}\n"))?;
                 let _ = telemetry_sink
@@ -548,16 +679,14 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
                         "[CRITICAL utc_ms={utc_ms}] WATCHDOG HALT LATCHED (feed stale > {}s)",
                         cli.heartbeat_timeout_sec
                     );
-                    let trace = session.export_trace_jsonl()?;
-                    write_atomic(&trace_path, &trace)?;
+                    flush_drained_trace(&mut session, &trace_sink)?;
                 }
             }
         }
 
         if let Some(max) = cli.max_ticks {
             if tick >= max {
-                let trace = session.export_trace_jsonl()?;
-                write_atomic(&trace_path, &trace)?;
+                flush_drained_trace(&mut session, &trace_sink)?;
                 paper_wal_sink
                     .shutdown()
                     .map_err(|err| format!("shutdown paper wal: {err}"))?;
@@ -567,6 +696,9 @@ fn run(cli: CliConfig, state_dir: &Path) -> Result<(), String> {
                 telemetry_sink
                     .shutdown()
                     .map_err(|err| format!("shutdown telemetry: {err}"))?;
+                trace_sink
+                    .shutdown()
+                    .map_err(|err| format!("shutdown trace: {err}"))?;
                 println!("pm_paper_live completed {tick} ticks cleanly.");
                 break;
             }
@@ -723,9 +855,57 @@ mod tests {
         let cfg = telemetry_wal_config();
         assert_eq!(cfg.max_bytes, Some(16 * 1024 * 1024));
         assert_eq!(cfg.max_rotated_files, 3);
+        assert_eq!(shadow_wal_config().max_bytes, Some(16 * 1024 * 1024));
+        assert_eq!(shadow_wal_config().max_rotated_files, 3);
+        assert_eq!(trace_wal_config().max_bytes, Some(16 * 1024 * 1024));
+        assert_eq!(trace_wal_config().max_rotated_files, 3);
+        assert!(paper_wal_config().sync_on_flush);
+        assert_eq!(paper_wal_config().max_bytes, None);
         assert_eq!(AsyncWalConfig::paper_default().max_bytes, None);
         assert_eq!(AsyncWalConfig::paper_default().max_rotated_files, 0);
         assert_eq!(AsyncWalConfig::durable_wal().max_bytes, None);
         assert_eq!(AsyncWalConfig::durable_wal().max_rotated_files, 0);
+    }
+
+    #[test]
+    fn prepare_wal_recovers_rotated_shadow_segment_and_truncates_torn_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let wal_path = dir.path().join("shadow.wal");
+        let f100 = encode_shadow_frame(
+            100,
+            &ShadowJournalRecord::Heartbeat {
+                now: Mono::from_micros(100),
+            },
+        )
+        .unwrap();
+        let f101 = encode_shadow_frame(
+            101,
+            &ShadowJournalRecord::Heartbeat {
+                now: Mono::from_micros(200),
+            },
+        )
+        .unwrap();
+        let f102 = encode_shadow_frame(
+            102,
+            &ShadowJournalRecord::Heartbeat {
+                now: Mono::from_micros(300),
+            },
+        )
+        .unwrap();
+        let mut rotated_with_torn_tail = Vec::new();
+        rotated_with_torn_tail.extend_from_slice(&f100);
+        rotated_with_torn_tail.extend_from_slice(&f101);
+        rotated_with_torn_tail.extend_from_slice(&f102[..f102.len() / 2]);
+        fs::write(&wal_path, &rotated_with_torn_tail).unwrap();
+
+        let next_seq = prepare_wal(&wal_path).unwrap();
+        assert_eq!(next_seq, 102);
+        let truncated = fs::read(&wal_path).unwrap();
+        assert_eq!(truncated.len(), f100.len() + f101.len());
+
+        let mut corrupted = f100.clone();
+        corrupted[SHADOW_FRAME_HEADER_LEN] ^= 0x01;
+        fs::write(&wal_path, &corrupted).unwrap();
+        assert!(prepare_wal(&wal_path).is_err());
     }
 }
