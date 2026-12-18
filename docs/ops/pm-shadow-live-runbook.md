@@ -159,7 +159,7 @@ ExecStartPre=/usr/local/bin/parangsae-pm-shadow --check-preflight
 ExecStart=/usr/local/bin/parangsae-pm-shadow \
 	--mode shadow-readonly \
 	--symbols BTCUSDT,ETHUSDT,SOLUSDT \
-	--initial-usdt 20000 \
+	--initial-usdt 0 \
 	--heartbeat-file /var/lib/parangsae/run/heartbeat.epoch \
 	--wal-dir /var/lib/parangsae/wal \
 	--trace-dir /var/lib/parangsae/traces \
@@ -342,15 +342,15 @@ sudo systemctl enable --now parangsae-watchdog.timer
 
 ### Append-only WAL format and off-host backup
 
-Neither `PmShadowRunner` nor `PmCarryEngine::export_trace_jsonl` performs disk IO. `parangsae-pm-shadow` encodes `ShadowJournalRecord` entries into binary `PMS1` frames with `encode_shadow_frame`. Recorded variants are `MarketEvent`, `AccountReconciliation` (holding remote account, balance, and position snapshots plus clock), `Tick`, `Heartbeat`, and `OperatorReset`. Each frame holds `b"PMS1"`, `seq` (u64 LE), `payload_len` (u32 LE), JSON payload, 32-byte SHA-256, and `b"DONE"`. Maximum frame size is `1_048_576` bytes. `parangsae-pm-shadow` writes and calls `fsync` on `/var/lib/parangsae/wal/YYYY-MM-DD.wal`. Plain `jq` cannot read `.wal` files. Use `decode_shadow_frames` to decode and verify them.
+Neither `PmShadowRunner` nor `PmCarryEngine::export_trace_jsonl` performs disk IO. `parangsae-pm-shadow` encodes `ShadowJournalRecord` entries into binary `PMS1` frames with `encode_shadow_frame`. Recorded variants are `MarketEvent`, `AccountReconciliation` (holding remote account, balance, and position snapshots plus clock), `Tick`, `Heartbeat`, and `OperatorReset`. Each frame holds `b"PMS1"`, `seq` (u64 LE), `payload_len` (u32 LE), JSON payload, 32-byte SHA-256, and `b"DONE"`. Maximum frame size is `1_048_576` bytes. `parangsae-pm-shadow` writes rotating `16 MiB x 3` segments at `/var/lib/parangsae/wal/shadow.wal` (`.1`..`.3`). Plain `jq` cannot read `.wal` files. Use `decode_shadow_frames` to decode and verify them.
 
-`parangsae-pm-shadow` drains JSONL lines through `PmShadowRunner::drain_trace_jsonl` (which calls `PmCarryEngine::export_trace_jsonl` and clears the in-memory trace buffer) and writes those `PmTraceEvent` lines to `/var/lib/parangsae/traces/YYYY-MM-DD.jsonl` for TLC trace checking.
+`parangsae-pm-shadow` drains JSONL lines through `PmShadowRunner::drain_trace_jsonl` (which calls `PmCarryEngine::export_trace_jsonl` and clears the in-memory trace buffer) and writes rotating `16 MiB x 3` `PmTraceEvent` lines to `/var/lib/parangsae/traces/trace.jsonl` (`.1`..`.3`) for TLC trace checking.
 
 Run an hourly backup timer to copy rotated WAL segments, trace files, and daily SHA-256 manifests off-host. Use encrypted storage such as `borg` or `restic` on a secondary NAS or S3 bucket.
 
 ```bash
 # Daily integrity check and off-host snapshot (run from root cron or systemd timer)
-sha256sum /var/lib/parangsae/wal/*.wal /var/lib/parangsae/traces/*.jsonl \
+sha256sum /var/lib/parangsae/wal/shadow.wal* /var/lib/parangsae/traces/trace.jsonl* \
 	> /var/lib/parangsae/snapshots/wal-$(date -u +%Y%m%d).sha256
 # Sync /var/lib/parangsae/wal, /var/lib/parangsae/traces, and /var/lib/parangsae/snapshots
 # to the encrypted off-host repository.
@@ -362,7 +362,7 @@ After an unexpected crash, OOM kill, watchdog halt, or `ReconciliationMismatch`,
 
 1. Stop the daemon and confirm no duplicate process runs (`sudo systemctl stop parangsae-pm-shadow.service && pgrep -af parangsae || true`).
 2. Cancel all open orders on USD-M and Cross Margin (`DELETE /papi/v1/um/allOpenOrders` and `DELETE /papi/v1/margin/allOpenOrders` for every active symbol) and confirm zero resting orders remain. In an approved drill or Canary environment, run `/usr/local/bin/parangsae-pm-shadow --emergency-cancel-all --execute-cancel-all` with the environment file loaded. In passive read-only Shadow Live, omit `--execute-cancel-all` to verify dry-run output only.
-3. Verify WAL and trace integrity. Decode `/var/lib/parangsae/wal/*.wal` with `parangsae_execution::papi::decode_shadow_frames` to detect corrupted frames or truncated tails, and archive any torn final frame before replay. Validate `/var/lib/parangsae/traces/*.jsonl` with `jq -c . < file.jsonl >/dev/null`.
+3. Verify WAL and trace integrity. Decode `/var/lib/parangsae/wal/shadow.wal` with `parangsae_execution::papi::decode_shadow_frames` (or restart `parangsae-pm-shadow`, which validates every rotated segment and truncates torn tails on startup). Validate `/var/lib/parangsae/traces/trace.jsonl` with `jq -c . < /var/lib/parangsae/traces/trace.jsonl >/dev/null`.
 4. Fetch live `GET /papi/v1/account`, `GET /papi/v1/balance`, and `GET /papi/v1/um/positionRisk`, then run `reconcile_account` against the replayed `PmCarryLedger`.
 5. Resolve every mismatch before calling `operator_reset`.
    - If `reconcile_account` returns `ReconciliationVerdict::Mismatch`, inspect every `DriftReason` (`UsdtDrift`, `SpotQtyDrift`, `PerpShortQtyDrift`, `UniMmrDrift`, `AbnormalAccountStatus`, `UnexpectedRemotePosition`). Do not rebase local state until exchange fills, interest, and transfers account for every tick of drift.
