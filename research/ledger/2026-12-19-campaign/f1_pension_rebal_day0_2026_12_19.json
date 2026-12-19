@@ -1,0 +1,83 @@
+{
+  "strategy": "F1_PENSION_MONTH_END_REBAL",
+  "as_of_date": "2026-12-19",
+  "last_market_bar_date": "2026-12-18",
+  "generated_at_utc": "2026-12-19T14:23:24Z",
+  "forward_paper_day": 0,
+  "step_days": 0,
+  "equity_4bp": 1,
+  "equity_10bp": 1,
+  "equity_20bp": 1,
+  "rf_cum_equity": 1,
+  "spy_cum_equity": 1,
+  "target_weights": {
+    "IEF": 0,
+    "IWM": 0,
+    "MDY": 0,
+    "QQQ": 0,
+    "SPY": 0,
+    "TLT": 0
+  },
+  "gross_exposure": 0,
+  "cash_weight": 1,
+  "active_window": false,
+  "triggered": false,
+  "next_trading_day": "2026-12-21",
+  "td_to_month_end": 7,
+  "td_from_month_start": 15,
+  "rebal_month": 0,
+  "mtd_spread": 0.0014272764493244439,
+  "sigma_20d": 0.10263244086689738,
+  "signal_z": 0.013906679381965195,
+  "turnover": 0,
+  "turnover_4bp": 0,
+  "turnover_10bp": 0,
+  "turnover_20bp": 0,
+  "max_conserve_err": 0,
+  "book_4bp": {
+    "equity": 1,
+    "cash": 1,
+    "shares": {
+      "IEF": 0,
+      "IWM": 0,
+      "MDY": 0,
+      "QQQ": 0,
+      "SPY": 0,
+      "TLT": 0
+    }
+  },
+  "book_10bp": {
+    "equity": 1,
+    "cash": 1,
+    "shares": {
+      "IEF": 0,
+      "IWM": 0,
+      "MDY": 0,
+      "QQQ": 0,
+      "SPY": 0,
+      "TLT": 0
+    }
+  },
+  "book_20bp": {
+    "equity": 1,
+    "cash": 1,
+    "shares": {
+      "IEF": 0,
+      "IWM": 0,
+      "MDY": 0,
+      "QQQ": 0,
+      "SPY": 0,
+      "TLT": 0
+    }
+  },
+  "engine_source_sha256": {
+    "cmd/f1_pension_rebal/main.go": "2dc99f3927ac185044e04556cc0f3cf6fd057d0b6ca55786ea623a3965779e48",
+    "data.go": "e98f85b2c4e5d727763990181eb4a28bc1095759e720eb5a3cc05e77970a4ec1",
+    "engine.go": "2a950a50a51d2f53233d350d14737ce83faaf2922a43ecba04a1a5ca0a341b4e",
+    "engine_test.go": "23c1a3443c1a16e247e6fc8f61fd87a8412bb87acf6e8d322032fb108d7e1d60",
+    "nyse_calendar.go": "97772f76e840e8549c892cebb135aa207d8f391ef07a51ba347d1d33fd9c308e",
+    "signal.go": "43da88f6478810e492541d6db174fc0278f95364ccb7c285d9a1efc58e6f685a",
+    "types.go": "227d4b34ea3ff506f71b92923d7264db53271e13e3b4dcdb81cbe282660e3a4b"
+  },
+  "combined_source_sha256": "8590e493f6121b595c37ef4969e6721c0c5f58ed98418e9ff5c5a11954159f2d"
+}
