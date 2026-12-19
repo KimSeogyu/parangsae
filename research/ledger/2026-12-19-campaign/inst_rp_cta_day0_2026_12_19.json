@@ -1,0 +1,239 @@
+{
+  "as_of_date": "2026-12-19",
+  "last_market_bar_date": "2026-12-18",
+  "generated_at_utc": "2026-12-19T12:42:39Z",
+  "mode": "INST_RP_CTA",
+  "forward_paper_day": 0,
+  "etf_target_weights": {
+    "DBC": 0.06546106756118104,
+    "EEM": -0.0017380539138643863,
+    "EFA": -0.002124621322803437,
+    "GLD": 0.027039828141079005,
+    "IEF": 0.14127184194401946,
+    "QQQ": -0.002377628635498109,
+    "SPY": 0.051579136966758615,
+    "TLT": 0.0986408880202317,
+    "XLB": 0.04789241050934195,
+    "XLE": 0.04789241050934195,
+    "XLK": 0.04789241050934195
+  },
+  "shadow_target_weights": {
+    "DBC": 0.06546106756118104,
+    "EEM": -0.0017380539138643863,
+    "EFA": -0.002124621322803437,
+    "GLD": 0.027039828141079005,
+    "IEF": 0.14127184194401946,
+    "QQQ": -0.002377628635498109,
+    "SPY": 0.051579136966758615,
+    "TLT": 0.0986408880202317,
+    "XLB": 0.04789241050934195,
+    "XLE": 0.04789241050934195,
+    "XLK": 0.04789241050934195
+  },
+  "gross_exposure": 0.5339102980334616,
+  "net_exposure": 0.5214296902891297,
+  "tbill_cash_weight": 0.46608970196653843,
+  "tbill_proxy": "SGOV/SHV",
+  "max_single_etf_gross": 0.14127184194401946,
+  "sleeve_weights": {
+    "CTA_SYM_TREND": 0.42570249256484427,
+    "QM_12_1M_SECTOR": 0.15,
+    "RP_ERC": 0.4242975074351559
+  },
+  "sleeve_ewma_vols": {
+    "CTA_SYM_TREND": 0.03,
+    "QM_12_1M_SECTOR": 0.23933926614270995,
+    "RP_ERC": 0.06204881636946375
+  },
+  "rp_erc_weights": {
+    "DBC": 0.20022126937789234,
+    "GLD": 0.08208449051102373,
+    "IEF": 0.32801196144966777,
+    "SPY": 0.15601454280160856,
+    "TLT": 0.23366773585980768
+  },
+  "rp_erc_risk_contributions": {
+    "DBC": 0.19999999999987997,
+    "GLD": 0.19999999999988252,
+    "IEF": 0.20000000000030532,
+    "SPY": 0.19999999999997314,
+    "TLT": 0.19999999999995913
+  },
+  "rp_erc_target_budgets": {
+    "DBC": 0.2,
+    "GLD": 0.2,
+    "IEF": 0.2,
+    "SPY": 0.2,
+    "TLT": 0.2
+  },
+  "rp_erc_max_rc_err": 3.0531133177191805e-13,
+  "rp_erc_inflation_shock": false,
+  "cta_sym_weights": {
+    "DBC": -0.0390215918756685,
+    "EEM": -0.00426246041598641,
+    "EFA": -0.005210491006734644,
+    "GLD": -0.015500218234132342,
+    "IEF": 0.01953030466901053,
+    "QQQ": -0.00583097443749218,
+    "SPY": -0.029005266661996543,
+    "TLT": 0.009013607885706872
+  },
+  "cta_sym_decayed_signals": {
+    "DBC": -0.3523809523809523,
+    "EEM": -0.07142857142857142,
+    "EFA": -0.047619047619047616,
+    "GLD": -0.21428571428571427,
+    "IEF": 0.060317460317460284,
+    "QQQ": -0.1,
+    "SPY": -0.32857142857142857,
+    "TLT": 0.050793650793650766
+  },
+  "mdi_100d": 0.16722136132885204,
+  "qm_sector_weights": {
+    "XLB": 0.3333333333333333,
+    "XLE": 0.3333333333333333,
+    "XLK": 0.3333333333333333
+  },
+  "qm_sector_picks": [
+    {
+      "symbol": "XLE",
+      "ret_12_1m": 0.5924025814600917,
+      "rf_12_1m": 0.03419520367639972,
+      "excess_12_1m": 0.558207377783692,
+      "fip_smoothness": 0.17316017316017315,
+      "score": 0.10258053358616306,
+      "passed_rf_gate": true,
+      "weight": 0.3333333333333333
+    },
+    {
+      "symbol": "XLK",
+      "ret_12_1m": 0.26078376421807103,
+      "rf_12_1m": 0.03419520367639972,
+      "excess_12_1m": 0.2265885605416713,
+      "fip_smoothness": 0.16017316017316016,
+      "score": 0.04177055963666072,
+      "passed_rf_gate": true,
+      "weight": 0.3333333333333333
+    },
+    {
+      "symbol": "XLB",
+      "ret_12_1m": 0.20118710567989506,
+      "rf_12_1m": 0.03419520367639972,
+      "excess_12_1m": 0.16699190200349534,
+      "fip_smoothness": 0.05627705627705628,
+      "score": 0.011322218068565523,
+      "passed_rf_gate": true,
+      "weight": 0.3333333333333333
+    }
+  ],
+  "qm_cash_weight": 0,
+  "regime_4axis": {
+    "date": "2026-12-18",
+    "vol_state": "VOL_CRISIS",
+    "raw_vol_state": "VOL_ELEVATED",
+    "crisis_prob": 0.5028103189134999,
+    "hamilton_high_vol_prob": 0.9849212047255473,
+    "rv_20d": 0.3011945259510771,
+    "rv_120d": 0.1774474457236663,
+    "vol_ratio": 1.6973731277040667,
+    "vix": 17.389999389648438,
+    "vix3m": 20.290000915527344,
+    "vix_term_slope": 0.8570723807282029,
+    "trend_state": "TREND_DOWN",
+    "raw_trend_state": "CHOP_MR",
+    "spy_er_20d": 0.07327077653606565,
+    "spy_er_60d": 0.08727106540988289,
+    "spy_ret_20d": 0.019405084332425382,
+    "spy_ret_60d": -0.04877404792064255,
+    "spy_ret_120d": -0.02034950438598515,
+    "spy_dd_252d": -0.06331555206934147,
+    "btc_er_20d": 0.4459162766771235,
+    "btc_dd_252d": -0.5284932949699015,
+    "corr_state": "RISKOFF_CONVERGENCE",
+    "raw_corr_state": "RISKOFF_CONVERGENCE",
+    "corr_spy_tlt_60d": -0.3055777808488137,
+    "corr_spy_btc_60d": 0.5411541909681987,
+    "carry_state": "CARRY_COMPRESSED",
+    "raw_carry_state": "CARRY_COMPRESSED",
+    "carry_available": true,
+    "funding_7d_apr_pct": 3.470385238095238,
+    "funding_30d_apr_pct": 3.043029333333333,
+    "has_live_basis": true,
+    "avg_basis_bps": -1.7236358820963782,
+    "active_funding_symbols": 3,
+    "recommended_weights": {
+      "equity_trend": 0,
+      "bond_duration": 0.17849976553326666,
+      "gold_commodity": 0.21419971863992002,
+      "crypto_momentum": 0,
+      "crypto_carry": 0,
+      "cash_defensive": 0.6073005158268134
+    }
+  },
+  "structural_break_spy": {
+    "smt": 0.025974140254413663,
+    "qadf": -1.604065478296107,
+    "cadf": -1.5946628744831426,
+    "sadf": -1.5842467643563944
+  },
+  "risk_lens_multiplier": 0.6,
+  "vol_target_scalar": 1.5964136836447318,
+  "ex_ante_portfolio_vol": 0.05011232415482309,
+  "live_equity": 1,
+  "shadow_equity": 1,
+  "stop_and_restart_multiplier": 1,
+  "sar_state": {
+    "live_peak": 1,
+    "throttled": false,
+    "shadow_trough": 1,
+    "trigger_count": 0,
+    "restart_count": 0,
+    "throttled_days": 0
+  },
+  "carry_overlay": {
+    "carry_overlay_gate": false,
+    "binance_7d_funding_apr_pct": 4.1657971428571425,
+    "binance_30d_funding_apr_pct": 3.0966478333333325,
+    "rf_pct": 4.125,
+    "carry_spread_apr_pct": 0.04079714285714253,
+    "live_basis_bps": -1.7236358820963782,
+    "spread_gate_min_pct": 4,
+    "mixed_into_optimizer": false,
+    "per_symbol": [
+      {
+        "symbol": "BTCUSDT",
+        "funding_7d_apr_pct": 4.369467142857142,
+        "funding_30d_apr_pct": 3.6270293333333323,
+        "basis_bps": -3.8681817114299433,
+        "mark_price": 47074.89439855,
+        "index_price": 47093.11086957
+      },
+      {
+        "symbol": "ETHUSDT",
+        "funding_7d_apr_pct": 4.340006428571429,
+        "funding_30d_apr_pct": 3.163953833333332,
+        "basis_bps": 0.41114583765591556,
+        "mark_price": 1557.55566353,
+        "index_price": 1557.49162791
+      },
+      {
+        "symbol": "SOLUSDT",
+        "funding_7d_apr_pct": 3.787917857142857,
+        "funding_30d_apr_pct": 2.4989603333333332,
+        "basis_bps": -1.7138717725151074,
+        "mark_price": 60.16,
+        "index_price": 60.17031242
+      }
+    ]
+  },
+  "engine_source_sha256": {
+    "cmd/inst_rp_cta/main.go": "066d223e77874e936bcb30d460810150a54fb2614c27a427d6ba774946656b1e",
+    "data.go": "968f27ed94cc309e7ae5d5a34575196b90572f7b31fec2ce145a99713ceee087",
+    "engine.go": "459bbc811cb1503e0e6341dbd6bbdd6a34d144f3e9caf8266b49c202e8e4b9ee",
+    "engine_test.go": "1eae2d00a295dc0d35cb22262d7558f3c7f2127ac45feb202f5ff75204ec0715",
+    "math_stats.go": "677e3792fbd3a862cd5b4cebb93d8bb5d4d28dd6f62e9000203970271bbd23c1",
+    "sleeves.go": "2db03e9e6c9486f95d8562d52e02ceebf7c2762a12197b0970a5c20be7b7c2b3",
+    "types.go": "6fb603bcfeb786aa864137d3640d5c640219fc725637ac751de4a554208818e3"
+  },
+  "combined_source_sha256": "ac04f6187387d2b69f6f716ea3eb71fb82d070c65bb2a27349ca7a43e64dbd67"
+}
