@@ -166,9 +166,9 @@ fn bt069_t2_settlement_holds_proceeds_two_days() {
 #[test]
 fn bt070_cash_account_blocks_freeriding_on_unsettled_proceeds() {
     let bars = vec![
-        bar("SPY", "2024-01-02", 0, 100, 101, 99, 100, 1000),
-        bar("SPY", "2024-01-03", 1, 100, 101, 99, 100, 1000),
-        bar("SPY", "2024-01-04", 2, 100, 101, 99, 100, 1000),
+        bar("SPY", "2024-01-02", 0, [100, 101, 99, 100, 1000]),
+        bar("SPY", "2024-01-03", 1, [100, 101, 99, 100, 1000]),
+        bar("SPY", "2024-01-04", 2, [100, 101, 99, 100, 1000]),
     ];
     let store = MarketDataStore::build(vec![inst("SPY", "2020-01-01")], bars, false, false, true)
         .expect("store");

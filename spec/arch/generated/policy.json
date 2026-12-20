@@ -60,19 +60,11 @@
     ],
     [
       "parangsae-eval",
-      "parangsae-execution"
-    ],
-    [
-      "parangsae-eval",
       "parangsae-forward-ledger"
     ],
     [
       "parangsae-eval",
       "parangsae-pit"
-    ],
-    [
-      "parangsae-eval",
-      "parangsae-risk"
     ],
     [
       "parangsae-eval",
@@ -387,5 +379,5 @@
       "Ops/Release"
     ]
   ],
-  "spec_sha256": "2f40b41277fcb1b8893432cdeb4912ac045a7af5d3ce527b77a7b544bea65603"
+  "spec_sha256": "4f7f16c1ae569ac138bb1f344e279725798e19f2cf07337dfac9232e20a80fcc"
 }

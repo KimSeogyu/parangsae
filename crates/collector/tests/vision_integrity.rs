@@ -662,7 +662,7 @@ fn verify_ingest_symbol(
 ) -> Result<(), String> {
     let zip_bytes = verify_zip(csv)?;
     let digest = sha256_bytes(&zip_bytes);
-    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let hex = parangsae_core::hex_lower(&digest);
     let checksum = format!("{hex}  {file_name}\n").into_bytes();
     let key = format!("{prefix}{file_name}");
     let checksum_key = format!("{key}.CHECKSUM");
@@ -1481,7 +1481,7 @@ fn run_funding_ingest(
     let prefix = verify_prefix_for(symbol_name, VisionDataset::FundingRate, Cadence::Monthly)?;
     let zip_bytes = verify_zip(csv)?;
     let digest = sha256_bytes(&zip_bytes);
-    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let hex = parangsae_core::hex_lower(&digest);
     let checksum = format!("{hex}  {file_name}\n").into_bytes();
     let key = format!("{prefix}{file_name}");
     let checksum_key = format!("{key}.CHECKSUM");

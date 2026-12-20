@@ -7,8 +7,8 @@ use parangsae_pit::{AssetLifetime, PitError};
 #[test]
 fn bt001_monotonic_valid_series_builds() {
     let bars = vec![
-        bar("SPY", "2024-01-02", 0, 100, 102, 99, 101, 1000),
-        bar("SPY", "2024-01-03", 1, 101, 104, 100, 103, 1200),
+        bar("SPY", "2024-01-02", 0, [100, 102, 99, 101, 1000]),
+        bar("SPY", "2024-01-03", 1, [101, 104, 100, 103, 1200]),
     ];
     let store = MarketDataStore::build(vec![inst("SPY", "2020-01-01")], bars, false, false, true)
         .expect("valid store");
@@ -30,7 +30,7 @@ fn bt002_duplicate_instrument_rejected() {
 
 #[test]
 fn bt003_unknown_instrument_bar_rejected() {
-    let bars = vec![bar("QQQ", "2024-01-02", 0, 100, 102, 99, 101, 1000)];
+    let bars = vec![bar("QQQ", "2024-01-02", 0, [100, 102, 99, 101, 1000])];
     let err = MarketDataStore::build(vec![inst("SPY", "2020-01-01")], bars, false, false, true)
         .expect_err("unknown");
     assert!(matches!(err, BacktestError::UnknownInstrument(_)));
@@ -38,8 +38,8 @@ fn bt003_unknown_instrument_bar_rejected() {
 
 #[test]
 fn bt004_non_monotonic_timestamp_rejected() {
-    let b1 = bar("SPY", "2024-01-02", 1, 100, 102, 99, 101, 1000);
-    let b2 = bar("SPY", "2024-01-03", 1, 101, 104, 100, 103, 1200);
+    let b1 = bar("SPY", "2024-01-02", 1, [100, 102, 99, 101, 1000]);
+    let b2 = bar("SPY", "2024-01-03", 1, [101, 104, 100, 103, 1200]);
     let err = MarketDataStore::build(
         vec![inst("SPY", "2020-01-01")],
         vec![b1, b2],
@@ -53,8 +53,8 @@ fn bt004_non_monotonic_timestamp_rejected() {
 
 #[test]
 fn bt005_reversed_timestamp_rejected() {
-    let b1 = bar("SPY", "2024-01-02", 5, 100, 102, 99, 101, 1000);
-    let b2 = bar("SPY", "2024-01-03", 4, 101, 104, 100, 103, 1200);
+    let b1 = bar("SPY", "2024-01-02", 5, [100, 102, 99, 101, 1000]);
+    let b2 = bar("SPY", "2024-01-03", 4, [101, 104, 100, 103, 1200]);
     let err = MarketDataStore::build(
         vec![inst("SPY", "2020-01-01")],
         vec![b1, b2],
@@ -68,7 +68,7 @@ fn bt005_reversed_timestamp_rejected() {
 
 #[test]
 fn bt006_invalid_ohlc_high_below_open_rejected() {
-    let b = bar("SPY", "2024-01-02", 0, 105, 102, 99, 101, 1000);
+    let b = bar("SPY", "2024-01-02", 0, [105, 102, 99, 101, 1000]);
     let err = MarketDataStore::build(vec![inst("SPY", "2020-01-01")], vec![b], false, false, true)
         .expect_err("bad ohlc");
     assert_eq!(err, BacktestError::Pit(PitError::InvalidOhlc));
@@ -76,7 +76,7 @@ fn bt006_invalid_ohlc_high_below_open_rejected() {
 
 #[test]
 fn bt007_invalid_ohlc_low_above_close_rejected() {
-    let b = bar("SPY", "2024-01-02", 0, 100, 105, 99, 98, 1000);
+    let b = bar("SPY", "2024-01-02", 0, [100, 105, 99, 98, 1000]);
     let err = MarketDataStore::build(vec![inst("SPY", "2020-01-01")], vec![b], false, false, true)
         .expect_err("bad ohlc");
     assert_eq!(err, BacktestError::Pit(PitError::InvalidOhlc));
@@ -109,7 +109,7 @@ fn bt009_double_split_adjustment_refused() {
 
 #[test]
 fn bt010_pre_ipo_bar_refused() {
-    let b = bar("NEW", "2024-01-02", 0, 50, 51, 49, 50, 500);
+    let b = bar("NEW", "2024-01-02", 0, [50, 51, 49, 50, 500]);
     let err = MarketDataStore::build(vec![inst("NEW", "2024-02-01")], vec![b], false, false, true)
         .expect_err("pre ipo");
     assert_eq!(err, BacktestError::Pit(PitError::OutsideAssetLifetime));
@@ -122,7 +122,7 @@ fn bt011_post_delist_bar_refused() {
         ipo_date: d("2020-01-01"),
         delist_date: Some(d("2024-01-05")),
     };
-    let b = bar("OLD", "2024-01-06", 1, 10, 11, 9, 10, 100);
+    let b = bar("OLD", "2024-01-06", 1, [10, 11, 9, 10, 100]);
     let err =
         MarketDataStore::build(vec![cfg], vec![b], false, false, true).expect_err("post delist");
     assert_eq!(err, BacktestError::Pit(PitError::OutsideAssetLifetime));
@@ -131,9 +131,9 @@ fn bt011_post_delist_bar_refused() {
 #[test]
 fn bt012_sparse_multi_asset_calendar_union() {
     let bars = vec![
-        bar("AAA", "2024-01-02", 0, 100, 101, 99, 100, 1000),
-        bar("BBB", "2024-01-03", 1, 50, 51, 49, 50, 1000),
-        bar("AAA", "2024-01-04", 2, 101, 102, 100, 101, 1000),
+        bar("AAA", "2024-01-02", 0, [100, 101, 99, 100, 1000]),
+        bar("BBB", "2024-01-03", 1, [50, 51, 49, 50, 1000]),
+        bar("AAA", "2024-01-04", 2, [101, 102, 100, 101, 1000]),
     ];
     let store = MarketDataStore::build(
         vec![inst("AAA", "2020-01-01"), inst("BBB", "2020-01-01")],
@@ -168,8 +168,8 @@ fn bt013_holdout_fence_refuses_future_timestamp() {
 
 #[test]
 fn bt014_duplicate_bar_date_rejected() {
-    let b1 = bar("SPY", "2024-01-02", 0, 100, 102, 99, 101, 1000);
-    let b2 = bar("SPY", "2024-01-02", 1, 101, 103, 100, 102, 1000);
+    let b1 = bar("SPY", "2024-01-02", 0, [100, 102, 99, 101, 1000]);
+    let b2 = bar("SPY", "2024-01-02", 1, [101, 103, 100, 102, 1000]);
     let err = MarketDataStore::build(
         vec![inst("SPY", "2020-01-01")],
         vec![b1, b2],
@@ -183,7 +183,7 @@ fn bt014_duplicate_bar_date_rejected() {
 
 #[test]
 fn bt015_zero_volume_halted_bar_allowed_in_store() {
-    let mut b = bar("SPY", "2024-01-02", 0, 100, 100, 100, 100, 0);
+    let mut b = bar("SPY", "2024-01-02", 0, [100, 100, 100, 100, 0]);
     b.is_halted = true;
     let store =
         MarketDataStore::build(vec![inst("SPY", "2020-01-01")], vec![b], false, false, true)

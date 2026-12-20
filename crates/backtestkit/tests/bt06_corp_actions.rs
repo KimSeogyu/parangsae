@@ -12,9 +12,9 @@ use parangsae_sim::Cash;
 #[test]
 fn bt077_forward_split_2_for_1_preserves_equity() {
     let bars = vec![
-        bar("AAPL", "2024-01-02", 0, 200, 202, 198, 200, 1000),
-        bar("AAPL", "2024-01-03", 1, 200, 202, 198, 200, 1000),
-        bar("AAPL", "2024-01-04", 2, 100, 102, 99, 100, 2000),
+        bar("AAPL", "2024-01-02", 0, [200, 202, 198, 200, 1000]),
+        bar("AAPL", "2024-01-03", 1, [200, 202, 198, 200, 1000]),
+        bar("AAPL", "2024-01-04", 2, [100, 102, 99, 100, 2000]),
     ];
     let store = MarketDataStore::build(vec![inst("AAPL", "2020-01-01")], bars, false, false, true)
         .expect("store");
@@ -198,9 +198,9 @@ fn bt081_resting_gtc_limit_order_adjusted_on_split() {
 #[test]
 fn bt082_split_adjusted_resting_limit_fills_correctly_post_split() {
     let bars = vec![
-        bar("AAPL", "2024-01-02", 0, 100, 102, 99, 100, 1000),
-        bar("AAPL", "2024-01-03", 1, 100, 102, 99, 100, 1000),
-        bar("AAPL", "2024-01-04", 2, 50, 51, 48, 50, 2000),
+        bar("AAPL", "2024-01-02", 0, [100, 102, 99, 100, 1000]),
+        bar("AAPL", "2024-01-03", 1, [100, 102, 99, 100, 1000]),
+        bar("AAPL", "2024-01-04", 2, [50, 51, 48, 50, 2000]),
     ];
     let store = MarketDataStore::build(vec![inst("AAPL", "2020-01-01")], bars, false, false, true)
         .expect("store");
@@ -234,10 +234,10 @@ fn bt082_split_adjusted_resting_limit_fills_correctly_post_split() {
 #[test]
 fn bt083_long_cash_dividend_accrues_on_ex_date_settles_on_pay_date() {
     let bars = vec![
-        bar("SPY", "2024-01-02", 0, 100, 101, 99, 100, 1000),
-        bar("SPY", "2024-01-03", 1, 100, 101, 99, 100, 1000),
-        bar("SPY", "2024-01-04", 2, 98, 99, 97, 98, 1000),
-        bar("SPY", "2024-01-05", 3, 98, 99, 97, 98, 1000),
+        bar("SPY", "2024-01-02", 0, [100, 101, 99, 100, 1000]),
+        bar("SPY", "2024-01-03", 1, [100, 101, 99, 100, 1000]),
+        bar("SPY", "2024-01-04", 2, [98, 99, 97, 98, 1000]),
+        bar("SPY", "2024-01-05", 3, [98, 99, 97, 98, 1000]),
     ];
     let store = MarketDataStore::build(vec![inst("SPY", "2020-01-01")], bars, false, false, true)
         .expect("store");
@@ -310,9 +310,9 @@ fn bt084_short_cash_dividend_debits_cash() {
 #[test]
 fn bt085_normal_delisting_liquidates_at_terminal_price_and_cancels_orders() {
     let bars = vec![
-        bar("DEL", "2024-01-02", 0, 50, 52, 49, 50, 1000),
-        bar("DEL", "2024-01-03", 1, 50, 52, 49, 50, 1000),
-        bar("DEL", "2024-01-04", 2, 50, 52, 49, 50, 1000),
+        bar("DEL", "2024-01-02", 0, [50, 52, 49, 50, 1000]),
+        bar("DEL", "2024-01-03", 1, [50, 52, 49, 50, 1000]),
+        bar("DEL", "2024-01-04", 2, [50, 52, 49, 50, 1000]),
     ];
     let store = MarketDataStore::build(vec![inst("DEL", "2020-01-01")], bars, false, false, true)
         .expect("store");
@@ -401,8 +401,8 @@ fn bt086_bankruptcy_delisting_wipes_position_to_zero() {
 #[test]
 fn bt087_post_delist_new_order_rejected() {
     let bars = vec![
-        bar("DEL", "2024-01-02", 0, 50, 51, 49, 50, 1000),
-        bar("DEL", "2024-01-03", 1, 50, 51, 49, 50, 1000),
+        bar("DEL", "2024-01-02", 0, [50, 51, 49, 50, 1000]),
+        bar("DEL", "2024-01-03", 1, [50, 51, 49, 50, 1000]),
     ];
     let store = MarketDataStore::build(vec![inst("DEL", "2020-01-01")], bars, false, false, true)
         .expect("store");

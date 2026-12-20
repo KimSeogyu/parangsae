@@ -2,7 +2,12 @@
 //! The library crates deny `clippy::float_arithmetic`; this integration test validates
 //! them against independent f64 math across realistic, adversarial, and boundary inputs.
 
-use parangsae_backtest::{max_drawdown, sharpe_ticks};
+use parangsae_backtest::{
+    deflated_sharpe, max_drawdown, sharpe_of_return_ticks, sharpe_ticks, skew_kurt,
+};
+use parangsae_eval::{
+    annualized_sharpe, dsr as eval_dsr, return_ticks_to_f64, sample_skew_kurtosis,
+};
 use parangsae_sim::{Cash, SimError};
 
 const SCALE: f64 = 100_000_000.0;
@@ -139,5 +144,66 @@ fn sharpe_ticks_returns_none_for_constant_or_singleton_equity() {
     assert_eq!(
         sharpe_ticks(&[100 * unit, 100 * unit, 100 * unit, 100 * unit]).unwrap(),
         (None, None)
+    );
+}
+
+#[test]
+fn backtest_integer_stats_match_eval_f64_parity() {
+    let returns_ticks: Vec<i64> = (0..120i64)
+        .map(|i| match i % 11 {
+            0 => -180_000,
+            3 | 7 => 260_000,
+            5 => 0,
+            _ => 95_000 + (i % 5) * 15_000,
+        })
+        .collect();
+    let returns_f64 = return_ticks_to_f64(&returns_ticks);
+
+    let (int_daily, int_ann) = sharpe_of_return_ticks(&returns_ticks).unwrap();
+    let sr_daily_int = int_daily.unwrap().ticks() as f64 / SCALE;
+    let sr_ann_int = int_ann.unwrap().ticks() as f64 / SCALE;
+    let sr_ann_f64 = annualized_sharpe(&returns_f64, 0.0, 365.0);
+    assert!(
+        (sr_ann_int - sr_ann_f64).abs() <= 5e-3,
+        "sharpe parity: int={sr_ann_int} f64={sr_ann_f64}"
+    );
+
+    let (skew_t, kurt_t) = skew_kurt(&returns_ticks).unwrap().unwrap();
+    let skew_int = skew_t as f64 / SCALE;
+    let kurt_int = kurt_t as f64 / SCALE;
+    let (skew_f64, kurt_f64) = sample_skew_kurtosis(&returns_f64);
+    assert!(
+        (skew_int - skew_f64).abs() <= 1e-4,
+        "skew parity: int={skew_int} f64={skew_f64}"
+    );
+    assert!(
+        (kurt_int - kurt_f64).abs() <= 1e-4,
+        "kurt parity: int={kurt_int} f64={kurt_f64}"
+    );
+
+    // Cross-trial variance = 0.25 annual^2 (matches 0.25 / 365 daily^2).
+    let var_ann_ticks = 25_000_000i64;
+    let dsr_int = deflated_sharpe(
+        int_ann.unwrap().ticks(),
+        20,
+        var_ann_ticks,
+        returns_ticks.len() as u64,
+        skew_t,
+        kurt_t,
+    )
+    .unwrap()
+    .unwrap() as f64
+        / SCALE;
+    let dsr_f64 = eval_dsr(
+        sr_daily_int,
+        0.25 / 365.0,
+        returns_ticks.len(),
+        20,
+        skew_f64,
+        kurt_f64,
+    );
+    assert!(
+        (dsr_int - dsr_f64).abs() <= 5e-2,
+        "dsr parity: int={dsr_int} f64={dsr_f64}"
     );
 }

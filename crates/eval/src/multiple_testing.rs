@@ -1,6 +1,6 @@
 //! Multiple-testing defenses: PSR, DSR, Benjamini-Hochberg FDR, CSCV PBO, and CPCV.
 
-use crate::metrics::{annualized_sharpe, sample_mean, sample_variance};
+use crate::metrics::{annualized_sharpe, sample_mean};
 
 const EULER_GAMMA: f64 = 0.577_215_664_901_532_9;
 const SQRT_2: f64 = std::f64::consts::SQRT_2;
@@ -40,18 +40,21 @@ pub fn norm_inv_cdf(p: f64) -> f64 {
     0.5 * (lo + hi)
 }
 
-/// Sample skewness and raw (non-excess) kurtosis (`normal -> skew=0, kurt=3`).
+/// Skewness and raw (non-excess) kurtosis (`normal -> skew=0, kurt=3`).
+///
+/// Uses consistent plug-in central moments `m_k / m_2^(k/2)` matching
+/// Bailey & Lopez de Prado's PSR/DSR formula and `parangsae_backtest::skew_kurt`.
 pub fn sample_skew_kurtosis(xs: &[f64]) -> (f64, f64) {
     if xs.len() < 4 {
         return (0.0, 3.0);
     }
     let m = sample_mean(xs);
-    let v = sample_variance(xs);
-    if !v.is_finite() || v <= 0.0 {
+    let n = xs.len() as f64;
+    let m2 = xs.iter().map(|&x| (x - m) * (x - m)).sum::<f64>() / n;
+    if !m2.is_finite() || m2 <= 0.0 {
         return (0.0, 3.0);
     }
-    let sd = v.sqrt();
-    let n = xs.len() as f64;
+    let sd = m2.sqrt();
     let mut m3 = 0.0;
     let mut m4 = 0.0;
     for &x in xs {

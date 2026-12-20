@@ -184,9 +184,9 @@ fn bt096_risk_reducing_order_allowed_even_under_margin_stress() {
 #[test]
 fn bt097_reg_t_maintenance_margin_call_triggers_forced_liquidation() {
     let bars = vec![
-        bar("SPY", "2024-01-02", 0, 100, 101, 99, 100, 1000),
-        bar("SPY", "2024-01-03", 1, 100, 101, 99, 100, 1000),
-        bar("SPY", "2024-01-04", 2, 100, 100, 40, 40, 1000), // crashes -60% -> maintenance breach
+        bar("SPY", "2024-01-02", 0, [100, 101, 99, 100, 1000]),
+        bar("SPY", "2024-01-03", 1, [100, 101, 99, 100, 1000]),
+        bar("SPY", "2024-01-04", 2, [100, 100, 40, 40, 1000]), // crashes -60% -> maintenance breach
     ];
     let store = MarketDataStore::build(vec![inst("SPY", "2020-01-01")], bars, false, false, true)
         .expect("store");
@@ -234,9 +234,9 @@ fn bt098_maintenance_margin_compliant_check() {
 #[test]
 fn bt099_end_to_end_htb_short_engine_blocks_open_allows_cover() {
     let bars = vec![
-        bar("HTB", "2024-01-02", 0, 100, 101, 99, 100, 1000),
-        bar("HTB", "2024-01-03", 1, 100, 101, 99, 100, 1000),
-        bar("HTB", "2024-01-04", 2, 100, 101, 99, 100, 1000),
+        bar("HTB", "2024-01-02", 0, [100, 101, 99, 100, 1000]),
+        bar("HTB", "2024-01-03", 1, [100, 101, 99, 100, 1000]),
+        bar("HTB", "2024-01-04", 2, [100, 101, 99, 100, 1000]),
     ];
     let mut htb = inst("HTB", "2020-01-01");
     htb.is_htb = true;

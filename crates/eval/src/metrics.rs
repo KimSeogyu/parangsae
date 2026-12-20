@@ -107,6 +107,20 @@ pub fn time_under_water_days(returns: &[f64]) -> usize {
     worst
 }
 
+fn compound_equity(returns: &[f64]) -> f64 {
+    returns
+        .iter()
+        .try_fold(1.0, |eq, &r| {
+            let next = eq * (1.0 + r);
+            if next <= 0.0 {
+                None
+            } else {
+                Some(next)
+            }
+        })
+        .unwrap_or(0.0)
+}
+
 /// Calmar ratio = CAGR / MDD.
 pub fn calmar_ratio(returns: &[f64], annual_factor: f64) -> f64 {
     if returns.is_empty() || annual_factor <= 0.0 {
@@ -116,12 +130,9 @@ pub fn calmar_ratio(returns: &[f64], annual_factor: f64) -> f64 {
     if !mdd.is_finite() || mdd <= 0.0 {
         return f64::NAN;
     }
-    let mut eq = 1.0;
-    for &r in returns {
-        eq *= 1.0 + r;
-        if eq <= 0.0 {
-            return f64::NEG_INFINITY;
-        }
+    let eq = compound_equity(returns);
+    if eq <= 0.0 {
+        return f64::NEG_INFINITY;
     }
     let years = (returns.len() as f64) / annual_factor;
     if years <= 0.0 {
@@ -195,11 +206,7 @@ pub fn daily_vs_monthly_sr_ratio(returns: &[f64], block_len: usize) -> f64 {
     let sr_d = annualized_sharpe(returns, 0.0, 252.0);
     let mut monthly = Vec::with_capacity(returns.len() / block_len);
     for chunk in returns.chunks_exact(block_len) {
-        let mut eq = 1.0;
-        for &r in chunk {
-            eq *= 1.0 + r;
-        }
-        monthly.push(eq - 1.0);
+        monthly.push(compound_equity(chunk) - 1.0);
     }
     let sr_m = annualized_sharpe(&monthly, 0.0, 252.0 / (block_len as f64));
     if !sr_d.is_finite() || !sr_m.is_finite() || sr_m.abs() < 1e-12 {

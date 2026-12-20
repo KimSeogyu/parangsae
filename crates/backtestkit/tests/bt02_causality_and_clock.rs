@@ -61,11 +61,11 @@ impl Strategy for MomentumCausalStrategy {
 
 fn sample_bars() -> Vec<MarketBar> {
     vec![
-        bar("SPY", "2024-01-02", 0, 100, 102, 99, 100, 1000),
-        bar("SPY", "2024-01-03", 1, 101, 105, 100, 104, 1000),
-        bar("SPY", "2024-01-04", 2, 104, 108, 103, 107, 1000),
-        bar("SPY", "2024-01-05", 3, 107, 107, 101, 102, 1000),
-        bar("SPY", "2024-01-08", 6, 102, 104, 98, 99, 1000),
+        bar("SPY", "2024-01-02", 0, [100, 102, 99, 100, 1000]),
+        bar("SPY", "2024-01-03", 1, [101, 105, 100, 104, 1000]),
+        bar("SPY", "2024-01-04", 2, [104, 108, 103, 107, 1000]),
+        bar("SPY", "2024-01-05", 3, [107, 107, 101, 102, 1000]),
+        bar("SPY", "2024-01-08", 6, [102, 104, 98, 99, 1000]),
     ]
 }
 
@@ -152,8 +152,8 @@ fn bt018_prefix_truncation_invariance() {
 fn bt019_future_mutation_invariance() {
     let base_bars = sample_bars();
     let mut mut_bars = base_bars.clone();
-    mut_bars[3] = bar("SPY", "2024-01-05", 3, 500, 900, 400, 800, 9999);
-    mut_bars[4] = bar("SPY", "2024-01-08", 6, 800, 950, 750, 900, 9999);
+    mut_bars[3] = bar("SPY", "2024-01-05", 3, [500, 900, 400, 800, 9999]);
+    mut_bars[4] = bar("SPY", "2024-01-08", 6, [800, 950, 750, 900, 9999]);
     let base = MarketDataStore::build(
         vec![inst("SPY", "2020-01-01")],
         base_bars,
@@ -306,9 +306,9 @@ fn bt023_deterministic_bit_exact_replay() {
 #[test]
 fn bt024_sparse_bar_leaves_working_order_resting() {
     let bars = vec![
-        bar("AAA", "2024-01-02", 0, 100, 101, 99, 100, 1000),
-        bar("BBB", "2024-01-03", 1, 50, 51, 49, 50, 1000),
-        bar("AAA", "2024-01-04", 2, 102, 103, 101, 102, 1000),
+        bar("AAA", "2024-01-02", 0, [100, 101, 99, 100, 1000]),
+        bar("BBB", "2024-01-03", 1, [50, 51, 49, 50, 1000]),
+        bar("AAA", "2024-01-04", 2, [102, 103, 101, 102, 1000]),
     ];
     let store = MarketDataStore::build(
         vec![inst("AAA", "2020-01-01"), inst("BBB", "2020-01-01")],
