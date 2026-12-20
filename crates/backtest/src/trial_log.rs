@@ -41,14 +41,14 @@ impl std::fmt::Display for TrialError {
 impl std::error::Error for TrialError {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum TrialRoleKind {
+pub enum TrialRoleKind {
     TrainingCandidate,
     ContinuousPolicy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct TrialRoleMetadata {
+pub struct TrialRoleMetadata {
     pub role_kind: TrialRoleKind,
     pub semantic_role: String,
     pub scenario: String,
@@ -92,7 +92,7 @@ enum Line {
     },
 }
 
-pub(crate) struct StartRecord<'a> {
+pub struct StartRecord<'a> {
     pub run_id: &'a str,
     pub trial_id: &'a str,
     pub config_id: &'a str,
@@ -121,7 +121,7 @@ pub fn trial_id(config_id: &str, pinned_root: &str, attempt: u64) -> String {
 
 /// Distinct `run_id` values across all lifecycle rows plus legacy `exploratory` rows,
 /// validated in a single pass.
-pub(crate) fn distinct_run_and_legacy_count(path: &Path) -> Result<u64, TrialError> {
+pub fn distinct_run_and_legacy_count(path: &Path) -> Result<u64, TrialError> {
     let text = read_text(path)?;
     let mut run_ids = BTreeSet::new();
     let mut legacy = 0u64;
@@ -174,18 +174,18 @@ pub fn finish_trial(path: &Path, run_id: &str, metrics_digest: &str) -> Result<(
     TrialLog::new(path).finish(run_id, metrics_digest)
 }
 
-pub(crate) struct TrialLog {
+pub struct TrialLog {
     path: PathBuf,
 }
 
 impl TrialLog {
-    pub(crate) fn new(path: &Path) -> Self {
+    pub fn new(path: &Path) -> Self {
         Self {
             path: path.to_path_buf(),
         }
     }
 
-    pub(crate) fn begin(&self, start: StartRecord<'_>) -> Result<(), TrialError> {
+    pub fn begin(&self, start: StartRecord<'_>) -> Result<(), TrialError> {
         if start.run_id.is_empty() {
             return Err(TrialError::Io("empty run_id".to_owned()));
         }
@@ -212,7 +212,7 @@ impl TrialLog {
         )
     }
 
-    pub(crate) fn finish(&self, run_id: &str, metrics_digest: &str) -> Result<(), TrialError> {
+    pub fn finish(&self, run_id: &str, metrics_digest: &str) -> Result<(), TrialError> {
         self.terminal(Line::Finished {
             run_id: run_id.to_owned(),
             metrics_digest: metrics_digest.to_owned(),
@@ -220,7 +220,7 @@ impl TrialLog {
         })
     }
 
-    pub(crate) fn abort(&self, run_id: &str, reason: &str) -> Result<(), TrialError> {
+    pub fn abort(&self, run_id: &str, reason: &str) -> Result<(), TrialError> {
         self.terminal(Line::Aborted {
             run_id: run_id.to_owned(),
             reason: reason.to_owned(),

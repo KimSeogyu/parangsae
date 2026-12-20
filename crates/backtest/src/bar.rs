@@ -15,21 +15,6 @@ pub struct MarkAbsence {
     pub known_source_absence: bool,
 }
 
-impl MarkAbsence {
-    /// Inclusive minute count if `first_open..=last_open` is a valid non-negative 1m grid span.
-    pub(crate) fn validated_minutes(&self) -> Result<i64, ()> {
-        let span = self
-            .last_open
-            .micros()
-            .checked_sub(self.first_open.micros())
-            .ok_or(())?;
-        if span < 0 || span % ONE_MINUTE_US != 0 {
-            return Err(());
-        }
-        (span / ONE_MINUTE_US).checked_add(1).ok_or(())
-    }
-}
-
 /// A funding settlement timestamp. `interval_hours` is the declared grid, 8 for USD-M BTCUSDT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FundingStamp {

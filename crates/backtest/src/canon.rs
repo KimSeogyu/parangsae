@@ -41,7 +41,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex_encode(&sha256_bytes(bytes))
 }
 
-pub(crate) fn sha256_file(path: &Path) -> io::Result<String> {
+pub fn sha256_file(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];

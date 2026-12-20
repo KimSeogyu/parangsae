@@ -34,11 +34,9 @@ Modules == {
   "parangsae-execution",
   "parangsae-forward-ledger",
   "parangsae-pit",
-  "parangsae-regime",
   "parangsae-risk",
   "parangsae-signals",
   "parangsae-sim",
-  "parangsae-strategies",
   "sgd-symbolic-factwriteenvelope-281ebc3217c8",
   "xtask"
 }
@@ -62,11 +60,8 @@ FloatAllowed == {"parangsae-eval", "parangsae-signals"}
 AllowedDependencies == {
   <<"parangsae-backtest", "parangsae-core">>,
   <<"parangsae-backtest", "parangsae-execution">>,
-  <<"parangsae-backtest", "parangsae-regime">>,
   <<"parangsae-backtest", "parangsae-risk">>,
-  <<"parangsae-backtest", "parangsae-signals">>,
   <<"parangsae-backtest", "parangsae-sim">>,
-  <<"parangsae-backtest", "parangsae-strategies">>,
   <<"parangsae-backtestkit", "parangsae-core">>,
   <<"parangsae-backtestkit", "parangsae-pit">>,
   <<"parangsae-backtestkit", "parangsae-sim">>,
@@ -78,23 +73,16 @@ AllowedDependencies == {
   <<"parangsae-eval", "parangsae-execution">>,
   <<"parangsae-eval", "parangsae-forward-ledger">>,
   <<"parangsae-eval", "parangsae-pit">>,
-  <<"parangsae-eval", "parangsae-regime">>,
   <<"parangsae-eval", "parangsae-risk">>,
-  <<"parangsae-eval", "parangsae-signals">>,
   <<"parangsae-eval", "parangsae-sim">>,
-  <<"parangsae-eval", "parangsae-strategies">>,
   <<"parangsae-execution", "parangsae-core">>,
   <<"parangsae-execution", "parangsae-risk">>,
   <<"parangsae-execution", "parangsae-sim">>,
   <<"parangsae-forward-ledger", "parangsae-core">>,
   <<"parangsae-pit", "parangsae-core">>,
-  <<"parangsae-regime", "parangsae-core">>,
   <<"parangsae-risk", "parangsae-core">>,
   <<"parangsae-signals", "parangsae-core">>,
-  <<"parangsae-sim", "parangsae-core">>,
-  <<"parangsae-strategies", "parangsae-core">>,
-  <<"parangsae-strategies", "parangsae-regime">>,
-  <<"parangsae-strategies", "parangsae-signals">>
+  <<"parangsae-sim", "parangsae-core">>
 }
 
 AllowedStateWriters == {

@@ -4,7 +4,7 @@ use parangsae_core::{Ratio, SCALE};
 use parangsae_sim::{round_against_trader, Cash, SimError};
 
 /// Half-even division. Ties resolve to the even quotient.
-pub(crate) fn div_half_even(num: i128, den: i128) -> Result<i128, SimError> {
+pub fn div_half_even(num: i128, den: i128) -> Result<i128, SimError> {
     if den <= 0 {
         return Err(SimError::Overflow);
     }
@@ -63,9 +63,7 @@ pub fn sharpe_ticks(levels_ticks: &[i64]) -> Result<(Option<Ratio>, Option<Ratio
 }
 
 /// Sharpe of returns already in `10^8` ticks. The sums are [`sharpe_ticks`].
-pub(crate) fn sharpe_of_return_ticks(
-    returns: &[i64],
-) -> Result<(Option<Ratio>, Option<Ratio>), SimError> {
+pub fn sharpe_of_return_ticks(returns: &[i64]) -> Result<(Option<Ratio>, Option<Ratio>), SimError> {
     sharpe_of_return_ticks_with_factor(returns, 365)
 }
 
@@ -120,7 +118,7 @@ fn sharpe_of_returns_with_factor(
 }
 
 /// `trunc((next - prev) * 1e8 / prev)` for a positive base level.
-pub(crate) fn daily_return_tick(prev: i64, next: i64) -> Result<i64, SimError> {
+pub fn daily_return_tick(prev: i64, next: i64) -> Result<i64, SimError> {
     if prev <= 0 {
         return Err(SimError::Negative);
     }
@@ -131,7 +129,7 @@ pub(crate) fn daily_return_tick(prev: i64, next: i64) -> Result<i64, SimError> {
 }
 
 /// Consecutive daily returns in `10^8` ticks for positive levels.
-pub(crate) fn daily_returns_i64(levels: &[i64]) -> Result<Vec<i64>, SimError> {
+pub fn daily_returns_i64(levels: &[i64]) -> Result<Vec<i64>, SimError> {
     let mut out = Vec::with_capacity(levels.len().saturating_sub(1));
     for pair in levels.windows(2) {
         out.push(daily_return_tick(pair[0], pair[1])?);

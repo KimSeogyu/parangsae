@@ -1443,11 +1443,8 @@ dependencies = [
  "cucumber",
  "parangsae-core",
  "parangsae-execution",
- "parangsae-regime",
  "parangsae-risk",
- "parangsae-signals",
  "parangsae-sim",
- "parangsae-strategies",
  "parquet",
  "proptest",
  "serde",
@@ -1455,7 +1452,6 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
- "zip",
 ]
 
 [[package]]
@@ -1509,14 +1505,9 @@ dependencies = [
  "parangsae-backtest",
  "parangsae-backtestkit",
  "parangsae-core",
- "parangsae-execution",
  "parangsae-forward-ledger",
  "parangsae-pit",
- "parangsae-regime",
- "parangsae-risk",
- "parangsae-signals",
  "parangsae-sim",
- "parangsae-strategies",
  "serde",
  "tempfile",
 ]
@@ -1556,14 +1547,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "parangsae-regime"
-version = "0.0.0"
-dependencies = [
- "parangsae-core",
- "proptest",
-]
-
-[[package]]
 name = "parangsae-risk"
 version = "0.0.0"
 dependencies = [
@@ -1589,16 +1572,6 @@ name = "parangsae-sim"
 version = "0.0.0"
 dependencies = [
  "parangsae-core",
- "proptest",
-]
-
-[[package]]
-name = "parangsae-strategies"
-version = "0.0.0"
-dependencies = [
- "parangsae-core",
- "parangsae-regime",
- "parangsae-signals",
  "proptest",
 ]
 

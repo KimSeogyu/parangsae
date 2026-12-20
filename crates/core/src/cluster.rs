@@ -5,8 +5,6 @@
 
 use std::fmt;
 
-use crate::tradfi_session::TradFiSchedule;
-
 /// Economic cluster classification for multi-asset instruments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AssetCluster {
@@ -28,16 +26,7 @@ impl AssetCluster {
         Self::BroadIndex,
     ];
 
-    /// Default trading session schedule for instruments in this cluster.
-    pub const fn default_schedule(self) -> TradFiSchedule {
-        match self {
-            Self::PreciousMetals | Self::Energy => TradFiSchedule::MetalsCommodities24x5,
-            Self::UsEquityBeta | Self::CryptoProxy | Self::BroadIndex | Self::LeveragedEtf => {
-                TradFiSchedule::UsEquityEtf
-            }
-        }
-    }
-
+    /// Default trading session schedule check helpers.
     pub const fn is_metals_or_energy(self) -> bool {
         matches!(self, Self::PreciousMetals | Self::Energy)
     }
