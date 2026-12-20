@@ -1459,6 +1459,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "parangsae-backtestkit"
+version = "0.0.0"
+dependencies = [
+ "parangsae-core",
+ "parangsae-pit",
+ "parangsae-sim",
+ "proptest",
+]
+
+[[package]]
 name = "parangsae-collector"
 version = "0.0.0"
 dependencies = [

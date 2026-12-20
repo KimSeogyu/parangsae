@@ -1,0 +1,22 @@
+[package]
+name = "parangsae-backtestkit"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Pure fixed-point multi-asset backtest kernel surpassing NautilusTrader, Zipline, and LEAN. Zero effects and zero floating-point math."
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+float_arithmetic = "deny"
+cast_precision_loss = "deny"
+
+[dependencies]
+parangsae-core = { path = "../core" }
+parangsae-pit = { path = "../pit" }
+parangsae-sim = { path = "../sim" }
+
+[dev-dependencies]
+proptest = "1.6"

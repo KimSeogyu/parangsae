@@ -15,6 +15,7 @@ members = [
     "crates/risk",
     "crates/sim",
     "crates/backtest",
+    "crates/backtestkit",
     "crates/eval",
     "crates/forward-ledger",
     "crates/paper-runners",

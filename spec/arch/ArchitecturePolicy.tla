@@ -27,6 +27,7 @@ EXTENDS FiniteSets
 
 Modules == {
   "parangsae-backtest",
+  "parangsae-backtestkit",
   "parangsae-collector",
   "parangsae-core",
   "parangsae-eval",
@@ -67,6 +68,9 @@ AllowedDependencies == {
   <<"parangsae-backtest", "parangsae-signals">>,
   <<"parangsae-backtest", "parangsae-sim">>,
   <<"parangsae-backtest", "parangsae-strategies">>,
+  <<"parangsae-backtestkit", "parangsae-core">>,
+  <<"parangsae-backtestkit", "parangsae-pit">>,
+  <<"parangsae-backtestkit", "parangsae-sim">>,
   <<"parangsae-collector", "parangsae-core">>,
   <<"parangsae-collector", "sgd-symbolic-factwriteenvelope-281ebc3217c8">>,
   <<"parangsae-eval", "parangsae-backtest">>,
@@ -146,6 +150,7 @@ PathOwners == {
   <<"Cargo.toml", "Ops/Release">>,
   <<"README.md", "Ops/Release">>,
   <<"crates/backtest/**", "Backtest Builder">>,
+  <<"crates/backtestkit/**", "Backtest Builder">>,
   <<"crates/collector/**", "Data Engineer">>,
   <<"crates/core/**", "Data Engineer">>,
   <<"crates/eval/**", "Quant Researcher">>,
