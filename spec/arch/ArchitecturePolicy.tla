@@ -1,170 +1,143 @@
 --------------------------- MODULE ArchitecturePolicy ---------------------------
-\* Architecture policy for this workspace. This file is the only normative copy.
-\*
-\* The finite model checks set well-formedness: every referenced module is in
-\* Modules, no dependency is a self-edge, each Type.field has one writer, each
-\* capability and effect is in its vocabulary, FloatAllowed is a subset of
-\* Modules, and each path owner is in Owners. It does not prove that Rust
-\* matches a behavioral spec. Generated transition guards are follow-up M1.
-\* There is no liveness property. The clock toggles so TLC deadlock checking
-\* stays enabled; the clock is not policy state.
-\*
-\* Encoded so the current tree passes, and recorded here because they are not
-\* the intent:
-\* parangsae-backtest is allowed process because tests/paper_input_admission.rs
-\* spawns commands. It does not submit an order.
-\* parangsae-execution is not allowed net or process. It is allowed env because
-\* tests read PROPTEST_CASES with std::env::var. That read is not an order path.
-\* The scanner still sees it.
-\* parangsae-core, parangsae-signals, and parangsae-backtest have zero net
-\* effect. parangsae-backtest is outside FloatAllowed; floating-point research
-\* evaluation lives in parangsae-eval.
-\* Writers are the sim ledger money fields. network_order_submit has no Rust
-\* definition yet; the paper lifecycle does not call it. holdout_read is a
-\* window check in the backtest batch, not a tape-loader function.
+\* Architecture policy for the Go parangsae modular monolith.
+\* This file is the single normative source parsed by internal/archcheck and checked by TLC.
 
 EXTENDS FiniteSets
 
 Modules == {
-  "parangsae-backtest",
-  "parangsae-backtestkit",
-  "parangsae-collector",
-  "parangsae-core",
-  "parangsae-eval",
-  "parangsae-execution",
-  "parangsae-forward-ledger",
-  "parangsae-pit",
-  "parangsae-risk",
-  "parangsae-signals",
-  "parangsae-sim",
-  "xtask"
-}
-
-Owners == {
-  "Backtest Builder",
-  "Data Engineer",
-  "Execution Builder",
-  "Ops/Release",
-  "Quant Researcher",
-  "Risk/Portfolio",
-  "Signal Builder"
+  "internal/fixed",
+  "internal/timeline",
+  "internal/instrument",
+  "internal/pit",
+  "internal/event",
+  "internal/ledger",
+  "internal/execution",
+  "internal/engine",
+  "internal/court",
+  "internal/eval",
+  "internal/sleeves",
+  "internal/forward",
+  "internal/ingest",
+  "internal/broker",
+  "internal/archcheck",
+  "cmd"
 }
 
 Effects == {"env", "fs_write", "net", "process"}
 
-Capabilities == {"holdout_read", "network_order_submit"}
+Capabilities == {"holdout_read", "live_order_submit"}
 
-FloatAllowed == {"parangsae-eval", "parangsae-signals"}
+FloatAllowed == {
+  "internal/court",
+  "internal/eval",
+  "internal/sleeves"
+}
 
 AllowedDependencies == {
-  <<"parangsae-backtest", "parangsae-core">>,
-  <<"parangsae-backtest", "parangsae-execution">>,
-  <<"parangsae-backtest", "parangsae-risk">>,
-  <<"parangsae-backtest", "parangsae-sim">>,
-  <<"parangsae-backtestkit", "parangsae-core">>,
-  <<"parangsae-backtestkit", "parangsae-pit">>,
-  <<"parangsae-backtestkit", "parangsae-sim">>,
-  <<"parangsae-collector", "parangsae-core">>,
-  <<"parangsae-eval", "parangsae-backtest">>,
-  <<"parangsae-eval", "parangsae-backtestkit">>,
-  <<"parangsae-eval", "parangsae-core">>,
-  <<"parangsae-eval", "parangsae-forward-ledger">>,
-  <<"parangsae-eval", "parangsae-pit">>,
-  <<"parangsae-eval", "parangsae-sim">>,
-  <<"parangsae-execution", "parangsae-core">>,
-  <<"parangsae-execution", "parangsae-risk">>,
-  <<"parangsae-execution", "parangsae-sim">>,
-  <<"parangsae-forward-ledger", "parangsae-core">>,
-  <<"parangsae-pit", "parangsae-core">>,
-  <<"parangsae-risk", "parangsae-core">>,
-  <<"parangsae-signals", "parangsae-core">>,
-  <<"parangsae-sim", "parangsae-core">>
-}
-
-AllowedStateWriters == {
-  <<"parangsae-risk", "RiskGate.portfolio">>,
-  <<"parangsae-sim", "Ledger.cash">>,
-  <<"parangsae-sim", "Ledger.fees_paid">>,
-  <<"parangsae-sim", "Ledger.funding_net">>,
-  <<"parangsae-sim", "Ledger.position">>
-}
-
-AllowedCapabilityCallers == {
-  <<"parangsae-backtest", "holdout_read">>,
-  <<"parangsae-execution", "network_order_submit">>
+  <<"internal/timeline", "internal/fixed">>,
+  <<"internal/instrument", "internal/fixed">>,
+  <<"internal/instrument", "internal/timeline">>,
+  <<"internal/pit", "internal/fixed">>,
+  <<"internal/pit", "internal/timeline">>,
+  <<"internal/pit", "internal/instrument">>,
+  <<"internal/event", "internal/fixed">>,
+  <<"internal/event", "internal/timeline">>,
+  <<"internal/event", "internal/instrument">>,
+  <<"internal/event", "internal/pit">>,
+  <<"internal/ledger", "internal/fixed">>,
+  <<"internal/ledger", "internal/timeline">>,
+  <<"internal/ledger", "internal/instrument">>,
+  <<"internal/execution", "internal/fixed">>,
+  <<"internal/execution", "internal/timeline">>,
+  <<"internal/execution", "internal/instrument">>,
+  <<"internal/execution", "internal/ledger">>,
+  <<"internal/engine", "internal/fixed">>,
+  <<"internal/engine", "internal/timeline">>,
+  <<"internal/engine", "internal/instrument">>,
+  <<"internal/engine", "internal/pit">>,
+  <<"internal/engine", "internal/event">>,
+  <<"internal/engine", "internal/ledger">>,
+  <<"internal/engine", "internal/execution">>,
+  <<"internal/court", "internal/fixed">>,
+  <<"internal/court", "internal/timeline">>,
+  <<"internal/court", "internal/instrument">>,
+  <<"internal/court", "internal/pit">>,
+  <<"internal/court", "internal/event">>,
+  <<"internal/court", "internal/ledger">>,
+  <<"internal/court", "internal/execution">>,
+  <<"internal/court", "internal/engine">>,
+  <<"internal/court", "internal/eval">>,
+  <<"internal/court", "internal/forward">>,
+  <<"internal/eval", "internal/fixed">>,
+  <<"internal/eval", "internal/timeline">>,
+  <<"internal/sleeves", "internal/fixed">>,
+  <<"internal/sleeves", "internal/timeline">>,
+  <<"internal/sleeves", "internal/instrument">>,
+  <<"internal/sleeves", "internal/pit">>,
+  <<"internal/sleeves", "internal/eval">>,
+  <<"internal/sleeves", "internal/forward">>,
+  <<"internal/sleeves", "internal/ingest">>,
+  <<"internal/forward", "internal/fixed">>,
+  <<"internal/forward", "internal/timeline">>,
+  <<"internal/ingest", "internal/fixed">>,
+  <<"internal/ingest", "internal/timeline">>,
+  <<"internal/ingest", "internal/instrument">>,
+  <<"internal/ingest", "internal/pit">>,
+  <<"internal/ingest", "internal/event">>,
+  <<"internal/ingest", "internal/forward">>,
+  <<"internal/broker", "internal/fixed">>,
+  <<"internal/broker", "internal/timeline">>,
+  <<"internal/broker", "internal/instrument">>,
+  <<"internal/broker", "internal/pit">>,
+  <<"internal/broker", "internal/ledger">>,
+  <<"internal/broker", "internal/execution">>,
+  <<"cmd", "internal/fixed">>,
+  <<"cmd", "internal/timeline">>,
+  <<"cmd", "internal/instrument">>,
+  <<"cmd", "internal/pit">>,
+  <<"cmd", "internal/event">>,
+  <<"cmd", "internal/ledger">>,
+  <<"cmd", "internal/execution">>,
+  <<"cmd", "internal/engine">>,
+  <<"cmd", "internal/court">>,
+  <<"cmd", "internal/eval">>,
+  <<"cmd", "internal/sleeves">>,
+  <<"cmd", "internal/forward">>,
+  <<"cmd", "internal/ingest">>,
+  <<"cmd", "internal/broker">>
 }
 
 AllowedEffects == {
-  <<"parangsae-backtest", "env">>,
-  <<"parangsae-backtest", "fs_write">>,
-  <<"parangsae-backtest", "process">>,
-  <<"parangsae-collector", "fs_write">>,
-  <<"parangsae-collector", "net">>,
-  <<"parangsae-collector", "process">>,
-  <<"parangsae-execution", "env">>,
-  <<"parangsae-forward-ledger", "fs_write">>,
-  <<"parangsae-signals", "env">>,
-  <<"parangsae-signals", "fs_write">>,
-  <<"xtask", "env">>,
-  <<"xtask", "fs_write">>,
-  <<"xtask", "process">>
+  <<"internal/execution", "fs_write">>,
+  <<"internal/forward", "fs_write">>,
+  <<"internal/sleeves", "fs_write">>,
+  <<"internal/sleeves", "net">>,
+  <<"internal/ingest", "env">>,
+  <<"internal/ingest", "fs_write">>,
+  <<"internal/ingest", "net">>,
+  <<"internal/broker", "env">>,
+  <<"internal/broker", "net">>,
+  <<"cmd", "env">>,
+  <<"cmd", "fs_write">>,
+  <<"cmd", "net">>
 }
 
-PathOwners == {
-  <<".cargo/**", "Ops/Release">>,
-  <<".cursor/**", "Ops/Release">>,
-  <<".env.example", "Ops/Release">>,
-  <<".github/**", "Ops/Release">>,
-  <<".gitignore", "Ops/Release">>,
-  <<"AGENTS.md", "Ops/Release">>,
-  <<"Cargo.lock", "Ops/Release">>,
-  <<"Cargo.toml", "Ops/Release">>,
-  <<"README.md", "Ops/Release">>,
-  <<"crates/backtest/**", "Backtest Builder">>,
-  <<"crates/backtestkit/**", "Backtest Builder">>,
-  <<"crates/collector/**", "Data Engineer">>,
-  <<"crates/core/**", "Data Engineer">>,
-  <<"crates/eval/**", "Quant Researcher">>,
-  <<"crates/execution/**", "Execution Builder">>,
-  <<"crates/forward-ledger/**", "Execution Builder">>,
-  <<"crates/paper-runners/**", "Execution Builder">>,
-  <<"crates/pit/**", "Data Engineer">>,
-  <<"crates/regime/**", "Signal Builder">>,
-  <<"crates/risk/**", "Risk/Portfolio">>,
-  <<"crates/signals/**", "Signal Builder">>,
-  <<"crates/strategies/**", "Signal Builder">>,
-  <<"crates/sim/**", "Risk/Portfolio">>,
-  <<"docs/**", "Quant Researcher">>,
-  <<"fixtures/backtest/**", "Backtest Builder">>,
-  <<"fixtures/instrument/**", "Data Engineer">>,
-  <<"fixtures/vision/**", "Data Engineer">>,
-  <<"research/**", "Quant Researcher">>,
-  <<"spec/**", "Ops/Release">>,
-  <<"specs/**", "Ops/Release">>,
-  <<"specs/tla/execution/**", "Execution Builder">>,
-  <<"specs/features/backtest_engine.feature", "Backtest Builder">>,
-  <<"specs/features/collector/**", "Data Engineer">>,
-  <<"specs/features/instrument_rules.feature", "Data Engineer">>,
-  <<"specs/features/kline_integrity.feature", "Data Engineer">>,
-  <<"specs/features/signals/**", "Signal Builder">>,
-  <<"specs/features/risk/**", "Risk/Portfolio">>,
-  <<"specs/features/paper_replay.feature", "Execution Builder">>,
-  <<"tests/**", "Ops/Release">>,
-  <<"xtask/**", "Ops/Release">>
+AllowedCapabilityCallers == {
+  <<"internal/court", "holdout_read">>,
+  <<"internal/engine", "holdout_read">>,
+  <<"internal/broker", "live_order_submit">>
 }
 
 WellFormed ==
   /\ \A dep \in AllowedDependencies : (
        dep[1] \in Modules /\ dep[2] \in Modules /\ dep[1] # dep[2])
-  /\ \A w \in AllowedStateWriters : (
-       w[1] \in Modules /\ Cardinality({ w2 \in AllowedStateWriters : w2[2] = w[2] }) = 1)
-  /\ \A c \in AllowedCapabilityCallers : (
-       c[1] \in Modules /\ c[2] \in Capabilities)
   /\ \A e \in AllowedEffects : (
        e[1] \in Modules /\ e[2] \in Effects)
+  /\ \A c \in AllowedCapabilityCallers : (
+       c[1] \in Modules /\ c[2] \in Capabilities)
   /\ FloatAllowed \subseteq Modules
-  /\ \A p \in PathOwners : (p[2] \in Owners)
   /\ Effects = {"env", "fs_write", "net", "process"}
+  /\ ~\E m \in Modules : <<m, "process">> \in AllowedEffects
 
 VARIABLE clock
 

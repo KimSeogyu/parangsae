@@ -6,13 +6,17 @@
 *secret*
 *credentials*
 
-# Rust / Cargo build output
+# Build & runtime output
 /target/
 /.runtime/
-debug/
-**/*.rs.bk
-*.pdb
-**/mutants.out/
+/.audit/
+*.exe
+*.test
+*.out
+/parangsae-collect
+/parangsae-court
+/parangsae-live
+/parangsae-forward
 
 # OS and editors
 .DS_Store
@@ -21,9 +25,9 @@ debug/
 *.swp
 *~
 
-# TLC state directory if a local run forgets -metadir
+# TLC state directory and jar
 specs/tla/states/
 specs/tla/tla2tools.jar
 
-# Vision backfill output. The collector default is ./data.
+# Local market data and forward paper caches
 /data/
