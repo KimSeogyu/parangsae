@@ -64,11 +64,23 @@
     ],
     [
       "parangsae-eval",
+      "parangsae-backtestkit"
+    ],
+    [
+      "parangsae-eval",
       "parangsae-core"
     ],
     [
       "parangsae-eval",
       "parangsae-execution"
+    ],
+    [
+      "parangsae-eval",
+      "parangsae-forward-ledger"
+    ],
+    [
+      "parangsae-eval",
+      "parangsae-pit"
     ],
     [
       "parangsae-eval",
@@ -478,5 +490,5 @@
       "Ops/Release"
     ]
   ],
-  "spec_sha256": "1ade73cd2b4eb980cc4ec9bb4f3fd55430f0efa2a51457c289c5ac3b0f387376"
+  "spec_sha256": "952b2e3d2550bc014f4687e63fa0b4836c2dd12aab2221ca5dcbb8d70b5b8793"
 }
