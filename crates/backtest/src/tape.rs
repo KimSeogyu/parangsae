@@ -6,7 +6,11 @@ use std::path::{Path, PathBuf};
 
 use arrow_array::{Array, Int64Array, RecordBatch, StringArray, UInt32Array};
 use arrow_schema::Schema;
-use parangsae_core::{Price, Qty, Ratio, Symbol, UtcMicros};
+use parangsae_core::{
+    Price, Qty, Ratio, Symbol, UtcDate, UtcMicros, MICROS_PER_HOUR as ONE_HOUR_US,
+    MICROS_PER_MILLIS, MICROS_PER_MINUTE as FUNDING_LAG_US,
+    MICROS_PER_SEC as SPECIAL_DIVIDEND_OFFSET_US,
+};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::ProjectionMask;
 use parquet::data_type::ByteArray;
@@ -14,13 +18,7 @@ use parquet::file::reader::ChunkReader;
 
 use crate::bar::{Bar, FundingStamp, PremiumMinute, Tape, ONE_MINUTE_US};
 use crate::canon::{hex_encode, sha256_bytes};
-use parangsae_core::UtcDate;
-
 const FUNDING_SCHEMA_VERSION: u32 = 3;
-const FUNDING_LAG_US: i64 = 60_000_000;
-const ONE_HOUR_US: i64 = 3_600_000_000;
-const SPECIAL_DIVIDEND_OFFSET_US: i64 = 1_000_000;
-const MICROS_PER_MILLIS: i64 = 1_000;
 const POISON: &[u8] = b"PANIC_IF_READ";
 
 const KLINE_REQUIRED_COLS: [&str; 12] = [

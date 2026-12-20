@@ -1,9 +1,7 @@
-use parangsae_core::{Price, Qty, Side, SCALE};
+use parangsae_core::{Price, Qty, Side, BPS_I128, SCALE};
 use parangsae_sim::{round_against_trader, Cash};
 
 use crate::types::{BacktestError, QuoteTick};
-
-const BPS_I128: i128 = 10_000;
 
 /// Slippage model evaluated strictly in integer `i128` fixed-point arithmetic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

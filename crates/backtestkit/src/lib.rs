@@ -8,6 +8,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 #![deny(clippy::cast_precision_loss)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+#![cfg_attr(not(test), deny(clippy::expect_used))]
 
 pub mod clock;
 pub mod corp_actions;
@@ -16,8 +18,10 @@ pub mod engine;
 pub mod financing;
 pub mod friction;
 pub mod ledger;
+pub mod lots;
 pub mod orders;
 pub mod rational;
+pub mod settlement;
 pub mod sizing;
 pub mod types;
 

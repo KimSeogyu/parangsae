@@ -67,6 +67,26 @@ impl fmt::Display for BarInterval {
     }
 }
 
+/// Optional volume/trade-flow fields attached to a [`ResampledBar`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BarFlow {
+    pub volume: Qty,
+    pub count: u64,
+    pub quote_volume: Option<Notional>,
+    pub taker_buy_quote_volume: Option<Notional>,
+}
+
+impl Default for BarFlow {
+    fn default() -> Self {
+        Self {
+            volume: Qty::ZERO,
+            count: 0,
+            quote_volume: None,
+            taker_buy_quote_volume: None,
+        }
+    }
+}
+
 /// Alias for [`ResampledBar`] representing a closed market OHLCV + flow bar.
 pub type MarketBar = ResampledBar;
 
@@ -104,14 +124,10 @@ impl ResampledBar {
             high,
             low,
             close,
-            Qty::ZERO,
-            0,
-            None,
-            None,
+            BarFlow::default(),
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn new_with_flow(
         open_time: UtcMicros,
         interval: BarInterval,
@@ -119,10 +135,7 @@ impl ResampledBar {
         high: Price,
         low: Price,
         close: Price,
-        volume: Qty,
-        count: u64,
-        quote_volume: Option<Notional>,
-        taker_buy_quote_volume: Option<Notional>,
+        flow: BarFlow,
     ) -> Result<Self, BarError> {
         if open_time.micros() % interval.micros() != 0 {
             return Err(BarError::Misaligned);
@@ -135,7 +148,7 @@ impl ResampledBar {
         if close_of(open_time, interval).is_none() {
             return Err(BarError::Overflow);
         }
-        validate_flow(quote_volume, taker_buy_quote_volume)?;
+        validate_flow(flow.quote_volume, flow.taker_buy_quote_volume)?;
         Ok(Self {
             open_time,
             interval,
@@ -143,10 +156,10 @@ impl ResampledBar {
             high,
             low,
             close,
-            volume,
-            count,
-            quote_volume,
-            taker_buy_quote_volume,
+            volume: flow.volume,
+            count: flow.count,
+            quote_volume: flow.quote_volume,
+            taker_buy_quote_volume: flow.taker_buy_quote_volume,
         })
     }
 
@@ -330,10 +343,12 @@ mod tests {
                 px(12),
                 px(9),
                 px(11),
-                Qty::from_ticks(20).unwrap(),
-                7,
-                Some(qv),
-                Some(over),
+                BarFlow {
+                    volume: Qty::from_ticks(20).unwrap(),
+                    count: 7,
+                    quote_volume: Some(qv),
+                    taker_buy_quote_volume: Some(over),
+                },
             ),
             Err(BarError::TakerVolumeExceedsTotal)
         );
@@ -345,10 +360,12 @@ mod tests {
                 px(12),
                 px(9),
                 px(11),
-                Qty::from_ticks(20).unwrap(),
-                7,
-                None,
-                Some(half),
+                BarFlow {
+                    volume: Qty::from_ticks(20).unwrap(),
+                    count: 7,
+                    quote_volume: None,
+                    taker_buy_quote_volume: Some(half),
+                },
             ),
             Err(BarError::TakerVolumeWithoutQuoteVolume)
         );
@@ -360,10 +377,12 @@ mod tests {
             px(12),
             px(9),
             px(11),
-            Qty::from_ticks(20).unwrap(),
-            7,
-            Some(qv),
-            Some(half),
+            BarFlow {
+                volume: Qty::from_ticks(20).unwrap(),
+                count: 7,
+                quote_volume: Some(qv),
+                taker_buy_quote_volume: Some(half),
+            },
         )
         .unwrap();
         assert_eq!(bar.volume().ticks(), 20);

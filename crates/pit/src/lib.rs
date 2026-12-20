@@ -2,6 +2,7 @@
 #![deny(clippy::float_arithmetic)]
 #![deny(clippy::cast_precision_loss)]
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
+#![cfg_attr(not(test), deny(clippy::expect_used))]
 
 use std::fmt;
 

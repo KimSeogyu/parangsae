@@ -138,7 +138,9 @@ impl BacktestEngine {
             }
 
             if let Some(prev) = prev_date {
-                let delta_days = date.epoch_days().saturating_sub(prev.epoch_days()).max(0) as u32;
+                let delta_i64 = date.epoch_days().saturating_sub(prev.epoch_days()).max(0);
+                let delta_days =
+                    u32::try_from(delta_i64).map_err(|_| BacktestError::ArithmeticOverflow)?;
                 let fin = accrue_daily_financing(
                     date,
                     delta_days,
@@ -200,9 +202,24 @@ impl BacktestEngine {
                         let inst = store.instrument(&order.symbol).ok_or_else(|| {
                             BacktestError::UnknownInstrument(order.symbol.clone())
                         })?;
-                        let mut temp_marks = marks.clone();
-                        temp_marks.entry(order.symbol.clone()).or_insert(bar.open);
-
+                        let inserted_temp = if marks.contains_key(&order.symbol) {
+                            false
+                        } else {
+                            marks.insert(order.symbol.clone(), bar.open);
+                            true
+                        };
+                        let margin_res = check_initial_margin(
+                            config.regime,
+                            &ledger,
+                            &marks,
+                            &order.symbol,
+                            order.side,
+                            qty,
+                            fill_price,
+                        );
+                        if inserted_temp {
+                            marks.remove(&order.symbol);
+                        }
                         if let Err(err) = check_htb_locate(
                             inst,
                             ledger.position_qty(&order.symbol),
@@ -217,15 +234,7 @@ impl BacktestEngine {
                             order_history.push(order);
                             continue;
                         }
-                        if let Err(_err) = check_initial_margin(
-                            config.regime,
-                            &ledger,
-                            &temp_marks,
-                            &order.symbol,
-                            order.side,
-                            qty,
-                            fill_price,
-                        ) {
+                        if margin_res.is_err() {
                             order.status = OrderStatus::Rejected;
                             order.reject_reason = Some("insufficient_margin");
                             order_history.push(order);

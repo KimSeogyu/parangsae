@@ -117,6 +117,12 @@ fn decimal_digits(n: u64) -> u32 {
 
 /// One millisecond, in microseconds.
 pub const MICROS_PER_MILLIS: i64 = 1_000;
+/// One second, in microseconds.
+pub const MICROS_PER_SEC: i64 = 1_000_000;
+/// One minute, in microseconds.
+pub const MICROS_PER_MINUTE: i64 = 60 * MICROS_PER_SEC;
+/// One hour, in microseconds.
+pub const MICROS_PER_HOUR: i64 = 3_600 * MICROS_PER_SEC;
 
 /// Width of one declared source tick, in microseconds.
 pub fn source_tick_us(unit: TimeUnit) -> i64 {

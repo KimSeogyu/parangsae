@@ -2,7 +2,7 @@
 //!
 //! Probabilities and the normal tail use a fixed scale of `10^15`. No `f64`.
 
-use parangsae_core::SCALE;
+use parangsae_core::{checked_isqrt_i128, SCALE};
 
 use crate::metrics::sharpe_of_return_ticks;
 
@@ -172,8 +172,7 @@ fn isqrt_q(value_q: i128) -> Result<i128, StatsError> {
         return Err(StatsError);
     }
     let scaled = value_q.checked_mul(Q).ok_or(StatsError)?;
-    let root = u128::try_from(scaled).map_err(|_| StatsError)?.isqrt();
-    i128::try_from(root).map_err(|_| StatsError)
+    checked_isqrt_i128(scaled).ok_or(StatsError)
 }
 
 fn dsr_z_q(

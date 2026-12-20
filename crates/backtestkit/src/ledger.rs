@@ -3,50 +3,12 @@ use std::collections::{BTreeMap, VecDeque};
 use parangsae_core::{Price, Qty, Side, Symbol, UtcDate, SCALE};
 use parangsae_sim::{round_against_trader, Cash};
 
+use crate::lots::{consume_lots, realize_lots, weighted_avg_cost};
+pub use crate::lots::{LotAccounting, TaxLot};
 use crate::rational::Rational128;
+use crate::settlement::{settle_buckets, sum_unsettled};
+pub use crate::settlement::{SettlementRule, UnsettledBucket};
 use crate::types::{BacktestError, FillRecord, SignedQty};
-
-/// Tax-lot cost-basis accounting method.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LotAccounting {
-    AverageCost,
-    Fifo,
-    Lifo,
-}
-
-/// Trade settlement cycle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SettlementRule {
-    T0,
-    T1,
-    T2,
-}
-
-impl SettlementRule {
-    pub const fn calendar_days(self) -> i64 {
-        match self {
-            Self::T0 => 0,
-            Self::T1 => 1,
-            Self::T2 => 2,
-        }
-    }
-}
-
-/// One open tax lot (used by FIFO/LIFO accounting).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TaxLot {
-    /// Positive for long lots, negative for short lots.
-    pub signed_qty: SignedQty,
-    pub unit_cost: Price,
-    pub open_date: UtcDate,
-}
-
-/// Pending unsettled sale proceeds or dividend cash bucket.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UnsettledBucket {
-    pub settle_date: UtcDate,
-    pub amount: Cash,
-}
 
 /// Per-symbol position and cost-basis state.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,15 +87,7 @@ impl PortfolioLedger {
     }
 
     pub fn unsettled_cash(&self) -> Result<Cash, BacktestError> {
-        let mut sum: i128 = 0;
-        for b in &self.unsettled_buckets {
-            sum = sum
-                .checked_add(i128::from(b.amount.0))
-                .ok_or(BacktestError::ArithmeticOverflow)?;
-        }
-        i64::try_from(sum)
-            .map(Cash)
-            .map_err(|_| BacktestError::ArithmeticOverflow)
+        sum_unsettled(&self.unsettled_buckets)
     }
 
     pub fn total_cash(&self) -> Result<Cash, BacktestError> {
@@ -166,26 +120,13 @@ impl PortfolioLedger {
 
     /// Settles all unsettled buckets with `settle_date <= date`.
     pub fn settle_due(&mut self, date: UtcDate) -> Result<Cash, BacktestError> {
-        let mut settled_now: i128 = 0;
-        let mut remaining = Vec::with_capacity(self.unsettled_buckets.len());
-        for b in self.unsettled_buckets.drain(..) {
-            if b.settle_date <= date {
-                settled_now = settled_now
-                    .checked_add(i128::from(b.amount.0))
-                    .ok_or(BacktestError::ArithmeticOverflow)?;
-            } else {
-                remaining.push(b);
-            }
-        }
-        self.unsettled_buckets = remaining;
+        let settled_now = settle_buckets(&mut self.unsettled_buckets, date)?;
         let new_settled = i128::from(self.settled_cash.0)
-            .checked_add(settled_now)
+            .checked_add(i128::from(settled_now.0))
             .ok_or(BacktestError::ArithmeticOverflow)?;
         self.settled_cash =
             Cash(i64::try_from(new_settled).map_err(|_| BacktestError::ArithmeticOverflow)?);
-        Ok(Cash(
-            i64::try_from(settled_now).map_err(|_| BacktestError::ArithmeticOverflow)?,
-        ))
+        Ok(settled_now)
     }
 
     /// Checks whether a cash-account buy is funded by `settled_cash` (anti-freeriding / GFV guard).
@@ -333,62 +274,24 @@ impl PortfolioLedger {
 
         // Closing part or all of existing position (and possibly flipping).
         let close_abs = old_q.abs().min(d_q.abs());
-        let mut realized_delta: i128 = 0;
-
-        match accounting {
+        let realized_delta = match accounting {
             LotAccounting::AverageCost => {
                 let pnl_per_unit = if old_q > 0 {
                     px - pos.avg_cost_ticks
                 } else {
                     pos.avg_cost_ticks - px
                 };
-                realized_delta = pnl_per_unit
+                let delta = pnl_per_unit
                     .checked_mul(close_abs)
                     .ok_or(BacktestError::ArithmeticOverflow)?
                     / SCALE;
-                // Maintain lots roughly consistent by consuming FIFO.
-                Self::consume_lots(&mut pos.lots, close_abs, accounting)?;
+                consume_lots(&mut pos.lots, close_abs, accounting)?;
+                delta
             }
             LotAccounting::Fifo | LotAccounting::Lifo => {
-                let mut rem = close_abs;
-                while rem > 0 {
-                    let front = matches!(accounting, LotAccounting::Fifo);
-                    let lot_opt = if front {
-                        pos.lots.front_mut()
-                    } else {
-                        pos.lots.back_mut()
-                    };
-                    let Some(lot) = lot_opt else {
-                        break;
-                    };
-                    let lot_abs = i128::from(lot.signed_qty.0).abs();
-                    let take = rem.min(lot_abs);
-                    let cost = i128::from(lot.unit_cost.ticks());
-                    let pnl_per_unit = if old_q > 0 { px - cost } else { cost - px };
-                    realized_delta = realized_delta
-                        .checked_add(
-                            pnl_per_unit
-                                .checked_mul(take)
-                                .ok_or(BacktestError::ArithmeticOverflow)?
-                                / SCALE,
-                        )
-                        .ok_or(BacktestError::ArithmeticOverflow)?;
-                    if take == lot_abs {
-                        if front {
-                            pos.lots.pop_front();
-                        } else {
-                            pos.lots.pop_back();
-                        }
-                    } else {
-                        let sign = if lot.signed_qty.0 > 0 { 1i64 } else { -1i64 };
-                        let left = i64::try_from(lot_abs - take)
-                            .map_err(|_| BacktestError::ArithmeticOverflow)?;
-                        lot.signed_qty = SignedQty(sign * left);
-                    }
-                    rem -= take;
-                }
+                realize_lots(&mut pos.lots, old_q > 0, close_abs, px, accounting)?
             }
-        }
+        };
 
         let new_realized = i128::from(pos.realized_pnl.0)
             .checked_add(realized_delta)
@@ -400,7 +303,6 @@ impl PortfolioLedger {
             pos.avg_cost_ticks = 0;
             pos.lots.clear();
         } else if (old_q > 0 && new_q < 0) || (old_q < 0 && new_q > 0) {
-            // Position flipped: residual opens a new lot at fill_price.
             let residual = i64::try_from(new_q).map_err(|_| BacktestError::ArithmeticOverflow)?;
             pos.avg_cost_ticks = px;
             pos.lots.clear();
@@ -410,54 +312,10 @@ impl PortfolioLedger {
                 open_date: date,
             });
         } else if !matches!(accounting, LotAccounting::AverageCost) {
-            // Recompute weighted avg cost from remaining lots.
-            let mut cost_sum: i128 = 0;
-            let mut qty_sum: i128 = 0;
-            for lot in &pos.lots {
-                let q = i128::from(lot.signed_qty.0).abs();
-                cost_sum = cost_sum
-                    .checked_add(q * i128::from(lot.unit_cost.ticks()))
-                    .ok_or(BacktestError::ArithmeticOverflow)?;
-                qty_sum += q;
-            }
-            pos.avg_cost_ticks = if qty_sum > 0 { cost_sum / qty_sum } else { 0 };
+            pos.avg_cost_ticks = weighted_avg_cost(&pos.lots)?;
         }
 
         pos.qty = SignedQty(i64::try_from(new_q).map_err(|_| BacktestError::ArithmeticOverflow)?);
-        Ok(())
-    }
-
-    fn consume_lots(
-        lots: &mut VecDeque<TaxLot>,
-        mut take: i128,
-        accounting: LotAccounting,
-    ) -> Result<(), BacktestError> {
-        let front = !matches!(accounting, LotAccounting::Lifo);
-        while take > 0 {
-            let lot_opt = if front {
-                lots.front_mut()
-            } else {
-                lots.back_mut()
-            };
-            let Some(lot) = lot_opt else {
-                break;
-            };
-            let lot_abs = i128::from(lot.signed_qty.0).abs();
-            let used = take.min(lot_abs);
-            if used == lot_abs {
-                if front {
-                    lots.pop_front();
-                } else {
-                    lots.pop_back();
-                }
-            } else {
-                let sign = if lot.signed_qty.0 > 0 { 1i64 } else { -1i64 };
-                let left =
-                    i64::try_from(lot_abs - used).map_err(|_| BacktestError::ArithmeticOverflow)?;
-                lot.signed_qty = SignedQty(sign * left);
-            }
-            take -= used;
-        }
         Ok(())
     }
 

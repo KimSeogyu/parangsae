@@ -1,6 +1,6 @@
-use crate::types::BacktestError;
+use parangsae_core::{gcd_u128, SCALE as SCALE_I128};
 
-const SCALE_I128: i128 = parangsae_core::SCALE;
+use crate::types::BacktestError;
 
 /// Exact GCD-reduced signed rational number `num / den` (`den > 0`).
 ///
@@ -10,19 +10,6 @@ const SCALE_I128: i128 = parangsae_core::SCALE;
 pub struct Rational128 {
     num: i128,
     den: i128,
-}
-
-fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
-    while b != 0 {
-        let r = a % b;
-        a = b;
-        b = r;
-    }
-    if a == 0 {
-        1
-    } else {
-        a
-    }
 }
 
 impl Rational128 {

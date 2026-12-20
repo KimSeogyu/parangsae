@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use crate::bar::{BarError, BarInterval, ResampledBar};
+use crate::bar::{BarError, BarFlow, BarInterval, ResampledBar};
 use crate::fixed::{Price, Qty};
 use crate::time::{Interval, UtcMicros, MICROS_PER_MILLIS};
 
@@ -179,10 +179,12 @@ impl ResampledBar {
             high,
             low,
             last.close,
-            volume,
-            trade_count,
-            None,
-            None,
+            BarFlow {
+                volume,
+                count: trade_count,
+                quote_volume: None,
+                taker_buy_quote_volume: None,
+            },
         )
         .map_err(|err| match err {
             BarError::Misaligned => ResampleError::Misaligned { open_time },
