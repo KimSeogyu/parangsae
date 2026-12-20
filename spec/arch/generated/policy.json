@@ -39,6 +39,18 @@
       "parangsae-strategies"
     ],
     [
+      "parangsae-backtestkit",
+      "parangsae-core"
+    ],
+    [
+      "parangsae-backtestkit",
+      "parangsae-pit"
+    ],
+    [
+      "parangsae-backtestkit",
+      "parangsae-sim"
+    ],
+    [
       "parangsae-collector",
       "parangsae-core"
     ],
@@ -279,6 +291,7 @@
   ],
   "modules": [
     "parangsae-backtest",
+    "parangsae-backtestkit",
     "parangsae-collector",
     "parangsae-core",
     "parangsae-eval",
@@ -342,6 +355,10 @@
     ],
     [
       "crates/backtest/**",
+      "Backtest Builder"
+    ],
+    [
+      "crates/backtestkit/**",
       "Backtest Builder"
     ],
     [
@@ -461,5 +478,5 @@
       "Ops/Release"
     ]
   ],
-  "spec_sha256": "d9af281aca6433734771b7b5aea584d9c3db4747a35756b85181639c93ae8f95"
+  "spec_sha256": "1ade73cd2b4eb980cc4ec9bb4f3fd55430f0efa2a51457c289c5ac3b0f387376"
 }
