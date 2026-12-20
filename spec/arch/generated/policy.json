@@ -91,6 +91,10 @@
       "parangsae-sim"
     ],
     [
+      "parangsae-forward-ledger",
+      "parangsae-core"
+    ],
+    [
       "parangsae-paper-runners",
       "parangsae-backtest"
     ],
@@ -121,6 +125,10 @@
     [
       "parangsae-paper-runners",
       "parangsae-strategies"
+    ],
+    [
+      "parangsae-pit",
+      "parangsae-core"
     ],
     [
       "parangsae-regime",
@@ -191,6 +199,10 @@
     [
       "parangsae-execution",
       "env"
+    ],
+    [
+      "parangsae-forward-ledger",
+      "fs_write"
     ],
     [
       "parangsae-paper-runners",
@@ -271,7 +283,9 @@
     "parangsae-core",
     "parangsae-eval",
     "parangsae-execution",
+    "parangsae-forward-ledger",
     "parangsae-paper-runners",
+    "parangsae-pit",
     "parangsae-regime",
     "parangsae-risk",
     "parangsae-signals",
@@ -347,8 +361,16 @@
       "Execution Builder"
     ],
     [
+      "crates/forward-ledger/**",
+      "Execution Builder"
+    ],
+    [
       "crates/paper-runners/**",
       "Execution Builder"
+    ],
+    [
+      "crates/pit/**",
+      "Data Engineer"
     ],
     [
       "crates/regime/**",
@@ -439,5 +461,5 @@
       "Ops/Release"
     ]
   ],
-  "spec_sha256": "34ccc7e65d3ac3ca365e4f0fe2ac026c1073729c596a8d7bf5eb12e2117d128b"
+  "spec_sha256": "d9af281aca6433734771b7b5aea584d9c3db4747a35756b85181639c93ae8f95"
 }
