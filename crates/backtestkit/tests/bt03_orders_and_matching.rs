@@ -10,7 +10,7 @@ use parangsae_core::Side;
 
 #[test]
 fn bt029_market_order_fills_at_open() {
-    let b = bar("SPY", "2024-01-02", 0, 100, 110, 95, 108, 1000);
+    let b = bar("SPY", "2024-01-02", 0, [100, 110, 95, 108, 1000]);
     let o = working_order(
         1,
         "SPY",
@@ -31,7 +31,7 @@ fn bt029_market_order_fills_at_open() {
 
 #[test]
 fn bt030_moo_fills_at_open_moc_fills_at_close() {
-    let b = bar("SPY", "2024-01-02", 0, 100, 110, 95, 108, 1000);
+    let b = bar("SPY", "2024-01-02", 0, [100, 110, 95, 108, 1000]);
     let moo = working_order(
         1,
         "SPY",
@@ -68,7 +68,7 @@ fn bt030_moo_fills_at_open_moc_fills_at_close() {
 
 #[test]
 fn bt031_buy_limit_fills_at_limit_when_low_touches() {
-    let b = bar("SPY", "2024-01-02", 0, 105, 108, 99, 104, 1000);
+    let b = bar("SPY", "2024-01-02", 0, [105, 108, 99, 104, 1000]);
     let o = working_order(
         1,
         "SPY",
@@ -89,7 +89,7 @@ fn bt031_buy_limit_fills_at_limit_when_low_touches() {
 
 #[test]
 fn bt032_buy_limit_favorable_gap_improvement_at_open() {
-    let b = bar("SPY", "2024-01-02", 0, 92, 99, 90, 95, 1000);
+    let b = bar("SPY", "2024-01-02", 0, [92, 99, 90, 95, 1000]);
     let o = working_order(
         1,
         "SPY",
@@ -110,7 +110,7 @@ fn bt032_buy_limit_favorable_gap_improvement_at_open() {
 
 #[test]
 fn bt033_sell_limit_favorable_gap_improvement_at_open() {
-    let b = bar("SPY", "2024-01-02", 0, 112, 115, 108, 110, 1000);
+    let b = bar("SPY", "2024-01-02", 0, [112, 115, 108, 110, 1000]);
     let o = working_order(
         1,
         "SPY",
@@ -131,7 +131,7 @@ fn bt033_sell_limit_favorable_gap_improvement_at_open() {
 
 #[test]
 fn bt034_limit_miss_gtc_rests_day_expires() {
-    let b = bar("SPY", "2024-01-02", 0, 105, 110, 103, 108, 1000);
+    let b = bar("SPY", "2024-01-02", 0, [105, 110, 103, 108, 1000]);
     let gtc = working_order(
         1,
         "SPY",
@@ -162,8 +162,8 @@ fn bt034_limit_miss_gtc_rests_day_expires() {
 
 #[test]
 fn bt035_stop_buy_triggers_at_stop_or_adverse_gap_open() {
-    let normal = bar("SPY", "2024-01-02", 0, 100, 110, 99, 108, 1000);
-    let gap = bar("SPY", "2024-01-02", 0, 115, 118, 112, 116, 1000);
+    let normal = bar("SPY", "2024-01-02", 0, [100, 110, 99, 108, 1000]);
+    let gap = bar("SPY", "2024-01-02", 0, [115, 118, 112, 116, 1000]);
     let o = working_order(
         1,
         "SPY",
@@ -192,7 +192,7 @@ fn bt035_stop_buy_triggers_at_stop_or_adverse_gap_open() {
 
 #[test]
 fn bt036_stop_sell_adverse_gap_down_fills_at_open() {
-    let gap_down = bar("SPY", "2024-01-02", 0, 82, 88, 80, 85, 1000);
+    let gap_down = bar("SPY", "2024-01-02", 0, [82, 88, 80, 85, 1000]);
     let o = working_order(
         1,
         "SPY",
@@ -213,7 +213,7 @@ fn bt036_stop_sell_adverse_gap_down_fills_at_open() {
 
 #[test]
 fn bt037_stop_limit_gap_past_limit_does_not_fill() {
-    let gap_down = bar("SPY", "2024-01-02", 0, 82, 88, 80, 85, 1000);
+    let gap_down = bar("SPY", "2024-01-02", 0, [82, 88, 80, 85, 1000]);
     let o = working_order(
         1,
         "SPY",
@@ -235,7 +235,7 @@ fn bt037_stop_limit_gap_past_limit_does_not_fill() {
 
 #[test]
 fn bt038_stop_limit_fills_on_later_rebound_once_triggered() {
-    let rebound = bar("SPY", "2024-01-03", 1, 86, 92, 85, 91, 1000);
+    let rebound = bar("SPY", "2024-01-03", 1, [86, 92, 85, 91, 1000]);
     let mut o = working_order(
         1,
         "SPY",
@@ -260,8 +260,8 @@ fn bt038_stop_limit_fills_on_later_rebound_once_triggered() {
 
 #[test]
 fn bt039_adaptive_ohlc_path_bull_vs_bear() {
-    let bull = bar("SPY", "2024-01-02", 0, 100, 110, 90, 106, 1000);
-    let bear = bar("SPY", "2024-01-03", 1, 100, 110, 90, 94, 1000);
+    let bull = bar("SPY", "2024-01-02", 0, [100, 110, 90, 106, 1000]);
+    let bear = bar("SPY", "2024-01-03", 1, [100, 110, 90, 94, 1000]);
     assert_eq!(BarOhlcPath::from_bar(&bull), BarOhlcPath::OpenLowHighClose);
     assert_eq!(BarOhlcPath::from_bar(&bear), BarOhlcPath::OpenHighLowClose);
     assert_eq!(
@@ -276,7 +276,7 @@ fn bt039_adaptive_ohlc_path_bull_vs_bear() {
 
 #[test]
 fn bt040_partial_fill_capped_by_bar_volume_participation() {
-    let b = bar("SPY", "2024-01-02", 0, 100, 102, 99, 101, 100);
+    let b = bar("SPY", "2024-01-02", 0, [100, 102, 99, 101, 100]);
     let o = working_order(
         1,
         "SPY",
@@ -298,7 +298,7 @@ fn bt040_partial_fill_capped_by_bar_volume_participation() {
 
 #[test]
 fn bt041_fok_expires_when_bar_volume_insufficient() {
-    let b = bar("SPY", "2024-01-02", 0, 100, 102, 99, 101, 100);
+    let b = bar("SPY", "2024-01-02", 0, [100, 102, 99, 101, 100]);
     let o = working_order(
         1,
         "SPY",
@@ -316,8 +316,8 @@ fn bt041_fok_expires_when_bar_volume_insufficient() {
 #[test]
 fn bt042_ioc_expires_unfilled_residual() {
     let bars = vec![
-        bar("SPY", "2024-01-02", 0, 100, 102, 99, 101, 100),
-        bar("SPY", "2024-01-03", 1, 100, 102, 99, 101, 100),
+        bar("SPY", "2024-01-02", 0, [100, 102, 99, 101, 100]),
+        bar("SPY", "2024-01-03", 1, [100, 102, 99, 101, 100]),
     ];
     let store = MarketDataStore::build(vec![inst("SPY", "2020-01-01")], bars, false, false, true)
         .expect("store");
@@ -345,7 +345,7 @@ fn bt042_ioc_expires_unfilled_residual() {
 
 #[test]
 fn bt043_gtd_expires_after_date() {
-    let b = bar("SPY", "2024-01-05", 3, 100, 102, 99, 101, 1000);
+    let b = bar("SPY", "2024-01-05", 3, [100, 102, 99, 101, 1000]);
     let o = working_order(
         1,
         "SPY",
@@ -362,7 +362,7 @@ fn bt043_gtd_expires_after_date() {
 
 #[test]
 fn bt044_halted_bar_defers_fill() {
-    let mut b = bar("SPY", "2024-01-02", 0, 100, 102, 99, 101, 1000);
+    let mut b = bar("SPY", "2024-01-02", 0, [100, 102, 99, 101, 1000]);
     b.is_halted = true;
     let o = working_order(
         1,
@@ -382,7 +382,7 @@ fn bt044_halted_bar_defers_fill() {
 
 #[test]
 fn bt045_zero_volume_bar_defers_fill() {
-    let b = bar("SPY", "2024-01-02", 0, 100, 100, 100, 100, 0);
+    let b = bar("SPY", "2024-01-02", 0, [100, 100, 100, 100, 0]);
     let o = working_order(
         1,
         "SPY",
@@ -428,9 +428,9 @@ fn bt046_fsm_valid_and_invalid_transitions() {
 #[test]
 fn bt047_amend_working_limit_price_and_qty() {
     let bars = vec![
-        bar("SPY", "2024-01-02", 0, 100, 102, 99, 100, 1000),
-        bar("SPY", "2024-01-03", 1, 100, 102, 98, 100, 1000),
-        bar("SPY", "2024-01-04", 2, 100, 102, 96, 100, 1000),
+        bar("SPY", "2024-01-02", 0, [100, 102, 99, 100, 1000]),
+        bar("SPY", "2024-01-03", 1, [100, 102, 98, 100, 1000]),
+        bar("SPY", "2024-01-04", 2, [100, 102, 96, 100, 1000]),
     ];
     let store = MarketDataStore::build(vec![inst("SPY", "2020-01-01")], bars, false, false, true)
         .expect("store");
@@ -468,7 +468,7 @@ fn bt047_amend_working_limit_price_and_qty() {
 
 #[test]
 fn bt048_zero_qty_order_rejected() {
-    let bars = vec![bar("SPY", "2024-01-02", 0, 100, 102, 99, 100, 1000)];
+    let bars = vec![bar("SPY", "2024-01-02", 0, [100, 102, 99, 100, 1000])];
     let store = MarketDataStore::build(vec![inst("SPY", "2020-01-01")], bars, false, false, true)
         .expect("store");
     let cfg = base_config(10_000);
@@ -494,8 +494,8 @@ fn bt048_zero_qty_order_rejected() {
 #[test]
 fn bt049_self_trade_opposite_resting_order_rejected() {
     let bars = vec![
-        bar("SPY", "2024-01-02", 0, 100, 102, 99, 100, 1000),
-        bar("SPY", "2024-01-03", 1, 100, 102, 99, 100, 1000),
+        bar("SPY", "2024-01-02", 0, [100, 102, 99, 100, 1000]),
+        bar("SPY", "2024-01-03", 1, [100, 102, 99, 100, 1000]),
     ];
     let store = MarketDataStore::build(vec![inst("SPY", "2020-01-01")], bars, false, false, true)
         .expect("store");
@@ -537,10 +537,10 @@ fn bt049_self_trade_opposite_resting_order_rejected() {
 #[test]
 fn bt050_multi_bar_partial_fill_completes_gtc_order() {
     let bars = vec![
-        bar("SPY", "2024-01-02", 0, 100, 101, 99, 100, 100),
-        bar("SPY", "2024-01-03", 1, 100, 101, 99, 100, 100),
-        bar("SPY", "2024-01-04", 2, 100, 101, 99, 100, 100),
-        bar("SPY", "2024-01-05", 3, 100, 101, 99, 100, 100),
+        bar("SPY", "2024-01-02", 0, [100, 101, 99, 100, 100]),
+        bar("SPY", "2024-01-03", 1, [100, 101, 99, 100, 100]),
+        bar("SPY", "2024-01-04", 2, [100, 101, 99, 100, 100]),
+        bar("SPY", "2024-01-05", 3, [100, 101, 99, 100, 100]),
     ];
     let store = MarketDataStore::build(vec![inst("SPY", "2020-01-01")], bars, false, false, true)
         .expect("store");

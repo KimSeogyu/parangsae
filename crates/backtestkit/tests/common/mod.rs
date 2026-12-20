@@ -46,17 +46,8 @@ pub fn ts_at(micros: i64) -> Timestamps {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn bar(
-    symbol: &str,
-    date: &str,
-    day_seq: i64,
-    o: i64,
-    h: i64,
-    l: i64,
-    c: i64,
-    v: i64,
-) -> MarketBar {
+pub fn bar(symbol: &str, date: &str, day_seq: i64, ohlcv: [i64; 5]) -> MarketBar {
+    let [o, h, l, c, v] = ohlcv;
     MarketBar {
         symbol: sym(symbol),
         date: d(date),

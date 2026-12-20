@@ -173,9 +173,9 @@ fn bt058_adverse_rounding_never_rounds_fee_to_zero() {
 #[test]
 fn bt059_cost_monotonicity_higher_friction_lowers_final_equity() {
     let bars = vec![
-        bar("SPY", "2024-01-02", 0, 100, 101, 99, 100, 1000),
-        bar("SPY", "2024-01-03", 1, 100, 105, 99, 104, 1000),
-        bar("SPY", "2024-01-04", 2, 104, 106, 103, 105, 1000),
+        bar("SPY", "2024-01-02", 0, [100, 101, 99, 100, 1000]),
+        bar("SPY", "2024-01-03", 1, [100, 105, 99, 104, 1000]),
+        bar("SPY", "2024-01-04", 2, [104, 106, 103, 105, 1000]),
     ];
     let store = MarketDataStore::build(vec![inst("SPY", "2020-01-01")], bars, false, false, true)
         .expect("store");

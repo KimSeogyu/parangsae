@@ -207,7 +207,12 @@ proptest! {
             let low = (open.min(close) - 2).max(10);
             let day = (i as u8) + 1;
             let date_str = format!("2024-01-{day:02}");
-            bars.push(bar("SPY", &date_str, i as i64, open, high, low, close, 1000));
+            bars.push(bar(
+                "SPY",
+                &date_str,
+                i as i64,
+                [open, high, low, close, 1000],
+            ));
             price = close;
         }
         let store = MarketDataStore::build(

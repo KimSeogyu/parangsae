@@ -12,7 +12,7 @@
 \* Encoded so the current tree passes, and recorded here because they are not
 \* the intent:
 \* parangsae-backtest is allowed process because tests/paper_input_admission.rs
-\* and tests/pm_carry_tlc_trace.rs spawn commands. It does not submit an order.
+\* spawns commands. It does not submit an order.
 \* parangsae-execution is not allowed net or process. It is allowed env because
 \* tests read PROPTEST_CASES with std::env::var. That read is not an order path.
 \* The scanner still sees it.
@@ -70,10 +70,8 @@ AllowedDependencies == {
   <<"parangsae-eval", "parangsae-backtest">>,
   <<"parangsae-eval", "parangsae-backtestkit">>,
   <<"parangsae-eval", "parangsae-core">>,
-  <<"parangsae-eval", "parangsae-execution">>,
   <<"parangsae-eval", "parangsae-forward-ledger">>,
   <<"parangsae-eval", "parangsae-pit">>,
-  <<"parangsae-eval", "parangsae-risk">>,
   <<"parangsae-eval", "parangsae-sim">>,
   <<"parangsae-execution", "parangsae-core">>,
   <<"parangsae-execution", "parangsae-risk">>,
