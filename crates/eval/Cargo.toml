@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 rust-version.workspace = true
-autobins = true
 description = "Scientific evaluation, HAC factor regression, anti-overfitting gates, and portfolio optimizers."
 
 [lints.rust]
@@ -22,10 +21,7 @@ parangsae-risk = { path = "../risk" }
 parangsae-signals = { path = "../signals" }
 parangsae-sim = { path = "../sim" }
 parangsae-strategies = { path = "../strategies" }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
-sha2 = "0.11.1"
-zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
 tempfile = "3.27.0"

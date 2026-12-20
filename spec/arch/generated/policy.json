@@ -119,38 +119,6 @@
       "parangsae-core"
     ],
     [
-      "parangsae-paper-runners",
-      "parangsae-backtest"
-    ],
-    [
-      "parangsae-paper-runners",
-      "parangsae-core"
-    ],
-    [
-      "parangsae-paper-runners",
-      "parangsae-execution"
-    ],
-    [
-      "parangsae-paper-runners",
-      "parangsae-regime"
-    ],
-    [
-      "parangsae-paper-runners",
-      "parangsae-risk"
-    ],
-    [
-      "parangsae-paper-runners",
-      "parangsae-signals"
-    ],
-    [
-      "parangsae-paper-runners",
-      "parangsae-sim"
-    ],
-    [
-      "parangsae-paper-runners",
-      "parangsae-strategies"
-    ],
-    [
       "parangsae-pit",
       "parangsae-core"
     ],
@@ -209,40 +177,12 @@
       "process"
     ],
     [
-      "parangsae-eval",
-      "env"
-    ],
-    [
-      "parangsae-eval",
-      "fs_write"
-    ],
-    [
-      "parangsae-eval",
-      "process"
-    ],
-    [
       "parangsae-execution",
       "env"
     ],
     [
       "parangsae-forward-ledger",
       "fs_write"
-    ],
-    [
-      "parangsae-paper-runners",
-      "env"
-    ],
-    [
-      "parangsae-paper-runners",
-      "fs_write"
-    ],
-    [
-      "parangsae-paper-runners",
-      "net"
-    ],
-    [
-      "parangsae-paper-runners",
-      "process"
     ],
     [
       "parangsae-signals",
@@ -309,7 +249,6 @@
     "parangsae-eval",
     "parangsae-execution",
     "parangsae-forward-ledger",
-    "parangsae-paper-runners",
     "parangsae-pit",
     "parangsae-regime",
     "parangsae-risk",
@@ -490,5 +429,5 @@
       "Ops/Release"
     ]
   ],
-  "spec_sha256": "952b2e3d2550bc014f4687e63fa0b4836c2dd12aab2221ca5dcbb8d70b5b8793"
+  "spec_sha256": "33331c2fb0b8b38bad69329a286fcfae7c24d98745fe13dbf972bd858d97075e"
 }

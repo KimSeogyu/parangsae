@@ -18,7 +18,6 @@ members = [
     "crates/backtestkit",
     "crates/eval",
     "crates/forward-ledger",
-    "crates/paper-runners",
     "xtask",
     "spec/sgd/generated/fact-write/rust",
 ]
