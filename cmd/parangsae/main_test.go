@@ -10,6 +10,18 @@ import (
 	"parangsae/internal/secrets"
 )
 
+func TestRunDispatchRejectsUnknownSubcommand(t *testing.T) {
+	if rc := run(nil); rc != 2 {
+		t.Fatalf("empty args: got %d want 2", rc)
+	}
+	if rc := run([]string{"unknown"}); rc != 2 {
+		t.Fatalf("unknown cmd: got %d want 2", rc)
+	}
+	if rc := run([]string{"help"}); rc != 0 {
+		t.Fatalf("help cmd: got %d want 0", rc)
+	}
+}
+
 func TestBuildCredReportRedactsSecretsAndWarnsOnWideMode(t *testing.T) {
 	dir := t.TempDir()
 	envPath := filepath.Join(dir, "secrets.env")

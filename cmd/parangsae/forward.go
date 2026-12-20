@@ -14,21 +14,24 @@ import (
 	"parangsae/internal/sleeves/lftqvqm"
 )
 
-func main() {
+func runForward(args []string) int {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	sleeve := flag.String("sleeve", "all", "frozen forward sleeve: f1 | inst_rp_cta | lft_qv_qm | all")
-	dataRoot := flag.String("data-root", "./data", "root data directory containing frozen forward ledgers")
-	repoRoot := flag.String("repo-root", ".", "parangsae repository root for source SHA-256")
-	asOf := flag.String("as-of", time.Now().UTC().Format("2006-01-02"), "as-of UTC date YYYY-MM-DD")
-	forceRebalance := flag.Bool("force-rebalance", false, "force rebalance on lft_qv_qm")
-	flag.Parse()
+	fs := flag.NewFlagSet("forward", flag.ContinueOnError)
+	sleeve := fs.String("sleeve", "all", "frozen forward sleeve: f1 | inst_rp_cta | lft_qv_qm | all")
+	dataRoot := fs.String("data-root", "./data", "root data directory containing frozen forward ledgers")
+	repoRoot := fs.String("repo-root", ".", "parangsae repository root for source SHA-256")
+	asOf := fs.String("as-of", time.Now().UTC().Format("2006-01-02"), "as-of UTC date YYYY-MM-DD")
+	forceRebalance := fs.Bool("force-rebalance", false, "force rebalance on lft_qv_qm")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
 
 	runF1 := *sleeve == "all" || *sleeve == "f1"
 	runInst := *sleeve == "all" || *sleeve == "inst_rp_cta"
 	runLft := *sleeve == "all" || *sleeve == "lft_qv_qm"
 	if !runF1 && !runInst && !runLft {
 		logger.Error("unknown --sleeve", "sleeve", *sleeve)
-		os.Exit(2)
+		return 2
 	}
 
 	results := make(map[string]any)
@@ -38,7 +41,7 @@ func main() {
 		row, appended, err := f1pension.RunForwardLive(outDir, modDir, *asOf)
 		if err != nil {
 			logger.Error("f1_pension_rebal failed", "err", err)
-			os.Exit(1)
+			return 1
 		}
 		results["f1_pension_rebal"] = map[string]any{
 			"appended":          appended,
@@ -54,7 +57,7 @@ func main() {
 		snap, appended, err := instrpcta.RunForwardLive(outDir, modDir, *asOf, cfg)
 		if err != nil {
 			logger.Error("inst_rp_cta failed", "err", err)
-			os.Exit(1)
+			return 1
 		}
 		results["inst_rp_cta"] = map[string]any{
 			"appended":          appended,
@@ -71,7 +74,7 @@ func main() {
 		snap, appended, err := lftqvqm.RunForwardLive(cfg)
 		if err != nil {
 			logger.Error("lft_qv_qm failed", "err", err)
-			os.Exit(1)
+			return 1
 		}
 		results["lft_qv_qm"] = map[string]any{
 			"appended":          appended,
@@ -83,4 +86,5 @@ func main() {
 
 	b, _ := json.MarshalIndent(results, "", "  ")
 	fmt.Println(string(b))
+	return 0
 }

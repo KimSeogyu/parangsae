@@ -1,6 +1,7 @@
 package fixed
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
 	"math/big"
@@ -187,4 +188,70 @@ func FuzzMulDivMatchesBigRat(f *testing.F) {
 			t.Fatalf("ceil overflow expected")
 		}
 	})
+}
+
+func TestJSONRoundTripAndNegativeRejection(t *testing.T) {
+	p, err := NewPrice(53_200*Scale + 12_340_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := QtyFromInt(125)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := CalcNotional(p, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample := struct {
+		P  Price     `json:"p"`
+		Q  Qty       `json:"q"`
+		N  Notional  `json:"n"`
+		SQ SignedQty `json:"sq"`
+		C  Cash      `json:"c"`
+		R  Ratio     `json:"r"`
+		B  Bps       `json:"b"`
+	}{
+		P:  p,
+		Q:  q,
+		N:  n,
+		SQ: NewSignedQty(-5 * Scale),
+		C:  NewCash(-100*Scale - 50_000_000),
+		R:  NewRatio(1*Scale + 25_000_000),
+		B:  NewBps(35),
+	}
+	raw, err := json.Marshal(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"p":"53200.1234","q":"125","n":"6650015.425","sq":"-5","c":"-100.5","r":"1.25","b":35}`
+	if string(raw) != want {
+		t.Fatalf("marshal got %s want %s", string(raw), want)
+	}
+	var decoded = sample
+	decoded.P = Price{}
+	decoded.Q = Qty{}
+	decoded.N = Notional{}
+	decoded.SQ = SignedQty{}
+	decoded.C = Cash{}
+	decoded.R = Ratio{}
+	decoded.B = Bps{}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded != sample {
+		t.Fatalf("round-trip mismatch: got %+v want %+v", decoded, sample)
+	}
+	var negP Price
+	if err := json.Unmarshal([]byte(`"-1"`), &negP); !errors.Is(err, ErrNegative) {
+		t.Fatalf("expected ErrNegative for negative Price, got %v", err)
+	}
+	var negQ Qty
+	if err := json.Unmarshal([]byte(`"-0.1"`), &negQ); !errors.Is(err, ErrNegative) {
+		t.Fatalf("expected ErrNegative for negative Qty, got %v", err)
+	}
+	var negN Notional
+	if err := json.Unmarshal([]byte(`"-10"`), &negN); !errors.Is(err, ErrNegative) {
+		t.Fatalf("expected ErrNegative for negative Notional, got %v", err)
+	}
 }

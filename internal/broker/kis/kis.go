@@ -3,6 +3,8 @@ package kis
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +20,7 @@ import (
 
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
+	"parangsae/internal/forward"
 	"parangsae/internal/instrument"
 	"parangsae/internal/ledger"
 	"parangsae/internal/pit"
@@ -36,12 +39,13 @@ var (
 )
 
 type Config struct {
-	Mode      execution.Mode
-	BaseURL   string
-	AppKey    string
-	AppSecret string
-	AccountNo string
-	ProdCode  string
+	Mode           execution.Mode
+	BaseURL        string
+	AppKey         string
+	AppSecret      string
+	AccountNo      string
+	ProdCode       string
+	TokenCachePath string
 }
 
 func requirementsForMode(mode execution.Mode) ([]secrets.Requirement, []string, []string) {
@@ -120,11 +124,15 @@ func LoadConfigFromStore(store *secrets.Store, mode execution.Mode) (Config, err
 }
 
 type Client struct {
-	cfg     Config
-	http    *http.Client
-	mu      sync.Mutex
-	token   string
-	expires time.Time
+	cfg           Config
+	http          *http.Client
+	mu            sync.Mutex
+	token         string
+	expires       time.Time
+	reqMu         sync.Mutex
+	lastReq       time.Time
+	minInterval   time.Duration
+	rateRetryWait time.Duration
 }
 
 func NewClient(cfg Config) (*Client, error) {
@@ -141,10 +149,165 @@ func NewClient(cfg Config) (*Client, error) {
 	if cfg.ProdCode == "" {
 		cfg.ProdCode = "01"
 	}
+	baseTrim := strings.TrimRight(cfg.BaseURL, "/")
+	if cfg.TokenCachePath == "" && (baseTrim == BaseURLPaper || baseTrim == BaseURLLive) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			sum := sha256.Sum256([]byte(baseTrim + "|" + cfg.AppKey))
+			cfg.TokenCachePath = filepath.Join(home, ".cache", "parangsae", fmt.Sprintf("kis_token_%s_%s.json", cfg.Mode.String(), hex.EncodeToString(sum[:6])))
+		}
+	}
+	var minInterval time.Duration
+	rateRetryWait := time.Millisecond
+	switch baseTrim {
+	case BaseURLPaper:
+		minInterval = 650 * time.Millisecond
+		rateRetryWait = 1100 * time.Millisecond
+	case BaseURLLive:
+		minInterval = 100 * time.Millisecond
+		rateRetryWait = 1100 * time.Millisecond
+	}
 	return &Client{
-		cfg:  cfg,
-		http: &http.Client{Timeout: 20 * time.Second},
+		cfg:           cfg,
+		http:          &http.Client{Timeout: 20 * time.Second},
+		minInterval:   minInterval,
+		rateRetryWait: rateRetryWait,
 	}, nil
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func (c *Client) pace(ctx context.Context) error {
+	if c.minInterval <= 0 {
+		return nil
+	}
+	c.reqMu.Lock()
+	var wait time.Duration
+	if !c.lastReq.IsZero() {
+		elapsed := time.Since(c.lastReq)
+		if elapsed < c.minInterval {
+			wait = c.minInterval - elapsed
+		}
+	}
+	c.lastReq = time.Now().Add(wait)
+	c.reqMu.Unlock()
+	return sleepCtx(ctx, wait)
+}
+
+func isRateLimitBody(body []byte) bool {
+	var parsed struct {
+		ErrorCode string `json:"error_code"`
+		MsgCd     string `json:"msg_cd"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return false
+	}
+	return strings.TrimSpace(parsed.MsgCd) == "EGW00201" || strings.TrimSpace(parsed.ErrorCode) == "EGW00201"
+}
+
+func (c *Client) doReadOnly(ctx context.Context, buildReq func() (*http.Request, error)) (int, []byte, error) {
+	const maxRetries = 2
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		if err := c.pace(ctx); err != nil {
+			return 0, nil, err
+		}
+		req, err := buildReq()
+		if err != nil {
+			return 0, nil, err
+		}
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return 0, nil, err
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return 0, nil, readErr
+		}
+		if resp.StatusCode != http.StatusOK && isRateLimitBody(body) && attempt < maxRetries {
+			if err := sleepCtx(ctx, c.rateRetryWait); err != nil {
+				return 0, nil, err
+			}
+			continue
+		}
+		return resp.StatusCode, body, nil
+	}
+	return 0, nil, ErrAPIRejected
+}
+
+type cachedToken struct {
+	AccessToken   string `json:"access_token"`
+	ExpiresAtUnix int64  `json:"expires_at_unix"`
+}
+
+func parseAPIError(op string, statusCode int, body []byte) error {
+	var parsed struct {
+		ErrorCode        string `json:"error_code"`
+		ErrorDescription string `json:"error_description"`
+		RtCd             string `json:"rt_cd"`
+		MsgCd            string `json:"msg_cd"`
+		Msg1             string `json:"msg1"`
+	}
+	if err := json.Unmarshal(body, &parsed); err == nil {
+		code := strings.TrimSpace(parsed.MsgCd)
+		if code == "" {
+			code = strings.TrimSpace(parsed.ErrorCode)
+		}
+		msg := strings.TrimSpace(parsed.Msg1)
+		if msg == "" {
+			msg = strings.TrimSpace(parsed.ErrorDescription)
+		}
+		if code != "" || msg != "" {
+			return fmt.Errorf("%w: %s status=%d code=%s msg=%s", ErrAPIRejected, op, statusCode, code, msg)
+		}
+	}
+	return fmt.Errorf("%w: %s status=%d", ErrAPIRejected, op, statusCode)
+}
+
+func (c *Client) loadCachedToken() bool {
+	if c.cfg.TokenCachePath == "" {
+		return false
+	}
+	b, err := os.ReadFile(c.cfg.TokenCachePath)
+	if err != nil {
+		return false
+	}
+	var ct cachedToken
+	if err := json.Unmarshal(b, &ct); err != nil || ct.AccessToken == "" || ct.ExpiresAtUnix <= 0 {
+		return false
+	}
+	exp := time.Unix(ct.ExpiresAtUnix, 0)
+	if !time.Now().Before(exp.Add(-5 * time.Minute)) {
+		return false
+	}
+	c.token = ct.AccessToken
+	c.expires = exp
+	return true
+}
+
+func (c *Client) saveCachedToken() {
+	if c.cfg.TokenCachePath == "" || c.token == "" {
+		return
+	}
+	raw, err := json.Marshal(cachedToken{
+		AccessToken:   c.token,
+		ExpiresAtUnix: c.expires.Unix(),
+	})
+	if err != nil {
+		return
+	}
+	_ = forward.WriteFileAtomic(c.cfg.TokenCachePath, raw, 0o600)
 }
 
 func (c *Client) Mode() execution.Mode { return c.cfg.Mode }
@@ -153,6 +316,9 @@ func (c *Client) ensureToken(ctx context.Context) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.token != "" && time.Now().Before(c.expires.Add(-5*time.Minute)) {
+		return c.token, nil
+	}
+	if c.loadCachedToken() {
 		return c.token, nil
 	}
 	payload := map[string]string{
@@ -176,7 +342,7 @@ func (c *Client) ensureToken(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("%w: token status=%d", ErrAPIRejected, resp.StatusCode)
+		return "", parseAPIError("token", resp.StatusCode, body)
 	}
 	var out struct {
 		AccessToken string `json:"access_token"`
@@ -190,6 +356,7 @@ func (c *Client) ensureToken(ctx context.Context) (string, error) {
 	}
 	c.token = out.AccessToken
 	c.expires = time.Now().Add(time.Duration(out.ExpiresIn) * time.Second)
+	c.saveCachedToken()
 	return c.token, nil
 }
 
@@ -199,6 +366,7 @@ func (c *Client) setHeaders(req *http.Request, token, trID string) {
 	req.Header.Set("appkey", c.cfg.AppKey)
 	req.Header.Set("appsecret", c.cfg.AppSecret)
 	req.Header.Set("tr_id", trID)
+	req.Header.Set("custtype", "P")
 }
 
 type kisDailyResp struct {
@@ -227,22 +395,19 @@ func (c *Client) fetchDailyChart(ctx context.Context, symbol, fromYYYYMMDD, toYY
 	q.Set("FID_PERIOD_DIV_CODE", "D")
 	q.Set("FID_ORG_ADJ_PRC", adjFlag)
 	u := strings.TrimRight(c.cfg.BaseURL, "/") + "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice?" + q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	statusCode, body, err := c.doReadOnly(ctx, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		c.setHeaders(req, tok, "FHKST03010100")
+		return req, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	c.setHeaders(req, tok, "FHKST03010100")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: chart status=%d", ErrAPIRejected, resp.StatusCode)
+	if statusCode != http.StatusOK {
+		return nil, parseAPIError("chart", statusCode, body)
 	}
 	var out kisDailyResp
 	if err := json.Unmarshal(body, &out); err != nil {
@@ -321,19 +486,19 @@ func (c *Client) FetchCurrentPrice(ctx context.Context, symbol string) (fixed.Pr
 	q.Set("FID_COND_MRKT_DIV_CODE", "J")
 	q.Set("FID_INPUT_ISCD", symbol)
 	u := strings.TrimRight(c.cfg.BaseURL, "/") + "/uapi/domestic-stock/v1/quotations/inquire-price?" + q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	statusCode, body, err := c.doReadOnly(ctx, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		c.setHeaders(req, tok, "FHKST01010100")
+		return req, nil
+	})
 	if err != nil {
 		return fixed.Price{}, err
 	}
-	c.setHeaders(req, tok, "FHKST01010100")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fixed.Price{}, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fixed.Price{}, err
+	if statusCode != http.StatusOK {
+		return fixed.Price{}, parseAPIError("price", statusCode, body)
 	}
 	var out struct {
 		RtCd   string `json:"rt_cd"`
@@ -402,6 +567,9 @@ func (c *Client) SubmitOrder(reqOrder execution.OrderRequest) (execution.OrderRe
 	if err != nil {
 		return execution.OrderReport{}, err
 	}
+	if resp.StatusCode != http.StatusOK {
+		return execution.OrderReport{}, parseAPIError("order", resp.StatusCode, body)
+	}
 	var out struct {
 		RtCd   string `json:"rt_cd"`
 		Msg1   string `json:"msg1"`
@@ -458,19 +626,19 @@ func (c *Client) FetchAccountState() (execution.AccountState, error) {
 	q.Set("CTX_AREA_FK100", "")
 	q.Set("CTX_AREA_NK100", "")
 	u := strings.TrimRight(c.cfg.BaseURL, "/") + "/uapi/domestic-stock/v1/trading/inquire-balance?" + q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	statusCode, body, err := c.doReadOnly(ctx, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		c.setHeaders(req, tok, trID)
+		return req, nil
+	})
 	if err != nil {
 		return execution.AccountState{}, err
 	}
-	c.setHeaders(req, tok, trID)
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return execution.AccountState{}, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return execution.AccountState{}, err
+	if statusCode != http.StatusOK {
+		return execution.AccountState{}, parseAPIError("balance", statusCode, body)
 	}
 	var out struct {
 		RtCd    string `json:"rt_cd"`

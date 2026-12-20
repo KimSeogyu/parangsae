@@ -25,6 +25,9 @@ func TestKISDualRawAdjOHLCVAndGuardedLiveDispatch(t *testing.T) {
 		case "/oauth2/tokenP":
 			_, _ = w.Write([]byte(`{"access_token":"tok-1","expires_in":3600}`))
 		case "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice":
+			if r.Header.Get("custtype") != "P" {
+				t.Errorf("expected custtype=P header, got %q", r.Header.Get("custtype"))
+			}
 			if r.URL.Query().Get("FID_ORG_ADJ_PRC") == "1" {
 				_, _ = w.Write([]byte(`{"rt_cd":"0","output2":[{"stck_bsop_date":"20240710","stck_oprc":"30000","stck_hgpr":"30500","stck_lwpr":"29900","stck_clpr":"30200","acml_vol":"120000"}]}`))
 			} else {
@@ -134,5 +137,112 @@ func TestLoadConfigFromStoreAndMissingDiagnostics(t *testing.T) {
 	status := CredentialStatus(store, execution.ModePaper)
 	if len(status) != 3 || !status[0].Present || !status[1].Present || !status[2].Present {
 		t.Fatalf("unexpected credential status: %+v", status)
+	}
+}
+
+func TestTokenDiskCacheReusedAcrossClients(t *testing.T) {
+	tokenHits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			tokenHits++
+			_, _ = w.Write([]byte(`{"access_token":"tok-cached","expires_in":3600}`))
+		case "/uapi/domestic-stock/v1/trading/inquire-balance":
+			if r.Header.Get("authorization") != "Bearer tok-cached" || r.Header.Get("custtype") != "P" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"1000000"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cachePath := filepath.Join(t.TempDir(), "kis_token.json")
+	cfg := Config{
+		Mode:           execution.ModePaper,
+		BaseURL:        srv.URL,
+		AppKey:         "k",
+		AppSecret:      "s",
+		AccountNo:      "12345678",
+		TokenCachePath: cachePath,
+	}
+	c1, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c1.FetchAccountState(); err != nil {
+		t.Fatalf("first client failed: %v", err)
+	}
+	c2, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c2.FetchAccountState(); err != nil {
+		t.Fatalf("second client failed: %v", err)
+	}
+	if tokenHits != 1 {
+		t.Fatalf("expected 1 token mint across 2 clients, got %d", tokenHits)
+	}
+}
+
+func TestParseAPIErrorExtractsSafeCodeAndMessage(t *testing.T) {
+	err := parseAPIError("token", http.StatusForbidden, []byte(`{"error_code":"EGW00133","error_description":"1분당 1회","access_token":"LEAK"}`))
+	msg := err.Error()
+	if !strings.Contains(msg, "status=403") || !strings.Contains(msg, "code=EGW00133") || !strings.Contains(msg, "1분당 1회") {
+		t.Fatalf("unexpected error format: %s", msg)
+	}
+	if strings.Contains(msg, "LEAK") {
+		t.Fatalf("token leaked in error: %s", msg)
+	}
+	err2 := parseAPIError("chart", http.StatusInternalServerError, []byte(`{"rt_cd":"1","msg_cd":"OPSQ2001","msg1":"ERROR"}`))
+	if !strings.Contains(err2.Error(), "code=OPSQ2001") || !strings.Contains(err2.Error(), "msg=ERROR") {
+		t.Fatalf("unexpected chart error format: %v", err2)
+	}
+}
+
+func TestReadOnlyRetriesOnEGW00201RateLimit(t *testing.T) {
+	chartHits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			_, _ = w.Write([]byte(`{"access_token":"tok-rl","expires_in":3600}`))
+		case "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice":
+			chartHits++
+			if chartHits == 2 {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"rt_cd":"1","msg_cd":"EGW00201","msg1":"초당 거래건수를 초과하였습니다."}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"rt_cd":"0","output2":[{"stck_bsop_date":"20241230","stck_oprc":"53300","stck_hgpr":"54000","stck_lwpr":"53000","stck_clpr":"53200","acml_vol":"12624702"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(Config{
+		Mode:      execution.ModePaper,
+		BaseURL:   srv.URL,
+		AppKey:    "k",
+		AppSecret: "s",
+		AccountNo: "12345678",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bars, err := c.FetchDailyDualOHLCV(
+		context.Background(),
+		"005930",
+		instrument.MarketKRXKOSPI,
+		timeline.MakeDate(2024, time.December, 20),
+		timeline.MakeDate(2024, time.December, 30),
+	)
+	if err != nil || len(bars) != 1 || !bars[0].VerifiedRaw {
+		t.Fatalf("expected retry success with 1 VerifiedRaw bar, got len=%d bars=%+v err=%v", len(bars), bars, err)
+	}
+	if chartHits != 3 {
+		t.Fatalf("expected 3 chart calls (raw + rate-limited adj + retried adj), got %d", chartHits)
 	}
 }

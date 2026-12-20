@@ -15,10 +15,7 @@
 *.exe
 *.test
 *.out
-/parangsae-collect
-/parangsae-court
-/parangsae-live
-/parangsae-forward
+/parangsae
 
 # OS and editors
 .DS_Store

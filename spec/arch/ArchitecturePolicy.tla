@@ -93,6 +93,7 @@ AllowedDependencies == {
   <<"internal/broker", "internal/pit">>,
   <<"internal/broker", "internal/ledger">>,
   <<"internal/broker", "internal/execution">>,
+  <<"internal/broker", "internal/forward">>,
   <<"internal/broker", "internal/secrets">>,
   <<"cmd", "internal/fixed">>,
   <<"cmd", "internal/timeline">>,

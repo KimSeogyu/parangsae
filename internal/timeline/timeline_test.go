@@ -1,7 +1,9 @@
 package timeline
 
 import (
+	"encoding/json"
 	"testing"
+	"time"
 )
 
 func TestCausalGateBlocksFutureAndPanicsOnZeroValue(t *testing.T) {
@@ -48,5 +50,42 @@ func TestStreamFutureMutationPreservesPrefix(t *testing.T) {
 		if origSlice[i].Value() != mutSlice[i].Value() {
 			t.Fatalf("prefix item %d mutated", i)
 		}
+	}
+}
+
+func TestJSONRoundTripDateAndTimestamps(t *testing.T) {
+	in := struct {
+		D  Date         `json:"d"`
+		DZ Date         `json:"dz"`
+		E  EventTs      `json:"e"`
+		A  AvailableTs  `json:"a"`
+		R  ReceivedTs   `json:"r"`
+		DT DecisionTime `json:"dt"`
+	}{
+		D:  MakeDate(2024, time.December, 30),
+		E:  NewEventTs(1001),
+		A:  NewAvailableTs(1002),
+		R:  NewReceivedTs(1003),
+		DT: NewDecisionTime(1004),
+	}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"d":"2024-12-30","dz":"","e":1001,"a":1002,"r":1003,"dt":1004}`
+	if string(raw) != want {
+		t.Fatalf("marshal got %s want %s", string(raw), want)
+	}
+	var out = in
+	out.D = Date{}
+	out.E = EventTs{}
+	out.A = AvailableTs{}
+	out.R = ReceivedTs{}
+	out.DT = DecisionTime{}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out != in {
+		t.Fatalf("round-trip mismatch: got %+v want %+v", out, in)
 	}
 }
