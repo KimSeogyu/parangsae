@@ -9,15 +9,12 @@
 mod bar;
 mod canon;
 pub mod cli_args;
-pub mod cm_delivery;
 mod metrics;
 pub mod offline_replay;
 pub mod pm_carry;
 mod stats;
 mod tape;
-pub mod tradfi200;
 mod trial_log;
-pub mod xsec_funding;
 
 pub use bar::{Bar, FundingStamp, MarkAbsence, PremiumMinute, Tape, HOLDOUT_START_US};
 pub use metrics::{max_drawdown, sharpe_of_return_ticks_with_factor, sharpe_ticks};
