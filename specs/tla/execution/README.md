@@ -1,10 +1,44 @@
 # OrderLifecycle v3.1 TLA+ model
 
-`OrderLifecycle.tla` and `OrderLifecycle.cfg` specify the execution v0 order lifecycle at v3.1. v3.1 applies fixes F1, F2, F3, F5, F7, F8, and F9 to the earlier v3 design. The original v3 model lived in a separate external directory outside this repository. In this repository, `specs/tla/execution/OrderLifecycle.tla` is checked in CI by the `tla` job in `.github/workflows/ci.yml` (`-Xmx2g`, `-workers 1`).
+## Overview
 
-Every count in this document comes from the TLC logs committed in this directory. Those runs used TLC2 Version 2.19 (08 August 2024, rev `5a47802`) and `tla2tools.jar` 1.7.4 (`sha256` `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`). All timestamps use KST (UTC+9).
+`OrderLifecycle.tla` and `OrderLifecycle.cfg` specify the execution v0 order lifecycle at v3.1. v3.1 applies fixes F1, F2, F3, F5, F7, F8, and F9 to the earlier v3 design. The original v3 model lived in a separate external directory outside this repository. In this repository, `specs/tla/execution/OrderLifecycle.tla` is checked by `./scripts/verify.sh tla` (path-gated in `.github/workflows/tla.yml`, `-Xmx2g`, `-workers 1`), and `OrderLifecycleTwoIntentSafety.cfg` is checked by `./scripts/verify.sh heavy-tlc` (`.github/workflows/verify-heavy.yml`).
+
+Historical model-checking counts below reflect the original v3.1 development runs alongside the committed `VIEW NoLastView` log (`tlc.log`). Those runs used TLC2 Version 2.19 (08 August 2024, rev `5a47802`) and `tla2tools.jar` 1.7.4 (`sha256` `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`). All timestamps use KST (UTC+9).
 
 The historical v3 reference appears in [v3 reference](#v3-reference) below. Some v3 files (`states.dot.gz`) are not part of v3.1. See [Regenerable artifacts](#regenerable-artifacts).
+
+## Interface
+
+- `MODULE OrderLifecycle` (`[OrderLifecycle.tla:OrderLifecycle]`):
+  - `CONSTANTS`: `Intents`, `MaxQty`, `MaxAge`, `MaxEpoch`, `InitPos`, `InitForeign`, `MaxAttempts`, `RecvWindow`, `Margin` (`[OrderLifecycle.tla:Intents]`, `[OrderLifecycle.tla:MaxQty]`, `[OrderLifecycle.tla:MaxAge]`, `[OrderLifecycle.tla:MaxEpoch]`, `[OrderLifecycle.tla:InitPos]`, `[OrderLifecycle.tla:InitForeign]`, `[OrderLifecycle.tla:MaxAttempts]`, `[OrderLifecycle.tla:RecvWindow]`, `[OrderLifecycle.tla:Margin]`).
+  - Domain & transition matrix: 9 `States` (`PendingNew`, `Acked`, `PartiallyFilled`, `Filled`, `PendingCancel`, `Canceled`, `Rejected`, `Expired`, `Unknown`), 13 `Events` (`Ack`, `Fill`, `CancelRequested`, `CancelDenied`, `CancelConfirmed`, `Reject`, `Expire`, `Timeout`, `QueryFilled`, `QueryCanceled`, `QueryExpired`, `QueryNotFound`, `RaceFill`), and 117-cell `Allowed(s, e)` matrix (`[OrderLifecycle.tla:States]`, `[OrderLifecycle.tla:Events]`, `[OrderLifecycle.tla:Allowed]`).
+  - `VARIABLES` (`vars`): `o`, `v`, `ap`, `gh`, `halted`, `flag`, `riskHalted`, `kills`, `killed`, `lpos`, `pos`, `foreign`, `fresh`, `last` (`[OrderLifecycle.tla:vars]`).
+  - Specification & quotients: `Spec` (`Init /\ [][Next]_vars /\ Fairness`), `NoLastView` (13-variable TLC `VIEW` omitting `last`), and `IntentSymmetry` (`Permutations(Intents)` TLC `SYMMETRY`) (`[OrderLifecycle.tla:Spec]`, `[OrderLifecycle.tla:Init]`, `[OrderLifecycle.tla:Next]`, `[OrderLifecycle.tla:Fairness]`, `[OrderLifecycle.tla:NoLastView]`, `[OrderLifecycle.tla:IntentSymmetry]`).
+- TLC configuration profiles:
+  - `OrderLifecycle.cfg`: Primary 1-intent safety + liveness + reachability profile (`VIEW NoLastView`, `Intents = {i1}`, 17 `INVARIANT`s, 3 `PROPERTY` entries) (`[OrderLifecycle.cfg:SPECIFICATION]`).
+  - `OrderLifecycleTwoIntentSafety.cfg`: 2-intent exhaustive safety-only profile (`VIEW NoLastView`, `SYMMETRY IntentSymmetry`, `Intents = {i1, i2}`, 16 safety `INVARIANT`s) (`[OrderLifecycleTwoIntentSafety.cfg:SPECIFICATION]`).
+  - `OrderLifecycleSmall.cfg`: Reduced-constant DOT graph dump profile (`Intents = {i1}`, `MaxQty = 1`, `InitPos = {1}`, `InitForeign = {FALSE}`, `RecvWindow = 0`, `Margin = 0`, omitting `VIEW NoLastView`, 16 safety `INVARIANT`s) (`[OrderLifecycleSmall.cfg:SPECIFICATION]`).
+  - `OrderLifecycleDump.cfg`: Historical v3 2-intent dump config (`Intents = {i1, i2}`, 11 `INVARIANT`s) (`[OrderLifecycleDump.cfg:SPECIFICATION]`).
+- `run_tlc.sh`: Legacy rebuild script accepting `JAR` and `SMALL_GRAPH` (note: downstream Python generator scripts `gen_transitions.py`, `gen_lifecycle_dot.py`, and `make_mutants.py` are not checked into this repository; use `./scripts/verify.sh tla` and `./scripts/verify.sh heavy-tlc` for repository TLC verification) (`[run_tlc.sh:JAR]`, `[run_tlc.sh:SMALL_GRAPH]`).
+- Supporting specification documents: [transitions-v3-to-v3.1.md](./transitions-v3-to-v3.1.md), [impl-spec-v0.md](./impl-spec-v0.md), [DEFERRED.md](./DEFERRED.md).
+
+## Invariants
+
+- Constant domain assumptions (`ASSUME`): `MaxQty \in Nat /\ MaxQty >= 1`, `MaxAge \in Nat`, `MaxEpoch \in Nat`, `InitPos \subseteq -MaxQty..MaxQty`, `InitForeign \subseteq BOOLEAN`, `MaxAttempts \in Nat /\ MaxAttempts >= 1`, `RecvWindow \in Nat`, `Margin \in Nat` (`[OrderLifecycle.tla:ASSUME]`).
+- 16 safety invariants (`OrderLifecycle.cfg`, `OrderLifecycleTwoIntentSafety.cfg`, `OrderLifecycleSmall.cfg`): `TypeOK`, `NoDuplicateSubmitPerClientOrderId`, `NoTwoLiveVenueOrdersPerIntent`, `FillsAcrossAttemptsWithinApproved`, `NoNewOrderAfterHalt`, `ReduceOnlyFlattenAlwaysApprovable`, `FilledQtyNeverExceedsOrderQty`, `CancelRemainingConsistent`, `ApprovalsNotUsedAcrossHalt`, `NoSubmitOfPreKillOrders`, `NoGhostAcked`, `FlagImpliesHalted`, `CellsFollowMatrix` (also asserted pre-fingerprint inside `RecordCell`), `ReduceOnlyNeverCrossesZero`, `UnknownHalts`, and `CidInjective` (`[OrderLifecycle.tla:TypeOK]`, `[OrderLifecycle.tla:NoDuplicateSubmitPerClientOrderId]`, `[OrderLifecycle.tla:NoTwoLiveVenueOrdersPerIntent]`, `[OrderLifecycle.tla:FillsAcrossAttemptsWithinApproved]`, `[OrderLifecycle.tla:NoNewOrderAfterHalt]`, `[OrderLifecycle.tla:ReduceOnlyFlattenAlwaysApprovable]`, `[OrderLifecycle.tla:FilledQtyNeverExceedsOrderQty]`, `[OrderLifecycle.tla:CancelRemainingConsistent]`, `[OrderLifecycle.tla:ApprovalsNotUsedAcrossHalt]`, `[OrderLifecycle.tla:NoSubmitOfPreKillOrders]`, `[OrderLifecycle.tla:NoGhostAcked]`, `[OrderLifecycle.tla:FlagImpliesHalted]`, `[OrderLifecycle.tla:CellsFollowMatrix]`, `[OrderLifecycle.tla:RecordCell]`, `[OrderLifecycle.tla:ReduceOnlyNeverCrossesZero]`, `[OrderLifecycle.tla:UnknownHalts]`, `[OrderLifecycle.tla:CidInjective]`).
+- Action and temporal liveness properties (`OrderLifecycle.cfg`): `HaltOnlyClearedByOperatorReset`, `KillEventuallyFlatOrFlagged` (using `SF_vars` on flatten dispatch), and `UnknownResolvesWhenVenueDone` (`[OrderLifecycle.tla:HaltOnlyClearedByOperatorReset]`, `[OrderLifecycle.tla:KillEventuallyFlatOrFlagged]`, `[OrderLifecycle.tla:UnknownResolvesWhenVenueDone]`).
+- `run_tlc.sh` enforces `set -e`, verifies `$JAR` against SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`, and runs TLC with `-workers 1` required by `RecordReachedCells` (`[run_tlc.sh:JAR]`, `[run_tlc.sh:CMD]`, `[OrderLifecycle.tla:RecordReachedCells]`).
+
+## Side Effects
+
+- During TLC evaluation, `OrderLifecycle.tla` prints 117 `CELL` tuples via `ASSUME PrintMatrix` and mutates TLC register `1` (`TLCGet(1)` / `TLCSet(1, ...)`) in `RecordCell` and `RecordReachedCells` to print `REACHED` tuples to stdout (`[OrderLifecycle.tla:PrintMatrix]`, `[OrderLifecycle.tla:RecordCell]`, `[OrderLifecycle.tla:RecordReachedCells]`).
+- `run_tlc.sh` verifies `$JAR` with `sha256sum -c -`, creates `.tlc.XXXXXX` via `mktemp -d` (cleaned up on `EXIT`), runs `java ... tlc2.TLC` (`-Xmx512m`, `-workers 1`), and expects external helper scripts (`gen_transitions.py`, `gen_lifecycle_dot.py`, `make_mutants.py`) plus Graphviz `dot -Tsvg` if regenerating auxiliary tables/diagrams (`[run_tlc.sh:TMP]`, `[run_tlc.sh:CMD]`, `[run_tlc.sh:SMALL_GRAPH]`).
+
+## Verification
+
+- Run: `./scripts/verify.sh tla`
+- Run (2-intent safety): `./scripts/verify.sh heavy-tlc`
 
 ## Changes in v3.1
 
@@ -58,7 +92,7 @@ Reducing scalar constants did not bound the two-intent state space because the c
 
 ## Pinned run results
 
-`run_tlc.sh` executes the pinned run with `-Xmx512m` (CI `.github/workflows/ci.yml` executes the same spec and config with `-Xmx2g`):
+`run_tlc.sh` executes the pinned run with `-Xmx512m` (`.github/workflows/tla.yml` executes `./scripts/verify.sh tla` with `-Xmx2g`):
 
 ```sh
 java -XX:+UseParallelGC -Xmx512m -cp tla2tools.jar tlc2.TLC \
@@ -66,14 +100,15 @@ java -XX:+UseParallelGC -Xmx512m -cp tla2tools.jar tlc2.TLC \
 	-config OrderLifecycle.cfg OrderLifecycle.tla
 ```
 
-`tlc.log` records the completed run:
+Committed `tlc.log` (with `VIEW NoLastView` enabled in `OrderLifecycle.cfg`) records:
 
 ```text
 Model checking completed. No error has been found.
-910304 states generated, 139379 distinct states found, 0 states left on queue.
+323001 states generated, 53907 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 29.
-Finished in 50s at (2026-10-23 10:35:42)
+Finished in 25s at (2026-12-20 08:08:22)
 ```
+*(Prior to adding `VIEW NoLastView`, the unquotiented 1-intent run generated `910,304` states and `139,379` distinct states in `50s`.)*
 
 | Check | Kind | Result |
 | --- | --- | --- |
@@ -176,14 +211,14 @@ Compared to the unreduced run (`275,433,849` generated / `42,345,676` distinct s
 - **N1. Open `Unknown` orders lack a resolving event.** The model has no `QueryOpen` event. A timed-out GTC order resting unfilled stays `Unknown` and halted until it fills, expires, cancels, or is killed. `UnknownResolvesWhenVenueDone` covers only expired, canceled, and filled orders. A future revision can add `(Unknown, QueryOpen) = {Acked}` or `{PartiallyFilled}` when `cum > 0`.
 - **N2. F5 increases F4 alerts.** After a deny moves to `Unknown`, a late `Ack` or `Fill` hits `(Unknown, Ack)` or `(Unknown, Fill)`, triggering `IllegalTransition` and a halt. That behavior is safe and noisy.
 - **N3. A halt during kill invalidates the flatten approval.** Under F8 and single-use approvals, the flatten requires `Reapprove` before dispatch. Because risk always approves a strictly reducing reduce-only order, this causes a delay instead of a deadlock.
-- **N4. Approval TTL against dispatch latency livelock.** With `Reapprove`, an approval can age and reapprove forever without dispatching under weak fairness. The model assumes strong fairness (`SF_vars`) on flatten dispatch. The Rust implementation enforces `max_approval_age > max_dispatch_latency` and dispatches immediately after reapproval.
+- **N4. Approval TTL against dispatch latency livelock.** With `Reapprove`, an approval can age and reapprove forever without dispatching under weak fairness. The model assumes strong fairness (`SF_vars`) on flatten dispatch. The archived `rust-archive` implementation enforced `max_approval_age > max_dispatch_latency` and dispatched immediately after reapproval (see `DEFERRED.md` for historical notes; Go `internal/execution` currently implements a synchronous subset).
 - **N5. `NoNewOrderAfterHalt` has two independent defenses.** Removing only the halt check from the dispatch gate (`S1_GateOnlyMaskedByEpoch`) is not observable because the epoch bump kills prior approvals and `risk::check` refuses non-reducing reapproval while halted. Only removing both defenses (`M2_NoNewOrderAfterHalt`) violates the invariant. Keep both checks for defense in depth.
 - **N6. Two-intent scale.** Per-attempt venue records put two intents outside `-Xmx512m`. Exhaustive CI checking of cross-intent interleaving requires a dedicated two-intent config with `MaxAttempts 1` and no kill, or symmetry reduction.
 
 ## Known limits not fixed in v3.1
 
 - **F4. Out-of-order reports still trigger `IllegalTransition`.** TLC reached 13 illegal cells in venue-consistent runs (recorded in `transitions.json`). Each halts with an alert, which is safe and noisy.
-- **F6. `PendingNew` remains overloaded.** It represents both sent awaiting ack and unsent awaiting dispatch under a fresh `CID`. The implementation disambiguates with a `sent` flag.
+- **F6. `PendingNew` remains overloaded.** It represents both sent awaiting ack and unsent awaiting dispatch under a fresh `CID` (historically disambiguated in `rust-archive` with a `sent` flag).
 - **F10. `(PendingCancel, CancelRequested)` remains unreachable.** No second cancel is sent while a cancel is already pending.
 
 ## Model abstractions in v3.1
@@ -197,17 +232,17 @@ Compared to the unreduced run (`275,433,849` generated / `42,345,676` distinct s
 
 ## Regenerable artifacts
 
-- `states-small.dot` (46,423,432 bytes, 31,339 states) and `states-small.svg` are not committed. Generate them with `SMALL_GRAPH=1 ./run_tlc.sh`. Note that `dot -Tsvg` timed out after 15 minutes on `states-small.dot`. `tlc-small.log` is committed.
+- `states-small.dot` (46,423,432 bytes, 31,339 states), `states-small.svg`, `tlc-small.log`, `lifecycle.svg`, `mutants/`, and `findings/` are gitignored (`.gitignore`).
 - A full-constant `-dump dot` graph is not committed for v3.1. Add `-dump dot,colorize,actionlabels states.dot` to the pinned TLC command if you need it.
-- All other files (`tlc.log`, `transitions.json`, `transitions-v3-to-v3.1.md`, `lifecycle.dot`, `lifecycle.svg`, `mutants/`, and `findings/`) are committed and rebuilt by `./run_tlc.sh`.
+- Committed artifacts in this directory are `tlc.log`, `transitions.json`, `transitions-v3-to-v3.1.md`, and `lifecycle.dot` (note: external generator scripts `gen_transitions.py`, `gen_lifecycle_dot.py`, and `make_mutants.py` referenced by `run_tlc.sh` are not checked into this repo).
 
 ## Rerun v3.1 checks
 
-Run from `specs/tla/execution/` with `JAR` pointing to the pinned `tla2tools.jar` 1.7.4:
+Run from the repository root via `scripts/verify.sh` (which auto-fetches and verifies `specs/tla/tla2tools.jar` v1.7.4):
 
 ```sh
-JAR=../tla2tools.jar ./run_tlc.sh
-SMALL_GRAPH=1 JAR=../tla2tools.jar ./run_tlc.sh
+./scripts/verify.sh tla
+./scripts/verify.sh heavy-tlc
 ```
 
 ## v3 reference
