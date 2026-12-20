@@ -5,6 +5,8 @@
 //! This module does not depend on the `time` crate: `parangsae-core` has no
 //! crates.io dependencies.
 
+pub use crate::date::UtcDate;
+use crate::date::{days_from_civil, days_in_month};
 use crate::time::UtcMicros;
 use std::fmt;
 
@@ -66,83 +68,6 @@ impl fmt::Display for UtcDateTime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
     }
-}
-
-/// UTC calendar day. Used for `source_date` and `retrieved` only.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct UtcDate {
-    year: i16,
-    month: u8,
-    day: u8,
-}
-
-impl UtcDate {
-    pub fn from_ymd(year: i32, month: u8, day: u8) -> Option<Self> {
-        let year = i16::try_from(year).ok()?;
-        if month == 0 || day == 0 || day > days_in_month(i32::from(year), month) {
-            return None;
-        }
-        Some(Self { year, month, day })
-    }
-
-    /// A day the table already checked. `from_ymd` is the validating constructor.
-    pub const fn known(year: i16, month: u8, day: u8) -> Self {
-        Self { year, month, day }
-    }
-
-    pub const fn year(self) -> i16 {
-        self.year
-    }
-
-    pub const fn month(self) -> u8 {
-        self.month
-    }
-
-    pub const fn day(self) -> u8 {
-        self.day
-    }
-}
-
-impl fmt::Display for UtcDate {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day)
-    }
-}
-
-const fn is_leap(year: i32) -> bool {
-    let div4 = year % 4 == 0;
-    let div100 = year % 100 == 0;
-    let div400 = year % 400 == 0;
-    div4 && (!div100 || div400)
-}
-
-const fn days_in_month(year: i32, month: u8) -> u8 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap(year) {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 0,
-    }
-}
-
-/// Howard Hinnant's civil-from-days inverse, days since 1970-01-01.
-/// Callers bound the year to 1970..=2100 before calling.
-fn days_from_civil(mut y: i64, m: i64, d: i64) -> i64 {
-    if m <= 2 {
-        y -= 1;
-    }
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = if m > 2 { m - 3 } else { m + 9 };
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
 }
 
 #[cfg(test)]

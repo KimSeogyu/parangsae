@@ -11,16 +11,14 @@
 \*
 \* Encoded so the current tree passes, and recorded here because they are not
 \* the intent:
-\* parangsae-backtest stays in FloatAllowed: v1a removed sharpe_f64 from the
-\* library, and tests/sharpe_ref.rs still spells f64, so dropping it does not
-\* leave enforce clean.
 \* parangsae-backtest is allowed process because tests/paper_input_admission.rs
 \* and tests/pm_carry_tlc_trace.rs spawn commands. It does not submit an order.
-\* parangsae-core, parangsae-signals, and parangsae-backtest are allowed net
-\* because their tokio dev-dependency keeps Cargo default features, and tokio
-\* defaults include net. parangsae-execution is not allowed net or process.
-\* It is allowed env because tests read PROPTEST_CASES with std::env::var.
-\* That read is not an order path. The scanner still sees it.
+\* parangsae-execution is not allowed net or process. It is allowed env because
+\* tests read PROPTEST_CASES with std::env::var. That read is not an order path.
+\* The scanner still sees it.
+\* parangsae-core, parangsae-signals, and parangsae-backtest have zero net
+\* effect. parangsae-backtest is outside FloatAllowed; floating-point research
+\* evaluation lives in parangsae-eval.
 \* Writers are the sim ledger money fields. network_order_submit has no Rust
 \* definition yet; the paper lifecycle does not call it. holdout_read is a
 \* window check in the backtest batch, not a tape-loader function.
@@ -31,7 +29,9 @@ Modules == {
   "parangsae-backtest",
   "parangsae-collector",
   "parangsae-core",
+  "parangsae-eval",
   "parangsae-execution",
+  "parangsae-paper-runners",
   "parangsae-regime",
   "parangsae-risk",
   "parangsae-signals",
@@ -55,7 +55,7 @@ Effects == {"env", "fs_write", "net", "process"}
 
 Capabilities == {"holdout_read", "network_order_submit"}
 
-FloatAllowed == {"parangsae-backtest", "parangsae-signals"}
+FloatAllowed == {"parangsae-eval", "parangsae-signals"}
 
 AllowedDependencies == {
   <<"parangsae-backtest", "parangsae-core">>,
@@ -67,9 +67,25 @@ AllowedDependencies == {
   <<"parangsae-backtest", "parangsae-strategies">>,
   <<"parangsae-collector", "parangsae-core">>,
   <<"parangsae-collector", "sgd-symbolic-factwriteenvelope-281ebc3217c8">>,
+  <<"parangsae-eval", "parangsae-backtest">>,
+  <<"parangsae-eval", "parangsae-core">>,
+  <<"parangsae-eval", "parangsae-execution">>,
+  <<"parangsae-eval", "parangsae-regime">>,
+  <<"parangsae-eval", "parangsae-risk">>,
+  <<"parangsae-eval", "parangsae-signals">>,
+  <<"parangsae-eval", "parangsae-sim">>,
+  <<"parangsae-eval", "parangsae-strategies">>,
   <<"parangsae-execution", "parangsae-core">>,
   <<"parangsae-execution", "parangsae-risk">>,
   <<"parangsae-execution", "parangsae-sim">>,
+  <<"parangsae-paper-runners", "parangsae-backtest">>,
+  <<"parangsae-paper-runners", "parangsae-core">>,
+  <<"parangsae-paper-runners", "parangsae-execution">>,
+  <<"parangsae-paper-runners", "parangsae-regime">>,
+  <<"parangsae-paper-runners", "parangsae-risk">>,
+  <<"parangsae-paper-runners", "parangsae-signals">>,
+  <<"parangsae-paper-runners", "parangsae-sim">>,
+  <<"parangsae-paper-runners", "parangsae-strategies">>,
   <<"parangsae-regime", "parangsae-core">>,
   <<"parangsae-risk", "parangsae-core">>,
   <<"parangsae-signals", "parangsae-core">>,
@@ -95,16 +111,20 @@ AllowedCapabilityCallers == {
 AllowedEffects == {
   <<"parangsae-backtest", "env">>,
   <<"parangsae-backtest", "fs_write">>,
-  <<"parangsae-backtest", "net">>,
   <<"parangsae-backtest", "process">>,
   <<"parangsae-collector", "fs_write">>,
   <<"parangsae-collector", "net">>,
   <<"parangsae-collector", "process">>,
-  <<"parangsae-core", "net">>,
+  <<"parangsae-eval", "env">>,
+  <<"parangsae-eval", "fs_write">>,
+  <<"parangsae-eval", "process">>,
   <<"parangsae-execution", "env">>,
+  <<"parangsae-paper-runners", "env">>,
+  <<"parangsae-paper-runners", "fs_write">>,
+  <<"parangsae-paper-runners", "net">>,
+  <<"parangsae-paper-runners", "process">>,
   <<"parangsae-signals", "env">>,
   <<"parangsae-signals", "fs_write">>,
-  <<"parangsae-signals", "net">>,
   <<"xtask", "env">>,
   <<"xtask", "fs_write">>,
   <<"xtask", "process">>
@@ -123,7 +143,9 @@ PathOwners == {
   <<"crates/backtest/**", "Backtest Builder">>,
   <<"crates/collector/**", "Data Engineer">>,
   <<"crates/core/**", "Data Engineer">>,
+  <<"crates/eval/**", "Quant Researcher">>,
   <<"crates/execution/**", "Execution Builder">>,
+  <<"crates/paper-runners/**", "Execution Builder">>,
   <<"crates/regime/**", "Signal Builder">>,
   <<"crates/risk/**", "Risk/Portfolio">>,
   <<"crates/signals/**", "Signal Builder">>,

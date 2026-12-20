@@ -47,6 +47,38 @@
       "sgd-symbolic-factwriteenvelope-281ebc3217c8"
     ],
     [
+      "parangsae-eval",
+      "parangsae-backtest"
+    ],
+    [
+      "parangsae-eval",
+      "parangsae-core"
+    ],
+    [
+      "parangsae-eval",
+      "parangsae-execution"
+    ],
+    [
+      "parangsae-eval",
+      "parangsae-regime"
+    ],
+    [
+      "parangsae-eval",
+      "parangsae-risk"
+    ],
+    [
+      "parangsae-eval",
+      "parangsae-signals"
+    ],
+    [
+      "parangsae-eval",
+      "parangsae-sim"
+    ],
+    [
+      "parangsae-eval",
+      "parangsae-strategies"
+    ],
+    [
       "parangsae-execution",
       "parangsae-core"
     ],
@@ -57,6 +89,38 @@
     [
       "parangsae-execution",
       "parangsae-sim"
+    ],
+    [
+      "parangsae-paper-runners",
+      "parangsae-backtest"
+    ],
+    [
+      "parangsae-paper-runners",
+      "parangsae-core"
+    ],
+    [
+      "parangsae-paper-runners",
+      "parangsae-execution"
+    ],
+    [
+      "parangsae-paper-runners",
+      "parangsae-regime"
+    ],
+    [
+      "parangsae-paper-runners",
+      "parangsae-risk"
+    ],
+    [
+      "parangsae-paper-runners",
+      "parangsae-signals"
+    ],
+    [
+      "parangsae-paper-runners",
+      "parangsae-sim"
+    ],
+    [
+      "parangsae-paper-runners",
+      "parangsae-strategies"
     ],
     [
       "parangsae-regime",
@@ -98,10 +162,6 @@
     ],
     [
       "parangsae-backtest",
-      "net"
-    ],
-    [
-      "parangsae-backtest",
       "process"
     ],
     [
@@ -117,24 +177,44 @@
       "process"
     ],
     [
-      "parangsae-core",
-      "net"
+      "parangsae-eval",
+      "env"
+    ],
+    [
+      "parangsae-eval",
+      "fs_write"
+    ],
+    [
+      "parangsae-eval",
+      "process"
     ],
     [
       "parangsae-execution",
       "env"
     ],
     [
+      "parangsae-paper-runners",
+      "env"
+    ],
+    [
+      "parangsae-paper-runners",
+      "fs_write"
+    ],
+    [
+      "parangsae-paper-runners",
+      "net"
+    ],
+    [
+      "parangsae-paper-runners",
+      "process"
+    ],
+    [
       "parangsae-signals",
       "env"
     ],
     [
       "parangsae-signals",
       "fs_write"
-    ],
-    [
-      "parangsae-signals",
-      "net"
     ],
     [
       "xtask",
@@ -182,14 +262,16 @@
     "process"
   ],
   "float_allowed": [
-    "parangsae-backtest",
+    "parangsae-eval",
     "parangsae-signals"
   ],
   "modules": [
     "parangsae-backtest",
     "parangsae-collector",
     "parangsae-core",
+    "parangsae-eval",
     "parangsae-execution",
+    "parangsae-paper-runners",
     "parangsae-regime",
     "parangsae-risk",
     "parangsae-signals",
@@ -257,7 +339,15 @@
       "Data Engineer"
     ],
     [
+      "crates/eval/**",
+      "Quant Researcher"
+    ],
+    [
       "crates/execution/**",
+      "Execution Builder"
+    ],
+    [
+      "crates/paper-runners/**",
       "Execution Builder"
     ],
     [
@@ -349,5 +439,5 @@
       "Ops/Release"
     ]
   ],
-  "spec_sha256": "b2030c5f1c41d9272917d097884b2224b3db3afeb0066798ba284dbaacd8a03f"
+  "spec_sha256": "34ccc7e65d3ac3ca365e4f0fe2ac026c1073729c596a8d7bf5eb12e2117d128b"
 }

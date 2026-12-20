@@ -11,7 +11,7 @@ const fn at(micros: i64) -> UtcDateTime {
     UtcDateTime::from_micros(UtcMicros::from_micros(micros))
 }
 
-const fn day(year: i16, month: u8, day: u8) -> UtcDate {
+const fn day(year: i32, month: u8, day: u8) -> UtcDate {
     UtcDate::known(year, month, day)
 }
 

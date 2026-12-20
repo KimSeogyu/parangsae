@@ -1,0 +1,25 @@
+[package]
+name = "parangsae-eval"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+autobins = true
+description = "Scientific evaluation, HAC factor regression, anti-overfitting gates, and portfolio optimizers."
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+parangsae-backtest = { path = "../backtest" }
+parangsae-core = { path = "../core" }
+parangsae-execution = { path = "../execution" }
+parangsae-regime = { path = "../regime" }
+parangsae-risk = { path = "../risk" }
+parangsae-signals = { path = "../signals" }
+parangsae-sim = { path = "../sim" }
+parangsae-strategies = { path = "../strategies" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+zip = { version = "2", default-features = false, features = ["deflate"] }

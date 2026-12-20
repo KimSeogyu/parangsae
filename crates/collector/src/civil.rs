@@ -1,67 +1,41 @@
 //! UTC civil dates. The collector partitions by these days. No timezone database.
 
-use parangsae_core::UtcMicros;
-
-const MICROS_PER_DAY: i64 = 86_400_000_000;
+pub use parangsae_core::days_in_month;
+use parangsae_core::{UtcDate, UtcMicros, MICROS_PER_DAY};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CivilDay {
-    year: i32,
-    month: u8,
-    day: u8,
-}
+pub struct CivilDay(UtcDate);
 
 impl CivilDay {
     pub const fn new(year: i32, month: u8, day: u8) -> Option<Self> {
-        if month < 1 || month > 12 || day < 1 {
-            return None;
+        match UtcDate::from_ymd(year, month, day) {
+            Some(date) => Some(Self(date)),
+            None => None,
         }
-        if day > days_in_month(year, month) {
-            return None;
-        }
-        Some(Self { year, month, day })
     }
 
     pub const fn year(self) -> i32 {
-        self.year
+        self.0.year()
     }
 
     pub const fn month(self) -> u8 {
-        self.month
+        self.0.month()
     }
 
     pub const fn day(self) -> u8 {
-        self.day
+        self.0.day()
     }
 
-    pub fn next(self) -> Self {
-        if self.day < days_in_month(self.year, self.month) {
-            Self {
-                year: self.year,
-                month: self.month,
-                day: self.day + 1,
-            }
-        } else if self.month < 12 {
-            Self {
-                year: self.year,
-                month: self.month + 1,
-                day: 1,
-            }
-        } else {
-            Self {
-                year: self.year + 1,
-                month: 1,
-                day: 1,
-            }
-        }
+    pub const fn as_utc_date(self) -> UtcDate {
+        self.0
     }
 
-    pub fn epoch_days(self) -> i64 {
-        days_from_civil(
-            i64::from(self.year),
-            i64::from(self.month),
-            i64::from(self.day),
-        )
+    pub const fn next(self) -> Self {
+        Self(self.0.next())
+    }
+
+    pub const fn epoch_days(self) -> i64 {
+        self.0.epoch_days()
     }
 
     pub fn start_us(self) -> UtcMicros {
@@ -73,41 +47,22 @@ impl CivilDay {
     }
 }
 
+impl From<UtcDate> for CivilDay {
+    fn from(date: UtcDate) -> Self {
+        Self(date)
+    }
+}
+
+impl From<CivilDay> for UtcDate {
+    fn from(day: CivilDay) -> Self {
+        day.0
+    }
+}
+
 impl std::fmt::Display for CivilDay {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day)
+        write!(f, "{}", self.0)
     }
-}
-
-pub const fn days_in_month(year: i32, month: u8) -> u8 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap(year) {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 0,
-    }
-}
-
-const fn is_leap(year: i32) -> bool {
-    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
-}
-
-fn days_from_civil(mut y: i64, m: i64, d: i64) -> i64 {
-    if m <= 2 {
-        y -= 1;
-    }
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = if m > 2 { m - 3 } else { m + 9 };
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
 }
 
 pub fn day_of(ts: UtcMicros) -> Result<CivilDay, super::Error> {
@@ -118,24 +73,9 @@ pub fn day_of(ts: UtcMicros) -> Result<CivilDay, super::Error> {
         ));
     }
     let days = ts.micros() / MICROS_PER_DAY;
-    civil_from_days(days).ok_or_else(|| super::Error::check("date", "day is out of range"))
-}
-
-fn civil_from_days(mut z: i64) -> Option<CivilDay> {
-    z += 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = (z - era * 146097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(m <= 2);
-    let year = i32::try_from(year).ok()?;
-    let month = u8::try_from(m).ok()?;
-    let day = u8::try_from(d).ok()?;
-    CivilDay::new(year, month, day)
+    UtcDate::from_epoch_days(days)
+        .map(CivilDay)
+        .ok_or_else(|| super::Error::check("date", "day is out of range"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

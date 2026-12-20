@@ -40,7 +40,7 @@ pub(crate) fn eval_beta_residual_drift(slab: &FeatureSlab, variant: u8) -> RawAl
         }
         // 63: Crypto-beta residual (CryptoProxyEquity only)
         9 => {
-            if slab.asset_cluster != AssetCluster::CryptoProxyEquity {
+            if slab.asset_cluster != AssetCluster::CryptoProxy {
                 return RawAlpha::Abstain(AbstainReason::NotApplicableAssetClass);
             }
             (slab.beta_resid_btc_5d, 1.0, 2.0)
@@ -121,7 +121,7 @@ pub(crate) fn eval_cross_sectional_rank(slab: &FeatureSlab, variant: u8) -> RawA
     };
     // ID 77 (`xsec_rev_3d_cluster`) applies CryptoProxy cap scaling directly if > 25% share
     if variant == 5
-        && slab.asset_cluster == AssetCluster::CryptoProxyEquity
+        && slab.asset_cluster == AssetCluster::CryptoProxy
         && slab.crypto_proxy_active_share_bps > 2_500
     {
         score *= 2_500.0 / f64::from(slab.crypto_proxy_active_share_bps);

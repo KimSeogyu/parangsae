@@ -5,76 +5,12 @@
 //! using conservative toward-zero integer truncation so correlated sleeves
 //! never breach concentration limits.
 
-use std::fmt;
-
+pub use parangsae_core::{AssetCluster, CapGroup};
 use parangsae_core::{DecisionTime, Symbol, BPS_SCALE, SIGNAL_SCORE_SCALE};
 
 use crate::decision::{StrategyDecision, StrategyError};
 
 const BPS_I128: i128 = BPS_SCALE as i128;
-
-/// Factor sleeve classification for Binance TradFi instruments.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum AssetCluster {
-    UsEquityBeta,
-    CryptoProxy,
-    PreciousMetals,
-    Energy,
-    BroadIndex,
-}
-
-impl AssetCluster {
-    /// Map an [`AssetCluster`] to its disjoint risk-cap group.
-    ///
-    /// `PreciousMetals` and `Energy` share the combined `Commodities` cap (`<= 40%`).
-    pub const fn cap_group(self) -> CapGroup {
-        match self {
-            Self::CryptoProxy => CapGroup::CryptoProxy,
-            Self::UsEquityBeta => CapGroup::UsEquityBeta,
-            Self::PreciousMetals | Self::Energy => CapGroup::Commodities,
-            Self::BroadIndex => CapGroup::BroadIndex,
-        }
-    }
-}
-
-impl fmt::Display for AssetCluster {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UsEquityBeta => write!(f, "us_equity_beta"),
-            Self::CryptoProxy => write!(f, "crypto_proxy"),
-            Self::PreciousMetals => write!(f, "precious_metals"),
-            Self::Energy => write!(f, "energy"),
-            Self::BroadIndex => write!(f, "broad_index"),
-        }
-    }
-}
-
-/// Disjoint portfolio cap sleeves enforced by [`allocate_portfolio`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum CapGroup {
-    CryptoProxy,
-    UsEquityBeta,
-    Commodities,
-    BroadIndex,
-}
-
-impl CapGroup {
-    pub const ALL: [Self; 4] = [
-        Self::CryptoProxy,
-        Self::UsEquityBeta,
-        Self::Commodities,
-        Self::BroadIndex,
-    ];
-
-    pub const fn index(self) -> usize {
-        match self {
-            Self::CryptoProxy => 0,
-            Self::UsEquityBeta => 1,
-            Self::Commodities => 2,
-            Self::BroadIndex => 3,
-        }
-    }
-}
 
 /// Validated pure-integer portfolio gross and per-cluster concentration caps.
 ///

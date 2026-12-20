@@ -699,9 +699,9 @@ fn fit(value: i128) -> Result<i64, PmSimError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::date::UtcDate;
     use crate::pm_carry::sim::PmDay;
     use parangsae_core::Ratio;
+    use parangsae_core::UtcDate;
 
     fn low_day(eq: i64) -> PmDay {
         PmDay {

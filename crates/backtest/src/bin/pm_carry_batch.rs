@@ -8,9 +8,8 @@
 #![deny(clippy::float_arithmetic)]
 #![deny(clippy::cast_precision_loss)]
 
-mod common;
-#[path = "common/pm_args.rs"]
-mod pm_args;
+use parangsae_backtest::cli_args as common;
+use parangsae_backtest::cli_args as pm_args;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
