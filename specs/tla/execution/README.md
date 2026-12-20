@@ -19,12 +19,14 @@ The historical v3 reference appears in [v3 reference](#v3-reference) below. Some
 
 v3.1 also adds `Ban` (venue ban halts with `HaltG`) and `RecordReachedCells`. `RecordReachedCells` is a recorder, not an invariant check. It uses TLC register 1 to print `<<"REACHED", from, event, result>>` the first time each cell result occurs, which requires `-workers 1`. The v3 `-dump dot` method does not scale to the v3.1 state space.
 
-Four sound normalizations keep the finite state space small without weakening any checked property:
+Four sound normalizations plus two exact state-space quotients keep the finite state space small without weakening any checked property:
 
 - Approvals are single-use. Dispatch consumes an approval, and a retry requires `Reapprove`.
 - Dispatch clears the ghost `ph` flag.
 - Resolving `Unknown` through a query resets `el`.
 - `pk` is set only for `PendingNew` and `Unknown` orders.
+- `VIEW NoLastView` omits the write-only diagnostic tuple `last` from TLC fingerprinting while `RecordCell` asserts `CellValid` and records reached cells on 100% of transitions before fingerprinting (`139,379` → `53,907` distinct states on 1-intent, `-61.3%`).
+- `SYMMETRY IntentSymmetry` (`Permutations(Intents)`) collapses symmetric intent-slot permutations in safety-only `OrderLifecycleTwoIntentSafety.cfg` (`42,345,676` → `8,098,037` distinct states, `-80.9%`).
 
 ## Constants and state-space reduction
 
@@ -158,15 +160,16 @@ In v3, M1 tested `QNotFound` without `~infl`. That role moved to `M7_NoTwoLiveVe
 
 ## Two-intent safety run
 
-`OrderLifecycleTwoIntentSafety.cfg` uses the v3 constants (`Intents {i1, i2}`, `MaxQty 2`, `MaxAge 0`, `MaxEpoch 1`, `InitPos {0, 1}`, `InitForeign {FALSE, TRUE}`) plus `MaxAttempts 2`, `RecvWindow 1`, and `Margin 1`. It checks all 16 invariants with no temporal properties under `-Xmx4g -workers 1`. That run was stopped manually at 10:55:35 KST and is not an exhaustive check.
-
-`tlc-two-intent-safety-partial.log` ends at:
+`OrderLifecycleTwoIntentSafety.cfg` uses the v3 constants (`Intents {i1, i2}`, `MaxQty 2`, `MaxAge 0`, `MaxEpoch 1`, `InitPos {0, 1}`, `InitForeign {FALSE, TRUE}`) plus `MaxAttempts 2`, `RecvWindow 1`, and `Margin 1`, combined with `VIEW NoLastView` and `SYMMETRY IntentSymmetry`. It checks all 16 safety invariants exhaustively with no temporal properties under `-workers 1`:
 
 ```text
-Progress(27) at 2026-10-23 10:55:29: 67,087,132 states generated, 12,075,999 distinct states found, 1,951,222 states left on queue.
+Model checking completed. No error has been found.
+48679256 states generated, 8098037 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 50.
+Finished in 17min 42s
 ```
 
-No invariant failed across those 12,075,999 distinct states (complete through BFS depth 26 and partial depth 27). This provides bounded evidence only.
+Compared to the unreduced run (`275,433,849` generated / `42,345,676` distinct states in `01h 05min`), `VIEW NoLastView` + `SYMMETRY IntentSymmetry` reduces distinct states by `80.9%` (`5.23x`) and generated states by `82.3%` (`5.66x`) with zero errors across the complete state graph.
 
 ## Findings in v3.1
 

@@ -1,7 +1,7 @@
-$ java -XX:+UseParallelGC -Xmx512m -cp /workspace/builder/tools/tla2tools.jar tlc2.TLC -workers 1 -metadir /tmp/tlc-M6_HaltOnlyClearedByOperatorReset -config OrderLifecycle.cfg OrderLifecycle.tla
+$ java -XX:+UseParallelGC -Xmx512m -cp /home/agent/.gemini/antigravity/scratch/parangsae/specs/tla/execution/../tla2tools.jar tlc2.TLC -workers 1 -metadir /tmp/tlc-M6_HaltOnlyClearedByOperatorReset -config OrderLifecycle.cfg OrderLifecycle.tla
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 1 and seed 509503606046383370 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: 229384] (Linux 6.12.94+ amd64, Debian 21.0.12.1 x86_64, MSBDiskFPSet, DiskStateQueue).
-Parsing file /workspace/builder/execution-tla-v3.1/mutants/M6_HaltOnlyClearedByOperatorReset/OrderLifecycle.tla
+Running breadth-first search Model-Checking with fp 59 and seed -286962948639469045 with 1 worker on 8 cores with 473MB heap and 64MB offheap memory [pid: 1650621] (Linux 6.1.190-237.442.amzn2023.aarch64 aarch64, Eclipse Adoptium 25.0.5.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/agent/.gemini/antigravity/scratch/parangsae/specs/tla/execution/mutants/M6_HaltOnlyClearedByOperatorReset/OrderLifecycle.tla
 Parsing file /tmp/Integers.tla
 Parsing file /tmp/FiniteSets.tla
 Parsing file /tmp/TLC.tla
@@ -13,7 +13,7 @@ Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module TLC
 Semantic processing of module OrderLifecycle
-Starting... (2026-10-23 10:36:36)
+Starting... (2026-12-20 08:08:33)
 <<"CELL", "PendingNew", "Ack", {"Acked"}>>
 <<"CELL", "PendingNew", "Fill", {"PartiallyFilled", "Filled"}>>
 <<"CELL", "PendingNew", "CancelRequested", {"PendingCancel", "Canceled"}>>
@@ -136,7 +136,7 @@ Starting... (2026-10-23 10:36:36)
 <<"CELL", "Unknown", "RaceFill", {}>>
 Computing initial states...
 Computed 2 initial states...
-Finished computing initial states: 4 distinct states generated at 2026-10-23 10:36:36.
+Finished computing initial states: 4 distinct states generated at 2026-12-20 08:08:34.
 Error: Action property HaltOnlyClearedByOperatorReset is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -174,7 +174,7 @@ State 1: <Initial predicate>
 /\ halted = TRUE
 /\ lpos = 0
 
-State 2: <Reconcile line 513, col 3 to line 519, col 76 of module OrderLifecycle>
+State 2: <Reconcile line 533, col 3 to line 539, col 76 of module OrderLifecycle>
 /\ flag = FALSE
 /\ foreign = FALSE
 /\ killed = FALSE
@@ -211,6 +211,6 @@ State 2: <Reconcile line 513, col 3 to line 519, col 76 of module OrderLifecycle
 
 7 states generated, 7 distinct states found, 5 states left on queue.
 The depth of the complete state graph search is 2.
-Finished in 00s at (2026-10-23 10:36:36)
+Finished in 00s at (2026-12-20 08:08:34)
 
 exit_code=13

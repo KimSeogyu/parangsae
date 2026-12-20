@@ -1,7 +1,7 @@
 # Cancelled{remaining} emitted before evidenced racing fills drain
 --- OrderLifecycle.tla
 +++ mutants/M5_CancelRemainingConsistent/OrderLifecycle.tla
-@@ -579,7 +579,6 @@
+@@ -599,7 +599,6 @@
  \* Cancelled{remaining} is emitted only after all evidenced racing fills drained.
  EmitCancelled(i) ==
    /\ o[i].st \in {"Canceled", "Expired"} /\ o[i].rem = -1

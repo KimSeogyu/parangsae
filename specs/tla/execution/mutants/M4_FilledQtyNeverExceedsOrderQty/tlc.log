@@ -1,7 +1,7 @@
-$ java -XX:+UseParallelGC -Xmx512m -cp /workspace/builder/tools/tla2tools.jar tlc2.TLC -workers 1 -metadir /tmp/tlc-M4_FilledQtyNeverExceedsOrderQty -config OrderLifecycle.cfg OrderLifecycle.tla
+$ java -XX:+UseParallelGC -Xmx512m -cp /home/agent/.gemini/antigravity/scratch/parangsae/specs/tla/execution/../tla2tools.jar tlc2.TLC -workers 1 -metadir /tmp/tlc-M4_FilledQtyNeverExceedsOrderQty -config OrderLifecycle.cfg OrderLifecycle.tla
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 30 and seed -2121894039936270108 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: 228773] (Linux 6.12.94+ amd64, Debian 21.0.12.1 x86_64, MSBDiskFPSet, DiskStateQueue).
-Parsing file /workspace/builder/execution-tla-v3.1/mutants/M4_FilledQtyNeverExceedsOrderQty/OrderLifecycle.tla
+Running breadth-first search Model-Checking with fp 101 and seed -8730399981380692129 with 1 worker on 8 cores with 473MB heap and 64MB offheap memory [pid: 1650521] (Linux 6.1.190-237.442.amzn2023.aarch64 aarch64, Eclipse Adoptium 25.0.5.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/agent/.gemini/antigravity/scratch/parangsae/specs/tla/execution/mutants/M4_FilledQtyNeverExceedsOrderQty/OrderLifecycle.tla
 Parsing file /tmp/Integers.tla
 Parsing file /tmp/FiniteSets.tla
 Parsing file /tmp/TLC.tla
@@ -13,7 +13,7 @@ Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module TLC
 Semantic processing of module OrderLifecycle
-Starting... (2026-10-23 10:36:34)
+Starting... (2026-12-20 08:08:31)
 <<"CELL", "PendingNew", "Ack", {"Acked"}>>
 <<"CELL", "PendingNew", "Fill", {"PartiallyFilled", "Filled"}>>
 <<"CELL", "PendingNew", "CancelRequested", {"PendingCancel", "Canceled"}>>
@@ -136,7 +136,9 @@ Starting... (2026-10-23 10:36:34)
 <<"CELL", "Unknown", "RaceFill", {}>>
 Computing initial states...
 Computed 2 initial states...
-Finished computing initial states: 4 distinct states generated at 2026-10-23 10:36:34.
+Finished computing initial states: 4 distinct states generated at 2026-12-20 08:08:31.
+<<"REACHED", "PendingNew", "Timeout", "Unknown">>
+<<"REACHED", "PendingNew", "Fill", "Filled">>
 Error: Invariant FilledQtyNeverExceedsOrderQty is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -174,7 +176,7 @@ State 1: <Initial predicate>
 /\ halted = TRUE
 /\ lpos = 0
 
-State 2: <Reconcile line 514, col 3 to line 520, col 76 of module OrderLifecycle>
+State 2: <Reconcile line 534, col 3 to line 540, col 76 of module OrderLifecycle>
 /\ flag = FALSE
 /\ foreign = FALSE
 /\ killed = FALSE
@@ -209,7 +211,7 @@ State 2: <Reconcile line 514, col 3 to line 520, col 76 of module OrderLifecycle
 /\ halted = TRUE
 /\ lpos = 0
 
-State 3: <OperatorReset line 523, col 3 to line 528, col 71 of module OrderLifecycle>
+State 3: <OperatorReset line 543, col 3 to line 548, col 71 of module OrderLifecycle>
 /\ flag = FALSE
 /\ foreign = FALSE
 /\ killed = FALSE
@@ -244,7 +246,7 @@ State 3: <OperatorReset line 523, col 3 to line 528, col 71 of module OrderLifec
 /\ halted = FALSE
 /\ lpos = 0
 
-State 4: <Plan line 202, col 3 to line 215, col 94 of module OrderLifecycle>
+State 4: <Plan line 222, col 3 to line 235, col 94 of module OrderLifecycle>
 /\ flag = FALSE
 /\ foreign = FALSE
 /\ killed = FALSE
@@ -279,7 +281,7 @@ State 4: <Plan line 202, col 3 to line 215, col 94 of module OrderLifecycle>
 /\ halted = FALSE
 /\ lpos = 0
 
-State 5: <SpurFill line 488, col 3 to line 492, col 90 of module OrderLifecycle>
+State 5: <SpurFill line 508, col 3 to line 512, col 90 of module OrderLifecycle>
 /\ flag = FALSE
 /\ foreign = FALSE
 /\ killed = FALSE
@@ -317,6 +319,6 @@ State 5: <SpurFill line 488, col 3 to line 492, col 90 of module OrderLifecycle>
 185 states generated, 69 distinct states found, 24 states left on queue.
 The depth of the complete state graph search is 5.
 The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 5 and the 95th percentile is 4).
-Finished in 00s at (2026-10-23 10:36:34)
+Finished in 00s at (2026-12-20 08:08:31)
 
 exit_code=12

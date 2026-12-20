@@ -7,13 +7,13 @@ import os, subprocess, sys, difflib, shutil, re
 JAR = sys.argv[1]
 BASE = open("OrderLifecycle.tla").read()
 CONSTS = "SPECIFICATION Spec\n" + "".join(
-    l for l in open("OrderLifecycle.cfg") if l.startswith("CONSTANT")) + "\n"
+    l for l in open("OrderLifecycle.cfg") if l.startswith(("CONSTANT", "VIEW"))) + "\n"
 
 QEXP_OLD = '''QExpired(i) ==   \\* F1: EXPIRED / EXPIRED_IN_MATCH resolves Unknown
   /\\ o[i].st = "Unknown" /\\ V(i).vst = "expired"
   /\\ o' = [o EXCEPT ![i].st = "Expired", ![i].cum = V(i).vcum, ![i].el = 0]
   /\\ lpos' = lpos + o[i].side * (V(i).vcum - o[i].cum)
-  /\\ last' = <<"Unknown", "QueryExpired", "Expired">>
+  /\\ RecordCell("Unknown", "QueryExpired", "Expired")
 '''
 VARIANTS = [
  # (group, name, why, [(old, new), ...], checks)
@@ -39,8 +39,8 @@ VARIANTS = [
   "INVARIANT TypeOK\nINVARIANT ReduceOnlyFlattenAlwaysApprovable\n"),
  ("mutants", "M4_FilledQtyNeverExceedsOrderQty",
   "Fill payload validation removed: an unevidenced overfilling report is applied",
-  [("  /\\ HaltG\n  /\\ last' = <<o[i].st, \"Fill\", \"PayloadError\">>\n  /\\ UNCHANGED <<o, v, riskHalted, kills, killed, lpos, pos, foreign, fresh>>\n",
-    "  /\\ o' = [o EXCEPT ![i].cum = o[i].qty + 1, ![i].st = \"Filled\"]\n  /\\ lpos' = lpos + o[i].side * (o[i].qty + 1 - o[i].cum)\n  /\\ last' = <<o[i].st, \"Fill\", \"Filled\">>\n  /\\ UNCHANGED <<v, ap, gh, halted, flag, riskHalted, kills, killed, pos, foreign, fresh>>\n")],
+  [("  /\\ HaltG\n  /\\ RecordCell(o[i].st, \"Fill\", \"PayloadError\")\n  /\\ UNCHANGED <<o, v, riskHalted, kills, killed, lpos, pos, foreign, fresh>>\n",
+    "  /\\ o' = [o EXCEPT ![i].cum = o[i].qty + 1, ![i].st = \"Filled\"]\n  /\\ lpos' = lpos + o[i].side * (o[i].qty + 1 - o[i].cum)\n  /\\ RecordCell(o[i].st, \"Fill\", \"Filled\")\n  /\\ UNCHANGED <<v, ap, gh, halted, flag, riskHalted, kills, killed, pos, foreign, fresh>>\n")],
   "INVARIANT TypeOK\nINVARIANT FilledQtyNeverExceedsOrderQty\n"),
  ("mutants", "M5_CancelRemainingConsistent",
   "Cancelled{remaining} emitted before evidenced racing fills drain",
@@ -120,6 +120,7 @@ for group, name, why, reps, checks in VARIANTS:
     cmd = ["java", "-XX:+UseParallelGC", "-Xmx512m", "-cp", JAR, "tlc2.TLC", "-workers", "1",
            "-metadir", meta, "-config", "OrderLifecycle.cfg", "OrderLifecycle.tla"]
     r = subprocess.run(cmd, cwd=d, capture_output=True, text=True)
+    shutil.rmtree(meta, ignore_errors=True)
     log = r.stdout + r.stderr
     open(os.path.join(d, "tlc.log"), "w").write("$ " + " ".join(cmd) + "\n" + log + f"\nexit_code={r.returncode}\n")
     verdict = [l for l in log.splitlines() if l.startswith("Error:") and ("violated" in l or "Deadlock" in l or "Temporal" in l)]

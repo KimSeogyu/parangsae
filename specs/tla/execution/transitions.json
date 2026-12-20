@@ -2,7 +2,7 @@
  "model": "OrderLifecycle.tla (v3.1)",
  "sources": {
   "tlc_log": "tlc.log",
-  "tlc_log_sha256": "645d829070a6e1a834ce5561661ee4607a57f3cb2b7b810b8c0ca87539f350a9"
+  "tlc_log_sha256": "fce3482ad0586f9cccef8c1ac818ae478e7dfcd8dfe0844b792b334a26ccf903"
  },
  "derivation": "Generate transitions.json (v3.1) for OrderLifecycle from TLC output only.\n\nInput: tlc.log of the pinned run (TLC 2.19, OrderLifecycle.tla/.cfg), which has\n  * <<\"CELL\", state, event, Allowed(state, event)>> for every cell, printed by TLC\n    while evaluating `ASSUME PrintMatrix` (the model's own 9 x 13 table), and\n  * <<\"REACHED\", from, event, result>> printed by the RecordReachedCells invariant\n    the first time a reachable state records that lifecycle cell result in `last`\n    (result \"IllegalV\" = an illegal cell hit by a venue-consistent report).\nThe full state graph is too large for a -dump dot at the pinned constants, so\nreachability comes from the REACHED lines (results only, no action names).\n\nOutputs: transitions.json (all cells, allowed sets, v3 and v3.1-expected sets,\nreached results, checks) and transitions-v3-to-v3.1.md (every cell added, removed\nor changed vs v3, with its reason). V3_TABLE / V31_CHANGES below are hand\ntranscriptions used ONLY for comparison; they are not read from TLC.",
  "checks": {
