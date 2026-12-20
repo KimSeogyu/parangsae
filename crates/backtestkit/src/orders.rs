@@ -1,9 +1,7 @@
-use parangsae_core::{Price, Qty, Side};
+use parangsae_core::{Price, Qty, Side, BPS_I128};
 use parangsae_pit::SplitRatio;
 
 use crate::types::{BacktestError, MarketBar, Order, OrderStatus, OrderType, TimeInForce};
-
-const BPS_I128: i128 = 10_000;
 
 /// Adaptive intrabar OHLC traversal order (NautilusTrader parity).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

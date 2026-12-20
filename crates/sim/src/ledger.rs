@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use parangsae_core::{Causal, DecisionTime, Price, Qty, Ratio, Side, UtcMicros, SCALE};
+use parangsae_core::{
+    Causal, DecisionTime, Price, Qty, Ratio, Side, UtcMicros, BPS_I128 as BPS_DENOM, SCALE,
+};
 
 use crate::round::{div_floor, fit_i64, round_against_trader};
 use crate::types::{Cash, Costs, FeeBps, MarketOrder, PositionQty, SimError, SlippageBps};
-
-const BPS_DENOM: i128 = 10_000;
 
 /// A fill at the slipped price. `fee` is what the trader paid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

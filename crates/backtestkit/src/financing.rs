@@ -1,12 +1,10 @@
 use std::collections::BTreeMap;
 
-use parangsae_core::{Price, Qty, Side, Symbol, UtcDate, SCALE};
+use parangsae_core::{Price, Qty, Side, Symbol, UtcDate, BPS_I128, SCALE};
 use parangsae_sim::{round_against_trader, Cash};
 
 use crate::ledger::PortfolioLedger;
 use crate::types::{BacktestError, FinancingRecord, InstrumentConfig, SignedQty};
-
-const BPS_I128: i128 = 10_000;
 
 /// Account margin and cash-interest regime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,10 +260,34 @@ pub fn accrue_daily_financing(
     let short_rebate_cash =
         Cash(i64::try_from(short_rebate).map_err(|_| BacktestError::ArithmeticOverflow)?);
 
-    ledger.total_borrow_fees = Cash(ledger.total_borrow_fees.0 + borrow_fee.0);
-    ledger.total_margin_interest = Cash(ledger.total_margin_interest.0 + margin_interest_cash.0);
-    ledger.total_cash_credit = Cash(ledger.total_cash_credit.0 + cash_credit_cash.0);
-    ledger.total_short_rebate = Cash(ledger.total_short_rebate.0 + short_rebate_cash.0);
+    ledger.total_borrow_fees = Cash(
+        ledger
+            .total_borrow_fees
+            .0
+            .checked_add(borrow_fee.0)
+            .ok_or(BacktestError::ArithmeticOverflow)?,
+    );
+    ledger.total_margin_interest = Cash(
+        ledger
+            .total_margin_interest
+            .0
+            .checked_add(margin_interest_cash.0)
+            .ok_or(BacktestError::ArithmeticOverflow)?,
+    );
+    ledger.total_cash_credit = Cash(
+        ledger
+            .total_cash_credit
+            .0
+            .checked_add(cash_credit_cash.0)
+            .ok_or(BacktestError::ArithmeticOverflow)?,
+    );
+    ledger.total_short_rebate = Cash(
+        ledger
+            .total_short_rebate
+            .0
+            .checked_add(short_rebate_cash.0)
+            .ok_or(BacktestError::ArithmeticOverflow)?,
+    );
 
     Ok(FinancingRecord {
         date,

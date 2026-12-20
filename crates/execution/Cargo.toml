@@ -6,6 +6,9 @@ publish.workspace = true
 rust-version.workspace = true
 description = "Offline order lifecycle and demo protocol codec. No order transport."
 
+[lints.rust]
+unsafe_code = "forbid"
+
 [lints.clippy]
 float_arithmetic = "deny"
 

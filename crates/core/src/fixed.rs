@@ -8,6 +8,30 @@ use std::fmt;
 
 /// Minor units per whole unit (8 decimal places).
 pub const SCALE: i128 = 100_000_000;
+/// `i64` alias for [`SCALE`].
+pub const SCALE_I64: i64 = 100_000_000;
+/// Basis-point denominator (`10_000` bps = 100%).
+pub const BPS_I128: i128 = 10_000;
+
+/// Greatest common divisor of two unsigned 128-bit integers (`gcd(0, 0) = 1`).
+pub const fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    if a == 0 {
+        1
+    } else {
+        a
+    }
+}
+
+/// Checked integer square root of a non-negative `i128` using stdlib `u128::isqrt()`.
+pub fn checked_isqrt_i128(value: i128) -> Option<i128> {
+    let u = u128::try_from(value).ok()?;
+    i128::try_from(u.isqrt()).ok()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Price(i64);

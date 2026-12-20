@@ -144,13 +144,21 @@ impl UtcDate {
         Self::from_ymd(year, month, day)
     }
 
+    /// Fallible inclusive UTC midnight start timestamp of this date.
+    pub fn try_start_us(self) -> Option<UtcMicros> {
+        self.epoch_days()
+            .checked_mul(MICROS_PER_DAY)
+            .map(UtcMicros::from_micros)
+    }
+
     /// Inclusive UTC midnight start timestamp of this date.
     pub fn start_us(self) -> UtcMicros {
-        let micros = self
-            .epoch_days()
-            .checked_mul(MICROS_PER_DAY)
-            .expect("UTC date fits in microseconds");
-        UtcMicros::from_micros(micros)
+        self.try_start_us().expect("UTC date fits in microseconds")
+    }
+
+    /// Fallible exclusive UTC midnight end timestamp (`self.next().try_start_us()`).
+    pub fn try_end_us(self) -> Option<UtcMicros> {
+        self.next().try_start_us()
     }
 
     /// Exclusive UTC midnight end timestamp (equal to `self.next().start_us()`).
@@ -158,10 +166,15 @@ impl UtcDate {
         self.next().start_us()
     }
 
+    /// Fallible UTC civil date containing `ts`.
+    pub fn try_from_micros(ts: UtcMicros) -> Option<Self> {
+        let days = ts.micros().div_euclid(MICROS_PER_DAY);
+        Self::from_epoch_days(days)
+    }
+
     /// UTC civil date containing `ts`. Midnight belongs to the new day.
     pub fn from_micros(ts: UtcMicros) -> Self {
-        let days = ts.micros().div_euclid(MICROS_PER_DAY);
-        Self::from_epoch_days(days).expect("UtcMicros maps to a valid UtcDate")
+        Self::try_from_micros(ts).expect("UtcMicros maps to a valid UtcDate")
     }
 }
 
@@ -258,5 +271,9 @@ mod tests {
         let jan01 = UtcDate::parse("2025-01-01").unwrap();
         assert_eq!(dec31.next(), jan01);
         assert_eq!(jan01.prev(), dec31);
+        assert_eq!(dec31.try_start_us(), Some(dec31.start_us()));
+        assert_eq!(dec31.try_end_us(), Some(jan01.start_us()));
+        assert_eq!(UtcDate::try_from_micros(dec31.start_us()), Some(dec31));
+        assert!(UtcDate::known(i32::MAX, 1, 1).try_start_us().is_none());
     }
 }

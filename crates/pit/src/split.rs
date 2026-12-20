@@ -1,4 +1,4 @@
-use parangsae_core::UtcDate;
+use parangsae_core::{gcd_u128, UtcDate};
 
 use crate::PitError;
 
@@ -49,21 +49,6 @@ pub struct SplitEvent {
     pub ratio: SplitRatio,
 }
 
-fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
-    a = a.saturating_abs();
-    b = b.saturating_abs();
-    while b != 0 {
-        let r = a % b;
-        a = b;
-        b = r;
-    }
-    if a == 0 {
-        1
-    } else {
-        a
-    }
-}
-
 /// Adjusts share count across all splits with `effective_date` in `(shares_end, as_of]`.
 ///
 /// Uses checked `i128` rational arithmetic and truncates toward zero only once at the end.
@@ -83,7 +68,8 @@ pub fn adjust_shares_for_splits(
             den = den
                 .checked_mul(i128::from(sp.ratio.denominator()))
                 .ok_or(PitError::ArithmeticOverflow)?;
-            let g = gcd_i128(num, den);
+            let g = i128::try_from(gcd_u128(num.unsigned_abs(), den.unsigned_abs()))
+                .map_err(|_| PitError::ArithmeticOverflow)?;
             num /= g;
             den /= g;
         }

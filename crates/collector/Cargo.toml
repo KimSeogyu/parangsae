@@ -23,6 +23,9 @@ sha2 = "0.11.1"
 url = "2.5.8"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
+[lints.rust]
+unsafe_code = "forbid"
+
 [lints.clippy]
 float_arithmetic = "deny"
 

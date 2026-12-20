@@ -1,10 +1,8 @@
 use std::collections::BTreeMap;
 
-use parangsae_core::{AssetCluster, CapGroup, Symbol};
+use parangsae_core::{checked_isqrt_i128, AssetCluster, CapGroup, Symbol, BPS_I128};
 
 use crate::types::BacktestError;
-
-const BPS_I128: i128 = 10_000;
 
 /// Causal lag-1 volatility targeting configuration in integer basis points.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +25,8 @@ pub fn causal_vol_target_weight_bps(
     }
     let n = lag1_returns_bps.len();
     if n < 2 {
-        return Ok(BPS_I128.min(i128::from(cfg.max_leverage_bps)) as u32);
+        return u32::try_from(BPS_I128.min(i128::from(cfg.max_leverage_bps)))
+            .map_err(|_| BacktestError::ArithmeticOverflow);
     }
     let n_i = i128::try_from(n).map_err(|_| BacktestError::ArithmeticOverflow)?;
     let mut sum: i128 = 0;
@@ -49,18 +48,15 @@ pub fn causal_vol_target_weight_bps(
         .checked_mul(i128::from(cfg.annual_factor))
         .ok_or(BacktestError::ArithmeticOverflow)?
         / (n_i - 1);
-    let ann_vol_u = u128::try_from(ann_var.max(0))
-        .map_err(|_| BacktestError::ArithmeticOverflow)?
-        .isqrt();
-    let ann_vol_bps = i128::try_from(ann_vol_u)
-        .map_err(|_| BacktestError::ArithmeticOverflow)?
+    let ann_vol_bps = checked_isqrt_i128(ann_var.max(0))
+        .ok_or(BacktestError::ArithmeticOverflow)?
         .max(i128::from(cfg.min_realized_vol_bps));
     let raw_w = i128::from(cfg.target_annual_vol_bps)
         .checked_mul(BPS_I128)
         .ok_or(BacktestError::ArithmeticOverflow)?
         / ann_vol_bps;
     let capped = raw_w.clamp(0, i128::from(cfg.max_leverage_bps));
-    Ok(capped as u32)
+    u32::try_from(capped).map_err(|_| BacktestError::ArithmeticOverflow)
 }
 
 /// Portfolio gross, net, and per-sleeve cap limits in basis points.
@@ -223,7 +219,7 @@ pub fn half_kelly_tail_cap_bps(cfg: HalfKellyConfig) -> Result<u32, BacktestErro
         .min(tail_cap)
         .min(i128::from(cfg.max_weight_bps))
         .max(0);
-    Ok(w as u32)
+    u32::try_from(w).map_err(|_| BacktestError::ArithmeticOverflow)
 }
 
 /// SAR (Stop-And-Restart) shadow state machine.
