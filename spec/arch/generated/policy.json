@@ -43,10 +43,6 @@
       "parangsae-core"
     ],
     [
-      "parangsae-collector",
-      "sgd-symbolic-factwriteenvelope-281ebc3217c8"
-    ],
-    [
       "parangsae-eval",
       "parangsae-backtest"
     ],
@@ -205,7 +201,6 @@
     "parangsae-risk",
     "parangsae-signals",
     "parangsae-sim",
-    "sgd-symbolic-factwriteenvelope-281ebc3217c8",
     "xtask"
   ],
   "owners": [
@@ -379,5 +374,5 @@
       "Ops/Release"
     ]
   ],
-  "spec_sha256": "4f7f16c1ae569ac138bb1f344e279725798e19f2cf07337dfac9232e20a80fcc"
+  "spec_sha256": "71e4203f312e05966f167c81324ac243beef9e7183bb6bfd9a616e169c9da306"
 }

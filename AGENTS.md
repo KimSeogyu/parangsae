@@ -60,7 +60,7 @@ Each repository rule maps to an automated check or structural boundary.
 | Fixed-point, no silent wrap | `notional` returns `Overflow`. Release overflow checks are enabled. Covered by Kani checks `widening_mul_fits_in_i128`, `notional_matches_below_one_million`, and `notional_overflow_does_not_wrap`, plus `.cursor/rules/rust-types.mdc`. |
 | Kline grid and declared unit | `specs/features/kline_integrity.feature` with `cucumber-rs`. |
 | Gap rejects rows until resync, and duplicate id is a no-op | `specs/tla/IngestSegment.tla` checked by TLC with one worker. |
-| Vision fact write keeps complete rows and refuses a conflicting partition trial | `specs/tla/ManifestWrite.tla`, `specs/tla/FactWriteEnvelope.tla`, `spec/sgd/PartitionMergeControl.tla`, generated closed data fold, and collector integrity tests. |
+| Vision fact write keeps complete rows and refuses a conflicting partition trial | `specs/tla/ManifestWrite.tla`, native closed `crates/collector/src/partition_fold.rs`, and collector integrity tests. |
 | Format and lints | `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings`. |
 | No `f64` in money path and no unsafe code | `forbid(unsafe_code)` and `deny(clippy::float_arithmetic)` in `crates/risk/Cargo.toml`, `crates/sim`, `crates/execution`, `crates/backtest`, and all three backtest binaries (`paper_replay.rs`, `pm_carry_batch.rs`, and `pm_paper_live.rs`). |
 | Costs are explicit | `Costs` in `crates/sim/src/types.rs` and `PmCostModel` in `crates/backtest/src/pm_carry/sim.rs` have no `Default` implementation. |
@@ -94,14 +94,9 @@ cargo test --workspace
 cargo xtask spec validate --jar specs/tla/tla2tools.jar
 cargo xtask spec generate --check
 cargo xtask spec enforce
-# Pilot source and model freshness also runs in the required spec-arch job.
-npm --prefix spec/sgd ci
-npm --prefix spec/sgd run verify -- --jar specs/tla/tla2tools.jar
 # CI also runs `spec enforce --diff <merge-base with the default branch>..HEAD`
 # with no `--as`. A changed path with no single owner fails. `--no-renames`
 # checks both sides of a move.
 ```
 
 TLC (`IngestSegment.tla`, `ManifestWrite.tla`, `OrderLifecycle.tla`, and `PmCarrySlice.tla`) and Kani (`parangsae-core` and `parangsae-sim`) run in the `tla` and `kani` jobs in `.github/workflows/ci.yml`. Advisory heavy TLC, Kani (`parangsae-core` and `parangsae-sim`), 100000-case `proptest`, and `cargo mutants` (including `parangsae-sim`) run in `.github/workflows/verify-heavy.yml`. Architecture policy runs in the `spec-arch` job. `spec validate` uses the same `tla2tools.jar` as the `tla` job.
-
-The collector pilot uses the SDK commit pinned in `spec/sgd/package-lock.json`. Read [`spec/sgd/README.md`](spec/sgd/README.md) before regeneration. The generated closed fold combines complete-row roles, finite control, and literal key and group metadata. Its reports are unbound data. Physical storage permissions, persistence, and all-target source coverage require separate contracts.
