@@ -17,7 +17,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 #![cfg_attr(not(test), deny(clippy::expect_used))]
 
-mod common;
+use parangsae_backtest::cli_args as common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;

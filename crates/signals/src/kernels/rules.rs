@@ -218,7 +218,7 @@ pub(crate) fn eval_rule_guard(id: SignalId, variant: u8, slab: &FeatureSlab) -> 
         }
         // 198: rule_crypto_proxy_cap (CryptoProxyEquity share > 25% -> scale = 2500*10000/share)
         14 => {
-            if slab.asset_cluster == AssetCluster::CryptoProxyEquity
+            if slab.asset_cluster == AssetCluster::CryptoProxy
                 && slab.crypto_proxy_active_share_bps > 2_500
             {
                 let share = u32::from(slab.crypto_proxy_active_share_bps);

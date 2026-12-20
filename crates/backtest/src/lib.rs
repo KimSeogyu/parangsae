@@ -8,8 +8,8 @@
 
 mod bar;
 mod canon;
+pub mod cli_args;
 pub mod cm_delivery;
-mod date;
 mod metrics;
 pub mod offline_replay;
 pub mod pm_carry;
@@ -20,7 +20,7 @@ mod trial_log;
 pub mod xsec_funding;
 
 pub use bar::{Bar, FundingStamp, MarkAbsence, PremiumMinute, Tape, HOLDOUT_START_US};
-pub use date::UtcDate;
 pub use metrics::{max_drawdown, sharpe_of_return_ticks_with_factor, sharpe_ticks};
+pub use parangsae_core::UtcDate;
 pub use tape::{funding_available, AppliedOverlay, Overlay, TapeConfig, TapeError};
 pub use trial_log::{finish_trial, trial_id, TrialError};

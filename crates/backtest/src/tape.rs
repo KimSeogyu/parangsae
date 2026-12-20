@@ -14,7 +14,7 @@ use parquet::file::reader::ChunkReader;
 
 use crate::bar::{Bar, FundingStamp, PremiumMinute, Tape, ONE_MINUTE_US};
 use crate::canon::{hex_encode, sha256_bytes};
-use crate::date::UtcDate;
+use parangsae_core::UtcDate;
 
 const FUNDING_SCHEMA_VERSION: u32 = 3;
 const FUNDING_LAG_US: i64 = 60_000_000;

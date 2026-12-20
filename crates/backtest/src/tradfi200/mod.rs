@@ -17,8 +17,8 @@ pub use engine::{CommittedDecision, SymbolStreamState, TradFi200Engine};
 pub use paper::{TradFi200PaperConfig, TradFi200PaperSession, TradFi200WalRecord};
 pub use types::{
     check_not_holdout_path, d1_decision_us, d1_rth_open_us, enforce_crypto_fence,
-    enforce_tradfi_fence, to_risk_cluster, to_strategy_cluster, BacktestSummary, ExecutedTrade,
-    ExecutionBatch, OpenMarks, PortfolioStepOutcome, SymbolDecisionStep, SymbolSpec,
-    TlaTraceEventKind, TlaTraceRecord, TradFi200Config, TradFi200Error, CRYPTO_HOLDOUT_START_US,
-    FORBIDDEN_HOLDOUT_DIRS, TRADFI_HOLDOUT_START_US,
+    enforce_tradfi_fence, BacktestSummary, ExecutedTrade, ExecutionBatch, OpenMarks,
+    PortfolioStepOutcome, SymbolDecisionStep, SymbolSpec, TlaTraceEventKind, TlaTraceRecord,
+    TradFi200Config, TradFi200Error, CRYPTO_HOLDOUT_START_US, FORBIDDEN_HOLDOUT_DIRS,
+    TRADFI_HOLDOUT_START_US,
 };

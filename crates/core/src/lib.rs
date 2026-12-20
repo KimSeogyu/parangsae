@@ -8,6 +8,8 @@
 
 pub mod bar;
 pub mod causal;
+pub mod cluster;
+pub mod date;
 pub mod fixed;
 pub mod instrument_spec;
 pub mod pm_universe;
@@ -21,6 +23,8 @@ pub mod tradfi_session;
 
 pub use bar::{BarError, BarInterval, MarketBar, ResampledBar};
 pub use causal::{Causal, DecisionTime, Observation};
+pub use cluster::{AssetCluster, CapGroup};
+pub use date::{days_from_civil, days_in_month, is_leap_year, UtcDate, MICROS_PER_DAY};
 pub use fixed::{notional, Amount, FixedError, Notional, Price, Qty, Ratio, SCALE};
 pub use pm_universe::{CarryAssetClass, CarryPair, FundingExitPredicate, PerpSymbol, SpotSymbol};
 pub use resample::{resample_series, Bar, ResampleError};

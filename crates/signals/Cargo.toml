@@ -13,7 +13,7 @@ libm = { version = "=0.2.16", default-features = false, features = ["force-soft-
 [dev-dependencies]
 cucumber = "=0.22.1"
 proptest = "1.6"
-tokio = { version = "1.40", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.40", default-features = false, features = ["macros", "rt-multi-thread"] }
 
 [lints.rust]
 # Library code keeps `#![forbid(unsafe_code)]` in `src/lib.rs`.

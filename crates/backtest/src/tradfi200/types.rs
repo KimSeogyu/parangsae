@@ -13,7 +13,7 @@ use parangsae_core::{
 };
 use parangsae_regime::{RegimeConfig, RegimeError};
 use parangsae_risk::{AssetCluster as RiskCluster, RiskError};
-use parangsae_signals::{AssetCluster as SignalCluster, InstrumentMeta, SignalError, WindowError};
+use parangsae_signals::{InstrumentMeta, SignalError, WindowError};
 use parangsae_sim::{Costs, FeeBps, SimError, SlippageBps};
 use parangsae_strategies::{
     AggregationConfig, AssetCluster as StrategyCluster, DecisionFlatReason, PortfolioAllocation,
@@ -75,31 +75,6 @@ pub fn enforce_crypto_fence(ts: UtcMicros) -> Result<(), TradFi200Error> {
         });
     }
     Ok(())
-}
-
-/// Map `parangsae_signals::AssetCluster` to `parangsae_strategies::AssetCluster`.
-///
-/// `LeveragedEtf` is unconditionally vetoed to `0` by `SignalId(199)`; for reporting
-/// and portfolio struct mapping it sits under `UsEquityBeta`.
-pub const fn to_strategy_cluster(cluster: SignalCluster) -> StrategyCluster {
-    match cluster {
-        SignalCluster::UsEquityBeta | SignalCluster::LeveragedEtf => StrategyCluster::UsEquityBeta,
-        SignalCluster::CryptoProxyEquity => StrategyCluster::CryptoProxy,
-        SignalCluster::PreciousMetals => StrategyCluster::PreciousMetals,
-        SignalCluster::Energy => StrategyCluster::Energy,
-        SignalCluster::BroadIndex => StrategyCluster::BroadIndex,
-    }
-}
-
-/// Map `parangsae_signals::AssetCluster` to `parangsae_risk::AssetCluster`.
-pub const fn to_risk_cluster(cluster: SignalCluster) -> RiskCluster {
-    match cluster {
-        SignalCluster::UsEquityBeta | SignalCluster::LeveragedEtf => RiskCluster::UsEquityBeta,
-        SignalCluster::CryptoProxyEquity => RiskCluster::CryptoProxy,
-        SignalCluster::PreciousMetals => RiskCluster::PreciousMetals,
-        SignalCluster::Energy => RiskCluster::Energy,
-        SignalCluster::BroadIndex => RiskCluster::BroadIndex,
-    }
 }
 
 /// Errors produced by `TradFi200Engine`, batch runner, or paper session.
@@ -211,11 +186,11 @@ impl SymbolSpec {
     }
 
     pub const fn strategy_cluster(&self) -> StrategyCluster {
-        to_strategy_cluster(self.meta.asset_cluster)
+        self.meta.asset_cluster.risk_bucket()
     }
 
     pub const fn risk_cluster(&self) -> RiskCluster {
-        to_risk_cluster(self.meta.asset_cluster)
+        self.meta.asset_cluster.risk_bucket()
     }
 }
 

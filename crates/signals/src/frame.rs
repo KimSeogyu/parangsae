@@ -17,39 +17,7 @@ use crate::funding::FundingRow;
 use crate::output::{SignalError, WindowError};
 use crate::window::CausalWindow;
 
-/// Economic cluster classification for a Binance TradFi or Yahoo RTH instrument.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum AssetCluster {
-    UsEquityBeta,
-    CryptoProxyEquity,
-    PreciousMetals,
-    Energy,
-    BroadIndex,
-    LeveragedEtf,
-}
-
-impl AssetCluster {
-    pub const fn default_schedule(self) -> TradFiSchedule {
-        match self {
-            Self::PreciousMetals | Self::Energy => TradFiSchedule::MetalsCommodities24x5,
-            Self::UsEquityBeta
-            | Self::CryptoProxyEquity
-            | Self::BroadIndex
-            | Self::LeveragedEtf => TradFiSchedule::UsEquityEtf,
-        }
-    }
-
-    pub const fn is_metals_or_energy(self) -> bool {
-        matches!(self, Self::PreciousMetals | Self::Energy)
-    }
-
-    pub const fn is_equity_or_index(self) -> bool {
-        matches!(
-            self,
-            Self::UsEquityBeta | Self::CryptoProxyEquity | Self::BroadIndex | Self::LeveragedEtf
-        )
-    }
-}
+pub use parangsae_core::AssetCluster;
 
 /// Canonical relative-value pair identifier for Family 2B (`SignalId(64)..=SignalId(71)`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -115,7 +83,7 @@ impl InstrumentMeta {
 
     pub const fn crypto_proxy_perp() -> Self {
         Self::new(
-            AssetCluster::CryptoProxyEquity,
+            AssetCluster::CryptoProxy,
             TradFiSchedule::UsEquityEtf,
             FundingCadence::Hours8,
             true,

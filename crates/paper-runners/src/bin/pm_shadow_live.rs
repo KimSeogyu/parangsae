@@ -2,7 +2,7 @@
 #![deny(clippy::float_arithmetic)]
 #![deny(clippy::cast_precision_loss)]
 
-mod common;
+use parangsae_backtest::cli_args as common;
 mod pm_shadow;
 
 use std::collections::{BTreeMap, BTreeSet};

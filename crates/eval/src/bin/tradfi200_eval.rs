@@ -988,8 +988,7 @@ fn attach_causal_cross_asset_d1(sym_tapes: &mut [PreparedSymbolTape]) {
             .enumerate()
             .filter(|(i, st)| {
                 present[*i].is_some()
-                    && st.spec.meta.asset_cluster
-                        == parangsae_signals::AssetCluster::CryptoProxyEquity
+                    && st.spec.meta.asset_cluster == parangsae_signals::AssetCluster::CryptoProxy
             })
             .count();
         let cp_share_bps = if active_count > 0 {
@@ -1740,7 +1739,7 @@ fn yahoo_meta(ticker: &str) -> InstrumentMeta {
         )
         .with_pair_leg(PairId::NgCl, 1),
         "COIN" | "MSTR" | "HOOD" | "CRCL" => InstrumentMeta::new(
-            parangsae_signals::AssetCluster::CryptoProxyEquity,
+            parangsae_signals::AssetCluster::CryptoProxy,
             parangsae_core::TradFiSchedule::UsEquityEtf,
             parangsae_core::FundingCadence::Hours8,
             false,

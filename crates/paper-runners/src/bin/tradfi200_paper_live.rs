@@ -17,7 +17,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 #![cfg_attr(not(test), deny(clippy::expect_used))]
 
-mod common;
+use parangsae_backtest::cli_args as common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -916,7 +916,7 @@ fn build_causal_cross_asset_d1(
             .iter()
             .enumerate()
             .filter(|(i, sp)| {
-                present[*i].is_some() && sp.meta.asset_cluster == AssetCluster::CryptoProxyEquity
+                present[*i].is_some() && sp.meta.asset_cluster == AssetCluster::CryptoProxy
             })
             .count();
         let cp_share_bps = cp_count

@@ -11,9 +11,9 @@
 #![deny(clippy::unwrap_used)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::sync::Arc;
 
+pub use parangsae_core::AssetCluster;
 use parangsae_core::{Amount, Causal, DecisionTime, Price, Qty, Side, Symbol, BPS_SCALE, SCALE};
 
 use crate::gate::{
@@ -26,38 +26,6 @@ use crate::types::{
 };
 
 const BPS_I128: i128 = BPS_SCALE as i128;
-
-/// Economic risk cluster for multi-symbol Binance TradFi exposure caps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum AssetCluster {
-    UsEquityBeta,
-    CryptoProxy,
-    PreciousMetals,
-    Energy,
-    BroadIndex,
-}
-
-impl AssetCluster {
-    pub const ALL: [Self; 5] = [
-        Self::UsEquityBeta,
-        Self::CryptoProxy,
-        Self::PreciousMetals,
-        Self::Energy,
-        Self::BroadIndex,
-    ];
-}
-
-impl fmt::Display for AssetCluster {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UsEquityBeta => write!(f, "us_equity_beta"),
-            Self::CryptoProxy => write!(f, "crypto_proxy"),
-            Self::PreciousMetals => write!(f, "precious_metals"),
-            Self::Energy => write!(f, "energy"),
-            Self::BroadIndex => write!(f, "broad_index"),
-        }
-    }
-}
 
 /// Validated pure-integer instrument risk and lot rules for one symbol.
 #[derive(Clone, Debug, PartialEq, Eq)]

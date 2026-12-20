@@ -1450,7 +1450,6 @@ dependencies = [
  "parangsae-strategies",
  "parquet",
  "proptest",
- "reqwest",
  "serde",
  "serde_json",
  "sha2",
@@ -1494,6 +1493,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "parangsae-eval"
+version = "0.0.0"
+dependencies = [
+ "parangsae-backtest",
+ "parangsae-core",
+ "parangsae-execution",
+ "parangsae-regime",
+ "parangsae-risk",
+ "parangsae-signals",
+ "parangsae-sim",
+ "parangsae-strategies",
+ "serde",
+ "serde_json",
+ "sha2",
+ "zip",
+]
+
+[[package]]
 name = "parangsae-execution"
 version = "0.0.0"
 dependencies = [
@@ -1506,6 +1523,25 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "parangsae-paper-runners"
+version = "0.0.0"
+dependencies = [
+ "parangsae-backtest",
+ "parangsae-core",
+ "parangsae-execution",
+ "parangsae-regime",
+ "parangsae-risk",
+ "parangsae-signals",
+ "parangsae-sim",
+ "parangsae-strategies",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]
