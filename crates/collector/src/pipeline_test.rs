@@ -12,7 +12,7 @@ use crate::run::{self, RunRequest};
 use crate::store;
 use crate::vision::{download_url, list_url, sha256_bytes, VisionDataset};
 use crate::Error;
-use parangsae_core::{Amount, AvailableTs, EventTs, Qty, ReceivedTs, Symbol, UtcMicros};
+use parangsae_core::{hex_lower, Amount, AvailableTs, EventTs, Qty, ReceivedTs, Symbol, UtcMicros};
 
 fn symbol() -> Symbol {
     Symbol::new("BTCUSDT").expect("symbol")
@@ -35,12 +35,8 @@ fn zip_csv(name: &str, csv: &str) -> Vec<u8> {
     cursor.into_inner()
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 fn checksum_bytes(file_name: &str, zip_bytes: &[u8]) -> Vec<u8> {
-    format!("{}  {file_name}\n", hex_encode(&sha256_bytes(zip_bytes))).into_bytes()
+    format!("{}  {file_name}\n", hex_lower(&sha256_bytes(zip_bytes))).into_bytes()
 }
 
 fn empty_list() -> Vec<u8> {

@@ -1,6 +1,7 @@
 use parangsae_eval::{
-    erc_weights, evaluate_strict_gate_v2, hrp_weights, non_negative_qp, GateVerdict,
-    RejectionReason, StrategyEvalInput, StrictGateConfig,
+    erc_weights, evaluate_strict_gate_v2, hrp_weights, non_negative_qp, try_erc_weights,
+    try_fit_ols_hac, try_hrp_weights, try_non_negative_qp, EvalError, GateVerdict, RejectionReason,
+    StrategyEvalInput, StrictGateConfig,
 };
 
 fn passing_input() -> StrategyEvalInput {
@@ -136,4 +137,62 @@ fn ev17_strict_gate_v2_classifies_borderline_dsr_as_watch() {
     let rep = evaluate_strict_gate_v2(&StrictGateConfig::institutional_v2(), &borderline);
     assert_eq!(rep.verdict, GateVerdict::Watch);
     assert_eq!(rep.reasons, vec![RejectionReason::DsrBelowMin]);
+}
+
+#[test]
+fn ev18_try_apis_fail_closed_with_typed_eval_error() {
+    let y = vec![0.01, 0.02, -0.01, 0.03, 0.0, 0.01];
+    let f_collinear = vec![vec![1.0, 2.0]; y.len()];
+    assert_eq!(
+        try_fit_ols_hac(&[0.01; 3], &vec![vec![1.0]; 3], 1, 252.0).unwrap_err(),
+        EvalError::InsufficientData
+    );
+    assert_eq!(
+        try_fit_ols_hac(&y, &vec![vec![1.0]; 5], 1, 252.0).unwrap_err(),
+        EvalError::DimensionMismatch
+    );
+    assert_eq!(
+        try_fit_ols_hac(&y, &f_collinear, 1, 0.0).unwrap_err(),
+        EvalError::InvalidConfig
+    );
+    let mut y_nan = y.clone();
+    y_nan[0] = f64::NAN;
+    assert_eq!(
+        try_fit_ols_hac(&y_nan, &f_collinear, 1, 252.0).unwrap_err(),
+        EvalError::NonFiniteInput
+    );
+    assert_eq!(
+        try_fit_ols_hac(&y, &f_collinear, 1, 252.0).unwrap_err(),
+        EvalError::SingularMatrix
+    );
+
+    let non_sq = vec![vec![0.04, 0.01]];
+    let cov_nan = vec![vec![f64::NAN, 0.0], vec![0.0, 0.04]];
+    let cov_ok = vec![vec![0.04, 0.0], vec![0.0, 0.01]];
+    assert_eq!(
+        try_erc_weights(&non_sq, 100, 1e-6),
+        Err(EvalError::DimensionMismatch)
+    );
+    assert_eq!(
+        try_erc_weights(&cov_nan, 100, 1e-6),
+        Err(EvalError::NonFiniteInput)
+    );
+    assert_eq!(
+        try_erc_weights(&cov_ok, 0, 1e-6),
+        Err(EvalError::InvalidConfig)
+    );
+    assert_eq!(try_hrp_weights(&non_sq), Err(EvalError::DimensionMismatch));
+    assert_eq!(try_hrp_weights(&cov_nan), Err(EvalError::NonFiniteInput));
+    assert_eq!(
+        try_non_negative_qp(&cov_ok, &[0.1], 0.5, 100),
+        Err(EvalError::DimensionMismatch)
+    );
+    assert_eq!(
+        try_non_negative_qp(&cov_ok, &[f64::INFINITY, 0.1], 0.5, 100),
+        Err(EvalError::NonFiniteInput)
+    );
+    assert_eq!(
+        try_non_negative_qp(&cov_ok, &[0.1, 0.2], 0.5, 0),
+        Err(EvalError::InvalidConfig)
+    );
 }

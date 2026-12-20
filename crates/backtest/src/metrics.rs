@@ -140,13 +140,7 @@ pub fn daily_returns_i64(levels: &[i64]) -> Result<Vec<i64>, SimError> {
 fn daily_returns(levels_ticks: &[i64]) -> Result<Vec<i128>, SimError> {
     let mut out = Vec::with_capacity(levels_ticks.len().saturating_sub(1));
     for pair in levels_ticks.windows(2) {
-        let prev = i128::from(pair[0]);
-        if prev <= 0 {
-            return Err(SimError::Negative);
-        }
-        let next = i128::from(pair[1]);
-        let num = (next - prev).checked_mul(SCALE).ok_or(SimError::Overflow)?;
-        out.push(num / prev);
+        out.push(i128::from(daily_return_tick(pair[0], pair[1])?));
     }
     Ok(out)
 }
@@ -194,7 +188,7 @@ fn sharpe_quotient(s1: i128, n: i128, d: i128, factor: i128) -> Result<i128, Sim
 
 /// `floor(base * 1e16 / squares)` with `base = sum2 * periods`.
 fn floor_times_scale_sq(sum2: u128, periods: u128, squares: u128) -> Result<u128, SimError> {
-    let scale = 100_000_000u128;
+    let scale = SCALE as u128;
     let base = sum2.checked_mul(periods).ok_or(SimError::Overflow)?;
     let (quot, rem) = (base / squares, base % squares);
     let rem_scaled = rem.checked_mul(scale).ok_or(SimError::Overflow)?;
@@ -228,7 +222,7 @@ mod tests {
 
     #[test]
     fn daily_returns_match_integer_rules() {
-        let tick = 100_000_000i64;
+        let tick = parangsae_core::SCALE_I64;
         let levels = [100 * tick, 110 * tick, 99 * tick];
         let returns = daily_returns_i64(&levels).unwrap();
         assert_eq!(returns, vec![10_000_000, -10_000_000]);

@@ -30,31 +30,26 @@ impl std::fmt::Display for StatsError {
     }
 }
 
-fn mul_q(a: i128, b: i128) -> Result<i128, StatsError> {
-    let prod = a.checked_mul(b).ok_or(StatsError)?;
-    let half = Q / 2;
-    let rounded = if prod >= 0 {
-        prod.checked_add(half)
-    } else {
-        prod.checked_sub(half)
-    }
-    .ok_or(StatsError)?;
-    rounded.checked_div(Q).ok_or(StatsError)
-}
-
-fn div_q(num: i128, den: i128) -> Result<i128, StatsError> {
+fn round_div_half_away(num: i128, den: i128) -> Result<i128, StatsError> {
     if den == 0 {
         return Err(StatsError);
     }
-    let prod = num.checked_mul(Q).ok_or(StatsError)?;
     let half = den.checked_abs().ok_or(StatsError)? / 2;
-    let rounded = if prod >= 0 {
-        prod.checked_add(half)
+    let rounded = if num >= 0 {
+        num.checked_add(half)
     } else {
-        prod.checked_sub(half)
+        num.checked_sub(half)
     }
     .ok_or(StatsError)?;
     rounded.checked_div(den).ok_or(StatsError)
+}
+
+fn mul_q(a: i128, b: i128) -> Result<i128, StatsError> {
+    round_div_half_away(a.checked_mul(b).ok_or(StatsError)?, Q)
+}
+
+fn div_q(num: i128, den: i128) -> Result<i128, StatsError> {
+    round_div_half_away(num.checked_mul(Q).ok_or(StatsError)?, den)
 }
 
 fn ticks_to_q(ticks: i128) -> Result<i128, StatsError> {
@@ -62,14 +57,7 @@ fn ticks_to_q(ticks: i128) -> Result<i128, StatsError> {
 }
 
 fn q_to_ticks(value: i128) -> Result<i64, StatsError> {
-    let half = Q / SCALE / 2;
-    let rounded = if value >= 0 {
-        value.checked_add(half)
-    } else {
-        value.checked_sub(half)
-    }
-    .ok_or(StatsError)?;
-    i64::try_from(rounded / (Q / SCALE)).map_err(|_| StatsError)
+    i64::try_from(round_div_half_away(value, Q / SCALE)?).map_err(|_| StatsError)
 }
 
 fn exp_neg(x_q: i128) -> Result<i128, StatsError> {

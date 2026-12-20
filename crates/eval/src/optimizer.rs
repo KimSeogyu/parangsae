@@ -1,6 +1,44 @@
 //! Portfolio weight optimizers: Equal Risk Contribution (ERC), Hierarchical
 //! Risk Parity (HRP), and non-negative simplex QP.
 
+use crate::error::EvalError;
+use crate::matrix::{mat_vec_mul, quad_form, validate_square_finite};
+
+/// Fail-closed wrapper around [`erc_weights`].
+pub fn try_erc_weights(cov: &[Vec<f64>], max_iter: usize, tol: f64) -> Result<Vec<f64>, EvalError> {
+    validate_square_finite(cov)?;
+    if max_iter == 0 || !tol.is_finite() || tol <= 0.0 {
+        return Err(EvalError::InvalidConfig);
+    }
+    Ok(erc_weights(cov, max_iter, tol))
+}
+
+/// Fail-closed wrapper around [`hrp_weights`].
+pub fn try_hrp_weights(cov: &[Vec<f64>]) -> Result<Vec<f64>, EvalError> {
+    validate_square_finite(cov)?;
+    Ok(hrp_weights(cov))
+}
+
+/// Fail-closed wrapper around [`non_negative_qp`].
+pub fn try_non_negative_qp(
+    cov: &[Vec<f64>],
+    mu: &[f64],
+    mu_weight: f64,
+    max_iter: usize,
+) -> Result<Vec<f64>, EvalError> {
+    validate_square_finite(cov)?;
+    if mu.len() != cov.len() {
+        return Err(EvalError::DimensionMismatch);
+    }
+    if mu.iter().any(|v| !v.is_finite()) || !mu_weight.is_finite() {
+        return Err(EvalError::NonFiniteInput);
+    }
+    if max_iter == 0 {
+        return Err(EvalError::InvalidConfig);
+    }
+    Ok(non_negative_qp(cov, mu, mu_weight, max_iter))
+}
+
 /// Equal Risk Contribution (risk-parity) weights via multiplicative fixed-point iteration.
 pub fn erc_weights(cov: &[Vec<f64>], max_iter: usize, tol: f64) -> Vec<f64> {
     let n = cov.len();
@@ -9,16 +47,8 @@ pub fn erc_weights(cov: &[Vec<f64>], max_iter: usize, tol: f64) -> Vec<f64> {
     }
     let mut w = vec![1.0 / (n as f64); n];
     for _ in 0..max_iter {
-        let mut mrc = vec![0.0; n];
-        let mut port_var = 0.0;
-        for i in 0..n {
-            let mut s = 0.0;
-            for j in 0..n {
-                s += cov[i][j] * w[j];
-            }
-            mrc[i] = s;
-            port_var += w[i] * s;
-        }
+        let mrc = mat_vec_mul(cov, &w);
+        let port_var = quad_form(cov, &w);
         if port_var <= 0.0 || !port_var.is_finite() {
             return vec![1.0 / (n as f64); n];
         }

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use parangsae_core::hex_lower;
 use sha2::{Digest, Sha256};
 
 use crate::ForwardLedgerError;
@@ -11,16 +12,6 @@ use crate::ForwardLedgerError;
 pub struct SourceProvenance {
     pub file_hashes: BTreeMap<String, String>,
     pub combined_sha256: String,
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
 }
 
 fn walk_collect(
