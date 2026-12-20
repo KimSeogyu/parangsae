@@ -892,34 +892,45 @@ fn guard_reject_lists_only_the_documented_brackets() -> Result<(), String> {
         }
     }
     let end = at(2026, 10, 22, 0, 0, 0)?.micros().micros();
-    let mut cursor = BACKTEST_START_US;
-    let mut minutes = 0u64;
-    while cursor < end {
-        let at = UtcDateTime::from_micros(UtcMicros::from_micros(cursor));
-        for field in &fields {
-            let unresolved = matches!(
-                rule_at("BTCUSDT", *field, at, BracketPolicy::Reject),
-                Err(LookupError::Unresolved { .. })
-            );
-            let documented = windows.iter().any(|(window_field, start, stop)| {
-                *window_field == *field
-                    && start.micros().micros() < cursor
-                    && cursor < stop.micros().micros()
-            });
-            if unresolved != documented {
-                return Err(format!(
-                    "{field} at {cursor} unresolved={unresolved} documented={documented}"
-                ));
-            }
-        }
-        minutes = minutes.saturating_add(1);
-        cursor = cursor
-            .checked_add(60_000_000)
-            .ok_or("minute cursor overflow")?;
-    }
+    let minutes = u64::try_from((end - BACKTEST_START_US + 59_999_999) / 60_000_000)
+        .map_err(|_| "minute count overflow".to_owned())?;
     if minutes < 3_000_000 {
         return Err(format!("bracket scan covered only {minutes} minutes"));
     }
+    let windows_ref = &windows;
+    std::thread::scope(|scope| -> Result<(), String> {
+        let mut handles = Vec::with_capacity(fields.len());
+        for &field in &fields {
+            handles.push(scope.spawn(move || -> Result<(), String> {
+                let mut cursor = BACKTEST_START_US;
+                while cursor < end {
+                    let at = UtcDateTime::from_micros(UtcMicros::from_micros(cursor));
+                    let unresolved = matches!(
+                        rule_at("BTCUSDT", field, at, BracketPolicy::Reject),
+                        Err(LookupError::Unresolved { .. })
+                    );
+                    let documented = windows_ref.iter().any(|(window_field, start, stop)| {
+                        *window_field == field
+                            && start.micros().micros() < cursor
+                            && cursor < stop.micros().micros()
+                    });
+                    if unresolved != documented {
+                        return Err(format!(
+                            "{field} at {cursor} unresolved={unresolved} documented={documented}"
+                        ));
+                    }
+                    cursor = cursor
+                        .checked_add(60_000_000)
+                        .ok_or_else(|| "minute cursor overflow".to_owned())?;
+                }
+                Ok(())
+            }));
+        }
+        for handle in handles {
+            handle.join().map_err(|_| "worker panicked".to_owned())??;
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 

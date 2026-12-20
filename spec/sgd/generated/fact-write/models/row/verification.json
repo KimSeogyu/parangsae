@@ -31,7 +31,7 @@
   "inputProfile": "disjoint-input-product-v1",
   "rowBinding": {
     "profile": "rust-whole-row-v1",
-    "planSha256": "ac2417ec9fd11946d70ce1563afd4efad382c7931a71944ccebe9b4428b0a1c4",
+    "planSha256": "8bc78fff3410e51cb0b6c763a46ea0deaf14aa7a8d2ac3a825d71644f4cd98e6",
     "sourceScope": "production-library-and-audited-local-type-closure",
     "sources": [
       {
@@ -40,15 +40,15 @@
       },
       {
         "path": "Cargo.toml",
-        "sha256": "d9427c601beb1c713f7e96c3f15e566e13c2c72a5a5be1dbe90bac4520dba87b"
+        "sha256": "2eeca24b2a2655eac552803672d819aa0bf9cfd4a83153a63865d751080899c5"
       },
       {
         "path": "crates/collector/Cargo.toml",
-        "sha256": "d37d5e31b8472378c153c3a494d6f02257b4f175444abb1cc1da8f8faad527ad"
+        "sha256": "868ed18d4186566c0713447932a520a8d43c645f4d7af164edf8729b93fdfc3a"
       },
       {
         "path": "crates/collector/src/civil.rs",
-        "sha256": "a2a4f45a8106e0ed0badb77af123c9506cb6bdc69316b136e0b2a290356e8fda"
+        "sha256": "ab43c828cd091a903157e92b8864727469d6e033c577e9b2b3d26f10aac39eae"
       },
       {
         "path": "crates/collector/src/error.rs",
@@ -80,7 +80,7 @@
       },
       {
         "path": "crates/collector/src/run.rs",
-        "sha256": "57b2a2e1fef24a1261ad9621a2789429ee1adb528334a6b0728c5b3627ca45cb"
+        "sha256": "80548967d3f0e47ffb64edb72137586450f9f05e57aee4d7ff96b71f4fb08701"
       },
       {
         "path": "crates/collector/src/scale.rs",
@@ -128,23 +128,31 @@
       },
       {
         "path": "crates/core/Cargo.toml",
-        "sha256": "7dce0a8dec074aab19cccc2f4a349a7841d12db5908b0606fc9c2d65edb30ef2"
+        "sha256": "fbf295a0131e55b865317c87ea9d06f8344b41f47d29fe6f01b453d1de176922"
       },
       {
         "path": "crates/core/src/bar.rs",
-        "sha256": "430e24e1281913cfdb3deaa7b6b338782ed2d370d8deb93dd6cc81b9c029790b"
+        "sha256": "37b681edca733f6b929ffcf12adb98c1c62ec80949ac14c576233d0474803538"
       },
       {
         "path": "crates/core/src/causal.rs",
         "sha256": "72f48f063970a9079251b47d747f4237f1641710e52027ca5e0560b59fff26e4"
       },
       {
+        "path": "crates/core/src/cluster.rs",
+        "sha256": "7c6032a5277fba2f3a8117b1df7fd64839bc174cb632082f65719ef532ed137a"
+      },
+      {
+        "path": "crates/core/src/date.rs",
+        "sha256": "597d91cbe310bc494660d7321a2fdd4477817828e497dd248e9c06bdef9e4b39"
+      },
+      {
         "path": "crates/core/src/fixed.rs",
-        "sha256": "3e0a90e151d7f562a08cc2f4569e0eb9d85b37c127a22129f33c0c25baa291a4"
+        "sha256": "b55a3bf037464313d3debe06257b748f190c6ec4ac638a22087c0239b4df135e"
       },
       {
         "path": "crates/core/src/instrument_spec/clock.rs",
-        "sha256": "ff6c751b92140d8347d79445f6987e0e0b6260128f0a4f68447c24dab7671fa8"
+        "sha256": "cd18d809266f305ba2767e885da168a888b9bb13acce29c2fbc0b255221b3bea"
       },
       {
         "path": "crates/core/src/instrument_spec/decimal.rs",
@@ -164,7 +172,7 @@
       },
       {
         "path": "crates/core/src/instrument_spec/table.rs",
-        "sha256": "370c3d920fea538f334bdfebc8154d05d462e9a8392e9c48f094accb9378af48"
+        "sha256": "244f5b52cc773b5d21cd5735e84c8e776dc50a6cb9ce93f5b846af60c2d1695f"
       },
       {
         "path": "crates/core/src/instrument_spec/types.rs",
@@ -172,23 +180,15 @@
       },
       {
         "path": "crates/core/src/lib.rs",
-        "sha256": "a619dab2d4c3db4fb7b59b8284ad04377b3cb372034546e5926acedf920342d3"
-      },
-      {
-        "path": "crates/core/src/pm_universe.rs",
-        "sha256": "15b37cdc2a6a25828509429284c8c728bbd1c95184496775267eb8751c9327c3"
+        "sha256": "ea01f44e7d683dd1f09c67e2fc64deb744f12504cf6b79439f7415bde7410e02"
       },
       {
         "path": "crates/core/src/resample.rs",
-        "sha256": "ea9172ec9bbaf7ff8c5428791bc7b425566fe51de918a818765270815c490c95"
+        "sha256": "141dff25c4aa02510298cdf703135f41f6e14bbeb180f5d428fd9bf1b12b059b"
       },
       {
         "path": "crates/core/src/side.rs",
         "sha256": "a7f087628255c7203a8a295fff0bb9c23e726a439c0b15e338de870c840f9751"
-      },
-      {
-        "path": "crates/core/src/signal_contract.rs",
-        "sha256": "5dda032012bd2a0f00805472775da34e0c7d85cbd04ef5be36d3785a8397ef78"
       },
       {
         "path": "crates/core/src/symbol.rs",
@@ -196,15 +196,11 @@
       },
       {
         "path": "crates/core/src/time.rs",
-        "sha256": "cbebbf90ce8369f56840fda4443be671a1c1667d8b7b8838cbb25a0f19a79def"
+        "sha256": "b6e1a8fc2fd924b125f0eaae6cb846bb2d7bdb34aa8edfbe108ace13068f1f55"
       },
       {
         "path": "crates/core/src/timestamps.rs",
         "sha256": "5ac1b0c3dda970670f00487375ff9f17fe74adf3e1a5887ba696f16b9d57558f"
-      },
-      {
-        "path": "crates/core/src/tradfi_session.rs",
-        "sha256": "1d0567129854022970cd7bd725fa95f67744d130c987f41d25854c90548cf9d4"
       }
     ],
     "formatter": null

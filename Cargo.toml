@@ -29,3 +29,13 @@ rust-version = "1.88"
 # Checked arithmetic stays checked in release builds. A wrapping notional is a bug.
 [profile.release]
 overflow-checks = true
+
+# Optimize dependencies and test binaries while keeping overflow checks active so
+# full workspace test runs execute an order of magnitude faster.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.test]
+opt-level = 2
+overflow-checks = true
+debug = 1
