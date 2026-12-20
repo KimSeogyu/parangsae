@@ -3,3 +3,9 @@ states-small.svg
 states-small.dot
 states/
 *.out
+mutants/
+findings/
+tlc-dump.log
+tlc-small.log
+tlc-two-intent-safety-partial.log
+lifecycle.svg

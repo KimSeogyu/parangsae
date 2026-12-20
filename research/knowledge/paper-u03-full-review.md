@@ -7,7 +7,7 @@
 | [NYU 저자 공개 게재본](https://pages.stern.nyu.edu/~lpederse/papers/ValMomEverywhere.pdf) | PDF 1–57쪽 / 학술지929–985: 본문·각주·표I–VII·참고문헌 목록 텍스트. 그림1–6의9개 페이지(24–27,33,35,37,39–40)는 렌더링 픽셀 확인 | 모든 표 셀의 픽셀 대조, 참고문헌에 실린 모든 논문, 데이터·코드·표 재현 |
 | [CBS 저자수락본](https://research-api.cbs.dk/ws/files/44523827/lasse_heje_pedersen_value_and_momentum_postprint.pdf) | 표지 판본/권리 고지 및 첨부 부록 PDF64–73쪽(문서61–70쪽)의 표A1–A8·그림A1 추출 텍스트/설명 | 표지는2012-06판. 다른 본문 전체를 다시 읽은 것은 아니며, 게재판 별도 부록과 완전히 같다고 확정하지 않음. 부록 그림 픽셀 미검토 |
 
-- 게재본 파일 해시·페이지 목록은 [JSON](paper-u03-full-review.json)에 기록했다. 원문 파일은 저장소에 없다.
+- 게재본 파일 해시·페이지 목록(`paper-u03-full-review.json`)은 git 이력 `0cd5712`에 보존되어 있다. 원문 파일은 저장소에 없다.
 - CBS 직접 다운로드는403, PDF 화면 도구는cache miss였으나 색인된 전체 부록 텍스트는 읽을 수 있었다. 접근 제한을 우회하지 않았다.
 - 별도로 검색된 UPF 부록 후보는 다른 DOI인 `jofi.12025` 표기가 섞였고 직접 열람이 PDF 대신 HTML을 반환해 정본 근거로 채택하지 않았다.
 - 논문 독서는 성과 재현·현행 투자 조언·원문 재배포 허가를 뜻하지 않는다.

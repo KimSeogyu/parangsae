@@ -12,7 +12,7 @@ This design note was written on 2026-10-23. Evidence links were repaired on
 Link maintenance does not rerun or independently revalidate the designs below:
 
 - [Hub and handoff](../knowledge/developer-handoff.md): distinguish mechanisms, input availability, and demonstrated results.
-- [DNP synthesis, R02–R05](../knowledge/investor-dnpquant/research-synthesis.md): exhaustion need not cause a rebound; funding carry and delayed news reaction need separate input and cost evidence.
+- DNP synthesis, R02–R05 (`investor-dnpquant/research-synthesis.md`, git history `0cd5712`): exhaustion need not cause a rebound; funding carry and delayed news reaction need separate input and cost evidence.
 - [Alternative signals](../knowledge/alternative-signals.md), [community map](../knowledge/community-map.md), and [PIT validation](../knowledge/public-data-pit-validation.md): discovery, publication, reception, and later revisions are different events.
 
 These are idea and data-contract sources, not independently reproduced trading

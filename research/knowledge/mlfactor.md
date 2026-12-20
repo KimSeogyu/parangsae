@@ -160,7 +160,7 @@
 
 ## Python 자료 바로가기
 
-18장이 연결한 아래 15개 공식 URL은 실제 내용까지 정적으로 검토했다. **설명·코드·정적 출력 읽기 완료, 실행·재현 0건**이다. [개별 메모와 한계](mlfactor-python-notebooks.md), [셀·문서 해시 원장](mlfactor-python-notebooks.json)을 함께 읽는다. 원래 색인의 HTTP 링크는 같은 주소의 HTTPS로 연결한다.
+18장이 연결한 아래 15개 공식 URL은 실제 내용까지 정적으로 검토했다. **설명·코드·정적 출력 읽기 완료, 실행·재현 0건**이다. [개별 메모와 한계](mlfactor-python-notebooks.md)를 함께 읽는다(셀·문서 해시 원장 `mlfactor-python-notebooks.json`은 git 이력 `0cd5712`에 보존). 원래 색인의 HTTP 링크는 같은 주소의 HTTPS로 연결한다.
 
 - 기초: [1장](https://www.mlfactor.com/chap_1.html) · [2장](https://www.mlfactor.com/chap_2.html) · [3장](https://www.mlfactor.com/chap_3.html) · [4장](https://www.mlfactor.com/chap_4.html)
 - 모델: [5장](https://www.mlfactor.com/chap_5.html) · [6장](https://www.mlfactor.com/chap_6.html) · [7장](https://www.mlfactor.com/chap_7.html) · [8장](https://www.mlfactor.com/chap_8.html)
