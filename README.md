@@ -1,33 +1,44 @@
-# parangsae
+# parangsae Blueprint
 
-`parangsae` is a Go 1.27 stdlib-only research and live-execution engine designed to refute false trading edges before capital is risked and run the exact same kernel across `backtest`, `paper`, and `live` modes.
+## System Overview
 
-## Architecture
+`parangsae` is a Go 1.27 stdlib-only research and execution modular monolith designed to refute false trading edges before capital is risked across bitemporal `backtest` simulation and flag-gated `paper`/`live` broker connectivity. It combines `10^8` integer fixed-point accounting, a sealed `timeline.Causal[T]` lookahead barrier, a four-proposition adversarial refutation court (`PROVEN_VALID` vs `REFUTED`), Korean exchange-executable disclosure pipelines (OpenDART + KIS OpenAPI + Naver `fchart`), and the frozen 2026-12-19 US/global forward-paper sleeves.
 
-- **`internal/fixed`**: `10^8` integer fixed-point types (`Price`, `Qty`, `Cash`, `Notional`, `Bps`) with `math/bits` 128-bit checked arithmetic and `math/big.Rat` oracle verification.
-- **`internal/timeline`**: Bitemporal `Fact(EventTs, AvailableTs, Seq)` stream and sealed `Causal[T]` gate.
-- **`internal/instrument`**: KRX tick grid (pre/post 2023-01-25), price limits (15%/30%), historical sell tax schedules, trading calendars (`T+2` KRX / `T+1` NYSE), and explicit cost validation.
-- **`internal/pit`**: OpenDART amendment chain resolution (`Supersedes`), KRX bar hygiene (halts, limit-up lock, unverified raw price, tick-grid distortion), and SEC EDGAR PIT + post-filing split adjustment.
-- **`internal/event/{tender,rights}`**: Pure fixed-point parsers for Korean tender offers (`공개매수신고서`) and rights offerings (`유상증자결정`), plus plugin interface for future buyback and administrative-issue families.
-- **`internal/ledger`**: Single-owner fixed-point portfolio ledger with FIFO/AvgCost tax lots, reverse-split cash-in-lieu, `T+2` pending settlement, idle-cash risk-free interest parking, and `0`-tick conservation verification.
-- **`internal/execution`**: `ExecutionPort`, `OrderLifecycle` FSM, fsync WAL idempotency, startup broker reconciliation, daily-loss kill-switch, Sim-vs-Live residual tracking, and flag-gated `LiveSafetyFlags`.
-- **`internal/engine`**: Unified bitemporal event-timeline kernel with physical Holdout seal (`HoldoutUnlockToken`).
-- **`internal/court`**: Four-proposition adversarial edge courtroom (`PROVEN_VALID` vs `REFUTED` with concrete counterexamples).
-- **`internal/eval` & `internal/forward`**: Appendix statistics (Sharpe, MDD, HHI, PSR/DSR, BH-FDR), idempotent append-only forward ledger, atomic writes, trial counter (`M`), and SHA-256 freeze manifest.
-- **`internal/secrets`**: Single-owner credential loader (`env` + `~/.config/parangsae/secrets.env` / `PARANGSAE_SECRETS_FILE`) with `0600` permission warnings and non-secret presence diagnostics (`--check-creds`).
-- **`internal/broker/kis`**: Korea Investment & Securities (KIS OpenAPI) adapter supporting dual `Raw+Adj` daily OHLCV, intraday quotes, balance reconciliation, and paper/live cash stock orders.
-- **`internal/ingest/{opendart,fchart}`**: Pure-Go OpenDART client (with built-in 17,048-entry CP949 table, zero `iconv` subprocess) and delisted-inclusive Naver `fchart` cross-check client.
-- **`internal/sleeves/{f1pension,instrpcta,lftqvqm,regimedetector}`**: Integrated 2026-12-19 frozen US/global forward-paper runners.
-- **`internal/archcheck`**: Derived `go/ast` + `go/types` architecture policy and zero-comment fitness checker driven directly by `spec/arch/ArchitecturePolicy.tla`.
+## Subdirectories & System Boundaries
+
+- `cmd`: [./cmd/README.md](./cmd/README.md) - Single `parangsae` CLI binary entrypoint ([./cmd/parangsae/README.md](./cmd/parangsae/README.md)) routing `collect`, `court`, `forward`, and `live` subcommands.
+- `internal`: [./internal/README.md](./internal/README.md) - Core private packages spanning `fixed`, `timeline`, `instrument`, `pit`, `event`, `ledger`, `execution`, `engine`, `court`, `eval`, `forward`, `secrets`, `ingest`, `broker`, `sleeves`, and `archcheck`.
+- `scripts`: [./scripts/README.md](./scripts/README.md) - Single-source-of-truth verification harness (`./scripts/verify.sh`) executing `gofmt`, `go vet`, isolated `go build`, `-race` unit tests, fixed-point fuzzing, and pinned TLC model checking.
+- `spec`: `spec/arch/ArchitecturePolicy.tla` (`ArchitecturePolicy.cfg`) - Formal TLA+ module dependency DAG, `FloatAllowed`, `AllowedEffects`, and `AllowedCapabilityCallers` policy checked by TLC and parsed statically by `internal/archcheck`.
+- `specs`: [./specs/README.md](./specs/README.md) - Formal TLA+ specifications and model-checking harnesses ([./specs/tla/README.md](./specs/tla/README.md)) for `ManifestWrite`, `OrderLifecycle`, and `SignalAggregation`.
+- `research`: [./research/README.md](./research/README.md) - Frozen preregistrations, protocol amendments, external research notes, and 2026-12-19 forward-paper campaign ledgers.
 
 ## CLI
 
-Single binary built from `cmd/parangsae` with four subcommands:
+Single binary built from `cmd/parangsae` ([./cmd/parangsae/README.md](./cmd/parangsae/README.md)) with four subcommands:
 
-- `parangsae collect`: Collect OpenDART lists (90-day chunked), KIS dual `Raw+Adj` OHLCV, and Naver `fchart` cross-check bars with Holdout date fence, plus `--check-creds` safe diagnostics.
+- `parangsae collect`: Collect OpenDART lists (89-day chunked), KIS dual `Raw+Adj` OHLCV, and Naver `fchart` cross-check bars with Holdout date fence, plus `--check-creds` safe diagnostics.
 - `parangsae court`: Run the 4-proposition adversarial court on a preregistered strategy (`tender` / `rights`) and emit a verdict receipt.
-- `parangsae live`: Intraday event-driven Korean exchange execution daemon (`--mode=paper|live` with mandatory safety flags and startup reconciliation).
+- `parangsae live`: Flag-gated KIS startup broker reconciliation and intraday OpenDART disclosure polling daemon (`--mode=paper|live`, currently observe-only intraday polling).
 - `parangsae forward`: Daily runner for the three frozen 2026-12-19 US forward-paper sleeves (`f1`, `inst_rp_cta`, `lft_qv_qm`).
+
+## Global Invariants
+
+- **Stdlib-Only & Zero Go Comments**: `go.mod` (`module parangsae`, `go 1.27`) carries zero external dependencies and forbids `os/exec` (`~(\E m \in Modules : <<m, "process">> \in AllowedEffects)` in `spec/arch/ArchitecturePolicy.tla`); all `.go` files carry zero comments except `//go:` directives (`[internal/archcheck/check.go:checkComments]`).
+- **Integer Fixed-Point Money Path**: Every registered production module forbids `unsafe` (`[internal/archcheck/check.go:checkProdBoundaries]`), and every module outside `FloatAllowed` (`internal/court`, `internal/eval`, `internal/sleeves`) forbids `float32`/`float64`/`complex*` (`[internal/archcheck/check.go:checkTypes]`), representing prices, quantities, cash, and notionals as checked `10^8` integer ticks (`[internal/fixed/fixed.go:Scale]`).
+- **0-Tick Balance-Sheet Conservation**: Every simulation step verifies exact `math/big.Int` double-entry conservation (`[internal/ledger/ledger.go:Ledger.VerifyConservation]`) and rolls back atomically on fill or corporate-action errors.
+- **Bitemporal Lookahead & Holdout Sealing**: Facts are gated by unexported `timeline.Causal[T]` (`[internal/timeline/timeline.go:Causal]`, `causal_sealed` AST rule) and development runs physically filter observations before `HoldoutStart` unless an unconsumed `*engine.HoldoutUnlockToken` is supplied (`[internal/engine/engine.go:Run]`).
+- **Least-Privilege Effects & Live Safety Gate**: `internal/secrets` is the sole module in `internal/` granted the `env` effect (alongside `cmd`); `internal/broker` owns `live_order_submit`; live mode requires explicit `--mode=live --confirm-live --max-order-krw --max-daily-loss-krw` plus a `--proven-receipt` SHA-256 (or `--allow-unverified`) (`[internal/execution/execution.go:LiveSafetyFlags.Validate]`), passing startup broker reconciliation (`[internal/execution/execution.go:GuardedExecutor.Reconcile]`), and fsynced pre-submit WAL persistence on `Dispatch` (`[internal/execution/execution.go:GuardedExecutor.Dispatch]`).
+
+## Global Side Effects
+
+- **Environment & Credentials**: Process environment reads (`os.Getenv`) and local `.env` reads (`PARANGSAE_SECRETS_FILE`, `~/.config/parangsae/secrets.env`) isolated to `internal/secrets` (with legacy key/config reads in `opendart`/`kis`).
+- **External Network I/O**: Outbound HTTP/HTTPS calls to OpenDART (`opendart.fss.or.kr`), KIS OpenAPI (`openapi.koreainvestment.com:9443`, `openapivts.koreainvestment.com:29443`), Naver Finance `fchart` (`fchart.stock.naver.com`), and public US/global sleeve feeds (Yahoo Finance, SEC EDGAR, BIS, Binance public funding, GitHub S&P 500 CSV).
+- **Local Filesystem Persistence**: Atomic temp-file + `fsync` + `os.Rename` writes (`internal/forward.WriteFileAtomic`) for Korean market/ZIP caches, OAuth2 token cache (`~/.cache/parangsae/`), and court verdict receipts; fsynced `O_APPEND` JSONL writes for order WALs (`execution.WAL.Append`) and trial logs (`forward.RecordTrial`); and local CSV/JSON caches plus idempotent `forward_ledger.jsonl` / dated allocation snapshots under gitignored `./data/` for the frozen forward sleeves.
+
+## System Verification
+
+- Run: `./scripts/verify.sh` (executes `gofmt`, `go vet ./...`, isolated `go build ./cmd/...`, `go test -count=1 -race ./...`, and single-worker TLC model checks on `ArchitecturePolicy.tla`, `ManifestWrite.tla`, and `OrderLifecycle.tla`).
 
 ## Historical Archives
 
