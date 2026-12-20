@@ -36,3 +36,11 @@ Both local checks and GitHub Actions (`.github/workflows/ci.yml`, `.github/workf
 ./scripts/verify.sh heavy-fuzz # Go fuzzing on internal/fixed (FUZZTIME=60s default)
 ./scripts/verify.sh heavy-tlc  # OrderLifecycleTwoIntentSafety + SignalAggregation
 ```
+
+## Engineering & Delivery Discipline
+
+- **DRY, YAGNI, KISS.** Implement only what the requirements ask for. Avoid speculative abstractions, excessive exception handling, and filler code.
+- **Clean Breaks Only.** Leave zero backward-compatibility shims, deprecated aliases, or dead code. Fix root structural causes rather than patching symptoms.
+- **No Implicit State.** Avoid hidden global state, silent fallbacks, or implicit side effects.
+- **Minimal Surface Area.** Keep a single CLI (`cmd/parangsae`) and add subcommands only when strictly necessary. Keep GitHub Actions minimal: no duplicate `push` + `pull_request` runs on feature branches, and path-gate slow checks (`tla.yml`).
+- **Definition of Done.** A task is complete only after the feature works end-to-end, local verification (`./scripts/verify.sh`) and CI pass, changes are merged to `main` (squash-merge per branch ruleset), and local `main` is synced.
