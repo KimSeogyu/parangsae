@@ -20,8 +20,6 @@ pub struct HaltEpoch(u64);
 
 impl HaltEpoch {
     pub const ZERO: Self = Self(0);
-    #[cfg(test)]
-    pub(crate) const MAX: Self = Self(u64::MAX);
     pub const fn get(self) -> u64 {
         self.0
     }

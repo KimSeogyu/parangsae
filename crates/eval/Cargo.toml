@@ -13,14 +13,9 @@ unsafe_code = "forbid"
 parangsae-backtest = { path = "../backtest" }
 parangsae-backtestkit = { path = "../backtestkit" }
 parangsae-core = { path = "../core" }
-parangsae-execution = { path = "../execution" }
 parangsae-forward-ledger = { path = "../forward-ledger" }
 parangsae-pit = { path = "../pit" }
-parangsae-regime = { path = "../regime" }
-parangsae-risk = { path = "../risk" }
-parangsae-signals = { path = "../signals" }
 parangsae-sim = { path = "../sim" }
-parangsae-strategies = { path = "../strategies" }
 
 [dev-dependencies]
 serde = { version = "1.0.229", features = ["derive"] }

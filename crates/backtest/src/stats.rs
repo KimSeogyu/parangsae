@@ -22,7 +22,7 @@ const SQRT365_Q: i128 = 19_104_973_174_542_200;
 const VAR_FLOOR_TICKS: i64 = 25_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct StatsError;
+pub struct StatsError;
 
 impl std::fmt::Display for StatsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -210,7 +210,7 @@ fn dsr_z_q(
 }
 
 /// `Φ(z)` of §5.2, in `10^8` probability ticks. `None` when the variance term is not positive.
-pub(crate) fn deflated_sharpe(
+pub fn deflated_sharpe(
     sr_ann_ticks: i64,
     n_global: u64,
     var_ann_ticks: i64,
@@ -227,7 +227,7 @@ pub(crate) fn deflated_sharpe(
 }
 
 /// Smallest annual Sharpe, in `10^8` ticks, whose DSR is at least 0.95.
-pub(crate) fn dsr_hurdle_sr_ann(
+pub fn dsr_hurdle_sr_ann(
     n_global: u64,
     var_ann_ticks: i64,
     days_t: u64,
@@ -329,7 +329,7 @@ pub(crate) fn dsr_hurdle_sr_ann(
     Ok(Some(best))
 }
 
-pub(crate) fn skew_kurt(returns: &[i64]) -> Result<Option<(i64, i64)>, StatsError> {
+pub fn skew_kurt(returns: &[i64]) -> Result<Option<(i64, i64)>, StatsError> {
     const NORM: i128 = 10_000_000;
     const SCALE_U: u128 = 100_000_000;
     const SCALE_SQ_U: u128 = 10_000_000_000_000_000;
@@ -438,7 +438,7 @@ pub(crate) fn skew_kurt(returns: &[i64]) -> Result<Option<(i64, i64)>, StatsErro
 
 /// `max(sample variance of the column annual Sharpes, 0.25)`, in `10^8` ticks.
 /// An undefined Sharpe counts as 0. Fewer than two columns is the floor.
-pub(crate) fn sr_var_ann_ticks(columns: &[Vec<i64>]) -> Result<i64, StatsError> {
+pub fn sr_var_ann_ticks(columns: &[Vec<i64>]) -> Result<i64, StatsError> {
     if columns.len() < 2 {
         return Ok(VAR_FLOOR_TICKS);
     }

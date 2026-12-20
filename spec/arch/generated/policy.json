@@ -20,23 +20,11 @@
     ],
     [
       "parangsae-backtest",
-      "parangsae-regime"
-    ],
-    [
-      "parangsae-backtest",
       "parangsae-risk"
     ],
     [
       "parangsae-backtest",
-      "parangsae-signals"
-    ],
-    [
-      "parangsae-backtest",
       "parangsae-sim"
-    ],
-    [
-      "parangsae-backtest",
-      "parangsae-strategies"
     ],
     [
       "parangsae-backtestkit",
@@ -84,23 +72,11 @@
     ],
     [
       "parangsae-eval",
-      "parangsae-regime"
-    ],
-    [
-      "parangsae-eval",
       "parangsae-risk"
     ],
     [
       "parangsae-eval",
-      "parangsae-signals"
-    ],
-    [
-      "parangsae-eval",
       "parangsae-sim"
-    ],
-    [
-      "parangsae-eval",
-      "parangsae-strategies"
     ],
     [
       "parangsae-execution",
@@ -123,10 +99,6 @@
       "parangsae-core"
     ],
     [
-      "parangsae-regime",
-      "parangsae-core"
-    ],
-    [
       "parangsae-risk",
       "parangsae-core"
     ],
@@ -137,18 +109,6 @@
     [
       "parangsae-sim",
       "parangsae-core"
-    ],
-    [
-      "parangsae-strategies",
-      "parangsae-core"
-    ],
-    [
-      "parangsae-strategies",
-      "parangsae-regime"
-    ],
-    [
-      "parangsae-strategies",
-      "parangsae-signals"
     ]
   ],
   "allowed_effects": [
@@ -250,11 +210,9 @@
     "parangsae-execution",
     "parangsae-forward-ledger",
     "parangsae-pit",
-    "parangsae-regime",
     "parangsae-risk",
     "parangsae-signals",
     "parangsae-sim",
-    "parangsae-strategies",
     "sgd-symbolic-factwriteenvelope-281ebc3217c8",
     "xtask"
   ],
@@ -429,5 +387,5 @@
       "Ops/Release"
     ]
   ],
-  "spec_sha256": "33331c2fb0b8b38bad69329a286fcfae7c24d98745fe13dbf972bd858d97075e"
+  "spec_sha256": "2f40b41277fcb1b8893432cdeb4912ac045a7af5d3ce527b77a7b544bea65603"
 }

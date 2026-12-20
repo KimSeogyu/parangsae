@@ -17,11 +17,7 @@ mod ids;
 mod lifecycle;
 mod paper;
 mod paper_event;
-pub mod papi;
-pub mod pm_carry;
 mod signing;
-
-pub(crate) const BPS: i128 = 10_000;
 
 pub(crate) fn same_observation<T: PartialEq>(
     left: &parangsae_core::Observation<T>,
