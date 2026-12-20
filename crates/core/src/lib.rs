@@ -23,8 +23,8 @@ pub use causal::{Causal, DecisionTime, Observation};
 pub use cluster::{AssetCluster, CapGroup};
 pub use date::{days_from_civil, days_in_month, is_leap_year, UtcDate, MICROS_PER_DAY};
 pub use fixed::{
-    checked_isqrt_i128, gcd_u128, notional, Amount, FixedError, Notional, Price, Qty, Ratio,
-    BPS_I128, SCALE, SCALE_I64,
+    checked_isqrt_i128, gcd_u128, hex_lower, notional, Amount, FixedError, Notional, Price, Qty,
+    Ratio, BPS_I128, SCALE, SCALE_I64,
 };
 pub use resample::{resample_series, Bar, ResampleError};
 pub use side::Side;

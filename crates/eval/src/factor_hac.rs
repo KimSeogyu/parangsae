@@ -1,6 +1,8 @@
 //! General K-factor OLS regression with Newey-West HAC Bartlett Sandwich
 //! standard errors and idiosyncratic variance share (`% Idio Var = 1 - R^2`).
 
+use crate::error::EvalError;
+use crate::matrix::{invert_matrix, mat_vec_mul};
 use crate::multiple_testing::norm_cdf;
 
 /// Output of a K-factor OLS + Newey-West HAC regression with intercept.
@@ -18,54 +20,34 @@ pub struct FactorHacResult {
     pub residuals: Vec<f64>,
 }
 
-/// Inverts a symmetric/square matrix via Gauss-Jordan elimination with partial pivoting.
-pub(crate) fn invert_matrix(mat: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
-    let p = mat.len();
-    if p == 0 || mat.iter().any(|r| r.len() != p) {
-        return None;
+/// Fail-closed variant of [`fit_ols_hac`] returning a typed [`EvalError`].
+pub fn try_fit_ols_hac(
+    y: &[f64],
+    factors: &[Vec<f64>],
+    max_lag: usize,
+    annual_factor: f64,
+) -> Result<FactorHacResult, EvalError> {
+    let n = y.len();
+    if n < 5 {
+        return Err(EvalError::InsufficientData);
     }
-    let mut aug = vec![vec![0.0; 2 * p]; p];
-    for i in 0..p {
-        for j in 0..p {
-            let v = mat[i][j];
-            if !v.is_finite() {
-                return None;
-            }
-            aug[i][j] = v;
-        }
-        aug[i][p + i] = 1.0;
+    if factors.len() != n {
+        return Err(EvalError::DimensionMismatch);
     }
-    for col in 0..p {
-        let mut pivot_row = col;
-        let mut best = aug[col][col].abs();
-        for (r, row) in aug.iter().enumerate().skip(col + 1) {
-            if row[col].abs() > best {
-                best = row[col].abs();
-                pivot_row = r;
-            }
-        }
-        if best < 1e-12 {
-            return None;
-        }
-        aug.swap(col, pivot_row);
-        let div = aug[col][col];
-        for v in &mut aug[col] {
-            *v /= div;
-        }
-        let pivot = aug[col].clone();
-        for (r, row) in aug.iter_mut().enumerate() {
-            if r == col {
-                continue;
-            }
-            let factor = row[col];
-            if factor != 0.0 {
-                for (c, cell) in row.iter_mut().enumerate() {
-                    *cell -= factor * pivot[c];
-                }
-            }
-        }
+    let k = factors.first().map_or(0, Vec::len);
+    if factors.iter().any(|row| row.len() != k) {
+        return Err(EvalError::DimensionMismatch);
     }
-    Some(aug.into_iter().map(|r| r[p..].to_vec()).collect())
+    if !annual_factor.is_finite() || annual_factor <= 0.0 {
+        return Err(EvalError::InvalidConfig);
+    }
+    if y.iter().any(|v| !v.is_finite()) || factors.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(EvalError::NonFiniteInput);
+    }
+    if n <= k + 1 {
+        return Err(EvalError::InsufficientData);
+    }
+    fit_ols_hac(y, factors, max_lag, annual_factor).ok_or(EvalError::SingularMatrix)
 }
 
 /// Fits `y_t = alpha + sum_k beta_k * factors[t][k] + eps_t` via OLS with
@@ -115,12 +97,7 @@ pub fn fit_ols_hac(
     let xtx_inv = invert_matrix(&xtx)?;
 
     // beta = (X'X)^-1 X'y
-    let mut coef = vec![0.0; p];
-    for i in 0..p {
-        for j in 0..p {
-            coef[i] += xtx_inv[i][j] * xty[j];
-        }
-    }
+    let coef = mat_vec_mul(&xtx_inv, &xty);
 
     // Residuals, TSS, RSS, R^2, % Idio Var
     let y_mean = y.iter().sum::<f64>() / (n as f64);

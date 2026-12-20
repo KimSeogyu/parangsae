@@ -55,15 +55,7 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
     Ok(hex_encode(hasher.finalize().as_slice()))
 }
 
-pub(crate) fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(char::from(HEX[usize::from(byte >> 4)]));
-        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    out
-}
+pub(crate) use parangsae_core::hex_lower as hex_encode;
 
 pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
     let parent = path

@@ -503,29 +503,40 @@ fn run_dataset<G: BlobGet>(
     }
 
     finish_coverage(
-        request,
-        dataset,
-        &daily,
-        &months,
-        &accepted_months,
-        monthly_only,
-        &funding_gaps,
+        CoverageCtx {
+            request,
+            dataset,
+            daily: &daily,
+            months: &months,
+            accepted_months: &accepted_months,
+            monthly_only,
+            funding_gaps: &funding_gaps,
+        },
         &mut summary,
     )?;
     Ok(summary)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn finish_coverage(
-    request: &RunRequest,
+struct CoverageCtx<'a> {
+    request: &'a RunRequest,
     dataset: VisionDataset,
-    daily: &BTreeMap<crate::civil::CivilDay, DayStatus>,
-    months: &BTreeSet<(i32, u8)>,
-    accepted_months: &BTreeSet<(i32, u8)>,
+    daily: &'a BTreeMap<crate::civil::CivilDay, DayStatus>,
+    months: &'a BTreeSet<(i32, u8)>,
+    accepted_months: &'a BTreeSet<(i32, u8)>,
     monthly_only: bool,
-    funding_gaps: &BTreeMap<crate::civil::CivilDay, Vec<Gap>>,
-    summary: &mut RunSummary,
-) -> Result<(), Error> {
+    funding_gaps: &'a BTreeMap<crate::civil::CivilDay, Vec<Gap>>,
+}
+
+fn finish_coverage(ctx: CoverageCtx<'_>, summary: &mut RunSummary) -> Result<(), Error> {
+    let CoverageCtx {
+        request,
+        dataset,
+        daily,
+        months,
+        accepted_months,
+        monthly_only,
+        funding_gaps,
+    } = ctx;
     let symbol = request.symbol.as_str();
     let dataset_name = dataset.as_str();
     if dataset == VisionDataset::FundingRate {
@@ -662,21 +673,25 @@ fn ingest_one(
         | VisionDataset::IndexPriceKline
         | VisionDataset::PremiumIndexKline
         | VisionDataset::SpotKline => ingest_klines(
-            request,
             dataset,
-            item,
-            &csv,
-            object,
-            fetched.previous,
+            IngestCtx {
+                request,
+                item,
+                csv: &csv,
+                object,
+                previous: fetched.previous,
+            },
             manifest,
             summary,
         )?,
         VisionDataset::FundingRate => ingest_funding(
-            request,
-            item,
-            &csv,
-            object,
-            fetched.previous,
+            IngestCtx {
+                request,
+                item,
+                csv: &csv,
+                object,
+                previous: fetched.previous,
+            },
             manifest,
             summary,
             funding_gaps,
@@ -703,17 +718,27 @@ fn ingest_one(
     Ok(accepted)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn ingest_klines(
-    request: &RunRequest,
-    dataset: VisionDataset,
-    item: &Planned,
-    csv: &str,
-    mut object: ObjectManifest,
+struct IngestCtx<'a> {
+    request: &'a RunRequest,
+    item: &'a Planned,
+    csv: &'a str,
+    object: ObjectManifest,
     previous: Option<[u8; 32]>,
+}
+
+fn ingest_klines(
+    dataset: VisionDataset,
+    ctx: IngestCtx<'_>,
     manifest: &mut ManifestLog,
     summary: &mut RunSummary,
 ) -> Result<bool, Error> {
+    let IngestCtx {
+        request,
+        item,
+        csv,
+        mut object,
+        previous,
+    } = ctx;
     let day = archive_clock_day(&item.name);
     let clock = dataset
         .clock(day)
@@ -781,17 +806,19 @@ fn ingest_klines(
     Ok(true)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn ingest_funding(
-    request: &RunRequest,
-    item: &Planned,
-    csv: &str,
-    mut object: ObjectManifest,
-    previous: Option<[u8; 32]>,
+    ctx: IngestCtx<'_>,
     manifest: &mut ManifestLog,
     summary: &mut RunSummary,
     funding_gaps: &mut BTreeMap<crate::civil::CivilDay, Vec<Gap>>,
 ) -> Result<bool, Error> {
+    let IngestCtx {
+        request,
+        item,
+        csv,
+        mut object,
+        previous,
+    } = ctx;
     let parsed = match parse_funding(csv, &request.symbol, request.fetched_at) {
         Ok(parsed) => parsed,
         Err(err) => {
@@ -2162,11 +2189,13 @@ mod tests {
                     "calc_time,funding_interval_hours,last_funding_rate\n{open},8,0.00010000\n"
                 );
                 ingest_funding(
-                    &request,
-                    &item,
-                    &csv,
-                    object,
-                    None,
+                    IngestCtx {
+                        request: &request,
+                        item: &item,
+                        csv: &csv,
+                        object,
+                        previous: None,
+                    },
                     &mut manifest,
                     &mut RunSummary::default(),
                     &mut BTreeMap::new(),
@@ -2174,12 +2203,14 @@ mod tests {
             } else {
                 let csv = format!("{open},10,10,10,10,0,{},0,0,0,0,0\n", open + 59_999);
                 ingest_klines(
-                    &request,
                     dataset,
-                    &item,
-                    &csv,
-                    object,
-                    None,
+                    IngestCtx {
+                        request: &request,
+                        item: &item,
+                        csv: &csv,
+                        object,
+                        previous: None,
+                    },
                     &mut manifest,
                     &mut RunSummary::default(),
                 )
