@@ -1507,8 +1507,11 @@ name = "parangsae-eval"
 version = "0.0.0"
 dependencies = [
  "parangsae-backtest",
+ "parangsae-backtestkit",
  "parangsae-core",
  "parangsae-execution",
+ "parangsae-forward-ledger",
+ "parangsae-pit",
  "parangsae-regime",
  "parangsae-risk",
  "parangsae-signals",
@@ -1517,6 +1520,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "zip",
 ]
 
