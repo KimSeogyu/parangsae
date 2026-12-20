@@ -20,12 +20,14 @@
 - **`internal/sleeves/{f1pension,instrpcta,lftqvqm,regimedetector}`**: Integrated 2026-12-19 frozen US/global forward-paper runners.
 - **`internal/archcheck`**: Derived `go/ast` + `go/types` architecture policy and zero-comment fitness checker driven directly by `spec/arch/ArchitecturePolicy.tla`.
 
-## CLIs
+## CLI
 
-- `cmd/parangsae-collect`: Collect OpenDART lists, KIS dual `Raw+Adj` OHLCV, and Naver `fchart` cross-check bars with Holdout date fence.
-- `cmd/parangsae-court`: Run the 4-proposition adversarial court on a preregistered strategy (`tender` / `rights`) and emit a verdict receipt.
-- `cmd/parangsae-live`: Intraday event-driven Korean exchange execution daemon (`--mode=paper|live` with mandatory safety flags and startup reconciliation).
-- `cmd/parangsae-forward`: Daily runner for the three frozen 2026-12-19 US forward-paper sleeves (`f1`, `inst_rp_cta`, `lft_qv_qm`).
+Single binary built from `cmd/parangsae` with four subcommands:
+
+- `parangsae collect`: Collect OpenDART lists (90-day chunked), KIS dual `Raw+Adj` OHLCV, and Naver `fchart` cross-check bars with Holdout date fence, plus `--check-creds` safe diagnostics.
+- `parangsae court`: Run the 4-proposition adversarial court on a preregistered strategy (`tender` / `rights`) and emit a verdict receipt.
+- `parangsae live`: Intraday event-driven Korean exchange execution daemon (`--mode=paper|live` with mandatory safety flags and startup reconciliation).
+- `parangsae forward`: Daily runner for the three frozen 2026-12-19 US forward-paper sleeves (`f1`, `inst_rp_cta`, `lft_qv_qm`).
 
 ## Historical Archives
 

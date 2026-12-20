@@ -15,6 +15,7 @@ import (
 
 	"parangsae/internal/forward"
 	"parangsae/internal/secrets"
+	"parangsae/internal/timeline"
 )
 
 type ListResp struct {
@@ -148,7 +149,52 @@ func (c *Client) FetchListPage(ctx context.Context, bgnDe, endDe, detailTy strin
 	if err := json.Unmarshal(body, &out); err != nil {
 		return nil, c.scrub(err)
 	}
+	if out.Status == "013" {
+		out.List = []ListItem{}
+		out.TotalPage = 0
+		return &out, nil
+	}
+	if out.Status != "" && out.Status != "000" {
+		return nil, c.scrub(fmt.Errorf("opendart: status=%s message=%s", out.Status, out.Message))
+	}
+	if out.List == nil {
+		out.List = []ListItem{}
+	}
 	return &out, nil
+}
+
+func (c *Client) FetchListRange(ctx context.Context, fromDate, toDate timeline.Date, detailTy string) ([]ListItem, error) {
+	if fromDate.IsZero() || toDate.IsZero() || fromDate.After(toDate) {
+		return nil, fmt.Errorf("opendart: invalid date range %s..%s", fromDate.ISO(), toDate.ISO())
+	}
+	all := make([]ListItem, 0)
+	seen := make(map[string]bool)
+	for cur := fromDate; !cur.After(toDate); {
+		chunkEnd := cur.AddDays(88)
+		if chunkEnd.After(toDate) {
+			chunkEnd = toDate
+		}
+		for page := 1; ; page++ {
+			resp, err := c.FetchListPage(ctx, cur.Compact(), chunkEnd.Compact(), detailTy, page)
+			if err != nil {
+				return nil, err
+			}
+			for _, item := range resp.List {
+				if item.RceptNo != "" {
+					if seen[item.RceptNo] {
+						continue
+					}
+					seen[item.RceptNo] = true
+				}
+				all = append(all, item)
+			}
+			if page >= resp.TotalPage || len(resp.List) == 0 {
+				break
+			}
+		}
+		cur = chunkEnd.AddDays(1)
+	}
+	return all, nil
 }
 
 func (c *Client) FetchDocumentZipCached(ctx context.Context, rceptNo, cacheDir string) (string, error) {

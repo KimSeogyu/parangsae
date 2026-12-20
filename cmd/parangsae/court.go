@@ -247,33 +247,36 @@ func loadStreamJSON(path string) (*timeline.Stream, string, error) {
 	return timeline.NewStream(facts), forward.SHA256Bytes(raw), nil
 }
 
-func main() {
+func runCourt(args []string) int {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	strategyName := flag.String("strategy", "tender", "strategy: tender | rights")
-	hypothesisID := flag.String("hypothesis", "", "unique hypothesis id")
-	preregPath := flag.String("prereg", "", "path to frozen preregistration markdown")
-	streamPath := flag.String("stream", "", "path to dev bitemporal fact stream JSON")
-	holdoutPath := flag.String("holdout-stream", "", "optional sealed holdout stream JSON")
-	unlockHoldout := flag.Bool("unlock-holdout", false, "single-shot holdout unlock")
-	trialLogPath := flag.String("trial-log", "./data/trials.jsonl", "append-only trial counter log")
-	receiptOut := flag.String("receipt-out", "", "optional path to save verdict JSON receipt")
-	initialKRW := flag.Int64("initial-krw", 100_000_000, "initial cash in KRW")
-	idleRateBps := flag.Int64("idle-rate-bps", 300, "risk-free idle cash parking rate in bps")
-	flag.Parse()
+	fs := flag.NewFlagSet("court", flag.ContinueOnError)
+	strategyName := fs.String("strategy", "tender", "strategy: tender | rights")
+	hypothesisID := fs.String("hypothesis", "", "unique hypothesis id")
+	preregPath := fs.String("prereg", "", "path to frozen preregistration markdown")
+	streamPath := fs.String("stream", "", "path to dev bitemporal fact stream JSON")
+	holdoutPath := fs.String("holdout-stream", "", "optional sealed holdout stream JSON")
+	unlockHoldout := fs.Bool("unlock-holdout", false, "single-shot holdout unlock")
+	trialLogPath := fs.String("trial-log", "./data/trials.jsonl", "append-only trial counter log")
+	receiptOut := fs.String("receipt-out", "", "optional path to save verdict JSON receipt")
+	initialKRW := fs.Int64("initial-krw", 100_000_000, "initial cash in KRW")
+	idleRateBps := fs.Int64("idle-rate-bps", 300, "risk-free idle cash parking rate in bps")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
 
 	if *hypothesisID == "" || *preregPath == "" || *streamPath == "" {
 		logger.Error("required flags: --hypothesis, --prereg, --stream")
-		os.Exit(2)
+		return 2
 	}
 	preregHash, err := forward.SHA256File(*preregPath)
 	if err != nil {
 		logger.Error("hash prereg failed", "err", err)
-		os.Exit(1)
+		return 1
 	}
 	devStream, dataHash, err := loadStreamJSON(*streamPath)
 	if err != nil {
 		logger.Error("load stream failed", "err", err)
-		os.Exit(1)
+		return 1
 	}
 	m, err := forward.RecordTrial(*trialLogPath, forward.TrialRecord{
 		HypothesisID: *hypothesisID,
@@ -284,7 +287,7 @@ func main() {
 	})
 	if err != nil {
 		logger.Error("record trial failed", "err", err)
-		os.Exit(1)
+		return 1
 	}
 	var factory func() engine.Strategy
 	switch *strategyName {
@@ -294,13 +297,13 @@ func main() {
 		factory = func() engine.Strategy { return &rightsExchangeStrat{} }
 	default:
 		logger.Error("unknown strategy", "strategy", *strategyName)
-		os.Exit(2)
+		return 2
 	}
 
 	initCash, err := fixed.CashFromInt(*initialKRW)
 	if err != nil {
 		logger.Error("invalid initial-krw", "err", err)
-		os.Exit(2)
+		return 2
 	}
 	req := court.TrialRequest{
 		HypothesisID:      *hypothesisID,
@@ -321,12 +324,12 @@ func main() {
 		hs, _, err := loadStreamJSON(*holdoutPath)
 		if err != nil {
 			logger.Error("load holdout stream failed", "err", err)
-			os.Exit(1)
+			return 1
 		}
 		tok, err := engine.NewHoldoutUnlockToken(preregHash, *hypothesisID)
 		if err != nil {
 			logger.Error("unlock token failed", "err", err)
-			os.Exit(1)
+			return 1
 		}
 		req.HoldoutStream = hs
 		req.HoldoutToken = tok
@@ -335,17 +338,18 @@ func main() {
 	verdict, err := court.Judge(req)
 	if err != nil {
 		logger.Error("court judge failed", "err", err)
-		os.Exit(1)
+		return 1
 	}
 	fmt.Print(court.FormatVerdict(verdict))
 	if *receiptOut != "" {
 		b, _ := json.MarshalIndent(verdict, "", "  ")
 		if err := forward.WriteFileAtomic(*receiptOut, b, 0o600); err != nil {
 			logger.Error("write receipt failed", "err", err)
-			os.Exit(1)
+			return 1
 		}
 	}
 	if verdict.Status != court.StatusProvenValid {
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
