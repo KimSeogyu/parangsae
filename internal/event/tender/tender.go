@@ -22,22 +22,22 @@ const (
 )
 
 type OfferDoc struct {
-	RceptNo       string
-	RceptDate     timeline.Date
-	StockCode     string
-	CorpName      string
-	ReportName    string
-	IsCash        bool
-	IsShareSwap   bool
-	IsPreferred   bool
-	OfferPrice    fixed.Price
-	TargetShares  fixed.Qty
-	TargetPctBps  fixed.Bps
-	Condition     ConditionKind
-	StartDate     timeline.Date
-	EndDate       timeline.Date
-	SettleDate    timeline.Date
-	IsAmendment   bool
+	RceptNo      string
+	RceptDate    timeline.Date
+	StockCode    string
+	CorpName     string
+	ReportName   string
+	IsCash       bool
+	IsShareSwap  bool
+	IsPreferred  bool
+	OfferPrice   fixed.Price
+	TargetShares fixed.Qty
+	TargetPctBps fixed.Bps
+	Condition    ConditionKind
+	StartDate    timeline.Date
+	EndDate      timeline.Date
+	SettleDate   timeline.Date
+	IsAmendment  bool
 }
 
 type ResultDoc struct {

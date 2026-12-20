@@ -20,13 +20,13 @@ import (
 type StrategyMode string
 
 const (
-	ModeInstRPCTA            StrategyMode = "INST_RP_CTA"
-	ModeInstRPCTANoRiskLens  StrategyMode = "INST_RP_CTA_NO_RISK_LENS"
-	ModeEqualWeight3Sleeve   StrategyMode = "EQUAL_WEIGHT_3_SLEEVE"
-	ModeBenchmark6040        StrategyMode = "60_40_BENCHMARK"
-	ModeStandaloneRPERC      StrategyMode = "RP_ERC"
-	ModeStandaloneCTASym     StrategyMode = "CTA_SYM_TREND"
-	ModeStandaloneQMSector   StrategyMode = "QM_12_1M_SECTOR"
+	ModeInstRPCTA           StrategyMode = "INST_RP_CTA"
+	ModeInstRPCTANoRiskLens StrategyMode = "INST_RP_CTA_NO_RISK_LENS"
+	ModeEqualWeight3Sleeve  StrategyMode = "EQUAL_WEIGHT_3_SLEEVE"
+	ModeBenchmark6040       StrategyMode = "60_40_BENCHMARK"
+	ModeStandaloneRPERC     StrategyMode = "RP_ERC"
+	ModeStandaloneCTASym    StrategyMode = "CTA_SYM_TREND"
+	ModeStandaloneQMSector  StrategyMode = "QM_12_1M_SECTOR"
 )
 
 type fillOrder struct {
@@ -444,14 +444,14 @@ func computeDailyDecision(
 		return dailyAllocationDecision{
 			unthrottled: capped,
 			sleeveWeights: map[string]float64{
-				"RP_ERC":           sleeveW[0],
-				"CTA_SYM_TREND":    sleeveW[1],
-				"QM_12_1M_SECTOR":  sleeveW[2],
+				"RP_ERC":          sleeveW[0],
+				"CTA_SYM_TREND":   sleeveW[1],
+				"QM_12_1M_SECTOR": sleeveW[2],
 			},
 			sleeveVols: map[string]float64{
-				"RP_ERC":           volRP,
-				"CTA_SYM_TREND":    volCTA,
-				"QM_12_1M_SECTOR":  volQM,
+				"RP_ERC":          volRP,
+				"CTA_SYM_TREND":   volCTA,
+				"QM_12_1M_SECTOR": volQM,
 			},
 			riskLensMult: 1.0,
 			volScalar:    1.0,
@@ -478,14 +478,14 @@ func computeDailyDecision(
 	return dailyAllocationDecision{
 		unthrottled: capped,
 		sleeveWeights: map[string]float64{
-			"RP_ERC":           sleeveW[0],
-			"CTA_SYM_TREND":    sleeveW[1],
-			"QM_12_1M_SECTOR":  sleeveW[2],
+			"RP_ERC":          sleeveW[0],
+			"CTA_SYM_TREND":   sleeveW[1],
+			"QM_12_1M_SECTOR": sleeveW[2],
 		},
 		sleeveVols: map[string]float64{
-			"RP_ERC":           volRP,
-			"CTA_SYM_TREND":    volCTA,
-			"QM_12_1M_SECTOR":  volQM,
+			"RP_ERC":          volRP,
+			"CTA_SYM_TREND":   volCTA,
+			"QM_12_1M_SECTOR": volQM,
 		},
 		riskLensMult: lensMult,
 		volScalar:    volScalar,

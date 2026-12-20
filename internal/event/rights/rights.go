@@ -23,19 +23,19 @@ const (
 )
 
 type RightsOfferingDoc struct {
-	RceptNo          string
-	RceptDate        timeline.Date
-	StockCode        string
-	CorpName         string
-	ReportName       string
-	Method           MethodKind
-	NewShares        fixed.Qty
-	IssuePrice       fixed.Price
-	RecordDate       timeline.Date
-	ExRightsDate     timeline.Date
-	AllotRatioTicks  int64
-	DiscountBps      fixed.Bps
-	IsAmendment      bool
+	RceptNo         string
+	RceptDate       timeline.Date
+	StockCode       string
+	CorpName        string
+	ReportName      string
+	Method          MethodKind
+	NewShares       fixed.Qty
+	IssuePrice      fixed.Price
+	RecordDate      timeline.Date
+	ExRightsDate    timeline.Date
+	AllotRatioTicks int64
+	DiscountBps     fixed.Bps
+	IsAmendment     bool
 }
 
 var (

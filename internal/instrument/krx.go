@@ -121,11 +121,11 @@ func KRXSellTaxBps(market Market, date timeline.Date) fixed.Bps {
 }
 
 type CostSchedule struct {
-	Explicit       bool
-	Market         Market
-	BuyFeeBps      fixed.Bps
-	SellFeeBps     fixed.Bps
-	SlippageBps    fixed.Bps
+	Explicit        bool
+	Market          Market
+	BuyFeeBps       fixed.Bps
+	SellFeeBps      fixed.Bps
+	SlippageBps     fixed.Bps
 	SellTaxOverride *fixed.Bps
 }
 

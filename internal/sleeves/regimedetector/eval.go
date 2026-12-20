@@ -13,15 +13,15 @@ import (
 )
 
 type ForwardAssetStats struct {
-	Asset              string  `json:"asset"`
-	HorizonDays        int     `json:"horizon_days"`
-	SampleDays         int     `json:"sample_days"`
-	AnnReturnPct       float64 `json:"ann_return_pct"`
-	AnnRealizedVolPct  float64 `json:"ann_realized_vol_pct"`
-	AnnHorizonStdPct   float64 `json:"ann_horizon_std_pct"`
-	Sharpe             float64 `json:"sharpe"`
-	WorstDrawdownPct   float64 `json:"worst_drawdown_pct"`
-	MedianDrawdownPct  float64 `json:"median_drawdown_pct"`
+	Asset             string  `json:"asset"`
+	HorizonDays       int     `json:"horizon_days"`
+	SampleDays        int     `json:"sample_days"`
+	AnnReturnPct      float64 `json:"ann_return_pct"`
+	AnnRealizedVolPct float64 `json:"ann_realized_vol_pct"`
+	AnnHorizonStdPct  float64 `json:"ann_horizon_std_pct"`
+	Sharpe            float64 `json:"sharpe"`
+	WorstDrawdownPct  float64 `json:"worst_drawdown_pct"`
+	MedianDrawdownPct float64 `json:"median_drawdown_pct"`
 }
 
 type StateSeparationSummary struct {
@@ -33,56 +33,56 @@ type StateSeparationSummary struct {
 }
 
 type AxisTransitionStats struct {
-	Axis              string         `json:"axis"`
-	TotalDays         int            `json:"total_days"`
-	TotalFlips        int            `json:"total_flips"`
-	FlipsPerYear      float64        `json:"flips_per_year"`
-	AvgDwellDays      float64        `json:"avg_dwell_days"`
-	MinDwellObserved  int            `json:"min_dwell_observed_days"`
-	StateDayCounts    map[string]int `json:"state_day_counts"`
+	Axis             string         `json:"axis"`
+	TotalDays        int            `json:"total_days"`
+	TotalFlips       int            `json:"total_flips"`
+	FlipsPerYear     float64        `json:"flips_per_year"`
+	AvgDwellDays     float64        `json:"avg_dwell_days"`
+	MinDwellObserved int            `json:"min_dwell_observed_days"`
+	StateDayCounts   map[string]int `json:"state_day_counts"`
 }
 
 type EventAudit struct {
-	EventName            string  `json:"event_name"`
-	WindowStart          string  `json:"window_start"`
-	WindowEnd            string  `json:"window_end"`
-	VolCrisisEntryDate   string  `json:"vol_crisis_entry_date"`
-	TrendDownEntryDate   string  `json:"trend_down_entry_date"`
-	CorrShockEntryDate   string  `json:"corr_shock_entry_date"`
-	CarryCompEntryDate   string  `json:"carry_compressed_entry_date"`
-	PeakCrisisProb       float64 `json:"peak_crisis_prob"`
-	PeakCrisisProbDate   string  `json:"peak_crisis_prob_date"`
-	PeakVIX              float64 `json:"peak_vix"`
-	PeakVIXSlope         float64 `json:"peak_vix_slope"`
-	PeakCorrSPYTLT       float64 `json:"peak_corr_spy_tlt"`
-	MinFunding7dAPRPct   float64 `json:"min_funding_7d_apr_pct"`
-	EntrySPYPrice        float64 `json:"entry_spy_price"`
-	WindowMinSPYPrice    float64 `json:"window_min_spy_price"`
-	VolCrisisDaysInWin   int     `json:"vol_crisis_days_in_window"`
-	CorrShockDaysInWin   int     `json:"corr_shock_days_in_window"`
-	CarryCompDaysInWin   int     `json:"carry_compressed_days_in_window"`
+	EventName          string  `json:"event_name"`
+	WindowStart        string  `json:"window_start"`
+	WindowEnd          string  `json:"window_end"`
+	VolCrisisEntryDate string  `json:"vol_crisis_entry_date"`
+	TrendDownEntryDate string  `json:"trend_down_entry_date"`
+	CorrShockEntryDate string  `json:"corr_shock_entry_date"`
+	CarryCompEntryDate string  `json:"carry_compressed_entry_date"`
+	PeakCrisisProb     float64 `json:"peak_crisis_prob"`
+	PeakCrisisProbDate string  `json:"peak_crisis_prob_date"`
+	PeakVIX            float64 `json:"peak_vix"`
+	PeakVIXSlope       float64 `json:"peak_vix_slope"`
+	PeakCorrSPYTLT     float64 `json:"peak_corr_spy_tlt"`
+	MinFunding7dAPRPct float64 `json:"min_funding_7d_apr_pct"`
+	EntrySPYPrice      float64 `json:"entry_spy_price"`
+	WindowMinSPYPrice  float64 `json:"window_min_spy_price"`
+	VolCrisisDaysInWin int     `json:"vol_crisis_days_in_window"`
+	CorrShockDaysInWin int     `json:"corr_shock_days_in_window"`
+	CarryCompDaysInWin int     `json:"carry_compressed_days_in_window"`
 }
 
 type DevValidationReport struct {
-	GeneratedAtUTC    string                                       `json:"generated_at_utc"`
-	EvalStartDate     string                                       `json:"eval_start_date"`
-	EvalEndDate       string                                       `json:"eval_end_date"`
-	EvalTradingDays   int                                          `json:"eval_trading_days"`
-	HoldoutRows       int                                          `json:"holdout_rows"`
-	Transitions       map[string]AxisTransitionStats               `json:"transitions"`
-	SeparationByAxis  map[string]map[string]StateSeparationSummary `json:"separation_by_axis"`
-	EventAudits       []EventAudit                                 `json:"event_audits"`
-	CacheManifestSHA  string                                       `json:"cache_manifest_sha256"`
+	GeneratedAtUTC   string                                       `json:"generated_at_utc"`
+	EvalStartDate    string                                       `json:"eval_start_date"`
+	EvalEndDate      string                                       `json:"eval_end_date"`
+	EvalTradingDays  int                                          `json:"eval_trading_days"`
+	HoldoutRows      int                                          `json:"holdout_rows"`
+	Transitions      map[string]AxisTransitionStats               `json:"transitions"`
+	SeparationByAxis map[string]map[string]StateSeparationSummary `json:"separation_by_axis"`
+	EventAudits      []EventAudit                                 `json:"event_audits"`
+	CacheManifestSHA string                                       `json:"cache_manifest_sha256"`
 }
 
 type LiveSnapshotReport struct {
-	SnapshotUTC       string                    `json:"snapshot_utc"`
-	SnapshotDate      string                    `json:"snapshot_date"`
-	EquityAsOfDate    string                    `json:"equity_as_of_date"`
-	CryptoAsOfDate    string                    `json:"crypto_as_of_date"`
-	Regime            RegimePoint               `json:"regime"`
-	LiveBasisDetails  map[string]LiveBasisPoint `json:"live_basis_details"`
-	RecentHistory5d   []RegimePoint             `json:"recent_history_5d"`
+	SnapshotUTC      string                    `json:"snapshot_utc"`
+	SnapshotDate     string                    `json:"snapshot_date"`
+	EquityAsOfDate   string                    `json:"equity_as_of_date"`
+	CryptoAsOfDate   string                    `json:"crypto_as_of_date"`
+	Regime           RegimePoint               `json:"regime"`
+	LiveBasisDetails map[string]LiveBasisPoint `json:"live_basis_details"`
+	RecentHistory5d  []RegimePoint             `json:"recent_history_5d"`
 }
 
 func EvaluateDevRegimes(data MarketData, regimes []RegimePoint, cfg Config, holdoutRows int, manifestSHA string) DevValidationReport {

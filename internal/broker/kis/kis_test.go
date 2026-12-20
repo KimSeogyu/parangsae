@@ -2,9 +2,12 @@ package kis
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 	"parangsae/internal/fixed"
 	"parangsae/internal/instrument"
 	"parangsae/internal/ledger"
+	"parangsae/internal/secrets"
 	"parangsae/internal/timeline"
 )
 
@@ -95,5 +99,40 @@ func TestKISDualRawAdjOHLCVAndGuardedLiveDispatch(t *testing.T) {
 	})
 	if err != nil || rep.BrokerOrderID != "00012345" {
 		t.Fatalf("live dispatch failed: %+v err=%v", rep, err)
+	}
+}
+
+func TestLoadConfigFromStoreAndMissingDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, "secrets.env")
+	content := strings.Join([]string{
+		"export KIS_PAPER_APP_KEY=\"paper-key-secret\"",
+		"KIS_PAPER_APP_SECRET=paper-sec-secret",
+		"KIS_PAPER_ACCOUNT_NO=12345678-02",
+	}, "\n")
+	if err := os.WriteFile(envPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := secrets.LoadFrom([]string{envPath}, nil)
+	cfg, err := LoadConfigFromStore(store, execution.ModePaper)
+	if err != nil {
+		t.Fatalf("LoadConfigFromStore paper failed: %v", err)
+	}
+	if cfg.AppKey != "paper-key-secret" || cfg.AppSecret != "paper-sec-secret" || cfg.AccountNo != "12345678" || cfg.ProdCode != "02" || cfg.BaseURL != BaseURLPaper {
+		t.Fatalf("unexpected paper cfg: %+v", cfg)
+	}
+
+	emptyStore := secrets.LoadFrom([]string{filepath.Join(dir, "missing.env")}, func(string) string { return "" })
+	_, err = LoadConfigFromStore(emptyStore, execution.ModeLive)
+	if !errors.Is(err, ErrMissingCreds) {
+		t.Fatalf("expected ErrMissingCreds, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "KIS_LIVE_APP_KEY") || strings.Contains(err.Error(), "paper-key-secret") {
+		t.Fatalf("unexpected missing error diagnostic: %v", err)
+	}
+
+	status := CredentialStatus(store, execution.ModePaper)
+	if len(status) != 3 || !status[0].Present || !status[1].Present || !status[2].Present {
+		t.Fatalf("unexpected credential status: %+v", status)
 	}
 }

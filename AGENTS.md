@@ -8,10 +8,10 @@ The previous Rust workspace is preserved at the `rust-archive` git tag, and the 
 
 1. **Four-Proposition Epistemic Truth.** Every strategy verdict is binary (`PROVEN_VALID` vs `REFUTED`) across four mechanical propositions: (P1) Causality / 0-tick future-mutation prefix invariance, (P2) Real fills & 0-tick `math/big.Rat` ledger conservation on verified raw prices, (P3) Real excess return over risk-free idle-cash parking surviving `+1 bar` delay, `2x` friction, and dropping the top-1 trade, and (P4) Frozen preregistration SHA-256 + trial budget `M` + sealed single-shot Holdout pass.
 2. **Unified Bitemporal Kernel.** Market bars, disclosures (`initial -> amendment -> result`), and corporate actions flow as immutable `timeline.Fact(EventTs, AvailableTs, Seq)` values gated by sealed `timeline.Causal[T]`.
-3. **Money Path Is Integer Fixed-Point.** `internal/fixed`, `internal/timeline`, `internal/instrument`, `internal/pit`, `internal/event`, `internal/ledger`, `internal/execution`, `internal/engine`, `internal/forward`, `internal/ingest`, `internal/broker`, and `cmd` forbid `float32`/`float64` and `unsafe`. `FloatAllowed` is strictly isolated to `internal/court`, `internal/eval`, and `internal/sleeves`.
+3. **Money Path Is Integer Fixed-Point.** `internal/fixed`, `internal/timeline`, `internal/instrument`, `internal/pit`, `internal/event`, `internal/ledger`, `internal/execution`, `internal/engine`, `internal/forward`, `internal/secrets`, `internal/ingest`, `internal/broker`, and `cmd` forbid `float32`/`float64` and `unsafe`. `FloatAllowed` is strictly isolated to `internal/court`, `internal/eval`, and `internal/sleeves`.
 4. **Go stdlib-only & Zero Comments.** `go.mod` carries zero external dependencies (OpenDART CP949 decoding uses a built-in table with zero `os/exec`). All `.go` files carry zero comments (except `//go:` directives), enforced by `internal/archcheck`.
 5. **Flag-Gated Live Execution.** The same engine and ledger drive `backtest`, `paper`, and `live` modes. Default mode is `paper`. Live dispatch requires `--mode=live --confirm-live --max-order-krw --max-daily-loss-krw`, a verified `PROVEN_VALID` receipt (or explicit `--allow-unverified`), WAL idempotency (`OrderLifecycle.tla`), and passing startup broker account reconciliation.
-6. **Credentials Stay Outside Git.** Load OpenDART and KIS OpenAPI keys from environment variables or `~/.config/parangsae/secrets.env` (`chmod 600`). Never read, print, or commit secret files.
+6. **Credentials Stay Outside Git.** `internal/secrets` is the single owner of the `"env"` effect; load OpenDART and KIS OpenAPI keys from environment variables or `~/.config/parangsae/secrets.env` (`chmod 600`, overridable via `PARANGSAE_SECRETS_FILE`). Never read, print, or commit secret files. Use `parangsae-collect --check-creds` for non-secret presence diagnostics.
 
 ## Rule Enforcement
 
@@ -27,9 +27,12 @@ The previous Rust workspace is preserved at the `rust-archive` git tag, and the 
 
 ## Required Verification Commands
 
+Both local checks and GitHub Actions (`.github/workflows/ci.yml`, `.github/workflows/verify-heavy.yml`) use `scripts/verify.sh` as the single source of truth:
+
 ```bash
-java -XX:+UseParallelGC -cp specs/tla/tla2tools.jar tlc2.TLC -workers 1 -cleanup -config spec/arch/ArchitecturePolicy.cfg spec/arch/ArchitecturePolicy.tla
-go vet ./...
-go build -o /tmp/parangsae-check ./cmd/... && rm -rf /tmp/parangsae-check
-go test -count=1 -race ./...
+./scripts/verify.sh            # runs go (gofmt, vet, build, -race test) + tla (ArchitecturePolicy, ManifestWrite, OrderLifecycle)
+./scripts/verify.sh go         # Go checks only
+./scripts/verify.sh tla        # TLC checks only (auto-fetches verified tla2tools.jar v1.7.4 if missing)
+./scripts/verify.sh heavy-fuzz # Go fuzzing on internal/fixed (FUZZTIME=60s default)
+./scripts/verify.sh heavy-tlc  # OrderLifecycleTwoIntentSafety + SignalAggregation
 ```

@@ -67,9 +67,9 @@ func QtyFromInt(whole int64) (Qty, error) {
 	return Qty{ticks: t}, nil
 }
 
-func (q Qty) Ticks() int64     { return q.ticks }
-func (q Qty) IsZero() bool     { return q.ticks == 0 }
-func (q Qty) WholeInt() int64  { return q.ticks / Scale }
+func (q Qty) Ticks() int64      { return q.ticks }
+func (q Qty) IsZero() bool      { return q.ticks == 0 }
+func (q Qty) WholeInt() int64   { return q.ticks / Scale }
 func (q Qty) Signed() SignedQty { return SignedQty{ticks: q.ticks} }
 
 func NewSignedQty(ticks int64) SignedQty { return SignedQty{ticks: ticks} }

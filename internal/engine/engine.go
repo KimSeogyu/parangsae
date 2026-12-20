@@ -88,12 +88,12 @@ type RunResult struct {
 }
 
 type CausalContext struct {
-	decision     timeline.DecisionTime
-	date         timeline.Date
-	stream       *timeline.Stream
-	ledgerSnap   *ledger.Ledger
-	latestBars   map[string]pit.MarketBar
-	disclosures  []pit.DisclosureRecord
+	decision    timeline.DecisionTime
+	date        timeline.Date
+	stream      *timeline.Stream
+	ledgerSnap  *ledger.Ledger
+	latestBars  map[string]pit.MarketBar
+	disclosures []pit.DisclosureRecord
 }
 
 func (c *CausalContext) DecisionTime() timeline.DecisionTime { return c.decision }

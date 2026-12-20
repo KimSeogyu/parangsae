@@ -333,15 +333,15 @@ func (w *WAL) Append(rec WALRecord) error {
 }
 
 type GuardedExecutor struct {
-	mu            sync.Mutex
-	port          ExecutionPort
-	flags         LiveSafetyFlags
-	wal           *WAL
-	reconciled    bool
-	halted        bool
-	dailyLoss     fixed.Cash
-	states        map[string]OrderState
-	residuals     []ResidualRecord
+	mu         sync.Mutex
+	port       ExecutionPort
+	flags      LiveSafetyFlags
+	wal        *WAL
+	reconciled bool
+	halted     bool
+	dailyLoss  fixed.Cash
+	states     map[string]OrderState
+	residuals  []ResidualRecord
 }
 
 func NewGuardedExecutor(port ExecutionPort, flags LiveSafetyFlags, wal *WAL) (*GuardedExecutor, error) {

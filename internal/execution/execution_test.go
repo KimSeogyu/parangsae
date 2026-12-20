@@ -34,7 +34,7 @@ func (s *stubPort) SubmitOrder(req OrderRequest) (OrderReport, error) {
 		Tax:           tax,
 	}, nil
 }
-func (s *stubPort) CancelOrder(string) error               { return nil }
+func (s *stubPort) CancelOrder(string) error                 { return nil }
 func (s *stubPort) FetchAccountState() (AccountState, error) { return s.account, nil }
 
 func TestLiveSafetyFlagsAndWALIdempotency(t *testing.T) {

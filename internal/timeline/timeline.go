@@ -62,15 +62,15 @@ func MakeDate(year int, month time.Month, day int) Date {
 	return Date{year: t.Year(), month: t.Month(), day: t.Day()}
 }
 
-func (d Date) IsZero() bool        { return d.year == 0 }
-func (d Date) Year() int           { return d.year }
-func (d Date) Month() time.Month   { return d.month }
-func (d Date) Day() int            { return d.day }
-func (d Date) TimeUTC() time.Time  { return time.Date(d.year, d.month, d.day, 0, 0, 0, 0, time.UTC) }
+func (d Date) IsZero() bool          { return d.year == 0 }
+func (d Date) Year() int             { return d.year }
+func (d Date) Month() time.Month     { return d.month }
+func (d Date) Day() int              { return d.day }
+func (d Date) TimeUTC() time.Time    { return time.Date(d.year, d.month, d.day, 0, 0, 0, 0, time.UTC) }
 func (d Date) Weekday() time.Weekday { return d.TimeUTC().Weekday() }
-func (d Date) ISO() string         { return fmt.Sprintf("%04d-%02d-%02d", d.year, int(d.month), d.day) }
-func (d Date) Compact() string     { return fmt.Sprintf("%04d%02d%02d", d.year, int(d.month), d.day) }
-func (d Date) Int() int            { return d.year*10000 + int(d.month)*100 + d.day }
+func (d Date) ISO() string           { return fmt.Sprintf("%04d-%02d-%02d", d.year, int(d.month), d.day) }
+func (d Date) Compact() string       { return fmt.Sprintf("%04d%02d%02d", d.year, int(d.month), d.day) }
+func (d Date) Int() int              { return d.year*10000 + int(d.month)*100 + d.day }
 func (d Date) AddDays(n int) Date {
 	t := d.TimeUTC().AddDate(0, 0, n)
 	return Date{year: t.Year(), month: t.Month(), day: t.Day()}

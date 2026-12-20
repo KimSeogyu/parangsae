@@ -61,9 +61,9 @@ type LiveBasisPoint struct {
 }
 
 type MarketData struct {
-	Bars      map[string][]DailyBar       `json:"bars"`
-	Funding   map[string][]FundingPoint   `json:"funding"`
-	LiveBasis map[string]LiveBasisPoint   `json:"live_basis,omitempty"`
+	Bars      map[string][]DailyBar     `json:"bars"`
+	Funding   map[string][]FundingPoint `json:"funding"`
+	LiveBasis map[string]LiveBasisPoint `json:"live_basis,omitempty"`
 }
 
 type SleeveWeights struct {
@@ -113,26 +113,26 @@ type RegimePoint struct {
 }
 
 type Config struct {
-	MinDwellDays               int
-	HamiltonP00                float64
-	HamiltonP11                float64
-	HamiltonLowSigmaMult       float64
-	HamiltonHighSigmaMult      float64
-	HamiltonInitialDailySigma  float64
-	HamiltonSigmaFloor         float64
-	HamiltonSigmaCeiling       float64
-	HamiltonBaselineWindow     int
-	RVShortWindow              int
-	RVLongWindow               int
-	ERShortWindow              int
-	ERLongWindow               int
-	DrawdownWindow             int
-	CorrWindow                 int
-	InflationCorrThreshold     float64
-	RiskOffBTCStockThreshold   float64
-	CarryRichAPRPct            float64
-	CarryNeutralFloorAPRPct    float64
-	FundingSymbols             []string
+	MinDwellDays              int
+	HamiltonP00               float64
+	HamiltonP11               float64
+	HamiltonLowSigmaMult      float64
+	HamiltonHighSigmaMult     float64
+	HamiltonInitialDailySigma float64
+	HamiltonSigmaFloor        float64
+	HamiltonSigmaCeiling      float64
+	HamiltonBaselineWindow    int
+	RVShortWindow             int
+	RVLongWindow              int
+	ERShortWindow             int
+	ERLongWindow              int
+	DrawdownWindow            int
+	CorrWindow                int
+	InflationCorrThreshold    float64
+	RiskOffBTCStockThreshold  float64
+	CarryRichAPRPct           float64
+	CarryNeutralFloorAPRPct   float64
+	FundingSymbols            []string
 }
 
 func DefaultConfig() Config {

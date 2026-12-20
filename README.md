@@ -14,6 +14,7 @@
 - **`internal/engine`**: Unified bitemporal event-timeline kernel with physical Holdout seal (`HoldoutUnlockToken`).
 - **`internal/court`**: Four-proposition adversarial edge courtroom (`PROVEN_VALID` vs `REFUTED` with concrete counterexamples).
 - **`internal/eval` & `internal/forward`**: Appendix statistics (Sharpe, MDD, HHI, PSR/DSR, BH-FDR), idempotent append-only forward ledger, atomic writes, trial counter (`M`), and SHA-256 freeze manifest.
+- **`internal/secrets`**: Single-owner credential loader (`env` + `~/.config/parangsae/secrets.env` / `PARANGSAE_SECRETS_FILE`) with `0600` permission warnings and non-secret presence diagnostics (`--check-creds`).
 - **`internal/broker/kis`**: Korea Investment & Securities (KIS OpenAPI) adapter supporting dual `Raw+Adj` daily OHLCV, intraday quotes, balance reconciliation, and paper/live cash stock orders.
 - **`internal/ingest/{opendart,fchart}`**: Pure-Go OpenDART client (with built-in 17,048-entry CP949 table, zero `iconv` subprocess) and delisted-inclusive Naver `fchart` cross-check client.
 - **`internal/sleeves/{f1pension,instrpcta,lftqvqm,regimedetector}`**: Integrated 2026-12-19 frozen US/global forward-paper runners.

@@ -96,6 +96,12 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() timeline.Causal[int] { return timeline.Causal[int]{} }\n",
 			wantRule: "causal_sealed",
 		},
+		{
+			name:     "env_in_broker",
+			relPath:  "internal/broker/bad.go",
+			src:      "package broker\nimport \"os\"\nfunc Bad() string { return os.Getenv(\"KIS_APP_KEY\") }\n",
+			wantRule: "effect_env",
+		},
 	}
 
 	for _, tc := range cases {

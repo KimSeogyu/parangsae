@@ -15,10 +15,10 @@ import (
 )
 
 var (
-	ErrDuplicateDate    = errors.New("forward: entry for date already exists")
-	ErrCorruptLedger    = errors.New("forward: corrupt ledger line")
-	ErrHashMismatch     = errors.New("forward: sha256 mismatch")
-	ErrEmptyHypothesis  = errors.New("forward: hypothesis id required")
+	ErrDuplicateDate   = errors.New("forward: entry for date already exists")
+	ErrCorruptLedger   = errors.New("forward: corrupt ledger line")
+	ErrHashMismatch    = errors.New("forward: sha256 mismatch")
+	ErrEmptyHypothesis = errors.New("forward: hypothesis id required")
 )
 
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {

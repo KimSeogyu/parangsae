@@ -21,6 +21,7 @@ import (
 	"parangsae/internal/instrument"
 	"parangsae/internal/ledger"
 	"parangsae/internal/pit"
+	"parangsae/internal/secrets"
 	"parangsae/internal/timeline"
 )
 
@@ -43,71 +44,46 @@ type Config struct {
 	ProdCode  string
 }
 
-func parseSecretsEnv(path string) map[string]string {
-	out := make(map[string]string)
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return out
+func requirementsForMode(mode execution.Mode) ([]secrets.Requirement, []string, []string) {
+	if mode == execution.ModeLive {
+		return []secrets.Requirement{
+				{Label: "app_key", Names: []string{"KIS_LIVE_APP_KEY", "KIS_APP_KEY", "KIS_APPKEY"}},
+				{Label: "app_secret", Names: []string{"KIS_LIVE_APP_SECRET", "KIS_APP_SECRET", "KIS_APPSECRET"}},
+				{Label: "account_no", Names: []string{"KIS_LIVE_ACCOUNT_NO", "KIS_ACCOUNT_NO", "KIS_CANO", "KIS_ACCOUNT"}},
+			},
+			[]string{"KIS_LIVE_PROD_CODE", "KIS_PROD_CODE", "KIS_ACNT_PRDT_CD"},
+			[]string{"KIS_LIVE_BASE_URL", "KIS_BASE_URL"}
 	}
-	for _, rawLine := range strings.Split(string(b), "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		line = strings.TrimPrefix(line, "export ")
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		k = strings.TrimSpace(k)
-		v = strings.TrimSpace(v)
-		v = strings.Trim(v, `"'`)
-		if k != "" && v != "" {
-			out[k] = v
-		}
-	}
-	return out
+	return []secrets.Requirement{
+			{Label: "app_key", Names: []string{"KIS_PAPER_APP_KEY", "KIS_VTS_APP_KEY", "KIS_APP_KEY", "KIS_APPKEY"}},
+			{Label: "app_secret", Names: []string{"KIS_PAPER_APP_SECRET", "KIS_VTS_APP_SECRET", "KIS_APP_SECRET", "KIS_APPSECRET"}},
+			{Label: "account_no", Names: []string{"KIS_PAPER_ACCOUNT_NO", "KIS_VTS_ACCOUNT_NO", "KIS_ACCOUNT_NO", "KIS_CANO", "KIS_ACCOUNT"}},
+		},
+		[]string{"KIS_PAPER_PROD_CODE", "KIS_VTS_PROD_CODE", "KIS_PROD_CODE", "KIS_ACNT_PRDT_CD"},
+		[]string{"KIS_PAPER_BASE_URL", "KIS_VTS_BASE_URL", "KIS_BASE_URL"}
 }
 
-func firstNonEmpty(envMap map[string]string, names ...string) string {
-	for _, name := range names {
-		if v := strings.TrimSpace(os.Getenv(name)); v != "" {
-			return v
-		}
-		if v := envMap[name]; v != "" {
-			return v
-		}
-	}
-	return ""
+func CredentialStatus(store *secrets.Store, mode execution.Mode) []secrets.FieldStatus {
+	reqs, _, _ := requirementsForMode(mode)
+	return store.Inspect(reqs)
 }
 
 func LoadConfigFromEnv(mode execution.Mode) (Config, error) {
-	envMap := make(map[string]string)
-	home, err := os.UserHomeDir()
-	if err == nil {
-		envMap = parseSecretsEnv(filepath.Join(home, ".config", "parangsae", "secrets.env"))
-	}
-	var keyNames, secretNames, acctNames, prodNames, urlNames []string
-	if mode == execution.ModeLive {
-		keyNames = []string{"KIS_LIVE_APP_KEY", "KIS_APP_KEY", "KIS_APPKEY"}
-		secretNames = []string{"KIS_LIVE_APP_SECRET", "KIS_APP_SECRET", "KIS_APPSECRET"}
-		acctNames = []string{"KIS_LIVE_ACCOUNT_NO", "KIS_ACCOUNT_NO", "KIS_CANO", "KIS_ACCOUNT"}
-		prodNames = []string{"KIS_LIVE_PROD_CODE", "KIS_PROD_CODE", "KIS_ACNT_PRDT_CD"}
-		urlNames = []string{"KIS_LIVE_BASE_URL", "KIS_BASE_URL"}
-	} else {
-		keyNames = []string{"KIS_PAPER_APP_KEY", "KIS_VTS_APP_KEY", "KIS_APP_KEY", "KIS_APPKEY"}
-		secretNames = []string{"KIS_PAPER_APP_SECRET", "KIS_VTS_APP_SECRET", "KIS_APP_SECRET", "KIS_APPSECRET"}
-		acctNames = []string{"KIS_PAPER_ACCOUNT_NO", "KIS_VTS_ACCOUNT_NO", "KIS_ACCOUNT_NO", "KIS_CANO", "KIS_ACCOUNT"}
-		prodNames = []string{"KIS_PAPER_PROD_CODE", "KIS_VTS_PROD_CODE", "KIS_PROD_CODE", "KIS_ACNT_PRDT_CD"}
-		urlNames = []string{"KIS_PAPER_BASE_URL", "KIS_VTS_BASE_URL", "KIS_BASE_URL"}
-	}
+	return LoadConfigFromStore(secrets.Load(), mode)
+}
+
+func LoadConfigFromStore(store *secrets.Store, mode execution.Mode) (Config, error) {
+	reqs, prodNames, urlNames := requirementsForMode(mode)
+	resolved, resolveErr := store.Resolve(reqs)
+	baseURL, _, _, _ := store.Lookup(urlNames...)
+	prodCode, _, _, _ := store.Lookup(prodNames...)
 	cfg := Config{
 		Mode:      mode,
-		BaseURL:   firstNonEmpty(envMap, urlNames...),
-		AppKey:    firstNonEmpty(envMap, keyNames...),
-		AppSecret: firstNonEmpty(envMap, secretNames...),
-		AccountNo: firstNonEmpty(envMap, acctNames...),
-		ProdCode:  firstNonEmpty(envMap, prodNames...),
+		BaseURL:   baseURL,
+		AppKey:    resolved["app_key"],
+		AppSecret: resolved["app_secret"],
+		AccountNo: resolved["account_no"],
+		ProdCode:  prodCode,
 	}
 	if strings.Contains(cfg.AccountNo, "-") {
 		parts := strings.SplitN(cfg.AccountNo, "-", 2)
@@ -119,10 +95,12 @@ func LoadConfigFromEnv(mode execution.Mode) (Config, error) {
 	if cfg.ProdCode == "" {
 		cfg.ProdCode = "01"
 	}
-	if cfg.AppKey == "" && err == nil {
-		b, rErr := os.ReadFile(filepath.Join(home, ".config", "parangsae", "kis.json"))
-		if rErr == nil {
-			_ = json.Unmarshal(b, &cfg)
+	if cfg.AppKey == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			b, rErr := os.ReadFile(filepath.Join(home, ".config", "parangsae", "kis.json"))
+			if rErr == nil {
+				_ = json.Unmarshal(b, &cfg)
+			}
 		}
 	}
 	if cfg.BaseURL == "" {
@@ -133,6 +111,9 @@ func LoadConfigFromEnv(mode execution.Mode) (Config, error) {
 		}
 	}
 	if cfg.AppKey == "" || cfg.AppSecret == "" || cfg.AccountNo == "" {
+		if resolveErr != nil {
+			return Config{}, fmt.Errorf("%w: %v", ErrMissingCreds, resolveErr)
+		}
 		return Config{}, ErrMissingCreds
 	}
 	return cfg, nil

@@ -17,8 +17,29 @@ import (
 	"parangsae/internal/ingest/fchart"
 	"parangsae/internal/ingest/opendart"
 	"parangsae/internal/instrument"
+	"parangsae/internal/secrets"
 	"parangsae/internal/timeline"
 )
+
+type credReport struct {
+	SearchedFiles      []string              `json:"searched_files"`
+	LoadedFiles        []string              `json:"loaded_files"`
+	PermissionWarnings []string              `json:"permission_warnings,omitempty"`
+	OpenDART           []secrets.FieldStatus `json:"opendart"`
+	KISPaper           []secrets.FieldStatus `json:"kis_paper"`
+	KISLive            []secrets.FieldStatus `json:"kis_live"`
+}
+
+func buildCredReport(store *secrets.Store) credReport {
+	return credReport{
+		SearchedFiles:      store.SearchedPaths(),
+		LoadedFiles:        store.LoadedPaths(),
+		PermissionWarnings: store.PermissionWarnings(),
+		OpenDART:           opendart.CredentialStatus(store),
+		KISPaper:           kis.CredentialStatus(store, execution.ModePaper),
+		KISLive:            kis.CredentialStatus(store, execution.ModeLive),
+	}
+}
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -30,7 +51,19 @@ func main() {
 	useKIS := flag.Bool("kis", false, "collect dual Raw+Adj daily OHLCV via KIS OpenAPI")
 	useFChart := flag.Bool("fchart", false, "collect delisted-inclusive adjusted daily OHLCV via Naver fchart")
 	allowHoldout := flag.Bool("allow-holdout", false, "explicitly allow collecting dates after 20241231")
+	checkCreds := flag.Bool("check-creds", false, "print safe non-secret credential presence diagnostics and exit")
 	flag.Parse()
+
+	if *checkCreds {
+		report := buildCredReport(secrets.Load())
+		raw, err := json.MarshalIndent(report, "", "  ")
+		if err != nil {
+			logger.Error("marshal credential diagnostics failed", "err", err)
+			os.Exit(1)
+		}
+		fmt.Println(string(raw))
+		return
+	}
 
 	endDate, err := timeline.ParseDate(*end)
 	if err != nil {

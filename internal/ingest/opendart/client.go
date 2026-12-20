@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"parangsae/internal/forward"
+	"parangsae/internal/secrets"
 )
 
 type ListResp struct {
@@ -44,61 +45,40 @@ type Client struct {
 	key     string
 }
 
-func parseSecretsEnv(path string) map[string]string {
-	out := make(map[string]string)
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return out
+func CredentialRequirements() []secrets.Requirement {
+	return []secrets.Requirement{
+		{Label: "api_key", Names: []string{"OPENDART_API_KEY", "DART_API_KEY"}},
 	}
-	for _, rawLine := range strings.Split(string(b), "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		line = strings.TrimPrefix(line, "export ")
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		k = strings.TrimSpace(k)
-		v = strings.TrimSpace(v)
-		v = strings.Trim(v, `"'`)
-		if k != "" && v != "" {
-			out[k] = v
-		}
-	}
-	return out
+}
+
+func CredentialStatus(store *secrets.Store) []secrets.FieldStatus {
+	return store.Inspect(CredentialRequirements())
 }
 
 func LoadKey() (string, error) {
-	for _, envName := range []string{"OPENDART_API_KEY", "DART_API_KEY"} {
-		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
-			return v, nil
+	return LoadKeyFromStore(secrets.Load())
+}
+
+func LoadKeyFromStore(store *secrets.Store) (string, error) {
+	resolved, resolveErr := store.Resolve(CredentialRequirements())
+	if resolveErr == nil {
+		return resolved["api_key"], nil
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates := []string{
+			filepath.Join(home, ".config", "parangsae", "opendart.key"),
+			filepath.Join(home, ".config", "kr-event", "opendart.key"),
 		}
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	envMap := parseSecretsEnv(filepath.Join(home, ".config", "parangsae", "secrets.env"))
-	for _, envName := range []string{"OPENDART_API_KEY", "DART_API_KEY"} {
-		if v := envMap[envName]; v != "" {
-			return v, nil
-		}
-	}
-	candidates := []string{
-		filepath.Join(home, ".config", "parangsae", "opendart.key"),
-		filepath.Join(home, ".config", "kr-event", "opendart.key"),
-	}
-	for _, p := range candidates {
-		b, err := os.ReadFile(p)
-		if err == nil {
-			if k := strings.TrimSpace(string(b)); k != "" {
-				return k, nil
+		for _, p := range candidates {
+			b, rErr := os.ReadFile(p)
+			if rErr == nil {
+				if k := strings.TrimSpace(string(b)); k != "" {
+					return k, nil
+				}
 			}
 		}
 	}
-	return "", fmt.Errorf("opendart: API key not found in env or ~/.config/parangsae/secrets.env")
+	return "", fmt.Errorf("opendart: %w", resolveErr)
 }
 
 func NewHTTPClient(timeout time.Duration) *http.Client {

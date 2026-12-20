@@ -4,6 +4,8 @@
 !.env.example
 .secrets/
 *secret*
+!internal/secrets/
+!internal/secrets/*.go
 *credentials*
 
 # Build & runtime output
