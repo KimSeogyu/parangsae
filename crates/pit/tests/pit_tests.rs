@@ -353,6 +353,101 @@ fn pit15_adjust_shares_overflow_fails_closed() {
     );
 }
 
+#[test]
+fn pit16_mutation_boundaries_for_filings_ohlc_and_display() {
+    // Same-day period (start == end) is valid; kills `raw.start > raw.end` -> `>=`.
+    let single_day = vec![RawFact {
+        form: "10-Q".to_owned(),
+        start: d("2024-03-31"),
+        end: d("2024-03-31"),
+        filed: d("2024-05-01"),
+        value_ticks: 42,
+    }];
+    assert_eq!(
+        select_latest_pit(&single_day, d("2024-05-01"))
+            .expect("ok")
+            .len(),
+        1
+    );
+
+    // Exact effective_date requires predecessor CIK; kills `as_of < effective_date` -> `<=`.
+    let lineage = CikLineage {
+        symbol: "META".to_owned(),
+        current_cik: "0001326801".to_owned(),
+        predecessor_cik: Some("0000000001".to_owned()),
+        effective_date: d("2021-10-28"),
+    };
+    assert_eq!(
+        check_cik_continuity(&lineage, &["0001326801"], d("2021-10-28")),
+        Err(PitError::PredecessorCikGap {
+            symbol: "META".to_owned(),
+        })
+    );
+
+    // Flat bar (open == high == low == close, volume == 0) is valid; kills `>`/`<` -> `>=`/`<=`
+    // and tests every individual OHLC/zero-price rejection branch.
+    let flat = OhlcBarRecord {
+        date: d("2024-01-02"),
+        timestamps: ts_pair(1_000),
+        open: p(100),
+        high: p(100),
+        low: p(100),
+        close: p(100),
+        volume: q(0),
+    };
+    assert!(validate_bar_series(std::slice::from_ref(&flat), None).is_ok());
+
+    let mut zero_open = flat;
+    zero_open.open = Price::from_ticks(0).expect("0");
+    assert_eq!(
+        validate_bar_series(&[zero_open], None),
+        Err(PitError::NonPositivePrice)
+    );
+
+    let mut low_gt_open = flat;
+    low_gt_open.open = p(99);
+    low_gt_open.high = p(105);
+    low_gt_open.low = p(100);
+    low_gt_open.close = p(102);
+    assert_eq!(
+        validate_bar_series(&[low_gt_open], None),
+        Err(PitError::InvalidOhlc)
+    );
+
+    let mut low_gt_close = flat;
+    low_gt_close.open = p(102);
+    low_gt_close.high = p(105);
+    low_gt_close.low = p(100);
+    low_gt_close.close = p(99);
+    assert_eq!(
+        validate_bar_series(&[low_gt_close], None),
+        Err(PitError::InvalidOhlc)
+    );
+
+    let mut high_lt_open = flat;
+    high_lt_open.open = p(106);
+    high_lt_open.high = p(105);
+    high_lt_open.low = p(100);
+    high_lt_open.close = p(102);
+    assert_eq!(
+        validate_bar_series(&[high_lt_open], None),
+        Err(PitError::InvalidOhlc)
+    );
+
+    let mut high_lt_close = flat;
+    high_lt_close.open = p(102);
+    high_lt_close.high = p(105);
+    high_lt_close.low = p(100);
+    high_lt_close.close = p(106);
+    assert_eq!(
+        validate_bar_series(&[high_lt_close], None),
+        Err(PitError::InvalidOhlc)
+    );
+
+    // Non-empty Display representation.
+    assert!(!PitError::InvalidOhlc.to_string().is_empty());
+}
+
 proptest! {
     #[test]
     fn pit_prop_split_round_trip_exact_multiples(

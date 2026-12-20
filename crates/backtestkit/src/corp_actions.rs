@@ -137,6 +137,21 @@ pub fn apply_corporate_action(
                         }
                     }
                     pos.lots = adjusted_lots;
+                    // Reconcile lot sum with post-cash-in-lieu whole-share position quantity
+                    // so `sum(pos.lots) == pos.qty` remains an exact invariant.
+                    let lots_abs: i128 = pos
+                        .lots
+                        .iter()
+                        .map(|lot| i128::from(lot.signed_qty.0).abs())
+                        .sum();
+                    let target_abs = new_q_ticks.abs();
+                    if lots_abs > target_abs {
+                        crate::lots::consume_lots(
+                            &mut pos.lots,
+                            lots_abs - target_abs,
+                            ledger.lot_accounting,
+                        )?;
+                    }
                 }
             }
 

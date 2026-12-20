@@ -73,11 +73,8 @@ pub fn validate_bar_series(
         if open <= 0 || high <= 0 || low <= 0 || close <= 0 {
             return Err(PitError::NonPositivePrice);
         }
-        if low > open || low > close || high < open || high < close || low > high {
+        if low > open || low > close || high < open || high < close {
             return Err(PitError::InvalidOhlc);
-        }
-        if bar.volume.ticks() < 0 {
-            return Err(PitError::NegativeVolume);
         }
         let event_ts = bar.timestamps.event_ts.micros();
         let avail_ts = bar.timestamps.available_ts.micros();

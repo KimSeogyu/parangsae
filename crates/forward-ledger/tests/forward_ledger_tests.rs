@@ -187,3 +187,29 @@ fn fl10_provenance_sha256_detects_single_byte_tamper() {
     let after = combined_source_sha256(dir.path(), &[".rs"]).expect("after");
     assert_ne!(before.combined_sha256, after.combined_sha256);
 }
+
+#[test]
+fn fl11_nested_parent_creation_non_notfound_io_error_and_display() {
+    let dir = tempdir().expect("tempdir");
+    // Appending into a nonexistent nested directory creates parent dirs automatically.
+    let nested = dir.path().join("a/b/ledger.jsonl");
+    let (_, outcome) = append_idempotent(
+        &nested,
+        None,
+        d("2026-12-01"),
+        PaperState {
+            equity_ticks: 100,
+            positions: vec![],
+        },
+    )
+    .expect("nested append creates parent dirs");
+    assert_eq!(outcome, AppendOutcome::Appended { day: 0 });
+
+    // Reading through a regular file as parent fails with Io (not NotFound -> empty).
+    let file_as_dir = dir.path().join("not_a_dir");
+    fs::write(&file_as_dir, b"x").expect("write");
+    let err = read_rows::<PaperState>(&file_as_dir.join("ledger.jsonl"))
+        .expect_err("non-NotFound IO error must fail closed");
+    assert!(matches!(err, ForwardLedgerError::Io(_)));
+    assert!(!err.to_string().is_empty());
+}
