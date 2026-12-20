@@ -102,6 +102,7 @@ pub fn div_ceil_scale_bps_nonneg(num: u128) -> Result<i128, SimError> {
 #[cfg(kani)]
 mod proofs {
     use super::*;
+    use parangsae_core::SCALE;
 
     #[kani::proof]
     fn kani_div_floor_scale_matches_exact() {
