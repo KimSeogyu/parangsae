@@ -1,7 +1,7 @@
 # a clean reconciliation re-arms the book (clears the latch) without OperatorReset
 --- OrderLifecycle.tla
 +++ mutants/M6_HaltOnlyClearedByOperatorReset/OrderLifecycle.tla
-@@ -514,7 +514,7 @@
+@@ -534,7 +534,7 @@
    /\ \A j \in Intents : Quiet(j)
    /\ IF Matches
       THEN /\ fresh' = TRUE

@@ -1,7 +1,7 @@
 # F8 regression: halts do not bump halt_epoch (approvals survive halt + OperatorReset)
 --- OrderLifecycle.tla
 +++ mutants/M9_ApprovalsNotUsedAcrossHalt/OrderLifecycle.tla
-@@ -142,7 +142,7 @@
+@@ -162,7 +162,7 @@
  -------------------------------------------------------------------------------
  \* Halt, halt_epoch and ghosts
  

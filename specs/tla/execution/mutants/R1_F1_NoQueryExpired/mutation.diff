@@ -1,7 +1,7 @@
 # F1 regression: remove the QueryExpired resolution (v3 had no such event)
 --- OrderLifecycle.tla
 +++ mutants/R1_F1_NoQueryExpired/OrderLifecycle.tla
-@@ -435,7 +435,8 @@
+@@ -455,7 +455,8 @@
    /\ fresh' = FALSE
    /\ UNCHANGED <<v, ap, gh, halted, flag, riskHalted, kills, killed, pos, foreign>>
  

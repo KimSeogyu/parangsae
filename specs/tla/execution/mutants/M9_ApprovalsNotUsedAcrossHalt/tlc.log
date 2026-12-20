@@ -1,7 +1,7 @@
-$ java -XX:+UseParallelGC -Xmx512m -cp /workspace/builder/tools/tla2tools.jar tlc2.TLC -workers 1 -metadir /tmp/tlc-M9_ApprovalsNotUsedAcrossHalt -config OrderLifecycle.cfg OrderLifecycle.tla
+$ java -XX:+UseParallelGC -Xmx512m -cp /home/agent/.gemini/antigravity/scratch/parangsae/specs/tla/execution/../tla2tools.jar tlc2.TLC -workers 1 -metadir /tmp/tlc-M9_ApprovalsNotUsedAcrossHalt -config OrderLifecycle.cfg OrderLifecycle.tla
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 121 and seed 980256391632270635 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: 229515] (Linux 6.12.94+ amd64, Debian 21.0.12.1 x86_64, MSBDiskFPSet, DiskStateQueue).
-Parsing file /workspace/builder/execution-tla-v3.1/mutants/M9_ApprovalsNotUsedAcrossHalt/OrderLifecycle.tla
+Running breadth-first search Model-Checking with fp 113 and seed -8508215683398867043 with 1 worker on 8 cores with 473MB heap and 64MB offheap memory [pid: 1650779] (Linux 6.1.190-237.442.amzn2023.aarch64 aarch64, Eclipse Adoptium 25.0.5.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/agent/.gemini/antigravity/scratch/parangsae/specs/tla/execution/mutants/M9_ApprovalsNotUsedAcrossHalt/OrderLifecycle.tla
 Parsing file /tmp/Integers.tla
 Parsing file /tmp/FiniteSets.tla
 Parsing file /tmp/TLC.tla
@@ -13,7 +13,7 @@ Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module TLC
 Semantic processing of module OrderLifecycle
-Starting... (2026-10-23 10:36:41)
+Starting... (2026-12-20 08:08:38)
 <<"CELL", "PendingNew", "Ack", {"Acked"}>>
 <<"CELL", "PendingNew", "Fill", {"PartiallyFilled", "Filled"}>>
 <<"CELL", "PendingNew", "CancelRequested", {"PendingCancel", "Canceled"}>>
@@ -136,7 +136,14 @@ Starting... (2026-10-23 10:36:41)
 <<"CELL", "Unknown", "RaceFill", {}>>
 Computing initial states...
 Computed 2 initial states...
-Finished computing initial states: 4 distinct states generated at 2026-10-23 10:36:41.
+Finished computing initial states: 4 distinct states generated at 2026-12-20 08:08:38.
+<<"REACHED", "PendingNew", "Timeout", "Unknown">>
+<<"REACHED", "PendingNew", "Fill", "PayloadError">>
+<<"REACHED", "PendingNew", "Ack", "Acked">>
+<<"REACHED", "PendingNew", "Reject", "Rejected">>
+<<"REACHED", "Unknown", "Timeout", "Unknown">>
+<<"REACHED", "Unknown", "QueryNotFound", "Unknown">>
+<<"REACHED", "PendingNew", "CancelRequested", "Canceled">>
 Error: Invariant ApprovalsNotUsedAcrossHalt is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -174,7 +181,7 @@ State 1: <Initial predicate>
 /\ halted = TRUE
 /\ lpos = 1
 
-State 2: <Reconcile line 513, col 3 to line 519, col 76 of module OrderLifecycle>
+State 2: <Reconcile line 533, col 3 to line 539, col 76 of module OrderLifecycle>
 /\ flag = FALSE
 /\ foreign = FALSE
 /\ killed = FALSE
@@ -209,7 +216,7 @@ State 2: <Reconcile line 513, col 3 to line 519, col 76 of module OrderLifecycle
 /\ halted = TRUE
 /\ lpos = 1
 
-State 3: <OperatorReset line 522, col 3 to line 527, col 71 of module OrderLifecycle>
+State 3: <OperatorReset line 542, col 3 to line 547, col 71 of module OrderLifecycle>
 /\ flag = FALSE
 /\ foreign = FALSE
 /\ killed = FALSE
@@ -244,7 +251,7 @@ State 3: <OperatorReset line 522, col 3 to line 527, col 71 of module OrderLifec
 /\ halted = FALSE
 /\ lpos = 1
 
-State 4: <Plan line 202, col 3 to line 215, col 94 of module OrderLifecycle>
+State 4: <Plan line 222, col 3 to line 235, col 94 of module OrderLifecycle>
 /\ flag = FALSE
 /\ foreign = FALSE
 /\ killed = FALSE
@@ -279,7 +286,7 @@ State 4: <Plan line 202, col 3 to line 215, col 94 of module OrderLifecycle>
 /\ halted = FALSE
 /\ lpos = 1
 
-State 5: <SpurFill line 488, col 3 to line 491, col 77 of module OrderLifecycle>
+State 5: <SpurFill line 508, col 3 to line 511, col 77 of module OrderLifecycle>
 /\ flag = TRUE
 /\ foreign = FALSE
 /\ killed = FALSE
@@ -314,7 +321,7 @@ State 5: <SpurFill line 488, col 3 to line 491, col 77 of module OrderLifecycle>
 /\ halted = TRUE
 /\ lpos = 1
 
-State 6: <DispatchAck line 228, col 3 to line 234, col 84 of module OrderLifecycle>
+State 6: <DispatchAck line 248, col 3 to line 254, col 84 of module OrderLifecycle>
 /\ flag = TRUE
 /\ foreign = FALSE
 /\ killed = FALSE
@@ -349,9 +356,9 @@ State 6: <DispatchAck line 228, col 3 to line 234, col 84 of module OrderLifecyc
 /\ halted = TRUE
 /\ lpos = 1
 
-702 states generated, 407 distinct states found, 288 states left on queue.
+674 states generated, 342 distinct states found, 227 states left on queue.
 The depth of the complete state graph search is 6.
-The average outdegree of the complete state graph is 3 (minimum is 0, the maximum 10 and the 95th percentile is 10).
-Finished in 00s at (2026-10-23 10:36:41)
+The average outdegree of the complete state graph is 3 (minimum is 0, the maximum 9 and the 95th percentile is 9).
+Finished in 00s at (2026-12-20 08:08:39)
 
 exit_code=12

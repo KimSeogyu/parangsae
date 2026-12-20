@@ -1,7 +1,7 @@
-$ java -XX:+UseParallelGC -Xmx512m -cp /workspace/builder/tools/tla2tools.jar tlc2.TLC -workers 1 -metadir /tmp/tlc-S1_GateOnlyMaskedByEpoch -config OrderLifecycle.cfg OrderLifecycle.tla
+$ java -XX:+UseParallelGC -Xmx512m -cp /home/agent/.gemini/antigravity/scratch/parangsae/specs/tla/execution/../tla2tools.jar tlc2.TLC -workers 1 -metadir /tmp/tlc-S1_GateOnlyMaskedByEpoch -config OrderLifecycle.cfg OrderLifecycle.tla
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 103 and seed -5533314979178849738 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: 230509] (Linux 6.12.94+ amd64, Debian 21.0.12.1 x86_64, MSBDiskFPSet, DiskStateQueue).
-Parsing file /workspace/builder/execution-tla-v3.1/findings/S1_GateOnlyMaskedByEpoch/OrderLifecycle.tla
+Running breadth-first search Model-Checking with fp 97 and seed -7304306162231700067 with 1 worker on 8 cores with 473MB heap and 64MB offheap memory [pid: 1650415] (Linux 6.1.190-237.442.amzn2023.aarch64 aarch64, Eclipse Adoptium 25.0.5.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/agent/.gemini/antigravity/scratch/parangsae/specs/tla/execution/findings/S1_GateOnlyMaskedByEpoch/OrderLifecycle.tla
 Parsing file /tmp/Integers.tla
 Parsing file /tmp/FiniteSets.tla
 Parsing file /tmp/TLC.tla
@@ -13,7 +13,7 @@ Semantic processing of module Sequences
 Semantic processing of module FiniteSets
 Semantic processing of module TLC
 Semantic processing of module OrderLifecycle
-Starting... (2026-10-23 10:37:12)
+Starting... (2026-12-20 08:08:26)
 <<"CELL", "PendingNew", "Ack", {"Acked"}>>
 <<"CELL", "PendingNew", "Fill", {"PartiallyFilled", "Filled"}>>
 <<"CELL", "PendingNew", "CancelRequested", {"PendingCancel", "Canceled"}>>
@@ -136,16 +136,69 @@ Starting... (2026-10-23 10:37:12)
 <<"CELL", "Unknown", "RaceFill", {}>>
 Computing initial states...
 Computed 2 initial states...
-Finished computing initial states: 4 distinct states generated at 2026-10-23 10:37:12.
-Progress(21) at 2026-10-23 10:37:15: 568,770 states generated (568,770 s/min), 98,263 distinct states found (98,263 ds/min), 12,780 states left on queue.
+Finished computing initial states: 4 distinct states generated at 2026-12-20 08:08:26.
+<<"REACHED", "PendingNew", "Timeout", "Unknown">>
+<<"REACHED", "PendingNew", "Fill", "PayloadError">>
+<<"REACHED", "PendingNew", "Ack", "Acked">>
+<<"REACHED", "PendingNew", "Reject", "Rejected">>
+<<"REACHED", "Unknown", "Timeout", "Unknown">>
+<<"REACHED", "Unknown", "QueryNotFound", "Unknown">>
+<<"REACHED", "PendingNew", "CancelRequested", "Canceled">>
+<<"REACHED", "PendingNew", "Fill", "PartiallyFilled">>
+<<"REACHED", "PendingNew", "Expire", "Expired">>
+<<"REACHED", "Acked", "Timeout", "Unknown">>
+<<"REACHED", "Acked", "Fill", "PayloadError">>
+<<"REACHED", "Unknown", "Ack", "IllegalV">>
+<<"REACHED", "PendingNew", "CancelRequested", "PendingCancel">>
+<<"REACHED", "Unknown", "Reject", "IllegalV">>
+<<"REACHED", "Unknown", "Fill", "IllegalV">>
+<<"REACHED", "Unknown", "Expire", "IllegalV">>
+<<"REACHED", "Unknown", "QueryExpired", "Expired">>
+<<"REACHED", "Unknown", "CancelRequested", "Unknown">>
+<<"REACHED", "PendingNew", "Fill", "Filled">>
+<<"REACHED", "Unknown", "QueryFilled", "Filled">>
+<<"REACHED", "Acked", "Fill", "PartiallyFilled">>
+<<"REACHED", "PartiallyFilled", "Ack", "PartiallyFilled">>
+<<"REACHED", "PartiallyFilled", "Timeout", "Unknown">>
+<<"REACHED", "PartiallyFilled", "Fill", "PayloadError">>
+<<"REACHED", "Acked", "Expire", "Expired">>
+<<"REACHED", "Expired", "Ack", "IllegalV">>
+<<"REACHED", "Acked", "CancelRequested", "PendingCancel">>
+<<"REACHED", "PendingCancel", "Ack", "PendingCancel">>
+<<"REACHED", "PendingCancel", "Timeout", "Unknown">>
+<<"REACHED", "PendingCancel", "Fill", "PayloadError">>
+<<"REACHED", "PendingCancel", "Reject", "IllegalV">>
+<<"REACHED", "Acked", "Fill", "Filled">>
+<<"REACHED", "Filled", "Ack", "IllegalV">>
+<<"REACHED", "PartiallyFilled", "Fill", "Filled">>
+<<"REACHED", "PartiallyFilled", "Expire", "Expired">>
+<<"REACHED", "PartiallyFilled", "CancelRequested", "PendingCancel">>
+<<"REACHED", "PendingCancel", "Fill", "PendingCancel">>
+<<"REACHED", "PendingCancel", "Expire", "Expired">>
+<<"REACHED", "PendingCancel", "CancelConfirmed", "Canceled">>
+<<"REACHED", "PendingCancel", "CancelDenied", "Unknown">>
+<<"REACHED", "Unknown", "CancelConfirmed", "IllegalV">>
+<<"REACHED", "Unknown", "QueryCanceled", "Canceled">>
+<<"REACHED", "Unknown", "CancelDenied", "IllegalV">>
+<<"REACHED", "Unknown", "QueryNotFound", "PendingNew">>
+<<"REACHED", "PendingCancel", "Fill", "Filled">>
+<<"REACHED", "Canceled", "Ack", "IllegalV">>
+<<"REACHED", "Canceled", "CancelConfirmed", "IllegalV">>
+<<"REACHED", "Canceled", "RaceFill", "Canceled">>
+<<"REACHED", "PendingCancel", "CancelDenied", "Acked">>
+<<"REACHED", "Expired", "CancelDenied", "IllegalV">>
+<<"REACHED", "Filled", "CancelDenied", "IllegalV">>
+<<"REACHED", "PendingCancel", "CancelDenied", "PartiallyFilled">>
+<<"REACHED", "Unknown", "QueryNotFound", "Rejected">>
+Progress(24) at 2026-12-20 08:08:29: 304,697 states generated (304,697 s/min), 52,285 distinct states found (52,285 ds/min), 1,786 states left on queue.
 Model checking completed. No error has been found.
   Estimates of the probability that TLC did not check all reachable states
   because two distinct states had the same fingerprint:
-  calculated (optimistic):  val = 5.8E-9
-  based on the actual fingerprints:  val = 3.8E-9
-910874 states generated, 139379 distinct states found, 0 states left on queue.
+  calculated (optimistic):  val = 7.9E-10
+  based on the actual fingerprints:  val = 6.0E-10
+323291 states generated, 53907 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 29.
-The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 10 and the 95th percentile is 4).
-Finished in 05s at (2026-10-23 10:37:17)
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 9 and the 95th percentile is 3).
+Finished in 03s at (2026-12-20 08:08:29)
 
 exit_code=0

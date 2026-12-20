@@ -1,7 +1,7 @@
 # risk::check vetoes everything while halted, including the reduce-only flatten
 --- OrderLifecycle.tla
 +++ mutants/M3_ReduceOnlyFlattenAlwaysApprovable/OrderLifecycle.tla
-@@ -175,7 +175,7 @@
+@@ -195,7 +195,7 @@
  \* abstract risk::check (EL decision: a strictly reducing reduce-only order is always
  \* approvable, even while halted)
  RiskApproves(ro, side, qty, x) ==

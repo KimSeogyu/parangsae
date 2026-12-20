@@ -97,6 +97,26 @@ VARIABLES
 vars == <<o, v, ap, gh, halted, flag, riskHalted, kills, killed, lpos, pos, foreign,
           fresh, last>>
 
+\* Exact state-space reductions:
+\* - NoLastView omits the write-only diagnostic tuple `last` from TLC's seen-state
+\*   fingerprint set. Every cell step verifies CellValid via Assert inside RecordCell
+\*   before fingerprinting, so CellsFollowMatrix is checked on 100% of transitions.
+\* - IntentSymmetry collapses symmetric intent-slot permutations for safety-only configs.
+NoLastView == <<o, v, ap, gh, halted, flag, riskHalted, kills, killed, lpos, pos, foreign, fresh>>
+IntentSymmetry == Permutations(Intents)
+
+CellValid(from, ev, res) ==
+  IF res = "IllegalV" THEN ~Legal(from, ev)
+  ELSE IF res = "PayloadError" THEN Legal(from, ev)
+  ELSE res \in Allowed(from, ev)
+
+RecordCell(from, ev, res) ==
+  /\ Assert(CellValid(from, ev, res), <<"CellsFollowMatrix violated", from, ev, res>>)
+  /\ IF <<from, ev, res>> \in TLCGet(1) THEN TRUE
+     ELSE /\ PrintT(<<"REACHED", from, ev, res>>)
+          /\ TLCSet(1, TLCGet(1) \cup {<<from, ev, res>>})
+  /\ last' = <<from, ev, res>>
+
 \* halt_epoch abstraction (F8): epochs only increase and approvals are compared to the
 \* current epoch only for equality, so the observable part of halt_epoch is, per held
 \* approval, "aEp = halt_epoch" (ap[i]). A bump sets every ap[i] to FALSE; an approval
@@ -253,7 +273,7 @@ DispatchTimeout(i, how) ==
               !.infl  = (how = "inflight")]]
   /\ Halt
   /\ gh' = MarkHalt(GhSubmit(gh, i))
-  /\ last' = <<"PendingNew", "Timeout", "Unknown">>
+  /\ RecordCell("PendingNew", "Timeout", "Unknown")
   /\ fresh' = FALSE
   /\ UNCHANGED <<riskHalted, kills, killed, lpos, pos, foreign>>
 
@@ -262,7 +282,7 @@ DispatchTimeout(i, how) ==
 DispatchRefuse(i) ==
   /\ o[i].st = "PendingNew" /\ ~o[i].sent /\ ~ApprovalFresh(i)
   /\ o' = [o EXCEPT ![i].st = "Rejected"]
-  /\ last' = <<"PendingNew", "Reject", "Rejected">>
+  /\ RecordCell("PendingNew", "Reject", "Rejected")
   /\ fresh' = FALSE
   /\ UNCHANGED <<v, ap, gh, halted, flag, riskHalted, kills, killed, lpos, pos, foreign>>
 
@@ -349,7 +369,7 @@ VPurge(i) ==
 IllegalV(i, e, rec) ==
   /\ o' = [o EXCEPT ![i] = rec]
   /\ HaltG
-  /\ last' = <<o[i].st, e, "IllegalV">>
+  /\ RecordCell(o[i].st, e, "IllegalV")
   /\ UNCHANGED <<v, riskHalted, kills, killed, lpos, pos, foreign>>
 
 DAck(i) ==
@@ -358,7 +378,7 @@ DAck(i) ==
   /\ IF Legal(o[i].st, "Ack")
      THEN LET to == IF o[i].st = "PendingNew" THEN "Acked" ELSE o[i].st IN
           /\ o' = [o EXCEPT ![i].resp = "none", ![i].st = to, ![i].acked = TRUE]
-          /\ last' = <<o[i].st, "Ack", to>>
+          /\ RecordCell(o[i].st, "Ack", to)
           /\ UNCHANGED <<v, ap, gh, halted, flag, riskHalted, kills, killed, lpos, pos, foreign>>
      ELSE IllegalV(i, "Ack", [o[i] EXCEPT !.resp = "none"])
 
@@ -367,7 +387,7 @@ DRej(i) ==
   /\ fresh' = FALSE
   /\ IF Legal(o[i].st, "Reject") /\ o[i].cum = 0
      THEN /\ o' = [o EXCEPT ![i].resp = "none", ![i].st = "Rejected", ![i].sent = FALSE]
-          /\ last' = <<o[i].st, "Reject", "Rejected">>
+          /\ RecordCell(o[i].st, "Reject", "Rejected")
           /\ UNCHANGED <<v, ap, gh, halted, flag, riskHalted, kills, killed, lpos, pos, foreign>>
      ELSE IllegalV(i, "Reject", [o[i] EXCEPT !.resp = "none"])
 
@@ -385,7 +405,7 @@ DFill(i) ==
                     ELSE "PartiallyFilled" IN
           /\ o' = [o EXCEPT ![i].cum = @ + 1, ![i].st = to]
           /\ lpos' = lpos + o[i].side
-          /\ last' = <<o[i].st, e, to>>
+          /\ RecordCell(o[i].st, e, to)
           /\ UNCHANGED <<v, ap, gh, halted, flag, riskHalted, kills, killed, pos, foreign>>
      ELSE IllegalV(i, e, o[i])
 
@@ -401,7 +421,7 @@ DCresp(i) ==
                     ELSE IF o[i].acked THEN "Acked"
                     ELSE "Unknown" IN
           /\ o' = [o EXCEPT ![i].cresp = "none", ![i].st = to]
-          /\ last' = <<o[i].st, e, to>>
+          /\ RecordCell(o[i].st, e, to)
           /\ IF to = "Unknown" THEN HaltG ELSE UNCHANGED <<ap, gh, halted, flag>>
           /\ UNCHANGED <<v, riskHalted, kills, killed, lpos, pos, foreign>>
      ELSE IllegalV(i, e, [o[i] EXCEPT !.cresp = "none"])
@@ -413,7 +433,7 @@ DExpire(i) ==
   /\ fresh' = FALSE
   /\ IF Legal(o[i].st, "Expire")
      THEN /\ o' = [o EXCEPT ![i].st = "Expired"]
-          /\ last' = <<o[i].st, "Expire", "Expired">>
+          /\ RecordCell(o[i].st, "Expire", "Expired")
           /\ UNCHANGED <<v, ap, gh, halted, flag, riskHalted, kills, killed, lpos, pos, foreign>>
      ELSE IllegalV(i, "Expire", o[i])
 
@@ -423,7 +443,7 @@ QFilled(i) ==
   /\ o[i].st = "Unknown" /\ V(i).vst = "filled"
   /\ o' = [o EXCEPT ![i].st = "Filled", ![i].cum = V(i).vcum, ![i].el = 0]
   /\ lpos' = lpos + o[i].side * (V(i).vcum - o[i].cum)
-  /\ last' = <<"Unknown", "QueryFilled", "Filled">>
+  /\ RecordCell("Unknown", "QueryFilled", "Filled")
   /\ fresh' = FALSE
   /\ UNCHANGED <<v, ap, gh, halted, flag, riskHalted, kills, killed, pos, foreign>>
 
@@ -431,7 +451,7 @@ QCanceled(i) ==
   /\ o[i].st = "Unknown" /\ V(i).vst = "canceled"
   /\ o' = [o EXCEPT ![i].st = "Canceled", ![i].cum = V(i).vcum, ![i].el = 0]
   /\ lpos' = lpos + o[i].side * (V(i).vcum - o[i].cum)
-  /\ last' = <<"Unknown", "QueryCanceled", "Canceled">>
+  /\ RecordCell("Unknown", "QueryCanceled", "Canceled")
   /\ fresh' = FALSE
   /\ UNCHANGED <<v, ap, gh, halted, flag, riskHalted, kills, killed, pos, foreign>>
 
@@ -439,7 +459,7 @@ QExpired(i) ==   \* F1: EXPIRED / EXPIRED_IN_MATCH resolves Unknown
   /\ o[i].st = "Unknown" /\ V(i).vst = "expired"
   /\ o' = [o EXCEPT ![i].st = "Expired", ![i].cum = V(i).vcum, ![i].el = 0]
   /\ lpos' = lpos + o[i].side * (V(i).vcum - o[i].cum)
-  /\ last' = <<"Unknown", "QueryExpired", "Expired">>
+  /\ RecordCell("Unknown", "QueryExpired", "Expired")
   /\ fresh' = FALSE
   /\ UNCHANGED <<v, ap, gh, halted, flag, riskHalted, kills, killed, pos, foreign>>
 
@@ -454,10 +474,10 @@ QNotFound(i) ==
      THEN /\ o' = [o EXCEPT ![i].st = "PendingNew", ![i].att = @ + 1, ![i].sent = FALSE,
                      ![i].resp = "none", ![i].cxl = FALSE, ![i].cresp = "none",
                      ![i].el = 0, ![i].acked = FALSE]
-          /\ last' = <<"Unknown", "QueryNotFound", "PendingNew">>
+          /\ RecordCell("Unknown", "QueryNotFound", "PendingNew")
      ELSE /\ o' = [o EXCEPT ![i].st = "Rejected", ![i].sent = FALSE, ![i].resp = "none",
                      ![i].cxl = FALSE, ![i].cresp = "none"]
-          /\ last' = <<"Unknown", "QueryNotFound", "Rejected">>
+          /\ RecordCell("Unknown", "QueryNotFound", "Rejected")
   /\ fresh' = FALSE
   /\ UNCHANGED <<v, ap, gh, halted, flag, riskHalted, kills, killed, lpos, pos, foreign>>
 
@@ -465,7 +485,7 @@ QNotFound(i) ==
 \* the book stays halted.
 QNotFoundEarly(i) ==
   /\ o[i].st = "Unknown" /\ V(i).vst = "none" /\ o[i].el <= Bound
-  /\ last' = <<"Unknown", "QueryNotFound", "Unknown">>
+  /\ RecordCell("Unknown", "QueryNotFound", "Unknown")
   /\ UNCHANGED <<o, v, ap, gh, halted, flag, riskHalted, kills, killed, lpos, pos, foreign,
                  fresh>>
 
@@ -478,7 +498,7 @@ TimeoutEnv(i) ==
      \/ (o[i].st = "PendingNew" /\ o[i].sent)
   /\ o' = [o EXCEPT ![i].st = "Unknown"]
   /\ HaltG
-  /\ last' = <<o[i].st, "Timeout", "Unknown">>
+  /\ RecordCell(o[i].st, "Timeout", "Unknown")
   /\ fresh' = FALSE
   /\ UNCHANGED <<v, riskHalted, kills, killed, lpos, pos, foreign>>
 
@@ -487,7 +507,7 @@ TimeoutEnv(i) ==
 SpurFill(i) ==
   /\ o[i].st \in States /\ Legal(o[i].st, "Fill")
   /\ HaltG
-  /\ last' = <<o[i].st, "Fill", "PayloadError">>
+  /\ RecordCell(o[i].st, "Fill", "PayloadError")
   /\ UNCHANGED <<o, v, riskHalted, kills, killed, lpos, pos, foreign, fresh>>
 
 RiskHalt ==
@@ -540,14 +560,14 @@ KillCancel(i) ==   \* cell CancelRequested; no approval needed
   /\ killed /\ o[i].leg # "flatten"
   /\ \/ /\ o[i].st = "PendingNew" /\ ~o[i].sent       \* F9: never sent: cancel locally
         /\ o' = [o EXCEPT ![i].st = "Canceled"]
-        /\ last' = <<"PendingNew", "CancelRequested", "Canceled">>
+        /\ RecordCell("PendingNew", "CancelRequested", "Canceled")
      \/ /\ ~o[i].cxl /\ o[i].cresp = "none"
         /\ \/ o[i].st \in {"Acked", "PartiallyFilled"}
            \/ (o[i].st = "PendingNew" /\ o[i].sent)
            \/ (o[i].st = "Unknown" /\ ~o[i].cxlReq)
         /\ LET to == IF o[i].st = "Unknown" THEN "Unknown" ELSE "PendingCancel" IN
            /\ o' = [o EXCEPT ![i].st = to, ![i].cxl = TRUE, ![i].cxlReq = TRUE]
-           /\ last' = <<o[i].st, "CancelRequested", to>>
+           /\ RecordCell(o[i].st, "CancelRequested", to)
   /\ fresh' = FALSE
   /\ UNCHANGED <<v, ap, gh, halted, flag, riskHalted, kills, killed, lpos, pos, foreign>>
 
@@ -705,10 +725,7 @@ NoGhostAcked == \A i \in Intents : o[i].st = "Acked" => o[i].acked
 \* Supporting invariants
 FlagImpliesHalted == flag => halted
 CellsFollowMatrix ==
-  last # <<"-", "-", "-">> =>
-    IF last[3] = "IllegalV" THEN ~Legal(last[1], last[2])
-    ELSE IF last[3] = "PayloadError" THEN Legal(last[1], last[2])
-    ELSE last[3] \in Allowed(last[1], last[2])
+  last # <<"-", "-", "-">> => CellValid(last[1], last[2], last[3])
 ReduceOnlyNeverCrossesZero ==
   \A i \in Intents : (o[i].ro /\ V(i).vst = "open") =>
     /\ o[i].qty - V(i).vcum <= Abs(pos)

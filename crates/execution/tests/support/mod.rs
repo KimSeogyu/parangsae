@@ -17,7 +17,7 @@ use parangsae_execution::{
 };
 use sha2::{Digest, Sha256};
 
-pub const FIXTURE_SHA256: &str = "dc39b071806026f93c1c7f50f7211b80e3be6282ecd458091c7b974de82caeae";
+pub const FIXTURE_SHA256: &str = "c79b8265053167b36012fba451a24008b634f142595a69280a03fa3538a55289";
 
 pub fn fixture_path() -> PathBuf {
     PathBuf::from(concat!(
