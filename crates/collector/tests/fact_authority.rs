@@ -1,4 +1,4 @@
-//! Public collector behavior under generated whole-row ownership. All storage is temporary.
+//! Public collector behavior under the native closed partition fold. All storage is temporary.
 use parangsae_collector::civil::CivilDay;
 use parangsae_collector::store::{self, WriteCounts};
 use parangsae_collector::vision::{

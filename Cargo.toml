@@ -1,9 +1,5 @@
 [workspace]
 resolver = "2"
-exclude = [
-    "spec/sgd/generated/c1-control/rust",
-    "spec/sgd/generated/c1-report-custody/rust",
-]
 members = [
     "crates/core",
     "crates/pit",
@@ -17,7 +13,6 @@ members = [
     "crates/eval",
     "crates/forward-ledger",
     "xtask",
-    "spec/sgd/generated/fact-write/rust",
 ]
 
 [workspace.package]

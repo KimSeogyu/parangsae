@@ -1,9 +1,9 @@
 //! Downloaded-object identity and the idempotent write state machine.
 //!
-//! Generated closed partition data folds combine the checked FactWriteEnvelope
-//! row roles with PartitionMergeControl and literal key/group metadata. Reports
-//! are unbound data: physical storage and conflict logging remain ordinary
-//! application code. Archive manifests below describe a separate resource.
+//! Native closed partition folds check single-(symbol, UTC-day) grouping,
+//! preserve complete first rows on equal payloads, capture every conflict, and
+//! refuse conflicting trials without side effects. Archive manifests below
+//! describe a separate resource.
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -31,10 +31,7 @@ pub struct ObjectManifest {
     pub materialized_days: Option<BTreeSet<CivilDay>>,
 }
 
-#[path = "../../../spec/sgd/generated/fact-write/rust/adapter.rs"]
-mod fact_authority;
-
-pub(crate) use fact_authority::{fold_partition, PartitionFact, UnboundPartitionReport};
+pub(crate) use crate::partition_fold::{fold_partition, PartitionFact, UnboundPartitionReport};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct ManifestLine {

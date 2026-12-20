@@ -2,7 +2,7 @@
 
 `parangsae` is a Rust research and execution prototype for systematic trading on Binance. The original path targets USD-M `BTCUSDT` mid-frequency strategies with holds of tens of minutes to days and bars from 1 minute to 4 hours. The repository also includes multi-symbol Binance Portfolio Margin (`/papi/v1`) funding carry modules across the core, risk, sim, execution, collector, and backtest crates.
 
-The project explores specification-guided development with AI agents. Formal models, Rust types, and ownership prevent callers from constructing invalid states or bypassing permitted transitions.
+The project uses direct Rust capability/typestate types, `Kani`, `proptest`, `cucumber-rs`, and standalone TLC models so callers cannot construct invalid states or bypass permitted transitions.
 
 This repository is for research only. Live order submission is not implemented. `crates/execution` has no network order client and exposes no `POST` order method in non-test builds. The workspace implements risk-approved offline paper execution, journaled restart replay, and multi-symbol PM carry backtesting. It also includes live public-market paper simulation (`pm_paper_live`) and pure `/papi/v1` read-only and cancel-all codecs. Strategy profitability and live readiness are not claimed.
 
@@ -15,7 +15,7 @@ Remove an invalid operation from an API instead of adding another checker for it
 - **Keep effects and ownership narrow.** Accounting state belongs to its ledger. Code parses external data at the boundary. Dynamic conditions still require runtime validation.
 - **Test those boundaries.** TLC, Kani, Gherkin, and property tests cover particular models, proof checks, and examples. They do not prove the entire system correct or establish trading edge.
 
-The collector uses [generated partition merge code](spec/sgd/README.md) from checked Fact and control models. Execution lifecycle transitions remain written by hand. Parquet paths, file writes, and conflict logging remain application code.
+The collector uses a native closed partition fold (`crates/collector/src/partition_fold.rs`) aligned with `specs/tla/ManifestWrite.tla`. Execution lifecycle transitions are written in Rust and checked against TLC models. Parquet paths, file writes, and conflict logging remain application code.
 
 ## Workspace layout
 
@@ -84,4 +84,4 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The [CI workflow](.github/workflows/ci.yml) also checks architecture policy and the [generated Fact pilot](spec/sgd/README.md), and runs path-gated TLC and Kani jobs. Follow [AGENTS.md](AGENTS.md) for the full validation workflow. A green run means only that the executed checks passed. Path-skipped proof jobs did not run. A green run is not a performance or live-readiness verdict.
+The [CI workflow](.github/workflows/ci.yml) also checks architecture policy via `xtask` and runs path-gated TLC and Kani jobs. Follow [AGENTS.md](AGENTS.md) for the full validation workflow. A green run means only that the executed checks passed. Path-skipped proof jobs did not run. A green run is not a performance or live-readiness verdict.

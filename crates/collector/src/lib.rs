@@ -15,6 +15,7 @@ pub mod external;
 pub mod fetch;
 pub mod manifest;
 pub mod normalize;
+mod partition_fold;
 pub mod rest;
 pub mod run;
 pub mod scale;

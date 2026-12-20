@@ -37,7 +37,6 @@ Modules == {
   "parangsae-risk",
   "parangsae-signals",
   "parangsae-sim",
-  "sgd-symbolic-factwriteenvelope-281ebc3217c8",
   "xtask"
 }
 
@@ -66,7 +65,6 @@ AllowedDependencies == {
   <<"parangsae-backtestkit", "parangsae-pit">>,
   <<"parangsae-backtestkit", "parangsae-sim">>,
   <<"parangsae-collector", "parangsae-core">>,
-  <<"parangsae-collector", "sgd-symbolic-factwriteenvelope-281ebc3217c8">>,
   <<"parangsae-eval", "parangsae-backtest">>,
   <<"parangsae-eval", "parangsae-backtestkit">>,
   <<"parangsae-eval", "parangsae-core">>,
