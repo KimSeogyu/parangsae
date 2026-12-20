@@ -1526,6 +1526,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "parangsae-forward-ledger"
+version = "0.0.0"
+dependencies = [
+ "parangsae-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "parangsae-paper-runners"
 version = "0.0.0"
 dependencies = [
@@ -1542,6 +1553,14 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "parangsae-pit"
+version = "0.0.0"
+dependencies = [
+ "parangsae-core",
+ "proptest",
 ]
 
 [[package]]

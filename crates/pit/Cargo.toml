@@ -1,0 +1,21 @@
+[package]
+name = "parangsae-pit"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Pure fixed-point point-in-time filing, split adjustment, and market data hygiene guards. No I/O."
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+float_arithmetic = "deny"
+cast_precision_loss = "deny"
+unwrap_used = "deny"
+
+[dependencies]
+parangsae-core = { path = "../core" }
+
+[dev-dependencies]
+proptest = "1.6"

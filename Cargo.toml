@@ -6,6 +6,7 @@ exclude = [
 ]
 members = [
     "crates/core",
+    "crates/pit",
     "crates/collector",
     "crates/signals",
     "crates/regime",
@@ -15,6 +16,7 @@ members = [
     "crates/sim",
     "crates/backtest",
     "crates/eval",
+    "crates/forward-ledger",
     "crates/paper-runners",
     "xtask",
     "spec/sgd/generated/fact-write/rust",
