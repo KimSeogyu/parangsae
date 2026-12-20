@@ -6,7 +6,7 @@
 | Status | `ISSUES` (pipeline blockers found before 5-year backfill) |
 | Date | 2026-12-16 (UTC) |
 | Base commit | `f512be6d505ded3c94b925de64e4666680b73f09` |
-| Structured output | [summary.json](../../research/runs/pm1-pilot-2024/summary.json) |
+| Structured output | `research/runs/pm1-pilot-2024/summary.json` (git history `0cd5712`) |
 
 The compiled `parangsae-collect` and `pm_carry_batch` release binaries ran
 cleanly on Window A (2024-03 high-funding bull regime) and on gap-free

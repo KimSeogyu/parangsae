@@ -696,23 +696,39 @@ fn ingest_one(
             summary,
             funding_gaps,
         )?,
-        VisionDataset::Metrics => ingest_metrics(
+        VisionDataset::Metrics => ingest_daily_fact(
             request,
             &item.name,
-            &csv,
+            csv.as_str(),
             object,
             fetched.previous,
             manifest,
             summary,
+            |csv, symbol, fetched_at| {
+                let parsed = parse_metrics(csv, symbol, fetched_at)?;
+                Ok((parsed.schema_version, parsed.rows))
+            },
+            |row| row.create_time,
+            |rows| metrics_row_faults(rows),
+            |row| row.create_time.micros(),
+            |dir, rows| store::upsert_metrics(dir, VisionDataset::Metrics.as_str(), rows),
         )?,
-        VisionDataset::BookDepth => ingest_book(
+        VisionDataset::BookDepth => ingest_daily_fact(
             request,
             &item.name,
-            &csv,
+            csv.as_str(),
             object,
             fetched.previous,
             manifest,
             summary,
+            |csv, symbol, fetched_at| {
+                let parsed = parse_book(csv, symbol, fetched_at)?;
+                Ok((parsed.schema_version, parsed.rows))
+            },
+            |row| row.timestamp,
+            book_row_faults,
+            |row| (row.timestamp.micros(), row.percentage.ticks()),
+            |dir, rows| store::upsert_book(dir, VisionDataset::BookDepth.as_str(), rows),
         )?,
     };
     Ok(accepted)
@@ -878,7 +894,8 @@ fn ingest_funding(
     Ok(true)
 }
 
-fn ingest_metrics(
+#[allow(clippy::too_many_arguments)]
+fn ingest_daily_fact<T: Clone + PartialEq, K: Ord + Clone>(
     request: &RunRequest,
     name: &ArchiveName,
     csv: &str,
@@ -886,8 +903,13 @@ fn ingest_metrics(
     previous: Option<[u8; 32]>,
     manifest: &mut ManifestLog,
     summary: &mut RunSummary,
+    parse: impl FnOnce(&str, &Symbol, ReceivedTs) -> Result<(u32, Vec<T>), Error>,
+    time_of: impl Fn(&T) -> UtcMicros,
+    row_faults: impl FnOnce(&mut [T]) -> Vec<FaultReport>,
+    key_of: impl Fn(&T) -> K,
+    upsert: impl FnOnce(&Path, Vec<T>) -> Result<WriteCounts, Error>,
 ) -> Result<bool, Error> {
-    let parsed = match parse_metrics(csv, &request.symbol, request.fetched_at) {
+    let (schema_version, mut rows) = match parse(csv, &request.symbol, request.fetched_at) {
         Ok(parsed) => parsed,
         Err(err) => {
             let path = object.path.clone();
@@ -895,20 +917,20 @@ fn ingest_metrics(
             return Ok(false);
         }
     };
-    if let Err(err) = check_archive_calendar(parsed.rows.iter().map(|row| row.create_time), name) {
+    if let Err(err) = check_archive_calendar(rows.iter().map(&time_of), name) {
         let path = object.path.clone();
         reject(request, &path, object, previous, manifest, summary, &err)?;
         return Ok(false);
     }
-    object.schema_version = parsed.schema_version;
-    object.row_count = parsed.rows.len() as u64;
-    let faults = metrics_row_faults(&parsed.rows);
+    object.schema_version = schema_version;
+    object.row_count = rows.len() as u64;
+    let faults = row_faults(&mut rows);
     if !faults.is_empty() {
         let path = object.path.clone();
         reject_faults(request, &path, object, previous, manifest, summary, &faults)?;
         return Ok(false);
     }
-    let collapsed = match collapse_by(parsed.rows, |row| row.create_time.micros()) {
+    let collapsed = match collapse_by(rows, key_of) {
         Ok(rows) => rows,
         Err(fault) => {
             let path = object.path.clone();
@@ -926,74 +948,9 @@ fn ingest_metrics(
     };
     let windowed: Vec<_> = collapsed
         .into_iter()
-        .filter(|row| in_range(row.create_time, request.range))
+        .filter(|row| in_range(time_of(row), request.range))
         .collect();
-    summary.add_counts(store::upsert_metrics(
-        &request.data_dir,
-        VisionDataset::Metrics.as_str(),
-        windowed,
-    )?);
-    manifest.record_stored(object, previous)?;
-    Ok(true)
-}
-
-fn ingest_book(
-    request: &RunRequest,
-    name: &ArchiveName,
-    csv: &str,
-    mut object: ObjectManifest,
-    previous: Option<[u8; 32]>,
-    manifest: &mut ManifestLog,
-    summary: &mut RunSummary,
-) -> Result<bool, Error> {
-    let mut parsed = match parse_book(csv, &request.symbol, request.fetched_at) {
-        Ok(parsed) => parsed,
-        Err(err) => {
-            let path = object.path.clone();
-            reject(request, &path, object, previous, manifest, summary, &err)?;
-            return Ok(false);
-        }
-    };
-    if let Err(err) = check_archive_calendar(parsed.rows.iter().map(|row| row.timestamp), name) {
-        let path = object.path.clone();
-        reject(request, &path, object, previous, manifest, summary, &err)?;
-        return Ok(false);
-    }
-    object.schema_version = parsed.schema_version;
-    object.row_count = parsed.rows.len() as u64;
-    let faults = book_row_faults(&mut parsed.rows);
-    if !faults.is_empty() {
-        let path = object.path.clone();
-        reject_faults(request, &path, object, previous, manifest, summary, &faults)?;
-        return Ok(false);
-    }
-    let collapsed = match collapse_by(parsed.rows, |row| {
-        (row.timestamp.micros(), row.percentage.ticks())
-    }) {
-        Ok(rows) => rows,
-        Err(fault) => {
-            let path = object.path.clone();
-            reject_faults(
-                request,
-                &path,
-                object,
-                previous,
-                manifest,
-                summary,
-                &[fault],
-            )?;
-            return Ok(false);
-        }
-    };
-    let windowed: Vec<_> = collapsed
-        .into_iter()
-        .filter(|row| in_range(row.timestamp, request.range))
-        .collect();
-    summary.add_counts(store::upsert_book(
-        &request.data_dir,
-        VisionDataset::BookDepth.as_str(),
-        windowed,
-    )?);
+    summary.add_counts(upsert(&request.data_dir, windowed)?);
     manifest.record_stored(object, previous)?;
     Ok(true)
 }
@@ -1738,8 +1695,46 @@ fn verify_archive(
         | VisionDataset::PremiumIndexKline
         | VisionDataset::SpotKline => verify_kline_archive(ctx, dataset, symbol, name, csv, object),
         VisionDataset::FundingRate => verify_funding_archive(ctx, symbol, name, csv, object),
-        VisionDataset::Metrics => verify_metrics_archive(ctx, symbol, name, csv, object),
-        VisionDataset::BookDepth => verify_book_archive(ctx, symbol, name, csv, object),
+        VisionDataset::Metrics => verify_daily_fact(
+            ctx,
+            symbol,
+            name,
+            csv,
+            object,
+            "metrics",
+            |csv, symbol, fetched_at| Ok(parse_metrics(csv, symbol, fetched_at)?.rows),
+            |row| row.create_time,
+            |rows, filter| {
+                if filter.limits_days() {
+                    let mut scoped = Vec::new();
+                    for row in rows.iter() {
+                        if filter.contains_day(day_of(row.create_time)?) {
+                            scoped.push(row.clone());
+                        }
+                    }
+                    Ok(metrics_row_faults(&scoped))
+                } else {
+                    Ok(metrics_row_faults(rows))
+                }
+            },
+            |row| row.create_time.micros(),
+            |cache| &mut cache.metrics,
+            |dir, sym, day| store::load_metrics(dir, "metrics", sym, day),
+        ),
+        VisionDataset::BookDepth => verify_daily_fact(
+            ctx,
+            symbol,
+            name,
+            csv,
+            object,
+            "book-depth",
+            |csv, symbol, fetched_at| Ok(parse_book(csv, symbol, fetched_at)?.rows),
+            |row| row.timestamp,
+            |rows, _| Ok(book_row_faults(rows)),
+            |row| (row.timestamp.micros(), row.percentage.ticks()),
+            |cache| &mut cache.book,
+            |dir, sym, day| store::load_book(dir, "book-depth", sym, day),
+        ),
     }
 }
 
@@ -1908,100 +1903,53 @@ fn verify_funding_archive(
     Ok(())
 }
 
-fn verify_metrics_archive(
+#[allow(clippy::too_many_arguments)]
+fn verify_daily_fact<T: Eq + Clone, K: Ord + Copy + std::fmt::Debug>(
     ctx: &mut VerifyCtx<'_>,
     symbol: &Symbol,
     name: &ArchiveName,
     csv: &str,
     object: &ObjectManifest,
+    dataset: &str,
+    parse: impl FnOnce(&str, &Symbol, ReceivedTs) -> Result<Vec<T>, Error>,
+    time_of: impl Fn(&T) -> UtcMicros,
+    row_faults: impl FnOnce(&mut [T], &VerifyFilter) -> Result<Vec<FaultReport>, Error>,
+    key_of: impl Fn(&T) -> K,
+    cache_of: impl FnOnce(&mut PartitionCache) -> &mut BTreeMap<PartitionKey, StoredFacts<K, T>>,
+    load: impl Fn(&Path, &str, CivilDay) -> Result<Vec<T>, Error>,
 ) -> Result<(), Error> {
-    let parsed = parse_metrics(csv, symbol, object.fetched_at)?;
-    if parsed.rows.len() as u64 != object.row_count {
+    let mut rows = parse(csv, symbol, object.fetched_at)?;
+    if rows.len() as u64 != object.row_count {
         ctx.out.fault(format!("manifest_row_count {}", object.path));
     }
-    if let Err(err) = check_archive_calendar(parsed.rows.iter().map(|row| row.create_time), name) {
+    if let Err(err) = check_archive_calendar(rows.iter().map(time_of), name) {
         ctx.out.fault(format!("{} {err}", object.path));
         return Ok(());
     }
-    let faults = if ctx.filter.limits_days() {
-        let mut scoped = Vec::new();
-        for row in &parsed.rows {
-            if ctx.filter.contains_day(day_of(row.create_time)?) {
-                scoped.push(row.clone());
-            }
-        }
-        metrics_row_faults(&scoped)
-    } else {
-        metrics_row_faults(&parsed.rows)
-    };
+    let faults = row_faults(&mut rows, ctx.filter)?;
     if !faults.is_empty() {
         ctx.out.fault(format!("{} {}", object.path, faults[0].name));
         return Ok(());
     }
-    let rows = match collapse_by(parsed.rows, |row| row.create_time.micros()) {
+    let rows = match collapse_by(rows, &key_of) {
         Ok(rows) => rows,
         Err(fault) => {
             ctx.out.fault(format!("{} {}", object.path, fault.name));
             return Ok(());
         }
     };
+    let cache = cache_of(ctx.cache);
     for day in covered_days(name, ctx.filter) {
         compare_stored_facts(
-            &mut ctx.cache.metrics,
+            cache,
             PartitionKey {
-                dataset: "metrics".into(),
+                dataset: dataset.into(),
                 symbol: symbol.as_str().into(),
                 day,
             },
             &rows,
-            || store::load_metrics(ctx.data_dir, "metrics", symbol.as_str(), day),
-            |row| row.create_time.micros(),
-            &mut ctx.out,
-        )?;
-    }
-    Ok(())
-}
-
-fn verify_book_archive(
-    ctx: &mut VerifyCtx<'_>,
-    symbol: &Symbol,
-    name: &ArchiveName,
-    csv: &str,
-    object: &ObjectManifest,
-) -> Result<(), Error> {
-    let mut parsed = parse_book(csv, symbol, object.fetched_at)?;
-    if parsed.rows.len() as u64 != object.row_count {
-        ctx.out.fault(format!("manifest_row_count {}", object.path));
-    }
-    if let Err(err) = check_archive_calendar(parsed.rows.iter().map(|row| row.timestamp), name) {
-        ctx.out.fault(format!("{} {err}", object.path));
-        return Ok(());
-    }
-    let faults = book_row_faults(&mut parsed.rows);
-    if !faults.is_empty() {
-        ctx.out.fault(format!("{} {}", object.path, faults[0].name));
-        return Ok(());
-    }
-    let rows = match collapse_by(parsed.rows, |row| {
-        (row.timestamp.micros(), row.percentage.ticks())
-    }) {
-        Ok(rows) => rows,
-        Err(fault) => {
-            ctx.out.fault(format!("{} {}", object.path, fault.name));
-            return Ok(());
-        }
-    };
-    for day in covered_days(name, ctx.filter) {
-        compare_stored_facts(
-            &mut ctx.cache.book,
-            PartitionKey {
-                dataset: "book-depth".into(),
-                symbol: symbol.as_str().into(),
-                day,
-            },
-            &rows,
-            || store::load_book(ctx.data_dir, "book-depth", symbol.as_str(), day),
-            |row| (row.timestamp.micros(), row.percentage.ticks()),
+            || load(ctx.data_dir, symbol.as_str(), day),
+            &key_of,
             &mut ctx.out,
         )?;
     }
