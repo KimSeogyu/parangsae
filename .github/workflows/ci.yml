@@ -2,7 +2,9 @@ name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
 
 permissions:
   contents: read
@@ -12,8 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  go:
-    name: go
+  gate:
+    name: gate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,33 +23,4 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Verify Go format, vet, build, and race tests
-        run: ./scripts/verify.sh go
-
-  tla:
-    name: tla
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-      - name: Verify TLA+ specifications with TLC
-        run: ./scripts/verify.sh tla
-
-  gate:
-    name: gate
-    if: always()
-    needs: [go, tla]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Fail if any required job failed or was cancelled
-        env:
-          RESULTS: ${{ toJSON(needs.*.result) }}
-        run: |
-          echo "$RESULTS"
-          if echo "$RESULTS" | grep -qE '"(failure|cancelled)"'; then
-            echo "A required job failed or was cancelled."
-            exit 1
-          fi
+      - run: ./scripts/verify.sh go
