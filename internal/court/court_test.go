@@ -1863,3 +1863,190 @@ func TestAstra2P3RefutesStressRunWithoutVerifiedMarkOrFills(t *testing.T) {
 		t.Fatalf("expected P3 to refute when +1 bar delay run leaves unverified terminal mark, got %+v", p3)
 	}
 }
+
+func TestWave2P1CatchesFundamentalAndSeriesLookaheadAndStopPriceDiff(t *testing.T) {
+	d1 := timeline.MakeDate(2024, time.May, 2)
+	d2 := timeline.MakeDate(2024, time.May, 3)
+	d3 := timeline.MakeDate(2024, time.May, 7)
+	av1 := timeline.NewAvailableTs(d1.KSTMarketCloseMicros())
+	av3 := timeline.NewAvailableTs(d3.KSTMarketCloseMicros())
+	q10, _ := fixed.QtyFromInt(10)
+	sp1, _ := fixed.PriceFromInt(10_000)
+	sp2, _ := fixed.PriceFromInt(10_100)
+
+	if sameOrderRequestFields(
+		execution.OrderRequest{ClientOrderID: "x", Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderStop, Qty: q10, StopPrice: sp1},
+		execution.OrderRequest{ClientOrderID: "x", Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderStop, Qty: q10, StopPrice: sp2},
+	) {
+		t.Fatalf("sameOrderRequestFields must detect StopPrice difference")
+	}
+
+	initCash, _ := fixed.CashFromInt(1_000_000)
+	cfg := engine.RunConfig{
+		Mode: execution.ModeBacktest, InitialCash: initCash,
+		Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1,
+		HoldoutStart: timeline.MakeDate(2025, time.January, 1),
+	}
+
+	fundStream, err := timeline.NewStream([]timeline.Fact{
+		mkCourtBarFact(1, d1, "005930", 10_000, 10_000, true),
+		mkCourtBarFact(2, d2, "005930", 10_000, 10_000, true),
+		mkCourtBarFact(3, d3, "005930", 10_000, 10_000, true),
+		{
+			TS: timeline.Timestamps{Event: timeline.NewEventTs(d1.KSTMarketCloseMicros()), Available: av1}, Seq: 4, Symbol: "005930", Kind: timeline.FactFundamental,
+			Payload: pit.FundamentalRecord{Symbol: "005930", Metric: "OP", PeriodEnd: d1, ReportCode: "11011", FilingID: "20240502000001", Unit: pit.UnitKRW, Value: 100, AvailableTs: av1},
+		},
+		{
+			TS: timeline.Timestamps{Event: timeline.NewEventTs(d3.KSTMarketCloseMicros()), Available: av3}, Seq: 5, Symbol: "005930", Kind: timeline.FactFundamental,
+			Payload: pit.FundamentalRecord{Symbol: "005930", Metric: "OP", PeriodEnd: d3, ReportCode: "11011", FilingID: "20240507000002", Unit: pit.UnitKRW, Value: 500, AvailableTs: av3},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutFund, err := fundStream.MutateAfter(timeline.NewDecisionTime(av1.Micros()), mutateFutureFact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if canonicalStreamSHA256(fundStream) == canonicalStreamSHA256(mutFund) {
+		t.Fatalf("MutateAfter on FactFundamental must change canonicalStreamSHA256")
+	}
+
+	var sawFutureFund atomic.Bool
+	peekFundFactory := func() engine.Strategy {
+		return &funcTestStrat{
+			name: "peek_fund",
+			fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+				if rec, ok := ctx.LatestFundamental("005930", "OP"); ok && rec.Value == 500 {
+					sawFutureFund.Store(true)
+				}
+				if ctx.Date() == d1 && sawFutureFund.Load() {
+					return []execution.OrderRequest{{ClientOrderID: "pf1", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}}, nil
+				}
+				return nil, nil
+			},
+		}
+	}
+	vFund, err := Judge(TrialRequest{HypothesisID: "h_fund_peek", PreregSHA256: "sha_fp", CumulativeTrialsM: 1, Stream: fundStream, Config: cfg, StrategyFactory: peekFundFactory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vFund.Propositions[0].Passed || vFund.Status != StatusRefuted {
+		t.Fatalf("expected P1 to catch FactFundamental peek:\n%s", FormatVerdict(vFund))
+	}
+
+	causalFundFactory := func() engine.Strategy {
+		return &funcTestStrat{
+			name: "causal_fund",
+			fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+				if rec, ok := ctx.LatestFundamental("005930", "OP"); ok && rec.Value > 0 && ctx.Date() == d1 {
+					return []execution.OrderRequest{{ClientOrderID: "cf1", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}}, nil
+				}
+				return nil, nil
+			},
+		}
+	}
+	baseCausal, err := engine.Run(fundStream, causalFundFactory(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1 := judgeCausality(fundStream, causalFundFactory, cfg, baseCausal); !p1.Passed {
+		t.Fatalf("causal fundamental strategy must pass P1: %+v", p1)
+	}
+
+	seriesStream, err := timeline.NewStream([]timeline.Fact{
+		mkCourtBarFact(1, d1, "005930", 10_000, 10_000, true),
+		mkCourtBarFact(2, d2, "005930", 10_000, 10_000, true),
+		mkCourtBarFact(3, d3, "005930", 10_000, 10_000, true),
+		{
+			TS: timeline.Timestamps{Event: timeline.NewEventTs(d1.KSTMarketCloseMicros()), Available: av1}, Seq: 4, Symbol: "", Kind: timeline.FactSeries,
+			Payload: pit.SeriesRecord{Date: d1, Series: "USDKRW", Symbol: "", Unit: pit.UnitIndex, Value: 1350, ScaleExp: 0, RevisionID: "r1", AvailableTs: av1},
+		},
+		{
+			TS: timeline.Timestamps{Event: timeline.NewEventTs(d3.KSTMarketCloseMicros()), Available: av3}, Seq: 5, Symbol: "", Kind: timeline.FactSeries,
+			Payload: pit.SeriesRecord{Date: d3, Series: "USDKRW", Symbol: "", Unit: pit.UnitIndex, Value: 1400, ScaleExp: 0, RevisionID: "r1", AvailableTs: av3},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutSeries, err := seriesStream.MutateAfter(timeline.NewDecisionTime(av1.Micros()), mutateFutureFact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if canonicalStreamSHA256(seriesStream) == canonicalStreamSHA256(mutSeries) {
+		t.Fatalf("MutateAfter on FactSeries must change canonicalStreamSHA256")
+	}
+
+	var sawFutureSeries atomic.Bool
+	peekSeriesFactory := func() engine.Strategy {
+		return &funcTestStrat{
+			name: "peek_series",
+			fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+				if rec, ok := ctx.LatestSeries("USDKRW", ""); ok && rec.Value == 1400 {
+					sawFutureSeries.Store(true)
+				}
+				if ctx.Date() == d1 && sawFutureSeries.Load() {
+					return []execution.OrderRequest{{ClientOrderID: "ps1", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}}, nil
+				}
+				return nil, nil
+			},
+		}
+	}
+	vSeries, err := Judge(TrialRequest{HypothesisID: "h_series_peek", PreregSHA256: "sha_sp", CumulativeTrialsM: 1, Stream: seriesStream, Config: cfg, StrategyFactory: peekSeriesFactory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vSeries.Propositions[0].Passed || vSeries.Status != StatusRefuted {
+		t.Fatalf("expected P1 to catch FactSeries peek:\n%s", FormatVerdict(vSeries))
+	}
+
+	causalSeriesFactory := func() engine.Strategy {
+		return &funcTestStrat{
+			name: "causal_series",
+			fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+				if rec, ok := ctx.LatestSeries("USDKRW", ""); ok && rec.Value > 1300 && ctx.Date() == d1 {
+					return []execution.OrderRequest{{ClientOrderID: "cs1", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}}, nil
+				}
+				return nil, nil
+			},
+		}
+	}
+	baseSeries, err := engine.Run(seriesStream, causalSeriesFactory(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1 := judgeCausality(seriesStream, causalSeriesFactory, cfg, baseSeries); !p1.Passed {
+		t.Fatalf("causal series strategy must pass P1: %+v", p1)
+	}
+
+	holdStart := timeline.MakeDate(2025, time.January, 1)
+	holdAv := timeline.NewAvailableTs(timeline.MakeDate(2025, time.March, 15).KSTMarketCloseMicros())
+	fy24End := timeline.MakeDate(2024, time.December, 31)
+	holdLagStream, err := timeline.NewStream([]timeline.Fact{{
+		TS: timeline.Timestamps{Event: timeline.NewEventTs(fy24End.KSTMarketCloseMicros()), Available: holdAv}, Seq: 1, Symbol: "005930", Kind: timeline.FactFundamental,
+		Payload: pit.FundamentalRecord{Symbol: "005930", Metric: "REVENUE", PeriodEnd: fy24End, ReportCode: "11011", FilingID: "20250315000001", Unit: pit.UnitKRW, Value: 300_000_000_000_000, AvailableTs: holdAv},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqOK := TrialRequest{
+		Config:        engine.RunConfig{HoldoutStart: holdStart},
+		PreregSHA256:  "abc",
+		HypothesisID:  "h1",
+		HoldoutStream: holdLagStream,
+	}
+	if pre := prevalidateHoldout(reqOK, fundStream); !pre.ok {
+		t.Fatalf("lagging FY2024 fundamental filed in holdout should pass prevalidateHoldout: %+v", pre)
+	}
+	devDupStream, err := timeline.NewStream([]timeline.Fact{{
+		TS: timeline.Timestamps{Event: timeline.NewEventTs(d1.KSTMarketCloseMicros()), Available: av1}, Seq: 1, Symbol: "005930", Kind: timeline.FactFundamental,
+		Payload: pit.FundamentalRecord{Symbol: "005930", Metric: "REVENUE", PeriodEnd: d1, ReportCode: "11011", FilingID: "20250315000001", Unit: pit.UnitKRW, Value: 1, AvailableTs: av1},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pre := prevalidateHoldout(reqOK, devDupStream); pre.ok {
+		t.Fatalf("overlapping FundamentalRecord.FilingID across dev/holdout must fail prevalidateHoldout")
+	}
+}

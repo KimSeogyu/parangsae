@@ -22,6 +22,7 @@ var (
 	ErrHoldoutTokenMismatch    = errors.New("engine: holdout unlock token mismatch")
 	ErrInvalidDelay            = errors.New("engine: fill delay must be >= 1 bar")
 	ErrInvalidParticipationCap = errors.New("engine: participation cap bps must be in [0, 10000]")
+	ErrInvalidFactPayload      = errors.New("engine: invalid fact payload for kind")
 	ErrContextClosed           = errors.New("engine: CausalContext accessed outside OnDecision")
 )
 
@@ -99,6 +100,10 @@ func FactPayloadDateAndMarket(f timeline.Fact) (timeline.Date, bool, bool) {
 		return timeline.DateFromKSTMicros(f.TS.Available.Micros()), true, false
 	case event.ParsedDisclosure:
 		return timeline.DateFromKSTMicros(f.TS.Available.Micros()), true, false
+	case pit.FundamentalRecord:
+		return timeline.DateFromKSTMicros(f.TS.Available.Micros()), true, false
+	case pit.SeriesRecord:
+		return timeline.DateFromKSTMicros(f.TS.Available.Micros()), true, false
 	default:
 		return timeline.Date{}, false, false
 	}
@@ -132,7 +137,7 @@ func IsValidHoldoutFact(f timeline.Fact, cutoffDate timeline.Date) (bool, string
 		return false, fmt.Sprintf("fact seq=%d symbol=%s payload_date=%s < holdout_start=%s", f.Seq, f.Symbol, pDate.ISO(), cutoffDate.ISO())
 	}
 	cutUs := FactHoldoutCutoffMicros(isUS, cutoffDate)
-	if f.TS.Event.Micros() < cutUs {
+	if f.Kind != timeline.FactFundamental && f.Kind != timeline.FactSeries && f.TS.Event.Micros() < cutUs {
 		return false, fmt.Sprintf("fact seq=%d symbol=%s event_ts=%d < cutoff=%d (%s)", f.Seq, f.Symbol, f.TS.Event.Micros(), cutUs, cutoffDate.ISO())
 	}
 	if f.TS.Available.Micros() < cutUs {
@@ -390,6 +395,8 @@ type CausalContext struct {
 	led          *ledger.Ledger
 	latestBars   map[string]pit.MarketBar
 	discIdx      *pit.DisclosureIndex
+	fundIdx      *pit.FundamentalIndex
+	seriesIdx    *pit.SeriesIndex
 	pendingBySym map[string]int
 	closed       bool
 }
@@ -407,6 +414,8 @@ func (c *CausalContext) close() {
 	c.led = nil
 	c.latestBars = nil
 	c.discIdx = nil
+	c.fundIdx = nil
+	c.seriesIdx = nil
 	c.pendingBySym = nil
 }
 
@@ -501,6 +510,26 @@ func (c *CausalContext) LatestBar(symbol string) (pit.MarketBar, bool) {
 func (c *CausalContext) ActiveDisclosures() []pit.DisclosureRecord {
 	c.checkOpen()
 	return c.discIdx.Active()
+}
+
+func (c *CausalContext) LatestFundamental(symbol, metric string) (pit.FundamentalRecord, bool) {
+	c.checkOpen()
+	return c.fundIdx.Latest(symbol, metric)
+}
+
+func (c *CausalContext) FundamentalHistory(symbol, metric string) []pit.FundamentalRecord {
+	c.checkOpen()
+	return c.fundIdx.History(symbol, metric)
+}
+
+func (c *CausalContext) LatestSeries(series, symbol string) (pit.SeriesRecord, bool) {
+	c.checkOpen()
+	return c.seriesIdx.Latest(series, symbol)
+}
+
+func (c *CausalContext) SeriesHistory(series, symbol string) []pit.SeriesRecord {
+	c.checkOpen()
+	return c.seriesIdx.History(series, symbol)
 }
 
 type Strategy interface {
@@ -761,6 +790,8 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 	seenOrderIDs := make(map[string]bool)
 	entitlementSpecs := make(map[string]entitlementMarkSpec)
 	discIdx := pit.NewDisclosureIndex()
+	fundIdx := pit.NewFundamentalIndex()
+	seriesIdx := pit.NewSeriesIndex()
 
 	parentSym := make(map[string]string)
 	childrenByRoot := make(map[string][]string)
@@ -859,6 +890,28 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					if act.Date.After(explicitDate) {
 						explicitDate = act.Date
 					}
+				}
+			case timeline.FactFundamental:
+				rec, ok := f.Payload.(pit.FundamentalRecord)
+				if !ok {
+					return nil, fmt.Errorf("%w: FactFundamental got %T", ErrInvalidFactPayload, f.Payload)
+				}
+				if f.Symbol == "" || rec.Symbol != f.Symbol || rec.AvailableTs != f.TS.Available {
+					return nil, fmt.Errorf("%w: FactFundamental metadata mismatch for %s", ErrInvalidFactPayload, f.Symbol)
+				}
+				if err := fundIdx.Add(rec); err != nil {
+					return nil, err
+				}
+			case timeline.FactSeries:
+				rec, ok := f.Payload.(pit.SeriesRecord)
+				if !ok {
+					return nil, fmt.Errorf("%w: FactSeries got %T", ErrInvalidFactPayload, f.Payload)
+				}
+				if rec.Symbol != f.Symbol || rec.AvailableTs != f.TS.Available {
+					return nil, fmt.Errorf("%w: FactSeries metadata mismatch for %s", ErrInvalidFactPayload, f.Symbol)
+				}
+				if err := seriesIdx.Add(rec); err != nil {
+					return nil, err
 				}
 			}
 		}
@@ -1635,6 +1688,8 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 			led:          led,
 			latestBars:   latestBars,
 			discIdx:      discIdx,
+			fundIdx:      fundIdx,
+			seriesIdx:    seriesIdx,
 			pendingBySym: pendingBySym,
 		}
 		orders, err := invokeOnDecision(strat, &ctx)

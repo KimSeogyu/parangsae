@@ -2088,3 +2088,174 @@ func TestWave1StopStopLimitMOCParticipationAndETFZeroTax(t *testing.T) {
 		t.Fatalf("expected ErrInvalidParticipationCap, got %v", err)
 	}
 }
+
+func TestWave2FundamentalAndSeriesCausalContextAndHoldoutBoundary(t *testing.T) {
+	d2025 := timeline.MakeDate(2025, time.December, 31)
+	d1 := timeline.MakeDate(2026, time.January, 2)
+	d2 := timeline.MakeDate(2026, time.January, 5)
+	holdout := timeline.MakeDate(2026, time.January, 1)
+	p := func(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
+	q := func(v int64) fixed.Qty { x, _ := fixed.QtyFromInt(v); return x }
+
+	av1 := timeline.NewAvailableTs(d1.KSTMarketCloseMicros())
+	av2 := timeline.NewAvailableTs(d2.KSTMarketCloseMicros())
+	evLag := timeline.NewEventTs(d2025.KSTMarketCloseMicros())
+
+	lagFund := timeline.Fact{
+		TS:     timeline.Timestamps{Event: evLag, Available: av1},
+		Seq:    1,
+		Symbol: "005930",
+		Kind:   timeline.FactFundamental,
+		Payload: pit.FundamentalRecord{
+			Symbol: "005930", Metric: "REVENUE",
+			PeriodStart: timeline.MakeDate(2025, time.January, 1), PeriodEnd: d2025,
+			ReportCode: "PRELIM", FilingID: "20260102000001",
+			Unit: pit.UnitKRW, Value: 300_000_000_000_000, ScaleExp: 0, AvailableTs: av1,
+		},
+	}
+	amendFund := timeline.Fact{
+		TS:     timeline.Timestamps{Event: evLag, Available: av2},
+		Seq:    2,
+		Symbol: "005930",
+		Kind:   timeline.FactFundamental,
+		Payload: pit.FundamentalRecord{
+			Symbol: "005930", Metric: "REVENUE",
+			PeriodStart: timeline.MakeDate(2025, time.January, 1), PeriodEnd: d2025,
+			ReportCode: "11011", FilingID: "20260105000002",
+			Unit: pit.UnitKRW, Value: 301_000_000_000_000, ScaleExp: 0, AvailableTs: av2,
+		},
+	}
+	lagMacro := timeline.Fact{
+		TS:     timeline.Timestamps{Event: evLag, Available: av1},
+		Seq:    3,
+		Symbol: "",
+		Kind:   timeline.FactSeries,
+		Payload: pit.SeriesRecord{
+			Date: d2025, Series: "USDKRW", Symbol: "", Unit: pit.UnitIndex,
+			Value: 145000, ScaleExp: -2, RevisionID: "r1", AvailableTs: av1,
+		},
+	}
+	flowRec := timeline.Fact{
+		TS:     timeline.Timestamps{Event: timeline.NewEventTs(d2.KSTMarketCloseMicros()), Available: av2},
+		Seq:    4,
+		Symbol: "005930",
+		Kind:   timeline.FactSeries,
+		Payload: pit.SeriesRecord{
+			Date: d2, Series: "FLOW_FOREIGN_NET_KRW", Symbol: "005930", Unit: pit.UnitKRW,
+			Value: -200_000_000_000, ScaleExp: 0, RevisionID: "eod", AvailableTs: av2,
+		},
+	}
+	bar1 := timeline.Fact{
+		TS:     timeline.Timestamps{Event: timeline.NewEventTs(d1.KSTMarketCloseMicros()), Available: av1},
+		Seq:    5,
+		Symbol: "005930",
+		Kind:   timeline.FactBar,
+		Payload: pit.MarketBar{
+			Date: d1, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
+			RawOpen: p(70_000), RawHigh: p(70_500), RawLow: p(69_500), RawClose: p(70_000), PrevClose: p(69_500),
+			Volume: q(1000), VerifiedRaw: true,
+		},
+	}
+	bar2 := timeline.Fact{
+		TS:     timeline.Timestamps{Event: timeline.NewEventTs(d2.KSTMarketCloseMicros()), Available: av2},
+		Seq:    6,
+		Symbol: "005930",
+		Kind:   timeline.FactBar,
+		Payload: pit.MarketBar{
+			Date: d2, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
+			RawOpen: p(70_500), RawHigh: p(71_000), RawLow: p(70_000), RawClose: p(70_800), PrevClose: p(70_000),
+			Volume: q(1000), VerifiedRaw: true,
+		},
+	}
+
+	if IsDevFact(lagFund, holdout) {
+		t.Fatalf("lagging FY2025 fundamental filed in holdout must be excluded from dev")
+	}
+	if ok, reason := IsValidHoldoutFact(lagFund, holdout); !ok {
+		t.Fatalf("lagging FY2025 fundamental filed in holdout must pass holdout validation: %s", reason)
+	}
+	if IsDevFact(lagMacro, holdout) {
+		t.Fatalf("lagging macro series published in holdout must be excluded from dev")
+	}
+	if ok, reason := IsValidHoldoutFact(lagMacro, holdout); !ok {
+		t.Fatalf("lagging macro series published in holdout must pass holdout validation: %s", reason)
+	}
+
+	stream, err := timeline.NewStream([]timeline.Fact{lagFund, amendFund, lagMacro, flowRec, bar1, bar2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initCash, _ := fixed.CashFromInt(10_000_000)
+	var seenRev1, seenRev2 int64
+	var seenFlow int64
+	var seenMacro int64
+	var seenDates []timeline.Date
+	strat := &funcStrat{
+		name: "pit_observer",
+		fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+			seenDates = append(seenDates, ctx.Date())
+			if r, ok := ctx.LatestFundamental("005930", "REVENUE"); ok {
+				if ctx.Date() == d1 {
+					seenRev1 = r.Value
+				} else if ctx.Date() == d2 {
+					seenRev2 = r.Value
+				}
+			}
+			if s, ok := ctx.LatestSeries("USDKRW", ""); ok {
+				seenMacro = s.Value
+			}
+			if s, ok := ctx.LatestSeries("FLOW_FOREIGN_NET_KRW", "005930"); ok {
+				seenFlow = s.Value
+			}
+			return nil, nil
+		},
+	}
+	res, err := Run(stream, strat, RunConfig{
+		Mode: execution.ModeBacktest, InitialCash: initCash,
+		Costs:         instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
+		FillDelayBars: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seenDates) != 2 || seenDates[0] != d1 || seenDates[1] != d2 {
+		t.Fatalf("unexpected ctx dates (explicitDate must ignore fundamental/series): %+v", seenDates)
+	}
+	if seenRev1 != 300_000_000_000_000 || seenRev2 != 301_000_000_000_000 || seenMacro != 1450 || seenFlow != -200_000_000_000 {
+		t.Fatalf("unexpected PIT values: rev1=%d rev2=%d macro=%d flow=%d", seenRev1, seenRev2, seenMacro, seenFlow)
+	}
+	if res.FinalLedger.Cash != initCash {
+		t.Fatalf("unexpected cash change with idle bars: got %d want %d", res.FinalLedger.Cash.Ticks(), initCash.Ticks())
+	}
+
+	ptrBad, err := timeline.NewStream([]timeline.Fact{{
+		TS: timeline.Timestamps{Event: evLag, Available: av1}, Seq: 1, Symbol: "005930", Kind: timeline.FactFundamental,
+		Payload: &pit.FundamentalRecord{Symbol: "005930"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(ptrBad, strat, RunConfig{Mode: execution.ModeBacktest, InitialCash: initCash, Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1}); !errors.Is(err, ErrInvalidFactPayload) {
+		t.Fatalf("pointer payload expected ErrInvalidFactPayload, got %v", err)
+	}
+	symBad, err := timeline.NewStream([]timeline.Fact{{
+		TS: timeline.Timestamps{Event: evLag, Available: av1}, Seq: 1, Symbol: "000660", Kind: timeline.FactSeries,
+		Payload: pit.SeriesRecord{Date: d2025, Series: "FLOW", Symbol: "005930", Unit: pit.UnitKRW, Value: 1, AvailableTs: av1},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(symBad, strat, RunConfig{Mode: execution.ModeBacktest, InitialCash: initCash, Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1}); !errors.Is(err, ErrInvalidFactPayload) {
+		t.Fatalf("mismatched symbol expected ErrInvalidFactPayload, got %v", err)
+	}
+	avBad, err := timeline.NewStream([]timeline.Fact{{
+		TS: timeline.Timestamps{Event: evLag, Available: av2}, Seq: 1, Symbol: "005930", Kind: timeline.FactSeries,
+		Payload: pit.SeriesRecord{Date: d2025, Series: "FLOW", Symbol: "005930", Unit: pit.UnitKRW, Value: 1, AvailableTs: av1},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(avBad, strat, RunConfig{Mode: execution.ModeBacktest, InitialCash: initCash, Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1}); !errors.Is(err, ErrInvalidFactPayload) {
+		t.Fatalf("mismatched AvailableTs expected ErrInvalidFactPayload, got %v", err)
+	}
+}

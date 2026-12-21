@@ -224,6 +224,8 @@ const (
 	FactOrderUpdate
 	FactSettlement
 	FactRiskHalt
+	FactFundamental
+	FactSeries
 )
 
 type Fact struct {
