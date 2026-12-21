@@ -49,10 +49,10 @@ func TestRunLiveRejectsModeLiveFailClosed(t *testing.T) {
 		"--confirm-live",
 		"--max-order-krw=5000000",
 		"--max-daily-loss-krw=500000",
-		"--allow-unverified",
+		"--strategy=kr_tender_exchange_v1",
 	})
 	if rc != 2 {
-		t.Fatalf("expected ModeLive to fail closed with exit code 2, got %d", rc)
+		t.Fatalf("expected ModeLive without verified receipt to fail closed with exit code 2, got %d", rc)
 	}
 }
 

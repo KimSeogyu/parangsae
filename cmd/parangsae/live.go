@@ -14,7 +14,6 @@ import (
 	"parangsae/internal/broker/kis"
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
-	"parangsae/internal/forward"
 	"parangsae/internal/ingest/opendart"
 	"parangsae/internal/ledger"
 )
@@ -26,6 +25,7 @@ func runLive(args []string) int {
 	confirmLive := fs.Bool("confirm-live", false, "explicit acknowledgement required for --mode=live")
 	maxOrderKRW := fs.Int64("max-order-krw", 0, "hard per-order notional cap in KRW")
 	maxDailyLossKRW := fs.Int64("max-daily-loss-krw", 0, "hard daily loss kill-switch in KRW")
+	strategyFlag := fs.String("strategy", "", "strategy name for live safety verification")
 	provenReceipt := fs.String("proven-receipt", "", "path to PROVEN_VALID court verdict JSON")
 	allowUnverified := fs.Bool("allow-unverified", false, "explicitly override verified receipt requirement")
 	walPath := fs.String("wal", "./data/live/orders.wal.jsonl", "idempotent write-ahead log path")
@@ -47,14 +47,15 @@ func runLive(args []string) int {
 		return 2
 	}
 
-	var receiptHash string
+	stratName := strings.TrimSpace(*strategyFlag)
+	var receiptPtr *execution.VerifiedReceipt
 	if *provenReceipt != "" {
-		h, err := forward.SHA256File(*provenReceipt)
+		rec, err := execution.VerifyProvenReceiptFile(*provenReceipt, stratName)
 		if err != nil {
-			logger.Error("read --proven-receipt failed", "err", err)
+			logger.Error("verify --proven-receipt failed", "err", err)
 			return 2
 		}
-		receiptHash = h
+		receiptPtr = &rec
 	}
 	maxOrd, err := fixed.NotionalFromInt(*maxOrderKRW)
 	if err != nil {
@@ -67,12 +68,13 @@ func runLive(args []string) int {
 		return 2
 	}
 	flags := execution.LiveSafetyFlags{
-		Mode:                mode,
-		ConfirmLive:         *confirmLive,
-		MaxOrderKRW:         maxOrd,
-		MaxDailyLossKRW:     maxLoss,
-		ProvenReceiptSHA256: receiptHash,
-		AllowUnverified:     *allowUnverified,
+		Mode:            mode,
+		ConfirmLive:     *confirmLive,
+		MaxOrderKRW:     maxOrd,
+		MaxDailyLossKRW: maxLoss,
+		StrategyName:    stratName,
+		Receipt:         receiptPtr,
+		AllowUnverified: *allowUnverified,
 	}
 	if err := flags.Validate(); err != nil {
 		logger.Error("live safety flags rejected", "err", err)
@@ -94,13 +96,17 @@ func runLive(args []string) int {
 		logger.Error("open wal failed", "err", err)
 		return 1
 	}
+	defer func() { _ = wal.Close() }()
 	guard, err := execution.NewGuardedExecutor(brokerClient, flags, wal)
 	if err != nil {
 		logger.Error("init guarded executor failed", "err", err)
 		return 2
 	}
 
-	acct, err := brokerClient.FetchAccountState()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	acct, err := brokerClient.FetchAccountState(ctx)
 	if err != nil {
 		logger.Error("startup broker fetch failed", "err", err)
 		return 1
@@ -109,7 +115,7 @@ func runLive(args []string) int {
 	for sym, q := range acct.Positions {
 		localLed.Positions[sym] = &ledger.Position{Symbol: sym, Qty: q}
 	}
-	if err := guard.Reconcile(localLed, 0); err != nil {
+	if err := guard.Reconcile(ctx, localLed, 0); err != nil {
 		logger.Error("startup reconciliation failed", "err", err)
 		return 1
 	}
@@ -121,9 +127,6 @@ func runLive(args []string) int {
 		return 1
 	}
 	dartClient := opendart.New(dartKey, "")
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	seenRcept := make(map[string]bool)
 	pollErr := false

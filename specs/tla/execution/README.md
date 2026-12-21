@@ -21,7 +21,7 @@ The historical v3 reference appears in [v3 reference](#v3-reference) below. Some
   - `OrderLifecycleSmall.cfg`: Reduced-constant DOT graph dump profile (`Intents = {i1}`, `MaxQty = 1`, `InitPos = {1}`, `InitForeign = {FALSE}`, `RecvWindow = 0`, `Margin = 0`, omitting `VIEW NoLastView`, 16 safety `INVARIANT`s) (`[OrderLifecycleSmall.cfg:SPECIFICATION]`).
   - `OrderLifecycleDump.cfg`: Historical v3 2-intent dump config (`Intents = {i1, i2}`, 11 `INVARIANT`s) (`[OrderLifecycleDump.cfg:SPECIFICATION]`).
 - `run_tlc.sh`: Legacy rebuild script accepting `JAR` and `SMALL_GRAPH` (note: downstream Python generator scripts `gen_transitions.py`, `gen_lifecycle_dot.py`, and `make_mutants.py` are not checked into this repository; use `./scripts/verify.sh tla` and `./scripts/verify.sh heavy-tlc` for repository TLC verification) (`[run_tlc.sh:JAR]`, `[run_tlc.sh:SMALL_GRAPH]`).
-- Supporting specification documents: [transitions-v3-to-v3.1.md](./transitions-v3-to-v3.1.md), [impl-spec-v0.md](./impl-spec-v0.md), [DEFERRED.md](./DEFERRED.md).
+- Supporting specification documents: [transitions-v3-to-v3.1.md](./transitions-v3-to-v3.1.md), [impl-spec-v0.md](./impl-spec-v0.md).
 
 ## Invariants
 
@@ -211,14 +211,14 @@ Compared to the unreduced run (`275,433,849` generated / `42,345,676` distinct s
 - **N1. Open `Unknown` orders lack a resolving event.** The model has no `QueryOpen` event. A timed-out GTC order resting unfilled stays `Unknown` and halted until it fills, expires, cancels, or is killed. `UnknownResolvesWhenVenueDone` covers only expired, canceled, and filled orders. A future revision can add `(Unknown, QueryOpen) = {Acked}` or `{PartiallyFilled}` when `cum > 0`.
 - **N2. F5 increases F4 alerts.** After a deny moves to `Unknown`, a late `Ack` or `Fill` hits `(Unknown, Ack)` or `(Unknown, Fill)`, triggering `IllegalTransition` and a halt. That behavior is safe and noisy.
 - **N3. A halt during kill invalidates the flatten approval.** Under F8 and single-use approvals, the flatten requires `Reapprove` before dispatch. Because risk always approves a strictly reducing reduce-only order, this causes a delay instead of a deadlock.
-- **N4. Approval TTL against dispatch latency livelock.** With `Reapprove`, an approval can age and reapprove forever without dispatching under weak fairness. The model assumes strong fairness (`SF_vars`) on flatten dispatch. The archived `rust-archive` implementation enforced `max_approval_age > max_dispatch_latency` and dispatched immediately after reapproval (see `DEFERRED.md` for historical notes; Go `internal/execution` currently implements a synchronous subset).
+- **N4. Approval TTL against dispatch latency livelock.** With `Reapprove`, an approval can age and reapprove forever without dispatching under weak fairness. The model assumes strong fairness (`SF_vars`) on flatten dispatch. The archived `rust-archive` implementation enforced `max_approval_age > max_dispatch_latency` and dispatched immediately after reapproval; Go `internal/execution` implements full 117-cell v3.1 lifecycle parity (`AllowedTransitions` + `StepOrder` verified against `transitions.json`) with synchronous dispatch and `ApprovalEpoch` validation across halts.
 - **N5. `NoNewOrderAfterHalt` has two independent defenses.** Removing only the halt check from the dispatch gate (`S1_GateOnlyMaskedByEpoch`) is not observable because the epoch bump kills prior approvals and `risk::check` refuses non-reducing reapproval while halted. Only removing both defenses (`M2_NoNewOrderAfterHalt`) violates the invariant. Keep both checks for defense in depth.
 - **N6. Two-intent scale.** Per-attempt venue records put two intents outside `-Xmx512m`. Exhaustive CI checking of cross-intent interleaving requires a dedicated two-intent config with `MaxAttempts 1` and no kill, or symmetry reduction.
 
 ## Known limits not fixed in v3.1
 
 - **F4. Out-of-order reports still trigger `IllegalTransition`.** TLC reached 13 illegal cells in venue-consistent runs (recorded in `transitions.json`). Each halts with an alert, which is safe and noisy.
-- **F6. `PendingNew` remains overloaded.** It represents both sent awaiting ack and unsent awaiting dispatch under a fresh `CID` (historically disambiguated in `rust-archive` with a `sent` flag).
+- **F6. `PendingNew` remains overloaded.** It represents both sent awaiting ack and unsent awaiting dispatch under a fresh `CID` (disambiguated in Go `internal/execution` via `OrderEntry.Sent`).
 - **F10. `(PendingCancel, CancelRequested)` remains unreachable.** No second cancel is sent while a cancel is already pending.
 
 ## Model abstractions in v3.1

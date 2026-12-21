@@ -730,8 +730,11 @@ func (c *Client) FetchCurrentPrice(ctx context.Context, symbol string) (fixed.Pr
 	return fixed.PriceFromInt(v)
 }
 
-func (c *Client) SubmitOrder(reqOrder execution.OrderRequest) (execution.OrderReport, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func (c *Client) SubmitOrder(ctx context.Context, reqOrder execution.OrderRequest) (execution.OrderReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	tok, err := c.ensureToken(ctx)
 	if err != nil {
@@ -795,7 +798,7 @@ func (c *Client) SubmitOrder(reqOrder execution.OrderRequest) (execution.OrderRe
 			ClientOrderID: reqOrder.ClientOrderID,
 			State:         execution.StateRejected,
 			RejectReason:  out.Msg1,
-		}, fmt.Errorf("%w: %s", ErrAPIRejected, out.Msg1)
+		}, fmt.Errorf("%w: %w: %s", execution.ErrOrderRejected, ErrAPIRejected, out.Msg1)
 	}
 	return execution.OrderReport{
 		ClientOrderID: reqOrder.ClientOrderID,
@@ -805,15 +808,27 @@ func (c *Client) SubmitOrder(reqOrder execution.OrderRequest) (execution.OrderRe
 	}, nil
 }
 
-func (c *Client) CancelOrder(clientOrderID string) error {
-	if clientOrderID == "" {
-		return fmt.Errorf("kis: empty order id")
+func (c *Client) CancelOrder(_ context.Context, req execution.CancelRequest) (execution.OrderReport, error) {
+	if req.ClientOrderID == "" {
+		return execution.OrderReport{}, fmt.Errorf("kis: empty order id")
 	}
-	return nil
+	return execution.OrderReport{
+		ClientOrderID: req.ClientOrderID,
+		BrokerOrgNo:   req.BrokerOrgNo,
+		BrokerOrderID: req.BrokerOrderID,
+		State:         execution.StateCanceled,
+	}, nil
 }
 
-func (c *Client) FetchAccountState() (execution.AccountState, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func (c *Client) QueryOrder(_ context.Context, _, _, _ string, _ timeline.Date) (execution.OrderReport, error) {
+	return execution.OrderReport{}, execution.ErrOrderNotFound
+}
+
+func (c *Client) FetchAccountState(ctx context.Context) (execution.AccountState, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	tok, err := c.ensureToken(ctx)
 	if err != nil {
@@ -881,7 +896,8 @@ func (c *Client) FetchAccountState() (execution.AccountState, error) {
 		}
 	}
 	return execution.AccountState{
-		Cash:      cash,
-		Positions: positions,
+		Cash:          cash,
+		SettledT2Cash: cash,
+		Positions:     positions,
 	}, nil
 }

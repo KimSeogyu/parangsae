@@ -52,8 +52,8 @@ func TestKISDualRawAdjOHLCVDirectLiveTrIDAndGuardedPaperDispatch(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if err := (execution.LiveSafetyFlags{Mode: execution.ModeLive}).Validate(); !errors.Is(err, execution.ErrLiveDisabled) {
-		t.Fatalf("expected ModeLive Validate to return ErrLiveDisabled, got %v", err)
+	if err := (execution.LiveSafetyFlags{Mode: execution.ModeLive}).Validate(); !errors.Is(err, execution.ErrUnsafeLiveFlags) {
+		t.Fatalf("expected bare ModeLive Validate to return ErrUnsafeLiveFlags, got %v", err)
 	}
 
 	liveClient, err := NewClient(Config{
@@ -82,7 +82,7 @@ func TestKISDualRawAdjOHLCVDirectLiveTrIDAndGuardedPaperDispatch(t *testing.T) {
 
 	p, _ := fixed.PriceFromInt(30_200)
 	q, _ := fixed.QtyFromInt(10)
-	directRep, err := liveClient.SubmitOrder(execution.OrderRequest{
+	directRep, err := liveClient.SubmitOrder(context.Background(), execution.OrderRequest{
 		ClientOrderID: "kis-live-direct-1",
 		Symbol:        "000880",
 		Market:        instrument.MarketKRXKOSPI,
@@ -99,14 +99,15 @@ func TestKISDualRawAdjOHLCVDirectLiveTrIDAndGuardedPaperDispatch(t *testing.T) {
 	maxOrd, _ := fixed.NotionalFromInt(5_000_000)
 	maxLoss, _ := fixed.NotionalFromInt(500_000)
 	wal, _ := execution.OpenWAL(filepath.Join(t.TempDir(), "kis.wal.jsonl"))
+	defer func() { _ = wal.Close() }()
 	if _, err := execution.NewGuardedExecutor(liveClient, execution.LiveSafetyFlags{
-		Mode:                execution.ModeLive,
-		ConfirmLive:         true,
-		MaxOrderKRW:         maxOrd,
-		MaxDailyLossKRW:     maxLoss,
-		ProvenReceiptSHA256: "verified-receipt",
-	}, wal); !errors.Is(err, execution.ErrLiveDisabled) {
-		t.Fatalf("expected NewGuardedExecutor ModeLive to fail with ErrLiveDisabled, got %v", err)
+		Mode:            execution.ModeLive,
+		ConfirmLive:     true,
+		MaxOrderKRW:     maxOrd,
+		MaxDailyLossKRW: maxLoss,
+		StrategyName:    "kr_tender_exchange_v1",
+	}, wal); !errors.Is(err, execution.ErrUnsafeLiveFlags) {
+		t.Fatalf("expected NewGuardedExecutor ModeLive without verified receipt to fail with ErrUnsafeLiveFlags, got %v", err)
 	}
 
 	paperClient, err := NewClient(Config{
@@ -128,10 +129,10 @@ func TestKISDualRawAdjOHLCVDirectLiveTrIDAndGuardedPaperDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := guard.Reconcile(local, 0); err != nil {
+	if err := guard.Reconcile(context.Background(), local, 0); err != nil {
 		t.Fatalf("reconcile failed: %v", err)
 	}
-	rep, err := guard.Dispatch(execution.OrderRequest{
+	rep, err := guard.Dispatch(context.Background(), local, execution.OrderRequest{
 		ClientOrderID: "kis-paper-1",
 		Symbol:        "000880",
 		Market:        instrument.MarketKRXKOSPI,
@@ -256,14 +257,14 @@ func TestTokenDiskCacheReusedAcrossClients(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c1.FetchAccountState(); err != nil {
+	if _, err := c1.FetchAccountState(context.Background()); err != nil {
 		t.Fatalf("first client failed: %v", err)
 	}
 	c2, err := NewClient(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c2.FetchAccountState(); err != nil {
+	if _, err := c2.FetchAccountState(context.Background()); err != nil {
 		t.Fatalf("second client failed: %v", err)
 	}
 	if tokenHits != 1 {
