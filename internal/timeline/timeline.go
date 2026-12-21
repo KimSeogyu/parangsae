@@ -74,6 +74,51 @@ func DateFromKSTMicros(us UtcMicros) Date {
 	return Date{year: t.Year(), month: t.Month(), day: t.Day()}
 }
 
+func nthSundayOfMonth(year int, month time.Month, n int) Date {
+	first := MakeDate(year, month, 1)
+	delta := (7 - int(first.Weekday())) % 7
+	return Date{year: year, month: month, day: 1 + delta + 7*(n-1)}
+}
+
+func lastSundayOfMonth(year int, month time.Month) Date {
+	last := MakeDate(year, month+1, 0)
+	return Date{year: year, month: month, day: last.day - int(last.Weekday())}
+}
+
+func usDSTBounds(year int) (Date, Date) {
+	if year >= 2007 {
+		return nthSundayOfMonth(year, time.March, 2), nthSundayOfMonth(year, time.November, 1)
+	}
+	if year >= 1987 {
+		return nthSundayOfMonth(year, time.April, 1), lastSundayOfMonth(year, time.October)
+	}
+	return lastSundayOfMonth(year, time.April), lastSundayOfMonth(year, time.October)
+}
+
+func isUSDST(d Date) bool {
+	if d.IsZero() {
+		return false
+	}
+	start, end := usDSTBounds(d.year)
+	return !d.Before(start) && d.Before(end)
+}
+
+func DateFromNYMicros(us UtcMicros) Date {
+	utc := time.UnixMicro(int64(us)).UTC()
+	y := utc.Year()
+	offset := -5 * time.Hour
+	if y > 0 {
+		start, end := usDSTBounds(y)
+		springUs := UtcMicros(time.Date(start.year, start.month, start.day, 7, 0, 0, 0, time.UTC).UnixMicro())
+		fallUs := UtcMicros(time.Date(end.year, end.month, end.day, 6, 0, 0, 0, time.UTC).UnixMicro())
+		if us >= springUs && us < fallUs {
+			offset = -4 * time.Hour
+		}
+	}
+	ny := utc.Add(offset)
+	return Date{year: ny.Year(), month: ny.Month(), day: ny.Day()}
+}
+
 func (d Date) IsZero() bool          { return d.year == 0 }
 func (d Date) Year() int             { return d.year }
 func (d Date) Month() time.Month     { return d.month }
@@ -111,12 +156,20 @@ func (d Date) KSTMarketCloseMicros() UtcMicros {
 }
 
 func (d Date) USMarketOpenMicros() UtcMicros {
-	t := time.Date(d.year, d.month, d.day, 13, 30, 0, 0, time.UTC)
+	hour := 14
+	if isUSDST(d) {
+		hour = 13
+	}
+	t := time.Date(d.year, d.month, d.day, hour, 30, 0, 0, time.UTC)
 	return UtcMicros(t.UnixMicro())
 }
 
 func (d Date) USMarketCloseMicros() UtcMicros {
-	t := time.Date(d.year, d.month, d.day, 21, 0, 0, 0, time.UTC)
+	hour := 21
+	if isUSDST(d) {
+		hour = 20
+	}
+	t := time.Date(d.year, d.month, d.day, hour, 0, 0, 0, time.UTC)
 	return UtcMicros(t.UnixMicro())
 }
 

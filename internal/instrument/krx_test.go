@@ -345,3 +345,103 @@ func TestNYSECalendarPureArithmeticAndSpecialClosures(t *testing.T) {
 		t.Fatalf("AddNYSETradingDays across 2025-01-09 = %s, want 2025-01-10", got.ISO())
 	}
 }
+
+func TestKRX2026ConstitutionDayAndSubstitutes(t *testing.T) {
+	if !IsKRXTradingDay(timeline.MakeDate(2025, time.July, 17)) {
+		t.Fatalf("2025-07-17 must remain open prior to July 2026 restoration")
+	}
+	for _, closedISO := range []string{
+		"2026-07-17",
+		"2027-07-19",
+		"2028-07-17",
+		"2029-07-17",
+		"2030-07-17",
+		"2031-07-17",
+		"2032-07-19",
+		"2033-07-18",
+	} {
+		d, err := timeline.ParseDate(closedISO)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if IsKRXTradingDay(d) {
+			t.Fatalf("expected KRX closed on restored Constitution Day / substitute %s", closedISO)
+		}
+	}
+	if got := AddKRXTradingDays(timeline.MakeDate(2026, time.July, 15), 2); got.ISO() != "2026-07-20" {
+		t.Fatalf("AddKRXTradingDays(2026-07-15, 2) = %s, want 2026-07-20", got.ISO())
+	}
+	if got := KRXExRightsDate(timeline.MakeDate(2026, time.July, 20)); got.ISO() != "2026-07-16" {
+		t.Fatalf("KRXExRightsDate(2026-07-20) = %s, want 2026-07-16", got.ISO())
+	}
+	if !IsKRXTradingDay(timeline.MakeDate(2014, time.July, 17)) {
+		t.Fatalf("2014-07-17 fallback pre-2026 must remain open")
+	}
+}
+
+func TestKRXExRightsBasePriceAndTradeSellTaxBps(t *testing.T) {
+	exDate := timeline.MakeDate(2024, time.July, 10)
+	zeroP, _ := fixed.NewPrice(0)
+	p50k, _ := fixed.PriceFromInt(50_000)
+	p35k, _ := fixed.PriceFromInt(35_000)
+
+	if _, ok := KRXExRightsBasePrice(zeroP, p35k, 1, 4, MarketKRXKOSPI, exDate); ok {
+		t.Fatalf("expected false when prevClose == 0")
+	}
+	if _, ok := KRXExRightsBasePrice(p50k, p35k, 0, 4, MarketKRXKOSPI, exDate); ok {
+		t.Fatalf("expected false when num <= 0")
+	}
+	if _, ok := KRXExRightsBasePrice(p50k, p35k, 1, -2, MarketKRXKOSPI, exDate); ok {
+		t.Fatalf("expected false when den <= 0")
+	}
+
+	gotExact, ok := KRXExRightsBasePrice(p50k, p35k, 1, 4, MarketKRXKOSPI, exDate)
+	if !ok || gotExact.Ticks() != 47_000*fixed.Scale || !IsOnKRXTickGrid(gotExact, MarketKRXKOSPI, exDate) {
+		t.Fatalf("gotExact = (%d, %v), want 47,000 KRW on grid", gotExact.Ticks(), ok)
+	}
+
+	p29900, _ := fixed.PriceFromInt(29_900)
+	p20000, _ := fixed.PriceFromInt(20_000)
+	gotMid, ok := KRXExRightsBasePrice(p29900, p20000, 1, 3, MarketKRXKOSPI, exDate)
+	if !ok || gotMid.Ticks() != 27_450*fixed.Scale {
+		t.Fatalf("half-up midpoint 27425 got %d, want 27450*Scale", gotMid.Ticks())
+	}
+
+	p29899, _ := fixed.PriceFromInt(29_899)
+	gotBelow, ok := KRXExRightsBasePrice(p29899, p20000, 1, 3, MarketKRXKOSPI, exDate)
+	if !ok || gotBelow.Ticks() != 27_400*fixed.Scale {
+		t.Fatalf("below-midpoint 27424.25 got %d, want 27400*Scale", gotBelow.Ticks())
+	}
+
+	p19980, _ := fixed.PriceFromInt(19_980)
+	gotBoundary, ok := KRXExRightsBasePrice(p20000, p19980, 1, 4, MarketKRXKOSPI, exDate)
+	if !ok || gotBoundary.Ticks() != 20_000*fixed.Scale || !IsOnKRXTickGrid(gotBoundary, MarketKRXKOSPI, exDate) {
+		t.Fatalf("tier boundary 19996 -> 20000 got (%d, %v)", gotBoundary.Ticks(), ok)
+	}
+
+	gotBonus, ok := KRXExRightsBasePrice(p50k, zeroP, 1, 1, MarketKRXKOSPI, exDate)
+	if !ok || gotBonus.Ticks() != 25_000*fixed.Scale {
+		t.Fatalf("1:1 bonus issue got (%d, %v), want 25000*Scale", gotBonus.Ticks(), ok)
+	}
+
+	gotHuge, ok := KRXExRightsBasePrice(p50k, p35k, math.MaxInt64, math.MaxInt64, MarketKRXKOSPI, exDate)
+	if !ok || gotHuge.Ticks() != 42_500*fixed.Scale {
+		t.Fatalf("MaxInt64 num/den overflow guard got (%d, %v), want 42500*Scale", gotHuge.Ticks(), ok)
+	}
+
+	if got := KRXTradeSellTaxBps(MarketKRXKOSPI, timeline.MakeDate(2025, time.December, 26)).Int64(); got != 15 {
+		t.Fatalf("trade 2025-12-26 (settles 2025-12-30) tax = %d, want 15", got)
+	}
+	if got := KRXTradeSellTaxBps(MarketKRXKOSPI, timeline.MakeDate(2025, time.December, 29)).Int64(); got != 20 {
+		t.Fatalf("trade 2025-12-29 (settles 2026-01-02) tax = %d, want 20", got)
+	}
+	if got := KRXTradeSellTaxBps(MarketKRXKOSDAQ, timeline.MakeDate(2024, time.December, 26)).Int64(); got != 18 {
+		t.Fatalf("trade 2024-12-26 (settles 2024-12-30) tax = %d, want 18", got)
+	}
+	if got := KRXTradeSellTaxBps(MarketKRXKOSDAQ, timeline.MakeDate(2024, time.December, 27)).Int64(); got != 15 {
+		t.Fatalf("trade 2024-12-27 (settles 2025-01-02) tax = %d, want 15", got)
+	}
+	if got := KRXTradeSellTaxBps(MarketUS, timeline.MakeDate(2025, time.December, 29)).Int64(); got != 0 {
+		t.Fatalf("MarketUS trade tax = %d, want 0", got)
+	}
+}

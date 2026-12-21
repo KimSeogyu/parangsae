@@ -89,12 +89,25 @@ func SampleStd(x []float64) float64 {
 		return 0
 	}
 	m := Mean(x)
+	maxDev := 0.0
+	for _, v := range x {
+		d := math.Abs(v - m)
+		if !isFinite(d) {
+			return 0
+		}
+		if d > maxDev {
+			maxDev = d
+		}
+	}
+	if maxDev == 0 {
+		return 0
+	}
 	ss := 0.0
 	for _, v := range x {
-		d := v - m
-		ss += d * d
+		u := (v - m) / maxDev
+		ss += u * u
 	}
-	sd := math.Sqrt(ss / float64(n-1))
+	sd := maxDev * math.Sqrt(ss/float64(n-1))
 	if !isFinite(sd) || sd <= dispersionTol(x) {
 		return 0
 	}
@@ -179,20 +192,35 @@ func DailyExcessReturns(dates []timeline.Date, equityTicks []int64, idleRateBps 
 	rfAnnual := float64(idleRateBps.Int64()) / float64(fixed.BpsDenom)
 	excess := make([]float64, 0, len(eod)-1)
 	var totalCalendarDays int64
+	seenPositive := eod[0].eq > 0
 	for k := 1; k < len(eod); k++ {
 		prevEq := eod[k-1].eq
+		curEq := eod[k].eq
 		deltaDays := eod[k].date.DaysSince(eod[k-1].date)
-		if prevEq <= 0 || deltaDays <= 0 {
+		if deltaDays <= 0 {
+			if curEq > 0 {
+				seenPositive = true
+			}
 			continue
 		}
-		var r float64
-		if diff, err := fixed.CheckedSub(eod[k].eq, prevEq); err == nil {
-			r = float64(diff) / float64(prevEq)
+		var rawRet float64
+		if prevEq > 0 {
+			seenPositive = true
+			if diff, err := fixed.CheckedSub(curEq, prevEq); err == nil {
+				rawRet = float64(diff) / float64(prevEq)
+			} else {
+				rawRet = (float64(curEq) - float64(prevEq)) / float64(prevEq)
+			}
+		} else if prevEq == 0 && curEq == 0 && seenPositive {
+			rawRet = 0.0
 		} else {
-			r = (float64(eod[k].eq) - float64(prevEq)) / float64(prevEq)
+			if curEq > 0 {
+				seenPositive = true
+			}
+			continue
 		}
 		rf := rfAnnual * (float64(deltaDays) / 365.0)
-		ex := r - rf
+		ex := rawRet - rf
 		if !isFinite(ex) {
 			return nil, 0
 		}
@@ -222,14 +250,26 @@ func MaxDrawdown(equity []float64) (float64, error) {
 		if v > peak {
 			peak = v
 		}
-		if peak > 0 {
-			dd := (peak - v) / peak
+		if peak <= 0 {
+			if v < 0 {
+				return 0, ErrInvalidInput
+			}
+			continue
+		}
+		var dd float64
+		if v <= 0 {
+			dd = 1.0
+		} else {
+			dd = (peak - v) / peak
 			if !isFinite(dd) {
 				return 0, ErrInvalidInput
 			}
-			if dd > maxDD {
-				maxDD = dd
+			if dd > 1.0 {
+				dd = 1.0
 			}
+		}
+		if dd > maxDD {
+			maxDD = dd
 		}
 	}
 	return maxDD, nil
@@ -267,23 +307,37 @@ func SkewKurt(x []float64) (float64, float64) {
 		return 0, 3.0
 	}
 	m := Mean(x)
+	maxDev := 0.0
+	for _, v := range x {
+		d := math.Abs(v - m)
+		if !isFinite(d) {
+			return 0, 3.0
+		}
+		if d > maxDev {
+			maxDev = d
+		}
+	}
+	if maxDev == 0 {
+		return 0, 3.0
+	}
 	var m2, m3, m4 float64
 	for _, v := range x {
-		d := v - m
-		d2 := d * d
-		m2 += d2
-		m3 += d2 * d
-		m4 += d2 * d2
+		u := (v - m) / maxDev
+		u2 := u * u
+		m2 += u2
+		m3 += u2 * u
+		m4 += u2 * u2
 	}
 	fn := float64(n)
 	m2 /= fn
 	m3 /= fn
 	m4 /= fn
 	tol := dispersionTol(x)
-	if !isFinite(m2) || !isFinite(m3) || !isFinite(m4) || m2 <= 0 || math.Sqrt(m2) <= tol {
+	popStd := maxDev * math.Sqrt(m2)
+	if !isFinite(m2) || !isFinite(m3) || !isFinite(m4) || m2 <= 0 || !isFinite(popStd) || popStd <= tol {
 		return 0, 3.0
 	}
-	skew := m3 / math.Pow(m2, 1.5)
+	skew := m3 / (m2 * math.Sqrt(m2))
 	kurt := m4 / (m2 * m2)
 	if !isFinite(skew) || !isFinite(kurt) {
 		return 0, 3.0
@@ -331,13 +385,28 @@ func PSR(srBar, srBenchmark, skew, kurt float64, n int) float64 {
 	if n <= 1 || !isFinite(srBar) || !isFinite(srBenchmark) || !isFinite(skew) || !isFinite(kurt) {
 		return 0
 	}
+	if kurt < skew*skew+1.0-1e-9 {
+		return 0
+	}
 	denomSq := 1.0 - skew*srBar + ((kurt-1.0)/4.0)*srBar*srBar
 	if !isFinite(denomSq) || denomSq <= 1e-18 {
-		return 0
+		if srBar > srBenchmark {
+			return 1.0
+		}
+		if srBar == srBenchmark {
+			return 0.5
+		}
+		return 0.0
 	}
 	z := (srBar - srBenchmark) * math.Sqrt(float64(n-1)) / math.Sqrt(denomSq)
 	if !isFinite(z) {
-		return 0
+		if srBar > srBenchmark {
+			return 1.0
+		}
+		if srBar == srBenchmark {
+			return 0.5
+		}
+		return 0.0
 	}
 	return NormCDF(z)
 }
