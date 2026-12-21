@@ -198,6 +198,10 @@ type CostSchedule struct {
 	SellTaxOverride *fixed.Bps
 }
 
+func isKRXMarket(m Market) bool {
+	return m == MarketKRXKOSPI || m == MarketKRXKOSDAQ
+}
+
 func (c CostSchedule) Validate() error {
 	if !c.Explicit {
 		return ErrMissingCosts
@@ -214,7 +218,7 @@ func (c CostSchedule) Validate() error {
 		if c.SellTaxOverride.Int64() < 0 {
 			return ErrInvalidCost
 		}
-		if (c.Market == MarketKRXKOSPI || c.Market == MarketKRXKOSDAQ) && c.SellTaxOverride.Int64() <= 0 {
+		if isKRXMarket(c.Market) && c.SellTaxOverride.Int64() <= 0 {
 			return ErrInvalidCost
 		}
 	}
@@ -225,12 +229,18 @@ func (c CostSchedule) Validate() error {
 }
 
 func (c CostSchedule) SellTaxBpsForMarket(market Market, date timeline.Date) fixed.Bps {
-	if c.SellTaxOverride != nil {
-		return *c.SellTaxOverride
-	}
 	eff := market
 	if eff == 0 {
 		eff = c.Market
+	}
+	if isKRXMarket(eff) {
+		if c.SellTaxOverride != nil && c.SellTaxOverride.Int64() > 0 {
+			return *c.SellTaxOverride
+		}
+		return KRXSellTaxBps(eff, date)
+	}
+	if c.SellTaxOverride != nil {
+		return *c.SellTaxOverride
 	}
 	if eff == MarketUS {
 		return fixed.NewBps(0)

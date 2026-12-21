@@ -267,3 +267,48 @@ func TestASTRA19MarketBarHasNoAdjCloseField(t *testing.T) {
 		t.Fatalf("pit.MarketBar must not expose backward-adjusted AdjClose")
 	}
 }
+
+func TestAdjustSharesRejectsNonPositiveRatioAndHygieneHandlesOverflow(t *testing.T) {
+	q, _ := fixed.QtyFromInt(100)
+	start := timeline.MakeDate(2024, time.January, 1)
+	mid := timeline.MakeDate(2024, time.February, 1)
+	end := timeline.MakeDate(2024, time.March, 1)
+	for _, sp := range []SplitEvent{
+		{Date: mid, Num: 0, Den: 1},
+		{Date: mid, Num: -2, Den: -1},
+		{Date: mid, Num: 2, Den: 0},
+		{Date: mid, Num: 2, Den: -1},
+	} {
+		if _, err := AdjustSharesForSplits(q, start, end, []SplitEvent{sp}); err == nil {
+			t.Fatalf("AdjustSharesForSplits(%+v) expected error, got nil", sp)
+		}
+	}
+
+	d := timeline.MakeDate(2024, time.July, 10)
+	pHuge, err := fixed.PriceFromInt(10_000_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pTiny, err := fixed.NewPrice(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v100, _ := fixed.QtyFromInt(100)
+	overflowUp := MarketBar{
+		Date:        d,
+		Market:      instrument.MarketKRXKOSPI,
+		RawOpen:     pHuge,
+		RawHigh:     pHuge,
+		RawLow:      pHuge,
+		RawClose:    pHuge,
+		PrevClose:   pTiny,
+		Volume:      v100,
+		VerifiedRaw: true,
+	}
+	if got := CheckKRXBarHygiene(overflowUp, true); got != HygieneLimitUpLock {
+		t.Fatalf("overflow gain on flat KRX bar = %s, want limit_up_lock", got)
+	}
+	if got := CheckKRXBarHygiene(overflowUp, false); got != HygieneOK {
+		t.Fatalf("sell on overflow limit-up bar = %s, want ok", got)
+	}
+}

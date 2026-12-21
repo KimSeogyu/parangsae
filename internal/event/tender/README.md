@@ -31,3 +31,4 @@ Stateless Korean OpenDART tender offer (`공개매수신고서`, `공개매수�
 
 ## Verification
 - Run: `go test -race ./internal/event/...`
+- Remediation contract: multiline `정정전`/`정정후` cells fold the continuation value onto the preceding row; unprojected comparison rows stay inside the amendment table (exit only on genuine restated-body markers, never on `정정사유`/`정정이유`/`정정목적` prose); whitespace offer tables count skipped `액면가액` columns; unit sub-header rows never bind as fallback rows; `classifyCondition` joins wrapped clause lines; `detectWasCancelled` never cancels a filing with `BoughtShares > 0` and ignores negated withdrawal fields; `설명서`/`확인서`/`영수증`/`통지서`/`신고서` `교부` is not a share swap and wrapped `단수주` cash clauses are fractional (`[tender.go]`).

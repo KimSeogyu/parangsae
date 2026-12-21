@@ -212,14 +212,18 @@ func checkDotImports(fset *token.FileSet, files []*ast.File, paths []string) []V
 	return out
 }
 
+func isRPCOrSMTPImport(impPath string) bool {
+	return impPath == "net/rpc" ||
+		strings.HasPrefix(impPath, "net/rpc/") ||
+		impPath == "net/smtp"
+}
+
 func isNetImport(impPath string) bool {
 	return impPath == "net" ||
 		impPath == "crypto/tls" ||
 		impPath == "net/http" ||
 		strings.HasPrefix(impPath, "net/http/") ||
-		impPath == "net/rpc" ||
-		strings.HasPrefix(impPath, "net/rpc/") ||
-		impPath == "net/smtp"
+		isRPCOrSMTPImport(impPath)
 }
 
 func isProcessImport(impPath string) bool {
@@ -291,6 +295,7 @@ var (
 		"Create":     true,
 		"CreateTemp": true,
 		"OpenFile":   true,
+		"NewFile":    true,
 		"Mkdir":      true,
 		"MkdirAll":   true,
 		"MkdirTemp":  true,
@@ -339,9 +344,43 @@ var (
 		"DialUDP":     true,
 		"DialUnix":    true,
 	}
+	osFileFSWriteMethods = map[string]bool{
+		"Chmod":       true,
+		"Chown":       true,
+		"ReadFrom":    true,
+		"Truncate":    true,
+		"Write":       true,
+		"WriteAt":     true,
+		"WriteString": true,
+		"Sync":        true,
+	}
+	osRootFSWriteMethods = map[string]bool{
+		"Chmod":     true,
+		"Chown":     true,
+		"Chtimes":   true,
+		"Create":    true,
+		"Lchown":    true,
+		"Link":      true,
+		"Mkdir":     true,
+		"MkdirAll":  true,
+		"OpenFile":  true,
+		"OpenRoot":  true,
+		"Remove":    true,
+		"RemoveAll": true,
+		"Rename":    true,
+		"Symlink":   true,
+		"WriteFile": true,
+	}
+	httpTransportDialFields = map[string]bool{
+		"Dial":           true,
+		"DialContext":    true,
+		"DialTLS":        true,
+		"DialTLSContext": true,
+	}
 	tlsDialCalls = map[string]bool{
 		"Dial":           true,
 		"DialWithDialer": true,
+		"Client":         true,
 	}
 	syscallDialSendCalls = map[string]bool{
 		"Connect":     true,
@@ -388,6 +427,9 @@ func checkProdBoundaries(fset *token.FileSet, u *pkgUnit, modulePath string, pol
 			}
 			if isNetImport(impPath) && !policy.AllowedEff[u.modName]["net"] {
 				out = append(out, Violation{File: filePath, Line: line, Rule: "effect_net", Msg: fmt.Sprintf("module %s is not allowed net effect (%s)", u.modName, impPath)})
+			}
+			if isRPCOrSMTPImport(impPath) && !policy.AllowedCaps[u.modName]["live_order_submit"] {
+				out = append(out, Violation{File: filePath, Line: line, Rule: "cap_live_order_submit", Msg: fmt.Sprintf("module %s may not import %s without live_order_submit capability", u.modName, impPath)})
 			}
 			if isProcessImport(impPath) && !policy.AllowedEff[u.modName]["process"] {
 				out = append(out, Violation{File: filePath, Line: line, Rule: "effect_process", Msg: fmt.Sprintf("module %s is not allowed process effect (%s)", u.modName, impPath)})
@@ -698,6 +740,34 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 	matchHTTPRequest := func(t types.Type) bool {
 		return isTargetNamedOrDefinedStruct(t, "net/http", "Request")
 	}
+	matchRawDialer := func(t types.Type) bool {
+		return isTargetNamedOrDefinedStruct(t, "net", "Dialer") ||
+			isTargetNamedOrDefinedStruct(t, "crypto/tls", "Dialer")
+	}
+	matchOSFile := func(t types.Type) bool {
+		return isTargetNamedOrDefinedStruct(t, "os", "File")
+	}
+	matchOSRoot := func(t types.Type) bool {
+		return isTargetNamedOrDefinedStruct(t, "os", "Root")
+	}
+	ifaceRisksFSWrite := func(target types.Type, methods map[string]bool) bool {
+		if target == nil {
+			return true
+		}
+		iface, ok := types.Unalias(target).Underlying().(*types.Interface)
+		if !ok {
+			return false
+		}
+		if iface.NumMethods() == 0 {
+			return true
+		}
+		for i := 0; i < iface.NumMethods(); i++ {
+			if methods[iface.Method(i).Name()] {
+				return true
+			}
+		}
+		return false
+	}
 	containsProtected := func(t types.Type, match func(types.Type) bool) bool {
 		return typeTransitivelyContains(t, modulePath, match, make(map[types.Type]bool))
 	}
@@ -756,7 +826,37 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 		})
 	}
 
-	emitInterfaceFlowViolations := func(pos token.Position, exprTypes []types.Type, sinkDesc string) {
+	emitFSWriteInterfaceViolations := func(pos token.Position, targetType types.Type, exprTypes []types.Type, sinkDesc string) {
+		if allowFSW {
+			return
+		}
+		risksFile := ifaceRisksFSWrite(targetType, osFileFSWriteMethods)
+		risksRoot := ifaceRisksFSWrite(targetType, osRootFSWriteMethods)
+		if !risksFile && !risksRoot {
+			return
+		}
+		for _, argType := range exprTypes {
+			if risksFile && containsProtected(argType, matchOSFile) {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "effect_fs_write",
+					Msg:  fmt.Sprintf("module %s is not allowed fs_write effect (*os.File to %s)", u.modName, sinkDesc),
+				})
+			}
+			if risksRoot && containsProtected(argType, matchOSRoot) {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "effect_fs_write",
+					Msg:  fmt.Sprintf("module %s is not allowed fs_write effect (*os.Root to %s)", u.modName, sinkDesc),
+				})
+			}
+		}
+	}
+
+	emitInterfaceFlowViolations := func(pos token.Position, targetType types.Type, exprTypes []types.Type, sinkDesc string) {
+		emitFSWriteInterfaceViolations(pos, targetType, exprTypes, sinkDesc)
 		for _, argType := range exprTypes {
 			if !allowLiveSubmit && containsProtected(argType, matchHTTPRequest) {
 				out = append(out, Violation{
@@ -764,6 +864,14 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 					Line: pos.Line,
 					Rule: "cap_live_order_submit",
 					Msg:  fmt.Sprintf("module %s may not pass or assign net/http.Request to %s without live_order_submit capability", u.modName, sinkDesc),
+				})
+			}
+			if !allowLiveSubmit && containsProtected(argType, matchRawDialer) {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "cap_live_order_submit",
+					Msg:  fmt.Sprintf("module %s may not pass or assign raw dialer to %s without live_order_submit capability", u.modName, sinkDesc),
 				})
 			}
 			if u.modName != "internal/timeline" && containsProtected(argType, matchCausal) {
@@ -813,6 +921,25 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 				Msg:  fmt.Sprintf("module %s may not %s holdout-protected engine type without holdout_read capability", u.modName, actionDesc),
 			})
 		}
+		if !allowFSW {
+			if containsProtected(assertedType, matchOSFile) || containsProtected(assertedType, matchOSRoot) {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "effect_fs_write",
+					Msg:  fmt.Sprintf("module %s is not allowed fs_write effect (%s *os.File/*os.Root)", u.modName, actionDesc),
+				})
+			} else if iface, ok := types.Unalias(assertedType).Underlying().(*types.Interface); ok && iface.NumMethods() > 0 {
+				if ifaceRisksFSWrite(assertedType, osFileFSWriteMethods) || ifaceRisksFSWrite(assertedType, osRootFSWriteMethods) {
+					out = append(out, Violation{
+						File: pos.Filename,
+						Line: pos.Line,
+						Rule: "effect_fs_write",
+						Msg:  fmt.Sprintf("module %s is not allowed fs_write effect (%s mutating file interface)", u.modName, actionDesc),
+					})
+				}
+			}
+		}
 	}
 
 	var walkNode func(n ast.Node, curSig *types.Signature)
@@ -859,7 +986,7 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 			if tv, ok := info.Types[x.Fun]; ok && tv.IsType() {
 				isTypeConv = true
 				if len(x.Args) == 1 && isInterfaceSlot(tv.Type) {
-					emitInterfaceFlowViolations(fset.Position(x.Pos()), collectExprTypes(x.Args[0], info, varAssignedTypes), "interface conversion")
+					emitInterfaceFlowViolations(fset.Position(x.Pos()), tv.Type, collectExprTypes(x.Args[0], info, varAssignedTypes), "interface conversion")
 				}
 			}
 			if cid := extractCalleeIdent(x.Fun); cid != nil && !isTypeConv {
@@ -987,7 +1114,7 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 							inspectTypes = append(inspectTypes, inst.TypeArgs.At(i))
 						}
 					}
-					emitInterfaceFlowViolations(fset.Position(x.Pos()), inspectTypes, calleeName)
+					emitInterfaceFlowViolations(fset.Position(x.Pos()), nil, inspectTypes, calleeName)
 				}
 			}
 			if !isTypeConv {
@@ -1014,8 +1141,8 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 								if tup, isTup := argTv.Type.(*types.Tuple); isTup {
 									handledTuple = true
 									for i := 0; i < tup.Len(); i++ {
-										if isInterfaceSlot(signatureParamType(sig, i, false)) {
-											emitInterfaceFlowViolations(fset.Position(x.Pos()), []types.Type{tup.At(i).Type()}, "interface parameter")
+										if paramT := signatureParamType(sig, i, false); isInterfaceSlot(paramT) {
+											emitInterfaceFlowViolations(fset.Position(x.Pos()), paramT, []types.Type{tup.At(i).Type()}, "interface parameter")
 										}
 									}
 								}
@@ -1024,8 +1151,14 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 						if !handledTuple {
 							for i, arg := range x.Args {
 								isEllipsis := x.Ellipsis.IsValid() && i == len(x.Args)-1
-								if paramAcceptsInterface(signatureParamType(sig, i, isEllipsis), isEllipsis) {
-									emitInterfaceFlowViolations(fset.Position(arg.Pos()), collectExprTypes(arg, info, varAssignedTypes), "interface parameter")
+								if paramT := signatureParamType(sig, i, isEllipsis); paramAcceptsInterface(paramT, isEllipsis) {
+									targetT := paramT
+									if isEllipsis && targetT != nil {
+										if sl, ok := types.Unalias(targetT).Underlying().(*types.Slice); ok {
+											targetT = sl.Elem()
+										}
+									}
+									emitInterfaceFlowViolations(fset.Position(arg.Pos()), targetT, collectExprTypes(arg, info, varAssignedTypes), "interface parameter")
 								}
 							}
 						}
@@ -1100,7 +1233,7 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 						lhsT = obj.Type()
 					}
 					if isInterfaceSlot(lhsT) {
-						emitInterfaceFlowViolations(fset.Position(x.Values[i].Pos()), collectExprTypes(x.Values[i], info, varAssignedTypes), "interface variable")
+						emitInterfaceFlowViolations(fset.Position(x.Values[i].Pos()), lhsT, collectExprTypes(x.Values[i], info, varAssignedTypes), "interface variable")
 					}
 				}
 			} else if len(x.Values) == 1 && len(x.Names) > 1 {
@@ -1111,7 +1244,7 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 								continue
 							}
 							if obj := info.Defs[id]; obj != nil && isInterfaceSlot(obj.Type()) {
-								emitInterfaceFlowViolations(fset.Position(x.Values[0].Pos()), []types.Type{tup.At(i).Type()}, "interface variable")
+								emitInterfaceFlowViolations(fset.Position(x.Values[0].Pos()), obj.Type(), []types.Type{tup.At(i).Type()}, "interface variable")
 							}
 						}
 					}
@@ -1168,6 +1301,23 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 						Msg:  "Causal values may only be constructed inside internal/timeline",
 					})
 				}
+				if !allowLiveSubmit && isTargetNamedOrDefinedStruct(baseType, "net/http", "Transport") {
+					for _, elt := range x.Elts {
+						kv, ok := elt.(*ast.KeyValueExpr)
+						if !ok {
+							continue
+						}
+						if keyIdent, ok := kv.Key.(*ast.Ident); ok && httpTransportDialFields[keyIdent.Name] {
+							pos := fset.Position(kv.Pos())
+							out = append(out, Violation{
+								File: pos.Filename,
+								Line: pos.Line,
+								Rule: "cap_live_order_submit",
+								Msg:  fmt.Sprintf("module %s may not configure net/http.Transport.%s without live_order_submit capability", u.modName, keyIdent.Name),
+							})
+						}
+					}
+				}
 				if !allowLiveSubmit && typeAllocatesTarget(baseType, matchHTTPRequest, make(map[types.Type]bool)) {
 					pos := fset.Position(x.Pos())
 					out = append(out, Violation{
@@ -1196,7 +1346,7 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 							if kv, ok := elt.(*ast.KeyValueExpr); ok {
 								valExpr = kv.Value
 							}
-							emitInterfaceFlowViolations(fset.Position(valExpr.Pos()), collectExprTypes(valExpr, info, varAssignedTypes), "interface slice element")
+							emitInterfaceFlowViolations(fset.Position(valExpr.Pos()), litU.Elem(), collectExprTypes(valExpr, info, varAssignedTypes), "interface slice element")
 						}
 					}
 				case *types.Array:
@@ -1206,7 +1356,7 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 							if kv, ok := elt.(*ast.KeyValueExpr); ok {
 								valExpr = kv.Value
 							}
-							emitInterfaceFlowViolations(fset.Position(valExpr.Pos()), collectExprTypes(valExpr, info, varAssignedTypes), "interface array element")
+							emitInterfaceFlowViolations(fset.Position(valExpr.Pos()), litU.Elem(), collectExprTypes(valExpr, info, varAssignedTypes), "interface array element")
 						}
 					}
 				case *types.Map:
@@ -1216,10 +1366,10 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 						for _, elt := range x.Elts {
 							if kv, ok := elt.(*ast.KeyValueExpr); ok {
 								if keyIface {
-									emitInterfaceFlowViolations(fset.Position(kv.Key.Pos()), collectExprTypes(kv.Key, info, varAssignedTypes), "interface map key")
+									emitInterfaceFlowViolations(fset.Position(kv.Key.Pos()), litU.Key(), collectExprTypes(kv.Key, info, varAssignedTypes), "interface map key")
 								}
 								if valIface {
-									emitInterfaceFlowViolations(fset.Position(kv.Value.Pos()), collectExprTypes(kv.Value, info, varAssignedTypes), "interface map value")
+									emitInterfaceFlowViolations(fset.Position(kv.Value.Pos()), litU.Elem(), collectExprTypes(kv.Value, info, varAssignedTypes), "interface map value")
 								}
 							}
 						}
@@ -1232,7 +1382,7 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 									if id, ok := kv.Key.(*ast.Ident); ok {
 										fldT := structFieldTypeByName(litU, id, info)
 										if isInterfaceSlot(fldT) {
-											emitInterfaceFlowViolations(fset.Position(kv.Value.Pos()), collectExprTypes(kv.Value, info, varAssignedTypes), "interface struct field")
+											emitInterfaceFlowViolations(fset.Position(kv.Value.Pos()), fldT, collectExprTypes(kv.Value, info, varAssignedTypes), "interface struct field")
 										}
 									}
 								}
@@ -1240,7 +1390,7 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 						} else {
 							for i, elt := range x.Elts {
 								if i < litU.NumFields() && isInterfaceSlot(litU.Field(i).Type()) {
-									emitInterfaceFlowViolations(fset.Position(elt.Pos()), collectExprTypes(elt, info, varAssignedTypes), "interface struct field")
+									emitInterfaceFlowViolations(fset.Position(elt.Pos()), litU.Field(i).Type(), collectExprTypes(elt, info, varAssignedTypes), "interface struct field")
 								}
 							}
 						}
@@ -1271,16 +1421,20 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 			}
 			if len(x.Lhs) == len(x.Rhs) {
 				for i, lhs := range x.Lhs {
-					if !isBlankExpr(lhs) && isInterfaceSlot(exprTargetType(lhs, info)) {
-						emitInterfaceFlowViolations(fset.Position(x.Rhs[i].Pos()), collectExprTypes(x.Rhs[i], info, varAssignedTypes), "interface assignment")
+					if !isBlankExpr(lhs) {
+						if lhsT := exprTargetType(lhs, info); isInterfaceSlot(lhsT) {
+							emitInterfaceFlowViolations(fset.Position(x.Rhs[i].Pos()), lhsT, collectExprTypes(x.Rhs[i], info, varAssignedTypes), "interface assignment")
+						}
 					}
 				}
 			} else if len(x.Rhs) == 1 && len(x.Lhs) > 1 {
 				if rhsTv, ok := info.Types[x.Rhs[0]]; ok && rhsTv.Type != nil {
 					if tup, isTup := rhsTv.Type.(*types.Tuple); isTup {
 						for i, lhs := range x.Lhs {
-							if !isBlankExpr(lhs) && i < tup.Len() && isInterfaceSlot(exprTargetType(lhs, info)) {
-								emitInterfaceFlowViolations(fset.Position(x.Rhs[0].Pos()), []types.Type{tup.At(i).Type()}, "interface assignment")
+							if !isBlankExpr(lhs) && i < tup.Len() {
+								if lhsT := exprTargetType(lhs, info); isInterfaceSlot(lhsT) {
+									emitInterfaceFlowViolations(fset.Position(x.Rhs[0].Pos()), lhsT, []types.Type{tup.At(i).Type()}, "interface assignment")
+								}
 							}
 						}
 					}
@@ -1289,23 +1443,23 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 		case *ast.SendStmt:
 			if chTv, ok := info.Types[x.Chan]; ok && chTv.Type != nil {
 				if chU, ok := types.Unalias(chTv.Type).Underlying().(*types.Chan); ok && isInterfaceSlot(chU.Elem()) {
-					emitInterfaceFlowViolations(fset.Position(x.Value.Pos()), collectExprTypes(x.Value, info, varAssignedTypes), "interface channel")
+					emitInterfaceFlowViolations(fset.Position(x.Value.Pos()), chU.Elem(), collectExprTypes(x.Value, info, varAssignedTypes), "interface channel")
 				}
 			}
 		case *ast.ReturnStmt:
 			if curSig != nil && curSig.Results() != nil {
 				if len(x.Results) == curSig.Results().Len() {
 					for i, resExpr := range x.Results {
-						if isInterfaceSlot(curSig.Results().At(i).Type()) {
-							emitInterfaceFlowViolations(fset.Position(resExpr.Pos()), collectExprTypes(resExpr, info, varAssignedTypes), "interface return")
+						if resT := curSig.Results().At(i).Type(); isInterfaceSlot(resT) {
+							emitInterfaceFlowViolations(fset.Position(resExpr.Pos()), resT, collectExprTypes(resExpr, info, varAssignedTypes), "interface return")
 						}
 					}
 				} else if len(x.Results) == 1 && curSig.Results().Len() > 1 {
 					if resTv, ok := info.Types[x.Results[0]]; ok && resTv.Type != nil {
 						if tup, isTup := resTv.Type.(*types.Tuple); isTup {
 							for i := 0; i < tup.Len() && i < curSig.Results().Len(); i++ {
-								if isInterfaceSlot(curSig.Results().At(i).Type()) {
-									emitInterfaceFlowViolations(fset.Position(x.Results[0].Pos()), []types.Type{tup.At(i).Type()}, "interface return")
+								if resT := curSig.Results().At(i).Type(); isInterfaceSlot(resT) {
+									emitInterfaceFlowViolations(fset.Position(x.Results[0].Pos()), resT, []types.Type{tup.At(i).Type()}, "interface return")
 								}
 							}
 						}
@@ -1316,10 +1470,28 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 			if x.Type != nil {
 				if assertedT := lookupTypeExpr(info, x.Type); assertedT != nil {
 					emitTypeAssertionViolations(fset.Position(x.Pos()), assertedT, "type-assert")
+					emitFSWriteInterfaceViolations(fset.Position(x.Pos()), assertedT, collectExprTypes(x.X, info, varAssignedTypes), "type-assert")
 				}
 			}
 		case *ast.TypeSwitchStmt:
 			if x.Body != nil {
+				var switchSrc ast.Expr
+				switch a := x.Assign.(type) {
+				case *ast.AssignStmt:
+					if len(a.Rhs) == 1 {
+						if ta, ok := a.Rhs[0].(*ast.TypeAssertExpr); ok {
+							switchSrc = ta.X
+						}
+					}
+				case *ast.ExprStmt:
+					if ta, ok := a.X.(*ast.TypeAssertExpr); ok {
+						switchSrc = ta.X
+					}
+				}
+				var switchTypes []types.Type
+				if switchSrc != nil {
+					switchTypes = collectExprTypes(switchSrc, info, varAssignedTypes)
+				}
 				for _, stmt := range x.Body.List {
 					cc, ok := stmt.(*ast.CaseClause)
 					if !ok {
@@ -1328,6 +1500,7 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 					for _, typeExpr := range cc.List {
 						if assertedT := lookupTypeExpr(info, typeExpr); assertedT != nil {
 							emitTypeAssertionViolations(fset.Position(typeExpr.Pos()), assertedT, "type-switch on")
+							emitFSWriteInterfaceViolations(fset.Position(typeExpr.Pos()), assertedT, switchTypes, "type-switch on")
 						}
 					}
 				}
@@ -1500,6 +1673,9 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 				out = append(out, Violation{File: pos.Filename, Line: pos.Line, Rule: "effect_fs_write", Msg: fmt.Sprintf("module %s is not allowed fs_write effect (%s.%s)", u.modName, pkgPath, name)})
 			}
 			if !allowLiveSubmit {
+				if isRPCOrSMTPImport(pkgPath) {
+					out = append(out, Violation{File: pos.Filename, Line: pos.Line, Rule: "cap_live_order_submit", Msg: fmt.Sprintf("module %s may not use %s.%s without live_order_submit capability", u.modName, pkgPath, name)})
+				}
 				if pkgPath == "net/http" && (name == "Post" || name == "PostForm" || name == "ReadRequest") {
 					out = append(out, Violation{File: pos.Filename, Line: pos.Line, Rule: "cap_live_order_submit", Msg: fmt.Sprintf("module %s may not call http.%s without live_order_submit capability", u.modName, name)})
 				}
@@ -1508,6 +1684,9 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 				}
 				if (pkgPath == "net" && netDialCalls[name]) || (pkgPath == "crypto/tls" && tlsDialCalls[name]) || (pkgPath == "syscall" && syscallDialSendCalls[name]) {
 					out = append(out, Violation{File: pos.Filename, Line: pos.Line, Rule: "cap_live_order_submit", Msg: fmt.Sprintf("module %s may not use raw dialer %s.%s without live_order_submit capability", u.modName, pkgPath, name)})
+				}
+				if (pkgPath == "net" || pkgPath == "crypto/tls") && name == "Dialer" {
+					out = append(out, Violation{File: pos.Filename, Line: pos.Line, Rule: "cap_live_order_submit", Msg: fmt.Sprintf("module %s may not reference %s.%s without live_order_submit capability", u.modName, pkgPath, name)})
 				}
 			}
 		}
@@ -1548,6 +1727,48 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 				Msg:  fmt.Sprintf("reflect selection %s.%s is forbidden in production code", sel.Obj().Pkg().Path(), sel.Obj().Name()),
 			})
 		}
+		if !allowFSW && sel.Obj() != nil {
+			owner := selectionOwner(sel)
+			if isNamedType(owner, "os", "File") && osFileFSWriteMethods[sel.Obj().Name()] {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "effect_fs_write",
+					Msg:  fmt.Sprintf("module %s is not allowed fs_write effect ((*os.File).%s)", u.modName, sel.Obj().Name()),
+				})
+			}
+			if isNamedType(owner, "os", "Root") && osRootFSWriteMethods[sel.Obj().Name()] {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "effect_fs_write",
+					Msg:  fmt.Sprintf("module %s is not allowed fs_write effect ((*os.Root).%s)", u.modName, sel.Obj().Name()),
+				})
+			}
+		}
+		if !allowLiveSubmit && sel.Obj() != nil {
+			owner := selectionOwner(sel)
+			isHTTPTransport := isNamedType(owner, "net/http", "Transport")
+			if v, ok := sel.Obj().(*types.Var); ok && v.IsField() && isStructFieldOf(v, "net/http", "Transport") {
+				isHTTPTransport = true
+			}
+			if isHTTPTransport && httpTransportDialFields[sel.Obj().Name()] {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "cap_live_order_submit",
+					Msg:  fmt.Sprintf("module %s may not access net/http.Transport.%s without live_order_submit capability", u.modName, sel.Obj().Name()),
+				})
+			}
+			if (isTargetNamedOrDefinedStruct(owner, "net", "Dialer") || isTargetNamedOrDefinedStruct(owner, "crypto/tls", "Dialer")) && (sel.Obj().Name() == "Dial" || sel.Obj().Name() == "DialContext") {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "cap_live_order_submit",
+					Msg:  fmt.Sprintf("module %s may not access Dialer.%s without live_order_submit capability", u.modName, sel.Obj().Name()),
+				})
+			}
+		}
 		if !allowHoldoutRead {
 			if sym, banned := isHoldoutProtectedObj(sel.Obj(), enginePkgPath); banned {
 				out = append(out, Violation{
@@ -1570,6 +1791,22 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 		}
 	}
 	return out
+}
+
+func selectionOwner(sel *types.Selection) types.Type {
+	if sel == nil {
+		return nil
+	}
+	cur := sel.Recv()
+	idx := sel.Index()
+	for i := 0; i < len(idx)-1; i++ {
+		st, ok := derefUnalias(cur).Underlying().(*types.Struct)
+		if !ok || idx[i] >= st.NumFields() {
+			return nil
+		}
+		cur = st.Field(idx[i]).Type()
+	}
+	return derefUnalias(cur)
 }
 
 func isInterfaceSlot(t types.Type) bool {

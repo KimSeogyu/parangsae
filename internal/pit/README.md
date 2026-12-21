@@ -9,6 +9,7 @@
   - `[pit.go:ErrFutureLeak]` — exported sentinel error for future observation leak detection.
   - `[pit.go:ErrEmptyRceptNo]` — returned when a `DisclosureRecord` has an empty `RceptNo`.
   - `[pit.go:ErrSupersedesCycle]` — returned on duplicate `RceptNo`, self-loop, or `k`-cycle in `Supersedes`.
+  - `[pit.go:ErrInvalidSplitRatio]` — returned by `AdjustSharesForSplits` when an applicable split has `Num <= 0` or `Den <= 0`.
 - Causal Disclosure Resolution:
   - `[pit.go:DisclosureRecord]` — `struct { RceptNo, Supersedes, StockCode, ReportName string; EventTs timeline.EventTs; AvailableTs timeline.AvailableTs; Payload any }`.
   - `[pit.go:DisclosureIndex]`, `[pit.go:NewDisclosureIndex]`, `[pit.go:DisclosureIndex.Add]`, `[pit.go:DisclosureIndex.Active]`, `[pit.go:DisclosureIndex.HasRcept]` — incremental point-in-time disclosure index maintaining active (non-superseded) filings in ascending `(AvailableTs.Micros(), RceptNo)` order with zero per-step sorting.
@@ -32,10 +33,10 @@
   3. `RawLow > RawOpen || RawLow > RawClose || RawOpen > RawHigh || RawClose > RawHigh` -> `[pit.go:HygieneInvalidOHLC]`
   4. `bar.IsHalted || bar.Volume.IsZero()` -> `[pit.go:HygieneHalted]`
   5. `!bar.VerifiedRaw` -> `[pit.go:HygieneUnverifiedRaw]`
-  6. For `MarketKRXKOSPI` / `MarketKRXKOSDAQ`: any of the four OHLC prices failing `instrument.IsOnKRXTickGrid(px, bar.Market, bar.Date)` -> `[pit.go:HygieneTickGridDistorted]`; when 4-price flat (`RawOpen == RawHigh == RawLow == RawClose`), `PrevClose.IsZero()` -> `[pit.go:HygieneMissingPrevClose]`, `isBuy` positive floored gain `>= KRXPriceLimitBps(Date) - 100` -> `[pit.go:HygieneLimitUpLock]`, and `!isBuy` positive floored loss `>= KRXPriceLimitBps(Date) - 100` -> `[pit.go:HygieneLimitDownLock]`
+  6. For `MarketKRXKOSPI` / `MarketKRXKOSDAQ`: any of the four OHLC prices failing `instrument.IsOnKRXTickGrid(px, bar.Market, bar.Date)` -> `[pit.go:HygieneTickGridDistorted]`; when 4-price flat (`RawOpen == RawHigh == RawLow == RawClose`), `PrevClose.IsZero()` -> `[pit.go:HygieneMissingPrevClose]`, `isBuy` positive gain returning `fixed.ErrOverflow` or floored gain `>= KRXPriceLimitBps(Date) - 100` -> `[pit.go:HygieneLimitUpLock]`, and `!isBuy` positive loss returning `fixed.ErrOverflow` or floored loss `>= KRXPriceLimitBps(Date) - 100` -> `[pit.go:HygieneLimitDownLock]`
   7. Otherwise `[pit.go:HygieneOK]`.
 - Same-day SEC amendment tie-breaking: `[pit.go:SelectLatestSECPIT]` ignores filings with `FiledDate.After(asOf)`, prefers strictly later `FiledDate` per `(StartDate, EndDate)` period, and breaks equal-`FiledDate` ties by `/A` suffix priority on `Form` (case-insensitive, trimmed), then `f.Accn > cur.Accn` when both are non-empty, then later slice index.
-- Half-open split window & yield bounds: `[pit.go:AdjustSharesForSplits]` applies only splits in `(sharesEnd, asOf]` via `fixed.MulDivFloor`; `[pit.go:CheckYieldSanity]` wraps `ErrExtremeYield` outside `[0, maxYieldBps]`.
+- Half-open split window & yield bounds: `[pit.go:AdjustSharesForSplits]` applies only splits in `(sharesEnd, asOf]`, rejects `Num <= 0 || Den <= 0` with `ErrInvalidSplitRatio`, and scales via `fixed.MulDivFloor`; `[pit.go:CheckYieldSanity]` wraps `ErrExtremeYield` outside `[0, maxYieldBps]`.
 
 ## Side Effects
 - No filesystem, network, process, environment, or global state side effects. `[pit.go:DisclosureIndex.Add]` mutates only the receiver `DisclosureIndex` in memory; all other functions are pure deterministic computations returning fresh slices.

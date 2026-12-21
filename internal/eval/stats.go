@@ -279,22 +279,28 @@ func HHI(weights []float64) float64 {
 	if !allFinite(weights) {
 		return 0
 	}
-	sumPos := 0.0
+	maxPos := 0.0
 	for _, w := range weights {
-		if w > 0 {
-			sumPos += w
+		if w > maxPos {
+			maxPos = w
 		}
 	}
-	if !isFinite(sumPos) || sumPos <= 0 {
+	if maxPos <= 0 {
 		return 0
 	}
-	h := 0.0
+	sumU := 0.0
+	sumU2 := 0.0
 	for _, w := range weights {
 		if w > 0 {
-			p := w / sumPos
-			h += p * p
+			u := w / maxPos
+			sumU += u
+			sumU2 += u * u
 		}
 	}
+	if !isFinite(sumU) || !isFinite(sumU2) || sumU <= 0 {
+		return 0
+	}
+	h := sumU2 / (sumU * sumU)
 	if !isFinite(h) {
 		return 0
 	}
@@ -381,6 +387,16 @@ func NormInvCDF(p float64) float64 {
 	return -(((((c[0]*q+c[1])*q+c[2])*q+c[3])*q+c[4])*q + c[5]) / ((((d[0]*q+d[1])*q+d[2])*q+d[3])*q + 1.0)
 }
 
+func psrBoundary(srBar, srBenchmark float64) float64 {
+	if srBar > srBenchmark {
+		return 1.0
+	}
+	if srBar == srBenchmark {
+		return 0.5
+	}
+	return 0.0
+}
+
 func PSR(srBar, srBenchmark, skew, kurt float64, n int) float64 {
 	if n <= 1 || !isFinite(srBar) || !isFinite(srBenchmark) || !isFinite(skew) || !isFinite(kurt) {
 		return 0
@@ -389,24 +405,23 @@ func PSR(srBar, srBenchmark, skew, kurt float64, n int) float64 {
 		return 0
 	}
 	denomSq := 1.0 - skew*srBar + ((kurt-1.0)/4.0)*srBar*srBar
-	if !isFinite(denomSq) || denomSq <= 1e-18 {
-		if srBar > srBenchmark {
-			return 1.0
+	var z float64
+	if isFinite(denomSq) {
+		if denomSq <= 1e-18 {
+			return psrBoundary(srBar, srBenchmark)
 		}
-		if srBar == srBenchmark {
-			return 0.5
+		z = (srBar - srBenchmark) * math.Sqrt(float64(n-1)) / math.Sqrt(denomSq)
+	} else {
+		s := math.Abs(srBar)
+		inv := 1.0 / srBar
+		scaledVar := inv*inv - skew*inv + (kurt-1.0)/4.0
+		if !isFinite(scaledVar) || scaledVar <= 0 {
+			return psrBoundary(srBar, srBenchmark)
 		}
-		return 0.0
+		z = ((srBar/s - srBenchmark/s) / math.Sqrt(scaledVar)) * math.Sqrt(float64(n-1))
 	}
-	z := (srBar - srBenchmark) * math.Sqrt(float64(n-1)) / math.Sqrt(denomSq)
 	if !isFinite(z) {
-		if srBar > srBenchmark {
-			return 1.0
-		}
-		if srBar == srBenchmark {
-			return 0.5
-		}
-		return 0.0
+		return psrBoundary(srBar, srBenchmark)
 	}
 	return NormCDF(z)
 }

@@ -445,3 +445,57 @@ func TestKRXExRightsBasePriceAndTradeSellTaxBps(t *testing.T) {
 		t.Fatalf("MarketUS trade tax = %d, want 0", got)
 	}
 }
+
+func TestSellTaxBpsForMarketPreventsUSZeroOverrideBypassOnKRX(t *testing.T) {
+	zeroBps := fixed.NewBps(0)
+	negBps := fixed.NewBps(-5)
+	posOverride := fixed.NewBps(12)
+	d2026 := timeline.MakeDate(2026, time.May, 4)
+
+	usZero := CostSchedule{
+		Explicit:        true,
+		Market:          MarketUS,
+		BuyFeeBps:       fixed.NewBps(1),
+		SellTaxOverride: &zeroBps,
+	}
+	if err := usZero.Validate(); err != nil {
+		t.Fatalf("expected US zero override schedule to validate, got %v", err)
+	}
+	if got := usZero.SellTaxBpsForMarket(MarketKRXKOSPI, d2026).Int64(); got != 20 {
+		t.Fatalf("US zero override on KOSPI 2026-05-04 = %d bps, want 20 bps", got)
+	}
+	if got := usZero.SellTaxBpsForMarket(MarketKRXKOSDAQ, timeline.MakeDate(2025, time.May, 1)).Int64(); got != 15 {
+		t.Fatalf("US zero override on KOSDAQ 2025-05-01 = %d bps, want 15 bps", got)
+	}
+	if got := usZero.SellTaxBpsForMarket(MarketUS, d2026).Int64(); got != 0 {
+		t.Fatalf("US zero override on US = %d bps, want 0 bps", got)
+	}
+
+	scaled, err := usZero.Scaled(2)
+	if err != nil {
+		t.Fatalf("Scaled(2) failed: %v", err)
+	}
+	if got := scaled.SellTaxBpsForMarket(MarketKRXKOSPI, d2026).Int64(); got != 20 {
+		t.Fatalf("Scaled US zero override on KOSPI 2026-05-04 = %d bps, want 20 bps", got)
+	}
+
+	usNeg := CostSchedule{
+		Explicit:        true,
+		Market:          MarketUS,
+		BuyFeeBps:       fixed.NewBps(1),
+		SellTaxOverride: &negBps,
+	}
+	if got := usNeg.SellTaxBpsForMarket(MarketKRXKOSPI, d2026).Int64(); got != 20 {
+		t.Fatalf("US negative override on KOSPI 2026-05-04 = %d bps, want 20 bps", got)
+	}
+
+	usPos := CostSchedule{
+		Explicit:        true,
+		Market:          MarketUS,
+		BuyFeeBps:       fixed.NewBps(1),
+		SellTaxOverride: &posOverride,
+	}
+	if got := usPos.SellTaxBpsForMarket(MarketKRXKOSPI, d2026).Int64(); got != 12 {
+		t.Fatalf("positive override on KOSPI = %d bps, want 12 bps", got)
+	}
+}

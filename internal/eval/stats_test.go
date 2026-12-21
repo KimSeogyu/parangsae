@@ -347,3 +347,35 @@ func TestWipeoutDailyExcessReturnsPSRCliffScaleInvarianceAndNegativeMaxDD(t *tes
 		t.Fatalf("MaxDrawdown([1e308, -1e308]) = (%v, %v), want (1.0, nil)", dd, err)
 	}
 }
+
+func TestPSROverflowScalingAndHHIOverflow(t *testing.T) {
+	p1 := PSR(1e200, 0.999999e200, 0, 5, 10)
+	if math.Abs(p1-0.5000011968) > 1e-6 {
+		t.Fatalf("PSR(1e200, 0.999999e200, 0, 5, 10) = %.10f, want ~0.500001", p1)
+	}
+	p2 := PSR(1e160, 0, 0, 1000001, 2)
+	if math.Abs(p2-0.50079788) > 1e-6 {
+		t.Fatalf("PSR(1e160, 0, 0, 1000001, 2) = %.10f, want ~0.500798", p2)
+	}
+	pNeg := PSR(-1e200, -0.999999e200, 0, 5, 10)
+	if math.Abs(pNeg-0.4999988032) > 1e-6 {
+		t.Fatalf("PSR(-1e200, -0.999999e200, 0, 5, 10) = %.10f, want ~0.499999", pNeg)
+	}
+	if got := PSR(1e200, 1e200, 0, 1, 10); got != 0.5 {
+		t.Fatalf("PSR(1e200, 1e200, 0, 1, 10) = %v, want 0.5", got)
+	}
+	pTinyKurt := PSR(1e200, 0.999999999999e200, 0, math.Nextafter(1.0, 2.0), 2)
+	wantTinyKurt := NormCDF(1e-12 / math.Sqrt((math.Nextafter(1.0, 2.0)-1.0)/4.0))
+	if math.Abs(pTinyKurt-wantTinyKurt) > 1e-6 {
+		t.Fatalf("PSR(1e200, 0.999999999999e200, 0, nextafter(1,2), 2) = %.10f, want %.10f", pTinyKurt, wantTinyKurt)
+	}
+	if got := PSR(1e200, 0.999999999999e200, 0, 1.0+1e-20, 2); got != 1.0 {
+		t.Fatalf("PSR with float64-rounded kurt=1+1e-20==1.0 got %v, want 1.0", got)
+	}
+	if got := HHI([]float64{1e308, 1e308}); math.Abs(got-0.5) > 1e-12 {
+		t.Fatalf("HHI([1e308, 1e308]) = %.12f, want 0.5", got)
+	}
+	if got := HHI([]float64{0, -1e308}); got != 0 {
+		t.Fatalf("HHI([0, -1e308]) = %v, want 0", got)
+	}
+}

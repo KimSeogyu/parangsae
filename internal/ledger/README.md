@@ -20,7 +20,7 @@
   - `[ledger.go:Position]` — `struct { Symbol string; Qty fixed.Qty; Lots []TaxLot; CostBasisTicks int64 }`.
   - `[ledger.go:PendingSettlement]` — `struct { SettleDate timeline.Date; Amount fixed.Cash; Tag string }`.
   - `[ledger.go:FillEvent]` — `struct { Date, SettleDate timeline.Date; Symbol string; Side Side; Qty fixed.Qty; Price fixed.Price; Fee, Tax fixed.Notional }`.
-  - `[ledger.go:CorpAction]` — `struct { Date timeline.Date; Symbol string; Kind CorpActionKind; Num, Den int64; CashPerShare fixed.Price; EntitlementSymbol string }`.
+  - `[ledger.go:CorpAction]` — `struct { Date timeline.Date; Symbol string; Market instrument.Market `json:"market,omitempty"`; Kind CorpActionKind; Num, Den int64; CashPerShare fixed.Price; EntitlementSymbol string }` (zero `Market` omits JSON key and defaults to KRX semantics).
   - `[ledger.go:Ledger]` — `struct { InitialCash, Cash fixed.Cash; Pending []PendingSettlement; Positions map[string]*Position; RealizedPnL, FeesPaid, TaxesPaid, InterestEarned, DividendsEarned fixed.Cash; Accounting LotAccounting }`.
 - Constructors & Operations:
   - `[ledger.go:New]` — initializes a `*Ledger` with `InitialCash = Cash = initialCash`, empty `Positions`, and `Accounting` (defaulting `0` to `AccountingFIFO`).

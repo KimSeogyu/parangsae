@@ -915,3 +915,61 @@ func TestAstraR301RecordTrialConcurrentAndStreamDigestSeal(t *testing.T) {
 		t.Fatalf("distinct StrategyName on shared HoldoutStreamSHA256 must succeed with seq=2, got seq=%d err=%v", seq, err)
 	}
 }
+
+func TestComputeFreezeManifestPOSIXSymlinkDotDotResolution(t *testing.T) {
+	outer := t.TempDir()
+	repoRoot := filepath.Join(outer, "repo")
+	outsideSub := filepath.Join(outer, "outside", "sub")
+	outsideFile := filepath.Join(outer, "outside", "a.go")
+
+	preregP := filepath.Join(repoRoot, "prereg.json")
+	ledgerP := filepath.Join(repoRoot, "ledger.jsonl")
+	snapP := filepath.Join(repoRoot, "snap.json")
+	decoySecret := filepath.Join(repoRoot, "secret.txt")
+	realSecret := filepath.Join(repoRoot, "deep", "secret.txt")
+	deepDir := filepath.Join(repoRoot, "deep", "dir")
+
+	if err := os.MkdirAll(deepDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for p, content := range map[string]string{
+		preregP:     "{}\n",
+		ledgerP:     "{}\n",
+		snapP:       "{}\n",
+		decoySecret: "decoy\n",
+		realSecret:  "real-deep-secret\n",
+		outsideFile: "package outside\n",
+	} {
+		if err := WriteFileAtomic(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.Symlink(filepath.Join("deep", "dir"), filepath.Join(repoRoot, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("sub/../secret.txt", filepath.Join(repoRoot, "link")); err != nil {
+		t.Fatal(err)
+	}
+	mf, err := ComputeFreezeManifest(repoRoot, preregP, ledgerP, snapP, []string{"link"})
+	if err != nil {
+		t.Fatalf("ComputeFreezeManifest(link) failed: %v", err)
+	}
+	wantHash := SHA256Bytes([]byte("real-deep-secret\n"))
+	if got := mf.SourceHashes["link"]; got != wantHash {
+		t.Fatalf("link hash = %s, want deep/secret.txt hash %s (decoy=%s)", got, wantHash, SHA256Bytes([]byte("decoy\n")))
+	}
+
+	if err := os.Symlink(outsideSub, filepath.Join(repoRoot, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("escape/../a.go", filepath.Join(repoRoot, "escapelink")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ComputeFreezeManifest(repoRoot, preregP, ledgerP, snapP, []string{"escapelink"}); !errors.Is(err, ErrPathOutsideRoot) {
+		t.Fatalf("escapelink expected ErrPathOutsideRoot, got %v", err)
+	}
+}

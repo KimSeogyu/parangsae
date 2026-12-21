@@ -82,20 +82,24 @@ var (
 	reAllotCellTok       = regexp.MustCompile(`(-|[0-9]+(?:\.[0-9]+)?)\s*주?`)
 	reDiscount           = regexp.MustCompile(`할\s*인\s*율(?:\s*\(\s*주\s*[0-9]*\s*\)|\s*\([^)]{0,20}\))*\s*[:|]?\s*([0-9]+(?:\.[0-9]+)?)\s*%`)
 
-	reRightsAmendBefore = regexp.MustCompile(`정\s*정\s*전`)
-	reRightsAmendAfter  = regexp.MustCompile(`정\s*정\s*후`)
-	reRightsVertBefore  = regexp.MustCompile(`^[\s\-•·\[({\x{3010}]*정\s*정\s*전(?:[\])}\x{3011}\s:|]|$)`)
-	reRightsVertAfter   = regexp.MustCompile(`^([\s\-•·\[({\x{3010}]*정\s*정\s*후[\])}\x{3011}\s:|]*)`)
-	reRightsRomanHdr    = regexp.MustCompile(`^\s*(?:I|II|III|IV|V|Ⅰ|Ⅱ|Ⅲ|Ⅳ|Ⅴ)\s*[.\)]\s*\S`)
-	reRightsBracketHdr  = regexp.MustCompile(`^\s*(?:【|\[\s*본\s*문\s*\])`)
-	reRightsStandalone  = regexp.MustCompile(`^\s*주\s*요\s*사\s*항\s*보\s*고\s*서(?:\s*\([^)]*\))?\s*$`)
-	reRightsBodyItem1   = regexp.MustCompile(`^\s*1\s*[.\)]\s*신\s*주\s*의\s*(?:종\s*류\s*와\s*)?수\s*$`)
-	reRightsItemNum     = regexp.MustCompile(`^\s*([0-9]{1,2})\s*[.\)]`)
-	reRightsTabOrSpace  = regexp.MustCompile(`(?:\t+|\s{2,})`)
-	reRightsCmpRowLabel = regexp.MustCompile(`^(?:[0-9]{1,2}\s*[.\)]\s*|[가-하]\s*[.\)]\s*)?(?:신\s*주\s*의\s*(?:종\s*류\s*와\s*)?수|증\s*자\s*방\s*식|확\s*정\s*(?:신\s*주\s*)?발\s*행\s*가\s*액|예\s*정\s*(?:신\s*주\s*)?발\s*행\s*가\s*액|신\s*주\s*예\s*정\s*발\s*행\s*가\s*액|신\s*주\s*발\s*행\s*가\s*액|1\s*주\s*당\s*발\s*행\s*가\s*액|신\s*주\s*배\s*정\s*기\s*준\s*일|1\s*주\s*당\s*신\s*주\s*배\s*정\s*주\s*식\s*수|할\s*인\s*율)(?:\s*\([^)]{0,20}\))*`)
-	reRightsSingleYMD   = regexp.MustCompile(`(?:` + rightsYmdPat + `|미\s*확\s*정|미\s*정|해\s*당\s*사\s*항\s*없\s*음|해\s*당\s*없\s*음|없\s*음|-)`)
-	reRightsCmpValueTok = regexp.MustCompile(`(?:미\s*확\s*정|미\s*정|해\s*당\s*사\s*항\s*없\s*음|해\s*당\s*없\s*음|없\s*음|-|[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+(?:\.[0-9]+)?)\s*\)?\s*(?:원|주|%)?`)
-	reLeadingPriceClass = regexp.MustCompile(`^(?:[\s:|·•-]|\(\s*주\s*[0-9]*\s*\)|\[\s*주\s*[0-9]*\s*\]|\(\s*(?:단\s*위\s*[:\s]\s*)?원\s*\)|기\s*명\s*식|무\s*기\s*명\s*식|보\s*통\s*주(?:식)?|(?:기\s*타|종\s*류|우\s*선)\s*주(?:식)?)+`)
+	reRightsAmendBefore    = regexp.MustCompile(`정\s*정\s*전`)
+	reRightsAmendAfter     = regexp.MustCompile(`정\s*정\s*후`)
+	reRightsVertBefore     = regexp.MustCompile(`^[\s\-•·\[({\x{3010}]*정\s*정\s*전(?:[\])}\x{3011}\s:|]|$)`)
+	reRightsVertAfter      = regexp.MustCompile(`^([\s\-•·\[({\x{3010}]*정\s*정\s*후[\])}\x{3011}\s:|]*)`)
+	reRightsRomanHdr       = regexp.MustCompile(`^\s*(?:I|II|III|IV|V|Ⅰ|Ⅱ|Ⅲ|Ⅳ|Ⅴ)\s*[.\)]\s*\S`)
+	reRightsBracketHdr     = regexp.MustCompile(`^\s*(?:【|\[\s*본\s*문\s*\])`)
+	reRightsStandalone     = regexp.MustCompile(`^\s*주\s*요\s*사\s*항\s*보\s*고\s*서(?:\s*\([^)]*\))?\s*$`)
+	reRightsBodyItem1      = regexp.MustCompile(`^\s*1\s*[.\)]\s*신\s*주\s*의\s*(?:종\s*류\s*와\s*)?수\s*$`)
+	reRightsItemNum        = regexp.MustCompile(`^\s*([0-9]{1,2})\s*[.\)]`)
+	reSecondPriceHeader    = regexp.MustCompile(`2\s*차\s*발\s*행\s*가\s*액`)
+	reFirstPriceHeader     = regexp.MustCompile(`1\s*차\s*발\s*행\s*가\s*액`)
+	reTieredPriceStop      = regexp.MustCompile(`[12]\s*차\s*발\s*행\s*가\s*액|` + rePlannedPriceStop.String())
+	reWsSkippedPriceColHdr = regexp.MustCompile(`액\s*면\s*가(?:\s*액)?|[12]\s*차\s*발\s*행\s*가\s*액`)
+	reRightsTabOrSpace     = regexp.MustCompile(`(?:\t+|\s{2,})`)
+	reRightsCmpRowLabel    = regexp.MustCompile(`^(?:[0-9]{1,2}\s*[.\)]\s*|[가-하]\s*[.\)]\s*)?(?:신\s*주\s*의\s*(?:종\s*류\s*와\s*)?수|증\s*자\s*방\s*식|확\s*정\s*(?:신\s*주\s*)?발\s*행\s*가\s*액|예\s*정\s*(?:신\s*주\s*)?발\s*행\s*가\s*액|신\s*주\s*예\s*정\s*발\s*행\s*가\s*액|신\s*주\s*발\s*행\s*가\s*액|1\s*주\s*당\s*발\s*행\s*가\s*액|신\s*주\s*배\s*정\s*기\s*준\s*일|1\s*주\s*당\s*신\s*주\s*배\s*정\s*주\s*식\s*수|할\s*인\s*율)(?:\s*\([^)]{0,20}\))*`)
+	reRightsSingleYMD      = regexp.MustCompile(`(?:` + rightsYmdPat + `|미\s*확\s*정|미\s*정|해\s*당\s*사\s*항\s*없\s*음|해\s*당\s*없\s*음|없\s*음|-)`)
+	reRightsCmpValueTok    = regexp.MustCompile(`(?:미\s*확\s*정|미\s*정|해\s*당\s*사\s*항\s*없\s*음|해\s*당\s*없\s*음|없\s*음|-|[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+(?:\.[0-9]+)?)\s*\)?\s*(?:원|주|%)?`)
+	reLeadingPriceClass    = regexp.MustCompile(`^(?:[\s:|·•-]|\(\s*주\s*[0-9]*\s*\)|\[\s*주\s*[0-9]*\s*\]|\(\s*(?:단\s*위\s*[:\s]\s*)?원\s*\)|기\s*명\s*식|무\s*기\s*명\s*식|보\s*통\s*주(?:식)?|(?:기\s*타|종\s*류|우\s*선)\s*주(?:식)?)+`)
 )
 
 type Parser struct{}
@@ -180,12 +184,51 @@ func ParseRightsDoc(rceptNo, rceptDt, stockCode, corpName, reportName, plainText
 	return doc, nil
 }
 
+var (
+	rightsWithdrawalPhrases = []string{
+		"유상증자 철회",
+		"유상증자철회",
+		"유상증자결정을 철회",
+		"유상증자 결정을 철회",
+		"유상증자를 철회",
+	}
+	rightsHypotheticalSuffixes = []string{"할수", "될수", "가능", "경우", "여부", "시에는"}
+)
+
 func hasRightsWithdrawalPhrase(txt string) bool {
-	return strings.Contains(txt, "유상증자 철회") ||
-		strings.Contains(txt, "유상증자철회") ||
-		strings.Contains(txt, "유상증자결정을 철회") ||
-		strings.Contains(txt, "유상증자 결정을 철회") ||
-		strings.Contains(txt, "유상증자를 철회")
+	for _, phrase := range rightsWithdrawalPhrases {
+		search := txt
+		for {
+			idx := strings.Index(search, phrase)
+			if idx < 0 {
+				break
+			}
+			search = search[idx+len(phrase):]
+			tail := stripInlineSpaces(sliceRunes(search, 12))
+			hypothetical := false
+			for _, suffix := range rightsHypotheticalSuffixes {
+				if strings.HasPrefix(tail, suffix) {
+					hypothetical = true
+					break
+				}
+			}
+			if !hypothetical {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func stripInlineSpaces(s string) string {
+	var sb strings.Builder
+	for _, r := range s {
+		if r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '\u00a0' || r == '\u3000' {
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
 }
 
 func parseRightsFields(rceptNo string, dt timeline.Date, stockCode, corpName, reportName string, isAmend, isWithdrawn bool, body string) RightsOfferingDoc {
@@ -201,7 +244,7 @@ func parseRightsFields(rceptNo string, dt timeline.Date, stockCode, corpName, re
 		IsWithdrawn: isWithdrawn,
 	}
 
-	newShares, tablePref := extractNewSharesAndPreferred(body)
+	newShares, tablePref := extractNewSharesAndPreferred(body, doc.IsPreferred)
 	doc.NewShares = newShares
 	if tablePref {
 		doc.IsPreferred = true
@@ -288,6 +331,7 @@ func splitRightsAmendmentSections(plainText string) (string, string) {
 		seenKeys := make(map[string]bool)
 		lastItemNum := 0
 		sawDataRow := false
+		inReason := false
 		bodyStartIdx := -1
 
 		for i := hdrIdx + 1; i < len(lines); i++ {
@@ -295,9 +339,22 @@ func splitRightsAmendmentSections(plainText string) (string, string) {
 			if trimmed == "" || isRightsPipeSeparatorRow(trimmed) {
 				continue
 			}
-			if reRightsBracketHdr.MatchString(trimmed) ||
+			if event.IsAmendmentReasonHeading(trimmed) {
+				inReason = true
+				continue
+			}
+			isBodyMarker := reRightsBracketHdr.MatchString(trimmed) ||
 				(!strings.Contains(trimmed, "|") && reRightsRomanHdr.MatchString(trimmed)) ||
-				(!strings.Contains(trimmed, "|") && reRightsStandalone.MatchString(trimmed)) {
+				(!strings.Contains(trimmed, "|") && reRightsStandalone.MatchString(trimmed))
+			if inReason {
+				if isBodyMarker || reRightsBodyItem1.MatchString(trimmed) ||
+					(strings.Contains(trimmed, "|") && isRightsMainPipeHeader(splitRightsPipeRow(trimmed))) {
+					bodyStartIdx = i
+					break
+				}
+				continue
+			}
+			if isBodyMarker {
 				bodyStartIdx = i
 				break
 			}
@@ -353,7 +410,20 @@ func splitRightsAmendmentSections(plainText string) (string, string) {
 			}
 			projected, ok := projectRightsSpaceComparisonRow(trimmed, afterSecond)
 			if !ok {
-				if sawDataRow && (key != "" || strings.Contains(trimmed, ":")) {
+				if next := event.NextAmendmentValueLine(lines, i); next >= 0 {
+					if folded, foldedOK := projectRightsSpaceComparisonRow(trimmed+" "+strings.TrimSpace(lines[next]), afterSecond); foldedOK {
+						projected, ok = folded, true
+						i = next
+					}
+				}
+			}
+			if !ok {
+				if key != "" && !strings.Contains(trimmed, ":") {
+					seenKeys[key] = true
+					sawDataRow = true
+					continue
+				}
+				if sawDataRow && strings.Contains(trimmed, ":") {
 					bodyStartIdx = i
 					break
 				}
@@ -587,11 +657,8 @@ func extractRightsItemNum(s string) int {
 
 func splitRightsPipeRow(line string) []string {
 	trimmed := strings.TrimSpace(line)
-	if strings.HasPrefix(trimmed, "|") {
-		trimmed = trimmed[1:]
-	}
-	if strings.HasSuffix(trimmed, "|") {
-		trimmed = trimmed[:len(trimmed)-1]
+	if len(trimmed) >= 2 && strings.HasPrefix(trimmed, "|") && strings.HasSuffix(trimmed, "|") {
+		trimmed = trimmed[1 : len(trimmed)-1]
 	}
 	raw := strings.Split(trimmed, "|")
 	cells := make([]string, len(raw))
@@ -644,7 +711,7 @@ func earliestMethodIn(s string) MethodKind {
 	return bestKind
 }
 
-func extractNewSharesAndPreferred(txt string) (fixed.Qty, bool) {
+func extractNewSharesAndPreferred(txt string, wantPreferred bool) (fixed.Qty, bool) {
 	for _, loc := range reNewSharesHeader.FindAllStringIndex(txt, -1) {
 		win := sliceRunes(txt[loc[1]:], 300)
 		if stop := reNewSharesStopBound.FindStringIndex(win); stop != nil {
@@ -667,6 +734,10 @@ func extractNewSharesAndPreferred(txt string) (fixed.Qty, bool) {
 				if v, err := parseCommaInt(m[2]); err == nil && v > 0 {
 					oVal = v
 				}
+			}
+			if wantPreferred && oVal > 0 {
+				q, _ := fixed.QtyFromInt(oVal)
+				return q, true
 			}
 			if cVal > 0 {
 				q, _ := fixed.QtyFromInt(cVal)
@@ -704,6 +775,10 @@ func extractNewSharesAndPreferred(txt string) (fixed.Qty, bool) {
 			}
 		}
 
+		if wantPreferred && otherVal > 0 {
+			q, _ := fixed.QtyFromInt(otherVal)
+			return q, true
+		}
 		if commonVal > 0 {
 			q, _ := fixed.QtyFromInt(commonVal)
 			return q, false
@@ -738,6 +813,11 @@ func extractIssuePrice(txt string, allowPreferredFallback bool) fixed.Price {
 	}
 	if px := extractPriceForHeader(txt, reConfirmedPriceHeader, reConfirmedPriceStop, allowPreferredFallback); !px.IsZero() {
 		return px
+	}
+	for _, tier := range []*regexp.Regexp{reSecondPriceHeader, reFirstPriceHeader} {
+		if px := extractPriceForHeader(txt, tier, reTieredPriceStop, allowPreferredFallback); !px.IsZero() {
+			return px
+		}
 	}
 	if !sidePlan.IsZero() {
 		return sidePlan
@@ -798,6 +878,23 @@ func isSideBySidePriceHeaderLine(line string) bool {
 		}
 	}
 	return true
+}
+
+func wsPriceColumnRanks(hdr string, confLoc, planLoc []int) [2]int {
+	targets := [2][]int{confLoc, planLoc}
+	var ranks [2]int
+	skipped := reWsSkippedPriceColHdr.FindAllStringIndex(hdr, -1)
+	for i, t := range targets {
+		for _, sk := range skipped {
+			if sk[0] < t[0] {
+				ranks[i]++
+			}
+		}
+		if targets[1-i][0] < t[0] {
+			ranks[i]++
+		}
+	}
+	return ranks
 }
 
 func extractSideBySideIssuePrice(txt string, allowPreferredFallback bool) (fixed.Price, fixed.Price) {
@@ -875,7 +972,6 @@ func extractSideBySideIssuePrice(txt string, allowPreferredFallback bool) (fixed
 
 		lc := reConfirmedPriceHeader.FindStringIndex(hdr)
 		lp := rePlannedPriceHeader.FindStringIndex(hdr)
-		confirmedFirst := lc[0] < lp[0]
 
 		var commonLine, otherLine, fallbackLine string
 		for j := i + 1; j < len(lines) && j <= i+6; j++ {
@@ -908,11 +1004,11 @@ func extractSideBySideIssuePrice(txt string, allowPreferredFallback bool) (fixed
 			if len(toks) < 2 {
 				return fixed.Price{}, fixed.Price{}
 			}
-			cTok, pTok := toks[0], toks[1]
-			if !confirmedFirst {
-				cTok, pTok = toks[1], toks[0]
+			ranks := wsPriceColumnRanks(hdr, lc, lp)
+			if ranks[0] >= len(toks) || ranks[1] >= len(toks) {
+				return fixed.Price{}, fixed.Price{}
 			}
-			return parseRightsPriceCell(cTok), parseRightsPriceCell(pTok)
+			return parseRightsPriceCell(toks[ranks[0]]), parseRightsPriceCell(toks[ranks[1]])
 		}
 
 		var confPx, planPx fixed.Price

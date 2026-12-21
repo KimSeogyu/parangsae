@@ -784,6 +784,20 @@ func splitPathSegments(rel string) []string {
 	return strings.Split(clean, string(filepath.Separator))
 }
 
+func splitRawPathSegments(p string) []string {
+	if p == "" {
+		return nil
+	}
+	parts := strings.Split(p, string(filepath.Separator))
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
 func evalExistingPrefix(absPath string) (string, error) {
 	cur := filepath.Clean(absPath)
 	var tail []string
@@ -852,21 +866,24 @@ func resolveContainedSourcePath(realRoot, relFromRoot string) (string, string, e
 		if err != nil {
 			return "", "", err
 		}
-		var cand string
 		if filepath.IsAbs(target) {
-			cand, err = evalExistingPrefix(target)
+			cand, err := evalExistingPrefix(target)
 			if err != nil {
 				return "", "", err
 			}
-		} else {
-			cand = filepath.Join(cur, target)
+			candRel, err := filepath.Rel(realRoot, cand)
+			if err != nil || isOutsideRel(candRel) {
+				return "", "", ErrPathOutsideRoot
+			}
+			cur = realRoot
+			queue = append(splitPathSegments(candRel), queue...)
+			continue
 		}
-		candRel, err := filepath.Rel(realRoot, cand)
-		if err != nil || isOutsideRel(candRel) {
-			return "", "", ErrPathOutsideRoot
-		}
-		cur = realRoot
-		queue = append(splitPathSegments(candRel), queue...)
+		targetSegs := splitRawPathSegments(target)
+		nextQueue := make([]string, 0, len(targetSegs)+len(queue))
+		nextQueue = append(nextQueue, targetSegs...)
+		nextQueue = append(nextQueue, queue...)
+		queue = nextQueue
 	}
 	realRel, err := filepath.Rel(realRoot, cur)
 	if err != nil || isOutsideRel(realRel) {

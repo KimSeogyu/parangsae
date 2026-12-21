@@ -331,7 +331,7 @@ func TestSpoofedHeaderZipBombRejectionAndSinglePassNormalizeXML(t *testing.T) {
 
 	xmlDoc := []byte(`<TABLE><TR><TH>신주의 종류와 수</TH></TR><TR><TD>보통주식 (주)</TD><TD>5,000,000</TD></TR><TR><TE>발행가액</TE><TU>6,850&nbsp;원</TU></TR></TABLE><P>A&amp;B&cr;C&lt;TAG&gt;&quot;D&quot;<BR/>E</P>`)
 	got := NormalizeXMLToText(xmlDoc)
-	want := "신주의 종류와 수\n보통주식 (주) 5,000,000\n발행가액 6,850 원\nA&B\nC<TAG>\"D\"\nE"
+	want := "신주의 종류와 수\n보통주식 (주) | 5,000,000\n발행가액 | 6,850 원\nA&B\nC<TAG>\"D\"\nE"
 	if got != want {
 		t.Fatalf("NormalizeXMLToText mismatch:\ngot:  %q\nwant: %q", got, want)
 	}
@@ -860,9 +860,10 @@ func TestCorpActionWithdrawalTombstonesPostponedDedupAndStockSplits(t *testing.T
 				{"rcept_no":"20240805000200","ic_mthn":"주주배정후 실권주 일반공모","nstk_ostk_cnt":"5,000,000","bfic_tisstk_ostk":"12,000,000","nstk_asstd":"2024-09-25","dfn_issu_prc_ostk":"6,500","bddd":"20240805"}
 			]}`))
 		case "/api/list.json":
-			_, _ = w.Write([]byte(`{"status":"000","message":"정상","page_no":1,"total_page":1,"total_count":2,"list":[
+			_, _ = w.Write([]byte(`{"status":"000","message":"정상","page_no":1,"total_page":1,"total_count":3,"list":[
 				{"corp_code":"00126380","stock_code":"005930","report_nm":"주요사항보고서(주식분할결정)","rcept_no":"20240315000100","rcept_dt":"20240315"},
-				{"corp_code":"00126380","stock_code":"005930","report_nm":"[기재정정]주요사항보고서(주식분할결정)","rcept_no":"20240401000200","rcept_dt":"20240401"}
+				{"corp_code":"00126380","stock_code":"005930","report_nm":"[기재정정]주요사항보고서(주식분할결정)","rcept_no":"20240401000200","rcept_dt":"20240401"},
+				{"corp_code":"00126380","stock_code":"005930","report_nm":"[기재정정]주요사항보고서(유상증자결정)","rcept_no":"20240805000200","rcept_dt":"20240805"}
 			]}`))
 		case "/api/document.xml":
 			switch r.URL.Query().Get("rcept_no") {

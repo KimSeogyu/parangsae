@@ -1247,6 +1247,17 @@ func judgeRealEdgeAndFragility(stream *timeline.Stream, factory func() engine.St
 		prop.Counterexample = fmt.Sprintf("+1 bar delay run error: %v", delayErr)
 		return prop, netExcess, rfEnd, finalEq
 	}
+	delayP2 := judgeAccountingAndFills(delayRes)
+	if !delayP2.Passed {
+		prop.Summary = "+1 bar entry delay run failed accounting/mark check"
+		prop.Counterexample = fmt.Sprintf("+1 bar delay P2 failed: %s (%s)", delayP2.Summary, delayP2.Counterexample)
+		return prop, netExcess, rfEnd, finalEq
+	}
+	if len(delayRes.Fills) == 0 {
+		prop.Summary = "+1 bar entry delay run executed zero fills"
+		prop.Counterexample = "+1 bar delay run has 0 fills"
+		return prop, netExcess, rfEnd, finalEq
+	}
 	delayRFEnd := computeRiskFreeEnd(delayCfg, delayRes.EquityCurve)
 	delayEq := finalEquityTicksOf(delayCfg, delayRes.EquityCurve)
 	delayExcess := delayEq - delayRFEnd
@@ -1264,6 +1275,17 @@ func judgeRealEdgeAndFragility(stream *timeline.Stream, factory func() engine.St
 	if costErr != nil {
 		prop.Summary = "2x friction stress run failed"
 		prop.Counterexample = fmt.Sprintf("2x cost run error: %v", costErr)
+		return prop, netExcess, rfEnd, finalEq
+	}
+	costP2 := judgeAccountingAndFills(costRes)
+	if !costP2.Passed {
+		prop.Summary = "2x friction stress run failed accounting/mark check"
+		prop.Counterexample = fmt.Sprintf("2x cost P2 failed: %s (%s)", costP2.Summary, costP2.Counterexample)
+		return prop, netExcess, rfEnd, finalEq
+	}
+	if len(costRes.Fills) == 0 {
+		prop.Summary = "2x friction stress run executed zero fills"
+		prop.Counterexample = "2x cost run has 0 fills"
 		return prop, netExcess, rfEnd, finalEq
 	}
 	costRFEnd := computeRiskFreeEnd(costCfg, costRes.EquityCurve)

@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
 	"math/rand"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"parangsae/internal/fixed"
+	"parangsae/internal/instrument"
 	"parangsae/internal/timeline"
 )
 
@@ -85,6 +87,30 @@ func TestLedgerConservationReverseSplitCashInLieuAndRollback(t *testing.T) {
 	}
 	if err := l.VerifyConservation(marks); err != nil {
 		t.Fatalf("conservation after rollback: %v", err)
+	}
+}
+
+func TestCorpActionMarketFieldJSONRoundTripAndOmitEmpty(t *testing.T) {
+	d := timeline.MakeDate(2026, time.May, 4)
+	defaultCA := CorpAction{Date: d, Symbol: "005930", Kind: CorpCashDividend}
+	rawDefault, err := json.Marshal(defaultCA)
+	if err != nil {
+		t.Fatalf("marshal default CorpAction: %v", err)
+	}
+	if strings.Contains(string(rawDefault), `"market"`) {
+		t.Fatalf("zero Market must omit market JSON field, got %s", rawDefault)
+	}
+	usCA := CorpAction{Date: d, Symbol: "AAPL", Market: instrument.MarketUS, Kind: CorpCashDividend}
+	rawUS, err := json.Marshal(usCA)
+	if err != nil {
+		t.Fatalf("marshal US CorpAction: %v", err)
+	}
+	var decoded CorpAction
+	if err := json.Unmarshal(rawUS, &decoded); err != nil {
+		t.Fatalf("unmarshal US CorpAction: %v", err)
+	}
+	if decoded.Market != instrument.MarketUS {
+		t.Fatalf("decoded.Market = %d, want MarketUS (%d)", decoded.Market, instrument.MarketUS)
 	}
 }
 
