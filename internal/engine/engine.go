@@ -84,6 +84,9 @@ func HoldoutCutoff(d timeline.Date) timeline.DecisionTime {
 }
 
 func BarOpenMicros(bar pit.MarketBar) timeline.UtcMicros {
+	if bar.BarStartUs > 0 {
+		return bar.BarStartUs
+	}
 	if bar.Market == instrument.MarketUS {
 		return bar.Date.USMarketOpenMicros()
 	}
@@ -549,6 +552,7 @@ type pendingOrder struct {
 	barsRemaining      int
 	missingBarSessions int
 	lastCheckedBarDate timeline.Date
+	lastGTCSessionDate timeline.Date
 	gtcBarsSeen        int
 }
 
@@ -636,7 +640,7 @@ func isKRXMarket(m instrument.Market) bool {
 }
 
 func isValidVerifiedCloseMark(bar pit.MarketBar) bool {
-	if !bar.VerifiedRaw || bar.IsDelisted || bar.IsHalted || bar.Volume.IsZero() {
+	if !bar.VerifiedRaw || bar.IsDelisted || bar.IsHalted || bar.IsVITriggered || bar.Volume.IsZero() {
 		return false
 	}
 	if bar.RawOpen.Ticks() <= 0 || bar.RawHigh.Ticks() <= 0 || bar.RawLow.Ticks() <= 0 || bar.RawClose.Ticks() <= 0 {
@@ -1275,7 +1279,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 				if hyg != pit.HygieneOK {
 					if (po.req.Type == execution.OrderLimit || po.req.Type == execution.OrderStop || po.req.Type == execution.OrderStopLimit) &&
 						po.req.TIF == execution.TIFGTC &&
-						(hyg == pit.HygieneHalted || hyg == pit.HygieneLimitUpLock || hyg == pit.HygieneLimitDownLock) {
+						(hyg == pit.HygieneHalted || hyg == pit.HygieneVIHalt || hyg == pit.HygieneLimitUpLock || hyg == pit.HygieneLimitDownLock) {
 						if isKRXMarket(bar.Market) {
 							if (po.req.Type == execution.OrderLimit || po.req.Type == execution.OrderStopLimit) &&
 								!instrument.IsOnKRXTickGrid(po.req.LimitPrice, bar.Market, bar.Date) {
@@ -1302,7 +1306,10 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 								continue
 							}
 						}
-						po.gtcBarsSeen++
+						if bar.Date.After(po.lastGTCSessionDate) {
+							po.lastGTCSessionDate = bar.Date
+							po.gtcBarsSeen++
+						}
 						if po.gtcBarsSeen >= MaxGTCSessions {
 							res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
 								DecisionTime:  dt,
@@ -1329,9 +1336,27 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					continue
 				}
 
+				if (po.req.TIF == execution.TIFMOO || po.req.TIF == execution.TIFMOC) && bar.Session != instrument.SessionRegular {
+					po.barsRemaining = 1
+					nextQueued = append(nextQueued, po)
+					continue
+				}
+
+				effSlipBps := cfg.Costs.SlippageBps
+				if bar.Session == instrument.SessionNXTPre || bar.Session == instrument.SessionNXTAfter {
+					sumSlip, slipErr := fixed.CheckedAdd(effSlipBps.Int64(), cfg.Costs.NXTSlippageExtraBps.Int64())
+					if slipErr != nil {
+						return nil, slipErr
+					}
+					effSlipBps = fixed.NewBps(sumSlip)
+				}
+
 				requeueGTC := func(notFilledReason string) {
 					if po.req.TIF == execution.TIFGTC {
-						po.gtcBarsSeen++
+						if bar.Date.After(po.lastGTCSessionDate) {
+							po.lastGTCSessionDate = bar.Date
+							po.gtcBarsSeen++
+						}
 						if po.gtcBarsSeen >= MaxGTCSessions {
 							res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
 								DecisionTime:  dt,
@@ -1384,14 +1409,14 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					}
 					if isBuy {
 						rawBase := minPrice(bar.RawOpen, po.req.LimitPrice)
-						slipped, slipErr := fixed.ApplySlippage(rawBase, cfg.Costs.SlippageBps, true)
+						slipped, slipErr := fixed.ApplySlippage(rawBase, effSlipBps, true)
 						if slipErr != nil {
 							return nil, slipErr
 						}
 						fillPrice = minPrice(slipped, po.req.LimitPrice)
 					} else {
 						rawBase := maxPrice(bar.RawOpen, po.req.LimitPrice)
-						slipped, slipErr := fixed.ApplySlippage(rawBase, cfg.Costs.SlippageBps, false)
+						slipped, slipErr := fixed.ApplySlippage(rawBase, effSlipBps, false)
 						if slipErr != nil {
 							return nil, slipErr
 						}
@@ -1422,7 +1447,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 						requeueGTC("stop_not_triggered")
 						continue
 					}
-					fillPrice, err = fixed.ApplySlippage(rawBase, cfg.Costs.SlippageBps, isBuy)
+					fillPrice, err = fixed.ApplySlippage(rawBase, effSlipBps, isBuy)
 					if err != nil {
 						return nil, err
 					}
@@ -1464,7 +1489,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 						requeueGTC("stop_limit_not_filled")
 						continue
 					}
-					slipped, slipErr := fixed.ApplySlippage(rawBase, cfg.Costs.SlippageBps, isBuy)
+					slipped, slipErr := fixed.ApplySlippage(rawBase, effSlipBps, isBuy)
 					if slipErr != nil {
 						return nil, slipErr
 					}
@@ -1478,7 +1503,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					if po.req.TIF == execution.TIFMOC {
 						basePx = bar.RawClose
 					}
-					fillPrice, err = fixed.ApplySlippage(basePx, cfg.Costs.SlippageBps, isBuy)
+					fillPrice, err = fixed.ApplySlippage(basePx, effSlipBps, isBuy)
 					if err != nil {
 						return nil, err
 					}

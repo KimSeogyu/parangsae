@@ -156,6 +156,7 @@ const (
 	HygieneMissingPrevClose
 	HygieneLimitUpLock
 	HygieneLimitDownLock
+	HygieneVIHalt
 )
 
 func (h BarHygiene) String() string {
@@ -180,24 +181,30 @@ func (h BarHygiene) String() string {
 		return "limit_up_lock"
 	case HygieneLimitDownLock:
 		return "limit_down_lock"
+	case HygieneVIHalt:
+		return "vi_halt"
 	default:
 		return "unknown"
 	}
 }
 
 type MarketBar struct {
-	Date        timeline.Date
-	Symbol      string
-	Market      instrument.Market
-	RawOpen     fixed.Price
-	RawHigh     fixed.Price
-	RawLow      fixed.Price
-	RawClose    fixed.Price
-	PrevClose   fixed.Price
-	Volume      fixed.Qty
-	IsHalted    bool
-	IsDelisted  bool
-	VerifiedRaw bool
+	Date          timeline.Date
+	Symbol        string
+	Market        instrument.Market
+	Interval      instrument.BarInterval
+	Session       instrument.Session
+	BarStartUs    timeline.UtcMicros
+	RawOpen       fixed.Price
+	RawHigh       fixed.Price
+	RawLow        fixed.Price
+	RawClose      fixed.Price
+	PrevClose     fixed.Price
+	Volume        fixed.Qty
+	IsHalted      bool
+	IsVITriggered bool
+	IsDelisted    bool
+	VerifiedRaw   bool
 }
 
 func CheckKRXBarHygiene(bar MarketBar, isBuy bool) BarHygiene {
@@ -215,6 +222,9 @@ func CheckKRXBarHygiene(bar MarketBar, isBuy bool) BarHygiene {
 	}
 	if bar.IsHalted || bar.Volume.IsZero() {
 		return HygieneHalted
+	}
+	if bar.IsVITriggered {
+		return HygieneVIHalt
 	}
 	if !bar.VerifiedRaw {
 		return HygieneUnverifiedRaw

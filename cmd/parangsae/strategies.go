@@ -48,6 +48,8 @@ func resolveStrategyFactory(name string) (func() engine.Strategy, error) {
 		return func() engine.Strategy { return &cbRefixStrat{holdDays: 20} }, nil
 	case "flow_smart_money":
 		return func() engine.Strategy { return &flowSmartMoneyStrat{streakDays: 3, exitSellDays: 2, holdDays: 10} }, nil
+	case "nxt_post_disclosure":
+		return func() engine.Strategy { return &nxtPostDisclosureStrat{maxGapBps: 600} }, nil
 	default:
 		return nil, fmt.Errorf("unknown strategy %q", name)
 	}
@@ -987,4 +989,61 @@ func matchedFlowSignStreak(ctx *engine.CausalContext, sym string, needDays int, 
 		}
 	}
 	return true
+}
+
+type nxtPostDisclosureStrat struct {
+	maxGapBps  int64
+	seenRcepts map[string]bool
+}
+
+func (s *nxtPostDisclosureStrat) Name() string { return "kr_nxt_post_disclosure_v1" }
+
+func (s *nxtPostDisclosureStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+	if s.seenRcepts == nil {
+		s.seenRcepts = make(map[string]bool)
+	}
+	today := ctx.Date()
+	remCash := ctx.Cash().Ticks()
+	var orders []execution.OrderRequest
+	for _, disc := range ctx.ActiveDisclosures() {
+		doc, ok := disc.Payload.(buyback.Doc)
+		if !ok || doc.StockCode == "" || doc.Action != buyback.ActionAcquire || s.seenRcepts[doc.RceptNo] {
+			continue
+		}
+		bar, hasBar := ctx.LatestBar(doc.StockCode)
+		if !hasBar || !bar.VerifiedRaw || bar.IsVITriggered || bar.RawClose.Ticks() <= 0 {
+			continue
+		}
+		if bar.Session != instrument.SessionNXTPre && bar.Session != instrument.SessionNXTAfter {
+			continue
+		}
+		if bar.PrevClose.Ticks() > 0 {
+			gap, okGap := clampedReturnBps(bar.RawClose, bar.PrevClose)
+			if okGap && gap >= s.maxGapBps {
+				continue
+			}
+		}
+		if !ctx.PositionQty(doc.StockCode).IsZero() || ctx.HasPendingOrder(doc.StockCode) {
+			continue
+		}
+		qty, reserved, ok := sizeFiveSlotEntry(remCash, bar.RawClose)
+		if !ok {
+			continue
+		}
+		remCash -= reserved
+		s.seenRcepts[doc.RceptNo] = true
+		orders = append(orders, execution.OrderRequest{
+			ClientOrderID: fmt.Sprintf("nxt-buy:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros()),
+			Symbol:        doc.StockCode,
+			Market:        resolveBarMarket(bar),
+			Side:          ledger.SideBuy,
+			Type:          execution.OrderLimit,
+			TIF:           execution.TIFGTC,
+			LimitPrice:    bar.RawClose,
+			Qty:           qty,
+			ExpectedPrice: bar.RawClose,
+			Date:          today,
+		})
+	}
+	return orders, nil
 }

@@ -2259,3 +2259,73 @@ func TestWave2FundamentalAndSeriesCausalContextAndHoldoutBoundary(t *testing.T) 
 		t.Fatalf("mismatched AvailableTs expected ErrInvalidFactPayload, got %v", err)
 	}
 }
+
+func TestWave8IntradayNXTSessionVIHaltAndSlippage(t *testing.T) {
+	d := timeline.MakeDate(2026, time.April, 1)
+	p := func(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
+	q := func(v int64) fixed.Qty { x, _ := fixed.QtyFromInt(v); return x }
+
+	pre1 := instrument.NXTPreOpenMicros(d)
+	pre2 := pre1 + 60_000_000
+	after1 := instrument.NXTAfterOpenMicros(d)
+	after2 := after1 + 60_000_000
+
+	mkBar := func(seq uint64, startUs, avUs timeline.UtcMicros, sess instrument.Session, o, h, l, c int64, vi bool) timeline.Fact {
+		return timeline.Fact{
+			TS:  timeline.Timestamps{Event: timeline.NewEventTs(avUs), Available: timeline.NewAvailableTs(avUs)},
+			Seq: seq, Symbol: "005930", Kind: timeline.FactBar,
+			Payload: pit.MarketBar{
+				Date: d, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
+				Interval: instrument.Interval1M, Session: sess, BarStartUs: startUs,
+				RawOpen: p(o), RawHigh: p(h), RawLow: p(l), RawClose: p(c), PrevClose: p(70_000),
+				Volume: q(10_000), IsVITriggered: vi, VerifiedRaw: true,
+			},
+		}
+	}
+	stream, err := timeline.NewStream([]timeline.Fact{
+		mkBar(1, pre1, pre1+30_000_000, instrument.SessionNXTPre, 70_000, 70_200, 69_900, 70_100, false),
+		mkBar(2, pre2, pre2+30_000_000, instrument.SessionNXTPre, 70_100, 70_300, 70_000, 70_200, true),
+		mkBar(3, after1, after1+30_000_000, instrument.SessionNXTAfter, 70_200, 70_400, 70_100, 70_300, false),
+		mkBar(4, after2, after2+30_000_000, instrument.SessionNXTAfter, 70_300, 70_500, 70_200, 70_400, false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initCash, _ := fixed.CashFromInt(10_000_000)
+	costs := instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI)
+	costs.SlippageBps = fixed.NewBps(10)
+	costs.NXTSlippageExtraBps = fixed.NewBps(40)
+	scaled, err := costs.Scaled(2)
+	if err != nil || scaled.NXTSlippageExtraBps.Int64() != 80 {
+		t.Fatalf("expected scaled NXTSlippageExtraBps=80, got %+v err=%v", scaled, err)
+	}
+
+	step := 0
+	strat := &funcStrat{
+		name: "nxt_vi_test",
+		fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+			step++
+			if step == 1 {
+				return []execution.OrderRequest{
+					{ClientOrderID: "gtc-vi", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderLimit, TIF: execution.TIFGTC, Qty: q(5), LimitPrice: p(72_000)},
+					{ClientOrderID: "moc-skip", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, TIF: execution.TIFMOC, Qty: q(5)},
+				}, nil
+			}
+			return nil, nil
+		},
+	}
+	res, err := Run(stream, strat, RunConfig{Mode: execution.ModeBacktest, InitialCash: initCash, Costs: costs, FillDelayBars: 1})
+	if err != nil || res.ConservationErr != nil {
+		t.Fatalf("wave8 run err=%v cons=%v", err, res.ConservationErr)
+	}
+	if len(res.Fills) != 1 || res.Fills[0].Qty != q(5) {
+		t.Fatalf("expected 1 GTC fill surviving VI halt onto NXT_AFTER (MOC skipped), got %+v", res.Fills)
+	}
+	wantSlip, _ := fixed.ApplySlippage(p(70_200), fixed.NewBps(50), true)
+	if res.Fills[0].Price != wantSlip {
+		t.Fatalf("expected NXT extra slippage fill %d, got %d", wantSlip.Ticks(), res.Fills[0].Price.Ticks())
+	}
+	if !instrument.CheckKRXVITrigger(p(70_000), p(71_500), fixed.NewBps(200)) {
+		t.Fatalf("expected VI trigger at +2.14%% move")
+	}
+}
