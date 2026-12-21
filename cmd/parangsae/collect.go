@@ -576,6 +576,10 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 		for _, it := range matchedFilings {
 			zipPath, err := dc.FetchDocumentZipCached(ctx, it.RceptNo, docDir)
 			if err != nil {
+				if errors.Is(err, opendart.ErrDocumentNotFound) {
+					logger.Info("skipping opendart filing without xml document", "rcept_no", it.RceptNo, "report_nm", it.ReportNm)
+					continue
+				}
 				logger.Error("fetch opendart document zip failed", "rcept_no", it.RceptNo, "err", err)
 				return collectExitError{code: 1, err: err}
 			}

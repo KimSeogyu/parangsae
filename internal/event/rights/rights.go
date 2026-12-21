@@ -75,6 +75,9 @@ type Parser struct{}
 func (Parser) Family() event.Family { return event.FamilyRights }
 
 func (Parser) Matches(reportName string) bool {
+	if strings.Contains(reportName, "[첨부정정]") {
+		return false
+	}
 	return strings.Contains(reportName, "유상증자결정")
 }
 

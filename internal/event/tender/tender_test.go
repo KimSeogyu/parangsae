@@ -267,3 +267,125 @@ func TestParseResultDocNormalMultiColumnAndCancelledWithdrawn(t *testing.T) {
 		t.Fatalf("expected TenderedShares=420000 BoughtShares=0, got %+v", wDoc)
 	}
 }
+
+func TestReal2024FSSOpenDARTCashTendersShareSwapsAndAttachmentExclusions(t *testing.T) {
+	p := Parser{}
+	for _, attachName := range []string{
+		"[첨부정정]공개매수신고서",
+		"[첨부정정]공개매수정정신고서",
+		"[첨부정정]공개매수결과보고서",
+		"[첨부정정]공개매수철회신고서",
+	} {
+		if p.Matches(attachName) {
+			t.Fatalf("Parser.Matches must reject attachment-only amendment %q", attachName)
+		}
+	}
+
+	hyundaiEzwell := `공개매수신고서
+I. 공개매수자 및 특별관계자에 관한 사항
+회사의 연혁
+(2023.03.24) - 현물출자 유상증자로 인한 타법인 주식 취득
+III. 공개매수 조건
+가. 공개매수가격 : 기명식 보통주식 1주당 7,000원
+나. 공개매수가격 또는 교환비율의 산정근거
+본 공개매수가격은 기준일 전 거래량가중평균주가를 고려하여 산정하였습니다.
+교환비율 : 해당사항 없음
+공개매수대금의 지급방법 : 현금 지급
+공개매수예정수량 : 3,562,158주 (발행주식총수의 15.00%)
+공개매수기간 : 2024년 11월 11일부터 2024년 12월 02일까지
+결제일 : 2024년 12월 04일
+응모주식수 전부를 매수합니다.`
+
+	ezDoc, err := ParseOfferDoc("20241111000001", "20241111", "090850", "현대이지웰", "공개매수신고서", hyundaiEzwell)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ezDoc.IsCash || ezDoc.IsShareSwap {
+		t.Fatalf("090850 현대이지웰 cash tender misclassified as share swap: IsCash=%v IsShareSwap=%v", ezDoc.IsCash, ezDoc.IsShareSwap)
+	}
+	if ezDoc.OfferPrice.Ticks() != 7_000*fixed.Scale || ezDoc.TargetShares.WholeInt() != 3_562_158 {
+		t.Fatalf("090850 price/qty mismatch: %+v", ezDoc)
+	}
+	if ezDoc.Condition != ConditionUnconditionalFull {
+		t.Fatalf("090850 condition got %s", ezDoc.Condition)
+	}
+
+	shinsungTongsang := `공개매수신고서
+1. 공개매수의 목적 및 장래계획
+향후 관련 법령이 허용하는 절차에 따라 현금교부형 포괄적 주식교환 등을 검토할 수 있습니다.
+2. 공개매수 조건
+가. 공개매수가격 : 기명식 보통주식 1주당 2,300원
+결제수단 : 현금
+나. 공개매수가격 또는 교환비율의 산정근거
+매수가격 또는 교환비율의 산정내역은 아래와 같습니다.
+공개매수예정수량 : 31,644,219주
+공개매수기간 : 2024년 06월 21일 ~ 2024년 07월 22일
+결제예정일 : 2024년 07월 24일
+공개매수 응모율에 관계없이 공개매수에 응모한 주식의 전부를 매수할 예정입니다.`
+
+	ssDoc, err := ParseOfferDoc("20240621000001", "20240621", "005390", "신성통상", "공개매수신고서", shinsungTongsang)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ssDoc.IsCash || ssDoc.IsShareSwap {
+		t.Fatalf("005390 신성통상 cash tender misclassified: IsCash=%v IsShareSwap=%v", ssDoc.IsCash, ssDoc.IsShareSwap)
+	}
+	if ssDoc.Condition != ConditionUnconditionalFull {
+		t.Fatalf("005390 신성통상 expected ConditionUnconditionalFull, got %s", ssDoc.Condition)
+	}
+
+	if got := classifyCondition("응모주식의 전부를 매수할 예정입니다."); got != ConditionUnconditionalFull {
+		t.Fatalf("응모주식의 전부를 매수 expected UNCONDITIONAL_FULL, got %s", got)
+	}
+	if got := classifyCondition("공개매수 응모율에 관계없이 응모 물량 전부를 매수합니다."); got != ConditionUnconditionalFull {
+		t.Fatalf("응모율에 관계없이 + 전부를 매수 expected UNCONDITIONAL_FULL, got %s", got)
+	}
+
+	winsTechnet := `공개매수신고서
+공개매수 조건
+매수가격 : 1주당 13,500원 (현금 지급)
+나. 공개매수가격 또는 교환비율의 산정근거
+매수예정수량 : 1,365,400주
+공개매수기간 2024년 11월 05일부터 - 2024년 11월 24일까지(결제일 : 2024년 11월 27일)
+응모한 주식의 전부를 매수합니다.`
+
+	wtDoc, err := ParseOfferDoc("20241105000016", "20241105", "136540", "윈스테크넷", "공개매수신고서", winsTechnet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !wtDoc.IsCash || wtDoc.IsShareSwap {
+		t.Fatalf("136540 윈스테크넷 expected cash offer, got IsCash=%v IsShareSwap=%v", wtDoc.IsCash, wtDoc.IsShareSwap)
+	}
+	if wtDoc.StartDate.ISO() != "2024-11-05" || wtDoc.EndDate.ISO() != "2024-11-24" || wtDoc.SettleDate.ISO() != "2024-11-27" {
+		t.Fatalf("136540 윈스테크넷 dates got start=%s end=%s settle=%s", wtDoc.StartDate.ISO(), wtDoc.EndDate.ISO(), wtDoc.SettleDate.ISO())
+	}
+
+	shareSwapWithFractionalCash := `공개매수신고서
+공개매수 조건
+공개매수가격 : 1주당 15,000원
+공개매수대금의 지급방법 : 공개매수자의 기명식 보통주식을 신주 발행하여 교부(현물출자)하며, 1주 미만의 단수주에 대하여는 현금으로 지급합니다.
+나. 공개매수가격 또는 교환비율의 산정근거
+공개매수기간 : 2024년 09월 01일부터 2024년 09월 20일까지`
+
+	swapDoc1, err := ParseOfferDoc("20240901000010", "20240901", "005930", "지주사현물출자", "공개매수신고서", shareSwapWithFractionalCash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !swapDoc1.IsShareSwap || swapDoc1.IsCash {
+		t.Fatalf("expected share-swap tender with fractional-share cash to set IsShareSwap=true IsCash=false, got IsCash=%v IsShareSwap=%v", swapDoc1.IsCash, swapDoc1.IsShareSwap)
+	}
+
+	for _, swapSample := range []string{
+		"공개매수신고서 결제수단 : 주식교환 매수가격 20,000원 공개매수기간 2024-10-01 ~ 2024-10-20",
+		"공개매수신고서 유상증자 신주 교부 매수가격 18,000원",
+		"공개매수신고서 공개매수조건 : 현물출자 매수가격 18,000원",
+	} {
+		sd, sErr := ParseOfferDoc("20241001000001", "20241001", "005930", "교환테스트", "공개매수신고서", swapSample)
+		if sErr != nil {
+			t.Fatal(sErr)
+		}
+		if !sd.IsShareSwap || sd.IsCash {
+			t.Fatalf("expected IsShareSwap=true IsCash=false for %q, got IsCash=%v IsShareSwap=%v", swapSample, sd.IsCash, sd.IsShareSwap)
+		}
+	}
+}

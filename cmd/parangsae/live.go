@@ -792,6 +792,12 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 	for _, item := range matchedItems {
 		zipPath, err := r.dart.FetchDocumentZipCached(pollCtx, item.RceptNo, r.cacheDir)
 		if err != nil {
+			if errors.Is(err, opendart.ErrDocumentNotFound) {
+				r.logger.Info("skipping opendart filing without xml document", "rcept_no", item.RceptNo, "report_nm", item.ReportNm)
+				r.state.seenRcept[item.RceptNo] = true
+				stateDirty = true
+				continue
+			}
 			r.logger.Error("fetch opendart document zip failed", "rcept_no", item.RceptNo, "err", err)
 			pollFailed = true
 			continue
