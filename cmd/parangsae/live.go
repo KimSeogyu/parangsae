@@ -18,6 +18,9 @@ import (
 
 	"parangsae/internal/broker/kis"
 	"parangsae/internal/event"
+	"parangsae/internal/event/buyback"
+	"parangsae/internal/event/governance"
+	"parangsae/internal/event/mezzanine"
 	"parangsae/internal/event/rights"
 	"parangsae/internal/event/tender"
 	"parangsae/internal/execution"
@@ -527,13 +530,32 @@ func loadLiveSnapshot(path string) (*ledger.Ledger, *liveRuntimeState, error) {
 }
 
 func resolveLiveStrategy(raw string) (string, event.Parser, error) {
-	switch strings.TrimSpace(raw) {
+	key := strings.TrimSpace(raw)
+	switch key {
 	case "tender":
 		return (&tenderExchangeStrat{minDiscountBps: 100}).Name(), tender.Parser{}, nil
 	case "rights":
 		return (&rightsExchangeStrat{}).Name(), rights.Parser{}, nil
+	case "buyback_cliff":
+		f, err := resolveStrategyFactory(key)
+		if err != nil {
+			return "", nil, err
+		}
+		return f().Name(), buyback.Parser{}, nil
+	case "dividend_carry":
+		f, err := resolveStrategyFactory(key)
+		if err != nil {
+			return "", nil, err
+		}
+		return f().Name(), governance.Parser{}, nil
+	case "cb_refix":
+		f, err := resolveStrategyFactory(key)
+		if err != nil {
+			return "", nil, err
+		}
+		return f().Name(), mezzanine.Parser{}, nil
 	default:
-		return "", nil, fmt.Errorf("unknown --strategy %q", raw)
+		return "", nil, fmt.Errorf("unknown or unsupported live --strategy %q", raw)
 	}
 }
 
