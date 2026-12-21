@@ -33,6 +33,7 @@ const (
 	BaseURLLive            = "https://openapi.koreainvestment.com:9443"
 	BaseURLPaper           = "https://openapivts.koreainvestment.com:29443"
 	MaxResponseBytes int64 = 16 << 20
+	maxContPages           = 50
 )
 
 var (
@@ -40,6 +41,8 @@ var (
 	ErrAPIRejected      = errors.New("kis: broker API rejected request")
 	ErrResponseTooLarge = errors.New("kis: response exceeds size limit")
 )
+
+var _ execution.ExecutionPort = (*Client)(nil)
 
 type Config struct {
 	Mode           execution.Mode
@@ -56,6 +59,10 @@ type SymbolMeta struct {
 	Market     instrument.Market
 	StatusCode string
 	IsDelisted bool
+}
+
+func currentKSTDate() timeline.Date {
+	return timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))
 }
 
 func readBounded(r io.Reader, maxBytes int64) ([]byte, error) {
@@ -203,7 +210,7 @@ func NewClient(cfg Config) (*Client, error) {
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
-		return nil
+		return ctx.Err()
 	}
 	t := time.NewTimer(d)
 	defer t.Stop()
@@ -216,61 +223,120 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 }
 
 func (c *Client) pace(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if c.minInterval <= 0 {
 		return nil
 	}
 	c.reqMu.Lock()
+	now := time.Now()
+	prev := c.lastReq
 	var wait time.Duration
-	if !c.lastReq.IsZero() {
-		elapsed := time.Since(c.lastReq)
-		if elapsed < c.minInterval {
-			wait = c.minInterval - elapsed
+	reserved := now
+	if !prev.IsZero() {
+		next := prev.Add(c.minInterval)
+		if next.After(now) {
+			wait = next.Sub(now)
+			reserved = next
 		}
 	}
-	c.lastReq = time.Now().Add(wait)
+	c.lastReq = reserved
 	c.reqMu.Unlock()
-	return sleepCtx(ctx, wait)
+
+	if wait <= 0 {
+		return nil
+	}
+	if err := sleepCtx(ctx, wait); err != nil {
+		c.reqMu.Lock()
+		if c.lastReq.Equal(reserved) {
+			c.lastReq = prev
+		} else if c.lastReq.After(reserved) {
+			pulled := c.lastReq.Add(-c.minInterval)
+			if pulled.Before(prev) {
+				pulled = prev
+			}
+			c.lastReq = pulled
+		}
+		c.reqMu.Unlock()
+		return err
+	}
+	return nil
 }
 
-func isRateLimitBody(body []byte) bool {
+func extractKISErrorCode(body []byte) string {
 	var parsed struct {
 		ErrorCode string `json:"error_code"`
 		MsgCd     string `json:"msg_cd"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return false
+		return ""
 	}
-	return strings.TrimSpace(parsed.MsgCd) == "EGW00201" || strings.TrimSpace(parsed.ErrorCode) == "EGW00201"
+	if code := strings.TrimSpace(parsed.MsgCd); code != "" {
+		return code
+	}
+	return strings.TrimSpace(parsed.ErrorCode)
 }
 
-func (c *Client) doReadOnly(ctx context.Context, buildReq func() (*http.Request, error)) (int, []byte, error) {
-	const maxRetries = 2
-	for attempt := 0; attempt <= maxRetries; attempt++ {
-		if err := c.pace(ctx); err != nil {
-			return 0, nil, err
-		}
-		req, err := buildReq()
+func isRateLimitBody(body []byte) bool {
+	return extractKISErrorCode(body) == "EGW00201"
+}
+
+func isExpiredTokenCode(code string) bool {
+	switch strings.TrimSpace(code) {
+	case "EGW00121", "EGW00122", "EGW00123":
+		return true
+	default:
+		return false
+	}
+}
+
+func isExpiredTokenBody(body []byte) bool {
+	return isExpiredTokenCode(extractKISErrorCode(body))
+}
+
+func (c *Client) doReadOnly(ctx context.Context, buildReq func(token string) (*http.Request, error)) (int, http.Header, []byte, error) {
+	const maxRateRetries = 2
+	tokenRefreshed := false
+	rateRetries := 0
+	for {
+		tok, err := c.ensureToken(ctx)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, nil, err
+		}
+		if err := c.pace(ctx); err != nil {
+			return 0, nil, nil, err
+		}
+		req, err := buildReq(tok)
+		if err != nil {
+			return 0, nil, nil, err
 		}
 		resp, err := c.http.Do(req)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, nil, err
 		}
 		body, readErr := readBounded(resp.Body, MaxResponseBytes)
 		_ = resp.Body.Close()
 		if readErr != nil {
-			return 0, nil, readErr
+			return 0, nil, nil, readErr
 		}
-		if resp.StatusCode != http.StatusOK && isRateLimitBody(body) && attempt < maxRetries {
+		if resp.StatusCode == http.StatusUnauthorized || isExpiredTokenBody(body) {
+			c.invalidateToken()
+			if !tokenRefreshed {
+				tokenRefreshed = true
+				continue
+			}
+			return resp.StatusCode, resp.Header, body, nil
+		}
+		if isRateLimitBody(body) && rateRetries < maxRateRetries {
+			rateRetries++
 			if err := sleepCtx(ctx, c.rateRetryWait); err != nil {
-				return 0, nil, err
+				return 0, nil, nil, err
 			}
 			continue
 		}
-		return resp.StatusCode, body, nil
+		return resp.StatusCode, resp.Header, body, nil
 	}
-	return 0, nil, ErrAPIRejected
 }
 
 type cachedToken struct {
@@ -337,23 +403,42 @@ func (c *Client) saveCachedToken() {
 	_ = forward.WriteFileAtomic(c.cfg.TokenCachePath, raw, 0o600)
 }
 
+func (c *Client) invalidateToken() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.token = ""
+	c.expires = time.Time{}
+	if c.cfg.TokenCachePath != "" {
+		_ = forward.WriteFileAtomic(c.cfg.TokenCachePath, []byte("{}"), 0o600)
+	}
+}
+
 func (c *Client) Mode() execution.Mode { return c.cfg.Mode }
 
 func (c *Client) ensureToken(ctx context.Context) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if c.token != "" && time.Now().Before(c.expires.Add(-5*time.Minute)) {
 		return c.token, nil
 	}
 	if c.loadCachedToken() {
 		return c.token, nil
 	}
+	if err := c.pace(ctx); err != nil {
+		return "", err
+	}
 	payload := map[string]string{
 		"grant_type": "client_credentials",
 		"appkey":     c.cfg.AppKey,
 		"appsecret":  c.cfg.AppSecret,
 	}
-	raw, _ := json.Marshal(payload)
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.cfg.BaseURL, "/")+"/oauth2/tokenP", bytes.NewReader(raw))
 	if err != nil {
 		return "", err
@@ -435,10 +520,6 @@ func parseKISQty(raw string) (fixed.Qty, error) {
 }
 
 func (c *Client) fetchDailyChart(ctx context.Context, symbol, fromYYYYMMDD, toYYYYMMDD, adjFlag string) (*kisDailyResp, error) {
-	tok, err := c.ensureToken(ctx)
-	if err != nil {
-		return nil, err
-	}
 	q := url.Values{}
 	q.Set("FID_COND_MRKT_DIV_CODE", "J")
 	q.Set("FID_INPUT_ISCD", symbol)
@@ -447,7 +528,7 @@ func (c *Client) fetchDailyChart(ctx context.Context, symbol, fromYYYYMMDD, toYY
 	q.Set("FID_PERIOD_DIV_CODE", "D")
 	q.Set("FID_ORG_ADJ_PRC", adjFlag)
 	u := strings.TrimRight(c.cfg.BaseURL, "/") + "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice?" + q.Encode()
-	statusCode, body, err := c.doReadOnly(ctx, func() (*http.Request, error) {
+	statusCode, _, body, err := c.doReadOnly(ctx, func(tok string) (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			return nil, err
@@ -551,6 +632,9 @@ func (c *Client) fetchDailySeries(ctx context.Context, symbol string, queryFrom,
 }
 
 func (c *Client) FetchDailyDualOHLCV(ctx context.Context, symbol string, market instrument.Market, fromDate, toDate timeline.Date) ([]pit.MarketBar, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := validateKRXSymbol(symbol); err != nil {
 		return nil, err
 	}
@@ -624,18 +708,17 @@ func (c *Client) FetchDailyDualOHLCV(ctx context.Context, symbol string, market 
 }
 
 func (c *Client) FetchSymbolMeta(ctx context.Context, symbol string) (SymbolMeta, error) {
-	if err := validateKRXSymbol(symbol); err != nil {
-		return SymbolMeta{}, err
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	tok, err := c.ensureToken(ctx)
-	if err != nil {
+	if err := validateKRXSymbol(symbol); err != nil {
 		return SymbolMeta{}, err
 	}
 	q := url.Values{}
 	q.Set("FID_COND_MRKT_DIV_CODE", "J")
 	q.Set("FID_INPUT_ISCD", symbol)
 	u := strings.TrimRight(c.cfg.BaseURL, "/") + "/uapi/domestic-stock/v1/quotations/inquire-price?" + q.Encode()
-	statusCode, body, err := c.doReadOnly(ctx, func() (*http.Request, error) {
+	statusCode, _, body, err := c.doReadOnly(ctx, func(tok string) (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			return nil, err
@@ -688,15 +771,17 @@ func (c *Client) FetchSymbolMeta(ctx context.Context, symbol string) (SymbolMeta
 }
 
 func (c *Client) FetchCurrentPrice(ctx context.Context, symbol string) (fixed.Price, error) {
-	tok, err := c.ensureToken(ctx)
-	if err != nil {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := validateKRXSymbol(symbol); err != nil {
 		return fixed.Price{}, err
 	}
 	q := url.Values{}
 	q.Set("FID_COND_MRKT_DIV_CODE", "J")
 	q.Set("FID_INPUT_ISCD", symbol)
 	u := strings.TrimRight(c.cfg.BaseURL, "/") + "/uapi/domestic-stock/v1/quotations/inquire-price?" + q.Encode()
-	statusCode, body, err := c.doReadOnly(ctx, func() (*http.Request, error) {
+	statusCode, _, body, err := c.doReadOnly(ctx, func(tok string) (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			return nil, err
@@ -727,6 +812,9 @@ func (c *Client) FetchCurrentPrice(ctx context.Context, symbol string) (fixed.Pr
 	if err != nil {
 		return fixed.Price{}, err
 	}
+	if v <= 0 {
+		return fixed.Price{}, fmt.Errorf("%w: non-positive current price %d", ErrAPIRejected, v)
+	}
 	return fixed.PriceFromInt(v)
 }
 
@@ -734,28 +822,72 @@ func (c *Client) SubmitOrder(ctx context.Context, reqOrder execution.OrderReques
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := validateKRXSymbol(reqOrder.Symbol); err != nil {
+		return execution.OrderReport{}, fmt.Errorf("%w: %v", execution.ErrInvalidOrder, err)
+	}
+	if reqOrder.Market != 0 && reqOrder.Market != instrument.MarketKRXKOSPI && reqOrder.Market != instrument.MarketKRXKOSDAQ {
+		return execution.OrderReport{}, fmt.Errorf("%w: unsupported KRX market %d", execution.ErrInvalidOrder, reqOrder.Market)
+	}
+	var trID string
+	switch reqOrder.Side {
+	case ledger.SideBuy:
+		if c.cfg.Mode == execution.ModeLive {
+			trID = "TTTC0802U"
+		} else {
+			trID = "VTTC0802U"
+		}
+	case ledger.SideSell:
+		if c.cfg.Mode == execution.ModeLive {
+			trID = "TTTC0801U"
+		} else {
+			trID = "VTTC0801U"
+		}
+	default:
+		return execution.OrderReport{}, fmt.Errorf("%w: invalid order side %d", execution.ErrInvalidOrder, reqOrder.Side)
+	}
+	if reqOrder.Qty.Ticks() <= 0 || reqOrder.Qty.Ticks()%fixed.Scale != 0 {
+		return execution.OrderReport{}, fmt.Errorf("%w: invalid KRX order qty ticks %d", execution.ErrInvalidOrder, reqOrder.Qty.Ticks())
+	}
+	if reqOrder.TIF == execution.TIFGTC || (reqOrder.TIF != 0 && reqOrder.TIF != execution.TIFDay) {
+		return execution.OrderReport{}, fmt.Errorf("%w: unsupported time-in-force %d", execution.ErrInvalidOrder, reqOrder.TIF)
+	}
+	var ordDvsn, ordUnpr string
+	switch reqOrder.Type {
+	case execution.OrderLimit:
+		if reqOrder.LimitPrice.Ticks() <= 0 || reqOrder.LimitPrice.Ticks()%fixed.Scale != 0 {
+			return execution.OrderReport{}, fmt.Errorf("%w: limit order requires positive integer KRW limit price", execution.ErrInvalidOrder)
+		}
+		effMarket := reqOrder.Market
+		if effMarket == 0 {
+			effMarket = instrument.MarketKRXKOSPI
+		}
+		effDate := reqOrder.Date
+		if effDate.IsZero() {
+			effDate = currentKSTDate()
+		}
+		if !instrument.IsOnKRXTickGrid(reqOrder.LimitPrice, effMarket, effDate) {
+			return execution.OrderReport{}, fmt.Errorf("%w: limit price %d off KRX tick grid", execution.ErrInvalidOrder, reqOrder.LimitPrice.Ticks())
+		}
+		ordDvsn = "00"
+		ordUnpr = strconv.FormatInt(reqOrder.LimitPrice.Ticks()/fixed.Scale, 10)
+	case execution.OrderMarket:
+		if !reqOrder.LimitPrice.IsZero() {
+			return execution.OrderReport{}, fmt.Errorf("%w: market order must not set limit price", execution.ErrInvalidOrder)
+		}
+		ordDvsn = "01"
+		ordUnpr = "0"
+	default:
+		return execution.OrderReport{}, fmt.Errorf("%w: invalid order type %d", execution.ErrInvalidOrder, reqOrder.Type)
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	tok, err := c.ensureToken(ctx)
 	if err != nil {
 		return execution.OrderReport{}, err
 	}
-	trID := "VTTC0802U"
-	if reqOrder.Side == ledger.SideSell {
-		trID = "VTTC0801U"
-	}
-	if c.cfg.Mode == execution.ModeLive {
-		if reqOrder.Side == ledger.SideBuy {
-			trID = "TTTC0802U"
-		} else {
-			trID = "TTTC0801U"
-		}
-	}
-	ordDvsn := "01"
-	ordUnpr := "0"
-	if reqOrder.Type == execution.OrderLimit {
-		ordDvsn = "00"
-		ordUnpr = strconv.FormatInt(reqOrder.LimitPrice.Ticks()/fixed.Scale, 10)
+	if err := c.pace(ctx); err != nil {
+		return execution.OrderReport{}, err
 	}
 	payload := map[string]string{
 		"CANO":         c.cfg.AccountNo,
@@ -765,7 +897,10 @@ func (c *Client) SubmitOrder(ctx context.Context, reqOrder execution.OrderReques
 		"ORD_QTY":      strconv.FormatInt(reqOrder.Qty.WholeInt(), 10),
 		"ORD_UNPR":     ordUnpr,
 	}
-	raw, _ := json.Marshal(payload)
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return execution.OrderReport{}, err
+	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.cfg.BaseURL, "/")+"/uapi/domestic-stock/v1/trading/order-cash", bytes.NewReader(raw))
 	if err != nil {
 		return execution.OrderReport{}, err
@@ -781,123 +916,553 @@ func (c *Client) SubmitOrder(ctx context.Context, reqOrder execution.OrderReques
 		return execution.OrderReport{}, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized || isExpiredTokenBody(body) {
+			c.invalidateToken()
+		}
 		return execution.OrderReport{}, parseAPIError("order", resp.StatusCode, body)
 	}
 	var out struct {
 		RtCd   string `json:"rt_cd"`
+		MsgCd  string `json:"msg_cd"`
 		Msg1   string `json:"msg1"`
 		Output struct {
-			Odno string `json:"ODNO"`
+			KrxfwdgOrdOrgno string `json:"KRX_FWDG_ORD_ORGNO"`
+			Odno            string `json:"ODNO"`
 		} `json:"output"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		return execution.OrderReport{}, err
 	}
 	if out.RtCd != "0" {
+		if isExpiredTokenCode(out.MsgCd) || isExpiredTokenBody(body) {
+			c.invalidateToken()
+			return execution.OrderReport{}, parseAPIError("order", resp.StatusCode, body)
+		}
+		reason := formatKISRejectReason(out.MsgCd, out.Msg1)
 		return execution.OrderReport{
 			ClientOrderID: reqOrder.ClientOrderID,
 			State:         execution.StateRejected,
-			RejectReason:  out.Msg1,
-		}, fmt.Errorf("%w: %w: %s", execution.ErrOrderRejected, ErrAPIRejected, out.Msg1)
+			RejectReason:  reason,
+		}, fmt.Errorf("%w: %w: %s", execution.ErrOrderRejected, ErrAPIRejected, reason)
+	}
+	odno := strings.TrimSpace(out.Output.Odno)
+	if odno == "" {
+		return execution.OrderReport{}, fmt.Errorf("%w: empty ODNO in order response", ErrAPIRejected)
 	}
 	return execution.OrderReport{
 		ClientOrderID: reqOrder.ClientOrderID,
-		BrokerOrderID: out.Output.Odno,
+		BrokerOrgNo:   strings.TrimSpace(out.Output.KrxfwdgOrdOrgno),
+		BrokerOrderID: odno,
 		State:         execution.StateAcked,
 		Timestamp:     timeline.UtcMicros(time.Now().UTC().UnixMicro()),
 	}, nil
 }
 
-func (c *Client) CancelOrder(_ context.Context, req execution.CancelRequest) (execution.OrderReport, error) {
-	if req.ClientOrderID == "" {
-		return execution.OrderReport{}, fmt.Errorf("kis: empty order id")
+func formatKISRejectReason(msgCd, msg1 string) string {
+	cd := strings.TrimSpace(msgCd)
+	m := strings.TrimSpace(msg1)
+	if cd != "" && m != "" {
+		return cd + ": " + m
+	}
+	if cd != "" {
+		return cd
+	}
+	return m
+}
+
+func (c *Client) CancelOrder(ctx context.Context, req execution.CancelRequest) (execution.OrderReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(req.ClientOrderID) == "" {
+		return execution.OrderReport{}, execution.ErrEmptyClientOrderID
+	}
+	brokerOrdID := strings.TrimSpace(req.BrokerOrderID)
+	if brokerOrdID == "" {
+		return execution.OrderReport{}, fmt.Errorf("%w: empty broker order id", execution.ErrInvalidOrder)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	tok, err := c.ensureToken(ctx)
+	if err != nil {
+		return execution.OrderReport{}, err
+	}
+	if err := c.pace(ctx); err != nil {
+		return execution.OrderReport{}, err
+	}
+	trID := "VTTC0803U"
+	if c.cfg.Mode == execution.ModeLive {
+		trID = "TTTC0803U"
+	}
+	orgNo := strings.TrimSpace(req.BrokerOrgNo)
+	payload := map[string]string{
+		"CANO":               c.cfg.AccountNo,
+		"ACNT_PRDT_CD":       c.cfg.ProdCode,
+		"KRX_FWDG_ORD_ORGNO": orgNo,
+		"ORGN_ODNO":          brokerOrdID,
+		"ORD_DVSN":           "00",
+		"RVSE_CNCL_DVSN_CD":  "02",
+		"ORD_QTY":            "0",
+		"ORD_UNPR":           "0",
+		"QTY_ALL_ORD_YN":     "Y",
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return execution.OrderReport{}, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.cfg.BaseURL, "/")+"/uapi/domestic-stock/v1/trading/order-rvsecncl", bytes.NewReader(raw))
+	if err != nil {
+		return execution.OrderReport{}, err
+	}
+	c.setHeaders(httpReq, tok, trID)
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		return execution.OrderReport{}, err
+	}
+	defer resp.Body.Close()
+	body, err := readBounded(resp.Body, MaxResponseBytes)
+	if err != nil {
+		return execution.OrderReport{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized || isExpiredTokenBody(body) {
+			c.invalidateToken()
+		}
+		return execution.OrderReport{}, parseAPIError("cancel", resp.StatusCode, body)
+	}
+	var out struct {
+		RtCd   string `json:"rt_cd"`
+		MsgCd  string `json:"msg_cd"`
+		Msg1   string `json:"msg1"`
+		Output struct {
+			KrxfwdgOrdOrgno string `json:"KRX_FWDG_ORD_ORGNO"`
+			Odno            string `json:"ODNO"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return execution.OrderReport{}, err
+	}
+	if out.RtCd != "0" {
+		if isExpiredTokenCode(out.MsgCd) || isExpiredTokenBody(body) {
+			c.invalidateToken()
+			return execution.OrderReport{}, parseAPIError("cancel", resp.StatusCode, body)
+		}
+		return execution.OrderReport{}, fmt.Errorf("%w: %s", execution.ErrCancelDenied, formatKISRejectReason(out.MsgCd, out.Msg1))
+	}
+	if orgNo == "" {
+		orgNo = strings.TrimSpace(out.Output.KrxfwdgOrdOrgno)
 	}
 	return execution.OrderReport{
 		ClientOrderID: req.ClientOrderID,
-		BrokerOrgNo:   req.BrokerOrgNo,
-		BrokerOrderID: req.BrokerOrderID,
+		BrokerOrgNo:   orgNo,
+		BrokerOrderID: brokerOrdID,
 		State:         execution.StateCanceled,
+		Timestamp:     timeline.UtcMicros(time.Now().UTC().UnixMicro()),
 	}, nil
 }
 
-func (c *Client) QueryOrder(_ context.Context, _, _, _ string, _ timeline.Date) (execution.OrderReport, error) {
-	return execution.OrderReport{}, execution.ErrOrderNotFound
+type kisDailyCcldRow struct {
+	OrdGnoBrno string `json:"ord_gno_brno"`
+	Odno       string `json:"odno"`
+	Pdno       string `json:"pdno"`
+	SllBuyDvsn string `json:"sll_buy_dvsn_cd"`
+	OrdQty     string `json:"ord_qty"`
+	TotCcldQty string `json:"tot_ccld_qty"`
+	RmnQty     string `json:"rmn_qty"`
+	CnclYn     string `json:"cncl_yn"`
+	AvgPrvs    string `json:"avg_prvs"`
+}
+
+func (c *Client) fetchDailyCcld(ctx context.Context, date timeline.Date, ccldDvsn, brokerOrgNo, brokerOrderID string) ([]kisDailyCcldRow, error) {
+	effDate := date
+	if effDate.IsZero() {
+		effDate = currentKSTDate()
+	}
+	trID := "VTTC8001R"
+	if c.cfg.Mode == execution.ModeLive {
+		trID = "TTTC8001R"
+	}
+	dateCompact := effDate.Compact()
+	var rows []kisDailyCcldRow
+	fk100 := ""
+	nk100 := ""
+	reqTrCont := ""
+
+	for page := 0; page < maxContPages; page++ {
+		q := url.Values{}
+		q.Set("CANO", c.cfg.AccountNo)
+		q.Set("ACNT_PRDT_CD", c.cfg.ProdCode)
+		q.Set("INQR_STRT_DT", dateCompact)
+		q.Set("INQR_END_DT", dateCompact)
+		q.Set("SLL_BUY_DVSN_CD", "00")
+		q.Set("INQR_DVSN", "00")
+		q.Set("PDNO", "")
+		q.Set("CCLD_DVSN", ccldDvsn)
+		q.Set("ORD_GNO_BRNO", strings.TrimSpace(brokerOrgNo))
+		q.Set("ODNO", strings.TrimSpace(brokerOrderID))
+		q.Set("INQR_DVSN_3", "00")
+		q.Set("INQR_DVSN_1", "")
+		q.Set("CTX_AREA_FK100", fk100)
+		q.Set("CTX_AREA_NK100", nk100)
+		u := strings.TrimRight(c.cfg.BaseURL, "/") + "/uapi/domestic-stock/v1/trading/inquire-daily-ccld?" + q.Encode()
+		curTrCont := reqTrCont
+		statusCode, hdr, body, err := c.doReadOnly(ctx, func(tok string) (*http.Request, error) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+			if err != nil {
+				return nil, err
+			}
+			c.setHeaders(req, tok, trID)
+			if curTrCont != "" {
+				req.Header.Set("tr_cont", curTrCont)
+			}
+			return req, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		if statusCode != http.StatusOK {
+			return nil, parseAPIError("daily_ccld", statusCode, body)
+		}
+		var out struct {
+			RtCd         string            `json:"rt_cd"`
+			MsgCd        string            `json:"msg_cd"`
+			Msg1         string            `json:"msg1"`
+			CtxAreaFK100 string            `json:"ctx_area_fk100"`
+			CtxAreaNK100 string            `json:"ctx_area_nk100"`
+			Output1      []kisDailyCcldRow `json:"output1"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			return nil, err
+		}
+		if out.RtCd != "0" {
+			return nil, fmt.Errorf("%w: %s", ErrAPIRejected, formatKISRejectReason(out.MsgCd, out.Msg1))
+		}
+		rows = append(rows, out.Output1...)
+
+		respTrCont := ""
+		if hdr != nil {
+			respTrCont = strings.TrimSpace(hdr.Get("tr_cont"))
+		}
+		if respTrCont != "F" && respTrCont != "M" {
+			return rows, nil
+		}
+		if (strings.TrimSpace(out.CtxAreaFK100) == "" && strings.TrimSpace(out.CtxAreaNK100) == "") ||
+			(out.CtxAreaFK100 == fk100 && out.CtxAreaNK100 == nk100) {
+			return nil, fmt.Errorf("kis daily_ccld: pagination stalled at page %d", page+1)
+		}
+		fk100 = out.CtxAreaFK100
+		nk100 = out.CtxAreaNK100
+		reqTrCont = "N"
+	}
+	return nil, fmt.Errorf("kis daily_ccld: exceeded max pagination pages (%d)", maxContPages)
+}
+
+func (c *Client) QueryOrder(ctx context.Context, clientOrderID, brokerOrgNo, brokerOrderID string, date timeline.Date) (execution.OrderReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(clientOrderID) == "" {
+		return execution.OrderReport{}, execution.ErrEmptyClientOrderID
+	}
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	targetOrdID := strings.TrimSpace(brokerOrderID)
+	targetOrgNo := strings.TrimSpace(brokerOrgNo)
+	effDate := date
+	if effDate.IsZero() {
+		effDate = currentKSTDate()
+	}
+	rows, err := c.fetchDailyCcld(ctx, effDate, "00", targetOrgNo, targetOrdID)
+	if err != nil {
+		return execution.OrderReport{}, err
+	}
+	if targetOrdID == "" {
+		if len(rows) == 0 {
+			return execution.OrderReport{}, execution.ErrOrderNotFound
+		}
+		return execution.OrderReport{}, fmt.Errorf("%w: ambiguous order query with empty broker order id (%d rows)", ErrAPIRejected, len(rows))
+	}
+
+	found := false
+	var bestReport execution.OrderReport
+	var bestRmnTicks int64
+	var bestCanceled bool
+
+	for _, row := range rows {
+		if strings.TrimSpace(row.Odno) != targetOrdID {
+			continue
+		}
+		rowOrg := strings.TrimSpace(row.OrdGnoBrno)
+		if targetOrgNo != "" && rowOrg != "" && rowOrg != targetOrgNo {
+			continue
+		}
+		ordQty, err := parseKISQty(row.OrdQty)
+		if err != nil || ordQty.Ticks() <= 0 {
+			if err != nil {
+				return execution.OrderReport{}, fmt.Errorf("kis query order %s ord_qty %q: %w", targetOrdID, row.OrdQty, err)
+			}
+			return execution.OrderReport{}, fmt.Errorf("%w: non-positive ord_qty %q on %s", execution.ErrPayloadInvalid, row.OrdQty, targetOrdID)
+		}
+		totCcldQty, err := parseKISQty(row.TotCcldQty)
+		if err != nil {
+			return execution.OrderReport{}, fmt.Errorf("kis query order %s tot_ccld_qty %q: %w", targetOrdID, row.TotCcldQty, err)
+		}
+		rmnQty, err := parseKISQty(row.RmnQty)
+		if err != nil {
+			return execution.OrderReport{}, fmt.Errorf("kis query order %s rmn_qty %q: %w", targetOrdID, row.RmnQty, err)
+		}
+		if totCcldQty.Ticks() > ordQty.Ticks() || rmnQty.Ticks() > ordQty.Ticks() {
+			return execution.OrderReport{}, fmt.Errorf("%w: inconsistent ccld quantities ord=%d filled=%d rmn=%d", execution.ErrPayloadInvalid, ordQty.Ticks(), totCcldQty.Ticks(), rmnQty.Ticks())
+		}
+		var avgPrice fixed.Price
+		if avgRaw := strings.TrimSpace(row.AvgPrvs); avgRaw != "" {
+			avgTicks, err := fixed.ParseDecimal(avgRaw)
+			if err != nil {
+				return execution.OrderReport{}, fmt.Errorf("kis query order %s avg_prvs %q: %w", targetOrdID, row.AvgPrvs, err)
+			}
+			avgPrice, err = fixed.NewPrice(avgTicks)
+			if err != nil {
+				return execution.OrderReport{}, fmt.Errorf("kis query order %s avg_prvs %q: %w", targetOrdID, row.AvgPrvs, err)
+			}
+		}
+		isCanceled := strings.EqualFold(strings.TrimSpace(row.CnclYn), "Y")
+		var state execution.OrderState
+		switch {
+		case totCcldQty.Ticks() >= ordQty.Ticks():
+			state = execution.StateFilled
+		case isCanceled || (rmnQty.Ticks() == 0 && totCcldQty.Ticks() < ordQty.Ticks()):
+			state = execution.StateCanceled
+			isCanceled = true
+		case totCcldQty.Ticks() > 0 && rmnQty.Ticks() > 0:
+			state = execution.StatePartiallyFilled
+		default:
+			state = execution.StateAcked
+		}
+		outOrg := rowOrg
+		if outOrg == "" {
+			outOrg = targetOrgNo
+		}
+		cand := execution.OrderReport{
+			ClientOrderID: clientOrderID,
+			BrokerOrgNo:   outOrg,
+			BrokerOrderID: targetOrdID,
+			State:         state,
+			FilledQty:     totCcldQty,
+			AvgFillPrice:  avgPrice,
+			Timestamp:     timeline.UtcMicros(time.Now().UTC().UnixMicro()),
+		}
+		if !found ||
+			cand.FilledQty.Ticks() > bestReport.FilledQty.Ticks() ||
+			(cand.FilledQty.Ticks() == bestReport.FilledQty.Ticks() && (rmnQty.Ticks() < bestRmnTicks || (isCanceled && !bestCanceled))) {
+			found = true
+			bestReport = cand
+			bestRmnTicks = rmnQty.Ticks()
+			bestCanceled = isCanceled
+		}
+	}
+	if !found {
+		return execution.OrderReport{}, execution.ErrOrderNotFound
+	}
+	return bestReport, nil
 }
 
 func (c *Client) FetchAccountState(ctx context.Context) (execution.AccountState, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	tok, err := c.ensureToken(ctx)
-	if err != nil {
-		return execution.AccountState{}, err
-	}
+
 	trID := "VTTC8434R"
 	if c.cfg.Mode == execution.ModeLive {
 		trID = "TTTC8434R"
 	}
-	q := url.Values{}
-	q.Set("CANO", c.cfg.AccountNo)
-	q.Set("ACNT_PRDT_CD", c.cfg.ProdCode)
-	q.Set("AFHR_FLPR_YN", "N")
-	q.Set("OFL_YN", "")
-	q.Set("INQR_DVSN", "02")
-	q.Set("UNPR_DVSN", "01")
-	q.Set("FUND_STTL_ICLD_YN", "N")
-	q.Set("FNCG_AMT_AUTO_RDPT_YN", "N")
-	q.Set("PRCS_DVSN", "00")
-	q.Set("CTX_AREA_FK100", "")
-	q.Set("CTX_AREA_NK100", "")
-	u := strings.TrimRight(c.cfg.BaseURL, "/") + "/uapi/domestic-stock/v1/trading/inquire-balance?" + q.Encode()
-	statusCode, body, err := c.doReadOnly(ctx, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+
+	positions := make(map[string]fixed.Qty)
+	var cash fixed.Cash
+	var settledCash fixed.Cash
+	haveCash := false
+	fk100 := ""
+	nk100 := ""
+	reqTrCont := ""
+	balanceDone := false
+
+	for page := 0; page < maxContPages; page++ {
+		q := url.Values{}
+		q.Set("CANO", c.cfg.AccountNo)
+		q.Set("ACNT_PRDT_CD", c.cfg.ProdCode)
+		q.Set("AFHR_FLPR_YN", "N")
+		q.Set("OFL_YN", "")
+		q.Set("INQR_DVSN", "02")
+		q.Set("UNPR_DVSN", "01")
+		q.Set("FUND_STTL_ICLD_YN", "N")
+		q.Set("FNCG_AMT_AUTO_RDPT_YN", "N")
+		q.Set("PRCS_DVSN", "00")
+		q.Set("CTX_AREA_FK100", fk100)
+		q.Set("CTX_AREA_NK100", nk100)
+		u := strings.TrimRight(c.cfg.BaseURL, "/") + "/uapi/domestic-stock/v1/trading/inquire-balance?" + q.Encode()
+		curTrCont := reqTrCont
+		statusCode, hdr, body, err := c.doReadOnly(ctx, func(tok string) (*http.Request, error) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+			if err != nil {
+				return nil, err
+			}
+			c.setHeaders(req, tok, trID)
+			if curTrCont != "" {
+				req.Header.Set("tr_cont", curTrCont)
+			}
+			return req, nil
+		})
 		if err != nil {
-			return nil, err
+			return execution.AccountState{}, err
 		}
-		c.setHeaders(req, tok, trID)
-		return req, nil
-	})
+		if statusCode != http.StatusOK {
+			return execution.AccountState{}, parseAPIError("balance", statusCode, body)
+		}
+		var out struct {
+			RtCd         string `json:"rt_cd"`
+			MsgCd        string `json:"msg_cd"`
+			Msg1         string `json:"msg1"`
+			CtxAreaFK100 string `json:"ctx_area_fk100"`
+			CtxAreaNK100 string `json:"ctx_area_nk100"`
+			Output1      []struct {
+				Pdno    string `json:"pdno"`
+				HldgQty string `json:"hldg_qty"`
+			} `json:"output1"`
+			Output2 []struct {
+				DncaTotAmt      string `json:"dnca_tot_amt"`
+				PrvsRcdlExccAmt string `json:"prvs_rcdl_excc_amt"`
+			} `json:"output2"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			return execution.AccountState{}, err
+		}
+		if out.RtCd != "0" {
+			return execution.AccountState{}, fmt.Errorf("%w: %s", ErrAPIRejected, formatKISRejectReason(out.MsgCd, out.Msg1))
+		}
+		if len(out.Output2) > 0 {
+			dncaVal, err := strconv.ParseInt(strings.TrimSpace(out.Output2[0].DncaTotAmt), 10, 64)
+			if err != nil {
+				return execution.AccountState{}, fmt.Errorf("kis balance dnca_tot_amt %q: %w", out.Output2[0].DncaTotAmt, err)
+			}
+			parsedCash, err := fixed.CashFromInt(dncaVal)
+			if err != nil {
+				return execution.AccountState{}, fmt.Errorf("kis balance dnca_tot_amt %q: %w", out.Output2[0].DncaTotAmt, err)
+			}
+			parsedSettled := parsedCash
+			if prvsRaw := strings.TrimSpace(out.Output2[0].PrvsRcdlExccAmt); prvsRaw != "" {
+				prvsVal, err := strconv.ParseInt(prvsRaw, 10, 64)
+				if err != nil {
+					return execution.AccountState{}, fmt.Errorf("kis balance prvs_rcdl_excc_amt %q: %w", out.Output2[0].PrvsRcdlExccAmt, err)
+				}
+				parsedSettled, err = fixed.CashFromInt(prvsVal)
+				if err != nil {
+					return execution.AccountState{}, fmt.Errorf("kis balance prvs_rcdl_excc_amt %q: %w", out.Output2[0].PrvsRcdlExccAmt, err)
+				}
+			}
+			if !haveCash {
+				cash = parsedCash
+				settledCash = parsedSettled
+				haveCash = true
+			}
+		}
+		for _, p := range out.Output1 {
+			sym := strings.TrimSpace(p.Pdno)
+			if sym == "" && strings.TrimSpace(p.HldgQty) == "" {
+				continue
+			}
+			if sym == "" {
+				return execution.AccountState{}, fmt.Errorf("kis balance: empty pdno with hldg_qty %q", p.HldgQty)
+			}
+			qQty, err := parseKISQty(p.HldgQty)
+			if err != nil {
+				return execution.AccountState{}, fmt.Errorf("kis balance %s hldg_qty %q: %w", sym, p.HldgQty, err)
+			}
+			if qQty.Ticks() > 0 {
+				sumTicks, err := fixed.CheckedAdd(positions[sym].Ticks(), qQty.Ticks())
+				if err != nil {
+					return execution.AccountState{}, err
+				}
+				sumQty, err := fixed.NewQty(sumTicks)
+				if err != nil {
+					return execution.AccountState{}, err
+				}
+				positions[sym] = sumQty
+			}
+		}
+
+		respTrCont := ""
+		if hdr != nil {
+			respTrCont = strings.TrimSpace(hdr.Get("tr_cont"))
+		}
+		if respTrCont != "F" && respTrCont != "M" {
+			balanceDone = true
+			break
+		}
+		if (strings.TrimSpace(out.CtxAreaFK100) == "" && strings.TrimSpace(out.CtxAreaNK100) == "") ||
+			(out.CtxAreaFK100 == fk100 && out.CtxAreaNK100 == nk100) {
+			return execution.AccountState{}, fmt.Errorf("kis balance: pagination stalled at page %d", page+1)
+		}
+		fk100 = out.CtxAreaFK100
+		nk100 = out.CtxAreaNK100
+		reqTrCont = "N"
+	}
+	if !balanceDone {
+		return execution.AccountState{}, fmt.Errorf("kis balance: exceeded max pagination pages (%d)", maxContPages)
+	}
+
+	openRows, err := c.fetchDailyCcld(ctx, currentKSTDate(), "02", "", "")
 	if err != nil {
 		return execution.AccountState{}, err
 	}
-	if statusCode != http.StatusOK {
-		return execution.AccountState{}, parseAPIError("balance", statusCode, body)
-	}
-	var out struct {
-		RtCd    string `json:"rt_cd"`
-		Msg1    string `json:"msg1"`
-		Output1 []struct {
-			Pdno    string `json:"pdno"`
-			HldgQty string `json:"hldg_qty"`
-		} `json:"output1"`
-		Output2 []struct {
-			DncaTotAmt string `json:"dnca_tot_amt"`
-		} `json:"output2"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return execution.AccountState{}, err
-	}
-	if out.RtCd != "0" {
-		return execution.AccountState{}, fmt.Errorf("%w: %s", ErrAPIRejected, out.Msg1)
-	}
-	var cash fixed.Cash
-	if len(out.Output2) > 0 {
-		v, _ := strconv.ParseInt(strings.TrimSpace(out.Output2[0].DncaTotAmt), 10, 64)
-		cash, _ = fixed.CashFromInt(v)
-	}
-	positions := make(map[string]fixed.Qty, len(out.Output1))
-	for _, p := range out.Output1 {
-		v, _ := strconv.ParseInt(strings.TrimSpace(p.HldgQty), 10, 64)
-		if v > 0 {
-			q, _ := fixed.QtyFromInt(v)
-			positions[p.Pdno] = q
+	var openOrders []execution.OpenBrokerOrder
+	for _, row := range openRows {
+		if strings.TrimSpace(row.Odno) == "" && strings.TrimSpace(row.RmnQty) == "" && strings.TrimSpace(row.OrdQty) == "" {
+			continue
 		}
+		ordQty, err := parseKISQty(row.OrdQty)
+		if err != nil {
+			return execution.AccountState{}, fmt.Errorf("kis open order %s ord_qty %q: %w", row.Odno, row.OrdQty, err)
+		}
+		filledQty, err := parseKISQty(row.TotCcldQty)
+		if err != nil {
+			return execution.AccountState{}, fmt.Errorf("kis open order %s tot_ccld_qty %q: %w", row.Odno, row.TotCcldQty, err)
+		}
+		rmnQty, err := parseKISQty(row.RmnQty)
+		if err != nil {
+			return execution.AccountState{}, fmt.Errorf("kis open order %s rmn_qty %q: %w", row.Odno, row.RmnQty, err)
+		}
+		if rmnQty.Ticks() <= 0 || strings.EqualFold(strings.TrimSpace(row.CnclYn), "Y") {
+			continue
+		}
+		odno := strings.TrimSpace(row.Odno)
+		var side ledger.Side
+		switch strings.TrimSpace(row.SllBuyDvsn) {
+		case "":
+			side = 0
+		case "01":
+			side = ledger.SideSell
+		case "02":
+			side = ledger.SideBuy
+		default:
+			return execution.AccountState{}, fmt.Errorf("kis open order %s: invalid sll_buy_dvsn_cd %q", odno, row.SllBuyDvsn)
+		}
+		openOrders = append(openOrders, execution.OpenBrokerOrder{
+			BrokerOrgNo:   strings.TrimSpace(row.OrdGnoBrno),
+			BrokerOrderID: odno,
+			Symbol:        strings.TrimSpace(row.Pdno),
+			Side:          side,
+			OrderQty:      ordQty,
+			FilledQty:     filledQty,
+			RemainingQty:  rmnQty,
+		})
 	}
+
 	return execution.AccountState{
 		Cash:          cash,
-		SettledT2Cash: cash,
+		SettledT2Cash: settledCash,
 		Positions:     positions,
+		OpenOrders:    openOrders,
 	}, nil
 }
