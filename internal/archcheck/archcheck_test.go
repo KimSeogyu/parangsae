@@ -846,6 +846,36 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 			src:      "package fixed\nimport \"os\"\nfunc Bad(r *os.Root) error { return r.WriteFile(\"x\", []byte(\"y\"), 0o644) }\n",
 			wantRule: "effect_fs_write",
 		},
+		{
+			name:     "defined_http_transport_dial_context",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\"context\"; \"net\"; \"net/http\")\ntype myTr http.Transport\nfunc Bad(tr *http.Transport) { mt := (*myTr)(tr); mt.DialContext = func(ctx context.Context, n, a string) (net.Conn, error) { return nil, nil } }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "net_dialer_via_local_interface",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\"context\"; \"net\")\ntype rawDialer interface { DialContext(context.Context, string, string) (net.Conn, error) }\nfunc Bad() { var d rawDialer = &net.Dialer{}; _, _ = d.DialContext(context.Background(), \"tcp\", \"127.0.0.1:80\") }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "tls_dialer_via_local_interface",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\"context\"; \"crypto/tls\"; \"net\")\ntype rawDialer interface { DialContext(context.Context, string, string) (net.Conn, error) }\nfunc Bad() { var d rawDialer = &tls.Dialer{}; _, _ = d.DialContext(context.Background(), \"tcp\", \"127.0.0.1:443\") }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "os_file_chmod_via_interface",
+			relPath:  "internal/fixed/bad.go",
+			src:      "package fixed\nimport \"os\"\ntype chmodder interface { Chmod(os.FileMode) error }\nfunc Bad(p string) error { f, err := os.Open(p); if err != nil { return err }; defer f.Close(); var c chmodder = f; return c.Chmod(0o644) }\n",
+			wantRule: "effect_fs_write",
+		},
+		{
+			name:     "os_file_chmod_via_reader_assert",
+			relPath:  "internal/fixed/bad.go",
+			src:      "package fixed\nimport (\"io\"; \"os\")\ntype chmodder interface { Chmod(os.FileMode) error }\nfunc Bad(p string) error { f, err := os.Open(p); if err != nil { return err }; defer f.Close(); var r io.Reader = f; return r.(chmodder).Chmod(0o644) }\n",
+			wantRule: "effect_fs_write",
+		},
 	}
 
 	for _, tc := range cases {

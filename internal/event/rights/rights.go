@@ -657,11 +657,8 @@ func extractRightsItemNum(s string) int {
 
 func splitRightsPipeRow(line string) []string {
 	trimmed := strings.TrimSpace(line)
-	if strings.HasPrefix(trimmed, "|") {
-		trimmed = trimmed[1:]
-	}
-	if strings.HasSuffix(trimmed, "|") {
-		trimmed = trimmed[:len(trimmed)-1]
+	if len(trimmed) >= 2 && strings.HasPrefix(trimmed, "|") && strings.HasSuffix(trimmed, "|") {
+		trimmed = trimmed[1 : len(trimmed)-1]
 	}
 	raw := strings.Split(trimmed, "|")
 	cells := make([]string, len(raw))

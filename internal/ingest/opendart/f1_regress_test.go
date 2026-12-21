@@ -159,3 +159,66 @@ func TestFetchCorpActionsRatioRowsWithSingleShareCount(t *testing.T) {
 		t.Fatalf("rights ratio event: %+v", evs[1])
 	}
 }
+
+func TestNormalizeXMLToTextTableEdgeCases(t *testing.T) {
+	leadEmpty := `<TABLE><TR><TH>구분</TH><TH>공개매수가격</TH><TH>공개매수예정수량</TH></TR>` +
+		`<TR><TD></TD><TD>50,000</TD><TD>1,000,000</TD></TR></TABLE>`
+	wantLead := "구분 | 공개매수가격 | 공개매수예정수량\n| 50,000 | 1,000,000"
+	if got := NormalizeXMLToText([]byte(leadEmpty)); got != wantLead {
+		t.Fatalf("leading empty cell: got %q want %q", got, wantLead)
+	}
+	if cells := splitPipeCells("| 50,000 | 1,000,000"); len(cells) != 3 || cells[0] != "" || cells[1] != "50,000" || cells[2] != "1,000,000" {
+		t.Fatalf("splitPipeCells shifted leading empty cell: %+v", cells)
+	}
+
+	unclosed := `<TABLE><TR><TD>A<TD>B</TR><TR><TD>C<TD>D</TR></TABLE><P>Line1</P><P>Line2</P>`
+	linesUnclosed := strings.Split(NormalizeXMLToText([]byte(unclosed)), "\n")
+	if len(linesUnclosed) != 4 || linesUnclosed[0] != "A | B" || linesUnclosed[1] != "C | D" || linesUnclosed[2] != "Line1" || linesUnclosed[3] != "Line2" {
+		t.Fatalf("unclosed TD collapsed doc: %q", NormalizeXMLToText([]byte(unclosed)))
+	}
+
+	nested := `<TABLE><TR><TD><TABLE><TR><TH>항목</TH><TH>정정전</TH><TH>정정후</TH></TR>` +
+		`<TR><TD>공개매수가격</TD><TD>50,000원</TD><TD>60,000원</TD></TR></TABLE></TD></TR></TABLE>`
+	linesNested := strings.Split(NormalizeXMLToText([]byte(nested)), "\n")
+	if len(linesNested) != 2 || linesNested[0] != "항목 | 정정전 | 정정후" || linesNested[1] != "공개매수가격 | 50,000원 | 60,000원" {
+		t.Fatalf("nested table collapsed rows: %q", NormalizeXMLToText([]byte(nested)))
+	}
+}
+
+func TestParseStockSplitDocHandlesTETUAndSpaceAmendmentTable(t *testing.T) {
+	xmlRaw := `<TABLE><TR><TE>항목</TE><TU>정정전</TU><TU>정정후</TU></TR>` +
+		`<TR><TE>신주권상장예정일</TE><TE>2024년 05월 10일</TE><TE>2024년 06월 20일</TE></TR></TABLE>` +
+		`<P>1. 주식분할 내용</P><P>2. 발행주식총수 보통주식 (주) 분할전 10,000,000 분할후 50,000,000</P>` +
+		`<P>3. 분할일정 신주권상장예정일 2024년 05월 10일</P>`
+	ev, ok := ParseStockSplitDoc("20240401000200", timeline.MakeDate(2024, time.April, 1), "00126380", "005930", "[기재정정]주요사항보고서(주식분할결정)", NormalizeXMLToText([]byte(xmlRaw)))
+	if !ok || ev.EffectiveDate.ISO() != "2024-06-20" {
+		t.Fatalf("TE/TU split amend got ok=%v ev=%+v", ok, ev)
+	}
+
+	spaceText := strings.Join([]string{
+		"[기재정정]주요사항보고서(주식분할결정)",
+		"항목 정정전 정정후",
+		"신주권상장예정일 2024년 05월 10일 2024년 06월 20일",
+		"2. 발행주식총수 보통주식 (주) 분할전 10,000,000 분할후 50,000,000",
+		"3. 분할일정 신주권상장예정일 2024년 05월 10일",
+	}, "\n")
+	ev2, ok2 := ParseStockSplitDoc("20240401000200", timeline.MakeDate(2024, time.April, 1), "00126380", "005930", "[기재정정]주요사항보고서(주식분할결정)", spaceText)
+	if !ok2 || ev2.EffectiveDate.ISO() != "2024-06-20" {
+		t.Fatalf("space-delimited split amend got ok=%v ev=%+v", ok2, ev2)
+	}
+}
+
+func TestDistinctBoardDateSameRatioInitialRightsBothSurvive(t *testing.T) {
+	rightsA := dartCorpActionCandidate{
+		source: sourcePiic, bddd: timeline.MakeDate(2024, time.March, 1), hasBddd: true, preShares: 10_000_000,
+		event: CorpActionEvent{RceptNo: "20240301000001", RceptDate: timeline.MakeDate(2024, time.March, 1), Kind: ActionRightsIssue, EffectiveDate: timeline.MakeDate(2024, time.May, 1), Num: 10_000_000, Den: 10_000_000},
+	}
+	rightsB := dartCorpActionCandidate{
+		source: sourcePiic, bddd: timeline.MakeDate(2024, time.April, 1), hasBddd: true, preShares: 10_000_000,
+		event: CorpActionEvent{RceptNo: "20240401000001", RceptDate: timeline.MakeDate(2024, time.April, 1), Kind: ActionRightsIssue, EffectiveDate: timeline.MakeDate(2024, time.July, 1), Num: 10_000_000, Den: 10_000_000},
+	}
+	out := dedupCorpActionCandidates([]dartCorpActionCandidate{rightsA, rightsB})
+	if len(out) != 2 {
+		t.Fatalf("distinct bddd same-ratio initial rights must both survive, got %+v", out)
+	}
+}

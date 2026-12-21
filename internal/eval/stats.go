@@ -415,7 +415,7 @@ func PSR(srBar, srBenchmark, skew, kurt float64, n int) float64 {
 		s := math.Abs(srBar)
 		inv := 1.0 / srBar
 		scaledVar := inv*inv - skew*inv + (kurt-1.0)/4.0
-		if !isFinite(scaledVar) || scaledVar <= 1e-18 {
+		if !isFinite(scaledVar) || scaledVar <= 0 {
 			return psrBoundary(srBar, srBenchmark)
 		}
 		z = ((srBar/s - srBenchmark/s) / math.Sqrt(scaledVar)) * math.Sqrt(float64(n-1))

@@ -5571,3 +5571,131 @@ func TestAstra2LivePollDoesNotPoisonRivalOfferInWithdrawalPoll(t *testing.T) {
 		t.Fatalf("brand-new rival offer %s arriving in same poll as withdrawal %s must NOT be poisoned in filledRcepts", r3, r2)
 	}
 }
+
+type scriptedExitPort struct {
+	*syncFillPort
+	states     []execution.OrderState
+	sells      int
+	queryState map[string]execution.OrderState
+}
+
+func (p *scriptedExitPort) SubmitOrder(ctx context.Context, req execution.OrderRequest) (execution.OrderReport, error) {
+	p.mu.Lock()
+	idx := p.sells
+	p.sells++
+	p.orders = append(p.orders, req)
+	var st execution.OrderState
+	if idx < len(p.states) {
+		st = p.states[idx]
+	} else {
+		st = execution.StateFilled
+	}
+	if st == execution.StateCanceled {
+		if p.queryState == nil {
+			p.queryState = make(map[string]execution.OrderState)
+		}
+		p.queryState[req.ClientOrderID] = execution.StateCanceled
+		p.mu.Unlock()
+		return execution.OrderReport{
+			ClientOrderID: req.ClientOrderID,
+			BrokerOrgNo:   "91252",
+			BrokerOrderID: fmt.Sprintf("TERM-%d", idx+1),
+			State:         execution.StateAcked,
+		}, nil
+	}
+	p.mu.Unlock()
+	if st == execution.StateFilled {
+		p.mu.Lock()
+		p.orders = p.orders[:len(p.orders)-1]
+		p.mu.Unlock()
+		return p.syncFillPort.SubmitOrder(ctx, req)
+	}
+	return execution.OrderReport{
+		ClientOrderID: req.ClientOrderID,
+		BrokerOrgNo:   "91252",
+		BrokerOrderID: fmt.Sprintf("TERM-%d", idx+1),
+		State:         st,
+	}, nil
+}
+
+func (p *scriptedExitPort) QueryOrder(_ context.Context, clientOrderID, _, _ string, _ timeline.Date) (execution.OrderReport, error) {
+	p.mu.Lock()
+	st, ok := p.queryState[clientOrderID]
+	p.mu.Unlock()
+	if !ok {
+		return execution.OrderReport{}, execution.ErrOrderNotFound
+	}
+	return execution.OrderReport{ClientOrderID: clientOrderID, State: st}, nil
+}
+
+func TestLiveReduceOnlyExitRotatesAfterExpiredOrCanceled(t *testing.T) {
+	todayDate := timeline.MakeDate(2024, time.May, 2)
+	todayCompact := todayDate.Compact()
+	p10k, _ := fixed.PriceFromInt(10_000)
+	q10, _ := fixed.QtyFromInt(10)
+	initCash, _ := fixed.CashFromInt(10_000_000)
+	zero, _ := fixed.NewNotional(0)
+
+	for _, tc := range []struct {
+		name   string
+		states []execution.OrderState
+		polls  int
+	}{
+		{"expired_twice_then_filled", []execution.OrderState{execution.StateExpired, execution.StateExpired, execution.StateFilled}, 3},
+		{"canceled_twice_then_filled", []execution.OrderState{execution.StateCanceled, execution.StateCanceled, execution.StateFilled}, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`{"status":"013","message":"no data"}`))
+			}))
+			defer srv.Close()
+
+			base := &syncFillPort{
+				mode:      execution.ModePaper,
+				cash:      initCash,
+				positions: map[string]fixed.Qty{"005930": q10},
+				spotBySym: map[string]fixed.Price{"005930": p10k},
+			}
+			port := &scriptedExitPort{syncFillPort: base, states: tc.states}
+			wal, err := execution.OpenWAL(filepath.Join(dir, "exit.wal"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer wal.Close()
+			guard, err := execution.NewGuardedExecutor(port, execution.LiveSafetyFlags{Mode: execution.ModePaper}, wal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			led := ledger.New(initCash, ledger.AccountingFIFO)
+			if err := led.ApplyFill(ledger.FillEvent{Date: todayDate, SettleDate: todayDate, Symbol: "005930", Side: ledger.SideBuy, Qty: q10, Price: p10k, Fee: zero, Tax: zero}); err != nil {
+				t.Fatal(err)
+			}
+			st := newLiveRuntimeState()
+			st.currentKSTDay = todayCompact
+			st.pendingRcept["005930"] = todayCompact + "000001"
+			st.targetExit["005930"] = todayDate
+			st.symbolMarket["005930"] = instrument.MarketKRXKOSPI
+			ledgerPath := filepath.Join(dir, "exit.ledger.json")
+			if err := saveLiveSnapshot(ledgerPath, led, st); err != nil {
+				t.Fatal(err)
+			}
+			var logBuf bytes.Buffer
+			runner := &liveRunner{
+				guard: guard, wal: wal, dart: opendart.New("k", srv.URL), quotes: port,
+				parser: tender.Parser{}, strategyName: "kr_tender_exchange_v1", detailTypes: []string{"D004"},
+				cacheDir: filepath.Join(dir, "docs"), ledgerStatePath: ledgerPath,
+				led: led, state: st, logger: slog.New(slog.NewJSONHandler(&logBuf, nil)),
+			}
+			t0 := time.UnixMicro(int64(todayDate.KSTMarketOpenMicros()) + 3600*1_000_000)
+			for i := 0; i < tc.polls; i++ {
+				if err := runner.pollOnce(context.Background(), t0.Add(time.Duration(i)*10*time.Second)); err != nil {
+					t.Fatalf("poll %d failed: %v\nlogs:\n%s", i+1, err, logBuf.String())
+				}
+			}
+			if port.sells != 3 || !livePosQty(led, "005930").IsZero() {
+				t.Fatalf("expected 3 sell attempts and 0 open position, got sells=%d pos=%v", port.sells, livePosQty(led, "005930"))
+			}
+		})
+	}
+}

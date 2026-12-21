@@ -738,7 +738,7 @@ func (r *liveRunner) hasActiveSymbolOrder(sym string) bool {
 
 func (r *liveRunner) hasClosedExitIntent(intentID string) bool {
 	for _, e := range r.uniqueWALOrderEntries() {
-		if e.IntentID == intentID && (e.State == execution.StateRejected || e.State == execution.StateFilled) {
+		if e.IntentID == intentID && e.State.IsTerminal() {
 			return true
 		}
 	}
@@ -1510,7 +1510,7 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 				stateDirty = false
 			}
 		}
-		if (rep.State == execution.StateRejected || errors.Is(err, execution.ErrOrderRejected)) &&
+		if (rep.State.IsTerminal() || errors.Is(err, execution.ErrOrderRejected)) &&
 			!r.hasActiveSymbolOrder(sym) && !livePosQty(r.led, sym).IsZero() {
 			r.state.bumpExitEpoch(sym)
 			stateDirty = true

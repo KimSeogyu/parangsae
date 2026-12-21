@@ -386,7 +386,7 @@ func candidateSupersedesPrev(c, prev dartCorpActionCandidate) bool {
 	if !prev.event.EffectiveDate.IsZero() && c.event.RceptDate.Before(prev.event.EffectiveDate) &&
 		(!c.hasBddd || c.bddd.Before(prev.event.EffectiveDate)) &&
 		preSharesCompatible(c.preShares, prev.preShares) &&
-		(!distinctBddd || (c.event.Num == prev.event.Num && c.event.Den == prev.event.Den)) {
+		(!distinctBddd || (c.isAmend && !c.withdrawn)) {
 		return true
 	}
 	return false
@@ -786,13 +786,50 @@ func extractSplitParValues(plainText string) (int64, int64, bool) {
 
 func splitPipeCells(line string) []string {
 	trimmed := strings.TrimSpace(line)
-	trimmed = strings.TrimPrefix(trimmed, "|")
-	trimmed = strings.TrimSuffix(trimmed, "|")
+	if len(trimmed) >= 2 && strings.HasPrefix(trimmed, "|") && strings.HasSuffix(trimmed, "|") {
+		trimmed = trimmed[1 : len(trimmed)-1]
+	}
 	cells := strings.Split(trimmed, "|")
 	for i, c := range cells {
 		cells[i] = strings.TrimSpace(c)
 	}
 	return cells
+}
+
+func isAmendmentReportTitle(reportNm string) bool {
+	compact := stripInlineSpaces(reportNm)
+	return strings.Contains(compact, "기재정정") ||
+		strings.Contains(compact, "정정신고서") ||
+		strings.Contains(compact, "정정")
+}
+
+func projectSpaceAmendmentRow(line string, beforeFirst bool) (string, bool) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return "", false
+	}
+	var dateSpans [][2]int
+	for _, match := range reDARTYMD.FindAllStringIndex(trimmed, -1) {
+		dateSpans = append(dateSpans, [2]int{match[0], match[1]})
+	}
+	if len(dateSpans) == 0 {
+		for _, match := range reDARTCompactYMD.FindAllStringSubmatchIndex(trimmed, -1) {
+			if len(match) >= 4 && match[2] >= 0 {
+				dateSpans = append(dateSpans, [2]int{match[2], match[3]})
+			}
+		}
+	}
+	if len(dateSpans) >= 2 {
+		label := strings.TrimSpace(trimmed[:dateSpans[0][0]])
+		afterSpan := dateSpans[1]
+		if !beforeFirst {
+			afterSpan = dateSpans[0]
+		}
+		if label != "" {
+			return label + " : " + strings.TrimSpace(trimmed[afterSpan[0]:afterSpan[1]]), true
+		}
+	}
+	return "", false
 }
 
 func projectSplitAmendmentTable(plainText string) string {
@@ -802,46 +839,66 @@ func projectSplitAmendmentTable(plainText string) string {
 		limit = 80
 	}
 	for hdrIdx := 0; hdrIdx < limit; hdrIdx++ {
-		if !strings.Contains(lines[hdrIdx], "|") {
-			continue
-		}
-		beforeCol, afterCol := -1, -1
-		cells := splitPipeCells(lines[hdrIdx])
-		for idx, c := range cells {
-			compact := stripInlineSpaces(c)
-			if beforeCol < 0 && strings.Contains(compact, "정정전") {
-				beforeCol = idx
-			}
-			if afterCol < 0 && strings.Contains(compact, "정정후") {
-				afterCol = idx
-			}
-		}
-		if beforeCol < 0 || afterCol < 0 {
-			continue
-		}
-		labelCols := beforeCol
-		if afterCol < labelCols {
-			labelCols = afterCol
-		}
-		out := append([]string(nil), lines[:hdrIdx]...)
-		next := hdrIdx + 1
-		for ; next < len(lines); next++ {
-			if !strings.Contains(lines[next], "|") {
-				break
-			}
-			row := splitPipeCells(lines[next])
-			if len(row) <= afterCol {
-				break
-			}
-			var label []string
-			for _, c := range row[:labelCols] {
-				if c != "" {
-					label = append(label, c)
+		if strings.Contains(lines[hdrIdx], "|") {
+			beforeCol, afterCol := -1, -1
+			cells := splitPipeCells(lines[hdrIdx])
+			for idx, c := range cells {
+				compact := stripInlineSpaces(c)
+				if beforeCol < 0 && strings.Contains(compact, "정정전") {
+					beforeCol = idx
+				}
+				if afterCol < 0 && strings.Contains(compact, "정정후") {
+					afterCol = idx
 				}
 			}
-			out = append(out, strings.Join(label, " ")+" : "+row[afterCol])
+			if beforeCol < 0 || afterCol < 0 {
+				continue
+			}
+			labelCols := beforeCol
+			if afterCol < labelCols {
+				labelCols = afterCol
+			}
+			out := append([]string(nil), lines[:hdrIdx]...)
+			next := hdrIdx + 1
+			for ; next < len(lines); next++ {
+				if !strings.Contains(lines[next], "|") {
+					break
+				}
+				row := splitPipeCells(lines[next])
+				if len(row) <= afterCol {
+					break
+				}
+				var label []string
+				for _, c := range row[:labelCols] {
+					if c != "" {
+						label = append(label, c)
+					}
+				}
+				out = append(out, strings.Join(label, " ")+" : "+row[afterCol])
+			}
+			return strings.Join(append(out, lines[next:]...), "\n")
 		}
-		return strings.Join(append(out, lines[next:]...), "\n")
+		compactHdr := stripInlineSpaces(lines[hdrIdx])
+		beforePos := strings.Index(compactHdr, "정정전")
+		afterPos := strings.Index(compactHdr, "정정후")
+		if beforePos < 0 || afterPos < 0 {
+			continue
+		}
+		beforeFirst := beforePos < afterPos
+		out := append([]string(nil), lines[:hdrIdx]...)
+		projectedAny := false
+		next := hdrIdx + 1
+		for ; next < len(lines); next++ {
+			proj, ok := projectSpaceAmendmentRow(lines[next], beforeFirst)
+			if !ok {
+				break
+			}
+			out = append(out, proj)
+			projectedAny = true
+		}
+		if projectedAny {
+			return strings.Join(append(out, lines[next:]...), "\n")
+		}
 	}
 	return plainText
 }
@@ -1331,6 +1388,23 @@ func (c *Client) FetchCorpActions(ctx context.Context, corpCode, stockCode strin
 	majorItems, err := c.fetchCorpMajorIssueList(ctx, corpCode, bgnDe, endDe)
 	if err != nil {
 		return nil, err
+	}
+	amendByRcept := make(map[string]bool)
+	for _, it := range majorItems {
+		if it.CorpCode != "" && strings.TrimSpace(it.CorpCode) != corpCode {
+			continue
+		}
+		if it.StockCode != "" && strings.TrimSpace(it.StockCode) != stockCode {
+			continue
+		}
+		if isAmendmentReportTitle(it.ReportNm) {
+			amendByRcept[strings.TrimSpace(it.RceptNo)] = true
+		}
+	}
+	for i := range cands {
+		if amendByRcept[cands[i].event.RceptNo] {
+			cands[i].isAmend = true
+		}
 	}
 	for _, it := range majorItems {
 		if it.CorpCode != "" && strings.TrimSpace(it.CorpCode) != corpCode {

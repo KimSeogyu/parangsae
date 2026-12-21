@@ -155,12 +155,19 @@ func hasPrefixFoldASCII(s, prefix string) bool {
 }
 
 const (
-	tagCellOpen  byte = '{'
-	tagCellClose byte = '}'
+	tagCellOpen      byte = '{'
+	tagCellClose     byte = '}'
+	tagCellSelfClose byte = '%'
+	tagTableOpen     byte = '['
+	tagTableClose    byte = ']'
+	tagRowBreak      byte = '\v'
 )
 
 func isCellTagName(name string) bool {
-	return strings.EqualFold(name, "TD") || strings.EqualFold(name, "TH")
+	return strings.EqualFold(name, "TD") ||
+		strings.EqualFold(name, "TH") ||
+		strings.EqualFold(name, "TE") ||
+		strings.EqualFold(name, "TU")
 }
 
 func classifyXMLTag(inner string) byte {
@@ -186,26 +193,37 @@ func classifyXMLTag(inner string) byte {
 	if name == "" {
 		return 0
 	}
+	selfClosing := !closing && strings.HasSuffix(strings.TrimRight(s, " \t\r\n"), "/")
 	if !closing && strings.EqualFold(name, "BR") {
 		return '\n'
 	}
+	if strings.EqualFold(name, "TABLE") {
+		if closing {
+			return tagTableClose
+		}
+		if selfClosing {
+			return tagRowBreak
+		}
+		return tagTableOpen
+	}
+	if strings.EqualFold(name, "TR") {
+		return tagRowBreak
+	}
 	if isCellTagName(name) {
-		if closing || strings.HasSuffix(strings.TrimRight(s, " \t\r\n"), "/") {
+		if closing {
 			return tagCellClose
+		}
+		if selfClosing {
+			return tagCellSelfClose
 		}
 		return tagCellOpen
 	}
 	if closing {
-		if strings.EqualFold(name, "TR") ||
-			strings.EqualFold(name, "P") ||
+		if strings.EqualFold(name, "P") ||
 			strings.EqualFold(name, "DIV") ||
 			strings.EqualFold(name, "TITLE") ||
-			strings.EqualFold(name, "SECTION") ||
-			strings.EqualFold(name, "TABLE") {
+			strings.EqualFold(name, "SECTION") {
 			return '\n'
-		}
-		if strings.EqualFold(name, "TE") || strings.EqualFold(name, "TU") {
-			return ' '
 		}
 	}
 	return 0
@@ -219,18 +237,38 @@ func NormalizeXMLToText(raw []byte) string {
 	pendingSpace := false
 	pendingNewline := false
 	pendingCells := 0
-	cellDepth := 0
+	var tableCells []bool
+
+	curCellOpen := func() bool {
+		return len(tableCells) > 0 && tableCells[len(tableCells)-1]
+	}
+	setCurCellOpen := func(v bool) {
+		if len(tableCells) == 0 {
+			if v {
+				tableCells = append(tableCells, true)
+			}
+			return
+		}
+		tableCells[len(tableCells)-1] = v
+	}
 
 	writeVisible := func(r rune) {
-		switch {
-		case pendingNewline:
+		if pendingNewline {
 			out.WriteByte('\n')
-		case pendingCells > 0:
+		}
+		if pendingCells > 0 {
+			if hasContent && !pendingNewline {
+				out.WriteByte(' ')
+			}
 			for k := 0; k < pendingCells; k++ {
-				out.WriteString(" |")
+				if k > 0 {
+					out.WriteString(" |")
+				} else {
+					out.WriteByte('|')
+				}
 			}
 			out.WriteByte(' ')
-		case pendingSpace:
+		} else if !pendingNewline && pendingSpace {
 			out.WriteByte(' ')
 		}
 		pendingNewline = false
@@ -246,11 +284,21 @@ func NormalizeXMLToText(raw []byte) string {
 		}
 	}
 
+	hardLineBreak := func() {
+		if !hasContent {
+			pendingCells = 0
+			return
+		}
+		pendingNewline = true
+		pendingSpace = false
+		pendingCells = 0
+	}
+
 	lineBreak := func() {
 		if !hasContent {
 			return
 		}
-		if cellDepth > 0 {
+		if curCellOpen() {
 			space()
 			return
 		}
@@ -304,15 +352,32 @@ func NormalizeXMLToText(raw []byte) string {
 				lineBreak()
 			case ' ':
 				space()
-			case tagCellOpen:
-				cellDepth++
-			case tagCellClose:
-				if cellDepth > 0 {
-					cellDepth--
+			case tagTableOpen:
+				tableCells = append(tableCells, false)
+			case tagTableClose:
+				if len(tableCells) > 0 {
+					tableCells = tableCells[:len(tableCells)-1]
 				}
-				if hasContent && !pendingNewline {
+				hardLineBreak()
+			case tagRowBreak:
+				setCurCellOpen(false)
+				hardLineBreak()
+			case tagCellOpen:
+				if curCellOpen() {
 					pendingCells++
 				}
+				setCurCellOpen(true)
+			case tagCellClose:
+				if curCellOpen() {
+					setCurCellOpen(false)
+					pendingCells++
+				}
+			case tagCellSelfClose:
+				if curCellOpen() {
+					setCurCellOpen(false)
+					pendingCells++
+				}
+				pendingCells++
 			}
 			i += 1 + end + 1
 			continue
