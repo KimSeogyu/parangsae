@@ -3,7 +3,6 @@ package ledger
 import (
 	"errors"
 	"fmt"
-	"math"
 	"math/big"
 	"sort"
 
@@ -43,6 +42,7 @@ const (
 var (
 	ErrZeroPrice               = errors.New("ledger: zero price")
 	ErrZeroQty                 = errors.New("ledger: zero quantity")
+	ErrZeroNotional            = errors.New("ledger: zero fill notional")
 	ErrInvalidSide             = errors.New("ledger: invalid order side")
 	ErrInsufficientCash        = errors.New("ledger: insufficient settled cash")
 	ErrInsufficientShares      = errors.New("ledger: insufficient shares")
@@ -246,19 +246,56 @@ func (l *Ledger) SettlePending(date timeline.Date) error {
 }
 
 func (l *Ledger) AccrueIdleCashInterest(annualRateBps fixed.Bps, days int64) error {
+	return l.accrueIdleCashInterest(nil, annualRateBps, days)
+}
+
+func (l *Ledger) AccrueIdleCashInterestWithMarks(marks map[string]fixed.Price, annualRateBps fixed.Bps, days int64) error {
+	return l.accrueIdleCashInterest(marks, annualRateBps, days)
+}
+
+func (l *Ledger) accrueIdleCashInterest(marks map[string]fixed.Price, annualRateBps fixed.Bps, days int64) error {
 	if annualRateBps.Int64() < 0 || days < 0 {
 		return fixed.ErrNegative
 	}
 	if annualRateBps.Int64() == 0 || days == 0 || l.Cash.Ticks() <= 0 {
 		return nil
 	}
+	if marks != nil && len(l.ShortPositions) > 0 {
+		eq, err := l.Equity(marks)
+		if err != nil {
+			return err
+		}
+		if eq.Ticks() <= 0 {
+			return nil
+		}
+	}
 	freeCash := l.Cash.Ticks()
-	for _, sp := range l.ShortPositions {
+	shortSyms := make([]string, 0, len(l.ShortPositions))
+	for sym := range l.ShortPositions {
+		shortSyms = append(shortSyms, sym)
+	}
+	sort.Strings(shortSyms)
+	for _, sym := range shortSyms {
+		sp := l.ShortPositions[sym]
 		if sp == nil || sp.Qty.IsZero() {
 			continue
 		}
+		enc := sp.ProceedsBasisTicks
+		if marks != nil {
+			mark, ok := marks[sym]
+			if !ok {
+				return ErrConservationDrift
+			}
+			mtm, err := fixed.CalcNotionalCeil(mark, sp.Qty)
+			if err != nil {
+				return err
+			}
+			if mtm.Ticks() > enc {
+				enc = mtm.Ticks()
+			}
+		}
 		var err error
-		freeCash, err = fixed.CheckedSub(freeCash, sp.ProceedsBasisTicks)
+		freeCash, err = fixed.CheckedSub(freeCash, enc)
 		if err != nil {
 			return err
 		}
@@ -323,10 +360,6 @@ func (l *Ledger) applyFillUnchecked(ev FillEvent) error {
 	if !validAccounting(l.Accounting) {
 		return ErrInvalidAccounting
 	}
-	notional, err := fixed.CalcNotional(ev.Price, ev.Qty)
-	if err != nil {
-		return err
-	}
 	totalCost, err := fixed.CheckedAdd(ev.Fee.Ticks(), ev.Tax.Ticks())
 	if err != nil {
 		return err
@@ -340,9 +373,12 @@ func (l *Ledger) applyFillUnchecked(ev FillEvent) error {
 			if err != nil {
 				return err
 			}
-			coverNotional, err := fixed.CalcNotional(ev.Price, coverQty)
+			coverNotional, err := fixed.CalcNotionalCeil(ev.Price, coverQty)
 			if err != nil {
 				return err
+			}
+			if coverNotional.Ticks() <= 0 {
+				return ErrZeroNotional
 			}
 			removedBasis, err := consumeShortLotsFIFO(sp, coverQty)
 			if err != nil {
@@ -366,9 +402,15 @@ func (l *Ledger) applyFillUnchecked(ev FillEvent) error {
 				if err != nil {
 					return err
 				}
+				if l.Cash.Ticks() < outflow {
+					return ErrInsufficientCash
+				}
 				nextCash, err := fixed.CheckedSub(l.Cash.Ticks(), outflow)
 				if err != nil {
 					return err
+				}
+				if nextCash < 0 {
+					return ErrInsufficientCash
 				}
 				l.Cash = fixed.NewCash(nextCash)
 				nextFees, err := fixed.CheckedAdd(l.FeesPaid.Ticks(), ev.Fee.Ticks())
@@ -387,11 +429,18 @@ func (l *Ledger) applyFillUnchecked(ev FillEvent) error {
 			if err != nil {
 				return err
 			}
-			longNotional, err := fixed.CalcNotional(ev.Price, longQty)
+			longNotional, err := fixed.CalcNotionalCeil(ev.Price, longQty)
 			if err != nil {
 				return err
 			}
-			outflow, err := fixed.CheckedAdd(notional.Ticks(), totalCost)
+			if longNotional.Ticks() <= 0 {
+				return ErrZeroNotional
+			}
+			combinedNotional, err := fixed.CheckedAdd(coverNotional.Ticks(), longNotional.Ticks())
+			if err != nil {
+				return err
+			}
+			outflow, err := fixed.CheckedAdd(combinedNotional, totalCost)
 			if err != nil {
 				return err
 			}
@@ -401,6 +450,9 @@ func (l *Ledger) applyFillUnchecked(ev FillEvent) error {
 			nextCash, err := fixed.CheckedSub(l.Cash.Ticks(), outflow)
 			if err != nil {
 				return err
+			}
+			if nextCash < 0 {
+				return ErrInsufficientCash
 			}
 			l.Cash = fixed.NewCash(nextCash)
 			pos := l.Positions[ev.Symbol]
@@ -429,6 +481,13 @@ func (l *Ledger) applyFillUnchecked(ev FillEvent) error {
 				})
 			}
 		} else {
+			notional, err := fixed.CalcNotionalCeil(ev.Price, ev.Qty)
+			if err != nil {
+				return err
+			}
+			if notional.Ticks() <= 0 {
+				return ErrZeroNotional
+			}
 			outflow, err := fixed.CheckedAdd(notional.Ticks(), totalCost)
 			if err != nil {
 				return err
@@ -489,20 +548,25 @@ func (l *Ledger) applyFillUnchecked(ev FillEvent) error {
 		} else if !ev.AllowShort {
 			return ErrInsufficientShares
 		}
+		var longNotionalTicks int64
 		if longSellTicks > 0 {
 			longSellQty, err := fixed.NewQty(longSellTicks)
 			if err != nil {
 				return err
 			}
-			longNotional, err := fixed.CalcNotional(ev.Price, longSellQty)
+			longNotional, err := fixed.CalcNotionalFloor(ev.Price, longSellQty)
 			if err != nil {
 				return err
 			}
+			if longNotional.Ticks() <= 0 {
+				return ErrZeroNotional
+			}
+			longNotionalTicks = longNotional.Ticks()
 			removedBasis, err := consumePositionLots(pos, longSellQty, l.Accounting)
 			if err != nil {
 				return err
 			}
-			grossPnL, err := fixed.CheckedSub(longNotional.Ticks(), removedBasis)
+			grossPnL, err := fixed.CheckedSub(longNotionalTicks, removedBasis)
 			if err != nil {
 				return err
 			}
@@ -515,40 +579,43 @@ func (l *Ledger) applyFillUnchecked(ev FillEvent) error {
 				delete(l.Positions, ev.Symbol)
 			}
 		}
+		var shortNotionalTicks int64
 		shortOpenTicks := ev.Qty.Ticks() - longSellTicks
 		if shortOpenTicks > 0 {
 			shortQty, err := fixed.NewQty(shortOpenTicks)
 			if err != nil {
 				return err
 			}
-			shortNotional, err := fixed.CalcNotional(ev.Price, shortQty)
+			shortNotional, err := fixed.CalcNotionalFloor(ev.Price, shortQty)
 			if err != nil {
 				return err
 			}
-			if err := l.applyShortOpenUnchecked(ev, shortQty, shortNotional.Ticks()); err != nil {
+			if shortNotional.Ticks() <= 0 {
+				return ErrZeroNotional
+			}
+			shortNotionalTicks = shortNotional.Ticks()
+			if err := l.applyShortOpenUnchecked(ev, shortQty, shortNotionalTicks); err != nil {
 				return err
 			}
 		}
-		var longNetProceeds int64
-		var shortNetProceeds int64
-		netProceeds, err := fixed.CheckedSub(notional.Ticks(), totalCost)
+		combinedNotional, err := fixed.CheckedAdd(longNotionalTicks, shortNotionalTicks)
+		if err != nil {
+			return err
+		}
+		netProceeds, err := fixed.CheckedSub(combinedNotional, totalCost)
 		if err != nil {
 			return err
 		}
 		if longSellTicks > 0 && shortOpenTicks > 0 && ev.SettleDate.After(ev.Date) {
-			longNotional, err := fixed.CalcNotional(ev.Price, func() fixed.Qty { q, _ := fixed.NewQty(longSellTicks); return q }())
-			if err != nil {
-				return err
-			}
 			longCost, err := fixed.MulDivTrunc(totalCost, longSellTicks, ev.Qty.Ticks())
 			if err != nil {
 				return err
 			}
-			longNetProceeds, err = fixed.CheckedSub(longNotional.Ticks(), longCost)
+			longNetProceeds, err := fixed.CheckedSub(longNotionalTicks, longCost)
 			if err != nil {
 				return err
 			}
-			shortNetProceeds, err = fixed.CheckedSub(netProceeds, longNetProceeds)
+			shortNetProceeds, err := fixed.CheckedSub(netProceeds, longNetProceeds)
 			if err != nil {
 				return err
 			}
@@ -562,11 +629,17 @@ func (l *Ledger) applyFillUnchecked(ev FillEvent) error {
 				if err != nil {
 					return err
 				}
+				if nextCash < 0 {
+					return ErrInsufficientCash
+				}
 				l.Cash = fixed.NewCash(nextCash)
 			} else {
 				nextCash, err := fixed.CheckedAdd(l.Cash.Ticks(), netProceeds)
 				if err != nil {
 					return err
+				}
+				if nextCash < 0 {
+					return ErrInsufficientCash
 				}
 				l.Cash = fixed.NewCash(nextCash)
 			}
@@ -581,7 +654,7 @@ func (l *Ledger) applyFillUnchecked(ev FillEvent) error {
 			if err != nil {
 				return err
 			}
-			if nextCash < 0 && len(l.ShortPositions) == 0 {
+			if nextCash < 0 && (shortOpenTicks > 0 || len(l.ShortPositions) > 0 || l.Cash.Ticks() >= 0 || nextCash < l.Cash.Ticks()) {
 				return ErrInsufficientCash
 			}
 			l.Cash = fixed.NewCash(nextCash)
@@ -737,9 +810,18 @@ func (l *Ledger) ApplyCorpAction(act CorpAction) error {
 		if act.Symbol == "" || act.EntitlementSymbol == "" || act.EntitlementSymbol == act.Symbol || act.Num <= 0 || act.Den <= 0 || act.CashPerShare.Ticks() <= 0 || act.TaxBps.Int64() != 0 {
 			return ErrInvalidAction
 		}
+		if sp := l.ShortPositions[act.Symbol]; sp != nil && !sp.Qty.IsZero() {
+			return ErrShortCorpActionConflict
+		}
+		if esp := l.ShortPositions[act.EntitlementSymbol]; esp != nil && !esp.Qty.IsZero() {
+			return ErrShortCorpActionConflict
+		}
 		entPos := l.Positions[act.EntitlementSymbol]
 		if entPos == nil || entPos.Qty.IsZero() {
 			return nil
+		}
+		if entPos.LockedQty.Ticks() > 0 {
+			return ErrSharesLocked
 		}
 		snap := l.Clone()
 		if err := l.applyRightsExerciseUnchecked(entPos, act); err != nil {
@@ -811,6 +893,11 @@ func (l *Ledger) ApplyCorpAction(act CorpAction) error {
 		}
 		return nil
 	}
+	if act.Kind == CorpRightsEntitlement {
+		if esp := l.ShortPositions[act.EntitlementSymbol]; esp != nil && !esp.Qty.IsZero() {
+			return ErrShortCorpActionConflict
+		}
+	}
 	if act.Kind == CorpSplit && hasLong && pos.LockedQty.Ticks() > 0 {
 		return ErrSharesLocked
 	}
@@ -843,7 +930,7 @@ func splitLotCostPrice(basisTicks, qtyTicks int64) (fixed.Price, error) {
 	cpBig := new(big.Int).Mul(big.NewInt(basisTicks), big.NewInt(fixed.Scale))
 	cpBig.Quo(cpBig, big.NewInt(qtyTicks))
 	if !cpBig.IsInt64() {
-		return fixed.NewPrice(math.MaxInt64)
+		return fixed.Price{}, fixed.ErrOverflow
 	}
 	return fixed.NewPrice(cpBig.Int64())
 }
@@ -983,6 +1070,9 @@ func (l *Ledger) applyCorpActionUnchecked(pos *Position, act CorpAction) error {
 		} else if l.Accounting != AccountingAvgCost {
 			return ErrInvalidAccounting
 		}
+		if act.Num == act.Den {
+			return nil
+		}
 		bigS := big.NewInt(fixed.Scale)
 		bigD := new(big.Int).Mul(bigS, big.NewInt(act.Den))
 		bigNum := big.NewInt(act.Num)
@@ -1067,8 +1157,7 @@ func (l *Ledger) applyCorpActionUnchecked(pos *Position, act CorpAction) error {
 				remKeep.Sub(remKeep, take)
 
 				cCurr := new(big.Int).Add(cPrev, take)
-				currTicks := new(big.Int).Mul(cCurr, bigS)
-				currTicks.Quo(currTicks, bigD)
+				currTicks := new(big.Int).Mul(new(big.Int).Quo(cCurr, bigD), bigS)
 				lotTicksBig := new(big.Int).Sub(currTicks, prevTicks)
 				cPrev = cCurr
 				prevTicks = currTicks
@@ -1283,6 +1372,7 @@ func (l *Ledger) VerifyConservation(marks map[string]fixed.Price) error {
 		return fmt.Errorf("%w: %w: %d", ErrConservationDrift, ErrInvalidAccounting, l.Accounting)
 	}
 	lhs := big.NewInt(l.Cash.Ticks())
+	cashPlusPending := big.NewInt(l.Cash.Ticks())
 	committed := big.NewInt(l.Cash.Ticks())
 	for i, p := range l.Pending {
 		if p.Amount.Ticks() <= 0 {
@@ -1290,6 +1380,7 @@ func (l *Ledger) VerifyConservation(marks map[string]fixed.Price) error {
 		}
 		amtBig := big.NewInt(p.Amount.Ticks())
 		lhs.Add(lhs, amtBig)
+		cashPlusPending.Add(cashPlusPending, amtBig)
 		committed.Add(committed, amtBig)
 	}
 	syms := make([]string, 0, len(l.Positions))
@@ -1302,8 +1393,22 @@ func (l *Ledger) VerifyConservation(marks map[string]fixed.Price) error {
 			committed.Add(committed, big.NewInt(pos.CostBasisTicks))
 		}
 	}
-	if l.Cash.Ticks() < 0 && len(l.ShortPositions) == 0 && (l.InitialCash.Ticks() < 0 || committed.Sign() < 0) {
-		return fmt.Errorf("%w: negative settled cash %d", ErrConservationDrift, l.Cash.Ticks())
+	if l.Cash.Ticks() < 0 {
+		if len(l.ShortPositions) > 0 {
+			return fmt.Errorf("%w: negative settled cash %d with open short positions", ErrConservationDrift, l.Cash.Ticks())
+		}
+		hasActivity := l.RealizedPnL.Ticks() != 0 ||
+			l.FeesPaid.Ticks() != 0 ||
+			l.TaxesPaid.Ticks() != 0 ||
+			l.BorrowFeesPaid.Ticks() != 0 ||
+			l.DivCompPaid.Ticks() != 0 ||
+			l.InterestEarned.Ticks() != 0 ||
+			l.DividendsEarned.Ticks() != 0
+		coveredPending := len(l.Pending) > 0 && cashPlusPending.Sign() >= 0
+		bootstrappedPos := !hasActivity && len(l.Positions) > 0 && committed.Sign() >= 0
+		if l.InitialCash.Ticks() < 0 || (!coveredPending && !bootstrappedPos) {
+			return fmt.Errorf("%w: negative settled cash %d", ErrConservationDrift, l.Cash.Ticks())
+		}
 	}
 	unrealized := big.NewInt(0)
 	for _, sym := range syms {

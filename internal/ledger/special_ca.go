@@ -29,6 +29,9 @@ func (l *Ledger) applyCashoutQtyUnchecked(pos *Position, settleQty fixed.Qty, ac
 	if err != nil {
 		return err
 	}
+	if gross.Ticks() <= 0 {
+		return ErrInvalidAction
+	}
 	tax, err := gross.FeeCeil(act.TaxBps)
 	if err != nil {
 		return err

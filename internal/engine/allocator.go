@@ -130,51 +130,40 @@ func (a *MultiStrategyAllocator) Name() string { return a.name }
 
 func (a *MultiStrategyAllocator) Halted() bool { return a.halted }
 
-func isClosingOrder(ctx *CausalContext, ord execution.OrderRequest) bool {
-	if ord.ReduceOnly {
-		return true
-	}
-	if ord.Side == ledger.SideSell && ord.LocateID == "" {
-		posQty := ctx.PositionQty(ord.Symbol)
-		if !posQty.IsZero() && ord.Qty.Ticks() <= posQty.Ticks() {
-			return true
-		}
-	}
-	if ord.Side == ledger.SideBuy {
-		shortQty := ctx.ShortPositionQty(ord.Symbol)
-		if !shortQty.IsZero() && ord.Qty.Ticks() <= shortQty.Ticks() {
-			return true
-		}
-	}
-	return false
-}
-
 func referencePriceForOrder(ctx *CausalContext, ord execution.OrderRequest) fixed.Price {
-	if m, ok := ctx.Mark(ord.Symbol); ok && m.Ticks() > 0 {
-		return m
+	var best int64
+	if m, ok := ctx.Mark(ord.Symbol); ok && m.Ticks() > best {
+		best = m.Ticks()
 	}
-	if ord.ExpectedPrice.Ticks() > 0 {
-		return ord.ExpectedPrice
+	if ord.ExpectedPrice.Ticks() > best {
+		best = ord.ExpectedPrice.Ticks()
 	}
-	if ord.LimitPrice.Ticks() > 0 {
-		return ord.LimitPrice
+	if ord.LimitPrice.Ticks() > best {
+		best = ord.LimitPrice.Ticks()
 	}
-	if ord.StopPrice.Ticks() > 0 {
-		return ord.StopPrice
+	if ord.StopPrice.Ticks() > best {
+		best = ord.StopPrice.Ticks()
 	}
-	return fixed.Price{}
+	if best <= 0 {
+		return fixed.Price{}
+	}
+	px, err := fixed.NewPrice(best)
+	if err != nil {
+		return fixed.Price{}
+	}
+	return px
 }
 
 func capOpeningOrderQty(ctx *CausalContext, ord execution.OrderRequest, budgetTicks int64) (fixed.Qty, int64, bool) {
-	if budgetTicks <= 0 {
+	if budgetTicks <= 0 || ord.Qty.Ticks() <= 0 {
 		return fixed.Qty{}, 0, false
 	}
 	refPx := referencePriceForOrder(ctx, ord)
 	if refPx.Ticks() <= 0 {
 		return fixed.Qty{}, 0, false
 	}
-	est, err := fixed.CalcNotional(refPx, ord.Qty)
-	if err != nil {
+	est, err := fixed.CalcNotionalCeil(refPx, ord.Qty)
+	if err != nil || est.Ticks() <= 0 {
 		return fixed.Qty{}, 0, false
 	}
 	if est.Ticks() <= budgetTicks {
@@ -200,9 +189,26 @@ func capOpeningOrderQty(ctx *CausalContext, ord execution.OrderRequest, budgetTi
 	if err != nil {
 		return fixed.Qty{}, 0, false
 	}
-	cappedNotional, err := fixed.CalcNotional(refPx, q)
-	if err != nil {
+	cappedNotional, err := fixed.CalcNotionalCeil(refPx, q)
+	if err != nil || cappedNotional.Ticks() <= 0 {
 		return fixed.Qty{}, 0, false
+	}
+	if cappedNotional.Ticks() > budgetTicks {
+		if instrument.IsKRXExchangeMarket(effMarket) {
+			return fixed.Qty{}, 0, false
+		}
+		capTicks--
+		if capTicks <= 0 {
+			return fixed.Qty{}, 0, false
+		}
+		q, err = fixed.NewQty(capTicks)
+		if err != nil {
+			return fixed.Qty{}, 0, false
+		}
+		cappedNotional, err = fixed.CalcNotionalCeil(refPx, q)
+		if err != nil || cappedNotional.Ticks() <= 0 || cappedNotional.Ticks() > budgetTicks {
+			return fixed.Qty{}, 0, false
+		}
 	}
 	return q, cappedNotional.Ticks(), true
 }
@@ -230,6 +236,25 @@ func (a *MultiStrategyAllocator) OnDecision(ctx *CausalContext) ([]execution.Ord
 		}
 	}
 
+	remLong := make(map[string]int64)
+	remShort := make(map[string]int64)
+	getRemLong := func(sym string) int64 {
+		if v, ok := remLong[sym]; ok {
+			return v
+		}
+		v := ctx.PositionQty(sym).Ticks()
+		remLong[sym] = v
+		return v
+	}
+	getRemShort := func(sym string) int64 {
+		if v, ok := remShort[sym]; ok {
+			return v
+		}
+		v := ctx.ShortPositionQty(sym).Ticks()
+		remShort[sym] = v
+		return v
+	}
+
 	claimedOpenSym := make(map[string]string)
 	var out []execution.OrderRequest
 	for _, sl := range a.sleeves {
@@ -254,7 +279,30 @@ func (a *MultiStrategyAllocator) OnDecision(ctx *CausalContext) ([]execution.Ord
 			budgetTicks = b
 		}
 		for _, ord := range ords {
-			closing := isClosingOrder(ctx, ord)
+			if ord.Qty.Ticks() <= 0 {
+				continue
+			}
+			if ord.ReduceOnly {
+				if ord.Side == ledger.SideSell {
+					avail := getRemLong(ord.Symbol)
+					remLong[ord.Symbol] = max(int64(0), avail-ord.Qty.Ticks())
+				} else if ord.Side == ledger.SideBuy {
+					avail := getRemShort(ord.Symbol)
+					remShort[ord.Symbol] = max(int64(0), avail-ord.Qty.Ticks())
+				}
+				ord.ClientOrderID = sl.name + ":" + ord.ClientOrderID
+				out = append(out, ord)
+				continue
+			}
+
+			var availClose int64
+			if ord.Side == ledger.SideSell && ord.LocateID == "" {
+				availClose = getRemLong(ord.Symbol)
+			} else if ord.Side == ledger.SideBuy {
+				availClose = getRemShort(ord.Symbol)
+			}
+
+			closing := availClose > 0 && ord.Qty.Ticks() <= availClose
 			if !closing {
 				if a.halted {
 					continue
@@ -269,6 +317,13 @@ func (a *MultiStrategyAllocator) OnDecision(ctx *CausalContext) ([]execution.Ord
 				ord.Qty = cappedQty
 				budgetTicks -= usedTicks
 				claimedOpenSym[ord.Symbol] = sl.name
+			}
+			if ord.Side == ledger.SideSell {
+				avail := getRemLong(ord.Symbol)
+				remLong[ord.Symbol] = max(int64(0), avail-ord.Qty.Ticks())
+			} else if ord.Side == ledger.SideBuy {
+				avail := getRemShort(ord.Symbol)
+				remShort[ord.Symbol] = max(int64(0), avail-ord.Qty.Ticks())
 			}
 			ord.ClientOrderID = sl.name + ":" + ord.ClientOrderID
 			out = append(out, ord)

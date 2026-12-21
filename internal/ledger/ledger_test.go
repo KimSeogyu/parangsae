@@ -661,8 +661,12 @@ func TestCorpSplitSaturatesInformationalLotCostPriceAndRejectsInvalidAccounting(
 			t.Fatalf("conservation failed after reverse split: %v", err)
 		}
 	}
-	if l.Positions["005930"].Lots[0].CostPrice.Ticks() != math.MaxInt64 {
-		t.Fatalf("expected saturated CostPrice MaxInt64, got %d", l.Positions["005930"].Lots[0].CostPrice.Ticks())
+	wantLotPrice := int64(10_099_990) * fixed.Scale
+	if len(l.Positions["005930"].Lots) != 1 || l.Positions["005930"].Lots[0].Qty != q1 || l.Positions["005930"].Lots[0].CostPrice.Ticks() != wantLotPrice {
+		t.Fatalf("expected 1 consolidated whole-share lot with CostPrice %d, got %+v", wantLotPrice, l.Positions["005930"].Lots)
+	}
+	if _, err := splitLotCostPrice(math.MaxInt64, 1); !errors.Is(err, fixed.ErrOverflow) {
+		t.Fatalf("expected fixed.ErrOverflow from overflowing splitLotCostPrice, got %v", err)
 	}
 	for _, led := range []*Ledger{l, avg} {
 		if err := led.ApplyFill(FillEvent{Date: d4, SettleDate: d4, Symbol: "005930", Side: SideSell, Qty: q1, Price: pPost, Fee: zeroN, Tax: zeroN}); err != nil {

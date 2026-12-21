@@ -18,6 +18,7 @@ var (
 	ErrOverflow    = errors.New("fixed: integer overflow")
 	ErrDivByZero   = errors.New("fixed: division by zero")
 	ErrInvalidText = errors.New("fixed: invalid decimal string")
+	ErrInvalidBps  = errors.New("fixed: bps out of valid range")
 )
 
 type Price struct{ ticks int64 }
@@ -290,6 +291,9 @@ func (n Notional) FeeCeil(bps Bps) (Notional, error) {
 	if bps.ticks < 0 {
 		return Notional{}, ErrNegative
 	}
+	if bps.ticks > BpsDenom {
+		return Notional{}, ErrInvalidBps
+	}
 	t, err := MulDivCeil(n.ticks, bps.ticks, BpsDenom)
 	if err != nil {
 		return Notional{}, err
@@ -312,6 +316,12 @@ func ApplySlippage(price Price, bps Bps, isBuy bool) (Price, error) {
 	if bps.ticks < 0 {
 		return Price{}, ErrNegative
 	}
+	if bps.ticks >= BpsDenom {
+		return Price{}, ErrInvalidBps
+	}
+	if price.ticks == 0 {
+		return Price{}, nil
+	}
 	if isBuy {
 		delta, err := MulDivCeil(price.ticks, bps.ticks, BpsDenom)
 		if err != nil {
@@ -331,8 +341,8 @@ func ApplySlippage(price Price, bps Bps, isBuy bool) (Price, error) {
 	if err != nil {
 		return Price{}, err
 	}
-	if v < 0 {
-		return Price{}, ErrNegative
+	if v < 1 {
+		v = 1
 	}
 	return Price{ticks: v}, nil
 }

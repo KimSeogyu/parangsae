@@ -111,6 +111,9 @@ func (b *Bps) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err
 	}
+	if v < 0 {
+		return ErrNegative
+	}
 	b.ticks = v
 	return nil
 }
