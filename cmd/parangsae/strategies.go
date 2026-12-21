@@ -407,12 +407,13 @@ func rebalanceTargetOrders(ctx *engine.CausalContext, targetsBps map[string]int6
 }
 
 type etfCTAStrat struct {
-	shortWin int
-	longWin  int
-	volWin   int
-	trailBps int64
-	hist     *barHistory
-	peaks    map[string]fixed.Price
+	shortWin    int
+	longWin     int
+	volWin      int
+	trailBps    int64
+	hist        *barHistory
+	peaks       map[string]fixed.Price
+	stoppedPeak map[string]fixed.Price
 }
 
 func (s *etfCTAStrat) Name() string { return "kr_etf_cta_v1" }
@@ -421,6 +422,7 @@ func (s *etfCTAStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRe
 	if s.hist == nil {
 		s.hist = newBarHistory(max(s.longWin, s.volWin) + 2)
 		s.peaks = make(map[string]fixed.Price)
+		s.stoppedPeak = make(map[string]fixed.Price)
 	}
 	s.hist.ingest(ctx, true)
 	syms := s.hist.symbols()
@@ -439,11 +441,18 @@ func (s *etfCTAStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRe
 			if peak := s.peaks[sym]; peak.Ticks() > 0 {
 				drawdownBps, ok := clampedReturnBps(bar.RawClose, peak)
 				if ok && drawdownBps <= -s.trailBps {
+					s.stoppedPeak[sym] = peak
 					continue
 				}
 			}
 		} else {
 			delete(s.peaks, sym)
+			if sp, stopped := s.stoppedPeak[sym]; stopped {
+				if bar.RawClose.Ticks() < sp.Ticks() {
+					continue
+				}
+				delete(s.stoppedPeak, sym)
+			}
 		}
 		sr, okS := s.hist.windowReturnBps(sym, s.shortWin, 0)
 		lr, okL := s.hist.windowReturnBps(sym, s.longWin, 0)
@@ -617,10 +626,41 @@ func (s *residualMomStrat) OnDecision(ctx *engine.CausalContext) ([]execution.Or
 	return rebalanceTargetOrders(ctx, targets, s.hist.markets, defaultRebalanceDriftB, execution.TIFDay), nil
 }
 
+func updateDisclosureParents(ctx *engine.CausalContext, parents map[string]string) {
+	for _, cf := range ctx.StepFacts() {
+		f := cf.Value()
+		if f.Kind != timeline.FactDisclosure {
+			continue
+		}
+		if dr, ok := f.Payload.(pit.DisclosureRecord); ok && dr.RceptNo != "" && dr.Supersedes != "" {
+			parents[dr.RceptNo] = dr.Supersedes
+		}
+	}
+	for _, dr := range ctx.ActiveDisclosures() {
+		if dr.RceptNo != "" && dr.Supersedes != "" {
+			parents[dr.RceptNo] = dr.Supersedes
+		}
+	}
+}
+
+func disclosureLineageRoot(rceptNo string, parents map[string]string) string {
+	cur := rceptNo
+	for hops := 0; hops <= len(parents); hops++ {
+		p := parents[cur]
+		if p == "" {
+			return cur
+		}
+		cur = p
+	}
+	return cur
+}
+
 type buybackCliffStrat struct {
-	holdDays   int
-	exitBySym  map[string]timeline.Date
-	seenRcepts map[string]bool
+	holdDays      int
+	exitBySym     map[string]timeline.Date
+	entryTime     map[string]timeline.UtcMicros
+	seenRcepts    map[string]bool
+	parentByRcept map[string]string
 }
 
 func (s *buybackCliffStrat) Name() string { return "kr_buyback_cliff_v1" }
@@ -628,18 +668,24 @@ func (s *buybackCliffStrat) Name() string { return "kr_buyback_cliff_v1" }
 func (s *buybackCliffStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
 	if s.exitBySym == nil {
 		s.exitBySym = make(map[string]timeline.Date)
+		s.entryTime = make(map[string]timeline.UtcMicros)
 		s.seenRcepts = make(map[string]bool)
+		s.parentByRcept = make(map[string]string)
 	}
 	today := ctx.Date()
+	updateDisclosureParents(ctx, s.parentByRcept)
 	discs := ctx.ActiveDisclosures()
 	for sym := range s.exitBySym {
 		if ctx.PositionQty(sym).IsZero() && !ctx.HasPendingOrder(sym) {
 			delete(s.exitBySym, sym)
+			delete(s.entryTime, sym)
 		}
 	}
 	for _, disc := range discs {
-		if disc.Supersedes != "" && s.seenRcepts[disc.Supersedes] {
+		root := disclosureLineageRoot(disc.RceptNo, s.parentByRcept)
+		if s.seenRcepts[root] || (disc.Supersedes != "" && s.seenRcepts[disc.Supersedes]) {
 			s.seenRcepts[disc.RceptNo] = true
+			s.seenRcepts[root] = true
 		}
 	}
 	var orders []execution.OrderRequest
@@ -649,7 +695,9 @@ func (s *buybackCliffStrat) OnDecision(ctx *engine.CausalContext) ([]execution.O
 			continue
 		}
 		if doc.IsThirdPartyOrEB && !ctx.PositionQty(doc.StockCode).IsZero() {
-			s.exitBySym[doc.StockCode] = today
+			if entryUs := s.entryTime[doc.StockCode]; entryUs == 0 || disc.AvailableTs.Micros() > entryUs {
+				s.exitBySym[doc.StockCode] = today
+			}
 		}
 	}
 	for _, sym := range ctx.HeldSymbols() {
@@ -676,7 +724,11 @@ func (s *buybackCliffStrat) OnDecision(ctx *engine.CausalContext) ([]execution.O
 	remCash := ctx.Cash().Ticks()
 	for _, disc := range discs {
 		doc, ok := disc.Payload.(buyback.Doc)
-		if !ok || doc.StockCode == "" || s.seenRcepts[doc.RceptNo] {
+		if !ok || doc.StockCode == "" {
+			continue
+		}
+		root := disclosureLineageRoot(doc.RceptNo, s.parentByRcept)
+		if s.seenRcepts[doc.RceptNo] || s.seenRcepts[root] {
 			continue
 		}
 		if doc.Action != buyback.ActionCancel && doc.Action != buyback.ActionAcquire {
@@ -698,6 +750,8 @@ func (s *buybackCliffStrat) OnDecision(ctx *engine.CausalContext) ([]execution.O
 		}
 		remCash -= reserved
 		s.seenRcepts[doc.RceptNo] = true
+		s.seenRcepts[root] = true
+		s.entryTime[doc.StockCode] = ctx.DecisionTime().Micros()
 		s.exitBySym[doc.StockCode] = instrument.AddKRXTradingDays(today, s.holdDays)
 		orders = append(orders, execution.OrderRequest{
 			ClientOrderID: fmt.Sprintf("bb-buy:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros()),
@@ -718,6 +772,7 @@ type dividendCarryStrat struct {
 	entryLeadDays int
 	exitBySym     map[string]timeline.Date
 	seenRcepts    map[string]bool
+	parentByRcept map[string]string
 }
 
 func (s *dividendCarryStrat) Name() string { return "kr_dividend_carry_v1" }
@@ -726,6 +781,7 @@ func (s *dividendCarryStrat) OnDecision(ctx *engine.CausalContext) ([]execution.
 	if s.exitBySym == nil {
 		s.exitBySym = make(map[string]timeline.Date)
 		s.seenRcepts = make(map[string]bool)
+		s.parentByRcept = make(map[string]string)
 	}
 	today := ctx.Date()
 	for sym := range s.exitBySym {
@@ -733,10 +789,13 @@ func (s *dividendCarryStrat) OnDecision(ctx *engine.CausalContext) ([]execution.
 			delete(s.exitBySym, sym)
 		}
 	}
+	updateDisclosureParents(ctx, s.parentByRcept)
 	activeDiscs := ctx.ActiveDisclosures()
 	for _, disc := range activeDiscs {
-		if disc.Supersedes != "" && s.seenRcepts[disc.Supersedes] {
+		root := disclosureLineageRoot(disc.RceptNo, s.parentByRcept)
+		if s.seenRcepts[root] || (disc.Supersedes != "" && s.seenRcepts[disc.Supersedes]) {
 			s.seenRcepts[disc.RceptNo] = true
+			s.seenRcepts[root] = true
 		}
 	}
 	var orders []execution.OrderRequest
@@ -764,7 +823,11 @@ func (s *dividendCarryStrat) OnDecision(ctx *engine.CausalContext) ([]execution.
 	remCash := ctx.Cash().Ticks()
 	for _, disc := range activeDiscs {
 		doc, ok := disc.Payload.(governance.Doc)
-		if !ok || doc.Kind != governance.EventDividend || doc.StockCode == "" || doc.RecordDate.IsZero() || doc.DPS <= 0 || s.seenRcepts[doc.RceptNo] {
+		if !ok || doc.Kind != governance.EventDividend || doc.StockCode == "" || doc.RecordDate.IsZero() || doc.DPS <= 0 {
+			continue
+		}
+		root := disclosureLineageRoot(doc.RceptNo, s.parentByRcept)
+		if s.seenRcepts[doc.RceptNo] || s.seenRcepts[root] {
 			continue
 		}
 		cumDiv := instrument.AddKRXTradingDays(doc.RecordDate, -2)
@@ -796,6 +859,7 @@ func (s *dividendCarryStrat) OnDecision(ctx *engine.CausalContext) ([]execution.
 		}
 		remCash -= reserved
 		s.seenRcepts[doc.RceptNo] = true
+		s.seenRcepts[root] = true
 		s.exitBySym[doc.StockCode] = cumDiv
 		orders = append(orders, execution.OrderRequest{
 			ClientOrderID: fmt.Sprintf("div-buy:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros()),
@@ -812,9 +876,10 @@ func (s *dividendCarryStrat) OnDecision(ctx *engine.CausalContext) ([]execution.
 }
 
 type cbRefixStrat struct {
-	holdDays   int
-	exitBySym  map[string]timeline.Date
-	seenRcepts map[string]bool
+	holdDays      int
+	exitBySym     map[string]timeline.Date
+	seenRcepts    map[string]bool
+	parentByRcept map[string]string
 }
 
 func (s *cbRefixStrat) Name() string { return "kr_cb_refix_v1" }
@@ -823,6 +888,7 @@ func (s *cbRefixStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderR
 	if s.exitBySym == nil {
 		s.exitBySym = make(map[string]timeline.Date)
 		s.seenRcepts = make(map[string]bool)
+		s.parentByRcept = make(map[string]string)
 	}
 	today := ctx.Date()
 	for sym := range s.exitBySym {
@@ -830,10 +896,13 @@ func (s *cbRefixStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderR
 			delete(s.exitBySym, sym)
 		}
 	}
+	updateDisclosureParents(ctx, s.parentByRcept)
 	activeDiscs := ctx.ActiveDisclosures()
 	for _, disc := range activeDiscs {
-		if disc.Supersedes != "" && s.seenRcepts[disc.Supersedes] {
+		root := disclosureLineageRoot(disc.RceptNo, s.parentByRcept)
+		if s.seenRcepts[root] || (disc.Supersedes != "" && s.seenRcepts[disc.Supersedes]) {
 			s.seenRcepts[disc.RceptNo] = true
+			s.seenRcepts[root] = true
 		}
 	}
 	var orders []execution.OrderRequest
@@ -861,10 +930,14 @@ func (s *cbRefixStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderR
 	remCash := ctx.Cash().Ticks()
 	for _, disc := range activeDiscs {
 		doc, ok := disc.Payload.(mezzanine.Doc)
-		if !ok || doc.StockCode == "" || doc.Kind != mezzanine.EventRefix || s.seenRcepts[doc.RceptNo] {
+		if !ok || doc.StockCode == "" || doc.Kind != mezzanine.EventRefix {
 			continue
 		}
-		if doc.IsUpwardRefix || doc.ConversionPrice <= 0 || (doc.PrevPrice > 0 && doc.ConversionPrice >= doc.PrevPrice) || doc.FloorRefixBps.Int64() == 0 || doc.FloorRefixBps.Int64() > 7500 {
+		root := disclosureLineageRoot(doc.RceptNo, s.parentByRcept)
+		if s.seenRcepts[doc.RceptNo] || s.seenRcepts[root] {
+			continue
+		}
+		if doc.IsUpwardRefix || doc.ConversionPrice <= 0 || doc.PrevPrice <= 0 || doc.ConversionPrice >= doc.PrevPrice || doc.FloorRefixBps.Int64() == 0 || doc.FloorRefixBps.Int64() > 7500 {
 			continue
 		}
 		if !ctx.PositionQty(doc.StockCode).IsZero() || ctx.HasPendingOrder(doc.StockCode) {
@@ -880,6 +953,7 @@ func (s *cbRefixStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderR
 		}
 		remCash -= reserved
 		s.seenRcepts[doc.RceptNo] = true
+		s.seenRcepts[root] = true
 		s.exitBySym[doc.StockCode] = instrument.AddKRXTradingDays(today, s.holdDays)
 		orders = append(orders, execution.OrderRequest{
 			ClientOrderID: fmt.Sprintf("cb-buy:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros()),
@@ -896,11 +970,12 @@ func (s *cbRefixStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderR
 }
 
 type flowSmartMoneyStrat struct {
-	streakDays   int
-	exitSellDays int
-	holdDays     int
-	hist         *barHistory
-	exitBySym    map[string]timeline.Date
+	streakDays          int
+	exitSellDays        int
+	holdDays            int
+	hist                *barHistory
+	exitBySym           map[string]timeline.Date
+	lastEnteredFlowDate map[string]timeline.Date
 }
 
 func (s *flowSmartMoneyStrat) Name() string { return "kr_flow_smart_money_v1" }
@@ -909,6 +984,7 @@ func (s *flowSmartMoneyStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 	if s.hist == nil {
 		s.hist = newBarHistory(4)
 		s.exitBySym = make(map[string]timeline.Date)
+		s.lastEnteredFlowDate = make(map[string]timeline.Date)
 	}
 	s.hist.ingest(ctx, false)
 	today := ctx.Date()
@@ -923,7 +999,10 @@ func (s *flowSmartMoneyStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 			continue
 		}
 		ex, hasEx := s.exitBySym[sym]
-		sellStreak := matchedFlowSignStreak(ctx, sym, s.exitSellDays, -1)
+		sellDate, sellStreak := matchedFlowSignStreak(ctx, sym, s.exitSellDays, -1)
+		if sellStreak && !sellDate.After(s.lastEnteredFlowDate[sym]) {
+			sellStreak = false
+		}
 		if (hasEx && !today.Before(ex)) || sellStreak {
 			qty := ctx.PositionQty(sym)
 			bar, hasBar := ctx.LatestBar(sym)
@@ -947,7 +1026,11 @@ func (s *flowSmartMoneyStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 		if !ctx.PositionQty(sym).IsZero() || ctx.HasPendingOrder(sym) {
 			continue
 		}
-		if !matchedFlowSignStreak(ctx, sym, s.streakDays, 1) {
+		flowDate, okStreak := matchedFlowSignStreak(ctx, sym, s.streakDays, 1)
+		if !okStreak || !flowDate.After(s.lastEnteredFlowDate[sym]) {
+			continue
+		}
+		if flowDate.Before(instrument.AddKRXTradingDays(today, -1)) {
 			continue
 		}
 		bar, hasBar := ctx.LatestBar(sym)
@@ -959,6 +1042,7 @@ func (s *flowSmartMoneyStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 			continue
 		}
 		remCash -= reserved
+		s.lastEnteredFlowDate[sym] = flowDate
 		s.exitBySym[sym] = instrument.AddKRXTradingDays(today, s.holdDays)
 		orders = append(orders, execution.OrderRequest{
 			ClientOrderID: fmt.Sprintf("flow-buy:%s:%d", sym, ctx.DecisionTime().Micros()),
@@ -974,45 +1058,46 @@ func (s *flowSmartMoneyStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 	return orders, nil
 }
 
-func matchedFlowSignStreak(ctx *engine.CausalContext, sym string, needDays int, sign int) bool {
+func matchedFlowSignStreak(ctx *engine.CausalContext, sym string, needDays int, sign int) (timeline.Date, bool) {
 	if needDays <= 0 {
-		return false
+		return timeline.Date{}, false
 	}
 	fHist := ctx.SeriesHistory("FLOW_FOREIGN_NET_KRW", sym)
 	pHist := ctx.SeriesHistory("FLOW_PENSION_NET_KRW", sym)
 	if len(fHist) < needDays || len(pHist) < needDays {
-		return false
+		return timeline.Date{}, false
 	}
 	fTail := fHist[len(fHist)-needDays:]
 	pTail := pHist[len(pHist)-needDays:]
 	for i := 0; i < needDays; i++ {
 		if fTail[i].Unit != pit.UnitKRW || pTail[i].Unit != pit.UnitKRW {
-			return false
+			return timeline.Date{}, false
 		}
 		if fTail[i].Date != pTail[i].Date {
-			return false
+			return timeline.Date{}, false
 		}
 		if i > 0 && !fTail[i].Date.After(fTail[i-1].Date) {
-			return false
+			return timeline.Date{}, false
 		}
 		if sign > 0 {
 			if fTail[i].Value <= 0 || pTail[i].Value <= 0 {
-				return false
+				return timeline.Date{}, false
 			}
 		} else {
 			if fTail[i].Value >= 0 || pTail[i].Value >= 0 {
-				return false
+				return timeline.Date{}, false
 			}
 		}
 	}
-	return true
+	return fTail[needDays-1].Date, true
 }
 
 type nxtPostDisclosureStrat struct {
-	maxGapBps  int64
-	holdDays   int
-	seenRcepts map[string]bool
-	exitBySym  map[string]timeline.Date
+	maxGapBps     int64
+	holdDays      int
+	seenRcepts    map[string]bool
+	parentByRcept map[string]string
+	exitBySym     map[string]timeline.Date
 }
 
 func (s *nxtPostDisclosureStrat) Name() string { return "kr_nxt_post_disclosure_v1" }
@@ -1021,10 +1106,14 @@ func (s *nxtPostDisclosureStrat) OnDecision(ctx *engine.CausalContext) ([]execut
 	if s.seenRcepts == nil {
 		s.seenRcepts = make(map[string]bool)
 	}
+	if s.parentByRcept == nil {
+		s.parentByRcept = make(map[string]string)
+	}
 	if s.exitBySym == nil {
 		s.exitBySym = make(map[string]timeline.Date)
 	}
 	today := ctx.Date()
+	updateDisclosureParents(ctx, s.parentByRcept)
 	for sym := range s.exitBySym {
 		if ctx.PositionQty(sym).IsZero() && !ctx.HasPendingOrder(sym) {
 			delete(s.exitBySym, sym)
@@ -1058,10 +1147,12 @@ func (s *nxtPostDisclosureStrat) OnDecision(ctx *engine.CausalContext) ([]execut
 		if !ok || doc.StockCode == "" || doc.Action != buyback.ActionAcquire {
 			continue
 		}
-		if disc.Supersedes != "" && s.seenRcepts[disc.Supersedes] {
+		root := disclosureLineageRoot(doc.RceptNo, s.parentByRcept)
+		if s.seenRcepts[root] || (disc.Supersedes != "" && s.seenRcepts[disc.Supersedes]) {
 			s.seenRcepts[doc.RceptNo] = true
+			s.seenRcepts[root] = true
 		}
-		if s.seenRcepts[doc.RceptNo] {
+		if s.seenRcepts[doc.RceptNo] || s.seenRcepts[root] {
 			continue
 		}
 		bar, hasBar := ctx.LatestBar(doc.StockCode)
@@ -1087,6 +1178,7 @@ func (s *nxtPostDisclosureStrat) OnDecision(ctx *engine.CausalContext) ([]execut
 		}
 		remCash -= reserved
 		s.seenRcepts[doc.RceptNo] = true
+		s.seenRcepts[root] = true
 		hold := s.holdDays
 		if hold <= 0 {
 			hold = 5
@@ -1205,6 +1297,9 @@ func (s *longShortPairStrat) OnDecision(ctx *engine.CausalContext) ([]execution.
 		}
 		return cands[i].sym < cands[j].sym
 	})
+	if cands[0].ret <= cands[len(cands)-1].ret {
+		return orders, nil
+	}
 	longSym := cands[0].sym
 	shortSym := cands[len(cands)-1].sym
 	if longSym == shortSym || ctx.HasPendingOrder(longSym) || ctx.HasPendingOrder(shortSym) {

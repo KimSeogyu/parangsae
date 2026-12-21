@@ -2,6 +2,7 @@ package ownership
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 
@@ -45,12 +46,28 @@ type Doc struct {
 type Parser struct{}
 
 var (
-	reHolderAnchor = regexp.MustCompile(`(?:보\s*고\s*자|성\s*명\s*\(?명\s*칭\)?|대\s*표\s*보\s*고\s*자)\s*[:|]?\s*([^\n|]{1,40})`)
-	rePrevRatio    = regexp.MustCompile(`(?:직\s*전\s*보\s*고\s*비\s*율|직\s*전\s*소\s*유\s*비\s*율)`)
-	reCurrRatio    = regexp.MustCompile(`(?:이\s*번\s*보\s*고\s*비\s*율|변\s*동\s*후\s*비\s*율|보\s*유\s*비\s*율)`)
-	reDeltaShares  = regexp.MustCompile(`(?:증\s*감\s*주\s*식\s*수|변\s*동\s*주\s*식\s*수)`)
-	reTxRow        = regexp.MustCompile(`(장\s*내\s*매\s*수|장\s*내\s*매\s*도|증\s*여|상\s*속|장\s*외\s*매\s*수|장\s*외\s*매\s*도)[^\n]{0,40}?(\(|△|▲|\-|\+)?\s*([0-9][0-9,]*)\s*주?`)
+	reHolderAnchor    = regexp.MustCompile(`(?:보\s*고\s*자|성\s*명\s*\(?명\s*칭\)?|대\s*표\s*보\s*고\s*자)\s*[:|]?\s*([^\n|]{1,40})`)
+	rePrevRatio       = regexp.MustCompile(`(?:직\s*전\s*보\s*고\s*비\s*율|직\s*전\s*소\s*유\s*비\s*율)`)
+	reCurrRatio       = regexp.MustCompile(`(?:이\s*번\s*보\s*고\s*비\s*율|변\s*동\s*후\s*비\s*율|보\s*유\s*비\s*율)`)
+	reDeltaShares     = regexp.MustCompile(`(?:증\s*감\s*주\s*식\s*수|변\s*동\s*주\s*식\s*수)`)
+	reTxAction        = regexp.MustCompile(`(장\s*내\s*매\s*수|장\s*내\s*매\s*도|증\s*여|상\s*속|장\s*외\s*매\s*수|장\s*외\s*매\s*도)`)
+	reTxDate          = regexp.MustCompile(event.YMDCapturePat + `|(?:19|20)[0-9]{2}\s*년|\b[0-9]{1,2}\s*월|\b[0-9]{1,2}\s*일`)
+	reTxWonAmt        = regexp.MustCompile(`(?:\(\s*[0-9][0-9,]*\s*\)|[△▲\-+]?\s*[0-9][0-9,]*)\s*(?:조\s*원|억\s*원|백\s*만\s*원|천\s*원|원)`)
+	reTxShareExplicit = regexp.MustCompile(`(\(\s*[0-9][0-9,]*\s*\)|(?:△|▲|\-|\+)?\s*[0-9][0-9,]*)\s*주`)
+	reTxSharePlain    = regexp.MustCompile(`(\(\s*[0-9][0-9,]*\s*\)|(?:△|▲|\-|\+)?\s*[0-9][0-9,]*)`)
 )
+
+func parseTxLineShares(tail string) (int64, bool) {
+	clean := reTxDate.ReplaceAllString(tail, " ")
+	clean = reTxWonAmt.ReplaceAllString(clean, " ")
+	if m := reTxShareExplicit.FindStringSubmatch(clean); len(m) == 2 {
+		return event.ParseSignedInt(m[1])
+	}
+	if m := reTxSharePlain.FindStringSubmatch(clean); len(m) == 2 {
+		return event.ParseSignedInt(m[1])
+	}
+	return 0, false
+}
 
 func (Parser) Family() event.Family { return event.FamilyOwnership }
 
@@ -114,24 +131,38 @@ func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText
 	}
 	var deltaShares int64
 	var hasMarketBuy bool
-	if rows := reTxRow.FindAllStringSubmatch(plainText, -1); len(rows) > 0 {
-		for _, r := range rows {
-			act := event.StripInlineSpaces(r[1])
-			v, ok := event.ParseSignedInt(r[2] + r[3])
-			if !ok {
-				continue
-			}
-			if (act == "장내매도" || act == "장외매도") && v > 0 {
-				v = -v
-			}
-			if act == "장내매수" && v > 0 {
-				hasMarketBuy = true
-			}
-			deltaShares += v
+	foundTxRows := false
+	for _, line := range strings.Split(plainText, "\n") {
+		loc := reTxAction.FindStringIndex(line)
+		if loc == nil {
+			continue
 		}
-	} else if tail := event.AnchorTail(plainText, reDeltaShares, 64); tail != "" {
-		if v, ok := event.ParseShares(tail, shareUnit); ok {
-			deltaShares = v
+		foundTxRows = true
+		act := event.StripInlineSpaces(line[loc[0]:loc[1]])
+		v, ok := parseTxLineShares(line[loc[1]:])
+		if !ok {
+			continue
+		}
+		if (act == "장내매도" || act == "장외매도") && v > 0 {
+			if v == math.MinInt64 {
+				return event.ParsedDisclosure{}, fmt.Errorf("ownership %s: %w", rceptNo, fixed.ErrOverflow)
+			}
+			v = -v
+		}
+		if act == "장내매수" && v > 0 {
+			hasMarketBuy = true
+		}
+		sum, addErr := fixed.CheckedAdd(deltaShares, v)
+		if addErr != nil {
+			return event.ParsedDisclosure{}, fmt.Errorf("ownership %s: delta_shares overflow: %w", rceptNo, addErr)
+		}
+		deltaShares = sum
+	}
+	if !foundTxRows {
+		if tail := event.AnchorTail(plainText, reDeltaShares, 64); tail != "" {
+			if v, ok := event.ParseShares(tail, shareUnit); ok {
+				deltaShares = v
+			}
 		}
 	}
 	purpose := PurposeUnknown

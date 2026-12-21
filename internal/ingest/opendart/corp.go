@@ -579,7 +579,34 @@ func hasActualWithdrawalStatement(plainText string) bool {
 		"시",
 		"하는경우",
 		"될경우",
+		"할경우",
 		"여부",
+	}
+	negatedSubstrings := []string{
+		"하지않",
+		"하지아니",
+		"되지않",
+		"되지아니",
+		"계획없",
+		"계획이없",
+		"계획은없",
+		"예정없",
+		"예정이없",
+		"사유없",
+		"사유가없",
+		"없이",
+		"없음",
+		"없습니다",
+		"없다",
+		"아니",
+		"않",
+		"안함",
+		"안합",
+		"불가",
+		"금지",
+		"해당없",
+		"해당사항없",
+		"미해당",
 	}
 	searchFrom := 0
 	for searchFrom < len(plainText) {
@@ -590,19 +617,30 @@ func hasActualWithdrawalStatement(plainText string) bool {
 		afterIdx := searchFrom + rel + len("철회")
 		searchFrom = afterIdx
 		tail := plainText[afterIdx:]
+		if stop := strings.IndexAny(tail, ".\n;"); stop >= 0 {
+			tail = tail[:stop]
+		}
 		tailRunes := []rune(tail)
-		if len(tailRunes) > 16 {
-			tail = string(tailRunes[:16])
+		if len(tailRunes) > 24 {
+			tail = string(tailRunes[:24])
 		}
 		compactTail := stripInlineSpaces(tail)
-		hypothetical := false
+		ignored := false
 		for _, hp := range hypotheticalPrefixes {
 			if strings.HasPrefix(compactTail, hp) {
-				hypothetical = true
+				ignored = true
 				break
 			}
 		}
-		if !hypothetical {
+		if !ignored {
+			for _, neg := range negatedSubstrings {
+				if strings.Contains(compactTail, neg) {
+					ignored = true
+					break
+				}
+			}
+		}
+		if !ignored {
 			return true
 		}
 	}

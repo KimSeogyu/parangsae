@@ -59,10 +59,12 @@ type tenderExchangeStrat struct {
 	targetExit     map[string]timeline.Date
 	entryEndDate   map[string]timeline.Date
 	pendingRcept   map[string]string
+	entryRoot      map[string]string
 	entryAvail     map[string]timeline.AvailableTs
 	cancelledAvail map[string]timeline.AvailableTs
 	entered        map[string]bool
 	filledRcepts   map[string]bool
+	parentByRcept  map[string]string
 }
 
 func (s *tenderExchangeStrat) Name() string { return "kr_tender_exchange_v1" }
@@ -73,11 +75,20 @@ func (s *tenderExchangeStrat) markSymbolActiveOffersFilled(sym string, active []
 	}
 	if r := s.pendingRcept[sym]; r != "" {
 		s.filledRcepts[r] = true
+		if root := disclosureLineageRoot(r, s.parentByRcept); root != "" {
+			s.filledRcepts[root] = true
+		}
 	}
+	entryRoot := s.entryRoot[sym]
 	for _, disc := range active {
 		doc, ok := disc.Payload.(tender.OfferDoc)
-		if ok && doc.StockCode == sym && doc.RceptNo != "" {
+		if !ok || doc.StockCode != sym || doc.RceptNo == "" {
+			continue
+		}
+		docRoot := disclosureLineageRoot(doc.RceptNo, s.parentByRcept)
+		if entryRoot == "" || docRoot == entryRoot {
 			s.filledRcepts[doc.RceptNo] = true
+			s.filledRcepts[docRoot] = true
 		}
 	}
 }
@@ -92,6 +103,9 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 	if s.pendingRcept == nil {
 		s.pendingRcept = make(map[string]string)
 	}
+	if s.entryRoot == nil {
+		s.entryRoot = make(map[string]string)
+	}
 	if s.entryAvail == nil {
 		s.entryAvail = make(map[string]timeline.AvailableTs)
 	}
@@ -104,7 +118,11 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 	if s.filledRcepts == nil {
 		s.filledRcepts = make(map[string]bool)
 	}
+	if s.parentByRcept == nil {
+		s.parentByRcept = make(map[string]string)
+	}
 
+	updateDisclosureParents(ctx, s.parentByRcept)
 	activeDisclosures := ctx.ActiveDisclosures()
 	heldSyms := ctx.HeldSymbols()
 	for _, sym := range heldSyms {
@@ -119,6 +137,7 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 			delete(s.targetExit, sym)
 			delete(s.entryEndDate, sym)
 			delete(s.pendingRcept, sym)
+			delete(s.entryRoot, sym)
 			delete(s.entryAvail, sym)
 			delete(s.entered, sym)
 		}
@@ -133,18 +152,28 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 		if prev := s.cancelledAvail[resDoc.StockCode]; disc.AvailableTs.Micros() > prev.Micros() {
 			s.cancelledAvail[resDoc.StockCode] = disc.AvailableTs
 		}
+		discRoot := disclosureLineageRoot(disc.RceptNo, s.parentByRcept)
 		for _, ad := range activeDisclosures {
 			if od, isOffer := ad.Payload.(tender.OfferDoc); isOffer && od.StockCode == resDoc.StockCode && ad.AvailableTs.Micros() <= disc.AvailableTs.Micros() && od.RceptNo != "" {
-				s.filledRcepts[od.RceptNo] = true
+				if disc.Supersedes == "" || disclosureLineageRoot(od.RceptNo, s.parentByRcept) == discRoot {
+					s.filledRcepts[od.RceptNo] = true
+					s.filledRcepts[disclosureLineageRoot(od.RceptNo, s.parentByRcept)] = true
+				}
 			}
 		}
 		if ctx.PositionQty(resDoc.StockCode).IsZero() {
 			continue
 		}
 		entryAv := s.entryAvail[resDoc.StockCode]
-		matchesEntry := (disc.Supersedes != "" && disc.Supersedes == s.pendingRcept[resDoc.StockCode]) ||
-			entryAv.Micros() == 0 ||
-			disc.AvailableTs.Micros() >= entryAv.Micros()
+		entryRoot := s.entryRoot[resDoc.StockCode]
+		matchesEntry := false
+		if disc.Supersedes != "" && entryRoot != "" {
+			matchesEntry = discRoot == entryRoot
+		} else {
+			matchesEntry = (disc.Supersedes != "" && disc.Supersedes == s.pendingRcept[resDoc.StockCode]) ||
+				entryAv.Micros() == 0 ||
+				disc.AvailableTs.Micros() >= entryAv.Micros()
+		}
 		if !matchesEntry {
 			continue
 		}
@@ -162,24 +191,29 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 		avail   timeline.AvailableTs
 		rceptNo string
 	}
-	latestOfferBySym := make(map[string]activeOfferInfo)
+	latestOfferByRoot := make(map[string]activeOfferInfo)
 	for _, disc := range activeDisclosures {
 		od, ok := disc.Payload.(tender.OfferDoc)
-		if !ok || od.StockCode == "" {
+		if !ok || od.StockCode == "" || od.RceptNo == "" {
 			continue
 		}
-		prev, exists := latestOfferBySym[od.StockCode]
+		root := disclosureLineageRoot(od.RceptNo, s.parentByRcept)
+		prev, exists := latestOfferByRoot[root]
 		if !exists || disc.AvailableTs.Micros() > prev.avail.Micros() ||
 			(disc.AvailableTs.Micros() == prev.avail.Micros() && od.RceptNo > prev.rceptNo) {
-			latestOfferBySym[od.StockCode] = activeOfferInfo{doc: od, avail: disc.AvailableTs, rceptNo: od.RceptNo}
+			latestOfferByRoot[root] = activeOfferInfo{doc: od, avail: disc.AvailableTs, rceptNo: od.RceptNo}
 		}
 	}
 	for _, sym := range heldSyms {
 		if cancelledHeld[sym] {
 			continue
 		}
-		offer, ok := latestOfferBySym[sym]
-		if !ok {
+		entryRoot := s.entryRoot[sym]
+		if entryRoot == "" {
+			continue
+		}
+		offer, ok := latestOfferByRoot[entryRoot]
+		if !ok || offer.doc.StockCode != sym {
 			continue
 		}
 		if entryAv := s.entryAvail[sym]; entryAv.Micros() > 0 && offer.avail.Micros() < entryAv.Micros() {
@@ -240,7 +274,8 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 			s.filledRcepts[doc.RceptNo] = true
 			continue
 		}
-		if s.filledRcepts[doc.RceptNo] {
+		docRoot := disclosureLineageRoot(doc.RceptNo, s.parentByRcept)
+		if s.filledRcepts[doc.RceptNo] || s.filledRcepts[docRoot] {
 			continue
 		}
 		if _, hasTarget := s.targetExit[doc.StockCode]; hasTarget {
@@ -250,7 +285,7 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 			continue
 		}
 		bar, hasBar := ctx.LatestBar(doc.StockCode)
-		if !hasBar || bar.RawClose.IsZero() {
+		if !hasBar || !bar.VerifiedRaw || bar.IsHalted || bar.IsDelisted || bar.IsVITriggered || bar.Volume.IsZero() || bar.RawClose.IsZero() {
 			continue
 		}
 		discBps, err := tender.DiscountBps(doc.OfferPrice, bar.RawClose)
@@ -270,6 +305,7 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 		s.targetExit[doc.StockCode] = exitDt
 		s.entryEndDate[doc.StockCode] = doc.EndDate
 		s.pendingRcept[doc.StockCode] = doc.RceptNo
+		s.entryRoot[doc.StockCode] = docRoot
 		s.entryAvail[doc.StockCode] = disc.AvailableTs
 		orders = append(orders, execution.OrderRequest{
 			ClientOrderID: fmt.Sprintf("entry:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros()),

@@ -834,11 +834,14 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 			}
 			corpQueryEnd := endDate
 			usesFChart := *useFChart || (len(kisBarsBySym[sym]) == 0 && len(krxRawBarsBySym[sym]) == 0 && len(fchartBarsBySym[sym]) > 0)
-			if usesFChart {
+			if usesFChart && *allowHoldout {
 				todayKST := timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))
 				if todayKST.After(corpQueryEnd) {
 					corpQueryEnd = todayKST
 				}
+			}
+			if !*allowHoldout && corpQueryEnd.After(holdoutCutoff) {
+				corpQueryEnd = holdoutCutoff
 			}
 			actions, err := dc.FetchCorpActions(ctx, corpCode, sym, bgnDate, corpQueryEnd)
 			if err != nil {
@@ -848,13 +851,25 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 			dartActionsBySym[sym] = actions
 			dartActionsOKBySym[sym] = true
 			if *corpActions && len(actions) > 0 {
-				raw, err := json.MarshalIndent(actions, "", "  ")
-				if err != nil {
-					return collectExitError{code: 1, err: err}
+				persisted := make([]opendart.CorpActionEvent, 0, len(actions))
+				for _, act := range actions {
+					if !act.RceptDate.IsZero() && act.RceptDate.After(endDate) {
+						continue
+					}
+					if !*allowHoldout && ((!act.RceptDate.IsZero() && act.RceptDate.After(holdoutCutoff)) || (!act.EffectiveDate.IsZero() && act.EffectiveDate.After(holdoutCutoff))) {
+						continue
+					}
+					persisted = append(persisted, act)
 				}
-				actPath := filepath.Join(*outDir, "corp_actions", fmt.Sprintf("%s_%s_%s.json", sym, bgnDate.Compact(), endDate.Compact()))
-				if err := forward.WriteFileAtomic(actPath, raw, 0o600); err != nil {
-					return collectExitError{code: 1, err: err}
+				if len(persisted) > 0 {
+					raw, err := json.MarshalIndent(persisted, "", "  ")
+					if err != nil {
+						return collectExitError{code: 1, err: err}
+					}
+					actPath := filepath.Join(*outDir, "corp_actions", fmt.Sprintf("%s_%s_%s.json", sym, bgnDate.Compact(), endDate.Compact()))
+					if err := forward.WriteFileAtomic(actPath, raw, 0o600); err != nil {
+						return collectExitError{code: 1, err: err}
+					}
 				}
 			}
 		}

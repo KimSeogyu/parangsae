@@ -55,7 +55,90 @@ var (
 	reFloorAnchor      = regexp.MustCompile(`(?:최\s*저\s*조\s*정\s*가\s*액\s*비\s*율|리\s*픽\s*싱\s*하\s*한|하\s*한\s*비\s*율)`)
 	reNewSharesAnchor  = regexp.MustCompile(`(?:전\s*환\s*가\s*능\s*주\s*식\s*수|발\s*행\s*할\s*주\s*식\s*수|전\s*환\s*청\s*구\s*주\s*식\s*수|상\s*장\s*예\s*정\s*주\s*식\s*수)`)
 	reListingAnchor    = regexp.MustCompile(`(?:상\s*장\s*예\s*정\s*일|신\s*주\s*상\s*장\s*일)`)
+	reBeforeHeader     = regexp.MustCompile(`조\s*정\s*전`)
+	reAfterHeader      = regexp.MustCompile(`조\s*정\s*후`)
 )
+
+func splitPipeCells(line string) []string {
+	t := strings.TrimSpace(line)
+	if len(t) >= 2 && strings.HasPrefix(t, "|") && strings.HasSuffix(t, "|") {
+		t = t[1 : len(t)-1]
+	}
+	raw := strings.Split(t, "|")
+	out := make([]string, len(raw))
+	for i, c := range raw {
+		out[i] = strings.TrimSpace(c)
+	}
+	return out
+}
+
+func isPipeSeparator(line string) bool {
+	t := strings.TrimSpace(line)
+	if t == "" || !strings.Contains(t, "-") {
+		return false
+	}
+	for i := 0; i < len(t); i++ {
+		c := t[i]
+		if c != '-' && c != '|' && c != ':' && c != ' ' && c != '\t' {
+			return false
+		}
+	}
+	return true
+}
+
+func extractRefixTablePrices(plainText string) (int64, int64, bool) {
+	lines := strings.Split(strings.ReplaceAll(plainText, "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		if !strings.Contains(line, "|") {
+			continue
+		}
+		cells := splitPipeCells(line)
+		beforeCol, afterCol := -1, -1
+		for idx, c := range cells {
+			if beforeCol < 0 && reBeforeHeader.MatchString(c) && !reAfterHeader.MatchString(c) {
+				beforeCol = idx
+			}
+			if afterCol < 0 && reAfterHeader.MatchString(c) {
+				afterCol = idx
+			}
+		}
+		if beforeCol < 0 || afterCol < 0 {
+			continue
+		}
+		for j := i + 1; j < len(lines); j++ {
+			trimmed := strings.TrimSpace(lines[j])
+			if trimmed == "" || isPipeSeparator(trimmed) {
+				continue
+			}
+			if !strings.Contains(trimmed, "|") {
+				break
+			}
+			row := splitPipeCells(trimmed)
+			if len(row) <= beforeCol || len(row) <= afterCol {
+				continue
+			}
+			isPriceRow := false
+			for ci := 0; ci < len(row); ci++ {
+				if ci == beforeCol || ci == afterCol {
+					continue
+				}
+				if reConvPriceAnchor.MatchString(row[ci]) {
+					isPriceRow = true
+					break
+				}
+			}
+			if !isPriceRow {
+				continue
+			}
+			pBefore, okB := event.ParseWonKRW(row[beforeCol], "원")
+			pAfter, okA := event.ParseWonKRW(row[afterCol], "원")
+			if okB && okA && pBefore > 0 && pAfter > 0 {
+				return pBefore, pAfter, true
+			}
+		}
+	}
+	return 0, 0, false
+}
 
 func (Parser) Family() event.Family { return event.FamilyMezzanine }
 
@@ -117,9 +200,22 @@ func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText
 		if v, ok := event.ParseWonKRW(tail, "원"); ok && v > 0 {
 			convPx = v
 		}
-	} else if tail := event.AnchorTail(plainText, reConvPriceAnchor, 64); tail != "" {
-		if v, ok := event.ParseWonKRW(tail, "원"); ok && v > 0 {
-			convPx = v
+	}
+	if prevPx == 0 || convPx == 0 {
+		if tbPrev, tbAfter, ok := extractRefixTablePrices(plainText); ok {
+			if prevPx == 0 {
+				prevPx = tbPrev
+			}
+			if convPx == 0 {
+				convPx = tbAfter
+			}
+		}
+	}
+	if convPx == 0 {
+		if tail := event.AnchorTail(plainText, reConvPriceAnchor, 64); tail != "" {
+			if v, ok := event.ParseWonKRW(tail, "원"); ok && v > 0 {
+				convPx = v
+			}
 		}
 	}
 	var floorBps fixed.Bps

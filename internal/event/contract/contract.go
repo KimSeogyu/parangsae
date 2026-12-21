@@ -54,7 +54,7 @@ func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText
 	var amt, prevSales int64
 	var hasPrev bool
 	if tail := event.AnchorTail(plainText, reContractAmtAnchor, 96); tail != "" {
-		if v, ok := event.ParseWonKRW(tail, wonUnit); ok {
+		if v, ok := event.ParseWonKRW(tail, wonUnit); ok && v > 0 {
 			amt = v
 		}
 	}
@@ -85,8 +85,7 @@ func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText
 		}
 	}
 	compactTitle := event.StripInlineSpaces(reportName)
-	compactBody := event.StripInlineSpaces(plainText)
-	isTerm := strings.Contains(compactTitle, "해지") || strings.Contains(compactBody, "계약해지")
+	isTerm := strings.Contains(compactTitle, "해지") || event.HasUnnegatedKeyword(plainText, []string{"계약해지", "공급계약해지"})
 	isAmend := event.IsAmendmentTitle(reportName)
 	supersedes := ""
 	if isAmend {
