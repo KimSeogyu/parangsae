@@ -331,7 +331,7 @@ func TestSpoofedHeaderZipBombRejectionAndSinglePassNormalizeXML(t *testing.T) {
 
 	xmlDoc := []byte(`<TABLE><TR><TH>신주의 종류와 수</TH></TR><TR><TD>보통주식 (주)</TD><TD>5,000,000</TD></TR><TR><TE>발행가액</TE><TU>6,850&nbsp;원</TU></TR></TABLE><P>A&amp;B&cr;C&lt;TAG&gt;&quot;D&quot;<BR/>E</P>`)
 	got := NormalizeXMLToText(xmlDoc)
-	want := "신주의 종류와 수\n보통주식 (주) 5,000,000\n발행가액 6,850 원\nA&B\nC<TAG>\"D\"\nE"
+	want := "신주의 종류와 수\n보통주식 (주) | 5,000,000\n발행가액 6,850 원\nA&B\nC<TAG>\"D\"\nE"
 	if got != want {
 		t.Fatalf("NormalizeXMLToText mismatch:\ngot:  %q\nwant: %q", got, want)
 	}

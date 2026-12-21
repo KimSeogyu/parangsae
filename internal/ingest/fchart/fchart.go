@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -117,7 +118,6 @@ func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate ti
 	tags := reItemTag.FindAllString(xmlBody, -1)
 	bars := make([]pit.MarketBar, 0, len(tags))
 	seenDates := make(map[int]seenFChartRow, len(tags))
-	var prevClose fixed.Price
 	for _, tag := range tags {
 		dm := reItemData.FindStringSubmatch(tag)
 		if len(dm) != 2 {
@@ -160,9 +160,6 @@ func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate ti
 			}
 		}
 		if !maxDate.IsZero() && dt.After(maxDate) {
-			if !pc.IsZero() {
-				prevClose = pc
-			}
 			continue
 		}
 		if prev, dup := seenDates[dt.Int()]; dup {
@@ -178,10 +175,6 @@ func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate ti
 			close: pc,
 			vol:   qv,
 		}
-		curPrev := prevClose
-		if !pc.IsZero() {
-			prevClose = pc
-		}
 		bars = append(bars, pit.MarketBar{
 			Date:        dt,
 			Symbol:      symbol,
@@ -190,11 +183,18 @@ func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate ti
 			RawHigh:     ph,
 			RawLow:      pl,
 			RawClose:    pc,
-			PrevClose:   curPrev,
 			Volume:      qv,
 			IsHalted:    isHalted,
 			VerifiedRaw: false,
 		})
+	}
+	sort.Slice(bars, func(i, j int) bool { return bars[i].Date.Int() < bars[j].Date.Int() })
+	var prevClose fixed.Price
+	for i := range bars {
+		bars[i].PrevClose = prevClose
+		if !bars[i].RawClose.IsZero() {
+			prevClose = bars[i].RawClose
+		}
 	}
 	return bars, nil
 }

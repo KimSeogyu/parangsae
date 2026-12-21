@@ -26,3 +26,4 @@ Core corporate-event disclosure taxonomy, `Parser` contract, and bitemporal `tim
 
 ## Verification
 - Run: `go test -race ./internal/event/...`
+- `ExtractParentRceptNo` checks rival cues across the full 80-rune current line and rejects 14-digit timestamps preceded by time cues (`일시`, `시각`, `시간`) unless `접수번호` is attached to the token (`[event.go:ExtractParentRceptNo]`). Shared amendment-table helpers: `IsAmendmentReasonHeading`, `IsAmendmentValueOnlyLine`, `NextAmendmentValueLine`, `SplitTwoClauseCells`.
