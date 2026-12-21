@@ -184,20 +184,253 @@ func NewObservation[T any](ts Timestamps, value T) Observation[T] {
 
 func (o Observation[T]) Timestamps() Timestamps { return o.ts }
 
+type Cloner interface {
+	Clone() any
+}
+
 type Causal[T any] struct {
 	available AvailableTs
 	value     T
 	sealed    bool
+	mutable   bool
+}
+
+func isMutablePayload(p any) bool {
+	switch v := p.(type) {
+	case nil, bool,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64, uintptr,
+		string, Date, EventTs, AvailableTs, ReceivedTs, DecisionTime, Timestamps:
+		return false
+	case Fact:
+		return isMutablePayload(v.Payload)
+	case Cloner,
+		[]byte, []string, []bool, []int, []int64, []uint64, []any,
+		map[string]any, map[string]string, map[string]bool, map[string]int, map[string]int64, map[string]uint64,
+		map[int]any, map[int]string, map[int]int, map[int]int64,
+		*bool, *int, *int64, *uint64, *string, *Fact:
+		return true
+	default:
+		return false
+	}
+}
+
+func clonePayload(p any) any {
+	switch v := p.(type) {
+	case nil, bool,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64, uintptr,
+		string, Date, EventTs, AvailableTs, ReceivedTs, DecisionTime, Timestamps:
+		return v
+	case Fact:
+		return cloneFact(v)
+	case *Fact:
+		if v == nil {
+			return (*Fact)(nil)
+		}
+		cp := cloneFact(*v)
+		return &cp
+	case Cloner:
+		return v.Clone()
+	case []byte:
+		if v == nil {
+			return ([]byte)(nil)
+		}
+		cp := make([]byte, len(v))
+		copy(cp, v)
+		return cp
+	case []string:
+		if v == nil {
+			return ([]string)(nil)
+		}
+		cp := make([]string, len(v))
+		copy(cp, v)
+		return cp
+	case []bool:
+		if v == nil {
+			return ([]bool)(nil)
+		}
+		cp := make([]bool, len(v))
+		copy(cp, v)
+		return cp
+	case []int:
+		if v == nil {
+			return ([]int)(nil)
+		}
+		cp := make([]int, len(v))
+		copy(cp, v)
+		return cp
+	case []int64:
+		if v == nil {
+			return ([]int64)(nil)
+		}
+		cp := make([]int64, len(v))
+		copy(cp, v)
+		return cp
+	case []uint64:
+		if v == nil {
+			return ([]uint64)(nil)
+		}
+		cp := make([]uint64, len(v))
+		copy(cp, v)
+		return cp
+	case []any:
+		if v == nil {
+			return ([]any)(nil)
+		}
+		cp := make([]any, len(v))
+		for i, elem := range v {
+			cp[i] = clonePayload(elem)
+		}
+		return cp
+	case map[string]any:
+		if v == nil {
+			return (map[string]any)(nil)
+		}
+		cp := make(map[string]any, len(v))
+		for k, val := range v {
+			cp[k] = clonePayload(val)
+		}
+		return cp
+	case map[string]string:
+		if v == nil {
+			return (map[string]string)(nil)
+		}
+		cp := make(map[string]string, len(v))
+		for k, val := range v {
+			cp[k] = val
+		}
+		return cp
+	case map[string]bool:
+		if v == nil {
+			return (map[string]bool)(nil)
+		}
+		cp := make(map[string]bool, len(v))
+		for k, val := range v {
+			cp[k] = val
+		}
+		return cp
+	case map[string]int:
+		if v == nil {
+			return (map[string]int)(nil)
+		}
+		cp := make(map[string]int, len(v))
+		for k, val := range v {
+			cp[k] = val
+		}
+		return cp
+	case map[string]int64:
+		if v == nil {
+			return (map[string]int64)(nil)
+		}
+		cp := make(map[string]int64, len(v))
+		for k, val := range v {
+			cp[k] = val
+		}
+		return cp
+	case map[string]uint64:
+		if v == nil {
+			return (map[string]uint64)(nil)
+		}
+		cp := make(map[string]uint64, len(v))
+		for k, val := range v {
+			cp[k] = val
+		}
+		return cp
+	case map[int]any:
+		if v == nil {
+			return (map[int]any)(nil)
+		}
+		cp := make(map[int]any, len(v))
+		for k, val := range v {
+			cp[k] = clonePayload(val)
+		}
+		return cp
+	case map[int]string:
+		if v == nil {
+			return (map[int]string)(nil)
+		}
+		cp := make(map[int]string, len(v))
+		for k, val := range v {
+			cp[k] = val
+		}
+		return cp
+	case map[int]int:
+		if v == nil {
+			return (map[int]int)(nil)
+		}
+		cp := make(map[int]int, len(v))
+		for k, val := range v {
+			cp[k] = val
+		}
+		return cp
+	case map[int]int64:
+		if v == nil {
+			return (map[int]int64)(nil)
+		}
+		cp := make(map[int]int64, len(v))
+		for k, val := range v {
+			cp[k] = val
+		}
+		return cp
+	case *bool:
+		if v == nil {
+			return (*bool)(nil)
+		}
+		cp := *v
+		return &cp
+	case *int:
+		if v == nil {
+			return (*int)(nil)
+		}
+		cp := *v
+		return &cp
+	case *int64:
+		if v == nil {
+			return (*int64)(nil)
+		}
+		cp := *v
+		return &cp
+	case *uint64:
+		if v == nil {
+			return (*uint64)(nil)
+		}
+		cp := *v
+		return &cp
+	case *string:
+		if v == nil {
+			return (*string)(nil)
+		}
+		cp := *v
+		return &cp
+	default:
+		return v
+	}
+}
+
+func cloneFact(f Fact) Fact {
+	if isMutablePayload(f.Payload) {
+		f.Payload = clonePayload(f.Payload)
+	}
+	return f
 }
 
 func (o Observation[T]) CausalAt(decision DecisionTime) (Causal[T], bool) {
 	if o.ts.Available.Micros() > decision.Micros() {
 		return Causal[T]{}, false
 	}
+	mut := isMutablePayload(o.value)
+	val := o.value
+	if mut {
+		if cloned, ok := clonePayload(o.value).(T); ok {
+			val = cloned
+		}
+	}
 	return Causal[T]{
 		available: o.ts.Available,
-		value:     o.value,
+		value:     val,
 		sealed:    true,
+		mutable:   mut,
 	}, true
 }
 
@@ -211,6 +444,12 @@ func (c Causal[T]) Available() AvailableTs {
 func (c Causal[T]) Value() T {
 	if !c.sealed {
 		panic("timeline: unsealed Causal value")
+	}
+	if !c.mutable {
+		return c.value
+	}
+	if cloned, ok := clonePayload(c.value).(T); ok {
+		return cloned
 	}
 	return c.value
 }
@@ -253,7 +492,19 @@ func factLess(a, b Fact) bool {
 	if a.TS.Event.Micros() != b.TS.Event.Micros() {
 		return a.TS.Event.Micros() < b.TS.Event.Micros()
 	}
-	return a.Seq < b.Seq
+	if a.Seq != b.Seq {
+		return a.Seq < b.Seq
+	}
+	if a.Kind != b.Kind {
+		return a.Kind < b.Kind
+	}
+	if a.Symbol != b.Symbol {
+		return a.Symbol < b.Symbol
+	}
+	if a.TS.Received.Micros() != b.TS.Received.Micros() {
+		return a.TS.Received.Micros() < b.TS.Received.Micros()
+	}
+	return fmt.Sprintf("%T:%#v", a.Payload, a.Payload) < fmt.Sprintf("%T:%#v", b.Payload, b.Payload)
 }
 
 type Stream struct {
@@ -266,13 +517,13 @@ type StreamCursor struct {
 }
 
 func NewStream(facts []Fact) (*Stream, error) {
-	for _, f := range facts {
+	cp := make([]Fact, len(facts))
+	for i, f := range facts {
 		if err := validateFactTS(f); err != nil {
 			return nil, err
 		}
+		cp[i] = cloneFact(f)
 	}
-	cp := make([]Fact, len(facts))
-	copy(cp, facts)
 	sort.SliceStable(cp, func(i, j int) bool {
 		return factLess(cp[i], cp[j])
 	})
@@ -313,10 +564,15 @@ func (c *StreamCursor) NextAt(decision DecisionTime) (Causal[Fact], bool) {
 		return Causal[Fact]{}, false
 	}
 	c.idx++
+	mut := isMutablePayload(f.Payload)
+	if mut {
+		f.Payload = clonePayload(f.Payload)
+	}
 	return Causal[Fact]{
 		available: f.TS.Available,
 		value:     f,
 		sealed:    true,
+		mutable:   mut,
 	}, true
 }
 
@@ -329,10 +585,16 @@ func (s *Stream) CausalSlice(decision DecisionTime) []Causal[Fact] {
 	})
 	out := make([]Causal[Fact], n)
 	for i := 0; i < n; i++ {
+		f := s.facts[i]
+		mut := isMutablePayload(f.Payload)
+		if mut {
+			f.Payload = clonePayload(f.Payload)
+		}
 		out[i] = Causal[Fact]{
-			available: s.facts[i].TS.Available,
-			value:     s.facts[i],
+			available: f.TS.Available,
+			value:     f,
 			sealed:    true,
+			mutable:   mut,
 		}
 	}
 	return out
@@ -362,7 +624,9 @@ func (s *Stream) FilterBefore(cutoff DecisionTime) *Stream {
 		return s.facts[i].TS.Available.Micros() >= cutoff.Micros()
 	})
 	cp := make([]Fact, n)
-	copy(cp, s.facts[:n])
+	for i := 0; i < n; i++ {
+		cp[i] = cloneFact(s.facts[i])
+	}
 	return &Stream{facts: cp}
 }
 
@@ -374,7 +638,9 @@ func (s *Stream) FilterFrom(start DecisionTime) *Stream {
 		return s.facts[i].TS.Available.Micros() >= start.Micros()
 	})
 	cp := make([]Fact, len(s.facts)-n)
-	copy(cp, s.facts[n:])
+	for i := n; i < len(s.facts); i++ {
+		cp[i-n] = cloneFact(s.facts[i])
+	}
 	return &Stream{facts: cp}
 }
 
@@ -386,17 +652,19 @@ func (s *Stream) MutateAfter(cutoff DecisionTime, mutate func(Fact) Fact) (*Stre
 		return s.facts[i].TS.Available.Micros() > cutoff.Micros()
 	})
 	cp := make([]Fact, len(s.facts))
-	copy(cp[:split], s.facts[:split])
+	for i := 0; i < split; i++ {
+		cp[i] = cloneFact(s.facts[i])
+	}
 	needsSort := false
 	for i := split; i < len(s.facts); i++ {
-		mf := mutate(s.facts[i])
+		mf := mutate(cloneFact(s.facts[i]))
 		if err := validateFactTS(mf); err != nil {
 			return nil, err
 		}
 		if mf.TS.Available.Micros() <= cutoff.Micros() {
 			return nil, ErrInvalidMutation
 		}
-		cp[i] = mf
+		cp[i] = cloneFact(mf)
 		if i > split && factLess(cp[i], cp[i-1]) {
 			needsSort = true
 		}
