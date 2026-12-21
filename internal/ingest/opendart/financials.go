@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -68,19 +69,33 @@ func parseSignedKRWAmount(raw string) (int64, bool) {
 		return 0, false
 	}
 	neg := false
+	hasSign := false
 	if strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") {
 		neg = true
+		hasSign = true
 		s = strings.TrimSpace(s[1 : len(s)-1])
 	}
-	for _, pfx := range []string{"-", "△", "▲"} {
-		if strings.HasPrefix(s, pfx) {
-			neg = true
-			s = strings.TrimSpace(strings.TrimPrefix(s, pfx))
+	if !hasSign {
+		for _, pfx := range []string{"-", "△", "▲"} {
+			if strings.HasPrefix(s, pfx) {
+				neg = true
+				hasSign = true
+				s = strings.TrimSpace(strings.TrimPrefix(s, pfx))
+				break
+			}
 		}
+	}
+	if !hasSign && strings.HasPrefix(s, "+") {
+		s = strings.TrimSpace(strings.TrimPrefix(s, "+"))
 	}
 	s = strings.ReplaceAll(strings.TrimSpace(s), ",", "")
 	if s == "" {
 		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
 	}
 	v, err := strconv.ParseInt(s, 10, 64)
 	if err != nil || v < 0 {
@@ -156,14 +171,19 @@ func ParseFinancialRows(symbol, fsDiv string, rows []FinancialRow, rceptNo strin
 		end   timeline.Date
 		code  string
 	}
+	type metricPeriodKey struct {
+		metric string
+		pk     periodKey
+	}
 	ocfByPeriod := make(map[periodKey]int64)
 	capexByPeriod := make(map[periodKey]int64)
+	seenMetricVal := make(map[metricPeriodKey]int64)
 
 	for _, row := range rows {
-		if row.Currency != "" && !strings.EqualFold(strings.TrimSpace(row.Currency), "KRW") {
+		if !strings.EqualFold(strings.TrimSpace(row.Currency), "KRW") {
 			continue
 		}
-		if row.FsDiv != "" && !strings.EqualFold(strings.TrimSpace(row.FsDiv), fsDiv) {
+		if !strings.EqualFold(strings.TrimSpace(row.FsDiv), fsDiv) {
 			continue
 		}
 		base := classifyFinancialMetric(row)
@@ -186,9 +206,23 @@ func ParseFinancialRows(symbol, fsDiv string, rows []FinancialRow, rceptNo strin
 			if val < 0 {
 				val = -val
 			}
+			if prev, dup := capexByPeriod[pk]; dup {
+				if prev != val {
+					return nil, fmt.Errorf("opendart: conflicting duplicate CAPEX for %s %s (%d vs %d)", symbol, pk.code, prev, val)
+				}
+				continue
+			}
 			capexByPeriod[pk] = val
 			continue
 		}
+		mk := metricPeriodKey{metric: base, pk: pk}
+		if prev, dup := seenMetricVal[mk]; dup {
+			if prev != val {
+				return nil, fmt.Errorf("opendart: conflicting duplicate %s for %s %s (%d vs %d)", base, symbol, pk.code, prev, val)
+			}
+			continue
+		}
+		seenMetricVal[mk] = val
 		if base == "OCF" {
 			ocfByPeriod[pk] = val
 		}
@@ -209,29 +243,44 @@ func ParseFinancialRows(symbol, fsDiv string, rows []FinancialRow, rceptNo strin
 		}
 		out = append(out, rec)
 	}
-	for pk, ocf := range ocfByPeriod {
-		if capex, hasCapex := capexByPeriod[pk]; hasCapex {
-			fcf, err := fixed.CheckedSub(ocf, capex)
-			if err != nil {
-				return nil, err
-			}
-			rec, err := pit.ValidateFundamentalRecord(pit.FundamentalRecord{
-				Symbol:      symbol,
-				Metric:      "FCF_" + fsDiv,
-				PeriodStart: pk.start,
-				PeriodEnd:   pk.end,
-				ReportCode:  pk.code,
-				FilingID:    rceptNo,
-				Unit:        pit.UnitKRW,
-				Value:       fcf,
-				ScaleExp:    0,
-				AvailableTs: availableTs,
-			})
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, rec)
+	fcfKeys := make([]periodKey, 0, len(ocfByPeriod))
+	for pk := range ocfByPeriod {
+		if _, hasCapex := capexByPeriod[pk]; hasCapex {
+			fcfKeys = append(fcfKeys, pk)
 		}
+	}
+	sort.Slice(fcfKeys, func(i, j int) bool {
+		if fcfKeys[i].end.Int() != fcfKeys[j].end.Int() {
+			return fcfKeys[i].end.Int() < fcfKeys[j].end.Int()
+		}
+		if fcfKeys[i].start.Int() != fcfKeys[j].start.Int() {
+			return fcfKeys[i].start.Int() < fcfKeys[j].start.Int()
+		}
+		return fcfKeys[i].code < fcfKeys[j].code
+	})
+	for _, pk := range fcfKeys {
+		ocf := ocfByPeriod[pk]
+		capex := capexByPeriod[pk]
+		fcf, err := fixed.CheckedSub(ocf, capex)
+		if err != nil {
+			return nil, err
+		}
+		rec, err := pit.ValidateFundamentalRecord(pit.FundamentalRecord{
+			Symbol:      symbol,
+			Metric:      "FCF_" + fsDiv,
+			PeriodStart: pk.start,
+			PeriodEnd:   pk.end,
+			ReportCode:  pk.code,
+			FilingID:    rceptNo,
+			Unit:        pit.UnitKRW,
+			Value:       fcf,
+			ScaleExp:    0,
+			AvailableTs: availableTs,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
 	}
 	return out, nil
 }

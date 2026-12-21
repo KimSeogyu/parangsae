@@ -364,11 +364,12 @@ func WriteStreamJSONL(path string, records []StreamRecord) error {
 	})
 
 	discIdx := pit.NewDisclosureIndex()
+	discOwners := make(map[string]streamDiscOwner)
 	fundIdx := pit.NewFundamentalIndex()
 	seriesIdx := pit.NewSeriesIndex()
 	var buf bytes.Buffer
 	for i, rec := range sorted {
-		if _, err := streamRecordToFact(rec, uint64(i+1), discIdx, fundIdx, seriesIdx); err != nil {
+		if _, err := streamRecordToFact(rec, uint64(i+1), discIdx, discOwners, fundIdx, seriesIdx); err != nil {
 			return fmt.Errorf("record %d: %w", i+1, err)
 		}
 		line, err := json.Marshal(rec)
@@ -438,7 +439,13 @@ func validateParsedDisclosureDetail(detail any) error {
 	}
 }
 
-func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureIndex, fundIdx *pit.FundamentalIndex, seriesIdx *pit.SeriesIndex) (timeline.Fact, error) {
+type streamDiscOwner struct {
+	symbol     string
+	family     event.Family
+	supersedes string
+}
+
+func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureIndex, discOwners map[string]streamDiscOwner, fundIdx *pit.FundamentalIndex, seriesIdx *pit.SeriesIndex) (timeline.Fact, error) {
 	if rec.Date.IsZero() {
 		return timeline.Fact{}, timeline.ErrInvalidDate
 	}
@@ -492,6 +499,17 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 				b.RawLow.Ticks() > b.RawClose.Ticks() ||
 				b.RawClose.Ticks() > b.RawHigh.Ticks() {
 				return timeline.Fact{}, fmt.Errorf("invalid non-halted OHLC bounds for %s on %s", rec.Symbol, rec.Date.ISO())
+			}
+		} else {
+			allZeroOHL := b.RawOpen.IsZero() && b.RawHigh.IsZero() && b.RawLow.IsZero()
+			if !allZeroOHL {
+				if b.RawOpen.IsZero() || b.RawHigh.IsZero() || b.RawLow.IsZero() || b.RawClose.IsZero() ||
+					b.RawLow.Ticks() > b.RawOpen.Ticks() ||
+					b.RawOpen.Ticks() > b.RawHigh.Ticks() ||
+					b.RawLow.Ticks() > b.RawClose.Ticks() ||
+					b.RawClose.Ticks() > b.RawHigh.Ticks() {
+					return timeline.Fact{}, fmt.Errorf("invalid halted OHLC bounds for %s on %s", rec.Symbol, rec.Date.ISO())
+				}
 			}
 		}
 		return timeline.Fact{
@@ -602,6 +620,29 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 			effSupersedes = parsed.Supersedes
 		}
 
+		if discOwners != nil {
+			if effSupersedes != "" {
+				if parent, exists := discOwners[effSupersedes]; exists {
+					if parent.symbol != rec.Symbol {
+						return timeline.Fact{}, fmt.Errorf("disclosure %s (%s) cannot supersede cross-symbol %s (%s)", d.RceptNo, rec.Symbol, effSupersedes, parent.symbol)
+					}
+					if parent.family != d.Family {
+						return timeline.Fact{}, fmt.Errorf("disclosure %s (%s) cannot supersede cross-family %s (%s)", d.RceptNo, d.Family, effSupersedes, parent.family)
+					}
+				}
+			}
+			for childRcept, child := range discOwners {
+				if child.supersedes == d.RceptNo {
+					if child.symbol != rec.Symbol {
+						return timeline.Fact{}, fmt.Errorf("disclosure %s (%s) cannot supersede cross-symbol %s (%s)", childRcept, child.symbol, d.RceptNo, rec.Symbol)
+					}
+					if child.family != d.Family {
+						return timeline.Fact{}, fmt.Errorf("disclosure %s (%s) cannot supersede cross-family %s (%s)", childRcept, child.family, d.RceptNo, d.Family)
+					}
+				}
+			}
+		}
+
 		discRec := pit.DisclosureRecord{
 			RceptNo:     d.RceptNo,
 			Supersedes:  effSupersedes,
@@ -615,6 +656,9 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 			if err := discIdx.Add(discRec); err != nil {
 				return timeline.Fact{}, err
 			}
+		}
+		if discOwners != nil {
+			discOwners[d.RceptNo] = streamDiscOwner{symbol: rec.Symbol, family: d.Family, supersedes: effSupersedes}
 		}
 		return timeline.Fact{
 			TS:      ts,
@@ -753,8 +797,14 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 			return timeline.Fact{}, fmt.Errorf("fundamental available_ts (%d) mismatches KST date %s", rec.AvailableTs.Micros(), rec.Date.ISO())
 		}
 		sf := rec.Fundamental
+		if sf.PeriodEnd.IsZero() || sf.PeriodEnd.Year() < 1990 {
+			return timeline.Fact{}, fmt.Errorf("fundamental period_end %s out of valid range", sf.PeriodEnd.ISO())
+		}
 		if sf.PeriodEnd.After(rec.Date) {
 			return timeline.Fact{}, fmt.Errorf("fundamental period_end %s exceeds filing date %s", sf.PeriodEnd.ISO(), rec.Date.ISO())
+		}
+		if rec.EventTs.Micros() < sf.PeriodEnd.KSTDayStartMicros() {
+			return timeline.Fact{}, fmt.Errorf("fundamental event_ts (%d) precedes period_end %s", rec.EventTs.Micros(), sf.PeriodEnd.ISO())
 		}
 		normRec, err := pit.ValidateFundamentalRecord(pit.FundamentalRecord{
 			Symbol:      rec.Symbol,
@@ -806,6 +856,9 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 					return timeline.Fact{}, err
 				}
 			}
+		}
+		if rec.EventTs.Micros() < rec.Date.KSTDayStartMicros() {
+			return timeline.Fact{}, fmt.Errorf("series event_ts (%d) precedes date %s", rec.EventTs.Micros(), rec.Date.ISO())
 		}
 		if rec.AvailableTs.Micros() < rec.Date.KSTDayStartMicros() {
 			return timeline.Fact{}, fmt.Errorf("series available_ts (%d) precedes date %s", rec.AvailableTs.Micros(), rec.Date.ISO())
@@ -886,6 +939,7 @@ func DecodeStreamJSONL(r io.Reader) (*timeline.Stream, string, error) {
 	br := bufio.NewReaderSize(tee, 64*1024)
 
 	discIdx := pit.NewDisclosureIndex()
+	discOwners := make(map[string]streamDiscOwner)
 	fundIdx := pit.NewFundamentalIndex()
 	seriesIdx := pit.NewSeriesIndex()
 	var facts []timeline.Fact
@@ -911,7 +965,7 @@ func DecodeStreamJSONL(r io.Reader) (*timeline.Stream, string, error) {
 			if err := dec.Decode(&trailing); err != io.EOF {
 				return nil, "", fmt.Errorf("line %d: unexpected trailing JSON data", lineNo)
 			}
-			fact, err := streamRecordToFact(rec, uint64(len(facts)+1), discIdx, fundIdx, seriesIdx)
+			fact, err := streamRecordToFact(rec, uint64(len(facts)+1), discIdx, discOwners, fundIdx, seriesIdx)
 			if err != nil {
 				return nil, "", fmt.Errorf("line %d: %w", lineNo, err)
 			}

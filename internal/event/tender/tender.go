@@ -2216,19 +2216,23 @@ func detectWasCancelled(reportName, plainText string, tenderedShares, boughtShar
 				(strings.Contains(c, "공개매수를 취소") && !strings.Contains(c, "공개매수를 취소하지"))) {
 			return true
 		}
-		if strings.Contains(c, "불성립") ||
-			strings.Contains(c, "미달") ||
-			strings.Contains(c, "미만") ||
-			reNonPurchaseCue.MatchString(c) ||
-			strings.Contains(c, "전부 매수하지 아니") ||
-			strings.Contains(c, "매수하지 않기로") {
+		if !containsAnySubstring(c, negatedCancelCues) &&
+			(strings.Contains(c, "불성립") ||
+				strings.Contains(c, "미달") ||
+				strings.Contains(c, "미만") ||
+				reNonPurchaseCue.MatchString(c) ||
+				strings.Contains(c, "전부 매수하지 아니") ||
+				strings.Contains(c, "매수하지 않기로")) {
 			return true
 		}
 	}
 	return false
 }
 
-var negatedWithdrawalCues = []string{"해당사항 없음", "해당사항없음", "해당 없음", "해당없음", "없음", "미발생", "아니"}
+var (
+	negatedWithdrawalCues = []string{"해당사항 없음", "해당사항없음", "해당 없음", "해당없음", "없음", "없습니다", "없다", "미발생", "아니"}
+	negatedCancelCues     = []string{"해당사항 없음", "해당사항없음", "해당 없음", "해당없음", "없음", "없습니다", "없다", "미발생", "조건 없음", "조건없음"}
+)
 
 func DiscountBps(offerPrice, marketPrice fixed.Price) (fixed.Bps, error) {
 	if marketPrice.IsZero() {

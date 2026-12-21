@@ -84,6 +84,8 @@ func parseAvailableTs(raw string) (timeline.AvailableTs, error) {
 	return timeline.AvailableTs{}, fmt.Errorf("series: invalid available_ts %q", raw)
 }
 
+const MaxCSVBytes int64 = 64 << 20
+
 func requiresKRXSymbol(seriesName string) bool {
 	return strings.HasPrefix(seriesName, "FLOW_") ||
 		strings.HasPrefix(seriesName, "CREDIT_") ||
@@ -91,10 +93,40 @@ func requiresKRXSymbol(seriesName string) bool {
 		strings.HasPrefix(seriesName, "LENDING_")
 }
 
+func validateSeriesUnit(seriesName string, unit pit.MetricUnit) error {
+	upper := strings.ToUpper(strings.TrimSpace(seriesName))
+	var want pit.MetricUnit
+	switch {
+	case strings.HasSuffix(upper, "_KRW"):
+		want = pit.UnitKRW
+	case strings.HasSuffix(upper, "_USD"):
+		want = pit.UnitUSD
+	case strings.HasSuffix(upper, "_SHARES"):
+		want = pit.UnitShares
+	case strings.HasSuffix(upper, "_BPS"):
+		want = pit.UnitBps
+	case strings.HasSuffix(upper, "_RATIO"):
+		want = pit.UnitRatio
+	case strings.HasSuffix(upper, "_INDEX"):
+		want = pit.UnitIndex
+	case strings.HasSuffix(upper, "_COUNT"):
+		want = pit.UnitCount
+	default:
+		return nil
+	}
+	if unit != want {
+		return fmt.Errorf("%w: series %q requires unit %s, got %s", pit.ErrInvalidMetricUnit, seriesName, want, unit)
+	}
+	return nil
+}
+
 func ParseCSV(r io.Reader) ([]pit.SeriesRecord, error) {
-	raw, err := io.ReadAll(r)
+	raw, err := io.ReadAll(io.LimitReader(r, MaxCSVBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if int64(len(raw)) > MaxCSVBytes {
+		return nil, fmt.Errorf("series csv: input exceeds %d bytes", MaxCSVBytes)
 	}
 	if bytes.Contains(raw, []byte{0}) {
 		return nil, fmt.Errorf("series csv: NUL byte forbidden")
@@ -127,6 +159,13 @@ func ParseCSV(r io.Reader) ([]pit.SeriesRecord, error) {
 		}
 		return strings.TrimSpace(row[i])
 	}
+	type seriesDupKey struct {
+		date   int
+		series string
+		symbol string
+		revID  string
+	}
+	seenRows := make(map[seriesDupKey]pit.SeriesRecord)
 	var out []pit.SeriesRecord
 	lineNo := 1
 	for {
@@ -156,6 +195,9 @@ func ParseCSV(r io.Reader) ([]pit.SeriesRecord, error) {
 			}
 		}
 		unit := pit.MetricUnit(strings.ToUpper(get(row, "unit")))
+		if err := validateSeriesUnit(seriesName, unit); err != nil {
+			return nil, fmt.Errorf("series csv line %d: %w", lineNo, err)
+		}
 		val, exp, err := ParseDecimalMetric(get(row, "value"))
 		if err != nil {
 			return nil, fmt.Errorf("series csv line %d: %w", lineNo, err)
@@ -180,6 +222,14 @@ func ParseCSV(r io.Reader) ([]pit.SeriesRecord, error) {
 		if err != nil {
 			return nil, fmt.Errorf("series csv line %d: %w", lineNo, err)
 		}
+		dk := seriesDupKey{date: rec.Date.Int(), series: rec.Series, symbol: rec.Symbol, revID: rec.RevisionID}
+		if prev, dup := seenRows[dk]; dup {
+			if prev.Value != rec.Value || prev.ScaleExp != rec.ScaleExp || prev.Unit != rec.Unit || prev.AvailableTs != rec.AvailableTs {
+				return nil, fmt.Errorf("series csv line %d: conflicting duplicate (%s,%s,%s,%s)", lineNo, rec.Date.ISO(), rec.Series, rec.Symbol, rec.RevisionID)
+			}
+			continue
+		}
+		seenRows[dk] = rec
 		out = append(out, rec)
 	}
 	return out, nil
