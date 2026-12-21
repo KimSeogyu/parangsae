@@ -12,10 +12,11 @@ import (
 )
 
 var (
-	ErrExtremeYield    = errors.New("pit: yield exceeds sanity bound")
-	ErrFutureLeak      = errors.New("pit: future observation leaked")
-	ErrEmptyRceptNo    = errors.New("pit: disclosure rcept_no required")
-	ErrSupersedesCycle = errors.New("pit: disclosure supersedes cycle or duplicate rcept_no")
+	ErrExtremeYield      = errors.New("pit: yield exceeds sanity bound")
+	ErrFutureLeak        = errors.New("pit: future observation leaked")
+	ErrEmptyRceptNo      = errors.New("pit: disclosure rcept_no required")
+	ErrSupersedesCycle   = errors.New("pit: disclosure supersedes cycle or duplicate rcept_no")
+	ErrInvalidSplitRatio = errors.New("pit: split ratio num and den must be positive")
 )
 
 type DisclosureRecord struct {
@@ -229,7 +230,7 @@ func CheckKRXBarHygiene(bar MarketBar, isBuy bool) BarHygiene {
 				diff := bar.RawClose.Ticks() - bar.PrevClose.Ticks()
 				if diff > 0 {
 					gainBps, err := fixed.MulDivFloor(diff, fixed.BpsDenom, bar.PrevClose.Ticks())
-					if err == nil && gainBps >= limitBps-100 {
+					if errors.Is(err, fixed.ErrOverflow) || (err == nil && gainBps >= limitBps-100) {
 						return HygieneLimitUpLock
 					}
 				}
@@ -237,7 +238,7 @@ func CheckKRXBarHygiene(bar MarketBar, isBuy bool) BarHygiene {
 				drop := bar.PrevClose.Ticks() - bar.RawClose.Ticks()
 				if drop > 0 {
 					lossBps, err := fixed.MulDivFloor(drop, fixed.BpsDenom, bar.PrevClose.Ticks())
-					if err == nil && lossBps >= limitBps-100 {
+					if errors.Is(err, fixed.ErrOverflow) || (err == nil && lossBps >= limitBps-100) {
 						return HygieneLimitDownLock
 					}
 				}
@@ -318,6 +319,9 @@ func AdjustSharesForSplits(shares fixed.Qty, sharesEnd, asOf timeline.Date, spli
 	for _, sp := range splits {
 		if !sp.Date.After(sharesEnd) || sp.Date.After(asOf) {
 			continue
+		}
+		if sp.Num <= 0 || sp.Den <= 0 {
+			return fixed.Qty{}, fmt.Errorf("%w: %d/%d", ErrInvalidSplitRatio, sp.Num, sp.Den)
 		}
 		var err error
 		cur, err = fixed.MulDivFloor(cur, sp.Num, sp.Den)

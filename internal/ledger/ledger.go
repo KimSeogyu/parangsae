@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"parangsae/internal/fixed"
+	"parangsae/internal/instrument"
 	"parangsae/internal/timeline"
 )
 
@@ -85,6 +86,7 @@ type FillEvent struct {
 type CorpAction struct {
 	Date              timeline.Date
 	Symbol            string
+	Market            instrument.Market `json:"market,omitempty"`
 	Kind              CorpActionKind
 	Num               int64
 	Den               int64
