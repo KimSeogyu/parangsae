@@ -1542,7 +1542,7 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 			switch r.strategyName {
 			case "kr_tender_exchange_v1":
 				doc, ok := cand.parsed.Detail.(tender.OfferDoc)
-				if ok && doc.IsCash && !doc.IsPreferred && doc.Condition == tender.ConditionUnconditionalFull &&
+				if ok && doc.IsCash && !doc.IsShareSwap && !doc.IsPreferred && doc.Condition == tender.ConditionUnconditionalFull &&
 					!doc.EndDate.IsZero() && instrument.AddKRXTradingDays(doc.EndDate, -2).After(todayDate) {
 					cancelAv := r.state.cancelledAvail[sym]
 					cancelRc := r.state.cancelledRcept[sym]
