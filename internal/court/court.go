@@ -17,6 +17,9 @@ import (
 	"parangsae/internal/engine"
 	"parangsae/internal/eval"
 	"parangsae/internal/event"
+	"parangsae/internal/event/buyback"
+	"parangsae/internal/event/contract"
+	"parangsae/internal/event/ownership"
 	"parangsae/internal/event/rights"
 	"parangsae/internal/event/tender"
 	"parangsae/internal/execution"
@@ -437,6 +440,66 @@ func hashFactPayload(h hash.Hash, payload any) {
 			return
 		}
 		hashFactPayload(h, *p)
+	case buyback.Doc:
+		hashStr(h, "buyback_doc")
+		hashStr(h, p.RceptNo)
+		hashStr(h, p.RceptDate.ISO())
+		hashStr(h, p.StockCode)
+		hashStr(h, p.ReportName)
+		hashStr(h, string(p.Action))
+		hashInt64(h, p.Shares)
+		hashInt64(h, p.AmountKRW)
+		hashStr(h, p.StartDate.ISO())
+		hashStr(h, p.EndDate.ISO())
+		hashStr(h, p.CancelDate.ISO())
+		hashBool(h, p.IsThirdPartyOrEB)
+		hashBool(h, p.IsAmendment)
+	case *buyback.Doc:
+		if p == nil {
+			hashStr(h, "nil_buyback_doc")
+			return
+		}
+		hashFactPayload(h, *p)
+	case contract.Doc:
+		hashStr(h, "contract_doc")
+		hashStr(h, p.RceptNo)
+		hashStr(h, p.RceptDate.ISO())
+		hashStr(h, p.StockCode)
+		hashStr(h, p.ReportName)
+		hashInt64(h, p.ContractAmountKRW)
+		hashInt64(h, p.PrevSalesKRW)
+		hashBool(h, p.HasPrevSales)
+		hashInt64(h, p.SalesRatioBps.Int64())
+		hashStr(h, p.StartDate.ISO())
+		hashStr(h, p.EndDate.ISO())
+		hashBool(h, p.IsTerminated)
+		hashBool(h, p.IsAmendment)
+	case *contract.Doc:
+		if p == nil {
+			hashStr(h, "nil_contract_doc")
+			return
+		}
+		hashFactPayload(h, *p)
+	case ownership.Doc:
+		hashStr(h, "ownership_doc")
+		hashStr(h, p.RceptNo)
+		hashStr(h, p.RceptDate.ISO())
+		hashStr(h, p.StockCode)
+		hashStr(h, p.ReportName)
+		hashStr(h, string(p.Kind))
+		hashStr(h, string(p.Purpose))
+		hashStr(h, p.HolderName)
+		hashInt64(h, p.PrevRatioBps.Int64())
+		hashInt64(h, p.CurrRatioBps.Int64())
+		hashInt64(h, p.DeltaShares)
+		hashBool(h, p.IsOnMarketBuy)
+		hashBool(h, p.IsAmendment)
+	case *ownership.Doc:
+		if p == nil {
+			hashStr(h, "nil_ownership_doc")
+			return
+		}
+		hashFactPayload(h, *p)
 	case string:
 		hashStr(h, "string")
 		hashStr(h, p)
@@ -837,6 +900,74 @@ func causalityCutoffIndices(n int) []int {
 	return out
 }
 
+func mutateDisclosureDetail(detail any, fallback string) any {
+	switch d := detail.(type) {
+	case buyback.Doc:
+		if d.AmountKRW > 0 {
+			d.AmountKRW = -2
+		} else {
+			d.AmountKRW = 1
+		}
+		if d.Shares > 0 {
+			d.Shares = 0
+		} else {
+			d.Shares = 1
+		}
+		if d.Action == buyback.ActionCancel {
+			d.Action = buyback.ActionDispose
+		} else {
+			d.Action = buyback.ActionCancel
+		}
+		d.IsThirdPartyOrEB = !d.IsThirdPartyOrEB
+		return d
+	case *buyback.Doc:
+		if d == nil {
+			return fallback
+		}
+		cp := mutateDisclosureDetail(*d, fallback).(buyback.Doc)
+		return &cp
+	case contract.Doc:
+		if d.ContractAmountKRW > 0 {
+			d.ContractAmountKRW = -2
+		} else {
+			d.ContractAmountKRW = 1
+		}
+		d.IsTerminated = !d.IsTerminated
+		d.SalesRatioBps = fixed.NewBps(-d.SalesRatioBps.Int64() - 1)
+		return d
+	case *contract.Doc:
+		if d == nil {
+			return fallback
+		}
+		cp := mutateDisclosureDetail(*d, fallback).(contract.Doc)
+		return &cp
+	case ownership.Doc:
+		if d.DeltaShares > 0 {
+			d.DeltaShares = -2
+		} else {
+			d.DeltaShares = 1
+		}
+		d.IsOnMarketBuy = !d.IsOnMarketBuy
+		if d.Purpose == ownership.PurposeManagement {
+			d.Purpose = ownership.PurposeSimple
+		} else {
+			d.Purpose = ownership.PurposeManagement
+		}
+		return d
+	case *ownership.Doc:
+		if d == nil {
+			return fallback
+		}
+		cp := mutateDisclosureDetail(*d, fallback).(ownership.Doc)
+		return &cp
+	default:
+		if detail == fallback {
+			return fallback + "_ALT"
+		}
+		return fallback
+	}
+}
+
 func mutateFutureFact(f timeline.Fact) timeline.Fact {
 	switch p := f.Payload.(type) {
 	case pit.MarketBar:
@@ -876,16 +1007,10 @@ func mutateFutureFact(f timeline.Fact) timeline.Fact {
 		if pd, ok := p.Payload.(event.ParsedDisclosure); ok {
 			pd.ReportName = p.ReportName
 			pd.Supersedes = ""
-			if pd.Detail == "MUTATED_DETAIL" {
-				pd.Detail = "MUTATED_DETAIL_ALT"
-			} else {
-				pd.Detail = "MUTATED_DETAIL"
-			}
+			pd.Detail = mutateDisclosureDetail(pd.Detail, "MUTATED_DETAIL")
 			p.Payload = pd
-		} else if p.Payload == "MUTATED_PAYLOAD" {
-			p.Payload = "MUTATED_PAYLOAD_ALT"
 		} else {
-			p.Payload = "MUTATED_PAYLOAD"
+			p.Payload = mutateDisclosureDetail(p.Payload, "MUTATED_PAYLOAD")
 		}
 		f.Payload = p
 	case event.ParsedDisclosure:
@@ -895,11 +1020,7 @@ func mutateFutureFact(f timeline.Fact) timeline.Fact {
 			p.ReportName = "MUTATED_FUTURE_DISCLOSURE"
 		}
 		p.Supersedes = ""
-		if p.Detail == "MUTATED_DETAIL" {
-			p.Detail = "MUTATED_DETAIL_ALT"
-		} else {
-			p.Detail = "MUTATED_DETAIL"
-		}
+		p.Detail = mutateDisclosureDetail(p.Detail, "MUTATED_DETAIL")
 		f.Payload = p
 	case ledger.CorpAction:
 		divPx, _ := fixed.PriceFromInt(1)

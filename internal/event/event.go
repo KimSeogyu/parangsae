@@ -11,10 +11,14 @@ import (
 type Family string
 
 const (
-	FamilyTender  Family = "tender"
-	FamilyRights  Family = "rights"
-	FamilyBuyback Family = "buyback"
-	FamilyAdmin   Family = "admin"
+	FamilyTender     Family = "tender"
+	FamilyRights     Family = "rights"
+	FamilyBuyback    Family = "buyback"
+	FamilyContract   Family = "contract"
+	FamilyOwnership  Family = "ownership"
+	FamilyMezzanine  Family = "mezzanine"
+	FamilyGovernance Family = "governance"
+	FamilyAdmin      Family = "admin"
 )
 
 type ParsedDisclosure struct {
@@ -145,15 +149,7 @@ func SplitTwoClauseCells(rest string) (string, string, bool) {
 }
 
 func stripInlineSpaces(s string) string {
-	var sb strings.Builder
-	sb.Grow(len(s))
-	for _, r := range s {
-		if r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '\u00a0' || r == '\u3000' {
-			continue
-		}
-		sb.WriteRune(r)
-	}
-	return sb.String()
+	return StripInlineSpaces(s)
 }
 
 func lastRunes(s string, maxRunes int) string {
