@@ -1,6 +1,7 @@
 package fixed
 
 import (
+	"bytes"
 	"encoding/json"
 )
 
@@ -25,6 +26,9 @@ func unmarshalDecimal(data []byte, nonNeg bool) (int64, error) {
 
 func (p Price) MarshalJSON() ([]byte, error) { return marshalDecimal(p.ticks) }
 func (p *Price) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
 	v, err := unmarshalDecimal(data, true)
 	if err != nil {
 		return err
@@ -35,6 +39,9 @@ func (p *Price) UnmarshalJSON(data []byte) error {
 
 func (q Qty) MarshalJSON() ([]byte, error) { return marshalDecimal(q.ticks) }
 func (q *Qty) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
 	v, err := unmarshalDecimal(data, true)
 	if err != nil {
 		return err
@@ -45,6 +52,9 @@ func (q *Qty) UnmarshalJSON(data []byte) error {
 
 func (n Notional) MarshalJSON() ([]byte, error) { return marshalDecimal(n.ticks) }
 func (n *Notional) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
 	v, err := unmarshalDecimal(data, true)
 	if err != nil {
 		return err
@@ -55,6 +65,9 @@ func (n *Notional) UnmarshalJSON(data []byte) error {
 
 func (s SignedQty) MarshalJSON() ([]byte, error) { return marshalDecimal(s.ticks) }
 func (s *SignedQty) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
 	v, err := unmarshalDecimal(data, false)
 	if err != nil {
 		return err
@@ -65,6 +78,9 @@ func (s *SignedQty) UnmarshalJSON(data []byte) error {
 
 func (c Cash) MarshalJSON() ([]byte, error) { return marshalDecimal(c.ticks) }
 func (c *Cash) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
 	v, err := unmarshalDecimal(data, false)
 	if err != nil {
 		return err
@@ -75,6 +91,9 @@ func (c *Cash) UnmarshalJSON(data []byte) error {
 
 func (r Ratio) MarshalJSON() ([]byte, error) { return marshalDecimal(r.ticks) }
 func (r *Ratio) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
 	v, err := unmarshalDecimal(data, false)
 	if err != nil {
 		return err
@@ -85,6 +104,9 @@ func (r *Ratio) UnmarshalJSON(data []byte) error {
 
 func (b Bps) MarshalJSON() ([]byte, error) { return json.Marshal(b.ticks) }
 func (b *Bps) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
 	var v int64
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err

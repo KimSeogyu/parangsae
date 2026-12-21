@@ -337,8 +337,32 @@ func ApplySlippage(price Price, bps Bps, isBuy bool) (Price, error) {
 	return Price{ticks: v}, nil
 }
 
+func isValidCommaGrouping(s string) bool {
+	firstComma := strings.IndexByte(s, ',')
+	if firstComma < 1 || firstComma > 3 || len(s) <= firstComma || (len(s)-firstComma)%4 != 0 {
+		return false
+	}
+	for i := 0; i < firstComma; i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	for pos := firstComma; pos < len(s); pos += 4 {
+		if s[pos] != ',' {
+			return false
+		}
+		for j := 1; j <= 3; j++ {
+			c := s[pos+j]
+			if c < '0' || c > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func ParseDecimal(raw string) (int64, error) {
-	s := strings.TrimSpace(strings.ReplaceAll(raw, ",", ""))
+	s := strings.TrimSpace(raw)
 	if s == "" {
 		return 0, ErrInvalidText
 	}
@@ -360,6 +384,15 @@ func ParseDecimal(raw string) (int64, error) {
 	fracPart := ""
 	if len(parts) == 2 {
 		fracPart = parts[1]
+	}
+	if strings.Contains(fracPart, ",") {
+		return 0, ErrInvalidText
+	}
+	if strings.Contains(intPart, ",") {
+		if !isValidCommaGrouping(intPart) {
+			return 0, ErrInvalidText
+		}
+		intPart = strings.ReplaceAll(intPart, ",", "")
 	}
 	if intPart == "" && fracPart == "" {
 		return 0, ErrInvalidText

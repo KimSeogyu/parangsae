@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,7 +20,9 @@ import (
 	"parangsae/internal/timeline"
 )
 
-func TestKISDualRawAdjOHLCVAndGuardedLiveDispatch(t *testing.T) {
+func TestKISDualRawAdjOHLCVDirectLiveTrIDAndGuardedPaperDispatch(t *testing.T) {
+	var mu sync.Mutex
+	var seenOrderTrIDs []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/oauth2/tokenP":
@@ -36,9 +39,9 @@ func TestKISDualRawAdjOHLCVAndGuardedLiveDispatch(t *testing.T) {
 		case "/uapi/domestic-stock/v1/trading/inquire-balance":
 			_, _ = w.Write([]byte(`{"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"10000000"}]}`))
 		case "/uapi/domestic-stock/v1/trading/order-cash":
-			if r.Header.Get("tr_id") != "TTTC0802U" {
-				t.Errorf("expected live buy tr_id TTTC0802U, got %s", r.Header.Get("tr_id"))
-			}
+			mu.Lock()
+			seenOrderTrIDs = append(seenOrderTrIDs, r.Header.Get("tr_id"))
+			mu.Unlock()
 			_, _ = w.Write([]byte(`{"rt_cd":"0","output":{"ODNO":"00012345"}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -46,7 +49,11 @@ func TestKISDualRawAdjOHLCVAndGuardedLiveDispatch(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client, err := NewClient(Config{
+	if err := (execution.LiveSafetyFlags{Mode: execution.ModeLive}).Validate(); !errors.Is(err, execution.ErrLiveDisabled) {
+		t.Fatalf("expected ModeLive Validate to return ErrLiveDisabled, got %v", err)
+	}
+
+	liveClient, err := NewClient(Config{
 		Mode:      execution.ModeLive,
 		BaseURL:   srv.URL,
 		AppKey:    "k",
@@ -56,7 +63,7 @@ func TestKISDualRawAdjOHLCVAndGuardedLiveDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bars, err := client.FetchDailyDualOHLCV(
+	bars, err := liveClient.FetchDailyDualOHLCV(
 		context.Background(),
 		"000880",
 		instrument.MarketKRXKOSPI,
@@ -70,17 +77,50 @@ func TestKISDualRawAdjOHLCVAndGuardedLiveDispatch(t *testing.T) {
 		t.Fatalf("dual raw/adj mismatch: %+v", bars[0])
 	}
 
-	initCash, _ := fixed.CashFromInt(10_000_000)
-	local := ledger.New(initCash, ledger.AccountingFIFO)
+	p, _ := fixed.PriceFromInt(30_200)
+	q, _ := fixed.QtyFromInt(10)
+	directRep, err := liveClient.SubmitOrder(execution.OrderRequest{
+		ClientOrderID: "kis-live-direct-1",
+		Symbol:        "000880",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          execution.OrderMarket,
+		TIF:           execution.TIFDay,
+		Qty:           q,
+		ExpectedPrice: p,
+	})
+	if err != nil || directRep.BrokerOrderID != "00012345" {
+		t.Fatalf("direct live SubmitOrder failed: %+v err=%v", directRep, err)
+	}
+
 	maxOrd, _ := fixed.NotionalFromInt(5_000_000)
 	maxLoss, _ := fixed.NotionalFromInt(500_000)
 	wal, _ := execution.OpenWAL(filepath.Join(t.TempDir(), "kis.wal.jsonl"))
-	guard, err := execution.NewGuardedExecutor(client, execution.LiveSafetyFlags{
+	if _, err := execution.NewGuardedExecutor(liveClient, execution.LiveSafetyFlags{
 		Mode:                execution.ModeLive,
 		ConfirmLive:         true,
 		MaxOrderKRW:         maxOrd,
 		MaxDailyLossKRW:     maxLoss,
 		ProvenReceiptSHA256: "verified-receipt",
+	}, wal); !errors.Is(err, execution.ErrLiveDisabled) {
+		t.Fatalf("expected NewGuardedExecutor ModeLive to fail with ErrLiveDisabled, got %v", err)
+	}
+
+	paperClient, err := NewClient(Config{
+		Mode:      execution.ModePaper,
+		BaseURL:   srv.URL,
+		AppKey:    "k",
+		AppSecret: "s",
+		AccountNo: "12345678",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initCash, _ := fixed.CashFromInt(10_000_000)
+	local := ledger.New(initCash, ledger.AccountingFIFO)
+	guard, err := execution.NewGuardedExecutor(paperClient, execution.LiveSafetyFlags{
+		Mode:        execution.ModePaper,
+		MaxOrderKRW: maxOrd,
 	}, wal)
 	if err != nil {
 		t.Fatal(err)
@@ -88,10 +128,8 @@ func TestKISDualRawAdjOHLCVAndGuardedLiveDispatch(t *testing.T) {
 	if err := guard.Reconcile(local, 0); err != nil {
 		t.Fatalf("reconcile failed: %v", err)
 	}
-	p, _ := fixed.PriceFromInt(30_200)
-	q, _ := fixed.QtyFromInt(10)
 	rep, err := guard.Dispatch(execution.OrderRequest{
-		ClientOrderID: "kis-live-1",
+		ClientOrderID: "kis-paper-1",
 		Symbol:        "000880",
 		Market:        instrument.MarketKRXKOSPI,
 		Side:          ledger.SideBuy,
@@ -101,12 +139,27 @@ func TestKISDualRawAdjOHLCVAndGuardedLiveDispatch(t *testing.T) {
 		ExpectedPrice: p,
 	})
 	if err != nil || rep.BrokerOrderID != "00012345" {
-		t.Fatalf("live dispatch failed: %+v err=%v", rep, err)
+		t.Fatalf("paper dispatch failed: %+v err=%v", rep, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenOrderTrIDs) != 2 || seenOrderTrIDs[0] != "TTTC0802U" || seenOrderTrIDs[1] != "VTTC0802U" {
+		t.Fatalf("expected [TTTC0802U VTTC0802U] tr_id headers, got %v", seenOrderTrIDs)
 	}
 }
 
-func TestLoadConfigFromStoreAndMissingDiagnostics(t *testing.T) {
+func TestLoadConfigFromStoreAndNoLegacyFallback(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	legacyPath := filepath.Join(dir, ".config", "parangsae", "kis.json")
+	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyPath, []byte(`{"AppKey":"legacy-k","AppSecret":"legacy-s","AccountNo":"99999999"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	envPath := filepath.Join(dir, "secrets.env")
 	content := strings.Join([]string{
 		"export KIS_PAPER_APP_KEY=\"paper-key-secret\"",
@@ -128,10 +181,38 @@ func TestLoadConfigFromStoreAndMissingDiagnostics(t *testing.T) {
 	emptyStore := secrets.LoadFrom([]string{filepath.Join(dir, "missing.env")}, func(string) string { return "" })
 	_, err = LoadConfigFromStore(emptyStore, execution.ModeLive)
 	if !errors.Is(err, ErrMissingCreds) {
-		t.Fatalf("expected ErrMissingCreds, got %v", err)
+		t.Fatalf("expected ErrMissingCreds with legacy kis.json ignored, got %v", err)
 	}
 	if !strings.Contains(err.Error(), "KIS_LIVE_APP_KEY") || strings.Contains(err.Error(), "paper-key-secret") {
 		t.Fatalf("unexpected missing error diagnostic: %v", err)
+	}
+
+	widePath := filepath.Join(dir, "wide.env")
+	if err := os.WriteFile(widePath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(widePath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wideStore := secrets.LoadFrom([]string{widePath}, nil)
+	if _, err := LoadConfigFromStore(wideStore, execution.ModePaper); !errors.Is(err, ErrMissingCreds) || !strings.Contains(err.Error(), secrets.ErrInsecurePermissions.Error()) {
+		t.Fatalf("expected wide 0644 env to fail LoadConfigFromStore with ErrMissingCreds + insecure permissions, got %v", err)
+	}
+
+	cacheOverride := filepath.Join(dir, "token-cache")
+	t.Setenv("PARANGSAE_CACHE_DIR", cacheOverride)
+	canonClient, err := NewClient(Config{
+		Mode:      execution.ModePaper,
+		BaseURL:   BaseURLPaper,
+		AppKey:    "k",
+		AppSecret: "s",
+		AccountNo: "12345678",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(canonClient.cfg.TokenCachePath) != filepath.Clean(cacheOverride) {
+		t.Fatalf("expected TokenCachePath under %s, got %s", cacheOverride, canonClient.cfg.TokenCachePath)
 	}
 
 	status := CredentialStatus(store, execution.ModePaper)

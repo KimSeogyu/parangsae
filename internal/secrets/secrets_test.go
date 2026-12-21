@@ -14,8 +14,13 @@ func TestParseEnvBytes(t *testing.T) {
 		"",
 		"# leading comment",
 		"PLAIN=alpha # inline comment",
+		"UNQUOTED_HASH=sec#ret#123",
+		"UNQUOTED_HASH_AND_COMMENT=sec#ret\t# tab inline comment",
+		"LEADING_HASH=#leading-secret",
+		"EMPTY_BEFORE_COMMENT= # empty value",
+		`ESCAPED="a\"b\\c\nd\re\tf # keep" # trailing`,
 		"export EXPORT_SPACE=\"val#with#hash\" # trailing",
-		"export\tEXPORT_TAB='single # quoted'",
+		"export\tEXPORT_TAB='single \\\" # quoted'",
 		"EMPTY_VAL=",
 		"SPACES =  spaced-value  ",
 		"NO_EQUALS_LINE",
@@ -23,21 +28,24 @@ func TestParseEnvBytes(t *testing.T) {
 
 	got := ParseEnvBytes([]byte(raw))
 	cases := map[string]string{
-		"PLAIN":        "alpha",
-		"EXPORT_SPACE": "val#with#hash",
-		"EXPORT_TAB":   "single # quoted",
-		"SPACES":       "spaced-value",
+		"PLAIN":                     "alpha",
+		"UNQUOTED_HASH":             "sec#ret#123",
+		"UNQUOTED_HASH_AND_COMMENT": "sec#ret",
+		"LEADING_HASH":              "#leading-secret",
+		"ESCAPED":                   "a\"b\\c\nd\re\tf # keep",
+		"EXPORT_SPACE":              "val#with#hash",
+		"EXPORT_TAB":                `single \" # quoted`,
+		"SPACES":                    "spaced-value",
 	}
 	for k, want := range cases {
 		if got[k] != want {
 			t.Fatalf("key %s: got %q want %q", k, got[k], want)
 		}
 	}
-	if _, ok := got["EMPTY_VAL"]; ok {
-		t.Fatalf("expected EMPTY_VAL to be ignored")
-	}
-	if _, ok := got["NO_EQUALS_LINE"]; ok {
-		t.Fatalf("expected NO_EQUALS_LINE to be ignored")
+	for _, absent := range []string{"EMPTY_VAL", "EMPTY_BEFORE_COMMENT", "NO_EQUALS_LINE"} {
+		if _, ok := got[absent]; ok {
+			t.Fatalf("expected %s to be ignored, got %q", absent, got[absent])
+		}
 	}
 }
 
@@ -98,25 +106,72 @@ func TestLoadFromPrecedenceAndNoLeak(t *testing.T) {
 	}
 }
 
-func TestPermissionWarnings(t *testing.T) {
+func TestInsecurePermissionsRefuseLoadAndFailResolve(t *testing.T) {
 	dir := t.TempDir()
 	wide := filepath.Join(dir, "wide.env")
 	strict := filepath.Join(dir, "strict.env")
-	if err := os.WriteFile(wide, []byte("K=V\n"), 0o644); err != nil {
+	if err := os.WriteFile(wide, []byte("WIDE_KEY=wide-secret-val\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(wide, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(strict, []byte("K=V\n"), 0o600); err != nil {
+	if err := os.WriteFile(strict, []byte("STRICT_KEY=strict-secret-val\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(strict, 0o600); err != nil {
 		t.Fatal(err)
 	}
+
 	store := LoadFrom([]string{wide, strict}, nil)
 	warns := store.PermissionWarnings()
 	if len(warns) != 1 || !strings.Contains(warns[0], wide) || !strings.Contains(warns[0], "0644") {
 		t.Fatalf("unexpected permission warnings: %v", warns)
+	}
+	if loaded := store.LoadedPaths(); len(loaded) != 1 || loaded[0] != strict {
+		t.Fatalf("expected only 0600 file in LoadedPaths, got %v", loaded)
+	}
+	if _, _, _, ok := store.Lookup("WIDE_KEY"); ok {
+		t.Fatalf("expected 0644 file values not to be loaded into memory")
+	}
+
+	_, err := store.Resolve([]Requirement{{Label: "api_key", Names: []string{"WIDE_KEY"}}})
+	if !errors.Is(err, ErrInsecurePermissions) {
+		t.Fatalf("expected ErrInsecurePermissions, got %v", err)
+	}
+	var ipErr *InsecurePermissionsError
+	if !errors.As(err, &ipErr) || len(ipErr.Violations) != 1 {
+		t.Fatalf("expected *InsecurePermissionsError with 1 violation, got %T (%v)", err, err)
+	}
+	if strings.Contains(err.Error(), "wide-secret-val") {
+		t.Fatalf("error leaked secret value: %v", err)
+	}
+
+	envSatisfied := LoadFrom([]string{wide}, func(k string) string {
+		if k == "WIDE_KEY" {
+			return "env-override-val"
+		}
+		return ""
+	})
+	vals, err := envSatisfied.Resolve([]Requirement{{Label: "api_key", Names: []string{"WIDE_KEY"}}})
+	if err != nil || vals["api_key"] != "env-override-val" {
+		t.Fatalf("expected env-satisfied Resolve to succeed despite wide file on disk, got vals=%v err=%v", vals, err)
+	}
+}
+
+func TestDefaultCacheDir(t *testing.T) {
+	override := filepath.Join(t.TempDir(), "custom-cache")
+	t.Setenv("PARANGSAE_CACHE_DIR", override)
+	got, err := DefaultCacheDir()
+	if err != nil || got != filepath.Clean(override) {
+		t.Fatalf("DefaultCacheDir override: got %q err=%v", got, err)
+	}
+
+	home := t.TempDir()
+	t.Setenv("PARANGSAE_CACHE_DIR", "")
+	t.Setenv("HOME", home)
+	got, err = DefaultCacheDir()
+	if err != nil || got != filepath.Join(home, ".cache", "parangsae") {
+		t.Fatalf("DefaultCacheDir home fallback: got %q err=%v", got, err)
 	}
 }

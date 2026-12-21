@@ -99,14 +99,6 @@ func LoadConfigFromStore(store *secrets.Store, mode execution.Mode) (Config, err
 	if cfg.ProdCode == "" {
 		cfg.ProdCode = "01"
 	}
-	if cfg.AppKey == "" {
-		if home, err := os.UserHomeDir(); err == nil {
-			b, rErr := os.ReadFile(filepath.Join(home, ".config", "parangsae", "kis.json"))
-			if rErr == nil {
-				_ = json.Unmarshal(b, &cfg)
-			}
-		}
-	}
 	if cfg.BaseURL == "" {
 		if mode == execution.ModeLive {
 			cfg.BaseURL = BaseURLLive
@@ -151,9 +143,9 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 	baseTrim := strings.TrimRight(cfg.BaseURL, "/")
 	if cfg.TokenCachePath == "" && (baseTrim == BaseURLPaper || baseTrim == BaseURLLive) {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if cacheDir, err := secrets.DefaultCacheDir(); err == nil && cacheDir != "" {
 			sum := sha256.Sum256([]byte(baseTrim + "|" + cfg.AppKey))
-			cfg.TokenCachePath = filepath.Join(home, ".cache", "parangsae", fmt.Sprintf("kis_token_%s_%s.json", cfg.Mode.String(), hex.EncodeToString(sum[:6])))
+			cfg.TokenCachePath = filepath.Join(cacheDir, fmt.Sprintf("kis_token_%s_%s.json", cfg.Mode.String(), hex.EncodeToString(sum[:6])))
 		}
 	}
 	var minInterval time.Duration

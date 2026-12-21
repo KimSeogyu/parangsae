@@ -12,7 +12,7 @@ Exchange broker connectivity subsystem housing live and paper order execution, a
 
 ## Side Effects
 - Network (`net`) & order execution (`live_order_submit`): Outbound HTTPS requests to KIS OpenAPI live (`openapi.koreainvestment.com:9443`) or paper (`openapivts.koreainvestment.com:29443`) endpoints for OAuth2 token issuance, daily/spot quotations, balance inquiries, and cash order submission.
-- Local config/cache I/O: Reads optional fallback config (`~/.config/parangsae/kis.json`) and reads/persists OAuth2 token cache files (`~/.cache/parangsae/kis_token_*.json`, mode `0600` via `forward.WriteFileAtomic`).
+- Local cache I/O: Resolves default cache directory via `secrets.DefaultCacheDir()` and reads/persists OAuth2 token cache files (`<cacheDir>/kis_token_*.json`, mode `0600` via `forward.WriteFileAtomic`).
 
 ## Verification
 - Run: `go test -race ./internal/broker/...`

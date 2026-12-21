@@ -120,6 +120,11 @@ type pendingOrder struct {
 	barsRemaining int
 }
 
+type entitlementMarkSpec struct {
+	underlying string
+	subPrice   fixed.Price
+}
+
 func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, error) {
 	if err := cfg.Costs.Validate(); err != nil {
 		return nil, err
@@ -150,6 +155,8 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 		Marks:       make(map[string]fixed.Price),
 	}
 	latestBars := make(map[string]pit.MarketBar)
+	directBarMark := make(map[string]bool)
+	entitlementSpecs := make(map[string]entitlementMarkSpec)
 	var allDisclosures []pit.DisclosureRecord
 	var queued []pendingOrder
 	openCostBySym := make(map[string]fixed.Notional)
@@ -174,6 +181,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					latestBars[bar.Symbol] = bar
 					if !bar.RawClose.IsZero() {
 						res.Marks[bar.Symbol] = bar.RawClose
+						directBarMark[bar.Symbol] = true
 					}
 					if bar.Date.After(curDate) {
 						curDate = bar.Date
@@ -194,18 +202,24 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 		}
 
 		if !curDate.IsZero() {
-			if err := led.SettlePending(curDate); err != nil {
-				return nil, err
-			}
 			if !prevDate.IsZero() && curDate.After(prevDate) {
 				days := curDate.DaysSince(prevDate)
 				if err := led.AccrueIdleCashInterest(cfg.IdleCashRateBps, days); err != nil {
 					return nil, err
 				}
 			}
+			if err := led.SettlePending(curDate); err != nil {
+				return nil, err
+			}
 			for _, act := range stepActions {
 				if err := led.ApplyCorpAction(act); err != nil {
 					return nil, err
+				}
+				if act.Kind == ledger.CorpRightsEntitlement && act.EntitlementSymbol != "" {
+					entitlementSpecs[act.EntitlementSymbol] = entitlementMarkSpec{
+						underlying: act.Symbol,
+						subPrice:   act.CashPerShare,
+					}
 				}
 			}
 		}
@@ -255,7 +269,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 			}
 			tax, _ := fixed.NewNotional(0)
 			if !isBuy {
-				tax, err = notional.FeeCeil(cfg.Costs.SellTaxBpsOn(bar.Date))
+				tax, err = notional.FeeCeil(cfg.Costs.SellTaxBpsForMarket(bar.Market, bar.Date))
 				if err != nil {
 					return nil, err
 				}
@@ -332,6 +346,30 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					req:           ord,
 					barsRemaining: cfg.FillDelayBars,
 				})
+			}
+		}
+
+		for entSym, pos := range led.Positions {
+			if pos == nil || pos.Qty.IsZero() || directBarMark[entSym] {
+				continue
+			}
+			spec, ok := entitlementSpecs[entSym]
+			if !ok {
+				continue
+			}
+			if spec.subPrice.IsZero() {
+				zeroMark, err := fixed.NewPrice(0)
+				if err != nil {
+					return nil, err
+				}
+				res.Marks[entSym] = zeroMark
+			} else if uMark, hasUnder := res.Marks[spec.underlying]; hasUnder {
+				intrTicks := max(0, uMark.Ticks()-spec.subPrice.Ticks())
+				intrMark, err := fixed.NewPrice(intrTicks)
+				if err != nil {
+					return nil, err
+				}
+				res.Marks[entSym] = intrMark
 			}
 		}
 

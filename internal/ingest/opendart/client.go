@@ -62,24 +62,10 @@ func LoadKey() (string, error) {
 
 func LoadKeyFromStore(store *secrets.Store) (string, error) {
 	resolved, resolveErr := store.Resolve(CredentialRequirements())
-	if resolveErr == nil {
-		return resolved["api_key"], nil
+	if resolveErr != nil {
+		return "", fmt.Errorf("opendart: %w", resolveErr)
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		candidates := []string{
-			filepath.Join(home, ".config", "parangsae", "opendart.key"),
-			filepath.Join(home, ".config", "kr-event", "opendart.key"),
-		}
-		for _, p := range candidates {
-			b, rErr := os.ReadFile(p)
-			if rErr == nil {
-				if k := strings.TrimSpace(string(b)); k != "" {
-					return k, nil
-				}
-			}
-		}
-	}
-	return "", fmt.Errorf("opendart: %w", resolveErr)
+	return resolved["api_key"], nil
 }
 
 func NewHTTPClient(timeout time.Duration) *http.Client {
