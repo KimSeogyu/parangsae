@@ -52,7 +52,10 @@ type CorpActionEvent struct {
 	CashPerShare  fixed.Price
 }
 
-var reDARTYMD = regexp.MustCompile(`(\d{4})\s*(?:년|[-./])\s*(\d{1,2})\s*(?:월|[-./])\s*(\d{1,2})\s*일?`)
+var (
+	reDARTYMD        = regexp.MustCompile(`(\d{4})\s*(?:년|[-./])\s*(\d{1,2})\s*(?:월|[-./])\s*(\d{1,2})\s*일?`)
+	reDARTCompactYMD = regexp.MustCompile(`(?:^|[^\d])(\d{8})(?:$|[^\d])`)
+)
 
 func ResolveMarketFromFiling(corpCls, rm string) (instrument.Market, bool) {
 	if strings.Contains(rm, "넥") {
@@ -281,6 +284,24 @@ func parseOpenDARTInt(raw string) (int64, bool) {
 	return v, true
 }
 
+func isExplicitZeroNumeric(raw string) bool {
+	s := strings.ReplaceAll(strings.TrimSpace(raw), ",", "")
+	if s == "" || s == "-" {
+		return false
+	}
+	hasZero := false
+	for i := 0; i < len(s); i++ {
+		if s[i] == '.' {
+			continue
+		}
+		if s[i] != '0' {
+			return false
+		}
+		hasZero = true
+	}
+	return hasZero
+}
+
 func parseOpenDARTRatioTicks(raw string) (int64, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" || s == "-" {
@@ -307,25 +328,100 @@ func parseRceptDate(rceptNo, rceptDt string) (timeline.Date, error) {
 	return timeline.ParseDate(rceptNo[:8])
 }
 
+type corpActionSource uint8
+
+const (
+	sourceFric corpActionSource = iota + 1
+	sourceCr
+	sourcePiic
+	sourceSplitDoc
+)
+
 type dartCorpActionCandidate struct {
-	groupKey string
-	event    CorpActionEvent
+	source    corpActionSource
+	bddd      timeline.Date
+	hasBddd   bool
+	preShares int64
+	isAmend   bool
+	withdrawn bool
+	event     CorpActionEvent
+}
+
+func preSharesCompatible(a, b int64) bool {
+	return a == 0 || b == 0 || a == b
+}
+
+func candidateSupersedesPrev(c, prev dartCorpActionCandidate) bool {
+	if c.source != prev.source || c.event.Kind != prev.event.Kind {
+		return false
+	}
+	if c.hasBddd && prev.hasBddd && c.bddd == prev.bddd {
+		return true
+	}
+	if !c.event.EffectiveDate.IsZero() && !prev.event.EffectiveDate.IsZero() && c.event.EffectiveDate == prev.event.EffectiveDate {
+		return true
+	}
+	if prev.withdrawn {
+		return false
+	}
+	if c.withdrawn {
+		if c.isAmend && c.event.RceptDate.DaysSince(prev.event.RceptDate) <= 365 && preSharesCompatible(c.preShares, prev.preShares) {
+			return true
+		}
+		if !prev.event.EffectiveDate.IsZero() && !c.event.RceptDate.After(prev.event.EffectiveDate) && preSharesCompatible(c.preShares, prev.preShares) {
+			return true
+		}
+		if !prev.event.EffectiveDate.IsZero() && c.preShares > 0 && c.preShares == prev.preShares && c.event.RceptDate.DaysSince(prev.event.EffectiveDate) <= 90 {
+			return true
+		}
+		return false
+	}
+	if c.isAmend && c.event.RceptDate.DaysSince(prev.event.RceptDate) <= 365 && preSharesCompatible(c.preShares, prev.preShares) {
+		return true
+	}
+	if !prev.event.EffectiveDate.IsZero() && c.event.RceptDate.Before(prev.event.EffectiveDate) &&
+		(!c.hasBddd || c.bddd.Before(prev.event.EffectiveDate)) &&
+		preSharesCompatible(c.preShares, prev.preShares) {
+		return true
+	}
+	return false
 }
 
 func dedupCorpActionCandidates(cands []dartCorpActionCandidate) []CorpActionEvent {
-	byGroup := make(map[string]CorpActionEvent, len(cands))
-	for _, c := range cands {
-		prev, exists := byGroup[c.groupKey]
-		if !exists || c.event.RceptNo > prev.RceptNo {
-			byGroup[c.groupKey] = c.event
+	work := append([]dartCorpActionCandidate(nil), cands...)
+	sort.SliceStable(work, func(i, j int) bool {
+		if work[i].event.RceptDate.Int() != work[j].event.RceptDate.Int() {
+			return work[i].event.RceptDate.Int() < work[j].event.RceptDate.Int()
+		}
+		return work[i].event.RceptNo < work[j].event.RceptNo
+	})
+
+	slots := make([]dartCorpActionCandidate, 0, len(work))
+	for _, c := range work {
+		matchedIdx := -1
+		for i := len(slots) - 1; i >= 0; i-- {
+			if candidateSupersedesPrev(c, slots[i]) {
+				matchedIdx = i
+				break
+			}
+		}
+		if matchedIdx >= 0 {
+			slots[matchedIdx] = c
+		} else {
+			slots = append(slots, c)
 		}
 	}
+
 	type effKey struct {
 		kind CorpActionKind
 		date int
 	}
-	byEff := make(map[effKey]CorpActionEvent, len(byGroup))
-	for _, ev := range byGroup {
+	byEff := make(map[effKey]CorpActionEvent, len(slots))
+	for _, s := range slots {
+		if s.withdrawn || s.event.EffectiveDate.IsZero() {
+			continue
+		}
+		ev := s.event
 		k := effKey{kind: ev.Kind, date: ev.EffectiveDate.Int()}
 		prev, exists := byEff[k]
 		if !exists || ev.RceptNo > prev.RceptNo {
@@ -346,6 +442,420 @@ func dedupCorpActionCandidates(cands []dartCorpActionCandidate) []CorpActionEven
 		return out[i].RceptNo < out[j].RceptNo
 	})
 	return out
+}
+
+func MatchesStockSplitTitle(reportNm string) bool {
+	compact := stripInlineSpaces(reportNm)
+	return strings.Contains(compact, "주식분할결정") || strings.Contains(compact, "주식병합결정")
+}
+
+func findCompactSubstringBounds(s, compactTarget string) (int, int, bool) {
+	if compactTarget == "" {
+		return 0, 0, false
+	}
+	targetRunes := []rune(compactTarget)
+	type runeSpan struct {
+		r     rune
+		start int
+		end   int
+	}
+	spans := make([]runeSpan, 0, len(s))
+	for idx, r := range s {
+		if r == ' ' || r == '\t' || r == '\r' || r == '\u00a0' || r == '\u3000' {
+			continue
+		}
+		spans = append(spans, runeSpan{r: r, start: idx, end: idx + len(string(r))})
+	}
+	if len(spans) < len(targetRunes) {
+		return 0, 0, false
+	}
+	for i := 0; i+len(targetRunes) <= len(spans); i++ {
+		ok := true
+		for j, tr := range targetRunes {
+			if spans[i+j].r != tr {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return spans[i].start, spans[i+len(targetRunes)-1].end, true
+		}
+	}
+	return 0, 0, false
+}
+
+func extractFirstDateInText(s string) (timeline.Date, bool) {
+	if m := reDARTYMD.FindString(s); m != "" {
+		if dt, ok := parseOpenDARTDate(m); ok {
+			return dt, true
+		}
+	}
+	if sub := reDARTCompactYMD.FindStringSubmatch(s); len(sub) == 2 {
+		if dt, err := timeline.ParseDate(sub[1]); err == nil && dt.Year() >= 1990 && dt.Year() <= 2100 {
+			return dt, true
+		}
+	}
+	return timeline.Date{}, false
+}
+
+func isExplicitUndeterminedValue(s string) bool {
+	trimmed := strings.TrimLeft(s, " \t:：")
+	if trimmed == "-" || strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "-\t") ||
+		strings.HasPrefix(trimmed, "미정") || strings.HasPrefix(trimmed, "해당없음") {
+		return true
+	}
+	return false
+}
+
+func hasOtherScheduleLabel(line string) bool {
+	compact := stripInlineSpaces(line)
+	for _, other := range []string{
+		"주주총회",
+		"구주권",
+		"신주권교부",
+		"이사회",
+		"채권자",
+		"명의개서",
+	} {
+		if strings.Contains(compact, other) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractDateAfterLabels(plainText string, compactLabels []string) (timeline.Date, bool) {
+	lines := strings.Split(plainText, "\n")
+	for _, label := range compactLabels {
+		for idx, line := range lines {
+			_, endPos, found := findCompactSubstringBounds(line, label)
+			if !found {
+				continue
+			}
+			rest := line[endPos:]
+			if isExplicitUndeterminedValue(rest) {
+				break
+			}
+			if dt, ok := extractFirstDateInText(rest); ok {
+				return dt, true
+			}
+			if idx+1 < len(lines) {
+				nextLine := strings.TrimSpace(lines[idx+1])
+				if isExplicitUndeterminedValue(nextLine) || hasOtherScheduleLabel(nextLine) {
+					break
+				}
+				if dt, ok := extractFirstDateInText(nextLine); ok {
+					return dt, true
+				}
+			}
+		}
+	}
+	return timeline.Date{}, false
+}
+
+func extractStockSplitEffectiveDate(plainText string) (timeline.Date, bool) {
+	if dt, ok := extractDateAfterLabels(plainText, []string{"신주권상장예정일", "신주의상장예정일", "변경상장예정일"}); ok {
+		return dt, true
+	}
+	if dt, ok := extractDateAfterLabels(plainText, []string{"매매거래정지예정기간", "매매거래정지기간", "매매거래정지일"}); ok {
+		return dt, true
+	}
+	if dt, ok := extractDateAfterLabels(plainText, []string{"신주권효력발생일", "효력발생일", "분할기준일", "병합기준일"}); ok {
+		return dt, true
+	}
+	return timeline.Date{}, false
+}
+
+func hasActualWithdrawalStatement(plainText string) bool {
+	hypotheticalPrefixes := []string{
+		"될수",
+		"할수",
+		"가능",
+		"시",
+		"하는경우",
+		"될경우",
+		"여부",
+	}
+	searchFrom := 0
+	for searchFrom < len(plainText) {
+		rel := strings.Index(plainText[searchFrom:], "철회")
+		if rel < 0 {
+			break
+		}
+		afterIdx := searchFrom + rel + len("철회")
+		searchFrom = afterIdx
+		tail := plainText[afterIdx:]
+		tailRunes := []rune(tail)
+		if len(tailRunes) > 16 {
+			tail = string(tailRunes[:16])
+		}
+		compactTail := stripInlineSpaces(tail)
+		hypothetical := false
+		for _, hp := range hypotheticalPrefixes {
+			if strings.HasPrefix(compactTail, hp) {
+				hypothetical = true
+				break
+			}
+		}
+		if !hypothetical {
+			return true
+		}
+	}
+	return false
+}
+
+func cutBeforeAnyCompact(s string, stops []string) string {
+	best := len(s)
+	for _, stop := range stops {
+		if start, _, ok := findCompactSubstringBounds(s, stop); ok && start < best {
+			best = start
+		}
+	}
+	return s[:best]
+}
+
+func parseNumberAfterLabelSlice(s string) (int64, bool, bool) {
+	trimmed := strings.TrimLeft(s, " \t:：")
+	for {
+		if strings.HasPrefix(trimmed, "(주)") {
+			trimmed = strings.TrimLeft(strings.TrimPrefix(trimmed, "(주)"), " \t:：")
+			continue
+		}
+		if strings.HasPrefix(trimmed, "(원)") {
+			trimmed = strings.TrimLeft(strings.TrimPrefix(trimmed, "(원)"), " \t:：")
+			continue
+		}
+		break
+	}
+	if trimmed == "" {
+		return 0, false, false
+	}
+	if trimmed[0] == '-' && (len(trimmed) == 1 || trimmed[1] < '0' || trimmed[1] > '9') {
+		return 0, true, true
+	}
+	limitRunes := []rune(trimmed)
+	if len(limitRunes) > 40 {
+		trimmed = string(limitRunes[:40])
+	}
+	trimmed = cutBeforeAnyCompact(trimmed, []string{"분할전", "분할후", "병합전", "병합후", "기타주식", "종류주식", "발행주식총수"})
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < '0' || trimmed[i] > '9' {
+			continue
+		}
+		j := i
+		for j < len(trimmed) && ((trimmed[j] >= '0' && trimmed[j] <= '9') || trimmed[j] == ',') {
+			j++
+		}
+		tok := strings.ReplaceAll(trimmed[i:j], ",", "")
+		if tok == "" {
+			continue
+		}
+		allZero := true
+		for k := 0; k < len(tok); k++ {
+			if tok[k] != '0' {
+				allZero = false
+				break
+			}
+		}
+		if allZero {
+			return 0, true, true
+		}
+		v, err := strconv.ParseInt(tok, 10, 64)
+		if err == nil && v > 0 {
+			return v, false, true
+		}
+		i = j - 1
+	}
+	return 0, false, false
+}
+
+func parseTwoPositiveIntsOnFirstLine(s string) (int64, int64, bool) {
+	line := s
+	if nl := strings.IndexByte(line, '\n'); nl >= 0 {
+		line = line[:nl]
+	}
+	var nums [2]int64
+	count := 0
+	for i := 0; i < len(line) && count < 2; i++ {
+		if line[i] < '0' || line[i] > '9' {
+			continue
+		}
+		j := i
+		for j < len(line) && ((line[j] >= '0' && line[j] <= '9') || line[j] == ',') {
+			j++
+		}
+		tok := strings.ReplaceAll(line[i:j], ",", "")
+		if v, err := strconv.ParseInt(tok, 10, 64); err == nil && v > 0 {
+			nums[count] = v
+			count++
+		}
+		i = j - 1
+	}
+	if count == 2 {
+		return nums[0], nums[1], true
+	}
+	return 0, 0, false
+}
+
+func extractBeforeAfterFromSection(section string, rowSubLabel string) (int64, int64, bool) {
+	var beforeVal, afterVal int64
+	var beforeZero, afterZero, hasBefore, hasAfter bool
+	for _, bfLabel := range []string{"분할전", "병합전"} {
+		if _, endPos, ok := findCompactSubstringBounds(section, bfLabel); ok {
+			beforeVal, beforeZero, hasBefore = parseNumberAfterLabelSlice(section[endPos:])
+			if hasBefore {
+				break
+			}
+		}
+	}
+	for _, afLabel := range []string{"분할후", "병합후"} {
+		if _, endPos, ok := findCompactSubstringBounds(section, afLabel); ok {
+			afterVal, afterZero, hasAfter = parseNumberAfterLabelSlice(section[endPos:])
+			if hasAfter {
+				break
+			}
+		}
+	}
+	if hasBefore && hasAfter {
+		if beforeZero || afterZero || beforeVal == afterVal {
+			return 0, 0, true
+		}
+		return beforeVal, afterVal, false
+	}
+	rowSlice := section
+	if rowSubLabel != "" {
+		if _, endPos, ok := findCompactSubstringBounds(section, rowSubLabel); ok {
+			rowSlice = section[endPos:]
+		}
+	}
+	if n1, n2, ok := parseTwoPositiveIntsOnFirstLine(rowSlice); ok {
+		if n1 == n2 {
+			return 0, 0, true
+		}
+		return n1, n2, false
+	}
+	return 0, 0, false
+}
+
+func extractSplitShareCounts(plainText string) (int64, int64, bool) {
+	_, endPos, ok := findCompactSubstringBounds(plainText, "발행주식총수")
+	if !ok {
+		return 0, 0, false
+	}
+	sub := plainText[endPos:]
+	if len(sub) > 1200 {
+		sub = string([]rune(sub)[:400])
+	}
+	sub = cutBeforeAnyCompact(sub, []string{"분할일정", "병합일정", "신주권상장", "매매거래정지"})
+	if _, commonEnd, hasCommon := findCompactSubstringBounds(sub, "보통주식"); hasCommon {
+		sub = sub[commonEnd:]
+	}
+	sub = cutBeforeAnyCompact(sub, []string{"기타주식", "종류주식", "우선주식", "우선주"})
+	return extractBeforeAfterFromSection(sub, "")
+}
+
+func extractSplitParValues(plainText string) (int64, int64, bool) {
+	for _, label := range []string{"1주당가액", "1주당금액", "액면가액"} {
+		_, endPos, ok := findCompactSubstringBounds(plainText, label)
+		if !ok {
+			continue
+		}
+		sub := plainText[endPos:]
+		if len(sub) > 900 {
+			sub = string([]rune(sub)[:300])
+		}
+		sub = cutBeforeAnyCompact(sub, []string{"발행주식총수", "기타주식", "종류주식", "분할일정", "병합일정"})
+		return extractBeforeAfterFromSection(sub, "")
+	}
+	return 0, 0, false
+}
+
+func parseStockSplitCandidate(rceptNo string, rceptDate timeline.Date, corpCode, stockCode, reportNm, plainText string) (dartCorpActionCandidate, bool) {
+	if !MatchesStockSplitTitle(reportNm) {
+		return dartCorpActionCandidate{}, false
+	}
+	rceptNo = strings.TrimSpace(rceptNo)
+	if rceptDate.IsZero() {
+		if dt, err := parseRceptDate(rceptNo, ""); err == nil {
+			rceptDate = dt
+		}
+	}
+	compactNm := stripInlineSpaces(reportNm)
+	isMerge := strings.Contains(compactNm, "주식병합결정")
+	isAmend := strings.Contains(compactNm, "기재정정") ||
+		strings.Contains(compactNm, "정정신고서") ||
+		strings.Contains(compactNm, "정정")
+	bddd, hasBddd := extractDateAfterLabels(plainText, []string{"이사회결의일"})
+	effDate, hasEff := extractStockSplitEffectiveDate(plainText)
+
+	titleWithdrawn := strings.Contains(compactNm, "철회") || strings.Contains(compactNm, "취소")
+	bodyWithdrawn := hasActualWithdrawalStatement(plainText)
+	beforeShares, afterShares, equalOrZeroShares := extractSplitShareCounts(plainText)
+	beforePar, afterPar, equalOrZeroPar := extractSplitParValues(plainText)
+
+	if titleWithdrawn || bodyWithdrawn || equalOrZeroShares || (beforeShares == 0 && equalOrZeroPar) {
+		return dartCorpActionCandidate{
+			source:    sourceSplitDoc,
+			bddd:      bddd,
+			hasBddd:   hasBddd,
+			preShares: beforeShares,
+			isAmend:   isAmend,
+			withdrawn: true,
+			event: CorpActionEvent{
+				RceptNo:       rceptNo,
+				RceptDate:     rceptDate,
+				CorpCode:      corpCode,
+				StockCode:     stockCode,
+				Kind:          ActionSplit,
+				EffectiveDate: effDate,
+			},
+		}, true
+	}
+
+	var num, den int64
+	if beforeShares > 0 && afterShares > 0 && beforeShares != afterShares {
+		den = beforeShares
+		num = afterShares
+	} else if beforePar > 0 && afterPar > 0 && beforePar != afterPar {
+		num = beforePar
+		den = afterPar
+	} else {
+		return dartCorpActionCandidate{}, false
+	}
+
+	if (!isMerge && num <= den) || (isMerge && num >= den) {
+		return dartCorpActionCandidate{}, false
+	}
+	if !hasEff || effDate.IsZero() {
+		return dartCorpActionCandidate{}, false
+	}
+
+	return dartCorpActionCandidate{
+		source:    sourceSplitDoc,
+		bddd:      bddd,
+		hasBddd:   hasBddd,
+		preShares: beforeShares,
+		isAmend:   isAmend,
+		withdrawn: false,
+		event: CorpActionEvent{
+			RceptNo:       rceptNo,
+			RceptDate:     rceptDate,
+			CorpCode:      corpCode,
+			StockCode:     stockCode,
+			Kind:          ActionSplit,
+			EffectiveDate: effDate,
+			Num:           num,
+			Den:           den,
+		},
+	}, true
+}
+
+func ParseStockSplitDoc(rceptNo string, rceptDate timeline.Date, corpCode, stockCode, reportNm, plainText string) (CorpActionEvent, bool) {
+	cand, ok := parseStockSplitCandidate(rceptNo, rceptDate, corpCode, stockCode, reportNm, plainText)
+	if !ok || cand.withdrawn {
+		return CorpActionEvent{}, false
+	}
+	return cand.event, true
 }
 
 func (c *Client) fetchDS005Raw(ctx context.Context, endpoint, corpCode, bgnDe, endDe string) ([]byte, bool, error) {
@@ -377,11 +887,86 @@ func (c *Client) fetchDS005Raw(ctx context.Context, endpoint, corpCode, bgnDe, e
 	return body, false, nil
 }
 
-func groupKeyForRow(kind CorpActionKind, bdddRaw string, effDate timeline.Date) string {
-	if bddd, ok := parseOpenDARTDate(bdddRaw); ok {
-		return fmt.Sprintf("%d:bddd:%s", kind, bddd.Compact())
+func (c *Client) fetchCorpMajorIssueList(ctx context.Context, corpCode, bgnDe, endDe string) ([]ListItem, error) {
+	all := make([]ListItem, 0)
+	seenRcept := make(map[string]bool)
+	for page := 1; ; page++ {
+		q := url.Values{}
+		q.Set("crtfc_key", c.key)
+		q.Set("corp_code", corpCode)
+		q.Set("bgn_de", bgnDe)
+		q.Set("end_de", endDe)
+		q.Set("pblntf_ty", "B")
+		q.Set("last_reprt_at", "N")
+		q.Set("page_no", fmt.Sprintf("%d", page))
+		q.Set("page_count", "100")
+		statusCode, body, err := c.getBounded(ctx, "/api/list.json", q, MaxJSONResponseBytes)
+		if err != nil {
+			return nil, err
+		}
+		if statusCode != http.StatusOK {
+			return nil, c.scrub(fmt.Errorf("opendart list status=%d", statusCode))
+		}
+		var out ListResp
+		if err := json.Unmarshal(body, &out); err != nil {
+			return nil, c.scrub(err)
+		}
+		if out.Status == "013" {
+			break
+		}
+		if out.Status != "" && out.Status != "000" {
+			return nil, c.scrub(fmt.Errorf("opendart: status=%s message=%s", out.Status, out.Message))
+		}
+		if len(out.List) == 0 {
+			break
+		}
+		addedUnseen := 0
+		for _, item := range out.List {
+			rcept := strings.TrimSpace(item.RceptNo)
+			if rcept != "" {
+				if seenRcept[rcept] {
+					continue
+				}
+				seenRcept[rcept] = true
+				addedUnseen++
+			}
+			all = append(all, item)
+		}
+		if page > 1 && addedUnseen == 0 {
+			break
+		}
+		if page >= out.TotalPage {
+			break
+		}
+		if page >= maxListPages {
+			return nil, c.scrub(fmt.Errorf("opendart: list pagination exceeded %d pages (total_page=%d)", maxListPages, out.TotalPage))
+		}
 	}
-	return fmt.Sprintf("%d:eff:%s", kind, effDate.Compact())
+	return all, nil
+}
+
+func (c *Client) fetchDocumentPlainText(ctx context.Context, rceptNo string) (string, error) {
+	if err := ValidateRceptNo(rceptNo); err != nil {
+		return "", err
+	}
+	q := url.Values{}
+	q.Set("crtfc_key", c.key)
+	q.Set("rcept_no", rceptNo)
+	statusCode, body, err := c.getBounded(ctx, "/api/document.xml", q, MaxZipDownloadBytes)
+	if err != nil {
+		return "", err
+	}
+	if statusCode == http.StatusOK && !IsValidZipBytes(body) && bytes.Contains(body, []byte("<status>014</status>")) {
+		return "", fmt.Errorf("%w: %s", ErrDocumentNotFound, rceptNo)
+	}
+	if statusCode != http.StatusOK || !IsValidZipBytes(body) {
+		return "", c.scrub(fmt.Errorf("opendart document %s invalid zip (status=%d len=%d)", rceptNo, statusCode, len(body)))
+	}
+	txt, err := readZipBytesPlainText(body, rceptNo+".zip")
+	if err != nil {
+		return "", c.scrub(err)
+	}
+	return txt, nil
 }
 
 func (c *Client) FetchCorpActions(ctx context.Context, corpCode, stockCode string, fromDate, toDate timeline.Date) ([]CorpActionEvent, error) {
@@ -406,6 +991,7 @@ func (c *Client) FetchCorpActions(ctx context.Context, corpCode, stockCode strin
 				RceptNo         string `json:"rcept_no"`
 				RceptDt         string `json:"rcept_dt"`
 				NstkOstkCnt     string `json:"nstk_ostk_cnt"`
+				NstkEstkCnt     string `json:"nstk_estk_cnt"`
 				BficTisstkOstk  string `json:"bfic_tisstk_ostk"`
 				NstkAsstd       string `json:"nstk_asstd"`
 				NstkAscntPsOstk string `json:"nstk_ascnt_ps_ostk"`
@@ -416,18 +1002,44 @@ func (c *Client) FetchCorpActions(ctx context.Context, corpCode, stockCode strin
 			return nil, c.scrub(err)
 		}
 		for _, row := range resp.List {
-			rceptDate, err := parseRceptDate(strings.TrimSpace(row.RceptNo), row.RceptDt)
+			rceptNo := strings.TrimSpace(row.RceptNo)
+			rceptDate, err := parseRceptDate(rceptNo, row.RceptDt)
 			if err != nil {
 				return nil, err
 			}
-			recDate, ok := parseOpenDARTDate(row.NstkAsstd)
-			if !ok {
-				continue
+			bddd, hasBddd := parseOpenDARTDate(row.Bddd)
+			recDate, okDate := parseOpenDARTDate(row.NstkAsstd)
+			var effDate timeline.Date
+			if okDate {
+				effDate = instrument.KRXExRightsDate(recDate)
 			}
-			effDate := instrument.KRXExRightsDate(recDate)
-			var num, den int64
 			oldShares, okOld := parseOpenDARTInt(row.BficTisstkOstk)
 			bonusShares, okBonus := parseOpenDARTInt(row.NstkOstkCnt)
+			_, okPref := parseOpenDARTInt(row.NstkEstkCnt)
+			ratioTicks, okRatio := parseOpenDARTRatioTicks(row.NstkAscntPsOstk)
+			useRatio := !okOld && !okBonus && !isExplicitZeroNumeric(row.NstkOstkCnt) && okRatio
+			if !okDate || !((okOld && okBonus) || useRatio) {
+				if !okBonus && !useRatio && okPref {
+					continue
+				}
+				cands = append(cands, dartCorpActionCandidate{
+					source:    sourceFric,
+					bddd:      bddd,
+					hasBddd:   hasBddd,
+					preShares: oldShares,
+					withdrawn: true,
+					event: CorpActionEvent{
+						RceptNo:       rceptNo,
+						RceptDate:     rceptDate,
+						CorpCode:      corpCode,
+						StockCode:     stockCode,
+						Kind:          ActionSplit,
+						EffectiveDate: effDate,
+					},
+				})
+				continue
+			}
+			var num, den int64
 			if okOld && okBonus {
 				sum, err := fixed.CheckedAdd(oldShares, bonusShares)
 				if err != nil {
@@ -435,20 +1047,21 @@ func (c *Client) FetchCorpActions(ctx context.Context, corpCode, stockCode strin
 				}
 				num = sum
 				den = oldShares
-			} else if ratioTicks, okRatio := parseOpenDARTRatioTicks(row.NstkAscntPsOstk); okRatio {
+			} else {
 				sum, err := fixed.CheckedAdd(fixed.Scale, ratioTicks)
 				if err != nil {
 					return nil, err
 				}
 				num = sum
 				den = fixed.Scale
-			} else {
-				continue
 			}
 			cands = append(cands, dartCorpActionCandidate{
-				groupKey: groupKeyForRow(ActionSplit, row.Bddd, effDate),
+				source:    sourceFric,
+				bddd:      bddd,
+				hasBddd:   hasBddd,
+				preShares: oldShares,
 				event: CorpActionEvent{
-					RceptNo:       strings.TrimSpace(row.RceptNo),
+					RceptNo:       rceptNo,
 					RceptDate:     rceptDate,
 					CorpCode:      corpCode,
 					StockCode:     stockCode,
@@ -470,6 +1083,8 @@ func (c *Client) FetchCorpActions(ctx context.Context, corpCode, stockCode strin
 				RceptDt        string `json:"rcept_dt"`
 				BfcrTisstkOstk string `json:"bfcr_tisstk_ostk"`
 				AtcrTisstkOstk string `json:"atcr_tisstk_ostk"`
+				BfcrTisstkEstk string `json:"bfcr_tisstk_estk"`
+				AtcrTisstkEstk string `json:"atcr_tisstk_estk"`
 				CrStd          string `json:"cr_std"`
 				Bddd           string `json:"bddd"`
 			} `json:"list"`
@@ -478,23 +1093,45 @@ func (c *Client) FetchCorpActions(ctx context.Context, corpCode, stockCode strin
 			return nil, c.scrub(err)
 		}
 		for _, row := range resp.List {
-			rceptDate, err := parseRceptDate(strings.TrimSpace(row.RceptNo), row.RceptDt)
+			rceptNo := strings.TrimSpace(row.RceptNo)
+			rceptDate, err := parseRceptDate(rceptNo, row.RceptDt)
 			if err != nil {
 				return nil, err
 			}
-			effDate, ok := parseOpenDARTDate(row.CrStd)
-			if !ok {
-				continue
-			}
+			bddd, hasBddd := parseOpenDARTDate(row.Bddd)
+			effDate, okDate := parseOpenDARTDate(row.CrStd)
 			beforeShares, okBefore := parseOpenDARTInt(row.BfcrTisstkOstk)
 			afterShares, okAfter := parseOpenDARTInt(row.AtcrTisstkOstk)
-			if !okBefore || !okAfter || beforeShares == afterShares {
+			beforePref, okBfPref := parseOpenDARTInt(row.BfcrTisstkEstk)
+			afterPref, okAtPref := parseOpenDARTInt(row.AtcrTisstkEstk)
+			if !okDate || !okBefore || !okAfter || beforeShares == afterShares {
+				if okDate && okBefore && okAfter && beforeShares == afterShares && okBfPref && okAtPref && beforePref != afterPref {
+					continue
+				}
+				cands = append(cands, dartCorpActionCandidate{
+					source:    sourceCr,
+					bddd:      bddd,
+					hasBddd:   hasBddd,
+					preShares: beforeShares,
+					withdrawn: true,
+					event: CorpActionEvent{
+						RceptNo:       rceptNo,
+						RceptDate:     rceptDate,
+						CorpCode:      corpCode,
+						StockCode:     stockCode,
+						Kind:          ActionSplit,
+						EffectiveDate: effDate,
+					},
+				})
 				continue
 			}
 			cands = append(cands, dartCorpActionCandidate{
-				groupKey: groupKeyForRow(ActionSplit, row.Bddd, effDate),
+				source:    sourceCr,
+				bddd:      bddd,
+				hasBddd:   hasBddd,
+				preShares: beforeShares,
 				event: CorpActionEvent{
-					RceptNo:       strings.TrimSpace(row.RceptNo),
+					RceptNo:       rceptNo,
 					RceptDate:     rceptDate,
 					CorpCode:      corpCode,
 					StockCode:     stockCode,
@@ -516,6 +1153,7 @@ func (c *Client) FetchCorpActions(ctx context.Context, corpCode, stockCode strin
 				RceptDt          string `json:"rcept_dt"`
 				IcMthn           string `json:"ic_mthn"`
 				NstkOstkCnt      string `json:"nstk_ostk_cnt"`
+				NstkEstkCnt      string `json:"nstk_estk_cnt"`
 				BficTisstkOstk   string `json:"bfic_tisstk_ostk"`
 				NstkAsstd        string `json:"nstk_asstd"`
 				NstkAscntPsOstk  string `json:"nstk_ascnt_ps_ostk"`
@@ -530,7 +1168,8 @@ func (c *Client) FetchCorpActions(ctx context.Context, corpCode, stockCode strin
 			return nil, c.scrub(err)
 		}
 		for _, row := range resp.List {
-			rceptDate, err := parseRceptDate(strings.TrimSpace(row.RceptNo), row.RceptDt)
+			rceptNo := strings.TrimSpace(row.RceptNo)
+			rceptDate, err := parseRceptDate(rceptNo, row.RceptDt)
 			if err != nil {
 				return nil, err
 			}
@@ -541,22 +1180,45 @@ func (c *Client) FetchCorpActions(ctx context.Context, corpCode, stockCode strin
 			if strings.Contains(mth, "일반공모") && !strings.Contains(mth, "주주") {
 				continue
 			}
-			recDate, ok := parseOpenDARTDate(row.NstkAsstd)
-			if !ok {
-				continue
+			bddd, hasBddd := parseOpenDARTDate(row.Bddd)
+			recDate, okDate := parseOpenDARTDate(row.NstkAsstd)
+			var effDate timeline.Date
+			if okDate {
+				effDate = instrument.KRXExRightsDate(recDate)
 			}
-			effDate := instrument.KRXExRightsDate(recDate)
-			var num, den int64
 			oldShares, okOld := parseOpenDARTInt(row.BficTisstkOstk)
 			newShares, okNew := parseOpenDARTInt(row.NstkOstkCnt)
+			_, okPref := parseOpenDARTInt(row.NstkEstkCnt)
+			ratioTicks, okRatio := parseOpenDARTRatioTicks(row.NstkAscntPsOstk)
+			useRatio := !okOld && !okNew && !isExplicitZeroNumeric(row.NstkOstkCnt) && okRatio
+			if !okDate || !((okOld && okNew) || useRatio) {
+				if !okNew && !useRatio && okPref {
+					continue
+				}
+				cands = append(cands, dartCorpActionCandidate{
+					source:    sourcePiic,
+					bddd:      bddd,
+					hasBddd:   hasBddd,
+					preShares: oldShares,
+					withdrawn: true,
+					event: CorpActionEvent{
+						RceptNo:       rceptNo,
+						RceptDate:     rceptDate,
+						CorpCode:      corpCode,
+						StockCode:     stockCode,
+						Kind:          ActionRightsIssue,
+						EffectiveDate: effDate,
+					},
+				})
+				continue
+			}
+			var num, den int64
 			if okOld && okNew {
 				num = newShares
 				den = oldShares
-			} else if ratioTicks, okRatio := parseOpenDARTRatioTicks(row.NstkAscntPsOstk); okRatio {
+			} else {
 				num = ratioTicks
 				den = fixed.Scale
-			} else {
-				continue
 			}
 			var issuePx fixed.Price
 			for _, rawPx := range []string{row.DfnIssuPrcOstk, row.NstkIssuPrcOstk, row.PlandIssuPrcOstk, row.IssuPrcOstk} {
@@ -570,9 +1232,12 @@ func (c *Client) FetchCorpActions(ctx context.Context, corpCode, stockCode strin
 				}
 			}
 			cands = append(cands, dartCorpActionCandidate{
-				groupKey: groupKeyForRow(ActionRightsIssue, row.Bddd, effDate),
+				source:    sourcePiic,
+				bddd:      bddd,
+				hasBddd:   hasBddd,
+				preShares: oldShares,
 				event: CorpActionEvent{
-					RceptNo:       strings.TrimSpace(row.RceptNo),
+					RceptNo:       rceptNo,
 					RceptDate:     rceptDate,
 					CorpCode:      corpCode,
 					StockCode:     stockCode,
@@ -583,6 +1248,55 @@ func (c *Client) FetchCorpActions(ctx context.Context, corpCode, stockCode strin
 					CashPerShare:  issuePx,
 				},
 			})
+		}
+	}
+
+	majorItems, err := c.fetchCorpMajorIssueList(ctx, corpCode, bgnDe, endDe)
+	if err != nil {
+		return nil, err
+	}
+	for _, it := range majorItems {
+		if it.CorpCode != "" && strings.TrimSpace(it.CorpCode) != corpCode {
+			continue
+		}
+		if it.StockCode != "" && strings.TrimSpace(it.StockCode) != stockCode {
+			continue
+		}
+		if !MatchesStockSplitTitle(it.ReportNm) {
+			continue
+		}
+		if strings.Contains(stripInlineSpaces(it.ReportNm), "첨부정정") {
+			continue
+		}
+		rceptNo := strings.TrimSpace(it.RceptNo)
+		rceptDate, err := parseRceptDate(rceptNo, it.RceptDt)
+		if err != nil {
+			return nil, err
+		}
+		plainText, docErr := c.fetchDocumentPlainText(ctx, rceptNo)
+		if docErr != nil {
+			if errors.Is(docErr, ErrDocumentNotFound) {
+				compactNm := stripInlineSpaces(it.ReportNm)
+				if strings.Contains(compactNm, "철회") || strings.Contains(compactNm, "취소") {
+					cands = append(cands, dartCorpActionCandidate{
+						source:    sourceSplitDoc,
+						isAmend:   true,
+						withdrawn: true,
+						event: CorpActionEvent{
+							RceptNo:   rceptNo,
+							RceptDate: rceptDate,
+							CorpCode:  corpCode,
+							StockCode: stockCode,
+							Kind:      ActionSplit,
+						},
+					})
+				}
+				continue
+			}
+			return nil, docErr
+		}
+		if cand, ok := parseStockSplitCandidate(rceptNo, rceptDate, corpCode, stockCode, it.ReportNm, plainText); ok {
+			cands = append(cands, cand)
 		}
 	}
 
