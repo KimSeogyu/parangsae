@@ -1,23 +1,87 @@
 package fchart
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"parangsae/internal/fixed"
+	"parangsae/internal/ingest/opendart"
 	"parangsae/internal/instrument"
 	"parangsae/internal/timeline"
 )
 
 func TestParseFChartRespectsHoldoutMaxDateAndMarksAdjustedUnverified(t *testing.T) {
-	xml := `<chartdata symbol="053110"><item data="20241227|1000|1050|990|1020|5000"/><item data="20250102|1100|1200|1050|1150|8000"/></chartdata>`
+	xml := `<chartdata symbol="053110"><item data="20241226|950|1010|940|980|4000"/><item data="20241227|1000|1050|990|1020|5000"/><item data="20250102|1100|1200|1050|1150|8000"/></chartdata>`
 	bars, err := ParseFChartXML(xml, "053110", instrument.MarketKRXKOSDAQ, timeline.MakeDate(2024, time.December, 31))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(bars) != 1 || bars[0].Date.ISO() != "2024-12-27" {
+	if len(bars) != 2 || bars[0].Date.ISO() != "2024-12-26" || bars[1].Date.ISO() != "2024-12-27" {
 		t.Fatalf("holdout maxDate filter failed: %+v", bars)
 	}
-	if bars[0].VerifiedRaw {
-		t.Fatalf("fchart-only adjusted bar must NOT set VerifiedRaw=true")
+	if bars[1].PrevClose.Ticks() != 980*fixed.Scale {
+		t.Fatalf("expected PrevClose=980 on second bar, got %d", bars[1].PrevClose.Ticks())
+	}
+	for _, b := range bars {
+		if b.VerifiedRaw {
+			t.Fatalf("fchart-only adjusted bar must NOT set VerifiedRaw=true: %+v", b)
+		}
+	}
+}
+
+func TestParseFChartRejectsHTMLBlockPageAndMalformedItems(t *testing.T) {
+	if _, err := ParseFChartXML(`<html><body>403 Rate Limit Block</body></html>`, "005930", instrument.MarketKRXKOSPI, timeline.Date{}); !errors.Is(err, ErrInvalidFChartXML) {
+		t.Fatalf("expected ErrInvalidFChartXML on HTML block page, got %v", err)
+	}
+
+	malformedCases := []string{
+		`<chartdata><item bogus="1"/></chartdata>`,
+		`<chartdata><item data="20241227|1000|1050|990|1020"/></chartdata>`,
+		`<chartdata><item data="20241399|1000|1050|990|1020|5000"/></chartdata>`,
+		`<chartdata><item data="20241227|1000|-5|990|1020|5000"/></chartdata>`,
+		`<chartdata><item data="20241227|1000|1050|990|abc|5000"/></chartdata>`,
+		`<chartdata><item data="20241227|1000|950|990|1020|5000"/></chartdata>`,
+		`<chartdata><item data="20241227|1000|1050|1010|1020|5000"/></chartdata>`,
+	}
+	for i, xmlDoc := range malformedCases {
+		if _, err := ParseFChartXML(xmlDoc, "005930", instrument.MarketKRXKOSPI, timeline.Date{}); !errors.Is(err, ErrMalformedItem) {
+			t.Fatalf("case %d (%s): expected ErrMalformedItem, got %v", i, xmlDoc, err)
+		}
+	}
+
+	haltedXML := `<chartdata><item data="20241226|1000|1050|990|1020|5000"/><item data="20241227|0|0|0|1020|0"/></chartdata>`
+	haltedBars, err := ParseFChartXML(haltedXML, "005930", instrument.MarketKRXKOSPI, timeline.Date{})
+	if err != nil || len(haltedBars) != 2 || !haltedBars[1].IsHalted || haltedBars[1].VerifiedRaw {
+		t.Fatalf("expected halted item to parse with IsHalted=true VerifiedRaw=false, got %+v err=%v", haltedBars, err)
+	}
+}
+
+func TestFetchDailyAdjustedValidatesSymbolAndBoundsResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("symbol") != "00593K" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`<chartdata symbol="00593K"><item data="20241227|50000|51000|49500|50500|120000"/></chartdata>`))
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL)
+	for _, bad := range []string{"", "5930", "00593a", "005930&x=1"} {
+		if _, err := c.FetchDailyAdjusted(context.Background(), bad, instrument.MarketKRXKOSPI, 100, timeline.Date{}); !errors.Is(err, opendart.ErrInvalidKRXSymbol) {
+			t.Fatalf("expected ErrInvalidKRXSymbol for %q, got %v", bad, err)
+		}
+	}
+	bars, err := c.FetchDailyAdjusted(context.Background(), "00593K", instrument.MarketKRXKOSPI, 100, timeline.Date{})
+	if err != nil || len(bars) != 1 || bars[0].RawClose.Ticks() != 50_500*fixed.Scale || bars[0].VerifiedRaw {
+		t.Fatalf("unexpected FetchDailyAdjusted result: %+v err=%v", bars, err)
+	}
+	if _, err := readBounded(bytes.NewReader(make([]byte, 33)), 32); !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("expected ErrResponseTooLarge from readBounded, got %v", err)
 	}
 }

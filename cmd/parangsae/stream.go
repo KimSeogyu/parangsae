@@ -1,0 +1,537 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
+
+	"parangsae/internal/event"
+	"parangsae/internal/event/rights"
+	"parangsae/internal/event/tender"
+	"parangsae/internal/fixed"
+	"parangsae/internal/forward"
+	"parangsae/internal/ingest/opendart"
+	"parangsae/internal/instrument"
+	"parangsae/internal/ledger"
+	"parangsae/internal/pit"
+	"parangsae/internal/timeline"
+)
+
+const (
+	maxStreamJSONLLineBytes                    = 16 << 20
+	eod1800OffsetMicros     timeline.UtcMicros = 9 * 3600 * 1_000_000
+)
+
+type StreamRecord struct {
+	Kind        string               `json:"kind"`
+	Date        timeline.Date        `json:"date"`
+	EventTs     timeline.EventTs     `json:"event_ts"`
+	AvailableTs timeline.AvailableTs `json:"available_ts"`
+	ReceivedTs  timeline.ReceivedTs  `json:"received_ts"`
+	Symbol      string               `json:"symbol"`
+	Market      string               `json:"market,omitempty"`
+	Bar         *StreamBar           `json:"bar,omitempty"`
+	Disclosure  *StreamDisclosure    `json:"disclosure,omitempty"`
+	CorpAction  *StreamCorpAction    `json:"corp_action,omitempty"`
+}
+
+type StreamBar struct {
+	RawOpen     fixed.Price `json:"raw_open"`
+	RawHigh     fixed.Price `json:"raw_high"`
+	RawLow      fixed.Price `json:"raw_low"`
+	RawClose    fixed.Price `json:"raw_close"`
+	PrevClose   fixed.Price `json:"prev_close"`
+	AdjClose    fixed.Price `json:"adj_close"`
+	Volume      fixed.Qty   `json:"volume"`
+	IsHalted    bool        `json:"is_halted"`
+	IsDelisted  bool        `json:"is_delisted"`
+	VerifiedRaw bool        `json:"verified_raw"`
+}
+
+type StreamDisclosure struct {
+	Family     event.Family `json:"family"`
+	RceptNo    string       `json:"rcept_no"`
+	Supersedes string       `json:"supersedes,omitempty"`
+	CorpCode   string       `json:"corp_code,omitempty"`
+	CorpName   string       `json:"corp_name,omitempty"`
+	ReportName string       `json:"report_name"`
+	PlainText  string       `json:"plain_text"`
+	TimeSource string       `json:"time_source"`
+}
+
+type StreamCorpAction struct {
+	ActionKind        string      `json:"action_kind"`
+	Num               int64       `json:"num,omitempty"`
+	Den               int64       `json:"den,omitempty"`
+	CashPerShare      fixed.Price `json:"cash_per_share,omitempty"`
+	EntitlementSymbol string      `json:"entitlement_symbol,omitempty"`
+}
+
+func FormatMarket(m instrument.Market) (string, error) {
+	switch m {
+	case instrument.MarketKRXKOSPI:
+		return "KRX_KOSPI", nil
+	case instrument.MarketKRXKOSDAQ:
+		return "KRX_KOSDAQ", nil
+	case instrument.MarketUS:
+		return "US", nil
+	default:
+		return "", fmt.Errorf("%w: %d", instrument.ErrInvalidMarket, m)
+	}
+}
+
+func ParseMarket(raw string) (instrument.Market, error) {
+	switch strings.TrimSpace(raw) {
+	case "KRX_KOSPI":
+		return instrument.MarketKRXKOSPI, nil
+	case "KRX_KOSDAQ":
+		return instrument.MarketKRXKOSDAQ, nil
+	case "US":
+		return instrument.MarketUS, nil
+	default:
+		return 0, fmt.Errorf("%w: %q", instrument.ErrInvalidMarket, raw)
+	}
+}
+
+func streamKindRank(kind string) int {
+	switch kind {
+	case "corp_action":
+		return 1
+	case "bar":
+		return 2
+	case "disclosure":
+		return 3
+	default:
+		return 4
+	}
+}
+
+func streamRecordRceptNo(rec StreamRecord) string {
+	if rec.Disclosure != nil {
+		return rec.Disclosure.RceptNo
+	}
+	return ""
+}
+
+func streamRecordActionKey(rec StreamRecord) string {
+	if rec.CorpAction != nil {
+		return rec.CorpAction.ActionKind + ":" + rec.CorpAction.EntitlementSymbol
+	}
+	return ""
+}
+
+func validateStreamSymbol(sym string) error {
+	if len(sym) == 0 || len(sym) > 32 {
+		return fmt.Errorf("%w: %q", instrument.ErrInvalidSymbol, sym)
+	}
+	first := sym[0]
+	if !((first >= '0' && first <= '9') || (first >= 'A' && first <= 'Z')) {
+		return fmt.Errorf("%w: %q", instrument.ErrInvalidSymbol, sym)
+	}
+	for i := 0; i < len(sym); i++ {
+		ch := sym[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || ch == '.' || ch == '_' || ch == '-') {
+			return fmt.Errorf("%w: %q", instrument.ErrInvalidSymbol, sym)
+		}
+	}
+	return nil
+}
+
+func barToStreamRecord(bar pit.MarketBar) (StreamRecord, error) {
+	mktStr, err := FormatMarket(bar.Market)
+	if err != nil {
+		return StreamRecord{}, err
+	}
+	closeUs := bar.Date.KSTMarketCloseMicros()
+	return StreamRecord{
+		Kind:        "bar",
+		Date:        bar.Date,
+		EventTs:     timeline.NewEventTs(closeUs),
+		AvailableTs: timeline.NewAvailableTs(closeUs),
+		ReceivedTs:  timeline.NewReceivedTs(closeUs),
+		Symbol:      bar.Symbol,
+		Market:      mktStr,
+		Bar: &StreamBar{
+			RawOpen:     bar.RawOpen,
+			RawHigh:     bar.RawHigh,
+			RawLow:      bar.RawLow,
+			RawClose:    bar.RawClose,
+			PrevClose:   bar.PrevClose,
+			AdjClose:    bar.AdjClose,
+			Volume:      bar.Volume,
+			IsHalted:    bar.IsHalted,
+			IsDelisted:  bar.IsDelisted,
+			VerifiedRaw: bar.VerifiedRaw,
+		},
+	}, nil
+}
+
+func fillCanonicalStreamTimestamps(rec StreamRecord) StreamRecord {
+	if !rec.Date.IsZero() && rec.EventTs.Micros() == 0 && rec.AvailableTs.Micros() == 0 && rec.ReceivedTs.Micros() == 0 {
+		var us timeline.UtcMicros
+		switch rec.Kind {
+		case "corp_action":
+			us = rec.Date.KSTMarketOpenMicros()
+		case "bar":
+			us = rec.Date.KSTMarketCloseMicros()
+		case "disclosure":
+			us = rec.Date.KSTMarketOpenMicros() + eod1800OffsetMicros
+			if rec.Disclosure != nil && rec.Disclosure.TimeSource == "" {
+				cp := *rec.Disclosure
+				cp.TimeSource = opendart.TimeSourceEstimatedEOD1800KST
+				rec.Disclosure = &cp
+			}
+		}
+		if us > 0 {
+			rec.EventTs = timeline.NewEventTs(us)
+			rec.AvailableTs = timeline.NewAvailableTs(us)
+			rec.ReceivedTs = timeline.NewReceivedTs(us)
+		}
+	} else if rec.ReceivedTs.Micros() == 0 && rec.AvailableTs.Micros() > 0 {
+		rec.ReceivedTs = timeline.NewReceivedTs(rec.AvailableTs.Micros())
+	}
+	return rec
+}
+
+func WriteStreamJSONL(path string, records []StreamRecord) error {
+	sorted := make([]StreamRecord, len(records))
+	for i, r := range records {
+		sorted[i] = fillCanonicalStreamTimestamps(r)
+	}
+	sort.SliceStable(sorted, func(i, j int) bool {
+		a, b := sorted[i], sorted[j]
+		if a.AvailableTs.Micros() != b.AvailableTs.Micros() {
+			return a.AvailableTs.Micros() < b.AvailableTs.Micros()
+		}
+		if a.EventTs.Micros() != b.EventTs.Micros() {
+			return a.EventTs.Micros() < b.EventTs.Micros()
+		}
+		ra, rb := streamKindRank(a.Kind), streamKindRank(b.Kind)
+		if ra != rb {
+			return ra < rb
+		}
+		if a.Symbol != b.Symbol {
+			return a.Symbol < b.Symbol
+		}
+		rna, rnb := streamRecordRceptNo(a), streamRecordRceptNo(b)
+		if rna != rnb {
+			return rna < rnb
+		}
+		return streamRecordActionKey(a) < streamRecordActionKey(b)
+	})
+
+	discIdx := pit.NewDisclosureIndex()
+	var buf bytes.Buffer
+	for i, rec := range sorted {
+		if _, err := streamRecordToFact(rec, uint64(i+1), discIdx); err != nil {
+			return fmt.Errorf("record %d: %w", i+1, err)
+		}
+		line, err := json.Marshal(rec)
+		if err != nil {
+			return fmt.Errorf("record %d: %w", i+1, err)
+		}
+		buf.Write(line)
+		buf.WriteByte('\n')
+	}
+	return forward.WriteFileAtomic(path, buf.Bytes(), 0o600)
+}
+
+func validateParsedDisclosureDetail(detail any) error {
+	switch doc := detail.(type) {
+	case tender.OfferDoc:
+		if !doc.IsShareSwap && doc.OfferPrice.IsZero() && doc.TargetShares.IsZero() && doc.StartDate.IsZero() && doc.Condition == tender.ConditionUnknown {
+			return fmt.Errorf("malformed tender offer disclosure %s", doc.RceptNo)
+		}
+		return nil
+	case tender.ResultDoc:
+		if !doc.WasCancelled && doc.OfferPrice.IsZero() && doc.TargetShares.IsZero() && doc.TenderedShares.IsZero() && doc.BoughtShares.IsZero() {
+			return fmt.Errorf("malformed tender result disclosure %s", doc.RceptNo)
+		}
+		return nil
+	case rights.RightsOfferingDoc:
+		if !doc.IsWithdrawn && doc.Method == rights.MethodUnknown && doc.NewShares.IsZero() && doc.IssuePrice.IsZero() && doc.RecordDate.IsZero() {
+			return fmt.Errorf("malformed rights offering disclosure %s", doc.RceptNo)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unexpected parsed disclosure detail %T", detail)
+	}
+}
+
+func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureIndex) (timeline.Fact, error) {
+	if rec.Date.IsZero() {
+		return timeline.Fact{}, timeline.ErrInvalidDate
+	}
+	if rec.EventTs.Micros() <= 0 {
+		return timeline.Fact{}, timeline.ErrInvalidTimestamp
+	}
+	if rec.AvailableTs.Micros() < rec.EventTs.Micros() {
+		return timeline.Fact{}, timeline.ErrAcausalTimestamp
+	}
+	if rec.ReceivedTs.Micros() < rec.AvailableTs.Micros() {
+		return timeline.Fact{}, fmt.Errorf("received_ts (%d) precedes available_ts (%d)", rec.ReceivedTs.Micros(), rec.AvailableTs.Micros())
+	}
+
+	ts := timeline.Timestamps{
+		Event:     rec.EventTs,
+		Available: rec.AvailableTs,
+		Received:  rec.ReceivedTs,
+	}
+
+	switch rec.Kind {
+	case "bar":
+		if rec.Bar == nil || rec.Disclosure != nil || rec.CorpAction != nil {
+			return timeline.Fact{}, fmt.Errorf("kind \"bar\" requires only bar payload")
+		}
+		mkt, err := ParseMarket(rec.Market)
+		if err != nil {
+			return timeline.Fact{}, err
+		}
+		if mkt == instrument.MarketKRXKOSPI || mkt == instrument.MarketKRXKOSDAQ {
+			if err := opendart.ValidateKRXSymbol(rec.Symbol); err != nil {
+				return timeline.Fact{}, err
+			}
+		} else if err := validateStreamSymbol(rec.Symbol); err != nil {
+			return timeline.Fact{}, err
+		}
+		b := rec.Bar
+		if !b.IsHalted {
+			if b.RawOpen.IsZero() || b.RawHigh.IsZero() || b.RawLow.IsZero() || b.RawClose.IsZero() ||
+				b.RawLow.Ticks() > b.RawOpen.Ticks() ||
+				b.RawOpen.Ticks() > b.RawHigh.Ticks() ||
+				b.RawLow.Ticks() > b.RawClose.Ticks() ||
+				b.RawClose.Ticks() > b.RawHigh.Ticks() {
+				return timeline.Fact{}, fmt.Errorf("invalid non-halted OHLC bounds for %s on %s", rec.Symbol, rec.Date.ISO())
+			}
+		}
+		return timeline.Fact{
+			TS:     ts,
+			Seq:    seq,
+			Symbol: rec.Symbol,
+			Kind:   timeline.FactBar,
+			Payload: pit.MarketBar{
+				Date:        rec.Date,
+				Symbol:      rec.Symbol,
+				Market:      mkt,
+				RawOpen:     b.RawOpen,
+				RawHigh:     b.RawHigh,
+				RawLow:      b.RawLow,
+				RawClose:    b.RawClose,
+				PrevClose:   b.PrevClose,
+				AdjClose:    b.AdjClose,
+				Volume:      b.Volume,
+				IsHalted:    b.IsHalted,
+				IsDelisted:  b.IsDelisted,
+				VerifiedRaw: b.VerifiedRaw,
+			},
+		}, nil
+
+	case "disclosure":
+		if rec.Disclosure == nil || rec.Bar != nil || rec.CorpAction != nil {
+			return timeline.Fact{}, fmt.Errorf("kind \"disclosure\" requires only disclosure payload")
+		}
+		if rec.Market != "" {
+			if _, err := ParseMarket(rec.Market); err != nil {
+				return timeline.Fact{}, err
+			}
+		}
+		if err := opendart.ValidateKRXSymbol(rec.Symbol); err != nil {
+			return timeline.Fact{}, err
+		}
+		d := rec.Disclosure
+		if err := opendart.ValidateRceptNo(d.RceptNo); err != nil {
+			return timeline.Fact{}, err
+		}
+		if d.CorpCode != "" {
+			if err := opendart.ValidateCorpCode(d.CorpCode); err != nil {
+				return timeline.Fact{}, err
+			}
+		}
+		if d.Supersedes != "" {
+			if err := opendart.ValidateRceptNo(d.Supersedes); err != nil {
+				return timeline.Fact{}, err
+			}
+			if d.Supersedes == d.RceptNo {
+				return timeline.Fact{}, fmt.Errorf("%w: self-reference %s", pit.ErrSupersedesCycle, d.RceptNo)
+			}
+		}
+		if strings.TrimSpace(d.ReportName) == "" {
+			return timeline.Fact{}, fmt.Errorf("disclosure %s: empty report_name", d.RceptNo)
+		}
+		if strings.TrimSpace(d.PlainText) == "" {
+			return timeline.Fact{}, fmt.Errorf("disclosure %s: empty plain_text", d.RceptNo)
+		}
+
+		var parsed event.ParsedDisclosure
+		var parseErr error
+		switch d.Family {
+		case event.FamilyTender:
+			tp := tender.Parser{}
+			if !tp.Matches(d.ReportName) {
+				return timeline.Fact{}, fmt.Errorf("disclosure %s: report_name %q does not match tender family", d.RceptNo, d.ReportName)
+			}
+			parsed, parseErr = tp.Parse(d.RceptNo, rec.Date.ISO(), rec.Symbol, d.CorpName, d.ReportName, d.PlainText)
+		case event.FamilyRights:
+			rp := rights.Parser{}
+			if !rp.Matches(d.ReportName) {
+				return timeline.Fact{}, fmt.Errorf("disclosure %s: report_name %q does not match rights family", d.RceptNo, d.ReportName)
+			}
+			parsed, parseErr = rp.Parse(d.RceptNo, rec.Date.ISO(), rec.Symbol, d.CorpName, d.ReportName, d.PlainText)
+		default:
+			return timeline.Fact{}, fmt.Errorf("disclosure %s: unsupported family %q", d.RceptNo, d.Family)
+		}
+		if parseErr != nil {
+			return timeline.Fact{}, parseErr
+		}
+		if err := validateParsedDisclosureDetail(parsed.Detail); err != nil {
+			return timeline.Fact{}, err
+		}
+
+		discRec := pit.DisclosureRecord{
+			RceptNo:     d.RceptNo,
+			Supersedes:  d.Supersedes,
+			StockCode:   rec.Symbol,
+			ReportName:  d.ReportName,
+			EventTs:     rec.EventTs,
+			AvailableTs: rec.AvailableTs,
+			Payload:     parsed.Detail,
+		}
+		if discIdx != nil {
+			if err := discIdx.Add(discRec); err != nil {
+				return timeline.Fact{}, err
+			}
+		}
+		return timeline.Fact{
+			TS:      ts,
+			Seq:     seq,
+			Symbol:  rec.Symbol,
+			Kind:    timeline.FactDisclosure,
+			Payload: discRec,
+		}, nil
+
+	case "corp_action":
+		if rec.CorpAction == nil || rec.Bar != nil || rec.Disclosure != nil {
+			return timeline.Fact{}, fmt.Errorf("kind \"corp_action\" requires only corp_action payload")
+		}
+		if rec.Market != "" {
+			if _, err := ParseMarket(rec.Market); err != nil {
+				return timeline.Fact{}, err
+			}
+		}
+		if err := validateStreamSymbol(rec.Symbol); err != nil {
+			return timeline.Fact{}, err
+		}
+		ca := rec.CorpAction
+		var actKind ledger.CorpActionKind
+		switch ca.ActionKind {
+		case "SPLIT":
+			if ca.Num <= 0 || ca.Den <= 0 || ca.CashPerShare.Ticks() < 0 || ca.EntitlementSymbol != "" {
+				return timeline.Fact{}, fmt.Errorf("%w: invalid SPLIT parameters", ledger.ErrInvalidAction)
+			}
+			actKind = ledger.CorpSplit
+		case "CASH_DIVIDEND":
+			if ca.CashPerShare.Ticks() <= 0 || ca.Num != 0 || ca.Den != 0 || ca.EntitlementSymbol != "" {
+				return timeline.Fact{}, fmt.Errorf("%w: invalid CASH_DIVIDEND parameters", ledger.ErrInvalidAction)
+			}
+			actKind = ledger.CorpCashDividend
+		case "RIGHTS_ENTITLEMENT":
+			if ca.Num <= 0 || ca.Den <= 0 || ca.CashPerShare.Ticks() < 0 || ca.EntitlementSymbol == rec.Symbol {
+				return timeline.Fact{}, fmt.Errorf("%w: invalid RIGHTS_ENTITLEMENT parameters", ledger.ErrInvalidAction)
+			}
+			if err := validateStreamSymbol(ca.EntitlementSymbol); err != nil {
+				return timeline.Fact{}, fmt.Errorf("%w: invalid entitlement_symbol %q", ledger.ErrInvalidAction, ca.EntitlementSymbol)
+			}
+			actKind = ledger.CorpRightsEntitlement
+		case "RIGHTS_EXERCISE":
+			if ca.Num <= 0 || ca.Den <= 0 || ca.CashPerShare.Ticks() <= 0 || ca.EntitlementSymbol == rec.Symbol {
+				return timeline.Fact{}, fmt.Errorf("%w: invalid RIGHTS_EXERCISE parameters", ledger.ErrInvalidAction)
+			}
+			if err := validateStreamSymbol(ca.EntitlementSymbol); err != nil {
+				return timeline.Fact{}, fmt.Errorf("%w: invalid entitlement_symbol %q", ledger.ErrInvalidAction, ca.EntitlementSymbol)
+			}
+			actKind = ledger.CorpRightsExercise
+		case "DELIST":
+			if ca.CashPerShare.Ticks() < 0 || ca.Num != 0 || ca.Den != 0 || ca.EntitlementSymbol != "" {
+				return timeline.Fact{}, fmt.Errorf("%w: invalid DELIST parameters", ledger.ErrInvalidAction)
+			}
+			actKind = ledger.CorpDelist
+		default:
+			return timeline.Fact{}, fmt.Errorf("%w: unknown action_kind %q", ledger.ErrInvalidAction, ca.ActionKind)
+		}
+		return timeline.Fact{
+			TS:     ts,
+			Seq:    seq,
+			Symbol: rec.Symbol,
+			Kind:   timeline.FactCorpAction,
+			Payload: ledger.CorpAction{
+				Date:              rec.Date,
+				Symbol:            rec.Symbol,
+				Kind:              actKind,
+				Num:               ca.Num,
+				Den:               ca.Den,
+				CashPerShare:      ca.CashPerShare,
+				EntitlementSymbol: ca.EntitlementSymbol,
+			},
+		}, nil
+
+	default:
+		return timeline.Fact{}, fmt.Errorf("unknown stream record kind %q", rec.Kind)
+	}
+}
+
+func DecodeStreamJSONL(r io.Reader) (*timeline.Stream, string, error) {
+	h := sha256.New()
+	tee := io.TeeReader(r, h)
+	sc := bufio.NewScanner(tee)
+	sc.Buffer(make([]byte, 0, 64*1024), maxStreamJSONLLineBytes)
+
+	discIdx := pit.NewDisclosureIndex()
+	var facts []timeline.Fact
+	lineNo := 0
+	for sc.Scan() {
+		lineNo++
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		dec := json.NewDecoder(bytes.NewReader(line))
+		dec.DisallowUnknownFields()
+		var rec StreamRecord
+		if err := dec.Decode(&rec); err != nil {
+			return nil, "", fmt.Errorf("line %d: %w", lineNo, err)
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); err != io.EOF {
+			return nil, "", fmt.Errorf("line %d: unexpected trailing JSON data", lineNo)
+		}
+		fact, err := streamRecordToFact(rec, uint64(len(facts)+1), discIdx)
+		if err != nil {
+			return nil, "", fmt.Errorf("line %d: %w", lineNo, err)
+		}
+		facts = append(facts, fact)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, "", fmt.Errorf("line %d: %w", lineNo+1, err)
+	}
+	stream, err := timeline.NewStream(facts)
+	if err != nil {
+		return nil, "", err
+	}
+	return stream, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func LoadStreamJSONL(path string) (*timeline.Stream, string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, "", err
+	}
+	defer f.Close()
+	return DecodeStreamJSONL(f)
+}

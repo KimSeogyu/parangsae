@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,68 @@ import (
 	"parangsae/internal/secrets"
 	"parangsae/internal/timeline"
 )
+
+const (
+	MaxJSONResponseBytes    int64 = 16 << 20
+	MaxZipDownloadBytes     int64 = 32 << 20
+	MaxZipUncompressedBytes int64 = 64 << 20
+)
+
+var (
+	ErrInvalidRceptNo   = errors.New("opendart: rcept_no must be 14 ASCII digits")
+	ErrInvalidCorpCode  = errors.New("opendart: corp_code must be 8 ASCII digits")
+	ErrInvalidKRXSymbol = errors.New("opendart: symbol must be 6 uppercase alphanumeric chars")
+	ErrResponseTooLarge = errors.New("opendart: payload exceeds size limit")
+)
+
+func ValidateRceptNo(rceptNo string) error {
+	if len(rceptNo) != 14 {
+		return fmt.Errorf("%w: %q", ErrInvalidRceptNo, rceptNo)
+	}
+	for i := 0; i < 14; i++ {
+		if rceptNo[i] < '0' || rceptNo[i] > '9' {
+			return fmt.Errorf("%w: %q", ErrInvalidRceptNo, rceptNo)
+		}
+	}
+	return nil
+}
+
+func ValidateCorpCode(corpCode string) error {
+	if len(corpCode) != 8 {
+		return fmt.Errorf("%w: %q", ErrInvalidCorpCode, corpCode)
+	}
+	for i := 0; i < 8; i++ {
+		if corpCode[i] < '0' || corpCode[i] > '9' {
+			return fmt.Errorf("%w: %q", ErrInvalidCorpCode, corpCode)
+		}
+	}
+	return nil
+}
+
+func ValidateKRXSymbol(symbol string) error {
+	if len(symbol) != 6 {
+		return fmt.Errorf("%w: %q", ErrInvalidKRXSymbol, symbol)
+	}
+	for i := 0; i < 6; i++ {
+		ch := symbol[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z')) {
+			return fmt.Errorf("%w: %q", ErrInvalidKRXSymbol, symbol)
+		}
+	}
+	return nil
+}
+
+func readBounded(r io.Reader, maxBytes int64) ([]byte, error) {
+	lr := io.LimitReader(r, maxBytes+1)
+	b, err := io.ReadAll(lr)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > maxBytes {
+		return nil, ErrResponseTooLarge
+	}
+	return b, nil
+}
 
 type ListResp struct {
 	Status     string     `json:"status"`
@@ -98,11 +161,95 @@ func New(key string, baseURL string) *Client {
 	}
 }
 
+type scrubbedError struct {
+	msg   string
+	cause error
+}
+
+func (e scrubbedError) Error() string { return e.msg }
+
+func (e scrubbedError) Is(target error) bool {
+	if target == nil {
+		return false
+	}
+	return errors.Is(e.cause, target)
+}
+
+func lowerPercentHex(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) && isHexByte(s[i+1]) && isHexByte(s[i+2]) {
+			sb.WriteByte('%')
+			sb.WriteByte(toLowerASCII(s[i+1]))
+			sb.WriteByte(toLowerASCII(s[i+2]))
+			i += 2
+			continue
+		}
+		sb.WriteByte(s[i])
+	}
+	return sb.String()
+}
+
+func isHexByte(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+func toLowerASCII(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func (c *Client) redact(msg string) string {
+	if c.key == "" || msg == "" {
+		return msg
+	}
+	qEsc := url.QueryEscape(c.key)
+	pEsc := url.PathEscape(c.key)
+	variants := []string{
+		c.key,
+		qEsc,
+		lowerPercentHex(qEsc),
+		pEsc,
+		lowerPercentHex(pEsc),
+	}
+	out := msg
+	for _, v := range variants {
+		if v != "" {
+			out = strings.ReplaceAll(out, v, "[REDACTED]")
+		}
+	}
+	return out
+}
+
 func (c *Client) scrub(err error) error {
 	if err == nil || c.key == "" {
 		return err
 	}
-	return fmt.Errorf("%s", strings.ReplaceAll(err.Error(), c.key, "[REDACTED]"))
+	return scrubbedError{
+		msg:   c.redact(err.Error()),
+		cause: err,
+	}
+}
+
+func (c *Client) getBounded(ctx context.Context, path string, q url.Values, maxBytes int64) (int, []byte, error) {
+	u := c.baseURL + path + "?" + q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return 0, nil, c.scrub(err)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, nil, c.scrub(err)
+	}
+	defer resp.Body.Close()
+	body, err := readBounded(resp.Body, maxBytes)
+	if err != nil {
+		return 0, nil, c.scrub(err)
+	}
+	return resp.StatusCode, body, nil
 }
 
 func (c *Client) FetchListPage(ctx context.Context, bgnDe, endDe, detailTy string, page int) (*ListResp, error) {
@@ -113,23 +260,15 @@ func (c *Client) FetchListPage(ctx context.Context, bgnDe, endDe, detailTy strin
 	if detailTy != "" {
 		q.Set("pblntf_detail_ty", detailTy)
 	}
+	q.Set("last_reprt_at", "N")
 	q.Set("page_no", fmt.Sprintf("%d", page))
 	q.Set("page_count", "100")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/list.json?"+q.Encode(), nil)
+	statusCode, body, err := c.getBounded(ctx, "/api/list.json", q, MaxJSONResponseBytes)
 	if err != nil {
-		return nil, c.scrub(err)
+		return nil, err
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, c.scrub(err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, c.scrub(err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, c.scrub(fmt.Errorf("opendart list status=%d", resp.StatusCode))
+	if statusCode != http.StatusOK {
+		return nil, c.scrub(fmt.Errorf("opendart list status=%d", statusCode))
 	}
 	var out ListResp
 	if err := json.Unmarshal(body, &out); err != nil {
@@ -184,31 +323,27 @@ func (c *Client) FetchListRange(ctx context.Context, fromDate, toDate timeline.D
 }
 
 func (c *Client) FetchDocumentZipCached(ctx context.Context, rceptNo, cacheDir string) (string, error) {
+	if err := ValidateRceptNo(rceptNo); err != nil {
+		return "", err
+	}
 	dst := filepath.Join(cacheDir, rceptNo+".zip")
-	if b, err := os.ReadFile(dst); err == nil && IsValidZipBytes(b) {
-		return dst, nil
+	if info, err := os.Stat(dst); err == nil && info.Mode().IsRegular() && info.Size() <= MaxZipDownloadBytes {
+		if b, err := os.ReadFile(dst); err == nil && IsValidZipBytes(b) {
+			return dst, nil
+		}
 	}
 	q := url.Values{}
 	q.Set("crtfc_key", c.key)
 	q.Set("rcept_no", rceptNo)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/document.xml?"+q.Encode(), nil)
+	statusCode, body, err := c.getBounded(ctx, "/api/document.xml", q, MaxZipDownloadBytes)
 	if err != nil {
-		return "", c.scrub(err)
+		return "", err
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return "", c.scrub(err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", c.scrub(err)
-	}
-	if resp.StatusCode != http.StatusOK || !IsValidZipBytes(body) {
-		return "", c.scrub(fmt.Errorf("opendart document %s invalid zip (status=%d len=%d)", rceptNo, resp.StatusCode, len(body)))
+	if statusCode != http.StatusOK || !IsValidZipBytes(body) {
+		return "", c.scrub(fmt.Errorf("opendart document %s invalid zip (status=%d len=%d)", rceptNo, statusCode, len(body)))
 	}
 	if err := forward.WriteFileAtomic(dst, body, 0o600); err != nil {
-		return "", err
+		return "", c.scrub(err)
 	}
 	return dst, nil
 }

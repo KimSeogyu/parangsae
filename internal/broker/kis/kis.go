@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,13 +30,15 @@ import (
 )
 
 const (
-	BaseURLLive  = "https://openapi.koreainvestment.com:9443"
-	BaseURLPaper = "https://openapivts.koreainvestment.com:29443"
+	BaseURLLive            = "https://openapi.koreainvestment.com:9443"
+	BaseURLPaper           = "https://openapivts.koreainvestment.com:29443"
+	MaxResponseBytes int64 = 16 << 20
 )
 
 var (
-	ErrMissingCreds = errors.New("kis: missing KIS credentials")
-	ErrAPIRejected  = errors.New("kis: broker API rejected request")
+	ErrMissingCreds     = errors.New("kis: missing KIS credentials")
+	ErrAPIRejected      = errors.New("kis: broker API rejected request")
+	ErrResponseTooLarge = errors.New("kis: response exceeds size limit")
 )
 
 type Config struct {
@@ -46,6 +49,38 @@ type Config struct {
 	AccountNo      string
 	ProdCode       string
 	TokenCachePath string
+}
+
+type SymbolMeta struct {
+	Symbol     string
+	Market     instrument.Market
+	StatusCode string
+	IsDelisted bool
+}
+
+func readBounded(r io.Reader, maxBytes int64) ([]byte, error) {
+	lr := io.LimitReader(r, maxBytes+1)
+	b, err := io.ReadAll(lr)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > maxBytes {
+		return nil, ErrResponseTooLarge
+	}
+	return b, nil
+}
+
+func validateKRXSymbol(symbol string) error {
+	if len(symbol) != 6 {
+		return fmt.Errorf("kis: invalid KRX symbol %q", symbol)
+	}
+	for i := 0; i < 6; i++ {
+		ch := symbol[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z')) {
+			return fmt.Errorf("kis: invalid KRX symbol %q", symbol)
+		}
+	}
+	return nil
 }
 
 func requirementsForMode(mode execution.Mode) ([]secrets.Requirement, []string, []string) {
@@ -222,7 +257,7 @@ func (c *Client) doReadOnly(ctx context.Context, buildReq func() (*http.Request,
 		if err != nil {
 			return 0, nil, err
 		}
-		body, readErr := io.ReadAll(resp.Body)
+		body, readErr := readBounded(resp.Body, MaxResponseBytes)
 		_ = resp.Body.Close()
 		if readErr != nil {
 			return 0, nil, readErr
@@ -329,7 +364,7 @@ func (c *Client) ensureToken(ctx context.Context) (string, error) {
 		return "", err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBounded(resp.Body, MaxResponseBytes)
 	if err != nil {
 		return "", err
 	}
@@ -374,6 +409,31 @@ type kisDailyResp struct {
 	} `json:"output2"`
 }
 
+type kisDailyRow struct {
+	Date   timeline.Date
+	Open   fixed.Price
+	High   fixed.Price
+	Low    fixed.Price
+	Close  fixed.Price
+	Volume fixed.Qty
+}
+
+func parseKISPrice(raw string) (fixed.Price, error) {
+	v, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil {
+		return fixed.Price{}, err
+	}
+	return fixed.PriceFromInt(v)
+}
+
+func parseKISQty(raw string) (fixed.Qty, error) {
+	v, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil {
+		return fixed.Qty{}, err
+	}
+	return fixed.QtyFromInt(v)
+}
+
 func (c *Client) fetchDailyChart(ctx context.Context, symbol, fromYYYYMMDD, toYYYYMMDD, adjFlag string) (*kisDailyResp, error) {
 	tok, err := c.ensureToken(ctx)
 	if err != nil {
@@ -411,62 +471,220 @@ func (c *Client) fetchDailyChart(ctx context.Context, symbol, fromYYYYMMDD, toYY
 	return &out, nil
 }
 
-func (c *Client) FetchDailyDualOHLCV(ctx context.Context, symbol string, market instrument.Market, fromDate, toDate timeline.Date) ([]pit.MarketBar, error) {
-	rawResp, err := c.fetchDailyChart(ctx, symbol, fromDate.Compact(), toDate.Compact(), "1")
-	if err != nil {
-		return nil, err
+func (c *Client) fetchDailySeries(ctx context.Context, symbol string, queryFrom, toDate timeline.Date, adjFlag string) (map[int]kisDailyRow, error) {
+	maxPages := int(toDate.DaysSince(queryFrom))/50 + 16
+	if maxPages < 16 {
+		maxPages = 16
 	}
-	adjResp, err := c.fetchDailyChart(ctx, symbol, fromDate.Compact(), toDate.Compact(), "0")
-	if err != nil {
-		return nil, err
-	}
-	adjByDate := make(map[string]fixed.Price, len(adjResp.Output2))
-	for _, row := range adjResp.Output2 {
-		v, err := strconv.ParseInt(strings.TrimSpace(row.StckClpr), 10, 64)
-		if err == nil && v >= 0 {
-			if p, err := fixed.PriceFromInt(v); err == nil {
-				adjByDate[row.StckBsopDate] = p
+	rowsByDate := make(map[int]kisDailyRow)
+	curEnd := toDate
+	for page := 0; page < maxPages; page++ {
+		if curEnd.Before(queryFrom) {
+			return rowsByDate, nil
+		}
+		resp, err := c.fetchDailyChart(ctx, symbol, queryFrom.Compact(), curEnd.Compact(), adjFlag)
+		if err != nil {
+			return nil, err
+		}
+		nonEmpty := 0
+		var minBatchDate timeline.Date
+		for _, row := range resp.Output2 {
+			dateStr := strings.TrimSpace(row.StckBsopDate)
+			if dateStr == "" {
+				continue
+			}
+			nonEmpty++
+			dt, err := timeline.ParseDate(dateStr)
+			if err != nil {
+				return nil, fmt.Errorf("kis chart %s %s: %w", symbol, dateStr, err)
+			}
+			po, err := parseKISPrice(row.StckOprc)
+			if err != nil {
+				return nil, fmt.Errorf("kis chart %s %s open: %w", symbol, dateStr, err)
+			}
+			ph, err := parseKISPrice(row.StckHgpr)
+			if err != nil {
+				return nil, fmt.Errorf("kis chart %s %s high: %w", symbol, dateStr, err)
+			}
+			pl, err := parseKISPrice(row.StckLwpr)
+			if err != nil {
+				return nil, fmt.Errorf("kis chart %s %s low: %w", symbol, dateStr, err)
+			}
+			pc, err := parseKISPrice(row.StckClpr)
+			if err != nil {
+				return nil, fmt.Errorf("kis chart %s %s close: %w", symbol, dateStr, err)
+			}
+			qv, err := parseKISQty(row.AcmlVol)
+			if err != nil {
+				return nil, fmt.Errorf("kis chart %s %s volume: %w", symbol, dateStr, err)
+			}
+			if minBatchDate.IsZero() || dt.Before(minBatchDate) {
+				minBatchDate = dt
+			}
+			parsed := kisDailyRow{
+				Date:   dt,
+				Open:   po,
+				High:   ph,
+				Low:    pl,
+				Close:  pc,
+				Volume: qv,
+			}
+			key := dt.Int()
+			if prev, exists := rowsByDate[key]; exists {
+				if prev != parsed {
+					return nil, fmt.Errorf("kis chart %s %s: conflicting duplicate OHLCV row", symbol, dt.ISO())
+				}
+			} else {
+				rowsByDate[key] = parsed
 			}
 		}
+		if nonEmpty == 0 || nonEmpty < 100 || !minBatchDate.After(queryFrom) {
+			return rowsByDate, nil
+		}
+		nextEnd := minBatchDate.AddDays(-1)
+		if !nextEnd.Before(curEnd) {
+			return nil, fmt.Errorf("kis chart %s: pagination stalled at %s", symbol, curEnd.ISO())
+		}
+		curEnd = nextEnd
 	}
-	bars := make([]pit.MarketBar, 0, len(rawResp.Output2))
-	for i := len(rawResp.Output2) - 1; i >= 0; i-- {
-		row := rawResp.Output2[i]
-		dt, err := timeline.ParseDate(row.StckBsopDate)
-		if err != nil {
+	return nil, fmt.Errorf("kis chart %s: exceeded max pagination pages (%d)", symbol, maxPages)
+}
+
+func (c *Client) FetchDailyDualOHLCV(ctx context.Context, symbol string, market instrument.Market, fromDate, toDate timeline.Date) ([]pit.MarketBar, error) {
+	if err := validateKRXSymbol(symbol); err != nil {
+		return nil, err
+	}
+	if market != instrument.MarketKRXKOSPI && market != instrument.MarketKRXKOSDAQ {
+		return nil, fmt.Errorf("kis: unsupported KRX market %v", market)
+	}
+	if fromDate.IsZero() || toDate.IsZero() || fromDate.After(toDate) {
+		return nil, fmt.Errorf("kis: invalid date range %s..%s", fromDate.ISO(), toDate.ISO())
+	}
+	queryFrom := instrument.AddKRXTradingDays(fromDate, -5)
+	rawByDate, err := c.fetchDailySeries(ctx, symbol, queryFrom, toDate, "1")
+	if err != nil {
+		return nil, err
+	}
+	adjByDate, err := c.fetchDailySeries(ctx, symbol, queryFrom, toDate, "0")
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]int, 0, len(rawByDate))
+	for k := range rawByDate {
+		keys = append(keys, k)
+	}
+	sort.Ints(keys)
+
+	bars := make([]pit.MarketBar, 0, len(keys))
+	var prevClose fixed.Price
+	for _, k := range keys {
+		row := rawByDate[k]
+		dt := row.Date
+		if dt.After(toDate) {
 			continue
 		}
-		o, _ := strconv.ParseInt(strings.TrimSpace(row.StckOprc), 10, 64)
-		h, _ := strconv.ParseInt(strings.TrimSpace(row.StckHgpr), 10, 64)
-		l, _ := strconv.ParseInt(strings.TrimSpace(row.StckLwpr), 10, 64)
-		cl, _ := strconv.ParseInt(strings.TrimSpace(row.StckClpr), 10, 64)
-		vol, _ := strconv.ParseInt(strings.TrimSpace(row.AcmlVol), 10, 64)
-		po, _ := fixed.PriceFromInt(o)
-		ph, _ := fixed.PriceFromInt(h)
-		pl, _ := fixed.PriceFromInt(l)
-		pc, _ := fixed.PriceFromInt(cl)
-		qv, _ := fixed.QtyFromInt(vol)
-		adjP, hasAdj := adjByDate[row.StckBsopDate]
-		var prevC fixed.Price
-		if len(bars) > 0 {
-			prevC = bars[len(bars)-1].RawClose
+		if dt.Before(fromDate) {
+			if !row.Close.IsZero() {
+				prevClose = row.Close
+			}
+			continue
+		}
+		adjRow, hasAdj := adjByDate[k]
+		isHalted := row.Open.IsZero() || row.Volume.IsZero()
+		ohlcValid := !row.Open.IsZero() &&
+			!row.High.IsZero() &&
+			!row.Low.IsZero() &&
+			!row.Close.IsZero() &&
+			row.Low.Ticks() <= row.Open.Ticks() &&
+			row.Open.Ticks() <= row.High.Ticks() &&
+			row.Low.Ticks() <= row.Close.Ticks() &&
+			row.Close.Ticks() <= row.High.Ticks()
+		if !isHalted && !ohlcValid {
+			return nil, fmt.Errorf("kis chart %s %s: invalid OHLC bounds", symbol, dt.ISO())
 		}
 		bars = append(bars, pit.MarketBar{
 			Date:        dt,
 			Symbol:      symbol,
 			Market:      market,
-			RawOpen:     po,
-			RawHigh:     ph,
-			RawLow:      pl,
-			RawClose:    pc,
-			PrevClose:   prevC,
-			AdjClose:    adjP,
-			Volume:      qv,
-			IsHalted:    o == 0 || vol == 0,
-			VerifiedRaw: hasAdj && o > 0 && cl > 0,
+			RawOpen:     row.Open,
+			RawHigh:     row.High,
+			RawLow:      row.Low,
+			RawClose:    row.Close,
+			PrevClose:   prevClose,
+			AdjClose:    adjRow.Close,
+			Volume:      row.Volume,
+			IsHalted:    isHalted,
+			VerifiedRaw: hasAdj && !adjRow.Close.IsZero() && !isHalted && ohlcValid,
 		})
+		if !row.Close.IsZero() {
+			prevClose = row.Close
+		}
 	}
 	return bars, nil
+}
+
+func (c *Client) FetchSymbolMeta(ctx context.Context, symbol string) (SymbolMeta, error) {
+	if err := validateKRXSymbol(symbol); err != nil {
+		return SymbolMeta{}, err
+	}
+	tok, err := c.ensureToken(ctx)
+	if err != nil {
+		return SymbolMeta{}, err
+	}
+	q := url.Values{}
+	q.Set("FID_COND_MRKT_DIV_CODE", "J")
+	q.Set("FID_INPUT_ISCD", symbol)
+	u := strings.TrimRight(c.cfg.BaseURL, "/") + "/uapi/domestic-stock/v1/quotations/inquire-price?" + q.Encode()
+	statusCode, body, err := c.doReadOnly(ctx, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		c.setHeaders(req, tok, "FHKST01010100")
+		return req, nil
+	})
+	if err != nil {
+		return SymbolMeta{}, err
+	}
+	if statusCode != http.StatusOK {
+		return SymbolMeta{}, parseAPIError("symbol_meta", statusCode, body)
+	}
+	var out struct {
+		RtCd   string `json:"rt_cd"`
+		Msg1   string `json:"msg1"`
+		Output struct {
+			RprsMrktKorName string `json:"rprs_mrkt_kor_name"`
+			IscdStatClsCode string `json:"iscd_stat_cls_code"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return SymbolMeta{}, err
+	}
+	if out.RtCd != "0" {
+		return SymbolMeta{}, fmt.Errorf("%w: %s", ErrAPIRejected, out.Msg1)
+	}
+	mktName := strings.TrimSpace(out.Output.RprsMrktKorName)
+	mktUpper := strings.ToUpper(mktName)
+	if strings.Contains(mktUpper, "KONEX") || strings.Contains(mktName, "코넥스") ||
+		strings.Contains(mktUpper, "ETN") || strings.Contains(mktUpper, "ETF") || strings.Contains(mktUpper, "ELW") {
+		return SymbolMeta{}, fmt.Errorf("kis symbol meta %s: unsupported market %q", symbol, mktName)
+	}
+	var market instrument.Market
+	switch {
+	case strings.HasPrefix(mktUpper, "KOSDAQ") || strings.Contains(mktName, "코스닥"):
+		market = instrument.MarketKRXKOSDAQ
+	case strings.HasPrefix(mktUpper, "KOSPI") || strings.Contains(mktName, "유가증권"):
+		market = instrument.MarketKRXKOSPI
+	default:
+		return SymbolMeta{}, fmt.Errorf("kis symbol meta %s: unknown market %q", symbol, mktName)
+	}
+	statusStr := strings.TrimSpace(out.Output.IscdStatClsCode)
+	return SymbolMeta{
+		Symbol:     symbol,
+		Market:     market,
+		StatusCode: statusStr,
+		IsDelisted: statusStr == "58",
+	}, nil
 }
 
 func (c *Client) FetchCurrentPrice(ctx context.Context, symbol string) (fixed.Price, error) {
@@ -555,7 +773,7 @@ func (c *Client) SubmitOrder(reqOrder execution.OrderRequest) (execution.OrderRe
 		return execution.OrderReport{}, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBounded(resp.Body, MaxResponseBytes)
 	if err != nil {
 		return execution.OrderReport{}, err
 	}

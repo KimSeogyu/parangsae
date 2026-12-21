@@ -2,21 +2,35 @@ package fchart
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"parangsae/internal/fixed"
+	"parangsae/internal/ingest/opendart"
 	"parangsae/internal/instrument"
 	"parangsae/internal/pit"
 	"parangsae/internal/timeline"
 )
 
-var reItem = regexp.MustCompile(`<item\s+data="([^"]+)"`)
+const MaxXMLResponseBytes int64 = 16 << 20
+
+var (
+	ErrInvalidFChartXML = errors.New("fchart: missing <chartdata> root")
+	ErrMalformedItem    = errors.New("fchart: malformed <item> row")
+	ErrResponseTooLarge = errors.New("fchart: response exceeds size limit")
+)
+
+var (
+	reItemTag  = regexp.MustCompile(`<item\b[^>]*>`)
+	reItemData = regexp.MustCompile(`\bdata="([^"]*)"`)
+)
 
 type Client struct {
 	baseURL string
@@ -33,11 +47,42 @@ func New(baseURL string) *Client {
 	}
 }
 
+func readBounded(r io.Reader, maxBytes int64) ([]byte, error) {
+	lr := io.LimitReader(r, maxBytes+1)
+	b, err := io.ReadAll(lr)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > maxBytes {
+		return nil, ErrResponseTooLarge
+	}
+	return b, nil
+}
+
+func parseFixedPrice(raw string) (fixed.Price, error) {
+	v, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil {
+		return fixed.Price{}, err
+	}
+	return fixed.PriceFromInt(v)
+}
+
+func parseFixedQty(raw string) (fixed.Qty, error) {
+	v, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil {
+		return fixed.Qty{}, err
+	}
+	return fixed.QtyFromInt(v)
+}
+
 func (c *Client) FetchDailyAdjusted(ctx context.Context, symbol string, market instrument.Market, count int, maxDate timeline.Date) ([]pit.MarketBar, error) {
+	if err := opendart.ValidateKRXSymbol(symbol); err != nil {
+		return nil, err
+	}
 	if count <= 0 {
 		count = 4000
 	}
-	u := fmt.Sprintf("%s/sise.nhn?symbol=%s&timeframe=day&count=%d&requestType=0", c.baseURL, symbol, count)
+	u := fmt.Sprintf("%s/sise.nhn?symbol=%s&timeframe=day&count=%d&requestType=0", c.baseURL, url.QueryEscape(symbol), count)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
@@ -47,49 +92,72 @@ func (c *Client) FetchDailyAdjusted(ctx context.Context, symbol string, market i
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fchart status=%d symbol=%s", resp.StatusCode, symbol)
-	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBounded(resp.Body, MaxXMLResponseBytes)
 	if err != nil {
 		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fchart status=%d symbol=%s", resp.StatusCode, symbol)
 	}
 	return ParseFChartXML(string(body), symbol, market, maxDate)
 }
 
 func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate timeline.Date) ([]pit.MarketBar, error) {
-	matches := reItem.FindAllStringSubmatch(xmlBody, -1)
-	bars := make([]pit.MarketBar, 0, len(matches))
+	if !strings.Contains(xmlBody, "<chartdata") && !strings.Contains(strings.ToLower(xmlBody), "<chartdata") {
+		return nil, ErrInvalidFChartXML
+	}
+	tags := reItemTag.FindAllString(xmlBody, -1)
+	bars := make([]pit.MarketBar, 0, len(tags))
 	var prevClose fixed.Price
-	for _, m := range matches {
-		parts := strings.Split(m[1], "|")
+	for _, tag := range tags {
+		dm := reItemData.FindStringSubmatch(tag)
+		if len(dm) != 2 {
+			return nil, fmt.Errorf("%w: missing data attribute in %q", ErrMalformedItem, tag)
+		}
+		parts := strings.Split(dm[1], "|")
 		if len(parts) != 6 {
-			continue
+			return nil, fmt.Errorf("%w: expected 6 fields, got %d in %q", ErrMalformedItem, len(parts), dm[1])
 		}
 		dt, err := timeline.ParseDate(parts[0])
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("%w: %v", ErrMalformedItem, err)
+		}
+		po, err := parseFixedPrice(parts[1])
+		if err != nil {
+			return nil, fmt.Errorf("%w: open %q: %v", ErrMalformedItem, parts[1], err)
+		}
+		ph, err := parseFixedPrice(parts[2])
+		if err != nil {
+			return nil, fmt.Errorf("%w: high %q: %v", ErrMalformedItem, parts[2], err)
+		}
+		pl, err := parseFixedPrice(parts[3])
+		if err != nil {
+			return nil, fmt.Errorf("%w: low %q: %v", ErrMalformedItem, parts[3], err)
+		}
+		pc, err := parseFixedPrice(parts[4])
+		if err != nil {
+			return nil, fmt.Errorf("%w: close %q: %v", ErrMalformedItem, parts[4], err)
+		}
+		qv, err := parseFixedQty(parts[5])
+		if err != nil {
+			return nil, fmt.Errorf("%w: volume %q: %v", ErrMalformedItem, parts[5], err)
+		}
+		isHalted := po.IsZero() || qv.IsZero()
+		if !isHalted {
+			if po.IsZero() || ph.IsZero() || pl.IsZero() || pc.IsZero() ||
+				pl.Ticks() > po.Ticks() || po.Ticks() > ph.Ticks() ||
+				pl.Ticks() > pc.Ticks() || pc.Ticks() > ph.Ticks() {
+				return nil, fmt.Errorf("%w: invalid OHLC bounds on %s", ErrMalformedItem, dt.ISO())
+			}
+		}
+		curPrev := prevClose
+		if !pc.IsZero() {
+			prevClose = pc
 		}
 		if !maxDate.IsZero() && dt.After(maxDate) {
 			continue
 		}
-		o, err1 := strconv.ParseInt(parts[1], 10, 64)
-		h, err2 := strconv.ParseInt(parts[2], 10, 64)
-		l, err3 := strconv.ParseInt(parts[3], 10, 64)
-		cl, err4 := strconv.ParseInt(parts[4], 10, 64)
-		v, err5 := strconv.ParseInt(parts[5], 10, 64)
-		if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil {
-			continue
-		}
-		po, err := fixed.PriceFromInt(o)
-		if err != nil {
-			continue
-		}
-		ph, _ := fixed.PriceFromInt(h)
-		pl, _ := fixed.PriceFromInt(l)
-		pc, _ := fixed.PriceFromInt(cl)
-		qv, _ := fixed.QtyFromInt(v)
-		bar := pit.MarketBar{
+		bars = append(bars, pit.MarketBar{
 			Date:        dt,
 			Symbol:      symbol,
 			Market:      market,
@@ -97,14 +165,12 @@ func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate ti
 			RawHigh:     ph,
 			RawLow:      pl,
 			RawClose:    pc,
-			PrevClose:   prevClose,
+			PrevClose:   curPrev,
 			AdjClose:    pc,
 			Volume:      qv,
-			IsHalted:    o == 0 || v == 0,
+			IsHalted:    isHalted,
 			VerifiedRaw: false,
-		}
-		bars = append(bars, bar)
-		prevClose = pc
+		})
 	}
 	return bars, nil
 }
