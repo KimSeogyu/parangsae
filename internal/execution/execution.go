@@ -389,6 +389,7 @@ type OrderEntry struct {
 	ExpectedPrice  fixed.Price
 	ExpectedCost   fixed.Notional
 	ReduceOnly     bool
+	LocateID       string
 	ApprovalEpoch  uint64
 	State          OrderState
 	Sent           bool
@@ -873,6 +874,7 @@ type OrderRequest struct {
 	DecisionTime  timeline.DecisionTime
 	Date          timeline.Date
 	ReduceOnly    bool
+	LocateID      string
 }
 
 type OrderReport struct {
@@ -975,6 +977,7 @@ type WALRecord struct {
 	OrderType          OrderType          `json:"order_type,omitempty"`
 	TIF                TimeInForce        `json:"tif,omitempty"`
 	ReduceOnly         bool               `json:"reduce_only,omitempty"`
+	LocateID           string             `json:"locate_id,omitempty"`
 	ApprovalEpoch      uint64             `json:"approval_epoch,omitempty"`
 	State              OrderState         `json:"state,omitempty"`
 	Sent               bool               `json:"sent,omitempty"`
@@ -1424,6 +1427,9 @@ func (g *GuardedExecutor) replayWALStartup(wal *WAL) error {
 			}
 			if rec.ReduceOnly {
 				e.ReduceOnly = true
+			}
+			if rec.LocateID != "" {
+				e.LocateID = rec.LocateID
 			}
 			if rec.ApprovalEpoch != 0 {
 				e.ApprovalEpoch = rec.ApprovalEpoch
@@ -2325,6 +2331,7 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 		ExpectedPrice: req.ExpectedPrice,
 		ExpectedCost:  req.ExpectedCost,
 		ReduceOnly:    req.ReduceOnly,
+		LocateID:      req.LocateID,
 		ApprovalEpoch: req.ApprovalEpoch,
 		State:         StatePendingNew,
 		Sent:          true,
@@ -2343,6 +2350,7 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 			OrderType:          req.Type,
 			TIF:                req.TIF,
 			ReduceOnly:         req.ReduceOnly,
+			LocateID:           req.LocateID,
 			ApprovalEpoch:      req.ApprovalEpoch,
 			State:              StatePendingNew,
 			Sent:               true,
