@@ -25,6 +25,7 @@ var (
 	ErrHashMismatch       = errors.New("forward: sha256 mismatch")
 	ErrEmptyHypothesis    = errors.New("forward: hypothesis id required")
 	ErrMissingPrereg      = errors.New("forward: preregistration sha256 required for holdout")
+	ErrMissingHoldoutSHA  = errors.New("forward: HoldoutSHA256 required for holdout trial")
 	ErrInvalidEntry       = errors.New("forward: invalid record fields")
 	ErrHoldoutAlreadyUsed = errors.New("forward: holdout already unlocked for hypothesis or prereg")
 	ErrPathOutsideRoot    = errors.New("forward: source path outside repo root")
@@ -646,6 +647,9 @@ func RecordTrial(path string, rec TrialRecord) (int, error) {
 		rec.HoldoutUnlocked = true
 		if rec.PreregSHA256 == "" {
 			return 0, ErrMissingPrereg
+		}
+		if rec.HoldoutSHA256 == "" {
+			return 0, ErrMissingHoldoutSHA
 		}
 	}
 	dir := filepath.Dir(path)

@@ -1872,3 +1872,68 @@ func TestAstra28ConcurrentPaceCancelMonotonicSlotAndInvalidateTokenStaleRace(t *
 		t.Fatalf("expected exactly 1 token mint under concurrent 401 race, got %d", tokenMints.Load())
 	}
 }
+
+func TestAstraR201AggregateDailyCcldCumFillNotional(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			_, _ = w.Write([]byte(`{"access_token":"tok-r201","expires_in":3600}`))
+		case "/uapi/domestic-stock/v1/trading/order-rvsecncl":
+			_, _ = w.Write([]byte(`{"rt_cd":"0","output":{"KRX_FWDG_ORD_ORGNO":"91252","ODNO":"00090099"}}`))
+		case "/uapi/domestic-stock/v1/trading/inquire-daily-ccld":
+			_, _ = w.Write([]byte(`{
+				"rt_cd":"0",
+				"output1":[
+					{"ord_gno_brno":"91252","odno":"00090001","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"3","tot_ccld_qty":"3","tot_ccld_amt":"30010","rmn_qty":"0","cncl_yn":"N","avg_prvs":"10003"},
+					{"ord_gno_brno":"91252","odno":"00090002","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"5","tot_ccld_qty":"3","tot_ccld_amt":"0","ccld_qty":"1","ccld_unpr":"10000","rmn_qty":"4","cncl_yn":"N","avg_prvs":"10000"},
+					{"ord_gno_brno":"91252","odno":"00090002","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"5","tot_ccld_qty":"3","tot_ccld_amt":"0","ccld_qty":"2","ccld_unpr":"10005","rmn_qty":"2","cncl_yn":"N","avg_prvs":"10003"},
+					{"ord_gno_brno":"91252","odno":"00090002","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"5","tot_ccld_qty":"0","tot_ccld_amt":"0","ccld_qty":"0","ccld_unpr":"0","rmn_qty":"0","cncl_yn":"Y","avg_prvs":"0"},
+					{"ord_gno_brno":"91252","odno":"00090003","pdno":"000660","sll_buy_dvsn_cd":"02","ord_qty":"10","tot_ccld_qty":"10","tot_ccld_amt":"0","ccld_qty":"0","ccld_unpr":"0","rmn_qty":"0","cncl_yn":"N","avg_prvs":"16000"}
+				]
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(Config{
+		Mode:      execution.ModePaper,
+		BaseURL:   srv.URL,
+		AppKey:    "k",
+		AppSecret: "s",
+		AccountNo: "12345678",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dt := timeline.MakeDate(2026, time.May, 6)
+
+	rep1, err := c.QueryOrder(context.Background(), "cid-1", "91252", "00090001", dt)
+	if err != nil || rep1.State != execution.StateFilled || rep1.CumFillNotional.Ticks() != 30_010*fixed.Scale {
+		t.Fatalf("expected tot_ccld_amt CumFillNotional=30,010 KRW (not 3*10,003=30,009), got %+v err=%v", rep1, err)
+	}
+
+	cRep2, err := c.CancelOrder(context.Background(), execution.CancelRequest{
+		ClientOrderID: "cid-2",
+		BrokerOrgNo:   "91252",
+		BrokerOrderID: "00090002",
+		Symbol:        "005930",
+		Date:          dt,
+	})
+	if err != nil || cRep2.State != execution.StateCanceled || cRep2.FilledQty.Ticks() != 3*fixed.Scale || cRep2.CumFillNotional.Ticks() != 30_010*fixed.Scale {
+		t.Fatalf("expected CancelOrder per-row weighted CumFillNotional=30,010 KRW, got %+v err=%v", cRep2, err)
+	}
+
+	qty10, _ := fixed.QtyFromInt(10)
+	uRep3, err := c.QueryUnattributedOrder(context.Background(), execution.UnattributedOrderQuery{
+		ClientOrderID: "cid-3",
+		Symbol:        "000660",
+		Side:          ledger.SideBuy,
+		OrderQty:      qty10,
+		Date:          dt,
+	})
+	if err != nil || uRep3.CumFillNotional.Ticks() != 160_000*fixed.Scale {
+		t.Fatalf("expected fallback CalcNotional CumFillNotional=160,000 KRW, got %+v err=%v", uRep3, err)
+	}
+}

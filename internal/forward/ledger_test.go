@@ -260,6 +260,7 @@ func TestTrialLogMonotonicAndHoldoutSeal(t *testing.T) {
 	if _, err := RecordTrial(tp, TrialRecord{
 		HypothesisID:    "H1",
 		PreregSHA256:    "sha_different",
+		HoldoutSHA256:   "holdout_sha_diff_1",
 		HoldoutUnlocked: true,
 		Status:          "HOLDOUT_RUNNING",
 	}); !errors.Is(err, ErrHoldoutAlreadyUsed) {
@@ -268,6 +269,7 @@ func TestTrialLogMonotonicAndHoldoutSeal(t *testing.T) {
 	if _, err := RecordTrial(tp, TrialRecord{
 		HypothesisID:    "H_different",
 		PreregSHA256:    "sha1",
+		HoldoutSHA256:   "holdout_sha_diff_2",
 		HoldoutUnlocked: true,
 		Status:          "HOLDOUT_RUNNING",
 	}); !errors.Is(err, ErrHoldoutAlreadyUsed) {
@@ -282,9 +284,10 @@ func TestTrialLogMonotonicAndHoldoutSeal(t *testing.T) {
 	}
 
 	m3, err := RecordTrial(tp, TrialRecord{
-		HypothesisID: "H_legacy",
-		PreregSHA256: "sha_legacy",
-		Status:       "HOLDOUT_LEGACY",
+		HypothesisID:  "H_legacy",
+		PreregSHA256:  "sha_legacy",
+		HoldoutSHA256: "holdout_sha_legacy_1",
+		Status:        "HOLDOUT_LEGACY",
 	})
 	if err != nil || m3 != 3 {
 		t.Fatalf("got m3=%d err=%v", m3, err)
@@ -292,6 +295,7 @@ func TestTrialLogMonotonicAndHoldoutSeal(t *testing.T) {
 	if _, err := RecordTrial(tp, TrialRecord{
 		HypothesisID:    "H_legacy",
 		PreregSHA256:    "sha_legacy_2",
+		HoldoutSHA256:   "holdout_sha_legacy_2",
 		HoldoutUnlocked: true,
 		Status:          "HOLDOUT_RUNNING",
 	}); !errors.Is(err, ErrHoldoutAlreadyUsed) {
@@ -678,8 +682,8 @@ func TestForwardASTRA05ASTRA22ASTRA32Regressions(t *testing.T) {
 	}
 
 	for idx, dupRec := range []TrialRecord{
-		{HypothesisID: "  h_seal_1  ", PreregSHA256: "different_1", HoldoutUnlocked: true, Status: "HOLDOUT_RUN"},
-		{HypothesisID: "H_NEW_2", PreregSHA256: "  AbCdEf0123 ", HoldoutUnlocked: true, Status: "HOLDOUT_RUN"},
+		{HypothesisID: "  h_seal_1  ", PreregSHA256: "different_1", HoldoutSHA256: "holdout_other_1", HoldoutUnlocked: true, Status: "HOLDOUT_RUN"},
+		{HypothesisID: "H_NEW_2", PreregSHA256: "  AbCdEf0123 ", HoldoutSHA256: "holdout_other_2", HoldoutUnlocked: true, Status: "HOLDOUT_RUN"},
 		{HypothesisID: "H_NEW_3", StrategyName: "tender_v1", PreregSHA256: "different_3", HoldoutSHA256: "HOLDOUT_999", Status: "holdout_sneak"},
 		{HypothesisID: "H_NEW_4", StrategyName: "", PreregSHA256: "different_4", HoldoutSHA256: "holdout_999", HoldoutUnlocked: true},
 	} {
@@ -802,5 +806,37 @@ func TestForwardASTRA05ASTRA22ASTRA32Regressions(t *testing.T) {
 	}
 	if _, err := ComputeFreezeManifest(repoRoot, preregP, ledgerP, snapP, []string{"internal"}); !errors.Is(err, ErrInvalidEntry) {
 		t.Fatalf("expected ErrInvalidEntry for directory source path, got %v", err)
+	}
+}
+
+func TestAstraR203RecordTrialRequiresHoldoutSHA256(t *testing.T) {
+	tp := filepath.Join(t.TempDir(), "trials.jsonl")
+	for idx, rec := range []TrialRecord{
+		{
+			HypothesisID:    "H_R203_1",
+			PreregSHA256:    "prereg_r203_1",
+			HoldoutUnlocked: true,
+			Status:          "HOLDOUT_UNLOCKED",
+		},
+		{
+			HypothesisID:    "H_R203_2",
+			PreregSHA256:    "prereg_r203_2",
+			HoldoutSHA256:   "   ",
+			HoldoutUnlocked: true,
+			Status:          "HOLDOUT_UNLOCKED",
+		},
+		{
+			HypothesisID:  "H_R203_3",
+			PreregSHA256:  "prereg_r203_3",
+			HoldoutSHA256: "\t\n",
+			Status:        "  holdout_eval  ",
+		},
+	} {
+		if _, err := RecordTrial(tp, rec); !errors.Is(err, ErrMissingHoldoutSHA) {
+			t.Fatalf("case %d: expected ErrMissingHoldoutSHA, got %v", idx, err)
+		}
+	}
+	if _, err := os.Stat(tp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rejected missing-holdout-sha trial must not create %s, stat err=%v", tp, err)
 	}
 }

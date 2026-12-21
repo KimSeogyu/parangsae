@@ -367,29 +367,31 @@ func containsOrderState(allowed []OrderState, target OrderState) bool {
 }
 
 type OrderEntry struct {
-	ClientOrderID string
-	IntentID      string
-	Attempt       int
-	Symbol        string
-	Market        instrument.Market
-	Side          ledger.Side
-	Type          OrderType
-	TIF           TimeInForce
-	OrderQty      fixed.Qty
-	FilledQty     fixed.Qty
-	LimitPrice    fixed.Price
-	RefPrice      fixed.Price
-	ExpectedPrice fixed.Price
-	ExpectedCost  fixed.Notional
-	ReduceOnly    bool
-	ApprovalEpoch uint64
-	State         OrderState
-	Sent          bool
-	Acked         bool
-	CancelReq     bool
-	BrokerOrgNo   string
-	BrokerOrderID string
-	SentAtMicros  timeline.UtcMicros
+	ClientOrderID  string
+	IntentID       string
+	Attempt        int
+	Symbol         string
+	Market         instrument.Market
+	Side           ledger.Side
+	Type           OrderType
+	TIF            TimeInForce
+	OrderQty       fixed.Qty
+	FilledQty      fixed.Qty
+	FilledNotional fixed.Notional
+	AvgFillPrice   fixed.Price
+	LimitPrice     fixed.Price
+	RefPrice       fixed.Price
+	ExpectedPrice  fixed.Price
+	ExpectedCost   fixed.Notional
+	ReduceOnly     bool
+	ApprovalEpoch  uint64
+	State          OrderState
+	Sent           bool
+	Acked          bool
+	CancelReq      bool
+	BrokerOrgNo    string
+	BrokerOrderID  string
+	SentAtMicros   timeline.UtcMicros
 }
 
 func StepOrder(e *OrderEntry, ev LifecycleEvent, fillTargetQty fixed.Qty, notFoundAuthoritative bool, maxAttempts int) (OrderState, error) {
@@ -573,6 +575,9 @@ func StepOrder(e *OrderEntry, ev LifecycleEvent, fillTargetQty fixed.Qty, notFou
 			}
 			e.State = next
 			e.Attempt++
+			e.FilledQty = fixed.Qty{}
+			e.FilledNotional = fixed.Notional{}
+			e.AvgFillPrice = fixed.Price{}
 			e.Sent = false
 			e.Acked = false
 			e.CancelReq = false
@@ -865,16 +870,17 @@ type OrderRequest struct {
 }
 
 type OrderReport struct {
-	ClientOrderID string
-	BrokerOrgNo   string
-	BrokerOrderID string
-	State         OrderState
-	FilledQty     fixed.Qty
-	AvgFillPrice  fixed.Price
-	Fee           fixed.Notional
-	Tax           fixed.Notional
-	RejectReason  string
-	Timestamp     timeline.UtcMicros
+	ClientOrderID   string
+	BrokerOrgNo     string
+	BrokerOrderID   string
+	State           OrderState
+	FilledQty       fixed.Qty
+	AvgFillPrice    fixed.Price
+	CumFillNotional fixed.Notional
+	Fee             fixed.Notional
+	Tax             fixed.Notional
+	RejectReason    string
+	Timestamp       timeline.UtcMicros
 }
 
 type OpenBrokerOrder struct {
@@ -910,6 +916,7 @@ type FillDelta struct {
 	Market        instrument.Market
 	Side          ledger.Side
 	DeltaQty      fixed.Qty
+	DeltaNotional fixed.Notional
 	CumFilledQty  fixed.Qty
 	FillPrice     fixed.Price
 	State         OrderState
@@ -968,6 +975,8 @@ type WALRecord struct {
 	Acked              bool               `json:"acked,omitempty"`
 	OrderQtyTicks      int64              `json:"order_qty_ticks,omitempty"`
 	FillQtyTicks       int64              `json:"fill_qty_ticks,omitempty"`
+	FillNotionalTicks  int64              `json:"fill_notional_ticks,omitempty"`
+	AvgFillPriceTicks  int64              `json:"avg_fill_price_ticks,omitempty"`
 	LimitPriceTicks    int64              `json:"limit_price_ticks,omitempty"`
 	PriceTicks         int64              `json:"price_ticks,omitempty"`
 	ExpectedPriceTicks int64              `json:"expected_price_ticks,omitempty"`
@@ -1005,7 +1014,7 @@ func validateWALRecord(rec WALRecord) error {
 		if !rec.State.IsValid() {
 			return fmt.Errorf("%w: invalid order state in %s record", ErrCorruptWAL, rec.Kind)
 		}
-		if rec.OrderQtyTicks < 0 || rec.FillQtyTicks < 0 || rec.LimitPriceTicks < 0 || rec.PriceTicks < 0 {
+		if rec.OrderQtyTicks < 0 || rec.FillQtyTicks < 0 || rec.FillNotionalTicks < 0 || rec.AvgFillPriceTicks < 0 || rec.LimitPriceTicks < 0 || rec.PriceTicks < 0 {
 			return fmt.Errorf("%w: negative quantity or price ticks", ErrCorruptWAL)
 		}
 		return nil
@@ -1429,6 +1438,32 @@ func (g *GuardedExecutor) replayWALStartup(wal *WAL) error {
 				}
 				e.FilledQty = fq
 			}
+			if rec.AvgFillPriceTicks > 0 {
+				ap, err := fixed.NewPrice(rec.AvgFillPriceTicks)
+				if err != nil {
+					return err
+				}
+				e.AvgFillPrice = ap
+			} else if rec.Kind != "PRE_SUBMIT" && rec.PriceTicks > 0 && rec.FillQtyTicks > 0 {
+				ap, err := fixed.NewPrice(rec.PriceTicks)
+				if err != nil {
+					return err
+				}
+				e.AvgFillPrice = ap
+			}
+			if rec.FillNotionalTicks > 0 {
+				fn, err := fixed.NewNotional(rec.FillNotionalTicks)
+				if err != nil {
+					return err
+				}
+				if fn.Ticks() >= e.FilledNotional.Ticks() {
+					e.FilledNotional = fn
+				}
+			} else if e.FilledNotional.Ticks() == 0 && e.FilledQty.Ticks() > 0 && e.AvgFillPrice.Ticks() > 0 {
+				if fn, err := fixed.CalcNotional(e.AvgFillPrice, e.FilledQty); err == nil {
+					e.FilledNotional = fn
+				}
+			}
 			if rec.LimitPriceTicks > 0 {
 				lp, err := fixed.NewPrice(rec.LimitPriceTicks)
 				if err != nil {
@@ -1479,6 +1514,9 @@ func (g *GuardedExecutor) replayWALStartup(wal *WAL) error {
 			}
 			e.State = rec.State
 			if rec.State == StatePendingNew && !rec.Sent {
+				e.FilledQty = fixed.Qty{}
+				e.FilledNotional = fixed.Notional{}
+				e.AvgFillPrice = fixed.Price{}
 				e.Sent = false
 				e.Acked = false
 				e.CancelReq = false
@@ -1887,6 +1925,68 @@ func (g *GuardedExecutor) AddDailyLoss(date timeline.Date, lossDelta fixed.Cash)
 	return nil
 }
 
+func computeFillDelta(entry *OrderEntry, newCumQty fixed.Qty, repAvgPx fixed.Price, repCumNotional fixed.Notional) (fixed.Qty, fixed.Notional, fixed.Price, fixed.Notional, fixed.Price, error) {
+	if entry == nil || newCumQty.Ticks() <= entry.FilledQty.Ticks() {
+		return fixed.Qty{}, fixed.Notional{}, fixed.Price{}, fixed.Notional{}, fixed.Price{}, ErrPayloadInvalid
+	}
+	deltaQtyTicks, err := fixed.CheckedSub(newCumQty.Ticks(), entry.FilledQty.Ticks())
+	if err != nil || deltaQtyTicks <= 0 {
+		return fixed.Qty{}, fixed.Notional{}, fixed.Price{}, fixed.Notional{}, fixed.Price{}, ErrPayloadInvalid
+	}
+	deltaQty, err := fixed.NewQty(deltaQtyTicks)
+	if err != nil {
+		return fixed.Qty{}, fixed.Notional{}, fixed.Price{}, fixed.Notional{}, fixed.Price{}, err
+	}
+	prevNotional := entry.FilledNotional
+	if prevNotional.Ticks() == 0 && entry.FilledQty.Ticks() > 0 && entry.AvgFillPrice.Ticks() > 0 {
+		prevNotional, err = fixed.CalcNotional(entry.AvgFillPrice, entry.FilledQty)
+		if err != nil {
+			return fixed.Qty{}, fixed.Notional{}, fixed.Price{}, fixed.Notional{}, fixed.Price{}, err
+		}
+	}
+	effAvgPx := repAvgPx
+	if effAvgPx.IsZero() && repCumNotional.Ticks() > 0 {
+		avgTicks, aErr := fixed.MulDivTrunc(repCumNotional.Ticks(), fixed.Scale, newCumQty.Ticks())
+		if aErr != nil {
+			return fixed.Qty{}, fixed.Notional{}, fixed.Price{}, fixed.Notional{}, fixed.Price{}, aErr
+		}
+		effAvgPx, err = fixed.NewPrice(avgTicks)
+		if err != nil {
+			return fixed.Qty{}, fixed.Notional{}, fixed.Price{}, fixed.Notional{}, fixed.Price{}, err
+		}
+	}
+	newCumNotional := repCumNotional
+	if newCumNotional.Ticks() == 0 && effAvgPx.Ticks() > 0 {
+		newCumNotional, err = fixed.CalcNotional(effAvgPx, newCumQty)
+		if err != nil {
+			return fixed.Qty{}, fixed.Notional{}, fixed.Price{}, fixed.Notional{}, fixed.Price{}, err
+		}
+	}
+	if newCumNotional.Ticks() < prevNotional.Ticks() || (prevNotional.Ticks() > 0 && newCumNotional.Ticks() == prevNotional.Ticks()) {
+		return fixed.Qty{}, fixed.Notional{}, fixed.Price{}, fixed.Notional{}, fixed.Price{}, ErrPayloadInvalid
+	}
+	deltaNotionalTicks, err := fixed.CheckedSub(newCumNotional.Ticks(), prevNotional.Ticks())
+	if err != nil || deltaNotionalTicks < 0 {
+		return fixed.Qty{}, fixed.Notional{}, fixed.Price{}, fixed.Notional{}, fixed.Price{}, ErrPayloadInvalid
+	}
+	deltaNotional, err := fixed.NewNotional(deltaNotionalTicks)
+	if err != nil {
+		return fixed.Qty{}, fixed.Notional{}, fixed.Price{}, fixed.Notional{}, fixed.Price{}, err
+	}
+	var slicePx fixed.Price
+	if deltaNotional.Ticks() > 0 {
+		slicePxTicks, pErr := fixed.MulDivTrunc(deltaNotional.Ticks(), fixed.Scale, deltaQty.Ticks())
+		if pErr != nil {
+			return fixed.Qty{}, fixed.Notional{}, fixed.Price{}, fixed.Notional{}, fixed.Price{}, pErr
+		}
+		slicePx, err = fixed.NewPrice(slicePxTicks)
+		if err != nil {
+			return fixed.Qty{}, fixed.Notional{}, fixed.Price{}, fixed.Notional{}, fixed.Price{}, err
+		}
+	}
+	return deltaQty, deltaNotional, slicePx, newCumNotional, effAvgPx, nil
+}
+
 func (g *GuardedExecutor) recordResidualLocked(clientOrderID, symbol string, side ledger.Side, expectedPrice, actualPrice fixed.Price, expectedCost, fee, tax fixed.Notional) {
 	actualCost, err := fixed.CheckedAdd(fee.Ticks(), tax.Ticks())
 	if err != nil {
@@ -2268,10 +2368,17 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 			_ = g.latchHaltLocked("partial_fill_full_qty:"+req.ClientOrderID, true)
 			return OrderReport{ClientOrderID: req.ClientOrderID, State: entry.State}, ErrPayloadInvalid
 		}
+		_, _, _, newCumNotional, effAvgPx, fDeltaErr := computeFillDelta(entry, rep.FilledQty, rep.AvgFillPrice, rep.CumFillNotional)
+		if fDeltaErr != nil {
+			_ = g.latchHaltLocked("submit_fill_payload:"+req.ClientOrderID, true)
+			return OrderReport{ClientOrderID: req.ClientOrderID, State: entry.State}, fDeltaErr
+		}
 		if _, stepErr := StepOrder(entry, EvFill, rep.FilledQty, false, g.maxAttempts); stepErr != nil {
 			_ = g.latchHaltLocked("submit_fill_step:"+req.ClientOrderID, true)
 			return OrderReport{ClientOrderID: req.ClientOrderID, State: entry.State}, stepErr
 		}
+		entry.FilledNotional = newCumNotional
+		entry.AvgFillPrice = effAvgPx
 	case StateRejected:
 		if rep.FilledQty.Ticks() != 0 {
 			_ = g.latchHaltLocked("rejected_nonzero_fill:"+req.ClientOrderID, true)
@@ -2287,10 +2394,17 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 				_ = g.latchHaltLocked("expired_overfill:"+req.ClientOrderID, true)
 				return OrderReport{ClientOrderID: req.ClientOrderID, State: entry.State}, ErrPayloadInvalid
 			}
+			_, _, _, newCumNotional, effAvgPx, fDeltaErr := computeFillDelta(entry, rep.FilledQty, rep.AvgFillPrice, rep.CumFillNotional)
+			if fDeltaErr != nil {
+				_ = g.latchHaltLocked("submit_expire_payload:"+req.ClientOrderID, true)
+				return OrderReport{ClientOrderID: req.ClientOrderID, State: entry.State}, fDeltaErr
+			}
 			if _, stepErr := StepOrder(entry, EvFill, rep.FilledQty, false, g.maxAttempts); stepErr != nil {
 				_ = g.latchHaltLocked("submit_expire_fill:"+req.ClientOrderID, true)
 				return OrderReport{ClientOrderID: req.ClientOrderID, State: entry.State}, stepErr
 			}
+			entry.FilledNotional = newCumNotional
+			entry.AvgFillPrice = effAvgPx
 		}
 		if _, stepErr := StepOrder(entry, EvExpire, fixed.Qty{}, false, g.maxAttempts); stepErr != nil {
 			_ = g.latchHaltLocked("submit_expire_step:"+req.ClientOrderID, true)
@@ -2303,33 +2417,37 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 
 	if g.wal != nil {
 		if err := g.wal.Append(WALRecord{
-			Kind:          "REPORT",
-			TimestampUs:   g.nowMicrosLocked(),
-			ClientOrderID: req.ClientOrderID,
-			IntentID:      req.IntentID,
-			Attempt:       entry.Attempt,
-			Symbol:        req.Symbol,
-			State:         entry.State,
-			Sent:          entry.Sent,
-			Acked:         entry.Acked,
-			OrderQtyTicks: entry.OrderQty.Ticks(),
-			FillQtyTicks:  entry.FilledQty.Ticks(),
-			PriceTicks:    rep.AvgFillPrice.Ticks(),
-			BrokerOrgNo:   entry.BrokerOrgNo,
-			BrokerOrderID: entry.BrokerOrderID,
-			Reason:        rep.RejectReason,
-			HaltEpoch:     g.haltEpoch,
+			Kind:              "REPORT",
+			TimestampUs:       g.nowMicrosLocked(),
+			ClientOrderID:     req.ClientOrderID,
+			IntentID:          req.IntentID,
+			Attempt:           entry.Attempt,
+			Symbol:            req.Symbol,
+			State:             entry.State,
+			Sent:              entry.Sent,
+			Acked:             entry.Acked,
+			OrderQtyTicks:     entry.OrderQty.Ticks(),
+			FillQtyTicks:      entry.FilledQty.Ticks(),
+			FillNotionalTicks: entry.FilledNotional.Ticks(),
+			AvgFillPriceTicks: entry.AvgFillPrice.Ticks(),
+			PriceTicks:        entry.AvgFillPrice.Ticks(),
+			BrokerOrgNo:       entry.BrokerOrgNo,
+			BrokerOrderID:     entry.BrokerOrderID,
+			Reason:            rep.RejectReason,
+			HaltEpoch:         g.haltEpoch,
 		}); err != nil {
 			return OrderReport{}, err
 		}
 	}
 
 	if entry.FilledQty.Ticks() > 0 {
-		g.recordResidualLocked(req.ClientOrderID, req.Symbol, req.Side, req.ExpectedPrice, rep.AvgFillPrice, req.ExpectedCost, rep.Fee, rep.Tax)
+		g.recordResidualLocked(req.ClientOrderID, req.Symbol, req.Side, req.ExpectedPrice, entry.AvgFillPrice, req.ExpectedCost, rep.Fee, rep.Tax)
 	}
 	rep.ClientOrderID = req.ClientOrderID
 	rep.State = entry.State
 	rep.FilledQty = entry.FilledQty
+	rep.AvgFillPrice = entry.AvgFillPrice
+	rep.CumFillNotional = entry.FilledNotional
 	return rep, nil
 }
 
@@ -2387,20 +2505,22 @@ func (g *GuardedExecutor) CancelOrder(ctx context.Context, clientOrderID string)
 
 	if g.wal != nil {
 		if err := g.wal.Append(WALRecord{
-			Kind:          "CANCEL_REQ",
-			TimestampUs:   g.nowMicrosLocked(),
-			ClientOrderID: clientOrderID,
-			IntentID:      entry.IntentID,
-			Attempt:       entry.Attempt,
-			Symbol:        entry.Symbol,
-			State:         entry.State,
-			Sent:          entry.Sent,
-			Acked:         entry.Acked,
-			OrderQtyTicks: entry.OrderQty.Ticks(),
-			FillQtyTicks:  entry.FilledQty.Ticks(),
-			BrokerOrgNo:   entry.BrokerOrgNo,
-			BrokerOrderID: entry.BrokerOrderID,
-			HaltEpoch:     g.haltEpoch,
+			Kind:              "CANCEL_REQ",
+			TimestampUs:       g.nowMicrosLocked(),
+			ClientOrderID:     clientOrderID,
+			IntentID:          entry.IntentID,
+			Attempt:           entry.Attempt,
+			Symbol:            entry.Symbol,
+			State:             entry.State,
+			Sent:              entry.Sent,
+			Acked:             entry.Acked,
+			OrderQtyTicks:     entry.OrderQty.Ticks(),
+			FillQtyTicks:      entry.FilledQty.Ticks(),
+			FillNotionalTicks: entry.FilledNotional.Ticks(),
+			AvgFillPriceTicks: entry.AvgFillPrice.Ticks(),
+			BrokerOrgNo:       entry.BrokerOrgNo,
+			BrokerOrderID:     entry.BrokerOrderID,
+			HaltEpoch:         g.haltEpoch,
 		}); err != nil {
 			g.stateMu.Unlock()
 			return OrderReport{}, err
@@ -2443,62 +2563,70 @@ func (g *GuardedExecutor) CancelOrder(ctx context.Context, clientOrderID string)
 			deniedNext, dErr := StepOrder(entry, EvCancelDenied, fixed.Qty{}, false, g.maxAttempts)
 			if g.wal != nil {
 				_ = g.wal.Append(WALRecord{
-					Kind:          "CANCEL_DENIED",
-					TimestampUs:   g.nowMicrosLocked(),
-					ClientOrderID: clientOrderID,
-					IntentID:      entry.IntentID,
-					Attempt:       entry.Attempt,
-					Symbol:        entry.Symbol,
-					State:         entry.State,
-					Sent:          entry.Sent,
-					Acked:         entry.Acked,
-					OrderQtyTicks: entry.OrderQty.Ticks(),
-					FillQtyTicks:  entry.FilledQty.Ticks(),
-					BrokerOrgNo:   entry.BrokerOrgNo,
-					BrokerOrderID: entry.BrokerOrderID,
-					Reason:        cancelErr.Error(),
-					HaltEpoch:     g.haltEpoch,
+					Kind:              "CANCEL_DENIED",
+					TimestampUs:       g.nowMicrosLocked(),
+					ClientOrderID:     clientOrderID,
+					IntentID:          entry.IntentID,
+					Attempt:           entry.Attempt,
+					Symbol:            entry.Symbol,
+					State:             entry.State,
+					Sent:              entry.Sent,
+					Acked:             entry.Acked,
+					OrderQtyTicks:     entry.OrderQty.Ticks(),
+					FillQtyTicks:      entry.FilledQty.Ticks(),
+					FillNotionalTicks: entry.FilledNotional.Ticks(),
+					AvgFillPriceTicks: entry.AvgFillPrice.Ticks(),
+					BrokerOrgNo:       entry.BrokerOrgNo,
+					BrokerOrderID:     entry.BrokerOrderID,
+					Reason:            cancelErr.Error(),
+					HaltEpoch:         g.haltEpoch,
 				})
 			}
 			if dErr != nil || deniedNext == StateUnknown {
 				_ = g.latchHaltLocked("cancel_denied_unknown:"+clientOrderID, true)
 			}
 			return OrderReport{
-				ClientOrderID: clientOrderID,
-				BrokerOrgNo:   entry.BrokerOrgNo,
-				BrokerOrderID: entry.BrokerOrderID,
-				State:         entry.State,
-				FilledQty:     entry.FilledQty,
+				ClientOrderID:   clientOrderID,
+				BrokerOrgNo:     entry.BrokerOrgNo,
+				BrokerOrderID:   entry.BrokerOrderID,
+				State:           entry.State,
+				FilledQty:       entry.FilledQty,
+				AvgFillPrice:    entry.AvgFillPrice,
+				CumFillNotional: entry.FilledNotional,
 			}, cancelErr
 		}
 
 		_, _ = StepOrder(entry, EvTimeout, fixed.Qty{}, false, g.maxAttempts)
 		if g.wal != nil {
 			_ = g.wal.Append(WALRecord{
-				Kind:          "TIMEOUT",
-				TimestampUs:   g.nowMicrosLocked(),
-				ClientOrderID: clientOrderID,
-				IntentID:      entry.IntentID,
-				Attempt:       entry.Attempt,
-				Symbol:        entry.Symbol,
-				State:         entry.State,
-				Sent:          entry.Sent,
-				Acked:         entry.Acked,
-				OrderQtyTicks: entry.OrderQty.Ticks(),
-				FillQtyTicks:  entry.FilledQty.Ticks(),
-				BrokerOrgNo:   entry.BrokerOrgNo,
-				BrokerOrderID: entry.BrokerOrderID,
-				Reason:        cancelErr.Error(),
-				HaltEpoch:     g.haltEpoch,
+				Kind:              "TIMEOUT",
+				TimestampUs:       g.nowMicrosLocked(),
+				ClientOrderID:     clientOrderID,
+				IntentID:          entry.IntentID,
+				Attempt:           entry.Attempt,
+				Symbol:            entry.Symbol,
+				State:             entry.State,
+				Sent:              entry.Sent,
+				Acked:             entry.Acked,
+				OrderQtyTicks:     entry.OrderQty.Ticks(),
+				FillQtyTicks:      entry.FilledQty.Ticks(),
+				FillNotionalTicks: entry.FilledNotional.Ticks(),
+				AvgFillPriceTicks: entry.AvgFillPrice.Ticks(),
+				BrokerOrgNo:       entry.BrokerOrgNo,
+				BrokerOrderID:     entry.BrokerOrderID,
+				Reason:            cancelErr.Error(),
+				HaltEpoch:         g.haltEpoch,
 			})
 		}
 		_ = g.latchHaltLocked("cancel_timeout:"+clientOrderID, true)
 		return OrderReport{
-			ClientOrderID: clientOrderID,
-			BrokerOrgNo:   entry.BrokerOrgNo,
-			BrokerOrderID: entry.BrokerOrderID,
-			State:         StateUnknown,
-			FilledQty:     entry.FilledQty,
+			ClientOrderID:   clientOrderID,
+			BrokerOrgNo:     entry.BrokerOrgNo,
+			BrokerOrderID:   entry.BrokerOrderID,
+			State:           StateUnknown,
+			FilledQty:       entry.FilledQty,
+			AvgFillPrice:    entry.AvgFillPrice,
+			CumFillNotional: entry.FilledNotional,
 		}, cancelErr
 	}
 
@@ -2514,33 +2642,42 @@ func (g *GuardedExecutor) CancelOrder(ctx context.Context, clientOrderID string)
 	}
 	if rep.FilledQty.Ticks() > entry.FilledQty.Ticks() {
 		prevFilledTicks := entry.FilledQty.Ticks()
+		_, _, slicePx, newCumNotional, effAvgPx, fDeltaErr := computeFillDelta(entry, rep.FilledQty, rep.AvgFillPrice, rep.CumFillNotional)
+		if fDeltaErr != nil {
+			_ = g.latchHaltLocked("cancel_fill_payload:"+clientOrderID, true)
+			return OrderReport{ClientOrderID: clientOrderID, State: entry.State}, fDeltaErr
+		}
 		if _, fErr := StepOrder(entry, EvFill, rep.FilledQty, false, g.maxAttempts); fErr != nil {
 			_ = g.latchHaltLocked("cancel_fill_step:"+clientOrderID, true)
 			return OrderReport{ClientOrderID: clientOrderID, State: entry.State}, fErr
 		}
+		entry.FilledNotional = newCumNotional
+		entry.AvgFillPrice = effAvgPx
 		if g.wal != nil {
 			if err := g.wal.Append(WALRecord{
-				Kind:          "POST_FILL",
-				TimestampUs:   g.nowMicrosLocked(),
-				ClientOrderID: clientOrderID,
-				IntentID:      entry.IntentID,
-				Attempt:       entry.Attempt,
-				Symbol:        entry.Symbol,
-				State:         entry.State,
-				Sent:          entry.Sent,
-				Acked:         entry.Acked,
-				OrderQtyTicks: entry.OrderQty.Ticks(),
-				FillQtyTicks:  entry.FilledQty.Ticks(),
-				PriceTicks:    rep.AvgFillPrice.Ticks(),
-				BrokerOrgNo:   entry.BrokerOrgNo,
-				BrokerOrderID: entry.BrokerOrderID,
-				HaltEpoch:     g.haltEpoch,
+				Kind:              "POST_FILL",
+				TimestampUs:       g.nowMicrosLocked(),
+				ClientOrderID:     clientOrderID,
+				IntentID:          entry.IntentID,
+				Attempt:           entry.Attempt,
+				Symbol:            entry.Symbol,
+				State:             entry.State,
+				Sent:              entry.Sent,
+				Acked:             entry.Acked,
+				OrderQtyTicks:     entry.OrderQty.Ticks(),
+				FillQtyTicks:      entry.FilledQty.Ticks(),
+				FillNotionalTicks: entry.FilledNotional.Ticks(),
+				AvgFillPriceTicks: entry.AvgFillPrice.Ticks(),
+				PriceTicks:        slicePx.Ticks(),
+				BrokerOrgNo:       entry.BrokerOrgNo,
+				BrokerOrderID:     entry.BrokerOrderID,
+				HaltEpoch:         g.haltEpoch,
 			}); err != nil {
 				return OrderReport{}, err
 			}
 		}
-		if prevFilledTicks == 0 && entry.FilledQty.Ticks() > 0 && rep.AvgFillPrice.Ticks() > 0 && entry.ExpectedPrice.Ticks() > 0 {
-			g.recordResidualLocked(clientOrderID, entry.Symbol, entry.Side, entry.ExpectedPrice, rep.AvgFillPrice, entry.ExpectedCost, rep.Fee, rep.Tax)
+		if prevFilledTicks == 0 && entry.FilledQty.Ticks() > 0 && entry.AvgFillPrice.Ticks() > 0 && entry.ExpectedPrice.Ticks() > 0 {
+			g.recordResidualLocked(clientOrderID, entry.Symbol, entry.Side, entry.ExpectedPrice, entry.AvgFillPrice, entry.ExpectedCost, rep.Fee, rep.Tax)
 		}
 	}
 	if entry.State == StatePendingCancel {
@@ -2550,36 +2687,43 @@ func (g *GuardedExecutor) CancelOrder(ctx context.Context, clientOrderID string)
 		}
 		if g.wal != nil {
 			if err := g.wal.Append(WALRecord{
-				Kind:          "CANCEL_CONFIRMED",
-				TimestampUs:   g.nowMicrosLocked(),
-				ClientOrderID: clientOrderID,
-				IntentID:      entry.IntentID,
-				Attempt:       entry.Attempt,
-				Symbol:        entry.Symbol,
-				State:         entry.State,
-				Sent:          entry.Sent,
-				Acked:         entry.Acked,
-				OrderQtyTicks: entry.OrderQty.Ticks(),
-				FillQtyTicks:  entry.FilledQty.Ticks(),
-				PriceTicks:    rep.AvgFillPrice.Ticks(),
-				BrokerOrgNo:   entry.BrokerOrgNo,
-				BrokerOrderID: entry.BrokerOrderID,
-				HaltEpoch:     g.haltEpoch,
+				Kind:              "CANCEL_CONFIRMED",
+				TimestampUs:       g.nowMicrosLocked(),
+				ClientOrderID:     clientOrderID,
+				IntentID:          entry.IntentID,
+				Attempt:           entry.Attempt,
+				Symbol:            entry.Symbol,
+				State:             entry.State,
+				Sent:              entry.Sent,
+				Acked:             entry.Acked,
+				OrderQtyTicks:     entry.OrderQty.Ticks(),
+				FillQtyTicks:      entry.FilledQty.Ticks(),
+				FillNotionalTicks: entry.FilledNotional.Ticks(),
+				AvgFillPriceTicks: entry.AvgFillPrice.Ticks(),
+				PriceTicks:        entry.AvgFillPrice.Ticks(),
+				BrokerOrgNo:       entry.BrokerOrgNo,
+				BrokerOrderID:     entry.BrokerOrderID,
+				HaltEpoch:         g.haltEpoch,
 			}); err != nil {
 				return OrderReport{}, err
 			}
 		}
 	}
 
+	outAvgPx := entry.AvgFillPrice
+	if outAvgPx.IsZero() {
+		outAvgPx = rep.AvgFillPrice
+	}
 	return OrderReport{
-		ClientOrderID: clientOrderID,
-		BrokerOrgNo:   entry.BrokerOrgNo,
-		BrokerOrderID: entry.BrokerOrderID,
-		State:         entry.State,
-		FilledQty:     entry.FilledQty,
-		AvgFillPrice:  rep.AvgFillPrice,
-		Fee:           rep.Fee,
-		Tax:           rep.Tax,
+		ClientOrderID:   clientOrderID,
+		BrokerOrgNo:     entry.BrokerOrgNo,
+		BrokerOrderID:   entry.BrokerOrderID,
+		State:           entry.State,
+		FilledQty:       entry.FilledQty,
+		AvgFillPrice:    outAvgPx,
+		CumFillNotional: entry.FilledNotional,
+		Fee:             rep.Fee,
+		Tax:             rep.Tax,
 	}, nil
 }
 
@@ -2698,20 +2842,22 @@ func (g *GuardedExecutor) ResolveUnknown(ctx context.Context, clientOrderID stri
 			}
 			if g.wal != nil {
 				if err := g.wal.Append(WALRecord{
-					Kind:          "QUERY",
-					TimestampUs:   nowUs,
-					ClientOrderID: clientOrderID,
-					IntentID:      entry.IntentID,
-					Attempt:       entry.Attempt,
-					Symbol:        entry.Symbol,
-					State:         next,
-					Sent:          entry.Sent,
-					Acked:         entry.Acked,
-					OrderQtyTicks: entry.OrderQty.Ticks(),
-					FillQtyTicks:  entry.FilledQty.Ticks(),
-					BrokerOrgNo:   entry.BrokerOrgNo,
-					BrokerOrderID: entry.BrokerOrderID,
-					HaltEpoch:     g.haltEpoch,
+					Kind:              "QUERY",
+					TimestampUs:       nowUs,
+					ClientOrderID:     clientOrderID,
+					IntentID:          entry.IntentID,
+					Attempt:           entry.Attempt,
+					Symbol:            entry.Symbol,
+					State:             next,
+					Sent:              entry.Sent,
+					Acked:             entry.Acked,
+					OrderQtyTicks:     entry.OrderQty.Ticks(),
+					FillQtyTicks:      entry.FilledQty.Ticks(),
+					FillNotionalTicks: entry.FilledNotional.Ticks(),
+					AvgFillPriceTicks: entry.AvgFillPrice.Ticks(),
+					BrokerOrgNo:       entry.BrokerOrgNo,
+					BrokerOrderID:     entry.BrokerOrderID,
+					HaltEpoch:         g.haltEpoch,
 				}); err != nil {
 					return OrderReport{}, err
 				}
@@ -2748,19 +2894,64 @@ func (g *GuardedExecutor) ResolveUnknown(ctx context.Context, clientOrderID stri
 
 	switch rep.State {
 	case StateFilled:
+		var newCumNotional fixed.Notional
+		var effAvgPx fixed.Price
+		hasFillAdvance := rep.FilledQty.Ticks() > entry.FilledQty.Ticks()
+		if hasFillAdvance {
+			var fErr error
+			_, _, _, newCumNotional, effAvgPx, fErr = computeFillDelta(entry, rep.FilledQty, rep.AvgFillPrice, rep.CumFillNotional)
+			if fErr != nil {
+				_ = g.latchHaltLocked("query_fill_payload:"+clientOrderID, true)
+				return OrderReport{ClientOrderID: clientOrderID, State: entry.State}, fErr
+			}
+		}
 		if _, stepErr := StepOrder(entry, EvQueryFilled, rep.FilledQty, false, g.maxAttempts); stepErr != nil {
 			_ = g.latchHaltLocked("query_filled_invalid:"+clientOrderID, true)
 			return OrderReport{ClientOrderID: clientOrderID, State: entry.State}, stepErr
 		}
+		if hasFillAdvance {
+			entry.FilledNotional = newCumNotional
+			entry.AvgFillPrice = effAvgPx
+		}
 	case StateCanceled:
+		var newCumNotional fixed.Notional
+		var effAvgPx fixed.Price
+		hasFillAdvance := rep.FilledQty.Ticks() > entry.FilledQty.Ticks()
+		if hasFillAdvance {
+			var fErr error
+			_, _, _, newCumNotional, effAvgPx, fErr = computeFillDelta(entry, rep.FilledQty, rep.AvgFillPrice, rep.CumFillNotional)
+			if fErr != nil {
+				_ = g.latchHaltLocked("query_cancel_payload:"+clientOrderID, true)
+				return OrderReport{ClientOrderID: clientOrderID, State: entry.State}, fErr
+			}
+		}
 		if _, stepErr := StepOrder(entry, EvQueryCanceled, rep.FilledQty, false, g.maxAttempts); stepErr != nil {
 			_ = g.latchHaltLocked("query_canceled_invalid:"+clientOrderID, true)
 			return OrderReport{ClientOrderID: clientOrderID, State: entry.State}, stepErr
 		}
+		if hasFillAdvance {
+			entry.FilledNotional = newCumNotional
+			entry.AvgFillPrice = effAvgPx
+		}
 	case StateExpired:
+		var newCumNotional fixed.Notional
+		var effAvgPx fixed.Price
+		hasFillAdvance := rep.FilledQty.Ticks() > entry.FilledQty.Ticks()
+		if hasFillAdvance {
+			var fErr error
+			_, _, _, newCumNotional, effAvgPx, fErr = computeFillDelta(entry, rep.FilledQty, rep.AvgFillPrice, rep.CumFillNotional)
+			if fErr != nil {
+				_ = g.latchHaltLocked("query_expire_payload:"+clientOrderID, true)
+				return OrderReport{ClientOrderID: clientOrderID, State: entry.State}, fErr
+			}
+		}
 		if _, stepErr := StepOrder(entry, EvQueryExpired, rep.FilledQty, false, g.maxAttempts); stepErr != nil {
 			_ = g.latchHaltLocked("query_expired_invalid:"+clientOrderID, true)
 			return OrderReport{ClientOrderID: clientOrderID, State: entry.State}, stepErr
+		}
+		if hasFillAdvance {
+			entry.FilledNotional = newCumNotional
+			entry.AvgFillPrice = effAvgPx
 		}
 	case StatePendingNew, StateAcked, StatePartiallyFilled, StatePendingCancel:
 	default:
@@ -2770,42 +2961,51 @@ func (g *GuardedExecutor) ResolveUnknown(ctx context.Context, clientOrderID stri
 
 	if g.wal != nil {
 		if err := g.wal.Append(WALRecord{
-			Kind:          "QUERY",
-			TimestampUs:   g.nowMicrosLocked(),
-			ClientOrderID: clientOrderID,
-			IntentID:      entry.IntentID,
-			Attempt:       entry.Attempt,
-			Symbol:        entry.Symbol,
-			State:         entry.State,
-			Sent:          entry.Sent,
-			Acked:         entry.Acked,
-			OrderQtyTicks: entry.OrderQty.Ticks(),
-			FillQtyTicks:  entry.FilledQty.Ticks(),
-			PriceTicks:    rep.AvgFillPrice.Ticks(),
-			BrokerOrgNo:   entry.BrokerOrgNo,
-			BrokerOrderID: entry.BrokerOrderID,
-			HaltEpoch:     g.haltEpoch,
+			Kind:              "QUERY",
+			TimestampUs:       g.nowMicrosLocked(),
+			ClientOrderID:     clientOrderID,
+			IntentID:          entry.IntentID,
+			Attempt:           entry.Attempt,
+			Symbol:            entry.Symbol,
+			State:             entry.State,
+			Sent:              entry.Sent,
+			Acked:             entry.Acked,
+			OrderQtyTicks:     entry.OrderQty.Ticks(),
+			FillQtyTicks:      entry.FilledQty.Ticks(),
+			FillNotionalTicks: entry.FilledNotional.Ticks(),
+			AvgFillPriceTicks: entry.AvgFillPrice.Ticks(),
+			PriceTicks:        entry.AvgFillPrice.Ticks(),
+			BrokerOrgNo:       entry.BrokerOrgNo,
+			BrokerOrderID:     entry.BrokerOrderID,
+			HaltEpoch:         g.haltEpoch,
 		}); err != nil {
 			return OrderReport{}, err
 		}
 	}
 
-	if prevFilledTicks == 0 && entry.FilledQty.Ticks() > 0 && rep.AvgFillPrice.Ticks() > 0 && entry.ExpectedPrice.Ticks() > 0 {
-		g.recordResidualLocked(clientOrderID, entry.Symbol, entry.Side, entry.ExpectedPrice, rep.AvgFillPrice, entry.ExpectedCost, rep.Fee, rep.Tax)
+	if prevFilledTicks == 0 && entry.FilledQty.Ticks() > 0 && entry.AvgFillPrice.Ticks() > 0 && entry.ExpectedPrice.Ticks() > 0 {
+		g.recordResidualLocked(clientOrderID, entry.Symbol, entry.Side, entry.ExpectedPrice, entry.AvgFillPrice, entry.ExpectedCost, rep.Fee, rep.Tax)
 	}
 	outFilled := entry.FilledQty
+	outAvgPx := entry.AvgFillPrice
+	outNotional := entry.FilledNotional
 	if entry.State == StateUnknown && rep.FilledQty.Ticks() > outFilled.Ticks() {
 		outFilled = rep.FilledQty
+		outAvgPx = rep.AvgFillPrice
+		outNotional = rep.CumFillNotional
+	} else if outAvgPx.IsZero() {
+		outAvgPx = rep.AvgFillPrice
 	}
 	return OrderReport{
-		ClientOrderID: clientOrderID,
-		BrokerOrgNo:   entry.BrokerOrgNo,
-		BrokerOrderID: entry.BrokerOrderID,
-		State:         entry.State,
-		FilledQty:     outFilled,
-		AvgFillPrice:  rep.AvgFillPrice,
-		Fee:           rep.Fee,
-		Tax:           rep.Tax,
+		ClientOrderID:   clientOrderID,
+		BrokerOrgNo:     entry.BrokerOrgNo,
+		BrokerOrderID:   entry.BrokerOrderID,
+		State:           entry.State,
+		FilledQty:       outFilled,
+		AvgFillPrice:    outAvgPx,
+		CumFillNotional: outNotional,
+		Fee:             rep.Fee,
+		Tax:             rep.Tax,
 	}, nil
 }
 
@@ -2829,28 +3029,30 @@ func (g *GuardedExecutor) appendOrderWALLocked(kind string, e *OrderEntry, price
 		return nil
 	}
 	return g.wal.Append(WALRecord{
-		Kind:          kind,
-		TimestampUs:   g.nowMicrosLocked(),
-		ClientOrderID: e.ClientOrderID,
-		IntentID:      e.IntentID,
-		Attempt:       e.Attempt,
-		Symbol:        e.Symbol,
-		Market:        e.Market,
-		Side:          e.Side,
-		OrderType:     e.Type,
-		TIF:           e.TIF,
-		ReduceOnly:    e.ReduceOnly,
-		ApprovalEpoch: e.ApprovalEpoch,
-		State:         e.State,
-		Sent:          e.Sent,
-		Acked:         e.Acked,
-		OrderQtyTicks: e.OrderQty.Ticks(),
-		FillQtyTicks:  e.FilledQty.Ticks(),
-		PriceTicks:    priceTicks,
-		BrokerOrgNo:   e.BrokerOrgNo,
-		BrokerOrderID: e.BrokerOrderID,
-		Reason:        reason,
-		HaltEpoch:     g.haltEpoch,
+		Kind:              kind,
+		TimestampUs:       g.nowMicrosLocked(),
+		ClientOrderID:     e.ClientOrderID,
+		IntentID:          e.IntentID,
+		Attempt:           e.Attempt,
+		Symbol:            e.Symbol,
+		Market:            e.Market,
+		Side:              e.Side,
+		OrderType:         e.Type,
+		TIF:               e.TIF,
+		ReduceOnly:        e.ReduceOnly,
+		ApprovalEpoch:     e.ApprovalEpoch,
+		State:             e.State,
+		Sent:              e.Sent,
+		Acked:             e.Acked,
+		OrderQtyTicks:     e.OrderQty.Ticks(),
+		FillQtyTicks:      e.FilledQty.Ticks(),
+		FillNotionalTicks: e.FilledNotional.Ticks(),
+		AvgFillPriceTicks: e.AvgFillPrice.Ticks(),
+		PriceTicks:        priceTicks,
+		BrokerOrgNo:       e.BrokerOrgNo,
+		BrokerOrderID:     e.BrokerOrderID,
+		Reason:            reason,
+		HaltEpoch:         g.haltEpoch,
 	})
 }
 
@@ -2959,30 +3161,30 @@ func (g *GuardedExecutor) SyncWorkingOrders(ctx context.Context, date timeline.D
 
 		emittedIdx := -1
 		if qRep.FilledQty.Ticks() > e.FilledQty.Ticks() {
-			prev := e.FilledQty
+			deltaQty, deltaNotional, slicePx, newCumNotional, effAvgPx, fDeltaErr := computeFillDelta(e, qRep.FilledQty, qRep.AvgFillPrice, qRep.CumFillNotional)
+			if fDeltaErr != nil {
+				_, _ = StepOrder(e, EvTimeout, fixed.Qty{}, false, g.maxAttempts)
+				g.reconciled = false
+				_ = g.appendOrderWALLocked("TIMEOUT", e, 0, "invalid_query_fill_notional")
+				_ = g.latchHaltLocked("sync_working_payload:"+cid, true)
+				g.stateMu.Unlock()
+				return deltas, ErrPayloadInvalid
+			}
 			if _, stepErr := StepOrder(e, EvFill, qRep.FilledQty, false, g.maxAttempts); stepErr != nil {
 				_ = g.latchHaltLocked("sync_fill_invalid:"+cid, true)
 				g.stateMu.Unlock()
 				return deltas, stepErr
 			}
+			e.FilledNotional = newCumNotional
+			e.AvgFillPrice = effAvgPx
 			g.reconciled = false
 			boundChanged = false
-			if wErr := g.appendOrderWALLocked("POST_FILL", e, qRep.AvgFillPrice.Ticks(), ""); wErr != nil {
+			if wErr := g.appendOrderWALLocked("POST_FILL", e, slicePx.Ticks(), ""); wErr != nil {
 				g.stateMu.Unlock()
 				return deltas, wErr
 			}
-			if e.State == StateFilled && qRep.AvgFillPrice.Ticks() > 0 && e.ExpectedPrice.Ticks() > 0 {
-				g.recordResidualLocked(cid, e.Symbol, e.Side, e.ExpectedPrice, qRep.AvgFillPrice, e.ExpectedCost, qRep.Fee, qRep.Tax)
-			}
-			deltaTicks, subErr := fixed.CheckedSub(e.FilledQty.Ticks(), prev.Ticks())
-			if subErr != nil {
-				g.stateMu.Unlock()
-				return deltas, subErr
-			}
-			deltaQty, qErr2 := fixed.NewQty(deltaTicks)
-			if qErr2 != nil {
-				g.stateMu.Unlock()
-				return deltas, qErr2
+			if e.State == StateFilled && e.AvgFillPrice.Ticks() > 0 && e.ExpectedPrice.Ticks() > 0 {
+				g.recordResidualLocked(cid, e.Symbol, e.Side, e.ExpectedPrice, e.AvgFillPrice, e.ExpectedCost, qRep.Fee, qRep.Tax)
 			}
 			emittedIdx = len(deltas)
 			deltas = append(deltas, FillDelta{
@@ -2992,8 +3194,9 @@ func (g *GuardedExecutor) SyncWorkingOrders(ctx context.Context, date timeline.D
 				Market:        e.Market,
 				Side:          e.Side,
 				DeltaQty:      deltaQty,
+				DeltaNotional: deltaNotional,
 				CumFilledQty:  e.FilledQty,
-				FillPrice:     qRep.AvgFillPrice,
+				FillPrice:     slicePx,
 				State:         e.State,
 			})
 		}
@@ -3058,6 +3261,10 @@ func (g *GuardedExecutor) SyncWorkingOrders(ctx context.Context, date timeline.D
 }
 
 func (g *GuardedExecutor) RecordRaceFill(clientOrderID string, cumFilledQty fixed.Qty, avgFillPrice fixed.Price) (FillDelta, error) {
+	return g.RecordRaceFillWithNotional(clientOrderID, cumFilledQty, avgFillPrice, fixed.Notional{})
+}
+
+func (g *GuardedExecutor) RecordRaceFillWithNotional(clientOrderID string, cumFilledQty fixed.Qty, avgFillPrice fixed.Price, cumFillNotional fixed.Notional) (FillDelta, error) {
 	cid := strings.TrimSpace(clientOrderID)
 	if cid == "" {
 		return FillDelta{}, ErrEmptyClientOrderID
@@ -3071,20 +3278,20 @@ func (g *GuardedExecutor) RecordRaceFill(clientOrderID string, cumFilledQty fixe
 	if !ok || entry == nil {
 		return FillDelta{}, fmt.Errorf("%w: unknown order %s", ErrInvalidOrder, cid)
 	}
-	prev := entry.FilledQty
+	if len(AllowedTransitions(entry.State, EvRaceFill)) == 0 {
+		return FillDelta{}, ErrInvalidTransition
+	}
+	deltaQty, deltaNotional, slicePx, newCumNotional, effAvgPx, err := computeFillDelta(entry, cumFilledQty, avgFillPrice, cumFillNotional)
+	if err != nil {
+		return FillDelta{}, err
+	}
 	if _, err := StepOrder(entry, EvRaceFill, cumFilledQty, false, g.maxAttempts); err != nil {
 		return FillDelta{}, err
 	}
+	entry.FilledNotional = newCumNotional
+	entry.AvgFillPrice = effAvgPx
 	g.reconciled = false
-	if err := g.appendOrderWALLocked("RACE_FILL", entry, avgFillPrice.Ticks(), ""); err != nil {
-		return FillDelta{}, err
-	}
-	deltaTicks, err := fixed.CheckedSub(entry.FilledQty.Ticks(), prev.Ticks())
-	if err != nil {
-		return FillDelta{}, err
-	}
-	deltaQty, err := fixed.NewQty(deltaTicks)
-	if err != nil {
+	if err := g.appendOrderWALLocked("RACE_FILL", entry, slicePx.Ticks(), ""); err != nil {
 		return FillDelta{}, err
 	}
 	return FillDelta{
@@ -3094,8 +3301,9 @@ func (g *GuardedExecutor) RecordRaceFill(clientOrderID string, cumFilledQty fixe
 		Market:        entry.Market,
 		Side:          entry.Side,
 		DeltaQty:      deltaQty,
+		DeltaNotional: deltaNotional,
 		CumFilledQty:  entry.FilledQty,
-		FillPrice:     avgFillPrice,
+		FillPrice:     slicePx,
 		State:         entry.State,
 	}, nil
 }

@@ -1,9 +1,13 @@
 package court
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"math"
 	"sort"
 	"strings"
@@ -13,6 +17,8 @@ import (
 	"parangsae/internal/engine"
 	"parangsae/internal/eval"
 	"parangsae/internal/event"
+	"parangsae/internal/event/rights"
+	"parangsae/internal/event/tender"
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
 	"parangsae/internal/forward"
@@ -220,11 +226,193 @@ func prevalidateHoldout(req TrialRequest, devStream *timeline.Stream) holdoutPre
 	return holdoutPrecheck{ok: true}
 }
 
-func isHoldoutAlreadyUnlocked(existing []forward.TrialRecord, hyp, prereg, stratName, holdoutSHA string) bool {
+const streamDigestNotePrefix = "stream_sha256="
+
+func hashUint64(h hash.Hash, v uint64) {
+	var b [8]byte
+	binary.BigEndian.PutUint64(b[:], v)
+	_, _ = h.Write(b[:])
+}
+
+func hashInt64(h hash.Hash, v int64) {
+	hashUint64(h, uint64(v))
+}
+
+func hashBool(h hash.Hash, v bool) {
+	if v {
+		_, _ = h.Write([]byte{1})
+	} else {
+		_, _ = h.Write([]byte{0})
+	}
+}
+
+func hashStr(h hash.Hash, s string) {
+	hashUint64(h, uint64(len(s)))
+	_, _ = h.Write([]byte(s))
+}
+
+func hashFactPayload(h hash.Hash, payload any) {
+	switch p := payload.(type) {
+	case nil:
+		hashStr(h, "nil")
+	case pit.MarketBar:
+		hashStr(h, "bar")
+		hashStr(h, p.Date.ISO())
+		hashStr(h, p.Symbol)
+		hashInt64(h, int64(p.Market))
+		hashInt64(h, p.RawOpen.Ticks())
+		hashInt64(h, p.RawHigh.Ticks())
+		hashInt64(h, p.RawLow.Ticks())
+		hashInt64(h, p.RawClose.Ticks())
+		hashInt64(h, p.PrevClose.Ticks())
+		hashInt64(h, p.Volume.Ticks())
+		hashBool(h, p.IsHalted)
+		hashBool(h, p.IsDelisted)
+		hashBool(h, p.VerifiedRaw)
+	case ledger.CorpAction:
+		hashStr(h, "corp_action")
+		hashStr(h, p.Date.ISO())
+		hashStr(h, p.Symbol)
+		hashInt64(h, int64(p.Kind))
+		hashInt64(h, p.Num)
+		hashInt64(h, p.Den)
+		hashInt64(h, p.CashPerShare.Ticks())
+		hashStr(h, p.EntitlementSymbol)
+	case pit.DisclosureRecord:
+		hashStr(h, "disclosure_record")
+		hashStr(h, p.RceptNo)
+		hashStr(h, p.Supersedes)
+		hashStr(h, p.StockCode)
+		hashStr(h, p.ReportName)
+		hashInt64(h, int64(p.EventTs.Micros()))
+		hashInt64(h, int64(p.AvailableTs.Micros()))
+		hashFactPayload(h, p.Payload)
+	case event.ParsedDisclosure:
+		hashStr(h, "parsed_disclosure")
+		hashStr(h, string(p.Family))
+		hashStr(h, p.RceptNo)
+		hashStr(h, p.Supersedes)
+		hashStr(h, p.StockCode)
+		hashStr(h, p.ReportName)
+		hashStr(h, p.EventDate.ISO())
+		hashInt64(h, int64(p.AvailableTs.Micros()))
+		hashFactPayload(h, p.Detail)
+	case tender.OfferDoc:
+		hashStr(h, "tender_offer")
+		hashStr(h, p.RceptNo)
+		hashStr(h, p.RceptDate.ISO())
+		hashStr(h, p.StockCode)
+		hashStr(h, p.CorpName)
+		hashStr(h, p.ReportName)
+		hashBool(h, p.IsCash)
+		hashBool(h, p.IsShareSwap)
+		hashBool(h, p.IsPreferred)
+		hashInt64(h, p.OfferPrice.Ticks())
+		hashInt64(h, p.TargetShares.Ticks())
+		hashInt64(h, p.TargetPctBps.Int64())
+		hashStr(h, string(p.Condition))
+		hashStr(h, p.StartDate.ISO())
+		hashStr(h, p.EndDate.ISO())
+		hashStr(h, p.SettleDate.ISO())
+		hashBool(h, p.IsAmendment)
+	case tender.ResultDoc:
+		hashStr(h, "tender_result")
+		hashStr(h, p.RceptNo)
+		hashStr(h, p.RceptDate.ISO())
+		hashStr(h, p.StockCode)
+		hashStr(h, p.CorpName)
+		hashStr(h, p.ReportName)
+		hashInt64(h, p.OfferPrice.Ticks())
+		hashInt64(h, p.TargetShares.Ticks())
+		hashInt64(h, p.TenderedShares.Ticks())
+		hashInt64(h, p.BoughtShares.Ticks())
+		hashBool(h, p.WasCancelled)
+		hashBool(h, p.IsAmendment)
+	case rights.RightsOfferingDoc:
+		hashStr(h, "rights_offering")
+		hashStr(h, p.RceptNo)
+		hashStr(h, p.RceptDate.ISO())
+		hashStr(h, p.StockCode)
+		hashStr(h, p.CorpName)
+		hashStr(h, p.ReportName)
+		hashStr(h, string(p.Method))
+		hashInt64(h, p.NewShares.Ticks())
+		hashInt64(h, p.IssuePrice.Ticks())
+		hashStr(h, p.RecordDate.ISO())
+		hashStr(h, p.ExRightsDate.ISO())
+		hashInt64(h, p.AllotRatioTicks)
+		hashInt64(h, p.DiscountBps.Int64())
+		hashBool(h, p.IsPreferred)
+		hashBool(h, p.IsAmendment)
+		hashBool(h, p.IsWithdrawn)
+	case string:
+		hashStr(h, "string")
+		hashStr(h, p)
+	case int:
+		hashStr(h, "int")
+		hashInt64(h, int64(p))
+	case int64:
+		hashStr(h, "int64")
+		hashInt64(h, p)
+	case bool:
+		hashStr(h, "bool")
+		hashBool(h, p)
+	default:
+		hashStr(h, "other")
+		if b, err := json.Marshal(p); err == nil {
+			hashStr(h, string(b))
+		} else {
+			hashStr(h, fmt.Sprintf("%T:%v", p, p))
+		}
+	}
+}
+
+func canonicalStreamSHA256(s *timeline.Stream) string {
+	h := sha256.New()
+	hashStr(h, "parangsae:canonical_stream:v1")
+	if s == nil || s.Len() == 0 {
+		hashUint64(h, 0)
+		return hex.EncodeToString(h.Sum(nil))
+	}
+	hashUint64(h, uint64(s.Len()))
+	lastAv, ok := s.LastAvailable()
+	if !ok {
+		return hex.EncodeToString(h.Sum(nil))
+	}
+	cur := s.Cursor()
+	endDT := timeline.NewDecisionTime(lastAv.Micros())
+	for {
+		cf, hasNext := cur.NextAt(endDT)
+		if !hasNext {
+			break
+		}
+		f := cf.Value()
+		hashUint64(h, uint64(f.Kind))
+		hashStr(h, f.Symbol)
+		hashInt64(h, int64(f.TS.Event.Micros()))
+		hashInt64(h, int64(f.TS.Available.Micros()))
+		hashInt64(h, int64(f.TS.Received.Micros()))
+		hashUint64(h, f.Seq)
+		hashFactPayload(h, f.Payload)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func extractStreamDigestFromNotes(notes string) string {
+	for _, tok := range strings.Fields(notes) {
+		if strings.HasPrefix(tok, streamDigestNotePrefix) {
+			return strings.ToLower(strings.TrimSpace(strings.TrimPrefix(tok, streamDigestNotePrefix)))
+		}
+	}
+	return ""
+}
+
+func isHoldoutAlreadyUnlocked(existing []forward.TrialRecord, hyp, prereg, stratName, holdoutSHA, streamDigest string) bool {
 	hyp = strings.TrimSpace(hyp)
 	prereg = strings.TrimSpace(prereg)
 	stratName = strings.TrimSpace(stratName)
-	holdoutSHA = strings.TrimSpace(holdoutSHA)
+	holdoutSHA = strings.ToLower(strings.TrimSpace(holdoutSHA))
+	streamDigest = strings.ToLower(strings.TrimSpace(streamDigest))
 	for _, r := range existing {
 		unlocked := r.HoldoutUnlocked || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(r.Status)), "HOLDOUT")
 		if !unlocked {
@@ -233,10 +421,16 @@ func isHoldoutAlreadyUnlocked(existing []forward.TrialRecord, hyp, prereg, strat
 		sameHyp := hyp != "" && strings.EqualFold(strings.TrimSpace(r.HypothesisID), hyp)
 		samePrereg := prereg != "" && strings.EqualFold(strings.TrimSpace(r.PreregSHA256), prereg)
 		rStrat := strings.TrimSpace(r.StrategyName)
+		stratCompat := stratName == "" || rStrat == "" || strings.EqualFold(rStrat, stratName)
+		rHold := strings.ToLower(strings.TrimSpace(r.HoldoutSHA256))
+		rStream := extractStreamDigestFromNotes(r.Notes)
 		sameHoldout := holdoutSHA != "" &&
-			strings.EqualFold(strings.TrimSpace(r.HoldoutSHA256), holdoutSHA) &&
-			(stratName == "" || rStrat == "" || strings.EqualFold(rStrat, stratName))
-		if sameHyp || samePrereg || sameHoldout {
+			(rHold == holdoutSHA || (rStream != "" && rStream == holdoutSHA)) &&
+			stratCompat
+		sameStream := streamDigest != "" &&
+			(rHold == streamDigest || (rStream != "" && rStream == streamDigest)) &&
+			stratCompat
+		if sameHyp || samePrereg || sameHoldout || sameStream {
 			return true
 		}
 	}
@@ -332,7 +526,16 @@ func Judge(req TrialRequest) (Verdict, error) {
 	devStream := engine.FilterDevStream(req.Stream, req.Config.HoldoutStart)
 
 	var pre holdoutPrecheck
+	holdoutSHA := strings.TrimSpace(req.HoldoutSHA256)
+	var streamDigest string
+	if req.HoldoutStream != nil {
+		streamDigest = canonicalStreamSHA256(req.HoldoutStream)
+	}
 	if req.UnlockHoldout {
+		if holdoutSHA == "" && streamDigest != "" {
+			holdoutSHA = streamDigest
+		}
+		req.HoldoutSHA256 = holdoutSHA
 		pre = prevalidateHoldout(req, devStream)
 	}
 
@@ -348,7 +551,7 @@ func Judge(req TrialRequest) (Verdict, error) {
 			return Verdict{}, err
 		}
 		if req.UnlockHoldout {
-			if isHoldoutAlreadyUnlocked(existingTrials, hyp, prereg, baseStrat.Name(), req.HoldoutSHA256) {
+			if isHoldoutAlreadyUnlocked(existingTrials, hyp, prereg, baseStrat.Name(), holdoutSHA, streamDigest) {
 				return Verdict{}, forward.ErrHoldoutAlreadyUsed
 			}
 			effectiveM = len(existingTrials) + 1
@@ -358,7 +561,7 @@ func Judge(req TrialRequest) (Verdict, error) {
 				StrategyName:    baseStrat.Name(),
 				PreregSHA256:    prereg,
 				DataSHA256:      req.DataSHA256,
-				HoldoutSHA256:   req.HoldoutSHA256,
+				HoldoutSHA256:   holdoutSHA,
 				HoldoutUnlocked: false,
 				Status:          "DEV",
 				Date:            trialDate,
@@ -446,15 +649,20 @@ func Judge(req TrialRequest) (Verdict, error) {
 				}
 			}
 		} else {
+			var holdNotes string
+			if streamDigest != "" {
+				holdNotes = streamDigestNotePrefix + streamDigest
+			}
 			m, recErr := forward.RecordTrial(trialLogPath, forward.TrialRecord{
 				HypothesisID:    hyp,
 				StrategyName:    baseStrat.Name(),
 				PreregSHA256:    prereg,
 				DataSHA256:      req.DataSHA256,
-				HoldoutSHA256:   req.HoldoutSHA256,
+				HoldoutSHA256:   holdoutSHA,
 				HoldoutUnlocked: true,
 				Status:          "HOLDOUT_UNLOCKED",
 				Date:            trialDate,
+				Notes:           holdNotes,
 			})
 			if recErr != nil {
 				return Verdict{}, recErr

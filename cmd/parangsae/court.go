@@ -356,8 +356,12 @@ func runCourt(args []string) int {
 		return 2
 	}
 
-	if *hypothesisID == "" || *preregPath == "" || *streamPath == "" {
+	if strings.TrimSpace(*hypothesisID) == "" || strings.TrimSpace(*preregPath) == "" || strings.TrimSpace(*streamPath) == "" {
 		logger.Error("required flags: --hypothesis, --prereg, --stream")
+		return 2
+	}
+	if strings.TrimSpace(*trialLogPath) == "" {
+		logger.Error("--trial-log must be non-empty")
 		return 2
 	}
 	if *unlockHoldout && strings.TrimSpace(*holdoutPath) == "" {

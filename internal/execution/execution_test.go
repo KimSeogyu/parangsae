@@ -2008,3 +2008,195 @@ func TestAstra29ReplayWALQueryNotFoundFieldResetAndStrictReceiptHoldoutDupKeys(t
 		t.Fatalf("replayWALStartup mismatch after QueryNotFound:\nbefore=%+v\nafter =%+v", before, after)
 	}
 }
+
+func TestAstraR201MultiSliceMarginalDeltaAndWALReplay(t *testing.T) {
+	dt := timeline.MakeDate(2026, time.May, 6)
+	px10k, _ := fixed.PriceFromInt(10_000)
+	px16k, _ := fixed.PriceFromInt(16_000)
+	px20k, _ := fixed.PriceFromInt(20_000)
+	qty4, _ := fixed.QtyFromInt(4)
+	qty6, _ := fixed.QtyFromInt(6)
+	qty10, _ := fixed.QtyFromInt(10)
+	nowUs := dt.KSTMarketOpenMicros() + 5*1_000_000
+
+	walPath := filepath.Join(t.TempDir(), "r201.wal.jsonl")
+	w1, err := OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := &scriptedPort{mode: ModePaper}
+	g1, err := NewGuardedExecutor(port, LiveSafetyFlags{Mode: ModePaper}, w1)
+	if err != nil {
+		_ = w1.Close()
+		t.Fatal(err)
+	}
+	g1.SetClock(func() timeline.UtcMicros { return nowUs })
+
+	if _, err := g1.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "slice-ord-1",
+		IntentID:      "slice-intent-1",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderMarket,
+		TIF:           TIFDay,
+		Qty:           qty10,
+		ExpectedPrice: px10k,
+		Date:          dt,
+	}); err != nil {
+		_ = w1.Close()
+		t.Fatal(err)
+	}
+
+	poll := 1
+	port.queryFn = func(_ context.Context, cid, orgNo, ordID string, _ timeline.Date) (OrderReport, error) {
+		if poll == 1 {
+			return OrderReport{
+				ClientOrderID: cid,
+				BrokerOrgNo:   orgNo,
+				BrokerOrderID: ordID,
+				State:         StatePartiallyFilled,
+				FilledQty:     qty4,
+				AvgFillPrice:  px10k,
+			}, nil
+		}
+		return OrderReport{
+			ClientOrderID: cid,
+			BrokerOrgNo:   orgNo,
+			BrokerOrderID: ordID,
+			State:         StateFilled,
+			FilledQty:     qty10,
+			AvgFillPrice:  px16k,
+		}, nil
+	}
+
+	d1, err := g1.SyncWorkingOrders(context.Background(), dt)
+	if err != nil {
+		_ = w1.Close()
+		t.Fatal(err)
+	}
+	if len(d1) != 1 || d1[0].DeltaQty != qty4 || d1[0].FillPrice != px10k || d1[0].DeltaNotional.Ticks() != 40_000*fixed.Scale {
+		_ = w1.Close()
+		t.Fatalf("poll 1 expected 4 @ 10,000 (40,000 KRW), got %+v", d1)
+	}
+	_ = w1.Close()
+
+	w2, err := OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w2.Close() }()
+	g2, err := NewGuardedExecutor(port, LiveSafetyFlags{Mode: ModePaper}, w2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g2.SetClock(func() timeline.UtcMicros { return nowUs + 1_000_000 })
+
+	replayed, ok := g2.Order("slice-ord-1")
+	if !ok || replayed.FilledNotional.Ticks() != 40_000*fixed.Scale || replayed.AvgFillPrice != px10k {
+		t.Fatalf("expected WAL replay to restore FilledNotional=40,000 AvgFillPrice=10,000, got %+v ok=%v", replayed, ok)
+	}
+
+	poll = 2
+	d2, err := g2.SyncWorkingOrders(context.Background(), dt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d2) != 1 || d2[0].DeltaQty != qty6 || d2[0].FillPrice != px20k || d2[0].DeltaNotional.Ticks() != 120_000*fixed.Scale {
+		t.Fatalf("ASTRA-R2-01: poll 2 after WAL replay expected marginal 6 @ 20,000 (120,000 KRW), got %+v", d2)
+	}
+	after2, _ := g2.Order("slice-ord-1")
+	if after2.FilledNotional.Ticks() != 160_000*fixed.Scale || after2.AvgFillPrice != px16k {
+		t.Fatalf("expected cumulative FilledNotional=160,000 AvgFillPrice=16,000, got %+v", after2)
+	}
+
+	qty1, _ := fixed.QtyFromInt(1)
+	qty2, _ := fixed.QtyFromInt(2)
+	qty3, _ := fixed.QtyFromInt(3)
+	px10003, _ := fixed.PriceFromInt(10_003)
+	px10005, _ := fixed.PriceFromInt(10_005)
+	notional10k, _ := fixed.NotionalFromInt(10_000)
+	notional30010, _ := fixed.NotionalFromInt(30_010)
+	port.cancelFn = func(_ context.Context, req CancelRequest) (OrderReport, error) {
+		return OrderReport{
+			ClientOrderID:   req.ClientOrderID,
+			BrokerOrgNo:     req.BrokerOrgNo,
+			BrokerOrderID:   req.BrokerOrderID,
+			State:           StateCanceled,
+			FilledQty:       qty1,
+			AvgFillPrice:    px10k,
+			CumFillNotional: notional10k,
+		}, nil
+	}
+	if _, err := g2.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "r201-cid-prime",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderLimit,
+		TIF:           TIFDay,
+		Qty:           qty3,
+		LimitPrice:    px20k,
+		ExpectedPrice: px20k,
+		Date:          dt,
+		ApprovalEpoch: g2.CurrentHaltEpoch(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cRep, err := g2.CancelOrder(context.Background(), "r201-cid-prime")
+	if err != nil || cRep.CumFillNotional != notional10k {
+		t.Fatalf("CancelOrder partial fill failed: rep=%+v err=%v", cRep, err)
+	}
+	raceDelta, err := g2.RecordRaceFillWithNotional("r201-cid-prime", qty3, px10003, notional30010)
+	if err != nil || raceDelta.DeltaQty != qty2 || raceDelta.FillPrice != px10005 || raceDelta.DeltaNotional.Ticks() != 20_010*fixed.Scale {
+		t.Fatalf("expected prime CumFillNotional=30,010 race delta 2 @ 10,005 (20,010 KRW), got %+v err=%v", raceDelta, err)
+	}
+
+	if _, err := g2.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "r201-cid-bad-notional",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderLimit,
+		TIF:           TIFDay,
+		Qty:           qty10,
+		LimitPrice:    px20k,
+		ExpectedPrice: px20k,
+		Date:          dt,
+		ApprovalEpoch: g2.CurrentHaltEpoch(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	badStep := 1
+	port.queryFn = func(_ context.Context, cid, orgNo, ordID string, _ timeline.Date) (OrderReport, error) {
+		if badStep == 1 {
+			n40k, _ := fixed.NotionalFromInt(40_000)
+			return OrderReport{
+				ClientOrderID:   cid,
+				BrokerOrgNo:     orgNo,
+				BrokerOrderID:   ordID,
+				State:           StatePartiallyFilled,
+				FilledQty:       qty4,
+				AvgFillPrice:    px10k,
+				CumFillNotional: n40k,
+			}, nil
+		}
+		n35k, _ := fixed.NotionalFromInt(35_000)
+		return OrderReport{
+			ClientOrderID:   cid,
+			BrokerOrgNo:     orgNo,
+			BrokerOrderID:   ordID,
+			State:           StatePartiallyFilled,
+			FilledQty:       qty6,
+			AvgFillPrice:    px10k,
+			CumFillNotional: n35k,
+		}, nil
+	}
+	if _, err := g2.SyncWorkingOrders(context.Background(), dt); err != nil {
+		t.Fatal(err)
+	}
+	badStep = 2
+	if _, err := g2.SyncWorkingOrders(context.Background(), dt); !errors.Is(err, ErrPayloadInvalid) || !g2.IsHalted() {
+		t.Fatalf("expected decreasing venue CumFillNotional to fail closed with ErrPayloadInvalid + HALT, got err=%v halted=%v", err, g2.IsHalted())
+	}
+}
