@@ -42,7 +42,10 @@ var (
 	ErrResponseTooLarge = errors.New("kis: response exceeds size limit")
 )
 
-var _ execution.ExecutionPort = (*Client)(nil)
+var (
+	_ execution.ExecutionPort         = (*Client)(nil)
+	_ execution.UnattributedOrderPort = (*Client)(nil)
+)
 
 type Config struct {
 	Mode           execution.Mode
@@ -59,6 +62,11 @@ type SymbolMeta struct {
 	Market     instrument.Market
 	StatusCode string
 	IsDelisted bool
+}
+
+type DualDailyBar struct {
+	Bar      pit.MarketBar
+	AdjClose fixed.Price
 }
 
 func currentKSTDate() timeline.Date {
@@ -251,12 +259,6 @@ func (c *Client) pace(ctx context.Context) error {
 		c.reqMu.Lock()
 		if c.lastReq.Equal(reserved) {
 			c.lastReq = prev
-		} else if c.lastReq.After(reserved) {
-			pulled := c.lastReq.Add(-c.minInterval)
-			if pulled.Before(prev) {
-				pulled = prev
-			}
-			c.lastReq = pulled
 		}
 		c.reqMu.Unlock()
 		return err
@@ -321,7 +323,7 @@ func (c *Client) doReadOnly(ctx context.Context, buildReq func(token string) (*h
 			return 0, nil, nil, readErr
 		}
 		if resp.StatusCode == http.StatusUnauthorized || isExpiredTokenBody(body) {
-			c.invalidateToken()
+			c.invalidateToken(tok)
 			if !tokenRefreshed {
 				tokenRefreshed = true
 				continue
@@ -403,9 +405,24 @@ func (c *Client) saveCachedToken() {
 	_ = forward.WriteFileAtomic(c.cfg.TokenCachePath, raw, 0o600)
 }
 
-func (c *Client) invalidateToken() {
+func (c *Client) invalidateToken(failedTok string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if failedTok != "" && c.token != "" && c.token != failedTok {
+		return
+	}
+	if failedTok != "" && c.token == "" {
+		if c.cfg.TokenCachePath != "" {
+			if b, err := os.ReadFile(c.cfg.TokenCachePath); err == nil {
+				var ct cachedToken
+				if json.Unmarshal(b, &ct) == nil && ct.AccessToken != failedTok {
+					return
+				}
+			}
+		} else {
+			return
+		}
+	}
 	c.token = ""
 	c.expires = time.Time{}
 	if c.cfg.TokenCachePath != "" {
@@ -631,7 +648,7 @@ func (c *Client) fetchDailySeries(ctx context.Context, symbol string, queryFrom,
 	return nil, fmt.Errorf("kis chart %s: exceeded max pagination pages (%d)", symbol, maxPages)
 }
 
-func (c *Client) FetchDailyDualOHLCV(ctx context.Context, symbol string, market instrument.Market, fromDate, toDate timeline.Date) ([]pit.MarketBar, error) {
+func (c *Client) FetchDailyDualOHLCV(ctx context.Context, symbol string, market instrument.Market, fromDate, toDate timeline.Date) ([]DualDailyBar, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -659,7 +676,7 @@ func (c *Client) FetchDailyDualOHLCV(ctx context.Context, symbol string, market 
 	}
 	sort.Ints(keys)
 
-	bars := make([]pit.MarketBar, 0, len(keys))
+	bars := make([]DualDailyBar, 0, len(keys))
 	var prevClose fixed.Price
 	for _, k := range keys {
 		row := rawByDate[k]
@@ -686,19 +703,21 @@ func (c *Client) FetchDailyDualOHLCV(ctx context.Context, symbol string, market 
 		if !isHalted && !ohlcValid {
 			return nil, fmt.Errorf("kis chart %s %s: invalid OHLC bounds", symbol, dt.ISO())
 		}
-		bars = append(bars, pit.MarketBar{
-			Date:        dt,
-			Symbol:      symbol,
-			Market:      market,
-			RawOpen:     row.Open,
-			RawHigh:     row.High,
-			RawLow:      row.Low,
-			RawClose:    row.Close,
-			PrevClose:   prevClose,
-			AdjClose:    adjRow.Close,
-			Volume:      row.Volume,
-			IsHalted:    isHalted,
-			VerifiedRaw: hasAdj && !adjRow.Close.IsZero() && !isHalted && ohlcValid,
+		bars = append(bars, DualDailyBar{
+			Bar: pit.MarketBar{
+				Date:        dt,
+				Symbol:      symbol,
+				Market:      market,
+				RawOpen:     row.Open,
+				RawHigh:     row.High,
+				RawLow:      row.Low,
+				RawClose:    row.Close,
+				PrevClose:   prevClose,
+				Volume:      row.Volume,
+				IsHalted:    isHalted,
+				VerifiedRaw: hasAdj && !adjRow.Close.IsZero() && !isHalted && ohlcValid,
+			},
+			AdjClose: adjRow.Close,
 		})
 		if !row.Close.IsZero() {
 			prevClose = row.Close
@@ -746,6 +765,8 @@ func (c *Client) FetchSymbolMeta(ctx context.Context, symbol string) (SymbolMeta
 	if out.RtCd != "0" {
 		return SymbolMeta{}, fmt.Errorf("%w: %s", ErrAPIRejected, out.Msg1)
 	}
+	statusStr := strings.TrimSpace(out.Output.IscdStatClsCode)
+	isDelisted := statusStr == "58"
 	mktName := strings.TrimSpace(out.Output.RprsMrktKorName)
 	mktUpper := strings.ToUpper(mktName)
 	if strings.Contains(mktUpper, "KONEX") || strings.Contains(mktName, "코넥스") ||
@@ -759,14 +780,15 @@ func (c *Client) FetchSymbolMeta(ctx context.Context, symbol string) (SymbolMeta
 	case strings.HasPrefix(mktUpper, "KOSPI") || strings.Contains(mktName, "유가증권"):
 		market = instrument.MarketKRXKOSPI
 	default:
-		return SymbolMeta{}, fmt.Errorf("kis symbol meta %s: unknown market %q", symbol, mktName)
+		if !isDelisted {
+			return SymbolMeta{}, fmt.Errorf("kis symbol meta %s: unknown market %q", symbol, mktName)
+		}
 	}
-	statusStr := strings.TrimSpace(out.Output.IscdStatClsCode)
 	return SymbolMeta{
 		Symbol:     symbol,
 		Market:     market,
 		StatusCode: statusStr,
-		IsDelisted: statusStr == "58",
+		IsDelisted: isDelisted,
 	}, nil
 }
 
@@ -917,7 +939,7 @@ func (c *Client) SubmitOrder(ctx context.Context, reqOrder execution.OrderReques
 	}
 	if resp.StatusCode != http.StatusOK {
 		if resp.StatusCode == http.StatusUnauthorized || isExpiredTokenBody(body) {
-			c.invalidateToken()
+			c.invalidateToken(tok)
 		}
 		return execution.OrderReport{}, parseAPIError("order", resp.StatusCode, body)
 	}
@@ -935,7 +957,7 @@ func (c *Client) SubmitOrder(ctx context.Context, reqOrder execution.OrderReques
 	}
 	if out.RtCd != "0" {
 		if isExpiredTokenCode(out.MsgCd) || isExpiredTokenBody(body) {
-			c.invalidateToken()
+			c.invalidateToken(tok)
 			return execution.OrderReport{}, parseAPIError("order", resp.StatusCode, body)
 		}
 		reason := formatKISRejectReason(out.MsgCd, out.Msg1)
@@ -1026,7 +1048,7 @@ func (c *Client) CancelOrder(ctx context.Context, req execution.CancelRequest) (
 	}
 	if resp.StatusCode != http.StatusOK {
 		if resp.StatusCode == http.StatusUnauthorized || isExpiredTokenBody(body) {
-			c.invalidateToken()
+			c.invalidateToken(tok)
 		}
 		return execution.OrderReport{}, parseAPIError("cancel", resp.StatusCode, body)
 	}
@@ -1044,7 +1066,7 @@ func (c *Client) CancelOrder(ctx context.Context, req execution.CancelRequest) (
 	}
 	if out.RtCd != "0" {
 		if isExpiredTokenCode(out.MsgCd) || isExpiredTokenBody(body) {
-			c.invalidateToken()
+			c.invalidateToken(tok)
 			return execution.OrderReport{}, parseAPIError("cancel", resp.StatusCode, body)
 		}
 		return execution.OrderReport{}, fmt.Errorf("%w: %s", execution.ErrCancelDenied, formatKISRejectReason(out.MsgCd, out.Msg1))
@@ -1052,11 +1074,25 @@ func (c *Client) CancelOrder(ctx context.Context, req execution.CancelRequest) (
 	if orgNo == "" {
 		orgNo = strings.TrimSpace(out.Output.KrxfwdgOrdOrgno)
 	}
+	qRep, qErr := c.QueryOrder(ctx, req.ClientOrderID, orgNo, brokerOrdID, req.Date)
+	if qErr != nil {
+		return execution.OrderReport{}, qErr
+	}
+	termState := execution.StateCanceled
+	if qRep.State == execution.StateFilled {
+		termState = execution.StateFilled
+	}
+	outOrg := qRep.BrokerOrgNo
+	if outOrg == "" {
+		outOrg = orgNo
+	}
 	return execution.OrderReport{
 		ClientOrderID: req.ClientOrderID,
-		BrokerOrgNo:   orgNo,
+		BrokerOrgNo:   outOrg,
 		BrokerOrderID: brokerOrdID,
-		State:         execution.StateCanceled,
+		State:         termState,
+		FilledQty:     qRep.FilledQty,
+		AvgFillPrice:  qRep.AvgFillPrice,
 		Timestamp:     timeline.UtcMicros(time.Now().UTC().UnixMicro()),
 	}, nil
 }
@@ -1068,9 +1104,289 @@ type kisDailyCcldRow struct {
 	SllBuyDvsn string `json:"sll_buy_dvsn_cd"`
 	OrdQty     string `json:"ord_qty"`
 	TotCcldQty string `json:"tot_ccld_qty"`
+	CcldQty    string `json:"ccld_qty"`
+	CcldUnpr   string `json:"ccld_unpr"`
 	RmnQty     string `json:"rmn_qty"`
 	CnclYn     string `json:"cncl_yn"`
 	AvgPrvs    string `json:"avg_prvs"`
+}
+
+type aggregatedCcldOrder struct {
+	OrgNo        string
+	Odno         string
+	Symbol       string
+	Side         ledger.Side
+	OrderQty     fixed.Qty
+	FilledQty    fixed.Qty
+	RemainingQty fixed.Qty
+	AvgFillPrice fixed.Price
+	IsCanceled   bool
+	State        execution.OrderState
+}
+
+type ccldOrderAccumulator struct {
+	orgNo                 string
+	odno                  string
+	symbol                string
+	side                  ledger.Side
+	hasOrdQty             bool
+	maxOrdTicks           int64
+	maxTotCcldTicks       int64
+	sumCcldTicks          int64
+	hasRmnQty             bool
+	minRmnTicks           int64
+	isCanceled            bool
+	bestTotForAvg         int64
+	avgFromMaxTot         fixed.Price
+	lastPosAvgPrvs        fixed.Price
+	lastPosCcldUnpr       fixed.Price
+	weightedNotionalTicks int64
+	weightedQtyTicks      int64
+}
+
+func aggregateDailyCcldRows(rows []kisDailyCcldRow) ([]aggregatedCcldOrder, error) {
+	var ordered []*ccldOrderAccumulator
+	byOdno := make(map[string][]*ccldOrderAccumulator)
+
+	for _, row := range rows {
+		odno := strings.TrimSpace(row.Odno)
+		if odno == "" {
+			continue
+		}
+		orgNo := strings.TrimSpace(row.OrdGnoBrno)
+		var acc *ccldOrderAccumulator
+		for _, cand := range byOdno[odno] {
+			if cand.orgNo == orgNo || cand.orgNo == "" || orgNo == "" {
+				acc = cand
+				if acc.orgNo == "" && orgNo != "" {
+					acc.orgNo = orgNo
+				}
+				break
+			}
+		}
+		if acc == nil {
+			acc = &ccldOrderAccumulator{orgNo: orgNo, odno: odno}
+			ordered = append(ordered, acc)
+			byOdno[odno] = append(byOdno[odno], acc)
+		}
+
+		pdno := strings.TrimSpace(row.Pdno)
+		if pdno != "" {
+			if acc.symbol == "" {
+				acc.symbol = pdno
+			} else if acc.symbol != pdno {
+				return nil, fmt.Errorf("%w: conflicting pdno %q vs %q on %s", execution.ErrPayloadInvalid, acc.symbol, pdno, odno)
+			}
+		}
+
+		var rowSide ledger.Side
+		switch strings.TrimSpace(row.SllBuyDvsn) {
+		case "":
+			rowSide = 0
+		case "01":
+			rowSide = ledger.SideSell
+		case "02":
+			rowSide = ledger.SideBuy
+		default:
+			return nil, fmt.Errorf("kis ccld order %s: invalid sll_buy_dvsn_cd %q", odno, row.SllBuyDvsn)
+		}
+		if rowSide != 0 {
+			if acc.side == 0 {
+				acc.side = rowSide
+			} else if acc.side != rowSide {
+				return nil, fmt.Errorf("%w: conflicting side on %s", execution.ErrPayloadInvalid, odno)
+			}
+		}
+
+		var rowOrdTicks int64
+		if ordRaw := strings.TrimSpace(row.OrdQty); ordRaw != "" {
+			ordQty, err := parseKISQty(ordRaw)
+			if err != nil {
+				return nil, fmt.Errorf("kis ccld order %s ord_qty %q: %w", odno, row.OrdQty, err)
+			}
+			rowOrdTicks = ordQty.Ticks()
+			acc.hasOrdQty = true
+			if rowOrdTicks > acc.maxOrdTicks {
+				acc.maxOrdTicks = rowOrdTicks
+			}
+		}
+
+		var rowTotTicks int64
+		if totRaw := strings.TrimSpace(row.TotCcldQty); totRaw != "" {
+			totQty, err := parseKISQty(totRaw)
+			if err != nil {
+				return nil, fmt.Errorf("kis ccld order %s tot_ccld_qty %q: %w", odno, row.TotCcldQty, err)
+			}
+			rowTotTicks = totQty.Ticks()
+			if rowOrdTicks > 0 && rowTotTicks > rowOrdTicks {
+				return nil, fmt.Errorf("%w: inconsistent ccld quantities ord=%d filled=%d", execution.ErrPayloadInvalid, rowOrdTicks, rowTotTicks)
+			}
+			if rowTotTicks > acc.maxTotCcldTicks {
+				acc.maxTotCcldTicks = rowTotTicks
+			}
+		}
+
+		var rowFillQty fixed.Qty
+		if ccldRaw := strings.TrimSpace(row.CcldQty); ccldRaw != "" {
+			cq, err := parseKISQty(ccldRaw)
+			if err != nil {
+				return nil, fmt.Errorf("kis ccld order %s ccld_qty %q: %w", odno, row.CcldQty, err)
+			}
+			rowFillQty = cq
+			sumTicks, err := fixed.CheckedAdd(acc.sumCcldTicks, cq.Ticks())
+			if err != nil {
+				return nil, err
+			}
+			acc.sumCcldTicks = sumTicks
+		}
+
+		if rmnRaw := strings.TrimSpace(row.RmnQty); rmnRaw != "" {
+			rmnQty, err := parseKISQty(rmnRaw)
+			if err != nil {
+				return nil, fmt.Errorf("kis ccld order %s rmn_qty %q: %w", odno, row.RmnQty, err)
+			}
+			if rowOrdTicks > 0 && rmnQty.Ticks() > rowOrdTicks {
+				return nil, fmt.Errorf("%w: inconsistent ccld quantities ord=%d rmn=%d", execution.ErrPayloadInvalid, rowOrdTicks, rmnQty.Ticks())
+			}
+			if !acc.hasRmnQty || rmnQty.Ticks() < acc.minRmnTicks {
+				acc.minRmnTicks = rmnQty.Ticks()
+				acc.hasRmnQty = true
+			}
+		}
+
+		if strings.EqualFold(strings.TrimSpace(row.CnclYn), "Y") {
+			acc.isCanceled = true
+		}
+
+		var rowAvgPx fixed.Price
+		if avgRaw := strings.TrimSpace(row.AvgPrvs); avgRaw != "" {
+			avgTicks, err := fixed.ParseDecimal(avgRaw)
+			if err != nil {
+				return nil, fmt.Errorf("kis ccld order %s avg_prvs %q: %w", odno, row.AvgPrvs, err)
+			}
+			rowAvgPx, err = fixed.NewPrice(avgTicks)
+			if err != nil {
+				return nil, fmt.Errorf("kis ccld order %s avg_prvs %q: %w", odno, row.AvgPrvs, err)
+			}
+		}
+		var rowUnprPx fixed.Price
+		if unprRaw := strings.TrimSpace(row.CcldUnpr); unprRaw != "" {
+			unprTicks, err := fixed.ParseDecimal(unprRaw)
+			if err != nil {
+				return nil, fmt.Errorf("kis ccld order %s ccld_unpr %q: %w", odno, row.CcldUnpr, err)
+			}
+			rowUnprPx, err = fixed.NewPrice(unprTicks)
+			if err != nil {
+				return nil, fmt.Errorf("kis ccld order %s ccld_unpr %q: %w", odno, row.CcldUnpr, err)
+			}
+		}
+
+		if rowTotTicks > acc.bestTotForAvg && rowAvgPx.Ticks() > 0 {
+			acc.bestTotForAvg = rowTotTicks
+			acc.avgFromMaxTot = rowAvgPx
+		} else if rowTotTicks == acc.bestTotForAvg && rowTotTicks > 0 && acc.avgFromMaxTot.IsZero() && rowAvgPx.Ticks() > 0 {
+			acc.avgFromMaxTot = rowAvgPx
+		}
+		if rowAvgPx.Ticks() > 0 {
+			acc.lastPosAvgPrvs = rowAvgPx
+		}
+		if rowUnprPx.Ticks() > 0 {
+			acc.lastPosCcldUnpr = rowUnprPx
+			if rowFillQty.Ticks() > 0 {
+				if notional, nErr := fixed.CalcNotional(rowUnprPx, rowFillQty); nErr == nil {
+					if wNot, aErr := fixed.CheckedAdd(acc.weightedNotionalTicks, notional.Ticks()); aErr == nil {
+						if wQty, qErr := fixed.CheckedAdd(acc.weightedQtyTicks, rowFillQty.Ticks()); qErr == nil {
+							acc.weightedNotionalTicks = wNot
+							acc.weightedQtyTicks = wQty
+						}
+					}
+				}
+			}
+		}
+	}
+
+	out := make([]aggregatedCcldOrder, 0, len(ordered))
+	for _, acc := range ordered {
+		if !acc.hasOrdQty || acc.maxOrdTicks <= 0 {
+			return nil, fmt.Errorf("%w: non-positive ord_qty on %s", execution.ErrPayloadInvalid, acc.odno)
+		}
+		filledTicks := acc.maxTotCcldTicks
+		if filledTicks == 0 && acc.sumCcldTicks > 0 {
+			filledTicks = acc.sumCcldTicks
+		}
+		if filledTicks > acc.maxOrdTicks {
+			return nil, fmt.Errorf("%w: inconsistent ccld quantities ord=%d filled=%d on %s", execution.ErrPayloadInvalid, acc.maxOrdTicks, filledTicks, acc.odno)
+		}
+		isCanceled := acc.isCanceled
+		if !isCanceled && filledTicks < acc.maxOrdTicks && acc.hasRmnQty && acc.minRmnTicks == 0 {
+			isCanceled = true
+		}
+		var rmnTicks int64
+		if filledTicks >= acc.maxOrdTicks || isCanceled {
+			rmnTicks = 0
+		} else if acc.hasRmnQty {
+			rmnTicks = acc.minRmnTicks
+			if maxRem := acc.maxOrdTicks - filledTicks; rmnTicks > maxRem {
+				rmnTicks = maxRem
+			}
+		} else {
+			rmnTicks = acc.maxOrdTicks - filledTicks
+		}
+
+		var state execution.OrderState
+		if filledTicks >= acc.maxOrdTicks {
+			filledTicks = acc.maxOrdTicks
+			state = execution.StateFilled
+		} else if isCanceled {
+			state = execution.StateCanceled
+		} else if filledTicks > 0 {
+			state = execution.StatePartiallyFilled
+		} else {
+			state = execution.StateAcked
+		}
+
+		var avgPx fixed.Price
+		if filledTicks > 0 {
+			switch {
+			case acc.avgFromMaxTot.Ticks() > 0:
+				avgPx = acc.avgFromMaxTot
+			case acc.lastPosAvgPrvs.Ticks() > 0:
+				avgPx = acc.lastPosAvgPrvs
+			case acc.weightedQtyTicks > 0:
+				if vwapTicks, vErr := fixed.MulDivTrunc(acc.weightedNotionalTicks, fixed.Scale, acc.weightedQtyTicks); vErr == nil {
+					avgPx, _ = fixed.NewPrice(vwapTicks)
+				}
+			case acc.lastPosCcldUnpr.Ticks() > 0:
+				avgPx = acc.lastPosCcldUnpr
+			}
+		}
+
+		ordQty, err := fixed.NewQty(acc.maxOrdTicks)
+		if err != nil {
+			return nil, err
+		}
+		filledQty, err := fixed.NewQty(filledTicks)
+		if err != nil {
+			return nil, err
+		}
+		rmnQty, err := fixed.NewQty(rmnTicks)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, aggregatedCcldOrder{
+			OrgNo:        acc.orgNo,
+			Odno:         acc.odno,
+			Symbol:       acc.symbol,
+			Side:         acc.side,
+			OrderQty:     ordQty,
+			FilledQty:    filledQty,
+			RemainingQty: rmnQty,
+			AvgFillPrice: avgPx,
+			IsCanceled:   isCanceled,
+			State:        state,
+		})
+	}
+	return out, nil
 }
 
 func (c *Client) fetchDailyCcld(ctx context.Context, date timeline.Date, ccldDvsn, brokerOrgNo, brokerOrderID string) ([]kisDailyCcldRow, error) {
@@ -1184,87 +1500,90 @@ func (c *Client) QueryOrder(ctx context.Context, clientOrderID, brokerOrgNo, bro
 		return execution.OrderReport{}, fmt.Errorf("%w: ambiguous order query with empty broker order id (%d rows)", ErrAPIRejected, len(rows))
 	}
 
-	found := false
-	var bestReport execution.OrderReport
-	var bestRmnTicks int64
-	var bestCanceled bool
-
-	for _, row := range rows {
-		if strings.TrimSpace(row.Odno) != targetOrdID {
+	aggregated, err := aggregateDailyCcldRows(rows)
+	if err != nil {
+		return execution.OrderReport{}, err
+	}
+	for _, agg := range aggregated {
+		if agg.Odno != targetOrdID {
 			continue
 		}
-		rowOrg := strings.TrimSpace(row.OrdGnoBrno)
-		if targetOrgNo != "" && rowOrg != "" && rowOrg != targetOrgNo {
+		if targetOrgNo != "" && agg.OrgNo != "" && agg.OrgNo != targetOrgNo {
 			continue
 		}
-		ordQty, err := parseKISQty(row.OrdQty)
-		if err != nil || ordQty.Ticks() <= 0 {
-			if err != nil {
-				return execution.OrderReport{}, fmt.Errorf("kis query order %s ord_qty %q: %w", targetOrdID, row.OrdQty, err)
-			}
-			return execution.OrderReport{}, fmt.Errorf("%w: non-positive ord_qty %q on %s", execution.ErrPayloadInvalid, row.OrdQty, targetOrdID)
-		}
-		totCcldQty, err := parseKISQty(row.TotCcldQty)
-		if err != nil {
-			return execution.OrderReport{}, fmt.Errorf("kis query order %s tot_ccld_qty %q: %w", targetOrdID, row.TotCcldQty, err)
-		}
-		rmnQty, err := parseKISQty(row.RmnQty)
-		if err != nil {
-			return execution.OrderReport{}, fmt.Errorf("kis query order %s rmn_qty %q: %w", targetOrdID, row.RmnQty, err)
-		}
-		if totCcldQty.Ticks() > ordQty.Ticks() || rmnQty.Ticks() > ordQty.Ticks() {
-			return execution.OrderReport{}, fmt.Errorf("%w: inconsistent ccld quantities ord=%d filled=%d rmn=%d", execution.ErrPayloadInvalid, ordQty.Ticks(), totCcldQty.Ticks(), rmnQty.Ticks())
-		}
-		var avgPrice fixed.Price
-		if avgRaw := strings.TrimSpace(row.AvgPrvs); avgRaw != "" {
-			avgTicks, err := fixed.ParseDecimal(avgRaw)
-			if err != nil {
-				return execution.OrderReport{}, fmt.Errorf("kis query order %s avg_prvs %q: %w", targetOrdID, row.AvgPrvs, err)
-			}
-			avgPrice, err = fixed.NewPrice(avgTicks)
-			if err != nil {
-				return execution.OrderReport{}, fmt.Errorf("kis query order %s avg_prvs %q: %w", targetOrdID, row.AvgPrvs, err)
-			}
-		}
-		isCanceled := strings.EqualFold(strings.TrimSpace(row.CnclYn), "Y")
-		var state execution.OrderState
-		switch {
-		case totCcldQty.Ticks() >= ordQty.Ticks():
-			state = execution.StateFilled
-		case isCanceled || (rmnQty.Ticks() == 0 && totCcldQty.Ticks() < ordQty.Ticks()):
-			state = execution.StateCanceled
-			isCanceled = true
-		case totCcldQty.Ticks() > 0 && rmnQty.Ticks() > 0:
-			state = execution.StatePartiallyFilled
-		default:
-			state = execution.StateAcked
-		}
-		outOrg := rowOrg
+		outOrg := agg.OrgNo
 		if outOrg == "" {
 			outOrg = targetOrgNo
 		}
-		cand := execution.OrderReport{
+		return execution.OrderReport{
 			ClientOrderID: clientOrderID,
 			BrokerOrgNo:   outOrg,
-			BrokerOrderID: targetOrdID,
-			State:         state,
-			FilledQty:     totCcldQty,
-			AvgFillPrice:  avgPrice,
+			BrokerOrderID: agg.Odno,
+			State:         agg.State,
+			FilledQty:     agg.FilledQty,
+			AvgFillPrice:  agg.AvgFillPrice,
 			Timestamp:     timeline.UtcMicros(time.Now().UTC().UnixMicro()),
+		}, nil
+	}
+	return execution.OrderReport{}, execution.ErrOrderNotFound
+}
+
+func (c *Client) QueryUnattributedOrder(ctx context.Context, q execution.UnattributedOrderQuery) (execution.OrderReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cid := strings.TrimSpace(q.ClientOrderID)
+	if cid == "" {
+		return execution.OrderReport{}, execution.ErrEmptyClientOrderID
+	}
+	sym := strings.TrimSpace(q.Symbol)
+	if sym == "" || (q.Side != ledger.SideBuy && q.Side != ledger.SideSell) || q.OrderQty.Ticks() <= 0 {
+		return execution.OrderReport{}, execution.ErrInvalidOrder
+	}
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	effDate := q.Date
+	if effDate.IsZero() && q.SentAtMicros > 0 {
+		effDate = timeline.DateFromKSTMicros(q.SentAtMicros)
+	}
+	if effDate.IsZero() {
+		effDate = currentKSTDate()
+	}
+	rows, err := c.fetchDailyCcld(ctx, effDate, "00", "", "")
+	if err != nil {
+		return execution.OrderReport{}, err
+	}
+	aggregated, err := aggregateDailyCcldRows(rows)
+	if err != nil {
+		return execution.OrderReport{}, err
+	}
+	var matches []aggregatedCcldOrder
+	for _, agg := range aggregated {
+		if q.ExcludeBrokerOrderIDs != nil && q.ExcludeBrokerOrderIDs[agg.Odno] {
+			continue
 		}
-		if !found ||
-			cand.FilledQty.Ticks() > bestReport.FilledQty.Ticks() ||
-			(cand.FilledQty.Ticks() == bestReport.FilledQty.Ticks() && (rmnQty.Ticks() < bestRmnTicks || (isCanceled && !bestCanceled))) {
-			found = true
-			bestReport = cand
-			bestRmnTicks = rmnQty.Ticks()
-			bestCanceled = isCanceled
+		if agg.Symbol == sym && agg.Side == q.Side && agg.OrderQty.Ticks() == q.OrderQty.Ticks() {
+			matches = append(matches, agg)
 		}
 	}
-	if !found {
+	switch len(matches) {
+	case 0:
 		return execution.OrderReport{}, execution.ErrOrderNotFound
+	case 1:
+		m := matches[0]
+		return execution.OrderReport{
+			ClientOrderID: cid,
+			BrokerOrgNo:   m.OrgNo,
+			BrokerOrderID: m.Odno,
+			State:         m.State,
+			FilledQty:     m.FilledQty,
+			AvgFillPrice:  m.AvgFillPrice,
+			Timestamp:     timeline.UtcMicros(time.Now().UTC().UnixMicro()),
+		}, nil
+	default:
+		return execution.OrderReport{}, fmt.Errorf("%w: %d matching unattributed orders", execution.ErrAmbiguousOrder, len(matches))
 	}
-	return bestReport, nil
 }
 
 func (c *Client) FetchAccountState(ctx context.Context) (execution.AccountState, error) {
@@ -1416,53 +1735,31 @@ func (c *Client) FetchAccountState(ctx context.Context) (execution.AccountState,
 	if err != nil {
 		return execution.AccountState{}, err
 	}
+	aggregatedOpen, err := aggregateDailyCcldRows(openRows)
+	if err != nil {
+		return execution.AccountState{}, err
+	}
 	var openOrders []execution.OpenBrokerOrder
-	for _, row := range openRows {
-		if strings.TrimSpace(row.Odno) == "" && strings.TrimSpace(row.RmnQty) == "" && strings.TrimSpace(row.OrdQty) == "" {
+	for _, agg := range aggregatedOpen {
+		if agg.IsCanceled || agg.RemainingQty.Ticks() <= 0 || agg.FilledQty.Ticks() >= agg.OrderQty.Ticks() {
 			continue
-		}
-		ordQty, err := parseKISQty(row.OrdQty)
-		if err != nil {
-			return execution.AccountState{}, fmt.Errorf("kis open order %s ord_qty %q: %w", row.Odno, row.OrdQty, err)
-		}
-		filledQty, err := parseKISQty(row.TotCcldQty)
-		if err != nil {
-			return execution.AccountState{}, fmt.Errorf("kis open order %s tot_ccld_qty %q: %w", row.Odno, row.TotCcldQty, err)
-		}
-		rmnQty, err := parseKISQty(row.RmnQty)
-		if err != nil {
-			return execution.AccountState{}, fmt.Errorf("kis open order %s rmn_qty %q: %w", row.Odno, row.RmnQty, err)
-		}
-		if rmnQty.Ticks() <= 0 || strings.EqualFold(strings.TrimSpace(row.CnclYn), "Y") {
-			continue
-		}
-		odno := strings.TrimSpace(row.Odno)
-		var side ledger.Side
-		switch strings.TrimSpace(row.SllBuyDvsn) {
-		case "":
-			side = 0
-		case "01":
-			side = ledger.SideSell
-		case "02":
-			side = ledger.SideBuy
-		default:
-			return execution.AccountState{}, fmt.Errorf("kis open order %s: invalid sll_buy_dvsn_cd %q", odno, row.SllBuyDvsn)
 		}
 		openOrders = append(openOrders, execution.OpenBrokerOrder{
-			BrokerOrgNo:   strings.TrimSpace(row.OrdGnoBrno),
-			BrokerOrderID: odno,
-			Symbol:        strings.TrimSpace(row.Pdno),
-			Side:          side,
-			OrderQty:      ordQty,
-			FilledQty:     filledQty,
-			RemainingQty:  rmnQty,
+			BrokerOrgNo:   agg.OrgNo,
+			BrokerOrderID: agg.Odno,
+			Symbol:        agg.Symbol,
+			Side:          agg.Side,
+			OrderQty:      agg.OrderQty,
+			FilledQty:     agg.FilledQty,
+			RemainingQty:  agg.RemainingQty,
 		})
 	}
 
 	return execution.AccountState{
-		Cash:          cash,
-		SettledT2Cash: settledCash,
-		Positions:     positions,
-		OpenOrders:    openOrders,
+		Cash:             cash,
+		SettledT2Cash:    settledCash,
+		HasSettledT2Cash: true,
+		Positions:        positions,
+		OpenOrders:       openOrders,
 	}, nil
 }
