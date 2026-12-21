@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync/atomic"
 
+	"parangsae/internal/event"
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
 	"parangsae/internal/instrument"
@@ -28,32 +30,35 @@ const (
 )
 
 type HoldoutUnlockToken struct {
-	PreregSHA256 string
-	HypothesisID string
+	preregSHA256 string
+	hypothesisID string
+	minted       bool
 	consumed     atomic.Bool
 }
 
 type HoldoutSession struct {
 	preregSHA256 string
 	hypothesisID string
+	minted       bool
 	closed       atomic.Bool
 }
 
 func NewHoldoutUnlockToken(preregSHA256, hypothesisID string) (*HoldoutUnlockToken, error) {
-	if preregSHA256 == "" || hypothesisID == "" {
+	if strings.TrimSpace(preregSHA256) == "" || strings.TrimSpace(hypothesisID) == "" {
 		return nil, ErrHoldoutSealed
 	}
 	return &HoldoutUnlockToken{
-		PreregSHA256: preregSHA256,
-		HypothesisID: hypothesisID,
+		preregSHA256: preregSHA256,
+		hypothesisID: hypothesisID,
+		minted:       true,
 	}, nil
 }
 
 func (t *HoldoutUnlockToken) OpenSession(preregSHA256, hypothesisID string) (*HoldoutSession, error) {
-	if t == nil || t.PreregSHA256 == "" || t.HypothesisID == "" || preregSHA256 == "" || hypothesisID == "" {
+	if t == nil || !t.minted || t.preregSHA256 == "" || t.hypothesisID == "" || strings.TrimSpace(preregSHA256) == "" || strings.TrimSpace(hypothesisID) == "" {
 		return nil, ErrHoldoutSealed
 	}
-	if t.PreregSHA256 != preregSHA256 || t.HypothesisID != hypothesisID {
+	if t.preregSHA256 != preregSHA256 || t.hypothesisID != hypothesisID {
 		return nil, ErrHoldoutTokenMismatch
 	}
 	if !t.consumed.CompareAndSwap(false, true) {
@@ -62,6 +67,7 @@ func (t *HoldoutUnlockToken) OpenSession(preregSHA256, hypothesisID string) (*Ho
 	return &HoldoutSession{
 		preregSHA256: preregSHA256,
 		hypothesisID: hypothesisID,
+		minted:       true,
 	}, nil
 }
 
@@ -80,6 +86,174 @@ func BarOpenMicros(bar pit.MarketBar) timeline.UtcMicros {
 		return bar.Date.USMarketOpenMicros()
 	}
 	return bar.Date.KSTMarketOpenMicros()
+}
+
+func FactPayloadDateAndMarket(f timeline.Fact) (timeline.Date, bool, bool) {
+	switch p := f.Payload.(type) {
+	case pit.MarketBar:
+		return p.Date, !p.Date.IsZero(), p.Market == instrument.MarketUS
+	case ledger.CorpAction:
+		return p.Date, !p.Date.IsZero(), false
+	case pit.DisclosureRecord:
+		return timeline.DateFromKSTMicros(f.TS.Available.Micros()), true, false
+	case event.ParsedDisclosure:
+		return timeline.DateFromKSTMicros(f.TS.Available.Micros()), true, false
+	default:
+		return timeline.Date{}, false, false
+	}
+}
+
+func FactHoldoutCutoffMicros(isUS bool, cutoffDate timeline.Date) timeline.UtcMicros {
+	if isUS {
+		return cutoffDate.USMarketOpenMicros()
+	}
+	return HoldoutCutoff(cutoffDate).Micros()
+}
+
+func IsDevFact(f timeline.Fact, cutoffDate timeline.Date) bool {
+	if cutoffDate.IsZero() {
+		return true
+	}
+	pDate, hasDate, isUS := FactPayloadDateAndMarket(f)
+	if hasDate && !pDate.Before(cutoffDate) {
+		return false
+	}
+	cutUs := FactHoldoutCutoffMicros(isUS, cutoffDate)
+	if f.TS.Event.Micros() >= cutUs || f.TS.Available.Micros() >= cutUs {
+		return false
+	}
+	return true
+}
+
+func IsValidHoldoutFact(f timeline.Fact, cutoffDate timeline.Date) (bool, string) {
+	pDate, hasDate, isUS := FactPayloadDateAndMarket(f)
+	if hasDate && pDate.Before(cutoffDate) {
+		return false, fmt.Sprintf("fact seq=%d symbol=%s payload_date=%s < holdout_start=%s", f.Seq, f.Symbol, pDate.ISO(), cutoffDate.ISO())
+	}
+	cutUs := FactHoldoutCutoffMicros(isUS, cutoffDate)
+	if f.TS.Event.Micros() < cutUs {
+		return false, fmt.Sprintf("fact seq=%d symbol=%s event_ts=%d < cutoff=%d (%s)", f.Seq, f.Symbol, f.TS.Event.Micros(), cutUs, cutoffDate.ISO())
+	}
+	if f.TS.Available.Micros() < cutUs {
+		return false, fmt.Sprintf("fact seq=%d symbol=%s available_ts=%d < cutoff=%d (%s)", f.Seq, f.Symbol, f.TS.Available.Micros(), cutUs, cutoffDate.ISO())
+	}
+	return true, ""
+}
+
+func FilterDevStream(stream *timeline.Stream, cutoffDate timeline.Date) *timeline.Stream {
+	if stream == nil || stream.Len() == 0 || cutoffDate.IsZero() {
+		if stream == nil {
+			s, _ := timeline.NewStream(nil)
+			return s
+		}
+		return stream
+	}
+	lastAv, ok := stream.LastAvailable()
+	if !ok {
+		return stream
+	}
+	endDT := timeline.NewDecisionTime(lastAv.Micros())
+	cur := stream.Cursor()
+	allKeep := true
+	for {
+		cf, ok := cur.NextAt(endDT)
+		if !ok {
+			break
+		}
+		if !IsDevFact(cf.Value(), cutoffDate) {
+			allKeep = false
+			break
+		}
+	}
+	if allKeep {
+		return stream
+	}
+	cur = stream.Cursor()
+	kept := make([]timeline.Fact, 0, stream.Len())
+	for {
+		cf, ok := cur.NextAt(endDT)
+		if !ok {
+			break
+		}
+		f := cf.Value()
+		if IsDevFact(f, cutoffDate) {
+			kept = append(kept, f)
+		}
+	}
+	out, err := timeline.NewStream(kept)
+	if err != nil {
+		s, _ := timeline.NewStream(nil)
+		return s
+	}
+	return out
+}
+
+func FilterHoldoutStream(stream *timeline.Stream, cutoffDate timeline.Date) *timeline.Stream {
+	if stream == nil || stream.Len() == 0 || cutoffDate.IsZero() {
+		if stream == nil {
+			s, _ := timeline.NewStream(nil)
+			return s
+		}
+		return stream
+	}
+	lastAv, ok := stream.LastAvailable()
+	if !ok {
+		return stream
+	}
+	endDT := timeline.NewDecisionTime(lastAv.Micros())
+	cur := stream.Cursor()
+	allKeep := true
+	for {
+		cf, ok := cur.NextAt(endDT)
+		if !ok {
+			break
+		}
+		if valid, _ := IsValidHoldoutFact(cf.Value(), cutoffDate); !valid {
+			allKeep = false
+			break
+		}
+	}
+	if allKeep {
+		return stream
+	}
+	cur = stream.Cursor()
+	kept := make([]timeline.Fact, 0, stream.Len())
+	for {
+		cf, ok := cur.NextAt(endDT)
+		if !ok {
+			break
+		}
+		f := cf.Value()
+		if valid, _ := IsValidHoldoutFact(f, cutoffDate); valid {
+			kept = append(kept, f)
+		}
+	}
+	out, err := timeline.NewStream(kept)
+	if err != nil {
+		s, _ := timeline.NewStream(nil)
+		return s
+	}
+	return out
+}
+
+func (c *RunConfig) AuthorizeHoldout(sess *HoldoutSession) {
+	if c == nil {
+		return
+	}
+	c.allowHoldout = true
+	c.holdoutSession = sess
+}
+
+func (c *RunConfig) SealHoldout() {
+	if c == nil {
+		return
+	}
+	c.allowHoldout = false
+	c.holdoutSession = nil
+}
+
+func (c RunConfig) HoldoutAuthorized() bool {
+	return c.allowHoldout && c.holdoutSession != nil && c.holdoutSession.minted && !c.holdoutSession.closed.Load()
 }
 
 func sideOrderRank(s ledger.Side) int {
@@ -141,16 +315,16 @@ func CompareOrderRequests(a, b execution.OrderRequest) int {
 }
 
 type RunConfig struct {
-	Mode            execution.Mode
-	InitialCash     fixed.Cash
-	Costs           instrument.CostSchedule
-	IdleCashRateBps fixed.Bps
-	FillDelayBars   int
-	HoldoutStart    timeline.Date
-	AllowHoldout    bool
-	UnlockToken     *HoldoutUnlockToken
-	HoldoutSession  *HoldoutSession
-	Accounting      ledger.LotAccounting
+	Mode              execution.Mode
+	InitialCash       fixed.Cash
+	Costs             instrument.CostSchedule
+	IdleCashRateBps   fixed.Bps
+	FillDelayBars     int
+	HoldoutStart      timeline.Date
+	StopAfterDecision timeline.DecisionTime
+	Accounting        ledger.LotAccounting
+	allowHoldout      bool
+	holdoutSession    *HoldoutSession
 }
 
 type EquityPoint struct {
@@ -427,7 +601,7 @@ func isKRXMarket(m instrument.Market) bool {
 }
 
 func isValidVerifiedCloseMark(bar pit.MarketBar) bool {
-	if !bar.VerifiedRaw || bar.IsDelisted || bar.RawClose.IsZero() {
+	if !bar.VerifiedRaw || bar.IsDelisted || bar.IsHalted || bar.RawClose.Ticks() <= 0 {
 		return false
 	}
 	if isKRXMarket(bar.Market) && !instrument.IsOnKRXTickGrid(bar.RawClose, bar.Market, bar.Date) {
@@ -502,32 +676,19 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 		return nil, ErrInvalidDelay
 	}
 	effectiveStream := stream
-	if cfg.AllowHoldout {
+	if cfg.allowHoldout {
 		if cfg.HoldoutStart.IsZero() {
 			return nil, ErrHoldoutSealed
 		}
-		if cfg.HoldoutSession != nil {
-			if cfg.HoldoutSession.preregSHA256 == "" || cfg.HoldoutSession.hypothesisID == "" {
-				return nil, ErrHoldoutSealed
-			}
-			if cfg.HoldoutSession.closed.Load() {
-				return nil, ErrHoldoutTokenUsed
-			}
-		} else if cfg.UnlockToken != nil {
-			if cfg.UnlockToken.PreregSHA256 == "" || cfg.UnlockToken.HypothesisID == "" {
-				return nil, ErrHoldoutSealed
-			}
-			sess, err := cfg.UnlockToken.OpenSession(cfg.UnlockToken.PreregSHA256, cfg.UnlockToken.HypothesisID)
-			if err != nil {
-				return nil, err
-			}
-			sess.Close()
-		} else {
+		if cfg.holdoutSession == nil || !cfg.holdoutSession.minted || cfg.holdoutSession.preregSHA256 == "" || cfg.holdoutSession.hypothesisID == "" {
 			return nil, ErrHoldoutSealed
 		}
-		effectiveStream = stream.FilterFrom(HoldoutCutoff(cfg.HoldoutStart))
+		if cfg.holdoutSession.closed.Load() {
+			return nil, ErrHoldoutTokenUsed
+		}
+		effectiveStream = FilterHoldoutStream(stream, cfg.HoldoutStart)
 	} else if !cfg.HoldoutStart.IsZero() {
-		effectiveStream = stream.FilterBefore(HoldoutCutoff(cfg.HoldoutStart))
+		effectiveStream = FilterDevStream(stream, cfg.HoldoutStart)
 	}
 
 	times := effectiveStream.DecisionTimes()
@@ -552,6 +713,47 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 	parentSym := make(map[string]string)
 	childrenByRoot := make(map[string][]string)
 	activeEpisodes := make(map[string]*symbolEpisode)
+	reparentEpisodeTree := func(childSym, targetParentSym string) error {
+		if childSym == "" || targetParentSym == "" {
+			return nil
+		}
+		cRoot := rootSym(parentSym, childSym)
+		pRoot := rootSym(parentSym, targetParentSym)
+		if cRoot == pRoot {
+			return nil
+		}
+		parentSym[cRoot] = pRoot
+		addChildSym(childrenByRoot, pRoot, cRoot)
+		for _, desc := range childrenByRoot[cRoot] {
+			parentSym[desc] = pRoot
+			addChildSym(childrenByRoot, pRoot, desc)
+		}
+		delete(childrenByRoot, cRoot)
+		if epChild := activeEpisodes[cRoot]; epChild != nil {
+			if epParent := activeEpisodes[pRoot]; epParent != nil {
+				var err error
+				epParent.netPnLTicks, err = fixed.CheckedAdd(epParent.netPnLTicks, epChild.netPnLTicks)
+				if err != nil {
+					return err
+				}
+				epParent.entryCostTicks, err = fixed.CheckedAdd(epParent.entryCostTicks, epChild.entryCostTicks)
+				if err != nil {
+					return err
+				}
+				if !epChild.entryDate.IsZero() && (epParent.entryDate.IsZero() || epChild.entryDate.Before(epParent.entryDate)) {
+					epParent.entryDate = epChild.entryDate
+				}
+				if epChild.exitDate.After(epParent.exitDate) {
+					epParent.exitDate = epChild.exitDate
+				}
+			} else {
+				epChild.symbol = pRoot
+				activeEpisodes[pRoot] = epChild
+			}
+			delete(activeEpisodes, cRoot)
+		}
+		return nil
+	}
 
 	var queued []pendingOrder
 	var stepFactsBuf []timeline.Causal[timeline.Fact]
@@ -561,10 +763,14 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 	pendingBySym := make(map[string]int)
 
 	cur := effectiveStream.Cursor()
-	var prevDate timeline.Date
+	var prevAcctDate timeline.Date
+	var lastCtxDate timeline.Date
 	missingBarLimit := max(MaxMissingBarSessions, cfg.FillDelayBars+4)
 
 	for _, dt := range times {
+		if cfg.StopAfterDecision.Micros() > 0 && dt.Micros() > cfg.StopAfterDecision.Micros() {
+			break
+		}
 		stepFactsBuf = stepFactsBuf[:0]
 		stepBars = stepBars[:0]
 		stepActions = stepActions[:0]
@@ -584,12 +790,6 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					latestBars[bar.Symbol] = bar
 					if bar.IsDelisted {
 						delistedSyms[bar.Symbol] = true
-					}
-					if isValidVerifiedCloseMark(bar) {
-						res.Marks[bar.Symbol] = bar.RawClose
-						res.VerifiedMarks[bar.Symbol] = true
-						directBarMark[bar.Symbol] = true
-						delete(res.ZeroBasisEntitlements, bar.Symbol)
 					}
 					if bar.Date.After(explicitDate) {
 						explicitDate = bar.Date
@@ -611,21 +811,39 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 			}
 		}
 
-		curDate := explicitDate
-		if curDate.IsZero() {
-			curDate = timeline.DateFromKSTMicros(dt.Micros())
-		}
-		if !prevDate.IsZero() && curDate.Before(prevDate) {
-			curDate = prevDate
+		ctxDate := explicitDate
+		if ctxDate.IsZero() {
+			ctxDate = timeline.DateFromKSTMicros(dt.Micros())
 		}
 
-		if !prevDate.IsZero() && curDate.After(prevDate) {
-			days := curDate.DaysSince(prevDate)
+		acctDate := prevAcctDate
+		if !explicitDate.IsZero() {
+			if acctDate.IsZero() || explicitDate.After(acctDate) {
+				acctDate = explicitDate
+			}
+		} else {
+			kstDay := timeline.DateFromKSTMicros(dt.Micros())
+			candAcct := kstDay
+			if dt.Micros() < kstDay.KSTMarketOpenMicros() {
+				candAcct = kstDay.AddDays(-1)
+			}
+			if acctDate.IsZero() {
+				if !cfg.HoldoutStart.IsZero() && cfg.allowHoldout && candAcct.Before(cfg.HoldoutStart) {
+					candAcct = cfg.HoldoutStart
+				}
+				acctDate = candAcct
+			} else if candAcct.After(acctDate) {
+				acctDate = candAcct
+			}
+		}
+
+		if !prevAcctDate.IsZero() && acctDate.After(prevAcctDate) {
+			days := acctDate.DaysSince(prevAcctDate)
 			if err := led.AccrueIdleCashInterest(cfg.IdleCashRateBps, days); err != nil {
 				return nil, err
 			}
 		}
-		if err := led.SettlePending(curDate); err != nil {
+		if err := led.SettlePending(acctDate); err != nil {
 			return nil, err
 		}
 
@@ -661,6 +879,20 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					}
 				}
 			case ledger.CorpSplit:
+				if act.Num != act.Den && act.Num > 0 && act.Den > 0 {
+					delete(res.VerifiedMarks, act.Symbol)
+					if oldMark, ok := res.Marks[act.Symbol]; ok && oldMark.Ticks() > 0 {
+						scaledTicks, err := fixed.MulDivTrunc(oldMark.Ticks(), act.Den, act.Num)
+						if err != nil {
+							return nil, err
+						}
+						scaledMark, err := fixed.NewPrice(scaledTicks)
+						if err != nil {
+							return nil, err
+						}
+						res.Marks[act.Symbol] = scaledMark
+					}
+				}
 				if hadSymbolPos {
 					deltaCash, err := fixed.CheckedSub(led.Cash.Ticks(), beforeCash.Ticks())
 					if err != nil {
@@ -676,10 +908,10 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 				}
 			case ledger.CorpRightsEntitlement:
 				if act.EntitlementSymbol != "" && act.Symbol != "" {
-					r := rootSym(parentSym, act.Symbol)
-					if activeEpisodes[act.EntitlementSymbol] == nil && parentSym[act.EntitlementSymbol] == "" && act.EntitlementSymbol != r {
-						parentSym[act.EntitlementSymbol] = r
-						addChildSym(childrenByRoot, r, act.EntitlementSymbol)
+					if hadSymbolPos {
+						if err := reparentEpisodeTree(act.EntitlementSymbol, act.Symbol); err != nil {
+							return nil, err
+						}
 					}
 					entitlementSpecs[act.EntitlementSymbol] = entitlementMarkSpec{
 						underlying: act.Symbol,
@@ -692,40 +924,25 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					if err != nil {
 						return nil, err
 					}
-					uRoot := rootSym(parentSym, act.Symbol)
-					if parentSym[act.EntitlementSymbol] == "" && act.EntitlementSymbol != uRoot {
-						if epEnt := activeEpisodes[act.EntitlementSymbol]; epEnt != nil {
-							if epUnder := activeEpisodes[uRoot]; epUnder != nil {
-								epUnder.netPnLTicks, err = fixed.CheckedAdd(epUnder.netPnLTicks, epEnt.netPnLTicks)
-								if err != nil {
-									return nil, err
-								}
-								epUnder.entryCostTicks, err = fixed.CheckedAdd(epUnder.entryCostTicks, epEnt.entryCostTicks)
-								if err != nil {
-									return nil, err
-								}
-								if epEnt.entryDate.Before(epUnder.entryDate) {
-									epUnder.entryDate = epEnt.entryDate
-								}
-							} else {
-								epEnt.symbol = uRoot
-								activeEpisodes[uRoot] = epEnt
-							}
-							delete(activeEpisodes, act.EntitlementSymbol)
-						}
-						parentSym[act.EntitlementSymbol] = uRoot
-						addChildSym(childrenByRoot, uRoot, act.EntitlementSymbol)
+					if err := reparentEpisodeTree(act.EntitlementSymbol, act.Symbol); err != nil {
+						return nil, err
 					}
-					r := rootSym(parentSym, act.EntitlementSymbol)
-					if ep := activeEpisodes[r]; ep != nil {
-						ep.netPnLTicks, err = fixed.CheckedSub(ep.netPnLTicks, outflow)
-						if err != nil {
-							return nil, err
+					r := rootSym(parentSym, act.Symbol)
+					ep := activeEpisodes[r]
+					if ep == nil {
+						ep = &symbolEpisode{
+							symbol:    r,
+							entryDate: ctxDate,
 						}
-						ep.entryCostTicks, err = fixed.CheckedAdd(ep.entryCostTicks, outflow)
-						if err != nil {
-							return nil, err
-						}
+						activeEpisodes[r] = ep
+					}
+					ep.netPnLTicks, err = fixed.CheckedSub(ep.netPnLTicks, outflow)
+					if err != nil {
+						return nil, err
+					}
+					ep.entryCostTicks, err = fixed.CheckedAdd(ep.entryCostTicks, outflow)
+					if err != nil {
+						return nil, err
 					}
 					if led.Positions[act.EntitlementSymbol] == nil {
 						delete(res.Marks, act.EntitlementSymbol)
@@ -749,11 +966,25 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 						}
 					}
 				}
-				if led.Positions[act.Symbol] == nil {
-					delete(res.Marks, act.Symbol)
-					delete(res.VerifiedMarks, act.Symbol)
-					delete(res.ZeroBasisEntitlements, act.Symbol)
-					delete(directBarMark, act.Symbol)
+				delete(res.Marks, act.Symbol)
+				delete(res.VerifiedMarks, act.Symbol)
+				delete(res.ZeroBasisEntitlements, act.Symbol)
+				delete(directBarMark, act.Symbol)
+			}
+		}
+
+		for _, bar := range stepBars {
+			if !delistedSyms[bar.Symbol] && isValidVerifiedCloseMark(bar) {
+				res.Marks[bar.Symbol] = bar.RawClose
+				res.VerifiedMarks[bar.Symbol] = true
+				directBarMark[bar.Symbol] = true
+				delete(res.ZeroBasisEntitlements, bar.Symbol)
+			} else {
+				delete(res.VerifiedMarks, bar.Symbol)
+				if bar.RawClose.Ticks() > 0 && (!delistedSyms[bar.Symbol] || led.Positions[bar.Symbol] != nil) {
+					res.Marks[bar.Symbol] = bar.RawClose
+					directBarMark[bar.Symbol] = true
+					delete(res.ZeroBasisEntitlements, bar.Symbol)
 				}
 			}
 		}
@@ -788,6 +1019,8 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 						delete(res.VerifiedMarks, entSym)
 					}
 					delete(res.ZeroBasisEntitlements, entSym)
+				} else {
+					delete(res.VerifiedMarks, entSym)
 				}
 			}
 		}
@@ -801,7 +1034,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 			for _, po := range queued {
 				bar, hasBar := barBySym[po.req.Symbol]
 				if delistedSyms[po.req.Symbol] {
-					rejDate := curDate
+					rejDate := ctxDate
 					if hasBar {
 						rejDate = bar.Date
 					}
@@ -818,18 +1051,18 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 				if !hasBar {
 					hasEligibleSessionBar := false
 					for _, sb := range stepBars {
-						if BarOpenMicros(sb) >= po.submittedAt.Micros() {
+						if BarOpenMicros(sb) > po.submittedAt.Micros() {
 							hasEligibleSessionBar = true
 							break
 						}
 					}
-					if hasEligibleSessionBar && curDate.After(po.lastCheckedBarDate) {
-						po.lastCheckedBarDate = curDate
+					if hasEligibleSessionBar && ctxDate.After(po.lastCheckedBarDate) {
+						po.lastCheckedBarDate = ctxDate
 						po.missingBarSessions++
 						if po.missingBarSessions >= missingBarLimit {
 							res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
 								DecisionTime:  dt,
-								Date:          curDate,
+								Date:          ctxDate,
 								ClientOrderID: po.req.ClientOrderID,
 								Symbol:        po.req.Symbol,
 								Side:          po.req.Side,
@@ -841,7 +1074,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					nextQueued = append(nextQueued, po)
 					continue
 				}
-				if BarOpenMicros(bar) < po.submittedAt.Micros() {
+				if BarOpenMicros(bar) <= po.submittedAt.Micros() {
 					nextQueued = append(nextQueued, po)
 					continue
 				}
@@ -1014,19 +1247,19 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 				if err != nil {
 					return nil, err
 				}
-				tax, _ := fixed.NewNotional(0)
-				if !isBuy {
-					tax, err = notional.FeeCeil(cfg.Costs.SellTaxBpsForMarket(bar.Market, bar.Date))
-					if err != nil {
-						return nil, err
-					}
-				}
 				settleDate := bar.Date
 				if !isBuy {
 					if bar.Market == instrument.MarketUS {
 						settleDate = instrument.AddNYSETradingDays(bar.Date, 1)
 					} else {
 						settleDate = instrument.AddKRXTradingDays(bar.Date, 2)
+					}
+				}
+				tax, _ := fixed.NewNotional(0)
+				if !isBuy {
+					tax, err = notional.FeeCeil(cfg.Costs.SellTaxBpsForMarket(bar.Market, settleDate))
+					if err != nil {
+						return nil, err
 					}
 				}
 				ev := ledger.FillEvent{
@@ -1118,13 +1351,18 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					}
 					res.TradePnLs = append(res.TradePnLs, TradePnL{
 						EntryDate: ep.entryDate,
-						ExitDate:  curDate,
+						ExitDate:  ctxDate,
 						Symbol:    r,
 						NetPnL:    fixed.NewCash(ep.netPnLTicks),
 						EntryCost: entryCost,
 						Closed:    true,
 					})
 					delete(activeEpisodes, r)
+					for _, ch := range childrenByRoot[r] {
+						delete(parentSym, ch)
+					}
+					delete(parentSym, r)
+					delete(childrenByRoot, r)
 				}
 			}
 		}
@@ -1136,7 +1374,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 
 		ctx := CausalContext{
 			decision:     dt,
-			date:         curDate,
+			date:         ctxDate,
 			stream:       effectiveStream,
 			stepFacts:    stepFactsBuf,
 			led:          led,
@@ -1162,7 +1400,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 				if reason := validateOrderSubmission(ord, seenOrderIDs, delistedSyms, latestBars); reason != "" {
 					res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
 						DecisionTime:  dt,
-						Date:          curDate,
+						Date:          ctxDate,
 						ClientOrderID: ord.ClientOrderID,
 						Symbol:        ord.Symbol,
 						Side:          ord.Side,
@@ -1173,7 +1411,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 				queued = append(queued, pendingOrder{
 					req:           ord,
 					submittedAt:   dt,
-					submittedDate: curDate,
+					submittedDate: ctxDate,
 					barsRemaining: cfg.FillDelayBars,
 				})
 			}
@@ -1192,13 +1430,14 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 			return nil, err
 		}
 		res.EquityCurve = append(res.EquityCurve, EquityPoint{
-			Date:         curDate,
+			Date:         acctDate,
 			DecisionTime: dt,
 			Equity:       eq,
 			Cash:         led.Cash,
 			PendingCash:  pend,
 		})
-		prevDate = curDate
+		prevAcctDate = acctDate
+		lastCtxDate = ctxDate
 	}
 
 	if len(activeEpisodes) > 0 {
@@ -1223,7 +1462,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 			}
 			res.TradePnLs = append(res.TradePnLs, TradePnL{
 				EntryDate: ep.entryDate,
-				ExitDate:  prevDate,
+				ExitDate:  lastCtxDate,
 				Symbol:    r,
 				NetPnL:    fixed.NewCash(netTicks),
 				EntryCost: entryCost,

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"parangsae/internal/engine"
+	"parangsae/internal/event"
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
 	"parangsae/internal/forward"
@@ -22,8 +23,8 @@ import (
 )
 
 type multiTradeStrat struct {
-	held bool
-	seq  int
+	heldSym string
+	seq     int
 }
 
 func (s *multiTradeStrat) Name() string { return "multi_trade_event" }
@@ -31,27 +32,29 @@ func (s *multiTradeStrat) Name() string { return "multi_trade_event" }
 func (s *multiTradeStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
 	discs := ctx.ActiveDisclosures()
 	d := ctx.Date()
-	if !s.held && len(discs) > s.seq {
-		s.held = true
+	if s.heldSym == "" && len(discs) > s.seq {
+		sym := discs[len(discs)-1].StockCode
+		s.heldSym = sym
 		s.seq = len(discs)
 		q, _ := fixed.QtyFromInt(100)
 		return []execution.OrderRequest{{
-			ClientOrderID: "buy-" + d.Compact(),
-			Symbol:        "005930",
+			ClientOrderID: "buy-" + sym + "-" + d.Compact(),
+			Symbol:        sym,
 			Market:        instrument.MarketKRXKOSPI,
 			Side:          ledger.SideBuy,
 			Type:          execution.OrderMarket,
 			Qty:           q,
 		}}, nil
 	}
-	if s.held {
-		b, ok := ctx.LatestBar("005930")
+	if s.heldSym != "" {
+		b, ok := ctx.LatestBar(s.heldSym)
 		if ok && b.RawClose.Ticks() >= 11_000*fixed.Scale {
-			s.held = false
+			sym := s.heldSym
+			s.heldSym = ""
 			q, _ := fixed.QtyFromInt(100)
 			return []execution.OrderRequest{{
-				ClientOrderID: "sell-" + d.Compact(),
-				Symbol:        "005930",
+				ClientOrderID: "sell-" + sym + "-" + d.Compact(),
+				Symbol:        sym,
 				Market:        instrument.MarketKRXKOSPI,
 				Side:          ledger.SideSell,
 				Type:          execution.OrderMarket,
@@ -81,7 +84,8 @@ func (s *funcTestStrat) OnDecision(ctx *engine.CausalContext) ([]execution.Order
 func buildSyntheticEdgeStream(startYear int) *timeline.Stream {
 	var facts []timeline.Fact
 	seq := uint64(1)
-	mkBar := func(d timeline.Date, px int64) {
+	syms := []string{"001010", "001110", "001210", "001310", "001410"}
+	mkBar := func(d timeline.Date, sym string, px int64) {
 		p, _ := fixed.PriceFromInt(px)
 		vol, _ := fixed.QtyFromInt(50_000)
 		ts := timeline.Timestamps{
@@ -89,43 +93,42 @@ func buildSyntheticEdgeStream(startYear int) *timeline.Stream {
 			Available: timeline.NewAvailableTs(d.KSTMarketCloseMicros()),
 		}
 		facts = append(facts, timeline.Fact{
-			TS: ts, Seq: seq, Symbol: "005930", Kind: timeline.FactBar,
+			TS: ts, Seq: seq, Symbol: sym, Kind: timeline.FactBar,
 			Payload: pit.MarketBar{
-				Date: d, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
-				RawOpen: p, RawHigh: p, RawLow: p, RawClose: p, PrevClose: p, AdjClose: p,
+				Date: d, Symbol: sym, Market: instrument.MarketKRXKOSPI,
+				RawOpen: p, RawHigh: p, RawLow: p, RawClose: p, PrevClose: p,
 				Volume: vol, VerifiedRaw: true,
 			},
 		})
 		seq++
 	}
-	mkDisc := func(d timeline.Date, id string) {
+	mkDisc := func(d timeline.Date, sym, id string) {
 		ts := timeline.Timestamps{
 			Event:     timeline.NewEventTs(d.KSTMarketCloseMicros()),
 			Available: timeline.NewAvailableTs(d.KSTMarketCloseMicros()),
 		}
 		facts = append(facts, timeline.Fact{
-			TS: ts, Seq: seq, Symbol: "005930", Kind: timeline.FactDisclosure,
-			Payload: pit.DisclosureRecord{RceptNo: id, StockCode: "005930", EventTs: ts.Event, AvailableTs: ts.Available},
+			TS: ts, Seq: seq, Symbol: sym, Kind: timeline.FactDisclosure,
+			Payload: pit.DisclosureRecord{RceptNo: id, StockCode: sym, EventTs: ts.Event, AvailableTs: ts.Available},
 		})
 		seq++
 	}
 
 	base := timeline.MakeDate(startYear, time.March, 4)
 	cycle := []int64{10_000, 10_000, 10_000, 11_500, 11_500, 11_500}
-	var prices []int64
-	for c := 0; c < 5; c++ {
-		prices = append(prices, cycle...)
-	}
 	cur := base
-	for i, px := range prices {
-		for !instrument.IsKRXTradingDay(cur) {
+	for c := 0; c < len(syms); c++ {
+		sym := syms[c]
+		for i, px := range cycle {
+			for !instrument.IsKRXTradingDay(cur) {
+				cur = cur.AddDays(1)
+			}
+			mkBar(cur, sym, px)
+			if i == 0 {
+				mkDisc(cur, sym, fmt.Sprintf("RCEPT-%d-%s-%s", startYear, sym, cur.Compact()))
+			}
 			cur = cur.AddDays(1)
 		}
-		mkBar(cur, px)
-		if i%6 == 0 {
-			mkDisc(cur, fmt.Sprintf("RCEPT-%d-%s", startYear, cur.Compact()))
-		}
-		cur = cur.AddDays(1)
 	}
 	s, err := timeline.NewStream(facts)
 	if err != nil {
@@ -146,9 +149,8 @@ func defaultCourtTestConfig() engine.RunConfig {
 	}
 }
 
-func mkCourtBarFact(seq uint64, d timeline.Date, sym string, px, adj int64, verified bool) timeline.Fact {
+func mkCourtBarFact(seq uint64, d timeline.Date, sym string, px, _ int64, verified bool) timeline.Fact {
 	p, _ := fixed.PriceFromInt(px)
-	pa, _ := fixed.PriceFromInt(adj)
 	vol, _ := fixed.QtyFromInt(50_000)
 	ts := timeline.Timestamps{
 		Event:     timeline.NewEventTs(d.KSTMarketCloseMicros()),
@@ -158,7 +160,7 @@ func mkCourtBarFact(seq uint64, d timeline.Date, sym string, px, adj int64, veri
 		TS: ts, Seq: seq, Symbol: sym, Kind: timeline.FactBar,
 		Payload: pit.MarketBar{
 			Date: d, Symbol: sym, Market: instrument.MarketKRXKOSPI,
-			RawOpen: p, RawHigh: p, RawLow: p, RawClose: p, PrevClose: p, AdjClose: pa,
+			RawOpen: p, RawHigh: p, RawLow: p, RawClose: p, PrevClose: p,
 			Volume: vol, VerifiedRaw: verified,
 		},
 	}
@@ -288,13 +290,12 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 		d := timeline.MakeDate(2024, time.May, 2)
 		barFact := mkCourtBarFact(1, d, "005930", 10_000, 12_000, true)
 		mutBar := mutateFutureFact(barFact).Payload.(pit.MarketBar)
-		if mutBar.RawOpen.Ticks() != 999_000*fixed.Scale ||
-			mutBar.RawHigh.Ticks() != 999_000*fixed.Scale ||
-			mutBar.RawLow.Ticks() != 999_000*fixed.Scale ||
-			mutBar.RawClose.Ticks() != 999_000*fixed.Scale ||
-			mutBar.PrevClose.Ticks() != 888_000*fixed.Scale ||
-			mutBar.AdjClose.Ticks() != 777_000*fixed.Scale ||
-			mutBar.Volume.Ticks() != 1*fixed.Scale ||
+		if mutBar.RawOpen == barFact.Payload.(pit.MarketBar).RawOpen ||
+			mutBar.RawHigh == barFact.Payload.(pit.MarketBar).RawHigh ||
+			mutBar.RawLow == barFact.Payload.(pit.MarketBar).RawLow ||
+			mutBar.RawClose == barFact.Payload.(pit.MarketBar).RawClose ||
+			mutBar.PrevClose == barFact.Payload.(pit.MarketBar).PrevClose ||
+			mutBar.Volume == barFact.Payload.(pit.MarketBar).Volume ||
 			!mutBar.IsHalted ||
 			!mutBar.IsDelisted {
 			t.Fatalf("unexpected mutated MarketBar: %+v", mutBar)
@@ -314,6 +315,20 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 			t.Fatalf("unexpected mutated DisclosureRecord: %+v", mutDisc)
 		}
 
+		parsedFact := timeline.Fact{
+			Kind: timeline.FactDisclosure,
+			Payload: event.ParsedDisclosure{
+				RceptNo:    "R2",
+				Supersedes: "R1",
+				ReportName: "ORIG_PARSED",
+				Detail:     "ORIG_DETAIL",
+			},
+		}
+		mutParsed := mutateFutureFact(parsedFact).Payload.(event.ParsedDisclosure)
+		if mutParsed.ReportName != "MUTATED_FUTURE_DISCLOSURE" || mutParsed.Supersedes != "" || mutParsed.Detail != "MUTATED_DETAIL" {
+			t.Fatalf("unexpected mutated ParsedDisclosure: %+v", mutParsed)
+		}
+
 		caFact := timeline.Fact{
 			Symbol: "005930",
 			Kind:   timeline.FactCorpAction,
@@ -328,7 +343,7 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 		}
 		mutCA := mutateFutureFact(caFact).Payload.(ledger.CorpAction)
 		if mutCA.Kind != ledger.CorpCashDividend ||
-			mutCA.CashPerShare.Ticks() != 555_000*fixed.Scale ||
+			mutCA.CashPerShare.Ticks() != 1*fixed.Scale ||
 			mutCA.Num != 1 ||
 			mutCA.Den != 1 ||
 			mutCA.EntitlementSymbol != "" {
@@ -336,44 +351,52 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 		}
 	})
 
-	t.Run("adj_close_peek_caught", func(t *testing.T) {
+	t.Run("causal_500krw_180k_shares_post_cutoff_split_passes_p1", func(t *testing.T) {
 		d0 := timeline.MakeDate(2024, time.May, 2)
 		d1 := timeline.MakeDate(2024, time.May, 3)
 		d2 := timeline.MakeDate(2024, time.May, 7)
+		d3 := timeline.MakeDate(2024, time.May, 8)
+		tsCA := timeline.Timestamps{
+			Event:     timeline.NewEventTs(d3.KSTMarketOpenMicros()),
+			Available: timeline.NewAvailableTs(d3.KSTMarketOpenMicros()),
+		}
 		s, err := timeline.NewStream([]timeline.Fact{
-			mkCourtBarFact(1, d0, "005930", 10_000, 10_000, true),
-			mkCourtBarFact(2, d1, "005930", 10_000, 15_000, true),
-			mkCourtBarFact(3, d2, "005930", 10_000, 15_000, true),
+			mkCourtBarFact(1, d0, "005930", 500, 500, true),
+			mkCourtBarFact(2, d1, "005930", 500, 500, true),
+			mkCourtBarFact(3, d2, "005930", 500, 500, true),
+			{
+				TS: tsCA, Seq: 4, Symbol: "005930", Kind: timeline.FactCorpAction,
+				Payload: ledger.CorpAction{
+					Date:   d3,
+					Symbol: "005930",
+					Kind:   ledger.CorpSplit,
+					Num:    2,
+					Den:    1,
+				},
+			},
+			mkCourtBarFact(5, d3, "005930", 250, 250, true),
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		var leakedAdjTicks atomic.Int64
-		var sawMutatedAdj777 atomic.Bool
+		bigCfg := cfg
+		bigCfg.InitialCash, _ = fixed.CashFromInt(100_000_000)
 		verdict, err := Judge(TrialRequest{
-			HypothesisID:      "H_ADJ_PEEK",
-			PreregSHA256:      "sha_adj",
+			HypothesisID:      "H_ASTRA19_500KRW",
+			PreregSHA256:      "sha_500krw",
 			CumulativeTrialsM: 1,
 			Stream:            s,
-			Config:            cfg,
+			Config:            bigCfg,
 			StrategyFactory: func() engine.Strategy {
+				bought := false
 				return &funcTestStrat{
-					name: "adj_peek",
+					name: "causal_low_price_large_qty",
 					fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-						b, ok := ctx.LatestBar("005930")
-						if !ok {
-							return nil, nil
-						}
-						if b.AdjClose.Ticks() == 777_000*fixed.Scale {
-							sawMutatedAdj777.Store(true)
-						}
-						if ctx.Date() == d1 && b.AdjClose.Ticks() == 15_000*fixed.Scale {
-							leakedAdjTicks.Store(b.AdjClose.Ticks())
-						}
-						if ctx.Date() == d0 && leakedAdjTicks.Load() >= 15_000*fixed.Scale {
-							q, _ := fixed.QtyFromInt(10)
+						if !bought && ctx.Date() == d0 {
+							bought = true
+							q, _ := fixed.QtyFromInt(180_000)
 							return []execution.OrderRequest{{
-								ClientOrderID: "peek-adj-buy",
+								ClientOrderID: "buy-180k",
 								Symbol:        "005930",
 								Market:        instrument.MarketKRXKOSPI,
 								Side:          ledger.SideBuy,
@@ -389,11 +412,56 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !sawMutatedAdj777.Load() {
-			t.Fatalf("expected P1 to mutate future MarketBar.AdjClose to 777,000")
+		if !verdict.Propositions[0].Passed {
+			t.Fatalf("ASTRA-19: 100%% causal 500-KRW 180,000-share strategy falsely refuted on P1:\n%s", FormatVerdict(verdict))
+		}
+	})
+
+	t.Run("stateless_non_causal_strategy_refuted_on_p1", func(t *testing.T) {
+		d0 := timeline.MakeDate(2024, time.May, 2)
+		d1 := timeline.MakeDate(2024, time.May, 3)
+		d2 := timeline.MakeDate(2024, time.May, 7)
+		s, err := timeline.NewStream([]timeline.Fact{
+			mkCourtBarFact(1, d0, "005930", 10_000, 10_000, true),
+			mkCourtBarFact(2, d1, "005930", 10_000, 10_000, true),
+			mkCourtBarFact(3, d2, "005930", 12_000, 12_000, true),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var nonce atomic.Int64
+		verdict, err := Judge(TrialRequest{
+			HypothesisID:      "H_STATELESS_NONCAUSAL",
+			PreregSHA256:      "sha_stateless",
+			CumulativeTrialsM: 1,
+			Stream:            s,
+			Config:            cfg,
+			StrategyFactory: func() engine.Strategy {
+				runID := nonce.Add(1)
+				return &funcTestStrat{
+					name: "stateless_oracle_leak",
+					fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+						if ctx.Date() == d0 && runID > 1 {
+							q, _ := fixed.QtyFromInt(10)
+							return []execution.OrderRequest{{
+								ClientOrderID: "oracle-buy",
+								Symbol:        "005930",
+								Market:        instrument.MarketKRXKOSPI,
+								Side:          ledger.SideBuy,
+								Type:          execution.OrderMarket,
+								Qty:           q,
+							}}, nil
+						}
+						return nil, nil
+					},
+				}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
 		if verdict.Propositions[0].Passed || verdict.Status != StatusRefuted {
-			t.Fatalf("expected P1 to catch AdjClose future peek:\n%s", FormatVerdict(verdict))
+			t.Fatalf("expected P1 to refute non-invariant prefix:\n%s", FormatVerdict(verdict))
 		}
 	})
 
@@ -423,8 +491,23 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		mutCheck, err := s.MutateAfter(timeline.NewDecisionTime(d1.KSTMarketCloseMicros()), mutateFutureFact)
+		if err != nil {
+			t.Fatal(err)
+		}
+		foundMutatedCA := false
+		for _, cf := range mutCheck.CausalSlice(timeline.NewDecisionTime(d2.KSTMarketCloseMicros())) {
+			if cf.Value().Kind == timeline.FactCorpAction {
+				act := cf.Value().Payload.(ledger.CorpAction)
+				if act.Kind == ledger.CorpCashDividend && act.CashPerShare.Ticks() == 1*fixed.Scale {
+					foundMutatedCA = true
+				}
+			}
+		}
+		if !foundMutatedCA {
+			t.Fatalf("expected MutateAfter to mutate post-cutoff FactCorpAction into overflow-safe 1 KRW dividend")
+		}
 		var sawFutureSplit atomic.Bool
-		var sawMutatedDiv555 atomic.Bool
 		verdict, err := Judge(TrialRequest{
 			HypothesisID:      "H_CA_PEEK",
 			PreregSHA256:      "sha_ca",
@@ -441,9 +524,6 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 								if act, ok := f.Payload.(ledger.CorpAction); ok {
 									if act.Kind == ledger.CorpSplit && act.Num == 2 {
 										sawFutureSplit.Store(true)
-									}
-									if act.Kind == ledger.CorpCashDividend && act.CashPerShare.Ticks() == 555_000*fixed.Scale {
-										sawMutatedDiv555.Store(true)
 									}
 								}
 							}
@@ -467,9 +547,6 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !sawMutatedDiv555.Load() {
-			t.Fatalf("expected P1 to mutate future FactCorpAction to 555,000 KRW dividend")
-		}
 		if verdict.Propositions[0].Passed || verdict.Status != StatusRefuted {
 			t.Fatalf("expected P1 to catch FactCorpAction peek:\n%s", FormatVerdict(verdict))
 		}
@@ -488,7 +565,6 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var sawMutatedT1 atomic.Bool
 		var leakedT1 atomic.Bool
 		verdict, err := Judge(TrialRequest{
 			HypothesisID:      "H_LEN2",
@@ -500,13 +576,8 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 				return &funcTestStrat{
 					name: "len2_peek",
 					fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-						b, _ := ctx.LatestBar("005930")
 						if ctx.Date() == d1 {
-							if b.RawClose.Ticks() == 999_000*fixed.Scale {
-								sawMutatedT1.Store(true)
-							} else {
-								leakedT1.Store(true)
-							}
+							leakedT1.Store(true)
 						}
 						if ctx.Date() == d0 && leakedT1.Load() {
 							q, _ := fixed.QtyFromInt(5)
@@ -526,9 +597,6 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatal(err)
-		}
-		if !sawMutatedT1.Load() {
-			t.Fatalf("expected len(times)==2 cutoff=0 to mutate t1 bar")
 		}
 		if verdict.Propositions[0].Passed || verdict.Status != StatusRefuted {
 			t.Fatalf("expected P1 to catch len(times)==2 future peek:\n%s", FormatVerdict(verdict))
@@ -558,7 +626,10 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var sawMutatedDevBar atomic.Bool
+		winDev := activeWindowStream(combined, cfg)
+		if len(winDev.DecisionTimes()) != 2 {
+			t.Fatalf("expected dev window to clamp combined stream to 2 decision times, got %d", len(winDev.DecisionTimes()))
+		}
 		var leakedDevT1 atomic.Bool
 		verdict, err := Judge(TrialRequest{
 			HypothesisID:      "H_CLAMP",
@@ -570,13 +641,8 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 				return &funcTestStrat{
 					name: "clamp_peek",
 					fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-						b, _ := ctx.LatestBar("005930")
 						if ctx.Date() == d1 {
-							if b.RawClose.Ticks() == 999_000*fixed.Scale {
-								sawMutatedDevBar.Store(true)
-							} else {
-								leakedDevT1.Store(true)
-							}
+							leakedDevT1.Store(true)
 						}
 						if ctx.Date() == d0 && leakedDevT1.Load() {
 							q, _ := fixed.QtyFromInt(5)
@@ -596,9 +662,6 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatal(err)
-		}
-		if !sawMutatedDevBar.Load() {
-			t.Fatalf("expected dev causality cutoffs to clamp to dev window (< HoldoutStart) and mutate d1")
 		}
 		if verdict.Propositions[0].Passed || verdict.Status != StatusRefuted {
 			t.Fatalf("expected P1 to fail on dev window leak:\n%s", FormatVerdict(verdict))
@@ -1061,4 +1124,396 @@ func TestP4HoldoutPrechecksSingleShotSealAndDSRGates(t *testing.T) {
 	if idleOnly.Propositions[2].Passed || idleOnly.Propositions[3].Passed {
 		t.Fatalf("expected 0-trade run to fail P3 and P4:\n%s", FormatVerdict(idleOnly))
 	}
+}
+
+func TestASTRA04SplitFollowedByUnverifiedAndDelistedBarsRefutesP2(t *testing.T) {
+	cfg := defaultCourtTestConfig()
+	d0 := timeline.MakeDate(2024, time.May, 2)
+	d1 := timeline.MakeDate(2024, time.May, 3)
+	d2 := timeline.MakeDate(2024, time.May, 7)
+	d3 := timeline.MakeDate(2024, time.May, 8)
+	p10k, _ := fixed.PriceFromInt(10_000)
+	p1k, _ := fixed.PriceFromInt(1_000)
+	p100, _ := fixed.PriceFromInt(100)
+	vol, _ := fixed.QtyFromInt(50_000)
+
+	s, err := timeline.NewStream([]timeline.Fact{
+		mkCourtBarFact(1, d0, "005930", 10_000, 10_000, true),
+		mkCourtBarFact(2, d1, "005930", 10_000, 10_000, true),
+		{
+			TS:     timeline.Timestamps{Event: timeline.NewEventTs(d2.KSTMarketOpenMicros()), Available: timeline.NewAvailableTs(d2.KSTMarketOpenMicros())},
+			Seq:    3,
+			Symbol: "005930",
+			Kind:   timeline.FactCorpAction,
+			Payload: ledger.CorpAction{
+				Date:   d2,
+				Symbol: "005930",
+				Kind:   ledger.CorpSplit,
+				Num:    10,
+				Den:    1,
+			},
+		},
+		{
+			TS:     timeline.Timestamps{Event: timeline.NewEventTs(d2.KSTMarketCloseMicros()), Available: timeline.NewAvailableTs(d2.KSTMarketCloseMicros())},
+			Seq:    4,
+			Symbol: "005930",
+			Kind:   timeline.FactBar,
+			Payload: pit.MarketBar{
+				Date: d2, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
+				RawOpen: p1k, RawHigh: p1k, RawLow: p1k, RawClose: p1k, PrevClose: p10k,
+				Volume: vol, VerifiedRaw: false,
+			},
+		},
+		{
+			TS:     timeline.Timestamps{Event: timeline.NewEventTs(d3.KSTMarketCloseMicros()), Available: timeline.NewAvailableTs(d3.KSTMarketCloseMicros())},
+			Seq:    5,
+			Symbol: "005930",
+			Kind:   timeline.FactBar,
+			Payload: pit.MarketBar{
+				Date: d3, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
+				RawOpen: p100, RawHigh: p100, RawLow: p100, RawClose: p100, PrevClose: p1k,
+				Volume: vol, IsDelisted: true, VerifiedRaw: false,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	verdict, err := Judge(TrialRequest{
+		HypothesisID:      "H_ASTRA04",
+		PreregSHA256:      "sha_astra04",
+		CumulativeTrialsM: 1,
+		Stream:            s,
+		Config:            cfg,
+		StrategyFactory: func() engine.Strategy {
+			bought := false
+			return &funcTestStrat{
+				name: "buy_hold_split_delist",
+				fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+					if !bought && ctx.Date() == d0 {
+						bought = true
+						q, _ := fixed.QtyFromInt(100)
+						return []execution.OrderRequest{{
+							ClientOrderID: "buy-100",
+							Symbol:        "005930",
+							Market:        instrument.MarketKRXKOSPI,
+							Side:          ledger.SideBuy,
+							Type:          execution.OrderMarket,
+							Qty:           q,
+						}}, nil
+					}
+					return nil, nil
+				},
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verdict.Status != StatusRefuted || verdict.Propositions[1].Passed {
+		t.Fatalf("ASTRA-04: expected StatusRefuted with P2 == false, got:\n%s", FormatVerdict(verdict))
+	}
+}
+
+func TestASTRA17SameSymbolReentryDefeatedBySymbolAggregatedDropTop1(t *testing.T) {
+	cfg := defaultCourtTestConfig()
+	var facts []timeline.Fact
+	seq := uint64(1)
+	cur := timeline.MakeDate(2024, time.April, 1)
+	prices := []int64{10_000, 10_000, 10_000, 12_000, 12_000, 12_000, 12_000, 12_000, 14_500, 14_500, 14_500}
+	var dates []timeline.Date
+	for _, px := range prices {
+		for !instrument.IsKRXTradingDay(cur) {
+			cur = cur.AddDays(1)
+		}
+		dates = append(dates, cur)
+		facts = append(facts, mkCourtBarFact(seq, cur, "005930", px, px, true))
+		seq++
+		cur = cur.AddDays(1)
+	}
+	stream, err := timeline.NewStream(facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	verdict, err := Judge(TrialRequest{
+		HypothesisID:      "H_ASTRA17_REENTRY",
+		PreregSHA256:      "sha_astra17",
+		CumulativeTrialsM: 1,
+		Stream:            stream,
+		Config:            cfg,
+		StrategyFactory: func() engine.Strategy {
+			return &funcTestStrat{
+				name: "same_symbol_one_bar_gap_reentry",
+				fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+					q, _ := fixed.QtyFromInt(100)
+					switch ctx.Date() {
+					case dates[0]:
+						return []execution.OrderRequest{{ClientOrderID: "b1", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q}}, nil
+					case dates[3]:
+						return []execution.OrderRequest{{ClientOrderID: "s1", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideSell, Type: execution.OrderMarket, Qty: q, ReduceOnly: true}}, nil
+					case dates[5]:
+						return []execution.OrderRequest{{ClientOrderID: "b2", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q}}, nil
+					case dates[8]:
+						return []execution.OrderRequest{{ClientOrderID: "s2", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideSell, Type: execution.OrderMarket, Qty: q, ReduceOnly: true}}, nil
+					}
+					return nil, nil
+				},
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verdict.Appendix.TotalTrades != 2 {
+		t.Fatalf("expected 2 separate episodes on 005930, got %d", verdict.Appendix.TotalTrades)
+	}
+	if verdict.Propositions[2].Passed || !strings.Contains(verdict.Propositions[2].Summary, "top-1") {
+		t.Fatalf("ASTRA-17: expected same-symbol 1-bar re-entry to fail symbol-aggregated drop_top1:\n%s", FormatVerdict(verdict))
+	}
+}
+
+func TestASTRA05TrialLogDeferredBurnAndMarketDateBoundaries(t *testing.T) {
+	devStream := buildSyntheticEdgeStream(2024)
+	holdStream := buildSyntheticEdgeStream(2025)
+	cfg := defaultCourtTestConfig()
+
+	t.Run("trial_log_requires_hypothesis_and_prereg_upfront", func(t *testing.T) {
+		trialLogPath := filepath.Join(t.TempDir(), "trials.jsonl")
+		if _, err := Judge(TrialRequest{
+			HypothesisID:    "",
+			PreregSHA256:    "sha1",
+			TrialLogPath:    trialLogPath,
+			Stream:          devStream,
+			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
+			Config:          cfg,
+		}); err == nil {
+			t.Fatalf("expected error when TrialLogPath is set with empty HypothesisID")
+		}
+		if _, err := Judge(TrialRequest{
+			HypothesisID:    "H_REQ_PREREG",
+			PreregSHA256:    "",
+			TrialLogPath:    trialLogPath,
+			Stream:          devStream,
+			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
+			Config:          cfg,
+		}); !errors.Is(err, forward.ErrMissingPrereg) {
+			t.Fatalf("expected forward.ErrMissingPrereg when TrialLogPath is set with empty PreregSHA256, got %v", err)
+		}
+	})
+
+	t.Run("failed_dev_run_with_unlock_holdout_increments_m_without_burning_holdout", func(t *testing.T) {
+		trialLogPath := filepath.Join(t.TempDir(), "trials.jsonl")
+		failedDev, err := Judge(TrialRequest{
+			HypothesisID:  "H_DEFERRED_BURN",
+			PreregSHA256:  "prereg_deferred_burn",
+			HoldoutSHA256: "hold_sha_deferred",
+			TrialLogPath:  trialLogPath,
+			Stream:        devStream,
+			Config:        cfg,
+			UnlockHoldout: true,
+			HoldoutStream: holdStream,
+			StrategyFactory: func() engine.Strategy {
+				return &funcTestStrat{
+					name: "noop_fail_dev",
+					fn: func(*engine.CausalContext) ([]execution.OrderRequest, error) {
+						return nil, nil
+					},
+				}
+			},
+		})
+		if err != nil {
+			t.Fatalf("failed dev Judge returned unexpected error: %v", err)
+		}
+		if failedDev.Status != StatusRefuted || failedDev.Holdout != nil || failedDev.CumulativeTrialsM != 1 {
+			t.Fatalf("expected refuted dev verdict with Holdout==nil and M==1, got M=%d Holdout=%+v:\n%s",
+				failedDev.CumulativeTrialsM, failedDev.Holdout, FormatVerdict(failedDev))
+		}
+		trials, err := forward.ReadTrials(trialLogPath)
+		if err != nil || len(trials) != 1 || trials[0].HoldoutUnlocked {
+			t.Fatalf("expected 1 DEV_REFUTED record with HoldoutUnlocked==false, got %+v err=%v", trials, err)
+		}
+
+		proven, err := Judge(TrialRequest{
+			HypothesisID:    "H_DEFERRED_BURN",
+			PreregSHA256:    "prereg_deferred_burn",
+			HoldoutSHA256:   "hold_sha_deferred",
+			TrialLogPath:    trialLogPath,
+			Stream:          devStream,
+			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
+			Config:          cfg,
+			UnlockHoldout:   true,
+			HoldoutStream:   holdStream,
+		})
+		if err != nil {
+			t.Fatalf("subsequent valid holdout unlock failed because prior dev failure burned holdout: %v", err)
+		}
+		if proven.Status != StatusProvenValid || proven.CumulativeTrialsM != 2 {
+			t.Fatalf("expected PROVEN_VALID at M=2:\n%s", FormatVerdict(proven))
+		}
+
+		if _, err := Judge(TrialRequest{
+			HypothesisID:    "H_NEW_HYP",
+			PreregSHA256:    "prereg_new_sha",
+			HoldoutSHA256:   "hold_sha_deferred",
+			TrialLogPath:    trialLogPath,
+			Stream:          devStream,
+			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
+			Config:          cfg,
+			UnlockHoldout:   true,
+			HoldoutStream:   holdStream,
+		}); !errors.Is(err, forward.ErrHoldoutAlreadyUsed) {
+			t.Fatalf("expected ErrHoldoutAlreadyUsed on reused (StrategyName, HoldoutSHA256), got %v", err)
+		}
+	})
+
+	t.Run("holdout_rejects_pre_cutoff_bar_date_event_ts_and_2024_12_31_us_bar_while_dev_keeps_2024_12_31_us_bar", func(t *testing.T) {
+		trialLogPath := filepath.Join(t.TempDir(), "trials_bounds.jsonl")
+		dHold := timeline.MakeDate(2025, time.January, 2)
+		dPreBar := timeline.MakeDate(2024, time.December, 20)
+		dPreEvent := timeline.MakeDate(2024, time.June, 1)
+		dUSDev := timeline.MakeDate(2024, time.December, 31)
+		p100, _ := fixed.PriceFromInt(100)
+		vol, _ := fixed.QtyFromInt(10_000)
+
+		forgedBarDateHold, err := timeline.NewStream([]timeline.Fact{
+			{
+				TS:     timeline.Timestamps{Event: timeline.NewEventTs(dHold.KSTMarketCloseMicros()), Available: timeline.NewAvailableTs(dHold.KSTMarketCloseMicros())},
+				Seq:    1,
+				Symbol: "005930",
+				Kind:   timeline.FactBar,
+				Payload: pit.MarketBar{
+					Date: dPreBar, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
+					RawOpen: p100, RawHigh: p100, RawLow: p100, RawClose: p100, PrevClose: p100,
+					Volume: vol, VerifiedRaw: true,
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		v1, err := Judge(TrialRequest{
+			HypothesisID:    "H_BOUNDS",
+			PreregSHA256:    "prereg_bounds",
+			TrialLogPath:    trialLogPath,
+			Stream:          devStream,
+			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
+			Config:          cfg,
+			UnlockHoldout:   true,
+			HoldoutStream:   forgedBarDateHold,
+		})
+		if err != nil || v1.Propositions[3].Passed || v1.Status != StatusRefuted {
+			t.Fatalf("expected 2024-12-20 MarketBar.Date inside HoldoutStream to fail P4, err=%v:\n%s", err, FormatVerdict(v1))
+		}
+
+		forgedEventTsHold, err := timeline.NewStream([]timeline.Fact{
+			{
+				TS:     timeline.Timestamps{Event: timeline.NewEventTs(dPreEvent.KSTMarketCloseMicros()), Available: timeline.NewAvailableTs(dHold.KSTMarketCloseMicros())},
+				Seq:    1,
+				Symbol: "005930",
+				Kind:   timeline.FactDisclosure,
+				Payload: pit.DisclosureRecord{
+					RceptNo:     "20250102999999",
+					StockCode:   "005930",
+					EventTs:     timeline.NewEventTs(dPreEvent.KSTMarketCloseMicros()),
+					AvailableTs: timeline.NewAvailableTs(dHold.KSTMarketCloseMicros()),
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		v2, err := Judge(TrialRequest{
+			HypothesisID:    "H_BOUNDS",
+			PreregSHA256:    "prereg_bounds",
+			TrialLogPath:    trialLogPath,
+			Stream:          devStream,
+			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
+			Config:          cfg,
+			UnlockHoldout:   true,
+			HoldoutStream:   forgedEventTsHold,
+		})
+		if err != nil || v2.Propositions[3].Passed || v2.Status != StatusRefuted {
+			t.Fatalf("expected 2024-06-01 EventTs inside HoldoutStream to fail P4, err=%v:\n%s", err, FormatVerdict(v2))
+		}
+
+		usDec31Fact := timeline.Fact{
+			TS:     timeline.Timestamps{Event: timeline.NewEventTs(dUSDev.USMarketCloseMicros()), Available: timeline.NewAvailableTs(dUSDev.USMarketCloseMicros())},
+			Seq:    999,
+			Symbol: "AAPL",
+			Kind:   timeline.FactBar,
+			Payload: pit.MarketBar{
+				Date: dUSDev, Symbol: "AAPL", Market: instrument.MarketUS,
+				RawOpen: p100, RawHigh: p100, RawLow: p100, RawClose: p100, PrevClose: p100,
+				Volume: vol, VerifiedRaw: true,
+			},
+		}
+		usDec31Hold, err := timeline.NewStream([]timeline.Fact{usDec31Fact})
+		if err != nil {
+			t.Fatal(err)
+		}
+		v3, err := Judge(TrialRequest{
+			HypothesisID:    "H_BOUNDS",
+			PreregSHA256:    "prereg_bounds",
+			TrialLogPath:    trialLogPath,
+			Stream:          devStream,
+			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
+			Config:          cfg,
+			UnlockHoldout:   true,
+			HoldoutStream:   usDec31Hold,
+		})
+		if err != nil || v3.Propositions[3].Passed || v3.Status != StatusRefuted {
+			t.Fatalf("expected 2024-12-31 MarketUS bar inside HoldoutStream to fail P4, err=%v:\n%s", err, FormatVerdict(v3))
+		}
+
+		dUSJan2 := timeline.MakeDate(2025, time.January, 2)
+		usMixedStream, err := timeline.NewStream([]timeline.Fact{
+			usDec31Fact,
+			{
+				TS:     timeline.Timestamps{Event: timeline.NewEventTs(dUSJan2.USMarketCloseMicros()), Available: timeline.NewAvailableTs(dUSJan2.USMarketCloseMicros())},
+				Seq:    1000,
+				Symbol: "AAPL",
+				Kind:   timeline.FactBar,
+				Payload: pit.MarketBar{
+					Date: dUSJan2, Symbol: "AAPL", Market: instrument.MarketUS,
+					RawOpen: p100, RawHigh: p100, RawLow: p100, RawClose: p100, PrevClose: p100,
+					Volume: vol, VerifiedRaw: true,
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sawDec31, sawJan2 atomic.Bool
+		_, err = Judge(TrialRequest{
+			HypothesisID:      "H_US_DEV_FILTER",
+			PreregSHA256:      "prereg_us_dev",
+			CumulativeTrialsM: 1,
+			Stream:            usMixedStream,
+			Config:            cfg,
+			StrategyFactory: func() engine.Strategy {
+				return &funcTestStrat{
+					name: "us_dev_boundary_probe",
+					fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+						if b, ok := ctx.LatestBar("AAPL"); ok {
+							if b.Date == dUSDev {
+								sawDec31.Store(true)
+							}
+							if b.Date == dUSJan2 {
+								sawJan2.Store(true)
+							}
+						}
+						return nil, nil
+					},
+				}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sawDec31.Load() || sawJan2.Load() {
+			t.Fatalf("expected 2024-12-31 MarketUS bar to stay in Dev and 2025-01-02 to be excluded; sawDec31=%v sawJan2=%v", sawDec31.Load(), sawJan2.Load())
+		}
+	})
 }

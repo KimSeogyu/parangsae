@@ -188,7 +188,6 @@ type MarketBar struct {
 	RawLow      fixed.Price
 	RawClose    fixed.Price
 	PrevClose   fixed.Price
-	AdjClose    fixed.Price
 	Volume      fixed.Qty
 	IsHalted    bool
 	IsDelisted  bool
