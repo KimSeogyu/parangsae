@@ -861,7 +861,7 @@ func TestLoadStreamJSONLStrictRejectionWithLineErrors(t *testing.T) {
 		},
 		{
 			name:  "unknown_disclosure_family",
-			line2: `{"kind":"disclosure","date":"2024-05-03","event_ts":1714726800000000,"available_ts":1714726800000000,"received_ts":1714726800000000,"symbol":"005930","market":"KRX_KOSPI","disclosure":{"family":"buyback","rcept_no":"20240503000001","report_name":"자기주식취득결정","plain_text":"보통주 10,000주","time_source":"estimated_eod_1800_kst"}}`,
+			line2: `{"kind":"disclosure","date":"2024-05-03","event_ts":1714726800000000,"available_ts":1714726800000000,"received_ts":1714726800000000,"symbol":"005930","market":"KRX_KOSPI","disclosure":{"family":"unknown_family","rcept_no":"20240503000001","report_name":"알수없는공시","plain_text":"본문","time_source":"estimated_eod_1800_kst"}}`,
 		},
 		{
 			name:  "malformed_disclosure_text",

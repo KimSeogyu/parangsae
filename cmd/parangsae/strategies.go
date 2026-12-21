@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"parangsae/internal/engine"
+	"parangsae/internal/event/buyback"
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
 	"parangsae/internal/instrument"
@@ -37,6 +38,8 @@ func resolveStrategyFactory(name string) (func() engine.Strategy, error) {
 		}, nil
 	case "residual_mom":
 		return func() engine.Strategy { return &residualMomStrat{lookback: 20, skip: 2, topK: 3} }, nil
+	case "buyback_cliff":
+		return func() engine.Strategy { return &buybackCliffStrat{holdDays: 20} }, nil
 	default:
 		return nil, fmt.Errorf("unknown strategy %q", name)
 	}
@@ -621,4 +624,90 @@ func (s *residualMomStrat) OnDecision(ctx *engine.CausalContext) ([]execution.Or
 		}
 	}
 	return rebalanceTargetOrders(ctx, targets, s.hist.markets, defaultRebalanceDriftB, execution.TIFDay), nil
+}
+
+type buybackCliffStrat struct {
+	holdDays   int
+	exitBySym  map[string]timeline.Date
+	seenRcepts map[string]bool
+}
+
+func (s *buybackCliffStrat) Name() string { return "kr_buyback_cliff_v1" }
+
+func (s *buybackCliffStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+	if s.exitBySym == nil {
+		s.exitBySym = make(map[string]timeline.Date)
+		s.seenRcepts = make(map[string]bool)
+	}
+	today := ctx.Date()
+	discs := ctx.ActiveDisclosures()
+	var orders []execution.OrderRequest
+	for _, disc := range discs {
+		doc, ok := disc.Payload.(buyback.Doc)
+		if !ok || doc.StockCode == "" {
+			continue
+		}
+		if doc.IsThirdPartyOrEB && !ctx.PositionQty(doc.StockCode).IsZero() {
+			s.exitBySym[doc.StockCode] = today
+		}
+	}
+	for _, sym := range ctx.HeldSymbols() {
+		ex, ok := s.exitBySym[sym]
+		if !ok || today.Before(ex) || ctx.HasPendingOrder(sym) {
+			continue
+		}
+		qty := ctx.PositionQty(sym)
+		bar, hasBar := ctx.LatestBar(sym)
+		if qty.IsZero() || !hasBar || !bar.VerifiedRaw {
+			continue
+		}
+		orders = append(orders, execution.OrderRequest{
+			ClientOrderID: fmt.Sprintf("bb-exit:%s:%d", sym, ctx.DecisionTime().Micros()),
+			Symbol:        sym,
+			Market:        resolveBarMarket(bar),
+			Side:          ledger.SideSell,
+			Type:          execution.OrderMarket,
+			Qty:           qty,
+			Date:          today,
+			ReduceOnly:    true,
+		})
+	}
+	remCash := ctx.Cash().Ticks()
+	for _, disc := range discs {
+		doc, ok := disc.Payload.(buyback.Doc)
+		if !ok || doc.StockCode == "" || s.seenRcepts[doc.RceptNo] {
+			continue
+		}
+		if doc.Action != buyback.ActionCancel && doc.Action != buyback.ActionAcquire {
+			continue
+		}
+		if doc.Shares <= 0 && doc.AmountKRW <= 0 {
+			continue
+		}
+		if !ctx.PositionQty(doc.StockCode).IsZero() || ctx.HasPendingOrder(doc.StockCode) {
+			continue
+		}
+		bar, hasBar := ctx.LatestBar(doc.StockCode)
+		if !hasBar || !bar.VerifiedRaw || bar.RawClose.Ticks() <= 0 {
+			continue
+		}
+		qty, reserved, ok := sizeFiveSlotEntry(remCash, bar.RawClose)
+		if !ok {
+			continue
+		}
+		remCash -= reserved
+		s.seenRcepts[doc.RceptNo] = true
+		s.exitBySym[doc.StockCode] = instrument.AddKRXTradingDays(today, s.holdDays)
+		orders = append(orders, execution.OrderRequest{
+			ClientOrderID: fmt.Sprintf("bb-buy:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros()),
+			Symbol:        doc.StockCode,
+			Market:        resolveBarMarket(bar),
+			Side:          ledger.SideBuy,
+			Type:          execution.OrderMarket,
+			Qty:           qty,
+			ExpectedPrice: bar.RawClose,
+			Date:          today,
+		})
+	}
+	return orders, nil
 }

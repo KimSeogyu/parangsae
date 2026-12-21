@@ -2,11 +2,13 @@ package main
 
 import (
 	"math/big"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"parangsae/internal/court"
 	"parangsae/internal/engine"
+	"parangsae/internal/event"
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
 	"parangsae/internal/instrument"
@@ -170,5 +172,50 @@ func TestWave3AllStrategiesPassP1AndP2WithETFZeroSellTax(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWave4StreamRoundTripAndBuybackCliffP1P2(t *testing.T) {
+	d1 := timeline.MakeDate(2026, time.April, 1)
+	d2 := timeline.MakeDate(2026, time.April, 2)
+	d3 := timeline.MakeDate(2026, time.April, 3)
+	p := func(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
+	q := func(v int64) fixed.Qty { x, _ := fixed.QtyFromInt(v); return x }
+	av1 := timeline.NewAvailableTs(d1.KSTMarketCloseMicros())
+	av2 := timeline.NewAvailableTs(d2.KSTMarketCloseMicros())
+	av3 := timeline.NewAvailableTs(d3.KSTMarketCloseMicros())
+
+	records := []StreamRecord{
+		{Kind: "bar", Date: d1, EventTs: timeline.NewEventTs(av1.Micros()), AvailableTs: av1, ReceivedTs: timeline.NewReceivedTs(av1.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &StreamBar{RawOpen: p(70_000), RawHigh: p(71_000), RawLow: p(69_500), RawClose: p(70_500), PrevClose: p(70_000), Volume: q(100_000), VerifiedRaw: true}},
+		{Kind: "bar", Date: d2, EventTs: timeline.NewEventTs(av2.Micros()), AvailableTs: av2, ReceivedTs: timeline.NewReceivedTs(av2.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &StreamBar{RawOpen: p(70_500), RawHigh: p(72_000), RawLow: p(70_000), RawClose: p(71_500), PrevClose: p(70_500), Volume: q(100_000), VerifiedRaw: true}},
+		{Kind: "bar", Date: d3, EventTs: timeline.NewEventTs(av3.Micros()), AvailableTs: av3, ReceivedTs: timeline.NewReceivedTs(av3.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &StreamBar{RawOpen: p(71_500), RawHigh: p(72_500), RawLow: p(71_000), RawClose: p(72_000), PrevClose: p(71_500), Volume: q(100_000), VerifiedRaw: true}},
+		{Kind: "disclosure", Date: d1, EventTs: timeline.NewEventTs(av1.Micros()), AvailableTs: av1, ReceivedTs: timeline.NewReceivedTs(av1.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &StreamDisclosure{Family: event.FamilyBuyback, RceptNo: "20260401000001", ReportName: "주식소각결정(자기주식)", PlainText: "소각할 주식수 500,000주 소각예정금액 350억원 소각예정일 2026-04-15"}},
+		{Kind: "disclosure", Date: d2, EventTs: timeline.NewEventTs(av2.Micros()), AvailableTs: av2, ReceivedTs: timeline.NewReceivedTs(av2.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &StreamDisclosure{Family: event.FamilyContract, RceptNo: "20260402000002", ReportName: "단일판매ㆍ공급계약체결", PlainText: "계약금액 1,000억원 최근매출액 5,000억원 매출액대비 20%"}},
+		{Kind: "disclosure", Date: d2, EventTs: timeline.NewEventTs(av2.Micros()), AvailableTs: av2, ReceivedTs: timeline.NewReceivedTs(av2.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &StreamDisclosure{Family: event.FamilyOwnership, RceptNo: "20260402000003", ReportName: "주식등의대량보유상황보고서", PlainText: "보고자: 펀드A 보유목적: 경영권 영향 장내매수 10,000주"}},
+		{Kind: "disclosure", Date: d3, EventTs: timeline.NewEventTs(av3.Micros()), AvailableTs: av3, ReceivedTs: timeline.NewReceivedTs(av3.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &StreamDisclosure{Family: event.FamilyBuyback, RceptNo: "20260403000004", ReportName: "주요사항보고서(자기주식처분결정)", PlainText: "처분예정주식수 200,000주 처분예정금액 140억원 교환사채 발행"}},
+	}
+	outPath := filepath.Join(t.TempDir(), "w4.jsonl")
+	if err := WriteStreamJSONL(outPath, records); err != nil {
+		t.Fatal(err)
+	}
+	stream, _, err := LoadStreamJSONL(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factory, err := resolveStrategyFactory("buyback_cliff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	initCash, _ := fixed.CashFromInt(50_000_000)
+	v, err := court.Judge(court.TrialRequest{
+		HypothesisID: "wave4_buyback_cliff", PreregSHA256: "sha_w4", CumulativeTrialsM: 1,
+		Stream: stream, StrategyFactory: factory,
+		Config: engine.RunConfig{Mode: execution.ModeBacktest, InitialCash: initCash, Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1, HoldoutStart: timeline.MakeDate(2027, time.January, 1)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.Propositions[0].Passed || !v.Propositions[1].Passed {
+		t.Fatalf("buyback_cliff failed P1/P2:\n%s", court.FormatVerdict(v))
 	}
 }

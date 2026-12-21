@@ -14,6 +14,9 @@ import (
 	"strings"
 
 	"parangsae/internal/event"
+	"parangsae/internal/event/buyback"
+	"parangsae/internal/event/contract"
+	"parangsae/internal/event/ownership"
 	"parangsae/internal/event/rights"
 	"parangsae/internal/event/tender"
 	"parangsae/internal/fixed"
@@ -362,6 +365,14 @@ func WriteStreamJSONL(path string, records []StreamRecord) error {
 	return forward.WriteFileAtomic(path, buf.Bytes(), 0o600)
 }
 
+var streamDisclosureParsers = []event.Parser{
+	tender.Parser{},
+	rights.Parser{},
+	buyback.Parser{},
+	contract.Parser{},
+	ownership.Parser{},
+}
+
 func validateParsedDisclosureDetail(detail any) error {
 	switch doc := detail.(type) {
 	case tender.OfferDoc:
@@ -377,6 +388,21 @@ func validateParsedDisclosureDetail(detail any) error {
 	case rights.RightsOfferingDoc:
 		if !doc.IsWithdrawn && doc.Method == rights.MethodUnknown && doc.NewShares.IsZero() && doc.IssuePrice.IsZero() && doc.RecordDate.IsZero() {
 			return fmt.Errorf("malformed rights offering disclosure %s", doc.RceptNo)
+		}
+		return nil
+	case buyback.Doc:
+		if doc.Action == "" {
+			return fmt.Errorf("malformed buyback disclosure %s", doc.RceptNo)
+		}
+		return nil
+	case contract.Doc:
+		if doc.ContractAmountKRW == 0 && !doc.IsTerminated {
+			return fmt.Errorf("malformed contract disclosure %s", doc.RceptNo)
+		}
+		return nil
+	case ownership.Doc:
+		if doc.Kind == "" {
+			return fmt.Errorf("malformed ownership disclosure %s", doc.RceptNo)
 		}
 		return nil
 	default:
@@ -510,33 +536,43 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 		}
 
 		var parsed event.ParsedDisclosure
-		var parseErr error
-		switch d.Family {
-		case event.FamilyTender:
-			tp := tender.Parser{}
-			if !tp.Matches(d.ReportName) {
-				return timeline.Fact{}, fmt.Errorf("disclosure %s: report_name %q does not match tender family", d.RceptNo, d.ReportName)
+		var matchedParser event.Parser
+		for _, p := range streamDisclosureParsers {
+			if p.Family() == d.Family {
+				matchedParser = p
+				break
 			}
-			parsed, parseErr = tp.Parse(d.RceptNo, rec.Date.ISO(), rec.Symbol, d.CorpName, d.ReportName, d.PlainText)
-		case event.FamilyRights:
-			rp := rights.Parser{}
-			if !rp.Matches(d.ReportName) {
-				return timeline.Fact{}, fmt.Errorf("disclosure %s: report_name %q does not match rights family", d.RceptNo, d.ReportName)
-			}
-			parsed, parseErr = rp.Parse(d.RceptNo, rec.Date.ISO(), rec.Symbol, d.CorpName, d.ReportName, d.PlainText)
-		default:
+		}
+		if matchedParser == nil {
 			return timeline.Fact{}, fmt.Errorf("disclosure %s: unsupported family %q", d.RceptNo, d.Family)
 		}
+		if !matchedParser.Matches(d.ReportName) {
+			return timeline.Fact{}, fmt.Errorf("disclosure %s: report_name %q does not match %s family", d.RceptNo, d.ReportName, d.Family)
+		}
+		parsed, parseErr := matchedParser.Parse(d.RceptNo, rec.Date.ISO(), rec.Symbol, d.CorpName, d.ReportName, d.PlainText)
 		if parseErr != nil {
 			return timeline.Fact{}, parseErr
 		}
 		if err := validateParsedDisclosureDetail(parsed.Detail); err != nil {
 			return timeline.Fact{}, err
 		}
+		effSupersedes := d.Supersedes
+		if effSupersedes == "" && parsed.Supersedes != "" {
+			if err := opendart.ValidateRceptNo(parsed.Supersedes); err != nil {
+				return timeline.Fact{}, err
+			}
+			if parsed.Supersedes == d.RceptNo {
+				return timeline.Fact{}, fmt.Errorf("%w: self-reference %s", pit.ErrSupersedesCycle, d.RceptNo)
+			}
+			if parsed.Supersedes > d.RceptNo {
+				return timeline.Fact{}, fmt.Errorf("disclosure %s supersedes newer rcept_no %s", d.RceptNo, parsed.Supersedes)
+			}
+			effSupersedes = parsed.Supersedes
+		}
 
 		discRec := pit.DisclosureRecord{
 			RceptNo:     d.RceptNo,
-			Supersedes:  d.Supersedes,
+			Supersedes:  effSupersedes,
 			StockCode:   rec.Symbol,
 			ReportName:  d.ReportName,
 			EventTs:     rec.EventTs,
