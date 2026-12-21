@@ -16,6 +16,7 @@ const (
 	MarketKRXKOSPI Market = iota + 1
 	MarketKRXKOSDAQ
 	MarketUS
+	MarketKRXETF
 )
 
 var (
@@ -29,6 +30,13 @@ var (
 func KRXTickSizeWon(priceWon int64, market Market, date timeline.Date) int64 {
 	if priceWon <= 0 {
 		return 1
+	}
+	if market == MarketKRXETF {
+		etfCutover := timeline.MakeDate(2023, time.December, 11)
+		if !date.Before(etfCutover) && priceWon < 2_000 {
+			return 1
+		}
+		return 5
 	}
 	unifiedCutover := timeline.MakeDate(2023, time.January, 25)
 	if !date.Before(unifiedCutover) {
@@ -102,7 +110,7 @@ func KRXPriceLimitBps(date timeline.Date) fixed.Bps {
 }
 
 func KRXSellTaxBps(market Market, date timeline.Date) fixed.Bps {
-	if market == MarketUS {
+	if market == MarketUS || market == MarketKRXETF {
 		return fixed.NewBps(0)
 	}
 	if date.Before(timeline.MakeDate(2019, time.June, 3)) {
@@ -202,12 +210,16 @@ func isKRXMarket(m Market) bool {
 	return m == MarketKRXKOSPI || m == MarketKRXKOSDAQ
 }
 
+func IsKRXExchangeMarket(m Market) bool {
+	return m == MarketKRXKOSPI || m == MarketKRXKOSDAQ || m == MarketKRXETF
+}
+
 func (c CostSchedule) Validate() error {
 	if !c.Explicit {
 		return ErrMissingCosts
 	}
 	switch c.Market {
-	case MarketKRXKOSPI, MarketKRXKOSDAQ, MarketUS:
+	case MarketKRXKOSPI, MarketKRXKOSDAQ, MarketUS, MarketKRXETF:
 	default:
 		return ErrInvalidMarket
 	}
@@ -242,7 +254,7 @@ func (c CostSchedule) SellTaxBpsForMarket(market Market, date timeline.Date) fix
 	if c.SellTaxOverride != nil {
 		return *c.SellTaxOverride
 	}
-	if eff == MarketUS {
+	if eff == MarketUS || eff == MarketKRXETF {
 		return fixed.NewBps(0)
 	}
 	return KRXSellTaxBps(eff, date)

@@ -499,3 +499,45 @@ func TestSellTaxBpsForMarketPreventsUSZeroOverrideBypassOnKRX(t *testing.T) {
 		t.Fatalf("positive override on KOSPI = %d bps, want 12 bps", got)
 	}
 }
+
+func TestMarketKRXETFTickGridAndZeroSellTax(t *testing.T) {
+	pre := timeline.MakeDate(2023, time.December, 8)
+	post := timeline.MakeDate(2023, time.December, 11)
+	d2026 := timeline.MakeDate(2026, time.May, 4)
+
+	if !IsKRXExchangeMarket(MarketKRXETF) || isKRXMarket(MarketKRXETF) {
+		t.Fatalf("MarketKRXETF must be an exchange market without equity STT floor")
+	}
+	if got := KRXTickSizeWon(1_500, MarketKRXETF, pre); got != 5 {
+		t.Fatalf("pre-2023-12-11 ETF 1500 won tick = %d, want 5", got)
+	}
+	if got := KRXTickSizeWon(1_500, MarketKRXETF, post); got != 1 {
+		t.Fatalf("post-2023-12-11 ETF 1500 won tick = %d, want 1", got)
+	}
+	if got := KRXTickSizeWon(35_000, MarketKRXETF, d2026); got != 5 {
+		t.Fatalf("2026 ETF 35000 won tick = %d, want 5", got)
+	}
+	pBad, _ := fixed.NewPrice(35_003 * fixed.Scale)
+	pGood, _ := fixed.NewPrice(35_005 * fixed.Scale)
+	if IsOnKRXTickGrid(pBad, MarketKRXETF, d2026) {
+		t.Fatalf("35003 must fail KRX ETF 5-won tick grid")
+	}
+	if !IsOnKRXTickGrid(pGood, MarketKRXETF, d2026) {
+		t.Fatalf("35005 must pass KRX ETF 5-won tick grid")
+	}
+	if got := KRXSellTaxBps(MarketKRXETF, d2026).Int64(); got != 0 {
+		t.Fatalf("KRX ETF sell tax = %d bps, want 0", got)
+	}
+	sched := DefaultKRXSchedule(MarketKRXETF)
+	if err := sched.Validate(); err != nil {
+		t.Fatalf("ETF cost schedule validate failed: %v", err)
+	}
+	if got := sched.SellTaxBpsForMarket(MarketKRXETF, d2026).Int64(); got != 0 {
+		t.Fatalf("ETF schedule sell tax = %d bps, want 0", got)
+	}
+	zero := fixed.NewBps(0)
+	schedZero := CostSchedule{Explicit: true, Market: MarketKRXETF, BuyFeeBps: fixed.NewBps(1), SellTaxOverride: &zero}
+	if err := schedZero.Validate(); err != nil {
+		t.Fatalf("ETF explicit 0bps override must validate: %v", err)
+	}
+}

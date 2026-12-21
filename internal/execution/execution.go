@@ -57,6 +57,8 @@ type OrderType uint8
 const (
 	OrderMarket OrderType = iota + 1
 	OrderLimit
+	OrderStop
+	OrderStopLimit
 )
 
 type TimeInForce uint8
@@ -64,6 +66,8 @@ type TimeInForce uint8
 const (
 	TIFDay TimeInForce = iota + 1
 	TIFGTC
+	TIFMOO
+	TIFMOC
 )
 
 type OrderState uint8
@@ -380,6 +384,7 @@ type OrderEntry struct {
 	FilledNotional fixed.Notional
 	AvgFillPrice   fixed.Price
 	LimitPrice     fixed.Price
+	StopPrice      fixed.Price
 	RefPrice       fixed.Price
 	ExpectedPrice  fixed.Price
 	ExpectedCost   fixed.Notional
@@ -862,6 +867,7 @@ type OrderRequest struct {
 	TIF           TimeInForce
 	Qty           fixed.Qty
 	LimitPrice    fixed.Price
+	StopPrice     fixed.Price
 	ExpectedPrice fixed.Price
 	ExpectedCost  fixed.Notional
 	DecisionTime  timeline.DecisionTime
@@ -978,6 +984,7 @@ type WALRecord struct {
 	FillNotionalTicks  int64              `json:"fill_notional_ticks,omitempty"`
 	AvgFillPriceTicks  int64              `json:"avg_fill_price_ticks,omitempty"`
 	LimitPriceTicks    int64              `json:"limit_price_ticks,omitempty"`
+	StopPriceTicks     int64              `json:"stop_price_ticks,omitempty"`
 	PriceTicks         int64              `json:"price_ticks,omitempty"`
 	ExpectedPriceTicks int64              `json:"expected_price_ticks,omitempty"`
 	ExpectedCostTicks  int64              `json:"expected_cost_ticks,omitempty"`
@@ -1470,6 +1477,13 @@ func (g *GuardedExecutor) replayWALStartup(wal *WAL) error {
 					return err
 				}
 				e.LimitPrice = lp
+			}
+			if rec.StopPriceTicks > 0 {
+				sp, err := fixed.NewPrice(rec.StopPriceTicks)
+				if err != nil {
+					return err
+				}
+				e.StopPrice = sp
 			}
 			if rec.ExpectedPriceTicks > 0 {
 				ep, err := fixed.NewPrice(rec.ExpectedPriceTicks)
@@ -2107,21 +2121,72 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 		}
 	}
 
+	effMarket := req.Market
+	if effMarket == 0 {
+		effMarket = instrument.MarketKRXKOSPI
+	}
+	effDate := req.Date
+	if effDate.IsZero() {
+		effDate = timeline.DateFromKSTMicros(g.nowMicrosLocked())
+	}
+	isKRXExch := instrument.IsKRXExchangeMarket(effMarket)
 	var refPrice fixed.Price
 	switch req.Type {
 	case OrderLimit:
+		if req.TIF == TIFMOO || req.TIF == TIFMOC {
+			g.stateMu.Unlock()
+			return OrderReport{}, fmt.Errorf("%w: auction tif requires market order", ErrInvalidOrder)
+		}
+		if !req.StopPrice.IsZero() {
+			g.stateMu.Unlock()
+			return OrderReport{}, fmt.Errorf("%w: limit order must not set stop price", ErrInvalidOrder)
+		}
 		if req.LimitPrice.Ticks() <= 0 {
 			g.stateMu.Unlock()
 			return OrderReport{}, fmt.Errorf("%w: limit order requires positive limit price", ErrInvalidOrder)
 		}
-		if isKRX {
-			effMarket := req.Market
-			if effMarket == 0 {
-				effMarket = instrument.MarketKRXKOSPI
-			}
-			effDate := req.Date
-			if effDate.IsZero() {
-				effDate = timeline.DateFromKSTMicros(g.nowMicrosLocked())
+		if isKRXExch && !instrument.IsOnKRXTickGrid(req.LimitPrice, effMarket, effDate) {
+			g.stateMu.Unlock()
+			return OrderReport{}, fmt.Errorf("%w: limit price %d off KRX tick grid", ErrInvalidOrder, req.LimitPrice.Ticks())
+		}
+		refPrice = req.LimitPrice
+		if req.ExpectedPrice.Ticks() > refPrice.Ticks() {
+			refPrice = req.ExpectedPrice
+		}
+	case OrderStop:
+		if req.TIF == TIFMOO || req.TIF == TIFMOC {
+			g.stateMu.Unlock()
+			return OrderReport{}, fmt.Errorf("%w: auction tif requires market order", ErrInvalidOrder)
+		}
+		if !req.LimitPrice.IsZero() {
+			g.stateMu.Unlock()
+			return OrderReport{}, fmt.Errorf("%w: stop order must not set limit price", ErrInvalidOrder)
+		}
+		if req.StopPrice.Ticks() <= 0 {
+			g.stateMu.Unlock()
+			return OrderReport{}, fmt.Errorf("%w: stop order requires positive stop price", ErrInvalidOrder)
+		}
+		if isKRXExch && !instrument.IsOnKRXTickGrid(req.StopPrice, effMarket, effDate) {
+			g.stateMu.Unlock()
+			return OrderReport{}, fmt.Errorf("%w: stop price %d off KRX tick grid", ErrInvalidOrder, req.StopPrice.Ticks())
+		}
+		refPrice = req.StopPrice
+		if req.ExpectedPrice.Ticks() > refPrice.Ticks() {
+			refPrice = req.ExpectedPrice
+		}
+	case OrderStopLimit:
+		if req.TIF == TIFMOO || req.TIF == TIFMOC {
+			g.stateMu.Unlock()
+			return OrderReport{}, fmt.Errorf("%w: auction tif requires market order", ErrInvalidOrder)
+		}
+		if req.StopPrice.Ticks() <= 0 || req.LimitPrice.Ticks() <= 0 {
+			g.stateMu.Unlock()
+			return OrderReport{}, fmt.Errorf("%w: stop-limit order requires positive stop and limit prices", ErrInvalidOrder)
+		}
+		if isKRXExch {
+			if !instrument.IsOnKRXTickGrid(req.StopPrice, effMarket, effDate) {
+				g.stateMu.Unlock()
+				return OrderReport{}, fmt.Errorf("%w: stop price %d off KRX tick grid", ErrInvalidOrder, req.StopPrice.Ticks())
 			}
 			if !instrument.IsOnKRXTickGrid(req.LimitPrice, effMarket, effDate) {
 				g.stateMu.Unlock()
@@ -2129,6 +2194,9 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 			}
 		}
 		refPrice = req.LimitPrice
+		if req.StopPrice.Ticks() > refPrice.Ticks() {
+			refPrice = req.StopPrice
+		}
 		if req.ExpectedPrice.Ticks() > refPrice.Ticks() {
 			refPrice = req.ExpectedPrice
 		}
@@ -2136,6 +2204,10 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 		if !req.LimitPrice.IsZero() {
 			g.stateMu.Unlock()
 			return OrderReport{}, fmt.Errorf("%w: market order must not set limit price", ErrInvalidOrder)
+		}
+		if !req.StopPrice.IsZero() {
+			g.stateMu.Unlock()
+			return OrderReport{}, fmt.Errorf("%w: market order must not set stop price", ErrInvalidOrder)
 		}
 		if req.ExpectedPrice.Ticks() <= 0 {
 			g.stateMu.Unlock()
@@ -2248,6 +2320,7 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 		TIF:           req.TIF,
 		OrderQty:      req.Qty,
 		LimitPrice:    req.LimitPrice,
+		StopPrice:     req.StopPrice,
 		RefPrice:      refPrice,
 		ExpectedPrice: req.ExpectedPrice,
 		ExpectedCost:  req.ExpectedCost,
@@ -2275,6 +2348,7 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 			Sent:               true,
 			OrderQtyTicks:      req.Qty.Ticks(),
 			LimitPriceTicks:    req.LimitPrice.Ticks(),
+			StopPriceTicks:     req.StopPrice.Ticks(),
 			PriceTicks:         refPrice.Ticks(),
 			ExpectedPriceTicks: req.ExpectedPrice.Ticks(),
 			ExpectedCostTicks:  req.ExpectedCost.Ticks(),

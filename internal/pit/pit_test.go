@@ -312,3 +312,19 @@ func TestAdjustSharesRejectsNonPositiveRatioAndHygieneHandlesOverflow(t *testing
 		t.Fatalf("sell on overflow limit-up bar = %s, want ok", got)
 	}
 }
+
+func TestCheckKRXBarHygieneETF(t *testing.T) {
+	d := timeline.MakeDate(2026, time.May, 4)
+	pBad, _ := fixed.PriceFromInt(35_003)
+	pGood, _ := fixed.PriceFromInt(35_005)
+	pPrev, _ := fixed.PriceFromInt(26_925)
+	v, _ := fixed.QtyFromInt(100)
+	badBar := MarketBar{Date: d, Symbol: "069500", Market: instrument.MarketKRXETF, RawOpen: pBad, RawHigh: pBad, RawLow: pBad, RawClose: pBad, PrevClose: pPrev, Volume: v, VerifiedRaw: true}
+	if got := CheckKRXBarHygiene(badBar, true); got != HygieneTickGridDistorted {
+		t.Fatalf("ETF off-5-won tick = %s, want tick_grid_distorted", got)
+	}
+	lockBar := MarketBar{Date: d, Symbol: "069500", Market: instrument.MarketKRXETF, RawOpen: pGood, RawHigh: pGood, RawLow: pGood, RawClose: pGood, PrevClose: pPrev, Volume: v, VerifiedRaw: true}
+	if got := CheckKRXBarHygiene(lockBar, true); got != HygieneLimitUpLock {
+		t.Fatalf("ETF +30%% flat lock = %s, want limit_up_lock", got)
+	}
+}

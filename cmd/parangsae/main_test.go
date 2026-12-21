@@ -5699,3 +5699,47 @@ func TestLiveReduceOnlyExitRotatesAfterExpiredOrCanceled(t *testing.T) {
 		})
 	}
 }
+
+func TestStreamKRXETFRoundTrip(t *testing.T) {
+	mktStr, err := FormatMarket(instrument.MarketKRXETF)
+	if err != nil || mktStr != "KRX_ETF" {
+		t.Fatalf("FormatMarket(MarketKRXETF) = %q, %v", mktStr, err)
+	}
+	mkt, err := ParseMarket("KRX_ETF")
+	if err != nil || mkt != instrument.MarketKRXETF {
+		t.Fatalf("ParseMarket(KRX_ETF) = %v, %v", mkt, err)
+	}
+	d := timeline.MakeDate(2026, time.May, 4)
+	p, _ := fixed.PriceFromInt(35_005)
+	q, _ := fixed.QtyFromInt(100)
+	ts := d.KSTMarketCloseMicros()
+	records := []StreamRecord{{
+		Kind:        "bar",
+		Date:        d,
+		EventTs:     timeline.NewEventTs(ts),
+		AvailableTs: timeline.NewAvailableTs(ts),
+		ReceivedTs:  timeline.NewReceivedTs(ts),
+		Symbol:      "069500",
+		Market:      mktStr,
+		Bar: &StreamBar{
+			RawOpen: p, RawHigh: p, RawLow: p, RawClose: p, PrevClose: p,
+			Volume: q, VerifiedRaw: true,
+		},
+	}}
+	outPath := filepath.Join(t.TempDir(), "etf.jsonl")
+	if err := WriteStreamJSONL(outPath, records); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, err := LoadStreamJSONL(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := loaded.CausalSlice(timeline.NewDecisionTime(ts))
+	if len(facts) != 1 {
+		t.Fatalf("expected 1 ETF fact, got %d", len(facts))
+	}
+	bar, ok := facts[0].Value().Payload.(pit.MarketBar)
+	if !ok || bar.Market != instrument.MarketKRXETF || bar.RawClose != p {
+		t.Fatalf("unexpected ETF bar round-trip: %+v", bar)
+	}
+}

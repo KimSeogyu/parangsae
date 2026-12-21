@@ -1979,3 +1979,112 @@ func TestAstra2MixedKRXUSDoesNotExpireKRXOrderOnHolidayOrSubmitDay(t *testing.T)
 		t.Fatalf("expected KRX order to fill on reopen %s, got %+v", reopen.ISO(), res.Fills)
 	}
 }
+
+func TestWave1StopStopLimitMOCParticipationAndETFZeroTax(t *testing.T) {
+	d1 := timeline.MakeDate(2026, time.May, 4)
+	d2 := timeline.MakeDate(2026, time.May, 6)
+	d3 := timeline.MakeDate(2026, time.May, 7)
+	p := func(w int64) fixed.Price {
+		px, _ := fixed.PriceFromInt(w)
+		return px
+	}
+	q := func(n int64) fixed.Qty {
+		qty, _ := fixed.QtyFromInt(n)
+		return qty
+	}
+	mkBar := func(d timeline.Date, sym string, mkt instrument.Market, o, h, l, c, prev, vol int64) timeline.Fact {
+		ts := d.KSTMarketCloseMicros()
+		return timeline.Fact{
+			TS:     timeline.Timestamps{Event: timeline.NewEventTs(ts), Available: timeline.NewAvailableTs(ts), Received: timeline.NewReceivedTs(ts)},
+			Symbol: sym,
+			Kind:   timeline.FactBar,
+			Payload: pit.MarketBar{
+				Date: d, Symbol: sym, Market: mkt,
+				RawOpen: p(o), RawHigh: p(h), RawLow: p(l), RawClose: p(c), PrevClose: p(prev),
+				Volume: q(vol), VerifiedRaw: true,
+			},
+		}
+	}
+
+	stream, err := timeline.NewStream([]timeline.Fact{
+		mkBar(d1, "069500", instrument.MarketKRXETF, 35_000, 35_000, 35_000, 35_000, 35_000, 100),
+		mkBar(d2, "069500", instrument.MarketKRXETF, 35_100, 35_300, 35_050, 35_250, 35_000, 100),
+		mkBar(d3, "069500", instrument.MarketKRXETF, 35_200, 35_400, 35_150, 35_350, 35_250, 100),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initCash, _ := fixed.CashFromInt(10_000_000)
+	costs := instrument.CostSchedule{Explicit: true, Market: instrument.MarketKRXETF, BuyFeeBps: fixed.NewBps(1), SellFeeBps: fixed.NewBps(1), SlippageBps: fixed.NewBps(0)}
+
+	mocStrat := &funcStrat{
+		name: "moc_strat",
+		fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+			switch ctx.Date() {
+			case d1:
+				return []execution.OrderRequest{{ClientOrderID: "moc-buy", Symbol: "069500", Market: instrument.MarketKRXETF, Side: ledger.SideBuy, Type: execution.OrderMarket, TIF: execution.TIFMOC, Qty: q(10)}}, nil
+			case d2:
+				return []execution.OrderRequest{{ClientOrderID: "moc-sell", Symbol: "069500", Market: instrument.MarketKRXETF, Side: ledger.SideSell, Type: execution.OrderMarket, TIF: execution.TIFMOC, Qty: q(10), ReduceOnly: true}}, nil
+			default:
+				return nil, nil
+			}
+		},
+	}
+	resMOC, err := Run(stream, mocStrat, RunConfig{Mode: execution.ModeBacktest, InitialCash: initCash, Costs: costs, FillDelayBars: 1})
+	if err != nil || resMOC.ConservationErr != nil {
+		t.Fatalf("MOC run err=%v cons=%v", err, resMOC.ConservationErr)
+	}
+	if len(resMOC.Fills) != 2 || resMOC.Fills[0].Price != p(35_250) || resMOC.Fills[1].Price != p(35_350) || resMOC.Fills[1].Tax.Ticks() != 0 {
+		t.Fatalf("unexpected MOC/ETF fills: %+v", resMOC.Fills)
+	}
+
+	stopStrat := &funcStrat{
+		name: "stop_strat",
+		fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+			if ctx.Date() != d1 {
+				return nil, nil
+			}
+			return []execution.OrderRequest{
+				{ClientOrderID: "stop-buy", Symbol: "069500", Market: instrument.MarketKRXETF, Side: ledger.SideBuy, Type: execution.OrderStop, TIF: execution.TIFDay, Qty: q(10), StopPrice: p(35_200)},
+				{ClientOrderID: "sl-skip", Symbol: "069500", Market: instrument.MarketKRXETF, Side: ledger.SideBuy, Type: execution.OrderStopLimit, TIF: execution.TIFDay, Qty: q(5), StopPrice: p(35_200), LimitPrice: p(35_150)},
+			}, nil
+		},
+	}
+	resStop, err := Run(stream, stopStrat, RunConfig{Mode: execution.ModeBacktest, InitialCash: initCash, Costs: costs, FillDelayBars: 1})
+	if err != nil || resStop.ConservationErr != nil {
+		t.Fatalf("stop run err=%v cons=%v", err, resStop.ConservationErr)
+	}
+	if len(resStop.Fills) != 1 || resStop.Fills[0].Price != p(35_200) {
+		t.Fatalf("expected stop buy fill at 35200, got %+v", resStop.Fills)
+	}
+	if len(resStop.RejectedOrders) != 1 || resStop.RejectedOrders[0].Reason != "stop_limit_not_filled" {
+		t.Fatalf("expected stop-limit unfilled rejection, got %+v", resStop.RejectedOrders)
+	}
+
+	capStrat := &funcStrat{
+		name: "cap_strat",
+		fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+			if ctx.Date() != d1 {
+				return nil, nil
+			}
+			return []execution.OrderRequest{{ClientOrderID: "gtc-cap", Symbol: "069500", Market: instrument.MarketKRXETF, Side: ledger.SideBuy, Type: execution.OrderLimit, TIF: execution.TIFGTC, Qty: q(18), LimitPrice: p(35_300)}}, nil
+		},
+	}
+	resCap, err := Run(stream, capStrat, RunConfig{
+		Mode: execution.ModeBacktest, InitialCash: initCash, Costs: costs,
+		FillDelayBars: 1, MaxParticipationBps: fixed.NewBps(1000),
+	})
+	if err != nil || resCap.ConservationErr != nil {
+		t.Fatalf("participation cap run err=%v cons=%v", err, resCap.ConservationErr)
+	}
+	if len(resCap.Fills) != 2 || resCap.Fills[0].Qty != q(10) || resCap.Fills[1].Qty != q(8) {
+		t.Fatalf("expected 10 + 8 multi-bar GTC partial fills, got %+v", resCap.Fills)
+	}
+
+	if _, err := Run(stream, mocStrat, RunConfig{
+		Mode: execution.ModeBacktest, InitialCash: initCash, Costs: costs,
+		FillDelayBars: 1, MaxParticipationBps: fixed.NewBps(10001),
+	}); !errors.Is(err, ErrInvalidParticipationCap) {
+		t.Fatalf("expected ErrInvalidParticipationCap, got %v", err)
+	}
+}

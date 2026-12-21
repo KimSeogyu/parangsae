@@ -214,7 +214,7 @@ func CheckKRXBarHygiene(bar MarketBar, isBuy bool) BarHygiene {
 	if !bar.VerifiedRaw {
 		return HygieneUnverifiedRaw
 	}
-	if bar.Market == instrument.MarketKRXKOSPI || bar.Market == instrument.MarketKRXKOSDAQ {
+	if instrument.IsKRXExchangeMarket(bar.Market) {
 		if !instrument.IsOnKRXTickGrid(bar.RawOpen, bar.Market, bar.Date) ||
 			!instrument.IsOnKRXTickGrid(bar.RawHigh, bar.Market, bar.Date) ||
 			!instrument.IsOnKRXTickGrid(bar.RawLow, bar.Market, bar.Date) ||
