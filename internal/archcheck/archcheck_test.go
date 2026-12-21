@@ -7,6 +7,29 @@ import (
 	"testing"
 )
 
+const testEngineStubSrc = `package engine
+
+type HoldoutUnlockToken struct{ PreregSHA256 string }
+type HoldoutSession struct{}
+
+func NewHoldoutUnlockToken(p, h string) (*HoldoutUnlockToken, error) {
+	return &HoldoutUnlockToken{PreregSHA256: p}, nil
+}
+
+func (t *HoldoutUnlockToken) OpenSession(p, h string) (*HoldoutSession, error) {
+	return &HoldoutSession{}, nil
+}
+
+func (s *HoldoutSession) Close() {}
+
+type RunConfig struct {
+	FillDelayBars  int
+	AllowHoldout   bool
+	UnlockToken    *HoldoutUnlockToken
+	HoldoutSession *HoldoutSession
+}
+`
+
 func TestRepoArchitecturePolicyAndZeroComments(t *testing.T) {
 	root, err := FindRepoRoot()
 	if err != nil {
@@ -146,8 +169,10 @@ func TestCleanConstructsPass(t *testing.T) {
 	writeTemp(t, tmp, "spec/arch/ArchitecturePolicy.tla", string(policyBytes))
 	writeTemp(t, tmp, "internal/eval/stub.go", "package eval\ntype Report struct { Name string; Sharpe float64 }\nfunc Build() Report { return Report{Name: \"ok\", Sharpe: 1.5} }\n")
 	writeTemp(t, tmp, "internal/fixed/rec.go", "package fixed\ntype Node struct { Next *Node; Kids []Node; Val int64 }\ntype Iter interface { Next() Iter; Val() int64 }\n")
+	writeTemp(t, tmp, "internal/engine/stub.go", testEngineStubSrc)
+	writeTemp(t, tmp, "internal/court/ok.go", "package court\nimport \"parangsae/internal/engine\"\nfunc Ok() engine.RunConfig {\n\ttok, _ := engine.NewHoldoutUnlockToken(\"sha\", \"H1\")\n\tsess, _ := tok.OpenSession(\"sha\", \"H1\")\n\tdefer sess.Close()\n\treturn engine.RunConfig{FillDelayBars: 1, AllowHoldout: true, HoldoutSession: sess}\n}\n")
 	writeTemp(t, tmp, "internal/ingest/get.go", "package ingest\nimport (\n\t\"context\"\n\t\"net/http\"\n)\nfunc Ok(ctx context.Context, r *http.Request) (*http.Request, bool) {\n\treq, _ := http.NewRequestWithContext(ctx, http.MethodGet, \"https://example.com\", nil)\n\treturn req, r.Method != http.MethodGet\n}\n")
-	writeTemp(t, tmp, "cmd/parangsae/ok.go", "package main\nimport \"parangsae/internal/eval\"\nfunc main() { r := eval.Build(); _ = r.Name }\n")
+	writeTemp(t, tmp, "cmd/parangsae/ok.go", "package main\nimport (\n\t\"parangsae/internal/engine\"\n\t\"parangsae/internal/eval\"\n)\nfunc main() {\n\tr := eval.Build()\n\tcfg := engine.RunConfig{FillDelayBars: 1}\n\t_ = r.Name\n\t_ = cfg.FillDelayBars\n}\n")
 
 	violations, err := CheckRepo(tmp, "parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
 	if err != nil {
@@ -342,6 +367,54 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 			wantRule: "cap_live_order_submit",
 		},
 		{
+			name:     "cmd_new_holdout_unlock_token",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad() error { _, err := engine.NewHoldoutUnlockToken(\"sha\", \"H1\"); return err }\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "cmd_runconfig_allow_holdout_literal",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/engine\"\nvar _ = engine.RunConfig{AllowHoldout: true}\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "cmd_runconfig_unlock_token_assign",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad() { var c engine.RunConfig; c.UnlockToken = nil; _ = c }\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "cmd_runconfig_holdout_session_select",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad(c engine.RunConfig) any { return c.HoldoutSession }\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "cmd_holdout_token_type_reference",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/engine\"\nvar _ *engine.HoldoutUnlockToken\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "cmd_holdout_session_type_reference",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/engine\"\nvar _ *engine.HoldoutSession\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "cmd_positional_runconfig_literal",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/engine\"\nvar _ = engine.RunConfig{1, true, nil, nil}\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "cmd_defined_runconfig_type_bypass",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/engine\"\ntype myCfg engine.RunConfig\nvar _ = myCfg{1, true, nil, nil}\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
 			name:     "disallowed_dep_fixed_on_eval",
 			relPath:  "internal/fixed/bad.go",
 			src:      "package fixed\nimport \"parangsae/internal/eval\"\nvar _ = eval.X\n",
@@ -386,6 +459,7 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 			writeTemp(t, tmp, "spec/arch/ArchitecturePolicy.tla", string(policyBytes))
 			writeTemp(t, tmp, "internal/eval/stub.go", "package eval\nvar X = 1\ntype Score float64\ntype Report struct { Name string; Sharpe float64 }\n")
 			writeTemp(t, tmp, "internal/timeline/stub.go", "package timeline\ntype Causal[T any] struct{ v T }\n")
+			writeTemp(t, tmp, "internal/engine/stub.go", testEngineStubSrc)
 			writeTemp(t, tmp, tc.relPath, tc.src)
 			violations, err := CheckRepo(tmp, "parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
 			if err != nil {

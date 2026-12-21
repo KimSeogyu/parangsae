@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"parangsae/internal/court"
@@ -21,9 +22,12 @@ import (
 	"parangsae/internal/timeline"
 )
 
+const buyReserveHeadroomBps int64 = 100
+
 type streamInputRow struct {
 	Date         string `json:"date"`
 	Symbol       string `json:"symbol"`
+	Market       string `json:"market,omitempty"`
 	Kind         string `json:"kind"`
 	RawOpenWon   int64  `json:"raw_open_won,omitempty"`
 	RawHighWon   int64  `json:"raw_high_won,omitempty"`
@@ -39,42 +43,109 @@ type streamInputRow struct {
 	PlainText    string `json:"plain_text,omitempty"`
 }
 
+func resolveBarMarket(bar pit.MarketBar) instrument.Market {
+	if bar.Market != 0 {
+		return bar.Market
+	}
+	return instrument.MarketKRXKOSPI
+}
+
+func sizeFiveSlotEntry(remCashTicks int64, rawClose fixed.Price) (fixed.Qty, int64, bool) {
+	if remCashTicks <= 0 || rawClose.IsZero() {
+		return fixed.Qty{}, 0, false
+	}
+	unitCostTicks, err := fixed.MulDivCeil(rawClose.Ticks(), fixed.BpsDenom+buyReserveHeadroomBps, fixed.BpsDenom)
+	if err != nil || unitCostTicks <= 0 {
+		return fixed.Qty{}, 0, false
+	}
+	budgetTicks := remCashTicks / 5
+	shares := budgetTicks / unitCostTicks
+	if shares <= 0 {
+		return fixed.Qty{}, 0, false
+	}
+	qty, err := fixed.QtyFromInt(shares)
+	if err != nil {
+		return fixed.Qty{}, 0, false
+	}
+	reservedTicks, err := fixed.CheckedMul(shares, unitCostTicks)
+	if err != nil || reservedTicks <= 0 || reservedTicks > remCashTicks {
+		return fixed.Qty{}, 0, false
+	}
+	return qty, reservedTicks, true
+}
+
 type tenderExchangeStrat struct {
 	minDiscountBps int64
-	held           map[string]timeline.Date
+	targetExit     map[string]timeline.Date
+	pendingRcept   map[string]string
+	filledRcepts   map[string]bool
 }
 
 func (s *tenderExchangeStrat) Name() string { return "kr_tender_exchange_v1" }
 
 func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	if s.held == nil {
-		s.held = make(map[string]timeline.Date)
+	if s.targetExit == nil {
+		s.targetExit = make(map[string]timeline.Date)
 	}
-	var orders []execution.OrderRequest
-	led := ctx.Ledger()
-	for sym, exitDate := range s.held {
-		if !ctx.Date().Before(exitDate) {
-			if pos := led.Positions[sym]; pos != nil && !pos.Qty.IsZero() {
-				orders = append(orders, execution.OrderRequest{
-					ClientOrderID: fmt.Sprintf("exit:%s:%s", sym, ctx.Date().Compact()),
-					Symbol:        sym,
-					Market:        instrument.MarketKRXKOSPI,
-					Side:          ledger.SideSell,
-					Type:          execution.OrderMarket,
-					Qty:           pos.Qty,
-					Date:          ctx.Date(),
-					ReduceOnly:    true,
-				})
-				delete(s.held, sym)
-			}
+	if s.pendingRcept == nil {
+		s.pendingRcept = make(map[string]string)
+	}
+	if s.filledRcepts == nil {
+		s.filledRcepts = make(map[string]bool)
+	}
+
+	heldSyms := ctx.HeldSymbols()
+	for _, sym := range heldSyms {
+		if r := s.pendingRcept[sym]; r != "" {
+			s.filledRcepts[r] = true
 		}
 	}
+	for sym := range s.targetExit {
+		if ctx.PositionQty(sym).IsZero() && !ctx.HasPendingOrder(sym) {
+			delete(s.targetExit, sym)
+			delete(s.pendingRcept, sym)
+		}
+	}
+
+	var orders []execution.OrderRequest
+	for _, sym := range heldSyms {
+		exitDate, hasExit := s.targetExit[sym]
+		if !hasExit || ctx.Date().Before(exitDate) || ctx.HasPendingOrder(sym) {
+			continue
+		}
+		qty := ctx.PositionQty(sym)
+		if qty.IsZero() {
+			continue
+		}
+		mkt := instrument.MarketKRXKOSPI
+		if bar, hasBar := ctx.LatestBar(sym); hasBar {
+			mkt = resolveBarMarket(bar)
+		}
+		orders = append(orders, execution.OrderRequest{
+			ClientOrderID: fmt.Sprintf("exit:%s:%d", sym, ctx.DecisionTime().Micros()),
+			Symbol:        sym,
+			Market:        mkt,
+			Side:          ledger.SideSell,
+			Type:          execution.OrderMarket,
+			Qty:           qty,
+			Date:          ctx.Date(),
+			ReduceOnly:    true,
+		})
+	}
+
+	remCashTicks := ctx.Cash().Ticks()
 	for _, disc := range ctx.ActiveDisclosures() {
 		doc, ok := disc.Payload.(tender.OfferDoc)
 		if !ok || !doc.IsCash || doc.IsPreferred || doc.Condition != tender.ConditionUnconditionalFull {
 			continue
 		}
-		if _, already := s.held[doc.StockCode]; already {
+		if s.filledRcepts[doc.RceptNo] {
+			continue
+		}
+		if _, hasTarget := s.targetExit[doc.StockCode]; hasTarget {
+			continue
+		}
+		if !ctx.PositionQty(doc.StockCode).IsZero() || ctx.HasPendingOrder(doc.StockCode) {
 			continue
 		}
 		bar, hasBar := ctx.LatestBar(doc.StockCode)
@@ -85,24 +156,22 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 		if err != nil || discBps.Int64() < s.minDiscountBps {
 			continue
 		}
-		budgetTicks := led.Cash.Ticks() / 5
-		shares := budgetTicks / bar.RawClose.Ticks()
-		if shares <= 0 {
+		qty, reservedTicks, ok := sizeFiveSlotEntry(remCashTicks, bar.RawClose)
+		if !ok {
 			continue
 		}
-		qty, err := fixed.QtyFromInt(shares)
-		if err != nil {
-			continue
-		}
+		remCashTicks -= reservedTicks
+
 		exitDt := instrument.AddKRXTradingDays(doc.EndDate, -3)
 		if exitDt.IsZero() || !exitDt.After(ctx.Date()) {
 			exitDt = instrument.AddKRXTradingDays(ctx.Date(), 5)
 		}
-		s.held[doc.StockCode] = exitDt
+		s.targetExit[doc.StockCode] = exitDt
+		s.pendingRcept[doc.StockCode] = doc.RceptNo
 		orders = append(orders, execution.OrderRequest{
-			ClientOrderID: fmt.Sprintf("entry:%s:%s", doc.StockCode, doc.RceptNo),
+			ClientOrderID: fmt.Sprintf("entry:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros()),
 			Symbol:        doc.StockCode,
-			Market:        instrument.MarketKRXKOSPI,
+			Market:        resolveBarMarket(bar),
 			Side:          ledger.SideBuy,
 			Type:          execution.OrderMarket,
 			Qty:           qty,
@@ -114,34 +183,64 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 }
 
 type rightsExchangeStrat struct {
-	held map[string]timeline.Date
+	targetExit   map[string]timeline.Date
+	pendingRcept map[string]string
+	filledRcepts map[string]bool
 }
 
 func (s *rightsExchangeStrat) Name() string { return "kr_rights_exrights_v1" }
 
 func (s *rightsExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	if s.held == nil {
-		s.held = make(map[string]timeline.Date)
+	if s.targetExit == nil {
+		s.targetExit = make(map[string]timeline.Date)
 	}
-	var orders []execution.OrderRequest
-	led := ctx.Ledger()
-	for sym, exitDate := range s.held {
-		if !ctx.Date().Before(exitDate) {
-			if pos := led.Positions[sym]; pos != nil && !pos.Qty.IsZero() {
-				orders = append(orders, execution.OrderRequest{
-					ClientOrderID: fmt.Sprintf("rights-exit:%s:%s", sym, ctx.Date().Compact()),
-					Symbol:        sym,
-					Market:        instrument.MarketKRXKOSPI,
-					Side:          ledger.SideSell,
-					Type:          execution.OrderMarket,
-					Qty:           pos.Qty,
-					Date:          ctx.Date(),
-					ReduceOnly:    true,
-				})
-				delete(s.held, sym)
-			}
+	if s.pendingRcept == nil {
+		s.pendingRcept = make(map[string]string)
+	}
+	if s.filledRcepts == nil {
+		s.filledRcepts = make(map[string]bool)
+	}
+
+	heldSyms := ctx.HeldSymbols()
+	for _, sym := range heldSyms {
+		if r := s.pendingRcept[sym]; r != "" {
+			s.filledRcepts[r] = true
 		}
 	}
+	for sym := range s.targetExit {
+		if ctx.PositionQty(sym).IsZero() && !ctx.HasPendingOrder(sym) {
+			delete(s.targetExit, sym)
+			delete(s.pendingRcept, sym)
+		}
+	}
+
+	var orders []execution.OrderRequest
+	for _, sym := range heldSyms {
+		exitDate, hasExit := s.targetExit[sym]
+		if !hasExit || ctx.Date().Before(exitDate) || ctx.HasPendingOrder(sym) {
+			continue
+		}
+		qty := ctx.PositionQty(sym)
+		if qty.IsZero() {
+			continue
+		}
+		mkt := instrument.MarketKRXKOSPI
+		if bar, hasBar := ctx.LatestBar(sym); hasBar {
+			mkt = resolveBarMarket(bar)
+		}
+		orders = append(orders, execution.OrderRequest{
+			ClientOrderID: fmt.Sprintf("rights-exit:%s:%d", sym, ctx.DecisionTime().Micros()),
+			Symbol:        sym,
+			Market:        mkt,
+			Side:          ledger.SideSell,
+			Type:          execution.OrderMarket,
+			Qty:           qty,
+			Date:          ctx.Date(),
+			ReduceOnly:    true,
+		})
+	}
+
+	remCashTicks := ctx.Cash().Ticks()
 	for _, disc := range ctx.ActiveDisclosures() {
 		doc, ok := disc.Payload.(rights.RightsOfferingDoc)
 		if !ok || doc.Method != rights.MethodShareholderAllotment || doc.ExRightsDate.IsZero() {
@@ -150,27 +249,31 @@ func (s *rightsExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 		if ctx.Date() != doc.ExRightsDate {
 			continue
 		}
-		if _, already := s.held[doc.StockCode]; already {
+		if s.filledRcepts[doc.RceptNo] {
+			continue
+		}
+		if _, hasTarget := s.targetExit[doc.StockCode]; hasTarget {
+			continue
+		}
+		if !ctx.PositionQty(doc.StockCode).IsZero() || ctx.HasPendingOrder(doc.StockCode) {
 			continue
 		}
 		bar, hasBar := ctx.LatestBar(doc.StockCode)
 		if !hasBar || bar.RawClose.IsZero() {
 			continue
 		}
-		budgetTicks := led.Cash.Ticks() / 5
-		shares := budgetTicks / bar.RawClose.Ticks()
-		if shares <= 0 {
+		qty, reservedTicks, ok := sizeFiveSlotEntry(remCashTicks, bar.RawClose)
+		if !ok {
 			continue
 		}
-		qty, err := fixed.QtyFromInt(shares)
-		if err != nil {
-			continue
-		}
-		s.held[doc.StockCode] = instrument.AddKRXTradingDays(doc.ExRightsDate, 5)
+		remCashTicks -= reservedTicks
+
+		s.targetExit[doc.StockCode] = instrument.AddKRXTradingDays(doc.ExRightsDate, 5)
+		s.pendingRcept[doc.StockCode] = doc.RceptNo
 		orders = append(orders, execution.OrderRequest{
-			ClientOrderID: fmt.Sprintf("rights-entry:%s:%s", doc.StockCode, doc.RceptNo),
+			ClientOrderID: fmt.Sprintf("rights-entry:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros()),
 			Symbol:        doc.StockCode,
-			Market:        instrument.MarketKRXKOSPI,
+			Market:        resolveBarMarket(bar),
 			Side:          ledger.SideBuy,
 			Type:          execution.OrderMarket,
 			Qty:           qty,
@@ -179,6 +282,17 @@ func (s *rightsExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 		})
 	}
 	return orders, nil
+}
+
+func parseStreamMarket(raw string) instrument.Market {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "KOSDAQ", "KRX_KOSDAQ":
+		return instrument.MarketKRXKOSDAQ
+	case "US":
+		return instrument.MarketUS
+	default:
+		return instrument.MarketKRXKOSPI
+	}
 }
 
 func loadStreamJSON(path string) (*timeline.Stream, string, error) {
@@ -213,7 +327,7 @@ func loadStreamJSON(path string) (*timeline.Stream, string, error) {
 			facts = append(facts, timeline.Fact{
 				TS: ts, Seq: uint64(i + 1), Symbol: r.Symbol, Kind: timeline.FactBar,
 				Payload: pit.MarketBar{
-					Date: dt, Symbol: r.Symbol, Market: instrument.MarketKRXKOSPI,
+					Date: dt, Symbol: r.Symbol, Market: parseStreamMarket(r.Market),
 					RawOpen: po, RawHigh: ph, RawLow: pl, RawClose: pc, PrevClose: pp, AdjClose: pa,
 					Volume: qv, IsHalted: r.RawOpenWon == 0 || r.Volume == 0, VerifiedRaw: r.VerifiedRaw,
 				},
@@ -244,7 +358,11 @@ func loadStreamJSON(path string) (*timeline.Stream, string, error) {
 			})
 		}
 	}
-	return timeline.NewStream(facts), forward.SHA256Bytes(raw), nil
+	s, err := timeline.NewStream(facts)
+	if err != nil {
+		return nil, "", err
+	}
+	return s, forward.SHA256Bytes(raw), nil
 }
 
 func runCourt(args []string) int {
@@ -268,27 +386,11 @@ func runCourt(args []string) int {
 		logger.Error("required flags: --hypothesis, --prereg, --stream")
 		return 2
 	}
-	preregHash, err := forward.SHA256File(*preregPath)
-	if err != nil {
-		logger.Error("hash prereg failed", "err", err)
-		return 1
+	if *unlockHoldout && strings.TrimSpace(*holdoutPath) == "" {
+		logger.Error("--holdout-stream is required when --unlock-holdout is set")
+		return 2
 	}
-	devStream, dataHash, err := loadStreamJSON(*streamPath)
-	if err != nil {
-		logger.Error("load stream failed", "err", err)
-		return 1
-	}
-	m, err := forward.RecordTrial(*trialLogPath, forward.TrialRecord{
-		HypothesisID: *hypothesisID,
-		PreregSHA256: preregHash,
-		DataSHA256:   dataHash,
-		Status:       "RUNNING",
-		Date:         time.Now().UTC().Format("2006-01-02"),
-	})
-	if err != nil {
-		logger.Error("record trial failed", "err", err)
-		return 1
-	}
+
 	var factory func() engine.Strategy
 	switch *strategyName {
 	case "tender":
@@ -305,12 +407,38 @@ func runCourt(args []string) int {
 		logger.Error("invalid initial-krw", "err", err)
 		return 2
 	}
+
+	preregHash, err := forward.SHA256File(*preregPath)
+	if err != nil {
+		logger.Error("hash prereg failed", "err", err)
+		return 1
+	}
+	devStream, dataHash, err := loadStreamJSON(*streamPath)
+	if err != nil {
+		logger.Error("load stream failed", "err", err)
+		return 1
+	}
+
+	var hs *timeline.Stream
+	var holdoutHash string
+	if strings.TrimSpace(*holdoutPath) != "" {
+		hs, holdoutHash, err = loadStreamJSON(*holdoutPath)
+		if err != nil {
+			logger.Error("load holdout stream failed", "err", err)
+			return 1
+		}
+	}
+
 	req := court.TrialRequest{
-		HypothesisID:      *hypothesisID,
-		PreregSHA256:      preregHash,
-		CumulativeTrialsM: m,
-		Stream:            devStream,
-		StrategyFactory:   factory,
+		HypothesisID:    *hypothesisID,
+		PreregSHA256:    preregHash,
+		DataSHA256:      dataHash,
+		HoldoutSHA256:   holdoutHash,
+		TrialLogPath:    *trialLogPath,
+		Stream:          devStream,
+		StrategyFactory: factory,
+		UnlockHoldout:   *unlockHoldout,
+		HoldoutStream:   hs,
 		Config: engine.RunConfig{
 			Mode:            execution.ModeBacktest,
 			InitialCash:     initCash,
@@ -320,20 +448,6 @@ func runCourt(args []string) int {
 			HoldoutStart:    timeline.MakeDate(2025, time.January, 1),
 		},
 	}
-	if *unlockHoldout && *holdoutPath != "" {
-		hs, _, err := loadStreamJSON(*holdoutPath)
-		if err != nil {
-			logger.Error("load holdout stream failed", "err", err)
-			return 1
-		}
-		tok, err := engine.NewHoldoutUnlockToken(preregHash, *hypothesisID)
-		if err != nil {
-			logger.Error("unlock token failed", "err", err)
-			return 1
-		}
-		req.HoldoutStream = hs
-		req.HoldoutToken = tok
-	}
 
 	verdict, err := court.Judge(req)
 	if err != nil {
@@ -342,7 +456,11 @@ func runCourt(args []string) int {
 	}
 	fmt.Print(court.FormatVerdict(verdict))
 	if *receiptOut != "" {
-		b, _ := json.MarshalIndent(verdict, "", "  ")
+		b, err := court.MarshalVerdictJSON(verdict)
+		if err != nil {
+			logger.Error("marshal receipt failed", "err", err)
+			return 1
+		}
 		if err := forward.WriteFileAtomic(*receiptOut, b, 0o600); err != nil {
 			logger.Error("write receipt failed", "err", err)
 			return 1

@@ -37,7 +37,14 @@ type Date struct {
 	day   int
 }
 
-var ErrInvalidDate = errors.New("timeline: invalid date")
+var (
+	ErrInvalidDate      = errors.New("timeline: invalid date")
+	ErrInvalidTimestamp = errors.New("timeline: non-positive timestamp")
+	ErrAcausalTimestamp = errors.New("timeline: available timestamp precedes event timestamp")
+	ErrInvalidMutation  = errors.New("timeline: future mutation violated causal boundary")
+)
+
+var kstZone = time.FixedZone("KST", 9*3600)
 
 func ParseDate(raw string) (Date, error) {
 	s := strings.TrimSpace(raw)
@@ -62,6 +69,11 @@ func MakeDate(year int, month time.Month, day int) Date {
 	return Date{year: t.Year(), month: t.Month(), day: t.Day()}
 }
 
+func DateFromKSTMicros(us UtcMicros) Date {
+	t := time.UnixMicro(int64(us)).In(kstZone)
+	return Date{year: t.Year(), month: t.Month(), day: t.Day()}
+}
+
 func (d Date) IsZero() bool          { return d.year == 0 }
 func (d Date) Year() int             { return d.year }
 func (d Date) Month() time.Month     { return d.month }
@@ -83,6 +95,11 @@ func (d Date) DaysSince(o Date) int64 {
 	return (d.TimeUTC().Unix() - o.TimeUTC().Unix()) / 86400
 }
 
+func (d Date) KSTDayStartMicros() UtcMicros {
+	t := time.Date(d.year, d.month, d.day, 0, 0, 0, 0, kstZone)
+	return UtcMicros(t.UnixMicro())
+}
+
 func (d Date) KSTMarketOpenMicros() UtcMicros {
 	t := time.Date(d.year, d.month, d.day, 0, 0, 0, 0, time.UTC)
 	return UtcMicros(t.UnixMicro())
@@ -90,6 +107,11 @@ func (d Date) KSTMarketOpenMicros() UtcMicros {
 
 func (d Date) KSTMarketCloseMicros() UtcMicros {
 	t := time.Date(d.year, d.month, d.day, 6, 30, 0, 0, time.UTC)
+	return UtcMicros(t.UnixMicro())
+}
+
+func (d Date) USMarketOpenMicros() UtcMicros {
+	t := time.Date(d.year, d.month, d.day, 13, 30, 0, 0, time.UTC)
 	return UtcMicros(t.UnixMicro())
 }
 
@@ -108,7 +130,6 @@ func NewObservation[T any](ts Timestamps, value T) Observation[T] {
 }
 
 func (o Observation[T]) Timestamps() Timestamps { return o.ts }
-func (o Observation[T]) RawValue() T            { return o.value }
 
 type Causal[T any] struct {
 	available AvailableTs
@@ -160,28 +181,94 @@ type Fact struct {
 	Payload any
 }
 
+func validateFactTS(f Fact) error {
+	if f.TS.Event.Micros() <= 0 || f.TS.Available.Micros() <= 0 {
+		return ErrInvalidTimestamp
+	}
+	if f.TS.Available.Micros() < f.TS.Event.Micros() {
+		return ErrAcausalTimestamp
+	}
+	return nil
+}
+
+func factLess(a, b Fact) bool {
+	if a.TS.Available.Micros() != b.TS.Available.Micros() {
+		return a.TS.Available.Micros() < b.TS.Available.Micros()
+	}
+	if a.TS.Event.Micros() != b.TS.Event.Micros() {
+		return a.TS.Event.Micros() < b.TS.Event.Micros()
+	}
+	return a.Seq < b.Seq
+}
+
 type Stream struct {
 	facts []Fact
 }
 
-func NewStream(facts []Fact) *Stream {
+type StreamCursor struct {
+	stream *Stream
+	idx    int
+}
+
+func NewStream(facts []Fact) (*Stream, error) {
+	for _, f := range facts {
+		if err := validateFactTS(f); err != nil {
+			return nil, err
+		}
+	}
 	cp := make([]Fact, len(facts))
 	copy(cp, facts)
 	sort.SliceStable(cp, func(i, j int) bool {
-		if cp[i].TS.Available.Micros() != cp[j].TS.Available.Micros() {
-			return cp[i].TS.Available.Micros() < cp[j].TS.Available.Micros()
-		}
-		if cp[i].TS.Event.Micros() != cp[j].TS.Event.Micros() {
-			return cp[i].TS.Event.Micros() < cp[j].TS.Event.Micros()
-		}
-		return cp[i].Seq < cp[j].Seq
+		return factLess(cp[i], cp[j])
 	})
-	return &Stream{facts: cp}
+	return &Stream{facts: cp}, nil
 }
 
-func (s *Stream) Len() int { return len(s.facts) }
+func (s *Stream) Len() int {
+	if s == nil {
+		return 0
+	}
+	return len(s.facts)
+}
+
+func (s *Stream) FirstAvailable() (AvailableTs, bool) {
+	if s == nil || len(s.facts) == 0 {
+		return AvailableTs{}, false
+	}
+	return s.facts[0].TS.Available, true
+}
+
+func (s *Stream) LastAvailable() (AvailableTs, bool) {
+	if s == nil || len(s.facts) == 0 {
+		return AvailableTs{}, false
+	}
+	return s.facts[len(s.facts)-1].TS.Available, true
+}
+
+func (s *Stream) Cursor() StreamCursor {
+	return StreamCursor{stream: s}
+}
+
+func (c *StreamCursor) NextAt(decision DecisionTime) (Causal[Fact], bool) {
+	if c.stream == nil || c.idx >= len(c.stream.facts) {
+		return Causal[Fact]{}, false
+	}
+	f := c.stream.facts[c.idx]
+	if f.TS.Available.Micros() > decision.Micros() {
+		return Causal[Fact]{}, false
+	}
+	c.idx++
+	return Causal[Fact]{
+		available: f.TS.Available,
+		value:     f,
+		sealed:    true,
+	}, true
+}
 
 func (s *Stream) CausalSlice(decision DecisionTime) []Causal[Fact] {
+	if s == nil || len(s.facts) == 0 {
+		return nil
+	}
 	n := sort.Search(len(s.facts), func(i int) bool {
 		return s.facts[i].TS.Available.Micros() > decision.Micros()
 	})
@@ -197,6 +284,9 @@ func (s *Stream) CausalSlice(decision DecisionTime) []Causal[Fact] {
 }
 
 func (s *Stream) DecisionTimes() []DecisionTime {
+	if s == nil || len(s.facts) == 0 {
+		return nil
+	}
 	var out []DecisionTime
 	var last UtcMicros
 	for i, f := range s.facts {
@@ -210,6 +300,9 @@ func (s *Stream) DecisionTimes() []DecisionTime {
 }
 
 func (s *Stream) FilterBefore(cutoff DecisionTime) *Stream {
+	if s == nil || len(s.facts) == 0 {
+		return &Stream{}
+	}
 	n := sort.Search(len(s.facts), func(i int) bool {
 		return s.facts[i].TS.Available.Micros() >= cutoff.Micros()
 	})
@@ -218,14 +311,46 @@ func (s *Stream) FilterBefore(cutoff DecisionTime) *Stream {
 	return &Stream{facts: cp}
 }
 
-func (s *Stream) MutateAfter(cutoff DecisionTime, mutate func(Fact) Fact) *Stream {
+func (s *Stream) FilterFrom(start DecisionTime) *Stream {
+	if s == nil || len(s.facts) == 0 {
+		return &Stream{}
+	}
+	n := sort.Search(len(s.facts), func(i int) bool {
+		return s.facts[i].TS.Available.Micros() >= start.Micros()
+	})
+	cp := make([]Fact, len(s.facts)-n)
+	copy(cp, s.facts[n:])
+	return &Stream{facts: cp}
+}
+
+func (s *Stream) MutateAfter(cutoff DecisionTime, mutate func(Fact) Fact) (*Stream, error) {
+	if s == nil || len(s.facts) == 0 {
+		return &Stream{}, nil
+	}
+	split := sort.Search(len(s.facts), func(i int) bool {
+		return s.facts[i].TS.Available.Micros() > cutoff.Micros()
+	})
 	cp := make([]Fact, len(s.facts))
-	for i, f := range s.facts {
-		if f.TS.Available.Micros() > cutoff.Micros() {
-			cp[i] = mutate(f)
-		} else {
-			cp[i] = f
+	copy(cp[:split], s.facts[:split])
+	needsSort := false
+	for i := split; i < len(s.facts); i++ {
+		mf := mutate(s.facts[i])
+		if err := validateFactTS(mf); err != nil {
+			return nil, err
+		}
+		if mf.TS.Available.Micros() <= cutoff.Micros() {
+			return nil, ErrInvalidMutation
+		}
+		cp[i] = mf
+		if i > split && factLess(cp[i], cp[i-1]) {
+			needsSort = true
 		}
 	}
-	return NewStream(cp)
+	if needsSort {
+		tail := cp[split:]
+		sort.SliceStable(tail, func(i, j int) bool {
+			return factLess(tail[i], tail[j])
+		})
+	}
+	return &Stream{facts: cp}, nil
 }
