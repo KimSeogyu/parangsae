@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"errors"
+	"fmt"
 	"math/big"
 	"sort"
 
@@ -212,9 +213,12 @@ func (l *Ledger) AccrueShortBorrowFees(marks map[string]fixed.Price, days int64)
 			continue
 		}
 		mark, ok := marks[sym]
-		if !ok || mark.IsZero() {
+		if !ok {
 			l.restoreFrom(snap)
 			return ErrConservationDrift
+		}
+		if mark.IsZero() {
+			continue
 		}
 		for _, lot := range sp.Lots {
 			if lot.BorrowFeeBps.Int64() <= 0 {
@@ -242,6 +246,10 @@ func (l *Ledger) AccrueShortBorrowFees(marks map[string]fixed.Price, days int64)
 			if err != nil {
 				l.restoreFrom(snap)
 				return err
+			}
+			if nextCash < 0 {
+				l.restoreFrom(snap)
+				return ErrInsufficientCash
 			}
 			nextBorrow, err := fixed.CheckedAdd(l.BorrowFeesPaid.Ticks(), feeTicks)
 			if err != nil {
@@ -327,6 +335,9 @@ func (l *Ledger) applyShortCorpActionUnchecked(sp *ShortPosition, act CorpAction
 		if err != nil {
 			return err
 		}
+		if nextCash < 0 {
+			return ErrInsufficientCash
+		}
 		nextDC, err := fixed.CheckedAdd(l.DivCompPaid.Ticks(), div.Ticks())
 		if err != nil {
 			return err
@@ -348,6 +359,9 @@ func (l *Ledger) applyShortCorpActionUnchecked(sp *ShortPosition, act CorpAction
 		if err != nil {
 			return err
 		}
+		if nextCash < 0 {
+			return ErrInsufficientCash
+		}
 		nextRealized, err := fixed.CheckedAdd(l.RealizedPnL.Ticks(), pnl)
 		if err != nil {
 			return err
@@ -360,6 +374,9 @@ func (l *Ledger) applyShortCorpActionUnchecked(sp *ShortPosition, act CorpAction
 	case CorpSplit:
 		if err := verifyShortLotsMatchPosition(sp); err != nil {
 			return err
+		}
+		if act.Num == act.Den {
+			return nil
 		}
 		bigS := big.NewInt(fixed.Scale)
 		bigD := new(big.Int).Mul(bigS, big.NewInt(act.Den))
@@ -387,6 +404,9 @@ func (l *Ledger) applyShortCorpActionUnchecked(sp *ShortPosition, act CorpAction
 			nextCash, err := fixed.CheckedSub(l.Cash.Ticks(), cilCashTicks)
 			if err != nil {
 				return err
+			}
+			if nextCash < 0 {
+				return ErrInsufficientCash
 			}
 			nextRealized, err := fixed.CheckedAdd(l.RealizedPnL.Ticks(), pnl)
 			if err != nil {
@@ -495,6 +515,9 @@ func (l *Ledger) applyShortCorpActionUnchecked(sp *ShortPosition, act CorpAction
 			if err != nil {
 				return err
 			}
+			if nextCash < 0 {
+				return ErrInsufficientCash
+			}
 			nextRealized, err := fixed.CheckedAdd(l.RealizedPnL.Ticks(), pnl)
 			if err != nil {
 				return err
@@ -508,7 +531,7 @@ func (l *Ledger) applyShortCorpActionUnchecked(sp *ShortPosition, act CorpAction
 		return nil
 
 	case CorpRightsEntitlement:
-		return ErrShortRightsConflict
+		return fmt.Errorf("%w: %w", ErrShortCorpActionConflict, ErrShortRightsConflict)
 	default:
 		return ErrInvalidAction
 	}

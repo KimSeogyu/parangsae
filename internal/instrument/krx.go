@@ -276,13 +276,28 @@ func (c CostSchedule) Validate() error {
 	if c.BuyFeeBps.Int64() < 0 || c.SellFeeBps.Int64() < 0 || c.SlippageBps.Int64() < 0 || c.NXTSlippageExtraBps.Int64() < 0 {
 		return ErrInvalidCost
 	}
+	if c.BuyFeeBps.Int64() >= fixed.BpsDenom || c.SellFeeBps.Int64() >= fixed.BpsDenom || c.SlippageBps.Int64() >= fixed.BpsDenom || c.NXTSlippageExtraBps.Int64() >= fixed.BpsDenom {
+		return ErrInvalidCost
+	}
+	totSlip, err := fixed.CheckedAdd(c.SlippageBps.Int64(), c.NXTSlippageExtraBps.Int64())
+	if err != nil || totSlip >= fixed.BpsDenom {
+		return ErrInvalidCost
+	}
+	var maxSellTax int64
 	if c.SellTaxOverride != nil {
-		if c.SellTaxOverride.Int64() < 0 {
+		if c.SellTaxOverride.Int64() < 0 || c.SellTaxOverride.Int64() >= fixed.BpsDenom {
 			return ErrInvalidCost
 		}
 		if isKRXMarket(c.Market) && c.SellTaxOverride.Int64() <= 0 {
 			return ErrInvalidCost
 		}
+		maxSellTax = c.SellTaxOverride.Int64()
+	} else if isKRXMarket(c.Market) {
+		maxSellTax = 30
+	}
+	totSellCost, err := fixed.CheckedAdd(c.SellFeeBps.Int64(), maxSellTax)
+	if err != nil || totSellCost >= fixed.BpsDenom {
+		return ErrInvalidCost
 	}
 	if c.BuyFeeBps.Int64() == 0 && c.SellFeeBps.Int64() == 0 && c.SlippageBps.Int64() == 0 {
 		return ErrZeroFriction
