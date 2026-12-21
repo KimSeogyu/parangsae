@@ -571,7 +571,7 @@ func StepOrder(e *OrderEntry, ev LifecycleEvent, fillTargetQty fixed.Qty, notFou
 			}
 			return next, nil
 		}
-		if e.FilledQty.Ticks() > 0 {
+		if e.FilledQty.Ticks() > 0 || e.Acked || strings.TrimSpace(e.BrokerOrderID) != "" {
 			return e.State, ErrPayloadInvalid
 		}
 		if e.Attempt+1 < maxAttempts {
@@ -644,6 +644,59 @@ func isLowerHex64(s string) bool {
 	return true
 }
 
+func isNonZeroLowerHex64(s string) bool {
+	if !isLowerHex64(s) {
+		return false
+	}
+	for i := 0; i < 64; i++ {
+		if s[i] != '0' {
+			return true
+		}
+	}
+	return false
+}
+
+type strictReceiptAppendix struct {
+	TotalTrades   int             `json:"total_trades"`
+	WinningTrades int             `json:"winning_trades"`
+	WinRate       json.RawMessage `json:"win_rate"`
+	AnnualSharpe  json.RawMessage `json:"annual_sharpe"`
+	MaxDrawdown   json.RawMessage `json:"max_drawdown"`
+	DSR           json.RawMessage `json:"dsr"`
+	PnLHHI        json.RawMessage `json:"pnl_hhi"`
+	RejectedCount int             `json:"rejected_count"`
+}
+
+type strictReceiptProposition struct {
+	Index          int    `json:"index"`
+	Name           string `json:"name"`
+	Passed         bool   `json:"passed"`
+	Summary        string `json:"summary"`
+	Counterexample string `json:"counterexample"`
+}
+
+type strictReceiptHoldout struct {
+	Evaluated        bool                   `json:"evaluated"`
+	NetExcessTicks   int64                  `json:"net_excess_ticks"`
+	RiskFreeEndTicks int64                  `json:"risk_free_end_ticks"`
+	FinalEquityTicks int64                  `json:"final_equity_ticks"`
+	Appendix         *strictReceiptAppendix `json:"appendix"`
+}
+
+type strictReceiptPayload struct {
+	Status            string                     `json:"status"`
+	StrategyName      string                     `json:"strategy_name"`
+	HypothesisID      string                     `json:"hypothesis_id"`
+	PreregSHA256      string                     `json:"prereg_sha256"`
+	CumulativeTrialsM int                        `json:"cumulative_trials_m"`
+	Propositions      []strictReceiptProposition `json:"propositions"`
+	NetExcessTicks    int64                      `json:"net_excess_ticks"`
+	RiskFreeEndTicks  int64                      `json:"risk_free_end_ticks"`
+	FinalEquityTicks  int64                      `json:"final_equity_ticks"`
+	Appendix          *strictReceiptAppendix     `json:"appendix"`
+	Holdout           *strictReceiptHoldout      `json:"holdout"`
+}
+
 func checkVerifiedReceiptFields(rec VerifiedReceipt, expectedStrategyName string) error {
 	expected := strings.TrimSpace(expectedStrategyName)
 	if expected == "" {
@@ -655,11 +708,12 @@ func checkVerifiedReceiptFields(rec VerifiedReceipt, expectedStrategyName string
 	if rec.StrategyName != expected {
 		return fmt.Errorf("%w: strategy_name=%q want %q", ErrInvalidReceipt, rec.StrategyName, expected)
 	}
-	if strings.TrimSpace(rec.HypothesisID) == "" {
+	hyp := strings.TrimSpace(rec.HypothesisID)
+	if hyp == "" || rec.HypothesisID != hyp {
 		return fmt.Errorf("%w: hypothesis_id required", ErrInvalidReceipt)
 	}
-	if !isLowerHex64(rec.PreregSHA256) {
-		return fmt.Errorf("%w: prereg_sha256 must be 64-char lowercase hex", ErrInvalidReceipt)
+	if !isNonZeroLowerHex64(rec.PreregSHA256) {
+		return fmt.Errorf("%w: prereg_sha256 must be non-zero 64-char lowercase hex", ErrInvalidReceipt)
 	}
 	if rec.CumulativeTrialsM < 1 {
 		return fmt.Errorf("%w: cumulative_trials_m=%d < 1", ErrInvalidReceipt, rec.CumulativeTrialsM)
@@ -786,9 +840,42 @@ func VerifyProvenReceiptBytes(raw []byte, expectedStrategyName string) (Verified
 	if err := validateStrictReceiptJSON(raw); err != nil {
 		return VerifiedReceipt{}, fmt.Errorf("%w: %v", ErrInvalidReceipt, err)
 	}
-	var rec VerifiedReceipt
-	if err := json.Unmarshal(raw, &rec); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var strict strictReceiptPayload
+	if err := dec.Decode(&strict); err != nil {
 		return VerifiedReceipt{}, fmt.Errorf("%w: %v", ErrInvalidReceipt, err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return VerifiedReceipt{}, fmt.Errorf("%w: unexpected trailing data", ErrInvalidReceipt)
+	}
+	props := make([]ReceiptProposition, len(strict.Propositions))
+	for i, p := range strict.Propositions {
+		if strings.TrimSpace(p.Counterexample) != "" {
+			return VerifiedReceipt{}, fmt.Errorf("%w: proposition %d has non-empty counterexample", ErrInvalidReceipt, i+1)
+		}
+		props[i] = ReceiptProposition{
+			Index:  p.Index,
+			Passed: p.Passed,
+		}
+	}
+	var holdout *ReceiptHoldout
+	if strict.Holdout != nil {
+		holdout = &ReceiptHoldout{
+			Evaluated:      strict.Holdout.Evaluated,
+			NetExcessTicks: strict.Holdout.NetExcessTicks,
+		}
+	}
+	rec := VerifiedReceipt{
+		Status:            strict.Status,
+		StrategyName:      strict.StrategyName,
+		HypothesisID:      strict.HypothesisID,
+		PreregSHA256:      strict.PreregSHA256,
+		CumulativeTrialsM: strict.CumulativeTrialsM,
+		Propositions:      props,
+		NetExcessTicks:    strict.NetExcessTicks,
+		Holdout:           holdout,
 	}
 	if err := checkVerifiedReceiptFields(rec, expectedStrategyName); err != nil {
 		return VerifiedReceipt{}, err
@@ -1018,20 +1105,43 @@ func isControlWALKind(kind string) bool {
 
 func validateWALRecord(rec WALRecord) error {
 	if isOrderWALKind(rec.Kind) {
-		if strings.TrimSpace(rec.ClientOrderID) == "" {
+		cidTrim := strings.TrimSpace(rec.ClientOrderID)
+		if cidTrim == "" {
 			return ErrEmptyClientOrderID
+		}
+		if rec.ClientOrderID != cidTrim {
+			return fmt.Errorf("%w: untrimmed client_order_id %q", ErrCorruptWAL, rec.ClientOrderID)
+		}
+		if rec.IntentID != strings.TrimSpace(rec.IntentID) {
+			return fmt.Errorf("%w: untrimmed intent_id %q", ErrCorruptWAL, rec.IntentID)
 		}
 		if !rec.State.IsValid() {
 			return fmt.Errorf("%w: invalid order state in %s record", ErrCorruptWAL, rec.Kind)
 		}
-		if rec.OrderQtyTicks < 0 || rec.FillQtyTicks < 0 || rec.FillNotionalTicks < 0 || rec.AvgFillPriceTicks < 0 || rec.LimitPriceTicks < 0 || rec.PriceTicks < 0 {
+		if rec.Attempt < 0 {
+			return fmt.Errorf("%w: negative attempt %d", ErrCorruptWAL, rec.Attempt)
+		}
+		if rec.OrderQtyTicks < 0 || rec.FillQtyTicks < 0 || rec.FillNotionalTicks < 0 || rec.AvgFillPriceTicks < 0 || rec.LimitPriceTicks < 0 || rec.StopPriceTicks < 0 || rec.PriceTicks < 0 || rec.ExpectedPriceTicks < 0 || rec.ExpectedCostTicks < 0 {
 			return fmt.Errorf("%w: negative quantity or price ticks", ErrCorruptWAL)
+		}
+		if rec.OrderQtyTicks > 0 && rec.FillQtyTicks > rec.OrderQtyTicks {
+			return fmt.Errorf("%w: fill_qty_ticks %d exceeds order_qty_ticks %d", ErrCorruptWAL, rec.FillQtyTicks, rec.OrderQtyTicks)
 		}
 		return nil
 	}
 	if isControlWALKind(rec.Kind) {
-		if rec.Kind == "DAILY_LOSS" && (strings.TrimSpace(rec.Date) == "" || rec.LossTicks < 0) {
-			return fmt.Errorf("%w: invalid DAILY_LOSS record", ErrCorruptWAL)
+		switch rec.Kind {
+		case "DAILY_LOSS":
+			if rec.LossTicks < 0 {
+				return fmt.Errorf("%w: invalid DAILY_LOSS record", ErrCorruptWAL)
+			}
+			if dt, err := timeline.ParseDate(rec.Date); err != nil || dt.ISO() != rec.Date {
+				return fmt.Errorf("%w: invalid DAILY_LOSS date %q", ErrCorruptWAL, rec.Date)
+			}
+		case "OPERATOR_RESET":
+			if dt, err := timeline.ParseDate(rec.Date); err != nil || dt.ISO() != rec.Date {
+				return fmt.Errorf("%w: invalid OPERATOR_RESET date %q", ErrCorruptWAL, rec.Date)
+			}
 		}
 		return nil
 	}
@@ -1400,9 +1510,43 @@ func (g *GuardedExecutor) replayWALStartup(wal *WAL) error {
 		switch {
 		case isOrderWALKind(rec.Kind):
 			e := g.orders[rec.ClientOrderID]
-			if e == nil {
+			isNew := e == nil
+			if isNew {
 				e = &OrderEntry{ClientOrderID: rec.ClientOrderID}
 				g.orders[rec.ClientOrderID] = e
+			}
+			prevState := e.State
+			prevSent := e.Sent
+			prevAcked := e.Acked
+			prevBrokerID := strings.TrimSpace(e.BrokerOrderID)
+			prevFilled := e.FilledQty.Ticks()
+
+			if !isNew && prevState.IsTerminal() {
+				if !(prevState == StateCanceled && rec.Kind == "RACE_FILL" && rec.State == StateCanceled) {
+					return fmt.Errorf("%w: record %s after terminal state %s on %s", ErrCorruptWAL, rec.Kind, prevState, rec.ClientOrderID)
+				}
+			}
+			if rec.State == StatePendingNew {
+				if !rec.Sent {
+					if prevFilled > 0 || prevAcked || prevBrokerID != "" || (prevSent && (rec.Kind != "QUERY" || prevState != StateUnknown)) {
+						return fmt.Errorf("%w: illegal reset to unsent PendingNew on %s", ErrCorruptWAL, rec.ClientOrderID)
+					}
+				} else if prevFilled > 0 || rec.FillQtyTicks > 0 || prevAcked || prevBrokerID != "" {
+					return fmt.Errorf("%w: illegal regression to PendingNew on %s", ErrCorruptWAL, rec.ClientOrderID)
+				}
+			}
+			if rec.State == StateRejected {
+				if prevFilled > 0 || rec.FillQtyTicks > 0 || prevAcked || prevBrokerID != "" || rec.Acked || strings.TrimSpace(rec.BrokerOrderID) != "" {
+					return fmt.Errorf("%w: illegal transition to Rejected on %s", ErrCorruptWAL, rec.ClientOrderID)
+				}
+			}
+			if rec.State == StateAcked {
+				if prevFilled > 0 || rec.FillQtyTicks > 0 {
+					return fmt.Errorf("%w: illegal regression to Acked with fills on %s", ErrCorruptWAL, rec.ClientOrderID)
+				}
+			}
+			if rec.OrderQtyTicks > 0 && e.OrderQty.Ticks() > 0 && rec.OrderQtyTicks != e.OrderQty.Ticks() {
+				return fmt.Errorf("%w: conflicting order_qty_ticks on %s", ErrCorruptWAL, rec.ClientOrderID)
 			}
 			if rec.IntentID != "" {
 				e.IntentID = rec.IntentID
@@ -1444,12 +1588,28 @@ func (g *GuardedExecutor) replayWALStartup(wal *WAL) error {
 					g.intentApproved[e.IntentID] = rec.OrderQtyTicks
 				}
 			}
+			if e.OrderQty.Ticks() > 0 && rec.FillQtyTicks > e.OrderQty.Ticks() {
+				return fmt.Errorf("%w: fill_qty_ticks %d exceeds order_qty_ticks %d on %s", ErrCorruptWAL, rec.FillQtyTicks, e.OrderQty.Ticks(), rec.ClientOrderID)
+			}
 			if rec.FillQtyTicks > e.FilledQty.Ticks() {
 				fq, err := fixed.NewQty(rec.FillQtyTicks)
 				if err != nil {
 					return err
 				}
 				e.FilledQty = fq
+			}
+			if e.OrderQty.Ticks() > 0 && e.FilledQty.Ticks() > e.OrderQty.Ticks() {
+				return fmt.Errorf("%w: filled_qty %d exceeds order_qty %d on %s", ErrCorruptWAL, e.FilledQty.Ticks(), e.OrderQty.Ticks(), rec.ClientOrderID)
+			}
+			if rec.State == StatePartiallyFilled {
+				if e.FilledQty.Ticks() <= 0 || (e.OrderQty.Ticks() > 0 && e.FilledQty.Ticks() >= e.OrderQty.Ticks()) {
+					return fmt.Errorf("%w: invalid PartiallyFilled qty %d/%d on %s", ErrCorruptWAL, e.FilledQty.Ticks(), e.OrderQty.Ticks(), rec.ClientOrderID)
+				}
+			}
+			if rec.State == StateFilled {
+				if e.OrderQty.Ticks() <= 0 || e.FilledQty.Ticks() != e.OrderQty.Ticks() {
+					return fmt.Errorf("%w: invalid Filled qty %d/%d on %s", ErrCorruptWAL, e.FilledQty.Ticks(), e.OrderQty.Ticks(), rec.ClientOrderID)
+				}
 			}
 			if rec.AvgFillPriceTicks > 0 {
 				ap, err := fixed.NewPrice(rec.AvgFillPriceTicks)
@@ -1569,10 +1729,42 @@ func (g *GuardedExecutor) replayWALStartup(wal *WAL) error {
 			}
 
 		case rec.Kind == "OPERATOR_RESET":
-			if capTicks <= 0 || g.dailyLossByDate[rec.Date] < capTicks {
+			resetDate, pErr := timeline.ParseDate(rec.Date)
+			if pErr != nil {
+				return fmt.Errorf("%w: invalid OPERATOR_RESET date %q", ErrCorruptWAL, rec.Date)
+			}
+			clockOK := true
+			if rec.TimestampUs > 0 {
+				recClockDate := timeline.DateFromKSTMicros(rec.TimestampUs)
+				if resetDate.After(recClockDate) {
+					clockOK = false
+				}
+			}
+			lossBlocked := false
+			if capTicks > 0 {
+				for dStr, lossTicks := range g.dailyLossByDate {
+					if lossTicks < capTicks {
+						continue
+					}
+					breachedDate, dErr := timeline.ParseDate(dStr)
+					if dErr != nil || !resetDate.After(breachedDate) {
+						lossBlocked = true
+						break
+					}
+				}
+			}
+			if clockOK && !lossBlocked {
 				g.halted = false
 				g.alert = false
 			}
+		}
+	}
+
+	if capTicks > 0 {
+		todayKST := timeline.DateFromKSTMicros(g.nowMicrosLocked())
+		if g.dailyLossByDate[todayKST.ISO()] >= capTicks {
+			g.halted = true
+			g.alert = true
 		}
 	}
 
@@ -1879,9 +2071,24 @@ func (g *GuardedExecutor) OperatorReset(date timeline.Date) error {
 	if date.IsZero() {
 		return fmt.Errorf("%w: valid trading date required", ErrOperatorResetBlocked)
 	}
+	nowDate := timeline.DateFromKSTMicros(g.nowMicrosLocked())
+	if date.After(nowDate) {
+		return fmt.Errorf("%w: reset date %s exceeds current date %s", ErrOperatorResetBlocked, date.ISO(), nowDate.ISO())
+	}
 	capTicks := g.flags.MaxDailyLossKRW.Ticks()
-	if (g.flags.Mode == ModeLive || capTicks > 0) && capTicks > 0 && g.dailyLossByDate[date.ISO()] >= capTicks {
-		return fmt.Errorf("%w: %w", ErrOperatorResetBlocked, ErrDailyLossKillSwitch)
+	if capTicks > 0 {
+		if g.dailyLossByDate[date.ISO()] >= capTicks || g.dailyLossByDate[nowDate.ISO()] >= capTicks {
+			return fmt.Errorf("%w: %w", ErrOperatorResetBlocked, ErrDailyLossKillSwitch)
+		}
+		for dStr, lossTicks := range g.dailyLossByDate {
+			if lossTicks < capTicks {
+				continue
+			}
+			breachedDate, pErr := timeline.ParseDate(dStr)
+			if pErr != nil || !date.After(breachedDate) {
+				return fmt.Errorf("%w: %w", ErrOperatorResetBlocked, ErrDailyLossKillSwitch)
+			}
+		}
 	}
 	if !g.reconciled {
 		return fmt.Errorf("%w: %w", ErrOperatorResetBlocked, ErrNotReconciled)
@@ -2046,17 +2253,34 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 		g.stateMu.Unlock()
 		return OrderReport{}, ErrNotReconciled
 	}
-	if strings.TrimSpace(req.ClientOrderID) == "" {
+	cidTrim := strings.TrimSpace(req.ClientOrderID)
+	if cidTrim == "" {
 		g.stateMu.Unlock()
 		return OrderReport{}, ErrEmptyClientOrderID
+	}
+	if req.ClientOrderID != cidTrim {
+		g.stateMu.Unlock()
+		return OrderReport{}, fmt.Errorf("%w: untrimmed client order id %q", ErrInvalidOrder, req.ClientOrderID)
+	}
+	if req.IntentID != strings.TrimSpace(req.IntentID) {
+		g.stateMu.Unlock()
+		return OrderReport{}, fmt.Errorf("%w: untrimmed intent id %q", ErrInvalidOrder, req.IntentID)
 	}
 	if _, exists := g.orders[req.ClientOrderID]; exists || (g.wal != nil && g.wal.Has(req.ClientOrderID)) {
 		g.stateMu.Unlock()
 		return OrderReport{}, fmt.Errorf("%w: %s", ErrDuplicateOrder, req.ClientOrderID)
 	}
-	if strings.TrimSpace(req.Symbol) == "" {
+	if strings.TrimSpace(req.Symbol) == "" || req.Symbol != strings.TrimSpace(req.Symbol) {
 		g.stateMu.Unlock()
-		return OrderReport{}, fmt.Errorf("%w: empty symbol", ErrInvalidOrder)
+		return OrderReport{}, fmt.Errorf("%w: invalid symbol %q", ErrInvalidOrder, req.Symbol)
+	}
+	if req.TIF != 0 && req.TIF != TIFDay && req.TIF != TIFGTC && req.TIF != TIFMOO && req.TIF != TIFMOC {
+		g.stateMu.Unlock()
+		return OrderReport{}, fmt.Errorf("%w: invalid time-in-force %d", ErrInvalidOrder, req.TIF)
+	}
+	if req.ExpectedPrice.Ticks() < 0 || req.LimitPrice.Ticks() < 0 || req.StopPrice.Ticks() < 0 || req.ExpectedCost.Ticks() < 0 {
+		g.stateMu.Unlock()
+		return OrderReport{}, fmt.Errorf("%w: negative order price or cost", ErrInvalidOrder)
 	}
 	if req.Side != ledger.SideBuy && req.Side != ledger.SideSell {
 		g.stateMu.Unlock()
@@ -2386,7 +2610,7 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 				return OrderReport{ClientOrderID: req.ClientOrderID, State: entry.State}, stepErr
 			}
 			if g.wal != nil {
-				_ = g.wal.Append(WALRecord{
+				if wErr := g.wal.Append(WALRecord{
 					Kind:          "REPORT",
 					TimestampUs:   g.nowMicrosLocked(),
 					ClientOrderID: req.ClientOrderID,
@@ -2398,7 +2622,9 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 					OrderQtyTicks: entry.OrderQty.Ticks(),
 					Reason:        rep.RejectReason,
 					HaltEpoch:     g.haltEpoch,
-				})
+				}); wErr != nil {
+					_ = g.latchHaltLocked("wal_append_reject:"+req.ClientOrderID, true)
+				}
 			}
 			rep.ClientOrderID = req.ClientOrderID
 			rep.State = StateRejected
@@ -2435,6 +2661,10 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 	case StateAcked:
 		if rep.FilledQty.Ticks() != 0 {
 			_ = g.latchHaltLocked("acked_nonzero_fill:"+req.ClientOrderID, true)
+			return OrderReport{ClientOrderID: req.ClientOrderID, State: entry.State}, ErrPayloadInvalid
+		}
+		if strings.TrimSpace(rep.BrokerOrderID) == "" {
+			_ = g.latchHaltLocked("acked_empty_broker_id:"+req.ClientOrderID, true)
 			return OrderReport{ClientOrderID: req.ClientOrderID, State: entry.State}, ErrPayloadInvalid
 		}
 		if _, stepErr := StepOrder(entry, EvAck, fixed.Qty{}, false, g.maxAttempts); stepErr != nil {
@@ -2497,6 +2727,14 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 		return OrderReport{ClientOrderID: req.ClientOrderID, State: entry.State}, ErrPayloadInvalid
 	}
 
+	rep.ClientOrderID = req.ClientOrderID
+	rep.BrokerOrgNo = entry.BrokerOrgNo
+	rep.BrokerOrderID = entry.BrokerOrderID
+	rep.State = entry.State
+	rep.FilledQty = entry.FilledQty
+	rep.AvgFillPrice = entry.AvgFillPrice
+	rep.CumFillNotional = entry.FilledNotional
+
 	if g.wal != nil {
 		if err := g.wal.Append(WALRecord{
 			Kind:              "REPORT",
@@ -2518,18 +2756,14 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 			Reason:            rep.RejectReason,
 			HaltEpoch:         g.haltEpoch,
 		}); err != nil {
-			return OrderReport{}, err
+			_ = g.latchHaltLocked("wal_append_report:"+req.ClientOrderID, true)
+			return rep, err
 		}
 	}
 
 	if entry.FilledQty.Ticks() > 0 {
 		g.recordResidualLocked(req.ClientOrderID, req.Symbol, req.Side, req.ExpectedPrice, entry.AvgFillPrice, req.ExpectedCost, rep.Fee, rep.Tax)
 	}
-	rep.ClientOrderID = req.ClientOrderID
-	rep.State = entry.State
-	rep.FilledQty = entry.FilledQty
-	rep.AvgFillPrice = entry.AvgFillPrice
-	rep.CumFillNotional = entry.FilledNotional
 	return rep, nil
 }
 
@@ -2755,7 +2989,16 @@ func (g *GuardedExecutor) CancelOrder(ctx context.Context, clientOrderID string)
 				BrokerOrderID:     entry.BrokerOrderID,
 				HaltEpoch:         g.haltEpoch,
 			}); err != nil {
-				return OrderReport{}, err
+				_ = g.latchHaltLocked("wal_append_post_fill:"+clientOrderID, true)
+				return OrderReport{
+					ClientOrderID:   clientOrderID,
+					BrokerOrgNo:     entry.BrokerOrgNo,
+					BrokerOrderID:   entry.BrokerOrderID,
+					State:           entry.State,
+					FilledQty:       entry.FilledQty,
+					AvgFillPrice:    entry.AvgFillPrice,
+					CumFillNotional: entry.FilledNotional,
+				}, err
 			}
 		}
 		if prevFilledTicks == 0 && entry.FilledQty.Ticks() > 0 && entry.AvgFillPrice.Ticks() > 0 && entry.ExpectedPrice.Ticks() > 0 {
@@ -3241,7 +3484,7 @@ func (g *GuardedExecutor) SyncWorkingOrders(ctx context.Context, date timeline.D
 
 		g.stateMu.Lock()
 		if qErr != nil {
-			if errors.Is(qErr, ErrOrderNotFound) && !date.IsZero() && !qDate.IsZero() && qDate.Before(date) && e.TIF == TIFDay {
+			if errors.Is(qErr, ErrOrderNotFound) && !date.IsZero() && !qDate.IsZero() && qDate.Before(date) && e.TIF == TIFDay && e.FilledQty.IsZero() {
 				if _, stepErr := StepOrder(e, EvExpire, fixed.Qty{}, false, g.maxAttempts); stepErr != nil {
 					_ = g.latchHaltLocked("sync_expire_invalid:"+cid, true)
 					g.stateMu.Unlock()
@@ -3249,6 +3492,7 @@ func (g *GuardedExecutor) SyncWorkingOrders(ctx context.Context, date timeline.D
 				}
 				g.reconciled = false
 				if wErr := g.appendOrderWALLocked("EXPIRE", e, 0, "prior_day_not_found"); wErr != nil {
+					_ = g.latchHaltLocked("wal_append_sync_expire:"+cid, true)
 					g.stateMu.Unlock()
 					return deltas, wErr
 				}
@@ -3327,6 +3571,7 @@ func (g *GuardedExecutor) SyncWorkingOrders(ctx context.Context, date timeline.D
 			g.reconciled = false
 			boundChanged = false
 			if wErr := g.appendOrderWALLocked("POST_FILL", e, slicePx.Ticks(), ""); wErr != nil {
+				_ = g.latchHaltLocked("wal_append_sync_fill:"+cid, true)
 				g.stateMu.Unlock()
 				return deltas, wErr
 			}
@@ -3377,7 +3622,7 @@ func (g *GuardedExecutor) SyncWorkingOrders(ctx context.Context, date timeline.D
 				if emittedIdx >= 0 {
 					deltas[emittedIdx].State = StateCanceled
 				}
-			} else if qRep.State == StateExpired || (e.TIF == TIFDay && !date.IsZero() && !qDate.IsZero() && qDate.Before(date)) {
+			} else if qRep.State == StateExpired {
 				if _, stepErr := StepOrder(e, EvExpire, fixed.Qty{}, false, g.maxAttempts); stepErr != nil {
 					_ = g.latchHaltLocked("sync_expire_step_invalid:"+cid, true)
 					g.stateMu.Unlock()
@@ -3386,6 +3631,7 @@ func (g *GuardedExecutor) SyncWorkingOrders(ctx context.Context, date timeline.D
 				g.reconciled = false
 				boundChanged = false
 				if wErr := g.appendOrderWALLocked("EXPIRE", e, qRep.AvgFillPrice.Ticks(), ""); wErr != nil {
+					_ = g.latchHaltLocked("wal_append_sync_expire:"+cid, true)
 					g.stateMu.Unlock()
 					return deltas, wErr
 				}

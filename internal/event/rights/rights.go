@@ -193,6 +193,14 @@ var (
 		"유상증자를 철회",
 	}
 	rightsHypotheticalSuffixes = []string{"할수", "될수", "가능", "경우", "여부", "시에는"}
+	rightsNegatedSubstrings    = []string{
+		"계획없", "계획이없", "계획은없",
+		"예정없", "예정이없",
+		"사유없", "사유가없",
+		"하지않", "하지아니", "되지않", "되지아니",
+		"않", "없음", "없습니다", "없다", "없이", "아니",
+		"해당없", "해당사항없", "미해당", "불가", "금지",
+	}
 )
 
 func hasRightsWithdrawalPhrase(txt string) bool {
@@ -204,15 +212,27 @@ func hasRightsWithdrawalPhrase(txt string) bool {
 				break
 			}
 			search = search[idx+len(phrase):]
-			tail := stripInlineSpaces(sliceRunes(search, 12))
-			hypothetical := false
+			clause := search
+			if stop := strings.IndexAny(clause, ".\n;,"); stop >= 0 {
+				clause = clause[:stop]
+			}
+			tail := stripInlineSpaces(sliceRunes(clause, 20))
+			ignored := false
 			for _, suffix := range rightsHypotheticalSuffixes {
 				if strings.HasPrefix(tail, suffix) {
-					hypothetical = true
+					ignored = true
 					break
 				}
 			}
-			if !hypothetical {
+			if !ignored {
+				for _, neg := range rightsNegatedSubstrings {
+					if strings.Contains(tail, neg) {
+						ignored = true
+						break
+					}
+				}
+			}
+			if !ignored {
 				return true
 			}
 		}

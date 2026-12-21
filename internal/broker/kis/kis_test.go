@@ -1633,8 +1633,8 @@ func TestAstra12KISQueryUnattributedOrderRecovery(t *testing.T) {
 				_, _ = w.Write([]byte(`{
 					"rt_cd":"0",
 					"output1":[
-						{"ord_gno_brno":"91252","odno":"00090001","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"10","tot_ccld_qty":"4","rmn_qty":"6","cncl_yn":"N","avg_prvs":"50000"},
-						{"ord_gno_brno":"91252","odno":"00090001","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"10","tot_ccld_qty":"0","rmn_qty":"0","cncl_yn":"Y","avg_prvs":"0"}
+						{"ord_dt":"20260506","ord_tmd":"090001","ord_gno_brno":"91252","odno":"00090001","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"10","tot_ccld_qty":"4","rmn_qty":"6","cncl_yn":"N","avg_prvs":"50000"},
+						{"ord_dt":"20260506","ord_tmd":"090001","ord_gno_brno":"91252","odno":"00090001","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"10","tot_ccld_qty":"0","rmn_qty":"0","cncl_yn":"Y","avg_prvs":"0"}
 					]
 				}`))
 				return
@@ -1642,7 +1642,7 @@ func TestAstra12KISQueryUnattributedOrderRecovery(t *testing.T) {
 			_, _ = w.Write([]byte(`{
 				"rt_cd":"0",
 				"output1":[
-					{"ord_gno_brno":"91252","odno":"00090001","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"10","tot_ccld_qty":"4","rmn_qty":"6","cncl_yn":"N","avg_prvs":"50000"}
+					{"ord_dt":"20260506","ord_tmd":"090001","ord_gno_brno":"91252","odno":"00090001","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"10","tot_ccld_qty":"4","rmn_qty":"6","cncl_yn":"N","avg_prvs":"50000"}
 				]
 			}`))
 		default:
@@ -1666,6 +1666,7 @@ func TestAstra12KISQueryUnattributedOrderRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	guard.SetClock(func() timeline.UtcMicros { return dt.KSTMarketOpenMicros() + 1_000_000 })
 	subRep, subErr := guard.Dispatch(context.Background(), nil, execution.OrderRequest{
 		ClientOrderID: "e2e-timeout-open",
 		IntentID:      "e2e-intent",

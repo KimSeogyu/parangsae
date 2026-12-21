@@ -36,13 +36,105 @@ func DecodeCP949(raw []byte) string {
 	return sb.String()
 }
 
-func DecodeKoreanXML(raw []byte) string {
+func declaredXMLEncoding(raw []byte) string {
 	headLen := 512
 	if len(raw) < headLen {
 		headLen = len(raw)
 	}
-	headLower := strings.ToLower(string(raw[:headLen]))
-	isDeclaredCP949 := strings.Contains(headLower, "euc-kr") || strings.Contains(headLower, "ks_c_5601") || strings.Contains(headLower, "cp949")
+	head := string(bytes.TrimPrefix(raw[:headLen], []byte{0xEF, 0xBB, 0xBF}))
+	s := strings.TrimLeft(head, " \t\r\n")
+	if hasPrefixFoldASCII(s, "<?xml") {
+		if end := strings.Index(s, "?>"); end > 5 {
+			prolog := strings.ToLower(s[5:end])
+			if idx := strings.Index(prolog, "encoding"); idx >= 0 {
+				rest := strings.TrimLeft(prolog[idx+len("encoding"):], " \t\r\n")
+				if strings.HasPrefix(rest, "=") {
+					rest = strings.TrimLeft(rest[1:], " \t\r\n")
+					if len(rest) >= 2 && (rest[0] == '"' || rest[0] == '\'') {
+						q := rest[0]
+						if qEnd := strings.IndexByte(rest[1:], q); qEnd > 0 {
+							return strings.TrimSpace(rest[1 : 1+qEnd])
+						}
+					}
+				}
+			}
+		}
+		return ""
+	}
+	for i := 0; i < len(s); {
+		if strings.HasPrefix(s[i:], "<!--") {
+			end := strings.Index(s[i+4:], "-->")
+			if end < 0 {
+				break
+			}
+			i += 4 + end + 3
+			continue
+		}
+		if s[i] == '<' && hasPrefixFoldASCII(s[i:], "<meta") {
+			end := findXMLTagEnd(s, i)
+			if end < 0 {
+				break
+			}
+			tagLower := strings.ToLower(s[i : end+1])
+			if idx := strings.Index(tagLower, "charset="); idx >= 0 {
+				rest := strings.TrimLeft(tagLower[idx+len("charset="):], " \t\"'")
+				j := 0
+				for j < len(rest) && rest[j] != '"' && rest[j] != '\'' && rest[j] != ';' && rest[j] != ' ' && rest[j] != '>' && rest[j] != '/' {
+					j++
+				}
+				if j > 0 {
+					return rest[:j]
+				}
+			}
+			i = end + 1
+			continue
+		}
+		i++
+	}
+	return ""
+}
+
+func isCP949EncodingName(enc string) bool {
+	switch strings.ToLower(strings.TrimSpace(enc)) {
+	case "euc-kr", "euckr", "cp949", "ms949", "ks_c_5601", "ks_c_5601-1987", "x-windows-949":
+		return true
+	default:
+		return false
+	}
+}
+
+func findXMLTagEnd(s string, start int) int {
+	if start+1 >= len(s) {
+		return -1
+	}
+	first := s[start+1]
+	isTagStart := (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '/' || first == '?' || first == '!'
+	if !isTagStart {
+		return -1
+	}
+	var quote byte
+	for j := start + 1; j < len(s); j++ {
+		c := s[j]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '>' {
+			return j
+		}
+	}
+	return -1
+}
+
+func DecodeKoreanXML(raw []byte) string {
+	enc := declaredXMLEncoding(raw)
+	isDeclaredCP949 := isCP949EncodingName(enc)
 	if utf8.Valid(raw) && !isDeclaredCP949 {
 		return string(raw)
 	}
@@ -327,7 +419,9 @@ func NormalizeXMLToText(raw []byte) string {
 			if strings.HasPrefix(txt[i:], "<!--") {
 				end := strings.Index(txt[i+4:], "-->")
 				if end < 0 {
-					break
+					space()
+					i += 4
+					continue
 				}
 				i += 4 + end + 3
 				continue
@@ -343,11 +437,13 @@ func NormalizeXMLToText(raw []byte) string {
 				i = cdataStart + end + 3
 				continue
 			}
-			end := strings.IndexByte(txt[i+1:], '>')
-			if end < 0 {
-				break
+			tagEnd := findXMLTagEnd(txt, i)
+			if tagEnd < 0 {
+				writeVisible('<')
+				i++
+				continue
 			}
-			switch classifyXMLTag(txt[i+1 : i+1+end]) {
+			switch classifyXMLTag(txt[i+1 : tagEnd]) {
 			case '\n':
 				lineBreak()
 			case ' ':
@@ -379,7 +475,7 @@ func NormalizeXMLToText(raw []byte) string {
 				}
 				pendingCells++
 			}
-			i += 1 + end + 1
+			i = tagEnd + 1
 			continue
 		}
 		if ch == '&' {

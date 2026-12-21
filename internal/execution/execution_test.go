@@ -1963,6 +1963,9 @@ func TestAstra29ReplayWALQueryNotFoundFieldResetAndStrictReceiptHoldoutDupKeys(t
 		t.Fatal(err)
 	}
 	g1.SetClock(func() timeline.UtcMicros { return nowUs })
+	port.submitFn = func(_ context.Context, _ OrderRequest) (OrderReport, error) {
+		return OrderReport{}, context.DeadlineExceeded
+	}
 	_, err = g1.Dispatch(context.Background(), nil, OrderRequest{
 		ClientOrderID: "reset-cid-0",
 		IntentID:      "reset-intent",
@@ -1975,14 +1978,10 @@ func TestAstra29ReplayWALQueryNotFoundFieldResetAndStrictReceiptHoldoutDupKeys(t
 		ExpectedPrice: px50k,
 		Date:          dt,
 	})
-	if err != nil {
+	if !errors.Is(err, context.DeadlineExceeded) {
 		_ = w1.Close()
-		t.Fatal(err)
+		t.Fatalf("expected submit timeout, got %v", err)
 	}
-	port.cancelFn = func(_ context.Context, _ CancelRequest) (OrderReport, error) {
-		return OrderReport{}, context.DeadlineExceeded
-	}
-	_, _ = g1.CancelOrder(context.Background(), "reset-cid-0")
 	nowUs += 31 * 1_000_000
 	port.queryFn = func(_ context.Context, _, _, _ string, _ timeline.Date) (OrderReport, error) {
 		return OrderReport{}, ErrOrderNotFound

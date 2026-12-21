@@ -692,15 +692,25 @@ func TestForwardASTRA05ASTRA22ASTRA32Regressions(t *testing.T) {
 		}
 	}
 
-	if seq, err := RecordTrial(tp, TrialRecord{
+	if _, err := RecordTrial(tp, TrialRecord{
 		HypothesisID:    "H_RIGHTS_DISTINCT",
 		StrategyName:    "rights_v1",
 		PreregSHA256:    "prereg_rights_1",
 		HoldoutSHA256:   "holdout_999",
 		HoldoutUnlocked: true,
 		Status:          "HOLDOUT_RUN",
+	}); !errors.Is(err, ErrHoldoutAlreadyUsed) {
+		t.Fatalf("renamed StrategyName on shared HoldoutSHA256 must return ErrHoldoutAlreadyUsed, got %v", err)
+	}
+	if seq, err := RecordTrial(tp, TrialRecord{
+		HypothesisID:    "H_RIGHTS_DISTINCT",
+		StrategyName:    "rights_v1",
+		PreregSHA256:    "prereg_rights_1",
+		HoldoutSHA256:   "holdout_distinct_window_2",
+		HoldoutUnlocked: true,
+		Status:          "HOLDOUT_RUN",
 	}); err != nil || seq != 2 {
-		t.Fatalf("distinct StrategyName on shared HoldoutSHA256 should pass: seq=%d err=%v", seq, err)
+		t.Fatalf("distinct StrategyName on distinct HoldoutSHA256 should pass: seq=%d err=%v", seq, err)
 	}
 
 	lp := filepath.Join(dir, "canonical_ledger.jsonl")
@@ -903,16 +913,27 @@ func TestAstraR301RecordTrialConcurrentAndStreamDigestSeal(t *testing.T) {
 		t.Fatalf("expected HoldoutSHA256 matching prior HoldoutStreamSHA256 to return ErrHoldoutAlreadyUsed, got %v", err)
 	}
 
-	if seq, err := RecordTrial(concPath, TrialRecord{
-		HypothesisID:        "H_OTHER_STRATEGY_ALLOWED",
+	if _, err := RecordTrial(concPath, TrialRecord{
+		HypothesisID:        "H_OTHER_STRATEGY_RENAMED",
 		StrategyName:        "kr_rights_exrights_v1",
 		PreregSHA256:        strings.Repeat("7", 64),
 		HoldoutSHA256:       strings.Repeat("8", 64),
 		HoldoutStreamSHA256: sharedStreamHex,
 		HoldoutUnlocked:     true,
 		Status:              "HOLDOUT_UNLOCKED",
+	}); !errors.Is(err, ErrHoldoutAlreadyUsed) {
+		t.Fatalf("renamed StrategyName on shared HoldoutStreamSHA256 must fail with ErrHoldoutAlreadyUsed, got %v", err)
+	}
+	if seq, err := RecordTrial(concPath, TrialRecord{
+		HypothesisID:        "H_OTHER_STRATEGY_DISTINCT_HOLDOUT",
+		StrategyName:        "kr_rights_exrights_v1",
+		PreregSHA256:        strings.Repeat("7", 64),
+		HoldoutSHA256:       strings.Repeat("8", 64),
+		HoldoutStreamSHA256: strings.Repeat("5", 64),
+		HoldoutUnlocked:     true,
+		Status:              "HOLDOUT_UNLOCKED",
 	}); err != nil || seq != 2 {
-		t.Fatalf("distinct StrategyName on shared HoldoutStreamSHA256 must succeed with seq=2, got seq=%d err=%v", seq, err)
+		t.Fatalf("distinct StrategyName on distinct HoldoutStreamSHA256 must succeed with seq=2, got seq=%d err=%v", seq, err)
 	}
 }
 

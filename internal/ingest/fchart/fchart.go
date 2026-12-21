@@ -104,8 +104,38 @@ func (c *Client) FetchDailyAdjusted(ctx context.Context, symbol string, market i
 	return ParseFChartXML(string(body), symbol, market, maxDate)
 }
 
+func stripFChartCommentsAndCDATA(xmlBody string) (string, error) {
+	var sb strings.Builder
+	sb.Grow(len(xmlBody))
+	for i := 0; i < len(xmlBody); {
+		if strings.HasPrefix(xmlBody[i:], "<!--") {
+			end := strings.Index(xmlBody[i+4:], "-->")
+			if end < 0 {
+				return "", ErrInvalidFChartXML
+			}
+			i += 4 + end + 3
+			continue
+		}
+		if strings.HasPrefix(xmlBody[i:], "<![CDATA[") {
+			end := strings.Index(xmlBody[i+9:], "]]>")
+			if end < 0 {
+				return "", ErrInvalidFChartXML
+			}
+			i += 9 + end + 3
+			continue
+		}
+		sb.WriteByte(xmlBody[i])
+		i++
+	}
+	return sb.String(), nil
+}
+
 func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate timeline.Date) ([]pit.MarketBar, error) {
-	if !strings.Contains(xmlBody, "<chartdata") && !strings.Contains(strings.ToLower(xmlBody), "<chartdata") {
+	cleaned, err := stripFChartCommentsAndCDATA(xmlBody)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.Contains(cleaned, "<chartdata") && !strings.Contains(strings.ToLower(cleaned), "<chartdata") {
 		return nil, ErrInvalidFChartXML
 	}
 	type seenFChartRow struct {
@@ -115,7 +145,7 @@ func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate ti
 		close fixed.Price
 		vol   fixed.Qty
 	}
-	tags := reItemTag.FindAllString(xmlBody, -1)
+	tags := reItemTag.FindAllString(cleaned, -1)
 	bars := make([]pit.MarketBar, 0, len(tags))
 	seenDates := make(map[int]seenFChartRow, len(tags))
 	for _, tag := range tags {
@@ -157,6 +187,15 @@ func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate ti
 				pl.Ticks() > po.Ticks() || po.Ticks() > ph.Ticks() ||
 				pl.Ticks() > pc.Ticks() || pc.Ticks() > ph.Ticks() {
 				return nil, fmt.Errorf("%w: invalid OHLC bounds on %s", ErrMalformedItem, dt.ISO())
+			}
+		} else {
+			allZeroOHL := po.IsZero() && ph.IsZero() && pl.IsZero()
+			if !allZeroOHL {
+				if po.IsZero() || ph.IsZero() || pl.IsZero() || pc.IsZero() ||
+					pl.Ticks() > po.Ticks() || po.Ticks() > ph.Ticks() ||
+					pl.Ticks() > pc.Ticks() || pc.Ticks() > ph.Ticks() {
+					return nil, fmt.Errorf("%w: invalid halted OHLC bounds on %s", ErrMalformedItem, dt.ISO())
+				}
 			}
 		}
 		if !maxDate.IsZero() && dt.After(maxDate) {

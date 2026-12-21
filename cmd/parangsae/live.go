@@ -18,9 +18,6 @@ import (
 
 	"parangsae/internal/broker/kis"
 	"parangsae/internal/event"
-	"parangsae/internal/event/buyback"
-	"parangsae/internal/event/governance"
-	"parangsae/internal/event/mezzanine"
 	"parangsae/internal/event/rights"
 	"parangsae/internal/event/tender"
 	"parangsae/internal/execution"
@@ -348,10 +345,20 @@ func saveLiveSnapshot(path string, led *ledger.Ledger, st *liveRuntimeState) err
 	return forward.WriteFileAtomic(path, raw, 0o600)
 }
 
+const maxLiveSnapshotBytes = 16 << 20
+
 func loadLiveSnapshot(path string) (*ledger.Ledger, *liveRuntimeState, error) {
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, nil, err
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(f, maxLiveSnapshotBytes+1))
+	_ = f.Close()
+	if readErr != nil {
+		return nil, nil, readErr
+	}
+	if len(raw) > maxLiveSnapshotBytes {
+		return nil, nil, fmt.Errorf("decode ledger snapshot: file exceeds %d bytes", maxLiveSnapshotBytes)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -366,6 +373,12 @@ func loadLiveSnapshot(path string) (*ledger.Ledger, *liveRuntimeState, error) {
 	acc, err := parseLotAccounting(snap.Accounting)
 	if err != nil {
 		return nil, nil, err
+	}
+	if snap.InitialCashTicks < 0 {
+		return nil, nil, fmt.Errorf("decode ledger snapshot: negative initial_cash_ticks %d", snap.InitialCashTicks)
+	}
+	if snap.CashTicks < 0 && len(snap.Positions) == 0 {
+		return nil, nil, fmt.Errorf("decode ledger snapshot: negative cash_ticks %d without covering positions", snap.CashTicks)
 	}
 	if snap.FeesPaidTicks < 0 || snap.TaxesPaidTicks < 0 || snap.InterestEarnedTicks < 0 || snap.DividendsEarnedTicks < 0 {
 		return nil, nil, errors.New("decode ledger snapshot: negative cumulative fee/tax/income field")
@@ -394,12 +407,17 @@ func loadLiveSnapshot(path string) (*ledger.Ledger, *liveRuntimeState, error) {
 			}
 		}
 	}
+	marks := make(map[string]fixed.Price, len(snap.Positions))
+	unitPx, _ := fixed.PriceFromInt(1)
 	for sym, pSnap := range snap.Positions {
 		symTrim := strings.TrimSpace(sym)
-		if symTrim == "" || (pSnap.Symbol != "" && pSnap.Symbol != symTrim) {
+		if symTrim == "" || sym != symTrim || (pSnap.Symbol != "" && pSnap.Symbol != symTrim) {
 			return nil, nil, fmt.Errorf("decode ledger snapshot: invalid position symbol key %q", sym)
 		}
-		if pSnap.QtyTicks <= 0 || pSnap.CostBasisTicks < 0 {
+		if _, dup := led.Positions[symTrim]; dup {
+			return nil, nil, fmt.Errorf("decode ledger snapshot: duplicate position symbol %q", symTrim)
+		}
+		if pSnap.QtyTicks <= 0 || pSnap.CostBasisTicks <= 0 {
 			return nil, nil, fmt.Errorf("decode ledger snapshot: invalid position %s qty or cost basis", symTrim)
 		}
 		qty, qErr := fixed.NewQty(pSnap.QtyTicks)
@@ -415,7 +433,7 @@ func loadLiveSnapshot(path string) (*ledger.Ledger, *liveRuntimeState, error) {
 			var lotBasisSum int64
 			lots = make([]ledger.TaxLot, len(pSnap.Lots))
 			for i, lSnap := range pSnap.Lots {
-				if lSnap.QtyTicks <= 0 || lSnap.CostPriceTicks < 0 || lSnap.CostBasisTicks < 0 {
+				if lSnap.QtyTicks <= 0 || lSnap.CostPriceTicks <= 0 || lSnap.CostBasisTicks <= 0 {
 					return nil, nil, fmt.Errorf("decode ledger snapshot: invalid FIFO lot[%d] for %s", i, symTrim)
 				}
 				lq, lqErr := fixed.NewQty(lSnap.QtyTicks)
@@ -453,6 +471,10 @@ func loadLiveSnapshot(path string) (*ledger.Ledger, *liveRuntimeState, error) {
 			Lots:           lots,
 			CostBasisTicks: pSnap.CostBasisTicks,
 		}
+		marks[symTrim] = unitPx
+	}
+	if err := led.VerifyConservation(marks); err != nil {
+		return nil, nil, fmt.Errorf("decode ledger snapshot: %w", err)
 	}
 
 	st := newLiveRuntimeState()
@@ -536,24 +558,6 @@ func resolveLiveStrategy(raw string) (string, event.Parser, error) {
 		return (&tenderExchangeStrat{minDiscountBps: 100}).Name(), tender.Parser{}, nil
 	case "rights":
 		return (&rightsExchangeStrat{}).Name(), rights.Parser{}, nil
-	case "buyback_cliff":
-		f, err := resolveStrategyFactory(key)
-		if err != nil {
-			return "", nil, err
-		}
-		return f().Name(), buyback.Parser{}, nil
-	case "dividend_carry":
-		f, err := resolveStrategyFactory(key)
-		if err != nil {
-			return "", nil, err
-		}
-		return f().Name(), governance.Parser{}, nil
-	case "cb_refix":
-		f, err := resolveStrategyFactory(key)
-		if err != nil {
-			return "", nil, err
-		}
-		return f().Name(), mezzanine.Parser{}, nil
 	default:
 		return "", nil, fmt.Errorf("unknown or unsupported live --strategy %q", raw)
 	}
@@ -932,25 +936,23 @@ func (r *liveRunner) recordFillEventsAndLoss(fillDate timeline.Date, clientOrder
 	}
 	prevRealizedTicks := r.led.RealizedPnL.Ticks()
 	snap := r.led.Clone()
-	var sellCostTicks int64
+	var totalCostTicks int64
 	for _, ev := range events {
 		if err := r.led.ApplyFill(ev); err != nil {
 			r.led = snap
 			r.logger.Error("apply fill to local ledger failed", "client_order_id", clientOrderID, "err", err)
 			return err
 		}
-		if ev.Side == ledger.SideSell {
-			cTicks, cErr := fixed.CheckedAdd(ev.Fee.Ticks(), ev.Tax.Ticks())
-			if cErr != nil {
-				r.led = snap
-				return cErr
-			}
-			var addErr error
-			sellCostTicks, addErr = fixed.CheckedAdd(sellCostTicks, cTicks)
-			if addErr != nil {
-				r.led = snap
-				return addErr
-			}
+		cTicks, cErr := fixed.CheckedAdd(ev.Fee.Ticks(), ev.Tax.Ticks())
+		if cErr != nil {
+			r.led = snap
+			return cErr
+		}
+		var addErr error
+		totalCostTicks, addErr = fixed.CheckedAdd(totalCostTicks, cTicks)
+		if addErr != nil {
+			r.led = snap
+			return addErr
 		}
 	}
 	lastEv := events[len(events)-1]
@@ -972,11 +974,9 @@ func (r *liveRunner) recordFillEventsAndLoss(fillDate timeline.Date, clientOrder
 	if err != nil {
 		return err
 	}
-	if lastEv.Side == ledger.SideSell {
-		pnlDelta, err = fixed.CheckedSub(pnlDelta, sellCostTicks)
-		if err != nil {
-			return err
-		}
+	pnlDelta, err = fixed.CheckedSub(pnlDelta, totalCostTicks)
+	if err != nil {
+		return err
 	}
 	if pnlDelta < 0 {
 		lossTicks, negErr := fixed.CheckedSub(0, pnlDelta)
@@ -1631,10 +1631,23 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 			if err != nil {
 				r.logger.Error("dispatch entry order failed", "symbol", sym, "rcept_no", rceptNo, "client_order_id", ord.ClientOrderID, "err", err)
 				pollFailed = true
-				if errors.Is(err, execution.ErrOrderRejected) {
+				if !rep.FilledQty.IsZero() {
+					r.state.seenRcept[rceptNo] = true
+					r.state.filledRcepts[rceptNo] = true
+					r.state.targetExit[sym] = exitDt
+					r.state.pendingRcept[sym] = rceptNo
+					r.state.entryAvail[sym] = int64(nowUs)
+					r.state.symbolMarket[sym] = cand.market
+					if fErr := r.applyDispatchedFill(todayDate, ord, rep); fErr != nil {
+						r.logger.Error("apply fill after dispatch error failed", "err", fErr)
+					} else {
+						stateDirty = false
+					}
+					remCashTicks = r.availableEntryCashTicks()
+				} else if errors.Is(err, execution.ErrOrderRejected) {
 					r.state.seenRcept[rceptNo] = true
 					stateDirty = true
-				} else if rep.State == execution.StateUnknown {
+				} else if rep.State == execution.StateUnknown || rep.State == execution.StateAcked || rep.State == execution.StatePartiallyFilled {
 					r.state.seenRcept[rceptNo] = true
 					r.state.targetExit[sym] = exitDt
 					r.state.pendingRcept[sym] = rceptNo

@@ -72,7 +72,7 @@ func TestDisclosureIndexSupersedesCycleAndDuplicateGuard(t *testing.T) {
 	}
 
 	idx2 := NewDisclosureIndex()
-	if err := idx2.Add(DisclosureRecord{RceptNo: "A", Supersedes: "B", AvailableTs: timeline.NewAvailableTs(100)}); err != nil {
+	if err := idx2.Add(DisclosureRecord{RceptNo: "A", Supersedes: "B", AvailableTs: timeline.NewAvailableTs(200)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := idx2.Add(DisclosureRecord{RceptNo: "B", Supersedes: "A", AvailableTs: timeline.NewAvailableTs(200)}); !errors.Is(err, ErrSupersedesCycle) {
@@ -80,13 +80,13 @@ func TestDisclosureIndexSupersedesCycleAndDuplicateGuard(t *testing.T) {
 	}
 
 	idx3 := NewDisclosureIndex()
-	if err := idx3.Add(DisclosureRecord{RceptNo: "A", Supersedes: "B", AvailableTs: timeline.NewAvailableTs(100)}); err != nil {
+	if err := idx3.Add(DisclosureRecord{RceptNo: "A", Supersedes: "B", AvailableTs: timeline.NewAvailableTs(300)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := idx3.Add(DisclosureRecord{RceptNo: "B", Supersedes: "C", AvailableTs: timeline.NewAvailableTs(200)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := idx3.Add(DisclosureRecord{RceptNo: "C", Supersedes: "A", AvailableTs: timeline.NewAvailableTs(300)}); !errors.Is(err, ErrSupersedesCycle) {
+	if err := idx3.Add(DisclosureRecord{RceptNo: "C", Supersedes: "A", AvailableTs: timeline.NewAvailableTs(100)}); !errors.Is(err, ErrSupersedesCycle) {
 		t.Fatalf("expected ErrSupersedesCycle on 3-cycle, got %v", err)
 	}
 

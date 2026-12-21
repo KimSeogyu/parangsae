@@ -34,6 +34,9 @@ func (t *EventTs) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err
 	}
+	if v <= 0 {
+		return ErrInvalidTimestamp
+	}
 	t.us = UtcMicros(v)
 	return nil
 }
@@ -43,6 +46,9 @@ func (t *AvailableTs) UnmarshalJSON(data []byte) error {
 	var v int64
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err
+	}
+	if v <= 0 {
+		return ErrInvalidTimestamp
 	}
 	t.us = UtcMicros(v)
 	return nil
@@ -54,6 +60,9 @@ func (t *ReceivedTs) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err
 	}
+	if v < 0 {
+		return ErrInvalidTimestamp
+	}
 	t.us = UtcMicros(v)
 	return nil
 }
@@ -63,6 +72,9 @@ func (t *DecisionTime) UnmarshalJSON(data []byte) error {
 	var v int64
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err
+	}
+	if v < 0 {
+		return ErrInvalidTimestamp
 	}
 	t.us = UtcMicros(v)
 	return nil

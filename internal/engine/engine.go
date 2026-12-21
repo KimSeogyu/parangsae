@@ -28,8 +28,9 @@ var (
 )
 
 const (
-	MaxMissingBarSessions = 5
-	MaxGTCSessions        = 20
+	MaxMissingBarSessions     = 5
+	MaxGTCSessions            = 20
+	maxHoldoutReportingLagDay = 180
 )
 
 type HoldoutUnlockToken struct {
@@ -44,6 +45,7 @@ type HoldoutSession struct {
 	hypothesisID string
 	minted       bool
 	closed       atomic.Bool
+	consumed     atomic.Bool
 }
 
 func NewHoldoutUnlockToken(preregSHA256, hypothesisID string) (*HoldoutUnlockToken, error) {
@@ -98,15 +100,62 @@ func FactPayloadDateAndMarket(f timeline.Fact) (timeline.Date, bool, bool) {
 	switch p := f.Payload.(type) {
 	case pit.MarketBar:
 		return p.Date, !p.Date.IsZero(), p.Market == instrument.MarketUS
+	case *pit.MarketBar:
+		if p == nil {
+			return timeline.Date{}, false, false
+		}
+		return p.Date, !p.Date.IsZero(), p.Market == instrument.MarketUS
 	case ledger.CorpAction:
 		return p.Date, !p.Date.IsZero(), p.Market == instrument.MarketUS
+	case *ledger.CorpAction:
+		if p == nil {
+			return timeline.Date{}, false, false
+		}
+		return p.Date, !p.Date.IsZero(), p.Market == instrument.MarketUS
 	case pit.DisclosureRecord:
+		if pd, ok := p.Payload.(event.ParsedDisclosure); ok && !pd.EventDate.IsZero() {
+			return pd.EventDate, true, false
+		}
+		if pd, ok := p.Payload.(*event.ParsedDisclosure); ok && pd != nil && !pd.EventDate.IsZero() {
+			return pd.EventDate, true, false
+		}
+		if p.EventTs.Micros() > 0 {
+			return timeline.DateFromKSTMicros(p.EventTs.Micros()), true, false
+		}
 		return timeline.DateFromKSTMicros(f.TS.Available.Micros()), true, false
+	case *pit.DisclosureRecord:
+		if p == nil {
+			return timeline.Date{}, false, false
+		}
+		fCopy := f
+		fCopy.Payload = *p
+		return FactPayloadDateAndMarket(fCopy)
 	case event.ParsedDisclosure:
+		if !p.EventDate.IsZero() {
+			return p.EventDate, true, false
+		}
+		return timeline.DateFromKSTMicros(f.TS.Available.Micros()), true, false
+	case *event.ParsedDisclosure:
+		if p == nil {
+			return timeline.Date{}, false, false
+		}
+		if !p.EventDate.IsZero() {
+			return p.EventDate, true, false
+		}
 		return timeline.DateFromKSTMicros(f.TS.Available.Micros()), true, false
 	case pit.FundamentalRecord:
 		return timeline.DateFromKSTMicros(f.TS.Available.Micros()), true, false
+	case *pit.FundamentalRecord:
+		if p == nil {
+			return timeline.Date{}, false, false
+		}
+		return timeline.DateFromKSTMicros(f.TS.Available.Micros()), true, false
 	case pit.SeriesRecord:
+		return timeline.DateFromKSTMicros(f.TS.Available.Micros()), true, false
+	case *pit.SeriesRecord:
+		if p == nil {
+			return timeline.Date{}, false, false
+		}
 		return timeline.DateFromKSTMicros(f.TS.Available.Micros()), true, false
 	default:
 		return timeline.Date{}, false, false
@@ -141,11 +190,96 @@ func IsValidHoldoutFact(f timeline.Fact, cutoffDate timeline.Date) (bool, string
 		return false, fmt.Sprintf("fact seq=%d symbol=%s payload_date=%s < holdout_start=%s", f.Seq, f.Symbol, pDate.ISO(), cutoffDate.ISO())
 	}
 	cutUs := FactHoldoutCutoffMicros(isUS, cutoffDate)
-	if f.Kind != timeline.FactFundamental && f.Kind != timeline.FactSeries && f.TS.Event.Micros() < cutUs {
-		return false, fmt.Sprintf("fact seq=%d symbol=%s event_ts=%d < cutoff=%d (%s)", f.Seq, f.Symbol, f.TS.Event.Micros(), cutUs, cutoffDate.ISO())
-	}
 	if f.TS.Available.Micros() < cutUs {
 		return false, fmt.Sprintf("fact seq=%d symbol=%s available_ts=%d < cutoff=%d (%s)", f.Seq, f.Symbol, f.TS.Available.Micros(), cutUs, cutoffDate.ISO())
+	}
+	minLagDate := cutoffDate.AddDays(-maxHoldoutReportingLagDay)
+	minLagUs := HoldoutCutoff(minLagDate).Micros()
+	switch p := f.Payload.(type) {
+	case pit.DisclosureRecord:
+		if p.EventTs.Micros() > 0 && p.EventTs.Micros() < cutUs {
+			return false, fmt.Sprintf("fact seq=%d symbol=%s disclosure_event_ts=%d < cutoff=%d (%s)", f.Seq, f.Symbol, p.EventTs.Micros(), cutUs, cutoffDate.ISO())
+		}
+		if p.AvailableTs.Micros() > 0 && p.AvailableTs.Micros() < cutUs {
+			return false, fmt.Sprintf("fact seq=%d symbol=%s disclosure_available_ts=%d < cutoff=%d (%s)", f.Seq, f.Symbol, p.AvailableTs.Micros(), cutUs, cutoffDate.ISO())
+		}
+		if pd, ok := p.Payload.(event.ParsedDisclosure); ok {
+			if !pd.EventDate.IsZero() && pd.EventDate.Before(cutoffDate) {
+				return false, fmt.Sprintf("fact seq=%d symbol=%s disclosure_event_date=%s < holdout_start=%s", f.Seq, f.Symbol, pd.EventDate.ISO(), cutoffDate.ISO())
+			}
+			if pd.AvailableTs.Micros() > 0 && pd.AvailableTs.Micros() < cutUs {
+				return false, fmt.Sprintf("fact seq=%d symbol=%s disclosure_available_ts=%d < cutoff=%d (%s)", f.Seq, f.Symbol, pd.AvailableTs.Micros(), cutUs, cutoffDate.ISO())
+			}
+		} else if pd, ok := p.Payload.(*event.ParsedDisclosure); ok && pd != nil {
+			if !pd.EventDate.IsZero() && pd.EventDate.Before(cutoffDate) {
+				return false, fmt.Sprintf("fact seq=%d symbol=%s disclosure_event_date=%s < holdout_start=%s", f.Seq, f.Symbol, pd.EventDate.ISO(), cutoffDate.ISO())
+			}
+			if pd.AvailableTs.Micros() > 0 && pd.AvailableTs.Micros() < cutUs {
+				return false, fmt.Sprintf("fact seq=%d symbol=%s disclosure_available_ts=%d < cutoff=%d (%s)", f.Seq, f.Symbol, pd.AvailableTs.Micros(), cutUs, cutoffDate.ISO())
+			}
+		}
+	case *pit.DisclosureRecord:
+		if p != nil {
+			fCopy := f
+			fCopy.Payload = *p
+			return IsValidHoldoutFact(fCopy, cutoffDate)
+		}
+	case event.ParsedDisclosure:
+		if !p.EventDate.IsZero() && p.EventDate.Before(cutoffDate) {
+			return false, fmt.Sprintf("fact seq=%d symbol=%s disclosure_event_date=%s < holdout_start=%s", f.Seq, f.Symbol, p.EventDate.ISO(), cutoffDate.ISO())
+		}
+		if p.AvailableTs.Micros() > 0 && p.AvailableTs.Micros() < cutUs {
+			return false, fmt.Sprintf("fact seq=%d symbol=%s disclosure_available_ts=%d < cutoff=%d (%s)", f.Seq, f.Symbol, p.AvailableTs.Micros(), cutUs, cutoffDate.ISO())
+		}
+	case *event.ParsedDisclosure:
+		if p != nil {
+			fCopy := f
+			fCopy.Payload = *p
+			return IsValidHoldoutFact(fCopy, cutoffDate)
+		}
+	case pit.FundamentalRecord:
+		if p.PeriodEnd.IsZero() || p.PeriodEnd.Before(minLagDate) {
+			return false, fmt.Sprintf("fact seq=%d symbol=%s fundamental period_end=%s precedes holdout lag bound %s", f.Seq, f.Symbol, p.PeriodEnd.ISO(), minLagDate.ISO())
+		}
+		if p.AvailableTs.Micros() < cutUs {
+			return false, fmt.Sprintf("fact seq=%d symbol=%s fundamental available_ts=%d < cutoff=%d (%s)", f.Seq, f.Symbol, p.AvailableTs.Micros(), cutUs, cutoffDate.ISO())
+		}
+		if f.TS.Event.Micros() < minLagUs {
+			return false, fmt.Sprintf("fact seq=%d symbol=%s fundamental event_ts=%d < lag_cutoff=%d (%s)", f.Seq, f.Symbol, f.TS.Event.Micros(), minLagUs, minLagDate.ISO())
+		}
+		return true, ""
+	case *pit.FundamentalRecord:
+		if p != nil {
+			fCopy := f
+			fCopy.Payload = *p
+			return IsValidHoldoutFact(fCopy, cutoffDate)
+		}
+	case pit.SeriesRecord:
+		if p.Date.IsZero() || p.Date.Before(minLagDate) {
+			return false, fmt.Sprintf("fact seq=%d symbol=%s series date=%s precedes holdout lag bound %s", f.Seq, f.Symbol, p.Date.ISO(), minLagDate.ISO())
+		}
+		if p.AvailableTs.Micros() < cutUs {
+			return false, fmt.Sprintf("fact seq=%d symbol=%s series available_ts=%d < cutoff=%d (%s)", f.Seq, f.Symbol, p.AvailableTs.Micros(), cutUs, cutoffDate.ISO())
+		}
+		if f.TS.Event.Micros() < minLagUs {
+			return false, fmt.Sprintf("fact seq=%d symbol=%s series event_ts=%d < lag_cutoff=%d (%s)", f.Seq, f.Symbol, f.TS.Event.Micros(), minLagUs, minLagDate.ISO())
+		}
+		return true, ""
+	case *pit.SeriesRecord:
+		if p != nil {
+			fCopy := f
+			fCopy.Payload = *p
+			return IsValidHoldoutFact(fCopy, cutoffDate)
+		}
+	}
+	if f.Kind == timeline.FactFundamental || f.Kind == timeline.FactSeries {
+		if f.TS.Event.Micros() < minLagUs {
+			return false, fmt.Sprintf("fact seq=%d symbol=%s event_ts=%d < lag_cutoff=%d (%s)", f.Seq, f.Symbol, f.TS.Event.Micros(), minLagUs, minLagDate.ISO())
+		}
+		return true, ""
+	}
+	if f.TS.Event.Micros() < cutUs {
+		return false, fmt.Sprintf("fact seq=%d symbol=%s event_ts=%d < cutoff=%d (%s)", f.Seq, f.Symbol, f.TS.Event.Micros(), cutUs, cutoffDate.ISO())
 	}
 	return true, ""
 }
@@ -263,7 +397,7 @@ func (c *RunConfig) SealHoldout() {
 }
 
 func (c RunConfig) HoldoutAuthorized() bool {
-	return c.allowHoldout && c.holdoutSession != nil && c.holdoutSession.minted && !c.holdoutSession.closed.Load()
+	return c.allowHoldout && c.holdoutSession != nil && c.holdoutSession.minted && !c.holdoutSession.closed.Load() && !c.holdoutSession.consumed.Load()
 }
 
 func sideOrderRank(s ledger.Side) int {
@@ -493,6 +627,7 @@ func (c *CausalContext) Position(symbol string) (ledger.Position, bool) {
 	return ledger.Position{
 		Symbol:         pos.Symbol,
 		Qty:            pos.Qty,
+		LockedQty:      pos.LockedQty,
 		Lots:           lots,
 		CostBasisTicks: pos.CostBasisTicks,
 	}, true
@@ -609,7 +744,7 @@ type pendingOrder struct {
 	stopTriggered      bool
 }
 
-func adjustQueuedOrdersForSplit(queued []pendingOrder, act ledger.CorpAction, latestBars map[string]pit.MarketBar, dt timeline.DecisionTime, rejected *[]RejectedOrder) ([]pendingOrder, error) {
+func adjustQueuedOrdersForSplit(queued []pendingOrder, act ledger.CorpAction, latestBars map[string]pit.MarketBar, led *ledger.Ledger, preLongQtyTicks, preShortQtyTicks int64, dt timeline.DecisionTime, rejected *[]RejectedOrder) ([]pendingOrder, error) {
 	kept := queued[:0]
 	for _, po := range queued {
 		if po.req.Symbol != act.Symbol {
@@ -622,12 +757,27 @@ func adjustQueuedOrdersForSplit(queued []pendingOrder, act ledger.CorpAction, la
 				effMarket = lb.Market
 			}
 		}
-		newQtyTicks, err := fixed.MulDivTrunc(po.req.Qty.Ticks(), act.Num, act.Den)
+		origQtyTicks := po.req.Qty.Ticks()
+		newQtyTicks, err := fixed.MulDivTrunc(origQtyTicks, act.Num, act.Den)
 		if err != nil {
 			return nil, err
 		}
 		if isKRXMarket(effMarket) {
 			newQtyTicks = (newQtyTicks / fixed.Scale) * fixed.Scale
+		} else if led != nil {
+			if po.req.Side == ledger.SideSell {
+				if pos := led.Positions[act.Symbol]; pos != nil && !pos.Qty.IsZero() && newQtyTicks > pos.Qty.Ticks() {
+					if po.req.ReduceOnly && origQtyTicks <= preLongQtyTicks {
+						newQtyTicks = pos.Qty.Ticks()
+					} else if origQtyTicks == preLongQtyTicks && newQtyTicks-pos.Qty.Ticks() < fixed.Scale {
+						newQtyTicks = pos.Qty.Ticks()
+					}
+				}
+			} else if po.req.Side == ledger.SideBuy && po.req.ReduceOnly {
+				if sp := led.ShortPositions[act.Symbol]; sp != nil && !sp.Qty.IsZero() && newQtyTicks > sp.Qty.Ticks() && origQtyTicks <= preShortQtyTicks {
+					newQtyTicks = sp.Qty.Ticks()
+				}
+			}
 		}
 		if newQtyTicks <= 0 {
 			*rejected = append(*rejected, RejectedOrder{
@@ -645,6 +795,8 @@ func adjustQueuedOrdersForSplit(queued []pendingOrder, act ledger.CorpAction, la
 			return nil, err
 		}
 		isBuy := po.req.Side == ledger.SideBuy
+		origLimit := po.req.LimitPrice
+		origStop := po.req.StopPrice
 		po.req.Qty = newQty
 		canceled := false
 		if !po.req.LimitPrice.IsZero() {
@@ -687,6 +839,13 @@ func adjustQueuedOrdersForSplit(queued []pendingOrder, act ledger.CorpAction, la
 				} else {
 					po.req.StopPrice = scaledStop
 				}
+			}
+		}
+		if !canceled && po.req.Type == execution.OrderStopLimit && !po.stopTriggered && !po.req.LimitPrice.IsZero() && !po.req.StopPrice.IsZero() {
+			if isBuy && origStop.Ticks() <= origLimit.Ticks() && po.req.StopPrice.Ticks() > po.req.LimitPrice.Ticks() {
+				po.req.StopPrice = po.req.LimitPrice
+			} else if !isBuy && origStop.Ticks() >= origLimit.Ticks() && po.req.StopPrice.Ticks() < po.req.LimitPrice.Ticks() {
+				po.req.StopPrice = po.req.LimitPrice
 			}
 		}
 		if canceled {
@@ -762,6 +921,96 @@ func episodeTotalQtyTicks(led *ledger.Ledger, root string, children []string) in
 		}
 	}
 	return sum
+}
+
+func calcFillNotional(led *ledger.Ledger, symbol string, isBuy bool, price fixed.Price, qty fixed.Qty) (fixed.Notional, error) {
+	if isBuy {
+		if sp := led.ShortPositions[symbol]; sp != nil && !sp.Qty.IsZero() {
+			coverTicks := min(qty.Ticks(), sp.Qty.Ticks())
+			coverQty, err := fixed.NewQty(coverTicks)
+			if err != nil {
+				return fixed.Notional{}, err
+			}
+			coverNotional, err := fixed.CalcNotionalCeil(price, coverQty)
+			if err != nil {
+				return fixed.Notional{}, err
+			}
+			if coverNotional.Ticks() <= 0 {
+				return fixed.Notional{}, ledger.ErrZeroNotional
+			}
+			remTicks := qty.Ticks() - coverTicks
+			if remTicks == 0 {
+				return coverNotional, nil
+			}
+			longQty, err := fixed.NewQty(remTicks)
+			if err != nil {
+				return fixed.Notional{}, err
+			}
+			longNotional, err := fixed.CalcNotionalCeil(price, longQty)
+			if err != nil {
+				return fixed.Notional{}, err
+			}
+			if longNotional.Ticks() <= 0 {
+				return fixed.Notional{}, ledger.ErrZeroNotional
+			}
+			combined, err := fixed.CheckedAdd(coverNotional.Ticks(), longNotional.Ticks())
+			if err != nil {
+				return fixed.Notional{}, err
+			}
+			return fixed.NewNotional(combined)
+		}
+		notional, err := fixed.CalcNotionalCeil(price, qty)
+		if err != nil {
+			return fixed.Notional{}, err
+		}
+		if notional.Ticks() <= 0 {
+			return fixed.Notional{}, ledger.ErrZeroNotional
+		}
+		return notional, nil
+	}
+	var longSellTicks int64
+	if pos := led.Positions[symbol]; pos != nil && !pos.Qty.IsZero() {
+		longSellTicks = min(qty.Ticks(), pos.Qty.Ticks())
+	}
+	var longNotionalTicks int64
+	if longSellTicks > 0 {
+		longSellQty, err := fixed.NewQty(longSellTicks)
+		if err != nil {
+			return fixed.Notional{}, err
+		}
+		longNotional, err := fixed.CalcNotionalFloor(price, longSellQty)
+		if err != nil {
+			return fixed.Notional{}, err
+		}
+		if longNotional.Ticks() <= 0 {
+			return fixed.Notional{}, ledger.ErrZeroNotional
+		}
+		longNotionalTicks = longNotional.Ticks()
+	}
+	var shortNotionalTicks int64
+	shortOpenTicks := qty.Ticks() - longSellTicks
+	if shortOpenTicks > 0 {
+		shortQty, err := fixed.NewQty(shortOpenTicks)
+		if err != nil {
+			return fixed.Notional{}, err
+		}
+		shortNotional, err := fixed.CalcNotionalFloor(price, shortQty)
+		if err != nil {
+			return fixed.Notional{}, err
+		}
+		if shortNotional.Ticks() <= 0 {
+			return fixed.Notional{}, ledger.ErrZeroNotional
+		}
+		shortNotionalTicks = shortNotional.Ticks()
+	}
+	combined, err := fixed.CheckedAdd(longNotionalTicks, shortNotionalTicks)
+	if err != nil {
+		return fixed.Notional{}, err
+	}
+	if combined <= 0 {
+		return fixed.Notional{}, ledger.ErrZeroNotional
+	}
+	return fixed.NewNotional(combined)
 }
 
 func episodeMTMTicks(led *ledger.Ledger, marks map[string]fixed.Price, root string, children []string) (int64, error) {
@@ -952,7 +1201,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 		if cfg.holdoutSession == nil || !cfg.holdoutSession.minted || cfg.holdoutSession.preregSHA256 == "" || cfg.holdoutSession.hypothesisID == "" {
 			return nil, ErrHoldoutSealed
 		}
-		if cfg.holdoutSession.closed.Load() {
+		if cfg.holdoutSession.closed.Load() || !cfg.holdoutSession.consumed.CompareAndSwap(false, true) {
 			return nil, ErrHoldoutTokenUsed
 		}
 		effectiveStream = FilterHoldoutStream(stream, cfg.HoldoutStart)
@@ -1030,7 +1279,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 	var stepFactsBuf []timeline.Causal[timeline.Fact]
 	var stepBars []pit.MarketBar
 	var stepActions []ledger.CorpAction
-	barBySym := make(map[string]pit.MarketBar)
+	barsBySym := make(map[string][]pit.MarketBar)
 	pendingBySym := make(map[string]int)
 
 	cur := effectiveStream.Cursor()
@@ -1132,7 +1381,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 
 		if !prevAcctDate.IsZero() && acctDate.After(prevAcctDate) {
 			days := acctDate.DaysSince(prevAcctDate)
-			if err := led.AccrueIdleCashInterest(cfg.IdleCashRateBps, days); err != nil {
+			if err := led.AccrueIdleCashInterestWithMarks(res.Marks, cfg.IdleCashRateBps, days); err != nil {
 				return nil, err
 			}
 			if err := led.AccrueShortBorrowFees(res.Marks, days); err != nil {
@@ -1148,11 +1397,14 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 			beforeDiv := led.DividendsEarned
 			beforeDivComp := led.DivCompPaid
 			hadSymbolPos := false
+			var preLongQtyTicks, preShortQtyTicks int64
 			if pos := led.Positions[act.Symbol]; pos != nil && !pos.Qty.IsZero() {
 				hadSymbolPos = true
+				preLongQtyTicks = pos.Qty.Ticks()
 			}
 			if sp := led.ShortPositions[act.Symbol]; sp != nil && !sp.Qty.IsZero() {
 				hadSymbolPos = true
+				preShortQtyTicks = sp.Qty.Ticks()
 			}
 			hadEntPos := false
 			if act.EntitlementSymbol != "" {
@@ -1194,15 +1446,36 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 						if err != nil {
 							return nil, err
 						}
+						if scaledTicks == 0 {
+							scaledTicks = 1
+						}
 						scaledMark, err := fixed.NewPrice(scaledTicks)
 						if err != nil {
 							return nil, err
 						}
 						res.Marks[act.Symbol] = scaledMark
 					}
+					for entSym, spec := range entitlementSpecs {
+						if spec.underlying != act.Symbol {
+							continue
+						}
+						delete(res.VerifiedMarks, entSym)
+						if !spec.subPrice.IsZero() {
+							scaledSubTicks, err := fixed.MulDivCeil(spec.subPrice.Ticks(), act.Den, act.Num)
+							if err != nil {
+								return nil, err
+							}
+							scaledSub, err := fixed.NewPrice(scaledSubTicks)
+							if err != nil {
+								return nil, err
+							}
+							spec.subPrice = scaledSub
+							entitlementSpecs[entSym] = spec
+						}
+					}
 					if len(queued) > 0 {
 						var adjErr error
-						queued, adjErr = adjustQueuedOrdersForSplit(queued, act, latestBars, dt, &res.RejectedOrders)
+						queued, adjErr = adjustQueuedOrdersForSplit(queued, act, latestBars, led, preLongQtyTicks, preShortQtyTicks, dt, &res.RejectedOrders)
 						if adjErr != nil {
 							return nil, adjErr
 						}
@@ -1339,10 +1612,24 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 		}
 
 		var preCloseMarks map[string]fixed.Price
-		if len(queued) > 0 && len(stepBars) > 0 {
+		var openMarks map[string]fixed.Price
+		if (len(queued) > 0 || len(led.ShortPositions) > 0) && len(stepBars) > 0 {
 			preCloseMarks = make(map[string]fixed.Price, len(res.Marks))
+			openMarks = make(map[string]fixed.Price, len(res.Marks)+len(stepBars))
 			for k, v := range res.Marks {
 				preCloseMarks[k] = v
+				openMarks[k] = v
+			}
+			for _, b := range stepBars {
+				if !delistedSyms[b.Symbol] && b.RawOpen.Ticks() > 0 {
+					if isValidVerifiedCloseMark(b) {
+						openMarks[b.Symbol] = b.RawOpen
+					} else if prev, ok := openMarks[b.Symbol]; ok {
+						openMarks[b.Symbol] = minPrice(prev, b.RawOpen)
+					} else if !b.IsHalted && !b.IsVITriggered {
+						openMarks[b.Symbol] = b.RawOpen
+					}
+				}
 			}
 		}
 
@@ -1354,7 +1641,8 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 				delete(res.ZeroBasisEntitlements, bar.Symbol)
 			} else {
 				delete(res.VerifiedMarks, bar.Symbol)
-				if bar.RawClose.Ticks() > 0 && (!delistedSyms[bar.Symbol] || led.Positions[bar.Symbol] != nil) {
+				_, hasExistingMark := res.Marks[bar.Symbol]
+				if !hasExistingMark && bar.RawClose.Ticks() > 0 && (!delistedSyms[bar.Symbol] || led.Positions[bar.Symbol] != nil) {
 					res.Marks[bar.Symbol] = bar.RawClose
 					directBarMark[bar.Symbol] = true
 					delete(res.ZeroBasisEntitlements, bar.Symbol)
@@ -1399,11 +1687,19 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 		}
 
 		if len(queued) > 0 || len(led.ShortPositions) > 0 {
-			clear(barBySym)
+			for k := range barsBySym {
+				barsBySym[k] = barsBySym[k][:0]
+			}
 			for _, b := range stepBars {
-				barBySym[b.Symbol] = b
+				barsBySym[b.Symbol] = append(barsBySym[b.Symbol], b)
 			}
 		}
+
+		type barCapKey struct {
+			sym string
+			idx int
+		}
+		barFilledQtyTicks := make(map[barCapKey]int64)
 
 		if len(led.ShortPositions) > 0 {
 			shortSyms := make([]string, 0, len(led.ShortPositions))
@@ -1412,86 +1708,133 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 			}
 			sort.Strings(shortSyms)
 			for _, sym := range shortSyms {
-				expQty, expErr := led.ExpiredShortQty(sym, acctDate)
-				if expErr != nil {
-					return nil, expErr
-				}
-				if expQty.IsZero() {
+				symBars := barsBySym[sym]
+				if len(symBars) == 0 {
 					continue
 				}
-				bar, hasBar := barBySym[sym]
-				if !hasBar || bar.RawOpen.Ticks() <= 0 || !bar.VerifiedRaw || pit.CheckKRXBarHygiene(bar, true) != pit.HygieneOK {
-					continue
-				}
-				effSlipBps := cfg.Costs.SlippageBps
-				if bar.Session == instrument.SessionNXTPre || bar.Session == instrument.SessionNXTAfter {
-					sumSlip, slipErr := fixed.CheckedAdd(effSlipBps.Int64(), cfg.Costs.NXTSlippageExtraBps.Int64())
-					if slipErr != nil {
-						return nil, slipErr
+				for barIdx, bar := range symBars {
+					expQty, expErr := led.ExpiredShortQty(sym, acctDate)
+					if expErr != nil {
+						return nil, expErr
 					}
-					effSlipBps = fixed.NewBps(sumSlip)
-				}
-				fillPrice, err := fixed.ApplySlippage(bar.RawOpen, effSlipBps, true)
-				if err != nil {
-					return nil, err
-				}
-				notional, err := fixed.CalcNotional(fillPrice, expQty)
-				if err != nil {
-					return nil, err
-				}
-				fee, err := notional.FeeCeil(cfg.Costs.BuyFeeBps)
-				if err != nil {
-					return nil, err
-				}
-				zeroTax, _ := fixed.NewNotional(0)
-				ev := ledger.FillEvent{
-					Date:       bar.Date,
-					SettleDate: bar.Date,
-					Symbol:     sym,
-					Side:       ledger.SideBuy,
-					Qty:        expQty,
-					Price:      fillPrice,
-					Fee:        fee,
-					Tax:        zeroTax,
-				}
-				if err := led.ApplyFill(ev); err != nil {
-					res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
-						DecisionTime:  dt,
-						Date:          bar.Date,
-						ClientOrderID: fmt.Sprintf("auto-cover:%s:%s", sym, bar.Date.ISO()),
-						Symbol:        sym,
-						Side:          ledger.SideBuy,
-						Reason:        err.Error(),
-					})
-					continue
-				}
-				res.Fills = append(res.Fills, ev)
-				res.FillDecisionTimes = append(res.FillDecisionTimes, dt)
-				res.AllFillsVerifiedRaw = res.AllFillsVerifiedRaw && bar.VerifiedRaw
-				r := rootSym(parentSym, sym)
-				if ep := activeEpisodes[r]; ep != nil {
-					outflow, err := fixed.CheckedAdd(notional.Ticks(), fee.Ticks())
+					if expQty.IsZero() {
+						break
+					}
+					if bar.RawOpen.Ticks() <= 0 || !bar.VerifiedRaw || pit.CheckKRXBarHygiene(bar, true) != pit.HygieneOK {
+						continue
+					}
+					coverQty := expQty
+					capKey := barCapKey{sym: sym, idx: barIdx}
+					if cfg.MaxParticipationBps.Int64() > 0 {
+						capTicks, capErr := fixed.MulDivFloor(bar.Volume.Ticks(), cfg.MaxParticipationBps.Int64(), fixed.BpsDenom)
+						if capErr != nil {
+							return nil, capErr
+						}
+						if isKRXMarket(bar.Market) {
+							capTicks = (capTicks / fixed.Scale) * fixed.Scale
+						}
+						availCap := capTicks - barFilledQtyTicks[capKey]
+						if availCap <= 0 {
+							res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
+								DecisionTime:  dt,
+								Date:          bar.Date,
+								ClientOrderID: fmt.Sprintf("auto-cover:%s:%s", sym, bar.Date.ISO()),
+								Symbol:        sym,
+								Side:          ledger.SideBuy,
+								Reason:        "participation_cap_exceeded",
+							})
+							continue
+						}
+						if coverQty.Ticks() > availCap {
+							cq, cqErr := fixed.NewQty(availCap)
+							if cqErr != nil {
+								return nil, cqErr
+							}
+							coverQty = cq
+						}
+					}
+					effSlipBps := cfg.Costs.SlippageBps
+					if bar.Session == instrument.SessionNXTPre || bar.Session == instrument.SessionNXTAfter {
+						sumSlip, slipErr := fixed.CheckedAdd(effSlipBps.Int64(), cfg.Costs.NXTSlippageExtraBps.Int64())
+						if slipErr != nil {
+							return nil, slipErr
+						}
+						effSlipBps = fixed.NewBps(sumSlip)
+					}
+					fillPrice, err := fixed.ApplySlippage(bar.RawOpen, effSlipBps, true)
 					if err != nil {
 						return nil, err
 					}
-					ep.netPnLTicks, err = fixed.CheckedSub(ep.netPnLTicks, outflow)
+					notional, err := fixed.CalcNotionalCeil(fillPrice, coverQty)
 					if err != nil {
 						return nil, err
 					}
-					ep.exitDate = bar.Date
+					if notional.Ticks() <= 0 {
+						res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
+							DecisionTime:  dt,
+							Date:          bar.Date,
+							ClientOrderID: fmt.Sprintf("auto-cover:%s:%s", sym, bar.Date.ISO()),
+							Symbol:        sym,
+							Side:          ledger.SideBuy,
+							Reason:        ledger.ErrZeroNotional.Error(),
+						})
+						continue
+					}
+					fee, err := notional.FeeCeil(cfg.Costs.BuyFeeBps)
+					if err != nil {
+						return nil, err
+					}
+					zeroTax, _ := fixed.NewNotional(0)
+					ev := ledger.FillEvent{
+						Date:       bar.Date,
+						SettleDate: bar.Date,
+						Symbol:     sym,
+						Side:       ledger.SideBuy,
+						Qty:        coverQty,
+						Price:      fillPrice,
+						Fee:        fee,
+						Tax:        zeroTax,
+					}
+					if err := led.ApplyFill(ev); err != nil {
+						res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
+							DecisionTime:  dt,
+							Date:          bar.Date,
+							ClientOrderID: fmt.Sprintf("auto-cover:%s:%s", sym, bar.Date.ISO()),
+							Symbol:        sym,
+							Side:          ledger.SideBuy,
+							Reason:        err.Error(),
+						})
+						continue
+					}
+					barFilledQtyTicks[capKey] += coverQty.Ticks()
+					res.Fills = append(res.Fills, ev)
+					res.FillDecisionTimes = append(res.FillDecisionTimes, dt)
+					res.AllFillsVerifiedRaw = res.AllFillsVerifiedRaw && bar.VerifiedRaw
+					r := rootSym(parentSym, sym)
+					if ep := activeEpisodes[r]; ep != nil {
+						outflow, err := fixed.CheckedAdd(notional.Ticks(), fee.Ticks())
+						if err != nil {
+							return nil, err
+						}
+						ep.netPnLTicks, err = fixed.CheckedSub(ep.netPnLTicks, outflow)
+						if err != nil {
+							return nil, err
+						}
+						ep.exitDate = bar.Date
+					}
 				}
 			}
 		}
 
 		if len(queued) > 0 {
 			nextQueued := queued[:0]
-			barFilledQtyTicks := make(map[string]int64)
 			for _, po := range queued {
-				bar, hasBar := barBySym[po.req.Symbol]
+				symBars := barsBySym[po.req.Symbol]
+				hasBar := len(symBars) > 0
 				if delistedSyms[po.req.Symbol] {
 					rejDate := ctxDate
 					if hasBar {
-						rejDate = bar.Date
+						rejDate = symBars[0].Date
 					}
 					res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
 						DecisionTime:  dt,
@@ -1545,10 +1888,19 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					nextQueued = append(nextQueued, po)
 					continue
 				}
-				if BarOpenMicros(bar) <= po.submittedAt.Micros() {
+				barIdx := -1
+				for i, cand := range symBars {
+					if BarOpenMicros(cand) > po.submittedAt.Micros() {
+						barIdx = i
+						break
+					}
+				}
+				if barIdx < 0 {
 					nextQueued = append(nextQueued, po)
 					continue
 				}
+				bar := symBars[barIdx]
+				capKey := barCapKey{sym: bar.Symbol, idx: barIdx}
 				po.missingBarSessions = 0
 				po.lastCheckedBarDate = bar.Date
 				po.barsRemaining--
@@ -1905,7 +2257,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					if isKRXMarket(bar.Market) {
 						capTicks = (capTicks / fixed.Scale) * fixed.Scale
 					}
-					availCap := capTicks - barFilledQtyTicks[bar.Symbol]
+					availCap := capTicks - barFilledQtyTicks[capKey]
 					if availCap <= 0 {
 						requeueGTC("participation_cap_exceeded")
 						continue
@@ -1959,21 +2311,38 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 						})
 						continue
 					}
-					if isKRXMarket(bar.Market) && !bar.PrevClose.IsZero() && uptickBasePx.Ticks() < bar.PrevClose.Ticks() {
+					if isKRXMarket(bar.Market) {
+						refPrevClose := bar.PrevClose
+						if refPrevClose.IsZero() && preCloseMarks != nil {
+							refPrevClose = preCloseMarks[bar.Symbol]
+						}
+						if refPrevClose.IsZero() || uptickBasePx.Ticks() < refPrevClose.Ticks() {
+							res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
+								DecisionTime:  dt,
+								Date:          bar.Date,
+								ClientOrderID: po.req.ClientOrderID,
+								Symbol:        po.req.Symbol,
+								Side:          po.req.Side,
+								Reason:        "uptick_rule_violation",
+							})
+							continue
+						}
+					}
+				}
+
+				notional, err := calcFillNotional(led, po.req.Symbol, isBuy, fillPrice, execQty)
+				if err != nil {
+					if errors.Is(err, ledger.ErrZeroNotional) {
 						res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
 							DecisionTime:  dt,
 							Date:          bar.Date,
 							ClientOrderID: po.req.ClientOrderID,
 							Symbol:        po.req.Symbol,
 							Side:          po.req.Side,
-							Reason:        "uptick_rule_violation",
+							Reason:        err.Error(),
 						})
 						continue
 					}
-				}
-
-				notional, err := fixed.CalcNotional(fillPrice, execQty)
-				if err != nil {
 					return nil, err
 				}
 				feeBps := cfg.Costs.SellFeeBps
@@ -2027,8 +2396,8 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 						continue
 					}
 					baseMarks := res.Marks
-					if po.req.TIF != execution.TIFMOC && preCloseMarks != nil {
-						baseMarks = preCloseMarks
+					if po.req.TIF != execution.TIFMOC && openMarks != nil {
+						baseMarks = openMarks
 					}
 					collMarks := make(map[string]fixed.Price, len(baseMarks)+1)
 					for k, v := range baseMarks {
@@ -2066,7 +2435,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					})
 					continue
 				}
-				barFilledQtyTicks[bar.Symbol] += execQty.Ticks()
+				barFilledQtyTicks[capKey] += execQty.Ticks()
 				res.Fills = append(res.Fills, ev)
 				res.FillDecisionTimes = append(res.FillDecisionTimes, dt)
 				res.AllFillsVerifiedRaw = res.AllFillsVerifiedRaw && bar.VerifiedRaw

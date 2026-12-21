@@ -101,11 +101,12 @@ func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText
 	if tail := event.AnchorTail(plainText, reCancelAnchor, 96); tail != "" {
 		cancelD = event.ParseFirstDate(tail)
 	}
-	compactBody := event.StripInlineSpaces(plainText)
-	isThirdOrEB := action == ActionDispose && (strings.Contains(compactBody, "교환사채") ||
-		strings.Contains(compactBody, "제3자") ||
-		strings.Contains(compactBody, "시간외대량매매") ||
-		strings.Contains(compactBody, "상호지분"))
+	isThirdOrEB := action == ActionDispose && event.HasUnnegatedKeyword(plainText, []string{
+		"교환사채",
+		"제3자",
+		"시간외대량매매",
+		"상호지분",
+	})
 	isAmend := event.IsAmendmentTitle(reportName)
 	supersedes := ""
 	if isAmend {

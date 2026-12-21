@@ -27,6 +27,7 @@ import (
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
 	"parangsae/internal/forward"
+	"parangsae/internal/instrument"
 	"parangsae/internal/ledger"
 	"parangsae/internal/pit"
 	"parangsae/internal/timeline"
@@ -124,6 +125,48 @@ type holdoutPrecheck struct {
 	counterexample string
 }
 
+func extractFactDocIDs(f timeline.Fact) []string {
+	var ids []string
+	addID := func(s string) {
+		if t := strings.TrimSpace(s); t != "" {
+			ids = append(ids, t)
+		}
+	}
+	switch p := f.Payload.(type) {
+	case pit.DisclosureRecord:
+		addID(p.RceptNo)
+		addID(p.Supersedes)
+		if pd, ok := p.Payload.(event.ParsedDisclosure); ok {
+			addID(pd.RceptNo)
+			addID(pd.Supersedes)
+		} else if pd, ok := p.Payload.(*event.ParsedDisclosure); ok && pd != nil {
+			addID(pd.RceptNo)
+			addID(pd.Supersedes)
+		}
+	case *pit.DisclosureRecord:
+		if p != nil {
+			fCopy := f
+			fCopy.Payload = *p
+			return extractFactDocIDs(fCopy)
+		}
+	case event.ParsedDisclosure:
+		addID(p.RceptNo)
+		addID(p.Supersedes)
+	case *event.ParsedDisclosure:
+		if p != nil {
+			addID(p.RceptNo)
+			addID(p.Supersedes)
+		}
+	case pit.FundamentalRecord:
+		addID(p.FilingID)
+	case *pit.FundamentalRecord:
+		if p != nil {
+			addID(p.FilingID)
+		}
+	}
+	return ids
+}
+
 func collectDisclosureRcepts(s *timeline.Stream) map[string]bool {
 	if s == nil || s.Len() == 0 {
 		return nil
@@ -141,13 +184,9 @@ func collectDisclosureRcepts(s *timeline.Stream) map[string]bool {
 			break
 		}
 		f := cf.Value()
-		if f.Kind == timeline.FactDisclosure {
-			if rec, ok := f.Payload.(pit.DisclosureRecord); ok && rec.RceptNo != "" {
-				out[rec.RceptNo] = true
-			}
-		} else if f.Kind == timeline.FactFundamental {
-			if rec, ok := f.Payload.(pit.FundamentalRecord); ok && rec.FilingID != "" {
-				out[rec.FilingID] = true
+		if f.Kind == timeline.FactDisclosure || f.Kind == timeline.FactFundamental {
+			for _, id := range extractFactDocIDs(f) {
+				out[id] = true
 			}
 		}
 	}
@@ -170,13 +209,11 @@ func firstOverlappingDisclosureRcept(s *timeline.Stream, seen map[string]bool) s
 			break
 		}
 		f := cf.Value()
-		if f.Kind == timeline.FactDisclosure {
-			if rec, ok := f.Payload.(pit.DisclosureRecord); ok && rec.RceptNo != "" && seen[rec.RceptNo] {
-				return rec.RceptNo
-			}
-		} else if f.Kind == timeline.FactFundamental {
-			if rec, ok := f.Payload.(pit.FundamentalRecord); ok && rec.FilingID != "" && seen[rec.FilingID] {
-				return rec.FilingID
+		if f.Kind == timeline.FactDisclosure || f.Kind == timeline.FactFundamental {
+			for _, id := range extractFactDocIDs(f) {
+				if seen[id] {
+					return id
+				}
 			}
 		}
 	}
@@ -282,12 +319,10 @@ func hashFactPayload(h hash.Hash, payload any) {
 		hashBool(h, p.IsHalted)
 		hashBool(h, p.IsDelisted)
 		hashBool(h, p.VerifiedRaw)
-		if p.Interval != 0 || p.Session != 0 || p.BarStartUs != 0 || p.IsVITriggered {
-			hashInt64(h, int64(p.Interval))
-			hashInt64(h, int64(p.Session))
-			hashInt64(h, int64(p.BarStartUs))
-			hashBool(h, p.IsVITriggered)
-		}
+		hashInt64(h, int64(p.Interval))
+		hashInt64(h, int64(p.Session))
+		hashInt64(h, int64(p.BarStartUs))
+		hashBool(h, p.IsVITriggered)
 	case ledger.CorpAction:
 		hashStr(h, "corp_action")
 		hashStr(h, p.Date.ISO())
@@ -297,10 +332,8 @@ func hashFactPayload(h hash.Hash, payload any) {
 		hashInt64(h, p.Den)
 		hashInt64(h, p.CashPerShare.Ticks())
 		hashStr(h, p.EntitlementSymbol)
-		if p.Market != 0 || p.TaxBps.Int64() != 0 {
-			hashInt64(h, int64(p.Market))
-			hashInt64(h, p.TaxBps.Int64())
-		}
+		hashInt64(h, int64(p.Market))
+		hashInt64(h, p.TaxBps.Int64())
 	case pit.DisclosureRecord:
 		hashStr(h, "disclosure_record")
 		hashStr(h, p.RceptNo)
@@ -574,11 +607,11 @@ func hashFactPayload(h hash.Hash, payload any) {
 		hashBool(h, p)
 	default:
 		hashStr(h, "other")
+		hashStr(h, fmt.Sprintf("%T", p))
 		if b, err := json.Marshal(p); err == nil {
 			hashStr(h, string(b))
-		} else {
-			hashStr(h, fmt.Sprintf("%T:%v", p, p))
 		}
+		hashStr(h, fmt.Sprintf("%#v", p))
 	}
 }
 
@@ -623,12 +656,55 @@ func extractStreamDigestFromNotes(notes string) string {
 	return ""
 }
 
-func isHoldoutAlreadyUnlocked(existing []forward.TrialRecord, hyp, prereg, stratName, holdoutSHA, streamDigest string) bool {
+func holdoutStreamDateBounds(s *timeline.Stream) (string, string) {
+	if s == nil || s.Len() == 0 {
+		return "", ""
+	}
+	lastAv, ok := s.LastAvailable()
+	if !ok {
+		return "", ""
+	}
+	var minDate, maxDate timeline.Date
+	cur := s.Cursor()
+	endDT := timeline.NewDecisionTime(lastAv.Micros())
+	for {
+		cf, hasNext := cur.NextAt(endDT)
+		if !hasNext {
+			break
+		}
+		f := cf.Value()
+		d, hasDate, _ := engine.FactPayloadDateAndMarket(f)
+		if !hasDate || d.IsZero() {
+			d = timeline.DateFromKSTMicros(f.TS.Available.Micros())
+		}
+		if minDate.IsZero() || d.Before(minDate) {
+			minDate = d
+		}
+		if maxDate.IsZero() || d.After(maxDate) {
+			maxDate = d
+		}
+	}
+	if minDate.IsZero() || maxDate.IsZero() {
+		return "", ""
+	}
+	return minDate.ISO(), maxDate.ISO()
+}
+
+func holdoutDateRangesOverlap(aStart, aEnd, bStart, bEnd string) bool {
+	if aStart == "" || aEnd == "" || bStart == "" || bEnd == "" {
+		return false
+	}
+	return aStart <= bEnd && bStart <= aEnd
+}
+
+func isHoldoutAlreadyUnlocked(existing []forward.TrialRecord, hyp, prereg, holdoutSHA, streamDigest, holdoutStart, holdFirst, holdLast string) bool {
 	hyp = strings.TrimSpace(hyp)
 	prereg = strings.TrimSpace(prereg)
-	stratName = strings.TrimSpace(stratName)
 	holdoutSHA = strings.ToLower(strings.TrimSpace(holdoutSHA))
 	streamDigest = strings.ToLower(strings.TrimSpace(streamDigest))
+	holdoutStart = strings.TrimSpace(holdoutStart)
+	holdFirst = strings.TrimSpace(holdFirst)
+	holdLast = strings.TrimSpace(holdLast)
 	for _, r := range existing {
 		unlocked := r.HoldoutUnlocked || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(r.Status)), "HOLDOUT")
 		if !unlocked {
@@ -636,8 +712,6 @@ func isHoldoutAlreadyUnlocked(existing []forward.TrialRecord, hyp, prereg, strat
 		}
 		sameHyp := hyp != "" && strings.EqualFold(strings.TrimSpace(r.HypothesisID), hyp)
 		samePrereg := prereg != "" && strings.EqualFold(strings.TrimSpace(r.PreregSHA256), prereg)
-		rStrat := strings.TrimSpace(r.StrategyName)
-		stratCompat := stratName == "" || rStrat == "" || strings.EqualFold(rStrat, stratName)
 		rHold := strings.ToLower(strings.TrimSpace(r.HoldoutSHA256))
 		rStream := strings.ToLower(strings.TrimSpace(r.HoldoutStreamSHA256))
 		rNoteStream := extractStreamDigestFromNotes(r.Notes)
@@ -645,12 +719,15 @@ func isHoldoutAlreadyUnlocked(existing []forward.TrialRecord, hyp, prereg, strat
 			rStream = rNoteStream
 		}
 		sameHoldout := holdoutSHA != "" &&
-			(rHold == holdoutSHA || rStream == holdoutSHA || rNoteStream == holdoutSHA) &&
-			stratCompat
+			(rHold == holdoutSHA || rStream == holdoutSHA || rNoteStream == holdoutSHA)
 		sameStream := streamDigest != "" &&
-			(rHold == streamDigest || rStream == streamDigest || rNoteStream == streamDigest) &&
-			stratCompat
-		if sameHyp || samePrereg || sameHoldout || sameStream {
+			(rHold == streamDigest || rStream == streamDigest || rNoteStream == streamDigest)
+		rStart := strings.TrimSpace(r.HoldoutStart)
+		rFirst := strings.TrimSpace(r.HoldoutFirstDate)
+		rLast := strings.TrimSpace(r.HoldoutLastDate)
+		sameWindow := holdoutDateRangesOverlap(rFirst, rLast, holdFirst, holdLast) ||
+			(rStart != "" && holdoutStart != "" && rStart == holdoutStart && (rFirst == "" || holdFirst == ""))
+		if sameHyp || samePrereg || sameHoldout || sameStream || sameWindow {
 			return true
 		}
 	}
@@ -748,12 +825,17 @@ func Judge(req TrialRequest) (Verdict, error) {
 	var pre holdoutPrecheck
 	holdoutSHA := strings.TrimSpace(req.HoldoutSHA256)
 	var streamDigest string
+	var holdoutStartISO, holdFirstDate, holdLastDate string
+	if !req.Config.HoldoutStart.IsZero() {
+		holdoutStartISO = req.Config.HoldoutStart.ISO()
+	}
 	if req.HoldoutStream != nil {
 		holdWin := req.HoldoutStream
 		if !req.Config.HoldoutStart.IsZero() {
 			holdWin = engine.FilterHoldoutStream(req.HoldoutStream, req.Config.HoldoutStart)
 		}
 		streamDigest = canonicalStreamSHA256(holdWin)
+		holdFirstDate, holdLastDate = holdoutStreamDateBounds(holdWin)
 	}
 	if req.UnlockHoldout {
 		if holdoutSHA == "" && streamDigest != "" {
@@ -775,7 +857,7 @@ func Judge(req TrialRequest) (Verdict, error) {
 			return Verdict{}, err
 		}
 		if req.UnlockHoldout {
-			if isHoldoutAlreadyUnlocked(existingTrials, hyp, prereg, baseStrat.Name(), holdoutSHA, streamDigest) {
+			if isHoldoutAlreadyUnlocked(existingTrials, hyp, prereg, holdoutSHA, streamDigest, holdoutStartISO, holdFirstDate, holdLastDate) {
 				return Verdict{}, forward.ErrHoldoutAlreadyUsed
 			}
 			effectiveM = len(existingTrials) + 1
@@ -884,6 +966,9 @@ func Judge(req TrialRequest) (Verdict, error) {
 				DataSHA256:          req.DataSHA256,
 				HoldoutSHA256:       holdoutSHA,
 				HoldoutStreamSHA256: streamDigest,
+				HoldoutStart:        holdoutStartISO,
+				HoldoutFirstDate:    holdFirstDate,
+				HoldoutLastDate:     holdLastDate,
 				HoldoutUnlocked:     true,
 				Status:              "HOLDOUT_UNLOCKED",
 				Date:                trialDate,
@@ -915,7 +1000,11 @@ func Judge(req TrialRequest) (Verdict, error) {
 }
 
 func activeWindowStream(stream *timeline.Stream, cfg engine.RunConfig) *timeline.Stream {
-	if cfg.HoldoutAuthorized() {
+	return activeWindowStreamForMode(stream, cfg, cfg.HoldoutAuthorized())
+}
+
+func activeWindowStreamForMode(stream *timeline.Stream, cfg engine.RunConfig, isHoldout bool) *timeline.Stream {
+	if isHoldout || cfg.HoldoutAuthorized() {
 		if !cfg.HoldoutStart.IsZero() {
 			return engine.FilterHoldoutStream(stream, cfg.HoldoutStart)
 		}
@@ -931,25 +1020,38 @@ func causalityCutoffIndices(n int) []int {
 	if n < 2 {
 		return nil
 	}
-	if n == 2 {
-		return []int{0}
+	const maxCutoffs = 32
+	if n-1 <= maxCutoffs {
+		out := make([]int, n-1)
+		for i := 0; i < n-1; i++ {
+			out[i] = i
+		}
+		return out
 	}
-	if n == 3 {
-		return []int{0, 1}
-	}
-	raw := [3]int{n / 4, n / 2, (3 * n) / 4}
-	out := make([]int, 0, 3)
-	for _, idx := range raw {
+	seen := make(map[int]bool, maxCutoffs)
+	add := func(idx int) {
 		if idx < 0 {
 			idx = 0
 		}
 		if idx > n-2 {
 			idx = n - 2
 		}
-		if len(out) == 0 || out[len(out)-1] != idx {
-			out = append(out, idx)
-		}
+		seen[idx] = true
 	}
+	add(0)
+	add(1)
+	add(n - 3)
+	add(n - 2)
+	slots := maxCutoffs - len(seen)
+	for i := 1; i <= slots; i++ {
+		idx := (i * (n - 2)) / (slots + 1)
+		add(idx)
+	}
+	out := make([]int, 0, len(seen))
+	for idx := range seen {
+		out = append(out, idx)
+	}
+	sort.Ints(out)
 	return out
 }
 
@@ -1056,127 +1158,258 @@ func mutateDisclosureDetail(detail any, fallback string) any {
 	}
 }
 
+func mutateDateValue(d timeline.Date) timeline.Date {
+	if d.IsZero() {
+		return timeline.MakeDate(2099, time.January, 2)
+	}
+	return d.AddDays(1)
+}
+
+func mutateMarketValue(m instrument.Market) instrument.Market {
+	if m == instrument.MarketKRXKOSPI {
+		return instrument.MarketKRXKOSDAQ
+	}
+	return instrument.MarketKRXKOSPI
+}
+
+func mutateMarketBarValue(p pit.MarketBar) pit.MarketBar {
+	mutOHLC, _ := fixed.PriceFromInt(1)
+	for cand := int64(1); cand <= 5; cand++ {
+		cp, _ := fixed.PriceFromInt(cand)
+		if cp != p.RawOpen && cp != p.RawHigh && cp != p.RawLow && cp != p.RawClose {
+			mutOHLC = cp
+			break
+		}
+	}
+	mutPrev, _ := fixed.PriceFromInt(1)
+	if p.PrevClose == mutPrev {
+		mutPrev, _ = fixed.PriceFromInt(2)
+	}
+	mutVol, _ := fixed.QtyFromInt(1)
+	if p.Volume == mutVol {
+		mutVol, _ = fixed.QtyFromInt(2)
+	}
+	p.Date = mutateDateValue(p.Date)
+	p.Market = mutateMarketValue(p.Market)
+	if p.Interval == instrument.Interval5M {
+		p.Interval = instrument.Interval15M
+	} else {
+		p.Interval = instrument.Interval5M
+	}
+	if p.Session == instrument.SessionNXTPre {
+		p.Session = instrument.SessionNXTAfter
+	} else {
+		p.Session = instrument.SessionNXTPre
+	}
+	p.BarStartUs = p.BarStartUs + 1_000_000
+	p.RawOpen = mutOHLC
+	p.RawHigh = mutOHLC
+	p.RawLow = mutOHLC
+	p.RawClose = mutOHLC
+	p.PrevClose = mutPrev
+	p.Volume = mutVol
+	p.IsHalted = !p.IsHalted
+	p.IsVITriggered = !p.IsVITriggered
+	p.IsDelisted = !p.IsDelisted
+	p.VerifiedRaw = !p.VerifiedRaw
+	return p
+}
+
+func mutateDisclosureRecordValue(p pit.DisclosureRecord) pit.DisclosureRecord {
+	if p.ReportName == "MUTATED_FUTURE_DISCLOSURE" {
+		p.ReportName = "MUTATED_FUTURE_DISCLOSURE_ALT"
+	} else {
+		p.ReportName = "MUTATED_FUTURE_DISCLOSURE"
+	}
+	p.Supersedes = ""
+	if pd, ok := p.Payload.(event.ParsedDisclosure); ok {
+		pd.ReportName = p.ReportName
+		pd.Supersedes = ""
+		pd.Detail = mutateDisclosureDetail(pd.Detail, "MUTATED_DETAIL")
+		p.Payload = pd
+	} else if pd, ok := p.Payload.(*event.ParsedDisclosure); ok && pd != nil {
+		cp := *pd
+		cp.ReportName = p.ReportName
+		cp.Supersedes = ""
+		cp.Detail = mutateDisclosureDetail(cp.Detail, "MUTATED_DETAIL")
+		p.Payload = &cp
+	} else {
+		p.Payload = mutateDisclosureDetail(p.Payload, "MUTATED_PAYLOAD")
+	}
+	return p
+}
+
+func mutateParsedDisclosureValue(p event.ParsedDisclosure) event.ParsedDisclosure {
+	if p.ReportName == "MUTATED_FUTURE_DISCLOSURE" {
+		p.ReportName = "MUTATED_FUTURE_DISCLOSURE_ALT"
+	} else {
+		p.ReportName = "MUTATED_FUTURE_DISCLOSURE"
+	}
+	p.Supersedes = ""
+	p.EventDate = mutateDateValue(p.EventDate)
+	p.Detail = mutateDisclosureDetail(p.Detail, "MUTATED_DETAIL")
+	return p
+}
+
+func mutateCorpActionValue(p ledger.CorpAction, fallbackSym string) ledger.CorpAction {
+	divPx, _ := fixed.PriceFromInt(1)
+	if p.Kind == ledger.CorpCashDividend && p.CashPerShare == divPx {
+		divPx, _ = fixed.PriceFromInt(2)
+	}
+	if p.Symbol == "" {
+		p.Symbol = fallbackSym
+	}
+	p.Date = mutateDateValue(p.Date)
+	p.Market = mutateMarketValue(p.Market)
+	p.Kind = ledger.CorpCashDividend
+	p.CashPerShare = divPx
+	p.TaxBps = fixed.NewBps(0)
+	p.Num = 1
+	p.Den = 1
+	p.EntitlementSymbol = ""
+	return p
+}
+
+func mutateFundamentalRecordValue(p pit.FundamentalRecord) pit.FundamentalRecord {
+	if p.Value > 0 {
+		p.Value = -2
+	} else {
+		p.Value = 1
+	}
+	if p.ScaleExp == 0 {
+		p.ScaleExp = -2
+	} else {
+		p.ScaleExp = 0
+	}
+	if p.ReportCode == "MUTATED_REPORT" {
+		p.ReportCode = "MUTATED_REPORT_ALT"
+	} else {
+		p.ReportCode = "MUTATED_REPORT"
+	}
+	if p.FilingID == "MUTATED_FILING" {
+		p.FilingID = "MUTATED_FILING_ALT"
+	} else {
+		p.FilingID = "MUTATED_FILING"
+	}
+	p.PeriodStart = mutateDateValue(p.PeriodStart)
+	p.PeriodEnd = mutateDateValue(p.PeriodEnd)
+	if p.PeriodEnd.Before(p.PeriodStart) {
+		p.PeriodEnd = p.PeriodStart
+	}
+	if p.Unit == pit.UnitKRW {
+		p.Unit = pit.UnitUSD
+	} else {
+		p.Unit = pit.UnitKRW
+	}
+	return p
+}
+
+func mutateSeriesRecordValue(p pit.SeriesRecord) pit.SeriesRecord {
+	if p.Value > 0 {
+		p.Value = -2
+	} else {
+		p.Value = 1
+	}
+	if p.ScaleExp == 0 {
+		p.ScaleExp = -2
+	} else {
+		p.ScaleExp = 0
+	}
+	if p.RevisionID == "MUTATED_REV" {
+		p.RevisionID = "MUTATED_REV_ALT"
+	} else {
+		p.RevisionID = "MUTATED_REV"
+	}
+	p.Date = mutateDateValue(p.Date)
+	if p.Unit == pit.UnitIndex {
+		p.Unit = pit.UnitBps
+	} else {
+		p.Unit = pit.UnitIndex
+	}
+	return p
+}
+
 func mutateFutureFact(f timeline.Fact) timeline.Fact {
 	switch p := f.Payload.(type) {
 	case pit.MarketBar:
-		mutOHLC, _ := fixed.PriceFromInt(1)
-		for cand := int64(1); cand <= 5; cand++ {
-			cp, _ := fixed.PriceFromInt(cand)
-			if cp != p.RawOpen && cp != p.RawHigh && cp != p.RawLow && cp != p.RawClose {
-				mutOHLC = cp
-				break
-			}
+		f.Payload = mutateMarketBarValue(p)
+	case *pit.MarketBar:
+		if p != nil {
+			cp := mutateMarketBarValue(*p)
+			f.Payload = &cp
 		}
-		mutPrev, _ := fixed.PriceFromInt(1)
-		if p.PrevClose == mutPrev {
-			mutPrev, _ = fixed.PriceFromInt(2)
-		}
-		mutVol, _ := fixed.QtyFromInt(1)
-		if p.Volume == mutVol {
-			mutVol, _ = fixed.QtyFromInt(2)
-		}
-		p.RawOpen = mutOHLC
-		p.RawHigh = mutOHLC
-		p.RawLow = mutOHLC
-		p.RawClose = mutOHLC
-		p.PrevClose = mutPrev
-		p.Volume = mutVol
-		p.IsHalted = !p.IsHalted
-		p.IsVITriggered = !p.IsVITriggered
-		p.IsDelisted = !p.IsDelisted
-		p.VerifiedRaw = !p.VerifiedRaw
-		f.Payload = p
 	case pit.DisclosureRecord:
-		if p.ReportName == "MUTATED_FUTURE_DISCLOSURE" {
-			p.ReportName = "MUTATED_FUTURE_DISCLOSURE_ALT"
-		} else {
-			p.ReportName = "MUTATED_FUTURE_DISCLOSURE"
+		f.Payload = mutateDisclosureRecordValue(p)
+	case *pit.DisclosureRecord:
+		if p != nil {
+			cp := mutateDisclosureRecordValue(*p)
+			f.Payload = &cp
 		}
-		p.Supersedes = ""
-		if pd, ok := p.Payload.(event.ParsedDisclosure); ok {
-			pd.ReportName = p.ReportName
-			pd.Supersedes = ""
-			pd.Detail = mutateDisclosureDetail(pd.Detail, "MUTATED_DETAIL")
-			p.Payload = pd
-		} else {
-			p.Payload = mutateDisclosureDetail(p.Payload, "MUTATED_PAYLOAD")
-		}
-		f.Payload = p
 	case event.ParsedDisclosure:
-		if p.ReportName == "MUTATED_FUTURE_DISCLOSURE" {
-			p.ReportName = "MUTATED_FUTURE_DISCLOSURE_ALT"
-		} else {
-			p.ReportName = "MUTATED_FUTURE_DISCLOSURE"
+		f.Payload = mutateParsedDisclosureValue(p)
+	case *event.ParsedDisclosure:
+		if p != nil {
+			cp := mutateParsedDisclosureValue(*p)
+			f.Payload = &cp
 		}
-		p.Supersedes = ""
-		p.Detail = mutateDisclosureDetail(p.Detail, "MUTATED_DETAIL")
-		f.Payload = p
 	case ledger.CorpAction:
-		divPx, _ := fixed.PriceFromInt(1)
-		if p.Kind == ledger.CorpCashDividend && p.CashPerShare == divPx {
-			divPx, _ = fixed.PriceFromInt(2)
+		f.Payload = mutateCorpActionValue(p, f.Symbol)
+	case *ledger.CorpAction:
+		if p != nil {
+			cp := mutateCorpActionValue(*p, f.Symbol)
+			f.Payload = &cp
 		}
-		if p.Symbol == "" {
-			p.Symbol = f.Symbol
-		}
-		p.Kind = ledger.CorpCashDividend
-		p.CashPerShare = divPx
-		p.TaxBps = fixed.NewBps(0)
-		p.Num = 1
-		p.Den = 1
-		p.EntitlementSymbol = ""
-		f.Payload = p
 	case pit.FundamentalRecord:
-		if p.Value > 0 {
-			p.Value = -2
-		} else {
-			p.Value = 1
+		f.Payload = mutateFundamentalRecordValue(p)
+	case *pit.FundamentalRecord:
+		if p != nil {
+			cp := mutateFundamentalRecordValue(*p)
+			f.Payload = &cp
 		}
-		if p.ScaleExp == 0 {
-			p.ScaleExp = -2
-		} else {
-			p.ScaleExp = 0
-		}
-		if p.ReportCode == "MUTATED_REPORT" {
-			p.ReportCode = "MUTATED_REPORT_ALT"
-		} else {
-			p.ReportCode = "MUTATED_REPORT"
-		}
-		if p.FilingID != "" {
-			if p.FilingID == "MUTATED_FILING" {
-				p.FilingID = "MUTATED_FILING_ALT"
-			} else {
-				p.FilingID = "MUTATED_FILING"
-			}
-		}
-		f.Payload = p
 	case pit.SeriesRecord:
-		if p.Value > 0 {
-			p.Value = -2
-		} else {
-			p.Value = 1
+		f.Payload = mutateSeriesRecordValue(p)
+	case *pit.SeriesRecord:
+		if p != nil {
+			cp := mutateSeriesRecordValue(*p)
+			f.Payload = &cp
 		}
-		if p.ScaleExp == 0 {
-			p.ScaleExp = -2
+	case string:
+		if p == "MUTATED_STRING" {
+			f.Payload = "MUTATED_STRING_ALT"
 		} else {
-			p.ScaleExp = 0
+			f.Payload = "MUTATED_STRING"
 		}
-		if p.RevisionID == "MUTATED_REV" {
-			p.RevisionID = "MUTATED_REV_ALT"
-		} else {
-			p.RevisionID = "MUTATED_REV"
-		}
-		f.Payload = p
+	case int:
+		f.Payload = p ^ 1
+	case int64:
+		f.Payload = p ^ 1
+	case uint64:
+		f.Payload = p ^ 1
+	case bool:
+		f.Payload = !p
 	}
 	return f
 }
 
+func openSingleUseHoldoutSession(prereg, hyp string) (*engine.HoldoutSession, error) {
+	tok, err := engine.NewHoldoutUnlockToken(prereg, hyp)
+	if err != nil {
+		return nil, err
+	}
+	return tok.OpenSession(prereg, hyp)
+}
+
 func judgeCausality(stream *timeline.Stream, factory func() engine.Strategy, cfg engine.RunConfig, baseRes *engine.RunResult) Proposition {
+	return judgeCausalityWithHoldout(stream, factory, cfg, baseRes, "", "")
+}
+
+func judgeCausalityWithHoldout(stream *timeline.Stream, factory func() engine.Strategy, cfg engine.RunConfig, baseRes *engine.RunResult, holdoutPrereg, holdoutHyp string) Proposition {
 	prop := Proposition{
 		Index: 1,
 		Name:  "Causality (No Lookahead)",
 	}
-	winStream := activeWindowStream(stream, cfg)
+	isHoldout := holdoutPrereg != "" && holdoutHyp != ""
+	winStream := activeWindowStreamForMode(stream, cfg, isHoldout)
 	times := winStream.DecisionTimes()
 	cutIndices := causalityCutoffIndices(len(times))
 	if len(cutIndices) == 0 {
@@ -1197,13 +1430,16 @@ func judgeCausality(stream *timeline.Stream, factory func() engine.Strategy, cfg
 		strats[i] = factory()
 	}
 
+	sem := make(chan struct{}, min(len(cutIndices), 8))
 	var wg sync.WaitGroup
 	for i, ci := range cutIndices {
 		cutoff := times[ci]
 		strat := strats[i]
 		wg.Add(1)
+		sem <- struct{}{}
 		go func(slot int, cut timeline.DecisionTime, st engine.Strategy) {
 			defer wg.Done()
+			defer func() { <-sem }()
 			mutStream, err := winStream.MutateAfter(cut, mutateFutureFact)
 			if err != nil {
 				outcomes[slot] = cutoffOutcome{cutoff: cut, mutErr: err}
@@ -1211,6 +1447,15 @@ func judgeCausality(stream *timeline.Stream, factory func() engine.Strategy, cfg
 			}
 			mutCfg := cfg
 			mutCfg.StopAfterDecision = cut
+			if isHoldout {
+				sess, sErr := openSingleUseHoldoutSession(holdoutPrereg, holdoutHyp)
+				if sErr != nil {
+					outcomes[slot] = cutoffOutcome{cutoff: cut, runErr: sErr}
+					return
+				}
+				defer sess.Close()
+				mutCfg.AuthorizeHoldout(sess)
+			}
 			mutRes, err := engine.Run(mutStream, st, mutCfg)
 			outcomes[slot] = cutoffOutcome{cutoff: cut, runErr: err, mutRes: mutRes}
 		}(i, cutoff, strat)
@@ -1513,11 +1758,37 @@ func finalEquityTicksOf(cfg engine.RunConfig, curve []engine.EquityPoint) int64 
 	return curve[len(curve)-1].Equity.Ticks()
 }
 
+func computeWindfallMaxInterest(principalTicks int64, rateBps fixed.Bps, sinceDate timeline.Date, curve []engine.EquityPoint) int64 {
+	if principalTicks <= 0 || rateBps.Int64() <= 0 || len(curve) < 2 {
+		return 0
+	}
+	rfLed := ledger.New(fixed.NewCash(principalTicks), ledger.AccountingFIFO)
+	for i := 1; i < len(curve); i++ {
+		if !sinceDate.IsZero() && !curve[i].Date.After(sinceDate) {
+			continue
+		}
+		prev := curve[i-1].Date
+		if !sinceDate.IsZero() && prev.Before(sinceDate) {
+			prev = sinceDate
+		}
+		days := curve[i].Date.DaysSince(prev)
+		if days > 0 {
+			_ = rfLed.AccrueIdleCashInterest(rateBps, days)
+		}
+	}
+	return rfLed.InterestEarned.Ticks()
+}
+
 func judgeRealEdgeAndFragility(stream *timeline.Stream, factory func() engine.Strategy, cfg engine.RunConfig, baseRes *engine.RunResult) (Proposition, int64, int64, int64) {
+	return judgeRealEdgeAndFragilityWithHoldout(stream, factory, cfg, baseRes, "", "")
+}
+
+func judgeRealEdgeAndFragilityWithHoldout(stream *timeline.Stream, factory func() engine.Strategy, cfg engine.RunConfig, baseRes *engine.RunResult, holdoutPrereg, holdoutHyp string) (Proposition, int64, int64, int64) {
 	prop := Proposition{
 		Index: 3,
 		Name:  "Real Edge & Fragility Survival",
 	}
+	isHoldout := holdoutPrereg != "" && holdoutHyp != ""
 	rfEnd := computeRiskFreeEnd(cfg, baseRes.EquityCurve)
 	finalEq := finalEquityTicksOf(cfg, baseRes.EquityCurve)
 	netExcess := finalEq - rfEnd
@@ -1554,13 +1825,33 @@ func judgeRealEdgeAndFragility(stream *timeline.Stream, factory func() engine.St
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		delayRes, delayErr = engine.Run(stream, delayStrat, delayCfg)
+		runCfg := delayCfg
+		if isHoldout {
+			sess, sErr := openSingleUseHoldoutSession(holdoutPrereg, holdoutHyp)
+			if sErr != nil {
+				delayErr = sErr
+				return
+			}
+			defer sess.Close()
+			runCfg.AuthorizeHoldout(sess)
+		}
+		delayRes, delayErr = engine.Run(stream, delayStrat, runCfg)
 	}()
 	if scaleErr == nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			costRes, costErr = engine.Run(stream, costStrat, costCfg)
+			runCfg := costCfg
+			if isHoldout {
+				sess, sErr := openSingleUseHoldoutSession(holdoutPrereg, holdoutHyp)
+				if sErr != nil {
+					costErr = sErr
+					return
+				}
+				defer sess.Close()
+				runCfg.AuthorizeHoldout(sess)
+			}
+			costRes, costErr = engine.Run(stream, costStrat, runCfg)
 		}()
 	}
 	wg.Wait()
@@ -1621,10 +1912,22 @@ func judgeRealEdgeAndFragility(stream *timeline.Stream, factory func() engine.St
 	}
 
 	var maxSingleEpisode int64
+	var maxEpDate timeline.Date
+	var totalTradePnL int64
 	bySymbol := make(map[string]int64, len(baseRes.TradePnLs))
+	symFirstDate := make(map[string]timeline.Date, len(baseRes.TradePnLs))
 	for _, ep := range baseRes.TradePnLs {
-		if ep.NetPnL.Ticks() > maxSingleEpisode {
+		var err error
+		totalTradePnL, err = fixed.CheckedAdd(totalTradePnL, ep.NetPnL.Ticks())
+		if err != nil {
+			prop.Summary = "trade PnL aggregation overflow"
+			prop.Counterexample = fmt.Sprintf("trade PnL sum overflow: %v", err)
+			return prop, netExcess, rfEnd, finalEq
+		}
+		if ep.NetPnL.Ticks() > maxSingleEpisode ||
+			(ep.NetPnL.Ticks() == maxSingleEpisode && !ep.EntryDate.IsZero() && (maxEpDate.IsZero() || ep.EntryDate.Before(maxEpDate))) {
 			maxSingleEpisode = ep.NetPnL.Ticks()
+			maxEpDate = ep.EntryDate
 		}
 		sum, err := fixed.CheckedAdd(bySymbol[ep.Symbol], ep.NetPnL.Ticks())
 		if err != nil {
@@ -1633,17 +1936,60 @@ func judgeRealEdgeAndFragility(stream *timeline.Stream, factory func() engine.St
 			return prop, netExcess, rfEnd, finalEq
 		}
 		bySymbol[ep.Symbol] = sum
-	}
-	var maxSymbolNetPnL int64
-	for _, symSum := range bySymbol {
-		if symSum > maxSymbolNetPnL {
-			maxSymbolNetPnL = symSum
+		if prevD, ok := symFirstDate[ep.Symbol]; !ok || (!ep.EntryDate.IsZero() && (prevD.IsZero() || ep.EntryDate.Before(prevD))) {
+			symFirstDate[ep.Symbol] = ep.EntryDate
 		}
 	}
-	top1Ticks := max(maxSingleEpisode, maxSymbolNetPnL)
-	if len(baseRes.TradePnLs) < 2 || netExcess <= top1Ticks {
+	syms := make([]string, 0, len(bySymbol))
+	for sym := range bySymbol {
+		syms = append(syms, sym)
+	}
+	sort.Strings(syms)
+	var maxSymbolNetPnL int64
+	var maxSymDate timeline.Date
+	for _, sym := range syms {
+		symSum := bySymbol[sym]
+		symDate := symFirstDate[sym]
+		if symSum > maxSymbolNetPnL ||
+			(symSum == maxSymbolNetPnL && !symDate.IsZero() && (maxSymDate.IsZero() || symDate.Before(maxSymDate))) {
+			maxSymbolNetPnL = symSum
+			maxSymDate = symDate
+		}
+	}
+	top1Ticks := maxSingleEpisode
+	top1Date := maxEpDate
+	if maxSymbolNetPnL > maxSingleEpisode {
+		top1Ticks = maxSymbolNetPnL
+		top1Date = maxSymDate
+	} else if maxSymbolNetPnL == maxSingleEpisode {
+		if !maxSymDate.IsZero() && (top1Date.IsZero() || maxSymDate.Before(top1Date)) {
+			top1Date = maxSymDate
+		}
+	}
+	remainingTradePnL, err := fixed.CheckedSub(totalTradePnL, top1Ticks)
+	if err != nil {
+		prop.Summary = "drop-top-1 trade PnL overflow"
+		prop.Counterexample = fmt.Sprintf("drop-top-1 trade PnL overflow: %v", err)
+		return prop, netExcess, rfEnd, finalEq
+	}
+	top1MaxInterest := computeWindfallMaxInterest(top1Ticks, cfg.IdleCashRateBps, top1Date, baseRes.EquityCurve)
+	top1WithInterest, err := fixed.CheckedAdd(top1Ticks, top1MaxInterest)
+	if err != nil {
+		prop.Summary = "drop-top-1 interest aggregation overflow"
+		prop.Counterexample = fmt.Sprintf("drop-top-1 interest overflow: %v", err)
+		return prop, netExcess, rfEnd, finalEq
+	}
+	remainingExcess, err := fixed.CheckedSub(netExcess, top1WithInterest)
+	if err != nil {
+		prop.Summary = "drop-top-1 excess overflow"
+		prop.Counterexample = fmt.Sprintf("drop-top-1 excess overflow: %v", err)
+		return prop, netExcess, rfEnd, finalEq
+	}
+	if len(baseRes.TradePnLs) < 2 || remainingTradePnL <= 0 || remainingExcess <= 0 {
 		prop.Summary = "edge depends on single top-1 outlier episode"
-		prop.Counterexample = fmt.Sprintf("episodes=%d symbols=%d excess=%s top1=%s remaining=%s", len(baseRes.TradePnLs), len(bySymbol), fixed.FormatDecimal(netExcess), fixed.FormatDecimal(top1Ticks), fixed.FormatDecimal(netExcess-top1Ticks))
+		prop.Counterexample = fmt.Sprintf("episodes=%d symbols=%d excess=%s top1=%s top1_int=%s rem_trade_pnl=%s remaining=%s",
+			len(baseRes.TradePnLs), len(bySymbol), fixed.FormatDecimal(netExcess), fixed.FormatDecimal(top1Ticks),
+			fixed.FormatDecimal(top1MaxInterest), fixed.FormatDecimal(remainingTradePnL), fixed.FormatDecimal(remainingExcess))
 		return prop, netExcess, rfEnd, finalEq
 	}
 
@@ -1652,7 +1998,7 @@ func judgeRealEdgeAndFragility(stream *timeline.Stream, factory func() engine.St
 		fixed.FormatDecimal(netExcess),
 		fixed.FormatDecimal(delayExcess),
 		fixed.FormatDecimal(costExcess),
-		fixed.FormatDecimal(netExcess-top1Ticks),
+		fixed.FormatDecimal(remainingExcess),
 	)
 	return prop, netExcess, rfEnd, finalEq
 }
@@ -1670,13 +2016,7 @@ func judgeUnseenProof(req TrialRequest, effectiveM int, devAppendix eval.Appendi
 		return prop, nil
 	}
 
-	tok, err := engine.NewHoldoutUnlockToken(prereg, hyp)
-	if err != nil {
-		prop.Summary = "holdout unlock token rejected"
-		prop.Counterexample = err.Error()
-		return prop, nil
-	}
-	sess, err := tok.OpenSession(prereg, hyp)
+	sess, err := openSingleUseHoldoutSession(prereg, hyp)
 	if err != nil {
 		prop.Summary = "holdout session open failed"
 		prop.Counterexample = err.Error()
@@ -1696,15 +2036,19 @@ func judgeUnseenProof(req TrialRequest, effectiveM int, devAppendix eval.Appendi
 		return prop, nil
 	}
 
-	h1 := judgeCausality(req.HoldoutStream, req.StrategyFactory, holdCfg, holdRes)
+	baseHoldCfg := req.Config
+	baseHoldCfg.HoldoutStart = req.Config.HoldoutStart
+	baseHoldCfg.StopAfterDecision = timeline.DecisionTime{}
+
+	h1 := judgeCausalityWithHoldout(req.HoldoutStream, req.StrategyFactory, baseHoldCfg, holdRes, prereg, hyp)
 	h2 := judgeAccountingAndFills(holdRes)
-	h3, hExcess, hRFEnd, hFinalEq := judgeRealEdgeAndFragility(req.HoldoutStream, req.StrategyFactory, holdCfg, holdRes)
+	h3, hExcess, hRFEnd, hFinalEq := judgeRealEdgeAndFragilityWithHoldout(req.HoldoutStream, req.StrategyFactory, baseHoldCfg, holdRes, prereg, hyp)
 	hm := &HoldoutMetrics{
 		Evaluated:        true,
 		NetExcessTicks:   hExcess,
 		RiskFreeEndTicks: hRFEnd,
 		FinalEquityTicks: hFinalEq,
-		Appendix:         buildAppendix(*holdRes, holdCfg.IdleCashRateBps, 1),
+		Appendix:         buildAppendix(*holdRes, baseHoldCfg.IdleCashRateBps, effectiveM),
 	}
 
 	if !h1.Passed {
@@ -1722,8 +2066,13 @@ func judgeUnseenProof(req TrialRequest, effectiveM int, devAppendix eval.Appendi
 		prop.Counterexample = h3.Counterexample
 		return prop, hm
 	}
+	if hm.Appendix.DSR < MinDeflatedSharpeProb {
+		prop.Summary = fmt.Sprintf("holdout deflated sharpe DSR=%.4f < %.2f at M=%d", hm.Appendix.DSR, MinDeflatedSharpeProb, effectiveM)
+		prop.Counterexample = fmt.Sprintf("holdout DSR=%.4f below threshold %.2f at M=%d", hm.Appendix.DSR, MinDeflatedSharpeProb, effectiveM)
+		return prop, hm
+	}
 	prop.Passed = true
-	prop.Summary = fmt.Sprintf("single-shot holdout PROVEN (M=%d, DSR=%.4f, prereg=%s, excess=%s)", effectiveM, devAppendix.DSR, prereg[:min(8, len(prereg))], fixed.FormatDecimal(hExcess))
+	prop.Summary = fmt.Sprintf("single-shot holdout PROVEN (M=%d, DSR=%.4f, holdout_DSR=%.4f, prereg=%s, excess=%s)", effectiveM, devAppendix.DSR, hm.Appendix.DSR, prereg[:min(8, len(prereg))], fixed.FormatDecimal(hExcess))
 	return prop, hm
 }
 
