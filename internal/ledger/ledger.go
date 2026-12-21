@@ -968,21 +968,29 @@ func (l *Ledger) VerifyConservation(marks map[string]fixed.Price) error {
 	if !validAccounting(l.Accounting) {
 		return fmt.Errorf("%w: %w: %d", ErrConservationDrift, ErrInvalidAccounting, l.Accounting)
 	}
-	if l.Cash.Ticks() < 0 {
-		return fmt.Errorf("%w: negative settled cash %d", ErrConservationDrift, l.Cash.Ticks())
-	}
 	lhs := big.NewInt(l.Cash.Ticks())
+	committed := big.NewInt(l.Cash.Ticks())
 	for i, p := range l.Pending {
 		if p.Amount.Ticks() <= 0 {
 			return fmt.Errorf("%w: non-positive pending settlement[%d] %d", ErrConservationDrift, i, p.Amount.Ticks())
 		}
-		lhs.Add(lhs, big.NewInt(p.Amount.Ticks()))
+		amtBig := big.NewInt(p.Amount.Ticks())
+		lhs.Add(lhs, amtBig)
+		committed.Add(committed, amtBig)
 	}
 	syms := make([]string, 0, len(l.Positions))
 	for sym := range l.Positions {
 		syms = append(syms, sym)
 	}
 	sort.Strings(syms)
+	for _, sym := range syms {
+		if pos := l.Positions[sym]; pos != nil && pos.CostBasisTicks > 0 {
+			committed.Add(committed, big.NewInt(pos.CostBasisTicks))
+		}
+	}
+	if l.Cash.Ticks() < 0 && (l.InitialCash.Ticks() < 0 || committed.Sign() < 0) {
+		return fmt.Errorf("%w: negative settled cash %d", ErrConservationDrift, l.Cash.Ticks())
+	}
 	unrealized := big.NewInt(0)
 	for _, sym := range syms {
 		pos := l.Positions[sym]

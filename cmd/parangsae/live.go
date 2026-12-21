@@ -51,13 +51,16 @@ type livePendingSnapshot struct {
 }
 
 type liveStrategyStateSnapshot struct {
-	CurrentKSTDay string                   `json:"current_kst_day,omitempty"`
-	SeenRcepts    []string                 `json:"seen_rcepts,omitempty"`
-	TargetExit    map[string]timeline.Date `json:"target_exit,omitempty"`
-	SymbolMarket  map[string]string        `json:"symbol_market,omitempty"`
-	PendingRcept  map[string]string        `json:"pending_rcept,omitempty"`
-	EntryAvail    map[string]int64         `json:"entry_avail_us,omitempty"`
-	FilledRcepts  []string                 `json:"filled_rcepts,omitempty"`
+	CurrentKSTDay     string                   `json:"current_kst_day,omitempty"`
+	SeenRcepts        []string                 `json:"seen_rcepts,omitempty"`
+	TargetExit        map[string]timeline.Date `json:"target_exit,omitempty"`
+	SymbolMarket      map[string]string        `json:"symbol_market,omitempty"`
+	PendingRcept      map[string]string        `json:"pending_rcept,omitempty"`
+	EntryAvail        map[string]int64         `json:"entry_avail_us,omitempty"`
+	CancelledAvail    map[string]int64         `json:"cancelled_avail_us,omitempty"`
+	CancelledRcept    map[string]string        `json:"cancelled_rcept,omitempty"`
+	ActiveOfferRcepts map[string][]string      `json:"active_offer_rcepts,omitempty"`
+	FilledRcepts      []string                 `json:"filled_rcepts,omitempty"`
 }
 
 type liveLedgerSnapshot struct {
@@ -75,25 +78,64 @@ type liveLedgerSnapshot struct {
 }
 
 type liveRuntimeState struct {
-	currentKSTDay string
-	seenRcept     map[string]bool
-	targetExit    map[string]timeline.Date
-	symbolMarket  map[string]instrument.Market
-	pendingRcept  map[string]string
-	entryAvail    map[string]int64
-	filledRcepts  map[string]bool
-	lastOrderUs   int64
+	currentKSTDay  string
+	seenRcept      map[string]bool
+	targetExit     map[string]timeline.Date
+	symbolMarket   map[string]instrument.Market
+	pendingRcept   map[string]string
+	entryAvail     map[string]int64
+	cancelledAvail map[string]int64
+	cancelledRcept map[string]string
+	activeOffers   map[string]map[string]bool
+	filledRcepts   map[string]bool
+	lastOrderUs    int64
 }
 
 func newLiveRuntimeState() *liveRuntimeState {
 	return &liveRuntimeState{
-		seenRcept:    make(map[string]bool),
-		targetExit:   make(map[string]timeline.Date),
-		symbolMarket: make(map[string]instrument.Market),
-		pendingRcept: make(map[string]string),
-		entryAvail:   make(map[string]int64),
-		filledRcepts: make(map[string]bool),
+		seenRcept:      make(map[string]bool),
+		targetExit:     make(map[string]timeline.Date),
+		symbolMarket:   make(map[string]instrument.Market),
+		pendingRcept:   make(map[string]string),
+		entryAvail:     make(map[string]int64),
+		cancelledAvail: make(map[string]int64),
+		cancelledRcept: make(map[string]string),
+		activeOffers:   make(map[string]map[string]bool),
+		filledRcepts:   make(map[string]bool),
 	}
+}
+
+func (st *liveRuntimeState) recordActiveOffer(sym, rceptNo string) {
+	if st == nil || sym == "" || rceptNo == "" {
+		return
+	}
+	if st.activeOffers == nil {
+		st.activeOffers = make(map[string]map[string]bool)
+	}
+	m := st.activeOffers[sym]
+	if m == nil {
+		m = make(map[string]bool)
+		st.activeOffers[sym] = m
+	}
+	m[rceptNo] = true
+}
+
+func (st *liveRuntimeState) markAllSymbolOffersFilled(sym string) bool {
+	if st == nil || sym == "" {
+		return false
+	}
+	changed := false
+	if rc := st.pendingRcept[sym]; rc != "" && !st.filledRcepts[rc] {
+		st.filledRcepts[rc] = true
+		changed = true
+	}
+	for rc, ok := range st.activeOffers[sym] {
+		if ok && rc != "" && !st.filledRcepts[rc] {
+			st.filledRcepts[rc] = true
+			changed = true
+		}
+	}
+	return changed
 }
 
 func formatLotAccounting(acc ledger.LotAccounting) (string, error) {
@@ -231,6 +273,36 @@ func saveLiveSnapshot(path string, led *ledger.Ledger, st *liveRuntimeState) err
 				}
 			}
 		}
+		if len(st.cancelledAvail) > 0 {
+			stSnap.CancelledAvail = make(map[string]int64, len(st.cancelledAvail))
+			for sym, av := range st.cancelledAvail {
+				if sym != "" && av > 0 {
+					stSnap.CancelledAvail[sym] = av
+				}
+			}
+		}
+		if len(st.cancelledRcept) > 0 {
+			stSnap.CancelledRcept = make(map[string]string, len(st.cancelledRcept))
+			for sym, rc := range st.cancelledRcept {
+				if sym != "" && rc != "" {
+					stSnap.CancelledRcept[sym] = rc
+				}
+			}
+		}
+		if len(st.activeOffers) > 0 {
+			stSnap.ActiveOfferRcepts = make(map[string][]string, len(st.activeOffers))
+			for sym, offers := range st.activeOffers {
+				if sym == "" {
+					continue
+				}
+				if keys := sortedTrueKeys(offers); len(keys) > 0 {
+					stSnap.ActiveOfferRcepts[sym] = keys
+				}
+			}
+			if len(stSnap.ActiveOfferRcepts) == 0 {
+				stSnap.ActiveOfferRcepts = nil
+			}
+		}
 		snap.StrategyState = stSnap
 	}
 	raw, err := json.MarshalIndent(snap, "", "  ")
@@ -260,8 +332,8 @@ func loadLiveSnapshot(path string) (*ledger.Ledger, *liveRuntimeState, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if snap.CashTicks < 0 || snap.FeesPaidTicks < 0 || snap.TaxesPaidTicks < 0 || snap.InterestEarnedTicks < 0 || snap.DividendsEarnedTicks < 0 {
-		return nil, nil, errors.New("decode ledger snapshot: negative cash or cumulative fee/tax/income field")
+	if snap.FeesPaidTicks < 0 || snap.TaxesPaidTicks < 0 || snap.InterestEarnedTicks < 0 || snap.DividendsEarnedTicks < 0 {
+		return nil, nil, errors.New("decode ledger snapshot: negative cumulative fee/tax/income field")
 	}
 	led := &ledger.Ledger{
 		InitialCash:     fixed.NewCash(snap.InitialCashTicks),
@@ -386,6 +458,27 @@ func loadLiveSnapshot(path string) (*ledger.Ledger, *liveRuntimeState, error) {
 			st.entryAvail[s] = av
 		}
 	}
+	for sym, av := range snap.StrategyState.CancelledAvail {
+		if s := strings.TrimSpace(sym); s != "" && av > 0 {
+			st.cancelledAvail[s] = av
+		}
+	}
+	for sym, rc := range snap.StrategyState.CancelledRcept {
+		if s := strings.TrimSpace(sym); s != "" && strings.TrimSpace(rc) != "" {
+			st.cancelledRcept[s] = strings.TrimSpace(rc)
+		}
+	}
+	for sym, offers := range snap.StrategyState.ActiveOfferRcepts {
+		s := strings.TrimSpace(sym)
+		if s == "" {
+			continue
+		}
+		for _, rc := range offers {
+			if rTrim := strings.TrimSpace(rc); rTrim != "" {
+				st.recordActiveOffer(s, rTrim)
+			}
+		}
+	}
 	return led, st, nil
 }
 
@@ -413,12 +506,9 @@ func bootstrapLedgerFromBroker(ctx context.Context, port execution.ExecutionPort
 	if len(acct.OpenOrders) > 0 {
 		return nil, fmt.Errorf("broker has %d open order(s); cancel open orders before --bootstrap-from-broker", len(acct.OpenOrders))
 	}
-	bootCash := acct.SettledT2Cash
-	if bootCash.Ticks() <= 0 {
-		bootCash = acct.Cash
-	}
-	if bootCash.Ticks() < 0 {
-		return nil, fmt.Errorf("negative broker cash ticks %d unsupported", bootCash.Ticks())
+	bootCash := acct.Cash
+	if acct.HasSettledT2Cash {
+		bootCash = acct.SettledT2Cash
 	}
 	led := ledger.New(bootCash, ledger.AccountingFIFO)
 	if len(acct.Positions) == 0 {
@@ -437,11 +527,17 @@ func bootstrapLedgerFromBroker(ctx context.Context, port execution.ExecutionPort
 		var px fixed.Price
 		var basisTicks int64
 		if quotes != nil {
-			if fetched, pErr := quotes.FetchCurrentPrice(ctx, sym); pErr == nil && fetched.Ticks() > 0 {
-				if notional, nErr := fixed.CalcNotional(fetched, q); nErr == nil {
-					px = fetched
-					basisTicks = notional.Ticks()
+			fetched, pErr := quotes.FetchCurrentPrice(ctx, sym)
+			if pErr != nil {
+				return nil, fmt.Errorf("fetch bootstrap price for %s: %w", sym, pErr)
+			}
+			if fetched.Ticks() > 0 {
+				notional, nErr := fixed.CalcNotional(fetched, q)
+				if nErr != nil {
+					return nil, nErr
 				}
+				px = fetched
+				basisTicks = notional.Ticks()
 			}
 		}
 		var addErr error
@@ -568,19 +664,49 @@ func (r *liveRunner) uniqueWALOrderEntries() []execution.OrderEntry {
 	return out
 }
 
+func isLiveOrderActiveAtVenue(e execution.OrderEntry) bool {
+	if e.State == execution.StateUnknown {
+		return true
+	}
+	if e.State == execution.StatePendingNew {
+		return e.Sent
+	}
+	return e.State.IsWorking()
+}
+
+func isLiveOrderOpenWorking(e execution.OrderEntry) bool {
+	if e.State == execution.StatePendingNew {
+		return e.Sent
+	}
+	return e.State == execution.StateAcked ||
+		e.State == execution.StatePartiallyFilled ||
+		e.State == execution.StatePendingCancel
+}
+
 func (r *liveRunner) hasActiveSymbolOrder(sym string) bool {
 	for _, e := range r.uniqueWALOrderEntries() {
-		if e.Symbol == sym && (e.State.IsWorking() || e.State == execution.StateUnknown) {
+		if e.Symbol == sym && isLiveOrderActiveAtVenue(e) {
 			return true
 		}
 	}
 	return false
 }
 
+func (r *liveRunner) openWorkingBuyOrderIDs(sym string) []string {
+	var cids []string
+	for _, e := range r.uniqueWALOrderEntries() {
+		if e.Symbol == sym && e.Side == ledger.SideBuy && isLiveOrderOpenWorking(e) {
+			cids = append(cids, e.ClientOrderID)
+		}
+	}
+	sort.Strings(cids)
+	return cids
+}
+
 func (r *liveRunner) availableEntryCashTicks() int64 {
 	rem := r.led.Cash.Ticks()
 	for _, e := range r.uniqueWALOrderEntries() {
-		if e.Side != ledger.SideBuy || (!e.State.IsWorking() && e.State != execution.StateUnknown) {
+		if e.Side != ledger.SideBuy || !isLiveOrderActiveAtVenue(e) {
 			continue
 		}
 		remQtyTicks := e.OrderQty.Ticks() - e.FilledQty.Ticks()
@@ -614,42 +740,31 @@ func (r *liveRunner) availableEntryCashTicks() int64 {
 	return rem
 }
 
-func (r *liveRunner) applyDispatchedFill(todayDate timeline.Date, ord execution.OrderRequest, rep execution.OrderReport) error {
-	fillPx := rep.AvgFillPrice
-	if fillPx.IsZero() {
-		fillPx = ord.ExpectedPrice
-	}
+func (r *liveRunner) recordFillAndLoss(fillDate timeline.Date, clientOrderID string, ev ledger.FillEvent) error {
 	prevRealizedTicks := r.led.RealizedPnL.Ticks()
-	fillEv := ledger.FillEvent{
-		Date:       todayDate,
-		SettleDate: instrument.AddKRXTradingDays(todayDate, 2),
-		Symbol:     ord.Symbol,
-		Side:       ord.Side,
-		Qty:        rep.FilledQty,
-		Price:      fillPx,
-		Fee:        rep.Fee,
-		Tax:        rep.Tax,
-	}
-	if err := r.led.ApplyFill(fillEv); err != nil {
-		r.logger.Error("apply fill to local ledger failed", "client_order_id", ord.ClientOrderID, "err", err)
+	if err := r.led.ApplyFill(ev); err != nil {
+		r.logger.Error("apply fill to local ledger failed", "client_order_id", clientOrderID, "err", err)
 		return err
 	}
-	if ord.Side == ledger.SideSell && livePosQty(r.led, ord.Symbol).IsZero() && !r.hasActiveSymbolOrder(ord.Symbol) {
-		delete(r.state.targetExit, ord.Symbol)
-		delete(r.state.pendingRcept, ord.Symbol)
-		delete(r.state.entryAvail, ord.Symbol)
-		delete(r.state.symbolMarket, ord.Symbol)
+	if ev.Side == ledger.SideBuy {
+		r.state.markAllSymbolOffersFilled(ev.Symbol)
+	} else if ev.Side == ledger.SideSell && livePosQty(r.led, ev.Symbol).IsZero() && !r.hasActiveSymbolOrder(ev.Symbol) {
+		r.state.markAllSymbolOffersFilled(ev.Symbol)
+		delete(r.state.targetExit, ev.Symbol)
+		delete(r.state.pendingRcept, ev.Symbol)
+		delete(r.state.entryAvail, ev.Symbol)
+		delete(r.state.symbolMarket, ev.Symbol)
 	}
 	if err := saveLiveSnapshot(r.ledgerStatePath, r.led, r.state); err != nil {
-		r.logger.Error("persist ledger snapshot after fill failed", "client_order_id", ord.ClientOrderID, "err", err)
+		r.logger.Error("persist ledger snapshot after fill failed", "client_order_id", clientOrderID, "err", err)
 		return err
 	}
 	pnlDelta, err := fixed.CheckedSub(r.led.RealizedPnL.Ticks(), prevRealizedTicks)
 	if err != nil {
 		return err
 	}
-	if ord.Side == ledger.SideSell {
-		costTicks, cErr := fixed.CheckedAdd(rep.Fee.Ticks(), rep.Tax.Ticks())
+	if ev.Side == ledger.SideSell {
+		costTicks, cErr := fixed.CheckedAdd(ev.Fee.Ticks(), ev.Tax.Ticks())
 		if cErr != nil {
 			return cErr
 		}
@@ -663,12 +778,148 @@ func (r *liveRunner) applyDispatchedFill(todayDate timeline.Date, ord execution.
 		if negErr != nil {
 			return negErr
 		}
-		if lErr := r.guard.AddDailyLoss(todayDate, fixed.NewCash(lossTicks)); lErr != nil {
-			r.logger.Error("record daily loss failed", "client_order_id", ord.ClientOrderID, "err", lErr)
+		if lErr := r.guard.AddDailyLoss(fillDate, fixed.NewCash(lossTicks)); lErr != nil {
+			r.logger.Error("record daily loss failed", "client_order_id", clientOrderID, "err", lErr)
 			return lErr
 		}
 	}
 	return nil
+}
+
+func (r *liveRunner) applyDispatchedFill(todayDate timeline.Date, ord execution.OrderRequest, rep execution.OrderReport) error {
+	fillPx := rep.AvgFillPrice
+	if fillPx.IsZero() {
+		fillPx = ord.ExpectedPrice
+	}
+	return r.recordFillAndLoss(todayDate, ord.ClientOrderID, ledger.FillEvent{
+		Date:       todayDate,
+		SettleDate: instrument.AddKRXTradingDays(todayDate, 2),
+		Symbol:     ord.Symbol,
+		Side:       ord.Side,
+		Qty:        rep.FilledQty,
+		Price:      fillPx,
+		Fee:        rep.Fee,
+		Tax:        rep.Tax,
+	})
+}
+
+func (r *liveRunner) applyFillDelta(todayDate timeline.Date, delta execution.FillDelta) error {
+	if delta.DeltaQty.IsZero() {
+		return nil
+	}
+	ordEntry, hasOrd := r.guard.Order(delta.ClientOrderID)
+	fillDate := todayDate
+	if hasOrd && ordEntry.SentAtMicros > 0 {
+		if sd := timeline.DateFromKSTMicros(ordEntry.SentAtMicros); !sd.IsZero() {
+			fillDate = sd
+		}
+	}
+	effMarket := delta.Market
+	if effMarket == 0 && hasOrd {
+		effMarket = ordEntry.Market
+	}
+	if effMarket == 0 {
+		effMarket = r.state.symbolMarket[delta.Symbol]
+	}
+	if effMarket == 0 {
+		effMarket = instrument.MarketKRXKOSPI
+	}
+	fillPx := delta.FillPrice
+	if fillPx.IsZero() && hasOrd {
+		fillPx = ordEntry.ExpectedPrice
+		if fillPx.IsZero() {
+			fillPx = ordEntry.RefPrice
+		}
+	}
+	settleDate := instrument.AddKRXTradingDays(fillDate, 2)
+	if effMarket == instrument.MarketUS {
+		settleDate = instrument.AddNYSETradingDays(fillDate, 1)
+	}
+	sched := instrument.DefaultKRXSchedule(effMarket)
+	notional, err := fixed.CalcNotional(fillPx, delta.DeltaQty)
+	if err != nil {
+		return err
+	}
+	feeBps := sched.SellFeeBps
+	if delta.Side == ledger.SideBuy {
+		feeBps = sched.BuyFeeBps
+	}
+	fee, err := notional.FeeCeil(feeBps)
+	if err != nil {
+		return err
+	}
+	tax, _ := fixed.NewNotional(0)
+	if delta.Side == ledger.SideSell {
+		tax, err = notional.FeeCeil(sched.SellTaxBpsForMarket(effMarket, settleDate))
+		if err != nil {
+			return err
+		}
+	}
+	return r.recordFillAndLoss(fillDate, delta.ClientOrderID, ledger.FillEvent{
+		Date:       fillDate,
+		SettleDate: settleDate,
+		Symbol:     delta.Symbol,
+		Side:       delta.Side,
+		Qty:        delta.DeltaQty,
+		Price:      fillPx,
+		Fee:        fee,
+		Tax:        tax,
+	})
+}
+
+func (r *liveRunner) syncWorkingOrders(ctx context.Context, todayDate timeline.Date) error {
+	deltas, syncErr := r.guard.SyncWorkingOrders(ctx, todayDate)
+	var applyErr error
+	for _, d := range deltas {
+		if err := r.applyFillDelta(todayDate, d); err != nil && applyErr == nil {
+			applyErr = err
+		}
+	}
+	if applyErr != nil {
+		return applyErr
+	}
+	return syncErr
+}
+
+func (r *liveRunner) cancelWorkingOrder(ctx context.Context, todayDate timeline.Date, clientOrderID string) error {
+	prevEntry, ok := r.guard.Order(clientOrderID)
+	if !ok {
+		return fmt.Errorf("%w: %s", execution.ErrInvalidOrder, clientOrderID)
+	}
+	rep, cancelErr := r.guard.CancelOrder(ctx, clientOrderID)
+	afterEntry, hasAfter := r.guard.Order(clientOrderID)
+	cumFilled := rep.FilledQty
+	if hasAfter && afterEntry.FilledQty.Ticks() > cumFilled.Ticks() {
+		cumFilled = afterEntry.FilledQty
+	}
+	if cumFilled.Ticks() > prevEntry.FilledQty.Ticks() {
+		deltaTicks, subErr := fixed.CheckedSub(cumFilled.Ticks(), prevEntry.FilledQty.Ticks())
+		if subErr != nil {
+			return subErr
+		}
+		deltaQty, qErr := fixed.NewQty(deltaTicks)
+		if qErr != nil {
+			return qErr
+		}
+		curState := rep.State
+		if hasAfter && afterEntry.State != 0 {
+			curState = afterEntry.State
+		}
+		if err := r.applyFillDelta(todayDate, execution.FillDelta{
+			ClientOrderID: clientOrderID,
+			IntentID:      prevEntry.IntentID,
+			Symbol:        prevEntry.Symbol,
+			Market:        prevEntry.Market,
+			Side:          prevEntry.Side,
+			DeltaQty:      deltaQty,
+			CumFilledQty:  cumFilled,
+			FillPrice:     rep.AvgFillPrice,
+			State:         curState,
+		}); err != nil {
+			return err
+		}
+	}
+	return cancelErr
 }
 
 func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
@@ -678,6 +929,12 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 	}
 	todayDate := timeline.DateFromKSTMicros(nowUs)
 	todayCompact := todayDate.Compact()
+
+	pollFailed := false
+	if err := r.syncWorkingOrders(pollCtx, todayDate); err != nil {
+		r.logger.Error("sync working orders failed", "date", todayDate.ISO(), "err", err)
+		pollFailed = true
+	}
 
 	stateDirty := false
 	if r.state.currentKSTDay != todayCompact {
@@ -697,6 +954,19 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 				delete(r.state.filledRcepts, rc)
 			}
 		}
+		for sym, offers := range r.state.activeOffers {
+			for rc := range offers {
+				if activePending[rc] || len(rc) < 8 {
+					continue
+				}
+				if dt, pErr := timeline.ParseDate(rc[:8]); pErr == nil && todayDate.DaysSince(dt) > 400 {
+					delete(offers, rc)
+				}
+			}
+			if len(offers) == 0 {
+				delete(r.state.activeOffers, sym)
+			}
+		}
 		stateDirty = true
 	}
 	prevPending := len(r.led.Pending)
@@ -709,8 +979,7 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 	}
 
 	for _, sym := range liveHeldSymbols(r.led) {
-		if rc := r.state.pendingRcept[sym]; rc != "" && !r.state.filledRcepts[rc] {
-			r.state.filledRcepts[rc] = true
+		if r.state.markAllSymbolOffersFilled(sym) {
 			stateDirty = true
 		}
 	}
@@ -725,7 +994,6 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 	}
 
 	const maxIntradayPages = 50
-	pollFailed := false
 	var matchedItems []opendart.ListItem
 	batchSeen := make(map[string]bool)
 	dts := r.detailTypes
@@ -861,16 +1129,42 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 		)
 
 		if r.strategyName == "kr_tender_exchange_v1" {
+			if od, isOffer := parsed.Detail.(tender.OfferDoc); isOffer && od.StockCode != "" {
+				r.state.recordActiveOffer(od.StockCode, item.RceptNo)
+				if !livePosQty(r.led, od.StockCode).IsZero() || r.hasActiveSymbolOrder(od.StockCode) {
+					r.state.markAllSymbolOffersFilled(od.StockCode)
+				}
+				stateDirty = true
+			}
 			if resDoc, isRes := parsed.Detail.(tender.ResultDoc); isRes {
-				if resDoc.WasCancelled && resDoc.StockCode != "" && !livePosQty(r.led, resDoc.StockCode).IsZero() {
-					entryAv := r.state.entryAvail[resDoc.StockCode]
-					matchesEntry := (parsed.Supersedes != "" && parsed.Supersedes == r.state.pendingRcept[resDoc.StockCode]) ||
-						entryAv == 0 ||
-						int64(nowUs) >= entryAv
-					if matchesEntry {
-						r.state.targetExit[resDoc.StockCode] = todayDate
-						r.state.symbolMarket[resDoc.StockCode] = mkt
+				if resDoc.WasCancelled && resDoc.StockCode != "" {
+					if int64(nowUs) > r.state.cancelledAvail[resDoc.StockCode] {
+						r.state.cancelledAvail[resDoc.StockCode] = int64(nowUs)
 						stateDirty = true
+					}
+					if item.RceptNo > r.state.cancelledRcept[resDoc.StockCode] {
+						r.state.cancelledRcept[resDoc.StockCode] = item.RceptNo
+						stateDirty = true
+					}
+					if r.state.markAllSymbolOffersFilled(resDoc.StockCode) {
+						stateDirty = true
+					}
+					for _, buyCID := range r.openWorkingBuyOrderIDs(resDoc.StockCode) {
+						if cErr := r.cancelWorkingOrder(pollCtx, todayDate, buyCID); cErr != nil {
+							r.logger.Error("cancel working buy on withdrawn tender failed", "symbol", resDoc.StockCode, "client_order_id", buyCID, "err", cErr)
+							pollFailed = true
+						}
+					}
+					if !livePosQty(r.led, resDoc.StockCode).IsZero() {
+						entryAv := r.state.entryAvail[resDoc.StockCode]
+						matchesEntry := (parsed.Supersedes != "" && parsed.Supersedes == r.state.pendingRcept[resDoc.StockCode]) ||
+							entryAv == 0 ||
+							int64(nowUs) >= entryAv
+						if matchesEntry {
+							r.state.targetExit[resDoc.StockCode] = todayDate
+							r.state.symbolMarket[resDoc.StockCode] = mkt
+							stateDirty = true
+						}
 					}
 				}
 				r.state.seenRcept[item.RceptNo] = true
@@ -895,6 +1189,9 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 		qty := livePosQty(r.led, sym)
 		if qty.IsZero() {
 			continue
+		}
+		if r.state.markAllSymbolOffersFilled(sym) {
+			stateDirty = true
 		}
 		mkt := mktCache[sym]
 		if mkt == 0 {
@@ -978,15 +1275,20 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 			switch r.strategyName {
 			case "kr_tender_exchange_v1":
 				doc, ok := cand.parsed.Detail.(tender.OfferDoc)
-				if ok && doc.IsCash && !doc.IsPreferred && doc.Condition == tender.ConditionUnconditionalFull {
-					discBps, dErr := tender.DiscountBps(doc.OfferPrice, cand.spot)
-					if dErr == nil && discBps.Int64() >= 100 {
-						exitDt = instrument.AddKRXTradingDays(doc.EndDate, -3)
-						if exitDt.IsZero() || !exitDt.After(todayDate) {
-							exitDt = instrument.AddKRXTradingDays(todayDate, 5)
+				if ok && doc.IsCash && !doc.IsPreferred && doc.Condition == tender.ConditionUnconditionalFull &&
+					!doc.EndDate.IsZero() && instrument.AddKRXTradingDays(doc.EndDate, -2).After(todayDate) {
+					cancelAv := r.state.cancelledAvail[sym]
+					cancelRc := r.state.cancelledRcept[sym]
+					if (cancelAv == 0 || int64(nowUs) > cancelAv) && (cancelRc == "" || rceptNo > cancelRc) {
+						discBps, dErr := tender.DiscountBps(doc.OfferPrice, cand.spot)
+						if dErr == nil && discBps.Int64() >= 100 {
+							exitDt = instrument.AddKRXTradingDays(doc.EndDate, -3)
+							if !exitDt.After(todayDate) {
+								exitDt = instrument.AddKRXTradingDays(doc.EndDate, -2)
+							}
+							prefix = "entry"
+							eligible = true
 						}
-						prefix = "entry"
-						eligible = true
 					}
 				}
 			case "kr_rights_exrights_v1":
@@ -1269,6 +1571,7 @@ func runLive(args []string) int {
 
 	var localLed *ledger.Ledger
 	var runtimeState *liveRuntimeState
+	loadedExistingState := false
 
 	_, statErr := os.Stat(*ledgerStatePath)
 	if statErr == nil {
@@ -1281,6 +1584,7 @@ func runLive(args []string) int {
 			logger.Error("load --ledger-state failed", "path", *ledgerStatePath, "err", err)
 			return 1
 		}
+		loadedExistingState = true
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		logger.Error("stat --ledger-state failed", "path", *ledgerStatePath, "err", statErr)
 		return 1
@@ -1303,6 +1607,29 @@ func runLive(args []string) int {
 		logger.Info("bootstrapped --ledger-state from broker", "path", *ledgerStatePath, "cash_ticks", localLed.Cash.Ticks(), "positions", len(localLed.Positions))
 	}
 
+	runner := &liveRunner{
+		guard:           guard,
+		wal:             wal,
+		dart:            dartClient,
+		quotes:          brokerClient,
+		parser:          activeParser,
+		strategyName:    stratName,
+		maxOrderKRW:     maxOrd,
+		detailTypes:     parseDetailTypes(*detailTy),
+		cacheDir:        *cacheDir,
+		ledgerStatePath: *ledgerStatePath,
+		led:             localLed,
+		state:           runtimeState,
+		logger:          logger,
+	}
+
+	if loadedExistingState {
+		if err := runner.syncWorkingOrders(startupCtx, todayDate); err != nil {
+			logger.Error("startup working order sync failed", "err", err)
+			return 1
+		}
+	}
+
 	if err := guard.Reconcile(startupCtx, localLed, cashTol.Ticks()); err != nil {
 		logger.Error("startup reconciliation failed", "err", err)
 		return 1
@@ -1319,22 +1646,6 @@ func runLive(args []string) int {
 			return 1
 		}
 		logger.Info("operator halt reset complete", "date", todayDate.ISO(), "halt_epoch", guard.CurrentHaltEpoch())
-	}
-
-	runner := &liveRunner{
-		guard:           guard,
-		wal:             wal,
-		dart:            dartClient,
-		quotes:          brokerClient,
-		parser:          activeParser,
-		strategyName:    stratName,
-		maxOrderKRW:     maxOrd,
-		detailTypes:     parseDetailTypes(*detailTy),
-		cacheDir:        *cacheDir,
-		ledgerStatePath: *ledgerStatePath,
-		led:             localLed,
-		state:           runtimeState,
-		logger:          logger,
 	}
 
 	runOneCycle := func() error {

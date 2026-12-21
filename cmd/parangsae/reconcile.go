@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"os"
 	"sort"
 	"strconv"
@@ -13,9 +14,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"parangsae/internal/broker/kis"
 	"parangsae/internal/fixed"
 	"parangsae/internal/ingest/opendart"
 	"parangsae/internal/instrument"
+	"parangsae/internal/ledger"
 	"parangsae/internal/pit"
 	"parangsae/internal/timeline"
 )
@@ -294,7 +297,6 @@ func LoadKRXRawCSV(path, symbol string, market instrument.Market, fromDate, toDa
 			RawLow:      row.low,
 			RawClose:    row.close,
 			PrevClose:   prevClose,
-			AdjClose:    row.close,
 			Volume:      row.volume,
 			IsHalted:    isHalted,
 			VerifiedRaw: verified,
@@ -373,20 +375,231 @@ func adjustPrevCloseForSplit(prevClose fixed.Price, split *opendart.CorpActionEv
 	return adjPx
 }
 
-func copySortedBars(in []pit.MarketBar) []pit.MarketBar {
-	cp := make([]pit.MarketBar, len(in))
-	copy(cp, in)
-	sort.SliceStable(cp, func(i, j int) bool {
-		return cp[i].Date.Int() < cp[j].Date.Int()
+func roundKRXSplitBasePrice(prevClose fixed.Price, num, den int64, market instrument.Market, dt timeline.Date) (fixed.Price, bool) {
+	if prevClose.Ticks() <= 0 || num <= 0 || den <= 0 {
+		return fixed.Price{}, false
+	}
+	numTicks := new(big.Int).Mul(big.NewInt(prevClose.Ticks()), big.NewInt(den))
+	denomTicks := new(big.Int).Mul(big.NewInt(num), big.NewInt(fixed.Scale))
+	floorWonBig := new(big.Int).Quo(numTicks, denomTicks)
+	if !floorWonBig.IsInt64() {
+		return fixed.Price{}, false
+	}
+	roundStep := func(step int64) (int64, bool) {
+		if step <= 0 {
+			return 0, false
+		}
+		bigStep := big.NewInt(step)
+		bStep := new(big.Int).Mul(denomTicks, bigStep)
+		twoBStep := new(big.Int).Lsh(bStep, 1)
+		twoA := new(big.Int).Lsh(numTicks, 1)
+		twoA.Add(twoA, bStep)
+		q := new(big.Int).Quo(twoA, twoBStep)
+		q.Mul(q, bigStep)
+		if !q.IsInt64() {
+			return 0, false
+		}
+		v := q.Int64()
+		if v < 1 {
+			v = 1
+		}
+		return v, true
+	}
+	step1 := instrument.KRXTickSizeWon(floorWonBig.Int64(), market, dt)
+	roundedWon, ok := roundStep(step1)
+	if !ok {
+		return fixed.Price{}, false
+	}
+	step2 := instrument.KRXTickSizeWon(roundedWon, market, dt)
+	if step2 != step1 && roundedWon%step2 != 0 {
+		roundedWon, ok = roundStep(step2)
+		if !ok {
+			return fixed.Price{}, false
+		}
+	}
+	px, err := fixed.PriceFromInt(roundedWon)
+	if err != nil {
+		return fixed.Price{}, false
+	}
+	return px, true
+}
+
+func adjustPrevCloseForCorpActions(prevClose fixed.Price, split, rights *opendart.CorpActionEvent, market instrument.Market, dt timeline.Date) fixed.Price {
+	if prevClose.IsZero() {
+		return prevClose
+	}
+	if split != nil && split.Num > 0 && split.Den > 0 {
+		if basePx, ok := roundKRXSplitBasePrice(prevClose, split.Num, split.Den, market, dt); ok {
+			prevClose = basePx
+		} else {
+			prevClose = adjustPrevCloseForSplit(prevClose, split)
+		}
+	}
+	if rights != nil && rights.CashPerShare.Ticks() > 0 && rights.Num > 0 && rights.Den > 0 {
+		if terpBase, ok := instrument.KRXExRightsBasePrice(prevClose, rights.CashPerShare, rights.Num, rights.Den, market, dt); ok {
+			prevClose = terpBase
+		}
+	}
+	return prevClose
+}
+
+func detectUnfiledKISParSplit(prev, cur kis.DualDailyBar, market instrument.Market) (int64, int64, fixed.Price, bool) {
+	prevHalted := prev.Bar.IsHalted || prev.Bar.RawOpen.IsZero() || prev.Bar.Volume.IsZero()
+	curHalted := cur.Bar.IsHalted || cur.Bar.RawOpen.IsZero() || cur.Bar.Volume.IsZero()
+	if prevHalted || curHalted {
+		return 0, 0, fixed.Price{}, false
+	}
+	prevRaw := prev.Bar.RawClose.Ticks()
+	curRaw := cur.Bar.RawClose.Ticks()
+	prevAdj := prev.AdjClose.Ticks()
+	curAdj := cur.AdjClose.Ticks()
+	if prevRaw <= 0 || curRaw <= 0 || prevAdj <= 0 || curAdj <= 0 {
+		return 0, 0, fixed.Price{}, false
+	}
+	bigPrevRaw := big.NewInt(prevRaw)
+	bigCurRaw := big.NewInt(curRaw)
+	bigPrevAdj := big.NewInt(prevAdj)
+	bigCurAdj := big.NewInt(curAdj)
+
+	adjDiff := new(big.Int).Abs(new(big.Int).Sub(bigCurAdj, bigPrevAdj))
+	if new(big.Int).Mul(adjDiff, big.NewInt(100)).Cmp(new(big.Int).Mul(bigPrevAdj, big.NewInt(35))) > 0 {
+		return 0, 0, fixed.Price{}, false
+	}
+
+	rawDiff := new(big.Int).Abs(new(big.Int).Sub(bigCurRaw, bigPrevRaw))
+	minRaw := bigPrevRaw
+	if curRaw < prevRaw {
+		minRaw = bigCurRaw
+	}
+	if new(big.Int).Mul(rawDiff, big.NewInt(100)).Cmp(new(big.Int).Mul(minRaw, big.NewInt(40))) < 0 {
+		return 0, 0, fixed.Price{}, false
+	}
+
+	lhs := new(big.Int).Mul(bigPrevRaw, bigCurAdj)
+	rhs := new(big.Int).Mul(bigCurRaw, bigPrevAdj)
+	var candNum, candDen int64
+	switch lhs.Cmp(rhs) {
+	case 1:
+		twoLHS := new(big.Int).Lsh(lhs, 1)
+		twoLHS.Add(twoLHS, rhs)
+		twoRHS := new(big.Int).Lsh(rhs, 1)
+		q := new(big.Int).Quo(twoLHS, twoRHS)
+		if !q.IsInt64() {
+			return 0, 0, fixed.Price{}, false
+		}
+		n := q.Int64()
+		if n < 2 || n > 1000 {
+			return 0, 0, fixed.Price{}, false
+		}
+		candNum = n
+		candDen = 1
+	case -1:
+		twoRHS := new(big.Int).Lsh(rhs, 1)
+		twoRHS.Add(twoRHS, lhs)
+		twoLHS := new(big.Int).Lsh(lhs, 1)
+		q := new(big.Int).Quo(twoRHS, twoLHS)
+		if !q.IsInt64() {
+			return 0, 0, fixed.Price{}, false
+		}
+		d := q.Int64()
+		if d < 2 || d > 1000 {
+			return 0, 0, fixed.Price{}, false
+		}
+		candNum = 1
+		candDen = d
+	default:
+		return 0, 0, fixed.Price{}, false
+	}
+
+	basePrev, ok := roundKRXSplitBasePrice(prev.Bar.RawClose, candNum, candDen, market, cur.Bar.Date)
+	if !ok {
+		return 0, 0, fixed.Price{}, false
+	}
+	bigBase := big.NewInt(basePrev.Ticks())
+	twoExpectedNum := new(big.Int).Lsh(new(big.Int).Mul(bigBase, bigCurAdj), 1)
+	twoExpectedNum.Add(twoExpectedNum, bigPrevAdj)
+	expectedCurTicks := new(big.Int).Quo(twoExpectedNum, new(big.Int).Lsh(bigPrevAdj, 1))
+	diffTicks := new(big.Int).Abs(new(big.Int).Sub(bigCurRaw, expectedCurTicks))
+
+	twoTickStepTicks := 2 * instrument.KRXTickSizeWon(curRaw/fixed.Scale, market, cur.Bar.Date) * fixed.Scale
+	within2Ticks := diffTicks.Cmp(big.NewInt(twoTickStepTicks)) <= 0
+
+	relNum := new(big.Int).Abs(new(big.Int).Sub(
+		new(big.Int).Mul(bigCurRaw, bigPrevAdj),
+		new(big.Int).Mul(bigBase, bigCurAdj),
+	))
+	relNum.Mul(relNum, big.NewInt(100))
+	relDen := new(big.Int).Mul(bigBase, bigCurAdj)
+	within1Pct := relNum.Cmp(relDen) <= 0
+
+	if !within2Ticks && !within1Pct {
+		return 0, 0, fixed.Price{}, false
+	}
+	return candNum, candDen, basePrev, true
+}
+
+func sameMarketBarOHLCV(a, b pit.MarketBar) bool {
+	ah := a.IsHalted || a.RawOpen.IsZero() || a.Volume.IsZero()
+	bh := b.IsHalted || b.RawOpen.IsZero() || b.Volume.IsZero()
+	return a.RawOpen == b.RawOpen &&
+		a.RawHigh == b.RawHigh &&
+		a.RawLow == b.RawLow &&
+		a.RawClose == b.RawClose &&
+		a.Volume == b.Volume &&
+		ah == bh
+}
+
+func dedupAndSortMarketBars(symbol string, in []pit.MarketBar) ([]pit.MarketBar, error) {
+	byDate := make(map[int]pit.MarketBar, len(in))
+	out := make([]pit.MarketBar, 0, len(in))
+	for _, b := range in {
+		if b.Date.IsZero() {
+			return nil, fmt.Errorf("reconcile %s: bar has zero date", symbol)
+		}
+		k := b.Date.Int()
+		if prev, exists := byDate[k]; exists {
+			if !sameMarketBarOHLCV(prev, b) {
+				return nil, fmt.Errorf("reconcile %s: conflicting duplicate bar on %s", symbol, b.Date.ISO())
+			}
+			continue
+		}
+		byDate[k] = b
+		out = append(out, b)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].Date.Int() < out[j].Date.Int()
 	})
-	return cp
+	return out, nil
+}
+
+func dedupAndSortKISDualBars(symbol string, in []kis.DualDailyBar) ([]kis.DualDailyBar, error) {
+	byDate := make(map[int]kis.DualDailyBar, len(in))
+	out := make([]kis.DualDailyBar, 0, len(in))
+	for _, db := range in {
+		if db.Bar.Date.IsZero() {
+			return nil, fmt.Errorf("reconcile %s: kis bar has zero date", symbol)
+		}
+		k := db.Bar.Date.Int()
+		if prev, exists := byDate[k]; exists {
+			if !sameMarketBarOHLCV(prev.Bar, db.Bar) || prev.AdjClose != db.AdjClose {
+				return nil, fmt.Errorf("reconcile %s: conflicting duplicate kis bar on %s", symbol, db.Bar.Date.ISO())
+			}
+			continue
+		}
+		byDate[k] = db
+		out = append(out, db)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].Bar.Date.Int() < out[j].Bar.Date.Int()
+	})
+	return out, nil
 }
 
 func ReconcileSymbolTimeline(
 	symbol string,
 	market instrument.Market,
 	fromDate, toDate timeline.Date,
-	kisBars []pit.MarketBar,
+	kisDualBars []kis.DualDailyBar,
 	krxRawBars []pit.MarketBar,
 	fchartBars []pit.MarketBar,
 	dartActions []opendart.CorpActionEvent,
@@ -402,53 +615,76 @@ func ReconcileSymbolTimeline(
 	if fromDate.IsZero() || toDate.IsZero() || fromDate.After(toDate) {
 		return nil, nil, fmt.Errorf("reconcile %s: invalid date range %s..%s", symbol, fromDate.ISO(), toDate.ISO())
 	}
-	marketStr, err := FormatMarket(market)
-	if err != nil {
+	if _, err := FormatMarket(market); err != nil {
 		return nil, nil, err
+	}
+
+	sortCorpActionEvents := func(evs []opendart.CorpActionEvent) {
+		sort.SliceStable(evs, func(i, j int) bool {
+			if evs[i].EffectiveDate.Int() != evs[j].EffectiveDate.Int() {
+				return evs[i].EffectiveDate.Int() < evs[j].EffectiveDate.Int()
+			}
+			if evs[i].Kind != evs[j].Kind {
+				return evs[i].Kind < evs[j].Kind
+			}
+			return evs[i].RceptNo < evs[j].RceptNo
+		})
 	}
 
 	sortedActions := make([]opendart.CorpActionEvent, len(dartActions))
 	copy(sortedActions, dartActions)
-	sort.SliceStable(sortedActions, func(i, j int) bool {
-		if sortedActions[i].EffectiveDate.Int() != sortedActions[j].EffectiveDate.Int() {
-			return sortedActions[i].EffectiveDate.Int() < sortedActions[j].EffectiveDate.Int()
-		}
-		if sortedActions[i].Kind != sortedActions[j].Kind {
-			return sortedActions[i].Kind < sortedActions[j].Kind
-		}
-		return sortedActions[i].RceptNo < sortedActions[j].RceptNo
-	})
+	sortCorpActionEvents(sortedActions)
 
 	splitOnDate := make(map[int]*opendart.CorpActionEvent)
+	rightsOnDate := make(map[int]*opendart.CorpActionEvent)
 	for i := range sortedActions {
 		ev := &sortedActions[i]
-		if ev.Kind == opendart.ActionSplit {
+		switch ev.Kind {
+		case opendart.ActionSplit:
 			if ev.Num <= 0 || ev.Den <= 0 {
 				return nil, nil, fmt.Errorf("reconcile %s: invalid split ratio %d/%d on %s", symbol, ev.Num, ev.Den, ev.EffectiveDate.ISO())
 			}
 			splitOnDate[ev.EffectiveDate.Int()] = ev
-		} else if ev.Kind == opendart.ActionDelist && !ev.EffectiveDate.After(toDate) && !delist.IsDelisted {
-			delist.IsDelisted = true
-			delist.DelistDate = ev.EffectiveDate
-			if delist.CashPerShare.IsZero() {
-				delist.CashPerShare = ev.CashPerShare
+		case opendart.ActionRightsIssue:
+			if ev.Num <= 0 || ev.Den <= 0 {
+				return nil, nil, fmt.Errorf("reconcile %s: invalid rights ratio %d/%d on %s", symbol, ev.Num, ev.Den, ev.EffectiveDate.ISO())
+			}
+			rightsOnDate[ev.EffectiveDate.Int()] = ev
+		case opendart.ActionDelist:
+			if !ev.EffectiveDate.After(toDate) && !delist.IsDelisted {
+				delist.IsDelisted = true
+				delist.DelistDate = ev.EffectiveDate
+				if delist.CashPerShare.IsZero() {
+					delist.CashPerShare = ev.CashPerShare
+				}
 			}
 		}
 	}
 
 	var outBars []pit.MarketBar
+	var synthesizedSplits []opendart.CorpActionEvent
+	usedTier3FChart := false
+
 	switch {
-	case len(kisBars) > 0:
-		src := copySortedBars(kisBars)
+	case len(kisDualBars) > 0:
+		src, err := dedupAndSortKISDualBars(symbol, kisDualBars)
+		if err != nil {
+			return nil, nil, err
+		}
 		var prevClose fixed.Price
+		var prevDual kis.DualDailyBar
+		hasPrevDual := false
 		outBars = make([]pit.MarketBar, 0, len(src))
-		for _, b := range src {
+		for _, db := range src {
+			b := db.Bar
 			if b.Date.After(toDate) {
 				continue
 			}
 			if b.Date.Before(fromDate) {
 				if !b.RawClose.IsZero() {
 					prevClose = b.RawClose
+					prevDual = db
+					hasPrevDual = true
 				}
 				continue
 			}
@@ -459,20 +695,41 @@ func ReconcileSymbolTimeline(
 			if !isHalted && !isBarOHLCValid(b.RawOpen, b.RawHigh, b.RawLow, b.RawClose) {
 				return nil, nil, fmt.Errorf("reconcile kis %s %s: invalid OHLC bounds", symbol, b.Date.ISO())
 			}
+			dateKey := b.Date.Int()
 			effPrev := prevClose
 			if effPrev.IsZero() {
 				effPrev = b.PrevClose
 			}
-			b.PrevClose = adjustPrevCloseForSplit(effPrev, splitOnDate[b.Date.Int()])
+			if hasPrevDual && splitOnDate[dateKey] == nil && rightsOnDate[dateKey] == nil {
+				if sNum, sDen, basePrev, detected := detectUnfiledKISParSplit(prevDual, kis.DualDailyBar{Bar: b, AdjClose: db.AdjClose}, market); detected {
+					b.PrevClose = basePrev
+					synthesizedSplits = append(synthesizedSplits, opendart.CorpActionEvent{
+						StockCode:     symbol,
+						Kind:          opendart.ActionSplit,
+						EffectiveDate: b.Date,
+						Num:           sNum,
+						Den:           sDen,
+					})
+				} else {
+					b.PrevClose = adjustPrevCloseForCorpActions(effPrev, splitOnDate[dateKey], rightsOnDate[dateKey], market, b.Date)
+				}
+			} else {
+				b.PrevClose = adjustPrevCloseForCorpActions(effPrev, splitOnDate[dateKey], rightsOnDate[dateKey], market, b.Date)
+			}
 			b.VerifiedRaw = b.VerifiedRaw && !isHalted && isBarOnKRXTickGrid(b.RawOpen, b.RawHigh, b.RawLow, b.RawClose, market, b.Date)
 			outBars = append(outBars, b)
 			if !b.RawClose.IsZero() {
 				prevClose = b.RawClose
+				prevDual = kis.DualDailyBar{Bar: b, AdjClose: db.AdjClose}
+				hasPrevDual = true
 			}
 		}
 
 	case len(krxRawBars) > 0:
-		src := copySortedBars(krxRawBars)
+		src, err := dedupAndSortMarketBars(symbol, krxRawBars)
+		if err != nil {
+			return nil, nil, err
+		}
 		var prevClose fixed.Price
 		outBars = make([]pit.MarketBar, 0, len(src))
 		for _, b := range src {
@@ -492,11 +749,12 @@ func ReconcileSymbolTimeline(
 			if !isHalted && !isBarOHLCValid(b.RawOpen, b.RawHigh, b.RawLow, b.RawClose) {
 				return nil, nil, fmt.Errorf("reconcile krx raw %s %s: invalid OHLC bounds", symbol, b.Date.ISO())
 			}
+			dateKey := b.Date.Int()
 			effPrev := prevClose
 			if effPrev.IsZero() {
 				effPrev = b.PrevClose
 			}
-			b.PrevClose = adjustPrevCloseForSplit(effPrev, splitOnDate[b.Date.Int()])
+			b.PrevClose = adjustPrevCloseForCorpActions(effPrev, splitOnDate[dateKey], rightsOnDate[dateKey], market, b.Date)
 			b.VerifiedRaw = !isHalted && isBarOnKRXTickGrid(b.RawOpen, b.RawHigh, b.RawLow, b.RawClose, market, b.Date)
 			outBars = append(outBars, b)
 			if !b.RawClose.IsZero() {
@@ -505,11 +763,15 @@ func ReconcileSymbolTimeline(
 		}
 
 	case len(fchartBars) > 0:
-		src := copySortedBars(fchartBars)
-		finalBarDate := src[len(src)-1].Date
+		usedTier3FChart = true
+		_ = dartActionsOK
+		src, err := dedupAndSortMarketBars(symbol, fchartBars)
+		if err != nil {
+			return nil, nil, err
+		}
 		var activeSplits []opendart.CorpActionEvent
 		for _, ev := range sortedActions {
-			if ev.Kind == opendart.ActionSplit && !ev.EffectiveDate.After(finalBarDate) {
+			if ev.Kind == opendart.ActionSplit {
 				activeSplits = append(activeSplits, ev)
 			}
 		}
@@ -527,11 +789,6 @@ func ReconcileSymbolTimeline(
 			}
 			b.Symbol = symbol
 			b.Market = market
-			origAdj := b.AdjClose
-			if origAdj.IsZero() {
-				origAdj = b.RawClose
-			}
-			b.AdjClose = origAdj
 			isHalted := b.IsHalted || b.RawOpen.IsZero() || b.Volume.IsZero()
 			b.IsHalted = isHalted
 			if !isHalted && len(chain) > 0 {
@@ -559,7 +816,6 @@ func ReconcileSymbolTimeline(
 		}
 
 		var prevClose fixed.Price
-		allNonHaltedOnGrid := dartActionsOK
 		outBars = make([]pit.MarketBar, 0, len(src))
 		for _, b := range src {
 			if b.Date.After(toDate) {
@@ -572,49 +828,46 @@ func ReconcileSymbolTimeline(
 				continue
 			}
 			b.PrevClose = adjustPrevCloseForSplit(prevClose, splitOnDate[b.Date.Int()])
-			if !b.IsHalted && !isBarOnKRXTickGrid(b.RawOpen, b.RawHigh, b.RawLow, b.RawClose, market, b.Date) {
-				allNonHaltedOnGrid = false
-			}
+			b.VerifiedRaw = false
 			outBars = append(outBars, b)
 			if !b.RawClose.IsZero() {
 				prevClose = b.RawClose
 			}
 		}
-		for i := range outBars {
-			outBars[i].VerifiedRaw = allNonHaltedOnGrid && !outBars[i].IsHalted
-		}
 	}
 
-	var tLast timeline.Date
-	for i := range outBars {
-		b := outBars[i]
-		if b.IsDelisted {
-			continue
-		}
-		if delist.IsDelisted && !delist.DelistDate.IsZero() && b.Date.After(delist.DelistDate) {
-			continue
-		}
-		if !b.IsHalted {
-			tLast = b.Date
-		}
+	if len(synthesizedSplits) > 0 {
+		sortedActions = append(sortedActions, synthesizedSplits...)
+		sortCorpActionEvents(sortedActions)
 	}
 
 	var effectiveDelistDate timeline.Date
 	if delist.IsDelisted {
-		for i := range outBars {
-			if tLast.IsZero() || outBars[i].Date.After(tLast) {
-				outBars[i].IsDelisted = true
-				outBars[i].VerifiedRaw = false
+		if !delist.DelistDate.IsZero() {
+			effectiveDelistDate = delist.DelistDate
+			for i := range outBars {
+				if !outBars[i].Date.Before(delist.DelistDate) {
+					outBars[i].IsDelisted = true
+					outBars[i].VerifiedRaw = false
+				}
 			}
-		}
-		if !tLast.IsZero() {
-			if delist.DelistDate.After(tLast) {
-				effectiveDelistDate = delist.DelistDate
-			} else {
+		} else {
+			var tLast timeline.Date
+			for i := range outBars {
+				b := outBars[i]
+				if !b.IsDelisted && !b.IsHalted {
+					tLast = b.Date
+				}
+			}
+			for i := range outBars {
+				if tLast.IsZero() || outBars[i].Date.After(tLast) {
+					outBars[i].IsDelisted = true
+					outBars[i].VerifiedRaw = false
+				}
+			}
+			if !tLast.IsZero() {
 				effectiveDelistDate = instrument.AddKRXTradingDays(tLast, 1)
 			}
-		} else if !delist.DelistDate.IsZero() {
-			effectiveDelistDate = delist.DelistDate
 		}
 	}
 
@@ -626,7 +879,6 @@ func ReconcileSymbolTimeline(
 		if !effectiveDelistDate.IsZero() && !ev.EffectiveDate.Before(effectiveDelistDate) {
 			continue
 		}
-		openUs := ev.EffectiveDate.KSTMarketOpenMicros()
 		switch ev.Kind {
 		case opendart.ActionSplit:
 			cilPx := ev.CashPerShare
@@ -638,59 +890,52 @@ func ReconcileSymbolTimeline(
 					}
 				}
 			}
-			corpRecords = append(corpRecords, StreamRecord{
-				Kind:        "corp_action",
-				Date:        ev.EffectiveDate,
-				EventTs:     timeline.NewEventTs(openUs),
-				AvailableTs: timeline.NewAvailableTs(openUs),
-				ReceivedTs:  timeline.NewReceivedTs(openUs),
-				Symbol:      symbol,
-				Market:      marketStr,
-				CorpAction: &StreamCorpAction{
-					ActionKind:   "SPLIT",
-					Num:          ev.Num,
-					Den:          ev.Den,
-					CashPerShare: cilPx,
-				},
-			})
+			rec, err := corpActionToStreamRecord(ledger.CorpAction{
+				Date:         ev.EffectiveDate,
+				Symbol:       symbol,
+				Kind:         ledger.CorpSplit,
+				Num:          ev.Num,
+				Den:          ev.Den,
+				CashPerShare: cilPx,
+			}, market)
+			if err != nil {
+				return nil, nil, err
+			}
+			corpRecords = append(corpRecords, rec)
 		case opendart.ActionRightsIssue:
 			if ev.Num <= 0 || ev.Den <= 0 {
 				return nil, nil, fmt.Errorf("reconcile %s: invalid rights ratio %d/%d on %s", symbol, ev.Num, ev.Den, ev.EffectiveDate.ISO())
 			}
-			corpRecords = append(corpRecords, StreamRecord{
-				Kind:        "corp_action",
-				Date:        ev.EffectiveDate,
-				EventTs:     timeline.NewEventTs(openUs),
-				AvailableTs: timeline.NewAvailableTs(openUs),
-				ReceivedTs:  timeline.NewReceivedTs(openUs),
-				Symbol:      symbol,
-				Market:      marketStr,
-				CorpAction: &StreamCorpAction{
-					ActionKind:        "RIGHTS_ENTITLEMENT",
-					Num:               ev.Num,
-					Den:               ev.Den,
-					CashPerShare:      ev.CashPerShare,
-					EntitlementSymbol: symbol + ".RT",
-				},
-			})
+			if usedTier3FChart {
+				continue
+			}
+			rec, err := corpActionToStreamRecord(ledger.CorpAction{
+				Date:              ev.EffectiveDate,
+				Symbol:            symbol,
+				Kind:              ledger.CorpRightsEntitlement,
+				Num:               ev.Num,
+				Den:               ev.Den,
+				CashPerShare:      ev.CashPerShare,
+				EntitlementSymbol: symbol + ".RT",
+			}, market)
+			if err != nil {
+				return nil, nil, err
+			}
+			corpRecords = append(corpRecords, rec)
 		}
 	}
 
-	if delist.IsDelisted && !effectiveDelistDate.IsZero() {
-		openUs := effectiveDelistDate.KSTMarketOpenMicros()
-		corpRecords = append(corpRecords, StreamRecord{
-			Kind:        "corp_action",
-			Date:        effectiveDelistDate,
-			EventTs:     timeline.NewEventTs(openUs),
-			AvailableTs: timeline.NewAvailableTs(openUs),
-			ReceivedTs:  timeline.NewReceivedTs(openUs),
-			Symbol:      symbol,
-			Market:      marketStr,
-			CorpAction: &StreamCorpAction{
-				ActionKind:   "DELIST",
-				CashPerShare: delist.CashPerShare,
-			},
-		})
+	if delist.IsDelisted && !effectiveDelistDate.IsZero() && !effectiveDelistDate.Before(fromDate) && !effectiveDelistDate.After(toDate) {
+		rec, err := corpActionToStreamRecord(ledger.CorpAction{
+			Date:         effectiveDelistDate,
+			Symbol:       symbol,
+			Kind:         ledger.CorpDelist,
+			CashPerShare: delist.CashPerShare,
+		}, market)
+		if err != nil {
+			return nil, nil, err
+		}
+		corpRecords = append(corpRecords, rec)
 	}
 
 	return outBars, corpRecords, nil

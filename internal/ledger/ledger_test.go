@@ -696,3 +696,60 @@ func TestCorpSplitSaturatesInformationalLotCostPriceAndRejectsInvalidAccounting(
 		t.Fatalf("expected ErrInvalidAccounting on split after invalid mode mutation, got %v", err)
 	}
 }
+
+func TestVerifyConservationBootstrappedNegativeSettledCashCoveredByPositions(t *testing.T) {
+	d1 := timeline.MakeDate(2026, time.May, 6)
+	dSettle := timeline.MakeDate(2026, time.May, 8)
+	px50k, _ := fixed.PriceFromInt(50_000)
+	qty200, _ := fixed.QtyFromInt(200)
+	basisTicks := int64(10_000_000) * fixed.Scale
+	negCash, _ := fixed.CashFromInt(-15_000)
+	initCash := fixed.NewCash(negCash.Ticks() + basisTicks)
+
+	led := &Ledger{
+		InitialCash: initCash,
+		Cash:        negCash,
+		Positions: map[string]*Position{
+			"005930": {
+				Symbol: "005930",
+				Qty:    qty200,
+				Lots: []TaxLot{
+					{
+						Qty:            qty200,
+						CostPrice:      px50k,
+						CostBasisTicks: basisTicks,
+						AcquiredDate:   d1,
+					},
+				},
+				CostBasisTicks: basisTicks,
+			},
+		},
+		Accounting: AccountingFIFO,
+	}
+	if err := led.VerifyConservation(map[string]fixed.Price{"005930": px50k}); err != nil {
+		t.Fatalf("expected bootstrapped -15,000 KRW T+2 settled cash covered by 10,000,000 KRW shares to pass VerifyConservation, got %v", err)
+	}
+	fee, _ := fixed.NotionalFromInt(2_000)
+	tax, _ := fixed.NotionalFromInt(20_000)
+	if err := led.ApplyFill(FillEvent{
+		Date:       d1,
+		SettleDate: dSettle,
+		Symbol:     "005930",
+		Side:       SideSell,
+		Qty:        qty200,
+		Price:      px50k,
+		Fee:        fee,
+		Tax:        tax,
+	}); err != nil {
+		t.Fatalf("ApplyFill sell failed: %v", err)
+	}
+	if err := led.VerifyConservation(nil); err != nil {
+		t.Fatalf("expected VerifyConservation to pass while T+2 sell receivable covers -15,000 KRW settled cash, got %v", err)
+	}
+	if err := led.SettlePending(dSettle); err != nil {
+		t.Fatal(err)
+	}
+	if err := led.VerifyConservation(nil); err != nil {
+		t.Fatalf("expected VerifyConservation to pass after T+2 settlement, got %v", err)
+	}
+}
