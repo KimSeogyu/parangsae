@@ -2,8 +2,10 @@ package rights
 
 import (
 	"testing"
+	"time"
 
 	"parangsae/internal/fixed"
+	"parangsae/internal/timeline"
 )
 
 func TestParseRightsOfferingAndTheoreticalExRightsPrice(t *testing.T) {
@@ -31,5 +33,185 @@ func TestParseRightsOfferingAndTheoreticalExRightsPrice(t *testing.T) {
 	}
 	if terp.Ticks() != 9_000*fixed.Scale {
 		t.Fatalf("TERP got %s want 9000", fixed.FormatDecimal(terp.Ticks()))
+	}
+}
+
+func TestComputeKRXExRightsDateWeekendYearEndAndInvalidCalendar(t *testing.T) {
+	sunRecord := timeline.MakeDate(2024, time.June, 30)
+	if got := ComputeKRXExRightsDate(sunRecord).ISO(); got != "2024-06-27" {
+		t.Fatalf("Sunday 2024-06-30 ex-rights date got %s want 2024-06-27", got)
+	}
+
+	yearEndRecord := timeline.MakeDate(2024, time.December, 31)
+	if got := ComputeKRXExRightsDate(yearEndRecord).ISO(); got != "2024-12-27" {
+		t.Fatalf("Year-end 2024-12-31 ex-rights date got %s want 2024-12-27", got)
+	}
+
+	badDateDoc, err := ParseRightsDoc("20240201000010", "20240201", "005930", "테스트", "주요사항보고서(유상증자결정)", "신주배정기준일 2024-02-31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !badDateDoc.RecordDate.IsZero() || !badDateDoc.ExRightsDate.IsZero() {
+		t.Fatalf("Feb 31 must be rejected, got record=%s ex=%s", badDateDoc.RecordDate.ISO(), badDateDoc.ExRightsDate.ISO())
+	}
+}
+
+func TestMultiRowOpenDARTTableConfirmedPriceBeatsPlannedAnd10DecimalRatio(t *testing.T) {
+	sample := `[발행조건확정]주요사항보고서(유상증자결정)
+정정전 접수번호 : 20240501000099
+1. 신주의 종류와 수
+보통주식 (주) 5,000,000
+기타주식 (주) -
+2. 1주당 액면가액 (원) 500
+3. 증자전 발행주식총수 (주)
+보통주식 (주) 42,000,000
+기타주식 (주) -
+5. 증자방식 : 주주배정 후 실권주 일반공모
+6. 신주 발행가액
+예정발행가액
+보통주식 (원) 7,000
+기타주식 (원) -
+확정발행가액
+보통주식 (원) 6,850
+기타주식 (원) -
+7. 기준주가
+보통주식 (원) 9,100
+8. 신주배정기준일 : 2024년 06월 30일
+9. 1주당 신주배정주식수 : 기명식 보통주식 (주1) 0.3456789123
+할인율(주2) : 25.0%`
+
+	p := Parser{}
+	parsed, err := p.Parse("20240624000111", "20240624", "005930", "멀티로우테스트", "[발행조건확정]주요사항보고서(유상증자결정)", sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Supersedes != "20240501000099" {
+		t.Fatalf("Supersedes got %q want 20240501000099", parsed.Supersedes)
+	}
+	doc, ok := parsed.Detail.(RightsOfferingDoc)
+	if !ok {
+		t.Fatalf("expected RightsOfferingDoc detail, got %T", parsed.Detail)
+	}
+	if !doc.IsAmendment || doc.IsWithdrawn || doc.IsPreferred {
+		t.Fatalf("unexpected flags: amend=%v withdrawn=%v pref=%v", doc.IsAmendment, doc.IsWithdrawn, doc.IsPreferred)
+	}
+	if doc.Method != MethodShareholderAllotment {
+		t.Fatalf("Method got %s want %s", doc.Method, MethodShareholderAllotment)
+	}
+	if doc.NewShares.WholeInt() != 5_000_000 {
+		t.Fatalf("NewShares got %d want 5000000", doc.NewShares.WholeInt())
+	}
+	if doc.IssuePrice.Ticks() != 6_850*fixed.Scale {
+		t.Fatalf("IssuePrice got %d want %d (확정발행가액 must beat 예정발행가액 and never match 액면가액 500)", doc.IssuePrice.Ticks(), 6_850*fixed.Scale)
+	}
+	if doc.RecordDate.ISO() != "2024-06-30" || doc.ExRightsDate.ISO() != "2024-06-27" {
+		t.Fatalf("dates got record=%s ex=%s want 2024-06-30 / 2024-06-27", doc.RecordDate.ISO(), doc.ExRightsDate.ISO())
+	}
+	if doc.AllotRatioTicks != 34_567_891 {
+		t.Fatalf("AllotRatioTicks got %d want 34567891", doc.AllotRatioTicks)
+	}
+	if doc.DiscountBps.Int64() != 2500 {
+		t.Fatalf("DiscountBps got %d want 2500", doc.DiscountBps.Int64())
+	}
+}
+
+func TestTwoColumnHeaderOpenDARTTableAndPreferredCodeDetection(t *testing.T) {
+	twoColCommon := `[첨부정정]주요사항보고서(유상증자결정)
+1. 신주의 종류와 수
+보통주식 (주) 기타주식 (주)
+3,200,000 -
+5. 증자방식 : 주주배정증자
+6. 확정발행가액
+보통주식 (원) 기타주식 (원)
+8,400 -`
+
+	doc, err := ParseRightsDoc("20240710000101", "20240710", "005930", "투컬럼테스트", "[첨부정정]주요사항보고서(유상증자결정)", twoColCommon)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !doc.IsAmendment || doc.IsPreferred || doc.NewShares.WholeInt() != 3_200_000 || doc.IssuePrice.Ticks() != 8_400*fixed.Scale {
+		t.Fatalf("two-column common table mismatch: %+v", doc)
+	}
+
+	prefCodeDoc, err := ParseRightsDoc("20240710000102", "20240710", "005935", "삼성우", "주요사항보고서(유상증자결정)", "증자방식 주주배정")
+	if err != nil || !prefCodeDoc.IsPreferred {
+		t.Fatalf("expected IsPreferred=true for 005935, got %+v err=%v", prefCodeDoc, err)
+	}
+}
+
+func TestPlannedPriceFallbackWhenConfirmedDashAndPreferredTableDetection(t *testing.T) {
+	initialTable := `주요사항보고서(유상증자결정)
+1. 신주의 종류와 수
+보통주식 (주) -
+기타주식 (주) 1,200,000
+2. 1주당 액면가액 (원) 500
+3. 증자전 발행주식총수 (주) 보통주식 (주) 30,000,000
+5. 증자방식 : 제3자배정증자
+6. 신주 발행가액
+예정발행가액 보통주식 (원) - 기타주식 (원) 14,200
+확정발행가액 보통주식 (원) - 기타주식 (원) -
+확정예정일 2024년 12월 20일
+8. 신주배정기준일 2024.12.31`
+
+	doc, err := ParseRightsDoc("20241115000222", "20241115", "005930", "전환우선주테스트", "주요사항보고서(유상증자결정)", initialTable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !doc.IsPreferred {
+		t.Fatalf("expected IsPreferred=true when 보통주식 is - and 기타주식 > 0")
+	}
+	if doc.NewShares.WholeInt() != 1_200_000 {
+		t.Fatalf("expected NewShares=1200000 from 기타주식, got %d (must not bleed into 증자전 30,000,000)", doc.NewShares.WholeInt())
+	}
+	if doc.IssuePrice.Ticks() != 14_200*fixed.Scale {
+		t.Fatalf("expected IssuePrice=14200, got %d", doc.IssuePrice.Ticks())
+	}
+	if doc.ExRightsDate.ISO() != "2024-12-27" {
+		t.Fatalf("expected ExRightsDate=2024-12-27 for 2024-12-31 record date, got %s", doc.ExRightsDate.ISO())
+	}
+}
+
+func TestThirdPartyNotOverriddenByPastShareholderNoteAndWithdrawnRights(t *testing.T) {
+	thirdPartyAnchored := `주요사항보고서(유상증자결정)
+1. 신주의 수 : 800,000주
+2. 1주당 액면가액 : 500원
+5. 증자방식 : 제3자배정증자
+6. 신주발행가액 : 12,500원
+19. 기타 투자판단에 참고할 사항 : 당사는 2022년 과거 주주배정증자 및 주주배정 후 실권주 일반공모를 진행한 이력이 있습니다.`
+
+	doc1, err := ParseRightsDoc("20240701000333", "20240701", "035420", "제3자테스트", "주요사항보고서(유상증자결정)", thirdPartyAnchored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc1.Method != MethodThirdParty {
+		t.Fatalf("anchored 증자방식 expected MethodThirdParty, got %s", doc1.Method)
+	}
+	if doc1.NewShares.WholeInt() != 800_000 || doc1.IssuePrice.Ticks() != 12_500*fixed.Scale {
+		t.Fatalf("inline NewShares/IssuePrice mismatch: %+v", doc1)
+	}
+
+	thirdPartyInline := `제3자배정 유상증자 공시 요약 (참고: 과거 주주배정증자 이력 있음)`
+	doc2, err := ParseRightsDoc("20240701000334", "20240701", "035420", "인라인테스트", "주요사항보고서(유상증자결정)", thirdPartyInline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc2.Method != MethodThirdParty {
+		t.Fatalf("earliest inline match expected MethodThirdParty, got %s", doc2.Method)
+	}
+
+	withdrawnAmend := `[기재정정]주요사항보고서(유상증자결정)
+정정사유 : 시장 여건 악화로 인한 유상증자결정을 철회합니다.
+증자방식 : 주주배정 후 실권주 일반공모`
+	doc3, err := ParseRightsDoc("20240801000444", "20240801", "005930", "철회테스트", "[기재정정]주요사항보고서(유상증자결정)", withdrawnAmend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !doc3.IsAmendment || !doc3.IsWithdrawn {
+		t.Fatalf("expected IsAmendment=true and IsWithdrawn=true, got amend=%v withdrawn=%v", doc3.IsAmendment, doc3.IsWithdrawn)
+	}
+
+	withdrawnTitle, err := ParseRightsDoc("20240802000445", "20240802", "005930", "철회제목테스트", "유상증자결정(철회)", "유상증자 철회 안내")
+	if err != nil || !withdrawnTitle.IsWithdrawn {
+		t.Fatalf("expected IsWithdrawn=true from reportName 철회, got %+v err=%v", withdrawnTitle, err)
 	}
 }
