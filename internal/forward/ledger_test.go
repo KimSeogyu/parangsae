@@ -234,8 +234,8 @@ func TestTrialLogMonotonicAndHoldoutSeal(t *testing.T) {
 		HypothesisID:    "H1",
 		HoldoutUnlocked: true,
 		PreregSHA256:    "   ",
-	}); !errors.Is(err, ErrInvalidEntry) {
-		t.Fatalf("expected ErrInvalidEntry on unlocked holdout without prereg, got %v", err)
+	}); !errors.Is(err, ErrMissingPrereg) {
+		t.Fatalf("expected ErrMissingPrereg on unlocked holdout without prereg, got %v", err)
 	}
 
 	m1, err := RecordTrial(tp, TrialRecord{HypothesisID: "H1", PreregSHA256: "sha1", Status: "DEV"})
@@ -260,6 +260,7 @@ func TestTrialLogMonotonicAndHoldoutSeal(t *testing.T) {
 	if _, err := RecordTrial(tp, TrialRecord{
 		HypothesisID:    "H1",
 		PreregSHA256:    "sha_different",
+		HoldoutSHA256:   "holdout_sha_diff_1",
 		HoldoutUnlocked: true,
 		Status:          "HOLDOUT_RUNNING",
 	}); !errors.Is(err, ErrHoldoutAlreadyUsed) {
@@ -268,6 +269,7 @@ func TestTrialLogMonotonicAndHoldoutSeal(t *testing.T) {
 	if _, err := RecordTrial(tp, TrialRecord{
 		HypothesisID:    "H_different",
 		PreregSHA256:    "sha1",
+		HoldoutSHA256:   "holdout_sha_diff_2",
 		HoldoutUnlocked: true,
 		Status:          "HOLDOUT_RUNNING",
 	}); !errors.Is(err, ErrHoldoutAlreadyUsed) {
@@ -282,9 +284,10 @@ func TestTrialLogMonotonicAndHoldoutSeal(t *testing.T) {
 	}
 
 	m3, err := RecordTrial(tp, TrialRecord{
-		HypothesisID: "H_legacy",
-		PreregSHA256: "sha_legacy",
-		Status:       "HOLDOUT_LEGACY",
+		HypothesisID:  "H_legacy",
+		PreregSHA256:  "sha_legacy",
+		HoldoutSHA256: "holdout_sha_legacy_1",
+		Status:        "HOLDOUT_LEGACY",
 	})
 	if err != nil || m3 != 3 {
 		t.Fatalf("got m3=%d err=%v", m3, err)
@@ -292,6 +295,7 @@ func TestTrialLogMonotonicAndHoldoutSeal(t *testing.T) {
 	if _, err := RecordTrial(tp, TrialRecord{
 		HypothesisID:    "H_legacy",
 		PreregSHA256:    "sha_legacy_2",
+		HoldoutSHA256:   "holdout_sha_legacy_2",
 		HoldoutUnlocked: true,
 		Status:          "HOLDOUT_RUNNING",
 	}); !errors.Is(err, ErrHoldoutAlreadyUsed) {
@@ -559,7 +563,7 @@ func TestLargeJSONLLinesAndTornTailCorruption(t *testing.T) {
 		t.Fatalf("large trial record failed: seq=%d err=%v", seq, err)
 	}
 	tRows, err := ReadTrials(tp)
-	if err != nil || len(tRows) != 1 || tRows[0].DataSHA256 != blob {
+	if err != nil || len(tRows) != 1 || tRows[0].DataSHA256 != strings.ToLower(blob) {
 		t.Fatalf("large trial read mismatch: len=%d err=%v", len(tRows), err)
 	}
 
@@ -640,5 +644,274 @@ func TestComputeFreezeManifestRepoRelativeAndPathGuards(t *testing.T) {
 	dupAlias := filepath.Join(repoRoot, "internal", "sleeves", "..", "sleeves", "f1pension", "engine.go")
 	if _, err := ComputeFreezeManifest(repoRoot, preregPath, ledgerPath, snapPath, []string{f1Path, dupAlias}); !errors.Is(err, ErrDuplicateSource) {
 		t.Fatalf("expected ErrDuplicateSource, got %v", err)
+	}
+}
+
+func TestForwardASTRA05ASTRA22ASTRA32Regressions(t *testing.T) {
+	dir := t.TempDir()
+
+	tp := filepath.Join(dir, "trials_case.jsonl")
+	if _, err := RecordTrial(tp, TrialRecord{
+		HypothesisID: "H_MISSING_PREREG",
+		Status:       "  holdout_eval  ",
+	}); !errors.Is(err, ErrMissingPrereg) {
+		t.Fatalf("expected ErrMissingPrereg on implicit holdout status without prereg, got %v", err)
+	}
+
+	if _, err := RecordTrial(tp, TrialRecord{
+		HypothesisID:  "  H_SEAL_1  ",
+		StrategyName:  "  Tender_V1  ",
+		PreregSHA256:  "  ABCDEF0123  ",
+		DataSHA256:    "  DATA_ABC  ",
+		HoldoutSHA256: "  HOLDOUT_999  ",
+		Status:        "  holdout_run  ",
+		Date:          " 2026-12-20 ",
+		Notes:         "  initial unlock  ",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	storedTrials, err := ReadTrials(tp)
+	if err != nil || len(storedTrials) != 1 {
+		t.Fatalf("expected 1 stored trial, got %d err=%v", len(storedTrials), err)
+	}
+	st0 := storedTrials[0]
+	if !st0.HoldoutUnlocked || st0.HypothesisID != "H_SEAL_1" || st0.StrategyName != "Tender_V1" ||
+		st0.PreregSHA256 != "abcdef0123" || st0.DataSHA256 != "data_abc" || st0.HoldoutSHA256 != "holdout_999" ||
+		st0.Status != "HOLDOUT_RUN" || st0.Date != "2026-12-20" || st0.Notes != "initial unlock" {
+		t.Fatalf("unexpected canonicalized TrialRecord: %+v", st0)
+	}
+
+	for idx, dupRec := range []TrialRecord{
+		{HypothesisID: "  h_seal_1  ", PreregSHA256: "different_1", HoldoutSHA256: "holdout_other_1", HoldoutUnlocked: true, Status: "HOLDOUT_RUN"},
+		{HypothesisID: "H_NEW_2", PreregSHA256: "  AbCdEf0123 ", HoldoutSHA256: "holdout_other_2", HoldoutUnlocked: true, Status: "HOLDOUT_RUN"},
+		{HypothesisID: "H_NEW_3", StrategyName: "tender_v1", PreregSHA256: "different_3", HoldoutSHA256: "HOLDOUT_999", Status: "holdout_sneak"},
+		{HypothesisID: "H_NEW_4", StrategyName: "", PreregSHA256: "different_4", HoldoutSHA256: "holdout_999", HoldoutUnlocked: true},
+	} {
+		if _, err := RecordTrial(tp, dupRec); !errors.Is(err, ErrHoldoutAlreadyUsed) {
+			t.Fatalf("case %d: expected ErrHoldoutAlreadyUsed, got %v", idx, err)
+		}
+	}
+
+	if seq, err := RecordTrial(tp, TrialRecord{
+		HypothesisID:    "H_RIGHTS_DISTINCT",
+		StrategyName:    "rights_v1",
+		PreregSHA256:    "prereg_rights_1",
+		HoldoutSHA256:   "holdout_999",
+		HoldoutUnlocked: true,
+		Status:          "HOLDOUT_RUN",
+	}); err != nil || seq != 2 {
+		t.Fatalf("distinct StrategyName on shared HoldoutSHA256 should pass: seq=%d err=%v", seq, err)
+	}
+
+	lp := filepath.Join(dir, "canonical_ledger.jsonl")
+	app, err := AppendIdempotent(lp, LedgerEntry{
+		Date:         " 2026-12-20 ",
+		Strategy:     " s_canon ",
+		PreregSHA256: "p1",
+		EquityTicks:  10,
+		CashTicks:    5,
+		Payload:      json.RawMessage(`{"z":150,"y":0,"x":1,"huge":1.500e5000,"frac":0.0150}`),
+	})
+	if err != nil || !app {
+		t.Fatalf("insert failed: %v %v", app, err)
+	}
+	same, err := AppendIdempotent(lp, LedgerEntry{
+		Date:         "2026-12-20",
+		Strategy:     "s_canon",
+		PreregSHA256: "p1",
+		EquityTicks:  10,
+		CashTicks:    5,
+		Payload:      json.RawMessage(`{"x":1.0e0,"y":-0.00,"z":1.50e+2,"frac":1.5e-2,"huge":15.0e+4999}`),
+	})
+	if err != nil || same {
+		t.Fatalf("expected algebraically identical JSON numbers and trimmed Date/Strategy to match Same (false, nil), got (%v, %v)", same, err)
+	}
+	persistedRows, err := ReadLedger(lp)
+	if err != nil || len(persistedRows) != 1 || persistedRows[0].Date != "2026-12-20" || persistedRows[0].Strategy != "s_canon" {
+		t.Fatalf("expected trimmed persisted Date/Strategy, got %+v err=%v", persistedRows, err)
+	}
+
+	for idx, badJSON := range []string{
+		`{"a":1,"a":2}`,
+		`{"a":1,"\u0061":2}`,
+		`{"outer":{"dup":true,"dup":false}}`,
+		`[{"k":1,"k":2}]`,
+		`{"a":1}{"b":2}`,
+	} {
+		if _, err := AppendIdempotent(lp, LedgerEntry{
+			Date:     "2026-12-21",
+			Strategy: "s_canon",
+			Payload:  json.RawMessage(badJSON),
+		}); !errors.Is(err, ErrInvalidEntry) {
+			t.Fatalf("badJSON[%d]=%s expected ErrInvalidEntry, got %v", idx, badJSON, err)
+		}
+	}
+
+	repoRoot := filepath.Join(dir, "repo")
+	srcA := filepath.Join(repoRoot, "internal", "a.go")
+	srcB := filepath.Join(repoRoot, "internal", "b.go")
+	preregP := filepath.Join(repoRoot, "prereg.json")
+	ledgerP := filepath.Join(repoRoot, "ledger.jsonl")
+	snapP := filepath.Join(repoRoot, "snap.json")
+	for p, c := range map[string]string{
+		srcA:    "package a\n",
+		srcB:    "package b\n",
+		preregP: "{}\n",
+		ledgerP: "{}\n",
+		snapP:   "{}\n",
+	} {
+		if err := WriteFileAtomic(p, []byte(c), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mf, err := ComputeFreezeManifest(repoRoot, preregP, ledgerP, snapP, []string{"internal/b.go", "internal/a.go"})
+	if err != nil || len(mf.SourceHashes) != 2 || mf.SourceHashes["internal/a.go"] != SHA256Bytes([]byte("package a\n")) {
+		t.Fatalf("expected relative sourcePath anchored to repoRoot to succeed, got %+v err=%v", mf, err)
+	}
+
+	danglingAbsOutside := filepath.Join(repoRoot, "internal", "dangling_abs_escape.go")
+	if err := os.Symlink(filepath.Join(dir, "nonexistent_outside.go"), danglingAbsOutside); err != nil {
+		t.Fatal(err)
+	}
+	danglingRelOutside := filepath.Join(repoRoot, "internal", "dangling_rel_escape.go")
+	if err := os.Symlink(filepath.Join("..", "..", "nonexistent_rel_outside.go"), danglingRelOutside); err != nil {
+		t.Fatal(err)
+	}
+	hop1 := filepath.Join(repoRoot, "internal", "hop1.go")
+	if err := os.Symlink("dangling_rel_escape.go", hop1); err != nil {
+		t.Fatal(err)
+	}
+	dirEscape := filepath.Join(repoRoot, "internal", "dir_escape")
+	if err := os.Symlink(filepath.Join("..", "..", "outside_missing_dir"), dirEscape); err != nil {
+		t.Fatal(err)
+	}
+	for _, escapeRel := range []string{
+		"internal/dangling_abs_escape.go",
+		"internal/dangling_rel_escape.go",
+		"internal/hop1.go",
+		"internal/dir_escape/secret.go",
+		"../outside.go",
+	} {
+		if _, err := ComputeFreezeManifest(repoRoot, preregP, ledgerP, snapP, []string{escapeRel}); !errors.Is(err, ErrPathOutsideRoot) {
+			t.Fatalf("escape path %q expected ErrPathOutsideRoot, got %v", escapeRel, err)
+		}
+	}
+
+	intraAlias := filepath.Join(repoRoot, "internal", "alias_a.go")
+	if err := os.Symlink("a.go", intraAlias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ComputeFreezeManifest(repoRoot, preregP, ledgerP, snapP, []string{"internal/a.go", "internal/alias_a.go"}); !errors.Is(err, ErrDuplicateSource) {
+		t.Fatalf("expected ErrDuplicateSource for intra-repo symlink alias to same physical file, got %v", err)
+	}
+	if _, err := ComputeFreezeManifest(repoRoot, preregP, ledgerP, snapP, []string{"internal"}); !errors.Is(err, ErrInvalidEntry) {
+		t.Fatalf("expected ErrInvalidEntry for directory source path, got %v", err)
+	}
+}
+
+func TestAstraR203RecordTrialRequiresHoldoutSHA256(t *testing.T) {
+	tp := filepath.Join(t.TempDir(), "trials.jsonl")
+	for idx, rec := range []TrialRecord{
+		{
+			HypothesisID:    "H_R203_1",
+			PreregSHA256:    "prereg_r203_1",
+			HoldoutUnlocked: true,
+			Status:          "HOLDOUT_UNLOCKED",
+		},
+		{
+			HypothesisID:    "H_R203_2",
+			PreregSHA256:    "prereg_r203_2",
+			HoldoutSHA256:   "   ",
+			HoldoutUnlocked: true,
+			Status:          "HOLDOUT_UNLOCKED",
+		},
+		{
+			HypothesisID:  "H_R203_3",
+			PreregSHA256:  "prereg_r203_3",
+			HoldoutSHA256: "\t\n",
+			Status:        "  holdout_eval  ",
+		},
+	} {
+		if _, err := RecordTrial(tp, rec); !errors.Is(err, ErrMissingHoldoutSHA) {
+			t.Fatalf("case %d: expected ErrMissingHoldoutSHA, got %v", idx, err)
+		}
+	}
+	if _, err := os.Stat(tp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rejected missing-holdout-sha trial must not create %s, stat err=%v", tp, err)
+	}
+}
+
+func TestAstraR301RecordTrialConcurrentAndStreamDigestSeal(t *testing.T) {
+	dir := t.TempDir()
+
+	concPath := filepath.Join(dir, "conc_stream_seal.jsonl")
+	const workers = 16
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var winners atomic.Int32
+	var rejects atomic.Int32
+	sharedStreamHex := strings.Repeat("e", 64)
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			<-start
+			rec := TrialRecord{
+				HypothesisID:  fmt.Sprintf("H_T3_X1_%d", id),
+				StrategyName:  "multi_trade_event",
+				PreregSHA256:  fmt.Sprintf("%064x", id+1),
+				HoldoutSHA256: fmt.Sprintf("spoof_%058x", id+1),
+				Status:        "HOLDOUT_UNLOCKED",
+			}
+			if id%2 == 0 {
+				rec.HoldoutStreamSHA256 = "  " + strings.ToUpper(sharedStreamHex) + "  "
+			} else {
+				rec.Notes = "stream_sha256=" + strings.ToUpper(sharedStreamHex)
+			}
+			_, err := RecordTrial(concPath, rec)
+			if err == nil {
+				winners.Add(1)
+				return
+			}
+			if errors.Is(err, ErrHoldoutAlreadyUsed) {
+				rejects.Add(1)
+				return
+			}
+			t.Errorf("worker %d unexpected err: %v", id, err)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	if winners.Load() != 1 || rejects.Load() != workers-1 {
+		t.Fatalf("T3-X1 expected 1 winner and %d ErrHoldoutAlreadyUsed rejects, got winners=%d rejects=%d", workers-1, winners.Load(), rejects.Load())
+	}
+	persisted, err := ReadTrials(concPath)
+	if err != nil || len(persisted) != 1 || persisted[0].HoldoutStreamSHA256 != sharedStreamHex {
+		t.Fatalf("expected 1 persisted normalized HoldoutStreamSHA256=%s, got %+v err=%v", sharedStreamHex, persisted, err)
+	}
+
+	if _, err := RecordTrial(concPath, TrialRecord{
+		HypothesisID:    "H_CROSS_HOLD_MATCHES_STREAM",
+		StrategyName:    "MULTI_TRADE_EVENT",
+		PreregSHA256:    strings.Repeat("9", 64),
+		HoldoutSHA256:   sharedStreamHex,
+		HoldoutUnlocked: true,
+		Status:          "HOLDOUT_UNLOCKED",
+	}); !errors.Is(err, ErrHoldoutAlreadyUsed) {
+		t.Fatalf("expected HoldoutSHA256 matching prior HoldoutStreamSHA256 to return ErrHoldoutAlreadyUsed, got %v", err)
+	}
+
+	if seq, err := RecordTrial(concPath, TrialRecord{
+		HypothesisID:        "H_OTHER_STRATEGY_ALLOWED",
+		StrategyName:        "kr_rights_exrights_v1",
+		PreregSHA256:        strings.Repeat("7", 64),
+		HoldoutSHA256:       strings.Repeat("8", 64),
+		HoldoutStreamSHA256: sharedStreamHex,
+		HoldoutUnlocked:     true,
+		Status:              "HOLDOUT_UNLOCKED",
+	}); err != nil || seq != 2 {
+		t.Fatalf("distinct StrategyName on shared HoldoutStreamSHA256 must succeed with seq=2, got seq=%d err=%v", seq, err)
 	}
 }

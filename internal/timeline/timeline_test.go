@@ -262,6 +262,66 @@ func TestKSTDayStartAndDateFromKSTMicros(t *testing.T) {
 	}
 }
 
+func TestUSDSTMarketSessionMicros(t *testing.T) {
+	sessionCases := []struct {
+		iso       string
+		openHour  int
+		closeHour int
+	}{
+		{"2026-01-15", 14, 21},
+		{"2026-03-07", 14, 21},
+		{"2026-03-08", 13, 20},
+		{"2026-07-15", 13, 20},
+		{"2026-10-31", 13, 20},
+		{"2026-11-01", 14, 21},
+		{"2000-04-01", 14, 21},
+		{"2000-04-02", 13, 20},
+		{"2000-10-28", 13, 20},
+		{"2000-10-29", 14, 21},
+		{"1980-04-26", 14, 21},
+		{"1980-04-27", 13, 20},
+		{"1980-10-25", 13, 20},
+		{"1980-10-26", 14, 21},
+	}
+	for _, tc := range sessionCases {
+		d, err := ParseDate(tc.iso)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantOpen := UtcMicros(time.Date(d.Year(), d.Month(), d.Day(), tc.openHour, 30, 0, 0, time.UTC).UnixMicro())
+		wantClose := UtcMicros(time.Date(d.Year(), d.Month(), d.Day(), tc.closeHour, 0, 0, 0, time.UTC).UnixMicro())
+		if d.USMarketOpenMicros() != wantOpen || d.USMarketCloseMicros() != wantClose {
+			t.Fatalf("%s US session got [%d, %d], want [%d, %d]", tc.iso, d.USMarketOpenMicros(), d.USMarketCloseMicros(), wantOpen, wantClose)
+		}
+	}
+
+	nyCases := []struct {
+		utc     time.Time
+		wantISO string
+	}{
+		{time.Date(2025, time.January, 1, 4, 59, 59, 999999000, time.UTC), "2024-12-31"},
+		{time.Date(2025, time.January, 1, 5, 0, 0, 0, time.UTC), "2025-01-01"},
+		{time.Date(2026, time.March, 8, 4, 59, 59, 999999000, time.UTC), "2026-03-07"},
+		{time.Date(2026, time.March, 8, 5, 0, 0, 0, time.UTC), "2026-03-08"},
+		{time.Date(2026, time.March, 8, 6, 59, 59, 999999000, time.UTC), "2026-03-08"},
+		{time.Date(2026, time.March, 8, 7, 0, 0, 0, time.UTC), "2026-03-08"},
+		{time.Date(2026, time.March, 9, 3, 59, 59, 999999000, time.UTC), "2026-03-08"},
+		{time.Date(2026, time.March, 9, 4, 0, 0, 0, time.UTC), "2026-03-09"},
+		{time.Date(2026, time.November, 1, 3, 59, 59, 999999000, time.UTC), "2026-10-31"},
+		{time.Date(2026, time.November, 1, 4, 0, 0, 0, time.UTC), "2026-11-01"},
+		{time.Date(2026, time.November, 1, 5, 59, 59, 999999000, time.UTC), "2026-11-01"},
+		{time.Date(2026, time.November, 1, 6, 0, 0, 0, time.UTC), "2026-11-01"},
+		{time.Date(2026, time.November, 2, 4, 59, 59, 999999000, time.UTC), "2026-11-01"},
+		{time.Date(2026, time.November, 2, 5, 0, 0, 0, time.UTC), "2026-11-02"},
+	}
+	for _, tc := range nyCases {
+		got := DateFromNYMicros(UtcMicros(tc.utc.UnixMicro()))
+		if got.ISO() != tc.wantISO {
+			t.Fatalf("DateFromNYMicros(%s) = %s, want %s", tc.utc.Format(time.RFC3339Nano), got.ISO(), tc.wantISO)
+		}
+	}
+}
+
 func TestJSONRoundTripDateAndTimestamps(t *testing.T) {
 	in := struct {
 		D  Date         `json:"d"`

@@ -28,6 +28,16 @@ type RunConfig struct {
 	UnlockToken    *HoldoutUnlockToken
 	HoldoutSession *HoldoutSession
 }
+
+func (c *RunConfig) AuthorizeHoldout(s *HoldoutSession) {
+	c.AllowHoldout = true
+	c.HoldoutSession = s
+}
+
+func AuthorizeHoldout(c *RunConfig, s *HoldoutSession) {
+	c.AllowHoldout = true
+	c.HoldoutSession = s
+}
 `
 
 func TestRepoArchitecturePolicyAndZeroComments(t *testing.T) {
@@ -169,9 +179,11 @@ func TestCleanConstructsPass(t *testing.T) {
 	writeTemp(t, tmp, "spec/arch/ArchitecturePolicy.tla", string(policyBytes))
 	writeTemp(t, tmp, "internal/eval/stub.go", "package eval\ntype Report struct { Name string; Sharpe float64 }\nfunc Build() Report { return Report{Name: \"ok\", Sharpe: 1.5} }\n")
 	writeTemp(t, tmp, "internal/fixed/rec.go", "package fixed\ntype Node struct { Next *Node; Kids []Node; Val int64 }\ntype Iter interface { Next() Iter; Val() int64 }\n")
+	writeTemp(t, tmp, "internal/timeline/stub.go", "package timeline\ntype Causal[T any] struct{ v T }\n")
+	writeTemp(t, tmp, "internal/pit/ok.go", "package pit\nimport \"parangsae/internal/timeline\"\ntype Wrap struct { X int; C timeline.Causal[int] }\nfunc Ok(c timeline.Causal[int]) ([]timeline.Causal[int], *timeline.Causal[int], Wrap) {\n\tvar buf []timeline.Causal[int]\n\tvar ptr *timeline.Causal[int]\n\tbuf = append(buf, c)\n\treturn buf, ptr, Wrap{X: 1, C: c}\n}\n")
 	writeTemp(t, tmp, "internal/engine/stub.go", testEngineStubSrc)
-	writeTemp(t, tmp, "internal/court/ok.go", "package court\nimport \"parangsae/internal/engine\"\nfunc Ok() engine.RunConfig {\n\ttok, _ := engine.NewHoldoutUnlockToken(\"sha\", \"H1\")\n\tsess, _ := tok.OpenSession(\"sha\", \"H1\")\n\tdefer sess.Close()\n\treturn engine.RunConfig{FillDelayBars: 1, AllowHoldout: true, HoldoutSession: sess}\n}\n")
-	writeTemp(t, tmp, "internal/ingest/get.go", "package ingest\nimport (\n\t\"context\"\n\t\"net/http\"\n)\nfunc Ok(ctx context.Context, r *http.Request) (*http.Request, bool) {\n\treq, _ := http.NewRequestWithContext(ctx, http.MethodGet, \"https://example.com\", nil)\n\treturn req, r.Method != http.MethodGet\n}\n")
+	writeTemp(t, tmp, "internal/court/ok.go", "package court\nimport \"parangsae/internal/engine\"\nfunc Ok() engine.RunConfig {\n\ttok, _ := engine.NewHoldoutUnlockToken(\"sha\", \"H1\")\n\tsess, _ := tok.OpenSession(\"sha\", \"H1\")\n\tdefer sess.Close()\n\tvar cfg engine.RunConfig\n\tcfg.FillDelayBars = 1\n\tcfg.AuthorizeHoldout(sess)\n\treturn cfg\n}\n")
+	writeTemp(t, tmp, "internal/ingest/get.go", "package ingest\nimport (\n\t\"context\"\n\t\"net/http\"\n)\nfunc Ok(ctx context.Context, r *http.Request) (*http.Response, error) {\n\treq, _ := http.NewRequestWithContext(ctx, http.MethodGet, \"https://example.com\", nil)\n\t_ = r.Method != http.MethodGet\n\tc := &http.Client{Transport: &http.Transport{}}\n\treturn c.Do(req)\n}\n")
 	writeTemp(t, tmp, "cmd/parangsae/ok.go", "package main\nimport (\n\t\"parangsae/internal/engine\"\n\t\"parangsae/internal/eval\"\n)\nfunc main() {\n\tr := eval.Build()\n\tcfg := engine.RunConfig{FillDelayBars: 1}\n\t_ = r.Name\n\t_ = cfg.FillDelayBars\n}\n")
 
 	violations, err := CheckRepo(tmp, "parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
@@ -448,6 +460,336 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 			name:     "type_aliased_causal_literal_outside_timeline",
 			relPath:  "internal/pit/bad.go",
 			src:      "package pit\nimport \"parangsae/internal/timeline\"\ntype C[T any] = timeline.Causal[T]\nfunc Bad() C[int] { return C[int]{} }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "new_request_non_nil_body_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\n\t\"net/http\"\n\t\"strings\"\n)\nfunc Bad() (*http.Request, error) {\n\treturn http.NewRequest(http.MethodGet, \"https://example.com\", strings.NewReader(\"x\"))\n}\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "new_request_with_context_non_nil_body_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\n\t\"bytes\"\n\t\"context\"\n\t\"net/http\"\n)\nfunc Bad(ctx context.Context) (*http.Request, error) {\n\treturn http.NewRequestWithContext(ctx, http.MethodGet, \"https://example.com\", bytes.NewReader(nil))\n}\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "new_request_typed_nil_reader_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\n\t\"io\"\n\t\"net/http\"\n)\nfunc Bad() (*http.Request, error) {\n\tvar body io.Reader\n\treturn http.NewRequest(http.MethodGet, \"https://example.com\", body)\n}\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "json_unmarshal_http_request_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\n\t\"encoding/json\"\n\t\"net/http\"\n)\nfunc Bad(req *http.Request) error {\n\treturn json.Unmarshal([]byte(`{\"Method\":\"POST\"}`), req)\n}\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "json_decoder_decode_nested_http_request_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"net/http\"\n)\ntype reqWrap struct{ R *http.Request }\nfunc Bad(r io.Reader, req *http.Request) error {\n\tw := reqWrap{R: req}\n\treturn json.NewDecoder(r).Decode(&w)\n}\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "reflect_valueof_http_request_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\n\t\"net/http\"\n\t\"reflect\"\n)\nfunc Bad(req *http.Request) {\n\treflect.ValueOf(req).Elem().FieldByName(\"Method\").SetString(\"POST\")\n}\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "http_request_body_assign_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\n\t\"io\"\n\t\"net/http\"\n\t\"strings\"\n)\nfunc Bad(req *http.Request) {\n\treq.Body = io.NopCloser(strings.NewReader(\"x\"))\n}\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "http_request_getbody_assign_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nfunc Bad(req *http.Request) {\n\treq.GetBody = nil\n}\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "http_request_body_addrof_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\n\t\"io\"\n\t\"net/http\"\n)\nfunc Bad(req *http.Request) *io.ReadCloser {\n\treturn &req.Body\n}\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "os_copyfs_in_broker",
+			relPath:  "internal/broker/bad.go",
+			src:      "package broker\nimport \"os\"\nfunc Bad() error { return os.CopyFS(\"/tmp/out\", os.DirFS(\".\")) }\n",
+			wantRule: "effect_fs_write",
+		},
+		{
+			name:     "os_tempdir_in_broker",
+			relPath:  "internal/broker/bad.go",
+			src:      "package broker\nimport \"os\"\nfunc Bad() string { return os.TempDir() }\n",
+			wantRule: "effect_env",
+		},
+		{
+			name:     "os_user_import_in_broker",
+			relPath:  "internal/broker/bad.go",
+			src:      "package broker\nimport \"os/user\"\nvar _ = user.Current\n",
+			wantRule: "effect_env",
+		},
+		{
+			name:     "http_proxy_from_environment_call_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nfunc Bad(req *http.Request) error { _, err := http.ProxyFromEnvironment(req); return err }\n",
+			wantRule: "effect_env",
+		},
+		{
+			name:     "http_proxy_from_environment_funcval_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nvar _ = &http.Transport{Proxy: http.ProxyFromEnvironment}\n",
+			wantRule: "effect_env",
+		},
+		{
+			name:     "causal_zero_var_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() timeline.Causal[int] { var z timeline.Causal[int]; return z }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "causal_nested_struct_zero_var_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\ntype wrap struct{ C timeline.Causal[int] }\nfunc Bad() wrap { var z wrap; return z }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "causal_array_zero_var_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\nvar _ [1]timeline.Causal[int]\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "causal_new_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() *timeline.Causal[int] { return new(timeline.Causal[int]) }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "causal_nested_struct_omitted_field_literal_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\ntype wrap struct { X int; C timeline.Causal[int] }\nvar _ = wrap{X: 1}\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "causal_json_unmarshal_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport (\n\t\"encoding/json\"\n\t\"parangsae/internal/timeline\"\n)\nfunc Bad(p *timeline.Causal[int]) error { return json.Unmarshal([]byte(`{}`), p) }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "causal_json_decode_slice_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"parangsae/internal/timeline\"\n)\nfunc Bad(r io.Reader) error {\n\tvar s []timeline.Causal[int]\n\treturn json.NewDecoder(r).Decode(&s)\n}\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "causal_reflect_valueof_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport (\n\t\"parangsae/internal/timeline\"\n\t\"reflect\"\n)\nfunc Bad(p *timeline.Causal[int]) any { return reflect.ValueOf(p) }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "cmd_runconfig_authorize_holdout_method",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad() { var c engine.RunConfig; c.AuthorizeHoldout(nil) }\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "cmd_engine_authorize_holdout_func",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad() { var c engine.RunConfig; engine.AuthorizeHoldout(&c, nil) }\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "cmd_json_unmarshal_runconfig",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport (\n\t\"encoding/json\"\n\t\"parangsae/internal/engine\"\n)\nfunc Bad() engine.RunConfig {\n\tvar c engine.RunConfig\n\t_ = json.Unmarshal([]byte(`{\"AllowHoldout\":true}`), &c)\n\treturn c\n}\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "cmd_json_unmarshal_new_runconfig",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport (\n\t\"encoding/json\"\n\t\"parangsae/internal/engine\"\n)\nfunc Bad() *engine.RunConfig {\n\tp := new(engine.RunConfig)\n\t_ = json.Unmarshal([]byte(`{\"AllowHoldout\":true}`), p)\n\treturn p\n}\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "cmd_json_decode_wrapped_runconfig",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"parangsae/internal/engine\"\n)\ntype cfgWrap struct{ C engine.RunConfig }\nfunc Bad(r io.Reader) error {\n\tvar w cfgWrap\n\treturn json.NewDecoder(r).Decode(&w)\n}\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "cmd_reflect_valueof_runconfig",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport (\n\t\"parangsae/internal/engine\"\n\t\"reflect\"\n)\nfunc Bad() {\n\tvar c engine.RunConfig\n\treflect.ValueOf(&c).Elem().FieldByName(\"AllowHoldout\").SetBool(true)\n}\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "aliased_unmarshal_any_cast_http_request_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\n\t\"encoding/json\"\n\t\"net/http\"\n)\nfunc Bad(req *http.Request) error {\n\tfn := json.Unmarshal\n\treturn fn([]byte(`{\"Method\":\"POST\"}`), any(req))\n}\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "reflect_typefor_causal_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport (\n\t\"parangsae/internal/timeline\"\n\t\"reflect\"\n)\nfunc Bad() any { return reflect.New(reflect.TypeFor[timeline.Causal[int]]()) }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "indirect_reflect_valueof_func_slice_in_cmd",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport (\n\t\"net/http\"\n\t\"reflect\"\n)\nfunc Bad(req *http.Request) {\n\tfns := []func(any) reflect.Value{reflect.ValueOf}\n\tfns[0](req).Elem().FieldByName(\"Method\").SetString(\"POST\")\n}\n",
+			wantRule: "forbid_reflect",
+		},
+		{
+			name:     "local_interface_decode_http_request_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"net/http\"\n)\nfunc Bad(r io.Reader, req *http.Request) error {\n\tvar dec interface{ Decode(any) error } = json.NewDecoder(r)\n\treturn dec.Decode(req)\n}\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "any_slice_boxed_http_request_decode_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"net/http\"\n)\nfunc Bad(r io.Reader, req *http.Request) error {\n\tvar dec interface{ Decode(any) error } = json.NewDecoder(r)\n\tbox := []any{req}\n\treturn dec.Decode(box[0])\n}\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "local_interface_decode_runconfig_in_cmd",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"parangsae/internal/engine\"\n)\nfunc Bad(r io.Reader) engine.RunConfig {\n\tvar dec interface{ Decode(any) error } = json.NewDecoder(r)\n\tvar c engine.RunConfig\n\t_ = dec.Decode(&c)\n\treturn c\n}\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "generic_type_param_decode_runconfig_in_cmd",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"parangsae/internal/engine\"\n)\nfunc sneaky[T any](r io.Reader, v T) error {\n\tvar dec interface{ Decode(any) error } = json.NewDecoder(r)\n\treturn dec.Decode(v)\n}\nfunc Bad(r io.Reader) engine.RunConfig {\n\tvar c engine.RunConfig\n\t_ = sneaky(r, &c)\n\treturn c\n}\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "local_interface_decode_causal_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"parangsae/internal/timeline\"\n)\nfunc Bad(r io.Reader, p *timeline.Causal[int]) error {\n\tvar dec interface{ Decode(any) error } = json.NewDecoder(r)\n\treturn dec.Decode(p)\n}\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "make_causal_slice_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() timeline.Causal[int] { return make([]timeline.Causal[int], 1)[0] }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "make_causal_zero_len_cap_slice_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() timeline.Causal[int] { s := make([]timeline.Causal[int], 0, 1); return s[:1][0] }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "make_holdout_token_slice_in_cmd",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad() int { return len(make([]engine.HoldoutUnlockToken, 1)) }\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "make_causal_map_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() any { return len(make(map[int]timeline.Causal[int])) }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "make_causal_chan_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() any { return len(make(chan timeline.Causal[int], 1)) }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "type_assert_comma_ok_causal_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() timeline.Causal[int] { var x any; c, _ := x.(timeline.Causal[int]); return c }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "type_assert_single_causal_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad(x any) timeline.Causal[int] { return x.(timeline.Causal[int]) }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "type_switch_causal_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad(x any) { switch x.(type) { case timeline.Causal[int]: } }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "type_switch_assign_ptr_causal_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad(x any) { switch v := x.(type) { case *timeline.Causal[int]: _ = v } }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "type_assert_comma_ok_http_request_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nfunc Bad() { var x any; r, _ := x.(http.Request); _ = r }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "type_assert_ptr_http_request_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nfunc Bad(x any) *http.Request { r, _ := x.(*http.Request); return r }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "type_switch_http_request_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nfunc Bad(x any) { switch x.(type) { case http.Request: } }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "short_var_deref_copy_http_request_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nfunc Bad(req *http.Request) { r := *req; _ = r }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "zero_var_http_request_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nvar _ http.Request\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "type_assert_comma_ok_holdout_token_in_cmd",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad() { var x any; tok, _ := x.(engine.HoldoutUnlockToken); _ = tok }\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "type_assert_comma_ok_runconfig_in_cmd",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad() { var x any; cfg, _ := x.(engine.RunConfig); _ = cfg }\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "type_switch_runconfig_in_cmd",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad(x any) { switch x.(type) { case engine.RunConfig: } }\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "clear_causal_slice_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad(s []timeline.Causal[int]) { clear(s) }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "defined_causal_parenthesized_type_assert_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\ntype myCausal timeline.Causal[int]\nfunc Bad() myCausal { var x any; c, _ := x.((myCausal)); return c }\n",
 			wantRule: "causal_sealed",
 		},
 	}

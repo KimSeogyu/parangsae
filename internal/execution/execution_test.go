@@ -287,7 +287,11 @@ func validReceiptJSON(strategyName string) []byte {
     {"index": 3, "name": "Fragility", "passed": true},
     {"index": 4, "name": "Holdout", "passed": true}
   ],
-  "net_excess_ticks": 1250000000000,
+	"net_excess_ticks": 1250000000000,
+  "holdout": {
+    "evaluated": true,
+    "net_excess_ticks": 1250000000000
+  },
   "appendix": {
     "win_rate": 0.75,
     "annual_sharpe": 2.41,
@@ -345,7 +349,7 @@ func TestVerifyProvenReceiptBytesAndLiveSafetyFlags(t *testing.T) {
 		{"short_prereg", strings.Repeat("a1b2c3d4", 8), "abc123"},
 		{"empty_hyp", `"H-KR-TENDER-001"`, `"  "`},
 		{"zero_trials", `"cumulative_trials_m": 3`, `"cumulative_trials_m": 0`},
-		{"non_positive_excess", `"net_excess_ticks": 1250000000000`, `"net_excess_ticks": 0`},
+		{"non_positive_excess", `"net_excess_ticks": 1250000000000,`, `"net_excess_ticks": 0,`},
 	}
 	baseJSON := string(validReceiptJSON(strat))
 	for _, tc := range tamperCases {
@@ -383,6 +387,7 @@ func TestVerifyProvenReceiptBytesAndLiveSafetyFlags(t *testing.T) {
 			{Index: 4, Passed: true},
 		},
 		NetExcessTicks: 100,
+		Holdout:        &ReceiptHoldout{Evaluated: true, NetExcessTicks: 100},
 	}
 	forgedFlags := liveFlags
 	forgedFlags.Receipt = &forgedLiteral
@@ -614,9 +619,10 @@ func TestSubmitTimeoutUnknownHaltsRejectCrashAndResolveRetry(t *testing.T) {
 	port := &scriptedPort{
 		mode: ModeLive,
 		account: AccountState{
-			Cash:          initCash,
-			SettledT2Cash: initCash,
-			Positions:     map[string]fixed.Qty{},
+			Cash:             initCash,
+			SettledT2Cash:    initCash,
+			HasSettledT2Cash: true,
+			Positions:        map[string]fixed.Qty{},
 		},
 	}
 	walPath := filepath.Join(t.TempDir(), "live.wal.jsonl")
@@ -629,6 +635,8 @@ func TestSubmitTimeoutUnknownHaltsRejectCrashAndResolveRetry(t *testing.T) {
 		_ = wal.Close()
 		t.Fatal(err)
 	}
+	fakeClockUs := dt.KSTMarketOpenMicros() + 1_000_000
+	guard.SetClock(func() timeline.UtcMicros { return fakeClockUs })
 
 	baseReq := OrderRequest{
 		ClientOrderID: "cid-rej-1",
@@ -724,6 +732,7 @@ func TestSubmitTimeoutUnknownHaltsRejectCrashAndResolveRetry(t *testing.T) {
 		t.Fatalf("expected non-authoritative NotFound to stay Unknown+halted, got rep=%+v err=%v", qEarly, err)
 	}
 
+	fakeClockUs += 31 * 1_000_000
 	qAuth1, err := guard.ResolveUnknown(context.Background(), "cid-timeout-0", dt, true)
 	if err != nil || qAuth1.State != StatePendingNew || !guard.IsHalted() {
 		_ = wal.Close()
@@ -767,6 +776,7 @@ func TestSubmitTimeoutUnknownHaltsRejectCrashAndResolveRetry(t *testing.T) {
 		_ = wal.Close()
 		t.Fatalf("expected second timeout -> StateUnknown, got rep=%+v err=%v", toRep2, err)
 	}
+	fakeClockUs += 31 * 1_000_000
 	qAuth2, err := guard.ResolveUnknown(context.Background(), "cid-timeout-1", dt, true)
 	if err != nil || qAuth2.State != StateRejected {
 		_ = wal.Close()
@@ -843,9 +853,10 @@ func TestReconcileOpenOrdersT2CashReduceOnlyDailyLossAndCancelF5F9(t *testing.T)
 	port := &scriptedPort{
 		mode: ModePaper,
 		account: AccountState{
-			Cash:          cash8m,
-			SettledT2Cash: cash10m,
-			Positions:     map[string]fixed.Qty{"005930": qty20},
+			Cash:             cash8m,
+			SettledT2Cash:    cash10m,
+			HasSettledT2Cash: true,
+			Positions:        map[string]fixed.Qty{"005930": qty20},
 		},
 	}
 	walPath := filepath.Join(t.TempDir(), "exec.wal.jsonl")
@@ -858,6 +869,8 @@ func TestReconcileOpenOrdersT2CashReduceOnlyDailyLossAndCancelF5F9(t *testing.T)
 		_ = wal.Close()
 		t.Fatal(err)
 	}
+	fakeClock2Us := dt.KSTMarketOpenMicros() + 1_000_000
+	guard.SetClock(func() timeline.UtcMicros { return fakeClock2Us })
 
 	if err := guard.Reconcile(context.Background(), local, 0); err != nil {
 		_ = wal.Close()
@@ -1016,6 +1029,7 @@ func TestReconcileOpenOrdersT2CashReduceOnlyDailyLossAndCancelF5F9(t *testing.T)
 	}
 	if _, err := guard.Dispatch(context.Background(), local, OrderRequest{
 		ClientOrderID: "mkt-zero-ref",
+		ApprovalEpoch: guard.CurrentHaltEpoch(),
 		Symbol:        "005930",
 		Market:        instrument.MarketKRXKOSPI,
 		Side:          ledger.SideBuy,
@@ -1028,6 +1042,7 @@ func TestReconcileOpenOrdersT2CashReduceOnlyDailyLossAndCancelF5F9(t *testing.T)
 	offGridPx, _ := fixed.PriceFromInt(50_010)
 	if _, err := guard.Dispatch(context.Background(), local, OrderRequest{
 		ClientOrderID: "lmt-off-grid",
+		ApprovalEpoch: guard.CurrentHaltEpoch(),
 		Symbol:        "005930",
 		Market:        instrument.MarketKRXKOSPI,
 		Side:          ledger.SideBuy,
@@ -1042,6 +1057,7 @@ func TestReconcileOpenOrdersT2CashReduceOnlyDailyLossAndCancelF5F9(t *testing.T)
 	px100k, _ := fixed.PriceFromInt(100_000)
 	if _, err := guard.Dispatch(context.Background(), local, OrderRequest{
 		ClientOrderID: "exact-cap",
+		ApprovalEpoch: guard.CurrentHaltEpoch(),
 		Symbol:        "005930",
 		Market:        instrument.MarketKRXKOSPI,
 		Side:          ledger.SideBuy,
@@ -1055,6 +1071,7 @@ func TestReconcileOpenOrdersT2CashReduceOnlyDailyLossAndCancelF5F9(t *testing.T)
 	px150k, _ := fixed.PriceFromInt(150_000)
 	if _, err := guard.Dispatch(context.Background(), local, OrderRequest{
 		ClientOrderID: "over-cap-exceed",
+		ApprovalEpoch: guard.CurrentHaltEpoch(),
 		Symbol:        "005930",
 		Market:        instrument.MarketKRXKOSPI,
 		Side:          ledger.SideBuy,
@@ -1068,6 +1085,7 @@ func TestReconcileOpenOrdersT2CashReduceOnlyDailyLossAndCancelF5F9(t *testing.T)
 
 	if _, err := guard.Dispatch(context.Background(), local, OrderRequest{
 		ClientOrderID: "intent-dup-1",
+		ApprovalEpoch: guard.CurrentHaltEpoch(),
 		IntentID:      "intent-working",
 		Symbol:        "000660",
 		Market:        instrument.MarketKRXKOSPI,
@@ -1081,6 +1099,7 @@ func TestReconcileOpenOrdersT2CashReduceOnlyDailyLossAndCancelF5F9(t *testing.T)
 	}
 	if _, err := guard.Dispatch(context.Background(), local, OrderRequest{
 		ClientOrderID: "intent-dup-2",
+		ApprovalEpoch: guard.CurrentHaltEpoch(),
 		IntentID:      "intent-working",
 		Symbol:        "000660",
 		Market:        instrument.MarketKRXKOSPI,
@@ -1125,6 +1144,8 @@ func TestReconcileOpenOrdersT2CashReduceOnlyDailyLossAndCancelF5F9(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	fakeClock3Us := dtNext.KSTMarketOpenMicros() + 1_000_000
+	guard2.SetClock(func() timeline.UtcMicros { return fakeClock3Us })
 	if guard2.DailyLoss(dt).Ticks() != loss200k.Ticks() {
 		t.Fatalf("persisted daily loss=%d want %d", guard2.DailyLoss(dt).Ticks(), loss200k.Ticks())
 	}
@@ -1246,6 +1267,7 @@ func TestReconcileOpenOrdersT2CashReduceOnlyDailyLossAndCancelF5F9(t *testing.T)
 	port.queryFn = func(_ context.Context, _, _, _ string, _ timeline.Date) (OrderReport, error) {
 		return OrderReport{}, ErrOrderNotFound
 	}
+	fakeClock3Us += 31 * 1_000_000
 	if _, err := guard2.ResolveUnknown(context.Background(), "f9-unsent-0", dtNext, true); err != nil {
 		t.Fatal(err)
 	}
@@ -1325,5 +1347,856 @@ func TestStateReadersNeverBlockOnHungSubmitRPC(t *testing.T) {
 	}
 	if len(guard.Residuals()) != 1 {
 		t.Fatalf("expected 1 residual recorded on fill, got %d", len(guard.Residuals()))
+	}
+}
+
+type unattributedScriptedPort struct {
+	*scriptedPort
+	unattributedFn func(ctx context.Context, q UnattributedOrderQuery) (OrderReport, error)
+}
+
+func (p *unattributedScriptedPort) QueryUnattributedOrder(ctx context.Context, q UnattributedOrderQuery) (OrderReport, error) {
+	if p.unattributedFn != nil {
+		return p.unattributedFn(ctx, q)
+	}
+	return OrderReport{}, ErrOrderNotFound
+}
+
+func TestAstra01SyncWorkingOrdersAsyncFillsCancelAndSessionExpiry(t *testing.T) {
+	px50k, _ := fixed.PriceFromInt(50_000)
+	px51k, _ := fixed.PriceFromInt(51_000)
+	qty10, _ := fixed.QtyFromInt(10)
+	qty4, _ := fixed.QtyFromInt(4)
+	dt1 := timeline.MakeDate(2026, time.May, 6)
+	dt2 := timeline.MakeDate(2026, time.May, 7)
+	nowUs := dt1.KSTMarketOpenMicros() + 10*1_000_000
+
+	walPath := filepath.Join(t.TempDir(), "sync.wal.jsonl")
+	wal, err := OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = wal.Close() }()
+
+	port := &scriptedPort{mode: ModePaper}
+	guard, err := NewGuardedExecutor(port, LiveSafetyFlags{Mode: ModePaper}, wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard.SetClock(func() timeline.UtcMicros { return nowUs })
+
+	for _, cid := range []string{"sync-fill-1", "sync-cncl-2", "sync-exp-3"} {
+		_, err := guard.Dispatch(context.Background(), nil, OrderRequest{
+			ClientOrderID: cid,
+			IntentID:      "intent-" + cid,
+			Symbol:        "005930",
+			Market:        instrument.MarketKRXKOSPI,
+			Side:          ledger.SideBuy,
+			Type:          OrderLimit,
+			TIF:           TIFDay,
+			Qty:           qty10,
+			LimitPrice:    px50k,
+			ExpectedPrice: px50k,
+			Date:          dt1,
+		})
+		if err != nil {
+			t.Fatalf("Dispatch %s: %v", cid, err)
+		}
+	}
+
+	step := 0
+	port.queryFn = func(_ context.Context, cid, _, _ string, qDate timeline.Date) (OrderReport, error) {
+		if qDate != dt1 {
+			t.Errorf("expected query date %s from SentAtMicros, got %s", dt1.ISO(), qDate.ISO())
+		}
+		switch cid {
+		case "sync-fill-1":
+			if step == 0 {
+				return OrderReport{ClientOrderID: cid, BrokerOrgNo: "01234", BrokerOrderID: "ORD-" + cid, State: StatePartiallyFilled, FilledQty: qty4, AvgFillPrice: px50k}, nil
+			}
+			return OrderReport{ClientOrderID: cid, BrokerOrgNo: "01234", BrokerOrderID: "ORD-" + cid, State: StateFilled, FilledQty: qty10, AvgFillPrice: px51k}, nil
+		case "sync-cncl-2":
+			if step == 0 {
+				return OrderReport{ClientOrderID: cid, BrokerOrgNo: "01234", BrokerOrderID: "ORD-" + cid, State: StateAcked}, nil
+			}
+			return OrderReport{ClientOrderID: cid, BrokerOrgNo: "01234", BrokerOrderID: "ORD-" + cid, State: StateCanceled, FilledQty: qty4, AvgFillPrice: px50k}, nil
+		default:
+			if step == 0 {
+				return OrderReport{ClientOrderID: cid, BrokerOrgNo: "01234", BrokerOrderID: "ORD-" + cid, State: StateAcked}, nil
+			}
+			return OrderReport{}, ErrOrderNotFound
+		}
+	}
+
+	d1, err := guard.SyncWorkingOrders(context.Background(), dt1)
+	if err != nil {
+		t.Fatalf("SyncWorkingOrders step 0: %v", err)
+	}
+	if len(d1) != 1 || d1[0].ClientOrderID != "sync-fill-1" || d1[0].DeltaQty != qty4 || d1[0].CumFilledQty != qty4 || d1[0].State != StatePartiallyFilled {
+		t.Fatalf("unexpected step 0 deltas: %+v", d1)
+	}
+
+	step = 1
+	d2, err := guard.SyncWorkingOrders(context.Background(), dt2)
+	if err != nil {
+		t.Fatalf("SyncWorkingOrders step 1: %v", err)
+	}
+	if len(d2) != 2 {
+		t.Fatalf("expected 2 fill deltas on step 1, got %+v", d2)
+	}
+	if d2[0].ClientOrderID != "sync-cncl-2" || d2[0].DeltaQty != qty4 || d2[0].State != StateCanceled {
+		t.Fatalf("unexpected sync-cncl-2 delta: %+v", d2[0])
+	}
+	qty6, _ := fixed.QtyFromInt(6)
+	if d2[1].ClientOrderID != "sync-fill-1" || d2[1].DeltaQty != qty6 || d2[1].CumFilledQty != qty10 || d2[1].State != StateFilled {
+		t.Fatalf("unexpected sync-fill-1 delta: %+v", d2[1])
+	}
+	expOrd, ok := guard.Order("sync-exp-3")
+	if !ok || expOrd.State != StateExpired || guard.IsHalted() {
+		t.Fatalf("expected prior-day TIFDay ErrOrderNotFound to expire without halt, got ord=%+v halted=%v", expOrd, guard.IsHalted())
+	}
+}
+
+func TestAstra02CancelPartialFillWALAndRecordRaceFillM8(t *testing.T) {
+	px50k, _ := fixed.PriceFromInt(50_000)
+	qty10, _ := fixed.QtyFromInt(10)
+	qty4, _ := fixed.QtyFromInt(4)
+	qty6, _ := fixed.QtyFromInt(6)
+	dt := timeline.MakeDate(2026, time.May, 6)
+
+	walPath := filepath.Join(t.TempDir(), "cancel_m8.wal.jsonl")
+	wal, err := OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = wal.Close() }()
+
+	port := &scriptedPort{mode: ModePaper}
+	port.cancelFn = func(_ context.Context, req CancelRequest) (OrderReport, error) {
+		if req.Date.IsZero() {
+			t.Errorf("expected CancelRequest.Date populated, got zero")
+		}
+		return OrderReport{
+			ClientOrderID: req.ClientOrderID,
+			BrokerOrgNo:   req.BrokerOrgNo,
+			BrokerOrderID: req.BrokerOrderID,
+			State:         StateCanceled,
+			FilledQty:     qty4,
+			AvgFillPrice:  px50k,
+		}, nil
+	}
+	guard, err := NewGuardedExecutor(port, LiveSafetyFlags{Mode: ModePaper}, wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = guard.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "m8-att-0",
+		IntentID:      "intent-m8",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderLimit,
+		TIF:           TIFDay,
+		Qty:           qty10,
+		LimitPrice:    px50k,
+		ExpectedPrice: px50k,
+		Date:          dt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cRep, err := guard.CancelOrder(context.Background(), "m8-att-0")
+	if err != nil || cRep.State != StateCanceled || cRep.FilledQty != qty4 {
+		t.Fatalf("expected StateCanceled with FilledQty=4, got rep=%+v err=%v", cRep, err)
+	}
+	sawPostFill := false
+	for _, r := range wal.Records() {
+		if r.ClientOrderID == "m8-att-0" && r.Kind == "POST_FILL" && r.FillQtyTicks == qty4.Ticks() && r.PriceTicks == px50k.Ticks() {
+			sawPostFill = true
+		}
+	}
+	if !sawPostFill {
+		t.Fatalf("expected POST_FILL WAL record before CANCEL_CONFIRMED, records=%+v", wal.Records())
+	}
+
+	if _, err := guard.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "m8-att-1-over",
+		IntentID:      "intent-m8",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderLimit,
+		TIF:           TIFDay,
+		Qty:           qty10,
+		LimitPrice:    px50k,
+		ExpectedPrice: px50k,
+		Date:          dt,
+	}); !errors.Is(err, ErrIntentConflict) {
+		t.Fatalf("expected 4+10 > 10 intent overfill rejected with ErrIntentConflict, got %v", err)
+	}
+
+	rfDelta, err := guard.RecordRaceFill("m8-att-0", qty6, px50k)
+	if err != nil || rfDelta.DeltaQty.Ticks() != 2*fixed.Scale || rfDelta.CumFilledQty != qty6 || rfDelta.State != StateCanceled || guard.IsReconciled() {
+		t.Fatalf("expected RecordRaceFill delta=2 cum=6 reconciled=false, got delta=%+v err=%v reconciled=%v", rfDelta, err, guard.IsReconciled())
+	}
+	qty5, _ := fixed.QtyFromInt(5)
+	if _, err := guard.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "m8-att-1-after-race-over",
+		IntentID:      "intent-m8",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderLimit,
+		TIF:           TIFDay,
+		Qty:           qty5,
+		LimitPrice:    px50k,
+		ExpectedPrice: px50k,
+		Date:          dt,
+	}); !errors.Is(err, ErrIntentConflict) {
+		t.Fatalf("expected 6+5 > 10 after RecordRaceFill rejected with ErrIntentConflict, got %v", err)
+	}
+
+	port.cancelFn = func(_ context.Context, req CancelRequest) (OrderReport, error) {
+		return OrderReport{
+			ClientOrderID: req.ClientOrderID,
+			BrokerOrgNo:   req.BrokerOrgNo,
+			BrokerOrderID: req.BrokerOrderID,
+			State:         StateFilled,
+			FilledQty:     qty10,
+			AvgFillPrice:  px50k,
+		}, nil
+	}
+	if _, err := guard.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "m8-full-before-cancel",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderLimit,
+		TIF:           TIFDay,
+		Qty:           qty10,
+		LimitPrice:    px50k,
+		ExpectedPrice: px50k,
+		Date:          dt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fullCancelRep, err := guard.CancelOrder(context.Background(), "m8-full-before-cancel")
+	if err != nil || fullCancelRep.State != StateFilled || fullCancelRep.FilledQty != qty10 {
+		t.Fatalf("expected full fill before cancel -> StateFilled (10), got rep=%+v err=%v", fullCancelRep, err)
+	}
+}
+
+func TestAstra11ReduceOnlyUnsentPendingNewAndMaxOrderCap(t *testing.T) {
+	maxOrd, _ := fixed.NotionalFromInt(500_000)
+	px50k, _ := fixed.PriceFromInt(50_000)
+	px60k, _ := fixed.PriceFromInt(60_000)
+	qty10, _ := fixed.QtyFromInt(10)
+	cash1m, _ := fixed.CashFromInt(1_000_000)
+	dt := timeline.MakeDate(2026, time.May, 6)
+	nowUs := dt.KSTMarketOpenMicros() + 1_000_000
+
+	local := ledger.New(cash1m, ledger.AccountingFIFO)
+	local.Positions["005930"] = &ledger.Position{Symbol: "005930", Qty: qty10}
+
+	port := &scriptedPort{
+		mode: ModePaper,
+		account: AccountState{
+			Cash:             cash1m,
+			SettledT2Cash:    cash1m,
+			HasSettledT2Cash: true,
+			Positions:        map[string]fixed.Qty{"005930": qty10},
+		},
+	}
+	guard, err := NewGuardedExecutor(port, LiveSafetyFlags{
+		Mode:        ModePaper,
+		MaxOrderKRW: maxOrd,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard.SetClock(func() timeline.UtcMicros { return nowUs })
+
+	port.submitFn = func(_ context.Context, _ OrderRequest) (OrderReport, error) {
+		return OrderReport{}, context.DeadlineExceeded
+	}
+	_, _ = guard.Dispatch(context.Background(), local, OrderRequest{
+		ClientOrderID: "unsent-buy-0",
+		IntentID:      "buy-intent",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderMarket,
+		Qty:           qty10,
+		ExpectedPrice: px50k,
+		Date:          dt,
+	})
+	nowUs += 31 * 1_000_000
+	port.queryFn = func(_ context.Context, _, _, _ string, _ timeline.Date) (OrderReport, error) {
+		return OrderReport{}, ErrOrderNotFound
+	}
+	qBuy, err := guard.ResolveUnknown(context.Background(), "unsent-buy-0", dt, true)
+	if err != nil || qBuy.State != StatePendingNew {
+		t.Fatalf("ResolveUnknown buy: rep=%+v err=%v", qBuy, err)
+	}
+
+	_, _ = guard.Dispatch(context.Background(), local, OrderRequest{
+		ClientOrderID: "ro-exit-0",
+		IntentID:      "exit-intent",
+		ApprovalEpoch: guard.CurrentHaltEpoch(),
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideSell,
+		Type:          OrderMarket,
+		Qty:           qty10,
+		ExpectedPrice: px60k,
+		Date:          dt,
+		ReduceOnly:    true,
+	})
+	nowUs += 31 * 1_000_000
+	qExit, err := guard.ResolveUnknown(context.Background(), "ro-exit-0", dt, true)
+	if err != nil || qExit.State != StatePendingNew {
+		t.Fatalf("expected ReduceOnly exit above MaxOrderKRW and with unsent buy to reach PendingNew retry, got rep=%+v err=%v", qExit, err)
+	}
+
+	port.submitFn = nil
+	repFlatten, err := guard.Dispatch(context.Background(), local, OrderRequest{
+		ClientOrderID: "ro-exit-1",
+		IntentID:      "exit-intent",
+		ApprovalEpoch: guard.CurrentHaltEpoch(),
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideSell,
+		Type:          OrderMarket,
+		Qty:           qty10,
+		ExpectedPrice: px60k,
+		Date:          dt,
+		ReduceOnly:    true,
+	})
+	if err != nil || repFlatten.State != StateAcked {
+		t.Fatalf("expected ReduceOnly flatten retry (notional 600k > 500k cap) to succeed, got rep=%+v err=%v", repFlatten, err)
+	}
+}
+
+func TestAstra12ResolveUnknownUnattributedAndOperatorBind(t *testing.T) {
+	px50k, _ := fixed.PriceFromInt(50_000)
+	qty10, _ := fixed.QtyFromInt(10)
+	dt := timeline.MakeDate(2026, time.May, 6)
+
+	base := &scriptedPort{mode: ModePaper}
+	uPort := &unattributedScriptedPort{scriptedPort: base}
+	guard, err := NewGuardedExecutor(uPort, LiveSafetyFlags{Mode: ModePaper}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = guard.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "known-1",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderMarket,
+		Qty:           qty10,
+		ExpectedPrice: px50k,
+		Date:          dt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	base.submitFn = func(_ context.Context, _ OrderRequest) (OrderReport, error) {
+		return OrderReport{}, context.DeadlineExceeded
+	}
+	_, _ = guard.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "unattr-1",
+		ApprovalEpoch: guard.CurrentHaltEpoch(),
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderMarket,
+		Qty:           qty10,
+		ExpectedPrice: px50k,
+		Date:          dt,
+	})
+
+	uPort.unattributedFn = func(_ context.Context, q UnattributedOrderQuery) (OrderReport, error) {
+		if !q.ExcludeBrokerOrderIDs["ORD-known-1"] {
+			t.Errorf("expected ORD-known-1 in ExcludeBrokerOrderIDs, got %+v", q.ExcludeBrokerOrderIDs)
+		}
+		return OrderReport{}, fmt.Errorf("%w: 2 matches", ErrAmbiguousOrder)
+	}
+	if _, err := guard.ResolveUnknown(context.Background(), "unattr-1", dt, false); !errors.Is(err, ErrAmbiguousOrder) {
+		t.Fatalf("expected ErrAmbiguousOrder, got %v", err)
+	}
+	if err := guard.BindUnknownBrokerOrder("unattr-1", "91252", "ORD-known-1"); err == nil {
+		t.Fatal("expected binding already-bound BrokerOrderID to fail")
+	}
+	if err := guard.BindUnknownBrokerOrder("unattr-1", "91252", "ORD-manual-2"); err != nil {
+		t.Fatalf("expected manual BindUnknownBrokerOrder to succeed, got %v", err)
+	}
+	base.queryFn = func(_ context.Context, cid, orgNo, ordID string, _ timeline.Date) (OrderReport, error) {
+		if ordID != "ORD-manual-2" || orgNo != "91252" {
+			t.Fatalf("expected bound (91252, ORD-manual-2), got (%s, %s)", orgNo, ordID)
+		}
+		return OrderReport{ClientOrderID: cid, BrokerOrgNo: orgNo, BrokerOrderID: ordID, State: StateFilled, FilledQty: qty10, AvgFillPrice: px50k}, nil
+	}
+	rep, err := guard.ResolveUnknown(context.Background(), "unattr-1", dt, false)
+	if err != nil || rep.State != StateFilled || rep.BrokerOrderID != "ORD-manual-2" {
+		t.Fatalf("expected resolved StateFilled via bound BrokerOrderID, got rep=%+v err=%v", rep, err)
+	}
+}
+
+func TestAstra13ReconcileZeroAndNegativeSettledT2CashNoFallback(t *testing.T) {
+	cash10m, _ := fixed.CashFromInt(10_000_000)
+	cash0, _ := fixed.CashFromInt(0)
+	cashNeg15k, _ := fixed.CashFromInt(-15_000)
+
+	localZero := ledger.New(cash0, ledger.AccountingFIFO)
+	port := &scriptedPort{
+		mode: ModePaper,
+		account: AccountState{
+			Cash:             cash10m,
+			SettledT2Cash:    cash0,
+			HasSettledT2Cash: true,
+		},
+	}
+	guard, err := NewGuardedExecutor(port, LiveSafetyFlags{Mode: ModePaper}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := guard.Reconcile(context.Background(), localZero, 0); err != nil {
+		t.Fatalf("expected SettledT2Cash=0 (with D+0 Cash=10M) to match local.Cash=0 without fallback, got %v", err)
+	}
+
+	port.account.SettledT2Cash = cashNeg15k
+	local10m := ledger.New(cash10m, ledger.AccountingFIFO)
+	if err := guard.Reconcile(context.Background(), local10m, 0); !errors.Is(err, ErrReconcileMismatch) {
+		t.Fatalf("expected SettledT2Cash=-15000 vs local=10M to fail mismatch, got %v", err)
+	}
+}
+
+func TestAstra14OperatorResetRequiresFreshReconcileAndUniformPaperApprovalEpoch(t *testing.T) {
+	dt := timeline.MakeDate(2026, time.May, 6)
+	px50k, _ := fixed.PriceFromInt(50_000)
+	qty10, _ := fixed.QtyFromInt(10)
+	cash10m, _ := fixed.CashFromInt(10_000_000)
+
+	walPath := filepath.Join(t.TempDir(), "torn_paper.wal.jsonl")
+	if err := os.WriteFile(walPath, []byte(`{"kind":"HALT"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tornWAL, err := OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tornWAL.Close() }()
+
+	local := ledger.New(cash10m, ledger.AccountingFIFO)
+	port := &scriptedPort{
+		mode: ModePaper,
+		account: AccountState{
+			Cash:             cash10m,
+			SettledT2Cash:    cash10m,
+			HasSettledT2Cash: true,
+			Positions:        map[string]fixed.Qty{"005930": qty10},
+		},
+	}
+	guard, err := NewGuardedExecutor(port, LiveSafetyFlags{Mode: ModePaper}, tornWAL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := guard.OperatorReset(dt); !errors.Is(err, ErrNotReconciled) {
+		t.Fatalf("expected startup-halted OperatorReset without Reconcile to fail with ErrNotReconciled, got %v", err)
+	}
+
+	port.account.Positions = nil
+	if err := guard.Reconcile(context.Background(), local, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := guard.OperatorReset(dt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := guard.Dispatch(context.Background(), local, OrderRequest{
+		ClientOrderID: "paper-stale-ep0",
+		ApprovalEpoch: 0,
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderMarket,
+		Qty:           qty10,
+		ExpectedPrice: px50k,
+		Date:          dt,
+	}); !errors.Is(err, ErrStaleApprovalEpoch) {
+		t.Fatalf("expected ModePaper ApprovalEpoch=0 at haltEpoch=%d to fail with ErrStaleApprovalEpoch, got %v", guard.CurrentHaltEpoch(), err)
+	}
+
+	port.submitFn = func(_ context.Context, _ OrderRequest) (OrderReport, error) {
+		return OrderReport{}, context.DeadlineExceeded
+	}
+	_, _ = guard.Dispatch(context.Background(), local, OrderRequest{
+		ClientOrderID: "paper-timeout-after-reset",
+		ApprovalEpoch: guard.CurrentHaltEpoch(),
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderMarket,
+		Qty:           qty10,
+		ExpectedPrice: px50k,
+		Date:          dt,
+	})
+	port.queryFn = func(_ context.Context, cid, _, _ string, _ timeline.Date) (OrderReport, error) {
+		return OrderReport{ClientOrderID: cid, BrokerOrgNo: "01234", BrokerOrderID: "ORD-1", State: StateFilled, FilledQty: qty10, AvgFillPrice: px50k}, nil
+	}
+	if _, err := guard.ResolveUnknown(context.Background(), "paper-timeout-after-reset", dt, false); err != nil {
+		t.Fatal(err)
+	}
+	port.account.Positions = map[string]fixed.Qty{"005930": qty10}
+	if err := guard.OperatorReset(dt); !errors.Is(err, ErrNotReconciled) {
+		t.Fatalf("expected post-ResolveUnknown OperatorReset without fresh Reconcile to fail with ErrNotReconciled, got %v", err)
+	}
+}
+
+func TestAstra15ResolveUnknownEnforcesSentAtMicrosAuthorityBound(t *testing.T) {
+	dt := timeline.MakeDate(2026, time.May, 6)
+	px50k, _ := fixed.PriceFromInt(50_000)
+	qty10, _ := fixed.QtyFromInt(10)
+	nowUs := dt.KSTMarketOpenMicros() + 1_000_000
+
+	port := &scriptedPort{
+		mode: ModePaper,
+		submitFn: func(_ context.Context, _ OrderRequest) (OrderReport, error) {
+			return OrderReport{}, context.DeadlineExceeded
+		},
+		queryFn: func(_ context.Context, _, _, _ string, _ timeline.Date) (OrderReport, error) {
+			return OrderReport{}, ErrOrderNotFound
+		},
+	}
+	guard, err := NewGuardedExecutor(port, LiveSafetyFlags{Mode: ModePaper}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard.SetClock(func() timeline.UtcMicros { return nowUs })
+
+	_, _ = guard.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "bound-cid-0",
+		IntentID:      "bound-intent",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderMarket,
+		Qty:           qty10,
+		ExpectedPrice: px50k,
+		Date:          dt,
+	})
+
+	rep0, err := guard.ResolveUnknown(context.Background(), "bound-cid-0", dt, true)
+	if err != nil || rep0.State != StateUnknown {
+		t.Fatalf("expected 0us ResolveUnknown(..., true) to stay StateUnknown, got rep=%+v err=%v", rep0, err)
+	}
+
+	nowUs += timeline.UtcMicros(DefaultNotFoundAuthorityBound.Microseconds())
+	repExact, err := guard.ResolveUnknown(context.Background(), "bound-cid-0", dt, true)
+	if err != nil || repExact.State != StateUnknown {
+		t.Fatalf("expected exact 30s boundary to stay StateUnknown, got rep=%+v err=%v", repExact, err)
+	}
+
+	nowUs++
+	repAfter, err := guard.ResolveUnknown(context.Background(), "bound-cid-0", dt, true)
+	if err != nil || repAfter.State != StatePendingNew {
+		t.Fatalf("expected >30s ResolveUnknown(..., true) to transition to StatePendingNew, got rep=%+v err=%v", repAfter, err)
+	}
+}
+
+func TestAstra29ReplayWALQueryNotFoundFieldResetAndStrictReceiptHoldoutDupKeys(t *testing.T) {
+	strat := "kr_tender_exchange_v1"
+	forgedDup := []byte(fmt.Sprintf(`{
+		"status": "REFUTED",
+		"strategy_name": %q,
+		"hypothesis_id": "H-1",
+		"prereg_sha256": %q,
+		"cumulative_trials_m": 1,
+		"propositions": [
+			{"index": 1, "passed": true},
+			{"index": 2, "passed": true},
+			{"index": 3, "passed": true},
+			{"index": 4, "passed": true}
+		],
+		"net_excess_ticks": 100,
+		"holdout": {"evaluated": true, "net_excess_ticks": 100},
+		"STATUS": "PROVEN_VALID"
+	}`, strat, strings.Repeat("a", 64)))
+	if _, err := VerifyProvenReceiptBytes(forgedDup, strat); !errors.Is(err, ErrInvalidReceipt) {
+		t.Fatalf("expected case-folded duplicate key STATUS to fail with ErrInvalidReceipt, got %v", err)
+	}
+
+	failedHoldout := []byte(fmt.Sprintf(`{
+		"status": "PROVEN_VALID",
+		"strategy_name": %q,
+		"hypothesis_id": "H-1",
+		"prereg_sha256": %q,
+		"cumulative_trials_m": 1,
+		"propositions": [
+			{"index": 1, "passed": true},
+			{"index": 2, "passed": true},
+			{"index": 3, "passed": true},
+			{"index": 4, "passed": true}
+		],
+		"net_excess_ticks": 100,
+		"holdout": {"evaluated": false, "net_excess_ticks": -500}
+	}`, strat, strings.Repeat("a", 64)))
+	if _, err := VerifyProvenReceiptBytes(failedHoldout, strat); !errors.Is(err, ErrInvalidReceipt) {
+		t.Fatalf("expected unevaluated/negative holdout receipt to fail with ErrInvalidReceipt, got %v", err)
+	}
+
+	dt := timeline.MakeDate(2026, time.May, 6)
+	px50k, _ := fixed.PriceFromInt(50_000)
+	qty10, _ := fixed.QtyFromInt(10)
+	nowUs := dt.KSTMarketOpenMicros() + 1_000_000
+	walPath := filepath.Join(t.TempDir(), "replay_reset.wal.jsonl")
+	w1, err := OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := &scriptedPort{mode: ModePaper}
+	g1, err := NewGuardedExecutor(port, LiveSafetyFlags{Mode: ModePaper}, w1)
+	if err != nil {
+		_ = w1.Close()
+		t.Fatal(err)
+	}
+	g1.SetClock(func() timeline.UtcMicros { return nowUs })
+	_, err = g1.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "reset-cid-0",
+		IntentID:      "reset-intent",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderMarket,
+		TIF:           TIFDay,
+		Qty:           qty10,
+		ExpectedPrice: px50k,
+		Date:          dt,
+	})
+	if err != nil {
+		_ = w1.Close()
+		t.Fatal(err)
+	}
+	port.cancelFn = func(_ context.Context, _ CancelRequest) (OrderReport, error) {
+		return OrderReport{}, context.DeadlineExceeded
+	}
+	_, _ = g1.CancelOrder(context.Background(), "reset-cid-0")
+	nowUs += 31 * 1_000_000
+	port.queryFn = func(_ context.Context, _, _, _ string, _ timeline.Date) (OrderReport, error) {
+		return OrderReport{}, ErrOrderNotFound
+	}
+	if _, err := g1.ResolveUnknown(context.Background(), "reset-cid-0", dt, true); err != nil {
+		_ = w1.Close()
+		t.Fatal(err)
+	}
+	before, _ := g1.Order("reset-cid-0")
+	_ = w1.Close()
+
+	w2, err := OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w2.Close() }()
+	g2, err := NewGuardedExecutor(port, LiveSafetyFlags{Mode: ModePaper}, w2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, _ := g2.Order("reset-cid-0")
+	if before != after {
+		t.Fatalf("replayWALStartup mismatch after QueryNotFound:\nbefore=%+v\nafter =%+v", before, after)
+	}
+}
+
+func TestAstraR201MultiSliceMarginalDeltaAndWALReplay(t *testing.T) {
+	dt := timeline.MakeDate(2026, time.May, 6)
+	px10k, _ := fixed.PriceFromInt(10_000)
+	px16k, _ := fixed.PriceFromInt(16_000)
+	px20k, _ := fixed.PriceFromInt(20_000)
+	qty4, _ := fixed.QtyFromInt(4)
+	qty6, _ := fixed.QtyFromInt(6)
+	qty10, _ := fixed.QtyFromInt(10)
+	nowUs := dt.KSTMarketOpenMicros() + 5*1_000_000
+
+	walPath := filepath.Join(t.TempDir(), "r201.wal.jsonl")
+	w1, err := OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := &scriptedPort{mode: ModePaper}
+	g1, err := NewGuardedExecutor(port, LiveSafetyFlags{Mode: ModePaper}, w1)
+	if err != nil {
+		_ = w1.Close()
+		t.Fatal(err)
+	}
+	g1.SetClock(func() timeline.UtcMicros { return nowUs })
+
+	if _, err := g1.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "slice-ord-1",
+		IntentID:      "slice-intent-1",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderMarket,
+		TIF:           TIFDay,
+		Qty:           qty10,
+		ExpectedPrice: px10k,
+		Date:          dt,
+	}); err != nil {
+		_ = w1.Close()
+		t.Fatal(err)
+	}
+
+	poll := 1
+	port.queryFn = func(_ context.Context, cid, orgNo, ordID string, _ timeline.Date) (OrderReport, error) {
+		if poll == 1 {
+			return OrderReport{
+				ClientOrderID: cid,
+				BrokerOrgNo:   orgNo,
+				BrokerOrderID: ordID,
+				State:         StatePartiallyFilled,
+				FilledQty:     qty4,
+				AvgFillPrice:  px10k,
+			}, nil
+		}
+		return OrderReport{
+			ClientOrderID: cid,
+			BrokerOrgNo:   orgNo,
+			BrokerOrderID: ordID,
+			State:         StateFilled,
+			FilledQty:     qty10,
+			AvgFillPrice:  px16k,
+		}, nil
+	}
+
+	d1, err := g1.SyncWorkingOrders(context.Background(), dt)
+	if err != nil {
+		_ = w1.Close()
+		t.Fatal(err)
+	}
+	if len(d1) != 1 || d1[0].DeltaQty != qty4 || d1[0].FillPrice != px10k || d1[0].DeltaNotional.Ticks() != 40_000*fixed.Scale {
+		_ = w1.Close()
+		t.Fatalf("poll 1 expected 4 @ 10,000 (40,000 KRW), got %+v", d1)
+	}
+	_ = w1.Close()
+
+	w2, err := OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w2.Close() }()
+	g2, err := NewGuardedExecutor(port, LiveSafetyFlags{Mode: ModePaper}, w2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g2.SetClock(func() timeline.UtcMicros { return nowUs + 1_000_000 })
+
+	replayed, ok := g2.Order("slice-ord-1")
+	if !ok || replayed.FilledNotional.Ticks() != 40_000*fixed.Scale || replayed.AvgFillPrice != px10k {
+		t.Fatalf("expected WAL replay to restore FilledNotional=40,000 AvgFillPrice=10,000, got %+v ok=%v", replayed, ok)
+	}
+
+	poll = 2
+	d2, err := g2.SyncWorkingOrders(context.Background(), dt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d2) != 1 || d2[0].DeltaQty != qty6 || d2[0].FillPrice != px20k || d2[0].DeltaNotional.Ticks() != 120_000*fixed.Scale {
+		t.Fatalf("ASTRA-R2-01: poll 2 after WAL replay expected marginal 6 @ 20,000 (120,000 KRW), got %+v", d2)
+	}
+	after2, _ := g2.Order("slice-ord-1")
+	if after2.FilledNotional.Ticks() != 160_000*fixed.Scale || after2.AvgFillPrice != px16k {
+		t.Fatalf("expected cumulative FilledNotional=160,000 AvgFillPrice=16,000, got %+v", after2)
+	}
+
+	qty1, _ := fixed.QtyFromInt(1)
+	qty2, _ := fixed.QtyFromInt(2)
+	qty3, _ := fixed.QtyFromInt(3)
+	px10003, _ := fixed.PriceFromInt(10_003)
+	px10005, _ := fixed.PriceFromInt(10_005)
+	notional10k, _ := fixed.NotionalFromInt(10_000)
+	notional30010, _ := fixed.NotionalFromInt(30_010)
+	port.cancelFn = func(_ context.Context, req CancelRequest) (OrderReport, error) {
+		return OrderReport{
+			ClientOrderID:   req.ClientOrderID,
+			BrokerOrgNo:     req.BrokerOrgNo,
+			BrokerOrderID:   req.BrokerOrderID,
+			State:           StateCanceled,
+			FilledQty:       qty1,
+			AvgFillPrice:    px10k,
+			CumFillNotional: notional10k,
+		}, nil
+	}
+	if _, err := g2.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "r201-cid-prime",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderLimit,
+		TIF:           TIFDay,
+		Qty:           qty3,
+		LimitPrice:    px20k,
+		ExpectedPrice: px20k,
+		Date:          dt,
+		ApprovalEpoch: g2.CurrentHaltEpoch(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cRep, err := g2.CancelOrder(context.Background(), "r201-cid-prime")
+	if err != nil || cRep.CumFillNotional != notional10k {
+		t.Fatalf("CancelOrder partial fill failed: rep=%+v err=%v", cRep, err)
+	}
+	raceDelta, err := g2.RecordRaceFillWithNotional("r201-cid-prime", qty3, px10003, notional30010)
+	if err != nil || raceDelta.DeltaQty != qty2 || raceDelta.FillPrice != px10005 || raceDelta.DeltaNotional.Ticks() != 20_010*fixed.Scale {
+		t.Fatalf("expected prime CumFillNotional=30,010 race delta 2 @ 10,005 (20,010 KRW), got %+v err=%v", raceDelta, err)
+	}
+
+	if _, err := g2.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "r201-cid-bad-notional",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderLimit,
+		TIF:           TIFDay,
+		Qty:           qty10,
+		LimitPrice:    px20k,
+		ExpectedPrice: px20k,
+		Date:          dt,
+		ApprovalEpoch: g2.CurrentHaltEpoch(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	badStep := 1
+	port.queryFn = func(_ context.Context, cid, orgNo, ordID string, _ timeline.Date) (OrderReport, error) {
+		if badStep == 1 {
+			n40k, _ := fixed.NotionalFromInt(40_000)
+			return OrderReport{
+				ClientOrderID:   cid,
+				BrokerOrgNo:     orgNo,
+				BrokerOrderID:   ordID,
+				State:           StatePartiallyFilled,
+				FilledQty:       qty4,
+				AvgFillPrice:    px10k,
+				CumFillNotional: n40k,
+			}, nil
+		}
+		n35k, _ := fixed.NotionalFromInt(35_000)
+		return OrderReport{
+			ClientOrderID:   cid,
+			BrokerOrgNo:     orgNo,
+			BrokerOrderID:   ordID,
+			State:           StatePartiallyFilled,
+			FilledQty:       qty6,
+			AvgFillPrice:    px10k,
+			CumFillNotional: n35k,
+		}, nil
+	}
+	if _, err := g2.SyncWorkingOrders(context.Background(), dt); err != nil {
+		t.Fatal(err)
+	}
+	badStep = 2
+	if _, err := g2.SyncWorkingOrders(context.Background(), dt); !errors.Is(err, ErrPayloadInvalid) || !g2.IsHalted() {
+		t.Fatalf("expected decreasing venue CumFillNotional to fail closed with ErrPayloadInvalid + HALT, got err=%v halted=%v", err, g2.IsHalted())
 	}
 }

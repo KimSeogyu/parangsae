@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"errors"
+	"math"
 	"math/rand"
 	"strings"
 	"testing"
@@ -598,5 +599,157 @@ func TestVerifyConservationInvariantsAndDeterministicSymbolOrder(t *testing.T) {
 	avgLed.Positions["005930"].Lots = []TaxLot{{Qty: q10, CostPrice: p10k, CostBasisTicks: 100_000 * fixed.Scale, AcquiredDate: d1}}
 	if err := avgLed.VerifyConservation(map[string]fixed.Price{"000660": p10k, "005930": p10k}); !errors.Is(err, ErrConservationDrift) || !errors.Is(err, ErrLotMismatch) {
 		t.Fatalf("expected ErrConservationDrift on non-empty Lots in AccountingAvgCost, got %v", err)
+	}
+}
+
+func TestCorpSplitSaturatesInformationalLotCostPriceAndRejectsInvalidAccounting(t *testing.T) {
+	initCash, _ := fixed.CashFromInt(100_000_000)
+	l := New(initCash, AccountingFIFO)
+	avg := New(initCash, AccountingAvgCost)
+	d1 := timeline.MakeDate(2024, time.January, 2)
+	d2 := timeline.MakeDate(2024, time.February, 1)
+	d3 := timeline.MakeDate(2024, time.March, 4)
+	d4 := timeline.MakeDate(2024, time.March, 11)
+	zeroN, _ := fixed.NewNotional(0)
+
+	q1, _ := fixed.QtyFromInt(1)
+	p100k, _ := fixed.PriceFromInt(100_000)
+	q999k, _ := fixed.QtyFromInt(999_999)
+	p10, _ := fixed.PriceFromInt(10)
+
+	for _, led := range []*Ledger{l, avg} {
+		if err := led.ApplyFill(FillEvent{Date: d1, SettleDate: d1, Symbol: "005930", Side: SideBuy, Qty: q1, Price: p100k, Fee: zeroN, Tax: zeroN}); err != nil {
+			t.Fatal(err)
+		}
+		if err := led.ApplyFill(FillEvent{Date: d2, SettleDate: d2, Symbol: "005930", Side: SideBuy, Qty: q999k, Price: p10, Fee: zeroN, Tax: zeroN}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pPost, _ := fixed.PriceFromInt(10_100_000)
+	for _, led := range []*Ledger{l, avg} {
+		if err := led.ApplyCorpAction(CorpAction{Date: d3, Symbol: "005930", Kind: CorpSplit, Num: 1, Den: 1_000_000, CashPerShare: pPost}); err != nil {
+			t.Fatalf("expected 1:1,000,000 reverse split after DCA to succeed: %v", err)
+		}
+		if err := led.VerifyConservation(map[string]fixed.Price{"005930": pPost}); err != nil {
+			t.Fatalf("conservation failed after reverse split: %v", err)
+		}
+	}
+	if l.Positions["005930"].Lots[0].CostPrice.Ticks() != math.MaxInt64 {
+		t.Fatalf("expected saturated CostPrice MaxInt64, got %d", l.Positions["005930"].Lots[0].CostPrice.Ticks())
+	}
+	for _, led := range []*Ledger{l, avg} {
+		if err := led.ApplyFill(FillEvent{Date: d4, SettleDate: d4, Symbol: "005930", Side: SideSell, Qty: q1, Price: pPost, Fee: zeroN, Tax: zeroN}); err != nil {
+			t.Fatal(err)
+		}
+		if err := led.VerifyConservation(nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if l.Cash != avg.Cash || l.RealizedPnL != avg.RealizedPnL {
+		t.Fatalf("FIFO vs AvgCost terminal mismatch: cash %d vs %d, pnl %d vs %d", l.Cash.Ticks(), avg.Cash.Ticks(), l.RealizedPnL.Ticks(), avg.RealizedPnL.Ticks())
+	}
+
+	seqLed := New(initCash, AccountingFIFO)
+	if err := seqLed.ApplyFill(FillEvent{Date: d1, SettleDate: d1, Symbol: "000660", Side: SideBuy, Qty: q1, Price: p100k, Fee: zeroN, Tax: zeroN}); err != nil {
+		t.Fatal(err)
+	}
+	if err := seqLed.ApplyFill(FillEvent{Date: d2, SettleDate: d2, Symbol: "000660", Side: SideBuy, Qty: q999k, Price: p10, Fee: zeroN, Tax: zeroN}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := seqLed.ApplyCorpAction(CorpAction{Date: d3.AddDays(i), Symbol: "000660", Kind: CorpSplit, Num: 1, Den: 1_000, CashPerShare: pPost}); err != nil {
+			t.Fatalf("sequential 1:1000 split %d failed: %v", i, err)
+		}
+	}
+	if err := seqLed.VerifyConservation(map[string]fixed.Price{"000660": pPost}); err != nil {
+		t.Fatal(err)
+	}
+
+	if defLed := New(initCash, 0); defLed.Accounting != AccountingFIFO {
+		t.Fatalf("expected New(..., 0) to normalize to AccountingFIFO, got %d", defLed.Accounting)
+	}
+
+	badLed := New(initCash, LotAccounting(99))
+	if err := badLed.ApplyFill(FillEvent{Date: d1, SettleDate: d1, Symbol: "005930", Side: SideBuy, Qty: q1, Price: p10, Fee: zeroN, Tax: zeroN}); !errors.Is(err, ErrInvalidAccounting) {
+		t.Fatalf("expected ErrInvalidAccounting on buy fill, got %v", err)
+	}
+	if badLed.Cash != initCash || len(badLed.Positions) != 0 {
+		t.Fatalf("rejected invalid-accounting fill mutated ledger state")
+	}
+	if err := badLed.ApplyCorpAction(CorpAction{Date: d1, Symbol: "005930", Kind: CorpCashDividend, CashPerShare: p10}); !errors.Is(err, ErrInvalidAccounting) {
+		t.Fatalf("expected ErrInvalidAccounting on corp action, got %v", err)
+	}
+	if err := badLed.VerifyConservation(nil); !errors.Is(err, ErrConservationDrift) || !errors.Is(err, ErrInvalidAccounting) {
+		t.Fatalf("expected ErrConservationDrift+ErrInvalidAccounting on VerifyConservation, got %v", err)
+	}
+
+	mutLed := New(initCash, AccountingFIFO)
+	if err := mutLed.ApplyFill(FillEvent{Date: d1, SettleDate: d1, Symbol: "005930", Side: SideBuy, Qty: q1, Price: p10, Fee: zeroN, Tax: zeroN}); err != nil {
+		t.Fatal(err)
+	}
+	mutLed.Accounting = LotAccounting(77)
+	if err := mutLed.ApplyFill(FillEvent{Date: d2, SettleDate: d2, Symbol: "005930", Side: SideSell, Qty: q1, Price: p10, Fee: zeroN, Tax: zeroN}); !errors.Is(err, ErrInvalidAccounting) {
+		t.Fatalf("expected ErrInvalidAccounting on sell fill after invalid mode mutation, got %v", err)
+	}
+	if err := mutLed.ApplyCorpAction(CorpAction{Date: d2, Symbol: "005930", Kind: CorpSplit, Num: 2, Den: 1}); !errors.Is(err, ErrInvalidAccounting) {
+		t.Fatalf("expected ErrInvalidAccounting on split after invalid mode mutation, got %v", err)
+	}
+}
+
+func TestVerifyConservationBootstrappedNegativeSettledCashCoveredByPositions(t *testing.T) {
+	d1 := timeline.MakeDate(2026, time.May, 6)
+	dSettle := timeline.MakeDate(2026, time.May, 8)
+	px50k, _ := fixed.PriceFromInt(50_000)
+	qty200, _ := fixed.QtyFromInt(200)
+	basisTicks := int64(10_000_000) * fixed.Scale
+	negCash, _ := fixed.CashFromInt(-15_000)
+	initCash := fixed.NewCash(negCash.Ticks() + basisTicks)
+
+	led := &Ledger{
+		InitialCash: initCash,
+		Cash:        negCash,
+		Positions: map[string]*Position{
+			"005930": {
+				Symbol: "005930",
+				Qty:    qty200,
+				Lots: []TaxLot{
+					{
+						Qty:            qty200,
+						CostPrice:      px50k,
+						CostBasisTicks: basisTicks,
+						AcquiredDate:   d1,
+					},
+				},
+				CostBasisTicks: basisTicks,
+			},
+		},
+		Accounting: AccountingFIFO,
+	}
+	if err := led.VerifyConservation(map[string]fixed.Price{"005930": px50k}); err != nil {
+		t.Fatalf("expected bootstrapped -15,000 KRW T+2 settled cash covered by 10,000,000 KRW shares to pass VerifyConservation, got %v", err)
+	}
+	fee, _ := fixed.NotionalFromInt(2_000)
+	tax, _ := fixed.NotionalFromInt(20_000)
+	if err := led.ApplyFill(FillEvent{
+		Date:       d1,
+		SettleDate: dSettle,
+		Symbol:     "005930",
+		Side:       SideSell,
+		Qty:        qty200,
+		Price:      px50k,
+		Fee:        fee,
+		Tax:        tax,
+	}); err != nil {
+		t.Fatalf("ApplyFill sell failed: %v", err)
+	}
+	if err := led.VerifyConservation(nil); err != nil {
+		t.Fatalf("expected VerifyConservation to pass while T+2 sell receivable covers -15,000 KRW settled cash, got %v", err)
+	}
+	if err := led.SettlePending(dSettle); err != nil {
+		t.Fatal(err)
+	}
+	if err := led.VerifyConservation(nil); err != nil {
+		t.Fatalf("expected VerifyConservation to pass after T+2 settlement, got %v", err)
 	}
 }

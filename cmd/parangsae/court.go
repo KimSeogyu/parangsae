@@ -59,10 +59,27 @@ type tenderExchangeStrat struct {
 	targetExit     map[string]timeline.Date
 	pendingRcept   map[string]string
 	entryAvail     map[string]timeline.AvailableTs
+	cancelledAvail map[string]timeline.AvailableTs
+	entered        map[string]bool
 	filledRcepts   map[string]bool
 }
 
 func (s *tenderExchangeStrat) Name() string { return "kr_tender_exchange_v1" }
+
+func (s *tenderExchangeStrat) markSymbolActiveOffersFilled(sym string, active []pit.DisclosureRecord) {
+	if sym == "" {
+		return
+	}
+	if r := s.pendingRcept[sym]; r != "" {
+		s.filledRcepts[r] = true
+	}
+	for _, disc := range active {
+		doc, ok := disc.Payload.(tender.OfferDoc)
+		if ok && doc.StockCode == sym && doc.RceptNo != "" {
+			s.filledRcepts[doc.RceptNo] = true
+		}
+	}
+}
 
 func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
 	if s.targetExit == nil {
@@ -74,48 +91,64 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 	if s.entryAvail == nil {
 		s.entryAvail = make(map[string]timeline.AvailableTs)
 	}
+	if s.cancelledAvail == nil {
+		s.cancelledAvail = make(map[string]timeline.AvailableTs)
+	}
+	if s.entered == nil {
+		s.entered = make(map[string]bool)
+	}
 	if s.filledRcepts == nil {
 		s.filledRcepts = make(map[string]bool)
 	}
 
+	activeDisclosures := ctx.ActiveDisclosures()
 	heldSyms := ctx.HeldSymbols()
 	for _, sym := range heldSyms {
-		if r := s.pendingRcept[sym]; r != "" {
-			s.filledRcepts[r] = true
-		}
+		s.entered[sym] = true
+		s.markSymbolActiveOffersFilled(sym, activeDisclosures)
+	}
+	for sym := range s.entered {
+		s.markSymbolActiveOffersFilled(sym, activeDisclosures)
 	}
 	for sym := range s.targetExit {
 		if ctx.PositionQty(sym).IsZero() && !ctx.HasPendingOrder(sym) {
 			delete(s.targetExit, sym)
 			delete(s.pendingRcept, sym)
 			delete(s.entryAvail, sym)
+			delete(s.entered, sym)
 		}
 	}
 
-	activeDisclosures := ctx.ActiveDisclosures()
 	var cancelledHeld map[string]bool
-	if len(heldSyms) > 0 {
-		for _, disc := range activeDisclosures {
-			resDoc, ok := disc.Payload.(tender.ResultDoc)
-			if !ok || !resDoc.WasCancelled || resDoc.StockCode == "" {
-				continue
-			}
-			if ctx.PositionQty(resDoc.StockCode).IsZero() {
-				continue
-			}
-			entryAv := s.entryAvail[resDoc.StockCode]
-			matchesEntry := (disc.Supersedes != "" && disc.Supersedes == s.pendingRcept[resDoc.StockCode]) ||
-				entryAv.Micros() == 0 ||
-				disc.AvailableTs.Micros() >= entryAv.Micros()
-			if !matchesEntry {
-				continue
-			}
-			if cancelledHeld == nil {
-				cancelledHeld = make(map[string]bool)
-			}
-			cancelledHeld[resDoc.StockCode] = true
-			s.targetExit[resDoc.StockCode] = ctx.Date()
+	for _, disc := range activeDisclosures {
+		resDoc, ok := disc.Payload.(tender.ResultDoc)
+		if !ok || !resDoc.WasCancelled || resDoc.StockCode == "" {
+			continue
 		}
+		if prev := s.cancelledAvail[resDoc.StockCode]; disc.AvailableTs.Micros() > prev.Micros() {
+			s.cancelledAvail[resDoc.StockCode] = disc.AvailableTs
+		}
+		for _, ad := range activeDisclosures {
+			if od, isOffer := ad.Payload.(tender.OfferDoc); isOffer && od.StockCode == resDoc.StockCode && ad.AvailableTs.Micros() <= disc.AvailableTs.Micros() && od.RceptNo != "" {
+				s.filledRcepts[od.RceptNo] = true
+			}
+		}
+		if ctx.PositionQty(resDoc.StockCode).IsZero() {
+			continue
+		}
+		entryAv := s.entryAvail[resDoc.StockCode]
+		matchesEntry := (disc.Supersedes != "" && disc.Supersedes == s.pendingRcept[resDoc.StockCode]) ||
+			entryAv.Micros() == 0 ||
+			disc.AvailableTs.Micros() >= entryAv.Micros()
+		if !matchesEntry {
+			continue
+		}
+		if cancelledHeld == nil {
+			cancelledHeld = make(map[string]bool)
+		}
+		cancelledHeld[resDoc.StockCode] = true
+		s.targetExit[resDoc.StockCode] = ctx.Date()
+		s.markSymbolActiveOffersFilled(resDoc.StockCode, activeDisclosures)
 	}
 
 	var orders []execution.OrderRequest
@@ -129,6 +162,7 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 		if qty.IsZero() {
 			continue
 		}
+		s.markSymbolActiveOffersFilled(sym, activeDisclosures)
 		mkt := instrument.MarketKRXKOSPI
 		if bar, hasBar := ctx.LatestBar(sym); hasBar {
 			mkt = resolveBarMarket(bar)
@@ -145,10 +179,18 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 		})
 	}
 
+	today := ctx.Date()
 	remCashTicks := ctx.Cash().Ticks()
 	for _, disc := range activeDisclosures {
 		doc, ok := disc.Payload.(tender.OfferDoc)
 		if !ok || !doc.IsCash || doc.IsPreferred || doc.Condition != tender.ConditionUnconditionalFull {
+			continue
+		}
+		if doc.EndDate.IsZero() || !instrument.AddKRXTradingDays(doc.EndDate, -2).After(today) {
+			continue
+		}
+		if cancelAv := s.cancelledAvail[doc.StockCode]; cancelAv.Micros() > 0 && cancelAv.Micros() >= disc.AvailableTs.Micros() {
+			s.filledRcepts[doc.RceptNo] = true
 			continue
 		}
 		if s.filledRcepts[doc.RceptNo] {
@@ -175,8 +217,8 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 		remCashTicks -= reservedTicks
 
 		exitDt := instrument.AddKRXTradingDays(doc.EndDate, -3)
-		if exitDt.IsZero() || !exitDt.After(ctx.Date()) {
-			exitDt = instrument.AddKRXTradingDays(ctx.Date(), 5)
+		if !exitDt.After(today) {
+			exitDt = instrument.AddKRXTradingDays(doc.EndDate, -2)
 		}
 		s.targetExit[doc.StockCode] = exitDt
 		s.pendingRcept[doc.StockCode] = doc.RceptNo
@@ -189,7 +231,7 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 			Type:          execution.OrderMarket,
 			Qty:           qty,
 			ExpectedPrice: bar.RawClose,
-			Date:          ctx.Date(),
+			Date:          today,
 		})
 	}
 	return orders, nil
@@ -272,7 +314,7 @@ func (s *rightsExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 			continue
 		}
 		bar, hasBar := ctx.LatestBar(doc.StockCode)
-		if !hasBar || bar.RawClose.IsZero() {
+		if !hasBar || bar.Date != doc.ExRightsDate || bar.RawClose.IsZero() {
 			continue
 		}
 		qty, reservedTicks, ok := sizeFiveSlotEntry(remCashTicks, bar.RawClose)
@@ -314,8 +356,12 @@ func runCourt(args []string) int {
 		return 2
 	}
 
-	if *hypothesisID == "" || *preregPath == "" || *streamPath == "" {
+	if strings.TrimSpace(*hypothesisID) == "" || strings.TrimSpace(*preregPath) == "" || strings.TrimSpace(*streamPath) == "" {
 		logger.Error("required flags: --hypothesis, --prereg, --stream")
+		return 2
+	}
+	if strings.TrimSpace(*trialLogPath) == "" {
+		logger.Error("--trial-log must be non-empty")
 		return 2
 	}
 	if *unlockHoldout && strings.TrimSpace(*holdoutPath) == "" {

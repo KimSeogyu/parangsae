@@ -256,3 +256,94 @@ func TestNoFunctionEverReturnsNaNOrInf(t *testing.T) {
 		checkFinite("PSR", PSR(z, 0, 0, 3.0, 100))
 	}
 }
+
+func TestWipeoutDailyExcessReturnsPSRCliffScaleInvarianceAndNegativeMaxDD(t *testing.T) {
+	baseDate := timeline.MakeDate(2024, time.January, 2)
+	dates := make([]timeline.Date, 252)
+	eqTicks := make([]int64, 252)
+	dates[0] = baseDate
+	eqTicks[0] = 100_000_000 * fixed.Scale
+	for i := 1; i < 252; i++ {
+		dates[i] = baseDate.AddDays(i)
+		eqTicks[i] = 0
+	}
+	ex, ppy := DailyExcessReturns(dates, eqTicks, fixed.NewBps(350))
+	if len(ex) != 251 {
+		t.Fatalf("post-wipeout DailyExcessReturns len = %d, want 251", len(ex))
+	}
+	if sr := AnnualizedSharpe(ex, ppy); sr >= -0.5 {
+		t.Fatalf("post-wipeout AnnualizedSharpe = %v, want strongly negative (< -0.5)", sr)
+	}
+
+	leadDates := []timeline.Date{
+		baseDate,
+		baseDate.AddDays(1),
+		baseDate.AddDays(2),
+		baseDate.AddDays(3),
+		baseDate.AddDays(4),
+	}
+	leadEq := []int64{0, 0, 100 * fixed.Scale, 110 * fixed.Scale, 121 * fixed.Scale}
+	leadEx, _ := DailyExcessReturns(leadDates, leadEq, fixed.NewBps(0))
+	if len(leadEx) != 2 || math.Abs(leadEx[0]-0.10) > 1e-12 || math.Abs(leadEx[1]-0.10) > 1e-12 {
+		t.Fatalf("leading-zero DailyExcessReturns = %v, want [0.10, 0.10]", leadEx)
+	}
+
+	rBase := []float64{0.01, -0.02, 0.04, -0.01, 0.05, 0.02, -0.03, 0.06}
+	for _, factor := range []float64{1e80, 1e200} {
+		rScaled := make([]float64, len(rBase))
+		for i, v := range rBase {
+			rScaled[i] = v * factor
+		}
+		sk0, ku0 := SkewKurt(rBase)
+		skS, kuS := SkewKurt(rScaled)
+		if math.Abs(sk0-skS) > 1e-11 || math.Abs(ku0-kuS) > 1e-11 {
+			t.Fatalf("SkewKurt scale invariance violated at %g: (%v, %v) vs (%v, %v)", factor, sk0, ku0, skS, kuS)
+		}
+		sd0 := SampleStd(rBase)
+		sdS := SampleStd(rScaled)
+		if math.Abs(sdS/factor-sd0) > 1e-11*sd0 {
+			t.Fatalf("SampleStd scale invariance violated at %g: %v vs %v", factor, sdS/factor, sd0)
+		}
+		if math.Abs(AnnualizedSharpe(rScaled, 252)-AnnualizedSharpe(rBase, 252)) > 1e-11 {
+			t.Fatalf("AnnualizedSharpe scale invariance violated at %g", factor)
+		}
+	}
+
+	if got := PSR(2.0, 0.0, 1.0, 2.0, 100); got != 1.0 {
+		t.Fatalf("PSR zero-variance stationary point (srBar > bench) = %v, want 1.0", got)
+	}
+	if got := PSR(2.0, 2.0, 1.0, 2.0, 100); got != 0.5 {
+		t.Fatalf("PSR zero-variance stationary point (srBar == bench) = %v, want 0.5", got)
+	}
+	if got := PSR(2.0, 2.5, 1.0, 2.0, 100); got != 0.0 {
+		t.Fatalf("PSR zero-variance stationary point (srBar < bench) = %v, want 0.0", got)
+	}
+	if got := PSR(1.0, 0.0, 0.0, 0.5, 100); got != 0.0 {
+		t.Fatalf("PSR impossible Pearson moments (kurt < skew^2 + 1) = %v, want 0.0", got)
+	}
+
+	twoPtDelta := 4.0 / (2.0*math.Sqrt(3.0) - 1.0)
+	twoPt := []float64{1.0 + twoPtDelta, 1.0, 1.0, 1.0}
+	if dsr := DSR(twoPt, 1, 0); dsr != 1.0 {
+		t.Fatalf("DSR on valid two-point zero-variance stationary sample = %v, want 1.0", dsr)
+	}
+
+	for _, negCurve := range [][]float64{
+		{-10, -50, -100},
+		{0, -10},
+		{-5, 100, 90},
+	} {
+		if _, err := MaxDrawdown(negCurve); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for MaxDrawdown(%v), got %v", negCurve, err)
+		}
+	}
+	if dd, err := MaxDrawdown([]float64{0, 0, 0}); err != nil || dd != 0 {
+		t.Fatalf("MaxDrawdown([0,0,0]) = (%v, %v), want (0, nil)", dd, err)
+	}
+	if dd, err := MaxDrawdown([]float64{100, -25}); err != nil || dd != 1.0 {
+		t.Fatalf("MaxDrawdown([100, -25]) = (%v, %v), want (1.0, nil)", dd, err)
+	}
+	if dd, err := MaxDrawdown([]float64{1e308, -1e308}); err != nil || dd != 1.0 {
+		t.Fatalf("MaxDrawdown([1e308, -1e308]) = (%v, %v), want (1.0, nil)", dd, err)
+	}
+}

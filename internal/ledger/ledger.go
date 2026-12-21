@@ -3,6 +3,7 @@ package ledger
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"sort"
 
@@ -43,7 +44,12 @@ var (
 	ErrLotMismatch        = errors.New("ledger: FIFO tax lots out of sync with position quantity")
 	ErrConservationDrift  = errors.New("ledger: accounting conservation violated")
 	ErrInvalidAction      = errors.New("ledger: invalid corporate action")
+	ErrInvalidAccounting  = errors.New("ledger: invalid lot accounting mode")
 )
+
+func validAccounting(mode LotAccounting) bool {
+	return mode == AccountingFIFO || mode == AccountingAvgCost
+}
 
 type TaxLot struct {
 	Qty            fixed.Qty
@@ -236,6 +242,9 @@ func (l *Ledger) AccrueIdleCashInterest(annualRateBps fixed.Bps, days int64) err
 }
 
 func (l *Ledger) ApplyFill(ev FillEvent) error {
+	if !validAccounting(l.Accounting) {
+		return ErrInvalidAccounting
+	}
 	if ev.Side != SideBuy && ev.Side != SideSell {
 		return ErrInvalidSide
 	}
@@ -257,6 +266,9 @@ func (l *Ledger) ApplyFill(ev FillEvent) error {
 }
 
 func (l *Ledger) applyFillUnchecked(ev FillEvent) error {
+	if !validAccounting(l.Accounting) {
+		return ErrInvalidAccounting
+	}
 	notional, err := fixed.CalcNotional(ev.Price, ev.Qty)
 	if err != nil {
 		return err
@@ -392,7 +404,7 @@ func consumePositionLots(pos *Position, sellQty fixed.Qty, mode LotAccounting) (
 		return removedBasis, nil
 	}
 	if mode != AccountingFIFO {
-		return 0, ErrLotMismatch
+		return 0, ErrInvalidAccounting
 	}
 	if len(pos.Lots) == 0 {
 		return 0, ErrLotMismatch
@@ -480,6 +492,9 @@ func consumePositionLots(pos *Position, sellQty fixed.Qty, mode LotAccounting) (
 }
 
 func (l *Ledger) ApplyCorpAction(act CorpAction) error {
+	if !validAccounting(l.Accounting) {
+		return ErrInvalidAccounting
+	}
 	switch act.Kind {
 	case CorpCashDividend:
 		if act.Symbol == "" || act.CashPerShare.Ticks() <= 0 {
@@ -528,10 +543,16 @@ func (l *Ledger) ApplyCorpAction(act CorpAction) error {
 }
 
 func splitLotCostPrice(basisTicks, qtyTicks int64) (fixed.Price, error) {
+	if basisTicks < 0 {
+		return fixed.Price{}, fixed.ErrNegative
+	}
+	if qtyTicks <= 0 {
+		return fixed.Price{}, fixed.ErrDivByZero
+	}
 	cpBig := new(big.Int).Mul(big.NewInt(basisTicks), big.NewInt(fixed.Scale))
 	cpBig.Quo(cpBig, big.NewInt(qtyTicks))
 	if !cpBig.IsInt64() {
-		return fixed.Price{}, fixed.ErrOverflow
+		return fixed.NewPrice(math.MaxInt64)
 	}
 	return fixed.NewPrice(cpBig.Int64())
 }
@@ -563,6 +584,9 @@ func verifyFIFOLotsMatchPosition(pos *Position) error {
 }
 
 func (l *Ledger) applyRightsExerciseUnchecked(entPos *Position, act CorpAction) error {
+	if !validAccounting(l.Accounting) {
+		return ErrInvalidAccounting
+	}
 	newSharesTicks, err := fixed.MulDivFloor(entPos.Qty.Ticks(), act.Num, act.Den)
 	if err != nil {
 		return err
@@ -614,11 +638,7 @@ func (l *Ledger) applyRightsExerciseUnchecked(entPos *Position, act CorpAction) 
 		return err
 	}
 	if l.Accounting == AccountingFIFO {
-		lotPriceTicks, err := fixed.MulDivTrunc(addedBasis, fixed.Scale, newQty.Ticks())
-		if err != nil {
-			return err
-		}
-		lotPrice, err := fixed.NewPrice(lotPriceTicks)
+		lotPrice, err := splitLotCostPrice(addedBasis, newQty.Ticks())
 		if err != nil {
 			return err
 		}
@@ -639,6 +659,9 @@ func (l *Ledger) applyRightsExerciseUnchecked(entPos *Position, act CorpAction) 
 }
 
 func (l *Ledger) applyCorpActionUnchecked(pos *Position, act CorpAction) error {
+	if !validAccounting(l.Accounting) {
+		return ErrInvalidAccounting
+	}
 	switch act.Kind {
 	case CorpCashDividend:
 		div, err := fixed.CalcNotionalFloor(act.CashPerShare, pos.Qty)
@@ -667,7 +690,7 @@ func (l *Ledger) applyCorpActionUnchecked(pos *Position, act CorpAction) error {
 				return err
 			}
 		} else if l.Accounting != AccountingAvgCost {
-			return ErrLotMismatch
+			return ErrInvalidAccounting
 		}
 		bigS := big.NewInt(fixed.Scale)
 		bigD := new(big.Int).Mul(bigS, big.NewInt(act.Den))
@@ -942,21 +965,32 @@ func (l *Ledger) Equity(marks map[string]fixed.Price) (fixed.Cash, error) {
 }
 
 func (l *Ledger) VerifyConservation(marks map[string]fixed.Price) error {
-	if l.Cash.Ticks() < 0 {
-		return fmt.Errorf("%w: negative settled cash %d", ErrConservationDrift, l.Cash.Ticks())
+	if !validAccounting(l.Accounting) {
+		return fmt.Errorf("%w: %w: %d", ErrConservationDrift, ErrInvalidAccounting, l.Accounting)
 	}
 	lhs := big.NewInt(l.Cash.Ticks())
+	committed := big.NewInt(l.Cash.Ticks())
 	for i, p := range l.Pending {
 		if p.Amount.Ticks() <= 0 {
 			return fmt.Errorf("%w: non-positive pending settlement[%d] %d", ErrConservationDrift, i, p.Amount.Ticks())
 		}
-		lhs.Add(lhs, big.NewInt(p.Amount.Ticks()))
+		amtBig := big.NewInt(p.Amount.Ticks())
+		lhs.Add(lhs, amtBig)
+		committed.Add(committed, amtBig)
 	}
 	syms := make([]string, 0, len(l.Positions))
 	for sym := range l.Positions {
 		syms = append(syms, sym)
 	}
 	sort.Strings(syms)
+	for _, sym := range syms {
+		if pos := l.Positions[sym]; pos != nil && pos.CostBasisTicks > 0 {
+			committed.Add(committed, big.NewInt(pos.CostBasisTicks))
+		}
+	}
+	if l.Cash.Ticks() < 0 && (l.InitialCash.Ticks() < 0 || committed.Sign() < 0) {
+		return fmt.Errorf("%w: negative settled cash %d", ErrConservationDrift, l.Cash.Ticks())
+	}
 	unrealized := big.NewInt(0)
 	for _, sym := range syms {
 		pos := l.Positions[sym]
@@ -987,7 +1021,7 @@ func (l *Ledger) VerifyConservation(marks map[string]fixed.Price) error {
 				return fmt.Errorf("%w: %w: FIFO lot sum mismatch for %s", ErrConservationDrift, ErrLotMismatch, sym)
 			}
 		} else {
-			return fmt.Errorf("%w: invalid lot accounting mode %d", ErrConservationDrift, l.Accounting)
+			return fmt.Errorf("%w: %w: %d", ErrConservationDrift, ErrInvalidAccounting, l.Accounting)
 		}
 		mark, ok := marks[sym]
 		if !ok {

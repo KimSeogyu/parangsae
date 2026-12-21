@@ -1,9 +1,13 @@
 package court
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"math"
 	"sort"
 	"strings"
@@ -12,6 +16,9 @@ import (
 
 	"parangsae/internal/engine"
 	"parangsae/internal/eval"
+	"parangsae/internal/event"
+	"parangsae/internal/event/rights"
+	"parangsae/internal/event/tender"
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
 	"parangsae/internal/forward"
@@ -33,6 +40,7 @@ var (
 	ErrMissingHoldoutStart = errors.New("court: HoldoutStart date required")
 	ErrNonFiniteMetric     = errors.New("court: non-finite float in verdict appendix")
 	ErrMissingTrialLog     = errors.New("court: TrialLogPath required to unlock holdout")
+	ErrMissingHypothesis   = errors.New("court: HypothesisID required when TrialLogPath is set")
 	ErrMissingStream       = errors.New("court: Stream required")
 	ErrMissingStrategy     = errors.New("court: StrategyFactory required")
 )
@@ -162,7 +170,13 @@ func firstOverlappingDisclosureRcept(s *timeline.Stream, seen map[string]bool) s
 	return ""
 }
 
-func prevalidateHoldout(req TrialRequest) holdoutPrecheck {
+func prevalidateHoldout(req TrialRequest, devStream *timeline.Stream) holdoutPrecheck {
+	if req.Config.HoldoutStart.IsZero() {
+		return holdoutPrecheck{
+			summary:        "HoldoutStart date required",
+			counterexample: "HoldoutStart is zero",
+		}
+	}
 	if strings.TrimSpace(req.PreregSHA256) == "" {
 		return holdoutPrecheck{
 			summary:        "missing preregistration sha256",
@@ -181,19 +195,28 @@ func prevalidateHoldout(req TrialRequest) holdoutPrecheck {
 			counterexample: "holdout_stream is nil",
 		}
 	}
-	cutoff := engine.HoldoutCutoff(req.Config.HoldoutStart)
-	firstAv, ok := req.HoldoutStream.FirstAvailable()
-	if !ok || firstAv.Micros() < cutoff.Micros() {
-		ce := "holdout stream has 0 facts"
-		if ok {
-			ce = fmt.Sprintf("first_available=%d < cutoff=%d (%s 00:00 KST)", firstAv.Micros(), cutoff.Micros(), req.Config.HoldoutStart.ISO())
-		}
+	lastAv, ok := req.HoldoutStream.LastAvailable()
+	if !ok || req.HoldoutStream.Len() == 0 {
 		return holdoutPrecheck{
 			summary:        "holdout stream empty or contains pre-holdout facts < HoldoutStart 00:00 KST",
-			counterexample: ce,
+			counterexample: "holdout stream has 0 facts",
 		}
 	}
-	devRcepts := collectDisclosureRcepts(req.Stream.FilterBefore(cutoff))
+	cur := req.HoldoutStream.Cursor()
+	endDT := timeline.NewDecisionTime(lastAv.Micros())
+	for {
+		cf, hasNext := cur.NextAt(endDT)
+		if !hasNext {
+			break
+		}
+		if valid, reason := engine.IsValidHoldoutFact(cf.Value(), req.Config.HoldoutStart); !valid {
+			return holdoutPrecheck{
+				summary:        "holdout stream empty or contains pre-holdout facts < HoldoutStart 00:00 KST",
+				counterexample: reason,
+			}
+		}
+	}
+	devRcepts := collectDisclosureRcepts(devStream)
 	if dup := firstOverlappingDisclosureRcept(req.HoldoutStream, devRcepts); dup != "" {
 		return holdoutPrecheck{
 			summary:        "holdout stream shares disclosure RceptNo with dev window",
@@ -201,6 +224,321 @@ func prevalidateHoldout(req TrialRequest) holdoutPrecheck {
 		}
 	}
 	return holdoutPrecheck{ok: true}
+}
+
+const streamDigestNotePrefix = "stream_sha256="
+
+func hashUint64(h hash.Hash, v uint64) {
+	var b [8]byte
+	binary.BigEndian.PutUint64(b[:], v)
+	_, _ = h.Write(b[:])
+}
+
+func hashInt64(h hash.Hash, v int64) {
+	hashUint64(h, uint64(v))
+}
+
+func hashBool(h hash.Hash, v bool) {
+	if v {
+		_, _ = h.Write([]byte{1})
+	} else {
+		_, _ = h.Write([]byte{0})
+	}
+}
+
+func hashStr(h hash.Hash, s string) {
+	hashUint64(h, uint64(len(s)))
+	_, _ = h.Write([]byte(s))
+}
+
+func hashFactPayload(h hash.Hash, payload any) {
+	switch p := payload.(type) {
+	case nil:
+		hashStr(h, "nil")
+	case pit.MarketBar:
+		hashStr(h, "bar")
+		hashStr(h, p.Date.ISO())
+		hashStr(h, p.Symbol)
+		hashInt64(h, int64(p.Market))
+		hashInt64(h, p.RawOpen.Ticks())
+		hashInt64(h, p.RawHigh.Ticks())
+		hashInt64(h, p.RawLow.Ticks())
+		hashInt64(h, p.RawClose.Ticks())
+		hashInt64(h, p.PrevClose.Ticks())
+		hashInt64(h, p.Volume.Ticks())
+		hashBool(h, p.IsHalted)
+		hashBool(h, p.IsDelisted)
+		hashBool(h, p.VerifiedRaw)
+	case ledger.CorpAction:
+		hashStr(h, "corp_action")
+		hashStr(h, p.Date.ISO())
+		hashStr(h, p.Symbol)
+		hashInt64(h, int64(p.Kind))
+		hashInt64(h, p.Num)
+		hashInt64(h, p.Den)
+		hashInt64(h, p.CashPerShare.Ticks())
+		hashStr(h, p.EntitlementSymbol)
+	case pit.DisclosureRecord:
+		hashStr(h, "disclosure_record")
+		hashStr(h, p.RceptNo)
+		hashStr(h, p.Supersedes)
+		hashStr(h, p.StockCode)
+		hashStr(h, p.ReportName)
+		hashInt64(h, int64(p.EventTs.Micros()))
+		hashInt64(h, int64(p.AvailableTs.Micros()))
+		hashFactPayload(h, p.Payload)
+	case event.ParsedDisclosure:
+		hashStr(h, "parsed_disclosure")
+		hashStr(h, string(p.Family))
+		hashStr(h, p.RceptNo)
+		hashStr(h, p.Supersedes)
+		hashStr(h, p.StockCode)
+		hashStr(h, p.ReportName)
+		hashStr(h, p.EventDate.ISO())
+		hashInt64(h, int64(p.AvailableTs.Micros()))
+		hashFactPayload(h, p.Detail)
+	case tender.OfferDoc:
+		hashStr(h, "tender_offer")
+		hashStr(h, p.RceptNo)
+		hashStr(h, p.RceptDate.ISO())
+		hashStr(h, p.StockCode)
+		hashStr(h, p.CorpName)
+		hashStr(h, p.ReportName)
+		hashBool(h, p.IsCash)
+		hashBool(h, p.IsShareSwap)
+		hashBool(h, p.IsPreferred)
+		hashInt64(h, p.OfferPrice.Ticks())
+		hashInt64(h, p.TargetShares.Ticks())
+		hashInt64(h, p.TargetPctBps.Int64())
+		hashStr(h, string(p.Condition))
+		hashStr(h, p.StartDate.ISO())
+		hashStr(h, p.EndDate.ISO())
+		hashStr(h, p.SettleDate.ISO())
+		hashBool(h, p.IsAmendment)
+	case tender.ResultDoc:
+		hashStr(h, "tender_result")
+		hashStr(h, p.RceptNo)
+		hashStr(h, p.RceptDate.ISO())
+		hashStr(h, p.StockCode)
+		hashStr(h, p.CorpName)
+		hashStr(h, p.ReportName)
+		hashInt64(h, p.OfferPrice.Ticks())
+		hashInt64(h, p.TargetShares.Ticks())
+		hashInt64(h, p.TenderedShares.Ticks())
+		hashInt64(h, p.BoughtShares.Ticks())
+		hashBool(h, p.WasCancelled)
+		hashBool(h, p.IsAmendment)
+	case rights.RightsOfferingDoc:
+		hashStr(h, "rights_offering")
+		hashStr(h, p.RceptNo)
+		hashStr(h, p.RceptDate.ISO())
+		hashStr(h, p.StockCode)
+		hashStr(h, p.CorpName)
+		hashStr(h, p.ReportName)
+		hashStr(h, string(p.Method))
+		hashInt64(h, p.NewShares.Ticks())
+		hashInt64(h, p.IssuePrice.Ticks())
+		hashStr(h, p.RecordDate.ISO())
+		hashStr(h, p.ExRightsDate.ISO())
+		hashInt64(h, p.AllotRatioTicks)
+		hashInt64(h, p.DiscountBps.Int64())
+		hashBool(h, p.IsPreferred)
+		hashBool(h, p.IsAmendment)
+		hashBool(h, p.IsWithdrawn)
+	case *pit.MarketBar:
+		if p == nil {
+			hashStr(h, "nil_bar")
+			return
+		}
+		hashFactPayload(h, *p)
+	case *ledger.CorpAction:
+		if p == nil {
+			hashStr(h, "nil_corp_action")
+			return
+		}
+		hashFactPayload(h, *p)
+	case *pit.DisclosureRecord:
+		if p == nil {
+			hashStr(h, "nil_disclosure_record")
+			return
+		}
+		hashFactPayload(h, *p)
+	case *event.ParsedDisclosure:
+		if p == nil {
+			hashStr(h, "nil_parsed_disclosure")
+			return
+		}
+		hashFactPayload(h, *p)
+	case *tender.OfferDoc:
+		if p == nil {
+			hashStr(h, "nil_tender_offer")
+			return
+		}
+		hashFactPayload(h, *p)
+	case *tender.ResultDoc:
+		if p == nil {
+			hashStr(h, "nil_tender_result")
+			return
+		}
+		hashFactPayload(h, *p)
+	case *rights.RightsOfferingDoc:
+		if p == nil {
+			hashStr(h, "nil_rights_offering")
+			return
+		}
+		hashFactPayload(h, *p)
+	case string:
+		hashStr(h, "string")
+		hashStr(h, p)
+	case []byte:
+		hashStr(h, "bytes")
+		hashUint64(h, uint64(len(p)))
+		_, _ = h.Write(p)
+	case int:
+		hashStr(h, "int")
+		hashInt64(h, int64(p))
+	case int64:
+		hashStr(h, "int64")
+		hashInt64(h, p)
+	case uint64:
+		hashStr(h, "uint64")
+		hashUint64(h, p)
+	case bool:
+		hashStr(h, "bool")
+		hashBool(h, p)
+	default:
+		hashStr(h, "other")
+		if b, err := json.Marshal(p); err == nil {
+			hashStr(h, string(b))
+		} else {
+			hashStr(h, fmt.Sprintf("%T:%v", p, p))
+		}
+	}
+}
+
+func canonicalStreamSHA256(s *timeline.Stream) string {
+	h := sha256.New()
+	hashStr(h, "parangsae:canonical_stream:v2")
+	if s == nil || s.Len() == 0 {
+		hashUint64(h, 0)
+		return hex.EncodeToString(h.Sum(nil))
+	}
+	hashUint64(h, uint64(s.Len()))
+	lastAv, ok := s.LastAvailable()
+	if !ok {
+		return hex.EncodeToString(h.Sum(nil))
+	}
+	cur := s.Cursor()
+	endDT := timeline.NewDecisionTime(lastAv.Micros())
+	for {
+		cf, hasNext := cur.NextAt(endDT)
+		if !hasNext {
+			break
+		}
+		f := cf.Value()
+		hashUint64(h, uint64(f.Kind))
+		hashStr(h, f.Symbol)
+		hashInt64(h, int64(f.TS.Event.Micros()))
+		hashInt64(h, int64(f.TS.Available.Micros()))
+		hashFactPayload(h, f.Payload)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func extractStreamDigestFromNotes(notes string) string {
+	for _, tok := range strings.Fields(notes) {
+		if len(tok) >= len(streamDigestNotePrefix) && strings.EqualFold(tok[:len(streamDigestNotePrefix)], streamDigestNotePrefix) {
+			v := strings.ToLower(strings.TrimSpace(tok[len(streamDigestNotePrefix):]))
+			if v != "" {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+func isHoldoutAlreadyUnlocked(existing []forward.TrialRecord, hyp, prereg, stratName, holdoutSHA, streamDigest string) bool {
+	hyp = strings.TrimSpace(hyp)
+	prereg = strings.TrimSpace(prereg)
+	stratName = strings.TrimSpace(stratName)
+	holdoutSHA = strings.ToLower(strings.TrimSpace(holdoutSHA))
+	streamDigest = strings.ToLower(strings.TrimSpace(streamDigest))
+	for _, r := range existing {
+		unlocked := r.HoldoutUnlocked || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(r.Status)), "HOLDOUT")
+		if !unlocked {
+			continue
+		}
+		sameHyp := hyp != "" && strings.EqualFold(strings.TrimSpace(r.HypothesisID), hyp)
+		samePrereg := prereg != "" && strings.EqualFold(strings.TrimSpace(r.PreregSHA256), prereg)
+		rStrat := strings.TrimSpace(r.StrategyName)
+		stratCompat := stratName == "" || rStrat == "" || strings.EqualFold(rStrat, stratName)
+		rHold := strings.ToLower(strings.TrimSpace(r.HoldoutSHA256))
+		rStream := strings.ToLower(strings.TrimSpace(r.HoldoutStreamSHA256))
+		rNoteStream := extractStreamDigestFromNotes(r.Notes)
+		if rStream == "" {
+			rStream = rNoteStream
+		}
+		sameHoldout := holdoutSHA != "" &&
+			(rHold == holdoutSHA || rStream == holdoutSHA || rNoteStream == holdoutSHA) &&
+			stratCompat
+		sameStream := streamDigest != "" &&
+			(rHold == streamDigest || rStream == streamDigest || rNoteStream == streamDigest) &&
+			stratCompat
+		if sameHyp || samePrereg || sameHoldout || sameStream {
+			return true
+		}
+	}
+	return false
+}
+
+func checkDevP4Preconditions(req TrialRequest, effectiveM int, devAppendix eval.AppendixStats, pre holdoutPrecheck) (Proposition, bool) {
+	prop := Proposition{
+		Index: 4,
+		Name:  "Unseen Proof (Prereg + Sealed Holdout)",
+	}
+	if req.Config.HoldoutStart.IsZero() {
+		prop.Summary = "HoldoutStart date required"
+		prop.Counterexample = "HoldoutStart is zero"
+		return prop, false
+	}
+	prereg := strings.TrimSpace(req.PreregSHA256)
+	hyp := strings.TrimSpace(req.HypothesisID)
+	if prereg == "" {
+		prop.Summary = "missing preregistration sha256"
+		prop.Counterexample = "prereg_sha256 is empty"
+		return prop, false
+	}
+	if hyp == "" {
+		prop.Summary = "missing hypothesis id"
+		prop.Counterexample = "hypothesis_id is empty"
+		return prop, false
+	}
+	if effectiveM < 1 {
+		prop.Summary = "trial counter M missing"
+		prop.Counterexample = fmt.Sprintf("M=%d < 1", effectiveM)
+		return prop, false
+	}
+	if req.MaxTrialsM < 0 {
+		prop.Summary = "invalid negative max_trials_m"
+		prop.Counterexample = fmt.Sprintf("max_trials_m=%d < 0", req.MaxTrialsM)
+		return prop, false
+	}
+	if req.MaxTrialsM > 0 && effectiveM > req.MaxTrialsM {
+		prop.Summary = "trial budget M exceeded prereg cap"
+		prop.Counterexample = fmt.Sprintf("M=%d > max_trials_m=%d", effectiveM, req.MaxTrialsM)
+		return prop, false
+	}
+	if req.UnlockHoldout && !pre.ok {
+		prop.Summary = pre.summary
+		prop.Counterexample = pre.counterexample
+		return prop, false
+	}
+	if devAppendix.DSR < MinDeflatedSharpeProb {
+		prop.Summary = fmt.Sprintf("deflated sharpe DSR=%.4f < %.2f at M=%d", devAppendix.DSR, MinDeflatedSharpeProb, effectiveM)
+		prop.Counterexample = fmt.Sprintf("DSR=%.4f below threshold %.2f", devAppendix.DSR, MinDeflatedSharpeProb)
+		return prop, false
+	}
+	return prop, true
 }
 
 func Judge(req TrialRequest) (Verdict, error) {
@@ -218,38 +556,79 @@ func Judge(req TrialRequest) (Verdict, error) {
 		return Verdict{}, ErrMissingStrategy
 	}
 
-	var pre holdoutPrecheck
-	if req.UnlockHoldout {
-		if strings.TrimSpace(req.TrialLogPath) == "" {
-			return Verdict{}, ErrMissingTrialLog
+	trialLogPath := strings.TrimSpace(req.TrialLogPath)
+	hyp := strings.TrimSpace(req.HypothesisID)
+	prereg := strings.TrimSpace(req.PreregSHA256)
+	if req.UnlockHoldout && trialLogPath == "" {
+		return Verdict{}, ErrMissingTrialLog
+	}
+	if trialLogPath != "" {
+		if hyp == "" {
+			return Verdict{}, ErrMissingHypothesis
 		}
-		pre = prevalidateHoldout(req)
+		if prereg == "" {
+			return Verdict{}, forward.ErrMissingPrereg
+		}
+	}
+	if err := req.Config.Costs.Validate(); err != nil {
+		return Verdict{}, err
+	}
+	if req.Config.FillDelayBars < 1 {
+		return Verdict{}, engine.ErrInvalidDelay
+	}
+
+	devStream := engine.FilterDevStream(req.Stream, req.Config.HoldoutStart)
+
+	var pre holdoutPrecheck
+	holdoutSHA := strings.TrimSpace(req.HoldoutSHA256)
+	var streamDigest string
+	if req.HoldoutStream != nil {
+		holdWin := req.HoldoutStream
+		if !req.Config.HoldoutStart.IsZero() {
+			holdWin = engine.FilterHoldoutStream(req.HoldoutStream, req.Config.HoldoutStart)
+		}
+		streamDigest = canonicalStreamSHA256(holdWin)
+	}
+	if req.UnlockHoldout {
+		if holdoutSHA == "" && streamDigest != "" {
+			holdoutSHA = streamDigest
+		}
+		req.HoldoutSHA256 = holdoutSHA
+		pre = prevalidateHoldout(req, devStream)
+	}
+
+	trialDate := strings.TrimSpace(req.Date)
+	if trialDate == "" {
+		trialDate = time.Now().UTC().Format("2006-01-02")
 	}
 
 	effectiveM := req.CumulativeTrialsM
-	if strings.TrimSpace(req.TrialLogPath) != "" && strings.TrimSpace(req.HypothesisID) != "" {
-		holdoutUnlocked := pre.ok && req.UnlockHoldout
-		statusLabel := "DEV"
-		if holdoutUnlocked {
-			statusLabel = "HOLDOUT_UNLOCKED"
-		}
-		trialDate := strings.TrimSpace(req.Date)
-		if trialDate == "" {
-			trialDate = time.Now().UTC().Format("2006-01-02")
-		}
-		m, err := forward.RecordTrial(strings.TrimSpace(req.TrialLogPath), forward.TrialRecord{
-			HypothesisID:    strings.TrimSpace(req.HypothesisID),
-			PreregSHA256:    strings.TrimSpace(req.PreregSHA256),
-			DataSHA256:      req.DataSHA256,
-			HoldoutSHA256:   req.HoldoutSHA256,
-			HoldoutUnlocked: holdoutUnlocked,
-			Status:          statusLabel,
-			Date:            trialDate,
-		})
+	if trialLogPath != "" {
+		existingTrials, err := forward.ReadTrials(trialLogPath)
 		if err != nil {
 			return Verdict{}, err
 		}
-		effectiveM = m
+		if req.UnlockHoldout {
+			if isHoldoutAlreadyUnlocked(existingTrials, hyp, prereg, baseStrat.Name(), holdoutSHA, streamDigest) {
+				return Verdict{}, forward.ErrHoldoutAlreadyUsed
+			}
+			effectiveM = len(existingTrials) + 1
+		} else {
+			m, err := forward.RecordTrial(trialLogPath, forward.TrialRecord{
+				HypothesisID:    hyp,
+				StrategyName:    baseStrat.Name(),
+				PreregSHA256:    prereg,
+				DataSHA256:      req.DataSHA256,
+				HoldoutSHA256:   holdoutSHA,
+				HoldoutUnlocked: false,
+				Status:          "DEV",
+				Date:            trialDate,
+			})
+			if err != nil {
+				return Verdict{}, err
+			}
+			effectiveM = m
+		}
 	}
 
 	v := Verdict{
@@ -261,20 +640,100 @@ func Judge(req TrialRequest) (Verdict, error) {
 	}
 
 	devCfg := req.Config
-	devCfg.AllowHoldout = false
-	devCfg.UnlockToken = nil
-	devCfg.HoldoutSession = nil
+	devCfg.SealHoldout()
+	devCfg.StopAfterDecision = timeline.DecisionTime{}
 
-	baseRes, err := engine.Run(req.Stream, baseStrat, devCfg)
+	baseRes, err := engine.Run(devStream, baseStrat, devCfg)
 	if err != nil {
+		if trialLogPath != "" && req.UnlockHoldout {
+			if m, recErr := forward.RecordTrial(trialLogPath, forward.TrialRecord{
+				HypothesisID:    hyp,
+				StrategyName:    baseStrat.Name(),
+				PreregSHA256:    prereg,
+				DataSHA256:      req.DataSHA256,
+				HoldoutSHA256:   req.HoldoutSHA256,
+				HoldoutUnlocked: false,
+				Status:          "DEV_REFUTED",
+				Date:            trialDate,
+			}); recErr == nil {
+				v.CumulativeTrialsM = m
+			}
+		}
 		return v, err
 	}
 
 	devAppendix := buildAppendix(*baseRes, devCfg.IdleCashRateBps, effectiveM)
-	p1 := judgeCausality(req.Stream, req.StrategyFactory, devCfg, baseRes)
+	p1 := judgeCausality(devStream, req.StrategyFactory, devCfg, baseRes)
 	p2 := judgeAccountingAndFills(baseRes)
-	p3, netExcess, rfEnd, finalEq := judgeRealEdgeAndFragility(req.Stream, req.StrategyFactory, devCfg, baseRes)
-	p4, holdMetrics := judgeUnseenProof(req, effectiveM, devAppendix, pre)
+	p3, netExcess, rfEnd, finalEq := judgeRealEdgeAndFragility(devStream, req.StrategyFactory, devCfg, baseRes)
+
+	var p4 Proposition
+	var holdMetrics *HoldoutMetrics
+	if req.UnlockHoldout && trialLogPath != "" {
+		preProp, preOK := checkDevP4Preconditions(req, effectiveM, devAppendix, pre)
+		devAllOK := p1.Passed && p2.Passed && p3.Passed && preOK && req.HoldoutStream != nil
+		if !devAllOK {
+			m, recErr := forward.RecordTrial(trialLogPath, forward.TrialRecord{
+				HypothesisID:    hyp,
+				StrategyName:    baseStrat.Name(),
+				PreregSHA256:    prereg,
+				DataSHA256:      req.DataSHA256,
+				HoldoutSHA256:   req.HoldoutSHA256,
+				HoldoutUnlocked: false,
+				Status:          "DEV_REFUTED",
+				Date:            trialDate,
+			})
+			if recErr != nil {
+				return Verdict{}, recErr
+			}
+			effectiveM = m
+			v.CumulativeTrialsM = m
+			devAppendix = buildAppendix(*baseRes, devCfg.IdleCashRateBps, effectiveM)
+			if !preOK {
+				p4 = preProp
+			} else if req.HoldoutStream == nil {
+				p4 = Proposition{
+					Index:          4,
+					Name:           "Unseen Proof (Prereg + Sealed Holdout)",
+					Summary:        "missing holdout stream",
+					Counterexample: "holdout_stream is nil",
+				}
+			} else {
+				p4 = Proposition{
+					Index:          4,
+					Name:           "Unseen Proof (Prereg + Sealed Holdout)",
+					Summary:        "holdout remained sealed because development propositions failed",
+					Counterexample: "dev refutation blocked holdout unlock",
+				}
+			}
+		} else {
+			var holdNotes string
+			if streamDigest != "" {
+				holdNotes = streamDigestNotePrefix + streamDigest
+			}
+			m, recErr := forward.RecordTrial(trialLogPath, forward.TrialRecord{
+				HypothesisID:        hyp,
+				StrategyName:        baseStrat.Name(),
+				PreregSHA256:        prereg,
+				DataSHA256:          req.DataSHA256,
+				HoldoutSHA256:       holdoutSHA,
+				HoldoutStreamSHA256: streamDigest,
+				HoldoutUnlocked:     true,
+				Status:              "HOLDOUT_UNLOCKED",
+				Date:                trialDate,
+				Notes:               holdNotes,
+			})
+			if recErr != nil {
+				return Verdict{}, recErr
+			}
+			effectiveM = m
+			v.CumulativeTrialsM = m
+			devAppendix = buildAppendix(*baseRes, devCfg.IdleCashRateBps, effectiveM)
+			p4, holdMetrics = judgeUnseenProof(req, effectiveM, devAppendix, pre)
+		}
+	} else {
+		p4, holdMetrics = judgeUnseenProof(req, effectiveM, devAppendix, pre)
+	}
 
 	v.Propositions = [4]Proposition{p1, p2, p3, p4}
 	v.NetExcessTicks = netExcess
@@ -290,14 +749,14 @@ func Judge(req TrialRequest) (Verdict, error) {
 }
 
 func activeWindowStream(stream *timeline.Stream, cfg engine.RunConfig) *timeline.Stream {
-	if cfg.AllowHoldout {
+	if cfg.HoldoutAuthorized() {
 		if !cfg.HoldoutStart.IsZero() {
-			return stream.FilterFrom(engine.HoldoutCutoff(cfg.HoldoutStart))
+			return engine.FilterHoldoutStream(stream, cfg.HoldoutStart)
 		}
 		return stream
 	}
 	if !cfg.HoldoutStart.IsZero() {
-		return stream.FilterBefore(engine.HoldoutCutoff(cfg.HoldoutStart))
+		return engine.FilterDevStream(stream, cfg.HoldoutStart)
 	}
 	return stream
 }
@@ -331,32 +790,77 @@ func causalityCutoffIndices(n int) []int {
 func mutateFutureFact(f timeline.Fact) timeline.Fact {
 	switch p := f.Payload.(type) {
 	case pit.MarketBar:
-		px999, _ := fixed.PriceFromInt(999_000)
-		px888, _ := fixed.PriceFromInt(888_000)
-		px777, _ := fixed.PriceFromInt(777_000)
-		vol1, _ := fixed.QtyFromInt(1)
-		p.RawOpen = px999
-		p.RawHigh = px999
-		p.RawLow = px999
-		p.RawClose = px999
-		p.PrevClose = px888
-		p.AdjClose = px777
-		p.Volume = vol1
+		mutOHLC, _ := fixed.PriceFromInt(1)
+		for cand := int64(1); cand <= 5; cand++ {
+			cp, _ := fixed.PriceFromInt(cand)
+			if cp != p.RawOpen && cp != p.RawHigh && cp != p.RawLow && cp != p.RawClose {
+				mutOHLC = cp
+				break
+			}
+		}
+		mutPrev, _ := fixed.PriceFromInt(1)
+		if p.PrevClose == mutPrev {
+			mutPrev, _ = fixed.PriceFromInt(2)
+		}
+		mutVol, _ := fixed.QtyFromInt(1)
+		if p.Volume == mutVol {
+			mutVol, _ = fixed.QtyFromInt(2)
+		}
+		p.RawOpen = mutOHLC
+		p.RawHigh = mutOHLC
+		p.RawLow = mutOHLC
+		p.RawClose = mutOHLC
+		p.PrevClose = mutPrev
+		p.Volume = mutVol
 		p.IsHalted = !p.IsHalted
 		p.IsDelisted = !p.IsDelisted
+		p.VerifiedRaw = !p.VerifiedRaw
 		f.Payload = p
 	case pit.DisclosureRecord:
-		p.ReportName = "MUTATED_FUTURE_DISCLOSURE"
+		if p.ReportName == "MUTATED_FUTURE_DISCLOSURE" {
+			p.ReportName = "MUTATED_FUTURE_DISCLOSURE_ALT"
+		} else {
+			p.ReportName = "MUTATED_FUTURE_DISCLOSURE"
+		}
 		p.Supersedes = ""
-		p.Payload = "MUTATED_PAYLOAD"
+		if pd, ok := p.Payload.(event.ParsedDisclosure); ok {
+			pd.ReportName = p.ReportName
+			pd.Supersedes = ""
+			if pd.Detail == "MUTATED_DETAIL" {
+				pd.Detail = "MUTATED_DETAIL_ALT"
+			} else {
+				pd.Detail = "MUTATED_DETAIL"
+			}
+			p.Payload = pd
+		} else if p.Payload == "MUTATED_PAYLOAD" {
+			p.Payload = "MUTATED_PAYLOAD_ALT"
+		} else {
+			p.Payload = "MUTATED_PAYLOAD"
+		}
+		f.Payload = p
+	case event.ParsedDisclosure:
+		if p.ReportName == "MUTATED_FUTURE_DISCLOSURE" {
+			p.ReportName = "MUTATED_FUTURE_DISCLOSURE_ALT"
+		} else {
+			p.ReportName = "MUTATED_FUTURE_DISCLOSURE"
+		}
+		p.Supersedes = ""
+		if p.Detail == "MUTATED_DETAIL" {
+			p.Detail = "MUTATED_DETAIL_ALT"
+		} else {
+			p.Detail = "MUTATED_DETAIL"
+		}
 		f.Payload = p
 	case ledger.CorpAction:
-		px555, _ := fixed.PriceFromInt(555_000)
+		divPx, _ := fixed.PriceFromInt(1)
+		if p.Kind == ledger.CorpCashDividend && p.CashPerShare == divPx {
+			divPx, _ = fixed.PriceFromInt(2)
+		}
 		if p.Symbol == "" {
 			p.Symbol = f.Symbol
 		}
 		p.Kind = ledger.CorpCashDividend
-		p.CashPerShare = px555
+		p.CashPerShare = divPx
 		p.Num = 1
 		p.Den = 1
 		p.EntitlementSymbol = ""
@@ -403,7 +907,9 @@ func judgeCausality(stream *timeline.Stream, factory func() engine.Strategy, cfg
 				outcomes[slot] = cutoffOutcome{cutoff: cut, mutErr: err}
 				return
 			}
-			mutRes, err := engine.Run(mutStream, st, cfg)
+			mutCfg := cfg
+			mutCfg.StopAfterDecision = cut
+			mutRes, err := engine.Run(mutStream, st, mutCfg)
 			outcomes[slot] = cutoffOutcome{cutoff: cut, runErr: err, mutRes: mutRes}
 		}(i, cutoff, strat)
 	}
@@ -769,15 +1275,30 @@ func judgeRealEdgeAndFragility(stream *timeline.Stream, factory func() engine.St
 		return prop, netExcess, rfEnd, finalEq
 	}
 
-	var maxEpisode int64
+	var maxSingleEpisode int64
+	bySymbol := make(map[string]int64, len(baseRes.TradePnLs))
 	for _, ep := range baseRes.TradePnLs {
-		if ep.NetPnL.Ticks() > maxEpisode {
-			maxEpisode = ep.NetPnL.Ticks()
+		if ep.NetPnL.Ticks() > maxSingleEpisode {
+			maxSingleEpisode = ep.NetPnL.Ticks()
+		}
+		sum, err := fixed.CheckedAdd(bySymbol[ep.Symbol], ep.NetPnL.Ticks())
+		if err != nil {
+			prop.Summary = "symbol PnL aggregation overflow"
+			prop.Counterexample = fmt.Sprintf("symbol=%s overflow: %v", ep.Symbol, err)
+			return prop, netExcess, rfEnd, finalEq
+		}
+		bySymbol[ep.Symbol] = sum
+	}
+	var maxSymbolNetPnL int64
+	for _, symSum := range bySymbol {
+		if symSum > maxSymbolNetPnL {
+			maxSymbolNetPnL = symSum
 		}
 	}
-	if len(baseRes.TradePnLs) < 2 || netExcess-maxEpisode <= 0 {
+	top1Ticks := max(maxSingleEpisode, maxSymbolNetPnL)
+	if len(baseRes.TradePnLs) < 2 || netExcess <= top1Ticks {
 		prop.Summary = "edge depends on single top-1 outlier episode"
-		prop.Counterexample = fmt.Sprintf("episodes=%d excess=%s top1=%s remaining=%s", len(baseRes.TradePnLs), fixed.FormatDecimal(netExcess), fixed.FormatDecimal(maxEpisode), fixed.FormatDecimal(netExcess-maxEpisode))
+		prop.Counterexample = fmt.Sprintf("episodes=%d symbols=%d excess=%s top1=%s remaining=%s", len(baseRes.TradePnLs), len(bySymbol), fixed.FormatDecimal(netExcess), fixed.FormatDecimal(top1Ticks), fixed.FormatDecimal(netExcess-top1Ticks))
 		return prop, netExcess, rfEnd, finalEq
 	}
 
@@ -786,48 +1307,18 @@ func judgeRealEdgeAndFragility(stream *timeline.Stream, factory func() engine.St
 		fixed.FormatDecimal(netExcess),
 		fixed.FormatDecimal(delayExcess),
 		fixed.FormatDecimal(costExcess),
-		fixed.FormatDecimal(netExcess-maxEpisode),
+		fixed.FormatDecimal(netExcess-top1Ticks),
 	)
 	return prop, netExcess, rfEnd, finalEq
 }
 
 func judgeUnseenProof(req TrialRequest, effectiveM int, devAppendix eval.AppendixStats, pre holdoutPrecheck) (Proposition, *HoldoutMetrics) {
-	prop := Proposition{
-		Index: 4,
-		Name:  "Unseen Proof (Prereg + Sealed Holdout)",
+	prop, ok := checkDevP4Preconditions(req, effectiveM, devAppendix, pre)
+	if !ok {
+		return prop, nil
 	}
 	prereg := strings.TrimSpace(req.PreregSHA256)
 	hyp := strings.TrimSpace(req.HypothesisID)
-	if prereg == "" {
-		prop.Summary = "missing preregistration sha256"
-		prop.Counterexample = "prereg_sha256 is empty"
-		return prop, nil
-	}
-	if hyp == "" {
-		prop.Summary = "missing hypothesis id"
-		prop.Counterexample = "hypothesis_id is empty"
-		return prop, nil
-	}
-	if effectiveM < 1 {
-		prop.Summary = "trial counter M missing"
-		prop.Counterexample = fmt.Sprintf("M=%d < 1", effectiveM)
-		return prop, nil
-	}
-	if req.MaxTrialsM > 0 && effectiveM > req.MaxTrialsM {
-		prop.Summary = "trial budget M exceeded prereg cap"
-		prop.Counterexample = fmt.Sprintf("M=%d > max_trials_m=%d", effectiveM, req.MaxTrialsM)
-		return prop, nil
-	}
-	if req.UnlockHoldout && !pre.ok {
-		prop.Summary = pre.summary
-		prop.Counterexample = pre.counterexample
-		return prop, nil
-	}
-	if devAppendix.DSR < MinDeflatedSharpeProb {
-		prop.Summary = fmt.Sprintf("deflated sharpe DSR=%.4f < %.2f at M=%d", devAppendix.DSR, MinDeflatedSharpeProb, effectiveM)
-		prop.Counterexample = fmt.Sprintf("DSR=%.4f below threshold %.2f", devAppendix.DSR, MinDeflatedSharpeProb)
-		return prop, nil
-	}
 	if !req.UnlockHoldout || req.HoldoutStream == nil {
 		prop.Summary = "dev-only check passed M-deflated DSR; holdout remains sealed"
 		prop.Counterexample = fmt.Sprintf("holdout sealed at M=%d (DSR=%.4f)", effectiveM, devAppendix.DSR)
@@ -850,9 +1341,8 @@ func judgeUnseenProof(req TrialRequest, effectiveM int, devAppendix eval.Appendi
 
 	holdCfg := req.Config
 	holdCfg.HoldoutStart = req.Config.HoldoutStart
-	holdCfg.AllowHoldout = true
-	holdCfg.UnlockToken = nil
-	holdCfg.HoldoutSession = sess
+	holdCfg.StopAfterDecision = timeline.DecisionTime{}
+	holdCfg.AuthorizeHoldout(sess)
 
 	holdRes, err := engine.Run(req.HoldoutStream, req.StrategyFactory(), holdCfg)
 	if err != nil {

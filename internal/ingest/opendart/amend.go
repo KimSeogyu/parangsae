@@ -23,54 +23,50 @@ type RawDisclosure struct {
 	TimeSource  string
 }
 
-func isValid14DigitRceptToken(cand string) bool {
-	if len(cand) != 14 {
-		return false
+var (
+	corpAffixes = []string{
+		"주식회사",
+		"(주)",
+		"（주）",
+		"㈜",
 	}
-	for i := 0; i < 14; i++ {
-		if cand[i] < '0' || cand[i] > '9' {
-			return false
+)
+
+func stripInlineSpaces(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for _, r := range s {
+		if r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '\u00a0' || r == '\u3000' {
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
+}
+
+func normalizeFilerName(raw string) string {
+	s := strings.ToLower(stripInlineSpaces(raw))
+	for s != "" {
+		changed := false
+		for _, affix := range corpAffixes {
+			if strings.HasPrefix(s, affix) {
+				s = strings.TrimPrefix(s, affix)
+				changed = true
+			}
+			if strings.HasSuffix(s, affix) {
+				s = strings.TrimSuffix(s, affix)
+				changed = true
+			}
+		}
+		if !changed {
+			break
 		}
 	}
-	dt, err := timeline.ParseDate(cand[:8])
-	if err != nil {
-		return false
-	}
-	return dt.Year() >= 1990 && dt.Year() <= 2100
+	return s
 }
 
 func ExtractParentRceptNo(plainText, selfRceptNo string) string {
-	selfValid := ValidateRceptNo(selfRceptNo) == nil
-	best := ""
-	for i := 0; i+14 <= len(plainText); i++ {
-		if plainText[i] < '0' || plainText[i] > '9' {
-			continue
-		}
-		if i > 0 && plainText[i-1] >= '0' && plainText[i-1] <= '9' {
-			continue
-		}
-		if i+14 < len(plainText) && plainText[i+14] >= '0' && plainText[i+14] <= '9' {
-			for i+1 < len(plainText) && plainText[i+1] >= '0' && plainText[i+1] <= '9' {
-				i++
-			}
-			continue
-		}
-		cand := plainText[i : i+14]
-		i += 13
-		if !isValid14DigitRceptToken(cand) {
-			continue
-		}
-		if cand == selfRceptNo {
-			continue
-		}
-		if selfValid && cand >= selfRceptNo {
-			continue
-		}
-		if cand > best {
-			best = cand
-		}
-	}
-	return best
+	return event.ExtractParentRceptNo(plainText, selfRceptNo)
 }
 
 type filingRole uint8
@@ -132,6 +128,23 @@ func classifyDisclosureFamilyAndRole(reportName, plainText string) (event.Family
 type chainGroupKey struct {
 	corp   string
 	family event.Family
+	filer  string
+}
+
+func makeChainGroupKey(item ListItem, fam event.Family) chainGroupKey {
+	corp := strings.TrimSpace(item.CorpCode)
+	if corp == "" {
+		corp = strings.TrimSpace(item.StockCode)
+	}
+	var filer string
+	if fam == event.FamilyTender {
+		filer = normalizeFilerName(item.FlrNm)
+	}
+	return chainGroupKey{
+		corp:   corp,
+		family: fam,
+		filer:  filer,
+	}
 }
 
 type chainHead struct {
@@ -175,12 +188,8 @@ func LinkAmendmentChains(items []RawDisclosure) ([]RawDisclosure, error) {
 		if i > 0 && work[i-1].disc.Item.RceptNo == rceptNo {
 			return nil, fmt.Errorf("opendart amend: duplicate rcept_no %s", rceptNo)
 		}
-		corp := strings.TrimSpace(work[i].disc.Item.CorpCode)
-		if corp == "" {
-			corp = strings.TrimSpace(work[i].disc.Item.StockCode)
-		}
 		fam, _ := classifyDisclosureFamilyAndRole(work[i].disc.Item.ReportNm, work[i].disc.PlainText)
-		ownerGroup[rceptNo] = chainGroupKey{corp: corp, family: fam}
+		ownerGroup[rceptNo] = makeChainGroupKey(work[i].disc.Item, fam)
 	}
 
 	heads := make(map[chainGroupKey]chainHead)
@@ -217,11 +226,8 @@ func LinkAmendmentChains(items []RawDisclosure) ([]RawDisclosure, error) {
 		}
 
 		fam, role := classifyDisclosureFamilyAndRole(d.Item.ReportNm, d.PlainText)
-		corp := strings.TrimSpace(d.Item.CorpCode)
-		if corp == "" {
-			corp = strings.TrimSpace(d.Item.StockCode)
-		}
-		gk := chainGroupKey{corp: corp, family: fam}
+		gk := makeChainGroupKey(d.Item, fam)
+		corp := gk.corp
 
 		if d.Supersedes != "" {
 			if err := ValidateRceptNo(d.Supersedes); err != nil {

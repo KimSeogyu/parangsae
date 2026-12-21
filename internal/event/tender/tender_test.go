@@ -389,3 +389,378 @@ III. 공개매수 조건
 		}
 	}
 }
+
+func TestAmendmentComparisonTableAndStandaloneAfterColumn(t *testing.T) {
+	p := Parser{}
+	fullAmended := `공개매수정정신고서
+정정신고(보고)
+최초 신고서 접수번호 : 20240913000011
+정정사항
+항목 | 정정전 | 정정후
+공개매수가격 | 1주당 660,000원 | 1주당 750,000원
+매수예정수량 | 보통주식 3,024,881주 | 보통주식 3,623,075주
+공개매수기간 | 2024-09-13 ~ 2024-10-04 | 2024-09-13 ~ 2024-10-14
+결제일 | 2024-10-08 | 2024-10-16
+
+I. 공개매수할 증권에 관한 사항
+1. 공개매수 조건
+공개매수가격 : 기명식 보통주식 1주당 750,000원
+공개매수대금의 지급방법 : 현금 지급
+매수예정수량 : 기명식 보통주식 3,623,075주 (발행주식총수의 17.50%)
+공개매수기간 : 2024-09-13 ~ 2024-10-14
+결제일 : 2024-10-16
+응모주식수 전부를 매수합니다.`
+
+	parsed, err := p.Parse("20241004000099", "20241004", "010130", "고려아연정정", "공개매수정정신고서", fullAmended)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Supersedes != "20240913000011" {
+		t.Fatalf("Supersedes got %q want 20240913000011", parsed.Supersedes)
+	}
+	doc, ok := parsed.Detail.(OfferDoc)
+	if !ok {
+		t.Fatalf("expected OfferDoc, got %T", parsed.Detail)
+	}
+	if doc.OfferPrice.Ticks() != 750_000*fixed.Scale {
+		t.Fatalf("OfferPrice got %d want %d", doc.OfferPrice.Ticks(), 750_000*fixed.Scale)
+	}
+	if doc.TargetShares.WholeInt() != 3_623_075 {
+		t.Fatalf("TargetShares got %d want 3623075", doc.TargetShares.WholeInt())
+	}
+	if doc.StartDate.ISO() != "2024-09-13" || doc.EndDate.ISO() != "2024-10-14" {
+		t.Fatalf("period got %s..%s want 2024-09-13..2024-10-14", doc.StartDate.ISO(), doc.EndDate.ISO())
+	}
+	if doc.SettleDate.ISO() != "2024-10-16" {
+		t.Fatalf("SettleDate got %s want 2024-10-16", doc.SettleDate.ISO())
+	}
+
+	standaloneTable := `공개매수정정신고서
+정정사항
+항목 | 정정전 | 정정후
+공개매수가격 | 1주당 660,000원 | 1주당 750,000원
+매수예정수량 | 보통주식 3,024,881주 | 보통주식 3,623,075주
+공개매수기간 | 2024-09-13 ~ 2024-10-04 | 2024-09-13 ~ 2024-10-14
+결제일 | 2024-10-08 | 2024-10-16`
+
+	sDoc, err := ParseOfferDoc("20241004000100", "20241004", "010130", "단독정정표", "공개매수정정신고서", standaloneTable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sDoc.OfferPrice.Ticks() != 750_000*fixed.Scale ||
+		sDoc.TargetShares.WholeInt() != 3_623_075 ||
+		sDoc.StartDate.ISO() != "2024-09-13" ||
+		sDoc.EndDate.ISO() != "2024-10-14" ||
+		sDoc.SettleDate.ISO() != "2024-10-16" {
+		t.Fatalf("standalone 정정후 extraction mismatch: %+v", sDoc)
+	}
+
+	spaceStandalone := `공개매수정정신고서
+정정사항
+항목 정정전 정정후
+공개매수가격 1주당 660,000원 1주당 750,000원
+매수예정수량 보통주식 3,024,881주 보통주식 3,623,075주
+공개매수기간 2024-09-13 ~ 2024-10-04 2024-09-13 ~ 2024-10-14
+결제일 2024-10-08 2024-10-16`
+
+	spDoc, err := ParseOfferDoc("20241004000101", "20241004", "010130", "공백정정표", "공개매수정정신고서", spaceStandalone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spDoc.OfferPrice.Ticks() != 750_000*fixed.Scale ||
+		spDoc.TargetShares.WholeInt() != 3_623_075 ||
+		spDoc.EndDate.ISO() != "2024-10-14" ||
+		spDoc.SettleDate.ISO() != "2024-10-16" {
+		t.Fatalf("space-delimited standalone 정정후 extraction mismatch: %+v", spDoc)
+	}
+
+	bodyOmittedSettle := `[기재정정]공개매수신고서
+정정사항
+항목 | 정정전 | 정정후
+공개매수가격 | 660,000원 | 750,000원
+결제일 | 2024-10-08 | 2024-10-16
+【 본 문 】
+공개매수가격 : 750,000원
+매수예정수량 : 3,623,075주
+공개매수기간 : 2024-09-13 ~ 2024-10-14`
+
+	omDoc, err := ParseOfferDoc("20241004000102", "20241004", "010130", "본문누락폴백", "[기재정정]공개매수신고서", bodyOmittedSettle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if omDoc.OfferPrice.Ticks() != 750_000*fixed.Scale || omDoc.SettleDate.ISO() != "2024-10-16" {
+		t.Fatalf("fallback from 정정후 failed: %+v", omDoc)
+	}
+
+	amendedResult := `[기재정정]공개매수결과보고서
+정정사항
+항목 | 정정전 | 정정후
+응모주식수 | 2,100,000주 | 2,310,500주
+매수주식수 | 2,100,000주 | 2,310,500주
+1. 공개매수 결과
+매수가격 : 66,000원
+매수예정수량 : 2,450,000주
+응모주식수 : 2,310,500주
+매수주식수 : 2,310,500주`
+
+	arDoc, err := ParseResultDoc("20241018000010", "20241018", "005930", "결과정정", "[기재정정]공개매수결과보고서", amendedResult)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if arDoc.TenderedShares.WholeInt() != 2_310_500 || arDoc.BoughtShares.WholeInt() != 2_310_500 {
+		t.Fatalf("amended ResultDoc picked 정정전 instead of 정정후: %+v", arDoc)
+	}
+}
+
+func TestKoreaZincHybridConditionTwoClauseAndSettlementMedium(t *testing.T) {
+	kzHybrid := `(i) 최소 매수예정수량 미만일 경우 응모한 주식 전량을 매수하지 아니하고, (ii) 최소 매수예정수량 이상 최대 매수예정수량 이하일 경우 응모한 주식 전부를 매수하며, (iii) 최대 매수예정수량을 초과하는 경우 안분비례하여 매수합니다.`
+	if got := classifyCondition(kzHybrid); got != ConditionConditionalMinCancel {
+		t.Fatalf("Korea Zinc hybrid got %s want %s", got, ConditionConditionalMinCancel)
+	}
+
+	twoClauseCond := `(i) 최소 매수예정수량 미만일 경우 응모한 주식 전량을 매수하지 아니합니다. (ii) 최소 매수예정수량 이상일 경우 응모한 주식 전부를 매수합니다.`
+	if got := classifyCondition(twoClauseCond); got != ConditionConditionalMinCancel {
+		t.Fatalf("two-clause conditional got %s want %s", got, ConditionConditionalMinCancel)
+	}
+
+	for _, guarded := range []string{
+		"최소 매수예정수량 이상일 경우 응모한 주식 전부를 매수합니다.",
+		"최소응모수량 이상이면 응모주식 전부를 매수합니다.",
+		"최소예정수량 충족 시 전량 매수합니다.",
+	} {
+		if got := classifyCondition(guarded); got == ConditionUnconditionalFull {
+			t.Fatalf("threshold-conditioned buy-all %q must never classify as UNCONDITIONAL_FULL", guarded)
+		}
+	}
+
+	for _, minCancelClause := range []string{
+		"응모주식수가 최소 예정수량에 미달할 경우 본 공개매수를 취소합니다.",
+		"최소 응모 수량 미만인 경우 공개매수를 철회합니다.",
+		"최소 매수수량 미달 시 불성립됩니다.",
+	} {
+		if got := classifyCondition(minCancelClause); got != ConditionConditionalMinCancel {
+			t.Fatalf("expected CONDITIONAL_MIN_CANCEL for %q, got %s", minCancelClause, got)
+		}
+	}
+
+	longFracSwap := `공개매수신고서
+공개매수가격 : 1주당 25,000원
+결제수단 : 주식교환 (다만, 1주 미만의 단수주에 대하여는 공개매수 결제일에 전액 현금으로 지급합니다)
+공개매수기간 : 2024-10-01 ~ 2024-10-20`
+	swapDoc, err := ParseOfferDoc("20241001000201", "20241001", "005930", "단수주교환", "공개매수신고서", longFracSwap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if swapDoc.IsCash || !swapDoc.IsShareSwap {
+		t.Fatalf("long fractional-cash share swap got IsCash=%v IsShareSwap=%v, want false/true", swapDoc.IsCash, swapDoc.IsShareSwap)
+	}
+
+	mixedOffer := `공개매수신고서
+공개매수가격 : 1주당 30,000원
+결제수단 : 현금 지급(15,000원) 및 주식교환(공개매수자 기명식 보통주식 0.5주 교부, 다만 1주 미만의 단수주에 대하여는 현금으로 지급합니다)
+공개매수기간 : 2024-10-01 ~ 2024-10-20`
+	mixedDoc, err := ParseOfferDoc("20241001000202", "20241001", "005930", "혼합결제", "공개매수신고서", mixedOffer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !mixedDoc.IsCash || !mixedDoc.IsShareSwap {
+		t.Fatalf("mixed cash+swap tender got IsCash=%v IsShareSwap=%v, want true/true", mixedDoc.IsCash, mixedDoc.IsShareSwap)
+	}
+
+	for _, anchoredSwap := range []string{
+		"공개매수신고서 지급방법 : 자기주식 교부 매수가격 20,000원",
+		"공개매수신고서 결제수단 : 신주발행 매수가격 20,000원",
+		"공개매수신고서 결제수단 : 보통주 교부 매수가격 20,000원",
+	} {
+		ad, aErr := ParseOfferDoc("20241001000203", "20241001", "005930", "앵커교환", "공개매수신고서", anchoredSwap)
+		if aErr != nil {
+			t.Fatal(aErr)
+		}
+		if ad.IsCash || !ad.IsShareSwap {
+			t.Fatalf("anchored swap %q got IsCash=%v IsShareSwap=%v, want false/true", anchoredSwap, ad.IsCash, ad.IsShareSwap)
+		}
+	}
+}
+
+func TestMultiColumnOfferParenthesizedPriceUnconsummatedResultAndDualTranchePreferred(t *testing.T) {
+	pipeOffer := `공개매수신고서
+주식등의 종류 | 매수가격 | 매수예정수량 | 지급방법
+보통주식 | 30,000 원 | 6,000,000주 | 현금 지급
+공개매수기간 : 2024-11-01 ~ 2024-11-20`
+	d1, err := ParseOfferDoc("20241101000001", "20241101", "005930", "파이프표", "공개매수신고서", pipeOffer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d1.OfferPrice.Ticks() != 30_000*fixed.Scale || d1.TargetShares.WholeInt() != 6_000_000 || !d1.IsCash || d1.IsShareSwap {
+		t.Fatalf("pipeOffer mismatch: %+v", d1)
+	}
+
+	unitInHdrOffer := `공개매수신고서
+주식등의 종류 | 매수가격(원) | 매수예정수량(주)
+보통주식 | 30,000 | 6,000,000`
+	d2, err := ParseOfferDoc("20241101000002", "20241101", "005930", "단위헤더표", "공개매수신고서", unitInHdrOffer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d2.OfferPrice.Ticks() != 30_000*fixed.Scale || d2.TargetShares.WholeInt() != 6_000_000 {
+		t.Fatalf("unitInHdrOffer mismatch: %+v", d2)
+	}
+
+	wsOffer := `공개매수신고서
+주식등의 종류 매수가격(원) 매수예정수량(주) 지급방법
+기명식 보통주식 30,000 6,000,000 현금 지급`
+	d2ws, err := ParseOfferDoc("20241101000003", "20241101", "005930", "공백헤더표", "공개매수신고서", wsOffer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d2ws.OfferPrice.Ticks() != 30_000*fixed.Scale || d2ws.TargetShares.WholeInt() != 6_000_000 {
+		t.Fatalf("wsOffer mismatch: %+v", d2ws)
+	}
+
+	parenPrice := `공개매수신고서
+매수가격 : 1주당 금 육십육만(660,000) 원 (직전 영업일 종가 520,000원 대비 26.92% 할증)
+매수예정수량 : 2,000,000주`
+	d3, err := ParseOfferDoc("20241101000004", "20241101", "010130", "괄호가격", "공개매수신고서", parenPrice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d3.OfferPrice.Ticks() != 660_000*fixed.Scale {
+		t.Fatalf("parenthesized OfferPrice got %d want %d", d3.OfferPrice.Ticks(), 660_000*fixed.Scale)
+	}
+
+	unconsummatedPipe := `공개매수결과보고서
+매수가격 : 75,000원
+예정주식 수 | 응모주식 수 | 매수주식 수
+1,500,000주 | 420,000주 | -
+응모주식수가 최소매수예정수량에 미달하여 불성립`
+	r1, err := ParseResultDoc("20241125000001", "20241125", "005930", "불성립결과", "공개매수결과보고서", unconsummatedPipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r1.TargetShares.WholeInt() != 1_500_000 || r1.TenderedShares.WholeInt() != 420_000 || !r1.BoughtShares.IsZero() || !r1.WasCancelled {
+		t.Fatalf("unconsummated pipe ResultDoc mismatch: %+v", r1)
+	}
+
+	pipeResultNormal := `공개매수결과보고서
+매수가격 : 50,000원
+예정주식 수(주) | 응모주식 수(주) | 매수주식 수(주)
+1,000,000 | 1,250,000 | 980,000`
+	r2, err := ParseResultDoc("20241125000002", "20241125", "005930", "파이프결과", "공개매수결과보고서", pipeResultNormal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r2.TargetShares.WholeInt() != 1_000_000 || r2.TenderedShares.WholeInt() != 1_250_000 || r2.BoughtShares.WholeInt() != 980_000 || r2.WasCancelled {
+		t.Fatalf("pipeResultNormal mismatch: %+v", r2)
+	}
+
+	dualTranche := `공개매수신고서
+주식등의 종류 | 매수가격(원) | 매수예정수량(주) | 지급방법
+우선주식 | 22,000 | 500,000 | 현금 지급
+보통주식 | 30,000 | 5,000,000 | 현금 지급`
+	commonDual, err := ParseOfferDoc("20241101000005", "20241101", "005930", "이중트랜치보통", "공개매수신고서", dualTranche)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if commonDual.IsPreferred || commonDual.OfferPrice.Ticks() != 30_000*fixed.Scale || commonDual.TargetShares.WholeInt() != 5_000_000 {
+		t.Fatalf("dual-tranche common 005930 mismatch: %+v", commonDual)
+	}
+	prefDual, err := ParseOfferDoc("20241101000006", "20241101", "005935", "이중트랜치우선", "공개매수신고서", dualTranche)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !prefDual.IsPreferred || prefDual.OfferPrice.Ticks() != 22_000*fixed.Scale || prefDual.TargetShares.WholeInt() != 500_000 {
+		t.Fatalf("dual-tranche preferred 005935 mismatch: %+v", prefDual)
+	}
+
+	for _, negPrefText := range []string{
+		"공개매수 대상 : 보통주식 1,000,000주 (우선주는 본 공개매수 대상이 아닙니다) 매수가격 30,000원",
+		"공개매수 대상 : 기명식 보통주식 1,000,000주 (우선주 제외) 매수가격 30,000원",
+		"보통주식 1,000,000주\n종류주식 : 매수하지 아니함\n매수가격 30,000원",
+	} {
+		nd, nErr := ParseOfferDoc("20241101000007", "20241101", "005930", "부정우선주", "공개매수신고서", negPrefText)
+		if nErr != nil {
+			t.Fatal(nErr)
+		}
+		if nd.IsPreferred {
+			t.Fatalf("expected IsPreferred=false for %q, got true", negPrefText)
+		}
+	}
+
+	parenFollowedByOtherAnchor := `공개매수신고서
+매수가격 : 1주당 금 육십육만(660,000) 원 (직전 영업일 종가 520,000원 대비 할증)
+비교대상 과거 매수가격 : 520,000원
+매수예정수량 : 2,000,000주`
+	d4, err := ParseOfferDoc("20241101000008", "20241101", "010130", "선행괄호우선", "공개매수신고서", parenFollowedByOtherAnchor)
+	if err != nil || d4.OfferPrice.Ticks() != 660_000*fixed.Scale {
+		t.Fatalf("expected first parenthesized 660,000 over later 520,000 anchor, got %+v err=%v", d4, err)
+	}
+
+	rowDashResult := `공개매수결과보고서
+매수가격 | 75,000원 | 매수예정수량 | 1,500,000주
+응모주식수 | 420,000주 | 매수주식수 | -`
+	r3, err := ParseResultDoc("20241125000003", "20241125", "005930", "인라인파이프결과", "공개매수결과보고서", rowDashResult)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r3.OfferPrice.Ticks() != 75_000*fixed.Scale || r3.TargetShares.WholeInt() != 1_500_000 || r3.TenderedShares.WholeInt() != 420_000 || !r3.BoughtShares.IsZero() || !r3.WasCancelled {
+		t.Fatalf("rowDashResult mismatch: %+v", r3)
+	}
+
+	mijeongSpaceAmend := `[기재정정]공개매수신고서
+정정사항
+항목 정정전 정정후
+공개매수가격 미정 750,000원
+결제일 미정 2024-10-16
+공개매수가격 750,000원
+매수예정수량 3,623,075주`
+	d5, err := ParseOfferDoc("20241004000109", "20241004", "010130", "미정정정", "[기재정정]공개매수신고서", mijeongSpaceAmend)
+	if err != nil || d5.OfferPrice.Ticks() != 750_000*fixed.Scale || d5.SettleDate.ISO() != "2024-10-16" || d5.TargetShares.WholeInt() != 3_623_075 {
+		t.Fatalf("mijeongSpaceAmend mismatch: %+v err=%v", d5, err)
+	}
+}
+
+func TestASTRAR205TenderSupersedesStrictAnchorsAndInitialRivalExclusion(t *testing.T) {
+	p := Parser{}
+
+	rivalInitial := `공개매수신고서
+1. 공개매수의 목적
+대항 공개매수신고서 접수번호 20240913000001 제출에 대응하여 당사 자기주식 공개매수를 개시합니다.
+공개매수가격 : 기명식 보통주식 1주당 830,000원 (현금 지급)
+공개매수예정수량 : 3,726,591주
+공개매수기간 : 2024-10-04 ~ 2024-10-23
+결제일 : 2024-10-28
+응모주식수 전부를 매수합니다.`
+	parsedInitial, err := p.Parse("20241004000100", "20241004", "010130", "고려아연", "공개매수신고서", rivalInitial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsedInitial.Supersedes != "" {
+		t.Fatalf("initial rival counter-tender 공개매수신고서 must have empty Supersedes, got %q", parsedInitial.Supersedes)
+	}
+
+	amendWithOwnAndRival := `[기재정정]공개매수신고서
+최초 신고서 접수번호 : 20240913000040
+대항 공개매수 접수번호 20241004000100 가격 인상에 따른 정정
+공개매수가격 : 기명식 보통주식 1주당 830,000원 (현금 지급)
+공개매수예정수량 : 3,024,881주
+공개매수기간 : 2024-09-13 ~ 2024-10-14`
+	parsedAmend, err := p.Parse("20241011000150", "20241011", "010130", "한국기업투자홀딩스", "[기재정정]공개매수신고서", amendWithOwnAndRival)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsedAmend.Supersedes != "20240913000040" {
+		t.Fatalf("amendment must supersede own anchored parent 20240913000040 and ignore rival 20241004000100, got %q", parsedAmend.Supersedes)
+	}
+
+	unanchoredAmend := `[기재정정]공개매수신고서
+과거 계약번호 20230512000123 참조
+공개매수가격 : 50,000원
+공개매수예정수량 : 1,000,000주`
+	parsedUnanchored, err := p.Parse("20241011000151", "20241011", "010130", "비앵커정정", "[기재정정]공개매수신고서", unanchoredAmend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsedUnanchored.Supersedes != "" {
+		t.Fatalf("unanchored 14-digit token in amendment must not populate Supersedes, got %q", parsedUnanchored.Supersedes)
+	}
+}

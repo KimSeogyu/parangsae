@@ -2,6 +2,7 @@ package instrument
 
 import (
 	"errors"
+	"math/big"
 	"sort"
 	"time"
 
@@ -121,6 +122,71 @@ func KRXSellTaxBps(market Market, date timeline.Date) fixed.Bps {
 	default:
 		return fixed.NewBps(20)
 	}
+}
+
+func KRXTradeSellTaxBps(market Market, tradeDate timeline.Date) fixed.Bps {
+	return KRXSellTaxBps(market, AddKRXTradingDays(tradeDate, 2))
+}
+
+func roundKRXTickHalfUp(numTicks, denomTicks *big.Int, step int64) (*big.Int, bool) {
+	if step <= 0 {
+		return nil, false
+	}
+	bigStep := big.NewInt(step)
+	bStep := new(big.Int).Mul(denomTicks, bigStep)
+	twoBStep := new(big.Int).Lsh(bStep, 1)
+	twoA := new(big.Int).Lsh(numTicks, 1)
+	twoA.Add(twoA, bStep)
+	q := new(big.Int).Quo(twoA, twoBStep)
+	q.Mul(q, bigStep)
+	if !q.IsInt64() {
+		return nil, false
+	}
+	return q, true
+}
+
+func KRXExRightsBasePrice(prevClose, issuePrice fixed.Price, num, den int64, market Market, exDate timeline.Date) (fixed.Price, bool) {
+	if prevClose.Ticks() <= 0 || issuePrice.Ticks() < 0 || num <= 0 || den <= 0 {
+		return fixed.Price{}, false
+	}
+	bigDen := big.NewInt(den)
+	bigNum := big.NewInt(num)
+	totalShares := new(big.Int).Add(bigDen, bigNum)
+	denomTicks := new(big.Int).Mul(totalShares, big.NewInt(fixed.Scale))
+
+	termPrev := new(big.Int).Mul(big.NewInt(prevClose.Ticks()), bigDen)
+	termIssue := new(big.Int).Mul(big.NewInt(issuePrice.Ticks()), bigNum)
+	numTicks := new(big.Int).Add(termPrev, termIssue)
+
+	floorWonBig := new(big.Int).Quo(numTicks, denomTicks)
+	if !floorWonBig.IsInt64() {
+		return fixed.Price{}, false
+	}
+	step := KRXTickSizeWon(floorWonBig.Int64(), market, exDate)
+	roundedBig, ok := roundKRXTickHalfUp(numTicks, denomTicks, step)
+	if !ok {
+		return fixed.Price{}, false
+	}
+	roundedWon := roundedBig.Int64()
+	if roundedWon < 1 {
+		roundedWon = 1
+	}
+	step2 := KRXTickSizeWon(roundedWon, market, exDate)
+	if step2 != step && roundedWon%step2 != 0 {
+		roundedBig, ok = roundKRXTickHalfUp(numTicks, denomTicks, step2)
+		if !ok {
+			return fixed.Price{}, false
+		}
+		roundedWon = roundedBig.Int64()
+		if roundedWon < 1 {
+			roundedWon = 1
+		}
+	}
+	basePrice, err := fixed.PriceFromInt(roundedWon)
+	if err != nil {
+		return fixed.Price{}, false
+	}
+	return basePrice, true
 }
 
 type CostSchedule struct {
@@ -299,6 +365,9 @@ func buildKRXClosures2015To2030() map[int]bool {
 		addHoliday(timeline.MakeDate(y, time.March, 1), samilRule)
 		addHoliday(timeline.MakeDate(y, time.May, 5), krxSubSatSunOrOverlap)
 		addHoliday(timeline.MakeDate(y, time.June, 6), krxSubNone)
+		if y >= 2026 {
+			addHoliday(timeline.MakeDate(y, time.July, 17), krxSubSatSunOrOverlap)
+		}
 
 		post2021AugRule := krxSubNone
 		if y >= 2021 {
@@ -439,6 +508,10 @@ func isKRXTradingDayFallback(d timeline.Date) bool {
 		}
 	case time.June:
 		if day == 6 {
+			return false
+		}
+	case time.July:
+		if y >= 2026 && (day == 17 || (wd == time.Monday && (day == 18 || day == 19))) {
 			return false
 		}
 	case time.August:

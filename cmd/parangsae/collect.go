@@ -224,6 +224,21 @@ func parseFilingDate(item opendart.ListItem) (timeline.Date, error) {
 	return timeline.ParseDate(item.RceptNo[:8])
 }
 
+func readCachedKISDualBarsIfPresent(path string) ([]kis.DualDailyBar, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var bars []kis.DualDailyBar
+	if err := json.Unmarshal(raw, &bars); err != nil {
+		return nil, err
+	}
+	return bars, nil
+}
+
 func readCachedBarsIfPresent(path string) ([]pit.MarketBar, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -239,6 +254,17 @@ func readCachedBarsIfPresent(path string) ([]pit.MarketBar, error) {
 	return bars, nil
 }
 
+func lastActiveKISDualBarDate(bars []kis.DualDailyBar) timeline.Date {
+	var last timeline.Date
+	for _, db := range bars {
+		b := db.Bar
+		if !b.IsDelisted && !b.IsHalted && b.Date.After(last) {
+			last = b.Date
+		}
+	}
+	return last
+}
+
 func lastActiveBarDate(bars []pit.MarketBar) timeline.Date {
 	var last timeline.Date
 	for _, b := range bars {
@@ -249,14 +275,31 @@ func lastActiveBarDate(bars []pit.MarketBar) timeline.Date {
 	return last
 }
 
-func hasVerifiedBarCoveringFilings(bars []pit.MarketBar, minFilingDate timeline.Date) bool {
-	floorDate := instrument.PrevOrSameKRXTradingDay(minFilingDate)
+func isFilingCoveredByVerifiedBars(bars []pit.MarketBar, delistAvailUs timeline.UtcMicros, filingDate timeline.Date, filingAvail timeline.AvailableTs) bool {
+	hasAnyVerified := false
 	for _, b := range bars {
-		if b.VerifiedRaw && !b.IsDelisted && !b.Date.Before(floorDate) {
+		if b.VerifiedRaw && !b.IsDelisted && !b.IsHalted {
+			hasAnyVerified = true
+			break
+		}
+	}
+	if !hasAnyVerified {
+		return false
+	}
+	availUs := filingAvail.Micros()
+	if availUs <= 0 {
+		availUs = filingDate.KSTMarketOpenMicros() + eod1800OffsetMicros
+	}
+	needNextDay := availUs >= filingDate.KSTMarketCloseMicros()
+	for _, b := range bars {
+		if !b.VerifiedRaw || b.IsDelisted || b.IsHalted {
+			continue
+		}
+		if b.Date.KSTMarketCloseMicros() > availUs && (!needNextDay || b.Date.After(filingDate)) {
 			return true
 		}
 	}
-	return false
+	return delistAvailUs > availUs
 }
 
 func runCollect(args []string) int {
@@ -476,7 +519,6 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 	filingMktBySym := make(map[string]instrument.Market)
 	corpCodeBySym := make(map[string]string)
 	corpNameBySym := make(map[string]string)
-	minFilingDateBySym := make(map[string]timeline.Date)
 
 	for _, it := range allDARTItems {
 		sym := strings.TrimSpace(it.StockCode)
@@ -504,11 +546,6 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 		}
 		if _, matched := matchEventDisclosureFamily(it.ReportNm); matched {
 			matchedFilings = append(matchedFilings, it)
-			if fdt, err := parseFilingDate(it); err == nil {
-				if prev, ok := minFilingDateBySym[sym]; !ok || fdt.Before(prev) {
-					minFilingDateBySym[sym] = fdt
-				}
-			}
 		}
 	}
 
@@ -600,7 +637,7 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 		}
 	}
 
-	kisBarsBySym := make(map[string][]pit.MarketBar, len(targetSyms))
+	kisBarsBySym := make(map[string][]kis.DualDailyBar, len(targetSyms))
 	fchartBarsBySym := make(map[string][]pit.MarketBar, len(targetSyms))
 	krxRawBarsBySym := make(map[string][]pit.MarketBar, len(targetSyms))
 	dartActionsBySym := make(map[string][]opendart.CorpActionEvent, len(targetSyms))
@@ -623,7 +660,7 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 				continue
 			}
 			if len(bars) == 0 {
-				cached, cacheErr := readCachedBarsIfPresent(cachePath)
+				cached, cacheErr := readCachedKISDualBarsIfPresent(cachePath)
 				if cacheErr == nil && len(cached) > 0 {
 					kisBarsBySym[sym] = cached
 				}
@@ -644,7 +681,7 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 	} else if wantStream {
 		for _, sym := range targetSyms {
 			cachePath := filepath.Join(*outDir, "kis_dual", sym+".json")
-			if cached, err := readCachedBarsIfPresent(cachePath); err == nil && len(cached) > 0 {
+			if cached, err := readCachedKISDualBarsIfPresent(cachePath); err == nil && len(cached) > 0 {
 				kisBarsBySym[sym] = cached
 			}
 		}
@@ -739,7 +776,15 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 			if corpCode == "" {
 				continue
 			}
-			actions, err := dc.FetchCorpActions(ctx, corpCode, sym, bgnDate, endDate)
+			corpQueryEnd := endDate
+			usesFChart := *useFChart || (len(kisBarsBySym[sym]) == 0 && len(krxRawBarsBySym[sym]) == 0 && len(fchartBarsBySym[sym]) > 0)
+			if usesFChart {
+				todayKST := timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))
+				if todayKST.After(corpQueryEnd) {
+					corpQueryEnd = todayKST
+				}
+			}
+			actions, err := dc.FetchCorpActions(ctx, corpCode, sym, bgnDate, corpQueryEnd)
 			if err != nil {
 				logger.Error("fetch opendart corp actions failed", "symbol", sym, "corp_code", corpCode, "err", err)
 				return collectExitError{code: 1, err: err}
@@ -765,6 +810,7 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 
 	var allRecords []StreamRecord
 	reconciledBarsBySym := make(map[string][]pit.MarketBar, len(targetSyms))
+	delistAvailBySym := make(map[string]timeline.UtcMicros, len(targetSyms))
 	windowFinalTradingDay := instrument.PrevOrSameKRXTradingDay(endDate)
 
 	for _, sym := range targetSyms {
@@ -776,7 +822,7 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 		var candidateTLast timeline.Date
 		switch {
 		case len(kisBars) > 0:
-			candidateTLast = lastActiveBarDate(kisBars)
+			candidateTLast = lastActiveKISDualBarDate(kisBars)
 		case len(krxBars) > 0:
 			candidateTLast = lastActiveBarDate(krxBars)
 		case len(fcBars) > 0:
@@ -785,10 +831,17 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 
 		var delist DelistInfo
 		if entry, ok := fileMarketMap[sym]; ok && entry.HasDelist {
-			if entry.DelistDate.IsZero() || !entry.DelistDate.After(endDate) {
+			if !entry.DelistDate.IsZero() {
+				if !entry.DelistDate.After(endDate) {
+					delist = DelistInfo{
+						IsDelisted:   true,
+						DelistDate:   entry.DelistDate,
+						CashPerShare: entry.CashPerShare,
+					}
+				}
+			} else if entry.IsDelisted && !candidateTLast.IsZero() && candidateTLast.Before(windowFinalTradingDay) {
 				delist = DelistInfo{
-					IsDelisted:   entry.IsDelisted,
-					DelistDate:   entry.DelistDate,
+					IsDelisted:   true,
 					CashPerShare: entry.CashPerShare,
 				}
 			}
@@ -804,7 +857,7 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 					}
 				}
 			}
-			if (hasMeta && meta.IsDelisted) || (*useKIS && len(kisBars) == 0) {
+			if hasMeta && meta.IsDelisted {
 				delist.IsDelisted = true
 			}
 		}
@@ -834,22 +887,31 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 			allRecords = append(allRecords, rec)
 		}
 		for _, cr := range corpRecs {
-			if !cr.Date.After(endDate) {
+			if !cr.Date.Before(bgnDate) && !cr.Date.After(endDate) {
 				allRecords = append(allRecords, cr)
+				if cr.CorpAction != nil && cr.CorpAction.ActionKind == "DELIST" {
+					if cr.AvailableTs.Micros() > delistAvailBySym[sym] {
+						delistAvailBySym[sym] = cr.AvailableTs.Micros()
+					}
+				}
 			}
 		}
 	}
 
 	if !*allowMissingDelisted {
 		var missing []string
-		for _, sym := range targetSyms {
-			minFdt, hasEvent := minFilingDateBySym[sym]
-			if !hasEvent {
+		for _, ld := range linkedDisclosures {
+			if _, ok := matchEventDisclosureFamily(ld.Item.ReportNm); !ok {
 				continue
 			}
-			if !hasVerifiedBarCoveringFilings(reconciledBarsBySym[sym], minFdt) {
-				missing = append(missing, fmt.Sprintf("%s(corp_code=%s,corp_name=%s,rcept_dt=%s)",
-					sym, corpCodeBySym[sym], corpNameBySym[sym], minFdt.Compact()))
+			sym := ld.Item.StockCode
+			fdt, err := parseFilingDate(ld.Item)
+			if err != nil {
+				return collectExitError{code: 1, err: err}
+			}
+			if !isFilingCoveredByVerifiedBars(reconciledBarsBySym[sym], delistAvailBySym[sym], fdt, ld.AvailableTs) {
+				missing = append(missing, fmt.Sprintf("%s(corp_code=%s,corp_name=%s,rcept_no=%s,rcept_dt=%s)",
+					sym, corpCodeBySym[sym], corpNameBySym[sym], ld.Item.RceptNo, fdt.Compact()))
 			}
 		}
 		if len(missing) > 0 {
@@ -861,17 +923,15 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 
 	for _, ld := range linkedDisclosures {
 		sym := ld.Item.StockCode
-		if *allowMissingDelisted {
-			if minFdt, ok := minFilingDateBySym[sym]; ok && !hasVerifiedBarCoveringFilings(reconciledBarsBySym[sym], minFdt) {
-				continue
-			}
-		}
 		fdt, err := parseFilingDate(ld.Item)
 		if err != nil {
 			return collectExitError{code: 1, err: err}
 		}
 		fam, ok := matchEventDisclosureFamily(ld.Item.ReportNm)
 		if !ok {
+			continue
+		}
+		if *allowMissingDelisted && !isFilingCoveredByVerifiedBars(reconciledBarsBySym[sym], delistAvailBySym[sym], fdt, ld.AvailableTs) {
 			continue
 		}
 		mktStr, err := FormatMarket(resolvedMarket[sym])

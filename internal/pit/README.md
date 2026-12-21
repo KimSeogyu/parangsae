@@ -15,7 +15,7 @@
   - `[pit.go:ResolveDisclosuresAt]` — `func ResolveDisclosuresAt(records []DisclosureRecord, decision timeline.DecisionTime) ([]DisclosureRecord, error)` delegating causal records (`AvailableTs <= decision`) to `NewDisclosureIndex()`.
 - Market Bar Hygiene:
   - `[pit.go:BarHygiene]` — `uint8` status enum with `[pit.go:BarHygiene.String]` and constants `[pit.go:HygieneOK]` (`"ok"`), `[pit.go:HygieneDelisted]` (`"delisted"`), `[pit.go:HygieneZeroPrice]` (`"zero_price"`), `[pit.go:HygieneInvalidOHLC]` (`"invalid_ohlc"`), `[pit.go:HygieneHalted]` (`"halted"`), `[pit.go:HygieneUnverifiedRaw]` (`"unverified_raw_price"`), `[pit.go:HygieneTickGridDistorted]` (`"tick_grid_distorted"`), `[pit.go:HygieneMissingPrevClose]` (`"missing_prev_close"`), `[pit.go:HygieneLimitUpLock]` (`"limit_up_lock"`), and `[pit.go:HygieneLimitDownLock]` (`"limit_down_lock"`).
-  - `[pit.go:MarketBar]` — `struct { Date timeline.Date; Symbol string; Market instrument.Market; RawOpen, RawHigh, RawLow, RawClose, PrevClose, AdjClose fixed.Price; Volume fixed.Qty; IsHalted, IsDelisted, VerifiedRaw bool }`.
+  - `[pit.go:MarketBar]` — `struct { Date timeline.Date; Symbol string; Market instrument.Market; RawOpen, RawHigh, RawLow, RawClose, PrevClose fixed.Price; Volume fixed.Qty; IsHalted, IsDelisted, VerifiedRaw bool }` (pure unadjusted PIT OHLCV; zero backward-adjusted price fields).
   - `[pit.go:CheckKRXBarHygiene]` — evaluates tradability, OHLC validity, tick-grid integrity, and limit-up/limit-down locks of `bar` for buy/sell side (`isBuy`).
 - SEC Point-in-Time Filings, Split Adjustments & Yield Checks:
   - `[pit.go:SECFiling]` — `struct { StartDate, EndDate, FiledDate timeline.Date; Form, Accn string; ValueTicks int64 }`.

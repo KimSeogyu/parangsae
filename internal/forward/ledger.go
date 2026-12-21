@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"os"
 	"path/filepath"
 	"sort"
@@ -23,6 +24,8 @@ var (
 	ErrCorruptLedger      = errors.New("forward: corrupt ledger line")
 	ErrHashMismatch       = errors.New("forward: sha256 mismatch")
 	ErrEmptyHypothesis    = errors.New("forward: hypothesis id required")
+	ErrMissingPrereg      = errors.New("forward: preregistration sha256 required for holdout")
+	ErrMissingHoldoutSHA  = errors.New("forward: HoldoutSHA256 required for holdout trial")
 	ErrInvalidEntry       = errors.New("forward: invalid record fields")
 	ErrHoldoutAlreadyUsed = errors.New("forward: holdout already unlocked for hypothesis or prereg")
 	ErrPathOutsideRoot    = errors.New("forward: source path outside repo root")
@@ -189,18 +192,296 @@ func appendLineLocked(f *os.File, dir string, prevSize int64, b []byte) error {
 	return nil
 }
 
+const (
+	maxCanonicalJSONDepth  = 512
+	maxCanonicalNumDigits  = 4096
+	maxSymlinkResolveSteps = 64
+)
+
+func canonicalizeJSONNumber(numStr string) (string, error) {
+	if numStr == "" {
+		return "", ErrInvalidEntry
+	}
+	s := numStr
+	neg := false
+	if s[0] == '-' {
+		neg = true
+		s = s[1:]
+	}
+	if s == "" {
+		return "", ErrInvalidEntry
+	}
+	mant := s
+	expPart := ""
+	if eIdx := strings.IndexAny(s, "eE"); eIdx >= 0 {
+		mant = s[:eIdx]
+		expPart = s[eIdx+1:]
+		if expPart == "" {
+			return "", ErrInvalidEntry
+		}
+	}
+	intDigits := mant
+	fracDigits := ""
+	if dotIdx := strings.IndexByte(mant, '.'); dotIdx >= 0 {
+		intDigits = mant[:dotIdx]
+		fracDigits = mant[dotIdx+1:]
+	}
+	if intDigits == "" {
+		return "", ErrInvalidEntry
+	}
+	allDigits := intDigits + fracDigits
+	firstNZ := -1
+	lastNZ := -1
+	for i := 0; i < len(allDigits); i++ {
+		c := allDigits[i]
+		if c < '0' || c > '9' {
+			return "", ErrInvalidEntry
+		}
+		if c != '0' {
+			if firstNZ < 0 {
+				firstNZ = i
+			}
+			lastNZ = i
+		}
+	}
+	expVal := big.NewInt(0)
+	if expPart != "" {
+		expSign := 1
+		ep := expPart
+		if ep[0] == '+' {
+			ep = ep[1:]
+		} else if ep[0] == '-' {
+			expSign = -1
+			ep = ep[1:]
+		}
+		if ep == "" {
+			return "", ErrInvalidEntry
+		}
+		for i := 0; i < len(ep); i++ {
+			if ep[i] < '0' || ep[i] > '9' {
+				return "", ErrInvalidEntry
+			}
+		}
+		if _, ok := expVal.SetString(ep, 10); !ok {
+			return "", ErrInvalidEntry
+		}
+		if expSign < 0 {
+			expVal.Neg(expVal)
+		}
+	}
+	if firstNZ < 0 {
+		return "0", nil
+	}
+	sigDigits := allDigits[firstNZ : lastNZ+1]
+	baseExp := int64(len(intDigits) - firstNZ - 1)
+	totalExp := new(big.Int).Add(big.NewInt(baseExp), expVal)
+
+	canExpand := len(sigDigits) <= maxCanonicalNumDigits && totalExp.IsInt64()
+	if canExpand {
+		te := totalExp.Int64()
+		if te < -maxCanonicalNumDigits || te >= maxCanonicalNumDigits {
+			canExpand = false
+		}
+	}
+	if !canExpand {
+		var b strings.Builder
+		if neg {
+			b.WriteByte('-')
+		}
+		b.WriteByte(sigDigits[0])
+		if len(sigDigits) > 1 {
+			b.WriteByte('.')
+			b.WriteString(sigDigits[1:])
+		}
+		b.WriteByte('e')
+		b.WriteString(totalExp.String())
+		return b.String(), nil
+	}
+
+	r, ok := new(big.Rat).SetString(numStr)
+	if !ok {
+		return "", ErrInvalidEntry
+	}
+	if r.Sign() == 0 {
+		return "0", nil
+	}
+	isNeg := r.Sign() < 0
+	num := new(big.Int).Abs(r.Num())
+	den := new(big.Int).Set(r.Denom())
+	if den.Cmp(big.NewInt(1)) == 0 {
+		ds := num.String()
+		if isNeg {
+			return "-" + ds, nil
+		}
+		return ds, nil
+	}
+	a := int(den.TrailingZeroBits())
+	remDen := new(big.Int).Rsh(den, uint(a))
+	five := big.NewInt(5)
+	one := big.NewInt(1)
+	rem := new(big.Int)
+	bCount := 0
+	for remDen.Cmp(one) > 0 {
+		remDen.QuoRem(remDen, five, rem)
+		if rem.Sign() != 0 {
+			return "", ErrInvalidEntry
+		}
+		bCount++
+		if bCount > maxCanonicalNumDigits*2 {
+			return "", ErrInvalidEntry
+		}
+	}
+	k := a
+	if bCount > k {
+		k = bCount
+	}
+	scaledNum := new(big.Int).Set(num)
+	if a > bCount {
+		pow5 := new(big.Int).Exp(five, big.NewInt(int64(a-bCount)), nil)
+		scaledNum.Mul(scaledNum, pow5)
+	} else if bCount > a {
+		scaledNum.Lsh(scaledNum, uint(bCount-a))
+	}
+	digits := scaledNum.String()
+	var out strings.Builder
+	if isNeg {
+		out.WriteByte('-')
+	}
+	if len(digits) <= k {
+		out.WriteString("0.")
+		out.WriteString(strings.Repeat("0", k-len(digits)))
+		out.WriteString(digits)
+	} else {
+		split := len(digits) - k
+		out.WriteString(digits[:split])
+		out.WriteByte('.')
+		out.WriteString(digits[split:])
+	}
+	return out.String(), nil
+}
+
+type canonicalKV struct {
+	key string
+	val []byte
+}
+
+func parseCanonicalValue(dec *json.Decoder, depth int) ([]byte, error) {
+	if depth > maxCanonicalJSONDepth {
+		return nil, ErrInvalidEntry
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, ErrInvalidEntry
+	}
+	return parseCanonicalFromToken(dec, tok, depth)
+}
+
+func parseCanonicalFromToken(dec *json.Decoder, tok json.Token, depth int) ([]byte, error) {
+	if depth > maxCanonicalJSONDepth {
+		return nil, ErrInvalidEntry
+	}
+	switch v := tok.(type) {
+	case json.Delim:
+		switch v {
+		case '{':
+			seen := make(map[string]bool)
+			var fields []canonicalKV
+			for dec.More() {
+				kt, err := dec.Token()
+				if err != nil {
+					return nil, ErrInvalidEntry
+				}
+				key, ok := kt.(string)
+				if !ok || seen[key] {
+					return nil, ErrInvalidEntry
+				}
+				seen[key] = true
+				valBytes, err := parseCanonicalValue(dec, depth+1)
+				if err != nil {
+					return nil, err
+				}
+				fields = append(fields, canonicalKV{key: key, val: valBytes})
+			}
+			endTok, err := dec.Token()
+			if err != nil || endTok != json.Delim('}') {
+				return nil, ErrInvalidEntry
+			}
+			sort.Slice(fields, func(i, j int) bool {
+				return fields[i].key < fields[j].key
+			})
+			var buf bytes.Buffer
+			buf.WriteByte('{')
+			for i, f := range fields {
+				if i > 0 {
+					buf.WriteByte(',')
+				}
+				kb, err := json.Marshal(f.key)
+				if err != nil {
+					return nil, ErrInvalidEntry
+				}
+				buf.Write(kb)
+				buf.WriteByte(':')
+				buf.Write(f.val)
+			}
+			buf.WriteByte('}')
+			return buf.Bytes(), nil
+		case '[':
+			var elems [][]byte
+			for dec.More() {
+				el, err := parseCanonicalValue(dec, depth+1)
+				if err != nil {
+					return nil, err
+				}
+				elems = append(elems, el)
+			}
+			endTok, err := dec.Token()
+			if err != nil || endTok != json.Delim(']') {
+				return nil, ErrInvalidEntry
+			}
+			var buf bytes.Buffer
+			buf.WriteByte('[')
+			for i, el := range elems {
+				if i > 0 {
+					buf.WriteByte(',')
+				}
+				buf.Write(el)
+			}
+			buf.WriteByte(']')
+			return buf.Bytes(), nil
+		default:
+			return nil, ErrInvalidEntry
+		}
+	case json.Number:
+		cs, err := canonicalizeJSONNumber(string(v))
+		if err != nil {
+			return nil, err
+		}
+		return []byte(cs), nil
+	case string:
+		return json.Marshal(v)
+	case bool:
+		if v {
+			return []byte("true"), nil
+		}
+		return []byte("false"), nil
+	case nil:
+		return []byte("null"), nil
+	default:
+		return nil, ErrInvalidEntry
+	}
+}
+
 func canonicalJSONBytes(raw json.RawMessage) ([]byte, bool) {
 	if !json.Valid(raw) {
 		return nil, false
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
+	out, err := parseCanonicalValue(dec, 0)
+	if err != nil {
 		return nil, false
 	}
-	out, err := json.Marshal(v)
-	if err != nil {
+	if _, err := dec.Token(); err != io.EOF {
 		return nil, false
 	}
 	return out, true
@@ -250,11 +531,19 @@ func ReadLedger(path string) ([]LedgerEntry, error) {
 }
 
 func AppendIdempotent(path string, entry LedgerEntry) (bool, error) {
-	if strings.TrimSpace(entry.Date) == "" || strings.TrimSpace(entry.Strategy) == "" {
+	entry.Date = strings.TrimSpace(entry.Date)
+	entry.Strategy = strings.TrimSpace(entry.Strategy)
+	if entry.Date == "" || entry.Strategy == "" {
 		return false, ErrInvalidEntry
 	}
-	if len(entry.Payload) > 0 && !json.Valid(entry.Payload) {
-		return false, ErrInvalidEntry
+	if len(entry.Payload) > 0 {
+		canon, ok := canonicalJSONBytes(entry.Payload)
+		if !ok {
+			return false, ErrInvalidEntry
+		}
+		entry.Payload = json.RawMessage(canon)
+	} else {
+		entry.Payload = nil
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -282,7 +571,7 @@ func AppendIdempotent(path string, entry LedgerEntry) (bool, error) {
 		return false, err
 	}
 	for _, e := range existing {
-		if e.Strategy == entry.Strategy && e.Date == entry.Date {
+		if strings.TrimSpace(e.Strategy) == entry.Strategy && strings.TrimSpace(e.Date) == entry.Date {
 			if e.PreregSHA256 == entry.PreregSHA256 &&
 				e.EquityTicks == entry.EquityTicks &&
 				e.CashTicks == entry.CashTicks &&
@@ -321,22 +610,66 @@ func WriteSnapshotIfAppended(snapshotPath string, data []byte, appended bool) er
 }
 
 type TrialRecord struct {
-	TrialSeq        int    `json:"trial_seq"`
-	HypothesisID    string `json:"hypothesis_id"`
-	PreregSHA256    string `json:"prereg_sha256"`
-	DataSHA256      string `json:"data_sha256"`
-	HoldoutSHA256   string `json:"holdout_sha256,omitempty"`
-	HoldoutUnlocked bool   `json:"holdout_unlocked,omitempty"`
-	Status          string `json:"status"`
-	Date            string `json:"date"`
+	TrialSeq            int    `json:"trial_seq"`
+	HypothesisID        string `json:"hypothesis_id"`
+	StrategyName        string `json:"strategy_name,omitempty"`
+	PreregSHA256        string `json:"prereg_sha256"`
+	DataSHA256          string `json:"data_sha256"`
+	HoldoutSHA256       string `json:"holdout_sha256,omitempty"`
+	HoldoutStreamSHA256 string `json:"holdout_stream_sha256,omitempty"`
+	HoldoutUnlocked     bool   `json:"holdout_unlocked,omitempty"`
+	Status              string `json:"status"`
+	Date                string `json:"date"`
+	Notes               string `json:"notes,omitempty"`
+}
+
+const streamDigestNotePrefix = "stream_sha256="
+
+func extractStreamDigestFromNotes(notes string) string {
+	for _, tok := range strings.Fields(notes) {
+		if len(tok) >= len(streamDigestNotePrefix) && strings.EqualFold(tok[:len(streamDigestNotePrefix)], streamDigestNotePrefix) {
+			v := strings.ToLower(strings.TrimSpace(tok[len(streamDigestNotePrefix):]))
+			if v != "" {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+func normalizeTrialRecord(rec TrialRecord) TrialRecord {
+	rec.HypothesisID = strings.TrimSpace(rec.HypothesisID)
+	rec.StrategyName = strings.TrimSpace(rec.StrategyName)
+	rec.Date = strings.TrimSpace(rec.Date)
+	rec.Notes = strings.TrimSpace(rec.Notes)
+	rec.PreregSHA256 = strings.ToLower(strings.TrimSpace(rec.PreregSHA256))
+	rec.DataSHA256 = strings.ToLower(strings.TrimSpace(rec.DataSHA256))
+	rec.HoldoutSHA256 = strings.ToLower(strings.TrimSpace(rec.HoldoutSHA256))
+	rec.HoldoutStreamSHA256 = strings.ToLower(strings.TrimSpace(rec.HoldoutStreamSHA256))
+	if rec.HoldoutStreamSHA256 == "" {
+		rec.HoldoutStreamSHA256 = extractStreamDigestFromNotes(rec.Notes)
+	}
+	rec.Status = strings.ToUpper(strings.TrimSpace(rec.Status))
+	if rec.HoldoutUnlocked || strings.HasPrefix(rec.Status, "HOLDOUT") {
+		rec.HoldoutUnlocked = true
+	}
+	return rec
 }
 
 func RecordTrial(path string, rec TrialRecord) (int, error) {
-	if strings.TrimSpace(rec.HypothesisID) == "" {
+	rec = normalizeTrialRecord(rec)
+	if rec.HypothesisID == "" {
 		return 0, ErrEmptyHypothesis
 	}
-	if rec.HoldoutUnlocked && strings.TrimSpace(rec.PreregSHA256) == "" {
-		return 0, ErrInvalidEntry
+	isHoldout := rec.HoldoutUnlocked || strings.HasPrefix(rec.Status, "HOLDOUT")
+	if isHoldout {
+		rec.HoldoutUnlocked = true
+		if rec.PreregSHA256 == "" {
+			return 0, ErrMissingPrereg
+		}
+		if rec.HoldoutSHA256 == "" {
+			return 0, ErrMissingHoldoutSHA
+		}
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -363,10 +696,25 @@ func RecordTrial(path string, rec TrialRecord) (int, error) {
 		_ = unlockAndClose()
 		return 0, err
 	}
-	if rec.HoldoutUnlocked {
-		for _, r := range existing {
-			if (r.HoldoutUnlocked || strings.HasPrefix(r.Status, "HOLDOUT")) &&
-				(r.HypothesisID == rec.HypothesisID || (rec.PreregSHA256 != "" && r.PreregSHA256 == rec.PreregSHA256)) {
+	if isHoldout {
+		recHold := rec.HoldoutSHA256
+		recStream := rec.HoldoutStreamSHA256
+		recNoteStream := extractStreamDigestFromNotes(rec.Notes)
+		for _, rawRow := range existing {
+			r := normalizeTrialRecord(rawRow)
+			if !r.HoldoutUnlocked {
+				continue
+			}
+			sameHyp := strings.EqualFold(r.HypothesisID, rec.HypothesisID)
+			samePrereg := rec.PreregSHA256 != "" && strings.EqualFold(r.PreregSHA256, rec.PreregSHA256)
+			stratCompat := rec.StrategyName == "" || r.StrategyName == "" || strings.EqualFold(r.StrategyName, rec.StrategyName)
+			rHold := r.HoldoutSHA256
+			rStream := r.HoldoutStreamSHA256
+			rNoteStream := extractStreamDigestFromNotes(r.Notes)
+			sameHoldout := stratCompat && ((recHold != "" && (rHold == recHold || rStream == recHold || rNoteStream == recHold)) ||
+				(recStream != "" && (rHold == recStream || rStream == recStream || rNoteStream == recStream)) ||
+				(recNoteStream != "" && (rHold == recNoteStream || rStream == recNoteStream || rNoteStream == recNoteStream)))
+			if sameHyp || samePrereg || sameHoldout {
 				_ = unlockAndClose()
 				return 0, ErrHoldoutAlreadyUsed
 			}
@@ -420,12 +768,121 @@ type FreezeManifest struct {
 }
 
 type resolvedSource struct {
-	key   string
-	absSP string
+	key    string
+	realSP string
 }
 
 func isOutsideRel(rel string) bool {
 	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func splitPathSegments(rel string) []string {
+	clean := filepath.Clean(rel)
+	if clean == "." || clean == "" {
+		return nil
+	}
+	return strings.Split(clean, string(filepath.Separator))
+}
+
+func evalExistingPrefix(absPath string) (string, error) {
+	cur := filepath.Clean(absPath)
+	var tail []string
+	for {
+		realCur, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				realCur = filepath.Join(realCur, tail[i])
+			}
+			return realCur, nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", err
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func resolveContainedSourcePath(realRoot, relFromRoot string) (string, string, error) {
+	cur := realRoot
+	queue := splitPathSegments(relFromRoot)
+	hops := 0
+	for len(queue) > 0 {
+		seg := queue[0]
+		queue = queue[1:]
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			next := filepath.Dir(cur)
+			relCheck, err := filepath.Rel(realRoot, next)
+			if err != nil || isOutsideRel(relCheck) {
+				return "", "", ErrPathOutsideRoot
+			}
+			cur = next
+			continue
+		}
+		next := filepath.Join(cur, seg)
+		relCheck, err := filepath.Rel(realRoot, next)
+		if err != nil || isOutsideRel(relCheck) {
+			return "", "", ErrPathOutsideRoot
+		}
+		fi, err := os.Lstat(next)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && len(queue) > 0 {
+				rest := append([]string{next}, queue...)
+				finalLex := filepath.Join(rest...)
+				relFinal, rErr := filepath.Rel(realRoot, finalLex)
+				if rErr != nil || isOutsideRel(relFinal) {
+					return "", "", ErrPathOutsideRoot
+				}
+			}
+			return "", "", err
+		}
+		if fi.Mode()&os.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		hops++
+		if hops > maxSymlinkResolveSteps {
+			return "", "", fmt.Errorf("symlink loop: %w", ErrInvalidEntry)
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return "", "", err
+		}
+		var cand string
+		if filepath.IsAbs(target) {
+			cand, err = evalExistingPrefix(target)
+			if err != nil {
+				return "", "", err
+			}
+		} else {
+			cand = filepath.Join(cur, target)
+		}
+		candRel, err := filepath.Rel(realRoot, cand)
+		if err != nil || isOutsideRel(candRel) {
+			return "", "", ErrPathOutsideRoot
+		}
+		cur = realRoot
+		queue = append(splitPathSegments(candRel), queue...)
+	}
+	realRel, err := filepath.Rel(realRoot, cur)
+	if err != nil || isOutsideRel(realRel) {
+		return "", "", ErrPathOutsideRoot
+	}
+	if realRel == "." {
+		return "", "", ErrInvalidEntry
+	}
+	st, err := os.Stat(cur)
+	if err != nil {
+		return "", "", err
+	}
+	if !st.Mode().IsRegular() {
+		return "", "", ErrInvalidEntry
+	}
+	return cur, filepath.ToSlash(realRel), nil
 }
 
 func ComputeFreezeManifest(repoRoot, preregPath, ledgerPath, snapshotPath string, sourcePaths []string) (FreezeManifest, error) {
@@ -436,39 +893,60 @@ func ComputeFreezeManifest(repoRoot, preregPath, ledgerPath, snapshotPath string
 	if err != nil {
 		return FreezeManifest{}, fmt.Errorf("repo root: %w", err)
 	}
-	realRoot, realRootErr := filepath.EvalSymlinks(absRoot)
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return FreezeManifest{}, fmt.Errorf("repo root: %w", err)
+	}
+	rootInfo, err := os.Stat(realRoot)
+	if err != nil {
+		return FreezeManifest{}, fmt.Errorf("repo root: %w", err)
+	}
+	if !rootInfo.IsDir() {
+		return FreezeManifest{}, fmt.Errorf("repo root: %w", ErrInvalidEntry)
+	}
 
 	resolved := make([]resolvedSource, 0, len(sourcePaths))
 	seenKeys := make(map[string]bool, len(sourcePaths))
+	seenReal := make(map[string]bool, len(sourcePaths))
 	for _, sp := range sourcePaths {
 		if strings.TrimSpace(sp) == "" {
 			return FreezeManifest{}, fmt.Errorf("source path: %w", ErrInvalidEntry)
 		}
-		absSP, err := filepath.Abs(sp)
-		if err != nil {
-			return FreezeManifest{}, fmt.Errorf("source path %s: %w", sp, err)
-		}
-		rel, err := filepath.Rel(absRoot, absSP)
-		if err != nil || isOutsideRel(rel) {
-			return FreezeManifest{}, fmt.Errorf("%w: %s", ErrPathOutsideRoot, sp)
+		var absSP string
+		var rel string
+		if filepath.IsAbs(sp) {
+			absSP = filepath.Clean(sp)
+			rel, err = filepath.Rel(absRoot, absSP)
+			if err != nil || isOutsideRel(rel) {
+				rel, err = filepath.Rel(realRoot, absSP)
+				if err != nil || isOutsideRel(rel) {
+					return FreezeManifest{}, fmt.Errorf("%w: %s", ErrPathOutsideRoot, sp)
+				}
+			}
+		} else {
+			absSP = filepath.Join(absRoot, sp)
+			rel, err = filepath.Rel(absRoot, absSP)
+			if err != nil || isOutsideRel(rel) {
+				return FreezeManifest{}, fmt.Errorf("%w: %s", ErrPathOutsideRoot, sp)
+			}
 		}
 		if rel == "." {
 			return FreezeManifest{}, fmt.Errorf("%w: %s", ErrInvalidEntry, sp)
 		}
-		if realRootErr == nil {
-			if realSP, err := filepath.EvalSymlinks(absSP); err == nil {
-				realRel, err := filepath.Rel(realRoot, realSP)
-				if err != nil || isOutsideRel(realRel) {
-					return FreezeManifest{}, fmt.Errorf("%w: %s", ErrPathOutsideRoot, sp)
-				}
+		realSP, realKey, err := resolveContainedSourcePath(realRoot, rel)
+		if err != nil {
+			if errors.Is(err, ErrPathOutsideRoot) || errors.Is(err, ErrInvalidEntry) {
+				return FreezeManifest{}, fmt.Errorf("%w: %s", err, sp)
 			}
+			return FreezeManifest{}, fmt.Errorf("source path %s: %w", sp, err)
 		}
 		key := filepath.ToSlash(rel)
-		if seenKeys[key] {
+		if seenKeys[key] || seenReal[realKey] {
 			return FreezeManifest{}, fmt.Errorf("%w: %s", ErrDuplicateSource, key)
 		}
 		seenKeys[key] = true
-		resolved = append(resolved, resolvedSource{key: key, absSP: absSP})
+		seenReal[realKey] = true
+		resolved = append(resolved, resolvedSource{key: key, realSP: realSP})
 	}
 	sort.Slice(resolved, func(i, j int) bool {
 		return resolved[i].key < resolved[j].key
@@ -488,7 +966,7 @@ func ComputeFreezeManifest(repoRoot, preregPath, ledgerPath, snapshotPath string
 	}
 	srcHashes := make(map[string]string, len(resolved))
 	for _, r := range resolved {
-		h, err := SHA256File(r.absSP)
+		h, err := SHA256File(r.realSP)
 		if err != nil {
 			return FreezeManifest{}, fmt.Errorf("source hash %s: %w", r.key, err)
 		}

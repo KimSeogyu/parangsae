@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -25,7 +26,7 @@ import (
 )
 
 const (
-	maxStreamJSONLLineBytes                    = 16 << 20
+	maxStreamJSONLLineBytes                    = 160 << 20
 	eod1800OffsetMicros     timeline.UtcMicros = 9 * 3600 * 1_000_000
 )
 
@@ -48,7 +49,6 @@ type StreamBar struct {
 	RawLow      fixed.Price `json:"raw_low"`
 	RawClose    fixed.Price `json:"raw_close"`
 	PrevClose   fixed.Price `json:"prev_close"`
-	AdjClose    fixed.Price `json:"adj_close"`
 	Volume      fixed.Qty   `json:"volume"`
 	IsHalted    bool        `json:"is_halted"`
 	IsDelisted  bool        `json:"is_delisted"`
@@ -150,6 +150,9 @@ func barToStreamRecord(bar pit.MarketBar) (StreamRecord, error) {
 		return StreamRecord{}, err
 	}
 	closeUs := bar.Date.KSTMarketCloseMicros()
+	if bar.Market == instrument.MarketUS {
+		closeUs = bar.Date.USMarketCloseMicros()
+	}
 	return StreamRecord{
 		Kind:        "bar",
 		Date:        bar.Date,
@@ -164,7 +167,6 @@ func barToStreamRecord(bar pit.MarketBar) (StreamRecord, error) {
 			RawLow:      bar.RawLow,
 			RawClose:    bar.RawClose,
 			PrevClose:   bar.PrevClose,
-			AdjClose:    bar.AdjClose,
 			Volume:      bar.Volume,
 			IsHalted:    bar.IsHalted,
 			IsDelisted:  bar.IsDelisted,
@@ -173,14 +175,74 @@ func barToStreamRecord(bar pit.MarketBar) (StreamRecord, error) {
 	}, nil
 }
 
+func corpActionToStreamRecord(act ledger.CorpAction, market instrument.Market) (StreamRecord, error) {
+	var mktStr string
+	if market != 0 {
+		s, err := FormatMarket(market)
+		if err != nil {
+			return StreamRecord{}, err
+		}
+		mktStr = s
+	}
+	var actionKind string
+	switch act.Kind {
+	case ledger.CorpSplit:
+		actionKind = "SPLIT"
+	case ledger.CorpCashDividend:
+		actionKind = "CASH_DIVIDEND"
+	case ledger.CorpRightsEntitlement:
+		actionKind = "RIGHTS_ENTITLEMENT"
+	case ledger.CorpRightsExercise:
+		actionKind = "RIGHTS_EXERCISE"
+	case ledger.CorpDelist:
+		actionKind = "DELIST"
+	default:
+		return StreamRecord{}, fmt.Errorf("%w: %d", ledger.ErrInvalidAction, act.Kind)
+	}
+	openUs := act.Date.KSTMarketOpenMicros()
+	if market == instrument.MarketUS {
+		openUs = act.Date.USMarketOpenMicros()
+	}
+	return StreamRecord{
+		Kind:        "corp_action",
+		Date:        act.Date,
+		EventTs:     timeline.NewEventTs(openUs),
+		AvailableTs: timeline.NewAvailableTs(openUs),
+		ReceivedTs:  timeline.NewReceivedTs(openUs),
+		Symbol:      act.Symbol,
+		Market:      mktStr,
+		CorpAction: &StreamCorpAction{
+			ActionKind:        actionKind,
+			Num:               act.Num,
+			Den:               act.Den,
+			CashPerShare:      act.CashPerShare,
+			EntitlementSymbol: act.EntitlementSymbol,
+		},
+	}, nil
+}
+
 func fillCanonicalStreamTimestamps(rec StreamRecord) StreamRecord {
 	if !rec.Date.IsZero() && rec.EventTs.Micros() == 0 && rec.AvailableTs.Micros() == 0 && rec.ReceivedTs.Micros() == 0 {
+		isUS := false
+		if rec.Market != "" {
+			if mkt, err := ParseMarket(rec.Market); err == nil && mkt == instrument.MarketUS {
+				isUS = true
+			}
+		}
 		var us timeline.UtcMicros
 		switch rec.Kind {
 		case "corp_action":
-			us = rec.Date.KSTMarketOpenMicros()
+			if isUS {
+				us = rec.Date.USMarketOpenMicros()
+			} else {
+				us = rec.Date.KSTMarketOpenMicros()
+			}
 		case "bar":
-			us = rec.Date.KSTMarketCloseMicros()
+			if isUS {
+				us = rec.Date.USMarketCloseMicros()
+			} else {
+				us = rec.Date.KSTMarketCloseMicros()
+			}
 		case "disclosure":
 			us = rec.Date.KSTMarketOpenMicros() + eod1800OffsetMicros
 			if rec.Disclosure != nil && rec.Disclosure.TimeSource == "" {
@@ -298,8 +360,18 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 			if err := opendart.ValidateKRXSymbol(rec.Symbol); err != nil {
 				return timeline.Fact{}, err
 			}
-		} else if err := validateStreamSymbol(rec.Symbol); err != nil {
-			return timeline.Fact{}, err
+			minUs := rec.Date.KSTDayStartMicros()
+			if rec.EventTs.Micros() < minUs || rec.AvailableTs.Micros() < minUs || timeline.DateFromKSTMicros(rec.EventTs.Micros()) != rec.Date {
+				return timeline.Fact{}, fmt.Errorf("bar timestamp (%d/%d) mismatches KST date %s", rec.EventTs.Micros(), rec.AvailableTs.Micros(), rec.Date.ISO())
+			}
+		} else {
+			if err := validateStreamSymbol(rec.Symbol); err != nil {
+				return timeline.Fact{}, err
+			}
+			minUs := rec.Date.USMarketOpenMicros()
+			if rec.EventTs.Micros() < minUs || rec.AvailableTs.Micros() < minUs || timeline.DateFromNYMicros(rec.EventTs.Micros()) != rec.Date {
+				return timeline.Fact{}, fmt.Errorf("bar timestamp (%d/%d) mismatches US session date %s", rec.EventTs.Micros(), rec.AvailableTs.Micros(), rec.Date.ISO())
+			}
 		}
 		b := rec.Bar
 		if !b.IsHalted {
@@ -325,7 +397,6 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 				RawLow:      b.RawLow,
 				RawClose:    b.RawClose,
 				PrevClose:   b.PrevClose,
-				AdjClose:    b.AdjClose,
 				Volume:      b.Volume,
 				IsHalted:    b.IsHalted,
 				IsDelisted:  b.IsDelisted,
@@ -348,6 +419,9 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 		d := rec.Disclosure
 		if err := opendart.ValidateRceptNo(d.RceptNo); err != nil {
 			return timeline.Fact{}, err
+		}
+		if rec.AvailableTs.Micros() < rec.Date.KSTDayStartMicros() {
+			return timeline.Fact{}, fmt.Errorf("disclosure %s available_ts (%d) precedes date %s", d.RceptNo, rec.AvailableTs.Micros(), rec.Date.ISO())
 		}
 		if d.CorpCode != "" {
 			if err := opendart.ValidateCorpCode(d.CorpCode); err != nil {
@@ -420,9 +494,23 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 		if rec.CorpAction == nil || rec.Bar != nil || rec.Disclosure != nil {
 			return timeline.Fact{}, fmt.Errorf("kind \"corp_action\" requires only corp_action payload")
 		}
+		var mkt instrument.Market
 		if rec.Market != "" {
-			if _, err := ParseMarket(rec.Market); err != nil {
+			var err error
+			mkt, err = ParseMarket(rec.Market)
+			if err != nil {
 				return timeline.Fact{}, err
+			}
+		}
+		if mkt == instrument.MarketUS {
+			minUs := rec.Date.USMarketOpenMicros()
+			if rec.EventTs.Micros() < minUs || rec.AvailableTs.Micros() < minUs || timeline.DateFromNYMicros(rec.EventTs.Micros()) != rec.Date {
+				return timeline.Fact{}, fmt.Errorf("corp_action timestamp (%d/%d) mismatches US session date %s", rec.EventTs.Micros(), rec.AvailableTs.Micros(), rec.Date.ISO())
+			}
+		} else {
+			minUs := rec.Date.KSTDayStartMicros()
+			if rec.EventTs.Micros() < minUs || rec.AvailableTs.Micros() < minUs || timeline.DateFromKSTMicros(rec.EventTs.Micros()) != rec.Date {
+				return timeline.Fact{}, fmt.Errorf("corp_action timestamp (%d/%d) mismatches KST date %s", rec.EventTs.Micros(), rec.AvailableTs.Micros(), rec.Date.ISO())
 			}
 		}
 		if err := validateStreamSymbol(rec.Symbol); err != nil {
@@ -486,39 +574,82 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 	}
 }
 
+func readBoundedJSONLLine(br *bufio.Reader, maxBytes int) ([]byte, bool, error) {
+	var buf []byte
+	for {
+		frag, err := br.ReadSlice('\n')
+		if err == nil {
+			if len(buf) == 0 {
+				if len(frag) > maxBytes {
+					return nil, false, fmt.Errorf("stream line exceeds %d bytes", maxBytes)
+				}
+				return frag, false, nil
+			}
+			if len(buf)+len(frag) > maxBytes {
+				return nil, false, fmt.Errorf("stream line exceeds %d bytes", maxBytes)
+			}
+			buf = append(buf, frag...)
+			return buf, false, nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			if len(buf)+len(frag) > maxBytes {
+				return nil, false, fmt.Errorf("stream line exceeds %d bytes", maxBytes)
+			}
+			buf = append(buf, frag...)
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			if len(buf)+len(frag) > maxBytes {
+				return nil, false, fmt.Errorf("stream line exceeds %d bytes", maxBytes)
+			}
+			if len(buf) == 0 {
+				return frag, true, nil
+			}
+			buf = append(buf, frag...)
+			return buf, true, nil
+		}
+		return nil, false, err
+	}
+}
+
 func DecodeStreamJSONL(r io.Reader) (*timeline.Stream, string, error) {
 	h := sha256.New()
 	tee := io.TeeReader(r, h)
-	sc := bufio.NewScanner(tee)
-	sc.Buffer(make([]byte, 0, 64*1024), maxStreamJSONLLineBytes)
+	br := bufio.NewReaderSize(tee, 64*1024)
 
 	discIdx := pit.NewDisclosureIndex()
 	var facts []timeline.Fact
 	lineNo := 0
-	for sc.Scan() {
+	for {
+		rawLine, atEOF, rErr := readBoundedJSONLLine(br, maxStreamJSONLLineBytes)
+		if rErr != nil {
+			return nil, "", fmt.Errorf("line %d: %w", lineNo+1, rErr)
+		}
+		if atEOF && len(rawLine) == 0 {
+			break
+		}
 		lineNo++
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
-			continue
+		line := bytes.TrimSpace(rawLine)
+		if len(line) != 0 {
+			dec := json.NewDecoder(bytes.NewReader(line))
+			dec.DisallowUnknownFields()
+			var rec StreamRecord
+			if err := dec.Decode(&rec); err != nil {
+				return nil, "", fmt.Errorf("line %d: %w", lineNo, err)
+			}
+			var trailing any
+			if err := dec.Decode(&trailing); err != io.EOF {
+				return nil, "", fmt.Errorf("line %d: unexpected trailing JSON data", lineNo)
+			}
+			fact, err := streamRecordToFact(rec, uint64(len(facts)+1), discIdx)
+			if err != nil {
+				return nil, "", fmt.Errorf("line %d: %w", lineNo, err)
+			}
+			facts = append(facts, fact)
 		}
-		dec := json.NewDecoder(bytes.NewReader(line))
-		dec.DisallowUnknownFields()
-		var rec StreamRecord
-		if err := dec.Decode(&rec); err != nil {
-			return nil, "", fmt.Errorf("line %d: %w", lineNo, err)
+		if atEOF {
+			break
 		}
-		var trailing any
-		if err := dec.Decode(&trailing); err != io.EOF {
-			return nil, "", fmt.Errorf("line %d: unexpected trailing JSON data", lineNo)
-		}
-		fact, err := streamRecordToFact(rec, uint64(len(facts)+1), discIdx)
-		if err != nil {
-			return nil, "", fmt.Errorf("line %d: %w", lineNo, err)
-		}
-		facts = append(facts, fact)
-	}
-	if err := sc.Err(); err != nil {
-		return nil, "", fmt.Errorf("line %d: %w", lineNo+1, err)
 	}
 	stream, err := timeline.NewStream(facts)
 	if err != nil {

@@ -25,7 +25,7 @@
 
 ## Invariants
 - Environment-first lookup precedence: `[secrets.go:Store.Lookup]` checks `getenv` across all candidate `names` in order (reporting `source == "env"`) before scanning loaded `0600` `.env` files in `paths` order (reporting `source == filePath`). Empty or whitespace-only values are treated as absent.
-- TOCTOU-free `0600` enforcement: `[secrets.go:LoadFrom]` opens each candidate via `os.Open` and checks `f.Stat()` on the open descriptor; if `!info.Mode().IsRegular()` or `info.Mode().Perm() & 0o077 != 0`, it records a warning in `permWarnings`, closes `f`, and never reads or loads values from `f` into `s.loaded`. Valid `0600` regular files are bounded via `io.LimitReader(f, 1<<20)`.
+- Non-blocking & TOCTOU-free `0600` enforcement: `[secrets.go:LoadFrom]` first calls `os.Stat(p)` (`stat(2)`, which never opens a file descriptor and never blocks on unattached `0600` FIFOs) and immediately records a non-regular file warning in `permWarnings` without calling `os.Open(p)` whenever `!preInfo.Mode().IsRegular()`. For regular files, it opens `f` via `os.Open(p)` and checks `info, _ := f.Stat()` on the open descriptor, verifying `os.SameFile(preInfo, info)`, `info.Mode().IsRegular()`, and `info.Mode().Perm() & 0o077 == 0`; on any mismatch, it records a warning in `permWarnings`, closes `f`, and never reads or loads values from `f` into `s.loaded`. Valid `0600` regular files are bounded via `io.LimitReader(f, 1<<20)`.
 - Fail-closed resolution on insecure files: `[secrets.go:Store.Resolve]` returns `(nil, *InsecurePermissionsError)` wrapping `ErrInsecurePermissions` whenever any requirement is unsatisfied by `getenv` and `len(s.permWarnings) > 0`; otherwise missing requirements return `(nil, *MissingError)`.
 - Secret redaction in diagnostics and errors: `[secrets.go:Store.Inspect]`, `[secrets.go:InsecurePermissionsError.Error]`, and `[secrets.go:MissingError.Error]` never embed secret values in status structs or error strings.
 - Nil-safe & mutation-isolated `Store`: a `nil` `getenv` passed to `[secrets.go:LoadFrom]` defaults to an empty lookup function, nil `*Store` receivers return zero/empty results without panicking, and all returned slices are defensively cloned.
@@ -33,7 +33,7 @@
 
 ## Side Effects
 - Reads process environment variables (`PARANGSAE_SECRETS_FILE` in `[secrets.go:DefaultPaths]`, `PARANGSAE_CACHE_DIR` in `[secrets.go:DefaultCacheDir]`, and candidate secret keys via `os.Getenv` in `[secrets.go:Load]` / `[secrets.go:Store.Lookup]`) and queries `os.UserHomeDir()` in `[secrets.go:DefaultPaths]` and `[secrets.go:DefaultCacheDir]`.
-- Opens, stats (`f.Stat()`), and reads bounded local `.env` files via `os.Open` in `[secrets.go:LoadFrom]`. Performs zero filesystem writes, process spawns, or network calls.
+- Stats (`os.Stat`), opens, descriptor-stats (`f.Stat()` / `os.SameFile`), and reads bounded local `.env` files via `os.Open` in `[secrets.go:LoadFrom]`. Performs zero filesystem writes, process spawns, or network calls.
 
 ## Verification
 - Run: `go test -race ./internal/secrets/...`

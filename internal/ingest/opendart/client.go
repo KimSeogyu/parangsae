@@ -24,6 +24,7 @@ const (
 	MaxJSONResponseBytes    int64 = 16 << 20
 	MaxZipDownloadBytes     int64 = 32 << 20
 	MaxZipUncompressedBytes int64 = 64 << 20
+	maxListPages            int   = 100
 )
 
 var (
@@ -301,22 +302,39 @@ func (c *Client) FetchListRange(ctx context.Context, fromDate, toDate timeline.D
 		if chunkEnd.After(toDate) {
 			chunkEnd = toDate
 		}
+		seenRcept := make(map[string]bool)
 		for page := 1; ; page++ {
 			resp, err := c.FetchListPage(ctx, cur.Compact(), chunkEnd.Compact(), detailTy, page)
 			if err != nil {
 				return nil, err
 			}
+			if len(resp.List) == 0 {
+				break
+			}
+			addedUnseen := 0
 			for _, item := range resp.List {
-				if item.RceptNo != "" {
-					if seen[item.RceptNo] {
+				rcept := strings.TrimSpace(item.RceptNo)
+				if rcept != "" {
+					if seenRcept[rcept] {
 						continue
 					}
-					seen[item.RceptNo] = true
+					seenRcept[rcept] = true
+					addedUnseen++
+					if seen[rcept] {
+						continue
+					}
+					seen[rcept] = true
 				}
 				all = append(all, item)
 			}
-			if page >= resp.TotalPage || len(resp.List) == 0 {
+			if page > 1 && addedUnseen == 0 {
 				break
+			}
+			if page >= resp.TotalPage {
+				break
+			}
+			if page >= maxListPages {
+				return nil, c.scrub(fmt.Errorf("opendart: list pagination exceeded %d pages (total_page=%d)", maxListPages, resp.TotalPage))
 			}
 		}
 		cur = chunkEnd.AddDays(1)
