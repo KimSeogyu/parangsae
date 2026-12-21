@@ -888,19 +888,45 @@ func projectSplitAmendmentTable(plainText string) string {
 		out := append([]string(nil), lines[:hdrIdx]...)
 		projectedAny := false
 		next := hdrIdx + 1
-		for ; next < len(lines); next++ {
-			proj, ok := projectSpaceAmendmentRow(lines[next], beforeFirst)
-			if !ok {
+		scanEnd := next + 30
+		if scanEnd > len(lines) {
+			scanEnd = len(lines)
+		}
+		for ; next < scanEnd; next++ {
+			if isSplitAmendmentTableStopLine(lines[next]) {
 				break
 			}
-			out = append(out, proj)
-			projectedAny = true
+			if proj, ok := projectSpaceAmendmentRow(lines[next], beforeFirst); ok {
+				out = append(out, proj)
+				projectedAny = true
+			}
 		}
 		if projectedAny {
 			return strings.Join(append(out, lines[next:]...), "\n")
 		}
 	}
 	return plainText
+}
+
+func isSplitAmendmentTableStopLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || strings.Contains(trimmed, "|") {
+		return true
+	}
+	if len(trimmed) >= 2 && trimmed[0] >= '0' && trimmed[0] <= '9' {
+		if trimmed[1] == '.' {
+			return true
+		}
+		if len(trimmed) >= 3 && trimmed[1] >= '0' && trimmed[1] <= '9' && trimmed[2] == '.' {
+			return true
+		}
+	}
+	for _, pfx := range []string{"I.", "II.", "III.", "IV.", "V.", "주식분할 내용", "주식병합 내용", "발행주식총수", "분할일정", "병합일정"} {
+		if strings.HasPrefix(trimmed, pfx) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseStockSplitCandidate(rceptNo string, rceptDate timeline.Date, corpCode, stockCode, reportNm, plainText string) (dartCorpActionCandidate, bool) {

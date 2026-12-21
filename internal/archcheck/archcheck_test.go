@@ -876,6 +876,18 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 			src:      "package fixed\nimport (\"io\"; \"os\")\ntype chmodder interface { Chmod(os.FileMode) error }\nfunc Bad(p string) error { f, err := os.Open(p); if err != nil { return err }; defer f.Close(); var r io.Reader = f; return r.(chmodder).Chmod(0o644) }\n",
 			wantRule: "effect_fs_write",
 		},
+		{
+			name:     "interproc_io_reader_to_chmodder",
+			relPath:  "internal/fixed/bad.go",
+			src:      "package fixed\nimport (\"io\"; \"os\")\ntype chmodder interface { Chmod(os.FileMode) error }\nfunc Bad(r io.Reader) error { return r.(chmodder).Chmod(0o644) }\n",
+			wantRule: "effect_fs_write",
+		},
+		{
+			name:     "interproc_io_reader_to_os_file",
+			relPath:  "internal/fixed/bad.go",
+			src:      "package fixed\nimport (\"io\"; \"os\")\nfunc Bad(r io.Reader) error { return r.(*os.File).Chmod(0o644) }\n",
+			wantRule: "effect_fs_write",
+		},
 	}
 
 	for _, tc := range cases {

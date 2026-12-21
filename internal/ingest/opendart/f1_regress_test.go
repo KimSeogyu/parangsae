@@ -206,6 +206,21 @@ func TestParseStockSplitDocHandlesTETUAndSpaceAmendmentTable(t *testing.T) {
 	if !ok2 || ev2.EffectiveDate.ISO() != "2024-06-20" {
 		t.Fatalf("space-delimited split amend got ok=%v ev=%+v", ok2, ev2)
 	}
+
+	spaceLeadText := strings.Join([]string{
+		"정정사항",
+		"항목 정정전 정정후",
+		"1주당 가액 5,000원 1,000원",
+		"신주권상장예정일 2024년 05월 10일 2024년 06월 20일",
+		"1. 주식분할 내용",
+		"2. 발행주식총수 보통주식 (주) 분할전 10,000,000 분할후 50,000,000",
+		"3. 분할일정",
+		"신주권상장예정일 2024년 05월 10일",
+	}, "\n")
+	ev3, ok3 := ParseStockSplitDoc("20240401000200", timeline.MakeDate(2024, time.April, 1), "00126380", "005930", "[기재정정]주요사항보고서(주식분할결정)", spaceLeadText)
+	if !ok3 || ev3.EffectiveDate.ISO() != "2024-06-20" || ev3.Num != 50_000_000 || ev3.Den != 10_000_000 {
+		t.Fatalf("space-delimited split amend with leading non-date row got ok=%v ev=%+v", ok3, ev3)
+	}
 }
 
 func TestDistinctBoardDateSameRatioInitialRightsBothSurvive(t *testing.T) {

@@ -921,6 +921,25 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 				Msg:  fmt.Sprintf("module %s may not %s holdout-protected engine type without holdout_read capability", u.modName, actionDesc),
 			})
 		}
+		if !allowFSW {
+			if containsProtected(assertedType, matchOSFile) || containsProtected(assertedType, matchOSRoot) {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "effect_fs_write",
+					Msg:  fmt.Sprintf("module %s is not allowed fs_write effect (%s *os.File/*os.Root)", u.modName, actionDesc),
+				})
+			} else if iface, ok := types.Unalias(assertedType).Underlying().(*types.Interface); ok && iface.NumMethods() > 0 {
+				if ifaceRisksFSWrite(assertedType, osFileFSWriteMethods) || ifaceRisksFSWrite(assertedType, osRootFSWriteMethods) {
+					out = append(out, Violation{
+						File: pos.Filename,
+						Line: pos.Line,
+						Rule: "effect_fs_write",
+						Msg:  fmt.Sprintf("module %s is not allowed fs_write effect (%s mutating file interface)", u.modName, actionDesc),
+					})
+				}
+			}
+		}
 	}
 
 	var walkNode func(n ast.Node, curSig *types.Signature)
