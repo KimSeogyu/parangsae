@@ -1087,13 +1087,14 @@ func (c *Client) CancelOrder(ctx context.Context, req execution.CancelRequest) (
 		outOrg = orgNo
 	}
 	return execution.OrderReport{
-		ClientOrderID: req.ClientOrderID,
-		BrokerOrgNo:   outOrg,
-		BrokerOrderID: brokerOrdID,
-		State:         termState,
-		FilledQty:     qRep.FilledQty,
-		AvgFillPrice:  qRep.AvgFillPrice,
-		Timestamp:     timeline.UtcMicros(time.Now().UTC().UnixMicro()),
+		ClientOrderID:   req.ClientOrderID,
+		BrokerOrgNo:     outOrg,
+		BrokerOrderID:   brokerOrdID,
+		State:           termState,
+		FilledQty:       qRep.FilledQty,
+		AvgFillPrice:    qRep.AvgFillPrice,
+		CumFillNotional: qRep.CumFillNotional,
+		Timestamp:       timeline.UtcMicros(time.Now().UTC().UnixMicro()),
 	}, nil
 }
 
@@ -1104,6 +1105,7 @@ type kisDailyCcldRow struct {
 	SllBuyDvsn string `json:"sll_buy_dvsn_cd"`
 	OrdQty     string `json:"ord_qty"`
 	TotCcldQty string `json:"tot_ccld_qty"`
+	TotCcldAmt string `json:"tot_ccld_amt"`
 	CcldQty    string `json:"ccld_qty"`
 	CcldUnpr   string `json:"ccld_unpr"`
 	RmnQty     string `json:"rmn_qty"`
@@ -1112,16 +1114,17 @@ type kisDailyCcldRow struct {
 }
 
 type aggregatedCcldOrder struct {
-	OrgNo        string
-	Odno         string
-	Symbol       string
-	Side         ledger.Side
-	OrderQty     fixed.Qty
-	FilledQty    fixed.Qty
-	RemainingQty fixed.Qty
-	AvgFillPrice fixed.Price
-	IsCanceled   bool
-	State        execution.OrderState
+	OrgNo           string
+	Odno            string
+	Symbol          string
+	Side            ledger.Side
+	OrderQty        fixed.Qty
+	FilledQty       fixed.Qty
+	RemainingQty    fixed.Qty
+	AvgFillPrice    fixed.Price
+	CumFillNotional fixed.Notional
+	IsCanceled      bool
+	State           execution.OrderState
 }
 
 type ccldOrderAccumulator struct {
@@ -1132,6 +1135,7 @@ type ccldOrderAccumulator struct {
 	hasOrdQty             bool
 	maxOrdTicks           int64
 	maxTotCcldTicks       int64
+	maxTotCcldAmtTicks    int64
 	sumCcldTicks          int64
 	hasRmnQty             bool
 	minRmnTicks           int64
@@ -1223,6 +1227,20 @@ func aggregateDailyCcldRows(rows []kisDailyCcldRow) ([]aggregatedCcldOrder, erro
 			}
 			if rowTotTicks > acc.maxTotCcldTicks {
 				acc.maxTotCcldTicks = rowTotTicks
+			}
+		}
+
+		if totAmtRaw := strings.TrimSpace(row.TotCcldAmt); totAmtRaw != "" {
+			amtTicks, err := fixed.ParseDecimal(totAmtRaw)
+			if err != nil {
+				return nil, fmt.Errorf("kis ccld order %s tot_ccld_amt %q: %w", odno, row.TotCcldAmt, err)
+			}
+			amtNot, err := fixed.NewNotional(amtTicks)
+			if err != nil {
+				return nil, fmt.Errorf("kis ccld order %s tot_ccld_amt %q: %w", odno, row.TotCcldAmt, err)
+			}
+			if amtNot.Ticks() > acc.maxTotCcldAmtTicks {
+				acc.maxTotCcldAmtTicks = amtNot.Ticks()
 			}
 		}
 
@@ -1358,6 +1376,10 @@ func aggregateDailyCcldRows(rows []kisDailyCcldRow) ([]aggregatedCcldOrder, erro
 				}
 			case acc.lastPosCcldUnpr.Ticks() > 0:
 				avgPx = acc.lastPosCcldUnpr
+			case acc.maxTotCcldAmtTicks > 0:
+				if vwapTicks, vErr := fixed.MulDivTrunc(acc.maxTotCcldAmtTicks, fixed.Scale, filledTicks); vErr == nil {
+					avgPx, _ = fixed.NewPrice(vwapTicks)
+				}
 			}
 		}
 
@@ -1373,17 +1395,38 @@ func aggregateDailyCcldRows(rows []kisDailyCcldRow) ([]aggregatedCcldOrder, erro
 		if err != nil {
 			return nil, err
 		}
+		var cumNotional fixed.Notional
+		if filledTicks > 0 {
+			switch {
+			case acc.maxTotCcldAmtTicks > 0:
+				cumNotional, err = fixed.NewNotional(acc.maxTotCcldAmtTicks)
+				if err != nil {
+					return nil, err
+				}
+			case acc.weightedQtyTicks == filledTicks && acc.weightedNotionalTicks > 0:
+				cumNotional, err = fixed.NewNotional(acc.weightedNotionalTicks)
+				if err != nil {
+					return nil, err
+				}
+			case avgPx.Ticks() > 0:
+				cumNotional, err = fixed.CalcNotional(avgPx, filledQty)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
 		out = append(out, aggregatedCcldOrder{
-			OrgNo:        acc.orgNo,
-			Odno:         acc.odno,
-			Symbol:       acc.symbol,
-			Side:         acc.side,
-			OrderQty:     ordQty,
-			FilledQty:    filledQty,
-			RemainingQty: rmnQty,
-			AvgFillPrice: avgPx,
-			IsCanceled:   isCanceled,
-			State:        state,
+			OrgNo:           acc.orgNo,
+			Odno:            acc.odno,
+			Symbol:          acc.symbol,
+			Side:            acc.side,
+			OrderQty:        ordQty,
+			FilledQty:       filledQty,
+			RemainingQty:    rmnQty,
+			AvgFillPrice:    avgPx,
+			CumFillNotional: cumNotional,
+			IsCanceled:      isCanceled,
+			State:           state,
 		})
 	}
 	return out, nil
@@ -1516,13 +1559,14 @@ func (c *Client) QueryOrder(ctx context.Context, clientOrderID, brokerOrgNo, bro
 			outOrg = targetOrgNo
 		}
 		return execution.OrderReport{
-			ClientOrderID: clientOrderID,
-			BrokerOrgNo:   outOrg,
-			BrokerOrderID: agg.Odno,
-			State:         agg.State,
-			FilledQty:     agg.FilledQty,
-			AvgFillPrice:  agg.AvgFillPrice,
-			Timestamp:     timeline.UtcMicros(time.Now().UTC().UnixMicro()),
+			ClientOrderID:   clientOrderID,
+			BrokerOrgNo:     outOrg,
+			BrokerOrderID:   agg.Odno,
+			State:           agg.State,
+			FilledQty:       agg.FilledQty,
+			AvgFillPrice:    agg.AvgFillPrice,
+			CumFillNotional: agg.CumFillNotional,
+			Timestamp:       timeline.UtcMicros(time.Now().UTC().UnixMicro()),
 		}, nil
 	}
 	return execution.OrderReport{}, execution.ErrOrderNotFound
@@ -1573,13 +1617,14 @@ func (c *Client) QueryUnattributedOrder(ctx context.Context, q execution.Unattri
 	case 1:
 		m := matches[0]
 		return execution.OrderReport{
-			ClientOrderID: cid,
-			BrokerOrgNo:   m.OrgNo,
-			BrokerOrderID: m.Odno,
-			State:         m.State,
-			FilledQty:     m.FilledQty,
-			AvgFillPrice:  m.AvgFillPrice,
-			Timestamp:     timeline.UtcMicros(time.Now().UTC().UnixMicro()),
+			ClientOrderID:   cid,
+			BrokerOrgNo:     m.OrgNo,
+			BrokerOrderID:   m.Odno,
+			State:           m.State,
+			FilledQty:       m.FilledQty,
+			AvgFillPrice:    m.AvgFillPrice,
+			CumFillNotional: m.CumFillNotional,
+			Timestamp:       timeline.UtcMicros(time.Now().UTC().UnixMicro()),
 		}, nil
 	default:
 		return execution.OrderReport{}, fmt.Errorf("%w: %d matching unattributed orders", execution.ErrAmbiguousOrder, len(matches))

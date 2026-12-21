@@ -740,20 +740,141 @@ func (r *liveRunner) availableEntryCashTicks() int64 {
 	return rem
 }
 
-func (r *liveRunner) recordFillAndLoss(fillDate timeline.Date, clientOrderID string, ev ledger.FillEvent) error {
-	prevRealizedTicks := r.led.RealizedPnL.Ticks()
-	if err := r.led.ApplyFill(ev); err != nil {
-		r.logger.Error("apply fill to local ledger failed", "client_order_id", clientOrderID, "err", err)
-		return err
+func buildExactNotionalFillEvents(fillDate, settleDate timeline.Date, sym string, side ledger.Side, qty fixed.Qty, fillPx fixed.Price, targetNotional, fee, tax fixed.Notional) ([]ledger.FillEvent, error) {
+	if qty.IsZero() {
+		return nil, nil
 	}
-	if ev.Side == ledger.SideBuy {
-		r.state.markAllSymbolOffersFilled(ev.Symbol)
-	} else if ev.Side == ledger.SideSell && livePosQty(r.led, ev.Symbol).IsZero() && !r.hasActiveSymbolOrder(ev.Symbol) {
-		r.state.markAllSymbolOffersFilled(ev.Symbol)
-		delete(r.state.targetExit, ev.Symbol)
-		delete(r.state.pendingRcept, ev.Symbol)
-		delete(r.state.entryAvail, ev.Symbol)
-		delete(r.state.symbolMarket, ev.Symbol)
+	if fillPx.IsZero() && targetNotional.Ticks() > 0 {
+		pxTicks, err := fixed.MulDivTrunc(targetNotional.Ticks(), fixed.Scale, qty.Ticks())
+		if err != nil {
+			return nil, err
+		}
+		fillPx, err = fixed.NewPrice(pxTicks)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if targetNotional.Ticks() <= 0 || qty.WholeInt() < 2 || qty.Ticks()%fixed.Scale != 0 {
+		return []ledger.FillEvent{{
+			Date:       fillDate,
+			SettleDate: settleDate,
+			Symbol:     sym,
+			Side:       side,
+			Qty:        qty,
+			Price:      fillPx,
+			Fee:        fee,
+			Tax:        tax,
+		}}, nil
+	}
+	singleNotional, err := fixed.CalcNotional(fillPx, qty)
+	if err != nil {
+		return nil, err
+	}
+	if singleNotional == targetNotional {
+		return []ledger.FillEvent{{
+			Date:       fillDate,
+			SettleDate: settleDate,
+			Symbol:     sym,
+			Side:       side,
+			Qty:        qty,
+			Price:      fillPx,
+			Fee:        fee,
+			Tax:        tax,
+		}}, nil
+	}
+	q1, err := fixed.QtyFromInt(qty.WholeInt() - 1)
+	if err != nil {
+		return nil, err
+	}
+	n1, err := fixed.CalcNotional(fillPx, q1)
+	if err != nil {
+		return nil, err
+	}
+	remTicks, err := fixed.CheckedSub(targetNotional.Ticks(), n1.Ticks())
+	if err != nil {
+		return nil, err
+	}
+	if remTicks <= 0 {
+		return []ledger.FillEvent{{
+			Date:       fillDate,
+			SettleDate: settleDate,
+			Symbol:     sym,
+			Side:       side,
+			Qty:        qty,
+			Price:      fillPx,
+			Fee:        fee,
+			Tax:        tax,
+		}}, nil
+	}
+	p2, err := fixed.NewPrice(remTicks)
+	if err != nil {
+		return nil, err
+	}
+	q2, err := fixed.QtyFromInt(1)
+	if err != nil {
+		return nil, err
+	}
+	zeroNotional, _ := fixed.NewNotional(0)
+	return []ledger.FillEvent{
+		{
+			Date:       fillDate,
+			SettleDate: settleDate,
+			Symbol:     sym,
+			Side:       side,
+			Qty:        q1,
+			Price:      fillPx,
+			Fee:        zeroNotional,
+			Tax:        zeroNotional,
+		},
+		{
+			Date:       fillDate,
+			SettleDate: settleDate,
+			Symbol:     sym,
+			Side:       side,
+			Qty:        q2,
+			Price:      p2,
+			Fee:        fee,
+			Tax:        tax,
+		},
+	}, nil
+}
+
+func (r *liveRunner) recordFillEventsAndLoss(fillDate timeline.Date, clientOrderID string, events []ledger.FillEvent) error {
+	if len(events) == 0 {
+		return nil
+	}
+	prevRealizedTicks := r.led.RealizedPnL.Ticks()
+	snap := r.led.Clone()
+	var sellCostTicks int64
+	for _, ev := range events {
+		if err := r.led.ApplyFill(ev); err != nil {
+			r.led = snap
+			r.logger.Error("apply fill to local ledger failed", "client_order_id", clientOrderID, "err", err)
+			return err
+		}
+		if ev.Side == ledger.SideSell {
+			cTicks, cErr := fixed.CheckedAdd(ev.Fee.Ticks(), ev.Tax.Ticks())
+			if cErr != nil {
+				r.led = snap
+				return cErr
+			}
+			var addErr error
+			sellCostTicks, addErr = fixed.CheckedAdd(sellCostTicks, cTicks)
+			if addErr != nil {
+				r.led = snap
+				return addErr
+			}
+		}
+	}
+	lastEv := events[len(events)-1]
+	if lastEv.Side == ledger.SideBuy {
+		r.state.markAllSymbolOffersFilled(lastEv.Symbol)
+	} else if lastEv.Side == ledger.SideSell && livePosQty(r.led, lastEv.Symbol).IsZero() && !r.hasActiveSymbolOrder(lastEv.Symbol) {
+		r.state.markAllSymbolOffersFilled(lastEv.Symbol)
+		delete(r.state.targetExit, lastEv.Symbol)
+		delete(r.state.pendingRcept, lastEv.Symbol)
+		delete(r.state.entryAvail, lastEv.Symbol)
+		delete(r.state.symbolMarket, lastEv.Symbol)
 	}
 	if err := saveLiveSnapshot(r.ledgerStatePath, r.led, r.state); err != nil {
 		r.logger.Error("persist ledger snapshot after fill failed", "client_order_id", clientOrderID, "err", err)
@@ -763,12 +884,8 @@ func (r *liveRunner) recordFillAndLoss(fillDate timeline.Date, clientOrderID str
 	if err != nil {
 		return err
 	}
-	if ev.Side == ledger.SideSell {
-		costTicks, cErr := fixed.CheckedAdd(ev.Fee.Ticks(), ev.Tax.Ticks())
-		if cErr != nil {
-			return cErr
-		}
-		pnlDelta, err = fixed.CheckedSub(pnlDelta, costTicks)
+	if lastEv.Side == ledger.SideSell {
+		pnlDelta, err = fixed.CheckedSub(pnlDelta, sellCostTicks)
 		if err != nil {
 			return err
 		}
@@ -786,21 +903,24 @@ func (r *liveRunner) recordFillAndLoss(fillDate timeline.Date, clientOrderID str
 	return nil
 }
 
+func (r *liveRunner) recordFillAndLoss(fillDate timeline.Date, clientOrderID string, ev ledger.FillEvent) error {
+	return r.recordFillEventsAndLoss(fillDate, clientOrderID, []ledger.FillEvent{ev})
+}
+
 func (r *liveRunner) applyDispatchedFill(todayDate timeline.Date, ord execution.OrderRequest, rep execution.OrderReport) error {
 	fillPx := rep.AvgFillPrice
 	if fillPx.IsZero() {
 		fillPx = ord.ExpectedPrice
 	}
-	return r.recordFillAndLoss(todayDate, ord.ClientOrderID, ledger.FillEvent{
-		Date:       todayDate,
-		SettleDate: instrument.AddKRXTradingDays(todayDate, 2),
-		Symbol:     ord.Symbol,
-		Side:       ord.Side,
-		Qty:        rep.FilledQty,
-		Price:      fillPx,
-		Fee:        rep.Fee,
-		Tax:        rep.Tax,
-	})
+	settleDate := instrument.AddKRXTradingDays(todayDate, 2)
+	if ord.Market == instrument.MarketUS {
+		settleDate = instrument.AddNYSETradingDays(todayDate, 1)
+	}
+	events, err := buildExactNotionalFillEvents(todayDate, settleDate, ord.Symbol, ord.Side, rep.FilledQty, fillPx, rep.CumFillNotional, rep.Fee, rep.Tax)
+	if err != nil {
+		return err
+	}
+	return r.recordFillEventsAndLoss(todayDate, ord.ClientOrderID, events)
 }
 
 func (r *liveRunner) applyFillDelta(todayDate timeline.Date, delta execution.FillDelta) error {
@@ -825,6 +945,17 @@ func (r *liveRunner) applyFillDelta(todayDate timeline.Date, delta execution.Fil
 		effMarket = instrument.MarketKRXKOSPI
 	}
 	fillPx := delta.FillPrice
+	if fillPx.IsZero() && delta.DeltaNotional.Ticks() > 0 {
+		pxTicks, err := fixed.MulDivTrunc(delta.DeltaNotional.Ticks(), fixed.Scale, delta.DeltaQty.Ticks())
+		if err != nil {
+			return err
+		}
+		var pErr error
+		fillPx, pErr = fixed.NewPrice(pxTicks)
+		if pErr != nil {
+			return pErr
+		}
+	}
 	if fillPx.IsZero() && hasOrd {
 		fillPx = ordEntry.ExpectedPrice
 		if fillPx.IsZero() {
@@ -836,35 +967,34 @@ func (r *liveRunner) applyFillDelta(todayDate timeline.Date, delta execution.Fil
 		settleDate = instrument.AddNYSETradingDays(fillDate, 1)
 	}
 	sched := instrument.DefaultKRXSchedule(effMarket)
-	notional, err := fixed.CalcNotional(fillPx, delta.DeltaQty)
-	if err != nil {
-		return err
+	deltaNotional := delta.DeltaNotional
+	if deltaNotional.Ticks() <= 0 {
+		var nErr error
+		deltaNotional, nErr = fixed.CalcNotional(fillPx, delta.DeltaQty)
+		if nErr != nil {
+			return nErr
+		}
 	}
 	feeBps := sched.SellFeeBps
 	if delta.Side == ledger.SideBuy {
 		feeBps = sched.BuyFeeBps
 	}
-	fee, err := notional.FeeCeil(feeBps)
+	fee, err := deltaNotional.FeeCeil(feeBps)
 	if err != nil {
 		return err
 	}
 	tax, _ := fixed.NewNotional(0)
 	if delta.Side == ledger.SideSell {
-		tax, err = notional.FeeCeil(sched.SellTaxBpsForMarket(effMarket, settleDate))
+		tax, err = deltaNotional.FeeCeil(sched.SellTaxBpsForMarket(effMarket, settleDate))
 		if err != nil {
 			return err
 		}
 	}
-	return r.recordFillAndLoss(fillDate, delta.ClientOrderID, ledger.FillEvent{
-		Date:       fillDate,
-		SettleDate: settleDate,
-		Symbol:     delta.Symbol,
-		Side:       delta.Side,
-		Qty:        delta.DeltaQty,
-		Price:      fillPx,
-		Fee:        fee,
-		Tax:        tax,
-	})
+	events, err := buildExactNotionalFillEvents(fillDate, settleDate, delta.Symbol, delta.Side, delta.DeltaQty, fillPx, deltaNotional, fee, tax)
+	if err != nil {
+		return err
+	}
+	return r.recordFillEventsAndLoss(fillDate, delta.ClientOrderID, events)
 }
 
 func (r *liveRunner) syncWorkingOrders(ctx context.Context, todayDate timeline.Date) error {
@@ -887,6 +1017,15 @@ func (r *liveRunner) cancelWorkingOrder(ctx context.Context, todayDate timeline.
 		return fmt.Errorf("%w: %s", execution.ErrInvalidOrder, clientOrderID)
 	}
 	rep, cancelErr := r.guard.CancelOrder(ctx, clientOrderID)
+	if errors.Is(cancelErr, execution.ErrCancelDenied) {
+		if syncErr := r.syncWorkingOrders(ctx, todayDate); syncErr != nil {
+			return syncErr
+		}
+		if afterSync, hasSync := r.guard.Order(clientOrderID); hasSync && afterSync.State.IsTerminal() {
+			return nil
+		}
+		return cancelErr
+	}
 	afterEntry, hasAfter := r.guard.Order(clientOrderID)
 	cumFilled := rep.FilledQty
 	if hasAfter && afterEntry.FilledQty.Ticks() > cumFilled.Ticks() {
@@ -901,6 +1040,36 @@ func (r *liveRunner) cancelWorkingOrder(ctx context.Context, todayDate timeline.
 		if qErr != nil {
 			return qErr
 		}
+		cumNotional := rep.CumFillNotional
+		if hasAfter && afterEntry.FilledNotional.Ticks() > cumNotional.Ticks() {
+			cumNotional = afterEntry.FilledNotional
+		}
+		if cumNotional.Ticks() == 0 && rep.AvgFillPrice.Ticks() > 0 {
+			if cn, cnErr := fixed.CalcNotional(rep.AvgFillPrice, cumFilled); cnErr == nil {
+				cumNotional = cn
+			}
+		}
+		var deltaNotional fixed.Notional
+		slicePx := rep.AvgFillPrice
+		if cumNotional.Ticks() > prevEntry.FilledNotional.Ticks() {
+			dnTicks, dnErr := fixed.CheckedSub(cumNotional.Ticks(), prevEntry.FilledNotional.Ticks())
+			if dnErr != nil {
+				return dnErr
+			}
+			var nErr error
+			deltaNotional, nErr = fixed.NewNotional(dnTicks)
+			if nErr != nil {
+				return nErr
+			}
+			pxTicks, pErr := fixed.MulDivTrunc(deltaNotional.Ticks(), fixed.Scale, deltaQty.Ticks())
+			if pErr != nil {
+				return pErr
+			}
+			slicePx, pErr = fixed.NewPrice(pxTicks)
+			if pErr != nil {
+				return pErr
+			}
+		}
 		curState := rep.State
 		if hasAfter && afterEntry.State != 0 {
 			curState = afterEntry.State
@@ -912,8 +1081,9 @@ func (r *liveRunner) cancelWorkingOrder(ctx context.Context, todayDate timeline.
 			Market:        prevEntry.Market,
 			Side:          prevEntry.Side,
 			DeltaQty:      deltaQty,
+			DeltaNotional: deltaNotional,
 			CumFilledQty:  cumFilled,
-			FillPrice:     rep.AvgFillPrice,
+			FillPrice:     slicePx,
 			State:         curState,
 		}); err != nil {
 			return err
@@ -1138,34 +1308,50 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 			}
 			if resDoc, isRes := parsed.Detail.(tender.ResultDoc); isRes {
 				if resDoc.WasCancelled && resDoc.StockCode != "" {
-					if int64(nowUs) > r.state.cancelledAvail[resDoc.StockCode] {
-						r.state.cancelledAvail[resDoc.StockCode] = int64(nowUs)
+					sym := resDoc.StockCode
+					if int64(nowUs) > r.state.cancelledAvail[sym] {
+						r.state.cancelledAvail[sym] = int64(nowUs)
 						stateDirty = true
 					}
-					if item.RceptNo > r.state.cancelledRcept[resDoc.StockCode] {
-						r.state.cancelledRcept[resDoc.StockCode] = item.RceptNo
+					if item.RceptNo > r.state.cancelledRcept[sym] {
+						r.state.cancelledRcept[sym] = item.RceptNo
 						stateDirty = true
 					}
-					if r.state.markAllSymbolOffersFilled(resDoc.StockCode) {
+					if r.state.markAllSymbolOffersFilled(sym) {
 						stateDirty = true
 					}
-					for _, buyCID := range r.openWorkingBuyOrderIDs(resDoc.StockCode) {
+					delete(r.state.activeOffers, sym)
+					for _, buyCID := range r.openWorkingBuyOrderIDs(sym) {
 						if cErr := r.cancelWorkingOrder(pollCtx, todayDate, buyCID); cErr != nil {
-							r.logger.Error("cancel working buy on withdrawn tender failed", "symbol", resDoc.StockCode, "client_order_id", buyCID, "err", cErr)
+							r.logger.Error("cancel working buy on withdrawn tender failed", "symbol", sym, "client_order_id", buyCID, "err", cErr)
 							pollFailed = true
 						}
 					}
-					if !livePosQty(r.led, resDoc.StockCode).IsZero() {
-						entryAv := r.state.entryAvail[resDoc.StockCode]
-						matchesEntry := (parsed.Supersedes != "" && parsed.Supersedes == r.state.pendingRcept[resDoc.StockCode]) ||
+					posQty := livePosQty(r.led, sym)
+					stillActive := r.hasActiveSymbolOrder(sym)
+					if posQty.IsZero() && !stillActive {
+						delete(r.state.targetExit, sym)
+						delete(r.state.pendingRcept, sym)
+						delete(r.state.entryAvail, sym)
+						delete(r.state.symbolMarket, sym)
+						r.state.seenRcept[item.RceptNo] = true
+						stateDirty = true
+					} else {
+						entryAv := r.state.entryAvail[sym]
+						matchesEntry := (parsed.Supersedes != "" && parsed.Supersedes == r.state.pendingRcept[sym]) ||
 							entryAv == 0 ||
 							int64(nowUs) >= entryAv
 						if matchesEntry {
-							r.state.targetExit[resDoc.StockCode] = todayDate
-							r.state.symbolMarket[resDoc.StockCode] = mkt
+							r.state.targetExit[sym] = todayDate
+							r.state.symbolMarket[sym] = mkt
+							stateDirty = true
+						}
+						if !stillActive {
+							r.state.seenRcept[item.RceptNo] = true
 							stateDirty = true
 						}
 					}
+					continue
 				}
 				r.state.seenRcept[item.RceptNo] = true
 				stateDirty = true
@@ -1279,7 +1465,9 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 					!doc.EndDate.IsZero() && instrument.AddKRXTradingDays(doc.EndDate, -2).After(todayDate) {
 					cancelAv := r.state.cancelledAvail[sym]
 					cancelRc := r.state.cancelledRcept[sym]
-					if (cancelAv == 0 || int64(nowUs) > cancelAv) && (cancelRc == "" || rceptNo > cancelRc) {
+					afterCancel := (cancelRc != "" && rceptNo > cancelRc && int64(nowUs) >= cancelAv) ||
+						(cancelRc == "" && (cancelAv == 0 || int64(nowUs) > cancelAv))
+					if afterCancel {
 						discBps, dErr := tender.DiscountBps(doc.OfferPrice, cand.spot)
 						if dErr == nil && discBps.Int64() >= 100 {
 							exitDt = instrument.AddKRXTradingDays(doc.EndDate, -3)

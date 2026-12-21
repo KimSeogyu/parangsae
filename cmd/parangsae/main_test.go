@@ -4050,3 +4050,878 @@ func TestAstraLiveAsyncKISEndToEndSyncWorkingOrdersCancelDeltaAndRestartReconcil
 	}
 	mu.Unlock()
 }
+
+func TestAstraR203CourtCLIRejectsEmptyTrialLog(t *testing.T) {
+	dir := t.TempDir()
+	preregPath := filepath.Join(dir, "prereg.md")
+	devPath := filepath.Join(dir, "dev.jsonl")
+	if err := os.WriteFile(preregPath, []byte("# Frozen Prereg\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteStreamJSONL(devPath, buildCLITenderRecords(2024, 3)); err != nil {
+		t.Fatal(err)
+	}
+	for _, blank := range []string{"", "   "} {
+		rc := run([]string{
+			"court",
+			"--strategy=tender",
+			"--hypothesis=H_UNLOGGED_DEV",
+			"--prereg=" + preregPath,
+			"--stream=" + devPath,
+			"--trial-log=" + blank,
+		})
+		if rc != 2 {
+			t.Fatalf("ASTRA-R2-03: expected --trial-log=%q to fail with exit code 2, got %d", blank, rc)
+		}
+	}
+}
+
+func TestAstraR201LiveMultiSliceVWAPAndPrimeRemainderZeroTickReconcile(t *testing.T) {
+	dir := t.TempDir()
+	todayDate := timeline.MakeDate(2025, time.March, 5)
+	todayCompact := todayDate.Compact()
+	endDate := instrument.AddKRXTradingDays(todayDate, 12)
+	rcept1 := todayCompact + "000001"
+	tenderXML := fmt.Sprintf("<DOCUMENT><P>현금 공개매수가격 25,000원 공개매수예정수량 100,000주 응모주식수 전부를 매수 공개매수기간 %s ~ %s</P></DOCUMENT>",
+		todayDate.ISO(), endDate.ISO())
+	tenderZip := makeMockZipXML(t, tenderXML)
+
+	var mu sync.Mutex
+	prvsTicks := int64(10_000_000) * fixed.Scale
+	spotWon := int64(10_000)
+	holdingsWhole := make(map[string]int64)
+	var ccldRows []map[string]string
+	var dartItems []opendart.ListItem
+	var orderSeq int64
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok-r201", "expires_in": 3600})
+		case "/uapi/domestic-stock/v1/quotations/inquire-price":
+			mu.Lock()
+			px := spotWon
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"rt_cd": "0",
+				"output": map[string]string{
+					"rprs_mrkt_kor_name": "KOSPI",
+					"iscd_stat_cls_code": "51",
+					"stck_prpr":          fmt.Sprintf("%d", px),
+				},
+			})
+		case "/uapi/domestic-stock/v1/trading/inquire-balance":
+			mu.Lock()
+			var out1 []map[string]string
+			for sym, q := range holdingsWhole {
+				if q > 0 {
+					out1 = append(out1, map[string]string{"pdno": sym, "hldg_qty": fmt.Sprintf("%d", q)})
+				}
+			}
+			prvsWhole := prvsTicks / fixed.Scale
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"rt_cd":   "0",
+				"output1": out1,
+				"output2": []map[string]string{{"dnca_tot_amt": fmt.Sprintf("%d", prvsWhole), "prvs_rcdl_excc_amt": fmt.Sprintf("%d", prvsWhole)}},
+			})
+		case "/uapi/domestic-stock/v1/trading/inquire-daily-ccld":
+			odnoFilter := strings.TrimSpace(r.URL.Query().Get("ODNO"))
+			ccldDvsn := strings.TrimSpace(r.URL.Query().Get("CCLD_DVSN"))
+			mu.Lock()
+			var rows []map[string]string
+			for _, row := range ccldRows {
+				if odnoFilter != "" && row["odno"] != odnoFilter {
+					continue
+				}
+				if ccldDvsn == "02" && row["rmn_qty"] == "0" {
+					continue
+				}
+				rows = append(rows, row)
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"rt_cd": "0", "output1": rows})
+		case "/uapi/domestic-stock/v1/trading/order-cash":
+			raw, _ := io.ReadAll(r.Body)
+			var payload map[string]string
+			_ = json.Unmarshal(raw, &payload)
+			mu.Lock()
+			orderSeq++
+			odno := fmt.Sprintf("%07d", orderSeq)
+			ccldRows = append(ccldRows, map[string]string{
+				"ord_gno_brno":    "91252",
+				"odno":            odno,
+				"pdno":            payload["PDNO"],
+				"sll_buy_dvsn_cd": "02",
+				"ord_qty":         payload["ORD_QTY"],
+				"tot_ccld_qty":    "0",
+				"rmn_qty":         payload["ORD_QTY"],
+				"cncl_yn":         "N",
+				"avg_prvs":        "0",
+			})
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"rt_cd":  "0",
+				"output": map[string]string{"KRX_FWDG_ORD_ORGNO": "91252", "ODNO": odno},
+			})
+		case "/api/list.json":
+			mu.Lock()
+			items := append([]opendart.ListItem(nil), dartItems...)
+			mu.Unlock()
+			if len(items) == 0 {
+				_ = json.NewEncoder(w).Encode(opendart.ListResp{Status: "013", Message: "no data"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(opendart.ListResp{Status: "000", PageNo: 1, PageCount: 100, TotalCount: len(items), TotalPage: 1, List: items})
+		case "/api/document.xml":
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(tenderZip)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	kisCli, err := kis.NewClient(kis.Config{
+		AppKey: "k", AppSecret: "s", AccountNo: "12345678-01",
+		Mode: execution.ModePaper, BaseURL: srv.URL, TokenCachePath: filepath.Join(dir, "tok.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	walPath := filepath.Join(dir, "s1.wal.jsonl")
+	ledgerPath := filepath.Join(dir, "s1.ledger.json")
+	wal, err := execution.OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wal.Close()
+	maxOrd10, _ := fixed.NotionalFromInt(100_000)
+	guard, err := execution.NewGuardedExecutor(kisCli, execution.LiveSafetyFlags{
+		Mode:        execution.ModePaper,
+		MaxOrderKRW: maxOrd10,
+	}, wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	led, err := bootstrapLedgerFromBroker(context.Background(), kisCli, kisCli, todayDate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := newLiveRuntimeState()
+	st.currentKSTDay = todayCompact
+	if err := saveLiveSnapshot(ledgerPath, led, st); err != nil {
+		t.Fatal(err)
+	}
+	if err := guard.Reconcile(context.Background(), led, 0); err != nil {
+		t.Fatal(err)
+	}
+	runner := &liveRunner{
+		guard:           guard,
+		wal:             wal,
+		dart:            opendart.New("test-key", srv.URL),
+		quotes:          kisCli,
+		parser:          tender.Parser{},
+		strategyName:    "kr_tender_exchange_v1",
+		maxOrderKRW:     maxOrd10,
+		detailTypes:     []string{"D004"},
+		cacheDir:        filepath.Join(dir, "docs"),
+		ledgerStatePath: ledgerPath,
+		led:             led,
+		state:           st,
+		logger:          slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	}
+
+	mu.Lock()
+	dartItems = []opendart.ListItem{{
+		CorpCls: "Y", CorpName: "삼성전자", CorpCode: "00126380", StockCode: "005930",
+		ReportNm: "공개매수신고서", RceptNo: rcept1, RceptDt: todayCompact,
+	}}
+	mu.Unlock()
+
+	t0 := time.UnixMicro(int64(todayDate.KSTMarketOpenMicros()) + 3600*1_000_000)
+	if err := runner.pollOnce(context.Background(), t0); err != nil {
+		t.Fatalf("S1 poll 0 (submit 10 shares) failed: %v", err)
+	}
+
+	mu.Lock()
+	dartItems = nil
+	ccldRows[0]["tot_ccld_qty"] = "4"
+	ccldRows[0]["rmn_qty"] = "6"
+	ccldRows[0]["avg_prvs"] = "10000"
+	holdingsWhole["005930"] = 4
+	prvsTicks -= (40_000 + 8) * fixed.Scale
+	mu.Unlock()
+
+	if err := runner.pollOnce(context.Background(), t0.Add(10*time.Second)); err != nil {
+		t.Fatalf("S1 poll 1 (4 @ 10,000) failed: %v", err)
+	}
+
+	mu.Lock()
+	ccldRows[0]["tot_ccld_qty"] = "10"
+	ccldRows[0]["rmn_qty"] = "0"
+	ccldRows[0]["avg_prvs"] = "16000"
+	holdingsWhole["005930"] = 10
+	prvsTicks -= (120_000 + 24) * fixed.Scale
+	mu.Unlock()
+
+	if err := runner.pollOnce(context.Background(), t0.Add(20*time.Second)); err != nil {
+		t.Fatalf("S1 poll 2 (6 @ 20,000 -> cum 10 @ 16,000) failed: %v", err)
+	}
+
+	if runner.led.Cash.Ticks() != 983_996_800_000_000 {
+		t.Fatalf("ASTRA-R2-01 S1: localCash=%d want 983996800000000", runner.led.Cash.Ticks())
+	}
+	pos := runner.led.Positions["005930"]
+	if pos == nil || pos.CostBasisTicks != 16_000_000_000_000 {
+		t.Fatalf("ASTRA-R2-01 S1: localBasis=%v want 16000000000000", pos)
+	}
+	if err := guard.Reconcile(context.Background(), runner.led, 0); err != nil || guard.IsHalted() {
+		t.Fatalf("ASTRA-R2-01 S1: Reconcile err=%v halted=%v", err, guard.IsHalted())
+	}
+
+	primeInitCash, _ := fixed.CashFromInt(1_000_000)
+	primeLed := ledger.New(primeInitCash, ledger.AccountingAvgCost)
+	primeRunner := &liveRunner{
+		guard:           guard,
+		wal:             wal,
+		strategyName:    "kr_tender_exchange_v1",
+		ledgerStatePath: filepath.Join(dir, "prime.ledger.json"),
+		led:             primeLed,
+		state:           newLiveRuntimeState(),
+		logger:          slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	}
+	qty3, _ := fixed.QtyFromInt(3)
+	px10003, _ := fixed.PriceFromInt(10_003)
+	notional30010, _ := fixed.NotionalFromInt(30_010)
+	if err := primeRunner.applyFillDelta(todayDate, execution.FillDelta{
+		ClientOrderID: "prime-buy-3",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		DeltaQty:      qty3,
+		DeltaNotional: notional30010,
+		FillPrice:     px10003,
+	}); err != nil {
+		t.Fatalf("prime 3-share buy remainder split failed: %v", err)
+	}
+	primePos := primeLed.Positions["005930"]
+	if primePos == nil || primePos.Qty != qty3 || primePos.CostBasisTicks != 30_010*fixed.Scale {
+		t.Fatalf("expected 0-tick CostBasisTicks=30,010 KRW on 3-share remainder split, got %+v", primePos)
+	}
+	sched := instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI)
+	expBuyFee, _ := notional30010.FeeCeil(sched.BuyFeeBps)
+	if primeLed.Cash.Ticks() != primeInitCash.Ticks()-notional30010.Ticks()-expBuyFee.Ticks() {
+		t.Fatalf("expected exact 0-tick buy spend %d, got cash=%d", notional30010.Ticks()+expBuyFee.Ticks(), primeLed.Cash.Ticks())
+	}
+	if err := primeLed.VerifyConservation(map[string]fixed.Price{"005930": px10003}); err != nil {
+		t.Fatalf("prime buy VerifyConservation failed: %v", err)
+	}
+
+	px11003, _ := fixed.PriceFromInt(11_003)
+	notional33010, _ := fixed.NotionalFromInt(33_010)
+	if err := primeRunner.applyFillDelta(todayDate, execution.FillDelta{
+		ClientOrderID: "prime-sell-3",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideSell,
+		DeltaQty:      qty3,
+		DeltaNotional: notional33010,
+		FillPrice:     px11003,
+	}); err != nil {
+		t.Fatalf("prime 3-share sell remainder split failed: %v", err)
+	}
+	if primeLed.Positions["005930"] != nil {
+		t.Fatalf("expected position closed after 3-share sell, got %+v", primeLed.Positions["005930"])
+	}
+	expSellFee, _ := notional33010.FeeCeil(sched.SellFeeBps)
+	expSellTax, _ := notional33010.FeeCeil(sched.SellTaxBpsForMarket(instrument.MarketKRXKOSPI, instrument.AddKRXTradingDays(todayDate, 2)))
+	pendCash, pendErr := primeLed.PendingCash()
+	if pendErr != nil || pendCash.Ticks() != notional33010.Ticks()-expSellFee.Ticks()-expSellTax.Ticks() {
+		t.Fatalf("expected exact 0-tick sell proceeds %d, got %d err=%v", notional33010.Ticks()-expSellFee.Ticks()-expSellTax.Ticks(), pendCash.Ticks(), pendErr)
+	}
+	if err := primeLed.VerifyConservation(nil); err != nil {
+		t.Fatalf("prime sell VerifyConservation failed: %v", err)
+	}
+}
+
+func TestAstraR204WithdrawnTenderCancelDeniedRaceAndSamePollRivalOffer(t *testing.T) {
+	todayDate := timeline.MakeDate(2025, time.March, 5)
+	todayCompact := todayDate.Compact()
+	endDate := timeline.MakeDate(2025, time.March, 28)
+
+	t.Run("S2A_cancel_denied_fill_race_sets_emergency_exit_immediately", func(t *testing.T) {
+		dir := t.TempDir()
+		r1 := todayCompact + "000001"
+		r2 := todayCompact + "000002"
+		zips := map[string][]byte{
+			r1: makeMockZipXML(t, fmt.Sprintf("<DOCUMENT><P>현금 공개매수가격 13,000원 공개매수예정수량 100,000주 응모주식수 전부를 매수 공개매수기간 %s ~ %s</P></DOCUMENT>",
+				todayDate.ISO(), endDate.ISO())),
+			r2: makeMockZipXML(t, fmt.Sprintf("<DOCUMENT><P>공개매수를 철회합니다. 최초 접수번호 %s</P></DOCUMENT>", r1)),
+		}
+
+		var mu sync.Mutex
+		prvsTicks := int64(50_000_000) * fixed.Scale
+		holdingsWhole := make(map[string]int64)
+		var ccldRows []map[string]string
+		var submitted []map[string]string
+		var dartItems []opendart.ListItem
+		var seq int64
+		raceFillOnCancelAttempt := false
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/oauth2/tokenP":
+				_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok-s2a", "expires_in": 3600})
+			case "/uapi/domestic-stock/v1/quotations/inquire-price":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"rt_cd":  "0",
+					"output": map[string]string{"rprs_mrkt_kor_name": "KOSPI", "iscd_stat_cls_code": "51", "stck_prpr": "10000"},
+				})
+			case "/uapi/domestic-stock/v1/trading/inquire-balance":
+				mu.Lock()
+				var out1 []map[string]string
+				for sym, q := range holdingsWhole {
+					if q > 0 {
+						out1 = append(out1, map[string]string{"pdno": sym, "hldg_qty": fmt.Sprintf("%d", q)})
+					}
+				}
+				prvsWhole := prvsTicks / fixed.Scale
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"rt_cd":   "0",
+					"output1": out1,
+					"output2": []map[string]string{{"dnca_tot_amt": fmt.Sprintf("%d", prvsWhole), "prvs_rcdl_excc_amt": fmt.Sprintf("%d", prvsWhole)}},
+				})
+			case "/uapi/domestic-stock/v1/trading/inquire-daily-ccld":
+				odnoFilter := strings.TrimSpace(r.URL.Query().Get("ODNO"))
+				ccldDvsn := strings.TrimSpace(r.URL.Query().Get("CCLD_DVSN"))
+				mu.Lock()
+				var rows []map[string]string
+				for _, row := range ccldRows {
+					if odnoFilter != "" && row["odno"] != odnoFilter {
+						continue
+					}
+					if ccldDvsn == "02" && row["rmn_qty"] == "0" {
+						continue
+					}
+					rows = append(rows, row)
+				}
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{"rt_cd": "0", "output1": rows})
+			case "/uapi/domestic-stock/v1/trading/order-cash":
+				raw, _ := io.ReadAll(r.Body)
+				var payload map[string]string
+				_ = json.Unmarshal(raw, &payload)
+				mu.Lock()
+				seq++
+				odno := fmt.Sprintf("%07d", seq)
+				sllBuy := "02"
+				if r.Header.Get("tr_id") == "VTTC0801U" || r.Header.Get("tr_id") == "TTTC0801U" {
+					sllBuy = "01"
+				}
+				submitted = append(submitted, payload)
+				ccldRows = append(ccldRows, map[string]string{
+					"ord_gno_brno":    "91252",
+					"odno":            odno,
+					"pdno":            payload["PDNO"],
+					"sll_buy_dvsn_cd": sllBuy,
+					"ord_qty":         payload["ORD_QTY"],
+					"tot_ccld_qty":    "0",
+					"rmn_qty":         payload["ORD_QTY"],
+					"cncl_yn":         "N",
+					"avg_prvs":        "0",
+				})
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"rt_cd":  "0",
+					"output": map[string]string{"KRX_FWDG_ORD_ORGNO": "91252", "ODNO": odno},
+				})
+			case "/uapi/domestic-stock/v1/trading/order-rvsecncl":
+				mu.Lock()
+				if raceFillOnCancelAttempt && len(ccldRows) > 0 {
+					ccldRows[0]["tot_ccld_qty"] = "990"
+					ccldRows[0]["rmn_qty"] = "0"
+					ccldRows[0]["avg_prvs"] = "10000"
+					holdingsWhole["005930"] = 990
+				}
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"rt_cd":  "1",
+					"msg_cd": "APBK0952",
+					"msg1":   "전량체결되어 취소불가",
+				})
+			case "/api/list.json":
+				mu.Lock()
+				items := append([]opendart.ListItem(nil), dartItems...)
+				mu.Unlock()
+				if len(items) == 0 {
+					_ = json.NewEncoder(w).Encode(opendart.ListResp{Status: "013", Message: "no data"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(opendart.ListResp{Status: "000", PageNo: 1, PageCount: 100, TotalCount: len(items), TotalPage: 1, List: items})
+			case "/api/document.xml":
+				rc := r.URL.Query().Get("rcept_no")
+				w.Header().Set("Content-Type", "application/zip")
+				_, _ = w.Write(zips[rc])
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		kisCli, err := kis.NewClient(kis.Config{
+			AppKey: "k", AppSecret: "s", AccountNo: "12345678-01",
+			Mode: execution.ModePaper, BaseURL: srv.URL, TokenCachePath: filepath.Join(dir, "tok.json"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wal, err := execution.OpenWAL(filepath.Join(dir, "s2a.wal.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer wal.Close()
+		guard, err := execution.NewGuardedExecutor(kisCli, execution.LiveSafetyFlags{Mode: execution.ModePaper}, wal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		led, err := bootstrapLedgerFromBroker(context.Background(), kisCli, kisCli, todayDate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := newLiveRuntimeState()
+		st.currentKSTDay = todayCompact
+		ledgerPath := filepath.Join(dir, "s2a.ledger.json")
+		if err := saveLiveSnapshot(ledgerPath, led, st); err != nil {
+			t.Fatal(err)
+		}
+		runner := &liveRunner{
+			guard:           guard,
+			wal:             wal,
+			dart:            opendart.New("test-key", srv.URL),
+			quotes:          kisCli,
+			parser:          tender.Parser{},
+			strategyName:    "kr_tender_exchange_v1",
+			detailTypes:     []string{"D004"},
+			cacheDir:        filepath.Join(dir, "docs"),
+			ledgerStatePath: ledgerPath,
+			led:             led,
+			state:           st,
+			logger:          slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		}
+
+		mu.Lock()
+		dartItems = []opendart.ListItem{{
+			CorpCls: "Y", CorpName: "삼성전자", CorpCode: "00126380", StockCode: "005930",
+			ReportNm: "공개매수신고서", RceptNo: r1, RceptDt: todayCompact,
+		}}
+		mu.Unlock()
+
+		t0 := time.UnixMicro(int64(todayDate.KSTMarketOpenMicros()) + 3600*1_000_000)
+		if err := runner.pollOnce(context.Background(), t0); err != nil {
+			t.Fatalf("S2A poll 1 failed: %v", err)
+		}
+
+		mu.Lock()
+		raceFillOnCancelAttempt = true
+		dartItems = []opendart.ListItem{{
+			CorpCls: "Y", CorpName: "삼성전자", CorpCode: "00126380", StockCode: "005930",
+			ReportNm: "공개매수철회신고서", RceptNo: r2, RceptDt: todayCompact,
+		}}
+		mu.Unlock()
+
+		if err := runner.pollOnce(context.Background(), t0.Add(10*time.Second)); err != nil {
+			t.Fatalf("S2A poll 2 (cancel-denied race -> sync -> emergency flatten) failed: %v", err)
+		}
+		if runner.state.targetExit["005930"] != todayDate {
+			t.Fatalf("ASTRA-R2-04 S2A: expected targetExit=%s, got %s", todayDate.ISO(), runner.state.targetExit["005930"].ISO())
+		}
+		mu.Lock()
+		submits := len(submitted)
+		mu.Unlock()
+		if submits != 2 {
+			t.Fatalf("ASTRA-R2-04 S2A: expected emergency ReduceOnly sell dispatched on %s (submits=2), got %d", todayDate.ISO(), submits)
+		}
+	})
+
+	t.Run("S2B_same_poll_zero_fill_cancel_dispatches_rival_offer_R3", func(t *testing.T) {
+		dir := t.TempDir()
+		r1 := todayCompact + "000011"
+		r2 := todayCompact + "000012"
+		r3 := todayCompact + "000013"
+		zips := map[string][]byte{
+			r1: makeMockZipXML(t, fmt.Sprintf("<DOCUMENT><P>현금 공개매수가격 13,000원 공개매수예정수량 100,000주 응모주식수 전부를 매수 공개매수기간 %s ~ %s</P></DOCUMENT>",
+				todayDate.ISO(), endDate.ISO())),
+			r2: makeMockZipXML(t, fmt.Sprintf("<DOCUMENT><P>공개매수를 철회합니다. 최초 접수번호 %s</P></DOCUMENT>", r1)),
+			r3: makeMockZipXML(t, fmt.Sprintf("<DOCUMENT><P>현금 공개매수가격 14,500원 공개매수예정수량 120,000주 응모주식수 전부를 매수 공개매수기간 %s ~ %s</P></DOCUMENT>",
+				todayDate.ISO(), endDate.ISO())),
+		}
+
+		var mu sync.Mutex
+		prvsTicks := int64(50_000_000) * fixed.Scale
+		var ccldRows []map[string]string
+		var submitted []map[string]string
+		var dartItems []opendart.ListItem
+		var seq int64
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/oauth2/tokenP":
+				_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok-s2b", "expires_in": 3600})
+			case "/uapi/domestic-stock/v1/quotations/inquire-price":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"rt_cd":  "0",
+					"output": map[string]string{"rprs_mrkt_kor_name": "KOSPI", "iscd_stat_cls_code": "51", "stck_prpr": "10000"},
+				})
+			case "/uapi/domestic-stock/v1/trading/inquire-balance":
+				prvsWhole := prvsTicks / fixed.Scale
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"rt_cd":   "0",
+					"output1": []map[string]string{},
+					"output2": []map[string]string{{"dnca_tot_amt": fmt.Sprintf("%d", prvsWhole), "prvs_rcdl_excc_amt": fmt.Sprintf("%d", prvsWhole)}},
+				})
+			case "/uapi/domestic-stock/v1/trading/inquire-daily-ccld":
+				odnoFilter := strings.TrimSpace(r.URL.Query().Get("ODNO"))
+				ccldDvsn := strings.TrimSpace(r.URL.Query().Get("CCLD_DVSN"))
+				mu.Lock()
+				var rows []map[string]string
+				for _, row := range ccldRows {
+					if odnoFilter != "" && row["odno"] != odnoFilter {
+						continue
+					}
+					if ccldDvsn == "02" && row["rmn_qty"] == "0" {
+						continue
+					}
+					rows = append(rows, row)
+				}
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{"rt_cd": "0", "output1": rows})
+			case "/uapi/domestic-stock/v1/trading/order-cash":
+				raw, _ := io.ReadAll(r.Body)
+				var payload map[string]string
+				_ = json.Unmarshal(raw, &payload)
+				mu.Lock()
+				seq++
+				odno := fmt.Sprintf("%07d", seq)
+				submitted = append(submitted, payload)
+				ccldRows = append(ccldRows, map[string]string{
+					"ord_gno_brno":    "91252",
+					"odno":            odno,
+					"pdno":            payload["PDNO"],
+					"sll_buy_dvsn_cd": "02",
+					"ord_qty":         payload["ORD_QTY"],
+					"tot_ccld_qty":    "0",
+					"rmn_qty":         payload["ORD_QTY"],
+					"cncl_yn":         "N",
+					"avg_prvs":        "0",
+				})
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"rt_cd":  "0",
+					"output": map[string]string{"KRX_FWDG_ORD_ORGNO": "91252", "ODNO": odno},
+				})
+			case "/uapi/domestic-stock/v1/trading/order-rvsecncl":
+				raw, _ := io.ReadAll(r.Body)
+				var payload map[string]string
+				_ = json.Unmarshal(raw, &payload)
+				origOdno := strings.TrimSpace(payload["ORGN_ODNO"])
+				mu.Lock()
+				seq++
+				cancelOdno := fmt.Sprintf("%07d", seq)
+				for _, row := range ccldRows {
+					if row["odno"] == origOdno {
+						row["rmn_qty"] = "0"
+						row["cncl_yn"] = "Y"
+					}
+				}
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"rt_cd":  "0",
+					"output": map[string]string{"KRX_FWDG_ORD_ORGNO": "91252", "ODNO": cancelOdno},
+				})
+			case "/api/list.json":
+				mu.Lock()
+				items := append([]opendart.ListItem(nil), dartItems...)
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(opendart.ListResp{Status: "000", PageNo: 1, PageCount: 100, TotalCount: len(items), TotalPage: 1, List: items})
+			case "/api/document.xml":
+				rc := r.URL.Query().Get("rcept_no")
+				w.Header().Set("Content-Type", "application/zip")
+				_, _ = w.Write(zips[rc])
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		kisCli, err := kis.NewClient(kis.Config{
+			AppKey: "k", AppSecret: "s", AccountNo: "12345678-01",
+			Mode: execution.ModePaper, BaseURL: srv.URL, TokenCachePath: filepath.Join(dir, "tok.json"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wal, err := execution.OpenWAL(filepath.Join(dir, "s2b.wal.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer wal.Close()
+		guard, err := execution.NewGuardedExecutor(kisCli, execution.LiveSafetyFlags{Mode: execution.ModePaper}, wal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		led, err := bootstrapLedgerFromBroker(context.Background(), kisCli, kisCli, todayDate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := newLiveRuntimeState()
+		st.currentKSTDay = todayCompact
+		ledgerPath := filepath.Join(dir, "s2b.ledger.json")
+		if err := saveLiveSnapshot(ledgerPath, led, st); err != nil {
+			t.Fatal(err)
+		}
+		runner := &liveRunner{
+			guard:           guard,
+			wal:             wal,
+			dart:            opendart.New("test-key", srv.URL),
+			quotes:          kisCli,
+			parser:          tender.Parser{},
+			strategyName:    "kr_tender_exchange_v1",
+			detailTypes:     []string{"D004"},
+			cacheDir:        filepath.Join(dir, "docs"),
+			ledgerStatePath: ledgerPath,
+			led:             led,
+			state:           st,
+			logger:          slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		}
+
+		mu.Lock()
+		dartItems = []opendart.ListItem{{
+			CorpCls: "Y", CorpName: "삼성전자", CorpCode: "00126380", StockCode: "005930",
+			ReportNm: "공개매수신고서", RceptNo: r1, RceptDt: todayCompact,
+		}}
+		mu.Unlock()
+
+		t0 := time.UnixMicro(int64(todayDate.KSTMarketOpenMicros()) + 3600*1_000_000)
+		if err := runner.pollOnce(context.Background(), t0); err != nil {
+			t.Fatalf("S2B poll 1 failed: %v", err)
+		}
+
+		mu.Lock()
+		dartItems = []opendart.ListItem{
+			{
+				CorpCls: "Y", CorpName: "삼성전자", CorpCode: "00126380", StockCode: "005930",
+				ReportNm: "공개매수철회신고서", RceptNo: r2, RceptDt: todayCompact,
+			},
+			{
+				CorpCls: "Y", CorpName: "삼성전자", CorpCode: "00126380", StockCode: "005930",
+				ReportNm: "공개매수신고서", RceptNo: r3, RceptDt: todayCompact,
+			},
+		}
+		mu.Unlock()
+
+		if err := runner.pollOnce(context.Background(), t0.Add(10*time.Second)); err != nil {
+			t.Fatalf("S2B poll 2 failed: %v", err)
+		}
+		mu.Lock()
+		submitsB := len(submitted)
+		mu.Unlock()
+		if submitsB != 2 {
+			t.Fatalf("ASTRA-R2-04 S2B: expected rival offer R3 to dispatch in same poll after 0-fill cancel (submitsB=2), got %d", submitsB)
+		}
+	})
+
+	t.Run("S2A_delayed_ccld_keeps_withdrawal_unseen_until_order_resolves", func(t *testing.T) {
+		dir := t.TempDir()
+		r1 := todayCompact + "000021"
+		r2 := todayCompact + "000022"
+		zips := map[string][]byte{
+			r1: makeMockZipXML(t, fmt.Sprintf("<DOCUMENT><P>현금 공개매수가격 13,000원 공개매수예정수량 100,000주 응모주식수 전부를 매수 공개매수기간 %s ~ %s</P></DOCUMENT>",
+				todayDate.ISO(), endDate.ISO())),
+			r2: makeMockZipXML(t, fmt.Sprintf("<DOCUMENT><P>공개매수를 철회합니다. 최초 접수번호 %s</P></DOCUMENT>", r1)),
+		}
+
+		var mu sync.Mutex
+		prvsTicks := int64(50_000_000) * fixed.Scale
+		holdingsWhole := make(map[string]int64)
+		var ccldRows []map[string]string
+		var submitted []map[string]string
+		var dartItems []opendart.ListItem
+		var seq int64
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/oauth2/tokenP":
+				_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok-s2a-lag", "expires_in": 3600})
+			case "/uapi/domestic-stock/v1/quotations/inquire-price":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"rt_cd":  "0",
+					"output": map[string]string{"rprs_mrkt_kor_name": "KOSPI", "iscd_stat_cls_code": "51", "stck_prpr": "10000"},
+				})
+			case "/uapi/domestic-stock/v1/trading/inquire-balance":
+				mu.Lock()
+				var out1 []map[string]string
+				for sym, q := range holdingsWhole {
+					if q > 0 {
+						out1 = append(out1, map[string]string{"pdno": sym, "hldg_qty": fmt.Sprintf("%d", q)})
+					}
+				}
+				prvsWhole := prvsTicks / fixed.Scale
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"rt_cd":   "0",
+					"output1": out1,
+					"output2": []map[string]string{{"dnca_tot_amt": fmt.Sprintf("%d", prvsWhole), "prvs_rcdl_excc_amt": fmt.Sprintf("%d", prvsWhole)}},
+				})
+			case "/uapi/domestic-stock/v1/trading/inquire-daily-ccld":
+				odnoFilter := strings.TrimSpace(r.URL.Query().Get("ODNO"))
+				ccldDvsn := strings.TrimSpace(r.URL.Query().Get("CCLD_DVSN"))
+				mu.Lock()
+				var rows []map[string]string
+				for _, row := range ccldRows {
+					if odnoFilter != "" && row["odno"] != odnoFilter {
+						continue
+					}
+					if ccldDvsn == "02" && row["rmn_qty"] == "0" {
+						continue
+					}
+					rows = append(rows, row)
+				}
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{"rt_cd": "0", "output1": rows})
+			case "/uapi/domestic-stock/v1/trading/order-cash":
+				raw, _ := io.ReadAll(r.Body)
+				var payload map[string]string
+				_ = json.Unmarshal(raw, &payload)
+				mu.Lock()
+				seq++
+				odno := fmt.Sprintf("%07d", seq)
+				sllBuy := "02"
+				if r.Header.Get("tr_id") == "VTTC0801U" || r.Header.Get("tr_id") == "TTTC0801U" {
+					sllBuy = "01"
+				}
+				submitted = append(submitted, payload)
+				ccldRows = append(ccldRows, map[string]string{
+					"ord_gno_brno":    "91252",
+					"odno":            odno,
+					"pdno":            payload["PDNO"],
+					"sll_buy_dvsn_cd": sllBuy,
+					"ord_qty":         payload["ORD_QTY"],
+					"tot_ccld_qty":    "0",
+					"rmn_qty":         payload["ORD_QTY"],
+					"cncl_yn":         "N",
+					"avg_prvs":        "0",
+				})
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"rt_cd":  "0",
+					"output": map[string]string{"KRX_FWDG_ORD_ORGNO": "91252", "ODNO": odno},
+				})
+			case "/uapi/domestic-stock/v1/trading/order-rvsecncl":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"rt_cd":  "1",
+					"msg_cd": "APBK0952",
+					"msg1":   "체결처리중 취소불가",
+				})
+			case "/api/list.json":
+				mu.Lock()
+				items := append([]opendart.ListItem(nil), dartItems...)
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(opendart.ListResp{Status: "000", PageNo: 1, PageCount: 100, TotalCount: len(items), TotalPage: 1, List: items})
+			case "/api/document.xml":
+				rc := r.URL.Query().Get("rcept_no")
+				w.Header().Set("Content-Type", "application/zip")
+				_, _ = w.Write(zips[rc])
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		kisCli, err := kis.NewClient(kis.Config{
+			AppKey: "k", AppSecret: "s", AccountNo: "12345678-01",
+			Mode: execution.ModePaper, BaseURL: srv.URL, TokenCachePath: filepath.Join(dir, "tok.json"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wal, err := execution.OpenWAL(filepath.Join(dir, "s2alag.wal.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer wal.Close()
+		guard, err := execution.NewGuardedExecutor(kisCli, execution.LiveSafetyFlags{Mode: execution.ModePaper}, wal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		led, err := bootstrapLedgerFromBroker(context.Background(), kisCli, kisCli, todayDate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := newLiveRuntimeState()
+		st.currentKSTDay = todayCompact
+		ledgerPath := filepath.Join(dir, "s2alag.ledger.json")
+		if err := saveLiveSnapshot(ledgerPath, led, st); err != nil {
+			t.Fatal(err)
+		}
+		runner := &liveRunner{
+			guard:           guard,
+			wal:             wal,
+			dart:            opendart.New("test-key", srv.URL),
+			quotes:          kisCli,
+			parser:          tender.Parser{},
+			strategyName:    "kr_tender_exchange_v1",
+			detailTypes:     []string{"D004"},
+			cacheDir:        filepath.Join(dir, "docs"),
+			ledgerStatePath: ledgerPath,
+			led:             led,
+			state:           st,
+			logger:          slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		}
+
+		mu.Lock()
+		dartItems = []opendart.ListItem{{
+			CorpCls: "Y", CorpName: "삼성전자", CorpCode: "00126380", StockCode: "005930",
+			ReportNm: "공개매수신고서", RceptNo: r1, RceptDt: todayCompact,
+		}}
+		mu.Unlock()
+
+		t0 := time.UnixMicro(int64(todayDate.KSTMarketOpenMicros()) + 3600*1_000_000)
+		if err := runner.pollOnce(context.Background(), t0); err != nil {
+			t.Fatal(err)
+		}
+
+		mu.Lock()
+		dartItems = []opendart.ListItem{{
+			CorpCls: "Y", CorpName: "삼성전자", CorpCode: "00126380", StockCode: "005930",
+			ReportNm: "공개매수철회신고서", RceptNo: r2, RceptDt: todayCompact,
+		}}
+		mu.Unlock()
+
+		if err := runner.pollOnce(context.Background(), t0.Add(10*time.Second)); err == nil {
+			t.Fatal("expected cancelWorkingOrder to surface ErrCancelDenied while order remains working")
+		}
+		if runner.state.seenRcept[r2] {
+			t.Fatal("withdrawal rcept must not be marked seen while working order remains unresolved")
+		}
+
+		mu.Lock()
+		ccldRows[0]["tot_ccld_qty"] = "990"
+		ccldRows[0]["rmn_qty"] = "0"
+		ccldRows[0]["avg_prvs"] = "10000"
+		holdingsWhole["005930"] = 990
+		mu.Unlock()
+
+		if err := runner.pollOnce(context.Background(), t0.Add(20*time.Second)); err != nil {
+			t.Fatalf("S2A lag poll 3 failed: %v", err)
+		}
+		mu.Lock()
+		submitsLag := len(submitted)
+		mu.Unlock()
+		if !runner.state.seenRcept[r2] || runner.state.targetExit["005930"] != todayDate || submitsLag != 2 {
+			t.Fatalf("expected Poll 3 to sync delayed fill, mark r2 seen, and dispatch emergency ReduceOnly sell, seen=%v exit=%s submits=%d",
+				runner.state.seenRcept[r2], runner.state.targetExit["005930"].ISO(), submitsLag)
+		}
+	})
+}

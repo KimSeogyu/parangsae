@@ -1517,3 +1517,67 @@ func TestASTRA05TrialLogDeferredBurnAndMarketDateBoundaries(t *testing.T) {
 		}
 	})
 }
+
+func TestAstraR203JudgeCanonicalHoldoutStreamSealDefeatsEmptyAndSpoofedSHA(t *testing.T) {
+	devStream := buildSyntheticEdgeStream(2024)
+	holdStream := buildSyntheticEdgeStream(2025)
+	cfg := defaultCourtTestConfig()
+	trialLogPath := filepath.Join(t.TempDir(), "r203_trials.jsonl")
+
+	shot1, err := Judge(TrialRequest{
+		HypothesisID:    "H_EMPTY_SHA_1",
+		PreregSHA256:    strings.Repeat("1", 64),
+		HoldoutSHA256:   "",
+		TrialLogPath:    trialLogPath,
+		Stream:          devStream,
+		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
+		Config:          cfg,
+		UnlockHoldout:   true,
+		HoldoutStream:   holdStream,
+	})
+	if err != nil || shot1.Status != StatusProvenValid || shot1.Holdout == nil || !shot1.Holdout.Evaluated {
+		t.Fatalf("expected Shot 1 holdout unlock with empty HoldoutSHA256 to compute canonical stream digest and pass, got err=%v:\n%s", err, FormatVerdict(shot1))
+	}
+
+	if _, err := Judge(TrialRequest{
+		HypothesisID:    "H_EMPTY_SHA_2",
+		PreregSHA256:    strings.Repeat("2", 64),
+		HoldoutSHA256:   "",
+		TrialLogPath:    trialLogPath,
+		Stream:          devStream,
+		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
+		Config:          cfg,
+		UnlockHoldout:   true,
+		HoldoutStream:   holdStream,
+	}); !errors.Is(err, forward.ErrHoldoutAlreadyUsed) {
+		t.Fatalf("ASTRA-R2-03: Shot 2 on identical HoldoutStream with empty HoldoutSHA256 must fail with ErrHoldoutAlreadyUsed, got %v", err)
+	}
+
+	spoofLogPath := filepath.Join(t.TempDir(), "r203_spoof.jsonl")
+	if _, err := Judge(TrialRequest{
+		HypothesisID:    "H_SPOOF_1",
+		PreregSHA256:    strings.Repeat("a", 64),
+		HoldoutSHA256:   strings.Repeat("c", 64),
+		TrialLogPath:    spoofLogPath,
+		Stream:          devStream,
+		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
+		Config:          cfg,
+		UnlockHoldout:   true,
+		HoldoutStream:   holdStream,
+	}); err != nil {
+		t.Fatalf("spoof shot 1 failed: %v", err)
+	}
+	if _, err := Judge(TrialRequest{
+		HypothesisID:    "H_SPOOF_2",
+		PreregSHA256:    strings.Repeat("b", 64),
+		HoldoutSHA256:   strings.Repeat("d", 64),
+		TrialLogPath:    spoofLogPath,
+		Stream:          devStream,
+		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
+		Config:          cfg,
+		UnlockHoldout:   true,
+		HoldoutStream:   holdStream,
+	}); !errors.Is(err, forward.ErrHoldoutAlreadyUsed) {
+		t.Fatalf("ASTRA-R2-03: Shot 2 on identical HoldoutStream with spoofed distinct HoldoutSHA256 must fail with ErrHoldoutAlreadyUsed, got %v", err)
+	}
+}
