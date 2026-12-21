@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"parangsae/internal/fixed"
 	"parangsae/internal/instrument"
@@ -11,8 +12,10 @@ import (
 )
 
 var (
-	ErrExtremeYield = errors.New("pit: yield exceeds sanity bound")
-	ErrFutureLeak   = errors.New("pit: future observation leaked")
+	ErrExtremeYield    = errors.New("pit: yield exceeds sanity bound")
+	ErrFutureLeak      = errors.New("pit: future observation leaked")
+	ErrEmptyRceptNo    = errors.New("pit: disclosure rcept_no required")
+	ErrSupersedesCycle = errors.New("pit: disclosure supersedes cycle or duplicate rcept_no")
 )
 
 type DisclosureRecord struct {
@@ -25,59 +28,152 @@ type DisclosureRecord struct {
 	Payload     any
 }
 
-func ResolveDisclosuresAt(records []DisclosureRecord, decision timeline.DecisionTime) []DisclosureRecord {
-	visible := make([]DisclosureRecord, 0, len(records))
-	superseded := make(map[string]bool)
+func disclosureLess(a, b DisclosureRecord) bool {
+	if a.AvailableTs.Micros() != b.AvailableTs.Micros() {
+		return a.AvailableTs.Micros() < b.AvailableTs.Micros()
+	}
+	return a.RceptNo < b.RceptNo
+}
+
+type DisclosureIndex struct {
+	byRcept    map[string]DisclosureRecord
+	parent     map[string]string
+	superseded map[string]bool
+	active     []DisclosureRecord
+}
+
+func NewDisclosureIndex() *DisclosureIndex {
+	return &DisclosureIndex{
+		byRcept:    make(map[string]DisclosureRecord),
+		parent:     make(map[string]string),
+		superseded: make(map[string]bool),
+	}
+}
+
+func (idx *DisclosureIndex) HasRcept(rceptNo string) bool {
+	if idx == nil {
+		return false
+	}
+	_, ok := idx.byRcept[rceptNo]
+	return ok
+}
+
+func (idx *DisclosureIndex) Add(rec DisclosureRecord) error {
+	if rec.RceptNo == "" {
+		return ErrEmptyRceptNo
+	}
+	if _, exists := idx.byRcept[rec.RceptNo]; exists {
+		return fmt.Errorf("%w: duplicate %s", ErrSupersedesCycle, rec.RceptNo)
+	}
+	if rec.Supersedes != "" {
+		cur := rec.Supersedes
+		for hops := 0; cur != ""; hops++ {
+			if cur == rec.RceptNo || hops > len(idx.parent) {
+				return fmt.Errorf("%w: %s -> %s", ErrSupersedesCycle, rec.RceptNo, rec.Supersedes)
+			}
+			cur = idx.parent[cur]
+		}
+		idx.parent[rec.RceptNo] = rec.Supersedes
+		if !idx.superseded[rec.Supersedes] {
+			idx.superseded[rec.Supersedes] = true
+			idx.removeActive(rec.Supersedes)
+		}
+	}
+	idx.byRcept[rec.RceptNo] = rec
+	if !idx.superseded[rec.RceptNo] {
+		idx.insertActive(rec)
+	}
+	return nil
+}
+
+func (idx *DisclosureIndex) removeActive(rceptNo string) {
+	prev, ok := idx.byRcept[rceptNo]
+	if !ok || len(idx.active) == 0 {
+		return
+	}
+	pos := sort.Search(len(idx.active), func(i int) bool {
+		return !disclosureLess(idx.active[i], prev)
+	})
+	if pos < len(idx.active) && idx.active[pos].RceptNo == rceptNo {
+		copy(idx.active[pos:], idx.active[pos+1:])
+		idx.active[len(idx.active)-1] = DisclosureRecord{}
+		idx.active = idx.active[:len(idx.active)-1]
+	}
+}
+
+func (idx *DisclosureIndex) insertActive(rec DisclosureRecord) {
+	n := len(idx.active)
+	if n == 0 || disclosureLess(idx.active[n-1], rec) {
+		idx.active = append(idx.active, rec)
+		return
+	}
+	pos := sort.Search(n, func(i int) bool {
+		return disclosureLess(rec, idx.active[i])
+	})
+	idx.active = append(idx.active, DisclosureRecord{})
+	copy(idx.active[pos+1:], idx.active[pos:])
+	idx.active[pos] = rec
+}
+
+func (idx *DisclosureIndex) Active() []DisclosureRecord {
+	if idx == nil || len(idx.active) == 0 {
+		return []DisclosureRecord{}
+	}
+	out := make([]DisclosureRecord, len(idx.active))
+	copy(out, idx.active)
+	return out
+}
+
+func ResolveDisclosuresAt(records []DisclosureRecord, decision timeline.DecisionTime) ([]DisclosureRecord, error) {
+	idx := NewDisclosureIndex()
 	for _, r := range records {
 		if r.AvailableTs.Micros() > decision.Micros() {
 			continue
 		}
-		visible = append(visible, r)
-		if r.Supersedes != "" {
-			superseded[r.Supersedes] = true
+		if err := idx.Add(r); err != nil {
+			return nil, err
 		}
 	}
-	active := make([]DisclosureRecord, 0, len(visible))
-	for _, r := range visible {
-		if superseded[r.RceptNo] {
-			continue
-		}
-		active = append(active, r)
-	}
-	sort.SliceStable(active, func(i, j int) bool {
-		if active[i].AvailableTs.Micros() != active[j].AvailableTs.Micros() {
-			return active[i].AvailableTs.Micros() < active[j].AvailableTs.Micros()
-		}
-		return active[i].RceptNo < active[j].RceptNo
-	})
-	return active
+	return idx.Active(), nil
 }
 
 type BarHygiene uint8
 
 const (
 	HygieneOK BarHygiene = iota
+	HygieneDelisted
 	HygieneZeroPrice
+	HygieneInvalidOHLC
 	HygieneHalted
-	HygieneLimitUpLock
 	HygieneUnverifiedRaw
 	HygieneTickGridDistorted
+	HygieneMissingPrevClose
+	HygieneLimitUpLock
+	HygieneLimitDownLock
 )
 
 func (h BarHygiene) String() string {
 	switch h {
 	case HygieneOK:
 		return "ok"
+	case HygieneDelisted:
+		return "delisted"
 	case HygieneZeroPrice:
 		return "zero_price"
+	case HygieneInvalidOHLC:
+		return "invalid_ohlc"
 	case HygieneHalted:
 		return "halted"
-	case HygieneLimitUpLock:
-		return "limit_up_lock"
 	case HygieneUnverifiedRaw:
 		return "unverified_raw_price"
 	case HygieneTickGridDistorted:
 		return "tick_grid_distorted"
+	case HygieneMissingPrevClose:
+		return "missing_prev_close"
+	case HygieneLimitUpLock:
+		return "limit_up_lock"
+	case HygieneLimitDownLock:
+		return "limit_down_lock"
 	default:
 		return "unknown"
 	}
@@ -100,8 +196,17 @@ type MarketBar struct {
 }
 
 func CheckKRXBarHygiene(bar MarketBar, isBuy bool) BarHygiene {
-	if bar.RawOpen.IsZero() || bar.RawClose.IsZero() {
+	if bar.IsDelisted {
+		return HygieneDelisted
+	}
+	if bar.RawOpen.IsZero() || bar.RawHigh.IsZero() || bar.RawLow.IsZero() || bar.RawClose.IsZero() {
 		return HygieneZeroPrice
+	}
+	if bar.RawLow.Ticks() > bar.RawOpen.Ticks() ||
+		bar.RawLow.Ticks() > bar.RawClose.Ticks() ||
+		bar.RawOpen.Ticks() > bar.RawHigh.Ticks() ||
+		bar.RawClose.Ticks() > bar.RawHigh.Ticks() {
+		return HygieneInvalidOHLC
 	}
 	if bar.IsHalted || bar.Volume.IsZero() {
 		return HygieneHalted
@@ -110,17 +215,31 @@ func CheckKRXBarHygiene(bar MarketBar, isBuy bool) BarHygiene {
 		return HygieneUnverifiedRaw
 	}
 	if bar.Market == instrument.MarketKRXKOSPI || bar.Market == instrument.MarketKRXKOSDAQ {
-		if !instrument.IsOnKRXTickGrid(bar.RawOpen, bar.Market, bar.Date) || !instrument.IsOnKRXTickGrid(bar.RawClose, bar.Market, bar.Date) {
+		if !instrument.IsOnKRXTickGrid(bar.RawOpen, bar.Market, bar.Date) ||
+			!instrument.IsOnKRXTickGrid(bar.RawHigh, bar.Market, bar.Date) ||
+			!instrument.IsOnKRXTickGrid(bar.RawLow, bar.Market, bar.Date) ||
+			!instrument.IsOnKRXTickGrid(bar.RawClose, bar.Market, bar.Date) {
 			return HygieneTickGridDistorted
 		}
-		if isBuy && bar.RawOpen == bar.RawHigh && bar.RawHigh == bar.RawLow && bar.RawLow == bar.RawClose {
-			if !bar.PrevClose.IsZero() {
-				limitBps := instrument.KRXPriceLimitBps(bar.Date)
+		if bar.RawOpen == bar.RawHigh && bar.RawHigh == bar.RawLow && bar.RawLow == bar.RawClose {
+			if bar.PrevClose.IsZero() {
+				return HygieneMissingPrevClose
+			}
+			limitBps := instrument.KRXPriceLimitBps(bar.Date).Int64()
+			if isBuy {
 				diff := bar.RawClose.Ticks() - bar.PrevClose.Ticks()
 				if diff > 0 {
 					gainBps, err := fixed.MulDivFloor(diff, fixed.BpsDenom, bar.PrevClose.Ticks())
-					if err == nil && gainBps >= limitBps.Int64()-100 {
+					if err == nil && gainBps >= limitBps-100 {
 						return HygieneLimitUpLock
+					}
+				}
+			} else {
+				drop := bar.PrevClose.Ticks() - bar.RawClose.Ticks()
+				if drop > 0 {
+					lossBps, err := fixed.MulDivFloor(drop, fixed.BpsDenom, bar.PrevClose.Ticks())
+					if err == nil && lossBps >= limitBps-100 {
+						return HygieneLimitDownLock
 					}
 				}
 			}
@@ -133,7 +252,31 @@ type SECFiling struct {
 	StartDate  timeline.Date
 	EndDate    timeline.Date
 	FiledDate  timeline.Date
+	Form       string
+	Accn       string
 	ValueTicks int64
+}
+
+func isAmendedSECForm(form string) bool {
+	return strings.HasSuffix(strings.ToUpper(strings.TrimSpace(form)), "/A")
+}
+
+func secFilingWins(cand, cur SECFiling) bool {
+	if cand.FiledDate.After(cur.FiledDate) {
+		return true
+	}
+	if cur.FiledDate.After(cand.FiledDate) {
+		return false
+	}
+	candAm := isAmendedSECForm(cand.Form)
+	curAm := isAmendedSECForm(cur.Form)
+	if candAm != curAm {
+		return candAm
+	}
+	if cand.Accn != "" && cur.Accn != "" && cand.Accn != cur.Accn {
+		return cand.Accn > cur.Accn
+	}
+	return true
 }
 
 func SelectLatestSECPIT(filings []SECFiling, asOf timeline.Date) []SECFiling {
@@ -148,7 +291,7 @@ func SelectLatestSECPIT(filings []SECFiling, asOf timeline.Date) []SECFiling {
 		}
 		k := periodKey{start: f.StartDate.Int(), end: f.EndDate.Int()}
 		cur, ok := best[k]
-		if !ok || f.FiledDate.After(cur.FiledDate) {
+		if !ok || secFilingWins(f, cur) {
 			best[k] = f
 		}
 	}

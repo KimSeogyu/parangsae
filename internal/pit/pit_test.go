@@ -30,27 +30,144 @@ func TestBitemporalDisclosureChainBlocksFutureAmendment(t *testing.T) {
 			Payload:     "PRICE=12000",
 		},
 	}
-	at150 := ResolveDisclosuresAt(recs, timeline.NewDecisionTime(150))
+	at150, err := ResolveDisclosuresAt(recs, timeline.NewDecisionTime(150))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(at150) != 1 || at150[0].RceptNo != "20240101000001" {
 		t.Fatalf("at t=150 must see initial filing only, got %+v", at150)
 	}
-	at200 := ResolveDisclosuresAt(recs, timeline.NewDecisionTime(200))
+	at200, err := ResolveDisclosuresAt(recs, timeline.NewDecisionTime(200))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(at200) != 1 || at200[0].RceptNo != "20240110000002" {
 		t.Fatalf("at t=200 must see superseding amendment only, got %+v", at200)
 	}
 }
 
-func TestKRXBarHygieneCatchesHaltLimitUpAndAdjustedTickDistortion(t *testing.T) {
+func TestDisclosureIndexSupersedesCycleAndDuplicateGuard(t *testing.T) {
+	idxEmpty := NewDisclosureIndex()
+	if err := idxEmpty.Add(DisclosureRecord{}); !errors.Is(err, ErrEmptyRceptNo) {
+		t.Fatalf("expected ErrEmptyRceptNo, got %v", err)
+	}
+
+	idxSelf := NewDisclosureIndex()
+	if err := idxSelf.Add(DisclosureRecord{
+		RceptNo:     "R1",
+		Supersedes:  "R1",
+		AvailableTs: timeline.NewAvailableTs(100),
+	}); !errors.Is(err, ErrSupersedesCycle) {
+		t.Fatalf("expected ErrSupersedesCycle on self-loop, got %v", err)
+	}
+
+	idxDup := NewDisclosureIndex()
+	if err := idxDup.Add(DisclosureRecord{RceptNo: "R1", AvailableTs: timeline.NewAvailableTs(100)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := idxDup.Add(DisclosureRecord{RceptNo: "R1", AvailableTs: timeline.NewAvailableTs(200)}); !errors.Is(err, ErrSupersedesCycle) {
+		t.Fatalf("expected ErrSupersedesCycle on duplicate RceptNo, got %v", err)
+	}
+
+	idx2 := NewDisclosureIndex()
+	if err := idx2.Add(DisclosureRecord{RceptNo: "A", Supersedes: "B", AvailableTs: timeline.NewAvailableTs(100)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := idx2.Add(DisclosureRecord{RceptNo: "B", Supersedes: "A", AvailableTs: timeline.NewAvailableTs(200)}); !errors.Is(err, ErrSupersedesCycle) {
+		t.Fatalf("expected ErrSupersedesCycle on 2-cycle, got %v", err)
+	}
+
+	idx3 := NewDisclosureIndex()
+	if err := idx3.Add(DisclosureRecord{RceptNo: "A", Supersedes: "B", AvailableTs: timeline.NewAvailableTs(100)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := idx3.Add(DisclosureRecord{RceptNo: "B", Supersedes: "C", AvailableTs: timeline.NewAvailableTs(200)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := idx3.Add(DisclosureRecord{RceptNo: "C", Supersedes: "A", AvailableTs: timeline.NewAvailableTs(300)}); !errors.Is(err, ErrSupersedesCycle) {
+		t.Fatalf("expected ErrSupersedesCycle on 3-cycle, got %v", err)
+	}
+
+	idx := NewDisclosureIndex()
+	streamRecs := []DisclosureRecord{
+		{RceptNo: "20240201000005", Supersedes: "20231201000001", AvailableTs: timeline.NewAvailableTs(200)},
+		{RceptNo: "20240101000002", AvailableTs: timeline.NewAvailableTs(100)},
+		{RceptNo: "20240101000001", AvailableTs: timeline.NewAvailableTs(100)},
+		{RceptNo: "20240301000009", Supersedes: "20240101000002", AvailableTs: timeline.NewAvailableTs(300)},
+	}
+	for _, r := range streamRecs {
+		if err := idx.Add(r); err != nil {
+			t.Fatalf("unexpected Add error: %v", err)
+		}
+	}
+	if !idx.HasRcept("20240201000005") || idx.HasRcept("20231201000001") {
+		t.Fatalf("unexpected HasRcept state")
+	}
+	act := idx.Active()
+	resolved, err := ResolveDisclosuresAt(streamRecs, timeline.NewDecisionTime(300))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOrder := []string{"20240101000001", "20240201000005", "20240301000009"}
+	if len(act) != len(wantOrder) || len(resolved) != len(wantOrder) {
+		t.Fatalf("active length mismatch: %+v vs %+v", act, resolved)
+	}
+	for i, w := range wantOrder {
+		if act[i].RceptNo != w || resolved[i].RceptNo != w {
+			t.Fatalf("item %d got %s / %s want %s", i, act[i].RceptNo, resolved[i].RceptNo, w)
+		}
+	}
+}
+
+func TestCheckKRXBarHygieneComplete(t *testing.T) {
 	d := timeline.MakeDate(2024, time.July, 10)
+	p7k, _ := fixed.PriceFromInt(7_000)
 	p10k, _ := fixed.PriceFromInt(10_000)
+	p11k, _ := fixed.PriceFromInt(11_000)
 	p13k, _ := fixed.PriceFromInt(13_000)
 	pBad, _ := fixed.PriceFromInt(29_732)
+	pZero, _ := fixed.NewPrice(0)
 	v100, _ := fixed.QtyFromInt(100)
 	v0, _ := fixed.NewQty(0)
 
-	halted := MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: p10k, RawHigh: p10k, RawLow: p10k, RawClose: p10k, Volume: v0, VerifiedRaw: true}
+	delisted := MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: p10k, RawHigh: p10k, RawLow: p10k, RawClose: p10k, PrevClose: p10k, Volume: v100, IsDelisted: true, VerifiedRaw: true}
+	if got := CheckKRXBarHygiene(delisted, true); got != HygieneDelisted || got.String() != "delisted" {
+		t.Fatalf("expected delisted, got %s", got)
+	}
+
+	zeroHigh := MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: p10k, RawHigh: pZero, RawLow: p10k, RawClose: p10k, PrevClose: p10k, Volume: v100, VerifiedRaw: true}
+	if got := CheckKRXBarHygiene(zeroHigh, true); got != HygieneZeroPrice || got.String() != "zero_price" {
+		t.Fatalf("expected zero_price on zero RawHigh, got %s", got)
+	}
+
+	invalidOHLC := MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: p10k, RawHigh: p11k, RawLow: p11k, RawClose: p10k, PrevClose: p10k, Volume: v100, VerifiedRaw: true}
+	if got := CheckKRXBarHygiene(invalidOHLC, true); got != HygieneInvalidOHLC || got.String() != "invalid_ohlc" {
+		t.Fatalf("expected invalid_ohlc when RawLow > RawOpen, got %s", got)
+	}
+
+	halted := MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: p10k, RawHigh: p10k, RawLow: p10k, RawClose: p10k, PrevClose: p10k, Volume: v0, VerifiedRaw: true}
 	if got := CheckKRXBarHygiene(halted, true); got != HygieneHalted {
 		t.Fatalf("expected halted, got %s", got)
+	}
+
+	unverified := MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: p10k, RawHigh: p10k, RawLow: p10k, RawClose: p10k, PrevClose: p10k, Volume: v100, VerifiedRaw: false}
+	if got := CheckKRXBarHygiene(unverified, true); got != HygieneUnverifiedRaw {
+		t.Fatalf("expected unverified_raw_price, got %s", got)
+	}
+
+	distortedHigh := MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: p10k, RawHigh: pBad, RawLow: p10k, RawClose: p10k, PrevClose: p10k, Volume: v100, VerifiedRaw: true}
+	if got := CheckKRXBarHygiene(distortedHigh, true); got != HygieneTickGridDistorted {
+		t.Fatalf("expected tick_grid_distorted on off-grid RawHigh, got %s", got)
+	}
+
+	distortedLow := MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: p30k(t), RawHigh: p30k(t), RawLow: pBad, RawClose: p30k(t), PrevClose: p30k(t), Volume: v100, VerifiedRaw: true}
+	if got := CheckKRXBarHygiene(distortedLow, true); got != HygieneTickGridDistorted {
+		t.Fatalf("expected tick_grid_distorted on off-grid RawLow, got %s", got)
+	}
+
+	missingPrev := MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: p10k, RawHigh: p10k, RawLow: p10k, RawClose: p10k, Volume: v100, VerifiedRaw: true}
+	if got := CheckKRXBarHygiene(missingPrev, true); got != HygieneMissingPrevClose || got.String() != "missing_prev_close" {
+		t.Fatalf("expected missing_prev_close on flat bar with zero PrevClose, got %s", got)
 	}
 
 	limitUp := MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: p13k, RawHigh: p13k, RawLow: p13k, RawClose: p13k, PrevClose: p10k, Volume: v100, VerifiedRaw: true}
@@ -61,9 +178,60 @@ func TestKRXBarHygieneCatchesHaltLimitUpAndAdjustedTickDistortion(t *testing.T) 
 		t.Fatalf("sell at limit_up_lock should be allowed, got %s", got)
 	}
 
-	distorted := MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: pBad, RawHigh: pBad, RawLow: pBad, RawClose: pBad, Volume: v100, VerifiedRaw: true}
-	if got := CheckKRXBarHygiene(distorted, true); got != HygieneTickGridDistorted {
-		t.Fatalf("expected tick_grid_distorted, got %s", got)
+	limitDown := MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: p7k, RawHigh: p7k, RawLow: p7k, RawClose: p7k, PrevClose: p10k, Volume: v100, VerifiedRaw: true}
+	if got := CheckKRXBarHygiene(limitDown, false); got != HygieneLimitDownLock || got.String() != "limit_down_lock" {
+		t.Fatalf("expected limit_down_lock on sell, got %s", got)
+	}
+	if got := CheckKRXBarHygiene(limitDown, true); got != HygieneOK {
+		t.Fatalf("buy at limit_down_lock should be allowed, got %s", got)
+	}
+}
+
+func p30k(t *testing.T) fixed.Price {
+	t.Helper()
+	p, err := fixed.PriceFromInt(30_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestSelectLatestSECPITSameDayAmendment(t *testing.T) {
+	asOf := timeline.MakeDate(2024, time.May, 15)
+	s1 := timeline.MakeDate(2023, 1, 1)
+	e1 := timeline.MakeDate(2023, 12, 31)
+	fd := timeline.MakeDate(2024, time.March, 1)
+
+	sel1 := SelectLatestSECPIT([]SECFiling{
+		{StartDate: s1, EndDate: e1, FiledDate: fd, Form: "10-K", Accn: "0001-24-000010", ValueTicks: 100},
+		{StartDate: s1, EndDate: e1, FiledDate: fd, Form: "10-K/A", Accn: "0001-24-000005", ValueTicks: 250},
+	}, asOf)
+	if len(sel1) != 1 || sel1[0].ValueTicks != 250 {
+		t.Fatalf("expected 10-K/A to beat 10-K regardless of Accn, got %+v", sel1)
+	}
+
+	sel2 := SelectLatestSECPIT([]SECFiling{
+		{StartDate: s1, EndDate: e1, FiledDate: fd, Form: "10-K/A", Accn: "0001-24-000005", ValueTicks: 250},
+		{StartDate: s1, EndDate: e1, FiledDate: fd, Form: "10-K", Accn: "0001-24-000099", ValueTicks: 100},
+	}, asOf)
+	if len(sel2) != 1 || sel2[0].ValueTicks != 250 {
+		t.Fatalf("expected earlier 10-K/A not to be overwritten by same-day 10-K, got %+v", sel2)
+	}
+
+	sel3 := SelectLatestSECPIT([]SECFiling{
+		{StartDate: s1, EndDate: e1, FiledDate: fd, Form: "10-K/A", Accn: "0001-24-000020", ValueTicks: 330},
+		{StartDate: s1, EndDate: e1, FiledDate: fd, Form: "10-K/A", Accn: "0001-24-000010", ValueTicks: 310},
+	}, asOf)
+	if len(sel3) != 1 || sel3[0].ValueTicks != 330 {
+		t.Fatalf("expected higher Accn to win tie, got %+v", sel3)
+	}
+
+	sel4 := SelectLatestSECPIT([]SECFiling{
+		{StartDate: s1, EndDate: e1, FiledDate: fd, ValueTicks: 111},
+		{StartDate: s1, EndDate: e1, FiledDate: fd, ValueTicks: 222},
+	}, asOf)
+	if len(sel4) != 1 || sel4[0].ValueTicks != 222 {
+		t.Fatalf("expected later slice index to win empty Form/Accn tie, got %+v", sel4)
 	}
 }
 

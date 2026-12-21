@@ -244,7 +244,11 @@ func loadStreamJSON(path string) (*timeline.Stream, string, error) {
 			})
 		}
 	}
-	return timeline.NewStream(facts), forward.SHA256Bytes(raw), nil
+	s, err := timeline.NewStream(facts)
+	if err != nil {
+		return nil, "", err
+	}
+	return s, forward.SHA256Bytes(raw), nil
 }
 
 func runCourt(args []string) int {

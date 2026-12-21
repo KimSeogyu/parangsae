@@ -101,7 +101,7 @@ func judgeCausality(stream *timeline.Stream, factory func() engine.Strategy, cfg
 			continue
 		}
 		cutoff := times[ci]
-		mutStream := stream.MutateAfter(cutoff, func(f timeline.Fact) timeline.Fact {
+		mutStream, err := stream.MutateAfter(cutoff, func(f timeline.Fact) timeline.Fact {
 			switch p := f.Payload.(type) {
 			case pit.MarketBar:
 				badP, _ := fixed.PriceFromInt(999_999)
@@ -117,6 +117,10 @@ func judgeCausality(stream *timeline.Stream, factory func() engine.Strategy, cfg
 			}
 			return f
 		})
+		if err != nil {
+			prop.Counterexample = fmt.Sprintf("mutate after cutoff=%d failed: %v", cutoff.Micros(), err)
+			return prop
+		}
 		mutRes, err := engine.Run(mutStream, factory(), cfg)
 		if err != nil {
 			prop.Counterexample = fmt.Sprintf("mutated run failed at cutoff=%d: %v", cutoff.Micros(), err)

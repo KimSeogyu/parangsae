@@ -1,40 +1,44 @@
 # `internal/pit`
 
 ## Overview
-`internal/pit` enforces point-in-time (PIT) data hygiene, causal disclosure amendment resolution, KRX market bar tradability checks, SEC filing restatement selection, split-adjusted share normalization, and yield sanity bounds across [internal/fixed](../fixed/README.md), [internal/timeline](../timeline/README.md), and [internal/instrument](../instrument/README.md).
+`internal/pit` enforces point-in-time (PIT) data hygiene, incremental `O(1)`-amortized causal disclosure amendment resolution with cycle/duplicate detection, complete KRX market bar tradability and raw-price checks, same-day amendment-aware SEC filing selection, split-adjusted share normalization, and yield sanity bounds across [internal/fixed](../fixed/README.md), [internal/timeline](../timeline/README.md), and [internal/instrument](../instrument/README.md).
 
 ## Interface
 - Sentinel Errors:
   - `[pit.go:ErrExtremeYield]` — returned when a yield in basis points falls outside `[0, maxYieldBps]`.
   - `[pit.go:ErrFutureLeak]` — exported sentinel error for future observation leak detection.
+  - `[pit.go:ErrEmptyRceptNo]` — returned when a `DisclosureRecord` has an empty `RceptNo`.
+  - `[pit.go:ErrSupersedesCycle]` — returned on duplicate `RceptNo`, self-loop, or `k`-cycle in `Supersedes`.
 - Causal Disclosure Resolution:
   - `[pit.go:DisclosureRecord]` — `struct { RceptNo, Supersedes, StockCode, ReportName string; EventTs timeline.EventTs; AvailableTs timeline.AvailableTs; Payload any }`.
-  - `[pit.go:ResolveDisclosuresAt]` — filters `records` visible at `decision` (`AvailableTs <= decision`), removes disclosures superseded by visible amendments, and returns active records sorted by `(AvailableTs, RceptNo)`.
+  - `[pit.go:DisclosureIndex]`, `[pit.go:NewDisclosureIndex]`, `[pit.go:DisclosureIndex.Add]`, `[pit.go:DisclosureIndex.Active]`, `[pit.go:DisclosureIndex.HasRcept]` — incremental point-in-time disclosure index maintaining active (non-superseded) filings in ascending `(AvailableTs.Micros(), RceptNo)` order with zero per-step sorting.
+  - `[pit.go:ResolveDisclosuresAt]` — `func ResolveDisclosuresAt(records []DisclosureRecord, decision timeline.DecisionTime) ([]DisclosureRecord, error)` delegating causal records (`AvailableTs <= decision`) to `NewDisclosureIndex()`.
 - Market Bar Hygiene:
-  - `[pit.go:BarHygiene]` — `uint8` status enum with `[pit.go:BarHygiene.String]` and constants `[pit.go:HygieneOK]` (`"ok"`), `[pit.go:HygieneZeroPrice]` (`"zero_price"`), `[pit.go:HygieneHalted]` (`"halted"`), `[pit.go:HygieneLimitUpLock]` (`"limit_up_lock"`), `[pit.go:HygieneUnverifiedRaw]` (`"unverified_raw_price"`), and `[pit.go:HygieneTickGridDistorted]` (`"tick_grid_distorted"`).
+  - `[pit.go:BarHygiene]` — `uint8` status enum with `[pit.go:BarHygiene.String]` and constants `[pit.go:HygieneOK]` (`"ok"`), `[pit.go:HygieneDelisted]` (`"delisted"`), `[pit.go:HygieneZeroPrice]` (`"zero_price"`), `[pit.go:HygieneInvalidOHLC]` (`"invalid_ohlc"`), `[pit.go:HygieneHalted]` (`"halted"`), `[pit.go:HygieneUnverifiedRaw]` (`"unverified_raw_price"`), `[pit.go:HygieneTickGridDistorted]` (`"tick_grid_distorted"`), `[pit.go:HygieneMissingPrevClose]` (`"missing_prev_close"`), `[pit.go:HygieneLimitUpLock]` (`"limit_up_lock"`), and `[pit.go:HygieneLimitDownLock]` (`"limit_down_lock"`).
   - `[pit.go:MarketBar]` — `struct { Date timeline.Date; Symbol string; Market instrument.Market; RawOpen, RawHigh, RawLow, RawClose, PrevClose, AdjClose fixed.Price; Volume fixed.Qty; IsHalted, IsDelisted, VerifiedRaw bool }`.
-  - `[pit.go:CheckKRXBarHygiene]` — evaluates tradability and raw-price integrity of `bar` for buy/sell side (`isBuy`).
+  - `[pit.go:CheckKRXBarHygiene]` — evaluates tradability, OHLC validity, tick-grid integrity, and limit-up/limit-down locks of `bar` for buy/sell side (`isBuy`).
 - SEC Point-in-Time Filings, Split Adjustments & Yield Checks:
-  - `[pit.go:SECFiling]` — `struct { StartDate, EndDate, FiledDate timeline.Date; ValueTicks int64 }`.
-  - `[pit.go:SelectLatestSECPIT]` — selects the latest filing visible on or before `asOf` for each `(StartDate, EndDate)` reporting period, sorted by `(EndDate, StartDate)`.
+  - `[pit.go:SECFiling]` — `struct { StartDate, EndDate, FiledDate timeline.Date; Form, Accn string; ValueTicks int64 }`.
+  - `[pit.go:SelectLatestSECPIT]` — selects the latest filing visible on or before `asOf` per `(StartDate, EndDate)` period with deterministic same-day amendment tie-breaking, sorted by `(EndDate, StartDate)`.
   - `[pit.go:SplitEvent]` — `struct { Date timeline.Date; Num, Den int64 }`.
   - `[pit.go:AdjustSharesForSplits]` — scales `shares` across splits occurring in `(sharesEnd, asOf]` using integer floor division.
   - `[pit.go:CheckYieldSanity]` — validates `0 <= yieldBps <= maxYieldBps`.
 
 ## Invariants
-- Causal disclosure supersession: `[pit.go:ResolveDisclosuresAt]` ignores any record with `AvailableTs.Micros() > decision.Micros()` before building the `Supersedes` set, guaranteeing that a future amendment or retraction never hides an initial disclosure prior to the amendment's own `AvailableTs`. Active records are stably ordered by ascending `(AvailableTs.Micros(), RceptNo)`.
-- Deterministic bar-hygiene precedence: `[pit.go:CheckKRXBarHygiene]` evaluates failures in strict order using pure fixed-point math:
-  1. `RawOpen.IsZero() || RawClose.IsZero()` -> `[pit.go:HygieneZeroPrice]`
-  2. `IsHalted || Volume.IsZero()` -> `[pit.go:HygieneHalted]`
-  3. `!VerifiedRaw` -> `[pit.go:HygieneUnverifiedRaw]` (blocks backtest/execution fills on backward-adjusted or unverified prices)
-  4. For `MarketKRXKOSPI` / `MarketKRXKOSDAQ`: off-grid `RawOpen` or `RawClose` via `instrument.IsOnKRXTickGrid` -> `[pit.go:HygieneTickGridDistorted]`; when `isBuy && RawOpen == RawHigh == RawLow == RawClose && !PrevClose.IsZero()` with positive floored return `>= KRXPriceLimitBps(Date) - 100` bps -> `[pit.go:HygieneLimitUpLock]`
-  5. Otherwise `[pit.go:HygieneOK]`.
-- Point-in-time SEC period deduplication: `[pit.go:SelectLatestSECPIT]` discards filings where `FiledDate.After(asOf)`, keeps the filing with strictly later `FiledDate` per `(StartDate.Int(), EndDate.Int())` key (preserving first-seen on same-day ties), and sorts output ascending by `(EndDate.Int(), StartDate.Int())`.
-- Half-open split adjustment window: `[pit.go:AdjustSharesForSplits]` applies only `SplitEvent` entries with `sp.Date.After(sharesEnd) && !sp.Date.After(asOf)` via `fixed.MulDivFloor(cur, sp.Num, sp.Den)` and validates non-negativity via `fixed.NewQty`.
-- Bounded non-negative yield sanity: `[pit.go:CheckYieldSanity]` wraps `[pit.go:ErrExtremeYield]` whenever `yieldBps.Int64() < 0` or `yieldBps.Int64() > maxYieldBps.Int64()`.
+- Acyclic causal disclosure supersession: `[pit.go:DisclosureIndex.Add]` rejects empty `RceptNo` (`ErrEmptyRceptNo`), duplicate `RceptNo` (`ErrSupersedesCycle`), self-loops, and `k`-hop `Supersedes` cycles (`ErrSupersedesCycle`) before mutating index state. Active records are maintained in strict ascending `(AvailableTs.Micros(), RceptNo)` order via an `O(1)` tail-append fast path (or `O(log D)` binary-searched insertion/removal), and `[pit.go:DisclosureIndex.Active]` returns a defensive slice copy with zero sorting. `[pit.go:ResolveDisclosuresAt]` filters `AvailableTs <= decision` before feeding `NewDisclosureIndex()`, ensuring future amendments never hide prior filings prematurely.
+- Complete deterministic bar-hygiene precedence: `[pit.go:CheckKRXBarHygiene]` evaluates failures in strict order using pure fixed-point math:
+  1. `bar.IsDelisted` -> `[pit.go:HygieneDelisted]`
+  2. Any of `RawOpen`, `RawHigh`, `RawLow`, `RawClose` `IsZero()` -> `[pit.go:HygieneZeroPrice]`
+  3. `RawLow > RawOpen || RawLow > RawClose || RawOpen > RawHigh || RawClose > RawHigh` -> `[pit.go:HygieneInvalidOHLC]`
+  4. `bar.IsHalted || bar.Volume.IsZero()` -> `[pit.go:HygieneHalted]`
+  5. `!bar.VerifiedRaw` -> `[pit.go:HygieneUnverifiedRaw]`
+  6. For `MarketKRXKOSPI` / `MarketKRXKOSDAQ`: any of the four OHLC prices failing `instrument.IsOnKRXTickGrid(px, bar.Market, bar.Date)` -> `[pit.go:HygieneTickGridDistorted]`; when 4-price flat (`RawOpen == RawHigh == RawLow == RawClose`), `PrevClose.IsZero()` -> `[pit.go:HygieneMissingPrevClose]`, `isBuy` positive floored gain `>= KRXPriceLimitBps(Date) - 100` -> `[pit.go:HygieneLimitUpLock]`, and `!isBuy` positive floored loss `>= KRXPriceLimitBps(Date) - 100` -> `[pit.go:HygieneLimitDownLock]`
+  7. Otherwise `[pit.go:HygieneOK]`.
+- Same-day SEC amendment tie-breaking: `[pit.go:SelectLatestSECPIT]` ignores filings with `FiledDate.After(asOf)`, prefers strictly later `FiledDate` per `(StartDate, EndDate)` period, and breaks equal-`FiledDate` ties by `/A` suffix priority on `Form` (case-insensitive, trimmed), then `f.Accn > cur.Accn` when both are non-empty, then later slice index.
+- Half-open split window & yield bounds: `[pit.go:AdjustSharesForSplits]` applies only splits in `(sharesEnd, asOf]` via `fixed.MulDivFloor`; `[pit.go:CheckYieldSanity]` wraps `ErrExtremeYield` outside `[0, maxYieldBps]`.
 
 ## Side Effects
-- None. All functions in `internal/pit` are pure deterministic computations that allocate fresh return slices without mutating input slices or performing external I/O.
+- No filesystem, network, process, environment, or global state side effects. `[pit.go:DisclosureIndex.Add]` mutates only the receiver `DisclosureIndex` in memory; all other functions are pure deterministic computations returning fresh slices.
 
 ## Verification
 - Run: `go test -race ./internal/pit/...`

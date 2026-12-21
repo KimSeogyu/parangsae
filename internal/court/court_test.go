@@ -104,7 +104,11 @@ func buildSyntheticEdgeStream(startYear int) *timeline.Stream {
 		}
 		cur = cur.AddDays(1)
 	}
-	return timeline.NewStream(facts)
+	s, err := timeline.NewStream(facts)
+	if err != nil {
+		panic(err)
+	}
+	return s
 }
 
 func TestCourtFourPropositionsDevAndHoldout(t *testing.T) {
