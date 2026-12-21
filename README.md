@@ -17,8 +17,8 @@
 
 Single binary built from `cmd/parangsae` ([./cmd/parangsae/README.md](./cmd/parangsae/README.md)) with four subcommands:
 
-- `parangsae collect`: Collect OpenDART lists (89-day chunked), KIS dual `Raw+Adj` OHLCV, and Naver `fchart` cross-check bars with Holdout date fence, plus `--check-creds` safe diagnostics.
-- `parangsae court`: Run the 4-proposition adversarial court on a preregistered strategy (`tender` / `rights`) and emit a verdict receipt.
+- `parangsae collect`: Collect OpenDART disclosure lists and document ZIPs (linking `Supersedes` amendment chains), OpenDART corporate actions, KIS paginated dual `Raw+Adj` OHLCV, archival KRX raw CSVs (`--krx-raw-dir`), and Naver `fchart` bars into a survivorship-free canonical `.jsonl` bitemporal fact stream with Holdout date and survivorship gates, plus `--check-creds` safe diagnostics.
+- `parangsae court`: Run the 4-proposition adversarial court on a preregistered strategy (`tender` / `rights`) over canonical `.jsonl` dev and single-shot sealed holdout fact streams and emit a verdict receipt.
 - `parangsae live`: Flag-gated KIS startup broker reconciliation and intraday OpenDART disclosure polling daemon (`--mode=paper|live`, currently observe-only intraday polling).
 - `parangsae forward`: Daily runner for the three frozen 2026-12-19 US forward-paper sleeves (`f1`, `inst_rp_cta`, `lft_qv_qm`).
 
