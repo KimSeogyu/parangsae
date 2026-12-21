@@ -80,6 +80,8 @@ func FormatMarket(m instrument.Market) (string, error) {
 		return "KRX_KOSPI", nil
 	case instrument.MarketKRXKOSDAQ:
 		return "KRX_KOSDAQ", nil
+	case instrument.MarketKRXETF:
+		return "KRX_ETF", nil
 	case instrument.MarketUS:
 		return "US", nil
 	default:
@@ -93,6 +95,8 @@ func ParseMarket(raw string) (instrument.Market, error) {
 		return instrument.MarketKRXKOSPI, nil
 	case "KRX_KOSDAQ":
 		return instrument.MarketKRXKOSDAQ, nil
+	case "KRX_ETF":
+		return instrument.MarketKRXETF, nil
 	case "US":
 		return instrument.MarketUS, nil
 	default:
@@ -356,7 +360,7 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 		if err != nil {
 			return timeline.Fact{}, err
 		}
-		if mkt == instrument.MarketKRXKOSPI || mkt == instrument.MarketKRXKOSDAQ {
+		if instrument.IsKRXExchangeMarket(mkt) {
 			if err := opendart.ValidateKRXSymbol(rec.Symbol); err != nil {
 				return timeline.Fact{}, err
 			}

@@ -2405,3 +2405,60 @@ func TestComputeFillDeltaRejectsZeroPriceZeroNotional(t *testing.T) {
 		t.Fatalf("expected zero-price/zero-notional fill slice to fail closed with ErrPayloadInvalid + HALT, got err=%v halted=%v", err, guard.IsHalted())
 	}
 }
+
+func TestStopAndAuctionOrderValidationAndWALReplay(t *testing.T) {
+	dir := t.TempDir()
+	walPath := filepath.Join(dir, "stop.wal")
+	dt := timeline.MakeDate(2026, time.May, 4)
+	p50k, _ := fixed.PriceFromInt(50_000)
+	p50100, _ := fixed.PriceFromInt(50_100)
+	pBad, _ := fixed.PriceFromInt(50_050)
+	q10, _ := fixed.QtyFromInt(10)
+	initCash, _ := fixed.CashFromInt(10_000_000)
+	led := ledger.New(initCash, ledger.AccountingFIFO)
+	port := &scriptedPort{
+		mode:    ModePaper,
+		account: AccountState{Cash: initCash, SettledT2Cash: initCash, HasSettledT2Cash: true, Positions: map[string]fixed.Qty{}},
+	}
+	wal, err := OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard, err := NewGuardedExecutor(port, LiveSafetyFlags{Mode: ModePaper}, wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := guard.Dispatch(context.Background(), led, OrderRequest{
+		ClientOrderID: "bad-auc", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy,
+		Type: OrderLimit, TIF: TIFMOC, Qty: q10, LimitPrice: p50k, ExpectedPrice: p50k, Date: dt,
+	}); !errors.Is(err, ErrInvalidOrder) {
+		t.Fatalf("expected limit+MOC rejected, got %v", err)
+	}
+	if _, err := guard.Dispatch(context.Background(), led, OrderRequest{
+		ClientOrderID: "bad-stop-tick", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy,
+		Type: OrderStop, TIF: TIFDay, Qty: q10, StopPrice: pBad, ExpectedPrice: p50k, Date: dt,
+	}); !errors.Is(err, ErrInvalidOrder) {
+		t.Fatalf("expected off-grid stop price rejected, got %v", err)
+	}
+	if _, err := guard.Dispatch(context.Background(), led, OrderRequest{
+		ClientOrderID: "ok-stop-lim", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy,
+		Type: OrderStopLimit, TIF: TIFDay, Qty: q10, StopPrice: p50k, LimitPrice: p50100, ExpectedPrice: p50k, Date: dt,
+	}); err != nil {
+		t.Fatalf("valid stop-limit dispatch failed: %v", err)
+	}
+	_ = wal.Close()
+
+	wal2, err := OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wal2.Close()
+	guard2, err := NewGuardedExecutor(port, LiveSafetyFlags{Mode: ModePaper}, wal2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := guard2.Order("ok-stop-lim")
+	if !ok || entry.Type != OrderStopLimit || entry.StopPrice != p50k || entry.LimitPrice != p50100 {
+		t.Fatalf("WAL replay lost stop-limit fields: ok=%v entry=%+v", ok, entry)
+	}
+}
