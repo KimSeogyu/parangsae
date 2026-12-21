@@ -617,6 +617,9 @@ type TrialRecord struct {
 	DataSHA256          string `json:"data_sha256"`
 	HoldoutSHA256       string `json:"holdout_sha256,omitempty"`
 	HoldoutStreamSHA256 string `json:"holdout_stream_sha256,omitempty"`
+	HoldoutStart        string `json:"holdout_start,omitempty"`
+	HoldoutFirstDate    string `json:"holdout_first_date,omitempty"`
+	HoldoutLastDate     string `json:"holdout_last_date,omitempty"`
 	HoldoutUnlocked     bool   `json:"holdout_unlocked,omitempty"`
 	Status              string `json:"status"`
 	Date                string `json:"date"`
@@ -637,6 +640,13 @@ func extractStreamDigestFromNotes(notes string) string {
 	return ""
 }
 
+func holdoutDateRangesOverlap(aStart, aEnd, bStart, bEnd string) bool {
+	if aStart == "" || aEnd == "" || bStart == "" || bEnd == "" {
+		return false
+	}
+	return aStart <= bEnd && bStart <= aEnd
+}
+
 func normalizeTrialRecord(rec TrialRecord) TrialRecord {
 	rec.HypothesisID = strings.TrimSpace(rec.HypothesisID)
 	rec.StrategyName = strings.TrimSpace(rec.StrategyName)
@@ -646,6 +656,9 @@ func normalizeTrialRecord(rec TrialRecord) TrialRecord {
 	rec.DataSHA256 = strings.ToLower(strings.TrimSpace(rec.DataSHA256))
 	rec.HoldoutSHA256 = strings.ToLower(strings.TrimSpace(rec.HoldoutSHA256))
 	rec.HoldoutStreamSHA256 = strings.ToLower(strings.TrimSpace(rec.HoldoutStreamSHA256))
+	rec.HoldoutStart = strings.TrimSpace(rec.HoldoutStart)
+	rec.HoldoutFirstDate = strings.TrimSpace(rec.HoldoutFirstDate)
+	rec.HoldoutLastDate = strings.TrimSpace(rec.HoldoutLastDate)
 	if rec.HoldoutStreamSHA256 == "" {
 		rec.HoldoutStreamSHA256 = extractStreamDigestFromNotes(rec.Notes)
 	}
@@ -707,14 +720,16 @@ func RecordTrial(path string, rec TrialRecord) (int, error) {
 			}
 			sameHyp := strings.EqualFold(r.HypothesisID, rec.HypothesisID)
 			samePrereg := rec.PreregSHA256 != "" && strings.EqualFold(r.PreregSHA256, rec.PreregSHA256)
-			stratCompat := rec.StrategyName == "" || r.StrategyName == "" || strings.EqualFold(r.StrategyName, rec.StrategyName)
 			rHold := r.HoldoutSHA256
 			rStream := r.HoldoutStreamSHA256
 			rNoteStream := extractStreamDigestFromNotes(r.Notes)
-			sameHoldout := stratCompat && ((recHold != "" && (rHold == recHold || rStream == recHold || rNoteStream == recHold)) ||
+			sameHoldout := (recHold != "" && (rHold == recHold || rStream == recHold || rNoteStream == recHold)) ||
 				(recStream != "" && (rHold == recStream || rStream == recStream || rNoteStream == recStream)) ||
-				(recNoteStream != "" && (rHold == recNoteStream || rStream == recNoteStream || rNoteStream == recNoteStream)))
-			if sameHyp || samePrereg || sameHoldout {
+				(recNoteStream != "" && (rHold == recNoteStream || rStream == recNoteStream || rNoteStream == recNoteStream))
+			sameWindow := holdoutDateRangesOverlap(r.HoldoutFirstDate, r.HoldoutLastDate, rec.HoldoutFirstDate, rec.HoldoutLastDate) ||
+				(r.HoldoutStart != "" && rec.HoldoutStart != "" && r.HoldoutStart == rec.HoldoutStart &&
+					(r.HoldoutFirstDate == "" || rec.HoldoutFirstDate == ""))
+			if sameHyp || samePrereg || sameHoldout || sameWindow {
 				_ = unlockAndClose()
 				return 0, ErrHoldoutAlreadyUsed
 			}

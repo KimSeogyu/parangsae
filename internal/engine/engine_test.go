@@ -186,11 +186,21 @@ func TestEngineBitemporalExecutionAndHoldoutSeal(t *testing.T) {
 	if len(holdRes1.EquityCurve) != 1 || holdRes1.EquityCurve[0].Date.ISO() != "2025-01-02" {
 		t.Fatalf("expected holdout run to filter >= HoldoutStart, got %+v", holdRes1.EquityCurve)
 	}
-	if _, err := Run(stream, &simpleEventStrat{}, cfgSess); err != nil {
-		t.Fatalf("holdout session run 2 while open failed: %v", err)
-	}
-	sess.Close()
 	if _, err := Run(stream, &simpleEventStrat{}, cfgSess); !errors.Is(err, ErrHoldoutTokenUsed) {
+		t.Fatalf("expected ErrHoldoutTokenUsed on second Run of single-use session, got %v", err)
+	}
+	tok2, err := NewHoldoutUnlockToken("sha256-prereg-fixed-2", "H2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess2, err := tok2.OpenSession("sha256-prereg-fixed-2", "H2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgSess2 := cfg
+	cfgSess2.AuthorizeHoldout(sess2)
+	sess2.Close()
+	if _, err := Run(stream, &simpleEventStrat{}, cfgSess2); !errors.Is(err, ErrHoldoutTokenUsed) {
 		t.Fatalf("expected ErrHoldoutTokenUsed after sess.Close(), got %v", err)
 	}
 }
