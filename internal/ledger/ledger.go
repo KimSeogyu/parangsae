@@ -654,8 +654,17 @@ func (l *Ledger) applyFillUnchecked(ev FillEvent) error {
 			if err != nil {
 				return err
 			}
-			if nextCash < 0 && (shortOpenTicks > 0 || len(l.ShortPositions) > 0 || l.Cash.Ticks() >= 0 || nextCash < l.Cash.Ticks()) {
-				return ErrInsufficientCash
+			if nextCash < 0 {
+				if shortOpenTicks > 0 || len(l.ShortPositions) > 0 || len(l.Pending) == 0 {
+					return ErrInsufficientCash
+				}
+				pendingSum := big.NewInt(nextCash)
+				for _, p := range l.Pending {
+					pendingSum.Add(pendingSum, big.NewInt(p.Amount.Ticks()))
+				}
+				if pendingSum.Sign() < 0 {
+					return ErrInsufficientCash
+				}
 			}
 			l.Cash = fixed.NewCash(nextCash)
 		}

@@ -408,3 +408,105 @@ func TestRedteamHardeningAllocatorClosingBudgetAndLimitBypass(t *testing.T) {
 		t.Fatalf("conservation failed after rejected insolvent auto-cover: %v", err)
 	}
 }
+
+func TestR2_07_AllocatorHaltedDropsReduceOnlyWithoutPositionAndClampsToAvail(t *testing.T) {
+	d0 := timeline.MakeDate(2026, time.January, 5)
+	d1 := timeline.MakeDate(2026, time.January, 6)
+	d2 := timeline.MakeDate(2026, time.January, 7)
+	d3 := timeline.MakeDate(2026, time.January, 8)
+	q := func(n int64) fixed.Qty {
+		v, err := fixed.QtyFromInt(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	p := func(n int64) fixed.Price {
+		v, err := fixed.PriceFromInt(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	mkBar := func(sym string, d timeline.Date, px int64, seq uint64) timeline.Fact {
+		av := timeline.NewAvailableTs(d.KSTMarketCloseMicros())
+		return timeline.Fact{
+			TS:     timeline.Timestamps{Event: timeline.NewEventTs(av.Micros()), Available: av},
+			Seq:    seq,
+			Symbol: sym,
+			Kind:   timeline.FactBar,
+			Payload: pit.MarketBar{
+				Date: d, Symbol: sym, Market: instrument.MarketUS,
+				RawOpen: p(px), RawHigh: p(px), RawLow: p(px), RawClose: p(px), PrevClose: p(px),
+				Volume: q(100_000), VerifiedRaw: true,
+			},
+		}
+	}
+	stream, err := timeline.NewStream([]timeline.Fact{
+		mkBar("AAA", d0, 100, 1),
+		mkBar("BBB", d0, 100, 2),
+		mkBar("AAA", d1, 100, 3),
+		mkBar("BBB", d1, 100, 4),
+		mkBar("AAA", d2, 50, 5),
+		mkBar("BBB", d2, 100, 6),
+		mkBar("AAA", d3, 50, 7),
+		mkBar("BBB", d3, 100, 8),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initCash, _ := fixed.CashFromInt(1000)
+	strat := &scriptedStrat{
+		name: "s1",
+		fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+			if ctx.Date() == d0 {
+				return []execution.OrderRequest{{
+					ClientOrderID: "open-a", Symbol: "AAA", Market: instrument.MarketUS,
+					Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q(5), Date: d0,
+				}}, nil
+			}
+			if ctx.Date() == d2 {
+				return []execution.OrderRequest{
+					{ClientOrderID: "ro-buy-ghost", Symbol: "BBB", Market: instrument.MarketUS, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q(10), ReduceOnly: true, Date: d2},
+					{ClientOrderID: "ro-sell-over", Symbol: "AAA", Market: instrument.MarketUS, Side: ledger.SideSell, Type: execution.OrderMarket, Qty: q(20), ReduceOnly: true, Date: d2},
+				}, nil
+			}
+			return nil, nil
+		},
+	}
+	alloc, err := NewMultiStrategyAllocator(AllocatorConfig{
+		Name:           "r2_07_halt_reduce_only",
+		MaxDrawdownBps: fixed.NewBps(1000),
+		Sleeves: []SleeveSpec{{
+			Name:      "s1",
+			WeightBps: fixed.NewBps(5000),
+			Factory:   func() Strategy { return strat },
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Run(stream, alloc, RunConfig{
+		Mode: execution.ModeBacktest, InitialCash: initCash,
+		Costs: instrument.CostSchedule{Market: instrument.MarketUS, BuyFeeBps: fixed.NewBps(1), Explicit: true}, FillDelayBars: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !alloc.Halted() {
+		t.Fatalf("expected allocator halted after drawdown")
+	}
+	for _, dec := range res.Decisions {
+		for _, ord := range dec.Orders {
+			if ord.Symbol == "BBB" {
+				t.Fatalf("halted allocator must drop ReduceOnly Buy with zero short position: %+v", ord)
+			}
+			if ord.Symbol == "AAA" && ord.Side == ledger.SideSell && ord.Qty.Ticks() > 5*fixed.Scale {
+				t.Fatalf("allocator must clamp ReduceOnly Sell to available long qty (5): got %d", ord.Qty.Ticks())
+			}
+		}
+	}
+	if res.FinalLedger.Positions["BBB"] != nil {
+		t.Fatalf("unexpected BBB position opened by ghost ReduceOnly Buy")
+	}
+}

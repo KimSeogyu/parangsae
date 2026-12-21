@@ -384,3 +384,91 @@ func TestHardening_MutateFutureFactPointersMeta_CanonicalHash_Overlap_And_DenseP
 		t.Fatalf("dense P1 cutoff check must catch lookahead at step 11:\n%s", FormatVerdict(vPeek))
 	}
 }
+
+func TestR2_03_CourtP3DropTop1DeterministicOnTiedSymbolPnL(t *testing.T) {
+	p10k, _ := fixed.PriceFromInt(10_000)
+	p20k, _ := fixed.PriceFromInt(20_000)
+	q100, _ := fixed.QtyFromInt(100)
+	qVol, _ := fixed.QtyFromInt(100_000)
+
+	var facts []timeline.Fact
+	var dates []timeline.Date
+	cur := timeline.MakeDate(2024, time.January, 2)
+	seq := uint64(1)
+	for i := 0; i < 60; i++ {
+		if i > 0 {
+			cur = cur.AddDays(3)
+		}
+		dates = append(dates, cur)
+		av := timeline.NewAvailableTs(cur.KSTMarketCloseMicros())
+		pA := p10k
+		if i >= 2 {
+			pA = p20k
+		}
+		pB := p10k
+		if i >= 55 {
+			pB = p20k
+		}
+		for _, pair := range []struct {
+			sym string
+			px  fixed.Price
+		}{{"SYM_A", pA}, {"SYM_B", pB}} {
+			facts = append(facts, timeline.Fact{
+				TS:     timeline.Timestamps{Event: timeline.NewEventTs(av.Micros()), Available: av},
+				Seq:    seq,
+				Symbol: pair.sym,
+				Kind:   timeline.FactBar,
+				Payload: pit.MarketBar{
+					Date: cur, Symbol: pair.sym, Market: instrument.MarketKRXKOSPI,
+					RawOpen: pair.px, RawHigh: pair.px, RawLow: pair.px, RawClose: pair.px, PrevClose: pair.px,
+					Volume: qVol, VerifiedRaw: true,
+				},
+			})
+			seq++
+		}
+	}
+	stream, err := timeline.NewStream(facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := defaultCourtTestConfig()
+	cfg.IdleCashRateBps = fixed.NewBps(500)
+	factory := func() engine.Strategy {
+		return &funcTestStrat{
+			name: "tied_symbols_r2_03",
+			fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+				switch ctx.Date() {
+				case dates[0]:
+					return []execution.OrderRequest{{ClientOrderID: "a-b", Symbol: "SYM_A", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q100}}, nil
+				case dates[2]:
+					return []execution.OrderRequest{{ClientOrderID: "a-s", Symbol: "SYM_A", Market: instrument.MarketKRXKOSPI, Side: ledger.SideSell, Type: execution.OrderMarket, Qty: q100}}, nil
+				case dates[53]:
+					return []execution.OrderRequest{{ClientOrderID: "b-b", Symbol: "SYM_B", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q100}}, nil
+				case dates[55]:
+					return []execution.OrderRequest{{ClientOrderID: "b-s", Symbol: "SYM_B", Market: instrument.MarketKRXKOSPI, Side: ledger.SideSell, Type: execution.OrderMarket, Qty: q100}}, nil
+				}
+				return nil, nil
+			},
+		}
+	}
+	var firstSummary string
+	for run := 0; run < 20; run++ {
+		v, err := Judge(TrialRequest{
+			HypothesisID:      "H_R2_03",
+			PreregSHA256:      "sha_r2_03",
+			CumulativeTrialsM: 1,
+			Stream:            stream,
+			Config:            cfg,
+			StrategyFactory:   factory,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := v.Propositions[2].Summary + "|" + v.Propositions[2].Counterexample
+		if run == 0 {
+			firstSummary = s
+		} else if s != firstSummary {
+			t.Fatalf("P3 drop-top-1 nondeterministic across runs: run0=%q vs run%d=%q", firstSummary, run, s)
+		}
+	}
+}

@@ -78,18 +78,22 @@ func (idx *DisclosureIndex) Add(rec DisclosureRecord) error {
 	if _, exists := idx.byRcept[rec.RceptNo]; exists {
 		return fmt.Errorf("%w: duplicate %s", ErrSupersedesCycle, rec.RceptNo)
 	}
+	lineageSym := rec.StockCode
 	if rec.Supersedes != "" {
 		cur := rec.Supersedes
 		for hops := 0; cur != ""; hops++ {
 			if cur == rec.RceptNo || hops > len(idx.parent) {
 				return fmt.Errorf("%w: %s -> %s", ErrSupersedesCycle, rec.RceptNo, rec.Supersedes)
 			}
+			if anc, ok := idx.byRcept[cur]; ok && anc.StockCode != "" {
+				if lineageSym != "" && anc.StockCode != lineageSym {
+					return fmt.Errorf("%w: cross-symbol supersede %s(%s) -> %s(%s)", ErrInvalidSupersedes, rec.RceptNo, lineageSym, anc.RceptNo, anc.StockCode)
+				}
+				lineageSym = anc.StockCode
+			}
 			cur = idx.parent[cur]
 		}
 		if prev, ok := idx.byRcept[rec.Supersedes]; ok {
-			if prev.StockCode != "" && rec.StockCode != "" && prev.StockCode != rec.StockCode {
-				return fmt.Errorf("%w: cross-symbol supersede %s(%s) -> %s(%s)", ErrInvalidSupersedes, rec.RceptNo, rec.StockCode, prev.RceptNo, prev.StockCode)
-			}
 			if rec.AvailableTs.Micros() < prev.AvailableTs.Micros() {
 				return fmt.Errorf("%w: older available_ts %d supersedes newer %d (%s -> %s)", ErrInvalidSupersedes, rec.AvailableTs.Micros(), prev.AvailableTs.Micros(), rec.RceptNo, prev.RceptNo)
 			}
@@ -97,11 +101,29 @@ func (idx *DisclosureIndex) Add(rec DisclosureRecord) error {
 	}
 	for _, childID := range idx.children[rec.RceptNo] {
 		if child, ok := idx.byRcept[childID]; ok {
-			if child.StockCode != "" && rec.StockCode != "" && child.StockCode != rec.StockCode {
-				return fmt.Errorf("%w: cross-symbol supersede %s(%s) -> %s(%s)", ErrInvalidSupersedes, child.RceptNo, child.StockCode, rec.RceptNo, rec.StockCode)
+			if child.AvailableTs.Micros() < rec.AvailableTs.Micros() {
+				return fmt.Errorf("%w: older available_ts %d supersedes newer %d (%s -> %s)", ErrInvalidSupersedes, child.AvailableTs.Micros(), rec.AvailableTs.Micros(), child.RceptNo, rec.RceptNo)
 			}
 		}
 	}
+	descQueue := append([]string(nil), idx.children[rec.RceptNo]...)
+	seenDesc := make(map[string]bool, len(descQueue))
+	for len(descQueue) > 0 {
+		id := descQueue[0]
+		descQueue = descQueue[1:]
+		if seenDesc[id] {
+			continue
+		}
+		seenDesc[id] = true
+		if desc, ok := idx.byRcept[id]; ok && desc.StockCode != "" {
+			if lineageSym != "" && desc.StockCode != lineageSym {
+				return fmt.Errorf("%w: cross-symbol supersede %s(%s) -> %s(%s)", ErrInvalidSupersedes, desc.RceptNo, desc.StockCode, rec.RceptNo, lineageSym)
+			}
+			lineageSym = desc.StockCode
+		}
+		descQueue = append(descQueue, idx.children[id]...)
+	}
+	rec.Payload = timeline.ClonePayload(rec.Payload)
 	if rec.Supersedes != "" {
 		idx.parent[rec.RceptNo] = rec.Supersedes
 		idx.children[rec.Supersedes] = append(idx.children[rec.Supersedes], rec.RceptNo)
@@ -151,7 +173,10 @@ func (idx *DisclosureIndex) Active() []DisclosureRecord {
 		return []DisclosureRecord{}
 	}
 	out := make([]DisclosureRecord, len(idx.active))
-	copy(out, idx.active)
+	for i, rec := range idx.active {
+		rec.Payload = timeline.ClonePayload(rec.Payload)
+		out[i] = rec
+	}
 	return out
 }
 
@@ -716,14 +741,17 @@ func (r *SeriesRecord) Clone() any {
 	return &cp
 }
 
-func (r *DisclosureRecord) Clone() any {
+func (r DisclosureRecord) Clone() any {
+	r.Payload = timeline.ClonePayload(r.Payload)
+	return r
+}
+
+func (r *DisclosureRecord) ClonePtr() any {
 	if r == nil {
 		return (*DisclosureRecord)(nil)
 	}
 	cp := *r
-	if c, ok := cp.Payload.(timeline.Cloner); ok {
-		cp.Payload = c.Clone()
-	}
+	cp.Payload = timeline.ClonePayload(cp.Payload)
 	return &cp
 }
 

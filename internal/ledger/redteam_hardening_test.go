@@ -319,3 +319,42 @@ func TestRedteamHardeningP2_SplitsBorrowFeesCashoutAndOverflow(t *testing.T) {
 		t.Fatalf("expected fixed.ErrOverflow on splitLotCostPrice overflow, got %v", err)
 	}
 }
+
+func TestR2_09_BootstrappedNegativeCashPartialSellMaintainsConservation(t *testing.T) {
+	d1 := timeline.MakeDate(2026, time.January, 5)
+	initCash, _ := fixed.CashFromInt(100)
+	negCash, _ := fixed.CashFromInt(-50)
+	q2, _ := fixed.QtyFromInt(2)
+	q1, _ := fixed.QtyFromInt(1)
+	p75, _ := fixed.PriceFromInt(75)
+	p20, _ := fixed.PriceFromInt(20)
+	fee1, _ := fixed.NotionalFromInt(1)
+	zeroNot, _ := fixed.NewNotional(0)
+
+	led := New(initCash, AccountingFIFO)
+	led.Cash = negCash
+	led.Positions["005930"] = &Position{
+		Symbol:         "005930",
+		Qty:            q2,
+		CostBasisTicks: 150 * fixed.Scale,
+		Lots: []TaxLot{{
+			Qty:            q2,
+			CostPrice:      p75,
+			CostBasisTicks: 150 * fixed.Scale,
+			AcquiredDate:   d1,
+		}},
+	}
+	marks := map[string]fixed.Price{"005930": p75}
+	if err := led.VerifyConservation(marks); err != nil {
+		t.Fatalf("expected valid bootstrapped negative-cash ledger, got %v", err)
+	}
+	if err := led.ApplyFill(FillEvent{
+		Date: d1, SettleDate: d1, Symbol: "005930", Side: SideSell,
+		Qty: q1, Price: p20, Fee: fee1, Tax: zeroNot,
+	}); !errors.Is(err, ErrInsufficientCash) {
+		t.Fatalf("partial sell leaving uncovered negative cash must fail with ErrInsufficientCash, got %v", err)
+	}
+	if err := led.VerifyConservation(marks); err != nil {
+		t.Fatalf("rejected fill must leave ledger conserving: %v", err)
+	}
+}

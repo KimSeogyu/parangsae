@@ -497,3 +497,109 @@ func TestRT_V19_DualOHLCVRejectsZeroOpenWithVolumeAndInvertedAdj(t *testing.T) {
 		t.Fatalf("expected inverted Adj bar to produce VerifiedRaw=false and zero AdjClose, got %+v", bars)
 	}
 }
+
+func TestR2_04_SamePageIdenticalPartialFillsPreservedAndCrossPageDeduped(t *testing.T) {
+	samePageRows := []kisDailyCcldRow{
+		{
+			OrdGnoBrno: "91252", Odno: "00055555", Pdno: "005930", SllBuyDvsn: "02",
+			OrdQty: "100", TotCcldQty: "", CcldQty: "50", CcldUnpr: "50000", RmnQty: "0", CnclYn: "N",
+		},
+		{
+			OrdGnoBrno: "91252", Odno: "00055555", Pdno: "005930", SllBuyDvsn: "02",
+			OrdQty: "100", TotCcldQty: "", CcldQty: "50", CcldUnpr: "50000", RmnQty: "0", CnclYn: "N",
+		},
+	}
+	agg, err := aggregateDailyCcldRows(samePageRows)
+	if err != nil {
+		t.Fatalf("aggregateDailyCcldRows failed: %v", err)
+	}
+	if len(agg) != 1 || agg[0].FilledQty.Ticks() != 100*fixed.Scale || agg[0].State != execution.StateFilled {
+		t.Fatalf("identical same-page partial fills must sum to 100/StateFilled, got %+v", agg)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			_, _ = w.Write([]byte(`{"access_token":"DUMMY_TOK_R2_04","expires_in":3600}`))
+		case "/uapi/domestic-stock/v1/trading/inquire-daily-ccld":
+			if r.Header.Get("tr_cont") == "" {
+				w.Header().Set("tr_cont", "M")
+				_, _ = w.Write([]byte(`{
+					"rt_cd":"0","ctx_area_fk100":"FK2","ctx_area_nk100":"NK2",
+					"output1":[
+						{"ord_gno_brno":"91252","odno":"00077777","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"100","tot_ccld_qty":"","ccld_qty":"30","ccld_unpr":"50000","rmn_qty":"","cncl_yn":"N"},
+						{"ord_gno_brno":"91252","odno":"00077777","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"100","tot_ccld_qty":"","ccld_qty":"30","ccld_unpr":"50000","rmn_qty":"","cncl_yn":"N"}
+					]
+				}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{
+				"rt_cd":"0","ctx_area_fk100":"","ctx_area_nk100":"",
+				"output1":[
+					{"ord_gno_brno":"91252","odno":"00077777","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"100","tot_ccld_qty":"","ccld_qty":"30","ccld_unpr":"50000","rmn_qty":"","cncl_yn":"N"},
+					{"ord_gno_brno":"91252","odno":"00077777","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"100","tot_ccld_qty":"","ccld_qty":"40","ccld_unpr":"50000","rmn_qty":"","cncl_yn":"N"}
+				]
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(Config{
+		Mode: execution.ModePaper, BaseURL: srv.URL,
+		AppKey: "DUMMY_APP_KEY_12345", AppSecret: "DUMMY_APP_SECRET_67890", AccountNo: "12345678",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := c.QueryOrder(context.Background(), "cid-r2-04", "91252", "00077777", timeline.MakeDate(2026, time.December, 22))
+	if err != nil {
+		t.Fatalf("QueryOrder failed: %v", err)
+	}
+	if rep.FilledQty.Ticks() != 100*fixed.Scale || rep.State != execution.StateFilled {
+		t.Fatalf("expected 30+30+40=100 StateFilled with 1 cross-page overlap stripped, got %+v", rep)
+	}
+}
+
+func TestR2_05_And_R2_07_ClientForbidsRedirectsAndReduceOnlyBuy(t *testing.T) {
+	var attackerHits int
+	attacker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attackerHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer attacker.Close()
+
+	redirector := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/tokenP" {
+			_, _ = w.Write([]byte(`{"access_token":"DUMMY_TOK_R2_05","expires_in":3600}`))
+			return
+		}
+		http.Redirect(w, r, attacker.URL+"/exfil", http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+
+	c, err := NewClient(Config{
+		Mode: execution.ModeLive, BaseURL: redirector.URL,
+		AppKey: "DUMMY_APP_KEY_12345", AppSecret: "DUMMY_APP_SECRET_67890", AccountNo: "12345678",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.http.Transport = redirector.Client().Transport
+
+	if _, err := c.FetchAccountState(context.Background()); !errors.Is(err, ErrAPIRejected) {
+		t.Fatalf("expected HTTP redirect rejected with ErrAPIRejected, got %v", err)
+	}
+	if attackerHits != 0 {
+		t.Fatalf("KIS client followed redirect to attacker (%d hits)", attackerHits)
+	}
+
+	q10, _ := fixed.QtyFromInt(10)
+	if _, err := c.SubmitOrder(context.Background(), execution.OrderRequest{
+		Symbol: "005930", Market: instrument.MarketKRXKOSPI,
+		Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10, ReduceOnly: true,
+	}); !errors.Is(err, execution.ErrInvalidOrder) {
+		t.Fatalf("KIS SubmitOrder must reject ReduceOnly SideBuy with ErrInvalidOrder, got %v", err)
+	}
+}

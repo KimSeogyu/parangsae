@@ -1924,7 +1924,8 @@ func judgeRealEdgeAndFragilityWithHoldout(stream *timeline.Stream, factory func(
 			prop.Counterexample = fmt.Sprintf("trade PnL sum overflow: %v", err)
 			return prop, netExcess, rfEnd, finalEq
 		}
-		if ep.NetPnL.Ticks() > maxSingleEpisode {
+		if ep.NetPnL.Ticks() > maxSingleEpisode ||
+			(ep.NetPnL.Ticks() == maxSingleEpisode && !ep.EntryDate.IsZero() && (maxEpDate.IsZero() || ep.EntryDate.Before(maxEpDate))) {
 			maxSingleEpisode = ep.NetPnL.Ticks()
 			maxEpDate = ep.EntryDate
 		}
@@ -1935,22 +1936,35 @@ func judgeRealEdgeAndFragilityWithHoldout(stream *timeline.Stream, factory func(
 			return prop, netExcess, rfEnd, finalEq
 		}
 		bySymbol[ep.Symbol] = sum
-		if prevD, ok := symFirstDate[ep.Symbol]; !ok || (!ep.EntryDate.IsZero() && ep.EntryDate.Before(prevD)) {
+		if prevD, ok := symFirstDate[ep.Symbol]; !ok || (!ep.EntryDate.IsZero() && (prevD.IsZero() || ep.EntryDate.Before(prevD))) {
 			symFirstDate[ep.Symbol] = ep.EntryDate
 		}
 	}
+	syms := make([]string, 0, len(bySymbol))
+	for sym := range bySymbol {
+		syms = append(syms, sym)
+	}
+	sort.Strings(syms)
 	var maxSymbolNetPnL int64
 	var maxSymDate timeline.Date
-	for sym, symSum := range bySymbol {
-		if symSum > maxSymbolNetPnL {
+	for _, sym := range syms {
+		symSum := bySymbol[sym]
+		symDate := symFirstDate[sym]
+		if symSum > maxSymbolNetPnL ||
+			(symSum == maxSymbolNetPnL && !symDate.IsZero() && (maxSymDate.IsZero() || symDate.Before(maxSymDate))) {
 			maxSymbolNetPnL = symSum
-			maxSymDate = symFirstDate[sym]
+			maxSymDate = symDate
 		}
 	}
-	top1Ticks := max(maxSingleEpisode, maxSymbolNetPnL)
+	top1Ticks := maxSingleEpisode
 	top1Date := maxEpDate
-	if maxSymbolNetPnL >= maxSingleEpisode {
+	if maxSymbolNetPnL > maxSingleEpisode {
+		top1Ticks = maxSymbolNetPnL
 		top1Date = maxSymDate
+	} else if maxSymbolNetPnL == maxSingleEpisode {
+		if !maxSymDate.IsZero() && (top1Date.IsZero() || maxSymDate.Before(top1Date)) {
+			top1Date = maxSymDate
+		}
 	}
 	remainingTradePnL, err := fixed.CheckedSub(totalTradePnL, top1Ticks)
 	if err != nil {

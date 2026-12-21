@@ -1526,9 +1526,23 @@ func (g *GuardedExecutor) replayWALStartup(wal *WAL) error {
 					return fmt.Errorf("%w: record %s after terminal state %s on %s", ErrCorruptWAL, rec.Kind, prevState, rec.ClientOrderID)
 				}
 			}
-			if rec.State == StatePendingNew && !rec.Sent {
-				if prevFilled > 0 || prevAcked || prevBrokerID != "" || (prevSent && (rec.Kind != "QUERY" || prevState != StateUnknown)) {
-					return fmt.Errorf("%w: illegal reset to unsent PendingNew on %s", ErrCorruptWAL, rec.ClientOrderID)
+			if rec.State == StatePendingNew {
+				if !rec.Sent {
+					if prevFilled > 0 || prevAcked || prevBrokerID != "" || (prevSent && (rec.Kind != "QUERY" || prevState != StateUnknown)) {
+						return fmt.Errorf("%w: illegal reset to unsent PendingNew on %s", ErrCorruptWAL, rec.ClientOrderID)
+					}
+				} else if prevFilled > 0 || rec.FillQtyTicks > 0 || prevAcked || prevBrokerID != "" {
+					return fmt.Errorf("%w: illegal regression to PendingNew on %s", ErrCorruptWAL, rec.ClientOrderID)
+				}
+			}
+			if rec.State == StateRejected {
+				if prevFilled > 0 || rec.FillQtyTicks > 0 || prevAcked || prevBrokerID != "" || rec.Acked || strings.TrimSpace(rec.BrokerOrderID) != "" {
+					return fmt.Errorf("%w: illegal transition to Rejected on %s", ErrCorruptWAL, rec.ClientOrderID)
+				}
+			}
+			if rec.State == StateAcked {
+				if prevFilled > 0 || rec.FillQtyTicks > 0 {
+					return fmt.Errorf("%w: illegal regression to Acked with fills on %s", ErrCorruptWAL, rec.ClientOrderID)
 				}
 			}
 			if rec.OrderQtyTicks > 0 && e.OrderQty.Ticks() > 0 && rec.OrderQtyTicks != e.OrderQty.Ticks() {
@@ -1586,6 +1600,16 @@ func (g *GuardedExecutor) replayWALStartup(wal *WAL) error {
 			}
 			if e.OrderQty.Ticks() > 0 && e.FilledQty.Ticks() > e.OrderQty.Ticks() {
 				return fmt.Errorf("%w: filled_qty %d exceeds order_qty %d on %s", ErrCorruptWAL, e.FilledQty.Ticks(), e.OrderQty.Ticks(), rec.ClientOrderID)
+			}
+			if rec.State == StatePartiallyFilled {
+				if e.FilledQty.Ticks() <= 0 || (e.OrderQty.Ticks() > 0 && e.FilledQty.Ticks() >= e.OrderQty.Ticks()) {
+					return fmt.Errorf("%w: invalid PartiallyFilled qty %d/%d on %s", ErrCorruptWAL, e.FilledQty.Ticks(), e.OrderQty.Ticks(), rec.ClientOrderID)
+				}
+			}
+			if rec.State == StateFilled {
+				if e.OrderQty.Ticks() <= 0 || e.FilledQty.Ticks() != e.OrderQty.Ticks() {
+					return fmt.Errorf("%w: invalid Filled qty %d/%d on %s", ErrCorruptWAL, e.FilledQty.Ticks(), e.OrderQty.Ticks(), rec.ClientOrderID)
+				}
 			}
 			if rec.AvgFillPriceTicks > 0 {
 				ap, err := fixed.NewPrice(rec.AvgFillPriceTicks)

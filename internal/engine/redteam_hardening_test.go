@@ -513,3 +513,84 @@ func TestHardening_ShortCollateralOpenMarks_USSplit_EntitlementSplit_StopLimit_L
 		}
 	})
 }
+
+func TestR2_02_EngineNotionalMatchesLedgerCeilFloorAndFees(t *testing.T) {
+	d1 := timeline.MakeDate(2026, time.January, 5)
+	d2 := timeline.MakeDate(2026, time.January, 6)
+	d3 := timeline.MakeDate(2026, time.January, 7)
+	d4 := timeline.MakeDate(2026, time.January, 8)
+	pBuy, _ := fixed.NewPrice(1000)
+	pSell, _ := fixed.NewPrice(100_000_000)
+	qFrac, _ := fixed.NewQty(1000)
+	qVol, _ := fixed.QtyFromInt(1_000_000)
+
+	makeBar := func(d timeline.Date, px fixed.Price, seq uint64) timeline.Fact {
+		av := timeline.NewAvailableTs(d.KSTMarketCloseMicros())
+		return timeline.Fact{
+			TS:     timeline.Timestamps{Event: timeline.NewEventTs(av.Micros()), Available: av},
+			Seq:    seq,
+			Symbol: "MICRO",
+			Kind:   timeline.FactBar,
+			Payload: pit.MarketBar{
+				Date: d, Symbol: "MICRO", Market: instrument.MarketUS,
+				RawOpen: px, RawHigh: px, RawLow: px, RawClose: px, PrevClose: px,
+				Volume: qVol, VerifiedRaw: true,
+			},
+		}
+	}
+	stream, err := timeline.NewStream([]timeline.Fact{
+		makeBar(d1, pBuy, 1),
+		makeBar(d2, pBuy, 2),
+		makeBar(d3, pSell, 3),
+		makeBar(d4, pSell, 4),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initCash, _ := fixed.CashFromInt(1000)
+	costs := instrument.CostSchedule{
+		Market:    instrument.MarketUS,
+		BuyFeeBps: fixed.NewBps(500),
+		Explicit:  true,
+	}
+	strat := &scriptedStrat{
+		name: "r2_02_micro_us",
+		fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+			if ctx.Date() == d1 {
+				return []execution.OrderRequest{{
+					ClientOrderID: "b1", Symbol: "MICRO", Market: instrument.MarketUS,
+					Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: qFrac,
+				}}, nil
+			}
+			if ctx.Date() == d2 {
+				return []execution.OrderRequest{{
+					ClientOrderID: "s1", Symbol: "MICRO", Market: instrument.MarketUS,
+					Side: ledger.SideSell, Type: execution.OrderMarket, Qty: qFrac,
+				}}, nil
+			}
+			return nil, nil
+		},
+	}
+	res, err := Run(stream, strat, RunConfig{
+		Mode:          execution.ModeBacktest,
+		InitialCash:   initCash,
+		Costs:         costs,
+		FillDelayBars: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Fills) != 2 {
+		t.Fatalf("expected 2 fills, got %d (rej=%+v)", len(res.Fills), res.RejectedOrders)
+	}
+	if res.Fills[0].Fee.Ticks() <= 0 {
+		t.Fatalf("500bps BuyFeeBps must produce positive fee on US fractional buy, got %d", res.Fills[0].Fee.Ticks())
+	}
+	if len(res.TradePnLs) != 1 {
+		t.Fatalf("expected 1 closed TradePnL, got %+v", res.TradePnLs)
+	}
+	ledgerPnL := res.FinalLedger.Cash.Ticks() - initCash.Ticks()
+	if ledgerPnL != res.TradePnLs[0].NetPnL.Ticks() {
+		t.Fatalf("ledger PnL (%d) != engine TradePnLs[0] (%d)", ledgerPnL, res.TradePnLs[0].NetPnL.Ticks())
+	}
+}

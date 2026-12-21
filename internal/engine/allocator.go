@@ -283,12 +283,31 @@ func (a *MultiStrategyAllocator) OnDecision(ctx *CausalContext) ([]execution.Ord
 				continue
 			}
 			if ord.ReduceOnly {
+				var avail int64
 				if ord.Side == ledger.SideSell {
-					avail := getRemLong(ord.Symbol)
-					remLong[ord.Symbol] = max(int64(0), avail-ord.Qty.Ticks())
+					if ord.LocateID != "" {
+						continue
+					}
+					avail = getRemLong(ord.Symbol)
 				} else if ord.Side == ledger.SideBuy {
-					avail := getRemShort(ord.Symbol)
-					remShort[ord.Symbol] = max(int64(0), avail-ord.Qty.Ticks())
+					avail = getRemShort(ord.Symbol)
+				} else {
+					continue
+				}
+				if avail <= 0 {
+					continue
+				}
+				if ord.Qty.Ticks() > avail {
+					q, qErr := fixed.NewQty(avail)
+					if qErr != nil || q.Ticks() <= 0 {
+						continue
+					}
+					ord.Qty = q
+				}
+				if ord.Side == ledger.SideSell {
+					remLong[ord.Symbol] = avail - ord.Qty.Ticks()
+				} else {
+					remShort[ord.Symbol] = avail - ord.Qty.Ticks()
 				}
 				ord.ClientOrderID = sl.name + ":" + ord.ClientOrderID
 				out = append(out, ord)

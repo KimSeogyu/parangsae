@@ -681,3 +681,65 @@ func TestRT_V20_DispatchRejectsInvalidTIFAndEmptyBrokerOrderIDOnAck(t *testing.T
 		t.Fatalf("expected empty BrokerOrderID on StateAcked to return ErrPayloadInvalid + HALT, got rep=%+v err=%v halted=%v", rep, err, guard.IsHalted())
 	}
 }
+
+func TestR2_06_WALReplayRejectsIllegalStateRegressionsAndZeroFillFilled(t *testing.T) {
+	cases := []struct {
+		name  string
+		lines []string
+	}{
+		{
+			name: "partial_fill_regresses_to_rejected",
+			lines: []string{
+				`{"ts_us":1,"kind":"PRE_SUBMIT","client_order_id":"c1","intent_id":"i1","symbol":"005930","side":1,"order_type":1,"order_qty_ticks":1000000000,"state":"PendingNew","sent":true}`,
+				`{"ts_us":2,"kind":"REPORT","client_order_id":"c1","intent_id":"i1","symbol":"005930","side":1,"order_type":1,"order_qty_ticks":1000000000,"fill_qty_ticks":500000000,"broker_order_id":"B1","state":"PartiallyFilled","sent":true,"acked":true}`,
+				`{"ts_us":3,"kind":"REPORT","client_order_id":"c1","intent_id":"i1","symbol":"005930","side":1,"order_type":1,"order_qty_ticks":1000000000,"state":"Rejected","sent":false}`,
+			},
+		},
+		{
+			name: "partial_fill_regresses_to_acked",
+			lines: []string{
+				`{"ts_us":1,"kind":"PRE_SUBMIT","client_order_id":"c1","intent_id":"i1","symbol":"005930","side":1,"order_type":1,"order_qty_ticks":1000000000,"state":"PendingNew","sent":true}`,
+				`{"ts_us":2,"kind":"REPORT","client_order_id":"c1","intent_id":"i1","symbol":"005930","side":1,"order_type":1,"order_qty_ticks":1000000000,"fill_qty_ticks":500000000,"broker_order_id":"B1","state":"PartiallyFilled","sent":true,"acked":true}`,
+				`{"ts_us":3,"kind":"REPORT","client_order_id":"c1","intent_id":"i1","symbol":"005930","side":1,"order_type":1,"order_qty_ticks":1000000000,"broker_order_id":"B1","state":"Acked","sent":true,"acked":true}`,
+			},
+		},
+		{
+			name: "acked_regresses_to_sent_pending_new",
+			lines: []string{
+				`{"ts_us":1,"kind":"PRE_SUBMIT","client_order_id":"c1","intent_id":"i1","symbol":"005930","side":1,"order_type":1,"order_qty_ticks":1000000000,"state":"PendingNew","sent":true}`,
+				`{"ts_us":2,"kind":"REPORT","client_order_id":"c1","intent_id":"i1","symbol":"005930","side":1,"order_type":1,"order_qty_ticks":1000000000,"broker_order_id":"B1","state":"Acked","sent":true,"acked":true}`,
+				`{"ts_us":3,"kind":"REPORT","client_order_id":"c1","intent_id":"i1","symbol":"005930","side":1,"order_type":1,"order_qty_ticks":1000000000,"state":"PendingNew","sent":true}`,
+			},
+		},
+		{
+			name: "state_filled_with_zero_fill_qty",
+			lines: []string{
+				`{"ts_us":1,"kind":"PRE_SUBMIT","client_order_id":"c1","intent_id":"i1","symbol":"005930","side":1,"order_type":1,"order_qty_ticks":1000000000,"state":"PendingNew","sent":true}`,
+				`{"ts_us":2,"kind":"REPORT","client_order_id":"c1","intent_id":"i1","symbol":"005930","side":1,"order_type":1,"order_qty_ticks":1000000000,"fill_qty_ticks":0,"broker_order_id":"B1","state":"Filled","sent":true,"acked":true}`,
+			},
+		},
+		{
+			name: "state_partially_filled_with_full_qty",
+			lines: []string{
+				`{"ts_us":1,"kind":"PRE_SUBMIT","client_order_id":"c1","intent_id":"i1","symbol":"005930","side":1,"order_type":1,"order_qty_ticks":1000000000,"state":"PendingNew","sent":true}`,
+				`{"ts_us":2,"kind":"REPORT","client_order_id":"c1","intent_id":"i1","symbol":"005930","side":1,"order_type":1,"order_qty_ticks":1000000000,"fill_qty_ticks":1000000000,"broker_order_id":"B1","state":"PartiallyFilled","sent":true,"acked":true}`,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			walPath := filepath.Join(t.TempDir(), "r2_06.wal")
+			if err := os.WriteFile(walPath, []byte(strings.Join(tc.lines, "\n")+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			wal, err := OpenWAL(walPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer wal.Close()
+			if _, err := NewGuardedExecutor(&scriptedPort{mode: ModePaper}, LiveSafetyFlags{Mode: ModePaper}, wal); !errors.Is(err, ErrCorruptWAL) {
+				t.Fatalf("expected ErrCorruptWAL for %s, got %v", tc.name, err)
+			}
+		})
+	}
+}

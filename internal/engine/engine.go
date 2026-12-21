@@ -923,6 +923,96 @@ func episodeTotalQtyTicks(led *ledger.Ledger, root string, children []string) in
 	return sum
 }
 
+func calcFillNotional(led *ledger.Ledger, symbol string, isBuy bool, price fixed.Price, qty fixed.Qty) (fixed.Notional, error) {
+	if isBuy {
+		if sp := led.ShortPositions[symbol]; sp != nil && !sp.Qty.IsZero() {
+			coverTicks := min(qty.Ticks(), sp.Qty.Ticks())
+			coverQty, err := fixed.NewQty(coverTicks)
+			if err != nil {
+				return fixed.Notional{}, err
+			}
+			coverNotional, err := fixed.CalcNotionalCeil(price, coverQty)
+			if err != nil {
+				return fixed.Notional{}, err
+			}
+			if coverNotional.Ticks() <= 0 {
+				return fixed.Notional{}, ledger.ErrZeroNotional
+			}
+			remTicks := qty.Ticks() - coverTicks
+			if remTicks == 0 {
+				return coverNotional, nil
+			}
+			longQty, err := fixed.NewQty(remTicks)
+			if err != nil {
+				return fixed.Notional{}, err
+			}
+			longNotional, err := fixed.CalcNotionalCeil(price, longQty)
+			if err != nil {
+				return fixed.Notional{}, err
+			}
+			if longNotional.Ticks() <= 0 {
+				return fixed.Notional{}, ledger.ErrZeroNotional
+			}
+			combined, err := fixed.CheckedAdd(coverNotional.Ticks(), longNotional.Ticks())
+			if err != nil {
+				return fixed.Notional{}, err
+			}
+			return fixed.NewNotional(combined)
+		}
+		notional, err := fixed.CalcNotionalCeil(price, qty)
+		if err != nil {
+			return fixed.Notional{}, err
+		}
+		if notional.Ticks() <= 0 {
+			return fixed.Notional{}, ledger.ErrZeroNotional
+		}
+		return notional, nil
+	}
+	var longSellTicks int64
+	if pos := led.Positions[symbol]; pos != nil && !pos.Qty.IsZero() {
+		longSellTicks = min(qty.Ticks(), pos.Qty.Ticks())
+	}
+	var longNotionalTicks int64
+	if longSellTicks > 0 {
+		longSellQty, err := fixed.NewQty(longSellTicks)
+		if err != nil {
+			return fixed.Notional{}, err
+		}
+		longNotional, err := fixed.CalcNotionalFloor(price, longSellQty)
+		if err != nil {
+			return fixed.Notional{}, err
+		}
+		if longNotional.Ticks() <= 0 {
+			return fixed.Notional{}, ledger.ErrZeroNotional
+		}
+		longNotionalTicks = longNotional.Ticks()
+	}
+	var shortNotionalTicks int64
+	shortOpenTicks := qty.Ticks() - longSellTicks
+	if shortOpenTicks > 0 {
+		shortQty, err := fixed.NewQty(shortOpenTicks)
+		if err != nil {
+			return fixed.Notional{}, err
+		}
+		shortNotional, err := fixed.CalcNotionalFloor(price, shortQty)
+		if err != nil {
+			return fixed.Notional{}, err
+		}
+		if shortNotional.Ticks() <= 0 {
+			return fixed.Notional{}, ledger.ErrZeroNotional
+		}
+		shortNotionalTicks = shortNotional.Ticks()
+	}
+	combined, err := fixed.CheckedAdd(longNotionalTicks, shortNotionalTicks)
+	if err != nil {
+		return fixed.Notional{}, err
+	}
+	if combined <= 0 {
+		return fixed.Notional{}, ledger.ErrZeroNotional
+	}
+	return fixed.NewNotional(combined)
+}
+
 func episodeMTMTicks(led *ledger.Ledger, marks map[string]fixed.Price, root string, children []string) (int64, error) {
 	var total int64
 	addSym := func(sym string) error {
@@ -1675,9 +1765,20 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					if err != nil {
 						return nil, err
 					}
-					notional, err := fixed.CalcNotional(fillPrice, coverQty)
+					notional, err := fixed.CalcNotionalCeil(fillPrice, coverQty)
 					if err != nil {
 						return nil, err
+					}
+					if notional.Ticks() <= 0 {
+						res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
+							DecisionTime:  dt,
+							Date:          bar.Date,
+							ClientOrderID: fmt.Sprintf("auto-cover:%s:%s", sym, bar.Date.ISO()),
+							Symbol:        sym,
+							Side:          ledger.SideBuy,
+							Reason:        ledger.ErrZeroNotional.Error(),
+						})
+						continue
 					}
 					fee, err := notional.FeeCeil(cfg.Costs.BuyFeeBps)
 					if err != nil {
@@ -2229,8 +2330,19 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					}
 				}
 
-				notional, err := fixed.CalcNotional(fillPrice, execQty)
+				notional, err := calcFillNotional(led, po.req.Symbol, isBuy, fillPrice, execQty)
 				if err != nil {
+					if errors.Is(err, ledger.ErrZeroNotional) {
+						res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
+							DecisionTime:  dt,
+							Date:          bar.Date,
+							ClientOrderID: po.req.ClientOrderID,
+							Symbol:        po.req.Symbol,
+							Side:          po.req.Side,
+							Reason:        err.Error(),
+						})
+						continue
+					}
 					return nil, err
 				}
 				feeBps := cfg.Costs.SellFeeBps

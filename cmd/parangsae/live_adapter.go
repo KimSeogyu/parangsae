@@ -41,6 +41,9 @@ func isKISSupportedOrder(req execution.OrderRequest) error {
 	if req.LocateID != "" {
 		return fmt.Errorf("%w: live KIS rejects short locate orders before PRE_SUBMIT", execution.ErrInvalidOrder)
 	}
+	if req.ReduceOnly && req.Side == ledger.SideBuy {
+		return fmt.Errorf("%w: live KIS rejects reduce-only buy order before PRE_SUBMIT", execution.ErrInvalidOrder)
+	}
 	return nil
 }
 

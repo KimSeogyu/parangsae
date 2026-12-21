@@ -188,6 +188,18 @@ type Cloner interface {
 	Clone() any
 }
 
+type PtrCloner interface {
+	ClonePtr() any
+}
+
+func IsMutablePayload(p any) bool {
+	return isMutablePayload(p)
+}
+
+func ClonePayload(p any) any {
+	return clonePayload(p)
+}
+
 type Causal[T any] struct {
 	available AvailableTs
 	value     T
@@ -204,7 +216,7 @@ func isMutablePayload(p any) bool {
 		return false
 	case Fact:
 		return isMutablePayload(v.Payload)
-	case Cloner,
+	case PtrCloner, Cloner,
 		[]byte, []string, []bool, []int, []int64, []uint64, []any,
 		map[string]any, map[string]string, map[string]bool, map[string]int, map[string]int64, map[string]uint64,
 		map[int]any, map[int]string, map[int]int, map[int]int64,
@@ -230,6 +242,8 @@ func clonePayload(p any) any {
 		}
 		cp := cloneFact(*v)
 		return &cp
+	case PtrCloner:
+		return v.ClonePtr()
 	case Cloner:
 		return v.Clone()
 	case []byte:

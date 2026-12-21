@@ -433,24 +433,31 @@ func HasUnnegatedKeyword(text string, keywords []string) bool {
 		}
 		for _, kw := range keywords {
 			kwCompact := StripInlineSpaces(kw)
-			idx := strings.Index(compact, kwCompact)
-			if idx < 0 {
+			if kwCompact == "" {
 				continue
 			}
-			tail := compact[idx+len(kwCompact):]
-			tailRunes := []rune(tail)
-			if len(tailRunes) > 24 {
-				tail = string(tailRunes[:24])
-			}
-			negated := false
-			for _, neg := range keywordNegationCues {
-				if strings.Contains(tail, neg) {
-					negated = true
+			for searchFrom := 0; searchFrom < len(compact); {
+				rel := strings.Index(compact[searchFrom:], kwCompact)
+				if rel < 0 {
 					break
 				}
-			}
-			if !negated {
-				return true
+				idx := searchFrom + rel
+				tail := compact[idx+len(kwCompact):]
+				tailRunes := []rune(tail)
+				if len(tailRunes) > 24 {
+					tail = string(tailRunes[:24])
+				}
+				negated := false
+				for _, neg := range keywordNegationCues {
+					if strings.Contains(tail, neg) {
+						negated = true
+						break
+					}
+				}
+				if !negated {
+					return true
+				}
+				searchFrom = idx + len(kwCompact)
 			}
 		}
 	}

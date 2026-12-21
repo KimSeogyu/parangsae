@@ -115,6 +115,9 @@ func TestHardening_LiveAdapterAtomicityIdempotencyAndOrderValidation(t *testing.
 	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: " 005930 ", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}, 1, goodBar, av1.Micros(), 5); !errors.Is(err, execution.ErrInvalidOrder) {
 		t.Fatalf("prepareLiveOrder must reject untrimmed Symbol, got %v", err)
 	}
+	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10, ReduceOnly: true}, 1, goodBar, av1.Micros(), 5); !errors.Is(err, execution.ErrInvalidOrder) {
+		t.Fatalf("prepareLiveOrder must reject ReduceOnly SideBuy for KIS, got %v", err)
+	}
 
 	initCash, _ := fixed.CashFromInt(50_000_000)
 	liveFactory, _ := resolveStrategyFactory("buyback_cliff")

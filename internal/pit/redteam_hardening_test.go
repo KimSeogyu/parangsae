@@ -116,3 +116,156 @@ func TestHardening_SECPITFundamentalAndSeriesDeterminismAndUnitGuard(t *testing.
 		t.Fatalf("expected ErrInvalidMetricUnit on unit overwrite in SeriesIndex, got %v", err)
 	}
 }
+
+func TestR2_01_CausalDeepCloneValueAndPtrDisclosureRecord(t *testing.T) {
+	ts := timeline.Timestamps{
+		Event:     timeline.NewEventTs(1000),
+		Available: timeline.NewAvailableTs(1000),
+		Received:  timeline.NewReceivedTs(1000),
+	}
+	valRec := DisclosureRecord{
+		RceptNo:     "20260101000001",
+		StockCode:   "005930",
+		EventTs:     ts.Event,
+		AvailableTs: ts.Available,
+		Payload:     map[string]any{"k": "orig"},
+	}
+	ptrRec := &DisclosureRecord{
+		RceptNo:     "20260101000002",
+		StockCode:   "005930",
+		EventTs:     ts.Event,
+		AvailableTs: ts.Available,
+		Payload:     map[string]any{"k": "ptr_orig"},
+	}
+	var nilPtr *DisclosureRecord
+
+	stream, err := timeline.NewStream([]timeline.Fact{
+		{TS: ts, Seq: 1, Symbol: "005930", Kind: timeline.FactDisclosure, Payload: valRec},
+		{TS: ts, Seq: 2, Symbol: "005930", Kind: timeline.FactDisclosure, Payload: ptrRec},
+		{TS: ts, Seq: 3, Symbol: "005930", Kind: timeline.FactDisclosure, Payload: nilPtr},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	valRec.Payload.(map[string]any)["k"] = "MUTATED_INPUT"
+	ptrRec.Payload.(map[string]any)["k"] = "MUTATED_PTR_INPUT"
+
+	dec := timeline.NewDecisionTime(1000)
+	slice1 := stream.CausalSlice(dec)
+	if len(slice1) != 3 {
+		t.Fatalf("expected 3 facts, got %d", len(slice1))
+	}
+	gotVal, ok := slice1[0].Value().Payload.(DisclosureRecord)
+	if !ok {
+		t.Fatalf("expected value DisclosureRecord, got %T", slice1[0].Value().Payload)
+	}
+	if gotVal.Payload.(map[string]any)["k"] != "orig" {
+		t.Fatalf("input mutation leaked into stream: got %v", gotVal.Payload)
+	}
+	gotVal.Payload.(map[string]any)["k"] = "CORRUPTED"
+
+	gotPtr, ok := slice1[1].Value().Payload.(*DisclosureRecord)
+	if !ok || gotPtr == nil {
+		t.Fatalf("expected non-nil *DisclosureRecord, got %T", slice1[1].Value().Payload)
+	}
+	if gotPtr.Payload.(map[string]any)["k"] != "ptr_orig" {
+		t.Fatalf("ptr input mutation leaked into stream: got %v", gotPtr.Payload)
+	}
+	gotPtr.Payload.(map[string]any)["k"] = "PTR_CORRUPTED"
+
+	gotNil, ok := slice1[2].Value().Payload.(*DisclosureRecord)
+	if !ok || gotNil != nil {
+		t.Fatalf("expected typed nil *DisclosureRecord, got %T %v", slice1[2].Value().Payload, gotNil)
+	}
+
+	slice2 := stream.CausalSlice(dec)
+	if v := slice2[0].Value().Payload.(DisclosureRecord).Payload.(map[string]any)["k"]; v != "orig" {
+		t.Fatalf("CausalSlice value mutation leaked into stream: got %v want orig", v)
+	}
+	if v := slice2[1].Value().Payload.(*DisclosureRecord).Payload.(map[string]any)["k"]; v != "ptr_orig" {
+		t.Fatalf("CausalSlice ptr mutation leaked into stream: got %v want ptr_orig", v)
+	}
+
+	idx := NewDisclosureIndex()
+	if err := idx.Add(gotVal); err != nil {
+		t.Fatal(err)
+	}
+	gotVal.Payload.(map[string]any)["k"] = "AFTER_ADD"
+	act := idx.Active()
+	if act[0].Payload.(map[string]any)["k"] != "CORRUPTED" {
+		t.Fatalf("DisclosureIndex.Add aliased caller map: got %v", act[0].Payload)
+	}
+	act[0].Payload.(map[string]any)["k"] = "AFTER_ACTIVE"
+	if idx.Active()[0].Payload.(map[string]any)["k"] != "CORRUPTED" {
+		t.Fatalf("DisclosureIndex.Active aliased internal map")
+	}
+}
+
+func TestR2_08_OutOfOrderSupersedeMonotonicityAndTransitiveCrossSymbol(t *testing.T) {
+	idxTime := NewDisclosureIndex()
+	if err := idxTime.Add(DisclosureRecord{
+		RceptNo:     "CHILD_OLD",
+		Supersedes:  "PARENT_NEW",
+		StockCode:   "005930",
+		AvailableTs: timeline.NewAvailableTs(100),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := idxTime.Add(DisclosureRecord{
+		RceptNo:     "PARENT_NEW",
+		StockCode:   "005930",
+		AvailableTs: timeline.NewAvailableTs(200),
+	}); !errors.Is(err, ErrInvalidSupersedes) {
+		t.Fatalf("out-of-order parent newer than child must fail with ErrInvalidSupersedes, got %v", err)
+	}
+
+	idxTrans1 := NewDisclosureIndex()
+	if err := idxTrans1.Add(DisclosureRecord{
+		RceptNo:     "P1",
+		StockCode:   "000660",
+		AvailableTs: timeline.NewAvailableTs(100),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := idxTrans1.Add(DisclosureRecord{
+		RceptNo:     "M1",
+		Supersedes:  "P1",
+		StockCode:   "",
+		AvailableTs: timeline.NewAvailableTs(200),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := idxTrans1.Add(DisclosureRecord{
+		RceptNo:     "C1",
+		Supersedes:  "M1",
+		StockCode:   "005930",
+		AvailableTs: timeline.NewAvailableTs(300),
+	}); !errors.Is(err, ErrInvalidSupersedes) {
+		t.Fatalf("transitive cross-symbol 005930 -> '' -> 000660 must fail with ErrInvalidSupersedes, got %v", err)
+	}
+
+	idxTrans2 := NewDisclosureIndex()
+	if err := idxTrans2.Add(DisclosureRecord{
+		RceptNo:     "P2",
+		StockCode:   "000660",
+		AvailableTs: timeline.NewAvailableTs(100),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := idxTrans2.Add(DisclosureRecord{
+		RceptNo:     "C2",
+		Supersedes:  "M2",
+		StockCode:   "005930",
+		AvailableTs: timeline.NewAvailableTs(300),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := idxTrans2.Add(DisclosureRecord{
+		RceptNo:     "M2",
+		Supersedes:  "P2",
+		StockCode:   "",
+		AvailableTs: timeline.NewAvailableTs(200),
+	}); !errors.Is(err, ErrInvalidSupersedes) {
+		t.Fatalf("middle-node bridge linking 005930 -> '' -> 000660 must fail with ErrInvalidSupersedes, got %v", err)
+	}
+}

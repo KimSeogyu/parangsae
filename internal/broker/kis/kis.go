@@ -270,8 +270,13 @@ func NewClient(cfg Config) (*Client, error) {
 		rateRetryWait = 1100 * time.Millisecond
 	}
 	return &Client{
-		cfg:           cfg,
-		http:          &http.Client{Timeout: 20 * time.Second},
+		cfg: cfg,
+		http: &http.Client{
+			Timeout: 20 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				return fmt.Errorf("%w: HTTP redirects are forbidden", ErrAPIRejected)
+			},
+		},
 		minInterval:   minInterval,
 		rateRetryWait: rateRetryWait,
 	}, nil
@@ -1101,6 +1106,9 @@ func (c *Client) SubmitOrder(ctx context.Context, reqOrder execution.OrderReques
 	if strings.TrimSpace(reqOrder.LocateID) != "" {
 		return execution.OrderReport{}, fmt.Errorf("%w: locate_id unsupported by KIS cash order API", execution.ErrInvalidOrder)
 	}
+	if reqOrder.ReduceOnly && reqOrder.Side == ledger.SideBuy {
+		return execution.OrderReport{}, fmt.Errorf("%w: reduce_only buy unsupported by KIS cash order API", execution.ErrInvalidOrder)
+	}
 	if !reqOrder.StopPrice.IsZero() {
 		return execution.OrderReport{}, fmt.Errorf("%w: stop price unsupported by KIS cash order API", execution.ErrInvalidOrder)
 	}
@@ -1412,27 +1420,30 @@ type aggregatedCcldOrder struct {
 }
 
 type ccldOrderAccumulator struct {
-	orgNo                 string
-	odno                  string
-	ordDt                 string
-	ordTmd                string
-	symbol                string
-	side                  ledger.Side
-	hasOrdQty             bool
-	maxOrdTicks           int64
-	maxTotCcldTicks       int64
-	bestTotForAmt         int64
-	maxTotCcldAmtTicks    int64
-	sumCcldTicks          int64
-	hasRmnQty             bool
-	minRmnTicks           int64
-	isCanceled            bool
-	bestTotForAvg         int64
-	avgFromMaxTot         fixed.Price
-	lastPosAvgPrvs        fixed.Price
-	lastPosCcldUnpr       fixed.Price
-	weightedNotionalTicks int64
-	weightedQtyTicks      int64
+	orgNo                      string
+	odno                       string
+	ordDt                      string
+	ordTmd                     string
+	symbol                     string
+	side                       ledger.Side
+	hasOrdQty                  bool
+	maxOrdTicks                int64
+	maxTotCcldTicks            int64
+	bestTotForAmt              int64
+	maxTotCcldAmtTicks         int64
+	sumCcldTicks               int64
+	dedupSumCcldTicks          int64
+	hasRmnQty                  bool
+	minRmnTicks                int64
+	isCanceled                 bool
+	bestTotForAvg              int64
+	avgFromMaxTot              fixed.Price
+	lastPosAvgPrvs             fixed.Price
+	lastPosCcldUnpr            fixed.Price
+	weightedNotionalTicks      int64
+	weightedQtyTicks           int64
+	dedupWeightedNotionalTicks int64
+	dedupWeightedQtyTicks      int64
 }
 
 func aggregateDailyCcldRows(rows []kisDailyCcldRow) ([]aggregatedCcldOrder, error) {
@@ -1446,10 +1457,10 @@ func aggregateDailyCcldRows(rows []kisDailyCcldRow) ([]aggregatedCcldOrder, erro
 		if odno == "" {
 			continue
 		}
-		if seenRows[row] {
-			continue
+		isDupRow := seenRows[row]
+		if !isDupRow {
+			seenRows[row] = true
 		}
-		seenRows[row] = true
 		orgNo := row.OrdGnoBrno
 		var acc *ccldOrderAccumulator
 		for _, cand := range byOdno[odno] {
@@ -1556,6 +1567,13 @@ func aggregateDailyCcldRows(rows []kisDailyCcldRow) ([]aggregatedCcldOrder, erro
 				return nil, err
 			}
 			acc.sumCcldTicks = sumTicks
+			if !isDupRow {
+				dSum, err := fixed.CheckedAdd(acc.dedupSumCcldTicks, cq.Ticks())
+				if err != nil {
+					return nil, err
+				}
+				acc.dedupSumCcldTicks = dSum
+			}
 		}
 
 		if rmnRaw := strings.TrimSpace(row.RmnQty); rmnRaw != "" {
@@ -1618,6 +1636,14 @@ func aggregateDailyCcldRows(rows []kisDailyCcldRow) ([]aggregatedCcldOrder, erro
 							acc.weightedQtyTicks = wQty
 						}
 					}
+					if !isDupRow {
+						if dwNot, aErr := fixed.CheckedAdd(acc.dedupWeightedNotionalTicks, notional.Ticks()); aErr == nil {
+							if dwQty, qErr := fixed.CheckedAdd(acc.dedupWeightedQtyTicks, rowFillQty.Ticks()); qErr == nil {
+								acc.dedupWeightedNotionalTicks = dwNot
+								acc.dedupWeightedQtyTicks = dwQty
+							}
+						}
+					}
 				}
 			}
 		}
@@ -1628,12 +1654,26 @@ func aggregateDailyCcldRows(rows []kisDailyCcldRow) ([]aggregatedCcldOrder, erro
 		if !acc.hasOrdQty || acc.maxOrdTicks <= 0 {
 			return nil, fmt.Errorf("%w: non-positive ord_qty on %s", execution.ErrPayloadInvalid, acc.odno)
 		}
+		usedDedup := false
 		filledTicks := acc.maxTotCcldTicks
 		if filledTicks == 0 && acc.sumCcldTicks > 0 {
 			filledTicks = acc.sumCcldTicks
+			if !acc.isCanceled && acc.hasRmnQty {
+				impliedFilled := acc.maxOrdTicks - acc.minRmnTicks
+				if impliedFilled > 0 && filledTicks > impliedFilled && acc.dedupSumCcldTicks == impliedFilled {
+					filledTicks = acc.dedupSumCcldTicks
+					usedDedup = true
+				}
+			}
 		}
 		if filledTicks > acc.maxOrdTicks {
 			return nil, fmt.Errorf("%w: inconsistent ccld quantities ord=%d filled=%d on %s", execution.ErrPayloadInvalid, acc.maxOrdTicks, filledTicks, acc.odno)
+		}
+		wNotTicks := acc.weightedNotionalTicks
+		wQtyTicks := acc.weightedQtyTicks
+		if usedDedup {
+			wNotTicks = acc.dedupWeightedNotionalTicks
+			wQtyTicks = acc.dedupWeightedQtyTicks
 		}
 		isCanceled := acc.isCanceled
 		if !isCanceled && filledTicks < acc.maxOrdTicks && acc.hasRmnQty && acc.minRmnTicks == 0 {
@@ -1670,8 +1710,8 @@ func aggregateDailyCcldRows(rows []kisDailyCcldRow) ([]aggregatedCcldOrder, erro
 				avgPx = acc.avgFromMaxTot
 			case acc.lastPosAvgPrvs.Ticks() > 0:
 				avgPx = acc.lastPosAvgPrvs
-			case acc.weightedQtyTicks > 0:
-				if vwapTicks, vErr := fixed.MulDivTrunc(acc.weightedNotionalTicks, fixed.Scale, acc.weightedQtyTicks); vErr == nil {
+			case wQtyTicks > 0:
+				if vwapTicks, vErr := fixed.MulDivTrunc(wNotTicks, fixed.Scale, wQtyTicks); vErr == nil {
 					avgPx, _ = fixed.NewPrice(vwapTicks)
 				}
 			case acc.lastPosCcldUnpr.Ticks() > 0:
@@ -1703,8 +1743,8 @@ func aggregateDailyCcldRows(rows []kisDailyCcldRow) ([]aggregatedCcldOrder, erro
 				if err != nil {
 					return nil, err
 				}
-			case acc.weightedQtyTicks == filledTicks && acc.weightedNotionalTicks > 0:
-				cumNotional, err = fixed.NewNotional(acc.weightedNotionalTicks)
+			case wQtyTicks == filledTicks && wNotTicks > 0:
+				cumNotional, err = fixed.NewNotional(wNotTicks)
 				if err != nil {
 					return nil, err
 				}
@@ -1745,6 +1785,7 @@ func (c *Client) fetchDailyCcld(ctx context.Context, date timeline.Date, ccldDvs
 	}
 	dateCompact := effDate.Compact()
 	var rows []kisDailyCcldRow
+	seenPrevPages := make(map[kisDailyCcldRow]int)
 	fk100 := ""
 	nk100 := ""
 	reqTrCont := ""
@@ -1798,7 +1839,23 @@ func (c *Client) fetchDailyCcld(ctx context.Context, date timeline.Date, ccldDvs
 		if out.RtCd != "0" {
 			return nil, fmt.Errorf("%w: %s", ErrAPIRejected, c.scrub(formatKISRejectReason(out.MsgCd, out.Msg1)))
 		}
-		rows = append(rows, out.Output1...)
+		pageCounts := make(map[kisDailyCcldRow]int, len(out.Output1))
+		prevBudget := make(map[kisDailyCcldRow]int, len(seenPrevPages))
+		for k, v := range seenPrevPages {
+			prevBudget[k] = v
+		}
+		for _, rawRow := range out.Output1 {
+			norm := normalizeDailyCcldRow(rawRow)
+			if prevBudget[norm] > 0 {
+				prevBudget[norm]--
+				continue
+			}
+			rows = append(rows, rawRow)
+			pageCounts[norm]++
+		}
+		for k, v := range pageCounts {
+			seenPrevPages[k] += v
+		}
 
 		respTrCont := ""
 		if hdr != nil {

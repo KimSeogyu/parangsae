@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"parangsae/internal/engine"
+	"parangsae/internal/event"
 	"parangsae/internal/event/buyback"
 	"parangsae/internal/event/contract"
 	"parangsae/internal/event/governance"
@@ -1132,5 +1133,75 @@ func TestRTExploit24_DividendCarryCommonOnlyDPS(t *testing.T) {
 	}
 	if len(res.Fills) != 0 {
 		t.Fatalf("dividendCarryStrat entered common stock on preferred DPS: %+v", res.Fills)
+	}
+}
+
+func TestR2_01_ParsedDisclosureDeepCloneInTimeline(t *testing.T) {
+	ts := timeline.Timestamps{
+		Event:     timeline.NewEventTs(1000),
+		Available: timeline.NewAvailableTs(1000),
+		Received:  timeline.NewReceivedTs(1000),
+	}
+	pdVal := event.ParsedDisclosure{
+		Family:      event.FamilyBuyback,
+		RceptNo:     "20260101000001",
+		StockCode:   "005930",
+		AvailableTs: ts.Available,
+		Detail:      map[string]any{"flag": "orig"},
+	}
+	pdPtr := &event.ParsedDisclosure{
+		Family:      event.FamilyBuyback,
+		RceptNo:     "20260101000002",
+		StockCode:   "005930",
+		AvailableTs: ts.Available,
+		Detail:      map[string]any{"flag": "ptr_orig"},
+	}
+	var nilPD *event.ParsedDisclosure
+
+	st, err := timeline.NewStream([]timeline.Fact{
+		{TS: ts, Seq: 1, Symbol: "005930", Kind: timeline.FactDisclosure, Payload: pit.DisclosureRecord{RceptNo: "20260101000001", StockCode: "005930", EventTs: ts.Event, AvailableTs: ts.Available, Payload: pdVal}},
+		{TS: ts, Seq: 2, Symbol: "005930", Kind: timeline.FactDisclosure, Payload: pdPtr},
+		{TS: ts, Seq: 3, Symbol: "005930", Kind: timeline.FactDisclosure, Payload: nilPD},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := timeline.NewDecisionTime(1000)
+	s1 := st.CausalSlice(dec)
+	s1[0].Value().Payload.(pit.DisclosureRecord).Payload.(event.ParsedDisclosure).Detail.(map[string]any)["flag"] = "MUTATED"
+	s1[1].Value().Payload.(*event.ParsedDisclosure).Detail.(map[string]any)["flag"] = "PTR_MUTATED"
+	if got := s1[2].Value().Payload.(*event.ParsedDisclosure); got != nil {
+		t.Fatalf("expected nil *event.ParsedDisclosure, got %+v", got)
+	}
+
+	s2 := st.CausalSlice(dec)
+	if v := s2[0].Value().Payload.(pit.DisclosureRecord).Payload.(event.ParsedDisclosure).Detail.(map[string]any)["flag"]; v != "orig" {
+		t.Fatalf("ParsedDisclosure value mutation leaked into timeline: got %v want orig", v)
+	}
+	if v := s2[1].Value().Payload.(*event.ParsedDisclosure).Detail.(map[string]any)["flag"]; v != "ptr_orig" {
+		t.Fatalf("ParsedDisclosure ptr mutation leaked into timeline: got %v want ptr_orig", v)
+	}
+}
+
+func TestR2_10_HasUnnegatedKeywordScansAllOccurrencesInClause(t *testing.T) {
+	mixed := "교환사채 신규 발행은 하지 않으나 기존 교환사채 교환대상으로 자사주를 처분함"
+	if !event.HasUnnegatedKeyword(mixed, []string{"교환사채"}) {
+		t.Fatalf("HasUnnegatedKeyword must detect second affirmative occurrence in same clause")
+	}
+	allNegated := "교환사채 신규 발행은 하지 않으며 추가 교환사채 발행 계획 없음"
+	if event.HasUnnegatedKeyword(allNegated, []string{"교환사채"}) {
+		t.Fatalf("HasUnnegatedKeyword must return false when all occurrences are negated")
+	}
+	pd, err := (buyback.Parser{}).Parse(
+		"20260101000009", "20260101", "005930", "삼성전자",
+		"자기주식 처분 결정",
+		"처분예정주식수: 10,000주\n처분예정금액: 500,000,000원\n처분목적: "+mixed,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := pd.Detail.(buyback.Doc)
+	if !doc.IsThirdPartyOrEB {
+		t.Fatalf("buyback.Parser must flag IsThirdPartyOrEB=true when second EB mention in clause is affirmative")
 	}
 }
