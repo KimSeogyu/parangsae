@@ -1,0 +1,78 @@
+package main
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"parangsae/internal/engine"
+	"parangsae/internal/event"
+	"parangsae/internal/event/buyback"
+	"parangsae/internal/execution"
+	"parangsae/internal/fixed"
+	"parangsae/internal/instrument"
+	"parangsae/internal/ledger"
+	"parangsae/internal/pit"
+	"parangsae/internal/timeline"
+)
+
+func TestWave7LiveAdapterPreDispatchGuardAndParity(t *testing.T) {
+	d1 := timeline.MakeDate(2026, time.April, 1)
+	av1 := timeline.NewAvailableTs(d1.KSTMarketCloseMicros())
+	p70, _ := fixed.PriceFromInt(70_000)
+	q100, _ := fixed.QtyFromInt(100_000)
+	bar := pit.MarketBar{
+		Date: d1, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
+		RawOpen: p70, RawHigh: p70, RawLow: p70, RawClose: p70, PrevClose: p70,
+		Volume: q100, VerifiedRaw: true,
+	}
+
+	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: "005930", Type: execution.OrderStop, TIF: execution.TIFDay, Qty: q100}, 1, bar, av1.Micros(), 1); !errors.Is(err, execution.ErrInvalidOrder) {
+		t.Fatalf("expected pre-dispatch rejection for OrderStop, got %v", err)
+	}
+	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: "005930", Type: execution.OrderMarket, TIF: execution.TIFMOC, Qty: q100}, 1, bar, av1.Micros(), 1); !errors.Is(err, execution.ErrInvalidOrder) {
+		t.Fatalf("expected pre-dispatch rejection for TIFMOC, got %v", err)
+	}
+	prepared, err := prepareLiveOrder(execution.OrderRequest{ClientOrderID: "bb-buy:005930", Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q100}, 7, bar, av1.Micros(), 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.ApprovalEpoch != 7 || prepared.ExpectedPrice != p70 || prepared.TIF != execution.TIFDay || prepared.IntentID == "" || prepared.ClientOrderID != "intent:bb-buy:005930:42" {
+		t.Fatalf("unexpected prepared live order: %+v", prepared)
+	}
+
+	initCash, _ := fixed.CashFromInt(50_000_000)
+	pd, err := (buyback.Parser{}).Parse("20260401000001", "20260401", "005930", "삼성전자", "주식소각결정(자기주식)", "소각할 주식수 100,000주 소각예정금액 70억원")
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := []timeline.Fact{
+		{TS: timeline.Timestamps{Event: timeline.NewEventTs(av1.Micros()), Available: av1}, Seq: 1, Symbol: "005930", Kind: timeline.FactBar, Payload: bar},
+		event.ToDisclosureFact(pd, 2),
+	}
+	stream, err := timeline.NewStream(facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	btFactory, _ := resolveStrategyFactory("buyback_cliff")
+	btRes, err := engine.Run(stream, btFactory(), engine.RunConfig{
+		Mode: execution.ModeBacktest, InitialCash: initCash,
+		Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveFactory, _ := resolveStrategyFactory("buyback_cliff")
+	adapter := newLiveStrategyAdapter(liveFactory())
+	liveOrders, err := adapter.EvaluateCycle(ledger.New(initCash, ledger.AccountingFIFO), initCash.Ticks(), timeline.NewDecisionTime(av1.Micros()), d1, facts, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(btRes.Decisions) != 1 || len(liveOrders) != 1 || liveOrders[0].ClientOrderID != btRes.Decisions[0].Orders[0].ClientOrderID || liveOrders[0].Qty != btRes.Decisions[0].Orders[0].Qty {
+		t.Fatalf("buyback_cliff backtest/live parity mismatch: bt=%+v live=%+v", btRes.Decisions, liveOrders)
+	}
+	clamped := clampedLiveLedger(ledger.New(initCash, ledger.AccountingFIFO), 1_000_000*fixed.Scale)
+	if clamped.Cash.Ticks() != 1_000_000*fixed.Scale {
+		t.Fatalf("expected cash clamp, got %d", clamped.Cash.Ticks())
+	}
+}
