@@ -8,6 +8,8 @@ import (
 
 	"parangsae/internal/engine"
 	"parangsae/internal/event/buyback"
+	"parangsae/internal/event/governance"
+	"parangsae/internal/event/mezzanine"
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
 	"parangsae/internal/instrument"
@@ -40,6 +42,10 @@ func resolveStrategyFactory(name string) (func() engine.Strategy, error) {
 		return func() engine.Strategy { return &residualMomStrat{lookback: 20, skip: 2, topK: 3} }, nil
 	case "buyback_cliff":
 		return func() engine.Strategy { return &buybackCliffStrat{holdDays: 20} }, nil
+	case "dividend_carry":
+		return func() engine.Strategy { return &dividendCarryStrat{minYieldBps: 400, entryLeadDays: 10} }, nil
+	case "cb_refix":
+		return func() engine.Strategy { return &cbRefixStrat{holdDays: 20} }, nil
 	default:
 		return nil, fmt.Errorf("unknown strategy %q", name)
 	}
@@ -700,6 +706,166 @@ func (s *buybackCliffStrat) OnDecision(ctx *engine.CausalContext) ([]execution.O
 		s.exitBySym[doc.StockCode] = instrument.AddKRXTradingDays(today, s.holdDays)
 		orders = append(orders, execution.OrderRequest{
 			ClientOrderID: fmt.Sprintf("bb-buy:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros()),
+			Symbol:        doc.StockCode,
+			Market:        resolveBarMarket(bar),
+			Side:          ledger.SideBuy,
+			Type:          execution.OrderMarket,
+			Qty:           qty,
+			ExpectedPrice: bar.RawClose,
+			Date:          today,
+		})
+	}
+	return orders, nil
+}
+
+type dividendCarryStrat struct {
+	minYieldBps   int64
+	entryLeadDays int
+	exitBySym     map[string]timeline.Date
+	seenRcepts    map[string]bool
+}
+
+func (s *dividendCarryStrat) Name() string { return "kr_dividend_carry_v1" }
+
+func (s *dividendCarryStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+	if s.exitBySym == nil {
+		s.exitBySym = make(map[string]timeline.Date)
+		s.seenRcepts = make(map[string]bool)
+	}
+	today := ctx.Date()
+	var orders []execution.OrderRequest
+	for _, sym := range ctx.HeldSymbols() {
+		ex, ok := s.exitBySym[sym]
+		if !ok || today.Before(ex) || ctx.HasPendingOrder(sym) {
+			continue
+		}
+		qty := ctx.PositionQty(sym)
+		bar, hasBar := ctx.LatestBar(sym)
+		if qty.IsZero() || !hasBar || !bar.VerifiedRaw {
+			continue
+		}
+		orders = append(orders, execution.OrderRequest{
+			ClientOrderID: fmt.Sprintf("div-exit:%s:%d", sym, ctx.DecisionTime().Micros()),
+			Symbol:        sym,
+			Market:        resolveBarMarket(bar),
+			Side:          ledger.SideSell,
+			Type:          execution.OrderMarket,
+			Qty:           qty,
+			Date:          today,
+			ReduceOnly:    true,
+		})
+	}
+	remCash := ctx.Cash().Ticks()
+	for _, disc := range ctx.ActiveDisclosures() {
+		doc, ok := disc.Payload.(governance.Doc)
+		if !ok || doc.Kind != governance.EventDividend || doc.StockCode == "" || doc.RecordDate.IsZero() || doc.DPS <= 0 || s.seenRcepts[doc.RceptNo] {
+			continue
+		}
+		cumDiv := instrument.AddKRXTradingDays(doc.RecordDate, -2)
+		if !today.Before(cumDiv) {
+			continue
+		}
+		entryStart := instrument.AddKRXTradingDays(cumDiv, -s.entryLeadDays)
+		if today.Before(entryStart) {
+			continue
+		}
+		if !ctx.PositionQty(doc.StockCode).IsZero() || ctx.HasPendingOrder(doc.StockCode) {
+			continue
+		}
+		bar, hasBar := ctx.LatestBar(doc.StockCode)
+		if !hasBar || !bar.VerifiedRaw || bar.RawClose.Ticks() <= 0 {
+			continue
+		}
+		dpsTicks, err := fixed.CheckedMul(doc.DPS, fixed.Scale)
+		if err != nil {
+			continue
+		}
+		yieldBps, err := fixed.MulDivFloor(dpsTicks, fixed.BpsDenom, bar.RawClose.Ticks())
+		if err != nil || yieldBps < s.minYieldBps {
+			continue
+		}
+		qty, reserved, ok := sizeFiveSlotEntry(remCash, bar.RawClose)
+		if !ok {
+			continue
+		}
+		remCash -= reserved
+		s.seenRcepts[doc.RceptNo] = true
+		s.exitBySym[doc.StockCode] = cumDiv
+		orders = append(orders, execution.OrderRequest{
+			ClientOrderID: fmt.Sprintf("div-buy:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros()),
+			Symbol:        doc.StockCode,
+			Market:        resolveBarMarket(bar),
+			Side:          ledger.SideBuy,
+			Type:          execution.OrderMarket,
+			Qty:           qty,
+			ExpectedPrice: bar.RawClose,
+			Date:          today,
+		})
+	}
+	return orders, nil
+}
+
+type cbRefixStrat struct {
+	holdDays   int
+	exitBySym  map[string]timeline.Date
+	seenRcepts map[string]bool
+}
+
+func (s *cbRefixStrat) Name() string { return "kr_cb_refix_v1" }
+
+func (s *cbRefixStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+	if s.exitBySym == nil {
+		s.exitBySym = make(map[string]timeline.Date)
+		s.seenRcepts = make(map[string]bool)
+	}
+	today := ctx.Date()
+	var orders []execution.OrderRequest
+	for _, sym := range ctx.HeldSymbols() {
+		ex, ok := s.exitBySym[sym]
+		if !ok || today.Before(ex) || ctx.HasPendingOrder(sym) {
+			continue
+		}
+		qty := ctx.PositionQty(sym)
+		bar, hasBar := ctx.LatestBar(sym)
+		if qty.IsZero() || !hasBar || !bar.VerifiedRaw {
+			continue
+		}
+		orders = append(orders, execution.OrderRequest{
+			ClientOrderID: fmt.Sprintf("cb-exit:%s:%d", sym, ctx.DecisionTime().Micros()),
+			Symbol:        sym,
+			Market:        resolveBarMarket(bar),
+			Side:          ledger.SideSell,
+			Type:          execution.OrderMarket,
+			Qty:           qty,
+			Date:          today,
+			ReduceOnly:    true,
+		})
+	}
+	remCash := ctx.Cash().Ticks()
+	for _, disc := range ctx.ActiveDisclosures() {
+		doc, ok := disc.Payload.(mezzanine.Doc)
+		if !ok || doc.StockCode == "" || doc.Kind != mezzanine.EventRefix || s.seenRcepts[doc.RceptNo] {
+			continue
+		}
+		if doc.IsUpwardRefix || doc.FloorRefixBps.Int64() == 0 || doc.FloorRefixBps.Int64() > 7500 {
+			continue
+		}
+		if !ctx.PositionQty(doc.StockCode).IsZero() || ctx.HasPendingOrder(doc.StockCode) {
+			continue
+		}
+		bar, hasBar := ctx.LatestBar(doc.StockCode)
+		if !hasBar || !bar.VerifiedRaw || bar.RawClose.Ticks() <= 0 {
+			continue
+		}
+		qty, reserved, ok := sizeFiveSlotEntry(remCash, bar.RawClose)
+		if !ok {
+			continue
+		}
+		remCash -= reserved
+		s.seenRcepts[doc.RceptNo] = true
+		s.exitBySym[doc.StockCode] = instrument.AddKRXTradingDays(today, s.holdDays)
+		orders = append(orders, execution.OrderRequest{
+			ClientOrderID: fmt.Sprintf("cb-buy:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros()),
 			Symbol:        doc.StockCode,
 			Market:        resolveBarMarket(bar),
 			Side:          ledger.SideBuy,

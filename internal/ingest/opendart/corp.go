@@ -1020,31 +1020,10 @@ func ParseStockSplitDoc(rceptNo string, rceptDate timeline.Date, corpCode, stock
 
 func (c *Client) fetchDS005Raw(ctx context.Context, endpoint, corpCode, bgnDe, endDe string) ([]byte, bool, error) {
 	q := url.Values{}
-	q.Set("crtfc_key", c.key)
 	q.Set("corp_code", corpCode)
 	q.Set("bgn_de", bgnDe)
 	q.Set("end_de", endDe)
-	statusCode, body, err := c.getBounded(ctx, endpoint, q, MaxJSONResponseBytes)
-	if err != nil {
-		return nil, false, err
-	}
-	if statusCode != http.StatusOK {
-		return nil, false, c.scrub(fmt.Errorf("opendart %s status=%d", endpoint, statusCode))
-	}
-	var env struct {
-		Status  string `json:"status"`
-		Message string `json:"message"`
-	}
-	if err := json.Unmarshal(body, &env); err != nil {
-		return nil, false, c.scrub(err)
-	}
-	if env.Status == "013" {
-		return nil, true, nil
-	}
-	if env.Status != "" && env.Status != "000" {
-		return nil, false, c.scrub(fmt.Errorf("opendart %s: status=%s message=%s", endpoint, env.Status, env.Message))
-	}
-	return body, false, nil
+	return c.fetchJSONRaw(ctx, endpoint, q)
 }
 
 func (c *Client) fetchCorpMajorIssueList(ctx context.Context, corpCode, bgnDe, endDe string) ([]ListItem, error) {

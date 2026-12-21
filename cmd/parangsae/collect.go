@@ -16,8 +16,6 @@ import (
 
 	"parangsae/internal/broker/kis"
 	"parangsae/internal/event"
-	"parangsae/internal/event/rights"
-	"parangsae/internal/event/tender"
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
 	"parangsae/internal/forward"
@@ -203,11 +201,10 @@ func parseDetailTypes(raw string) []string {
 }
 
 func matchEventDisclosureFamily(reportName string) (event.Family, bool) {
-	if (tender.Parser{}).Matches(reportName) {
-		return event.FamilyTender, true
-	}
-	if (rights.Parser{}).Matches(reportName) {
-		return event.FamilyRights, true
+	for _, p := range streamDisclosureParsers {
+		if p.Matches(reportName) {
+			return p.Family(), true
+		}
 	}
 	return "", false
 }
