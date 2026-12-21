@@ -73,8 +73,8 @@ func TestShortLedgerZeroTickConservationAndCorpActions(t *testing.T) {
 	if err := led.VerifyConservation(marks); err != nil {
 		t.Fatalf("conservation after partial cover failed: %v", err)
 	}
-	if exp := led.ExpiredShortQty("005930", d1.AddDays(90)); exp != q(8) {
-		t.Fatalf("expected 8 expired short shares at day 90, got %+v", exp)
+	if exp, err := led.ExpiredShortQty("005930", d1.AddDays(90)); err != nil || exp != q(8) {
+		t.Fatalf("expected 8 expired short shares at day 90, got %+v err=%v", exp, err)
 	}
 	if err := led.ApplyCorpAction(CorpAction{Date: d2, Symbol: "005930", Kind: CorpDelist, CashPerShare: p(20_000)}); err != nil {
 		t.Fatal(err)

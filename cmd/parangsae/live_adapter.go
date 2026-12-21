@@ -104,14 +104,19 @@ func (a *liveStrategyAdapter) EvaluateCycle(
 	facts []timeline.Fact,
 	pendingBySym map[string]int,
 ) ([]execution.OrderRequest, error) {
+	var eligible []timeline.Fact
 	for _, f := range facts {
+		if f.TS.Available.Micros() > decision.Micros() {
+			continue
+		}
 		if err := a.feed.IngestFact(f); err != nil {
 			return nil, err
 		}
+		eligible = append(eligible, f)
 	}
 	var stepFacts []timeline.Causal[timeline.Fact]
-	if len(facts) > 0 {
-		tmpStream, err := timeline.NewStream(facts)
+	if len(eligible) > 0 {
+		tmpStream, err := timeline.NewStream(eligible)
 		if err != nil {
 			return nil, err
 		}

@@ -34,18 +34,24 @@ const (
 	CorpRightsEntitlement
 	CorpRightsExercise
 	CorpDelist
+	CorpTenderProRata
+	CorpAppraisalLock
+	CorpAppraisalSettle
+	CorpSpinOff
 )
 
 var (
-	ErrZeroPrice          = errors.New("ledger: zero price")
-	ErrZeroQty            = errors.New("ledger: zero quantity")
-	ErrInvalidSide        = errors.New("ledger: invalid order side")
-	ErrInsufficientCash   = errors.New("ledger: insufficient settled cash")
-	ErrInsufficientShares = errors.New("ledger: insufficient shares")
-	ErrLotMismatch        = errors.New("ledger: FIFO tax lots out of sync with position quantity")
-	ErrConservationDrift  = errors.New("ledger: accounting conservation violated")
-	ErrInvalidAction      = errors.New("ledger: invalid corporate action")
-	ErrInvalidAccounting  = errors.New("ledger: invalid lot accounting mode")
+	ErrZeroPrice               = errors.New("ledger: zero price")
+	ErrZeroQty                 = errors.New("ledger: zero quantity")
+	ErrInvalidSide             = errors.New("ledger: invalid order side")
+	ErrInsufficientCash        = errors.New("ledger: insufficient settled cash")
+	ErrInsufficientShares      = errors.New("ledger: insufficient shares")
+	ErrLotMismatch             = errors.New("ledger: FIFO tax lots out of sync with position quantity")
+	ErrConservationDrift       = errors.New("ledger: accounting conservation violated")
+	ErrInvalidAction           = errors.New("ledger: invalid corporate action")
+	ErrInvalidAccounting       = errors.New("ledger: invalid lot accounting mode")
+	ErrSharesLocked            = errors.New("ledger: shares locked for appraisal rights")
+	ErrShortCorpActionConflict = errors.New("ledger: short position conflicts with corporate action")
 )
 
 func validAccounting(mode LotAccounting) bool {
@@ -62,6 +68,7 @@ type TaxLot struct {
 type Position struct {
 	Symbol         string
 	Qty            fixed.Qty
+	LockedQty      fixed.Qty
 	Lots           []TaxLot
 	CostBasisTicks int64
 }
@@ -95,6 +102,7 @@ type CorpAction struct {
 	Num               int64
 	Den               int64
 	CashPerShare      fixed.Price
+	TaxBps            fixed.Bps `json:"tax_bps,omitempty"`
 	EntitlementSymbol string
 }
 
@@ -156,6 +164,7 @@ func (l *Ledger) Clone() *Ledger {
 		cp.Positions[sym] = &Position{
 			Symbol:         pos.Symbol,
 			Qty:            pos.Qty,
+			LockedQty:      pos.LockedQty,
 			Lots:           lots,
 			CostBasisTicks: pos.CostBasisTicks,
 		}
@@ -177,6 +186,22 @@ func (l *Ledger) restoreFrom(src *Ledger) {
 	l.InterestEarned = src.InterestEarned
 	l.DividendsEarned = src.DividendsEarned
 	l.Accounting = src.Accounting
+}
+
+func (l *Ledger) UnlockedQty(symbol string) fixed.Qty {
+	pos := l.Positions[symbol]
+	if pos == nil || pos.Qty.IsZero() {
+		return fixed.Qty{}
+	}
+	u := pos.Qty.Ticks() - pos.LockedQty.Ticks()
+	if u <= 0 {
+		return fixed.Qty{}
+	}
+	q, err := fixed.NewQty(u)
+	if err != nil {
+		return fixed.Qty{}
+	}
+	return q
 }
 
 func (l *Ledger) PendingCash() (fixed.Cash, error) {
@@ -451,6 +476,9 @@ func (l *Ledger) applyFillUnchecked(ev FillEvent) error {
 		pos := l.Positions[ev.Symbol]
 		var longSellTicks int64
 		if pos != nil && !pos.Qty.IsZero() {
+			if pos.LockedQty.Ticks() > 0 && ev.Qty.Ticks() > pos.Qty.Ticks()-pos.LockedQty.Ticks() {
+				return ErrSharesLocked
+			}
 			if pos.Qty.Ticks() >= ev.Qty.Ticks() {
 				longSellTicks = ev.Qty.Ticks()
 			} else if ev.AllowShort {
@@ -501,11 +529,48 @@ func (l *Ledger) applyFillUnchecked(ev FillEvent) error {
 				return err
 			}
 		}
+		var longNetProceeds int64
+		var shortNetProceeds int64
 		netProceeds, err := fixed.CheckedSub(notional.Ticks(), totalCost)
 		if err != nil {
 			return err
 		}
-		if netProceeds > 0 && ev.SettleDate.After(ev.Date) {
+		if longSellTicks > 0 && shortOpenTicks > 0 && ev.SettleDate.After(ev.Date) {
+			longNotional, err := fixed.CalcNotional(ev.Price, func() fixed.Qty { q, _ := fixed.NewQty(longSellTicks); return q }())
+			if err != nil {
+				return err
+			}
+			longCost, err := fixed.MulDivTrunc(totalCost, longSellTicks, ev.Qty.Ticks())
+			if err != nil {
+				return err
+			}
+			longNetProceeds, err = fixed.CheckedSub(longNotional.Ticks(), longCost)
+			if err != nil {
+				return err
+			}
+			shortNetProceeds, err = fixed.CheckedSub(netProceeds, longNetProceeds)
+			if err != nil {
+				return err
+			}
+			if longNetProceeds > 0 {
+				l.Pending = append(l.Pending, PendingSettlement{
+					SettleDate: ev.SettleDate,
+					Amount:     fixed.NewCash(longNetProceeds),
+					Tag:        ev.Symbol,
+				})
+				nextCash, err := fixed.CheckedAdd(l.Cash.Ticks(), shortNetProceeds)
+				if err != nil {
+					return err
+				}
+				l.Cash = fixed.NewCash(nextCash)
+			} else {
+				nextCash, err := fixed.CheckedAdd(l.Cash.Ticks(), netProceeds)
+				if err != nil {
+					return err
+				}
+				l.Cash = fixed.NewCash(nextCash)
+			}
+		} else if netProceeds > 0 && ev.SettleDate.After(ev.Date) && shortOpenTicks == 0 {
 			l.Pending = append(l.Pending, PendingSettlement{
 				SettleDate: ev.SettleDate,
 				Amount:     fixed.NewCash(netProceeds),
@@ -657,19 +722,19 @@ func (l *Ledger) ApplyCorpAction(act CorpAction) error {
 	}
 	switch act.Kind {
 	case CorpCashDividend:
-		if act.Symbol == "" || act.CashPerShare.Ticks() <= 0 {
+		if act.Symbol == "" || act.CashPerShare.Ticks() <= 0 || act.Num != 0 || act.Den != 0 || act.EntitlementSymbol != "" || act.TaxBps.Int64() != 0 {
 			return ErrInvalidAction
 		}
 	case CorpSplit:
-		if act.Symbol == "" || act.Num <= 0 || act.Den <= 0 || act.CashPerShare.Ticks() < 0 {
+		if act.Symbol == "" || act.Num <= 0 || act.Den <= 0 || act.CashPerShare.Ticks() < 0 || act.EntitlementSymbol != "" || act.TaxBps.Int64() != 0 {
 			return ErrInvalidAction
 		}
 	case CorpRightsEntitlement:
-		if act.Symbol == "" || act.Num <= 0 || act.Den <= 0 || act.EntitlementSymbol == "" || act.EntitlementSymbol == act.Symbol || act.CashPerShare.Ticks() < 0 {
+		if act.Symbol == "" || act.Num <= 0 || act.Den <= 0 || act.EntitlementSymbol == "" || act.EntitlementSymbol == act.Symbol || act.CashPerShare.Ticks() < 0 || act.TaxBps.Int64() != 0 {
 			return ErrInvalidAction
 		}
 	case CorpRightsExercise:
-		if act.Symbol == "" || act.EntitlementSymbol == "" || act.EntitlementSymbol == act.Symbol || act.Num <= 0 || act.Den <= 0 || act.CashPerShare.Ticks() <= 0 {
+		if act.Symbol == "" || act.EntitlementSymbol == "" || act.EntitlementSymbol == act.Symbol || act.Num <= 0 || act.Den <= 0 || act.CashPerShare.Ticks() <= 0 || act.TaxBps.Int64() != 0 {
 			return ErrInvalidAction
 		}
 		entPos := l.Positions[act.EntitlementSymbol]
@@ -683,7 +748,26 @@ func (l *Ledger) ApplyCorpAction(act CorpAction) error {
 		}
 		return nil
 	case CorpDelist:
-		if act.Symbol == "" || act.CashPerShare.Ticks() < 0 {
+		if act.Symbol == "" || act.CashPerShare.Ticks() < 0 || act.Num != 0 || act.Den != 0 || act.EntitlementSymbol != "" || act.TaxBps.Int64() != 0 {
+			return ErrInvalidAction
+		}
+	case CorpTenderProRata:
+		if act.Symbol == "" || act.Num <= 0 || act.Den <= 0 || act.Num > act.Den || act.CashPerShare.Ticks() <= 0 || act.EntitlementSymbol != "" || act.TaxBps.Int64() < 0 || act.TaxBps.Int64() > fixed.BpsDenom {
+			return ErrInvalidAction
+		}
+	case CorpAppraisalLock:
+		if act.Symbol == "" || act.Num <= 0 || act.Den <= 0 || act.Num > act.Den || act.EntitlementSymbol != "" || act.TaxBps.Int64() != 0 {
+			return ErrInvalidAction
+		}
+	case CorpAppraisalSettle:
+		if act.Symbol == "" || act.CashPerShare.Ticks() <= 0 || act.EntitlementSymbol != "" || act.TaxBps.Int64() < 0 || act.TaxBps.Int64() > fixed.BpsDenom {
+			return ErrInvalidAction
+		}
+		if (act.Num != 0 || act.Den != 0) && (act.Num <= 0 || act.Den <= 0 || act.Num > act.Den) {
+			return ErrInvalidAction
+		}
+	case CorpSpinOff:
+		if act.Symbol == "" || act.EntitlementSymbol == "" || act.EntitlementSymbol == act.Symbol || act.Num <= 0 || act.Den <= 0 || act.Num >= act.Den || act.CashPerShare.Ticks() != 0 || act.TaxBps.Int64() != 0 {
 			return ErrInvalidAction
 		}
 	default:
@@ -694,6 +778,42 @@ func (l *Ledger) ApplyCorpAction(act CorpAction) error {
 	sp := l.ShortPositions[act.Symbol]
 	hasLong := pos != nil && !pos.Qty.IsZero()
 	hasShort := sp != nil && !sp.Qty.IsZero()
+	if act.Kind == CorpTenderProRata || act.Kind == CorpAppraisalLock || act.Kind == CorpAppraisalSettle || act.Kind == CorpSpinOff {
+		if hasShort {
+			return ErrShortCorpActionConflict
+		}
+		if act.Kind == CorpSpinOff {
+			if esp := l.ShortPositions[act.EntitlementSymbol]; esp != nil && !esp.Qty.IsZero() {
+				return ErrShortCorpActionConflict
+			}
+		}
+		if !hasLong {
+			return nil
+		}
+		if (act.Kind == CorpTenderProRata || act.Kind == CorpSpinOff) && pos.LockedQty.Ticks() > 0 {
+			return ErrSharesLocked
+		}
+		snap := l.Clone()
+		var err error
+		switch act.Kind {
+		case CorpTenderProRata:
+			err = l.applyTenderProRataUnchecked(pos, act)
+		case CorpAppraisalLock:
+			err = l.applyAppraisalLockUnchecked(pos, act)
+		case CorpAppraisalSettle:
+			err = l.applyAppraisalSettleUnchecked(pos, act)
+		case CorpSpinOff:
+			err = l.applySpinOffUnchecked(pos, act)
+		}
+		if err != nil {
+			l.restoreFrom(snap)
+			return err
+		}
+		return nil
+	}
+	if act.Kind == CorpSplit && hasLong && pos.LockedQty.Ticks() > 0 {
+		return ErrSharesLocked
+	}
 	if !hasLong && !hasShort {
 		return nil
 	}
@@ -1193,6 +1313,9 @@ func (l *Ledger) VerifyConservation(marks map[string]fixed.Price) error {
 		}
 		if pos.CostBasisTicks < 0 {
 			return fmt.Errorf("%w: negative cost basis for %s", ErrConservationDrift, sym)
+		}
+		if pos.LockedQty.Ticks() < 0 || pos.LockedQty.Ticks() > pos.Qty.Ticks() {
+			return fmt.Errorf("%w: invalid locked qty %d for %s (qty=%d)", ErrConservationDrift, pos.LockedQty.Ticks(), sym, pos.Qty.Ticks())
 		}
 		if l.Accounting == AccountingAvgCost {
 			if len(pos.Lots) != 0 {

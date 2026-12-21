@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	"parangsae/internal/execution"
+	"parangsae/internal/fixed"
 	"parangsae/internal/ledger"
 	"parangsae/internal/pit"
 	"parangsae/internal/timeline"
@@ -108,8 +109,12 @@ func (s *LiveFeedState) InvokeStrategy(
 		return nil, err
 	}
 	barsCopy := make(map[string]pit.MarketBar, len(s.latestBars))
+	marksCopy := make(map[string]fixed.Price, len(s.latestBars))
 	for k, v := range s.latestBars {
 		barsCopy[k] = v
+		if v.RawClose.Ticks() > 0 {
+			marksCopy[k] = v.RawClose
+		}
 	}
 	pendCopy := make(map[string]int, len(pendingBySym))
 	for k, v := range pendingBySym {
@@ -122,6 +127,7 @@ func (s *LiveFeedState) InvokeStrategy(
 		stream:       stream,
 		stepFacts:    stepCopy,
 		led:          led.Clone(),
+		marks:        marksCopy,
 		latestBars:   barsCopy,
 		discIdx:      s.discIdx,
 		fundIdx:      s.fundIdx,

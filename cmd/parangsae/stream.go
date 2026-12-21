@@ -102,6 +102,7 @@ type StreamCorpAction struct {
 	Num               int64       `json:"num,omitempty"`
 	Den               int64       `json:"den,omitempty"`
 	CashPerShare      fixed.Price `json:"cash_per_share,omitempty"`
+	TaxBps            fixed.Bps   `json:"tax_bps,omitempty"`
 	EntitlementSymbol string      `json:"entitlement_symbol,omitempty"`
 }
 
@@ -179,7 +180,7 @@ func streamRecordDetailKey(rec StreamRecord) string {
 		}
 	case "corp_action":
 		if rec.CorpAction != nil {
-			return rec.CorpAction.ActionKind + ":" + rec.CorpAction.EntitlementSymbol
+			return fmt.Sprintf("%s:%s:%d", rec.CorpAction.ActionKind, rec.CorpAction.EntitlementSymbol, rec.CorpAction.TaxBps.Int64())
 		}
 	case "fundamental":
 		if rec.Fundamental != nil {
@@ -264,6 +265,14 @@ func corpActionToStreamRecord(act ledger.CorpAction, market instrument.Market) (
 		actionKind = "RIGHTS_EXERCISE"
 	case ledger.CorpDelist:
 		actionKind = "DELIST"
+	case ledger.CorpTenderProRata:
+		actionKind = "TENDER_PRO_RATA"
+	case ledger.CorpAppraisalLock:
+		actionKind = "APPRAISAL_LOCK"
+	case ledger.CorpAppraisalSettle:
+		actionKind = "APPRAISAL_SETTLE"
+	case ledger.CorpSpinOff:
+		actionKind = "SPIN_OFF"
 	default:
 		return StreamRecord{}, fmt.Errorf("%w: %d", ledger.ErrInvalidAction, act.Kind)
 	}
@@ -284,6 +293,7 @@ func corpActionToStreamRecord(act ledger.CorpAction, market instrument.Market) (
 			Num:               act.Num,
 			Den:               act.Den,
 			CashPerShare:      act.CashPerShare,
+			TaxBps:            act.TaxBps,
 			EntitlementSymbol: act.EntitlementSymbol,
 		},
 	}, nil
@@ -644,17 +654,17 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 		var actKind ledger.CorpActionKind
 		switch ca.ActionKind {
 		case "SPLIT":
-			if ca.Num <= 0 || ca.Den <= 0 || ca.CashPerShare.Ticks() < 0 || ca.EntitlementSymbol != "" {
+			if ca.Num <= 0 || ca.Den <= 0 || ca.CashPerShare.Ticks() < 0 || ca.EntitlementSymbol != "" || ca.TaxBps.Int64() != 0 {
 				return timeline.Fact{}, fmt.Errorf("%w: invalid SPLIT parameters", ledger.ErrInvalidAction)
 			}
 			actKind = ledger.CorpSplit
 		case "CASH_DIVIDEND":
-			if ca.CashPerShare.Ticks() <= 0 || ca.Num != 0 || ca.Den != 0 || ca.EntitlementSymbol != "" {
+			if ca.CashPerShare.Ticks() <= 0 || ca.Num != 0 || ca.Den != 0 || ca.EntitlementSymbol != "" || ca.TaxBps.Int64() != 0 {
 				return timeline.Fact{}, fmt.Errorf("%w: invalid CASH_DIVIDEND parameters", ledger.ErrInvalidAction)
 			}
 			actKind = ledger.CorpCashDividend
 		case "RIGHTS_ENTITLEMENT":
-			if ca.Num <= 0 || ca.Den <= 0 || ca.CashPerShare.Ticks() < 0 || ca.EntitlementSymbol == rec.Symbol {
+			if ca.Num <= 0 || ca.Den <= 0 || ca.CashPerShare.Ticks() < 0 || ca.EntitlementSymbol == rec.Symbol || ca.TaxBps.Int64() != 0 {
 				return timeline.Fact{}, fmt.Errorf("%w: invalid RIGHTS_ENTITLEMENT parameters", ledger.ErrInvalidAction)
 			}
 			if err := validateStreamSymbol(ca.EntitlementSymbol); err != nil {
@@ -662,7 +672,7 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 			}
 			actKind = ledger.CorpRightsEntitlement
 		case "RIGHTS_EXERCISE":
-			if ca.Num <= 0 || ca.Den <= 0 || ca.CashPerShare.Ticks() <= 0 || ca.EntitlementSymbol == rec.Symbol {
+			if ca.Num <= 0 || ca.Den <= 0 || ca.CashPerShare.Ticks() <= 0 || ca.EntitlementSymbol == rec.Symbol || ca.TaxBps.Int64() != 0 {
 				return timeline.Fact{}, fmt.Errorf("%w: invalid RIGHTS_EXERCISE parameters", ledger.ErrInvalidAction)
 			}
 			if err := validateStreamSymbol(ca.EntitlementSymbol); err != nil {
@@ -670,10 +680,33 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 			}
 			actKind = ledger.CorpRightsExercise
 		case "DELIST":
-			if ca.CashPerShare.Ticks() < 0 || ca.Num != 0 || ca.Den != 0 || ca.EntitlementSymbol != "" {
+			if ca.CashPerShare.Ticks() < 0 || ca.Num != 0 || ca.Den != 0 || ca.EntitlementSymbol != "" || ca.TaxBps.Int64() != 0 {
 				return timeline.Fact{}, fmt.Errorf("%w: invalid DELIST parameters", ledger.ErrInvalidAction)
 			}
 			actKind = ledger.CorpDelist
+		case "TENDER_PRO_RATA":
+			if ca.Num <= 0 || ca.Den <= 0 || ca.Num > ca.Den || ca.CashPerShare.Ticks() <= 0 || ca.EntitlementSymbol != "" || ca.TaxBps.Int64() < 0 || ca.TaxBps.Int64() > fixed.BpsDenom {
+				return timeline.Fact{}, fmt.Errorf("%w: invalid TENDER_PRO_RATA parameters", ledger.ErrInvalidAction)
+			}
+			actKind = ledger.CorpTenderProRata
+		case "APPRAISAL_LOCK":
+			if ca.Num <= 0 || ca.Den <= 0 || ca.Num > ca.Den || ca.EntitlementSymbol != "" || ca.TaxBps.Int64() != 0 {
+				return timeline.Fact{}, fmt.Errorf("%w: invalid APPRAISAL_LOCK parameters", ledger.ErrInvalidAction)
+			}
+			actKind = ledger.CorpAppraisalLock
+		case "APPRAISAL_SETTLE":
+			if ca.CashPerShare.Ticks() <= 0 || ca.EntitlementSymbol != "" || ca.TaxBps.Int64() < 0 || ca.TaxBps.Int64() > fixed.BpsDenom || ((ca.Num != 0 || ca.Den != 0) && (ca.Num <= 0 || ca.Den <= 0 || ca.Num > ca.Den)) {
+				return timeline.Fact{}, fmt.Errorf("%w: invalid APPRAISAL_SETTLE parameters", ledger.ErrInvalidAction)
+			}
+			actKind = ledger.CorpAppraisalSettle
+		case "SPIN_OFF":
+			if ca.Num <= 0 || ca.Den <= 0 || ca.Num >= ca.Den || ca.CashPerShare.Ticks() != 0 || ca.TaxBps.Int64() != 0 || ca.EntitlementSymbol == rec.Symbol {
+				return timeline.Fact{}, fmt.Errorf("%w: invalid SPIN_OFF parameters", ledger.ErrInvalidAction)
+			}
+			if err := validateStreamSymbol(ca.EntitlementSymbol); err != nil {
+				return timeline.Fact{}, fmt.Errorf("%w: invalid entitlement_symbol %q", ledger.ErrInvalidAction, ca.EntitlementSymbol)
+			}
+			actKind = ledger.CorpSpinOff
 		default:
 			return timeline.Fact{}, fmt.Errorf("%w: unknown action_kind %q", ledger.ErrInvalidAction, ca.ActionKind)
 		}
@@ -685,10 +718,12 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 			Payload: ledger.CorpAction{
 				Date:              rec.Date,
 				Symbol:            rec.Symbol,
+				Market:            mkt,
 				Kind:              actKind,
 				Num:               ca.Num,
 				Den:               ca.Den,
 				CashPerShare:      ca.CashPerShare,
+				TaxBps:            ca.TaxBps,
 				EntitlementSymbol: ca.EntitlementSymbol,
 			},
 		}, nil
