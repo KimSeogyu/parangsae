@@ -185,7 +185,7 @@ func streamRecordDetailKey(rec StreamRecord) string {
 	case "series":
 		if rec.Series != nil {
 			s := rec.Series
-			return fmt.Sprintf("%s|%08d|%s", s.Series, rec.Date.Int(), s.RevisionID)
+			return fmt.Sprintf("%s|%08d|%s|%d|%d", s.Series, rec.Date.Int(), s.RevisionID, s.Value, s.ScaleExp)
 		}
 	}
 	return ""
