@@ -606,6 +606,106 @@ type pendingOrder struct {
 	lastCheckedBarDate timeline.Date
 	lastGTCSessionDate timeline.Date
 	gtcBarsSeen        int
+	stopTriggered      bool
+}
+
+func adjustQueuedOrdersForSplit(queued []pendingOrder, act ledger.CorpAction, latestBars map[string]pit.MarketBar, dt timeline.DecisionTime, rejected *[]RejectedOrder) ([]pendingOrder, error) {
+	kept := queued[:0]
+	for _, po := range queued {
+		if po.req.Symbol != act.Symbol {
+			kept = append(kept, po)
+			continue
+		}
+		effMarket := po.req.Market
+		if effMarket == 0 {
+			if lb, ok := latestBars[po.req.Symbol]; ok {
+				effMarket = lb.Market
+			}
+		}
+		newQtyTicks, err := fixed.MulDivTrunc(po.req.Qty.Ticks(), act.Num, act.Den)
+		if err != nil {
+			return nil, err
+		}
+		if isKRXMarket(effMarket) {
+			newQtyTicks = (newQtyTicks / fixed.Scale) * fixed.Scale
+		}
+		if newQtyTicks <= 0 {
+			*rejected = append(*rejected, RejectedOrder{
+				DecisionTime:  dt,
+				Date:          act.Date,
+				ClientOrderID: po.req.ClientOrderID,
+				Symbol:        po.req.Symbol,
+				Side:          po.req.Side,
+				Reason:        "canceled_corp_split_zero_qty",
+			})
+			continue
+		}
+		newQty, err := fixed.NewQty(newQtyTicks)
+		if err != nil {
+			return nil, err
+		}
+		isBuy := po.req.Side == ledger.SideBuy
+		po.req.Qty = newQty
+		canceled := false
+		if !po.req.LimitPrice.IsZero() {
+			var scaledLimitTicks int64
+			if isBuy {
+				scaledLimitTicks, err = fixed.MulDivFloor(po.req.LimitPrice.Ticks(), act.Den, act.Num)
+			} else {
+				scaledLimitTicks, err = fixed.MulDivCeil(po.req.LimitPrice.Ticks(), act.Den, act.Num)
+			}
+			if err != nil {
+				return nil, err
+			}
+			if scaledLimitTicks <= 0 {
+				canceled = true
+			} else {
+				scaledLimit, pErr := fixed.NewPrice(scaledLimitTicks)
+				if pErr != nil || (isKRXMarket(effMarket) && !instrument.IsOnKRXTickGrid(scaledLimit, effMarket, act.Date)) {
+					canceled = true
+				} else {
+					po.req.LimitPrice = scaledLimit
+				}
+			}
+		}
+		if !canceled && !po.stopTriggered && !po.req.StopPrice.IsZero() {
+			var scaledStopTicks int64
+			if isBuy {
+				scaledStopTicks, err = fixed.MulDivCeil(po.req.StopPrice.Ticks(), act.Den, act.Num)
+			} else {
+				scaledStopTicks, err = fixed.MulDivFloor(po.req.StopPrice.Ticks(), act.Den, act.Num)
+			}
+			if err != nil {
+				return nil, err
+			}
+			if scaledStopTicks <= 0 {
+				canceled = true
+			} else {
+				scaledStop, pErr := fixed.NewPrice(scaledStopTicks)
+				if pErr != nil || (isKRXMarket(effMarket) && !instrument.IsOnKRXTickGrid(scaledStop, effMarket, act.Date)) {
+					canceled = true
+				} else {
+					po.req.StopPrice = scaledStop
+				}
+			}
+		}
+		if canceled {
+			*rejected = append(*rejected, RejectedOrder{
+				DecisionTime:  dt,
+				Date:          act.Date,
+				ClientOrderID: po.req.ClientOrderID,
+				Symbol:        po.req.Symbol,
+				Side:          po.req.Side,
+				Reason:        "canceled_corp_split_off_tick",
+			})
+			continue
+		}
+		kept = append(kept, po)
+	}
+	for i := len(kept); i < len(queued); i++ {
+		queued[i] = pendingOrder{}
+	}
+	return kept, nil
 }
 
 type entitlementMarkSpec struct {
@@ -1100,6 +1200,13 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 						}
 						res.Marks[act.Symbol] = scaledMark
 					}
+					if len(queued) > 0 {
+						var adjErr error
+						queued, adjErr = adjustQueuedOrdersForSplit(queued, act, latestBars, dt, &res.RejectedOrders)
+						if adjErr != nil {
+							return nil, adjErr
+						}
+					}
 				}
 				if hadSymbolPos {
 					deltaCash, err := fixed.CheckedSub(led.Cash.Ticks(), beforeCash.Ticks())
@@ -1552,7 +1659,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 								})
 								continue
 							}
-							if (po.req.Type == execution.OrderStop || po.req.Type == execution.OrderStopLimit) &&
+							if (po.req.Type == execution.OrderStop || (po.req.Type == execution.OrderStopLimit && !po.stopTriggered)) &&
 								!instrument.IsOnKRXTickGrid(po.req.StopPrice, bar.Market, bar.Date) {
 								res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
 									DecisionTime:  dt,
@@ -1716,7 +1823,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					}
 				case execution.OrderStopLimit:
 					if isKRXMarket(bar.Market) {
-						if !instrument.IsOnKRXTickGrid(po.req.StopPrice, bar.Market, bar.Date) {
+						if !po.stopTriggered && !instrument.IsOnKRXTickGrid(po.req.StopPrice, bar.Market, bar.Date) {
 							res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
 								DecisionTime:  dt,
 								Date:          bar.Date,
@@ -1741,12 +1848,26 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					}
 					var rawBase fixed.Price
 					fillable := false
-					if isBuy {
-						rawBase = maxPrice(bar.RawOpen, po.req.StopPrice)
-						fillable = bar.RawHigh.Ticks() >= po.req.StopPrice.Ticks() && rawBase.Ticks() <= po.req.LimitPrice.Ticks()
+					if po.stopTriggered {
+						if isBuy {
+							rawBase = minPrice(bar.RawOpen, po.req.LimitPrice)
+							fillable = bar.RawLow.Ticks() <= po.req.LimitPrice.Ticks()
+						} else {
+							rawBase = maxPrice(bar.RawOpen, po.req.LimitPrice)
+							fillable = bar.RawHigh.Ticks() >= po.req.LimitPrice.Ticks()
+						}
+					} else if isBuy {
+						if bar.RawHigh.Ticks() >= po.req.StopPrice.Ticks() {
+							po.stopTriggered = true
+							rawBase = maxPrice(bar.RawOpen, po.req.StopPrice)
+							fillable = rawBase.Ticks() <= po.req.LimitPrice.Ticks()
+						}
 					} else {
-						rawBase = minPrice(bar.RawOpen, po.req.StopPrice)
-						fillable = bar.RawLow.Ticks() <= po.req.StopPrice.Ticks() && rawBase.Ticks() >= po.req.LimitPrice.Ticks()
+						if bar.RawLow.Ticks() <= po.req.StopPrice.Ticks() {
+							po.stopTriggered = true
+							rawBase = minPrice(bar.RawOpen, po.req.StopPrice)
+							fillable = rawBase.Ticks() >= po.req.LimitPrice.Ticks()
+						}
 					}
 					if !fillable {
 						requeueGTC("stop_limit_not_filled")
