@@ -1291,7 +1291,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 
 		if !prevAcctDate.IsZero() && acctDate.After(prevAcctDate) {
 			days := acctDate.DaysSince(prevAcctDate)
-			if err := led.AccrueIdleCashInterest(cfg.IdleCashRateBps, days); err != nil {
+			if err := led.AccrueIdleCashInterestWithMarks(res.Marks, cfg.IdleCashRateBps, days); err != nil {
 				return nil, err
 			}
 			if err := led.AccrueShortBorrowFees(res.Marks, days); err != nil {

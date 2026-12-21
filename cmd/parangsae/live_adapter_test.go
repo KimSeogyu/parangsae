@@ -103,6 +103,18 @@ func TestHardening_LiveAdapterAtomicityIdempotencyAndOrderValidation(t *testing.
 	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q0}, 1, goodBar, av1.Micros(), 1); !errors.Is(err, execution.ErrInvalidOrder) {
 		t.Fatalf("prepareLiveOrder must reject zero qty, got %v", err)
 	}
+	if _, err := prepareLiveOrder(execution.OrderRequest{IntentID: " int:1 ", Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}, 1, goodBar, av1.Micros(), 5); !errors.Is(err, execution.ErrInvalidOrder) {
+		t.Fatalf("prepareLiveOrder must reject untrimmed IntentID, got %v", err)
+	}
+	if _, err := prepareLiveOrder(execution.OrderRequest{IntentID: "   ", Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}, 1, goodBar, av1.Micros(), 5); !errors.Is(err, execution.ErrInvalidOrder) {
+		t.Fatalf("prepareLiveOrder must reject whitespace-only IntentID, got %v", err)
+	}
+	if _, err := prepareLiveOrder(execution.OrderRequest{ClientOrderID: " cid:1 ", Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}, 1, goodBar, av1.Micros(), 5); !errors.Is(err, execution.ErrInvalidOrder) {
+		t.Fatalf("prepareLiveOrder must reject untrimmed ClientOrderID, got %v", err)
+	}
+	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: " 005930 ", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}, 1, goodBar, av1.Micros(), 5); !errors.Is(err, execution.ErrInvalidOrder) {
+		t.Fatalf("prepareLiveOrder must reject untrimmed Symbol, got %v", err)
+	}
 
 	initCash, _ := fixed.CashFromInt(50_000_000)
 	liveFactory, _ := resolveStrategyFactory("buyback_cliff")

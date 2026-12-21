@@ -13,8 +13,8 @@ import (
 )
 
 func isKISSupportedOrder(req execution.OrderRequest) error {
-	if strings.TrimSpace(req.Symbol) == "" {
-		return fmt.Errorf("%w: live KIS requires non-empty symbol", execution.ErrInvalidOrder)
+	if strings.TrimSpace(req.Symbol) == "" || req.Symbol != strings.TrimSpace(req.Symbol) {
+		return fmt.Errorf("%w: live KIS requires non-empty trimmed symbol", execution.ErrInvalidOrder)
 	}
 	if req.Side != ledger.SideBuy && req.Side != ledger.SideSell {
 		return fmt.Errorf("%w: live KIS rejects invalid side %d before PRE_SUBMIT", execution.ErrInvalidOrder, req.Side)
@@ -82,6 +82,15 @@ func prepareLiveOrder(req execution.OrderRequest, approvalEpoch uint64, latestBa
 	if hasBar && !isValidLiveReferenceBar(latestBar, req.Symbol) {
 		return execution.OrderRequest{}, fmt.Errorf("%w: latest bar for %s is halted, delisted, or unverified", execution.ErrInvalidOrder, req.Symbol)
 	}
+	if req.IntentID != strings.TrimSpace(req.IntentID) {
+		return execution.OrderRequest{}, fmt.Errorf("%w: live KIS rejects untrimmed intent id %q", execution.ErrInvalidOrder, req.IntentID)
+	}
+	if req.ClientOrderID != strings.TrimSpace(req.ClientOrderID) {
+		return execution.OrderRequest{}, fmt.Errorf("%w: live KIS rejects untrimmed client order id %q", execution.ErrInvalidOrder, req.ClientOrderID)
+	}
+	if req.ExpectedPrice.Ticks() < 0 {
+		return execution.OrderRequest{}, fmt.Errorf("%w: live KIS rejects negative expected price", execution.ErrInvalidOrder)
+	}
 	if req.TIF == 0 {
 		req.TIF = execution.TIFDay
 	}
@@ -94,7 +103,7 @@ func prepareLiveOrder(req execution.OrderRequest, approvalEpoch uint64, latestBa
 	if req.Market == 0 && latestBar.Market != 0 {
 		req.Market = latestBar.Market
 	}
-	if strings.TrimSpace(req.IntentID) == "" {
+	if req.IntentID == "" {
 		base := req.ClientOrderID
 		if base == "" {
 			base = fmt.Sprintf("%s:%d", req.Symbol, req.Side)
