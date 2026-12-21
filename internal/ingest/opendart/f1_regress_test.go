@@ -112,6 +112,18 @@ func TestDifferentBoardDateNeverSupersedes(t *testing.T) {
 	if len(out) != 2 {
 		t.Fatalf("distinct bddd decisions must both survive: %+v", out)
 	}
+	rightsA := dartCorpActionCandidate{
+		source: sourcePiic, bddd: timeline.MakeDate(2024, time.March, 1), hasBddd: true, preShares: 10_000_000,
+		event: CorpActionEvent{RceptNo: "20240301000001", RceptDate: timeline.MakeDate(2024, time.March, 1), Kind: ActionRightsIssue, EffectiveDate: timeline.MakeDate(2024, time.May, 1), Num: 2_000_000, Den: 10_000_000},
+	}
+	rightsB := dartCorpActionCandidate{
+		source: sourcePiic, bddd: timeline.MakeDate(2024, time.April, 1), hasBddd: true, preShares: 10_000_000,
+		event: CorpActionEvent{RceptNo: "20240401000001", RceptDate: timeline.MakeDate(2024, time.April, 1), Kind: ActionRightsIssue, EffectiveDate: timeline.MakeDate(2024, time.July, 1), Num: 3_000_000, Den: 10_000_000},
+	}
+	outRights := dedupCorpActionCandidates([]dartCorpActionCandidate{rightsA, rightsB})
+	if len(outRights) != 2 {
+		t.Fatalf("distinct bddd pre-effective rights issues with different share counts must both survive: %+v", outRights)
+	}
 }
 
 func TestFetchCorpActionsRatioRowsWithSingleShareCount(t *testing.T) {

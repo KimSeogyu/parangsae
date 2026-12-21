@@ -385,7 +385,8 @@ func candidateSupersedesPrev(c, prev dartCorpActionCandidate) bool {
 	}
 	if !prev.event.EffectiveDate.IsZero() && c.event.RceptDate.Before(prev.event.EffectiveDate) &&
 		(!c.hasBddd || c.bddd.Before(prev.event.EffectiveDate)) &&
-		preSharesCompatible(c.preShares, prev.preShares) {
+		preSharesCompatible(c.preShares, prev.preShares) &&
+		(!distinctBddd || (c.event.Num == prev.event.Num && c.event.Den == prev.event.Den)) {
 		return true
 	}
 	return false
