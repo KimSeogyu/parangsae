@@ -3,17 +3,23 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"parangsae/internal/broker/kis"
 	"parangsae/internal/court"
 	"parangsae/internal/engine"
 	"parangsae/internal/event"
@@ -49,10 +55,10 @@ func TestRunLiveRejectsModeLiveFailClosed(t *testing.T) {
 		"--confirm-live",
 		"--max-order-krw=5000000",
 		"--max-daily-loss-krw=500000",
-		"--allow-unverified",
+		"--strategy=tender",
 	})
 	if rc != 2 {
-		t.Fatalf("expected ModeLive to fail closed with exit code 2, got %d", rc)
+		t.Fatalf("expected ModeLive without verified receipt to fail closed with exit code 2, got %d", rc)
 	}
 }
 
@@ -1671,5 +1677,958 @@ func TestCollectToCourtEndToEndPipelineSurvivorshipAndCacheSafety(t *testing.T) 
 	}
 	if verdict.Status != court.StatusProvenValid {
 		t.Fatalf("expected PROVEN_VALID verdict, got %+v", verdict)
+	}
+}
+
+type capturedKISOrder struct {
+	TrID    string
+	Payload map[string]string
+}
+
+type mockLiveHarness struct {
+	srv         *httptest.Server
+	mu          sync.Mutex
+	cashKRW     int64
+	spotKRW     map[string]int64
+	marketBySym map[string]string
+	dartItems   []opendart.ListItem
+	zipByRcept  map[string][]byte
+	orders      []capturedKISOrder
+	balanceTrID []string
+	zipRequests []string
+	priceReqs   []string
+}
+
+func newMockLiveHarness(t *testing.T, initialCashKRW int64) *mockLiveHarness {
+	t.Helper()
+	h := &mockLiveHarness{
+		cashKRW:     initialCashKRW,
+		spotKRW:     map[string]int64{"005930": 60_000},
+		marketBySym: map[string]string{"005930": "KOSPI"},
+		zipByRcept:  make(map[string][]byte),
+	}
+	var orderSeq atomic.Int64
+	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "mock-kis-live-token",
+				"expires_in":   3600,
+			})
+
+		case "/uapi/domestic-stock/v1/trading/inquire-balance":
+			h.mu.Lock()
+			cashStr := fmt.Sprintf("%d", h.cashKRW)
+			h.balanceTrID = append(h.balanceTrID, r.Header.Get("tr_id"))
+			h.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"rt_cd":   "0",
+				"msg1":    "OK",
+				"output1": []map[string]string{},
+				"output2": []map[string]string{
+					{
+						"dnca_tot_amt":       cashStr,
+						"prvs_rcdl_excc_amt": cashStr,
+					},
+				},
+			})
+
+		case "/uapi/domestic-stock/v1/trading/inquire-daily-ccld":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"rt_cd":   "0",
+				"msg1":    "OK",
+				"output1": []map[string]string{},
+			})
+
+		case "/uapi/domestic-stock/v1/quotations/inquire-price":
+			sym := r.URL.Query().Get("FID_INPUT_ISCD")
+			h.mu.Lock()
+			h.priceReqs = append(h.priceReqs, sym)
+			px, ok := h.spotKRW[sym]
+			if !ok {
+				px = 60_000
+			}
+			mkt := h.marketBySym[sym]
+			if mkt == "" {
+				mkt = "KOSPI"
+			}
+			h.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"rt_cd": "0",
+				"msg1":  "OK",
+				"output": map[string]string{
+					"rprs_mrkt_kor_name": mkt,
+					"iscd_stat_cls_code": "51",
+					"stck_prpr":          fmt.Sprintf("%d", px),
+				},
+			})
+
+		case "/uapi/domestic-stock/v1/trading/order-cash":
+			raw, _ := io.ReadAll(r.Body)
+			var payload map[string]string
+			_ = json.Unmarshal(raw, &payload)
+			h.mu.Lock()
+			h.orders = append(h.orders, capturedKISOrder{
+				TrID:    r.Header.Get("tr_id"),
+				Payload: payload,
+			})
+			h.mu.Unlock()
+			seq := orderSeq.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"rt_cd": "0",
+				"msg1":  "OK",
+				"output": map[string]string{
+					"KRX_FWDG_ORD_ORGNO": "91252",
+					"ODNO":               fmt.Sprintf("%07d", seq),
+				},
+			})
+
+		case "/api/list.json":
+			h.mu.Lock()
+			items := append([]opendart.ListItem(nil), h.dartItems...)
+			h.mu.Unlock()
+			if len(items) == 0 {
+				_ = json.NewEncoder(w).Encode(opendart.ListResp{Status: "013", Message: "no data"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(opendart.ListResp{
+				Status:     "000",
+				PageNo:     1,
+				PageCount:  100,
+				TotalCount: len(items),
+				TotalPage:  1,
+				List:       items,
+			})
+
+		case "/api/document.xml":
+			rcept := r.URL.Query().Get("rcept_no")
+			h.mu.Lock()
+			h.zipRequests = append(h.zipRequests, rcept)
+			zb, ok := h.zipByRcept[rcept]
+			h.mu.Unlock()
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(zb)
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(h.srv.Close)
+	return h
+}
+
+func setMockLiveCreds(t *testing.T) {
+	t.Helper()
+	t.Setenv("OPENDART_API_KEY", "test-dart-live-key")
+	t.Setenv("KIS_PAPER_APP_KEY", "test-kis-paper-key")
+	t.Setenv("KIS_PAPER_APP_SECRET", "test-kis-paper-secret")
+	t.Setenv("KIS_PAPER_ACCOUNT_NO", "50123456-01")
+	t.Setenv("KIS_LIVE_APP_KEY", "test-kis-live-key")
+	t.Setenv("KIS_LIVE_APP_SECRET", "test-kis-live-secret")
+	t.Setenv("KIS_LIVE_ACCOUNT_NO", "60123456-01")
+	t.Setenv("PARANGSAE_CACHE_DIR", t.TempDir())
+	t.Setenv("PARANGSAE_SECRETS_FILE", filepath.Join(t.TempDir(), "nonexistent.env"))
+}
+
+func TestRunLiveFlagValidationAndZeroPollIntervalNoPanic(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "zero_poll_interval",
+			args: []string{"live", "--poll-interval=0"},
+		},
+		{
+			name: "zero_poll_interval_with_once",
+			args: []string{"live", "--poll-interval=0", "--once"},
+		},
+		{
+			name: "subsecond_poll_interval",
+			args: []string{"live", "--poll-interval=500ms"},
+		},
+		{
+			name: "zero_poll_timeout",
+			args: []string{"live", "--poll-timeout=0"},
+		},
+		{
+			name: "negative_cash_tolerance",
+			args: []string{"live", "--cash-tolerance-krw=-1"},
+		},
+		{
+			name: "unknown_strategy",
+			args: []string{"live", "--strategy=unknown_strat"},
+		},
+		{
+			name: "invalid_mode",
+			args: []string{"live", "--mode=backtest"},
+		},
+		{
+			name: "negative_max_order",
+			args: []string{"live", "--max-order-krw=-1000"},
+		},
+		{
+			name: "negative_max_daily_loss",
+			args: []string{"live", "--max-daily-loss-krw=-1000"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if rc := run(tc.args); rc != 2 {
+				t.Fatalf("%s: got exit code %d, want 2", tc.name, rc)
+			}
+		})
+	}
+}
+
+func writeTestCourtReceipt(t *testing.T, dir, name string, v court.Verdict) string {
+	t.Helper()
+	raw, err := court.MarshalVerdictJSON(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestRunLiveVerifiedReceiptGateEndToEnd(t *testing.T) {
+	setMockLiveCreds(t)
+	h := newMockLiveHarness(t, 50_000_000)
+	dir := t.TempDir()
+
+	preregHash := strings.Repeat("a", 64)
+	allPassProps := [4]court.Proposition{
+		{Index: 1, Name: "P1", Passed: true, Summary: "ok"},
+		{Index: 2, Name: "P2", Passed: true, Summary: "ok"},
+		{Index: 3, Name: "P3", Passed: true, Summary: "ok"},
+		{Index: 4, Name: "P4", Passed: true, Summary: "ok"},
+	}
+
+	refutedPath := writeTestCourtReceipt(t, dir, "refuted.json", court.Verdict{
+		Status:            court.StatusRefuted,
+		StrategyName:      "kr_tender_exchange_v1",
+		HypothesisID:      "H_REFUTED",
+		PreregSHA256:      preregHash,
+		CumulativeTrialsM: 1,
+		Propositions:      allPassProps,
+		NetExcessTicks:    100_000_000,
+	})
+
+	failedPropProps := allPassProps
+	failedPropProps[2].Passed = false
+	failedPropPath := writeTestCourtReceipt(t, dir, "failed_prop.json", court.Verdict{
+		Status:            court.StatusProvenValid,
+		StrategyName:      "kr_tender_exchange_v1",
+		HypothesisID:      "H_FORGED_PROP",
+		PreregSHA256:      preregHash,
+		CumulativeTrialsM: 1,
+		Propositions:      failedPropProps,
+		NetExcessTicks:    100_000_000,
+	})
+
+	wrongStratPath := writeTestCourtReceipt(t, dir, "rights_proven.json", court.Verdict{
+		Status:            court.StatusProvenValid,
+		StrategyName:      "kr_rights_exrights_v1",
+		HypothesisID:      "H_RIGHTS",
+		PreregSHA256:      preregHash,
+		CumulativeTrialsM: 1,
+		Propositions:      allPassProps,
+		NetExcessTicks:    250_000_000,
+	})
+
+	devPath := filepath.Join(dir, "dev_stream.jsonl")
+	holdPath := filepath.Join(dir, "hold_stream.jsonl")
+	preregPath := filepath.Join(dir, "prereg.md")
+	trialLogPath := filepath.Join(dir, "trials.jsonl")
+	genuineReceiptPath := filepath.Join(dir, "proven_tender.json")
+	if err := os.WriteFile(preregPath, []byte("# Frozen Tender Live Gate Preregistration\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteStreamJSONL(devPath, buildCLITenderRecords(2024, 5)); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteStreamJSONL(holdPath, buildCLITenderRecords(2025, 3)); err != nil {
+		t.Fatal(err)
+	}
+	if rc := run([]string{
+		"court",
+		"--strategy=tender",
+		"--hypothesis=H_LIVE_GATE_TENDER",
+		"--prereg=" + preregPath,
+		"--stream=" + devPath,
+		"--holdout-stream=" + holdPath,
+		"--unlock-holdout",
+		"--trial-log=" + trialLogPath,
+		"--receipt-out=" + genuineReceiptPath,
+	}); rc != 0 {
+		t.Fatalf("expected court to produce PROVEN_VALID receipt, got exit %d", rc)
+	}
+
+	rejectCases := []struct {
+		name    string
+		receipt string
+	}{
+		{name: "dev_null", receipt: os.DevNull},
+		{name: "refuted_verdict", receipt: refutedPath},
+		{name: "failed_proposition", receipt: failedPropPath},
+		{name: "wrong_strategy", receipt: wrongStratPath},
+	}
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rc := run([]string{
+				"live",
+				"--mode=live",
+				"--confirm-live",
+				"--max-order-krw=5000000",
+				"--max-daily-loss-krw=500000",
+				"--strategy=tender",
+				"--proven-receipt=" + tc.receipt,
+				"--wal=" + filepath.Join(dir, tc.name+".wal.jsonl"),
+				"--ledger-state=" + filepath.Join(dir, tc.name+".ledger.json"),
+				"--cache-dir=" + filepath.Join(dir, tc.name+"_docs"),
+				"--kis-base-url=" + h.srv.URL,
+				"--dart-base-url=" + h.srv.URL,
+				"--bootstrap-from-broker",
+				"--once",
+			})
+			if rc != 2 {
+				t.Fatalf("%s: expected exit code 2, got %d", tc.name, rc)
+			}
+		})
+	}
+
+	liveLedgerPath := filepath.Join(dir, "live_ok.ledger.json")
+	liveWALPath := filepath.Join(dir, "live_ok.wal.jsonl")
+	rc := run([]string{
+		"live",
+		"--mode=live",
+		"--confirm-live",
+		"--max-order-krw=15000000",
+		"--max-daily-loss-krw=1000000",
+		"--strategy=tender",
+		"--proven-receipt=" + genuineReceiptPath,
+		"--wal=" + liveWALPath,
+		"--ledger-state=" + liveLedgerPath,
+		"--cache-dir=" + filepath.Join(dir, "live_docs"),
+		"--kis-base-url=" + h.srv.URL,
+		"--dart-base-url=" + h.srv.URL,
+		"--bootstrap-from-broker",
+		"--once",
+	})
+	if rc != 0 {
+		t.Fatalf("expected ModeLive with genuine PROVEN_VALID receipt to exit 0, got %d", rc)
+	}
+	h.mu.Lock()
+	sawLiveTrID := false
+	for _, tr := range h.balanceTrID {
+		if tr == "TTTC8434R" {
+			sawLiveTrID = true
+		}
+	}
+	h.mu.Unlock()
+	if !sawLiveTrID {
+		t.Fatalf("expected live KIS balance tr_id TTTC8434R, got %v", h.balanceTrID)
+	}
+}
+
+func TestRunLivePersistedLedgerBootstrapDriftAndHaltReset(t *testing.T) {
+	setMockLiveCreds(t)
+	h := newMockLiveHarness(t, 50_000_000)
+	dir := t.TempDir()
+	walPath := filepath.Join(dir, "orders.wal.jsonl")
+	ledgerPath := filepath.Join(dir, "ledger_snapshot.json")
+	cacheDir := filepath.Join(dir, "dart_docs")
+
+	baseArgs := func(extra ...string) []string {
+		out := []string{
+			"live",
+			"--mode=paper",
+			"--strategy=tender",
+			"--wal=" + walPath,
+			"--ledger-state=" + ledgerPath,
+			"--cache-dir=" + cacheDir,
+			"--kis-base-url=" + h.srv.URL,
+			"--dart-base-url=" + h.srv.URL,
+			"--once",
+		}
+		return append(out, extra...)
+	}
+
+	if rc := run(baseArgs()); rc != 1 {
+		t.Fatalf("expected missing --ledger-state without --bootstrap-from-broker to exit 1, got %d", rc)
+	}
+
+	if rc := run(baseArgs("--bootstrap-from-broker")); rc != 0 {
+		t.Fatalf("expected initial --bootstrap-from-broker to exit 0, got %d", rc)
+	}
+	info, err := os.Stat(ledgerPath)
+	if err != nil {
+		t.Fatalf("expected --ledger-state snapshot file to exist: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 permissions on --ledger-state, got %04o", info.Mode().Perm())
+	}
+
+	if rc := run(baseArgs("--bootstrap-from-broker")); rc != 2 {
+		t.Fatalf("expected second --bootstrap-from-broker when snapshot exists to exit 2, got %d", rc)
+	}
+
+	if rc := run(baseArgs()); rc != 0 {
+		t.Fatalf("expected normal reconciliation run against matching snapshot to exit 0, got %d", rc)
+	}
+
+	h.mu.Lock()
+	h.cashKRW = 48_000_000
+	h.mu.Unlock()
+	if rc := run(baseArgs()); rc != 1 {
+		t.Fatalf("expected drifted --ledger-state vs broker to fail Reconcile with exit 1, got %d", rc)
+	}
+
+	h.mu.Lock()
+	h.cashKRW = 50_000_000
+	h.mu.Unlock()
+	if rc := run(baseArgs()); rc != 1 {
+		t.Fatalf("expected halted WAL to stay halted across Reconcile without --reset-halt (exit 1), got %d", rc)
+	}
+
+	if rc := run(baseArgs("--reset-halt")); rc != 0 {
+		t.Fatalf("expected explicit --reset-halt after passing Reconcile to clear halt and exit 0, got %d", rc)
+	}
+
+	if rc := run(baseArgs()); rc != 0 {
+		t.Fatalf("expected subsequent run after persisted OPERATOR_RESET to exit 0, got %d", rc)
+	}
+}
+
+func TestRunLivePaperOnceIntradayTenderDispatchCycle(t *testing.T) {
+	setMockLiveCreds(t)
+	h := newMockLiveHarness(t, 50_000_000)
+	dir := t.TempDir()
+	walPath := filepath.Join(dir, "orders.wal.jsonl")
+	ledgerPath := filepath.Join(dir, "ledger_snapshot.json")
+	cacheDir := filepath.Join(dir, "dart_docs")
+
+	todayDate := timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))
+	todayCompact := todayDate.Compact()
+	endDate := instrument.AddKRXTradingDays(todayDate, 10)
+
+	unlistedRcept := todayCompact + "000001"
+	tenderRcept := todayCompact + "000002"
+	tenderXML := fmt.Sprintf("<DOCUMENT><P>현금 공개매수가격 66,000원 공개매수예정수량 100,000주 응모주식수 전부를 매수 공개매수기간 %s ~ %s</P></DOCUMENT>",
+		todayDate.ISO(), endDate.ISO())
+
+	h.mu.Lock()
+	h.spotKRW["005930"] = 60_000
+	h.dartItems = []opendart.ListItem{
+		{
+			CorpCls:   "E",
+			CorpName:  "비상장법인",
+			CorpCode:  "00987654",
+			StockCode: "   ",
+			ReportNm:  "공개매수신고서",
+			RceptNo:   unlistedRcept,
+			RceptDt:   todayCompact,
+		},
+		{
+			CorpCls:   "Y",
+			CorpName:  "삼성전자",
+			CorpCode:  "00126380",
+			StockCode: "005930",
+			ReportNm:  "공개매수신고서",
+			RceptNo:   tenderRcept,
+			RceptDt:   todayCompact,
+		},
+	}
+	h.zipByRcept[tenderRcept] = makeMockZipXML(t, tenderXML)
+	h.mu.Unlock()
+
+	rc := run([]string{
+		"live",
+		"--mode=paper",
+		"--strategy=tender",
+		"--wal=" + walPath,
+		"--ledger-state=" + ledgerPath,
+		"--cache-dir=" + cacheDir,
+		"--kis-base-url=" + h.srv.URL,
+		"--dart-base-url=" + h.srv.URL,
+		"--bootstrap-from-broker",
+		"--once",
+	})
+	if rc != 0 {
+		t.Fatalf("expected full paper --once intraday tender cycle to exit 0, got %d", rc)
+	}
+
+	h.mu.Lock()
+	zipReqs := append([]string(nil), h.zipRequests...)
+	priceReqs := append([]string(nil), h.priceReqs...)
+	orders := append([]capturedKISOrder(nil), h.orders...)
+	h.mu.Unlock()
+
+	if len(zipReqs) != 1 || zipReqs[0] != tenderRcept {
+		t.Fatalf("expected only listed tender ZIP %s to be fetched (unlisted skipped), got %v", tenderRcept, zipReqs)
+	}
+	for _, sym := range priceReqs {
+		if strings.TrimSpace(sym) == "" {
+			t.Fatalf("unlisted blank stock_code triggered KIS price query: %v", priceReqs)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(cacheDir, tenderRcept+".zip")); err != nil {
+		t.Fatalf("expected cached OpenDART ZIP in --cache-dir: %v", err)
+	}
+	if len(orders) != 1 {
+		t.Fatalf("expected 1 dispatched KIS order, got %d: %+v", len(orders), orders)
+	}
+	if orders[0].TrID != "VTTC0802U" ||
+		orders[0].Payload["PDNO"] != "005930" ||
+		orders[0].Payload["ORD_DVSN"] != "01" ||
+		orders[0].Payload["ORD_QTY"] != "165" ||
+		orders[0].Payload["ORD_UNPR"] != "0" {
+		t.Fatalf("unexpected KIS order payload: %+v", orders[0])
+	}
+
+	walCheck, err := execution.OpenWAL(walPath)
+	if err != nil {
+		t.Fatalf("reopen WAL failed: %v", err)
+	}
+	walRecs := walCheck.Records()
+	_ = walCheck.Close()
+	if len(walRecs) != 2 || walRecs[0].Kind != "PRE_SUBMIT" || walRecs[1].Kind != "REPORT" || walRecs[1].State != execution.StateAcked || walRecs[1].BrokerOrderID != "0000001" {
+		t.Fatalf("unexpected WAL records: %+v", walRecs)
+	}
+
+	loadedLed, loadedState, err := loadLiveSnapshot(ledgerPath)
+	if err != nil {
+		t.Fatalf("loadLiveSnapshot failed: %v", err)
+	}
+	wantCash, _ := fixed.CashFromInt(50_000_000)
+	if loadedLed.Cash.Ticks() != wantCash.Ticks() {
+		t.Fatalf("unexpected persisted cash ticks: got %d want %d", loadedLed.Cash.Ticks(), wantCash.Ticks())
+	}
+	if !loadedState.seenRcept[tenderRcept] {
+		t.Fatalf("expected persisted seenRcept to contain %s, got %+v", tenderRcept, loadedState.seenRcept)
+	}
+	if loadedState.targetExit["005930"].IsZero() || loadedState.pendingRcept["005930"] != tenderRcept {
+		t.Fatalf("expected persisted targetExit and pendingRcept for 005930, got exit=%v pending=%v", loadedState.targetExit, loadedState.pendingRcept)
+	}
+}
+
+type syncFillPort struct {
+	mu        sync.Mutex
+	mode      execution.Mode
+	cash      fixed.Cash
+	positions map[string]fixed.Qty
+	spotBySym map[string]fixed.Price
+	orders    []execution.OrderRequest
+}
+
+func (p *syncFillPort) Mode() execution.Mode { return p.mode }
+
+func (p *syncFillPort) FetchSymbolMeta(_ context.Context, symbol string) (kis.SymbolMeta, error) {
+	return kis.SymbolMeta{Symbol: symbol, Market: instrument.MarketKRXKOSPI, StatusCode: "51"}, nil
+}
+
+func (p *syncFillPort) FetchCurrentPrice(_ context.Context, symbol string) (fixed.Price, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.spotBySym[symbol], nil
+}
+
+func (p *syncFillPort) SubmitOrder(_ context.Context, req execution.OrderRequest) (execution.OrderReport, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.orders = append(p.orders, req)
+	fillPx := p.spotBySym[req.Symbol]
+	notional, err := fixed.CalcNotional(fillPx, req.Qty)
+	if err != nil {
+		return execution.OrderReport{}, err
+	}
+	if req.Side == ledger.SideBuy {
+		p.cash = fixed.NewCash(p.cash.Ticks() - notional.Ticks())
+		nq, qErr := fixed.NewQty(p.positions[req.Symbol].Ticks() + req.Qty.Ticks())
+		if qErr != nil {
+			return execution.OrderReport{}, qErr
+		}
+		p.positions[req.Symbol] = nq
+	} else {
+		p.cash = fixed.NewCash(p.cash.Ticks() + notional.Ticks())
+		rem := p.positions[req.Symbol].Ticks() - req.Qty.Ticks()
+		if rem <= 0 {
+			delete(p.positions, req.Symbol)
+		} else {
+			nq, qErr := fixed.NewQty(rem)
+			if qErr != nil {
+				return execution.OrderReport{}, qErr
+			}
+			p.positions[req.Symbol] = nq
+		}
+	}
+	return execution.OrderReport{
+		ClientOrderID: req.ClientOrderID,
+		BrokerOrgNo:   "91252",
+		BrokerOrderID: fmt.Sprintf("FILL-%d", len(p.orders)),
+		State:         execution.StateFilled,
+		FilledQty:     req.Qty,
+		AvgFillPrice:  fillPx,
+	}, nil
+}
+
+func (p *syncFillPort) CancelOrder(_ context.Context, req execution.CancelRequest) (execution.OrderReport, error) {
+	return execution.OrderReport{ClientOrderID: req.ClientOrderID, State: execution.StateCanceled}, nil
+}
+
+func (p *syncFillPort) QueryOrder(_ context.Context, _, _, _ string, _ timeline.Date) (execution.OrderReport, error) {
+	return execution.OrderReport{}, execution.ErrOrderNotFound
+}
+
+func (p *syncFillPort) FetchAccountState(_ context.Context) (execution.AccountState, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pos := make(map[string]fixed.Qty, len(p.positions))
+	for k, v := range p.positions {
+		pos[k] = v
+	}
+	return execution.AccountState{
+		Cash:          p.cash,
+		SettledT2Cash: p.cash,
+		Positions:     pos,
+	}, nil
+}
+
+func TestLiveRunnerFillPersistenceRolloverExitAndDailyLossHalt(t *testing.T) {
+	dir := t.TempDir()
+	walPath := filepath.Join(dir, "fill.wal.jsonl")
+	ledgerPath := filepath.Join(dir, "fill.ledger.json")
+	cacheDir := filepath.Join(dir, "dart_docs")
+
+	day1 := timeline.MakeDate(2026, time.May, 6)
+	day2 := instrument.AddKRXTradingDays(day1, 1)
+	endDt := instrument.AddKRXTradingDays(day1, 10)
+
+	rceptEntry := day1.Compact() + "000001"
+	rceptCancel := day2.Compact() + "000001"
+	rceptBlocked := day2.Compact() + "000002"
+
+	var mu sync.Mutex
+	curItems := []opendart.ListItem{
+		{
+			CorpCls:   "",
+			CorpName:  "삼성전자",
+			CorpCode:  "00126380",
+			StockCode: "005930",
+			ReportNm:  "공개매수신고서",
+			RceptNo:   rceptEntry,
+			RceptDt:   day1.Compact(),
+		},
+	}
+	zips := map[string][]byte{
+		rceptEntry: makeMockZipXML(t, fmt.Sprintf("<DOCUMENT><P>현금 공개매수가격 66,000원 공개매수예정수량 100,000주 응모주식수 전부를 매수 공개매수기간 %s ~ %s</P></DOCUMENT>",
+			day1.ISO(), endDt.ISO())),
+		rceptCancel: makeMockZipXML(t, fmt.Sprintf("<DOCUMENT><P>공개매수를 철회합니다. 최초 접수번호 %s</P></DOCUMENT>", rceptEntry)),
+		rceptBlocked: makeMockZipXML(t, fmt.Sprintf("<DOCUMENT><P>현금 공개매수가격 66,000원 공개매수예정수량 100,000주 응모주식수 전부를 매수 공개매수기간 %s ~ %s</P></DOCUMENT>",
+			day2.ISO(), endDt.ISO())),
+	}
+
+	dartSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/list.json":
+			mu.Lock()
+			list := append([]opendart.ListItem(nil), curItems...)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(opendart.ListResp{
+				Status: "000", PageNo: 1, PageCount: 100, TotalCount: len(list), TotalPage: 1, List: list,
+			})
+		case "/api/document.xml":
+			rc := r.URL.Query().Get("rcept_no")
+			mu.Lock()
+			zb, ok := zips[rc]
+			mu.Unlock()
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(zb)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer dartSrv.Close()
+
+	initCash, _ := fixed.CashFromInt(50_000_000)
+	px60k, _ := fixed.PriceFromInt(60_000)
+	px54k, _ := fixed.PriceFromInt(54_000)
+	port := &syncFillPort{
+		mode:      execution.ModePaper,
+		cash:      initCash,
+		positions: make(map[string]fixed.Qty),
+		spotBySym: map[string]fixed.Price{
+			"005930": px60k,
+			"000660": px60k,
+		},
+	}
+
+	maxLoss, _ := fixed.NotionalFromInt(500_000)
+	flags := execution.LiveSafetyFlags{
+		Mode:            execution.ModePaper,
+		MaxDailyLossKRW: maxLoss,
+		StrategyName:    "kr_tender_exchange_v1",
+	}
+	wal, err := execution.OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = wal.Close() }()
+	guard, err := execution.NewGuardedExecutor(port, flags, wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	led, err := bootstrapLedgerFromBroker(context.Background(), port, port, day1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := newLiveRuntimeState()
+	st.currentKSTDay = day1.Compact()
+	if err := saveLiveSnapshot(ledgerPath, led, st); err != nil {
+		t.Fatal(err)
+	}
+
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	runner := &liveRunner{
+		guard:           guard,
+		wal:             wal,
+		dart:            opendart.New("test-key", dartSrv.URL),
+		quotes:          port,
+		parser:          tender.Parser{},
+		strategyName:    "kr_tender_exchange_v1",
+		detailTypes:     []string{"D004"},
+		cacheDir:        cacheDir,
+		ledgerStatePath: ledgerPath,
+		led:             led,
+		state:           st,
+		logger:          logger,
+	}
+
+	day1Time := time.UnixMicro(int64(day1.KSTMarketOpenMicros()) + 3600*1_000_000)
+	if err := runner.pollOnce(context.Background(), day1Time); err != nil {
+		t.Fatalf("day1 pollOnce failed: %v", err)
+	}
+	if len(port.orders) != 1 || port.orders[0].Side != ledger.SideBuy || port.orders[0].Qty.WholeInt() != 165 {
+		t.Fatalf("expected 165-share buy fill on day1, got %+v", port.orders)
+	}
+
+	reloadedLed, reloadedSt, err := loadLiveSnapshot(ledgerPath)
+	if err != nil {
+		t.Fatalf("loadLiveSnapshot after day1 fill failed: %v", err)
+	}
+	if err := reloadedLed.VerifyConservation(map[string]fixed.Price{"005930": px60k}); err != nil {
+		t.Fatalf("reloaded ledger violated 0-tick conservation: %v", err)
+	}
+	if err := guard.Reconcile(context.Background(), reloadedLed, 0); err != nil {
+		t.Fatalf("reconcile after reload failed: %v", err)
+	}
+
+	runner.led = reloadedLed
+	runner.state = reloadedSt
+	if err := runner.pollOnce(context.Background(), day1Time.Add(time.Minute)); err != nil {
+		t.Fatalf("day1 restart pollOnce failed: %v", err)
+	}
+	if len(port.orders) != 1 {
+		t.Fatalf("expected persisted seenRcept to prevent double-entry on restart, got %d orders", len(port.orders))
+	}
+
+	port.mu.Lock()
+	port.spotBySym["005930"] = px54k
+	port.mu.Unlock()
+	mu.Lock()
+	curItems = []opendart.ListItem{
+		{
+			CorpCls:   "Y",
+			CorpName:  "삼성전자",
+			CorpCode:  "00126380",
+			StockCode: "005930",
+			ReportNm:  "공개매수철회신고서",
+			RceptNo:   rceptCancel,
+			RceptDt:   day2.Compact(),
+		},
+		{
+			CorpCls:   "Y",
+			CorpName:  "SK하이닉스",
+			CorpCode:  "00164779",
+			StockCode: "000660",
+			ReportNm:  "공개매수신고서",
+			RceptNo:   rceptBlocked,
+			RceptDt:   day2.Compact(),
+		},
+	}
+	mu.Unlock()
+
+	day2Time := time.UnixMicro(int64(day2.KSTMarketOpenMicros()) + 3600*1_000_000)
+	if err := runner.pollOnce(context.Background(), day2Time); err == nil {
+		t.Fatal("expected day2 pollOnce to return error after daily-loss kill-switch halts non-reduce-only entries")
+	}
+	if !guard.IsHalted() {
+		t.Fatal("expected 990,000 KRW realized loss >= 500,000 KRW cap to latch guard.IsHalted()")
+	}
+	if len(port.orders) != 2 || port.orders[1].Side != ledger.SideSell || !port.orders[1].ReduceOnly || port.orders[1].Symbol != "005930" {
+		t.Fatalf("expected only ReduceOnly cancel-exit sell on 005930 (and 000660 entry blocked by halt), got %+v", port.orders)
+	}
+	if len(runner.led.Pending) != 1 {
+		t.Fatalf("expected T+2 pending settlement after sell fill, got %+v", runner.led.Pending)
+	}
+
+	settleDay := instrument.AddKRXTradingDays(day2, 2)
+	mu.Lock()
+	curItems = nil
+	mu.Unlock()
+	settleTime := time.UnixMicro(int64(settleDay.KSTMarketOpenMicros()) + 3600*1_000_000)
+	if err := runner.pollOnce(context.Background(), settleTime); err != nil {
+		t.Fatalf("settleDay pollOnce failed: %v", err)
+	}
+	finalLed, _, err := loadLiveSnapshot(ledgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(finalLed.Pending) != 0 {
+		t.Fatalf("expected T+2 pending cash to settle on %s, got %+v", settleDay.ISO(), finalLed.Pending)
+	}
+	if err := finalLed.VerifyConservation(nil); err != nil {
+		t.Fatalf("final settled ledger violated 0-tick conservation: %v", err)
+	}
+}
+
+func TestLiveRunnerRightsStrategyAnd50PagePaginationCap(t *testing.T) {
+	dir := t.TempDir()
+	walPath := filepath.Join(dir, "rights.wal.jsonl")
+	ledgerPath := filepath.Join(dir, "rights.ledger.json")
+	cacheDir := filepath.Join(dir, "dart_docs")
+
+	exRightsDay := timeline.MakeDate(2026, time.May, 6)
+	recordDate := instrument.AddKRXTradingDays(exRightsDay, 1)
+	rightsRcept := exRightsDay.Compact() + "000010"
+	rightsXML := fmt.Sprintf("<DOCUMENT><P>신주의 종류와 수 보통주식 1,000,000주 증자방식 주주배정 후 실권주 일반공모 확정발행가액 8,000원 신주배정기준일 %s 1주당 신주배정주식수 0.25</P></DOCUMENT>",
+		recordDate.ISO())
+
+	var pagesFetched atomic.Int64
+	dartSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/list.json":
+			pageNo := r.URL.Query().Get("page_no")
+			pagesFetched.Add(1)
+			var list []opendart.ListItem
+			if pageNo == "1" {
+				list = []opendart.ListItem{
+					{
+						CorpCls:   "K",
+						CorpName:  "에코프로비엠",
+						CorpCode:  "01133217",
+						StockCode: "247540",
+						ReportNm:  "주요사항보고서(유상증자결정)",
+						RceptNo:   rightsRcept,
+						RceptDt:   exRightsDay.Compact(),
+					},
+				}
+			} else {
+				list = []opendart.ListItem{
+					{
+						CorpCls:   "E",
+						CorpName:  "비상장더미",
+						CorpCode:  "00999999",
+						StockCode: "",
+						ReportNm:  "기타공시",
+						RceptNo:   fmt.Sprintf("%s99%04s", exRightsDay.Compact(), pageNo),
+						RceptDt:   exRightsDay.Compact(),
+					},
+				}
+			}
+			_ = json.NewEncoder(w).Encode(opendart.ListResp{
+				Status:     "000",
+				PageNo:     1,
+				PageCount:  100,
+				TotalCount: 8000,
+				TotalPage:  80,
+				List:       list,
+			})
+		case "/api/document.xml":
+			if r.URL.Query().Get("rcept_no") != rightsRcept {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(makeMockZipXML(t, rightsXML))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer dartSrv.Close()
+
+	initCash, _ := fixed.CashFromInt(25_000_000)
+	px100k, _ := fixed.PriceFromInt(100_000)
+	port := &syncFillPort{
+		mode:      execution.ModePaper,
+		cash:      initCash,
+		positions: make(map[string]fixed.Qty),
+		spotBySym: map[string]fixed.Price{"247540": px100k},
+	}
+	stratName, activeParser, err := resolveLiveStrategy("rights")
+	if err != nil {
+		t.Fatal(err)
+	}
+	maxOrd, _ := fixed.NotionalFromInt(2_000_000)
+	flags := execution.LiveSafetyFlags{
+		Mode:         execution.ModePaper,
+		MaxOrderKRW:  maxOrd,
+		StrategyName: stratName,
+	}
+	wal, err := execution.OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = wal.Close() }()
+	guard, err := execution.NewGuardedExecutor(port, flags, wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	led, err := bootstrapLedgerFromBroker(context.Background(), port, port, exRightsDay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := newLiveRuntimeState()
+	st.currentKSTDay = exRightsDay.Compact()
+	if err := saveLiveSnapshot(ledgerPath, led, st); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &liveRunner{
+		guard:           guard,
+		wal:             wal,
+		dart:            opendart.New("test-key", dartSrv.URL),
+		quotes:          port,
+		parser:          activeParser,
+		strategyName:    stratName,
+		maxOrderKRW:     maxOrd,
+		detailTypes:     []string{"B001"},
+		cacheDir:        cacheDir,
+		ledgerStatePath: ledgerPath,
+		led:             led,
+		state:           st,
+		logger:          slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	}
+	now := time.UnixMicro(int64(exRightsDay.KSTMarketOpenMicros()) + 3600*1_000_000)
+	if err := runner.pollOnce(context.Background(), now); err != nil {
+		t.Fatalf("rights pollOnce failed: %v", err)
+	}
+	if gotPages := pagesFetched.Load(); gotPages != 50 {
+		t.Fatalf("expected FetchListPage pagination capped at 50 pages (TotalPage=80), got %d", gotPages)
+	}
+	if len(port.orders) != 1 || port.orders[0].Symbol != "247540" || port.orders[0].Market != instrument.MarketKRXKOSDAQ || port.orders[0].Qty.WholeInt() != 20 {
+		t.Fatalf("expected 20-share KOSDAQ rights buy clamped to 2,000,000 KRW max-order-krw, got %+v", port.orders)
 	}
 }

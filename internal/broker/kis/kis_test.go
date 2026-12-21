@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,19 +43,21 @@ func TestKISDualRawAdjOHLCVDirectLiveTrIDAndGuardedPaperDispatch(t *testing.T) {
 			}
 		case "/uapi/domestic-stock/v1/trading/inquire-balance":
 			_, _ = w.Write([]byte(`{"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"10000000"}]}`))
+		case "/uapi/domestic-stock/v1/trading/inquire-daily-ccld":
+			_, _ = w.Write([]byte(`{"rt_cd":"0","output1":[]}`))
 		case "/uapi/domestic-stock/v1/trading/order-cash":
 			mu.Lock()
 			seenOrderTrIDs = append(seenOrderTrIDs, r.Header.Get("tr_id"))
 			mu.Unlock()
-			_, _ = w.Write([]byte(`{"rt_cd":"0","output":{"ODNO":"00012345"}}`))
+			_, _ = w.Write([]byte(`{"rt_cd":"0","output":{"KRX_FWDG_ORD_ORGNO":"91252","ODNO":"00012345"}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer srv.Close()
 
-	if err := (execution.LiveSafetyFlags{Mode: execution.ModeLive}).Validate(); !errors.Is(err, execution.ErrLiveDisabled) {
-		t.Fatalf("expected ModeLive Validate to return ErrLiveDisabled, got %v", err)
+	if err := (execution.LiveSafetyFlags{Mode: execution.ModeLive}).Validate(); !errors.Is(err, execution.ErrUnsafeLiveFlags) {
+		t.Fatalf("expected bare ModeLive Validate to return ErrUnsafeLiveFlags, got %v", err)
 	}
 
 	liveClient, err := NewClient(Config{
@@ -82,7 +86,7 @@ func TestKISDualRawAdjOHLCVDirectLiveTrIDAndGuardedPaperDispatch(t *testing.T) {
 
 	p, _ := fixed.PriceFromInt(30_200)
 	q, _ := fixed.QtyFromInt(10)
-	directRep, err := liveClient.SubmitOrder(execution.OrderRequest{
+	directRep, err := liveClient.SubmitOrder(context.Background(), execution.OrderRequest{
 		ClientOrderID: "kis-live-direct-1",
 		Symbol:        "000880",
 		Market:        instrument.MarketKRXKOSPI,
@@ -92,21 +96,22 @@ func TestKISDualRawAdjOHLCVDirectLiveTrIDAndGuardedPaperDispatch(t *testing.T) {
 		Qty:           q,
 		ExpectedPrice: p,
 	})
-	if err != nil || directRep.BrokerOrderID != "00012345" {
+	if err != nil || directRep.BrokerOrderID != "00012345" || directRep.BrokerOrgNo != "91252" || directRep.State != execution.StateAcked {
 		t.Fatalf("direct live SubmitOrder failed: %+v err=%v", directRep, err)
 	}
 
 	maxOrd, _ := fixed.NotionalFromInt(5_000_000)
 	maxLoss, _ := fixed.NotionalFromInt(500_000)
 	wal, _ := execution.OpenWAL(filepath.Join(t.TempDir(), "kis.wal.jsonl"))
+	defer func() { _ = wal.Close() }()
 	if _, err := execution.NewGuardedExecutor(liveClient, execution.LiveSafetyFlags{
-		Mode:                execution.ModeLive,
-		ConfirmLive:         true,
-		MaxOrderKRW:         maxOrd,
-		MaxDailyLossKRW:     maxLoss,
-		ProvenReceiptSHA256: "verified-receipt",
-	}, wal); !errors.Is(err, execution.ErrLiveDisabled) {
-		t.Fatalf("expected NewGuardedExecutor ModeLive to fail with ErrLiveDisabled, got %v", err)
+		Mode:            execution.ModeLive,
+		ConfirmLive:     true,
+		MaxOrderKRW:     maxOrd,
+		MaxDailyLossKRW: maxLoss,
+		StrategyName:    "kr_tender_exchange_v1",
+	}, wal); !errors.Is(err, execution.ErrUnsafeLiveFlags) {
+		t.Fatalf("expected NewGuardedExecutor ModeLive without verified receipt to fail with ErrUnsafeLiveFlags, got %v", err)
 	}
 
 	paperClient, err := NewClient(Config{
@@ -128,10 +133,10 @@ func TestKISDualRawAdjOHLCVDirectLiveTrIDAndGuardedPaperDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := guard.Reconcile(local, 0); err != nil {
+	if err := guard.Reconcile(context.Background(), local, 0); err != nil {
 		t.Fatalf("reconcile failed: %v", err)
 	}
-	rep, err := guard.Dispatch(execution.OrderRequest{
+	rep, err := guard.Dispatch(context.Background(), local, execution.OrderRequest{
 		ClientOrderID: "kis-paper-1",
 		Symbol:        "000880",
 		Market:        instrument.MarketKRXKOSPI,
@@ -141,7 +146,7 @@ func TestKISDualRawAdjOHLCVDirectLiveTrIDAndGuardedPaperDispatch(t *testing.T) {
 		Qty:           q,
 		ExpectedPrice: p,
 	})
-	if err != nil || rep.BrokerOrderID != "00012345" {
+	if err != nil || rep.BrokerOrderID != "00012345" || rep.BrokerOrgNo != "91252" {
 		t.Fatalf("paper dispatch failed: %+v err=%v", rep, err)
 	}
 
@@ -237,6 +242,12 @@ func TestTokenDiskCacheReusedAcrossClients(t *testing.T) {
 				return
 			}
 			_, _ = w.Write([]byte(`{"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"1000000"}]}`))
+		case "/uapi/domestic-stock/v1/trading/inquire-daily-ccld":
+			if r.Header.Get("authorization") != "Bearer tok-cached" || r.Header.Get("custtype") != "P" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"rt_cd":"0","output1":[]}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -256,14 +267,14 @@ func TestTokenDiskCacheReusedAcrossClients(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c1.FetchAccountState(); err != nil {
+	if _, err := c1.FetchAccountState(context.Background()); err != nil {
 		t.Fatalf("first client failed: %v", err)
 	}
 	c2, err := NewClient(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c2.FetchAccountState(); err != nil {
+	if _, err := c2.FetchAccountState(context.Background()); err != nil {
 		t.Fatalf("second client failed: %v", err)
 	}
 	if tokenHits != 1 {
@@ -288,6 +299,7 @@ func TestParseAPIErrorExtractsSafeCodeAndMessage(t *testing.T) {
 
 func TestReadOnlyRetriesOnEGW00201RateLimit(t *testing.T) {
 	chartHits := 0
+	priceHits := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/oauth2/tokenP":
@@ -300,6 +312,14 @@ func TestReadOnlyRetriesOnEGW00201RateLimit(t *testing.T) {
 				return
 			}
 			_, _ = w.Write([]byte(`{"rt_cd":"0","output2":[{"stck_bsop_date":"20241230","stck_oprc":"53300","stck_hgpr":"54000","stck_lwpr":"53000","stck_clpr":"53200","acml_vol":"12624702"}]}`))
+		case "/uapi/domestic-stock/v1/quotations/inquire-price":
+			priceHits++
+			if priceHits == 1 {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"rt_cd":"1","msg_cd":"EGW00201","msg1":"초당 거래건수를 초과하였습니다."}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"rt_cd":"0","output":{"stck_prpr":"53200"}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -328,6 +348,14 @@ func TestReadOnlyRetriesOnEGW00201RateLimit(t *testing.T) {
 	}
 	if chartHits != 3 {
 		t.Fatalf("expected 3 chart calls (raw + rate-limited adj + retried adj), got %d", chartHits)
+	}
+
+	px, err := c.FetchCurrentPrice(context.Background(), "005930")
+	if err != nil || px.Ticks() != 53_200*fixed.Scale {
+		t.Fatalf("expected HTTP 200 EGW00201 retry to succeed with 53200, got px=%d err=%v", px.Ticks(), err)
+	}
+	if priceHits != 2 {
+		t.Fatalf("expected 2 price calls after HTTP 200 EGW00201 retry, got %d", priceHits)
 	}
 }
 
@@ -590,5 +618,755 @@ func TestFetchSymbolMetaAndReadBounded(t *testing.T) {
 
 	if _, err := readBounded(bytes.NewReader(make([]byte, 65)), 64); !errors.Is(err, ErrResponseTooLarge) {
 		t.Fatalf("expected ErrResponseTooLarge from readBounded, got %v", err)
+	}
+}
+
+func TestSubmitOrderStrictValidationAndRejectionMapping(t *testing.T) {
+	var totalHits atomic.Int32
+	var orderHits atomic.Int32
+	var lastTrID string
+	var lastBody map[string]string
+	orderResp := `{"rt_cd":"0","output":{"KRX_FWDG_ORD_ORGNO":"91252","ODNO":"00055555"}}`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		totalHits.Add(1)
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			_, _ = w.Write([]byte(`{"access_token":"tok-sub","expires_in":3600}`))
+		case "/uapi/domestic-stock/v1/trading/order-cash":
+			orderHits.Add(1)
+			lastTrID = r.Header.Get("tr_id")
+			b, _ := io.ReadAll(r.Body)
+			lastBody = nil
+			_ = json.Unmarshal(b, &lastBody)
+			_, _ = w.Write([]byte(orderResp))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cachePath := filepath.Join(t.TempDir(), "sub_tok.json")
+	c, err := NewClient(Config{
+		Mode:           execution.ModeLive,
+		BaseURL:        srv.URL,
+		AppKey:         "k",
+		AppSecret:      "s",
+		AccountNo:      "12345678",
+		ProdCode:       "01",
+		TokenCachePath: cachePath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	qty10, _ := fixed.QtyFromInt(10)
+	fracQty, _ := fixed.NewQty(150_000_000)
+	px50050, _ := fixed.PriceFromInt(50_050)
+	px50100, _ := fixed.PriceFromInt(50_100)
+	dt2024 := timeline.MakeDate(2024, time.July, 10)
+
+	invalidReqs := []struct {
+		name string
+		req  execution.OrderRequest
+	}{
+		{
+			name: "zero_side",
+			req: execution.OrderRequest{
+				ClientOrderID: "inv-side-0",
+				Symbol:        "005930",
+				Market:        instrument.MarketKRXKOSPI,
+				Side:          0,
+				Type:          execution.OrderMarket,
+				TIF:           execution.TIFDay,
+				Qty:           qty10,
+			},
+		},
+		{
+			name: "unknown_side_99",
+			req: execution.OrderRequest{
+				ClientOrderID: "inv-side-99",
+				Symbol:        "005930",
+				Market:        instrument.MarketKRXKOSPI,
+				Side:          ledger.Side(99),
+				Type:          execution.OrderMarket,
+				TIF:           execution.TIFDay,
+				Qty:           qty10,
+			},
+		},
+		{
+			name: "zero_qty",
+			req: execution.OrderRequest{
+				ClientOrderID: "inv-qty-0",
+				Symbol:        "005930",
+				Market:        instrument.MarketKRXKOSPI,
+				Side:          ledger.SideBuy,
+				Type:          execution.OrderMarket,
+				TIF:           execution.TIFDay,
+			},
+		},
+		{
+			name: "fractional_qty",
+			req: execution.OrderRequest{
+				ClientOrderID: "inv-qty-frac",
+				Symbol:        "005930",
+				Market:        instrument.MarketKRXKOSPI,
+				Side:          ledger.SideBuy,
+				Type:          execution.OrderMarket,
+				TIF:           execution.TIFDay,
+				Qty:           fracQty,
+			},
+		},
+		{
+			name: "tif_gtc",
+			req: execution.OrderRequest{
+				ClientOrderID: "inv-tif-gtc",
+				Symbol:        "005930",
+				Market:        instrument.MarketKRXKOSPI,
+				Side:          ledger.SideBuy,
+				Type:          execution.OrderMarket,
+				TIF:           execution.TIFGTC,
+				Qty:           qty10,
+			},
+		},
+		{
+			name: "limit_zero_price",
+			req: execution.OrderRequest{
+				ClientOrderID: "inv-lim-0",
+				Symbol:        "005930",
+				Market:        instrument.MarketKRXKOSPI,
+				Side:          ledger.SideBuy,
+				Type:          execution.OrderLimit,
+				TIF:           execution.TIFDay,
+				Qty:           qty10,
+				Date:          dt2024,
+			},
+		},
+		{
+			name: "limit_off_krx_grid",
+			req: execution.OrderRequest{
+				ClientOrderID: "inv-lim-grid",
+				Symbol:        "005930",
+				Market:        instrument.MarketKRXKOSPI,
+				Side:          ledger.SideBuy,
+				Type:          execution.OrderLimit,
+				TIF:           execution.TIFDay,
+				Qty:           qty10,
+				LimitPrice:    px50050,
+				Date:          dt2024,
+			},
+		},
+		{
+			name: "market_with_limit_price",
+			req: execution.OrderRequest{
+				ClientOrderID: "inv-mkt-lim",
+				Symbol:        "005930",
+				Market:        instrument.MarketKRXKOSPI,
+				Side:          ledger.SideBuy,
+				Type:          execution.OrderMarket,
+				TIF:           execution.TIFDay,
+				Qty:           qty10,
+				LimitPrice:    px50100,
+			},
+		},
+		{
+			name: "us_market",
+			req: execution.OrderRequest{
+				ClientOrderID: "inv-us",
+				Symbol:        "005930",
+				Market:        instrument.MarketUS,
+				Side:          ledger.SideBuy,
+				Type:          execution.OrderMarket,
+				TIF:           execution.TIFDay,
+				Qty:           qty10,
+			},
+		},
+	}
+
+	for _, tc := range invalidReqs {
+		if _, err := c.SubmitOrder(context.Background(), tc.req); !errors.Is(err, execution.ErrInvalidOrder) {
+			t.Fatalf("%s: expected ErrInvalidOrder, got %v", tc.name, err)
+		}
+	}
+	if totalHits.Load() != 0 {
+		t.Fatalf("expected 0 HTTP requests for invalid orders (even before token mint), got %d", totalHits.Load())
+	}
+
+	rep, err := c.SubmitOrder(context.Background(), execution.OrderRequest{
+		ClientOrderID: "valid-sell-lim",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideSell,
+		Type:          execution.OrderLimit,
+		TIF:           execution.TIFDay,
+		Qty:           qty10,
+		LimitPrice:    px50100,
+		Date:          dt2024,
+	})
+	if err != nil {
+		t.Fatalf("valid limit sell failed: %v", err)
+	}
+	if lastTrID != "TTTC0801U" || lastBody["ORD_DVSN"] != "00" || lastBody["ORD_UNPR"] != "50100" || lastBody["ORD_QTY"] != "10" {
+		t.Fatalf("unexpected limit sell wire request: tr_id=%s body=%+v", lastTrID, lastBody)
+	}
+	if rep.State != execution.StateAcked || rep.BrokerOrgNo != "91252" || rep.BrokerOrderID != "00055555" {
+		t.Fatalf("unexpected limit sell report: %+v", rep)
+	}
+
+	orderResp = `{"rt_cd":"1","msg_cd":"APBK0918","msg1":"주문가능금액을 초과하였습니다."}`
+	rejRep, rejErr := c.SubmitOrder(context.Background(), execution.OrderRequest{
+		ClientOrderID: "biz-reject",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          execution.OrderMarket,
+		TIF:           execution.TIFDay,
+		Qty:           qty10,
+	})
+	if !errors.Is(rejErr, execution.ErrOrderRejected) || rejRep.State != execution.StateRejected || !strings.Contains(rejRep.RejectReason, "APBK0918") {
+		t.Fatalf("expected ErrOrderRejected with APBK0918 reason, got rep=%+v err=%v", rejRep, rejErr)
+	}
+
+	prevOrderHits := orderHits.Load()
+	orderResp = `{"rt_cd":"1","msg_cd":"EGW00123","msg1":"기간이 만료된 token 입니다."}`
+	_, expErr := c.SubmitOrder(context.Background(), execution.OrderRequest{
+		ClientOrderID: "tok-expired-submit",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          execution.OrderMarket,
+		TIF:           execution.TIFDay,
+		Qty:           qty10,
+	})
+	if expErr == nil || errors.Is(expErr, execution.ErrOrderRejected) {
+		t.Fatalf("expected expired-token SubmitOrder to return non-ErrOrderRejected auth error, got %v", expErr)
+	}
+	if orderHits.Load()-prevOrderHits != 1 {
+		t.Fatalf("SubmitOrder must never auto-retry order-cash, got %d hits", orderHits.Load()-prevOrderHits)
+	}
+	diskBytes, err := os.ReadFile(cachePath)
+	if err != nil || strings.TrimSpace(string(diskBytes)) != "{}" {
+		t.Fatalf("expected token cache evicted to {}, got %q err=%v", string(diskBytes), err)
+	}
+}
+
+func TestCancelOrderLivePaperAndGuardedDenied(t *testing.T) {
+	var totalHits atomic.Int32
+	var seenTrID string
+	var seenCust string
+	var seenBody map[string]string
+	cancelResp := `{"rt_cd":"0","output":{"KRX_FWDG_ORD_ORGNO":"91252","ODNO":"00099999"}}`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		totalHits.Add(1)
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			_, _ = w.Write([]byte(`{"access_token":"tok-cncl","expires_in":3600}`))
+		case "/uapi/domestic-stock/v1/trading/inquire-balance":
+			_, _ = w.Write([]byte(`{"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"10000000"}]}`))
+		case "/uapi/domestic-stock/v1/trading/inquire-daily-ccld":
+			_, _ = w.Write([]byte(`{"rt_cd":"0","output1":[]}`))
+		case "/uapi/domestic-stock/v1/trading/order-cash":
+			_, _ = w.Write([]byte(`{"rt_cd":"0","output":{"KRX_FWDG_ORD_ORGNO":"91252","ODNO":"00012345"}}`))
+		case "/uapi/domestic-stock/v1/trading/order-rvsecncl":
+			seenTrID = r.Header.Get("tr_id")
+			seenCust = r.Header.Get("custtype")
+			b, _ := io.ReadAll(r.Body)
+			seenBody = nil
+			_ = json.Unmarshal(b, &seenBody)
+			_, _ = w.Write([]byte(cancelResp))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	liveClient, err := NewClient(Config{
+		Mode:      execution.ModeLive,
+		BaseURL:   srv.URL,
+		AppKey:    "k",
+		AppSecret: "s",
+		AccountNo: "87654321",
+		ProdCode:  "01",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := liveClient.CancelOrder(context.Background(), execution.CancelRequest{BrokerOrderID: "00012345"}); !errors.Is(err, execution.ErrEmptyClientOrderID) {
+		t.Fatalf("expected ErrEmptyClientOrderID, got %v", err)
+	}
+	if _, err := liveClient.CancelOrder(context.Background(), execution.CancelRequest{ClientOrderID: "cid-1"}); !errors.Is(err, execution.ErrInvalidOrder) {
+		t.Fatalf("expected ErrInvalidOrder for missing BrokerOrderID, got %v", err)
+	}
+	if totalHits.Load() != 0 {
+		t.Fatalf("expected 0 HTTP hits on invalid CancelRequest, got %d", totalHits.Load())
+	}
+
+	cRep, err := liveClient.CancelOrder(context.Background(), execution.CancelRequest{
+		ClientOrderID: "cid-live-1",
+		BrokerOrgNo:   "91252",
+		BrokerOrderID: "00012345",
+		Symbol:        "005930",
+	})
+	if err != nil {
+		t.Fatalf("live CancelOrder failed: %v", err)
+	}
+	if seenTrID != "TTTC0803U" || seenCust != "P" {
+		t.Fatalf("expected tr_id=TTTC0803U custtype=P, got tr_id=%q custtype=%q", seenTrID, seenCust)
+	}
+	if seenBody["CANO"] != "87654321" || seenBody["ACNT_PRDT_CD"] != "01" ||
+		seenBody["KRX_FWDG_ORD_ORGNO"] != "91252" || seenBody["ORGN_ODNO"] != "00012345" ||
+		seenBody["ORD_DVSN"] != "00" || seenBody["RVSE_CNCL_DVSN_CD"] != "02" ||
+		seenBody["ORD_QTY"] != "0" || seenBody["ORD_UNPR"] != "0" || seenBody["QTY_ALL_ORD_YN"] != "Y" {
+		t.Fatalf("unexpected cancel body: %+v", seenBody)
+	}
+	if cRep.State != execution.StateCanceled || cRep.BrokerOrderID != "00012345" || cRep.BrokerOrgNo != "91252" {
+		t.Fatalf("unexpected live cancel report: %+v", cRep)
+	}
+
+	paperClient, err := NewClient(Config{
+		Mode:      execution.ModePaper,
+		BaseURL:   srv.URL,
+		AppKey:    "k",
+		AppSecret: "s",
+		AccountNo: "87654321",
+		ProdCode:  "01",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wal, err := execution.OpenWAL(filepath.Join(t.TempDir(), "cancel.wal.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = wal.Close() }()
+	maxOrd, _ := fixed.NotionalFromInt(10_000_000)
+	guard, err := execution.NewGuardedExecutor(paperClient, execution.LiveSafetyFlags{
+		Mode:        execution.ModePaper,
+		MaxOrderKRW: maxOrd,
+	}, wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initCash, _ := fixed.CashFromInt(10_000_000)
+	local := ledger.New(initCash, ledger.AccountingFIFO)
+	if err := guard.Reconcile(context.Background(), local, 0); err != nil {
+		t.Fatal(err)
+	}
+	px50k, _ := fixed.PriceFromInt(50_000)
+	qty5, _ := fixed.QtyFromInt(5)
+	if _, err := guard.Dispatch(context.Background(), local, execution.OrderRequest{
+		ClientOrderID: "paper-ord-1",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          execution.OrderLimit,
+		TIF:           execution.TIFDay,
+		Qty:           qty5,
+		LimitPrice:    px50k,
+		ExpectedPrice: px50k,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cancelResp = `{"rt_cd":"1","msg_cd":"APBK0952","msg1":"전량체결되어 취소불가"}`
+	deniedRep, deniedErr := guard.CancelOrder(context.Background(), "paper-ord-1")
+	if !errors.Is(deniedErr, execution.ErrCancelDenied) || deniedRep.State != execution.StateAcked || seenTrID != "VTTC0803U" {
+		t.Fatalf("expected VTTC0803U ErrCancelDenied reverting to StateAcked, got tr_id=%s rep=%+v err=%v", seenTrID, deniedRep, deniedErr)
+	}
+
+	cancelResp = `{"rt_cd":"0","output":{"KRX_FWDG_ORD_ORGNO":"91252","ODNO":"00099998"}}`
+	okRep, okErr := guard.CancelOrder(context.Background(), "paper-ord-1")
+	if okErr != nil || okRep.State != execution.StateCanceled {
+		t.Fatalf("expected paper CancelOrder success -> StateCanceled, got rep=%+v err=%v", okRep, okErr)
+	}
+}
+
+func TestQueryOrderPaginatedStatesAndResolveUnknown(t *testing.T) {
+	ccldHits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			_, _ = w.Write([]byte(`{"access_token":"tok-qry","expires_in":3600}`))
+		case "/uapi/domestic-stock/v1/trading/inquire-daily-ccld":
+			ccldHits++
+			if r.Header.Get("tr_id") != "TTTC8001R" {
+				t.Errorf("expected TTTC8001R, got %q", r.Header.Get("tr_id"))
+			}
+			if r.URL.Query().Get("CCLD_DVSN") != "00" || r.URL.Query().Get("INQR_STRT_DT") != "20240710" || r.URL.Query().Get("INQR_END_DT") != "20240710" {
+				t.Errorf("unexpected query params: %s", r.URL.RawQuery)
+			}
+			if r.Header.Get("tr_cont") == "" {
+				w.Header().Set("tr_cont", "M")
+				_, _ = w.Write([]byte(`{
+					"rt_cd":"0",
+					"ctx_area_fk100":"FK-P2",
+					"ctx_area_nk100":"NK-P2",
+					"output1":[
+						{"ord_gno_brno":"91252","odno":"00010001","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"10","tot_ccld_qty":"0","rmn_qty":"10","cncl_yn":"N","avg_prvs":"0"},
+						{"ord_gno_brno":"91252","odno":"00010002","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"10","tot_ccld_qty":"4","rmn_qty":"6","cncl_yn":"N","avg_prvs":"60100"}
+					]
+				}`))
+				return
+			}
+			if r.Header.Get("tr_cont") != "N" || r.URL.Query().Get("CTX_AREA_FK100") != "FK-P2" || r.URL.Query().Get("CTX_AREA_NK100") != "NK-P2" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("tr_cont", "D")
+			_, _ = w.Write([]byte(`{
+				"rt_cd":"0",
+				"ctx_area_fk100":"",
+				"ctx_area_nk100":"",
+				"output1":[
+					{"ord_gno_brno":"91252","odno":"00010003","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"10","tot_ccld_qty":"10","rmn_qty":"0","cncl_yn":"N","avg_prvs":"60250.5000"},
+					{"ord_gno_brno":"91252","odno":"00010004","pdno":"005930","sll_buy_dvsn_cd":"01","ord_qty":"10","tot_ccld_qty":"3","rmn_qty":"0","cncl_yn":"Y","avg_prvs":"61000"},
+					{"ord_gno_brno":"91252","odno":"00010005","pdno":"005930","sll_buy_dvsn_cd":"01","ord_qty":"10","tot_ccld_qty":"0","rmn_qty":"0","cncl_yn":"N","avg_prvs":""}
+				]
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(Config{
+		Mode:      execution.ModeLive,
+		BaseURL:   srv.URL,
+		AppKey:    "k",
+		AppSecret: "s",
+		AccountNo: "12345678",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dt := timeline.MakeDate(2024, time.July, 10)
+
+	repAck, err := c.QueryOrder(context.Background(), "cid-1", "91252", "00010001", dt)
+	if err != nil || repAck.State != execution.StateAcked || repAck.FilledQty.Ticks() != 0 {
+		t.Fatalf("expected StateAcked, got %+v err=%v", repAck, err)
+	}
+	if ccldHits != 2 {
+		t.Fatalf("expected 2 paginated ccld calls, got %d", ccldHits)
+	}
+
+	repPart, err := c.QueryOrder(context.Background(), "cid-2", "91252", "00010002", dt)
+	if err != nil || repPart.State != execution.StatePartiallyFilled || repPart.FilledQty.Ticks() != 4*fixed.Scale || repPart.AvgFillPrice.Ticks() != 60_100*fixed.Scale {
+		t.Fatalf("expected StatePartiallyFilled 4@60100, got %+v err=%v", repPart, err)
+	}
+
+	repFill, err := c.QueryOrder(context.Background(), "cid-3", "91252", "00010003", dt)
+	if err != nil || repFill.State != execution.StateFilled || repFill.FilledQty.Ticks() != 10*fixed.Scale || repFill.AvgFillPrice.Ticks() != 60_250_50000000 {
+		t.Fatalf("expected StateFilled 10@60250.5, got %+v err=%v", repFill, err)
+	}
+
+	repCncl1, err := c.QueryOrder(context.Background(), "cid-4", "91252", "00010004", dt)
+	if err != nil || repCncl1.State != execution.StateCanceled || repCncl1.FilledQty.Ticks() != 3*fixed.Scale {
+		t.Fatalf("expected StateCanceled with 3 partial fill, got %+v err=%v", repCncl1, err)
+	}
+
+	repCncl2, err := c.QueryOrder(context.Background(), "cid-5", "91252", "00010005", dt)
+	if err != nil || repCncl2.State != execution.StateCanceled || repCncl2.FilledQty.Ticks() != 0 {
+		t.Fatalf("expected StateCanceled when rmn_qty=0 & tot_ccld_qty<ord_qty, got %+v err=%v", repCncl2, err)
+	}
+
+	if _, err := c.QueryOrder(context.Background(), "cid-missing", "91252", "99999999", dt); !errors.Is(err, execution.ErrOrderNotFound) {
+		t.Fatalf("expected ErrOrderNotFound for absent ODNO, got %v", err)
+	}
+
+	walPath := filepath.Join(t.TempDir(), "resolve_unknown.wal.jsonl")
+	wSeed, err := execution.OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qty10, _ := fixed.QtyFromInt(10)
+	px60k, _ := fixed.PriceFromInt(60_000)
+	if err := wSeed.Append(execution.WALRecord{
+		Kind:               "PRE_SUBMIT",
+		ClientOrderID:      "cid-unk-fill",
+		Symbol:             "005930",
+		Market:             instrument.MarketKRXKOSPI,
+		Side:               ledger.SideBuy,
+		OrderType:          execution.OrderMarket,
+		State:              execution.StatePendingNew,
+		Sent:               true,
+		OrderQtyTicks:      qty10.Ticks(),
+		PriceTicks:         px60k.Ticks(),
+		ExpectedPriceTicks: px60k.Ticks(),
+		BrokerOrgNo:        "91252",
+		BrokerOrderID:      "00010003",
+	}); err != nil {
+		_ = wSeed.Close()
+		t.Fatal(err)
+	}
+	_ = wSeed.Close()
+
+	wal, err := execution.OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = wal.Close() }()
+	maxOrd, _ := fixed.NotionalFromInt(10_000_000)
+	maxLoss, _ := fixed.NotionalFromInt(1_000_000)
+	guard, err := execution.NewGuardedExecutor(c, execution.LiveSafetyFlags{
+		Mode:            execution.ModeLive,
+		ConfirmLive:     true,
+		MaxOrderKRW:     maxOrd,
+		MaxDailyLossKRW: maxLoss,
+		StrategyName:    "kr_tender_exchange_v1",
+		AllowUnverified: true,
+	}, wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resRep, err := guard.ResolveUnknown(context.Background(), "cid-unk-fill", dt, false)
+	if err != nil || resRep.State != execution.StateFilled || resRep.FilledQty.Ticks() != qty10.Ticks() {
+		t.Fatalf("ResolveUnknown via KIS QueryOrder failed: rep=%+v err=%v", resRep, err)
+	}
+}
+
+func TestFetchAccountStateMultiPageSettledT2CashOpenOrdersAndMalformedInts(t *testing.T) {
+	balMode := "multipage_ok"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			_, _ = w.Write([]byte(`{"access_token":"tok-bal","expires_in":3600}`))
+		case "/uapi/domestic-stock/v1/trading/inquire-balance":
+			if r.Header.Get("tr_id") != "VTTC8434R" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			switch balMode {
+			case "multipage_ok":
+				if r.Header.Get("tr_cont") == "" {
+					w.Header().Set("tr_cont", "F")
+					_, _ = w.Write([]byte(`{
+						"rt_cd":"0",
+						"ctx_area_fk100":"BFK1",
+						"ctx_area_nk100":"BNK1",
+						"output1":[{"pdno":"005930","hldg_qty":"12"},{"pdno":"035420","hldg_qty":"0"}],
+						"output2":[{"dnca_tot_amt":"15000000","prvs_rcdl_excc_amt":"11500000"}]
+					}`))
+					return
+				}
+				if r.Header.Get("tr_cont") != "N" || r.URL.Query().Get("CTX_AREA_FK100") != "BFK1" || r.URL.Query().Get("CTX_AREA_NK100") != "BNK1" {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("tr_cont", "D")
+				_, _ = w.Write([]byte(`{
+					"rt_cd":"0",
+					"ctx_area_fk100":"",
+					"ctx_area_nk100":"",
+					"output1":[{"pdno":"247540","hldg_qty":"7"}],
+					"output2":[]
+				}`))
+			case "malformed_dnca":
+				_, _ = w.Write([]byte(`{"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"10,000"}]}`))
+			case "malformed_t2":
+				_, _ = w.Write([]byte(`{"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"10000","prvs_rcdl_excc_amt":"NaN"}]}`))
+			case "malformed_hldg":
+				_, _ = w.Write([]byte(`{"rt_cd":"0","output1":[{"pdno":"005930","hldg_qty":"12.5"}],"output2":[{"dnca_tot_amt":"10000"}]}`))
+			case "ok_for_bad_ccld":
+				_, _ = w.Write([]byte(`{"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"10000"}]}`))
+			}
+		case "/uapi/domestic-stock/v1/trading/inquire-daily-ccld":
+			if r.Header.Get("tr_id") != "VTTC8001R" || r.URL.Query().Get("CCLD_DVSN") != "02" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if balMode == "ok_for_bad_ccld" {
+				_, _ = w.Write([]byte(`{"rt_cd":"0","output1":[{"ord_gno_brno":"91252","odno":"0001","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"10","tot_ccld_qty":"0","rmn_qty":"bad"}]}`))
+				return
+			}
+			if r.Header.Get("tr_cont") == "" {
+				w.Header().Set("tr_cont", "M")
+				_, _ = w.Write([]byte(`{
+					"rt_cd":"0",
+					"ctx_area_fk100":"CFK1",
+					"ctx_area_nk100":"CNK1",
+					"output1":[
+						{"ord_gno_brno":"91252","odno":"00070001","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"10","tot_ccld_qty":"3","rmn_qty":"7","cncl_yn":"N"},
+						{"ord_gno_brno":"91252","odno":"00070002","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"5","tot_ccld_qty":"5","rmn_qty":"0","cncl_yn":"N"}
+					]
+				}`))
+				return
+			}
+			w.Header().Set("tr_cont", "D")
+			_, _ = w.Write([]byte(`{
+				"rt_cd":"0",
+				"output1":[
+					{"ord_gno_brno":"91252","odno":"00070003","pdno":"247540","sll_buy_dvsn_cd":"01","ord_qty":"4","tot_ccld_qty":"0","rmn_qty":"4","cncl_yn":"N"}
+				]
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(Config{
+		Mode:      execution.ModePaper,
+		BaseURL:   srv.URL,
+		AppKey:    "k",
+		AppSecret: "s",
+		AccountNo: "12345678",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	acct, err := c.FetchAccountState(context.Background())
+	if err != nil {
+		t.Fatalf("FetchAccountState multi-page failed: %v", err)
+	}
+	if acct.Cash.Ticks() != 15_000_000*fixed.Scale || acct.SettledT2Cash.Ticks() != 11_500_000*fixed.Scale {
+		t.Fatalf("unexpected cash=%d settledT2=%d", acct.Cash.Ticks(), acct.SettledT2Cash.Ticks())
+	}
+	if len(acct.Positions) != 2 || acct.Positions["005930"].Ticks() != 12*fixed.Scale || acct.Positions["247540"].Ticks() != 7*fixed.Scale {
+		t.Fatalf("unexpected positions: %+v", acct.Positions)
+	}
+	if len(acct.OpenOrders) != 2 {
+		t.Fatalf("expected 2 open orders (rmn_qty > 0), got %+v", acct.OpenOrders)
+	}
+	if acct.OpenOrders[0].BrokerOrderID != "00070001" || acct.OpenOrders[0].Side != ledger.SideBuy ||
+		acct.OpenOrders[0].OrderQty.Ticks() != 10*fixed.Scale || acct.OpenOrders[0].FilledQty.Ticks() != 3*fixed.Scale || acct.OpenOrders[0].RemainingQty.Ticks() != 7*fixed.Scale {
+		t.Fatalf("unexpected first open order: %+v", acct.OpenOrders[0])
+	}
+	if acct.OpenOrders[1].BrokerOrderID != "00070003" || acct.OpenOrders[1].Side != ledger.SideSell || acct.OpenOrders[1].RemainingQty.Ticks() != 4*fixed.Scale {
+		t.Fatalf("unexpected second open order: %+v", acct.OpenOrders[1])
+	}
+
+	for _, badMode := range []string{"malformed_dnca", "malformed_t2", "malformed_hldg", "ok_for_bad_ccld"} {
+		balMode = badMode
+		if _, err := c.FetchAccountState(context.Background()); err == nil {
+			t.Fatalf("mode %s: expected strict integer parse error, got nil", badMode)
+		}
+	}
+}
+
+func TestTokenEvictionAndRemintOn401AndEGW00123(t *testing.T) {
+	for _, rejectStyle := range []string{"http_401", "http_200_egw00123", "http_500_egw00121"} {
+		t.Run(rejectStyle, func(t *testing.T) {
+			tokenMints := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/oauth2/tokenP":
+					tokenMints++
+					_, _ = w.Write([]byte(fmt.Sprintf(`{"access_token":"tok-fresh-%d","expires_in":3600}`, tokenMints)))
+				case "/uapi/domestic-stock/v1/quotations/inquire-price":
+					if r.Header.Get("authorization") == "Bearer tok-stale" {
+						switch rejectStyle {
+						case "http_401":
+							w.WriteHeader(http.StatusUnauthorized)
+							_, _ = w.Write([]byte(`{"msg_cd":"EGW00123","msg1":"expired"}`))
+						case "http_200_egw00123":
+							w.WriteHeader(http.StatusOK)
+							_, _ = w.Write([]byte(`{"rt_cd":"1","msg_cd":"EGW00123","msg1":"기간이 만료된 token 입니다."}`))
+						case "http_500_egw00121":
+							w.WriteHeader(http.StatusInternalServerError)
+							_, _ = w.Write([]byte(`{"error_code":"EGW00121","error_description":"유효하지 않은 token 입니다."}`))
+						}
+						return
+					}
+					if r.Header.Get("authorization") != "Bearer tok-fresh-1" {
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					_, _ = w.Write([]byte(`{"rt_cd":"0","output":{"stck_prpr":"71500"}}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			cachePath := filepath.Join(t.TempDir(), "kis_tok.json")
+			staleRaw, _ := json.Marshal(cachedToken{
+				AccessToken:   "tok-stale",
+				ExpiresAtUnix: time.Now().Add(2 * time.Hour).Unix(),
+			})
+			if err := os.WriteFile(cachePath, staleRaw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg := Config{
+				Mode:           execution.ModePaper,
+				BaseURL:        srv.URL,
+				AppKey:         "k",
+				AppSecret:      "s",
+				AccountNo:      "12345678",
+				TokenCachePath: cachePath,
+			}
+			c1, err := NewClient(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			px, err := c1.FetchCurrentPrice(context.Background(), "005930")
+			if err != nil || px.Ticks() != 71_500*fixed.Scale {
+				t.Fatalf("expected stale token eviction + remint to succeed with 71500, got px=%d err=%v", px.Ticks(), err)
+			}
+			if tokenMints != 1 {
+				t.Fatalf("expected exactly 1 token remint, got %d", tokenMints)
+			}
+
+			c2, err := NewClient(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			px2, err := c2.FetchCurrentPrice(context.Background(), "005930")
+			if err != nil || px2.Ticks() != 71_500*fixed.Scale || tokenMints != 1 {
+				t.Fatalf("expected second client to load reminted token from disk without extra mint, got px=%d mints=%d err=%v", px2.Ticks(), tokenMints, err)
+			}
+		})
+	}
+}
+
+func TestPaceCancelledContextRollsBackSlot(t *testing.T) {
+	c, err := NewClient(Config{
+		Mode:      execution.ModePaper,
+		BaseURL:   "http://127.0.0.1:1",
+		AppKey:    "k",
+		AppSecret: "s",
+		AccountNo: "12345678",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.minInterval = 350 * time.Millisecond
+
+	canceledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	if err := c.pace(canceledCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected pre-canceled context to fail pace immediately, got %v", err)
+	}
+	if !c.lastReq.IsZero() {
+		t.Fatal("expected pre-canceled context not to reserve lastReq")
+	}
+
+	t0 := time.Now()
+	if err := c.pace(context.Background()); err != nil {
+		t.Fatalf("first pace failed: %v", err)
+	}
+
+	for i := 0; i < 4; i++ {
+		shortCtx, cancel := context.WithTimeout(context.Background(), 15*time.Millisecond)
+		err := c.pace(shortCtx)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("cancelled waiter %d: expected DeadlineExceeded, got %v", i, err)
+		}
+	}
+
+	if waitRem := time.Until(t0.Add(360 * time.Millisecond)); waitRem > 0 {
+		time.Sleep(waitRem)
+	}
+
+	startNext := time.Now()
+	if err := c.pace(context.Background()); err != nil {
+		t.Fatalf("post-rollback pace failed: %v", err)
+	}
+	if elapsed := time.Since(startNext); elapsed > 120*time.Millisecond {
+		t.Fatalf("expected cancelled callers not to delay subsequent request, waited %v", elapsed)
 	}
 }
