@@ -424,15 +424,17 @@ func roundKRXSplitBasePrice(prevClose fixed.Price, num, den int64, market instru
 	return px, true
 }
 
-func adjustPrevCloseForCorpActions(prevClose fixed.Price, split, rights *opendart.CorpActionEvent, market instrument.Market, dt timeline.Date) fixed.Price {
+func adjustPrevCloseForCorpActions(prevClose fixed.Price, splits []*opendart.CorpActionEvent, rights *opendart.CorpActionEvent, market instrument.Market, dt timeline.Date) fixed.Price {
 	if prevClose.IsZero() {
 		return prevClose
 	}
-	if split != nil && split.Num > 0 && split.Den > 0 {
-		if basePx, ok := roundKRXSplitBasePrice(prevClose, split.Num, split.Den, market, dt); ok {
-			prevClose = basePx
-		} else {
-			prevClose = adjustPrevCloseForSplit(prevClose, split)
+	for _, split := range splits {
+		if split != nil && split.Num > 0 && split.Den > 0 {
+			if basePx, ok := roundKRXSplitBasePrice(prevClose, split.Num, split.Den, market, dt); ok {
+				prevClose = basePx
+			} else {
+				prevClose = adjustPrevCloseForSplit(prevClose, split)
+			}
 		}
 	}
 	if rights != nil && rights.CashPerShare.Ticks() > 0 && rights.Num > 0 && rights.Den > 0 {
@@ -635,7 +637,7 @@ func ReconcileSymbolTimeline(
 	copy(sortedActions, dartActions)
 	sortCorpActionEvents(sortedActions)
 
-	splitOnDate := make(map[int]*opendart.CorpActionEvent)
+	splitOnDate := make(map[int][]*opendart.CorpActionEvent)
 	rightsOnDate := make(map[int]*opendart.CorpActionEvent)
 	for i := range sortedActions {
 		ev := &sortedActions[i]
@@ -644,7 +646,7 @@ func ReconcileSymbolTimeline(
 			if ev.Num <= 0 || ev.Den <= 0 {
 				return nil, nil, fmt.Errorf("reconcile %s: invalid split ratio %d/%d on %s", symbol, ev.Num, ev.Den, ev.EffectiveDate.ISO())
 			}
-			splitOnDate[ev.EffectiveDate.Int()] = ev
+			splitOnDate[ev.EffectiveDate.Int()] = append(splitOnDate[ev.EffectiveDate.Int()], ev)
 		case opendart.ActionRightsIssue:
 			if ev.Num <= 0 || ev.Den <= 0 {
 				return nil, nil, fmt.Errorf("reconcile %s: invalid rights ratio %d/%d on %s", symbol, ev.Num, ev.Den, ev.EffectiveDate.ISO())
@@ -681,10 +683,13 @@ func ReconcileSymbolTimeline(
 				continue
 			}
 			if b.Date.Before(fromDate) {
+				preHalted := b.IsHalted || b.RawOpen.IsZero() || b.Volume.IsZero()
 				if !b.RawClose.IsZero() {
 					prevClose = b.RawClose
-					prevDual = db
-					hasPrevDual = true
+					if !preHalted {
+						prevDual = db
+						hasPrevDual = true
+					}
 				}
 				continue
 			}
@@ -700,7 +705,7 @@ func ReconcileSymbolTimeline(
 			if effPrev.IsZero() {
 				effPrev = b.PrevClose
 			}
-			if hasPrevDual && splitOnDate[dateKey] == nil && rightsOnDate[dateKey] == nil {
+			if hasPrevDual && len(splitOnDate[dateKey]) == 0 && rightsOnDate[dateKey] == nil {
 				if sNum, sDen, basePrev, detected := detectUnfiledKISParSplit(prevDual, kis.DualDailyBar{Bar: b, AdjClose: db.AdjClose}, market); detected {
 					b.PrevClose = basePrev
 					synthesizedSplits = append(synthesizedSplits, opendart.CorpActionEvent{
@@ -720,8 +725,10 @@ func ReconcileSymbolTimeline(
 			outBars = append(outBars, b)
 			if !b.RawClose.IsZero() {
 				prevClose = b.RawClose
-				prevDual = kis.DualDailyBar{Bar: b, AdjClose: db.AdjClose}
-				hasPrevDual = true
+				if !isHalted {
+					prevDual = kis.DualDailyBar{Bar: b, AdjClose: db.AdjClose}
+					hasPrevDual = true
+				}
 			}
 		}
 
@@ -827,7 +834,11 @@ func ReconcileSymbolTimeline(
 				}
 				continue
 			}
-			b.PrevClose = adjustPrevCloseForSplit(prevClose, splitOnDate[b.Date.Int()])
+			adjPrev := prevClose
+			for _, sp := range splitOnDate[b.Date.Int()] {
+				adjPrev = adjustPrevCloseForSplit(adjPrev, sp)
+			}
+			b.PrevClose = adjPrev
 			b.VerifiedRaw = false
 			outBars = append(outBars, b)
 			if !b.RawClose.IsZero() {

@@ -420,6 +420,12 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 		if err := opendart.ValidateRceptNo(d.RceptNo); err != nil {
 			return timeline.Fact{}, err
 		}
+		if timeline.DateFromKSTMicros(rec.EventTs.Micros()) != rec.Date {
+			return timeline.Fact{}, fmt.Errorf("disclosure %s event_ts (%d) mismatches date %s", d.RceptNo, rec.EventTs.Micros(), rec.Date.ISO())
+		}
+		if len(d.RceptNo) != 14 || rec.Date.Compact() != d.RceptNo[:8] {
+			return timeline.Fact{}, fmt.Errorf("disclosure %s date %s mismatches rcept_no prefix", d.RceptNo, rec.Date.ISO())
+		}
 		if rec.AvailableTs.Micros() < rec.Date.KSTDayStartMicros() {
 			return timeline.Fact{}, fmt.Errorf("disclosure %s available_ts (%d) precedes date %s", d.RceptNo, rec.AvailableTs.Micros(), rec.Date.ISO())
 		}
@@ -434,6 +440,9 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 			}
 			if d.Supersedes == d.RceptNo {
 				return timeline.Fact{}, fmt.Errorf("%w: self-reference %s", pit.ErrSupersedesCycle, d.RceptNo)
+			}
+			if d.Supersedes > d.RceptNo {
+				return timeline.Fact{}, fmt.Errorf("disclosure %s supersedes newer rcept_no %s", d.RceptNo, d.Supersedes)
 			}
 		}
 		if strings.TrimSpace(d.ReportName) == "" {

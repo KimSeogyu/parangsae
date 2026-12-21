@@ -93,7 +93,7 @@ func FactPayloadDateAndMarket(f timeline.Fact) (timeline.Date, bool, bool) {
 	case pit.MarketBar:
 		return p.Date, !p.Date.IsZero(), p.Market == instrument.MarketUS
 	case ledger.CorpAction:
-		return p.Date, !p.Date.IsZero(), false
+		return p.Date, !p.Date.IsZero(), p.Market == instrument.MarketUS
 	case pit.DisclosureRecord:
 		return timeline.DateFromKSTMicros(f.TS.Available.Micros()), true, false
 	case event.ParsedDisclosure:
@@ -599,7 +599,14 @@ func isKRXMarket(m instrument.Market) bool {
 }
 
 func isValidVerifiedCloseMark(bar pit.MarketBar) bool {
-	if !bar.VerifiedRaw || bar.IsDelisted || bar.IsHalted || bar.RawClose.Ticks() <= 0 {
+	if !bar.VerifiedRaw || bar.IsDelisted || bar.IsHalted || bar.Volume.IsZero() {
+		return false
+	}
+	if bar.RawOpen.Ticks() <= 0 || bar.RawHigh.Ticks() <= 0 || bar.RawLow.Ticks() <= 0 || bar.RawClose.Ticks() <= 0 {
+		return false
+	}
+	if bar.RawLow.Ticks() > bar.RawOpen.Ticks() || bar.RawLow.Ticks() > bar.RawClose.Ticks() ||
+		bar.RawOpen.Ticks() > bar.RawHigh.Ticks() || bar.RawClose.Ticks() > bar.RawHigh.Ticks() {
 		return false
 	}
 	if isKRXMarket(bar.Market) && !instrument.IsOnKRXTickGrid(bar.RawClose, bar.Market, bar.Date) {
@@ -1062,9 +1069,25 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					continue
 				}
 				if !hasBar {
+					ordMarket := po.req.Market
+					if ordMarket == 0 {
+						if lb, ok := latestBars[po.req.Symbol]; ok {
+							ordMarket = lb.Market
+						}
+					}
 					hasEligibleSessionBar := false
 					for _, sb := range stepBars {
-						if BarOpenMicros(sb) > po.submittedAt.Micros() {
+						if BarOpenMicros(sb) <= po.submittedAt.Micros() {
+							continue
+						}
+						if ordMarket == 0 {
+							if sb.Symbol == po.req.Symbol {
+								hasEligibleSessionBar = true
+								break
+							}
+							continue
+						}
+						if sb.Market == ordMarket {
 							hasEligibleSessionBar = true
 							break
 						}
@@ -1096,6 +1119,17 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 				po.barsRemaining--
 				if po.barsRemaining > 0 {
 					nextQueued = append(nextQueued, po)
+					continue
+				}
+				if isKRXMarket(bar.Market) && po.req.Qty.Ticks()%fixed.Scale != 0 {
+					res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
+						DecisionTime:  dt,
+						Date:          bar.Date,
+						ClientOrderID: po.req.ClientOrderID,
+						Symbol:        po.req.Symbol,
+						Side:          po.req.Side,
+						Reason:        "fractional_krx_qty",
+					})
 					continue
 				}
 				if po.req.ReduceOnly {
@@ -1422,10 +1456,11 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					continue
 				}
 				queued = append(queued, pendingOrder{
-					req:           ord,
-					submittedAt:   dt,
-					submittedDate: ctxDate,
-					barsRemaining: cfg.FillDelayBars,
+					req:                ord,
+					submittedAt:        dt,
+					submittedDate:      ctxDate,
+					barsRemaining:      cfg.FillDelayBars,
+					lastCheckedBarDate: ctxDate,
 				})
 			}
 		}

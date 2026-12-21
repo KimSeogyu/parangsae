@@ -1686,3 +1686,296 @@ func BenchmarkEngineRun10YearScale(b *testing.B) {
 		}
 	}
 }
+
+func TestAstra2VerifiedCloseMarkRejectsCorruptedOHLCAndZeroVolume(t *testing.T) {
+	d := timeline.MakeDate(2024, time.May, 2)
+	p10k, _ := fixed.PriceFromInt(10_000)
+	p11k, _ := fixed.PriceFromInt(11_000)
+	p9k, _ := fixed.PriceFromInt(9_000)
+	vol, _ := fixed.QtyFromInt(100)
+
+	cases := []struct {
+		name string
+		bar  pit.MarketBar
+		want bool
+	}{
+		{
+			name: "valid_krx_bar",
+			bar:  pit.MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: p10k, RawHigh: p11k, RawLow: p9k, RawClose: p10k, Volume: vol, VerifiedRaw: true},
+			want: true,
+		},
+		{
+			name: "zero_volume",
+			bar:  pit.MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: p10k, RawHigh: p11k, RawLow: p9k, RawClose: p10k, Volume: fixed.Qty{}, VerifiedRaw: true},
+			want: false,
+		},
+		{
+			name: "zero_open",
+			bar:  pit.MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: fixed.Price{}, RawHigh: p11k, RawLow: p9k, RawClose: p10k, Volume: vol, VerifiedRaw: true},
+			want: false,
+		},
+		{
+			name: "low_above_close",
+			bar:  pit.MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: p10k, RawHigh: p11k, RawLow: p11k, RawClose: p10k, Volume: vol, VerifiedRaw: true},
+			want: false,
+		},
+		{
+			name: "open_above_high",
+			bar:  pit.MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: p11k, RawHigh: p10k, RawLow: p9k, RawClose: p10k, Volume: vol, VerifiedRaw: true},
+			want: false,
+		},
+		{
+			name: "close_above_high",
+			bar:  pit.MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: p9k, RawHigh: p10k, RawLow: p9k, RawClose: p11k, Volume: vol, VerifiedRaw: true},
+			want: false,
+		},
+		{
+			name: "low_above_open",
+			bar:  pit.MarketBar{Date: d, Market: instrument.MarketKRXKOSPI, RawOpen: p9k, RawHigh: p11k, RawLow: p10k, RawClose: p10k, Volume: vol, VerifiedRaw: true},
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isValidVerifiedCloseMark(tc.bar); got != tc.want {
+				t.Fatalf("isValidVerifiedCloseMark(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAstra2KRXWholeShareEnforcedAtFillExecution(t *testing.T) {
+	d1 := timeline.MakeDate(2024, time.May, 2)
+	d2 := timeline.MakeDate(2024, time.May, 3)
+	p10k, _ := fixed.PriceFromInt(10_000)
+	vol, _ := fixed.QtyFromInt(10_000)
+	fracQty, _ := fixed.NewQty(fixed.Scale + fixed.Scale/2)
+
+	mkBar := func(seq uint64, d timeline.Date) timeline.Fact {
+		us := d.KSTMarketCloseMicros()
+		return timeline.Fact{
+			TS:     timeline.Timestamps{Event: timeline.NewEventTs(us), Available: timeline.NewAvailableTs(us)},
+			Seq:    seq,
+			Symbol: "005930",
+			Kind:   timeline.FactBar,
+			Payload: pit.MarketBar{
+				Date: d, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
+				RawOpen: p10k, RawHigh: p10k, RawLow: p10k, RawClose: p10k, PrevClose: p10k,
+				Volume: vol, VerifiedRaw: true,
+			},
+		}
+	}
+	stream := mustStream(t, []timeline.Fact{mkBar(1, d1), mkBar(2, d2)})
+	initCash, _ := fixed.CashFromInt(1_000_000)
+
+	for _, ordMkt := range []instrument.Market{instrument.MarketUS, 0} {
+		t.Run(fmt.Sprintf("ord_market_%d", ordMkt), func(t *testing.T) {
+			sent := false
+			strat := &funcStrat{name: "frac_krx", fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+				if !sent && ctx.Date() == d1 {
+					sent = true
+					return []execution.OrderRequest{{
+						ClientOrderID: fmt.Sprintf("frac-%d", ordMkt),
+						Symbol:        "005930",
+						Market:        ordMkt,
+						Side:          ledger.SideBuy,
+						Type:          execution.OrderMarket,
+						Qty:           fracQty,
+						Date:          d1,
+					}}, nil
+				}
+				return nil, nil
+			}}
+			if ordMkt == 0 {
+				var emptyFacts []timeline.Fact
+				discUs := d1.AddDays(-1).KSTMarketCloseMicros()
+				emptyFacts = append(emptyFacts, timeline.Fact{
+					TS:     timeline.Timestamps{Event: timeline.NewEventTs(discUs), Available: timeline.NewAvailableTs(discUs)},
+					Seq:    1,
+					Symbol: "005930",
+					Kind:   timeline.FactDisclosure,
+					Payload: pit.DisclosureRecord{
+						RceptNo: "20240501000001", StockCode: "005930", ReportName: "init",
+						EventTs: timeline.NewEventTs(discUs), AvailableTs: timeline.NewAvailableTs(discUs),
+					},
+				})
+				emptyFacts = append(emptyFacts, mkBar(2, d2))
+				s0 := mustStream(t, emptyFacts)
+				sent = false
+				strat0 := &funcStrat{name: "frac_krx_prebar", fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+					if !sent {
+						sent = true
+						return []execution.OrderRequest{{
+							ClientOrderID: "frac-prebar",
+							Symbol:        "005930",
+							Market:        0,
+							Side:          ledger.SideBuy,
+							Type:          execution.OrderMarket,
+							Qty:           fracQty,
+							Date:          ctx.Date(),
+						}}, nil
+					}
+					return nil, nil
+				}}
+				res, err := Run(s0, strat0, RunConfig{
+					Mode: execution.ModeBacktest, InitialCash: initCash,
+					Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(res.Fills) != 0 {
+					t.Fatalf("expected 0 fills for fractional KRX qty with pre-bar ord.Market=0, got %+v", res.Fills)
+				}
+				if len(res.RejectedOrders) != 1 || res.RejectedOrders[0].Reason != "fractional_krx_qty" {
+					t.Fatalf("expected fractional_krx_qty rejection, got %+v", res.RejectedOrders)
+				}
+				return
+			}
+			res, err := Run(stream, strat, RunConfig{
+				Mode: execution.ModeBacktest, InitialCash: initCash,
+				Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Fills) != 0 {
+				t.Fatalf("expected 0 fills for fractional KRX qty spoofed as MarketUS, got %+v", res.Fills)
+			}
+			if len(res.RejectedOrders) != 1 || res.RejectedOrders[0].Reason != "fractional_krx_qty" {
+				t.Fatalf("expected fractional_krx_qty rejection, got %+v", res.RejectedOrders)
+			}
+		})
+	}
+}
+
+func TestAstra2USCorpActionOnHoldoutMinusOneStaysInDev(t *testing.T) {
+	cutoff := timeline.MakeDate(2025, time.January, 1)
+	dUS := timeline.MakeDate(2024, time.December, 31)
+	closeUs := dUS.USMarketCloseMicros()
+	divPerShare, _ := fixed.PriceFromInt(1)
+	f := timeline.Fact{
+		TS:     timeline.Timestamps{Event: timeline.NewEventTs(closeUs), Available: timeline.NewAvailableTs(closeUs)},
+		Seq:    1,
+		Symbol: "AAPL",
+		Kind:   timeline.FactCorpAction,
+		Payload: ledger.CorpAction{
+			Date:         dUS,
+			Symbol:       "AAPL",
+			Market:       instrument.MarketUS,
+			Kind:         ledger.CorpCashDividend,
+			CashPerShare: divPerShare,
+		},
+	}
+	if !IsDevFact(f, cutoff) {
+		t.Fatalf("expected US CorpAction on HoldoutStart-1 (21:00 UTC) to stay in Dev")
+	}
+	if valid, _ := IsValidHoldoutFact(f, cutoff); valid {
+		t.Fatalf("expected US CorpAction on HoldoutStart-1 to be excluded from Holdout")
+	}
+	s := mustStream(t, []timeline.Fact{f})
+	if FilterDevStream(s, cutoff).Len() != 1 {
+		t.Fatalf("FilterDevStream dropped US CorpAction on HoldoutStart-1")
+	}
+	if FilterHoldoutStream(s, cutoff).Len() != 0 {
+		t.Fatalf("FilterHoldoutStream retained US CorpAction on HoldoutStart-1")
+	}
+}
+
+func TestAstra2MixedKRXUSDoesNotExpireKRXOrderOnHolidayOrSubmitDay(t *testing.T) {
+	subDay := timeline.MakeDate(2024, time.September, 13)
+	h1 := timeline.MakeDate(2024, time.September, 16)
+	h2 := timeline.MakeDate(2024, time.September, 17)
+	h3 := timeline.MakeDate(2024, time.September, 18)
+	h4 := timeline.MakeDate(2024, time.September, 19)
+	h5 := timeline.MakeDate(2024, time.September, 20)
+	reopen := timeline.MakeDate(2024, time.September, 23)
+	extraUS := []timeline.Date{
+		subDay,
+		h1,
+		h2,
+		h3,
+		h4,
+		h5,
+	}
+
+	p10k, _ := fixed.PriceFromInt(10_000)
+	p100, _ := fixed.PriceFromInt(100)
+	vol, _ := fixed.QtyFromInt(10_000)
+
+	var facts []timeline.Fact
+	seq := uint64(1)
+	subUs := subDay.KSTMarketCloseMicros()
+	facts = append(facts, timeline.Fact{
+		TS:     timeline.Timestamps{Event: timeline.NewEventTs(subUs), Available: timeline.NewAvailableTs(subUs)},
+		Seq:    seq,
+		Symbol: "005930",
+		Kind:   timeline.FactBar,
+		Payload: pit.MarketBar{
+			Date: subDay, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
+			RawOpen: p10k, RawHigh: p10k, RawLow: p10k, RawClose: p10k, PrevClose: p10k,
+			Volume: vol, VerifiedRaw: true,
+		},
+	})
+	seq++
+	for _, d := range extraUS {
+		usClose := d.USMarketCloseMicros()
+		facts = append(facts, timeline.Fact{
+			TS:     timeline.Timestamps{Event: timeline.NewEventTs(usClose), Available: timeline.NewAvailableTs(usClose)},
+			Seq:    seq,
+			Symbol: "SPY",
+			Kind:   timeline.FactBar,
+			Payload: pit.MarketBar{
+				Date: d, Symbol: "SPY", Market: instrument.MarketUS,
+				RawOpen: p100, RawHigh: p100, RawLow: p100, RawClose: p100, PrevClose: p100,
+				Volume: vol, VerifiedRaw: true,
+			},
+		})
+		seq++
+	}
+	reopenUs := reopen.KSTMarketCloseMicros()
+	facts = append(facts, timeline.Fact{
+		TS:     timeline.Timestamps{Event: timeline.NewEventTs(reopenUs), Available: timeline.NewAvailableTs(reopenUs)},
+		Seq:    seq,
+		Symbol: "005930",
+		Kind:   timeline.FactBar,
+		Payload: pit.MarketBar{
+			Date: reopen, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
+			RawOpen: p10k, RawHigh: p10k, RawLow: p10k, RawClose: p10k, PrevClose: p10k,
+			Volume: vol, VerifiedRaw: true,
+		},
+	})
+
+	stream := mustStream(t, facts)
+	initCash, _ := fixed.CashFromInt(1_000_000)
+	q1, _ := fixed.QtyFromInt(1)
+	sent := false
+	strat := &funcStrat{name: "mixed_krx_us", fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+		if !sent && ctx.Date() == subDay {
+			sent = true
+			return []execution.OrderRequest{{
+				ClientOrderID: "krx-across-chuseok",
+				Symbol:        "005930",
+				Market:        instrument.MarketKRXKOSPI,
+				Side:          ledger.SideBuy,
+				Type:          execution.OrderMarket,
+				Qty:           q1,
+				Date:          subDay,
+			}}, nil
+		}
+		return nil, nil
+	}}
+	res, err := Run(stream, strat, RunConfig{
+		Mode: execution.ModeBacktest, InitialCash: initCash,
+		Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.RejectedOrders) != 0 {
+		t.Fatalf("KRX order must not expire due to NYSE sessions during Chuseok, got %+v", res.RejectedOrders)
+	}
+	if len(res.Fills) != 1 || res.Fills[0].Date != reopen {
+		t.Fatalf("expected KRX order to fill on reopen %s, got %+v", reopen.ISO(), res.Fills)
+	}
+}
