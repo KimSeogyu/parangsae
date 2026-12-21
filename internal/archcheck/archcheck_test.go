@@ -708,6 +708,90 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() any { return len(make(chan timeline.Causal[int], 1)) }\n",
 			wantRule: "causal_sealed",
 		},
+		{
+			name:     "type_assert_comma_ok_causal_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() timeline.Causal[int] { var x any; c, _ := x.(timeline.Causal[int]); return c }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "type_assert_single_causal_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad(x any) timeline.Causal[int] { return x.(timeline.Causal[int]) }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "type_switch_causal_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad(x any) { switch x.(type) { case timeline.Causal[int]: } }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "type_switch_assign_ptr_causal_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad(x any) { switch v := x.(type) { case *timeline.Causal[int]: _ = v } }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "type_assert_comma_ok_http_request_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nfunc Bad() { var x any; r, _ := x.(http.Request); _ = r }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "type_assert_ptr_http_request_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nfunc Bad(x any) *http.Request { r, _ := x.(*http.Request); return r }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "type_switch_http_request_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nfunc Bad(x any) { switch x.(type) { case http.Request: } }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "short_var_deref_copy_http_request_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nfunc Bad(req *http.Request) { r := *req; _ = r }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "zero_var_http_request_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nvar _ http.Request\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "type_assert_comma_ok_holdout_token_in_cmd",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad() { var x any; tok, _ := x.(engine.HoldoutUnlockToken); _ = tok }\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "type_assert_comma_ok_runconfig_in_cmd",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad() { var x any; cfg, _ := x.(engine.RunConfig); _ = cfg }\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "type_switch_runconfig_in_cmd",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad(x any) { switch x.(type) { case engine.RunConfig: } }\n",
+			wantRule: "cap_holdout_read",
+		},
+		{
+			name:     "clear_causal_slice_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad(s []timeline.Causal[int]) { clear(s) }\n",
+			wantRule: "causal_sealed",
+		},
+		{
+			name:     "defined_causal_parenthesized_type_assert_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\ntype myCausal timeline.Causal[int]\nfunc Bad() myCausal { var x any; c, _ := x.((myCausal)); return c }\n",
+			wantRule: "causal_sealed",
+		},
 	}
 
 	for _, tc := range cases {

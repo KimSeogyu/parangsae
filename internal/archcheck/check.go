@@ -785,6 +785,36 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 		}
 	}
 
+	emitTypeAssertionViolations := func(pos token.Position, assertedType types.Type, actionDesc string) {
+		if assertedType == nil {
+			return
+		}
+		if u.modName != "internal/timeline" && containsProtected(assertedType, matchCausal) {
+			out = append(out, Violation{
+				File: pos.Filename,
+				Line: pos.Line,
+				Rule: "causal_sealed",
+				Msg:  fmt.Sprintf("module %s may not %s timeline.Causal outside internal/timeline", u.modName, actionDesc),
+			})
+		}
+		if !allowLiveSubmit && containsProtected(assertedType, matchHTTPRequest) {
+			out = append(out, Violation{
+				File: pos.Filename,
+				Line: pos.Line,
+				Rule: "cap_live_order_submit",
+				Msg:  fmt.Sprintf("module %s may not %s net/http.Request without live_order_submit capability", u.modName, actionDesc),
+			})
+		}
+		if !allowHoldoutRead && containsProtected(assertedType, matchHoldout) {
+			out = append(out, Violation{
+				File: pos.Filename,
+				Line: pos.Line,
+				Rule: "cap_holdout_read",
+				Msg:  fmt.Sprintf("module %s may not %s holdout-protected engine type without holdout_read capability", u.modName, actionDesc),
+			})
+		}
+	}
+
 	var walkNode func(n ast.Node, curSig *types.Signature)
 	walkNode = func(n ast.Node, curSig *types.Signature) {
 		if n == nil {
@@ -914,6 +944,39 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 						}
 					}
 				}
+				if b, ok := resolvedObj.(*types.Builtin); ok && b.Name() == "clear" && len(x.Args) == 1 {
+					if argTv, ok := info.Types[x.Args[0]]; ok && argTv.Type != nil {
+						if sl, isSlice := types.Unalias(argTv.Type).Underlying().(*types.Slice); isSlice {
+							if u.modName != "internal/timeline" && typeAllocatesTarget(sl.Elem(), matchCausal, make(map[types.Type]bool)) {
+								pos := fset.Position(x.Pos())
+								out = append(out, Violation{
+									File: pos.Filename,
+									Line: pos.Line,
+									Rule: "causal_sealed",
+									Msg:  "Causal slice clear zeroing is forbidden outside internal/timeline",
+								})
+							}
+							if !allowHoldoutRead && typeAllocatesTarget(sl.Elem(), matchHoldoutTokenOrSession, make(map[types.Type]bool)) {
+								pos := fset.Position(x.Pos())
+								out = append(out, Violation{
+									File: pos.Filename,
+									Line: pos.Line,
+									Rule: "cap_holdout_read",
+									Msg:  fmt.Sprintf("module %s may not clear holdout token/session slice without holdout_read capability", u.modName),
+								})
+							}
+							if !allowLiveSubmit && typeAllocatesTarget(sl.Elem(), matchHTTPRequest, make(map[types.Type]bool)) {
+								pos := fset.Position(x.Pos())
+								out = append(out, Violation{
+									File: pos.Filename,
+									Line: pos.Line,
+									Rule: "cap_live_order_submit",
+									Msg:  fmt.Sprintf("module %s may not clear net/http.Request slice without live_order_submit capability", u.modName),
+								})
+							}
+						}
+					}
+				}
 				if calleeName, ok := isReflectOrDecoderObj(resolvedObj); ok {
 					var inspectTypes []types.Type
 					for _, arg := range x.Args {
@@ -970,22 +1033,21 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 				}
 			}
 		case *ast.ValueSpec:
-			if u.modName != "internal/timeline" && len(x.Values) == 0 {
-				flagged := false
-				if x.Type != nil {
-					if tv, ok := info.Types[x.Type]; ok && tv.Type != nil && typeAllocatesTarget(tv.Type, matchCausal, make(map[types.Type]bool)) {
-						flagged = true
-					}
-				}
-				if !flagged {
-					for _, ident := range x.Names {
-						if obj := info.Defs[ident]; obj != nil && obj.Type() != nil && typeAllocatesTarget(obj.Type(), matchCausal, make(map[types.Type]bool)) {
-							flagged = true
-							break
+			if len(x.Values) == 0 {
+				valueSpecAllocates := func(match func(types.Type) bool) bool {
+					if x.Type != nil {
+						if tv, ok := info.Types[x.Type]; ok && tv.Type != nil && typeAllocatesTarget(tv.Type, match, make(map[types.Type]bool)) {
+							return true
 						}
 					}
+					for _, ident := range x.Names {
+						if obj := info.Defs[ident]; obj != nil && obj.Type() != nil && typeAllocatesTarget(obj.Type(), match, make(map[types.Type]bool)) {
+							return true
+						}
+					}
+					return false
 				}
-				if flagged {
+				if u.modName != "internal/timeline" && valueSpecAllocates(matchCausal) {
 					pos := fset.Position(x.Pos())
 					out = append(out, Violation{
 						File: pos.Filename,
@@ -993,6 +1055,39 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 						Rule: "causal_sealed",
 						Msg:  "Causal zero-value declaration is forbidden outside internal/timeline",
 					})
+				}
+				if !allowLiveSubmit && valueSpecAllocates(matchHTTPRequest) {
+					pos := fset.Position(x.Pos())
+					out = append(out, Violation{
+						File: pos.Filename,
+						Line: pos.Line,
+						Rule: "cap_live_order_submit",
+						Msg:  fmt.Sprintf("module %s may not declare zero-value net/http.Request without live_order_submit capability", u.modName),
+					})
+				}
+				if !allowHoldoutRead && valueSpecAllocates(matchHoldoutTokenOrSession) {
+					pos := fset.Position(x.Pos())
+					out = append(out, Violation{
+						File: pos.Filename,
+						Line: pos.Line,
+						Rule: "cap_holdout_read",
+						Msg:  fmt.Sprintf("module %s may not declare zero-value holdout token/session without holdout_read capability", u.modName),
+					})
+				}
+			} else if !allowLiveSubmit {
+				for _, id := range x.Names {
+					if id == nil || id.Name == "_" {
+						continue
+					}
+					if obj := info.Defs[id]; obj != nil && obj.Type() != nil && typeAllocatesTarget(obj.Type(), matchHTTPRequest, make(map[types.Type]bool)) {
+						pos := fset.Position(id.Pos())
+						out = append(out, Violation{
+							File: pos.Filename,
+							Line: pos.Line,
+							Rule: "cap_live_order_submit",
+							Msg:  fmt.Sprintf("module %s may not initialize net/http.Request value without live_order_submit capability", u.modName),
+						})
+					}
 				}
 			}
 			if len(x.Values) == len(x.Names) {
@@ -1023,18 +1118,40 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 				}
 			}
 		case *ast.FuncType:
-			if u.modName != "internal/timeline" && x.Results != nil {
+			if x.Results != nil {
 				for _, fld := range x.Results.List {
 					if len(fld.Names) == 0 || fld.Type == nil {
 						continue
 					}
-					if tv, ok := info.Types[fld.Type]; ok && tv.Type != nil && typeAllocatesTarget(tv.Type, matchCausal, make(map[types.Type]bool)) {
+					tv, ok := info.Types[fld.Type]
+					if !ok || tv.Type == nil {
+						continue
+					}
+					if u.modName != "internal/timeline" && typeAllocatesTarget(tv.Type, matchCausal, make(map[types.Type]bool)) {
 						pos := fset.Position(fld.Pos())
 						out = append(out, Violation{
 							File: pos.Filename,
 							Line: pos.Line,
 							Rule: "causal_sealed",
 							Msg:  "Causal named return zero-value allocation is forbidden outside internal/timeline",
+						})
+					}
+					if !allowLiveSubmit && typeAllocatesTarget(tv.Type, matchHTTPRequest, make(map[types.Type]bool)) {
+						pos := fset.Position(fld.Pos())
+						out = append(out, Violation{
+							File: pos.Filename,
+							Line: pos.Line,
+							Rule: "cap_live_order_submit",
+							Msg:  fmt.Sprintf("module %s may not allocate named return net/http.Request without live_order_submit capability", u.modName),
+						})
+					}
+					if !allowHoldoutRead && typeAllocatesTarget(tv.Type, matchHoldoutTokenOrSession, make(map[types.Type]bool)) {
+						pos := fset.Position(fld.Pos())
+						out = append(out, Violation{
+							File: pos.Filename,
+							Line: pos.Line,
+							Rule: "cap_holdout_read",
+							Msg:  fmt.Sprintf("module %s may not allocate named return holdout token/session without holdout_read capability", u.modName),
 						})
 					}
 				}
@@ -1141,7 +1258,7 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 							Rule: "cap_live_order_submit",
 							Msg:  fmt.Sprintf("module %s may not mutate net/http.Request.%s without live_order_submit capability", u.modName, fieldName),
 						})
-					} else if tv, ok := info.Types[lhs]; ok && tv.Type != nil && matchHTTPRequest(tv.Type) {
+					} else if lhsType := exprTargetType(lhs, info); lhsType != nil && typeAllocatesTarget(lhsType, matchHTTPRequest, make(map[types.Type]bool)) {
 						pos := fset.Position(lhs.Pos())
 						out = append(out, Violation{
 							File: pos.Filename,
@@ -1195,19 +1312,55 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 					}
 				}
 			}
-		case *ast.IndexExpr:
-			if u.modName != "internal/timeline" {
-				if xTv, ok := info.Types[x.X]; ok && xTv.Type != nil {
-					if mapU, isMap := types.Unalias(xTv.Type).Underlying().(*types.Map); isMap {
-						if typeAllocatesTarget(mapU.Elem(), matchCausal, make(map[types.Type]bool)) {
-							pos := fset.Position(x.Pos())
-							out = append(out, Violation{
-								File: pos.Filename,
-								Line: pos.Line,
-								Rule: "causal_sealed",
-								Msg:  "Causal map zero-value lookup is forbidden outside internal/timeline",
-							})
+		case *ast.TypeAssertExpr:
+			if x.Type != nil {
+				if assertedT := lookupTypeExpr(info, x.Type); assertedT != nil {
+					emitTypeAssertionViolations(fset.Position(x.Pos()), assertedT, "type-assert")
+				}
+			}
+		case *ast.TypeSwitchStmt:
+			if x.Body != nil {
+				for _, stmt := range x.Body.List {
+					cc, ok := stmt.(*ast.CaseClause)
+					if !ok {
+						continue
+					}
+					for _, typeExpr := range cc.List {
+						if assertedT := lookupTypeExpr(info, typeExpr); assertedT != nil {
+							emitTypeAssertionViolations(fset.Position(typeExpr.Pos()), assertedT, "type-switch on")
 						}
+					}
+				}
+			}
+		case *ast.IndexExpr:
+			if xTv, ok := info.Types[x.X]; ok && xTv.Type != nil {
+				if mapU, isMap := types.Unalias(xTv.Type).Underlying().(*types.Map); isMap {
+					if u.modName != "internal/timeline" && typeAllocatesTarget(mapU.Elem(), matchCausal, make(map[types.Type]bool)) {
+						pos := fset.Position(x.Pos())
+						out = append(out, Violation{
+							File: pos.Filename,
+							Line: pos.Line,
+							Rule: "causal_sealed",
+							Msg:  "Causal map zero-value lookup is forbidden outside internal/timeline",
+						})
+					}
+					if !allowLiveSubmit && typeAllocatesTarget(mapU.Elem(), matchHTTPRequest, make(map[types.Type]bool)) {
+						pos := fset.Position(x.Pos())
+						out = append(out, Violation{
+							File: pos.Filename,
+							Line: pos.Line,
+							Rule: "cap_live_order_submit",
+							Msg:  fmt.Sprintf("module %s may not perform map zero-value lookup of net/http.Request without live_order_submit capability", u.modName),
+						})
+					}
+					if !allowHoldoutRead && typeAllocatesTarget(mapU.Elem(), matchHoldoutTokenOrSession, make(map[types.Type]bool)) {
+						pos := fset.Position(x.Pos())
+						out = append(out, Violation{
+							File: pos.Filename,
+							Line: pos.Line,
+							Rule: "cap_holdout_read",
+							Msg:  fmt.Sprintf("module %s may not perform map zero-value lookup of holdout token/session without holdout_read capability", u.modName),
+						})
 					}
 				}
 			}
@@ -1235,16 +1388,34 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 					})
 				}
 			}
-			if u.modName != "internal/timeline" && x.Op == token.ARROW {
+			if x.Op == token.ARROW {
 				if xTv, ok := info.Types[x.X]; ok && xTv.Type != nil {
 					if chU, isCh := types.Unalias(xTv.Type).Underlying().(*types.Chan); isCh {
-						if typeAllocatesTarget(chU.Elem(), matchCausal, make(map[types.Type]bool)) {
+						if u.modName != "internal/timeline" && typeAllocatesTarget(chU.Elem(), matchCausal, make(map[types.Type]bool)) {
 							pos := fset.Position(x.Pos())
 							out = append(out, Violation{
 								File: pos.Filename,
 								Line: pos.Line,
 								Rule: "causal_sealed",
 								Msg:  "Causal channel receive zero-value allocation is forbidden outside internal/timeline",
+							})
+						}
+						if !allowLiveSubmit && typeAllocatesTarget(chU.Elem(), matchHTTPRequest, make(map[types.Type]bool)) {
+							pos := fset.Position(x.Pos())
+							out = append(out, Violation{
+								File: pos.Filename,
+								Line: pos.Line,
+								Rule: "cap_live_order_submit",
+								Msg:  fmt.Sprintf("module %s may not receive net/http.Request from channel without live_order_submit capability", u.modName),
+							})
+						}
+						if !allowHoldoutRead && typeAllocatesTarget(chU.Elem(), matchHoldoutTokenOrSession, make(map[types.Type]bool)) {
+							pos := fset.Position(x.Pos())
+							out = append(out, Violation{
+								File: pos.Filename,
+								Line: pos.Line,
+								Rule: "cap_holdout_read",
+								Msg:  fmt.Sprintf("module %s may not receive holdout token/session from channel without holdout_read capability", u.modName),
 							})
 						}
 					}
@@ -1448,6 +1619,21 @@ func paramAcceptsInterface(paramType types.Type, isEllipsis bool) bool {
 func isBlankExpr(expr ast.Expr) bool {
 	id, ok := unwrapParens(expr).(*ast.Ident)
 	return ok && id.Name == "_"
+}
+
+func lookupTypeExpr(info *types.Info, expr ast.Expr) types.Type {
+	if info == nil || expr == nil {
+		return nil
+	}
+	if tv, ok := info.Types[expr]; ok && tv.Type != nil {
+		return tv.Type
+	}
+	if inner := unwrapParens(expr); inner != expr {
+		if tv, ok := info.Types[inner]; ok && tv.Type != nil {
+			return tv.Type
+		}
+	}
+	return nil
 }
 
 func exprTargetType(expr ast.Expr, info *types.Info) types.Type {

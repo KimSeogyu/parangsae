@@ -7,12 +7,14 @@ import (
 	"math"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"parangsae/internal/engine"
 	"parangsae/internal/event"
+	"parangsae/internal/event/tender"
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
 	"parangsae/internal/forward"
@@ -1580,4 +1582,202 @@ func TestAstraR203JudgeCanonicalHoldoutStreamSealDefeatsEmptyAndSpoofedSHA(t *te
 	}); !errors.Is(err, forward.ErrHoldoutAlreadyUsed) {
 		t.Fatalf("ASTRA-R2-03: Shot 2 on identical HoldoutStream with spoofed distinct HoldoutSHA256 must fail with ErrHoldoutAlreadyUsed, got %v", err)
 	}
+}
+
+func cloneStreamWithTweakedNonCausalMeta(s *timeline.Stream, receivedDeltaMicros timeline.UtcMicros, seqDelta uint64, prependFacts []timeline.Fact) *timeline.Stream {
+	var facts []timeline.Fact
+	facts = append(facts, prependFacts...)
+	lastAv, ok := s.LastAvailable()
+	if ok {
+		cur := s.Cursor()
+		endDT := timeline.NewDecisionTime(lastAv.Micros())
+		for {
+			cf, hasNext := cur.NextAt(endDT)
+			if !hasNext {
+				break
+			}
+			f := cf.Value()
+			baseRecv := f.TS.Received.Micros()
+			if baseRecv < f.TS.Available.Micros() {
+				baseRecv = f.TS.Available.Micros()
+			}
+			f.TS.Received = timeline.NewReceivedTs(baseRecv + receivedDeltaMicros)
+			f.Seq += seqDelta
+			facts = append(facts, f)
+		}
+	}
+	out, err := timeline.NewStream(facts)
+	if err != nil {
+		panic(err)
+	}
+	return out
+}
+
+func TestAstraR301ConcurrentSpoofedHoldoutSHAAndNonCausalMetadataSeal(t *testing.T) {
+	devStream := buildSyntheticEdgeStream(2024)
+	holdStream := buildSyntheticEdgeStream(2025)
+	cfg := defaultCourtTestConfig()
+
+	t.Run("T3_X1_concurrent_spoofed_holdout_sha_on_identical_holdout_stream", func(t *testing.T) {
+		trialLogPath := filepath.Join(t.TempDir(), "t3_x1_trials.jsonl")
+		const workers = 6
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var provenCount atomic.Int32
+		var usedErrCount atomic.Int32
+
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				<-start
+				v, err := Judge(TrialRequest{
+					HypothesisID:    fmt.Sprintf("H_T3_X1_%d", id),
+					PreregSHA256:    fmt.Sprintf("%064x", 0x1000+id),
+					HoldoutSHA256:   fmt.Sprintf("%064x", 0xaaaa0000+id),
+					TrialLogPath:    trialLogPath,
+					Stream:          devStream,
+					StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
+					Config:          cfg,
+					UnlockHoldout:   true,
+					HoldoutStream:   holdStream,
+				})
+				if err == nil {
+					if v.Status == StatusProvenValid {
+						provenCount.Add(1)
+					} else {
+						t.Errorf("worker %d expected PROVEN_VALID on winning unlock, got %s", id, v.Status)
+					}
+					return
+				}
+				if errors.Is(err, forward.ErrHoldoutAlreadyUsed) {
+					usedErrCount.Add(1)
+					return
+				}
+				t.Errorf("worker %d unexpected error: %v", id, err)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		if provenCount.Load() != 1 || usedErrCount.Load() != workers-1 {
+			t.Fatalf("T3-X1 expected 1 PROVEN_VALID and %d ErrHoldoutAlreadyUsed, got proven=%d usedErr=%d",
+				workers-1, provenCount.Load(), usedErrCount.Load())
+		}
+		trials, err := forward.ReadTrials(trialLogPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unlockedTrials := 0
+		for _, tr := range trials {
+			if tr.HoldoutUnlocked {
+				unlockedTrials++
+				if tr.HoldoutStreamSHA256 == "" {
+					t.Fatalf("expected persisted HoldoutStreamSHA256 on unlocked trial: %+v", tr)
+				}
+			}
+		}
+		if unlockedTrials != 1 {
+			t.Fatalf("T3-X1 expected unlockedTrials=1, got %d (%+v)", unlockedTrials, trials)
+		}
+	})
+
+	t.Run("T3_X2_sequential_received_ts_seq_and_pre_holdout_padding_rejected", func(t *testing.T) {
+		trialLogPath := filepath.Join(t.TempDir(), "t3_x2_trials.jsonl")
+		shot1, err := Judge(TrialRequest{
+			HypothesisID:    "H_T3_X2_SHOT1",
+			PreregSHA256:    strings.Repeat("1", 64),
+			HoldoutSHA256:   strings.Repeat("a", 64),
+			TrialLogPath:    trialLogPath,
+			Stream:          devStream,
+			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
+			Config:          cfg,
+			UnlockHoldout:   true,
+			HoldoutStream:   holdStream,
+		})
+		if err != nil || shot1.Status != StatusProvenValid {
+			t.Fatalf("shot 1 expected PROVEN_VALID, got err=%v:\n%s", err, FormatVerdict(shot1))
+		}
+
+		tweakedHold := cloneStreamWithTweakedNonCausalMeta(holdStream, 1, 1000, nil)
+		if canonicalStreamSHA256(tweakedHold) != canonicalStreamSHA256(holdStream) {
+			t.Fatalf("T3-X2 canonicalStreamSHA256 must be invariant to +1us ReceivedTs and +1000 Seq renumbering")
+		}
+
+		if _, err := Judge(TrialRequest{
+			HypothesisID:    "H_T3_X2_SHOT2_RECV_SEQ",
+			PreregSHA256:    strings.Repeat("2", 64),
+			HoldoutSHA256:   strings.Repeat("b", 64),
+			TrialLogPath:    trialLogPath,
+			Stream:          devStream,
+			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
+			Config:          cfg,
+			UnlockHoldout:   true,
+			HoldoutStream:   tweakedHold,
+		}); !errors.Is(err, forward.ErrHoldoutAlreadyUsed) {
+			t.Fatalf("T3-X2 Shot 2 (+1us ReceivedTs + Seq shift) must fail with ErrHoldoutAlreadyUsed, got %v", err)
+		}
+
+		preDate := timeline.MakeDate(2024, time.December, 20)
+		padFact := mkCourtBarFact(1, preDate, "005930", 50_000, 50_000, true)
+		paddedHold := cloneStreamWithTweakedNonCausalMeta(holdStream, 5, 5000, []timeline.Fact{padFact})
+		if canonicalStreamSHA256(engine.FilterHoldoutStream(paddedHold, cfg.HoldoutStart)) != canonicalStreamSHA256(holdStream) {
+			t.Fatalf("T3-X2 filtered holdout digest must match holdStream regardless of pre-HoldoutStart padding")
+		}
+
+		if _, err := Judge(TrialRequest{
+			HypothesisID:    "H_T3_X2_SHOT3_PRE_PADDING",
+			PreregSHA256:    strings.Repeat("3", 64),
+			HoldoutSHA256:   strings.Repeat("c", 64),
+			TrialLogPath:    trialLogPath,
+			Stream:          devStream,
+			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
+			Config:          cfg,
+			UnlockHoldout:   true,
+			HoldoutStream:   paddedHold,
+		}); !errors.Is(err, forward.ErrHoldoutAlreadyUsed) {
+			t.Fatalf("T3-X2 Shot 3 (pre-HoldoutStart padding + ReceivedTs/Seq tweak) must fail with ErrHoldoutAlreadyUsed, got %v", err)
+		}
+
+		d := timeline.MakeDate(2025, time.January, 2)
+		ts := timeline.Timestamps{
+			Event:     timeline.NewEventTs(d.KSTMarketCloseMicros()),
+			Available: timeline.NewAvailableTs(d.KSTMarketCloseMicros()),
+		}
+		p1, _ := fixed.PriceFromInt(10_000)
+		p2, _ := fixed.PriceFromInt(12_000)
+		sA, err := timeline.NewStream([]timeline.Fact{{
+			TS: ts, Seq: 1, Symbol: "005930", Kind: timeline.FactDisclosure,
+			Payload: event.ParsedDisclosure{
+				Family:      event.FamilyTender,
+				RceptNo:     "20250102000001",
+				StockCode:   "005930",
+				ReportName:  "공개매수신고서",
+				EventDate:   d,
+				AvailableTs: ts.Available,
+				Detail:      tender.OfferDoc{RceptNo: "20250102000001", StockCode: "005930", OfferPrice: p1, IsCash: true},
+			},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sB, err := timeline.NewStream([]timeline.Fact{{
+			TS: ts, Seq: 99, Symbol: "005930", Kind: timeline.FactDisclosure,
+			Payload: event.ParsedDisclosure{
+				Family:      event.FamilyTender,
+				RceptNo:     "20250102000001",
+				StockCode:   "005930",
+				ReportName:  "공개매수신고서",
+				EventDate:   d,
+				AvailableTs: ts.Available,
+				Detail:      tender.OfferDoc{RceptNo: "20250102000001", StockCode: "005930", OfferPrice: p2, IsCash: true},
+			},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if canonicalStreamSHA256(sA) == canonicalStreamSHA256(sB) {
+			t.Fatalf("causal ParsedDisclosure.Detail mutation must change canonicalStreamSHA256")
+		}
+	})
 }

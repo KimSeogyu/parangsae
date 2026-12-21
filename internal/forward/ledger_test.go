@@ -840,3 +840,78 @@ func TestAstraR203RecordTrialRequiresHoldoutSHA256(t *testing.T) {
 		t.Fatalf("rejected missing-holdout-sha trial must not create %s, stat err=%v", tp, err)
 	}
 }
+
+func TestAstraR301RecordTrialConcurrentAndStreamDigestSeal(t *testing.T) {
+	dir := t.TempDir()
+
+	concPath := filepath.Join(dir, "conc_stream_seal.jsonl")
+	const workers = 16
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var winners atomic.Int32
+	var rejects atomic.Int32
+	sharedStreamHex := strings.Repeat("e", 64)
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			<-start
+			rec := TrialRecord{
+				HypothesisID:  fmt.Sprintf("H_T3_X1_%d", id),
+				StrategyName:  "multi_trade_event",
+				PreregSHA256:  fmt.Sprintf("%064x", id+1),
+				HoldoutSHA256: fmt.Sprintf("spoof_%058x", id+1),
+				Status:        "HOLDOUT_UNLOCKED",
+			}
+			if id%2 == 0 {
+				rec.HoldoutStreamSHA256 = "  " + strings.ToUpper(sharedStreamHex) + "  "
+			} else {
+				rec.Notes = "stream_sha256=" + strings.ToUpper(sharedStreamHex)
+			}
+			_, err := RecordTrial(concPath, rec)
+			if err == nil {
+				winners.Add(1)
+				return
+			}
+			if errors.Is(err, ErrHoldoutAlreadyUsed) {
+				rejects.Add(1)
+				return
+			}
+			t.Errorf("worker %d unexpected err: %v", id, err)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	if winners.Load() != 1 || rejects.Load() != workers-1 {
+		t.Fatalf("T3-X1 expected 1 winner and %d ErrHoldoutAlreadyUsed rejects, got winners=%d rejects=%d", workers-1, winners.Load(), rejects.Load())
+	}
+	persisted, err := ReadTrials(concPath)
+	if err != nil || len(persisted) != 1 || persisted[0].HoldoutStreamSHA256 != sharedStreamHex {
+		t.Fatalf("expected 1 persisted normalized HoldoutStreamSHA256=%s, got %+v err=%v", sharedStreamHex, persisted, err)
+	}
+
+	if _, err := RecordTrial(concPath, TrialRecord{
+		HypothesisID:    "H_CROSS_HOLD_MATCHES_STREAM",
+		StrategyName:    "MULTI_TRADE_EVENT",
+		PreregSHA256:    strings.Repeat("9", 64),
+		HoldoutSHA256:   sharedStreamHex,
+		HoldoutUnlocked: true,
+		Status:          "HOLDOUT_UNLOCKED",
+	}); !errors.Is(err, ErrHoldoutAlreadyUsed) {
+		t.Fatalf("expected HoldoutSHA256 matching prior HoldoutStreamSHA256 to return ErrHoldoutAlreadyUsed, got %v", err)
+	}
+
+	if seq, err := RecordTrial(concPath, TrialRecord{
+		HypothesisID:        "H_OTHER_STRATEGY_ALLOWED",
+		StrategyName:        "kr_rights_exrights_v1",
+		PreregSHA256:        strings.Repeat("7", 64),
+		HoldoutSHA256:       strings.Repeat("8", 64),
+		HoldoutStreamSHA256: sharedStreamHex,
+		HoldoutUnlocked:     true,
+		Status:              "HOLDOUT_UNLOCKED",
+	}); err != nil || seq != 2 {
+		t.Fatalf("distinct StrategyName on shared HoldoutStreamSHA256 must succeed with seq=2, got seq=%d err=%v", seq, err)
+	}
+}

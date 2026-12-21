@@ -610,16 +610,31 @@ func WriteSnapshotIfAppended(snapshotPath string, data []byte, appended bool) er
 }
 
 type TrialRecord struct {
-	TrialSeq        int    `json:"trial_seq"`
-	HypothesisID    string `json:"hypothesis_id"`
-	StrategyName    string `json:"strategy_name,omitempty"`
-	PreregSHA256    string `json:"prereg_sha256"`
-	DataSHA256      string `json:"data_sha256"`
-	HoldoutSHA256   string `json:"holdout_sha256,omitempty"`
-	HoldoutUnlocked bool   `json:"holdout_unlocked,omitempty"`
-	Status          string `json:"status"`
-	Date            string `json:"date"`
-	Notes           string `json:"notes,omitempty"`
+	TrialSeq            int    `json:"trial_seq"`
+	HypothesisID        string `json:"hypothesis_id"`
+	StrategyName        string `json:"strategy_name,omitempty"`
+	PreregSHA256        string `json:"prereg_sha256"`
+	DataSHA256          string `json:"data_sha256"`
+	HoldoutSHA256       string `json:"holdout_sha256,omitempty"`
+	HoldoutStreamSHA256 string `json:"holdout_stream_sha256,omitempty"`
+	HoldoutUnlocked     bool   `json:"holdout_unlocked,omitempty"`
+	Status              string `json:"status"`
+	Date                string `json:"date"`
+	Notes               string `json:"notes,omitempty"`
+}
+
+const streamDigestNotePrefix = "stream_sha256="
+
+func extractStreamDigestFromNotes(notes string) string {
+	for _, tok := range strings.Fields(notes) {
+		if len(tok) >= len(streamDigestNotePrefix) && strings.EqualFold(tok[:len(streamDigestNotePrefix)], streamDigestNotePrefix) {
+			v := strings.ToLower(strings.TrimSpace(tok[len(streamDigestNotePrefix):]))
+			if v != "" {
+				return v
+			}
+		}
+	}
+	return ""
 }
 
 func normalizeTrialRecord(rec TrialRecord) TrialRecord {
@@ -630,6 +645,10 @@ func normalizeTrialRecord(rec TrialRecord) TrialRecord {
 	rec.PreregSHA256 = strings.ToLower(strings.TrimSpace(rec.PreregSHA256))
 	rec.DataSHA256 = strings.ToLower(strings.TrimSpace(rec.DataSHA256))
 	rec.HoldoutSHA256 = strings.ToLower(strings.TrimSpace(rec.HoldoutSHA256))
+	rec.HoldoutStreamSHA256 = strings.ToLower(strings.TrimSpace(rec.HoldoutStreamSHA256))
+	if rec.HoldoutStreamSHA256 == "" {
+		rec.HoldoutStreamSHA256 = extractStreamDigestFromNotes(rec.Notes)
+	}
 	rec.Status = strings.ToUpper(strings.TrimSpace(rec.Status))
 	if rec.HoldoutUnlocked || strings.HasPrefix(rec.Status, "HOLDOUT") {
 		rec.HoldoutUnlocked = true
@@ -678,6 +697,9 @@ func RecordTrial(path string, rec TrialRecord) (int, error) {
 		return 0, err
 	}
 	if isHoldout {
+		recHold := rec.HoldoutSHA256
+		recStream := rec.HoldoutStreamSHA256
+		recNoteStream := extractStreamDigestFromNotes(rec.Notes)
 		for _, rawRow := range existing {
 			r := normalizeTrialRecord(rawRow)
 			if !r.HoldoutUnlocked {
@@ -685,9 +707,13 @@ func RecordTrial(path string, rec TrialRecord) (int, error) {
 			}
 			sameHyp := strings.EqualFold(r.HypothesisID, rec.HypothesisID)
 			samePrereg := rec.PreregSHA256 != "" && strings.EqualFold(r.PreregSHA256, rec.PreregSHA256)
-			sameHoldout := rec.HoldoutSHA256 != "" &&
-				strings.EqualFold(r.HoldoutSHA256, rec.HoldoutSHA256) &&
-				(rec.StrategyName == "" || r.StrategyName == "" || strings.EqualFold(r.StrategyName, rec.StrategyName))
+			stratCompat := rec.StrategyName == "" || r.StrategyName == "" || strings.EqualFold(r.StrategyName, rec.StrategyName)
+			rHold := r.HoldoutSHA256
+			rStream := r.HoldoutStreamSHA256
+			rNoteStream := extractStreamDigestFromNotes(r.Notes)
+			sameHoldout := stratCompat && ((recHold != "" && (rHold == recHold || rStream == recHold || rNoteStream == recHold)) ||
+				(recStream != "" && (rHold == recStream || rStream == recStream || rNoteStream == recStream)) ||
+				(recNoteStream != "" && (rHold == recNoteStream || rStream == recNoteStream || rNoteStream == recNoteStream)))
 			if sameHyp || samePrereg || sameHoldout {
 				_ = unlockAndClose()
 				return 0, ErrHoldoutAlreadyUsed

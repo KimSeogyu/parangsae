@@ -345,15 +345,64 @@ func hashFactPayload(h hash.Hash, payload any) {
 		hashBool(h, p.IsPreferred)
 		hashBool(h, p.IsAmendment)
 		hashBool(h, p.IsWithdrawn)
+	case *pit.MarketBar:
+		if p == nil {
+			hashStr(h, "nil_bar")
+			return
+		}
+		hashFactPayload(h, *p)
+	case *ledger.CorpAction:
+		if p == nil {
+			hashStr(h, "nil_corp_action")
+			return
+		}
+		hashFactPayload(h, *p)
+	case *pit.DisclosureRecord:
+		if p == nil {
+			hashStr(h, "nil_disclosure_record")
+			return
+		}
+		hashFactPayload(h, *p)
+	case *event.ParsedDisclosure:
+		if p == nil {
+			hashStr(h, "nil_parsed_disclosure")
+			return
+		}
+		hashFactPayload(h, *p)
+	case *tender.OfferDoc:
+		if p == nil {
+			hashStr(h, "nil_tender_offer")
+			return
+		}
+		hashFactPayload(h, *p)
+	case *tender.ResultDoc:
+		if p == nil {
+			hashStr(h, "nil_tender_result")
+			return
+		}
+		hashFactPayload(h, *p)
+	case *rights.RightsOfferingDoc:
+		if p == nil {
+			hashStr(h, "nil_rights_offering")
+			return
+		}
+		hashFactPayload(h, *p)
 	case string:
 		hashStr(h, "string")
 		hashStr(h, p)
+	case []byte:
+		hashStr(h, "bytes")
+		hashUint64(h, uint64(len(p)))
+		_, _ = h.Write(p)
 	case int:
 		hashStr(h, "int")
 		hashInt64(h, int64(p))
 	case int64:
 		hashStr(h, "int64")
 		hashInt64(h, p)
+	case uint64:
+		hashStr(h, "uint64")
+		hashUint64(h, p)
 	case bool:
 		hashStr(h, "bool")
 		hashBool(h, p)
@@ -369,7 +418,7 @@ func hashFactPayload(h hash.Hash, payload any) {
 
 func canonicalStreamSHA256(s *timeline.Stream) string {
 	h := sha256.New()
-	hashStr(h, "parangsae:canonical_stream:v1")
+	hashStr(h, "parangsae:canonical_stream:v2")
 	if s == nil || s.Len() == 0 {
 		hashUint64(h, 0)
 		return hex.EncodeToString(h.Sum(nil))
@@ -391,8 +440,6 @@ func canonicalStreamSHA256(s *timeline.Stream) string {
 		hashStr(h, f.Symbol)
 		hashInt64(h, int64(f.TS.Event.Micros()))
 		hashInt64(h, int64(f.TS.Available.Micros()))
-		hashInt64(h, int64(f.TS.Received.Micros()))
-		hashUint64(h, f.Seq)
 		hashFactPayload(h, f.Payload)
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -400,8 +447,11 @@ func canonicalStreamSHA256(s *timeline.Stream) string {
 
 func extractStreamDigestFromNotes(notes string) string {
 	for _, tok := range strings.Fields(notes) {
-		if strings.HasPrefix(tok, streamDigestNotePrefix) {
-			return strings.ToLower(strings.TrimSpace(strings.TrimPrefix(tok, streamDigestNotePrefix)))
+		if len(tok) >= len(streamDigestNotePrefix) && strings.EqualFold(tok[:len(streamDigestNotePrefix)], streamDigestNotePrefix) {
+			v := strings.ToLower(strings.TrimSpace(tok[len(streamDigestNotePrefix):]))
+			if v != "" {
+				return v
+			}
 		}
 	}
 	return ""
@@ -423,12 +473,16 @@ func isHoldoutAlreadyUnlocked(existing []forward.TrialRecord, hyp, prereg, strat
 		rStrat := strings.TrimSpace(r.StrategyName)
 		stratCompat := stratName == "" || rStrat == "" || strings.EqualFold(rStrat, stratName)
 		rHold := strings.ToLower(strings.TrimSpace(r.HoldoutSHA256))
-		rStream := extractStreamDigestFromNotes(r.Notes)
+		rStream := strings.ToLower(strings.TrimSpace(r.HoldoutStreamSHA256))
+		rNoteStream := extractStreamDigestFromNotes(r.Notes)
+		if rStream == "" {
+			rStream = rNoteStream
+		}
 		sameHoldout := holdoutSHA != "" &&
-			(rHold == holdoutSHA || (rStream != "" && rStream == holdoutSHA)) &&
+			(rHold == holdoutSHA || rStream == holdoutSHA || rNoteStream == holdoutSHA) &&
 			stratCompat
 		sameStream := streamDigest != "" &&
-			(rHold == streamDigest || (rStream != "" && rStream == streamDigest)) &&
+			(rHold == streamDigest || rStream == streamDigest || rNoteStream == streamDigest) &&
 			stratCompat
 		if sameHyp || samePrereg || sameHoldout || sameStream {
 			return true
@@ -529,7 +583,11 @@ func Judge(req TrialRequest) (Verdict, error) {
 	holdoutSHA := strings.TrimSpace(req.HoldoutSHA256)
 	var streamDigest string
 	if req.HoldoutStream != nil {
-		streamDigest = canonicalStreamSHA256(req.HoldoutStream)
+		holdWin := req.HoldoutStream
+		if !req.Config.HoldoutStart.IsZero() {
+			holdWin = engine.FilterHoldoutStream(req.HoldoutStream, req.Config.HoldoutStart)
+		}
+		streamDigest = canonicalStreamSHA256(holdWin)
 	}
 	if req.UnlockHoldout {
 		if holdoutSHA == "" && streamDigest != "" {
@@ -654,15 +712,16 @@ func Judge(req TrialRequest) (Verdict, error) {
 				holdNotes = streamDigestNotePrefix + streamDigest
 			}
 			m, recErr := forward.RecordTrial(trialLogPath, forward.TrialRecord{
-				HypothesisID:    hyp,
-				StrategyName:    baseStrat.Name(),
-				PreregSHA256:    prereg,
-				DataSHA256:      req.DataSHA256,
-				HoldoutSHA256:   holdoutSHA,
-				HoldoutUnlocked: true,
-				Status:          "HOLDOUT_UNLOCKED",
-				Date:            trialDate,
-				Notes:           holdNotes,
+				HypothesisID:        hyp,
+				StrategyName:        baseStrat.Name(),
+				PreregSHA256:        prereg,
+				DataSHA256:          req.DataSHA256,
+				HoldoutSHA256:       holdoutSHA,
+				HoldoutStreamSHA256: streamDigest,
+				HoldoutUnlocked:     true,
+				Status:              "HOLDOUT_UNLOCKED",
+				Date:                trialDate,
+				Notes:               holdNotes,
 			})
 			if recErr != nil {
 				return Verdict{}, recErr
