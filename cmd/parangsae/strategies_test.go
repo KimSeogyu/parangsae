@@ -219,3 +219,48 @@ func TestWave4StreamRoundTripAndBuybackCliffP1P2(t *testing.T) {
 		t.Fatalf("buyback_cliff failed P1/P2:\n%s", court.FormatVerdict(v))
 	}
 }
+
+func TestWave5DividendCarryAndCBRefixP1P2(t *testing.T) {
+	d1 := timeline.MakeDate(2026, time.March, 16)
+	d2 := timeline.MakeDate(2026, time.March, 17)
+	d3 := timeline.MakeDate(2026, time.March, 18)
+	p := func(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
+	q := func(v int64) fixed.Qty { x, _ := fixed.QtyFromInt(v); return x }
+	av1 := timeline.NewAvailableTs(d1.KSTMarketCloseMicros())
+	av2 := timeline.NewAvailableTs(d2.KSTMarketCloseMicros())
+	av3 := timeline.NewAvailableTs(d3.KSTMarketCloseMicros())
+
+	records := []StreamRecord{
+		{Kind: "bar", Date: d1, EventTs: timeline.NewEventTs(av1.Micros()), AvailableTs: av1, ReceivedTs: timeline.NewReceivedTs(av1.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &StreamBar{RawOpen: p(20_000), RawHigh: p(20_500), RawLow: p(19_800), RawClose: p(20_000), PrevClose: p(20_000), Volume: q(100_000), VerifiedRaw: true}},
+		{Kind: "bar", Date: d2, EventTs: timeline.NewEventTs(av2.Micros()), AvailableTs: av2, ReceivedTs: timeline.NewReceivedTs(av2.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &StreamBar{RawOpen: p(20_000), RawHigh: p(20_600), RawLow: p(19_900), RawClose: p(20_400), PrevClose: p(20_000), Volume: q(100_000), VerifiedRaw: true}},
+		{Kind: "bar", Date: d3, EventTs: timeline.NewEventTs(av3.Micros()), AvailableTs: av3, ReceivedTs: timeline.NewReceivedTs(av3.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &StreamBar{RawOpen: p(20_400), RawHigh: p(20_800), RawLow: p(20_200), RawClose: p(20_600), PrevClose: p(20_400), Volume: q(100_000), VerifiedRaw: true}},
+		{Kind: "disclosure", Date: d1, EventTs: timeline.NewEventTs(av1.Micros()), AvailableTs: av1, ReceivedTs: timeline.NewReceivedTs(av1.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &StreamDisclosure{Family: event.FamilyGovernance, RceptNo: "20260316000001", ReportName: "현금ㆍ현물배당결정", PlainText: "1주당 배당금 1,000원 배당기준일 2026-03-27"}},
+		{Kind: "disclosure", Date: d1, EventTs: timeline.NewEventTs(av1.Micros()), AvailableTs: av1, ReceivedTs: timeline.NewReceivedTs(av1.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &StreamDisclosure{Family: event.FamilyMezzanine, RceptNo: "20260316000002", ReportName: "전환가액의조정(전환사채)", PlainText: "조정전 전환가액 10,000원 조정후 전환가액 7,000원 최저조정가액비율 70% 전환가능주식수 100,000주"}},
+	}
+	outPath := filepath.Join(t.TempDir(), "w5.jsonl")
+	if err := WriteStreamJSONL(outPath, records); err != nil {
+		t.Fatal(err)
+	}
+	stream, _, err := LoadStreamJSONL(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initCash, _ := fixed.CashFromInt(50_000_000)
+	for _, name := range []string{"dividend_carry", "cb_refix"} {
+		factory, err := resolveStrategyFactory(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := court.Judge(court.TrialRequest{
+			HypothesisID: "wave5_" + name, PreregSHA256: "sha_w5_" + name, CumulativeTrialsM: 1,
+			Stream: stream, StrategyFactory: factory,
+			Config: engine.RunConfig{Mode: execution.ModeBacktest, InitialCash: initCash, Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1, HoldoutStart: timeline.MakeDate(2027, time.January, 1)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !v.Propositions[0].Passed || !v.Propositions[1].Passed {
+			t.Fatalf("%s failed P1/P2:\n%s", name, court.FormatVerdict(v))
+		}
+	}
+}

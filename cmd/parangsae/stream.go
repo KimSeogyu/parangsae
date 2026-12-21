@@ -16,6 +16,8 @@ import (
 	"parangsae/internal/event"
 	"parangsae/internal/event/buyback"
 	"parangsae/internal/event/contract"
+	"parangsae/internal/event/governance"
+	"parangsae/internal/event/mezzanine"
 	"parangsae/internal/event/ownership"
 	"parangsae/internal/event/rights"
 	"parangsae/internal/event/tender"
@@ -371,6 +373,8 @@ var streamDisclosureParsers = []event.Parser{
 	buyback.Parser{},
 	contract.Parser{},
 	ownership.Parser{},
+	mezzanine.Parser{},
+	governance.Parser{},
 }
 
 func validateParsedDisclosureDetail(detail any) error {
@@ -403,6 +407,16 @@ func validateParsedDisclosureDetail(detail any) error {
 	case ownership.Doc:
 		if doc.Kind == "" {
 			return fmt.Errorf("malformed ownership disclosure %s", doc.RceptNo)
+		}
+		return nil
+	case mezzanine.Doc:
+		if doc.Bond == "" || doc.Kind == "" {
+			return fmt.Errorf("malformed mezzanine disclosure %s", doc.RceptNo)
+		}
+		return nil
+	case governance.Doc:
+		if doc.Kind == "" {
+			return fmt.Errorf("malformed governance disclosure %s", doc.RceptNo)
 		}
 		return nil
 	default:

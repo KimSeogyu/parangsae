@@ -19,6 +19,8 @@ import (
 	"parangsae/internal/event"
 	"parangsae/internal/event/buyback"
 	"parangsae/internal/event/contract"
+	"parangsae/internal/event/governance"
+	"parangsae/internal/event/mezzanine"
 	"parangsae/internal/event/ownership"
 	"parangsae/internal/event/rights"
 	"parangsae/internal/event/tender"
@@ -500,6 +502,47 @@ func hashFactPayload(h hash.Hash, payload any) {
 			return
 		}
 		hashFactPayload(h, *p)
+	case mezzanine.Doc:
+		hashStr(h, "mezzanine_doc")
+		hashStr(h, p.RceptNo)
+		hashStr(h, p.RceptDate.ISO())
+		hashStr(h, p.StockCode)
+		hashStr(h, p.ReportName)
+		hashStr(h, string(p.Bond))
+		hashStr(h, string(p.Kind))
+		hashInt64(h, p.PrincipalKRW)
+		hashInt64(h, p.ConversionPrice)
+		hashInt64(h, p.PrevPrice)
+		hashInt64(h, p.FloorRefixBps.Int64())
+		hashInt64(h, p.NewShares)
+		hashStr(h, p.ListingDate.ISO())
+		hashBool(h, p.IsUpwardRefix)
+		hashBool(h, p.IsAmendment)
+	case *mezzanine.Doc:
+		if p == nil {
+			hashStr(h, "nil_mezzanine_doc")
+			return
+		}
+		hashFactPayload(h, *p)
+	case governance.Doc:
+		hashStr(h, "governance_doc")
+		hashStr(h, p.RceptNo)
+		hashStr(h, p.RceptDate.ISO())
+		hashStr(h, p.StockCode)
+		hashStr(h, p.ReportName)
+		hashStr(h, string(p.Kind))
+		hashStr(h, p.RecordDate.ISO())
+		hashInt64(h, p.DPS)
+		hashBool(h, p.HasCumulativeVoting)
+		hashBool(h, p.HasShareholderProposal)
+		hashStr(h, p.AuditOpinion)
+		hashBool(h, p.IsAmendment)
+	case *governance.Doc:
+		if p == nil {
+			hashStr(h, "nil_governance_doc")
+			return
+		}
+		hashFactPayload(h, *p)
 	case string:
 		hashStr(h, "string")
 		hashStr(h, p)
@@ -959,6 +1002,41 @@ func mutateDisclosureDetail(detail any, fallback string) any {
 			return fallback
 		}
 		cp := mutateDisclosureDetail(*d, fallback).(ownership.Doc)
+		return &cp
+	case mezzanine.Doc:
+		if d.ConversionPrice > 0 {
+			d.ConversionPrice = d.ConversionPrice + 100
+		} else {
+			d.ConversionPrice = 1000
+		}
+		d.IsUpwardRefix = !d.IsUpwardRefix
+		d.NewShares = d.NewShares + 1
+		return d
+	case *mezzanine.Doc:
+		if d == nil {
+			return fallback
+		}
+		cp := mutateDisclosureDetail(*d, fallback).(mezzanine.Doc)
+		return &cp
+	case governance.Doc:
+		if d.DPS > 0 {
+			d.DPS = 0
+		} else {
+			d.DPS = 500
+		}
+		d.HasCumulativeVoting = !d.HasCumulativeVoting
+		d.HasShareholderProposal = !d.HasShareholderProposal
+		if d.AuditOpinion == "unqualified" {
+			d.AuditOpinion = "disclaimer"
+		} else {
+			d.AuditOpinion = "unqualified"
+		}
+		return d
+	case *governance.Doc:
+		if d == nil {
+			return fallback
+		}
+		cp := mutateDisclosureDetail(*d, fallback).(governance.Doc)
 		return &cp
 	default:
 		if detail == fallback {
