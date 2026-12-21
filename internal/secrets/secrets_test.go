@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestParseEnvBytes(t *testing.T) {
@@ -173,5 +175,77 @@ func TestDefaultCacheDir(t *testing.T) {
 	got, err = DefaultCacheDir()
 	if err != nil || got != filepath.Join(home, ".cache", "parangsae") {
 		t.Fatalf("DefaultCacheDir home fallback: got %q err=%v", got, err)
+	}
+}
+
+func TestLoadFromUnattachedFIFONonBlocking(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "secrets.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+	if err := os.Chmod(fifo, 0o600); err != nil {
+		t.Fatalf("chmod fifo: %v", err)
+	}
+
+	type result struct {
+		store   *Store
+		elapsed time.Duration
+	}
+	done := make(chan result, 1)
+	go func() {
+		start := time.Now()
+		s := LoadFrom([]string{fifo}, nil)
+		done <- result{store: s, elapsed: time.Since(start)}
+	}()
+
+	var res result
+	select {
+	case res = <-done:
+	case <-time.After(500 * time.Millisecond):
+		if fd, err := syscall.Open(fifo, syscall.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = syscall.Close(fd)
+		}
+		t.Fatalf("LoadFrom blocked >= 500ms on unattached 0600 FIFO")
+	}
+
+	if res.elapsed >= 50*time.Millisecond {
+		t.Fatalf("expected LoadFrom on unattached FIFO to return in < 50ms, took %v", res.elapsed)
+	}
+	warns := res.store.PermissionWarnings()
+	if len(warns) != 1 || !strings.Contains(warns[0], fifo) || !strings.Contains(warns[0], "not a regular file") {
+		t.Fatalf("expected non-regular file permission warning for FIFO, got %v", warns)
+	}
+	if loaded := res.store.LoadedPaths(); len(loaded) != 0 {
+		t.Fatalf("expected 0 loaded paths for FIFO, got %v", loaded)
+	}
+	_, err := res.store.Resolve([]Requirement{{Label: "api_key", Names: []string{"KIS_APP_KEY"}}})
+	if !errors.Is(err, ErrInsecurePermissions) {
+		t.Fatalf("expected ErrInsecurePermissions on Resolve after FIFO warning, got %v", err)
+	}
+
+	linkPath := filepath.Join(dir, "symlink.env")
+	if err := os.Symlink(fifo, linkPath); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	linkDone := make(chan result, 1)
+	go func() {
+		start := time.Now()
+		s := LoadFrom([]string{linkPath}, nil)
+		linkDone <- result{store: s, elapsed: time.Since(start)}
+	}()
+	select {
+	case res = <-linkDone:
+	case <-time.After(500 * time.Millisecond):
+		if fd, err := syscall.Open(fifo, syscall.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = syscall.Close(fd)
+		}
+		t.Fatalf("LoadFrom blocked >= 500ms on symlink to unattached 0600 FIFO")
+	}
+	if res.elapsed >= 50*time.Millisecond {
+		t.Fatalf("expected LoadFrom on symlink to FIFO to return in < 50ms, took %v", res.elapsed)
+	}
+	if warns := res.store.PermissionWarnings(); len(warns) != 1 || !strings.Contains(warns[0], "not a regular file") {
+		t.Fatalf("expected non-regular file warning for symlink to FIFO, got %v", warns)
 	}
 }

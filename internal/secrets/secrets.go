@@ -112,6 +112,14 @@ func LoadFrom(paths []string, getenv func(string) string) *Store {
 		searched: append([]string(nil), paths...),
 	}
 	for _, p := range paths {
+		preInfo, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if !preInfo.Mode().IsRegular() {
+			s.permWarnings = append(s.permWarnings, fmt.Sprintf("%s is not a regular file (mode %s); expected regular 0600 file", p, preInfo.Mode().String()))
+			continue
+		}
 		f, err := os.Open(p)
 		if err != nil {
 			continue
@@ -121,11 +129,14 @@ func LoadFrom(paths []string, getenv func(string) string) *Store {
 			_ = f.Close()
 			continue
 		}
-		if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-			if !info.Mode().IsRegular() {
+		if !os.SameFile(preInfo, info) || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+			switch {
+			case !info.Mode().IsRegular():
 				s.permWarnings = append(s.permWarnings, fmt.Sprintf("%s is not a regular file (mode %s); expected regular 0600 file", p, info.Mode().String()))
-			} else {
+			case info.Mode().Perm()&0o077 != 0:
 				s.permWarnings = append(s.permWarnings, fmt.Sprintf("%s has mode %04o; expected 0600", p, info.Mode().Perm()))
+			default:
+				s.permWarnings = append(s.permWarnings, fmt.Sprintf("%s changed inode during open; expected stable regular 0600 file", p))
 			}
 			_ = f.Close()
 			continue
