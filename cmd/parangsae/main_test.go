@@ -5743,3 +5743,89 @@ func TestStreamKRXETFRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected ETF bar round-trip: %+v", bar)
 	}
 }
+
+func TestStreamFundamentalAndSeriesRoundTripAndDeterministicHash(t *testing.T) {
+	pEnd := timeline.MakeDate(2025, time.December, 31)
+	pStart := timeline.MakeDate(2025, time.January, 1)
+	fDate := timeline.MakeDate(2026, time.March, 12)
+	evLag := timeline.NewEventTs(pEnd.KSTMarketCloseMicros())
+	avFile := timeline.NewAvailableTs(fDate.KSTMarketCloseMicros())
+	rxFile := timeline.NewReceivedTs(fDate.KSTMarketCloseMicros())
+
+	rRev := StreamRecord{
+		Kind: "fundamental", Date: fDate, EventTs: evLag, AvailableTs: avFile, ReceivedTs: rxFile,
+		Symbol: "005930", Market: "KRX_KOSPI",
+		Fundamental: &StreamFundamental{
+			Metric: "REVENUE", PeriodStart: pStart, PeriodEnd: pEnd,
+			ReportCode: "11011", FilingID: "20260312000001", Unit: pit.UnitKRW, Value: 300_000_000_000_000, ScaleExp: 0,
+		},
+	}
+	rOP := StreamRecord{
+		Kind: "fundamental", Date: fDate, EventTs: evLag, AvailableTs: avFile, ReceivedTs: rxFile,
+		Symbol: "005930", Market: "KRX_KOSPI",
+		Fundamental: &StreamFundamental{
+			Metric: "OP", PeriodStart: pStart, PeriodEnd: pEnd,
+			ReportCode: "11011", FilingID: "20260312000001", Unit: pit.UnitKRW, Value: 32_000_000_000_000, ScaleExp: 0,
+		},
+	}
+	rMacro := StreamRecord{
+		Kind: "series", Date: fDate, EventTs: timeline.NewEventTs(fDate.KSTMarketCloseMicros()), AvailableTs: avFile, ReceivedTs: rxFile,
+		Series: &StreamSeries{
+			Series: "USDKRW", Unit: pit.UnitIndex, Value: 145500, ScaleExp: -2, RevisionID: "eod",
+		},
+	}
+	rFlow := StreamRecord{
+		Kind: "series", Date: fDate, EventTs: timeline.NewEventTs(fDate.KSTMarketCloseMicros()), AvailableTs: avFile, ReceivedTs: rxFile,
+		Symbol: "005930", Market: "KRX_KOSPI",
+		Series: &StreamSeries{
+			Series: "FLOW_FOREIGN_NET_KRW", Unit: pit.UnitKRW, Value: -150_000_000_000, ScaleExp: 0, RevisionID: "eod",
+		},
+	}
+
+	dir := t.TempDir()
+	pA := filepath.Join(dir, "a.jsonl")
+	pB := filepath.Join(dir, "b.jsonl")
+	if err := WriteStreamJSONL(pA, []StreamRecord{rFlow, rRev, rMacro, rOP}); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteStreamJSONL(pB, []StreamRecord{rOP, rMacro, rFlow, rRev}); err != nil {
+		t.Fatal(err)
+	}
+	loadedA, hashA, err := LoadStreamJSONL(pA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, hashB, err := LoadStreamJSONL(pB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hashA != hashB {
+		t.Fatalf("expected deterministic hash across input permutations: %s != %s", hashA, hashB)
+	}
+	facts := loadedA.CausalSlice(timeline.NewDecisionTime(avFile.Micros()))
+	if len(facts) != 4 {
+		t.Fatalf("expected 4 facts, got %d", len(facts))
+	}
+
+	badMissingTS := rRev
+	badMissingTS.EventTs = timeline.EventTs{}
+	badMissingTS.AvailableTs = timeline.AvailableTs{}
+	badMissingTS.ReceivedTs = timeline.ReceivedTs{}
+	if err := WriteStreamJSONL(filepath.Join(dir, "bad_ts.jsonl"), []StreamRecord{badMissingTS}); err == nil {
+		t.Fatalf("expected rejection of fundamental without explicit timestamps")
+	}
+
+	badPeriod := rRev
+	badPeriod.Fundamental = &StreamFundamental{
+		Metric: "REVENUE", PeriodEnd: fDate.AddDays(1), ReportCode: "11011", Unit: pit.UnitKRW, Value: 1,
+	}
+	if err := WriteStreamJSONL(filepath.Join(dir, "bad_period.jsonl"), []StreamRecord{badPeriod}); err == nil {
+		t.Fatalf("expected rejection of fundamental with period_end > filing date")
+	}
+
+	badScale := rMacro
+	badScale.Series = &StreamSeries{Series: "USDKRW", Unit: pit.UnitIndex, Value: 1, ScaleExp: 2}
+	if err := WriteStreamJSONL(filepath.Join(dir, "bad_scale.jsonl"), []StreamRecord{badScale}); err == nil {
+		t.Fatalf("expected rejection of series with invalid scale_exp")
+	}
+}

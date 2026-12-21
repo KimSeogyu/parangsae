@@ -41,6 +41,28 @@ type StreamRecord struct {
 	Bar         *StreamBar           `json:"bar,omitempty"`
 	Disclosure  *StreamDisclosure    `json:"disclosure,omitempty"`
 	CorpAction  *StreamCorpAction    `json:"corp_action,omitempty"`
+	Fundamental *StreamFundamental   `json:"fundamental,omitempty"`
+	Series      *StreamSeries        `json:"series,omitempty"`
+}
+
+func (r StreamRecord) payloadCount() int {
+	n := 0
+	if r.Bar != nil {
+		n++
+	}
+	if r.Disclosure != nil {
+		n++
+	}
+	if r.CorpAction != nil {
+		n++
+	}
+	if r.Fundamental != nil {
+		n++
+	}
+	if r.Series != nil {
+		n++
+	}
+	return n
 }
 
 type StreamBar struct {
@@ -72,6 +94,25 @@ type StreamCorpAction struct {
 	Den               int64       `json:"den,omitempty"`
 	CashPerShare      fixed.Price `json:"cash_per_share,omitempty"`
 	EntitlementSymbol string      `json:"entitlement_symbol,omitempty"`
+}
+
+type StreamFundamental struct {
+	Metric      string         `json:"metric"`
+	PeriodStart timeline.Date  `json:"period_start,omitempty"`
+	PeriodEnd   timeline.Date  `json:"period_end"`
+	ReportCode  string         `json:"report_code"`
+	FilingID    string         `json:"filing_id,omitempty"`
+	Unit        pit.MetricUnit `json:"unit"`
+	Value       int64          `json:"value"`
+	ScaleExp    int8           `json:"scale_exp,omitempty"`
+}
+
+type StreamSeries struct {
+	Series     string         `json:"series"`
+	Unit       pit.MetricUnit `json:"unit"`
+	Value      int64          `json:"value"`
+	ScaleExp   int8           `json:"scale_exp,omitempty"`
+	RevisionID string         `json:"revision_id,omitempty"`
 }
 
 func FormatMarket(m instrument.Market) (string, error) {
@@ -112,21 +153,35 @@ func streamKindRank(kind string) int {
 		return 2
 	case "disclosure":
 		return 3
-	default:
+	case "fundamental":
 		return 4
+	case "series":
+		return 5
+	default:
+		return 6
 	}
 }
 
-func streamRecordRceptNo(rec StreamRecord) string {
-	if rec.Disclosure != nil {
-		return rec.Disclosure.RceptNo
-	}
-	return ""
-}
-
-func streamRecordActionKey(rec StreamRecord) string {
-	if rec.CorpAction != nil {
-		return rec.CorpAction.ActionKind + ":" + rec.CorpAction.EntitlementSymbol
+func streamRecordDetailKey(rec StreamRecord) string {
+	switch rec.Kind {
+	case "disclosure":
+		if rec.Disclosure != nil {
+			return rec.Disclosure.RceptNo
+		}
+	case "corp_action":
+		if rec.CorpAction != nil {
+			return rec.CorpAction.ActionKind + ":" + rec.CorpAction.EntitlementSymbol
+		}
+	case "fundamental":
+		if rec.Fundamental != nil {
+			f := rec.Fundamental
+			return fmt.Sprintf("%s|%08d|%08d|%s|%s", f.Metric, f.PeriodEnd.Int(), f.PeriodStart.Int(), f.ReportCode, f.FilingID)
+		}
+	case "series":
+		if rec.Series != nil {
+			s := rec.Series
+			return fmt.Sprintf("%s|%08d|%s", s.Series, rec.Date.Int(), s.RevisionID)
+		}
 	}
 	return ""
 }
@@ -286,17 +341,15 @@ func WriteStreamJSONL(path string, records []StreamRecord) error {
 		if a.Symbol != b.Symbol {
 			return a.Symbol < b.Symbol
 		}
-		rna, rnb := streamRecordRceptNo(a), streamRecordRceptNo(b)
-		if rna != rnb {
-			return rna < rnb
-		}
-		return streamRecordActionKey(a) < streamRecordActionKey(b)
+		return streamRecordDetailKey(a) < streamRecordDetailKey(b)
 	})
 
 	discIdx := pit.NewDisclosureIndex()
+	fundIdx := pit.NewFundamentalIndex()
+	seriesIdx := pit.NewSeriesIndex()
 	var buf bytes.Buffer
 	for i, rec := range sorted {
-		if _, err := streamRecordToFact(rec, uint64(i+1), discIdx); err != nil {
+		if _, err := streamRecordToFact(rec, uint64(i+1), discIdx, fundIdx, seriesIdx); err != nil {
 			return fmt.Errorf("record %d: %w", i+1, err)
 		}
 		line, err := json.Marshal(rec)
@@ -331,7 +384,7 @@ func validateParsedDisclosureDetail(detail any) error {
 	}
 }
 
-func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureIndex) (timeline.Fact, error) {
+func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureIndex, fundIdx *pit.FundamentalIndex, seriesIdx *pit.SeriesIndex) (timeline.Fact, error) {
 	if rec.Date.IsZero() {
 		return timeline.Fact{}, timeline.ErrInvalidDate
 	}
@@ -353,7 +406,7 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 
 	switch rec.Kind {
 	case "bar":
-		if rec.Bar == nil || rec.Disclosure != nil || rec.CorpAction != nil {
+		if rec.Bar == nil || rec.payloadCount() != 1 {
 			return timeline.Fact{}, fmt.Errorf("kind \"bar\" requires only bar payload")
 		}
 		mkt, err := ParseMarket(rec.Market)
@@ -409,7 +462,7 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 		}, nil
 
 	case "disclosure":
-		if rec.Disclosure == nil || rec.Bar != nil || rec.CorpAction != nil {
+		if rec.Disclosure == nil || rec.payloadCount() != 1 {
 			return timeline.Fact{}, fmt.Errorf("kind \"disclosure\" requires only disclosure payload")
 		}
 		if rec.Market != "" {
@@ -504,7 +557,7 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 		}, nil
 
 	case "corp_action":
-		if rec.CorpAction == nil || rec.Bar != nil || rec.Disclosure != nil {
+		if rec.CorpAction == nil || rec.payloadCount() != 1 {
 			return timeline.Fact{}, fmt.Errorf("kind \"corp_action\" requires only corp_action payload")
 		}
 		var mkt instrument.Market
@@ -582,6 +635,115 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 			},
 		}, nil
 
+	case "fundamental":
+		if rec.Fundamental == nil || rec.payloadCount() != 1 {
+			return timeline.Fact{}, fmt.Errorf("kind \"fundamental\" requires only fundamental payload")
+		}
+		var mkt instrument.Market
+		if rec.Market != "" {
+			var err error
+			mkt, err = ParseMarket(rec.Market)
+			if err != nil {
+				return timeline.Fact{}, err
+			}
+		}
+		if instrument.IsKRXExchangeMarket(mkt) {
+			if err := opendart.ValidateKRXSymbol(rec.Symbol); err != nil {
+				return timeline.Fact{}, err
+			}
+		} else {
+			if err := validateStreamSymbol(rec.Symbol); err != nil {
+				return timeline.Fact{}, err
+			}
+		}
+		if timeline.DateFromKSTMicros(rec.AvailableTs.Micros()) != rec.Date {
+			return timeline.Fact{}, fmt.Errorf("fundamental available_ts (%d) mismatches KST date %s", rec.AvailableTs.Micros(), rec.Date.ISO())
+		}
+		sf := rec.Fundamental
+		if sf.PeriodEnd.After(rec.Date) {
+			return timeline.Fact{}, fmt.Errorf("fundamental period_end %s exceeds filing date %s", sf.PeriodEnd.ISO(), rec.Date.ISO())
+		}
+		normRec, err := pit.ValidateFundamentalRecord(pit.FundamentalRecord{
+			Symbol:      rec.Symbol,
+			Metric:      sf.Metric,
+			PeriodStart: sf.PeriodStart,
+			PeriodEnd:   sf.PeriodEnd,
+			ReportCode:  sf.ReportCode,
+			FilingID:    sf.FilingID,
+			Unit:        sf.Unit,
+			Value:       sf.Value,
+			ScaleExp:    sf.ScaleExp,
+			AvailableTs: rec.AvailableTs,
+		})
+		if err != nil {
+			return timeline.Fact{}, err
+		}
+		if fundIdx != nil {
+			if err := fundIdx.Add(normRec); err != nil {
+				return timeline.Fact{}, err
+			}
+		}
+		return timeline.Fact{
+			TS:      ts,
+			Seq:     seq,
+			Symbol:  rec.Symbol,
+			Kind:    timeline.FactFundamental,
+			Payload: normRec,
+		}, nil
+
+	case "series":
+		if rec.Series == nil || rec.payloadCount() != 1 {
+			return timeline.Fact{}, fmt.Errorf("kind \"series\" requires only series payload")
+		}
+		var mkt instrument.Market
+		if rec.Market != "" {
+			var err error
+			mkt, err = ParseMarket(rec.Market)
+			if err != nil {
+				return timeline.Fact{}, err
+			}
+		}
+		if rec.Symbol != "" {
+			if instrument.IsKRXExchangeMarket(mkt) {
+				if err := opendart.ValidateKRXSymbol(rec.Symbol); err != nil {
+					return timeline.Fact{}, err
+				}
+			} else {
+				if err := validateStreamSymbol(rec.Symbol); err != nil {
+					return timeline.Fact{}, err
+				}
+			}
+		}
+		if rec.AvailableTs.Micros() < rec.Date.KSTDayStartMicros() {
+			return timeline.Fact{}, fmt.Errorf("series available_ts (%d) precedes date %s", rec.AvailableTs.Micros(), rec.Date.ISO())
+		}
+		ss := rec.Series
+		normRec, err := pit.ValidateSeriesRecord(pit.SeriesRecord{
+			Date:        rec.Date,
+			Series:      ss.Series,
+			Symbol:      rec.Symbol,
+			Unit:        ss.Unit,
+			Value:       ss.Value,
+			ScaleExp:    ss.ScaleExp,
+			RevisionID:  ss.RevisionID,
+			AvailableTs: rec.AvailableTs,
+		})
+		if err != nil {
+			return timeline.Fact{}, err
+		}
+		if seriesIdx != nil {
+			if err := seriesIdx.Add(normRec); err != nil {
+				return timeline.Fact{}, err
+			}
+		}
+		return timeline.Fact{
+			TS:      ts,
+			Seq:     seq,
+			Symbol:  rec.Symbol,
+			Kind:    timeline.FactSeries,
+			Payload: normRec,
+		}, nil
+
 	default:
 		return timeline.Fact{}, fmt.Errorf("unknown stream record kind %q", rec.Kind)
 	}
@@ -631,6 +793,8 @@ func DecodeStreamJSONL(r io.Reader) (*timeline.Stream, string, error) {
 	br := bufio.NewReaderSize(tee, 64*1024)
 
 	discIdx := pit.NewDisclosureIndex()
+	fundIdx := pit.NewFundamentalIndex()
+	seriesIdx := pit.NewSeriesIndex()
 	var facts []timeline.Fact
 	lineNo := 0
 	for {
@@ -654,7 +818,7 @@ func DecodeStreamJSONL(r io.Reader) (*timeline.Stream, string, error) {
 			if err := dec.Decode(&trailing); err != io.EOF {
 				return nil, "", fmt.Errorf("line %d: unexpected trailing JSON data", lineNo)
 			}
-			fact, err := streamRecordToFact(rec, uint64(len(facts)+1), discIdx)
+			fact, err := streamRecordToFact(rec, uint64(len(facts)+1), discIdx, fundIdx, seriesIdx)
 			if err != nil {
 				return nil, "", fmt.Errorf("line %d: %w", lineNo, err)
 			}

@@ -140,6 +140,10 @@ func collectDisclosureRcepts(s *timeline.Stream) map[string]bool {
 			if rec, ok := f.Payload.(pit.DisclosureRecord); ok && rec.RceptNo != "" {
 				out[rec.RceptNo] = true
 			}
+		} else if f.Kind == timeline.FactFundamental {
+			if rec, ok := f.Payload.(pit.FundamentalRecord); ok && rec.FilingID != "" {
+				out[rec.FilingID] = true
+			}
 		}
 	}
 	return out
@@ -164,6 +168,10 @@ func firstOverlappingDisclosureRcept(s *timeline.Stream, seen map[string]bool) s
 		if f.Kind == timeline.FactDisclosure {
 			if rec, ok := f.Payload.(pit.DisclosureRecord); ok && rec.RceptNo != "" && seen[rec.RceptNo] {
 				return rec.RceptNo
+			}
+		} else if f.Kind == timeline.FactFundamental {
+			if rec, ok := f.Payload.(pit.FundamentalRecord); ok && rec.FilingID != "" && seen[rec.FilingID] {
+				return rec.FilingID
 			}
 		}
 	}
@@ -384,6 +392,48 @@ func hashFactPayload(h hash.Hash, payload any) {
 	case *rights.RightsOfferingDoc:
 		if p == nil {
 			hashStr(h, "nil_rights_offering")
+			return
+		}
+		hashFactPayload(h, *p)
+	case pit.FundamentalRecord:
+		hashStr(h, "fundamental_record")
+		hashStr(h, p.Symbol)
+		hashStr(h, p.Metric)
+		hashStr(h, p.PeriodStart.ISO())
+		hashStr(h, p.PeriodEnd.ISO())
+		hashStr(h, p.ReportCode)
+		hashStr(h, p.FilingID)
+		hashStr(h, string(p.Unit))
+		val, exp := p.Value, p.ScaleExp
+		if cv, ce, err := pit.CanonicalMetricValue(p.Value, p.ScaleExp); err == nil {
+			val, exp = cv, ce
+		}
+		hashInt64(h, val)
+		hashInt64(h, int64(exp))
+		hashInt64(h, int64(p.AvailableTs.Micros()))
+	case *pit.FundamentalRecord:
+		if p == nil {
+			hashStr(h, "nil_fundamental_record")
+			return
+		}
+		hashFactPayload(h, *p)
+	case pit.SeriesRecord:
+		hashStr(h, "series_record")
+		hashStr(h, p.Date.ISO())
+		hashStr(h, p.Series)
+		hashStr(h, p.Symbol)
+		hashStr(h, string(p.Unit))
+		val, exp := p.Value, p.ScaleExp
+		if cv, ce, err := pit.CanonicalMetricValue(p.Value, p.ScaleExp); err == nil {
+			val, exp = cv, ce
+		}
+		hashInt64(h, val)
+		hashInt64(h, int64(exp))
+		hashStr(h, p.RevisionID)
+		hashInt64(h, int64(p.AvailableTs.Micros()))
+	case *pit.SeriesRecord:
+		if p == nil {
+			hashStr(h, "nil_series_record")
 			return
 		}
 		hashFactPayload(h, *p)
@@ -865,6 +915,47 @@ func mutateFutureFact(f timeline.Fact) timeline.Fact {
 		p.Den = 1
 		p.EntitlementSymbol = ""
 		f.Payload = p
+	case pit.FundamentalRecord:
+		if p.Value > 0 {
+			p.Value = -2
+		} else {
+			p.Value = 1
+		}
+		if p.ScaleExp == 0 {
+			p.ScaleExp = -2
+		} else {
+			p.ScaleExp = 0
+		}
+		if p.ReportCode == "MUTATED_REPORT" {
+			p.ReportCode = "MUTATED_REPORT_ALT"
+		} else {
+			p.ReportCode = "MUTATED_REPORT"
+		}
+		if p.FilingID != "" {
+			if p.FilingID == "MUTATED_FILING" {
+				p.FilingID = "MUTATED_FILING_ALT"
+			} else {
+				p.FilingID = "MUTATED_FILING"
+			}
+		}
+		f.Payload = p
+	case pit.SeriesRecord:
+		if p.Value > 0 {
+			p.Value = -2
+		} else {
+			p.Value = 1
+		}
+		if p.ScaleExp == 0 {
+			p.ScaleExp = -2
+		} else {
+			p.ScaleExp = 0
+		}
+		if p.RevisionID == "MUTATED_REV" {
+			p.RevisionID = "MUTATED_REV_ALT"
+		} else {
+			p.RevisionID = "MUTATED_REV"
+		}
+		f.Payload = p
 	}
 	return f
 }
@@ -933,7 +1024,7 @@ func judgeCausality(stream *timeline.Stream, factory func() engine.Strategy, cfg
 		}
 	}
 	prop.Passed = true
-	prop.Summary = "0-tick prefix diff across future price, disclosure & corporate action mutations"
+	prop.Summary = "0-tick prefix diff across future price, disclosure, corporate action, fundamental & series mutations"
 	return prop
 }
 
@@ -989,6 +1080,7 @@ func sameOrderRequestFields(a, b execution.OrderRequest) bool {
 		a.TIF == b.TIF &&
 		a.Qty.Ticks() == b.Qty.Ticks() &&
 		a.LimitPrice.Ticks() == b.LimitPrice.Ticks() &&
+		a.StopPrice.Ticks() == b.StopPrice.Ticks() &&
 		a.ExpectedPrice.Ticks() == b.ExpectedPrice.Ticks() &&
 		a.ExpectedCost.Ticks() == b.ExpectedCost.Ticks() &&
 		a.Date == b.Date &&

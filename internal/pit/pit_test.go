@@ -2,6 +2,7 @@ package pit
 
 import (
 	"errors"
+	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -326,5 +327,135 @@ func TestCheckKRXBarHygieneETF(t *testing.T) {
 	lockBar := MarketBar{Date: d, Symbol: "069500", Market: instrument.MarketKRXETF, RawOpen: pGood, RawHigh: pGood, RawLow: pGood, RawClose: pGood, PrevClose: pPrev, Volume: v, VerifiedRaw: true}
 	if got := CheckKRXBarHygiene(lockBar, true); got != HygieneLimitUpLock {
 		t.Fatalf("ETF +30%% flat lock = %s, want limit_up_lock", got)
+	}
+}
+
+func TestCanonicalMetricValue(t *testing.T) {
+	v, exp, err := CanonicalMetricValue(300_000_000_000_000, 0)
+	if err != nil || v != 300_000_000_000_000 || exp != 0 {
+		t.Fatalf("300T KRW got (%d, %d, %v)", v, exp, err)
+	}
+	v, exp, err = CanonicalMetricValue(150, -2)
+	if err != nil || v != 15 || exp != -1 {
+		t.Fatalf("(150,-2) got (%d, %d, %v)", v, exp, err)
+	}
+	v, exp, err = CanonicalMetricValue(0, -4)
+	if err != nil || v != 0 || exp != 0 {
+		t.Fatalf("(0,-4) got (%d, %d, %v)", v, exp, err)
+	}
+	if _, _, err := CanonicalMetricValue(math.MinInt64, 0); !errors.Is(err, ErrInvalidMetricValue) {
+		t.Fatalf("MinInt64 expected ErrInvalidMetricValue, got %v", err)
+	}
+	if _, _, err := CanonicalMetricValue(10, 1); !errors.Is(err, ErrInvalidMetricValue) {
+		t.Fatalf("scaleExp=1 expected ErrInvalidMetricValue, got %v", err)
+	}
+	if _, _, err := CanonicalMetricValue(10, -9); !errors.Is(err, ErrInvalidMetricValue) {
+		t.Fatalf("scaleExp=-9 expected ErrInvalidMetricValue, got %v", err)
+	}
+}
+
+func TestFundamentalIndexPITRestatementAndOrdering(t *testing.T) {
+	idx := NewFundamentalIndex()
+	p2024Start := timeline.MakeDate(2024, time.January, 1)
+	p2024End := timeline.MakeDate(2024, time.December, 31)
+	p2025Start := timeline.MakeDate(2025, time.January, 1)
+	p2025End := timeline.MakeDate(2025, time.December, 31)
+
+	prelim := FundamentalRecord{
+		Symbol: "005930", Metric: "REVENUE", PeriodStart: p2024Start, PeriodEnd: p2024End,
+		ReportCode: "PRELIM", FilingID: "20250131000001", Unit: UnitKRW, Value: 300_000_000_000_000, ScaleExp: 0,
+		AvailableTs: timeline.NewAvailableTs(timeline.MakeDate(2025, time.January, 31).KSTMarketCloseMicros()),
+	}
+	confirmed := FundamentalRecord{
+		Symbol: "005930", Metric: "REVENUE", PeriodStart: p2024Start, PeriodEnd: p2024End,
+		ReportCode: "11011", FilingID: "20250311000002", Unit: UnitKRW, Value: 300_870_903_000_000, ScaleExp: 0,
+		AvailableTs: timeline.NewAvailableTs(timeline.MakeDate(2025, time.March, 11).KSTMarketCloseMicros()),
+	}
+	amend := FundamentalRecord{
+		Symbol: "005930", Metric: "REVENUE", PeriodStart: p2024Start, PeriodEnd: p2024End,
+		ReportCode: "11011_A", FilingID: "20250311000009", Unit: UnitKRW, Value: 301_000_000_000_000, ScaleExp: 0,
+		AvailableTs: timeline.NewAvailableTs(timeline.MakeDate(2025, time.March, 11).KSTMarketCloseMicros()),
+	}
+	fy2025 := FundamentalRecord{
+		Symbol: "005930", Metric: "REVENUE", PeriodStart: p2025Start, PeriodEnd: p2025End,
+		ReportCode: "11011", FilingID: "20260312000001", Unit: UnitKRW, Value: 320_000_000_000_000, ScaleExp: 0,
+		AvailableTs: timeline.NewAvailableTs(timeline.MakeDate(2026, time.March, 12).KSTMarketCloseMicros()),
+	}
+	for _, r := range []FundamentalRecord{fy2025, confirmed, prelim, amend} {
+		if err := idx.Add(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stale := prelim
+	stale.Value = 1
+	if err := idx.Add(stale); err != nil {
+		t.Fatal(err)
+	}
+	latest, ok := idx.Latest("005930", "REVENUE")
+	if !ok || latest.Value != 320_000_000_000_000 {
+		t.Fatalf("Latest = (%+v, %v)", latest, ok)
+	}
+	hist := idx.History("005930", "REVENUE")
+	if len(hist) != 2 || hist[0].PeriodEnd != p2024End || hist[0].Value != 301_000_000_000_000 || hist[1].PeriodEnd != p2025End {
+		t.Fatalf("unexpected History: %+v", hist)
+	}
+	hist[0].Value = -999
+	hist2 := idx.History("005930", "REVENUE")
+	if hist2[0].Value != 301_000_000_000_000 {
+		t.Fatalf("History did not return defensive copy")
+	}
+}
+
+func TestSeriesIndexPITRevisionAndMacroSymbol(t *testing.T) {
+	idx := NewSeriesIndex()
+	d1 := timeline.MakeDate(2026, time.January, 2)
+	d2 := timeline.MakeDate(2026, time.January, 5)
+
+	if err := idx.Add(SeriesRecord{
+		Date: d2, Series: "USDKRW", Symbol: "", Unit: UnitIndex, Value: 145500, ScaleExp: -2,
+		RevisionID: "r1", AvailableTs: timeline.NewAvailableTs(d2.KSTMarketCloseMicros()),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.Add(SeriesRecord{
+		Date: d1, Series: "USDKRW", Symbol: "", Unit: UnitIndex, Value: 145000, ScaleExp: -2,
+		RevisionID: "r1", AvailableTs: timeline.NewAvailableTs(d1.KSTMarketCloseMicros()),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.Add(SeriesRecord{
+		Date: d1, Series: "USDKRW", Symbol: "", Unit: UnitIndex, Value: 145120, ScaleExp: -2,
+		RevisionID: "r2", AvailableTs: timeline.NewAvailableTs(d1.KSTMarketCloseMicros() + 60_000_000),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.Add(SeriesRecord{
+		Date: d1, Series: "USDKRW", Symbol: "", Unit: UnitIndex, Value: 140000, ScaleExp: -2,
+		RevisionID: "r0", AvailableTs: timeline.NewAvailableTs(d1.KSTMarketCloseMicros()),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.Add(SeriesRecord{
+		Date: d1, Series: "FLOW_FOREIGN_NET_KRW", Symbol: "005930", Unit: UnitKRW, Value: -500_000_000_000, ScaleExp: 0,
+		RevisionID: "eod", AvailableTs: timeline.NewAvailableTs(d1.KSTMarketCloseMicros()),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	latest, ok := idx.Latest("USDKRW", "")
+	if !ok || latest.Date != d2 || latest.Value != 1455 || latest.ScaleExp != 0 {
+		t.Fatalf("Latest macro = (%+v, %v)", latest, ok)
+	}
+	hist := idx.History("USDKRW", "")
+	if len(hist) != 2 || hist[0].Date != d1 || hist[0].Value != 14512 || hist[0].ScaleExp != -1 {
+		t.Fatalf("unexpected macro history: %+v", hist)
+	}
+	hist[0].Value = 1
+	if idx.History("USDKRW", "")[0].Value != 14512 {
+		t.Fatalf("SeriesIndex.History did not return defensive copy")
+	}
+	flow, ok := idx.Latest("FLOW_FOREIGN_NET_KRW", "005930")
+	if !ok || flow.Value != -500_000_000_000 {
+		t.Fatalf("Latest flow = (%+v, %v)", flow, ok)
 	}
 }
