@@ -1474,6 +1474,145 @@ func TestASTRA30ExactMarketOpenBoundaryAndMixedUSKSTStepDate(t *testing.T) {
 	})
 }
 
+func TestASTRAR206CorpRightsExerciseAt0900IntoUnmarkedTargetSymbol(t *testing.T) {
+	d0 := timeline.MakeDate(2024, time.July, 1)
+	d1 := timeline.MakeDate(2024, time.July, 2)
+	d2 := timeline.MakeDate(2024, time.July, 3)
+	d3 := timeline.MakeDate(2024, time.July, 4)
+
+	subPx, _ := fixed.PriceFromInt(40_000)
+	openD2 := d2.KSTMarketOpenMicros()
+
+	stream := mustStream(t, []timeline.Fact{
+		mkTestKRXBarFact(1, d0, "005935.RT", instrument.MarketKRXKOSPI, 5_000, 5_000, 5_000, 5_000, 5_000),
+		mkTestKRXBarFact(2, d1, "005935.RT", instrument.MarketKRXKOSPI, 5_000, 5_000, 5_000, 5_000, 5_000),
+		{
+			TS:     timeline.Timestamps{Event: timeline.NewEventTs(openD2), Available: timeline.NewAvailableTs(openD2)},
+			Seq:    3,
+			Symbol: "005935",
+			Kind:   timeline.FactCorpAction,
+			Payload: ledger.CorpAction{
+				Date:              d2,
+				Symbol:            "005935",
+				Kind:              ledger.CorpRightsExercise,
+				Num:               1,
+				Den:               1,
+				CashPerShare:      subPx,
+				EntitlementSymbol: "005935.RT",
+			},
+		},
+		mkTestKRXBarFact(4, d2, "005935", instrument.MarketKRXKOSPI, 51_000, 53_000, 50_000, 52_000, 40_000),
+		mkTestKRXBarFact(5, d3, "005935", instrument.MarketKRXKOSPI, 52_500, 53_000, 52_000, 52_500, 52_000),
+	})
+
+	q10, _ := fixed.QtyFromInt(10)
+	buyOnlyStrat := &funcStrat{fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+		if ctx.DecisionTime().Micros() == d0.KSTMarketCloseMicros() {
+			return []execution.OrderRequest{{
+				ClientOrderID: "buy-rt",
+				Symbol:        "005935.RT",
+				Market:        instrument.MarketKRXKOSPI,
+				Side:          ledger.SideBuy,
+				Type:          execution.OrderMarket,
+				Qty:           q10,
+			}}, nil
+		}
+		return nil, nil
+	}}
+
+	initCash, _ := fixed.CashFromInt(2_000_000)
+
+	resAt0900, err := Run(stream, buyOnlyStrat, RunConfig{
+		Mode:              execution.ModeBacktest,
+		InitialCash:       initCash,
+		Costs:             instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
+		IdleCashRateBps:   fixed.NewBps(300),
+		FillDelayBars:     1,
+		StopAfterDecision: timeline.NewDecisionTime(openD2),
+	})
+	if err != nil {
+		t.Fatalf("Run stopped at 09:00 KST CorpRightsExercise failed: %v", err)
+	}
+	if resAt0900.ConservationErr != nil {
+		t.Fatalf("unexpected ConservationErr at 09:00 KST: %v", resAt0900.ConservationErr)
+	}
+	if got := resAt0900.Marks["005935"]; got != subPx {
+		t.Fatalf("expected provisional mark %d at 09:00 KST, got %d", subPx.Ticks(), got.Ticks())
+	}
+	if resAt0900.VerifiedMarks["005935"] {
+		t.Fatalf("provisional mark at 09:00 KST must have VerifiedMarks[\"005935\"] == false")
+	}
+	if err := resAt0900.FinalLedger.VerifyConservation(resAt0900.Marks); err != nil {
+		t.Fatalf("VerifyConservation at 09:00 KST failed: %v", err)
+	}
+
+	resAt1530, err := Run(stream, buyOnlyStrat, RunConfig{
+		Mode:              execution.ModeBacktest,
+		InitialCash:       initCash,
+		Costs:             instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
+		IdleCashRateBps:   fixed.NewBps(300),
+		FillDelayBars:     1,
+		StopAfterDecision: timeline.NewDecisionTime(d2.KSTMarketCloseMicros()),
+	})
+	if err != nil {
+		t.Fatalf("Run through 15:30 KST failed: %v", err)
+	}
+	wantClose, _ := fixed.PriceFromInt(52_000)
+	if got := resAt1530.Marks["005935"]; got != wantClose {
+		t.Fatalf("expected verified close mark %d at 15:30 KST, got %d", wantClose.Ticks(), got.Ticks())
+	}
+	if !resAt1530.VerifiedMarks["005935"] {
+		t.Fatalf("expected VerifiedMarks[\"005935\"] == true after 15:30 KST verified bar")
+	}
+	if err := resAt1530.FinalLedger.VerifyConservation(resAt1530.Marks); err != nil {
+		t.Fatalf("VerifyConservation at 15:30 KST failed: %v", err)
+	}
+
+	sellStrat := &funcStrat{fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+		switch ctx.DecisionTime().Micros() {
+		case d0.KSTMarketCloseMicros():
+			return []execution.OrderRequest{{
+				ClientOrderID: "buy-rt-2",
+				Symbol:        "005935.RT",
+				Market:        instrument.MarketKRXKOSPI,
+				Side:          ledger.SideBuy,
+				Type:          execution.OrderMarket,
+				Qty:           q10,
+			}}, nil
+		case d2.KSTMarketCloseMicros():
+			return []execution.OrderRequest{{
+				ClientOrderID: "sell-target",
+				Symbol:        "005935",
+				Market:        instrument.MarketKRXKOSPI,
+				Side:          ledger.SideSell,
+				Type:          execution.OrderMarket,
+				Qty:           ctx.PositionQty("005935"),
+				ReduceOnly:    true,
+			}}, nil
+		}
+		return nil, nil
+	}}
+	resFull, err := Run(stream, sellStrat, RunConfig{
+		Mode:            execution.ModeBacktest,
+		InitialCash:     initCash,
+		Costs:           instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
+		IdleCashRateBps: fixed.NewBps(300),
+		FillDelayBars:   1,
+	})
+	if err != nil {
+		t.Fatalf("full Run failed: %v", err)
+	}
+	var sumPnL int64
+	for _, tr := range resFull.TradePnLs {
+		sumPnL += tr.NetPnL.Ticks()
+	}
+	finalEq := resFull.EquityCurve[len(resFull.EquityCurve)-1].Equity.Ticks()
+	wantPnL := finalEq - initCash.Ticks() - resFull.FinalLedger.InterestEarned.Ticks()
+	if sumPnL != wantPnL {
+		t.Fatalf("0-tick episode conservation mismatch: sumPnL=%d want=%d", sumPnL, wantPnL)
+	}
+}
+
 func BenchmarkEngineRun10YearScale(b *testing.B) {
 	const numDays = 2_500
 	const numSyms = 200

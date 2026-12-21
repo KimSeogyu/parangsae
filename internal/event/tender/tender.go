@@ -139,7 +139,6 @@ func (Parser) Matches(reportName string) bool {
 }
 
 func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText string) (event.ParsedDisclosure, error) {
-	supersedes := extractParentRceptNo(plainText, rceptNo)
 	if isResultOrWithdrawalReport(reportName) {
 		doc, err := ParseResultDoc(rceptNo, rceptDt, stockCode, corpName, reportName, plainText)
 		if err != nil {
@@ -148,7 +147,7 @@ func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText
 		return event.ParsedDisclosure{
 			Family:     event.FamilyTender,
 			RceptNo:    rceptNo,
-			Supersedes: supersedes,
+			Supersedes: event.ExtractParentRceptNo(plainText, rceptNo),
 			StockCode:  stockCode,
 			ReportName: reportName,
 			EventDate:  doc.RceptDate,
@@ -158,6 +157,10 @@ func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText
 	doc, err := ParseOfferDoc(rceptNo, rceptDt, stockCode, corpName, reportName, plainText)
 	if err != nil {
 		return event.ParsedDisclosure{}, err
+	}
+	var supersedes string
+	if doc.IsAmendment || event.IsAmendmentTitle(reportName) {
+		supersedes = event.ExtractParentRceptNo(plainText, rceptNo)
 	}
 	return event.ParsedDisclosure{
 		Family:     event.FamilyTender,
@@ -966,7 +969,9 @@ func detectSettlementMedium(plainText string) (isCash, isShareSwap bool) {
 
 func isResultOrWithdrawalReport(reportName string) bool {
 	return strings.Contains(reportName, "공개매수결과보고서") ||
-		strings.Contains(reportName, "공개매수철회신고서")
+		strings.Contains(reportName, "공개매수철회신고서") ||
+		strings.Contains(reportName, "결과") ||
+		strings.Contains(reportName, "철회")
 }
 
 func splitClauses(txt string) []string {
@@ -2088,65 +2093,6 @@ func detectWasCancelled(reportName, plainText string, tenderedShares, boughtShar
 				reNonPurchaseCue.MatchString(c) ||
 				strings.Contains(c, "전부 매수하지 아니") ||
 				strings.Contains(c, "매수하지 않기로")) {
-			return true
-		}
-	}
-	return false
-}
-
-func extractParentRceptNo(plainText, selfRceptNo string) string {
-	if selfRceptNo == "" {
-		return ""
-	}
-	var bestAnchored string
-	var bestAny string
-	for i := 0; i < len(plainText); {
-		if plainText[i] < '0' || plainText[i] > '9' {
-			i++
-			continue
-		}
-		j := i
-		for j < len(plainText) && plainText[j] >= '0' && plainText[j] <= '9' {
-			j++
-		}
-		if j-i == 14 {
-			cand := plainText[i:j]
-			if isValidRceptNo(cand) && cand < selfRceptNo {
-				if cand > bestAny {
-					bestAny = cand
-				}
-				start := i - 96
-				if start < 0 {
-					start = 0
-				}
-				if hasParentCitationCue(plainText[start:i]) && cand > bestAnchored {
-					bestAnchored = cand
-				}
-			}
-		}
-		i = j
-	}
-	if bestAnchored != "" {
-		return bestAnchored
-	}
-	return bestAny
-}
-
-func isValidRceptNo(s string) bool {
-	if len(s) != 14 || s[8:] == "000000" {
-		return false
-	}
-	for i := 0; i < 14; i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return !parseStrictYMD(s[:4], s[4:6], s[6:8]).IsZero()
-}
-
-func hasParentCitationCue(before string) bool {
-	for _, cue := range []string{"접수번호", "접수", "신고서", "보고서", "정정", "철회", "최초", "원안", "당초", "이전", "rcept"} {
-		if strings.Contains(before, cue) {
 			return true
 		}
 	}

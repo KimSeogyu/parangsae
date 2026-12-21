@@ -380,6 +380,9 @@ func checkProdBoundaries(fset *token.FileSet, u *pkgUnit, modulePath string, pol
 			if impPath == "unsafe" {
 				out = append(out, Violation{File: filePath, Line: line, Rule: "forbid_unsafe", Msg: "unsafe package is forbidden"})
 			}
+			if impPath == "reflect" || strings.HasPrefix(impPath, "reflect/") {
+				out = append(out, Violation{File: filePath, Line: line, Rule: "forbid_reflect", Msg: "reflect package is forbidden in production code"})
+			}
 			if impPath == "testing" || strings.HasPrefix(impPath, "testing/") {
 				out = append(out, Violation{File: filePath, Line: line, Rule: "prod_no_testing", Msg: "production code must not import testing"})
 			}
@@ -695,6 +698,9 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 	matchHTTPRequest := func(t types.Type) bool {
 		return isTargetNamedOrDefinedStruct(t, "net/http", "Request")
 	}
+	containsProtected := func(t types.Type, match func(types.Type) bool) bool {
+		return typeTransitivelyContains(t, modulePath, match, make(map[types.Type]bool))
+	}
 	matchCausal := func(t types.Type) bool {
 		return isTargetNamedOrDefinedStruct(t, timelinePkgPath, "Causal")
 	}
@@ -750,216 +756,545 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 		})
 	}
 
-	for _, f := range u.files {
-		ast.Inspect(f, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.CallExpr:
-				if cid := extractCalleeIdent(x.Fun); cid != nil {
-					obj := info.Uses[cid]
-					resolvedObj := resolveCalleeObj(obj, aliasedCallee)
-					if !allowLiveSubmit {
-						if isPkgScopeObj(obj, "net/http", "NewRequest") || isPkgScopeObj(obj, "net/http", "NewRequestWithContext") {
-							methodIdx := 0
-							bodyIdx := 2
-							if obj.Name() == "NewRequestWithContext" {
-								methodIdx = 1
-								bodyIdx = 3
-							}
-							if !x.Ellipsis.IsValid() && len(x.Args) > bodyIdx {
-								if tv, ok := info.Types[x.Args[methodIdx]]; ok && tv.Value != nil && tv.Value.Kind() == constant.String && constant.StringVal(tv.Value) == "GET" && isUntypedNil(info, x.Args[bodyIdx]) {
-									allowedNewReqIdents[cid] = true
-								}
+	emitInterfaceFlowViolations := func(pos token.Position, exprTypes []types.Type, sinkDesc string) {
+		for _, argType := range exprTypes {
+			if !allowLiveSubmit && containsProtected(argType, matchHTTPRequest) {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "cap_live_order_submit",
+					Msg:  fmt.Sprintf("module %s may not pass or assign net/http.Request to %s without live_order_submit capability", u.modName, sinkDesc),
+				})
+			}
+			if u.modName != "internal/timeline" && containsProtected(argType, matchCausal) {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "causal_sealed",
+					Msg:  fmt.Sprintf("module %s may not pass or assign timeline.Causal to %s outside internal/timeline", u.modName, sinkDesc),
+				})
+			}
+			if !allowHoldoutRead && containsProtected(argType, matchHoldout) {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "cap_holdout_read",
+					Msg:  fmt.Sprintf("module %s may not pass or assign holdout-protected engine type to %s without holdout_read capability", u.modName, sinkDesc),
+				})
+			}
+		}
+	}
+
+	var walkNode func(n ast.Node, curSig *types.Signature)
+	walkNode = func(n ast.Node, curSig *types.Signature) {
+		if n == nil {
+			return
+		}
+		switch x := n.(type) {
+		case *ast.FuncDecl:
+			if x.Recv != nil {
+				walkNode(x.Recv, curSig)
+			}
+			if x.Type != nil {
+				walkNode(x.Type, curSig)
+			}
+			nextSig := curSig
+			if x.Name != nil {
+				if obj := info.Defs[x.Name]; obj != nil && obj.Type() != nil {
+					if sig, ok := types.Unalias(obj.Type()).Underlying().(*types.Signature); ok {
+						nextSig = sig
+					}
+				}
+			}
+			if x.Body != nil {
+				walkNode(x.Body, nextSig)
+			}
+			return
+		case *ast.FuncLit:
+			if x.Type != nil {
+				walkNode(x.Type, curSig)
+			}
+			nextSig := curSig
+			if tv, ok := info.Types[x]; ok && tv.Type != nil {
+				if sig, ok := types.Unalias(tv.Type).Underlying().(*types.Signature); ok {
+					nextSig = sig
+				}
+			}
+			if x.Body != nil {
+				walkNode(x.Body, nextSig)
+			}
+			return
+		case *ast.CallExpr:
+			isTypeConv := false
+			if tv, ok := info.Types[x.Fun]; ok && tv.IsType() {
+				isTypeConv = true
+				if len(x.Args) == 1 && isInterfaceSlot(tv.Type) {
+					emitInterfaceFlowViolations(fset.Position(x.Pos()), collectExprTypes(x.Args[0], info, varAssignedTypes), "interface conversion")
+				}
+			}
+			if cid := extractCalleeIdent(x.Fun); cid != nil && !isTypeConv {
+				obj := info.Uses[cid]
+				resolvedObj := resolveCalleeObj(obj, aliasedCallee)
+				if !allowLiveSubmit {
+					if isPkgScopeObj(obj, "net/http", "NewRequest") || isPkgScopeObj(obj, "net/http", "NewRequestWithContext") {
+						methodIdx := 0
+						bodyIdx := 2
+						if obj.Name() == "NewRequestWithContext" {
+							methodIdx = 1
+							bodyIdx = 3
+						}
+						if !x.Ellipsis.IsValid() && len(x.Args) > bodyIdx {
+							if tv, ok := info.Types[x.Args[methodIdx]]; ok && tv.Value != nil && tv.Value.Kind() == constant.String && constant.StringVal(tv.Value) == "GET" && isUntypedNil(info, x.Args[bodyIdx]) {
+								allowedNewReqIdents[cid] = true
 							}
 						}
 					}
-					if b, ok := resolvedObj.(*types.Builtin); ok && b.Name() == "new" {
-						if tv, ok := info.Types[x]; ok && tv.Type != nil {
-							if ptr, ok := types.Unalias(tv.Type).(*types.Pointer); ok {
-								if u.modName != "internal/timeline" && typeAllocatesTarget(ptr.Elem(), matchCausal, make(map[types.Type]bool)) {
-									pos := fset.Position(x.Pos())
-									out = append(out, Violation{
-										File: pos.Filename,
-										Line: pos.Line,
-										Rule: "causal_sealed",
-										Msg:  "Causal values may only be constructed inside internal/timeline",
-									})
-								}
-								if !allowHoldoutRead && typeAllocatesTarget(ptr.Elem(), matchHoldoutTokenOrSession, make(map[types.Type]bool)) {
-									pos := fset.Position(x.Pos())
-									out = append(out, Violation{
-										File: pos.Filename,
-										Line: pos.Line,
-										Rule: "cap_holdout_read",
-										Msg:  fmt.Sprintf("module %s may not allocate holdout token/session without holdout_read capability", u.modName),
-									})
-								}
-							}
-						}
-					}
-					if calleeName, ok := isReflectOrDecoderObj(resolvedObj); ok {
-						var inspectTypes []types.Type
-						for _, arg := range x.Args {
-							inspectTypes = append(inspectTypes, collectExprTypes(arg, info, varAssignedTypes)...)
-						}
-						if inst, ok := info.Instances[cid]; ok && inst.TypeArgs != nil {
-							for i := 0; i < inst.TypeArgs.Len(); i++ {
-								inspectTypes = append(inspectTypes, inst.TypeArgs.At(i))
-							}
-						}
-						pos := fset.Position(x.Pos())
-						for _, argType := range inspectTypes {
-							if !allowLiveSubmit && typeTransitivelyContains(argType, matchHTTPRequest, make(map[types.Type]bool)) {
-								out = append(out, Violation{
-									File: pos.Filename,
-									Line: pos.Line,
-									Rule: "cap_live_order_submit",
-									Msg:  fmt.Sprintf("module %s may not pass net/http.Request to %s without live_order_submit capability", u.modName, calleeName),
-								})
-							}
-							if u.modName != "internal/timeline" && typeTransitivelyContains(argType, matchCausal, make(map[types.Type]bool)) {
+				}
+				if b, ok := resolvedObj.(*types.Builtin); ok && b.Name() == "new" {
+					if tv, ok := info.Types[x]; ok && tv.Type != nil {
+						if ptr, ok := types.Unalias(tv.Type).(*types.Pointer); ok {
+							if u.modName != "internal/timeline" && typeAllocatesTarget(ptr.Elem(), matchCausal, make(map[types.Type]bool)) {
+								pos := fset.Position(x.Pos())
 								out = append(out, Violation{
 									File: pos.Filename,
 									Line: pos.Line,
 									Rule: "causal_sealed",
-									Msg:  fmt.Sprintf("module %s may not pass timeline.Causal to %s outside internal/timeline", u.modName, calleeName),
+									Msg:  "Causal values may only be constructed inside internal/timeline",
 								})
 							}
-							if !allowHoldoutRead && typeTransitivelyContains(argType, matchHoldout, make(map[types.Type]bool)) {
+							if !allowHoldoutRead && typeAllocatesTarget(ptr.Elem(), matchHoldoutTokenOrSession, make(map[types.Type]bool)) {
+								pos := fset.Position(x.Pos())
 								out = append(out, Violation{
 									File: pos.Filename,
 									Line: pos.Line,
 									Rule: "cap_holdout_read",
-									Msg:  fmt.Sprintf("module %s may not pass holdout-protected engine type to %s without holdout_read capability", u.modName, calleeName),
+									Msg:  fmt.Sprintf("module %s may not allocate holdout token/session without holdout_read capability", u.modName),
+								})
+							}
+							if !allowLiveSubmit && typeAllocatesTarget(ptr.Elem(), matchHTTPRequest, make(map[types.Type]bool)) {
+								pos := fset.Position(x.Pos())
+								out = append(out, Violation{
+									File: pos.Filename,
+									Line: pos.Line,
+									Rule: "cap_live_order_submit",
+									Msg:  fmt.Sprintf("module %s may not allocate net/http.Request without live_order_submit capability", u.modName),
 								})
 							}
 						}
 					}
 				}
-			case *ast.ValueSpec:
-				if u.modName != "internal/timeline" && len(x.Values) == 0 {
-					flagged := false
-					if x.Type != nil {
-						if tv, ok := info.Types[x.Type]; ok && tv.Type != nil && typeAllocatesTarget(tv.Type, matchCausal, make(map[types.Type]bool)) {
-							flagged = true
-						}
-					}
-					if !flagged {
-						for _, ident := range x.Names {
-							if obj := info.Defs[ident]; obj != nil && obj.Type() != nil && typeAllocatesTarget(obj.Type(), matchCausal, make(map[types.Type]bool)) {
-								flagged = true
-								break
-							}
-						}
-					}
-					if flagged {
-						pos := fset.Position(x.Pos())
-						out = append(out, Violation{
-							File: pos.Filename,
-							Line: pos.Line,
-							Rule: "causal_sealed",
-							Msg:  "Causal zero-value declaration is forbidden outside internal/timeline",
-						})
-					}
-				}
-			case *ast.FuncType:
-				if u.modName != "internal/timeline" && x.Results != nil {
-					for _, fld := range x.Results.List {
-						if len(fld.Names) == 0 || fld.Type == nil {
-							continue
-						}
-						if tv, ok := info.Types[fld.Type]; ok && tv.Type != nil && typeAllocatesTarget(tv.Type, matchCausal, make(map[types.Type]bool)) {
-							pos := fset.Position(fld.Pos())
+				if b, ok := resolvedObj.(*types.Builtin); ok && b.Name() == "make" {
+					if tv, ok := info.Types[x]; ok && tv.Type != nil {
+						if u.modName != "internal/timeline" && makeTypeAllocatesTarget(tv.Type, matchCausal) {
+							pos := fset.Position(x.Pos())
 							out = append(out, Violation{
 								File: pos.Filename,
 								Line: pos.Line,
 								Rule: "causal_sealed",
-								Msg:  "Causal named return zero-value allocation is forbidden outside internal/timeline",
+								Msg:  "Causal values may only be constructed inside internal/timeline",
 							})
 						}
-					}
-				}
-			case *ast.CompositeLit:
-				if tv, ok := info.Types[x]; ok && tv.Type != nil {
-					baseType := derefUnalias(tv.Type)
-					if u.modName != "internal/timeline" && compositeLitZeroConstructsTarget(x, baseType, info, matchCausal) {
-						pos := fset.Position(x.Pos())
-						out = append(out, Violation{
-							File: pos.Filename,
-							Line: pos.Line,
-							Rule: "causal_sealed",
-							Msg:  "Causal values may only be constructed inside internal/timeline",
-						})
-					}
-					if !allowLiveSubmit && typeAllocatesTarget(baseType, matchHTTPRequest, make(map[types.Type]bool)) {
-						pos := fset.Position(x.Pos())
-						out = append(out, Violation{
-							File: pos.Filename,
-							Line: pos.Line,
-							Rule: "cap_live_order_submit",
-							Msg:  fmt.Sprintf("module %s may not construct net/http.Request literal without live_order_submit capability", u.modName),
-						})
-					}
-					if !allowHoldoutRead && (isTargetNamedOrDefinedStruct(baseType, enginePkgPath, "RunConfig") || hasHoldoutRunConfigField(baseType, enginePkgPath)) && len(x.Elts) > 0 {
-						if _, isKV := x.Elts[0].(*ast.KeyValueExpr); !isKV {
+						if !allowHoldoutRead && makeTypeAllocatesTarget(tv.Type, matchHoldoutTokenOrSession) {
 							pos := fset.Position(x.Pos())
 							out = append(out, Violation{
 								File: pos.Filename,
 								Line: pos.Line,
 								Rule: "cap_holdout_read",
-								Msg:  fmt.Sprintf("module %s may not construct positional %s.RunConfig literal without holdout_read capability", u.modName, enginePkgPath),
+								Msg:  fmt.Sprintf("module %s may not allocate holdout token/session without holdout_read capability", u.modName),
 							})
 						}
-					}
-				}
-			case *ast.AssignStmt:
-				if !allowLiveSubmit {
-					for _, lhs := range x.Lhs {
-						if fieldName, ok := httpRequestFieldName(lhs, info); ok {
-							pos := fset.Position(lhs.Pos())
+						if !allowLiveSubmit && makeTypeAllocatesTarget(tv.Type, matchHTTPRequest) {
+							pos := fset.Position(x.Pos())
 							out = append(out, Violation{
 								File: pos.Filename,
 								Line: pos.Line,
 								Rule: "cap_live_order_submit",
-								Msg:  fmt.Sprintf("module %s may not mutate net/http.Request.%s without live_order_submit capability", u.modName, fieldName),
-							})
-						} else if tv, ok := info.Types[lhs]; ok && tv.Type != nil && matchHTTPRequest(tv.Type) {
-							pos := fset.Position(lhs.Pos())
-							out = append(out, Violation{
-								File: pos.Filename,
-								Line: pos.Line,
-								Rule: "cap_live_order_submit",
-								Msg:  fmt.Sprintf("module %s may not overwrite net/http.Request without live_order_submit capability", u.modName),
+								Msg:  fmt.Sprintf("module %s may not allocate net/http.Request without live_order_submit capability", u.modName),
 							})
 						}
 					}
 				}
-			case *ast.IncDecStmt:
-				if !allowLiveSubmit {
-					if fieldName, ok := httpRequestFieldName(x.X, info); ok {
+				if calleeName, ok := isReflectOrDecoderObj(resolvedObj); ok {
+					var inspectTypes []types.Type
+					for _, arg := range x.Args {
+						inspectTypes = append(inspectTypes, collectExprTypes(arg, info, varAssignedTypes)...)
+					}
+					if inst, ok := info.Instances[cid]; ok && inst.TypeArgs != nil {
+						for i := 0; i < inst.TypeArgs.Len(); i++ {
+							inspectTypes = append(inspectTypes, inst.TypeArgs.At(i))
+						}
+					}
+					emitInterfaceFlowViolations(fset.Position(x.Pos()), inspectTypes, calleeName)
+				}
+			}
+			if !isTypeConv {
+				if !allowLiveSubmit && !isAllowedHTTPRequestCall(x, info) {
+					pos := fset.Position(x.Pos())
+					for _, arg := range x.Args {
+						for _, argType := range collectExprTypes(arg, info, varAssignedTypes) {
+							if containsProtected(argType, matchHTTPRequest) {
+								out = append(out, Violation{
+									File: pos.Filename,
+									Line: pos.Line,
+									Rule: "cap_live_order_submit",
+									Msg:  fmt.Sprintf("module %s may not pass net/http.Request as call argument without live_order_submit capability", u.modName),
+								})
+							}
+						}
+					}
+				}
+				if fnTv, ok := info.Types[x.Fun]; ok && fnTv.Type != nil {
+					if sig, isSig := types.Unalias(fnTv.Type).Underlying().(*types.Signature); isSig {
+						handledTuple := false
+						if len(x.Args) == 1 && !x.Ellipsis.IsValid() {
+							if argTv, ok := info.Types[x.Args[0]]; ok && argTv.Type != nil {
+								if tup, isTup := argTv.Type.(*types.Tuple); isTup {
+									handledTuple = true
+									for i := 0; i < tup.Len(); i++ {
+										if isInterfaceSlot(signatureParamType(sig, i, false)) {
+											emitInterfaceFlowViolations(fset.Position(x.Pos()), []types.Type{tup.At(i).Type()}, "interface parameter")
+										}
+									}
+								}
+							}
+						}
+						if !handledTuple {
+							for i, arg := range x.Args {
+								isEllipsis := x.Ellipsis.IsValid() && i == len(x.Args)-1
+								if paramAcceptsInterface(signatureParamType(sig, i, isEllipsis), isEllipsis) {
+									emitInterfaceFlowViolations(fset.Position(arg.Pos()), collectExprTypes(arg, info, varAssignedTypes), "interface parameter")
+								}
+							}
+						}
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			if u.modName != "internal/timeline" && len(x.Values) == 0 {
+				flagged := false
+				if x.Type != nil {
+					if tv, ok := info.Types[x.Type]; ok && tv.Type != nil && typeAllocatesTarget(tv.Type, matchCausal, make(map[types.Type]bool)) {
+						flagged = true
+					}
+				}
+				if !flagged {
+					for _, ident := range x.Names {
+						if obj := info.Defs[ident]; obj != nil && obj.Type() != nil && typeAllocatesTarget(obj.Type(), matchCausal, make(map[types.Type]bool)) {
+							flagged = true
+							break
+						}
+					}
+				}
+				if flagged {
+					pos := fset.Position(x.Pos())
+					out = append(out, Violation{
+						File: pos.Filename,
+						Line: pos.Line,
+						Rule: "causal_sealed",
+						Msg:  "Causal zero-value declaration is forbidden outside internal/timeline",
+					})
+				}
+			}
+			if len(x.Values) == len(x.Names) {
+				for i, id := range x.Names {
+					if id == nil || id.Name == "_" {
+						continue
+					}
+					var lhsT types.Type
+					if obj := info.Defs[id]; obj != nil {
+						lhsT = obj.Type()
+					}
+					if isInterfaceSlot(lhsT) {
+						emitInterfaceFlowViolations(fset.Position(x.Values[i].Pos()), collectExprTypes(x.Values[i], info, varAssignedTypes), "interface variable")
+					}
+				}
+			} else if len(x.Values) == 1 && len(x.Names) > 1 {
+				if rhsTv, ok := info.Types[x.Values[0]]; ok && rhsTv.Type != nil {
+					if tup, isTup := rhsTv.Type.(*types.Tuple); isTup {
+						for i, id := range x.Names {
+							if id == nil || id.Name == "_" || i >= tup.Len() {
+								continue
+							}
+							if obj := info.Defs[id]; obj != nil && isInterfaceSlot(obj.Type()) {
+								emitInterfaceFlowViolations(fset.Position(x.Values[0].Pos()), []types.Type{tup.At(i).Type()}, "interface variable")
+							}
+						}
+					}
+				}
+			}
+		case *ast.FuncType:
+			if u.modName != "internal/timeline" && x.Results != nil {
+				for _, fld := range x.Results.List {
+					if len(fld.Names) == 0 || fld.Type == nil {
+						continue
+					}
+					if tv, ok := info.Types[fld.Type]; ok && tv.Type != nil && typeAllocatesTarget(tv.Type, matchCausal, make(map[types.Type]bool)) {
+						pos := fset.Position(fld.Pos())
+						out = append(out, Violation{
+							File: pos.Filename,
+							Line: pos.Line,
+							Rule: "causal_sealed",
+							Msg:  "Causal named return zero-value allocation is forbidden outside internal/timeline",
+						})
+					}
+				}
+			}
+		case *ast.CompositeLit:
+			if tv, ok := info.Types[x]; ok && tv.Type != nil {
+				baseType := derefUnalias(tv.Type)
+				if u.modName != "internal/timeline" && compositeLitZeroConstructsTarget(x, baseType, info, matchCausal) {
+					pos := fset.Position(x.Pos())
+					out = append(out, Violation{
+						File: pos.Filename,
+						Line: pos.Line,
+						Rule: "causal_sealed",
+						Msg:  "Causal values may only be constructed inside internal/timeline",
+					})
+				}
+				if !allowLiveSubmit && typeAllocatesTarget(baseType, matchHTTPRequest, make(map[types.Type]bool)) {
+					pos := fset.Position(x.Pos())
+					out = append(out, Violation{
+						File: pos.Filename,
+						Line: pos.Line,
+						Rule: "cap_live_order_submit",
+						Msg:  fmt.Sprintf("module %s may not construct net/http.Request literal without live_order_submit capability", u.modName),
+					})
+				}
+				if !allowHoldoutRead && (isTargetNamedOrDefinedStruct(baseType, enginePkgPath, "RunConfig") || hasHoldoutRunConfigField(baseType, enginePkgPath)) && len(x.Elts) > 0 {
+					if _, isKV := x.Elts[0].(*ast.KeyValueExpr); !isKV {
 						pos := fset.Position(x.Pos())
+						out = append(out, Violation{
+							File: pos.Filename,
+							Line: pos.Line,
+							Rule: "cap_holdout_read",
+							Msg:  fmt.Sprintf("module %s may not construct positional %s.RunConfig literal without holdout_read capability", u.modName, enginePkgPath),
+						})
+					}
+				}
+				switch litU := baseType.Underlying().(type) {
+				case *types.Slice:
+					if isInterfaceSlot(litU.Elem()) {
+						for _, elt := range x.Elts {
+							valExpr := elt
+							if kv, ok := elt.(*ast.KeyValueExpr); ok {
+								valExpr = kv.Value
+							}
+							emitInterfaceFlowViolations(fset.Position(valExpr.Pos()), collectExprTypes(valExpr, info, varAssignedTypes), "interface slice element")
+						}
+					}
+				case *types.Array:
+					if isInterfaceSlot(litU.Elem()) {
+						for _, elt := range x.Elts {
+							valExpr := elt
+							if kv, ok := elt.(*ast.KeyValueExpr); ok {
+								valExpr = kv.Value
+							}
+							emitInterfaceFlowViolations(fset.Position(valExpr.Pos()), collectExprTypes(valExpr, info, varAssignedTypes), "interface array element")
+						}
+					}
+				case *types.Map:
+					keyIface := isInterfaceSlot(litU.Key())
+					valIface := isInterfaceSlot(litU.Elem())
+					if keyIface || valIface {
+						for _, elt := range x.Elts {
+							if kv, ok := elt.(*ast.KeyValueExpr); ok {
+								if keyIface {
+									emitInterfaceFlowViolations(fset.Position(kv.Key.Pos()), collectExprTypes(kv.Key, info, varAssignedTypes), "interface map key")
+								}
+								if valIface {
+									emitInterfaceFlowViolations(fset.Position(kv.Value.Pos()), collectExprTypes(kv.Value, info, varAssignedTypes), "interface map value")
+								}
+							}
+						}
+					}
+				case *types.Struct:
+					if len(x.Elts) > 0 {
+						if _, isKV := x.Elts[0].(*ast.KeyValueExpr); isKV {
+							for _, elt := range x.Elts {
+								if kv, ok := elt.(*ast.KeyValueExpr); ok {
+									if id, ok := kv.Key.(*ast.Ident); ok {
+										fldT := structFieldTypeByName(litU, id, info)
+										if isInterfaceSlot(fldT) {
+											emitInterfaceFlowViolations(fset.Position(kv.Value.Pos()), collectExprTypes(kv.Value, info, varAssignedTypes), "interface struct field")
+										}
+									}
+								}
+							}
+						} else {
+							for i, elt := range x.Elts {
+								if i < litU.NumFields() && isInterfaceSlot(litU.Field(i).Type()) {
+									emitInterfaceFlowViolations(fset.Position(elt.Pos()), collectExprTypes(elt, info, varAssignedTypes), "interface struct field")
+								}
+							}
+						}
+					}
+				}
+			}
+		case *ast.AssignStmt:
+			if !allowLiveSubmit {
+				for _, lhs := range x.Lhs {
+					if fieldName, ok := httpRequestFieldName(lhs, info); ok {
+						pos := fset.Position(lhs.Pos())
 						out = append(out, Violation{
 							File: pos.Filename,
 							Line: pos.Line,
 							Rule: "cap_live_order_submit",
 							Msg:  fmt.Sprintf("module %s may not mutate net/http.Request.%s without live_order_submit capability", u.modName, fieldName),
 						})
-					}
-				}
-			case *ast.UnaryExpr:
-				if !allowLiveSubmit && x.Op == token.AND {
-					if fieldName, ok := httpRequestFieldName(x.X, info); ok {
-						pos := fset.Position(x.Pos())
+					} else if tv, ok := info.Types[lhs]; ok && tv.Type != nil && matchHTTPRequest(tv.Type) {
+						pos := fset.Position(lhs.Pos())
 						out = append(out, Violation{
 							File: pos.Filename,
 							Line: pos.Line,
 							Rule: "cap_live_order_submit",
-							Msg:  fmt.Sprintf("module %s may not take address of net/http.Request.%s without live_order_submit capability", u.modName, fieldName),
+							Msg:  fmt.Sprintf("module %s may not overwrite net/http.Request without live_order_submit capability", u.modName),
 						})
 					}
 				}
 			}
-			return true
+			if len(x.Lhs) == len(x.Rhs) {
+				for i, lhs := range x.Lhs {
+					if !isBlankExpr(lhs) && isInterfaceSlot(exprTargetType(lhs, info)) {
+						emitInterfaceFlowViolations(fset.Position(x.Rhs[i].Pos()), collectExprTypes(x.Rhs[i], info, varAssignedTypes), "interface assignment")
+					}
+				}
+			} else if len(x.Rhs) == 1 && len(x.Lhs) > 1 {
+				if rhsTv, ok := info.Types[x.Rhs[0]]; ok && rhsTv.Type != nil {
+					if tup, isTup := rhsTv.Type.(*types.Tuple); isTup {
+						for i, lhs := range x.Lhs {
+							if !isBlankExpr(lhs) && i < tup.Len() && isInterfaceSlot(exprTargetType(lhs, info)) {
+								emitInterfaceFlowViolations(fset.Position(x.Rhs[0].Pos()), []types.Type{tup.At(i).Type()}, "interface assignment")
+							}
+						}
+					}
+				}
+			}
+		case *ast.SendStmt:
+			if chTv, ok := info.Types[x.Chan]; ok && chTv.Type != nil {
+				if chU, ok := types.Unalias(chTv.Type).Underlying().(*types.Chan); ok && isInterfaceSlot(chU.Elem()) {
+					emitInterfaceFlowViolations(fset.Position(x.Value.Pos()), collectExprTypes(x.Value, info, varAssignedTypes), "interface channel")
+				}
+			}
+		case *ast.ReturnStmt:
+			if curSig != nil && curSig.Results() != nil {
+				if len(x.Results) == curSig.Results().Len() {
+					for i, resExpr := range x.Results {
+						if isInterfaceSlot(curSig.Results().At(i).Type()) {
+							emitInterfaceFlowViolations(fset.Position(resExpr.Pos()), collectExprTypes(resExpr, info, varAssignedTypes), "interface return")
+						}
+					}
+				} else if len(x.Results) == 1 && curSig.Results().Len() > 1 {
+					if resTv, ok := info.Types[x.Results[0]]; ok && resTv.Type != nil {
+						if tup, isTup := resTv.Type.(*types.Tuple); isTup {
+							for i := 0; i < tup.Len() && i < curSig.Results().Len(); i++ {
+								if isInterfaceSlot(curSig.Results().At(i).Type()) {
+									emitInterfaceFlowViolations(fset.Position(x.Results[0].Pos()), []types.Type{tup.At(i).Type()}, "interface return")
+								}
+							}
+						}
+					}
+				}
+			}
+		case *ast.IndexExpr:
+			if u.modName != "internal/timeline" {
+				if xTv, ok := info.Types[x.X]; ok && xTv.Type != nil {
+					if mapU, isMap := types.Unalias(xTv.Type).Underlying().(*types.Map); isMap {
+						if typeAllocatesTarget(mapU.Elem(), matchCausal, make(map[types.Type]bool)) {
+							pos := fset.Position(x.Pos())
+							out = append(out, Violation{
+								File: pos.Filename,
+								Line: pos.Line,
+								Rule: "causal_sealed",
+								Msg:  "Causal map zero-value lookup is forbidden outside internal/timeline",
+							})
+						}
+					}
+				}
+			}
+		case *ast.IncDecStmt:
+			if !allowLiveSubmit {
+				if fieldName, ok := httpRequestFieldName(x.X, info); ok {
+					pos := fset.Position(x.Pos())
+					out = append(out, Violation{
+						File: pos.Filename,
+						Line: pos.Line,
+						Rule: "cap_live_order_submit",
+						Msg:  fmt.Sprintf("module %s may not mutate net/http.Request.%s without live_order_submit capability", u.modName, fieldName),
+					})
+				}
+			}
+		case *ast.UnaryExpr:
+			if !allowLiveSubmit && x.Op == token.AND {
+				if fieldName, ok := httpRequestFieldName(x.X, info); ok {
+					pos := fset.Position(x.Pos())
+					out = append(out, Violation{
+						File: pos.Filename,
+						Line: pos.Line,
+						Rule: "cap_live_order_submit",
+						Msg:  fmt.Sprintf("module %s may not take address of net/http.Request.%s without live_order_submit capability", u.modName, fieldName),
+					})
+				}
+			}
+			if u.modName != "internal/timeline" && x.Op == token.ARROW {
+				if xTv, ok := info.Types[x.X]; ok && xTv.Type != nil {
+					if chU, isCh := types.Unalias(xTv.Type).Underlying().(*types.Chan); isCh {
+						if typeAllocatesTarget(chU.Elem(), matchCausal, make(map[types.Type]bool)) {
+							pos := fset.Position(x.Pos())
+							out = append(out, Violation{
+								File: pos.Filename,
+								Line: pos.Line,
+								Rule: "causal_sealed",
+								Msg:  "Causal channel receive zero-value allocation is forbidden outside internal/timeline",
+							})
+						}
+					}
+				}
+			}
+		}
+		ast.Inspect(n, func(child ast.Node) bool {
+			if child == nil || child == n {
+				return true
+			}
+			walkNode(child, curSig)
+			return false
 		})
+	}
+	for _, f := range u.files {
+		walkNode(f, nil)
+	}
+
+	for ident, inst := range info.Instances {
+		if inst.TypeArgs == nil {
+			continue
+		}
+		pos := fset.Position(ident.Pos())
+		for i := 0; i < inst.TypeArgs.Len(); i++ {
+			ta := inst.TypeArgs.At(i)
+			if !allowLiveSubmit && containsProtected(ta, matchHTTPRequest) {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "cap_live_order_submit",
+					Msg:  fmt.Sprintf("module %s may not instantiate generic with net/http.Request without live_order_submit capability", u.modName),
+				})
+			}
+			if u.modName != "internal/timeline" && containsProtected(ta, matchCausal) {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "causal_sealed",
+					Msg:  fmt.Sprintf("module %s may not instantiate generic with timeline.Causal outside internal/timeline", u.modName),
+				})
+			}
+			if !allowHoldoutRead && containsProtected(ta, matchHoldout) {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "cap_holdout_read",
+					Msg:  fmt.Sprintf("module %s may not instantiate generic with holdout-protected engine type without holdout_read capability", u.modName),
+				})
+			}
+		}
 	}
 
 	for ident, obj := range info.Uses {
@@ -970,6 +1305,14 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 			continue
 		}
 		pos := fset.Position(ident.Pos())
+		if obj.Pkg() != nil && (obj.Pkg().Path() == "reflect" || strings.HasPrefix(obj.Pkg().Path(), "reflect/")) {
+			out = append(out, Violation{
+				File: pos.Filename,
+				Line: pos.Line,
+				Rule: "forbid_reflect",
+				Msg:  fmt.Sprintf("reflect reference %s.%s is forbidden in production code", obj.Pkg().Path(), obj.Name()),
+			})
+		}
 		if obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope() {
 			pkgPath := obj.Pkg().Path()
 			name := obj.Name()
@@ -1021,12 +1364,20 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 			}
 		}
 	}
-	if !allowHoldoutRead {
-		for selExpr, sel := range info.Selections {
-			if sel == nil {
-				continue
-			}
-			pos := fset.Position(selExpr.Pos())
+	for selExpr, sel := range info.Selections {
+		if sel == nil {
+			continue
+		}
+		pos := fset.Position(selExpr.Pos())
+		if sel.Obj() != nil && sel.Obj().Pkg() != nil && (sel.Obj().Pkg().Path() == "reflect" || strings.HasPrefix(sel.Obj().Pkg().Path(), "reflect/")) {
+			out = append(out, Violation{
+				File: pos.Filename,
+				Line: pos.Line,
+				Rule: "forbid_reflect",
+				Msg:  fmt.Sprintf("reflect selection %s.%s is forbidden in production code", sel.Obj().Pkg().Path(), sel.Obj().Name()),
+			})
+		}
+		if !allowHoldoutRead {
 			if sym, banned := isHoldoutProtectedObj(sel.Obj(), enginePkgPath); banned {
 				out = append(out, Violation{
 					File: pos.Filename,
@@ -1048,6 +1399,130 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 		}
 	}
 	return out
+}
+
+func isInterfaceSlot(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	_, ok := types.Unalias(t).Underlying().(*types.Interface)
+	return ok
+}
+
+func signatureParamType(sig *types.Signature, argIdx int, isEllipsis bool) types.Type {
+	if sig == nil || sig.Params() == nil || argIdx < 0 {
+		return nil
+	}
+	n := sig.Params().Len()
+	if n == 0 {
+		return nil
+	}
+	if sig.Variadic() && argIdx >= n-1 {
+		lastT := sig.Params().At(n - 1).Type()
+		if isEllipsis {
+			return lastT
+		}
+		if sl, ok := types.Unalias(lastT).Underlying().(*types.Slice); ok {
+			return sl.Elem()
+		}
+		return lastT
+	}
+	if argIdx < n {
+		return sig.Params().At(argIdx).Type()
+	}
+	return nil
+}
+
+func paramAcceptsInterface(paramType types.Type, isEllipsis bool) bool {
+	if isInterfaceSlot(paramType) {
+		return true
+	}
+	if isEllipsis && paramType != nil {
+		if sl, ok := types.Unalias(paramType).Underlying().(*types.Slice); ok {
+			return isInterfaceSlot(sl.Elem())
+		}
+	}
+	return false
+}
+
+func isBlankExpr(expr ast.Expr) bool {
+	id, ok := unwrapParens(expr).(*ast.Ident)
+	return ok && id.Name == "_"
+}
+
+func exprTargetType(expr ast.Expr, info *types.Info) types.Type {
+	if expr == nil || info == nil {
+		return nil
+	}
+	if tv, ok := info.Types[expr]; ok && tv.Type != nil {
+		return tv.Type
+	}
+	if id, ok := unwrapParens(expr).(*ast.Ident); ok {
+		if obj := lookupIdentObj(info, id); obj != nil {
+			return obj.Type()
+		}
+	}
+	return nil
+}
+
+func structFieldTypeByName(st *types.Struct, id *ast.Ident, info *types.Info) types.Type {
+	if id == nil {
+		return nil
+	}
+	if obj := lookupIdentObj(info, id); obj != nil && obj.Type() != nil {
+		return obj.Type()
+	}
+	if st == nil {
+		return nil
+	}
+	for i := 0; i < st.NumFields(); i++ {
+		if st.Field(i).Name() == id.Name {
+			return st.Field(i).Type()
+		}
+	}
+	return nil
+}
+
+func isAllowedHTTPRequestCall(call *ast.CallExpr, info *types.Info) bool {
+	if call == nil || info == nil || len(call.Args) != 1 || call.Ellipsis.IsValid() {
+		return false
+	}
+	sel, ok := unwrapParens(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	selection, ok := info.Selections[sel]
+	if !ok || selection == nil || selection.Kind() != types.MethodVal {
+		return false
+	}
+	fn, ok := selection.Obj().(*types.Func)
+	if !ok || fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "net/http" {
+		return false
+	}
+	recvBase := derefUnalias(selection.Recv())
+	if fn.Name() == "Do" && isNamedType(recvBase, "net/http", "Client") {
+		return true
+	}
+	if fn.Name() == "RoundTrip" && (isNamedType(recvBase, "net/http", "RoundTripper") || isNamedType(recvBase, "net/http", "Transport")) {
+		return true
+	}
+	return false
+}
+
+func makeTypeAllocatesTarget(t types.Type, match func(types.Type) bool) bool {
+	if t == nil {
+		return false
+	}
+	switch u := types.Unalias(t).Underlying().(type) {
+	case *types.Slice:
+		return typeAllocatesTarget(u.Elem(), match, make(map[types.Type]bool))
+	case *types.Map:
+		return typeAllocatesTarget(u.Key(), match, make(map[types.Type]bool)) ||
+			typeAllocatesTarget(u.Elem(), match, make(map[types.Type]bool))
+	case *types.Chan:
+		return typeAllocatesTarget(u.Elem(), match, make(map[types.Type]bool))
+	}
+	return false
 }
 
 func hasHoldoutRunConfigField(t types.Type, enginePkgPath string) bool {
@@ -1287,7 +1762,7 @@ func compositeLitPopulatedIndices(lit *ast.CompositeLit, info *types.Info) (map[
 	return populated, maxIdx
 }
 
-func typeTransitivelyContains(t types.Type, match func(types.Type) bool, visited map[types.Type]bool) bool {
+func typeTransitivelyContains(t types.Type, modulePath string, match func(types.Type) bool, visited map[types.Type]bool) bool {
 	if t == nil {
 		return false
 	}
@@ -1302,7 +1777,7 @@ func typeTransitivelyContains(t types.Type, match func(types.Type) bool, visited
 		visited[t] = true
 		if ta := alias.TypeArgs(); ta != nil {
 			for i := 0; i < ta.Len(); i++ {
-				if typeTransitivelyContains(ta.At(i), match, visited) {
+				if typeTransitivelyContains(ta.At(i), modulePath, match, visited) {
 					return true
 				}
 			}
@@ -1323,7 +1798,7 @@ func typeTransitivelyContains(t types.Type, match func(types.Type) bool, visited
 	if tp, ok := t.(*types.TypeParam); ok {
 		if iface, ok := types.Unalias(tp.Constraint()).Underlying().(*types.Interface); ok {
 			for i := 0; i < iface.NumEmbeddeds(); i++ {
-				if typeTransitivelyContains(iface.EmbeddedType(i), match, visited) {
+				if typeTransitivelyContains(iface.EmbeddedType(i), modulePath, match, visited) {
 					return true
 				}
 			}
@@ -1333,7 +1808,7 @@ func typeTransitivelyContains(t types.Type, match func(types.Type) bool, visited
 	if named, ok := t.(*types.Named); ok {
 		if ta := named.TypeArgs(); ta != nil {
 			for i := 0; i < ta.Len(); i++ {
-				if typeTransitivelyContains(ta.At(i), match, visited) {
+				if typeTransitivelyContains(ta.At(i), modulePath, match, visited) {
 					return true
 				}
 			}
@@ -1341,24 +1816,33 @@ func typeTransitivelyContains(t types.Type, match func(types.Type) bool, visited
 	}
 	switch u := t.Underlying().(type) {
 	case *types.Pointer:
-		return typeTransitivelyContains(u.Elem(), match, visited)
+		return typeTransitivelyContains(u.Elem(), modulePath, match, visited)
 	case *types.Slice:
-		return typeTransitivelyContains(u.Elem(), match, visited)
+		return typeTransitivelyContains(u.Elem(), modulePath, match, visited)
 	case *types.Array:
-		return typeTransitivelyContains(u.Elem(), match, visited)
+		return typeTransitivelyContains(u.Elem(), modulePath, match, visited)
 	case *types.Map:
-		return typeTransitivelyContains(u.Key(), match, visited) || typeTransitivelyContains(u.Elem(), match, visited)
+		return typeTransitivelyContains(u.Key(), modulePath, match, visited) || typeTransitivelyContains(u.Elem(), modulePath, match, visited)
 	case *types.Chan:
-		return typeTransitivelyContains(u.Elem(), match, visited)
+		return typeTransitivelyContains(u.Elem(), modulePath, match, visited)
+	case *types.Tuple:
+		for i := 0; i < u.Len(); i++ {
+			if typeTransitivelyContains(u.At(i).Type(), modulePath, match, visited) {
+				return true
+			}
+		}
 	case *types.Struct:
 		for i := 0; i < u.NumFields(); i++ {
-			if typeTransitivelyContains(u.Field(i).Type(), match, visited) {
-				return true
+			fld := u.Field(i)
+			if fld.Exported() || fld.Pkg() == nil || fld.Pkg().Path() == modulePath || strings.HasPrefix(fld.Pkg().Path(), modulePath+"/") {
+				if typeTransitivelyContains(fld.Type(), modulePath, match, visited) {
+					return true
+				}
 			}
 		}
 	case *types.Union:
 		for i := 0; i < u.Len(); i++ {
-			if typeTransitivelyContains(u.Term(i).Type(), match, visited) {
+			if typeTransitivelyContains(u.Term(i).Type(), modulePath, match, visited) {
 				return true
 			}
 		}

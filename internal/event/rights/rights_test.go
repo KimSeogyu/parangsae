@@ -393,3 +393,49 @@ func TestRightsSideBySideIssuePriceAndMultiColumnAllotRatio(t *testing.T) {
 		t.Fatalf("mijeongAmend mismatch: %+v", d4)
 	}
 }
+
+func TestASTRAR205RightsSupersedesStrictAnchorsAndInitialExclusion(t *testing.T) {
+	p := Parser{}
+
+	initialWithHistorical := `주요사항보고서(유상증자결정)
+1. 신주의 종류와 수 : 보통주식 5,000,000주
+5. 증자방식 : 주주배정후 실권주 일반공모
+6. 예정발행가액 : 7,000원
+8. 신주배정기준일 : 2024년 06월 14일
+9. 1주당 신주배정주식수 : 0.50
+19. 기타 참고사항 : 당사는 과거 20230512000123 유상증자를 진행한 이력이 있습니다.`
+	parsedInitial, err := p.Parse("20240501000100", "20240501", "005930", "초기유상테스트", "주요사항보고서(유상증자결정)", initialWithHistorical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsedInitial.Supersedes != "" {
+		t.Fatalf("initial 주요사항보고서(유상증자결정) must have empty Supersedes, got %q", parsedInitial.Supersedes)
+	}
+
+	amendUnanchored := `[기재정정]주요사항보고서(유상증자결정)
+1. 신주의 종류와 수 : 보통주식 5,000,000주
+5. 증자방식 : 주주배정후 실권주 일반공모
+6. 예정발행가액 : 6,900원
+19. 기타 참고사항 : 과거 관리번호 20230512000123 참조`
+	parsedAmendUnanchored, err := p.Parse("20240515000200", "20240515", "005930", "비앵커유상정정", "[기재정정]주요사항보고서(유상증자결정)", amendUnanchored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsedAmendUnanchored.Supersedes != "" {
+		t.Fatalf("unanchored 14-digit token in rights amendment must not populate Supersedes, got %q", parsedAmendUnanchored.Supersedes)
+	}
+
+	amendAnchored := `[발행조건확정]주요사항보고서(유상증자결정)
+최초 제출 공시서류 접수번호 : 20240501000100
+1. 신주의 종류와 수 : 보통주식 5,000,000주
+5. 증자방식 : 주주배정후 실권주 일반공모
+6. 확정발행가액 : 6,850원
+19. 기타 참고사항 : 별도 참고코드 20240510000150`
+	parsedAmendAnchored, err := p.Parse("20240610000300", "20240610", "005930", "앵커유상확정", "[발행조건확정]주요사항보고서(유상증자결정)", amendAnchored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsedAmendAnchored.Supersedes != "20240501000100" {
+		t.Fatalf("anchored rights amendment expected Supersedes=20240501000100, got %q", parsedAmendAnchored.Supersedes)
+	}
+}

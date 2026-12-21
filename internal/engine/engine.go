@@ -476,9 +476,7 @@ func (c *CausalContext) Ledger() *ledger.Ledger {
 
 func (c *CausalContext) StepFacts() []timeline.Causal[timeline.Fact] {
 	c.checkOpen()
-	out := make([]timeline.Causal[timeline.Fact], len(c.stepFacts))
-	copy(out, c.stepFacts)
-	return out
+	return append([]timeline.Causal[timeline.Fact](nil), c.stepFacts...)
 }
 
 func (c *CausalContext) Facts() []timeline.Causal[timeline.Fact] {
@@ -949,6 +947,21 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 						delete(res.VerifiedMarks, act.EntitlementSymbol)
 						delete(res.ZeroBasisEntitlements, act.EntitlementSymbol)
 						delete(directBarMark, act.EntitlementSymbol)
+					}
+					if pos := led.Positions[act.Symbol]; pos != nil && !pos.Qty.IsZero() {
+						if _, hasMark := res.Marks[act.Symbol]; !hasMark {
+							provMark := act.CashPerShare
+							if provMark.Ticks() <= 0 && pos.CostBasisTicks > 0 {
+								if avgTicks, avgErr := fixed.MulDivTrunc(pos.CostBasisTicks, fixed.Scale, pos.Qty.Ticks()); avgErr == nil && avgTicks >= 0 {
+									provMark, _ = fixed.NewPrice(avgTicks)
+								}
+							}
+							if provMark.Ticks() < 0 {
+								provMark = fixed.Price{}
+							}
+							res.Marks[act.Symbol] = provMark
+							delete(res.VerifiedMarks, act.Symbol)
+						}
 					}
 				}
 			case ledger.CorpDelist:

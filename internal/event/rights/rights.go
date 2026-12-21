@@ -114,10 +114,14 @@ func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText
 	if err != nil {
 		return event.ParsedDisclosure{}, err
 	}
+	var supersedes string
+	if doc.IsAmendment || doc.IsWithdrawn || event.IsAmendmentTitle(reportName) {
+		supersedes = event.ExtractParentRceptNo(plainText, rceptNo)
+	}
 	return event.ParsedDisclosure{
 		Family:     event.FamilyRights,
 		RceptNo:    rceptNo,
-		Supersedes: extractParentRceptNo(plainText, rceptNo),
+		Supersedes: supersedes,
 		StockCode:  stockCode,
 		ReportName: reportName,
 		EventDate:  doc.RceptDate,
@@ -1201,65 +1205,6 @@ func isDisallowedBareQtySuffix(after string, hadJu bool) bool {
 	trimmed := strings.TrimLeft(after, " \t")
 	for _, bad := range []string{"원", "년", "월", "일", "%", "개", "회", "차"} {
 		if strings.HasPrefix(trimmed, bad) {
-			return true
-		}
-	}
-	return false
-}
-
-func extractParentRceptNo(plainText, selfRceptNo string) string {
-	if selfRceptNo == "" {
-		return ""
-	}
-	var bestAnchored string
-	var bestAny string
-	for i := 0; i < len(plainText); {
-		if plainText[i] < '0' || plainText[i] > '9' {
-			i++
-			continue
-		}
-		j := i
-		for j < len(plainText) && plainText[j] >= '0' && plainText[j] <= '9' {
-			j++
-		}
-		if j-i == 14 {
-			cand := plainText[i:j]
-			if isValidRceptNo(cand) && cand < selfRceptNo {
-				if cand > bestAny {
-					bestAny = cand
-				}
-				start := i - 96
-				if start < 0 {
-					start = 0
-				}
-				if hasParentCitationCue(plainText[start:i]) && cand > bestAnchored {
-					bestAnchored = cand
-				}
-			}
-		}
-		i = j
-	}
-	if bestAnchored != "" {
-		return bestAnchored
-	}
-	return bestAny
-}
-
-func isValidRceptNo(s string) bool {
-	if len(s) != 14 || s[8:] == "000000" {
-		return false
-	}
-	for i := 0; i < 14; i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return !parseStrictYMD(s[:4], s[4:6], s[6:8]).IsZero()
-}
-
-func hasParentCitationCue(before string) bool {
-	for _, cue := range []string{"접수번호", "접수", "신고서", "보고서", "정정", "철회", "최초", "원안", "당초", "이전", "rcept"} {
-		if strings.Contains(before, cue) {
 			return true
 		}
 	}

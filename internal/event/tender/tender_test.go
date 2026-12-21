@@ -718,3 +718,49 @@ func TestMultiColumnOfferParenthesizedPriceUnconsummatedResultAndDualTranchePref
 		t.Fatalf("mijeongSpaceAmend mismatch: %+v err=%v", d5, err)
 	}
 }
+
+func TestASTRAR205TenderSupersedesStrictAnchorsAndInitialRivalExclusion(t *testing.T) {
+	p := Parser{}
+
+	rivalInitial := `공개매수신고서
+1. 공개매수의 목적
+대항 공개매수신고서 접수번호 20240913000001 제출에 대응하여 당사 자기주식 공개매수를 개시합니다.
+공개매수가격 : 기명식 보통주식 1주당 830,000원 (현금 지급)
+공개매수예정수량 : 3,726,591주
+공개매수기간 : 2024-10-04 ~ 2024-10-23
+결제일 : 2024-10-28
+응모주식수 전부를 매수합니다.`
+	parsedInitial, err := p.Parse("20241004000100", "20241004", "010130", "고려아연", "공개매수신고서", rivalInitial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsedInitial.Supersedes != "" {
+		t.Fatalf("initial rival counter-tender 공개매수신고서 must have empty Supersedes, got %q", parsedInitial.Supersedes)
+	}
+
+	amendWithOwnAndRival := `[기재정정]공개매수신고서
+최초 신고서 접수번호 : 20240913000040
+대항 공개매수 접수번호 20241004000100 가격 인상에 따른 정정
+공개매수가격 : 기명식 보통주식 1주당 830,000원 (현금 지급)
+공개매수예정수량 : 3,024,881주
+공개매수기간 : 2024-09-13 ~ 2024-10-14`
+	parsedAmend, err := p.Parse("20241011000150", "20241011", "010130", "한국기업투자홀딩스", "[기재정정]공개매수신고서", amendWithOwnAndRival)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsedAmend.Supersedes != "20240913000040" {
+		t.Fatalf("amendment must supersede own anchored parent 20240913000040 and ignore rival 20241004000100, got %q", parsedAmend.Supersedes)
+	}
+
+	unanchoredAmend := `[기재정정]공개매수신고서
+과거 계약번호 20230512000123 참조
+공개매수가격 : 50,000원
+공개매수예정수량 : 1,000,000주`
+	parsedUnanchored, err := p.Parse("20241011000151", "20241011", "010130", "비앵커정정", "[기재정정]공개매수신고서", unanchoredAmend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsedUnanchored.Supersedes != "" {
+		t.Fatalf("unanchored 14-digit token in amendment must not populate Supersedes, got %q", parsedUnanchored.Supersedes)
+	}
+}
