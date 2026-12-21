@@ -49,43 +49,97 @@ func DecodeKoreanXML(raw []byte) string {
 	return DecodeCP949(raw)
 }
 
+func isMarkupZipEntry(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return strings.HasSuffix(lower, ".xml") ||
+		strings.HasSuffix(lower, ".htm") ||
+		strings.HasSuffix(lower, ".html")
+}
+
+func hasNoExtensionZipEntry(name string) bool {
+	s := strings.TrimSpace(name)
+	if idx := strings.LastIndexAny(s, `/\`); idx >= 0 {
+		s = s[idx+1:]
+	}
+	if s == "" {
+		return false
+	}
+	dot := strings.LastIndexByte(s, '.')
+	return dot <= 0
+}
+
+func readZipFilesPlainText(files []*zip.File, label string) (string, error) {
+	if len(files) == 0 {
+		return "", fmt.Errorf("opendart: empty zip %s", label)
+	}
+	var markupFiles []*zip.File
+	var noExtFiles []*zip.File
+	var allFiles []*zip.File
+	for _, f := range files {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		allFiles = append(allFiles, f)
+		if isMarkupZipEntry(f.Name) {
+			markupFiles = append(markupFiles, f)
+		} else if hasNoExtensionZipEntry(f.Name) {
+			noExtFiles = append(noExtFiles, f)
+		}
+	}
+	var selected []*zip.File
+	switch {
+	case len(markupFiles) > 0:
+		selected = markupFiles
+	case len(noExtFiles) > 0:
+		selected = noExtFiles
+	case len(allFiles) > 0:
+		selected = allFiles
+	default:
+		return "", fmt.Errorf("opendart: empty zip %s", label)
+	}
+
+	rem := MaxZipUncompressedBytes
+	parts := make([]string, 0, len(selected))
+	for _, f := range selected {
+		if f.UncompressedSize64 > uint64(rem) {
+			return "", fmt.Errorf("%w: zip entry %s uncompressed header %d > %d", ErrResponseTooLarge, f.Name, f.UncompressedSize64, rem)
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return "", err
+		}
+		raw, readErr := readBounded(rc, rem)
+		_ = rc.Close()
+		if readErr != nil {
+			if errors.Is(readErr, zip.ErrFormat) {
+				return "", fmt.Errorf("%w: zip entry %s exceeded declared uncompressed size: %w", ErrResponseTooLarge, f.Name, readErr)
+			}
+			return "", readErr
+		}
+		rem -= int64(len(raw))
+		norm := NormalizeXMLToText(raw)
+		if norm != "" {
+			parts = append(parts, norm)
+		}
+	}
+	return strings.Join(parts, "\n"), nil
+}
+
+func readZipBytesPlainText(rawZip []byte, label string) (string, error) {
+	zr, err := zip.NewReader(bytes.NewReader(rawZip), int64(len(rawZip)))
+	if err != nil {
+		return "", err
+	}
+	return readZipFilesPlainText(zr.File, label)
+}
+
 func ReadZipPlainText(zipPath string) (string, error) {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return "", err
 	}
 	defer zr.Close()
-	if len(zr.File) == 0 {
-		return "", fmt.Errorf("opendart: empty zip %s", zipPath)
-	}
-	var best *zip.File
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		if best == nil || f.UncompressedSize64 > best.UncompressedSize64 {
-			best = f
-		}
-	}
-	if best == nil {
-		return "", fmt.Errorf("opendart: empty zip %s", zipPath)
-	}
-	if best.UncompressedSize64 > uint64(MaxZipUncompressedBytes) {
-		return "", fmt.Errorf("%w: zip entry %s uncompressed header %d > %d", ErrResponseTooLarge, best.Name, best.UncompressedSize64, MaxZipUncompressedBytes)
-	}
-	rc, err := best.Open()
-	if err != nil {
-		return "", err
-	}
-	defer rc.Close()
-	raw, err := readBounded(rc, MaxZipUncompressedBytes)
-	if err != nil {
-		if errors.Is(err, zip.ErrFormat) {
-			return "", fmt.Errorf("%w: zip entry %s exceeded declared uncompressed size: %w", ErrResponseTooLarge, best.Name, err)
-		}
-		return "", err
-	}
-	return NormalizeXMLToText(raw), nil
+	return readZipFilesPlainText(zr.File, zipPath)
 }
 
 func hasPrefixFoldASCII(s, prefix string) bool {
@@ -166,6 +220,25 @@ func NormalizeXMLToText(raw []byte) string {
 		hasContent = true
 	}
 
+	emitTextRunes := func(s string) {
+		for _, r := range s {
+			if r == '\n' || r == '\r' {
+				if hasContent {
+					pendingNewline = true
+					pendingSpace = false
+				}
+				continue
+			}
+			if r == ' ' || r == '\t' || r == '\u00a0' || r == '\u3000' {
+				if hasContent && !pendingNewline {
+					pendingSpace = true
+				}
+				continue
+			}
+			writeVisible(r)
+		}
+	}
+
 	for i := 0; i < len(txt); {
 		ch := txt[i]
 		if ch == '<' {
@@ -175,6 +248,17 @@ func NormalizeXMLToText(raw []byte) string {
 					break
 				}
 				i += 4 + end + 3
+				continue
+			}
+			if hasPrefixFoldASCII(txt[i:], "<![CDATA[") {
+				cdataStart := i + len("<![CDATA[")
+				end := strings.Index(txt[cdataStart:], "]]>")
+				if end < 0 {
+					emitTextRunes(txt[cdataStart:])
+					break
+				}
+				emitTextRunes(txt[cdataStart : cdataStart+end])
+				i = cdataStart + end + 3
 				continue
 			}
 			end := strings.IndexByte(txt[i+1:], '>')

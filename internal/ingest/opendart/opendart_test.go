@@ -470,6 +470,8 @@ func TestFetchCorpActionsBonusReductionRightsAndRevisionDedup(t *testing.T) {
 				{"rcept_no":"20241005000200","ic_mthn":"주주배정후 실권주 일반공모","nstk_ostk_cnt":"5,000,000","bfic_tisstk_ostk":"10,000,000","nstk_asstd":"2024-10-15","dfn_issu_prc_ostk":"6,850","bddd":"20240901"},
 				{"rcept_no":"20241101000300","ic_mthn":"제3자배정증자","nstk_ostk_cnt":"1,000,000","bfic_tisstk_ostk":"15,000,000","nstk_asstd":"-","bddd":"20241101"}
 			]}`))
+		case "/api/list.json":
+			_, _ = w.Write([]byte(`{"status":"013","message":"no data"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -639,5 +641,391 @@ func TestLinkAmendmentChainsAndExtractParentRceptNo(t *testing.T) {
 	}
 	if byRcept["20240310000020"].Supersedes != "20240205000010" {
 		t.Fatalf("expected rights finalized amendment -> initial rights, got %q", byRcept["20240310000020"].Supersedes)
+	}
+}
+
+func makeMultiEntryZipBytes(t *testing.T, entries []struct {
+	name    string
+	payload []byte
+}) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range entries {
+		w, err := zw.Create(e.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(e.payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestCompetingBidderAmendmentChainsAndAnchoredParentRceptNo(t *testing.T) {
+	if got := ExtractParentRceptNo("고려아연이 20241004000100 공개매수를 개시함에 따라 공개매수가격을 인상함", "20241011000200"); got != "" {
+		t.Fatalf("expected unanchored prose token to return empty, got %q", got)
+	}
+	proseWithRival := "최초 신고서 접수번호 : 20240913000040\n한편 고려아연의 공개매수신고서(20241004000100) 제출에 따른 가격 정정"
+	if got := ExtractParentRceptNo(proseWithRival, "20241011000200"); got != "20240913000040" {
+		t.Fatalf("expected anchored parent 20240913000040 ignoring rival prose token, got %q", got)
+	}
+	rivalCueText := "대항 공개매수 최초 접수번호 : 20241004000100 및 경쟁 공개매수 접수번호 20241004000101, 상대방 관련공시(20241004000102)"
+	if got := ExtractParentRceptNo(rivalCueText, "20241011000200"); got != "" {
+		t.Fatalf("expected rival-cued tokens to be ignored, got %q", got)
+	}
+	cellAnchorText := "정정대상 공시서류 접수번호\n20240913000040\n초기 제출분 참조"
+	if got := ExtractParentRceptNo(cellAnchorText, "20241011000200"); got != "20240913000040" {
+		t.Fatalf("expected immediate label->value cell anchor 20240913000040, got %q", got)
+	}
+	listContText := "기제출 신고서 접수번호 : 20240913000040, 20240926000050"
+	if got := ExtractParentRceptNo(listContText, "20241011000200"); got != "20240926000050" {
+		t.Fatalf("expected comma-continued anchored list to pick latest 20240926000050, got %q", got)
+	}
+
+	caseAOnlyRivalAndResult := []RawDisclosure{
+		{
+			Item: ListItem{
+				CorpCode:  "00101300",
+				StockCode: "010130",
+				ReportNm:  "공개매수신고서",
+				RceptNo:   "20241004000100",
+				RceptDt:   "20241004",
+				FlrNm:     "고려아연",
+			},
+			PlainText: "고려아연 자기주식 공개매수신고서",
+		},
+		{
+			Item: ListItem{
+				CorpCode:  "00101300",
+				StockCode: "010130",
+				ReportNm:  "공개매수결과보고서",
+				RceptNo:   "20241015000200",
+				RceptDt:   "20241015",
+				FlrNm:     "주식회사 한국기업투자홀딩스",
+			},
+			PlainText: "한국기업투자홀딩스 공개매수 결과 보고",
+		},
+	}
+	linkedA, err := LinkAmendmentChains(caseAOnlyRivalAndResult)
+	if err != nil {
+		t.Fatalf("Case A LinkAmendmentChains failed: %v", err)
+	}
+	if linkedA[1].Supersedes != "" {
+		t.Fatalf("Case A: MBK result without MBK initial must not supersede Korea Zinc self-tender, got Supersedes=%q", linkedA[1].Supersedes)
+	}
+
+	caseBCCombined := []RawDisclosure{
+		{
+			Item: ListItem{
+				CorpCode:  "00101300",
+				StockCode: "010130",
+				ReportNm:  "공개매수신고서",
+				RceptNo:   "20240913000040",
+				RceptDt:   "20240913",
+				FlrNm:     "주식회사 한국기업투자홀딩스",
+			},
+			PlainText: "한국기업투자홀딩스 최초 공개매수신고서",
+		},
+		{
+			Item: ListItem{
+				CorpCode:  "00101300",
+				StockCode: "010130",
+				ReportNm:  "공개매수신고서",
+				RceptNo:   "20241004000100",
+				RceptDt:   "20241004",
+				FlrNm:     "고려아연",
+			},
+			PlainText: "고려아연 자기주식 공개매수신고서",
+		},
+		{
+			Item: ListItem{
+				CorpCode:  "00101300",
+				StockCode: "010130",
+				ReportNm:  "[기재정정]공개매수신고서",
+				RceptNo:   "20241011000150",
+				RceptDt:   "20241011",
+				FlrNm:     "(주)한국기업투자홀딩스",
+			},
+			PlainText: "최초 신고서 접수번호 : 20240913000040\n고려아연 측 공개매수(20241004000100) 가격 인상에 따른 정정",
+		},
+		{
+			Item: ListItem{
+				CorpCode:  "00101300",
+				StockCode: "010130",
+				ReportNm:  "공개매수결과보고서",
+				RceptNo:   "20241015000200",
+				RceptDt:   "20241015",
+				FlrNm:     "㈜한국기업투자홀딩스",
+			},
+			PlainText: "한국기업투자홀딩스 공개매수 결과 보고 (관련공시: 20241004000100 언급)",
+		},
+		{
+			Item: ListItem{
+				CorpCode:  "00101300",
+				StockCode: "010130",
+				ReportNm:  "[기재정정]공개매수신고서",
+				RceptNo:   "20241022000300",
+				RceptDt:   "20241022",
+				FlrNm:     "고려아연 주식회사",
+			},
+			PlainText: "고려아연 자기주식 공개매수가격 890,000원으로 정정",
+		},
+	}
+	linkedBC, err := LinkAmendmentChains(caseBCCombined)
+	if err != nil {
+		t.Fatalf("Case B/C LinkAmendmentChains failed: %v", err)
+	}
+	byRcept := make(map[string]RawDisclosure, len(linkedBC))
+	for _, d := range linkedBC {
+		byRcept[d.Item.RceptNo] = d
+	}
+	if got := byRcept["20241011000150"].Supersedes; got != "20240913000040" {
+		t.Fatalf("Case B: expected MBK amendment to link to 20240913000040, got %q", got)
+	}
+	if got := byRcept["20241015000200"].Supersedes; got != "20241011000150" {
+		t.Fatalf("Case B cross-filer guard: expected MBK result citing rival rcept to reject rival and fall back to MBK head 20241011000150, got %q", got)
+	}
+	if got := byRcept["20241022000300"].Supersedes; got != "20241004000100" {
+		t.Fatalf("Case C: expected Korea Zinc amendment after MBK terminal result to link to 20241004000100, got %q", got)
+	}
+}
+
+func TestCorpActionWithdrawalTombstonesPostponedDedupAndStockSplits(t *testing.T) {
+	splitDocText := strings.Join([]string{
+		"주요사항보고서(주식분할결정)",
+		"1. 주식분할 내용 1주당 가액 (원) 분할전 5,000",
+		"분할후 1,000",
+		"2. 발행주식총수 보통주식 (주) 분할전 10,000,000",
+		"분할후 50,000,000",
+		"기타주식 (주) 분할전 -",
+		"분할후 -",
+		"3. 분할일정",
+		"매매거래정지예정기간 시작일 2024년 05월 10일",
+		"종료일 2024년 05월 14일",
+		"신주권효력발생일 2024년 05월 13일",
+		"신주권상장예정일 2024년 05월 16일",
+		"※ 상기 일정은 관계기관과의 협의 과정에서 변경되거나 철회될 수 있습니다.",
+	}, "\n")
+	ev, ok := ParseStockSplitDoc("20240315000100", timeline.MakeDate(2024, time.March, 15), "00126380", "005930", "주요사항보고서(주식분할결정)", splitDocText)
+	if !ok {
+		t.Fatalf("expected ParseStockSplitDoc to parse 5:1 stock split")
+	}
+	if ev.Kind != ActionSplit || ev.Num != 50_000_000 || ev.Den != 10_000_000 || ev.EffectiveDate.ISO() != "2024-05-16" {
+		t.Fatalf("unexpected parsed stock split event: %+v", ev)
+	}
+
+	parMergeText := strings.Join([]string{
+		"주요사항보고서(주식병합결정)",
+		"1주당 가액 (원) 병합전 100 병합후 500",
+		"신주권상장예정일 : -",
+		"매매거래정지기간 : 2024-07-10 ~ 2024-07-24",
+		"신주권효력발생일 : 2024-07-23",
+	}, "\n")
+	mergeEv, ok := ParseStockSplitDoc("20240601000100", timeline.MakeDate(2024, time.June, 1), "00126380", "005930", "주요사항보고서(주식병합결정)", parMergeText)
+	if !ok || mergeEv.Num != 100 || mergeEv.Den != 500 || mergeEv.EffectiveDate.ISO() != "2024-07-10" {
+		t.Fatalf("unexpected parsed par-value consolidation event: ok=%v ev=%+v", ok, mergeEv)
+	}
+
+	if _, ok := ParseStockSplitDoc("20240401000200", timeline.MakeDate(2024, time.April, 1), "00126380", "005930", "[기재정정]주요사항보고서(주식분할결정)", "정정사유: 주주총회 부결에 따른 주식분할결정 철회\n1주당 가액 분할전 5,000 분할후 5,000"); ok {
+		t.Fatalf("expected withdrawn stock split doc to return ok=false")
+	}
+
+	splitInitialZip := makeSingleEntryZipBytes(t, "20241101000100.xml", []byte(`<DOC><P>`+splitDocText+`</P></DOC>`))
+	splitPostponedText := strings.ReplaceAll(splitDocText, "2024년 05월 16일", "2024년 05월 23일")
+	splitPostponedZip := makeSingleEntryZipBytes(t, "20241105000200.xml", []byte(`<DOC><P>`+splitPostponedText+`</P></DOC>`))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/fricDecsn.json":
+			_, _ = w.Write([]byte(`{"status":"000","message":"정상","list":[
+				{"rcept_no":"20240610000100","nstk_ostk_cnt":"10,000,000","bfic_tisstk_ostk":"10,000,000","nstk_asstd":"2024-06-30","nstk_ascnt_ps_ostk":"1.0","bddd":"20240610"},
+				{"rcept_no":"20240620000200","nstk_ostk_cnt":"0","bfic_tisstk_ostk":"10,000,000","nstk_asstd":"2024-06-30","nstk_ascnt_ps_ostk":"1.0","bddd":"20240610"}
+			]}`))
+		case "/api/crDecsn.json":
+			_, _ = w.Write([]byte(`{"status":"000","message":"정상","list":[
+				{"rcept_no":"20240701000100","bfcr_tisstk_ostk":"10,000,000","atcr_tisstk_ostk":"2,000,000","cr_std":"2024-07-25","bddd":"20240701"},
+				{"rcept_no":"20240712000200","bfcr_tisstk_ostk":"10,000,000","atcr_tisstk_ostk":"10,000,000","cr_std":"2024-07-25","bddd":"20240701"}
+			]}`))
+		case "/api/piicDecsn.json":
+			_, _ = w.Write([]byte(`{"status":"000","message":"정상","list":[
+				{"rcept_no":"20240201000100","ic_mthn":"주주배정","nstk_ostk_cnt":"2,000,000","bfic_tisstk_ostk":"10,000,000","nstk_asstd":"2024-03-15","dfn_issu_prc_ostk":"5,000","bddd":"20240201"},
+				{"rcept_no":"20240401000100","ic_mthn":"주주배정","nstk_ostk_cnt":"3,000,000","bfic_tisstk_ostk":"12,000,000","nstk_asstd":"2024-04-25","pland_issu_prc_ostk":"6,000","bddd":"20240401"},
+				{"rcept_no":"20240410000200","ic_mthn":"주주배정","nstk_ostk_cnt":"-","bfic_tisstk_ostk":"12,000,000","nstk_asstd":"-","pland_issu_prc_ostk":"-","bddd":"20240401"},
+				{"rcept_no":"20240715000100","ic_mthn":"주주배정후 실권주 일반공모","nstk_ostk_cnt":"5,000,000","bfic_tisstk_ostk":"12,000,000","nstk_asstd":"2024-08-20","pland_issu_prc_ostk":"7,000","bddd":"20240715"},
+				{"rcept_no":"20240805000200","ic_mthn":"주주배정후 실권주 일반공모","nstk_ostk_cnt":"5,000,000","bfic_tisstk_ostk":"12,000,000","nstk_asstd":"2024-09-25","dfn_issu_prc_ostk":"6,500","bddd":"20240805"}
+			]}`))
+		case "/api/list.json":
+			_, _ = w.Write([]byte(`{"status":"000","message":"정상","page_no":1,"total_page":1,"total_count":2,"list":[
+				{"corp_code":"00126380","stock_code":"005930","report_nm":"주요사항보고서(주식분할결정)","rcept_no":"20240315000100","rcept_dt":"20240315"},
+				{"corp_code":"00126380","stock_code":"005930","report_nm":"[기재정정]주요사항보고서(주식분할결정)","rcept_no":"20240401000200","rcept_dt":"20240401"}
+			]}`))
+		case "/api/document.xml":
+			switch r.URL.Query().Get("rcept_no") {
+			case "20240315000100":
+				_, _ = w.Write(splitInitialZip)
+			case "20240401000200":
+				_, _ = w.Write(splitPostponedZip)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := New("CORP_ACTION_FIX_KEY", srv.URL)
+	evs, err := c.FetchCorpActions(
+		context.Background(),
+		"00126380",
+		"005930",
+		timeline.MakeDate(2024, time.January, 1),
+		timeline.MakeDate(2024, time.December, 31),
+	)
+	if err != nil {
+		t.Fatalf("FetchCorpActions failed: %v", err)
+	}
+	if len(evs) != 3 {
+		t.Fatalf("expected exactly 3 events (March rights + May postponed split + Sept postponed rights, with withdrawn bonus/cr/April-rights and unconsummated Aug-rights suppressed), got %d: %+v", len(evs), evs)
+	}
+	if evs[0].Kind != ActionRightsIssue || evs[0].RceptNo != "20240201000100" || evs[0].EffectiveDate.ISO() != "2024-03-14" {
+		t.Fatalf("expected first sequential rights offering preserved, got %+v", evs[0])
+	}
+	if evs[1].Kind != ActionSplit || evs[1].RceptNo != "20240401000200" || evs[1].EffectiveDate.ISO() != "2024-05-23" || evs[1].Num != 50_000_000 || evs[1].Den != 10_000_000 {
+		t.Fatalf("expected amended stock split event on 2024-05-23, got %+v", evs[1])
+	}
+	if evs[2].Kind != ActionRightsIssue || evs[2].RceptNo != "20240805000200" || evs[2].EffectiveDate.ISO() != "2024-09-24" || evs[2].CashPerShare.Ticks() != 6_500*fixed.Scale {
+		t.Fatalf("expected postponed September rights offering superseding August schedule, got %+v", evs[2])
+	}
+
+	failListSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/fricDecsn.json", "/api/crDecsn.json", "/api/piicDecsn.json":
+			_, _ = w.Write([]byte(`{"status":"013","message":"no data"}`))
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer failListSrv.Close()
+	cFail := New("FAIL_LIST_KEY", failListSrv.URL)
+	if _, err := cFail.FetchCorpActions(
+		context.Background(),
+		"00126380",
+		"005930",
+		timeline.MakeDate(2024, time.January, 1),
+		timeline.MakeDate(2024, time.December, 31),
+	); err == nil {
+		t.Fatalf("expected FetchCorpActions to fail hard when /api/list.json returns HTTP 500")
+	}
+}
+
+func TestCDATAPreservationZipMarkupFilterAndStalledPagination(t *testing.T) {
+	cdataXML := []byte(`<DOCUMENT><TITLE><![CDATA[공개매수신고서]]></TITLE><P><![CDATA[최초 신고서 접수번호 : 20240913000040
+공개매수가격 : 830,000원 (조건 A < B & C > D)]]></P><P><![cdata[소문자 CDATA]]></P><P><![CDATA[미종료 CDATA 끝</P>`)
+	gotCDATA := NormalizeXMLToText(cdataXML)
+	for _, wantSub := range []string{
+		"공개매수신고서",
+		"최초 신고서 접수번호 : 20240913000040",
+		"공개매수가격 : 830,000원 (조건 A < B & C > D)",
+		"소문자 CDATA",
+		"미종료 CDATA 끝</P>",
+	} {
+		if !strings.Contains(gotCDATA, wantSub) {
+			t.Fatalf("NormalizeXMLToText dropped CDATA content %q in %q", wantSub, gotCDATA)
+		}
+	}
+
+	dir := t.TempDir()
+	mixedZip := makeMultiEntryZipBytes(t, []struct {
+		name    string
+		payload []byte
+	}{
+		{name: "attachment.bin", payload: bytes.Repeat([]byte{0xFF, 0x00, 0xFE}, 4096)},
+		{name: "20240913000040.XML", payload: []byte(`<DOC><P>표지 접수번호 20240913000040</P></DOC>`)},
+		{name: "20240913000040_body.htm", payload: []byte(`<HTML><BODY><P>본문 공개매수가격 830,000원</P></BODY></HTML>`)},
+		{name: "scan.pdf", payload: bytes.Repeat([]byte("%PDF-1.7 binary payload "), 1024)},
+	})
+	mixedZipPath := filepath.Join(dir, "mixed.zip")
+	if err := os.WriteFile(mixedZipPath, mixedZip, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotZipTxt, err := ReadZipPlainText(mixedZipPath)
+	if err != nil {
+		t.Fatalf("ReadZipPlainText failed on mixed zip: %v", err)
+	}
+	if !strings.Contains(gotZipTxt, "표지 접수번호 20240913000040") || !strings.Contains(gotZipTxt, "본문 공개매수가격 830,000원") || strings.Contains(gotZipTxt, "PDF-1.7") {
+		t.Fatalf("ReadZipPlainText failed to filter XML/HTML entries: %q", gotZipTxt)
+	}
+
+	fallbackZip := makeSingleEntryZipBytes(t, "raw_doc_entry", []byte(`<DOC><P>확장자 없는 엔트리</P></DOC>`))
+	fallbackPath := filepath.Join(dir, "fallback.zip")
+	if err := os.WriteFile(fallbackPath, fallbackZip, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotFallback, err := ReadZipPlainText(fallbackPath)
+	if err != nil || gotFallback != "확장자 없는 엔트리" {
+		t.Fatalf("expected extensionless fallback to succeed, got %q err=%v", gotFallback, err)
+	}
+
+	halfPlus := bytes.Repeat([]byte("X"), int(MaxZipUncompressedBytes/2)+2048)
+	multiOverBudget := makeMultiEntryZipBytes(t, []struct {
+		name    string
+		payload []byte
+	}{
+		{name: "part1.xml", payload: halfPlus},
+		{name: "part2.xml", payload: halfPlus},
+	})
+	overBudgetPath := filepath.Join(dir, "multi_over.zip")
+	if err := os.WriteFile(overBudgetPath, multiOverBudget, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadZipPlainText(overBudgetPath); !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("expected cumulative multi-entry >64MiB zip to fail with ErrResponseTooLarge, got %v", err)
+	}
+
+	stalledCalls := 0
+	stalledSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stalledCalls++
+		_, _ = w.Write([]byte(`{"status":"000","message":"정상","page_no":1,"total_page":500,"total_count":2,"list":[
+			{"rcept_no":"20240102000001","stock_code":"005930","report_nm":"공개매수신고서","rcept_dt":"20240102"},
+			{"rcept_no":"20240103000002","stock_code":"000660","report_nm":"공개매수신고서","rcept_dt":"20240103"}
+		]}`))
+	}))
+	defer stalledSrv.Close()
+	cStalled := New("STALLED_KEY", stalledSrv.URL)
+	stalledItems, err := cStalled.FetchListRange(
+		context.Background(),
+		timeline.MakeDate(2024, time.January, 1),
+		timeline.MakeDate(2024, time.January, 31),
+		"D004",
+	)
+	if err != nil {
+		t.Fatalf("expected stalled pagination to stop cleanly, got err=%v", err)
+	}
+	if stalledCalls != 2 || len(stalledItems) != 2 {
+		t.Fatalf("expected stalled pagination to stop at 2 calls with 2 items, got calls=%d items=%d", stalledCalls, len(stalledItems))
+	}
+
+	runawayCalls := 0
+	runawaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		runawayCalls++
+		rcept := fmt.Sprintf("20240102%06d", runawayCalls)
+		_, _ = fmt.Fprintf(w, `{"status":"000","message":"정상","page_no":%d,"total_page":105,"total_count":105,"list":[{"rcept_no":%q,"stock_code":"005930","report_nm":"공개매수신고서","rcept_dt":"20240102"}]}`, runawayCalls, rcept)
+	}))
+	defer runawaySrv.Close()
+	cRunaway := New("RUNAWAY_SECRET_KEY", runawaySrv.URL)
+	_, err = cRunaway.FetchListRange(
+		context.Background(),
+		timeline.MakeDate(2024, time.January, 1),
+		timeline.MakeDate(2024, time.January, 31),
+		"D004",
+	)
+	if err == nil || runawayCalls != 100 || strings.Contains(err.Error(), "RUNAWAY_SECRET_KEY") {
+		t.Fatalf("expected hard 100-page cap error with scrubbed key, got calls=%d err=%v", runawayCalls, err)
 	}
 }
