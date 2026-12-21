@@ -50,6 +50,10 @@ func resolveStrategyFactory(name string) (func() engine.Strategy, error) {
 		return func() engine.Strategy { return &flowSmartMoneyStrat{streakDays: 3, exitSellDays: 2, holdDays: 10} }, nil
 	case "nxt_post_disclosure":
 		return func() engine.Strategy { return &nxtPostDisclosureStrat{maxGapBps: 600} }, nil
+	case "long_short_pair":
+		return func() engine.Strategy {
+			return &longShortPairStrat{lookback: 20, holdDays: 5, locateID: "NSDS-PAIR"}
+		}, nil
 	default:
 		return nil, fmt.Errorf("unknown strategy %q", name)
 	}
@@ -1044,6 +1048,142 @@ func (s *nxtPostDisclosureStrat) OnDecision(ctx *engine.CausalContext) ([]execut
 			ExpectedPrice: bar.RawClose,
 			Date:          today,
 		})
+	}
+	return orders, nil
+}
+
+type longShortPairStrat struct {
+	lookback int
+	holdDays int
+	locateID string
+	hist     *barHistory
+	exitDate map[string]timeline.Date
+}
+
+func (s *longShortPairStrat) Name() string { return "kr_long_short_pair_v1" }
+
+func (s *longShortPairStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+	if s.hist == nil {
+		s.hist = newBarHistory(s.lookback + 2)
+	}
+	if s.exitDate == nil {
+		s.exitDate = make(map[string]timeline.Date)
+	}
+	s.hist.ingest(ctx, false)
+	today := ctx.Date()
+	var orders []execution.OrderRequest
+	for _, sym := range ctx.HeldSymbols() {
+		exp, ok := s.exitDate[sym]
+		if !ok || today.Before(exp) || ctx.HasPendingOrder(sym) {
+			continue
+		}
+		qty := ctx.PositionQty(sym)
+		if qty.IsZero() {
+			continue
+		}
+		mkt := instrument.MarketKRXKOSPI
+		if bar, has := ctx.LatestBar(sym); has {
+			mkt = resolveBarMarket(bar)
+		}
+		orders = append(orders, execution.OrderRequest{
+			ClientOrderID: fmt.Sprintf("lsp-exit-long:%s:%d", sym, ctx.DecisionTime().Micros()),
+			Symbol:        sym,
+			Market:        mkt,
+			Side:          ledger.SideSell,
+			Type:          execution.OrderMarket,
+			Qty:           qty,
+			Date:          today,
+			ReduceOnly:    true,
+		})
+		delete(s.exitDate, sym)
+	}
+	for _, sym := range ctx.ShortHeldSymbols() {
+		exp, ok := s.exitDate[sym]
+		if !ok || today.Before(exp) || ctx.HasPendingOrder(sym) {
+			continue
+		}
+		qty := ctx.ShortPositionQty(sym)
+		if qty.IsZero() {
+			continue
+		}
+		mkt := instrument.MarketKRXKOSPI
+		if bar, has := ctx.LatestBar(sym); has {
+			mkt = resolveBarMarket(bar)
+		}
+		orders = append(orders, execution.OrderRequest{
+			ClientOrderID: fmt.Sprintf("lsp-cover-short:%s:%d", sym, ctx.DecisionTime().Micros()),
+			Symbol:        sym,
+			Market:        mkt,
+			Side:          ledger.SideBuy,
+			Type:          execution.OrderMarket,
+			Qty:           qty,
+			Date:          today,
+			ReduceOnly:    true,
+		})
+		delete(s.exitDate, sym)
+	}
+	if len(ctx.HeldSymbols()) > 0 || len(ctx.ShortHeldSymbols()) > 0 {
+		return orders, nil
+	}
+	type ranked struct {
+		sym string
+		ret int64
+	}
+	var cands []ranked
+	for _, sym := range s.hist.symbols() {
+		ret, ok := s.hist.windowReturnBps(sym, s.lookback, 0)
+		if !ok {
+			continue
+		}
+		cands = append(cands, ranked{sym: sym, ret: ret})
+	}
+	if len(cands) < 2 {
+		return orders, nil
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].ret != cands[j].ret {
+			return cands[i].ret > cands[j].ret
+		}
+		return cands[i].sym < cands[j].sym
+	})
+	longSym := cands[0].sym
+	shortSym := cands[len(cands)-1].sym
+	if longSym == shortSym || ctx.HasPendingOrder(longSym) || ctx.HasPendingOrder(shortSym) {
+		return orders, nil
+	}
+	remCash := ctx.Cash().Ticks()
+	if longBar, ok := ctx.LatestBar(longSym); ok && longBar.VerifiedRaw && longBar.RawClose.Ticks() > 0 {
+		if qty, reserved, okSz := sizeFiveSlotEntry(remCash, longBar.RawClose); okSz {
+			remCash -= reserved
+			s.exitDate[longSym] = instrument.AddKRXTradingDays(today, s.holdDays)
+			orders = append(orders, execution.OrderRequest{
+				ClientOrderID: fmt.Sprintf("lsp-long:%s:%d", longSym, ctx.DecisionTime().Micros()),
+				Symbol:        longSym,
+				Market:        resolveBarMarket(longBar),
+				Side:          ledger.SideBuy,
+				Type:          execution.OrderMarket,
+				Qty:           qty,
+				ExpectedPrice: longBar.RawClose,
+				Date:          today,
+			})
+		}
+	}
+	if shortBar, ok := ctx.LatestBar(shortSym); ok && shortBar.VerifiedRaw && shortBar.RawClose.Ticks() > 0 {
+		if qty, reserved, okSz := sizeFiveSlotEntry(remCash, shortBar.RawClose); okSz {
+			_ = reserved
+			s.exitDate[shortSym] = instrument.AddKRXTradingDays(today, s.holdDays)
+			orders = append(orders, execution.OrderRequest{
+				ClientOrderID: fmt.Sprintf("lsp-short:%s:%d", shortSym, ctx.DecisionTime().Micros()),
+				Symbol:        shortSym,
+				Market:        resolveBarMarket(shortBar),
+				Side:          ledger.SideSell,
+				Type:          execution.OrderMarket,
+				Qty:           qty,
+				ExpectedPrice: shortBar.RawClose,
+				Date:          today,
+				LocateID:      s.locateID,
+			})
+		}
 	}
 	return orders, nil
 }

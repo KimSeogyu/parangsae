@@ -23,6 +23,9 @@ func isKISSupportedOrder(req execution.OrderRequest) error {
 	if effTIF != execution.TIFDay {
 		return fmt.Errorf("%w: live KIS rejects unsupported tif %d before PRE_SUBMIT", execution.ErrInvalidOrder, effTIF)
 	}
+	if req.LocateID != "" {
+		return fmt.Errorf("%w: live KIS rejects short locate orders before PRE_SUBMIT", execution.ErrInvalidOrder)
+	}
 	return nil
 }
 

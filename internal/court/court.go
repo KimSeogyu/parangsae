@@ -1290,7 +1290,8 @@ func sameOrderRequestFields(a, b execution.OrderRequest) bool {
 		a.ExpectedPrice.Ticks() == b.ExpectedPrice.Ticks() &&
 		a.ExpectedCost.Ticks() == b.ExpectedCost.Ticks() &&
 		a.Date == b.Date &&
-		a.ReduceOnly == b.ReduceOnly
+		a.ReduceOnly == b.ReduceOnly &&
+		a.LocateID == b.LocateID
 }
 
 func firstPrefixDiff(a, b *engine.RunResult, cutoff timeline.DecisionTime) string {
@@ -1379,7 +1380,8 @@ func firstPrefixDiff(a, b *engine.RunResult, cutoff timeline.DecisionTime) strin
 			fa.Qty.Ticks() != fb.Qty.Ticks() ||
 			fa.Price.Ticks() != fb.Price.Ticks() ||
 			fa.Fee.Ticks() != fb.Fee.Ticks() ||
-			fa.Tax.Ticks() != fb.Tax.Ticks() {
+			fa.Tax.Ticks() != fb.Tax.Ticks() ||
+			fa.LocateID != fb.LocateID {
 			return fmt.Sprintf("cutoff=%d fill[%d] differs at %d", cutoff.Micros(), i, aFills[i].dt.Micros())
 		}
 	}
@@ -1458,6 +1460,24 @@ func judgeAccountingAndFills(res *engine.RunResult) Proposition {
 			if !verified && !zeroBasisEnt {
 				prop.Summary = "unverified terminal mark on open position"
 				prop.Counterexample = fmt.Sprintf("symbol=%s qty=%s lacks verified raw mark", sym, fixed.FormatDecimal(pos.Qty.Ticks()))
+				return prop
+			}
+		}
+	}
+	if len(res.FinalLedger.ShortPositions) > 0 {
+		shortSyms := make([]string, 0, len(res.FinalLedger.ShortPositions))
+		for sym, sp := range res.FinalLedger.ShortPositions {
+			if sp != nil && !sp.Qty.IsZero() {
+				shortSyms = append(shortSyms, sym)
+			}
+		}
+		sort.Strings(shortSyms)
+		for _, sym := range shortSyms {
+			sp := res.FinalLedger.ShortPositions[sym]
+			_, hasMark := res.Marks[sym]
+			if !hasMark || !res.VerifiedMarks[sym] {
+				prop.Summary = "unverified terminal mark on open short position"
+				prop.Counterexample = fmt.Sprintf("symbol=%s short_qty=%s lacks verified raw mark", sym, fixed.FormatDecimal(sp.Qty.Ticks()))
 				return prop
 			}
 		}

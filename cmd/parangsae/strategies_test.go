@@ -336,3 +336,93 @@ func TestWave6SeriesCSVMergeAndFlowSmartMoneyP1P2(t *testing.T) {
 		t.Fatalf("flow_smart_money failed P1/P2:\n%s", court.FormatVerdict(v))
 	}
 }
+
+func TestWave9LongShortPairCourtP1P2(t *testing.T) {
+	p := func(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
+	q := func(v int64) fixed.Qty { x, _ := fixed.QtyFromInt(v); return x }
+	start := timeline.MakeDate(2026, time.January, 2)
+	var facts []timeline.Fact
+	d := start
+	for i := 0; i < 35; i++ {
+		if i > 0 {
+			d = instrument.AddKRXTradingDays(d, 1)
+		}
+		av := d.KSTMarketCloseMicros()
+		ts := timeline.Timestamps{
+			Event:     timeline.NewEventTs(av),
+			Available: timeline.NewAvailableTs(av),
+			Received:  timeline.NewReceivedTs(av),
+		}
+		aPx := int64(50_000 + i*1_000)
+		aPrev := int64(50_000 + max(0, i-1)*1_000)
+		bPx := int64(50_000 - i*500)
+		bPrev := int64(50_000 - max(0, i-1)*500)
+		bOpen := bPrev
+		facts = append(facts,
+			timeline.Fact{
+				Kind:   timeline.FactBar,
+				Symbol: "005930",
+				TS:     ts,
+				Payload: pit.MarketBar{
+					Symbol: "005930", Market: instrument.MarketKRXKOSPI, Date: d,
+					RawOpen: p(aPrev), RawHigh: p(max(aPrev, aPx) + 500), RawLow: p(min(aPrev, aPx) - 500), RawClose: p(aPx), PrevClose: p(aPrev),
+					Volume: q(1_000_000), VerifiedRaw: true,
+				},
+			},
+			timeline.Fact{
+				Kind:   timeline.FactBar,
+				Symbol: "000660",
+				TS:     ts,
+				Payload: pit.MarketBar{
+					Symbol: "000660", Market: instrument.MarketKRXKOSPI, Date: d,
+					RawOpen: p(bOpen), RawHigh: p(max(bOpen, bPx) + 500), RawLow: p(min(bOpen, bPx) - 500), RawClose: p(bPx), PrevClose: p(bPrev),
+					Volume: q(1_000_000), VerifiedRaw: true,
+				},
+			},
+		)
+	}
+	stream, err := timeline.NewStream(facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factory, err := resolveStrategyFactory("long_short_pair")
+	if err != nil {
+		t.Fatal(err)
+	}
+	initCash, _ := fixed.CashFromInt(50_000_000)
+	cfg := engine.RunConfig{
+		Mode:                execution.ModeBacktest,
+		InitialCash:         initCash,
+		Costs:               instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
+		FillDelayBars:       1,
+		AllowShort:          true,
+		ShortCollateralBps:  fixed.NewBps(10_500),
+		DefaultBorrowFeeBps: fixed.NewBps(300),
+		ShortMaturityDays:   90,
+		HoldoutStart:        timeline.MakeDate(2027, time.January, 1),
+	}
+	v, err := court.Judge(court.TrialRequest{
+		HypothesisID: "wave9_long_short_pair", PreregSHA256: "sha_w9", CumulativeTrialsM: 1,
+		Stream: stream, StrategyFactory: factory, Config: cfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.Propositions[0].Passed || !v.Propositions[1].Passed {
+		t.Fatalf("long_short_pair failed P1/P2:\n%s", court.FormatVerdict(v))
+	}
+	res, err := engine.Run(stream, factory(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasShortFill := false
+	for _, f := range res.Fills {
+		if f.AllowShort && f.LocateID == "NSDS-PAIR" {
+			hasShortFill = true
+			break
+		}
+	}
+	if !hasShortFill {
+		t.Fatalf("expected short leg fill with LocateID=NSDS-PAIR, got %+v", res.Fills)
+	}
+}

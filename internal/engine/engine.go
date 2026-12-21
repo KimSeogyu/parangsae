@@ -22,6 +22,7 @@ var (
 	ErrHoldoutTokenMismatch    = errors.New("engine: holdout unlock token mismatch")
 	ErrInvalidDelay            = errors.New("engine: fill delay must be >= 1 bar")
 	ErrInvalidParticipationCap = errors.New("engine: participation cap bps must be in [0, 10000]")
+	ErrInvalidShortConfig      = errors.New("engine: invalid short configuration")
 	ErrInvalidFactPayload      = errors.New("engine: invalid fact payload for kind")
 	ErrContextClosed           = errors.New("engine: CausalContext accessed outside OnDecision")
 )
@@ -326,6 +327,12 @@ func CompareOrderRequests(a, b execution.OrderRequest) int {
 		}
 		return 1
 	}
+	if a.LocateID != b.LocateID {
+		if a.LocateID < b.LocateID {
+			return -1
+		}
+		return 1
+	}
 	return 0
 }
 
@@ -336,6 +343,10 @@ type RunConfig struct {
 	IdleCashRateBps     fixed.Bps
 	FillDelayBars       int
 	MaxParticipationBps fixed.Bps
+	AllowShort          bool
+	ShortCollateralBps  fixed.Bps
+	DefaultBorrowFeeBps fixed.Bps
+	ShortMaturityDays   int
 	HoldoutStart        timeline.Date
 	StopAfterDecision   timeline.DecisionTime
 	Accounting          ledger.LotAccounting
@@ -484,6 +495,29 @@ func (c *CausalContext) HeldSymbols() []string {
 	return out
 }
 
+func (c *CausalContext) ShortPositionQty(symbol string) fixed.Qty {
+	c.checkOpen()
+	if sp := c.led.ShortPositions[symbol]; sp != nil {
+		return sp.Qty
+	}
+	return fixed.Qty{}
+}
+
+func (c *CausalContext) ShortHeldSymbols() []string {
+	c.checkOpen()
+	if len(c.led.ShortPositions) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(c.led.ShortPositions))
+	for sym, sp := range c.led.ShortPositions {
+		if sp != nil && !sp.Qty.IsZero() {
+			out = append(out, sym)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (c *CausalContext) HasPendingOrder(symbol string) bool {
 	c.checkOpen()
 	return c.pendingBySym[symbol] > 0
@@ -598,9 +632,15 @@ func episodeTotalQtyTicks(led *ledger.Ledger, root string, children []string) in
 	if pos := led.Positions[root]; pos != nil {
 		sum += pos.Qty.Ticks()
 	}
+	if sp := led.ShortPositions[root]; sp != nil {
+		sum += sp.Qty.Ticks()
+	}
 	for _, ch := range children {
 		if pos := led.Positions[ch]; pos != nil {
 			sum += pos.Qty.Ticks()
+		}
+		if sp := led.ShortPositions[ch]; sp != nil {
+			sum += sp.Qty.Ticks()
 		}
 	}
 	return sum
@@ -609,20 +649,35 @@ func episodeTotalQtyTicks(led *ledger.Ledger, root string, children []string) in
 func episodeMTMTicks(led *ledger.Ledger, marks map[string]fixed.Price, root string, children []string) (int64, error) {
 	var total int64
 	addSym := func(sym string) error {
-		pos := led.Positions[sym]
-		if pos == nil || pos.Qty.IsZero() {
-			return nil
+		if pos := led.Positions[sym]; pos != nil && !pos.Qty.IsZero() {
+			mark, ok := marks[sym]
+			if !ok {
+				return fmt.Errorf("missing mark for %s", sym)
+			}
+			val, err := fixed.CalcNotional(mark, pos.Qty)
+			if err != nil {
+				return err
+			}
+			total, err = fixed.CheckedAdd(total, val.Ticks())
+			if err != nil {
+				return err
+			}
 		}
-		mark, ok := marks[sym]
-		if !ok {
-			return fmt.Errorf("missing mark for %s", sym)
+		if sp := led.ShortPositions[sym]; sp != nil && !sp.Qty.IsZero() {
+			mark, ok := marks[sym]
+			if !ok {
+				return fmt.Errorf("missing mark for short %s", sym)
+			}
+			val, err := fixed.CalcNotional(mark, sp.Qty)
+			if err != nil {
+				return err
+			}
+			total, err = fixed.CheckedSub(total, val.Ticks())
+			if err != nil {
+				return err
+			}
 		}
-		val, err := fixed.CalcNotional(mark, pos.Qty)
-		if err != nil {
-			return err
-		}
-		total, err = fixed.CheckedAdd(total, val.Ticks())
-		return err
+		return nil
 	}
 	if err := addSym(root); err != nil {
 		return 0, err
@@ -670,7 +725,7 @@ func maxPrice(a, b fixed.Price) fixed.Price {
 	return b
 }
 
-func validateOrderSubmission(ord execution.OrderRequest, seenIDs, delistedSyms map[string]bool, latestBars map[string]pit.MarketBar) string {
+func validateOrderSubmission(ord execution.OrderRequest, seenIDs, delistedSyms map[string]bool, latestBars map[string]pit.MarketBar, allowShort bool) string {
 	if ord.ClientOrderID == "" {
 		return "empty_client_order_id"
 	}
@@ -744,7 +799,7 @@ func validateOrderSubmission(ord execution.OrderRequest, seenIDs, delistedSyms m
 	default:
 		return "invalid_order_type"
 	}
-	if ord.ReduceOnly && ord.Side != ledger.SideSell {
+	if ord.ReduceOnly && ord.Side != ledger.SideSell && !allowShort {
 		return "reduce_only_buy_forbidden"
 	}
 	return ""
@@ -759,6 +814,17 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 	}
 	if cfg.MaxParticipationBps.Int64() < 0 || cfg.MaxParticipationBps.Int64() > fixed.BpsDenom {
 		return nil, ErrInvalidParticipationCap
+	}
+	if cfg.ShortMaturityDays < 0 || cfg.ShortMaturityDays > 365 || cfg.ShortCollateralBps.Int64() < 0 || cfg.DefaultBorrowFeeBps.Int64() < 0 {
+		return nil, ErrInvalidShortConfig
+	}
+	effCollateralBps := cfg.ShortCollateralBps
+	if cfg.AllowShort && effCollateralBps.Int64() == 0 {
+		effCollateralBps = fixed.NewBps(10500)
+	}
+	effMaturityDays := cfg.ShortMaturityDays
+	if cfg.AllowShort && effMaturityDays == 0 {
+		effMaturityDays = 90
 	}
 	effectiveStream := stream
 	if cfg.allowHoldout {
@@ -951,6 +1017,9 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 			if err := led.AccrueIdleCashInterest(cfg.IdleCashRateBps, days); err != nil {
 				return nil, err
 			}
+			if err := led.AccrueShortBorrowFees(res.Marks, days); err != nil {
+				return nil, err
+			}
 		}
 		if err := led.SettlePending(acctDate); err != nil {
 			return nil, err
@@ -959,8 +1028,12 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 		for _, act := range stepActions {
 			beforeCash := led.Cash
 			beforeDiv := led.DividendsEarned
+			beforeDivComp := led.DivCompPaid
 			hadSymbolPos := false
 			if pos := led.Positions[act.Symbol]; pos != nil && !pos.Qty.IsZero() {
+				hadSymbolPos = true
+			}
+			if sp := led.ShortPositions[act.Symbol]; sp != nil && !sp.Qty.IsZero() {
 				hadSymbolPos = true
 			}
 			hadEntPos := false
@@ -979,9 +1052,17 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					if err != nil {
 						return nil, err
 					}
+					deltaDivComp, err := fixed.CheckedSub(led.DivCompPaid.Ticks(), beforeDivComp.Ticks())
+					if err != nil {
+						return nil, err
+					}
+					netDiv, err := fixed.CheckedSub(deltaDiv, deltaDivComp)
+					if err != nil {
+						return nil, err
+					}
 					r := rootSym(parentSym, act.Symbol)
 					if ep := activeEpisodes[r]; ep != nil {
-						ep.netPnLTicks, err = fixed.CheckedAdd(ep.netPnLTicks, deltaDiv)
+						ep.netPnLTicks, err = fixed.CheckedAdd(ep.netPnLTicks, netDiv)
 						if err != nil {
 							return nil, err
 						}
@@ -1149,11 +1230,89 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 			}
 		}
 
-		if len(queued) > 0 {
+		if len(queued) > 0 || len(led.ShortPositions) > 0 {
 			clear(barBySym)
 			for _, b := range stepBars {
 				barBySym[b.Symbol] = b
 			}
+		}
+
+		if len(led.ShortPositions) > 0 {
+			shortSyms := make([]string, 0, len(led.ShortPositions))
+			for sym := range led.ShortPositions {
+				shortSyms = append(shortSyms, sym)
+			}
+			sort.Strings(shortSyms)
+			for _, sym := range shortSyms {
+				expQty := led.ExpiredShortQty(sym, acctDate)
+				if expQty.IsZero() {
+					continue
+				}
+				bar, hasBar := barBySym[sym]
+				if !hasBar || bar.IsHalted || bar.IsDelisted || bar.RawOpen.Ticks() <= 0 || !bar.VerifiedRaw {
+					continue
+				}
+				effSlipBps := cfg.Costs.SlippageBps
+				if bar.Session == instrument.SessionNXTPre || bar.Session == instrument.SessionNXTAfter {
+					sumSlip, slipErr := fixed.CheckedAdd(effSlipBps.Int64(), cfg.Costs.NXTSlippageExtraBps.Int64())
+					if slipErr != nil {
+						return nil, slipErr
+					}
+					effSlipBps = fixed.NewBps(sumSlip)
+				}
+				fillPrice, err := fixed.ApplySlippage(bar.RawOpen, effSlipBps, true)
+				if err != nil {
+					return nil, err
+				}
+				notional, err := fixed.CalcNotional(fillPrice, expQty)
+				if err != nil {
+					return nil, err
+				}
+				fee, err := notional.FeeCeil(cfg.Costs.BuyFeeBps)
+				if err != nil {
+					return nil, err
+				}
+				zeroTax, _ := fixed.NewNotional(0)
+				ev := ledger.FillEvent{
+					Date:       bar.Date,
+					SettleDate: bar.Date,
+					Symbol:     sym,
+					Side:       ledger.SideBuy,
+					Qty:        expQty,
+					Price:      fillPrice,
+					Fee:        fee,
+					Tax:        zeroTax,
+				}
+				if err := led.ApplyFill(ev); err != nil {
+					res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
+						DecisionTime:  dt,
+						Date:          bar.Date,
+						ClientOrderID: fmt.Sprintf("auto-cover:%s:%s", sym, bar.Date.ISO()),
+						Symbol:        sym,
+						Side:          ledger.SideBuy,
+						Reason:        err.Error(),
+					})
+					continue
+				}
+				res.Fills = append(res.Fills, ev)
+				res.FillDecisionTimes = append(res.FillDecisionTimes, dt)
+				res.AllFillsVerifiedRaw = res.AllFillsVerifiedRaw && bar.VerifiedRaw
+				r := rootSym(parentSym, sym)
+				if ep := activeEpisodes[r]; ep != nil {
+					outflow, err := fixed.CheckedAdd(notional.Ticks(), fee.Ticks())
+					if err != nil {
+						return nil, err
+					}
+					ep.netPnLTicks, err = fixed.CheckedSub(ep.netPnLTicks, outflow)
+					if err != nil {
+						return nil, err
+					}
+					ep.exitDate = bar.Date
+				}
+			}
+		}
+
+		if len(queued) > 0 {
 			nextQueued := queued[:0]
 			barFilledQtyTicks := make(map[string]int64)
 			for _, po := range queued {
@@ -1238,7 +1397,55 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					continue
 				}
 				if po.req.ReduceOnly {
-					if po.req.Side != ledger.SideSell {
+					if po.req.Side == ledger.SideSell {
+						pos := led.Positions[po.req.Symbol]
+						if pos == nil || pos.Qty.IsZero() {
+							res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
+								DecisionTime:  dt,
+								Date:          bar.Date,
+								ClientOrderID: po.req.ClientOrderID,
+								Symbol:        po.req.Symbol,
+								Side:          po.req.Side,
+								Reason:        "reduce_only_no_position",
+							})
+							continue
+						}
+						if po.req.Qty.Ticks() > pos.Qty.Ticks() {
+							res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
+								DecisionTime:  dt,
+								Date:          bar.Date,
+								ClientOrderID: po.req.ClientOrderID,
+								Symbol:        po.req.Symbol,
+								Side:          po.req.Side,
+								Reason:        "reduce_only_exceeds_position",
+							})
+							continue
+						}
+					} else if po.req.Side == ledger.SideBuy && cfg.AllowShort {
+						sp := led.ShortPositions[po.req.Symbol]
+						if sp == nil || sp.Qty.IsZero() {
+							res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
+								DecisionTime:  dt,
+								Date:          bar.Date,
+								ClientOrderID: po.req.ClientOrderID,
+								Symbol:        po.req.Symbol,
+								Side:          po.req.Side,
+								Reason:        "reduce_only_no_short",
+							})
+							continue
+						}
+						if po.req.Qty.Ticks() > sp.Qty.Ticks() {
+							res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
+								DecisionTime:  dt,
+								Date:          bar.Date,
+								ClientOrderID: po.req.ClientOrderID,
+								Symbol:        po.req.Symbol,
+								Side:          po.req.Side,
+								Reason:        "reduce_only_exceeds_short",
+							})
+							continue
+						}
+					} else {
 						res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
 							DecisionTime:  dt,
 							Date:          bar.Date,
@@ -1246,29 +1453,6 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 							Symbol:        po.req.Symbol,
 							Side:          po.req.Side,
 							Reason:        "reduce_only_buy_forbidden",
-						})
-						continue
-					}
-					pos := led.Positions[po.req.Symbol]
-					if pos == nil || pos.Qty.IsZero() {
-						res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
-							DecisionTime:  dt,
-							Date:          bar.Date,
-							ClientOrderID: po.req.ClientOrderID,
-							Symbol:        po.req.Symbol,
-							Side:          po.req.Side,
-							Reason:        "reduce_only_no_position",
-						})
-						continue
-					}
-					if po.req.Qty.Ticks() > pos.Qty.Ticks() {
-						res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
-							DecisionTime:  dt,
-							Date:          bar.Date,
-							ClientOrderID: po.req.ClientOrderID,
-							Symbol:        po.req.Symbol,
-							Side:          po.req.Side,
-							Reason:        "reduce_only_exceeds_position",
 						})
 						continue
 					}
@@ -1534,6 +1718,47 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					}
 				}
 
+				var longQtyTicks int64
+				if lp := led.Positions[po.req.Symbol]; lp != nil {
+					longQtyTicks = lp.Qty.Ticks()
+				}
+				opensShort := !isBuy && execQty.Ticks() > longQtyTicks
+				if opensShort {
+					if !cfg.AllowShort {
+						res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
+							DecisionTime:  dt,
+							Date:          bar.Date,
+							ClientOrderID: po.req.ClientOrderID,
+							Symbol:        po.req.Symbol,
+							Side:          po.req.Side,
+							Reason:        "short_disabled",
+						})
+						continue
+					}
+					if po.req.LocateID == "" {
+						res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
+							DecisionTime:  dt,
+							Date:          bar.Date,
+							ClientOrderID: po.req.ClientOrderID,
+							Symbol:        po.req.Symbol,
+							Side:          po.req.Side,
+							Reason:        "locate_required",
+						})
+						continue
+					}
+					if isKRXMarket(bar.Market) && !bar.PrevClose.IsZero() && bar.RawOpen.Ticks() < bar.PrevClose.Ticks() {
+						res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
+							DecisionTime:  dt,
+							Date:          bar.Date,
+							ClientOrderID: po.req.ClientOrderID,
+							Symbol:        po.req.Symbol,
+							Side:          po.req.Side,
+							Reason:        "uptick_rule_violation",
+						})
+						continue
+					}
+				}
+
 				notional, err := fixed.CalcNotional(fillPrice, execQty)
 				if err != nil {
 					return nil, err
@@ -1547,7 +1772,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					return nil, err
 				}
 				settleDate := bar.Date
-				if !isBuy {
+				if !isBuy && longQtyTicks > 0 {
 					if bar.Market == instrument.MarketUS {
 						settleDate = instrument.AddNYSETradingDays(bar.Date, 1)
 					} else {
@@ -1562,14 +1787,56 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					}
 				}
 				ev := ledger.FillEvent{
-					Date:       bar.Date,
-					SettleDate: settleDate,
-					Symbol:     po.req.Symbol,
-					Side:       po.req.Side,
-					Qty:        execQty,
-					Price:      fillPrice,
-					Fee:        fee,
-					Tax:        tax,
+					Date:         bar.Date,
+					SettleDate:   settleDate,
+					Symbol:       po.req.Symbol,
+					Side:         po.req.Side,
+					Qty:          execQty,
+					Price:        fillPrice,
+					Fee:          fee,
+					Tax:          tax,
+					AllowShort:   opensShort && cfg.AllowShort,
+					LocateID:     po.req.LocateID,
+					BorrowFeeBps: cfg.DefaultBorrowFeeBps,
+					MaturityDays: effMaturityDays,
+				}
+				if opensShort {
+					simLed := led.Clone()
+					if err := simLed.ApplyFill(ev); err != nil {
+						res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
+							DecisionTime:  dt,
+							Date:          bar.Date,
+							ClientOrderID: po.req.ClientOrderID,
+							Symbol:        po.req.Symbol,
+							Side:          po.req.Side,
+							Reason:        err.Error(),
+						})
+						continue
+					}
+					collMarks := make(map[string]fixed.Price, len(res.Marks)+1)
+					for k, v := range res.Marks {
+						collMarks[k] = v
+					}
+					collMarks[po.req.Symbol] = fillPrice
+					eqAfter, eqErr := simLed.Equity(collMarks)
+					if eqErr != nil {
+						return nil, eqErr
+					}
+					reqColl, colErr := simLed.ShortCollateralRequired(collMarks, effCollateralBps)
+					if colErr != nil {
+						return nil, colErr
+					}
+					if eqAfter.Ticks() < reqColl.Ticks() {
+						res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
+							DecisionTime:  dt,
+							Date:          bar.Date,
+							ClientOrderID: po.req.ClientOrderID,
+							Symbol:        po.req.Symbol,
+							Side:          po.req.Side,
+							Reason:        ledger.ErrInsufficientMargin.Error(),
+						})
+						continue
+					}
 				}
 				if err := led.ApplyFill(ev); err != nil {
 					res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
@@ -1648,10 +1915,23 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 					}
 				} else {
 					ep := activeEpisodes[r]
+					if ep == nil && opensShort {
+						ep = &symbolEpisode{
+							symbol:    r,
+							entryDate: bar.Date,
+						}
+						activeEpisodes[r] = ep
+					}
 					if ep != nil {
 						netProceeds, err := fixed.CheckedSub(notional.Ticks(), totalCost)
 						if err != nil {
 							return nil, err
+						}
+						if opensShort {
+							ep.entryCostTicks, err = fixed.CheckedAdd(ep.entryCostTicks, notional.Ticks())
+							if err != nil {
+								return nil, err
+							}
 						}
 						ep.netPnLTicks, err = fixed.CheckedAdd(ep.netPnLTicks, netProceeds)
 						if err != nil {
@@ -1732,7 +2012,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 				Orders:       canonical,
 			})
 			for _, ord := range canonical {
-				if reason := validateOrderSubmission(ord, seenOrderIDs, delistedSyms, latestBars); reason != "" {
+				if reason := validateOrderSubmission(ord, seenOrderIDs, delistedSyms, latestBars, cfg.AllowShort); reason != "" {
 					res.RejectedOrders = append(res.RejectedOrders, RejectedOrder{
 						DecisionTime:  dt,
 						Date:          ctxDate,
