@@ -342,6 +342,16 @@ var (
 		"Sendmsg":     true,
 		"SendmsgN":    true,
 	}
+	holdoutEngineSymbols = map[string]bool{
+		"HoldoutUnlockToken":    true,
+		"HoldoutSession":        true,
+		"NewHoldoutUnlockToken": true,
+	}
+	holdoutRunConfigFields = map[string]bool{
+		"AllowHoldout":   true,
+		"UnlockToken":    true,
+		"HoldoutSession": true,
+	}
 )
 
 func checkProdBoundaries(fset *token.FileSet, u *pkgUnit, modulePath string, policy *Policy) []Violation {
@@ -661,6 +671,8 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 	allowEnv := policy.AllowedEff[u.modName]["env"]
 	allowFSW := policy.AllowedEff[u.modName]["fs_write"]
 	allowLiveSubmit := policy.AllowedCaps[u.modName]["live_order_submit"]
+	allowHoldoutRead := policy.AllowedCaps[u.modName]["holdout_read"]
+	enginePkgPath := modulePath + "/internal/engine"
 
 	allowedNewReqIdents := make(map[*ast.Ident]bool)
 	for _, f := range u.files {
@@ -703,6 +715,17 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 							Rule: "cap_live_order_submit",
 							Msg:  fmt.Sprintf("module %s may not construct net/http.Request literal without live_order_submit capability", u.modName),
 						})
+					}
+					if !allowHoldoutRead && hasHoldoutRunConfigField(baseType, enginePkgPath) && len(x.Elts) > 0 {
+						if _, isKV := x.Elts[0].(*ast.KeyValueExpr); !isKV {
+							pos := fset.Position(x.Pos())
+							out = append(out, Violation{
+								File: pos.Filename,
+								Line: pos.Line,
+								Rule: "cap_holdout_read",
+								Msg:  fmt.Sprintf("module %s may not construct positional %s.RunConfig literal without holdout_read capability", u.modName, enginePkgPath),
+							})
+						}
 					}
 				}
 			case *ast.AssignStmt:
@@ -782,8 +805,95 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 				}
 			}
 		}
+		if !allowHoldoutRead {
+			if sym, banned := isHoldoutProtectedObj(obj, enginePkgPath); banned {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "cap_holdout_read",
+					Msg:  fmt.Sprintf("module %s may not reference %s without holdout_read capability", u.modName, sym),
+				})
+			}
+		}
+	}
+	if !allowHoldoutRead {
+		for selExpr, sel := range info.Selections {
+			if sel == nil {
+				continue
+			}
+			pos := fset.Position(selExpr.Pos())
+			if sym, banned := isHoldoutProtectedObj(sel.Obj(), enginePkgPath); banned {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "cap_holdout_read",
+					Msg:  fmt.Sprintf("module %s may not select %s without holdout_read capability", u.modName, sym),
+				})
+				continue
+			}
+			recvBase := derefUnalias(sel.Recv())
+			if isNamedType(recvBase, enginePkgPath, "HoldoutUnlockToken") || isNamedType(recvBase, enginePkgPath, "HoldoutSession") {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "cap_holdout_read",
+					Msg:  fmt.Sprintf("module %s may not select on %s without holdout_read capability", u.modName, recvBase.String()),
+				})
+			}
+		}
 	}
 	return out
+}
+
+func hasHoldoutRunConfigField(t types.Type, enginePkgPath string) bool {
+	if t == nil {
+		return false
+	}
+	st, ok := t.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for i := 0; i < st.NumFields(); i++ {
+		if _, banned := isHoldoutProtectedObj(st.Field(i), enginePkgPath); banned {
+			return true
+		}
+	}
+	return false
+}
+
+func isHoldoutProtectedObj(obj types.Object, enginePkgPath string) (string, bool) {
+	if obj == nil || obj.Pkg() == nil || obj.Pkg().Path() != enginePkgPath {
+		return "", false
+	}
+	if obj.Parent() == obj.Pkg().Scope() && holdoutEngineSymbols[obj.Name()] {
+		return fmt.Sprintf("%s.%s", enginePkgPath, obj.Name()), true
+	}
+	if v, ok := obj.(*types.Var); ok && v.IsField() && holdoutRunConfigFields[v.Name()] {
+		if isStructFieldOf(v, enginePkgPath, "RunConfig") {
+			return fmt.Sprintf("%s.RunConfig.%s", enginePkgPath, v.Name()), true
+		}
+	}
+	return "", false
+}
+
+func isStructFieldOf(field *types.Var, pkgPath, typeName string) bool {
+	if field == nil || field.Pkg() == nil || field.Pkg().Path() != pkgPath {
+		return false
+	}
+	tn, ok := field.Pkg().Scope().Lookup(typeName).(*types.TypeName)
+	if !ok || tn == nil {
+		return false
+	}
+	st, ok := tn.Type().Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for i := 0; i < st.NumFields(); i++ {
+		if st.Field(i) == field {
+			return true
+		}
+	}
+	return false
 }
 
 func extractCalleeIdent(expr ast.Expr) *ast.Ident {
