@@ -275,6 +275,30 @@ func lastActiveBarDate(bars []pit.MarketBar) timeline.Date {
 	return last
 }
 
+func hasAnyBarAfterDate(kisBars []kis.DualDailyBar, krxBars, fcBars []pit.MarketBar, after timeline.Date) bool {
+	switch {
+	case len(kisBars) > 0:
+		for _, db := range kisBars {
+			if db.Bar.Date.After(after) {
+				return true
+			}
+		}
+	case len(krxBars) > 0:
+		for _, b := range krxBars {
+			if b.Date.After(after) {
+				return true
+			}
+		}
+	case len(fcBars) > 0:
+		for _, b := range fcBars {
+			if b.Date.After(after) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func isFilingCoveredByVerifiedBars(bars []pit.MarketBar, delistAvailUs timeline.UtcMicros, filingDate timeline.Date, filingAvail timeline.AvailableTs) bool {
 	hasAnyVerified := false
 	for _, b := range bars {
@@ -812,6 +836,8 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 	reconciledBarsBySym := make(map[string][]pit.MarketBar, len(targetSyms))
 	delistAvailBySym := make(map[string]timeline.UtcMicros, len(targetSyms))
 	windowFinalTradingDay := instrument.PrevOrSameKRXTradingDay(endDate)
+	todayKST := timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))
+	windowNearLive := todayKST.DaysSince(windowFinalTradingDay) <= 10
 
 	for _, sym := range targetSyms {
 		mkt := resolvedMarket[sym]
@@ -846,7 +872,7 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 				}
 			}
 		}
-		if !delist.IsDelisted && !candidateTLast.IsZero() && candidateTLast.Before(windowFinalTradingDay) {
+		if !delist.IsDelisted && windowNearLive && !candidateTLast.IsZero() && candidateTLast.Before(windowFinalTradingDay) && !hasAnyBarAfterDate(kisBars, krxBars, fcBars, candidateTLast) {
 			meta, hasMeta := kisMetaBySym[sym]
 			if !hasMeta && *useKIS {
 				if kc, err := getKISClient(); err == nil {

@@ -61,6 +61,7 @@ type liveStrategyStateSnapshot struct {
 	CancelledRcept    map[string]string        `json:"cancelled_rcept,omitempty"`
 	ActiveOfferRcepts map[string][]string      `json:"active_offer_rcepts,omitempty"`
 	FilledRcepts      []string                 `json:"filled_rcepts,omitempty"`
+	ExitEpoch         map[string]int           `json:"exit_epoch,omitempty"`
 }
 
 type liveLedgerSnapshot struct {
@@ -88,6 +89,7 @@ type liveRuntimeState struct {
 	cancelledRcept map[string]string
 	activeOffers   map[string]map[string]bool
 	filledRcepts   map[string]bool
+	exitEpoch      map[string]int
 	lastOrderUs    int64
 }
 
@@ -102,6 +104,7 @@ func newLiveRuntimeState() *liveRuntimeState {
 		cancelledRcept: make(map[string]string),
 		activeOffers:   make(map[string]map[string]bool),
 		filledRcepts:   make(map[string]bool),
+		exitEpoch:      make(map[string]int),
 	}
 }
 
@@ -120,6 +123,24 @@ func (st *liveRuntimeState) recordActiveOffer(sym, rceptNo string) {
 	m[rceptNo] = true
 }
 
+func (st *liveRuntimeState) isPostCancelRivalOffer(sym, rceptNo string) bool {
+	if st == nil || sym == "" || rceptNo == "" {
+		return false
+	}
+	cancelRc := st.cancelledRcept[sym]
+	return cancelRc != "" && rceptNo > cancelRc && st.pendingRcept[sym] <= cancelRc
+}
+
+func (st *liveRuntimeState) bumpExitEpoch(sym string) {
+	if st == nil || sym == "" {
+		return
+	}
+	if st.exitEpoch == nil {
+		st.exitEpoch = make(map[string]int)
+	}
+	st.exitEpoch[sym]++
+}
+
 func (st *liveRuntimeState) markAllSymbolOffersFilled(sym string) bool {
 	if st == nil || sym == "" {
 		return false
@@ -130,7 +151,7 @@ func (st *liveRuntimeState) markAllSymbolOffersFilled(sym string) bool {
 		changed = true
 	}
 	for rc, ok := range st.activeOffers[sym] {
-		if ok && rc != "" && !st.filledRcepts[rc] {
+		if ok && rc != "" && !st.filledRcepts[rc] && !st.isPostCancelRivalOffer(sym, rc) {
 			st.filledRcepts[rc] = true
 			changed = true
 		}
@@ -301,6 +322,17 @@ func saveLiveSnapshot(path string, led *ledger.Ledger, st *liveRuntimeState) err
 			}
 			if len(stSnap.ActiveOfferRcepts) == 0 {
 				stSnap.ActiveOfferRcepts = nil
+			}
+		}
+		if len(st.exitEpoch) > 0 {
+			stSnap.ExitEpoch = make(map[string]int, len(st.exitEpoch))
+			for sym, ep := range st.exitEpoch {
+				if sym != "" && ep > 0 {
+					stSnap.ExitEpoch[sym] = ep
+				}
+			}
+			if len(stSnap.ExitEpoch) == 0 {
+				stSnap.ExitEpoch = nil
 			}
 		}
 		snap.StrategyState = stSnap
@@ -479,6 +511,18 @@ func loadLiveSnapshot(path string) (*ledger.Ledger, *liveRuntimeState, error) {
 			}
 		}
 	}
+	for sym, ep := range snap.StrategyState.ExitEpoch {
+		s := strings.TrimSpace(sym)
+		if s == "" {
+			continue
+		}
+		if ep < 0 {
+			return nil, nil, fmt.Errorf("decode ledger snapshot: negative exit_epoch for %s", s)
+		}
+		if ep > 0 {
+			st.exitEpoch[s] = ep
+		}
+	}
 	return led, st, nil
 }
 
@@ -604,7 +648,7 @@ func sizeLiveEntry(remCashTicks int64, spot fixed.Price, maxOrderKRW fixed.Notio
 	}
 	maxShares := maxOrderKRW.Ticks() / spot.Ticks()
 	if maxShares <= 0 {
-		return qty, reservedTicks, true
+		return fixed.Qty{}, 0, false
 	}
 	unitCostTicks, err := fixed.MulDivCeil(spot.Ticks(), fixed.BpsDenom+buyReserveHeadroomBps, fixed.BpsDenom)
 	if err != nil || unitCostTicks <= 0 {
@@ -686,6 +730,15 @@ func isLiveOrderOpenWorking(e execution.OrderEntry) bool {
 func (r *liveRunner) hasActiveSymbolOrder(sym string) bool {
 	for _, e := range r.uniqueWALOrderEntries() {
 		if e.Symbol == sym && isLiveOrderActiveAtVenue(e) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *liveRunner) hasClosedExitIntent(intentID string) bool {
+	for _, e := range r.uniqueWALOrderEntries() {
+		if e.IntentID == intentID && (e.State == execution.StateRejected || e.State == execution.StateFilled) {
 			return true
 		}
 	}
@@ -782,29 +835,41 @@ func buildExactNotionalFillEvents(fillDate, settleDate timeline.Date, sym string
 			Tax:        tax,
 		}}, nil
 	}
-	q1, err := fixed.QtyFromInt(qty.WholeInt() - 1)
+	baseTicks, err := fixed.MulDivTrunc(targetNotional.Ticks(), fixed.Scale, qty.Ticks())
 	if err != nil {
 		return nil, err
 	}
-	n1, err := fixed.CalcNotional(fillPx, q1)
+	basePx, err := fixed.NewPrice(baseTicks)
 	if err != nil {
 		return nil, err
 	}
-	remTicks, err := fixed.CheckedSub(targetNotional.Ticks(), n1.Ticks())
+	singleBase, err := fixed.CalcNotional(basePx, qty)
 	if err != nil {
 		return nil, err
 	}
-	if remTicks <= 0 {
+	if singleBase == targetNotional {
 		return []ledger.FillEvent{{
 			Date:       fillDate,
 			SettleDate: settleDate,
 			Symbol:     sym,
 			Side:       side,
 			Qty:        qty,
-			Price:      fillPx,
+			Price:      basePx,
 			Fee:        fee,
 			Tax:        tax,
 		}}, nil
+	}
+	q1, err := fixed.QtyFromInt(qty.WholeInt() - 1)
+	if err != nil {
+		return nil, err
+	}
+	n1, err := fixed.CalcNotional(basePx, q1)
+	if err != nil {
+		return nil, err
+	}
+	remTicks, err := fixed.CheckedSub(targetNotional.Ticks(), n1.Ticks())
+	if err != nil {
+		return nil, err
 	}
 	p2, err := fixed.NewPrice(remTicks)
 	if err != nil {
@@ -822,7 +887,7 @@ func buildExactNotionalFillEvents(fillDate, settleDate timeline.Date, sym string
 			Symbol:     sym,
 			Side:       side,
 			Qty:        q1,
-			Price:      fillPx,
+			Price:      basePx,
 			Fee:        zeroNotional,
 			Tax:        zeroNotional,
 		},
@@ -871,6 +936,7 @@ func (r *liveRunner) recordFillEventsAndLoss(fillDate timeline.Date, clientOrder
 		r.state.markAllSymbolOffersFilled(lastEv.Symbol)
 	} else if lastEv.Side == ledger.SideSell && livePosQty(r.led, lastEv.Symbol).IsZero() && !r.hasActiveSymbolOrder(lastEv.Symbol) {
 		r.state.markAllSymbolOffersFilled(lastEv.Symbol)
+		r.state.bumpExitEpoch(lastEv.Symbol)
 		delete(r.state.targetExit, lastEv.Symbol)
 		delete(r.state.pendingRcept, lastEv.Symbol)
 		delete(r.state.entryAvail, lastEv.Symbol)
@@ -1155,6 +1221,7 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 	}
 	for sym := range r.state.targetExit {
 		if livePosQty(r.led, sym).IsZero() && !r.hasActiveSymbolOrder(sym) {
+			r.state.bumpExitEpoch(sym)
 			delete(r.state.targetExit, sym)
 			delete(r.state.pendingRcept, sym)
 			delete(r.state.entryAvail, sym)
@@ -1301,7 +1368,8 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 		if r.strategyName == "kr_tender_exchange_v1" {
 			if od, isOffer := parsed.Detail.(tender.OfferDoc); isOffer && od.StockCode != "" {
 				r.state.recordActiveOffer(od.StockCode, item.RceptNo)
-				if !livePosQty(r.led, od.StockCode).IsZero() || r.hasActiveSymbolOrder(od.StockCode) {
+				if !r.state.isPostCancelRivalOffer(od.StockCode, item.RceptNo) &&
+					(!livePosQty(r.led, od.StockCode).IsZero() || r.hasActiveSymbolOrder(od.StockCode)) {
 					r.state.markAllSymbolOffersFilled(od.StockCode)
 				}
 				stateDirty = true
@@ -1410,10 +1478,18 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 		if r.strategyName == "kr_rights_exrights_v1" {
 			prefix = "rights-exit"
 		}
+		epoch := r.state.exitEpoch[sym]
+		intentID := fmt.Sprintf("%s:%s:%s:%d", prefix, sym, todayCompact, epoch)
+		for r.hasClosedExitIntent(intentID) {
+			epoch++
+			r.state.exitEpoch[sym] = epoch
+			intentID = fmt.Sprintf("%s:%s:%s:%d", prefix, sym, todayCompact, epoch)
+			stateDirty = true
+		}
 		uid := r.nextOrderSeq(int64(nowUs))
 		ord := execution.OrderRequest{
 			ClientOrderID: fmt.Sprintf("%s:%s:%s:%d", prefix, sym, todayCompact, uid),
-			IntentID:      fmt.Sprintf("%s:%s:%s", prefix, sym, todayCompact),
+			IntentID:      intentID,
 			ApprovalEpoch: r.guard.CurrentHaltEpoch(),
 			Symbol:        sym,
 			Market:        mkt,
@@ -1433,6 +1509,11 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 			} else {
 				stateDirty = false
 			}
+		}
+		if (rep.State == execution.StateRejected || errors.Is(err, execution.ErrOrderRejected)) &&
+			!r.hasActiveSymbolOrder(sym) && !livePosQty(r.led, sym).IsZero() {
+			r.state.bumpExitEpoch(sym)
+			stateDirty = true
 		}
 		if err != nil {
 			r.logger.Error("dispatch exit order failed", "symbol", sym, "client_order_id", ord.ClientOrderID, "err", err)

@@ -1781,3 +1781,85 @@ func TestAstraR301ConcurrentSpoofedHoldoutSHAAndNonCausalMetadataSeal(t *testing
 		}
 	})
 }
+
+type astra2DelayUnverifiedStrat struct {
+	step int
+}
+
+func (s *astra2DelayUnverifiedStrat) Name() string { return "astra2_delay_unverified" }
+
+func (s *astra2DelayUnverifiedStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+	s.step++
+	d := ctx.Date()
+	q, _ := fixed.QtyFromInt(10)
+	if s.step == 1 {
+		return []execution.OrderRequest{{
+			ClientOrderID: "b1-" + d.Compact(), Symbol: "AAA", Market: instrument.MarketKRXKOSPI,
+			Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q, Date: d,
+		}}, nil
+	}
+	if s.step == 2 {
+		return []execution.OrderRequest{{
+			ClientOrderID: "s1-" + d.Compact(), Symbol: "AAA", Market: instrument.MarketKRXKOSPI,
+			Side: ledger.SideSell, Type: execution.OrderMarket, Qty: q, Date: d, ReduceOnly: true,
+		}}, nil
+	}
+	if s.step == 3 {
+		return []execution.OrderRequest{{
+			ClientOrderID: "b2-" + d.Compact(), Symbol: "BBB", Market: instrument.MarketKRXKOSPI,
+			Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q, Date: d,
+		}}, nil
+	}
+	if s.step == 4 {
+		return []execution.OrderRequest{{
+			ClientOrderID: "s2-" + d.Compact(), Symbol: "BBB", Market: instrument.MarketKRXKOSPI,
+			Side: ledger.SideSell, Type: execution.OrderMarket, Qty: q, Date: d, ReduceOnly: true,
+		}}, nil
+	}
+	return nil, nil
+}
+
+func TestAstra2P3RefutesStressRunWithoutVerifiedMarkOrFills(t *testing.T) {
+	d1 := timeline.MakeDate(2024, time.May, 2)
+	d2 := timeline.MakeDate(2024, time.May, 3)
+	d3 := timeline.MakeDate(2024, time.May, 7)
+	d4 := timeline.MakeDate(2024, time.May, 8)
+	d5 := timeline.MakeDate(2024, time.May, 9)
+	d6 := timeline.MakeDate(2024, time.May, 10)
+	dates := []timeline.Date{d1, d2, d3, d4, d5, d6}
+	prices := []int64{10_000, 10_000, 12_000, 14_000, 16_000, 18_000}
+
+	var facts []timeline.Fact
+	seq := uint64(1)
+	for i, d := range dates {
+		ver := i < len(dates)-1
+		facts = append(facts, mkCourtBarFact(seq, d, "AAA", prices[i], prices[i], ver))
+		seq++
+		facts = append(facts, mkCourtBarFact(seq, d, "BBB", prices[i], prices[i], ver))
+		seq++
+	}
+	stream, err := timeline.NewStream(facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initCash, _ := fixed.CashFromInt(1_000_000)
+	cfg := engine.RunConfig{
+		Mode:          execution.ModeBacktest,
+		InitialCash:   initCash,
+		Costs:         instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
+		FillDelayBars: 1,
+		HoldoutStart:  timeline.MakeDate(2025, time.January, 1),
+	}
+	baseRes, err := engine.Run(stream, &astra2DelayUnverifiedStrat{}, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2 := judgeAccountingAndFills(baseRes)
+	if !p2.Passed {
+		t.Fatalf("expected base run to pass P2 (flat before unverified final bar), got %+v", p2)
+	}
+	p3, _, _, _ := judgeRealEdgeAndFragility(stream, func() engine.Strategy { return &astra2DelayUnverifiedStrat{} }, cfg, baseRes)
+	if p3.Passed {
+		t.Fatalf("expected P3 to refute when +1 bar delay run leaves unverified terminal mark, got %+v", p3)
+	}
+}

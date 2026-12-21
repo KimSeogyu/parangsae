@@ -57,6 +57,7 @@ func sizeFiveSlotEntry(remCashTicks int64, rawClose fixed.Price) (fixed.Qty, int
 type tenderExchangeStrat struct {
 	minDiscountBps int64
 	targetExit     map[string]timeline.Date
+	entryEndDate   map[string]timeline.Date
 	pendingRcept   map[string]string
 	entryAvail     map[string]timeline.AvailableTs
 	cancelledAvail map[string]timeline.AvailableTs
@@ -84,6 +85,9 @@ func (s *tenderExchangeStrat) markSymbolActiveOffersFilled(sym string, active []
 func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
 	if s.targetExit == nil {
 		s.targetExit = make(map[string]timeline.Date)
+	}
+	if s.entryEndDate == nil {
+		s.entryEndDate = make(map[string]timeline.Date)
 	}
 	if s.pendingRcept == nil {
 		s.pendingRcept = make(map[string]string)
@@ -113,6 +117,7 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 	for sym := range s.targetExit {
 		if ctx.PositionQty(sym).IsZero() && !ctx.HasPendingOrder(sym) {
 			delete(s.targetExit, sym)
+			delete(s.entryEndDate, sym)
 			delete(s.pendingRcept, sym)
 			delete(s.entryAvail, sym)
 			delete(s.entered, sym)
@@ -151,6 +156,49 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 		s.markSymbolActiveOffersFilled(resDoc.StockCode, activeDisclosures)
 	}
 
+	today := ctx.Date()
+	type activeOfferInfo struct {
+		doc     tender.OfferDoc
+		avail   timeline.AvailableTs
+		rceptNo string
+	}
+	latestOfferBySym := make(map[string]activeOfferInfo)
+	for _, disc := range activeDisclosures {
+		od, ok := disc.Payload.(tender.OfferDoc)
+		if !ok || od.StockCode == "" {
+			continue
+		}
+		prev, exists := latestOfferBySym[od.StockCode]
+		if !exists || disc.AvailableTs.Micros() > prev.avail.Micros() ||
+			(disc.AvailableTs.Micros() == prev.avail.Micros() && od.RceptNo > prev.rceptNo) {
+			latestOfferBySym[od.StockCode] = activeOfferInfo{doc: od, avail: disc.AvailableTs, rceptNo: od.RceptNo}
+		}
+	}
+	for _, sym := range heldSyms {
+		if cancelledHeld[sym] {
+			continue
+		}
+		offer, ok := latestOfferBySym[sym]
+		if !ok {
+			continue
+		}
+		if entryAv := s.entryAvail[sym]; entryAv.Micros() > 0 && offer.avail.Micros() < entryAv.Micros() {
+			continue
+		}
+		if !offer.doc.IsCash || offer.doc.IsShareSwap || offer.doc.IsPreferred || offer.doc.Condition != tender.ConditionUnconditionalFull {
+			s.targetExit[sym] = today
+			continue
+		}
+		if !offer.doc.EndDate.IsZero() && offer.doc.EndDate != s.entryEndDate[sym] {
+			s.entryEndDate[sym] = offer.doc.EndDate
+			newExit := instrument.AddKRXTradingDays(offer.doc.EndDate, -3)
+			if !newExit.After(today) {
+				newExit = today
+			}
+			s.targetExit[sym] = newExit
+		}
+	}
+
 	var orders []execution.OrderRequest
 	for _, sym := range heldSyms {
 		exitDate, hasExit := s.targetExit[sym]
@@ -179,11 +227,10 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 		})
 	}
 
-	today := ctx.Date()
 	remCashTicks := ctx.Cash().Ticks()
 	for _, disc := range activeDisclosures {
 		doc, ok := disc.Payload.(tender.OfferDoc)
-		if !ok || !doc.IsCash || doc.IsPreferred || doc.Condition != tender.ConditionUnconditionalFull {
+		if !ok || !doc.IsCash || doc.IsShareSwap || doc.IsPreferred || doc.Condition != tender.ConditionUnconditionalFull {
 			continue
 		}
 		if doc.EndDate.IsZero() || !instrument.AddKRXTradingDays(doc.EndDate, -2).After(today) {
@@ -221,6 +268,7 @@ func (s *tenderExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 			exitDt = instrument.AddKRXTradingDays(doc.EndDate, -2)
 		}
 		s.targetExit[doc.StockCode] = exitDt
+		s.entryEndDate[doc.StockCode] = doc.EndDate
 		s.pendingRcept[doc.StockCode] = doc.RceptNo
 		s.entryAvail[doc.StockCode] = disc.AvailableTs
 		orders = append(orders, execution.OrderRequest{

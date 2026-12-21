@@ -1553,6 +1553,13 @@ func TestCollectToCourtEndToEndPipelineSurvivorshipAndCacheSafety(t *testing.T) 
 		t.Fatal(err)
 	}
 
+	writeoffMktMapPath := filepath.Join(workDir, "writeoff_market_map.json")
+	writeoffMktMapJSON := fmt.Sprintf(`{"086520":{"market":"KRX_KOSDAQ","is_delisted":true,"delist_date":%q,"cash_per_share":"0"}}`,
+		dates2022[25].ISO())
+	if err := os.WriteFile(writeoffMktMapPath, []byte(writeoffMktMapJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	writeoffStreamPath := filepath.Join(workDir, "dev_writeoff.jsonl")
 	if rc := run([]string{
 		"collect",
@@ -1561,6 +1568,7 @@ func TestCollectToCourtEndToEndPipelineSurvivorshipAndCacheSafety(t *testing.T) 
 		"--detail-ty=D004,B001",
 		"--kis",
 		"--krx-raw-dir=" + krxRawDir,
+		"--market-map=" + writeoffMktMapPath,
 		"--out-dir=" + outDir,
 		"--stream-out=" + writeoffStreamPath,
 	}); rc != 0 {
@@ -4924,4 +4932,642 @@ func TestAstraR204WithdrawnTenderCancelDeniedRaceAndSamePollRivalOffer(t *testin
 				runner.state.seenRcept[r2], runner.state.targetExit["005930"].ISO(), submitsLag)
 		}
 	})
+}
+
+func TestAstra2ReconcileHaltBeforeParSplitSynthesizesSplit(t *testing.T) {
+	d1 := timeline.MakeDate(2024, time.April, 29)
+	d2 := timeline.MakeDate(2024, time.April, 30)
+	d3 := timeline.MakeDate(2024, time.May, 2)
+	p2500k, _ := fixed.PriceFromInt(2_500_000)
+	p50k, _ := fixed.PriceFromInt(50_000)
+	vol, _ := fixed.QtyFromInt(1000)
+
+	dual := []kis.DualDailyBar{
+		{
+			Bar:      pit.MarketBar{Date: d1, Symbol: "005930", Market: instrument.MarketKRXKOSPI, RawOpen: p2500k, RawHigh: p2500k, RawLow: p2500k, RawClose: p2500k, Volume: vol, VerifiedRaw: true},
+			AdjClose: p50k,
+		},
+		{
+			Bar:      pit.MarketBar{Date: d2, Symbol: "005930", Market: instrument.MarketKRXKOSPI, RawOpen: fixed.Price{}, RawHigh: fixed.Price{}, RawLow: fixed.Price{}, RawClose: p2500k, Volume: fixed.Qty{}, IsHalted: true, VerifiedRaw: false},
+			AdjClose: p50k,
+		},
+		{
+			Bar:      pit.MarketBar{Date: d3, Symbol: "005930", Market: instrument.MarketKRXKOSPI, RawOpen: p50k, RawHigh: p50k, RawLow: p50k, RawClose: p50k, Volume: vol, VerifiedRaw: true},
+			AdjClose: p50k,
+		},
+	}
+	bars, recs, err := ReconcileSymbolTimeline("005930", instrument.MarketKRXKOSPI, d1, d3, dual, nil, nil, nil, true, DelistInfo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundSplit bool
+	for _, r := range recs {
+		if r.CorpAction != nil && r.CorpAction.ActionKind == "SPLIT" && r.CorpAction.Num == 50 && r.CorpAction.Den == 1 && r.Date == d3 {
+			foundSplit = true
+		}
+	}
+	if !foundSplit {
+		t.Fatalf("expected synthesized SPLIT 50/1 on %s across trading halt, got %+v", d3.ISO(), recs)
+	}
+	if bars[2].PrevClose != p50k {
+		t.Fatalf("expected resumed PrevClose=%s, got %s", fixed.FormatDecimal(p50k.Ticks()), fixed.FormatDecimal(bars[2].PrevClose.Ticks()))
+	}
+}
+
+func TestAstra2ReconcileSameDayDualSplitsFoldSequentially(t *testing.T) {
+	d1 := timeline.MakeDate(2024, time.May, 2)
+	d2 := timeline.MakeDate(2024, time.May, 3)
+	p100k, _ := fixed.PriceFromInt(100_000)
+	p10k, _ := fixed.PriceFromInt(10_000)
+	vol, _ := fixed.QtyFromInt(1000)
+
+	rawBars := []pit.MarketBar{
+		{Date: d1, Symbol: "005930", Market: instrument.MarketKRXKOSPI, RawOpen: p100k, RawHigh: p100k, RawLow: p100k, RawClose: p100k, Volume: vol, VerifiedRaw: true},
+		{Date: d2, Symbol: "005930", Market: instrument.MarketKRXKOSPI, RawOpen: p10k, RawHigh: p10k, RawLow: p10k, RawClose: p10k, Volume: vol, VerifiedRaw: true},
+	}
+	actions := []opendart.CorpActionEvent{
+		{StockCode: "005930", Kind: opendart.ActionSplit, EffectiveDate: d2, Num: 5, Den: 1, RceptNo: "20240401000001"},
+		{StockCode: "005930", Kind: opendart.ActionSplit, EffectiveDate: d2, Num: 2, Den: 1, RceptNo: "20240401000002"},
+	}
+	bars, _, err := ReconcileSymbolTimeline("005930", instrument.MarketKRXKOSPI, d1, d2, nil, rawBars, nil, actions, true, DelistInfo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bars[1].PrevClose != p10k {
+		t.Fatalf("expected same-day 5:1 + 2:1 splits to yield PrevClose=10,000, got %s", fixed.FormatDecimal(bars[1].PrevClose.Ticks()))
+	}
+}
+
+func TestAstra2TenderStrategyRejectsMixedCashShareSwap(t *testing.T) {
+	d1 := timeline.MakeDate(2024, time.May, 2)
+	dEnd := timeline.MakeDate(2024, time.May, 20)
+	p10k, _ := fixed.PriceFromInt(10_000)
+	p13k, _ := fixed.PriceFromInt(13_000)
+	vol, _ := fixed.QtyFromInt(10_000)
+	barUs := d1.KSTMarketCloseMicros()
+	discUs := d1.KSTMarketOpenMicros() + 3600*1_000_000
+
+	stream, err := timeline.NewStream([]timeline.Fact{
+		{
+			TS:  timeline.Timestamps{Event: timeline.NewEventTs(discUs), Available: timeline.NewAvailableTs(discUs)},
+			Seq: 1, Symbol: "005930", Kind: timeline.FactDisclosure,
+			Payload: pit.DisclosureRecord{
+				RceptNo: "20240502000001", StockCode: "005930", ReportName: "공개매수신고서",
+				EventTs: timeline.NewEventTs(discUs), AvailableTs: timeline.NewAvailableTs(discUs),
+				Payload: tender.OfferDoc{
+					RceptNo: "20240502000001", RceptDate: d1, StockCode: "005930",
+					IsCash: true, IsShareSwap: true, IsPreferred: false,
+					OfferPrice: p13k, Condition: tender.ConditionUnconditionalFull,
+					StartDate: d1, EndDate: dEnd,
+				},
+			},
+		},
+		{
+			TS:  timeline.Timestamps{Event: timeline.NewEventTs(barUs), Available: timeline.NewAvailableTs(barUs)},
+			Seq: 2, Symbol: "005930", Kind: timeline.FactBar,
+			Payload: pit.MarketBar{
+				Date: d1, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
+				RawOpen: p10k, RawHigh: p10k, RawLow: p10k, RawClose: p10k, PrevClose: p10k,
+				Volume: vol, VerifiedRaw: true,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initCash, _ := fixed.CashFromInt(10_000_000)
+	res, err := engine.Run(stream, &tenderExchangeStrat{minDiscountBps: 100}, engine.RunConfig{
+		Mode: execution.ModeBacktest, InitialCash: initCash,
+		Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Decisions) != 0 {
+		t.Fatalf("expected mixed cash+share-swap offer to be rejected, got decisions=%+v", res.Decisions)
+	}
+}
+
+func TestAstra2TenderStrategyHandlesPostEntryAmendments(t *testing.T) {
+	t.Run("ineligible_amendment_triggers_immediate_exit", func(t *testing.T) {
+		d1 := timeline.MakeDate(2024, time.May, 2)
+		d2 := timeline.MakeDate(2024, time.May, 3)
+		d3 := timeline.MakeDate(2024, time.May, 7)
+		d4 := timeline.MakeDate(2024, time.May, 8)
+		dEnd := timeline.MakeDate(2024, time.May, 24)
+		p10k, _ := fixed.PriceFromInt(10_000)
+		p13k, _ := fixed.PriceFromInt(13_000)
+		vol, _ := fixed.QtyFromInt(10_000)
+
+		var facts []timeline.Fact
+		seq := uint64(1)
+		for _, d := range []timeline.Date{d1, d2, d3, d4} {
+			us := d.KSTMarketCloseMicros()
+			facts = append(facts, timeline.Fact{
+				TS:  timeline.Timestamps{Event: timeline.NewEventTs(us), Available: timeline.NewAvailableTs(us)},
+				Seq: seq, Symbol: "005930", Kind: timeline.FactBar,
+				Payload: pit.MarketBar{
+					Date: d, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
+					RawOpen: p10k, RawHigh: p10k, RawLow: p10k, RawClose: p10k, PrevClose: p10k,
+					Volume: vol, VerifiedRaw: true,
+				},
+			})
+			seq++
+		}
+		o1Us := d1.KSTMarketOpenMicros() + 3600*1_000_000
+		facts = append(facts, timeline.Fact{
+			TS:  timeline.Timestamps{Event: timeline.NewEventTs(o1Us), Available: timeline.NewAvailableTs(o1Us)},
+			Seq: seq, Symbol: "005930", Kind: timeline.FactDisclosure,
+			Payload: pit.DisclosureRecord{
+				RceptNo: "20240502000001", StockCode: "005930", ReportName: "공개매수신고서",
+				EventTs: timeline.NewEventTs(o1Us), AvailableTs: timeline.NewAvailableTs(o1Us),
+				Payload: tender.OfferDoc{
+					RceptNo: "20240502000001", RceptDate: d1, StockCode: "005930",
+					IsCash: true, OfferPrice: p13k, Condition: tender.ConditionUnconditionalFull,
+					StartDate: d1, EndDate: dEnd,
+				},
+			},
+		})
+		seq++
+		o2Us := d3.KSTMarketOpenMicros() + 3600*1_000_000
+		facts = append(facts, timeline.Fact{
+			TS:  timeline.Timestamps{Event: timeline.NewEventTs(o2Us), Available: timeline.NewAvailableTs(o2Us)},
+			Seq: seq, Symbol: "005930", Kind: timeline.FactDisclosure,
+			Payload: pit.DisclosureRecord{
+				RceptNo: "20240507000002", Supersedes: "20240502000001", StockCode: "005930", ReportName: "[기재정정]공개매수신고서",
+				EventTs: timeline.NewEventTs(o2Us), AvailableTs: timeline.NewAvailableTs(o2Us),
+				Payload: tender.OfferDoc{
+					RceptNo: "20240507000002", RceptDate: d3, StockCode: "005930",
+					IsCash: true, OfferPrice: p13k, Condition: tender.ConditionPartialProRata,
+					StartDate: d1, EndDate: dEnd, IsAmendment: true,
+				},
+			},
+		})
+		stream, err := timeline.NewStream(facts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		initCash, _ := fixed.CashFromInt(10_000_000)
+		res, err := engine.Run(stream, &tenderExchangeStrat{minDiscountBps: 100}, engine.RunConfig{
+			Mode: execution.ModeBacktest, InitialCash: initCash,
+			Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.FinalLedger.Positions) != 0 {
+			t.Fatalf("expected immediate exit after ineligible amendment, got open positions=%+v", res.FinalLedger.Positions)
+		}
+	})
+
+	t.Run("end_date_amendment_recomputes_target_exit", func(t *testing.T) {
+		d1 := timeline.MakeDate(2024, time.May, 2)
+		d2 := timeline.MakeDate(2024, time.May, 3)
+		d3 := timeline.MakeDate(2024, time.May, 7)
+		d4 := timeline.MakeDate(2024, time.May, 8)
+		dEndOrig := timeline.MakeDate(2024, time.May, 24)
+		dEndShort := timeline.MakeDate(2024, time.May, 10)
+		p10k, _ := fixed.PriceFromInt(10_000)
+		p13k, _ := fixed.PriceFromInt(13_000)
+		vol, _ := fixed.QtyFromInt(10_000)
+
+		var facts []timeline.Fact
+		seq := uint64(1)
+		for _, d := range []timeline.Date{d1, d2, d3, d4} {
+			us := d.KSTMarketCloseMicros()
+			facts = append(facts, timeline.Fact{
+				TS:  timeline.Timestamps{Event: timeline.NewEventTs(us), Available: timeline.NewAvailableTs(us)},
+				Seq: seq, Symbol: "005930", Kind: timeline.FactBar,
+				Payload: pit.MarketBar{
+					Date: d, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
+					RawOpen: p10k, RawHigh: p10k, RawLow: p10k, RawClose: p10k, PrevClose: p10k,
+					Volume: vol, VerifiedRaw: true,
+				},
+			})
+			seq++
+		}
+		o1Us := d1.KSTMarketOpenMicros() + 3600*1_000_000
+		facts = append(facts, timeline.Fact{
+			TS:  timeline.Timestamps{Event: timeline.NewEventTs(o1Us), Available: timeline.NewAvailableTs(o1Us)},
+			Seq: seq, Symbol: "005930", Kind: timeline.FactDisclosure,
+			Payload: pit.DisclosureRecord{
+				RceptNo: "20240502000001", StockCode: "005930", ReportName: "공개매수신고서",
+				EventTs: timeline.NewEventTs(o1Us), AvailableTs: timeline.NewAvailableTs(o1Us),
+				Payload: tender.OfferDoc{
+					RceptNo: "20240502000001", RceptDate: d1, StockCode: "005930",
+					IsCash: true, OfferPrice: p13k, Condition: tender.ConditionUnconditionalFull,
+					StartDate: d1, EndDate: dEndOrig,
+				},
+			},
+		})
+		seq++
+		o2Us := d3.KSTMarketOpenMicros() + 3600*1_000_000
+		facts = append(facts, timeline.Fact{
+			TS:  timeline.Timestamps{Event: timeline.NewEventTs(o2Us), Available: timeline.NewAvailableTs(o2Us)},
+			Seq: seq, Symbol: "005930", Kind: timeline.FactDisclosure,
+			Payload: pit.DisclosureRecord{
+				RceptNo: "20240507000002", Supersedes: "20240502000001", StockCode: "005930", ReportName: "[기재정정]공개매수신고서",
+				EventTs: timeline.NewEventTs(o2Us), AvailableTs: timeline.NewAvailableTs(o2Us),
+				Payload: tender.OfferDoc{
+					RceptNo: "20240507000002", RceptDate: d3, StockCode: "005930",
+					IsCash: true, OfferPrice: p13k, Condition: tender.ConditionUnconditionalFull,
+					StartDate: d1, EndDate: dEndShort, IsAmendment: true,
+				},
+			},
+		})
+		stream, err := timeline.NewStream(facts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		initCash, _ := fixed.CashFromInt(10_000_000)
+		res, err := engine.Run(stream, &tenderExchangeStrat{minDiscountBps: 100}, engine.RunConfig{
+			Mode: execution.ModeBacktest, InitialCash: initCash,
+			Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.FinalLedger.Positions) != 0 {
+			t.Fatalf("expected immediate exit after shortened EndDate amendment, got open positions=%+v", res.FinalLedger.Positions)
+		}
+	})
+}
+
+func TestAstra2DecodeStreamJSONLValidatesDisclosureDateAndRceptNo(t *testing.T) {
+	d := timeline.MakeDate(2024, time.May, 2)
+	dPrev := timeline.MakeDate(2024, time.May, 1)
+	okEvUs := d.KSTMarketOpenMicros() + 3600*1_000_000
+	badEvUs := dPrev.KSTMarketCloseMicros()
+	plain := "현금 공개매수가격 13,000원 공개매수예정수량 100,000주 응모주식수 전부를 매수 공개매수기간 2024-05-02 ~ 2024-05-20"
+
+	mkLine := func(rec StreamRecord) string {
+		b, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b) + "\n"
+	}
+
+	cases := []struct {
+		name string
+		rec  StreamRecord
+	}{
+		{
+			name: "event_ts_date_mismatch",
+			rec: StreamRecord{
+				Kind: "disclosure", Date: d, EventTs: timeline.NewEventTs(badEvUs),
+				AvailableTs: timeline.NewAvailableTs(okEvUs), ReceivedTs: timeline.NewReceivedTs(okEvUs),
+				Symbol: "005930", Market: "KRX_KOSPI",
+				Disclosure: &StreamDisclosure{Family: event.FamilyTender, RceptNo: "20240502000001", ReportName: "공개매수신고서", PlainText: plain},
+			},
+		},
+		{
+			name: "rcept_no_prefix_mismatch",
+			rec: StreamRecord{
+				Kind: "disclosure", Date: d, EventTs: timeline.NewEventTs(okEvUs),
+				AvailableTs: timeline.NewAvailableTs(okEvUs), ReceivedTs: timeline.NewReceivedTs(okEvUs),
+				Symbol: "005930", Market: "KRX_KOSPI",
+				Disclosure: &StreamDisclosure{Family: event.FamilyTender, RceptNo: "20240501000001", ReportName: "공개매수신고서", PlainText: plain},
+			},
+		},
+		{
+			name: "supersedes_not_older",
+			rec: StreamRecord{
+				Kind: "disclosure", Date: d, EventTs: timeline.NewEventTs(okEvUs),
+				AvailableTs: timeline.NewAvailableTs(okEvUs), ReceivedTs: timeline.NewReceivedTs(okEvUs),
+				Symbol: "005930", Market: "KRX_KOSPI",
+				Disclosure: &StreamDisclosure{Family: event.FamilyTender, RceptNo: "20240502000001", Supersedes: "20240502000009", ReportName: "[기재정정]공개매수신고서", PlainText: plain},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := DecodeStreamJSONL(strings.NewReader(mkLine(tc.rec))); err == nil {
+				t.Fatalf("expected DecodeStreamJSONL to reject %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestAstra2CollectHistoricalWindowNoFutureStatus58Delist(t *testing.T) {
+	fromD := timeline.MakeDate(2022, time.May, 2)
+	toD := timeline.MakeDate(2022, time.May, 10)
+	barD := timeline.MakeDate(2022, time.May, 2)
+	barD2 := timeline.MakeDate(2022, time.May, 3)
+
+	zipBytes := makeMockZipXML(t, "<DOCUMENT><P>현금 공개매수가격 13,000원 공개매수예정수량 100,000주 응모주식수 전부를 매수 공개매수기간 2022-05-02 ~ 2022-05-20</P></DOCUMENT>")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/list.json":
+			_ = json.NewEncoder(w).Encode(opendart.ListResp{
+				Status: "000", PageNo: 1, PageCount: 100, TotalCount: 1, TotalPage: 1,
+				List: []opendart.ListItem{{
+					CorpCls: "K", CorpCode: "00123456", CorpName: "테스트", StockCode: "086520",
+					ReportNm: "공개매수신고서", RceptNo: "20220502000001", RceptDt: "20220502",
+				}},
+			})
+		case "/api/document.xml":
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(zipBytes)
+		case "/api/fricDecsn.json", "/api/crDecsn.json", "/api/piicDecsn.json":
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "013", "message": "no data"})
+		case "/oauth2/tokenP":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok", "expires_in": 3600})
+		case "/uapi/domestic-stock/v1/quotations/inquire-price":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"rt_cd":  "0",
+				"output": map[string]string{"rprs_mrkt_kor_name": "KOSDAQ", "iscd_stat_cls_code": "58", "stck_prpr": "10000"},
+			})
+		case "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice":
+			outRows := []map[string]string{
+				{"stck_bsop_date": barD2.Compact(), "stck_oprc": "10000", "stck_hgpr": "10000", "stck_lwpr": "10000", "stck_clpr": "10000", "acml_vol": "1000"},
+				{"stck_bsop_date": barD.Compact(), "stck_oprc": "10000", "stck_hgpr": "10000", "stck_lwpr": "10000", "stck_clpr": "10000", "acml_vol": "1000"},
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"rt_cd": "0", "output2": outRows})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("OPENDART_API_KEY", "test-dart-key")
+	t.Setenv("OPENDART_BASE_URL", srv.URL)
+	t.Setenv("KIS_PAPER_APP_KEY", "test-kis-key")
+	t.Setenv("KIS_PAPER_APP_SECRET", "test-kis-secret")
+	t.Setenv("KIS_PAPER_ACCOUNT_NO", "50123456-01")
+	t.Setenv("KIS_PAPER_BASE_URL", srv.URL)
+	t.Setenv("PARANGSAE_CACHE_DIR", t.TempDir())
+
+	workDir := t.TempDir()
+	streamPath := filepath.Join(workDir, "hist.jsonl")
+	err := runCollectWithEnv([]string{
+		"--from=" + fromD.Compact(),
+		"--to=" + toD.Compact(),
+		"--detail-ty=D004",
+		"--kis",
+		"--out-dir=" + filepath.Join(workDir, "out"),
+		"--stream-out=" + streamPath,
+	}, collectEnv{store: secrets.Load()}, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(streamPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"DELIST"`) {
+		t.Fatalf("historical collect leaked future KIS status=58 as DELIST: %s", string(raw))
+	}
+}
+
+func TestAstra2SizeLiveEntryRejectsWhenSpotExceedsMaxOrderKRW(t *testing.T) {
+	remCash := int64(50_000_000) * fixed.Scale
+	spot, _ := fixed.PriceFromInt(2_000_000)
+	maxOrder, _ := fixed.NotionalFromInt(1_000_000)
+	qty, reserved, ok := sizeLiveEntry(remCash, spot, maxOrder)
+	if ok || !qty.IsZero() || reserved != 0 {
+		t.Fatalf("expected sizeLiveEntry to reject when spot > maxOrderKRW, got ok=%v qty=%s reserved=%d", ok, fixed.FormatDecimal(qty.Ticks()), reserved)
+	}
+}
+
+func TestAstra2BuildExactNotionalFillEventsExactWhenInitialPxTooHigh(t *testing.T) {
+	d := timeline.MakeDate(2024, time.May, 2)
+	settle := instrument.AddKRXTradingDays(d, 2)
+	qty, _ := fixed.QtyFromInt(3)
+	fillPx, _ := fixed.PriceFromInt(15_001)
+	targetNotional, _ := fixed.NewNotional(30_000*fixed.Scale + 1)
+	zero, _ := fixed.NewNotional(0)
+
+	evs, err := buildExactNotionalFillEvents(d, settle, "005930", ledger.SideBuy, qty, fillPx, targetNotional, zero, zero)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var total int64
+	for _, ev := range evs {
+		n, nErr := fixed.CalcNotional(ev.Price, ev.Qty)
+		if nErr != nil {
+			t.Fatal(nErr)
+		}
+		total += n.Ticks()
+	}
+	if total != targetNotional.Ticks() {
+		t.Fatalf("expected exact total notional %d, got %d (events=%+v)", targetNotional.Ticks(), total, evs)
+	}
+}
+
+func TestAstra2LiveExitEpochPreventsCollisionAndRejectExhaustion(t *testing.T) {
+	dir := t.TempDir()
+	todayDate := timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))
+	todayCompact := todayDate.Compact()
+	p10k, _ := fixed.PriceFromInt(10_000)
+	q10, _ := fixed.QtyFromInt(10)
+
+	var mu sync.Mutex
+	var rejectNextSells int
+	var submitCount int
+	var holdingsWhole int64 = 10
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok-ep", "expires_in": 3600})
+		case "/uapi/domestic-stock/v1/quotations/inquire-price":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"rt_cd":  "0",
+				"output": map[string]string{"rprs_mrkt_kor_name": "KOSPI", "iscd_stat_cls_code": "51", "stck_prpr": "10000"},
+			})
+		case "/uapi/domestic-stock/v1/trading/order-cash":
+			mu.Lock()
+			submitCount++
+			shouldReject := rejectNextSells > 0
+			if shouldReject {
+				rejectNextSells--
+			}
+			n := submitCount
+			mu.Unlock()
+			if shouldReject {
+				_ = json.NewEncoder(w).Encode(map[string]any{"rt_cd": "1", "msg1": "VI halt"})
+				return
+			}
+			mu.Lock()
+			holdingsWhole = 0
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"rt_cd":  "0",
+				"output": map[string]string{"KRX_FWDG_ORD_ORGNO": "91252", "ODNO": fmt.Sprintf("%07d", n)},
+			})
+		case "/uapi/domestic-stock/v1/trading/inquire-daily-ccld":
+			mu.Lock()
+			filled := holdingsWhole == 0
+			mu.Unlock()
+			var rows []map[string]string
+			if filled {
+				rows = append(rows, map[string]string{
+					"ord_gno_brno": "91252", "odno": fmt.Sprintf("%07d", submitCount), "pdno": "005930",
+					"sll_buy_dvsn_cd": "01", "ord_qty": "10", "tot_ccld_qty": "10", "rmn_qty": "0",
+					"cncl_yn": "N", "avg_prvs": "10000",
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"rt_cd": "0", "output1": rows})
+		case "/api/list.json":
+			_ = json.NewEncoder(w).Encode(opendart.ListResp{Status: "013", Message: "no data"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	kisCli, err := kis.NewClient(kis.Config{
+		AppKey: "k", AppSecret: "s", AccountNo: "12345678-01",
+		Mode: execution.ModePaper, BaseURL: srv.URL, TokenCachePath: filepath.Join(dir, "tok.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wal, err := execution.OpenWAL(filepath.Join(dir, "ep.wal.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wal.Close()
+	guard, err := execution.NewGuardedExecutor(kisCli, execution.LiveSafetyFlags{Mode: execution.ModePaper}, wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initCash, _ := fixed.CashFromInt(10_000_000)
+	led := ledger.New(initCash, ledger.AccountingFIFO)
+	buyFee, _ := fixed.NewNotional(0)
+	if err := led.ApplyFill(ledger.FillEvent{Date: todayDate, SettleDate: todayDate, Symbol: "005930", Side: ledger.SideBuy, Qty: q10, Price: p10k, Fee: buyFee, Tax: buyFee}); err != nil {
+		t.Fatal(err)
+	}
+	st := newLiveRuntimeState()
+	st.currentKSTDay = todayCompact
+	st.targetExit["005930"] = todayDate
+	st.symbolMarket["005930"] = instrument.MarketKRXKOSPI
+	ledgerPath := filepath.Join(dir, "ep.ledger.json")
+	if err := saveLiveSnapshot(ledgerPath, led, st); err != nil {
+		t.Fatal(err)
+	}
+	runner := &liveRunner{
+		guard: guard, wal: wal, dart: opendart.New("k", srv.URL), quotes: kisCli,
+		parser: tender.Parser{}, strategyName: "kr_tender_exchange_v1", detailTypes: []string{"D004"},
+		cacheDir: filepath.Join(dir, "docs"), ledgerStatePath: ledgerPath,
+		led: led, state: st, logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	}
+
+	mu.Lock()
+	rejectNextSells = 3
+	mu.Unlock()
+
+	t0 := time.UnixMicro(int64(todayDate.KSTMarketOpenMicros()) + 3600*1_000_000)
+	for i := 0; i < 3; i++ {
+		err := runner.pollOnce(context.Background(), t0.Add(time.Duration(i)*time.Second))
+		if err == nil {
+			t.Fatalf("expected poll %d to return reject error", i)
+		}
+		if errors.Is(err, execution.ErrDuplicateOrder) {
+			t.Fatalf("poll %d hit duplicate/exhausted intent instead of advancing ExitEpoch: %v", i, err)
+		}
+	}
+	if err := runner.pollOnce(context.Background(), t0.Add(4*time.Second)); err != nil {
+		t.Fatalf("expected 4th exit attempt to succeed after 3 transient VI rejections, got %v", err)
+	}
+	mu.Lock()
+	sc := submitCount
+	mu.Unlock()
+	if sc != 4 {
+		t.Fatalf("expected 4 broker sell attempts (3 transient rejects + 1 success), got %d", sc)
+	}
+}
+
+func TestAstra2LivePollDoesNotPoisonRivalOfferInWithdrawalPoll(t *testing.T) {
+	dir := t.TempDir()
+	todayDate := timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))
+	todayCompact := todayDate.Compact()
+	endDate := instrument.AddKRXTradingDays(todayDate, 10)
+	r1 := todayCompact + "000001"
+	r2 := todayCompact + "000002"
+	r3 := todayCompact + "000003"
+	zips := map[string][]byte{
+		r2: makeMockZipXML(t, fmt.Sprintf("<DOCUMENT><P>공개매수를 철회합니다. 최초 접수번호 %s</P></DOCUMENT>", r1)),
+		r3: makeMockZipXML(t, fmt.Sprintf("<DOCUMENT><P>현금 공개매수가격 14,500원 공개매수예정수량 120,000주 응모주식수 전부를 매수 공개매수기간 %s ~ %s</P></DOCUMENT>", todayDate.ISO(), endDate.ISO())),
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok-rival", "expires_in": 3600})
+		case "/uapi/domestic-stock/v1/quotations/inquire-price":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"rt_cd":  "0",
+				"output": map[string]string{"rprs_mrkt_kor_name": "KOSPI", "iscd_stat_cls_code": "51", "stck_prpr": "10000"},
+			})
+		case "/uapi/domestic-stock/v1/trading/order-cash":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"rt_cd":  "0",
+				"output": map[string]string{"KRX_FWDG_ORD_ORGNO": "91252", "ODNO": "0000001"},
+			})
+		case "/uapi/domestic-stock/v1/trading/inquire-daily-ccld":
+			_ = json.NewEncoder(w).Encode(map[string]any{"rt_cd": "0", "output1": []map[string]string{}})
+		case "/api/list.json":
+			items := []opendart.ListItem{
+				{CorpCls: "Y", CorpName: "삼성전자", CorpCode: "00126380", StockCode: "005930", ReportNm: "공개매수철회신고서", RceptNo: r2, RceptDt: todayCompact},
+				{CorpCls: "Y", CorpName: "삼성전자", CorpCode: "00126380", StockCode: "005930", ReportNm: "공개매수신고서", RceptNo: r3, RceptDt: todayCompact},
+			}
+			_ = json.NewEncoder(w).Encode(opendart.ListResp{Status: "000", PageNo: 1, PageCount: 100, TotalCount: len(items), TotalPage: 1, List: items})
+		case "/api/document.xml":
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(zips[r.URL.Query().Get("rcept_no")])
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	kisCli, err := kis.NewClient(kis.Config{
+		AppKey: "k", AppSecret: "s", AccountNo: "12345678-01",
+		Mode: execution.ModePaper, BaseURL: srv.URL, TokenCachePath: filepath.Join(dir, "tok.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wal, err := execution.OpenWAL(filepath.Join(dir, "rival.wal.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wal.Close()
+	guard, err := execution.NewGuardedExecutor(kisCli, execution.LiveSafetyFlags{Mode: execution.ModePaper}, wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initCash, _ := fixed.CashFromInt(10_000_000)
+	led := ledger.New(initCash, ledger.AccountingFIFO)
+	p10k, _ := fixed.PriceFromInt(10_000)
+	q10, _ := fixed.QtyFromInt(10)
+	zero, _ := fixed.NewNotional(0)
+	if err := led.ApplyFill(ledger.FillEvent{Date: todayDate, SettleDate: todayDate, Symbol: "005930", Side: ledger.SideBuy, Qty: q10, Price: p10k, Fee: zero, Tax: zero}); err != nil {
+		t.Fatal(err)
+	}
+	st := newLiveRuntimeState()
+	st.currentKSTDay = todayCompact
+	st.pendingRcept["005930"] = r1
+	st.targetExit["005930"] = endDate
+	st.symbolMarket["005930"] = instrument.MarketKRXKOSPI
+	st.recordActiveOffer("005930", r1)
+	ledgerPath := filepath.Join(dir, "rival.ledger.json")
+	if err := saveLiveSnapshot(ledgerPath, led, st); err != nil {
+		t.Fatal(err)
+	}
+	runner := &liveRunner{
+		guard: guard, wal: wal, dart: opendart.New("k", srv.URL), quotes: kisCli,
+		parser: tender.Parser{}, strategyName: "kr_tender_exchange_v1", detailTypes: []string{"D004"},
+		cacheDir: filepath.Join(dir, "docs"), ledgerStatePath: ledgerPath,
+		led: led, state: st, logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	}
+	t0 := time.UnixMicro(int64(todayDate.KSTMarketOpenMicros()) + 3600*1_000_000)
+	if err := runner.pollOnce(context.Background(), t0); err != nil {
+		t.Fatal(err)
+	}
+	if runner.state.filledRcepts[r3] {
+		t.Fatalf("brand-new rival offer %s arriving in same poll as withdrawal %s must NOT be poisoned in filledRcepts", r3, r2)
+	}
 }
