@@ -1,8 +1,11 @@
 package kis
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -325,5 +328,267 @@ func TestReadOnlyRetriesOnEGW00201RateLimit(t *testing.T) {
 	}
 	if chartHits != 3 {
 		t.Fatalf("expected 3 chart calls (raw + rate-limited adj + retried adj), got %d", chartHits)
+	}
+}
+
+func TestFetchDailyDualOHLCV260Bar3PageBackwardPaginationAndPrevCloseSeed(t *testing.T) {
+	var allDates []timeline.Date
+	cur := timeline.MakeDate(2023, time.June, 1)
+	for len(allDates) < 265 {
+		if instrument.IsKRXTradingDay(cur) {
+			allDates = append(allDates, cur)
+		}
+		cur = cur.AddDays(1)
+	}
+	fromDate := allDates[5]
+	toDate := allDates[264]
+
+	type rowJSON struct {
+		StckBsopDate string `json:"stck_bsop_date"`
+		StckOprc     string `json:"stck_oprc"`
+		StckHgpr     string `json:"stck_hgpr"`
+		StckLwpr     string `json:"stck_lwpr"`
+		StckClpr     string `json:"stck_clpr"`
+		AcmlVol      string `json:"acml_vol"`
+	}
+
+	rawHits := 0
+	adjHits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			_, _ = w.Write([]byte(`{"access_token":"tok-page","expires_in":3600}`))
+		case "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice":
+			d1, err1 := timeline.ParseDate(r.URL.Query().Get("FID_INPUT_DATE_1"))
+			d2, err2 := timeline.ParseDate(r.URL.Query().Get("FID_INPUT_DATE_2"))
+			if err1 != nil || err2 != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			adjFlag := r.URL.Query().Get("FID_ORG_ADJ_PRC")
+			if adjFlag == "1" {
+				rawHits++
+			} else {
+				adjHits++
+			}
+			var outRows []rowJSON
+			for i := len(allDates) - 1; i >= 0 && len(outRows) < 100; i-- {
+				dt := allDates[i]
+				if dt.Before(d1) || dt.After(d2) {
+					continue
+				}
+				base := int64(100_000 + i*100)
+				if adjFlag == "0" {
+					base -= 2_000
+				}
+				outRows = append(outRows, rowJSON{
+					StckBsopDate: dt.Compact(),
+					StckOprc:     fmt.Sprintf("%d", base),
+					StckHgpr:     fmt.Sprintf("%d", base+500),
+					StckLwpr:     fmt.Sprintf("%d", base-300),
+					StckClpr:     fmt.Sprintf("%d", base+200),
+					AcmlVol:      "50000",
+				})
+			}
+			outRows = append(outRows, rowJSON{})
+			payload, _ := json.Marshal(map[string]any{
+				"rt_cd":   "0",
+				"output2": outRows,
+			})
+			_, _ = w.Write(payload)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(Config{
+		Mode:      execution.ModePaper,
+		BaseURL:   srv.URL,
+		AppKey:    "k",
+		AppSecret: "s",
+		AccountNo: "12345678",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bars, err := c.FetchDailyDualOHLCV(context.Background(), "247540", instrument.MarketKRXKOSDAQ, fromDate, toDate)
+	if err != nil {
+		t.Fatalf("FetchDailyDualOHLCV 260-bar pagination failed: %v", err)
+	}
+	if rawHits != 3 || adjHits != 3 {
+		t.Fatalf("expected 3 raw + 3 adj pages (100+100+65), got raw=%d adj=%d", rawHits, adjHits)
+	}
+	if len(bars) != 260 {
+		t.Fatalf("expected 260 bars in [fromDate, toDate], got %d", len(bars))
+	}
+	if bars[0].Date != fromDate || bars[len(bars)-1].Date != toDate {
+		t.Fatalf("unexpected bar boundary dates: %s..%s want %s..%s", bars[0].Date.ISO(), bars[len(bars)-1].Date.ISO(), fromDate.ISO(), toDate.ISO())
+	}
+	wantSeedPrev := int64(100_000+4*100+200) * fixed.Scale
+	if bars[0].PrevClose.Ticks() != wantSeedPrev {
+		t.Fatalf("Day-1 PrevClose not seeded from fromDate-1 trading day: got %d want %d", bars[0].PrevClose.Ticks(), wantSeedPrev)
+	}
+	for i, b := range bars {
+		if b.Market != instrument.MarketKRXKOSDAQ {
+			t.Fatalf("bar %d market=%v want MarketKRXKOSDAQ", i, b.Market)
+		}
+		if !b.VerifiedRaw {
+			t.Fatalf("bar %d expected VerifiedRaw=true", i)
+		}
+		if i > 0 {
+			if !b.Date.After(bars[i-1].Date) {
+				t.Fatalf("bars not strictly ascending at %d: %s <= %s", i, b.Date.ISO(), bars[i-1].Date.ISO())
+			}
+			if b.PrevClose != bars[i-1].RawClose {
+				t.Fatalf("bar %d PrevClose=%d want %d", i, b.PrevClose.Ticks(), bars[i-1].RawClose.Ticks())
+			}
+		}
+	}
+}
+
+func TestFetchDailyDualOHLCVValidationMalformedRowAndStalledCursor(t *testing.T) {
+	mode := "malformed_high"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			_, _ = w.Write([]byte(`{"access_token":"tok-err","expires_in":3600}`))
+		case "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice":
+			switch mode {
+			case "malformed_high":
+				_, _ = w.Write([]byte(`{"rt_cd":"0","output2":[{"stck_bsop_date":"20240710","stck_oprc":"30000","stck_hgpr":"-5","stck_lwpr":"29900","stck_clpr":"30200","acml_vol":"120000"}]}`))
+			case "invalid_ohlc":
+				_, _ = w.Write([]byte(`{"rt_cd":"0","output2":[{"stck_bsop_date":"20240710","stck_oprc":"30000","stck_hgpr":"29500","stck_lwpr":"29900","stck_clpr":"30200","acml_vol":"120000"}]}`))
+			case "conflicting_dup":
+				_, _ = w.Write([]byte(`{"rt_cd":"0","output2":[{"stck_bsop_date":"20240710","stck_oprc":"30000","stck_hgpr":"30500","stck_lwpr":"29900","stck_clpr":"30200","acml_vol":"120000"},{"stck_bsop_date":"20240710","stck_oprc":"30000","stck_hgpr":"30500","stck_lwpr":"29900","stck_clpr":"30100","acml_vol":"120000"}]}`))
+			case "stalled":
+				type rowJSON struct {
+					StckBsopDate string `json:"stck_bsop_date"`
+					StckOprc     string `json:"stck_oprc"`
+					StckHgpr     string `json:"stck_hgpr"`
+					StckLwpr     string `json:"stck_lwpr"`
+					StckClpr     string `json:"stck_clpr"`
+					AcmlVol      string `json:"acml_vol"`
+				}
+				rows := make([]rowJSON, 100)
+				for i := range rows {
+					rows[i] = rowJSON{
+						StckBsopDate: "20240715",
+						StckOprc:     "10000",
+						StckHgpr:     "10100",
+						StckLwpr:     "9900",
+						StckClpr:     "10000",
+						AcmlVol:      "1000",
+					}
+				}
+				b, _ := json.Marshal(map[string]any{"rt_cd": "0", "output2": rows})
+				_, _ = w.Write(b)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(Config{
+		Mode:      execution.ModePaper,
+		BaseURL:   srv.URL,
+		AppKey:    "k",
+		AppSecret: "s",
+		AccountNo: "12345678",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d1 := timeline.MakeDate(2024, time.July, 1)
+	d2 := timeline.MakeDate(2024, time.July, 15)
+
+	if _, err := c.FetchDailyDualOHLCV(context.Background(), "00593a", instrument.MarketKRXKOSPI, d1, d2); err == nil {
+		t.Fatal("expected lowercase symbol to fail validation")
+	}
+	if _, err := c.FetchDailyDualOHLCV(context.Background(), "005930", instrument.MarketUS, d1, d2); err == nil {
+		t.Fatal("expected non-KRX market to fail validation")
+	}
+	if _, err := c.FetchDailyDualOHLCV(context.Background(), "005930", instrument.MarketKRXKOSPI, d2, d1); err == nil {
+		t.Fatal("expected inverted date range to fail validation")
+	}
+
+	if _, err := c.FetchDailyDualOHLCV(context.Background(), "005930", instrument.MarketKRXKOSPI, d1, d2); err == nil {
+		t.Fatal("expected negative high price row to fail strictly")
+	}
+	mode = "invalid_ohlc"
+	if _, err := c.FetchDailyDualOHLCV(context.Background(), "005930", instrument.MarketKRXKOSPI, d1, d2); err == nil || !strings.Contains(err.Error(), "invalid OHLC bounds") {
+		t.Fatalf("expected invalid OHLC bounds error, got %v", err)
+	}
+	mode = "conflicting_dup"
+	if _, err := c.FetchDailyDualOHLCV(context.Background(), "005930", instrument.MarketKRXKOSPI, d1, d2); err == nil || !strings.Contains(err.Error(), "conflicting duplicate") {
+		t.Fatalf("expected conflicting duplicate error, got %v", err)
+	}
+	mode = "stalled"
+	if _, err := c.FetchDailyDualOHLCV(context.Background(), "005930", instrument.MarketKRXKOSPI, d1, d2); err == nil || !strings.Contains(err.Error(), "pagination stalled") {
+		t.Fatalf("expected stalled pagination error, got %v", err)
+	}
+}
+
+func TestFetchSymbolMetaAndReadBounded(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			_, _ = w.Write([]byte(`{"access_token":"tok-meta","expires_in":3600}`))
+		case "/uapi/domestic-stock/v1/quotations/inquire-price":
+			if r.Header.Get("tr_id") != "FHKST01010100" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			switch r.URL.Query().Get("FID_INPUT_ISCD") {
+			case "005930":
+				_, _ = w.Write([]byte(`{"rt_cd":"0","output":{"rprs_mrkt_kor_name":"KOSPI200","iscd_stat_cls_code":"55"}}`))
+			case "247540":
+				_, _ = w.Write([]byte(`{"rt_cd":"0","output":{"rprs_mrkt_kor_name":"코스닥","iscd_stat_cls_code":"00"}}`))
+			case "012340":
+				_, _ = w.Write([]byte(`{"rt_cd":"0","output":{"rprs_mrkt_kor_name":"유가증권","iscd_stat_cls_code":"58"}}`))
+			case "999990":
+				_, _ = w.Write([]byte(`{"rt_cd":"0","output":{"rprs_mrkt_kor_name":"코넥스","iscd_stat_cls_code":"00"}}`))
+			default:
+				_, _ = w.Write([]byte(`{"rt_cd":"0","output":{"rprs_mrkt_kor_name":"ETN","iscd_stat_cls_code":"00"}}`))
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(Config{
+		Mode:      execution.ModePaper,
+		BaseURL:   srv.URL,
+		AppKey:    "k",
+		AppSecret: "s",
+		AccountNo: "12345678",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m1, err := c.FetchSymbolMeta(context.Background(), "005930")
+	if err != nil || m1.Market != instrument.MarketKRXKOSPI || m1.IsDelisted || m1.StatusCode != "55" {
+		t.Fatalf("unexpected 005930 meta: %+v err=%v", m1, err)
+	}
+	m2, err := c.FetchSymbolMeta(context.Background(), "247540")
+	if err != nil || m2.Market != instrument.MarketKRXKOSDAQ || m2.IsDelisted {
+		t.Fatalf("unexpected 247540 meta: %+v err=%v", m2, err)
+	}
+	m3, err := c.FetchSymbolMeta(context.Background(), "012340")
+	if err != nil || m3.Market != instrument.MarketKRXKOSPI || !m3.IsDelisted || m3.StatusCode != "58" {
+		t.Fatalf("unexpected delisted 012340 meta: %+v err=%v", m3, err)
+	}
+	if _, err := c.FetchSymbolMeta(context.Background(), "999990"); err == nil {
+		t.Fatal("expected KONEX symbol meta to error")
+	}
+	if _, err := c.FetchSymbolMeta(context.Background(), "500001"); err == nil {
+		t.Fatal("expected ETN symbol meta to error")
+	}
+
+	if _, err := readBounded(bytes.NewReader(make([]byte, 65)), 64); !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("expected ErrResponseTooLarge from readBounded, got %v", err)
 	}
 }

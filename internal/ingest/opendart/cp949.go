@@ -3,8 +3,8 @@ package opendart
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"unicode/utf8"
 )
@@ -60,58 +60,197 @@ func ReadZipPlainText(zipPath string) (string, error) {
 	}
 	var best *zip.File
 	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
 		if best == nil || f.UncompressedSize64 > best.UncompressedSize64 {
 			best = f
 		}
+	}
+	if best == nil {
+		return "", fmt.Errorf("opendart: empty zip %s", zipPath)
+	}
+	if best.UncompressedSize64 > uint64(MaxZipUncompressedBytes) {
+		return "", fmt.Errorf("%w: zip entry %s uncompressed header %d > %d", ErrResponseTooLarge, best.Name, best.UncompressedSize64, MaxZipUncompressedBytes)
 	}
 	rc, err := best.Open()
 	if err != nil {
 		return "", err
 	}
 	defer rc.Close()
-	raw, err := io.ReadAll(rc)
+	raw, err := readBounded(rc, MaxZipUncompressedBytes)
 	if err != nil {
+		if errors.Is(err, zip.ErrFormat) {
+			return "", fmt.Errorf("%w: zip entry %s exceeded declared uncompressed size: %w", ErrResponseTooLarge, best.Name, err)
+		}
 		return "", err
 	}
 	return NormalizeXMLToText(raw), nil
 }
 
+func hasPrefixFoldASCII(s, prefix string) bool {
+	if len(s) < len(prefix) {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		if toLowerASCII(s[i]) != toLowerASCII(prefix[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func classifyXMLTag(inner string) byte {
+	s := strings.TrimLeft(inner, " \t\r\n")
+	if s == "" || s[0] == '?' || s[0] == '!' {
+		return 0
+	}
+	closing := false
+	if s[0] == '/' {
+		closing = true
+		s = strings.TrimLeft(s[1:], " \t\r\n")
+	}
+	end := 0
+	for end < len(s) {
+		c := s[end]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			end++
+		} else {
+			break
+		}
+	}
+	name := s[:end]
+	if name == "" {
+		return 0
+	}
+	if !closing && strings.EqualFold(name, "BR") {
+		return '\n'
+	}
+	if closing {
+		if strings.EqualFold(name, "TR") ||
+			strings.EqualFold(name, "P") ||
+			strings.EqualFold(name, "DIV") ||
+			strings.EqualFold(name, "TITLE") ||
+			strings.EqualFold(name, "SECTION") ||
+			strings.EqualFold(name, "TABLE") {
+			return '\n'
+		}
+		if strings.EqualFold(name, "TD") ||
+			strings.EqualFold(name, "TH") ||
+			strings.EqualFold(name, "TE") ||
+			strings.EqualFold(name, "TU") {
+			return ' '
+		}
+	}
+	return 0
+}
+
 func NormalizeXMLToText(raw []byte) string {
 	txt := DecodeKoreanXML(raw)
-	txt = strings.ReplaceAll(txt, "&cr;", "\n")
-	txt = strings.ReplaceAll(txt, "&nbsp;", " ")
-	txt = strings.ReplaceAll(txt, "&amp;", "&")
 	var out strings.Builder
 	out.Grow(len(txt))
-	inTag := false
-	lastSpace := false
-	for _, r := range txt {
-		if r == '<' {
-			inTag = true
-			if !lastSpace {
-				out.WriteByte(' ')
-				lastSpace = true
-			}
-			continue
-		}
-		if r == '>' {
-			inTag = false
-			continue
-		}
-		if inTag {
-			continue
-		}
-		if r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '\u00a0' || r == '\u3000' {
-			if !lastSpace {
-				out.WriteByte(' ')
-				lastSpace = true
-			}
-			continue
+	hasContent := false
+	pendingSpace := false
+	pendingNewline := false
+
+	writeVisible := func(r rune) {
+		if pendingNewline {
+			out.WriteByte('\n')
+			pendingNewline = false
+			pendingSpace = false
+		} else if pendingSpace {
+			out.WriteByte(' ')
+			pendingSpace = false
 		}
 		out.WriteRune(r)
-		lastSpace = false
+		hasContent = true
 	}
-	return strings.TrimSpace(out.String())
+
+	for i := 0; i < len(txt); {
+		ch := txt[i]
+		if ch == '<' {
+			if strings.HasPrefix(txt[i:], "<!--") {
+				end := strings.Index(txt[i+4:], "-->")
+				if end < 0 {
+					break
+				}
+				i += 4 + end + 3
+				continue
+			}
+			end := strings.IndexByte(txt[i+1:], '>')
+			if end < 0 {
+				break
+			}
+			sep := classifyXMLTag(txt[i+1 : i+1+end])
+			if sep == '\n' {
+				if hasContent {
+					pendingNewline = true
+					pendingSpace = false
+				}
+			} else if sep == ' ' {
+				if hasContent && !pendingNewline {
+					pendingSpace = true
+				}
+			}
+			i += 1 + end + 1
+			continue
+		}
+		if ch == '&' {
+			rem := txt[i:]
+			switch {
+			case hasPrefixFoldASCII(rem, "&cr;"):
+				if hasContent {
+					pendingNewline = true
+					pendingSpace = false
+				}
+				i += 4
+				continue
+			case hasPrefixFoldASCII(rem, "&nbsp;"):
+				if hasContent && !pendingNewline {
+					pendingSpace = true
+				}
+				i += 6
+				continue
+			case hasPrefixFoldASCII(rem, "&amp;"):
+				writeVisible('&')
+				i += 5
+				continue
+			case hasPrefixFoldASCII(rem, "&lt;"):
+				writeVisible('<')
+				i += 4
+				continue
+			case hasPrefixFoldASCII(rem, "&gt;"):
+				writeVisible('>')
+				i += 4
+				continue
+			case hasPrefixFoldASCII(rem, "&quot;"):
+				writeVisible('"')
+				i += 6
+				continue
+			case hasPrefixFoldASCII(rem, "&apos;"):
+				writeVisible('\'')
+				i += 6
+				continue
+			}
+		}
+		r, width := utf8.DecodeRuneInString(txt[i:])
+		i += width
+		if r == '\n' || r == '\r' {
+			if hasContent {
+				pendingNewline = true
+				pendingSpace = false
+			}
+			continue
+		}
+		if r == ' ' || r == '\t' || r == '\u00a0' || r == '\u3000' {
+			if hasContent && !pendingNewline {
+				pendingSpace = true
+			}
+			continue
+		}
+		writeVisible(r)
+	}
+	return out.String()
 }
 
 func IsValidZipBytes(b []byte) bool {
