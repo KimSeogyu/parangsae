@@ -390,7 +390,9 @@ func (s *rightsExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 func runCourt(args []string) int {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	fs := flag.NewFlagSet("court", flag.ContinueOnError)
-	strategyName := fs.String("strategy", "tender", "strategy: tender | rights")
+	strategyName := fs.String("strategy", "tender", "strategy: tender | rights | etf_cta | etf_risk_parity | regime_switch | residual_mom")
+	marketName := fs.String("market", "KRX_KOSPI", "default cost market: KRX_KOSPI | KRX_KOSDAQ | KRX_ETF | US")
+	maxPartBps := fs.Int64("max-participation-bps", 0, "optional per-bar volume participation cap in bps [0..10000]")
 	hypothesisID := fs.String("hypothesis", "", "unique hypothesis id")
 	preregPath := fs.String("prereg", "", "path to frozen preregistration markdown")
 	streamPath := fs.String("stream", "", "path to dev bitemporal fact stream JSONL")
@@ -417,14 +419,18 @@ func runCourt(args []string) int {
 		return 2
 	}
 
-	var factory func() engine.Strategy
-	switch *strategyName {
-	case "tender":
-		factory = func() engine.Strategy { return &tenderExchangeStrat{minDiscountBps: 100} }
-	case "rights":
-		factory = func() engine.Strategy { return &rightsExchangeStrat{} }
-	default:
-		logger.Error("unknown strategy", "strategy", *strategyName)
+	factory, err := resolveStrategyFactory(*strategyName)
+	if err != nil {
+		logger.Error("unknown strategy", "strategy", *strategyName, "err", err)
+		return 2
+	}
+	mkt, err := ParseMarket(*marketName)
+	if err != nil {
+		logger.Error("invalid market", "market", *marketName, "err", err)
+		return 2
+	}
+	if *maxPartBps < 0 || *maxPartBps > fixed.BpsDenom {
+		logger.Error("invalid max-participation-bps", "value", *maxPartBps)
 		return 2
 	}
 
@@ -466,12 +472,13 @@ func runCourt(args []string) int {
 		UnlockHoldout:   *unlockHoldout,
 		HoldoutStream:   hs,
 		Config: engine.RunConfig{
-			Mode:            execution.ModeBacktest,
-			InitialCash:     initCash,
-			Costs:           instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
-			IdleCashRateBps: fixed.NewBps(*idleRateBps),
-			FillDelayBars:   1,
-			HoldoutStart:    timeline.MakeDate(2025, time.January, 1),
+			Mode:                execution.ModeBacktest,
+			InitialCash:         initCash,
+			Costs:               instrument.DefaultKRXSchedule(mkt),
+			IdleCashRateBps:     fixed.NewBps(*idleRateBps),
+			FillDelayBars:       1,
+			MaxParticipationBps: fixed.NewBps(*maxPartBps),
+			HoldoutStart:        timeline.MakeDate(2025, time.January, 1),
 		},
 	}
 
