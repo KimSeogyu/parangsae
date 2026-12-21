@@ -1,38 +1,41 @@
 # `internal/instrument`
 
 ## Overview
-`internal/instrument` encodes venue-specific market microstructure rules, historical transaction tax schedules, explicit execution cost schedules, and trading-day calendars for KRX (`KOSPI`, `KOSDAQ`) and US equity venues using pure fixed-point ([internal/fixed](../fixed/README.md)) and calendar ([internal/timeline](../timeline/README.md)) types.
+`internal/instrument` encodes venue-specific market microstructure rules, historical and 2026+ Korean securities transaction tax schedules, explicit execution cost schedules with checked scaling, KRX T+2 ex-rights date calculation, and complete 2015–2030 KRX and pure-arithmetic O(1) NYSE trading-day calendars using pure fixed-point ([internal/fixed](../fixed/README.md)) and calendar ([internal/timeline](../timeline/README.md)) types.
 
 ## Interface
 - Venue Regime Enum & Sentinel Errors:
   - `[krx.go:Market]` — `uint8` venue identifier with constants `[krx.go:MarketKRXKOSPI]` (`1`), `[krx.go:MarketKRXKOSDAQ]` (`2`), and `[krx.go:MarketUS]` (`3`).
   - `[krx.go:ErrMissingCosts]` — returned when a `CostSchedule` does not have `Explicit: true`.
-  - `[krx.go:ErrInvalidCost]` — returned when any fee, slippage, or sell-tax override basis-point parameter is negative.
+  - `[krx.go:ErrInvalidCost]` — returned when any cost basis-point parameter is negative, a KRX `SellTaxOverride` is `<= 0`, or `Scaled` receives `multiplier <= 0`.
+  - `[krx.go:ErrZeroFriction]` — returned when `Explicit: true` has `BuyFeeBps == 0 && SellFeeBps == 0 && SlippageBps == 0`.
+  - `[krx.go:ErrInvalidMarket]` — returned when `CostSchedule.Market` is outside `{MarketKRXKOSPI, MarketKRXKOSDAQ, MarketUS}`.
   - `[krx.go:ErrInvalidSymbol]` — exported sentinel error for empty instrument symbol validation.
 - KRX Microstructure & Statutory Schedule Functions:
   - `[krx.go:KRXTickSizeWon]` — returns the whole-KRW tick size for `(priceWon, market, date)`, modeling the `2023-01-25` unified KRX tick-table reform as well as pre-reform `KOSDAQ` vs `KOSPI` price brackets.
   - `[krx.go:IsOnKRXTickGrid]` — checks whether a `fixed.Price` is a positive whole-KRW amount aligned to `KRXTickSizeWon`.
   - `[krx.go:KRXPriceLimitBps]` — returns daily KRX price-limit band in basis points (`1500` bps before `2015-06-15`; `3000` bps on and after `2015-06-15`).
-  - `[krx.go:KRXSellTaxBps]` — returns historical KRX securities transaction tax on sells in basis points by date (`30` bps through `2019-06-02`, `25` bps from `2019-06-03` through `2020`, `23` bps in `2021`–`2022`, `20` bps in `2023`, `18` bps in `2024`, `15` bps in `2025+`).
+  - `[krx.go:KRXSellTaxBps]` — returns statutory KRX securities transaction tax on sells in basis points for `(market, date)` (`0` bps for `MarketUS`; `30` bps before `2019-06-03`; `25` bps from `2019-06-03` through `2020-12-31`; `23` bps in `2021`–`2022`; `20` bps in `2023`; `18` bps in `2024`; `15` bps in `2025`; `20` bps on and after `2026-01-01` across both `KOSPI` `0.05% + 0.15%` and `KOSDAQ` `0.20%`).
 - Execution Cost Schedule:
   - `[krx.go:CostSchedule]` — `struct { Explicit bool; Market Market; BuyFeeBps, SellFeeBps, SlippageBps fixed.Bps; SellTaxOverride *fixed.Bps }`.
-  - `[krx.go:CostSchedule.Validate]` — verifies `Explicit == true` and non-negative cost parameters.
-  - `[krx.go:CostSchedule.SellTaxBpsOn]` — resolves effective sell tax on `date` from `SellTaxOverride`, `0` bps for `MarketUS`, or `KRXSellTaxBps`.
-  - `[krx.go:CostSchedule.Scaled]` — returns a copy with `BuyFeeBps`, `SellFeeBps`, and `SlippageBps` multiplied by `multiplier` (used for `2x` friction stress tests).
+  - `[krx.go:CostSchedule.Validate]` — verifies `Explicit == true`, valid `Market`, non-negative cost parameters, strictly positive KRX `*SellTaxOverride` when non-nil, and strictly positive total friction (`BuyFeeBps + SellFeeBps + SlippageBps > 0`).
+  - `[krx.go:CostSchedule.SellTaxBpsForMarket]` — resolves effective sell tax for `(market, date)` using `*SellTaxOverride` when non-nil, falling back to `c.Market` when `market == 0`, returning `0` bps for `MarketUS`, or delegating to `KRXSellTaxBps`.
+  - `[krx.go:CostSchedule.Scaled]` — `func (c CostSchedule) Scaled(multiplier int64) (CostSchedule, error)` returning an overflow-checked copy with `BuyFeeBps`, `SellFeeBps`, `SlippageBps`, and non-nil `*SellTaxOverride` multiplied by `multiplier > 0`.
   - `[krx.go:DefaultKRXSchedule]` — constructs an explicit KRX schedule (`Explicit: true`, `BuyFeeBps: 2`, `SellFeeBps: 2`, `SlippageBps: 10`, `SellTaxOverride: nil`).
-- Trading Calendars:
-  - `[krx.go:IsKRXTradingDay]`, `[krx.go:AddKRXTradingDays]` — KRX weekday and fixed solar holiday/year-end closing calendar (`01-01`, `03-01`, `05-01`, `05-05`, `06-06`, `08-15`, `10-03`, `10-09`, `12-25`, `12-31`) and signed `n`-trading-day stepping.
-  - `[krx.go:IsNYSETradingDay]`, `[krx.go:AddNYSETradingDays]` — NYSE weekday and fixed solar holiday calendar (`01-01`, `07-04`, `12-25`) and signed `n`-trading-day stepping.
+- Trading Calendars & Ex-Rights Helper:
+  - `[krx.go:IsKRXTradingDay]`, `[krx.go:AddKRXTradingDays]`, `[krx.go:PrevOrSameKRXTradingDay]`, `[krx.go:NextOrSameKRXTradingDay]` — complete 2015–2030 statutory KRX calendar (`krxClosures2015To2030`: weekends, solar holidays, Labor Day `05-01`, Seollal/Buddha's Birthday/Chuseok lunar spans, effective-date statutory substitute holidays compensating single weekday overlaps once, 19 verified election/temporary closures, and weekend-shifted KRX Year-End Closing Day), deterministic solar/substitute/year-end fallback outside `2015..2030` (Hangul Day `10-09` closed only when `y <= 1990 || y >= 2013`), and signed/directional trading-day stepping.
+  - `[krx.go:KRXExRightsDate]` — returns KRX T+2 ex-rights date `AddKRXTradingDays(PrevOrSameKRXTradingDay(recordDate), -1)` (or zero `timeline.Date{}` when `recordDate.IsZero()`).
+  - `[krx.go:IsNYSETradingDay]`, `[krx.go:AddNYSETradingDays]` — allocation-free O(1) NYSE calendar covering weekends, special closures (`2012-10-29`, `2012-10-30`, `2018-12-05`, `2025-01-09`), New Year's Day (Sun Jan 1 observed Mon Jan 2; Sat Jan 1 never closes Fri Dec 31), MLK Day (`y >= 1998`), Washington's Birthday, Good Friday (Gregorian Computus), Memorial Day, Juneteenth (`y >= 2022`), Independence Day, Labor Day, Thanksgiving, and Christmas.
 
 ## Invariants
-- No implicit zero-cost fallback: `[krx.go:CostSchedule.Validate]` rejects zero-initialized schedules (`!c.Explicit`) with `[krx.go:ErrMissingCosts]` and rejects any negative `BuyFeeBps`, `SellFeeBps`, `SlippageBps`, or non-nil `*SellTaxOverride` with `[krx.go:ErrInvalidCost]`.
-- Friction scaling preserves statutory tax regime: `[krx.go:CostSchedule.Scaled]` multiplies `BuyFeeBps`, `SellFeeBps`, and `SlippageBps` while leaving `Explicit`, `Market`, and `SellTaxOverride` unchanged.
-- Sell-tax resolution precedence: `[krx.go:CostSchedule.SellTaxBpsOn]` returns `*SellTaxOverride` whenever non-nil, otherwise `0` bps for `MarketUS`, otherwise `[krx.go:KRXSellTaxBps]`.
+- No implicit or zero-friction cost bypass: `[krx.go:CostSchedule.Validate]` rejects `!c.Explicit` (`ErrMissingCosts`), invalid `Market` (`ErrInvalidMarket`), negative cost fields or KRX `*SellTaxOverride <= 0` (`ErrInvalidCost`), and `BuyFeeBps == 0 && SellFeeBps == 0 && SlippageBps == 0` (`ErrZeroFriction`).
+- Checked friction scaling: `[krx.go:CostSchedule.Scaled]` rejects `multiplier <= 0` (`ErrInvalidCost`), checks every multiplication via `fixed.CheckedMul` (`fixed.ErrOverflow`), and allocates an independent `*fixed.Bps` copy when scaling non-nil `SellTaxOverride`.
+- Sell-tax resolution precedence: `[krx.go:CostSchedule.SellTaxBpsForMarket]` returns `*SellTaxOverride` whenever non-nil, otherwise resolves `eff = market` (or `c.Market` if `market == 0`) and returns `0` bps for `MarketUS` or `[krx.go:KRXSellTaxBps]`.
+- Zero-date calendar safety: `IsKRXTradingDay(timeline.Date{}) == false` and `IsNYSETradingDay(timeline.Date{}) == false`; `AddKRXTradingDays`, `PrevOrSameKRXTradingDay`, `NextOrSameKRXTradingDay`, `KRXExRightsDate`, and `AddNYSETradingDays` all return `timeline.Date{}` when given `timeline.Date{}`.
 - Strict KRX tick-grid alignment: `[krx.go:KRXTickSizeWon]` always returns a positive step `>= 1` (clamping `priceWon <= 0` to `1` and switching schedules at `2023-01-25`); `[krx.go:IsOnKRXTickGrid]` requires `price.Ticks() > 0`, exact whole-KRW divisibility (`price.Ticks() % fixed.Scale == 0`), and `won % KRXTickSizeWon(...) == 0`.
-- Calendar stepping semantics: `[krx.go:AddKRXTradingDays]` and `[krx.go:AddNYSETradingDays]` return `d` unchanged when `n == 0`, and for `n != 0` step backward or forward until `|n|` valid trading days have been counted.
 
 ## Side Effects
-- None. All functions and methods in `internal/instrument` are pure deterministic value computations with zero I/O, state mutation, or external effects.
+- None. `krxClosures2015To2030` is constructed once at package initialization and never mutated thereafter; all functions and methods in `internal/instrument` are pure deterministic value computations with zero I/O, state mutation, or external effects.
 
 ## Verification
 - Run: `go test -race ./internal/instrument/...`

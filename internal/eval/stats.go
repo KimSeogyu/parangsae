@@ -4,26 +4,88 @@ import (
 	"errors"
 	"math"
 	"sort"
+
+	"parangsae/internal/fixed"
+	"parangsae/internal/timeline"
 )
 
-const eulerGamma = 0.5772156649015328606
+const (
+	eulerGamma = 0.5772156649015328606
+	float64Eps = 0x1p-52
+)
 
-var ErrInsufficientData = errors.New("eval: insufficient observations")
+var (
+	ErrInsufficientData = errors.New("eval: insufficient observations")
+	ErrInvalidInput     = errors.New("eval: non-finite or out-of-range value")
+	ErrLengthMismatch   = errors.New("eval: slice length mismatch")
+)
+
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func allFinite(x []float64) bool {
+	for _, v := range x {
+		if !isFinite(v) {
+			return false
+		}
+	}
+	return true
+}
+
+func dispersionTol(x []float64) float64 {
+	scale := 1.0
+	for _, v := range x {
+		a := math.Abs(v)
+		if a > scale {
+			scale = a
+		}
+	}
+	tol := 64.0 * float64Eps * scale
+	if !isFinite(tol) {
+		return math.MaxFloat64
+	}
+	if tol < 1e-12 {
+		return 1e-12
+	}
+	return tol
+}
 
 func Mean(x []float64) float64 {
-	if len(x) == 0 {
+	n := len(x)
+	if n == 0 || !allFinite(x) {
 		return 0
 	}
+	fn := float64(n)
 	s := 0.0
 	for _, v := range x {
 		s += v
 	}
-	return s / float64(len(x))
+	m0 := s / fn
+	if !isFinite(m0) {
+		m0 = 0
+		for _, v := range x {
+			m0 += v / fn
+		}
+	}
+	corr := 0.0
+	for _, v := range x {
+		corr += v - m0
+	}
+	c := corr / fn
+	if !isFinite(c) {
+		c = 0
+	}
+	m := m0 + c
+	if !isFinite(m) {
+		return 0
+	}
+	return m
 }
 
 func SampleStd(x []float64) float64 {
 	n := len(x)
-	if n < 2 {
+	if n < 2 || !allFinite(x) {
 		return 0
 	}
 	m := Mean(x)
@@ -32,25 +94,129 @@ func SampleStd(x []float64) float64 {
 		d := v - m
 		ss += d * d
 	}
-	return math.Sqrt(ss / float64(n-1))
+	sd := math.Sqrt(ss / float64(n-1))
+	if !isFinite(sd) || sd <= dispersionTol(x) {
+		return 0
+	}
+	return sd
 }
 
 func AnnualizedSharpe(returns []float64, periodsPerYear float64) float64 {
-	if len(returns) < 2 || periodsPerYear <= 0 {
+	if len(returns) < 2 || !isFinite(periodsPerYear) || periodsPerYear <= 0 || !allFinite(returns) {
 		return 0
 	}
 	sd := SampleStd(returns)
-	if sd <= 1e-18 {
+	if sd <= dispersionTol(returns) {
 		return 0
 	}
-	return (Mean(returns) / sd) * math.Sqrt(periodsPerYear)
+	sr := (Mean(returns) / sd) * math.Sqrt(periodsPerYear)
+	if !isFinite(sr) {
+		return 0
+	}
+	return sr
 }
 
-func MaxDrawdown(equity []float64) float64 {
-	if len(equity) == 0 {
-		return 0
+func ExcessReturns(returns, rfPerStep []float64) ([]float64, error) {
+	if len(returns) != len(rfPerStep) {
+		return nil, ErrLengthMismatch
 	}
-	peak := equity[0]
+	if !allFinite(returns) || !allFinite(rfPerStep) {
+		return nil, ErrInvalidInput
+	}
+	if len(returns) == 0 {
+		return nil, nil
+	}
+	out := make([]float64, len(returns))
+	for i := range returns {
+		diff := returns[i] - rfPerStep[i]
+		if !isFinite(diff) {
+			return nil, ErrInvalidInput
+		}
+		out[i] = diff
+	}
+	return out, nil
+}
+
+type eodEquityPoint struct {
+	date timeline.Date
+	eq   int64
+}
+
+func DailyExcessReturns(dates []timeline.Date, equityTicks []int64, idleRateBps fixed.Bps) ([]float64, float64) {
+	if len(dates) != len(equityTicks) || len(dates) < 2 {
+		return nil, 0
+	}
+	pts := make([]eodEquityPoint, 0, len(dates))
+	needsSort := false
+	for i, d := range dates {
+		if d.IsZero() {
+			continue
+		}
+		if len(pts) > 0 && d.Before(pts[len(pts)-1].date) {
+			needsSort = true
+		}
+		pts = append(pts, eodEquityPoint{date: d, eq: equityTicks[i]})
+	}
+	if len(pts) < 2 {
+		return nil, 0
+	}
+	if needsSort {
+		sort.SliceStable(pts, func(i, j int) bool {
+			return pts[i].date.Before(pts[j].date)
+		})
+	}
+	eod := pts[:0]
+	for _, pt := range pts {
+		if len(eod) > 0 && eod[len(eod)-1].date == pt.date {
+			eod[len(eod)-1].eq = pt.eq
+		} else {
+			eod = append(eod, pt)
+		}
+	}
+	if len(eod) < 2 {
+		return nil, 0
+	}
+	rfAnnual := float64(idleRateBps.Int64()) / float64(fixed.BpsDenom)
+	excess := make([]float64, 0, len(eod)-1)
+	var totalCalendarDays int64
+	for k := 1; k < len(eod); k++ {
+		prevEq := eod[k-1].eq
+		deltaDays := eod[k].date.DaysSince(eod[k-1].date)
+		if prevEq <= 0 || deltaDays <= 0 {
+			continue
+		}
+		var r float64
+		if diff, err := fixed.CheckedSub(eod[k].eq, prevEq); err == nil {
+			r = float64(diff) / float64(prevEq)
+		} else {
+			r = (float64(eod[k].eq) - float64(prevEq)) / float64(prevEq)
+		}
+		rf := rfAnnual * (float64(deltaDays) / 365.0)
+		ex := r - rf
+		if !isFinite(ex) {
+			return nil, 0
+		}
+		excess = append(excess, ex)
+		totalCalendarDays += deltaDays
+	}
+	if len(excess) == 0 || totalCalendarDays <= 0 {
+		return nil, 0
+	}
+	periodsPerYear := 365.25 * float64(len(excess)) / float64(totalCalendarDays)
+	if !isFinite(periodsPerYear) || periodsPerYear <= 0 {
+		return nil, 0
+	}
+	return excess, periodsPerYear
+}
+
+func MaxDrawdown(equity []float64) (float64, error) {
+	if len(equity) == 0 {
+		return 0, nil
+	}
+	if !allFinite(equity) {
+		return 0, ErrInvalidInput
+	}
+	peak := 0.0
 	maxDD := 0.0
 	for _, v := range equity {
 		if v > peak {
@@ -58,22 +224,28 @@ func MaxDrawdown(equity []float64) float64 {
 		}
 		if peak > 0 {
 			dd := (peak - v) / peak
+			if !isFinite(dd) {
+				return 0, ErrInvalidInput
+			}
 			if dd > maxDD {
 				maxDD = dd
 			}
 		}
 	}
-	return maxDD
+	return maxDD, nil
 }
 
 func HHI(weights []float64) float64 {
+	if !allFinite(weights) {
+		return 0
+	}
 	sumPos := 0.0
 	for _, w := range weights {
 		if w > 0 {
 			sumPos += w
 		}
 	}
-	if sumPos <= 0 {
+	if !isFinite(sumPos) || sumPos <= 0 {
 		return 0
 	}
 	h := 0.0
@@ -83,12 +255,15 @@ func HHI(weights []float64) float64 {
 			h += p * p
 		}
 	}
+	if !isFinite(h) {
+		return 0
+	}
 	return h
 }
 
 func SkewKurt(x []float64) (float64, float64) {
 	n := len(x)
-	if n < 4 {
+	if n < 4 || !allFinite(x) {
 		return 0, 3.0
 	}
 	m := Mean(x)
@@ -104,17 +279,29 @@ func SkewKurt(x []float64) (float64, float64) {
 	m2 /= fn
 	m3 /= fn
 	m4 /= fn
-	if m2 <= 1e-24 {
+	tol := dispersionTol(x)
+	if !isFinite(m2) || !isFinite(m3) || !isFinite(m4) || m2 <= 0 || math.Sqrt(m2) <= tol {
 		return 0, 3.0
 	}
-	return m3 / math.Pow(m2, 1.5), m4 / (m2 * m2)
+	skew := m3 / math.Pow(m2, 1.5)
+	kurt := m4 / (m2 * m2)
+	if !isFinite(skew) || !isFinite(kurt) {
+		return 0, 3.0
+	}
+	return skew, kurt
 }
 
 func NormCDF(z float64) float64 {
+	if math.IsNaN(z) {
+		return 0
+	}
 	return 0.5 * math.Erfc(-z/math.Sqrt2)
 }
 
 func NormInvCDF(p float64) float64 {
+	if math.IsNaN(p) {
+		return 0
+	}
 	if p <= 0 {
 		return -8.0
 	}
@@ -141,27 +328,33 @@ func NormInvCDF(p float64) float64 {
 }
 
 func PSR(srBar, srBenchmark, skew, kurt float64, n int) float64 {
-	if n <= 1 {
+	if n <= 1 || !isFinite(srBar) || !isFinite(srBenchmark) || !isFinite(skew) || !isFinite(kurt) {
 		return 0
 	}
 	denomSq := 1.0 - skew*srBar + ((kurt-1.0)/4.0)*srBar*srBar
-	if denomSq <= 1e-18 {
+	if !isFinite(denomSq) || denomSq <= 1e-18 {
 		return 0
 	}
 	z := (srBar - srBenchmark) * math.Sqrt(float64(n-1)) / math.Sqrt(denomSq)
+	if !isFinite(z) {
+		return 0
+	}
 	return NormCDF(z)
 }
 
 func DSR(returns []float64, numTrials int, srVar float64) float64 {
 	n := len(returns)
-	if n < 4 || numTrials < 1 {
+	if n < 4 || numTrials < 1 || !isFinite(srVar) || !allFinite(returns) {
 		return 0
 	}
 	sd := SampleStd(returns)
-	if sd <= 1e-18 {
+	if sd <= dispersionTol(returns) {
 		return 0
 	}
 	srBar := Mean(returns) / sd
+	if !isFinite(srBar) {
+		return 0
+	}
 	skew, kurt := SkewKurt(returns)
 	if numTrials == 1 {
 		return PSR(srBar, 0, skew, kurt, n)
@@ -174,17 +367,26 @@ func DSR(returns []float64, numTrials int, srVar float64) float64 {
 	return PSR(srBar, eMax, skew, kurt, n)
 }
 
-func BHFDR(pvals []float64) []float64 {
+func BHFDR(pvals []float64) ([]float64, error) {
 	m := len(pvals)
 	if m == 0 {
-		return nil
+		return nil, nil
+	}
+	for _, p := range pvals {
+		if !isFinite(p) || p < 0 || p > 1 {
+			return nil, ErrInvalidInput
+		}
 	}
 	idx := make([]int, m)
 	for i := range idx {
 		idx[i] = i
 	}
 	sort.Slice(idx, func(i, j int) bool {
-		return pvals[idx[i]] < pvals[idx[j]]
+		pi, pj := pvals[idx[i]], pvals[idx[j]]
+		if pi == pj {
+			return idx[i] < idx[j]
+		}
+		return pi < pj
 	})
 	qvals := make([]float64, m)
 	minSoFar := 1.0
@@ -199,7 +401,7 @@ func BHFDR(pvals []float64) []float64 {
 		}
 		qvals[idx[k]] = minSoFar
 	}
-	return qvals
+	return qvals, nil
 }
 
 type AppendixStats struct {

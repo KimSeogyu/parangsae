@@ -2,6 +2,7 @@ package instrument
 
 import (
 	"errors"
+	"sort"
 	"time"
 
 	"parangsae/internal/fixed"
@@ -18,7 +19,9 @@ const (
 
 var (
 	ErrMissingCosts  = errors.New("instrument: explicit cost schedule required")
-	ErrInvalidCost   = errors.New("instrument: negative cost parameter")
+	ErrInvalidCost   = errors.New("instrument: invalid or negative cost parameter")
+	ErrZeroFriction  = errors.New("instrument: cost schedule must have positive fee or slippage bps")
+	ErrInvalidMarket = errors.New("instrument: invalid market")
 	ErrInvalidSymbol = errors.New("instrument: empty symbol")
 )
 
@@ -98,16 +101,14 @@ func KRXPriceLimitBps(date timeline.Date) fixed.Bps {
 }
 
 func KRXSellTaxBps(market Market, date timeline.Date) fixed.Bps {
-	y := date.Year()
-	switch {
-	case y <= 2018:
+	if market == MarketUS {
+		return fixed.NewBps(0)
+	}
+	if date.Before(timeline.MakeDate(2019, time.June, 3)) {
 		return fixed.NewBps(30)
-	case y == 2019:
-		if date.Before(timeline.MakeDate(2019, time.June, 3)) {
-			return fixed.NewBps(30)
-		}
-		return fixed.NewBps(25)
-	case y == 2020:
+	}
+	switch y := date.Year(); {
+	case y <= 2020:
 		return fixed.NewBps(25)
 	case y == 2021 || y == 2022:
 		return fixed.NewBps(23)
@@ -115,8 +116,10 @@ func KRXSellTaxBps(market Market, date timeline.Date) fixed.Bps {
 		return fixed.NewBps(20)
 	case y == 2024:
 		return fixed.NewBps(18)
-	default:
+	case y == 2025:
 		return fixed.NewBps(15)
+	default:
+		return fixed.NewBps(20)
 	}
 }
 
@@ -133,31 +136,71 @@ func (c CostSchedule) Validate() error {
 	if !c.Explicit {
 		return ErrMissingCosts
 	}
+	switch c.Market {
+	case MarketKRXKOSPI, MarketKRXKOSDAQ, MarketUS:
+	default:
+		return ErrInvalidMarket
+	}
 	if c.BuyFeeBps.Int64() < 0 || c.SellFeeBps.Int64() < 0 || c.SlippageBps.Int64() < 0 {
 		return ErrInvalidCost
 	}
-	if c.SellTaxOverride != nil && c.SellTaxOverride.Int64() < 0 {
-		return ErrInvalidCost
+	if c.SellTaxOverride != nil {
+		if c.SellTaxOverride.Int64() < 0 {
+			return ErrInvalidCost
+		}
+		if (c.Market == MarketKRXKOSPI || c.Market == MarketKRXKOSDAQ) && c.SellTaxOverride.Int64() <= 0 {
+			return ErrInvalidCost
+		}
+	}
+	if c.BuyFeeBps.Int64() == 0 && c.SellFeeBps.Int64() == 0 && c.SlippageBps.Int64() == 0 {
+		return ErrZeroFriction
 	}
 	return nil
 }
 
-func (c CostSchedule) SellTaxBpsOn(date timeline.Date) fixed.Bps {
+func (c CostSchedule) SellTaxBpsForMarket(market Market, date timeline.Date) fixed.Bps {
 	if c.SellTaxOverride != nil {
 		return *c.SellTaxOverride
 	}
-	if c.Market == MarketUS {
+	eff := market
+	if eff == 0 {
+		eff = c.Market
+	}
+	if eff == MarketUS {
 		return fixed.NewBps(0)
 	}
-	return KRXSellTaxBps(c.Market, date)
+	return KRXSellTaxBps(eff, date)
 }
 
-func (c CostSchedule) Scaled(multiplier int64) CostSchedule {
+func (c CostSchedule) Scaled(multiplier int64) (CostSchedule, error) {
+	if multiplier <= 0 {
+		return CostSchedule{}, ErrInvalidCost
+	}
+	buy, err := fixed.CheckedMul(c.BuyFeeBps.Int64(), multiplier)
+	if err != nil {
+		return CostSchedule{}, err
+	}
+	sell, err := fixed.CheckedMul(c.SellFeeBps.Int64(), multiplier)
+	if err != nil {
+		return CostSchedule{}, err
+	}
+	slip, err := fixed.CheckedMul(c.SlippageBps.Int64(), multiplier)
+	if err != nil {
+		return CostSchedule{}, err
+	}
 	out := c
-	out.BuyFeeBps = fixed.NewBps(c.BuyFeeBps.Int64() * multiplier)
-	out.SellFeeBps = fixed.NewBps(c.SellFeeBps.Int64() * multiplier)
-	out.SlippageBps = fixed.NewBps(c.SlippageBps.Int64() * multiplier)
-	return out
+	out.BuyFeeBps = fixed.NewBps(buy)
+	out.SellFeeBps = fixed.NewBps(sell)
+	out.SlippageBps = fixed.NewBps(slip)
+	if c.SellTaxOverride != nil {
+		tax, err := fixed.CheckedMul(c.SellTaxOverride.Int64(), multiplier)
+		if err != nil {
+			return CostSchedule{}, err
+		}
+		scaledTax := fixed.NewBps(tax)
+		out.SellTaxOverride = &scaledTax
+	}
+	return out, nil
 }
 
 func DefaultKRXSchedule(market Market) CostSchedule {
@@ -170,29 +213,274 @@ func DefaultKRXSchedule(market Market) CostSchedule {
 	}
 }
 
+type krxSubRule uint8
+
+const (
+	krxSubNone krxSubRule = iota
+	krxSubSunOrOverlap
+	krxSubSatSunOrOverlap
+)
+
+type krxLunarAnchors struct {
+	year         int
+	seollalMonth time.Month
+	seollalDay   int
+	buddhaMonth  time.Month
+	buddhaDay    int
+	chuseokMonth time.Month
+	chuseokDay   int
+}
+
+var krxLunarTable2015To2030 = [16]krxLunarAnchors{
+	{2015, time.February, 19, time.May, 25, time.September, 27},
+	{2016, time.February, 8, time.May, 14, time.September, 15},
+	{2017, time.January, 28, time.May, 3, time.October, 4},
+	{2018, time.February, 16, time.May, 22, time.September, 24},
+	{2019, time.February, 5, time.May, 12, time.September, 13},
+	{2020, time.January, 25, time.April, 30, time.October, 1},
+	{2021, time.February, 12, time.May, 19, time.September, 21},
+	{2022, time.February, 1, time.May, 8, time.September, 10},
+	{2023, time.January, 22, time.May, 27, time.September, 29},
+	{2024, time.February, 10, time.May, 15, time.September, 17},
+	{2025, time.January, 29, time.May, 5, time.October, 6},
+	{2026, time.February, 17, time.May, 24, time.September, 25},
+	{2027, time.February, 7, time.May, 13, time.September, 15},
+	{2028, time.January, 27, time.May, 2, time.October, 3},
+	{2029, time.February, 13, time.May, 20, time.September, 22},
+	{2030, time.February, 3, time.May, 9, time.September, 12},
+}
+
+var krxSpecialClosures2015To2030 = [19]int{
+	20150814,
+	20160413,
+	20160506,
+	20170509,
+	20171002,
+	20180613,
+	20200415,
+	20200817,
+	20220309,
+	20220601,
+	20231002,
+	20240410,
+	20241001,
+	20250127,
+	20250603,
+	20260603,
+	20280412,
+	20300327,
+	20300612,
+}
+
+var krxClosures2015To2030 = buildKRXClosures2015To2030()
+
+func buildKRXClosures2015To2030() map[int]bool {
+	closures := make(map[int]bool, 2048)
+	for _, anchor := range krxLunarTable2015To2030 {
+		y := anchor.year
+		for cur := timeline.MakeDate(y, time.January, 1); cur.Year() == y; cur = cur.AddDays(1) {
+			wd := cur.Weekday()
+			if wd == time.Saturday || wd == time.Sunday {
+				closures[cur.Int()] = true
+			}
+		}
+
+		byDate := make(map[int][]krxSubRule, 24)
+		addHoliday := func(d timeline.Date, rule krxSubRule) {
+			k := d.Int()
+			byDate[k] = append(byDate[k], rule)
+		}
+
+		addHoliday(timeline.MakeDate(y, time.January, 1), krxSubNone)
+		samilRule := krxSubNone
+		if y >= 2022 {
+			samilRule = krxSubSatSunOrOverlap
+		}
+		addHoliday(timeline.MakeDate(y, time.March, 1), samilRule)
+		addHoliday(timeline.MakeDate(y, time.May, 5), krxSubSatSunOrOverlap)
+		addHoliday(timeline.MakeDate(y, time.June, 6), krxSubNone)
+
+		post2021AugRule := krxSubNone
+		if y >= 2021 {
+			post2021AugRule = krxSubSatSunOrOverlap
+		}
+		addHoliday(timeline.MakeDate(y, time.August, 15), post2021AugRule)
+		addHoliday(timeline.MakeDate(y, time.October, 3), post2021AugRule)
+		addHoliday(timeline.MakeDate(y, time.October, 9), post2021AugRule)
+
+		post2023MayRule := krxSubNone
+		if y >= 2023 {
+			post2023MayRule = krxSubSatSunOrOverlap
+		}
+		addHoliday(timeline.MakeDate(y, time.December, 25), post2023MayRule)
+
+		seollal := timeline.MakeDate(y, anchor.seollalMonth, anchor.seollalDay)
+		addHoliday(seollal.AddDays(-1), krxSubSunOrOverlap)
+		addHoliday(seollal, krxSubSunOrOverlap)
+		addHoliday(seollal.AddDays(1), krxSubSunOrOverlap)
+
+		buddha := timeline.MakeDate(y, anchor.buddhaMonth, anchor.buddhaDay)
+		addHoliday(buddha, post2023MayRule)
+
+		chuseok := timeline.MakeDate(y, anchor.chuseokMonth, anchor.chuseokDay)
+		addHoliday(chuseok.AddDays(-1), krxSubSunOrOverlap)
+		addHoliday(chuseok, krxSubSunOrOverlap)
+		addHoliday(chuseok.AddDays(1), krxSubSunOrOverlap)
+
+		for _, sp := range krxSpecialClosures2015To2030 {
+			if sp/10000 == y {
+				sm := time.Month((sp / 100) % 100)
+				sd := sp % 100
+				addHoliday(timeline.MakeDate(y, sm, sd), krxSubNone)
+			}
+		}
+
+		keys := make([]int, 0, len(byDate))
+		yearPublicHoliday := make(map[int]bool, len(byDate)+8)
+		for k := range byDate {
+			keys = append(keys, k)
+			yearPublicHoliday[k] = true
+			closures[k] = true
+		}
+		sort.Ints(keys)
+
+		var pendingSubs []timeline.Date
+		for _, k := range keys {
+			rules := byDate[k]
+			d := timeline.MakeDate(k/10000, time.Month((k/100)%100), k%100)
+			wd := d.Weekday()
+			subCount := 0
+			switch wd {
+			case time.Sunday:
+				for _, r := range rules {
+					if r != krxSubNone {
+						subCount++
+					}
+				}
+			case time.Saturday:
+				for _, r := range rules {
+					if r == krxSubSatSunOrOverlap || (len(rules) > 1 && r == krxSubSunOrOverlap) {
+						subCount++
+					}
+				}
+			default:
+				if len(rules) > 1 {
+					elig := 0
+					for _, r := range rules {
+						if r != krxSubNone {
+							elig++
+						}
+					}
+					subCount = min(len(rules)-1, elig)
+				}
+			}
+			for i := 0; i < subCount; i++ {
+				pendingSubs = append(pendingSubs, d)
+			}
+		}
+
+		for _, d := range pendingSubs {
+			cur := d.AddDays(1)
+			for cur.Weekday() == time.Saturday || cur.Weekday() == time.Sunday || yearPublicHoliday[cur.Int()] {
+				cur = cur.AddDays(1)
+			}
+			yearPublicHoliday[cur.Int()] = true
+			closures[cur.Int()] = true
+		}
+
+		closures[timeline.MakeDate(y, time.May, 1).Int()] = true
+
+		ye := timeline.MakeDate(y, time.December, 31)
+		for closures[ye.Int()] {
+			ye = ye.AddDays(-1)
+		}
+		closures[ye.Int()] = true
+	}
+	return closures
+}
+
 func IsKRXTradingDay(d timeline.Date) bool {
+	if d.IsZero() {
+		return false
+	}
+	y := d.Year()
+	if y >= 2015 && y <= 2030 {
+		return !krxClosures2015To2030[d.Int()]
+	}
+	return isKRXTradingDayFallback(d)
+}
+
+func isKRXTradingDayFallback(d timeline.Date) bool {
 	wd := d.Weekday()
 	if wd == time.Saturday || wd == time.Sunday {
 		return false
 	}
+	y := d.Year()
 	m := d.Month()
 	day := d.Day()
-	if (m == time.January && day == 1) ||
-		(m == time.March && day == 1) ||
-		(m == time.May && day == 1) ||
-		(m == time.May && day == 5) ||
-		(m == time.June && day == 6) ||
-		(m == time.August && day == 15) ||
-		(m == time.October && day == 3) ||
-		(m == time.October && day == 9) ||
-		(m == time.December && day == 25) ||
-		(m == time.December && day == 31) {
-		return false
+	switch m {
+	case time.January:
+		if day == 1 {
+			return false
+		}
+	case time.March:
+		if day == 1 {
+			return false
+		}
+		if y >= 2022 && wd == time.Monday && (day == 2 || day == 3) {
+			return false
+		}
+	case time.May:
+		if day == 1 || day == 5 {
+			return false
+		}
+		if y >= 2014 && wd == time.Monday && (day == 6 || day == 7) {
+			return false
+		}
+	case time.June:
+		if day == 6 {
+			return false
+		}
+	case time.August:
+		if day == 15 {
+			return false
+		}
+		if y >= 2021 && wd == time.Monday && (day == 16 || day == 17) {
+			return false
+		}
+	case time.October:
+		if day == 3 {
+			return false
+		}
+		if y >= 2021 && wd == time.Monday && (day == 4 || day == 5) {
+			return false
+		}
+		if y <= 1990 || y >= 2013 {
+			if day == 9 {
+				return false
+			}
+			if y >= 2021 && wd == time.Monday && (day == 10 || day == 11) {
+				return false
+			}
+		}
+	case time.December:
+		if day == 25 {
+			return false
+		}
+		if y >= 2023 && wd == time.Monday && (day == 26 || day == 27) {
+			return false
+		}
+		if day == 31 || ((day == 29 || day == 30) && wd == time.Friday) {
+			return false
+		}
 	}
 	return true
 }
 
 func AddKRXTradingDays(d timeline.Date, n int) timeline.Date {
+	if d.IsZero() {
+		return timeline.Date{}
+	}
 	cur := d
 	step := 1
 	rem := n
@@ -209,22 +497,122 @@ func AddKRXTradingDays(d timeline.Date, n int) timeline.Date {
 	return cur
 }
 
+func PrevOrSameKRXTradingDay(d timeline.Date) timeline.Date {
+	if d.IsZero() {
+		return timeline.Date{}
+	}
+	cur := d
+	for !IsKRXTradingDay(cur) {
+		cur = cur.AddDays(-1)
+	}
+	return cur
+}
+
+func NextOrSameKRXTradingDay(d timeline.Date) timeline.Date {
+	if d.IsZero() {
+		return timeline.Date{}
+	}
+	cur := d
+	for !IsKRXTradingDay(cur) {
+		cur = cur.AddDays(1)
+	}
+	return cur
+}
+
+func KRXExRightsDate(recordDate timeline.Date) timeline.Date {
+	if recordDate.IsZero() {
+		return timeline.Date{}
+	}
+	return AddKRXTradingDays(PrevOrSameKRXTradingDay(recordDate), -1)
+}
+
+func easterSundayDate(year int) timeline.Date {
+	a := year % 19
+	b := year / 100
+	c := year % 100
+	d := b / 4
+	e := b % 4
+	f := (b + 8) / 25
+	g := (b - f + 1) / 3
+	h := (19*a + b - d - g + 15) % 30
+	i := c / 4
+	k := c % 4
+	l := (32 + 2*e + 2*i - h - k) % 7
+	m := (a + 11*h + 22*l) / 451
+	month := (h + l - 7*m + 114) / 31
+	day := ((h + l - 7*m + 114) % 31) + 1
+	return timeline.MakeDate(year, time.Month(month), day)
+}
+
+func isObservedFixedWeekday(day int, wd time.Weekday, targetDay int) bool {
+	return day == targetDay ||
+		(day == targetDay-1 && wd == time.Friday) ||
+		(day == targetDay+1 && wd == time.Monday)
+}
+
 func IsNYSETradingDay(d timeline.Date) bool {
+	if d.IsZero() {
+		return false
+	}
 	wd := d.Weekday()
 	if wd == time.Saturday || wd == time.Sunday {
 		return false
 	}
+	switch d.Int() {
+	case 20121029, 20121030, 20181205, 20250109:
+		return false
+	}
+	y := d.Year()
 	m := d.Month()
 	day := d.Day()
-	if (m == time.January && day == 1) ||
-		(m == time.July && day == 4) ||
-		(m == time.December && day == 25) {
-		return false
+	switch m {
+	case time.January:
+		if day == 1 || (day == 2 && wd == time.Monday) {
+			return false
+		}
+		if y >= 1998 && wd == time.Monday && day >= 15 && day <= 21 {
+			return false
+		}
+	case time.February:
+		if wd == time.Monday && day >= 15 && day <= 21 {
+			return false
+		}
+	case time.March, time.April:
+		if d == easterSundayDate(y).AddDays(-2) {
+			return false
+		}
+	case time.May:
+		if wd == time.Monday && day >= 25 && day <= 31 {
+			return false
+		}
+	case time.June:
+		if y >= 2022 && isObservedFixedWeekday(day, wd, 19) {
+			return false
+		}
+	case time.July:
+		if isObservedFixedWeekday(day, wd, 4) {
+			return false
+		}
+	case time.September:
+		if wd == time.Monday && day >= 1 && day <= 7 {
+			return false
+		}
+	case time.November:
+		if wd == time.Thursday && day >= 22 && day <= 28 {
+			return false
+		}
+	case time.December:
+		if isObservedFixedWeekday(day, wd, 25) {
+			return false
+		}
 	}
 	return true
 }
 
 func AddNYSETradingDays(d timeline.Date, n int) timeline.Date {
+	if d.IsZero() {
+		return timeline.Date{}
+	}
 	cur := d
 	step := 1
 	rem := n

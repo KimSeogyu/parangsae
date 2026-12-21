@@ -1,8 +1,13 @@
 package eval
 
 import (
+	"errors"
 	"math"
 	"testing"
+	"time"
+
+	"parangsae/internal/fixed"
+	"parangsae/internal/timeline"
 )
 
 func TestEvalCoreStatisticsParity(t *testing.T) {
@@ -32,8 +37,222 @@ func TestEvalCoreStatisticsParity(t *testing.T) {
 	if dsr200 >= dsr1 {
 		t.Fatalf("expected higher M penalty: dsr200=%v dsr1=%v", dsr200, dsr1)
 	}
-	q := BHFDR([]float64{0.01, 0.04, 0.20})
+	q, err := BHFDR([]float64{0.01, 0.04, 0.20})
+	if err != nil {
+		t.Fatalf("unexpected BHFDR error: %v", err)
+	}
 	if math.Abs(q[0]-0.03) > 1e-12 || math.Abs(q[1]-0.06) > 1e-12 {
 		t.Fatalf("unexpected BH-FDR q-values: %+v", q)
+	}
+}
+
+func TestCompensatedMeanAndScaleRelativeDispersionGuard(t *testing.T) {
+	c3 := []float64{0.1, 0.1, 0.1}
+	if Mean(c3) != 0.1 {
+		t.Fatalf("Mean([0.1,0.1,0.1]) = %.17g, want exact 0.1", Mean(c3))
+	}
+	c6 := []float64{0.1, 0.1, 0.1, 0.1, 0.1, 0.1}
+	cLarge := make([]float64, 100_000)
+	for i := range cLarge {
+		cLarge[i] = 0.1
+	}
+	scaledNoise := []float64{1e9, 1e9 + 1e-7, 1e9 - 1e-7, 1e9}
+
+	for idx, xs := range [][]float64{c3, c6, cLarge, scaledNoise} {
+		if sd := SampleStd(xs); sd != 0 {
+			t.Fatalf("case %d: SampleStd = %g, want 0", idx, sd)
+		}
+		sk, ku := SkewKurt(xs)
+		if sk != 0 || ku != 3.0 {
+			t.Fatalf("case %d: SkewKurt = (%g, %g), want (0, 3)", idx, sk, ku)
+		}
+		if sr := AnnualizedSharpe(xs, 252); sr != 0 {
+			t.Fatalf("case %d: AnnualizedSharpe = %g, want 0", idx, sr)
+		}
+		if dsr := DSR(xs, 10, 0); dsr != 0 {
+			t.Fatalf("case %d: DSR = %g, want 0", idx, dsr)
+		}
+	}
+}
+
+func TestIdleCashZeroTradeYieldsZeroExcessSharpeAndDSR(t *testing.T) {
+	rate := fixed.NewBps(350)
+	sessionDates := []timeline.Date{
+		timeline.MakeDate(2024, time.September, 9),
+		timeline.MakeDate(2024, time.September, 10),
+		timeline.MakeDate(2024, time.September, 11),
+		timeline.MakeDate(2024, time.September, 12),
+		timeline.MakeDate(2024, time.September, 13),
+		timeline.MakeDate(2024, time.September, 19),
+		timeline.MakeDate(2024, time.September, 20),
+		timeline.MakeDate(2024, time.September, 23),
+		timeline.MakeDate(2024, time.September, 24),
+		timeline.MakeDate(2024, time.September, 25),
+		timeline.MakeDate(2024, time.September, 26),
+		timeline.MakeDate(2024, time.September, 27),
+		timeline.MakeDate(2024, time.September, 30),
+		timeline.MakeDate(2024, time.October, 2),
+		timeline.MakeDate(2024, time.October, 4),
+	}
+
+	cashTicks := int64(100_000_000) * fixed.Scale
+	var dates []timeline.Date
+	var eqTicks []int64
+	for i, d := range sessionDates {
+		if i > 0 {
+			days := d.DaysSince(sessionDates[i-1])
+			inc, err := fixed.MulDivFloor(cashTicks, rate.Int64()*days, fixed.BpsDenom*365)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dates = append(dates, d)
+			eqTicks = append(eqTicks, cashTicks)
+			cashTicks += inc
+		}
+		dates = append(dates, d)
+		eqTicks = append(eqTicks, cashTicks)
+	}
+
+	excess, ppy := DailyExcessReturns(dates, eqTicks, rate)
+	if len(excess) != len(sessionDates)-1 {
+		t.Fatalf("expected %d collapsed EOD excess intervals, got %d", len(sessionDates)-1, len(excess))
+	}
+	if ppy <= 150 || ppy >= 300 {
+		t.Fatalf("unexpected periodsPerYear=%v", ppy)
+	}
+	if sr := AnnualizedSharpe(excess, ppy); sr != 0 {
+		t.Fatalf("0-trade idle cash AnnualizedSharpe = %v, want 0", sr)
+	}
+	if dsr := DSR(excess, 1, 0); dsr != 0 {
+		t.Fatalf("0-trade idle cash DSR(M=1) = %v, want 0", dsr)
+	}
+	if dsr := DSR(excess, 100, 0); dsr != 0 {
+		t.Fatalf("0-trade idle cash DSR(M=100) = %v, want 0", dsr)
+	}
+
+	var weeklyDates []timeline.Date
+	var weeklyEq []int64
+	base := timeline.MakeDate(2024, time.January, 5)
+	for k := 0; k <= 10; k++ {
+		weeklyDates = append(weeklyDates, base.AddDays(7*k))
+		weeklyEq = append(weeklyEq, int64(10_000_000+k*100_000)*fixed.Scale)
+	}
+	_, weeklyPPY := DailyExcessReturns(weeklyDates, weeklyEq, fixed.NewBps(0))
+	if math.Abs(weeklyPPY-(365.25/7.0)) > 1e-9 {
+		t.Fatalf("weekly periodsPerYear = %v, want %v", weeklyPPY, 365.25/7.0)
+	}
+
+	var monthlyDates []timeline.Date
+	var monthlyEq []int64
+	mStart := timeline.MakeDate(2023, time.January, 1)
+	for k := 0; k <= 12; k++ {
+		d := timeline.MakeDate(2023+(k/12), time.Month((k%12)+1), 1)
+		_ = mStart
+		monthlyDates = append(monthlyDates, d)
+		monthlyEq = append(monthlyEq, int64(10_000_000+k*200_000)*fixed.Scale)
+	}
+	_, monthlyPPY := DailyExcessReturns(monthlyDates, monthlyEq, fixed.NewBps(0))
+	if math.Abs(monthlyPPY-(365.25*12.0/365.0)) > 1e-9 {
+		t.Fatalf("monthly periodsPerYear = %v, want %v", monthlyPPY, 365.25*12.0/365.0)
+	}
+}
+
+func TestExcessReturnsValidation(t *testing.T) {
+	ex, err := ExcessReturns([]float64{0.05, -0.01}, []float64{0.01, 0.005})
+	if err != nil {
+		t.Fatalf("ExcessReturns error: %v", err)
+	}
+	if len(ex) != 2 || math.Abs(ex[0]-0.04) > 1e-12 || math.Abs(ex[1]+0.015) > 1e-12 {
+		t.Fatalf("unexpected excess returns: %+v", ex)
+	}
+	if _, err := ExcessReturns([]float64{0.01}, []float64{0.01, 0.02}); !errors.Is(err, ErrLengthMismatch) {
+		t.Fatalf("expected ErrLengthMismatch, got %v", err)
+	}
+	if _, err := ExcessReturns([]float64{math.NaN()}, []float64{0.01}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for NaN, got %v", err)
+	}
+	if _, err := ExcessReturns([]float64{1e308}, []float64{-1e308}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput on overflow, got %v", err)
+	}
+}
+
+func TestMaxDrawdownAndBHFDRRejectNonFiniteAndTieBreak(t *testing.T) {
+	if dd, err := MaxDrawdown(nil); err != nil || dd != 0 {
+		t.Fatalf("empty MaxDrawdown = (%v, %v), want (0, nil)", dd, err)
+	}
+	if dd, err := MaxDrawdown([]float64{100, 120, 90, 110}); err != nil || math.Abs(dd-0.25) > 1e-12 {
+		t.Fatalf("MaxDrawdown = (%v, %v), want (0.25, nil)", dd, err)
+	}
+	for _, badEq := range [][]float64{
+		{math.NaN(), 100, 90},
+		{100, math.NaN(), 90},
+		{100, math.Inf(1), 90},
+		{100, math.Inf(-1), 90},
+	} {
+		if _, err := MaxDrawdown(badEq); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for MaxDrawdown(%v), got %v", badEq, err)
+		}
+	}
+
+	if q, err := BHFDR(nil); err != nil || q != nil {
+		t.Fatalf("empty BHFDR = (%v, %v), want (nil, nil)", q, err)
+	}
+	for _, badP := range [][]float64{
+		{math.NaN(), 0.05},
+		{-0.01, 0.05},
+		{0.05, 1.01},
+		{0.05, math.Inf(1)},
+		{math.Inf(-1), 0.05},
+	} {
+		if _, err := BHFDR(badP); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for BHFDR(%v), got %v", badP, err)
+		}
+	}
+
+	in := []float64{0.02, 0.02, 0.02, 0.50}
+	q, err := BHFDR(in)
+	if err != nil {
+		t.Fatalf("unexpected BHFDR tie error: %v", err)
+	}
+	want0 := 0.02 * 4.0 / 3.0
+	for i := 0; i < 3; i++ {
+		if math.Abs(q[i]-want0) > 1e-12 {
+			t.Fatalf("q[%d] = %v, want %v", i, q[i], want0)
+		}
+	}
+	if math.Abs(q[3]-0.50) > 1e-12 {
+		t.Fatalf("q[3] = %v, want 0.50", q[3])
+	}
+}
+
+func TestNoFunctionEverReturnsNaNOrInf(t *testing.T) {
+	checkFinite := func(name string, v float64) {
+		t.Helper()
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			t.Fatalf("%s returned non-finite %v", name, v)
+		}
+	}
+	badSlices := [][]float64{
+		{math.NaN(), 0.01, 0.02, 0.03},
+		{math.Inf(1), 0.01, 0.02, 0.03},
+		{math.Inf(-1), 0.01, 0.02, 0.03},
+		{1e308, -1e308, 1e308, -1e308},
+	}
+	for _, xs := range badSlices {
+		checkFinite("Mean", Mean(xs))
+		checkFinite("SampleStd", SampleStd(xs))
+		sk, ku := SkewKurt(xs)
+		checkFinite("Skew", sk)
+		checkFinite("Kurt", ku)
+		checkFinite("AnnualizedSharpe", AnnualizedSharpe(xs, 252))
+		checkFinite("AnnualizedSharpe(NaN ppy)", AnnualizedSharpe([]float64{0.01, 0.02}, math.NaN()))
+		checkFinite("HHI", HHI(xs))
+		checkFinite("DSR", DSR(xs, 10, 0.05))
+		checkFinite("DSR(NaN srVar)", DSR([]float64{0.01, -0.02, 0.03, 0.01}, 10, math.NaN()))
+	}
+	for _, z := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 1e308, -1e308} {
+		checkFinite("NormCDF", NormCDF(z))
+		checkFinite("NormInvCDF", NormInvCDF(z))
+		checkFinite("PSR", PSR(z, 0, 0, 3.0, 100))
 	}
 }

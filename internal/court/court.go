@@ -76,7 +76,7 @@ func Judge(req TrialRequest) (Verdict, error) {
 	v.NetExcessTicks = netExcess
 	v.RiskFreeEndTicks = rfEnd
 	v.FinalEquityTicks = finalEq
-	v.Appendix = buildAppendix(baseRes, req.CumulativeTrialsM)
+	v.Appendix = buildAppendix(*baseRes, devCfg.IdleCashRateBps, req.CumulativeTrialsM)
 
 	if p1.Passed && p2.Passed && p3.Passed && p4.Passed {
 		v.Status = StatusProvenValid
@@ -255,8 +255,14 @@ func judgeRealEdgeAndFragility(stream *timeline.Stream, factory func() engine.St
 		return prop, netExcess, rfEnd, finalEq
 	}
 
+	scaledCosts, err := cfg.Costs.Scaled(2)
+	if err != nil {
+		prop.Summary = "invalid 2x friction schedule"
+		prop.Counterexample = fmt.Sprintf("2x cost scale error: %v", err)
+		return prop, netExcess, rfEnd, finalEq
+	}
 	costCfg := cfg
-	costCfg.Costs = cfg.Costs.Scaled(2)
+	costCfg.Costs = scaledCosts
 	costRes, err := engine.Run(stream, factory(), costCfg)
 	if err != nil {
 		prop.Counterexample = fmt.Sprintf("2x cost run error: %v", err)
@@ -351,7 +357,7 @@ func judgeUnseenProof(req TrialRequest) Proposition {
 	return prop
 }
 
-func buildAppendix(res *engine.RunResult, m int) eval.AppendixStats {
+func buildAppendix(res engine.RunResult, idleRateBps fixed.Bps, trialsM int) eval.AppendixStats {
 	st := eval.AppendixStats{
 		TotalTrades:   len(res.TradePnLs),
 		RejectedCount: len(res.RejectedOrders),
@@ -367,20 +373,22 @@ func buildAppendix(res *engine.RunResult, m int) eval.AppendixStats {
 		st.WinRate = float64(st.WinningTrades) / float64(st.TotalTrades)
 	}
 	st.PnLHHI = eval.HHI(posPnLs)
-	eq := make([]float64, len(res.EquityCurve))
+	n := len(res.EquityCurve)
+	eq := make([]float64, n)
+	dates := make([]timeline.Date, n)
+	equityTicks := make([]int64, n)
 	for i, pt := range res.EquityCurve {
+		dates[i] = pt.Date
+		equityTicks[i] = pt.Equity.Ticks()
 		eq[i] = float64(pt.Equity.Ticks()) / float64(fixed.Scale)
 	}
-	st.MaxDrawdown = eval.MaxDrawdown(eq)
-	if len(eq) >= 2 {
-		rets := make([]float64, 0, len(eq)-1)
-		for i := 1; i < len(eq); i++ {
-			if eq[i-1] > 0 {
-				rets = append(rets, (eq[i]-eq[i-1])/eq[i-1])
-			}
-		}
-		st.AnnualSharpe = eval.AnnualizedSharpe(rets, 252)
-		st.DSR = eval.DSR(rets, max(1, m), 0)
+	if mdd, err := eval.MaxDrawdown(eq); err == nil {
+		st.MaxDrawdown = mdd
+	}
+	excess, periodsPerYear := eval.DailyExcessReturns(dates, equityTicks, idleRateBps)
+	if len(excess) >= 2 && periodsPerYear > 0 {
+		st.AnnualSharpe = eval.AnnualizedSharpe(excess, periodsPerYear)
+		st.DSR = eval.DSR(excess, max(1, trialsM), 0)
 	}
 	return st
 }
