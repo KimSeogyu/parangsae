@@ -227,6 +227,40 @@ func TestValidateRceptNoBlocksPathTraversalAndCachesValidZip(t *testing.T) {
 	}
 }
 
+func TestFetchDocumentZipCachedStatus014ReturnsErrDocumentNotFound(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if r.URL.Query().Get("rcept_no") == "20240926000514" {
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><result><status>014</status><message>파일이 존재하지 않습니다.</message></result>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><result><status>020</status><message>요청 제한을 초과하였습니다.</message></result>`))
+	}))
+	defer srv.Close()
+
+	cacheDir := filepath.Join(t.TempDir(), "docs")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := New("SECRET_014_KEY", srv.URL)
+
+	gotPath, err := c.FetchDocumentZipCached(context.Background(), "20240926000514", cacheDir)
+	if !errors.Is(err, ErrDocumentNotFound) {
+		t.Fatalf("expected ErrDocumentNotFound for status 014, got %v", err)
+	}
+	if gotPath != "" || !strings.Contains(err.Error(), "20240926000514") || strings.Contains(err.Error(), "SECRET_014_KEY") {
+		t.Fatalf("unexpected status 014 return: path=%q err=%v", gotPath, err)
+	}
+	if _, statErr := os.Stat(filepath.Join(cacheDir, "20240926000514.zip")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("status 014 XML response must not be cached as .zip, statErr=%v", statErr)
+	}
+
+	_, otherErr := c.FetchDocumentZipCached(context.Background(), "20240926000520", cacheDir)
+	if otherErr == nil || errors.Is(otherErr, ErrDocumentNotFound) {
+		t.Fatalf("expected non-014 invalid zip error without ErrDocumentNotFound, got %v", otherErr)
+	}
+}
+
 func patchZipUncompressedSize32(raw []byte, fakeSize uint32) []byte {
 	out := append([]byte(nil), raw...)
 	var fake [4]byte

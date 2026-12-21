@@ -73,9 +73,16 @@ var (
 
 	reTargetPct         = regexp.MustCompile(`발\s*행\s*주\s*식\s*총\s*수\s*(?:의|대\s*비)\s*(?:\(\s*주\s*[0-9]*\s*\)\s*)?([0-9]+(?:\.[0-9]+)?)\s*%`)
 	rePeriodAnchor      = regexp.MustCompile(`(?:공\s*개\s*매\s*수\s*기\s*간|매\s*수\s*기\s*간)`)
-	reAnchoredDateRange = regexp.MustCompile(`^(?:[^0-9]|\(\s*주\s*[0-9]*\s*\)|\[\s*주\s*[0-9]*\s*\]){0,40}?` + ymdCapturePat + `(?:\s*\([^)]{0,24}\)|\s*(?:오전|오후)?\s*[0-9]{1,2}\s*시(?:\s*[0-9]{1,2}\s*분)?|\s*[0-9]{1,2}:[0-9]{2})*\s*(?:[-~∼～]|부터|(?:[-~∼～]\s*)?종\s*료\s*일\s*[:|]?)\s*` + ymdCapturePat)
+	reAnchoredDateRange = regexp.MustCompile(`^(?:[^0-9]|\(\s*주\s*[0-9]*\s*\)|\[\s*주\s*[0-9]*\s*\]){0,40}?` + ymdCapturePat + `(?:\s*\([^)]{0,24}\)|\s*(?:오전|오후)?\s*[0-9]{1,2}\s*시(?:\s*[0-9]{1,2}\s*분)?|\s*[0-9]{1,2}:[0-9]{2})*\s*(?:[-~∼～]|부터\s*[-~∼～]?|(?:[-~∼～]\s*)?종\s*료\s*일\s*[:|]?)\s*` + ymdCapturePat)
 	reSettleAnchor      = regexp.MustCompile(`(?:결\s*제\s*예\s*정\s*일|결\s*제\s*일)`)
 	reSettleDateTail    = regexp.MustCompile(`^(?:[^0-9]|\(\s*주\s*[0-9]*\s*\)|\[\s*주\s*[0-9]*\s*\]){0,24}?` + ymdCapturePat)
+
+	rePriceOrSwapHeading   = regexp.MustCompile(`(?:공\s*개\s*)?매\s*수\s*가\s*격\s*또\s*는\s*교\s*환\s*비\s*율`)
+	rePayCellAnchor        = regexp.MustCompile(`(?:지\s*급\s*방\s*법|결\s*제\s*수\s*단)`)
+	reTenderProceedsAnchor = regexp.MustCompile(`공\s*개\s*매\s*수\s*대\s*금`)
+	reTenderCondAnchor     = regexp.MustCompile(`공\s*개\s*매\s*수\s*조\s*건`)
+	reSwapRatioAnchor      = regexp.MustCompile(`교\s*환\s*비\s*율`)
+	reSwapRatioSkipTail    = regexp.MustCompile(`^\s*(?:의\s*)?산\s*정`)
 
 	rePrefKeyword     = regexp.MustCompile(`우\s*선\s*주(?:식)?|종\s*류\s*주\s*식`)
 	reCommonPosShares = regexp.MustCompile(`보\s*통\s*주(?:식)?(?:[\s:|]|\(\s*주\s*[0-9]*\s*\)|\[\s*주\s*[0-9]*\s*\])*([1-9][0-9,]*)\s*주?`)
@@ -90,6 +97,9 @@ type Parser struct{}
 func (Parser) Family() event.Family { return event.FamilyTender }
 
 func (Parser) Matches(reportName string) bool {
+	if strings.Contains(reportName, "[첨부정정]") {
+		return false
+	}
 	return strings.Contains(reportName, "공개매수신고서") ||
 		strings.Contains(reportName, "공개매수정정신고서") ||
 		strings.Contains(reportName, "공개매수결과보고서") ||
@@ -142,8 +152,7 @@ func ParseOfferDoc(rceptNo, rceptDt, stockCode, corpName, reportName, plainText 
 		IsAmendment: isTenderAmendment(reportName),
 		Condition:   ConditionUnknown,
 	}
-	doc.IsShareSwap = strings.Contains(plainText, "현물출자") || strings.Contains(plainText, "유상증자 신주") || strings.Contains(plainText, "교환비율")
-	doc.IsCash = !doc.IsShareSwap && (strings.Contains(plainText, "현금") || strings.Contains(plainText, "원"))
+	doc.IsCash, doc.IsShareSwap = detectSettlementMedium(plainText)
 	doc.IsPreferred = detectIsPreferred(reportName, stockCode, plainText)
 	doc.OfferPrice = extractOfferPrice(plainText)
 	doc.TargetShares = extractShareMetric(plainText, reTargetQtyAnchor, []string{"최소", "최소 "}, false)
@@ -192,6 +201,161 @@ func isTenderAmendment(reportName string) bool {
 	return strings.Contains(reportName, "기재정정") ||
 		strings.Contains(reportName, "첨부정정") ||
 		strings.Contains(reportName, "정정신고서")
+}
+
+var (
+	explicitCashCues = []string{
+		"현금 지급",
+		"현금지급",
+		"현금으로 지급",
+		"현금매수",
+	}
+	globalShareSwapCues = []string{
+		"유상증자 신주",
+		"신주를 발행하여",
+		"주식으로 교부",
+		"현물출자 공개매수",
+	}
+	shareIssuanceWindowCues = []string{
+		"신주 발행",
+		"신주발행",
+		"신주를 발행",
+		"유상증자 신주",
+		"주식으로 교부",
+	}
+	allAnchoredShareSwapCues = []string{
+		"현물출자",
+		"신주 발행",
+		"신주발행",
+		"신주를 발행",
+		"유상증자 신주",
+		"주식으로 교부",
+		"주식교환",
+	}
+)
+
+func isNegatedSwapCueAfter(after string) bool {
+	trimmed := strings.TrimLeft(after, " \t:|")
+	for _, neg := range []string{"하지 아니", "하지 않", "해당사항 없음", "해당사항없음", "해당 없음", "해당없음", "없음", "미발행"} {
+		if strings.HasPrefix(trimmed, neg) {
+			return true
+		}
+	}
+	if strings.HasPrefix(trimmed, "-") {
+		rest := trimmed[1:]
+		if rest == "" || rest[0] == ' ' || rest[0] == '\t' || rest[0] == '\n' || rest[0] == '\r' || rest[0] == ',' || rest[0] == ';' || rest[0] == ')' || rest[0] == '|' {
+			return true
+		}
+	}
+	return false
+}
+
+func containsUnnegatedCue(s string, cues []string) bool {
+	for _, cue := range cues {
+		search := s
+		for {
+			idx := strings.Index(search, cue)
+			if idx < 0 {
+				break
+			}
+			after := search[idx+len(cue):]
+			if !isNegatedSwapCueAfter(after) {
+				return true
+			}
+			search = after
+		}
+	}
+	return false
+}
+
+func hasNonFractionalCashCue(s string, cues []string) bool {
+	for _, cue := range cues {
+		offset := 0
+		for {
+			idx := strings.Index(s[offset:], cue)
+			if idx < 0 {
+				break
+			}
+			pos := offset + idx
+			start := pos - 48
+			if start < 0 {
+				start = 0
+			}
+			if !strings.Contains(s[start:pos], "단수주") {
+				return true
+			}
+			offset = pos + len(cue)
+		}
+	}
+	return false
+}
+
+func detectSettlementMedium(plainText string) (isCash, isShareSwap bool) {
+	cleaned := rePriceOrSwapHeading.ReplaceAllString(plainText, " ")
+
+	hasExplicitCash := hasNonFractionalCashCue(cleaned, explicitCashCues)
+	if !hasExplicitCash {
+		for _, loc := range rePayCellAnchor.FindAllStringIndex(cleaned, -1) {
+			win := sliceRunes(cleaned[loc[1]:], 80)
+			if strings.Contains(win, "현금") && !strings.Contains(win, "단수주") {
+				hasExplicitCash = true
+				break
+			}
+		}
+	}
+
+	hasShareIssuance := containsUnnegatedCue(cleaned, globalShareSwapCues)
+	hasAnchoredSwap := hasShareIssuance
+
+	for _, loc := range rePayCellAnchor.FindAllStringIndex(cleaned, -1) {
+		win := sliceRunes(cleaned[loc[1]:], 140)
+		if containsUnnegatedCue(win, shareIssuanceWindowCues) || containsUnnegatedCue(win, []string{"현물출자"}) {
+			hasAnchoredSwap = true
+			hasShareIssuance = true
+		} else if containsUnnegatedCue(win, allAnchoredShareSwapCues) {
+			hasAnchoredSwap = true
+		}
+	}
+	for _, loc := range reTenderProceedsAnchor.FindAllStringIndex(cleaned, -1) {
+		win := sliceRunes(cleaned[loc[1]:], 140)
+		if containsUnnegatedCue(win, shareIssuanceWindowCues) {
+			hasAnchoredSwap = true
+			hasShareIssuance = true
+		} else if containsUnnegatedCue(win, allAnchoredShareSwapCues) {
+			hasAnchoredSwap = true
+		}
+	}
+	for _, loc := range reSwapRatioAnchor.FindAllStringIndex(cleaned, -1) {
+		tail := cleaned[loc[1]:]
+		if reSwapRatioSkipTail.MatchString(tail) {
+			continue
+		}
+		win := sliceRunes(tail, 140)
+		if containsUnnegatedCue(win, shareIssuanceWindowCues) || containsUnnegatedCue(win, []string{"현물출자"}) {
+			hasAnchoredSwap = true
+			hasShareIssuance = true
+		} else if containsUnnegatedCue(win, allAnchoredShareSwapCues) {
+			hasAnchoredSwap = true
+		}
+	}
+	for _, loc := range reTenderCondAnchor.FindAllStringIndex(cleaned, -1) {
+		win := sliceRunes(cleaned[loc[1]:], 220)
+		if containsUnnegatedCue(win, shareIssuanceWindowCues) {
+			hasAnchoredSwap = true
+			hasShareIssuance = true
+		} else if containsUnnegatedCue(win, allAnchoredShareSwapCues) {
+			hasAnchoredSwap = true
+		}
+	}
+
+	cashOnlyOverride := hasExplicitCash && !hasShareIssuance
+	if hasAnchoredSwap && !cashOnlyOverride {
+		return false, true
+	}
+	if hasExplicitCash || strings.Contains(cleaned, "현금") || strings.Contains(cleaned, "원") {
+		return true, false
+	}
+	return false, false
 }
 
 func isResultOrWithdrawalReport(reportName string) bool {
@@ -273,7 +437,9 @@ func classifyCondition(txt string) ConditionKind {
 			strings.Contains(c, "비례배분하지") ||
 			strings.Contains(c, "비례 배분하지") ||
 			strings.Contains(c, "초과하는 경우에도 응모주식수 전부를 매수") ||
+			strings.Contains(c, "초과하는 경우에도 응모한 주식의 전부를 매수") ||
 			strings.Contains(c, "초과하는 경우에도 응모주식 전부를 매수") ||
+			strings.Contains(c, "초과하는 경우에도 응모주식의 전부를 매수") ||
 			strings.Contains(c, "초과하는 경우에도 전부를 매수")
 		if proRataMatch && !proRataNegated {
 			hasProRata = true
@@ -288,9 +454,12 @@ func classifyCondition(txt string) ConditionKind {
 			}
 			if strings.Contains(c, "응모주식수 전부를 매수") ||
 				strings.Contains(c, "응모한 주식 전부를 매수") ||
+				strings.Contains(c, "응모한 주식의 전부를 매수") ||
 				strings.Contains(c, "응모주식 전부를 매수") ||
+				strings.Contains(c, "응모주식의 전부를 매수") ||
 				strings.Contains(c, "응모주식을 전부 매수") ||
 				strings.Contains(c, "전량 매수") ||
+				(strings.Contains(c, "응모율에 관계없이") && strings.Contains(c, "전부를 매수")) ||
 				(strings.Contains(c, "미달") && strings.Contains(c, "전부 매수")) {
 				hasBuyAllPhrase = true
 			}

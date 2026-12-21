@@ -1,6 +1,7 @@
 package opendart
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -30,6 +31,7 @@ var (
 	ErrInvalidCorpCode  = errors.New("opendart: corp_code must be 8 ASCII digits")
 	ErrInvalidKRXSymbol = errors.New("opendart: symbol must be 6 uppercase alphanumeric chars")
 	ErrResponseTooLarge = errors.New("opendart: payload exceeds size limit")
+	ErrDocumentNotFound = errors.New("opendart: document xml not found")
 )
 
 func ValidateRceptNo(rceptNo string) error {
@@ -338,6 +340,9 @@ func (c *Client) FetchDocumentZipCached(ctx context.Context, rceptNo, cacheDir s
 	statusCode, body, err := c.getBounded(ctx, "/api/document.xml", q, MaxZipDownloadBytes)
 	if err != nil {
 		return "", err
+	}
+	if statusCode == http.StatusOK && !IsValidZipBytes(body) && bytes.Contains(body, []byte("<status>014</status>")) {
+		return "", fmt.Errorf("%w: %s", ErrDocumentNotFound, rceptNo)
 	}
 	if statusCode != http.StatusOK || !IsValidZipBytes(body) {
 		return "", c.scrub(fmt.Errorf("opendart document %s invalid zip (status=%d len=%d)", rceptNo, statusCode, len(body)))

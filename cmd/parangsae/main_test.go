@@ -2632,3 +2632,251 @@ func TestLiveRunnerRightsStrategyAnd50PagePaginationCap(t *testing.T) {
 		t.Fatalf("expected 20-share KOSDAQ rights buy clamped to 2,000,000 KRW max-order-krw, got %+v", port.orders)
 	}
 }
+
+func TestCollectAndLiveSkipAttachmentAmendmentsAndStatus014Filings(t *testing.T) {
+	day := timeline.MakeDate(2024, time.June, 21)
+	endDt := timeline.MakeDate(2024, time.July, 22)
+	rceptCash := "20240621000001"
+	rceptAttach := "20240621000002"
+	rcept014 := "20240621000003"
+	rceptRightsAttach := "20240621000004"
+
+	realFSSCashXML := `<DOCUMENT><P>
+I. 공개매수자에 관한 사항
+회사의 연혁 : (2023.03.24) - 현물출자 유상증자로 인한 타법인 주식 취득
+II. 공개매수 조건
+가. 공개매수가격 : 기명식 보통주식 1주당 12,500원 (현금 지급)
+나. 공개매수가격 또는 교환비율의 산정근거
+공개매수예정수량 : 500,000주
+공개매수기간 2024년 06월 21일부터 - 2024년 07월 22일까지(결제일 : 2024년 07월 24일)
+공개매수 응모율에 관계없이 공개매수에 응모한 주식의 전부를 매수할 예정입니다.
+</P></DOCUMENT>`
+
+	var docMu sync.Mutex
+	var docRequests []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/list.json":
+			list := []opendart.ListItem{
+				{
+					CorpCls:   "Y",
+					CorpName:  "신성통상",
+					CorpCode:  "00136271",
+					StockCode: "005390",
+					ReportNm:  "공개매수신고서",
+					RceptNo:   rceptCash,
+					RceptDt:   day.Compact(),
+					Rm:        "유",
+				},
+				{
+					CorpCls:   "Y",
+					CorpName:  "신성통상",
+					CorpCode:  "00136271",
+					StockCode: "005390",
+					ReportNm:  "[첨부정정]공개매수신고서",
+					RceptNo:   rceptAttach,
+					RceptDt:   day.Compact(),
+					Rm:        "유",
+				},
+				{
+					CorpCls:   "Y",
+					CorpName:  "신성통상",
+					CorpCode:  "00136271",
+					StockCode: "005390",
+					ReportNm:  "[기재정정]공개매수신고서",
+					RceptNo:   rcept014,
+					RceptDt:   day.Compact(),
+					Rm:        "유",
+				},
+				{
+					CorpCls:   "Y",
+					CorpName:  "신성통상",
+					CorpCode:  "00136271",
+					StockCode: "005390",
+					ReportNm:  "[첨부정정]주요사항보고서(유상증자결정)",
+					RceptNo:   rceptRightsAttach,
+					RceptDt:   day.Compact(),
+					Rm:        "유",
+				},
+			}
+			_ = json.NewEncoder(w).Encode(opendart.ListResp{
+				Status: "000", PageNo: 1, PageCount: 100, TotalCount: len(list), TotalPage: 1, List: list,
+			})
+		case "/api/document.xml":
+			rc := r.URL.Query().Get("rcept_no")
+			docMu.Lock()
+			docRequests = append(docRequests, rc)
+			docMu.Unlock()
+			if rc == rceptCash {
+				w.Header().Set("Content-Type", "application/zip")
+				_, _ = w.Write(makeMockZipXML(t, realFSSCashXML))
+				return
+			}
+			if rc == rcept014 {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><result><status>014</status><message>파일이 존재하지 않습니다.</message></result>`))
+				return
+			}
+			http.NotFound(w, r)
+		case "/api/fricDecsn.json", "/api/crDecsn.json", "/api/piicDecsn.json":
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "013", "message": "no data"})
+		case "/oauth2/tokenP":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "mock-token", "expires_in": 3600})
+		case "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice":
+			var rows []map[string]string
+			for d := endDt; !d.Before(day); d = d.AddDays(-1) {
+				if !instrument.IsKRXTradingDay(d) {
+					continue
+				}
+				rows = append(rows, map[string]string{
+					"stck_bsop_date": d.Compact(),
+					"stck_oprc":      "10000",
+					"stck_hgpr":      "10100",
+					"stck_lwpr":      "9900",
+					"stck_clpr":      "10000",
+					"acml_vol":       "50000",
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"rt_cd": "0", "output2": rows})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	envFile := filepath.Join(dir, "secrets.env")
+	envBody := strings.Join([]string{
+		"OPENDART_API_KEY=test-dart-014-key",
+		"KIS_PAPER_APP_KEY=test-kis-key",
+		"KIS_PAPER_APP_SECRET=test-kis-secret",
+		"KIS_PAPER_ACCOUNT_NO=50123456-01",
+	}, "\n") + "\n"
+	if err := os.WriteFile(envFile, []byte(envBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := secrets.LoadFrom([]string{envFile}, func(string) string { return "" })
+
+	var collectLog bytes.Buffer
+	collectLogger := slog.New(slog.NewJSONHandler(&collectLog, nil))
+	streamPath := filepath.Join(dir, "out_stream.jsonl")
+	err := runCollectWithEnv([]string{
+		"--from=" + day.Compact(),
+		"--to=" + endDt.Compact(),
+		"--detail-ty=D004",
+		"--kis",
+		"--fetch-docs",
+		"--out-dir=" + filepath.Join(dir, "collect_out"),
+		"--stream-out=" + streamPath,
+	}, collectEnv{
+		store:             store,
+		dartBaseURL:       srv.URL,
+		kisBaseURL:        srv.URL,
+		kisTokenCachePath: filepath.Join(dir, "kis_token.json"),
+	}, collectLogger)
+	if err != nil {
+		t.Fatalf("runCollectWithEnv failed when status 014 / [첨부정정] present: %v", err)
+	}
+	if !strings.Contains(collectLog.String(), "skipping opendart filing without xml document") || !strings.Contains(collectLog.String(), rcept014) {
+		t.Fatalf("expected collect log to record skipping status 014 rcept %s, got: %s", rcept014, collectLog.String())
+	}
+
+	docMu.Lock()
+	for _, reqRcept := range docRequests {
+		if reqRcept == rceptAttach || reqRcept == rceptRightsAttach {
+			docMu.Unlock()
+			t.Fatalf("[첨부정정] filing %s must not request document.xml", reqRcept)
+		}
+	}
+	docRequests = nil
+	docMu.Unlock()
+
+	stream, _, err := LoadStreamJSONL(streamPath)
+	if err != nil {
+		t.Fatalf("LoadStreamJSONL failed: %v", err)
+	}
+	lastAv, _ := stream.LastAvailable()
+	sawCashOffer := false
+	for _, cf := range stream.CausalSlice(timeline.NewDecisionTime(lastAv.Micros())) {
+		f := cf.Value()
+		if f.Kind != timeline.FactDisclosure {
+			continue
+		}
+		rec := f.Payload.(pit.DisclosureRecord)
+		if rec.RceptNo == rceptAttach || rec.RceptNo == rcept014 {
+			t.Fatalf("skipped filing %s must not appear in stream", rec.RceptNo)
+		}
+		if rec.RceptNo == rceptCash {
+			od, ok := rec.Payload.(tender.OfferDoc)
+			if !ok || !od.IsCash || od.IsShareSwap || od.Condition != tender.ConditionUnconditionalFull {
+				t.Fatalf("unexpected parsed real FSS OfferDoc in stream: %+v", rec.Payload)
+			}
+			sawCashOffer = true
+		}
+	}
+	if !sawCashOffer {
+		t.Fatalf("expected stream to include valid cash tender disclosure %s", rceptCash)
+	}
+
+	initCash, _ := fixed.CashFromInt(50_000_000)
+	px10k, _ := fixed.PriceFromInt(10_000)
+	port := &syncFillPort{
+		mode:      execution.ModePaper,
+		cash:      initCash,
+		positions: make(map[string]fixed.Qty),
+		spotBySym: map[string]fixed.Price{"005390": px10k},
+	}
+	walPath := filepath.Join(dir, "live_014.wal.jsonl")
+	ledgerPath := filepath.Join(dir, "live_014.ledger.json")
+	wal, err := execution.OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = wal.Close() }()
+	guard, err := execution.NewGuardedExecutor(port, execution.LiveSafetyFlags{
+		Mode:         execution.ModePaper,
+		StrategyName: "kr_tender_exchange_v1",
+	}, wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	led, err := bootstrapLedgerFromBroker(context.Background(), port, port, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := newLiveRuntimeState()
+	st.currentKSTDay = day.Compact()
+	if err := saveLiveSnapshot(ledgerPath, led, st); err != nil {
+		t.Fatal(err)
+	}
+
+	var liveLog bytes.Buffer
+	runner := &liveRunner{
+		guard:           guard,
+		wal:             wal,
+		dart:            opendart.New("test-dart-014-key", srv.URL),
+		quotes:          port,
+		parser:          tender.Parser{},
+		strategyName:    "kr_tender_exchange_v1",
+		detailTypes:     []string{"D004"},
+		cacheDir:        filepath.Join(dir, "live_docs"),
+		ledgerStatePath: ledgerPath,
+		led:             led,
+		state:           st,
+		logger:          slog.New(slog.NewJSONHandler(&liveLog, nil)),
+	}
+	pollNow := time.UnixMicro(int64(day.KSTMarketOpenMicros()) + 3600*1_000_000)
+	if err := runner.pollOnce(context.Background(), pollNow); err != nil {
+		t.Fatalf("liveRunner.pollOnce failed when status 014 / [첨부정정] present: %v", err)
+	}
+	if !strings.Contains(liveLog.String(), "skipping opendart filing without xml document") || !strings.Contains(liveLog.String(), rcept014) {
+		t.Fatalf("expected live log to record skipping status 014 rcept %s, got: %s", rcept014, liveLog.String())
+	}
+	if !st.seenRcept[rcept014] || !st.seenRcept[rceptAttach] {
+		t.Fatalf("expected status 014 and [첨부정정] rcepts marked seen, got %+v", st.seenRcept)
+	}
+	if len(port.orders) != 1 || port.orders[0].Symbol != "005390" || port.orders[0].Side != ledger.SideBuy {
+		t.Fatalf("expected liveRunner to dispatch buy order for 005390 real FSS cash tender, got %+v", port.orders)
+	}
+}

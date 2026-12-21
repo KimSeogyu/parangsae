@@ -215,3 +215,19 @@ func TestThirdPartyNotOverriddenByPastShareholderNoteAndWithdrawnRights(t *testi
 		t.Fatalf("expected IsWithdrawn=true from reportName 철회, got %+v err=%v", withdrawnTitle, err)
 	}
 }
+
+func TestRightsParserMatchesExcludesAttachmentOnlyAmendment(t *testing.T) {
+	p := Parser{}
+	for _, valid := range []string{
+		"주요사항보고서(유상증자결정)",
+		"[기재정정]주요사항보고서(유상증자결정)",
+		"[발행조건확정]주요사항보고서(유상증자결정)",
+	} {
+		if !p.Matches(valid) {
+			t.Fatalf("expected Parser.Matches(%q) == true", valid)
+		}
+	}
+	if p.Matches("[첨부정정]주요사항보고서(유상증자결정)") {
+		t.Fatalf("expected Parser.Matches to reject [첨부정정] attachment-only amendment")
+	}
+}
