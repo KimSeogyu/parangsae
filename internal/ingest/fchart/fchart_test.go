@@ -85,3 +85,27 @@ func TestFetchDailyAdjustedValidatesSymbolAndBoundsResponse(t *testing.T) {
 		t.Fatalf("expected ErrResponseTooLarge from readBounded, got %v", err)
 	}
 }
+
+func TestASTRA34DuplicateFChartDatesDeduplicatedOrRejectedOnConflict(t *testing.T) {
+	identicalXML := `<chartdata symbol="053110"><item data="20241226|950|1010|940|980|4000"/><item data="20241226|950|1010|940|980|4000"/><item data="20241227|1000|1050|990|1020|5000"/></chartdata>`
+	bars, err := ParseFChartXML(identicalXML, "053110", instrument.MarketKRXKOSDAQ, timeline.Date{})
+	if err != nil {
+		t.Fatalf("expected identical duplicate date to deduplicate cleanly, got %v", err)
+	}
+	if len(bars) != 2 || bars[0].Date.ISO() != "2024-12-26" || bars[1].Date.ISO() != "2024-12-27" {
+		t.Fatalf("expected 2 deduplicated bars, got %+v", bars)
+	}
+	if bars[1].PrevClose.Ticks() != 980*fixed.Scale {
+		t.Fatalf("expected PrevClose=980 on second bar, got %d", bars[1].PrevClose.Ticks())
+	}
+
+	conflictCloseXML := `<chartdata symbol="053110"><item data="20241226|950|1010|940|980|4000"/><item data="20241226|950|1010|940|985|4000"/></chartdata>`
+	if _, err := ParseFChartXML(conflictCloseXML, "053110", instrument.MarketKRXKOSDAQ, timeline.Date{}); err == nil || err.Error() != "fchart: conflicting duplicate bar on 2024-12-26" {
+		t.Fatalf("expected conflicting duplicate bar error on close mismatch, got %v", err)
+	}
+
+	conflictVolXML := `<chartdata symbol="053110"><item data="20241227|1000|1050|990|1020|5000"/><item data="20241227|1000|1050|990|1020|5001"/></chartdata>`
+	if _, err := ParseFChartXML(conflictVolXML, "053110", instrument.MarketKRXKOSDAQ, timeline.Date{}); err == nil || err.Error() != "fchart: conflicting duplicate bar on 2024-12-27" {
+		t.Fatalf("expected conflicting duplicate bar error on volume mismatch, got %v", err)
+	}
+}

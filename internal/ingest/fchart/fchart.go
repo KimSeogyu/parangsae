@@ -22,9 +22,10 @@ import (
 const MaxXMLResponseBytes int64 = 16 << 20
 
 var (
-	ErrInvalidFChartXML = errors.New("fchart: missing <chartdata> root")
-	ErrMalformedItem    = errors.New("fchart: malformed <item> row")
-	ErrResponseTooLarge = errors.New("fchart: response exceeds size limit")
+	ErrInvalidFChartXML        = errors.New("fchart: missing <chartdata> root")
+	ErrMalformedItem           = errors.New("fchart: malformed <item> row")
+	ErrResponseTooLarge        = errors.New("fchart: response exceeds size limit")
+	ErrConflictingDuplicateBar = errors.New("fchart: conflicting duplicate bar")
 )
 
 var (
@@ -106,8 +107,16 @@ func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate ti
 	if !strings.Contains(xmlBody, "<chartdata") && !strings.Contains(strings.ToLower(xmlBody), "<chartdata") {
 		return nil, ErrInvalidFChartXML
 	}
+	type seenFChartRow struct {
+		open  fixed.Price
+		high  fixed.Price
+		low   fixed.Price
+		close fixed.Price
+		vol   fixed.Qty
+	}
 	tags := reItemTag.FindAllString(xmlBody, -1)
 	bars := make([]pit.MarketBar, 0, len(tags))
+	seenDates := make(map[int]seenFChartRow, len(tags))
 	var prevClose fixed.Price
 	for _, tag := range tags {
 		dm := reItemData.FindStringSubmatch(tag)
@@ -150,12 +159,28 @@ func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate ti
 				return nil, fmt.Errorf("%w: invalid OHLC bounds on %s", ErrMalformedItem, dt.ISO())
 			}
 		}
+		if !maxDate.IsZero() && dt.After(maxDate) {
+			if !pc.IsZero() {
+				prevClose = pc
+			}
+			continue
+		}
+		if prev, dup := seenDates[dt.Int()]; dup {
+			if prev.open == po && prev.high == ph && prev.low == pl && prev.close == pc && prev.vol == qv {
+				continue
+			}
+			return nil, fmt.Errorf("%w on %s", ErrConflictingDuplicateBar, dt.ISO())
+		}
+		seenDates[dt.Int()] = seenFChartRow{
+			open:  po,
+			high:  ph,
+			low:   pl,
+			close: pc,
+			vol:   qv,
+		}
 		curPrev := prevClose
 		if !pc.IsZero() {
 			prevClose = pc
-		}
-		if !maxDate.IsZero() && dt.After(maxDate) {
-			continue
 		}
 		bars = append(bars, pit.MarketBar{
 			Date:        dt,
@@ -166,7 +191,6 @@ func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate ti
 			RawLow:      pl,
 			RawClose:    pc,
 			PrevClose:   curPrev,
-			AdjClose:    pc,
 			Volume:      qv,
 			IsHalted:    isHalted,
 			VerifiedRaw: false,

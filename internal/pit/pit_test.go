@@ -2,6 +2,7 @@ package pit
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -257,5 +258,12 @@ func TestSECPITAndSplitAdjustmentSNDK8x(t *testing.T) {
 	}
 	if err := CheckYieldSanity(fixed.NewBps(26_240), fixed.NewBps(5_000)); !errors.Is(err, ErrExtremeYield) {
 		t.Fatalf("expected ErrExtremeYield")
+	}
+}
+
+func TestASTRA19MarketBarHasNoAdjCloseField(t *testing.T) {
+	rt := reflect.TypeFor[MarketBar]()
+	if _, found := rt.FieldByName("AdjClose"); found {
+		t.Fatalf("pit.MarketBar must not expose backward-adjusted AdjClose")
 	}
 }

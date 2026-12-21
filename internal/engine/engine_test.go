@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -90,7 +91,6 @@ func mkTestKRXBarFact(seq uint64, dt timeline.Date, sym string, mkt instrument.M
 			RawLow:      pl,
 			RawClose:    pc,
 			PrevClose:   pp,
-			AdjClose:    pc,
 			Volume:      vol,
 			VerifiedRaw: true,
 		},
@@ -139,7 +139,6 @@ func TestEngineBitemporalExecutionAndHoldoutSeal(t *testing.T) {
 		IdleCashRateBps: fixed.NewBps(350),
 		FillDelayBars:   1,
 		HoldoutStart:    timeline.MakeDate(2025, time.January, 1),
-		AllowHoldout:    false,
 	}
 	res, err := Run(stream, &simpleEventStrat{}, cfg)
 	if err != nil {
@@ -158,7 +157,7 @@ func TestEngineBitemporalExecutionAndHoldoutSeal(t *testing.T) {
 	}
 
 	cfgBadUnlock := cfg
-	cfgBadUnlock.AllowHoldout = true
+	cfgBadUnlock.AuthorizeHoldout(nil)
 	if _, err := Run(stream, &simpleEventStrat{}, cfgBadUnlock); !errors.Is(err, ErrHoldoutSealed) {
 		t.Fatalf("expected ErrHoldoutSealed without token, got %v", err)
 	}
@@ -179,8 +178,7 @@ func TestEngineBitemporalExecutionAndHoldoutSeal(t *testing.T) {
 	}
 
 	cfgSess := cfg
-	cfgSess.AllowHoldout = true
-	cfgSess.HoldoutSession = sess
+	cfgSess.AuthorizeHoldout(sess)
 	holdRes1, err := Run(stream, &simpleEventStrat{}, cfgSess)
 	if err != nil {
 		t.Fatalf("holdout session run 1 failed: %v", err)
@@ -321,15 +319,22 @@ func TestPreMarketHoldoutDisclosureBlockedFromDev(t *testing.T) {
 			return nil, nil
 		}}
 		initCash, _ := fixed.CashFromInt(1_000_000)
-		res, err := Run(stream, strat, RunConfig{
+		rc := RunConfig{
 			Mode:          execution.ModeBacktest,
 			InitialCash:   initCash,
 			Costs:         instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
 			FillDelayBars: 1,
 			HoldoutStart:  timeline.MakeDate(2025, time.January, 1),
-			AllowHoldout:  allow,
-			UnlockToken:   tok,
-		})
+		}
+		if allow {
+			sess, err := tok.OpenSession("sha-1", "H1")
+			if err != nil {
+				t.Fatalf("OpenSession failed: %v", err)
+			}
+			defer sess.Close()
+			rc.AuthorizeHoldout(sess)
+		}
+		res, err := Run(stream, strat, rc)
 		if err != nil {
 			t.Fatalf("Run(allow=%v) failed: %v", allow, err)
 		}
@@ -392,7 +397,7 @@ func TestLimitOrdersReduceOnlyAndPerBarMarketTax(t *testing.T) {
 			Kind:   timeline.FactBar,
 			Payload: pit.MarketBar{
 				Date: d, Symbol: "035720", Market: instrument.MarketKRXKOSDAQ,
-				RawOpen: po, RawHigh: ph, RawLow: pl, RawClose: pc, PrevClose: pp, AdjClose: pc,
+				RawOpen: po, RawHigh: ph, RawLow: pl, RawClose: pc, PrevClose: pp,
 				Volume: vol, IsHalted: isHalted, VerifiedRaw: true,
 			},
 		})
@@ -406,7 +411,7 @@ func TestLimitOrdersReduceOnlyAndPerBarMarketTax(t *testing.T) {
 			Kind:   timeline.FactBar,
 			Payload: pit.MarketBar{
 				Date: d, Symbol: "AAPL", Market: instrument.MarketUS,
-				RawOpen: usP, RawHigh: usP, RawLow: usP, RawClose: usP, PrevClose: usP, AdjClose: usP,
+				RawOpen: usP, RawHigh: usP, RawLow: usP, RawClose: usP, PrevClose: usP,
 				Volume: vol, VerifiedRaw: true,
 			},
 		})
@@ -880,6 +885,595 @@ func TestSymbolEpisodeZeroTickIdentityAcrossSplitsDividendsRightsDelistAndOpenMT
 	}
 }
 
+func TestASTRA03ForgedHoldoutTokensAndJSONRejected(t *testing.T) {
+	d1 := timeline.MakeDate(2024, time.March, 5)
+	d2 := timeline.MakeDate(2025, time.January, 2)
+	stream := mustStream(t, []timeline.Fact{
+		mkTestKRXBarFact(1, d1, "005930", instrument.MarketKRXKOSPI, 10_000, 10_000, 10_000, 10_000, 10_000),
+		mkTestKRXBarFact(2, d2, "005930", instrument.MarketKRXKOSPI, 12_000, 12_000, 12_000, 12_000, 10_000),
+	})
+	initCash, _ := fixed.CashFromInt(5_000_000)
+	baseCfg := RunConfig{
+		Mode:          execution.ModeBacktest,
+		InitialCash:   initCash,
+		Costs:         instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
+		FillDelayBars: 1,
+		HoldoutStart:  timeline.MakeDate(2025, time.January, 1),
+	}
+
+	forgedTok := &HoldoutUnlockToken{preregSHA256: "forged-sha", hypothesisID: "H_FORGED"}
+	if _, err := forgedTok.OpenSession("forged-sha", "H_FORGED"); !errors.Is(err, ErrHoldoutSealed) {
+		t.Fatalf("expected ErrHoldoutSealed on unminted HoldoutUnlockToken, got %v", err)
+	}
+
+	forgedSess := &HoldoutSession{preregSHA256: "forged-sha", hypothesisID: "H_FORGED"}
+	cfgForgedSess := baseCfg
+	cfgForgedSess.AuthorizeHoldout(forgedSess)
+	if _, err := Run(stream, &simpleEventStrat{}, cfgForgedSess); !errors.Is(err, ErrHoldoutSealed) {
+		t.Fatalf("expected ErrHoldoutSealed on unminted HoldoutSession, got %v", err)
+	}
+
+	cfgJSON := baseCfg
+	if err := json.Unmarshal([]byte(`{"AllowHoldout":true,"allowHoldout":true}`), &cfgJSON); err != nil {
+		t.Fatalf("json.Unmarshal error: %v", err)
+	}
+	resJSON, err := Run(stream, &simpleEventStrat{}, cfgJSON)
+	if err != nil {
+		t.Fatalf("expected JSON-unmarshaled RunConfig to remain sealed in dev mode, got err=%v", err)
+	}
+	for _, pt := range resJSON.EquityCurve {
+		if !pt.Date.Before(baseCfg.HoldoutStart) {
+			t.Fatalf("JSON forgery leaked holdout date %s into dev run", pt.Date.ISO())
+		}
+	}
+}
+
+func TestASTRA04SplitAndUnverifiedBarsInvalidateVerifiedMarksWithoutPhantomSpike(t *testing.T) {
+	d0 := timeline.MakeDate(2024, time.May, 2)
+	d1 := timeline.MakeDate(2024, time.May, 3)
+	d2 := timeline.MakeDate(2024, time.May, 7)
+	splitOpenTs := d2.KSTMarketOpenMicros()
+	p10k, _ := fixed.PriceFromInt(10_000)
+	p1k, _ := fixed.PriceFromInt(1_000)
+	vol, _ := fixed.QtyFromInt(50_000)
+
+	stream := mustStream(t, []timeline.Fact{
+		mkTestKRXBarFact(1, d0, "005930", instrument.MarketKRXKOSPI, 10_000, 10_000, 10_000, 10_000, 10_000),
+		mkTestKRXBarFact(2, d1, "005930", instrument.MarketKRXKOSPI, 10_000, 10_000, 10_000, 10_000, 10_000),
+		{
+			TS:     timeline.Timestamps{Event: timeline.NewEventTs(splitOpenTs), Available: timeline.NewAvailableTs(splitOpenTs)},
+			Seq:    3,
+			Symbol: "005930",
+			Kind:   timeline.FactCorpAction,
+			Payload: ledger.CorpAction{
+				Date:   d2,
+				Symbol: "005930",
+				Kind:   ledger.CorpSplit,
+				Num:    10,
+				Den:    1,
+			},
+		},
+		{
+			TS:     timeline.Timestamps{Event: timeline.NewEventTs(d2.KSTMarketCloseMicros()), Available: timeline.NewAvailableTs(d2.KSTMarketCloseMicros())},
+			Seq:    4,
+			Symbol: "005930",
+			Kind:   timeline.FactBar,
+			Payload: pit.MarketBar{
+				Date: d2, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
+				RawOpen: p1k, RawHigh: p1k, RawLow: p1k, RawClose: p1k, PrevClose: p10k,
+				Volume: vol, VerifiedRaw: false,
+			},
+		},
+	})
+
+	bought := false
+	strat := &funcStrat{fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+		if !bought && ctx.Date() == d0 {
+			bought = true
+			q, _ := fixed.QtyFromInt(100)
+			return []execution.OrderRequest{{
+				ClientOrderID: "buy-100",
+				Symbol:        "005930",
+				Market:        instrument.MarketKRXKOSPI,
+				Side:          ledger.SideBuy,
+				Type:          execution.OrderMarket,
+				Qty:           q,
+			}}, nil
+		}
+		return nil, nil
+	}}
+
+	initCash, _ := fixed.CashFromInt(2_000_000)
+	res, err := Run(stream, strat, RunConfig{
+		Mode:          execution.ModeBacktest,
+		InitialCash:   initCash,
+		Costs:         instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
+		FillDelayBars: 1,
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if res.VerifiedMarks["005930"] {
+		t.Fatalf("expected VerifiedMarks[005930] to be invalidated after 10:1 CorpSplit and unverified bar")
+	}
+	for _, pt := range res.EquityCurve {
+		if pt.Equity.Ticks() > 3_000_000*fixed.Scale {
+			t.Fatalf("phantom 10x pre-bar MTM spike at dt=%d equity=%s", pt.DecisionTime.Micros(), fixed.FormatDecimal(pt.Equity.Ticks()))
+		}
+	}
+
+	d3 := timeline.MakeDate(2024, time.May, 8)
+	sameStepStream := mustStream(t, []timeline.Fact{
+		mkTestKRXBarFact(1, d0, "005930", instrument.MarketKRXKOSPI, 10_000, 10_000, 10_000, 10_000, 10_000),
+		mkTestKRXBarFact(2, d1, "005930", instrument.MarketKRXKOSPI, 10_000, 10_000, 10_000, 10_000, 10_000),
+		mkTestKRXBarFact(3, d2, "005930", instrument.MarketKRXKOSPI, 1_000, 1_000, 1_000, 1_000, 1_000),
+		{
+			TS:      timeline.Timestamps{Event: timeline.NewEventTs(d2.KSTMarketCloseMicros()), Available: timeline.NewAvailableTs(d2.KSTMarketCloseMicros())},
+			Seq:     4,
+			Symbol:  "005930",
+			Kind:    timeline.FactCorpAction,
+			Payload: ledger.CorpAction{Date: d2, Symbol: "005930", Kind: ledger.CorpSplit, Num: 10, Den: 1},
+		},
+		{
+			TS:     timeline.Timestamps{Event: timeline.NewEventTs(d3.KSTMarketCloseMicros()), Available: timeline.NewAvailableTs(d3.KSTMarketCloseMicros())},
+			Seq:    5,
+			Symbol: "005930",
+			Kind:   timeline.FactBar,
+			Payload: pit.MarketBar{
+				Date: d3, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
+				RawOpen: p1k, RawHigh: p1k, RawLow: p1k, RawClose: p1k, PrevClose: p1k,
+				Volume: vol, IsHalted: true, VerifiedRaw: true,
+			},
+		},
+	})
+	bought2 := false
+	res2, err := Run(sameStepStream, &funcStrat{fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+		if !bought2 && ctx.Date() == d0 {
+			bought2 = true
+			q, _ := fixed.QtyFromInt(100)
+			return []execution.OrderRequest{{
+				ClientOrderID: "buy-100-s2",
+				Symbol:        "005930",
+				Market:        instrument.MarketKRXKOSPI,
+				Side:          ledger.SideBuy,
+				Type:          execution.OrderMarket,
+				Qty:           q,
+			}}, nil
+		}
+		return nil, nil
+	}}, RunConfig{
+		Mode:          execution.ModeBacktest,
+		InitialCash:   initCash,
+		Costs:         instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
+		FillDelayBars: 1,
+	})
+	if err != nil {
+		t.Fatalf("Run sameStepStream failed: %v", err)
+	}
+	if res2.Marks["005930"] != p1k {
+		t.Fatalf("expected same-step split + verified bar mark to remain 1,000 KRW (not double-scaled), got %d", res2.Marks["005930"].Ticks())
+	}
+	if res2.VerifiedMarks["005930"] {
+		t.Fatalf("expected trailing halted bar on d3 to invalidate VerifiedMarks[005930]")
+	}
+}
+
+func TestASTRA17MultiHopRightsReparentingZeroTickIdentity(t *testing.T) {
+	t.Run("multi_hop_chain_005930_to_rt_to_000660", func(t *testing.T) {
+		d0 := timeline.MakeDate(2024, time.June, 3)
+		d1 := timeline.MakeDate(2024, time.June, 4)
+		d2 := timeline.MakeDate(2024, time.June, 5)
+		d3 := timeline.MakeDate(2024, time.June, 7)
+		d4 := timeline.MakeDate(2024, time.June, 10)
+		subPx, _ := fixed.PriceFromInt(5_000)
+
+		stream := mustStream(t, []timeline.Fact{
+			mkTestKRXBarFact(1, d0, "005930", instrument.MarketKRXKOSPI, 10_000, 10_000, 10_000, 10_000, 10_000),
+			mkTestKRXBarFact(2, d0, "000660", instrument.MarketKRXKOSPI, 20_000, 20_000, 20_000, 20_000, 20_000),
+			mkTestKRXBarFact(3, d1, "005930", instrument.MarketKRXKOSPI, 10_000, 10_000, 10_000, 10_000, 10_000),
+			mkTestKRXBarFact(4, d1, "000660", instrument.MarketKRXKOSPI, 20_000, 20_000, 20_000, 20_000, 20_000),
+			{
+				TS:     timeline.Timestamps{Event: timeline.NewEventTs(d2.KSTMarketCloseMicros()), Available: timeline.NewAvailableTs(d2.KSTMarketCloseMicros())},
+				Seq:    5,
+				Symbol: "005930",
+				Kind:   timeline.FactCorpAction,
+				Payload: ledger.CorpAction{
+					Date:              d2,
+					Symbol:            "005930",
+					Kind:              ledger.CorpRightsEntitlement,
+					Num:               1,
+					Den:               2,
+					CashPerShare:      subPx,
+					EntitlementSymbol: "005930.RT",
+				},
+			},
+			mkTestKRXBarFact(6, d2, "005930", instrument.MarketKRXKOSPI, 10_500, 10_500, 10_500, 10_500, 10_000),
+			mkTestKRXBarFact(7, d2, "000660", instrument.MarketKRXKOSPI, 21_000, 21_000, 21_000, 21_000, 20_000),
+			{
+				TS:     timeline.Timestamps{Event: timeline.NewEventTs(d3.KSTMarketCloseMicros()), Available: timeline.NewAvailableTs(d3.KSTMarketCloseMicros())},
+				Seq:    8,
+				Symbol: "000660",
+				Kind:   timeline.FactCorpAction,
+				Payload: ledger.CorpAction{
+					Date:              d3,
+					Symbol:            "000660",
+					Kind:              ledger.CorpRightsExercise,
+					Num:               1,
+					Den:               1,
+					CashPerShare:      subPx,
+					EntitlementSymbol: "005930.RT",
+				},
+			},
+			mkTestKRXBarFact(9, d3, "005930", instrument.MarketKRXKOSPI, 11_000, 11_000, 11_000, 11_000, 10_500),
+			mkTestKRXBarFact(10, d3, "000660", instrument.MarketKRXKOSPI, 22_000, 22_000, 22_000, 22_000, 21_000),
+			mkTestKRXBarFact(11, d4, "005930", instrument.MarketKRXKOSPI, 11_000, 11_000, 11_000, 11_000, 11_000),
+			mkTestKRXBarFact(12, d4, "000660", instrument.MarketKRXKOSPI, 23_000, 23_000, 23_000, 23_000, 22_000),
+		})
+
+		q20, _ := fixed.QtyFromInt(20)
+		strat := &funcStrat{fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+			switch ctx.Date() {
+			case d0:
+				return []execution.OrderRequest{
+					{ClientOrderID: "buy-under", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q20},
+				}, nil
+			case d3:
+				qHynix := ctx.PositionQty("000660")
+				return []execution.OrderRequest{
+					{ClientOrderID: "sell-under", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideSell, Type: execution.OrderMarket, Qty: q20, ReduceOnly: true},
+					{ClientOrderID: "sell-hynix", Symbol: "000660", Market: instrument.MarketKRXKOSPI, Side: ledger.SideSell, Type: execution.OrderMarket, Qty: qHynix, ReduceOnly: true},
+				}, nil
+			}
+			return nil, nil
+		}}
+
+		initCash, _ := fixed.CashFromInt(10_000_000)
+		res, err := Run(stream, strat, RunConfig{
+			Mode:            execution.ModeBacktest,
+			InitialCash:     initCash,
+			Costs:           instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
+			IdleCashRateBps: fixed.NewBps(300),
+			FillDelayBars:   1,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		var sumPnL int64
+		for _, tr := range res.TradePnLs {
+			sumPnL += tr.NetPnL.Ticks()
+		}
+		finalEq := res.EquityCurve[len(res.EquityCurve)-1].Equity.Ticks()
+		want := finalEq - initCash.Ticks() - res.FinalLedger.InterestEarned.Ticks()
+		if sumPnL != want {
+			t.Fatalf("ASTRA-17 multi-hop 0-tick episode identity broken: sum(TradePnLs)=%d != want=%d (diff=%d)", sumPnL, want, sumPnL-want)
+		}
+	})
+
+	t.Run("prepurchased_rt_before_entitlement_and_exercise_into_000660", func(t *testing.T) {
+		d0 := timeline.MakeDate(2024, time.June, 3)
+		d1 := timeline.MakeDate(2024, time.June, 4)
+		d2 := timeline.MakeDate(2024, time.June, 5)
+		d3 := timeline.MakeDate(2024, time.June, 7)
+		d4 := timeline.MakeDate(2024, time.June, 10)
+		subPx, _ := fixed.PriceFromInt(5_000)
+
+		stream := mustStream(t, []timeline.Fact{
+			mkTestKRXBarFact(1, d0, "005930", instrument.MarketKRXKOSPI, 10_000, 10_000, 10_000, 10_000, 10_000),
+			mkTestKRXBarFact(2, d0, "005930.RT", instrument.MarketKRXKOSPI, 2_000, 2_000, 2_000, 2_000, 2_000),
+			mkTestKRXBarFact(3, d0, "000660", instrument.MarketKRXKOSPI, 20_000, 20_000, 20_000, 20_000, 20_000),
+			mkTestKRXBarFact(4, d1, "005930", instrument.MarketKRXKOSPI, 10_000, 10_000, 10_000, 10_000, 10_000),
+			mkTestKRXBarFact(5, d1, "005930.RT", instrument.MarketKRXKOSPI, 2_000, 2_000, 2_000, 2_000, 2_000),
+			mkTestKRXBarFact(6, d1, "000660", instrument.MarketKRXKOSPI, 20_000, 20_000, 20_000, 20_000, 20_000),
+			{
+				TS:     timeline.Timestamps{Event: timeline.NewEventTs(d2.KSTMarketCloseMicros()), Available: timeline.NewAvailableTs(d2.KSTMarketCloseMicros())},
+				Seq:    7,
+				Symbol: "005930",
+				Kind:   timeline.FactCorpAction,
+				Payload: ledger.CorpAction{
+					Date:              d2,
+					Symbol:            "005930",
+					Kind:              ledger.CorpRightsEntitlement,
+					Num:               1,
+					Den:               2,
+					CashPerShare:      subPx,
+					EntitlementSymbol: "005930.RT",
+				},
+			},
+			mkTestKRXBarFact(8, d2, "005930", instrument.MarketKRXKOSPI, 10_500, 10_500, 10_500, 10_500, 10_000),
+			mkTestKRXBarFact(9, d2, "005930.RT", instrument.MarketKRXKOSPI, 2_500, 2_500, 2_500, 2_500, 2_000),
+			mkTestKRXBarFact(10, d2, "000660", instrument.MarketKRXKOSPI, 21_000, 21_000, 21_000, 21_000, 20_000),
+			{
+				TS:     timeline.Timestamps{Event: timeline.NewEventTs(d3.KSTMarketCloseMicros()), Available: timeline.NewAvailableTs(d3.KSTMarketCloseMicros())},
+				Seq:    11,
+				Symbol: "000660",
+				Kind:   timeline.FactCorpAction,
+				Payload: ledger.CorpAction{
+					Date:              d3,
+					Symbol:            "000660",
+					Kind:              ledger.CorpRightsExercise,
+					Num:               1,
+					Den:               1,
+					CashPerShare:      subPx,
+					EntitlementSymbol: "005930.RT",
+				},
+			},
+			mkTestKRXBarFact(12, d3, "005930", instrument.MarketKRXKOSPI, 11_000, 11_000, 11_000, 11_000, 10_500),
+			mkTestKRXBarFact(13, d3, "000660", instrument.MarketKRXKOSPI, 22_000, 22_000, 22_000, 22_000, 21_000),
+			mkTestKRXBarFact(14, d4, "005930", instrument.MarketKRXKOSPI, 11_000, 11_000, 11_000, 11_000, 11_000),
+			mkTestKRXBarFact(15, d4, "000660", instrument.MarketKRXKOSPI, 23_000, 23_000, 23_000, 23_000, 22_000),
+		})
+
+		q20, _ := fixed.QtyFromInt(20)
+		q10, _ := fixed.QtyFromInt(10)
+		strat := &funcStrat{fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+			switch ctx.Date() {
+			case d0:
+				return []execution.OrderRequest{
+					{ClientOrderID: "buy-under", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q20},
+					{ClientOrderID: "buy-pre-rt", Symbol: "005930.RT", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10},
+				}, nil
+			case d3:
+				qHynix := ctx.PositionQty("000660")
+				return []execution.OrderRequest{
+					{ClientOrderID: "sell-under", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideSell, Type: execution.OrderMarket, Qty: q20, ReduceOnly: true},
+					{ClientOrderID: "sell-hynix", Symbol: "000660", Market: instrument.MarketKRXKOSPI, Side: ledger.SideSell, Type: execution.OrderMarket, Qty: qHynix, ReduceOnly: true},
+				}, nil
+			}
+			return nil, nil
+		}}
+
+		initCash, _ := fixed.CashFromInt(10_000_000)
+		res, err := Run(stream, strat, RunConfig{
+			Mode:            execution.ModeBacktest,
+			InitialCash:     initCash,
+			Costs:           instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
+			IdleCashRateBps: fixed.NewBps(300),
+			FillDelayBars:   1,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if len(res.TradePnLs) != 1 {
+			t.Fatalf("expected connected 005930 + 005930.RT + 000660 tree to emit 1 unified episode, got %d: %+v", len(res.TradePnLs), res.TradePnLs)
+		}
+		finalEq := res.EquityCurve[len(res.EquityCurve)-1].Equity.Ticks()
+		want := finalEq - initCash.Ticks() - res.FinalLedger.InterestEarned.Ticks()
+		if res.TradePnLs[0].NetPnL.Ticks() != want {
+			t.Fatalf("ASTRA-17 prepurchased RT 0-tick episode identity broken: got=%d != want=%d", res.TradePnLs[0].NetPnL.Ticks(), want)
+		}
+	})
+}
+
+func TestASTRA21KRXSellTaxEvaluatedOnTPlus2SettlementDate(t *testing.T) {
+	cases := []struct {
+		name      string
+		buyReqDt  timeline.Date
+		buyFillDt timeline.Date
+		sellDt    timeline.Date
+		wantBps   int64
+	}{
+		{
+			name:      "2025_12_29_settles_2026_01_02_at_20bps",
+			buyReqDt:  timeline.MakeDate(2025, time.December, 24),
+			buyFillDt: timeline.MakeDate(2025, time.December, 26),
+			sellDt:    timeline.MakeDate(2025, time.December, 29),
+			wantBps:   20,
+		},
+		{
+			name:      "2019_05_30_settles_2019_06_03_at_25bps",
+			buyReqDt:  timeline.MakeDate(2019, time.May, 28),
+			buyFillDt: timeline.MakeDate(2019, time.May, 29),
+			sellDt:    timeline.MakeDate(2019, time.May, 30),
+			wantBps:   25,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := mustStream(t, []timeline.Fact{
+				mkTestKRXBarFact(1, tc.buyReqDt, "005930", instrument.MarketKRXKOSPI, 10_000, 10_000, 10_000, 10_000, 10_000),
+				mkTestKRXBarFact(2, tc.buyFillDt, "005930", instrument.MarketKRXKOSPI, 10_000, 10_000, 10_000, 10_000, 10_000),
+				mkTestKRXBarFact(3, tc.sellDt, "005930", instrument.MarketKRXKOSPI, 10_000, 10_000, 10_000, 10_000, 10_000),
+			})
+			q100, _ := fixed.QtyFromInt(100)
+			strat := &funcStrat{fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+				switch ctx.Date() {
+				case tc.buyReqDt:
+					return []execution.OrderRequest{{
+						ClientOrderID: "buy",
+						Symbol:        "005930",
+						Market:        instrument.MarketKRXKOSPI,
+						Side:          ledger.SideBuy,
+						Type:          execution.OrderMarket,
+						Qty:           q100,
+					}}, nil
+				case tc.buyFillDt:
+					return []execution.OrderRequest{{
+						ClientOrderID: "sell",
+						Symbol:        "005930",
+						Market:        instrument.MarketKRXKOSPI,
+						Side:          ledger.SideSell,
+						Type:          execution.OrderMarket,
+						Qty:           q100,
+						ReduceOnly:    true,
+					}}, nil
+				}
+				return nil, nil
+			}}
+			initCash, _ := fixed.CashFromInt(5_000_000)
+			res, err := Run(stream, strat, RunConfig{
+				Mode:          execution.ModeBacktest,
+				InitialCash:   initCash,
+				Costs:         instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
+				FillDelayBars: 1,
+			})
+			if err != nil {
+				t.Fatalf("Run failed: %v", err)
+			}
+			if len(res.Fills) != 2 {
+				t.Fatalf("expected 2 fills, got %d", len(res.Fills))
+			}
+			sellFill := res.Fills[1]
+			notional, _ := fixed.CalcNotional(sellFill.Price, sellFill.Qty)
+			wantTax, _ := notional.FeeCeil(fixed.NewBps(tc.wantBps))
+			if sellFill.Tax != wantTax {
+				t.Fatalf("sell on %s (settle %s): got tax=%d want=%d (%d bps)", tc.sellDt.ISO(), sellFill.SettleDate.ISO(), sellFill.Tax.Ticks(), wantTax.Ticks(), tc.wantBps)
+			}
+		})
+	}
+}
+
+func TestASTRA30ExactMarketOpenBoundaryAndMixedUSKSTStepDate(t *testing.T) {
+	t.Run("exact_090000_kst_submission_fills_next_session_open", func(t *testing.T) {
+		d1 := timeline.MakeDate(2024, time.May, 2)
+		d2 := timeline.MakeDate(2024, time.May, 3)
+		openTs := d1.KSTMarketOpenMicros()
+
+		stream := mustStream(t, []timeline.Fact{
+			{
+				TS:     timeline.Timestamps{Event: timeline.NewEventTs(openTs), Available: timeline.NewAvailableTs(openTs)},
+				Seq:    1,
+				Symbol: "005930",
+				Kind:   timeline.FactDisclosure,
+				Payload: pit.DisclosureRecord{
+					RceptNo:     "20240502090000",
+					StockCode:   "005930",
+					EventTs:     timeline.NewEventTs(openTs),
+					AvailableTs: timeline.NewAvailableTs(openTs),
+				},
+			},
+			mkTestKRXBarFact(2, d1, "005930", instrument.MarketKRXKOSPI, 10_000, 10_000, 10_000, 10_000, 10_000),
+			mkTestKRXBarFact(3, d2, "005930", instrument.MarketKRXKOSPI, 11_000, 11_000, 11_000, 11_000, 10_000),
+		})
+		sent := false
+		strat := &funcStrat{fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+			if !sent && len(ctx.ActiveDisclosures()) > 0 {
+				sent = true
+				q, _ := fixed.QtyFromInt(10)
+				return []execution.OrderRequest{{
+					ClientOrderID: "buy-at-0900",
+					Symbol:        "005930",
+					Market:        instrument.MarketKRXKOSPI,
+					Side:          ledger.SideBuy,
+					Type:          execution.OrderMarket,
+					Qty:           q,
+				}}, nil
+			}
+			return nil, nil
+		}}
+		initCash, _ := fixed.CashFromInt(1_000_000)
+		res, err := Run(stream, strat, RunConfig{
+			Mode:          execution.ModeBacktest,
+			InitialCash:   initCash,
+			Costs:         instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
+			FillDelayBars: 1,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if len(res.Fills) != 1 || res.Fills[0].Date != d2 {
+			t.Fatalf("order submitted at exact 09:00:00 KST on %s must fill on %s open, got %+v", d1.ISO(), d2.ISO(), res.Fills)
+		}
+	})
+
+	t.Run("mixed_us_and_0100_kst_disclosure_preserves_us_ctx_date_and_blocks_premature_t2_settlement", func(t *testing.T) {
+		kst := time.FixedZone("KST", 9*3600)
+		dMay30 := timeline.MakeDate(2024, time.May, 30)
+		dMay31 := timeline.MakeDate(2024, time.May, 31)
+		dJun03 := timeline.MakeDate(2024, time.June, 3)
+		dJun04 := timeline.MakeDate(2024, time.June, 4)
+
+		disc0100KST := timeline.UtcMicros(time.Date(2024, time.June, 4, 1, 0, 0, 0, kst).UnixMicro())
+		usP, _ := fixed.PriceFromInt(100)
+		vol, _ := fixed.QtyFromInt(10_000)
+
+		stream := mustStream(t, []timeline.Fact{
+			mkTestKRXBarFact(1, dMay30, "005930", instrument.MarketKRXKOSPI, 10_000, 10_000, 10_000, 10_000, 10_000),
+			mkTestKRXBarFact(2, dMay31, "005930", instrument.MarketKRXKOSPI, 10_000, 10_000, 10_000, 10_000, 10_000),
+			mkTestKRXBarFact(3, dJun03, "005930", instrument.MarketKRXKOSPI, 10_000, 10_000, 10_000, 10_000, 10_000),
+			{
+				TS:     timeline.Timestamps{Event: timeline.NewEventTs(disc0100KST), Available: timeline.NewAvailableTs(disc0100KST)},
+				Seq:    4,
+				Symbol: "005930",
+				Kind:   timeline.FactDisclosure,
+				Payload: pit.DisclosureRecord{
+					RceptNo:     "20240604000001",
+					StockCode:   "005930",
+					EventTs:     timeline.NewEventTs(disc0100KST),
+					AvailableTs: timeline.NewAvailableTs(disc0100KST),
+				},
+			},
+			{
+				TS:     timeline.Timestamps{Event: timeline.NewEventTs(dJun03.USMarketCloseMicros()), Available: timeline.NewAvailableTs(dJun03.USMarketCloseMicros())},
+				Seq:    5,
+				Symbol: "AAPL",
+				Kind:   timeline.FactBar,
+				Payload: pit.MarketBar{
+					Date: dJun03, Symbol: "AAPL", Market: instrument.MarketUS,
+					RawOpen: usP, RawHigh: usP, RawLow: usP, RawClose: usP, PrevClose: usP,
+					Volume: vol, VerifiedRaw: true,
+				},
+			},
+			mkTestKRXBarFact(6, dJun04, "005930", instrument.MarketKRXKOSPI, 10_000, 10_000, 10_000, 10_000, 10_000),
+		})
+
+		q100, _ := fixed.QtyFromInt(100)
+		var aaplStepCtxDate timeline.Date
+		var pendingAt0100KST, pendingAtAAPLClose, pendingAtJun04KRX fixed.Cash
+
+		strat := &funcStrat{fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+			us := ctx.DecisionTime().Micros()
+			switch us {
+			case dMay30.KSTMarketCloseMicros():
+				return []execution.OrderRequest{{
+					ClientOrderID: "buy-krx",
+					Symbol:        "005930",
+					Market:        instrument.MarketKRXKOSPI,
+					Side:          ledger.SideBuy,
+					Type:          execution.OrderMarket,
+					Qty:           q100,
+				}}, nil
+			case dMay31.KSTMarketCloseMicros():
+				return []execution.OrderRequest{{
+					ClientOrderID: "sell-krx",
+					Symbol:        "005930",
+					Market:        instrument.MarketKRXKOSPI,
+					Side:          ledger.SideSell,
+					Type:          execution.OrderMarket,
+					Qty:           q100,
+					ReduceOnly:    true,
+				}}, nil
+			case disc0100KST:
+				pendingAt0100KST, _ = ctx.PendingCash()
+			case dJun03.USMarketCloseMicros():
+				aaplStepCtxDate = ctx.Date()
+				pendingAtAAPLClose, _ = ctx.PendingCash()
+			case dJun04.KSTMarketCloseMicros():
+				pendingAtJun04KRX, _ = ctx.PendingCash()
+			}
+			return nil, nil
+		}}
+
+		initCash, _ := fixed.CashFromInt(1_100_000)
+		if _, err := Run(stream, strat, RunConfig{
+			Mode:          execution.ModeBacktest,
+			InitialCash:   initCash,
+			Costs:         instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
+			FillDelayBars: 1,
+		}); err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if aaplStepCtxDate != dJun03 {
+			t.Fatalf("expected AAPL 2024-06-03 bar step ctx.Date() == 2024-06-03, got %s", aaplStepCtxDate.ISO())
+		}
+		if pendingAt0100KST.Ticks() <= 0 || pendingAtAAPLClose.Ticks() <= 0 {
+			t.Fatalf("expected 2024-06-05/04 KRX pending cash NOT to settle prematurely at 01:00 KST on 2024-06-03 UTC; got 0100=%d aapl=%d",
+				pendingAt0100KST.Ticks(), pendingAtAAPLClose.Ticks())
+		}
+		_ = pendingAtJun04KRX
+	})
+}
+
 func BenchmarkEngineRun10YearScale(b *testing.B) {
 	const numDays = 2_500
 	const numSyms = 200
@@ -917,7 +1511,6 @@ func BenchmarkEngineRun10YearScale(b *testing.B) {
 					RawLow:      p10k,
 					RawClose:    p10k,
 					PrevClose:   p10k,
-					AdjClose:    p10k,
 					Volume:      vol,
 					VerifiedRaw: true,
 				},
