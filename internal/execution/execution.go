@@ -1962,11 +1962,11 @@ func computeFillDelta(entry *OrderEntry, newCumQty fixed.Qty, repAvgPx fixed.Pri
 			return fixed.Qty{}, fixed.Notional{}, fixed.Price{}, fixed.Notional{}, fixed.Price{}, err
 		}
 	}
-	if newCumNotional.Ticks() < prevNotional.Ticks() || (prevNotional.Ticks() > 0 && newCumNotional.Ticks() == prevNotional.Ticks()) {
+	if newCumNotional.Ticks() <= prevNotional.Ticks() {
 		return fixed.Qty{}, fixed.Notional{}, fixed.Price{}, fixed.Notional{}, fixed.Price{}, ErrPayloadInvalid
 	}
 	deltaNotionalTicks, err := fixed.CheckedSub(newCumNotional.Ticks(), prevNotional.Ticks())
-	if err != nil || deltaNotionalTicks < 0 {
+	if err != nil || deltaNotionalTicks <= 0 {
 		return fixed.Qty{}, fixed.Notional{}, fixed.Price{}, fixed.Notional{}, fixed.Price{}, ErrPayloadInvalid
 	}
 	deltaNotional, err := fixed.NewNotional(deltaNotionalTicks)
@@ -2681,32 +2681,97 @@ func (g *GuardedExecutor) CancelOrder(ctx context.Context, clientOrderID string)
 		}
 	}
 	if entry.State == StatePendingCancel {
-		if _, cErr := StepOrder(entry, EvCancelConfirmed, fixed.Qty{}, false, g.maxAttempts); cErr != nil {
-			_ = g.latchHaltLocked("cancel_confirm_step:"+clientOrderID, true)
-			return OrderReport{ClientOrderID: clientOrderID, State: entry.State}, cErr
-		}
-		if g.wal != nil {
-			if err := g.wal.Append(WALRecord{
-				Kind:              "CANCEL_CONFIRMED",
-				TimestampUs:       g.nowMicrosLocked(),
-				ClientOrderID:     clientOrderID,
-				IntentID:          entry.IntentID,
-				Attempt:           entry.Attempt,
-				Symbol:            entry.Symbol,
-				State:             entry.State,
-				Sent:              entry.Sent,
-				Acked:             entry.Acked,
-				OrderQtyTicks:     entry.OrderQty.Ticks(),
-				FillQtyTicks:      entry.FilledQty.Ticks(),
-				FillNotionalTicks: entry.FilledNotional.Ticks(),
-				AvgFillPriceTicks: entry.AvgFillPrice.Ticks(),
-				PriceTicks:        entry.AvgFillPrice.Ticks(),
-				BrokerOrgNo:       entry.BrokerOrgNo,
-				BrokerOrderID:     entry.BrokerOrderID,
-				HaltEpoch:         g.haltEpoch,
-			}); err != nil {
-				return OrderReport{}, err
+		switch rep.State {
+		case StateCanceled:
+			if _, cErr := StepOrder(entry, EvCancelConfirmed, fixed.Qty{}, false, g.maxAttempts); cErr != nil {
+				_ = g.latchHaltLocked("cancel_confirm_step:"+clientOrderID, true)
+				return OrderReport{ClientOrderID: clientOrderID, State: entry.State}, cErr
 			}
+			if g.wal != nil {
+				if err := g.wal.Append(WALRecord{
+					Kind:              "CANCEL_CONFIRMED",
+					TimestampUs:       g.nowMicrosLocked(),
+					ClientOrderID:     clientOrderID,
+					IntentID:          entry.IntentID,
+					Attempt:           entry.Attempt,
+					Symbol:            entry.Symbol,
+					State:             entry.State,
+					Sent:              entry.Sent,
+					Acked:             entry.Acked,
+					OrderQtyTicks:     entry.OrderQty.Ticks(),
+					FillQtyTicks:      entry.FilledQty.Ticks(),
+					FillNotionalTicks: entry.FilledNotional.Ticks(),
+					AvgFillPriceTicks: entry.AvgFillPrice.Ticks(),
+					PriceTicks:        entry.AvgFillPrice.Ticks(),
+					BrokerOrgNo:       entry.BrokerOrgNo,
+					BrokerOrderID:     entry.BrokerOrderID,
+					HaltEpoch:         g.haltEpoch,
+				}); err != nil {
+					return OrderReport{}, err
+				}
+			}
+		case StateExpired:
+			if _, eErr := StepOrder(entry, EvExpire, fixed.Qty{}, false, g.maxAttempts); eErr != nil {
+				_ = g.latchHaltLocked("cancel_expire_step:"+clientOrderID, true)
+				return OrderReport{ClientOrderID: clientOrderID, State: entry.State}, eErr
+			}
+			if g.wal != nil {
+				if err := g.wal.Append(WALRecord{
+					Kind:              "EXPIRE",
+					TimestampUs:       g.nowMicrosLocked(),
+					ClientOrderID:     clientOrderID,
+					IntentID:          entry.IntentID,
+					Attempt:           entry.Attempt,
+					Symbol:            entry.Symbol,
+					State:             entry.State,
+					Sent:              entry.Sent,
+					Acked:             entry.Acked,
+					OrderQtyTicks:     entry.OrderQty.Ticks(),
+					FillQtyTicks:      entry.FilledQty.Ticks(),
+					FillNotionalTicks: entry.FilledNotional.Ticks(),
+					AvgFillPriceTicks: entry.AvgFillPrice.Ticks(),
+					PriceTicks:        entry.AvgFillPrice.Ticks(),
+					BrokerOrgNo:       entry.BrokerOrgNo,
+					BrokerOrderID:     entry.BrokerOrderID,
+					HaltEpoch:         g.haltEpoch,
+				}); err != nil {
+					return OrderReport{}, err
+				}
+			}
+		case StatePendingNew, StateAcked, StatePartiallyFilled, StatePendingCancel:
+		default:
+			_, _ = StepOrder(entry, EvTimeout, fixed.Qty{}, false, g.maxAttempts)
+			if g.wal != nil {
+				_ = g.wal.Append(WALRecord{
+					Kind:              "TIMEOUT",
+					TimestampUs:       g.nowMicrosLocked(),
+					ClientOrderID:     clientOrderID,
+					IntentID:          entry.IntentID,
+					Attempt:           entry.Attempt,
+					Symbol:            entry.Symbol,
+					State:             entry.State,
+					Sent:              entry.Sent,
+					Acked:             entry.Acked,
+					OrderQtyTicks:     entry.OrderQty.Ticks(),
+					FillQtyTicks:      entry.FilledQty.Ticks(),
+					FillNotionalTicks: entry.FilledNotional.Ticks(),
+					AvgFillPriceTicks: entry.AvgFillPrice.Ticks(),
+					BrokerOrgNo:       entry.BrokerOrgNo,
+					BrokerOrderID:     entry.BrokerOrderID,
+					Reason:            "unexpected cancel response state:" + rep.State.String(),
+					HaltEpoch:         g.haltEpoch,
+				})
+			}
+			_ = g.latchHaltLocked("cancel_unexpected_state:"+clientOrderID, true)
+			return OrderReport{
+				ClientOrderID:   clientOrderID,
+				BrokerOrgNo:     entry.BrokerOrgNo,
+				BrokerOrderID:   entry.BrokerOrderID,
+				State:           StateUnknown,
+				FilledQty:       entry.FilledQty,
+				AvgFillPrice:    entry.AvgFillPrice,
+				CumFillNotional: entry.FilledNotional,
+			}, ErrPayloadInvalid
 		}
 	}
 

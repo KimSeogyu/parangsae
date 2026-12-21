@@ -212,14 +212,18 @@ func checkDotImports(fset *token.FileSet, files []*ast.File, paths []string) []V
 	return out
 }
 
+func isRPCOrSMTPImport(impPath string) bool {
+	return impPath == "net/rpc" ||
+		strings.HasPrefix(impPath, "net/rpc/") ||
+		impPath == "net/smtp"
+}
+
 func isNetImport(impPath string) bool {
 	return impPath == "net" ||
 		impPath == "crypto/tls" ||
 		impPath == "net/http" ||
 		strings.HasPrefix(impPath, "net/http/") ||
-		impPath == "net/rpc" ||
-		strings.HasPrefix(impPath, "net/rpc/") ||
-		impPath == "net/smtp"
+		isRPCOrSMTPImport(impPath)
 }
 
 func isProcessImport(impPath string) bool {
@@ -339,9 +343,42 @@ var (
 		"DialUDP":     true,
 		"DialUnix":    true,
 	}
+	osFileFSWriteMethods = map[string]bool{
+		"Chmod":       true,
+		"Chown":       true,
+		"Truncate":    true,
+		"Write":       true,
+		"WriteAt":     true,
+		"WriteString": true,
+		"Sync":        true,
+	}
+	osRootFSWriteMethods = map[string]bool{
+		"Chmod":     true,
+		"Chown":     true,
+		"Chtimes":   true,
+		"Create":    true,
+		"Lchown":    true,
+		"Link":      true,
+		"Mkdir":     true,
+		"MkdirAll":  true,
+		"OpenFile":  true,
+		"OpenRoot":  true,
+		"Remove":    true,
+		"RemoveAll": true,
+		"Rename":    true,
+		"Symlink":   true,
+		"WriteFile": true,
+	}
+	httpTransportDialFields = map[string]bool{
+		"Dial":           true,
+		"DialContext":    true,
+		"DialTLS":        true,
+		"DialTLSContext": true,
+	}
 	tlsDialCalls = map[string]bool{
 		"Dial":           true,
 		"DialWithDialer": true,
+		"Client":         true,
 	}
 	syscallDialSendCalls = map[string]bool{
 		"Connect":     true,
@@ -388,6 +425,9 @@ func checkProdBoundaries(fset *token.FileSet, u *pkgUnit, modulePath string, pol
 			}
 			if isNetImport(impPath) && !policy.AllowedEff[u.modName]["net"] {
 				out = append(out, Violation{File: filePath, Line: line, Rule: "effect_net", Msg: fmt.Sprintf("module %s is not allowed net effect (%s)", u.modName, impPath)})
+			}
+			if isRPCOrSMTPImport(impPath) && !policy.AllowedCaps[u.modName]["live_order_submit"] {
+				out = append(out, Violation{File: filePath, Line: line, Rule: "cap_live_order_submit", Msg: fmt.Sprintf("module %s may not import %s without live_order_submit capability", u.modName, impPath)})
 			}
 			if isProcessImport(impPath) && !policy.AllowedEff[u.modName]["process"] {
 				out = append(out, Violation{File: filePath, Line: line, Rule: "effect_process", Msg: fmt.Sprintf("module %s is not allowed process effect (%s)", u.modName, impPath)})
@@ -1168,6 +1208,23 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 						Msg:  "Causal values may only be constructed inside internal/timeline",
 					})
 				}
+				if !allowLiveSubmit && isNamedType(baseType, "net/http", "Transport") {
+					for _, elt := range x.Elts {
+						kv, ok := elt.(*ast.KeyValueExpr)
+						if !ok {
+							continue
+						}
+						if keyIdent, ok := kv.Key.(*ast.Ident); ok && httpTransportDialFields[keyIdent.Name] {
+							pos := fset.Position(kv.Pos())
+							out = append(out, Violation{
+								File: pos.Filename,
+								Line: pos.Line,
+								Rule: "cap_live_order_submit",
+								Msg:  fmt.Sprintf("module %s may not configure net/http.Transport.%s without live_order_submit capability", u.modName, keyIdent.Name),
+							})
+						}
+					}
+				}
 				if !allowLiveSubmit && typeAllocatesTarget(baseType, matchHTTPRequest, make(map[types.Type]bool)) {
 					pos := fset.Position(x.Pos())
 					out = append(out, Violation{
@@ -1500,6 +1557,9 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 				out = append(out, Violation{File: pos.Filename, Line: pos.Line, Rule: "effect_fs_write", Msg: fmt.Sprintf("module %s is not allowed fs_write effect (%s.%s)", u.modName, pkgPath, name)})
 			}
 			if !allowLiveSubmit {
+				if isRPCOrSMTPImport(pkgPath) {
+					out = append(out, Violation{File: pos.Filename, Line: pos.Line, Rule: "cap_live_order_submit", Msg: fmt.Sprintf("module %s may not use %s.%s without live_order_submit capability", u.modName, pkgPath, name)})
+				}
 				if pkgPath == "net/http" && (name == "Post" || name == "PostForm" || name == "ReadRequest") {
 					out = append(out, Violation{File: pos.Filename, Line: pos.Line, Rule: "cap_live_order_submit", Msg: fmt.Sprintf("module %s may not call http.%s without live_order_submit capability", u.modName, name)})
 				}
@@ -1548,6 +1608,36 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 				Msg:  fmt.Sprintf("reflect selection %s.%s is forbidden in production code", sel.Obj().Pkg().Path(), sel.Obj().Name()),
 			})
 		}
+		if !allowFSW && sel.Obj() != nil {
+			owner := selectionOwner(sel)
+			if isNamedType(owner, "os", "File") && osFileFSWriteMethods[sel.Obj().Name()] {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "effect_fs_write",
+					Msg:  fmt.Sprintf("module %s is not allowed fs_write effect ((*os.File).%s)", u.modName, sel.Obj().Name()),
+				})
+			}
+			if isNamedType(owner, "os", "Root") && osRootFSWriteMethods[sel.Obj().Name()] {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "effect_fs_write",
+					Msg:  fmt.Sprintf("module %s is not allowed fs_write effect ((*os.Root).%s)", u.modName, sel.Obj().Name()),
+				})
+			}
+		}
+		if !allowLiveSubmit && sel.Obj() != nil {
+			owner := selectionOwner(sel)
+			if isNamedType(owner, "net/http", "Transport") && httpTransportDialFields[sel.Obj().Name()] {
+				out = append(out, Violation{
+					File: pos.Filename,
+					Line: pos.Line,
+					Rule: "cap_live_order_submit",
+					Msg:  fmt.Sprintf("module %s may not access net/http.Transport.%s without live_order_submit capability", u.modName, sel.Obj().Name()),
+				})
+			}
+		}
 		if !allowHoldoutRead {
 			if sym, banned := isHoldoutProtectedObj(sel.Obj(), enginePkgPath); banned {
 				out = append(out, Violation{
@@ -1570,6 +1660,22 @@ func checkTypeEffectsAndCapabilities(fset *token.FileSet, u *pkgUnit, info *type
 		}
 	}
 	return out
+}
+
+func selectionOwner(sel *types.Selection) types.Type {
+	if sel == nil {
+		return nil
+	}
+	cur := sel.Recv()
+	idx := sel.Index()
+	for i := 0; i < len(idx)-1; i++ {
+		st, ok := derefUnalias(cur).Underlying().(*types.Struct)
+		if !ok || idx[i] >= st.NumFields() {
+			return nil
+		}
+		cur = st.Field(idx[i]).Type()
+	}
+	return derefUnalias(cur)
 }
 
 func isInterfaceSlot(t types.Type) bool {
