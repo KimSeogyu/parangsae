@@ -282,6 +282,12 @@ func hashFactPayload(h hash.Hash, payload any) {
 		hashBool(h, p.IsHalted)
 		hashBool(h, p.IsDelisted)
 		hashBool(h, p.VerifiedRaw)
+		if p.Interval != 0 || p.Session != 0 || p.BarStartUs != 0 || p.IsVITriggered {
+			hashInt64(h, int64(p.Interval))
+			hashInt64(h, int64(p.Session))
+			hashInt64(h, int64(p.BarStartUs))
+			hashBool(h, p.IsVITriggered)
+		}
 	case ledger.CorpAction:
 		hashStr(h, "corp_action")
 		hashStr(h, p.Date.ISO())
@@ -1072,6 +1078,7 @@ func mutateFutureFact(f timeline.Fact) timeline.Fact {
 		p.PrevClose = mutPrev
 		p.Volume = mutVol
 		p.IsHalted = !p.IsHalted
+		p.IsVITriggered = !p.IsVITriggered
 		p.IsDelisted = !p.IsDelisted
 		p.VerifiedRaw = !p.VerifiedRaw
 		f.Payload = p

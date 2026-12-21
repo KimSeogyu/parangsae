@@ -19,6 +19,55 @@ const (
 	MarketKRXETF
 )
 
+type BarInterval uint8
+
+const (
+	Interval1D BarInterval = iota
+	Interval1M
+	Interval5M
+	Interval15M
+	Interval60M
+)
+
+type Session uint8
+
+const (
+	SessionRegular Session = iota
+	SessionNXTPre
+	SessionNXTAfter
+)
+
+func NXTPreOpenMicros(d timeline.Date) timeline.UtcMicros {
+	return d.KSTDayStartMicros() + 8*3600*1_000_000
+}
+
+func NXTPreCloseMicros(d timeline.Date) timeline.UtcMicros {
+	return d.KSTDayStartMicros() + (8*3600+50*60)*1_000_000
+}
+
+func NXTAfterOpenMicros(d timeline.Date) timeline.UtcMicros {
+	return d.KSTDayStartMicros() + (15*3600+30*60)*1_000_000
+}
+
+func NXTAfterCloseMicros(d timeline.Date) timeline.UtcMicros {
+	return d.KSTDayStartMicros() + 20*3600*1_000_000
+}
+
+func CheckKRXVITrigger(refPrice, curPrice fixed.Price, thresholdBps fixed.Bps) bool {
+	if refPrice.Ticks() <= 0 || curPrice.Ticks() <= 0 || thresholdBps.Int64() <= 0 {
+		return false
+	}
+	diff := curPrice.Ticks() - refPrice.Ticks()
+	if diff < 0 {
+		diff = -diff
+	}
+	moveBps, err := fixed.MulDivFloor(diff, fixed.BpsDenom, refPrice.Ticks())
+	if err != nil {
+		return true
+	}
+	return moveBps >= thresholdBps.Int64()
+}
+
 var (
 	ErrMissingCosts  = errors.New("instrument: explicit cost schedule required")
 	ErrInvalidCost   = errors.New("instrument: invalid or negative cost parameter")
@@ -198,12 +247,13 @@ func KRXExRightsBasePrice(prevClose, issuePrice fixed.Price, num, den int64, mar
 }
 
 type CostSchedule struct {
-	Explicit        bool
-	Market          Market
-	BuyFeeBps       fixed.Bps
-	SellFeeBps      fixed.Bps
-	SlippageBps     fixed.Bps
-	SellTaxOverride *fixed.Bps
+	Explicit            bool
+	Market              Market
+	BuyFeeBps           fixed.Bps
+	SellFeeBps          fixed.Bps
+	SlippageBps         fixed.Bps
+	NXTSlippageExtraBps fixed.Bps
+	SellTaxOverride     *fixed.Bps
 }
 
 func isKRXMarket(m Market) bool {
@@ -223,7 +273,7 @@ func (c CostSchedule) Validate() error {
 	default:
 		return ErrInvalidMarket
 	}
-	if c.BuyFeeBps.Int64() < 0 || c.SellFeeBps.Int64() < 0 || c.SlippageBps.Int64() < 0 {
+	if c.BuyFeeBps.Int64() < 0 || c.SellFeeBps.Int64() < 0 || c.SlippageBps.Int64() < 0 || c.NXTSlippageExtraBps.Int64() < 0 {
 		return ErrInvalidCost
 	}
 	if c.SellTaxOverride != nil {
@@ -276,10 +326,15 @@ func (c CostSchedule) Scaled(multiplier int64) (CostSchedule, error) {
 	if err != nil {
 		return CostSchedule{}, err
 	}
+	nxtSlip, err := fixed.CheckedMul(c.NXTSlippageExtraBps.Int64(), multiplier)
+	if err != nil {
+		return CostSchedule{}, err
+	}
 	out := c
 	out.BuyFeeBps = fixed.NewBps(buy)
 	out.SellFeeBps = fixed.NewBps(sell)
 	out.SlippageBps = fixed.NewBps(slip)
+	out.NXTSlippageExtraBps = fixed.NewBps(nxtSlip)
 	if c.SellTaxOverride != nil {
 		tax, err := fixed.CheckedMul(c.SellTaxOverride.Int64(), multiplier)
 		if err != nil {

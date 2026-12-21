@@ -71,15 +71,19 @@ func (r StreamRecord) payloadCount() int {
 }
 
 type StreamBar struct {
-	RawOpen     fixed.Price `json:"raw_open"`
-	RawHigh     fixed.Price `json:"raw_high"`
-	RawLow      fixed.Price `json:"raw_low"`
-	RawClose    fixed.Price `json:"raw_close"`
-	PrevClose   fixed.Price `json:"prev_close"`
-	Volume      fixed.Qty   `json:"volume"`
-	IsHalted    bool        `json:"is_halted"`
-	IsDelisted  bool        `json:"is_delisted"`
-	VerifiedRaw bool        `json:"verified_raw"`
+	RawOpen       fixed.Price            `json:"raw_open"`
+	RawHigh       fixed.Price            `json:"raw_high"`
+	RawLow        fixed.Price            `json:"raw_low"`
+	RawClose      fixed.Price            `json:"raw_close"`
+	PrevClose     fixed.Price            `json:"prev_close"`
+	Volume        fixed.Qty              `json:"volume"`
+	IsHalted      bool                   `json:"is_halted"`
+	IsDelisted    bool                   `json:"is_delisted"`
+	VerifiedRaw   bool                   `json:"verified_raw"`
+	Interval      instrument.BarInterval `json:"interval,omitempty"`
+	Session       instrument.Session     `json:"session,omitempty"`
+	BarStartUs    timeline.UtcMicros     `json:"bar_start_us,omitempty"`
+	IsVITriggered bool                   `json:"is_vi_triggered,omitempty"`
 }
 
 type StreamDisclosure struct {
@@ -486,18 +490,22 @@ func streamRecordToFact(rec StreamRecord, seq uint64, discIdx *pit.DisclosureInd
 			Symbol: rec.Symbol,
 			Kind:   timeline.FactBar,
 			Payload: pit.MarketBar{
-				Date:        rec.Date,
-				Symbol:      rec.Symbol,
-				Market:      mkt,
-				RawOpen:     b.RawOpen,
-				RawHigh:     b.RawHigh,
-				RawLow:      b.RawLow,
-				RawClose:    b.RawClose,
-				PrevClose:   b.PrevClose,
-				Volume:      b.Volume,
-				IsHalted:    b.IsHalted,
-				IsDelisted:  b.IsDelisted,
-				VerifiedRaw: b.VerifiedRaw,
+				Date:          rec.Date,
+				Symbol:        rec.Symbol,
+				Market:        mkt,
+				Interval:      b.Interval,
+				Session:       b.Session,
+				BarStartUs:    b.BarStartUs,
+				RawOpen:       b.RawOpen,
+				RawHigh:       b.RawHigh,
+				RawLow:        b.RawLow,
+				RawClose:      b.RawClose,
+				PrevClose:     b.PrevClose,
+				Volume:        b.Volume,
+				IsHalted:      b.IsHalted,
+				IsVITriggered: b.IsVITriggered,
+				IsDelisted:    b.IsDelisted,
+				VerifiedRaw:   b.VerifiedRaw,
 			},
 		}, nil
 
