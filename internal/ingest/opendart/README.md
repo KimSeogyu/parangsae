@@ -9,7 +9,7 @@ OpenDART (`opendart.fss.or.kr`) disclosure filing list/document client and pure-
 - `type Client struct` (`[client.go:Client]`): OpenDART HTTP client encapsulating `baseURL`, TLS-configured `*http.Client`, and API key.
 - `func CredentialRequirements() []secrets.Requirement` (`[client.go:CredentialRequirements]`): Declares the `"api_key"` credential requirement satisfied by `OPENDART_API_KEY` or `DART_API_KEY`.
 - `func CredentialStatus(store *secrets.Store) []secrets.FieldStatus` (`[client.go:CredentialStatus]`): Reports non-secret credential presence status from `store`.
-- `func LoadKey() (string, error)` (`[client.go:LoadKey]`) and `func LoadKeyFromStore(store *secrets.Store) (string, error)` (`[client.go:LoadKeyFromStore]`): Resolve the OpenDART API key from `secrets.Store` with fallback key files under `~/.config/parangsae/opendart.key` and `~/.config/kr-event/opendart.key`.
+- `func LoadKey() (string, error)` (`[client.go:LoadKey]`) and `func LoadKeyFromStore(store *secrets.Store) (string, error)` (`[client.go:LoadKeyFromStore]`): Resolve the OpenDART API key exclusively through `secrets.Store`.
 - `func NewHTTPClient(timeout time.Duration) *http.Client` (`[client.go:NewHTTPClient]`): Constructs an `*http.Client` enforcing TLS 1.2+ and an explicit 8-cipher-suite list compatible with `opendart.fss.or.kr`.
 - `func New(key string, baseURL string) *Client` (`[client.go:New]`): Constructs a `Client` defaulting empty `baseURL` to `"https://opendart.fss.or.kr"`, trimming trailing `"/"`, and setting a `25s` timeout.
 - `func (c *Client) FetchListPage(ctx context.Context, bgnDe, endDe, detailTy string, page int) (*ListResp, error)` (`[client.go:(*Client).FetchListPage]`): Queries one 100-item page of `/api/list.json`.
@@ -30,7 +30,7 @@ OpenDART (`opendart.fss.or.kr`) disclosure filing list/document client and pure-
 - Zero floats and zero subprocesses: all operations are stdlib-only without `float32`/`float64`, `unsafe`, or `os/exec`.
 
 ## Side Effects
-- Environment & secret resolution: `LoadKey` invokes `secrets.Load()`, and `LoadKeyFromStore` falls back to reading `~/.config/parangsae/opendart.key` or `~/.config/kr-event/opendart.key` via `os.UserHomeDir` and `os.ReadFile` (`[client.go:LoadKey]`, `[client.go:LoadKeyFromStore]`).
+- Secret resolution: `LoadKey` invokes `secrets.Load()`, and `LoadKeyFromStore` delegates strictly to `store.Resolve` without direct environment or home-directory access (`[client.go:LoadKey]`, `[client.go:LoadKeyFromStore]`).
 - Network (`net`): `FetchListPage`, `FetchListRange`, and `FetchDocumentZipCached` perform outbound HTTPS `GET` calls to `<baseURL>/api/list.json` and `<baseURL>/api/document.xml` using TLS 1.2+ (`[client.go:NewHTTPClient]`, `[client.go:(*Client).FetchListPage]`, `[client.go:(*Client).FetchDocumentZipCached]`).
 - Filesystem (`fs_write` & reads): `FetchDocumentZipCached` reads `<cacheDir>/<rceptNo>.zip` and atomically writes validated ZIP bytes with mode `0600` via `forward.WriteFileAtomic`; `ReadZipPlainText` reads ZIP archives from disk via `zip.OpenReader` (`[client.go:(*Client).FetchDocumentZipCached]`, `[cp949.go:ReadZipPlainText]`).
 

@@ -121,7 +121,6 @@ AllowedEffects == {
   <<"internal/ingest", "fs_write">>,
   <<"internal/ingest", "net">>,
   <<"internal/broker", "net">>,
-  <<"cmd", "env">>,
   <<"cmd", "fs_write">>,
   <<"cmd", "net">>
 }
@@ -132,9 +131,23 @@ AllowedCapabilityCallers == {
   <<"internal/broker", "live_order_submit">>
 }
 
+DirectDeps(S) ==
+  { dep[2] : dep \in { d \in AllowedDependencies : d[1] \in S } }
+
+RECURSIVE TransitiveClosure(_)
+TransitiveClosure(frontier) ==
+  LET expanded == frontier \cup DirectDeps(frontier)
+  IN IF expanded = frontier THEN frontier
+     ELSE TransitiveClosure(expanded)
+
+TransitiveDeps(m) == TransitiveClosure(DirectDeps({m}))
+
+IsAcyclic == \A m \in Modules : m \notin TransitiveDeps(m)
+
 WellFormed ==
   /\ \A dep \in AllowedDependencies : (
        dep[1] \in Modules /\ dep[2] \in Modules /\ dep[1] # dep[2])
+  /\ IsAcyclic
   /\ \A e \in AllowedEffects : (
        e[1] \in Modules /\ e[2] \in Effects)
   /\ \A c \in AllowedCapabilityCallers : (
@@ -142,6 +155,7 @@ WellFormed ==
   /\ FloatAllowed \subseteq Modules
   /\ Effects = {"env", "fs_write", "net", "process"}
   /\ ~\E m \in Modules : <<m, "process">> \in AllowedEffects
+  /\ \A m \in Modules : <<m, "env">> \in AllowedEffects => m = "internal/secrets"
 
 VARIABLE clock
 

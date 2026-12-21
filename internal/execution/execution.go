@@ -83,6 +83,7 @@ const (
 
 var (
 	ErrInvalidTransition   = errors.New("execution: invalid order lifecycle transition")
+	ErrLiveDisabled        = errors.New("execution: live mode is hard-locked pending OrderLifecycle and KIS execution parity")
 	ErrUnsafeLiveFlags     = errors.New("execution: live safety flags incomplete")
 	ErrNotReconciled       = errors.New("execution: broker reconciliation required before live dispatch")
 	ErrReconcileMismatch   = errors.New("execution: local ledger diverges from broker account")
@@ -165,23 +166,11 @@ type LiveSafetyFlags struct {
 }
 
 func (f LiveSafetyFlags) Validate() error {
-	if f.Mode == 0 {
+	if f.Mode == ModeLive {
+		return ErrLiveDisabled
+	}
+	if f.Mode != ModeBacktest && f.Mode != ModePaper {
 		return fmt.Errorf("%w: mode unset", ErrUnsafeLiveFlags)
-	}
-	if f.Mode != ModeLive {
-		return nil
-	}
-	if !f.ConfirmLive {
-		return fmt.Errorf("%w: --confirm-live required", ErrUnsafeLiveFlags)
-	}
-	if f.MaxOrderKRW.Ticks() <= 0 {
-		return fmt.Errorf("%w: --max-order-krw must be positive", ErrUnsafeLiveFlags)
-	}
-	if f.MaxDailyLossKRW.Ticks() <= 0 {
-		return fmt.Errorf("%w: --max-daily-loss-krw must be positive", ErrUnsafeLiveFlags)
-	}
-	if f.ProvenReceiptSHA256 == "" && !f.AllowUnverified {
-		return fmt.Errorf("%w: verified PROVEN_VALID receipt or --allow-unverified required", ErrUnsafeLiveFlags)
 	}
 	return nil
 }

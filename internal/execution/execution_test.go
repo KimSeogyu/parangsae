@@ -37,18 +37,36 @@ func (s *stubPort) SubmitOrder(req OrderRequest) (OrderReport, error) {
 func (s *stubPort) CancelOrder(string) error                 { return nil }
 func (s *stubPort) FetchAccountState() (AccountState, error) { return s.account, nil }
 
-func TestLiveSafetyFlagsAndWALIdempotency(t *testing.T) {
-	if err := (LiveSafetyFlags{Mode: ModeLive}).Validate(); !errors.Is(err, ErrUnsafeLiveFlags) {
-		t.Fatalf("expected live without --confirm-live to fail")
+func TestModeLiveHardLockedAndPaperWALIdempotency(t *testing.T) {
+	if err := (LiveSafetyFlags{}).Validate(); !errors.Is(err, ErrUnsafeLiveFlags) {
+		t.Fatalf("expected unset mode to return ErrUnsafeLiveFlags, got %v", err)
+	}
+	if err := (LiveSafetyFlags{Mode: ModeLive}).Validate(); !errors.Is(err, ErrLiveDisabled) {
+		t.Fatalf("expected bare ModeLive to return ErrLiveDisabled, got %v", err)
 	}
 	capKRW, _ := fixed.NotionalFromInt(5_000_000)
 	lossKRW, _ := fixed.NotionalFromInt(500_000)
-	flags := LiveSafetyFlags{
+	fullLiveFlags := LiveSafetyFlags{
 		Mode:                ModeLive,
 		ConfirmLive:         true,
 		MaxOrderKRW:         capKRW,
 		MaxDailyLossKRW:     lossKRW,
 		ProvenReceiptSHA256: "abc123",
+		AllowUnverified:     true,
+	}
+	if err := fullLiveFlags.Validate(); !errors.Is(err, ErrLiveDisabled) {
+		t.Fatalf("expected populated ModeLive flags to return ErrLiveDisabled, got %v", err)
+	}
+	if _, err := NewGuardedExecutor(&stubPort{mode: ModeLive}, fullLiveFlags, nil); !errors.Is(err, ErrLiveDisabled) {
+		t.Fatalf("expected NewGuardedExecutor ModeLive to return ErrLiveDisabled, got %v", err)
+	}
+	if err := (LiveSafetyFlags{Mode: ModeBacktest}).Validate(); err != nil {
+		t.Fatalf("expected ModeBacktest to pass Validate, got %v", err)
+	}
+
+	paperFlags := LiveSafetyFlags{
+		Mode:        ModePaper,
+		MaxOrderKRW: capKRW,
 	}
 	initCash, _ := fixed.CashFromInt(10_000_000)
 	local := ledger.New(initCash, ledger.AccountingFIFO)
@@ -56,7 +74,7 @@ func TestLiveSafetyFlagsAndWALIdempotency(t *testing.T) {
 	actP, _ := fixed.PriceFromInt(50_100)
 	qty, _ := fixed.QtyFromInt(10)
 	port := &stubPort{
-		mode:    ModeLive,
+		mode:    ModePaper,
 		account: AccountState{Cash: initCash, Positions: map[string]fixed.Qty{}},
 		fillP:   actP,
 	}
@@ -65,9 +83,12 @@ func TestLiveSafetyFlagsAndWALIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec, err := NewGuardedExecutor(port, flags, wal)
+	exec, err := NewGuardedExecutor(port, paperFlags, wal)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := exec.Reconcile(local, 0); err != nil {
+		t.Fatalf("reconcile failed: %v", err)
 	}
 	req := OrderRequest{
 		ClientOrderID: "tender:005930:1",
@@ -79,12 +100,6 @@ func TestLiveSafetyFlagsAndWALIdempotency(t *testing.T) {
 		Qty:           qty,
 		ExpectedPrice: expP,
 		Date:          timeline.MakeDate(2026, time.December, 20),
-	}
-	if _, err := exec.Dispatch(req); !errors.Is(err, ErrNotReconciled) {
-		t.Fatalf("expected ErrNotReconciled before reconcile, got %v", err)
-	}
-	if err := exec.Reconcile(local, 0); err != nil {
-		t.Fatalf("reconcile failed: %v", err)
 	}
 	rep, err := exec.Dispatch(req)
 	if err != nil || rep.State != StateFilled {
@@ -99,7 +114,7 @@ func TestLiveSafetyFlagsAndWALIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec2, err := NewGuardedExecutor(port, flags, wal2)
+	exec2, err := NewGuardedExecutor(port, paperFlags, wal2)
 	if err != nil {
 		t.Fatal(err)
 	}

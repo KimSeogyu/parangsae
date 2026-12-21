@@ -22,23 +22,44 @@ func TestRunDispatchRejectsUnknownSubcommand(t *testing.T) {
 	}
 }
 
+func TestRunLiveRejectsModeLiveFailClosed(t *testing.T) {
+	rc := run([]string{
+		"live",
+		"--mode=live",
+		"--confirm-live",
+		"--max-order-krw=5000000",
+		"--max-daily-loss-krw=500000",
+		"--allow-unverified",
+	})
+	if rc != 2 {
+		t.Fatalf("expected ModeLive to fail closed with exit code 2, got %d", rc)
+	}
+}
+
 func TestBuildCredReportRedactsSecretsAndWarnsOnWideMode(t *testing.T) {
 	dir := t.TempDir()
-	envPath := filepath.Join(dir, "secrets.env")
+	widePath := filepath.Join(dir, "wide.env")
+	strictPath := filepath.Join(dir, "secrets.env")
+	if err := os.WriteFile(widePath, []byte("KIS_LIVE_APP_KEY=wide-ignored-secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(widePath, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	content := strings.Join([]string{
 		"DART_API_KEY=dart-super-secret",
 		"KIS_PAPER_APP_KEY=kis-paper-secret",
 	}, "\n")
-	if err := os.WriteFile(envPath, []byte(content), 0o644); err != nil {
+	if err := os.WriteFile(strictPath, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(envPath, 0o644); err != nil {
+	if err := os.Chmod(strictPath, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	store := secrets.LoadFrom([]string{envPath}, func(string) string { return "" })
+	store := secrets.LoadFrom([]string{widePath, strictPath}, func(string) string { return "" })
 	report := buildCredReport(store)
 
-	if len(report.LoadedFiles) != 1 || report.LoadedFiles[0] != envPath {
+	if len(report.LoadedFiles) != 1 || report.LoadedFiles[0] != strictPath {
 		t.Fatalf("unexpected LoadedFiles: %v", report.LoadedFiles)
 	}
 	if len(report.PermissionWarnings) != 1 || !strings.Contains(report.PermissionWarnings[0], "0644") {
@@ -51,7 +72,7 @@ func TestBuildCredReportRedactsSecretsAndWarnsOnWideMode(t *testing.T) {
 		t.Fatalf("unexpected KISPaper status: %+v", report.KISPaper)
 	}
 	if len(report.KISLive) != 3 || report.KISLive[0].Present || report.KISLive[1].Present || report.KISLive[2].Present {
-		t.Fatalf("unexpected KISLive status: %+v", report.KISLive)
+		t.Fatalf("unexpected KISLive status (0644 file must not load): %+v", report.KISLive)
 	}
 
 	raw, err := json.Marshal(report)
@@ -59,7 +80,7 @@ func TestBuildCredReportRedactsSecretsAndWarnsOnWideMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	encoded := string(raw)
-	if strings.Contains(encoded, "dart-super-secret") || strings.Contains(encoded, "kis-paper-secret") {
+	if strings.Contains(encoded, "dart-super-secret") || strings.Contains(encoded, "kis-paper-secret") || strings.Contains(encoded, "wide-ignored-secret") {
 		t.Fatalf("cred report leaked secret value: %s", encoded)
 	}
 }

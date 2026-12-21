@@ -1,11 +1,27 @@
 package secrets
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+var ErrInsecurePermissions = errors.New("secrets: secret file permissions must be 0600")
+
+type InsecurePermissionsError struct {
+	Violations []string
+}
+
+func (e *InsecurePermissionsError) Error() string {
+	return fmt.Sprintf("%s (%s)", ErrInsecurePermissions.Error(), strings.Join(e.Violations, "; "))
+}
+
+func (e *InsecurePermissionsError) Unwrap() error {
+	return ErrInsecurePermissions
+}
 
 type Requirement struct {
 	Label string
@@ -69,6 +85,20 @@ func DefaultPaths() []string {
 	return out
 }
 
+func DefaultCacheDir() (string, error) {
+	if override := strings.TrimSpace(os.Getenv("PARANGSAE_CACHE_DIR")); override != "" {
+		return filepath.Clean(override), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("secrets: resolve user home dir: %w", err)
+	}
+	if strings.TrimSpace(home) == "" {
+		return "", errors.New("secrets: empty user home dir")
+	}
+	return filepath.Join(home, ".cache", "parangsae"), nil
+}
+
 func Load() *Store {
 	return LoadFrom(DefaultPaths(), os.Getenv)
 }
@@ -82,14 +112,28 @@ func LoadFrom(paths []string, getenv func(string) string) *Store {
 		searched: append([]string(nil), paths...),
 	}
 	for _, p := range paths {
-		b, err := os.ReadFile(p)
+		f, err := os.Open(p)
 		if err != nil {
 			continue
 		}
-		if info, statErr := os.Stat(p); statErr == nil {
-			if perm := info.Mode().Perm(); perm&0o077 != 0 {
-				s.permWarnings = append(s.permWarnings, fmt.Sprintf("%s has mode %04o; expected 0600", p, perm))
+		info, statErr := f.Stat()
+		if statErr != nil {
+			_ = f.Close()
+			continue
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+			if !info.Mode().IsRegular() {
+				s.permWarnings = append(s.permWarnings, fmt.Sprintf("%s is not a regular file (mode %s); expected regular 0600 file", p, info.Mode().String()))
+			} else {
+				s.permWarnings = append(s.permWarnings, fmt.Sprintf("%s has mode %04o; expected 0600", p, info.Mode().Perm()))
 			}
+			_ = f.Close()
+			continue
+		}
+		b, readErr := io.ReadAll(io.LimitReader(f, 1<<20))
+		_ = f.Close()
+		if readErr != nil {
+			continue
 		}
 		s.loaded = append(s.loaded, loadedFile{
 			path:   p,
@@ -127,30 +171,78 @@ func ParseEnvBytes(data []byte) map[string]string {
 }
 
 func parseEnvValue(raw string) string {
+	hasLeadingSpace := len(raw) > 0 && (raw[0] == ' ' || raw[0] == '\t')
 	v := strings.TrimSpace(raw)
-	if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') {
-		q := v[0]
-		if end := strings.IndexByte(v[1:], q); end >= 0 {
+	if v == "" || (hasLeadingSpace && strings.HasPrefix(v, "#")) {
+		return ""
+	}
+	if len(v) >= 2 && v[0] == '\'' {
+		if end := strings.IndexByte(v[1:], '\''); end >= 0 {
 			rest := strings.TrimSpace(v[end+2:])
 			if rest == "" || strings.HasPrefix(rest, "#") {
 				return v[1 : end+1]
 			}
 		}
 	}
-	if idx := strings.IndexByte(v, '#'); idx >= 0 {
-		v = v[:idx]
+	if len(v) >= 2 && v[0] == '"' {
+		var sb strings.Builder
+		for i := 1; i < len(v); i++ {
+			ch := v[i]
+			if ch == '\\' && i+1 < len(v) {
+				i++
+				switch v[i] {
+				case '"':
+					sb.WriteByte('"')
+				case '\\':
+					sb.WriteByte('\\')
+				case 'n':
+					sb.WriteByte('\n')
+				case 'r':
+					sb.WriteByte('\r')
+				case 't':
+					sb.WriteByte('\t')
+				default:
+					sb.WriteByte('\\')
+					sb.WriteByte(v[i])
+				}
+				continue
+			}
+			if ch == '"' {
+				rest := strings.TrimSpace(v[i+1:])
+				if rest == "" || strings.HasPrefix(rest, "#") {
+					return sb.String()
+				}
+				break
+			}
+			sb.WriteByte(ch)
+		}
 	}
-	return strings.TrimSpace(v)
+	for i := 1; i < len(v); i++ {
+		if v[i] == '#' && (v[i-1] == ' ' || v[i-1] == '\t') {
+			return strings.TrimSpace(v[:i])
+		}
+	}
+	return v
+}
+
+func (s *Store) lookupEnv(names ...string) (string, string, bool) {
+	if s == nil {
+		return "", "", false
+	}
+	for _, name := range names {
+		if v := strings.TrimSpace(s.getenv(name)); v != "" {
+			return v, name, true
+		}
+	}
+	return "", "", false
 }
 
 func (s *Store) Lookup(names ...string) (string, string, string, bool) {
 	if s == nil {
 		return "", "", "", false
 	}
-	for _, name := range names {
-		if v := strings.TrimSpace(s.getenv(name)); v != "" {
-			return v, name, "env", true
-		}
+	if v, name, ok := s.lookupEnv(names...); ok {
+		return v, name, "env", true
 	}
 	for _, lf := range s.loaded {
 		for _, name := range names {
@@ -181,7 +273,11 @@ func (s *Store) Inspect(reqs []Requirement) []FieldStatus {
 func (s *Store) Resolve(reqs []Requirement) (map[string]string, error) {
 	values := make(map[string]string, len(reqs))
 	var missing []FieldStatus
+	needsFile := false
 	for _, req := range reqs {
+		if _, _, inEnv := s.lookupEnv(req.Names...); !inEnv {
+			needsFile = true
+		}
 		v, _, _, ok := s.Lookup(req.Names...)
 		if !ok {
 			missing = append(missing, FieldStatus{
@@ -192,6 +288,11 @@ func (s *Store) Resolve(reqs []Requirement) (map[string]string, error) {
 			continue
 		}
 		values[req.Label] = v
+	}
+	if needsFile && s != nil && len(s.permWarnings) > 0 {
+		return nil, &InsecurePermissionsError{
+			Violations: s.PermissionWarnings(),
+		}
 	}
 	if len(missing) > 0 {
 		var searched []string

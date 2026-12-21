@@ -2,6 +2,7 @@ package opendart
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -50,8 +51,22 @@ func TestClientScrubsKeyAndParsesList(t *testing.T) {
 	}
 }
 
-func TestLoadKeyFromStoreAndMissingDiagnostics(t *testing.T) {
+func TestLoadKeyFromStoreAndNoLegacyFallback(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	for _, rel := range []string{
+		filepath.Join(".config", "parangsae", "opendart.key"),
+		filepath.Join(".config", "kr-event", "opendart.key"),
+	} {
+		legacy := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(legacy, []byte("legacy-opendart-key\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	envPath := filepath.Join(dir, "secrets.env")
 	if err := os.WriteFile(envPath, []byte("DART_API_KEY=dart-test-secret\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -69,6 +84,18 @@ func TestLoadKeyFromStoreAndMissingDiagnostics(t *testing.T) {
 	_, err = LoadKeyFromStore(emptyStore)
 	if err == nil || !strings.Contains(err.Error(), "OPENDART_API_KEY") || strings.Contains(err.Error(), "dart-test-secret") {
 		t.Fatalf("unexpected missing key error: %v", err)
+	}
+
+	widePath := filepath.Join(dir, "wide.env")
+	if err := os.WriteFile(widePath, []byte("DART_API_KEY=wide-secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(widePath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wideStore := secrets.LoadFrom([]string{widePath}, nil)
+	if _, err := LoadKeyFromStore(wideStore); !errors.Is(err, secrets.ErrInsecurePermissions) {
+		t.Fatalf("expected ErrInsecurePermissions on 0644 file, got %v", err)
 	}
 }
 
