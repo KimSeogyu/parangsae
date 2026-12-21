@@ -764,3 +764,97 @@ func TestASTRAR205TenderSupersedesStrictAnchorsAndInitialRivalExclusion(t *testi
 		t.Fatalf("unanchored 14-digit token in amendment must not populate Supersedes, got %q", parsedUnanchored.Supersedes)
 	}
 }
+
+func TestClassifyConditionJoinsWrappedClauseLines(t *testing.T) {
+	text := "응모주식수가 최소매수예정수량(500,000주)에 미달하는 경우\n공개매수자는 응모된 주식 전량을 매수하지 아니합니다.\n최소매수예정수량 이상인 경우\n응모주식수 전부를 매수합니다."
+	if got := classifyCondition(text); got != ConditionConditionalMinCancel {
+		t.Fatalf("got %s", got)
+	}
+}
+
+func TestParseResultDocBoilerplateWithdrawalFieldDoesNotCancelFilledOffer(t *testing.T) {
+	text := "공개매수예정수량 1,000,000주\n응모주식수 1,000,000주\n실제매수주식수 1,000,000주\n공개매수의 철회 : 해당사항 없음"
+	doc, err := ParseResultDoc("20240601000001", "20240601", "005930", "테스트", "공개매수결과보고서", text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.BoughtShares.WholeInt() != 1_000_000 || doc.WasCancelled {
+		t.Fatalf("filled offer must not be cancelled: %+v", doc)
+	}
+	doc, err = ParseResultDoc("20240601000002", "20240601", "005930", "테스트", "공개매수결과보고서", "응모주식수 1,000,000주\n실제매수주식수 1,000,000주\n공개매수를 철회합니다.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.WasCancelled {
+		t.Fatalf("body text alone must not cancel a bought offer: %+v", doc)
+	}
+}
+
+func TestWhitespaceOfferTableSkipsParColumn(t *testing.T) {
+	text := "주식의 종류 액면가액 공개매수가격 공개매수예정수량\n보통주식 500 50,000 1,000,000"
+	px, qty, gotPx, gotQty := extractMultiColOfferTable(text, false)
+	if !gotPx || !gotQty || px.Ticks() != 50_000*fixed.Scale || qty.WholeInt() != 1_000_000 {
+		t.Fatalf("got px=%d qty=%d %v %v", px.Ticks(), qty.WholeInt(), gotPx, gotQty)
+	}
+}
+
+func TestAmendmentTableMultilineCellsFoldAfterValue(t *testing.T) {
+	text := "정정사항\n항목 정정전 정정후\n공개매수가격 50,000원\n60,000원\n공개매수예정수량 1,000,000주\n1,200,000주"
+	doc, err := ParseOfferDoc("20240510000002", "20240510", "005930", "테스트", "[기재정정]공개매수신고서", text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.OfferPrice.Ticks() != 60_000*fixed.Scale || doc.TargetShares.WholeInt() != 1_200_000 {
+		t.Fatalf("stale 정정전 leaked: px=%d qty=%d", doc.OfferPrice.Ticks(), doc.TargetShares.WholeInt())
+	}
+}
+
+func TestAmendmentTableUnprojectedComparisonRowStaysInTable(t *testing.T) {
+	text := "정정사항\n항목 정정전 정정후\n공개매수가격 50,000원 60,000원\n공개매수 조건 최소매수예정수량 미달 시 전부 매수하지 아니함 응모주식수 전부를 매수함"
+	doc, err := ParseOfferDoc("20240510000002", "20240510", "005930", "테스트", "[기재정정]공개매수신고서", text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Condition != ConditionUnconditionalFull || doc.OfferPrice.Ticks() != 60_000*fixed.Scale {
+		t.Fatalf("got condition=%s px=%d", doc.Condition, doc.OfferPrice.Ticks())
+	}
+}
+
+func TestAmendmentPipeTableFollowedByReasonProse(t *testing.T) {
+	text := "항목 | 정정전 | 정정후\n공개매수가격 | 50,000원 | 60,000원\nI. 정정사유\n당초 신고서의 공개매수가격 50,000원은 시장 상황을 반영하여 변경함"
+	doc, err := ParseOfferDoc("20240510000002", "20240510", "005930", "테스트", "[기재정정]공개매수신고서", text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.OfferPrice.Ticks() != 60_000*fixed.Scale {
+		t.Fatalf("reason prose overrode 정정후: %d", doc.OfferPrice.Ticks())
+	}
+}
+
+func TestSettlementMediumIgnoresDocumentDeliveryAndWrappedFractionalCash(t *testing.T) {
+	isCash, isSwap := detectSettlementMedium("지급방법 현금 지급 (공개매수설명서 교부 후 응모)")
+	if !isCash || isSwap {
+		t.Fatalf("설명서 교부 must not imply share swap: cash=%v swap=%v", isCash, isSwap)
+	}
+	isCash, isSwap = detectSettlementMedium("지급방법 주식으로 교부 (유상증자 신주)\n단, 1주 미만의 단수주가 발생하는 경우\n현금 지급함.")
+	if isCash || !isSwap {
+		t.Fatalf("wrapped fractional cash: cash=%v swap=%v", isCash, isSwap)
+	}
+}
+
+func TestMultiColOfferTableSkipsUnitSubHeaderRow(t *testing.T) {
+	text := "구분 | 액면가액 | 공개매수가격 | 공개매수예정수량\n(단위: 원, 주) | | |\n기명식 | 500 | 50,000 | 1,000,000"
+	px, qty, gotPx, gotQty := extractMultiColOfferTable(text, false)
+	if !gotPx || !gotQty || px.Ticks() != 50_000*fixed.Scale || qty.WholeInt() != 1_000_000 {
+		t.Fatalf("got px=%d qty=%d %v %v", px.Ticks(), qty.WholeInt(), gotPx, gotQty)
+	}
+}
+
+func TestDetectWasCancelledIgnoresNegatedWithdrawalField(t *testing.T) {
+	if detectWasCancelled("공개매수결과보고서", "공개매수의 철회 : 해당사항 없음", fixed.Qty{}, fixed.Qty{}) {
+		t.Fatal("negated withdrawal field must not cancel")
+	}
+	if !detectWasCancelled("공개매수결과보고서", "공개매수를 철회합니다.", fixed.Qty{}, fixed.Qty{}) {
+		t.Fatal("explicit withdrawal with nothing bought must cancel")
+	}
+}

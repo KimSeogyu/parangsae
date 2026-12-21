@@ -1937,3 +1937,203 @@ func TestAstraR201AggregateDailyCcldCumFillNotional(t *testing.T) {
 		t.Fatalf("expected fallback CalcNotional CumFillNotional=160,000 KRW, got %+v err=%v", uRep3, err)
 	}
 }
+
+func TestCancelOrderWorkingQueryPreservesState(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			_, _ = w.Write([]byte(`{"access_token":"tok-wk","expires_in":3600}`))
+		case "/uapi/domestic-stock/v1/trading/order-rvsecncl":
+			_, _ = w.Write([]byte(`{"rt_cd":"0","output":{"KRX_FWDG_ORD_ORGNO":"91252","ODNO":"00077777"}}`))
+		case "/uapi/domestic-stock/v1/trading/inquire-daily-ccld":
+			_, _ = w.Write([]byte(`{
+				"rt_cd":"0",
+				"output1":[
+					{"ord_gno_brno":"91252","odno":"00077701","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"10","tot_ccld_qty":"3","rmn_qty":"7","cncl_yn":"N","avg_prvs":"10000"}
+				]
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(Config{
+		Mode:      execution.ModePaper,
+		BaseURL:   srv.URL,
+		AppKey:    "k",
+		AppSecret: "s",
+		AccountNo: "12345678",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := c.CancelOrder(context.Background(), execution.CancelRequest{
+		ClientOrderID: "cid-wk-1",
+		BrokerOrgNo:   "91252",
+		BrokerOrderID: "00077701",
+		Symbol:        "005930",
+		Date:          timeline.MakeDate(2026, time.May, 6),
+	})
+	if err != nil {
+		t.Fatalf("CancelOrder failed: %v", err)
+	}
+	if rep.State != execution.StatePartiallyFilled || rep.FilledQty.Ticks() != 3*fixed.Scale {
+		t.Fatalf("expected StatePartiallyFilled(3) preserved verbatim, got %+v", rep)
+	}
+}
+
+func TestAggregateDailyCcldIgnoresStaleTotCcldAmt(t *testing.T) {
+	rows := []kisDailyCcldRow{
+		{
+			OrdGnoBrno: "91252",
+			Odno:       "00088801",
+			Pdno:       "005930",
+			SllBuyDvsn: "02",
+			OrdQty:     "10",
+			TotCcldQty: "3",
+			TotCcldAmt: "30000",
+			CcldQty:    "3",
+			CcldUnpr:   "10000",
+			RmnQty:     "7",
+			CnclYn:     "N",
+			AvgPrvs:    "10000",
+		},
+		{
+			OrdGnoBrno: "91252",
+			Odno:       "00088801",
+			Pdno:       "005930",
+			SllBuyDvsn: "02",
+			OrdQty:     "10",
+			TotCcldQty: "7",
+			TotCcldAmt: "",
+			CcldQty:    "4",
+			CcldUnpr:   "10100",
+			RmnQty:     "3",
+			CnclYn:     "N",
+			AvgPrvs:    "",
+		},
+	}
+	agg, err := aggregateDailyCcldRows(rows)
+	if err != nil {
+		t.Fatalf("aggregateDailyCcldRows failed: %v", err)
+	}
+	if len(agg) != 1 || agg[0].FilledQty.Ticks() != 7*fixed.Scale || agg[0].CumFillNotional.Ticks() != 70_400*fixed.Scale {
+		t.Fatalf("expected FilledQty=7 CumFillNotional=70400, got %+v", agg)
+	}
+
+	staleAvgRows := []kisDailyCcldRow{
+		{
+			OrdGnoBrno: "91252",
+			Odno:       "00088802",
+			Pdno:       "005930",
+			SllBuyDvsn: "02",
+			OrdQty:     "10",
+			TotCcldQty: "3",
+			TotCcldAmt: "30000",
+			RmnQty:     "7",
+			CnclYn:     "N",
+		},
+		{
+			OrdGnoBrno: "91252",
+			Odno:       "00088802",
+			Pdno:       "005930",
+			SllBuyDvsn: "02",
+			OrdQty:     "10",
+			TotCcldQty: "7",
+			TotCcldAmt: "",
+			RmnQty:     "3",
+			CnclYn:     "N",
+		},
+	}
+	agg2, err := aggregateDailyCcldRows(staleAvgRows)
+	if err != nil {
+		t.Fatalf("aggregateDailyCcldRows staleAvg failed: %v", err)
+	}
+	if len(agg2) != 1 || !agg2[0].AvgFillPrice.IsZero() || agg2[0].CumFillNotional.Ticks() != 0 {
+		t.Fatalf("expected stale tot_ccld_amt ignored for avgPx and CumFillNotional, got %+v", agg2)
+	}
+}
+
+func TestInvalidateTokenPreservesNewerDiskToken(t *testing.T) {
+	cachePath := filepath.Join(t.TempDir(), "token.json")
+	freshExp := time.Now().Add(time.Hour).Unix()
+	freshRaw, err := json.Marshal(cachedToken{AccessToken: "tokB", ExpiresAtUnix: freshExp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cachePath, freshRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var tokenMints atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokenMints.Add(1)
+		_, _ = w.Write([]byte(`{"access_token":"tokC","expires_in":3600}`))
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(Config{
+		Mode:           execution.ModePaper,
+		BaseURL:        srv.URL,
+		AppKey:         "k",
+		AppSecret:      "s",
+		AccountNo:      "12345678",
+		TokenCachePath: cachePath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.token = "tokA"
+	c.expires = time.Now().Add(time.Hour)
+	c.invalidateToken("tokA")
+	if c.token != "" {
+		t.Fatalf("expected stale in-memory tokA cleared, got %q", c.token)
+	}
+	got, err := c.ensureToken(context.Background())
+	if err != nil {
+		t.Fatalf("ensureToken failed: %v", err)
+	}
+	if got != "tokB" || tokenMints.Load() != 0 {
+		t.Fatalf("expected peer disk token tokB preserved with 0 mints, got tok=%q mints=%d", got, tokenMints.Load())
+	}
+
+	c.invalidateToken("tokB")
+	b, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "{}" {
+		t.Fatalf("expected matching disk token tokB cleared to {}, got %q", string(b))
+	}
+}
+
+func TestFetchAccountStateRejectsEmptyOutput2(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			_, _ = w.Write([]byte(`{"access_token":"tok-bal","expires_in":3600}`))
+		case "/uapi/domestic-stock/v1/trading/inquire-balance":
+			_, _ = w.Write([]byte(`{"rt_cd":"0","output1":[],"output2":[]}`))
+		case "/uapi/domestic-stock/v1/trading/inquire-daily-ccld":
+			_, _ = w.Write([]byte(`{"rt_cd":"0","output1":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(Config{
+		Mode:      execution.ModePaper,
+		BaseURL:   srv.URL,
+		AppKey:    "k",
+		AppSecret: "s",
+		AccountNo: "12345678",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.FetchAccountState(context.Background()); !errors.Is(err, ErrAPIRejected) {
+		t.Fatalf("expected ErrAPIRejected for empty output2, got %v", err)
+	}
+}

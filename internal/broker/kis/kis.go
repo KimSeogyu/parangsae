@@ -408,26 +408,24 @@ func (c *Client) saveCachedToken() {
 func (c *Client) invalidateToken(failedTok string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if failedTok != "" && c.token != "" && c.token != failedTok {
+	if failedTok == "" || c.token == failedTok {
+		c.token = ""
+		c.expires = time.Time{}
+	}
+	if c.cfg.TokenCachePath == "" {
 		return
 	}
-	if failedTok != "" && c.token == "" {
-		if c.cfg.TokenCachePath != "" {
-			if b, err := os.ReadFile(c.cfg.TokenCachePath); err == nil {
-				var ct cachedToken
-				if json.Unmarshal(b, &ct) == nil && ct.AccessToken != failedTok {
-					return
-				}
-			}
-		} else {
+	if failedTok != "" {
+		b, err := os.ReadFile(c.cfg.TokenCachePath)
+		if err != nil {
+			return
+		}
+		var ct cachedToken
+		if json.Unmarshal(b, &ct) != nil || ct.AccessToken != failedTok {
 			return
 		}
 	}
-	c.token = ""
-	c.expires = time.Time{}
-	if c.cfg.TokenCachePath != "" {
-		_ = forward.WriteFileAtomic(c.cfg.TokenCachePath, []byte("{}"), 0o600)
-	}
+	_ = forward.WriteFileAtomic(c.cfg.TokenCachePath, []byte("{}"), 0o600)
 }
 
 func (c *Client) Mode() execution.Mode { return c.cfg.Mode }
@@ -1078,10 +1076,6 @@ func (c *Client) CancelOrder(ctx context.Context, req execution.CancelRequest) (
 	if qErr != nil {
 		return execution.OrderReport{}, qErr
 	}
-	termState := execution.StateCanceled
-	if qRep.State == execution.StateFilled {
-		termState = execution.StateFilled
-	}
 	outOrg := qRep.BrokerOrgNo
 	if outOrg == "" {
 		outOrg = orgNo
@@ -1090,7 +1084,7 @@ func (c *Client) CancelOrder(ctx context.Context, req execution.CancelRequest) (
 		ClientOrderID:   req.ClientOrderID,
 		BrokerOrgNo:     outOrg,
 		BrokerOrderID:   brokerOrdID,
-		State:           termState,
+		State:           qRep.State,
 		FilledQty:       qRep.FilledQty,
 		AvgFillPrice:    qRep.AvgFillPrice,
 		CumFillNotional: qRep.CumFillNotional,
@@ -1135,6 +1129,7 @@ type ccldOrderAccumulator struct {
 	hasOrdQty             bool
 	maxOrdTicks           int64
 	maxTotCcldTicks       int64
+	bestTotForAmt         int64
 	maxTotCcldAmtTicks    int64
 	sumCcldTicks          int64
 	hasRmnQty             bool
@@ -1239,7 +1234,8 @@ func aggregateDailyCcldRows(rows []kisDailyCcldRow) ([]aggregatedCcldOrder, erro
 			if err != nil {
 				return nil, fmt.Errorf("kis ccld order %s tot_ccld_amt %q: %w", odno, row.TotCcldAmt, err)
 			}
-			if amtNot.Ticks() > acc.maxTotCcldAmtTicks {
+			if amtNot.Ticks() > 0 && (rowTotTicks > acc.bestTotForAmt || (rowTotTicks == acc.bestTotForAmt && amtNot.Ticks() > acc.maxTotCcldAmtTicks)) {
+				acc.bestTotForAmt = rowTotTicks
 				acc.maxTotCcldAmtTicks = amtNot.Ticks()
 			}
 		}
@@ -1376,7 +1372,7 @@ func aggregateDailyCcldRows(rows []kisDailyCcldRow) ([]aggregatedCcldOrder, erro
 				}
 			case acc.lastPosCcldUnpr.Ticks() > 0:
 				avgPx = acc.lastPosCcldUnpr
-			case acc.maxTotCcldAmtTicks > 0:
+			case acc.maxTotCcldAmtTicks > 0 && acc.bestTotForAmt == filledTicks:
 				if vwapTicks, vErr := fixed.MulDivTrunc(acc.maxTotCcldAmtTicks, fixed.Scale, filledTicks); vErr == nil {
 					avgPx, _ = fixed.NewPrice(vwapTicks)
 				}
@@ -1398,7 +1394,7 @@ func aggregateDailyCcldRows(rows []kisDailyCcldRow) ([]aggregatedCcldOrder, erro
 		var cumNotional fixed.Notional
 		if filledTicks > 0 {
 			switch {
-			case acc.maxTotCcldAmtTicks > 0:
+			case acc.maxTotCcldAmtTicks > 0 && acc.bestTotForAmt == filledTicks:
 				cumNotional, err = fixed.NewNotional(acc.maxTotCcldAmtTicks)
 				if err != nil {
 					return nil, err
@@ -1774,6 +1770,9 @@ func (c *Client) FetchAccountState(ctx context.Context) (execution.AccountState,
 	}
 	if !balanceDone {
 		return execution.AccountState{}, fmt.Errorf("kis balance: exceeded max pagination pages (%d)", maxContPages)
+	}
+	if !haveCash {
+		return execution.AccountState{}, fmt.Errorf("%w: balance response missing output2 cash summary", ErrAPIRejected)
 	}
 
 	openRows, err := c.fetchDailyCcld(ctx, currentKSTDate(), "02", "", "")

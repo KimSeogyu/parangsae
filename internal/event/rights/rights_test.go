@@ -1,6 +1,7 @@
 package rights
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -437,5 +438,86 @@ func TestASTRAR205RightsSupersedesStrictAnchorsAndInitialExclusion(t *testing.T)
 	}
 	if parsedAmendAnchored.Supersedes != "20240501000100" {
 		t.Fatalf("anchored rights amendment expected Supersedes=20240501000100, got %q", parsedAmendAnchored.Supersedes)
+	}
+}
+
+func TestRightsHypotheticalWithdrawalPhraseIsNotWithdrawal(t *testing.T) {
+	text := "정정사유 향후 상황에 따라 유상증자를 철회할 수 있습니다\n신주의 종류와 수 보통주식 1,000,000주 예정발행가액 7,000원"
+	doc, err := ParseRightsDoc("20240501000002", "20240501", "005930", "테스트", "[기재정정]주요사항보고서(유상증자결정)", text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.IsWithdrawn {
+		t.Fatalf("hypothetical phrase flagged as withdrawn: %+v", doc)
+	}
+	doc, err = ParseRightsDoc("20240501000003", "20240501", "005930", "테스트", "[기재정정]주요사항보고서(유상증자결정)", "정정사유 이사회 결의에 따라 유상증자를 철회합니다")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !doc.IsWithdrawn {
+		t.Fatalf("actual withdrawal not detected: %+v", doc)
+	}
+}
+
+func TestRightsTieredIssuePriceHeaders(t *testing.T) {
+	text := "증자방식 주주배정 신주의 종류와 수 보통주식 1,000,000주 1차 발행가액 보통주식 10,000원 2차 발행가액 보통주식 8,500원 신주배정기준일 2024년 06월 14일"
+	doc, err := ParseRightsDoc("20240501000004", "20240501", "005930", "테스트", "주요사항보고서(유상증자결정)", text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.IssuePrice.Ticks() != 8_500*fixed.Scale {
+		t.Fatalf("2차 발행가액 must win: %d", doc.IssuePrice.Ticks())
+	}
+	text = strings.Replace(text, "2차 발행가액 보통주식 8,500원 ", "", 1)
+	doc, err = ParseRightsDoc("20240501000005", "20240501", "005930", "테스트", "주요사항보고서(유상증자결정)", text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.IssuePrice.Ticks() != 10_000*fixed.Scale {
+		t.Fatalf("1차 발행가액 fallback: %d", doc.IssuePrice.Ticks())
+	}
+}
+
+func TestRightsWhitespaceSideBySidePriceSkipsParColumn(t *testing.T) {
+	text := "구분 액면가 예정발행가액 확정발행가액\n보통주식 500 10,000 8,500"
+	doc, err := ParseRightsDoc("20240501000006", "20240501", "005930", "테스트", "주요사항보고서(유상증자결정)", text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.IssuePrice.Ticks() != 8_500*fixed.Scale {
+		t.Fatalf("got %d", doc.IssuePrice.Ticks())
+	}
+}
+
+func TestRightsAmendmentMultilineCellsFoldAfterValue(t *testing.T) {
+	text := "정정사항\n항목 정정전 정정후\n예정발행가액 10,000원\n8,000원"
+	doc, err := ParseRightsDoc("20240501000007", "20240501", "005930", "테스트", "[기재정정]주요사항보고서(유상증자결정)", text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.IssuePrice.Ticks() != 8_000*fixed.Scale {
+		t.Fatalf("stale 정정전 leaked: %d", doc.IssuePrice.Ticks())
+	}
+}
+
+func TestRightsAmendmentPipeTableFollowedByReasonProse(t *testing.T) {
+	text := "항목 | 정정전 | 정정후\n예정발행가액 | 10,000원 | 8,000원\nI. 정정사유\n당초 예정발행가액 10,000원은 시장 상황을 반영하여 변경함"
+	doc, err := ParseRightsDoc("20240501000008", "20240501", "005930", "테스트", "[기재정정]주요사항보고서(유상증자결정)", text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.IssuePrice.Ticks() != 8_000*fixed.Scale {
+		t.Fatalf("reason prose overrode 정정후: %d", doc.IssuePrice.Ticks())
+	}
+}
+
+func TestRightsPreferredDocPrefersOtherClassRow(t *testing.T) {
+	text := "신주의 종류와 수\n보통주식 1,000,000주\n기타주식 500,000주\n"
+	doc, err := ParseRightsDoc("20240501000009", "20240501", "005935", "테스트우", "주요사항보고서(유상증자결정)", text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !doc.IsPreferred || doc.NewShares.WholeInt() != 500_000 {
+		t.Fatalf("got preferred=%v shares=%d", doc.IsPreferred, doc.NewShares.WholeInt())
 	}
 }

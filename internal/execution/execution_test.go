@@ -2200,3 +2200,208 @@ func TestAstraR201MultiSliceMarginalDeltaAndWALReplay(t *testing.T) {
 		t.Fatalf("expected decreasing venue CumFillNotional to fail closed with ErrPayloadInvalid + HALT, got err=%v halted=%v", err, g2.IsHalted())
 	}
 }
+
+func TestCancelOrderWorkingReportStaysPendingCancel(t *testing.T) {
+	qty10, _ := fixed.QtyFromInt(10)
+	qty3, _ := fixed.QtyFromInt(3)
+	px10k, _ := fixed.PriceFromInt(10_000)
+	dt := timeline.MakeDate(2026, time.May, 6)
+	nowUs := dt.KSTMarketOpenMicros() + 1_000_000
+
+	wal, err := OpenWAL(filepath.Join(t.TempDir(), "cancel-working.wal.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = wal.Close() }()
+
+	port := &scriptedPort{mode: ModePaper}
+	port.cancelFn = func(_ context.Context, req CancelRequest) (OrderReport, error) {
+		return OrderReport{
+			ClientOrderID: req.ClientOrderID,
+			BrokerOrgNo:   req.BrokerOrgNo,
+			BrokerOrderID: req.BrokerOrderID,
+			State:         StatePartiallyFilled,
+			FilledQty:     qty3,
+			AvgFillPrice:  px10k,
+		}, nil
+	}
+	guard, err := NewGuardedExecutor(port, LiveSafetyFlags{Mode: ModePaper}, wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard.SetClock(func() timeline.UtcMicros { return nowUs })
+
+	if _, err := guard.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "wk-cid-1",
+		IntentID:      "wk-intent-1",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderLimit,
+		TIF:           TIFDay,
+		Qty:           qty10,
+		LimitPrice:    px10k,
+		ExpectedPrice: px10k,
+		Date:          dt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cRep, err := guard.CancelOrder(context.Background(), "wk-cid-1")
+	if err != nil {
+		t.Fatalf("unexpected error on working cancel response: %v", err)
+	}
+	if cRep.State != StatePendingCancel || cRep.FilledQty != qty3 {
+		t.Fatalf("expected StatePendingCancel with FilledQty=3, got %+v", cRep)
+	}
+	for _, r := range wal.Records() {
+		if r.ClientOrderID == "wk-cid-1" && r.Kind == "CANCEL_CONFIRMED" {
+			t.Fatalf("must not persist CANCEL_CONFIRMED while order still working: %+v", r)
+		}
+	}
+	if _, err := guard.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "wk-cid-dup",
+		IntentID:      "wk-intent-1",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderLimit,
+		TIF:           TIFDay,
+		Qty:           qty10,
+		LimitPrice:    px10k,
+		ExpectedPrice: px10k,
+		Date:          dt,
+	}); !errors.Is(err, ErrIntentConflict) {
+		t.Fatalf("expected active symbol guard to remain engaged while StatePendingCancel, got %v", err)
+	}
+
+	port.queryFn = func(_ context.Context, cid, orgNo, ordID string, _ timeline.Date) (OrderReport, error) {
+		return OrderReport{
+			ClientOrderID: cid,
+			BrokerOrgNo:   orgNo,
+			BrokerOrderID: ordID,
+			State:         StateCanceled,
+			FilledQty:     qty3,
+			AvgFillPrice:  px10k,
+		}, nil
+	}
+	synced, err := guard.SyncWorkingOrders(context.Background(), dt)
+	if err != nil {
+		t.Fatalf("SyncWorkingOrders failed: %v", err)
+	}
+	if len(synced) != 0 {
+		t.Fatalf("expected 0 new fill deltas after prior partial fill, got %+v", synced)
+	}
+	sawConfirmed := false
+	for _, r := range wal.Records() {
+		if r.ClientOrderID == "wk-cid-1" && r.Kind == "CANCEL_CONFIRMED" && r.State == StateCanceled {
+			sawConfirmed = true
+		}
+	}
+	if !sawConfirmed {
+		t.Fatalf("expected CANCEL_CONFIRMED WAL record after SyncWorkingOrders, records=%+v", wal.Records())
+	}
+
+	port.cancelFn = func(_ context.Context, req CancelRequest) (OrderReport, error) {
+		return OrderReport{
+			ClientOrderID: req.ClientOrderID,
+			BrokerOrgNo:   req.BrokerOrgNo,
+			BrokerOrderID: req.BrokerOrderID,
+			State:         StateExpired,
+		}, nil
+	}
+	if _, err := guard.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "wk-cid-exp",
+		Symbol:        "000660",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderLimit,
+		TIF:           TIFDay,
+		Qty:           qty10,
+		LimitPrice:    px10k,
+		ExpectedPrice: px10k,
+		Date:          dt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	expRep, err := guard.CancelOrder(context.Background(), "wk-cid-exp")
+	if err != nil || expRep.State != StateExpired {
+		t.Fatalf("expected StateExpired, got rep=%+v err=%v", expRep, err)
+	}
+
+	port.cancelFn = func(_ context.Context, req CancelRequest) (OrderReport, error) {
+		return OrderReport{
+			ClientOrderID: req.ClientOrderID,
+			BrokerOrgNo:   req.BrokerOrgNo,
+			BrokerOrderID: req.BrokerOrderID,
+			State:         StateUnknown,
+		}, nil
+	}
+	if _, err := guard.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "wk-cid-unk",
+		Symbol:        "035420",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderLimit,
+		TIF:           TIFDay,
+		Qty:           qty10,
+		LimitPrice:    px10k,
+		ExpectedPrice: px10k,
+		Date:          dt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	unkRep, err := guard.CancelOrder(context.Background(), "wk-cid-unk")
+	if !errors.Is(err, ErrPayloadInvalid) || unkRep.State != StateUnknown || !guard.IsHalted() {
+		t.Fatalf("expected StateUnknown + ErrPayloadInvalid + HALT, got rep=%+v err=%v halted=%v", unkRep, err, guard.IsHalted())
+	}
+}
+
+func TestComputeFillDeltaRejectsZeroPriceZeroNotional(t *testing.T) {
+	qty10, _ := fixed.QtyFromInt(10)
+	qty3, _ := fixed.QtyFromInt(3)
+	px10k, _ := fixed.PriceFromInt(10_000)
+	dt := timeline.MakeDate(2026, time.May, 6)
+	nowUs := dt.KSTMarketOpenMicros() + 1_000_000
+
+	entry := &OrderEntry{
+		ClientOrderID: "zf-1",
+		OrderQty:      qty10,
+		State:         StateAcked,
+	}
+	if _, _, _, _, _, err := computeFillDelta(entry, qty3, fixed.Price{}, fixed.Notional{}); !errors.Is(err, ErrPayloadInvalid) {
+		t.Fatalf("expected ErrPayloadInvalid for zero-price/zero-notional first fill slice, got %v", err)
+	}
+
+	port := &scriptedPort{mode: ModePaper}
+	guard, err := NewGuardedExecutor(port, LiveSafetyFlags{Mode: ModePaper}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard.SetClock(func() timeline.UtcMicros { return nowUs })
+	if _, err := guard.Dispatch(context.Background(), nil, OrderRequest{
+		ClientOrderID: "zf-cid-1",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderLimit,
+		TIF:           TIFDay,
+		Qty:           qty10,
+		LimitPrice:    px10k,
+		ExpectedPrice: px10k,
+		Date:          dt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	port.queryFn = func(_ context.Context, cid, orgNo, ordID string, _ timeline.Date) (OrderReport, error) {
+		return OrderReport{
+			ClientOrderID: cid,
+			BrokerOrgNo:   orgNo,
+			BrokerOrderID: ordID,
+			State:         StatePartiallyFilled,
+			FilledQty:     qty3,
+		}, nil
+	}
+	if _, err := guard.SyncWorkingOrders(context.Background(), dt); !errors.Is(err, ErrPayloadInvalid) || !guard.IsHalted() {
+		t.Fatalf("expected zero-price/zero-notional fill slice to fail closed with ErrPayloadInvalid + HALT, got err=%v halted=%v", err, guard.IsHalted())
+	}
+}

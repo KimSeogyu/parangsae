@@ -2,6 +2,7 @@ package opendart
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -24,7 +25,8 @@ type RawDisclosure struct {
 }
 
 var (
-	corpAffixes = []string{
+	reJointFilerSuffix = regexp.MustCompile(`(?:외\d+(?:인|명|개사)|등)$`)
+	corpAffixes        = []string{
 		"주식회사",
 		"(주)",
 		"（주）",
@@ -44,8 +46,12 @@ func stripInlineSpaces(s string) string {
 	return sb.String()
 }
 
+func isJointFilerName(raw string) bool {
+	return reJointFilerSuffix.MatchString(strings.ToLower(stripInlineSpaces(raw)))
+}
+
 func normalizeFilerName(raw string) string {
-	s := strings.ToLower(stripInlineSpaces(raw))
+	s := reJointFilerSuffix.ReplaceAllString(strings.ToLower(stripInlineSpaces(raw)), "")
 	for s != "" {
 		changed := false
 		for _, affix := range corpAffixes {
@@ -147,6 +153,11 @@ func makeChainGroupKey(item ListItem, fam event.Family) chainGroupKey {
 	}
 }
 
+type chainOwner struct {
+	key   chainGroupKey
+	joint bool
+}
+
 type chainHead struct {
 	rceptNo    string
 	rceptDate  timeline.Date
@@ -182,14 +193,14 @@ func LinkAmendmentChains(items []RawDisclosure) ([]RawDisclosure, error) {
 		return work[i].disc.Item.RceptNo < work[j].disc.Item.RceptNo
 	})
 
-	ownerGroup := make(map[string]chainGroupKey, len(work))
+	owners := make(map[string]chainOwner, len(work))
 	for i := range work {
 		rceptNo := work[i].disc.Item.RceptNo
 		if i > 0 && work[i-1].disc.Item.RceptNo == rceptNo {
 			return nil, fmt.Errorf("opendart amend: duplicate rcept_no %s", rceptNo)
 		}
 		fam, _ := classifyDisclosureFamilyAndRole(work[i].disc.Item.ReportNm, work[i].disc.PlainText)
-		ownerGroup[rceptNo] = makeChainGroupKey(work[i].disc.Item, fam)
+		owners[rceptNo] = chainOwner{key: makeChainGroupKey(work[i].disc.Item, fam), joint: isJointFilerName(work[i].disc.Item.FlrNm)}
 	}
 
 	heads := make(map[chainGroupKey]chainHead)
@@ -238,7 +249,8 @@ func LinkAmendmentChains(items []RawDisclosure) ([]RawDisclosure, error) {
 			}
 		} else if fam != "" && corp != "" {
 			parent := ExtractParentRceptNo(d.PlainText, d.Item.RceptNo)
-			parentGrp, parentInItems := ownerGroup[parent]
+			parentOwner, parentInItems := owners[parent]
+			explicitParent := parent != "" && parentInItems && parentOwner.key.corp == gk.corp && parentOwner.key.family == gk.family && (parentOwner.key == gk || parentOwner.joint || isJointFilerName(d.Item.FlrNm)) && parent < d.Item.RceptNo
 			head, hasHead := heads[gk]
 			within365 := hasHead && dt.DaysSince(head.rceptDate) <= 365 && head.rceptNo < d.Item.RceptNo
 
@@ -247,7 +259,7 @@ func LinkAmendmentChains(items []RawDisclosure) ([]RawDisclosure, error) {
 				d.Supersedes = ""
 				heads[gk] = chainHead{rceptNo: d.Item.RceptNo, rceptDate: dt, isTerminal: false}
 			case roleAmendment:
-				if parent != "" && parentInItems && parentGrp == gk && parent < d.Item.RceptNo {
+				if explicitParent {
 					d.Supersedes = parent
 				} else if within365 && !head.isTerminal {
 					d.Supersedes = head.rceptNo
@@ -256,7 +268,7 @@ func LinkAmendmentChains(items []RawDisclosure) ([]RawDisclosure, error) {
 				}
 				heads[gk] = chainHead{rceptNo: d.Item.RceptNo, rceptDate: dt, isTerminal: false}
 			case roleTerminal:
-				if parent != "" && parentInItems && parentGrp == gk && parent < d.Item.RceptNo {
+				if explicitParent {
 					d.Supersedes = parent
 				} else if within365 && !head.isTerminal {
 					d.Supersedes = head.rceptNo
@@ -265,7 +277,7 @@ func LinkAmendmentChains(items []RawDisclosure) ([]RawDisclosure, error) {
 				}
 				heads[gk] = chainHead{rceptNo: d.Item.RceptNo, rceptDate: dt, isTerminal: true}
 			case roleTerminalAmendment:
-				if parent != "" && parentInItems && parentGrp == gk && parent < d.Item.RceptNo {
+				if explicitParent {
 					d.Supersedes = parent
 				} else if within365 {
 					d.Supersedes = head.rceptNo

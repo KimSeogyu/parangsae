@@ -26,3 +26,16 @@ func TestExtractParentRceptNoAndHelpers(t *testing.T) {
 		t.Fatalf("expected 20240913000040, got %q", got)
 	}
 }
+
+func TestExtractParentRceptNoRivalCueAcrossFullLineAndTimestampTokens(t *testing.T) {
+	rival := "대항 공개매수자가 별도로 제출한 신고서와 무관하게 아래 사항을 기재함 최초 접수번호 20240913000001"
+	if got := ExtractParentRceptNo(rival, "20241004000100"); got != "" {
+		t.Fatalf("rival cue earlier on the same line must reject, got %q", got)
+	}
+	if got := ExtractParentRceptNo("최초 제출 일시 20240913093015", "20241004000100"); got != "" {
+		t.Fatalf("14-digit timestamp must not be a parent rcept_no, got %q", got)
+	}
+	if got := ExtractParentRceptNo("최초 제출 시각 : 20240913093015 접수번호 : 20240913000040", "20241004000100"); got != "20240913000040" {
+		t.Fatalf("attached 접수번호 token must win over timestamp, got %q", got)
+	}
+}

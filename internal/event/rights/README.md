@@ -30,3 +30,4 @@ Stateless Korean OpenDART rights offering (`유상증자결정`) disclosure pars
 
 ## Verification
 - Run: `go test -race ./internal/event/...`
+- Remediation contract: hypothetical `유상증자를 철회할 수 있다`-style phrases are not withdrawals; `2차 발행가액` then `1차 발행가액` are issue-price fallbacks (after `확정발행가액`, before `예정발행가액`); whitespace side-by-side price tables skip `액면가`/`N차 발행가액` columns; amendment tables share the tender fold/reason-prose/unprojected-row rules; preferred filings prefer the other-class row in `신주의 종류와 수` (`[rights.go]`).

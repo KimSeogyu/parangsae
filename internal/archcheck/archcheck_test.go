@@ -792,6 +792,60 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 			src:      "package pit\nimport \"parangsae/internal/timeline\"\ntype myCausal timeline.Causal[int]\nfunc Bad() myCausal { var x any; c, _ := x.((myCausal)); return c }\n",
 			wantRule: "causal_sealed",
 		},
+		{
+			name:     "http_transport_dial_context_field_assign",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\"context\"; \"net\"; \"net/http\")\nfunc Bad(tr *http.Transport) { tr.DialContext = func(context.Context, string, string) (net.Conn, error) { return nil, nil } }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "http_transport_dial_field_literal",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\"net\"; \"net/http\")\nfunc Bad() *http.Transport { return &http.Transport{Dial: func(string, string) (net.Conn, error) { return nil, nil }} }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "http_transport_dial_tls_context_value_select",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nfunc Bad(tr http.Transport) bool { return tr.DialTLSContext == nil }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "http_transport_dial_tls_select",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nfunc Bad(tr *http.Transport) bool { return tr.DialTLS == nil }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "tls_client_reference",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\"crypto/tls\"; \"net\")\nfunc Bad(c net.Conn) *tls.Conn { return tls.Client(c, nil) }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "net_rpc_dial_http",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/rpc\"\nfunc Bad() { _, _ = rpc.DialHTTP(\"tcp\", \"127.0.0.1:1234\") }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "net_smtp_dial",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/smtp\"\nfunc Bad() { _, _ = smtp.Dial(\"127.0.0.1:25\") }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "os_file_chmod_without_fs_write",
+			relPath:  "internal/fixed/bad.go",
+			src:      "package fixed\nimport \"os\"\nfunc Bad(p string) error { f, err := os.Open(p); if err != nil { return err }; defer f.Close(); return f.Chmod(0o644) }\n",
+			wantRule: "effect_fs_write",
+		},
+		{
+			name:     "os_root_writefile_without_fs_write",
+			relPath:  "internal/fixed/bad.go",
+			src:      "package fixed\nimport \"os\"\nfunc Bad(r *os.Root) error { return r.WriteFile(\"x\", []byte(\"y\"), 0o644) }\n",
+			wantRule: "effect_fs_write",
+		},
 	}
 
 	for _, tc := range cases {

@@ -1,6 +1,7 @@
 package event
 
 import (
+	"regexp"
 	"strings"
 
 	"parangsae/internal/pit"
@@ -82,7 +83,10 @@ func IsAmendmentTitle(reportName string) bool {
 }
 
 var (
-	parentAnchorCues = []string{
+	reAmendmentReasonHeading = regexp.MustCompile(`^\s*(?:(?:[0-9]{1,2}|[가-하]|I|II|III|IV|V|Ⅰ|Ⅱ|Ⅲ|Ⅳ|Ⅴ)\s*[.\)]\s*)?정\s*정\s*(?:사\s*유|이\s*유|목\s*적)`)
+	reAmendmentValueOnly     = regexp.MustCompile(`^\s*(?:미\s*확\s*정|미\s*정|해\s*당\s*사\s*항\s*없\s*음|해\s*당\s*없\s*음|없\s*음|-|[0-9][0-9,.]*\s*(?:원|주|%)?|20[0-9]{2}\s*(?:년|\.|/|-)\s*[0-9]{1,2}\s*(?:월|\.|/|-)\s*[0-9]{1,2}\s*(?:일)?)\s*$`)
+	reAmendmentClauseEnd     = regexp.MustCompile(`([함음임다])\s+`)
+	parentAnchorCues         = []string{
 		"최초",
 		"접수번호",
 		"기제출",
@@ -98,7 +102,47 @@ var (
 		"경쟁",
 		"상대방",
 	}
+	timeAnchorCues = []string{
+		"일시",
+		"시각",
+		"시간",
+	}
 )
+
+func IsAmendmentReasonHeading(line string) bool {
+	return reAmendmentReasonHeading.MatchString(line)
+}
+
+func IsAmendmentValueOnlyLine(line string) bool {
+	return reAmendmentValueOnly.MatchString(line)
+}
+
+func NextAmendmentValueLine(lines []string, i int) int {
+	for j := i + 1; j < len(lines); j++ {
+		t := strings.TrimSpace(lines[j])
+		if t == "" {
+			continue
+		}
+		if reAmendmentValueOnly.MatchString(t) {
+			return j
+		}
+		return -1
+	}
+	return -1
+}
+
+func SplitTwoClauseCells(rest string) (string, string, bool) {
+	ms := reAmendmentClauseEnd.FindAllStringSubmatchIndex(rest, -1)
+	if len(ms) != 1 {
+		return "", "", false
+	}
+	first := strings.TrimSpace(rest[:ms[0][3]])
+	second := strings.TrimSpace(rest[ms[0][1]:])
+	if first == "" || second == "" {
+		return "", "", false
+	}
+	return first, second, true
+}
 
 func stripInlineSpaces(s string) string {
 	var sb strings.Builder
@@ -140,6 +184,20 @@ func hasRivalCue(s string) bool {
 	return false
 }
 
+func isTimestampContext(seg string) bool {
+	lines := strings.Split(lastRunes(seg, 80), "\n")
+	tail := strings.TrimRight(stripInlineSpaces(lastRunes(lines[len(lines)-1], 24)), ":：()[]-")
+	if strings.HasSuffix(tail, "접수번호") {
+		return false
+	}
+	for _, cue := range timeAnchorCues {
+		if strings.Contains(tail, cue) {
+			return true
+		}
+	}
+	return false
+}
+
 func isValueCellPrefix(s string) bool {
 	runes := []rune(s)
 	if len(runes) > 24 {
@@ -163,11 +221,11 @@ func isAnchoredParentContext(seg string) bool {
 	lines := strings.Split(window, "\n")
 	curLine := lines[len(lines)-1]
 	if hasParentAnchorCue(curLine) {
-		return !hasRivalCue(lastRunes(curLine, 30))
+		return !hasRivalCue(curLine)
 	}
 	if len(lines) >= 2 && isValueCellPrefix(curLine) && hasParentAnchorCue(lines[len(lines)-2]) {
 		combined := lines[len(lines)-2] + "\n" + curLine
-		return !hasRivalCue(lastRunes(combined, 30))
+		return !hasRivalCue(combined)
 	}
 	return false
 }
@@ -231,6 +289,10 @@ func ExtractParentRceptNo(plainText, selfRceptNo string) string {
 		}
 		seg := plainText[prevTokenEnd:tokenStart]
 		prevTokenEnd = tokenStart + 14
+		if isTimestampContext(seg) {
+			prevWasAnchored = false
+			continue
+		}
 		anchored := isAnchoredParentContext(seg) || (prevWasAnchored && isSameLineListContinuation(seg))
 		prevWasAnchored = anchored
 		if cand == selfRceptNo {

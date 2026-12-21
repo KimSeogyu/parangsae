@@ -20,3 +20,4 @@ Naver Finance `fchart` HTTP client and strict XML parser producing adjusted dail
 
 ## Verification
 - Run: `go test -race ./internal/ingest/...`
+- Out-of-order safety: parsed bars are sorted ascending by `Date` before `PrevClose` is assigned from the preceding non-zero `RawClose`; rows after `maxDate` never contribute to `PrevClose` (`[fchart.go:ParseFChartXML]`).

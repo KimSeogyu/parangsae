@@ -109,3 +109,20 @@ func TestASTRA34DuplicateFChartDatesDeduplicatedOrRejectedOnConflict(t *testing.
 		t.Fatalf("expected conflicting duplicate bar error on volume mismatch, got %v", err)
 	}
 }
+
+func TestParseFChartOutOfOrderRowsNeverLeakPostMaxDateCloseIntoPrevClose(t *testing.T) {
+	xml := `<chartdata symbol="053110"><item data="20250102|1100|1200|1050|1150|8000"/><item data="20241227|1000|1050|990|1020|5000"/><item data="20241226|950|1010|940|980|4000"/></chartdata>`
+	bars, err := ParseFChartXML(xml, "053110", instrument.MarketKRXKOSDAQ, timeline.MakeDate(2024, time.December, 31))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bars) != 2 || bars[0].Date.ISO() != "2024-12-26" || bars[1].Date.ISO() != "2024-12-27" {
+		t.Fatalf("bars must be ascending and capped at maxDate: %+v", bars)
+	}
+	if !bars[0].PrevClose.IsZero() {
+		t.Fatalf("first bar PrevClose leaked post-maxDate close: %d", bars[0].PrevClose.Ticks())
+	}
+	if bars[1].PrevClose.Ticks() != 980*fixed.Scale {
+		t.Fatalf("second bar PrevClose got %d", bars[1].PrevClose.Ticks())
+	}
+}

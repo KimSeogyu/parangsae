@@ -108,20 +108,22 @@ var (
 	rePlainCommaOrInt         = regexp.MustCompile(`([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,15})`)
 	reWsOfferCellTok          = regexp.MustCompile(`(?:-|[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,15})(?:\s*\)?\s*(?:원|주))?`)
 
-	reAmendBefore        = regexp.MustCompile(`정\s*정\s*전`)
-	reAmendAfter         = regexp.MustCompile(`정\s*정\s*후`)
-	reAmendVertBefore    = regexp.MustCompile(`^[\s\-•·\[({\x{3010}]*정\s*정\s*전(?:[\])}\x{3011}\s:|]|$)`)
-	reAmendVertAfter     = regexp.MustCompile(`^([\s\-•·\[({\x{3010}]*정\s*정\s*후[\])}\x{3011}\s:|]*)`)
-	reRomanSectionHdr    = regexp.MustCompile(`^\s*(?:I|II|III|IV|V|Ⅰ|Ⅱ|Ⅲ|Ⅳ|Ⅴ)\s*[.\)]\s*\S`)
-	reBracketSectionHdr  = regexp.MustCompile(`^\s*(?:【|\[\s*본\s*문\s*\])`)
-	reStandaloneDocTitle = regexp.MustCompile(`^\s*(?:공\s*개\s*매\s*수\s*(?:신\s*고\s*서|결\s*과\s*보\s*고\s*서|철\s*회\s*신\s*고\s*서))\s*$`)
-	reNumberedBodyStart  = regexp.MustCompile(`^\s*1\s*[.\)]\s*(?:대\s*상\s*회\s*사|공\s*개\s*매\s*수)`)
-	reLeadingItemNum     = regexp.MustCompile(`^\s*([0-9]{1,2})\s*[.\)]`)
-	reTabOrMultiSpace    = regexp.MustCompile(`(?:\t+|\s{2,})`)
-	reTenderCmpRowLabel  = regexp.MustCompile(`^(?:[0-9]{1,2}\s*[.\)]\s*|[가-하]\s*[.\)]\s*)?(?:공\s*개\s*매\s*수\s*대\s*금\s*의\s*지\s*급\s*방\s*법|공\s*개\s*매\s*수\s*가\s*격|1\s*주\s*당\s*매\s*수\s*가\s*격|매\s*수\s*가\s*격|공\s*개\s*매\s*수\s*예\s*정\s*(?:수\s*량|주\s*식\s*수)|매\s*수\s*예\s*정\s*(?:수\s*량|주\s*식\s*수)|예\s*정\s*수\s*량|예\s*정\s*주\s*식\s*수|총\s*응\s*모\s*주\s*식\s*수|응\s*모\s*주\s*식\s*수|총\s*응\s*모\s*수\s*량|응\s*모\s*수\s*량|총\s*청\s*약\s*주\s*식\s*수|청\s*약\s*주\s*식\s*수|실\s*제\s*매\s*수\s*주\s*식\s*수|매\s*수\s*한\s*주\s*식\s*수|매\s*수\s*주\s*식\s*수|매\s*수\s*수\s*량|취\s*득\s*주\s*식\s*수|취\s*득\s*수\s*량|공\s*개\s*매\s*수\s*기\s*간|매\s*수\s*기\s*간|결\s*제\s*예\s*정\s*일|결\s*제\s*일|지\s*급\s*방\s*법|결\s*제\s*수\s*단|공\s*개\s*매\s*수\s*조\s*건|매\s*수\s*조\s*건)(?:\s*\([^)]{0,20}\))*`)
-	reSimpleDateRange    = regexp.MustCompile(ymdCapturePat + `(?:\s*\([^)]{0,24}\))?\s*(?:[-~∼～]|부터\s*[-~∼～]?)\s*` + ymdCapturePat + `(?:\s*까지)?`)
-	reSimpleSingleYMD    = regexp.MustCompile(`(?:` + ymdCapturePat + `|미\s*확\s*정|미\s*정|해\s*당\s*사\s*항\s*없\s*음|해\s*당\s*없\s*음|없\s*음|-)`)
-	reCmpValueTok        = regexp.MustCompile(`(?:미\s*확\s*정|미\s*정|해\s*당\s*사\s*항\s*없\s*음|해\s*당\s*없\s*음|없\s*음|-|[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+(?:\.[0-9]+)?)\s*\)?\s*(?:원|주|%)?`)
+	reAmendBefore          = regexp.MustCompile(`정\s*정\s*전`)
+	reAmendAfter           = regexp.MustCompile(`정\s*정\s*후`)
+	reAmendVertBefore      = regexp.MustCompile(`^[\s\-•·\[({\x{3010}]*정\s*정\s*전(?:[\])}\x{3011}\s:|]|$)`)
+	reAmendVertAfter       = regexp.MustCompile(`^([\s\-•·\[({\x{3010}]*정\s*정\s*후[\])}\x{3011}\s:|]*)`)
+	reRomanSectionHdr      = regexp.MustCompile(`^\s*(?:I|II|III|IV|V|Ⅰ|Ⅱ|Ⅲ|Ⅳ|Ⅴ)\s*[.\)]\s*\S`)
+	reBracketSectionHdr    = regexp.MustCompile(`^\s*(?:【|\[\s*본\s*문\s*\])`)
+	reStandaloneDocTitle   = regexp.MustCompile(`^\s*(?:공\s*개\s*매\s*수\s*(?:신\s*고\s*서|결\s*과\s*보\s*고\s*서|철\s*회\s*신\s*고\s*서))\s*$`)
+	reNumberedBodyStart    = regexp.MustCompile(`^\s*1\s*[.\)]\s*(?:대\s*상\s*회\s*사|공\s*개\s*매\s*수)`)
+	reLeadingItemNum       = regexp.MustCompile(`^\s*([0-9]{1,2})\s*[.\)]`)
+	reTabOrMultiSpace      = regexp.MustCompile(`(?:\t+|\s{2,})`)
+	reTenderCmpRowLabel    = regexp.MustCompile(`^(?:[0-9]{1,2}\s*[.\)]\s*|[가-하]\s*[.\)]\s*)?(?:공\s*개\s*매\s*수\s*대\s*금\s*의\s*지\s*급\s*방\s*법|공\s*개\s*매\s*수\s*가\s*격|1\s*주\s*당\s*매\s*수\s*가\s*격|매\s*수\s*가\s*격|공\s*개\s*매\s*수\s*예\s*정\s*(?:수\s*량|주\s*식\s*수)|매\s*수\s*예\s*정\s*(?:수\s*량|주\s*식\s*수)|예\s*정\s*수\s*량|예\s*정\s*주\s*식\s*수|총\s*응\s*모\s*주\s*식\s*수|응\s*모\s*주\s*식\s*수|총\s*응\s*모\s*수\s*량|응\s*모\s*수\s*량|총\s*청\s*약\s*주\s*식\s*수|청\s*약\s*주\s*식\s*수|실\s*제\s*매\s*수\s*주\s*식\s*수|매\s*수\s*한\s*주\s*식\s*수|매\s*수\s*주\s*식\s*수|매\s*수\s*수\s*량|취\s*득\s*주\s*식\s*수|취\s*득\s*수\s*량|공\s*개\s*매\s*수\s*기\s*간|매\s*수\s*기\s*간|결\s*제\s*예\s*정\s*일|결\s*제\s*일|지\s*급\s*방\s*법|결\s*제\s*수\s*단|공\s*개\s*매\s*수\s*조\s*건|매\s*수\s*조\s*건)(?:\s*\([^)]{0,20}\))*`)
+	reSimpleDateRange      = regexp.MustCompile(ymdCapturePat + `(?:\s*\([^)]{0,24}\))?\s*(?:[-~∼～]|부터\s*[-~∼～]?)\s*` + ymdCapturePat + `(?:\s*까지)?`)
+	reSimpleSingleYMD      = regexp.MustCompile(`(?:` + ymdCapturePat + `|미\s*확\s*정|미\s*정|해\s*당\s*사\s*항\s*없\s*음|해\s*당\s*없\s*음|없\s*음|-)`)
+	reWsSkippedOfferColHdr = regexp.MustCompile(`액\s*면\s*(?:가\s*액|금\s*액|가)`)
+	reWrapHeadingStart     = regexp.MustCompile(`^\s*(?:[0-9]{1,2}\s*[.\)]|[가-하]\s*[.\)]|\(\s*[0-9가-하]{1,2}\s*\)|[①-⑩]|[※•ㆍ·○●□■▶◆◇*-]|(?:I|II|III|IV|V|Ⅰ|Ⅱ|Ⅲ|Ⅳ|Ⅴ)\s*[.\)])`)
+	reCmpValueTok          = regexp.MustCompile(`(?:미\s*확\s*정|미\s*정|해\s*당\s*사\s*항\s*없\s*음|해\s*당\s*없\s*음|없\s*음|-|[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+(?:\.[0-9]+)?)\s*\)?\s*(?:원|주|%)?`)
 )
 
 type Parser struct{}
@@ -358,17 +360,30 @@ func splitTenderAmendmentSections(plainText string) (string, string) {
 		seenKeys := make(map[string]bool)
 		lastItemNum := 0
 		sawDataRow := false
+		inReason := false
 		bodyStartIdx := -1
 
 		for i := hdrIdx + 1; i < len(lines); i++ {
-			rawLine := lines[i]
-			trimmed := strings.TrimSpace(rawLine)
+			trimmed := strings.TrimSpace(lines[i])
 			if trimmed == "" || isPipeSeparatorRow(trimmed) {
 				continue
 			}
-			if reBracketSectionHdr.MatchString(trimmed) ||
+			if event.IsAmendmentReasonHeading(trimmed) {
+				inReason = true
+				continue
+			}
+			isBodyMarker := reBracketSectionHdr.MatchString(trimmed) ||
 				(!strings.Contains(trimmed, "|") && reRomanSectionHdr.MatchString(trimmed)) ||
-				(!strings.Contains(trimmed, "|") && reStandaloneDocTitle.MatchString(trimmed)) {
+				(!strings.Contains(trimmed, "|") && reStandaloneDocTitle.MatchString(trimmed))
+			if inReason {
+				if isBodyMarker || reNumberedBodyStart.MatchString(trimmed) ||
+					(strings.Contains(trimmed, "|") && isTenderMainPipeHeader(splitPipeRow(trimmed))) {
+					bodyStartIdx = i
+					break
+				}
+				continue
+			}
+			if isBodyMarker {
 				bodyStartIdx = i
 				break
 			}
@@ -424,7 +439,20 @@ func splitTenderAmendmentSections(plainText string) (string, string) {
 			}
 			projected, ok := projectSpaceComparisonRow(trimmed, reTenderCmpRowLabel, afterSecond)
 			if !ok {
-				if sawDataRow && (key != "" || strings.Contains(trimmed, ":")) {
+				if next := event.NextAmendmentValueLine(lines, i); next >= 0 {
+					if folded, foldedOK := projectSpaceComparisonRow(trimmed+" "+strings.TrimSpace(lines[next]), reTenderCmpRowLabel, afterSecond); foldedOK {
+						projected, ok = folded, true
+						i = next
+					}
+				}
+			}
+			if !ok {
+				if key != "" && !strings.Contains(trimmed, ":") {
+					seenKeys[key] = true
+					sawDataRow = true
+					continue
+				}
+				if sawDataRow && strings.Contains(trimmed, ":") {
 					bodyStartIdx = i
 					break
 				}
@@ -618,6 +646,14 @@ func projectSpaceComparisonRow(trimmed string, labelRe *regexp.Regexp, afterSeco
 		return label + " : " + chosen, true
 	}
 
+	if first, second, ok := event.SplitTwoClauseCells(rest); ok {
+		chosen := second
+		if !afterSecond {
+			chosen = first
+		}
+		return label + " : " + chosen, true
+	}
+
 	return "", false
 }
 
@@ -680,6 +716,17 @@ var (
 		"자기주식을 교부",
 	}
 )
+
+var documentDeliveryNouns = []string{"설명서", "확인서", "영수증", "통지서", "신고서"}
+
+func containsAnySubstring(s string, subs []string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
 
 func isNegatedSwapCueAfter(after string) bool {
 	trimmed := strings.TrimLeft(after, " \t:|")
@@ -749,7 +796,9 @@ func hasSettlementTreasuryOrDeliverySwap(win string) bool {
 		}
 		beforeSnippet := string(beforeRunes[start:])
 		isCashDelivery := strings.Contains(beforeSnippet, "현금") || strings.Contains(beforeSnippet, "금전")
-		if !isCashDelivery && !isNegatedSwapCueAfter(after) {
+		isDocumentDelivery := containsAnySubstring(beforeSnippet, documentDeliveryNouns)
+		hasShareContext := containsAnySubstring(beforeSnippet, []string{"주식", "주권", "신주", "보통주", "우선주"})
+		if !isCashDelivery && !isDocumentDelivery && hasShareContext && !isNegatedSwapCueAfter(after) {
 			return true
 		}
 		offset = pos + len("교부")
@@ -765,10 +814,14 @@ func isFractionalCashAt(runes []rune, startRune, endRune int) bool {
 		limitBack = 0
 	}
 	insideParen := false
+	lineBreakIdx := -1
 	for i := startRune - 1; i >= limitBack; i-- {
 		r := runes[i]
 		if r == '\n' || r == '\r' || r == ';' {
 			bStart = i + 1
+			if r != ';' {
+				lineBreakIdx = i
+			}
 			break
 		}
 		if r == ')' {
@@ -834,6 +887,14 @@ func isFractionalCashAt(runes []rune, startRune, endRune int) bool {
 	_ = fEnd
 
 	beforeClause := string(runes[bStart:startRune])
+	if lineBreakIdx > 0 && len([]rune(strings.TrimSpace(beforeClause))) <= 6 {
+		prevEnd := lineBreakIdx
+		prevStart := prevEnd
+		for prevStart > 0 && prevEnd-prevStart < 160 && runes[prevStart-1] != '\n' && runes[prevStart-1] != '\r' {
+			prevStart--
+		}
+		beforeClause = string(runes[prevStart:prevEnd]) + " " + beforeClause
+	}
 	afterClause := fwdBuf.String()
 	combined := beforeClause + afterClause
 	return strings.Contains(combined, "단수주") ||
@@ -1011,8 +1072,37 @@ func isStatutoryWithdrawalClause(clause string) bool {
 		strings.Contains(clause, "언제든지 철회할 수")
 }
 
+func endsWithClauseTerminator(line string) bool {
+	runes := []rune(line)
+	switch runes[len(runes)-1] {
+	case '.', '다', '함', '음', '임', ';', ':', '?', '!':
+		return true
+	}
+	return false
+}
+
+func joinWrappedClauseLines(txt string) string {
+	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(txt, "\r\n", "\n"), "\r", "\n"), "\n")
+	out := make([]string, 0, len(lines))
+	continues := false
+	for _, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if t == "" {
+			continues = false
+			continue
+		}
+		if continues && !reWrapHeadingStart.MatchString(t) && !strings.Contains(t, "|") {
+			out[len(out)-1] += " " + t
+		} else {
+			out = append(out, t)
+		}
+		continues = !endsWithClauseTerminator(t) && !strings.Contains(t, "|")
+	}
+	return strings.Join(out, "\n")
+}
+
 func classifyCondition(txt string) ConditionKind {
-	clauses := splitClauses(txt)
+	clauses := splitClauses(joinWrappedClauseLines(txt))
 	hasCancelCond := false
 	hasProRata := false
 	hasStrictUncond := false
@@ -1359,6 +1449,46 @@ func parseQtyCell(cell string) (fixed.Qty, bool) {
 	return fixed.Qty{}, false
 }
 
+func rowHasPositivePriceOrQty(cells []string, priceCol, qtyCol int) bool {
+	if priceCol >= 0 && priceCol < len(cells) {
+		if px, ok := parsePriceCell(cells[priceCol]); ok && !px.IsZero() {
+			return true
+		}
+	}
+	if qtyCol >= 0 && qtyCol < len(cells) {
+		if q, ok := parseQtyCell(cells[qtyCol]); ok && !q.IsZero() {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPositiveNumberToken(row string) bool {
+	for _, tok := range rePlainCommaOrInt.FindAllString(reFootnoteOrPerShare.ReplaceAllString(row, " "), -1) {
+		if v, err := parseCommaInt(tok); err == nil && v > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func wsOfferColumnRanks(hdr string, priceLoc, qtyLoc []int) [2]int {
+	targets := [2][]int{priceLoc, qtyLoc}
+	var ranks [2]int
+	skipped := reWsSkippedOfferColHdr.FindAllStringIndex(hdr, -1)
+	for i, t := range targets {
+		for _, sk := range skipped {
+			if sk[0] < t[0] {
+				ranks[i]++
+			}
+		}
+		if targets[1-i][0] < t[0] {
+			ranks[i]++
+		}
+	}
+	return ranks
+}
+
 func extractMultiColOfferTable(txt string, wantPreferred bool) (fixed.Price, fixed.Qty, bool, bool) {
 	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(txt, "\r\n", "\n"), "\r", "\n"), "\n")
 	for i := 0; i+1 < len(lines); i++ {
@@ -1425,7 +1555,7 @@ func extractMultiColOfferTable(txt string, wantPreferred bool) (fixed.Price, fix
 					commonCells = cells
 				} else if isPrf && prefCells == nil {
 					prefCells = cells
-				} else if !isCom && !isPrf && fallbackCells == nil {
+				} else if !isCom && !isPrf && fallbackCells == nil && rowHasPositivePriceOrQty(cells, priceCol, qtyCol) {
 					fallbackCells = cells
 				}
 			}
@@ -1492,7 +1622,6 @@ func extractMultiColOfferTable(txt string, wantPreferred bool) (fixed.Price, fix
 			continue
 		}
 
-		priceFirst := lp[0] < lq[0]
 		var commonLine, prefLine, fallbackLine string
 		for j := i + 1; j < len(lines) && j <= i+6; j++ {
 			rowStr := strings.TrimSpace(lines[j])
@@ -1511,7 +1640,7 @@ func extractMultiColOfferTable(txt string, wantPreferred bool) (fixed.Price, fix
 				commonLine = rowStr
 			} else if isPrf && prefLine == "" {
 				prefLine = rowStr
-			} else if !isCom && !isPrf && fallbackLine == "" && !strings.HasPrefix(rowStr, "합계") && !strings.HasPrefix(rowStr, "총계") {
+			} else if !isCom && !isPrf && fallbackLine == "" && !strings.HasPrefix(rowStr, "합계") && !strings.HasPrefix(rowStr, "총계") && hasPositiveNumberToken(rowStr) {
 				fallbackLine = rowStr
 			}
 		}
@@ -1540,12 +1669,12 @@ func extractMultiColOfferTable(txt string, wantPreferred bool) (fixed.Price, fix
 		if len(toks) < 2 {
 			continue
 		}
-		pTok, qTok := toks[0], toks[1]
-		if !priceFirst {
-			pTok, qTok = toks[1], toks[0]
+		ranks := wsOfferColumnRanks(hdr, lp, lq)
+		if ranks[0] >= len(toks) || ranks[1] >= len(toks) {
+			continue
 		}
-		px, gotPx := parsePriceCell(pTok)
-		qty, gotQty := parseQtyCell(qTok)
+		px, gotPx := parsePriceCell(toks[ranks[0]])
+		qty, gotQty := parseQtyCell(toks[ranks[1]])
 		if gotPx || gotQty {
 			return px, qty, gotPx, gotQty
 		}
@@ -2073,31 +2202,36 @@ func detectWasCancelled(reportName, plainText string, tenderedShares, boughtShar
 	if strings.Contains(reportName, "철회") || strings.Contains(reportName, "취소") {
 		return true
 	}
-	if boughtShares.IsZero() && !tenderedShares.IsZero() {
+	if !boughtShares.IsZero() {
+		return false
+	}
+	if !tenderedShares.IsZero() {
 		return true
 	}
 	for _, c := range splitClauses(plainText) {
 		if isStatutoryWithdrawalClause(c) {
 			continue
 		}
-		if (strings.Contains(c, "공개매수를 철회") && !strings.Contains(c, "공개매수를 철회하지")) ||
-			strings.Contains(c, "공개매수의 철회") ||
-			strings.Contains(c, "공개매수 철회") ||
-			(strings.Contains(c, "공개매수를 취소") && !strings.Contains(c, "공개매수를 취소하지")) {
+		if !containsAnySubstring(c, negatedWithdrawalCues) &&
+			((strings.Contains(c, "공개매수를 철회") && !strings.Contains(c, "공개매수를 철회하지")) ||
+				strings.Contains(c, "공개매수의 철회") ||
+				strings.Contains(c, "공개매수 철회") ||
+				(strings.Contains(c, "공개매수를 취소") && !strings.Contains(c, "공개매수를 취소하지"))) {
 			return true
 		}
-		if boughtShares.IsZero() &&
-			(strings.Contains(c, "불성립") ||
-				strings.Contains(c, "미달") ||
-				strings.Contains(c, "미만") ||
-				reNonPurchaseCue.MatchString(c) ||
-				strings.Contains(c, "전부 매수하지 아니") ||
-				strings.Contains(c, "매수하지 않기로")) {
+		if strings.Contains(c, "불성립") ||
+			strings.Contains(c, "미달") ||
+			strings.Contains(c, "미만") ||
+			reNonPurchaseCue.MatchString(c) ||
+			strings.Contains(c, "전부 매수하지 아니") ||
+			strings.Contains(c, "매수하지 않기로") {
 			return true
 		}
 	}
 	return false
 }
+
+var negatedWithdrawalCues = []string{"해당사항 없음", "해당사항없음", "해당 없음", "해당없음", "없음", "미발생", "아니"}
 
 func DiscountBps(offerPrice, marketPrice fixed.Price) (fixed.Bps, error) {
 	if marketPrice.IsZero() {

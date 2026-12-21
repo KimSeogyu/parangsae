@@ -154,6 +154,15 @@ func hasPrefixFoldASCII(s, prefix string) bool {
 	return true
 }
 
+const (
+	tagCellOpen  byte = '{'
+	tagCellClose byte = '}'
+)
+
+func isCellTagName(name string) bool {
+	return strings.EqualFold(name, "TD") || strings.EqualFold(name, "TH")
+}
+
 func classifyXMLTag(inner string) byte {
 	s := strings.TrimLeft(inner, " \t\r\n")
 	if s == "" || s[0] == '?' || s[0] == '!' {
@@ -180,6 +189,12 @@ func classifyXMLTag(inner string) byte {
 	if !closing && strings.EqualFold(name, "BR") {
 		return '\n'
 	}
+	if isCellTagName(name) {
+		if closing || strings.HasSuffix(strings.TrimRight(s, " \t\r\n"), "/") {
+			return tagCellClose
+		}
+		return tagCellOpen
+	}
 	if closing {
 		if strings.EqualFold(name, "TR") ||
 			strings.EqualFold(name, "P") ||
@@ -189,10 +204,7 @@ func classifyXMLTag(inner string) byte {
 			strings.EqualFold(name, "TABLE") {
 			return '\n'
 		}
-		if strings.EqualFold(name, "TD") ||
-			strings.EqualFold(name, "TH") ||
-			strings.EqualFold(name, "TE") ||
-			strings.EqualFold(name, "TU") {
+		if strings.EqualFold(name, "TE") || strings.EqualFold(name, "TU") {
 			return ' '
 		}
 	}
@@ -206,33 +218,55 @@ func NormalizeXMLToText(raw []byte) string {
 	hasContent := false
 	pendingSpace := false
 	pendingNewline := false
+	pendingCells := 0
+	cellDepth := 0
 
 	writeVisible := func(r rune) {
-		if pendingNewline {
+		switch {
+		case pendingNewline:
 			out.WriteByte('\n')
-			pendingNewline = false
-			pendingSpace = false
-		} else if pendingSpace {
+		case pendingCells > 0:
+			for k := 0; k < pendingCells; k++ {
+				out.WriteString(" |")
+			}
 			out.WriteByte(' ')
-			pendingSpace = false
+		case pendingSpace:
+			out.WriteByte(' ')
 		}
+		pendingNewline = false
+		pendingSpace = false
+		pendingCells = 0
 		out.WriteRune(r)
 		hasContent = true
+	}
+
+	space := func() {
+		if hasContent && !pendingNewline {
+			pendingSpace = true
+		}
+	}
+
+	lineBreak := func() {
+		if !hasContent {
+			return
+		}
+		if cellDepth > 0 {
+			space()
+			return
+		}
+		pendingNewline = true
+		pendingSpace = false
+		pendingCells = 0
 	}
 
 	emitTextRunes := func(s string) {
 		for _, r := range s {
 			if r == '\n' || r == '\r' {
-				if hasContent {
-					pendingNewline = true
-					pendingSpace = false
-				}
+				lineBreak()
 				continue
 			}
 			if r == ' ' || r == '\t' || r == '\u00a0' || r == '\u3000' {
-				if hasContent && !pendingNewline {
-					pendingSpace = true
-				}
+				space()
 				continue
 			}
 			writeVisible(r)
@@ -265,15 +299,19 @@ func NormalizeXMLToText(raw []byte) string {
 			if end < 0 {
 				break
 			}
-			sep := classifyXMLTag(txt[i+1 : i+1+end])
-			if sep == '\n' {
-				if hasContent {
-					pendingNewline = true
-					pendingSpace = false
+			switch classifyXMLTag(txt[i+1 : i+1+end]) {
+			case '\n':
+				lineBreak()
+			case ' ':
+				space()
+			case tagCellOpen:
+				cellDepth++
+			case tagCellClose:
+				if cellDepth > 0 {
+					cellDepth--
 				}
-			} else if sep == ' ' {
 				if hasContent && !pendingNewline {
-					pendingSpace = true
+					pendingCells++
 				}
 			}
 			i += 1 + end + 1
@@ -283,16 +321,11 @@ func NormalizeXMLToText(raw []byte) string {
 			rem := txt[i:]
 			switch {
 			case hasPrefixFoldASCII(rem, "&cr;"):
-				if hasContent {
-					pendingNewline = true
-					pendingSpace = false
-				}
+				lineBreak()
 				i += 4
 				continue
 			case hasPrefixFoldASCII(rem, "&nbsp;"):
-				if hasContent && !pendingNewline {
-					pendingSpace = true
-				}
+				space()
 				i += 6
 				continue
 			case hasPrefixFoldASCII(rem, "&amp;"):
@@ -320,16 +353,11 @@ func NormalizeXMLToText(raw []byte) string {
 		r, width := utf8.DecodeRuneInString(txt[i:])
 		i += width
 		if r == '\n' || r == '\r' {
-			if hasContent {
-				pendingNewline = true
-				pendingSpace = false
-			}
+			lineBreak()
 			continue
 		}
 		if r == ' ' || r == '\t' || r == '\u00a0' || r == '\u3000' {
-			if hasContent && !pendingNewline {
-				pendingSpace = true
-			}
+			space()
 			continue
 		}
 		writeVisible(r)
