@@ -9,6 +9,8 @@ import (
 	"strings"
 )
 
+const maxSecretsFileBytes = 1 << 20
+
 var ErrInsecurePermissions = errors.New("secrets: secret file permissions must be 0600")
 
 type InsecurePermissionsError struct {
@@ -64,6 +66,14 @@ type Store struct {
 	permWarnings []string
 }
 
+func (s Store) String() string {
+	return fmt.Sprintf("secrets.Store{searched:%d, loaded:%d, warnings:%d}", len(s.searched), len(s.loaded), len(s.permWarnings))
+}
+
+func (s Store) GoString() string {
+	return s.String()
+}
+
 func DefaultPaths() []string {
 	var candidates []string
 	if override := strings.TrimSpace(os.Getenv("PARANGSAE_SECRETS_FILE")); override != "" {
@@ -112,12 +122,16 @@ func LoadFrom(paths []string, getenv func(string) string) *Store {
 		searched: append([]string(nil), paths...),
 	}
 	for _, p := range paths {
-		preInfo, err := os.Stat(p)
+		preInfo, err := os.Lstat(p)
 		if err != nil {
 			continue
 		}
 		if !preInfo.Mode().IsRegular() {
 			s.permWarnings = append(s.permWarnings, fmt.Sprintf("%s is not a regular file (mode %s); expected regular 0600 file", p, preInfo.Mode().String()))
+			continue
+		}
+		if preInfo.Mode().Perm()&0o077 != 0 {
+			s.permWarnings = append(s.permWarnings, fmt.Sprintf("%s has mode %04o; expected 0600", p, preInfo.Mode().Perm()))
 			continue
 		}
 		f, err := os.Open(p)
@@ -141,9 +155,13 @@ func LoadFrom(paths []string, getenv func(string) string) *Store {
 			_ = f.Close()
 			continue
 		}
-		b, readErr := io.ReadAll(io.LimitReader(f, 1<<20))
+		b, readErr := io.ReadAll(io.LimitReader(f, maxSecretsFileBytes+1))
 		_ = f.Close()
 		if readErr != nil {
+			continue
+		}
+		if len(b) > maxSecretsFileBytes {
+			s.permWarnings = append(s.permWarnings, fmt.Sprintf("%s exceeds maximum size of %d bytes", p, maxSecretsFileBytes))
 			continue
 		}
 		s.loaded = append(s.loaded, loadedFile{
@@ -187,15 +205,18 @@ func parseEnvValue(raw string) string {
 	if v == "" || (hasLeadingSpace && strings.HasPrefix(v, "#")) {
 		return ""
 	}
-	if len(v) >= 2 && v[0] == '\'' {
-		if end := strings.IndexByte(v[1:], '\''); end >= 0 {
-			rest := strings.TrimSpace(v[end+2:])
-			if rest == "" || strings.HasPrefix(rest, "#") {
-				return v[1 : end+1]
-			}
+	if v[0] == '\'' {
+		end := strings.IndexByte(v[1:], '\'')
+		if end < 0 {
+			return ""
 		}
+		rest := strings.TrimSpace(v[end+2:])
+		if rest == "" || strings.HasPrefix(rest, "#") {
+			return v[1 : end+1]
+		}
+		return ""
 	}
-	if len(v) >= 2 && v[0] == '"' {
+	if v[0] == '"' {
 		var sb strings.Builder
 		for i := 1; i < len(v); i++ {
 			ch := v[i]
@@ -223,14 +244,15 @@ func parseEnvValue(raw string) string {
 				if rest == "" || strings.HasPrefix(rest, "#") {
 					return sb.String()
 				}
-				break
+				return ""
 			}
 			sb.WriteByte(ch)
 		}
+		return ""
 	}
 	for i := 1; i < len(v); i++ {
 		if v[i] == '#' && (v[i-1] == ' ' || v[i-1] == '\t') {
-			return strings.TrimSpace(v[:i])
+			return ""
 		}
 	}
 	return v

@@ -15,14 +15,18 @@ func TestParseEnvBytes(t *testing.T) {
 	raw := strings.Join([]string{
 		"",
 		"# leading comment",
-		"PLAIN=alpha # inline comment",
+		"PLAIN=alpha",
+		"AMBIGUOUS_INLINE_SPACE=alpha # inline comment",
 		"UNQUOTED_HASH=sec#ret#123",
-		"UNQUOTED_HASH_AND_COMMENT=sec#ret\t# tab inline comment",
+		"AMBIGUOUS_INLINE_TAB=sec#ret\t# tab inline comment",
 		"LEADING_HASH=#leading-secret",
 		"EMPTY_BEFORE_COMMENT= # empty value",
 		`ESCAPED="a\"b\\c\nd\re\tf # keep" # trailing`,
 		"export EXPORT_SPACE=\"val#with#hash\" # trailing",
 		"export\tEXPORT_TAB='single \\\" # quoted'",
+		"MALFORMED_DOUBLE=\"val\"extra",
+		"MALFORMED_SINGLE='val'extra",
+		"UNTERMINATED_DOUBLE=\"val",
 		"EMPTY_VAL=",
 		"SPACES =  spaced-value  ",
 		"NO_EQUALS_LINE",
@@ -30,21 +34,29 @@ func TestParseEnvBytes(t *testing.T) {
 
 	got := ParseEnvBytes([]byte(raw))
 	cases := map[string]string{
-		"PLAIN":                     "alpha",
-		"UNQUOTED_HASH":             "sec#ret#123",
-		"UNQUOTED_HASH_AND_COMMENT": "sec#ret",
-		"LEADING_HASH":              "#leading-secret",
-		"ESCAPED":                   "a\"b\\c\nd\re\tf # keep",
-		"EXPORT_SPACE":              "val#with#hash",
-		"EXPORT_TAB":                `single \" # quoted`,
-		"SPACES":                    "spaced-value",
+		"PLAIN":         "alpha",
+		"UNQUOTED_HASH": "sec#ret#123",
+		"LEADING_HASH":  "#leading-secret",
+		"ESCAPED":       "a\"b\\c\nd\re\tf # keep",
+		"EXPORT_SPACE":  "val#with#hash",
+		"EXPORT_TAB":    `single \" # quoted`,
+		"SPACES":        "spaced-value",
 	}
 	for k, want := range cases {
 		if got[k] != want {
 			t.Fatalf("key %s: got %q want %q", k, got[k], want)
 		}
 	}
-	for _, absent := range []string{"EMPTY_VAL", "EMPTY_BEFORE_COMMENT", "NO_EQUALS_LINE"} {
+	for _, absent := range []string{
+		"EMPTY_VAL",
+		"EMPTY_BEFORE_COMMENT",
+		"NO_EQUALS_LINE",
+		"AMBIGUOUS_INLINE_SPACE",
+		"AMBIGUOUS_INLINE_TAB",
+		"MALFORMED_DOUBLE",
+		"MALFORMED_SINGLE",
+		"UNTERMINATED_DOUBLE",
+	} {
 		if _, ok := got[absent]; ok {
 			t.Fatalf("expected %s to be ignored, got %q", absent, got[absent])
 		}
