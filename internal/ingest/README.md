@@ -14,7 +14,7 @@ External market-data and regulatory disclosure ingestion subsystem providing HTT
 
 ## Side Effects
 - Network (`net`): Outbound HTTP/HTTPS `GET` calls to Naver `fchart` (`/sise.nhn`) and OpenDART (`/api/list.json`, `/api/document.xml`).
-- Filesystem (`fs_write` & reads): Reads fallback OpenDART key files (`~/.config/parangsae/opendart.key`, `~/.config/kr-event/opendart.key`) via `os.ReadFile` when unresolved by `secrets.Store`, reads cached ZIP disclosures, and atomically writes validated `<rceptNo>.zip` archives (`0600`) via `forward.WriteFileAtomic`.
+- Filesystem (`fs_write` & reads): Reads cached ZIP disclosures and atomically writes validated `<rceptNo>.zip` archives (`0600`) via `forward.WriteFileAtomic`.
 
 ## Verification
 - Run: `go test -race ./internal/ingest/...`

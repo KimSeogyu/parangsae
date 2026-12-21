@@ -6,7 +6,7 @@
 \*
 \* Not modeled: checksum bytes, parquet layout, many keys, or received_ts.
 \* Gap files are derived and are not this machine.
-\* Implemented in Rust by crates/collector/src/partition_fold.rs.
+\* Implemented in Go by internal/forward/ledger.go (AppendIdempotent).
 \* With two values the state space is the absent, present, and conflict phases.
 
 EXTENDS Integers

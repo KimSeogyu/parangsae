@@ -27,6 +27,137 @@ func TestRepoArchitecturePolicyAndZeroComments(t *testing.T) {
 	}
 }
 
+func TestParsePolicyCommentStrippingAndValidation(t *testing.T) {
+	validWithComments := strings.Join([]string{
+		`---- MODULE ArchitecturePolicy ----`,
+		`\* AllowedEffects == { <<"cmd", "env">>, <<"cmd", "process">> }`,
+		`(* outer comment { "ghost/mod" }`,
+		`   (* nested comment <<"a", "c">> *)`,
+		`   AllowedEffects == { <<"a", "process">> }`,
+		`*)`,
+		`Modules == { "internal/secrets", "a", "b", "c" }`,
+		`Note == "preserve \* and (* inside \"strings\" *)"`,
+		`FloatAllowed == { "a" }`,
+		`AllowedDependencies == {`,
+		`  <<"a", "b">>, \* inline comment <<"b", "a">>`,
+		`  (* inline block <<"c", "a">> *) <<"b", "c">>`,
+		`}`,
+		`AllowedEffects == { <<"internal/secrets", "env">> }`,
+		`AllowedCapabilityCallers == { <<"b", "live_order_submit">> }`,
+		`====`,
+	}, "\n")
+
+	p, err := ParsePolicy(validWithComments)
+	if err != nil {
+		t.Fatalf("ParsePolicy failed on valid commented policy: %v", err)
+	}
+	if len(p.Modules) != 4 || p.Modules["ghost/mod"] {
+		t.Fatalf("unexpected Modules parsed: %+v", p.Modules)
+	}
+	if p.AllowedEff["cmd"]["env"] || p.AllowedEff["a"]["process"] || !p.AllowedEff["internal/secrets"]["env"] {
+		t.Fatalf("commented-out AllowedEffects leaked into policy: %+v", p.AllowedEff)
+	}
+
+	stripped, err := stripTLAComments(`X == "keep \* and (* literal *)" \* strip this`)
+	if err != nil {
+		t.Fatalf("stripTLAComments error: %v", err)
+	}
+	if !strings.Contains(stripped, `"keep \* and (* literal *)"`) || strings.Contains(stripped, "strip this") {
+		t.Fatalf("unexpected stripped output: %q", stripped)
+	}
+
+	badPolicies := []struct {
+		name    string
+		src     string
+		wantSub string
+	}{
+		{
+			name:    "unclosed_block_comment",
+			src:     "Modules == { \"a\" }\n(* unclosed (* nested *)",
+			wantSub: "unclosed TLA+ block comment",
+		},
+		{
+			name:    "unmatched_block_close",
+			src:     "Modules == { \"a\" }\n*)",
+			wantSub: "unmatched TLA+ block comment",
+		},
+		{
+			name: "three_hop_cycle",
+			src: `
+Modules == { "a", "b", "c" }
+AllowedDependencies == { <<"a", "b">>, <<"b", "c">>, <<"c", "a">> }
+`,
+			wantSub: "dependency cycle",
+		},
+		{
+			name: "self_dependency",
+			src: `
+Modules == { "a" }
+AllowedDependencies == { <<"a", "a">> }
+`,
+			wantSub: "self-dependency",
+		},
+		{
+			name: "process_effect_forbidden",
+			src: `
+Modules == { "a" }
+AllowedEffects == { <<"a", "process">> }
+`,
+			wantSub: "process effect",
+		},
+		{
+			name: "env_outside_secrets_forbidden",
+			src: `
+Modules == { "internal/secrets", "cmd" }
+AllowedEffects == { <<"cmd", "env">> }
+`,
+			wantSub: "internal/secrets is the sole allowed owner",
+		},
+		{
+			name: "unknown_module_in_float_allowed",
+			src: `
+Modules == { "a" }
+FloatAllowed == { "ghost" }
+`,
+			wantSub: "unknown module",
+		},
+	}
+	for _, tc := range badPolicies {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParsePolicy(tc.src)
+			if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantSub, err)
+			}
+		})
+	}
+}
+
+func TestCleanConstructsPass(t *testing.T) {
+	root, err := FindRepoRoot()
+	if err != nil {
+		t.Fatalf("find repo root: %v", err)
+	}
+	policyBytes, err := os.ReadFile(filepath.Join(root, "spec", "arch", "ArchitecturePolicy.tla"))
+	if err != nil {
+		t.Fatalf("read policy: %v", err)
+	}
+	tmp := t.TempDir()
+	writeTemp(t, tmp, "go.mod", "module parangsae\n\ngo 1.27\n")
+	writeTemp(t, tmp, "spec/arch/ArchitecturePolicy.tla", string(policyBytes))
+	writeTemp(t, tmp, "internal/eval/stub.go", "package eval\ntype Report struct { Name string; Sharpe float64 }\nfunc Build() Report { return Report{Name: \"ok\", Sharpe: 1.5} }\n")
+	writeTemp(t, tmp, "internal/fixed/rec.go", "package fixed\ntype Node struct { Next *Node; Kids []Node; Val int64 }\ntype Iter interface { Next() Iter; Val() int64 }\n")
+	writeTemp(t, tmp, "internal/ingest/get.go", "package ingest\nimport (\n\t\"context\"\n\t\"net/http\"\n)\nfunc Ok(ctx context.Context, r *http.Request) (*http.Request, bool) {\n\treq, _ := http.NewRequestWithContext(ctx, http.MethodGet, \"https://example.com\", nil)\n\treturn req, r.Method != http.MethodGet\n}\n")
+	writeTemp(t, tmp, "cmd/parangsae/ok.go", "package main\nimport \"parangsae/internal/eval\"\nfunc main() { r := eval.Build(); _ = r.Name }\n")
+
+	violations, err := CheckRepo(tmp, "parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
+	if err != nil {
+		t.Fatalf("CheckRepo error: %v", err)
+	}
+	if len(violations) != 0 {
+		t.Fatalf("expected 0 violations on clean constructs, got %v", violations)
+	}
+}
+
 func TestPlantedViolationsAreCaught(t *testing.T) {
 	root, err := FindRepoRoot()
 	if err != nil {
@@ -49,6 +180,60 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 			wantRule: "no_float",
 		},
 		{
+			name:     "parse_float_tuple_in_fixed",
+			relPath:  "internal/fixed/bad.go",
+			src:      "package fixed\nimport \"strconv\"\nfunc Bad(s string) error { _, err := strconv.ParseFloat(s, 64); return err }\n",
+			wantRule: "no_float",
+		},
+		{
+			name:     "float_signature_in_fixed",
+			relPath:  "internal/fixed/bad.go",
+			src:      "package fixed\nimport (\n\t\"math\"\n\t\"reflect\"\n)\nvar _ = reflect.ValueOf(math.Sqrt)\n",
+			wantRule: "no_float",
+		},
+		{
+			name:     "sql_null_float64_struct_in_fixed",
+			relPath:  "internal/fixed/bad.go",
+			src:      "package fixed\nimport \"database/sql\"\nvar _ sql.NullFloat64\n",
+			wantRule: "no_float",
+		},
+		{
+			name:     "float_interface_in_fixed",
+			relPath:  "internal/fixed/bad.go",
+			src:      "package fixed\ntype Scorer interface { Score() float64 }\n",
+			wantRule: "no_float",
+		},
+		{
+			name:     "recursive_float_struct_in_fixed",
+			relPath:  "internal/fixed/bad.go",
+			src:      "package fixed\ntype Node struct { Next *Node; Weight float64 }\nvar _ Node\n",
+			wantRule: "no_float",
+		},
+		{
+			name:     "named_non_struct_float_from_eval_in_cmd",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/eval\"\nvar _ eval.Score\n",
+			wantRule: "no_float",
+		},
+		{
+			name:     "float_field_access_on_exempt_struct_in_cmd",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"parangsae/internal/eval\"\nfunc Bad(r eval.Report) any { return r.Sharpe }\n",
+			wantRule: "no_float",
+		},
+		{
+			name:     "dot_import_in_prod",
+			relPath:  "internal/fixed/bad.go",
+			src:      "package fixed\nimport . \"strconv\"\nvar _ = IntSize\n",
+			wantRule: "forbid_dot_import",
+		},
+		{
+			name:     "dot_import_in_test",
+			relPath:  "internal/fixed/bad_test.go",
+			src:      "package fixed\nimport . \"testing\"\nfunc TestX(_ *T) {}\n",
+			wantRule: "forbid_dot_import",
+		},
+		{
 			name:     "unsafe_in_ledger",
 			relPath:  "internal/ledger/bad.go",
 			src:      "package ledger\nimport \"unsafe\"\nfunc Bad(p *int) uintptr { return uintptr(unsafe.Pointer(p)) }\n",
@@ -61,10 +246,100 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 			wantRule: "effect_net",
 		},
 		{
+			name:     "crypto_tls_in_engine",
+			relPath:  "internal/engine/bad.go",
+			src:      "package engine\nimport \"crypto/tls\"\nvar _ = tls.VersionTLS13\n",
+			wantRule: "effect_net",
+		},
+		{
+			name:     "syscall_socket_in_engine",
+			relPath:  "internal/engine/bad.go",
+			src:      "package engine\nimport \"syscall\"\nvar _ = syscall.Socket\n",
+			wantRule: "effect_net",
+		},
+		{
 			name:     "process_in_ingest",
 			relPath:  "internal/ingest/bad.go",
 			src:      "package ingest\nimport \"os/exec\"\nvar _ = exec.ErrNotFound\n",
 			wantRule: "effect_process",
+		},
+		{
+			name:     "syscall_forkexec_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"syscall\"\nvar _ = syscall.ForkExec\n",
+			wantRule: "effect_process",
+		},
+		{
+			name:     "env_in_broker",
+			relPath:  "internal/broker/bad.go",
+			src:      "package broker\nimport \"os\"\nfunc Bad() string { return os.Getenv(\"KIS_APP_KEY\") }\n",
+			wantRule: "effect_env",
+		},
+		{
+			name:     "user_home_dir_in_broker",
+			relPath:  "internal/broker/bad.go",
+			src:      "package broker\nimport \"os\"\nfunc Bad() (string, error) { return os.UserHomeDir() }\n",
+			wantRule: "effect_env",
+		},
+		{
+			name:     "env_in_cmd",
+			relPath:  "cmd/parangsae/bad.go",
+			src:      "package main\nimport \"os\"\nfunc Bad() string { return os.Getenv(\"HOME\") }\n",
+			wantRule: "effect_env",
+		},
+		{
+			name:     "open_root_in_broker",
+			relPath:  "internal/broker/bad.go",
+			src:      "package broker\nimport \"os\"\nfunc Bad() (*os.Root, error) { return os.OpenRoot(\".\") }\n",
+			wantRule: "effect_fs_write",
+		},
+		{
+			name:     "syscall_open_in_secrets",
+			relPath:  "internal/secrets/bad.go",
+			src:      "package secrets\nimport \"syscall\"\nvar _ = syscall.Open\n",
+			wantRule: "effect_fs_write",
+		},
+		{
+			name:     "new_request_post_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport (\n\t\"context\"\n\t\"net/http\"\n)\nfunc Bad(ctx context.Context) (*http.Request, error) {\n\treturn http.NewRequestWithContext(ctx, http.MethodPost, \"https://example.com\", nil)\n}\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "new_request_func_alias_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nvar _ = http.NewRequestWithContext\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "client_post_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nfunc Bad(c *http.Client) error { _, err := c.Post(\"https://example.com\", \"text/plain\", nil); return err }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "http_request_literal_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nvar _ = http.Request{Method: http.MethodGet}\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "http_request_method_assign_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nfunc Bad(r *http.Request) { r.Method = http.MethodPost }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "http_request_method_addrof_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"net/http\"\nfunc Bad(r *http.Request) *string { return &r.Method }\n",
+			wantRule: "cap_live_order_submit",
+		},
+		{
+			name:     "raw_tls_dial_in_ingest",
+			relPath:  "internal/ingest/bad.go",
+			src:      "package ingest\nimport \"crypto/tls\"\nvar _ = tls.Dial\n",
+			wantRule: "cap_live_order_submit",
 		},
 		{
 			name:     "disallowed_dep_fixed_on_eval",
@@ -97,10 +372,10 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 			wantRule: "causal_sealed",
 		},
 		{
-			name:     "env_in_broker",
-			relPath:  "internal/broker/bad.go",
-			src:      "package broker\nimport \"os\"\nfunc Bad() string { return os.Getenv(\"KIS_APP_KEY\") }\n",
-			wantRule: "effect_env",
+			name:     "type_aliased_causal_literal_outside_timeline",
+			relPath:  "internal/pit/bad.go",
+			src:      "package pit\nimport \"parangsae/internal/timeline\"\ntype C[T any] = timeline.Causal[T]\nfunc Bad() C[int] { return C[int]{} }\n",
+			wantRule: "causal_sealed",
 		},
 	}
 
@@ -109,7 +384,7 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 			tmp := t.TempDir()
 			writeTemp(t, tmp, "go.mod", "module parangsae\n\ngo 1.27\n")
 			writeTemp(t, tmp, "spec/arch/ArchitecturePolicy.tla", string(policyBytes))
-			writeTemp(t, tmp, "internal/eval/stub.go", "package eval\nvar X = 1\n")
+			writeTemp(t, tmp, "internal/eval/stub.go", "package eval\nvar X = 1\ntype Score float64\ntype Report struct { Name string; Sharpe float64 }\n")
 			writeTemp(t, tmp, "internal/timeline/stub.go", "package timeline\ntype Causal[T any] struct{ v T }\n")
 			writeTemp(t, tmp, tc.relPath, tc.src)
 			violations, err := CheckRepo(tmp, "parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
