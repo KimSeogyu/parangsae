@@ -3,6 +3,7 @@ package main
 import (
 	"math/big"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"parangsae/internal/event"
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
+	"parangsae/internal/ingest/series"
 	"parangsae/internal/instrument"
 	"parangsae/internal/pit"
 	"parangsae/internal/timeline"
@@ -262,5 +264,75 @@ func TestWave5DividendCarryAndCBRefixP1P2(t *testing.T) {
 		if !v.Propositions[0].Passed || !v.Propositions[1].Passed {
 			t.Fatalf("%s failed P1/P2:\n%s", name, court.FormatVerdict(v))
 		}
+	}
+}
+
+func TestWave6SeriesCSVMergeAndFlowSmartMoneyP1P2(t *testing.T) {
+	csvData := "date,series,symbol,unit,value,available_ts,revision_id\n" +
+		"2026-01-02,FLOW_FOREIGN_NET_KRW,005930,KRW,10000000000,2026-01-02T15:30:00+09:00,eod\n" +
+		"2026-01-02,FLOW_PENSION_NET_KRW,005930,KRW,5000000000,2026-01-02T15:30:00+09:00,eod\n" +
+		"2026-01-05,FLOW_FOREIGN_NET_KRW,005930,KRW,12000000000,2026-01-05T15:30:00+09:00,eod\n" +
+		"2026-01-05,FLOW_PENSION_NET_KRW,005930,KRW,4000000000,2026-01-05T15:30:00+09:00,eod\n" +
+		"2026-01-06,FLOW_FOREIGN_NET_KRW,005930,KRW,15000000000,2026-01-06T15:30:00+09:00,eod\n" +
+		"2026-01-06,FLOW_PENSION_NET_KRW,005930,KRW,6000000000,2026-01-06T15:30:00+09:00,eod\n" +
+		"2026-01-07,FLOW_FOREIGN_NET_KRW,005930,KRW,-8000000000,2026-01-07T15:30:00+09:00,eod\n" +
+		"2026-01-07,FLOW_PENSION_NET_KRW,005930,KRW,-3000000000,2026-01-07T15:30:00+09:00,eod\n" +
+		"2026-01-08,FLOW_FOREIGN_NET_KRW,005930,KRW,-9000000000,2026-01-08T15:30:00+09:00,eod\n" +
+		"2026-01-08,FLOW_PENSION_NET_KRW,005930,KRW,-4000000000,2026-01-08T15:30:00+09:00,eod\n"
+	recs, err := series.ParseCSV(strings.NewReader(csvData))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dates := []timeline.Date{
+		timeline.MakeDate(2026, time.January, 2),
+		timeline.MakeDate(2026, time.January, 5),
+		timeline.MakeDate(2026, time.January, 6),
+		timeline.MakeDate(2026, time.January, 7),
+		timeline.MakeDate(2026, time.January, 8),
+		timeline.MakeDate(2026, time.January, 9),
+	}
+	p := func(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
+	q := func(v int64) fixed.Qty { x, _ := fixed.QtyFromInt(v); return x }
+	var sRecs []StreamRecord
+	for i, d := range dates {
+		px := int64(70_000 + i*500)
+		prev := int64(70_000 + max(0, i-1)*500)
+		av := timeline.NewAvailableTs(d.KSTMarketCloseMicros())
+		sRecs = append(sRecs, StreamRecord{
+			Kind: "bar", Date: d, EventTs: timeline.NewEventTs(av.Micros()), AvailableTs: av, ReceivedTs: timeline.NewReceivedTs(av.Micros()),
+			Symbol: "005930", Market: "KRX_KOSPI",
+			Bar: &StreamBar{RawOpen: p(prev), RawHigh: p(px + 500), RawLow: p(prev - 500), RawClose: p(px), PrevClose: p(prev), Volume: q(100_000), VerifiedRaw: true},
+		})
+	}
+	for _, sr := range recs {
+		ev := sr.Date.KSTDayStartMicros()
+		sRecs = append(sRecs, StreamRecord{
+			Kind: "series", Date: sr.Date, EventTs: timeline.NewEventTs(ev), AvailableTs: sr.AvailableTs, ReceivedTs: timeline.NewReceivedTs(sr.AvailableTs.Micros()),
+			Symbol: sr.Symbol, Series: &StreamSeries{Series: sr.Series, Unit: sr.Unit, Value: sr.Value, ScaleExp: sr.ScaleExp, RevisionID: sr.RevisionID},
+		})
+	}
+	outPath := filepath.Join(t.TempDir(), "w6.jsonl")
+	if err := WriteStreamJSONL(outPath, sRecs); err != nil {
+		t.Fatal(err)
+	}
+	stream, _, err := LoadStreamJSONL(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factory, err := resolveStrategyFactory("flow_smart_money")
+	if err != nil {
+		t.Fatal(err)
+	}
+	initCash, _ := fixed.CashFromInt(50_000_000)
+	v, err := court.Judge(court.TrialRequest{
+		HypothesisID: "wave6_flow_smart_money", PreregSHA256: "sha_w6", CumulativeTrialsM: 1,
+		Stream: stream, StrategyFactory: factory,
+		Config: engine.RunConfig{Mode: execution.ModeBacktest, InitialCash: initCash, Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1, HoldoutStart: timeline.MakeDate(2027, time.January, 1)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.Propositions[0].Passed || !v.Propositions[1].Passed {
+		t.Fatalf("flow_smart_money failed P1/P2:\n%s", court.FormatVerdict(v))
 	}
 }

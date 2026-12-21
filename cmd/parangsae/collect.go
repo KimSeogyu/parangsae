@@ -21,6 +21,7 @@ import (
 	"parangsae/internal/forward"
 	"parangsae/internal/ingest/fchart"
 	"parangsae/internal/ingest/opendart"
+	"parangsae/internal/ingest/series"
 	"parangsae/internal/instrument"
 	"parangsae/internal/pit"
 	"parangsae/internal/secrets"
@@ -356,6 +357,7 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 	fetchDocs := fs.Bool("fetch-docs", false, "fetch and cache OpenDART document ZIPs")
 	corpActions := fs.Bool("corp-actions", false, "fetch OpenDART corporate action tables")
 	krxRawDir := fs.String("krx-raw-dir", "", "directory containing archival KRX daily raw CSV files (<symbol>.csv)")
+	seriesCSVPath := fs.String("series-csv", "", "optional CSV path of canonical FactSeries records (date,series,symbol,unit,value,available_ts,revision_id)")
 	marketMapPath := fs.String("market-map", "", "optional JSON path mapping symbol -> KRX_KOSPI/KRX_KOSDAQ")
 	streamOut := fs.String("stream-out", "", "optional output path for canonical .jsonl fact stream")
 	allowMissingDelisted := fs.Bool("allow-missing-delisted", false, "allow writing stream when an event symbol lacks verified raw bars")
@@ -404,6 +406,28 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 		return collectExitError{code: 2, err: err}
 	}
 
+	if strings.TrimSpace(*seriesCSVPath) != "" && strings.TrimSpace(*streamOut) == "" {
+		err := fmt.Errorf("--series-csv requires --stream-out")
+		logger.Error("invalid --series-csv usage", "err", err)
+		return collectExitError{code: 2, err: err}
+	}
+	var importedSeries []pit.SeriesRecord
+	if strings.TrimSpace(*seriesCSVPath) != "" {
+		importedSeries, err = series.LoadCSVFile(*seriesCSVPath)
+		if err != nil {
+			logger.Error("load --series-csv failed", "path", *seriesCSVPath, "err", err)
+			return collectExitError{code: 2, err: err}
+		}
+		if !*allowHoldout {
+			for _, sr := range importedSeries {
+				if sr.Date.After(holdoutCutoff) {
+					err := fmt.Errorf("refusing holdout series row without --allow-holdout: %s %s", sr.Series, sr.Date.ISO())
+					logger.Error("holdout series rejected", "err", err)
+					return collectExitError{code: 2, err: err}
+				}
+			}
+		}
+	}
 	explicitSyms, explicitMkts, err := parseExplicitSymbolsFlag(*symbolsCSV)
 	if err != nil {
 		logger.Error("invalid --symbols", "err", err)
@@ -978,6 +1002,25 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 				ReportName: ld.Item.ReportNm,
 				PlainText:  ld.PlainText,
 				TimeSource: ld.TimeSource,
+			},
+		})
+	}
+
+	for _, sr := range importedSeries {
+		evUs := sr.Date.KSTDayStartMicros()
+		allRecords = append(allRecords, StreamRecord{
+			Kind:        "series",
+			Date:        sr.Date,
+			EventTs:     timeline.NewEventTs(evUs),
+			AvailableTs: sr.AvailableTs,
+			ReceivedTs:  timeline.NewReceivedTs(sr.AvailableTs.Micros()),
+			Symbol:      sr.Symbol,
+			Series: &StreamSeries{
+				Series:     sr.Series,
+				Unit:       sr.Unit,
+				Value:      sr.Value,
+				ScaleExp:   sr.ScaleExp,
+				RevisionID: sr.RevisionID,
 			},
 		})
 	}

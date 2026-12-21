@@ -46,6 +46,8 @@ func resolveStrategyFactory(name string) (func() engine.Strategy, error) {
 		return func() engine.Strategy { return &dividendCarryStrat{minYieldBps: 400, entryLeadDays: 10} }, nil
 	case "cb_refix":
 		return func() engine.Strategy { return &cbRefixStrat{holdDays: 20} }, nil
+	case "flow_smart_money":
+		return func() engine.Strategy { return &flowSmartMoneyStrat{streakDays: 3, exitSellDays: 2, holdDays: 10} }, nil
 	default:
 		return nil, fmt.Errorf("unknown strategy %q", name)
 	}
@@ -876,4 +878,113 @@ func (s *cbRefixStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderR
 		})
 	}
 	return orders, nil
+}
+
+type flowSmartMoneyStrat struct {
+	streakDays   int
+	exitSellDays int
+	holdDays     int
+	hist         *barHistory
+	exitBySym    map[string]timeline.Date
+}
+
+func (s *flowSmartMoneyStrat) Name() string { return "kr_flow_smart_money_v1" }
+
+func (s *flowSmartMoneyStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+	if s.hist == nil {
+		s.hist = newBarHistory(4)
+		s.exitBySym = make(map[string]timeline.Date)
+	}
+	s.hist.ingest(ctx, false)
+	today := ctx.Date()
+	var orders []execution.OrderRequest
+	for _, sym := range ctx.HeldSymbols() {
+		if ctx.HasPendingOrder(sym) {
+			continue
+		}
+		ex, hasEx := s.exitBySym[sym]
+		sellStreak := matchedFlowSignStreak(ctx, sym, s.exitSellDays, -1)
+		if (hasEx && !today.Before(ex)) || sellStreak {
+			qty := ctx.PositionQty(sym)
+			bar, hasBar := ctx.LatestBar(sym)
+			if qty.IsZero() || !hasBar || !bar.VerifiedRaw {
+				continue
+			}
+			orders = append(orders, execution.OrderRequest{
+				ClientOrderID: fmt.Sprintf("flow-exit:%s:%d", sym, ctx.DecisionTime().Micros()),
+				Symbol:        sym,
+				Market:        resolveBarMarket(bar),
+				Side:          ledger.SideSell,
+				Type:          execution.OrderMarket,
+				Qty:           qty,
+				Date:          today,
+				ReduceOnly:    true,
+			})
+			delete(s.exitBySym, sym)
+		}
+	}
+	remCash := ctx.Cash().Ticks()
+	for _, sym := range s.hist.symbols() {
+		if !ctx.PositionQty(sym).IsZero() || ctx.HasPendingOrder(sym) {
+			continue
+		}
+		if !matchedFlowSignStreak(ctx, sym, s.streakDays, 1) {
+			continue
+		}
+		bar, hasBar := ctx.LatestBar(sym)
+		if !hasBar || !bar.VerifiedRaw || bar.RawClose.Ticks() <= 0 {
+			continue
+		}
+		qty, reserved, ok := sizeFiveSlotEntry(remCash, bar.RawClose)
+		if !ok {
+			continue
+		}
+		remCash -= reserved
+		s.exitBySym[sym] = instrument.AddKRXTradingDays(today, s.holdDays)
+		orders = append(orders, execution.OrderRequest{
+			ClientOrderID: fmt.Sprintf("flow-buy:%s:%d", sym, ctx.DecisionTime().Micros()),
+			Symbol:        sym,
+			Market:        resolveBarMarket(bar),
+			Side:          ledger.SideBuy,
+			Type:          execution.OrderMarket,
+			Qty:           qty,
+			ExpectedPrice: bar.RawClose,
+			Date:          today,
+		})
+	}
+	return orders, nil
+}
+
+func matchedFlowSignStreak(ctx *engine.CausalContext, sym string, needDays int, sign int) bool {
+	if needDays <= 0 {
+		return false
+	}
+	fHist := ctx.SeriesHistory("FLOW_FOREIGN_NET_KRW", sym)
+	pHist := ctx.SeriesHistory("FLOW_PENSION_NET_KRW", sym)
+	if len(fHist) < needDays || len(pHist) < needDays {
+		return false
+	}
+	fTail := fHist[len(fHist)-needDays:]
+	pTail := pHist[len(pHist)-needDays:]
+	for i := 0; i < needDays; i++ {
+		if fTail[i].Unit != pit.UnitKRW || pTail[i].Unit != pit.UnitKRW {
+			return false
+		}
+		if fTail[i].Date != pTail[i].Date {
+			return false
+		}
+		if i > 0 && !fTail[i].Date.After(fTail[i-1].Date) {
+			return false
+		}
+		if sign > 0 {
+			if fTail[i].Value <= 0 || pTail[i].Value <= 0 {
+				return false
+			}
+		} else {
+			if fTail[i].Value >= 0 || pTail[i].Value >= 0 {
+				return false
+			}
+		}
+	}
+	return true
 }

@@ -390,7 +390,7 @@ func (s *rightsExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution
 func runCourt(args []string) int {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	fs := flag.NewFlagSet("court", flag.ContinueOnError)
-	strategyName := fs.String("strategy", "tender", "strategy: tender | rights | etf_cta | etf_risk_parity | regime_switch | residual_mom | buyback_cliff | dividend_carry | cb_refix")
+	strategyName := fs.String("strategy", "tender", "strategy: tender | rights | etf_cta | etf_risk_parity | regime_switch | residual_mom | buyback_cliff | dividend_carry | cb_refix | flow_smart_money")
 	marketName := fs.String("market", "KRX_KOSPI", "default cost market: KRX_KOSPI | KRX_KOSDAQ | KRX_ETF | US")
 	maxPartBps := fs.Int64("max-participation-bps", 0, "optional per-bar volume participation cap in bps [0..10000]")
 	hypothesisID := fs.String("hypothesis", "", "unique hypothesis id")
