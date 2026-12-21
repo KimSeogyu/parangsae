@@ -46,4 +46,13 @@ func TestParseDecimalMetricAndCSV(t *testing.T) {
 	if recs[0].Date != badDate {
 		t.Fatalf("unexpected parsed date: %+v", recs[0].Date)
 	}
+	if _, err := ParseCSV(strings.NewReader("date,series,symbol,unit,value,available_ts\n2026-01-02,USD\x00KRW,,INDEX,1,2026-01-02T15:30:00+09:00\n")); err == nil {
+		t.Fatalf("expected NUL byte rejection")
+	}
+	if _, err := ParseCSV(strings.NewReader("date,series,symbol,unit,value,available_ts\n2026-01-02,FLOW_FOREIGN_NET_KRW,,KRW,100,2026-01-02T18:00:00+09:00\n")); err == nil {
+		t.Fatalf("expected empty symbol rejection for FLOW_ series")
+	}
+	if _, err := ParseCSV(strings.NewReader("date,series,symbol,unit,value,available_ts\n2026-01-02,USDKRW,,INDEX,1450,2026-01-01T14:59:59Z\n")); err == nil {
+		t.Fatalf("expected TZ-normalized instant before KST date rejected")
+	}
 }

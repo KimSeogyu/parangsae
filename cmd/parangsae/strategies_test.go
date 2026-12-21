@@ -14,6 +14,7 @@ import (
 	"parangsae/internal/fixed"
 	"parangsae/internal/ingest/series"
 	"parangsae/internal/instrument"
+	"parangsae/internal/ledger"
 	"parangsae/internal/pit"
 	"parangsae/internal/timeline"
 )
@@ -425,4 +426,138 @@ func TestWave9LongShortPairCourtP1P2(t *testing.T) {
 	if !hasShortFill {
 		t.Fatalf("expected short leg fill with LocateID=NSDS-PAIR, got %+v", res.Fills)
 	}
+}
+
+func TestWave10SpecialCAJSONLAndAllocatorCourtP1P2(t *testing.T) {
+	p := func(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
+	q := func(v int64) fixed.Qty { x, _ := fixed.QtyFromInt(v); return x }
+	d0 := timeline.MakeDate(2026, time.May, 4)
+	d1 := timeline.MakeDate(2026, time.May, 5)
+	d2 := timeline.MakeDate(2026, time.May, 6)
+	d3 := timeline.MakeDate(2026, time.May, 7)
+	d4 := timeline.MakeDate(2026, time.May, 8)
+	d5 := timeline.MakeDate(2026, time.May, 11)
+
+	sRecs := []StreamRecord{
+		{
+			Kind: "bar", Date: d0, Symbol: "005930", Market: "KRX_KOSPI",
+			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+		},
+		{
+			Kind: "bar", Date: d1, Symbol: "005930", Market: "KRX_KOSPI",
+			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+		},
+		{
+			Kind: "corp_action", Date: d2, Symbol: "005930", Market: "KRX_KOSPI",
+			CorpAction: &StreamCorpAction{ActionKind: "SPIN_OFF", Num: 1, Den: 2, EntitlementSymbol: "00593S"},
+		},
+		{
+			Kind: "corp_action", Date: d3, Symbol: "005930", Market: "KRX_KOSPI",
+			CorpAction: &StreamCorpAction{ActionKind: "TENDER_PRO_RATA", Num: 1, Den: 2, CashPerShare: p(60_000), TaxBps: fixed.NewBps(35)},
+		},
+		{
+			Kind: "corp_action", Date: d4, Symbol: "005930", Market: "KRX_KOSPI",
+			CorpAction: &StreamCorpAction{ActionKind: "APPRAISAL_LOCK", Num: 1, Den: 1},
+		},
+		{
+			Kind: "corp_action", Date: d5, Symbol: "005930", Market: "KRX_KOSPI",
+			CorpAction: &StreamCorpAction{ActionKind: "APPRAISAL_SETTLE", CashPerShare: p(58_000), TaxBps: fixed.NewBps(35)},
+		},
+		{
+			Kind: "bar", Date: d2, Symbol: "005930", Market: "KRX_KOSPI",
+			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+		},
+		{
+			Kind: "bar", Date: d2, Symbol: "00593S", Market: "KRX_KOSPI",
+			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+		},
+		{
+			Kind: "bar", Date: d3, Symbol: "005930", Market: "KRX_KOSPI",
+			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+		},
+		{
+			Kind: "bar", Date: d3, Symbol: "00593S", Market: "KRX_KOSPI",
+			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+		},
+		{
+			Kind: "bar", Date: d4, Symbol: "005930", Market: "KRX_KOSPI",
+			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+		},
+		{
+			Kind: "bar", Date: d4, Symbol: "00593S", Market: "KRX_KOSPI",
+			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+		},
+		{
+			Kind: "bar", Date: d5, Symbol: "005930", Market: "KRX_KOSPI",
+			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+		},
+		{
+			Kind: "bar", Date: d5, Symbol: "00593S", Market: "KRX_KOSPI",
+			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+		},
+	}
+	for i := range sRecs {
+		sRecs[i] = fillCanonicalStreamTimestamps(sRecs[i])
+	}
+	outPath := filepath.Join(t.TempDir(), "w10.jsonl")
+	if err := WriteStreamJSONL(outPath, sRecs); err != nil {
+		t.Fatal(err)
+	}
+	stream, _, err := LoadStreamJSONL(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factory, err := engine.AllocatorFactory(engine.AllocatorConfig{
+		Name:           "w10_alloc",
+		MaxDrawdownBps: fixed.NewBps(2000),
+		Sleeves: []engine.SleeveSpec{
+			{
+				Name:      "entry",
+				WeightBps: fixed.NewBps(5000),
+				Factory: func() engine.Strategy {
+					return &w10BuyOnceStrat{sym: "005930", qty: q(10), date: d0}
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initCash, _ := fixed.CashFromInt(10_000_000)
+	v, err := court.Judge(court.TrialRequest{
+		HypothesisID: "wave10_special_ca_alloc", PreregSHA256: "sha_w10", CumulativeTrialsM: 1,
+		Stream: stream, StrategyFactory: factory,
+		Config: engine.RunConfig{
+			Mode:          execution.ModeBacktest,
+			InitialCash:   initCash,
+			Costs:         instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
+			FillDelayBars: 1,
+			HoldoutStart:  timeline.MakeDate(2027, time.January, 1),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.Propositions[0].Passed || !v.Propositions[1].Passed {
+		t.Fatalf("wave10 allocator+special_ca failed P1/P2:\n%s", court.FormatVerdict(v))
+	}
+}
+
+type w10BuyOnceStrat struct {
+	sym  string
+	qty  fixed.Qty
+	date timeline.Date
+	done bool
+}
+
+func (s *w10BuyOnceStrat) Name() string { return "w10_buy_once" }
+func (s *w10BuyOnceStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+	if s.done || ctx.Date() != s.date {
+		return nil, nil
+	}
+	s.done = true
+	return []execution.OrderRequest{{
+		ClientOrderID: "b1", Symbol: s.sym, Market: instrument.MarketKRXKOSPI,
+		Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: s.qty, Date: s.date,
+	}}, nil
 }

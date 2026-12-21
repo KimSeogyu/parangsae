@@ -213,7 +213,8 @@ func (l *Ledger) AccrueShortBorrowFees(marks map[string]fixed.Price, days int64)
 		}
 		mark, ok := marks[sym]
 		if !ok || mark.IsZero() {
-			continue
+			l.restoreFrom(snap)
+			return ErrConservationDrift
 		}
 		for _, lot := range sp.Lots {
 			if lot.BorrowFeeBps.Int64() <= 0 {
@@ -294,22 +295,25 @@ func (l *Ledger) ShortCollateralRequired(marks map[string]fixed.Price, collatera
 	return fixed.NewCash(req), nil
 }
 
-func (l *Ledger) ExpiredShortQty(symbol string, asOf timeline.Date) fixed.Qty {
+func (l *Ledger) ExpiredShortQty(symbol string, asOf timeline.Date) (fixed.Qty, error) {
 	sp := l.ShortPositions[symbol]
 	if sp == nil || sp.Qty.IsZero() {
-		return fixed.Qty{}
+		return fixed.Qty{}, nil
 	}
 	var expired int64
 	for _, lot := range sp.Lots {
 		if !lot.MaturityDate.IsZero() && !lot.MaturityDate.After(asOf) {
-			expired += lot.Qty.Ticks()
+			var err error
+			expired, err = fixed.CheckedAdd(expired, lot.Qty.Ticks())
+			if err != nil {
+				return fixed.Qty{}, err
+			}
 		}
 	}
-	q, err := fixed.NewQty(expired)
-	if err != nil {
-		return fixed.Qty{}
+	if expired == 0 {
+		return fixed.Qty{}, nil
 	}
-	return q
+	return fixed.NewQty(expired)
 }
 
 func (l *Ledger) applyShortCorpActionUnchecked(sp *ShortPosition, act CorpAction) error {
@@ -393,6 +397,9 @@ func (l *Ledger) applyShortCorpActionUnchecked(sp *ShortPosition, act CorpAction
 			delete(l.ShortPositions, act.Symbol)
 			return nil
 		}
+		if !wBig.IsInt64() {
+			return fixed.ErrOverflow
+		}
 		wholeQtyTicks, err := fixed.CheckedMul(wBig.Int64(), fixed.Scale)
 		if err != nil {
 			return err
@@ -404,6 +411,7 @@ func (l *Ledger) applyShortCorpActionUnchecked(sp *ShortPosition, act CorpAction
 		uKeep := new(big.Int).Sub(uTotal, rBig)
 		var cilBasis int64
 		var carryBasis int64
+		var keptBasisSum int64
 		var newLots []ShortLot
 		remKeep := new(big.Int).Set(uKeep)
 		cPrev := big.NewInt(0)
@@ -427,12 +435,8 @@ func (l *Ledger) applyShortCorpActionUnchecked(sp *ShortPosition, act CorpAction
 			lotTicks := new(big.Int).Sub(currTicks, prevTicks)
 			cPrev.Set(cCurr)
 			prevTicks.Set(currTicks)
-			if lotTicks.Sign() <= 0 {
-				cilBasis, err = fixed.CheckedAdd(cilBasis, lot.ProceedsBasisTicks)
-				if err != nil {
-					return err
-				}
-				continue
+			if !lotTicks.IsInt64() {
+				return fixed.ErrOverflow
 			}
 			keptBasis := lot.ProceedsBasisTicks
 			if take.Cmp(ui) < 0 {
@@ -443,17 +447,44 @@ func (l *Ledger) applyShortCorpActionUnchecked(sp *ShortPosition, act CorpAction
 					return err
 				}
 			}
+			if lotTicks.Sign() <= 0 {
+				carryBasis, err = fixed.CheckedAdd(carryBasis, keptBasis)
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			lotBasis, err := fixed.CheckedAdd(keptBasis, carryBasis)
+			if err != nil {
+				return err
+			}
+			carryBasis = 0
 			lq, err := fixed.NewQty(lotTicks.Int64())
 			if err != nil {
 				return err
 			}
-			carryBasis, err = fixed.CheckedAdd(carryBasis, keptBasis)
+			keptBasisSum, err = fixed.CheckedAdd(keptBasisSum, lotBasis)
 			if err != nil {
 				return err
 			}
 			lot.Qty = lq
-			lot.ProceedsBasisTicks = keptBasis
+			lot.ProceedsBasisTicks = lotBasis
 			newLots = append(newLots, lot)
+		}
+		if carryBasis > 0 {
+			if len(newLots) == 0 {
+				return ErrLotMismatch
+			}
+			last := &newLots[len(newLots)-1]
+			mergedBasis, err := fixed.CheckedAdd(last.ProceedsBasisTicks, carryBasis)
+			if err != nil {
+				return err
+			}
+			last.ProceedsBasisTicks = mergedBasis
+			keptBasisSum, err = fixed.CheckedAdd(keptBasisSum, carryBasis)
+			if err != nil {
+				return err
+			}
 		}
 		if cilCashTicks > 0 || cilBasis != 0 {
 			pnl, err := fixed.CheckedSub(cilBasis, cilCashTicks)
@@ -472,7 +503,7 @@ func (l *Ledger) applyShortCorpActionUnchecked(sp *ShortPosition, act CorpAction
 			l.RealizedPnL = fixed.NewCash(nextRealized)
 		}
 		sp.Qty = nextQty
-		sp.ProceedsBasisTicks = carryBasis
+		sp.ProceedsBasisTicks = keptBasisSum
 		sp.Lots = newLots
 		return nil
 

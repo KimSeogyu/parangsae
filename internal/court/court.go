@@ -297,6 +297,10 @@ func hashFactPayload(h hash.Hash, payload any) {
 		hashInt64(h, p.Den)
 		hashInt64(h, p.CashPerShare.Ticks())
 		hashStr(h, p.EntitlementSymbol)
+		if p.Market != 0 || p.TaxBps.Int64() != 0 {
+			hashInt64(h, int64(p.Market))
+			hashInt64(h, p.TaxBps.Int64())
+		}
 	case pit.DisclosureRecord:
 		hashStr(h, "disclosure_record")
 		hashStr(h, p.RceptNo)
@@ -1117,6 +1121,7 @@ func mutateFutureFact(f timeline.Fact) timeline.Fact {
 		}
 		p.Kind = ledger.CorpCashDividend
 		p.CashPerShare = divPx
+		p.TaxBps = fixed.NewBps(0)
 		p.Num = 1
 		p.Den = 1
 		p.EntitlementSymbol = ""

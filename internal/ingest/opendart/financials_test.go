@@ -2,11 +2,13 @@ package opendart
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"parangsae/internal/fixed"
 	"parangsae/internal/timeline"
 )
 
@@ -55,5 +57,16 @@ func TestFetchFinancialsAndDividendsPIT(t *testing.T) {
 	}
 	if _, err := ParseFinancialRows("005930", "CFS", nil, "bad", av); err == nil {
 		t.Fatalf("expected invalid rcept_no rejection")
+	}
+	if got, err := ParseFinancialRows("005930", "CFS", []FinancialRow{
+		{ReprtCode: "11011", BsnsYear: "2025", SjDiv: "CF", AccountID: "ifrs-full_PurchaseOfPropertyPlantAndEquipment", ThstrmAmount: "-9223372036854775808", Currency: "KRW", FsDiv: "CFS"},
+	}, "20260312000002", av); err != nil || len(got) != 0 {
+		t.Fatalf("expected MinInt64 CAPEX rejected/skipped without wrap, got recs=%+v err=%v", got, err)
+	}
+	if _, err := ParseFinancialRows("005930", "CFS", []FinancialRow{
+		{ReprtCode: "11011", BsnsYear: "2025", SjDiv: "CF", AccountID: "ifrs-full_CashFlowsFromUsedInOperatingActivities", ThstrmAmount: "-9000000000000000000", Currency: "KRW", FsDiv: "CFS"},
+		{ReprtCode: "11011", BsnsYear: "2025", SjDiv: "CF", AccountID: "ifrs-full_PurchaseOfPropertyPlantAndEquipment", ThstrmAmount: "9000000000000000000", Currency: "KRW", FsDiv: "CFS"},
+	}, "20260312000003", av); !errors.Is(err, fixed.ErrOverflow) {
+		t.Fatalf("expected ErrOverflow for FCF CheckedSub, got %v", err)
 	}
 }

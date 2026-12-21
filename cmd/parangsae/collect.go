@@ -420,8 +420,9 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 		}
 		if !*allowHoldout {
 			for _, sr := range importedSeries {
-				if sr.Date.After(holdoutCutoff) {
-					err := fmt.Errorf("refusing holdout series row without --allow-holdout: %s %s", sr.Series, sr.Date.ISO())
+				avDate := timeline.DateFromKSTMicros(sr.AvailableTs.Micros())
+				if sr.Date.After(holdoutCutoff) || avDate.After(holdoutCutoff) {
+					err := fmt.Errorf("refusing holdout series row without --allow-holdout: %s date=%s available=%s", sr.Series, sr.Date.ISO(), avDate.ISO())
 					logger.Error("holdout series rejected", "err", err)
 					return collectExitError{code: 2, err: err}
 				}
@@ -706,7 +707,9 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 			}
 			if len(bars) == 0 {
 				cached, cacheErr := readCachedKISDualBarsIfPresent(cachePath)
-				if cacheErr == nil && len(cached) > 0 {
+				if cacheErr != nil {
+					logger.Warn("read kis dual cache failed", "symbol", sym, "path", cachePath, "err", cacheErr)
+				} else if len(cached) > 0 {
 					kisBarsBySym[sym] = cached
 				}
 				logger.Info("kis dual returned 0 bars; preserving existing cache", "symbol", sym)
@@ -726,7 +729,10 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 	} else if wantStream {
 		for _, sym := range targetSyms {
 			cachePath := filepath.Join(*outDir, "kis_dual", sym+".json")
-			if cached, err := readCachedKISDualBarsIfPresent(cachePath); err == nil && len(cached) > 0 {
+			cached, cacheErr := readCachedKISDualBarsIfPresent(cachePath)
+			if cacheErr != nil {
+				logger.Warn("read kis dual cache failed", "symbol", sym, "path", cachePath, "err", cacheErr)
+			} else if len(cached) > 0 {
 				kisBarsBySym[sym] = cached
 			}
 		}
@@ -745,7 +751,9 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 			}
 			if len(bars) == 0 {
 				cached, cacheErr := readCachedBarsIfPresent(cachePath)
-				if cacheErr == nil && len(cached) > 0 {
+				if cacheErr != nil {
+					logger.Warn("read fchart cache failed", "symbol", sym, "path", cachePath, "err", cacheErr)
+				} else if len(cached) > 0 {
 					fchartBarsBySym[sym] = cached
 				}
 				logger.Info("fchart returned 0 bars; preserving existing cache", "symbol", sym)
@@ -765,7 +773,10 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 	} else if wantStream {
 		for _, sym := range targetSyms {
 			cachePath := filepath.Join(*outDir, "fchart", sym+".json")
-			if cached, err := readCachedBarsIfPresent(cachePath); err == nil && len(cached) > 0 {
+			cached, cacheErr := readCachedBarsIfPresent(cachePath)
+			if cacheErr != nil {
+				logger.Warn("read fchart cache failed", "symbol", sym, "path", cachePath, "err", cacheErr)
+			} else if len(cached) > 0 {
 				fchartBarsBySym[sym] = cached
 			}
 		}
@@ -896,12 +907,15 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 		if !delist.IsDelisted && windowNearLive && !candidateTLast.IsZero() && candidateTLast.Before(windowFinalTradingDay) && !hasAnyBarAfterDate(kisBars, krxBars, fcBars, candidateTLast) {
 			meta, hasMeta := kisMetaBySym[sym]
 			if !hasMeta && *useKIS {
-				if kc, err := getKISClient(); err == nil {
-					if fetched, mErr := kc.FetchSymbolMeta(ctx, sym); mErr == nil {
-						meta = fetched
-						kisMetaBySym[sym] = fetched
-						hasMeta = true
-					}
+				kc, err := getKISClient()
+				if err != nil {
+					logger.Warn("kis client init failed for delist check", "symbol", sym, "err", err)
+				} else if fetched, mErr := kc.FetchSymbolMeta(ctx, sym); mErr != nil {
+					logger.Warn("kis symbol meta fetch failed", "symbol", sym, "err", mErr)
+				} else {
+					meta = fetched
+					kisMetaBySym[sym] = fetched
+					hasMeta = true
 				}
 			}
 			if hasMeta && meta.IsDelisted {

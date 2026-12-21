@@ -96,6 +96,9 @@ func ParseCSV(r io.Reader) ([]pit.SeriesRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	if bytes.Contains(raw, []byte{0}) {
+		return nil, fmt.Errorf("series csv: NUL byte forbidden")
+	}
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	cr := csv.NewReader(bytes.NewReader(raw))
 	cr.FieldsPerRecord = -1
@@ -147,7 +150,7 @@ func ParseCSV(r io.Reader) ([]pit.SeriesRecord, error) {
 		}
 		seriesName := get(row, "series")
 		sym := get(row, "symbol")
-		if requiresKRXSymbol(seriesName) && sym != "" {
+		if requiresKRXSymbol(seriesName) {
 			if err := opendart.ValidateKRXSymbol(sym); err != nil {
 				return nil, fmt.Errorf("series csv line %d: %w", lineNo, err)
 			}

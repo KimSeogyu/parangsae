@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"parangsae/internal/fixed"
 	"parangsae/internal/pit"
 	"parangsae/internal/timeline"
 )
@@ -178,6 +180,9 @@ func ParseFinancialRows(symbol, fsDiv string, rows []FinancialRow, rceptNo strin
 		}
 		pk := periodKey{start: pStart, end: pEnd, code: strings.TrimSpace(row.ReprtCode)}
 		if base == "CAPEX" {
+			if val == math.MinInt64 {
+				return nil, fixed.ErrOverflow
+			}
 			if val < 0 {
 				val = -val
 			}
@@ -206,6 +211,10 @@ func ParseFinancialRows(symbol, fsDiv string, rows []FinancialRow, rceptNo strin
 	}
 	for pk, ocf := range ocfByPeriod {
 		if capex, hasCapex := capexByPeriod[pk]; hasCapex {
+			fcf, err := fixed.CheckedSub(ocf, capex)
+			if err != nil {
+				return nil, err
+			}
 			rec, err := pit.ValidateFundamentalRecord(pit.FundamentalRecord{
 				Symbol:      symbol,
 				Metric:      "FCF_" + fsDiv,
@@ -214,7 +223,7 @@ func ParseFinancialRows(symbol, fsDiv string, rows []FinancialRow, rceptNo strin
 				ReportCode:  pk.code,
 				FilingID:    rceptNo,
 				Unit:        pit.UnitKRW,
-				Value:       ocf - capex,
+				Value:       fcf,
 				ScaleExp:    0,
 				AvailableTs: availableTs,
 			})
