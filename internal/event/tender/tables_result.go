@@ -159,3 +159,14 @@ func extractWSResultQtys(afterLines []string, hdr string) multiColResult {
 		ok:       true,
 	}
 }
+
+func rankOfThree(target, other1, other2 int) int {
+	rank := 0
+	if target > other1 {
+		rank++
+	}
+	if target > other2 {
+		rank++
+	}
+	return rank
+}

@@ -25,13 +25,20 @@ func isShortCell(cell string, maxRunes int) bool {
 	return utf8.RuneCountInString(cell) <= maxRunes
 }
 
+func isClassHeaderCell(cell string) bool {
+	return containsAnySubstring(cell, []string{"류", "구"}) && reClassColHdr.MatchString(cell)
+}
+
 func isOfferPriceHeaderCell(cell string) bool {
+	if !strings.Contains(cell, "격") {
+		return false
+	}
 	loc := reOfferPriceAnchor.FindStringIndex(cell)
 	return loc != nil && !reOfferPriceSkipTail.MatchString(cell[loc[1]:])
 }
 
 func isTargetQtyHeaderCell(cell string) bool {
-	return reTargetQtyAnchor.MatchString(cell) && !strings.Contains(cell, "최소")
+	return strings.Contains(cell, "예") && reTargetQtyAnchor.MatchString(cell) && !strings.Contains(cell, "최소")
 }
 
 func (cols *verticalOfferCols) absorbHeaderCell(off int, cell string) bool {
@@ -91,7 +98,7 @@ func readVerticalOfferRow(window []string, wantPreferred bool) multiColOffer {
 func extractVerticalOfferTable(lines []string, wantPreferred bool) multiColOffer {
 	cells := nonEmptyTrimmedLines(lines)
 	for i := 0; i+4 < len(cells); i++ {
-		if !reClassColHdr.MatchString(cells[i]) || !isShortCell(cells[i], 20) {
+		if !isShortCell(cells[i], 20) || !isClassHeaderCell(cells[i]) {
 			continue
 		}
 		if out := readVerticalOfferRow(cells[i:], wantPreferred); out.hasPrice || out.hasQty {

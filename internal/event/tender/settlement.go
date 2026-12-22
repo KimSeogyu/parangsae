@@ -3,6 +3,7 @@ package tender
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 func containsAnySubstring(s string, subs []string) bool {
@@ -110,11 +111,15 @@ func hasUnnegatedShareDeliverySwap(win string) bool {
 }
 
 func tailRunes(s string, maxRunes int) string {
-	r := []rune(s)
-	if len(r) <= maxRunes {
-		return s
+	start := len(s)
+	for range maxRunes {
+		if start == 0 {
+			break
+		}
+		_, size := utf8.DecodeLastRuneInString(s[:start])
+		start -= size
 	}
-	return string(r[len(r)-maxRunes:])
+	return s[start:]
 }
 
 func sliceSettlementFieldWindow(tail string, maxRunes int) string {

@@ -145,65 +145,40 @@ func (sc *fwdScanner) stepOutsideParen(r rune, i int) bool {
 	return true
 }
 
+const fractionalCashContextRunes = 330
+
 func hasNonFractionalCashCue(s string, cues []string) bool {
-	runes := []rune(s)
 	for _, cue := range cues {
-		if hasNonFractionalSingleCue(runes, []rune(cue)) {
+		if hasNonFractionalCueWithin(s, cue, 0, len(s)) {
 			return true
 		}
 	}
 	return false
 }
 
-func hasNonFractionalSingleCue(runes, cueRunes []rune) bool {
-	if len(cueRunes) == 0 {
-		return false
-	}
-	for i := 0; i+len(cueRunes) <= len(runes); i++ {
-		if !runesEqual(runes[i:i+len(cueRunes)], cueRunes) {
-			continue
-		}
-		if isNegatedSwapCueAfter(string(runes[i+len(cueRunes):])) {
-			continue
-		}
-		if !isFractionalCashAt(runes, i, i+len(cueRunes)) {
+func hasNonFractionalCueWithin(s, cue string, from, to int) bool {
+	for at := strings.Index(s[from:to], cue); at >= 0; at = strings.Index(s[from:to], cue) {
+		start := from + at
+		end := start + len(cue)
+		if !isNegatedSwapCueAfter(s[end:]) && !isFractionalCashCue(s, start, end) {
 			return true
 		}
+		from = end
 	}
 	return false
 }
 
-func runesEqual(a, b []rune) bool {
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
+func isFractionalCashCue(s string, start, end int) bool {
+	before := []rune(tailRunes(s[:start], fractionalCashContextRunes))
+	cue := []rune(s[start:end])
+	context := append(append(before, cue...), []rune(sliceRunes(s[end:], fractionalCashContextRunes))...)
+	return isFractionalCashAt(context, len(before), len(before)+len(cue))
 }
 
 func hasAnchoredNonFractionalCash(cleaned string, anchorRe *regexp.Regexp, winRunes int) bool {
-	fullRunes := []rune(cleaned)
-	target := []rune("현금")
 	for _, loc := range anchorRe.FindAllStringIndex(cleaned, -1) {
-		prefixRunes := len([]rune(cleaned[:loc[1]]))
-		endLimit := min(prefixRunes+winRunes, len(fullRunes))
-		if hasNonFractionalInRange(fullRunes, target, prefixRunes, endLimit) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasNonFractionalInRange(fullRunes, target []rune, start, end int) bool {
-	for i := start; i+len(target) <= end; i++ {
-		if !runesEqual(fullRunes[i:i+len(target)], target) {
-			continue
-		}
-		if isNegatedSwapCueAfter(string(fullRunes[i+len(target):])) {
-			continue
-		}
-		if !isFractionalCashAt(fullRunes, i, i+len(target)) {
+		window := sliceRunes(cleaned[loc[1]:], winRunes)
+		if hasNonFractionalCueWithin(cleaned, "현금", loc[1], loc[1]+len(window)) {
 			return true
 		}
 	}

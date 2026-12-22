@@ -163,9 +163,10 @@ func parseOfferFields(meta tenderDocMeta, body string) OfferDoc {
 		Condition:   ConditionUnknown,
 	}
 	doc.IsCash, doc.IsShareSwap = detectSettlementMedium(body)
-	doc.IsPreferred = detectIsPreferred(meta.reportName, meta.stockCode, body)
+	tables := &offerTables{body: body}
+	doc.IsPreferred = detectIsPreferred(meta.reportName, meta.stockCode, tables)
 
-	tbl := extractMultiColOfferTable(body, doc.IsPreferred)
+	tbl := tables.forClass(doc.IsPreferred)
 	if tbl.hasPrice && !tbl.price.IsZero() {
 		doc.OfferPrice = tbl.price
 	} else {

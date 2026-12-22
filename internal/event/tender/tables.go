@@ -74,17 +74,6 @@ func wsOfferColumnRanks(hdr string, priceLoc, qtyLoc []int) [2]int {
 	return ranks
 }
 
-func rankOfThree(target, other1, other2 int) int {
-	rank := 0
-	if target > other1 {
-		rank++
-	}
-	if target > other2 {
-		rank++
-	}
-	return rank
-}
-
 func extractMultiColOfferTable(txt string, wantPreferred bool) multiColOffer {
 	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(txt, "\r\n", "\n"), "\r", "\n"), "\n")
 	if out := extractVerticalOfferTable(lines, wantPreferred); out.hasPrice || out.hasQty {
@@ -144,7 +133,7 @@ func findOfferPipeCols(hdrCells []string) (offerPipeCols, bool) {
 }
 
 func updateOfferPipeCol(cols *offerPipeCols, idx int, ct string) {
-	if cols.classCol < 0 && reClassColHdr.MatchString(ct) {
+	if cols.classCol < 0 && isClassHeaderCell(ct) {
 		cols.classCol = idx
 	}
 	if cols.priceCol < 0 && isOfferPriceHeaderCell(ct) {
@@ -157,7 +146,7 @@ func updateOfferPipeCol(cols *offerPipeCols, idx int, ct string) {
 
 func findAnyTargetQtyCol(hdrCells []string) int {
 	for idx, c := range hdrCells {
-		if reTargetQtyAnchor.MatchString(c) {
+		if strings.Contains(c, "예") && reTargetQtyAnchor.MatchString(c) {
 			return idx
 		}
 	}
@@ -250,6 +239,9 @@ func extractWSOfferTable(afterLines []string, hdr string, wantPreferred bool) mu
 }
 
 func wsOfferHeaderLocs(hdr string) ([]int, []int, bool) {
+	if !strings.Contains(hdr, "격") || !strings.Contains(hdr, "예") {
+		return nil, nil, false
+	}
 	lp := reOfferPriceAnchor.FindStringIndex(hdr)
 	lq := reTargetQtyAnchor.FindStringIndex(hdr)
 	if lp == nil || lq == nil || reOfferPriceSkipTail.MatchString(hdr[lp[1]:]) {

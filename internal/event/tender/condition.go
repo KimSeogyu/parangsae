@@ -2,6 +2,7 @@ package tender
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"parangsae/internal/fixed"
 )
@@ -63,8 +64,8 @@ func isStatutoryWithdrawalClause(clause string) bool {
 }
 
 func endsWithClauseTerminator(line string) bool {
-	runes := []rune(line)
-	switch runes[len(runes)-1] {
+	last, _ := utf8.DecodeLastRuneInString(line)
+	switch last {
 	case '.', '다', '함', '음', '임', ';', ':', '?', '!':
 		return true
 	}
@@ -73,7 +74,8 @@ func endsWithClauseTerminator(line string) bool {
 
 func joinWrappedClauseLines(txt string) string {
 	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(txt, "\r\n", "\n"), "\r", "\n"), "\n")
-	out := make([]string, 0, len(lines))
+	var out strings.Builder
+	out.Grow(len(txt))
 	continues := false
 	for _, ln := range lines {
 		t := strings.TrimSpace(ln)
@@ -81,14 +83,17 @@ func joinWrappedClauseLines(txt string) string {
 			continues = false
 			continue
 		}
-		if continues && !reWrapHeadingStart.MatchString(t) && !strings.Contains(t, "|") {
-			out[len(out)-1] += " " + t
-		} else {
-			out = append(out, t)
+		switch {
+		case out.Len() == 0:
+		case continues && !strings.Contains(t, "|") && !reWrapHeadingStart.MatchString(t):
+			out.WriteByte(' ')
+		default:
+			out.WriteByte('\n')
 		}
+		out.WriteString(t)
 		continues = !endsWithClauseTerminator(t) && !strings.Contains(t, "|")
 	}
-	return strings.Join(out, "\n")
+	return out.String()
 }
 
 func classifyCondition(txt string) ConditionKind {
@@ -123,6 +128,9 @@ func isCoOfferorSplitClause(c string) bool {
 }
 
 func isMinCancelClause(clause string) bool {
+	if !reMinThresholdCue.MatchString(clause) {
+		return false
+	}
 	c := reExcessNotBought.ReplaceAllString(reNegatedFailure.ReplaceAllString(clause, " "), " ")
 	if !reMinThresholdCue.MatchString(c) {
 		return false
