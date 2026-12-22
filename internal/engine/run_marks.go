@@ -18,8 +18,10 @@ func (rs *runState) snapshotOpenMarks() {
 	if (len(rs.queued) == 0 && len(rs.led.ShortPositions) == 0) || len(rs.stepBars) == 0 {
 		return
 	}
-	rs.preCloseMarks = make(map[string]fixed.Price, len(rs.res.Marks))
-	rs.openMarks = make(map[string]fixed.Price, len(rs.res.Marks)+len(rs.stepBars))
+	clear(rs.preCloseMarksBuf)
+	clear(rs.openMarksBuf)
+	rs.preCloseMarks = rs.preCloseMarksBuf
+	rs.openMarks = rs.openMarksBuf
 	for k, v := range rs.res.Marks {
 		rs.preCloseMarks[k] = v
 		rs.openMarks[k] = v
