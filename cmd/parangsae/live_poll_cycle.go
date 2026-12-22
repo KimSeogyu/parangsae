@@ -48,7 +48,9 @@ func (r *liveRunner) settlePendingCash(pc *pollCycle) error {
 	return nil
 }
 
-func (r *liveRunner) finishPollCycle(pc *pollCycle) error {
+var errLiveIntradayPollFailed = errors.New("live: intraday poll cycle failed")
+
+func (r *liveRunner) finishPollCycle(pc *pollCycle, failure error) error {
 	if pc.stateDirty {
 		if sErr := saveLiveSnapshot(r.ledgerStatePath, r.led, r.state); sErr != nil {
 			r.logger.Error("persist ledger snapshot failed", "err", sErr)
@@ -56,7 +58,7 @@ func (r *liveRunner) finishPollCycle(pc *pollCycle) error {
 		}
 	}
 	if pc.pollFailed {
-		return errors.New("live: intraday poll cycle failed")
+		return failure
 	}
 	return nil
 }
@@ -64,6 +66,9 @@ func (r *liveRunner) finishPollCycle(pc *pollCycle) error {
 func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 	pc := newPollCycle(pollCtx, now)
 	r.beginPollCycle(pc, now)
+	if r.adapter != nil {
+		return r.pollAdapter(pc, now)
+	}
 	if err := r.settlePendingCash(pc); err != nil {
 		return err
 	}
@@ -82,5 +87,5 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 	}
 	r.dispatchDueExits(pc)
 	r.dispatchEntryCandidates(pc, candidates)
-	return r.finishPollCycle(pc)
+	return r.finishPollCycle(pc, errLiveIntradayPollFailed)
 }

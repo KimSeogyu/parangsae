@@ -161,7 +161,7 @@ func decodeStrategyStateSnapshot(sSnap liveStrategyStateSnapshot) (*liveRuntimeS
 		return nil, err
 	}
 	st.exitEpoch = epochs
-	if err := decodeFilingBookState(st, sSnap); err != nil {
+	if err := decodeRestartState(st, sSnap); err != nil {
 		return nil, err
 	}
 	return st, nil

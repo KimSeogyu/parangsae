@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"parangsae/internal/broker/kis"
+	"parangsae/internal/engine"
 	"parangsae/internal/event"
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
@@ -19,9 +20,11 @@ import (
 )
 
 type liveStrategyConfig struct {
-	name        string
-	parser      event.Parser
-	detailTypes []string
+	name           string
+	parser         event.Parser
+	detailTypes    []string
+	adapterFactory func() engine.Strategy
+	universe       []liveUniverseMember
 }
 
 type validatedLiveConfig struct {
@@ -33,8 +36,29 @@ type validatedLiveConfig struct {
 
 func resolveLiveStrategyConfig(opt liveCLIOptions, logger *slog.Logger) (liveStrategyConfig, bool) {
 	stratName, parser, err := resolveLiveStrategy(opt.strategyFlag)
+	if err == nil {
+		return resolveDisclosureStrategyConfig(opt, logger, stratName, parser)
+	}
+	name, factory, adapterErr := resolveLiveAdapterStrategy(opt.strategyFlag)
+	if adapterErr != nil {
+		logger.Error("invalid --strategy", "strategy", opt.strategyFlag, "err", adapterErr)
+		return liveStrategyConfig{}, false
+	}
+	if opt.detailTySet {
+		logger.Error("--detail-ty applies only to disclosure strategies", "strategy", name)
+		return liveStrategyConfig{}, false
+	}
+	universe, err := parseLiveUniverse(opt.universe)
 	if err != nil {
-		logger.Error("invalid --strategy", "strategy", opt.strategyFlag, "err", err)
+		logger.Error("invalid --universe", "err", err)
+		return liveStrategyConfig{}, false
+	}
+	return liveStrategyConfig{name: name, adapterFactory: factory, universe: universe}, true
+}
+
+func resolveDisclosureStrategyConfig(opt liveCLIOptions, logger *slog.Logger, stratName string, parser event.Parser) (liveStrategyConfig, bool) {
+	if opt.universeSet {
+		logger.Error("--universe applies only to bar strategies", "strategy", stratName)
 		return liveStrategyConfig{}, false
 	}
 	detailTypes, ok := liveStrategyDetailTypes(stratName)
@@ -92,9 +116,9 @@ func validateLiveCLIOptions(opt liveCLIOptions, logger *slog.Logger) (validatedL
 	return validatedLiveConfig{mode: mode, cashTol: cashTol, flags: flags, strategy: strat}, true
 }
 
-func initLiveClients(opt liveCLIOptions, mode execution.Mode, logger *slog.Logger) (*kis.Client, *opendart.Client, bool) {
+func initLiveClients(opt liveCLIOptions, cfg validatedLiveConfig, logger *slog.Logger) (*kis.Client, *opendart.Client, bool) {
 	store := secrets.Load()
-	kisCfg, err := kis.LoadConfigFromStore(store, mode)
+	kisCfg, err := kis.LoadConfigFromStore(store, cfg.mode)
 	if err != nil {
 		logger.Error("load kis config failed", "err", err)
 		return nil, nil, false
@@ -106,6 +130,9 @@ func initLiveClients(opt liveCLIOptions, mode execution.Mode, logger *slog.Logge
 	if err != nil {
 		logger.Error("init kis client failed", "err", err)
 		return nil, nil, false
+	}
+	if cfg.strategy.adapterFactory != nil {
+		return brokerClient, nil, true
 	}
 	dartKey, err := opendart.LoadKeyFromStore(store)
 	if err != nil {

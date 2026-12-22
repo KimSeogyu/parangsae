@@ -105,6 +105,9 @@ type liveRunner struct {
 	logger          *slog.Logger
 	unknownRequery  map[string]time.Time
 	haltBlocked     map[string]uint64
+	adapter         *liveAdapterConfig
+	adapterSpent    map[string]bool
+	adapterFetch    *liveAdapterFetch
 }
 
 func (r *liveRunner) nextOrderSeq(nowUs int64) int64 {

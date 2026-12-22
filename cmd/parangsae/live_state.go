@@ -21,6 +21,7 @@ type liveRuntimeState struct {
 	appliedFills   map[string]liveAppliedFill
 	listWatermark  timeline.Date
 	filings        map[string]liveFiling
+	adapter        *liveAdapterState
 	lastOrderUs    int64
 }
 

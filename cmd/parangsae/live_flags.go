@@ -16,6 +16,8 @@ type liveCLIOptions struct {
 	maxOrderKRW         int64
 	maxDailyLossKRW     int64
 	strategyFlag        string
+	universe            string
+	universeSet         bool
 	provenReceipt       string
 	allowUnverified     bool
 	walPath             string
@@ -40,7 +42,8 @@ func parseLiveFlags(args []string) (liveCLIOptions, error) {
 	fs.BoolVar(&opt.confirmLive, "confirm-live", false, "explicit acknowledgement required for --mode=live")
 	fs.Int64Var(&opt.maxOrderKRW, "max-order-krw", 0, "hard per-order notional cap in KRW")
 	fs.Int64Var(&opt.maxDailyLossKRW, "max-daily-loss-krw", 0, "hard daily loss kill-switch in KRW")
-	fs.StringVar(&opt.strategyFlag, "strategy", "tender", "strategy: tender | rights; live tender judges the offer discount on the intraday KIS spot and rights enters during the ex-rights session, while court decides both on a session close and fills at the next open, so their live entries can differ from the court receipt by one session and price")
+	fs.StringVar(&opt.strategyFlag, "strategy", "tender", "strategy: tender | rights | etf_cta | etf_risk_parity | residual_mom (on hold: long_short_pair, nxt_post_disclosure, flow_smart_money); live tender judges the offer discount on the intraday KIS spot and rights enters during the ex-rights session, while court decides both on a session close and fills at the next open, so their live entries can differ from the court receipt by one session and price")
+	fs.StringVar(&opt.universe, "universe", "", "bar strategies only: comma-separated SYMBOL:MARKET list traded by the strategy, e.g. 069500:KRX_ETF,114800:KRX_ETF")
 	fs.StringVar(&opt.provenReceipt, "proven-receipt", "", "path to PROVEN_VALID court verdict JSON")
 	fs.BoolVar(&opt.allowUnverified, "allow-unverified", false, "explicitly override verified receipt requirement")
 	fs.StringVar(&opt.walPath, "wal", "./data/live/orders.wal.jsonl", "idempotent write-ahead log path")
@@ -59,8 +62,11 @@ func parseLiveFlags(args []string) (liveCLIOptions, error) {
 		return liveCLIOptions{}, err
 	}
 	fs.Visit(func(fl *flag.Flag) {
-		if fl.Name == "detail-ty" {
+		switch fl.Name {
+		case "detail-ty":
 			opt.detailTySet = true
+		case "universe":
+			opt.universeSet = true
 		}
 	})
 	return opt, nil

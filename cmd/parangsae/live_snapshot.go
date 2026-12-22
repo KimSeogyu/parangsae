@@ -49,6 +49,7 @@ type liveStrategyStateSnapshot struct {
 	ExitEpoch         map[string]int                `json:"exit_epoch,omitempty"`
 	ListWatermark     string                        `json:"list_watermark,omitempty"`
 	Filings           map[string]liveFilingSnapshot `json:"filings,omitempty"`
+	Adapter           *liveAdapterSnapshot          `json:"adapter,omitempty"`
 }
 
 type liveLedgerSnapshot struct {
@@ -188,6 +189,10 @@ func encodeStrategyStateSnapshot(st *liveRuntimeState) (liveStrategyStateSnapsho
 	if err != nil {
 		return liveStrategyStateSnapshot{}, err
 	}
+	adapterSnap, err := encodeLiveAdapterState(st.adapter)
+	if err != nil {
+		return liveStrategyStateSnapshot{}, err
+	}
 	return liveStrategyStateSnapshot{
 		Strategy:          st.strategy,
 		CurrentKSTDay:     st.currentKSTDay,
@@ -203,6 +208,7 @@ func encodeStrategyStateSnapshot(st *liveRuntimeState) (liveStrategyStateSnapsho
 		ExitEpoch:         copyPositiveInts(st.exitEpoch),
 		ListWatermark:     encodeListWatermark(st.listWatermark),
 		Filings:           encodeFilings(st.filings),
+		Adapter:           adapterSnap,
 	}, nil
 }
 

@@ -118,7 +118,7 @@ func decodeAppliedFills(src map[string]liveAppliedFillSnapshot) (map[string]live
 	return out, nil
 }
 
-func decodeFilingBookState(st *liveRuntimeState, sSnap liveStrategyStateSnapshot) error {
+func decodeRestartState(st *liveRuntimeState, sSnap liveStrategyStateSnapshot) error {
 	var err error
 	if st.listWatermark, err = decodeListWatermark(sSnap.ListWatermark); err != nil {
 		return err
@@ -126,6 +126,9 @@ func decodeFilingBookState(st *liveRuntimeState, sSnap liveStrategyStateSnapshot
 	if st.filings, err = decodeFilings(sSnap.Filings); err != nil {
 		return err
 	}
-	st.strategy, err = decodeStrategyBinding(sSnap.Strategy)
+	if st.strategy, err = decodeStrategyBinding(sSnap.Strategy); err != nil {
+		return err
+	}
+	st.adapter, err = decodeLiveAdapterState(sSnap.Adapter)
 	return err
 }

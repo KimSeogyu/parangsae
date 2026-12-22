@@ -49,15 +49,21 @@ func preflightBootstrapCheck(opt liveCLIOptions, logger *slog.Logger) int {
 	return 0
 }
 
-func liveStateBindingError(stratName string, st *liveRuntimeState) error {
+func liveStateBindingError(stratName string, isAdapter bool, st *liveRuntimeState) error {
 	if st.strategy != "" && st.strategy != stratName {
 		return fmt.Errorf("--ledger-state belongs to live strategy %s; run that strategy or give %s its own --ledger-state and --wal", st.strategy, stratName)
+	}
+	if st.adapter != nil && (!isAdapter || st.adapter.strategy != stratName) {
+		return fmt.Errorf("--ledger-state belongs to live strategy %s; run that strategy or give %s its own --ledger-state and --wal", st.adapter.strategy, stratName)
+	}
+	if isAdapter && (len(st.targetExit) > 0 || len(st.pendingRcept) > 0 || len(st.filings) > 0 || len(st.activeOffers) > 0) {
+		return fmt.Errorf("--ledger-state holds disclosure-strategy state; bar strategy %s needs its own --ledger-state and --wal", stratName)
 	}
 	return nil
 }
 
 func (s *liveSession) initExecutor() bool {
-	brokerClient, dartClient, ok := initLiveClients(s.opt, s.cfg.mode, s.logger)
+	brokerClient, dartClient, ok := initLiveClients(s.opt, s.cfg, s.logger)
 	if !ok {
 		return false
 	}
@@ -142,7 +148,7 @@ func (s *liveSession) bootstrapLedgerState(ctx context.Context) (loadedLiveLedge
 
 func (s *liveSession) bindStrategy(loaded loadedLiveLedger) int {
 	name := s.cfg.strategy.name
-	if err := liveStateBindingError(name, loaded.state); err != nil {
+	if err := liveStateBindingError(name, s.cfg.strategy.adapterFactory != nil, loaded.state); err != nil {
 		s.logger.Error("--ledger-state does not match --strategy", "strategy", name, "err", err)
 		return 2
 	}
@@ -159,11 +165,16 @@ func (s *liveSession) bindStrategy(loaded loadedLiveLedger) int {
 }
 
 func (s *liveSession) newRunner(loaded loadedLiveLedger) *liveRunner {
-	return &liveRunner{
-		guard: s.guard, wal: s.wal, dart: s.dart, quotes: s.broker, parser: s.cfg.strategy.parser,
-		strategyName: s.cfg.strategy.name, maxOrderKRW: s.cfg.flags.MaxOrderKRW, detailTypes: s.cfg.strategy.detailTypes,
+	strat := s.cfg.strategy
+	runner := &liveRunner{
+		guard: s.guard, wal: s.wal, dart: s.dart, quotes: s.broker, parser: strat.parser,
+		strategyName: strat.name, maxOrderKRW: s.cfg.flags.MaxOrderKRW, detailTypes: strat.detailTypes,
 		cacheDir: s.opt.cacheDir, ledgerStatePath: s.opt.ledgerStatePath, led: loaded.led, state: loaded.state, logger: s.logger,
 	}
+	if strat.adapterFactory != nil {
+		runner.adapter = &liveAdapterConfig{factory: strat.adapterFactory, universe: strat.universe, bars: s.broker}
+	}
+	return runner
 }
 
 func (s *liveSession) catchUpExistingState(ctx context.Context, runner *liveRunner) int {
