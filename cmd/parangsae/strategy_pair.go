@@ -107,9 +107,6 @@ func (s *longShortPairStrat) tryPairLeg(ctx *engine.CausalContext, sym string, r
 }
 
 func (s *longShortPairStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	if err := refuseEventSelectedUniverse(ctx); err != nil {
-		return nil, err
-	}
 	if s.hist == nil {
 		s.hist = newBarHistory(s.lookback + 2)
 		s.exitDate = make(map[string]timeline.Date)
