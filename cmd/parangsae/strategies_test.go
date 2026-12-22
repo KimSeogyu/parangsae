@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"parangsae/internal/broker/kis"
 	"parangsae/internal/court"
 	"parangsae/internal/engine"
 	"parangsae/internal/event"
@@ -560,4 +561,43 @@ func (s *w10BuyOnceStrat) OnDecision(ctx *engine.CausalContext) ([]execution.Ord
 		ClientOrderID: "b1", Symbol: s.sym, Market: instrument.MarketKRXKOSPI,
 		Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: s.qty, Date: s.date,
 	}}, nil
+}
+
+func TestCollectAndReconcileAcceptMarketKRXETF(t *testing.T) {
+	for _, raw := range []string{"KRX_ETF", "ETF", "etf"} {
+		mkt, err := parseCollectKRXMarket(raw)
+		if err != nil || mkt != instrument.MarketKRXETF {
+			t.Fatalf("parseCollectKRXMarket(%q) = (%v, %v), want MarketKRXETF", raw, mkt, err)
+		}
+	}
+	dt := timeline.MakeDate(2024, time.December, 27)
+	pxOpen, _ := fixed.PriceFromInt(35000)
+	pxHigh, _ := fixed.PriceFromInt(35200)
+	pxLow, _ := fixed.PriceFromInt(34900)
+	pxClose, _ := fixed.PriceFromInt(35100)
+	vol, _ := fixed.QtyFromInt(120000)
+	bars, _, err := ReconcileSymbolTimeline(reconcileRequest{
+		symbol:   "069500",
+		market:   instrument.MarketKRXETF,
+		fromDate: dt,
+		toDate:   dt,
+		kisDualBars: []kis.DualDailyBar{{
+			Bar: pit.MarketBar{
+				Date:        dt,
+				Symbol:      "069500",
+				Market:      instrument.MarketKRXETF,
+				RawOpen:     pxOpen,
+				RawHigh:     pxHigh,
+				RawLow:      pxLow,
+				RawClose:    pxClose,
+				Volume:      vol,
+				VerifiedRaw: true,
+			},
+			AdjClose: pxClose,
+		}},
+		dartActionsOK: true,
+	})
+	if err != nil || len(bars) != 1 || bars[0].Market != instrument.MarketKRXETF || !bars[0].VerifiedRaw {
+		t.Fatalf("expected reconciled verified MarketKRXETF bar, got len=%d err=%v bars=%+v", len(bars), err, bars)
+	}
 }

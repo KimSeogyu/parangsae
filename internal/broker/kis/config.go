@@ -217,6 +217,18 @@ func CredentialStatus(store *secrets.Store, mode execution.Mode) []secrets.Field
 	return store.Inspect(reqs)
 }
 
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func LoadConfigFromStore(store *secrets.Store, mode execution.Mode) (Config, error) {
 	reqs, prodNames, urlNames := requirementsForMode(mode)
 	resolved, resolveErr := store.Resolve(reqs)
@@ -235,6 +247,12 @@ func LoadConfigFromStore(store *secrets.Store, mode execution.Mode) (Config, err
 		cfg.AccountNo = strings.TrimSpace(parts[0])
 		if cfg.ProdCode == "" && len(parts) == 2 {
 			cfg.ProdCode = strings.TrimSpace(parts[1])
+		}
+	} else if len(cfg.AccountNo) == 10 && isASCIIDigits(cfg.AccountNo) {
+		rawAcct := cfg.AccountNo
+		cfg.AccountNo = rawAcct[:8]
+		if cfg.ProdCode == "" {
+			cfg.ProdCode = rawAcct[8:]
 		}
 	}
 	if cfg.ProdCode == "" {

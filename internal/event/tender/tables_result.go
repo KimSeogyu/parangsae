@@ -23,7 +23,7 @@ func extractMultiColResultQtys(txt string, wantPreferred bool) multiColResult {
 			return out
 		}
 	}
-	return multiColResult{}
+	return extractVerticalResultQtys(lines)
 }
 
 func extractPipeResultQtys(afterLines []string, hdr string, wantPreferred bool) multiColResult {

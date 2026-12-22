@@ -126,3 +126,39 @@ func TestParseFChartOutOfOrderRowsNeverLeakPostMaxDateCloseIntoPrevClose(t *test
 		t.Fatalf("second bar PrevClose got %d", bars[1].PrevClose.Ticks())
 	}
 }
+
+func TestParseFChartNormalizesWildAdjustedRoundingDriftAndSkipsPostMaxDateBounds(t *testing.T) {
+	xml := `<chartdata symbol="003410">` +
+		`<item data="20120614|880|1016|876|1019|326502"/>` +
+		`<item data="20151203|15350|15449|14950|15450|23290"/>` +
+		`<item data="20110624|80880|83080|80790|83090|5178"/>` +
+		`<item data="20250625|1000|500|2000|1000|6216"/>` +
+		`</chartdata>`
+	bars, err := ParseFChartXML(xml, "003410", instrument.MarketKRXKOSPI, timeline.MakeDate(2024, time.December, 31))
+	if err != nil {
+		t.Fatalf("expected wild adjusted rounding drift to normalize cleanly and post-maxDate invalid row to be skipped, got %v", err)
+	}
+	if len(bars) != 3 {
+		t.Fatalf("expected 3 bars, got %d", len(bars))
+	}
+	if bars[0].RawHigh.Ticks() != 83090*fixed.Scale || bars[0].VerifiedRaw {
+		t.Fatalf("unexpected 2011-06-24 bar: %+v", bars[0])
+	}
+	if bars[1].RawHigh.Ticks() != 1019*fixed.Scale || bars[1].VerifiedRaw {
+		t.Fatalf("unexpected 2012-06-14 bar: %+v", bars[1])
+	}
+	if bars[2].RawHigh.Ticks() != 15450*fixed.Scale || bars[2].VerifiedRaw {
+		t.Fatalf("unexpected 2015-12-03 bar: %+v", bars[2])
+	}
+
+	lowDriftXML := `<chartdata symbol="000001"><item data="20240102|1000|1050|1002|1020|5000"/></chartdata>`
+	lowBars, err := ParseFChartXML(lowDriftXML, "000001", instrument.MarketKRXKOSPI, timeline.Date{})
+	if err != nil || len(lowBars) != 1 || lowBars[0].RawLow.Ticks() != 1000*fixed.Scale {
+		t.Fatalf("expected low rounding drift to clamp to min(O,C)=1000, got %+v err=%v", lowBars, err)
+	}
+
+	excessDriftXML := `<chartdata symbol="000001"><item data="20240102|1000|990|980|1000|5000"/></chartdata>`
+	if _, err := ParseFChartXML(excessDriftXML, "000001", instrument.MarketKRXKOSPI, timeline.Date{}); !errors.Is(err, ErrMalformedItem) {
+		t.Fatalf("expected >50bps high inversion to fail closed, got %v", err)
+	}
+}

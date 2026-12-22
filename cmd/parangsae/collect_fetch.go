@@ -251,7 +251,7 @@ func (cs *collectState) resolveSymbolMarkets(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if mkt != instrument.MarketKRXKOSPI && mkt != instrument.MarketKRXKOSDAQ {
+		if !instrument.IsKRXExchangeMarket(mkt) {
 			err := fmt.Errorf("unresolved KRX market for symbol %s", sym)
 			cs.logger.Error("unresolved KRX market", "symbol", sym)
 			return collectExitError{code: 1, err: err}
