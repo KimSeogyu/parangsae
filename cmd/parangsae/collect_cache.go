@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"parangsae/internal/broker/kis"
@@ -30,6 +31,7 @@ type barCacheRecord struct {
 	From          timeline.Date      `json:"from"`
 	To            timeline.Date      `json:"to"`
 	BarsSHA256    string             `json:"bars_sha256"`
+	Spans         []sessionSpan      `json:"spans,omitempty"`
 }
 
 type barCacheSource struct {
@@ -38,8 +40,9 @@ type barCacheSource struct {
 }
 
 var (
-	kisDualCacheSource = barCacheSource{dir: "kis_dual", refetchFlag: "--kis"}
-	fchartCacheSource  = barCacheSource{dir: "fchart", refetchFlag: "--fchart"}
+	kisDualCacheSource  = barCacheSource{dir: "kis_dual", refetchFlag: "--kis"}
+	kisEventCacheSource = barCacheSource{dir: "kis_dual_events", refetchFlag: "--kis"}
+	fchartCacheSource   = barCacheSource{dir: "fchart", refetchFlag: "--fchart"}
 )
 
 type barCache[T any] struct {
@@ -88,22 +91,25 @@ func kisDualBarDate(db kis.DualDailyBar) timeline.Date { return db.Bar.Date }
 
 func marketBarDate(b pit.MarketBar) timeline.Date { return b.Date }
 
-func (r barCacheRecord) coversFinalSessions(from, lastFinalSession timeline.Date) bool {
-	return !r.From.After(from) && !r.To.Before(lastFinalSession) && isKRXDailyBarFinal(lastFinalSession, r.CollectedAtUs)
+func (r barCacheRecord) heldSpans() []sessionSpan {
+	if len(r.Spans) > 0 {
+		return r.Spans
+	}
+	return []sessionSpan{{From: r.From, To: r.To}}
+}
+
+func (r barCacheRecord) holdsFinalSessions(required []sessionSpan) bool {
+	for _, need := range required {
+		held := slices.ContainsFunc(r.heldSpans(), func(h sessionSpan) bool { return !h.From.After(need.From) && !h.To.Before(need.To) })
+		if !held || !isKRXDailyBarFinal(need.To, r.CollectedAtUs) {
+			return false
+		}
+	}
+	return true
 }
 
 func (r barCacheRecord) describes(barsSHA256 string) bool {
 	return r.BarsSHA256 == barsSHA256 && r.CollectedAtUs > 0 && !r.From.IsZero() && !r.To.IsZero() && !r.From.After(r.To)
-}
-
-func barsInWindow[T any](bars []T, barDate func(T) timeline.Date, from, through timeline.Date) []T {
-	kept := make([]T, 0, len(bars))
-	for _, b := range bars {
-		if d := barDate(b); !d.Before(from) && !d.After(through) {
-			kept = append(kept, b)
-		}
-	}
-	return kept
 }
 
 func barCachePaths(outDir string, src barCacheSource, sym string) barCacheFiles {

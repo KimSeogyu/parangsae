@@ -129,8 +129,7 @@ func (cs *collectState) fetchCorpActions(ctx context.Context) error {
 
 func (cs *collectState) corpQueryEndDate(sym string) timeline.Date {
 	corpQueryEnd := cs.endDate
-	usesFChart := cs.opt.useFChart || (len(cs.kisBarsBySym[sym]) == 0 && len(cs.krxRawBarsBySym[sym]) == 0 && len(cs.fchartBarsBySym[sym]) > 0)
-	if usesFChart && cs.opt.allowHoldout {
+	if (cs.opt.useFChart || cs.usesFChartTier(sym)) && cs.opt.allowHoldout {
 		if todayKST := timeline.DateFromKSTMicros(cs.collectStartUs); todayKST.After(corpQueryEnd) {
 			corpQueryEnd = todayKST
 		}

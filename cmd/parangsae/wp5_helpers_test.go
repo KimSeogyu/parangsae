@@ -38,6 +38,14 @@ type wp5Market struct {
 	docText    string
 	chartCalls map[string]int
 	chartDelay map[string]time.Duration
+	kisMeta    map[string]wp5KISMeta
+
+	bonusIssues map[string]string
+}
+
+type wp5KISMeta struct {
+	market string
+	status string
 }
 
 func newWP5Market(t *testing.T) *wp5Market {
@@ -48,6 +56,7 @@ func newWP5Market(t *testing.T) *wp5Market {
 		corpCodes:  make(map[string]string),
 		chartCalls: make(map[string]int),
 		chartDelay: make(map[string]time.Duration),
+		kisMeta:    make(map[string]wp5KISMeta),
 		docText:    "<DOCUMENT><P>현금 공개매수가격 12,500원 공개매수예정수량 50,000주 응모주식수 전부를 매수 공개매수기간 2024.12.02 ~ 2024.12.31</P></DOCUMENT>",
 	}
 }
@@ -100,6 +109,15 @@ func (m *wp5Market) serve(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"rt_cd": "0", "output2": out})
+	case "/uapi/domestic-stock/v1/quotations/inquire-price":
+		meta, ok := m.kisMeta[q.Get("FID_INPUT_ISCD")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"rt_cd": "0", "output": map[string]string{
+			"rprs_mrkt_kor_name": meta.market, "iscd_stat_cls_code": meta.status, "stck_prpr": "10000",
+		}})
 	case "/sise.nhn":
 		sym := q.Get("symbol")
 		body, ok := m.fchartXML[sym]
@@ -124,7 +142,18 @@ func (m *wp5Market) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		buf.WriteString("</result>")
 		_, _ = w.Write(makeRTZipBytes(m.t, "CORPCODE.xml", buf.Bytes()))
-	case "/api/fricDecsn.json", "/api/crDecsn.json", "/api/piicDecsn.json":
+	case "/api/fricDecsn.json":
+		for sym, recordDate := range m.bonusIssues {
+			if q.Get("corp_code") == m.corpCodes[sym] {
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "000", "message": "ok", "list": []map[string]string{{
+					"rcept_no": "20240520000001", "rcept_dt": "20240520", "nstk_ostk_cnt": "1,000,000", "bfic_tisstk_ostk": "1,000,000",
+					"nstk_asstd": recordDate, "nstk_ascnt_ps_ostk": "1", "bddd": "2024년 05월 20일",
+				}}})
+				return
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "013", "message": "no data"})
+	case "/api/crDecsn.json", "/api/piicDecsn.json":
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "013", "message": "no data"})
 	default:
 		http.NotFound(w, r)

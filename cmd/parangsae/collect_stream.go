@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 
 	"parangsae/internal/broker/kis"
 	"parangsae/internal/instrument"
@@ -51,9 +52,22 @@ func hasAnyBarAfterDate(kisBars []kis.DualDailyBar, krxBars, fcBars []pit.Market
 	return false
 }
 
-func (cs *collectState) resolveSymbolDelistInfo(ctx context.Context, sym string, windowFinal timeline.Date, windowNearLive bool) DelistInfo {
+func (cs *collectState) symbolFinalSession(sym string, onOrAfter timeline.Date) timeline.Date {
+	if cs.usesFChartTier(sym) {
+		return lastFinalKRXSession(cs.endDate, cs.fchartRecBySym[sym].CollectedAtUs)
+	}
+	for _, span := range cs.requiredSpans(sym) {
+		if !onOrAfter.After(span.To) {
+			return instrument.PrevOrSameKRXTradingDay(span.To)
+		}
+	}
+	return cs.lastFinalSession
+}
+
+func (cs *collectState) resolveSymbolDelistInfo(ctx context.Context, sym string, windowNearLive bool) DelistInfo {
 	kisBars, krxBars, fcBars := cs.kisBarsBySym[sym], cs.krxRawBarsBySym[sym], cs.fchartBarsBySym[sym]
 	tLast := lastActiveSymbolDate(kisBars, krxBars, fcBars)
+	windowFinal := cs.symbolFinalSession(sym, tLast)
 	entry, ok := cs.fileMarketMap[sym]
 	delist := lookupDelistFromMap(entry, ok, delistDateWindow{endDate: cs.endDate, tLast: tLast, windowFinal: windowFinal})
 	if delist.IsDelisted || !windowNearLive || tLast.IsZero() || !tLast.Before(windowFinal) {
@@ -115,23 +129,36 @@ func (cs *collectState) appendDisclosureStreamRecords(out []StreamRecord) ([]Str
 	return out, nil
 }
 
+func (cs *collectState) reconcileTargets(ctx context.Context, acc *streamCollectAcc) error {
+	var failed []error
+	for _, sym := range cs.targetSyms {
+		if err := cs.appendSymbolRecords(ctx, sym, acc); err != nil {
+			failed = append(failed, err)
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	return collectExitError{code: 1, err: errors.Join(failed...)}
+}
+
 func (cs *collectState) writeCollectStream(ctx context.Context) error {
 	todayKST := timeline.DateFromKSTMicros(cs.collectStartUs)
 	acc := &streamCollectAcc{
-		windowFinal:    cs.lastFinalSession,
 		windowNearLive: todayKST.DaysSince(instrument.PrevOrSameKRXTradingDay(cs.endDate)) <= 10,
 		reconciled:     make(map[string][]pit.MarketBar, len(cs.targetSyms)),
 		delistAvail:    make(map[string]timeline.UtcMicros, len(cs.targetSyms)),
 	}
-	for _, sym := range cs.targetSyms {
-		if err := cs.appendSymbolRecords(ctx, sym, acc); err != nil {
-			return err
-		}
+	if err := cs.reconcileTargets(ctx, acc); err != nil {
+		return err
 	}
 	if err := cs.enforceExplicitUniverse(acc.reconciled); err != nil {
 		return err
 	}
 	if err := cs.enforceSurvivorshipGate(acc.reconciled, acc.delistAvail); err != nil {
+		return err
+	}
+	if err := cs.enforceBarsReachWindowEnd(acc); err != nil {
 		return err
 	}
 	allRecords, err := cs.appendDisclosureStreamRecords(acc.records)

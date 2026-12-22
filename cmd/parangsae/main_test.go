@@ -971,7 +971,7 @@ func TestReconcileSymbolTimelineThreeTiersAndDelist(t *testing.T) {
 			},
 		}
 
-		barsOK, recsOK, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: fcBars, dartActions: splits})
+		barsOK, recsOK, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: fcBars, fchartCollectedOn: d3, dartActions: splits})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -994,7 +994,7 @@ func TestReconcileSymbolTimelineThreeTiersAndDelist(t *testing.T) {
 			mkFChartBar(d2, 10_000),
 			mkFChartBar(d3, 10_200),
 		}
-		barsOffGrid, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: distorted, dartActions: splits})
+		barsOffGrid, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: distorted, fchartCollectedOn: d3, dartActions: splits})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1520,7 +1520,7 @@ func TestCollectToCourtEndToEndPipelineSurvivorshipAndCacheSafety(t *testing.T) 
 	_ = os.Remove(fchartCacheGuardPath)
 
 	gapStreamPath := filepath.Join(workDir, "gap.jsonl")
-	gapErr := runCollectWithEnv([]string{
+	gapArgs := []string{
 		"--from=" + from2022.Compact(),
 		"--to=" + to2022.Compact(),
 		"--detail-ty=D004,B001",
@@ -1528,7 +1528,15 @@ func TestCollectToCourtEndToEndPipelineSurvivorshipAndCacheSafety(t *testing.T) 
 		"--krx-raw-dir=" + krxRawDir,
 		"--out-dir=" + outDir,
 		"--stream-out=" + gapStreamPath,
-	}, collectEnv{store: secrets.Load()}, nil)
+	}
+	if guessErr := runCollectWithEnv(gapArgs, collectEnv{store: secrets.Load()}, nil); !errors.Is(guessErr, ErrSymbolMarketNotEstablished) {
+		t.Fatalf("expected the KIS status-58 KOSDAQ answer for corp_cls E 086520 not to count as its market, got %v", guessErr)
+	}
+	marketOnlyMapPath := filepath.Join(workDir, "market_only_map.json")
+	if err := os.WriteFile(marketOnlyMapPath, []byte(`{"086520":"KRX_KOSDAQ"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gapErr := runCollectWithEnv(append(gapArgs, "--market-map="+marketOnlyMapPath), collectEnv{store: secrets.Load()}, nil)
 	if !errors.Is(gapErr, ErrSurvivorshipGap) {
 		t.Fatalf("expected ErrSurvivorshipGap when delisted 086520 CSV is omitted, got %v", gapErr)
 	}
@@ -3043,7 +3051,7 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 	}
 	if _, _, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2,
-		fchartBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 12_000)},
+		fchartBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 12_000)}, fchartCollectedOn: d2,
 	}); err == nil {
 		t.Fatal("expected conflicting duplicate fchart bar date to fail")
 	}
@@ -3077,7 +3085,7 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 	}
 	fcBars, fcCorpRecs, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3,
-		fchartBars: []pit.MarketBar{mkBar(d1, 1_137), mkBar(d2, 1_143), mkBar(d3, 1_150)}, dartActions: fcActions,
+		fchartBars: []pit.MarketBar{mkBar(d1, 1_137), mkBar(d2, 1_143), mkBar(d3, 1_150)}, fchartCollectedOn: postWindowSplitDt, dartActions: fcActions,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -3257,11 +3265,35 @@ func TestAstraCollectSurvivorshipPostFilingBarsAliveNoFakeDelistAndBoundaryDelis
 	if err := os.MkdirAll(krxAliveDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	aliveCSV := strings.Join([]string{
+	stoppedCSV := strings.Join([]string{
 		"date,open,high,low,close,volume",
 		"2024-05-02,10000,10100,9900,10000,50000",
 		"2024-05-03,10000,10100,9900,10000,50000",
 		"2024-05-07,10000,10100,9900,10000,50000",
+	}, "\n") + "\n"
+	krxStoppedDir := filepath.Join(dir, "krx_stopped")
+	if err := os.MkdirAll(krxStoppedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(krxStoppedDir, "005930.csv"), []byte(stoppedCSV), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stoppedStreamPath := filepath.Join(dir, "stopped.jsonl")
+	if err := runCollectWithEnv([]string{
+		"--from=" + thu.Compact(),
+		"--to=" + endDt.Compact(),
+		"--detail-ty=D004",
+		"--kis",
+		"--krx-raw-dir=" + krxStoppedDir,
+		"--out-dir=" + filepath.Join(dir, "out_stopped"),
+		"--stream-out=" + stoppedStreamPath,
+	}, cEnv, silentLog); !errors.Is(err, ErrBarsEndMidWindow) {
+		t.Fatalf("expected bars stopping 2024-05-07 in a window through 2024-05-10 to be an error for a covered filing, got %v", err)
+	}
+	aliveCSV := stoppedCSV + strings.Join([]string{
+		"2024-05-08,10000,10100,9900,10000,50000",
+		"2024-05-09,10000,10100,9900,10000,50000",
+		"2024-05-10,10000,10100,9900,10000,50000",
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(krxAliveDir, "005930.csv"), []byte(aliveCSV), 0o600); err != nil {
 		t.Fatal(err)
@@ -3307,7 +3339,7 @@ func TestAstraCollectSurvivorshipPostFilingBarsAliveNoFakeDelistAndBoundaryDelis
 		"--to=" + endDt.Compact(),
 		"--detail-ty=D004",
 		"--kis",
-		"--krx-raw-dir=" + krxAliveDir,
+		"--krx-raw-dir=" + krxStoppedDir,
 		"--out-dir=" + filepath.Join(dir, "out_multifiling_gap"),
 		"--stream-out=" + filepath.Join(dir, "multi_gap.jsonl"),
 	}, cEnv, silentLog)
@@ -5293,15 +5325,23 @@ func TestAstra2CollectHistoricalWindowNoFutureStatus58Delist(t *testing.T) {
 
 	workDir := t.TempDir()
 	streamPath := filepath.Join(workDir, "hist.jsonl")
-	err := runCollectWithEnv([]string{
+	args := []string{
 		"--from=" + fromD.Compact(),
 		"--to=" + toD.Compact(),
 		"--detail-ty=D004",
 		"--kis",
 		"--out-dir=" + filepath.Join(workDir, "out"),
 		"--stream-out=" + streamPath,
-	}, collectEnv{store: secrets.Load()}, slog.New(slog.NewJSONHandler(io.Discard, nil)))
-	if err != nil {
+	}
+	silentLog := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	if err := runCollectWithEnv(args, collectEnv{store: secrets.Load()}, silentLog); !errors.Is(err, ErrBarsEndMidWindow) {
+		t.Fatalf("expected today's KIS status=58 not to explain bars that stop 2022-05-03 in a 2022 window, got %v", err)
+	}
+	marketMapPath := filepath.Join(workDir, "delisted_later.json")
+	if err := os.WriteFile(marketMapPath, []byte(`{"086520":{"market":"KRX_KOSDAQ","delist_date":"2022-06-30","cash_per_share":"0"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCollectWithEnv(append(args, "--market-map="+marketMapPath), collectEnv{store: secrets.Load()}, silentLog); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(streamPath)

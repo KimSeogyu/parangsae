@@ -17,7 +17,7 @@ import (
 
 func TestParseFChartRespectsHoldoutMaxDateAndMarksAdjustedUnverified(t *testing.T) {
 	xml := `<chartdata symbol="053110"><item data="20241226|950|1010|940|980|4000"/><item data="20241227|1000|1050|990|1020|5000"/><item data="20250102|1100|1200|1050|1150|8000"/></chartdata>`
-	bars, _, err := ParseFChartXMLReport(xml, "053110", instrument.MarketKRXKOSDAQ, timeline.MakeDate(2024, time.December, 31))
+	bars, _, err := ParseFChartXMLReport(xml, "053110", instrument.MarketKRXKOSDAQ, DateWindow{Through: timeline.MakeDate(2024, time.December, 31)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestParseFChartRespectsHoldoutMaxDateAndMarksAdjustedUnverified(t *testing.
 }
 
 func TestParseFChartRejectsHTMLBlockPageAndMalformedItems(t *testing.T) {
-	if _, _, err := ParseFChartXMLReport(`<html><body>403 Rate Limit Block</body></html>`, "005930", instrument.MarketKRXKOSPI, timeline.Date{}); !errors.Is(err, ErrInvalidFChartXML) {
+	if _, _, err := ParseFChartXMLReport(`<html><body>403 Rate Limit Block</body></html>`, "005930", instrument.MarketKRXKOSPI, DateWindow{}); !errors.Is(err, ErrInvalidFChartXML) {
 		t.Fatalf("expected ErrInvalidFChartXML on HTML block page, got %v", err)
 	}
 
@@ -49,13 +49,13 @@ func TestParseFChartRejectsHTMLBlockPageAndMalformedItems(t *testing.T) {
 		`<chartdata><item data="20241227|1000|1050|1010|1020|5000"/></chartdata>`,
 	}
 	for i, xmlDoc := range malformedCases {
-		if _, _, err := ParseFChartXMLReport(xmlDoc, "005930", instrument.MarketKRXKOSPI, timeline.Date{}); !errors.Is(err, ErrMalformedItem) {
+		if _, _, err := ParseFChartXMLReport(xmlDoc, "005930", instrument.MarketKRXKOSPI, DateWindow{}); !errors.Is(err, ErrMalformedItem) {
 			t.Fatalf("case %d (%s): expected ErrMalformedItem, got %v", i, xmlDoc, err)
 		}
 	}
 
 	haltedXML := `<chartdata><item data="20241226|1000|1050|990|1020|5000"/><item data="20241227|0|0|0|1020|0"/></chartdata>`
-	haltedBars, _, err := ParseFChartXMLReport(haltedXML, "005930", instrument.MarketKRXKOSPI, timeline.Date{})
+	haltedBars, _, err := ParseFChartXMLReport(haltedXML, "005930", instrument.MarketKRXKOSPI, DateWindow{})
 	if err != nil || len(haltedBars) != 2 || !haltedBars[1].IsHalted || haltedBars[1].VerifiedRaw {
 		t.Fatalf("expected halted item to parse with IsHalted=true VerifiedRaw=false, got %+v err=%v", haltedBars, err)
 	}
@@ -73,11 +73,11 @@ func TestFetchDailyAdjustedValidatesSymbolAndBoundsResponse(t *testing.T) {
 
 	c := New(srv.URL)
 	for _, bad := range []string{"", "5930", "00593a", "005930&x=1"} {
-		if _, _, err := c.FetchDailyAdjustedReport(context.Background(), DailyFetchRequest{Symbol: bad, Market: instrument.MarketKRXKOSPI, Count: 100, MaxDate: timeline.Date{}}); !errors.Is(err, opendart.ErrInvalidKRXSymbol) {
+		if _, _, err := c.FetchDailyAdjustedReport(context.Background(), DailyFetchRequest{Symbol: bad, Market: instrument.MarketKRXKOSPI, Count: 100}); !errors.Is(err, opendart.ErrInvalidKRXSymbol) {
 			t.Fatalf("expected ErrInvalidKRXSymbol for %q, got %v", bad, err)
 		}
 	}
-	bars, _, err := c.FetchDailyAdjustedReport(context.Background(), DailyFetchRequest{Symbol: "00593K", Market: instrument.MarketKRXKOSPI, Count: 100, MaxDate: timeline.Date{}})
+	bars, _, err := c.FetchDailyAdjustedReport(context.Background(), DailyFetchRequest{Symbol: "00593K", Market: instrument.MarketKRXKOSPI, Count: 100})
 	if err != nil || len(bars) != 1 || bars[0].RawClose.Ticks() != 50_500*fixed.Scale || bars[0].VerifiedRaw {
 		t.Fatalf("unexpected FetchDailyAdjusted result: %+v err=%v", bars, err)
 	}
@@ -88,7 +88,7 @@ func TestFetchDailyAdjustedValidatesSymbolAndBoundsResponse(t *testing.T) {
 
 func TestASTRA34DuplicateFChartDatesDeduplicatedOrRejectedOnConflict(t *testing.T) {
 	identicalXML := `<chartdata symbol="053110"><item data="20241226|950|1010|940|980|4000"/><item data="20241226|950|1010|940|980|4000"/><item data="20241227|1000|1050|990|1020|5000"/></chartdata>`
-	bars, _, err := ParseFChartXMLReport(identicalXML, "053110", instrument.MarketKRXKOSDAQ, timeline.Date{})
+	bars, _, err := ParseFChartXMLReport(identicalXML, "053110", instrument.MarketKRXKOSDAQ, DateWindow{})
 	if err != nil {
 		t.Fatalf("expected identical duplicate date to deduplicate cleanly, got %v", err)
 	}
@@ -100,19 +100,19 @@ func TestASTRA34DuplicateFChartDatesDeduplicatedOrRejectedOnConflict(t *testing.
 	}
 
 	conflictCloseXML := `<chartdata symbol="053110"><item data="20241226|950|1010|940|980|4000"/><item data="20241226|950|1010|940|985|4000"/></chartdata>`
-	if _, _, err := ParseFChartXMLReport(conflictCloseXML, "053110", instrument.MarketKRXKOSDAQ, timeline.Date{}); err == nil || err.Error() != "fchart: conflicting duplicate bar on 2024-12-26" {
+	if _, _, err := ParseFChartXMLReport(conflictCloseXML, "053110", instrument.MarketKRXKOSDAQ, DateWindow{}); err == nil || err.Error() != "fchart: conflicting duplicate bar on 2024-12-26" {
 		t.Fatalf("expected conflicting duplicate bar error on close mismatch, got %v", err)
 	}
 
 	conflictVolXML := `<chartdata symbol="053110"><item data="20241227|1000|1050|990|1020|5000"/><item data="20241227|1000|1050|990|1020|5001"/></chartdata>`
-	if _, _, err := ParseFChartXMLReport(conflictVolXML, "053110", instrument.MarketKRXKOSDAQ, timeline.Date{}); err == nil || err.Error() != "fchart: conflicting duplicate bar on 2024-12-27" {
+	if _, _, err := ParseFChartXMLReport(conflictVolXML, "053110", instrument.MarketKRXKOSDAQ, DateWindow{}); err == nil || err.Error() != "fchart: conflicting duplicate bar on 2024-12-27" {
 		t.Fatalf("expected conflicting duplicate bar error on volume mismatch, got %v", err)
 	}
 }
 
 func TestParseFChartOutOfOrderRowsNeverLeakPostMaxDateCloseIntoPrevClose(t *testing.T) {
 	xml := `<chartdata symbol="053110"><item data="20250102|1100|1200|1050|1150|8000"/><item data="20241227|1000|1050|990|1020|5000"/><item data="20241226|950|1010|940|980|4000"/></chartdata>`
-	bars, _, err := ParseFChartXMLReport(xml, "053110", instrument.MarketKRXKOSDAQ, timeline.MakeDate(2024, time.December, 31))
+	bars, _, err := ParseFChartXMLReport(xml, "053110", instrument.MarketKRXKOSDAQ, DateWindow{Through: timeline.MakeDate(2024, time.December, 31)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestParseFChartNormalizesWildAdjustedRoundingDriftAndSkipsPostMaxDateBounds
 		`<item data="20110624|80880|83080|80790|83090|5178"/>` +
 		`<item data="20250625|1000|500|2000|1000|6216"/>` +
 		`</chartdata>`
-	bars, _, err := ParseFChartXMLReport(xml, "003410", instrument.MarketKRXKOSPI, timeline.MakeDate(2024, time.December, 31))
+	bars, _, err := ParseFChartXMLReport(xml, "003410", instrument.MarketKRXKOSPI, DateWindow{Through: timeline.MakeDate(2024, time.December, 31)})
 	if err != nil {
 		t.Fatalf("expected wild adjusted rounding drift to normalize cleanly and post-maxDate invalid row to be skipped, got %v", err)
 	}
@@ -152,13 +152,13 @@ func TestParseFChartNormalizesWildAdjustedRoundingDriftAndSkipsPostMaxDateBounds
 	}
 
 	lowDriftXML := `<chartdata symbol="000001"><item data="20240102|1000|1050|1002|1020|5000"/></chartdata>`
-	lowBars, _, err := ParseFChartXMLReport(lowDriftXML, "000001", instrument.MarketKRXKOSPI, timeline.Date{})
+	lowBars, _, err := ParseFChartXMLReport(lowDriftXML, "000001", instrument.MarketKRXKOSPI, DateWindow{})
 	if err != nil || len(lowBars) != 1 || lowBars[0].RawLow.Ticks() != 1000*fixed.Scale {
 		t.Fatalf("expected low rounding drift to clamp to min(O,C)=1000, got %+v err=%v", lowBars, err)
 	}
 
 	excessDriftXML := `<chartdata symbol="000001"><item data="20240102|1000|990|980|1000|5000"/></chartdata>`
-	if _, _, err := ParseFChartXMLReport(excessDriftXML, "000001", instrument.MarketKRXKOSPI, timeline.Date{}); !errors.Is(err, ErrMalformedItem) {
+	if _, _, err := ParseFChartXMLReport(excessDriftXML, "000001", instrument.MarketKRXKOSPI, DateWindow{}); !errors.Is(err, ErrMalformedItem) {
 		t.Fatalf("expected >50bps high inversion to fail closed, got %v", err)
 	}
 }

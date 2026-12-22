@@ -23,15 +23,33 @@ type DelistInfo struct {
 }
 
 type reconcileRequest struct {
-	symbol      string
-	market      instrument.Market
-	fromDate    timeline.Date
-	toDate      timeline.Date
-	kisDualBars []kis.DualDailyBar
-	krxRawBars  []pit.MarketBar
-	fchartBars  []pit.MarketBar
-	dartActions []opendart.CorpActionEvent
-	delist      DelistInfo
+	symbol            string
+	market            instrument.Market
+	fromDate          timeline.Date
+	toDate            timeline.Date
+	kisDualBars       []kis.DualDailyBar
+	krxRawBars        []pit.MarketBar
+	fchartBars        []pit.MarketBar
+	fchartCollectedOn timeline.Date
+	dartActions       []opendart.CorpActionEvent
+	delist            DelistInfo
+	spans             []sessionSpan
+}
+
+func (req reconcileRequest) spanIndex(d timeline.Date) int {
+	for i, s := range req.spans {
+		if !d.After(s.To) {
+			return i
+		}
+	}
+	return len(req.spans)
+}
+
+func (req reconcileRequest) spanEnd(d timeline.Date) timeline.Date {
+	if i := req.spanIndex(d); i < len(req.spans) {
+		return req.spans[i].To
+	}
+	return req.toDate
 }
 
 type corpActionIndex struct {
@@ -55,6 +73,9 @@ func (idx *corpActionIndex) addSynthesizedSplits(evs []opendart.CorpActionEvent)
 }
 
 func reconcileKRXRawBars(req reconcileRequest, byDate map[int]dayCorpActions) ([]pit.MarketBar, error) {
+	if req.market == instrument.MarketKRXETF {
+		return nil, fmt.Errorf("%w: %s KRX raw CSV bars carry no KIS adjusted close, so ETF distributions cannot be derived from them; collect the symbol with --kis", ErrUnmappedKISAdjFactorJump, req.symbol)
+	}
 	src, err := dedupAndSortMarketBars(req.symbol, req.krxRawBars)
 	if err != nil {
 		return nil, err
@@ -113,10 +134,10 @@ func applySplitChainToBar(b *pit.MarketBar, chain []splitRatio) error {
 	return err
 }
 
-func sortedActiveSplitsDesc(sortedActions []opendart.CorpActionEvent) []opendart.CorpActionEvent {
+func splitsEffectiveThroughDesc(sortedActions []opendart.CorpActionEvent, collectedOn timeline.Date) []opendart.CorpActionEvent {
 	var activeSplits []opendart.CorpActionEvent
 	for _, ev := range sortedActions {
-		if ev.Kind == opendart.ActionSplit {
+		if ev.Kind == opendart.ActionSplit && !ev.EffectiveDate.After(collectedOn) {
 			activeSplits = append(activeSplits, ev)
 		}
 	}
@@ -127,7 +148,7 @@ func sortedActiveSplitsDesc(sortedActions []opendart.CorpActionEvent) []opendart
 }
 
 func reverseAdjustFChartBars(src []pit.MarketBar, req reconcileRequest, sortedActions []opendart.CorpActionEvent) error {
-	activeSplits := sortedActiveSplitsDesc(sortedActions)
+	activeSplits := splitsEffectiveThroughDesc(sortedActions, req.fchartCollectedOn)
 	var chain []splitRatio
 	splitIdx := 0
 	for i := len(src) - 1; i >= 0; i-- {
@@ -151,6 +172,9 @@ func reverseAdjustFChartBars(src []pit.MarketBar, req reconcileRequest, sortedAc
 }
 
 func reconcileFChartBars(req reconcileRequest, idx corpActionIndex) ([]pit.MarketBar, error) {
+	if req.fchartCollectedOn.IsZero() {
+		return nil, fmt.Errorf("reconcile fchart %s: the collection date of today-anchored adjusted bars is required to reverse their splits", req.symbol)
+	}
 	src, err := dedupAndSortMarketBars(req.symbol, req.fchartBars)
 	if err != nil {
 		return nil, err
@@ -213,6 +237,11 @@ func ReconcileSymbolTimeline(req reconcileRequest) ([]pit.MarketBar, []StreamRec
 	}
 	if err != nil {
 		return nil, nil, err
+	}
+	if !usedTier3FChart {
+		if err := rejectWrongMarketTickGrid(req, outBars); err != nil {
+			return nil, nil, err
+		}
 	}
 	corpRecs, err := buildCorpActionRecords(req, idx, outBars, usedTier3FChart)
 	if err != nil {

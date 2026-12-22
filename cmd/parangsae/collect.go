@@ -100,6 +100,10 @@ func buildCollectState(opt collectOptions, env collectEnv, store *secrets.Store,
 	if err != nil {
 		return nil, err
 	}
+	selection, err := parseCollectSelection(opt, logger)
+	if err != nil {
+		return nil, err
+	}
 	importedSeries, err := loadCollectSeriesCSV(opt, holdoutCutoff, logger)
 	if err != nil {
 		return nil, err
@@ -130,10 +134,11 @@ func buildCollectState(opt collectOptions, env collectEnv, store *secrets.Store,
 		explicitSyms:  explicitSyms, explicitSymSet: explicitSymSet, explicitMkts: explicitMkts,
 		fileMarketMap: fileMarketMap, detailTypes: parseDetailTypes(opt.detailTy),
 		wantStream: wantStream, wantDocs: opt.fetchDocs || wantStream,
-		wantCorpActions: opt.corpActions || wantStream, importedSeries: importedSeries,
+		wantCorpActions: opt.corpActions || wantStream || selection.window.enabled(), importedSeries: importedSeries,
+		selection:    selection,
 		kisBarsBySym: make(map[string][]kis.DualDailyBar), fchartBarsBySym: make(map[string][]pit.MarketBar),
 		krxRawBarsBySym: make(map[string][]pit.MarketBar), dartActionsBySym: make(map[string][]opendart.CorpActionEvent),
-		dartActionsOK: make(map[string]bool),
+		dartActionsOK: make(map[string]bool), fchartRecBySym: make(map[string]barCacheRecord),
 	}, nil
 }
 
@@ -161,6 +166,32 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 	if err := cs.fetchAndLinkDocs(ctx); err != nil {
 		return err
 	}
+	if err := cs.collectBarsAndActions(ctx); err != nil {
+		return err
+	}
+	if !cs.wantStream {
+		return nil
+	}
+	return cs.writeCollectStream(ctx)
+}
+
+func (cs *collectState) collectBarsAndActions(ctx context.Context) error {
+	if !cs.selection.window.enabled() {
+		if err := cs.collectBars(ctx); err != nil {
+			return err
+		}
+		return cs.fetchCorpActions(ctx)
+	}
+	if err := cs.fetchCorpActions(ctx); err != nil {
+		return err
+	}
+	if err := cs.planEventWindows(); err != nil {
+		return err
+	}
+	return cs.collectBars(ctx)
+}
+
+func (cs *collectState) collectBars(ctx context.Context) error {
 	kisErr, err := cs.fetchKISBars(ctx)
 	if err != nil {
 		return err
@@ -172,16 +203,7 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 	if kisErr || fcErr {
 		return collectExitError{code: 1, err: fmt.Errorf("one or more bar collection requests failed")}
 	}
-	if err := cs.loadKRXRawCSVBars(); err != nil {
-		return err
-	}
-	if err := cs.fetchCorpActions(ctx); err != nil {
-		return err
-	}
-	if !cs.wantStream {
-		return nil
-	}
-	return cs.writeCollectStream(ctx)
+	return cs.loadKRXRawCSVBars()
 }
 
 type delistDateWindow struct {
@@ -220,14 +242,15 @@ func lastActiveSymbolDate(kisBars []kis.DualDailyBar, krxBars, fcBars []pit.Mark
 }
 
 func (cs *collectState) appendSymbolRecords(ctx context.Context, sym string, acc *streamCollectAcc) error {
-	delist := cs.resolveSymbolDelistInfo(ctx, sym, acc.windowFinal, acc.windowNearLive)
-	if err := cs.requireFChartCorpActions(sym); err != nil {
+	delist := cs.resolveSymbolDelistInfo(ctx, sym, acc.windowNearLive)
+	if err := cs.requireFChartEvidence(sym); err != nil {
 		return err
 	}
 	bars, corpRecs, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: sym, market: cs.resolvedMarket[sym], fromDate: cs.bgnDate, toDate: cs.endDate,
 		kisDualBars: cs.kisBarsBySym[sym], krxRawBars: cs.krxRawBarsBySym[sym],
-		fchartBars: cs.fchartBarsBySym[sym], dartActions: cs.dartActionsBySym[sym], delist: delist,
+		fchartBars: cs.fchartBarsBySym[sym], fchartCollectedOn: timeline.DateFromKSTMicros(cs.fchartRecBySym[sym].CollectedAtUs),
+		dartActions: cs.dartActionsBySym[sym], delist: delist, spans: cs.requiredSpans(sym),
 	})
 	if err != nil {
 		cs.logger.Error("reconcile symbol timeline failed", "symbol", sym, "err", err)
@@ -254,7 +277,6 @@ func (cs *collectState) appendSymbolRecords(ctx context.Context, sym string, acc
 }
 
 type streamCollectAcc struct {
-	windowFinal    timeline.Date
 	windowNearLive bool
 	records        []StreamRecord
 	reconciled     map[string][]pit.MarketBar
