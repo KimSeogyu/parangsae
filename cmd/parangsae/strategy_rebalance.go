@@ -14,6 +14,7 @@ import (
 )
 
 type rebalanceScratch struct {
+	symbols    []string
 	eligible   []string
 	weightsBps map[string]int64
 	orders     []execution.OrderRequest
@@ -35,15 +36,16 @@ type rebalanceOrderCtx struct {
 	remCashTicks int64
 }
 
-func collectRebalanceSymbols(ctx *engine.CausalContext, targetsBps map[string]int64) []string {
-	syms := ctx.HeldSymbols()
-	held := syms
+func (s *rebalanceScratch) collectSymbols(ctx *engine.CausalContext, targetsBps map[string]int64) []string {
+	held := ctx.AppendHeldSymbols(s.symbols[:0])
+	syms := held
 	for sym := range targetsBps {
 		if !slices.Contains(held, sym) {
 			syms = append(syms, sym)
 		}
 	}
 	sort.Strings(syms)
+	s.symbols = syms
 	return syms
 }
 
@@ -129,7 +131,7 @@ func rebalanceTargetOrders(ctx *engine.CausalContext, cfg rebalanceConfig) ([]ex
 		return nil, nil
 	}
 	batch := rebalanceBatch{orders: cfg.scratch.orders[:0], remCashTicks: ctx.Cash().Ticks()}
-	for _, sym := range collectRebalanceSymbols(ctx, cfg.targetsBps) {
+	for _, sym := range cfg.scratch.collectSymbols(ctx, cfg.targetsBps) {
 		batch.add(evalRebalanceSymbol(rebalanceOrderCtx{ctx: ctx, cfg: cfg, sym: sym, remCashTicks: batch.remCashTicks}, equityTicks))
 	}
 	cfg.scratch.orders = batch.orders

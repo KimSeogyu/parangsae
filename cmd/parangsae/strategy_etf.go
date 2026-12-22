@@ -63,9 +63,10 @@ func (s *etfCTAStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRe
 		if !ok || bar.RawClose.Ticks() <= 0 || s.checkCTATrailStop(sym, bar.RawClose, !ctx.PositionQty(sym).IsZero()) {
 			continue
 		}
-		sr, okS := s.hist.windowReturnBps(sym, s.shortWin, 0)
-		lr, okL := s.hist.windowReturnBps(sym, s.longWin, 0)
-		vol, okV := s.hist.realizedVolBps(sym, s.volWin)
+		seq := s.hist.bySymbol[sym]
+		sr, okS := seq.windowReturnBps(s.shortWin, 0)
+		lr, okL := seq.windowReturnBps(s.longWin, 0)
+		vol, okV := seq.realizedVolBps(s.volWin)
 		if okS && okL && okV && vol > 0 && sr > 0 && lr > 0 {
 			active = append(active, sym)
 			vols[sym] = vol

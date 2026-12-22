@@ -34,10 +34,10 @@ type runState struct {
 	childrenByRoot    map[string][]string
 	activeEpisodes    map[string]*symbolEpisode
 	queued            []pendingOrder
-	stepFactsBuf      []timeline.Causal[timeline.Fact]
 	stepBars          []pit.MarketBar
 	stepActions       []ledger.CorpAction
 	barsBySym         map[string][]pit.MarketBar
+	groupedSyms       []string
 	offeredBars       offeredBars
 	barFilledQtyTicks map[barCapKey]int64
 	preCloseMarks     map[string]fixed.Price

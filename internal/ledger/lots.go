@@ -51,6 +51,16 @@ func (s *fifoConsumeState) keepLot(lot TaxLot) error {
 	return nil
 }
 
+func lotsLeftAfterSelling(lots []TaxLot, toSell int64) int {
+	for i, lot := range lots {
+		if lot.Qty.Ticks() > toSell {
+			return len(lots) - i
+		}
+		toSell -= lot.Qty.Ticks()
+	}
+	return 0
+}
+
 func (s *fifoConsumeState) consumeLot(lot TaxLot) error {
 	if lot.Qty.Ticks() <= 0 || lot.CostBasisTicks < 0 {
 		return ErrLotMismatch
@@ -128,6 +138,9 @@ func consumePositionLots(pos *Position, sellQty fixed.Qty, mode LotAccounting) (
 		return 0, ErrLotMismatch
 	}
 	state := fifoConsumeState{toSell: sellQty.Ticks()}
+	if left := lotsLeftAfterSelling(pos.Lots, state.toSell); left > 0 {
+		state.newLots = make([]TaxLot, 0, left)
+	}
 	for _, lot := range pos.Lots {
 		if err := state.consumeLot(lot); err != nil {
 			return 0, err

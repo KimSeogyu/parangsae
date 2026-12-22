@@ -9,7 +9,7 @@ import (
 )
 
 func (rs *runState) ingestStepFacts(dt timeline.DecisionTime) (timeline.Date, error) {
-	rs.stepFactsBuf = rs.stepFactsBuf[:0]
+	rs.stepFacts = rs.stepFacts[:0]
 	rs.stepBars = rs.stepBars[:0]
 	rs.stepActions = rs.stepActions[:0]
 	var explicitDate timeline.Date
@@ -18,7 +18,7 @@ func (rs *runState) ingestStepFacts(dt timeline.DecisionTime) (timeline.Date, er
 		if !ok {
 			return explicitDate, nil
 		}
-		rs.stepFactsBuf = append(rs.stepFactsBuf, cf)
+		rs.stepFacts = append(rs.stepFacts, cf)
 		if err := rs.ingestSingleFact(cf.Value(), &explicitDate); err != nil {
 			return timeline.Date{}, err
 		}
@@ -129,7 +129,8 @@ func (rs *runState) invokeStrategy(dt timeline.DecisionTime, ctxDate timeline.Da
 	for _, po := range rs.queued {
 		rs.pendingBySym[po.req.Symbol]++
 	}
-	ctx := CausalContext{decision: dt, date: ctxDate, stepFacts: rs.stepFactsBuf, state: &rs.visibleState}
+	rs.decision, rs.date = dt, ctxDate
+	ctx := CausalContext{state: &rs.visibleState}
 	orders, err := invokeOnDecision(rs.strat, &ctx)
 	if err != nil {
 		return fmt.Errorf("strategy %s at %d: %w", rs.strat.Name(), dt.Micros(), err)

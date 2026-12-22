@@ -218,17 +218,24 @@ func (s *Stream) CausalSlice(decision DecisionTime) []Causal[Fact] {
 	return out
 }
 
+func (s *Stream) startsDecision(i int) bool {
+	return i == 0 || s.at(i).TS.Available != s.at(i-1).TS.Available
+}
+
 func (s *Stream) DecisionTimes() []DecisionTime {
-	if s.Len() == 0 {
+	n := 0
+	for i := range s.Len() {
+		if s.startsDecision(i) {
+			n++
+		}
+	}
+	if n == 0 {
 		return nil
 	}
-	var out []DecisionTime
-	var last UtcMicros
+	out := make([]DecisionTime, 0, n)
 	for i := range s.Len() {
-		av := s.at(i).TS.Available.Micros()
-		if i == 0 || av != last {
-			out = append(out, NewDecisionTime(av))
-			last = av
+		if s.startsDecision(i) {
+			out = append(out, NewDecisionTime(s.at(i).TS.Available.Micros()))
 		}
 	}
 	return out

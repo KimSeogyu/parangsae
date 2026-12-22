@@ -11,7 +11,7 @@ func TestWP9BarWindowKeepsLastClosesWithoutReallocating(t *testing.T) {
 	for i := int64(0); i < 30; i++ {
 		h.symbol("069500").push(wp9Px(10_000+i*5), h.maxKeep)
 	}
-	got := h.closes("069500")
+	got := h.bySymbol["069500"].closes
 	if len(got) != 22 {
 		t.Fatalf("window must hold the last 22 closes, got %d", len(got))
 	}
@@ -26,8 +26,8 @@ func TestWP9BarWindowKeepsLastClosesWithoutReallocating(t *testing.T) {
 		t.Fatalf("a full bar window must shift in place, got %.1f allocs per push", allocs)
 	}
 	var zero fixed.Price
-	if h.closes("069500")[21] != px || h.closes("069500")[0] == zero {
-		t.Fatalf("in-place shift lost window contents: %v", h.closes("069500"))
+	if h.bySymbol["069500"].closes[21] != px || h.bySymbol["069500"].closes[0] == zero {
+		t.Fatalf("in-place shift lost window contents: %v", h.bySymbol["069500"].closes)
 	}
 }
 

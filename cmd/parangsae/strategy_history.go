@@ -98,34 +98,33 @@ func (h *barHistory) symbols() []string {
 	return h.sorted
 }
 
-func (h *barHistory) closes(sym string) []fixed.Price {
-	if seq := h.bySymbol[sym]; seq != nil {
-		return seq.closes
-	}
-	return nil
+func (h *barHistory) windowReturnBps(sym string, lookback, skip int) (int64, bool) {
+	return h.bySymbol[sym].windowReturnBps(lookback, skip)
 }
 
-func (h *barHistory) windowReturnBps(sym string, lookback, skip int) (int64, bool) {
-	seq := h.closes(sym)
-	if len(seq) < lookback+skip+1 {
+func (s *symbolCloses) windowReturnBps(lookback, skip int) (int64, bool) {
+	if s == nil || len(s.closes) < lookback+skip+1 {
 		return 0, false
 	}
-	endIdx := len(seq) - 1 - skip
+	endIdx := len(s.closes) - 1 - skip
 	startIdx := endIdx - lookback
 	if startIdx < 0 || endIdx <= startIdx {
 		return 0, false
 	}
-	return clampedReturnBps(seq[endIdx], seq[startIdx])
+	return clampedReturnBps(s.closes[endIdx], s.closes[startIdx])
 }
 
 func (h *barHistory) realizedVolBps(sym string, window int) (int64, bool) {
-	seq := h.bySymbol[sym]
-	if seq == nil || window < 2 || len(seq.closes) < window+1 {
+	return h.bySymbol[sym].realizedVolBps(window)
+}
+
+func (s *symbolCloses) realizedVolBps(window int) (int64, bool) {
+	if s == nil || window < 2 || len(s.closes) < window+1 {
 		return 0, false
 	}
 	var sumHi, sumLo, carry uint64
 	var count uint64
-	for _, sqRet := range seq.sqRets[len(seq.sqRets)-window:] {
+	for _, sqRet := range s.sqRets[len(s.sqRets)-window:] {
 		if sqRet == noSquaredReturn {
 			continue
 		}

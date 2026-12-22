@@ -10,6 +10,9 @@ import (
 )
 
 type visibleState struct {
+	decision     timeline.DecisionTime
+	date         timeline.Date
+	stepFacts    []timeline.Causal[timeline.Fact]
 	stream       *timeline.Stream
 	led          *ledger.Ledger
 	marks        map[string]fixed.Price
@@ -34,10 +37,7 @@ func newVisibleState(stream *timeline.Stream, led *ledger.Ledger, marks map[stri
 }
 
 type CausalContext struct {
-	decision  timeline.DecisionTime
-	date      timeline.Date
-	stepFacts []timeline.Causal[timeline.Fact]
-	state     *visibleState
+	state *visibleState
 }
 
 func (c *CausalContext) checkOpen() {
@@ -48,17 +48,16 @@ func (c *CausalContext) checkOpen() {
 
 func (c *CausalContext) close() {
 	c.state = nil
-	c.stepFacts = nil
 }
 
 func (c *CausalContext) DecisionTime() timeline.DecisionTime {
 	c.checkOpen()
-	return c.decision
+	return c.state.decision
 }
 
 func (c *CausalContext) Date() timeline.Date {
 	c.checkOpen()
-	return c.date
+	return c.state.date
 }
 
 func (c *CausalContext) Cash() fixed.Cash {
@@ -120,14 +119,19 @@ func (c *CausalContext) HeldSymbols() []string {
 	if len(c.state.led.Positions) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(c.state.led.Positions))
+	return c.AppendHeldSymbols(make([]string, 0, len(c.state.led.Positions)))
+}
+
+func (c *CausalContext) AppendHeldSymbols(syms []string) []string {
+	c.checkOpen()
+	appended := len(syms)
 	for sym, pos := range c.state.led.Positions {
 		if pos != nil && !pos.Qty.IsZero() {
-			out = append(out, sym)
+			syms = append(syms, sym)
 		}
 	}
-	sort.Strings(out)
-	return out
+	sort.Strings(syms[appended:])
+	return syms
 }
 
 func (c *CausalContext) ShortPositionQty(symbol string) fixed.Qty {
@@ -167,7 +171,7 @@ func (c *CausalContext) StepFacts() func(yield func(timeline.Causal[timeline.Fac
 	c.checkOpen()
 	return func(yield func(timeline.Causal[timeline.Fact]) bool) {
 		c.checkOpen()
-		for _, cf := range c.stepFacts {
+		for _, cf := range c.state.stepFacts {
 			if !yield(cf) {
 				return
 			}
@@ -177,7 +181,7 @@ func (c *CausalContext) StepFacts() func(yield func(timeline.Causal[timeline.Fac
 
 func (c *CausalContext) Facts() []timeline.Causal[timeline.Fact] {
 	c.checkOpen()
-	return c.state.stream.CausalSlice(c.decision)
+	return c.state.stream.CausalSlice(c.state.decision)
 }
 
 func (c *CausalContext) LatestBar(symbol string) (pit.MarketBar, bool) {

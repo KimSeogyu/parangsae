@@ -68,6 +68,9 @@ func (rs *runState) updateBarMarks() {
 }
 
 func (rs *runState) updateEntitlementMarks() error {
+	if len(rs.entitlementSpecs) == 0 {
+		return nil
+	}
 	for entSym, pos := range rs.led.Positions {
 		if pos == nil || pos.Qty.IsZero() || rs.directBarMark[entSym] {
 			continue
@@ -117,13 +120,18 @@ func (rs *runState) groupStepBars() {
 	if len(rs.queued) == 0 && len(rs.led.ShortPositions) == 0 {
 		return
 	}
-	for k := range rs.barsBySym {
-		rs.barsBySym[k] = rs.barsBySym[k][:0]
+	for _, sym := range rs.groupedSyms {
+		rs.barsBySym[sym] = rs.barsBySym[sym][:0]
 	}
+	rs.groupedSyms = rs.groupedSyms[:0]
 	for _, b := range rs.stepBars {
 		if !rs.offerBar(b) {
 			continue
 		}
-		rs.barsBySym[b.Symbol] = append(rs.barsBySym[b.Symbol], b)
+		bars := rs.barsBySym[b.Symbol]
+		if len(bars) == 0 {
+			rs.groupedSyms = append(rs.groupedSyms, b.Symbol)
+		}
+		rs.barsBySym[b.Symbol] = append(bars, b)
 	}
 }

@@ -89,3 +89,32 @@ func TestConservationCheckIsReusableAcrossLedgers(t *testing.T) {
 		t.Fatalf("the engine checks conservation on every step and must not allocate for it, got %.1f allocs", allocs)
 	}
 }
+
+func TestAppendHeldSymbolsKeepsThePrefixAndSortsTheHoldings(t *testing.T) {
+	stream := stepFactsTestStream(t)
+	bought := false
+	strat := &funcStrat{fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+		if !bought {
+			bought = true
+			q, err := fixed.QtyFromInt(1)
+			if err != nil {
+				return nil, err
+			}
+			return []execution.OrderRequest{{ClientOrderID: "a", Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q}}, nil
+		}
+		if got := ctx.AppendHeldSymbols([]string{"kept"}); len(got) != 2 || got[0] != "kept" || got[1] != "005930" {
+			t.Fatalf("AppendHeldSymbols = %v, want [kept 005930]", got)
+		}
+		if got := ctx.HeldSymbols(); len(got) != 1 || got[0] != "005930" {
+			t.Fatalf("HeldSymbols = %v, want [005930]", got)
+		}
+		return nil, nil
+	}}
+	res, err := Run(stream, strat, stepFactsTestConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Fills) != 1 {
+		t.Fatalf("the holding check needs one fill, got %d", len(res.Fills))
+	}
+}
