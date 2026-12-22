@@ -111,9 +111,9 @@ type w2etfLateMonthEnd struct {
 	last   map[string]int64
 }
 
-func w2etfJanuary2014DecidedInFebruary(first timeline.Date, assets []string, jumper string) w2etfLateMonthEnd {
-	days := slices.DeleteFunc(w2etfDaysBetween(first, timeline.MakeDate(2014, time.February, 14)), func(d timeline.Date) bool {
-		return d.Int() == 20140130 || d.Int() == 20140131
+func w2etfJanuary2003DecidedInFebruary(first timeline.Date, assets []string, jumper string) w2etfLateMonthEnd {
+	days := slices.DeleteFunc(w2etfDaysBetween(first, timeline.MakeDate(2003, time.February, 14)), func(d timeline.Date) bool {
+		return d.Int() == 20030131
 	})
 	out := w2etfLateMonthEnd{stream: &w2etfStream{volume: 10_000_000}, closes: make(map[string][]int64), last: make(map[string]int64)}
 	for i, sym := range assets {
@@ -121,7 +121,7 @@ func w2etfJanuary2014DecidedInFebruary(first timeline.Date, assets []string, jum
 		if sym == jumper {
 			quiet := path
 			path = func(k int, d timeline.Date) int64 {
-				if d.Int() >= 20140201 {
+				if d.Int() >= 20030201 {
 					return quiet(k, d) + 2_500
 				}
 				return quiet(k, d)
@@ -130,9 +130,9 @@ func w2etfJanuary2014DecidedInFebruary(first timeline.Date, assets []string, jum
 		out.stream.addSeries(sym, days, path)
 		for k, d := range days {
 			switch px := path(k, d); {
-			case d.Int() < 20140201:
+			case d.Int() < 20030201:
 				out.closes[sym] = append(out.closes[sym], px)
-			case d.Int() == 20140203:
+			case d.Int() == 20030203:
 				out.last[sym] = px
 			}
 		}
@@ -144,18 +144,18 @@ func w2etfJanuary2014DecidedInFebruary(first timeline.Date, assets []string, jum
 func TestW2ETFVolatilityOfAMonthDecidedLateExcludesTheNextMonth(t *testing.T) {
 	t.Run("etf_risk_parity_v2", func(t *testing.T) {
 		assets := w2etfMultiAsset[:10]
-		s := w2etfJanuary2014DecidedInFebruary(timeline.MakeDate(2013, time.October, 28), assets, assets[2])
+		s := w2etfJanuary2003DecidedInFebruary(timeline.MakeDate(2002, time.October, 28), assets, assets[2])
 		res := w2etfRun(t, "etf_risk_parity_v2", s.stream, 1000)
-		if got := w2etfDecisionDates(res); len(got) == 0 || got[0] != "2014-02-03" {
-			t.Fatalf("decisions on %v, want the January plan on 2014-02-03", got)
+		if got := w2etfDecisionDates(res); len(got) == 0 || got[0] != "2003-02-03" {
+			t.Fatalf("decisions on %v, want the January plan on 2003-02-03", got)
 		}
 		w2etfAssertInverseVolBuys(t, res.Decisions[0], s.closes, s.last)
 	})
 	t.Run("etf_sector_lowvol", func(t *testing.T) {
-		s := w2etfJanuary2014DecidedInFebruary(timeline.MakeDate(2013, time.January, 2), w2etfSectors, w2etfSectors[0])
+		s := w2etfJanuary2003DecidedInFebruary(timeline.MakeDate(2002, time.January, 21), w2etfSectors, w2etfSectors[0])
 		res := w2etfRun(t, "etf_sector_lowvol", s.stream, 1000)
-		if got := w2etfDecisionDates(res); len(got) == 0 || got[0] != "2014-02-03" {
-			t.Fatalf("decisions on %v, want the January plan on 2014-02-03", got)
+		if got := w2etfDecisionDates(res); len(got) == 0 || got[0] != "2003-02-03" {
+			t.Fatalf("decisions on %v, want the January plan on 2003-02-03", got)
 		}
 		if got := slices.Sorted(maps.Keys(w2etfHoldings(res.FinalLedger))); !slices.Equal(got, w2etfSectors[:3]) {
 			t.Fatalf("holding %v, want the quietest sectors through January %v although %s jumped in February", got, w2etfSectors[:3], w2etfSectors[0])

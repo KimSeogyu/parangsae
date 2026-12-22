@@ -25,7 +25,9 @@ type krxLunarAnchors struct {
 	chuseokDay   int
 }
 
-var krxLunarTable2015To2030 = [16]krxLunarAnchors{
+var krxLunarTable2013To2030 = [18]krxLunarAnchors{
+	{2013, time.February, 10, time.May, 17, time.September, 19},
+	{2014, time.January, 31, time.May, 6, time.September, 8},
 	{2015, time.February, 19, time.May, 25, time.September, 27},
 	{2016, time.February, 8, time.May, 14, time.September, 15},
 	{2017, time.January, 28, time.May, 3, time.October, 4},
@@ -44,7 +46,8 @@ var krxLunarTable2015To2030 = [16]krxLunarAnchors{
 	{2030, time.February, 3, time.May, 9, time.September, 12},
 }
 
-var krxSpecialClosures2015To2030 = [19]int{
+var krxSpecialClosures2013To2030 = [20]int{
+	20140604,
 	20150814,
 	20160413,
 	20160506,
@@ -67,14 +70,16 @@ var krxSpecialClosures2015To2030 = [19]int{
 }
 
 const (
-	krxCalendarFirstYear = 2015
+	krxCalendarFirstYear = 2013
 	krxCalendarLastYear  = 2030
 	maxDaysPerMonth      = 31
+
+	krxSubstituteFirstYear = 2014
 )
 
 type krxClosureCalendar [(krxCalendarLastYear - krxCalendarFirstYear + 1) * 12 * maxDaysPerMonth]bool
 
-var krxClosures2015To2030 = buildKRXClosures2015To2030()
+var krxClosures2013To2030 = buildKRXClosures2013To2030()
 
 func krxCalendarIndex(d timeline.Date) int {
 	return ((d.Year()-krxCalendarFirstYear)*12+int(d.Month())-1)*maxDaysPerMonth + d.Day() - 1
@@ -142,7 +147,7 @@ func collectKRXYearHolidays(anchor krxLunarAnchors) map[int][]krxSubRule {
 	addHoliday(chuseok, krxSubSunOrOverlap)
 	addHoliday(chuseok.AddDays(1), krxSubSunOrOverlap)
 
-	for _, sp := range krxSpecialClosures2015To2030 {
+	for _, sp := range krxSpecialClosures2013To2030 {
 		if sp/10000 == y {
 			addHoliday(timeline.MakeDate(y, time.Month((sp/100)%100), sp%100), krxSubNone)
 		}
@@ -203,9 +208,9 @@ func (c *krxClosureCalendar) applySubstitutes(byDate map[int][]krxSubRule, yearP
 	}
 }
 
-func buildKRXClosures2015To2030() *krxClosureCalendar {
+func buildKRXClosures2013To2030() *krxClosureCalendar {
 	closures := &krxClosureCalendar{}
-	for _, anchor := range krxLunarTable2015To2030 {
+	for _, anchor := range krxLunarTable2013To2030 {
 		y := anchor.year
 		closures.markYearWeekends(y)
 		byDate := collectKRXYearHolidays(anchor)
@@ -214,7 +219,9 @@ func buildKRXClosures2015To2030() *krxClosureCalendar {
 			yearPublicHoliday[k] = true
 			closures.markClosed(timeline.MakeDate(k/10000, time.Month((k/100)%100), k%100))
 		}
-		closures.applySubstitutes(byDate, yearPublicHoliday)
+		if y >= krxSubstituteFirstYear {
+			closures.applySubstitutes(byDate, yearPublicHoliday)
+		}
 		closures.markClosed(timeline.MakeDate(y, time.May, 1))
 		ye := timeline.MakeDate(y, time.December, 31)
 		for closures.isClosed(ye) {

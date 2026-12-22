@@ -185,11 +185,11 @@ func TestW2ETFMorningDistributionOnTheMonthEndSessionIsSignalNotTrigger(t *testi
 }
 
 func TestW2ETFMonthEndBeforeALunarHolidayMissingFromTheCalendarIsStillDecided(t *testing.T) {
-	days := slices.DeleteFunc(w2etfDaysBetween(timeline.MakeDate(2013, time.November, 1), timeline.MakeDate(2014, time.February, 14)), func(d timeline.Date) bool {
-		return d.Int() == 20140130 || d.Int() == 20140131
+	days := slices.DeleteFunc(w2etfDaysBetween(timeline.MakeDate(2002, time.November, 1), timeline.MakeDate(2003, time.February, 14)), func(d timeline.Date) bool {
+		return d.Int() == 20030131
 	})
 	january, february := w2etfSectors[3:6], w2etfSectors[7:10]
-	res := w2etfRun(t, "etf_sector_reversal_1m", w2etfReversalStream(days, map[int][]string{201401: january, 201402: february}), 1000)
+	res := w2etfRun(t, "etf_sector_reversal_1m", w2etfReversalStream(days, map[int][]string{200301: january, 200302: february}), 1000)
 	for sym, n := range w2etfHoldings(res.FinalLedger) {
 		if !slices.Contains(january, sym) || n < 3_600 {
 			t.Fatalf("final holdings must be the January losers %v at full size, got %s=%d", january, sym, n)
@@ -199,8 +199,8 @@ func TestW2ETFMonthEndBeforeALunarHolidayMissingFromTheCalendarIsStillDecided(t 
 		t.Fatalf("holding %d sectors, want 3", got)
 	}
 	for _, f := range res.Fills {
-		if slices.Contains(january, f.Symbol) && f.Side == ledger.SideBuy && f.Date.After(timeline.MakeDate(2014, time.February, 10)) {
-			t.Fatalf("%s bought on %s, want the January plan funded by 2014-02-10", f.Symbol, f.Date.ISO())
+		if slices.Contains(january, f.Symbol) && f.Side == ledger.SideBuy && f.Date.After(timeline.MakeDate(2003, time.February, 10)) {
+			t.Fatalf("%s bought on %s, want the January plan funded by 2003-02-10", f.Symbol, f.Date.ISO())
 		}
 	}
 }

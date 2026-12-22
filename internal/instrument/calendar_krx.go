@@ -12,7 +12,7 @@ func IsKRXTradingDay(d timeline.Date) bool {
 	}
 	y := d.Year()
 	if y >= krxCalendarFirstYear && y <= krxCalendarLastYear {
-		return !krxClosures2015To2030.isClosed(d)
+		return !krxClosures2013To2030.isClosed(d)
 	}
 	return isKRXTradingDayFallback(d)
 }
