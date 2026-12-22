@@ -125,7 +125,21 @@ func (s accountState) verifyReleasedSales() error {
 	return nil
 }
 
+func aheadOfClock(at, now timeline.UtcMicros) error {
+	return fmt.Errorf("booked at %s, after the current time %s; the file was edited or the clock is wrong", formatKST(at), formatKST(now))
+}
+
 func (s accountState) verifyAsOf(now timeline.UtcMicros) error {
+	for _, o := range s.Orders {
+		if at := max(o.AcceptedAtUs, o.Fill.BookedAtUs); at > now {
+			return fmt.Errorf("order %s is %w", o.BrokerOrderID, aheadOfClock(at, now))
+		}
+	}
+	for _, d := range s.Distributions {
+		if d.BookedAtUs > now {
+			return fmt.Errorf("distribution of %s on %s is %w", d.Symbol, d.ExDate.ISO(), aheadOfClock(d.BookedAtUs, now))
+		}
+	}
 	final := latestFinalSession(now)
 	for _, sold := range s.ReleasedSales {
 		if final.Before(sold.watchedThrough()) {

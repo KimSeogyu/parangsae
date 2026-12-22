@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/url"
 	"strings"
 	"testing"
@@ -53,4 +54,34 @@ func TestSimBooksNothingFromAReadThatTheFactorMovedIn(t *testing.T) {
 	r.requireBookedOnBothSides(simDistribution(simStockETF, exDate, 300, held))
 	r.mustAt(nextKRXSession(exDate), 18, 1)
 	r.requireBookedOnBothSides(simDistribution(simStockETF, exDate, 300, held))
+}
+
+func (r *simRun) edit(name string, change func(m map[string]any)) {
+	r.t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(r.read(name), &m); err != nil {
+		r.t.Fatal(err)
+	}
+	change(m)
+	raw, err := json.Marshal(m)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.restore(name, raw)
+}
+
+func TestSimRefusesADistributionDatedAheadOfTheClock(t *testing.T) {
+	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight", simPayout(t, simStockETF, simDec28, 300)))
+	r.startAndBuy(10_000_000)
+	r.mustAt(simDec28, 18, 1)
+	want := simDistribution(simStockETF, simDec28, 300, r.holdingTicks(simStockETF))
+	good := r.read("account.json")
+	r.edit("account.json", func(m map[string]any) {
+		d := m["distributions"].([]any)[0].(map[string]any)
+		d["ex_date"], d["booked_at_us"] = "2026-12-30", wp8bKST(simDec30, 18, 0, 0).UnixMicro()
+	})
+	r.requireRefusedUnchanged(simDec28, 18, 5, "simulated account file is corrupt", "2026-12-30", "after the current time")
+	r.restore("account.json", good)
+	r.mustAt(simDec28, 18, 6)
+	r.requireBookedOnBothSides(want)
 }
