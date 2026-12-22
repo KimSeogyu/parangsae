@@ -256,6 +256,7 @@ var (
 	ErrInvalidReceipt        = errors.New("execution: invalid or unverified proven receipt")
 	ErrWALLocked             = errors.New("execution: wal file is locked by another process")
 	ErrWALClosed             = errors.New("execution: wal is closed")
+	ErrWALVenue              = errors.New("execution: wal belongs to another venue")
 	ErrCorruptWAL            = errors.New("execution: corrupt wal record")
 	ErrEmptyClientOrderID    = errors.New("execution: client order id required")
 	ErrInvalidOrder          = errors.New("execution: invalid order request")

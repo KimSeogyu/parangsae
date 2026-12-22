@@ -60,7 +60,7 @@ func (m kisFactorMove) explainedRange() (*big.Rat, *big.Rat) {
 }
 
 func (m kisFactorMove) requireExplained() error {
-	if !hasKISAdjFactor(m.prev) || !hasKISAdjFactor(m.cur) || classifyKISAdjFactorStep(m.prev, m.cur) == kisAdjFactorFlat {
+	if !m.prev.HasAdjFactor() || !m.cur.HasAdjFactor() || kis.ClassifyAdjFactorStep(m.prev, m.cur) == kis.AdjFactorFlat {
 		return nil
 	}
 	f := m.factor()

@@ -50,7 +50,7 @@ func (st *kisReconcileState) applyBar(req reconcileRequest, idx *corpActionIndex
 		return pit.MarketBar{}, false, fmt.Errorf("reconcile kis %s %s: invalid OHLC bounds", req.symbol, b.Date.ISO())
 	}
 	step := st.newBarStep(idx, kis.DualDailyBar{Bar: b, AdjClose: db.AdjClose}, isHalted)
-	if st.hasLastDual && !isHalted && !hasKISAdjFactor(step.cur) && req.market == instrument.MarketKRXETF {
+	if st.hasLastDual && !isHalted && !step.cur.HasAdjFactor() && req.market == instrument.MarketKRXETF {
 		return pit.MarketBar{}, false, fmt.Errorf("%w: %s %s has no KIS adjusted close, so a distribution on that step cannot be ruled out", ErrUnmappedKISAdjFactorJump, req.symbol, b.Date.ISO())
 	}
 	prevClose, err := st.computePrevClose(req, step)
@@ -75,7 +75,7 @@ func (st *kisReconcileState) enterSpan(req reconcileRequest, first kis.DualDaily
 	if span == st.span {
 		return nil
 	}
-	if st.hasLastDual && hasKISAdjFactor(first) && classifyKISAdjFactorStep(st.lastDual, first) != kisAdjFactorFlat {
+	if st.hasLastDual && first.HasAdjFactor() && kis.ClassifyAdjFactorStep(st.lastDual, first) != kis.AdjFactorFlat {
 		return fmt.Errorf("%w: %s adjustment factor moved between the collected windows ending %s and starting %s, so a position held across them would be mispriced; widen --event-window or collect the full window", ErrUnmappedKISAdjFactorJump, req.symbol, st.lastDual.Bar.Date.ISO(), first.Bar.Date.ISO())
 	}
 	*st = kisReconcileState{span: span, synthesized: st.synthesized, derived: st.derived}
@@ -105,7 +105,7 @@ func (st *kisReconcileState) requireExplainedFactor(step kisBarStep) error {
 }
 
 func (st *kisReconcileState) advancePrev(dual kis.DualDailyBar, isHalted bool) {
-	if hasKISAdjFactor(dual) {
+	if dual.HasAdjFactor() {
 		st.lastDual, st.hasLastDual = dual, true
 	}
 	if isHalted {
@@ -117,7 +117,7 @@ func (st *kisReconcileState) advancePrev(dual kis.DualDailyBar, isHalted bool) {
 	st.prevClose = dual.Bar.RawClose
 	if !isHalted {
 		st.prevDual, st.hasPrevDual, st.haltedSincePrevDual = dual, true, false
-		st.trail = etfFactorTrail{base: dual, hasBase: hasKISAdjFactor(dual)}
+		st.trail = etfFactorTrail{base: dual, hasBase: dual.HasAdjFactor()}
 	}
 }
 
@@ -140,7 +140,7 @@ func (st *kisReconcileState) computePrevClose(req reconcileRequest, step kisBarS
 	if req.market == instrument.MarketKRXETF {
 		return prevClose, nil
 	}
-	if !st.hasLastDual || !hasKISAdjFactor(step.cur) || step.filedOnDate || classifyKISAdjFactorStep(st.lastDual, step.cur) == kisAdjFactorFlat {
+	if !st.hasLastDual || !step.cur.HasAdjFactor() || step.filedOnDate || kis.ClassifyAdjFactorStep(st.lastDual, step.cur) == kis.AdjFactorFlat {
 		return prevClose, nil
 	}
 	return kisFactorBasePrice(st.lastDual, step.cur, req.market)

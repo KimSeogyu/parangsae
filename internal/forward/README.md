@@ -8,6 +8,7 @@ Package `forward` (`parangsae/internal/forward`) manages durable forward-paper J
 
 - Sentinel errors: `ErrDuplicateDate`, `ErrCorruptLedger`, `ErrHashMismatch`, `ErrEmptyHypothesis`, `ErrMissingPrereg`, `ErrMissingHoldoutSHA`, `ErrInvalidEntry`, `ErrHoldoutAlreadyUsed`, `ErrPathOutsideRoot`, `ErrDuplicateSource`, `ErrTrialChainBroken`, `ErrInvalidHoldoutResult` `[io.go:ErrDuplicateDate]` `[io.go:ErrCorruptLedger]` `[io.go:ErrHashMismatch]` `[io.go:ErrEmptyHypothesis]` `[io.go:ErrMissingPrereg]` `[io.go:ErrMissingHoldoutSHA]` `[io.go:ErrInvalidEntry]` `[io.go:ErrHoldoutAlreadyUsed]` `[io.go:ErrPathOutsideRoot]` `[io.go:ErrDuplicateSource]` `[io.go:ErrTrialChainBroken]` `[io.go:ErrInvalidHoldoutResult]`
 - `func WriteFileAtomic(path string, data []byte, perm os.FileMode) error` `[io.go:WriteFileAtomic]`
+- `type FileLock struct`, `func AcquireFileLock(path string) (*FileLock, error)`, and `func (l *FileLock) Release() error`: a non-blocking exclusive lock on its own file for a caller that replaces its data file by rename; a held lock is `ErrFileLocked` `[filelock.go:AcquireFileLock]`
 - `func SHA256File(path string) (string, error)` and `func SHA256Bytes(b []byte) string` `[io.go:SHA256File]` `[io.go:SHA256Bytes]`
 - `type LedgerEntry struct { Date string; Strategy string; PreregSHA256 string; EquityTicks int64; CashTicks int64; Payload json.RawMessage }` `[ledger.go:LedgerEntry]`
 - `func ReadLedger(path string) ([]LedgerEntry, error)` `[ledger.go:ReadLedger]`

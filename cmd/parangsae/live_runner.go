@@ -94,6 +94,7 @@ type liveRunner struct {
 	wal             *execution.WAL
 	dart            *opendart.Client
 	quotes          liveQuoteProvider
+	holdings        liveHoldingsVerifier
 	parser          event.Parser
 	strategyName    string
 	maxOrderKRW     fixed.Notional

@@ -71,7 +71,7 @@ func resolveOrderPricing(req execution.OrderRequest) (string, string, error) {
 	}
 }
 
-func validateOrderConstraints(req execution.OrderRequest) error {
+func ValidateOrderConstraints(req execution.OrderRequest) error {
 	if err := validateKRXSymbol(req.Symbol); err != nil {
 		return fmt.Errorf("%w: %w", execution.ErrInvalidOrder, err)
 	}
@@ -103,7 +103,7 @@ type kisOrderParams struct {
 }
 
 func (c *Client) orderParams(req execution.OrderRequest) (kisOrderParams, error) {
-	if err := validateOrderConstraints(req); err != nil {
+	if err := ValidateOrderConstraints(req); err != nil {
 		return kisOrderParams{}, err
 	}
 	trID, err := resolveOrderTRID(c.cfg.Mode, req.Side)

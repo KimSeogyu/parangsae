@@ -13,6 +13,8 @@ import (
 	"parangsae/internal/instrument"
 )
 
+const statusNotTradable = "58"
+
 func (c *Client) fetchInquirePrice(ctx context.Context, symbol, op string) (httpResult, error) {
 	if err := validateKRXSymbol(symbol); err != nil {
 		return httpResult{}, err
@@ -20,7 +22,7 @@ func (c *Client) fetchInquirePrice(ctx context.Context, symbol, op string) (http
 	q := url.Values{}
 	q.Set("FID_COND_MRKT_DIV_CODE", "J")
 	q.Set("FID_INPUT_ISCD", symbol)
-	u := strings.TrimRight(c.cfg.BaseURL, "/") + "/uapi/domestic-stock/v1/quotations/inquire-price?" + q.Encode()
+	u := strings.TrimRight(c.cfg.BaseURL, "/") + quotationsPathPrefix + "inquire-price?" + q.Encode()
 	res, err := c.getReadOnly(ctx, u, "FHKST01010100", "")
 	if err != nil {
 		return httpResult{}, err
@@ -73,7 +75,7 @@ func (c *Client) FetchSymbolMeta(ctx context.Context, symbol string) (SymbolMeta
 		return SymbolMeta{}, fmt.Errorf("%w: %s", ErrAPIRejected, c.scrubWithToken(out.Msg1, res.token))
 	}
 	statusStr := strings.TrimSpace(out.Output.IscdStatClsCode)
-	isDelisted := statusStr == "58"
+	isDelisted := statusStr == statusNotTradable
 	market, err := classifySymbolMarket(symbol, out.Output.RprsMrktKorName, isDelisted)
 	if err != nil {
 		return SymbolMeta{}, err

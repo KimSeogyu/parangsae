@@ -37,6 +37,7 @@ type livePendingSnapshot struct {
 
 type liveStrategyStateSnapshot struct {
 	Strategy          string                        `json:"strategy,omitempty"`
+	Venue             string                        `json:"venue,omitempty"`
 	CurrentKSTDay     string                        `json:"current_kst_day,omitempty"`
 	SeenRcepts        []string                      `json:"seen_rcepts,omitempty"`
 	TargetExit        map[string]timeline.Date      `json:"target_exit,omitempty"`
@@ -198,6 +199,7 @@ func encodeStrategyStateSnapshot(st *liveRuntimeState) (liveStrategyStateSnapsho
 	}
 	return liveStrategyStateSnapshot{
 		Strategy:          st.strategy,
+		Venue:             string(st.venue),
 		CurrentKSTDay:     st.currentKSTDay,
 		SeenRcepts:        sortedTrueKeys(st.seenRcept),
 		FilledRcepts:      sortedTrueKeys(st.filledRcepts),

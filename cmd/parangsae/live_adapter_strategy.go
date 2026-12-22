@@ -19,10 +19,7 @@ import (
 	"parangsae/internal/timeline"
 )
 
-const (
-	liveAdapterWarmupSessions   = 60
-	liveDailyBarFinalAfterClose = 150 * time.Minute
-)
+const liveAdapterWarmupSessions = 60
 
 type liveUniverseMember struct {
 	symbol string
@@ -151,7 +148,7 @@ func parseLiveUniverse(raw string) ([]liveUniverseMember, error) {
 func liveLatestCompletedSession(now time.Time) timeline.Date {
 	us := timeline.UtcMicros(now.UTC().UnixMicro())
 	today := timeline.DateFromKSTMicros(us)
-	finalAt := today.KSTMarketCloseMicros() + timeline.UtcMicros(liveDailyBarFinalAfterClose.Microseconds())
+	finalAt := today.KSTMarketCloseMicros() + timeline.UtcMicros(kis.DailyRowFinalAfterClose.Microseconds())
 	if instrument.IsKRXTradingDay(today) && us >= finalAt {
 		return today
 	}

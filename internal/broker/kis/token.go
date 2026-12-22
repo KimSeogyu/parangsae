@@ -107,7 +107,7 @@ func (c *Client) fetchTokenBody(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.cfg.BaseURL, "/")+"/oauth2/tokenP", bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.cfg.BaseURL, "/")+tokenIssuePath, bytes.NewReader(raw))
 	if err != nil {
 		return nil, c.scrubErrWithToken(err, c.token)
 	}

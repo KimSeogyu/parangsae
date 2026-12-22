@@ -73,6 +73,8 @@ type SymbolMeta struct {
 	IsDelisted bool
 }
 
+const DailyRowFinalAfterClose = 150 * time.Minute
+
 type DualDailyBar struct {
 	Bar      pit.MarketBar
 	AdjClose fixed.Price
@@ -208,6 +210,10 @@ func NewClient(cfg Config) (*Client, error) {
 	if cfg.ProdCode == "" {
 		cfg.ProdCode = "01"
 	}
+	return newPacedClient(cfg), nil
+}
+
+func newPacedClient(cfg Config) *Client {
 	baseTrim := strings.TrimRight(cfg.BaseURL, "/")
 	if cfg.TokenCachePath == "" && (baseTrim == BaseURLPaper || baseTrim == BaseURLLive) {
 		if cacheDir, err := secrets.DefaultCacheDir(); err == nil && cacheDir != "" {
@@ -235,5 +241,5 @@ func NewClient(cfg Config) (*Client, error) {
 		},
 		minInterval:   minInterval,
 		rateRetryWait: rateRetryWait,
-	}, nil
+	}
 }

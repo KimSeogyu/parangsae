@@ -69,6 +69,9 @@ func (r *liveRunner) pollOnce(ctx context.Context, now time.Time) error {
 	defer cancel()
 	pc.ctx = pollCtx
 	r.beginPollCycle(pc, now)
+	if err := r.verifySimHoldings(pc); err != nil {
+		return r.finishPollCycle(pc, err)
+	}
 	if r.adapter != nil {
 		return r.pollAdapter(pc, now)
 	}

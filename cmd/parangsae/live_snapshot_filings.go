@@ -154,6 +154,9 @@ func decodeRestartState(st *liveRuntimeState, sSnap liveStrategyStateSnapshot) e
 	if st.strategy, err = decodeStrategyBinding(sSnap.Strategy); err != nil {
 		return err
 	}
+	if st.venue, err = parseLiveVenue(sSnap.Venue); err != nil {
+		return fmt.Errorf("decode ledger snapshot: %w", err)
+	}
 	st.adapter, err = decodeLiveAdapterState(sSnap.Adapter)
 	return err
 }
