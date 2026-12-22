@@ -247,3 +247,77 @@ func TestWP7ZeroParticipationCapLimitsAutoCoverToBarVolume(t *testing.T) {
 		t.Fatalf("auto-cover with cap=0 must stop at bar volume 40, covered %s (fills=%+v)", fixed.FormatDecimal(covered), res.Fills)
 	}
 }
+
+func TestWP7MOCAtLimitLockedCloseIsRejected(t *testing.T) {
+	d0 := timeline.MakeDate(2024, time.June, 12)
+	d1 := timeline.MakeDate(2024, time.June, 13)
+	d2 := timeline.MakeDate(2024, time.June, 14)
+	kosdaq := instrument.MarketKRXKOSDAQ
+	kospi := instrument.MarketKRXKOSPI
+	initCash, _ := fixed.CashFromInt(100_000_000)
+	run := func(t *testing.T, facts []timeline.Fact, mkt instrument.Market, orders map[timeline.Date][]execution.OrderRequest) *RunResult {
+		t.Helper()
+		res, err := Run(mustStream(t, facts), &funcStrat{
+			name: "wp7_moc_limit_lock",
+			fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+				return orders[ctx.Date()], nil
+			},
+		}, RunConfig{Mode: execution.ModeBacktest, InitialCash: initCash, Costs: instrument.DefaultKRXSchedule(mkt), FillDelayBars: 1})
+		if err != nil || res.ConservationErr != nil {
+			t.Fatalf("run err=%v cons=%v", err, res.ConservationErr)
+		}
+		return res
+	}
+	mocBuy := func(id string, qty int64) execution.OrderRequest {
+		return execution.OrderRequest{ClientOrderID: id, Symbol: "260970", Market: kosdaq, Side: ledger.SideBuy, Type: execution.OrderMarket, TIF: execution.TIFMOC, Qty: wp7Q(t, qty)}
+	}
+
+	t.Run("buy_moc_at_limit_up_close", func(t *testing.T) {
+		res := run(t, []timeline.Fact{
+			wp7Bar(t, d0, "260970", kosdaq, 36_000, 36_300, 35_800, 36_050, 36_000, 100_000),
+			wp7Bar(t, d1, "260970", kosdaq, 37_900, 46_850, 37_450, 46_850, 36_050, 1_000_000),
+		}, kosdaq, map[timeline.Date][]execution.OrderRequest{d0: {
+			mocBuy("moc-buy-41", 41),
+			{ClientOrderID: "open-buy-10", Symbol: "260970", Market: kosdaq, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: wp7Q(t, 10)},
+		}})
+		if got := wp7Reasons(res)["moc-buy-41"]; got != "limit_up_lock" {
+			t.Fatalf("buy MOC at a close locked at limit-up 46,850 must be rejected as limit_up_lock, got %q (fills=%+v)", got, res.Fills)
+		}
+		limitUp := wp7P(t, 46_850)
+		for _, f := range res.Fills {
+			if f.Price.Ticks() > limitUp.Ticks() {
+				t.Fatalf("fill above the legal limit-up price 46,850: %+v", f)
+			}
+		}
+		if len(res.Fills) != 1 || res.Fills[0].Qty != wp7Q(t, 10) || res.Fills[0].Date != d1 {
+			t.Fatalf("the opening market buy is not a closing-auction order and must still fill once, got %+v", res.Fills)
+		}
+	})
+
+	t.Run("buy_moc_one_tick_below_limit_up_fills", func(t *testing.T) {
+		res := run(t, []timeline.Fact{
+			wp7Bar(t, d0, "260970", kosdaq, 36_000, 36_300, 35_800, 36_050, 36_000, 100_000),
+			wp7Bar(t, d1, "260970", kosdaq, 37_900, 46_850, 37_450, 46_800, 36_050, 1_000_000),
+		}, kosdaq, map[timeline.Date][]execution.OrderRequest{d0: {mocBuy("moc-buy-41", 41)}})
+		if len(res.RejectedOrders) != 0 || len(res.Fills) != 1 || res.Fills[0].Qty != wp7Q(t, 41) {
+			t.Fatalf("buy MOC closing one tick below limit-up must fill, fills=%+v rejected=%+v", res.Fills, res.RejectedOrders)
+		}
+	})
+
+	t.Run("sell_moc_at_limit_down_close", func(t *testing.T) {
+		res := run(t, []timeline.Fact{
+			wp7Bar(t, d0, "010130", kospi, 1_540_000, 1_540_000, 1_540_000, 1_540_000, 1_540_000, 100_000),
+			wp7Bar(t, d1, "010130", kospi, 1_540_000, 1_550_000, 1_530_000, 1_543_000, 1_540_000, 100_000),
+			wp7Bar(t, d2, "010130", kospi, 1_486_000, 1_519_000, 1_081_000, 1_081_000, 1_543_000, 100_000),
+		}, kospi, map[timeline.Date][]execution.OrderRequest{
+			d0: {{ClientOrderID: "buy-10", Symbol: "010130", Market: kospi, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: wp7Q(t, 10)}},
+			d1: {{ClientOrderID: "moc-sell-10", Symbol: "010130", Market: kospi, Side: ledger.SideSell, Type: execution.OrderMarket, TIF: execution.TIFMOC, Qty: wp7Q(t, 10), ReduceOnly: true}},
+		})
+		if got := wp7Reasons(res)["moc-sell-10"]; got != "limit_down_lock" {
+			t.Fatalf("sell MOC at a close locked at limit-down 1,081,000 must be rejected as limit_down_lock, got %q (fills=%+v)", got, res.Fills)
+		}
+		if pos := res.FinalLedger.Positions["010130"]; pos == nil || pos.Qty != wp7Q(t, 10) {
+			t.Fatalf("rejected MOC sell must leave the 10-share position open, got %+v", pos)
+		}
+	})
+}
