@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"parangsae/internal/event"
@@ -63,6 +64,7 @@ func (b *streamFactBuilder) commit(it *streamItem, seq uint64) (timeline.Fact, e
 }
 
 func (b *streamFactBuilder) commitWindow(facts []timeline.Fact, window []streamItem) ([]timeline.Fact, error) {
+	facts = slices.Grow(facts, len(window))
 	for i := range window {
 		fact, err := b.commit(&window[i], uint64(len(facts)+1))
 		if err != nil {

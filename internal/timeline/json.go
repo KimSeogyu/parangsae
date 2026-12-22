@@ -2,6 +2,8 @@ package timeline
 
 import (
 	"encoding/json"
+
+	"parangsae/internal/fixed"
 )
 
 func (d Date) MarshalJSON() ([]byte, error) {
@@ -12,8 +14,8 @@ func (d Date) MarshalJSON() ([]byte, error) {
 }
 
 func (d *Date) UnmarshalJSON(data []byte) error {
-	var raw string
-	if err := json.Unmarshal(data, &raw); err != nil {
+	raw, err := fixed.UnquoteJSON(data)
+	if err != nil {
 		return err
 	}
 	if raw == "" {
@@ -28,10 +30,32 @@ func (d *Date) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+const maxPlainMicrosDigits = 18
+
+func unmarshalMicros(data []byte) (int64, error) {
+	if len(data) == 0 || len(data) > maxPlainMicrosDigits || data[0] == '0' {
+		return unmarshalInt64(data)
+	}
+	var v int64
+	for _, c := range data {
+		if c < '0' || c > '9' {
+			return unmarshalInt64(data)
+		}
+		v = v*10 + int64(c-'0')
+	}
+	return v, nil
+}
+
+func unmarshalInt64(data []byte) (int64, error) {
+	var v int64
+	err := json.Unmarshal(data, &v)
+	return v, err
+}
+
 func (t EventTs) MarshalJSON() ([]byte, error) { return json.Marshal(int64(t.us)) }
 func (t *EventTs) UnmarshalJSON(data []byte) error {
-	var v int64
-	if err := json.Unmarshal(data, &v); err != nil {
+	v, err := unmarshalMicros(data)
+	if err != nil {
 		return err
 	}
 	if v <= 0 {
@@ -43,8 +67,8 @@ func (t *EventTs) UnmarshalJSON(data []byte) error {
 
 func (t AvailableTs) MarshalJSON() ([]byte, error) { return json.Marshal(int64(t.us)) }
 func (t *AvailableTs) UnmarshalJSON(data []byte) error {
-	var v int64
-	if err := json.Unmarshal(data, &v); err != nil {
+	v, err := unmarshalMicros(data)
+	if err != nil {
 		return err
 	}
 	if v <= 0 {
@@ -56,8 +80,8 @@ func (t *AvailableTs) UnmarshalJSON(data []byte) error {
 
 func (t ReceivedTs) MarshalJSON() ([]byte, error) { return json.Marshal(int64(t.us)) }
 func (t *ReceivedTs) UnmarshalJSON(data []byte) error {
-	var v int64
-	if err := json.Unmarshal(data, &v); err != nil {
+	v, err := unmarshalMicros(data)
+	if err != nil {
 		return err
 	}
 	if v < 0 {
@@ -69,8 +93,8 @@ func (t *ReceivedTs) UnmarshalJSON(data []byte) error {
 
 func (t DecisionTime) MarshalJSON() ([]byte, error) { return json.Marshal(int64(t.us)) }
 func (t *DecisionTime) UnmarshalJSON(data []byte) error {
-	var v int64
-	if err := json.Unmarshal(data, &v); err != nil {
+	v, err := unmarshalMicros(data)
+	if err != nil {
 		return err
 	}
 	if v < 0 {

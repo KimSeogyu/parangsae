@@ -1,8 +1,6 @@
 package court
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"testing"
 
 	"parangsae/internal/event"
@@ -11,9 +9,9 @@ import (
 )
 
 func payloadDigest(payload any) string {
-	h := sha256.New()
+	h := newStreamHasher()
 	hashFactPayload(h, payload)
-	return hex.EncodeToString(h.Sum(nil))
+	return h.digest()
 }
 
 func TestFutureMutationChangesParsedB001Fields(t *testing.T) {

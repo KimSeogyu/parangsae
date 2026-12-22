@@ -1,8 +1,6 @@
 package court
 
 import (
-	"hash"
-
 	"parangsae/internal/event/buyback"
 	"parangsae/internal/event/contract"
 	"parangsae/internal/event/governance"
@@ -12,7 +10,7 @@ import (
 	"parangsae/internal/event/tender"
 )
 
-func hashEventDocPayload(h hash.Hash, payload any) bool {
+func hashEventDocPayload(h *streamHasher, payload any) bool {
 	if hashOfferOrRightsPayload(h, payload) {
 		return true
 	}
@@ -22,7 +20,7 @@ func hashEventDocPayload(h hash.Hash, payload any) bool {
 	return hashCapitalDocPayload(h, payload)
 }
 
-func hashOfferOrRightsPayload(h hash.Hash, payload any) bool {
+func hashOfferOrRightsPayload(h *streamHasher, payload any) bool {
 	switch p := payload.(type) {
 	case tender.OfferDoc:
 		hashTenderOffer(h, p)
@@ -54,7 +52,7 @@ func hashOfferOrRightsPayload(h hash.Hash, payload any) bool {
 	return true
 }
 
-func hashCorporateDocPayload(h hash.Hash, payload any) bool {
+func hashCorporateDocPayload(h *streamHasher, payload any) bool {
 	switch p := payload.(type) {
 	case buyback.Doc:
 		hashBuybackDoc(h, p)
@@ -86,7 +84,7 @@ func hashCorporateDocPayload(h hash.Hash, payload any) bool {
 	return true
 }
 
-func hashCapitalDocPayload(h hash.Hash, payload any) bool {
+func hashCapitalDocPayload(h *streamHasher, payload any) bool {
 	switch p := payload.(type) {
 	case mezzanine.Doc:
 		hashMezzanineDoc(h, p)
@@ -110,7 +108,7 @@ func hashCapitalDocPayload(h hash.Hash, payload any) bool {
 	return true
 }
 
-func hashTenderOffer(h hash.Hash, p tender.OfferDoc) {
+func hashTenderOffer(h *streamHasher, p tender.OfferDoc) {
 	hashStr(h, "tender_offer")
 	hashStr(h, p.RceptNo)
 	hashStr(h, p.RceptDate.ISO())
@@ -130,7 +128,7 @@ func hashTenderOffer(h hash.Hash, p tender.OfferDoc) {
 	hashBool(h, p.IsAmendment)
 }
 
-func hashTenderResult(h hash.Hash, p tender.ResultDoc) {
+func hashTenderResult(h *streamHasher, p tender.ResultDoc) {
 	hashStr(h, "tender_result")
 	hashStr(h, p.RceptNo)
 	hashStr(h, p.RceptDate.ISO())
@@ -145,7 +143,7 @@ func hashTenderResult(h hash.Hash, p tender.ResultDoc) {
 	hashBool(h, p.IsAmendment)
 }
 
-func hashRightsOffering(h hash.Hash, p rights.RightsOfferingDoc) {
+func hashRightsOffering(h *streamHasher, p rights.RightsOfferingDoc) {
 	hashStr(h, "rights_offering")
 	hashStr(h, p.RceptNo)
 	hashStr(h, p.RceptDate.ISO())
@@ -164,7 +162,7 @@ func hashRightsOffering(h hash.Hash, p rights.RightsOfferingDoc) {
 	hashBool(h, p.IsWithdrawn)
 }
 
-func hashBuybackDoc(h hash.Hash, p buyback.Doc) {
+func hashBuybackDoc(h *streamHasher, p buyback.Doc) {
 	hashStr(h, "buyback_doc")
 	hashStr(h, p.RceptNo)
 	hashStr(h, p.RceptDate.ISO())
@@ -185,7 +183,7 @@ func hashBuybackDoc(h hash.Hash, p buyback.Doc) {
 	hashBool(h, p.IsAmendment)
 }
 
-func hashContractDoc(h hash.Hash, p contract.Doc) {
+func hashContractDoc(h *streamHasher, p contract.Doc) {
 	hashStr(h, "contract_doc")
 	hashStr(h, p.RceptNo)
 	hashStr(h, p.RceptDate.ISO())
@@ -201,7 +199,7 @@ func hashContractDoc(h hash.Hash, p contract.Doc) {
 	hashBool(h, p.IsAmendment)
 }
 
-func hashOwnershipDoc(h hash.Hash, p ownership.Doc) {
+func hashOwnershipDoc(h *streamHasher, p ownership.Doc) {
 	hashStr(h, "ownership_doc")
 	hashStr(h, p.RceptNo)
 	hashStr(h, p.RceptDate.ISO())
@@ -217,7 +215,7 @@ func hashOwnershipDoc(h hash.Hash, p ownership.Doc) {
 	hashBool(h, p.IsAmendment)
 }
 
-func hashMezzanineDoc(h hash.Hash, p mezzanine.Doc) {
+func hashMezzanineDoc(h *streamHasher, p mezzanine.Doc) {
 	hashStr(h, "mezzanine_doc")
 	hashStr(h, p.RceptNo)
 	hashStr(h, p.RceptDate.ISO())
@@ -236,7 +234,7 @@ func hashMezzanineDoc(h hash.Hash, p mezzanine.Doc) {
 	hashBool(h, p.IsAmendment)
 }
 
-func hashGovernanceDoc(h hash.Hash, p governance.Doc) {
+func hashGovernanceDoc(h *streamHasher, p governance.Doc) {
 	hashStr(h, "governance_doc")
 	hashStr(h, p.RceptNo)
 	hashStr(h, p.RceptDate.ISO())

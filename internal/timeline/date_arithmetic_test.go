@@ -1,6 +1,7 @@
 package timeline
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -23,6 +24,11 @@ func TestDateArithmeticFollowsTheProlepticCalendar(t *testing.T) {
 			if got, want := MakeDate(2024, month, day), dateOfTime(time.Date(2024, month, day, 0, 0, 0, 0, time.UTC)); got != want {
 				t.Fatalf("MakeDate(2024, %d, %d) = %s, want %s", month, day, got.ISO(), want.ISO())
 			}
+		}
+	}
+	for _, d := range []Date{{}, MakeDate(1, time.January, 9), MakeDate(987, time.December, 31), MakeDate(2024, time.October, 10), MakeDate(12345, time.March, 4), MakeDate(-7, time.March, 4)} {
+		if got, want := d.ISO(), fmt.Sprintf("%04d-%02d-%02d", d.year, int(d.month), d.day); got != want {
+			t.Fatalf("ISO = %q, want %q", got, want)
 		}
 	}
 	var zero Date

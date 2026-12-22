@@ -133,9 +133,23 @@ func (d Date) Month() time.Month     { return d.month }
 func (d Date) Day() int              { return d.day }
 func (d Date) TimeUTC() time.Time    { return time.Date(d.year, d.month, d.day, 0, 0, 0, 0, time.UTC) }
 func (d Date) Weekday() time.Weekday { return d.TimeUTC().Weekday() }
-func (d Date) ISO() string           { return fmt.Sprintf("%04d-%02d-%02d", d.year, int(d.month), d.day) }
 func (d Date) Compact() string       { return fmt.Sprintf("%04d%02d%02d", d.year, int(d.month), d.day) }
 func (d Date) Int() int              { return d.year*10000 + int(d.month)*100 + d.day }
+func decimalDigit(v, unit int) byte {
+	return '0' + byte(v/unit%10)
+}
+
+func (d Date) ISO() string {
+	y, m, day := d.year, int(d.month), d.day
+	if y < 0 || y > 9999 {
+		return fmt.Sprintf("%04d-%02d-%02d", y, m, day)
+	}
+	return string([]byte{
+		decimalDigit(y, 1000), decimalDigit(y, 100), decimalDigit(y, 10), decimalDigit(y, 1), '-',
+		decimalDigit(m, 10), decimalDigit(m, 1), '-', decimalDigit(day, 10), decimalDigit(day, 1),
+	})
+}
+
 func (d Date) AddDays(n int) Date {
 	if isMonthDay(d.month, d.day+n) {
 		return Date{year: d.year, month: d.month, day: d.day + n}

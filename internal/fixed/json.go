@@ -9,9 +9,31 @@ func marshalDecimal(ticks int64) ([]byte, error) {
 	return json.Marshal(FormatDecimal(ticks))
 }
 
-func unmarshalDecimal(data []byte, nonNeg bool) (int64, error) {
+func isPlainJSONString(data []byte) bool {
+	last := len(data) - 1
+	if last < 1 || data[0] != '"' || data[last] != '"' {
+		return false
+	}
+	for _, c := range data[1:last] {
+		if c < ' ' || c > '~' || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+func UnquoteJSON(data []byte) (string, error) {
+	if isPlainJSONString(data) {
+		return string(data[1 : len(data)-1]), nil
+	}
 	var raw string
-	if err := json.Unmarshal(data, &raw); err != nil {
+	err := json.Unmarshal(data, &raw)
+	return raw, err
+}
+
+func unmarshalDecimal(data []byte, nonNeg bool) (int64, error) {
+	raw, err := UnquoteJSON(data)
+	if err != nil {
 		return 0, err
 	}
 	v, err := ParseDecimal(raw)

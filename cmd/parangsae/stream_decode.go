@@ -48,27 +48,41 @@ type streamLineReader struct {
 	lineNo int
 }
 
-func (lr *streamLineReader) nextWindow() ([]streamItem, bool, error) {
-	var items []streamItem
+type numberedLine struct {
+	no  int
+	raw []byte
+}
+
+func (lr *streamLineReader) nextLines() ([]numberedLine, bool, error) {
+	var lines []numberedLine
 	size := 0
 	for size < streamDecodeWindowBytes {
 		rawLine, atEOF, err := readBoundedJSONLLine(lr.br, maxStreamJSONLLineBytes)
 		if err != nil {
-			return items, false, fmt.Errorf("line %d: %w", lr.lineNo+1, err)
+			return lines, false, fmt.Errorf("line %d: %w", lr.lineNo+1, err)
 		}
 		if atEOF && len(rawLine) == 0 {
-			return items, false, nil
+			return lines, false, nil
 		}
 		lr.lineNo++
 		if line := bytes.TrimSpace(rawLine); len(line) != 0 {
-			items = append(items, streamItem{line: lr.lineNo, raw: line})
+			lines = append(lines, numberedLine{no: lr.lineNo, raw: line})
 			size += len(line)
 		}
 		if atEOF {
-			return items, false, nil
+			return lines, false, nil
 		}
 	}
-	return items, true, nil
+	return lines, true, nil
+}
+
+func (lr *streamLineReader) nextWindow() ([]streamItem, bool, error) {
+	lines, more, err := lr.nextLines()
+	items := make([]streamItem, len(lines))
+	for i, l := range lines {
+		items[i].line, items[i].raw = l.no, l.raw
+	}
+	return items, more, err
 }
 
 func decodeStreamRecordLine(line []byte) (StreamRecord, error) {
