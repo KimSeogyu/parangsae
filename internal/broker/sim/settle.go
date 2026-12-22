@@ -124,13 +124,13 @@ func (b *Broker) settle(ctx context.Context, idx int) error {
 	if err == nil {
 		return b.settleAuction(idx, row)
 	}
-	if errors.Is(err, ErrCorporateAction) || errors.Is(err, ErrMarketData) {
+	if errors.Is(err, ErrCorporateAction) {
 		return err
 	}
 	if errors.Is(err, errNoSessionRow) && now >= nextOpeningCall(o.Session) {
 		return b.end(b.state.clone(), idx, orderEnd{state: execution.StateExpired, reason: "no verified session row"})
 	}
-	b.cfg.Logger.Warn("simulated order stays open until its session row is final", "client_order_id", o.ClientOrderID, "symbol", o.Symbol, "session", o.Session.ISO(), "err", err)
+	b.cfg.Logger.Warn("simulated order stays open until its daily rows can be read", "client_order_id", o.ClientOrderID, "symbol", o.Symbol, "session", o.Session.ISO(), "err", err)
 	return nil
 }
 
