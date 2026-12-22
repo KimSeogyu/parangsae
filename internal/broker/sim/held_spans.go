@@ -10,7 +10,10 @@ import (
 	"parangsae/internal/timeline"
 )
 
-const lateFactorWatchSessions = 20
+const (
+	lateFactorWatchSessions = 20
+	lateFactorWatchMinDays  = lateFactorWatchSessions / 5 * 7
+)
 
 type sessionClose struct {
 	symbol    string
@@ -61,6 +64,13 @@ func (span heldSpan) watchedThrough() timeline.Date {
 		return span.Through
 	}
 	return instrument.AddKRXTradingDays(span.Through, lateFactorWatchSessions)
+}
+
+func (span heldSpan) earliestRelease() timeline.Date {
+	if span.Market != instrument.MarketKRXETF {
+		return span.Through
+	}
+	return span.Through.AddDays(lateFactorWatchMinDays)
 }
 
 func (s accountState) heldSpans() []heldSpan {

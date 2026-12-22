@@ -27,10 +27,14 @@ func shift(us timeline.UtcMicros, d time.Duration) timeline.UtcMicros {
 }
 
 func callAt(us timeline.UtcMicros) (marketCall, bool) {
-	day := timeline.DateFromKSTMicros(us)
-	if !instrument.IsKRXTradingDay(day) {
+	if !instrument.IsKRXTradingDay(timeline.DateFromKSTMicros(us)) {
 		return "", false
 	}
+	return callAtTimeOfDay(us)
+}
+
+func callAtTimeOfDay(us timeline.UtcMicros) (marketCall, bool) {
+	day := timeline.DateFromKSTMicros(us)
 	open := day.KSTMarketOpenMicros()
 	switch {
 	case us < shift(open, -openingCallLead) || us >= day.KSTMarketCloseMicros():

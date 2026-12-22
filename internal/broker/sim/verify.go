@@ -16,7 +16,7 @@ func (o order) verify(idx int) error {
 	if o.ClientOrderID == "" || o.BrokerOrderID != fmt.Sprintf(brokerIDTemplate, idx+1) {
 		return fmt.Errorf("order %d has no usable identity", idx+1)
 	}
-	if call, open := callAt(o.AcceptedAtUs); !open || call != o.Call || timeline.DateFromKSTMicros(o.AcceptedAtUs) != o.Session {
+	if call, open := callAtTimeOfDay(o.AcceptedAtUs); !open || call != o.Call || timeline.DateFromKSTMicros(o.AcceptedAtUs) != o.Session {
 		return fmt.Errorf("order %s names the %q call of %s but was accepted at %s", o.BrokerOrderID, o.Call, o.Session.ISO(), formatKST(o.AcceptedAtUs))
 	}
 	if err := o.verifyTerms(); err != nil {
@@ -140,10 +140,10 @@ func (s accountState) verifyAsOf(now timeline.UtcMicros) error {
 			return fmt.Errorf("distribution of %s on %s is %w", d.Symbol, d.ExDate.ISO(), aheadOfClock(d.BookedAtUs, now))
 		}
 	}
-	final := latestFinalSession(now)
+	today := timeline.DateFromKSTMicros(now)
 	for _, sold := range s.ReleasedSales {
-		if final.Before(sold.watchedThrough()) {
-			return fmt.Errorf("sale of %s on %s is released, but it is watched until the row of %s is final", sold.Symbol, sold.Through.ISO(), sold.watchedThrough().ISO())
+		if today.Before(sold.earliestRelease()) {
+			return fmt.Errorf("sale of %s on %s is released, but its watch cannot end before %s", sold.Symbol, sold.Through.ISO(), sold.earliestRelease().ISO())
 		}
 	}
 	return nil
