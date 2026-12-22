@@ -185,6 +185,7 @@ func TestTreasurySharesPaidAsConsiderationAreShareSwap(t *testing.T) {
 		"결제수단 : 자기주식을 현금에 갈음해 지급":                   true,
 		"결제수단 : 현금이 아닌 자기주식 100주를 지급":               true,
 		"지급방법 : 자기주식 보통주식 100주로 매수대금을 지급":           true,
+		"지급방법 : 자기주식으로 매수대금에 갈음":                    true,
 		"지급방법 : 자기주식 등으로 대금을 지급":                    true,
 		"지급방법 : 자기주식 공개매수대금은 결제일에 응모주주의 계좌로 지급합니다.": false,
 		"지급방법 : 자기주식의 매수대금을 응모주주의 계좌로 지급":           false,

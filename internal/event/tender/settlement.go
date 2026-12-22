@@ -54,7 +54,7 @@ func hasUnnegatedSingleCue(s, cue string) bool {
 }
 
 var (
-	treasurySwapVerbCues  = []string{"교부", "지급", "대체", "이전", "교환", "현물", "배정"}
+	treasurySwapVerbCues  = []string{"교부", "지급", "대체", "이전", "교환", "현물", "배정", "갈음"}
 	treasuryRetentionCues = []string{"취득", "소각", "매수", "대상으로", "제외"}
 	treasuryPaymentCues   = []string{"현금", "금전", "대금"}
 )
