@@ -3,6 +3,7 @@ package sim
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"parangsae/internal/broker/kis"
 	"parangsae/internal/execution"
@@ -65,6 +66,9 @@ func (b *Broker) SubmitOrder(ctx context.Context, req execution.OrderRequest) (e
 
 func (b *Broker) accept(next accountState, quote kis.SessionQuote) (execution.OrderReport, error) {
 	idx := len(next.Orders) - 1
+	if err := next.requireKnownMarket(idx); err != nil {
+		return execution.OrderReport{}, err
+	}
 	if err := next.requireCovered(idx); err != nil {
 		return execution.OrderReport{}, err
 	}
@@ -106,6 +110,14 @@ func (s accountState) indexOf(clientOrderID, brokerOrderID string) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+func (s accountState) requireKnownMarket(idx int) error {
+	o := s.Orders[idx]
+	if slices.ContainsFunc(s.Orders, func(other order) bool { return other.Symbol == o.Symbol && other.Market != o.Market }) {
+		return fmt.Errorf("%w: earlier simulated orders of %s name another market than %d", execution.ErrOrderRejected, o.Symbol, o.Market)
+	}
+	return nil
 }
 
 func (s accountState) requireCovered(idx int) error {

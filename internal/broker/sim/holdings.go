@@ -4,33 +4,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"parangsae/internal/instrument"
-	"parangsae/internal/ledger"
 	"parangsae/internal/timeline"
 )
-
-const lateFactorWatchSessions = 20
-
-func (s accountState) heldSpans(final timeline.Date) []heldSpan {
-	spans := make([]heldSpan, 0, len(s.Holdings))
-	for symbol, h := range s.Holdings {
-		spans = append(spans, heldSpan{Symbol: symbol, Market: h.Market, Since: h.HeldSince, Through: s.surelyHeldThrough(symbol, final)})
-	}
-	slices.SortFunc(spans, func(x, y heldSpan) int { return strings.Compare(x.Symbol, y.Symbol) })
-	return spans
-}
-
-func (s accountState) surelyHeldThrough(symbol string, final timeline.Date) timeline.Date {
-	through := final
-	for _, o := range s.Orders {
-		if o.isOpen() && o.Side == ledger.SideSell && o.Symbol == symbol && o.Session.Before(through) {
-			through = o.Session
-		}
-	}
-	return through
-}
 
 func latestFinalSession(now timeline.UtcMicros) timeline.Date {
 	day := timeline.DateFromKSTMicros(now)
@@ -40,19 +17,10 @@ func latestFinalSession(now timeline.UtcMicros) timeline.Date {
 	return instrument.AddKRXTradingDays(day, -1)
 }
 
-func (span heldSpan) canHavePaid() bool {
-	return span.Market == instrument.MarketKRXETF && span.heldOvernight()
-}
-
-func (span heldSpan) awaitsLateFactor(final timeline.Date) bool {
-	return span.canHavePaid() && final.Before(instrument.AddKRXTradingDays(span.Through, lateFactorWatchSessions))
-}
-
 type holdingsReview struct {
 	now      timeline.UtcMicros
 	final    timeline.Date
 	due      []Distribution
-	watched  []heldSpan
 	released []heldSpan
 }
 
@@ -93,24 +61,19 @@ func (b *Broker) requireVerifiedHoldings(ctx context.Context, now timeline.UtcMi
 }
 
 func (b *Broker) reviewHoldings(ctx context.Context, now timeline.UtcMicros) (holdingsReview, error) {
-	review := holdingsReview{now: now, final: latestFinalSession(now), watched: []heldSpan{}}
-	for _, span := range b.state.heldSpans(review.final) {
-		if _, err := b.reviewSpan(ctx, span, &review); err != nil {
+	review := holdingsReview{now: now, final: latestFinalSession(now)}
+	for _, span := range b.state.heldSpans() {
+		if slices.Contains(b.state.ReleasedSales, span) {
+			continue
+		}
+		known := span
+		known.Through = b.state.knownThrough(span, review.final)
+		verified, err := b.reviewSpan(ctx, known, &review)
+		if err != nil {
 			return holdingsReview{}, err
 		}
-	}
-	for _, sold := range b.state.UnverifiedSales {
-		verified := false
-		if !sold.Through.After(review.final) {
-			var err error
-			if verified, err = b.reviewSpan(ctx, sold, &review); err != nil {
-				return holdingsReview{}, err
-			}
-		}
-		if verified && !sold.awaitsLateFactor(review.final) {
-			review.released = append(review.released, sold)
-		} else {
-			review.watched = append(review.watched, sold)
+		if verified && known == span && b.state.isSettled(span) && !review.final.Before(span.watchedThrough()) {
+			review.released = append(review.released, span)
 		}
 	}
 	slices.SortFunc(review.due, CompareDistributions)
@@ -149,7 +112,7 @@ func (b *Broker) reviewSpan(ctx context.Context, span heldSpan, review *holdings
 func (b *Broker) adopt(review holdingsReview) error {
 	if len(review.due) > 0 || len(review.released) > 0 {
 		next := b.state.clone()
-		next.UnverifiedSales = review.watched
+		next.ReleasedSales = append(next.ReleasedSales, review.released...)
 		if err := next.credit(review.due, review.now); err != nil {
 			return fmt.Errorf("%w: %w", ErrMarketData, err)
 		}
@@ -158,7 +121,10 @@ func (b *Broker) adopt(review holdingsReview) error {
 		}
 	}
 	b.logDistributions(review.due, review.final)
-	for _, sold := range slices.DeleteFunc(review.released, func(sold heldSpan) bool { return !sold.canHavePaid() }) {
+	for _, sold := range review.released {
+		if sold.Market != instrument.MarketKRXETF {
+			continue
+		}
 		b.cfg.Logger.Info("simulated sale is no longer watched; a distribution that KIS dates into this holding from now on is not booked", "symbol", sold.Symbol, "held_since", sold.Since.ISO(), "sold_on", sold.Through.ISO())
 	}
 	b.verifiedThrough = review.final

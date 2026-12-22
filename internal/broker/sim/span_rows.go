@@ -20,15 +20,6 @@ var errNoSessionRow = errors.New("sim: no verified daily row for the session yet
 
 type CorporateActions func(symbol string, market instrument.Market, rows []kis.DualDailyBar) ([]ledger.CorpAction, error)
 
-type heldSpan struct {
-	Symbol  string            `json:"symbol"`
-	Market  instrument.Market `json:"market"`
-	Since   timeline.Date     `json:"since"`
-	Through timeline.Date     `json:"through"`
-}
-
-func (span heldSpan) heldOvernight() bool { return span.Through.After(span.Since) }
-
 type spanReading struct {
 	rows          []kis.DualDailyBar
 	distributions []ledger.CorpAction

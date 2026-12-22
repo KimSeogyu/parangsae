@@ -3,16 +3,21 @@ package sim
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
 	"parangsae/internal/instrument"
 	"parangsae/internal/ledger"
+	"parangsae/internal/timeline"
 )
 
 func (o order) verify(idx int) error {
-	if o.ClientOrderID == "" || o.BrokerOrderID != fmt.Sprintf(brokerIDTemplate, idx+1) || o.Session.IsZero() || o.AcceptedAtUs <= 0 {
+	if o.ClientOrderID == "" || o.BrokerOrderID != fmt.Sprintf(brokerIDTemplate, idx+1) {
 		return fmt.Errorf("order %d has no usable identity", idx+1)
+	}
+	if call, open := callAt(o.AcceptedAtUs); !open || call != o.Call || timeline.DateFromKSTMicros(o.AcceptedAtUs) != o.Session {
+		return fmt.Errorf("order %s names the %q call of %s but was accepted at %s", o.BrokerOrderID, o.Call, o.Session.ISO(), formatKST(o.AcceptedAtUs))
 	}
 	if err := o.verifyTerms(); err != nil {
 		return err
@@ -23,9 +28,6 @@ func (o order) verify(idx int) error {
 func (o order) verifyTerms() error {
 	if o.Symbol == "" || !instrument.IsKRXExchangeMarket(o.Market) || (o.Side != ledger.SideBuy && o.Side != ledger.SideSell) {
 		return fmt.Errorf("order %s has symbol %q, market %d and side %d", o.BrokerOrderID, o.Symbol, o.Market, o.Side)
-	}
-	if o.Call != callOpening && o.Call != callRegular && o.Call != callClosing {
-		return fmt.Errorf("order %s has call %q", o.BrokerOrderID, o.Call)
 	}
 	if o.QtyTicks <= 0 || o.QtyTicks%fixed.Scale != 0 || o.LowerLimitTicks <= 0 || o.UpperLimitTicks < o.LowerLimitTicks {
 		return fmt.Errorf("order %s has an unusable quantity or price band", o.BrokerOrderID)
@@ -65,10 +67,10 @@ func (o order) verifyFilledState() error {
 }
 
 func (s accountState) verify() error {
-	if s.InitialCashTicks <= 0 || s.CashTicks < 0 || s.Holdings == nil || s.UnverifiedSales == nil || s.Orders == nil || s.Distributions == nil {
-		return errors.New("missing or negative cash, holdings, unverified sales, orders or distributions")
+	if s.InitialCashTicks <= 0 || s.CashTicks < 0 || s.Holdings == nil || s.Orders == nil || s.ReleasedSales == nil || s.Distributions == nil {
+		return errors.New("missing or negative cash, holdings, orders, released sales or distributions")
 	}
-	traded, held, err := s.replayOrders()
+	traded, err := s.replayOrders()
 	if err != nil {
 		return err
 	}
@@ -83,59 +85,73 @@ func (s accountState) verify() error {
 	if cash != s.CashTicks {
 		return fmt.Errorf("cash is %d ticks but its fills and distributions add up to %d", s.CashTicks, cash)
 	}
-	return errors.Join(s.verifyHoldings(held), verifySpans(s.UnverifiedSales))
+	return errors.Join(s.verifyHoldings(), s.verifyReleasedSales())
 }
 
-func (s accountState) replayOrders() (int64, map[string]int64, error) {
+func (s accountState) replayOrders() (int64, error) {
 	cash := s.InitialCashTicks
-	held := make(map[string]int64)
 	seen := make(map[string]bool, len(s.Orders))
+	markets := make(map[string]instrument.Market)
 	for i, o := range s.Orders {
 		if err := o.verify(i); err != nil {
-			return 0, nil, err
+			return 0, err
 		}
 		if seen[o.ClientOrderID] {
-			return 0, nil, fmt.Errorf("client order id %s appears twice", o.ClientOrderID)
+			return 0, fmt.Errorf("client order id %s appears twice", o.ClientOrderID)
 		}
 		seen[o.ClientOrderID] = true
+		if market, traded := markets[o.Symbol]; traded && market != o.Market {
+			return 0, fmt.Errorf("orders of %s name market %d and market %d", o.Symbol, market, o.Market)
+		}
+		markets[o.Symbol] = o.Market
 		effect, err := cashEffectTicks(o.Side, o.Fill)
 		if err != nil {
-			return 0, nil, err
+			return 0, err
 		}
 		if cash, err = fixed.CheckedAdd(cash, effect); err != nil {
-			return 0, nil, err
-		}
-		if o.Side == ledger.SideBuy {
-			held[o.Symbol] += o.Fill.QtyTicks
-		} else {
-			held[o.Symbol] -= o.Fill.QtyTicks
+			return 0, err
 		}
 	}
-	return cash, held, nil
+	return cash, nil
 }
 
-func verifySpans(sales []heldSpan) error {
-	for _, sold := range sales {
-		if sold.Symbol == "" || !instrument.IsKRXExchangeMarket(sold.Market) || sold.Since.IsZero() || sold.Through.Before(sold.Since) {
-			return fmt.Errorf("unverified sale of %q is unusable", sold.Symbol)
+func (s accountState) verifyReleasedSales() error {
+	spans := s.heldSpans()
+	for i, sold := range s.ReleasedSales {
+		if sold.isHeld() || !slices.Contains(spans, sold) || !s.isSettled(sold) || slices.Contains(s.ReleasedSales[:i], sold) {
+			return fmt.Errorf("released sale of %q on %s is not a sale that its orders show", sold.Symbol, sold.Through.ISO())
 		}
 	}
 	return nil
 }
 
-func (s accountState) verifyHoldings(fromFills map[string]int64) error {
-	for symbol, h := range s.Holdings {
-		if h.QtyTicks <= 0 || h.HeldSince.IsZero() || !instrument.IsKRXExchangeMarket(h.Market) {
-			return fmt.Errorf("holding %s is unusable", symbol)
+func (s accountState) verifyAsOf(now timeline.UtcMicros) error {
+	final := latestFinalSession(now)
+	for _, sold := range s.ReleasedSales {
+		if final.Before(sold.watchedThrough()) {
+			return fmt.Errorf("sale of %s on %s is released, but it is watched until the row of %s is final", sold.Symbol, sold.Through.ISO(), sold.watchedThrough().ISO())
 		}
-		if h.QtyTicks != fromFills[symbol] {
-			return fmt.Errorf("holding %s is %d ticks but its fills add up to %d", symbol, h.QtyTicks, fromFills[symbol])
+	}
+	return nil
+}
+
+func (s accountState) verifyHoldings() error {
+	fromFills := make(map[string]holding)
+	for _, c := range s.sessionCloses() {
+		if c.heldTicks < 0 {
+			return fmt.Errorf("fills of %s sell more by the close of %s than was bought", c.symbol, c.session.ISO())
+		}
+		fromFills[c.symbol] = holding{Market: c.market, QtyTicks: c.heldTicks}
+	}
+	for symbol, h := range s.Holdings {
+		if h.QtyTicks <= 0 || h != fromFills[symbol] {
+			return fmt.Errorf("holding %s is %+v but its fills add up to %+v", symbol, h, fromFills[symbol])
 		}
 		delete(fromFills, symbol)
 	}
-	for symbol, qty := range fromFills {
-		if qty != 0 {
-			return fmt.Errorf("fills of %s add up to %d ticks but it is not held", symbol, qty)
+	for symbol, h := range fromFills {
+		if h.QtyTicks != 0 {
+			return fmt.Errorf("fills of %s add up to %d ticks but it is not held", symbol, h.QtyTicks)
 		}
 	}
 	return nil

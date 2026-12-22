@@ -277,15 +277,21 @@ func TestASoldETFIsWatchedForLateFactorsForTwentySessions(t *testing.T) {
 	v.now = v.now.AddDate(0, 0, int(instrument.AddKRXTradingDays(last, -1).KSTMarketOpenMicros()-dec(22).KSTMarketOpenMicros())/86_400_000_000)
 	v.reopen()
 	v.wantBooked()
-	if len(v.broker.state.UnverifiedSales) != 1 {
+	if len(v.broker.state.ReleasedSales) != 0 {
 		t.Fatal("the sale must be watched until the twentieth session")
 	}
 	var logs bytes.Buffer
 	v.broker.cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	v.now = v.now.AddDate(0, 0, int(last.KSTMarketOpenMicros()-instrument.AddKRXTradingDays(last, -1).KSTMarketOpenMicros())/86_400_000_000)
 	v.wantBooked()
-	if len(v.broker.state.UnverifiedSales) != 0 || !strings.Contains(logs.String(), "no longer watched") {
-		t.Fatalf("the watch must end with a log line: %+v\n%s", v.broker.state.UnverifiedSales, logs.String())
+	if len(v.broker.state.ReleasedSales) != 1 || !strings.Contains(logs.String(), "no longer watched") {
+		t.Fatalf("the watch must end with a log line: %+v\n%s", v.broker.state.ReleasedSales, logs.String())
+	}
+	reads := v.quotes.rowReads
+	v.reopen()
+	v.wantBooked()
+	if v.quotes.rowReads != reads {
+		t.Fatal("a released sale was read again")
 	}
 }
 
