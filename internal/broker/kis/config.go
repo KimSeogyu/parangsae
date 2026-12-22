@@ -73,6 +73,8 @@ type SymbolMeta struct {
 	IsDelisted bool
 }
 
+const DailyRowFinalAfterClose = 150 * time.Minute
+
 type DualDailyBar struct {
 	Bar      pit.MarketBar
 	AdjClose fixed.Price
