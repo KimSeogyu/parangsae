@@ -103,7 +103,7 @@ func TestW2UnexplainedKISFactorStepsFailClosed(t *testing.T) {
 			bars:   []kis.DualDailyBar{w2Bar(t, "005930", d(11), 50_000, 1_000, 10_000), w2Bar(t, "005930", d(12), 10_000, 1_000, 10_000)},
 			filed:  []opendart.CorpActionEvent{w2Filed("005930", opendart.ActionSplit, d(12), 2, 1)},
 		}, "2024-03-12"},
-		"unfiled_stock_dividend_078520": {w2FactorCase{
+		"unfiled_step_of_078520_on_the_2015_year_end_ex_date": {w2FactorCase{
 			symbol: "078520",
 			bars: []kis.DualDailyBar{
 				w2Bar(t, "078520", timeline.MakeDate(2015, time.December, 28), 25_500, 1_000, 20_368),

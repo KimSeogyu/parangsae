@@ -31,7 +31,7 @@ func (cs *collectState) lookupSymbolMarket(ctx context.Context, sym string) (ins
 		return m, nil
 	}
 	if cs.unlistedFilers[sym] {
-		return cs.rejectSymbolMarket(sym, "has OpenDART corp_cls E (not listed any more), for which KIS answers a default market")
+		return cs.rejectSymbolMarket(sym, "has OpenDART corp_cls E (not listed any more), so the KIS market answer is not evidence")
 	}
 	kc, err := cs.getKISClient()
 	if err != nil {
@@ -47,7 +47,7 @@ func (cs *collectState) lookupSymbolMarket(ctx context.Context, sym string) (ins
 	}
 	cs.kisMetaBySym[sym] = meta
 	if meta.IsDelisted {
-		return cs.rejectSymbolMarket(sym, "is delisted at KIS (status "+meta.StatusCode+"), for which KIS answers a default market")
+		return cs.rejectSymbolMarket(sym, "is delisted at KIS (status "+meta.StatusCode+"), so the KIS market answer is not evidence")
 	}
 	return meta.Market, nil
 }
