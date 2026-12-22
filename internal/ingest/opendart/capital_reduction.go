@@ -32,14 +32,22 @@ func containsAnyCompact(compact string, needles ...string) bool {
 	return false
 }
 
+func paysHolders(compact string) bool {
+	return containsAnyCompact(strings.ReplaceAll(compact, "유상증자", " "), "유상", "감자대가", "환급")
+}
+
+func treatsHoldersUnequally(method, reason string) bool {
+	return containsAnyCompact(method, "특정", "일부", "대주주", "소액주주", "일반주주") ||
+		containsAnyCompact(reason, "특정주주", "일부주주") ||
+		containsAnyCompact(method+reason, "최대주주", "특수관계인", "차등", "불균등")
+}
+
 func classifyCapitalReduction(method, reason string) capitalReductionMethod {
 	m := stripInlineSpaces(method)
 	r := stripInlineSpaces(reason)
 	both := m + r
 	switch {
-	case containsAnyCompact(both, "유상", "감자대가", "환급"):
-		return reductionUnsupported
-	case containsAnyCompact(both, "최대주주", "특수관계인", "특정", "일부", "차등", "불균등"):
+	case paysHolders(m), paysHolders(r), treatsHoldersUnequally(m, r):
 		return reductionUnsupported
 	case cancelsTreasuryShares(m) || cancelsTreasuryShares(r):
 		if containsAnyCompact(both, "병합", "균등", "무상감자") {
@@ -59,18 +67,37 @@ func classifyCapitalReduction(method, reason string) capitalReductionMethod {
 	}
 }
 
-func screenCapitalReduction(rceptNo string, row crRow) (bool, error) {
-	switch classifyCapitalReduction(row.CrMth, row.CrRs) {
-	case reductionTreasuryCancellation:
-		return true, nil
-	case reductionUnsupported:
-		beforeShares, okBefore := parseOpenDARTInt(row.BfcrTisstkOstk)
-		afterShares, okAfter := parseOpenDARTInt(row.AtcrTisstkOstk)
-		if okBefore && okAfter && beforeShares != afterShares {
-			return false, fmt.Errorf("%w: rcept_no %s method %q reason %q", ErrUnsupportedCapitalReduction, rceptNo, strings.TrimSpace(row.CrMth), strings.TrimSpace(row.CrRs))
+func unsupportedCapitalReduction(ev CorpActionEvent, row crRow) error {
+	effective := "effective date missing"
+	if !ev.EffectiveDate.IsZero() {
+		effective = "effective " + ev.EffectiveDate.ISO()
+	}
+	return fmt.Errorf("%w: rcept_no %s stock_code %s %s method %q reason %q", ErrUnsupportedCapitalReduction,
+		ev.RceptNo, ev.StockCode, effective, strings.TrimSpace(row.CrMth), strings.TrimSpace(row.CrRs))
+}
+
+type shareCountChange struct {
+	before, after int64
+	stated        bool
+}
+
+func parseShareCountChange(before, after string) shareCountChange {
+	b, okBefore := parseOpenDARTInt(before)
+	a, okAfter := parseOpenDARTInt(after)
+	return shareCountChange{before: b, after: a, stated: okBefore && okAfter}
+}
+
+func (s shareCountChange) changes() bool {
+	return s.stated && s.before != s.after
+}
+
+func (row crRow) blanksEveryShareCount() bool {
+	for _, cell := range []string{row.BfcrTisstkOstk, row.AtcrTisstkOstk, row.BfcrTisstkEstk, row.AtcrTisstkEstk} {
+		if s := stripInlineSpaces(cell); s != "" && s != "-" {
+			return false
 		}
 	}
-	return false, nil
+	return true
 }
 
 func capitalReductionEffectiveDate(row crRow) (timeline.Date, bool) {

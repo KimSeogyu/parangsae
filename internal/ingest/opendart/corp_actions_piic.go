@@ -205,5 +205,5 @@ func (c *Client) FetchCorpActions(ctx context.Context, req CorpActionsRequest) (
 			cands = append(cands, cand)
 		}
 	}
-	return dedupCorpActionCandidates(cands), nil
+	return dedupCorpActionCandidates(cands)
 }

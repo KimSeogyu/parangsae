@@ -2,13 +2,22 @@ package opendart
 
 import (
 	"parangsae/internal/event"
+	"parangsae/internal/instrument"
 	"parangsae/internal/timeline"
 )
 
-const originalFilingDateToleranceDays = 3
+const declaredFilingDateToleranceDays = 3
+
+type filingWindow struct {
+	from, to timeline.Date
+}
+
+func (w filingWindow) covers(d timeline.Date) bool {
+	return !w.to.IsZero() && !d.Before(w.from) && !d.After(w.to)
+}
 
 type amendmentChain struct {
-	origin      timeline.Date
+	original    filingWindow
 	head        string
 	headDate    timeline.Date
 	terminal    bool
@@ -18,13 +27,25 @@ type amendmentChain struct {
 }
 
 type chainCandidate struct {
-	fam     event.Family
-	role    filingRole
-	rceptNo string
-	filed   timeline.Date
-	text    string
-	claimed offeringKey
-	order   int
+	fam       event.Family
+	role      filingRole
+	rceptNo   string
+	filed     timeline.Date
+	submitted timeline.Date
+	text      string
+	claimed   offeringKey
+	order     int
+}
+
+func (cand chainCandidate) originalFilingWindow() filingWindow {
+	if cand.role == roleInitial {
+		return filingWindow{from: instrument.AddKRXTradingDays(cand.submitted, -1), to: cand.filed}
+	}
+	declared, ok := declaredOriginalFilingDate(cand.text)
+	if !ok {
+		return filingWindow{}
+	}
+	return filingWindow{from: declared.AddDays(-declaredFilingDateToleranceDays), to: declared.AddDays(declaredFilingDateToleranceDays)}
 }
 
 func (cand chainCandidate) terminal() bool {
@@ -86,14 +107,6 @@ func soleChain(chains []*amendmentChain, keep func(*amendmentChain) bool) *amend
 	return only
 }
 
-func absDaysBetween(a, b timeline.Date) int64 {
-	d := a.DaysSince(b)
-	if d < 0 {
-		return -d
-	}
-	return d
-}
-
 func anchoredParentChain(chains []*amendmentChain, cand chainCandidate) (*amendmentChain, bool) {
 	if cand.fam == event.FamilyTender && cand.terminal() {
 		start, ok := tenderOfferPeriodStart(cand.text)
@@ -105,12 +118,12 @@ func anchoredParentChain(chains []*amendmentChain, cand chainCandidate) (*amendm
 		}
 		return latestChain(chains, func(c *amendmentChain) bool { return cand.recent(c) && len(c.offerStarts) == 0 }), true
 	}
-	original, ok := declaredOriginalFilingDate(cand.text)
+	declared, ok := declaredOriginalFilingDate(cand.text)
 	if !ok {
 		return nil, false
 	}
 	return soleChain(chains, func(c *amendmentChain) bool {
-		return cand.linkable(c) && !c.origin.IsZero() && absDaysBetween(c.origin, original) <= originalFilingDateToleranceDays
+		return cand.linkable(c) && c.original.covers(declared)
 	}), true
 }
 
