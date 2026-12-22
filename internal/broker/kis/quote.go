@@ -20,7 +20,7 @@ func (c *Client) fetchInquirePrice(ctx context.Context, symbol, op string) (http
 	q := url.Values{}
 	q.Set("FID_COND_MRKT_DIV_CODE", "J")
 	q.Set("FID_INPUT_ISCD", symbol)
-	u := strings.TrimRight(c.cfg.BaseURL, "/") + "/uapi/domestic-stock/v1/quotations/inquire-price?" + q.Encode()
+	u := strings.TrimRight(c.cfg.BaseURL, "/") + quotationsPathPrefix + "inquire-price?" + q.Encode()
 	res, err := c.getReadOnly(ctx, u, "FHKST01010100", "")
 	if err != nil {
 		return httpResult{}, err

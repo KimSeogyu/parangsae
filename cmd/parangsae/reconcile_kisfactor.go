@@ -17,14 +17,6 @@ const (
 
 var ErrUnmappedKISAdjFactorJump = errors.New("reconcile: KIS adjustment factor jump without a matching corporate action")
 
-type kisAdjFactorStep int
-
-const (
-	kisAdjFactorFlat kisAdjFactorStep = iota + 1
-	kisAdjFactorUp
-	kisAdjFactorDown
-)
-
 type etfFactorTrail struct {
 	base    kis.DualDailyBar
 	hasBase bool
@@ -40,7 +32,7 @@ func (tr *etfFactorTrail) distributionOn(step kisBarStep) (fixed.Price, bool, er
 }
 
 func (tr *etfFactorTrail) crossIdleSession(cur kis.DualDailyBar) (fixed.Price, bool) {
-	if tr.hasBase && hasKISAdjFactor(cur) {
+	if tr.hasBase && cur.HasAdjFactor() {
 		if cps, isDistribution, err := derivedETFDistribution(tr.base, cur, tr.undated); err == nil {
 			tr.base, tr.undated = cur, false
 			return cps, isDistribution
@@ -50,32 +42,6 @@ func (tr *etfFactorTrail) crossIdleSession(cur kis.DualDailyBar) (fixed.Price, b
 	return fixed.Price{}, false
 }
 
-func hasKISAdjFactor(db kis.DualDailyBar) bool {
-	return db.Bar.RawClose.Ticks() > 0 && db.AdjClose.Ticks() > 0
-}
-
-func kisAdjFactorCross(prev, cur kis.DualDailyBar) *big.Int {
-	return new(big.Int).Sub(
-		new(big.Int).Mul(big.NewInt(cur.AdjClose.Ticks()), big.NewInt(prev.Bar.RawClose.Ticks())),
-		new(big.Int).Mul(big.NewInt(prev.AdjClose.Ticks()), big.NewInt(cur.Bar.RawClose.Ticks())),
-	)
-}
-
-func classifyKISAdjFactorStep(prev, cur kis.DualDailyBar) kisAdjFactorStep {
-	cross := kisAdjFactorCross(prev, cur)
-	wonRoundingBound := new(big.Int).Mul(
-		new(big.Int).Add(big.NewInt(prev.Bar.RawClose.Ticks()), big.NewInt(cur.Bar.RawClose.Ticks())),
-		big.NewInt(fixed.Scale),
-	)
-	if new(big.Int).Abs(cross).Cmp(wonRoundingBound) <= 0 {
-		return kisAdjFactorFlat
-	}
-	if cross.Sign() > 0 {
-		return kisAdjFactorUp
-	}
-	return kisAdjFactorDown
-}
-
 func exceedsDerivedDistributionCap(cps, prevClose fixed.Price) bool {
 	lhs := new(big.Int).Mul(big.NewInt(cps.Ticks()), big.NewInt(fixed.BpsDenom))
 	rhs := new(big.Int).Mul(big.NewInt(prevClose.Ticks()), big.NewInt(maxDerivedDistributionBps))
@@ -83,10 +49,10 @@ func exceedsDerivedDistributionCap(cps, prevClose fixed.Price) bool {
 }
 
 func derivedETFDistribution(prev, cur kis.DualDailyBar, undated bool) (fixed.Price, bool, error) {
-	switch classifyKISAdjFactorStep(prev, cur) {
-	case kisAdjFactorFlat:
+	switch kis.ClassifyAdjFactorStep(prev, cur) {
+	case kis.AdjFactorFlat:
 		return fixed.Price{}, false, nil
-	case kisAdjFactorDown:
+	case kis.AdjFactorDown:
 		return fixed.Price{}, false, fmt.Errorf("%w: %s %s adjustment factor fell since %s without a filed or detected SPLIT", ErrUnmappedKISAdjFactorJump, cur.Bar.Symbol, cur.Bar.Date.ISO(), prev.Bar.Date.ISO())
 	}
 	if undated {
@@ -103,7 +69,7 @@ func derivedETFDistribution(prev, cur kis.DualDailyBar, undated bool) (fixed.Pri
 }
 
 func derivedKISCashDistribution(prev, cur kis.DualDailyBar) (fixed.Price, error) {
-	cross := kisAdjFactorCross(prev, cur)
+	cross := kis.AdjFactorCross(prev, cur)
 	if cross.Sign() <= 0 {
 		return fixed.Price{}, fmt.Errorf("%w: no positive adjustment factor step on %s", ErrUnmappedKISAdjFactorJump, cur.Bar.Date.ISO())
 	}

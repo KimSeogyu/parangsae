@@ -54,7 +54,7 @@ func (c *Client) fetchDailyChart(ctx context.Context, cq dailyChartQuery) (*kisD
 	q.Set("FID_INPUT_DATE_2", cq.toDate.Compact())
 	q.Set("FID_PERIOD_DIV_CODE", "D")
 	q.Set("FID_ORG_ADJ_PRC", cq.adjFlag)
-	u := strings.TrimRight(c.cfg.BaseURL, "/") + "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice?" + q.Encode()
+	u := strings.TrimRight(c.cfg.BaseURL, "/") + quotationsPathPrefix + "inquire-daily-itemchartprice?" + q.Encode()
 	res, err := c.getReadOnly(ctx, u, "FHKST03010100", "")
 	if err != nil {
 		return nil, err
