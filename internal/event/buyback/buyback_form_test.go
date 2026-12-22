@@ -160,6 +160,58 @@ func TestBuybackFormAmountsAndPeriods(t *testing.T) {
 	}
 }
 
+func TestAmendedTrustExtensionStaysAnExtension(t *testing.T) {
+	const contractTitle = "[기재정정]주요사항보고서(자기주식취득신탁계약체결결정)"
+	form := func(amount, notes string) string {
+		return buybackCover + "자기주식취득 신탁계약 체결 결정\n1. 계약금액(원) | " + amount + "\n2. 계약기간 | 시작일 | 2025년 01월 04일\n종료일 | 2027년 01월 03일\n9. 기타 투자판단에 참고할 사항\n" + notes
+	}
+	cases := []struct {
+		name, rceptNo, reportName, plainText string
+		want                                 ActionKind
+		amount                               int64
+	}{
+		{
+			"koreit_holdings_correction", "20241219000413", contractTitle,
+			"정 정 신 고 (보고)\n2024년 12월 19일\n1. 정정대상 공시서류 : 자기주식취득 신탁계약 연장결정\n2. 정정대상 공시서류의 최초제출일 : 2020년 3월 16일\n3. 정정사항\n항 목 | 정정사유 | 정 정 전 | 정 정 후\n【신탁계약 체결 전 자기주식 보유현황】 | 기재오류 | 신탁계약에 의한 취득-소계(b)-보통주식 | - | 신탁계약에 의한 취득-소계(b)-보통주식 | 37,042,007\n" + form("20,000,000,000", "- 상기 공시사항은 2024년 3월 6일 공시한 자기주식 취득을 위한 신탁계약의 연장에 관한 사항입니다.\n"),
+			ActionTrustExtend, 20_000_000_000,
+		},
+		{
+			"koreit_reference_date_correction", "20241219000447", contractTitle,
+			"정 정 신 고 (보고)\n2024년 12월 19일\n1. 정정대상 공시서류 : 자기주식취득 신탁계약 연장결정\n2. 정정대상 공시서류의 최초제출일 : 2013년 4월 19일\n3. 정정사항\n항 목 | 정정사유 | 정 정 전 | 정 정 후\n9. 기타 투자판단에 참고할 사항 | 기재오류 | - 상기 공시사항은 2021년 04월 14일 공시한 자기주식취득을 위한 신탁계약의 연장에 관한 사항입니다. | - 상기 공시사항은 2023년 04월 19일 공시한 자기주식취득을 위한 신탁계약의 연장에 관한 사항입니다.\n" + form("10,459,446,011", ""),
+			ActionTrustExtend, 10_459_446_011,
+		},
+		{
+			"title_on_the_next_line", "20241219000432", contractTitle,
+			"1. 정정대상 공시서류 :\n자기주식취득 신탁계약 연장 결정\n2. 정정대상 공시서류의 최초제출일 : 2023년 1월 5일\n" + form("8,000,000,000", ""),
+			ActionTrustExtend, 8_000_000_000,
+		},
+		{
+			"title_in_the_next_cell", "20261221000001", contractTitle,
+			"1. 정정대상 공시서류 : | 자기주식취득 신탁계약 연장결정\n2. 정정대상 공시서류의 최초제출일 : | 2026년 01월 05일\n" + form("8,000,000,000", ""),
+			ActionTrustExtend, 8_000_000_000,
+		},
+		{
+			"correction_of_a_new_contract", "20241219000999", contractTitle,
+			"1. 정정대상 공시서류 : 주요사항보고서(자기주식취득 신탁계약 체결 결정)\n2. 정정대상 공시서류의 최초제출일 : 2024년 12월 18일\n" + form("4,000,000,000", "- 계약 만기 시 신탁계약 연장결정을 할 수 있습니다.\n"),
+			ActionTrust, 4_000_000_000,
+		},
+		{
+			"correction_of_a_termination", "20241219000998", "[기재정정]주요사항보고서(자기주식취득신탁계약해지결정)",
+			"1. 정정대상 공시서류 : 주요사항보고서(자기주식취득 신탁계약 해지 결정)\n" + form("4,000,000,000", ""),
+			ActionTrustTerminate, 4_000_000_000,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for layout, plain := range map[string]string{"rows": tc.plainText, "one_cell_per_line": strings.ReplaceAll(tc.plainText, " | ", "\n")} {
+				if _, d := parseBuyback(t, tc.rceptNo, tc.reportName, plain); d.Action != tc.want || d.AmountKRW != tc.amount || !d.IsAmendment {
+					t.Fatalf("%s: action=%s amount=%d amendment=%v, want %s %d", layout, d.Action, d.AmountKRW, d.IsAmendment, tc.want, tc.amount)
+				}
+			}
+		})
+	}
+}
+
 func TestBuybackFootnoteDateIsNotAShareCount(t *testing.T) {
 	const footnote = "상기 '7. 보유현황'의 '기타취득 주식(주)'는 액면병합(1987.6.21)으로 인하여 취득한 단주입니다.- 당사는 24.06.24 주요사항보고(자기주식취득결정) 이후 주식분할을 실시했습니다.\n"
 	for _, reportName := range []string{"주요사항보고서(자기주식취득결정)", "주식소각결정(자기주식)", "주요사항보고서(자기주식취득신탁계약해지결정)"} {

@@ -22,6 +22,8 @@ var (
 	reFormNumber    = regexp.MustCompile(`^\s*[(△▲+-]?\s*[0-9][0-9,]*(?:\s+,[0-9,]+)*(?:\.[0-9]+)?\s*\)?\s*(?:조|억|백\s*만|만|천)?\s*(?:원|주)?(?:\s*[0-9][0-9,]*\s*억\s*원?)?`)
 )
 
+var amendedFilingLabel = NewFormLabel("정정대상 공시서류")
+
 type FormNumber struct {
 	Value int64
 	Read  bool
@@ -88,6 +90,19 @@ func MainForm(plainText string) string {
 		return body[:loc[0]]
 	}
 	return body
+}
+
+func AmendedFilingTitle(plainText string) string {
+	tail, ok := amendedFilingLabel.Tail(plainText)
+	if !ok {
+		return ""
+	}
+	for _, cell := range leadingFormCells(tail) {
+		if title := strings.Trim(cell.text, " \t:："); title != "" {
+			return title
+		}
+	}
+	return ""
 }
 
 func (l FormLabel) Tail(form string) (string, bool) {

@@ -84,6 +84,13 @@ func classifyTrustAction(compact string) ActionKind {
 	}
 }
 
+func amendedTrustAction(action ActionKind, plainText string) ActionKind {
+	if action == ActionTrust && strings.Contains(event.StripInlineSpaces(event.AmendedFilingTitle(plainText)), "연장결정") {
+		return ActionTrustExtend
+	}
+	return action
+}
+
 func (Parser) Matches(reportName string) bool {
 	_, ok := classifyAction(reportName)
 	return ok && !event.IsAttachmentOnlyAmendment(reportName)
@@ -138,6 +145,7 @@ func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
 	supersedes := ""
 	if isAmend {
 		supersedes = event.ExtractParentRceptNo(in.PlainText, in.RceptNo)
+		action = amendedTrustAction(action, in.PlainText)
 	}
 	doc := Doc{
 		RceptNo:     in.RceptNo,
