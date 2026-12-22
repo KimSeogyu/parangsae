@@ -81,8 +81,12 @@ func fetchYahooChart(client *http.Client, in YahooFetchRequest) (yahooChartRespo
 		return yahooChartResponse{}, fmt.Errorf("yahoo %s HTTP %d: %s", in.Symbol, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
+	body, err := readBounded(resp.Body)
+	if err != nil {
+		return yahooChartResponse{}, fmt.Errorf("read yahoo %s: %w", in.Symbol, err)
+	}
 	var parsed yahooChartResponse
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.Unmarshal(body, &parsed); err != nil {
 		return yahooChartResponse{}, fmt.Errorf("decode yahoo %s: %w", in.Symbol, err)
 	}
 	if parsed.Chart.Error != nil {
@@ -182,8 +186,12 @@ func fetchFundingBatch(client *http.Client, symbol string, cursor, endMS int64) 
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return nil, fmt.Errorf("binance funding %s HTTP %d: %s", symbol, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
+	body, err := readBounded(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read binance funding %s: %w", symbol, err)
+	}
 	var batch []binanceFundingRaw
-	if err := json.NewDecoder(resp.Body).Decode(&batch); err != nil {
+	if err := json.Unmarshal(body, &batch); err != nil {
 		return nil, fmt.Errorf("decode binance funding %s: %w", symbol, err)
 	}
 	return batch, nil
@@ -272,9 +280,13 @@ func FetchBinancePremiumIndex(client *http.Client, symbol string) (LiveBasisPoin
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return LiveBasisPoint{}, fmt.Errorf("binance premiumIndex %s HTTP %d: %s", symbol, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
+	body, err := readBounded(resp.Body)
+	if err != nil {
+		return LiveBasisPoint{}, fmt.Errorf("read binance premiumIndex %s: %w", symbol, err)
+	}
 	var raw binancePremiumRaw
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		return LiveBasisPoint{}, err
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return LiveBasisPoint{}, fmt.Errorf("decode binance premiumIndex %s: %w", symbol, err)
 	}
 	mark, err := strconv.ParseFloat(raw.MarkPrice, 64)
 	if err != nil {

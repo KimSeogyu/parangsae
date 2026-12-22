@@ -1,6 +1,7 @@
 package instrpcta
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/csv"
 	"encoding/hex"
@@ -36,7 +37,11 @@ func FetchBISPolicyRates(client *http.Client, startDate string) ([]RatePoint, er
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return nil, fmt.Errorf("bis ws_cbpol HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	return parseBISRateCSV(resp.Body)
+	body, err := readBounded(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read bis ws_cbpol: %w", err)
+	}
+	return parseBISRateCSV(bytes.NewReader(body))
 }
 
 func parseBISRateCSV(body io.Reader) ([]RatePoint, error) {
