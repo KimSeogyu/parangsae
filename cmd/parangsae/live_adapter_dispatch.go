@@ -71,6 +71,18 @@ func (r *liveRunner) reportHaltBlockedIntent(intent string) {
 	r.logger.Error("executor halted; live adapter order paused until an operator reset", "intent_id", intent, "halt_epoch", epoch)
 }
 
+func (r *liveRunner) newRiskBlocked(pc *pollCycle, intent string) bool {
+	if r.hasUnbookedFill() {
+		pc.pollFailed = true
+		return true
+	}
+	if r.guard.IsHalted() {
+		r.reportHaltBlockedIntent(intent)
+		return true
+	}
+	return false
+}
+
 func (r *liveRunner) classifyAdapterDispatch(intent string, req execution.OrderRequest, rep execution.OrderReport, err error) error {
 	switch {
 	case err == nil:
@@ -122,8 +134,7 @@ func (r *liveRunner) dispatchAdapterOrder(pc *pollCycle, st *liveAdapterState, o
 	if remTicks <= 0 {
 		return nil
 	}
-	if r.guard.IsHalted() && !o.reduceOnly {
-		r.reportHaltBlockedIntent(intent)
+	if !o.reduceOnly && r.newRiskBlocked(pc, intent) {
 		return nil
 	}
 	o, remTicks, ok := r.capAdapterDispatch(pc, o, remTicks)
@@ -175,6 +186,11 @@ func (r *liveRunner) decideAdapterIfDue(pc *pollCycle, now time.Time) (bool, err
 	}
 	if working := r.pendingOrdersBySymbol(); len(working) > 0 {
 		r.logger.Info("live adapter decision waits for working orders to resolve", "session", session.ISO(), "working_symbols", len(working))
+		return false, nil
+	}
+	if r.hasUnbookedFill() {
+		r.logger.Error("live adapter decision held", "session", session.ISO(), "err", errFillNotBooked)
+		pc.pollFailed = true
 		return false, nil
 	}
 	prev := r.state.adapter

@@ -152,6 +152,10 @@ func (s *liveSession) bootstrapLedgerState(ctx context.Context) (loadedLiveLedge
 		s.logger.Error("seed applied fills from WAL failed", "err", err)
 		return loadedLiveLedger{}, 1
 	}
+	if st.bookedLoss, err = walLoggedLoss(s.wal); err != nil {
+		s.logger.Error("seed booked daily loss from WAL failed", "err", err)
+		return loadedLiveLedger{}, 1
+	}
 	if err := saveLiveSnapshot(s.opt.ledgerStatePath, led, st); err != nil {
 		s.logger.Error("persist initial --ledger-state failed", "path", s.opt.ledgerStatePath, "err", err)
 		return loadedLiveLedger{}, 1
@@ -196,7 +200,7 @@ func (s *liveSession) catchUpExistingState(ctx context.Context, runner *liveRunn
 		s.logger.Error("re-apply WAL fills missing from ledger snapshot failed", "err", err)
 		return 1
 	}
-	resolvedDirty, err := runner.resolveUnknownOrders(ctx, s.now(), s.today)
+	resolvedDirty, err := runner.resolveUnknownOrders(ctx, s.now())
 	if err != nil {
 		s.logger.Error("startup Unknown order resolution failed", "err", err)
 		return 1

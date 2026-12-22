@@ -21,7 +21,7 @@ func newPollCycle(pollCtx context.Context, now time.Time) *pollCycle {
 }
 
 func (r *liveRunner) beginPollCycle(pc *pollCycle, now time.Time) {
-	if resolvedDirty, err := r.resolveUnknownOrders(pc.ctx, now, pc.todayDate); err != nil {
+	if resolvedDirty, err := r.resolveUnknownOrders(pc.ctx, now); err != nil {
 		r.logger.Error("resolve Unknown orders failed", "date", pc.todayDate.ISO(), "err", err)
 		pc.pollFailed = true
 	} else if resolvedDirty {

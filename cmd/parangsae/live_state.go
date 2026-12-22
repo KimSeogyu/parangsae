@@ -20,6 +20,7 @@ type liveRuntimeState struct {
 	filledRcepts   map[string]bool
 	exitEpoch      map[string]int
 	appliedFills   map[string]liveAppliedFill
+	bookedLoss     map[string]int64
 	listWatermark  timeline.Date
 	filings        map[string]liveFiling
 	adapter        *liveAdapterState
@@ -40,6 +41,7 @@ func newLiveRuntimeState() *liveRuntimeState {
 		filledRcepts:   make(map[string]bool),
 		exitEpoch:      make(map[string]int),
 		appliedFills:   make(map[string]liveAppliedFill),
+		bookedLoss:     make(map[string]int64),
 		filings:        make(map[string]liveFiling),
 	}
 }

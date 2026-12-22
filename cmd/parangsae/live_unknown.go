@@ -51,7 +51,7 @@ func resolveUnknownWALOrders(ctx context.Context, wal *execution.WAL, guard *exe
 	return out
 }
 
-func (r *liveRunner) resolveUnknownOrders(ctx context.Context, now time.Time, todayDate timeline.Date) (bool, error) {
+func (r *liveRunner) resolveUnknownOrders(ctx context.Context, now time.Time) (bool, error) {
 	if r.unknownRequery == nil {
 		r.unknownRequery = make(map[string]time.Time)
 	}
@@ -69,9 +69,6 @@ func (r *liveRunner) resolveUnknownOrders(ctx context.Context, now time.Time, to
 			}
 		}
 		r.scheduleUnknownRequery(cid, res.after, now)
-		if err := r.applyResolvedFillGap(res, todayDate); err != nil {
-			return stateDirty, err
-		}
 		if r.rearmUnsentEntry(res.after) {
 			stateDirty = true
 		}
@@ -86,26 +83,6 @@ func (r *liveRunner) scheduleUnknownRequery(cid string, after execution.OrderEnt
 	}
 	delete(r.unknownRequery, cid)
 	r.logger.Info("resolved Unknown order against broker", "client_order_id", cid, "state", after.State.String(), "attempt", after.Attempt)
-}
-
-func (r *liveRunner) applyResolvedFillGap(res liveUnknownResolution, todayDate timeline.Date) error {
-	gapQtyTicks := res.after.FilledQty.Ticks() - res.before.FilledQty.Ticks()
-	if gapQtyTicks <= 0 {
-		return nil
-	}
-	gapQty, err := fixed.NewQty(gapQtyTicks)
-	if err != nil {
-		return err
-	}
-	gapNotional, err := fixed.NewNotional(res.after.FilledNotional.Ticks() - res.before.FilledNotional.Ticks())
-	if err != nil {
-		return err
-	}
-	return r.applyFillDelta(todayDate, execution.FillDelta{
-		ClientOrderID: res.before.ClientOrderID, IntentID: res.after.IntentID, Symbol: res.after.Symbol,
-		Market: res.after.Market, Side: res.after.Side, DeltaQty: gapQty, DeltaNotional: gapNotional,
-		CumFilledQty: res.after.FilledQty, State: res.after.State,
-	})
 }
 
 func (r *liveRunner) rearmUnsentEntry(after execution.OrderEntry) bool {

@@ -181,6 +181,11 @@ func (r *liveRunner) entryCandidateDispatchable(pc *pollCycle, cand evaluatedDis
 		r.reportHaltBlockedEntry(pc, cand)
 		return false
 	}
+	if r.hasUnbookedFill() {
+		r.logger.Error("eligible entry held", "rcept_no", rceptNo, "symbol", sym, "err", errFillNotBooked)
+		pc.pollFailed = true
+		return false
+	}
 	return true
 }
 

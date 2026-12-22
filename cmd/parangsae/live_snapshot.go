@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 
 	"parangsae/internal/forward"
@@ -66,6 +67,7 @@ type liveLedgerSnapshot struct {
 	TaxesPaidTicks       int64                              `json:"taxes_paid_ticks"`
 	StrategyState        liveStrategyStateSnapshot          `json:"strategy_state,omitempty"`
 	AppliedFills         map[string]liveAppliedFillSnapshot `json:"applied_fills"`
+	BookedLossTicks      map[string]int64                   `json:"booked_loss_ticks"`
 }
 
 func formatLotAccounting(acc ledger.LotAccounting) (string, error) {
@@ -247,7 +249,7 @@ func saveLiveSnapshot(path string, led *ledger.Ledger, st *liveRuntimeState) err
 		InitialCashTicks: led.InitialCash.Ticks(), CashTicks: led.Cash.Ticks(), Accounting: accStr,
 		RealizedPnLTicks: led.RealizedPnL.Ticks(), InterestEarnedTicks: led.InterestEarned.Ticks(),
 		DividendsEarnedTicks: led.DividendsEarned.Ticks(), FeesPaidTicks: led.FeesPaid.Ticks(), TaxesPaidTicks: led.TaxesPaid.Ticks(),
-		AppliedFills: make(map[string]liveAppliedFillSnapshot),
+		AppliedFills: make(map[string]liveAppliedFillSnapshot), BookedLossTicks: make(map[string]int64),
 	}
 	if len(led.Pending) > 0 {
 		snap.Pending = make([]livePendingSnapshot, len(led.Pending))
@@ -260,6 +262,7 @@ func saveLiveSnapshot(path string, led *ledger.Ledger, st *liveRuntimeState) err
 	}
 	if st != nil {
 		snap.AppliedFills = encodeAppliedFills(st.appliedFills)
+		maps.Copy(snap.BookedLossTicks, st.bookedLoss)
 		stSnap, err := encodeStrategyStateSnapshot(st)
 		if err != nil {
 			return err

@@ -21,6 +21,7 @@ import (
 var (
 	w2Mon = timeline.MakeDate(2026, time.December, 21)
 	w2Tue = timeline.MakeDate(2026, time.December, 22)
+	w2Wed = timeline.MakeDate(2026, time.December, 23)
 )
 
 func w2SettledLedger(won int64) *ledger.Ledger {
