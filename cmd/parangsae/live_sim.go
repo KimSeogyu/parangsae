@@ -219,7 +219,7 @@ func initSimClients(s *liveSession, store *secrets.Store) (liveVenueClients, int
 	if !ok {
 		return liveVenueClients{}, 1
 	}
-	account, err := s.openSimAccount(sim.Config{Path: s.opt.sim.accountPath, Quotes: quotes, Now: s.now, Logger: s.logger})
+	account, err := s.openSimAccount(sim.Config{Path: s.opt.sim.accountPath, Quotes: quotes, CorporateActions: simCorporateActions, Now: s.now, Logger: s.logger})
 	if err != nil {
 		s.logger.Error("open --sim-account failed", "path", s.opt.sim.accountPath, "err", err)
 		if errors.Is(err, sim.ErrNotSimAccount) {
@@ -251,10 +251,6 @@ func (s *liveSession) openSimAccount(cfg sim.Config) (*sim.Broker, error) {
 	return account, nil
 }
 
-type liveHoldingsVerifier interface {
-	VerifyHoldings(ctx context.Context) error
-}
-
 type liveOrphanSettler interface {
 	SettleOrphanOrders(ctx context.Context, known func(clientOrderID string) bool) error
 }
@@ -264,16 +260,4 @@ func (s *liveSession) settleSimOrphans(ctx context.Context) error {
 		return nil
 	}
 	return s.venue.orphans.SettleOrphanOrders(ctx, s.wal.Has)
-}
-
-func (r *liveRunner) verifySimHoldings(pc *pollCycle) error {
-	if r.holdings == nil {
-		return nil
-	}
-	err := r.holdings.VerifyHoldings(pc.ctx)
-	if err != nil {
-		r.logger.Error("simulated holdings cannot be verified; nothing is decided or sent", "date", pc.todayDate.ISO(), "err", err)
-		pc.pollFailed = true
-	}
-	return err
 }

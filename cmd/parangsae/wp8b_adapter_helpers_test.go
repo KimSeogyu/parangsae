@@ -406,6 +406,11 @@ func (v *wp8bVenue) posts() []map[string]string {
 
 func wp8bRunAt(t *testing.T, at time.Time, args []string) (int, string) {
 	t.Helper()
+	return wp8bRunWithClock(t, func() time.Time { return at }, args)
+}
+
+func wp8bRunWithClock(t *testing.T, now func() time.Time, args []string) (int, string) {
+	t.Helper()
 	if len(args) == 0 || args[0] != "live" {
 		t.Fatalf("wp8bRunAt drives the live subcommand, got %v", args)
 	}
@@ -415,7 +420,7 @@ func wp8bRunAt(t *testing.T, at time.Time, args []string) (int, string) {
 	}
 	old := os.Stdout
 	os.Stdout = f
-	rc := runLiveWithClock(args[1:], func() time.Time { return at })
+	rc := runLiveWithClock(args[1:], now)
 	os.Stdout = old
 	_ = f.Close()
 	b, err := os.ReadFile(f.Name())

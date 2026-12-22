@@ -139,11 +139,11 @@ func (b *Broker) auctionRow(ctx context.Context, o order) (kis.DualDailyBar, err
 	if h, held := b.state.Holdings[o.Symbol]; held {
 		span.Since = h.HeldSince
 	}
-	rows, err := b.fetchSpan(ctx, span)
+	reading, err := b.readSpan(ctx, span)
 	if err != nil {
 		return kis.DualDailyBar{}, err
 	}
-	return span.verifiedRow(rows)
+	return reading.sessionRow()
 }
 
 func (o order) auctionPrice(bar pit.MarketBar) fixed.Price {

@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	accountSchema          = "parangsae-sim-account/1"
+	accountSchema          = "parangsae-sim-account/2"
 	maxAccountBytes  int64 = 64 << 20
 	brokerIDTemplate       = "SIM%010d"
 )
@@ -28,7 +28,7 @@ var (
 	ErrAccountExists   = errors.New("sim: simulated account file already exists")
 	ErrAccountCorrupt  = errors.New("sim: simulated account file is corrupt")
 	ErrNotSimAccount   = errors.New("sim: file is not a simulated account")
-	ErrCorporateAction = errors.New("sim: a held symbol had a split or a distribution, which the live ledger does not book; this simulated account cannot continue, start a new one with its own --sim-account, --wal and --ledger-state")
+	ErrCorporateAction = errors.New("sim: a held symbol had a split, a capital change, or an adjustment that cannot be told apart from one; this simulated account cannot continue, start a new one with its own --sim-account, --wal and --ledger-state")
 	ErrMarketData      = errors.New("sim: market data cannot be trusted for a simulated fill")
 )
 
@@ -71,18 +71,20 @@ type holding struct {
 }
 
 type accountState struct {
-	Schema           string             `json:"schema"`
-	InitialCashTicks int64              `json:"initial_cash_ticks"`
-	CashTicks        int64              `json:"cash_ticks"`
-	Holdings         map[string]holding `json:"holdings"`
-	UnverifiedSales  []heldSpan         `json:"unverified_sales"`
-	Orders           []order            `json:"orders"`
+	Schema           string               `json:"schema"`
+	InitialCashTicks int64                `json:"initial_cash_ticks"`
+	CashTicks        int64                `json:"cash_ticks"`
+	Holdings         map[string]holding   `json:"holdings"`
+	UnverifiedSales  []heldSpan           `json:"unverified_sales"`
+	Orders           []order              `json:"orders"`
+	Distributions    []bookedDistribution `json:"distributions"`
 }
 
 func (s accountState) clone() accountState {
 	s.Holdings = maps.Clone(s.Holdings)
 	s.UnverifiedSales = slices.Clone(s.UnverifiedSales)
 	s.Orders = slices.Clone(s.Orders)
+	s.Distributions = slices.Clone(s.Distributions)
 	return s
 }
 

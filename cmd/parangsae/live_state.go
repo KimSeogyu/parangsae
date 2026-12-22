@@ -22,6 +22,7 @@ type liveRuntimeState struct {
 	exitEpoch      map[string]int
 	appliedFills   map[string]liveAppliedFill
 	bookedLoss     map[string]int64
+	distributions  []liveBookedDistribution
 	listWatermark  timeline.Date
 	filings        map[string]liveFiling
 	adapter        *liveAdapterState

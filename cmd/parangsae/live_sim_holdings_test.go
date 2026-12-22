@@ -17,13 +17,7 @@ func simTrendSoldOutBeforeAnExDate(t *testing.T) (*simRun, timeline.Date) {
 			session = i
 		}
 	}
-	dual := simDualThroughJanuary("etf_trend_10m", w2etfAdjustment{symbol: "148070", session: session, payout: 300})
-	for _, bars := range dual {
-		for i := range bars {
-			bars[i].Bar.Volume = wp9Qty(4_000_000)
-		}
-	}
-	r := newSimRun(t, "etf_trend_10m", dual)
+	r := newSimRun(t, "etf_trend_10m", simLiquid(simDualThroughJanuary("etf_trend_10m", w2etfAdjustment{symbol: "148070", session: session, payout: 300})))
 	r.mustAt(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=100000000")
 	for _, d := range []timeline.Date{simDec23, simDec24, simDec28, simDec29, simDec30} {
 		r.mustAt(d, 15, 21)

@@ -30,6 +30,13 @@ func (r *simRun) restore(name string, raw []byte) {
 	}
 }
 
+func (r *simRun) remove(name string) {
+	r.t.Helper()
+	if err := os.Remove(r.path(name)); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
 func (r *simRun) keepAccountOrders(n int) {
 	r.t.Helper()
 	var doc map[string]json.RawMessage
@@ -133,41 +140,16 @@ func TestSimCrashAfterPersistingFillsBooksEachOfThemOnce(t *testing.T) {
 	r.requireLedgerEqualsAccount()
 }
 
-func TestSimDistributionOnAHeldETFStopsTheRunInsteadOfBecomingProfit(t *testing.T) {
-	dual := simDualThroughJanuary("etf_equal_weight")
-	exDate := -1
-	for i, db := range dual["069500"] {
-		if db.Bar.Date == simDec28 {
-			exDate = i
-		}
-	}
-	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight", w2etfAdjustment{symbol: "069500", session: exDate, payout: 300}))
-	r.mustAt(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=10000000")
-	r.mustAt(simDec23, 15, 21)
-	r.mustAt(simDec23, 18, 1)
-	r.mustAt(simDec24, 18, 1)
-	r.mustAt(simDec28, 8, 0)
-	before, ledgerBefore := string(r.read("account.json")), string(r.read("ledger.json"))
-	for _, at := range [][2]int{{18, 1}, {23, 0}} {
-		rc, out := r.at(simDec28, at[0], at[1])
-		if rc != 1 || !strings.Contains(out, "a held symbol had a split or a distribution") || !strings.Contains(out, "069500 adjustment factor moved between 2026-12-24 and 2026-12-28") {
-			t.Fatalf("run at %v after the ex-date: rc=%d\n%s", at, rc, out)
-		}
-	}
-	if string(r.read("account.json")) != before || string(r.read("ledger.json")) != ledgerBefore {
-		t.Fatal("a refused run changed the account or the ledger")
-	}
-}
-
 type simScriptedHoldings struct {
-	errs  []error
-	calls int
+	booked []sim.Distribution
+	errs   []error
+	calls  int
 }
 
-func (h *simScriptedHoldings) VerifyHoldings(context.Context) error {
+func (h *simScriptedHoldings) VerifyHoldings(context.Context) ([]sim.Distribution, error) {
 	err := h.errs[min(h.calls, len(h.errs)-1)]
 	h.calls++
-	return err
+	return h.booked, err
 }
 
 func TestSimRunningLoopStopsAtACorporateActionButRetriesAQuoteFailure(t *testing.T) {

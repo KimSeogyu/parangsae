@@ -93,7 +93,7 @@ func (o order) repeatAck(req execution.OrderRequest) (execution.OrderReport, err
 }
 
 func (b *Broker) marketDataForSubmit(ctx context.Context, symbol string, now timeline.UtcMicros) (kis.SessionQuote, error) {
-	if err := b.verifyHoldings(ctx, now); err != nil {
+	if err := b.requireVerifiedHoldings(ctx, now); err != nil {
 		return kis.SessionQuote{}, err
 	}
 	return b.cfg.Quotes.FetchSessionQuote(ctx, symbol)

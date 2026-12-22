@@ -167,6 +167,10 @@ func (s *liveSession) bootstrapLedgerState(ctx context.Context) (loadedLiveLedge
 	if code := s.resolveBeforeBootstrap(ctx); code != 0 {
 		return loadedLiveLedger{}, code
 	}
+	opening, code := s.openingDistributions(ctx)
+	if code != 0 {
+		return loadedLiveLedger{}, code
+	}
 	led, err := bootstrapLedgerFromBroker(ctx, s.venue.port, s.venue.quotes, s.today)
 	if err != nil {
 		s.logger.Error("bootstrap ledger from broker failed", "err", err)
@@ -179,6 +183,7 @@ func (s *liveSession) bootstrapLedgerState(ctx context.Context) (loadedLiveLedge
 	st.strategy = s.cfg.strategy.name
 	st.venue = s.opt.mode.venue
 	st.currentKSTDay = s.today.Compact()
+	st.distributions = opening
 	if st.appliedFills, err = walAppliedFills(s.wal, s.guard); err != nil {
 		s.logger.Error("seed applied fills from WAL failed", "err", err)
 		return loadedLiveLedger{}, 1
@@ -244,6 +249,10 @@ func (s *liveSession) catchUpExistingState(ctx context.Context, runner *liveRunn
 	}
 	if err := runner.syncWorkingOrders(ctx, s.today); err != nil {
 		s.logger.Error("startup working order sync failed", "err", err)
+		return 1
+	}
+	if err := runner.bookSimDistributions(ctx); err != nil {
+		s.logger.Error("startup check of simulated holdings failed", "err", err)
 		return 1
 	}
 	return s.checkHoldings(runner.led)

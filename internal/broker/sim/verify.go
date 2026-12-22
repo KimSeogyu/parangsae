@@ -65,26 +65,45 @@ func (o order) verifyFilledState() error {
 }
 
 func (s accountState) verify() error {
-	if s.InitialCashTicks <= 0 || s.CashTicks < 0 || s.Holdings == nil || s.UnverifiedSales == nil || s.Orders == nil {
-		return errors.New("missing or negative cash, holdings, unverified sales or orders")
+	if s.InitialCashTicks <= 0 || s.CashTicks < 0 || s.Holdings == nil || s.UnverifiedSales == nil || s.Orders == nil || s.Distributions == nil {
+		return errors.New("missing or negative cash, holdings, unverified sales, orders or distributions")
 	}
+	traded, held, err := s.replayOrders()
+	if err != nil {
+		return err
+	}
+	distributed, err := s.verifyDistributions()
+	if err != nil {
+		return err
+	}
+	cash, err := fixed.CheckedAdd(traded, distributed)
+	if err != nil {
+		return err
+	}
+	if cash != s.CashTicks {
+		return fmt.Errorf("cash is %d ticks but its fills and distributions add up to %d", s.CashTicks, cash)
+	}
+	return errors.Join(s.verifyHoldings(held), verifySpans(s.UnverifiedSales))
+}
+
+func (s accountState) replayOrders() (int64, map[string]int64, error) {
 	cash := s.InitialCashTicks
 	held := make(map[string]int64)
 	seen := make(map[string]bool, len(s.Orders))
 	for i, o := range s.Orders {
 		if err := o.verify(i); err != nil {
-			return err
+			return 0, nil, err
 		}
 		if seen[o.ClientOrderID] {
-			return fmt.Errorf("client order id %s appears twice", o.ClientOrderID)
+			return 0, nil, fmt.Errorf("client order id %s appears twice", o.ClientOrderID)
 		}
 		seen[o.ClientOrderID] = true
 		effect, err := cashEffectTicks(o.Side, o.Fill)
 		if err != nil {
-			return err
+			return 0, nil, err
 		}
 		if cash, err = fixed.CheckedAdd(cash, effect); err != nil {
-			return err
+			return 0, nil, err
 		}
 		if o.Side == ledger.SideBuy {
 			held[o.Symbol] += o.Fill.QtyTicks
@@ -92,10 +111,7 @@ func (s accountState) verify() error {
 			held[o.Symbol] -= o.Fill.QtyTicks
 		}
 	}
-	if cash != s.CashTicks {
-		return fmt.Errorf("cash is %d ticks but its fills add up to %d", s.CashTicks, cash)
-	}
-	return errors.Join(s.verifyHoldings(held), verifySpans(s.UnverifiedSales))
+	return cash, held, nil
 }
 
 func verifySpans(sales []heldSpan) error {

@@ -23,10 +23,11 @@ type Quotes interface {
 }
 
 type Config struct {
-	Path   string
-	Quotes Quotes
-	Now    func() time.Time
-	Logger *slog.Logger
+	Path             string
+	Quotes           Quotes
+	CorporateActions CorporateActions
+	Now              func() time.Time
+	Logger           *slog.Logger
 }
 
 type Broker struct {
@@ -64,7 +65,7 @@ func (b *Broker) create(initialCash fixed.Cash) error {
 	}
 	return b.commit(accountState{
 		Schema: accountSchema, InitialCashTicks: initialCash.Ticks(), CashTicks: initialCash.Ticks(),
-		Holdings: map[string]holding{}, UnverifiedSales: []heldSpan{}, Orders: []order{},
+		Holdings: map[string]holding{}, UnverifiedSales: []heldSpan{}, Orders: []order{}, Distributions: []bookedDistribution{},
 	})
 }
 
@@ -129,7 +130,7 @@ func (b *Broker) FetchAccountState(ctx context.Context) (execution.AccountState,
 	if err := b.reloadIfStale(); err != nil {
 		return execution.AccountState{}, err
 	}
-	if err := b.verifyHoldings(ctx, b.nowMicros()); err != nil {
+	if err := b.requireVerifiedHoldings(ctx, b.nowMicros()); err != nil {
 		return execution.AccountState{}, err
 	}
 	out := execution.AccountState{

@@ -191,8 +191,7 @@ func (r *simRun) tradeSession(d timeline.Date) simSessionResult {
 	return res
 }
 
-func simLiquidDual(strategy string) map[string][]kis.DualDailyBar {
-	dual := simDualThroughJanuary(strategy)
+func simLiquid(dual map[string][]kis.DualDailyBar) map[string][]kis.DualDailyBar {
 	for _, bars := range dual {
 		for i := range bars {
 			bars[i].Bar.Volume = wp9Qty(4_000_000)
@@ -223,7 +222,7 @@ func TestSimUpperLimitBuyingPowerLeavesTheMonthlyStrategiesPartlyInCash(t *testi
 		},
 	} {
 		t.Run(strategy, func(t *testing.T) {
-			r := newSimRun(t, strategy, simLiquidDual(strategy))
+			r := newSimRun(t, strategy, simLiquid(simDualThroughJanuary(strategy)))
 			r.mustAt(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=100000000")
 			var got []string
 			for _, d := range []timeline.Date{simDec23, simDec24, simDec28, simDec29, simDec30, simJan04, nextKRXSession(simJan04)} {
