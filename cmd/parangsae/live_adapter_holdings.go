@@ -30,8 +30,13 @@ func requireHoldingsInUniverse(led *ledger.Ledger, universe []liveUniverseMember
 }
 
 type warmupHoldings struct {
-	led    *ledger.Ledger
-	priced map[string]bool
+	led          *ledger.Ledger
+	priced       map[string]bool
+	wholeAccount bool
+}
+
+func newWarmupHoldings(led *ledger.Ledger, spec liveReplaySpec) *warmupHoldings {
+	return &warmupHoldings{led: led, priced: make(map[string]bool), wholeAccount: spec.singleStepWarmup}
 }
 
 func (w *warmupHoldings) observe(bars []pit.MarketBar) {
@@ -52,6 +57,9 @@ func acquiredBy(pos *ledger.Position, day timeline.Date) bool {
 }
 
 func (w *warmupHoldings) heldOn(day timeline.Date) *ledger.Ledger {
+	if w.wholeAccount {
+		return w.led
+	}
 	view := w.led.Clone()
 	for sym, pos := range view.Positions {
 		if !w.priced[sym] || !acquiredBy(pos, day) {

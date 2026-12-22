@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -420,5 +421,30 @@ func TestW2ETFPathStateIsRefusedByTheWrongStrategy(t *testing.T) {
 	}
 	if err := importLiveAdapterPathState(w2etfStrategy(t, "etf_equal_weight"), plan); err != nil {
 		t.Fatalf("the owning strategy must restore its plan: %v", err)
+	}
+}
+
+func TestW2ETFFirstLivePlanCountsHoldingsBookedToday(t *testing.T) {
+	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	c := w2etfStrategyCase{"etf_equal_weight", w2etfMultiAsset}
+	tuesday := timeline.MakeDate(2026, time.December, 22)
+	days := wp8bSessionsEndingAt(timeline.MakeDate(2026, time.December, 21), 310)
+	dual := w2etfDualBars(c, days, nil)
+	held := c.assets[0]
+	px := dual[held][len(days)-1].Bar.RawClose.Ticks() / fixed.Scale
+	planWithLotsOf := func(acquired timeline.Date) map[string]int64 {
+		v, f := wp8bSetupLive(t, 100_000_000)
+		led := w2SettledLedger(100_000_000)
+		w2ApplyFill(t, led, ledger.SideBuy, held, 80_000_000/px, px, acquired, acquired)
+		live := newWP8bAdapterRunner(t, v, f, c.key, w2etfUniverseMembers(c), w2etfDualFeed{dual: dual}, "")
+		live.runner.led = led
+		if err := live.poll(wp8bKST(tuesday, 12, 0, 0)); err != nil {
+			t.Fatalf("holding acquired %s: %v", acquired.ISO(), err)
+		}
+		return live.runner.state.adapter.path.plan.targetShares
+	}
+	seasoned, bootstrapped := planWithLotsOf(days[len(days)-40]), planWithLotsOf(tuesday)
+	if len(seasoned) == 0 || !maps.Equal(seasoned, bootstrapped) {
+		t.Fatalf("the first plan must size on the whole account whatever date its lots carry\nlots of an earlier session: %v\nlots booked today by --bootstrap-from-broker: %v", seasoned, bootstrapped)
 	}
 }

@@ -140,7 +140,7 @@ func (r *liveRunner) replayAdapterSessions(rp liveAdapterReplay) ([]execution.Or
 		return nil, err
 	}
 	cashTicks := r.availableCashAfterActiveBuys(led.Cash.Ticks())
-	warmup := &warmupHoldings{led: led, priced: make(map[string]bool)}
+	warmup := newWarmupHoldings(led, rp.spec)
 	restored := rp.prev == nil
 	var seq uint64
 	var orders []execution.OrderRequest
