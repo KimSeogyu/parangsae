@@ -24,7 +24,7 @@ Single CLI binary entrypoint (`package main`) for the `parangsae` modular monoli
   - `--symbols` (`string`, default `""`): Optional comma-separated 6-char KRX symbols with optional `:KRX_KOSPI` / `:KRX_KOSDAQ` / `:KRX_ETF` market suffix (`[collect.go:--symbols]`).
   - `--out-dir` (`string`, default `"./data/kr_events"`): Output cache directory (`[collect.go:--out-dir]`).
   - `--kis` (`bool`, default `false`): Fetch paginated dual Raw+Adj daily OHLCV via KIS OpenAPI (`ModePaper`) (`[collect.go:--kis]`).
-  - `--fchart` (`bool`, default `false`): Fetch 4,000 delisted-inclusive adjusted daily OHLCV bars ending at `--to` via Naver `fchart` (`[collect.go:--fchart]`).
+  - `--fchart` (`bool`, default `false`): Fetch delisted-inclusive adjusted daily OHLCV bars via Naver `fchart` (the latest 4,000 rows, keeping `--from` through `--to` plus the last non-zero close before `--from` as the `PrevClose` baseline) (`[collect.go:--fchart]`).
   - `--fetch-docs` (`bool`, default `false`): Fetch and cache OpenDART `document.xml` ZIPs under `<out-dir>/dart_docs/<rcept_no>.zip` (`[collect.go:--fetch-docs]`).
   - `--corp-actions` (`bool`, default `false`): Fetch OpenDART corporate actions (`fricDecsn`, `crDecsn`, `piicDecsn`) (`[collect.go:--corp-actions]`).
   - `--krx-raw-dir` (`string`, default `""`): Directory containing archival KRX daily raw CSV files (`<symbol>.csv`) for `KRX_KOSPI`/`KRX_KOSDAQ` symbols; `KRX_ETF` symbols need `--kis` (`[collect.go:--krx-raw-dir]`).

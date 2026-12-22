@@ -77,11 +77,20 @@ func parseFixedQty(raw string) (fixed.Qty, error) {
 	return fixed.QtyFromInt(v)
 }
 
+type DateWindow struct {
+	From    timeline.Date
+	Through timeline.Date
+}
+
+func (w DateWindow) isAfter(d timeline.Date) bool {
+	return !w.Through.IsZero() && d.After(w.Through)
+}
+
 type DailyFetchRequest struct {
-	Symbol  string
-	Market  instrument.Market
-	Count   int
-	MaxDate timeline.Date
+	Symbol string
+	Market instrument.Market
+	Count  int
+	Window DateWindow
 }
 
 func (c *Client) FetchDailyAdjustedReport(ctx context.Context, in DailyFetchRequest) ([]pit.MarketBar, []NormalizedRow, error) {
@@ -110,7 +119,7 @@ func (c *Client) FetchDailyAdjustedReport(ctx context.Context, in DailyFetchRequ
 	if resp.StatusCode != http.StatusOK {
 		return nil, nil, fmt.Errorf("fchart status=%d symbol=%s", resp.StatusCode, symbol)
 	}
-	return ParseFChartXMLReport(string(body), symbol, in.Market, in.MaxDate)
+	return ParseFChartXMLReport(string(body), symbol, in.Market, in.Window)
 }
 
 func stripFChartCommentsAndCDATA(xmlBody string) (string, error) {
@@ -222,27 +231,56 @@ func recordUniqueBar(seen map[int]pit.MarketBar, bar pit.MarketBar) (bool, error
 	return true, nil
 }
 
-func ParseFChartXMLReport(xmlBody, symbol string, market instrument.Market, maxDate timeline.Date) ([]pit.MarketBar, []NormalizedRow, error) {
+func keepLatestBaseline(baseline []pit.MarketBar, bar pit.MarketBar) []pit.MarketBar {
+	switch {
+	case bar.RawClose.IsZero():
+		return baseline
+	case len(baseline) == 0 || bar.Date.After(baseline[0].Date):
+		return []pit.MarketBar{bar}
+	case bar.Date == baseline[0].Date:
+		return append(baseline, bar)
+	default:
+		return baseline
+	}
+}
+
+func parseWindowRows(xmlBody, symbol string, market instrument.Market, window DateWindow) ([]pit.MarketBar, error) {
 	cleaned, err := stripFChartCommentsAndCDATA(xmlBody)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if !strings.Contains(strings.ToLower(cleaned), "<chartdata") {
-		return nil, nil, ErrInvalidFChartXML
+		return nil, ErrInvalidFChartXML
 	}
 	tags := reItemTag.FindAllString(cleaned, -1)
-	bars := make([]pit.MarketBar, 0, len(tags))
-	var normalized []NormalizedRow
-	seenDates := make(map[int]pit.MarketBar, len(tags))
+	rows := make([]pit.MarketBar, 0, len(tags))
+	var baseline []pit.MarketBar
 	for _, tag := range tags {
 		bar, err := parseItemTag(tag, symbol, market)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		if !maxDate.IsZero() && bar.Date.After(maxDate) {
-			continue
+		switch {
+		case window.isAfter(bar.Date):
+		case bar.Date.Before(window.From):
+			baseline = keepLatestBaseline(baseline, bar)
+		default:
+			rows = append(rows, bar)
 		}
-		bar, rows, err := normalizeBarBounds(bar)
+	}
+	return append(baseline, rows...), nil
+}
+
+func ParseFChartXMLReport(xmlBody, symbol string, market instrument.Market, window DateWindow) ([]pit.MarketBar, []NormalizedRow, error) {
+	parsed, err := parseWindowRows(xmlBody, symbol, market, window)
+	if err != nil {
+		return nil, nil, err
+	}
+	bars := make([]pit.MarketBar, 0, len(parsed))
+	var normalized []NormalizedRow
+	seenDates := make(map[int]pit.MarketBar, len(parsed))
+	for _, row := range parsed {
+		bar, rows, err := normalizeBarBounds(row)
 		if err != nil {
 			return nil, nil, err
 		}

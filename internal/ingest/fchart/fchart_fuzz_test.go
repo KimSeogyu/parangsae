@@ -19,7 +19,7 @@ func FuzzParseFChartXML(f *testing.F) {
 	}
 	maxDate := timeline.MakeDate(2024, time.December, 31)
 	f.Fuzz(func(t *testing.T, body string) {
-		bars, _, err := ParseFChartXMLReport(body, "000001", instrument.MarketKRXKOSPI, maxDate)
+		bars, _, err := ParseFChartXMLReport(body, "000001", instrument.MarketKRXKOSPI, DateWindow{Through: maxDate})
 		if err != nil {
 			return
 		}

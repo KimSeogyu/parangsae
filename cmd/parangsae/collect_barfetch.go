@@ -181,7 +181,7 @@ func (cs *collectState) logNormalizedFChartRows(sym string, normalized []fchart.
 
 func (cs *collectState) fetchFChartSymbol(ctx context.Context, fc *fchart.Client, sym string) (barFetchOutcome, error) {
 	fetched, normalized, err := fc.FetchDailyAdjustedReport(ctx, fchart.DailyFetchRequest{
-		Symbol: sym, Market: cs.resolvedMarket[sym], Count: 4000, MaxDate: cs.endDate,
+		Symbol: sym, Market: cs.resolvedMarket[sym], Count: 4000, Window: fchart.DateWindow{From: cs.bgnDate, Through: cs.endDate},
 	})
 	if err != nil {
 		return cs.fetchFailureOutcome(ctx, "fchart fetch failed", sym, err), nil
