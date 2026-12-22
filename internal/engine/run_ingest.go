@@ -177,7 +177,7 @@ func (rs *runState) invokeStrategy(dt timeline.DecisionTime, ctxDate timeline.Da
 }
 
 func (rs *runState) recordEquity(dt timeline.DecisionTime, ctxDate, acctDate timeline.Date) error {
-	if err := rs.led.VerifyConservation(rs.res.Marks); err != nil {
+	if err := rs.conservation.Verify(rs.led, rs.res.Marks); err != nil {
 		rs.res.ConservationErr = err
 		return err
 	}

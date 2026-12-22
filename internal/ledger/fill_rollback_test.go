@@ -157,3 +157,30 @@ func TestConservationIsExactBeyondInt64(t *testing.T) {
 		t.Fatalf("a one-tick drift above int64 must be reported exactly, got %v", err)
 	}
 }
+
+func TestLotSumsAreExactBeyondInt64(t *testing.T) {
+	lot := func(ticks int64) TaxLot { return TaxLot{Qty: rollbackQty(t, ticks), CostBasisTicks: ticks} }
+	mark := rollbackPrice(t, 1)
+	cases := []struct {
+		name string
+		pos  Position
+		want string
+	}{
+		{"sum equals the position", Position{Qty: rollbackQty(t, math.MaxInt64), CostBasisTicks: math.MaxInt64, Lots: []TaxLot{lot(math.MaxInt64 - 5), lot(5)}}, ""},
+		{"one tick short", Position{Qty: rollbackQty(t, 10), CostBasisTicks: 10, Lots: []TaxLot{lot(4), lot(5)}}, "FIFO lot sum mismatch"},
+		{"sum wraps around int64", Position{Qty: rollbackQty(t, 10), CostBasisTicks: 10, Lots: []TaxLot{lot(math.MaxInt64), lot(math.MaxInt64), lot(12)}}, "FIFO lot sum mismatch"},
+		{"invalid lot after an exceeded sum", Position{Qty: rollbackQty(t, 10), CostBasisTicks: 10, Lots: []TaxLot{lot(11), {Qty: rollbackQty(t, 1), CostBasisTicks: -1}}}, "invalid FIFO lot"},
+	}
+	for _, tc := range cases {
+		l := New(fixed.NewCash(0), AccountingFIFO)
+		l.Positions["X"] = &tc.pos
+		l.RealizedPnL = fixed.NewCash(tc.pos.CostBasisTicks)
+		err := l.VerifyConservation(map[string]fixed.Price{"X": mark})
+		if tc.want == "" && err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: got %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}

@@ -2,6 +2,8 @@ package court
 
 import (
 	"fmt"
+	"runtime"
+	"slices"
 	"sort"
 	"sync"
 
@@ -118,9 +120,9 @@ func runCausalityCutoffs(spec causalityRunSpec, factory func() engine.Strategy, 
 	}
 	mutation := spec.winStream.MutateFuture(mutateFutureFact)
 	outcomes := make([]cutoffOutcome, len(cutoffs))
-	sem := make(chan struct{}, min(len(cutoffs), 8))
+	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
 	var wg sync.WaitGroup
-	for i, cutoff := range cutoffs {
+	for i, cutoff := range slices.Backward(cutoffs) {
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()

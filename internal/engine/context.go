@@ -155,9 +155,16 @@ func (c *CausalContext) Ledger() *ledger.Ledger {
 	return c.led.Clone()
 }
 
-func (c *CausalContext) StepFacts() []timeline.Causal[timeline.Fact] {
+func (c *CausalContext) StepFacts() func(yield func(timeline.Causal[timeline.Fact]) bool) {
 	c.checkOpen()
-	return append([]timeline.Causal[timeline.Fact](nil), c.stepFacts...)
+	return func(yield func(timeline.Causal[timeline.Fact]) bool) {
+		c.checkOpen()
+		for _, cf := range c.stepFacts {
+			if !yield(cf) {
+				return
+			}
+		}
+	}
 }
 
 func (c *CausalContext) Facts() []timeline.Causal[timeline.Fact] {

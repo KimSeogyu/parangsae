@@ -11,11 +11,19 @@ import (
 	"parangsae/internal/timeline"
 )
 
+const noSquaredReturn int64 = -1
+
+type symbolCloses struct {
+	closes  []fixed.Price
+	sqRets  []int64
+	lastBar timeline.Date
+}
+
 type barHistory struct {
-	closes  map[string][]fixed.Price
-	lastDt  map[string]timeline.Date
-	markets map[string]instrument.Market
-	maxKeep int
+	bySymbol map[string]*symbolCloses
+	sorted   []string
+	markets  map[string]instrument.Market
+	maxKeep  int
 }
 
 func newBarHistory(maxKeep int) *barHistory {
@@ -23,10 +31,9 @@ func newBarHistory(maxKeep int) *barHistory {
 		maxKeep = 2
 	}
 	return &barHistory{
-		closes:  make(map[string][]fixed.Price),
-		lastDt:  make(map[string]timeline.Date),
-		markets: make(map[string]instrument.Market),
-		maxKeep: maxKeep,
+		bySymbol: make(map[string]*symbolCloses),
+		markets:  make(map[string]instrument.Market),
+		maxKeep:  maxKeep,
 	}
 }
 
@@ -36,7 +43,7 @@ func isVerifiedTradedBar(bar pit.MarketBar) bool {
 
 func (h *barHistory) ingest(ctx *engine.CausalContext, etfOnly bool) {
 	today := ctx.Date()
-	for _, cf := range ctx.StepFacts() {
+	for cf := range ctx.StepFacts() {
 		f := cf.Value()
 		if f.Kind != timeline.FactBar {
 			continue
@@ -49,41 +56,55 @@ func (h *barHistory) ingest(ctx *engine.CausalContext, etfOnly bool) {
 		if etfOnly && mkt != instrument.MarketKRXETF {
 			continue
 		}
-		if prevDt, seen := h.lastDt[bar.Symbol]; seen && !bar.Date.After(prevDt) {
+		seq := h.symbol(bar.Symbol)
+		if !seq.lastBar.IsZero() && !bar.Date.After(seq.lastBar) {
 			continue
 		}
-		h.lastDt[bar.Symbol] = bar.Date
+		seq.lastBar = bar.Date
 		h.markets[bar.Symbol] = mkt
-		h.push(bar.Symbol, bar.RawClose)
+		seq.push(bar.RawClose, h.maxKeep)
 	}
 }
 
-func (h *barHistory) push(sym string, closePx fixed.Price) {
-	seq := h.closes[sym]
-	if seq == nil {
-		seq = make([]fixed.Price, 0, h.maxKeep)
+func (h *barHistory) symbol(sym string) *symbolCloses {
+	if seq := h.bySymbol[sym]; seq != nil {
+		return seq
 	}
-	if len(seq) == h.maxKeep {
-		copy(seq, seq[1:])
-		seq = seq[:h.maxKeep-1]
+	seq := &symbolCloses{closes: make([]fixed.Price, 0, h.maxKeep), sqRets: make([]int64, 0, h.maxKeep)}
+	h.bySymbol[sym] = seq
+	h.sorted = append(h.sorted, sym)
+	sort.Strings(h.sorted)
+	return seq
+}
+
+func (s *symbolCloses) push(closePx fixed.Price, maxKeep int) {
+	sqRet := noSquaredReturn
+	if n := len(s.closes); n > 0 {
+		if ret, ok := clampedReturnBps(closePx, s.closes[n-1]); ok {
+			sqRet = ret * ret
+		}
 	}
-	h.closes[sym] = append(seq, closePx)
+	if len(s.closes) == maxKeep {
+		s.closes = s.closes[:copy(s.closes, s.closes[1:])]
+		s.sqRets = s.sqRets[:copy(s.sqRets, s.sqRets[1:])]
+	}
+	s.closes = append(s.closes, closePx)
+	s.sqRets = append(s.sqRets, sqRet)
 }
 
 func (h *barHistory) symbols() []string {
-	if len(h.closes) == 0 {
-		return nil
+	return h.sorted
+}
+
+func (h *barHistory) closes(sym string) []fixed.Price {
+	if seq := h.bySymbol[sym]; seq != nil {
+		return seq.closes
 	}
-	out := make([]string, 0, len(h.closes))
-	for sym := range h.closes {
-		out = append(out, sym)
-	}
-	sort.Strings(out)
-	return out
+	return nil
 }
 
 func (h *barHistory) windowReturnBps(sym string, lookback, skip int) (int64, bool) {
-	seq := h.closes[sym]
+	seq := h.closes(sym)
 	if len(seq) < lookback+skip+1 {
 		return 0, false
 	}
@@ -96,18 +117,17 @@ func (h *barHistory) windowReturnBps(sym string, lookback, skip int) (int64, boo
 }
 
 func (h *barHistory) realizedVolBps(sym string, window int) (int64, bool) {
-	seq := h.closes[sym]
-	if window < 2 || len(seq) < window+1 {
+	seq := h.bySymbol[sym]
+	if seq == nil || window < 2 || len(seq.closes) < window+1 {
 		return 0, false
 	}
 	var sumHi, sumLo, carry uint64
 	var count uint64
-	for i := len(seq) - window; i < len(seq); i++ {
-		ret, ok := clampedReturnBps(seq[i], seq[i-1])
-		if !ok {
+	for _, sqRet := range seq.sqRets[len(seq.sqRets)-window:] {
+		if sqRet == noSquaredReturn {
 			continue
 		}
-		sumLo, carry = bits.Add64(sumLo, uint64(ret*ret), 0)
+		sumLo, carry = bits.Add64(sumLo, uint64(sqRet), 0)
 		sumHi += carry
 		count++
 	}
@@ -137,7 +157,8 @@ func inverseVolWeightsBps(vols map[string]int64, syms []string) map[string]int64
 		sym string
 		w   int64
 	}
-	var items []invEntry
+	var buf [16]invEntry
+	items := buf[:0]
 	var total int64
 	for _, sym := range syms {
 		v := vols[sym]

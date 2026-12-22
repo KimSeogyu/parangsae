@@ -52,7 +52,7 @@ func wp11OracleProbeTIF(h uint32) execution.TimeInForce {
 func (s *wp11OracleProbeStrategy) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
 	var bars []pit.MarketBar
 	var triggers []string
-	for _, cf := range ctx.StepFacts() {
+	for cf := range ctx.StepFacts() {
 		f := cf.Value()
 		switch f.Kind {
 		case timeline.FactBar:

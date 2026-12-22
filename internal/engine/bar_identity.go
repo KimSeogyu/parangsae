@@ -9,14 +9,14 @@ import (
 )
 
 type barSlot struct {
-	startUs  timeline.UtcMicros
-	date     int
-	interval instrument.BarInterval
-	session  instrument.Session
+	startUs timeline.UtcMicros
+	series  int64
 }
 
+const barSeriesPerDay = 1 << 16
+
 func slotOf(bar pit.MarketBar) barSlot {
-	slot := barSlot{date: bar.Date.Int(), interval: bar.Interval, session: bar.Session}
+	slot := barSlot{series: int64(bar.Date.Int())*barSeriesPerDay + int64(bar.Interval)<<8 + int64(bar.Session)}
 	if bar.Interval != instrument.Interval1D {
 		slot.startUs = BarOpenMicros(bar)
 	}
@@ -24,12 +24,7 @@ func slotOf(bar pit.MarketBar) barSlot {
 }
 
 func compareBarSlots(a, b barSlot) int {
-	return firstNonZero(
-		a.date-b.date,
-		cmpInt64(int64(a.startUs), int64(b.startUs)),
-		int(a.interval)-int(b.interval),
-		int(a.session)-int(b.session),
-	)
+	return firstNonZero(cmpInt64(a.series, b.series), cmpInt64(int64(a.startUs), int64(b.startUs)))
 }
 
 type offeredBars map[string][]barSlot

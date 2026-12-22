@@ -31,6 +31,7 @@
   - `[ledger.go:Ledger.ApplyFill]` — validates side/price/qty/symbol and executes a spot buy or sell `FillEvent`, updating `Cash`/`Pending`, `Positions`/`Lots`, `RealizedPnL`, `FeesPaid`, and `TaxesPaid`.
   - `[ledger.go:Ledger.ApplyCorpAction]` — validates and applies a `CorpAction` (`CorpCashDividend`, `CorpSplit`, `CorpRightsEntitlement`, `CorpRightsExercise`, `CorpDelist`) to held positions.
   - `[ledger.go:Ledger.Equity]` — computes `Cash + PendingCash + sum(mark * Qty)` in deterministic sorted symbol order.
+  - `[conservation_check.go:NewConservationCheck]`, `[conservation_check.go:ConservationCheck.Verify]` — the reusable form of `VerifyConservation`: the caller owns the `math/big.Int` sums, so a check per engine step allocates nothing. One `ConservationCheck` must not be used by two goroutines at once.
   - `[ledger.go:Ledger.VerifyConservation]` — verifies non-negative cash, strictly positive pending receivables, deterministic sorted position/lot invariants, and exact 0-tick `math/big.Int` double-entry conservation against income/expense accumulators.
 
 ## Invariants

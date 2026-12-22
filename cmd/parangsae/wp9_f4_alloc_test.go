@@ -9,9 +9,9 @@ import (
 func TestWP9BarWindowKeepsLastClosesWithoutReallocating(t *testing.T) {
 	h := newBarHistory(22)
 	for i := int64(0); i < 30; i++ {
-		h.push("069500", wp9Px(10_000+i*5))
+		h.symbol("069500").push(wp9Px(10_000+i*5), h.maxKeep)
 	}
-	got := h.closes["069500"]
+	got := h.closes("069500")
 	if len(got) != 22 {
 		t.Fatalf("window must hold the last 22 closes, got %d", len(got))
 	}
@@ -21,20 +21,20 @@ func TestWP9BarWindowKeepsLastClosesWithoutReallocating(t *testing.T) {
 		}
 	}
 	px := wp9Px(12_000)
-	allocs := testing.AllocsPerRun(100, func() { h.push("069500", px) })
+	allocs := testing.AllocsPerRun(100, func() { h.symbol("069500").push(px, h.maxKeep) })
 	if allocs != 0 {
 		t.Fatalf("a full bar window must shift in place, got %.1f allocs per push", allocs)
 	}
 	var zero fixed.Price
-	if h.closes["069500"][21] != px || h.closes["069500"][0] == zero {
-		t.Fatalf("in-place shift lost window contents: %v", h.closes["069500"])
+	if h.closes("069500")[21] != px || h.closes("069500")[0] == zero {
+		t.Fatalf("in-place shift lost window contents: %v", h.closes("069500"))
 	}
 }
 
 func TestWP9RealizedVolBpsAllocatesNothing(t *testing.T) {
 	h := newBarHistory(22)
 	for i := 0; i < 22; i++ {
-		h.closes["069500"] = append(h.closes["069500"], wp9Px(int64(10_000+(i%5)*37)))
+		h.symbol("069500").push(wp9Px(int64(10_000+(i%5)*37)), h.maxKeep)
 	}
 	var sink int64
 	allocs := testing.AllocsPerRun(100, func() {

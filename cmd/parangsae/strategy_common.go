@@ -165,7 +165,7 @@ func estimateEquityTicks(ctx *engine.CausalContext) (int64, error) {
 }
 
 func updateDisclosureParents(ctx *engine.CausalContext, parents map[string]string) {
-	for _, cf := range ctx.StepFacts() {
+	for cf := range ctx.StepFacts() {
 		f := cf.Value()
 		if f.Kind != timeline.FactDisclosure {
 			continue

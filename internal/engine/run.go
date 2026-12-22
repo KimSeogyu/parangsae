@@ -22,6 +22,7 @@ type runState struct {
 	stream            *timeline.Stream
 	cur               timeline.StreamCursor
 	led               *ledger.Ledger
+	conservation      *ledger.ConservationCheck
 	res               *RunResult
 	effCollateralBps  fixed.Bps
 	effMaturityDays   int
@@ -114,6 +115,7 @@ func newRunState(stream *timeline.Stream, strat Strategy, cfg RunConfig, numTime
 		stream:            stream,
 		cur:               stream.Cursor(),
 		led:               led,
+		conservation:      ledger.NewConservationCheck(),
 		res:               res,
 		effCollateralBps:  effCollateralBps,
 		effMaturityDays:   effMaturityDays,

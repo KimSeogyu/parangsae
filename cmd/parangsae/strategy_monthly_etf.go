@@ -102,7 +102,7 @@ func (s *monthlyETFStrat) OnDecision(ctx *engine.CausalContext) ([]execution.Ord
 
 func (s *monthlyETFStrat) ingest(ctx *engine.CausalContext) (bool, error) {
 	closed := false
-	for _, cf := range ctx.StepFacts() {
+	for cf := range ctx.StepFacts() {
 		switch p := cf.Value().Payload.(type) {
 		case pit.MarketBar:
 			if err := s.ingestBar(p); err != nil {
@@ -222,5 +222,5 @@ func (s *monthlyETFStrat) outstandingOrders(ctx *engine.CausalContext) []executi
 			ctx: ctx, cfg: rebalanceConfig{tif: execution.TIFMOC}, sym: symbol, mkt: instrument.MarketKRXETF, bar: bar, remCashTicks: batch.remCashTicks,
 		}, s.plan.targetShares[symbol], ctx.PositionQty(symbol).WholeInt()))
 	}
-	return batch.orders()
+	return batch.orders
 }

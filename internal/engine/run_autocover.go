@@ -153,9 +153,7 @@ func (rs *runState) applyAutoCoverFill(af autoCoverFill) error {
 		return nil
 	}
 	rs.barFilledQtyTicks[af.capKey] += af.ev.Qty.Ticks()
-	rs.res.Fills = append(rs.res.Fills, af.ev)
-	rs.res.FillDecisionTimes = append(rs.res.FillDecisionTimes, af.dt)
-	rs.res.AllFillsVerifiedRaw = rs.res.AllFillsVerifiedRaw && af.bar.VerifiedRaw
+	rs.recordFill(af.dt, af.ev, af.bar.VerifiedRaw)
 	r := rootSym(rs.parentSym, af.capKey.sym)
 	ep := rs.activeEpisodes[r]
 	if ep == nil {

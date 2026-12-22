@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"slices"
 
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
@@ -213,9 +214,7 @@ func (rs *runState) commitOrderFill(oc orderCommit) (pendingOrder, bool, error) 
 		return pendingOrder{}, false, nil
 	}
 	rs.barFilledQtyTicks[oc.ec.capKey] += oc.ev.Qty.Ticks()
-	rs.res.Fills = append(rs.res.Fills, oc.ev)
-	rs.res.FillDecisionTimes = append(rs.res.FillDecisionTimes, oc.dt)
-	rs.res.AllFillsVerifiedRaw = rs.res.AllFillsVerifiedRaw && oc.bar.VerifiedRaw
+	rs.recordFill(oc.dt, oc.ev, oc.bar.VerifiedRaw)
 	if err := rs.recordFillEpisode(fillEpisodeUpdate{
 		symbol:     oc.po.req.Symbol,
 		date:       oc.bar.Date,
@@ -231,6 +230,17 @@ func (rs *runState) commitOrderFill(oc orderCommit) (pendingOrder, bool, error) 
 		return pendingOrder{}, false, nil
 	}
 	return rs.handlePartialFill(oc.dt, oc.po, oc.bar.Date, oc.ev.Qty)
+}
+
+const minFillCapacity = 64
+
+func (rs *runState) recordFill(dt timeline.DecisionTime, ev ledger.FillEvent, verifiedRaw bool) {
+	if n := len(rs.res.Fills); n == cap(rs.res.Fills) {
+		rs.res.Fills = slices.Grow(rs.res.Fills, max(n, minFillCapacity))
+	}
+	rs.res.Fills = append(rs.res.Fills, ev)
+	rs.res.FillDecisionTimes = append(rs.res.FillDecisionTimes, dt)
+	rs.res.AllFillsVerifiedRaw = rs.res.AllFillsVerifiedRaw && verifiedRaw
 }
 
 func (rs *runState) handlePartialFill(dt timeline.DecisionTime, po pendingOrder, barDate timeline.Date, execQty fixed.Qty) (pendingOrder, bool, error) {

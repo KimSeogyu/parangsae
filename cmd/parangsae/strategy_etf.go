@@ -94,7 +94,7 @@ func (s *etfRiskParityStrat) OnDecision(ctx *engine.CausalContext) ([]execution.
 	s.hist.ingest(ctx, true)
 	syms := s.hist.symbols()
 	vols := make(map[string]int64, len(syms))
-	var eligible []string
+	eligible := make([]string, 0, len(syms))
 	for _, sym := range syms {
 		vol, ok := s.hist.realizedVolBps(sym, s.volWin)
 		if !ok || vol <= 0 {

@@ -63,7 +63,16 @@ func ParseDate(raw string) (Date, error) {
 	return Date{year: t.Year(), month: t.Month(), day: t.Day()}, nil
 }
 
+const daysInEveryMonth = 28
+
+func isMonthDay(month time.Month, day int) bool {
+	return month >= time.January && month <= time.December && day >= 1 && day <= daysInEveryMonth
+}
+
 func MakeDate(year int, month time.Month, day int) Date {
+	if isMonthDay(month, day) {
+		return Date{year: year, month: month, day: day}
+	}
 	t := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 	return Date{year: t.Year(), month: t.Month(), day: t.Day()}
 }
@@ -128,6 +137,9 @@ func (d Date) ISO() string           { return fmt.Sprintf("%04d-%02d-%02d", d.ye
 func (d Date) Compact() string       { return fmt.Sprintf("%04d%02d%02d", d.year, int(d.month), d.day) }
 func (d Date) Int() int              { return d.year*10000 + int(d.month)*100 + d.day }
 func (d Date) AddDays(n int) Date {
+	if isMonthDay(d.month, d.day+n) {
+		return Date{year: d.year, month: d.month, day: d.day + n}
+	}
 	t := d.TimeUTC().AddDate(0, 0, n)
 	return Date{year: t.Year(), month: t.Month(), day: t.Day()}
 }

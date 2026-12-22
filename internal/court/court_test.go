@@ -520,7 +520,7 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 				return &funcTestStrat{
 					name: "ca_peek",
 					fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-						for _, cf := range ctx.StepFacts() {
+						for cf := range ctx.StepFacts() {
 							f := cf.Value()
 							if f.Kind == timeline.FactCorpAction {
 								if act, ok := f.Payload.(ledger.CorpAction); ok {

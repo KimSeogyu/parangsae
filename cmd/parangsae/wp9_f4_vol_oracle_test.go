@@ -135,7 +135,9 @@ func wp9VolsFromBytes(raw []byte) (map[string]int64, []string) {
 func wp9CheckVolAgainstOracle(t *testing.T, prices []fixed.Price, window int) {
 	t.Helper()
 	h := newBarHistory(len(prices))
-	h.closes["X"] = prices
+	for _, p := range prices {
+		h.symbol("X").push(p, h.maxKeep)
+	}
 	got, gotOK := h.realizedVolBps("X", window)
 	want, wantOK := wp9OracleRealizedVolBps(prices, window)
 	if got != want || gotOK != wantOK {
