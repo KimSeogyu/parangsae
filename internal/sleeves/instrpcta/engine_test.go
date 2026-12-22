@@ -213,9 +213,10 @@ func buildSyntheticMarket(t *testing.T, days int, spikeDay int, spikeCloseMult f
 	for sIdx, sym := range LiveYahooUniverse {
 		bars := make([]Bar, days)
 		p := 100.0 + float64(sIdx)*5.0
-		if sym == "^VIX" {
+		switch sym {
+		case "^VIX":
 			p = 15.0
-		} else if sym == "^VIX3M" {
+		case "^VIX3M":
 			p = 17.5
 		}
 		for i, d := range dates {
@@ -362,8 +363,8 @@ func TestLogPriceSMT(t *testing.T) {
 		scaled[i] = rw[i] * 100.0
 	}
 
-	s1 := ComputeLogPriceStructuralBreak(rw, n-1, 30, 120, 0.5)
-	s2 := ComputeLogPriceStructuralBreak(scaled, n-1, 30, 120, 0.5)
+	s1 := ComputeLogPriceStructuralBreak(rw, n-1, StructuralBreakSpec{MinW: 30, MaxW: 120, Phi: 0.5})
+	s2 := ComputeLogPriceStructuralBreak(scaled, n-1, StructuralBreakSpec{MinW: 30, MaxW: 120, Phi: 0.5})
 
 	if math.Abs(s1.SMT-s2.SMT) > 1e-12 {
 		t.Fatalf("SMT not scale-invariant under 100x: %.12f vs %.12f", s1.SMT, s2.SMT)
@@ -384,7 +385,7 @@ func TestLogPriceSMT(t *testing.T) {
 		bubble[i] = math.Exp(logP)
 	}
 
-	sbBubble := ComputeLogPriceStructuralBreak(bubble, n-1, 30, 120, 0.5)
+	sbBubble := ComputeLogPriceStructuralBreak(bubble, n-1, StructuralBreakSpec{MinW: 30, MaxW: 120, Phi: 0.5})
 	if sbBubble.SMT <= 2.0 {
 		t.Fatalf("expected explosive bubble SMT > 2.0, got %.4f", sbBubble.SMT)
 	}
@@ -475,7 +476,7 @@ func TestAccountingConservation(t *testing.T) {
 		ModeBenchmark6040,
 	}
 	for _, mode := range modes {
-		res, err := runBacktestWithSignals(market, sig, cfg, mode, 20.0)
+		res, err := runBacktestWithSignals(backtestSpec{market: market, sig: sig, cfg: cfg, mode: mode, costBpsRT: 20.0})
 		if err != nil {
 			t.Fatalf("mode %s failed: %v", mode, err)
 		}
@@ -625,7 +626,7 @@ func TestForwardLiveDay1PlusSARPersistence(t *testing.T) {
 	day0Date := day0Market.Dates[len(day0Market.Dates)-1]
 	day0UTC, _ := time.Parse("2006-01-02", day0Date)
 
-	snap0, app0, err := RunForwardLiveFromMarket(day0Market, tmpDir, modDir, day0Date, day0UTC.Add(22*time.Hour), cfg)
+	snap0, app0, err := RunForwardLiveFromMarket(ForwardRunInput{Market: day0Market, OutDir: tmpDir, ModuleDir: modDir, AsOfDate: day0Date, AsOfUTC: day0UTC.Add(22 * time.Hour), Config: cfg})
 	if err != nil {
 		t.Fatalf("day0 run failed: %v", err)
 	}
@@ -647,7 +648,7 @@ func TestForwardLiveDay1PlusSARPersistence(t *testing.T) {
 	day1Date := day1Market.Dates[len(day1Market.Dates)-1]
 	day1UTC, _ := time.Parse("2006-01-02", day1Date)
 
-	snap1, app1, err := RunForwardLiveFromMarket(day1Market, tmpDir, modDir, day1Date, day1UTC.Add(22*time.Hour), cfg)
+	snap1, app1, err := RunForwardLiveFromMarket(ForwardRunInput{Market: day1Market, OutDir: tmpDir, ModuleDir: modDir, AsOfDate: day1Date, AsOfUTC: day1UTC.Add(22 * time.Hour), Config: cfg})
 	if err != nil {
 		t.Fatalf("day1 run failed: %v", err)
 	}
@@ -687,7 +688,7 @@ func TestForwardLiveDay1PlusSARPersistence(t *testing.T) {
 	day2Date := day2Market.Dates[len(day2Market.Dates)-1]
 	day2UTC, _ := time.Parse("2006-01-02", day2Date)
 
-	snap2, app2, err := RunForwardLiveFromMarket(day2Market, tmpDir, modDir, day2Date, day2UTC.Add(22*time.Hour), cfg)
+	snap2, app2, err := RunForwardLiveFromMarket(ForwardRunInput{Market: day2Market, OutDir: tmpDir, ModuleDir: modDir, AsOfDate: day2Date, AsOfUTC: day2UTC.Add(22 * time.Hour), Config: cfg})
 	if err != nil {
 		t.Fatalf("day2 run failed: %v", err)
 	}
@@ -740,7 +741,7 @@ func TestForwardSameDaySnapshotNotOverwritten(t *testing.T) {
 	asOfDate := "2026-12-19"
 	t1 := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 
-	snap1, app1, err := RunForwardLiveFromMarket(m1, tmpDir, modDir, asOfDate, t1, cfg)
+	snap1, app1, err := RunForwardLiveFromMarket(ForwardRunInput{Market: m1, OutDir: tmpDir, ModuleDir: modDir, AsOfDate: asOfDate, AsOfUTC: t1, Config: cfg})
 	if err != nil || !app1 {
 		t.Fatalf("first run failed: appended=%v err=%v", app1, err)
 	}
@@ -758,7 +759,7 @@ func TestForwardSameDaySnapshotNotOverwritten(t *testing.T) {
 
 	m2 := buildSyntheticMarket(t, 270, 269, 0.85)
 	t2 := time.Date(2026, 12, 19, 18, 30, 0, 0, time.UTC)
-	snap2, app2, err := RunForwardLiveFromMarket(m2, tmpDir, modDir, asOfDate, t2, cfg)
+	snap2, app2, err := RunForwardLiveFromMarket(ForwardRunInput{Market: m2, OutDir: tmpDir, ModuleDir: modDir, AsOfDate: asOfDate, AsOfUTC: t2, Config: cfg})
 	if err != nil {
 		t.Fatalf("second same-day run failed: %v", err)
 	}
@@ -791,7 +792,7 @@ func TestForwardSameDaySnapshotNotOverwritten(t *testing.T) {
 	if err := os.Remove(snapPath); err != nil {
 		t.Fatalf("remove snapPath: %v", err)
 	}
-	_, app3, err := RunForwardLiveFromMarket(m2, tmpDir, modDir, asOfDate, t2, cfg)
+	_, app3, err := RunForwardLiveFromMarket(ForwardRunInput{Market: m2, OutDir: tmpDir, ModuleDir: modDir, AsOfDate: asOfDate, AsOfUTC: t2, Config: cfg})
 	if err != nil || app3 {
 		t.Fatalf("recreate missing snapPath failed: app3=%v err=%v", app3, err)
 	}

@@ -19,6 +19,8 @@ The previous Rust workspace is preserved at the `rust-archive` git tag, and the 
 | --- | --- |
 | Architecture DAG, `FloatAllowed`, `AllowedEffects`, `AllowedCapabilityCallers` | `spec/arch/ArchitecturePolicy.tla` (checked by TLC) + `internal/archcheck` (`go/ast` + `go/types`) with planted-violation tests |
 | Zero comments in `.go` files & prod/test separation | `internal/archcheck` (`zero_comments`, `prod_no_testing`, `prod_no_fortest`) |
+| Production structure & complexity (`<= 300` LOC, `<= 32 KB`, func `<= 60L/40S`, cyclomatic `<= 15`, cognitive `<= 15`, nesting `<= 3`, params `<= 4`, results `<= 3`, zero `init()`, no `//nolint`) | `.golangci.yml` (golangci-lint v2) + `scripts/verify.sh` (`filesize`, `lint`) + `lefthook.yml` + `.agents/hooks.json` (`internal/ingest/opendart/cp949_table.go` exempted from LOC/size only) |
+| Whole-program dead code & unused symbols | `golangci-lint` (`unused`, `unparam`, `ineffassign`, `wastedassign`) + `golang.org/x/tools/cmd/deadcode -test ./...` in `scripts/verify.sh` |
 | Zero `os/exec` process effect | `ArchitecturePolicy.tla` (`~(\E m: <<m, "process">> \in AllowedEffects)`) + `internal/archcheck` |
 | Sealed `Causal[T]` lookahead barrier | Unexported fields + runtime seal check in `internal/timeline` + `causal_sealed` AST rule in `internal/archcheck` |
 | Exact `10^8` fixed-point arithmetic without overflow wrap | `math/bits` 128-bit checked math in `internal/fixed` + `math/big.Rat` oracle & `testing.F` fuzzing |
@@ -30,12 +32,16 @@ The previous Rust workspace is preserved at the `rust-archive` git tag, and the 
 Both local checks and GitHub Actions (`.github/workflows/ci.yml`, `.github/workflows/verify-heavy.yml`) use `scripts/verify.sh` as the single source of truth:
 
 ```bash
-./scripts/verify.sh            # runs go (gofmt, vet, build, -race test) + tla (ArchitecturePolicy, ManifestWrite, OrderLifecycle)
-./scripts/verify.sh go         # Go checks only
+./scripts/verify.sh            # runs go (gofmt, vet, filesize, lint, deadcode, build, -race test) + tla (ArchitecturePolicy, ManifestWrite, OrderLifecycle)
+./scripts/verify.sh go         # Go checks only (incl. filesize, golangci-lint, deadcode)
+./scripts/verify.sh filesize   # File byte-size checks only (<= 32KB prod .go, <= 500KB other)
+./scripts/verify.sh lint       # golangci-lint config verify, golangci-lint run, deadcode
 ./scripts/verify.sh tla        # TLC checks only (auto-fetches verified tla2tools.jar v1.7.4 if missing)
 ./scripts/verify.sh heavy-fuzz # Go fuzzing on internal/fixed (FUZZTIME=60s default)
 ./scripts/verify.sh heavy-tlc  # OrderLifecycleTwoIntentSafety + SignalAggregation
 ```
+
+Local Git hooks are defined in `lefthook.yml` (`lefthook install`) and Antigravity lifecycle hooks in `.agents/hooks.json`.
 
 ## Engineering & Delivery Discipline
 

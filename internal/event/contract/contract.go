@@ -42,15 +42,7 @@ func (Parser) Matches(reportName string) bool {
 	return strings.Contains(c, "단일판매") || strings.Contains(c, "공급계약")
 }
 
-func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText string) (event.ParsedDisclosure, error) {
-	if !(Parser{}).Matches(reportName) {
-		return event.ParsedDisclosure{}, fmt.Errorf("contract: unsupported report_name %q", reportName)
-	}
-	dt, err := timeline.ParseDate(rceptDt)
-	if err != nil {
-		return event.ParsedDisclosure{}, err
-	}
-	wonUnit := event.DetectTableWonUnit(plainText)
+func parseContractAmounts(plainText, wonUnit string) (int64, int64, bool) {
 	var amt, prevSales int64
 	var hasPrev bool
 	if tail := event.AnchorTail(plainText, reContractAmtAnchor, 96); tail != "" {
@@ -64,39 +56,60 @@ func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText
 			hasPrev = true
 		}
 	}
-	var ratioBps fixed.Bps
-	hasRatio := false
+	return amt, prevSales, hasPrev
+}
+
+func parseSalesRatio(plainText string, amt, prevSales int64, hasPrev bool) fixed.Bps {
 	if tail := event.AnchorTail(plainText, reRatioAnchor, 64); tail != "" {
 		if b, ok := event.ParsePctBps(tail); ok {
-			ratioBps = b
-			hasRatio = true
+			return b
 		}
 	}
-	if !hasRatio && hasPrev && prevSales > 0 {
+	if hasPrev && prevSales > 0 {
 		if b, err := fixed.MulDivFloor(amt, fixed.BpsDenom, prevSales); err == nil {
-			ratioBps = fixed.NewBps(b)
+			return fixed.NewBps(b)
 		}
 	}
-	var startD, endD timeline.Date
-	if tail := event.AnchorTail(plainText, rePeriodAnchor, 128); tail != "" {
-		startD, endD = event.ParseDateRange(tail)
-		if startD.IsZero() {
-			startD = event.ParseFirstDate(tail)
-		}
+	return fixed.Bps{}
+}
+
+func parseContractPeriod(plainText string) (timeline.Date, timeline.Date) {
+	tail := event.AnchorTail(plainText, rePeriodAnchor, 128)
+	if tail == "" {
+		return timeline.Date{}, timeline.Date{}
 	}
-	compactTitle := event.StripInlineSpaces(reportName)
-	isTerm := strings.Contains(compactTitle, "해지") || event.HasUnnegatedKeyword(plainText, []string{"계약해지", "공급계약해지"})
-	isAmend := event.IsAmendmentTitle(reportName)
+	startD, endD := event.ParseDateRange(tail)
+	if startD.IsZero() {
+		startD = event.ParseFirstDate(tail)
+	}
+	return startD, endD
+}
+
+func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
+	if !(Parser{}).Matches(in.ReportName) {
+		return event.ParsedDisclosure{}, fmt.Errorf("contract: unsupported report_name %q", in.ReportName)
+	}
+	dt, err := timeline.ParseDate(in.RceptDt)
+	if err != nil {
+		return event.ParsedDisclosure{}, err
+	}
+	wonUnit := event.DetectTableWonUnit(in.PlainText)
+	amt, prevSales, hasPrev := parseContractAmounts(in.PlainText, wonUnit)
+	ratioBps := parseSalesRatio(in.PlainText, amt, prevSales, hasPrev)
+	startD, endD := parseContractPeriod(in.PlainText)
+	compactTitle := event.StripInlineSpaces(in.ReportName)
+	isTerm := strings.Contains(compactTitle, "해지") || event.HasUnnegatedKeyword(in.PlainText, []string{"계약해지", "공급계약해지"})
+	isAmend := event.IsAmendmentTitle(in.ReportName)
 	supersedes := ""
 	if isAmend {
-		supersedes = event.ExtractParentRceptNo(plainText, rceptNo)
+		supersedes = event.ExtractParentRceptNo(in.PlainText, in.RceptNo)
 	}
 	doc := Doc{
-		RceptNo:           rceptNo,
+		RceptNo:           in.RceptNo,
 		RceptDate:         dt,
-		StockCode:         stockCode,
-		CorpName:          corpName,
-		ReportName:        reportName,
+		StockCode:         in.StockCode,
+		CorpName:          in.CorpName,
+		ReportName:        in.ReportName,
 		ContractAmountKRW: amt,
 		PrevSalesKRW:      prevSales,
 		HasPrevSales:      hasPrev,
@@ -108,10 +121,10 @@ func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText
 	}
 	return event.ParsedDisclosure{
 		Family:      event.FamilyContract,
-		RceptNo:     rceptNo,
+		RceptNo:     in.RceptNo,
 		Supersedes:  supersedes,
-		StockCode:   stockCode,
-		ReportName:  reportName,
+		StockCode:   in.StockCode,
+		ReportName:  in.ReportName,
 		EventDate:   dt,
 		AvailableTs: timeline.NewAvailableTs(dt.KSTMarketCloseMicros()),
 		Detail:      doc,

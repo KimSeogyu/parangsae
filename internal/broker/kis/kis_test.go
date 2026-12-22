@@ -74,13 +74,7 @@ func TestKISDualRawAdjOHLCVDirectLiveTrIDAndGuardedPaperDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bars, err := liveClient.FetchDailyDualOHLCV(
-		context.Background(),
-		"000880",
-		instrument.MarketKRXKOSPI,
-		timeline.MakeDate(2024, time.July, 1),
-		timeline.MakeDate(2024, time.July, 15),
-	)
+	bars, err := liveClient.FetchDailyDualOHLCV(context.Background(), DualOHLCVRequest{Symbol: "000880", Market: instrument.MarketKRXKOSPI, FromDate: timeline.MakeDate(2024, time.July, 1), ToDate: timeline.MakeDate(2024, time.July, 15)})
 	if err != nil || len(bars) != 1 {
 		t.Fatalf("dual OHLCV failed: len=%d err=%v", len(bars), err)
 	}
@@ -340,13 +334,7 @@ func TestReadOnlyRetriesOnEGW00201RateLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bars, err := c.FetchDailyDualOHLCV(
-		context.Background(),
-		"005930",
-		instrument.MarketKRXKOSPI,
-		timeline.MakeDate(2024, time.December, 20),
-		timeline.MakeDate(2024, time.December, 30),
-	)
+	bars, err := c.FetchDailyDualOHLCV(context.Background(), DualOHLCVRequest{Symbol: "005930", Market: instrument.MarketKRXKOSPI, FromDate: timeline.MakeDate(2024, time.December, 20), ToDate: timeline.MakeDate(2024, time.December, 30)})
 	if err != nil || len(bars) != 1 || !bars[0].Bar.VerifiedRaw {
 		t.Fatalf("expected retry success with 1 VerifiedRaw bar, got len=%d bars=%+v err=%v", len(bars), bars, err)
 	}
@@ -444,7 +432,7 @@ func TestFetchDailyDualOHLCV260Bar3PageBackwardPaginationAndPrevCloseSeed(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	bars, err := c.FetchDailyDualOHLCV(context.Background(), "247540", instrument.MarketKRXKOSDAQ, fromDate, toDate)
+	bars, err := c.FetchDailyDualOHLCV(context.Background(), DualOHLCVRequest{Symbol: "247540", Market: instrument.MarketKRXKOSDAQ, FromDate: fromDate, ToDate: toDate})
 	if err != nil {
 		t.Fatalf("FetchDailyDualOHLCV 260-bar pagination failed: %v", err)
 	}
@@ -535,29 +523,29 @@ func TestFetchDailyDualOHLCVValidationMalformedRowAndStalledCursor(t *testing.T)
 	d1 := timeline.MakeDate(2024, time.July, 1)
 	d2 := timeline.MakeDate(2024, time.July, 15)
 
-	if _, err := c.FetchDailyDualOHLCV(context.Background(), "00593a", instrument.MarketKRXKOSPI, d1, d2); err == nil {
+	if _, err := c.FetchDailyDualOHLCV(context.Background(), DualOHLCVRequest{Symbol: "00593a", Market: instrument.MarketKRXKOSPI, FromDate: d1, ToDate: d2}); err == nil {
 		t.Fatal("expected lowercase symbol to fail validation")
 	}
-	if _, err := c.FetchDailyDualOHLCV(context.Background(), "005930", instrument.MarketUS, d1, d2); err == nil {
+	if _, err := c.FetchDailyDualOHLCV(context.Background(), DualOHLCVRequest{Symbol: "005930", Market: instrument.MarketUS, FromDate: d1, ToDate: d2}); err == nil {
 		t.Fatal("expected non-KRX market to fail validation")
 	}
-	if _, err := c.FetchDailyDualOHLCV(context.Background(), "005930", instrument.MarketKRXKOSPI, d2, d1); err == nil {
+	if _, err := c.FetchDailyDualOHLCV(context.Background(), DualOHLCVRequest{Symbol: "005930", Market: instrument.MarketKRXKOSPI, FromDate: d2, ToDate: d1}); err == nil {
 		t.Fatal("expected inverted date range to fail validation")
 	}
 
-	if _, err := c.FetchDailyDualOHLCV(context.Background(), "005930", instrument.MarketKRXKOSPI, d1, d2); err == nil {
+	if _, err := c.FetchDailyDualOHLCV(context.Background(), DualOHLCVRequest{Symbol: "005930", Market: instrument.MarketKRXKOSPI, FromDate: d1, ToDate: d2}); err == nil {
 		t.Fatal("expected negative high price row to fail strictly")
 	}
 	mode = "invalid_ohlc"
-	if _, err := c.FetchDailyDualOHLCV(context.Background(), "005930", instrument.MarketKRXKOSPI, d1, d2); err == nil || !strings.Contains(err.Error(), "invalid OHLC bounds") {
+	if _, err := c.FetchDailyDualOHLCV(context.Background(), DualOHLCVRequest{Symbol: "005930", Market: instrument.MarketKRXKOSPI, FromDate: d1, ToDate: d2}); err == nil || !strings.Contains(err.Error(), "invalid OHLC bounds") {
 		t.Fatalf("expected invalid OHLC bounds error, got %v", err)
 	}
 	mode = "conflicting_dup"
-	if _, err := c.FetchDailyDualOHLCV(context.Background(), "005930", instrument.MarketKRXKOSPI, d1, d2); err == nil || !strings.Contains(err.Error(), "conflicting duplicate") {
+	if _, err := c.FetchDailyDualOHLCV(context.Background(), DualOHLCVRequest{Symbol: "005930", Market: instrument.MarketKRXKOSPI, FromDate: d1, ToDate: d2}); err == nil || !strings.Contains(err.Error(), "conflicting duplicate") {
 		t.Fatalf("expected conflicting duplicate error, got %v", err)
 	}
 	mode = "stalled"
-	if _, err := c.FetchDailyDualOHLCV(context.Background(), "005930", instrument.MarketKRXKOSPI, d1, d2); err == nil || !strings.Contains(err.Error(), "pagination stalled") {
+	if _, err := c.FetchDailyDualOHLCV(context.Background(), DualOHLCVRequest{Symbol: "005930", Market: instrument.MarketKRXKOSPI, FromDate: d1, ToDate: d2}); err == nil || !strings.Contains(err.Error(), "pagination stalled") {
 		t.Fatalf("expected stalled pagination error, got %v", err)
 	}
 }
@@ -1051,7 +1039,7 @@ func TestQueryOrderPaginatedStatesAndResolveUnknown(t *testing.T) {
 	}
 	dt := timeline.MakeDate(2024, time.July, 10)
 
-	repAck, err := c.QueryOrder(context.Background(), "cid-1", "91252", "00010001", dt)
+	repAck, err := c.QueryOrder(context.Background(), execution.QueryOrderRequest{ClientOrderID: "cid-1", BrokerOrgNo: "91252", BrokerOrderID: "00010001", Date: dt})
 	if err != nil || repAck.State != execution.StateAcked || repAck.FilledQty.Ticks() != 0 {
 		t.Fatalf("expected StateAcked, got %+v err=%v", repAck, err)
 	}
@@ -1059,27 +1047,27 @@ func TestQueryOrderPaginatedStatesAndResolveUnknown(t *testing.T) {
 		t.Fatalf("expected 2 paginated ccld calls, got %d", ccldHits)
 	}
 
-	repPart, err := c.QueryOrder(context.Background(), "cid-2", "91252", "00010002", dt)
+	repPart, err := c.QueryOrder(context.Background(), execution.QueryOrderRequest{ClientOrderID: "cid-2", BrokerOrgNo: "91252", BrokerOrderID: "00010002", Date: dt})
 	if err != nil || repPart.State != execution.StatePartiallyFilled || repPart.FilledQty.Ticks() != 4*fixed.Scale || repPart.AvgFillPrice.Ticks() != 60_100*fixed.Scale {
 		t.Fatalf("expected StatePartiallyFilled 4@60100, got %+v err=%v", repPart, err)
 	}
 
-	repFill, err := c.QueryOrder(context.Background(), "cid-3", "91252", "00010003", dt)
+	repFill, err := c.QueryOrder(context.Background(), execution.QueryOrderRequest{ClientOrderID: "cid-3", BrokerOrgNo: "91252", BrokerOrderID: "00010003", Date: dt})
 	if err != nil || repFill.State != execution.StateFilled || repFill.FilledQty.Ticks() != 10*fixed.Scale || repFill.AvgFillPrice.Ticks() != 60_250_50000000 {
 		t.Fatalf("expected StateFilled 10@60250.5, got %+v err=%v", repFill, err)
 	}
 
-	repCncl1, err := c.QueryOrder(context.Background(), "cid-4", "91252", "00010004", dt)
+	repCncl1, err := c.QueryOrder(context.Background(), execution.QueryOrderRequest{ClientOrderID: "cid-4", BrokerOrgNo: "91252", BrokerOrderID: "00010004", Date: dt})
 	if err != nil || repCncl1.State != execution.StateCanceled || repCncl1.FilledQty.Ticks() != 3*fixed.Scale {
 		t.Fatalf("expected StateCanceled with 3 partial fill, got %+v err=%v", repCncl1, err)
 	}
 
-	repCncl2, err := c.QueryOrder(context.Background(), "cid-5", "91252", "00010005", dt)
+	repCncl2, err := c.QueryOrder(context.Background(), execution.QueryOrderRequest{ClientOrderID: "cid-5", BrokerOrgNo: "91252", BrokerOrderID: "00010005", Date: dt})
 	if err != nil || repCncl2.State != execution.StateCanceled || repCncl2.FilledQty.Ticks() != 0 {
 		t.Fatalf("expected StateCanceled when rmn_qty=0 & tot_ccld_qty<ord_qty, got %+v err=%v", repCncl2, err)
 	}
 
-	if _, err := c.QueryOrder(context.Background(), "cid-missing", "91252", "99999999", dt); !errors.Is(err, execution.ErrOrderNotFound) {
+	if _, err := c.QueryOrder(context.Background(), execution.QueryOrderRequest{ClientOrderID: "cid-missing", BrokerOrgNo: "91252", BrokerOrderID: "99999999", Date: dt}); !errors.Is(err, execution.ErrOrderNotFound) {
 		t.Fatalf("expected ErrOrderNotFound for absent ODNO, got %v", err)
 	}
 
@@ -1262,7 +1250,7 @@ func TestTokenEvictionAndRemintOn401AndEGW00123(t *testing.T) {
 				switch r.URL.Path {
 				case "/oauth2/tokenP":
 					tokenMints++
-					_, _ = w.Write([]byte(fmt.Sprintf(`{"access_token":"tok-fresh-%d","expires_in":3600}`, tokenMints)))
+					_, _ = fmt.Fprintf(w, `{"access_token":"tok-fresh-%d","expires_in":3600}`, tokenMints)
 				case "/uapi/domestic-stock/v1/quotations/inquire-price":
 					if r.Header.Get("authorization") == "Bearer tok-stale" {
 						switch rejectStyle {
@@ -1419,11 +1407,11 @@ func TestAstra16SharedCcldAggregatorGhostOpenOrdersAndZeroFillCancelRow(t *testi
 	}
 	dt := timeline.MakeDate(2026, time.May, 6)
 
-	q77, err := c.QueryOrder(context.Background(), "cid-77", "91252", "00010077", dt)
+	q77, err := c.QueryOrder(context.Background(), execution.QueryOrderRequest{ClientOrderID: "cid-77", BrokerOrgNo: "91252", BrokerOrderID: "00010077", Date: dt})
 	if err != nil || q77.State != execution.StateCanceled || q77.FilledQty.Ticks() != 4*fixed.Scale || q77.AvgFillPrice.Ticks() != 60_100*fixed.Scale {
 		t.Fatalf("expected StateCanceled 4@60100 on 00010077, got %+v err=%v", q77, err)
 	}
-	q88, err := c.QueryOrder(context.Background(), "cid-88", "91252", "00010088", dt)
+	q88, err := c.QueryOrder(context.Background(), execution.QueryOrderRequest{ClientOrderID: "cid-88", BrokerOrgNo: "91252", BrokerOrderID: "00010088", Date: dt})
 	if err != nil || q88.State != execution.StateFilled || q88.FilledQty.Ticks() != 10*fixed.Scale || q88.AvgFillPrice.Ticks() != 50_600*fixed.Scale {
 		t.Fatalf("expected StateFilled 10@50600 from per-fill ccld_qty/ccld_unpr on 00010088, got %+v err=%v", q88, err)
 	}
@@ -1910,7 +1898,7 @@ func TestAstraR201AggregateDailyCcldCumFillNotional(t *testing.T) {
 	}
 	dt := timeline.MakeDate(2026, time.May, 6)
 
-	rep1, err := c.QueryOrder(context.Background(), "cid-1", "91252", "00090001", dt)
+	rep1, err := c.QueryOrder(context.Background(), execution.QueryOrderRequest{ClientOrderID: "cid-1", BrokerOrgNo: "91252", BrokerOrderID: "00090001", Date: dt})
 	if err != nil || rep1.State != execution.StateFilled || rep1.CumFillNotional.Ticks() != 30_010*fixed.Scale {
 		t.Fatalf("expected tot_ccld_amt CumFillNotional=30,010 KRW (not 3*10,003=30,009), got %+v err=%v", rep1, err)
 	}

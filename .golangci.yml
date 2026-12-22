@@ -1,0 +1,113 @@
+version: "2"
+
+run:
+  timeout: 5m
+  relative-path-mode: cfg
+  tests: true
+
+output:
+  show-stats: false
+  formats:
+    text:
+      path: stdout
+      colors: false
+      print-issued-lines: false
+      print-linter-name: true
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    gofmt:
+      simplify: true
+    goimports:
+      local-prefixes:
+        - parangsae
+
+linters:
+  default: none
+  enable:
+    - govet
+    - errcheck
+    - errorlint
+    - staticcheck
+    - unused
+    - unparam
+    - ineffassign
+    - wastedassign
+    - funlen
+    - cyclop
+    - gocognit
+    - revive
+    - gochecknoinits
+    - nolintlint
+
+  settings:
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+        - shadow
+    errcheck:
+      check-type-assertions: false
+      check-blank: false
+    funlen:
+      lines: 60
+      statements: 40
+      ignore-comments: true
+    cyclop:
+      max-complexity: 15
+      package-average: 0.0
+    gocognit:
+      min-complexity: 15
+    nolintlint:
+      allow-unused: false
+      allow-no-explanation: []
+      require-explanation: true
+      require-specific: true
+    revive:
+      enable-all-rules: false
+      rules:
+        - name: file-length-limit
+          arguments:
+            - max: 300
+              skip-comments: true
+              skip-blank-lines: true
+        - name: argument-limit
+          arguments: [4]
+        - name: function-result-limit
+          arguments: [3]
+        - name: max-control-nesting
+          arguments: [3]
+        - name: early-return
+        - name: indent-error-flow
+        - name: deep-exit
+        - name: unused-parameter
+        - name: unused-receiver
+        - name: error-return
+        - name: error-strings
+
+  exclusions:
+    presets:
+      - common-false-positives
+    rules:
+      - path: '^internal/ingest/opendart/cp949_table\.go$'
+        linters:
+          - revive
+      - path: '_test\.go$'
+        linters:
+          - funlen
+          - cyclop
+          - gocognit
+          - unparam
+          - revive
+      - path: '^cmd/'
+        linters:
+          - revive
+        text: 'deep-exit'

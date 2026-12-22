@@ -112,21 +112,7 @@ func AuditDevCacheDir(dir string) (CacheAuditResult, error) {
 	return res, nil
 }
 
-func auditCSVFileForHoldout(path string) (int, int, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer f.Close()
-
-	reader := csv.NewReader(f)
-	header, err := reader.Read()
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return 0, 0, nil
-		}
-		return 0, 0, err
-	}
+func findAuditColumns(header []string) (int, int) {
 	dateIdx := -1
 	timeMSIdx := -1
 	for i, col := range header {
@@ -137,6 +123,40 @@ func auditCSVFileForHoldout(path string) (int, int, error) {
 			timeMSIdx = i
 		}
 	}
+	return dateIdx, timeMSIdx
+}
+
+func isHoldoutRow(rec []string, dateIdx, timeMSIdx int) bool {
+	if dateIdx >= 0 && dateIdx < len(rec) {
+		if err := ValidateDevDate(strings.TrimSpace(rec[dateIdx])); err != nil {
+			return true
+		}
+	}
+	if timeMSIdx >= 0 && timeMSIdx < len(rec) {
+		ms, err := strconv.ParseInt(strings.TrimSpace(rec[timeMSIdx]), 10, 64)
+		if err != nil || ValidateDevUnixMS(ms) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func auditCSVFileForHoldout(path string) (int, int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = f.Close() }()
+
+	reader := csv.NewReader(f)
+	header, err := reader.Read()
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return 0, 0, nil
+		}
+		return 0, 0, err
+	}
+	dateIdx, timeMSIdx := findAuditColumns(header)
 	if dateIdx < 0 && timeMSIdx < 0 {
 		return 0, 0, fmt.Errorf("csv %s missing date and time_ms columns", filepath.Base(path))
 	}
@@ -152,19 +172,7 @@ func auditCSVFileForHoldout(path string) (int, int, error) {
 			return rows, holdout, err
 		}
 		rows++
-		violated := false
-		if dateIdx >= 0 && dateIdx < len(rec) {
-			if err := ValidateDevDate(strings.TrimSpace(rec[dateIdx])); err != nil {
-				violated = true
-			}
-		}
-		if timeMSIdx >= 0 && timeMSIdx < len(rec) {
-			ms, err := strconv.ParseInt(strings.TrimSpace(rec[timeMSIdx]), 10, 64)
-			if err != nil || ValidateDevUnixMS(ms) != nil {
-				violated = true
-			}
-		}
-		if violated {
+		if isHoldoutRow(rec, dateIdx, timeMSIdx) {
 			holdout++
 		}
 	}

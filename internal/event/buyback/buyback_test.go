@@ -10,11 +10,7 @@ import (
 
 func TestBuybackParserActionsAndAmendments(t *testing.T) {
 	p := Parser{}
-	pd, err := p.Parse(
-		"20260401000001", "20260401", "005930", "삼성전자",
-		"주요사항보고서(자기주식취득결정)",
-		"단위: 원\n취득예정주식수 1,000,000주\n취득예정금액 1조 2,300억원\n취득예정기간 2026-04-02 ~ 2026-07-01",
-	)
+	pd, err := p.Parse(event.DisclosureInput{RceptNo: "20260401000001", RceptDt: "20260401", StockCode: "005930", CorpName: "삼성전자", ReportName: "주요사항보고서(자기주식취득결정)", PlainText: "단위: 원\n취득예정주식수 1,000,000주\n취득예정금액 1조 2,300억원\n취득예정기간 2026-04-02 ~ 2026-07-01"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,11 +22,7 @@ func TestBuybackParserActionsAndAmendments(t *testing.T) {
 		t.Fatalf("unexpected dates: %+v", doc)
 	}
 
-	disp, err := p.Parse(
-		"20260410000002", "20260410", "005930", "삼성전자",
-		"[기재정정]주요사항보고서(자기주식처분결정)",
-		"최초 접수번호 20260401000001\n처분예정주식수 500,000주\n처분예정금액 500억원\n교환사채 발행 대상 제3자 처분",
-	)
+	disp, err := p.Parse(event.DisclosureInput{RceptNo: "20260410000002", RceptDt: "20260410", StockCode: "005930", CorpName: "삼성전자", ReportName: "[기재정정]주요사항보고서(자기주식처분결정)", PlainText: "최초 접수번호 20260401000001\n처분예정주식수 500,000주\n처분예정금액 500억원\n교환사채 발행 대상 제3자 처분"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,11 +30,7 @@ func TestBuybackParserActionsAndAmendments(t *testing.T) {
 	if dd.Action != ActionDispose || !dd.IsThirdPartyOrEB || !dd.IsAmendment || disp.Supersedes != "20260401000001" {
 		t.Fatalf("unexpected dispose amendment: doc=%+v sup=%s", dd, disp.Supersedes)
 	}
-	cancel, err := p.Parse(
-		"20260501000003", "20260501", "005930", "삼성전자",
-		"주식소각결정(자기주식)",
-		"소각할 주식수 100만주\n소각예정금액 800억원\n소각예정일 2026년 5월 15일",
-	)
+	cancel, err := p.Parse(event.DisclosureInput{RceptNo: "20260501000003", RceptDt: "20260501", StockCode: "005930", CorpName: "삼성전자", ReportName: "주식소각결정(자기주식)", PlainText: "소각할 주식수 100만주\n소각예정금액 800억원\n소각예정일 2026년 5월 15일"})
 	if err != nil {
 		t.Fatal(err)
 	}

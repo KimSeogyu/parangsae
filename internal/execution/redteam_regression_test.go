@@ -229,7 +229,7 @@ func TestRT_V02_EvQueryNotFoundNeverWipesAckedOrBoundOrder(t *testing.T) {
 		BrokerOrderID: "B-BOUND-1",
 	}
 	beforeBound := boundEntry
-	if _, err := StepOrder(&boundEntry, EvQueryNotFound, fixed.Qty{}, true, 2); !errors.Is(err, ErrPayloadInvalid) || boundEntry != beforeBound {
+	if _, err := StepOrder(&boundEntry, EvQueryNotFound, StepOrderOptions{NotFoundAuthoritative: true, MaxAttempts: 2}); !errors.Is(err, ErrPayloadInvalid) || boundEntry != beforeBound {
 		t.Fatalf("expected EvQueryNotFound with non-empty BrokerOrderID to fail without mutation, got err=%v entry=%+v", err, boundEntry)
 	}
 }
@@ -736,7 +736,7 @@ func TestR2_06_WALReplayRejectsIllegalStateRegressionsAndZeroFillFilled(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer wal.Close()
+			defer func() { _ = wal.Close() }()
 			if _, err := NewGuardedExecutor(&scriptedPort{mode: ModePaper}, LiveSafetyFlags{Mode: ModePaper}, wal); !errors.Is(err, ErrCorruptWAL) {
 				t.Fatalf("expected ErrCorruptWAL for %s, got %v", tc.name, err)
 			}

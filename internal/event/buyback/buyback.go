@@ -72,15 +72,7 @@ func (Parser) Matches(reportName string) bool {
 	return ok
 }
 
-func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText string) (event.ParsedDisclosure, error) {
-	action, ok := classifyAction(reportName)
-	if !ok {
-		return event.ParsedDisclosure{}, fmt.Errorf("buyback: unsupported report_name %q", reportName)
-	}
-	dt, err := timeline.ParseDate(rceptDt)
-	if err != nil {
-		return event.ParsedDisclosure{}, err
-	}
+func extractBuybackAmounts(plainText string) (int64, int64) {
 	wonUnit := event.DetectTableWonUnit(plainText)
 	shareUnit := event.DetectTableShareUnit(plainText)
 	var shares, amount int64
@@ -94,6 +86,10 @@ func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText
 			amount = v
 		}
 	}
+	return shares, amount
+}
+
+func extractBuybackDates(plainText string) (timeline.Date, timeline.Date, timeline.Date) {
 	var startD, endD, cancelD timeline.Date
 	if tail := event.AnchorTail(plainText, rePeriodAnchor, 128); tail != "" {
 		startD, endD = event.ParseDateRange(tail)
@@ -101,23 +97,37 @@ func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText
 	if tail := event.AnchorTail(plainText, reCancelAnchor, 96); tail != "" {
 		cancelD = event.ParseFirstDate(tail)
 	}
-	isThirdOrEB := action == ActionDispose && event.HasUnnegatedKeyword(plainText, []string{
+	return startD, endD, cancelD
+}
+
+func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
+	action, ok := classifyAction(in.ReportName)
+	if !ok {
+		return event.ParsedDisclosure{}, fmt.Errorf("buyback: unsupported report_name %q", in.ReportName)
+	}
+	dt, err := timeline.ParseDate(in.RceptDt)
+	if err != nil {
+		return event.ParsedDisclosure{}, err
+	}
+	shares, amount := extractBuybackAmounts(in.PlainText)
+	startD, endD, cancelD := extractBuybackDates(in.PlainText)
+	isThirdOrEB := action == ActionDispose && event.HasUnnegatedKeyword(in.PlainText, []string{
 		"교환사채",
 		"제3자",
 		"시간외대량매매",
 		"상호지분",
 	})
-	isAmend := event.IsAmendmentTitle(reportName)
+	isAmend := event.IsAmendmentTitle(in.ReportName)
 	supersedes := ""
 	if isAmend {
-		supersedes = event.ExtractParentRceptNo(plainText, rceptNo)
+		supersedes = event.ExtractParentRceptNo(in.PlainText, in.RceptNo)
 	}
 	doc := Doc{
-		RceptNo:          rceptNo,
+		RceptNo:          in.RceptNo,
 		RceptDate:        dt,
-		StockCode:        stockCode,
-		CorpName:         corpName,
-		ReportName:       reportName,
+		StockCode:        in.StockCode,
+		CorpName:         in.CorpName,
+		ReportName:       in.ReportName,
 		Action:           action,
 		Shares:           shares,
 		AmountKRW:        amount,
@@ -129,10 +139,10 @@ func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText
 	}
 	return event.ParsedDisclosure{
 		Family:      event.FamilyBuyback,
-		RceptNo:     rceptNo,
+		RceptNo:     in.RceptNo,
 		Supersedes:  supersedes,
-		StockCode:   stockCode,
-		ReportName:  reportName,
+		StockCode:   in.StockCode,
+		ReportName:  in.ReportName,
 		EventDate:   dt,
 		AvailableTs: timeline.NewAvailableTs(dt.KSTMarketCloseMicros()),
 		Detail:      doc,

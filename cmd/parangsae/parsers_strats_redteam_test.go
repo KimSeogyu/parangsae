@@ -153,7 +153,14 @@ func TestRTExploit06_StockSplitNegatedWithdrawalProse(t *testing.T) {
 		"신주권상장예정일 2024년 06월 20일",
 		"본 주식분할결정은 철회하지 않습니다. 철회 계획 없음.",
 	}, "\n")
-	ev, ok := opendart.ParseStockSplitDoc("20240401000100", timeline.MakeDate(2024, time.April, 1), "00126380", "005930", "주요사항보고서(주식분할결정)", text)
+	ev, ok := opendart.ParseStockSplitDoc(opendart.StockSplitDocRequest{
+		RceptNo:   "20240401000100",
+		RceptDate: timeline.MakeDate(2024, time.April, 1),
+		CorpCode:  "00126380",
+		StockCode: "005930",
+		ReportNm:  "주요사항보고서(주식분할결정)",
+		PlainText: text,
+	})
 	if !ok || ev.Num != 50_000_000 || ev.Den != 10_000_000 {
 		t.Fatalf("negated withdrawal dropped valid split: ok=%v ev=%+v", ok, ev)
 	}
@@ -166,7 +173,13 @@ func TestRTExploit07_FinancialsEmptyCurrencyFsDivStackedSignDupCapexAndDetermini
 		{ReprtCode: "11011", BsnsYear: "2025", SjDiv: "IS", AccountID: "-표준계정코드 미사용-", AccountNm: "매출액", ThstrmAmount: "2000", Currency: "KRW", FsDiv: ""},
 		{ReprtCode: "11011", BsnsYear: "2025", SjDiv: "IS", AccountID: "ifrs-full_ProfitLoss", AccountNm: "당기순이익", ThstrmAmount: "-△1000000", Currency: "KRW", FsDiv: "CFS"},
 	}
-	recs, err := opendart.ParseFinancialRows("005930", "CFS", rows, "20260312000001", av)
+	recs, err := opendart.ParseFinancialRows(opendart.ParseFinancialRowsRequest{
+		Symbol:      "005930",
+		FsDiv:       "CFS",
+		Rows:        rows,
+		RceptNo:     "20260312000001",
+		AvailableTs: av,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +192,13 @@ func TestRTExploit07_FinancialsEmptyCurrencyFsDivStackedSignDupCapexAndDetermini
 		{ReprtCode: "11011", BsnsYear: "2025", SjDiv: "CF", AccountID: "ifrs-full_PurchaseOfPropertyPlantAndEquipment", ThstrmAmount: "100", Currency: "KRW", FsDiv: "CFS"},
 		{ReprtCode: "11011", BsnsYear: "2025", SjDiv: "CF", AccountID: "ifrs-full_PurchaseOfPropertyPlantAndEquipment", ThstrmAmount: "999", Currency: "KRW", FsDiv: "CFS"},
 	}
-	if _, err := opendart.ParseFinancialRows("005930", "CFS", dupCapex, "20260312000002", av); err == nil {
+	if _, err := opendart.ParseFinancialRows(opendart.ParseFinancialRowsRequest{
+		Symbol:      "005930",
+		FsDiv:       "CFS",
+		Rows:        dupCapex,
+		RceptNo:     "20260312000002",
+		AvailableTs: av,
+	}); err == nil {
 		t.Fatal("expected conflicting duplicate CAPEX to return error")
 	}
 
@@ -193,7 +212,13 @@ func TestRTExploit07_FinancialsEmptyCurrencyFsDivStackedSignDupCapexAndDetermini
 	}
 	var firstOrder []string
 	for run := 0; run < 20; run++ {
-		got, err := opendart.ParseFinancialRows("005930", "CFS", multiPeriod, "20260312000003", av)
+		got, err := opendart.ParseFinancialRows(opendart.ParseFinancialRowsRequest{
+			Symbol:      "005930",
+			FsDiv:       "CFS",
+			Rows:        multiPeriod,
+			RceptNo:     "20260312000003",
+			AvailableTs: av,
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -270,8 +295,7 @@ func TestRTExploit09_SeriesDuplicateConflictUnitMismatchAndSizeCap(t *testing.T)
 
 func TestRTExploit10_EventWonUnitLeakForeignCurrencyNextLineDateDashAndNegations(t *testing.T) {
 	cp := contract.Parser{}
-	pd1, err := cp.Parse("20250102000001", "20250102", "005930", "삼성전자", "단일판매ㆍ공급계약체결",
-		"(단위: 백만원)\n계약금액(원): 10,000,000\n최근매출액: 100,000,000,000원\n계약해지 사유 없음")
+	pd1, err := cp.Parse(event.DisclosureInput{RceptNo: "20250102000001", RceptDt: "20250102", StockCode: "005930", CorpName: "삼성전자", ReportName: "단일판매ㆍ공급계약체결", PlainText: "(단위: 백만원)\n계약금액(원): 10,000,000\n최근매출액: 100,000,000,000원\n계약해지 사유 없음"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,8 +307,7 @@ func TestRTExploit10_EventWonUnitLeakForeignCurrencyNextLineDateDashAndNegations
 		t.Fatal("expected negated termination prose not to set IsTerminated")
 	}
 
-	pd2, err := cp.Parse("20250102000002", "20250102", "005930", "삼성전자", "단일판매ㆍ공급계약체결",
-		"계약금액: USD 50,000,000")
+	pd2, err := cp.Parse(event.DisclosureInput{RceptNo: "20250102000002", RceptDt: "20250102", StockCode: "005930", CorpName: "삼성전자", ReportName: "단일판매ㆍ공급계약체결", PlainText: "계약금액: USD 50,000,000"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,8 +315,7 @@ func TestRTExploit10_EventWonUnitLeakForeignCurrencyNextLineDateDashAndNegations
 		t.Fatalf("expected USD amount rejected as KRW, got %d", pd2.Detail.(contract.Doc).ContractAmountKRW)
 	}
 
-	pd3, err := cp.Parse("20250102000003", "20250102", "005930", "삼성전자", "단일판매ㆍ공급계약체결",
-		"계약금액: 2025.01.01-1조 2억원")
+	pd3, err := cp.Parse(event.DisclosureInput{RceptNo: "20250102000003", RceptDt: "20250102", StockCode: "005930", CorpName: "삼성전자", ReportName: "단일판매ㆍ공급계약체결", PlainText: "계약금액: 2025.01.01-1조 2억원"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,8 +324,7 @@ func TestRTExploit10_EventWonUnitLeakForeignCurrencyNextLineDateDashAndNegations
 	}
 
 	bp := buyback.Parser{}
-	pb, err := bp.Parse("20250102000004", "20250102", "005930", "삼성전자", "주요사항보고서(자기주식처분결정)",
-		"처분예정주식수 10,000주\n처분예정금액 5억원\n교환사채 발행 없음, 제3자 배정 해당없음")
+	pb, err := bp.Parse(event.DisclosureInput{RceptNo: "20250102000004", RceptDt: "20250102", StockCode: "005930", CorpName: "삼성전자", ReportName: "주요사항보고서(자기주식처분결정)", PlainText: "처분예정주식수 10,000주\n처분예정금액 5억원\n교환사채 발행 없음, 제3자 배정 해당없음"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,8 +335,7 @@ func TestRTExploit10_EventWonUnitLeakForeignCurrencyNextLineDateDashAndNegations
 
 func TestRTExploit11_GovernanceAuditOpinionAndCommonVsPreferredDPS(t *testing.T) {
 	gp := governance.Parser{}
-	aud, err := gp.Parse("20250320000001", "20250320", "005930", "삼성전자", "감사보고서제출",
-		"감사의견: 적정 (의견거절, 부적정, 한정 사유 없음)")
+	aud, err := gp.Parse(event.DisclosureInput{RceptNo: "20250320000001", RceptDt: "20250320", StockCode: "005930", CorpName: "삼성전자", ReportName: "감사보고서제출", PlainText: "감사의견: 적정 (의견거절, 부적정, 한정 사유 없음)"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,8 +343,7 @@ func TestRTExploit11_GovernanceAuditOpinionAndCommonVsPreferredDPS(t *testing.T)
 		t.Fatalf("expected unqualified opinion, got %q", got)
 	}
 
-	divCommon, err := gp.Parse("20250201000002", "20250201", "005930", "삼성전자", "현금ㆍ현물배당결정",
-		"1주당 배당금: 우선주 550원, 보통주 500원\n배당기준일 2025-03-31")
+	divCommon, err := gp.Parse(event.DisclosureInput{RceptNo: "20250201000002", RceptDt: "20250201", StockCode: "005930", CorpName: "삼성전자", ReportName: "현금ㆍ현물배당결정", PlainText: "1주당 배당금: 우선주 550원, 보통주 500원\n배당기준일 2025-03-31"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,8 +351,7 @@ func TestRTExploit11_GovernanceAuditOpinionAndCommonVsPreferredDPS(t *testing.T)
 		t.Fatalf("expected common DPS=500, got %d", got)
 	}
 
-	divPref, err := gp.Parse("20250201000003", "20250201", "005935", "삼성전자우", "현금ㆍ현물배당결정",
-		"1주당 배당금: 우선주 550원, 보통주 500원\n배당기준일 2025-03-31")
+	divPref, err := gp.Parse(event.DisclosureInput{RceptNo: "20250201000003", RceptDt: "20250201", StockCode: "005935", CorpName: "삼성전자우", ReportName: "현금ㆍ현물배당결정", PlainText: "1주당 배당금: 우선주 550원, 보통주 500원\n배당기준일 2025-03-31"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,8 +362,7 @@ func TestRTExploit11_GovernanceAuditOpinionAndCommonVsPreferredDPS(t *testing.T)
 
 func TestRTExploit12_OwnershipCheckedAddYearNotSharesAndParenNeg(t *testing.T) {
 	op := ownership.Parser{}
-	pdYear, err := op.Parse("20250102000001", "20250102", "005930", "삼성전자", "임원ㆍ주요주주특정증권등소유상황보고서",
-		"보고자: 홍길동\n장내매수 2025년 1월 2일 1,000주")
+	pdYear, err := op.Parse(event.DisclosureInput{RceptNo: "20250102000001", RceptDt: "20250102", StockCode: "005930", CorpName: "삼성전자", ReportName: "임원ㆍ주요주주특정증권등소유상황보고서", PlainText: "보고자: 홍길동\n장내매수 2025년 1월 2일 1,000주"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,8 +370,7 @@ func TestRTExploit12_OwnershipCheckedAddYearNotSharesAndParenNeg(t *testing.T) {
 		t.Fatalf("expected 1000 shares (not calendar year 2025), got %d", got)
 	}
 
-	pdParen, err := op.Parse("20250102000002", "20250102", "005930", "삼성전자", "임원ㆍ주요주주특정증권등소유상황보고서",
-		"보고자: 홍길동\n장내매도 (100)주")
+	pdParen, err := op.Parse(event.DisclosureInput{RceptNo: "20250102000002", RceptDt: "20250102", StockCode: "005930", CorpName: "삼성전자", ReportName: "임원ㆍ주요주주특정증권등소유상황보고서", PlainText: "보고자: 홍길동\n장내매도 (100)주"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,8 +378,7 @@ func TestRTExploit12_OwnershipCheckedAddYearNotSharesAndParenNeg(t *testing.T) {
 		t.Fatalf("expected -100 shares for (100)주, got %d", got)
 	}
 
-	_, err = op.Parse("20250102000003", "20250102", "005930", "삼성전자", "임원ㆍ주요주주특정증권등소유상황보고서",
-		"보고자: 홍길동\n장내매수 9,223,372,036,854,775,800주\n장내매수 100주")
+	_, err = op.Parse(event.DisclosureInput{RceptNo: "20250102000003", RceptDt: "20250102", StockCode: "005930", CorpName: "삼성전자", ReportName: "임원ㆍ주요주주특정증권등소유상황보고서", PlainText: "보고자: 홍길동\n장내매수 9,223,372,036,854,775,800주\n장내매수 100주"})
 	if !errors.Is(err, fixed.ErrOverflow) {
 		t.Fatalf("expected fixed.ErrOverflow on int64 overflow, got %v", err)
 	}
@@ -371,8 +386,7 @@ func TestRTExploit12_OwnershipCheckedAddYearNotSharesAndParenNeg(t *testing.T) {
 
 func TestRTExploit13_MezzaninePipeTableAndRightsTenderNegatedWithdrawal(t *testing.T) {
 	mp := mezzanine.Parser{}
-	pm, err := mp.Parse("20250401000001", "20250401", "010101", "테스트", "전환가액의조정(전환사채)",
-		"| 구분 | 조정전 | 조정후 |\n| 전환가액 | 10,000원 | 7,000원 |")
+	pm, err := mp.Parse(event.DisclosureInput{RceptNo: "20250401000001", RceptDt: "20250401", StockCode: "010101", CorpName: "테스트", ReportName: "전환가액의조정(전환사채)", PlainText: "| 구분 | 조정전 | 조정후 |\n| 전환가액 | 10,000원 | 7,000원 |"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,8 +395,14 @@ func TestRTExploit13_MezzaninePipeTableAndRightsTenderNegatedWithdrawal(t *testi
 		t.Fatalf("unexpected mezzanine pipe table parse: %+v", md)
 	}
 
-	rd, err := rights.ParseRightsDoc("20250401000002", "20250401", "005930", "테스트", "[기재정정]주요사항보고서(유상증자결정)",
-		"신주의 종류와 수 보통주식 1,000,000주\n예정발행가액 7,000원\n유상증자 철회 계획 없음")
+	rd, err := rights.ParseRightsDoc(event.DisclosureInput{
+		RceptNo:    "20250401000002",
+		RceptDt:    "20250401",
+		StockCode:  "005930",
+		CorpName:   "테스트",
+		ReportName: "[기재정정]주요사항보고서(유상증자결정)",
+		PlainText:  "신주의 종류와 수 보통주식 1,000,000주\n예정발행가액 7,000원\n유상증자 철회 계획 없음",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,8 +410,14 @@ func TestRTExploit13_MezzaninePipeTableAndRightsTenderNegatedWithdrawal(t *testi
 		t.Fatal("expected negated rights withdrawal prose not to set IsWithdrawn")
 	}
 
-	td, err := tender.ParseResultDoc("20250401000003", "20250401", "005930", "테스트", "공개매수결과보고서",
-		"공개매수예정수량 100,000주\n최소 매수예정수량 미달 시 불성립 조건 없음")
+	td, err := tender.ParseResultDoc(event.DisclosureInput{
+		RceptNo:    "20250401000003",
+		RceptDt:    "20250401",
+		StockCode:  "005930",
+		CorpName:   "테스트",
+		ReportName: "공개매수결과보고서",
+		PlainText:  "공개매수예정수량 100,000주\n최소 매수예정수량 미달 시 불성립 조건 없음",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -998,8 +1024,7 @@ func TestRTExploit22_LongShortPairNoChurnOnFlatTies(t *testing.T) {
 
 func TestRTExploit23_CBRefixRejectsUpwardPipeTableRefix(t *testing.T) {
 	mp := mezzanine.Parser{}
-	pd, err := mp.Parse("20240502000001", "20240502", "005930", "삼성전자", "전환가액의조정(전환사채)",
-		"| 구분 | 조정전 | 조정후 |\n| 전환가액 | 10,000원 | 15,000원 |\n최저조정가액비율 70%")
+	pd, err := mp.Parse(event.DisclosureInput{RceptNo: "20240502000001", RceptDt: "20240502", StockCode: "005930", CorpName: "삼성전자", ReportName: "전환가액의조정(전환사채)", PlainText: "| 구분 | 조정전 | 조정후 |\n| 전환가액 | 10,000원 | 15,000원 |\n최저조정가액비율 70%"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1068,8 +1093,7 @@ func TestRTExploit23_CBRefixRejectsUpwardPipeTableRefix(t *testing.T) {
 
 func TestRTExploit24_DividendCarryCommonOnlyDPS(t *testing.T) {
 	gp := governance.Parser{}
-	pd, err := gp.Parse("20240315000001", "20240315", "005930", "삼성전자", "현금ㆍ현물배당결정",
-		"1주당 배당금: 우선주 2,500원 / 보통주 1,000원\n배당기준일 2024-03-29")
+	pd, err := gp.Parse(event.DisclosureInput{RceptNo: "20240315000001", RceptDt: "20240315", StockCode: "005930", CorpName: "삼성전자", ReportName: "현금ㆍ현물배당결정", PlainText: "1주당 배당금: 우선주 2,500원 / 보통주 1,000원\n배당기준일 2024-03-29"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1192,11 +1216,7 @@ func TestR2_10_HasUnnegatedKeywordScansAllOccurrencesInClause(t *testing.T) {
 	if event.HasUnnegatedKeyword(allNegated, []string{"교환사채"}) {
 		t.Fatalf("HasUnnegatedKeyword must return false when all occurrences are negated")
 	}
-	pd, err := (buyback.Parser{}).Parse(
-		"20260101000009", "20260101", "005930", "삼성전자",
-		"자기주식 처분 결정",
-		"처분예정주식수: 10,000주\n처분예정금액: 500,000,000원\n처분목적: "+mixed,
-	)
+	pd, err := (buyback.Parser{}).Parse(event.DisclosureInput{RceptNo: "20260101000009", RceptDt: "20260101", StockCode: "005930", CorpName: "삼성전자", ReportName: "자기주식 처분 결정", PlainText: "처분예정주식수: 10,000주\n처분예정금액: 500,000,000원\n처분목적: " + mixed})
 	if err != nil {
 		t.Fatal(err)
 	}

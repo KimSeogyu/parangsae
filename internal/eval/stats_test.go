@@ -253,7 +253,7 @@ func TestNoFunctionEverReturnsNaNOrInf(t *testing.T) {
 	for _, z := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 1e308, -1e308} {
 		checkFinite("NormCDF", NormCDF(z))
 		checkFinite("NormInvCDF", NormInvCDF(z))
-		checkFinite("PSR", PSR(z, 0, 0, 3.0, 100))
+		checkFinite("PSR", PSR(PSRInput{SRBar: z, Kurt: 3.0, N: 100}))
 	}
 }
 
@@ -309,16 +309,16 @@ func TestWipeoutDailyExcessReturnsPSRCliffScaleInvarianceAndNegativeMaxDD(t *tes
 		}
 	}
 
-	if got := PSR(2.0, 0.0, 1.0, 2.0, 100); got != 1.0 {
+	if got := PSR(PSRInput{SRBar: 2.0, SRBenchmark: 0.0, Skew: 1.0, Kurt: 2.0, N: 100}); got != 1.0 {
 		t.Fatalf("PSR zero-variance stationary point (srBar > bench) = %v, want 1.0", got)
 	}
-	if got := PSR(2.0, 2.0, 1.0, 2.0, 100); got != 0.5 {
+	if got := PSR(PSRInput{SRBar: 2.0, SRBenchmark: 2.0, Skew: 1.0, Kurt: 2.0, N: 100}); got != 0.5 {
 		t.Fatalf("PSR zero-variance stationary point (srBar == bench) = %v, want 0.5", got)
 	}
-	if got := PSR(2.0, 2.5, 1.0, 2.0, 100); got != 0.0 {
+	if got := PSR(PSRInput{SRBar: 2.0, SRBenchmark: 2.5, Skew: 1.0, Kurt: 2.0, N: 100}); got != 0.0 {
 		t.Fatalf("PSR zero-variance stationary point (srBar < bench) = %v, want 0.0", got)
 	}
-	if got := PSR(1.0, 0.0, 0.0, 0.5, 100); got != 0.0 {
+	if got := PSR(PSRInput{SRBar: 1.0, SRBenchmark: 0.0, Skew: 0.0, Kurt: 0.5, N: 100}); got != 0.0 {
 		t.Fatalf("PSR impossible Pearson moments (kurt < skew^2 + 1) = %v, want 0.0", got)
 	}
 
@@ -349,27 +349,27 @@ func TestWipeoutDailyExcessReturnsPSRCliffScaleInvarianceAndNegativeMaxDD(t *tes
 }
 
 func TestPSROverflowScalingAndHHIOverflow(t *testing.T) {
-	p1 := PSR(1e200, 0.999999e200, 0, 5, 10)
+	p1 := PSR(PSRInput{SRBar: 1e200, SRBenchmark: 0.999999e200, Skew: 0, Kurt: 5, N: 10})
 	if math.Abs(p1-0.5000011968) > 1e-6 {
 		t.Fatalf("PSR(1e200, 0.999999e200, 0, 5, 10) = %.10f, want ~0.500001", p1)
 	}
-	p2 := PSR(1e160, 0, 0, 1000001, 2)
+	p2 := PSR(PSRInput{SRBar: 1e160, SRBenchmark: 0, Skew: 0, Kurt: 1000001, N: 2})
 	if math.Abs(p2-0.50079788) > 1e-6 {
 		t.Fatalf("PSR(1e160, 0, 0, 1000001, 2) = %.10f, want ~0.500798", p2)
 	}
-	pNeg := PSR(-1e200, -0.999999e200, 0, 5, 10)
+	pNeg := PSR(PSRInput{SRBar: -1e200, SRBenchmark: -0.999999e200, Skew: 0, Kurt: 5, N: 10})
 	if math.Abs(pNeg-0.4999988032) > 1e-6 {
 		t.Fatalf("PSR(-1e200, -0.999999e200, 0, 5, 10) = %.10f, want ~0.499999", pNeg)
 	}
-	if got := PSR(1e200, 1e200, 0, 1, 10); got != 0.5 {
+	if got := PSR(PSRInput{SRBar: 1e200, SRBenchmark: 1e200, Skew: 0, Kurt: 1, N: 10}); got != 0.5 {
 		t.Fatalf("PSR(1e200, 1e200, 0, 1, 10) = %v, want 0.5", got)
 	}
-	pTinyKurt := PSR(1e200, 0.999999999999e200, 0, math.Nextafter(1.0, 2.0), 2)
+	pTinyKurt := PSR(PSRInput{SRBar: 1e200, SRBenchmark: 0.999999999999e200, Skew: 0, Kurt: math.Nextafter(1.0, 2.0), N: 2})
 	wantTinyKurt := NormCDF(1e-12 / math.Sqrt((math.Nextafter(1.0, 2.0)-1.0)/4.0))
 	if math.Abs(pTinyKurt-wantTinyKurt) > 1e-6 {
 		t.Fatalf("PSR(1e200, 0.999999999999e200, 0, nextafter(1,2), 2) = %.10f, want %.10f", pTinyKurt, wantTinyKurt)
 	}
-	if got := PSR(1e200, 0.999999999999e200, 0, 1.0+1e-20, 2); got != 1.0 {
+	if got := PSR(PSRInput{SRBar: 1e200, SRBenchmark: 0.999999999999e200, Skew: 0, Kurt: 1.0 + 1e-20, N: 2}); got != 1.0 {
 		t.Fatalf("PSR with float64-rounded kurt=1+1e-20==1.0 got %v, want 1.0", got)
 	}
 	if got := HHI([]float64{1e308, 1e308}); math.Abs(got-0.5) > 1e-12 {

@@ -73,11 +73,11 @@ func TestFetchDailyAdjustedValidatesSymbolAndBoundsResponse(t *testing.T) {
 
 	c := New(srv.URL)
 	for _, bad := range []string{"", "5930", "00593a", "005930&x=1"} {
-		if _, err := c.FetchDailyAdjusted(context.Background(), bad, instrument.MarketKRXKOSPI, 100, timeline.Date{}); !errors.Is(err, opendart.ErrInvalidKRXSymbol) {
+		if _, err := c.FetchDailyAdjusted(context.Background(), DailyFetchRequest{Symbol: bad, Market: instrument.MarketKRXKOSPI, Count: 100, MaxDate: timeline.Date{}}); !errors.Is(err, opendart.ErrInvalidKRXSymbol) {
 			t.Fatalf("expected ErrInvalidKRXSymbol for %q, got %v", bad, err)
 		}
 	}
-	bars, err := c.FetchDailyAdjusted(context.Background(), "00593K", instrument.MarketKRXKOSPI, 100, timeline.Date{})
+	bars, err := c.FetchDailyAdjusted(context.Background(), DailyFetchRequest{Symbol: "00593K", Market: instrument.MarketKRXKOSPI, Count: 100, MaxDate: timeline.Date{}})
 	if err != nil || len(bars) != 1 || bars[0].RawClose.Ticks() != 50_500*fixed.Scale || bars[0].VerifiedRaw {
 		t.Fatalf("unexpected FetchDailyAdjusted result: %+v err=%v", bars, err)
 	}

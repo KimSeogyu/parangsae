@@ -613,7 +613,7 @@ func TestComputeFreezeManifestRepoRelativeAndPathGuards(t *testing.T) {
 		}
 	}
 
-	manifest, err := ComputeFreezeManifest(repoRoot, preregPath, ledgerPath, snapPath, []string{lftPath, f1Path})
+	manifest, err := ComputeFreezeManifest(FreezeManifestInput{RepoRoot: repoRoot, PreregPath: preregPath, LedgerPath: ledgerPath, SnapshotPath: snapPath, SourcePaths: []string{lftPath, f1Path}})
 	if err != nil {
 		t.Fatalf("ComputeFreezeManifest failed: %v", err)
 	}
@@ -627,22 +627,22 @@ func TestComputeFreezeManifestRepoRelativeAndPathGuards(t *testing.T) {
 		t.Fatalf("unexpected lftqvqm hash: %s", got)
 	}
 
-	if _, err := ComputeFreezeManifest(repoRoot, preregPath, ledgerPath, snapPath, []string{outsidePath}); !errors.Is(err, ErrPathOutsideRoot) {
+	if _, err := ComputeFreezeManifest(FreezeManifestInput{RepoRoot: repoRoot, PreregPath: preregPath, LedgerPath: ledgerPath, SnapshotPath: snapPath, SourcePaths: []string{outsidePath}}); !errors.Is(err, ErrPathOutsideRoot) {
 		t.Fatalf("expected ErrPathOutsideRoot for outside file, got %v", err)
 	}
-	if _, err := ComputeFreezeManifest(repoRoot, preregPath, ledgerPath, snapPath, []string{filepath.Join(repoRoot, "..", "outside.go")}); !errors.Is(err, ErrPathOutsideRoot) {
+	if _, err := ComputeFreezeManifest(FreezeManifestInput{RepoRoot: repoRoot, PreregPath: preregPath, LedgerPath: ledgerPath, SnapshotPath: snapPath, SourcePaths: []string{filepath.Join(repoRoot, "..", "outside.go")}}); !errors.Is(err, ErrPathOutsideRoot) {
 		t.Fatalf("expected ErrPathOutsideRoot for .. traversal, got %v", err)
 	}
 
 	symlinkEscape := filepath.Join(repoRoot, "internal", "escape.go")
 	if err := os.Symlink(outsidePath, symlinkEscape); err == nil {
-		if _, err := ComputeFreezeManifest(repoRoot, preregPath, ledgerPath, snapPath, []string{symlinkEscape}); !errors.Is(err, ErrPathOutsideRoot) {
+		if _, err := ComputeFreezeManifest(FreezeManifestInput{RepoRoot: repoRoot, PreregPath: preregPath, LedgerPath: ledgerPath, SnapshotPath: snapPath, SourcePaths: []string{symlinkEscape}}); !errors.Is(err, ErrPathOutsideRoot) {
 			t.Fatalf("expected ErrPathOutsideRoot for symlink escaping repoRoot, got %v", err)
 		}
 	}
 
 	dupAlias := filepath.Join(repoRoot, "internal", "sleeves", "..", "sleeves", "f1pension", "engine.go")
-	if _, err := ComputeFreezeManifest(repoRoot, preregPath, ledgerPath, snapPath, []string{f1Path, dupAlias}); !errors.Is(err, ErrDuplicateSource) {
+	if _, err := ComputeFreezeManifest(FreezeManifestInput{RepoRoot: repoRoot, PreregPath: preregPath, LedgerPath: ledgerPath, SnapshotPath: snapPath, SourcePaths: []string{f1Path, dupAlias}}); !errors.Is(err, ErrDuplicateSource) {
 		t.Fatalf("expected ErrDuplicateSource, got %v", err)
 	}
 }
@@ -774,7 +774,7 @@ func TestForwardASTRA05ASTRA22ASTRA32Regressions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mf, err := ComputeFreezeManifest(repoRoot, preregP, ledgerP, snapP, []string{"internal/b.go", "internal/a.go"})
+	mf, err := ComputeFreezeManifest(FreezeManifestInput{RepoRoot: repoRoot, PreregPath: preregP, LedgerPath: ledgerP, SnapshotPath: snapP, SourcePaths: []string{"internal/b.go", "internal/a.go"}})
 	if err != nil || len(mf.SourceHashes) != 2 || mf.SourceHashes["internal/a.go"] != SHA256Bytes([]byte("package a\n")) {
 		t.Fatalf("expected relative sourcePath anchored to repoRoot to succeed, got %+v err=%v", mf, err)
 	}
@@ -802,7 +802,7 @@ func TestForwardASTRA05ASTRA22ASTRA32Regressions(t *testing.T) {
 		"internal/dir_escape/secret.go",
 		"../outside.go",
 	} {
-		if _, err := ComputeFreezeManifest(repoRoot, preregP, ledgerP, snapP, []string{escapeRel}); !errors.Is(err, ErrPathOutsideRoot) {
+		if _, err := ComputeFreezeManifest(FreezeManifestInput{RepoRoot: repoRoot, PreregPath: preregP, LedgerPath: ledgerP, SnapshotPath: snapP, SourcePaths: []string{escapeRel}}); !errors.Is(err, ErrPathOutsideRoot) {
 			t.Fatalf("escape path %q expected ErrPathOutsideRoot, got %v", escapeRel, err)
 		}
 	}
@@ -811,10 +811,10 @@ func TestForwardASTRA05ASTRA22ASTRA32Regressions(t *testing.T) {
 	if err := os.Symlink("a.go", intraAlias); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ComputeFreezeManifest(repoRoot, preregP, ledgerP, snapP, []string{"internal/a.go", "internal/alias_a.go"}); !errors.Is(err, ErrDuplicateSource) {
+	if _, err := ComputeFreezeManifest(FreezeManifestInput{RepoRoot: repoRoot, PreregPath: preregP, LedgerPath: ledgerP, SnapshotPath: snapP, SourcePaths: []string{"internal/a.go", "internal/alias_a.go"}}); !errors.Is(err, ErrDuplicateSource) {
 		t.Fatalf("expected ErrDuplicateSource for intra-repo symlink alias to same physical file, got %v", err)
 	}
-	if _, err := ComputeFreezeManifest(repoRoot, preregP, ledgerP, snapP, []string{"internal"}); !errors.Is(err, ErrInvalidEntry) {
+	if _, err := ComputeFreezeManifest(FreezeManifestInput{RepoRoot: repoRoot, PreregPath: preregP, LedgerPath: ledgerP, SnapshotPath: snapP, SourcePaths: []string{"internal"}}); !errors.Is(err, ErrInvalidEntry) {
 		t.Fatalf("expected ErrInvalidEntry for directory source path, got %v", err)
 	}
 }
@@ -975,7 +975,7 @@ func TestComputeFreezeManifestPOSIXSymlinkDotDotResolution(t *testing.T) {
 	if err := os.Symlink("sub/../secret.txt", filepath.Join(repoRoot, "link")); err != nil {
 		t.Fatal(err)
 	}
-	mf, err := ComputeFreezeManifest(repoRoot, preregP, ledgerP, snapP, []string{"link"})
+	mf, err := ComputeFreezeManifest(FreezeManifestInput{RepoRoot: repoRoot, PreregPath: preregP, LedgerPath: ledgerP, SnapshotPath: snapP, SourcePaths: []string{"link"}})
 	if err != nil {
 		t.Fatalf("ComputeFreezeManifest(link) failed: %v", err)
 	}
@@ -990,7 +990,7 @@ func TestComputeFreezeManifestPOSIXSymlinkDotDotResolution(t *testing.T) {
 	if err := os.Symlink("escape/../a.go", filepath.Join(repoRoot, "escapelink")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ComputeFreezeManifest(repoRoot, preregP, ledgerP, snapP, []string{"escapelink"}); !errors.Is(err, ErrPathOutsideRoot) {
+	if _, err := ComputeFreezeManifest(FreezeManifestInput{RepoRoot: repoRoot, PreregPath: preregP, LedgerPath: ledgerP, SnapshotPath: snapP, SourcePaths: []string{"escapelink"}}); !errors.Is(err, ErrPathOutsideRoot) {
 		t.Fatalf("escapelink expected ErrPathOutsideRoot, got %v", err)
 	}
 }

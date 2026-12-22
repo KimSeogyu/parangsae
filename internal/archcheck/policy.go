@@ -33,76 +33,6 @@ var (
 	}
 )
 
-func stripTLAComments(src string) (string, error) {
-	var sb strings.Builder
-	sb.Grow(len(src))
-	depth := 0
-	inStr := false
-	for i := 0; i < len(src); i++ {
-		ch := src[i]
-		if inStr {
-			sb.WriteByte(ch)
-			if ch == '\\' && i+1 < len(src) {
-				i++
-				sb.WriteByte(src[i])
-				continue
-			}
-			if ch == '"' {
-				inStr = false
-			}
-			continue
-		}
-		if depth > 0 {
-			if ch == '(' && i+1 < len(src) && src[i+1] == '*' {
-				depth++
-				sb.WriteString("  ")
-				i++
-				continue
-			}
-			if ch == '*' && i+1 < len(src) && src[i+1] == ')' {
-				depth--
-				sb.WriteString("  ")
-				i++
-				continue
-			}
-			if ch == '\n' {
-				sb.WriteByte('\n')
-			} else {
-				sb.WriteByte(' ')
-			}
-			continue
-		}
-		if ch == '"' {
-			inStr = true
-			sb.WriteByte(ch)
-			continue
-		}
-		if ch == '\\' && i+1 < len(src) && src[i+1] == '*' {
-			sb.WriteString("  ")
-			i++
-			for i+1 < len(src) && src[i+1] != '\n' {
-				i++
-				sb.WriteByte(' ')
-			}
-			continue
-		}
-		if ch == '(' && i+1 < len(src) && src[i+1] == '*' {
-			depth++
-			sb.WriteString("  ")
-			i++
-			continue
-		}
-		if ch == '*' && i+1 < len(src) && src[i+1] == ')' {
-			return "", fmt.Errorf("unmatched TLA+ block comment close *)")
-		}
-		sb.WriteByte(ch)
-	}
-	if depth != 0 {
-		return "", fmt.Errorf("unclosed TLA+ block comment (*")
-	}
-	return sb.String(), nil
-}
-
 func ParsePolicyFile(path string) (*Policy, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -154,11 +84,31 @@ func (p *Policy) Validate() error {
 	if p == nil || len(p.Modules) == 0 {
 		return fmt.Errorf("empty Modules set in policy")
 	}
+	checks := []func() error{
+		p.validateFloatAllowed,
+		p.validateDeps,
+		p.validateEffects,
+		p.validateCaps,
+		p.checkDepCycles,
+	}
+	for _, fn := range checks {
+		if err := fn(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *Policy) validateFloatAllowed() error {
 	for _, m := range sortedKeys(p.FloatAllowed) {
 		if !p.Modules[m] {
 			return fmt.Errorf("FloatAllowed references unknown module %q", m)
 		}
 	}
+	return nil
+}
+
+func (p *Policy) validateDeps() error {
 	for _, src := range sortedNestedKeys(p.AllowedDeps) {
 		if !p.Modules[src] {
 			return fmt.Errorf("AllowedDependencies references unknown source module %q", src)
@@ -172,22 +122,37 @@ func (p *Policy) Validate() error {
 			}
 		}
 	}
+	return nil
+}
+
+func (p *Policy) validateEffects() error {
 	for _, m := range sortedNestedKeys(p.AllowedEff) {
 		if !p.Modules[m] {
 			return fmt.Errorf("AllowedEffects references unknown module %q", m)
 		}
 		for _, eff := range sortedKeys(p.AllowedEff[m]) {
-			if !knownEffects[eff] {
-				return fmt.Errorf("AllowedEffects references unknown effect %q on module %q", eff, m)
-			}
-			if eff == "process" {
-				return fmt.Errorf("forbidden process effect granted to module %q", m)
-			}
-			if eff == "env" && m != "internal/secrets" {
-				return fmt.Errorf("env effect granted to %q; internal/secrets is the sole allowed owner", m)
+			if err := validateModuleEffect(m, eff); err != nil {
+				return err
 			}
 		}
 	}
+	return nil
+}
+
+func validateModuleEffect(mod, eff string) error {
+	if !knownEffects[eff] {
+		return fmt.Errorf("AllowedEffects references unknown effect %q on module %q", eff, mod)
+	}
+	if eff == "process" {
+		return fmt.Errorf("forbidden process effect granted to module %q", mod)
+	}
+	if eff == "env" && mod != "internal/secrets" {
+		return fmt.Errorf("env effect granted to %q; internal/secrets is the sole allowed owner", mod)
+	}
+	return nil
+}
+
+func (p *Policy) validateCaps() error {
 	for _, m := range sortedNestedKeys(p.AllowedCaps) {
 		if !p.Modules[m] {
 			return fmt.Errorf("AllowedCapabilityCallers references unknown module %q", m)
@@ -198,44 +163,60 @@ func (p *Policy) Validate() error {
 			}
 		}
 	}
+	return nil
+}
 
+func (p *Policy) checkDepCycles() error {
 	mods := sortedKeys(p.Modules)
-	color := make(map[string]uint8, len(mods))
-	var stack []string
-	var dfs func(u string) error
-	dfs = func(u string) error {
-		color[u] = 1
-		stack = append(stack, u)
-		for _, v := range sortedKeys(p.AllowedDeps[u]) {
-			if color[v] == 1 {
-				idx := 0
-				for i, s := range stack {
-					if s == v {
-						idx = i
-						break
-					}
-				}
-				cycle := append(append([]string(nil), stack[idx:]...), v)
-				return fmt.Errorf("dependency cycle in policy: %s", strings.Join(cycle, " -> "))
-			}
-			if color[v] == 0 {
-				if err := dfs(v); err != nil {
-					return err
-				}
-			}
-		}
-		stack = stack[:len(stack)-1]
-		color[u] = 2
-		return nil
+	c := depCycleChecker{
+		deps:  p.AllowedDeps,
+		color: make(map[string]uint8, len(mods)),
 	}
 	for _, m := range mods {
-		if color[m] == 0 {
-			if err := dfs(m); err != nil {
+		if c.color[m] != 0 {
+			continue
+		}
+		if err := c.visit(m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type depCycleChecker struct {
+	deps  map[string]map[string]bool
+	color map[string]uint8
+	stack []string
+}
+
+func (c *depCycleChecker) visit(u string) error {
+	c.color[u] = 1
+	c.stack = append(c.stack, u)
+	for _, v := range sortedKeys(c.deps[u]) {
+		if c.color[v] == 1 {
+			return c.cycleError(v)
+		}
+		if c.color[v] == 0 {
+			if err := c.visit(v); err != nil {
 				return err
 			}
 		}
 	}
+	c.stack = c.stack[:len(c.stack)-1]
+	c.color[u] = 2
 	return nil
+}
+
+func (c *depCycleChecker) cycleError(target string) error {
+	idx := 0
+	for i, s := range c.stack {
+		if s == target {
+			idx = i
+			break
+		}
+	}
+	cycle := append(append([]string(nil), c.stack[idx:]...), target)
+	return fmt.Errorf("dependency cycle in policy: %s", strings.Join(cycle, " -> "))
 }
 
 func sortedKeys(m map[string]bool) []string {

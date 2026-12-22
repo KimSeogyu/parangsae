@@ -1,0 +1,180 @@
+package tender
+
+import (
+	"regexp"
+	"strings"
+)
+
+func containsAnySubstring(s string, subs []string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func isNegatedSwapCueAfter(after string) bool {
+	trimmed := strings.TrimLeft(after, " \t:|")
+	for _, neg := range []string{"하지 아니", "하지 않", "해당사항 없음", "해당사항없음", "해당 없음", "해당없음", "없음", "미발행"} {
+		if strings.HasPrefix(trimmed, neg) {
+			return true
+		}
+	}
+	if !strings.HasPrefix(trimmed, "-") {
+		return false
+	}
+	rest := trimmed[1:]
+	return rest == "" || rest[0] == ' ' || rest[0] == '\t' || rest[0] == '\n' || rest[0] == '\r' || rest[0] == ',' || rest[0] == ';' || rest[0] == ')' || rest[0] == '|'
+}
+
+func containsUnnegatedCue(s string, cues []string) bool {
+	for _, cue := range cues {
+		if hasUnnegatedSingleCue(s, cue) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUnnegatedSingleCue(s, cue string) bool {
+	search := s
+	for {
+		idx := strings.Index(search, cue)
+		if idx < 0 {
+			return false
+		}
+		after := search[idx+len(cue):]
+		if !isNegatedSwapCueAfter(after) {
+			return true
+		}
+		search = after
+	}
+}
+
+func hasSettlementTreasuryOrDeliverySwap(win string) bool {
+	return hasUnnegatedTreasurySwap(win) || hasUnnegatedShareDeliverySwap(win)
+}
+
+func hasUnnegatedTreasurySwap(win string) bool {
+	search := win
+	for {
+		idx := strings.Index(search, "자기주식")
+		if idx < 0 {
+			return false
+		}
+		after := search[idx+len("자기주식"):]
+		trimmedAfter := strings.TrimLeft(after, " \t의을를")
+		isSelfAcquire := strings.HasPrefix(trimmedAfter, "취득") ||
+			strings.HasPrefix(trimmedAfter, "소각") ||
+			strings.HasPrefix(trimmedAfter, "공개매수") ||
+			strings.HasPrefix(trimmedAfter, "매수")
+		if !isSelfAcquire && !isNegatedSwapCueAfter(after) {
+			return true
+		}
+		search = after
+	}
+}
+
+func hasUnnegatedShareDeliverySwap(win string) bool {
+	offset := 0
+	for {
+		idx := strings.Index(win[offset:], "교부")
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx
+		after := win[pos+len("교부"):]
+		beforeSnippet := tailRunes(win[:pos], 8)
+		isCashDelivery := strings.Contains(beforeSnippet, "현금") || strings.Contains(beforeSnippet, "금전")
+		isDocumentDelivery := containsAnySubstring(beforeSnippet, documentDeliveryNouns)
+		hasShareContext := containsAnySubstring(beforeSnippet, []string{"주식", "주권", "신주", "보통주", "우선주"})
+		if !isCashDelivery && !isDocumentDelivery && hasShareContext && !isNegatedSwapCueAfter(after) {
+			return true
+		}
+		offset = pos + len("교부")
+	}
+}
+
+func tailRunes(s string, maxRunes int) string {
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[len(r)-maxRunes:])
+}
+
+func sliceSettlementFieldWindow(tail string, maxRunes int) string {
+	win := sliceRunes(tail, maxRunes)
+	lines := strings.Split(win, "\n")
+	if len(lines) <= 1 {
+		return win
+	}
+	kept := []string{lines[0]}
+	for i := 1; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if reRomanSectionHdr.MatchString(trimmed) ||
+			containsAnySubstring(trimmed, []string{"공개매수 목적", "공개매수의 목적", "회사의 연혁", "장래계획"}) {
+			break
+		}
+		kept = append(kept, lines[i])
+	}
+	return strings.Join(kept, "\n")
+}
+
+func detectSettlementMedium(plainText string) (isCash, isShareSwap bool) {
+	cleaned := rePriceOrSwapHeading.ReplaceAllString(plainText, " ")
+	hasExplicitCash := hasNonFractionalCashCue(cleaned, explicitCashCues) ||
+		hasAnchoredNonFractionalCash(cleaned, rePayCellAnchor, 100) ||
+		hasAnchoredNonFractionalCash(cleaned, reTenderProceedsAnchor, 100)
+
+	if hasAnchoredShareSwap(cleaned) {
+		return hasExplicitCash, true
+	}
+	if hasExplicitCash || hasNonFractionalCashCue(cleaned, []string{"현금"}) || strings.Contains(cleaned, "원") {
+		return true, false
+	}
+	return false, false
+}
+
+func hasAnchoredShareSwap(cleaned string) bool {
+	if containsUnnegatedCue(cleaned, globalShareSwapCues) {
+		return true
+	}
+	if hasSettlementSwapAt(cleaned, rePayCellAnchor, 160) || hasSettlementSwapAt(cleaned, reTenderProceedsAnchor, 160) {
+		return true
+	}
+	if hasSwapRatioCue(cleaned) {
+		return true
+	}
+	for _, loc := range reTenderCondAnchor.FindAllStringIndex(cleaned, -1) {
+		if containsUnnegatedCue(sliceSettlementFieldWindow(cleaned[loc[1]:], 220), conditionSwapCues) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSettlementSwapAt(cleaned string, anchorRe *regexp.Regexp, winRunes int) bool {
+	for _, loc := range anchorRe.FindAllStringIndex(cleaned, -1) {
+		win := sliceSettlementFieldWindow(cleaned[loc[1]:], winRunes)
+		if containsUnnegatedCue(win, settlementSwapCues) || hasSettlementTreasuryOrDeliverySwap(win) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSwapRatioCue(cleaned string) bool {
+	for _, loc := range reSwapRatioAnchor.FindAllStringIndex(cleaned, -1) {
+		tail := cleaned[loc[1]:]
+		if reSwapRatioSkipTail.MatchString(tail) {
+			continue
+		}
+		win := sliceSettlementFieldWindow(tail, 140)
+		if containsUnnegatedCue(win, settlementSwapCues) || hasSettlementTreasuryOrDeliverySwap(win) {
+			return true
+		}
+	}
+	return false
+}

@@ -908,14 +908,14 @@ func TestReconcileSymbolTimelineThreeTiersAndDelist(t *testing.T) {
 		if err := os.WriteFile(korCSV, []byte(korData), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		kosdaqBars, err := LoadKRXRawCSV(korCSV, "247540", instrument.MarketKRXKOSDAQ, d1, d3)
+		kosdaqBars, err := LoadKRXRawCSV(krxCSVRequest{path: korCSV, symbol: "247540", market: instrument.MarketKRXKOSDAQ, fromDate: d1, toDate: d3})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(kosdaqBars) != 2 || !kosdaqBars[0].VerifiedRaw || !kosdaqBars[1].VerifiedRaw {
 			t.Fatalf("expected 120,100 KRW pre-2023 KOSDAQ bars to be VerifiedRaw=true, got %+v", kosdaqBars)
 		}
-		kospiBars, err := LoadKRXRawCSV(korCSV, "247540", instrument.MarketKRXKOSPI, d1, d3)
+		kospiBars, err := LoadKRXRawCSV(krxCSVRequest{path: korCSV, symbol: "247540", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -932,7 +932,7 @@ func TestReconcileSymbolTimelineThreeTiersAndDelist(t *testing.T) {
 		if err := os.WriteFile(engCSV, []byte(engData), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		engBars, err := LoadKRXRawCSV(engCSV, "005930", instrument.MarketKRXKOSPI, d1, d3)
+		engBars, err := LoadKRXRawCSV(krxCSVRequest{path: engCSV, symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -971,7 +971,7 @@ func TestReconcileSymbolTimelineThreeTiersAndDelist(t *testing.T) {
 			},
 		}
 
-		barsOK, recsOK, err := ReconcileSymbolTimeline("005930", instrument.MarketKRXKOSPI, d1, d3, nil, nil, fcBars, splits, true, DelistInfo{})
+		barsOK, recsOK, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: fcBars, dartActions: splits, dartActionsOK: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -989,7 +989,7 @@ func TestReconcileSymbolTimelineThreeTiersAndDelist(t *testing.T) {
 			t.Fatalf("expected 1 SPLIT StreamRecord, got %+v", recsOK)
 		}
 
-		barsNoDART, _, err := ReconcileSymbolTimeline("005930", instrument.MarketKRXKOSPI, d1, d3, nil, nil, fcBars, splits, false, DelistInfo{})
+		barsNoDART, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: fcBars, dartActions: splits, dartActionsOK: false})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1004,7 +1004,7 @@ func TestReconcileSymbolTimelineThreeTiersAndDelist(t *testing.T) {
 			mkFChartBar(d2, 10_000),
 			mkFChartBar(d3, 10_200),
 		}
-		barsOffGrid, _, err := ReconcileSymbolTimeline("005930", instrument.MarketKRXKOSPI, d1, d3, nil, nil, distorted, splits, true, DelistInfo{})
+		barsOffGrid, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: distorted, dartActions: splits, dartActionsOK: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1420,9 +1420,10 @@ func TestCollectToCourtEndToEndPipelineSurvivorshipAndCacheSafety(t *testing.T) 
 			sym := r.URL.Query().Get("FID_INPUT_ISCD")
 			mktName := "KOSPI"
 			statCode := "51"
-			if sym == "247540" {
+			switch sym {
+			case "247540":
 				mktName = "KOSDAQ"
-			} else if sym == "086520" {
+			case "086520":
 				mktName = "KOSDAQ"
 				statCode = "58"
 			}
@@ -2294,7 +2295,7 @@ func (p *syncFillPort) CancelOrder(_ context.Context, req execution.CancelReques
 	return execution.OrderReport{ClientOrderID: req.ClientOrderID, State: execution.StateCanceled}, nil
 }
 
-func (p *syncFillPort) QueryOrder(_ context.Context, _, _, _ string, _ timeline.Date) (execution.OrderReport, error) {
+func (p *syncFillPort) QueryOrder(_ context.Context, _ execution.QueryOrderRequest) (execution.OrderReport, error) {
 	return execution.OrderReport{}, execution.ErrOrderNotFound
 }
 
@@ -3033,23 +3034,31 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 		}
 	}
 
-	if _, _, err := ReconcileSymbolTimeline("005930", instrument.MarketKRXKOSPI, d1, d2,
-		[]kis.DualDailyBar{
+	if _, _, err := ReconcileSymbolTimeline(reconcileRequest{
+		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2,
+		kisDualBars: []kis.DualDailyBar{
 			{Bar: mkBar(d1, 10_000), AdjClose: mkBar(d1, 10_000).RawClose},
 			{Bar: mkBar(d1, 12_000), AdjClose: mkBar(d1, 12_000).RawClose},
-		}, nil, nil, nil, true, DelistInfo{}); err == nil {
+		}, dartActionsOK: true,
+	}); err == nil {
 		t.Fatal("expected conflicting duplicate KIS bar date to fail")
 	}
-	if _, _, err := ReconcileSymbolTimeline("005930", instrument.MarketKRXKOSPI, d1, d2,
-		nil, []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 12_000)}, nil, nil, true, DelistInfo{}); err == nil {
+	if _, _, err := ReconcileSymbolTimeline(reconcileRequest{
+		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2,
+		krxRawBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 12_000)}, dartActionsOK: true,
+	}); err == nil {
 		t.Fatal("expected conflicting duplicate KRX raw bar date to fail")
 	}
-	if _, _, err := ReconcileSymbolTimeline("005930", instrument.MarketKRXKOSPI, d1, d2,
-		nil, nil, []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 12_000)}, nil, true, DelistInfo{}); err == nil {
+	if _, _, err := ReconcileSymbolTimeline(reconcileRequest{
+		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2,
+		fchartBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 12_000)}, dartActionsOK: true,
+	}); err == nil {
 		t.Fatal("expected conflicting duplicate fchart bar date to fail")
 	}
-	dedupBars, _, err := ReconcileSymbolTimeline("005930", instrument.MarketKRXKOSPI, d1, d2,
-		nil, []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 10_000), mkBar(d2, 10_500)}, nil, nil, true, DelistInfo{})
+	dedupBars, _, err := ReconcileSymbolTimeline(reconcileRequest{
+		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2,
+		krxRawBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 10_000), mkBar(d2, 10_500)}, dartActionsOK: true,
+	})
 	if err != nil || len(dedupBars) != 2 {
 		t.Fatalf("expected identical duplicate date to deduplicate cleanly to 2 bars, got len=%d err=%v", len(dedupBars), err)
 	}
@@ -3074,8 +3083,10 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 			Den:           1,
 		},
 	}
-	fcBars, fcCorpRecs, err := ReconcileSymbolTimeline("005930", instrument.MarketKRXKOSPI, d1, d3,
-		nil, nil, []pit.MarketBar{mkBar(d1, 1_137), mkBar(d2, 1_143), mkBar(d3, 1_150)}, fcActions, true, DelistInfo{})
+	fcBars, fcCorpRecs, err := ReconcileSymbolTimeline(reconcileRequest{
+		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3,
+		fchartBars: []pit.MarketBar{mkBar(d1, 1_137), mkBar(d2, 1_143), mkBar(d3, 1_150)}, dartActions: fcActions, dartActionsOK: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3093,11 +3104,10 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 	}
 
 	px8k, _ := fixed.PriceFromInt(8_000)
-	terpBars1, _, err := ReconcileSymbolTimeline("005930", instrument.MarketKRXKOSPI, d1, d2,
-		nil,
-		[]pit.MarketBar{mkBar(d1, 20_000), mkBar(d2, 18_200)},
-		nil,
-		[]opendart.CorpActionEvent{{
+	terpBars1, _, err := ReconcileSymbolTimeline(reconcileRequest{
+		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2,
+		krxRawBars: []pit.MarketBar{mkBar(d1, 20_000), mkBar(d2, 18_200)},
+		dartActions: []opendart.CorpActionEvent{{
 			RceptNo:       "20220420000001",
 			StockCode:     "005930",
 			Kind:          opendart.ActionRightsIssue,
@@ -3106,9 +3116,8 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 			Den:           1,
 			CashPerShare:  px8k,
 		}},
-		true,
-		DelistInfo{},
-	)
+		dartActionsOK: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3121,11 +3130,10 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 	}
 
 	px10k, _ := fixed.PriceFromInt(10_000)
-	terpBars2, _, err := ReconcileSymbolTimeline("005930", instrument.MarketKRXKOSPI, d1, d2,
-		nil,
-		[]pit.MarketBar{mkBar(d1, 20_000), mkBar(d2, 13_350)},
-		nil,
-		[]opendart.CorpActionEvent{{
+	terpBars2, _, err := ReconcileSymbolTimeline(reconcileRequest{
+		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2,
+		krxRawBars: []pit.MarketBar{mkBar(d1, 20_000), mkBar(d2, 13_350)},
+		dartActions: []opendart.CorpActionEvent{{
 			RceptNo:       "20220420000002",
 			StockCode:     "005930",
 			Kind:          opendart.ActionRightsIssue,
@@ -3134,9 +3142,8 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 			Den:           1,
 			CashPerShare:  px10k,
 		}},
-		true,
-		DelistInfo{},
-	)
+		dartActionsOK: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3149,13 +3156,14 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 	}
 
 	adj53k, _ := fixed.PriceFromInt(53_000)
-	kisParSplitBars, parSplitRecs, err := ReconcileSymbolTimeline("005930", instrument.MarketKRXKOSPI, d1, d2,
-		[]kis.DualDailyBar{
+	kisParSplitBars, parSplitRecs, err := ReconcileSymbolTimeline(reconcileRequest{
+		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2,
+		kisDualBars: []kis.DualDailyBar{
 			{Bar: mkBar(d1, 2_650_000), AdjClose: adj53k},
 			{Bar: mkBar(d2, 53_000), AdjClose: adj53k},
 		},
-		nil, nil, nil, true, DelistInfo{},
-	)
+		dartActionsOK: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3320,21 +3328,18 @@ func TestAstraCollectSurvivorshipPostFilingBarsAliveNoFakeDelistAndBoundaryDelis
 
 	vol, _ := fixed.QtyFromInt(50_000)
 	px10k, _ := fixed.PriceFromInt(10_000)
-	bBars, bRecs, err := ReconcileSymbolTimeline(
-		"086520",
-		instrument.MarketKRXKOSDAQ,
-		thu,
-		fri,
-		nil,
-		[]pit.MarketBar{
+	bBars, bRecs, err := ReconcileSymbolTimeline(reconcileRequest{
+		symbol:   "086520",
+		market:   instrument.MarketKRXKOSDAQ,
+		fromDate: thu,
+		toDate:   fri,
+		krxRawBars: []pit.MarketBar{
 			{Date: thu, Symbol: "086520", Market: instrument.MarketKRXKOSDAQ, RawOpen: px10k, RawHigh: px10k, RawLow: px10k, RawClose: px10k, Volume: vol, VerifiedRaw: true},
 			{Date: fri, Symbol: "086520", Market: instrument.MarketKRXKOSDAQ, RawOpen: px10k, RawHigh: px10k, RawLow: px10k, RawClose: px10k, Volume: vol, VerifiedRaw: true},
 		},
-		nil,
-		nil,
-		true,
-		DelistInfo{IsDelisted: true, DelistDate: fri},
-	)
+		dartActionsOK: true,
+		delist:        DelistInfo{IsDelisted: true, DelistDate: fri},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3529,7 +3534,7 @@ func (p *staticAccountPort) SubmitOrder(_ context.Context, _ execution.OrderRequ
 func (p *staticAccountPort) CancelOrder(_ context.Context, _ execution.CancelRequest) (execution.OrderReport, error) {
 	return execution.OrderReport{}, execution.ErrCancelDenied
 }
-func (p *staticAccountPort) QueryOrder(_ context.Context, _, _, _ string, _ timeline.Date) (execution.OrderReport, error) {
+func (p *staticAccountPort) QueryOrder(_ context.Context, _ execution.QueryOrderRequest) (execution.OrderReport, error) {
 	return execution.OrderReport{}, execution.ErrOrderNotFound
 }
 func (p *staticAccountPort) FetchAccountState(_ context.Context) (execution.AccountState, error) {
@@ -3915,7 +3920,7 @@ func TestAstraLiveAsyncKISEndToEndSyncWorkingOrdersCancelDeltaAndRestartReconcil
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer cWal.Close()
+	defer func() { _ = cWal.Close() }()
 	cGuard, err := execution.NewGuardedExecutor(kisCli, execution.LiveSafetyFlags{Mode: execution.ModePaper}, cWal)
 	if err != nil {
 		t.Fatal(err)
@@ -4005,7 +4010,7 @@ func TestAstraLiveAsyncKISEndToEndSyncWorkingOrdersCancelDeltaAndRestartReconcil
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pWal.Close()
+	defer func() { _ = pWal.Close() }()
 	pGuard, err := execution.NewGuardedExecutor(kisCli, execution.LiveSafetyFlags{Mode: execution.ModePaper}, pWal)
 	if err != nil {
 		t.Fatal(err)
@@ -4203,7 +4208,7 @@ func TestAstraR201LiveMultiSliceVWAPAndPrimeRemainderZeroTickReconcile(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer wal.Close()
+	defer func() { _ = wal.Close() }()
 	maxOrd10, _ := fixed.NotionalFromInt(100_000)
 	guard, err := execution.NewGuardedExecutor(kisCli, execution.LiveSafetyFlags{
 		Mode:        execution.ModePaper,
@@ -4489,7 +4494,7 @@ func TestAstraR204WithdrawnTenderCancelDeniedRaceAndSamePollRivalOffer(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer wal.Close()
+		defer func() { _ = wal.Close() }()
 		guard, err := execution.NewGuardedExecutor(kisCli, execution.LiveSafetyFlags{Mode: execution.ModePaper}, wal)
 		if err != nil {
 			t.Fatal(err)
@@ -4674,7 +4679,7 @@ func TestAstraR204WithdrawnTenderCancelDeniedRaceAndSamePollRivalOffer(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer wal.Close()
+		defer func() { _ = wal.Close() }()
 		guard, err := execution.NewGuardedExecutor(kisCli, execution.LiveSafetyFlags{Mode: execution.ModePaper}, wal)
 		if err != nil {
 			t.Fatal(err)
@@ -4858,7 +4863,7 @@ func TestAstraR204WithdrawnTenderCancelDeniedRaceAndSamePollRivalOffer(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer wal.Close()
+		defer func() { _ = wal.Close() }()
 		guard, err := execution.NewGuardedExecutor(kisCli, execution.LiveSafetyFlags{Mode: execution.ModePaper}, wal)
 		if err != nil {
 			t.Fatal(err)
@@ -4956,7 +4961,7 @@ func TestAstra2ReconcileHaltBeforeParSplitSynthesizesSplit(t *testing.T) {
 			AdjClose: p50k,
 		},
 	}
-	bars, recs, err := ReconcileSymbolTimeline("005930", instrument.MarketKRXKOSPI, d1, d3, dual, nil, nil, nil, true, DelistInfo{})
+	bars, recs, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, kisDualBars: dual, dartActionsOK: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -4989,7 +4994,7 @@ func TestAstra2ReconcileSameDayDualSplitsFoldSequentially(t *testing.T) {
 		{StockCode: "005930", Kind: opendart.ActionSplit, EffectiveDate: d2, Num: 5, Den: 1, RceptNo: "20240401000001"},
 		{StockCode: "005930", Kind: opendart.ActionSplit, EffectiveDate: d2, Num: 2, Den: 1, RceptNo: "20240401000002"},
 	}
-	bars, _, err := ReconcileSymbolTimeline("005930", instrument.MarketKRXKOSPI, d1, d2, nil, rawBars, nil, actions, true, DelistInfo{})
+	bars, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2, krxRawBars: rawBars, dartActions: actions, dartActionsOK: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -5338,7 +5343,10 @@ func TestAstra2BuildExactNotionalFillEventsExactWhenInitialPxTooHigh(t *testing.
 	targetNotional, _ := fixed.NewNotional(30_000*fixed.Scale + 1)
 	zero, _ := fixed.NewNotional(0)
 
-	evs, err := buildExactNotionalFillEvents(d, settle, "005930", ledger.SideBuy, qty, fillPx, targetNotional, zero, zero)
+	evs, err := buildExactNotionalFillEvents(exactFillRequest{
+		fillDate: d, settleDate: settle, symbol: "005930", side: ledger.SideBuy,
+		qty: qty, fillPx: fillPx, targetNotional: targetNotional, fee: zero, tax: zero,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -5428,7 +5436,7 @@ func TestAstra2LiveExitEpochPreventsCollisionAndRejectExhaustion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer wal.Close()
+	defer func() { _ = wal.Close() }()
 	guard, err := execution.NewGuardedExecutor(kisCli, execution.LiveSafetyFlags{Mode: execution.ModePaper}, wal)
 	if err != nil {
 		t.Fatal(err)
@@ -5534,7 +5542,7 @@ func TestAstra2LivePollDoesNotPoisonRivalOfferInWithdrawalPoll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer wal.Close()
+	defer func() { _ = wal.Close() }()
 	guard, err := execution.NewGuardedExecutor(kisCli, execution.LiveSafetyFlags{Mode: execution.ModePaper}, wal)
 	if err != nil {
 		t.Fatal(err)
@@ -5618,7 +5626,8 @@ func (p *scriptedExitPort) SubmitOrder(ctx context.Context, req execution.OrderR
 	}, nil
 }
 
-func (p *scriptedExitPort) QueryOrder(_ context.Context, clientOrderID, _, _ string, _ timeline.Date) (execution.OrderReport, error) {
+func (p *scriptedExitPort) QueryOrder(_ context.Context, req execution.QueryOrderRequest) (execution.OrderReport, error) {
+	clientOrderID := req.ClientOrderID
 	p.mu.Lock()
 	st, ok := p.queryState[clientOrderID]
 	p.mu.Unlock()
@@ -5662,7 +5671,7 @@ func TestLiveReduceOnlyExitRotatesAfterExpiredOrCanceled(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer wal.Close()
+			defer func() { _ = wal.Close() }()
 			guard, err := execution.NewGuardedExecutor(port, execution.LiveSafetyFlags{Mode: execution.ModePaper}, wal)
 			if err != nil {
 				t.Fatal(err)

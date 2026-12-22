@@ -1,0 +1,124 @@
+package engine
+
+import (
+	"parangsae/internal/fixed"
+	"parangsae/internal/pit"
+)
+
+func (rs *runState) clearSymbolMark(sym string) {
+	delete(rs.res.Marks, sym)
+	delete(rs.res.VerifiedMarks, sym)
+	delete(rs.res.ZeroBasisEntitlements, sym)
+	delete(rs.directBarMark, sym)
+}
+
+func (rs *runState) snapshotOpenMarks() {
+	rs.preCloseMarks = nil
+	rs.openMarks = nil
+	if (len(rs.queued) == 0 && len(rs.led.ShortPositions) == 0) || len(rs.stepBars) == 0 {
+		return
+	}
+	rs.preCloseMarks = make(map[string]fixed.Price, len(rs.res.Marks))
+	rs.openMarks = make(map[string]fixed.Price, len(rs.res.Marks)+len(rs.stepBars))
+	for k, v := range rs.res.Marks {
+		rs.preCloseMarks[k] = v
+		rs.openMarks[k] = v
+	}
+	for _, b := range rs.stepBars {
+		rs.applyBarOpenMark(b)
+	}
+}
+
+func (rs *runState) applyBarOpenMark(b pit.MarketBar) {
+	if rs.delistedSyms[b.Symbol] || b.RawOpen.Ticks() <= 0 {
+		return
+	}
+	if isValidVerifiedCloseMark(b) {
+		rs.openMarks[b.Symbol] = b.RawOpen
+		return
+	}
+	if prev, ok := rs.openMarks[b.Symbol]; ok {
+		rs.openMarks[b.Symbol] = minPrice(prev, b.RawOpen)
+		return
+	}
+	if !b.IsHalted && !b.IsVITriggered {
+		rs.openMarks[b.Symbol] = b.RawOpen
+	}
+}
+
+func (rs *runState) updateBarMarks() {
+	for _, bar := range rs.stepBars {
+		if !rs.delistedSyms[bar.Symbol] && isValidVerifiedCloseMark(bar) {
+			rs.res.Marks[bar.Symbol] = bar.RawClose
+			rs.res.VerifiedMarks[bar.Symbol] = true
+			rs.directBarMark[bar.Symbol] = true
+			delete(rs.res.ZeroBasisEntitlements, bar.Symbol)
+			continue
+		}
+		delete(rs.res.VerifiedMarks, bar.Symbol)
+		_, hasExisting := rs.res.Marks[bar.Symbol]
+		if !hasExisting && bar.RawClose.Ticks() > 0 && (!rs.delistedSyms[bar.Symbol] || rs.led.Positions[bar.Symbol] != nil) {
+			rs.res.Marks[bar.Symbol] = bar.RawClose
+			rs.directBarMark[bar.Symbol] = true
+			delete(rs.res.ZeroBasisEntitlements, bar.Symbol)
+		}
+	}
+}
+
+func (rs *runState) updateEntitlementMarks() error {
+	for entSym, pos := range rs.led.Positions {
+		if pos == nil || pos.Qty.IsZero() || rs.directBarMark[entSym] {
+			continue
+		}
+		spec, ok := rs.entitlementSpecs[entSym]
+		if !ok {
+			continue
+		}
+		if err := rs.updateSingleEntitlementMark(entSym, spec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (rs *runState) updateSingleEntitlementMark(entSym string, spec entitlementMarkSpec) error {
+	if spec.subPrice.IsZero() {
+		zeroMark, err := fixed.NewPrice(0)
+		if err != nil {
+			return err
+		}
+		rs.res.Marks[entSym] = zeroMark
+		rs.res.ZeroBasisEntitlements[entSym] = true
+		delete(rs.res.VerifiedMarks, entSym)
+		return nil
+	}
+	uMark, hasUnder := rs.res.Marks[spec.underlying]
+	if !hasUnder {
+		delete(rs.res.VerifiedMarks, entSym)
+		return nil
+	}
+	intrMark, err := fixed.NewPrice(max(int64(0), uMark.Ticks()-spec.subPrice.Ticks()))
+	if err != nil {
+		return err
+	}
+	rs.res.Marks[entSym] = intrMark
+	if rs.res.VerifiedMarks[spec.underlying] {
+		rs.res.VerifiedMarks[entSym] = true
+	} else {
+		delete(rs.res.VerifiedMarks, entSym)
+	}
+	delete(rs.res.ZeroBasisEntitlements, entSym)
+	return nil
+}
+
+func (rs *runState) groupStepBars() {
+	if len(rs.queued) == 0 && len(rs.led.ShortPositions) == 0 {
+		return
+	}
+	for k := range rs.barsBySym {
+		rs.barsBySym[k] = rs.barsBySym[k][:0]
+	}
+	for _, b := range rs.stepBars {
+		rs.barsBySym[b.Symbol] = append(rs.barsBySym[b.Symbol], b)
+	}
+}

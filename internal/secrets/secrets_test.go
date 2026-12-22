@@ -81,14 +81,14 @@ func TestLoadFromPrecedenceAndNoLeak(t *testing.T) {
 		return envMap[k]
 	})
 
-	if v, matched, src, ok := store.Lookup("SECRET_A"); !ok || v != "from-env" || matched != "SECRET_A" || src != "env" {
-		t.Fatalf("env precedence failed: v=%q matched=%q src=%q ok=%v", v, matched, src, ok)
+	if res, ok := store.Lookup("SECRET_A"); !ok || res.Value != "from-env" || res.Name != "SECRET_A" || res.Source != "env" {
+		t.Fatalf("env precedence failed: res=%+v ok=%v", res, ok)
 	}
-	if v, _, src, ok := store.Lookup("SECRET_B"); !ok || v != "top-secret-b" || src != first {
-		t.Fatalf("first file precedence failed: v=%q src=%q ok=%v", v, src, ok)
+	if res, ok := store.Lookup("SECRET_B"); !ok || res.Value != "top-secret-b" || res.Source != first {
+		t.Fatalf("first file precedence failed: res=%+v ok=%v", res, ok)
 	}
-	if v, _, src, ok := store.Lookup("SECRET_C"); !ok || v != "from-second" || src != second {
-		t.Fatalf("second file fallback failed: v=%q src=%q ok=%v", v, src, ok)
+	if res, ok := store.Lookup("SECRET_C"); !ok || res.Value != "from-second" || res.Source != second {
+		t.Fatalf("second file fallback failed: res=%+v ok=%v", res, ok)
 	}
 	if got := store.LoadedPaths(); len(got) != 2 || got[0] != first || got[1] != second {
 		t.Fatalf("unexpected LoadedPaths: %v", got)
@@ -145,7 +145,7 @@ func TestInsecurePermissionsRefuseLoadAndFailResolve(t *testing.T) {
 	if loaded := store.LoadedPaths(); len(loaded) != 1 || loaded[0] != strict {
 		t.Fatalf("expected only 0600 file in LoadedPaths, got %v", loaded)
 	}
-	if _, _, _, ok := store.Lookup("WIDE_KEY"); ok {
+	if _, ok := store.Lookup("WIDE_KEY"); ok {
 		t.Fatalf("expected 0644 file values not to be loaded into memory")
 	}
 

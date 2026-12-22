@@ -135,6 +135,14 @@ type Config struct {
 	FundingSymbols            []string
 }
 
+type RegimeSignals struct {
+	Vol        VolRegime
+	Trend      TrendRegime
+	Corr       CorrRegime
+	Carry      CarryRegime
+	CrisisProb float64
+}
+
 func DefaultConfig() Config {
 	return Config{
 		MinDwellDays:              3,

@@ -2,11 +2,9 @@ package engine
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
 	"parangsae/internal/ledger"
 	"parangsae/internal/pit"
 	"parangsae/internal/timeline"
@@ -79,106 +77,6 @@ func liveFactKey(f timeline.Fact) string {
 	return fmt.Sprintf("other|%d|%s|%d|%d|%T|%#v", f.Kind, f.Symbol, f.TS.Event.Micros(), f.TS.Available.Micros(), f.Payload, f.Payload)
 }
 
-func validateLiveFact(f timeline.Fact) error {
-	if _, err := timeline.NewStream([]timeline.Fact{f}); err != nil {
-		return err
-	}
-	switch f.Kind {
-	case timeline.FactBar:
-		bar, ok := f.Payload.(pit.MarketBar)
-		if !ok {
-			return fmt.Errorf("%w: FactBar got %T", ErrInvalidFactPayload, f.Payload)
-		}
-		if bar.Symbol == "" || bar.Symbol != f.Symbol {
-			return fmt.Errorf("%w: FactBar symbol mismatch for %s", ErrInvalidFactPayload, f.Symbol)
-		}
-	case timeline.FactDisclosure:
-		disc, ok := f.Payload.(pit.DisclosureRecord)
-		if !ok {
-			return fmt.Errorf("%w: FactDisclosure got %T", ErrInvalidFactPayload, f.Payload)
-		}
-		if strings.TrimSpace(disc.RceptNo) == "" {
-			return pit.ErrEmptyRceptNo
-		}
-	case timeline.FactFundamental:
-		rec, ok := f.Payload.(pit.FundamentalRecord)
-		if !ok {
-			return fmt.Errorf("%w: FactFundamental got %T", ErrInvalidFactPayload, f.Payload)
-		}
-		if f.Symbol == "" || rec.Symbol != f.Symbol || rec.AvailableTs != f.TS.Available {
-			return fmt.Errorf("%w: FactFundamental metadata mismatch for %s", ErrInvalidFactPayload, f.Symbol)
-		}
-		if _, err := pit.ValidateFundamentalRecord(rec); err != nil {
-			return err
-		}
-	case timeline.FactSeries:
-		rec, ok := f.Payload.(pit.SeriesRecord)
-		if !ok {
-			return fmt.Errorf("%w: FactSeries got %T", ErrInvalidFactPayload, f.Payload)
-		}
-		if rec.Symbol != f.Symbol || rec.AvailableTs != f.TS.Available {
-			return fmt.Errorf("%w: FactSeries metadata mismatch for %s", ErrInvalidFactPayload, f.Symbol)
-		}
-		if _, err := pit.ValidateSeriesRecord(rec); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func replayLiveFacts(facts []timeline.Fact) (map[string]pit.MarketBar, map[string]timeline.UtcMicros, map[string]fixed.Price, *pit.DisclosureIndex, *pit.FundamentalIndex, *pit.SeriesIndex, error) {
-	stream, err := timeline.NewStream(facts)
-	if err != nil {
-		return nil, nil, nil, nil, nil, nil, err
-	}
-	bars := make(map[string]pit.MarketBar)
-	barAv := make(map[string]timeline.UtcMicros)
-	marks := make(map[string]fixed.Price)
-	discIdx := pit.NewDisclosureIndex()
-	fundIdx := pit.NewFundamentalIndex()
-	seriesIdx := pit.NewSeriesIndex()
-	lastAv, ok := stream.LastAvailable()
-	if !ok {
-		return bars, barAv, marks, discIdx, fundIdx, seriesIdx, nil
-	}
-	cur := stream.Cursor()
-	endDT := timeline.NewDecisionTime(lastAv.Micros())
-	for {
-		cf, hasNext := cur.NextAt(endDT)
-		if !hasNext {
-			break
-		}
-		f := cf.Value()
-		switch f.Kind {
-		case timeline.FactBar:
-			bar := f.Payload.(pit.MarketBar)
-			bars[bar.Symbol] = bar
-			barAv[bar.Symbol] = f.TS.Available.Micros()
-			if isValidVerifiedCloseMark(bar) {
-				marks[bar.Symbol] = bar.RawClose
-			} else if _, hasMark := marks[bar.Symbol]; !hasMark && bar.RawClose.Ticks() > 0 && !bar.IsHalted && !bar.IsDelisted && !bar.IsVITriggered {
-				marks[bar.Symbol] = bar.RawClose
-			}
-		case timeline.FactDisclosure:
-			disc := f.Payload.(pit.DisclosureRecord)
-			if err := discIdx.Add(disc); err != nil {
-				return nil, nil, nil, nil, nil, nil, err
-			}
-		case timeline.FactFundamental:
-			rec := f.Payload.(pit.FundamentalRecord)
-			if err := fundIdx.Add(rec); err != nil {
-				return nil, nil, nil, nil, nil, nil, err
-			}
-		case timeline.FactSeries:
-			rec := f.Payload.(pit.SeriesRecord)
-			if err := seriesIdx.Add(rec); err != nil {
-				return nil, nil, nil, nil, nil, nil, err
-			}
-		}
-	}
-	return bars, barAv, marks, discIdx, fundIdx, seriesIdx, nil
-}
-
 func (s *LiveFeedState) IngestFacts(facts []timeline.Fact) error {
 	if s == nil {
 		return fmt.Errorf("engine: nil LiveFeedState")
@@ -210,7 +108,7 @@ func (s *LiveFeedState) IngestFacts(facts []timeline.Fact) error {
 	staged := make([]timeline.Fact, len(s.facts)+len(toAdd))
 	copy(staged, s.facts)
 	copy(staged[len(s.facts):], toAdd)
-	bars, barAv, _, discIdx, fundIdx, seriesIdx, err := replayLiveFacts(staged)
+	replay, err := replayLiveFacts(staged)
 	if err != nil {
 		return err
 	}
@@ -218,11 +116,11 @@ func (s *LiveFeedState) IngestFacts(facts []timeline.Fact) error {
 	for _, k := range keysToAdd {
 		s.seen[k] = true
 	}
-	s.latestBars = bars
-	s.latestBarAv = barAv
-	s.discIdx = discIdx
-	s.fundIdx = fundIdx
-	s.seriesIdx = seriesIdx
+	s.latestBars = replay.bars
+	s.latestBarAv = replay.barAv
+	s.discIdx = replay.discIdx
+	s.fundIdx = replay.fundIdx
+	s.seriesIdx = replay.seriesIdx
 	return nil
 }
 
@@ -230,70 +128,73 @@ func (s *LiveFeedState) IngestFact(f timeline.Fact) error {
 	return s.IngestFacts([]timeline.Fact{f})
 }
 
-func (s *LiveFeedState) InvokeStrategy(
-	strat Strategy,
-	led *ledger.Ledger,
-	decision timeline.DecisionTime,
-	date timeline.Date,
-	stepFacts []timeline.Causal[timeline.Fact],
-	pendingBySym map[string]int,
-) ([]execution.OrderRequest, error) {
+type InvokeRequest struct {
+	Strategy     Strategy
+	Ledger       *ledger.Ledger
+	Decision     timeline.DecisionTime
+	Date         timeline.Date
+	StepFacts    []timeline.Causal[timeline.Fact]
+	PendingBySym map[string]int
+}
+
+func validateInvokeRequest(s *LiveFeedState, req InvokeRequest) error {
 	if s == nil {
-		return nil, fmt.Errorf("engine: nil LiveFeedState")
+		return fmt.Errorf("engine: nil LiveFeedState")
 	}
-	if strat == nil {
-		return nil, fmt.Errorf("engine: nil strategy")
+	if req.Strategy == nil {
+		return fmt.Errorf("engine: nil strategy")
 	}
-	if led == nil {
-		return nil, fmt.Errorf("engine: nil ledger")
+	if req.Ledger == nil {
+		return fmt.Errorf("engine: nil ledger")
 	}
-	for _, cf := range stepFacts {
-		if cf.Available().Micros() > decision.Micros() {
-			return nil, fmt.Errorf("%w: step fact available %d exceeds decision %d", ErrInvalidFactPayload, cf.Available().Micros(), decision.Micros())
+	for _, cf := range req.StepFacts {
+		if cf.Available().Micros() > req.Decision.Micros() {
+			return fmt.Errorf("%w: step fact available %d exceeds decision %d", ErrInvalidFactPayload, cf.Available().Micros(), req.Decision.Micros())
 		}
+	}
+	return nil
+}
+
+func (s *LiveFeedState) InvokeStrategy(req InvokeRequest) ([]execution.OrderRequest, error) {
+	if err := validateInvokeRequest(s, req); err != nil {
+		return nil, err
 	}
 	stream, err := timeline.NewStream(s.facts)
 	if err != nil {
 		return nil, err
 	}
-	causalFacts := stream.CausalSlice(decision)
+	causalFacts := stream.CausalSlice(req.Decision)
 	gatedFacts := make([]timeline.Fact, len(causalFacts))
 	for i, cf := range causalFacts {
 		gatedFacts[i] = cf.Value()
 	}
-	barsCopy, _, marksCopy, discIdx, fundIdx, seriesIdx, err := replayLiveFacts(gatedFacts)
+	replay, err := replayLiveFacts(gatedFacts)
 	if err != nil {
 		return nil, err
 	}
-	pendCopy := make(map[string]int, len(pendingBySym))
-	for k, v := range pendingBySym {
+	pendCopy := make(map[string]int, len(req.PendingBySym))
+	for k, v := range req.PendingBySym {
 		pendCopy[k] = v
 	}
-	stepCopy := append([]timeline.Causal[timeline.Fact](nil), stepFacts...)
 	ctx := CausalContext{
-		decision:     decision,
-		date:         date,
+		decision:     req.Decision,
+		date:         req.Date,
 		stream:       stream,
-		stepFacts:    stepCopy,
-		led:          led.Clone(),
-		marks:        marksCopy,
-		latestBars:   barsCopy,
-		discIdx:      discIdx,
-		fundIdx:      fundIdx,
-		seriesIdx:    seriesIdx,
+		stepFacts:    append([]timeline.Causal[timeline.Fact](nil), req.StepFacts...),
+		led:          req.Ledger.Clone(),
+		marks:        replay.marks,
+		latestBars:   replay.bars,
+		discIdx:      replay.discIdx,
+		fundIdx:      replay.fundIdx,
+		seriesIdx:    replay.seriesIdx,
 		pendingBySym: pendCopy,
 	}
-	orders, err := invokeOnDecision(strat, &ctx)
+	orders, err := invokeOnDecision(req.Strategy, &ctx)
 	if err != nil {
-		return nil, fmt.Errorf("strategy %s at %d: %w", strat.Name(), decision.Micros(), err)
+		return nil, fmt.Errorf("strategy %s at %d: %w", req.Strategy.Name(), req.Decision.Micros(), err)
 	}
 	if len(orders) == 0 {
 		return nil, nil
 	}
-	canonical := make([]execution.OrderRequest, len(orders))
-	copy(canonical, orders)
-	sort.SliceStable(canonical, func(i, j int) bool {
-		return CompareOrderRequests(canonical[i], canonical[j]) < 0
-	})
-	return canonical, nil
+	return sortOrdersCanonical(orders), nil
 }

@@ -123,7 +123,15 @@ func TestOSSOpenDartReader7And11And50AndCP949(t *testing.T) {
 	defer srv.Close()
 
 	dc := opendart.New("testkey", srv.URL)
-	recsCFS, err := dc.FetchFinancials(context.Background(), "00126380", "036620", "2024", "11011", "CFS", "20250301000001", av1)
+	recsCFS, err := dc.FetchFinancials(context.Background(), opendart.FinancialsRequest{
+		CorpCode:    "00126380",
+		Symbol:      "036620",
+		BsnsYear:    "2024",
+		ReprtCode:   "11011",
+		FsDiv:       "CFS",
+		RceptNo:     "20250301000001",
+		AvailableTs: av1,
+	})
 	if err != nil || len(recsCFS) != 0 {
 		t.Fatalf("OpenDartReader #11/#50 expected empty CFS (no silent OFS fallback), got recs=%+v err=%v", recsCFS, err)
 	}
@@ -134,7 +142,13 @@ func TestOSSOpenDartReader7And11And50AndCP949(t *testing.T) {
 		{RceptNo: "20250301000001", ReprtCode: "11011", BsnsYear: "2024", CorpCode: "00126380", SjDiv: "IS", AccountID: "-표준계정코드 미사용-", AccountNm: "당기순이익(손실)", ThstrmAmount: "△500", Currency: "KRW", FsDiv: "OFS"},
 		{RceptNo: "20250301000001", ReprtCode: "11011", BsnsYear: "2024", CorpCode: "00126380", SjDiv: "BS", AccountID: "ifrs-full_Assets", AccountNm: "자산총계", ThstrmAmount: "-", Currency: "KRW", FsDiv: "OFS"},
 	}
-	parsed, err := opendart.ParseFinancialRows("036620", "OFS", rows, "20250301000001", av1)
+	parsed, err := opendart.ParseFinancialRows(opendart.ParseFinancialRowsRequest{
+		Symbol:      "036620",
+		FsDiv:       "OFS",
+		Rows:        rows,
+		RceptNo:     "20250301000001",
+		AvailableTs: av1,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,10 +163,17 @@ func TestOSSOpenDartReader7And11And50AndCP949(t *testing.T) {
 		t.Fatalf("expected '-' amount skipped, got %+v", gotMetrics)
 	}
 
-	rawDiv, err := opendart.ParseDividendRows("005930", false, "11011", []opendart.DividendRow{
-		{RceptNo: "20250301000001", Se: "주당 현금배당금(원)", StockKnd: "보통주", Thstrm: "-", StlmDt: "2024-12-31"},
-		{RceptNo: "20250301000001", Se: "주당 현금배당금(원)", StockKnd: "보통주", Thstrm: "1,444", StlmDt: "2024-12-31"},
-	}, "20250301000001", av1)
+	rawDiv, err := opendart.ParseDividendRows(opendart.ParseDividendRowsRequest{
+		Symbol:      "005930",
+		IsPreferred: false,
+		ReprtCode:   "11011",
+		Rows: []opendart.DividendRow{
+			{RceptNo: "20250301000001", Se: "주당 현금배당금(원)", StockKnd: "보통주", Thstrm: "-", StlmDt: "2024-12-31"},
+			{RceptNo: "20250301000001", Se: "주당 현금배당금(원)", StockKnd: "보통주", Thstrm: "1,444", StlmDt: "2024-12-31"},
+		},
+		RceptNo:     "20250301000001",
+		AvailableTs: av1,
+	})
 	if err != nil || len(rawDiv) != 1 || rawDiv[0].Value != 1_444 {
 		t.Fatalf("unexpected alotMatter dividend parse: %+v err=%v", rawDiv, err)
 	}
@@ -203,7 +224,8 @@ func TestOSSKISAdjFlagPolarityAPBKCodesPaginationAndT2Cash(t *testing.T) {
 			_, _ = w.Write([]byte(`{"access_token":"tok-` + strconv.Itoa(int(n)) + `","expires_in":86400}`))
 		case "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice":
 			adj := r.URL.Query().Get("FID_ORG_ADJ_PRC")
-			if adj == "1" {
+			switch adj {
+			case "1":
 				if !rateLimitedOnce.Swap(true) {
 					_, _ = w.Write([]byte(`{"rt_cd":"1","msg_cd":"EGW00201","msg1":"초당 거래건수를 초과하였습니다."}`))
 					return
@@ -213,9 +235,9 @@ func TestOSSKISAdjFlagPolarityAPBKCodesPaginationAndT2Cash(t *testing.T) {
 					return
 				}
 				rawCalls.Add(1)
-			} else if adj == "0" {
+			case "0":
 				adjCalls.Add(1)
-			} else {
+			default:
 				http.Error(w, "bad adj flag", http.StatusBadRequest)
 				return
 			}
@@ -290,7 +312,7 @@ func TestOSSKISAdjFlagPolarityAPBKCodesPaginationAndT2Cash(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bars, err := client.FetchDailyDualOHLCV(context.Background(), "005930", instrument.MarketKRXKOSPI, timeline.MakeDate(2025, time.December, 15), timeline.MakeDate(2026, time.April, 1))
+	bars, err := client.FetchDailyDualOHLCV(context.Background(), kis.DualOHLCVRequest{Symbol: "005930", Market: instrument.MarketKRXKOSPI, FromDate: timeline.MakeDate(2025, time.December, 15), ToDate: timeline.MakeDate(2026, time.April, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,280 @@
+package archcheck
+
+import (
+	"fmt"
+	"go/types"
+	"strings"
+)
+
+func checkNoFloat(ctx *typeCheckCtx) []Violation {
+	var out []Violation
+	out = append(out, checkNoFloatTypes(ctx)...)
+	out = append(out, checkNoFloatDefs(ctx)...)
+	out = append(out, checkNoFloatUses(ctx)...)
+	out = append(out, checkNoFloatSelections(ctx)...)
+	return out
+}
+
+func checkNoFloatTypes(ctx *typeCheckCtx) []Violation {
+	var out []Violation
+	for expr, tv := range ctx.info.Types {
+		if tv.Type == nil || !ctx.hasFloat(tv.Type) {
+			continue
+		}
+		pos := ctx.fset.Position(expr.Pos())
+		out = append(out, Violation{
+			File: pos.Filename,
+			Line: pos.Line,
+			Rule: "no_float",
+			Msg:  fmt.Sprintf("floating-point type %s is forbidden in module %s", tv.Type.String(), ctx.unit.modName),
+		})
+	}
+	return out
+}
+
+func checkNoFloatDefs(ctx *typeCheckCtx) []Violation {
+	var out []Violation
+	for ident, obj := range ctx.info.Defs {
+		if obj == nil || obj.Type() == nil || !ctx.hasFloat(obj.Type()) {
+			continue
+		}
+		pos := ctx.fset.Position(ident.Pos())
+		out = append(out, Violation{
+			File: pos.Filename,
+			Line: pos.Line,
+			Rule: "no_float",
+			Msg:  fmt.Sprintf("floating-point definition %s (%s) is forbidden in module %s", ident.Name, obj.Type().String(), ctx.unit.modName),
+		})
+	}
+	return out
+}
+
+func checkNoFloatUses(ctx *typeCheckCtx) []Violation {
+	var out []Violation
+	for ident, obj := range ctx.info.Uses {
+		if obj == nil || obj.Type() == nil {
+			continue
+		}
+		if _, isPkg := obj.(*types.PkgName); isPkg {
+			continue
+		}
+		if !ctx.hasFloat(obj.Type()) {
+			continue
+		}
+		pos := ctx.fset.Position(ident.Pos())
+		out = append(out, Violation{
+			File: pos.Filename,
+			Line: pos.Line,
+			Rule: "no_float",
+			Msg:  fmt.Sprintf("floating-point reference %s (%s) is forbidden in module %s", ident.Name, obj.Type().String(), ctx.unit.modName),
+		})
+	}
+	return out
+}
+
+func checkNoFloatSelections(ctx *typeCheckCtx) []Violation {
+	var out []Violation
+	for selExpr, sel := range ctx.info.Selections {
+		if sel == nil || sel.Type() == nil || !ctx.hasFloat(sel.Type()) {
+			continue
+		}
+		pos := ctx.fset.Position(selExpr.Pos())
+		out = append(out, Violation{
+			File: pos.Filename,
+			Line: pos.Line,
+			Rule: "no_float",
+			Msg:  fmt.Sprintf("floating-point selection %s (%s) is forbidden in module %s", selExpr.Sel.Name, sel.Type().String(), ctx.unit.modName),
+		})
+	}
+	return out
+}
+
+func (c *typeCheckCtx) hasFloat(t types.Type) bool {
+	fc := floatChecker{
+		modulePath: c.modulePath,
+		policy:     c.policy,
+		visited:    make(map[types.Type]bool),
+	}
+	return fc.check(t)
+}
+
+type floatChecker struct {
+	modulePath string
+	policy     *Policy
+	visited    map[types.Type]bool
+}
+
+func (fc *floatChecker) check(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	t, found, stop := fc.unwrapAlias(t)
+	if found {
+		return true
+	}
+	if stop || fc.visited[t] {
+		return false
+	}
+	fc.visited[t] = true
+	if tp, ok := t.(*types.TypeParam); ok {
+		return fc.check(tp.Constraint())
+	}
+	if named, ok := t.(*types.Named); ok {
+		if fc.typeArgsContainFloat(named.TypeArgs()) {
+			return true
+		}
+		if fc.isFloatAllowedStruct(named) {
+			return false
+		}
+	}
+	return fc.checkUnderlying(t.Underlying())
+}
+
+func (fc *floatChecker) unwrapAlias(t types.Type) (types.Type, bool, bool) {
+	for {
+		alias, ok := t.(*types.Alias)
+		if !ok {
+			return types.Unalias(t), false, false
+		}
+		if fc.visited[t] {
+			return nil, false, true
+		}
+		fc.visited[t] = true
+		if fc.typeArgsContainFloat(alias.TypeArgs()) {
+			return nil, true, true
+		}
+		t = alias.Rhs()
+		if t == nil {
+			return nil, false, true
+		}
+	}
+}
+
+func (fc *floatChecker) typeArgsContainFloat(ta *types.TypeList) bool {
+	if ta == nil {
+		return false
+	}
+	for i := 0; i < ta.Len(); i++ {
+		if fc.check(ta.At(i)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (fc *floatChecker) isFloatAllowedStruct(named *types.Named) bool {
+	if _, isStruct := named.Underlying().(*types.Struct); !isStruct {
+		return false
+	}
+	obj := named.Obj()
+	if obj == nil || obj.Pkg() == nil {
+		return false
+	}
+	mod, ok := fc.policy.ModuleForPackage(fc.modulePath, obj.Pkg().Path())
+	return ok && fc.policy.FloatAllowed[mod]
+}
+
+func (fc *floatChecker) checkUnderlying(u types.Type) bool {
+	switch x := u.(type) {
+	case *types.Basic:
+		return isFloatBasicKind(x.Kind())
+	case *types.Slice:
+		return fc.check(x.Elem())
+	case *types.Array:
+		return fc.check(x.Elem())
+	case *types.Pointer:
+		return fc.check(x.Elem())
+	case *types.Chan:
+		return fc.check(x.Elem())
+	case *types.Map:
+		return fc.check(x.Key()) || fc.check(x.Elem())
+	case *types.Tuple:
+		return fc.checkTuple(x)
+	case *types.Signature:
+		return fc.checkSignature(x)
+	case *types.Struct:
+		return fc.checkStruct(x)
+	case *types.Interface:
+		return fc.checkInterface(x)
+	case *types.Union:
+		return fc.checkUnion(x)
+	}
+	return false
+}
+
+func isFloatBasicKind(k types.BasicKind) bool {
+	return k == types.Float32 || k == types.Float64 || k == types.UntypedFloat ||
+		k == types.Complex64 || k == types.Complex128 || k == types.UntypedComplex
+}
+
+func (fc *floatChecker) checkTuple(u *types.Tuple) bool {
+	for i := 0; i < u.Len(); i++ {
+		if fc.check(u.At(i).Type()) {
+			return true
+		}
+	}
+	return false
+}
+
+func (fc *floatChecker) checkSignature(u *types.Signature) bool {
+	if u.Recv() != nil && fc.check(u.Recv().Type()) {
+		return true
+	}
+	if fc.check(u.Params()) || fc.check(u.Results()) {
+		return true
+	}
+	tps := u.TypeParams()
+	if tps == nil {
+		return false
+	}
+	for i := 0; i < tps.Len(); i++ {
+		if fc.check(tps.At(i)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (fc *floatChecker) checkStruct(u *types.Struct) bool {
+	for i := 0; i < u.NumFields(); i++ {
+		fld := u.Field(i)
+		if !fc.shouldInspectField(fld) {
+			continue
+		}
+		if fc.check(fld.Type()) {
+			return true
+		}
+	}
+	return false
+}
+
+func (fc *floatChecker) shouldInspectField(fld *types.Var) bool {
+	if fld.Exported() || fld.Pkg() == nil {
+		return true
+	}
+	p := fld.Pkg().Path()
+	return p == fc.modulePath || strings.HasPrefix(p, fc.modulePath+"/")
+}
+
+func (fc *floatChecker) checkInterface(u *types.Interface) bool {
+	for i := 0; i < u.NumMethods(); i++ {
+		if fc.check(u.Method(i).Type()) {
+			return true
+		}
+	}
+	for i := 0; i < u.NumEmbeddeds(); i++ {
+		if fc.check(u.EmbeddedType(i)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (fc *floatChecker) checkUnion(u *types.Union) bool {
+	for i := 0; i < u.Len(); i++ {
+		if fc.check(u.Term(i).Type()) {
+			return true
+		}
+	}
+	return false
+}

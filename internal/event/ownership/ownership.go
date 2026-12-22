@@ -104,97 +104,130 @@ func detectPurpose(plainText string) PurposeTier {
 	}
 }
 
-func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText string) (event.ParsedDisclosure, error) {
-	kind, ok := classifyReportKind(reportName)
+type txSharesSummary struct {
+	delta        int64
+	hasMarketBuy bool
+}
+
+func parseAnchorPctBps(plainText string, re *regexp.Regexp) fixed.Bps {
+	tail := event.AnchorTail(plainText, re, 64)
+	if tail == "" {
+		return fixed.Bps{}
+	}
+	if b, ok := event.ParsePctBps(tail); ok {
+		return b
+	}
+	return fixed.Bps{}
+}
+
+type txLineResult struct {
+	delta        int64
+	hasMarketBuy bool
+	matched      bool
+}
+
+func parseTxLine(line, rceptNo string) (txLineResult, error) {
+	loc := reTxAction.FindStringIndex(line)
+	if loc == nil {
+		return txLineResult{}, nil
+	}
+	act := event.StripInlineSpaces(line[loc[0]:loc[1]])
+	v, ok := parseTxLineShares(line[loc[1]:])
 	if !ok {
-		return event.ParsedDisclosure{}, fmt.Errorf("ownership: unsupported report_name %q", reportName)
+		return txLineResult{matched: true}, nil
 	}
-	dt, err := timeline.ParseDate(rceptDt)
-	if err != nil {
-		return event.ParsedDisclosure{}, err
-	}
-	shareUnit := event.DetectTableShareUnit(plainText)
-	var holder string
-	if m := reHolderAnchor.FindStringSubmatch(plainText); len(m) == 2 {
-		holder = strings.TrimSpace(m[1])
-	}
-	var prevBps, currBps fixed.Bps
-	if tail := event.AnchorTail(plainText, rePrevRatio, 64); tail != "" {
-		if b, ok := event.ParsePctBps(tail); ok {
-			prevBps = b
+	if (act == "장내매도" || act == "장외매도") && v > 0 {
+		if v == math.MinInt64 {
+			return txLineResult{}, fmt.Errorf("ownership %s: %w", rceptNo, fixed.ErrOverflow)
 		}
+		v = -v
 	}
-	if tail := event.AnchorTail(plainText, reCurrRatio, 64); tail != "" {
-		if b, ok := event.ParsePctBps(tail); ok {
-			currBps = b
-		}
-	}
-	var deltaShares int64
-	var hasMarketBuy bool
+	return txLineResult{
+		delta:        v,
+		hasMarketBuy: act == "장내매수" && v > 0,
+		matched:      true,
+	}, nil
+}
+
+func parseTxShares(plainText, rceptNo, shareUnit string) (txSharesSummary, error) {
+	var res txSharesSummary
 	foundTxRows := false
 	for _, line := range strings.Split(plainText, "\n") {
-		loc := reTxAction.FindStringIndex(line)
-		if loc == nil {
+		lr, err := parseTxLine(line, rceptNo)
+		if err != nil {
+			return txSharesSummary{}, err
+		}
+		if !lr.matched {
 			continue
 		}
 		foundTxRows = true
-		act := event.StripInlineSpaces(line[loc[0]:loc[1]])
-		v, ok := parseTxLineShares(line[loc[1]:])
-		if !ok {
-			continue
-		}
-		if (act == "장내매도" || act == "장외매도") && v > 0 {
-			if v == math.MinInt64 {
-				return event.ParsedDisclosure{}, fmt.Errorf("ownership %s: %w", rceptNo, fixed.ErrOverflow)
-			}
-			v = -v
-		}
-		if act == "장내매수" && v > 0 {
-			hasMarketBuy = true
-		}
-		sum, addErr := fixed.CheckedAdd(deltaShares, v)
+		res.hasMarketBuy = res.hasMarketBuy || lr.hasMarketBuy
+		sum, addErr := fixed.CheckedAdd(res.delta, lr.delta)
 		if addErr != nil {
-			return event.ParsedDisclosure{}, fmt.Errorf("ownership %s: delta_shares overflow: %w", rceptNo, addErr)
+			return txSharesSummary{}, fmt.Errorf("ownership %s: delta_shares overflow: %w", rceptNo, addErr)
 		}
-		deltaShares = sum
+		res.delta = sum
 	}
 	if !foundTxRows {
 		if tail := event.AnchorTail(plainText, reDeltaShares, 64); tail != "" {
 			if v, ok := event.ParseShares(tail, shareUnit); ok {
-				deltaShares = v
+				res.delta = v
 			}
 		}
 	}
+	return res, nil
+}
+
+func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
+	kind, ok := classifyReportKind(in.ReportName)
+	if !ok {
+		return event.ParsedDisclosure{}, fmt.Errorf("ownership: unsupported report_name %q", in.ReportName)
+	}
+	dt, err := timeline.ParseDate(in.RceptDt)
+	if err != nil {
+		return event.ParsedDisclosure{}, err
+	}
+	shareUnit := event.DetectTableShareUnit(in.PlainText)
+	var holder string
+	if m := reHolderAnchor.FindStringSubmatch(in.PlainText); len(m) == 2 {
+		holder = strings.TrimSpace(m[1])
+	}
+	prevBps := parseAnchorPctBps(in.PlainText, rePrevRatio)
+	currBps := parseAnchorPctBps(in.PlainText, reCurrRatio)
+	txSum, err := parseTxShares(in.PlainText, in.RceptNo, shareUnit)
+	if err != nil {
+		return event.ParsedDisclosure{}, err
+	}
 	purpose := PurposeUnknown
 	if kind == KindMajor5 {
-		purpose = detectPurpose(plainText)
+		purpose = detectPurpose(in.PlainText)
 	}
-	isAmend := event.IsAmendmentTitle(reportName)
+	isAmend := event.IsAmendmentTitle(in.ReportName)
 	supersedes := ""
 	if isAmend {
-		supersedes = event.ExtractParentRceptNo(plainText, rceptNo)
+		supersedes = event.ExtractParentRceptNo(in.PlainText, in.RceptNo)
 	}
 	doc := Doc{
-		RceptNo:       rceptNo,
+		RceptNo:       in.RceptNo,
 		RceptDate:     dt,
-		StockCode:     stockCode,
-		CorpName:      corpName,
-		ReportName:    reportName,
+		StockCode:     in.StockCode,
+		CorpName:      in.CorpName,
+		ReportName:    in.ReportName,
 		Kind:          kind,
 		Purpose:       purpose,
 		HolderName:    holder,
 		PrevRatioBps:  prevBps,
 		CurrRatioBps:  currBps,
-		DeltaShares:   deltaShares,
-		IsOnMarketBuy: hasMarketBuy,
+		DeltaShares:   txSum.delta,
+		IsOnMarketBuy: txSum.hasMarketBuy,
 		IsAmendment:   isAmend,
 	}
 	return event.ParsedDisclosure{
 		Family:      event.FamilyOwnership,
-		RceptNo:     rceptNo,
+		RceptNo:     in.RceptNo,
 		Supersedes:  supersedes,
-		StockCode:   stockCode,
-		ReportName:  reportName,
+		StockCode:   in.StockCode,
+		ReportName:  in.ReportName,
 		EventDate:   dt,
 		AvailableTs: timeline.NewAvailableTs(dt.KSTMarketCloseMicros()),
 		Detail:      doc,

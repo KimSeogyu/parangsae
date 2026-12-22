@@ -21,7 +21,7 @@ func TestRT_V15_OversizedFileSymlinkMalformedQuotesAndStoreRedaction(t *testing.
 		t.Fatal(err)
 	}
 	stBig := LoadFrom([]string{oversized}, nil)
-	if _, _, _, ok := stBig.Lookup("BIG_KEY"); ok {
+	if _, ok := stBig.Lookup("BIG_KEY"); ok {
 		t.Fatal("expected >1MiB secrets file to be rejected instead of silently truncated")
 	}
 	if len(stBig.PermissionWarnings()) == 0 {
@@ -60,7 +60,7 @@ func TestRT_V15_OversizedFileSymlinkMalformedQuotesAndStoreRedaction(t *testing.
 		t.Fatal(err)
 	}
 	stSym := LoadFrom([]string{sym}, nil)
-	if _, _, _, ok := stSym.Lookup("SYM_KEY"); ok {
+	if _, ok := stSym.Lookup("SYM_KEY"); ok {
 		t.Fatal("expected symlink secrets file not to be followed")
 	}
 	if len(stSym.PermissionWarnings()) == 0 {

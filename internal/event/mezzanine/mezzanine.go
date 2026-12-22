@@ -86,55 +86,65 @@ func isPipeSeparator(line string) bool {
 	return true
 }
 
+func findRefixCols(cells []string) (int, int) {
+	beforeCol, afterCol := -1, -1
+	for idx, c := range cells {
+		if beforeCol < 0 && reBeforeHeader.MatchString(c) && !reAfterHeader.MatchString(c) {
+			beforeCol = idx
+		}
+		if afterCol < 0 && reAfterHeader.MatchString(c) {
+			afterCol = idx
+		}
+	}
+	return beforeCol, afterCol
+}
+
+func isRefixPriceRow(row []string, beforeCol, afterCol int) bool {
+	for ci := range row {
+		if ci == beforeCol || ci == afterCol {
+			continue
+		}
+		if reConvPriceAnchor.MatchString(row[ci]) {
+			return true
+		}
+	}
+	return false
+}
+
+func scanRefixTableRows(lines []string, startIdx, beforeCol, afterCol int) (int64, int64, bool) {
+	for j := startIdx + 1; j < len(lines); j++ {
+		trimmed := strings.TrimSpace(lines[j])
+		if trimmed == "" || isPipeSeparator(trimmed) {
+			continue
+		}
+		if !strings.Contains(trimmed, "|") {
+			return 0, 0, false
+		}
+		row := splitPipeCells(trimmed)
+		if len(row) <= beforeCol || len(row) <= afterCol || !isRefixPriceRow(row, beforeCol, afterCol) {
+			continue
+		}
+		pBefore, okB := event.ParseWonKRW(row[beforeCol], "원")
+		pAfter, okA := event.ParseWonKRW(row[afterCol], "원")
+		if okB && okA && pBefore > 0 && pAfter > 0 {
+			return pBefore, pAfter, true
+		}
+	}
+	return 0, 0, false
+}
+
 func extractRefixTablePrices(plainText string) (int64, int64, bool) {
 	lines := strings.Split(strings.ReplaceAll(plainText, "\r\n", "\n"), "\n")
 	for i, line := range lines {
 		if !strings.Contains(line, "|") {
 			continue
 		}
-		cells := splitPipeCells(line)
-		beforeCol, afterCol := -1, -1
-		for idx, c := range cells {
-			if beforeCol < 0 && reBeforeHeader.MatchString(c) && !reAfterHeader.MatchString(c) {
-				beforeCol = idx
-			}
-			if afterCol < 0 && reAfterHeader.MatchString(c) {
-				afterCol = idx
-			}
-		}
+		beforeCol, afterCol := findRefixCols(splitPipeCells(line))
 		if beforeCol < 0 || afterCol < 0 {
 			continue
 		}
-		for j := i + 1; j < len(lines); j++ {
-			trimmed := strings.TrimSpace(lines[j])
-			if trimmed == "" || isPipeSeparator(trimmed) {
-				continue
-			}
-			if !strings.Contains(trimmed, "|") {
-				break
-			}
-			row := splitPipeCells(trimmed)
-			if len(row) <= beforeCol || len(row) <= afterCol {
-				continue
-			}
-			isPriceRow := false
-			for ci := 0; ci < len(row); ci++ {
-				if ci == beforeCol || ci == afterCol {
-					continue
-				}
-				if reConvPriceAnchor.MatchString(row[ci]) {
-					isPriceRow = true
-					break
-				}
-			}
-			if !isPriceRow {
-				continue
-			}
-			pBefore, okB := event.ParseWonKRW(row[beforeCol], "원")
-			pAfter, okA := event.ParseWonKRW(row[afterCol], "원")
-			if okB && okA && pBefore > 0 && pAfter > 0 {
-				return pBefore, pAfter, true
-			}
+		if pBefore, pAfter, ok := scanRefixTableRows(lines, i, beforeCol, afterCol); ok {
+			return pBefore, pAfter, true
 		}
 	}
 	return 0, 0, false
@@ -174,33 +184,20 @@ func (Parser) Matches(reportName string) bool {
 	return ok
 }
 
-func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText string) (event.ParsedDisclosure, error) {
-	bond, kind, ok := classifyBondAndEvent(reportName)
-	if !ok {
-		return event.ParsedDisclosure{}, fmt.Errorf("mezzanine: unsupported report_name %q", reportName)
+func parsePositiveAnchorWon(plainText string, re *regexp.Regexp, maxBytes int, unit string) int64 {
+	tail := event.AnchorTail(plainText, re, maxBytes)
+	if tail == "" {
+		return 0
 	}
-	dt, err := timeline.ParseDate(rceptDt)
-	if err != nil {
-		return event.ParsedDisclosure{}, err
+	if v, ok := event.ParseWonKRW(tail, unit); ok && v > 0 {
+		return v
 	}
-	wonUnit := event.DetectTableWonUnit(plainText)
-	shareUnit := event.DetectTableShareUnit(plainText)
-	var principal, convPx, prevPx, newShares int64
-	if tail := event.AnchorTail(plainText, rePrincipalAnchor, 96); tail != "" {
-		if v, ok := event.ParseWonKRW(tail, wonUnit); ok && v > 0 {
-			principal = v
-		}
-	}
-	if tail := event.AnchorTail(plainText, rePrevPriceAnchor, 64); tail != "" {
-		if v, ok := event.ParseWonKRW(tail, "원"); ok && v > 0 {
-			prevPx = v
-		}
-	}
-	if tail := event.AnchorTail(plainText, reAfterPriceAnchor, 64); tail != "" {
-		if v, ok := event.ParseWonKRW(tail, "원"); ok && v > 0 {
-			convPx = v
-		}
-	}
+	return 0
+}
+
+func extractRefixPrices(plainText string) (int64, int64) {
+	prevPx := parsePositiveAnchorWon(plainText, rePrevPriceAnchor, 64, "원")
+	convPx := parsePositiveAnchorWon(plainText, reAfterPriceAnchor, 64, "원")
 	if prevPx == 0 || convPx == 0 {
 		if tbPrev, tbAfter, ok := extractRefixTablePrices(plainText); ok {
 			if prevPx == 0 {
@@ -212,39 +209,63 @@ func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText
 		}
 	}
 	if convPx == 0 {
-		if tail := event.AnchorTail(plainText, reConvPriceAnchor, 64); tail != "" {
-			if v, ok := event.ParseWonKRW(tail, "원"); ok && v > 0 {
-				convPx = v
-			}
-		}
+		convPx = parsePositiveAnchorWon(plainText, reConvPriceAnchor, 64, "원")
 	}
-	var floorBps fixed.Bps
-	if tail := event.AnchorTail(plainText, reFloorAnchor, 64); tail != "" {
-		if b, ok := event.ParsePctBps(tail); ok && b.Int64() > 0 && b.Int64() <= fixed.BpsDenom {
-			floorBps = b
-		}
+	return prevPx, convPx
+}
+
+func extractFloorBps(plainText string) fixed.Bps {
+	tail := event.AnchorTail(plainText, reFloorAnchor, 64)
+	if tail == "" {
+		return fixed.Bps{}
 	}
-	if tail := event.AnchorTail(plainText, reNewSharesAnchor, 96); tail != "" {
-		if v, ok := event.ParseShares(tail, shareUnit); ok && v > 0 {
-			newShares = v
-		}
+	if b, ok := event.ParsePctBps(tail); ok && b.Int64() > 0 && b.Int64() <= fixed.BpsDenom {
+		return b
 	}
+	return fixed.Bps{}
+}
+
+func extractNewShares(plainText, shareUnit string) int64 {
+	tail := event.AnchorTail(plainText, reNewSharesAnchor, 96)
+	if tail == "" {
+		return 0
+	}
+	if v, ok := event.ParseShares(tail, shareUnit); ok && v > 0 {
+		return v
+	}
+	return 0
+}
+
+func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
+	bond, kind, ok := classifyBondAndEvent(in.ReportName)
+	if !ok {
+		return event.ParsedDisclosure{}, fmt.Errorf("mezzanine: unsupported report_name %q", in.ReportName)
+	}
+	dt, err := timeline.ParseDate(in.RceptDt)
+	if err != nil {
+		return event.ParsedDisclosure{}, err
+	}
+	wonUnit := event.DetectTableWonUnit(in.PlainText)
+	shareUnit := event.DetectTableShareUnit(in.PlainText)
+	principal := parsePositiveAnchorWon(in.PlainText, rePrincipalAnchor, 96, wonUnit)
+	prevPx, convPx := extractRefixPrices(in.PlainText)
+	floorBps := extractFloorBps(in.PlainText)
+	newShares := extractNewShares(in.PlainText, shareUnit)
 	var listDt timeline.Date
-	if tail := event.AnchorTail(plainText, reListingAnchor, 64); tail != "" {
+	if tail := event.AnchorTail(in.PlainText, reListingAnchor, 64); tail != "" {
 		listDt = event.ParseFirstDate(tail)
 	}
-	isUpward := kind == EventRefix && prevPx > 0 && convPx > prevPx
-	isAmend := event.IsAmendmentTitle(reportName)
+	isAmend := event.IsAmendmentTitle(in.ReportName)
 	supersedes := ""
 	if isAmend {
-		supersedes = event.ExtractParentRceptNo(plainText, rceptNo)
+		supersedes = event.ExtractParentRceptNo(in.PlainText, in.RceptNo)
 	}
 	doc := Doc{
-		RceptNo:         rceptNo,
+		RceptNo:         in.RceptNo,
 		RceptDate:       dt,
-		StockCode:       stockCode,
-		CorpName:        corpName,
-		ReportName:      reportName,
+		StockCode:       in.StockCode,
+		CorpName:        in.CorpName,
+		ReportName:      in.ReportName,
 		Bond:            bond,
 		Kind:            kind,
 		PrincipalKRW:    principal,
@@ -253,15 +274,15 @@ func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText
 		FloorRefixBps:   floorBps,
 		NewShares:       newShares,
 		ListingDate:     listDt,
-		IsUpwardRefix:   isUpward,
+		IsUpwardRefix:   kind == EventRefix && prevPx > 0 && convPx > prevPx,
 		IsAmendment:     isAmend,
 	}
 	return event.ParsedDisclosure{
 		Family:      event.FamilyMezzanine,
-		RceptNo:     rceptNo,
+		RceptNo:     in.RceptNo,
 		Supersedes:  supersedes,
-		StockCode:   stockCode,
-		ReportName:  reportName,
+		StockCode:   in.StockCode,
+		ReportName:  in.ReportName,
 		EventDate:   dt,
 		AvailableTs: timeline.NewAvailableTs(dt.KSTMarketCloseMicros()),
 		Detail:      doc,

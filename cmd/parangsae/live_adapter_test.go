@@ -27,13 +27,13 @@ func TestWave7LiveAdapterPreDispatchGuardAndParity(t *testing.T) {
 		Volume: q100, VerifiedRaw: true,
 	}
 
-	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: "005930", Type: execution.OrderStop, TIF: execution.TIFDay, Qty: q100}, 1, bar, av1.Micros(), 1); !errors.Is(err, execution.ErrInvalidOrder) {
+	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: "005930", Type: execution.OrderStop, TIF: execution.TIFDay, Qty: q100}, liveOrderParams{approvalEpoch: 1, latestBar: bar, nowUs: av1.Micros(), seq: 1}); !errors.Is(err, execution.ErrInvalidOrder) {
 		t.Fatalf("expected pre-dispatch rejection for OrderStop, got %v", err)
 	}
-	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: "005930", Type: execution.OrderMarket, TIF: execution.TIFMOC, Qty: q100}, 1, bar, av1.Micros(), 1); !errors.Is(err, execution.ErrInvalidOrder) {
+	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: "005930", Type: execution.OrderMarket, TIF: execution.TIFMOC, Qty: q100}, liveOrderParams{approvalEpoch: 1, latestBar: bar, nowUs: av1.Micros(), seq: 1}); !errors.Is(err, execution.ErrInvalidOrder) {
 		t.Fatalf("expected pre-dispatch rejection for TIFMOC, got %v", err)
 	}
-	prepared, err := prepareLiveOrder(execution.OrderRequest{ClientOrderID: "bb-buy:005930", Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q100}, 7, bar, av1.Micros(), 42)
+	prepared, err := prepareLiveOrder(execution.OrderRequest{ClientOrderID: "bb-buy:005930", Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q100}, liveOrderParams{approvalEpoch: 7, latestBar: bar, nowUs: av1.Micros(), seq: 42})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestWave7LiveAdapterPreDispatchGuardAndParity(t *testing.T) {
 	}
 
 	initCash, _ := fixed.CashFromInt(50_000_000)
-	pd, err := (buyback.Parser{}).Parse("20260401000001", "20260401", "005930", "삼성전자", "주식소각결정(자기주식)", "소각할 주식수 100,000주 소각예정금액 70억원")
+	pd, err := (buyback.Parser{}).Parse(event.DisclosureInput{RceptNo: "20260401000001", RceptDt: "20260401", StockCode: "005930", CorpName: "삼성전자", ReportName: "주식소각결정(자기주식)", PlainText: "소각할 주식수 100,000주 소각예정금액 70억원"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestWave7LiveAdapterPreDispatchGuardAndParity(t *testing.T) {
 	}
 	liveFactory, _ := resolveStrategyFactory("buyback_cliff")
 	adapter := newLiveStrategyAdapter(liveFactory())
-	liveOrders, err := adapter.EvaluateCycle(ledger.New(initCash, ledger.AccountingFIFO), initCash.Ticks(), timeline.NewDecisionTime(av1.Micros()), d1, facts, nil)
+	liveOrders, err := adapter.EvaluateCycle(liveEvalRequest{led: ledger.New(initCash, ledger.AccountingFIFO), availableCashTicks: initCash.Ticks(), decision: timeline.NewDecisionTime(av1.Micros()), date: d1, facts: facts})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,28 +94,28 @@ func TestHardening_LiveAdapterAtomicityIdempotencyAndOrderValidation(t *testing.
 		Volume: q0, IsHalted: true, VerifiedRaw: false,
 	}
 
-	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}, 1, haltedBar, av1.Micros(), 1); !errors.Is(err, execution.ErrInvalidOrder) {
+	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}, liveOrderParams{approvalEpoch: 1, latestBar: haltedBar, nowUs: av1.Micros(), seq: 1}); !errors.Is(err, execution.ErrInvalidOrder) {
 		t.Fatalf("prepareLiveOrder must reject halted/unverified bar, got %v", err)
 	}
-	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: "005930", Side: ledger.Side(99), Type: execution.OrderMarket, Qty: q10}, 1, goodBar, av1.Micros(), 1); !errors.Is(err, execution.ErrInvalidOrder) {
+	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: "005930", Side: ledger.Side(99), Type: execution.OrderMarket, Qty: q10}, liveOrderParams{approvalEpoch: 1, latestBar: goodBar, nowUs: av1.Micros(), seq: 1}); !errors.Is(err, execution.ErrInvalidOrder) {
 		t.Fatalf("prepareLiveOrder must reject invalid side, got %v", err)
 	}
-	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q0}, 1, goodBar, av1.Micros(), 1); !errors.Is(err, execution.ErrInvalidOrder) {
+	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q0}, liveOrderParams{approvalEpoch: 1, latestBar: goodBar, nowUs: av1.Micros(), seq: 1}); !errors.Is(err, execution.ErrInvalidOrder) {
 		t.Fatalf("prepareLiveOrder must reject zero qty, got %v", err)
 	}
-	if _, err := prepareLiveOrder(execution.OrderRequest{IntentID: " int:1 ", Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}, 1, goodBar, av1.Micros(), 5); !errors.Is(err, execution.ErrInvalidOrder) {
+	if _, err := prepareLiveOrder(execution.OrderRequest{IntentID: " int:1 ", Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}, liveOrderParams{approvalEpoch: 1, latestBar: goodBar, nowUs: av1.Micros(), seq: 5}); !errors.Is(err, execution.ErrInvalidOrder) {
 		t.Fatalf("prepareLiveOrder must reject untrimmed IntentID, got %v", err)
 	}
-	if _, err := prepareLiveOrder(execution.OrderRequest{IntentID: "   ", Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}, 1, goodBar, av1.Micros(), 5); !errors.Is(err, execution.ErrInvalidOrder) {
+	if _, err := prepareLiveOrder(execution.OrderRequest{IntentID: "   ", Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}, liveOrderParams{approvalEpoch: 1, latestBar: goodBar, nowUs: av1.Micros(), seq: 5}); !errors.Is(err, execution.ErrInvalidOrder) {
 		t.Fatalf("prepareLiveOrder must reject whitespace-only IntentID, got %v", err)
 	}
-	if _, err := prepareLiveOrder(execution.OrderRequest{ClientOrderID: " cid:1 ", Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}, 1, goodBar, av1.Micros(), 5); !errors.Is(err, execution.ErrInvalidOrder) {
+	if _, err := prepareLiveOrder(execution.OrderRequest{ClientOrderID: " cid:1 ", Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}, liveOrderParams{approvalEpoch: 1, latestBar: goodBar, nowUs: av1.Micros(), seq: 5}); !errors.Is(err, execution.ErrInvalidOrder) {
 		t.Fatalf("prepareLiveOrder must reject untrimmed ClientOrderID, got %v", err)
 	}
-	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: " 005930 ", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}, 1, goodBar, av1.Micros(), 5); !errors.Is(err, execution.ErrInvalidOrder) {
+	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: " 005930 ", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}, liveOrderParams{approvalEpoch: 1, latestBar: goodBar, nowUs: av1.Micros(), seq: 5}); !errors.Is(err, execution.ErrInvalidOrder) {
 		t.Fatalf("prepareLiveOrder must reject untrimmed Symbol, got %v", err)
 	}
-	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10, ReduceOnly: true}, 1, goodBar, av1.Micros(), 5); !errors.Is(err, execution.ErrInvalidOrder) {
+	if _, err := prepareLiveOrder(execution.OrderRequest{Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10, ReduceOnly: true}, liveOrderParams{approvalEpoch: 1, latestBar: goodBar, nowUs: av1.Micros(), seq: 5}); !errors.Is(err, execution.ErrInvalidOrder) {
 		t.Fatalf("prepareLiveOrder must reject ReduceOnly SideBuy for KIS, got %v", err)
 	}
 
@@ -125,7 +125,7 @@ func TestHardening_LiveAdapterAtomicityIdempotencyAndOrderValidation(t *testing.
 
 	barFact := timeline.Fact{TS: timeline.Timestamps{Event: timeline.NewEventTs(av1.Micros()), Available: av1}, Seq: 1, Symbol: "005930", Kind: timeline.FactBar, Payload: goodBar}
 	badFact := timeline.Fact{TS: timeline.Timestamps{Event: timeline.NewEventTs(av1.Micros()), Available: av1}, Seq: 2, Symbol: "005930", Kind: timeline.FactFundamental, Payload: "wrong_type"}
-	if _, err := adapter.EvaluateCycle(ledger.New(initCash, ledger.AccountingFIFO), initCash.Ticks(), timeline.NewDecisionTime(av1.Micros()), d1, []timeline.Fact{barFact, badFact}, nil); err == nil {
+	if _, err := adapter.EvaluateCycle(liveEvalRequest{led: ledger.New(initCash, ledger.AccountingFIFO), availableCashTicks: initCash.Ticks(), decision: timeline.NewDecisionTime(av1.Micros()), date: d1, facts: []timeline.Fact{barFact, badFact}}); err == nil {
 		t.Fatalf("expected error on bad second fact")
 	}
 	if _, ok := adapter.feed.LatestBar("005930"); ok {
@@ -133,19 +133,19 @@ func TestHardening_LiveAdapterAtomicityIdempotencyAndOrderValidation(t *testing.
 	}
 
 	acausalFact := timeline.Fact{TS: timeline.Timestamps{Event: timeline.NewEventTs(av1.Micros() + 100), Available: av1}, Seq: 3, Symbol: "005930", Kind: timeline.FactBar, Payload: goodBar}
-	if _, err := adapter.EvaluateCycle(ledger.New(initCash, ledger.AccountingFIFO), initCash.Ticks(), timeline.NewDecisionTime(av1.Micros()), d1, []timeline.Fact{acausalFact}, nil); !errors.Is(err, timeline.ErrAcausalTimestamp) {
+	if _, err := adapter.EvaluateCycle(liveEvalRequest{led: ledger.New(initCash, ledger.AccountingFIFO), availableCashTicks: initCash.Ticks(), decision: timeline.NewDecisionTime(av1.Micros()), date: d1, facts: []timeline.Fact{acausalFact}}); !errors.Is(err, timeline.ErrAcausalTimestamp) {
 		t.Fatalf("expected ErrAcausalTimestamp, got %v", err)
 	}
 
-	pd, err := (buyback.Parser{}).Parse("20260401000001", "20260401", "005930", "삼성전자", "주식소각결정(자기주식)", "소각할 주식수 100,000주 소각예정금액 70억원")
+	pd, err := (buyback.Parser{}).Parse(event.DisclosureInput{RceptNo: "20260401000001", RceptDt: "20260401", StockCode: "005930", CorpName: "삼성전자", ReportName: "주식소각결정(자기주식)", PlainText: "소각할 주식수 100,000주 소각예정금액 70억원"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	goodSnapshot := []timeline.Fact{barFact, event.ToDisclosureFact(pd, 2)}
-	if _, err := adapter.EvaluateCycle(ledger.New(initCash, ledger.AccountingFIFO), initCash.Ticks(), timeline.NewDecisionTime(av1.Micros()), d1, goodSnapshot, nil); err != nil {
+	if _, err := adapter.EvaluateCycle(liveEvalRequest{led: ledger.New(initCash, ledger.AccountingFIFO), availableCashTicks: initCash.Ticks(), decision: timeline.NewDecisionTime(av1.Micros()), date: d1, facts: goodSnapshot}); err != nil {
 		t.Fatalf("cycle after rejected acausal fact must succeed (no permanent poisoning): %v", err)
 	}
-	if _, err := adapter.EvaluateCycle(ledger.New(initCash, ledger.AccountingFIFO), initCash.Ticks(), timeline.NewDecisionTime(av1.Micros()), d1, goodSnapshot, nil); err != nil {
+	if _, err := adapter.EvaluateCycle(liveEvalRequest{led: ledger.New(initCash, ledger.AccountingFIFO), availableCashTicks: initCash.Ticks(), decision: timeline.NewDecisionTime(av1.Micros()), date: d1, facts: goodSnapshot}); err != nil {
 		t.Fatalf("re-ingesting identical snapshot facts across consecutive cycles must be idempotent: %v", err)
 	}
 }

@@ -21,7 +21,7 @@ func (e *InsecurePermissionsError) Error() string {
 	return fmt.Sprintf("%s (%s)", ErrInsecurePermissions.Error(), strings.Join(e.Violations, "; "))
 }
 
-func (e *InsecurePermissionsError) Unwrap() error {
+func (*InsecurePermissionsError) Unwrap() error {
 	return ErrInsecurePermissions
 }
 
@@ -113,6 +113,52 @@ func Load() *Store {
 	return LoadFrom(DefaultPaths(), os.Getenv)
 }
 
+func checkSecretFileInfo(p string, info os.FileInfo) string {
+	if !info.Mode().IsRegular() {
+		return fmt.Sprintf("%s is not a regular file (mode %s); expected regular 0600 file", p, info.Mode().String())
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return fmt.Sprintf("%s has mode %04o; expected 0600", p, info.Mode().Perm())
+	}
+	return ""
+}
+
+func loadSecretFile(p string) (map[string]string, string, bool) {
+	preInfo, err := os.Lstat(p)
+	if err != nil {
+		return nil, "", false
+	}
+	if warn := checkSecretFileInfo(p, preInfo); warn != "" {
+		return nil, warn, false
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, "", false
+	}
+	info, statErr := f.Stat()
+	if statErr != nil {
+		_ = f.Close()
+		return nil, "", false
+	}
+	if warn := checkSecretFileInfo(p, info); warn != "" {
+		_ = f.Close()
+		return nil, warn, false
+	}
+	if !os.SameFile(preInfo, info) {
+		_ = f.Close()
+		return nil, fmt.Sprintf("%s changed inode during open; expected stable regular 0600 file", p), false
+	}
+	b, readErr := io.ReadAll(io.LimitReader(f, maxSecretsFileBytes+1))
+	_ = f.Close()
+	if readErr != nil {
+		return nil, "", false
+	}
+	if len(b) > maxSecretsFileBytes {
+		return nil, fmt.Sprintf("%s exceeds maximum size of %d bytes", p, maxSecretsFileBytes), false
+	}
+	return ParseEnvBytes(b), "", true
+}
+
 func LoadFrom(paths []string, getenv func(string) string) *Store {
 	if getenv == nil {
 		getenv = func(string) string { return "" }
@@ -122,140 +168,20 @@ func LoadFrom(paths []string, getenv func(string) string) *Store {
 		searched: append([]string(nil), paths...),
 	}
 	for _, p := range paths {
-		preInfo, err := os.Lstat(p)
-		if err != nil {
+		values, warn, ok := loadSecretFile(p)
+		if warn != "" {
+			s.permWarnings = append(s.permWarnings, warn)
 			continue
 		}
-		if !preInfo.Mode().IsRegular() {
-			s.permWarnings = append(s.permWarnings, fmt.Sprintf("%s is not a regular file (mode %s); expected regular 0600 file", p, preInfo.Mode().String()))
-			continue
-		}
-		if preInfo.Mode().Perm()&0o077 != 0 {
-			s.permWarnings = append(s.permWarnings, fmt.Sprintf("%s has mode %04o; expected 0600", p, preInfo.Mode().Perm()))
-			continue
-		}
-		f, err := os.Open(p)
-		if err != nil {
-			continue
-		}
-		info, statErr := f.Stat()
-		if statErr != nil {
-			_ = f.Close()
-			continue
-		}
-		if !os.SameFile(preInfo, info) || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-			switch {
-			case !info.Mode().IsRegular():
-				s.permWarnings = append(s.permWarnings, fmt.Sprintf("%s is not a regular file (mode %s); expected regular 0600 file", p, info.Mode().String()))
-			case info.Mode().Perm()&0o077 != 0:
-				s.permWarnings = append(s.permWarnings, fmt.Sprintf("%s has mode %04o; expected 0600", p, info.Mode().Perm()))
-			default:
-				s.permWarnings = append(s.permWarnings, fmt.Sprintf("%s changed inode during open; expected stable regular 0600 file", p))
-			}
-			_ = f.Close()
-			continue
-		}
-		b, readErr := io.ReadAll(io.LimitReader(f, maxSecretsFileBytes+1))
-		_ = f.Close()
-		if readErr != nil {
-			continue
-		}
-		if len(b) > maxSecretsFileBytes {
-			s.permWarnings = append(s.permWarnings, fmt.Sprintf("%s exceeds maximum size of %d bytes", p, maxSecretsFileBytes))
+		if !ok {
 			continue
 		}
 		s.loaded = append(s.loaded, loadedFile{
 			path:   p,
-			values: ParseEnvBytes(b),
+			values: values,
 		})
 	}
 	return s
-}
-
-func ParseEnvBytes(data []byte) map[string]string {
-	normalized := strings.ReplaceAll(string(data), "\r\n", "\n")
-	out := make(map[string]string)
-	for _, rawLine := range strings.Split(normalized, "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if strings.HasPrefix(line, "export ") || strings.HasPrefix(line, "export\t") {
-			line = strings.TrimSpace(line[len("export"):])
-		}
-		k, rawVal, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		k = strings.TrimSpace(k)
-		if k == "" {
-			continue
-		}
-		v := parseEnvValue(rawVal)
-		if v != "" {
-			out[k] = v
-		}
-	}
-	return out
-}
-
-func parseEnvValue(raw string) string {
-	hasLeadingSpace := len(raw) > 0 && (raw[0] == ' ' || raw[0] == '\t')
-	v := strings.TrimSpace(raw)
-	if v == "" || (hasLeadingSpace && strings.HasPrefix(v, "#")) {
-		return ""
-	}
-	if v[0] == '\'' {
-		end := strings.IndexByte(v[1:], '\'')
-		if end < 0 {
-			return ""
-		}
-		rest := strings.TrimSpace(v[end+2:])
-		if rest == "" || strings.HasPrefix(rest, "#") {
-			return v[1 : end+1]
-		}
-		return ""
-	}
-	if v[0] == '"' {
-		var sb strings.Builder
-		for i := 1; i < len(v); i++ {
-			ch := v[i]
-			if ch == '\\' && i+1 < len(v) {
-				i++
-				switch v[i] {
-				case '"':
-					sb.WriteByte('"')
-				case '\\':
-					sb.WriteByte('\\')
-				case 'n':
-					sb.WriteByte('\n')
-				case 'r':
-					sb.WriteByte('\r')
-				case 't':
-					sb.WriteByte('\t')
-				default:
-					sb.WriteByte('\\')
-					sb.WriteByte(v[i])
-				}
-				continue
-			}
-			if ch == '"' {
-				rest := strings.TrimSpace(v[i+1:])
-				if rest == "" || strings.HasPrefix(rest, "#") {
-					return sb.String()
-				}
-				return ""
-			}
-			sb.WriteByte(ch)
-		}
-		return ""
-	}
-	for i := 1; i < len(v); i++ {
-		if v[i] == '#' && (v[i-1] == ' ' || v[i-1] == '\t') {
-			return ""
-		}
-	}
-	return v
 }
 
 func (s *Store) lookupEnv(names ...string) (string, string, bool) {
@@ -270,33 +196,39 @@ func (s *Store) lookupEnv(names ...string) (string, string, bool) {
 	return "", "", false
 }
 
-func (s *Store) Lookup(names ...string) (string, string, string, bool) {
+type LookupResult struct {
+	Value  string
+	Name   string
+	Source string
+}
+
+func (s *Store) Lookup(names ...string) (LookupResult, bool) {
 	if s == nil {
-		return "", "", "", false
+		return LookupResult{}, false
 	}
 	if v, name, ok := s.lookupEnv(names...); ok {
-		return v, name, "env", true
+		return LookupResult{Value: v, Name: name, Source: "env"}, true
 	}
 	for _, lf := range s.loaded {
 		for _, name := range names {
 			if v := strings.TrimSpace(lf.values[name]); v != "" {
-				return v, name, lf.path, true
+				return LookupResult{Value: v, Name: name, Source: lf.path}, true
 			}
 		}
 	}
-	return "", "", "", false
+	return LookupResult{}, false
 }
 
 func (s *Store) Inspect(reqs []Requirement) []FieldStatus {
 	out := make([]FieldStatus, 0, len(reqs))
 	for _, req := range reqs {
-		_, matched, src, ok := s.Lookup(req.Names...)
+		res, ok := s.Lookup(req.Names...)
 		accepted := append([]string(nil), req.Names...)
 		out = append(out, FieldStatus{
 			Label:       req.Label,
 			Present:     ok,
-			MatchedName: matched,
-			Source:      src,
+			MatchedName: res.Name,
+			Source:      res.Source,
 			Accepted:    accepted,
 		})
 	}
@@ -311,7 +243,7 @@ func (s *Store) Resolve(reqs []Requirement) (map[string]string, error) {
 		if _, _, inEnv := s.lookupEnv(req.Names...); !inEnv {
 			needsFile = true
 		}
-		v, _, _, ok := s.Lookup(req.Names...)
+		res, ok := s.Lookup(req.Names...)
 		if !ok {
 			missing = append(missing, FieldStatus{
 				Label:    req.Label,
@@ -320,7 +252,7 @@ func (s *Store) Resolve(reqs []Requirement) (map[string]string, error) {
 			})
 			continue
 		}
-		values[req.Label] = v
+		values[req.Label] = res.Value
 	}
 	if needsFile && s != nil && len(s.permWarnings) > 0 {
 		return nil, &InsecurePermissionsError{

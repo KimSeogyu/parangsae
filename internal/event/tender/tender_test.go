@@ -9,7 +9,7 @@ import (
 
 func TestParseOfferDocPureFixedPoint(t *testing.T) {
 	sample := `공개매수신고서 현금 지급 매수가격 15,000원 매수예정수량 1,000,000주 발행주식총수의 25.5% 공개매수기간 2024년 5월 1일 ~ 2024년 5월 20일 결제일 2024년 5월 22일 응모주식수 전부를 매수합니다`
-	doc, err := ParseOfferDoc("20240501000001", "20240501", "005930", "테스트", "공개매수신고서", sample)
+	doc, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20240501000001", RceptDt: "20240501", StockCode: "005930", CorpName: "테스트", ReportName: "공개매수신고서", PlainText: sample})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestUnconditionalTenderIgnoresStatutoryWithdrawalParValueAndNegatedPreferre
 5. 응모의 취소
 공개매수에 응모한 주주는 공개매수기간 종료일 오후 3시 30분까지 언제든지 취소할 수 있습니다 (철회권 보장).`
 
-	doc, err := ParseOfferDoc("20240813000123", "20240813", "005930", "루트로닉테스트", "공개매수신고서", sample)
+	doc, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20240813000123", RceptDt: "20240813", StockCode: "005930", CorpName: "루트로닉테스트", ReportName: "공개매수신고서", PlainText: sample})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestUnconditionalTenderIgnoresStatutoryWithdrawalParValueAndNegatedPreferre
 		t.Fatalf("SettleDate got %s want 2024-09-04", doc.SettleDate.ISO())
 	}
 
-	noPriceDoc, err := ParseOfferDoc("20240813000124", "20240813", "005930", "액면전용", "공개매수신고서", "1주당 액면가액 500원 최근 사업연도 2023.01.01 ~ 2023.12.31")
+	noPriceDoc, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20240813000124", RceptDt: "20240813", StockCode: "005930", CorpName: "액면전용", ReportName: "공개매수신고서", PlainText: "1주당 액면가액 500원 최근 사업연도 2023.01.01 ~ 2023.12.31"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestConditionClassificationProRataAndConditionalMinCancel(t *testing.T) {
 나. 응모주식수가 매수예정수량을 초과하는 경우 안분배정(비례배분)하여 매수합니다.
 5. 청약의 취소 : 공개매수기간 중 언제든지 취소할 수 있습니다.`
 
-	proDoc, err := ParseOfferDoc("20240210000010", "20240210", "041510", "에스엠테스트", "공개매수신고서", proRataSample)
+	proDoc, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20240210000010", RceptDt: "20240210", StockCode: "041510", CorpName: "에스엠테스트", ReportName: "공개매수신고서", PlainText: proRataSample})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestConditionClassificationProRataAndConditionalMinCancel(t *testing.T) {
 	if !p.Matches("[기재정정]공개매수신고서") || !p.Matches("공개매수정정신고서") || !p.Matches("공개매수결과보고서") || !p.Matches("공개매수철회신고서") {
 		t.Fatalf("Parser.Matches rejected valid tender report names")
 	}
-	parsed, err := p.Parse("20240926000022", "20240926", "010130", "고려아연테스트", "공개매수정정신고서", minCancelSample)
+	parsed, err := p.Parse(event.DisclosureInput{RceptNo: "20240926000022", RceptDt: "20240926", StockCode: "010130", CorpName: "고려아연테스트", ReportName: "공개매수정정신고서", PlainText: minCancelSample})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,29 +156,29 @@ func TestConditionClassificationProRataAndConditionalMinCancel(t *testing.T) {
 }
 
 func TestIsPreferredDetectionAndStrictCalendarDates(t *testing.T) {
-	prefByCode, err := ParseOfferDoc("20240601000001", "20240601", "005935", "삼성우", "공개매수신고서", "매수가격 55,000원")
+	prefByCode, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20240601000001", RceptDt: "20240601", StockCode: "005935", CorpName: "삼성우", ReportName: "공개매수신고서", PlainText: "매수가격 55,000원"})
 	if err != nil || !prefByCode.IsPreferred {
 		t.Fatalf("expected IsPreferred=true for 005935, got %v err=%v", prefByCode.IsPreferred, err)
 	}
-	prefByAlphaCode, err := ParseOfferDoc("20240601000002", "20240601", "00088K", "한화3우B", "공개매수신고서", "매수가격 15,000원")
+	prefByAlphaCode, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20240601000002", RceptDt: "20240601", StockCode: "00088K", CorpName: "한화3우B", ReportName: "공개매수신고서", PlainText: "매수가격 15,000원"})
 	if err != nil || !prefByAlphaCode.IsPreferred {
 		t.Fatalf("expected IsPreferred=true for 00088K, got %v err=%v", prefByAlphaCode.IsPreferred, err)
 	}
-	prefByText, err := ParseOfferDoc("20240601000003", "20240601", "005930", "테스트", "공개매수신고서", "공개매수 대상 : 종류주식 500,000주 매수가격 40,000원")
+	prefByText, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20240601000003", RceptDt: "20240601", StockCode: "005930", CorpName: "테스트", ReportName: "공개매수신고서", PlainText: "공개매수 대상 : 종류주식 500,000주 매수가격 40,000원"})
 	if err != nil || !prefByText.IsPreferred {
 		t.Fatalf("expected IsPreferred=true for positive 종류주식 500,000주, got %v err=%v", prefByText.IsPreferred, err)
 	}
-	negZeroJu, err := ParseOfferDoc("20240601000004", "20240601", "005930", "테스트", "공개매수신고서", "보통주식 1,000,000주\n종류주식 : 0주\n우선주 : -")
+	negZeroJu, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20240601000004", RceptDt: "20240601", StockCode: "005930", CorpName: "테스트", ReportName: "공개매수신고서", PlainText: "보통주식 1,000,000주\n종류주식 : 0주\n우선주 : -"})
 	if err != nil || negZeroJu.IsPreferred {
 		t.Fatalf("expected IsPreferred=false when 종류주식 0주 and 우선주 -, got %v err=%v", negZeroJu.IsPreferred, err)
 	}
 
-	dotRange, err := ParseOfferDoc("20240601000007", "20240601", "005930", "테스트", "[첨부정정]공개매수신고서", "매수기간 : 2024.6.1 ∼ 2024.6.20")
+	dotRange, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20240601000007", RceptDt: "20240601", StockCode: "005930", CorpName: "테스트", ReportName: "[첨부정정]공개매수신고서", PlainText: "매수기간 : 2024.6.1 ∼ 2024.6.20"})
 	if err != nil || !dotRange.IsAmendment || dotRange.StartDate.ISO() != "2024-06-01" || dotRange.EndDate.ISO() != "2024-06-20" {
 		t.Fatalf("dot range / 첨부정정 mismatch: %+v err=%v", dotRange, err)
 	}
 
-	badFeb31, err := ParseOfferDoc("20240201000005", "20240201", "005930", "테스트", "공개매수신고서", "공개매수기간 : 2024년 2월 31일 ~ 2024년 3월 15일 결제일 2024-04-31")
+	badFeb31, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20240201000005", RceptDt: "20240201", StockCode: "005930", CorpName: "테스트", ReportName: "공개매수신고서", PlainText: "공개매수기간 : 2024년 2월 31일 ~ 2024년 3월 15일 결제일 2024-04-31"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestIsPreferredDetectionAndStrictCalendarDates(t *testing.T) {
 			badFeb31.StartDate.ISO(), badFeb31.EndDate.ISO(), badFeb31.SettleDate.ISO())
 	}
 
-	invertedDates, err := ParseOfferDoc("20240501000006", "20240501", "005930", "테스트", "공개매수신고서", "공개매수기간 : 2024-05-20 - 2024-05-01")
+	invertedDates, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20240501000006", RceptDt: "20240501", StockCode: "005930", CorpName: "테스트", ReportName: "공개매수신고서", PlainText: "공개매수기간 : 2024-05-20 - 2024-05-01"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestParseResultDocNormalMultiColumnAndCancelledWithdrawn(t *testing.T) {
 매수주식수 : 기명식 보통주식 2,310,500주
 (참고: 응모의 취소는 공개매수기간 중 언제든지 취소할 수 있었습니다.)`
 
-	parsedRes, err := p.Parse("20240905000456", "20240905", "005930", "루트로닉테스트", "공개매수결과보고서", resultText)
+	parsedRes, err := p.Parse(event.DisclosureInput{RceptNo: "20240905000456", RceptDt: "20240905", StockCode: "005930", CorpName: "루트로닉테스트", ReportName: "공개매수결과보고서", PlainText: resultText})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestParseResultDocNormalMultiColumnAndCancelledWithdrawn(t *testing.T) {
 매수가격 : 50,000원
 주식의 종류 매수예정수량(주) 응모주식수(주) 매수주식수(주)
 기명식 보통주식 1,000,000 1,250,000 980,000`
-	colDoc, err := ParseResultDoc("20240910000111", "20240910", "005930", "컬럼테스트", "공개매수결과보고서", multiColResult)
+	colDoc, err := ParseResultDoc(event.DisclosureInput{RceptNo: "20240910000111", RceptDt: "20240910", StockCode: "005930", CorpName: "컬럼테스트", ReportName: "공개매수결과보고서", PlainText: multiColResult})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestParseResultDocNormalMultiColumnAndCancelledWithdrawn(t *testing.T) {
 취득주식수 : 0주
 최소매수예정수량 미달로 인하여 본건 공개매수를 철회하며 불성립되었습니다.`
 
-	parsedWithdraw, err := p.Parse("20241007000789", "20241007", "005930", "철회테스트", "[기재정정]공개매수철회신고서", withdrawText)
+	parsedWithdraw, err := p.Parse(event.DisclosureInput{RceptNo: "20241007000789", RceptDt: "20241007", StockCode: "005930", CorpName: "철회테스트", ReportName: "[기재정정]공개매수철회신고서", PlainText: withdrawText})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +296,7 @@ III. 공개매수 조건
 결제일 : 2024년 12월 04일
 응모주식수 전부를 매수합니다.`
 
-	ezDoc, err := ParseOfferDoc("20241111000001", "20241111", "090850", "현대이지웰", "공개매수신고서", hyundaiEzwell)
+	ezDoc, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241111000001", RceptDt: "20241111", StockCode: "090850", CorpName: "현대이지웰", ReportName: "공개매수신고서", PlainText: hyundaiEzwell})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +323,7 @@ III. 공개매수 조건
 결제예정일 : 2024년 07월 24일
 공개매수 응모율에 관계없이 공개매수에 응모한 주식의 전부를 매수할 예정입니다.`
 
-	ssDoc, err := ParseOfferDoc("20240621000001", "20240621", "005390", "신성통상", "공개매수신고서", shinsungTongsang)
+	ssDoc, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20240621000001", RceptDt: "20240621", StockCode: "005390", CorpName: "신성통상", ReportName: "공개매수신고서", PlainText: shinsungTongsang})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +349,7 @@ III. 공개매수 조건
 공개매수기간 2024년 11월 05일부터 - 2024년 11월 24일까지(결제일 : 2024년 11월 27일)
 응모한 주식의 전부를 매수합니다.`
 
-	wtDoc, err := ParseOfferDoc("20241105000016", "20241105", "136540", "윈스테크넷", "공개매수신고서", winsTechnet)
+	wtDoc, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241105000016", RceptDt: "20241105", StockCode: "136540", CorpName: "윈스테크넷", ReportName: "공개매수신고서", PlainText: winsTechnet})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +367,7 @@ III. 공개매수 조건
 나. 공개매수가격 또는 교환비율의 산정근거
 공개매수기간 : 2024년 09월 01일부터 2024년 09월 20일까지`
 
-	swapDoc1, err := ParseOfferDoc("20240901000010", "20240901", "005930", "지주사현물출자", "공개매수신고서", shareSwapWithFractionalCash)
+	swapDoc1, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20240901000010", RceptDt: "20240901", StockCode: "005930", CorpName: "지주사현물출자", ReportName: "공개매수신고서", PlainText: shareSwapWithFractionalCash})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +380,7 @@ III. 공개매수 조건
 		"공개매수신고서 유상증자 신주 교부 매수가격 18,000원",
 		"공개매수신고서 공개매수조건 : 현물출자 매수가격 18,000원",
 	} {
-		sd, sErr := ParseOfferDoc("20241001000001", "20241001", "005930", "교환테스트", "공개매수신고서", swapSample)
+		sd, sErr := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241001000001", RceptDt: "20241001", StockCode: "005930", CorpName: "교환테스트", ReportName: "공개매수신고서", PlainText: swapSample})
 		if sErr != nil {
 			t.Fatal(sErr)
 		}
@@ -411,7 +411,7 @@ I. 공개매수할 증권에 관한 사항
 결제일 : 2024-10-16
 응모주식수 전부를 매수합니다.`
 
-	parsed, err := p.Parse("20241004000099", "20241004", "010130", "고려아연정정", "공개매수정정신고서", fullAmended)
+	parsed, err := p.Parse(event.DisclosureInput{RceptNo: "20241004000099", RceptDt: "20241004", StockCode: "010130", CorpName: "고려아연정정", ReportName: "공개매수정정신고서", PlainText: fullAmended})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +443,7 @@ I. 공개매수할 증권에 관한 사항
 공개매수기간 | 2024-09-13 ~ 2024-10-04 | 2024-09-13 ~ 2024-10-14
 결제일 | 2024-10-08 | 2024-10-16`
 
-	sDoc, err := ParseOfferDoc("20241004000100", "20241004", "010130", "단독정정표", "공개매수정정신고서", standaloneTable)
+	sDoc, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241004000100", RceptDt: "20241004", StockCode: "010130", CorpName: "단독정정표", ReportName: "공개매수정정신고서", PlainText: standaloneTable})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,7 +463,7 @@ I. 공개매수할 증권에 관한 사항
 공개매수기간 2024-09-13 ~ 2024-10-04 2024-09-13 ~ 2024-10-14
 결제일 2024-10-08 2024-10-16`
 
-	spDoc, err := ParseOfferDoc("20241004000101", "20241004", "010130", "공백정정표", "공개매수정정신고서", spaceStandalone)
+	spDoc, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241004000101", RceptDt: "20241004", StockCode: "010130", CorpName: "공백정정표", ReportName: "공개매수정정신고서", PlainText: spaceStandalone})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +484,7 @@ I. 공개매수할 증권에 관한 사항
 매수예정수량 : 3,623,075주
 공개매수기간 : 2024-09-13 ~ 2024-10-14`
 
-	omDoc, err := ParseOfferDoc("20241004000102", "20241004", "010130", "본문누락폴백", "[기재정정]공개매수신고서", bodyOmittedSettle)
+	omDoc, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241004000102", RceptDt: "20241004", StockCode: "010130", CorpName: "본문누락폴백", ReportName: "[기재정정]공개매수신고서", PlainText: bodyOmittedSettle})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -503,7 +503,7 @@ I. 공개매수할 증권에 관한 사항
 응모주식수 : 2,310,500주
 매수주식수 : 2,310,500주`
 
-	arDoc, err := ParseResultDoc("20241018000010", "20241018", "005930", "결과정정", "[기재정정]공개매수결과보고서", amendedResult)
+	arDoc, err := ParseResultDoc(event.DisclosureInput{RceptNo: "20241018000010", RceptDt: "20241018", StockCode: "005930", CorpName: "결과정정", ReportName: "[기재정정]공개매수결과보고서", PlainText: amendedResult})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -547,7 +547,7 @@ func TestKoreaZincHybridConditionTwoClauseAndSettlementMedium(t *testing.T) {
 공개매수가격 : 1주당 25,000원
 결제수단 : 주식교환 (다만, 1주 미만의 단수주에 대하여는 공개매수 결제일에 전액 현금으로 지급합니다)
 공개매수기간 : 2024-10-01 ~ 2024-10-20`
-	swapDoc, err := ParseOfferDoc("20241001000201", "20241001", "005930", "단수주교환", "공개매수신고서", longFracSwap)
+	swapDoc, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241001000201", RceptDt: "20241001", StockCode: "005930", CorpName: "단수주교환", ReportName: "공개매수신고서", PlainText: longFracSwap})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,7 +559,7 @@ func TestKoreaZincHybridConditionTwoClauseAndSettlementMedium(t *testing.T) {
 공개매수가격 : 1주당 30,000원
 결제수단 : 현금 지급(15,000원) 및 주식교환(공개매수자 기명식 보통주식 0.5주 교부, 다만 1주 미만의 단수주에 대하여는 현금으로 지급합니다)
 공개매수기간 : 2024-10-01 ~ 2024-10-20`
-	mixedDoc, err := ParseOfferDoc("20241001000202", "20241001", "005930", "혼합결제", "공개매수신고서", mixedOffer)
+	mixedDoc, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241001000202", RceptDt: "20241001", StockCode: "005930", CorpName: "혼합결제", ReportName: "공개매수신고서", PlainText: mixedOffer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -572,7 +572,7 @@ func TestKoreaZincHybridConditionTwoClauseAndSettlementMedium(t *testing.T) {
 		"공개매수신고서 결제수단 : 신주발행 매수가격 20,000원",
 		"공개매수신고서 결제수단 : 보통주 교부 매수가격 20,000원",
 	} {
-		ad, aErr := ParseOfferDoc("20241001000203", "20241001", "005930", "앵커교환", "공개매수신고서", anchoredSwap)
+		ad, aErr := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241001000203", RceptDt: "20241001", StockCode: "005930", CorpName: "앵커교환", ReportName: "공개매수신고서", PlainText: anchoredSwap})
 		if aErr != nil {
 			t.Fatal(aErr)
 		}
@@ -587,7 +587,7 @@ func TestMultiColumnOfferParenthesizedPriceUnconsummatedResultAndDualTranchePref
 주식등의 종류 | 매수가격 | 매수예정수량 | 지급방법
 보통주식 | 30,000 원 | 6,000,000주 | 현금 지급
 공개매수기간 : 2024-11-01 ~ 2024-11-20`
-	d1, err := ParseOfferDoc("20241101000001", "20241101", "005930", "파이프표", "공개매수신고서", pipeOffer)
+	d1, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241101000001", RceptDt: "20241101", StockCode: "005930", CorpName: "파이프표", ReportName: "공개매수신고서", PlainText: pipeOffer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -598,7 +598,7 @@ func TestMultiColumnOfferParenthesizedPriceUnconsummatedResultAndDualTranchePref
 	unitInHdrOffer := `공개매수신고서
 주식등의 종류 | 매수가격(원) | 매수예정수량(주)
 보통주식 | 30,000 | 6,000,000`
-	d2, err := ParseOfferDoc("20241101000002", "20241101", "005930", "단위헤더표", "공개매수신고서", unitInHdrOffer)
+	d2, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241101000002", RceptDt: "20241101", StockCode: "005930", CorpName: "단위헤더표", ReportName: "공개매수신고서", PlainText: unitInHdrOffer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -609,7 +609,7 @@ func TestMultiColumnOfferParenthesizedPriceUnconsummatedResultAndDualTranchePref
 	wsOffer := `공개매수신고서
 주식등의 종류 매수가격(원) 매수예정수량(주) 지급방법
 기명식 보통주식 30,000 6,000,000 현금 지급`
-	d2ws, err := ParseOfferDoc("20241101000003", "20241101", "005930", "공백헤더표", "공개매수신고서", wsOffer)
+	d2ws, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241101000003", RceptDt: "20241101", StockCode: "005930", CorpName: "공백헤더표", ReportName: "공개매수신고서", PlainText: wsOffer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -620,7 +620,7 @@ func TestMultiColumnOfferParenthesizedPriceUnconsummatedResultAndDualTranchePref
 	parenPrice := `공개매수신고서
 매수가격 : 1주당 금 육십육만(660,000) 원 (직전 영업일 종가 520,000원 대비 26.92% 할증)
 매수예정수량 : 2,000,000주`
-	d3, err := ParseOfferDoc("20241101000004", "20241101", "010130", "괄호가격", "공개매수신고서", parenPrice)
+	d3, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241101000004", RceptDt: "20241101", StockCode: "010130", CorpName: "괄호가격", ReportName: "공개매수신고서", PlainText: parenPrice})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -633,7 +633,7 @@ func TestMultiColumnOfferParenthesizedPriceUnconsummatedResultAndDualTranchePref
 예정주식 수 | 응모주식 수 | 매수주식 수
 1,500,000주 | 420,000주 | -
 응모주식수가 최소매수예정수량에 미달하여 불성립`
-	r1, err := ParseResultDoc("20241125000001", "20241125", "005930", "불성립결과", "공개매수결과보고서", unconsummatedPipe)
+	r1, err := ParseResultDoc(event.DisclosureInput{RceptNo: "20241125000001", RceptDt: "20241125", StockCode: "005930", CorpName: "불성립결과", ReportName: "공개매수결과보고서", PlainText: unconsummatedPipe})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -645,7 +645,7 @@ func TestMultiColumnOfferParenthesizedPriceUnconsummatedResultAndDualTranchePref
 매수가격 : 50,000원
 예정주식 수(주) | 응모주식 수(주) | 매수주식 수(주)
 1,000,000 | 1,250,000 | 980,000`
-	r2, err := ParseResultDoc("20241125000002", "20241125", "005930", "파이프결과", "공개매수결과보고서", pipeResultNormal)
+	r2, err := ParseResultDoc(event.DisclosureInput{RceptNo: "20241125000002", RceptDt: "20241125", StockCode: "005930", CorpName: "파이프결과", ReportName: "공개매수결과보고서", PlainText: pipeResultNormal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -657,14 +657,14 @@ func TestMultiColumnOfferParenthesizedPriceUnconsummatedResultAndDualTranchePref
 주식등의 종류 | 매수가격(원) | 매수예정수량(주) | 지급방법
 우선주식 | 22,000 | 500,000 | 현금 지급
 보통주식 | 30,000 | 5,000,000 | 현금 지급`
-	commonDual, err := ParseOfferDoc("20241101000005", "20241101", "005930", "이중트랜치보통", "공개매수신고서", dualTranche)
+	commonDual, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241101000005", RceptDt: "20241101", StockCode: "005930", CorpName: "이중트랜치보통", ReportName: "공개매수신고서", PlainText: dualTranche})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if commonDual.IsPreferred || commonDual.OfferPrice.Ticks() != 30_000*fixed.Scale || commonDual.TargetShares.WholeInt() != 5_000_000 {
 		t.Fatalf("dual-tranche common 005930 mismatch: %+v", commonDual)
 	}
-	prefDual, err := ParseOfferDoc("20241101000006", "20241101", "005935", "이중트랜치우선", "공개매수신고서", dualTranche)
+	prefDual, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241101000006", RceptDt: "20241101", StockCode: "005935", CorpName: "이중트랜치우선", ReportName: "공개매수신고서", PlainText: dualTranche})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -677,7 +677,7 @@ func TestMultiColumnOfferParenthesizedPriceUnconsummatedResultAndDualTranchePref
 		"공개매수 대상 : 기명식 보통주식 1,000,000주 (우선주 제외) 매수가격 30,000원",
 		"보통주식 1,000,000주\n종류주식 : 매수하지 아니함\n매수가격 30,000원",
 	} {
-		nd, nErr := ParseOfferDoc("20241101000007", "20241101", "005930", "부정우선주", "공개매수신고서", negPrefText)
+		nd, nErr := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241101000007", RceptDt: "20241101", StockCode: "005930", CorpName: "부정우선주", ReportName: "공개매수신고서", PlainText: negPrefText})
 		if nErr != nil {
 			t.Fatal(nErr)
 		}
@@ -690,7 +690,7 @@ func TestMultiColumnOfferParenthesizedPriceUnconsummatedResultAndDualTranchePref
 매수가격 : 1주당 금 육십육만(660,000) 원 (직전 영업일 종가 520,000원 대비 할증)
 비교대상 과거 매수가격 : 520,000원
 매수예정수량 : 2,000,000주`
-	d4, err := ParseOfferDoc("20241101000008", "20241101", "010130", "선행괄호우선", "공개매수신고서", parenFollowedByOtherAnchor)
+	d4, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241101000008", RceptDt: "20241101", StockCode: "010130", CorpName: "선행괄호우선", ReportName: "공개매수신고서", PlainText: parenFollowedByOtherAnchor})
 	if err != nil || d4.OfferPrice.Ticks() != 660_000*fixed.Scale {
 		t.Fatalf("expected first parenthesized 660,000 over later 520,000 anchor, got %+v err=%v", d4, err)
 	}
@@ -698,7 +698,7 @@ func TestMultiColumnOfferParenthesizedPriceUnconsummatedResultAndDualTranchePref
 	rowDashResult := `공개매수결과보고서
 매수가격 | 75,000원 | 매수예정수량 | 1,500,000주
 응모주식수 | 420,000주 | 매수주식수 | -`
-	r3, err := ParseResultDoc("20241125000003", "20241125", "005930", "인라인파이프결과", "공개매수결과보고서", rowDashResult)
+	r3, err := ParseResultDoc(event.DisclosureInput{RceptNo: "20241125000003", RceptDt: "20241125", StockCode: "005930", CorpName: "인라인파이프결과", ReportName: "공개매수결과보고서", PlainText: rowDashResult})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -713,7 +713,7 @@ func TestMultiColumnOfferParenthesizedPriceUnconsummatedResultAndDualTranchePref
 결제일 미정 2024-10-16
 공개매수가격 750,000원
 매수예정수량 3,623,075주`
-	d5, err := ParseOfferDoc("20241004000109", "20241004", "010130", "미정정정", "[기재정정]공개매수신고서", mijeongSpaceAmend)
+	d5, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20241004000109", RceptDt: "20241004", StockCode: "010130", CorpName: "미정정정", ReportName: "[기재정정]공개매수신고서", PlainText: mijeongSpaceAmend})
 	if err != nil || d5.OfferPrice.Ticks() != 750_000*fixed.Scale || d5.SettleDate.ISO() != "2024-10-16" || d5.TargetShares.WholeInt() != 3_623_075 {
 		t.Fatalf("mijeongSpaceAmend mismatch: %+v err=%v", d5, err)
 	}
@@ -730,7 +730,7 @@ func TestASTRAR205TenderSupersedesStrictAnchorsAndInitialRivalExclusion(t *testi
 공개매수기간 : 2024-10-04 ~ 2024-10-23
 결제일 : 2024-10-28
 응모주식수 전부를 매수합니다.`
-	parsedInitial, err := p.Parse("20241004000100", "20241004", "010130", "고려아연", "공개매수신고서", rivalInitial)
+	parsedInitial, err := p.Parse(event.DisclosureInput{RceptNo: "20241004000100", RceptDt: "20241004", StockCode: "010130", CorpName: "고려아연", ReportName: "공개매수신고서", PlainText: rivalInitial})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -744,7 +744,7 @@ func TestASTRAR205TenderSupersedesStrictAnchorsAndInitialRivalExclusion(t *testi
 공개매수가격 : 기명식 보통주식 1주당 830,000원 (현금 지급)
 공개매수예정수량 : 3,024,881주
 공개매수기간 : 2024-09-13 ~ 2024-10-14`
-	parsedAmend, err := p.Parse("20241011000150", "20241011", "010130", "한국기업투자홀딩스", "[기재정정]공개매수신고서", amendWithOwnAndRival)
+	parsedAmend, err := p.Parse(event.DisclosureInput{RceptNo: "20241011000150", RceptDt: "20241011", StockCode: "010130", CorpName: "한국기업투자홀딩스", ReportName: "[기재정정]공개매수신고서", PlainText: amendWithOwnAndRival})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -756,7 +756,7 @@ func TestASTRAR205TenderSupersedesStrictAnchorsAndInitialRivalExclusion(t *testi
 과거 계약번호 20230512000123 참조
 공개매수가격 : 50,000원
 공개매수예정수량 : 1,000,000주`
-	parsedUnanchored, err := p.Parse("20241011000151", "20241011", "010130", "비앵커정정", "[기재정정]공개매수신고서", unanchoredAmend)
+	parsedUnanchored, err := p.Parse(event.DisclosureInput{RceptNo: "20241011000151", RceptDt: "20241011", StockCode: "010130", CorpName: "비앵커정정", ReportName: "[기재정정]공개매수신고서", PlainText: unanchoredAmend})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -774,14 +774,14 @@ func TestClassifyConditionJoinsWrappedClauseLines(t *testing.T) {
 
 func TestParseResultDocBoilerplateWithdrawalFieldDoesNotCancelFilledOffer(t *testing.T) {
 	text := "공개매수예정수량 1,000,000주\n응모주식수 1,000,000주\n실제매수주식수 1,000,000주\n공개매수의 철회 : 해당사항 없음"
-	doc, err := ParseResultDoc("20240601000001", "20240601", "005930", "테스트", "공개매수결과보고서", text)
+	doc, err := ParseResultDoc(event.DisclosureInput{RceptNo: "20240601000001", RceptDt: "20240601", StockCode: "005930", CorpName: "테스트", ReportName: "공개매수결과보고서", PlainText: text})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if doc.BoughtShares.WholeInt() != 1_000_000 || doc.WasCancelled {
 		t.Fatalf("filled offer must not be cancelled: %+v", doc)
 	}
-	doc, err = ParseResultDoc("20240601000002", "20240601", "005930", "테스트", "공개매수결과보고서", "응모주식수 1,000,000주\n실제매수주식수 1,000,000주\n공개매수를 철회합니다.")
+	doc, err = ParseResultDoc(event.DisclosureInput{RceptNo: "20240601000002", RceptDt: "20240601", StockCode: "005930", CorpName: "테스트", ReportName: "공개매수결과보고서", PlainText: "응모주식수 1,000,000주\n실제매수주식수 1,000,000주\n공개매수를 철회합니다."})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -792,15 +792,15 @@ func TestParseResultDocBoilerplateWithdrawalFieldDoesNotCancelFilledOffer(t *tes
 
 func TestWhitespaceOfferTableSkipsParColumn(t *testing.T) {
 	text := "주식의 종류 액면가액 공개매수가격 공개매수예정수량\n보통주식 500 50,000 1,000,000"
-	px, qty, gotPx, gotQty := extractMultiColOfferTable(text, false)
-	if !gotPx || !gotQty || px.Ticks() != 50_000*fixed.Scale || qty.WholeInt() != 1_000_000 {
-		t.Fatalf("got px=%d qty=%d %v %v", px.Ticks(), qty.WholeInt(), gotPx, gotQty)
+	res := extractMultiColOfferTable(text, false)
+	if !res.hasPrice || !res.hasQty || res.price.Ticks() != 50_000*fixed.Scale || res.qty.WholeInt() != 1_000_000 {
+		t.Fatalf("got px=%d qty=%d %v %v", res.price.Ticks(), res.qty.WholeInt(), res.hasPrice, res.hasQty)
 	}
 }
 
 func TestAmendmentTableMultilineCellsFoldAfterValue(t *testing.T) {
 	text := "정정사항\n항목 정정전 정정후\n공개매수가격 50,000원\n60,000원\n공개매수예정수량 1,000,000주\n1,200,000주"
-	doc, err := ParseOfferDoc("20240510000002", "20240510", "005930", "테스트", "[기재정정]공개매수신고서", text)
+	doc, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20240510000002", RceptDt: "20240510", StockCode: "005930", CorpName: "테스트", ReportName: "[기재정정]공개매수신고서", PlainText: text})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -811,7 +811,7 @@ func TestAmendmentTableMultilineCellsFoldAfterValue(t *testing.T) {
 
 func TestAmendmentTableUnprojectedComparisonRowStaysInTable(t *testing.T) {
 	text := "정정사항\n항목 정정전 정정후\n공개매수가격 50,000원 60,000원\n공개매수 조건 최소매수예정수량 미달 시 전부 매수하지 아니함 응모주식수 전부를 매수함"
-	doc, err := ParseOfferDoc("20240510000002", "20240510", "005930", "테스트", "[기재정정]공개매수신고서", text)
+	doc, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20240510000002", RceptDt: "20240510", StockCode: "005930", CorpName: "테스트", ReportName: "[기재정정]공개매수신고서", PlainText: text})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -822,7 +822,7 @@ func TestAmendmentTableUnprojectedComparisonRowStaysInTable(t *testing.T) {
 
 func TestAmendmentPipeTableFollowedByReasonProse(t *testing.T) {
 	text := "항목 | 정정전 | 정정후\n공개매수가격 | 50,000원 | 60,000원\nI. 정정사유\n당초 신고서의 공개매수가격 50,000원은 시장 상황을 반영하여 변경함"
-	doc, err := ParseOfferDoc("20240510000002", "20240510", "005930", "테스트", "[기재정정]공개매수신고서", text)
+	doc, err := ParseOfferDoc(event.DisclosureInput{RceptNo: "20240510000002", RceptDt: "20240510", StockCode: "005930", CorpName: "테스트", ReportName: "[기재정정]공개매수신고서", PlainText: text})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -844,9 +844,9 @@ func TestSettlementMediumIgnoresDocumentDeliveryAndWrappedFractionalCash(t *test
 
 func TestMultiColOfferTableSkipsUnitSubHeaderRow(t *testing.T) {
 	text := "구분 | 액면가액 | 공개매수가격 | 공개매수예정수량\n(단위: 원, 주) | | |\n기명식 | 500 | 50,000 | 1,000,000"
-	px, qty, gotPx, gotQty := extractMultiColOfferTable(text, false)
-	if !gotPx || !gotQty || px.Ticks() != 50_000*fixed.Scale || qty.WholeInt() != 1_000_000 {
-		t.Fatalf("got px=%d qty=%d %v %v", px.Ticks(), qty.WholeInt(), gotPx, gotQty)
+	res := extractMultiColOfferTable(text, false)
+	if !res.hasPrice || !res.hasQty || res.price.Ticks() != 50_000*fixed.Scale || res.qty.WholeInt() != 1_000_000 {
+		t.Fatalf("got px=%d qty=%d %v %v", res.price.Ticks(), res.qty.WholeInt(), res.hasPrice, res.hasQty)
 	}
 }
 

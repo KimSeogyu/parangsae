@@ -49,7 +49,7 @@ func TestClientScrubsKeyAndParsesList(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := New("SECRET_KEY_XYZ", srv.URL)
-	resp, err := c.FetchListPage(context.Background(), "20240101", "20241231", "D004", 1)
+	resp, err := c.FetchListPage(context.Background(), ListPageRequest{BgnDe: "20240101", EndDe: "20241231", DetailTy: "D004", Page: 1})
 	if err != nil {
 		t.Fatalf("FetchListPage error: %v", err)
 	}
@@ -153,7 +153,7 @@ func TestFetchListStatusHandlingAndRangeChunking(t *testing.T) {
 	}))
 	defer errSrv.Close()
 	cErr := New("SECRET_KEY_ABC", errSrv.URL)
-	_, err = cErr.FetchListPage(context.Background(), "20240101", "20240201", "D004", 1)
+	_, err = cErr.FetchListPage(context.Background(), ListPageRequest{BgnDe: "20240101", EndDe: "20240201", DetailTy: "D004", Page: 1})
 	if err == nil || !strings.Contains(err.Error(), "status=010") || strings.Contains(err.Error(), "SECRET_KEY_ABC") {
 		t.Fatalf("unexpected opendart error handling: %v", err)
 	}
@@ -479,13 +479,7 @@ func TestFetchCorpActionsBonusReductionRightsAndRevisionDedup(t *testing.T) {
 	defer srv.Close()
 
 	c := New("ACTION_KEY", srv.URL)
-	evs, err := c.FetchCorpActions(
-		context.Background(),
-		"00126380",
-		"005930",
-		timeline.MakeDate(2024, time.January, 1),
-		timeline.MakeDate(2024, time.December, 31),
-	)
+	evs, err := c.FetchCorpActions(context.Background(), CorpActionsRequest{CorpCode: "00126380", StockCode: "005930", FromDate: timeline.MakeDate(2024, time.January, 1), ToDate: timeline.MakeDate(2024, time.December, 31)})
 	if err != nil {
 		t.Fatalf("FetchCorpActions failed: %v", err)
 	}
@@ -508,13 +502,7 @@ func TestFetchCorpActionsBonusReductionRightsAndRevisionDedup(t *testing.T) {
 	}))
 	defer emptySrv.Close()
 	cEmpty := New("ACTION_KEY", emptySrv.URL)
-	emptyEvs, err := cEmpty.FetchCorpActions(
-		context.Background(),
-		"00126380",
-		"005930",
-		timeline.MakeDate(2024, time.January, 1),
-		timeline.MakeDate(2024, time.December, 31),
-	)
+	emptyEvs, err := cEmpty.FetchCorpActions(context.Background(), CorpActionsRequest{CorpCode: "00126380", StockCode: "005930", FromDate: timeline.MakeDate(2024, time.January, 1), ToDate: timeline.MakeDate(2024, time.December, 31)})
 	if err != nil || len(emptyEvs) != 0 {
 		t.Fatalf("expected status 013 to return 0 events without error, got %+v err=%v", emptyEvs, err)
 	}
@@ -607,7 +595,7 @@ func TestLinkAmendmentChainsAndExtractParentRceptNo(t *testing.T) {
 	idx := pit.NewDisclosureIndex()
 	for _, d := range linked {
 		byRcept[d.Item.RceptNo] = d
-		if d.Supersedes != "" && !(d.Supersedes < d.Item.RceptNo) {
+		if d.Supersedes != "" && d.Supersedes >= d.Item.RceptNo {
 			t.Fatalf("Supersedes ordering violated: %s -> %s", d.Item.RceptNo, d.Supersedes)
 		}
 		if err := idx.Add(pit.DisclosureRecord{
@@ -811,7 +799,10 @@ func TestCorpActionWithdrawalTombstonesPostponedDedupAndStockSplits(t *testing.T
 		"신주권상장예정일 2024년 05월 16일",
 		"※ 상기 일정은 관계기관과의 협의 과정에서 변경되거나 철회될 수 있습니다.",
 	}, "\n")
-	ev, ok := ParseStockSplitDoc("20240315000100", timeline.MakeDate(2024, time.March, 15), "00126380", "005930", "주요사항보고서(주식분할결정)", splitDocText)
+	ev, ok := ParseStockSplitDoc(StockSplitDocRequest{
+		RceptNo: "20240315000100", RceptDate: timeline.MakeDate(2024, time.March, 15),
+		CorpCode: "00126380", StockCode: "005930", ReportNm: "주요사항보고서(주식분할결정)", PlainText: splitDocText,
+	})
 	if !ok {
 		t.Fatalf("expected ParseStockSplitDoc to parse 5:1 stock split")
 	}
@@ -826,12 +817,19 @@ func TestCorpActionWithdrawalTombstonesPostponedDedupAndStockSplits(t *testing.T
 		"매매거래정지기간 : 2024-07-10 ~ 2024-07-24",
 		"신주권효력발생일 : 2024-07-23",
 	}, "\n")
-	mergeEv, ok := ParseStockSplitDoc("20240601000100", timeline.MakeDate(2024, time.June, 1), "00126380", "005930", "주요사항보고서(주식병합결정)", parMergeText)
+	mergeEv, ok := ParseStockSplitDoc(StockSplitDocRequest{
+		RceptNo: "20240601000100", RceptDate: timeline.MakeDate(2024, time.June, 1),
+		CorpCode: "00126380", StockCode: "005930", ReportNm: "주요사항보고서(주식병합결정)", PlainText: parMergeText,
+	})
 	if !ok || mergeEv.Num != 100 || mergeEv.Den != 500 || mergeEv.EffectiveDate.ISO() != "2024-07-10" {
 		t.Fatalf("unexpected parsed par-value consolidation event: ok=%v ev=%+v", ok, mergeEv)
 	}
 
-	if _, ok := ParseStockSplitDoc("20240401000200", timeline.MakeDate(2024, time.April, 1), "00126380", "005930", "[기재정정]주요사항보고서(주식분할결정)", "정정사유: 주주총회 부결에 따른 주식분할결정 철회\n1주당 가액 분할전 5,000 분할후 5,000"); ok {
+	if _, ok := ParseStockSplitDoc(StockSplitDocRequest{
+		RceptNo: "20240401000200", RceptDate: timeline.MakeDate(2024, time.April, 1),
+		CorpCode: "00126380", StockCode: "005930", ReportNm: "[기재정정]주요사항보고서(주식분할결정)",
+		PlainText: "정정사유: 주주총회 부결에 따른 주식분할결정 철회\n1주당 가액 분할전 5,000 분할후 5,000",
+	}); ok {
 		t.Fatalf("expected withdrawn stock split doc to return ok=false")
 	}
 
@@ -881,13 +879,7 @@ func TestCorpActionWithdrawalTombstonesPostponedDedupAndStockSplits(t *testing.T
 	defer srv.Close()
 
 	c := New("CORP_ACTION_FIX_KEY", srv.URL)
-	evs, err := c.FetchCorpActions(
-		context.Background(),
-		"00126380",
-		"005930",
-		timeline.MakeDate(2024, time.January, 1),
-		timeline.MakeDate(2024, time.December, 31),
-	)
+	evs, err := c.FetchCorpActions(context.Background(), CorpActionsRequest{CorpCode: "00126380", StockCode: "005930", FromDate: timeline.MakeDate(2024, time.January, 1), ToDate: timeline.MakeDate(2024, time.December, 31)})
 	if err != nil {
 		t.Fatalf("FetchCorpActions failed: %v", err)
 	}
@@ -914,13 +906,7 @@ func TestCorpActionWithdrawalTombstonesPostponedDedupAndStockSplits(t *testing.T
 	}))
 	defer failListSrv.Close()
 	cFail := New("FAIL_LIST_KEY", failListSrv.URL)
-	if _, err := cFail.FetchCorpActions(
-		context.Background(),
-		"00126380",
-		"005930",
-		timeline.MakeDate(2024, time.January, 1),
-		timeline.MakeDate(2024, time.December, 31),
-	); err == nil {
+	if _, err := cFail.FetchCorpActions(context.Background(), CorpActionsRequest{CorpCode: "00126380", StockCode: "005930", FromDate: timeline.MakeDate(2024, time.January, 1), ToDate: timeline.MakeDate(2024, time.December, 31)}); err == nil {
 		t.Fatalf("expected FetchCorpActions to fail hard when /api/list.json returns HTTP 500")
 	}
 }

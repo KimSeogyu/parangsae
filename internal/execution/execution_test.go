@@ -81,10 +81,11 @@ func exerciseStepOrderOutcomes(t *testing.T, cur OrderState, ev LifecycleEvent) 
 
 	baseQty := q2
 	baseFilled := q0
-	if cur == StatePartiallyFilled {
+	switch cur {
+	case StatePartiallyFilled:
 		baseQty = q3
 		baseFilled = q1
-	} else if cur == StateFilled {
+	case StateFilled:
 		baseFilled = q2
 	}
 
@@ -150,7 +151,7 @@ func exerciseStepOrderOutcomes(t *testing.T, cur OrderState, ev LifecycleEvent) 
 	seen := make(map[string]bool)
 	for _, p := range probes {
 		cp := p.entry
-		next, err := StepOrder(&cp, ev, p.fillTarget, p.auth, p.maxAttempts)
+		next, err := StepOrder(&cp, ev, StepOrderOptions{FillTargetQty: p.fillTarget, NotFoundAuthoritative: p.auth, MaxAttempts: p.maxAttempts})
 		if err != nil {
 			t.Fatalf("expected legal StepOrder(%s, %s) to succeed, got err=%v", cur, ev, err)
 		}
@@ -242,7 +243,7 @@ func TestOrderLifecycle117CellTransitionsJSONParity(t *testing.T) {
 				Acked:         st == StateAcked,
 			}
 			cp := before
-			gotNext, stepErr := StepOrder(&cp, ev, q2, true, 2)
+			gotNext, stepErr := StepOrder(&cp, ev, StepOrderOptions{FillTargetQty: q2, NotFoundAuthoritative: true, MaxAttempts: 2})
 			if !errors.Is(stepErr, ErrInvalidTransition) || gotNext != st || cp != before {
 				t.Fatalf("illegal cell (%s, %s): got (%s, %v) entry=%+v want (%s, ErrInvalidTransition)", st, ev, gotNext, stepErr, cp, st)
 			}
@@ -257,7 +258,7 @@ func TestOrderLifecycle117CellTransitionsJSONParity(t *testing.T) {
 		if ev == EvFill || ev == EvRaceFill || ev == EvQueryFilled || ev == EvQueryCanceled || ev == EvQueryExpired || ev == EvQueryNotFound {
 			overEntry := OrderEntry{State: st, OrderQty: q2, Sent: true}
 			beforeOver := overEntry
-			if _, overErr := StepOrder(&overEntry, ev, qOver, true, 2); !errors.Is(overErr, ErrPayloadInvalid) || overEntry != beforeOver {
+			if _, overErr := StepOrder(&overEntry, ev, StepOrderOptions{FillTargetQty: qOver, NotFoundAuthoritative: true, MaxAttempts: 2}); !errors.Is(overErr, ErrPayloadInvalid) || overEntry != beforeOver {
 				t.Fatalf("expected overfill on (%s, %s) to return ErrPayloadInvalid without mutation, got err=%v entry=%+v", st, ev, overErr, overEntry)
 			}
 		}
@@ -468,7 +469,8 @@ func (p *scriptedPort) CancelOrder(ctx context.Context, req CancelRequest) (Orde
 	}, nil
 }
 
-func (p *scriptedPort) QueryOrder(ctx context.Context, cid, orgNo, ordID string, date timeline.Date) (OrderReport, error) {
+func (p *scriptedPort) QueryOrder(ctx context.Context, req QueryOrderRequest) (OrderReport, error) {
+	cid, orgNo, ordID, date := req.ClientOrderID, req.BrokerOrgNo, req.BrokerOrderID, req.Date
 	p.mu.Lock()
 	p.queryCalls++
 	fn := p.queryFn
@@ -2367,7 +2369,7 @@ func TestComputeFillDeltaRejectsZeroPriceZeroNotional(t *testing.T) {
 		OrderQty:      qty10,
 		State:         StateAcked,
 	}
-	if _, _, _, _, _, err := computeFillDelta(entry, qty3, fixed.Price{}, fixed.Notional{}); !errors.Is(err, ErrPayloadInvalid) {
+	if _, err := computeFillDelta(entry, qty3, fixed.Price{}, fixed.Notional{}); !errors.Is(err, ErrPayloadInvalid) {
 		t.Fatalf("expected ErrPayloadInvalid for zero-price/zero-notional first fill slice, got %v", err)
 	}
 
@@ -2451,7 +2453,7 @@ func TestStopAndAuctionOrderValidationAndWALReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer wal2.Close()
+	defer func() { _ = wal2.Close() }()
 	guard2, err := NewGuardedExecutor(port, LiveSafetyFlags{Mode: ModePaper}, wal2)
 	if err != nil {
 		t.Fatal(err)

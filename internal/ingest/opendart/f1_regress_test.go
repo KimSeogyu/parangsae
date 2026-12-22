@@ -64,7 +64,10 @@ func TestParseStockSplitDocProjectsAmendmentAfterColumn(t *testing.T) {
 		"3. 분할일정",
 		"신주권상장예정일 2024년 05월 10일",
 	}, "\n")
-	ev, ok := ParseStockSplitDoc("20240401000200", timeline.MakeDate(2024, time.April, 1), "00126380", "005930", "[기재정정]주요사항보고서(주식분할결정)", text)
+	ev, ok := ParseStockSplitDoc(StockSplitDocRequest{
+		RceptNo: "20240401000200", RceptDate: timeline.MakeDate(2024, time.April, 1),
+		CorpCode: "00126380", StockCode: "005930", ReportNm: "[기재정정]주요사항보고서(주식분할결정)", PlainText: text,
+	})
 	if !ok || ev.EffectiveDate.ISO() != "2024-06-20" || ev.Num != 50_000_000 || ev.Den != 10_000_000 {
 		t.Fatalf("got ok=%v ev=%+v", ok, ev)
 	}
@@ -145,7 +148,7 @@ func TestFetchCorpActionsRatioRowsWithSingleShareCount(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := New("ACTION_KEY", srv.URL)
-	evs, err := c.FetchCorpActions(context.Background(), "00126380", "005930", timeline.MakeDate(2024, time.January, 1), timeline.MakeDate(2024, time.December, 31))
+	evs, err := c.FetchCorpActions(context.Background(), CorpActionsRequest{CorpCode: "00126380", StockCode: "005930", FromDate: timeline.MakeDate(2024, time.January, 1), ToDate: timeline.MakeDate(2024, time.December, 31)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +193,10 @@ func TestParseStockSplitDocHandlesTETUAndSpaceAmendmentTable(t *testing.T) {
 		`<TR><TE>신주권상장예정일</TE><TE>2024년 05월 10일</TE><TE>2024년 06월 20일</TE></TR></TABLE>` +
 		`<P>1. 주식분할 내용</P><P>2. 발행주식총수 보통주식 (주) 분할전 10,000,000 분할후 50,000,000</P>` +
 		`<P>3. 분할일정 신주권상장예정일 2024년 05월 10일</P>`
-	ev, ok := ParseStockSplitDoc("20240401000200", timeline.MakeDate(2024, time.April, 1), "00126380", "005930", "[기재정정]주요사항보고서(주식분할결정)", NormalizeXMLToText([]byte(xmlRaw)))
+	ev, ok := ParseStockSplitDoc(StockSplitDocRequest{
+		RceptNo: "20240401000200", RceptDate: timeline.MakeDate(2024, time.April, 1),
+		CorpCode: "00126380", StockCode: "005930", ReportNm: "[기재정정]주요사항보고서(주식분할결정)", PlainText: NormalizeXMLToText([]byte(xmlRaw)),
+	})
 	if !ok || ev.EffectiveDate.ISO() != "2024-06-20" {
 		t.Fatalf("TE/TU split amend got ok=%v ev=%+v", ok, ev)
 	}
@@ -202,7 +208,10 @@ func TestParseStockSplitDocHandlesTETUAndSpaceAmendmentTable(t *testing.T) {
 		"2. 발행주식총수 보통주식 (주) 분할전 10,000,000 분할후 50,000,000",
 		"3. 분할일정 신주권상장예정일 2024년 05월 10일",
 	}, "\n")
-	ev2, ok2 := ParseStockSplitDoc("20240401000200", timeline.MakeDate(2024, time.April, 1), "00126380", "005930", "[기재정정]주요사항보고서(주식분할결정)", spaceText)
+	ev2, ok2 := ParseStockSplitDoc(StockSplitDocRequest{
+		RceptNo: "20240401000200", RceptDate: timeline.MakeDate(2024, time.April, 1),
+		CorpCode: "00126380", StockCode: "005930", ReportNm: "[기재정정]주요사항보고서(주식분할결정)", PlainText: spaceText,
+	})
 	if !ok2 || ev2.EffectiveDate.ISO() != "2024-06-20" {
 		t.Fatalf("space-delimited split amend got ok=%v ev=%+v", ok2, ev2)
 	}
@@ -217,7 +226,10 @@ func TestParseStockSplitDocHandlesTETUAndSpaceAmendmentTable(t *testing.T) {
 		"3. 분할일정",
 		"신주권상장예정일 2024년 05월 10일",
 	}, "\n")
-	ev3, ok3 := ParseStockSplitDoc("20240401000200", timeline.MakeDate(2024, time.April, 1), "00126380", "005930", "[기재정정]주요사항보고서(주식분할결정)", spaceLeadText)
+	ev3, ok3 := ParseStockSplitDoc(StockSplitDocRequest{
+		RceptNo: "20240401000200", RceptDate: timeline.MakeDate(2024, time.April, 1),
+		CorpCode: "00126380", StockCode: "005930", ReportNm: "[기재정정]주요사항보고서(주식분할결정)", PlainText: spaceLeadText,
+	})
 	if !ok3 || ev3.EffectiveDate.ISO() != "2024-06-20" || ev3.Num != 50_000_000 || ev3.Den != 10_000_000 {
 		t.Fatalf("space-delimited split amend with leading non-date row got ok=%v ev=%+v", ok3, ev3)
 	}

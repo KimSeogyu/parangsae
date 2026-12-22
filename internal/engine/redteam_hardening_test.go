@@ -61,7 +61,12 @@ func TestHardening_LiveFeedStateGatesFutureFactsAtDecision(t *testing.T) {
 			return nil, nil
 		},
 	}
-	if _, err := feed.InvokeStrategy(strat, ledger.New(initCash, ledger.AccountingFIFO), timeline.NewDecisionTime(av1.Micros()), d1, nil, nil); err != nil {
+	if _, err := feed.InvokeStrategy(InvokeRequest{
+		Strategy: strat,
+		Ledger:   ledger.New(initCash, ledger.AccountingFIFO),
+		Decision: timeline.NewDecisionTime(av1.Micros()),
+		Date:     d1,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if leakedBar || leakedMark || leakedDisc || leakedFund || leakedSer {

@@ -44,190 +44,6 @@ var (
 	reParenBlock       = regexp.MustCompile(`\([^)]*\)`)
 )
 
-func isPreferredKRXCode(stockCode string) bool {
-	s := strings.TrimSpace(stockCode)
-	return len(s) == 6 && s[5] != '0'
-}
-
-func extractDPSForStock(plainText, stockCode string) int64 {
-	loc := reDPSAnchor.FindStringIndex(plainText)
-	if loc == nil {
-		return 0
-	}
-	end := loc[1] + 200
-	if end > len(plainText) {
-		end = len(plainText)
-	}
-	section := plainText[loc[1]:end]
-	if stop := reDPSStop.FindStringIndex(section); stop != nil {
-		section = section[:stop[0]]
-	}
-	wantPref := isPreferredKRXCode(stockCode)
-	commonLoc := reCommonLabel.FindStringIndex(section)
-	prefLoc := rePreferredLabel.FindStringIndex(section)
-
-	if commonLoc == nil && prefLoc == nil {
-		if nl := strings.IndexByte(section, '\n'); nl >= 0 {
-			first := section[:nl]
-			if strings.Trim(first, " \t\r:|：-") != "" {
-				section = first
-			}
-		}
-		if v, ok := event.ParseWonKRW(section, "원"); ok && v >= 0 {
-			return v
-		}
-		return 0
-	}
-
-	if strings.Contains(section, "|") {
-		lines := strings.Split(section, "\n")
-		for idx, line := range lines {
-			if !strings.Contains(line, "|") {
-				continue
-			}
-			trimmed := strings.TrimSpace(line)
-			if len(trimmed) >= 2 && strings.HasPrefix(trimmed, "|") && strings.HasSuffix(trimmed, "|") {
-				trimmed = trimmed[1 : len(trimmed)-1]
-			}
-			cells := strings.Split(trimmed, "|")
-			commonCol, prefCol := -1, -1
-			for ci, c := range cells {
-				if commonCol < 0 && reCommonLabel.MatchString(c) {
-					commonCol = ci
-				}
-				if prefCol < 0 && rePreferredLabel.MatchString(c) {
-					prefCol = ci
-				}
-			}
-			if commonCol >= 0 || prefCol >= 0 {
-				targetCol := commonCol
-				if wantPref {
-					targetCol = prefCol
-				}
-				if targetCol >= 0 {
-					for next := idx + 1; next < len(lines); next++ {
-						if !strings.Contains(lines[next], "|") {
-							break
-						}
-						rt := strings.TrimSpace(lines[next])
-						if len(rt) >= 2 && strings.HasPrefix(rt, "|") && strings.HasSuffix(rt, "|") {
-							rt = rt[1 : len(rt)-1]
-						}
-						rc := strings.Split(rt, "|")
-						if targetCol < len(rc) {
-							if v, ok := event.ParseWonKRW(rc[targetCol], "원"); ok && v >= 0 {
-								return v
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-
-	var targetLoc, otherLoc []int
-	if wantPref {
-		targetLoc = prefLoc
-		otherLoc = commonLoc
-	} else {
-		targetLoc = commonLoc
-		otherLoc = prefLoc
-	}
-	if targetLoc == nil {
-		return 0
-	}
-	sub := section[targetLoc[1]:]
-	if otherLoc != nil && otherLoc[0] > targetLoc[1] {
-		sub = section[targetLoc[1]:otherLoc[0]]
-	}
-	stop := -1
-	for i := 0; i < len(sub); i++ {
-		c := sub[i]
-		if c == '/' || c == '\n' || c == ';' {
-			stop = i
-			break
-		}
-		if c == ',' {
-			prevDigit := i > 0 && sub[i-1] >= '0' && sub[i-1] <= '9'
-			nextDigit := i+1 < len(sub) && sub[i+1] >= '0' && sub[i+1] <= '9'
-			if !(prevDigit && nextDigit) {
-				stop = i
-				break
-			}
-		}
-	}
-	if stop >= 0 {
-		first := sub[:stop]
-		if strings.Trim(first, " \t\r:|：-") != "" {
-			sub = first
-		}
-	}
-	if v, ok := event.ParseWonKRW(sub, "원"); ok && v >= 0 {
-		return v
-	}
-	return 0
-}
-
-func extractAuditOpinion(plainText string) string {
-	tail := event.AnchorTail(plainText, reAuditAnchor, 128)
-	if tail == "" {
-		return ""
-	}
-	cleaned := reParenBlock.ReplaceAllStringFunc(tail, func(block string) string {
-		c := event.StripInlineSpaces(block)
-		for _, neg := range []string{"없음", "없습니다", "없다", "해당없", "해당사항없", "아니", "아님", "않"} {
-			if strings.Contains(c, neg) {
-				return " "
-			}
-		}
-		return block
-	})
-	ct := event.StripInlineSpaces(cleaned)
-	type opHit struct {
-		pos     int
-		opinion string
-	}
-	best := opHit{pos: -1}
-	consider := func(kw, op string) {
-		searchFrom := 0
-		for searchFrom < len(ct) {
-			rel := strings.Index(ct[searchFrom:], kw)
-			if rel < 0 {
-				return
-			}
-			pos := searchFrom + rel
-			searchFrom = pos + len(kw)
-			if kw == "적정" && pos >= len("부") && ct[pos-len("부"):pos] == "부" {
-				continue
-			}
-			after := ct[searchFrom:]
-			afterRunes := []rune(after)
-			if len(afterRunes) > 12 {
-				after = string(afterRunes[:12])
-			}
-			negated := false
-			for _, neg := range []string{"없음", "없습니다", "없다", "해당없", "아니", "아님", "않"} {
-				if strings.Contains(after, neg) {
-					negated = true
-					break
-				}
-			}
-			if negated {
-				continue
-			}
-			if best.pos < 0 || pos < best.pos {
-				best = opHit{pos: pos, opinion: op}
-			}
-			return
-		}
-	}
-	consider("의견거절", "disclaimer")
-	consider("부적정", "adverse")
-	consider("한정", "qualified")
-	consider("적정", "unqualified")
-	return best.opinion
-}
-
 func (Parser) Family() event.Family { return event.FamilyGovernance }
 
 func classifyEventKind(reportName string) (EventKind, bool) {
@@ -251,38 +67,38 @@ func (Parser) Matches(reportName string) bool {
 	return ok
 }
 
-func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText string) (event.ParsedDisclosure, error) {
-	kind, ok := classifyEventKind(reportName)
+func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
+	kind, ok := classifyEventKind(in.ReportName)
 	if !ok {
-		return event.ParsedDisclosure{}, fmt.Errorf("governance: unsupported report_name %q", reportName)
+		return event.ParsedDisclosure{}, fmt.Errorf("governance: unsupported report_name %q", in.ReportName)
 	}
-	dt, err := timeline.ParseDate(rceptDt)
+	dt, err := timeline.ParseDate(in.RceptDt)
 	if err != nil {
 		return event.ParsedDisclosure{}, err
 	}
 	var recDate timeline.Date
-	if tail := event.AnchorTail(plainText, reRecordDateAnchor, 64); tail != "" {
+	if tail := event.AnchorTail(in.PlainText, reRecordDateAnchor, 64); tail != "" {
 		recDate = event.ParseFirstDate(tail)
 	}
-	dps := extractDPSForStock(plainText, stockCode)
-	compact := event.StripInlineSpaces(plainText)
+	dps := extractDPSForStock(in.PlainText, in.StockCode)
+	compact := event.StripInlineSpaces(in.PlainText)
 	hasCum := kind == EventAGM && strings.Contains(compact, "집중투표")
 	hasProp := kind == EventAGM && strings.Contains(compact, "주주제안")
 	opinion := ""
 	if kind == EventAudit {
-		opinion = extractAuditOpinion(plainText)
+		opinion = extractAuditOpinion(in.PlainText)
 	}
-	isAmend := event.IsAmendmentTitle(reportName)
+	isAmend := event.IsAmendmentTitle(in.ReportName)
 	supersedes := ""
 	if isAmend {
-		supersedes = event.ExtractParentRceptNo(plainText, rceptNo)
+		supersedes = event.ExtractParentRceptNo(in.PlainText, in.RceptNo)
 	}
 	doc := Doc{
-		RceptNo:                rceptNo,
+		RceptNo:                in.RceptNo,
 		RceptDate:              dt,
-		StockCode:              stockCode,
-		CorpName:               corpName,
-		ReportName:             reportName,
+		StockCode:              in.StockCode,
+		CorpName:               in.CorpName,
+		ReportName:             in.ReportName,
 		Kind:                   kind,
 		RecordDate:             recDate,
 		DPS:                    dps,
@@ -293,10 +109,10 @@ func (Parser) Parse(rceptNo, rceptDt, stockCode, corpName, reportName, plainText
 	}
 	return event.ParsedDisclosure{
 		Family:      event.FamilyGovernance,
-		RceptNo:     rceptNo,
+		RceptNo:     in.RceptNo,
 		Supersedes:  supersedes,
-		StockCode:   stockCode,
-		ReportName:  reportName,
+		StockCode:   in.StockCode,
+		ReportName:  in.ReportName,
 		EventDate:   dt,
 		AvailableTs: timeline.NewAvailableTs(dt.KSTMarketCloseMicros()),
 		Detail:      doc,
