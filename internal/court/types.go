@@ -58,12 +58,13 @@ type TrialLogAnchor struct {
 }
 
 type Provenance struct {
-	CodeVersion         string              `json:"code_version"`
-	DataSHA256          string              `json:"data_sha256"`
-	StreamSHA256        string              `json:"stream_sha256"`
-	HoldoutStreamSHA256 string              `json:"holdout_stream_sha256,omitempty"`
-	Config              forward.TrialConfig `json:"config"`
-	TrialLog            *TrialLogAnchor     `json:"trial_log,omitempty"`
+	CodeVersion            string              `json:"code_version"`
+	DataSHA256             string              `json:"data_sha256"`
+	StreamSHA256           string              `json:"stream_sha256"`
+	QuarantinedDisclosures int                 `json:"quarantined_disclosures,omitempty"`
+	HoldoutStreamSHA256    string              `json:"holdout_stream_sha256,omitempty"`
+	Config                 forward.TrialConfig `json:"config"`
+	TrialLog               *TrialLogAnchor     `json:"trial_log,omitempty"`
 }
 
 type Verdict struct {

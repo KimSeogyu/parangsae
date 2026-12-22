@@ -108,41 +108,6 @@ func (b *streamFactBuilder) addDisclosure(rec pit.DisclosureRecord, family event
 	return nil
 }
 
-func validateParsedDisclosureDetail(detail any) error {
-	if handled, err := validateTenderOrRightsDetail(detail); handled {
-		return err
-	}
-	switch doc := detail.(type) {
-	case buyback.Doc:
-		if doc.Action == "" {
-			return fmt.Errorf("malformed buyback disclosure %s", doc.RceptNo)
-		}
-		return nil
-	case contract.Doc:
-		if doc.ContractAmountKRW == 0 && !doc.IsTerminated {
-			return fmt.Errorf("malformed contract disclosure %s", doc.RceptNo)
-		}
-		return nil
-	case ownership.Doc:
-		if doc.Kind == "" {
-			return fmt.Errorf("malformed ownership disclosure %s", doc.RceptNo)
-		}
-		return nil
-	case mezzanine.Doc:
-		if doc.Bond == "" || doc.Kind == "" {
-			return fmt.Errorf("malformed mezzanine disclosure %s", doc.RceptNo)
-		}
-		return nil
-	case governance.Doc:
-		if doc.Kind == "" {
-			return fmt.Errorf("malformed governance disclosure %s", doc.RceptNo)
-		}
-		return nil
-	default:
-		return fmt.Errorf("unexpected parsed disclosure detail %T", detail)
-	}
-}
-
 func validateSupersedesRef(rceptNo, supersedes string) error {
 	if supersedes == "" {
 		return nil
@@ -252,7 +217,7 @@ func parseStreamDisclosure(rec StreamRecord, parser event.Parser) (timeline.Fact
 	if err != nil {
 		return timeline.Fact{}, err
 	}
-	if err := validateParsedDisclosureDetail(parsed.Detail); err != nil {
+	if err := rejectMalformedTender(parsed.Detail); err != nil {
 		return timeline.Fact{}, err
 	}
 	effSupersedes := d.Supersedes
@@ -264,7 +229,7 @@ func parseStreamDisclosure(rec StreamRecord, parser event.Parser) (timeline.Fact
 	}
 	discRec := pit.DisclosureRecord{
 		RceptNo: d.RceptNo, Supersedes: effSupersedes, StockCode: rec.Symbol,
-		ReportName: d.ReportName, EventTs: rec.EventTs, AvailableTs: rec.AvailableTs, Payload: parsed.Detail,
+		ReportName: d.ReportName, EventTs: rec.EventTs, AvailableTs: rec.AvailableTs, Payload: parsed.StreamPayload(),
 	}
 	return timeline.Fact{TS: rec.timestamps(), Symbol: rec.Symbol, Kind: timeline.FactDisclosure, Payload: discRec}, nil
 }

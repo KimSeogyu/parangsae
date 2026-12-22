@@ -133,7 +133,7 @@ func buildCourtRequest(cf courtFlags, canonicalLog string, logger *slog.Logger) 
 		logger.Error("hash prereg failed", "err", err)
 		return court.TrialRequest{}, 1
 	}
-	devStream, dataHash, err := LoadStreamJSONL(cf.streamPath)
+	devStream, dataHash, err := loadReportedStream(cf.streamPath, logger)
 	if err != nil {
 		logger.Error("load stream failed", "err", err)
 		return court.TrialRequest{}, 1
@@ -141,7 +141,7 @@ func buildCourtRequest(cf courtFlags, canonicalLog string, logger *slog.Logger) 
 	var hs *timeline.Stream
 	var holdoutHash string
 	if strings.TrimSpace(cf.holdoutPath) != "" {
-		hs, holdoutHash, err = LoadStreamJSONL(cf.holdoutPath)
+		hs, holdoutHash, err = loadReportedStream(cf.holdoutPath, logger)
 		if err != nil {
 			logger.Error("load holdout stream failed", "err", err)
 			return court.TrialRequest{}, 1

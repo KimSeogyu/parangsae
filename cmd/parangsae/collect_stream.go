@@ -151,6 +151,10 @@ func (cs *collectState) writeCollectStream(ctx context.Context) error {
 		cs.logger.Error("write stream jsonl failed", "path", cs.opt.streamOut, "err", err)
 		return collectExitError{code: 1, err: err}
 	}
+	if _, _, err := loadReportedStream(cs.opt.streamOut, cs.logger); err != nil {
+		cs.logger.Error("written stream jsonl does not load", "path", cs.opt.streamOut, "err", err)
+		return collectExitError{code: 1, err: err}
+	}
 	cs.logger.Info("canonical stream jsonl written", "path", cs.opt.streamOut, "records", len(allRecords))
 	return nil
 }

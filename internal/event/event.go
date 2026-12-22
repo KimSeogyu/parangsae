@@ -83,7 +83,7 @@ func ToDisclosureFact(d ParsedDisclosure, seq uint64) timeline.Fact {
 			ReportName:  d.ReportName,
 			EventTs:     evTs,
 			AvailableTs: avTs,
-			Payload:     d.Detail,
+			Payload:     d.StreamPayload(),
 		},
 	}
 }
