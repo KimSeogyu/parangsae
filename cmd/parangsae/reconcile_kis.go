@@ -1,0 +1,156 @@
+package main
+
+import (
+	"fmt"
+
+	"parangsae/internal/broker/kis"
+	"parangsae/internal/fixed"
+	"parangsae/internal/ingest/opendart"
+	"parangsae/internal/instrument"
+	"parangsae/internal/ledger"
+	"parangsae/internal/pit"
+)
+
+type kisReconcileState struct {
+	prevClose           fixed.Price
+	prevDual            kis.DualDailyBar
+	hasPrevDual         bool
+	lastDual            kis.DualDailyBar
+	hasLastDual         bool
+	haltedSincePrevDual bool
+	synthesized         []opendart.CorpActionEvent
+	derived             []ledger.CorpAction
+}
+
+type kisBarStep struct {
+	cur            kis.DualDailyBar
+	day            dayCorpActions
+	isHalted       bool
+	filedOnDate    bool
+	filedSincePrev bool
+}
+
+func (st *kisReconcileState) applyBar(req reconcileRequest, idx *corpActionIndex, db kis.DualDailyBar) (pit.MarketBar, bool, error) {
+	b := db.Bar
+	if b.Date.After(req.toDate) {
+		return pit.MarketBar{}, false, nil
+	}
+	isHalted := b.IsHalted || b.RawOpen.IsZero() || b.Volume.IsZero()
+	if b.Date.Before(req.fromDate) {
+		st.advancePrev(db, isHalted)
+		return pit.MarketBar{}, false, nil
+	}
+	b.Symbol, b.Market, b.IsHalted = req.symbol, req.market, isHalted
+	if !isHalted && !isBarOHLCValid(barToOHLC(b)) {
+		return pit.MarketBar{}, false, fmt.Errorf("reconcile kis %s %s: invalid OHLC bounds", req.symbol, b.Date.ISO())
+	}
+	step := st.newBarStep(idx, kis.DualDailyBar{Bar: b, AdjClose: db.AdjClose}, isHalted)
+	if st.hasLastDual && !isHalted && !hasKISAdjFactor(step.cur) && req.market == instrument.MarketKRXETF {
+		return pit.MarketBar{}, false, fmt.Errorf("%w: %s %s has no KIS adjusted close, so a distribution on that step cannot be ruled out", ErrUnmappedKISAdjFactorJump, req.symbol, b.Date.ISO())
+	}
+	prevClose, err := st.computePrevClose(req, step)
+	if err != nil {
+		return pit.MarketBar{}, false, err
+	}
+	b.PrevClose = prevClose
+	b.VerifiedRaw = b.VerifiedRaw && !isHalted && isBarOnKRXTickGrid(barToOHLC(b), req.market, b.Date)
+	st.advancePrev(kis.DualDailyBar{Bar: b, AdjClose: db.AdjClose}, isHalted)
+	return b, true, nil
+}
+
+func (st *kisReconcileState) newBarStep(idx *corpActionIndex, cur kis.DualDailyBar, isHalted bool) kisBarStep {
+	d := cur.Bar.Date
+	day := idx.byDate[d.Int()]
+	return kisBarStep{
+		cur:            cur,
+		day:            day,
+		isHalted:       isHalted,
+		filedOnDate:    len(day.splits) > 0 || day.rights != nil,
+		filedSincePrev: st.hasPrevDual && hasFiledPriceActionIn(idx.sorted, st.prevDual.Bar.Date, d),
+	}
+}
+
+func (st *kisReconcileState) advancePrev(dual kis.DualDailyBar, isHalted bool) {
+	if hasKISAdjFactor(dual) {
+		st.lastDual, st.hasLastDual = dual, true
+	}
+	if isHalted {
+		st.haltedSincePrevDual = true
+	}
+	if dual.Bar.RawClose.IsZero() {
+		return
+	}
+	st.prevClose = dual.Bar.RawClose
+	if !isHalted {
+		st.prevDual, st.hasPrevDual, st.haltedSincePrevDual = dual, true, false
+	}
+}
+
+func (st *kisReconcileState) computePrevClose(req reconcileRequest, step kisBarStep) (fixed.Price, error) {
+	if det, ok := st.detectSplit(req, step); ok {
+		return det.basePrev, nil
+	}
+	b := step.cur.Bar
+	effPrev := st.prevClose
+	if effPrev.IsZero() {
+		effPrev = b.PrevClose
+	}
+	prevClose := adjustPrevCloseForCorpActions(effPrev, step.day, req.market, b.Date)
+	if req.market == instrument.MarketKRXETF {
+		return prevClose, st.deriveETFDistribution(req, step)
+	}
+	if !st.hasLastDual || !hasKISAdjFactor(step.cur) || step.filedOnDate || classifyKISAdjFactorStep(st.lastDual, step.cur) == kisAdjFactorFlat {
+		return prevClose, nil
+	}
+	return kisFactorBasePrice(st.lastDual, step.cur, req.market)
+}
+
+func (st *kisReconcileState) detectSplit(req reconcileRequest, step kisBarStep) (parSplitDetection, bool) {
+	if !st.hasPrevDual || step.filedSincePrev {
+		return parSplitDetection{}, false
+	}
+	det, ok := detectUnfiledKISParSplit(st.prevDual, step.cur, req.market)
+	if ok {
+		st.synthesized = append(st.synthesized, opendart.CorpActionEvent{
+			StockCode: req.symbol, Kind: opendart.ActionSplit, EffectiveDate: step.cur.Bar.Date, Num: det.num, Den: det.den,
+		})
+	}
+	return det, ok
+}
+
+func (st *kisReconcileState) deriveETFDistribution(req reconcileRequest, step kisBarStep) error {
+	if step.isHalted || step.filedSincePrev || !st.hasPrevDual || !hasKISAdjFactor(step.cur) || !hasKISAdjFactor(st.prevDual) {
+		return nil
+	}
+	cps, isDistribution, err := derivedETFDistribution(st.prevDual, step.cur, st.haltedSincePrevDual)
+	if err != nil {
+		return fmt.Errorf("reconcile kis %s: %w", req.symbol, err)
+	}
+	if isDistribution {
+		st.derived = append(st.derived, ledger.CorpAction{
+			Date: step.cur.Bar.Date, Symbol: req.symbol, Kind: ledger.CorpCashDividend, CashPerShare: cps,
+		})
+	}
+	return nil
+}
+
+func reconcileKISDualBars(req reconcileRequest, idx *corpActionIndex) ([]pit.MarketBar, error) {
+	src, err := dedupAndSortKISDualBars(req.symbol, req.kisDualBars)
+	if err != nil {
+		return nil, err
+	}
+	var st kisReconcileState
+	outBars := make([]pit.MarketBar, 0, len(src))
+	for _, db := range src {
+		b, keep, err := st.applyBar(req, idx, db)
+		if err != nil {
+			return nil, err
+		}
+		if keep {
+			outBars = append(outBars, b)
+		}
+	}
+	idx.addSynthesizedSplits(st.synthesized)
+	idx.derived = st.derived
+	return outBars, nil
+}

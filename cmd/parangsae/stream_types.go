@@ -91,6 +91,7 @@ type StreamCorpAction struct {
 	CashPerShare      fixed.Price `json:"cash_per_share,omitempty"`
 	TaxBps            fixed.Bps   `json:"tax_bps,omitempty"`
 	EntitlementSymbol string      `json:"entitlement_symbol,omitempty"`
+	Provenance        string      `json:"provenance,omitempty"`
 }
 
 type StreamFundamental struct {

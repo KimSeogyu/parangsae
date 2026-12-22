@@ -2,9 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"strings"
-	"time"
 
 	"parangsae/internal/broker/kis"
 	"parangsae/internal/instrument"
@@ -54,33 +51,6 @@ func hasAnyBarAfterDate(kisBars []kis.DualDailyBar, krxBars, fcBars []pit.Market
 	return false
 }
 
-func isFilingCoveredByVerifiedBars(bars []pit.MarketBar, delistAvailUs timeline.UtcMicros, filingDate timeline.Date, filingAvail timeline.AvailableTs) bool {
-	hasAnyVerified := false
-	for _, b := range bars {
-		if b.VerifiedRaw && !b.IsDelisted && !b.IsHalted {
-			hasAnyVerified = true
-			break
-		}
-	}
-	if !hasAnyVerified {
-		return false
-	}
-	availUs := filingAvail.Micros()
-	if availUs <= 0 {
-		availUs = filingDate.KSTMarketOpenMicros() + eod1800OffsetMicros
-	}
-	needNextDay := availUs >= filingDate.KSTMarketCloseMicros()
-	for _, b := range bars {
-		if !b.VerifiedRaw || b.IsDelisted || b.IsHalted {
-			continue
-		}
-		if b.Date.KSTMarketCloseMicros() > availUs && (!needNextDay || b.Date.After(filingDate)) {
-			return true
-		}
-	}
-	return delistAvailUs > availUs
-}
-
 func (cs *collectState) resolveSymbolDelistInfo(ctx context.Context, sym string, windowFinal timeline.Date, windowNearLive bool) DelistInfo {
 	kisBars, krxBars, fcBars := cs.kisBarsBySym[sym], cs.krxRawBarsBySym[sym], cs.fchartBarsBySym[sym]
 	tLast := lastActiveSymbolDate(kisBars, krxBars, fcBars)
@@ -117,34 +87,7 @@ func (cs *collectState) checkKISDelisted(ctx context.Context, sym string) bool {
 	return hasMeta && meta.IsDelisted
 }
 
-func (cs *collectState) enforceSurvivorshipGate(reconciled map[string][]pit.MarketBar, delistAvail map[string]timeline.UtcMicros) error {
-	if cs.opt.allowMissingDelisted {
-		return nil
-	}
-	var missing []string
-	for _, ld := range cs.linkedDocs {
-		if _, ok := matchEventDisclosureFamily(ld.Item.ReportNm); !ok {
-			continue
-		}
-		sym := ld.Item.StockCode
-		fdt, err := parseFilingDate(ld.Item)
-		if err != nil {
-			return collectExitError{code: 1, err: err}
-		}
-		if !isFilingCoveredByVerifiedBars(reconciled[sym], delistAvail[sym], fdt, ld.AvailableTs) {
-			missing = append(missing, fmt.Sprintf("%s(corp_code=%s,corp_name=%s,rcept_no=%s,rcept_dt=%s)",
-				sym, cs.corpCodeBySym[sym], cs.corpNameBySym[sym], ld.Item.RceptNo, fdt.Compact()))
-		}
-	}
-	if len(missing) > 0 {
-		err := fmt.Errorf("%w: %s", ErrSurvivorshipGap, strings.Join(missing, ", "))
-		cs.logger.Error("survivorship gate blocked stream output", "err", err)
-		return collectExitError{code: 1, err: err}
-	}
-	return nil
-}
-
-func (cs *collectState) appendDisclosureStreamRecords(out []StreamRecord, reconciled map[string][]pit.MarketBar, delistAvail map[string]timeline.UtcMicros) ([]StreamRecord, error) {
+func (cs *collectState) appendDisclosureStreamRecords(out []StreamRecord) ([]StreamRecord, error) {
 	for _, ld := range cs.linkedDocs {
 		fam, ok := matchEventDisclosureFamily(ld.Item.ReportNm)
 		if !ok {
@@ -154,9 +97,6 @@ func (cs *collectState) appendDisclosureStreamRecords(out []StreamRecord, reconc
 		fdt, err := parseFilingDate(ld.Item)
 		if err != nil {
 			return nil, collectExitError{code: 1, err: err}
-		}
-		if cs.opt.allowMissingDelisted && !isFilingCoveredByVerifiedBars(reconciled[sym], delistAvail[sym], fdt, ld.AvailableTs) {
-			continue
 		}
 		mktStr, err := FormatMarket(cs.resolvedMarket[sym])
 		if err != nil {
@@ -176,11 +116,10 @@ func (cs *collectState) appendDisclosureStreamRecords(out []StreamRecord, reconc
 }
 
 func (cs *collectState) writeCollectStream(ctx context.Context) error {
-	windowFinal := instrument.PrevOrSameKRXTradingDay(cs.endDate)
-	todayKST := timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))
+	todayKST := timeline.DateFromKSTMicros(cs.collectStartUs)
 	acc := &streamCollectAcc{
-		windowFinal:    windowFinal,
-		windowNearLive: todayKST.DaysSince(windowFinal) <= 10,
+		windowFinal:    cs.lastFinalSession,
+		windowNearLive: todayKST.DaysSince(instrument.PrevOrSameKRXTradingDay(cs.endDate)) <= 10,
 		reconciled:     make(map[string][]pit.MarketBar, len(cs.targetSyms)),
 		delistAvail:    make(map[string]timeline.UtcMicros, len(cs.targetSyms)),
 	}
@@ -189,10 +128,13 @@ func (cs *collectState) writeCollectStream(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := cs.enforceExplicitUniverse(acc.reconciled); err != nil {
+		return err
+	}
 	if err := cs.enforceSurvivorshipGate(acc.reconciled, acc.delistAvail); err != nil {
 		return err
 	}
-	allRecords, err := cs.appendDisclosureStreamRecords(acc.records, acc.reconciled, acc.delistAvail)
+	allRecords, err := cs.appendDisclosureStreamRecords(acc.records)
 	if err != nil {
 		return err
 	}
