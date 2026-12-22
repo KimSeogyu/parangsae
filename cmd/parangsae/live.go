@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"parangsae/internal/broker/kis"
+	"parangsae/internal/court"
 	"parangsae/internal/engine"
 	"parangsae/internal/event"
 	"parangsae/internal/execution"
@@ -86,14 +87,9 @@ func validateLiveCLIOptions(opt liveCLIOptions, logger *slog.Logger) (validatedL
 	if !ok {
 		return validatedLiveConfig{}, false
 	}
-	var receiptPtr *execution.VerifiedReceipt
-	if opt.provenReceipt != "" {
-		rec, rErr := execution.VerifyProvenReceiptFile(opt.provenReceipt, strat.name)
-		if rErr != nil {
-			logger.Error("verify --proven-receipt failed", "err", rErr)
-			return validatedLiveConfig{}, false
-		}
-		receiptPtr = &rec
+	receiptPtr, ok := verifyLiveReceipt(opt, strat.name, logger)
+	if !ok {
+		return validatedLiveConfig{}, false
 	}
 	maxOrd, err := fixed.NotionalFromInt(opt.maxOrderKRW)
 	if err != nil {
@@ -114,6 +110,26 @@ func validateLiveCLIOptions(opt liveCLIOptions, logger *slog.Logger) (validatedL
 		return validatedLiveConfig{}, false
 	}
 	return validatedLiveConfig{mode: mode, cashTol: cashTol, flags: flags, strategy: strat}, true
+}
+
+func verifyLiveReceipt(opt liveCLIOptions, stratName string, logger *slog.Logger) (*execution.VerifiedReceipt, bool) {
+	if opt.provenReceipt == "" {
+		if opt.trialLog != "" {
+			logger.Error("--trial-log applies only with --proven-receipt")
+			return nil, false
+		}
+		return nil, true
+	}
+	if strings.TrimSpace(opt.trialLog) == "" {
+		logger.Error("--proven-receipt requires --trial-log naming the canonical trials.jsonl the receipt is anchored to")
+		return nil, false
+	}
+	rec, err := court.VerifyProvenReceipt(opt.provenReceipt, opt.trialLog, stratName)
+	if err != nil {
+		logger.Error("verify --proven-receipt failed", "err", err)
+		return nil, false
+	}
+	return &rec, true
 }
 
 func initLiveClients(opt liveCLIOptions, cfg validatedLiveConfig, logger *slog.Logger) (*kis.Client, *opendart.Client, bool) {

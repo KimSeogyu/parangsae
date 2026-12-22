@@ -35,7 +35,7 @@ func TestWP6LiveGateRejectsReceiptWithoutProvenance(t *testing.T) {
 	if rc := f.court("H_WP6_STRIP", "--holdout-stream="+f.hold, "--unlock-holdout", "--receipt-out="+genuine); rc != 0 {
 		t.Fatalf("expected PROVEN_VALID unlock, got exit %d", rc)
 	}
-	if _, err := execution.VerifyProvenReceiptFile(genuine, "kr_tender_exchange_v1"); err != nil {
+	if _, err := court.VerifyProvenReceipt(genuine, f.canonical, "kr_tender_exchange_v1"); err != nil {
 		t.Fatalf("the live gate must accept the court's own PROVEN_VALID receipt: %v", err)
 	}
 	tampered := map[string]func(m map[string]json.RawMessage){
@@ -56,7 +56,7 @@ func TestWP6LiveGateRejectsReceiptWithoutProvenance(t *testing.T) {
 	}
 	for name, mutate := range tampered {
 		p := wp6RewriteReceipt(t, genuine, filepath.Join(f.dir, name+".json"), mutate)
-		_, err := execution.VerifyProvenReceiptFile(p, "kr_tender_exchange_v1")
+		_, err := court.VerifyProvenReceipt(p, f.canonical, "kr_tender_exchange_v1")
 		if !errors.Is(err, execution.ErrInvalidReceipt) || !strings.Contains(err.Error(), "provenance") {
 			t.Fatalf("%s: the live gate must reject the receipt naming provenance, got %v", name, err)
 		}
@@ -69,8 +69,8 @@ func TestWP6DevPassReceiptFailsBothReceiptVerifiers(t *testing.T) {
 	if rc := f.court("H_WP6_DEV_RECEIPT", "--receipt-out="+dev); rc != 3 {
 		t.Fatalf("expected DEV_PASS (exit 3), got %d", rc)
 	}
-	if _, err := execution.VerifyProvenReceiptFile(dev, "kr_tender_exchange_v1"); !errors.Is(err, execution.ErrInvalidReceipt) {
-		t.Fatalf("execution.VerifyProvenReceiptFile must reject a DEV_PASS receipt, got %v", err)
+	if _, err := execution.VerifyProvenReceiptBytes(wp6FileBytes(t, dev), "kr_tender_exchange_v1"); !errors.Is(err, execution.ErrInvalidReceipt) {
+		t.Fatalf("execution.VerifyProvenReceiptBytes must reject a DEV_PASS receipt, got %v", err)
 	}
 	if _, err := court.VerifyProvenReceipt(dev, f.canonical, "kr_tender_exchange_v1"); !errors.Is(err, execution.ErrInvalidReceipt) {
 		t.Fatalf("court.VerifyProvenReceipt must reject a DEV_PASS receipt, got %v", err)

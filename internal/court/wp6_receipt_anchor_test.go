@@ -121,3 +121,13 @@ func TestWP6VerifyProvenReceiptRequiresProvenanceAndCanonicalLog(t *testing.T) {
 		t.Fatalf("a holdout proof anchored to a non-canonical log must be rejected, got %v", err)
 	}
 }
+
+func TestVerifyProvenReceiptRejectsEmptyOrMissingReceiptFile(t *testing.T) {
+	dir := t.TempDir()
+	_, logPath := wp6ProvenReceipt(t, dir)
+	for _, p := range []string{os.DevNull, filepath.Join(dir, "missing.json")} {
+		if _, err := VerifyProvenReceipt(p, logPath, "multi_trade_event"); !errors.Is(err, execution.ErrInvalidReceipt) {
+			t.Fatalf("receipt file %s must fail with ErrInvalidReceipt, got %v", p, err)
+		}
+	}
+}

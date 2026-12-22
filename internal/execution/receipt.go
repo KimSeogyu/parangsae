@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 )
 
@@ -216,20 +215,4 @@ func buildVerifiedReceipt(strict strictReceiptPayload) (VerifiedReceipt, error) 
 		NetExcessTicks:    strict.NetExcessTicks,
 		Holdout:           holdout,
 	}, nil
-}
-
-func VerifyProvenReceiptFile(path string, expectedStrategyName string) (VerifiedReceipt, error) {
-	if strings.TrimSpace(path) == "" {
-		return VerifiedReceipt{}, fmt.Errorf("%w: empty receipt path", ErrInvalidReceipt)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return VerifiedReceipt{}, fmt.Errorf("%w: %w", ErrInvalidReceipt, err)
-	}
-	defer func() { _ = f.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(f, MaxReceiptBytes+1))
-	if err != nil {
-		return VerifiedReceipt{}, fmt.Errorf("%w: %w", ErrInvalidReceipt, err)
-	}
-	return VerifyProvenReceiptBytes(raw, expectedStrategyName)
 }

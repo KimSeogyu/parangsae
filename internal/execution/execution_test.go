@@ -340,18 +340,8 @@ func TestVerifyProvenReceiptBytesAndLiveSafetyFlags(t *testing.T) {
 		t.Fatalf("unexpected VerifiedReceipt: %+v", rec)
 	}
 
-	dir := t.TempDir()
-	recPath := filepath.Join(dir, "receipt.json")
-	if err := os.WriteFile(recPath, validReceiptJSON(strat), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fileRec, err := VerifyProvenReceiptFile(recPath, strat)
-	if err != nil || !fileRec.IsVerified() || fileRec.SHA256 != rec.SHA256 {
-		t.Fatalf("VerifyProvenReceiptFile failed: rec=%+v err=%v", fileRec, err)
-	}
-
-	if _, err := VerifyProvenReceiptFile("/dev/null", strat); !errors.Is(err, ErrInvalidReceipt) {
-		t.Fatalf("expected /dev/null to fail with ErrInvalidReceipt, got %v", err)
+	if _, err := VerifyProvenReceiptBytes(nil, strat); !errors.Is(err, ErrInvalidReceipt) {
+		t.Fatalf("expected an empty receipt to fail with ErrInvalidReceipt, got %v", err)
 	}
 	if _, err := VerifyProvenReceiptBytes(make([]byte, MaxReceiptBytes+1), strat); !errors.Is(err, ErrInvalidReceipt) {
 		t.Fatalf("expected >1MiB receipt to fail with ErrInvalidReceipt, got %v", err)
