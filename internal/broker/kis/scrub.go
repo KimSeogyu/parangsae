@@ -31,6 +31,10 @@ func isRateLimitBody(body []byte) bool {
 	return extractKISErrorCode(body) == "EGW00201"
 }
 
+func isTokenIssuanceLimitBody(body []byte) bool {
+	return extractKISErrorCode(body) == "EGW00133"
+}
+
 func isExpiredTokenCode(code string) bool {
 	switch strings.TrimSpace(code) {
 	case "EGW00121", "EGW00122", "EGW00123":
