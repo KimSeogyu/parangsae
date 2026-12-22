@@ -25,6 +25,11 @@ func mutateBuybackDoc(d buyback.Doc) buyback.Doc {
 	} else {
 		d.Action = buyback.ActionCancel
 	}
+	d.OtherShares++
+	d.Disposal.Market++
+	d.Disposal.Block++
+	d.Disposal.OffMarket++
+	d.Disposal.Other++
 	d.IsThirdPartyOrEB = !d.IsThirdPartyOrEB
 	return d
 }
@@ -62,6 +67,7 @@ func mutateMezzanineDoc(d mezzanine.Doc) mezzanine.Doc {
 		d.ConversionPrice = 1000
 	}
 	d.IsUpwardRefix = !d.IsUpwardRefix
+	d.FloorPrice++
 	d.NewShares++
 	return d
 }

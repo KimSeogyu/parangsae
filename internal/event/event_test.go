@@ -27,6 +27,28 @@ func TestExtractParentRceptNoAndHelpers(t *testing.T) {
 	}
 }
 
+func TestParseSharesReadsTheUnitNotAWordStartingWithIt(t *testing.T) {
+	cases := []struct {
+		segment string
+		want    int64
+		ok      bool
+	}{
+		{"24.06.24 주요사항보고(자기주식취득결정) 이후", 0, false},
+		{"제2 주주배정", 0, false},
+		{"24 주요사항보고에 따라 1,000주를 취득", 1_000, true},
+		{"1,000주를 취득", 1_000, true},
+		{"100만주", 1_000_000, true},
+		{"829,012", 829_012, true},
+		{"829,012\n주식총수 대비비율", 829_012, true},
+		{"(100)주", -100, true},
+	}
+	for _, tc := range cases {
+		if got, ok := ParseShares(tc.segment, "주"); got != tc.want || ok != tc.ok {
+			t.Fatalf("ParseShares(%q) = %d %v, want %d %v", tc.segment, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
 func TestExtractParentRceptNoRivalCueAcrossFullLineAndTimestampTokens(t *testing.T) {
 	rival := "대항 공개매수자가 별도로 제출한 신고서와 무관하게 아래 사항을 기재함 최초 접수번호 20240913000001"
 	if got := ExtractParentRceptNo(rival, "20241004000100"); got != "" {

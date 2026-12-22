@@ -87,7 +87,7 @@ func classifyReportKind(reportName string) (ReportKind, bool) {
 
 func (Parser) Matches(reportName string) bool {
 	_, ok := classifyReportKind(reportName)
-	return ok
+	return ok && !event.IsAttachmentOnlyAmendment(reportName)
 }
 
 func detectPurpose(plainText string) PurposeTier {

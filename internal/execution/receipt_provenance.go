@@ -36,12 +36,13 @@ type strictReceiptTrialLog struct {
 }
 
 type strictReceiptProvenance struct {
-	CodeVersion         string                 `json:"code_version"`
-	DataSHA256          string                 `json:"data_sha256"`
-	StreamSHA256        string                 `json:"stream_sha256"`
-	HoldoutStreamSHA256 string                 `json:"holdout_stream_sha256"`
-	Config              *strictReceiptConfig   `json:"config"`
-	TrialLog            *strictReceiptTrialLog `json:"trial_log"`
+	CodeVersion            string                 `json:"code_version"`
+	DataSHA256             string                 `json:"data_sha256"`
+	StreamSHA256           string                 `json:"stream_sha256"`
+	QuarantinedDisclosures uint                   `json:"quarantined_disclosures"`
+	HoldoutStreamSHA256    string                 `json:"holdout_stream_sha256"`
+	Config                 *strictReceiptConfig   `json:"config"`
+	TrialLog               *strictReceiptTrialLog `json:"trial_log"`
 }
 
 func checkReceiptProvenance(p *strictReceiptProvenance, cumulativeTrialsM int) error {

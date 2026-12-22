@@ -133,7 +133,7 @@ func buildCourtRequest(cf courtFlags, canonicalLog string, logger *slog.Logger) 
 		logger.Error("hash prereg failed", "err", err)
 		return court.TrialRequest{}, 1
 	}
-	streams, err := loadCourtStreams(cf)
+	streams, err := loadCourtStreams(cf, logger)
 	if err != nil {
 		logger.Error("load stream failed", "err", err)
 		return court.TrialRequest{}, 1

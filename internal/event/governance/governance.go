@@ -64,7 +64,7 @@ func classifyEventKind(reportName string) (EventKind, bool) {
 
 func (Parser) Matches(reportName string) bool {
 	_, ok := classifyEventKind(reportName)
-	return ok
+	return ok && !event.IsAttachmentOnlyAmendment(reportName)
 }
 
 func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {

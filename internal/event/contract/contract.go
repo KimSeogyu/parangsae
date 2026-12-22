@@ -38,6 +38,9 @@ var (
 func (Parser) Family() event.Family { return event.FamilyContract }
 
 func (Parser) Matches(reportName string) bool {
+	if event.IsAttachmentOnlyAmendment(reportName) {
+		return false
+	}
 	c := event.StripInlineSpaces(reportName)
 	return strings.Contains(c, "단일판매") || strings.Contains(c, "공급계약")
 }
@@ -119,6 +122,10 @@ func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
 		IsTerminated:      isTerm,
 		IsAmendment:       isAmend,
 	}
+	unread := ""
+	if amt == 0 && !isTerm {
+		unread = "contract_amount"
+	}
 	return event.ParsedDisclosure{
 		Family:      event.FamilyContract,
 		RceptNo:     in.RceptNo,
@@ -127,6 +134,7 @@ func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
 		ReportName:  in.ReportName,
 		EventDate:   dt,
 		AvailableTs: timeline.NewAvailableTs(dt.KSTMarketCloseMicros()),
+		Unread:      unread,
 		Detail:      doc,
 	}, nil
 }

@@ -22,6 +22,7 @@ var (
 	reYMD                  = regexp.MustCompile(YMDCapturePat)
 	rePlainNum             = regexp.MustCompile(`(\(|△|▲|\-)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*\)?`)
 	rePct                  = regexp.MustCompile(`(\(|△|▲|\-)?\s*([0-9]+(?:\.[0-9]+)?)\s*%\s*\)?`)
+	reShareCount           = regexp.MustCompile(`(\(|△|▲|\-)?\s*([0-9][0-9,]*)[ \t]*(만\s*주|천\s*주|주)([요식주])?`)
 	reDateRange            = regexp.MustCompile(YMDCapturePat + `[^\n0-9]{0,20}(?:~|-|∼|～|부터)[^\n0-9]{0,20}` + YMDCapturePat)
 )
 
@@ -198,9 +199,14 @@ func ParseSignedInt(s string) (int64, bool) {
 }
 
 func ParseShares(segment, headerUnit string) (int64, bool) {
-	re := regexp.MustCompile(`(\(|△|▲|\-)?\s*([0-9][0-9,]*)\s*(만\s*주|천\s*주|주)\s*\)?`)
-	if ms := re.FindStringSubmatch(segment); len(ms) == 4 {
-		return parseScaledDecimalInt64(ms[2], shareUnitMult(ms[3]), ms[1] != "")
+	counts := reShareCount.FindAllStringSubmatch(segment, -1)
+	for _, m := range counts {
+		if m[4] == "" {
+			return parseScaledDecimalInt64(m[2], shareUnitMult(m[3]), m[1] != "")
+		}
+	}
+	if len(counts) > 0 {
+		return 0, false
 	}
 	if mp := rePlainNum.FindStringSubmatch(segment); len(mp) == 3 {
 		return parseScaledDecimalInt64(mp[2], shareUnitMult(headerUnit), mp[1] != "")

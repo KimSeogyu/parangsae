@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"parangsae/internal/timeline"
@@ -17,17 +18,17 @@ type courtStreams struct {
 	holdoutSHA string
 }
 
-func loadCourtStreams(cf courtFlags) (courtStreams, error) {
+func loadCourtStreams(cf courtFlags, logger *slog.Logger) (courtStreams, error) {
 	var s courtStreams
 	var err error
-	s.dev, s.devSHA, err = LoadStreamJSONL(cf.streamPath)
+	s.dev, s.devSHA, err = loadReportedStream(cf.streamPath, logger)
 	if err != nil {
 		return courtStreams{}, fmt.Errorf("load --stream: %w", err)
 	}
 	if strings.TrimSpace(cf.holdoutPath) == "" {
 		return s, nil
 	}
-	s.holdout, s.holdoutSHA, err = LoadStreamJSONL(cf.holdoutPath)
+	s.holdout, s.holdoutSHA, err = loadReportedStream(cf.holdoutPath, logger)
 	if err != nil {
 		return courtStreams{}, fmt.Errorf("load --holdout-stream: %w", err)
 	}

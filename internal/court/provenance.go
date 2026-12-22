@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"parangsae/internal/engine"
+	"parangsae/internal/event"
 	"parangsae/internal/execution"
 	"parangsae/internal/forward"
 	"parangsae/internal/instrument"
@@ -54,10 +55,11 @@ func trialConfigOf(cfg engine.RunConfig, freshStrategy engine.Strategy) forward.
 
 func newProvenance(req TrialRequest, devStream *timeline.Stream, freshStrategy engine.Strategy) Provenance {
 	return Provenance{
-		CodeVersion:  execution.CourtCodeVersion,
-		DataSHA256:   strings.ToLower(strings.TrimSpace(req.DataSHA256)),
-		StreamSHA256: canonicalStreamSHA256(devStream),
-		Config:       trialConfigOf(req.Config, freshStrategy),
+		CodeVersion:            execution.CourtCodeVersion,
+		DataSHA256:             strings.ToLower(strings.TrimSpace(req.DataSHA256)),
+		StreamSHA256:           canonicalStreamSHA256(devStream),
+		QuarantinedDisclosures: len(event.QuarantinedIn(devStream)),
+		Config:                 trialConfigOf(req.Config, freshStrategy),
 	}
 }
 
