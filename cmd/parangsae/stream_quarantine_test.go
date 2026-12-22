@@ -69,7 +69,7 @@ func TestStreamQuarantinesUnreadDisclosuresAndKeepsTheRest(t *testing.T) {
 	want := []event.QuarantinedDisclosure{
 		{Family: event.FamilyMezzanine, RceptNo: "20241216000002", UnreadFields: "conversion_price"},
 		{Family: event.FamilyBuyback, RceptNo: "20241216000004", UnreadFields: "shares,amount"},
-		{Family: event.FamilyRights, RceptNo: "20241216000005", UnreadFields: "method"},
+		{Family: event.FamilyRights, RceptNo: "20241216000005", UnreadFields: "method,new_shares,issue_price"},
 		{Family: event.FamilyContract, RceptNo: "20241216000006", UnreadFields: "contract_amount"},
 	}
 	got := event.QuarantinedIn(stream)
@@ -109,6 +109,42 @@ func TestBlankCommonCellIsQuarantinedInsteadOfBought(t *testing.T) {
 		if buys := wp9FillDates(res, "005930", ledger.SideBuy); len(buys) != 0 {
 			t.Fatalf("%s: a preferred purchase bought the common stock on %v", layout, wp9ISO(buys))
 		}
+	}
+}
+
+func TestStreamQuarantinesUnreadSizesAndPrices(t *testing.T) {
+	const offering = "1. 신주의 종류와 수 | 보통주식 (주) | 30,120,482\n기타주식 (주) | -\n5. 증자방식 | 주주배정후 실권주 일반공모\n6. 신주 발행가액 | 확정발행가 | 보통주식 (원) | -\n기타주식 (원) | -\n예정발행가 | 보통주식 (원) | 6,640 | 확정예정일 | 2025년 02월 21일\n기타주식 (원) | - | 확정예정일 | -\n8. 신주배정기준일 | 2025년 01월 15일\n"
+	d := timeline.MakeDate(2024, time.December, 24)
+	replaced := func(text string, pairs ...string) string { return strings.NewReplacer(pairs...).Replace(text) }
+	cases := []struct {
+		name, reportName, plain, want string
+		fam                           event.Family
+	}{
+		{"offering_complete", "주요사항보고서(유상증자결정)", offering, "", event.FamilyRights},
+		{"offering_values_in_an_attachment", "주요사항보고서(유상증자결정)", replaced(offering, "30,120,482", "별첨 참조", "6,640", "별첨 참조"), "new_shares,issue_price", event.FamilyRights},
+		{"offering_labels_renamed", "주요사항보고서(유상증자결정)", replaced(offering, "신주의 종류와 수", "발행할 신주", "예정발행가", "예상발행가"), "new_shares,issue_price", event.FamilyRights},
+		{"offering_price_undecided", "주요사항보고서(유상증자결정)", replaced(offering, "6,640", "-"), "", event.FamilyRights},
+		{"purchase_shares_in_an_attachment", quarantineAcquireName, replaced(quarantineAcquireText, "100,000", "별첨 참조", "1,500,000,000", "-"), "shares", event.FamilyBuyback},
+		{"purchase_amount_in_an_attachment", quarantineAcquireName, replaced(quarantineAcquireText, "100,000", "-", "1,500,000,000", "별첨 참조"), "amount", event.FamilyBuyback},
+		{"purchase_sized_by_shares_only", quarantineAcquireName, replaced(quarantineAcquireText, "1,500,000,000", "별첨 참조"), "", event.FamilyBuyback},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stream, _, err := DecodeStreamJSONL(strings.NewReader(wp4JoinLines(
+				wp4BarLine(d, "005930", 15_000, 15_000, 15_000, 15_000),
+				wp4DisclosureLine(t, d, "005930", tc.fam, "20241224000481", "", tc.reportName, tc.plain),
+			)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := event.QuarantinedIn(stream)
+			if tc.want == "" && len(got) != 0 {
+				t.Fatalf("quarantined %+v, want a readable filing", got)
+			}
+			if tc.want != "" && (len(got) != 1 || got[0].UnreadFields != tc.want) {
+				t.Fatalf("quarantined %+v, want unread %q", got, tc.want)
+			}
+		})
 	}
 }
 

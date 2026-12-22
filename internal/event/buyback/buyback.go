@@ -111,10 +111,10 @@ func readCancelDate(form string) timeline.Date {
 func unreadTerms(action ActionKind, shares, amount event.FormNumber) string {
 	switch action {
 	case ActionAcquire, ActionDispose, ActionCancel:
-		if shares.Read || amount.Read {
+		if shares.Value > 0 || amount.Value > 0 {
 			return ""
 		}
-		return event.UnreadFields(event.FieldRead{Name: "shares"}, event.FieldRead{Name: "amount"})
+		return event.UnreadFields(event.FieldRead{Name: "shares", Read: shares.Read}, event.FieldRead{Name: "amount", Read: amount.Read})
 	case ActionTrust:
 		return event.UnreadFields(event.FieldRead{Name: "amount", Read: amount.Read})
 	default:

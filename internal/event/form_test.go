@@ -2,6 +2,28 @@ package event
 
 import "testing"
 
+func TestFormStatesNoneOnlyWhenEveryClassRowDoes(t *testing.T) {
+	label := NewFormLabel("신주의 종류와 수")
+	cases := map[string]struct {
+		form string
+		want bool
+	}{
+		"both_dashed":                   {"1. 신주의 종류와 수 | 보통주식 (주) | -\n기타주식 (주) | -\n2. 1주당 액면가액 (원) | 500\n", true},
+		"both_dashed_one_cell_per_line": {"1. 신주의 종류와 수\n보통주식 (주)\n-\n기타주식 (주)\n-\n2. 1주당 액면가액 (원)\n500\n", true},
+		"undecided":                     {"1. 신주의 종류와 수 | 보통주식 (주) | 미정\n", true},
+		"single_row_without_classes":    {"1. 신주의 종류와 수 | -\n2. 1주당 액면가액 (원) | 500\n", true},
+		"other_class_in_an_attachment":  {"1. 신주의 종류와 수 | 보통주식 (주) | -\n기타주식 (주) | 별첨 참조\n", false},
+		"other_class_blank":             {"1. 신주의 종류와 수 | 보통주식 (주) | -\n기타주식 (주)\n2. 1주당 액면가액 (원) | 500\n", false},
+		"common_class_in_an_attachment": {"1. 신주의 종류와 수 | 보통주식 (주) | 별첨 참조\n기타주식 (주) | -\n", false},
+		"label_missing":                 {"2. 1주당 액면가액 (원) | -\n", false},
+	}
+	for name, tc := range cases {
+		if got := label.StatesNone(tc.form); got != tc.want {
+			t.Fatalf("%s: states none = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
 func TestFormShareClassesNeverSwapWhenACellIsBlank(t *testing.T) {
 	read := func(v int64) FormNumber { return FormNumber{Value: v, Read: true} }
 	unread := FormNumber{}

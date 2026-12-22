@@ -137,6 +137,13 @@ func TestRightsReportsUnreadDecisionTerms(t *testing.T) {
 	garbledDate.recordDate = "추후 공시"
 	noDate.recordDate = "-"
 	noMethod.method = "별첨 참조"
+	noShares, noPrice, undecided := complete, complete, complete
+	noShares.common = "별첨 참조"
+	noPrice.planned = "별첨 참조"
+	undecided.common, undecided.planned = "-", "미정"
+	thirdParty := offeringForm{common: "12,371,135", method: "제3자배정증자", confirmed: "별첨 참조"}
+	thirdPartyUndecided := thirdParty
+	thirdPartyUndecided.confirmed = "-"
 	cases := []struct {
 		name string
 		form offeringForm
@@ -146,11 +153,19 @@ func TestRightsReportsUnreadDecisionTerms(t *testing.T) {
 		{"unreadable_record_date", garbledDate, "record_date"},
 		{"record_date_stated_as_none", noDate, ""},
 		{"unreadable_method", noMethod, "method"},
+		{"unreadable_share_count", noShares, "new_shares"},
+		{"unreadable_planned_price", noPrice, "issue_price"},
+		{"size_and_price_stated_as_undecided", undecided, ""},
+		{"unreadable_third_party_price", thirdParty, "issue_price"},
+		{"third_party_price_stated_as_none", thirdPartyUndecided, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if pd, _ := parseOffering(t, "20241224000481", amendedOffering("", tc.form, "")); pd.Unread != tc.want {
-				t.Fatalf("unread = %q, want %q", pd.Unread, tc.want)
+			text := amendedOffering("", tc.form, "")
+			for layout, plain := range map[string]string{"rows": text, "one_cell_per_line": strings.ReplaceAll(text, " | ", "\n")} {
+				if pd, _ := parseOffering(t, "20241224000481", plain); pd.Unread != tc.want {
+					t.Fatalf("%s: unread = %q, want %q", layout, pd.Unread, tc.want)
+				}
 			}
 		})
 	}

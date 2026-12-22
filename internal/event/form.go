@@ -133,12 +133,22 @@ func (l FormLabel) StatesNone(form string) bool {
 	if !ok {
 		return false
 	}
+	statesNone, awaitsClassValue := false, false
 	for _, cell := range leadingFormCells(tail) {
-		if value, _ := stripFormCellLabels(cell.text); value != "" {
-			return reFormNone.MatchString(value)
+		value, labels := stripFormCellLabels(cell.text)
+		awaitsClassValue = awaitsClassValue || len(labels.classes) > 0
+		if value == "" {
+			continue
 		}
+		if statesNone && !awaitsClassValue {
+			return true
+		}
+		if !reFormNone.MatchString(value) {
+			return false
+		}
+		statesNone, awaitsClassValue = true, false
 	}
-	return false
+	return statesNone && !awaitsClassValue
 }
 
 type FieldRead struct {

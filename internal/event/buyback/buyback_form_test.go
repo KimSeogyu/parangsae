@@ -185,6 +185,9 @@ func TestBuybackReportsUnreadTermsInsteadOfZero(t *testing.T) {
 	}{
 		{"주요사항보고서(자기주식취득결정)", buybackCover + "1. 취득예정주식(주) | 보통주식 | 별첨 참조\n2. 취득예정금액(원) | 보통주식 | 별첨 참조\n" + buybackAppendix, "shares,amount"},
 		{"주요사항보고서(자기주식취득결정)", buybackCover + "1. 취득예정주식(주) | 보통주식 | -\n2. 취득예정금액(원) | 보통주식 | -\n" + buybackAppendix, ""},
+		{"주요사항보고서(자기주식취득결정)", buybackCover + "1. 취득예정주식(주) | 보통주식 | 별첨 참조\n2. 취득예정금액(원) | 보통주식 | -\n" + buybackAppendix, "shares"},
+		{"주요사항보고서(자기주식취득결정)", buybackCover + "1. 취득예정주식(주) | 보통주식 | -\n2. 취득예정금액(원) | 보통주식 | 별첨 참조\n" + buybackAppendix, "amount"},
+		{"주요사항보고서(자기주식취득결정)", buybackCover + "1. 취득예정주식(주) | 보통주식 | 100,000\n2. 취득예정금액(원) | 보통주식 | 별첨 참조\n" + buybackAppendix, ""},
 		{"주요사항보고서(자기주식처분결정)", "본문 누락", "shares,amount"},
 		{"주요사항보고서(자기주식취득신탁계약체결결정)", buybackCover + buybackAppendix, "amount"},
 		{"주요사항보고서(자기주식취득신탁계약해지결정)", "신탁계약 기간만료에 의한 해지", ""},
