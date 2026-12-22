@@ -100,22 +100,27 @@ func (r *liveRunner) replayAdapterSessions(rp liveAdapterReplay) ([]execution.Or
 		return nil, err
 	}
 	cashTicks := r.availableCashAfterActiveBuys(led.Cash.Ticks())
+	warmup := &warmupHoldings{led: led, priced: make(map[string]bool)}
 	restored := rp.prev == nil
 	var seq uint64
 	var orders []execution.OrderRequest
 	for _, day := range rp.days {
+		warmup.observe(rp.byDay[day])
 		if !restored && day.After(rp.anchor) {
 			if err := importLiveAdapterPathState(rp.strat, rp.prev.path); err != nil {
 				return nil, err
 			}
 			restored = true
 		}
+		held := led
 		var pending map[string]int
 		if day == rp.session {
 			pending = r.pendingOrdersBySymbol()
+		} else {
+			held = warmup.heldOn(day)
 		}
 		out, err := rp.ad.EvaluateCycle(liveEvalRequest{
-			led: led, availableCashTicks: cashTicks, decision: timeline.NewDecisionTime(day.KSTMarketCloseMicros()),
+			led: held, availableCashTicks: cashTicks, decision: timeline.NewDecisionTime(day.KSTMarketCloseMicros()),
 			date: day, facts: liveAdapterDayFacts(day, rp.byDay[day], &seq), pendingBySym: pending,
 		})
 		if err != nil {
@@ -150,6 +155,9 @@ func (r *liveRunner) warnExpiredAdapterBook(prev *liveAdapterState) {
 }
 
 func (r *liveRunner) decideAdapterSession(ctx context.Context, session timeline.Date) error {
+	if err := requireHoldingsInUniverse(r.led, r.adapter.universe); err != nil {
+		return err
+	}
 	prev := r.state.adapter
 	anchor := instrument.AddKRXTradingDays(session, -1)
 	if prev != nil {
@@ -181,8 +189,8 @@ func (r *liveRunner) decideAdapterSession(ctx context.Context, session timeline.
 		return err
 	}
 	r.warnExpiredAdapterBook(prev)
+	r.warnRestartedTrailingStops(prev, path)
 	r.state.adapter = &liveAdapterState{strategy: strat.Name(), decidedThrough: session, path: path, book: book}
-	r.adapterFetch = nil
 	return nil
 }
 

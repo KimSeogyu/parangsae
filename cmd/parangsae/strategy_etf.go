@@ -76,7 +76,7 @@ func (s *etfCTAStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRe
 		markets:    s.hist.markets,
 		driftBps:   defaultRebalanceDriftB,
 		tif:        execution.TIFMOC,
-	}), nil
+	})
 }
 
 type etfRiskParityStrat struct {
@@ -108,7 +108,7 @@ func (s *etfRiskParityStrat) OnDecision(ctx *engine.CausalContext) ([]execution.
 		markets:    s.hist.markets,
 		driftBps:   s.driftBps,
 		tif:        execution.TIFMOC,
-	}), nil
+	})
 }
 
 type regimeSwitchStrat struct {
@@ -205,7 +205,7 @@ func (s *regimeSwitchStrat) OnDecision(ctx *engine.CausalContext) ([]execution.O
 		markets:    s.hist.markets,
 		driftBps:   s.driftBps,
 		tif:        execution.TIFMOC,
-	}), nil
+	})
 }
 
 type residualMomStrat struct {
@@ -264,5 +264,5 @@ func (s *residualMomStrat) OnDecision(ctx *engine.CausalContext) ([]execution.Or
 		markets:    s.hist.markets,
 		driftBps:   defaultRebalanceDriftB,
 		tif:        execution.TIFDay,
-	}), nil
+	})
 }

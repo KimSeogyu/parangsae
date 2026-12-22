@@ -122,6 +122,17 @@ func (s *liveSession) resolveBeforeBootstrap(ctx context.Context) int {
 	return 0
 }
 
+func (s *liveSession) checkHoldings(led *ledger.Ledger) int {
+	if s.cfg.strategy.adapterFactory == nil {
+		return 0
+	}
+	if err := requireHoldingsInUniverse(led, s.cfg.strategy.universe); err != nil {
+		s.logger.Error("refusing to start a bar strategy over holdings it does not trade", "strategy", s.cfg.strategy.name, "err", err)
+		return 2
+	}
+	return 0
+}
+
 func (s *liveSession) bootstrapLedgerState(ctx context.Context) (loadedLiveLedger, int) {
 	if code := s.resolveBeforeBootstrap(ctx); code != 0 {
 		return loadedLiveLedger{}, code
@@ -130,6 +141,9 @@ func (s *liveSession) bootstrapLedgerState(ctx context.Context) (loadedLiveLedge
 	if err != nil {
 		s.logger.Error("bootstrap ledger from broker failed", "err", err)
 		return loadedLiveLedger{}, 1
+	}
+	if code := s.checkHoldings(led); code != 0 {
+		return loadedLiveLedger{}, code
 	}
 	st := newLiveRuntimeState()
 	st.strategy = s.cfg.strategy.name
@@ -197,7 +211,7 @@ func (s *liveSession) catchUpExistingState(ctx context.Context, runner *liveRunn
 		s.logger.Error("startup working order sync failed", "err", err)
 		return 1
 	}
-	return 0
+	return s.checkHoldings(runner.led)
 }
 
 func (s *liveSession) reconcileStartup(ctx context.Context, runner *liveRunner) int {
