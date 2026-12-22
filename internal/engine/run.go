@@ -41,6 +41,7 @@ type runState struct {
 	stepBars          []pit.MarketBar
 	stepActions       []ledger.CorpAction
 	barsBySym         map[string][]pit.MarketBar
+	offeredBars       map[barIdentity]bool
 	pendingBySym      map[string]int
 	barFilledQtyTicks map[barCapKey]int64
 	preCloseMarks     map[string]fixed.Price
@@ -128,6 +129,7 @@ func newRunState(stream *timeline.Stream, strat Strategy, cfg RunConfig, numTime
 		childrenByRoot:   make(map[string][]string),
 		activeEpisodes:   make(map[string]*symbolEpisode),
 		barsBySym:        make(map[string][]pit.MarketBar),
+		offeredBars:      make(map[barIdentity]bool),
 		pendingBySym:     make(map[string]int),
 		preCloseMarksBuf: make(map[string]fixed.Price),
 		openMarksBuf:     make(map[string]fixed.Price),
