@@ -38,6 +38,9 @@ var (
 func (Parser) Family() event.Family { return event.FamilyContract }
 
 func (Parser) Matches(reportName string) bool {
+	if event.IsAttachmentOnlyAmendment(reportName) {
+		return false
+	}
 	c := event.StripInlineSpaces(reportName)
 	return strings.Contains(c, "단일판매") || strings.Contains(c, "공급계약")
 }

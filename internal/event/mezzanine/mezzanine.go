@@ -181,7 +181,7 @@ func classifyBondAndEvent(reportName string) (BondKind, EventKind, bool) {
 
 func (Parser) Matches(reportName string) bool {
 	_, _, ok := classifyBondAndEvent(reportName)
-	return ok
+	return ok && !event.IsAttachmentOnlyAmendment(reportName)
 }
 
 func parsePositiveAnchorWon(plainText string, re *regexp.Regexp, maxBytes int, unit string) int64 {

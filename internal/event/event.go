@@ -103,6 +103,10 @@ func IsValidRceptNoDigits(cand string) bool {
 	return dt.Year() >= 1990 && dt.Year() <= 2100
 }
 
+func IsAttachmentOnlyAmendment(reportName string) bool {
+	return strings.Contains(reportName, "[첨부정정]")
+}
+
 func IsAmendmentTitle(reportName string) bool {
 	return strings.Contains(reportName, "정정") ||
 		strings.Contains(reportName, "발행조건확정")

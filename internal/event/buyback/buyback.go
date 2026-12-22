@@ -93,7 +93,7 @@ func classifyAction(reportName string) (ActionKind, bool) {
 
 func (Parser) Matches(reportName string) bool {
 	_, ok := classifyAction(reportName)
-	return ok
+	return ok && !event.IsAttachmentOnlyAmendment(reportName)
 }
 
 func extractBuybackAmounts(plainText string) (int64, int64) {
