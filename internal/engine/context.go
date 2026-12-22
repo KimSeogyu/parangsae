@@ -175,6 +175,7 @@ func (c *CausalContext) StepFacts() func(yield func(timeline.Causal[timeline.Fac
 			if !yield(cf) {
 				return
 			}
+			c.checkOpen()
 		}
 	}
 }

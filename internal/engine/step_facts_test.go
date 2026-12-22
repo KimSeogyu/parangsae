@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"iter"
 	"testing"
 	"time"
 
@@ -69,6 +70,31 @@ func TestStepFactsKeptBeyondTheDecisionPanicAsClosed(t *testing.T) {
 	}()
 	for cf := range stashed {
 		t.Fatalf("closed step facts yielded %v", cf.Value().Seq)
+	}
+}
+
+func TestStepFactsIterationStartedInOneDecisionPanicsInTheNext(t *testing.T) {
+	var next func() (timeline.Causal[timeline.Fact], bool)
+	var recovered any
+	strat := &funcStrat{fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+		if next == nil {
+			next, _ = iter.Pull(ctx.StepFacts())
+			if cf, ok := next(); !ok || cf.Value().Seq != 1 {
+				t.Fatalf("the first pull inside the decision must yield seq 1, got ok=%v", ok)
+			}
+			return nil, nil
+		}
+		defer func() { recovered = recover() }()
+		if cf, ok := next(); ok {
+			t.Errorf("an iteration of a closed decision yielded seq %d", cf.Value().Seq)
+		}
+		return nil, nil
+	}}
+	if _, err := Run(stepFactsTestStream(t), strat, stepFactsTestConfig()); err != nil {
+		t.Fatal(err)
+	}
+	if err, ok := recovered.(error); !ok || !errors.Is(err, ErrContextClosed) {
+		t.Fatalf("resuming an iteration after its decision closed must panic with ErrContextClosed, got %v", recovered)
 	}
 }
 
