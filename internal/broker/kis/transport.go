@@ -90,9 +90,9 @@ func (c *Client) doReadOnlyOnce(ctx context.Context, buildReq func(token string)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return httpResult{}, c.scrubErrWithToken(err, tok)
+		return httpResult{}, markTransient(c.scrubErrWithToken(err, tok))
 	}
-	body, readErr := readBounded(resp.Body, MaxResponseBytes)
+	body, readErr := readTransportBody(resp.Body)
 	_ = resp.Body.Close()
 	if readErr != nil {
 		return httpResult{}, readErr

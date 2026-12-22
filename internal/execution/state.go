@@ -13,6 +13,7 @@ const (
 	maxWALLineBytes               = 4 * 1024 * 1024
 	DefaultMaxAttempts            = 2
 	DefaultNotFoundAuthorityBound = 30 * time.Second
+	maxConsecutiveStatusMisses    = 3
 )
 
 type Mode uint8
@@ -271,4 +272,6 @@ var (
 	ErrDailyLossKillSwitch   = errors.New("execution: daily loss kill-switch active")
 	ErrAmbiguousOrder        = errors.New("execution: ambiguous unattributed broker order")
 	ErrOrderNotSent          = errors.New("execution: order request never reached the broker")
+	ErrStatusUnavailable     = errors.New("execution: broker order status temporarily unavailable")
+	ErrStatusUnconfirmed     = errors.New("execution: working order status unconfirmed by the last sync")
 )

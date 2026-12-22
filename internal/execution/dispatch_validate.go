@@ -20,8 +20,8 @@ func (g *GuardedExecutor) validateDispatchLocked(local *ledger.Ledger, req Order
 	if req.ApprovalEpoch != g.haltEpoch {
 		return fixed.Price{}, fmt.Errorf("%w: approval=%d current=%d", ErrStaleApprovalEpoch, req.ApprovalEpoch, g.haltEpoch)
 	}
-	if g.halted && !req.ReduceOnly {
-		return fixed.Price{}, ErrHalted
+	if err := g.entryGateLocked(req); err != nil {
+		return fixed.Price{}, err
 	}
 	if req.ReduceOnly {
 		if err := g.validateReduceOnlyLocked(local, req); err != nil {
@@ -40,6 +40,19 @@ func (g *GuardedExecutor) validateDispatchLocked(local *ledger.Ledger, req Order
 		return fixed.Price{}, fmt.Errorf("%w: notional=%d cap=%d", ErrOrderNotionalCap, notional.Ticks(), g.flags.MaxOrderKRW.Ticks())
 	}
 	return refPrice, nil
+}
+
+func (g *GuardedExecutor) entryGateLocked(req OrderRequest) error {
+	if req.ReduceOnly {
+		return nil
+	}
+	if g.halted {
+		return ErrHalted
+	}
+	if g.statusUnconfirmed {
+		return ErrStatusUnconfirmed
+	}
+	return nil
 }
 
 func (g *GuardedExecutor) validateDispatchBasicsLocked(req OrderRequest) error {
