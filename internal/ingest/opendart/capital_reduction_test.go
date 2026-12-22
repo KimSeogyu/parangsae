@@ -144,6 +144,17 @@ func TestClassifyCapitalReductionMethods(t *testing.T) {
 		{"강제 유상소각", "", reductionUnsupported},
 		{"주식병합", "결손 보전 및 자기주식 소각", reductionUnsupported},
 		{"최대주주 차등감자", "", reductionUnsupported},
+		{"대주주 10주를 1주로, 소액주주 3주를 1주로 병합", "결손금 보전", reductionUnsupported},
+		{"소액주주 3주를 1주로 병합", "결손금 보전", reductionUnsupported},
+		{"일반주주 3주를 1주로 병합", "결손금 보전", reductionUnsupported},
+		{"일부 주식 병합", "결손금 보전", reductionUnsupported},
+		{"보통주 10주를 1주로 병합", "일부 주주 보유분 감자", reductionUnsupported},
+		{"보통주 10주를 1주로 병합", "유상으로 주주에게 대가 지급", reductionUnsupported},
+		{"보통주 10주를 1주로 병합, 유상", "증자 대금 상환", reductionUnsupported},
+		{"보통주 10주를 1주로 무상병합", "유상증자 이후 유상감자", reductionUnsupported},
+		{"보통주 10주를 동일한 액면주식 1주로 무상병합", "결손금 보전 및 향후 유상증자를 위한 재무구조 개선", reductionProportional},
+		{"보통주 10주를 동일한 액면주식 1주로 무상병합", "누적 결손금의 일부 보전", reductionProportional},
+		{"보통주 10주를 동일한 액면주식 1주로 무상병합", "결손금 보전 및 소액주주 보호", reductionProportional},
 	}
 	for _, tc := range cases {
 		if got := classifyCapitalReduction(tc.method, tc.reason); got != tc.want {

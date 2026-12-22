@@ -223,27 +223,33 @@ func parseCrCandidate(req CorpActionsRequest, row crRow) (dartCorpActionCandidat
 	if err != nil {
 		return dartCorpActionCandidate{}, false, err
 	}
-	if skip, err := screenCapitalReduction(rceptNo, row); skip || err != nil {
-		return dartCorpActionCandidate{}, false, err
+	method := classifyCapitalReduction(row.CrMth, row.CrRs)
+	if method == reductionTreasuryCancellation {
+		return dartCorpActionCandidate{}, false, nil
 	}
 	bddd, hasBddd := parseOpenDARTDate(row.Bddd)
 	effDate, okDate := capitalReductionEffectiveDate(row)
-	beforeShares, okBefore := parseOpenDARTInt(row.BfcrTisstkOstk)
-	afterShares, okAfter := parseOpenDARTInt(row.AtcrTisstkOstk)
-	beforePref, okBfPref := parseOpenDARTInt(row.BfcrTisstkEstk)
-	afterPref, okAtPref := parseOpenDARTInt(row.AtcrTisstkEstk)
-	ev := CorpActionEvent{
-		RceptNo: rceptNo, RceptDate: rceptDate, CorpCode: req.CorpCode,
-		StockCode: req.StockCode, Kind: ActionSplit, EffectiveDate: effDate,
+	common := parseShareCountChange(row.BfcrTisstkOstk, row.AtcrTisstkOstk)
+	preferred := parseShareCountChange(row.BfcrTisstkEstk, row.AtcrTisstkEstk)
+	cand := dartCorpActionCandidate{
+		source: sourceCr, bddd: bddd, hasBddd: hasBddd, preShares: common.before,
+		event: CorpActionEvent{
+			RceptNo: rceptNo, RceptDate: rceptDate, CorpCode: req.CorpCode,
+			StockCode: req.StockCode, Kind: ActionSplit, EffectiveDate: effDate,
+		},
 	}
-	if !okDate || !okBefore || !okAfter || beforeShares == afterShares {
-		if okDate && okBefore && okAfter && beforeShares == afterShares && okBfPref && okAtPref && beforePref != afterPref {
-			return dartCorpActionCandidate{}, false, nil
-		}
-		return dartCorpActionCandidate{source: sourceCr, bddd: bddd, hasBddd: hasBddd, preShares: beforeShares, withdrawn: true, event: ev}, true, nil
+	switch {
+	case common.changes() && method == reductionUnsupported:
+		cand.unsupported = unsupportedCapitalReduction(cand.event, row)
+	case common.changes() && okDate:
+		cand.event.Num, cand.event.Den = common.after, common.before
+	case okDate && common.stated && preferred.changes():
+		return dartCorpActionCandidate{}, false, nil
+	default:
+		cand.withdrawn = true
+		cand.blanked = row.blanksEveryShareCount()
 	}
-	ev.Num, ev.Den = afterShares, beforeShares
-	return dartCorpActionCandidate{source: sourceCr, bddd: bddd, hasBddd: hasBddd, preShares: beforeShares, event: ev}, true, nil
+	return cand, true, nil
 }
 
 func (c *Client) fetchCrCandidates(ctx context.Context, req CorpActionsRequest, bgnDe, endDe string) ([]dartCorpActionCandidate, error) {

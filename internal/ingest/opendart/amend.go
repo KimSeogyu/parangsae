@@ -39,6 +39,7 @@ const (
 type indexedDisclosure struct {
 	disc      RawDisclosure
 	rceptDate timeline.Date
+	submitted timeline.Date
 }
 
 func prepareIndexedDisclosures(items []RawDisclosure) ([]indexedDisclosure, error) {
@@ -53,10 +54,14 @@ func prepareIndexedDisclosures(items []RawDisclosure) ([]indexedDisclosure, erro
 		if err != nil {
 			return nil, fmt.Errorf("opendart amend %s: %w", rceptNo, err)
 		}
+		submitted, err := timeline.ParseDate(rceptNo[:8])
+		if err != nil {
+			return nil, fmt.Errorf("opendart amend %s: submission date: %w", rceptNo, err)
+		}
 		if d.Item.RceptDt == "" {
 			d.Item.RceptDt = dt.Compact()
 		}
-		work[i] = indexedDisclosure{disc: d, rceptDate: dt}
+		work[i] = indexedDisclosure{disc: d, rceptDate: dt, submitted: submitted}
 	}
 	sort.Slice(work, func(i, j int) bool {
 		if work[i].rceptDate.Int() != work[j].rceptDate.Int() {
@@ -206,24 +211,22 @@ func linkParentChain(d *RawDisclosure, lc chainLinkContext, cand chainCandidate)
 }
 
 func (lc chainLinkContext) openChain(cand chainCandidate) *amendmentChain {
-	chain := &amendmentChain{origin: cand.filed}
-	if cand.role != roleInitial {
-		chain.origin, _ = declaredOriginalFilingDate(cand.text)
-	}
+	chain := &amendmentChain{original: cand.originalFilingWindow()}
 	lc.chains[lc.gk] = append(lc.chains[lc.gk], chain)
 	return chain
 }
 
-func resolveImplicitSupersede(d *RawDisclosure, dt timeline.Date, lc chainLinkContext) {
+func resolveImplicitSupersede(d *RawDisclosure, w indexedDisclosure, lc chainLinkContext) {
 	claimed, current := filingOffering(lc.gk, d.PlainText)
 	cand := chainCandidate{
-		fam:     lc.fam,
-		role:    lc.role,
-		rceptNo: d.Item.RceptNo,
-		filed:   dt,
-		text:    d.PlainText,
-		claimed: claimed,
-		order:   lc.order,
+		fam:       lc.fam,
+		role:      lc.role,
+		rceptNo:   d.Item.RceptNo,
+		filed:     w.rceptDate,
+		submitted: w.submitted,
+		text:      d.PlainText,
+		claimed:   claimed,
+		order:     lc.order,
 	}
 	chain := linkParentChain(d, lc, cand)
 	if chain == nil {
@@ -266,7 +269,7 @@ func LinkAmendmentChains(items []RawDisclosure) ([]RawDisclosure, error) {
 				return nil, err
 			}
 		} else if role != 0 && lc.gk.corp != "" {
-			resolveImplicitSupersede(&d, w.rceptDate, lc)
+			resolveImplicitSupersede(&d, w, lc)
 		}
 		if d.Supersedes != "" && d.Supersedes >= d.Item.RceptNo {
 			return nil, fmt.Errorf("opendart amend %s: invalid supersedes %s", d.Item.RceptNo, d.Supersedes)

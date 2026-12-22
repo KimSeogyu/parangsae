@@ -86,6 +86,15 @@ func TestExtractSplitShareCountsKeepsBeforeLabelWhenCommonFollowsIt(t *testing.T
 	}
 }
 
+func activeCorpActions(t *testing.T, cands ...dartCorpActionCandidate) []CorpActionEvent {
+	t.Helper()
+	out, err := dedupCorpActionCandidates(cands)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func TestDifferentBoardDateNeverSupersedes(t *testing.T) {
 	prev := dartCorpActionCandidate{
 		source: sourceFric, bddd: timeline.MakeDate(2024, time.January, 10), hasBddd: true,
@@ -100,7 +109,7 @@ func TestDifferentBoardDateNeverSupersedes(t *testing.T) {
 			RceptNo: "20240305000002", RceptDate: timeline.MakeDate(2024, time.March, 5), Kind: ActionSplit,
 		},
 	}
-	out := dedupCorpActionCandidates([]dartCorpActionCandidate{prev, withdrawal})
+	out := activeCorpActions(t, prev, withdrawal)
 	if len(out) != 1 || out[0].RceptNo != "20240110000001" {
 		t.Fatalf("withdrawal with distinct bddd must not cancel completed action: %+v", out)
 	}
@@ -111,7 +120,7 @@ func TestDifferentBoardDateNeverSupersedes(t *testing.T) {
 			Kind: ActionSplit, EffectiveDate: timeline.MakeDate(2024, time.April, 20), Num: 3, Den: 1,
 		},
 	}
-	out = dedupCorpActionCandidates([]dartCorpActionCandidate{prev, other})
+	out = activeCorpActions(t, prev, other)
 	if len(out) != 2 {
 		t.Fatalf("distinct bddd decisions must both survive: %+v", out)
 	}
@@ -123,7 +132,7 @@ func TestDifferentBoardDateNeverSupersedes(t *testing.T) {
 		source: sourcePiic, bddd: timeline.MakeDate(2024, time.April, 1), hasBddd: true, preShares: 10_000_000,
 		event: CorpActionEvent{RceptNo: "20240401000001", RceptDate: timeline.MakeDate(2024, time.April, 1), Kind: ActionRightsIssue, EffectiveDate: timeline.MakeDate(2024, time.July, 1), Num: 3_000_000, Den: 10_000_000},
 	}
-	outRights := dedupCorpActionCandidates([]dartCorpActionCandidate{rightsA, rightsB})
+	outRights := activeCorpActions(t, rightsA, rightsB)
 	if len(outRights) != 2 {
 		t.Fatalf("distinct bddd pre-effective rights issues with different share counts must both survive: %+v", outRights)
 	}
@@ -244,7 +253,7 @@ func TestDistinctBoardDateSameRatioInitialRightsBothSurvive(t *testing.T) {
 		source: sourcePiic, bddd: timeline.MakeDate(2024, time.April, 1), hasBddd: true, preShares: 10_000_000,
 		event: CorpActionEvent{RceptNo: "20240401000001", RceptDate: timeline.MakeDate(2024, time.April, 1), Kind: ActionRightsIssue, EffectiveDate: timeline.MakeDate(2024, time.July, 1), Num: 10_000_000, Den: 10_000_000},
 	}
-	out := dedupCorpActionCandidates([]dartCorpActionCandidate{rightsA, rightsB})
+	out := activeCorpActions(t, rightsA, rightsB)
 	if len(out) != 2 {
 		t.Fatalf("distinct bddd same-ratio initial rights must both survive, got %+v", out)
 	}

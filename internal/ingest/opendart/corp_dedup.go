@@ -16,13 +16,15 @@ const (
 )
 
 type dartCorpActionCandidate struct {
-	source    corpActionSource
-	bddd      timeline.Date
-	hasBddd   bool
-	preShares int64
-	isAmend   bool
-	withdrawn bool
-	event     CorpActionEvent
+	source      corpActionSource
+	bddd        timeline.Date
+	hasBddd     bool
+	preShares   int64
+	isAmend     bool
+	withdrawn   bool
+	blanked     bool
+	unsupported error
+	event       CorpActionEvent
 }
 
 func preSharesCompatible(a, b int64) bool {
@@ -78,13 +80,35 @@ func candidateSupersedesPrev(c, prev dartCorpActionCandidate) bool {
 	return activeSupersedesPrev(c, prev, distinctBddd)
 }
 
-func findSupersededSlot(slots []dartCorpActionCandidate, c dartCorpActionCandidate) int {
-	for i := len(slots) - 1; i >= 0; i-- {
-		if candidateSupersedesPrev(c, slots[i]) {
-			return i
+func settlesUnsupported(c, prev dartCorpActionCandidate) bool {
+	return (c.isAmend || c.blanked) && preSharesCompatible(c.preShares, prev.preShares)
+}
+
+func placeCandidate(slots []dartCorpActionCandidate, c dartCorpActionCandidate) ([]dartCorpActionCandidate, error) {
+	last, matches, unsupported := -1, 0, c.unsupported
+	for i, s := range slots {
+		if !candidateSupersedesPrev(c, s) {
+			continue
+		}
+		last = i
+		matches++
+		if unsupported == nil {
+			unsupported = s.unsupported
 		}
 	}
-	return -1
+	switch {
+	case last < 0:
+		return append(slots, c), nil
+	case unsupported == nil:
+		slots[last] = c
+	case matches > 1:
+		return nil, unsupported
+	case settlesUnsupported(c, slots[last]):
+		slots[last] = c
+	default:
+		return append(slots, c), nil
+	}
+	return slots, nil
 }
 
 func collectActiveEventsByEffectiveDate(slots []dartCorpActionCandidate) []CorpActionEvent {
@@ -118,7 +142,7 @@ func collectActiveEventsByEffectiveDate(slots []dartCorpActionCandidate) []CorpA
 	return out
 }
 
-func dedupCorpActionCandidates(cands []dartCorpActionCandidate) []CorpActionEvent {
+func dedupCorpActionCandidates(cands []dartCorpActionCandidate) ([]CorpActionEvent, error) {
 	work := append([]dartCorpActionCandidate(nil), cands...)
 	sort.SliceStable(work, func(i, j int) bool {
 		if work[i].event.RceptDate.Int() != work[j].event.RceptDate.Int() {
@@ -128,11 +152,16 @@ func dedupCorpActionCandidates(cands []dartCorpActionCandidate) []CorpActionEven
 	})
 	slots := make([]dartCorpActionCandidate, 0, len(work))
 	for _, c := range work {
-		if idx := findSupersededSlot(slots, c); idx >= 0 {
-			slots[idx] = c
-			continue
+		placed, err := placeCandidate(slots, c)
+		if err != nil {
+			return nil, err
 		}
-		slots = append(slots, c)
+		slots = placed
 	}
-	return collectActiveEventsByEffectiveDate(slots)
+	for _, s := range slots {
+		if s.unsupported != nil {
+			return nil, s.unsupported
+		}
+	}
+	return collectActiveEventsByEffectiveDate(slots), nil
 }
