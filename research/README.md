@@ -23,6 +23,19 @@ These documents record the PM1 preregistration, data probes, and Dev diagnostics
 
 - [Quant knowledge hub](knowledge/README.md). Source-by-source notes, event-driven research, access and coverage limits, and handoff questions for the existing developer. This hub is research input only and does not alter frozen experiments or grant trading authorization.
 
+## 2026-12-22 KRX monthly ETF family
+
+Eight rule-based ETF strategies, preregistered as one batch before any run on real data. Each file fixes the universe, rule, costs, windows, risk tier and run order. Three earlier real-data trials (`tender`, `etf_cta`, `etf_risk_parity`) are disclosed in every file.
+
+- [`etf_equal_weight`](prereg/2026-12-22-etf-equal-weight.md): 1/N over the multi-asset ETF set.
+- [`etf_risk_parity_v2`](prereg/2026-12-22-etf-risk-parity-v2.md): inverse volatility over the multi-asset ETF set.
+- [`etf_tsmom_12_1`](prereg/2026-12-22-etf-tsmom-12-1.md): 12-1 time-series momentum over the multi-asset ETF set.
+- [`etf_trend_10m`](prereg/2026-12-22-etf-trend-10m.md): 10-month moving-average timing over the multi-asset ETF set.
+- [`etf_relative_strength`](prereg/2026-12-22-etf-relative-strength.md): top-3 relative strength with an absolute filter over the multi-asset ETF set.
+- [`etf_sector_mom_12_1`](prereg/2026-12-22-etf-sector-mom-12-1.md): top-3 KRX sector momentum with an absolute filter.
+- [`etf_sector_lowvol`](prereg/2026-12-22-etf-sector-lowvol.md): three lowest-volatility KRX sectors.
+- [`etf_sector_reversal_1m`](prereg/2026-12-22-etf-sector-reversal-1m.md): three worst KRX sectors of the last month.
+
 ## 2026-12-19 Multi-Asset Forward Paper & Research Campaign
 
 Frozen research archive for the three parallel unseen forward paper engines (`2026-12-21` onward) and the closed 2-year Holdout verdict (`2025-01-01..2026-12-17`). The forward-ledger, PIT-guard, and backtestkit primitives now live in Rust workspace crates (`crates/forward-ledger`, `crates/pit`, `crates/backtestkit`). Live forward runtime caches and ledgers remain under `/data/` (gitignored).
