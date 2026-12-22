@@ -54,10 +54,11 @@ type Config struct {
 	AccountNo      string
 	ProdCode       string
 	TokenCachePath string
+	provenance     credentialProvenance
 }
 
 func (cfg Config) String() string {
-	return fmt.Sprintf("kis.Config{Mode:%s BaseURL:%s AppKey:[REDACTED] AppSecret:[REDACTED] AccountNo:[REDACTED] ProdCode:[REDACTED]}", cfg.Mode.String(), sanitizeBaseURLForLog(cfg.BaseURL))
+	return fmt.Sprintf("kis.Config{Mode:%s BaseURL:%s AppKey:[REDACTED] AppSecret:[REDACTED] AccountNo:[REDACTED] ProdCode:[REDACTED] Credentials:%s}", cfg.Mode.String(), sanitizeBaseURLForLog(cfg.BaseURL), cfg.provenance.String())
 }
 
 func (cfg Config) GoString() string {
@@ -191,87 +192,6 @@ func defaultBaseURL(mode execution.Mode) string {
 		return BaseURLLive
 	}
 	return BaseURLPaper
-}
-
-func requirementsForMode(mode execution.Mode) ([]secrets.Requirement, []string, []string) {
-	if mode == execution.ModeLive {
-		return []secrets.Requirement{
-				{Label: "app_key", Names: []string{"KIS_LIVE_APP_KEY", "KIS_APP_KEY", "KIS_APPKEY"}},
-				{Label: "app_secret", Names: []string{"KIS_LIVE_APP_SECRET", "KIS_APP_SECRET", "KIS_APPSECRET"}},
-				{Label: "account_no", Names: []string{"KIS_LIVE_ACCOUNT_NO", "KIS_ACCOUNT_NO", "KIS_CANO", "KIS_ACCOUNT"}},
-			},
-			[]string{"KIS_LIVE_PROD_CODE", "KIS_PROD_CODE", "KIS_ACNT_PRDT_CD"},
-			[]string{"KIS_LIVE_BASE_URL", "KIS_BASE_URL"}
-	}
-	return []secrets.Requirement{
-			{Label: "app_key", Names: []string{"KIS_PAPER_APP_KEY", "KIS_VTS_APP_KEY", "KIS_APP_KEY", "KIS_APPKEY"}},
-			{Label: "app_secret", Names: []string{"KIS_PAPER_APP_SECRET", "KIS_VTS_APP_SECRET", "KIS_APP_SECRET", "KIS_APPSECRET"}},
-			{Label: "account_no", Names: []string{"KIS_PAPER_ACCOUNT_NO", "KIS_VTS_ACCOUNT_NO", "KIS_ACCOUNT_NO", "KIS_CANO", "KIS_ACCOUNT"}},
-		},
-		[]string{"KIS_PAPER_PROD_CODE", "KIS_VTS_PROD_CODE", "KIS_PROD_CODE", "KIS_ACNT_PRDT_CD"},
-		[]string{"KIS_PAPER_BASE_URL", "KIS_VTS_BASE_URL", "KIS_BASE_URL"}
-}
-
-func CredentialStatus(store *secrets.Store, mode execution.Mode) []secrets.FieldStatus {
-	reqs, _, _ := requirementsForMode(mode)
-	return store.Inspect(reqs)
-}
-
-func isASCIIDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func splitAccountNo(accountNo, prodCode string) (string, string) {
-	if head, tail, ok := strings.Cut(accountNo, "-"); ok {
-		if prodCode == "" {
-			prodCode = strings.TrimSpace(tail)
-		}
-		return strings.TrimSpace(head), prodCode
-	}
-	if len(accountNo) == 10 && isASCIIDigits(accountNo) {
-		if prodCode == "" {
-			prodCode = accountNo[8:]
-		}
-		return accountNo[:8], prodCode
-	}
-	return accountNo, prodCode
-}
-
-func LoadConfigFromStore(store *secrets.Store, mode execution.Mode) (Config, error) {
-	reqs, prodNames, urlNames := requirementsForMode(mode)
-	resolved, resolveErr := store.Resolve(reqs)
-	baseRes, _ := store.Lookup(urlNames...)
-	prodRes, _ := store.Lookup(prodNames...)
-	cfg := Config{
-		Mode:      mode,
-		BaseURL:   baseRes.Value,
-		AppKey:    resolved["app_key"],
-		AppSecret: resolved["app_secret"],
-		AccountNo: resolved["account_no"],
-		ProdCode:  prodRes.Value,
-	}
-	cfg.AccountNo, cfg.ProdCode = splitAccountNo(cfg.AccountNo, cfg.ProdCode)
-	if cfg.ProdCode == "" {
-		cfg.ProdCode = "01"
-	}
-	if cfg.BaseURL == "" {
-		cfg.BaseURL = defaultBaseURL(mode)
-	}
-	if cfg.AppKey == "" || cfg.AppSecret == "" || cfg.AccountNo == "" {
-		if resolveErr != nil {
-			return Config{}, fmt.Errorf("%w: %w", ErrMissingCreds, resolveErr)
-		}
-		return Config{}, ErrMissingCreds
-	}
-	return cfg, nil
 }
 
 func NewClient(cfg Config) (*Client, error) {
