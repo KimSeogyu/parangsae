@@ -108,12 +108,12 @@ func (st *liveRuntimeState) isPostCancelRivalOffer(sym, rceptNo string) bool {
 	return cancelRc != "" && rceptNo > cancelRc && st.pendingRcept[sym] <= cancelRc
 }
 
-func (st *liveRuntimeState) withdrawalMatchesEntry(sym string, withdrawal liveFiling) bool {
+func (st *liveRuntimeState) withdrawalMatchesEntry(sym string, withdrawal liveFiling, citedRc string) bool {
 	entryRc := st.pendingRcept[sym]
 	if withdrawal.parent != "" && entryRc != "" {
 		return st.lineageRoot(withdrawal.parent) == st.lineageRoot(entryRc)
 	}
-	if entryRc > withdrawal.item.RceptNo {
+	if entryRc != "" && !st.unlinkedWithdrawalMayEnd(entryRc, withdrawal.item, citedRc) {
 		return false
 	}
 	entryAv := st.entryAvail[sym]

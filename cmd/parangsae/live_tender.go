@@ -35,7 +35,7 @@ func (r *liveRunner) handleTenderCancellation(pc *pollCycle, pf parsedFiling, sy
 		r.state.cancelledRcept[sym] = rceptNo
 		pc.stateDirty = true
 	}
-	if !r.state.withdrawalMatchesEntry(sym, pf.filing) {
+	if !r.state.withdrawalMatchesEntry(sym, pf.filing, pf.parsed.Supersedes) {
 		r.state.consumeWithdrawnRival(sym, pf.filing.parent)
 		r.settleWithdrawal(pc, rceptNo)
 		return
