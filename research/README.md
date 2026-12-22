@@ -25,7 +25,7 @@ These documents record the PM1 preregistration, data probes, and Dev diagnostics
 
 ## 2026-12-22 KRX monthly ETF family
 
-Eight rule-based ETF strategies, preregistered as one batch before any run on real data. Each file fixes the universe, rule, costs, windows, risk tier and run order. Three earlier real-data trials (`tender`, `etf_cta`, `etf_risk_parity`) are disclosed in every file.
+Eight rule-based ETF strategies, preregistered as one batch before any run on real data. Each file fixes the universe, rule, costs, windows, risk tier and run order. Three earlier real-data trials (`tender`, `etf_cta`, `etf_risk_parity`) are disclosed in every file. Every strategy is judged at the family count of 11 trials (`family_dsr` in the court's `--dev-report-out` file), so a pass does not depend on the run order.
 
 - [`etf_equal_weight`](prereg/2026-12-22-etf-equal-weight.md): 1/N over the multi-asset ETF set.
 - [`etf_risk_parity_v2`](prereg/2026-12-22-etf-risk-parity-v2.md): inverse volatility over the multi-asset ETF set.
