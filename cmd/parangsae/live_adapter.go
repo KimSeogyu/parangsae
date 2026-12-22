@@ -12,7 +12,23 @@ import (
 	"parangsae/internal/timeline"
 )
 
-func isKISSupportedOrder(req execution.OrderRequest) error {
+type liveOrderParams struct {
+	approvalEpoch uint64
+	latestBar     pit.MarketBar
+	nowUs         timeline.UtcMicros
+	seq           uint64
+}
+
+type liveEvalRequest struct {
+	led                *ledger.Ledger
+	availableCashTicks int64
+	decision           timeline.DecisionTime
+	date               timeline.Date
+	facts              []timeline.Fact
+	pendingBySym       map[string]int
+}
+
+func validateKISOrderCore(req execution.OrderRequest) error {
 	if strings.TrimSpace(req.Symbol) == "" || req.Symbol != strings.TrimSpace(req.Symbol) {
 		return fmt.Errorf("%w: live KIS requires non-empty trimmed symbol", execution.ErrInvalidOrder)
 	}
@@ -22,6 +38,16 @@ func isKISSupportedOrder(req execution.OrderRequest) error {
 	if req.Qty.Ticks() <= 0 {
 		return fmt.Errorf("%w: live KIS rejects non-positive qty %d before PRE_SUBMIT", execution.ErrInvalidOrder, req.Qty.Ticks())
 	}
+	if req.LocateID != "" {
+		return fmt.Errorf("%w: live KIS rejects short locate orders before PRE_SUBMIT", execution.ErrInvalidOrder)
+	}
+	if req.ReduceOnly && req.Side == ledger.SideBuy {
+		return fmt.Errorf("%w: live KIS rejects reduce-only buy order before PRE_SUBMIT", execution.ErrInvalidOrder)
+	}
+	return nil
+}
+
+func validateKISOrderTypeAndTIF(req execution.OrderRequest) error {
 	if req.Type != execution.OrderMarket && req.Type != execution.OrderLimit {
 		return fmt.Errorf("%w: live KIS rejects unsupported order type %d before PRE_SUBMIT", execution.ErrInvalidOrder, req.Type)
 	}
@@ -38,13 +64,22 @@ func isKISSupportedOrder(req execution.OrderRequest) error {
 	if effTIF != execution.TIFDay {
 		return fmt.Errorf("%w: live KIS rejects unsupported tif %d before PRE_SUBMIT", execution.ErrInvalidOrder, effTIF)
 	}
-	if req.LocateID != "" {
-		return fmt.Errorf("%w: live KIS rejects short locate orders before PRE_SUBMIT", execution.ErrInvalidOrder)
-	}
-	if req.ReduceOnly && req.Side == ledger.SideBuy {
-		return fmt.Errorf("%w: live KIS rejects reduce-only buy order before PRE_SUBMIT", execution.ErrInvalidOrder)
-	}
 	return nil
+}
+
+func isKISSupportedOrder(req execution.OrderRequest) error {
+	if err := validateKISOrderCore(req); err != nil {
+		return err
+	}
+	return validateKISOrderTypeAndTIF(req)
+}
+
+func isValidLiveBarOHLC(bar pit.MarketBar) bool {
+	o, h, l, c := bar.RawOpen.Ticks(), bar.RawHigh.Ticks(), bar.RawLow.Ticks(), bar.RawClose.Ticks()
+	if o <= 0 || h <= 0 || l <= 0 || c <= 0 {
+		return false
+	}
+	return l <= o && l <= c && o <= h && c <= h
 }
 
 func isValidLiveReferenceBar(bar pit.MarketBar, symbol string) bool {
@@ -54,57 +89,48 @@ func isValidLiveReferenceBar(bar pit.MarketBar, symbol string) bool {
 	if !bar.VerifiedRaw || bar.IsHalted || bar.IsDelisted || bar.IsVITriggered || bar.Volume.IsZero() {
 		return false
 	}
-	if bar.RawOpen.Ticks() <= 0 || bar.RawHigh.Ticks() <= 0 || bar.RawLow.Ticks() <= 0 || bar.RawClose.Ticks() <= 0 {
-		return false
-	}
-	if bar.RawLow.Ticks() > bar.RawOpen.Ticks() || bar.RawLow.Ticks() > bar.RawClose.Ticks() ||
-		bar.RawOpen.Ticks() > bar.RawHigh.Ticks() || bar.RawClose.Ticks() > bar.RawHigh.Ticks() {
-		return false
-	}
-	return true
+	return isValidLiveBarOHLC(bar)
 }
 
-func livePendingBySymbol(r *liveRunner) map[string]int {
-	out := make(map[string]int)
-	if r == nil {
-		return out
-	}
-	for _, e := range r.uniqueWALOrderEntries() {
-		if e.Symbol != "" && isLiveOrderActiveAtVenue(e) {
-			out[e.Symbol]++
-		}
-	}
-	return out
+func hasAnyBarField(bar pit.MarketBar) bool {
+	return bar.Symbol != "" || !bar.Date.IsZero() || bar.RawClose.Ticks() > 0 ||
+		bar.IsHalted || bar.IsDelisted || bar.IsVITriggered
 }
 
-func prepareLiveOrder(req execution.OrderRequest, approvalEpoch uint64, latestBar pit.MarketBar, nowUs timeline.UtcMicros, seq uint64) (execution.OrderRequest, error) {
+func validateLiveOrderIDs(req execution.OrderRequest) error {
+	if req.IntentID != strings.TrimSpace(req.IntentID) {
+		return fmt.Errorf("%w: live KIS rejects untrimmed intent id %q", execution.ErrInvalidOrder, req.IntentID)
+	}
+	if req.ClientOrderID != strings.TrimSpace(req.ClientOrderID) {
+		return fmt.Errorf("%w: live KIS rejects untrimmed client order id %q", execution.ErrInvalidOrder, req.ClientOrderID)
+	}
+	if req.ExpectedPrice.Ticks() < 0 {
+		return fmt.Errorf("%w: live KIS rejects negative expected price", execution.ErrInvalidOrder)
+	}
+	return nil
+}
+
+func prepareLiveOrder(req execution.OrderRequest, params liveOrderParams) (execution.OrderRequest, error) {
 	if err := isKISSupportedOrder(req); err != nil {
 		return execution.OrderRequest{}, err
 	}
-	hasBar := latestBar.Symbol != "" || !latestBar.Date.IsZero() || latestBar.RawClose.Ticks() > 0 || latestBar.IsHalted || latestBar.IsDelisted || latestBar.IsVITriggered
-	if hasBar && !isValidLiveReferenceBar(latestBar, req.Symbol) {
+	if hasAnyBarField(params.latestBar) && !isValidLiveReferenceBar(params.latestBar, req.Symbol) {
 		return execution.OrderRequest{}, fmt.Errorf("%w: latest bar for %s is halted, delisted, or unverified", execution.ErrInvalidOrder, req.Symbol)
 	}
-	if req.IntentID != strings.TrimSpace(req.IntentID) {
-		return execution.OrderRequest{}, fmt.Errorf("%w: live KIS rejects untrimmed intent id %q", execution.ErrInvalidOrder, req.IntentID)
-	}
-	if req.ClientOrderID != strings.TrimSpace(req.ClientOrderID) {
-		return execution.OrderRequest{}, fmt.Errorf("%w: live KIS rejects untrimmed client order id %q", execution.ErrInvalidOrder, req.ClientOrderID)
-	}
-	if req.ExpectedPrice.Ticks() < 0 {
-		return execution.OrderRequest{}, fmt.Errorf("%w: live KIS rejects negative expected price", execution.ErrInvalidOrder)
+	if err := validateLiveOrderIDs(req); err != nil {
+		return execution.OrderRequest{}, err
 	}
 	if req.TIF == 0 {
 		req.TIF = execution.TIFDay
 	}
-	if req.ExpectedPrice.IsZero() && isValidLiveReferenceBar(latestBar, req.Symbol) {
-		req.ExpectedPrice = latestBar.RawClose
+	if req.ExpectedPrice.IsZero() && isValidLiveReferenceBar(params.latestBar, req.Symbol) {
+		req.ExpectedPrice = params.latestBar.RawClose
 	}
 	if req.ExpectedPrice.IsZero() {
 		return execution.OrderRequest{}, execution.ErrMissingReferencePrice
 	}
-	if req.Market == 0 && latestBar.Market != 0 {
-		req.Market = latestBar.Market
+	if req.Market == 0 && params.latestBar.Market != 0 {
+		req.Market = params.latestBar.Market
 	}
 	if req.IntentID == "" {
 		base := req.ClientOrderID
@@ -113,9 +139,9 @@ func prepareLiveOrder(req execution.OrderRequest, approvalEpoch uint64, latestBa
 		}
 		req.IntentID = fmt.Sprintf("intent:%s", base)
 	}
-	req.ClientOrderID = fmt.Sprintf("%s:%d", req.IntentID, seq)
-	req.ApprovalEpoch = approvalEpoch
-	req.DecisionTime = timeline.NewDecisionTime(nowUs)
+	req.ClientOrderID = fmt.Sprintf("%s:%d", req.IntentID, params.seq)
+	req.ApprovalEpoch = params.approvalEpoch
+	req.DecisionTime = timeline.NewDecisionTime(params.nowUs)
 	return req, nil
 }
 
@@ -142,16 +168,7 @@ func newLiveStrategyAdapter(strat engine.Strategy) *liveStrategyAdapter {
 	}
 }
 
-func (a *liveStrategyAdapter) Name() string { return a.strat.Name() }
-
-func (a *liveStrategyAdapter) EvaluateCycle(
-	led *ledger.Ledger,
-	availableCashTicks int64,
-	decision timeline.DecisionTime,
-	date timeline.Date,
-	facts []timeline.Fact,
-	pendingBySym map[string]int,
-) ([]execution.OrderRequest, error) {
+func filterEligibleFacts(facts []timeline.Fact, decision timeline.DecisionTime) ([]timeline.Fact, error) {
 	var eligible []timeline.Fact
 	for _, f := range facts {
 		if f.TS.Event.Micros() <= 0 || f.TS.Available.Micros() <= 0 {
@@ -165,6 +182,14 @@ func (a *liveStrategyAdapter) EvaluateCycle(
 		}
 		eligible = append(eligible, f)
 	}
+	return eligible, nil
+}
+
+func (a *liveStrategyAdapter) EvaluateCycle(req liveEvalRequest) ([]execution.OrderRequest, error) {
+	eligible, err := filterEligibleFacts(req.facts, req.decision)
+	if err != nil {
+		return nil, err
+	}
 	if err := a.feed.IngestFacts(eligible); err != nil {
 		return nil, err
 	}
@@ -174,8 +199,15 @@ func (a *liveStrategyAdapter) EvaluateCycle(
 		if err != nil {
 			return nil, err
 		}
-		stepFacts = tmpStream.CausalSlice(decision)
+		stepFacts = tmpStream.CausalSlice(req.decision)
 	}
-	clamped := clampedLiveLedger(led, availableCashTicks)
-	return a.feed.InvokeStrategy(a.strat, clamped, decision, date, stepFacts, pendingBySym)
+	clamped := clampedLiveLedger(req.led, req.availableCashTicks)
+	return a.feed.InvokeStrategy(engine.InvokeRequest{
+		Strategy:     a.strat,
+		Ledger:       clamped,
+		Decision:     req.decision,
+		Date:         req.date,
+		StepFacts:    stepFacts,
+		PendingBySym: req.pendingBySym,
+	})
 }

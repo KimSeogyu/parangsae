@@ -385,46 +385,46 @@ func TestKRXExRightsBasePriceAndTradeSellTaxBps(t *testing.T) {
 	p50k, _ := fixed.PriceFromInt(50_000)
 	p35k, _ := fixed.PriceFromInt(35_000)
 
-	if _, ok := KRXExRightsBasePrice(zeroP, p35k, 1, 4, MarketKRXKOSPI, exDate); ok {
+	if _, ok := KRXExRightsBasePrice(ExRightsRequest{PrevClose: zeroP, IssuePrice: p35k, Num: 1, Den: 4, Market: MarketKRXKOSPI, ExDate: exDate}); ok {
 		t.Fatalf("expected false when prevClose == 0")
 	}
-	if _, ok := KRXExRightsBasePrice(p50k, p35k, 0, 4, MarketKRXKOSPI, exDate); ok {
+	if _, ok := KRXExRightsBasePrice(ExRightsRequest{PrevClose: p50k, IssuePrice: p35k, Num: 0, Den: 4, Market: MarketKRXKOSPI, ExDate: exDate}); ok {
 		t.Fatalf("expected false when num <= 0")
 	}
-	if _, ok := KRXExRightsBasePrice(p50k, p35k, 1, -2, MarketKRXKOSPI, exDate); ok {
+	if _, ok := KRXExRightsBasePrice(ExRightsRequest{PrevClose: p50k, IssuePrice: p35k, Num: 1, Den: -2, Market: MarketKRXKOSPI, ExDate: exDate}); ok {
 		t.Fatalf("expected false when den <= 0")
 	}
 
-	gotExact, ok := KRXExRightsBasePrice(p50k, p35k, 1, 4, MarketKRXKOSPI, exDate)
+	gotExact, ok := KRXExRightsBasePrice(ExRightsRequest{PrevClose: p50k, IssuePrice: p35k, Num: 1, Den: 4, Market: MarketKRXKOSPI, ExDate: exDate})
 	if !ok || gotExact.Ticks() != 47_000*fixed.Scale || !IsOnKRXTickGrid(gotExact, MarketKRXKOSPI, exDate) {
 		t.Fatalf("gotExact = (%d, %v), want 47,000 KRW on grid", gotExact.Ticks(), ok)
 	}
 
 	p29900, _ := fixed.PriceFromInt(29_900)
 	p20000, _ := fixed.PriceFromInt(20_000)
-	gotMid, ok := KRXExRightsBasePrice(p29900, p20000, 1, 3, MarketKRXKOSPI, exDate)
+	gotMid, ok := KRXExRightsBasePrice(ExRightsRequest{PrevClose: p29900, IssuePrice: p20000, Num: 1, Den: 3, Market: MarketKRXKOSPI, ExDate: exDate})
 	if !ok || gotMid.Ticks() != 27_450*fixed.Scale {
 		t.Fatalf("half-up midpoint 27425 got %d, want 27450*Scale", gotMid.Ticks())
 	}
 
 	p29899, _ := fixed.PriceFromInt(29_899)
-	gotBelow, ok := KRXExRightsBasePrice(p29899, p20000, 1, 3, MarketKRXKOSPI, exDate)
+	gotBelow, ok := KRXExRightsBasePrice(ExRightsRequest{PrevClose: p29899, IssuePrice: p20000, Num: 1, Den: 3, Market: MarketKRXKOSPI, ExDate: exDate})
 	if !ok || gotBelow.Ticks() != 27_400*fixed.Scale {
 		t.Fatalf("below-midpoint 27424.25 got %d, want 27400*Scale", gotBelow.Ticks())
 	}
 
 	p19980, _ := fixed.PriceFromInt(19_980)
-	gotBoundary, ok := KRXExRightsBasePrice(p20000, p19980, 1, 4, MarketKRXKOSPI, exDate)
+	gotBoundary, ok := KRXExRightsBasePrice(ExRightsRequest{PrevClose: p20000, IssuePrice: p19980, Num: 1, Den: 4, Market: MarketKRXKOSPI, ExDate: exDate})
 	if !ok || gotBoundary.Ticks() != 20_000*fixed.Scale || !IsOnKRXTickGrid(gotBoundary, MarketKRXKOSPI, exDate) {
 		t.Fatalf("tier boundary 19996 -> 20000 got (%d, %v)", gotBoundary.Ticks(), ok)
 	}
 
-	gotBonus, ok := KRXExRightsBasePrice(p50k, zeroP, 1, 1, MarketKRXKOSPI, exDate)
+	gotBonus, ok := KRXExRightsBasePrice(ExRightsRequest{PrevClose: p50k, IssuePrice: zeroP, Num: 1, Den: 1, Market: MarketKRXKOSPI, ExDate: exDate})
 	if !ok || gotBonus.Ticks() != 25_000*fixed.Scale {
 		t.Fatalf("1:1 bonus issue got (%d, %v), want 25000*Scale", gotBonus.Ticks(), ok)
 	}
 
-	gotHuge, ok := KRXExRightsBasePrice(p50k, p35k, math.MaxInt64, math.MaxInt64, MarketKRXKOSPI, exDate)
+	gotHuge, ok := KRXExRightsBasePrice(ExRightsRequest{PrevClose: p50k, IssuePrice: p35k, Num: math.MaxInt64, Den: math.MaxInt64, Market: MarketKRXKOSPI, ExDate: exDate})
 	if !ok || gotHuge.Ticks() != 42_500*fixed.Scale {
 		t.Fatalf("MaxInt64 num/den overflow guard got (%d, %v), want 42500*Scale", gotHuge.Ticks(), ok)
 	}

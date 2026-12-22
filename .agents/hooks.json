@@ -1,0 +1,28 @@
+{
+  "parangsae-guardrails": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "../scripts/agy-guardrails-pre.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "../scripts/agy-guardrails-post.sh",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

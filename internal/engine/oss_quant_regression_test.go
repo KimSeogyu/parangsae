@@ -565,7 +565,7 @@ func TestOSSKRXTickGridTransitions2023AndNXTSessionRules(t *testing.T) {
 		instrument.IsOnKRXTickGrid(ossP(2_001), instrument.MarketKRXETF, postETF) {
 		t.Fatalf("post-2023-12-11 ETF <2000 must be 1 KRW and >=2000 must be 5 KRW")
 	}
-	basePx, ok := instrument.KRXExRightsBasePrice(ossP(20_000), ossP(19_980), 1, 1, instrument.MarketKRXKOSPI, postUnify)
+	basePx, ok := instrument.KRXExRightsBasePrice(instrument.ExRightsRequest{PrevClose: ossP(20_000), IssuePrice: ossP(19_980), Num: 1, Den: 1, Market: instrument.MarketKRXKOSPI, ExDate: postUnify})
 	if !ok || !instrument.IsOnKRXTickGrid(basePx, instrument.MarketKRXKOSPI, postUnify) {
 		t.Fatalf("boundary ex-rights base price off tick grid: %v ok=%v", basePx, ok)
 	}

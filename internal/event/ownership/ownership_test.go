@@ -8,11 +8,7 @@ import (
 
 func TestOwnershipParserMajor5AndInsider(t *testing.T) {
 	p := Parser{}
-	m5, err := p.Parse(
-		"20260405000001", "20260405", "000660", "SK하이닉스",
-		"주식등의대량보유상황보고서(일반)",
-		"보고자: 테스트펀드\n직전보고비율 4.90%\n이번보고비율 6.15%\n보유목적: 경영권 영향\n장내매수 120,000주",
-	)
+	m5, err := p.Parse(event.DisclosureInput{RceptNo: "20260405000001", RceptDt: "20260405", StockCode: "000660", CorpName: "SK하이닉스", ReportName: "주식등의대량보유상황보고서(일반)", PlainText: "보고자: 테스트펀드\n직전보고비율 4.90%\n이번보고비율 6.15%\n보유목적: 경영권 영향\n장내매수 120,000주"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,11 +17,7 @@ func TestOwnershipParserMajor5AndInsider(t *testing.T) {
 		t.Fatalf("unexpected major5 doc: %+v", d1)
 	}
 
-	ins, err := p.Parse(
-		"20260406000002", "20260406", "000660", "SK하이닉스",
-		"임원ㆍ주요주주특정증권등소유상황보고서",
-		"보고자: 홍길동\n장내매수 10,000주\n장내매도 25,000주",
-	)
+	ins, err := p.Parse(event.DisclosureInput{RceptNo: "20260406000002", RceptDt: "20260406", StockCode: "000660", CorpName: "SK하이닉스", ReportName: "임원ㆍ주요주주특정증권등소유상황보고서", PlainText: "보고자: 홍길동\n장내매수 10,000주\n장내매도 25,000주"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -23,4 +23,14 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Install pinned golangci-lint and deadcode
+        run: |
+          GOLANGCI_VERSION="v2.16.0"
+          BIN_DIR="$(go env GOPATH)/bin"
+          mkdir -p "$BIN_DIR"
+          curl -sSfL "https://github.com/golangci/golangci-lint/releases/download/${GOLANGCI_VERSION}/golangci-lint-${GOLANGCI_VERSION#v}-linux-amd64.tar.gz" \
+            | tar -xz -C "$BIN_DIR" --strip-components=1 "golangci-lint-${GOLANGCI_VERSION#v}-linux-amd64/golangci-lint"
+          go install golang.org/x/tools/cmd/deadcode@v0.54.0
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+          "$BIN_DIR/golangci-lint" --version
       - run: ./scripts/verify.sh go

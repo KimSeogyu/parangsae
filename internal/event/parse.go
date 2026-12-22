@@ -17,13 +17,9 @@ var (
 	reUnitHeader           = regexp.MustCompile(`단\s*위\s*[:\s]\s*(조\s*원|억\s*원|백\s*만\s*원|천\s*원|원)`)
 	reInlineWonUnit        = regexp.MustCompile(`^\s*\(\s*(?:단\s*위\s*[:\s]\s*)?(조\s*원|억\s*원|백\s*만\s*원|천\s*원|원)\s*\)`)
 	reInlineForeignUnit    = regexp.MustCompile(`(?i)^\s*\(\s*(?:단\s*위\s*[:\s]\s*)?(?:USD|US\$|EUR|JPY|CNY|RMB|GBP|HKD|SGD|AUD|CAD|CHF|달러|유로|엔화?|위안|파운드)\s*\)`)
-	reForeignPrefix        = regexp.MustCompile(`(?i)(?:^|[\s:|(\[/,])(?:USD|US\$|\$|EUR|€|JPY|¥|CNY|RMB|GBP|£|HKD|SGD|AUD|CAD|CHF|달러|유로|엔화|위안|파운드)\s*$`)
-	reForeignSuffix        = regexp.MustCompile(`(?i)^\s*(?:USD|US\$|EUR|JPY|CNY|RMB|GBP|HKD|SGD|AUD|CAD|CHF|달러|유로|엔화|위안|파운드)(?:$|[\s,.)\]/|;])`)
 	reDateWithTrailingDash = regexp.MustCompile(YMDCapturePat + `\s*(?:~|-|∼|～)?`)
 	reUnitShare            = regexp.MustCompile(`단\s*위\s*[:\s]\s*(천\s*주|만\s*주|주)`)
 	reYMD                  = regexp.MustCompile(YMDCapturePat)
-	reWonCompound          = regexp.MustCompile(`(?:\(\s*|\-\s*|△\s*|▲\s*)?([0-9][0-9,]*(?:\.[0-9]+)?)\s*조(?:\s*원)?(?:\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*억(?:\s*원)?)?`)
-	reWonSuffix            = regexp.MustCompile(`(\(|△|▲|\-)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(조\s*원|억\s*원|백\s*만\s*원|천\s*원|원)\s*\)?`)
 	rePlainNum             = regexp.MustCompile(`(\(|△|▲|\-)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*\)?`)
 	rePct                  = regexp.MustCompile(`(\(|△|▲|\-)?\s*([0-9]+(?:\.[0-9]+)?)\s*%\s*\)?`)
 	reDateRange            = regexp.MustCompile(YMDCapturePat + `[^\n0-9]{0,20}(?:~|-|∼|～|부터)[^\n0-9]{0,20}` + YMDCapturePat)
@@ -87,21 +83,6 @@ func DetectTableShareUnit(text string) string {
 	return StripInlineSpaces(m[1])
 }
 
-func wonUnitMult(unit string) int64 {
-	switch StripInlineSpaces(unit) {
-	case "조원", "조":
-		return 1_000_000_000_000
-	case "억원", "억":
-		return 100_000_000
-	case "백만원":
-		return 1_000_000
-	case "천원":
-		return 1_000
-	default:
-		return 1
-	}
-}
-
 func shareUnitMult(unit string) int64 {
 	switch StripInlineSpaces(unit) {
 	case "만주":
@@ -111,6 +92,29 @@ func shareUnitMult(unit string) int64 {
 	default:
 		return 1
 	}
+}
+
+func addScaledFracPart(res int64, fracPart string, mult int64) (int64, bool) {
+	m := mult
+	for i := 0; i < len(fracPart); i++ {
+		ch := fracPart[i]
+		if ch < '0' || ch > '9' {
+			return 0, false
+		}
+		m /= 10
+		if m == 0 {
+			break
+		}
+		add, err := fixed.CheckedMul(int64(ch-'0'), m)
+		if err != nil {
+			return 0, false
+		}
+		res, err = fixed.CheckedAdd(res, add)
+		if err != nil {
+			return 0, false
+		}
+	}
+	return res, true
 }
 
 func parseScaledDecimalInt64(numStr string, mult int64, neg bool) (int64, bool) {
@@ -131,24 +135,10 @@ func parseScaledDecimalInt64(numStr string, mult int64, neg bool) (int64, bool) 
 		return 0, false
 	}
 	if hasDot && len(fracPart) > 0 {
-		m := mult
-		for i := 0; i < len(fracPart); i++ {
-			ch := fracPart[i]
-			if ch < '0' || ch > '9' {
-				return 0, false
-			}
-			m /= 10
-			if m == 0 {
-				break
-			}
-			add, err := fixed.CheckedMul(int64(ch-'0'), m)
-			if err != nil {
-				return 0, false
-			}
-			res, err = fixed.CheckedAdd(res, add)
-			if err != nil {
-				return 0, false
-			}
+		var ok bool
+		res, ok = addScaledFracPart(res, fracPart, mult)
+		if !ok {
+			return 0, false
 		}
 	}
 	if neg {
@@ -160,39 +150,42 @@ func parseScaledDecimalInt64(numStr string, mult int64, neg bool) (int64, bool) 
 	return res, true
 }
 
+func stripSignPrefix(t string) (string, bool) {
+	if strings.HasPrefix(t, "(") && strings.HasSuffix(t, ")") {
+		return strings.TrimSpace(t[1 : len(t)-1]), true
+	}
+	for _, pfx := range []string{"-", "△", "▲"} {
+		if strings.HasPrefix(t, pfx) {
+			return strings.TrimSpace(strings.TrimPrefix(t, pfx)), true
+		}
+	}
+	if strings.HasPrefix(t, "+") {
+		return strings.TrimSpace(strings.TrimPrefix(t, "+")), false
+	}
+	return t, false
+}
+
+func allASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !isASCIIDigit(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 func ParseSignedInt(s string) (int64, bool) {
 	t := strings.TrimSpace(s)
 	if t == "" || t == "-" {
 		return 0, false
 	}
-	neg := false
-	hasSign := false
-	if strings.HasPrefix(t, "(") && strings.HasSuffix(t, ")") {
-		neg = true
-		hasSign = true
-		t = strings.TrimSpace(t[1 : len(t)-1])
-	}
-	if !hasSign {
-		for _, pfx := range []string{"-", "△", "▲"} {
-			if strings.HasPrefix(t, pfx) {
-				neg = true
-				hasSign = true
-				t = strings.TrimSpace(strings.TrimPrefix(t, pfx))
-				break
-			}
-		}
-	}
-	if !hasSign && strings.HasPrefix(t, "+") {
-		t = strings.TrimSpace(strings.TrimPrefix(t, "+"))
-	}
+	t, neg := stripSignPrefix(t)
 	t = strings.ReplaceAll(strings.TrimSpace(t), ",", "")
-	if t == "" {
+	if !allASCIIDigits(t) {
 		return 0, false
-	}
-	for i := 0; i < len(t); i++ {
-		if t[i] < '0' || t[i] > '9' {
-			return 0, false
-		}
 	}
 	v, err := strconv.ParseInt(t, 10, 64)
 	if err != nil || v < 0 {
@@ -202,124 +195,6 @@ func ParseSignedInt(s string) (int64, bool) {
 		return -v, true
 	}
 	return v, true
-}
-
-func isForeignCurrencyAround(seg string, start, end int) bool {
-	prefix := strings.TrimRight(seg[:start], " \t(△▲-+")
-	if reForeignPrefix.MatchString(prefix) {
-		return true
-	}
-	if reForeignSuffix.MatchString(seg[end:]) {
-		return true
-	}
-	return false
-}
-
-func isUnaryNegSign(seg string, matchStart int, sign string) bool {
-	if sign == "" {
-		return false
-	}
-	if sign == "-" {
-		if matchStart > 0 {
-			prev := seg[matchStart-1]
-			if (prev >= '0' && prev <= '9') || prev == '.' {
-				return false
-			}
-		}
-		if strings.HasSuffix(strings.TrimRight(seg[:matchStart], " \t"), "일") {
-			return false
-		}
-	}
-	return true
-}
-
-func ParseWonKRW(segment, headerUnit string) (int64, bool) {
-	work := segment
-	unit := headerUnit
-	if reInlineForeignUnit.MatchString(work) {
-		return 0, false
-	}
-	if mu := reInlineWonUnit.FindStringSubmatchIndex(work); len(mu) == 4 {
-		unit = StripInlineSpaces(work[mu[2]:mu[3]])
-		work = work[mu[1]:]
-	}
-	work = reDateWithTrailingDash.ReplaceAllString(work, " ")
-
-	mc := reWonCompound.FindStringSubmatchIndex(work)
-	ms := reWonSuffix.FindStringSubmatchIndex(work)
-	mp := rePlainNum.FindStringSubmatchIndex(work)
-
-	bestKind := 0
-	bestStart := len(work) + 1
-	if len(mc) >= 4 && mc[2] < bestStart {
-		bestStart = mc[2]
-		bestKind = 1
-	}
-	if len(ms) == 8 && ms[4] < bestStart {
-		bestStart = ms[4]
-		bestKind = 2
-	}
-	if len(mp) == 6 && mp[4] < bestStart {
-		bestStart = mp[4]
-		bestKind = 3
-	}
-
-	if bestKind == 1 || (len(mc) >= 4 && mc[2] == bestStart) {
-		if isForeignCurrencyAround(work, mc[0], mc[1]) {
-			return 0, false
-		}
-		raw := work[mc[0]:mc[1]]
-		sign := ""
-		if strings.HasPrefix(raw, "(") || strings.HasPrefix(raw, "△") || strings.HasPrefix(raw, "▲") {
-			sign = raw[:1]
-		} else if strings.HasPrefix(raw, "-") {
-			sign = "-"
-		}
-		neg := isUnaryNegSign(work, mc[0], sign)
-		joStr := work[mc[2]:mc[3]]
-		total, ok := parseScaledDecimalInt64(joStr, 1_000_000_000_000, false)
-		if !ok {
-			return 0, false
-		}
-		if len(mc) >= 6 && mc[4] >= 0 && mc[5] > mc[4] {
-			eok, ok2 := parseScaledDecimalInt64(work[mc[4]:mc[5]], 100_000_000, false)
-			if !ok2 {
-				return 0, false
-			}
-			var err error
-			total, err = fixed.CheckedAdd(total, eok)
-			if err != nil {
-				return 0, false
-			}
-		}
-		if neg {
-			total = -total
-		}
-		return total, true
-	}
-	if bestKind == 2 || (len(ms) == 8 && ms[4] == bestStart) {
-		if isForeignCurrencyAround(work, ms[0], ms[1]) {
-			return 0, false
-		}
-		sign := ""
-		if ms[2] >= 0 && ms[3] > ms[2] {
-			sign = work[ms[2]:ms[3]]
-		}
-		neg := isUnaryNegSign(work, ms[0], sign)
-		return parseScaledDecimalInt64(work[ms[4]:ms[5]], wonUnitMult(work[ms[6]:ms[7]]), neg)
-	}
-	if bestKind == 3 {
-		if isForeignCurrencyAround(work, mp[0], mp[1]) {
-			return 0, false
-		}
-		sign := ""
-		if mp[2] >= 0 && mp[3] > mp[2] {
-			sign = work[mp[2]:mp[3]]
-		}
-		neg := isUnaryNegSign(work, mp[0], sign)
-		return parseScaledDecimalInt64(work[mp[4]:mp[5]], wonUnitMult(unit), neg)
-	}
-	return 0, false
 }
 
 func ParseShares(segment, headerUnit string) (int64, bool) {
@@ -368,98 +243,4 @@ func AnchorTail(text string, re *regexp.Regexp, maxBytes int) string {
 		}
 	}
 	return tail
-}
-
-var keywordNegationCues = []string{
-	"없음",
-	"없습니다",
-	"없다",
-	"없이",
-	"아니",
-	"않",
-	"안함",
-	"안합",
-	"해당없",
-	"해당사항없",
-	"미해당",
-	"미발행",
-	"미실시",
-	"미발생",
-	"제외",
-	"불가",
-	"금지",
-	"여부",
-	"될수",
-	"할수",
-	"가능",
-	"경우",
-}
-
-func HasUnnegatedKeyword(text string, keywords []string) bool {
-	if len(keywords) == 0 {
-		return false
-	}
-	var clauses []string
-	var cur strings.Builder
-	for i := 0; i < len(text); i++ {
-		c := text[i]
-		if c == '\n' || c == '\r' || c == ',' || c == ';' || c == '|' || c == ')' || c == ']' {
-			if cur.Len() > 0 {
-				clauses = append(clauses, cur.String())
-				cur.Reset()
-			}
-			continue
-		}
-		if c == '.' {
-			prevDigit := i > 0 && text[i-1] >= '0' && text[i-1] <= '9'
-			nextDigit := i+1 < len(text) && text[i+1] >= '0' && text[i+1] <= '9'
-			if !(prevDigit && nextDigit) {
-				if cur.Len() > 0 {
-					clauses = append(clauses, cur.String())
-					cur.Reset()
-				}
-				continue
-			}
-		}
-		cur.WriteByte(c)
-	}
-	if cur.Len() > 0 {
-		clauses = append(clauses, cur.String())
-	}
-	for _, clause := range clauses {
-		compact := StripInlineSpaces(clause)
-		if compact == "" {
-			continue
-		}
-		for _, kw := range keywords {
-			kwCompact := StripInlineSpaces(kw)
-			if kwCompact == "" {
-				continue
-			}
-			for searchFrom := 0; searchFrom < len(compact); {
-				rel := strings.Index(compact[searchFrom:], kwCompact)
-				if rel < 0 {
-					break
-				}
-				idx := searchFrom + rel
-				tail := compact[idx+len(kwCompact):]
-				tailRunes := []rune(tail)
-				if len(tailRunes) > 24 {
-					tail = string(tailRunes[:24])
-				}
-				negated := false
-				for _, neg := range keywordNegationCues {
-					if strings.Contains(tail, neg) {
-						negated = true
-						break
-					}
-				}
-				if !negated {
-					return true
-				}
-				searchFrom = idx + len(kwCompact)
-			}
-		}
-	}
-	return false
 }

@@ -14,6 +14,53 @@ import (
 	"parangsae/internal/sleeves/lftqvqm"
 )
 
+func runForwardF1(dataRoot, repoRoot, asOf string) (map[string]any, error) {
+	outDir := filepath.Join(dataRoot, "f1_pension_rebal_forward")
+	modDir := filepath.Join(repoRoot, "internal", "sleeves", "f1pension")
+	row, appended, err := f1pension.RunForwardLive(outDir, modDir, asOf)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"appended":          appended,
+		"as_of_date":        row.AsOfDate,
+		"forward_paper_day": row.ForwardPaperDay,
+		"row":               row,
+	}, nil
+}
+
+func runForwardInst(dataRoot, repoRoot, asOf string) (map[string]any, error) {
+	outDir := filepath.Join(dataRoot, "inst_rp_cta_forward")
+	modDir := filepath.Join(repoRoot, "internal", "sleeves", "instrpcta")
+	snap, appended, err := instrpcta.RunForwardLive(outDir, modDir, asOf, instrpcta.DefaultEngineConfig())
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"appended":          appended,
+		"as_of_date":        snap.AsOfDate,
+		"forward_paper_day": snap.ForwardPaperDay,
+		"snapshot":          snap,
+	}, nil
+}
+
+func runForwardLft(dataRoot, repoRoot, asOf string, forceRebalance bool) (map[string]any, error) {
+	outDir := filepath.Join(dataRoot, "lft_qv_qm_forward")
+	modDir := filepath.Join(repoRoot, "internal", "sleeves", "lftqvqm")
+	cfg := lftqvqm.DefaultEngineConfig(outDir, modDir, asOf)
+	cfg.ForceRebalance = forceRebalance
+	snap, appended, err := lftqvqm.RunForwardLive(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"appended":          appended,
+		"as_of_date":        snap.AsOfDate,
+		"forward_paper_day": snap.ForwardPaperDay,
+		"snapshot":          snap,
+	}, nil
+}
+
 func runForward(args []string) int {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	fs := flag.NewFlagSet("forward", flag.ContinueOnError)
@@ -36,52 +83,28 @@ func runForward(args []string) int {
 
 	results := make(map[string]any)
 	if runF1 {
-		outDir := filepath.Join(*dataRoot, "f1_pension_rebal_forward")
-		modDir := filepath.Join(*repoRoot, "internal", "sleeves", "f1pension")
-		row, appended, err := f1pension.RunForwardLive(outDir, modDir, *asOf)
+		res, err := runForwardF1(*dataRoot, *repoRoot, *asOf)
 		if err != nil {
 			logger.Error("f1_pension_rebal failed", "err", err)
 			return 1
 		}
-		results["f1_pension_rebal"] = map[string]any{
-			"appended":          appended,
-			"as_of_date":        row.AsOfDate,
-			"forward_paper_day": row.ForwardPaperDay,
-			"row":               row,
-		}
+		results["f1_pension_rebal"] = res
 	}
 	if runInst {
-		outDir := filepath.Join(*dataRoot, "inst_rp_cta_forward")
-		modDir := filepath.Join(*repoRoot, "internal", "sleeves", "instrpcta")
-		cfg := instrpcta.DefaultEngineConfig()
-		snap, appended, err := instrpcta.RunForwardLive(outDir, modDir, *asOf, cfg)
+		res, err := runForwardInst(*dataRoot, *repoRoot, *asOf)
 		if err != nil {
 			logger.Error("inst_rp_cta failed", "err", err)
 			return 1
 		}
-		results["inst_rp_cta"] = map[string]any{
-			"appended":          appended,
-			"as_of_date":        snap.AsOfDate,
-			"forward_paper_day": snap.ForwardPaperDay,
-			"snapshot":          snap,
-		}
+		results["inst_rp_cta"] = res
 	}
 	if runLft {
-		outDir := filepath.Join(*dataRoot, "lft_qv_qm_forward")
-		modDir := filepath.Join(*repoRoot, "internal", "sleeves", "lftqvqm")
-		cfg := lftqvqm.DefaultEngineConfig(outDir, modDir, *asOf)
-		cfg.ForceRebalance = *forceRebalance
-		snap, appended, err := lftqvqm.RunForwardLive(cfg)
+		res, err := runForwardLft(*dataRoot, *repoRoot, *asOf, *forceRebalance)
 		if err != nil {
 			logger.Error("lft_qv_qm failed", "err", err)
 			return 1
 		}
-		results["lft_qv_qm"] = map[string]any{
-			"appended":          appended,
-			"as_of_date":        snap.AsOfDate,
-			"forward_paper_day": snap.ForwardPaperDay,
-			"snapshot":          snap,
-		}
+		results["lft_qv_qm"] = res
 	}
 
 	b, _ := json.MarshalIndent(results, "", "  ")

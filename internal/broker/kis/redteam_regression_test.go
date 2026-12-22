@@ -399,7 +399,7 @@ func TestRT_V14_TokenCacheEnforces0600AndClampsExpiresInOverflow(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/oauth2/tokenP" {
-			_, _ = w.Write([]byte(fmt.Sprintf(`{"access_token":"FRESH_CLAMPED_TOK","expires_in":%d}`, math.MaxInt64)))
+			_, _ = fmt.Fprintf(w, `{"access_token":"FRESH_CLAMPED_TOK","expires_in":%d}`, math.MaxInt64)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -484,12 +484,12 @@ func TestRT_V19_DualOHLCVRejectsZeroOpenWithVolumeAndInvertedAdj(t *testing.T) {
 	d1 := timeline.MakeDate(2024, time.July, 1)
 	d2 := timeline.MakeDate(2024, time.July, 15)
 
-	if _, err := c.FetchDailyDualOHLCV(context.Background(), "005930", instrument.MarketKRXKOSPI, d1, d2); err == nil || !strings.Contains(err.Error(), "invalid OHLC bounds") {
+	if _, err := c.FetchDailyDualOHLCV(context.Background(), DualOHLCVRequest{Symbol: "005930", Market: instrument.MarketKRXKOSPI, FromDate: d1, ToDate: d2}); err == nil || !strings.Contains(err.Error(), "invalid OHLC bounds") {
 		t.Fatalf("expected Open=0 with Volume=100000 to fail OHLC bounds, got %v", err)
 	}
 
 	mode = "inverted_adj"
-	bars, err := c.FetchDailyDualOHLCV(context.Background(), "005930", instrument.MarketKRXKOSPI, d1, d2)
+	bars, err := c.FetchDailyDualOHLCV(context.Background(), DualOHLCVRequest{Symbol: "005930", Market: instrument.MarketKRXKOSPI, FromDate: d1, ToDate: d2})
 	if err != nil {
 		t.Fatalf("unexpected error for inverted adj test: %v", err)
 	}
@@ -553,7 +553,7 @@ func TestR2_04_SamePageIdenticalPartialFillsPreservedAndCrossPageDeduped(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep, err := c.QueryOrder(context.Background(), "cid-r2-04", "91252", "00077777", timeline.MakeDate(2026, time.December, 22))
+	rep, err := c.QueryOrder(context.Background(), execution.QueryOrderRequest{ClientOrderID: "cid-r2-04", BrokerOrgNo: "91252", BrokerOrderID: "00077777", Date: timeline.MakeDate(2026, time.December, 22)})
 	if err != nil {
 		t.Fatalf("QueryOrder failed: %v", err)
 	}

@@ -67,14 +67,13 @@ func TestLiveFeedStateParityWithEngineRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	liveOrders, err := feed.InvokeStrategy(
-		mkStrat(),
-		ledger.New(initCash, ledger.AccountingFIFO),
-		timeline.NewDecisionTime(av1.Micros()),
-		d1,
-		stream.CausalSlice(timeline.NewDecisionTime(av1.Micros())),
-		nil,
-	)
+	liveOrders, err := feed.InvokeStrategy(InvokeRequest{
+		Strategy:  mkStrat(),
+		Ledger:    ledger.New(initCash, ledger.AccountingFIFO),
+		Decision:  timeline.NewDecisionTime(av1.Micros()),
+		Date:      d1,
+		StepFacts: stream.CausalSlice(timeline.NewDecisionTime(av1.Micros())),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

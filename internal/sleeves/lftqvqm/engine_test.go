@@ -230,9 +230,10 @@ func TestFIPAndIdioVolMath(t *testing.T) {
 	}, 5_000_000)
 	zeroIdio := makeSyntheticBars("2026-06-01", 100, func(i int) float64 {
 		r := 0.002
-		if i%3 == 0 {
+		switch i % 3 {
+		case 0:
 			r = 0.01
-		} else if i%3 == 1 {
+		case 1:
 			r = -0.005
 		}
 		return 1.5 * r

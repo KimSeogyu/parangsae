@@ -77,7 +77,18 @@ func parseFixedQty(raw string) (fixed.Qty, error) {
 	return fixed.QtyFromInt(v)
 }
 
-func (c *Client) FetchDailyAdjusted(ctx context.Context, symbol string, market instrument.Market, count int, maxDate timeline.Date) ([]pit.MarketBar, error) {
+type DailyFetchRequest struct {
+	Symbol  string
+	Market  instrument.Market
+	Count   int
+	MaxDate timeline.Date
+}
+
+func (c *Client) FetchDailyAdjusted(ctx context.Context, in DailyFetchRequest) ([]pit.MarketBar, error) {
+	symbol := in.Symbol
+	market := in.Market
+	count := in.Count
+	maxDate := in.MaxDate
 	if err := opendart.ValidateKRXSymbol(symbol); err != nil {
 		return nil, err
 	}
@@ -93,7 +104,7 @@ func (c *Client) FetchDailyAdjusted(ctx context.Context, symbol string, market i
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := readBounded(resp.Body, MaxXMLResponseBytes)
 	if err != nil {
 		return nil, err
@@ -130,104 +141,93 @@ func stripFChartCommentsAndCDATA(xmlBody string) (string, error) {
 	return sb.String(), nil
 }
 
-func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate timeline.Date) ([]pit.MarketBar, error) {
-	cleaned, err := stripFChartCommentsAndCDATA(xmlBody)
+func parseItemOHLCV(parts []string, dt timeline.Date) (pit.MarketBar, error) {
+	po, err := parseFixedPrice(parts[1])
 	if err != nil {
-		return nil, err
+		return pit.MarketBar{}, fmt.Errorf("%w: open %q: %w", ErrMalformedItem, parts[1], err)
 	}
-	if !strings.Contains(cleaned, "<chartdata") && !strings.Contains(strings.ToLower(cleaned), "<chartdata") {
-		return nil, ErrInvalidFChartXML
+	ph, err := parseFixedPrice(parts[2])
+	if err != nil {
+		return pit.MarketBar{}, fmt.Errorf("%w: high %q: %w", ErrMalformedItem, parts[2], err)
 	}
-	type seenFChartRow struct {
-		open  fixed.Price
-		high  fixed.Price
-		low   fixed.Price
-		close fixed.Price
-		vol   fixed.Qty
+	pl, err := parseFixedPrice(parts[3])
+	if err != nil {
+		return pit.MarketBar{}, fmt.Errorf("%w: low %q: %w", ErrMalformedItem, parts[3], err)
 	}
-	tags := reItemTag.FindAllString(cleaned, -1)
-	bars := make([]pit.MarketBar, 0, len(tags))
-	seenDates := make(map[int]seenFChartRow, len(tags))
-	for _, tag := range tags {
-		dm := reItemData.FindStringSubmatch(tag)
-		if len(dm) != 2 {
-			return nil, fmt.Errorf("%w: missing data attribute in %q", ErrMalformedItem, tag)
-		}
-		parts := strings.Split(dm[1], "|")
-		if len(parts) != 6 {
-			return nil, fmt.Errorf("%w: expected 6 fields, got %d in %q", ErrMalformedItem, len(parts), dm[1])
-		}
-		dt, err := timeline.ParseDate(parts[0])
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrMalformedItem, err)
-		}
-		po, err := parseFixedPrice(parts[1])
-		if err != nil {
-			return nil, fmt.Errorf("%w: open %q: %v", ErrMalformedItem, parts[1], err)
-		}
-		ph, err := parseFixedPrice(parts[2])
-		if err != nil {
-			return nil, fmt.Errorf("%w: high %q: %v", ErrMalformedItem, parts[2], err)
-		}
-		pl, err := parseFixedPrice(parts[3])
-		if err != nil {
-			return nil, fmt.Errorf("%w: low %q: %v", ErrMalformedItem, parts[3], err)
-		}
-		pc, err := parseFixedPrice(parts[4])
-		if err != nil {
-			return nil, fmt.Errorf("%w: close %q: %v", ErrMalformedItem, parts[4], err)
-		}
-		qv, err := parseFixedQty(parts[5])
-		if err != nil {
-			return nil, fmt.Errorf("%w: volume %q: %v", ErrMalformedItem, parts[5], err)
-		}
-		isHalted := po.IsZero() || qv.IsZero()
-		if !isHalted {
-			if po.IsZero() || ph.IsZero() || pl.IsZero() || pc.IsZero() ||
-				pl.Ticks() > po.Ticks() || po.Ticks() > ph.Ticks() ||
-				pl.Ticks() > pc.Ticks() || pc.Ticks() > ph.Ticks() {
-				return nil, fmt.Errorf("%w: invalid OHLC bounds on %s", ErrMalformedItem, dt.ISO())
-			}
-		} else {
-			allZeroOHL := po.IsZero() && ph.IsZero() && pl.IsZero()
-			if !allZeroOHL {
-				if po.IsZero() || ph.IsZero() || pl.IsZero() || pc.IsZero() ||
-					pl.Ticks() > po.Ticks() || po.Ticks() > ph.Ticks() ||
-					pl.Ticks() > pc.Ticks() || pc.Ticks() > ph.Ticks() {
-					return nil, fmt.Errorf("%w: invalid halted OHLC bounds on %s", ErrMalformedItem, dt.ISO())
-				}
-			}
-		}
-		if !maxDate.IsZero() && dt.After(maxDate) {
-			continue
-		}
-		if prev, dup := seenDates[dt.Int()]; dup {
-			if prev.open == po && prev.high == ph && prev.low == pl && prev.close == pc && prev.vol == qv {
-				continue
-			}
-			return nil, fmt.Errorf("%w on %s", ErrConflictingDuplicateBar, dt.ISO())
-		}
-		seenDates[dt.Int()] = seenFChartRow{
-			open:  po,
-			high:  ph,
-			low:   pl,
-			close: pc,
-			vol:   qv,
-		}
-		bars = append(bars, pit.MarketBar{
-			Date:        dt,
-			Symbol:      symbol,
-			Market:      market,
-			RawOpen:     po,
-			RawHigh:     ph,
-			RawLow:      pl,
-			RawClose:    pc,
-			Volume:      qv,
-			IsHalted:    isHalted,
-			VerifiedRaw: false,
-		})
+	pc, err := parseFixedPrice(parts[4])
+	if err != nil {
+		return pit.MarketBar{}, fmt.Errorf("%w: close %q: %w", ErrMalformedItem, parts[4], err)
 	}
-	sort.Slice(bars, func(i, j int) bool { return bars[i].Date.Int() < bars[j].Date.Int() })
+	qv, err := parseFixedQty(parts[5])
+	if err != nil {
+		return pit.MarketBar{}, fmt.Errorf("%w: volume %q: %w", ErrMalformedItem, parts[5], err)
+	}
+	return pit.MarketBar{
+		Date:     dt,
+		RawOpen:  po,
+		RawHigh:  ph,
+		RawLow:   pl,
+		RawClose: pc,
+		Volume:   qv,
+		IsHalted: po.IsZero() || qv.IsZero(),
+	}, nil
+}
+
+func invalidOHLC(bar pit.MarketBar) bool {
+	po, ph, pl, pc := bar.RawOpen, bar.RawHigh, bar.RawLow, bar.RawClose
+	return po.IsZero() || ph.IsZero() || pl.IsZero() || pc.IsZero() ||
+		pl.Ticks() > po.Ticks() || po.Ticks() > ph.Ticks() ||
+		pl.Ticks() > pc.Ticks() || pc.Ticks() > ph.Ticks()
+}
+
+func validateBarBounds(bar pit.MarketBar) error {
+	if !bar.IsHalted {
+		if invalidOHLC(bar) {
+			return fmt.Errorf("%w: invalid OHLC bounds on %s", ErrMalformedItem, bar.Date.ISO())
+		}
+		return nil
+	}
+	allZeroOHL := bar.RawOpen.IsZero() && bar.RawHigh.IsZero() && bar.RawLow.IsZero()
+	if !allZeroOHL && invalidOHLC(bar) {
+		return fmt.Errorf("%w: invalid halted OHLC bounds on %s", ErrMalformedItem, bar.Date.ISO())
+	}
+	return nil
+}
+
+func parseItemTag(tag, symbol string, market instrument.Market) (pit.MarketBar, error) {
+	dm := reItemData.FindStringSubmatch(tag)
+	if len(dm) != 2 {
+		return pit.MarketBar{}, fmt.Errorf("%w: missing data attribute in %q", ErrMalformedItem, tag)
+	}
+	parts := strings.Split(dm[1], "|")
+	if len(parts) != 6 {
+		return pit.MarketBar{}, fmt.Errorf("%w: expected 6 fields, got %d in %q", ErrMalformedItem, len(parts), dm[1])
+	}
+	dt, err := timeline.ParseDate(parts[0])
+	if err != nil {
+		return pit.MarketBar{}, fmt.Errorf("%w: %w", ErrMalformedItem, err)
+	}
+	bar, err := parseItemOHLCV(parts, dt)
+	if err != nil {
+		return pit.MarketBar{}, err
+	}
+	if err := validateBarBounds(bar); err != nil {
+		return pit.MarketBar{}, err
+	}
+	bar.Symbol = symbol
+	bar.Market = market
+	return bar, nil
+}
+
+func sameOHLCV(a, b pit.MarketBar) bool {
+	return a.RawOpen == b.RawOpen &&
+		a.RawHigh == b.RawHigh &&
+		a.RawLow == b.RawLow &&
+		a.RawClose == b.RawClose &&
+		a.Volume == b.Volume
+}
+
+func setPrevCloses(bars []pit.MarketBar) {
 	var prevClose fixed.Price
 	for i := range bars {
 		bars[i].PrevClose = prevClose
@@ -235,5 +235,47 @@ func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate ti
 			prevClose = bars[i].RawClose
 		}
 	}
+}
+
+func recordUniqueBar(seen map[int]pit.MarketBar, bar pit.MarketBar) (bool, error) {
+	if prev, dup := seen[bar.Date.Int()]; dup {
+		if sameOHLCV(prev, bar) {
+			return false, nil
+		}
+		return false, fmt.Errorf("%w on %s", ErrConflictingDuplicateBar, bar.Date.ISO())
+	}
+	seen[bar.Date.Int()] = bar
+	return true, nil
+}
+
+func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate timeline.Date) ([]pit.MarketBar, error) {
+	cleaned, err := stripFChartCommentsAndCDATA(xmlBody)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.Contains(strings.ToLower(cleaned), "<chartdata") {
+		return nil, ErrInvalidFChartXML
+	}
+	tags := reItemTag.FindAllString(cleaned, -1)
+	bars := make([]pit.MarketBar, 0, len(tags))
+	seenDates := make(map[int]pit.MarketBar, len(tags))
+	for _, tag := range tags {
+		bar, err := parseItemTag(tag, symbol, market)
+		if err != nil {
+			return nil, err
+		}
+		if !maxDate.IsZero() && bar.Date.After(maxDate) {
+			continue
+		}
+		added, err := recordUniqueBar(seenDates, bar)
+		if err != nil {
+			return nil, err
+		}
+		if added {
+			bars = append(bars, bar)
+		}
+	}
+	sort.Slice(bars, func(i, j int) bool { return bars[i].Date.Int() < bars[j].Date.Int() })
+	setPrevCloses(bars)
 	return bars, nil
 }

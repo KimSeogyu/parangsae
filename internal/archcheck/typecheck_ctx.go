@@ -1,0 +1,284 @@
+package archcheck
+
+import (
+	"fmt"
+	"go/ast"
+	"go/token"
+	"go/types"
+)
+
+type typeCheckInput struct {
+	fset       *token.FileSet
+	info       *types.Info
+	unit       *pkgUnit
+	modulePath string
+	policy     *Policy
+}
+
+type typeCheckCtx struct {
+	fset                *token.FileSet
+	info                *types.Info
+	unit                *pkgUnit
+	modulePath          string
+	policy              *Policy
+	enginePkgPath       string
+	timelinePkgPath     string
+	allowNet            bool
+	allowProc           bool
+	allowEnv            bool
+	allowFSW            bool
+	allowLiveSubmit     bool
+	allowHoldoutRead    bool
+	allowedNewReqIdents map[*ast.Ident]bool
+	aliasedCallee       map[types.Object]types.Object
+	varAssignedTypes    map[types.Object][]types.Type
+	violations          []Violation
+}
+
+func newTypeCheckCtx(in typeCheckInput) *typeCheckCtx {
+	mod := in.unit.modName
+	return &typeCheckCtx{
+		fset:                in.fset,
+		info:                in.info,
+		unit:                in.unit,
+		modulePath:          in.modulePath,
+		policy:              in.policy,
+		enginePkgPath:       in.modulePath + "/internal/engine",
+		timelinePkgPath:     in.modulePath + "/internal/timeline",
+		allowNet:            in.policy.AllowedEff[mod]["net"],
+		allowProc:           in.policy.AllowedEff[mod]["process"],
+		allowEnv:            in.policy.AllowedEff[mod]["env"],
+		allowFSW:            in.policy.AllowedEff[mod]["fs_write"],
+		allowLiveSubmit:     in.policy.AllowedCaps[mod]["live_order_submit"],
+		allowHoldoutRead:    in.policy.AllowedCaps[mod]["holdout_read"],
+		allowedNewReqIdents: make(map[*ast.Ident]bool),
+		aliasedCallee:       make(map[types.Object]types.Object),
+		varAssignedTypes:    make(map[types.Object][]types.Type),
+	}
+}
+
+func (c *typeCheckCtx) run() []Violation {
+	c.recordAssignments()
+	for _, f := range c.unit.files {
+		c.walkNode(f, nil)
+	}
+	c.checkGenericInstances()
+	c.checkUses()
+	c.checkSelections()
+	return c.violations
+}
+
+func (c *typeCheckCtx) emit(pos token.Position, rule, msg string) {
+	c.violations = append(c.violations, Violation{
+		File: pos.Filename,
+		Line: pos.Line,
+		Rule: rule,
+		Msg:  msg,
+	})
+}
+
+func matchHTTPRequest(t types.Type) bool {
+	return isTargetNamedOrDefinedStruct(t, "net/http", "Request")
+}
+
+func matchRawDialer(t types.Type) bool {
+	return isTargetNamedOrDefinedStruct(t, "net", "Dialer") ||
+		isTargetNamedOrDefinedStruct(t, "crypto/tls", "Dialer")
+}
+
+func matchOSFile(t types.Type) bool {
+	return isTargetNamedOrDefinedStruct(t, "os", "File")
+}
+
+func matchOSRoot(t types.Type) bool {
+	return isTargetNamedOrDefinedStruct(t, "os", "Root")
+}
+
+func (c *typeCheckCtx) matchCausal(t types.Type) bool {
+	return isTargetNamedOrDefinedStruct(t, c.timelinePkgPath, "Causal")
+}
+
+func (c *typeCheckCtx) matchHoldoutTokenOrSession(t types.Type) bool {
+	return isTargetNamedOrDefinedStruct(t, c.enginePkgPath, "HoldoutUnlockToken") ||
+		isTargetNamedOrDefinedStruct(t, c.enginePkgPath, "HoldoutSession")
+}
+
+func (c *typeCheckCtx) matchHoldout(t types.Type) bool {
+	return isTargetNamedOrDefinedStruct(t, c.enginePkgPath, "RunConfig") ||
+		c.matchHoldoutTokenOrSession(t) ||
+		hasHoldoutRunConfigField(t, c.enginePkgPath)
+}
+
+func (c *typeCheckCtx) containsProtected(t types.Type, match func(types.Type) bool) bool {
+	return typeTransitivelyContains(t, c.modulePath, match, make(map[types.Type]bool))
+}
+
+func (c *typeCheckCtx) recordAssignments() {
+	for _, f := range c.unit.files {
+		ast.Inspect(f, c.recordAssignNode)
+	}
+}
+
+func (c *typeCheckCtx) recordAssignNode(n ast.Node) bool {
+	switch x := n.(type) {
+	case *ast.ValueSpec:
+		for i, id := range x.Names {
+			if i < len(x.Values) {
+				c.recordAssign(id, x.Values[i])
+			}
+		}
+	case *ast.AssignStmt:
+		if len(x.Lhs) != len(x.Rhs) {
+			return true
+		}
+		for i, lhs := range x.Lhs {
+			if id, ok := unwrapParens(lhs).(*ast.Ident); ok {
+				c.recordAssign(id, x.Rhs[i])
+			}
+		}
+	}
+	return true
+}
+
+func (c *typeCheckCtx) recordAssign(lhsIdent *ast.Ident, rhs ast.Expr) {
+	if lhsIdent == nil || lhsIdent.Name == "_" || rhs == nil {
+		return
+	}
+	lhsObj := lookupIdentObj(c.info, lhsIdent)
+	if lhsObj == nil {
+		return
+	}
+	c.recordCalleeAlias(lhsObj, rhs)
+	c.varAssignedTypes[lhsObj] = append(c.varAssignedTypes[lhsObj], collectExprTypes(rhs, c.info, nil)...)
+}
+
+func (c *typeCheckCtx) recordCalleeAlias(lhsObj types.Object, rhs ast.Expr) {
+	rhsCid := extractCalleeIdent(rhs)
+	if rhsCid == nil {
+		return
+	}
+	if _, isCall := unwrapParens(rhs).(*ast.CallExpr); isCall {
+		return
+	}
+	if rhsObj := c.info.Uses[rhsCid]; rhsObj != nil {
+		c.aliasedCallee[lhsObj] = rhsObj
+	}
+}
+
+func (c *typeCheckCtx) walkNode(n ast.Node, curSig *types.Signature) {
+	if n == nil {
+		return
+	}
+	switch x := n.(type) {
+	case *ast.FuncDecl:
+		c.walkFuncDecl(x, curSig)
+		return
+	case *ast.FuncLit:
+		c.walkFuncLit(x, curSig)
+		return
+	default:
+		c.visitNode(n, curSig)
+	}
+	ast.Inspect(n, func(child ast.Node) bool {
+		if child == nil || child == n {
+			return true
+		}
+		c.walkNode(child, curSig)
+		return false
+	})
+}
+
+func (c *typeCheckCtx) visitNode(n ast.Node, curSig *types.Signature) {
+	switch x := n.(type) {
+	case *ast.CallExpr:
+		c.walkCallExpr(x)
+	case *ast.ValueSpec:
+		c.walkValueSpec(x)
+	case *ast.FuncType:
+		c.walkFuncType(x)
+	case *ast.CompositeLit:
+		c.walkCompositeLit(x)
+	case *ast.AssignStmt:
+		c.walkAssignStmt(x)
+	case *ast.SendStmt:
+		c.checkSendStmt(x)
+	case *ast.ReturnStmt:
+		c.checkReturnStmt(x, curSig)
+	case *ast.TypeAssertExpr:
+		c.checkTypeAssert(x)
+	case *ast.TypeSwitchStmt:
+		c.checkTypeSwitch(x)
+	case *ast.IndexExpr:
+		c.walkIndexExpr(x)
+	case *ast.IncDecStmt:
+		c.walkIncDecStmt(x)
+	case *ast.UnaryExpr:
+		c.walkUnaryExpr(x)
+	}
+}
+
+func (c *typeCheckCtx) walkFuncDecl(x *ast.FuncDecl, curSig *types.Signature) {
+	if x.Recv != nil {
+		c.walkNode(x.Recv, curSig)
+	}
+	if x.Type != nil {
+		c.walkNode(x.Type, curSig)
+	}
+	nextSig := c.funcDeclSignature(x, curSig)
+	if x.Body != nil {
+		c.walkNode(x.Body, nextSig)
+	}
+}
+
+func (c *typeCheckCtx) funcDeclSignature(x *ast.FuncDecl, fallback *types.Signature) *types.Signature {
+	if x.Name == nil {
+		return fallback
+	}
+	obj := c.info.Defs[x.Name]
+	if obj == nil || obj.Type() == nil {
+		return fallback
+	}
+	if sig, ok := types.Unalias(obj.Type()).Underlying().(*types.Signature); ok {
+		return sig
+	}
+	return fallback
+}
+
+func (c *typeCheckCtx) walkFuncLit(x *ast.FuncLit, curSig *types.Signature) {
+	if x.Type != nil {
+		c.walkNode(x.Type, curSig)
+	}
+	nextSig := curSig
+	if tv, ok := c.info.Types[x]; ok && tv.Type != nil {
+		if sig, ok := types.Unalias(tv.Type).Underlying().(*types.Signature); ok {
+			nextSig = sig
+		}
+	}
+	if x.Body != nil {
+		c.walkNode(x.Body, nextSig)
+	}
+}
+
+func (c *typeCheckCtx) checkGenericInstances() {
+	for ident, inst := range c.info.Instances {
+		if inst.TypeArgs == nil {
+			continue
+		}
+		pos := c.fset.Position(ident.Pos())
+		for i := 0; i < inst.TypeArgs.Len(); i++ {
+			c.checkGenericTypeArg(pos, inst.TypeArgs.At(i))
+		}
+	}
+}
+
+func (c *typeCheckCtx) checkGenericTypeArg(pos token.Position, ta types.Type) {
+	if !c.allowLiveSubmit && c.containsProtected(ta, matchHTTPRequest) {
+		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not instantiate generic with net/http.Request without live_order_submit capability", c.unit.modName))
+	}
+	if c.unit.modName != "internal/timeline" && c.containsProtected(ta, c.matchCausal) {
+		c.emit(pos, "causal_sealed", fmt.Sprintf("module %s may not instantiate generic with timeline.Causal outside internal/timeline", c.unit.modName))
+	}
+	if !c.allowHoldoutRead && c.containsProtected(ta, c.matchHoldout) {
+		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not instantiate generic with holdout-protected engine type without holdout_read capability", c.unit.modName))
+	}
+}

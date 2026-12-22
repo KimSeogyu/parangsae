@@ -65,7 +65,9 @@ func ValidateKRXSymbol(symbol string) error {
 	}
 	for i := 0; i < 6; i++ {
 		ch := symbol[i]
-		if !((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z')) {
+		isDigit := ch >= '0' && ch <= '9'
+		isUpper := ch >= 'A' && ch <= 'Z'
+		if !isDigit && !isUpper {
 			return fmt.Errorf("%w: %q", ErrInvalidKRXSymbol, symbol)
 		}
 	}
@@ -122,10 +124,6 @@ func CredentialStatus(store *secrets.Store) []secrets.FieldStatus {
 	return store.Inspect(CredentialRequirements())
 }
 
-func LoadKey() (string, error) {
-	return LoadKeyFromStore(secrets.Load())
-}
-
 func LoadKeyFromStore(store *secrets.Store) (string, error) {
 	resolved, resolveErr := store.Resolve(CredentialRequirements())
 	if resolveErr != nil {
@@ -164,107 +162,23 @@ func New(key string, baseURL string) *Client {
 	}
 }
 
-type scrubbedError struct {
-	msg   string
-	cause error
+type ListPageRequest struct {
+	BgnDe    string
+	EndDe    string
+	DetailTy string
+	Page     int
 }
 
-func (e scrubbedError) Error() string { return e.msg }
-
-func (e scrubbedError) Is(target error) bool {
-	if target == nil {
-		return false
-	}
-	return errors.Is(e.cause, target)
-}
-
-func lowerPercentHex(s string) string {
-	var sb strings.Builder
-	sb.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] == '%' && i+2 < len(s) && isHexByte(s[i+1]) && isHexByte(s[i+2]) {
-			sb.WriteByte('%')
-			sb.WriteByte(toLowerASCII(s[i+1]))
-			sb.WriteByte(toLowerASCII(s[i+2]))
-			i += 2
-			continue
-		}
-		sb.WriteByte(s[i])
-	}
-	return sb.String()
-}
-
-func isHexByte(b byte) bool {
-	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
-}
-
-func toLowerASCII(b byte) byte {
-	if b >= 'A' && b <= 'Z' {
-		return b + ('a' - 'A')
-	}
-	return b
-}
-
-func (c *Client) redact(msg string) string {
-	if c.key == "" || msg == "" {
-		return msg
-	}
-	qEsc := url.QueryEscape(c.key)
-	pEsc := url.PathEscape(c.key)
-	variants := []string{
-		c.key,
-		qEsc,
-		lowerPercentHex(qEsc),
-		pEsc,
-		lowerPercentHex(pEsc),
-	}
-	out := msg
-	for _, v := range variants {
-		if v != "" {
-			out = strings.ReplaceAll(out, v, "[REDACTED]")
-		}
-	}
-	return out
-}
-
-func (c *Client) scrub(err error) error {
-	if err == nil || c.key == "" {
-		return err
-	}
-	return scrubbedError{
-		msg:   c.redact(err.Error()),
-		cause: err,
-	}
-}
-
-func (c *Client) getBounded(ctx context.Context, path string, q url.Values, maxBytes int64) (int, []byte, error) {
-	u := c.baseURL + path + "?" + q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return 0, nil, c.scrub(err)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return 0, nil, c.scrub(err)
-	}
-	defer resp.Body.Close()
-	body, err := readBounded(resp.Body, maxBytes)
-	if err != nil {
-		return 0, nil, c.scrub(err)
-	}
-	return resp.StatusCode, body, nil
-}
-
-func (c *Client) FetchListPage(ctx context.Context, bgnDe, endDe, detailTy string, page int) (*ListResp, error) {
+func (c *Client) FetchListPage(ctx context.Context, req ListPageRequest) (*ListResp, error) {
 	q := url.Values{}
 	q.Set("crtfc_key", c.key)
-	q.Set("bgn_de", bgnDe)
-	q.Set("end_de", endDe)
-	if detailTy != "" {
-		q.Set("pblntf_detail_ty", detailTy)
+	q.Set("bgn_de", req.BgnDe)
+	q.Set("end_de", req.EndDe)
+	if req.DetailTy != "" {
+		q.Set("pblntf_detail_ty", req.DetailTy)
 	}
 	q.Set("last_reprt_at", "N")
-	q.Set("page_no", fmt.Sprintf("%d", page))
+	q.Set("page_no", fmt.Sprintf("%d", req.Page))
 	q.Set("page_count", "100")
 	statusCode, body, err := c.getBounded(ctx, "/api/list.json", q, MaxJSONResponseBytes)
 	if err != nil {
@@ -291,6 +205,54 @@ func (c *Client) FetchListPage(ctx context.Context, bgnDe, endDe, detailTy strin
 	return &out, nil
 }
 
+func appendUniqueListItems(all []ListItem, items []ListItem, seenRcept, seen map[string]bool) ([]ListItem, int) {
+	addedUnseen := 0
+	for _, item := range items {
+		rcept := strings.TrimSpace(item.RceptNo)
+		if rcept == "" {
+			all = append(all, item)
+			continue
+		}
+		if seenRcept[rcept] {
+			continue
+		}
+		seenRcept[rcept] = true
+		addedUnseen++
+		if seen != nil {
+			if seen[rcept] {
+				continue
+			}
+			seen[rcept] = true
+		}
+		all = append(all, item)
+	}
+	return all, addedUnseen
+}
+
+func (c *Client) fetchListChunk(ctx context.Context, req ListPageRequest, seen map[string]bool) ([]ListItem, error) {
+	var chunk []ListItem
+	seenRcept := make(map[string]bool)
+	for page := 1; ; page++ {
+		pageReq := req
+		pageReq.Page = page
+		resp, err := c.FetchListPage(ctx, pageReq)
+		if err != nil {
+			return nil, err
+		}
+		if len(resp.List) == 0 {
+			return chunk, nil
+		}
+		var addedUnseen int
+		chunk, addedUnseen = appendUniqueListItems(chunk, resp.List, seenRcept, seen)
+		if (page > 1 && addedUnseen == 0) || page >= resp.TotalPage {
+			return chunk, nil
+		}
+		if page >= maxListPages {
+			return nil, c.scrub(fmt.Errorf("opendart: list pagination exceeded %d pages (total_page=%d)", maxListPages, resp.TotalPage))
+		}
+	}
+}
+
 func (c *Client) FetchListRange(ctx context.Context, fromDate, toDate timeline.Date, detailTy string) ([]ListItem, error) {
 	if fromDate.IsZero() || toDate.IsZero() || fromDate.After(toDate) {
 		return nil, fmt.Errorf("opendart: invalid date range %s..%s", fromDate.ISO(), toDate.ISO())
@@ -302,41 +264,15 @@ func (c *Client) FetchListRange(ctx context.Context, fromDate, toDate timeline.D
 		if chunkEnd.After(toDate) {
 			chunkEnd = toDate
 		}
-		seenRcept := make(map[string]bool)
-		for page := 1; ; page++ {
-			resp, err := c.FetchListPage(ctx, cur.Compact(), chunkEnd.Compact(), detailTy, page)
-			if err != nil {
-				return nil, err
-			}
-			if len(resp.List) == 0 {
-				break
-			}
-			addedUnseen := 0
-			for _, item := range resp.List {
-				rcept := strings.TrimSpace(item.RceptNo)
-				if rcept != "" {
-					if seenRcept[rcept] {
-						continue
-					}
-					seenRcept[rcept] = true
-					addedUnseen++
-					if seen[rcept] {
-						continue
-					}
-					seen[rcept] = true
-				}
-				all = append(all, item)
-			}
-			if page > 1 && addedUnseen == 0 {
-				break
-			}
-			if page >= resp.TotalPage {
-				break
-			}
-			if page >= maxListPages {
-				return nil, c.scrub(fmt.Errorf("opendart: list pagination exceeded %d pages (total_page=%d)", maxListPages, resp.TotalPage))
-			}
+		chunk, err := c.fetchListChunk(ctx, ListPageRequest{
+			BgnDe:    cur.Compact(),
+			EndDe:    chunkEnd.Compact(),
+			DetailTy: detailTy,
+		}, seen)
+		if err != nil {
+			return nil, err
 		}
+		all = append(all, chunk...)
 		cur = chunkEnd.AddDays(1)
 	}
 	return all, nil

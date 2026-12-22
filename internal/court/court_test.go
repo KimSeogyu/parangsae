@@ -1858,7 +1858,7 @@ func TestAstra2P3RefutesStressRunWithoutVerifiedMarkOrFills(t *testing.T) {
 	if !p2.Passed {
 		t.Fatalf("expected base run to pass P2 (flat before unverified final bar), got %+v", p2)
 	}
-	p3, _, _, _ := judgeRealEdgeAndFragility(stream, func() engine.Strategy { return &astra2DelayUnverifiedStrat{} }, cfg, baseRes)
+	p3, _ := judgeRealEdgeAndFragility(stream, func() engine.Strategy { return &astra2DelayUnverifiedStrat{} }, cfg, baseRes)
 	if p3.Passed {
 		t.Fatalf("expected P3 to refute when +1 bar delay run leaves unverified terminal mark, got %+v", p3)
 	}

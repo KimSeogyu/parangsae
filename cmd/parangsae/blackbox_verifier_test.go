@@ -310,17 +310,23 @@ func TestBlackboxStrategyTargetedCounterexamples(t *testing.T) {
 	decisionUs := timeline.MakeDate(2026, time.January, 2).KSTMarketCloseMicros()
 	adapter := newLiveStrategyAdapter(&w10BuyOnceStrat{sym: "005930", qty: bbQty(1), date: timeline.MakeDate(2026, time.January, 5)})
 	led := ledger.New(initCash, ledger.AccountingFIFO)
-	ords, err := adapter.EvaluateCycle(led, initCash.Ticks(), timeline.NewDecisionTime(decisionUs), timeline.MakeDate(2026, time.January, 2), []timeline.Fact{
-		{
-			Kind:   timeline.FactBar,
-			Symbol: "005930",
-			TS:     bbTS(futureUs, futureUs),
-			Payload: pit.MarketBar{
-				Symbol: "005930", Market: instrument.MarketKRXKOSPI, Date: timeline.MakeDate(2026, time.January, 5),
-				RawOpen: bbPrice(50_000), RawHigh: bbPrice(51_000), RawLow: bbPrice(49_000), RawClose: bbPrice(50_000), Volume: bbQty(100_000), VerifiedRaw: true,
+	ords, err := adapter.EvaluateCycle(liveEvalRequest{
+		led:                led,
+		availableCashTicks: initCash.Ticks(),
+		decision:           timeline.NewDecisionTime(decisionUs),
+		date:               timeline.MakeDate(2026, time.January, 2),
+		facts: []timeline.Fact{
+			{
+				Kind:   timeline.FactBar,
+				Symbol: "005930",
+				TS:     bbTS(futureUs, futureUs),
+				Payload: pit.MarketBar{
+					Symbol: "005930", Market: instrument.MarketKRXKOSPI, Date: timeline.MakeDate(2026, time.January, 5),
+					RawOpen: bbPrice(50_000), RawHigh: bbPrice(51_000), RawLow: bbPrice(49_000), RawClose: bbPrice(50_000), Volume: bbQty(100_000), VerifiedRaw: true,
+				},
 			},
 		},
-	}, nil)
+	})
 	if err != nil || len(ords) != 0 {
 		t.Fatalf("expected future fact blocked before ingestion, got ords=%+v err=%v", ords, err)
 	}

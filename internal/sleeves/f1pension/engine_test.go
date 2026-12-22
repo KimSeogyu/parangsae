@@ -46,7 +46,7 @@ func loadDevMarketSeries(t *testing.T) *MarketSeries {
 	if err != nil {
 		t.Fatalf("open rf_bis_us.csv: %v", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	r := csv.NewReader(f)
 	recs, err := r.ReadAll()
 	if err != nil {
@@ -300,7 +300,7 @@ func TestF1SignalMatchesMFTMechFlow(t *testing.T) {
 
 		for i := 0; i < n; i++ {
 			prevEq := book.Equity
-			to, maxErr, stepErr := stepBookBar(ms, i, &book, pending, tier.bps)
+			to, maxErr, stepErr := stepBookBar(&book, bookStepSpec{ms: ms, t: i, pendingWeights: pending, costBpsRT: tier.bps})
 			if stepErr != nil {
 				t.Fatalf("%s step %d: %v", tier.name, i, stepErr)
 			}
@@ -362,9 +362,10 @@ func makeSyntheticSeries(dates []string, spyClose []float64, tltClose []float64,
 		adjClose[i] = make([]float64, n)
 		for t := 0; t < n; t++ {
 			px := 100.0
-			if s == "SPY" || s == "QQQ" || s == "IWM" || s == "MDY" {
+			switch s {
+			case "SPY", "QQQ", "IWM", "MDY":
 				px = spyClose[t]
-			} else if s == "TLT" || s == "IEF" {
+			case "TLT", "IEF":
 				px = tltClose[t]
 			}
 			adjOpen[i][t] = px * 0.998
@@ -432,7 +433,7 @@ func TestForwardLiveDay1PlusPersistence(t *testing.T) {
 	outDir := t.TempDir()
 	modDir := "."
 
-	r0, app0, err := RunForwardLiveFromMarket(sliceTo("2026-12-24"), outDir, modDir, "2026-12-24", time.Date(2026, 12, 24, 22, 0, 0, 0, time.UTC))
+	r0, app0, err := RunForwardLiveFromMarket(ForwardRunInput{Series: sliceTo("2026-12-24"), OutDir: outDir, ModuleDir: modDir, AsOfDate: "2026-12-24", AsOfUTC: time.Date(2026, 12, 24, 22, 0, 0, 0, time.UTC)})
 	if err != nil || !app0 || r0.ForwardPaperDay != 0 {
 		t.Fatalf("day 0 failed: app=%v day=%d err=%v", app0, r0.ForwardPaperDay, err)
 	}
@@ -443,7 +444,7 @@ func TestForwardLiveDay1PlusPersistence(t *testing.T) {
 		t.Fatalf("day 0 must start at 1.0 equity with 0 turnover")
 	}
 
-	rSame, appSame, err := RunForwardLiveFromMarket(sliceTo("2026-12-24"), outDir, modDir, "2026-12-25", time.Date(2026, 12, 25, 22, 0, 0, 0, time.UTC))
+	rSame, appSame, err := RunForwardLiveFromMarket(ForwardRunInput{Series: sliceTo("2026-12-24"), OutDir: outDir, ModuleDir: modDir, AsOfDate: "2026-12-25", AsOfUTC: time.Date(2026, 12, 25, 22, 0, 0, 0, time.UTC)})
 	if err != nil || !appSame || rSame.ForwardPaperDay != 1 {
 		t.Fatalf("same-bar holiday run failed: app=%v day=%d err=%v", appSame, rSame.ForwardPaperDay, err)
 	}
@@ -451,7 +452,7 @@ func TestForwardLiveDay1PlusPersistence(t *testing.T) {
 		t.Fatalf("same bar date must yield zero return and zero turnover")
 	}
 
-	r1, app1, err := RunForwardLiveFromMarket(sliceTo("2026-12-28"), outDir, modDir, "2026-12-28", time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC))
+	r1, app1, err := RunForwardLiveFromMarket(ForwardRunInput{Series: sliceTo("2026-12-28"), OutDir: outDir, ModuleDir: modDir, AsOfDate: "2026-12-28", AsOfUTC: time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)})
 	if err != nil || !app1 || r1.ForwardPaperDay != 2 || r1.StepDays != 1 {
 		t.Fatalf("day 2 failed: app=%v day=%d step=%d err=%v", app1, r1.ForwardPaperDay, r1.StepDays, err)
 	}
@@ -465,7 +466,7 @@ func TestForwardLiveDay1PlusPersistence(t *testing.T) {
 		t.Fatalf("conserve err %.3e > 1e-12", r1.MaxConserveErr)
 	}
 
-	rGap, appGap, err := RunForwardLiveFromMarket(sliceTo("2026-12-31"), outDir, modDir, "2026-12-31", time.Date(2026, 12, 31, 22, 0, 0, 0, time.UTC))
+	rGap, appGap, err := RunForwardLiveFromMarket(ForwardRunInput{Series: sliceTo("2026-12-31"), OutDir: outDir, ModuleDir: modDir, AsOfDate: "2026-12-31", AsOfUTC: time.Date(2026, 12, 31, 22, 0, 0, 0, time.UTC)})
 	if err != nil || !appGap || rGap.ForwardPaperDay != 3 || rGap.StepDays != 3 {
 		t.Fatalf("gap step failed: app=%v day=%d step=%d err=%v", appGap, rGap.ForwardPaperDay, rGap.StepDays, err)
 	}
@@ -482,7 +483,7 @@ func TestForwardSameDayIdempotentNoOverwrite(t *testing.T) {
 	outDir := t.TempDir()
 	modDir := "."
 
-	r1, app1, err := RunForwardLiveFromMarket(ms, outDir, modDir, "2024-12-31", time.Date(2024, 12, 31, 23, 0, 0, 0, time.UTC))
+	r1, app1, err := RunForwardLiveFromMarket(ForwardRunInput{Series: ms, OutDir: outDir, ModuleDir: modDir, AsOfDate: "2024-12-31", AsOfUTC: time.Date(2024, 12, 31, 23, 0, 0, 0, time.UTC)})
 	if err != nil || !app1 {
 		t.Fatalf("first run failed: app=%v err=%v", app1, err)
 	}
@@ -501,7 +502,7 @@ func TestForwardSameDayIdempotentNoOverwrite(t *testing.T) {
 	for s := range msMut.Symbols {
 		msMut.AdjClose[s][len(msMut.Dates)-1] *= 1.25
 	}
-	r2, app2, err := RunForwardLiveFromMarket(msMut, outDir, modDir, "2024-12-31", time.Date(2024, 12, 31, 23, 30, 0, 0, time.UTC))
+	r2, app2, err := RunForwardLiveFromMarket(ForwardRunInput{Series: msMut, OutDir: outDir, ModuleDir: modDir, AsOfDate: "2024-12-31", AsOfUTC: time.Date(2024, 12, 31, 23, 30, 0, 0, time.UTC)})
 	if err != nil || app2 {
 		t.Fatalf("second run should be idempotent no-op: app=%v err=%v", app2, err)
 	}
@@ -535,7 +536,7 @@ func TestEquityConservation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("eval %d: %v", i, err)
 		}
-		_, errVal, stepErr := stepBookBar(ms, i, &book, pending, 20.0)
+		_, errVal, stepErr := stepBookBar(&book, bookStepSpec{ms: ms, t: i, pendingWeights: pending, costBpsRT: 20.0})
 		if stepErr != nil {
 			t.Fatalf("step %d: %v", i, stepErr)
 		}

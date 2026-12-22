@@ -125,26 +125,6 @@ func TDToMonthEnd(d time.Time) int {
 	return count
 }
 
-func TDFromMonthStart(d time.Time) int {
-	utc := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)
-	targetMonth := utc.Month()
-	count := 0
-	for cur := time.Date(utc.Year(), targetMonth, 1, 0, 0, 0, 0, time.UTC); cur.Before(utc); cur = cur.AddDate(0, 0, 1) {
-		if IsNYSETradingDay(cur) {
-			count++
-		}
-	}
-	return count
-}
-
-func NextNYSETradingDay(d time.Time) time.Time {
-	cur := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, 1)
-	for !IsNYSETradingDay(cur) {
-		cur = cur.AddDate(0, 0, 1)
-	}
-	return cur
-}
-
 func PrevNYSETradingDay(d time.Time) time.Time {
 	cur := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
 	for !IsNYSETradingDay(cur) {

@@ -4,15 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
-	"parangsae/internal/fixed"
 	"parangsae/internal/pit"
 	"parangsae/internal/timeline"
 )
@@ -63,39 +60,42 @@ func (c *Client) fetchJSONRaw(ctx context.Context, endpoint string, q url.Values
 	return body, false, nil
 }
 
+func stripKRWAmountSign(s string) (string, bool) {
+	if strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") {
+		return strings.TrimSpace(s[1 : len(s)-1]), true
+	}
+	for _, pfx := range []string{"-", "△", "▲"} {
+		if strings.HasPrefix(s, pfx) {
+			return strings.TrimSpace(strings.TrimPrefix(s, pfx)), true
+		}
+	}
+	if strings.HasPrefix(s, "+") {
+		return strings.TrimSpace(strings.TrimPrefix(s, "+")), false
+	}
+	return s, false
+}
+
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func parseSignedKRWAmount(raw string) (int64, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" || s == "-" {
 		return 0, false
 	}
-	neg := false
-	hasSign := false
-	if strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") {
-		neg = true
-		hasSign = true
-		s = strings.TrimSpace(s[1 : len(s)-1])
-	}
-	if !hasSign {
-		for _, pfx := range []string{"-", "△", "▲"} {
-			if strings.HasPrefix(s, pfx) {
-				neg = true
-				hasSign = true
-				s = strings.TrimSpace(strings.TrimPrefix(s, pfx))
-				break
-			}
-		}
-	}
-	if !hasSign && strings.HasPrefix(s, "+") {
-		s = strings.TrimSpace(strings.TrimPrefix(s, "+"))
-	}
+	s, neg := stripKRWAmountSign(s)
 	s = strings.ReplaceAll(strings.TrimSpace(s), ",", "")
-	if s == "" {
+	if !isAllASCIIDigits(s) {
 		return 0, false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return 0, false
-		}
 	}
 	v, err := strconv.ParseInt(s, 10, 64)
 	if err != nil || v < 0 {
@@ -126,255 +126,114 @@ func periodSpanForReport(bsnsYear, reprtCode string) (timeline.Date, timeline.Da
 	}
 }
 
+func classifyIncomeMetric(id, nm string) string {
+	const customID = "-표준계정코드 미사용-"
+	if id == "ifrs-full_Revenue" || (id == customID && nm == "매출액") {
+		return "REVENUE"
+	}
+	if id == "dart_OperatingIncomeLoss" || (id == customID && (nm == "영업이익" || nm == "영업이익(손실)")) {
+		return "OP_INCOME"
+	}
+	if id == "ifrs-full_ProfitLoss" || (id == customID && (nm == "당기순이익" || nm == "당기순이익(손실)")) {
+		return "NET_INCOME"
+	}
+	return ""
+}
+
+func classifyCashFlowMetric(id, nm string) string {
+	const customID = "-표준계정코드 미사용-"
+	if id == "ifrs-full_CashFlowsFromUsedInOperatingActivities" || (id == customID && nm == "영업활동현금흐름") {
+		return "OCF"
+	}
+	if id == "ifrs-full_PurchaseOfPropertyPlantAndEquipment" || (id == customID && nm == "유형자산의취득") {
+		return "CAPEX"
+	}
+	return ""
+}
+
+func classifyBalanceSheetMetric(id, nm string) string {
+	const customID = "-표준계정코드 미사용-"
+	if id == "ifrs-full_Assets" || (id == customID && nm == "자산총계") {
+		return "TOTAL_ASSETS"
+	}
+	if id == "ifrs-full_Equity" || (id == customID && nm == "자본총계") {
+		return "TOTAL_EQUITY"
+	}
+	return ""
+}
+
 func classifyFinancialMetric(row FinancialRow) string {
 	id := strings.TrimSpace(row.AccountID)
 	sj := strings.ToUpper(strings.TrimSpace(row.SjDiv))
 	nm := strings.ReplaceAll(strings.TrimSpace(row.AccountNm), " ", "")
-
-	switch {
-	case (sj == "IS" || sj == "CIS") && (id == "ifrs-full_Revenue" || (id == "-표준계정코드 미사용-" && nm == "매출액")):
-		return "REVENUE"
-	case (sj == "IS" || sj == "CIS") && (id == "dart_OperatingIncomeLoss" || (id == "-표준계정코드 미사용-" && (nm == "영업이익" || nm == "영업이익(손실)"))):
-		return "OP_INCOME"
-	case (sj == "IS" || sj == "CIS") && (id == "ifrs-full_ProfitLoss" || (id == "-표준계정코드 미사용-" && (nm == "당기순이익" || nm == "당기순이익(손실)"))):
-		return "NET_INCOME"
-	case sj == "CF" && (id == "ifrs-full_CashFlowsFromUsedInOperatingActivities" || (id == "-표준계정코드 미사용-" && nm == "영업활동현금흐름")):
-		return "OCF"
-	case sj == "CF" && (id == "ifrs-full_PurchaseOfPropertyPlantAndEquipment" || (id == "-표준계정코드 미사용-" && nm == "유형자산의취득")):
-		return "CAPEX"
-	case sj == "BS" && (id == "ifrs-full_Assets" || (id == "-표준계정코드 미사용-" && nm == "자산총계")):
-		return "TOTAL_ASSETS"
-	case sj == "BS" && (id == "ifrs-full_Equity" || (id == "-표준계정코드 미사용-" && nm == "자본총계")):
-		return "TOTAL_EQUITY"
+	switch sj {
+	case "IS", "CIS":
+		return classifyIncomeMetric(id, nm)
+	case "CF":
+		return classifyCashFlowMetric(id, nm)
+	case "BS":
+		return classifyBalanceSheetMetric(id, nm)
 	default:
 		return ""
 	}
 }
 
-func ParseFinancialRows(symbol, fsDiv string, rows []FinancialRow, rceptNo string, availableTs timeline.AvailableTs) ([]pit.FundamentalRecord, error) {
-	if err := ValidateKRXSymbol(symbol); err != nil {
-		return nil, err
-	}
-	fsDiv = strings.ToUpper(strings.TrimSpace(fsDiv))
-	if fsDiv != "CFS" && fsDiv != "OFS" {
-		return nil, fmt.Errorf("opendart: invalid fs_div %q", fsDiv)
-	}
-	if err := ValidateRceptNo(rceptNo); err != nil {
-		return nil, err
-	}
-	if availableTs.Micros() <= 0 {
-		return nil, fmt.Errorf("opendart: positive available_ts required for %s", rceptNo)
-	}
-	var out []pit.FundamentalRecord
-	type periodKey struct {
-		start timeline.Date
-		end   timeline.Date
-		code  string
-	}
-	type metricPeriodKey struct {
-		metric string
-		pk     periodKey
-	}
-	ocfByPeriod := make(map[periodKey]int64)
-	capexByPeriod := make(map[periodKey]int64)
-	seenMetricVal := make(map[metricPeriodKey]int64)
-
-	for _, row := range rows {
-		if !strings.EqualFold(strings.TrimSpace(row.Currency), "KRW") {
-			continue
-		}
-		if !strings.EqualFold(strings.TrimSpace(row.FsDiv), fsDiv) {
-			continue
-		}
-		base := classifyFinancialMetric(row)
-		if base == "" {
-			continue
-		}
-		val, ok := parseSignedKRWAmount(row.ThstrmAmount)
-		if !ok {
-			continue
-		}
-		pStart, pEnd, err := periodSpanForReport(row.BsnsYear, row.ReprtCode)
-		if err != nil {
-			continue
-		}
-		pk := periodKey{start: pStart, end: pEnd, code: strings.TrimSpace(row.ReprtCode)}
-		if base == "CAPEX" {
-			if val == math.MinInt64 {
-				return nil, fixed.ErrOverflow
-			}
-			if val < 0 {
-				val = -val
-			}
-			if prev, dup := capexByPeriod[pk]; dup {
-				if prev != val {
-					return nil, fmt.Errorf("opendart: conflicting duplicate CAPEX for %s %s (%d vs %d)", symbol, pk.code, prev, val)
-				}
-				continue
-			}
-			capexByPeriod[pk] = val
-			continue
-		}
-		mk := metricPeriodKey{metric: base, pk: pk}
-		if prev, dup := seenMetricVal[mk]; dup {
-			if prev != val {
-				return nil, fmt.Errorf("opendart: conflicting duplicate %s for %s %s (%d vs %d)", base, symbol, pk.code, prev, val)
-			}
-			continue
-		}
-		seenMetricVal[mk] = val
-		if base == "OCF" {
-			ocfByPeriod[pk] = val
-		}
-		rec, err := pit.ValidateFundamentalRecord(pit.FundamentalRecord{
-			Symbol:      symbol,
-			Metric:      base + "_" + fsDiv,
-			PeriodStart: pStart,
-			PeriodEnd:   pEnd,
-			ReportCode:  pk.code,
-			FilingID:    rceptNo,
-			Unit:        pit.UnitKRW,
-			Value:       val,
-			ScaleExp:    0,
-			AvailableTs: availableTs,
-		})
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, rec)
-	}
-	fcfKeys := make([]periodKey, 0, len(ocfByPeriod))
-	for pk := range ocfByPeriod {
-		if _, hasCapex := capexByPeriod[pk]; hasCapex {
-			fcfKeys = append(fcfKeys, pk)
-		}
-	}
-	sort.Slice(fcfKeys, func(i, j int) bool {
-		if fcfKeys[i].end.Int() != fcfKeys[j].end.Int() {
-			return fcfKeys[i].end.Int() < fcfKeys[j].end.Int()
-		}
-		if fcfKeys[i].start.Int() != fcfKeys[j].start.Int() {
-			return fcfKeys[i].start.Int() < fcfKeys[j].start.Int()
-		}
-		return fcfKeys[i].code < fcfKeys[j].code
-	})
-	for _, pk := range fcfKeys {
-		ocf := ocfByPeriod[pk]
-		capex := capexByPeriod[pk]
-		fcf, err := fixed.CheckedSub(ocf, capex)
-		if err != nil {
-			return nil, err
-		}
-		rec, err := pit.ValidateFundamentalRecord(pit.FundamentalRecord{
-			Symbol:      symbol,
-			Metric:      "FCF_" + fsDiv,
-			PeriodStart: pk.start,
-			PeriodEnd:   pk.end,
-			ReportCode:  pk.code,
-			FilingID:    rceptNo,
-			Unit:        pit.UnitKRW,
-			Value:       fcf,
-			ScaleExp:    0,
-			AvailableTs: availableTs,
-		})
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, rec)
-	}
-	return out, nil
+type ParseDividendRowsRequest struct {
+	Symbol      string
+	IsPreferred bool
+	ReprtCode   string
+	Rows        []DividendRow
+	RceptNo     string
+	AvailableTs timeline.AvailableTs
 }
 
-func ParseDividendRows(symbol string, isPreferred bool, reprtCode string, rows []DividendRow, rceptNo string, availableTs timeline.AvailableTs) ([]pit.FundamentalRecord, error) {
-	if err := ValidateKRXSymbol(symbol); err != nil {
-		return nil, err
+func parseSingleDividendRow(req ParseDividendRowsRequest, wantStock string, row DividendRow) (pit.FundamentalRecord, bool, error) {
+	if strings.ReplaceAll(strings.TrimSpace(row.Se), " ", "") != "주당현금배당금(원)" {
+		return pit.FundamentalRecord{}, false, nil
 	}
-	if err := ValidateRceptNo(rceptNo); err != nil {
-		return nil, err
+	if strings.TrimSpace(row.StockKnd) != wantStock {
+		return pit.FundamentalRecord{}, false, nil
 	}
-	if availableTs.Micros() <= 0 {
-		return nil, fmt.Errorf("opendart: positive available_ts required for %s", rceptNo)
+	dps, ok := parseSignedKRWAmount(row.Thstrm)
+	if !ok || dps < 0 {
+		return pit.FundamentalRecord{}, false, nil
+	}
+	stlmDt, err := timeline.ParseDate(strings.TrimSpace(row.StlmDt))
+	if err != nil {
+		return pit.FundamentalRecord{}, false, nil
+	}
+	rec, err := pit.ValidateFundamentalRecord(pit.FundamentalRecord{
+		Symbol:      req.Symbol,
+		Metric:      "DPS_KRW",
+		PeriodStart: timeline.MakeDate(stlmDt.Year(), time.January, 1),
+		PeriodEnd:   stlmDt,
+		ReportCode:  strings.TrimSpace(req.ReprtCode),
+		FilingID:    req.RceptNo,
+		Unit:        pit.UnitKRW,
+		Value:       dps,
+		ScaleExp:    0,
+		AvailableTs: req.AvailableTs,
+	})
+	return rec, err == nil, err
+}
+
+func ParseDividendRows(req ParseDividendRowsRequest) ([]pit.FundamentalRecord, error) {
+	if err := validateFinancialParseRequest(req.Symbol, req.RceptNo, req.AvailableTs); err != nil {
+		return nil, err
 	}
 	wantStock := "보통주"
-	if isPreferred {
+	if req.IsPreferred {
 		wantStock = "우선주"
 	}
 	var out []pit.FundamentalRecord
-	for _, row := range rows {
-		se := strings.ReplaceAll(strings.TrimSpace(row.Se), " ", "")
-		if se != "주당현금배당금(원)" {
-			continue
-		}
-		if strings.TrimSpace(row.StockKnd) != wantStock {
-			continue
-		}
-		dps, ok := parseSignedKRWAmount(row.Thstrm)
-		if !ok || dps < 0 {
-			continue
-		}
-		stlmDt, err := timeline.ParseDate(strings.TrimSpace(row.StlmDt))
-		if err != nil {
-			continue
-		}
-		rec, err := pit.ValidateFundamentalRecord(pit.FundamentalRecord{
-			Symbol:      symbol,
-			Metric:      "DPS_KRW",
-			PeriodStart: timeline.MakeDate(stlmDt.Year(), time.January, 1),
-			PeriodEnd:   stlmDt,
-			ReportCode:  strings.TrimSpace(reprtCode),
-			FilingID:    rceptNo,
-			Unit:        pit.UnitKRW,
-			Value:       dps,
-			ScaleExp:    0,
-			AvailableTs: availableTs,
-		})
+	for _, row := range req.Rows {
+		rec, ok, err := parseSingleDividendRow(req, wantStock, row)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, rec)
+		if ok {
+			out = append(out, rec)
+		}
 	}
 	return out, nil
-}
-
-func (c *Client) FetchFinancials(ctx context.Context, corpCode, symbol, bsnsYear, reprtCode, fsDiv, rceptNo string, availableTs timeline.AvailableTs) ([]pit.FundamentalRecord, error) {
-	if err := ValidateCorpCode(corpCode); err != nil {
-		return nil, err
-	}
-	q := url.Values{}
-	q.Set("corp_code", corpCode)
-	q.Set("bsns_year", bsnsYear)
-	q.Set("reprt_code", reprtCode)
-	q.Set("fs_div", fsDiv)
-	body, empty, err := c.fetchJSONRaw(ctx, "/api/fnlttSinglAcntAll.json", q)
-	if err != nil || empty {
-		return nil, err
-	}
-	var resp struct {
-		List []FinancialRow `json:"list"`
-	}
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, c.scrub(err)
-	}
-	return ParseFinancialRows(symbol, fsDiv, resp.List, rceptNo, availableTs)
-}
-
-func (c *Client) FetchDividends(ctx context.Context, corpCode, symbol string, isPreferred bool, bsnsYear, reprtCode, rceptNo string, availableTs timeline.AvailableTs) ([]pit.FundamentalRecord, error) {
-	if err := ValidateCorpCode(corpCode); err != nil {
-		return nil, err
-	}
-	q := url.Values{}
-	q.Set("corp_code", corpCode)
-	q.Set("bsns_year", bsnsYear)
-	q.Set("reprt_code", reprtCode)
-	body, empty, err := c.fetchJSONRaw(ctx, "/api/alotMatter.json", q)
-	if err != nil || empty {
-		return nil, err
-	}
-	var resp struct {
-		List []DividendRow `json:"list"`
-	}
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, c.scrub(err)
-	}
-	return ParseDividendRows(symbol, isPreferred, reprtCode, resp.List, rceptNo, availableTs)
 }

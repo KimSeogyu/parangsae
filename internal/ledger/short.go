@@ -2,9 +2,6 @@ package ledger
 
 import (
 	"errors"
-	"fmt"
-	"math/big"
-	"sort"
 
 	"parangsae/internal/fixed"
 	"parangsae/internal/timeline"
@@ -127,6 +124,49 @@ func (l *Ledger) applyShortOpenUnchecked(ev FillEvent, qty fixed.Qty, notionalTi
 	return nil
 }
 
+type shortConsumeState struct {
+	toCover      int64
+	basisRemoved int64
+	newLots      []ShortLot
+}
+
+func (s *shortConsumeState) consumeLot(lot ShortLot) error {
+	if s.toCover == 0 {
+		s.newLots = append(s.newLots, lot)
+		return nil
+	}
+	if lot.Qty.Ticks() <= s.toCover {
+		var err error
+		s.basisRemoved, err = fixed.CheckedAdd(s.basisRemoved, lot.ProceedsBasisTicks)
+		if err != nil {
+			return err
+		}
+		s.toCover -= lot.Qty.Ticks()
+		return nil
+	}
+	partBasis, err := fixed.MulDivFloor(lot.ProceedsBasisTicks, s.toCover, lot.Qty.Ticks())
+	if err != nil {
+		return err
+	}
+	remBasis, err := fixed.CheckedSub(lot.ProceedsBasisTicks, partBasis)
+	if err != nil {
+		return err
+	}
+	s.basisRemoved, err = fixed.CheckedAdd(s.basisRemoved, partBasis)
+	if err != nil {
+		return err
+	}
+	leftQty, err := fixed.NewQty(lot.Qty.Ticks() - s.toCover)
+	if err != nil {
+		return err
+	}
+	lot.Qty = leftQty
+	lot.ProceedsBasisTicks = remBasis
+	s.newLots = append(s.newLots, lot)
+	s.toCover = 0
+	return nil
+}
+
 func consumeShortLotsFIFO(sp *ShortPosition, coverQty fixed.Qty) (int64, error) {
 	if err := verifyShortLotsMatchPosition(sp); err != nil {
 		return 0, err
@@ -135,48 +175,16 @@ func consumeShortLotsFIFO(sp *ShortPosition, coverQty fixed.Qty) (int64, error) 
 	if err != nil {
 		return 0, err
 	}
-	toCover := coverQty.Ticks()
-	var basisRemoved int64
-	var newLots []ShortLot
-	for i := 0; i < len(sp.Lots); i++ {
-		lot := sp.Lots[i]
-		if toCover == 0 {
-			newLots = append(newLots, lot)
-			continue
-		}
-		if lot.Qty.Ticks() <= toCover {
-			basisRemoved, err = fixed.CheckedAdd(basisRemoved, lot.ProceedsBasisTicks)
-			if err != nil {
-				return 0, err
-			}
-			toCover -= lot.Qty.Ticks()
-		} else {
-			partBasis, err := fixed.MulDivFloor(lot.ProceedsBasisTicks, toCover, lot.Qty.Ticks())
-			if err != nil {
-				return 0, err
-			}
-			remBasis, err := fixed.CheckedSub(lot.ProceedsBasisTicks, partBasis)
-			if err != nil {
-				return 0, err
-			}
-			basisRemoved, err = fixed.CheckedAdd(basisRemoved, partBasis)
-			if err != nil {
-				return 0, err
-			}
-			leftQty, err := fixed.NewQty(lot.Qty.Ticks() - toCover)
-			if err != nil {
-				return 0, err
-			}
-			lot.Qty = leftQty
-			lot.ProceedsBasisTicks = remBasis
-			newLots = append(newLots, lot)
-			toCover = 0
+	state := shortConsumeState{toCover: coverQty.Ticks()}
+	for _, lot := range sp.Lots {
+		if err := state.consumeLot(lot); err != nil {
+			return 0, err
 		}
 	}
-	if toCover != 0 {
+	if state.toCover != 0 {
 		return 0, ErrInsufficientShares
 	}
-	nextBasis, err := fixed.CheckedSub(sp.ProceedsBasisTicks, basisRemoved)
+	nextBasis, err := fixed.CheckedSub(sp.ProceedsBasisTicks, state.basisRemoved)
 	if err != nil {
 		return 0, err
 	}
@@ -186,8 +194,60 @@ func consumeShortLotsFIFO(sp *ShortPosition, coverQty fixed.Qty) (int64, error) 
 	}
 	sp.Qty = nextQty
 	sp.ProceedsBasisTicks = nextBasis
-	sp.Lots = newLots
-	return basisRemoved, nil
+	sp.Lots = state.newLots
+	return state.basisRemoved, nil
+}
+
+func (l *Ledger) chargeShortLotBorrowFee(lot ShortLot, mark fixed.Price, days, denom int64) error {
+	if lot.BorrowFeeBps.Int64() <= 0 {
+		return nil
+	}
+	notional, err := fixed.CalcNotionalCeil(mark, lot.Qty)
+	if err != nil {
+		return err
+	}
+	num, err := fixed.CheckedMul(lot.BorrowFeeBps.Int64(), days)
+	if err != nil {
+		return err
+	}
+	feeTicks, err := fixed.MulDivCeil(notional.Ticks(), num, denom)
+	if err != nil || feeTicks <= 0 {
+		return err
+	}
+	nextCash, err := fixed.CheckedSub(l.Cash.Ticks(), feeTicks)
+	if err != nil {
+		return err
+	}
+	if nextCash < 0 {
+		return ErrInsufficientCash
+	}
+	nextBorrow, err := fixed.CheckedAdd(l.BorrowFeesPaid.Ticks(), feeTicks)
+	if err != nil {
+		return err
+	}
+	l.Cash = fixed.NewCash(nextCash)
+	l.BorrowFeesPaid = fixed.NewCash(nextBorrow)
+	return nil
+}
+
+func (l *Ledger) accrueShortSymbolFees(sym string, marks map[string]fixed.Price, days, denom int64) error {
+	sp := l.ShortPositions[sym]
+	if sp == nil || sp.Qty.IsZero() {
+		return nil
+	}
+	mark, ok := marks[sym]
+	if !ok {
+		return ErrConservationDrift
+	}
+	if mark.IsZero() {
+		return nil
+	}
+	for _, lot := range sp.Lots {
+		if err := l.chargeShortLotBorrowFee(lot, mark, days, denom); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (l *Ledger) AccrueShortBorrowFees(marks map[string]fixed.Price, days int64) error {
@@ -202,337 +262,11 @@ func (l *Ledger) AccrueShortBorrowFees(marks map[string]fixed.Price, days int64)
 	if err != nil {
 		return err
 	}
-	syms := make([]string, 0, len(l.ShortPositions))
-	for sym := range l.ShortPositions {
-		syms = append(syms, sym)
-	}
-	sort.Strings(syms)
-	for _, sym := range syms {
-		sp := l.ShortPositions[sym]
-		if sp == nil || sp.Qty.IsZero() {
-			continue
-		}
-		mark, ok := marks[sym]
-		if !ok {
+	for _, sym := range sortedKeys(l.ShortPositions) {
+		if err := l.accrueShortSymbolFees(sym, marks, days, denom); err != nil {
 			l.restoreFrom(snap)
-			return ErrConservationDrift
-		}
-		if mark.IsZero() {
-			continue
-		}
-		for _, lot := range sp.Lots {
-			if lot.BorrowFeeBps.Int64() <= 0 {
-				continue
-			}
-			notional, err := fixed.CalcNotionalCeil(mark, lot.Qty)
-			if err != nil {
-				l.restoreFrom(snap)
-				return err
-			}
-			num, err := fixed.CheckedMul(lot.BorrowFeeBps.Int64(), days)
-			if err != nil {
-				l.restoreFrom(snap)
-				return err
-			}
-			feeTicks, err := fixed.MulDivCeil(notional.Ticks(), num, denom)
-			if err != nil {
-				l.restoreFrom(snap)
-				return err
-			}
-			if feeTicks <= 0 {
-				continue
-			}
-			nextCash, err := fixed.CheckedSub(l.Cash.Ticks(), feeTicks)
-			if err != nil {
-				l.restoreFrom(snap)
-				return err
-			}
-			if nextCash < 0 {
-				l.restoreFrom(snap)
-				return ErrInsufficientCash
-			}
-			nextBorrow, err := fixed.CheckedAdd(l.BorrowFeesPaid.Ticks(), feeTicks)
-			if err != nil {
-				l.restoreFrom(snap)
-				return err
-			}
-			l.Cash = fixed.NewCash(nextCash)
-			l.BorrowFeesPaid = fixed.NewCash(nextBorrow)
+			return err
 		}
 	}
 	return nil
-}
-
-func (l *Ledger) ShortLiability(marks map[string]fixed.Price) (fixed.Cash, error) {
-	var total int64
-	for sym, sp := range l.ShortPositions {
-		if sp == nil || sp.Qty.IsZero() {
-			continue
-		}
-		mark, ok := marks[sym]
-		if !ok {
-			return fixed.Cash{}, ErrConservationDrift
-		}
-		val, err := fixed.CalcNotional(mark, sp.Qty)
-		if err != nil {
-			return fixed.Cash{}, err
-		}
-		total, err = fixed.CheckedAdd(total, val.Ticks())
-		if err != nil {
-			return fixed.Cash{}, err
-		}
-	}
-	return fixed.NewCash(total), nil
-}
-
-func (l *Ledger) ShortCollateralRequired(marks map[string]fixed.Price, collateralBps fixed.Bps) (fixed.Cash, error) {
-	if collateralBps.Int64() < 0 {
-		return fixed.Cash{}, fixed.ErrNegative
-	}
-	liab, err := l.ShortLiability(marks)
-	if err != nil {
-		return fixed.Cash{}, err
-	}
-	if liab.Ticks() == 0 || collateralBps.Int64() == 0 {
-		return fixed.Cash{}, nil
-	}
-	req, err := fixed.MulDivCeil(liab.Ticks(), collateralBps.Int64(), fixed.BpsDenom)
-	if err != nil {
-		return fixed.Cash{}, err
-	}
-	return fixed.NewCash(req), nil
-}
-
-func (l *Ledger) ExpiredShortQty(symbol string, asOf timeline.Date) (fixed.Qty, error) {
-	sp := l.ShortPositions[symbol]
-	if sp == nil || sp.Qty.IsZero() {
-		return fixed.Qty{}, nil
-	}
-	var expired int64
-	for _, lot := range sp.Lots {
-		if !lot.MaturityDate.IsZero() && !lot.MaturityDate.After(asOf) {
-			var err error
-			expired, err = fixed.CheckedAdd(expired, lot.Qty.Ticks())
-			if err != nil {
-				return fixed.Qty{}, err
-			}
-		}
-	}
-	if expired == 0 {
-		return fixed.Qty{}, nil
-	}
-	return fixed.NewQty(expired)
-}
-
-func (l *Ledger) applyShortCorpActionUnchecked(sp *ShortPosition, act CorpAction) error {
-	switch act.Kind {
-	case CorpCashDividend:
-		div, err := fixed.CalcNotionalCeil(act.CashPerShare, sp.Qty)
-		if err != nil {
-			return err
-		}
-		nextCash, err := fixed.CheckedSub(l.Cash.Ticks(), div.Ticks())
-		if err != nil {
-			return err
-		}
-		if nextCash < 0 {
-			return ErrInsufficientCash
-		}
-		nextDC, err := fixed.CheckedAdd(l.DivCompPaid.Ticks(), div.Ticks())
-		if err != nil {
-			return err
-		}
-		l.Cash = fixed.NewCash(nextCash)
-		l.DivCompPaid = fixed.NewCash(nextDC)
-		return nil
-
-	case CorpDelist:
-		payout, err := fixed.CalcNotionalCeil(act.CashPerShare, sp.Qty)
-		if err != nil {
-			return err
-		}
-		pnl, err := fixed.CheckedSub(sp.ProceedsBasisTicks, payout.Ticks())
-		if err != nil {
-			return err
-		}
-		nextCash, err := fixed.CheckedSub(l.Cash.Ticks(), payout.Ticks())
-		if err != nil {
-			return err
-		}
-		if nextCash < 0 {
-			return ErrInsufficientCash
-		}
-		nextRealized, err := fixed.CheckedAdd(l.RealizedPnL.Ticks(), pnl)
-		if err != nil {
-			return err
-		}
-		l.Cash = fixed.NewCash(nextCash)
-		l.RealizedPnL = fixed.NewCash(nextRealized)
-		delete(l.ShortPositions, act.Symbol)
-		return nil
-
-	case CorpSplit:
-		if err := verifyShortLotsMatchPosition(sp); err != nil {
-			return err
-		}
-		if act.Num == act.Den {
-			return nil
-		}
-		bigS := big.NewInt(fixed.Scale)
-		bigD := new(big.Int).Mul(bigS, big.NewInt(act.Den))
-		bigNum := big.NewInt(act.Num)
-		uTotal := new(big.Int).Mul(big.NewInt(sp.Qty.Ticks()), bigNum)
-		wBig := new(big.Int)
-		rBig := new(big.Int)
-		wBig.QuoRem(uTotal, bigD, rBig)
-		if rBig.Sign() > 0 && act.CashPerShare.Ticks() <= 0 {
-			return ErrInvalidAction
-		}
-		var cilCashTicks int64
-		if rBig.Sign() > 0 {
-			cilBig := new(big.Int).Quo(new(big.Int).Mul(big.NewInt(act.CashPerShare.Ticks()), rBig), bigD)
-			if !cilBig.IsInt64() {
-				return fixed.ErrOverflow
-			}
-			cilCashTicks = cilBig.Int64()
-		}
-		if wBig.Sign() == 0 {
-			pnl, err := fixed.CheckedSub(sp.ProceedsBasisTicks, cilCashTicks)
-			if err != nil {
-				return err
-			}
-			nextCash, err := fixed.CheckedSub(l.Cash.Ticks(), cilCashTicks)
-			if err != nil {
-				return err
-			}
-			if nextCash < 0 {
-				return ErrInsufficientCash
-			}
-			nextRealized, err := fixed.CheckedAdd(l.RealizedPnL.Ticks(), pnl)
-			if err != nil {
-				return err
-			}
-			l.Cash = fixed.NewCash(nextCash)
-			l.RealizedPnL = fixed.NewCash(nextRealized)
-			delete(l.ShortPositions, act.Symbol)
-			return nil
-		}
-		if !wBig.IsInt64() {
-			return fixed.ErrOverflow
-		}
-		wholeQtyTicks, err := fixed.CheckedMul(wBig.Int64(), fixed.Scale)
-		if err != nil {
-			return err
-		}
-		nextQty, err := fixed.NewQty(wholeQtyTicks)
-		if err != nil {
-			return err
-		}
-		uKeep := new(big.Int).Sub(uTotal, rBig)
-		var cilBasis int64
-		var carryBasis int64
-		var keptBasisSum int64
-		var newLots []ShortLot
-		remKeep := new(big.Int).Set(uKeep)
-		cPrev := big.NewInt(0)
-		prevTicks := big.NewInt(0)
-		for _, lot := range sp.Lots {
-			if remKeep.Sign() == 0 {
-				cilBasis, err = fixed.CheckedAdd(cilBasis, lot.ProceedsBasisTicks)
-				if err != nil {
-					return err
-				}
-				continue
-			}
-			ui := new(big.Int).Mul(big.NewInt(lot.Qty.Ticks()), bigNum)
-			take := new(big.Int).Set(ui)
-			if take.Cmp(remKeep) > 0 {
-				take.Set(remKeep)
-			}
-			remKeep.Sub(remKeep, take)
-			cCurr := new(big.Int).Add(cPrev, take)
-			currTicks := new(big.Int).Mul(new(big.Int).Quo(cCurr, bigD), bigS)
-			lotTicks := new(big.Int).Sub(currTicks, prevTicks)
-			cPrev.Set(cCurr)
-			prevTicks.Set(currTicks)
-			if !lotTicks.IsInt64() {
-				return fixed.ErrOverflow
-			}
-			keptBasis := lot.ProceedsBasisTicks
-			if take.Cmp(ui) < 0 {
-				kb := new(big.Int).Quo(new(big.Int).Mul(big.NewInt(lot.ProceedsBasisTicks), take), ui)
-				keptBasis = kb.Int64()
-				cilBasis, err = fixed.CheckedAdd(cilBasis, lot.ProceedsBasisTicks-keptBasis)
-				if err != nil {
-					return err
-				}
-			}
-			if lotTicks.Sign() <= 0 {
-				carryBasis, err = fixed.CheckedAdd(carryBasis, keptBasis)
-				if err != nil {
-					return err
-				}
-				continue
-			}
-			lotBasis, err := fixed.CheckedAdd(keptBasis, carryBasis)
-			if err != nil {
-				return err
-			}
-			carryBasis = 0
-			lq, err := fixed.NewQty(lotTicks.Int64())
-			if err != nil {
-				return err
-			}
-			keptBasisSum, err = fixed.CheckedAdd(keptBasisSum, lotBasis)
-			if err != nil {
-				return err
-			}
-			lot.Qty = lq
-			lot.ProceedsBasisTicks = lotBasis
-			newLots = append(newLots, lot)
-		}
-		if carryBasis > 0 {
-			if len(newLots) == 0 {
-				return ErrLotMismatch
-			}
-			last := &newLots[len(newLots)-1]
-			mergedBasis, err := fixed.CheckedAdd(last.ProceedsBasisTicks, carryBasis)
-			if err != nil {
-				return err
-			}
-			last.ProceedsBasisTicks = mergedBasis
-			keptBasisSum, err = fixed.CheckedAdd(keptBasisSum, carryBasis)
-			if err != nil {
-				return err
-			}
-		}
-		if cilCashTicks > 0 || cilBasis != 0 {
-			pnl, err := fixed.CheckedSub(cilBasis, cilCashTicks)
-			if err != nil {
-				return err
-			}
-			nextCash, err := fixed.CheckedSub(l.Cash.Ticks(), cilCashTicks)
-			if err != nil {
-				return err
-			}
-			if nextCash < 0 {
-				return ErrInsufficientCash
-			}
-			nextRealized, err := fixed.CheckedAdd(l.RealizedPnL.Ticks(), pnl)
-			if err != nil {
-				return err
-			}
-			l.Cash = fixed.NewCash(nextCash)
-			l.RealizedPnL = fixed.NewCash(nextRealized)
-		}
-		sp.Qty = nextQty
-		sp.ProceedsBasisTicks = keptBasisSum
-		sp.Lots = newLots
-		return nil
-
-	case CorpRightsEntitlement:
-		return fmt.Errorf("%w: %w", ErrShortCorpActionConflict, ErrShortRightsConflict)
-	default:
-		return ErrInvalidAction
-	}
 }

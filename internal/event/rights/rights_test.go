@@ -5,13 +5,14 @@ import (
 	"testing"
 	"time"
 
+	"parangsae/internal/event"
 	"parangsae/internal/fixed"
 	"parangsae/internal/timeline"
 )
 
 func TestParseRightsOfferingAndTheoreticalExRightsPrice(t *testing.T) {
 	sample := `주요사항보고서(유상증자결정) 주주배정후 실권주 일반공모 신주의 종류와 수 보통주식 5,000,000주 예정발행가액 7,000원 신주배정기준일 2024년 06월 14일 1주당 신주배정주식수 0.5 할인율 20.0%`
-	doc, err := ParseRightsDoc("20240501000099", "20240501", "005930", "테스트", "주요사항보고서(유상증자결정)", sample)
+	doc, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240501000099", RceptDt: "20240501", StockCode: "005930", CorpName: "테스트", ReportName: "주요사항보고서(유상증자결정)", PlainText: sample})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +49,7 @@ func TestComputeKRXExRightsDateWeekendYearEndAndInvalidCalendar(t *testing.T) {
 		t.Fatalf("Year-end 2024-12-31 ex-rights date got %s want 2024-12-27", got)
 	}
 
-	badDateDoc, err := ParseRightsDoc("20240201000010", "20240201", "005930", "테스트", "주요사항보고서(유상증자결정)", "신주배정기준일 2024-02-31")
+	badDateDoc, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240201000010", RceptDt: "20240201", StockCode: "005930", CorpName: "테스트", ReportName: "주요사항보고서(유상증자결정)", PlainText: "신주배정기준일 2024-02-31"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +83,7 @@ func TestMultiRowOpenDARTTableConfirmedPriceBeatsPlannedAnd10DecimalRatio(t *tes
 할인율(주2) : 25.0%`
 
 	p := Parser{}
-	parsed, err := p.Parse("20240624000111", "20240624", "005930", "멀티로우테스트", "[발행조건확정]주요사항보고서(유상증자결정)", sample)
+	parsed, err := p.Parse(event.DisclosureInput{RceptNo: "20240624000111", RceptDt: "20240624", StockCode: "005930", CorpName: "멀티로우테스트", ReportName: "[발행조건확정]주요사항보고서(유상증자결정)", PlainText: sample})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +127,7 @@ func TestTwoColumnHeaderOpenDARTTableAndPreferredCodeDetection(t *testing.T) {
 보통주식 (원) 기타주식 (원)
 8,400 -`
 
-	doc, err := ParseRightsDoc("20240710000101", "20240710", "005930", "투컬럼테스트", "[첨부정정]주요사항보고서(유상증자결정)", twoColCommon)
+	doc, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240710000101", RceptDt: "20240710", StockCode: "005930", CorpName: "투컬럼테스트", ReportName: "[첨부정정]주요사항보고서(유상증자결정)", PlainText: twoColCommon})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +135,7 @@ func TestTwoColumnHeaderOpenDARTTableAndPreferredCodeDetection(t *testing.T) {
 		t.Fatalf("two-column common table mismatch: %+v", doc)
 	}
 
-	prefCodeDoc, err := ParseRightsDoc("20240710000102", "20240710", "005935", "삼성우", "주요사항보고서(유상증자결정)", "증자방식 주주배정")
+	prefCodeDoc, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240710000102", RceptDt: "20240710", StockCode: "005935", CorpName: "삼성우", ReportName: "주요사항보고서(유상증자결정)", PlainText: "증자방식 주주배정"})
 	if err != nil || !prefCodeDoc.IsPreferred {
 		t.Fatalf("expected IsPreferred=true for 005935, got %+v err=%v", prefCodeDoc, err)
 	}
@@ -154,7 +155,7 @@ func TestPlannedPriceFallbackWhenConfirmedDashAndPreferredTableDetection(t *test
 확정예정일 2024년 12월 20일
 8. 신주배정기준일 2024.12.31`
 
-	doc, err := ParseRightsDoc("20241115000222", "20241115", "005930", "전환우선주테스트", "주요사항보고서(유상증자결정)", initialTable)
+	doc, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20241115000222", RceptDt: "20241115", StockCode: "005930", CorpName: "전환우선주테스트", ReportName: "주요사항보고서(유상증자결정)", PlainText: initialTable})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +181,7 @@ func TestThirdPartyNotOverriddenByPastShareholderNoteAndWithdrawnRights(t *testi
 6. 신주발행가액 : 12,500원
 19. 기타 투자판단에 참고할 사항 : 당사는 2022년 과거 주주배정증자 및 주주배정 후 실권주 일반공모를 진행한 이력이 있습니다.`
 
-	doc1, err := ParseRightsDoc("20240701000333", "20240701", "035420", "제3자테스트", "주요사항보고서(유상증자결정)", thirdPartyAnchored)
+	doc1, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240701000333", RceptDt: "20240701", StockCode: "035420", CorpName: "제3자테스트", ReportName: "주요사항보고서(유상증자결정)", PlainText: thirdPartyAnchored})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +193,7 @@ func TestThirdPartyNotOverriddenByPastShareholderNoteAndWithdrawnRights(t *testi
 	}
 
 	thirdPartyInline := `제3자배정 유상증자 공시 요약 (참고: 과거 주주배정증자 이력 있음)`
-	doc2, err := ParseRightsDoc("20240701000334", "20240701", "035420", "인라인테스트", "주요사항보고서(유상증자결정)", thirdPartyInline)
+	doc2, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240701000334", RceptDt: "20240701", StockCode: "035420", CorpName: "인라인테스트", ReportName: "주요사항보고서(유상증자결정)", PlainText: thirdPartyInline})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +204,7 @@ func TestThirdPartyNotOverriddenByPastShareholderNoteAndWithdrawnRights(t *testi
 	withdrawnAmend := `[기재정정]주요사항보고서(유상증자결정)
 정정사유 : 시장 여건 악화로 인한 유상증자결정을 철회합니다.
 증자방식 : 주주배정 후 실권주 일반공모`
-	doc3, err := ParseRightsDoc("20240801000444", "20240801", "005930", "철회테스트", "[기재정정]주요사항보고서(유상증자결정)", withdrawnAmend)
+	doc3, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240801000444", RceptDt: "20240801", StockCode: "005930", CorpName: "철회테스트", ReportName: "[기재정정]주요사항보고서(유상증자결정)", PlainText: withdrawnAmend})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +212,7 @@ func TestThirdPartyNotOverriddenByPastShareholderNoteAndWithdrawnRights(t *testi
 		t.Fatalf("expected IsAmendment=true and IsWithdrawn=true, got amend=%v withdrawn=%v", doc3.IsAmendment, doc3.IsWithdrawn)
 	}
 
-	withdrawnTitle, err := ParseRightsDoc("20240802000445", "20240802", "005930", "철회제목테스트", "유상증자결정(철회)", "유상증자 철회 안내")
+	withdrawnTitle, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240802000445", RceptDt: "20240802", StockCode: "005930", CorpName: "철회제목테스트", ReportName: "유상증자결정(철회)", PlainText: "유상증자 철회 안내"})
 	if err != nil || !withdrawnTitle.IsWithdrawn {
 		t.Fatalf("expected IsWithdrawn=true from reportName 철회, got %+v err=%v", withdrawnTitle, err)
 	}
@@ -257,7 +258,7 @@ func TestRightsAmendmentComparisonTableAndStandaloneAfterColumn(t *testing.T) {
 9. 1주당 신주배정주식수 : 0.35
 할인율 : 20.0%`
 
-	parsed, err := p.Parse("20240610000123", "20240610", "005930", "유상정정테스트", "[기재정정]주요사항보고서(유상증자결정)", fullAmended)
+	parsed, err := p.Parse(event.DisclosureInput{RceptNo: "20240610000123", RceptDt: "20240610", StockCode: "005930", CorpName: "유상정정테스트", ReportName: "[기재정정]주요사항보고서(유상증자결정)", PlainText: fullAmended})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +291,7 @@ func TestRightsAmendmentComparisonTableAndStandaloneAfterColumn(t *testing.T) {
 8. 신주배정기준일 | 2024-06-14 | 2024-07-19
 9. 1주당 신주배정주식수 | 0.50 | 0.35`
 
-	sDoc, err := ParseRightsDoc("20240610000124", "20240610", "005930", "단독유상정정", "[기재정정]주요사항보고서(유상증자결정)", standaloneRights)
+	sDoc, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240610000124", RceptDt: "20240610", StockCode: "005930", CorpName: "단독유상정정", ReportName: "[기재정정]주요사항보고서(유상증자결정)", PlainText: standaloneRights})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +310,7 @@ func TestRightsAmendmentComparisonTableAndStandaloneAfterColumn(t *testing.T) {
 8. 신주배정기준일 2024-06-14 2024-07-19
 9. 1주당 신주배정주식수 0.50 0.35`
 
-	spDoc, err := ParseRightsDoc("20240610000125", "20240610", "005930", "공백유상정정", "[기재정정]주요사항보고서(유상증자결정)", spaceRights)
+	spDoc, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240610000125", RceptDt: "20240610", StockCode: "005930", CorpName: "공백유상정정", ReportName: "[기재정정]주요사항보고서(유상증자결정)", PlainText: spaceRights})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +334,7 @@ func TestRightsSideBySideIssuePriceAndMultiColumnAllotRatio(t *testing.T) {
 구분 | 보통주식 (주) | 기타주식 (주)
 배정비율 | 0.25000000 | -`
 
-	d1, err := ParseRightsDoc("20240701000501", "20240701", "005930", "사이드바이사이드1", "주요사항보고서(유상증자결정)", plannedOnlySideBySide)
+	d1, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240701000501", RceptDt: "20240701", StockCode: "005930", CorpName: "사이드바이사이드1", ReportName: "주요사항보고서(유상증자결정)", PlainText: plannedOnlySideBySide})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +356,7 @@ func TestRightsSideBySideIssuePriceAndMultiColumnAllotRatio(t *testing.T) {
 보통주식 (주) 기타주식 (주)
 0.25000000 -`
 
-	d2, err := ParseRightsDoc("20240801000502", "20240801", "005930", "사이드바이사이드2", "[발행조건확정]주요사항보고서(유상증자결정)", reversedConfirmedWins)
+	d2, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240801000502", RceptDt: "20240801", StockCode: "005930", CorpName: "사이드바이사이드2", ReportName: "[발행조건확정]주요사항보고서(유상증자결정)", PlainText: reversedConfirmedWins})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +371,7 @@ func TestRightsSideBySideIssuePriceAndMultiColumnAllotRatio(t *testing.T) {
 6. 신주 발행가액
 구분 예정발행가액 (원) 확정발행가액 (원)
 보통주식 12,500 11,800`
-	d3, err := ParseRightsDoc("20240801000503", "20240801", "005930", "공백사이드바이사이드", "[발행조건확정]주요사항보고서(유상증자결정)", wsSideBySide)
+	d3, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240801000503", RceptDt: "20240801", StockCode: "005930", CorpName: "공백사이드바이사이드", ReportName: "[발행조건확정]주요사항보고서(유상증자결정)", PlainText: wsSideBySide})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +387,7 @@ func TestRightsSideBySideIssuePriceAndMultiColumnAllotRatio(t *testing.T) {
 6. 확정발행가액 미정 10,200원
 8. 신주배정기준일 미정 2024-07-19
 9. 1주당 신주배정주식수 0.50 0.35`
-	d4, err := ParseRightsDoc("20240801000504", "20240801", "005930", "미정확정가", "[발행조건확정]주요사항보고서(유상증자결정)", mijeongAmend)
+	d4, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240801000504", RceptDt: "20240801", StockCode: "005930", CorpName: "미정확정가", ReportName: "[발행조건확정]주요사항보고서(유상증자결정)", PlainText: mijeongAmend})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +406,7 @@ func TestASTRAR205RightsSupersedesStrictAnchorsAndInitialExclusion(t *testing.T)
 8. 신주배정기준일 : 2024년 06월 14일
 9. 1주당 신주배정주식수 : 0.50
 19. 기타 참고사항 : 당사는 과거 20230512000123 유상증자를 진행한 이력이 있습니다.`
-	parsedInitial, err := p.Parse("20240501000100", "20240501", "005930", "초기유상테스트", "주요사항보고서(유상증자결정)", initialWithHistorical)
+	parsedInitial, err := p.Parse(event.DisclosureInput{RceptNo: "20240501000100", RceptDt: "20240501", StockCode: "005930", CorpName: "초기유상테스트", ReportName: "주요사항보고서(유상증자결정)", PlainText: initialWithHistorical})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +419,7 @@ func TestASTRAR205RightsSupersedesStrictAnchorsAndInitialExclusion(t *testing.T)
 5. 증자방식 : 주주배정후 실권주 일반공모
 6. 예정발행가액 : 6,900원
 19. 기타 참고사항 : 과거 관리번호 20230512000123 참조`
-	parsedAmendUnanchored, err := p.Parse("20240515000200", "20240515", "005930", "비앵커유상정정", "[기재정정]주요사항보고서(유상증자결정)", amendUnanchored)
+	parsedAmendUnanchored, err := p.Parse(event.DisclosureInput{RceptNo: "20240515000200", RceptDt: "20240515", StockCode: "005930", CorpName: "비앵커유상정정", ReportName: "[기재정정]주요사항보고서(유상증자결정)", PlainText: amendUnanchored})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +433,7 @@ func TestASTRAR205RightsSupersedesStrictAnchorsAndInitialExclusion(t *testing.T)
 5. 증자방식 : 주주배정후 실권주 일반공모
 6. 확정발행가액 : 6,850원
 19. 기타 참고사항 : 별도 참고코드 20240510000150`
-	parsedAmendAnchored, err := p.Parse("20240610000300", "20240610", "005930", "앵커유상확정", "[발행조건확정]주요사항보고서(유상증자결정)", amendAnchored)
+	parsedAmendAnchored, err := p.Parse(event.DisclosureInput{RceptNo: "20240610000300", RceptDt: "20240610", StockCode: "005930", CorpName: "앵커유상확정", ReportName: "[발행조건확정]주요사항보고서(유상증자결정)", PlainText: amendAnchored})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,14 +444,14 @@ func TestASTRAR205RightsSupersedesStrictAnchorsAndInitialExclusion(t *testing.T)
 
 func TestRightsHypotheticalWithdrawalPhraseIsNotWithdrawal(t *testing.T) {
 	text := "정정사유 향후 상황에 따라 유상증자를 철회할 수 있습니다\n신주의 종류와 수 보통주식 1,000,000주 예정발행가액 7,000원"
-	doc, err := ParseRightsDoc("20240501000002", "20240501", "005930", "테스트", "[기재정정]주요사항보고서(유상증자결정)", text)
+	doc, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240501000002", RceptDt: "20240501", StockCode: "005930", CorpName: "테스트", ReportName: "[기재정정]주요사항보고서(유상증자결정)", PlainText: text})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if doc.IsWithdrawn {
 		t.Fatalf("hypothetical phrase flagged as withdrawn: %+v", doc)
 	}
-	doc, err = ParseRightsDoc("20240501000003", "20240501", "005930", "테스트", "[기재정정]주요사항보고서(유상증자결정)", "정정사유 이사회 결의에 따라 유상증자를 철회합니다")
+	doc, err = ParseRightsDoc(event.DisclosureInput{RceptNo: "20240501000003", RceptDt: "20240501", StockCode: "005930", CorpName: "테스트", ReportName: "[기재정정]주요사항보고서(유상증자결정)", PlainText: "정정사유 이사회 결의에 따라 유상증자를 철회합니다"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,7 +462,7 @@ func TestRightsHypotheticalWithdrawalPhraseIsNotWithdrawal(t *testing.T) {
 
 func TestRightsTieredIssuePriceHeaders(t *testing.T) {
 	text := "증자방식 주주배정 신주의 종류와 수 보통주식 1,000,000주 1차 발행가액 보통주식 10,000원 2차 발행가액 보통주식 8,500원 신주배정기준일 2024년 06월 14일"
-	doc, err := ParseRightsDoc("20240501000004", "20240501", "005930", "테스트", "주요사항보고서(유상증자결정)", text)
+	doc, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240501000004", RceptDt: "20240501", StockCode: "005930", CorpName: "테스트", ReportName: "주요사항보고서(유상증자결정)", PlainText: text})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +470,7 @@ func TestRightsTieredIssuePriceHeaders(t *testing.T) {
 		t.Fatalf("2차 발행가액 must win: %d", doc.IssuePrice.Ticks())
 	}
 	text = strings.Replace(text, "2차 발행가액 보통주식 8,500원 ", "", 1)
-	doc, err = ParseRightsDoc("20240501000005", "20240501", "005930", "테스트", "주요사항보고서(유상증자결정)", text)
+	doc, err = ParseRightsDoc(event.DisclosureInput{RceptNo: "20240501000005", RceptDt: "20240501", StockCode: "005930", CorpName: "테스트", ReportName: "주요사항보고서(유상증자결정)", PlainText: text})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +481,7 @@ func TestRightsTieredIssuePriceHeaders(t *testing.T) {
 
 func TestRightsWhitespaceSideBySidePriceSkipsParColumn(t *testing.T) {
 	text := "구분 액면가 예정발행가액 확정발행가액\n보통주식 500 10,000 8,500"
-	doc, err := ParseRightsDoc("20240501000006", "20240501", "005930", "테스트", "주요사항보고서(유상증자결정)", text)
+	doc, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240501000006", RceptDt: "20240501", StockCode: "005930", CorpName: "테스트", ReportName: "주요사항보고서(유상증자결정)", PlainText: text})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +492,7 @@ func TestRightsWhitespaceSideBySidePriceSkipsParColumn(t *testing.T) {
 
 func TestRightsAmendmentMultilineCellsFoldAfterValue(t *testing.T) {
 	text := "정정사항\n항목 정정전 정정후\n예정발행가액 10,000원\n8,000원"
-	doc, err := ParseRightsDoc("20240501000007", "20240501", "005930", "테스트", "[기재정정]주요사항보고서(유상증자결정)", text)
+	doc, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240501000007", RceptDt: "20240501", StockCode: "005930", CorpName: "테스트", ReportName: "[기재정정]주요사항보고서(유상증자결정)", PlainText: text})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -502,7 +503,7 @@ func TestRightsAmendmentMultilineCellsFoldAfterValue(t *testing.T) {
 
 func TestRightsAmendmentPipeTableFollowedByReasonProse(t *testing.T) {
 	text := "항목 | 정정전 | 정정후\n예정발행가액 | 10,000원 | 8,000원\nI. 정정사유\n당초 예정발행가액 10,000원은 시장 상황을 반영하여 변경함"
-	doc, err := ParseRightsDoc("20240501000008", "20240501", "005930", "테스트", "[기재정정]주요사항보고서(유상증자결정)", text)
+	doc, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240501000008", RceptDt: "20240501", StockCode: "005930", CorpName: "테스트", ReportName: "[기재정정]주요사항보고서(유상증자결정)", PlainText: text})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,7 +514,7 @@ func TestRightsAmendmentPipeTableFollowedByReasonProse(t *testing.T) {
 
 func TestRightsPreferredDocPrefersOtherClassRow(t *testing.T) {
 	text := "신주의 종류와 수\n보통주식 1,000,000주\n기타주식 500,000주\n"
-	doc, err := ParseRightsDoc("20240501000009", "20240501", "005935", "테스트우", "주요사항보고서(유상증자결정)", text)
+	doc, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240501000009", RceptDt: "20240501", StockCode: "005935", CorpName: "테스트우", ReportName: "주요사항보고서(유상증자결정)", PlainText: text})
 	if err != nil {
 		t.Fatal(err)
 	}

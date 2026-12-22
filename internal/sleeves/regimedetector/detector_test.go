@@ -69,10 +69,10 @@ func TestDevFenceRefusesHoldout(t *testing.T) {
 	}
 
 	client := NewReadOnlyHTTPClient(5 * time.Second)
-	if _, err := FetchYahooDaily(client, "SPY", DevWarmupUnixSec, HoldoutStartUnixSec+86400, true); !errors.Is(err, ErrHoldoutDateViolation) {
+	if _, err := FetchYahooDaily(client, YahooFetchRequest{Symbol: "SPY", StartUnix: DevWarmupUnixSec, EndUnix: HoldoutStartUnixSec + 86400, DevMode: true}); !errors.Is(err, ErrHoldoutDateViolation) {
 		t.Fatalf("expected FetchYahooDaily devMode refusal, got %v", err)
 	}
-	if _, err := FetchBinanceFundingRange(client, "BTCUSDT", 1700000000000, HoldoutStartUnixMS, true); !errors.Is(err, ErrHoldoutDateViolation) {
+	if _, err := FetchBinanceFundingRange(client, BinanceFundingRequest{Symbol: "BTCUSDT", StartMS: 1700000000000, EndMS: HoldoutStartUnixMS, DevMode: true}); !errors.Is(err, ErrHoldoutDateViolation) {
 		t.Fatalf("expected FetchBinanceFundingRange devMode refusal, got %v", err)
 	}
 
@@ -318,7 +318,7 @@ func TestHysteresisAndBounds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected GET allowed, got %v", err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if hitCount != 1 {
 		t.Fatalf("expected 1 GET hit, got %d", hitCount)
 	}

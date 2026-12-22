@@ -1,0 +1,93 @@
+package main
+
+import (
+	"flag"
+	"log/slog"
+	"strings"
+	"time"
+
+	"parangsae/internal/execution"
+	"parangsae/internal/fixed"
+)
+
+type liveCLIOptions struct {
+	modeStr             string
+	confirmLive         bool
+	maxOrderKRW         int64
+	maxDailyLossKRW     int64
+	strategyFlag        string
+	provenReceipt       string
+	allowUnverified     bool
+	walPath             string
+	ledgerStatePath     string
+	bootstrapFromBroker bool
+	resetHalt           bool
+	cashToleranceKRW    int64
+	detailTy            string
+	pollInterval        time.Duration
+	pollTimeout         time.Duration
+	cacheDir            string
+	kisBaseURL          string
+	dartBaseURL         string
+	once                bool
+}
+
+func parseLiveFlags(args []string) (liveCLIOptions, error) {
+	fs := flag.NewFlagSet("live", flag.ContinueOnError)
+	var opt liveCLIOptions
+	fs.StringVar(&opt.modeStr, "mode", "paper", "execution mode: paper | live")
+	fs.BoolVar(&opt.confirmLive, "confirm-live", false, "explicit acknowledgement required for --mode=live")
+	fs.Int64Var(&opt.maxOrderKRW, "max-order-krw", 0, "hard per-order notional cap in KRW")
+	fs.Int64Var(&opt.maxDailyLossKRW, "max-daily-loss-krw", 0, "hard daily loss kill-switch in KRW")
+	fs.StringVar(&opt.strategyFlag, "strategy", "tender", "strategy: tender | rights")
+	fs.StringVar(&opt.provenReceipt, "proven-receipt", "", "path to PROVEN_VALID court verdict JSON")
+	fs.BoolVar(&opt.allowUnverified, "allow-unverified", false, "explicitly override verified receipt requirement")
+	fs.StringVar(&opt.walPath, "wal", "./data/live/orders.wal.jsonl", "idempotent write-ahead log path")
+	fs.StringVar(&opt.ledgerStatePath, "ledger-state", "./data/live/ledger_snapshot.json", "persisted local ledger JSON snapshot path")
+	fs.BoolVar(&opt.bootstrapFromBroker, "bootstrap-from-broker", false, "one-time bootstrap of --ledger-state from broker account when absent")
+	fs.BoolVar(&opt.resetHalt, "reset-halt", false, "explicit operator acknowledgement clearing halted WAL state after reconciliation")
+	fs.Int64Var(&opt.cashToleranceKRW, "cash-tolerance-krw", 0, "integer KRW cash reconciliation tolerance")
+	fs.StringVar(&opt.detailTy, "detail-ty", "D004", "OpenDART detail type to poll intraday")
+	fs.DurationVar(&opt.pollInterval, "poll-interval", 30*time.Second, "intraday disclosure poll interval (>= 1s)")
+	fs.DurationVar(&opt.pollTimeout, "poll-timeout", 20*time.Second, "per-poll RPC timeout (> 0)")
+	fs.StringVar(&opt.cacheDir, "cache-dir", "./data/live/dart_docs", "cache directory for intraday OpenDART disclosure ZIPs")
+	fs.StringVar(&opt.kisBaseURL, "kis-base-url", "", "optional KIS OpenAPI base URL override")
+	fs.StringVar(&opt.dartBaseURL, "dart-base-url", "", "optional OpenDART base URL override")
+	fs.BoolVar(&opt.once, "once", false, "run startup reconciliation and one poll cycle then exit")
+	if err := fs.Parse(args); err != nil {
+		return liveCLIOptions{}, err
+	}
+	return opt, nil
+}
+
+func parseLiveMode(raw string) (execution.Mode, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "paper":
+		return execution.ModePaper, true
+	case "live":
+		return execution.ModeLive, true
+	default:
+		return 0, false
+	}
+}
+
+func validateLiveTimingAndPaths(opt liveCLIOptions, logger *slog.Logger) (fixed.Cash, bool) {
+	if opt.pollInterval < time.Second {
+		logger.Error("invalid --poll-interval: must be >= 1s", "poll_interval_ms", opt.pollInterval.Milliseconds())
+		return fixed.Cash{}, false
+	}
+	if opt.pollTimeout <= 0 {
+		logger.Error("invalid --poll-timeout: must be > 0", "poll_timeout_ms", opt.pollTimeout.Milliseconds())
+		return fixed.Cash{}, false
+	}
+	cashTol, err := fixed.CashFromInt(opt.cashToleranceKRW)
+	if opt.cashToleranceKRW < 0 || err != nil {
+		logger.Error("invalid --cash-tolerance-krw", "cash_tolerance_krw", opt.cashToleranceKRW, "err", err)
+		return fixed.Cash{}, false
+	}
+	if strings.TrimSpace(opt.walPath) == "" || strings.TrimSpace(opt.ledgerStatePath) == "" || strings.TrimSpace(opt.cacheDir) == "" {
+		logger.Error("--wal, --ledger-state, and --cache-dir must be non-empty")
+		return fixed.Cash{}, false
+	}
+	return cashTol, true
+}

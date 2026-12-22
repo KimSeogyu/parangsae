@@ -37,7 +37,10 @@ func TestFetchFinancialsAndDividendsPIT(t *testing.T) {
 
 	c := New("test-key", srv.URL)
 	av := timeline.NewAvailableTs(timeline.MakeDate(2026, time.March, 12).KSTMarketCloseMicros())
-	recs, err := c.FetchFinancials(context.Background(), "00126380", "005930", "2025", "11011", "CFS", "20260312000001", av)
+	recs, err := c.FetchFinancials(context.Background(), FinancialsRequest{
+		CorpCode: "00126380", Symbol: "005930", BsnsYear: "2025", ReprtCode: "11011",
+		FsDiv: "CFS", RceptNo: "20260312000001", AvailableTs: av,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,25 +51,36 @@ func TestFetchFinancialsAndDividendsPIT(t *testing.T) {
 	if byMetric["REVENUE_CFS"] != 300_000_000_000_000 || byMetric["OCF_CFS"] != 50_000_000_000_000 || byMetric["FCF_CFS"] != 30_000_000_000_000 || byMetric["NET_INCOME_CFS"] != -1_500_000_000 {
 		t.Fatalf("unexpected financial metrics: %+v", byMetric)
 	}
-	divs, err := c.FetchDividends(context.Background(), "00126380", "005930", false, "2025", "11011", "20260312000001", av)
+	divs, err := c.FetchDividends(context.Background(), DividendsRequest{
+		CorpCode: "00126380", Symbol: "005930", IsPreferred: false, BsnsYear: "2025",
+		ReprtCode: "11011", RceptNo: "20260312000001", AvailableTs: av,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(divs) != 1 || divs[0].Value != 1444 || divs[0].Metric != "DPS_KRW" {
 		t.Fatalf("unexpected common DPS records: %+v", divs)
 	}
-	if _, err := ParseFinancialRows("005930", "CFS", nil, "bad", av); err == nil {
+	if _, err := ParseFinancialRows(ParseFinancialRowsRequest{Symbol: "005930", FsDiv: "CFS", RceptNo: "bad", AvailableTs: av}); err == nil {
 		t.Fatalf("expected invalid rcept_no rejection")
 	}
-	if got, err := ParseFinancialRows("005930", "CFS", []FinancialRow{
-		{ReprtCode: "11011", BsnsYear: "2025", SjDiv: "CF", AccountID: "ifrs-full_PurchaseOfPropertyPlantAndEquipment", ThstrmAmount: "-9223372036854775808", Currency: "KRW", FsDiv: "CFS"},
-	}, "20260312000002", av); err != nil || len(got) != 0 {
+	if got, err := ParseFinancialRows(ParseFinancialRowsRequest{
+		Symbol: "005930", FsDiv: "CFS",
+		Rows: []FinancialRow{
+			{ReprtCode: "11011", BsnsYear: "2025", SjDiv: "CF", AccountID: "ifrs-full_PurchaseOfPropertyPlantAndEquipment", ThstrmAmount: "-9223372036854775808", Currency: "KRW", FsDiv: "CFS"},
+		},
+		RceptNo: "20260312000002", AvailableTs: av,
+	}); err != nil || len(got) != 0 {
 		t.Fatalf("expected MinInt64 CAPEX rejected/skipped without wrap, got recs=%+v err=%v", got, err)
 	}
-	if _, err := ParseFinancialRows("005930", "CFS", []FinancialRow{
-		{ReprtCode: "11011", BsnsYear: "2025", SjDiv: "CF", AccountID: "ifrs-full_CashFlowsFromUsedInOperatingActivities", ThstrmAmount: "-9000000000000000000", Currency: "KRW", FsDiv: "CFS"},
-		{ReprtCode: "11011", BsnsYear: "2025", SjDiv: "CF", AccountID: "ifrs-full_PurchaseOfPropertyPlantAndEquipment", ThstrmAmount: "9000000000000000000", Currency: "KRW", FsDiv: "CFS"},
-	}, "20260312000003", av); !errors.Is(err, fixed.ErrOverflow) {
+	if _, err := ParseFinancialRows(ParseFinancialRowsRequest{
+		Symbol: "005930", FsDiv: "CFS",
+		Rows: []FinancialRow{
+			{ReprtCode: "11011", BsnsYear: "2025", SjDiv: "CF", AccountID: "ifrs-full_CashFlowsFromUsedInOperatingActivities", ThstrmAmount: "-9000000000000000000", Currency: "KRW", FsDiv: "CFS"},
+			{ReprtCode: "11011", BsnsYear: "2025", SjDiv: "CF", AccountID: "ifrs-full_PurchaseOfPropertyPlantAndEquipment", ThstrmAmount: "9000000000000000000", Currency: "KRW", FsDiv: "CFS"},
+		},
+		RceptNo: "20260312000003", AvailableTs: av,
+	}); !errors.Is(err, fixed.ErrOverflow) {
 		t.Fatalf("expected ErrOverflow for FCF CheckedSub, got %v", err)
 	}
 }
