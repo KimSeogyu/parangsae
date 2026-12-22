@@ -122,7 +122,7 @@ func extractPipeOfferTable(afterLines []string, hdr string, wantPreferred bool) 
 		out.price, out.hasPrice = parsePriceCell(chosen[cols.priceCol])
 	}
 	if cols.qtyCol >= 0 && cols.qtyCol < len(chosen) {
-		out.qty, out.hasQty = parseQtyCell(chosen[cols.qtyCol])
+		out.qty, out.hasQty = parseTargetQtyCell(chosen[cols.qtyCol])
 	}
 	return out
 }

@@ -52,31 +52,41 @@ func hasUnnegatedSingleCue(s, cue string) bool {
 	}
 }
 
-var treasurySwapVerbCues = []string{"교부", "지급", "대체", "이전", "교환", "현물", "배정"}
+var (
+	treasurySwapVerbCues  = []string{"교부", "지급", "대체", "이전", "교환", "현물", "배정"}
+	treasuryRetentionCues = []string{"취득", "소각", "매수", "현금", "금전", "대금"}
+)
 
 func hasSettlementTreasuryOrDeliverySwap(win string) bool {
 	return hasUnnegatedTreasurySwap(win) || hasUnnegatedShareDeliverySwap(win)
 }
 
 func hasUnnegatedTreasurySwap(win string) bool {
-	search := win
+	search := joinWrappedClauseLines(win)
 	for {
 		idx := strings.Index(search, "자기주식")
 		if idx < 0 {
 			return false
 		}
 		after := search[idx+len("자기주식"):]
-		trimmedAfter := strings.TrimLeft(after, " \t의을를으로")
-		hasSwapVerb := containsAnySubstring(sliceRunes(trimmedAfter, 16), treasurySwapVerbCues)
-		isSelfAcquire := strings.HasPrefix(trimmedAfter, "취득") ||
-			strings.HasPrefix(trimmedAfter, "소각") ||
-			strings.HasPrefix(trimmedAfter, "공개매수") ||
-			strings.HasPrefix(trimmedAfter, "매수")
-		if hasSwapVerb && !isSelfAcquire && !isNegatedSwapCueAfter(after) {
+		if !isNegatedSwapCueAfter(after) && deliversTreasuryShares(after) {
 			return true
 		}
 		search = after
 	}
+}
+
+func deliversTreasuryShares(after string) bool {
+	clause := reParenthetical.ReplaceAllString(after, "")
+	if end := reClauseEnd.FindStringIndex(clause); end != nil {
+		clause = clause[:end[0]]
+	}
+	for _, verb := range treasurySwapVerbCues {
+		if at := strings.Index(clause, verb); at >= 0 && !containsAnySubstring(clause[:at], treasuryRetentionCues) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasUnnegatedShareDeliverySwap(win string) bool {
@@ -126,7 +136,7 @@ func sliceSettlementFieldWindow(tail string, maxRunes int) string {
 }
 
 func detectSettlementMedium(plainText string) (isCash, isShareSwap bool) {
-	cleaned := rePriceOrSwapHeading.ReplaceAllString(plainText, " ")
+	cleaned := reNegatedCashMethod.ReplaceAllString(rePriceOrSwapHeading.ReplaceAllString(plainText, " "), " ")
 	hasExplicitCash := hasNonFractionalCashCue(cleaned, explicitCashCues) ||
 		hasAnchoredNonFractionalCash(cleaned, rePayCellAnchor, 100) ||
 		hasAnchoredNonFractionalCash(cleaned, reTenderProceedsAnchor, 100)

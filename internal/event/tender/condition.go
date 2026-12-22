@@ -101,7 +101,7 @@ func classifyCondition(txt string) ConditionKind {
 		if isMinCancelClause(c) {
 			hasCancelCond = true
 		}
-		if containsAnySubstring(c, proRataMatchCues) && !containsAnySubstring(c, proRataNegatedCues) {
+		if isProRataClause(c) {
 			hasProRata = true
 		}
 		if !strings.Contains(c, "매수하지") && !reConditionalBuyAllGuard.MatchString(c) {
@@ -112,7 +112,18 @@ func classifyCondition(txt string) ConditionKind {
 	return resolveConditionKind(hasCancelCond, hasProRata, hasStrictUncond || hasBuyAllPhrase)
 }
 
-func isMinCancelClause(c string) bool {
+func isProRataClause(c string) bool {
+	return containsAnySubstring(c, proRataMatchCues) &&
+		!containsAnySubstring(c, proRataNegatedCues) &&
+		!isCoOfferorSplitClause(c)
+}
+
+func isCoOfferorSplitClause(c string) bool {
+	return reCoOfferorSplit.MatchString(c) && reSeveralOfferors.MatchString(c) && !strings.Contains(c, "초과")
+}
+
+func isMinCancelClause(clause string) bool {
+	c := reExcessNotBought.ReplaceAllString(reNegatedFailure.ReplaceAllString(clause, " "), " ")
 	if !reMinThresholdCue.MatchString(c) {
 		return false
 	}

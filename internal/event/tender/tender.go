@@ -120,7 +120,7 @@ func ParseOfferDoc(in event.DisclosureInput) (OfferDoc, error) {
 		corpName:   in.CorpName,
 		reportName: in.ReportName,
 	}
-	mainBody, fallbackAfter := splitTenderAmendmentSections(in.PlainText)
+	mainBody, fallbackAfter := splitTenderAmendmentSections(in.ReportName, in.PlainText)
 	doc := parseOfferFields(meta, mainBody)
 	if fallbackAfter != "" {
 		mergeOfferFallback(&doc, parseOfferFields(meta, fallbackAfter))
@@ -181,6 +181,7 @@ func parseOfferFields(meta tenderDocMeta, body string) OfferDoc {
 	doc.StartDate, doc.EndDate = extractTenderPeriod(body)
 	doc.SettleDate = extractSettleDate(body)
 	doc.Condition = classifyCondition(body)
+	readOfferSummary(body).overrideStatedFields(&doc)
 	return doc
 }
 
@@ -189,15 +190,8 @@ func extractTargetPctBps(body string) fixed.Bps {
 	if len(m) != 2 {
 		return fixed.Bps{}
 	}
-	ticks, err := fixed.ParseDecimal(truncateDecimal8(m[1]))
-	if err != nil {
-		return fixed.Bps{}
-	}
-	bps, err := fixed.MulDivFloor(ticks, 100, fixed.Scale)
-	if err != nil {
-		return fixed.Bps{}
-	}
-	return fixed.NewBps(bps)
+	bps, _ := pctToBps(m[1])
+	return bps
 }
 
 func ParseResultDoc(in event.DisclosureInput) (ResultDoc, error) {
@@ -213,7 +207,7 @@ func ParseResultDoc(in event.DisclosureInput) (ResultDoc, error) {
 		corpName:   corpName,
 		reportName: reportName,
 	}
-	mainBody, fallbackAfter := splitTenderAmendmentSections(plainText)
+	mainBody, fallbackAfter := splitTenderAmendmentSections(reportName, plainText)
 	doc, hasBoughtMain := parseResultFields(meta, mainBody)
 	if fallbackAfter != "" {
 		fb, _ := parseResultFields(meta, fallbackAfter)
@@ -249,8 +243,12 @@ func parseResultFields(meta tenderDocMeta, body string) (ResultDoc, bool) {
 		bQty, hasBought = extractShareMetricWithPresence(body, reBoughtQtyAnchor, []string{"최소", "최소 ", "예정", "예정 ", "목표", "목표 "}, true)
 	}
 	offerPx := extractOfferPriceForClass(body, wantPref)
-	if tbl := extractMultiColOfferTable(body, wantPref); tbl.hasPrice && !tbl.price.IsZero() {
+	tbl := extractMultiColOfferTable(body, wantPref)
+	if tbl.hasPrice && !tbl.price.IsZero() {
 		offerPx = tbl.price
+	}
+	if tQty.IsZero() && tbl.hasQty {
+		tQty = tbl.qty
 	}
 	doc := ResultDoc{
 		RceptNo:        meta.rceptNo,
