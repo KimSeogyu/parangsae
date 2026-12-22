@@ -204,8 +204,16 @@ func runCourt(args []string) int {
 			return 1
 		}
 	}
-	if verdict.Status != court.StatusProvenValid {
+	return courtExitCode(verdict.Status)
+}
+
+func courtExitCode(s court.Status) int {
+	switch s {
+	case court.StatusProvenValid:
+		return 0
+	case court.StatusDevPass:
+		return 3
+	default:
 		return 1
 	}
-	return 0
 }

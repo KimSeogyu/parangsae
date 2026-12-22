@@ -63,11 +63,6 @@ func judgeUnseenProof(req TrialRequest, effectiveM int, devAppendix eval.Appendi
 	if !ok {
 		return prop, nil
 	}
-	if !req.UnlockHoldout || req.HoldoutStream == nil {
-		prop.Summary = "dev-only check passed M-deflated DSR; holdout remains sealed"
-		prop.Counterexample = fmt.Sprintf("holdout sealed at M=%d (DSR=%.4f)", effectiveM, devAppendix.DSR)
-		return prop, nil
-	}
 	hold := holdoutRef{
 		prereg: strings.TrimSpace(req.PreregSHA256),
 		hyp:    strings.TrimSpace(req.HypothesisID),

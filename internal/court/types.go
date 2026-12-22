@@ -17,6 +17,7 @@ type Status string
 
 const (
 	StatusProvenValid Status = "PROVEN_VALID"
+	StatusDevPass     Status = "DEV_PASS"
 	StatusRefuted     Status = "REFUTED"
 )
 

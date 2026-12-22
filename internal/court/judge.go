@@ -1,6 +1,7 @@
 package court
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -35,6 +36,7 @@ type p4Result struct {
 	effectiveM          int
 	anchor              *TrialLogAnchor
 	holdoutStreamSHA256 string
+	sealedDevPass       bool
 }
 
 func validateJudgeRequest(req TrialRequest) (engine.Strategy, error) {
@@ -189,12 +191,19 @@ func buildDevRefutedP4(preOK bool, preProp Proposition, hasHoldoutStream bool) P
 	}
 }
 
+func judgeSealedDevP4(req TrialRequest, effectiveM int, devAppendix eval.AppendixStats, pre holdoutPrecheck) p4Result {
+	p4, preOK := checkDevP4Preconditions(req, effectiveM, devAppendix, pre)
+	if preOK {
+		p4.Summary = fmt.Sprintf("dev gates passed at M=%d (DSR=%.4f); holdout sealed and not evaluated", effectiveM, devAppendix.DSR)
+	}
+	return p4Result{prop: p4, appendix: devAppendix, effectiveM: effectiveM, sealedDevPass: preOK}
+}
+
 func evaluateP4(req TrialRequest, ctx judgeContext, baseRes *engine.RunResult, devProps [3]Proposition) (p4Result, error) {
 	effectiveM := req.CumulativeTrialsM
 	devAppendix := buildAppendix(*baseRes, ctx.devCfg.IdleCashRateBps, effectiveM)
 	if !req.UnlockHoldout || ctx.trialLogPath == "" {
-		p4, hm := judgeUnseenProof(req, effectiveM, devAppendix, ctx.pre)
-		return p4Result{prop: p4, holdMetrics: hm, appendix: devAppendix, effectiveM: effectiveM}, nil
+		return judgeSealedDevP4(req, effectiveM, devAppendix, ctx.pre), nil
 	}
 	preProp, preOK := checkDevP4Preconditions(req, effectiveM, devAppendix, ctx.pre)
 	devAllOK := devProps[0].Passed && devProps[1].Passed && devProps[2].Passed && preOK && req.HoldoutStream != nil
@@ -216,6 +225,18 @@ func evaluateP4(req TrialRequest, ctx judgeContext, baseRes *engine.RunResult, d
 	return p4Result{prop: p4, holdMetrics: hm, appendix: devAppendix, effectiveM: m, anchor: anchor, holdoutStreamSHA256: ctx.streamDigest}, nil
 }
 
+func verdictStatus(props [4]Proposition, sealedDevPass bool) Status {
+	devOK := props[0].Passed && props[1].Passed && props[2].Passed
+	switch {
+	case devOK && props[3].Passed:
+		return StatusProvenValid
+	case devOK && sealedDevPass:
+		return StatusDevPass
+	default:
+		return StatusRefuted
+	}
+}
+
 func finishVerdict(v *Verdict, devProps [3]Proposition, em edgeMetrics, p4r p4Result) {
 	v.CumulativeTrialsM = p4r.effectiveM
 	if p4r.anchor != nil {
@@ -228,9 +249,7 @@ func finishVerdict(v *Verdict, devProps [3]Proposition, em edgeMetrics, p4r p4Re
 	v.FinalEquityTicks = em.finalEq
 	v.Appendix = p4r.appendix
 	v.Holdout = p4r.holdMetrics
-	if devProps[0].Passed && devProps[1].Passed && devProps[2].Passed && p4r.prop.Passed {
-		v.Status = StatusProvenValid
-	}
+	v.Status = verdictStatus(v.Propositions, p4r.sealedDevPass)
 }
 
 func Judge(req TrialRequest) (Verdict, error) {
