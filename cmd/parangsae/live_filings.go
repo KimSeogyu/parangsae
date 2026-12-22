@@ -24,11 +24,12 @@ const (
 )
 
 type liveFiling struct {
-	item      opendart.ListItem
-	seenUs    int64
-	checkedUs int64
-	parent    string
-	status    liveFilingStatus
+	item          opendart.ListItem
+	seenUs        int64
+	checkedUs     int64
+	failedCheckUs int64
+	parent        string
+	status        liveFilingStatus
 }
 
 type liveCorpBooking struct {

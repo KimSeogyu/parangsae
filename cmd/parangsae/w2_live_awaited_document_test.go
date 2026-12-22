@@ -18,12 +18,13 @@ type w2DocumentGate struct {
 	mu       sync.Mutex
 	missing  map[string]bool
 	stalled  map[string]bool
+	broken   map[string]bool
 	requests map[string]int
 }
 
 func newW2DocumentGate(t *testing.T, v *wp8bVenue, missing ...opendart.ListItem) *w2DocumentGate {
 	t.Helper()
-	g := &w2DocumentGate{missing: make(map[string]bool), stalled: make(map[string]bool), requests: make(map[string]int)}
+	g := &w2DocumentGate{missing: make(map[string]bool), stalled: make(map[string]bool), broken: make(map[string]bool), requests: make(map[string]int)}
 	for _, item := range missing {
 		g.missing[item.RceptNo] = true
 	}
@@ -35,8 +36,12 @@ func newW2DocumentGate(t *testing.T, v *wp8bVenue, missing ...opendart.ListItem)
 		rc := r.URL.Query().Get("rcept_no")
 		g.mu.Lock()
 		g.requests[rc]++
-		missing, stalled := g.missing[rc], g.stalled[rc]
+		missing, stalled, broken := g.missing[rc], g.stalled[rc], g.broken[rc]
 		g.mu.Unlock()
+		if broken {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		if stalled {
 			<-r.Context().Done()
 			return
@@ -68,6 +73,12 @@ func (g *w2DocumentGate) stall(item opendart.ListItem) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.stalled[item.RceptNo] = true
+}
+
+func (g *w2DocumentGate) setBroken(item opendart.ListItem, broken bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.broken[item.RceptNo] = broken
 }
 
 func (g *w2DocumentGate) requestsFor(item opendart.ListItem) int {

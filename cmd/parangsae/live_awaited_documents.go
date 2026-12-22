@@ -24,7 +24,12 @@ func (f liveFiling) hasDocument() bool {
 func (f liveFiling) documentCheckDue(nowUs int64) bool {
 	waited := time.Duration(f.checkedUs-f.seenUs) * time.Microsecond
 	interval := min(max(waited/4, liveDocumentMinCheckInterval), liveDocumentMaxCheckInterval)
-	return time.Duration(nowUs-f.checkedUs)*time.Microsecond >= interval
+	return time.Duration(nowUs-f.checkedUs)*time.Microsecond >= interval &&
+		time.Duration(nowUs-f.failedCheckUs)*time.Microsecond >= liveDocumentMinCheckInterval
+}
+
+func (f liveFiling) lastDocumentRequestUs() int64 {
+	return max(f.checkedUs, f.failedCheckUs)
 }
 
 func (f liveFiling) documentWaitIsOver(nowUs int64) bool {
@@ -64,8 +69,8 @@ func (st *liveRuntimeState) dueDocumentChecks(nowUs int64) []liveFiling {
 		}
 	}
 	sort.Slice(due, func(i, j int) bool {
-		if due[i].checkedUs != due[j].checkedUs {
-			return due[i].checkedUs < due[j].checkedUs
+		if a, b := due[i].lastDocumentRequestUs(), due[j].lastDocumentRequestUs(); a != b {
+			return a < b
 		}
 		return due[i].item.RceptNo < due[j].item.RceptNo
 	})
@@ -88,12 +93,13 @@ func (r *liveRunner) checkAwaitedDocuments(pc *pollCycle) {
 		if ctx.Err() != nil {
 			return
 		}
-		f.checkedUs = nowUs
-		r.state.filings[f.item.RceptNo] = f
-		pc.stateDirty = true
 		b := &liveCorpBooking{ctx: ctx, corp: liveLineageCorp(f.item), seenUs: nowUs, texts: pc.texts}
 		if !r.bookCorpFilings(b, []opendart.ListItem{f.item}) {
+			f.failedCheckUs = nowUs
+			r.state.filings[f.item.RceptNo] = f
 			pc.pollFailed = true
+			continue
 		}
+		pc.stateDirty = true
 	}
 }
