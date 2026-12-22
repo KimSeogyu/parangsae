@@ -246,6 +246,9 @@ func (s *walScanner) processLine(rawLine []byte) (bool, error) {
 	if err := validateWALRecord(rec); err != nil {
 		return false, err
 	}
+	if rec.Kind == walVenueKind && len(s.wal.records) > 0 {
+		return false, fmt.Errorf("%w: VENUE record after other records", ErrCorruptWAL)
+	}
 	s.validOffset += int64(len(rawLine))
 	s.wal.records = append(s.wal.records, rec)
 	if rec.ClientOrderID != "" {

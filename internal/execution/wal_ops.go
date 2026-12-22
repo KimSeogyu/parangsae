@@ -21,7 +21,7 @@ func isOrderWALKind(kind string) bool {
 
 func isControlWALKind(kind string) bool {
 	switch kind {
-	case "HALT", "OPERATOR_RESET", "DAILY_LOSS":
+	case "HALT", "OPERATOR_RESET", "DAILY_LOSS", walVenueKind:
 		return true
 	default:
 		return false
@@ -89,6 +89,8 @@ func validateControlWALRecord(rec WALRecord) error {
 		if dt, err := timeline.ParseDate(rec.Date); err != nil || dt.ISO() != rec.Date {
 			return fmt.Errorf("%w: invalid OPERATOR_RESET date %q", ErrCorruptWAL, rec.Date)
 		}
+	case walVenueKind:
+		return validateVenueWALRecord(rec)
 	}
 	return nil
 }

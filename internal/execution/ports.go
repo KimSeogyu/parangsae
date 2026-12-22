@@ -208,6 +208,7 @@ type ExecutionPort interface {
 
 type WALRecord struct {
 	Kind               string             `json:"kind"`
+	Venue              string             `json:"venue,omitempty"`
 	TimestampUs        timeline.UtcMicros `json:"ts_us,omitempty"`
 	Date               string             `json:"date,omitempty"`
 	ClientOrderID      string             `json:"client_order_id,omitempty"`
