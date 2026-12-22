@@ -36,6 +36,10 @@ func stubClient(t *testing.T, body func() io.ReadCloser, hosts ...string) *http.
 	return &http.Client{Transport: stubRoundTripper{t: t, hosts: allowed, body: body}}
 }
 
+func stubPayloadClient(t *testing.T, payload string, hosts ...string) *http.Client {
+	return stubClient(t, func() io.ReadCloser { return io.NopCloser(strings.NewReader(payload)) }, hosts...)
+}
+
 var spacePad = []byte(strings.Repeat(" ", 32*1024))
 
 type paddedBody struct {
