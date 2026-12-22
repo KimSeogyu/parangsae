@@ -98,11 +98,10 @@ func tryFiveSlotBuyOrder(ctx *engine.CausalContext, sym string, remCash int64, c
 }
 
 type buybackCliffStrat struct {
-	holdDays      int
-	exitBySym     map[string]timeline.Date
-	entryTime     map[string]timeline.UtcMicros
-	seenRcepts    map[string]bool
-	parentByRcept map[string]string
+	holdDays  int
+	exitBySym map[string]timeline.Date
+	entryTime map[string]timeline.UtcMicros
+	filings   firstSightFilings
 }
 
 func (*buybackCliffStrat) Name() string { return "kr_buyback_cliff_v1" }
@@ -120,16 +119,12 @@ func (s *buybackCliffStrat) markThirdPartyExits(ctx *engine.CausalContext, discs
 	}
 }
 
-func (s *buybackCliffStrat) tryBuybackEntry(ctx *engine.CausalContext, disc pit.DisclosureRecord, remCash int64) (execution.OrderRequest, int64, bool) {
+func (s *buybackCliffStrat) tryBuybackEntry(ctx *engine.CausalContext, disc pit.DisclosureRecord, remCash int64, ordered map[string]bool) (execution.OrderRequest, int64, bool) {
 	doc, ok := disc.Payload.(buyback.Doc)
 	if !ok || doc.StockCode == "" || (doc.Action != buyback.ActionCancel && doc.Action != buyback.ActionAcquire) {
 		return execution.OrderRequest{}, 0, false
 	}
-	if doc.Shares <= 0 && doc.AmountKRW <= 0 {
-		return execution.OrderRequest{}, 0, false
-	}
-	root := disclosureLineageRoot(doc.RceptNo, s.parentByRcept)
-	if s.seenRcepts[doc.RceptNo] || s.seenRcepts[root] {
+	if (doc.Shares <= 0 && doc.AmountKRW <= 0) || ordered[doc.StockCode] {
 		return execution.OrderRequest{}, 0, false
 	}
 	cid := fmt.Sprintf("bb-buy:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros())
@@ -137,7 +132,7 @@ func (s *buybackCliffStrat) tryBuybackEntry(ctx *engine.CausalContext, disc pit.
 	if !ok {
 		return execution.OrderRequest{}, 0, false
 	}
-	s.seenRcepts[doc.RceptNo], s.seenRcepts[root] = true, true
+	ordered[doc.StockCode] = true
 	s.entryTime[doc.StockCode] = ctx.DecisionTime().Micros()
 	s.exitBySym[doc.StockCode] = instrument.AddKRXTradingDays(ctx.Date(), s.holdDays)
 	return ord, reserved, true
@@ -147,18 +142,16 @@ func (s *buybackCliffStrat) OnDecision(ctx *engine.CausalContext) ([]execution.O
 	if s.exitBySym == nil {
 		s.exitBySym = make(map[string]timeline.Date)
 		s.entryTime = make(map[string]timeline.UtcMicros)
-		s.seenRcepts = make(map[string]bool)
-		s.parentByRcept = make(map[string]string)
 	}
-	updateDisclosureParents(ctx, s.parentByRcept)
 	discs := ctx.ActiveDisclosures()
+	fresh := s.filings.take(ctx, discs)
 	cleanupInactiveExitDates(ctx, s.exitBySym, s.entryTime)
-	syncLineageSeen(discs, s.parentByRcept, s.seenRcepts)
 	s.markThirdPartyExits(ctx, discs)
 	orders := buildScheduledExitOrders(ctx, s.exitBySym, "bb-exit", dueFromSessionStart)
 	remCash := ctx.Cash().Ticks()
-	for _, disc := range discs {
-		ord, reserved, ok := s.tryBuybackEntry(ctx, disc, remCash)
+	ordered := make(map[string]bool)
+	for _, disc := range fresh {
+		ord, reserved, ok := s.tryBuybackEntry(ctx, disc, remCash, ordered)
 		if !ok {
 			continue
 		}
@@ -191,7 +184,7 @@ func meetsDividendYield(ctx *engine.CausalContext, doc governance.Doc, minYieldB
 	return err == nil && yieldBps >= minYieldBps
 }
 
-func (s *dividendCarryStrat) tryDividendEntry(ctx *engine.CausalContext, disc pit.DisclosureRecord, remCash int64) (execution.OrderRequest, int64, bool) {
+func (s *dividendCarryStrat) tryDividendEntry(ctx *engine.CausalContext, disc pit.DisclosureRecord, remCash int64, ordered map[string]bool) (execution.OrderRequest, int64, bool) {
 	doc, ok := disc.Payload.(governance.Doc)
 	if !ok || doc.Kind != governance.EventDividend || doc.StockCode == "" || doc.RecordDate.IsZero() || doc.DPS <= 0 {
 		return execution.OrderRequest{}, 0, false
@@ -202,7 +195,7 @@ func (s *dividendCarryStrat) tryDividendEntry(ctx *engine.CausalContext, disc pi
 	}
 	lastCum := instrument.AddKRXTradingDays(instrument.KRXExRightsDate(doc.RecordDate), -1)
 	today := ctx.Date()
-	if !today.Before(lastCum) || today.Before(instrument.AddKRXTradingDays(lastCum, -s.entryLeadDays)) || !meetsDividendYield(ctx, doc, s.minYieldBps) {
+	if !today.Before(lastCum) || today.Before(instrument.AddKRXTradingDays(lastCum, -s.entryLeadDays)) || ordered[doc.StockCode] || !meetsDividendYield(ctx, doc, s.minYieldBps) {
 		return execution.OrderRequest{}, 0, false
 	}
 	cid := fmt.Sprintf("div-buy:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros())
@@ -210,6 +203,7 @@ func (s *dividendCarryStrat) tryDividendEntry(ctx *engine.CausalContext, disc pi
 	if !ok {
 		return execution.OrderRequest{}, 0, false
 	}
+	ordered[doc.StockCode] = true
 	s.seenRcepts[doc.RceptNo], s.seenRcepts[root] = true, true
 	s.exitBySym[doc.StockCode] = lastCum
 	return ord, reserved, true
@@ -227,8 +221,9 @@ func (s *dividendCarryStrat) OnDecision(ctx *engine.CausalContext) ([]execution.
 	syncLineageSeen(activeDiscs, s.parentByRcept, s.seenRcepts)
 	orders := buildScheduledExitOrders(ctx, s.exitBySym, "div-exit", dueAfterSessionClose)
 	remCash := ctx.Cash().Ticks()
+	ordered := make(map[string]bool)
 	for _, disc := range activeDiscs {
-		ord, reserved, ok := s.tryDividendEntry(ctx, disc, remCash)
+		ord, reserved, ok := s.tryDividendEntry(ctx, disc, remCash, ordered)
 		if !ok {
 			continue
 		}
@@ -239,10 +234,9 @@ func (s *dividendCarryStrat) OnDecision(ctx *engine.CausalContext) ([]execution.
 }
 
 type cbRefixStrat struct {
-	holdDays      int
-	exitBySym     map[string]timeline.Date
-	seenRcepts    map[string]bool
-	parentByRcept map[string]string
+	holdDays  int
+	exitBySym map[string]timeline.Date
+	filings   firstSightFilings
 }
 
 func (*cbRefixStrat) Name() string { return "kr_cb_refix_v1" }
@@ -250,23 +244,16 @@ func (*cbRefixStrat) Name() string { return "kr_cb_refix_v1" }
 func (s *cbRefixStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
 	if s.exitBySym == nil {
 		s.exitBySym = make(map[string]timeline.Date)
-		s.seenRcepts = make(map[string]bool)
-		s.parentByRcept = make(map[string]string)
 	}
 	today := ctx.Date()
 	cleanupInactiveExitDates(ctx, s.exitBySym, nil)
-	updateDisclosureParents(ctx, s.parentByRcept)
-	activeDiscs := ctx.ActiveDisclosures()
-	syncLineageSeen(activeDiscs, s.parentByRcept, s.seenRcepts)
+	fresh := s.filings.take(ctx, ctx.ActiveDisclosures())
 	orders := buildScheduledExitOrders(ctx, s.exitBySym, "cb-exit", dueFromSessionStart)
 	remCash := ctx.Cash().Ticks()
-	for _, disc := range activeDiscs {
+	ordered := make(map[string]bool)
+	for _, disc := range fresh {
 		doc, ok := disc.Payload.(mezzanine.Doc)
-		if !ok || doc.StockCode == "" || doc.Kind != mezzanine.EventRefix {
-			continue
-		}
-		root := disclosureLineageRoot(doc.RceptNo, s.parentByRcept)
-		if s.seenRcepts[doc.RceptNo] || s.seenRcepts[root] {
+		if !ok || doc.StockCode == "" || doc.Kind != mezzanine.EventRefix || ordered[doc.StockCode] {
 			continue
 		}
 		if doc.IsUpwardRefix || doc.ConversionPrice <= 0 || doc.PrevPrice <= 0 || doc.ConversionPrice >= doc.PrevPrice || doc.FloorRefixBps.Int64() == 0 || doc.FloorRefixBps.Int64() > 7500 {
@@ -278,7 +265,7 @@ func (s *cbRefixStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderR
 			continue
 		}
 		remCash -= reserved
-		s.seenRcepts[doc.RceptNo], s.seenRcepts[root] = true, true
+		ordered[doc.StockCode] = true
 		s.exitBySym[doc.StockCode] = instrument.AddKRXTradingDays(today, s.holdDays)
 		orders = append(orders, ord)
 	}

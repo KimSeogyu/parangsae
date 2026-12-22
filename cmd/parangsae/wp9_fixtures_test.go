@@ -73,6 +73,12 @@ func (w *wp9Facts) sessionBar(d timeline.Date, sym string, mkt instrument.Market
 	})
 }
 
+func (w *wp9Facts) flatBars(dates []timeline.Date, sym string, mkt instrument.Market, px int64) {
+	for _, d := range dates {
+		w.bar(d, sym, mkt, px, px, px, true)
+	}
+}
+
 func (w *wp9Facts) disclosure(availUs timeline.UtcMicros, sym, rcept, supersedes string, payload any) {
 	w.add(timeline.FactDisclosure, sym, availUs, availUs, pit.DisclosureRecord{
 		RceptNo: rcept, Supersedes: supersedes, StockCode: sym, ReportName: "wp9",
