@@ -3,11 +3,8 @@ package main
 import (
 	"context"
 	"errors"
-	"sort"
-	"strings"
 
 	"parangsae/internal/event"
-	"parangsae/internal/event/tender"
 	"parangsae/internal/fixed"
 	"parangsae/internal/ingest/opendart"
 	"parangsae/internal/instrument"
@@ -16,9 +13,17 @@ import (
 
 type evaluatedDisclosure struct {
 	item   opendart.ListItem
-	parsed event.ParsedDisclosure
+	seenUs int64
+	plan   liveEntryPlan
 	market instrument.Market
 	spot   fixed.Price
+}
+
+type parsedFiling struct {
+	item   opendart.ListItem
+	filing liveFiling
+	parsed event.ParsedDisclosure
+	market instrument.Market
 }
 
 type pollCycle struct {
@@ -26,8 +31,10 @@ type pollCycle struct {
 	nowUs        timeline.UtcMicros
 	todayDate    timeline.Date
 	todayCompact string
+	windows      liveSessionWindows
 	spotCache    map[string]fixed.Price
 	mktCache     map[string]instrument.Market
+	texts        map[string]string
 	stateDirty   bool
 	pollFailed   bool
 }
@@ -51,6 +58,14 @@ func (r *liveRunner) rotateKSTDayAndPrune(todayDate timeline.Date, todayCompact 
 			delete(r.state.activeOffers, sym)
 		}
 	}
+	for rc, f := range r.state.filings {
+		if activePending[rc] {
+			continue
+		}
+		if dt, err := parseFilingDate(f.item); err == nil && todayDate.DaysSince(dt) > liveFilingRetentionDays {
+			delete(r.state.filings, rc)
+		}
+	}
 	return true
 }
 
@@ -59,7 +74,7 @@ func pruneOldRcepts(m, activePending map[string]bool, todayDate timeline.Date) {
 		if activePending[rc] || len(rc) < 8 {
 			continue
 		}
-		if dt, err := timeline.ParseDate(rc[:8]); err == nil && todayDate.DaysSince(dt) > 400 {
+		if dt, err := timeline.ParseDate(rc[:8]); err == nil && todayDate.DaysSince(dt) > liveFilingRetentionDays {
 			delete(m, rc)
 		}
 	}
@@ -87,59 +102,6 @@ func (r *liveRunner) cleanupInactiveTargets() bool {
 		}
 	}
 	return dirty
-}
-
-func (r *liveRunner) pollIntradayFilings(pc *pollCycle) []opendart.ListItem {
-	const maxIntradayPages = 50
-	var matched []opendart.ListItem
-	batchSeen := make(map[string]bool)
-	dts := r.detailTypes
-	if len(dts) == 0 {
-		dts = []string{""}
-	}
-	for _, dtTy := range dts {
-		for page := 1; page <= maxIntradayPages; page++ {
-			resp, err := r.dart.FetchListPage(pc.ctx, opendart.ListPageRequest{
-				BgnDe: pc.todayCompact, EndDe: pc.todayCompact, DetailTy: dtTy, Page: page,
-			})
-			if err != nil {
-				r.logger.Error("intraday opendart poll failed", "detail_ty", dtTy, "page", page, "err", err)
-				pc.pollFailed = true
-				break
-			}
-			matched = append(matched, r.filterIntradayPage(resp.List, batchSeen, pc)...)
-			limit := min(resp.TotalPage, maxIntradayPages)
-			if page >= limit || len(resp.List) == 0 {
-				break
-			}
-		}
-	}
-	sort.Slice(matched, func(i, j int) bool { return matched[i].RceptNo < matched[j].RceptNo })
-	return matched
-}
-
-func (r *liveRunner) filterIntradayPage(items []opendart.ListItem, batchSeen map[string]bool, pc *pollCycle) []opendart.ListItem {
-	var out []opendart.ListItem
-	for _, item := range items {
-		rceptNo := strings.TrimSpace(item.RceptNo)
-		if rceptNo == "" || r.state.seenRcept[rceptNo] || batchSeen[rceptNo] {
-			continue
-		}
-		stockCode := strings.TrimSpace(item.StockCode)
-		if len(stockCode) != 6 || opendart.ValidateKRXSymbol(stockCode) != nil {
-			continue
-		}
-		if strings.TrimSpace(item.CorpCls) == "N" || strings.Contains(item.Rm, "넥") || !r.parser.Matches(item.ReportNm) {
-			r.state.seenRcept[rceptNo] = true
-			pc.stateDirty = true
-			continue
-		}
-		item.RceptNo, item.StockCode = rceptNo, stockCode
-		item.CorpCode, item.CorpName = strings.TrimSpace(item.CorpCode), strings.TrimSpace(item.CorpName)
-		batchSeen[rceptNo] = true
-		out = append(out, item)
-	}
-	return out
 }
 
 func (r *liveRunner) resolveLiveSymbolMarket(pc *pollCycle, sym string, item *opendart.ListItem) (instrument.Market, bool) {
@@ -177,24 +139,19 @@ func (r *liveRunner) resolveLiveSpot(pc *pollCycle, sym string) (fixed.Price, bo
 	return px, true
 }
 
-func (r *liveRunner) evaluateSingleDisclosure(pc *pollCycle, item opendart.ListItem) (evaluatedDisclosure, bool) {
-	zipPath, err := r.dart.FetchDocumentZipCached(pc.ctx, item.RceptNo, r.cacheDir)
+func (r *liveRunner) parseActiveFiling(pc *pollCycle, item opendart.ListItem) (parsedFiling, bool) {
+	plainText, err := r.filingText(pc.ctx, item.RceptNo, pc.texts)
 	if errors.Is(err, opendart.ErrDocumentNotFound) {
 		r.logger.Info("skipping opendart filing without xml document", "rcept_no", item.RceptNo, "report_nm", item.ReportNm)
 		r.state.seenRcept[item.RceptNo] = true
+		r.state.settleFiling(item.RceptNo, liveFilingNoDocument)
 		pc.stateDirty = true
-		return evaluatedDisclosure{}, false
+		return parsedFiling{}, false
 	}
 	if err != nil {
-		r.logger.Error("fetch opendart document zip failed", "rcept_no", item.RceptNo, "err", err)
+		r.logger.Error("read opendart document failed", "rcept_no", item.RceptNo, "err", err)
 		pc.pollFailed = true
-		return evaluatedDisclosure{}, false
-	}
-	plainText, err := opendart.ReadZipPlainText(zipPath)
-	if err != nil {
-		r.logger.Error("read opendart document zip failed", "rcept_no", item.RceptNo, "err", err)
-		pc.pollFailed = true
-		return evaluatedDisclosure{}, false
+		return parsedFiling{}, false
 	}
 	fdt, err := parseFilingDate(item)
 	if err != nil {
@@ -206,87 +163,44 @@ func (r *liveRunner) evaluateSingleDisclosure(pc *pollCycle, item opendart.ListI
 	})
 	if err != nil {
 		r.logger.Error("parse opendart disclosure failed", "rcept_no", item.RceptNo, "err", err)
-		r.state.seenRcept[item.RceptNo], pc.stateDirty, pc.pollFailed = true, true, true
-		return evaluatedDisclosure{}, false
+		r.state.seenRcept[item.RceptNo] = true
+		r.state.settleFiling(item.RceptNo, liveFilingDone)
+		pc.stateDirty, pc.pollFailed = true, true
+		return parsedFiling{}, false
 	}
 	mkt, ok := r.resolveLiveSymbolMarket(pc, item.StockCode, &item)
 	if !ok {
-		return evaluatedDisclosure{}, false
+		return parsedFiling{}, false
 	}
 	if mkt != instrument.MarketKRXKOSPI && mkt != instrument.MarketKRXKOSDAQ {
 		r.logger.Error("unsupported symbol market", "symbol", item.StockCode, "market", mkt)
-		pc.pollFailed = true
-		return evaluatedDisclosure{}, false
+		r.state.settleFiling(item.RceptNo, liveFilingDone)
+		pc.stateDirty, pc.pollFailed = true, true
+		return parsedFiling{}, false
 	}
 	pc.mktCache[item.StockCode] = mkt
-	px, ok := r.resolveLiveSpot(pc, item.StockCode)
+	return parsedFiling{item: item, filing: r.state.filings[item.RceptNo], parsed: parsed, market: mkt}, true
+}
+
+func (r *liveRunner) planEntryCandidate(pc *pollCycle, pf parsedFiling) (evaluatedDisclosure, bool) {
+	rceptNo := pf.item.RceptNo
+	plan := r.entryPlan(pf.parsed, pf.filing, pc.todayDate)
+	if plan.verdict == liveEntrySettled || r.state.isConsumed(rceptNo) {
+		if r.state.settleFiling(rceptNo, liveFilingDone) {
+			pc.stateDirty = true
+		}
+		return evaluatedDisclosure{}, false
+	}
+	if plan.verdict != liveEntryEligible || !pc.windows.marketOrders {
+		return evaluatedDisclosure{}, false
+	}
+	px, ok := r.resolveLiveSpot(pc, pf.item.StockCode)
 	if !ok {
 		return evaluatedDisclosure{}, false
 	}
-	r.logger.Info("intraday disclosure evaluated", "rcept_no", item.RceptNo, "stock_code", item.StockCode, "report_nm", item.ReportNm, "current_price_ticks", px.Ticks())
-	return evaluatedDisclosure{item: item, parsed: parsed, market: mkt, spot: px}, true
-}
-
-func (r *liveRunner) handleTenderCancellation(pc *pollCycle, cand evaluatedDisclosure, sym string) {
-	if int64(pc.nowUs) > r.state.cancelledAvail[sym] {
-		r.state.cancelledAvail[sym] = int64(pc.nowUs)
-		pc.stateDirty = true
+	r.logger.Info("intraday disclosure evaluated", "rcept_no", rceptNo, "stock_code", pf.item.StockCode, "report_nm", pf.item.ReportNm, "current_price_ticks", px.Ticks())
+	if !plan.spotClears(px) {
+		return evaluatedDisclosure{}, false
 	}
-	if cand.item.RceptNo > r.state.cancelledRcept[sym] {
-		r.state.cancelledRcept[sym] = cand.item.RceptNo
-		pc.stateDirty = true
-	}
-	if r.state.markAllSymbolOffersFilled(sym) {
-		pc.stateDirty = true
-	}
-	delete(r.state.activeOffers, sym)
-	for _, buyCID := range r.openWorkingBuyOrderIDs(sym) {
-		if cErr := r.cancelWorkingOrder(pc.ctx, pc.todayDate, buyCID); cErr != nil {
-			r.logger.Error("cancel working buy on withdrawn tender failed", "symbol", sym, "client_order_id", buyCID, "err", cErr)
-			pc.pollFailed = true
-		}
-	}
-	stillActive := r.hasActiveSymbolOrder(sym)
-	if livePosQty(r.led, sym).IsZero() && !stillActive {
-		r.clearSymbolTarget(sym)
-		r.state.seenRcept[cand.item.RceptNo] = true
-		pc.stateDirty = true
-		return
-	}
-	entryAv := r.state.entryAvail[sym]
-	if (cand.parsed.Supersedes != "" && cand.parsed.Supersedes == r.state.pendingRcept[sym]) || entryAv == 0 || int64(pc.nowUs) >= entryAv {
-		r.state.targetExit[sym] = pc.todayDate
-		r.state.symbolMarket[sym] = cand.market
-		pc.stateDirty = true
-	}
-	if !stillActive {
-		r.state.seenRcept[cand.item.RceptNo] = true
-		pc.stateDirty = true
-	}
-}
-
-func (r *liveRunner) handleTenderDisclosure(pc *pollCycle, cand evaluatedDisclosure) bool {
-	if r.strategyName != "kr_tender_exchange_v1" {
-		return false
-	}
-	if od, isOffer := cand.parsed.Detail.(tender.OfferDoc); isOffer && od.StockCode != "" {
-		r.state.recordActiveOffer(od.StockCode, cand.item.RceptNo)
-		if !r.state.isPostCancelRivalOffer(od.StockCode, cand.item.RceptNo) &&
-			(!livePosQty(r.led, od.StockCode).IsZero() || r.hasActiveSymbolOrder(od.StockCode)) {
-			r.state.markAllSymbolOffersFilled(od.StockCode)
-		}
-		pc.stateDirty = true
-		return false
-	}
-	resDoc, isRes := cand.parsed.Detail.(tender.ResultDoc)
-	if !isRes {
-		return false
-	}
-	if resDoc.WasCancelled && resDoc.StockCode != "" {
-		r.handleTenderCancellation(pc, cand, resDoc.StockCode)
-		return true
-	}
-	r.state.seenRcept[cand.item.RceptNo] = true
-	pc.stateDirty = true
-	return true
+	return evaluatedDisclosure{item: pf.item, seenUs: pf.filing.seenUs, plan: plan, market: pf.market, spot: px}, true
 }
