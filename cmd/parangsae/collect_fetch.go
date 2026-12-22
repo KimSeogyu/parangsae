@@ -28,6 +28,8 @@ type collectState struct {
 	bgnDate          timeline.Date
 	endDate          timeline.Date
 	holdoutCutoff    timeline.Date
+	collectStartUs   timeline.UtcMicros
+	lastFinalSession timeline.Date
 	dartBaseURL      string
 	fchartBaseURL    string
 	dartClient       *opendart.Client

@@ -121,8 +121,10 @@ func buildCollectState(opt collectOptions, env collectEnv, store *secrets.Store,
 		}
 	}
 	wantStream := strings.TrimSpace(opt.streamOut) != ""
+	collectStartUs := env.clockMicros()
 	return &collectState{
 		opt: opt, env: env, store: store, logger: logger, bgnDate: bgnDate, endDate: endDate,
+		collectStartUs: collectStartUs, lastFinalSession: lastFinalKRXSession(endDate, collectStartUs),
 		holdoutCutoff: holdoutCutoff, dartBaseURL: resolveCollectURL(env.dartBaseURL, store, "OPENDART_BASE_URL"),
 		fchartBaseURL: resolveCollectURL(env.fchartBaseURL, store, "FCHART_BASE_URL"),
 		explicitSyms:  explicitSyms, explicitSymSet: explicitSymSet, explicitMkts: explicitMkts,
@@ -219,6 +221,9 @@ func lastActiveSymbolDate(kisBars []kis.DualDailyBar, krxBars, fcBars []pit.Mark
 
 func (cs *collectState) appendSymbolRecords(ctx context.Context, sym string, acc *streamCollectAcc) error {
 	delist := cs.resolveSymbolDelistInfo(ctx, sym, acc.windowFinal, acc.windowNearLive)
+	if err := cs.requireFChartCorpActions(sym); err != nil {
+		return err
+	}
 	bars, corpRecs, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: sym, market: cs.resolvedMarket[sym], fromDate: cs.bgnDate, toDate: cs.endDate,
 		kisDualBars: cs.kisBarsBySym[sym], krxRawBars: cs.krxRawBarsBySym[sym],
