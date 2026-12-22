@@ -1,5 +1,12 @@
 {
   "parangsae-guardrails": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "../scripts/agy-session-setup.sh",
+        "timeout": 120
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "run_command|edit_file|write_file",
@@ -19,7 +26,7 @@
           {
             "type": "command",
             "command": "../scripts/agy-guardrails-post.sh",
-            "timeout": 30
+            "timeout": 60
           }
         ]
       }
