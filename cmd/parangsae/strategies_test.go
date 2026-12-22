@@ -119,6 +119,17 @@ func makeWave3ETFStream(t *testing.T, n int) *timeline.Stream {
 			},
 		})
 		seq++
+		facts = append(facts, timeline.Fact{
+			TS:     timeline.Timestamps{Event: timeline.NewEventTs(ts), Available: timeline.NewAvailableTs(ts)},
+			Seq:    seq,
+			Symbol: "",
+			Kind:   timeline.FactSeries,
+			Payload: pit.SeriesRecord{
+				Date: d, Series: "KR_3Y_YIELD", Symbol: "", Unit: pit.UnitBps,
+				Value: 350, ScaleExp: 0, RevisionID: "eod", AvailableTs: timeline.NewAvailableTs(ts),
+			},
+		})
+		seq++
 		prevA, prevB = curA, curB
 	}
 	stream, err := timeline.NewStream(facts)
