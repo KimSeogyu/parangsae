@@ -28,24 +28,25 @@ var streamDisclosureParsers = []event.Parser{
 }
 
 type streamDiscOwner struct {
-	symbol     string
-	family     event.Family
-	supersedes string
+	symbol string
+	family event.Family
 }
 
 type streamFactContext struct {
-	discIdx    *pit.DisclosureIndex
-	discOwners map[string]streamDiscOwner
-	fundIdx    *pit.FundamentalIndex
-	seriesIdx  *pit.SeriesIndex
+	discIdx      *pit.DisclosureIndex
+	discOwners   map[string]streamDiscOwner
+	discChildren map[string][]string
+	fundIdx      *pit.FundamentalIndex
+	seriesIdx    *pit.SeriesIndex
 }
 
 func newStreamFactContext() *streamFactContext {
 	return &streamFactContext{
-		discIdx:    pit.NewDisclosureIndex(),
-		discOwners: make(map[string]streamDiscOwner),
-		fundIdx:    pit.NewFundamentalIndex(),
-		seriesIdx:  pit.NewSeriesIndex(),
+		discIdx:      pit.NewDisclosureIndex(),
+		discOwners:   make(map[string]streamDiscOwner),
+		discChildren: make(map[string][]string),
+		fundIdx:      pit.NewFundamentalIndex(),
+		seriesIdx:    pit.NewSeriesIndex(),
 	}
 }
 
@@ -110,22 +111,16 @@ func checkOwnerMatch(childRcept string, child streamDiscOwner, parentRcept strin
 	return nil
 }
 
-func validateDisclosureOwners(discOwners map[string]streamDiscOwner, rec StreamRecord, effSupersedes string) error {
-	if discOwners == nil {
-		return nil
-	}
+func (fctx *streamFactContext) validateDisclosureOwners(rec StreamRecord, effSupersedes string) error {
 	d := rec.Disclosure
-	self := streamDiscOwner{symbol: rec.Symbol, family: d.Family, supersedes: effSupersedes}
-	if parent, exists := discOwners[effSupersedes]; effSupersedes != "" && exists {
+	self := streamDiscOwner{symbol: rec.Symbol, family: d.Family}
+	if parent, exists := fctx.discOwners[effSupersedes]; effSupersedes != "" && exists {
 		if err := checkOwnerMatch(d.RceptNo, self, effSupersedes, parent); err != nil {
 			return err
 		}
 	}
-	for childRcept, child := range discOwners {
-		if child.supersedes != d.RceptNo {
-			continue
-		}
-		if err := checkOwnerMatch(childRcept, child, d.RceptNo, self); err != nil {
+	for _, childRcept := range fctx.discChildren[d.RceptNo] {
+		if err := checkOwnerMatch(childRcept, fctx.discOwners[childRcept], d.RceptNo, self); err != nil {
 			return err
 		}
 	}
@@ -220,7 +215,7 @@ func disclosureRecordToFact(rec StreamRecord, ts timeline.Timestamps, seq uint64
 		}
 		effSupersedes = parsed.Supersedes
 	}
-	if err := validateDisclosureOwners(fctx.discOwners, rec, effSupersedes); err != nil {
+	if err := fctx.validateDisclosureOwners(rec, effSupersedes); err != nil {
 		return timeline.Fact{}, err
 	}
 	discRec := pit.DisclosureRecord{
@@ -230,6 +225,9 @@ func disclosureRecordToFact(rec StreamRecord, ts timeline.Timestamps, seq uint64
 	if err := fctx.discIdx.Add(discRec); err != nil {
 		return timeline.Fact{}, err
 	}
-	fctx.discOwners[d.RceptNo] = streamDiscOwner{symbol: rec.Symbol, family: d.Family, supersedes: effSupersedes}
+	fctx.discOwners[d.RceptNo] = streamDiscOwner{symbol: rec.Symbol, family: d.Family}
+	if effSupersedes != "" {
+		fctx.discChildren[effSupersedes] = append(fctx.discChildren[effSupersedes], d.RceptNo)
+	}
 	return timeline.Fact{TS: ts, Seq: seq, Symbol: rec.Symbol, Kind: timeline.FactDisclosure, Payload: discRec}, nil
 }
