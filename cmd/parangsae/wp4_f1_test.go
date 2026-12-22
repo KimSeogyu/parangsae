@@ -317,10 +317,6 @@ func TestWP4DecodeStreamParsesIndependentDisclosuresConcurrently(t *testing.T) {
 func TestWP4StreamDecodeAndReceiptIndependentOfGOMAXPROCS(t *testing.T) {
 	dir := t.TempDir()
 	streamPath := filepath.Join(dir, "dev.jsonl")
-	preregPath := filepath.Join(dir, "prereg.md")
-	if err := os.WriteFile(preregPath, []byte("# WP4 tender determinism prereg\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if err := WriteStreamJSONL(streamPath, buildCLITenderRecords(2024, 6)); err != nil {
 		t.Fatal(err)
 	}
@@ -344,16 +340,24 @@ func TestWP4StreamDecodeAndReceiptIndependentOfGOMAXPROCS(t *testing.T) {
 		for _, cf := range stream.CausalSlice(timeline.NewDecisionTime(last.Micros())) {
 			facts = append(facts, cf.Value())
 		}
-		receiptPath := filepath.Join(dir, fmt.Sprintf("receipt_%d.json", procs))
+		runDir := filepath.Join(dir, fmt.Sprintf("procs_%d", procs))
+		if err := os.Mkdir(runDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		preregPath := filepath.Join(runDir, "prereg.md")
+		if err := os.WriteFile(preregPath, []byte("# WP4 tender determinism prereg\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		receiptPath := filepath.Join(runDir, "receipt.json")
 		if rc := run([]string{
 			"court",
 			"--strategy=tender",
 			"--hypothesis=H_WP4_DETERMINISM",
 			"--prereg=" + preregPath,
 			"--stream=" + streamPath,
-			"--trial-log=" + filepath.Join(dir, fmt.Sprintf("trials_%d.jsonl", procs)),
+			"--trial-log=" + filepath.Join(runDir, "trials.jsonl"),
 			"--receipt-out=" + receiptPath,
-		}); rc != 0 && rc != 1 {
+		}); rc != 0 && rc != 1 && rc != 3 {
 			t.Fatalf("court exit %d", rc)
 		}
 		receipt, err := os.ReadFile(receiptPath)

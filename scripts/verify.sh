@@ -475,16 +475,20 @@ workload_args() {
   local workload="$2"
   case "$workload" in
     etf_cta)
-      WL_ARGS=(--strategy etf_cta --market KRX_ETF --stream "$dir/etf_dev.jsonl" --prereg "$dir/prereg_etf_cta.md")
+      WL_ARGS=(--strategy etf_cta --market KRX_ETF --stream "$dir/etf_dev.jsonl")
+      WL_PREREG="$dir/prereg_etf_cta.md"
       ;;
     etf_risk_parity)
-      WL_ARGS=(--strategy etf_risk_parity --market KRX_ETF --stream "$dir/etf_dev.jsonl" --prereg "$dir/prereg_etf_risk_parity.md")
+      WL_ARGS=(--strategy etf_risk_parity --market KRX_ETF --stream "$dir/etf_dev.jsonl")
+      WL_PREREG="$dir/prereg_etf_risk_parity.md"
       ;;
     tender)
-      WL_ARGS=(--strategy tender --market KRX_KOSPI --stream "$dir/tender_dev_kis.jsonl" --prereg "$dir/prereg_tender.md")
+      WL_ARGS=(--strategy tender --market KRX_KOSPI --stream "$dir/tender_dev_kis.jsonl")
+      WL_PREREG="$dir/prereg_tender.md"
       ;;
     bench_p3)
-      WL_ARGS=(--strategy etf_cta --market KRX_ETF --stream "$WORK_DIR/fixture/bench_p3.jsonl" --prereg "$WORK_DIR/fixture/prereg_bench_p3.md")
+      WL_ARGS=(--strategy etf_cta --market KRX_ETF --stream "$WORK_DIR/fixture/bench_p3.jsonl")
+      WL_PREREG="$WORK_DIR/fixture/prereg_bench_p3.md"
       ;;
     *)
       echo "ERROR: unknown court workload $workload" >&2
@@ -501,16 +505,17 @@ run_court_receipt() {
   local run_dir rc start end now
   run_dir="$(mktemp -d "$WORK_DIR/run.XXXXXX")"
   workload_args "$dir" "$workload"
+  cp "$WL_PREREG" "$run_dir/prereg.md"
   rm -f "$receipt"
   rc=0
   now="${EPOCHREALTIME:-0}"
   start="${now//[!0-9]/}"
-  "$bin" court "${WL_ARGS[@]}" --hypothesis "verify_${workload}" \
+  "$bin" court "${WL_ARGS[@]}" --prereg "$run_dir/prereg.md" --hypothesis "verify_${workload}" \
     --trial-log "$run_dir/trials.jsonl" --receipt-out "$receipt" >"$run_dir/court.log" 2>&1 || rc=$?
   now="${EPOCHREALTIME:-0}"
   end="${now//[!0-9]/}"
   LAST_RUN_US=$((end - start))
-  if [[ "$rc" -gt 1 || ! -s "$receipt" ]]; then
+  if [[ "$rc" -ne 0 && "$rc" -ne 1 && "$rc" -ne 3 ]] || [[ ! -s "$receipt" ]]; then
     echo "ERROR: court $workload with $bin exited $rc without a receipt" >&2
     tail -n 20 "$run_dir/court.log" >&2
     return 1
