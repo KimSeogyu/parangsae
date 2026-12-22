@@ -1,7 +1,6 @@
 package mezzanine
 
 import (
-	"regexp"
 	"strings"
 
 	"parangsae/internal/event"
@@ -12,10 +11,10 @@ var (
 	prevPriceLabel    = event.NewFormLabel("조정전 전환가액", "조정전 행사가액", "조정전 교환가액")
 	refixedPriceLabel = event.NewFormLabel("조정후 전환가액", "조정후 행사가액", "조정후 교환가액")
 
-	reConvPriceAnchor = regexp.MustCompile(`(?:전\s*환|행\s*사|교\s*환)\s*가\s*액`)
-	reFloorBpsAnchor  = regexp.MustCompile(`(?:최\s*저\s*조\s*정\s*가\s*액\s*비\s*율|리\s*픽\s*싱\s*하\s*한|하\s*한\s*비\s*율)`)
-	reBeforeHeader    = regexp.MustCompile(`조\s*정\s*전`)
-	reAfterHeader     = regexp.MustCompile(`조\s*정\s*후`)
+	reConvPriceAnchor = event.LazyPattern(`(?:전\s*환|행\s*사|교\s*환)\s*가\s*액`)
+	reFloorBpsAnchor  = event.LazyPattern(`(?:최\s*저\s*조\s*정\s*가\s*액\s*비\s*율|리\s*픽\s*싱\s*하\s*한|하\s*한\s*비\s*율)`)
+	reBeforeHeader    = event.LazyPattern(`조\s*정\s*전`)
+	reAfterHeader     = event.LazyPattern(`조\s*정\s*후`)
 )
 
 func splitPipeCells(line string) []string {

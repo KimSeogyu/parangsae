@@ -1,7 +1,6 @@
 package rights
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -65,7 +64,7 @@ func classifyMethod(txt string) MethodKind {
 func earliestMethodIn(s string) MethodKind {
 	bestKind := MethodUnknown
 	bestPos := -1
-	consider := func(re *regexp.Regexp, kind MethodKind) {
+	consider := func(re *event.Pattern, kind MethodKind) {
 		loc := re.FindStringIndex(s)
 		if loc == nil {
 			return

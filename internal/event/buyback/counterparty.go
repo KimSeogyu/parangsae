@@ -1,7 +1,6 @@
 package buyback
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 
@@ -14,11 +13,11 @@ type counterparty struct {
 }
 
 var (
-	reCounterpartyHeading = regexp.MustCompile(`처\s*분\s*대\s*상\s*자\s*별[^\n]*\n`)
-	reCounterpartyNote    = regexp.MustCompile(`^(?:※|[(\[]?\s*(?:\*\s*[0-9]*|주\s*[0-9]+)\s*[)\]])`)
-	reCounterpartyTotal   = regexp.MustCompile(`^(?:-|[합총소]?계)?$`)
-	reEmployeeName        = regexp.MustCompile(`(?:^|당사|등기)임원|(?:^|[^교])직원|종업원|(?:^|당사)근로자|퇴직자|우리사주|복지기금`)
-	reEmployeeRelation    = regexp.MustCompile(`^(?:(?:당사|회사|계열회사|계열사|자회사|종속회사)의?)?(?:미?등기|사내|사외|대표|비?상근)?(?:임원|직원|임직원|이사|감사)(?:\([^)]*\))?$`)
+	reCounterpartyHeading = event.LazyPattern(`처\s*분\s*대\s*상\s*자\s*별[^\n]*\n`)
+	reCounterpartyNote    = event.LazyPattern(`^(?:※|[(\[]?\s*(?:\*\s*[0-9]*|주\s*[0-9]+)\s*[)\]])`)
+	reCounterpartyTotal   = event.LazyPattern(`^(?:-|[합총소]?계)?$`)
+	reEmployeeName        = event.LazyPattern(`(?:^|당사|등기)임원|(?:^|[^교])직원|종업원|(?:^|당사)근로자|퇴직자|우리사주|복지기금`)
+	reEmployeeRelation    = event.LazyPattern(`^(?:(?:당사|회사|계열회사|계열사|자회사|종속회사)의?)?(?:미?등기|사내|사외|대표|비?상근)?(?:임원|직원|임직원|이사|감사)(?:\([^)]*\))?$`)
 )
 
 func (c counterparty) isOutsider() bool {

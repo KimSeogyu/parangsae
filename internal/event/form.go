@@ -13,13 +13,13 @@ const (
 )
 
 var (
-	reFormEnd       = regexp.MustCompile(`(?m)^[ \t]*(?:【|[0-9]{1,2}\s*\.\s*기\s*타\s*투\s*자\s*판\s*단)`)
-	reFormUnit      = regexp.MustCompile(`^\s*[(\[]\s*(?:단\s*위\s*[:：]?\s*)?(조\s*원|억\s*원|백\s*만\s*원|천\s*원|원|만\s*주|천\s*주|주)\s*(?:/\s*주\s*)?[)\]]`)
-	reFormCommon    = regexp.MustCompile(`^\s*(?:기\s*명\s*식\s*)?보\s*통\s*주(?:\s*식)?`)
-	reFormOther     = regexp.MustCompile(`^\s*(?:기\s*타|종\s*류|우\s*선)\s*주(?:\s*식)?`)
-	reFormQualifier = regexp.MustCompile(`^\s*(?:[:：]|해\s*지\s*전|[(\[]\s*(?:\*|주)\s*[0-9]+\s*[)\]])`)
-	reFormNone      = regexp.MustCompile(`^\s*(?:-|미\s*정|미\s*확\s*정|해\s*당\s*(?:사\s*항\s*)?없\s*음|없\s*음)\s*$`)
-	reFormNumber    = regexp.MustCompile(`^\s*[(△▲+-]?\s*[0-9][0-9,]*(?:\s+,[0-9,]+)*(?:\.[0-9]+)?\s*\)?\s*(?:조|억|백\s*만|만|천)?\s*(?:원|주)?(?:\s*[0-9][0-9,]*\s*억\s*원?)?`)
+	reFormEnd       = LazyPattern(`(?m)^[ \t]*(?:【|[0-9]{1,2}\s*\.\s*기\s*타\s*투\s*자\s*판\s*단)`)
+	reFormUnit      = LazyPattern(`^\s*[(\[]\s*(?:단\s*위\s*[:：]?\s*)?(조\s*원|억\s*원|백\s*만\s*원|천\s*원|원|만\s*주|천\s*주|주)\s*(?:/\s*주\s*)?[)\]]`)
+	reFormCommon    = LazyPattern(`^\s*(?:기\s*명\s*식\s*)?보\s*통\s*주(?:\s*식)?`)
+	reFormOther     = LazyPattern(`^\s*(?:기\s*타|종\s*류|우\s*선)\s*주(?:\s*식)?`)
+	reFormQualifier = LazyPattern(`^\s*(?:[:：]|해\s*지\s*전|[(\[]\s*(?:\*|주)\s*[0-9]+\s*[)\]])`)
+	reFormNone      = LazyPattern(`^\s*(?:-|미\s*정|미\s*확\s*정|해\s*당\s*(?:사\s*항\s*)?없\s*음|없\s*음)\s*$`)
+	reFormNumber    = LazyPattern(`^\s*[(△▲+-]?\s*[0-9][0-9,]*(?:\s+,[0-9,]+)*(?:\.[0-9]+)?\s*\)?\s*(?:조|억|백\s*만|만|천)?\s*(?:원|주)?(?:\s*[0-9][0-9,]*\s*억\s*원?)?`)
 )
 
 var amendedFilingLabel = NewFormLabel("정정대상 공시서류")
@@ -29,7 +29,7 @@ type FormNumber struct {
 	Read  bool
 }
 
-type FormLabel []*regexp.Regexp
+type FormLabel []*Pattern
 
 func spacedLabel(name string) string {
 	var sb strings.Builder
@@ -48,7 +48,7 @@ func NewFormLabel(names ...string) FormLabel {
 		alts[i] = spacedLabel(name)
 	}
 	label := `(?:` + strings.Join(alts, "|") + `)`
-	return FormLabel{regexp.MustCompile(formCellStart + label), regexp.MustCompile(formInlineStart + label)}
+	return FormLabel{LazyPattern(formCellStart + label), LazyPattern(formInlineStart + label)}
 }
 
 func isMainReportCover(line string) bool {

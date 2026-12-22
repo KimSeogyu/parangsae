@@ -1,9 +1,10 @@
 package rights
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
+
+	"parangsae/internal/event"
 )
 
 func isRightsMainPipeHeader(cells []string) bool {
@@ -153,7 +154,7 @@ func findAllMethodSpans(s string) []string {
 		txt string
 	}
 	var spans []span
-	for _, re := range []*regexp.Regexp{reMethodShareholder, reMethodThirdParty, reMethodGeneralPublic} {
+	for _, re := range []*event.Pattern{reMethodShareholder, reMethodThirdParty, reMethodGeneralPublic} {
 		for _, loc := range re.FindAllStringIndex(s, -1) {
 			spans = append(spans, span{pos: loc[0], txt: s[loc[0]:loc[1]]})
 		}

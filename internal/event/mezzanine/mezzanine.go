@@ -2,7 +2,6 @@ package mezzanine
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	"parangsae/internal/event"
@@ -55,8 +54,8 @@ var (
 	floorPriceLabel      = event.NewFormLabel("최저 조정가액")
 	newSharesLabel       = append(event.FormLabel{reUnderlyingShares}, event.NewFormLabel("전환가능 주식수", "발행할 주식수", "전환청구 주식수", "상장예정 주식수")...)
 
-	reUnderlyingShares = regexp.MustCompile(`(?:발\s*행\s*할\s*주\s*식|교\s*환\s*대\s*상)[\s|]*종\s*류[\s|]*[^\n]*\n[\s|]*주\s*식\s*수`)
-	reListingAnchor    = regexp.MustCompile(`(?:상\s*장\s*예\s*정\s*일|신\s*주\s*상\s*장\s*일)`)
+	reUnderlyingShares = event.LazyPattern(`(?:발\s*행\s*할\s*주\s*식|교\s*환\s*대\s*상)[\s|]*종\s*류[\s|]*[^\n]*\n[\s|]*주\s*식\s*수`)
+	reListingAnchor    = event.LazyPattern(`(?:상\s*장\s*예\s*정\s*일|신\s*주\s*상\s*장\s*일)`)
 )
 
 func (Parser) Family() event.Family { return event.FamilyMezzanine }

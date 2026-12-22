@@ -1,7 +1,6 @@
 package tender
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -76,7 +75,7 @@ func scanTenderPipeHeaderFlags(cells []string) tenderPipeHeaderFlags {
 	return f
 }
 
-func projectSpaceComparisonRow(trimmed string, labelRe *regexp.Regexp, afterSecond bool) (string, bool) {
+func projectSpaceComparisonRow(trimmed string, labelRe *event.Pattern, afterSecond bool) (string, bool) {
 	if parts := reTabOrMultiSpace.Split(trimmed, -1); len(parts) >= 3 {
 		return strings.TrimSpace(parts[0]) + " : " + pickAfterVal(strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2]), afterSecond), true
 	}
@@ -96,7 +95,7 @@ func projectSpaceComparisonRow(trimmed string, labelRe *regexp.Regexp, afterSeco
 	return "", false
 }
 
-func splitCmpLabelRest(trimmed string, labelRe *regexp.Regexp) (string, string, bool) {
+func splitCmpLabelRest(trimmed string, labelRe *event.Pattern) (string, string, bool) {
 	loc := labelRe.FindStringIndex(trimmed)
 	if loc == nil || loc[0] != 0 {
 		return "", "", false

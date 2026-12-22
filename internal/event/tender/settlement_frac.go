@@ -1,8 +1,9 @@
 package tender
 
 import (
-	"regexp"
 	"strings"
+
+	"parangsae/internal/event"
 )
 
 func isFractionalCashAt(runes []rune, startRune, endRune int) bool {
@@ -175,7 +176,7 @@ func isFractionalCashCue(s string, start, end int) bool {
 	return isFractionalCashAt(context, len(before), len(before)+len(cue))
 }
 
-func hasAnchoredNonFractionalCash(cleaned string, anchorRe *regexp.Regexp, winRunes int) bool {
+func hasAnchoredNonFractionalCash(cleaned string, anchorRe *event.Pattern, winRunes int) bool {
 	for _, loc := range anchorRe.FindAllStringIndex(cleaned, -1) {
 		window := sliceRunes(cleaned[loc[1]:], winRunes)
 		if hasNonFractionalCueWithin(cleaned, "현금", loc[1], loc[1]+len(window)) {

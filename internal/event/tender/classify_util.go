@@ -1,11 +1,11 @@
 package tender
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"parangsae/internal/event"
 	"parangsae/internal/timeline"
 )
 
@@ -34,7 +34,7 @@ func isCommonKRXCode(stockCode string) bool {
 	return true
 }
 
-func hasPositiveClassShares(txt string, re *regexp.Regexp) bool {
+func hasPositiveClassShares(txt string, re *event.Pattern) bool {
 	for _, loc := range re.FindAllStringSubmatchIndex(txt, -1) {
 		if len(loc) < 4 {
 			continue

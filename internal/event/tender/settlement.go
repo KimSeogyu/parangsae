@@ -1,9 +1,10 @@
 package tender
 
 import (
-	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"parangsae/internal/event"
 )
 
 func containsAnySubstring(s string, subs []string) bool {
@@ -150,7 +151,7 @@ func sliceSettlementFieldWindow(tail string, maxRunes int) string {
 }
 
 func dropNegatedCash(text string) string {
-	for _, negated := range []*regexp.Regexp{reNegatedCashMethod, reReplacedCash, reReplacedMoney} {
+	for _, negated := range []*event.Pattern{reNegatedCashMethod, reReplacedCash, reReplacedMoney} {
 		text = negated.ReplaceAllString(text, " ")
 	}
 	return text
@@ -189,7 +190,7 @@ func hasAnchoredShareSwap(cleaned string) bool {
 	return false
 }
 
-func hasSettlementSwapAt(cleaned string, anchorRe *regexp.Regexp, winRunes int) bool {
+func hasSettlementSwapAt(cleaned string, anchorRe *event.Pattern, winRunes int) bool {
 	for _, loc := range anchorRe.FindAllStringIndex(cleaned, -1) {
 		win := sliceSettlementFieldWindow(cleaned[loc[1]:], winRunes)
 		if containsUnnegatedCue(win, settlementSwapCues) || hasSettlementTreasuryOrDeliverySwap(win) {

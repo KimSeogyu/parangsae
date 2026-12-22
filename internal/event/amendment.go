@@ -1,14 +1,13 @@
 package event
 
 import (
-	"regexp"
 	"strings"
 )
 
 var (
-	reAmendmentReasonHeading = regexp.MustCompile(`^\s*(?:(?:[0-9]{1,2}|[가-하]|I|II|III|IV|V|Ⅰ|Ⅱ|Ⅲ|Ⅳ|Ⅴ)\s*[.\)]\s*)?정\s*정\s*(?:사\s*유|이\s*유|목\s*적)`)
-	reAmendmentValueOnly     = regexp.MustCompile(`^\s*(?:미\s*확\s*정|미\s*정|해\s*당\s*사\s*항\s*없\s*음|해\s*당\s*없\s*음|없\s*음|-|[0-9][0-9,.]*\s*(?:원|주|%)?|20[0-9]{2}\s*(?:년|\.|/|-)\s*[0-9]{1,2}\s*(?:월|\.|/|-)\s*[0-9]{1,2}\s*(?:일)?)\s*$`)
-	reAmendmentClauseEnd     = regexp.MustCompile(`([함음임다])\s+`)
+	reAmendmentReasonHeading = LazyPattern(`^\s*(?:(?:[0-9]{1,2}|[가-하]|I|II|III|IV|V|Ⅰ|Ⅱ|Ⅲ|Ⅳ|Ⅴ)\s*[.\)]\s*)?정\s*정\s*(?:사\s*유|이\s*유|목\s*적)`)
+	reAmendmentValueOnly     = LazyPattern(`^\s*(?:미\s*확\s*정|미\s*정|해\s*당\s*사\s*항\s*없\s*음|해\s*당\s*없\s*음|없\s*음|-|[0-9][0-9,.]*\s*(?:원|주|%)?|20[0-9]{2}\s*(?:년|\.|/|-)\s*[0-9]{1,2}\s*(?:월|\.|/|-)\s*[0-9]{1,2}\s*(?:일)?)\s*$`)
+	reAmendmentClauseEnd     = LazyPattern(`([함음임다])\s+`)
 	parentAnchorCues         = []string{
 		"최초",
 		"접수번호",

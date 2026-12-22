@@ -2,7 +2,6 @@ package buyback
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	"parangsae/internal/event"
@@ -46,8 +45,8 @@ var (
 	amountLabel = event.NewFormLabel("취득예정금액", "처분예정금액", "소각예정금액", "계약금액", "취득금액", "처분금액")
 	periodLabel = event.NewFormLabel("취득예상기간", "취득예정기간", "처분예정기간", "해지 전 계약기간", "계약기간", "소각을 위한 자기주식 취득 예정기간", "취득기간", "처분기간")
 
-	rePeriod       = regexp.MustCompile(`^[\s|:]*(?:시\s*작\s*일[\s|:]*)?` + event.YMDCapturePat + `[\s|]*(?:~|-|∼|～|부터|종\s*료\s*일)[\s|:]*` + event.YMDCapturePat)
-	reCancelAnchor = regexp.MustCompile(`(?:소\s*각\s*예\s*정\s*일|소\s*각\s*일)`)
+	rePeriod       = event.LazyPattern(`^[\s|:]*(?:시\s*작\s*일[\s|:]*)?` + event.YMDCapturePat + `[\s|]*(?:~|-|∼|～|부터|종\s*료\s*일)[\s|:]*` + event.YMDCapturePat)
+	reCancelAnchor = event.LazyPattern(`(?:소\s*각\s*예\s*정\s*일|소\s*각\s*일)`)
 )
 
 func (Parser) Family() event.Family { return event.FamilyBuyback }
