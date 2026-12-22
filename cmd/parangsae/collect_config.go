@@ -92,7 +92,7 @@ func parseCollectFlags(args []string) (collectOptions, error) {
 	fs.StringVar(&opt.bgn, "from", "20150101", "start date YYYYMMDD")
 	fs.StringVar(&opt.end, "to", "20241231", "end date YYYYMMDD")
 	fs.StringVar(&opt.detailTy, "detail-ty", "D004", "comma-separated OpenDART detail types (e.g. D004,B001)")
-	fs.StringVar(&opt.symbolsCSV, "symbols", "", "comma-separated 6-char KRX symbols with optional :KRX_KOSPI/:KRX_KOSDAQ suffix")
+	fs.StringVar(&opt.symbolsCSV, "symbols", "", "comma-separated 6-char KRX symbols with optional :KRX_KOSPI/:KRX_KOSDAQ/:KRX_ETF suffix")
 	fs.StringVar(&opt.outDir, "out-dir", "./data/kr_events", "output cache directory")
 	fs.BoolVar(&opt.useKIS, "kis", false, "collect dual Raw+Adj daily OHLCV via KIS OpenAPI")
 	fs.BoolVar(&opt.useFChart, "fchart", false, "collect delisted-inclusive adjusted daily OHLCV via Naver fchart")
@@ -118,6 +118,8 @@ func parseCollectKRXMarket(raw string) (instrument.Market, error) {
 		return instrument.MarketKRXKOSPI, nil
 	case "KRX_KOSDAQ", "KOSDAQ":
 		return instrument.MarketKRXKOSDAQ, nil
+	case "KRX_ETF", "ETF":
+		return instrument.MarketKRXETF, nil
 	default:
 		return 0, fmt.Errorf("%w: %q", instrument.ErrInvalidMarket, raw)
 	}

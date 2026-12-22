@@ -52,6 +52,8 @@ func hasUnnegatedSingleCue(s, cue string) bool {
 	}
 }
 
+var treasurySwapVerbCues = []string{"교부", "지급", "대체", "이전", "교환", "현물", "배정"}
+
 func hasSettlementTreasuryOrDeliverySwap(win string) bool {
 	return hasUnnegatedTreasurySwap(win) || hasUnnegatedShareDeliverySwap(win)
 }
@@ -64,12 +66,13 @@ func hasUnnegatedTreasurySwap(win string) bool {
 			return false
 		}
 		after := search[idx+len("자기주식"):]
-		trimmedAfter := strings.TrimLeft(after, " \t의을를")
+		trimmedAfter := strings.TrimLeft(after, " \t의을를으로")
+		hasSwapVerb := containsAnySubstring(sliceRunes(trimmedAfter, 16), treasurySwapVerbCues)
 		isSelfAcquire := strings.HasPrefix(trimmedAfter, "취득") ||
 			strings.HasPrefix(trimmedAfter, "소각") ||
 			strings.HasPrefix(trimmedAfter, "공개매수") ||
 			strings.HasPrefix(trimmedAfter, "매수")
-		if !isSelfAcquire && !isNegatedSwapCueAfter(after) {
+		if hasSwapVerb && !isSelfAcquire && !isNegatedSwapCueAfter(after) {
 			return true
 		}
 		search = after

@@ -84,7 +84,7 @@ func validateOrderConstraints(req execution.OrderRequest) error {
 	if !req.StopPrice.IsZero() {
 		return fmt.Errorf("%w: stop price unsupported by KIS cash order API", execution.ErrInvalidOrder)
 	}
-	if req.Market != 0 && req.Market != instrument.MarketKRXKOSPI && req.Market != instrument.MarketKRXKOSDAQ {
+	if req.Market != 0 && !instrument.IsKRXExchangeMarket(req.Market) {
 		return fmt.Errorf("%w: unsupported KRX market %d", execution.ErrInvalidOrder, req.Market)
 	}
 	if req.Qty.Ticks() <= 0 || req.Qty.Ticks()%fixed.Scale != 0 {

@@ -245,7 +245,7 @@ func ReconcileSymbolTimeline(req reconcileRequest) ([]pit.MarketBar, []StreamRec
 	if err := opendart.ValidateKRXSymbol(req.symbol); err != nil {
 		return nil, nil, err
 	}
-	if req.market != instrument.MarketKRXKOSPI && req.market != instrument.MarketKRXKOSDAQ {
+	if !instrument.IsKRXExchangeMarket(req.market) {
 		return nil, nil, fmt.Errorf("%w: %d", instrument.ErrInvalidMarket, req.market)
 	}
 	if req.fromDate.IsZero() || req.toDate.IsZero() || req.fromDate.After(req.toDate) {

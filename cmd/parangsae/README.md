@@ -21,7 +21,7 @@ Single CLI binary entrypoint (`package main`) for the `parangsae` modular monoli
   - `--from` (`string`, default `"20150101"`): Start date in `YYYYMMDD` or `YYYY-MM-DD` (`[collect.go:--from]`).
   - `--to` (`string`, default `"20241231"`): End date in `YYYYMMDD` or `YYYY-MM-DD` (`[collect.go:--to]`).
   - `--detail-ty` (`string`, default `"D004"`): Comma-separated OpenDART detail types (e.g. `"D004"`, `"B001"`, `"D004,B001"`) (`[collect.go:--detail-ty]`).
-  - `--symbols` (`string`, default `""`): Optional comma-separated 6-char KRX symbols with optional `:KRX_KOSPI` / `:KRX_KOSDAQ` market suffix (`[collect.go:--symbols]`).
+  - `--symbols` (`string`, default `""`): Optional comma-separated 6-char KRX symbols with optional `:KRX_KOSPI` / `:KRX_KOSDAQ` / `:KRX_ETF` market suffix (`[collect.go:--symbols]`).
   - `--out-dir` (`string`, default `"./data/kr_events"`): Output cache directory (`[collect.go:--out-dir]`).
   - `--kis` (`bool`, default `false`): Fetch paginated dual Raw+Adj daily OHLCV via KIS OpenAPI (`ModePaper`) (`[collect.go:--kis]`).
   - `--fchart` (`bool`, default `false`): Fetch 4,000 delisted-inclusive adjusted daily OHLCV bars ending at `--to` via Naver `fchart` (`[collect.go:--fchart]`).

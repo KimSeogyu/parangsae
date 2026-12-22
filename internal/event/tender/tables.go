@@ -87,6 +87,9 @@ func rankOfThree(target, other1, other2 int) int {
 
 func extractMultiColOfferTable(txt string, wantPreferred bool) multiColOffer {
 	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(txt, "\r\n", "\n"), "\r", "\n"), "\n")
+	if out := extractVerticalOfferTable(lines, wantPreferred); out.hasPrice || out.hasQty {
+		return out
+	}
 	for i := 0; i+1 < len(lines); i++ {
 		hdr := strings.TrimSpace(lines[i])
 		if hdr == "" {
@@ -144,12 +147,10 @@ func updateOfferPipeCol(cols *offerPipeCols, idx int, ct string) {
 	if cols.classCol < 0 && reClassColHdr.MatchString(ct) {
 		cols.classCol = idx
 	}
-	if cols.priceCol < 0 {
-		if loc := reOfferPriceAnchor.FindStringIndex(ct); loc != nil && !reOfferPriceSkipTail.MatchString(ct[loc[1]:]) {
-			cols.priceCol = idx
-		}
+	if cols.priceCol < 0 && isOfferPriceHeaderCell(ct) {
+		cols.priceCol = idx
 	}
-	if cols.qtyCol < 0 && reTargetQtyAnchor.MatchString(ct) && !strings.Contains(ct, "최소") {
+	if cols.qtyCol < 0 && isTargetQtyHeaderCell(ct) {
 		cols.qtyCol = idx
 	}
 }

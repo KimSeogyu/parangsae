@@ -217,6 +217,34 @@ func CredentialStatus(store *secrets.Store, mode execution.Mode) []secrets.Field
 	return store.Inspect(reqs)
 }
 
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func splitAccountNo(accountNo, prodCode string) (string, string) {
+	if head, tail, ok := strings.Cut(accountNo, "-"); ok {
+		if prodCode == "" {
+			prodCode = strings.TrimSpace(tail)
+		}
+		return strings.TrimSpace(head), prodCode
+	}
+	if len(accountNo) == 10 && isASCIIDigits(accountNo) {
+		if prodCode == "" {
+			prodCode = accountNo[8:]
+		}
+		return accountNo[:8], prodCode
+	}
+	return accountNo, prodCode
+}
+
 func LoadConfigFromStore(store *secrets.Store, mode execution.Mode) (Config, error) {
 	reqs, prodNames, urlNames := requirementsForMode(mode)
 	resolved, resolveErr := store.Resolve(reqs)
@@ -230,13 +258,7 @@ func LoadConfigFromStore(store *secrets.Store, mode execution.Mode) (Config, err
 		AccountNo: resolved["account_no"],
 		ProdCode:  prodRes.Value,
 	}
-	if strings.Contains(cfg.AccountNo, "-") {
-		parts := strings.SplitN(cfg.AccountNo, "-", 2)
-		cfg.AccountNo = strings.TrimSpace(parts[0])
-		if cfg.ProdCode == "" && len(parts) == 2 {
-			cfg.ProdCode = strings.TrimSpace(parts[1])
-		}
-	}
+	cfg.AccountNo, cfg.ProdCode = splitAccountNo(cfg.AccountNo, cfg.ProdCode)
 	if cfg.ProdCode == "" {
 		cfg.ProdCode = "01"
 	}

@@ -858,3 +858,29 @@ func TestDetectWasCancelledIgnoresNegatedWithdrawalField(t *testing.T) {
 		t.Fatal("explicit withdrawal with nothing bought must cancel")
 	}
 }
+
+func TestWildOpenDARTTenderBoilerplateAndVerticalTables(t *testing.T) {
+	isCash, isSwap := detectSettlementMedium("공개매수대금 17,600,000,000원 및 기보유 자기주식 285,013주를 포함한 자기주식 전량 소각을 가정하였으며, 현금 지급합니다.")
+	if !isCash || isSwap {
+		t.Fatalf("treasury boilerplate must not imply share swap: cash=%v swap=%v", isCash, isSwap)
+	}
+	isCash, isSwap = detectSettlementMedium("지급방법 : 자기주식 교부")
+	if !isSwap {
+		t.Fatalf("explicit treasury delivery must imply share swap: cash=%v swap=%v", isCash, isSwap)
+	}
+
+	offerText := "주식등의 종류\n매수가격\n매수예정수량\n지급방법\n보통주\n5,500원\n최대 3,200,000주\n현금 지급\n기타 표\n우선주\n-\n"
+	offer := extractMultiColOfferTable(offerText, false)
+	if !offer.hasPrice || !offer.hasQty || offer.price.Ticks() != 5_500*fixed.Scale || offer.qty.WholeInt() != 3_200_000 {
+		t.Fatalf("vertical offer table failed: px=%d qty=%d %v %v", offer.price.Ticks(), offer.qty.WholeInt(), offer.hasPrice, offer.hasQty)
+	}
+	if detectIsPreferred("공개매수신고서", "059210", offerText) {
+		t.Fatal("vertical common offer table with unrelated 우선주 line must not classify as preferred")
+	}
+
+	resText := "4. 응모 및 매수현황\n주식등의 종류\n예정주식수\n응모주식수\n매수주식수\n오스템임플란트 주식회사기명식 보통주식\n1,654,916주(발행주식총수의 약 10.62%)\n1,045,663주\n1,045,663주\n"
+	res := extractMultiColResultQtys(resText, false)
+	if !res.ok || res.target.WholeInt() != 1_654_916 || res.tendered.WholeInt() != 1_045_663 || res.bought.WholeInt() != 1_045_663 {
+		t.Fatalf("vertical result table failed: ok=%v t=%d e=%d b=%d", res.ok, res.target.WholeInt(), res.tendered.WholeInt(), res.bought.WholeInt())
+	}
+}

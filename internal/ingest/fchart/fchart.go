@@ -173,27 +173,6 @@ func parseItemOHLCV(parts []string, dt timeline.Date) (pit.MarketBar, error) {
 	}, nil
 }
 
-func invalidOHLC(bar pit.MarketBar) bool {
-	po, ph, pl, pc := bar.RawOpen, bar.RawHigh, bar.RawLow, bar.RawClose
-	return po.IsZero() || ph.IsZero() || pl.IsZero() || pc.IsZero() ||
-		pl.Ticks() > po.Ticks() || po.Ticks() > ph.Ticks() ||
-		pl.Ticks() > pc.Ticks() || pc.Ticks() > ph.Ticks()
-}
-
-func validateBarBounds(bar pit.MarketBar) error {
-	if !bar.IsHalted {
-		if invalidOHLC(bar) {
-			return fmt.Errorf("%w: invalid OHLC bounds on %s", ErrMalformedItem, bar.Date.ISO())
-		}
-		return nil
-	}
-	allZeroOHL := bar.RawOpen.IsZero() && bar.RawHigh.IsZero() && bar.RawLow.IsZero()
-	if !allZeroOHL && invalidOHLC(bar) {
-		return fmt.Errorf("%w: invalid halted OHLC bounds on %s", ErrMalformedItem, bar.Date.ISO())
-	}
-	return nil
-}
-
 func parseItemTag(tag, symbol string, market instrument.Market) (pit.MarketBar, error) {
 	dm := reItemData.FindStringSubmatch(tag)
 	if len(dm) != 2 {
@@ -209,9 +188,6 @@ func parseItemTag(tag, symbol string, market instrument.Market) (pit.MarketBar, 
 	}
 	bar, err := parseItemOHLCV(parts, dt)
 	if err != nil {
-		return pit.MarketBar{}, err
-	}
-	if err := validateBarBounds(bar); err != nil {
 		return pit.MarketBar{}, err
 	}
 	bar.Symbol = symbol
@@ -266,6 +242,10 @@ func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate ti
 		}
 		if !maxDate.IsZero() && bar.Date.After(maxDate) {
 			continue
+		}
+		bar, err = normalizeBarBounds(bar)
+		if err != nil {
+			return nil, err
 		}
 		added, err := recordUniqueBar(seenDates, bar)
 		if err != nil {

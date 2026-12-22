@@ -38,11 +38,35 @@ type Doc struct {
 type Parser struct{}
 
 var (
-	reSharesAnchor = regexp.MustCompile(`(?:소\s*각\s*할\s*주\s*식\s*수|취\s*득\s*예\s*정\s*주\s*식\s*수|처\s*분\s*예\s*정\s*주\s*식\s*수|취\s*득\s*주\s*식\s*수|처\s*분\s*주\s*식\s*수)`)
+	reSharesAnchor = regexp.MustCompile(`(?:소\s*각\s*할\s*주\s*식\s*수?|취\s*득\s*예\s*정\s*주\s*식\s*수?|처\s*분\s*예\s*정\s*주\s*식\s*수?|취\s*득\s*주\s*식\s*수?|처\s*분\s*주\s*식\s*수?)`)
 	reAmountAnchor = regexp.MustCompile(`(?:취\s*득\s*예\s*정\s*금\s*액|처\s*분\s*예\s*정\s*금\s*액|소\s*각\s*예\s*정\s*금\s*액|계\s*약\s*금\s*액|취\s*득\s*금\s*액|처\s*분\s*금\s*액)`)
 	rePeriodAnchor = regexp.MustCompile(`(?:취\s*득\s*예\s*정\s*기\s*간|처\s*분\s*예\s*정\s*기\s*간|계\s*약\s*기\s*간|취\s*득\s*기\s*간|처\s*분\s*기\s*간)`)
 	reCancelAnchor = regexp.MustCompile(`(?:소\s*각\s*예\s*정\s*일|소\s*각\s*일)`)
 )
+
+func isVerticalTableLabel(cell string) bool {
+	switch event.StripInlineSpaces(cell) {
+	case "", "-", ":", "(주)", "(원)", "(천주)", "(만주)", "(천원)", "(백만원)", "(억원)", "보통주식", "보통주", "우선주식", "우선주", "기타주식", "합계", "총계":
+		return true
+	default:
+		return false
+	}
+}
+
+func anchorValueTail(text string, re *regexp.Regexp, maxBytes int) string {
+	loc := re.FindStringIndex(text)
+	if loc == nil {
+		return ""
+	}
+	end := min(loc[1]+maxBytes, len(text))
+	lines := strings.Split(text[loc[1]:end], "\n")
+	for _, ln := range lines[:min(len(lines), 4)] {
+		if s := strings.TrimSpace(ln); !isVerticalTableLabel(s) {
+			return s
+		}
+	}
+	return event.AnchorTail(text, re, maxBytes)
+}
 
 func (Parser) Family() event.Family { return event.FamilyBuyback }
 
@@ -76,12 +100,12 @@ func extractBuybackAmounts(plainText string) (int64, int64) {
 	wonUnit := event.DetectTableWonUnit(plainText)
 	shareUnit := event.DetectTableShareUnit(plainText)
 	var shares, amount int64
-	if tail := event.AnchorTail(plainText, reSharesAnchor, 96); tail != "" {
+	if tail := anchorValueTail(plainText, reSharesAnchor, 160); tail != "" {
 		if v, ok := event.ParseShares(tail, shareUnit); ok && v > 0 {
 			shares = v
 		}
 	}
-	if tail := event.AnchorTail(plainText, reAmountAnchor, 96); tail != "" {
+	if tail := anchorValueTail(plainText, reAmountAnchor, 160); tail != "" {
 		if v, ok := event.ParseWonKRW(tail, wonUnit); ok && v > 0 {
 			amount = v
 		}
