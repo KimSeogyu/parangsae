@@ -43,3 +43,12 @@ func TestSimAnIncompleteReadWhileAClosingOrderSettlesNeedsNoOperator(t *testing.
 	r.requireLedgerEqualsAccount()
 	r.mustAt(nextKRXSession(simJan04), 15, 21)
 }
+
+func TestSimStartBehindTheLastBookingSaysWhenToStartAgain(t *testing.T) {
+	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight", simPayout(t, simStockETF, simDec28, 300)))
+	r.startAndBuy(10_000_000)
+	r.mustAt(simDec28, 18, 1)
+	r.requireRefusedUnchanged(simDec28, 18, 0, "after the current time 2026-12-28T18:00:00+09:00", "start again after 2026-12-28T18:01:00+09:00")
+	r.mustAt(simDec28, 18, 1)
+	r.requireBookedOnBothSides(simDistribution(simStockETF, simDec28, 300, r.holdingTicks(simStockETF)))
+}

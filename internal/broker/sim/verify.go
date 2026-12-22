@@ -125,20 +125,23 @@ func (s accountState) verifyReleasedSales() error {
 	return nil
 }
 
-func aheadOfClock(at, now timeline.UtcMicros) error {
-	return fmt.Errorf("booked at %s, after the current time %s; the file was edited or the clock is wrong", formatKST(at), formatKST(now))
-}
-
-func (s accountState) verifyAsOf(now timeline.UtcMicros) error {
+func (s accountState) lastEntry() (name string, at timeline.UtcMicros) {
 	for _, o := range s.Orders {
-		if at := max(o.AcceptedAtUs, o.Fill.BookedAtUs); at > now {
-			return fmt.Errorf("order %s is %w", o.BrokerOrderID, aheadOfClock(at, now))
+		if booked := max(o.AcceptedAtUs, o.Fill.BookedAtUs); booked > at {
+			name, at = "order "+o.BrokerOrderID, booked
 		}
 	}
 	for _, d := range s.Distributions {
-		if d.BookedAtUs > now {
-			return fmt.Errorf("distribution of %s on %s is %w", d.Symbol, d.ExDate.ISO(), aheadOfClock(d.BookedAtUs, now))
+		if d.BookedAtUs > at {
+			name, at = fmt.Sprintf("distribution of %s on %s", d.Symbol, d.ExDate.ISO()), d.BookedAtUs
 		}
+	}
+	return name, at
+}
+
+func (s accountState) verifyAsOf(now timeline.UtcMicros) error {
+	if name, at := s.lastEntry(); at > now {
+		return fmt.Errorf("%s is booked at %s, after the current time %s; if the clock was set back, start again after %s; if it was not, the file was edited", name, formatKST(at), formatKST(now), formatKST(at))
 	}
 	today := timeline.DateFromKSTMicros(now)
 	for _, sold := range s.ReleasedSales {
