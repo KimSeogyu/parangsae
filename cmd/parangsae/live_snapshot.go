@@ -42,6 +42,7 @@ type liveStrategyStateSnapshot struct {
 	SymbolMarket      map[string]string             `json:"symbol_market,omitempty"`
 	PendingRcept      map[string]string             `json:"pending_rcept,omitempty"`
 	EntryAvail        map[string]int64              `json:"entry_avail_us,omitempty"`
+	EntryEndDate      map[string]timeline.Date      `json:"entry_end_date,omitempty"`
 	CancelledAvail    map[string]int64              `json:"cancelled_avail_us,omitempty"`
 	CancelledRcept    map[string]string             `json:"cancelled_rcept,omitempty"`
 	ActiveOfferRcepts map[string][]string           `json:"active_offer_rcepts,omitempty"`
@@ -202,6 +203,7 @@ func encodeStrategyStateSnapshot(st *liveRuntimeState) (liveStrategyStateSnapsho
 		SymbolMarket:      symMkts,
 		PendingRcept:      copyNonEmptyStrings(st.pendingRcept),
 		EntryAvail:        copyPositiveInt64(st.entryAvail),
+		EntryEndDate:      copyNonZeroDates(st.entryEndDate),
 		CancelledAvail:    copyPositiveInt64(st.cancelledAvail),
 		CancelledRcept:    copyNonEmptyStrings(st.cancelledRcept),
 		ActiveOfferRcepts: encodeActiveOffers(st.activeOffers),

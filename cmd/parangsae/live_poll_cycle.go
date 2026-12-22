@@ -75,8 +75,10 @@ func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
 	if r.cleanupInactiveTargets() {
 		pc.stateDirty = true
 	}
+	active := r.refreshFilingBook(pc)
+	r.followHeldTenderOffers(pc)
 	var candidates []evaluatedDisclosure
-	for _, item := range r.refreshFilingBook(pc) {
+	for _, item := range active {
 		pf, ok := r.parseActiveFiling(pc, item)
 		if !ok || r.handleTenderDisclosure(pc, pf) {
 			continue

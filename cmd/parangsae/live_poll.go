@@ -84,6 +84,7 @@ func (r *liveRunner) clearSymbolTarget(sym string) {
 	delete(r.state.targetExit, sym)
 	delete(r.state.pendingRcept, sym)
 	delete(r.state.entryAvail, sym)
+	delete(r.state.entryEndDate, sym)
 	delete(r.state.symbolMarket, sym)
 }
 
@@ -139,6 +140,17 @@ func (r *liveRunner) resolveLiveSpot(pc *pollCycle, sym string) (fixed.Price, bo
 	return px, true
 }
 
+func (r *liveRunner) parseFilingText(pc *pollCycle, item opendart.ListItem, plainText string) (event.ParsedDisclosure, error) {
+	fdt, err := filingSubmissionDate(item)
+	if err != nil {
+		fdt = pc.todayDate
+	}
+	return r.parser.Parse(event.DisclosureInput{
+		RceptNo: item.RceptNo, RceptDt: fdt.ISO(), StockCode: item.StockCode,
+		CorpName: item.CorpName, ReportName: item.ReportNm, PlainText: plainText,
+	})
+}
+
 func (r *liveRunner) parseActiveFiling(pc *pollCycle, item opendart.ListItem) (parsedFiling, bool) {
 	plainText, err := r.filingText(pc.ctx, item.RceptNo, pc.texts)
 	if errors.Is(err, opendart.ErrDocumentNotFound) {
@@ -153,14 +165,7 @@ func (r *liveRunner) parseActiveFiling(pc *pollCycle, item opendart.ListItem) (p
 		pc.pollFailed = true
 		return parsedFiling{}, false
 	}
-	fdt, err := filingSubmissionDate(item)
-	if err != nil {
-		fdt = pc.todayDate
-	}
-	parsed, err := r.parser.Parse(event.DisclosureInput{
-		RceptNo: item.RceptNo, RceptDt: fdt.ISO(), StockCode: item.StockCode,
-		CorpName: item.CorpName, ReportName: item.ReportNm, PlainText: plainText,
-	})
+	parsed, err := r.parseFilingText(pc, item, plainText)
 	if err != nil {
 		r.logger.Error("parse opendart disclosure failed", "rcept_no", item.RceptNo, "err", err)
 		r.state.seenRcept[item.RceptNo] = true

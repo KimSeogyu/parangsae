@@ -13,6 +13,7 @@ type liveRuntimeState struct {
 	symbolMarket   map[string]instrument.Market
 	pendingRcept   map[string]string
 	entryAvail     map[string]int64
+	entryEndDate   map[string]timeline.Date
 	cancelledAvail map[string]int64
 	cancelledRcept map[string]string
 	activeOffers   map[string]map[string]bool
@@ -32,6 +33,7 @@ func newLiveRuntimeState() *liveRuntimeState {
 		symbolMarket:   make(map[string]instrument.Market),
 		pendingRcept:   make(map[string]string),
 		entryAvail:     make(map[string]int64),
+		entryEndDate:   make(map[string]timeline.Date),
 		cancelledAvail: make(map[string]int64),
 		cancelledRcept: make(map[string]string),
 		activeOffers:   make(map[string]map[string]bool),
@@ -102,6 +104,30 @@ func (st *liveRuntimeState) isPostCancelRivalOffer(sym, rceptNo string) bool {
 	}
 	cancelRc := st.cancelledRcept[sym]
 	return cancelRc != "" && rceptNo > cancelRc && st.pendingRcept[sym] <= cancelRc
+}
+
+func (st *liveRuntimeState) withdrawalMatchesEntry(sym string, withdrawal liveFiling) bool {
+	if entryRc := st.pendingRcept[sym]; withdrawal.parent != "" && entryRc != "" {
+		return st.lineageRoot(withdrawal.parent) == st.lineageRoot(entryRc)
+	}
+	entryAv := st.entryAvail[sym]
+	return entryAv == 0 || withdrawal.seenUs >= entryAv
+}
+
+func (st *liveRuntimeState) consumeWithdrawnRival(sym, parent string) {
+	if parent == "" {
+		return
+	}
+	st.markFilled(parent)
+	root := st.lineageRoot(parent)
+	for rc := range st.activeOffers[sym] {
+		if st.lineageRoot(rc) == root {
+			delete(st.activeOffers[sym], rc)
+		}
+	}
+	if len(st.activeOffers[sym]) == 0 {
+		delete(st.activeOffers, sym)
+	}
 }
 
 func (st *liveRuntimeState) bumpExitEpoch(sym string) {

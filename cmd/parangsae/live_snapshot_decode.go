@@ -12,6 +12,7 @@ import (
 	"parangsae/internal/fixed"
 	"parangsae/internal/instrument"
 	"parangsae/internal/ledger"
+	"parangsae/internal/timeline"
 )
 
 func parseLotAccounting(raw string) (ledger.LotAccounting, error) {
@@ -97,6 +98,14 @@ func fillPositiveInt64Map(dst, src map[string]int64) {
 	}
 }
 
+func fillNonZeroDates(dst, src map[string]timeline.Date) {
+	for sym, dt := range src {
+		if s := strings.TrimSpace(sym); s != "" && !dt.IsZero() {
+			dst[s] = dt
+		}
+	}
+}
+
 func decodeSymbolMarkets(src map[string]string) (map[string]instrument.Market, error) {
 	out := make(map[string]instrument.Market, len(src))
 	for sym, mktStr := range src {
@@ -139,11 +148,8 @@ func decodeStrategyStateSnapshot(sSnap liveStrategyStateSnapshot) (*liveRuntimeS
 	fillTrimmedStringMap(st.cancelledRcept, sSnap.CancelledRcept)
 	fillPositiveInt64Map(st.entryAvail, sSnap.EntryAvail)
 	fillPositiveInt64Map(st.cancelledAvail, sSnap.CancelledAvail)
-	for sym, dt := range sSnap.TargetExit {
-		if s := strings.TrimSpace(sym); s != "" && !dt.IsZero() {
-			st.targetExit[s] = dt
-		}
-	}
+	fillNonZeroDates(st.targetExit, sSnap.TargetExit)
+	fillNonZeroDates(st.entryEndDate, sSnap.EntryEndDate)
 	symMkts, err := decodeSymbolMarkets(sSnap.SymbolMarket)
 	if err != nil {
 		return nil, err

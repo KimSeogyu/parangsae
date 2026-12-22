@@ -32,6 +32,11 @@ func (r *liveRunner) handleTenderCancellation(pc *pollCycle, pf parsedFiling, sy
 		r.state.cancelledRcept[sym] = rceptNo
 		pc.stateDirty = true
 	}
+	if !r.state.withdrawalMatchesEntry(sym, pf.filing) {
+		r.state.consumeWithdrawnRival(sym, pf.filing.parent)
+		r.settleWithdrawal(pc, rceptNo)
+		return
+	}
 	if r.state.markAllSymbolOffersFilled(sym) {
 		pc.stateDirty = true
 	}
@@ -43,12 +48,10 @@ func (r *liveRunner) handleTenderCancellation(pc *pollCycle, pf parsedFiling, sy
 		r.settleWithdrawal(pc, rceptNo)
 		return
 	}
-	entryAv := r.state.entryAvail[sym]
-	if (pf.parsed.Supersedes != "" && pf.parsed.Supersedes == r.state.pendingRcept[sym]) || entryAv == 0 || seenUs >= entryAv {
-		r.state.targetExit[sym] = pc.todayDate
-		r.state.symbolMarket[sym] = pf.market
-		pc.stateDirty = true
-	}
+	r.state.targetExit[sym] = pc.todayDate
+	r.state.symbolMarket[sym] = pf.market
+	delete(r.state.entryEndDate, sym)
+	pc.stateDirty = true
 	if !stillActive {
 		r.settleWithdrawal(pc, rceptNo)
 	}

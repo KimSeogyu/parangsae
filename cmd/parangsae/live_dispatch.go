@@ -93,6 +93,7 @@ func (r *liveRunner) recordEntryTarget(cand evaluatedDisclosure) {
 	r.state.targetExit[sym] = cand.plan.exitDt
 	r.state.pendingRcept[sym] = rceptNo
 	r.state.entryAvail[sym] = cand.seenUs
+	r.state.entryEndDate[sym] = cand.plan.endDt
 	r.state.symbolMarket[sym] = cand.market
 }
 
@@ -170,7 +171,7 @@ func (r *liveRunner) entryCandidateDispatchable(pc *pollCycle, cand evaluatedDis
 		}
 		return false
 	}
-	if _, hasTarget := r.state.targetExit[sym]; hasTarget {
+	if _, hasTarget := r.state.targetExit[sym]; hasTarget || !r.isAfterTenderCancel(r.state.filings[rceptNo]) {
 		return false
 	}
 	if !livePosQty(r.led, sym).IsZero() || r.hasActiveSymbolOrder(sym) {

@@ -21,6 +21,7 @@ type liveEntryPlan struct {
 	verdict       liveEntryVerdict
 	prefix        string
 	exitDt        timeline.Date
+	endDt         timeline.Date
 	discountOffer fixed.Price
 }
 
@@ -56,7 +57,7 @@ func (r *liveRunner) tenderEntryPlan(parsed event.ParsedDisclosure, filing liveF
 	if !exitDt.After(today) {
 		exitDt = instrument.AddKRXTradingDays(doc.EndDate, -2)
 	}
-	return liveEntryPlan{verdict: liveEntryEligible, prefix: "entry", exitDt: exitDt, discountOffer: doc.OfferPrice}
+	return liveEntryPlan{verdict: liveEntryEligible, prefix: "entry", exitDt: exitDt, endDt: doc.EndDate, discountOffer: doc.OfferPrice}
 }
 
 func rightsEntryPlan(parsed event.ParsedDisclosure, today timeline.Date) liveEntryPlan {
