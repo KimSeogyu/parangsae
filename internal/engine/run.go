@@ -45,6 +45,8 @@ type runState struct {
 	barFilledQtyTicks map[barCapKey]int64
 	preCloseMarks     map[string]fixed.Price
 	openMarks         map[string]fixed.Price
+	preCloseMarksBuf  map[string]fixed.Price
+	openMarksBuf      map[string]fixed.Price
 	prevAcctDate      timeline.Date
 	lastCtxDate       timeline.Date
 }
@@ -127,6 +129,8 @@ func newRunState(stream *timeline.Stream, strat Strategy, cfg RunConfig, numTime
 		activeEpisodes:   make(map[string]*symbolEpisode),
 		barsBySym:        make(map[string][]pit.MarketBar),
 		pendingBySym:     make(map[string]int),
+		preCloseMarksBuf: make(map[string]fixed.Price),
+		openMarksBuf:     make(map[string]fixed.Price),
 	}
 }
 
