@@ -493,7 +493,7 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		mutCheck, err := s.MutateAfter(timeline.NewDecisionTime(d1.KSTMarketCloseMicros()), mutateFutureFact)
+		mutCheck, err := s.MutateFuture(mutateFutureFact).After(timeline.NewDecisionTime(d1.KSTMarketCloseMicros()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -507,7 +507,7 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 			}
 		}
 		if !foundMutatedCA {
-			t.Fatalf("expected MutateAfter to mutate post-cutoff FactCorpAction into overflow-safe 1 KRW dividend")
+			t.Fatalf("expected MutateFuture to mutate post-cutoff FactCorpAction into overflow-safe 1 KRW dividend")
 		}
 		var sawFutureSplit atomic.Bool
 		verdict, err := Judge(TrialRequest{
@@ -1904,12 +1904,12 @@ func TestWave2P1CatchesFundamentalAndSeriesLookaheadAndStopPriceDiff(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	mutFund, err := fundStream.MutateAfter(timeline.NewDecisionTime(av1.Micros()), mutateFutureFact)
+	mutFund, err := fundStream.MutateFuture(mutateFutureFact).After(timeline.NewDecisionTime(av1.Micros()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if canonicalStreamSHA256(fundStream) == canonicalStreamSHA256(mutFund) {
-		t.Fatalf("MutateAfter on FactFundamental must change canonicalStreamSHA256")
+		t.Fatalf("MutateFuture on FactFundamental must change canonicalStreamSHA256")
 	}
 
 	var sawFutureFund atomic.Bool
@@ -1970,12 +1970,12 @@ func TestWave2P1CatchesFundamentalAndSeriesLookaheadAndStopPriceDiff(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	mutSeries, err := seriesStream.MutateAfter(timeline.NewDecisionTime(av1.Micros()), mutateFutureFact)
+	mutSeries, err := seriesStream.MutateFuture(mutateFutureFact).After(timeline.NewDecisionTime(av1.Micros()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if canonicalStreamSHA256(seriesStream) == canonicalStreamSHA256(mutSeries) {
-		t.Fatalf("MutateAfter on FactSeries must change canonicalStreamSHA256")
+		t.Fatalf("MutateFuture on FactSeries must change canonicalStreamSHA256")
 	}
 
 	var sawFutureSeries atomic.Bool

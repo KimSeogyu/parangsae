@@ -69,7 +69,7 @@ type cutoffOutcome struct {
 	cutoff timeline.DecisionTime
 	mutErr error
 	runErr error
-	mutRes *engine.RunResult
+	diff   string
 }
 
 type causalityRunSpec struct {
@@ -97,8 +97,11 @@ func judgeCausalityWithHoldout(spec causalityRunSpec, factory func() engine.Stra
 		prop.Summary = "0 future cutoffs required (<2 timestamps)"
 		return prop
 	}
-	outcomes := runCausalityCutoffs(spec, factory, times, cutIndices)
-	if summary, ce, failed := firstCausalityFailure(baseRes, outcomes); failed {
+	cutoffs := make([]timeline.DecisionTime, len(cutIndices))
+	for i, ci := range cutIndices {
+		cutoffs[i] = times[ci]
+	}
+	if summary, ce, failed := firstCausalityFailure(runCausalityCutoffs(spec, factory, baseRes, cutoffs)); failed {
 		prop.Summary = summary
 		prop.Counterexample = ce
 		return prop
@@ -108,49 +111,52 @@ func judgeCausalityWithHoldout(spec causalityRunSpec, factory func() engine.Stra
 	return prop
 }
 
-func runCausalityCutoffs(spec causalityRunSpec, factory func() engine.Strategy, times []timeline.DecisionTime, cutIndices []int) []cutoffOutcome {
-	outcomes := make([]cutoffOutcome, len(cutIndices))
-	strats := make([]engine.Strategy, len(cutIndices))
-	for i := range cutIndices {
+func runCausalityCutoffs(spec causalityRunSpec, factory func() engine.Strategy, baseRes *engine.RunResult, cutoffs []timeline.DecisionTime) []cutoffOutcome {
+	strats := make([]engine.Strategy, len(cutoffs))
+	for i := range strats {
 		strats[i] = factory()
 	}
-	sem := make(chan struct{}, min(len(cutIndices), 8))
+	mutation := spec.winStream.MutateFuture(mutateFutureFact)
+	outcomes := make([]cutoffOutcome, len(cutoffs))
+	sem := make(chan struct{}, min(len(cutoffs), 8))
 	var wg sync.WaitGroup
-	for i, ci := range cutIndices {
-		cutoff := times[ci]
-		strat := strats[i]
-		wg.Add(1)
+	for i, cutoff := range cutoffs {
 		sem <- struct{}{}
-		go func(slot int, cut timeline.DecisionTime, st engine.Strategy) {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() { <-sem }()
-			outcomes[slot] = runSingleCausalityCutoff(spec, cut, st)
-		}(i, cutoff, strat)
+			outcomes[i] = cutoffOutcome{cutoff: cutoff}
+			mutStream, err := mutation.After(cutoff)
+			if err != nil {
+				outcomes[i].mutErr = err
+				return
+			}
+			mutRes, err := runMutatedFuture(spec, mutStream, strats[i], cutoff)
+			if err != nil {
+				outcomes[i].runErr = err
+				return
+			}
+			outcomes[i].diff = firstPrefixDiff(baseRes, mutRes, cutoff)
+		})
 	}
 	wg.Wait()
 	return outcomes
 }
 
-func runSingleCausalityCutoff(spec causalityRunSpec, cut timeline.DecisionTime, st engine.Strategy) cutoffOutcome {
-	mutStream, err := spec.winStream.MutateAfter(cut, mutateFutureFact)
-	if err != nil {
-		return cutoffOutcome{cutoff: cut, mutErr: err}
-	}
+func runMutatedFuture(spec causalityRunSpec, mutStream *timeline.Stream, strat engine.Strategy, cutoff timeline.DecisionTime) (*engine.RunResult, error) {
 	mutCfg := spec.cfg
-	mutCfg.StopAfterDecision = cut
+	mutCfg.StopAfterDecision = cutoff
 	if spec.hold.active() {
-		sess, sErr := openSingleUseHoldoutSession(spec.hold.prereg, spec.hold.hyp)
-		if sErr != nil {
-			return cutoffOutcome{cutoff: cut, runErr: sErr}
+		sess, err := openSingleUseHoldoutSession(spec.hold.prereg, spec.hold.hyp)
+		if err != nil {
+			return nil, err
 		}
 		defer sess.Close()
 		mutCfg.AuthorizeHoldout(sess)
 	}
-	mutRes, err := engine.Run(mutStream, st, mutCfg)
-	return cutoffOutcome{cutoff: cut, runErr: err, mutRes: mutRes}
+	return engine.Run(mutStream, strat, mutCfg)
 }
 
-func firstCausalityFailure(baseRes *engine.RunResult, outcomes []cutoffOutcome) (string, string, bool) {
+func firstCausalityFailure(outcomes []cutoffOutcome) (string, string, bool) {
 	for _, out := range outcomes {
 		if out.mutErr != nil {
 			return "future mutation construction failed", fmt.Sprintf("mutate after cutoff=%d failed: %v", out.cutoff.Micros(), out.mutErr), true
@@ -158,8 +164,8 @@ func firstCausalityFailure(baseRes *engine.RunResult, outcomes []cutoffOutcome) 
 		if out.runErr != nil {
 			return "mutated future simulation failed", fmt.Sprintf("mutated run failed at cutoff=%d: %v", out.cutoff.Micros(), out.runErr), true
 		}
-		if diff := firstPrefixDiff(baseRes, out.mutRes, out.cutoff); diff != "" {
-			return "prefix changed under future mutation", diff, true
+		if out.diff != "" {
+			return "prefix changed under future mutation", out.diff, true
 		}
 	}
 	return "", "", false

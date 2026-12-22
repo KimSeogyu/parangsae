@@ -174,7 +174,7 @@ func TestStreamCursorZeroAllocAndCausalBarrier(t *testing.T) {
 	}
 }
 
-func TestMutateAfterSkipsSortAndBlocksPrefixInjection(t *testing.T) {
+func TestMutateFutureSkipsSortAndBlocksPrefixInjection(t *testing.T) {
 	s, err := NewStream([]Fact{
 		{TS: Timestamps{Event: NewEventTs(10), Available: NewAvailableTs(10)}, Seq: 1, Symbol: "005930", Kind: FactBar, Payload: int64(70000)},
 		{TS: Timestamps{Event: NewEventTs(20), Available: NewAvailableTs(20)}, Seq: 2, Symbol: "005930", Kind: FactDisclosure, Payload: "INIT"},
@@ -185,12 +185,12 @@ func TestMutateAfterSkipsSortAndBlocksPrefixInjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	cutoff := NewDecisionTime(20)
-	mut, err := s.MutateAfter(cutoff, func(f Fact) Fact {
+	mut, err := s.MutateFuture(func(f Fact) Fact {
 		f.Payload = "CORRUPTED"
 		return f
-	})
+	}).After(cutoff)
 	if err != nil {
-		t.Fatalf("MutateAfter valid failed: %v", err)
+		t.Fatalf("MutateFuture valid failed: %v", err)
 	}
 	origSlice := s.CausalSlice(cutoff)
 	mutSlice := mut.CausalSlice(cutoff)
@@ -203,33 +203,33 @@ func TestMutateAfterSkipsSortAndBlocksPrefixInjection(t *testing.T) {
 		}
 	}
 
-	reordered, err := s.MutateAfter(cutoff, func(f Fact) Fact {
+	reordered, err := s.MutateFuture(func(f Fact) Fact {
 		if f.Seq == 3 {
 			f.TS.Available = NewAvailableTs(50)
 		}
 		return f
-	})
+	}).After(cutoff)
 	if err != nil {
-		t.Fatalf("MutateAfter reorder failed: %v", err)
+		t.Fatalf("MutateFuture reorder failed: %v", err)
 	}
 	all := reordered.CausalSlice(NewDecisionTime(60))
 	if len(all) != 4 || all[2].Value().Seq != 4 || all[3].Value().Seq != 3 {
 		t.Fatalf("expected tail re-sort when order changed, got seqs %d, %d", all[2].Value().Seq, all[3].Value().Seq)
 	}
 
-	if _, err := s.MutateAfter(cutoff, func(f Fact) Fact {
+	if _, err := s.MutateFuture(func(f Fact) Fact {
 		f.TS.Available = NewAvailableTs(20)
 		f.TS.Event = NewEventTs(15)
 		return f
-	}); !errors.Is(err, ErrInvalidMutation) {
+	}).After(cutoff); !errors.Is(err, ErrInvalidMutation) {
 		t.Fatalf("expected ErrInvalidMutation when mutating Available <= cutoff, got %v", err)
 	}
 
-	if _, err := s.MutateAfter(cutoff, func(f Fact) Fact {
+	if _, err := s.MutateFuture(func(f Fact) Fact {
 		f.TS.Event = NewEventTs(100)
 		f.TS.Available = NewAvailableTs(50)
 		return f
-	}); !errors.Is(err, ErrAcausalTimestamp) {
+	}).After(cutoff); !errors.Is(err, ErrAcausalTimestamp) {
 		t.Fatalf("expected ErrAcausalTimestamp on acausal mutated fact, got %v", err)
 	}
 }

@@ -18,7 +18,7 @@ func (c *testMutableCloner) Clone() any {
 	return &cp
 }
 
-func TestHardening_CausalAndMutateAfterNoPayloadAliasing(t *testing.T) {
+func TestHardening_CausalAndMutateFutureNoPayloadAliasing(t *testing.T) {
 	pastMap := map[string]int64{"px": 10_000}
 	futMap := map[string]int64{"px": 99_999}
 	pastSlice := []int64{10_000}
@@ -52,7 +52,7 @@ func TestHardening_CausalAndMutateAfterNoPayloadAliasing(t *testing.T) {
 		t.Fatalf("CausalSlice.Value() aliased Stream slice: got %d want 10000", got)
 	}
 
-	mut, err := s.MutateAfter(NewDecisionTime(100), func(f Fact) Fact {
+	mut, err := s.MutateFuture(func(f Fact) Fact {
 		if m, ok := f.Payload.(map[string]int64); ok {
 			m["px"] = -1
 		}
@@ -60,17 +60,17 @@ func TestHardening_CausalAndMutateAfterNoPayloadAliasing(t *testing.T) {
 			c.price = -1
 		}
 		return f
-	})
+	}).After(NewDecisionTime(100))
 	if err != nil {
 		t.Fatal(err)
 	}
 	origAll := s.CausalSlice(NewDecisionTime(200))
 	mutAll := mut.CausalSlice(NewDecisionTime(200))
 	if got := origAll[2].Value().Payload.(map[string]int64)["px"]; got != 99_999 {
-		t.Fatalf("MutateAfter aliased original future map: got %d want 99999", got)
+		t.Fatalf("MutateFuture aliased original future map: got %d want 99999", got)
 	}
 	if got := origAll[3].Value().Payload.(*testMutableCloner).price; got != 99_999 {
-		t.Fatalf("MutateAfter aliased original future cloner: got %d want 99999", got)
+		t.Fatalf("MutateFuture aliased original future cloner: got %d want 99999", got)
 	}
 	if got := mutAll[2].Value().Payload.(map[string]int64)["px"]; got != -1 {
 		t.Fatalf("expected mutated map to be -1, got %d", got)

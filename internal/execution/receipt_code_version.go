@@ -1,3 +1,3 @@
 package execution
 
-const CourtCodeVersion = "parangsae-court/sha256:f723e7ade5bb1615c126faaa3193faa5efba1791eec6d744839a392d9a7346c3"
+const CourtCodeVersion = "parangsae-court/sha256:f1481168ecb196b69862e050301f0b900b21bc9e2702891b053bb69e380008a7"

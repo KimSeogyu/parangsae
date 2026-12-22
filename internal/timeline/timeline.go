@@ -116,7 +116,19 @@ func factLess(a, b Fact) bool {
 }
 
 type Stream struct {
-	facts []Fact
+	facts  []Fact
+	future []Fact
+}
+
+func (s *Stream) at(i int) *Fact {
+	if i < len(s.facts) {
+		return &s.facts[i]
+	}
+	return &s.future[i-len(s.facts)]
+}
+
+func (s *Stream) firstIndex(match func(*Fact) bool) int {
+	return sort.Search(s.Len(), func(i int) bool { return match(s.at(i)) })
 }
 
 type StreamCursor struct {
@@ -142,21 +154,21 @@ func (s *Stream) Len() int {
 	if s == nil {
 		return 0
 	}
-	return len(s.facts)
+	return len(s.facts) + len(s.future)
 }
 
 func (s *Stream) FirstAvailable() (AvailableTs, bool) {
-	if s == nil || len(s.facts) == 0 {
+	if s.Len() == 0 {
 		return AvailableTs{}, false
 	}
-	return s.facts[0].TS.Available, true
+	return s.at(0).TS.Available, true
 }
 
 func (s *Stream) LastAvailable() (AvailableTs, bool) {
-	if s == nil || len(s.facts) == 0 {
+	if s.Len() == 0 {
 		return AvailableTs{}, false
 	}
-	return s.facts[len(s.facts)-1].TS.Available, true
+	return s.at(s.Len() - 1).TS.Available, true
 }
 
 func (s *Stream) Cursor() StreamCursor {
@@ -164,10 +176,10 @@ func (s *Stream) Cursor() StreamCursor {
 }
 
 func (c *StreamCursor) NextAt(decision DecisionTime) (Causal[Fact], bool) {
-	if c.stream == nil || c.idx >= len(c.stream.facts) {
+	if c.idx >= c.stream.Len() {
 		return Causal[Fact]{}, false
 	}
-	f := c.stream.facts[c.idx]
+	f := *c.stream.at(c.idx)
 	if f.TS.Available.Micros() > decision.Micros() {
 		return Causal[Fact]{}, false
 	}
@@ -185,15 +197,13 @@ func (c *StreamCursor) NextAt(decision DecisionTime) (Causal[Fact], bool) {
 }
 
 func (s *Stream) CausalSlice(decision DecisionTime) []Causal[Fact] {
-	if s == nil || len(s.facts) == 0 {
+	if s.Len() == 0 {
 		return nil
 	}
-	n := sort.Search(len(s.facts), func(i int) bool {
-		return s.facts[i].TS.Available.Micros() > decision.Micros()
-	})
+	n := s.firstIndex(func(f *Fact) bool { return f.TS.Available.Micros() > decision.Micros() })
 	out := make([]Causal[Fact], n)
-	for i := 0; i < n; i++ {
-		f := s.facts[i]
+	for i := range out {
+		f := *s.at(i)
 		mut := isMutablePayload(f.Payload)
 		if mut {
 			f.Payload = clonePayload(f.Payload)
@@ -209,13 +219,13 @@ func (s *Stream) CausalSlice(decision DecisionTime) []Causal[Fact] {
 }
 
 func (s *Stream) DecisionTimes() []DecisionTime {
-	if s == nil || len(s.facts) == 0 {
+	if s.Len() == 0 {
 		return nil
 	}
 	var out []DecisionTime
 	var last UtcMicros
-	for i, f := range s.facts {
-		av := f.TS.Available.Micros()
+	for i := range s.Len() {
+		av := s.at(i).TS.Available.Micros()
 		if i == 0 || av != last {
 			out = append(out, NewDecisionTime(av))
 			last = av
@@ -224,64 +234,24 @@ func (s *Stream) DecisionTimes() []DecisionTime {
 	return out
 }
 
-func (s *Stream) FilterBefore(cutoff DecisionTime) *Stream {
-	if s == nil || len(s.facts) == 0 {
-		return &Stream{}
-	}
-	n := sort.Search(len(s.facts), func(i int) bool {
-		return s.facts[i].TS.Available.Micros() >= cutoff.Micros()
-	})
-	cp := make([]Fact, n)
-	for i := 0; i < n; i++ {
-		cp[i] = cloneFact(s.facts[i])
+func (s *Stream) cloneRange(from, to int) *Stream {
+	cp := make([]Fact, to-from)
+	for i := range cp {
+		cp[i] = cloneFact(*s.at(from + i))
 	}
 	return &Stream{facts: cp}
+}
+
+func (s *Stream) FilterBefore(cutoff DecisionTime) *Stream {
+	if s.Len() == 0 {
+		return &Stream{}
+	}
+	return s.cloneRange(0, s.firstIndex(func(f *Fact) bool { return f.TS.Available.Micros() >= cutoff.Micros() }))
 }
 
 func (s *Stream) FilterFrom(start DecisionTime) *Stream {
-	if s == nil || len(s.facts) == 0 {
+	if s.Len() == 0 {
 		return &Stream{}
 	}
-	n := sort.Search(len(s.facts), func(i int) bool {
-		return s.facts[i].TS.Available.Micros() >= start.Micros()
-	})
-	cp := make([]Fact, len(s.facts)-n)
-	for i := n; i < len(s.facts); i++ {
-		cp[i-n] = cloneFact(s.facts[i])
-	}
-	return &Stream{facts: cp}
-}
-
-func (s *Stream) MutateAfter(cutoff DecisionTime, mutate func(Fact) Fact) (*Stream, error) {
-	if s == nil || len(s.facts) == 0 {
-		return &Stream{}, nil
-	}
-	split := sort.Search(len(s.facts), func(i int) bool {
-		return s.facts[i].TS.Available.Micros() > cutoff.Micros()
-	})
-	cp := make([]Fact, len(s.facts))
-	for i := 0; i < split; i++ {
-		cp[i] = cloneFact(s.facts[i])
-	}
-	needsSort := false
-	for i := split; i < len(s.facts); i++ {
-		mf := mutate(cloneFact(s.facts[i]))
-		if err := validateFactTS(mf); err != nil {
-			return nil, err
-		}
-		if mf.TS.Available.Micros() <= cutoff.Micros() {
-			return nil, ErrInvalidMutation
-		}
-		cp[i] = cloneFact(mf)
-		if i > split && factLess(cp[i], cp[i-1]) {
-			needsSort = true
-		}
-	}
-	if needsSort {
-		tail := cp[split:]
-		sort.SliceStable(tail, func(i, j int) bool {
-			return factLess(tail[i], tail[j])
-		})
-	}
-	return &Stream{facts: cp}, nil
+	return s.cloneRange(s.firstIndex(func(f *Fact) bool { return f.TS.Available.Micros() >= start.Micros() }), s.Len())
 }
