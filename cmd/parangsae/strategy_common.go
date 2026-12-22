@@ -20,10 +20,9 @@ const (
 )
 
 var (
-	errEventSelectedUniverse = errors.New("cross-sectional strategy refuses an event-selected stream")
-	errRegimeSeriesMissing   = errors.New("regime series is missing")
-	errRegimeSeriesStale     = errors.New("regime series is stale")
-	errRegimeSeriesInvalid   = errors.New("regime series is unusable")
+	errRegimeSeriesMissing = errors.New("regime series is missing")
+	errRegimeSeriesStale   = errors.New("regime series is stale")
+	errRegimeSeriesInvalid = errors.New("regime series is unusable")
 )
 
 type seriesQuery struct {
@@ -125,15 +124,6 @@ func rescaleMetricToExp(val int64, fromExp, targetExp int8) (int64, bool) {
 		cur /= 10
 	}
 	return cur, true
-}
-
-func refuseEventSelectedUniverse(ctx *engine.CausalContext) error {
-	for _, cf := range ctx.StepFacts() {
-		if f := cf.Value(); f.Kind == timeline.FactDisclosure {
-			return fmt.Errorf("%w: stream carries a filing for %s, so its bar symbols were assembled around events; build the universe from a preregistered symbol list", errEventSelectedUniverse, f.Symbol)
-		}
-	}
-	return nil
 }
 
 func lastCompletedKRXSession(ctx *engine.CausalContext) timeline.Date {

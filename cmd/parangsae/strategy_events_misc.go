@@ -53,9 +53,6 @@ func (s *flowSmartMoneyStrat) buildFlowExits(ctx *engine.CausalContext) []execut
 }
 
 func (s *flowSmartMoneyStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	if err := refuseEventSelectedUniverse(ctx); err != nil {
-		return nil, err
-	}
 	if s.hist == nil {
 		s.hist = newBarHistory(4)
 		s.exitBySym = make(map[string]timeline.Date)

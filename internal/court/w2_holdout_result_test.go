@@ -1,0 +1,176 @@
+package court
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"parangsae/internal/engine"
+	"parangsae/internal/fixed"
+	"parangsae/internal/forward"
+	"parangsae/internal/pit"
+	"parangsae/internal/timeline"
+)
+
+func w2LosingStream(t *testing.T, year int) *timeline.Stream {
+	t.Helper()
+	src := buildSyntheticEdgeStream(year)
+	last, _ := src.LastAvailable()
+	loss, err := fixed.PriceFromInt(9_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var facts []timeline.Fact
+	for _, cf := range src.CausalSlice(timeline.NewDecisionTime(last.Micros())) {
+		f := cf.Value()
+		if bar, ok := f.Payload.(pit.MarketBar); ok && bar.RawClose.Ticks() == 11_500*fixed.Scale {
+			bar.RawOpen, bar.RawHigh, bar.RawLow, bar.RawClose, bar.PrevClose = loss, loss, loss, loss, loss
+			f.Payload = bar
+		}
+		facts = append(facts, f)
+	}
+	s, err := timeline.NewStream(facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func w2JudgeOnLog(t *testing.T, logPath, hyp string, tweak func(*TrialRequest)) Verdict {
+	t.Helper()
+	req := TrialRequest{
+		HypothesisID: hyp, PreregSHA256: strings.Repeat("c", 64), DataSHA256: strings.Repeat("d", 64),
+		TrialLogPath: logPath, TrialLogCanonical: true, Date: "2026-12-22",
+		Stream: buildSyntheticEdgeStream(2024), StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
+		Config: defaultCourtTestConfig(),
+	}
+	tweak(&req)
+	v, err := Judge(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func w2Unlock(hold *timeline.Stream) func(*TrialRequest) {
+	return func(req *TrialRequest) {
+		req.UnlockHoldout = true
+		req.HoldoutStream = hold
+	}
+}
+
+func w2WriteVerdict(t *testing.T, path string, v Verdict) string {
+	t.Helper()
+	raw, err := MarshalVerdictJSON(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wp6WriteReceipt(t, filepath.Dir(path), filepath.Base(path), raw)
+}
+
+func TestW2ReceiptOfAFailedHoldoutCannotBeEditedToProven(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "trials.jsonl")
+	v := w2JudgeOnLog(t, logPath, "H_W2_FAILED", w2Unlock(w2LosingStream(t, 2025)))
+	if v.Status != StatusRefuted || v.Holdout == nil || v.Holdout.NetExcessTicks >= 0 {
+		t.Fatalf("setup: the holdout must be evaluated and lose:\n%s", FormatVerdict(v))
+	}
+	v.Status = StatusProvenValid
+	v.Propositions[3].Passed = true
+	v.Propositions[3].Counterexample = ""
+	v.Holdout.NetExcessTicks = 1
+	flipped := w2WriteVerdict(t, filepath.Join(dir, "flipped.json"), v)
+	if _, err := VerifyProvenReceipt(flipped, logPath, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) {
+		t.Fatalf("a REFUTED holdout edited to PROVEN_VALID must contradict the trial log, got %v", err)
+	}
+}
+
+func TestW2ProvenReceiptMustMatchItsRecordedVerdict(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "trials.jsonl")
+	v := w2JudgeOnLog(t, logPath, "H_W2_PROVEN", w2Unlock(buildSyntheticEdgeStream(2025)))
+	if _, err := VerifyProvenReceipt(w2WriteVerdict(t, filepath.Join(dir, "good.json"), v), logPath, "multi_trade_event"); err != nil {
+		t.Fatalf("the genuine receipt must verify: %v", err)
+	}
+	for name, edit := range map[string]func(*Verdict){
+		"holdout_excess": func(v *Verdict) { v.Holdout.NetExcessTicks++ },
+		"dev_excess":     func(v *Verdict) { v.NetExcessTicks++ },
+		"holdout_dsr":    func(v *Verdict) { v.Holdout.Appendix.DSR = 0.9999 },
+		"p3_summary":     func(v *Verdict) { v.Propositions[2].Summary = "edited" },
+	} {
+		edited := v
+		holdout := *v.Holdout
+		edited.Holdout = &holdout
+		edit(&edited)
+		if _, err := VerifyProvenReceipt(w2WriteVerdict(t, filepath.Join(dir, name+".json"), edited), logPath, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) {
+			t.Errorf("a receipt with an edited %s must contradict the trial log, got %v", name, err)
+		}
+	}
+}
+
+func TestW2SideLogReceiptCannotBeEditedToCanonical(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "side.jsonl")
+	v := w2JudgeOnLog(t, logPath, "H_W2_SIDE", func(req *TrialRequest) {
+		w2Unlock(buildSyntheticEdgeStream(2025))(req)
+		req.TrialLogCanonical = false
+	})
+	v.Provenance.TrialLog.Canonical = true
+	if _, err := VerifyProvenReceipt(w2WriteVerdict(t, filepath.Join(dir, "flag.json"), v), logPath, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) {
+		t.Fatalf("canonical=false edited to true must contradict the trial log, got %v", err)
+	}
+}
+
+func TestW2ProvenReceiptWithoutARecordedResultIsRejected(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "trials.jsonl")
+	v := w2JudgeOnLog(t, logPath, "H_W2_CUT", w2Unlock(buildSyntheticEdgeStream(2025)))
+	good := w2WriteVerdict(t, filepath.Join(dir, "good.json"), v)
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.SplitAfter(raw, []byte("\n"))
+	if err := os.WriteFile(logPath, lines[0], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := forward.ReadTrials(logPath)
+	if err != nil || len(rows) != 1 || !rows[0].HoldoutUnlocked {
+		t.Fatalf("setup: only the unlock row must remain: rows=%+v err=%v", rows, err)
+	}
+	if _, err := VerifyProvenReceipt(good, logPath, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) || !strings.Contains(err.Error(), "result") {
+		t.Fatalf("an unlock without a recorded result (interrupted run or cut log) must reject the receipt, got %v", err)
+	}
+}
+
+func TestW2HoldoutResultRowIsNotCountedAsATrial(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "trials.jsonl")
+	dev := func(*TrialRequest) {}
+	if v := w2JudgeOnLog(t, logPath, "H_W2_M1", dev); v.CumulativeTrialsM != 1 {
+		t.Fatalf("first dev trial M=%d, want 1", v.CumulativeTrialsM)
+	}
+	unlocked := w2JudgeOnLog(t, logPath, "H_W2_M2", w2Unlock(buildSyntheticEdgeStream(2025)))
+	next := w2JudgeOnLog(t, logPath, "H_W2_M3", dev)
+	if unlocked.CumulativeTrialsM != 2 || next.CumulativeTrialsM != 3 || next.Provenance.TrialLog.Seq != 3 {
+		t.Fatalf("a holdout result row must not raise M: unlock M=%d next M=%d seq=%d", unlocked.CumulativeTrialsM, next.CumulativeTrialsM, next.Provenance.TrialLog.Seq)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSuffix(raw, []byte("\n")), []byte("\n"))
+	if len(lines) != 4 {
+		t.Fatalf("the log must hold 3 trials and 1 holdout result, got %d lines", len(lines))
+	}
+	var result map[string]any
+	if err := json.Unmarshal(lines[2], &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["result_of_seq"] != float64(2) || result["verdict_status"] != "PROVEN_VALID" {
+		t.Fatalf("the line after the unlock must record its verdict, got %v", result)
+	}
+}

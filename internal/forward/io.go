@@ -28,6 +28,8 @@ var (
 	ErrPathOutsideRoot    = errors.New("forward: source path outside repo root")
 	ErrDuplicateSource    = errors.New("forward: duplicate source path in manifest")
 	ErrTrialChainBroken   = errors.New("forward: trial log hash chain broken")
+
+	ErrInvalidHoldoutResult = errors.New("forward: holdout result does not close an open holdout unlock")
 )
 
 func flockFile(f *os.File, how int) error {
@@ -232,19 +234,20 @@ func marshalJSONLLine(v any) ([]byte, error) {
 	return b, nil
 }
 
-func readSharedLocked[T any](path string, read func(*os.File) ([]T, int64, error)) ([]T, error) {
+func readSharedLocked[T any](path string, read func(*os.File) (T, int64, error)) (T, error) {
+	var none T
 	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
+			return none, nil
 		}
-		return nil, err
+		return none, err
 	}
 	defer func() { _ = f.Close() }()
 	if err := flockFile(f, syscall.LOCK_SH); err != nil {
-		return nil, err
+		return none, err
 	}
 	defer func() { _ = flockFile(f, syscall.LOCK_UN) }()
-	rows, _, err := read(f)
-	return rows, err
+	content, _, err := read(f)
+	return content, err
 }

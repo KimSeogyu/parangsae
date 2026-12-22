@@ -49,16 +49,10 @@ func TestWP6VerifyProvenReceiptBindsReceiptToTrialLogRecord(t *testing.T) {
 		}
 	}
 
-	logBytes, err := os.ReadFile(logPath)
-	if err != nil {
+	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	lines := bytes.SplitAfter(logBytes, []byte("\n"))
-	lines = lines[:len(lines)-1]
-	if err := os.WriteFile(logPath, bytes.Join(lines[:len(lines)-1], nil), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := VerifyProvenReceipt(good, logPath, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) {
+	if _, err := VerifyProvenReceipt(good, logPath, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) || !strings.Contains(err.Error(), "absent") {
 		t.Fatalf("truncating the anchored record must invalidate the receipt, got %v", err)
 	}
 
@@ -73,7 +67,7 @@ func TestWP6VerifyProvenReceiptBindsReceiptToTrialLogRecord(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyProvenReceipt(good, logPath, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) {
+	if _, err := VerifyProvenReceipt(good, logPath, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) || !strings.Contains(err.Error(), "record_sha256") {
 		t.Fatalf("a different record re-filling the anchored seq must not satisfy the receipt, got %v", err)
 	}
 }

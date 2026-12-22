@@ -36,6 +36,7 @@ type p4Result struct {
 	effectiveM          int
 	anchor              *TrialLogAnchor
 	holdoutStreamSHA256 string
+	holdoutUnlocked     bool
 	sealedDevPass       bool
 }
 
@@ -222,7 +223,10 @@ func evaluateP4(req TrialRequest, ctx judgeContext, baseRes *engine.RunResult, d
 	}
 	devAppendix = buildAppendix(*baseRes, ctx.devCfg.IdleCashRateBps, m)
 	p4, hm := judgeUnseenProof(req, m, devAppendix, ctx.pre)
-	return p4Result{prop: p4, holdMetrics: hm, appendix: devAppendix, effectiveM: m, anchor: anchor, holdoutStreamSHA256: ctx.streamDigest}, nil
+	return p4Result{
+		prop: p4, holdMetrics: hm, appendix: devAppendix, effectiveM: m,
+		anchor: anchor, holdoutStreamSHA256: ctx.streamDigest, holdoutUnlocked: true,
+	}, nil
 }
 
 func verdictStatus(props [4]Proposition, sealedDevPass bool) Status {
@@ -282,7 +286,7 @@ func Judge(req TrialRequest) (Verdict, error) {
 		return v, err
 	}
 	p1 := judgeCausality(ctx.devStream, req.StrategyFactory, ctx.devCfg, baseRes)
-	p2 := judgeRealFillsAndFreshMarks(baseRes, lastBarBySymbol(ctx.devStream))
+	p2 := judgeRealFillsAndFreshMarks(baseRes, terminalWindowOf(ctx.devStream))
 	p3, em := judgeRealEdgeAndFragility(ctx.devStream, req.StrategyFactory, ctx.devCfg, baseRes)
 	req.CumulativeTrialsM = effectiveM
 	p4r, err := evaluateP4(req, ctx, baseRes, [3]Proposition{p1, p2, p3})
@@ -290,5 +294,8 @@ func Judge(req TrialRequest) (Verdict, error) {
 		return Verdict{}, err
 	}
 	finishVerdict(&v, [3]Proposition{p1, p2, p3}, em, p4r)
+	if p4r.holdoutUnlocked {
+		return v, recordHoldoutResult(ctx, v)
+	}
 	return v, nil
 }

@@ -142,12 +142,12 @@ func evaluateStressRuns(stream *timeline.Stream, factory func() engine.Strategy,
 	}
 	spec := stressSpec{stream: stream, cfg: cfg, hold: hold, scaleErr: scaleErr, delayCfg: delayCfg, costCfg: costCfg}
 	delayOut, costOut := runStressPair(spec, delayStrat, costStrat)
-	lastBars := lastBarBySymbol(activeWindowStreamForMode(stream, cfg, hold.active()))
-	delayExcess, fail := checkDelayStressOutcome(delayCfg, delayOut, lastBars)
+	window := terminalWindowOf(activeWindowStreamForMode(stream, cfg, hold.active()))
+	delayExcess, fail := checkDelayStressOutcome(delayCfg, delayOut, window)
 	if fail.summary != "" {
 		return 0, 0, fail
 	}
-	costExcess, fail := checkCostStressOutcome(costCfg, scaleErr, costOut, lastBars)
+	costExcess, fail := checkCostStressOutcome(costCfg, scaleErr, costOut, window)
 	if fail.summary != "" {
 		return 0, 0, fail
 	}
@@ -173,14 +173,14 @@ func runStressPair(spec stressSpec, delayStrat, costStrat engine.Strategy) (stre
 	return delayOut, costOut
 }
 
-func checkDelayStressOutcome(delayCfg engine.RunConfig, out stressOutcome, lastBars map[string]terminalBar) (int64, holdoutPrecheck) {
+func checkDelayStressOutcome(delayCfg engine.RunConfig, out stressOutcome, window terminalWindow) (int64, holdoutPrecheck) {
 	if out.err != nil {
 		return 0, holdoutPrecheck{
 			summary:        "+1 bar entry delay run failed",
 			counterexample: fmt.Sprintf("+1 bar delay run error: %v", out.err),
 		}
 	}
-	p2 := judgeRealFillsAndFreshMarks(out.res, lastBars)
+	p2 := judgeRealFillsAndFreshMarks(out.res, window)
 	if !p2.Passed {
 		return 0, holdoutPrecheck{
 			summary:        "+1 bar entry delay run failed accounting/mark check",
@@ -203,7 +203,7 @@ func checkDelayStressOutcome(delayCfg engine.RunConfig, out stressOutcome, lastB
 	return excess, holdoutPrecheck{}
 }
 
-func checkCostStressOutcome(costCfg engine.RunConfig, scaleErr error, out stressOutcome, lastBars map[string]terminalBar) (int64, holdoutPrecheck) {
+func checkCostStressOutcome(costCfg engine.RunConfig, scaleErr error, out stressOutcome, window terminalWindow) (int64, holdoutPrecheck) {
 	if scaleErr != nil {
 		return 0, holdoutPrecheck{
 			summary:        "invalid 2x friction schedule",
@@ -216,7 +216,7 @@ func checkCostStressOutcome(costCfg engine.RunConfig, scaleErr error, out stress
 			counterexample: fmt.Sprintf("2x cost run error: %v", out.err),
 		}
 	}
-	p2 := judgeRealFillsAndFreshMarks(out.res, lastBars)
+	p2 := judgeRealFillsAndFreshMarks(out.res, window)
 	if !p2.Passed {
 		return 0, holdoutPrecheck{
 			summary:        "2x friction stress run failed accounting/mark check",

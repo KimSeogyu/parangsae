@@ -133,31 +133,26 @@ func buildCourtRequest(cf courtFlags, canonicalLog string, logger *slog.Logger) 
 		logger.Error("hash prereg failed", "err", err)
 		return court.TrialRequest{}, 1
 	}
-	devStream, dataHash, err := LoadStreamJSONL(cf.streamPath)
+	streams, err := loadCourtStreams(cf)
 	if err != nil {
 		logger.Error("load stream failed", "err", err)
 		return court.TrialRequest{}, 1
 	}
-	var hs *timeline.Stream
-	var holdoutHash string
-	if strings.TrimSpace(cf.holdoutPath) != "" {
-		hs, holdoutHash, err = LoadStreamJSONL(cf.holdoutPath)
-		if err != nil {
-			logger.Error("load holdout stream failed", "err", err)
-			return court.TrialRequest{}, 1
-		}
+	if err := refuseEventSelectedUniverse(cf.strategyName, streams); err != nil {
+		logger.Error("strategy refused for these streams; no trial recorded", "strategy", cf.strategyName, "err", err)
+		return court.TrialRequest{}, 2
 	}
 	return court.TrialRequest{
 		HypothesisID:      cf.hypothesisID,
 		PreregSHA256:      preregHash,
-		DataSHA256:        dataHash,
-		HoldoutSHA256:     holdoutHash,
+		DataSHA256:        streams.devSHA,
+		HoldoutSHA256:     streams.holdoutSHA,
 		TrialLogPath:      canonicalLog,
 		TrialLogCanonical: true,
-		Stream:            devStream,
+		Stream:            streams.dev,
 		StrategyFactory:   factory,
 		UnlockHoldout:     cf.unlockHoldout,
-		HoldoutStream:     hs,
+		HoldoutStream:     streams.holdout,
 		Config: engine.RunConfig{
 			Mode:                execution.ModeBacktest,
 			InitialCash:         initCash,

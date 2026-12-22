@@ -24,8 +24,18 @@ func resolveTrialLogPath(p string) (string, error) {
 	return filepath.Join(dir, filepath.Base(abs)), nil
 }
 
+func canonicalTrialLogPath(preregPath string) (string, error) {
+	prereg, err := filepath.EvalSymlinks(preregPath)
+	if errors.Is(err, os.ErrNotExist) {
+		prereg = preregPath
+	} else if err != nil {
+		return "", err
+	}
+	return resolveTrialLogPath(filepath.Join(filepath.Dir(prereg), canonicalTrialLogName))
+}
+
 func resolveCourtTrialLog(cf courtFlags, logger *slog.Logger) (string, bool) {
-	canonical, err := resolveTrialLogPath(filepath.Join(filepath.Dir(cf.preregPath), canonicalTrialLogName))
+	canonical, err := canonicalTrialLogPath(cf.preregPath)
 	if err != nil {
 		logger.Error("resolve canonical trial log failed", "err", err)
 		return "", false

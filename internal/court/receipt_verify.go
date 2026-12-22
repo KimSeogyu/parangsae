@@ -51,7 +51,11 @@ func verifyReceiptTrialAnchor(v Verdict, trialLogPath string) error {
 	if p.TrialLog == nil {
 		return fmt.Errorf("%w: receipt has no trial_log anchor", ErrReceiptTrialLog)
 	}
-	row, err := anchoredTrialRow(*p.TrialLog, trialLogPath)
+	log, err := readReceiptTrialLog(trialLogPath)
+	if err != nil {
+		return err
+	}
+	row, err := anchoredTrialRow(*p.TrialLog, log.Trials)
 	if err != nil {
 		return err
 	}
@@ -61,20 +65,27 @@ func verifyReceiptTrialAnchor(v Verdict, trialLogPath string) error {
 	if err := firstReceiptRowMismatch(v, row); err != nil {
 		return err
 	}
-	return checkProvenHoldoutRow(v, row)
+	if err := checkProvenHoldoutRow(v, row); err != nil {
+		return err
+	}
+	return checkRecordedHoldoutResult(v, log)
 }
 
-func anchoredTrialRow(anchor TrialLogAnchor, trialLogPath string) (forward.TrialRecord, error) {
-	if strings.TrimSpace(trialLogPath) == "" {
-		return forward.TrialRecord{}, fmt.Errorf("%w: trial log path required", ErrReceiptTrialLog)
+func readReceiptTrialLog(path string) (forward.TrialLog, error) {
+	if strings.TrimSpace(path) == "" {
+		return forward.TrialLog{}, fmt.Errorf("%w: trial log path required", ErrReceiptTrialLog)
 	}
-	rows, err := forward.ReadTrials(trialLogPath)
+	log, err := forward.ReadTrialLog(path)
 	if err != nil {
-		return forward.TrialRecord{}, fmt.Errorf("%w: %w", ErrReceiptTrialLog, err)
+		return forward.TrialLog{}, fmt.Errorf("%w: %s: %w", ErrReceiptTrialLog, path, err)
 	}
+	return log, nil
+}
+
+func anchoredTrialRow(anchor TrialLogAnchor, rows []forward.TrialRecord) (forward.TrialRecord, error) {
 	seq := anchor.Seq
 	if seq < 1 || seq > len(rows) {
-		return forward.TrialRecord{}, fmt.Errorf("%w: anchored trial_seq=%d absent from %d rows of %s (log truncated or replaced)", ErrReceiptTrialLog, seq, len(rows), trialLogPath)
+		return forward.TrialRecord{}, fmt.Errorf("%w: anchored trial_seq=%d absent from %d trials (log truncated or replaced)", ErrReceiptTrialLog, seq, len(rows))
 	}
 	row := rows[seq-1]
 	if row.RecordSHA256 != anchor.RecordSHA256 {
@@ -109,9 +120,6 @@ func firstReceiptRowMismatch(v Verdict, row forward.TrialRecord) error {
 }
 
 func checkProvenHoldoutRow(v Verdict, row forward.TrialRecord) error {
-	if v.Status != StatusProvenValid {
-		return nil
-	}
 	if !row.HoldoutUnlocked || row.Status != "HOLDOUT_UNLOCKED" {
 		return receiptRowMismatch("status", v.Status, row.Status)
 	}
