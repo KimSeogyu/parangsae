@@ -211,6 +211,9 @@ type crRow struct {
 	BfcrTisstkEstk string `json:"bfcr_tisstk_estk"`
 	AtcrTisstkEstk string `json:"atcr_tisstk_estk"`
 	CrStd          string `json:"cr_std"`
+	CrMth          string `json:"cr_mth"`
+	CrRs           string `json:"cr_rs"`
+	CrscNstklstprd string `json:"crsc_nstklstprd"`
 	Bddd           string `json:"bddd"`
 }
 
@@ -220,8 +223,11 @@ func parseCrCandidate(req CorpActionsRequest, row crRow) (dartCorpActionCandidat
 	if err != nil {
 		return dartCorpActionCandidate{}, false, err
 	}
+	if skip, err := screenCapitalReduction(rceptNo, row); skip || err != nil {
+		return dartCorpActionCandidate{}, false, err
+	}
 	bddd, hasBddd := parseOpenDARTDate(row.Bddd)
-	effDate, okDate := parseOpenDARTDate(row.CrStd)
+	effDate, okDate := capitalReductionEffectiveDate(row)
 	beforeShares, okBefore := parseOpenDARTInt(row.BfcrTisstkOstk)
 	afterShares, okAfter := parseOpenDARTInt(row.AtcrTisstkOstk)
 	beforePref, okBfPref := parseOpenDARTInt(row.BfcrTisstkEstk)
