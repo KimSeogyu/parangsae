@@ -102,6 +102,14 @@ func TestDisposalWithoutCounterpartyTableNeedsAnOutsideDeal(t *testing.T) {
 	}
 }
 
+func TestDisposalCounterpartyTableIsFoundBehindANoteThatNamesIt(t *testing.T) {
+	methods := DisposalShares{OffMarket: 237_769}
+	text := disposalFormText("재무구조 개선", methods, []string{"(주)이루온 | 없음 | 향후 전략적 사업제휴 등을 고려하여 산정 | 237,769 | -"})
+	const notes = "11. 기타 투자판단에 참고할 사항\n"
+	text = strings.Replace(text, notes, notes+"- 처분 대상자별 세부 내역은 하단의 표를 참고하시기 바랍니다.\n", 1)
+	requireDisposal(t, "20241217000389", text, methods, true)
+}
+
 func TestDisposalCounterpartyTableOverridesThePurpose(t *testing.T) {
 	cases := []struct {
 		name, purpose  string
@@ -111,6 +119,10 @@ func TestDisposalCounterpartyTableOverridesThePurpose(t *testing.T) {
 		{"investor_under_an_employee_like_purpose", "임직원 보상 재원 마련", []string{"한국교직원공제회 | - | 납입능력을 고려 | 12,000 | -"}, true},
 		{"employees_and_an_investor", "주식기준보상 지급", []string{"당사 임직원 35명 | 임직원 | 성과 보상 | 2,000 | -", "(주)이루온 | 없음 | 전략적 제휴 | 10,000 | -"}, true},
 		{"company_run_by_an_officer", "주식기준보상 지급", []string{"(주)이루온 | 임원이 최대주주인 회사 | 전략적 제휴 | 12,000 | -"}, true},
+		{"construction_workers_mutual_aid_fund", "임직원 보상 재원 마련", []string{"건설근로자공제회 | - | 납입능력을 고려 | 12,000 | -"}, true},
+		{"largest_shareholder_who_is_also_chief_executive", "주식기준보상 지급", []string{"홍길동 | 최대주주 및 대표이사 | 경영권 안정 | 12,000 | -"}, true},
+		{"chief_executive", "주식기준보상 지급", []string{"홍길동 | 대표이사 | 성과 보상 | 12,000 | -"}, false},
+		{"affiliate_officer", "주식기준보상 지급", []string{"홍길동 | 계열회사 임원(미등기) | 성과 보상 | 12,000 | -"}, false},
 		{"employees_only", "제3자배정 대상 임직원 상여 지급", []string{"당사 임직원 35명 | - | 성과 보상 | 12,000 | -", "합 계 | - | - | 12,000 | -"}, false},
 		{"named_officer", "주식기준보상 지급", []string{"홍길동 | 미등기임원 | 성과 보상 | 12,000 | -"}, false},
 		{"employee_stock_ownership_association", "무상 출연", []string{"우리사주조합 | 기타 | 무상 출연 | 12,000 | -"}, false},
