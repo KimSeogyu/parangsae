@@ -71,7 +71,7 @@ func parseCourtFlags(args []string) (courtFlags, error) {
 	var cf courtFlags
 	fs.StringVar(&cf.strategyName, "strategy", "tender", courtStrategyUsage())
 	fs.StringVar(&cf.marketName, "market", "KRX_KOSPI", "default cost market: KRX_KOSPI | KRX_KOSDAQ | KRX_ETF | US")
-	fs.Int64Var(&cf.maxPartBps, "max-participation-bps", 0, "optional per-bar volume participation cap in bps [0..10000]")
+	fs.Int64Var(&cf.maxPartBps, "max-participation-bps", 1000, "per-bar volume participation cap in bps [0..10000]; recorded in the receipt config")
 	fs.StringVar(&cf.hypothesisID, "hypothesis", "", "unique hypothesis id")
 	fs.StringVar(&cf.preregPath, "prereg", "", "path to frozen preregistration markdown")
 	fs.StringVar(&cf.streamPath, "stream", "", "path to dev bitemporal fact stream JSONL")
