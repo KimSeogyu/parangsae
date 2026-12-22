@@ -221,6 +221,7 @@ func hashParsedDisclosure(h hash.Hash, p event.ParsedDisclosure) {
 	hashStr(h, p.ReportName)
 	hashStr(h, p.EventDate.ISO())
 	hashInt64(h, int64(p.AvailableTs.Micros()))
+	hashStr(h, p.Unread)
 	hashFactPayload(h, p.Detail)
 }
 

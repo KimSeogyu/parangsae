@@ -28,6 +28,7 @@ type ParsedDisclosure struct {
 	ReportName  string
 	EventDate   timeline.Date
 	AvailableTs timeline.AvailableTs
+	Unread      string
 	Detail      any
 }
 

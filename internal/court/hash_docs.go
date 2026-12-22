@@ -223,6 +223,7 @@ func hashMezzanineDoc(h hash.Hash, p mezzanine.Doc) {
 	hashInt64(h, p.PrincipalKRW)
 	hashInt64(h, p.ConversionPrice)
 	hashInt64(h, p.PrevPrice)
+	hashInt64(h, p.FloorPrice)
 	hashInt64(h, p.FloorRefixBps.Int64())
 	hashInt64(h, p.NewShares)
 	hashStr(h, p.ListingDate.ISO())
