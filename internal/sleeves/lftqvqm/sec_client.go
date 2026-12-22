@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"os"
@@ -103,7 +102,7 @@ func (c *SECPITClient) doSECRequest(urlStr string) ([]byte, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	body, readErr := io.ReadAll(resp.Body)
+	body, readErr := readBounded(resp.Body, maxSECCompanyFactsBytes)
 	_ = resp.Body.Close()
 	if readErr != nil {
 		return nil, 0, readErr
@@ -113,6 +112,9 @@ func (c *SECPITClient) doSECRequest(urlStr string) ([]byte, int, error) {
 
 func (c *SECPITClient) attemptSECFetch(urlStr, cik, cachePath string) (CompanyFacts, bool, error) {
 	body, status, err := c.doSECRequest(urlStr)
+	if errors.Is(err, ErrResponseTooLarge) {
+		return CompanyFacts{}, false, fmt.Errorf("sec CIK%s: %w", cik, err)
+	}
 	if err != nil {
 		return CompanyFacts{}, true, err
 	}

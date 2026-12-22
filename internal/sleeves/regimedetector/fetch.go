@@ -42,14 +42,6 @@ type binanceFundingRaw struct {
 	MarkPrice   string `json:"markPrice"`
 }
 
-type binancePremiumRaw struct {
-	Symbol          string `json:"symbol"`
-	MarkPrice       string `json:"markPrice"`
-	IndexPrice      string `json:"indexPrice"`
-	LastFundingRate string `json:"lastFundingRate"`
-	Time            int64  `json:"time"`
-}
-
 type YahooFetchRequest struct {
 	Symbol    string
 	StartUnix int64
@@ -81,8 +73,12 @@ func fetchYahooChart(client *http.Client, in YahooFetchRequest) (yahooChartRespo
 		return yahooChartResponse{}, fmt.Errorf("yahoo %s HTTP %d: %s", in.Symbol, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
+	body, err := readBounded(resp.Body)
+	if err != nil {
+		return yahooChartResponse{}, fmt.Errorf("read yahoo %s: %w", in.Symbol, err)
+	}
 	var parsed yahooChartResponse
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.Unmarshal(body, &parsed); err != nil {
 		return yahooChartResponse{}, fmt.Errorf("decode yahoo %s: %w", in.Symbol, err)
 	}
 	if parsed.Chart.Error != nil {
@@ -182,8 +178,12 @@ func fetchFundingBatch(client *http.Client, symbol string, cursor, endMS int64) 
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return nil, fmt.Errorf("binance funding %s HTTP %d: %s", symbol, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
+	body, err := readBounded(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read binance funding %s: %w", symbol, err)
+	}
 	var batch []binanceFundingRaw
-	if err := json.NewDecoder(resp.Body).Decode(&batch); err != nil {
+	if err := json.Unmarshal(body, &batch); err != nil {
 		return nil, fmt.Errorf("decode binance funding %s: %w", symbol, err)
 	}
 	return batch, nil
@@ -198,11 +198,10 @@ func convertFundingBatch(batch []binanceFundingRaw, in BinanceFundingRequest) ([
 				return nil, 0, fmt.Errorf("binance funding %s: %w", in.Symbol, err)
 			}
 		}
-		rate, err := strconv.ParseFloat(item.FundingRate, 64)
+		rate, mark, err := parseFundingValues(in.Symbol, item)
 		if err != nil {
-			continue
+			return nil, 0, err
 		}
-		mark, _ := strconv.ParseFloat(item.MarkPrice, 64)
 		date := time.UnixMilli(item.FundingTime).UTC().Format("2006-01-02")
 		if in.DevMode {
 			if err := ValidateDevDate(date); err != nil {
@@ -221,6 +220,21 @@ func convertFundingBatch(batch []binanceFundingRaw, in BinanceFundingRequest) ([
 		}
 	}
 	return pts, lastTS, nil
+}
+
+func parseFundingValues(symbol string, item binanceFundingRaw) (float64, float64, error) {
+	rate, err := strconv.ParseFloat(item.FundingRate, 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("binance funding %s at %d: funding rate: %w", symbol, item.FundingTime, err)
+	}
+	if item.MarkPrice == "" {
+		return rate, 0, nil
+	}
+	mark, err := strconv.ParseFloat(item.MarkPrice, 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("binance funding %s at %d: mark price: %w", symbol, item.FundingTime, err)
+	}
+	return rate, mark, nil
 }
 
 func FetchBinanceFundingRange(client *http.Client, in BinanceFundingRequest) ([]FundingPoint, error) {
@@ -251,47 +265,4 @@ func FetchBinanceFundingRange(client *http.Client, in BinanceFundingRequest) ([]
 		cursor = lastTS + 1
 	}
 	return sortFundingCopy(all), nil
-}
-
-func FetchBinancePremiumIndex(client *http.Client, symbol string) (LiveBasisPoint, error) {
-	endpoint := fmt.Sprintf(
-		"https://fapi.binance.com/fapi/v1/premiumIndex?symbol=%s",
-		url.QueryEscape(symbol),
-	)
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
-	if err != nil {
-		return LiveBasisPoint{}, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return LiveBasisPoint{}, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return LiveBasisPoint{}, fmt.Errorf("binance premiumIndex %s HTTP %d: %s", symbol, resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	var raw binancePremiumRaw
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		return LiveBasisPoint{}, err
-	}
-	mark, err := strconv.ParseFloat(raw.MarkPrice, 64)
-	if err != nil {
-		return LiveBasisPoint{}, err
-	}
-	idx, err := strconv.ParseFloat(raw.IndexPrice, 64)
-	if err != nil || idx <= 0 {
-		return LiveBasisPoint{}, fmt.Errorf("invalid index price for %s", symbol)
-	}
-	fr, _ := strconv.ParseFloat(raw.LastFundingRate, 64)
-	basisBps := ((mark - idx) / idx) * 10000.0
-	return LiveBasisPoint{
-		Symbol:          symbol,
-		MarkPrice:       mark,
-		IndexPrice:      idx,
-		LastFundingRate: fr,
-		BasisBps:        basisBps,
-		TimeMS:          raw.Time,
-	}, nil
 }
