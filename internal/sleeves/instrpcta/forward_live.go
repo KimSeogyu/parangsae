@@ -210,6 +210,9 @@ func RunForwardLive(outDir, moduleDir, asOfDate string, cfg EngineConfig) (LiveA
 		}
 		return row, false, nil
 	}
+	if err := checkAsOfAfterLedger(priorRows, asOfDate); err != nil {
+		return LiveAllocationSnapshot{}, false, err
+	}
 	market, err := FetchAndCacheLiveLookback(filepath.Join(outDir, "live_cache"), asOfUTC)
 	if err != nil {
 		return LiveAllocationSnapshot{}, false, err

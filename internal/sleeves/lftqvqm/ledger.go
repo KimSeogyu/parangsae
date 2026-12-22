@@ -2,6 +2,7 @@ package lftqvqm
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
+
+	"parangsae/internal/forward"
 )
 
 func ComputeSourceHashes(moduleDir string) (map[string]string, string, error) {
@@ -51,18 +55,22 @@ func ComputeSourceHashes(moduleDir string) (map[string]string, string, error) {
 	return hashes, hex.EncodeToString(combined.Sum(nil)), nil
 }
 
+var ErrForwardLedgerOrder = errors.New("forward ledger: as_of_date out of order")
+
 func ReadForwardLedger(ledgerPath string) ([]LiveAllocationSnapshot, error) {
-	f, err := os.Open(ledgerPath)
+	raw, err := os.ReadFile(ledgerPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	defer func() { _ = f.Close() }()
+	return parseForwardLedger(raw)
+}
 
+func parseForwardLedger(raw []byte) ([]LiveAllocationSnapshot, error) {
 	var rows []LiveAllocationSnapshot
-	scanner := bufio.NewScanner(f)
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
 	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -88,9 +96,11 @@ func snapshotFilePath(outDir, asOfDate string) string {
 
 func writeSnapshotIfNeeded(snapPath string, snap LiveAllocationSnapshot, appended bool) error {
 	if !appended {
-		if _, err := os.Stat(snapPath); err == nil {
+		existing, err := os.ReadFile(snapPath)
+		if err == nil && json.Valid(existing) {
 			return nil
-		} else if !os.IsNotExist(err) {
+		}
+		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
@@ -98,43 +108,65 @@ func writeSnapshotIfNeeded(snapPath string, snap LiveAllocationSnapshot, appende
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(snapPath, append(rawJSON, '\n'), 0o644)
+	return forward.WriteFileAtomic(snapPath, append(rawJSON, '\n'), 0o600)
 }
 
 func AppendForwardLedgerIdempotent(ledgerPath string, snapshot *LiveAllocationSnapshot) (bool, error) {
 	if snapshot == nil || snapshot.AsOfDate == "" {
 		return false, errors.New("snapshot missing as_of_date")
 	}
-	rows, err := ReadForwardLedger(ledgerPath)
+	prior, err := os.ReadFile(ledgerPath)
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	rows, err := parseForwardLedger(prior)
 	if err != nil {
 		return false, err
 	}
-	for _, row := range rows {
-		if row.AsOfDate == snapshot.AsOfDate {
-			*snapshot = row
-			return false, nil
-		}
+	if row, found := findPriorSnapshot(rows, snapshot.AsOfDate); found {
+		*snapshot = row
+		return false, nil
+	}
+	if err := checkAsOfAfterLedger(rows, snapshot.AsOfDate); err != nil {
+		return false, err
 	}
 	snapshot.ForwardPaperDay = len(rows)
-	raw, err := json.Marshal(snapshot)
-	if err != nil {
-		return false, err
-	}
-	if err := os.MkdirAll(filepath.Dir(ledgerPath), 0o755); err != nil {
-		return false, err
-	}
-	f, err := os.OpenFile(ledgerPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return false, err
-	}
-	if _, err := f.Write(append(raw, '\n')); err != nil {
-		_ = f.Close()
-		return false, err
-	}
-	if err := f.Close(); err != nil {
+	if err := appendLedgerLine(ledgerPath, prior, snapshot); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+func appendLedgerLine(ledgerPath string, prior []byte, snapshot *LiveAllocationSnapshot) error {
+	if len(prior) > 0 && prior[len(prior)-1] != '\n' {
+		return fmt.Errorf("corrupt ledger: %s does not end with a newline", ledgerPath)
+	}
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		return err
+	}
+	next := make([]byte, 0, len(prior)+len(raw)+1)
+	next = append(next, prior...)
+	next = append(next, raw...)
+	next = append(next, '\n')
+	return forward.WriteFileAtomic(ledgerPath, next, 0o600)
+}
+
+func checkAsOfAfterLedger(rows []LiveAllocationSnapshot, asOfDate string) error {
+	next, err := time.Parse("2006-01-02", asOfDate)
+	if err != nil {
+		return fmt.Errorf("%w: invalid as_of_date %q: %w", ErrForwardLedgerOrder, asOfDate, err)
+	}
+	for i, row := range rows {
+		prev, err := time.Parse("2006-01-02", row.AsOfDate)
+		if err != nil {
+			return fmt.Errorf("%w: ledger row %d has invalid as_of_date %q: %w", ErrForwardLedgerOrder, i, row.AsOfDate, err)
+		}
+		if !next.After(prev) {
+			return fmt.Errorf("%w: as_of_date %s is not after ledger row %d as_of_date %s", ErrForwardLedgerOrder, asOfDate, i, row.AsOfDate)
+		}
+	}
+	return nil
 }
 
 func ShouldRebalance(priorRows []LiveAllocationSnapshot, lastBarDate string, forceRebalance bool) bool {
