@@ -584,8 +584,8 @@ cmd_receipts() {
   for workload in "${COURT_WORKLOADS[@]}"; do
     run_court_receipt "$WORK_DIR/base" "$dir" "$workload" "$WORK_DIR/base_$workload.json" || { status=1; continue; }
     run_court_receipt "$WORK_DIR/current" "$dir" "$workload" "$WORK_DIR/current_$workload.json" || { status=1; continue; }
-    if cmp -s "$WORK_DIR/base_$workload.json" "$WORK_DIR/current_$workload.json"; then
-      echo "receipts: IDENTICAL $workload"
+    if same_judgement "$WORK_DIR/base_$workload.json" "$WORK_DIR/current_$workload.json"; then
+      echo "receipts: IDENTICAL $workload (provenance.code_version and trial_log.record_sha256 not compared)"
     else
       echo "receipts: DIFFERENT $workload"
       diff "$WORK_DIR/base_$workload.json" "$WORK_DIR/current_$workload.json" | head -n 40 || true
@@ -593,6 +593,12 @@ cmd_receipts() {
     fi
   done
   return "$status"
+}
+
+RECEIPT_IDENTITY_FIELDS='^ *"(code_version|record_sha256)": '
+
+same_judgement() {
+  cmp -s <(grep -vE "$RECEIPT_IDENTITY_FIELDS" "$1") <(grep -vE "$RECEIPT_IDENTITY_FIELDS" "$2")
 }
 
 median_of() {
@@ -632,6 +638,7 @@ cmd_bench() {
     return 1
   fi
   cpus="$(getconf _NPROCESSORS_ONLN)"
+  echo "bench: same_as column ignores provenance.code_version and trial_log.record_sha256; determinism compares every byte"
   echo "bench: $runs interleaved runs after 1 warm-up per binary and workload; fresh trial log per run; wall time of the court process only; GOGC=${GOGC:-unset(100)}; realdata=$dir"
   for procs in "$cpus" 2; do
     export GOMAXPROCS="$procs"
@@ -655,7 +662,7 @@ cmd_bench() {
           if cmp -s "$WORK_DIR/run.json" "$WORK_DIR/warm_${i}_$workload.json"; then
             bump_counter "$WORK_DIR/own_${i}_$workload"
           fi
-          if cmp -s "$WORK_DIR/run.json" "$WORK_DIR/warm_0_$workload.json"; then
+          if same_judgement "$WORK_DIR/run.json" "$WORK_DIR/warm_0_$workload.json"; then
             bump_counter "$WORK_DIR/ref_${i}_$workload"
           fi
         done
