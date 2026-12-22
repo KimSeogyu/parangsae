@@ -191,6 +191,22 @@ func TestAnOrderStillOpenOverTheExDateIsSettledBeforeTheDistributionIsBooked(t *
 	}
 }
 
+func TestSharesBoughtOnTheExDateEarnNothingEvenWhenTheEarlierSaleSettlesAfterThem(t *testing.T) {
+	v := newVenue(t, 10_000_000)
+	v.holdBoughtOn21(100)
+	v.trade("exit", 22, 15, 25, ledger.SideSell, 100)
+	v.publish(etf, 10_000, 23, map[int]int64{23: 300})
+	v.now = kst(22, 18, 0, 0)
+	v.wantBooked()
+	v.trade("back", 23, 10, 0, ledger.SideBuy, 70)
+	v.now = kst(23, 18, 0, 0)
+	v.settleAll()
+	v.wantBooked()
+	if held := v.account().Positions[etf].WholeInt(); held != 70 {
+		t.Fatalf("holds %d shares, want 70", held)
+	}
+}
+
 func TestDistributionsMissedDuringAnOutageAreBookedInDateOrder(t *testing.T) {
 	v := newVenue(t, 10_000_000)
 	v.holdBoughtOn21(100)

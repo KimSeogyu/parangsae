@@ -121,6 +121,9 @@ func (s accountState) dueDistributions(symbol string, reading spanReading) ([]Di
 			waiting = true
 			continue
 		}
+		if qtyTicks == 0 {
+			continue
+		}
 		d, err := newDistribution(act, qtyTicks)
 		if err != nil {
 			return nil, false, fmt.Errorf("%w: %w", ErrMarketData, err)
