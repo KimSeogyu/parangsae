@@ -971,7 +971,7 @@ func TestReconcileSymbolTimelineThreeTiersAndDelist(t *testing.T) {
 			},
 		}
 
-		barsOK, recsOK, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: fcBars, dartActions: splits, dartActionsOK: true})
+		barsOK, recsOK, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: fcBars, dartActions: splits})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -989,22 +989,12 @@ func TestReconcileSymbolTimelineThreeTiersAndDelist(t *testing.T) {
 			t.Fatalf("expected 1 SPLIT StreamRecord, got %+v", recsOK)
 		}
 
-		barsNoDART, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: fcBars, dartActions: splits, dartActionsOK: false})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, b := range barsNoDART {
-			if b.VerifiedRaw {
-				t.Fatalf("expected VerifiedRaw=false when dartActionsOK=false: %+v", b)
-			}
-		}
-
 		distorted := []pit.MarketBar{
 			mkFChartBar(d1, 10_003),
 			mkFChartBar(d2, 10_000),
 			mkFChartBar(d3, 10_200),
 		}
-		barsOffGrid, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: distorted, dartActions: splits, dartActionsOK: true})
+		barsOffGrid, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: distorted, dartActions: splits})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -3041,25 +3031,25 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 		kisDualBars: []kis.DualDailyBar{
 			{Bar: mkBar(d1, 10_000), AdjClose: mkBar(d1, 10_000).RawClose},
 			{Bar: mkBar(d1, 12_000), AdjClose: mkBar(d1, 12_000).RawClose},
-		}, dartActionsOK: true,
+		},
 	}); err == nil {
 		t.Fatal("expected conflicting duplicate KIS bar date to fail")
 	}
 	if _, _, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2,
-		krxRawBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 12_000)}, dartActionsOK: true,
+		krxRawBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 12_000)},
 	}); err == nil {
 		t.Fatal("expected conflicting duplicate KRX raw bar date to fail")
 	}
 	if _, _, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2,
-		fchartBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 12_000)}, dartActionsOK: true,
+		fchartBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 12_000)},
 	}); err == nil {
 		t.Fatal("expected conflicting duplicate fchart bar date to fail")
 	}
 	dedupBars, _, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2,
-		krxRawBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 10_000), mkBar(d2, 10_500)}, dartActionsOK: true,
+		krxRawBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 10_000), mkBar(d2, 10_500)},
 	})
 	if err != nil || len(dedupBars) != 2 {
 		t.Fatalf("expected identical duplicate date to deduplicate cleanly to 2 bars, got len=%d err=%v", len(dedupBars), err)
@@ -3087,7 +3077,7 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 	}
 	fcBars, fcCorpRecs, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3,
-		fchartBars: []pit.MarketBar{mkBar(d1, 1_137), mkBar(d2, 1_143), mkBar(d3, 1_150)}, dartActions: fcActions, dartActionsOK: true,
+		fchartBars: []pit.MarketBar{mkBar(d1, 1_137), mkBar(d2, 1_143), mkBar(d3, 1_150)}, dartActions: fcActions,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -3118,7 +3108,6 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 			Den:           1,
 			CashPerShare:  px8k,
 		}},
-		dartActionsOK: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -3144,7 +3133,6 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 			Den:           1,
 			CashPerShare:  px10k,
 		}},
-		dartActionsOK: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -3164,7 +3152,6 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 			{Bar: mkBar(d1, 2_650_000), AdjClose: adj53k},
 			{Bar: mkBar(d2, 53_000), AdjClose: adj53k},
 		},
-		dartActionsOK: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -3339,8 +3326,7 @@ func TestAstraCollectSurvivorshipPostFilingBarsAliveNoFakeDelistAndBoundaryDelis
 			{Date: thu, Symbol: "086520", Market: instrument.MarketKRXKOSDAQ, RawOpen: px10k, RawHigh: px10k, RawLow: px10k, RawClose: px10k, Volume: vol, VerifiedRaw: true},
 			{Date: fri, Symbol: "086520", Market: instrument.MarketKRXKOSDAQ, RawOpen: px10k, RawHigh: px10k, RawLow: px10k, RawClose: px10k, Volume: vol, VerifiedRaw: true},
 		},
-		dartActionsOK: true,
-		delist:        DelistInfo{IsDelisted: true, DelistDate: fri},
+		delist: DelistInfo{IsDelisted: true, DelistDate: fri},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -4963,7 +4949,7 @@ func TestAstra2ReconcileHaltBeforeParSplitSynthesizesSplit(t *testing.T) {
 			AdjClose: p50k,
 		},
 	}
-	bars, recs, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, kisDualBars: dual, dartActionsOK: true})
+	bars, recs, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, kisDualBars: dual})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -4996,7 +4982,7 @@ func TestAstra2ReconcileSameDayDualSplitsFoldSequentially(t *testing.T) {
 		{StockCode: "005930", Kind: opendart.ActionSplit, EffectiveDate: d2, Num: 5, Den: 1, RceptNo: "20240401000001"},
 		{StockCode: "005930", Kind: opendart.ActionSplit, EffectiveDate: d2, Num: 2, Den: 1, RceptNo: "20240401000002"},
 	}
-	bars, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2, krxRawBars: rawBars, dartActions: actions, dartActionsOK: true})
+	bars, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2, krxRawBars: rawBars, dartActions: actions})
 	if err != nil {
 		t.Fatal(err)
 	}

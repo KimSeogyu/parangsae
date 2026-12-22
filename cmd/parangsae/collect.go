@@ -227,8 +227,7 @@ func (cs *collectState) appendSymbolRecords(ctx context.Context, sym string, acc
 	bars, corpRecs, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: sym, market: cs.resolvedMarket[sym], fromDate: cs.bgnDate, toDate: cs.endDate,
 		kisDualBars: cs.kisBarsBySym[sym], krxRawBars: cs.krxRawBarsBySym[sym],
-		fchartBars: cs.fchartBarsBySym[sym], dartActions: cs.dartActionsBySym[sym],
-		dartActionsOK: cs.dartActionsOK[sym], delist: delist,
+		fchartBars: cs.fchartBarsBySym[sym], dartActions: cs.dartActionsBySym[sym], delist: delist,
 	})
 	if err != nil {
 		cs.logger.Error("reconcile symbol timeline failed", "symbol", sym, "err", err)

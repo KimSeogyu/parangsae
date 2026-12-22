@@ -606,8 +606,7 @@ func TestCollectAndReconcileAcceptMarketKRXETF(t *testing.T) {
 			},
 			AdjClose: pxClose,
 		}},
-		dartActionsOK: true,
-		delist:        DelistInfo{},
+		delist: DelistInfo{},
 	})
 	if err != nil || len(bars) != 1 || bars[0].Market != instrument.MarketKRXETF || !bars[0].VerifiedRaw {
 		t.Fatalf("expected reconciled verified MarketKRXETF bar, got len=%d err=%v bars=%+v", len(bars), err, bars)

@@ -23,16 +23,15 @@ type DelistInfo struct {
 }
 
 type reconcileRequest struct {
-	symbol        string
-	market        instrument.Market
-	fromDate      timeline.Date
-	toDate        timeline.Date
-	kisDualBars   []kis.DualDailyBar
-	krxRawBars    []pit.MarketBar
-	fchartBars    []pit.MarketBar
-	dartActions   []opendart.CorpActionEvent
-	dartActionsOK bool
-	delist        DelistInfo
+	symbol      string
+	market      instrument.Market
+	fromDate    timeline.Date
+	toDate      timeline.Date
+	kisDualBars []kis.DualDailyBar
+	krxRawBars  []pit.MarketBar
+	fchartBars  []pit.MarketBar
+	dartActions []opendart.CorpActionEvent
+	delist      DelistInfo
 }
 
 type corpActionIndex struct {

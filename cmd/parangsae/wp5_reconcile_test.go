@@ -135,7 +135,7 @@ func TestWP5ReconcileResumeAfterHaltUsesKISFactorBasePrice(t *testing.T) {
 		wp5Dual(t, "006580", kospi, d3, 4_100, 4_635, 3_310, 3_425, 797_461, 3_425),
 		wp5Dual(t, "006580", kospi, d4, 3_355, 3_365, 3_080, 3_080, 139_044, 3_080),
 	}
-	bars, recs, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "006580", market: kospi, fromDate: d1, toDate: d4, kisDualBars: dual, dartActionsOK: true})
+	bars, recs, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "006580", market: kospi, fromDate: d1, toDate: d4, kisDualBars: dual})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,14 +167,14 @@ func TestWP5ReconcileFractionalSplitWithoutPostEffectivePriceFailsClosed(t *test
 		Num:           21_920_751,
 		Den:           25_871_704,
 	}}
-	_, recs, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "085370", market: kospi, fromDate: d1, toDate: timeline.MakeDate(2024, time.December, 30), kisDualBars: dual, dartActions: split, dartActionsOK: true})
+	_, recs, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "085370", market: kospi, fromDate: d1, toDate: timeline.MakeDate(2024, time.December, 30), kisDualBars: dual, dartActions: split})
 	if !errors.Is(err, ErrSurvivorshipGap) {
 		t.Fatalf("expected fractional SPLIT after the last bar without DELIST to fail closed, got err=%v recs=%+v", err, recs)
 	}
 
 	whole := []opendart.CorpActionEvent{split[0]}
 	whole[0].Num, whole[0].Den = 2, 1
-	if _, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "085370", market: kospi, fromDate: d1, toDate: timeline.MakeDate(2024, time.December, 30), kisDualBars: dual, dartActions: whole, dartActionsOK: true}); err != nil {
+	if _, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "085370", market: kospi, fromDate: d1, toDate: timeline.MakeDate(2024, time.December, 30), kisDualBars: dual, dartActions: whole}); err != nil {
 		t.Fatalf("whole-share split cannot leave a fraction and needs no cash-in-lieu price: %v", err)
 	}
 }
@@ -262,7 +262,7 @@ func TestWP5ReconcileETFFiledSplitDuringHaltIsNotDerivedAgain(t *testing.T) {
 		Num:           5,
 		Den:           1,
 	}}
-	_, recs, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "111111", market: instrument.MarketKRXETF, fromDate: dual[0].Bar.Date, toDate: dual[len(dual)-1].Bar.Date, kisDualBars: dual, dartActions: filed, dartActionsOK: true})
+	_, recs, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "111111", market: instrument.MarketKRXETF, fromDate: dual[0].Bar.Date, toDate: dual[len(dual)-1].Bar.Date, kisDualBars: dual, dartActions: filed})
 	if err != nil {
 		t.Fatal(err)
 	}
