@@ -74,19 +74,11 @@ func wsOfferColumnRanks(hdr string, priceLoc, qtyLoc []int) [2]int {
 	return ranks
 }
 
-func rankOfThree(target, other1, other2 int) int {
-	rank := 0
-	if target > other1 {
-		rank++
-	}
-	if target > other2 {
-		rank++
-	}
-	return rank
-}
-
 func extractMultiColOfferTable(txt string, wantPreferred bool) multiColOffer {
 	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(txt, "\r\n", "\n"), "\r", "\n"), "\n")
+	if out := extractVerticalOfferTable(lines, wantPreferred); out.hasPrice || out.hasQty {
+		return out
+	}
 	for i := 0; i+1 < len(lines); i++ {
 		hdr := strings.TrimSpace(lines[i])
 		if hdr == "" {

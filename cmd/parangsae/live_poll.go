@@ -180,9 +180,7 @@ func (r *liveRunner) resolveLiveSpot(pc *pollCycle, sym string) (fixed.Price, bo
 func (r *liveRunner) evaluateSingleDisclosure(pc *pollCycle, item opendart.ListItem) (evaluatedDisclosure, bool) {
 	zipPath, err := r.dart.FetchDocumentZipCached(pc.ctx, item.RceptNo, r.cacheDir)
 	if errors.Is(err, opendart.ErrDocumentNotFound) {
-		r.logger.Info("skipping opendart filing without xml document", "rcept_no", item.RceptNo, "report_nm", item.ReportNm)
-		r.state.seenRcept[item.RceptNo] = true
-		pc.stateDirty = true
+		r.logger.Info("deferring opendart filing without xml document yet", "rcept_no", item.RceptNo, "report_nm", item.ReportNm)
 		return evaluatedDisclosure{}, false
 	}
 	if err != nil {

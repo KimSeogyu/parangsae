@@ -169,7 +169,7 @@ func validateDualOHLCVRequest(req DualOHLCVRequest) error {
 	if err := validateKRXSymbol(req.Symbol); err != nil {
 		return err
 	}
-	if req.Market != instrument.MarketKRXKOSPI && req.Market != instrument.MarketKRXKOSDAQ {
+	if !instrument.IsKRXExchangeMarket(req.Market) {
 		return fmt.Errorf("kis: unsupported KRX market %v", req.Market)
 	}
 	if req.FromDate.IsZero() || req.ToDate.IsZero() || req.FromDate.After(req.ToDate) {
