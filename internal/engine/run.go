@@ -115,7 +115,7 @@ func newRunState(stream *timeline.Stream, strat Strategy, cfg RunConfig, numTime
 		missingBarLimit:   max(MaxMissingBarSessions, cfg.FillDelayBars+4),
 		directBarMark:     make(map[string]bool),
 		delistedSyms:      make(map[string]bool),
-		seenOrderIDs:      make(map[string]bool),
+		seenOrderIDs:      make(map[string]bool, minRecordGrowth),
 		entitlementSpecs:  make(map[string]entitlementMarkSpec),
 		parentSym:         make(map[string]string),
 		childrenByRoot:    make(map[string][]string),
@@ -163,16 +163,8 @@ func (rs *runState) stepErrorResult(err error) *RunResult {
 	return nil
 }
 
-const minRecordGrowth = 32
-
-func (rs *runState) projectedGrowth(recorded int) int {
-	taken := len(rs.res.EquityCurve) + 1
-	left := cap(rs.res.EquityCurve) - len(rs.res.EquityCurve)
-	return max(recorded*left/taken, minRecordGrowth)
-}
-
 func (rs *runState) rejectOrder(dt timeline.DecisionTime, date timeline.Date, req execution.OrderRequest, reason string) {
-	rs.res.RejectedOrders = append(rs.res.RejectedOrders, RejectedOrder{
+	rs.res.RejectedOrders = append(withRoom(rs, rs.res.RejectedOrders), RejectedOrder{
 		DecisionTime:  dt,
 		Date:          date,
 		ClientOrderID: req.ClientOrderID,

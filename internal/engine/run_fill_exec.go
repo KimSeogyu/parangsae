@@ -2,7 +2,6 @@ package engine
 
 import (
 	"errors"
-	"slices"
 
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
@@ -233,11 +232,8 @@ func (rs *runState) commitOrderFill(oc orderCommit) (pendingOrder, bool, error) 
 }
 
 func (rs *runState) recordFill(dt timeline.DecisionTime, ev ledger.FillEvent, verifiedRaw bool) {
-	if len(rs.res.Fills) == cap(rs.res.Fills) {
-		rs.res.Fills = slices.Grow(rs.res.Fills, rs.projectedGrowth(len(rs.res.Fills)))
-	}
-	rs.res.Fills = append(rs.res.Fills, ev)
-	rs.res.FillDecisionTimes = append(rs.res.FillDecisionTimes, dt)
+	rs.res.Fills = append(withRoom(rs, rs.res.Fills), ev)
+	rs.res.FillDecisionTimes = append(withRoom(rs, rs.res.FillDecisionTimes), dt)
 	rs.res.AllFillsVerifiedRaw = rs.res.AllFillsVerifiedRaw && verifiedRaw
 }
 

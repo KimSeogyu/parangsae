@@ -86,6 +86,13 @@ func (lr *streamLineReader) nextWindow() ([]streamItem, bool, error) {
 }
 
 func decodeStreamRecordLine(line []byte) (StreamRecord, error) {
+	if rec, ok := decodePlainBarLine(line); ok {
+		return rec, nil
+	}
+	return decodeStreamRecordJSON(line)
+}
+
+func decodeStreamRecordJSON(line []byte) (StreamRecord, error) {
 	dec := json.NewDecoder(bytes.NewReader(line))
 	dec.DisallowUnknownFields()
 	var rec StreamRecord

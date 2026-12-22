@@ -139,7 +139,7 @@ func (rs *runState) invokeStrategy(dt timeline.DecisionTime, ctxDate timeline.Da
 		return nil
 	}
 	canonical := sortOrdersCanonical(orders)
-	rs.res.Decisions = append(rs.res.Decisions, DecisionRecord{
+	rs.res.Decisions = append(withRoom(rs, rs.res.Decisions), DecisionRecord{
 		DecisionTime: dt,
 		Orders:       canonical,
 	})

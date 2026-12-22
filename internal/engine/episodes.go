@@ -158,7 +158,7 @@ func (rs *runState) closeFlatEpisodes(ctxDate timeline.Date) error {
 		if err != nil {
 			return err
 		}
-		rs.res.TradePnLs = append(rs.res.TradePnLs, TradePnL{
+		rs.res.TradePnLs = append(withRoom(rs, rs.res.TradePnLs), TradePnL{
 			EntryDate: ep.entryDate,
 			ExitDate:  ctxDate,
 			Symbol:    r,
@@ -199,7 +199,7 @@ func (rs *runState) finalizeOpenEpisodes() error {
 		if err != nil {
 			return err
 		}
-		rs.res.TradePnLs = append(rs.res.TradePnLs, TradePnL{
+		rs.res.TradePnLs = append(withRoom(rs, rs.res.TradePnLs), TradePnL{
 			EntryDate: ep.entryDate,
 			ExitDate:  rs.lastCtxDate,
 			Symbol:    r,

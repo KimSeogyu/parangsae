@@ -42,10 +42,6 @@ func (rs *runState) offerBar(bar pit.MarketBar) bool {
 	if offered {
 		return false
 	}
-	slots := rs.offeredBars[bar.Symbol]
-	if len(slots) == cap(slots) {
-		slots = slices.Grow(slots, rs.projectedGrowth(len(slots)))
-	}
-	rs.offeredBars[bar.Symbol] = slices.Insert(slots, i, slotOf(bar))
+	rs.offeredBars[bar.Symbol] = slices.Insert(withRoom(rs, rs.offeredBars[bar.Symbol]), i, slotOf(bar))
 	return true
 }
