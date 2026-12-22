@@ -29,7 +29,7 @@ The previous Rust workspace is preserved at the `rust-archive` git tag, and the 
 
 ## Required Verification Commands
 
-Both local checks and GitHub Actions (`.github/workflows/ci.yml`, `.github/workflows/verify-heavy.yml`) use `scripts/verify.sh` as the single source of truth. Pinned, SHA-256-verified tools (`golangci-lint`, `deadcode`, `tla2tools.jar`) auto-bootstrap into `${PARANGSAE_TOOLS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/parangsae-tools}` and are shared across clones and worktrees:
+Both local checks and GitHub Actions (`.github/workflows/ci.yml`, `.github/workflows/verify-heavy.yml`) use `scripts/verify.sh` as the single source of truth. Pinned, SHA-256-verified tools (`golangci-lint`, `deadcode`, `tla2tools.jar`) auto-bootstrap under lock-safe versioned paths in `${PARANGSAE_TOOLS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/parangsae-tools}` and are shared across clones and parallel worktrees:
 
 ```bash
 ./scripts/verify.sh            # runs go (hooks, gofmt, vet, filesize, lint, deadcode, build, -race test) + tla (ArchitecturePolicy, ManifestWrite, OrderLifecycle)
@@ -37,13 +37,13 @@ Both local checks and GitHub Actions (`.github/workflows/ci.yml`, `.github/workf
 ./scripts/verify.sh go         # Go checks only (incl. filesize, golangci-lint, deadcode)
 ./scripts/verify.sh filesize   # File byte-size checks only (<= 32KB prod .go, <= 500KB other)
 ./scripts/verify.sh lint       # golangci-lint config verify, golangci-lint run, deadcode
-./scripts/verify.sh pre-commit # Staged file checks run by .githooks/pre-commit
+./scripts/verify.sh pre-commit # Staged file checks (size, zero_comments, fmt, package lint) run by .githooks/pre-commit
 ./scripts/verify.sh tla        # TLC checks only (auto-fetches verified tla2tools.jar v1.7.4 if missing)
 ./scripts/verify.sh heavy-fuzz # Go fuzzing on internal/fixed (FUZZTIME=60s default)
 ./scripts/verify.sh heavy-tlc  # OrderLifecycleTwoIntentSafety + SignalAggregation
 ```
 
-Tracked Git hooks live in `.githooks/` (`pre-commit`, `pre-push`) and are activated automatically with relative `core.hooksPath=.githooks` by `./scripts/verify.sh setup`, `./scripts/verify.sh go`, and the Antigravity `SessionStart` hook in `.agents/hooks.json`, so new `git worktree add` checkouts inherit active hooks automatically.
+Tracked Git hooks live in `.githooks/` (`pre-commit`, `pre-push`) and are activated automatically with relative `core.hooksPath=.githooks` by `./scripts/verify.sh setup`, `./scripts/verify.sh go`, and the Antigravity `SessionStart` hook in `.agents/hooks.json`, so new `git worktree add` checkouts inherit active hooks automatically. `scripts/check_go_comments.py` enforces `zero_comments` instantly in both `pre-commit` and Antigravity `PostToolUse` (which also runs `golangci-lint fmt` for `gofmt -s` + `goimports` on both production and `*_test.go` files).
 
 ## Engineering & Delivery Discipline
 

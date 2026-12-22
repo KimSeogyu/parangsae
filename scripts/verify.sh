@@ -15,6 +15,7 @@ TLC_JAR="$TOOLS_DIR/tla/tla2tools-${TLC_VERSION}.jar"
 
 MAX_GO_BYTES=32768
 MAX_FILE_BYTES=512000
+LOCK_TIMEOUT_SEC=180
 
 detect_platform() {
   local os arch
@@ -60,22 +61,73 @@ verify_sha256() {
   fi
 }
 
-tools_bin_dir() {
+dir_mtime_epoch() {
+  local d="$1"
+  if stat -f %m "$d" >/dev/null 2>&1; then
+    stat -f %m "$d"
+  else
+    stat -c %Y "$d"
+  fi
+}
+
+acquire_lock() {
+  local lock_dir="$1"
+  local deadline now mtime
+  mkdir -p "$(dirname "$lock_dir")"
+  deadline=$(( $(date +%s) + LOCK_TIMEOUT_SEC ))
+  while ! mkdir "$lock_dir" 2>/dev/null; do
+    now=$(date +%s)
+    if [[ -d "$lock_dir" ]]; then
+      mtime="$(dir_mtime_epoch "$lock_dir" 2>/dev/null || echo "$now")"
+      if [[ $(( now - mtime )) -gt "$LOCK_TIMEOUT_SEC" ]]; then
+        rm -rf "$lock_dir"
+        continue
+      fi
+    fi
+    if [[ "$now" -ge "$deadline" ]]; then
+      echo "ERROR: timed out waiting for tool cache lock $lock_dir" >&2
+      return 1
+    fi
+    sleep 0.1
+  done
+}
+
+release_lock() {
+  rm -rf "$1"
+}
+
+golangci_bin_path() {
   local platform
   platform="$(detect_platform)"
-  echo "${TOOLS_DIR}/bin/${platform}"
+  echo "${TOOLS_DIR}/golangci-lint/${GOLANGCI_VERSION}/${platform}/golangci-lint"
+}
+
+deadcode_bin_path() {
+  local platform active_go
+  platform="$(detect_platform)"
+  active_go="$(go env GOVERSION)"
+  echo "${TOOLS_DIR}/deadcode/${DEADCODE_VERSION}/${active_go}/${platform}/deadcode"
 }
 
 ensure_golangci_lint() {
-  local platform bin_dir bin ver expected tmp archive extracted
+  local platform bin bin_dir lock_dir ver expected tmp archive extracted
   platform="$(detect_platform)"
-  bin_dir="${TOOLS_DIR}/bin/${platform}"
-  bin="${bin_dir}/golangci-lint"
-  ver="${GOLANGCI_VERSION#v}"
-  if [[ -x "$bin" ]] && "$bin" --version 2>/dev/null | grep -q "version ${ver} "; then
+  bin="${TOOLS_DIR}/golangci-lint/${GOLANGCI_VERSION}/${platform}/golangci-lint"
+  if [[ -x "$bin" ]]; then
     return 0
   fi
-  expected="$(golangci_sha256 "$platform")"
+  bin_dir="$(dirname "$bin")"
+  lock_dir="${bin_dir}.lock"
+  acquire_lock "$lock_dir"
+  if [[ -x "$bin" ]]; then
+    release_lock "$lock_dir"
+    return 0
+  fi
+  ver="${GOLANGCI_VERSION#v}"
+  if ! expected="$(golangci_sha256 "$platform")"; then
+    release_lock "$lock_dir"
+    return 1
+  fi
   mkdir -p "$bin_dir"
   tmp="$(mktemp -d "${bin_dir}/.golangci.XXXXXX")"
   archive="${tmp}/golangci-lint.tar.gz"
@@ -84,44 +136,49 @@ ensure_golangci_lint() {
     || ! verify_sha256 "$expected" "$archive" >/dev/null \
     || ! tar -xzf "$archive" -C "$tmp" --strip-components=1 "golangci-lint-${ver}-${platform}/golangci-lint"; then
     rm -rf "$tmp"
+    release_lock "$lock_dir"
     return 1
   fi
   extracted="${tmp}/golangci-lint"
   chmod 0755 "$extracted"
   mv -f "$extracted" "$bin"
   rm -rf "$tmp"
+  release_lock "$lock_dir"
 }
 
 ensure_deadcode() {
-  local platform bin_dir bin active_go built_first built_mod tmp
-  platform="$(detect_platform)"
-  bin_dir="${TOOLS_DIR}/bin/${platform}"
-  bin="${bin_dir}/deadcode"
-  active_go="$(go env GOVERSION)"
+  local bin bin_dir lock_dir tmp
+  bin="$(deadcode_bin_path)"
   if [[ -x "$bin" ]]; then
-    built_first="$(go version -m "$bin" 2>/dev/null | head -n 1 || true)"
-    built_mod="$(go version -m "$bin" 2>/dev/null | awk '$1 == "mod" && $2 == "golang.org/x/tools" { print $3 }' || true)"
-    if [[ "$built_mod" == "$DEADCODE_VERSION" ]] && [[ "$built_first" == *": ${active_go}"* ]]; then
-      return 0
-    fi
+    return 0
+  fi
+  bin_dir="$(dirname "$bin")"
+  lock_dir="${bin_dir}.lock"
+  acquire_lock "$lock_dir"
+  if [[ -x "$bin" ]]; then
+    release_lock "$lock_dir"
+    return 0
   fi
   mkdir -p "$bin_dir"
   tmp="$(mktemp -d "${bin_dir}/.deadcode.XXXXXX")"
   if ! GOBIN="$tmp" go install "golang.org/x/tools/cmd/deadcode@${DEADCODE_VERSION}"; then
     rm -rf "$tmp"
+    release_lock "$lock_dir"
     return 1
   fi
   chmod 0755 "${tmp}/deadcode"
   mv -f "${tmp}/deadcode" "$bin"
   rm -rf "$tmp"
+  release_lock "$lock_dir"
 }
 
 ensure_tools() {
-  local bin_dir
-  bin_dir="$(tools_bin_dir)"
+  local gl_bin dc_bin
   ensure_golangci_lint
   ensure_deadcode
-  export PATH="${bin_dir}:${PATH}"
+  gl_bin="$(golangci_bin_path)"
+  dc_bin="$(deadcode_bin_path)"
+  export PATH="$(dirname "$gl_bin"):$(dirname "$dc_bin"):${PATH}"
 }
 
 ensure_git_hooks() {
@@ -142,10 +199,18 @@ ensure_git_hooks() {
 }
 
 cmd_fetch_tlc() {
-  local dir tmp jar
+  local dir lock_dir tmp jar
   dir="$(dirname "$TLC_JAR")"
   if [[ -f "$TLC_JAR" ]]; then
     if verify_sha256 "$TLC_SHA256" "$TLC_JAR" >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+  lock_dir="${dir}/tla2tools-${TLC_VERSION}.lock"
+  acquire_lock "$lock_dir"
+  if [[ -f "$TLC_JAR" ]]; then
+    if verify_sha256 "$TLC_SHA256" "$TLC_JAR" >/dev/null 2>&1; then
+      release_lock "$lock_dir"
       return 0
     fi
     rm -f "$TLC_JAR"
@@ -155,10 +220,12 @@ cmd_fetch_tlc() {
   jar="${tmp}/tla2tools.jar"
   if ! curl -fsSL -o "$jar" -L "$TLC_URL" || ! verify_sha256 "$TLC_SHA256" "$jar" >/dev/null; then
     rm -rf "$tmp"
+    release_lock "$lock_dir"
     return 1
   fi
   mv -f "$jar" "$TLC_JAR"
   rm -rf "$tmp"
+  release_lock "$lock_dir"
 }
 
 cmd_setup() {
@@ -168,7 +235,12 @@ cmd_setup() {
 
 cmd_ensure_tools() {
   ensure_tools
-  tools_bin_dir
+  dirname "$(golangci_bin_path)"
+}
+
+cmd_ensure_golangci_lint() {
+  ensure_golangci_lint
+  golangci_bin_path
 }
 
 cmd_fmt() {
@@ -260,21 +332,20 @@ cmd_pre_commit() {
 
   local go_count=0
   go_count="${#go_files[@]}"
-  if [[ "$go_count" -gt 0 ]]; then
-    if git diff --cached -U0 -- '*.go' | grep -qE '^\+.*//\s*nolint'; then
-      echo "ERROR: Adding //nolint suppressions is forbidden. Fix the root cause instead." >&2
-      return 1
-    fi
-  fi
-
   if [[ "$verify_cfg" -eq 0 && "$go_count" -eq 0 ]]; then
     return 0
   fi
 
-  ensure_tools
+  if [[ "$go_count" -gt 0 ]]; then
+    python3 "$ROOT/scripts/check_go_comments.py" "${go_files[@]+"${go_files[@]}"}"
+  fi
+
+  ensure_golangci_lint
+  local gl_bin
+  gl_bin="$(golangci_bin_path)"
 
   if [[ "$verify_cfg" -eq 1 ]]; then
-    golangci-lint config verify
+    "$gl_bin" config verify
   fi
 
   if [[ "$go_count" -eq 0 ]]; then
@@ -285,7 +356,8 @@ cmd_pre_commit() {
   for f in "${go_files[@]+"${go_files[@]}"}"; do
     [[ -f "$f" ]] || continue
     if git diff --quiet -- "$f"; then
-      golangci-lint fmt "$f"
+      "$gl_bin" fmt "$f"
+      check_file_size "$f" || fail=1
       git add "$f"
     else
       unformatted="$(gofmt -l "$f")"
@@ -296,6 +368,10 @@ cmd_pre_commit() {
     fi
   done
 
+  if [[ "$fail" -ne 0 ]]; then
+    return 1
+  fi
+
   while IFS= read -r f; do
     [[ -n "$f" ]] && pkgs+=("$f")
   done < <(
@@ -305,7 +381,7 @@ cmd_pre_commit() {
   )
 
   if [[ "${#pkgs[@]}" -gt 0 ]]; then
-    golangci-lint run \
+    "$gl_bin" run \
       --output.text.path=stdout \
       --output.text.colors=false \
       --output.text.print-issued-lines=false \
@@ -381,7 +457,7 @@ cmd_heavy_tlc() {
 }
 
 usage() {
-  echo "Usage: $0 [all|go|fmt|filesize|lint|pre-commit|setup|ensure-tools|tla|fetch-tlc|heavy-fuzz|heavy-tlc]" >&2
+  echo "Usage: $0 [all|go|fmt|filesize|lint|pre-commit|setup|ensure-tools|ensure-golangci-lint|tla|fetch-tlc|heavy-fuzz|heavy-tlc]" >&2
   exit 2
 }
 
@@ -410,6 +486,9 @@ case "${1:-all}" in
     ;;
   ensure-tools)
     cmd_ensure_tools
+    ;;
+  ensure-golangci-lint)
+    cmd_ensure_golangci_lint
     ;;
   tla)
     cmd_tla
