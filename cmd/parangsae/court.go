@@ -51,21 +51,21 @@ func sizeFiveSlotEntry(remCashTicks int64, rawClose fixed.Price) (fixed.Qty, int
 }
 
 type courtFlags struct {
-	strategyName  string
-	marketName    string
-	maxPartBps    int64
-	hypothesisID  string
-	preregPath    string
-	streamPath    string
-	holdoutPath   string
-	unlockHoldout bool
-	trialLogPath  string
-	trialLogSet   bool
-	receiptOut    string
-	devReportOut  string
-	familyTrials  int
-	initialKRW    int64
-	idleRateBps   int64
+	strategyName   string
+	marketName     string
+	maxPartBps     int64
+	hypothesisID   string
+	preregPath     string
+	streamPath     string
+	holdoutPath    string
+	unlockHoldout  bool
+	scratchLogPath string
+	scratchLogSet  bool
+	receiptOut     string
+	devReportOut   string
+	familyTrials   int
+	initialKRW     int64
+	idleRateBps    int64
 }
 
 func parseCourtFlags(args []string) (courtFlags, error) {
@@ -75,11 +75,11 @@ func parseCourtFlags(args []string) (courtFlags, error) {
 	fs.StringVar(&cf.marketName, "market", "KRX_KOSPI", "default cost market: KRX_KOSPI | KRX_KOSDAQ | KRX_ETF | US")
 	fs.Int64Var(&cf.maxPartBps, "max-participation-bps", 1000, "per-bar volume participation cap in bps [0..10000]; recorded in the receipt config")
 	fs.StringVar(&cf.hypothesisID, "hypothesis", "", "unique hypothesis id")
-	fs.StringVar(&cf.preregPath, "prereg", "", "path to frozen preregistration markdown")
+	fs.StringVar(&cf.preregPath, "prereg", "", "path to frozen preregistration markdown; must live in <repo root>/research/prereg, whose trials.jsonl counts the run, unless --scratch-trial-log is set (exit 2)")
 	fs.StringVar(&cf.streamPath, "stream", "", "path to dev bitemporal fact stream JSONL")
 	fs.StringVar(&cf.holdoutPath, "holdout-stream", "", "optional sealed holdout stream JSONL")
 	fs.BoolVar(&cf.unlockHoldout, "unlock-holdout", false, "single-shot holdout unlock")
-	fs.StringVar(&cf.trialLogPath, "trial-log", "", "hash-chained trial log; must resolve to the canonical trials.jsonl beside --prereg, any other path exits 2 (M and the holdout seal are counted per canonical log)")
+	fs.StringVar(&cf.scratchLogPath, "scratch-trial-log", "", "record the run in this scratch log instead of the canonical <repo root>/research/prereg/trials.jsonl, for reproduction and benchmarks: --prereg may live anywhere, a pass is UNCOUNTED_PASS (exit 4), the receipt says canonical=false and never supports live; exits 2 with --unlock-holdout, or when the path is blank, padded with whitespace, inside a research/prereg directory or a hard link")
 	fs.StringVar(&cf.receiptOut, "receipt-out", "", "optional path to save verdict JSON receipt")
 	fs.StringVar(&cf.devReportOut, "dev-report-out", "", "optional path to save the dev run's daily equity, realized volatility and drawdown, and DSR at --family-trials; requires --family-trials")
 	fs.IntVar(&cf.familyTrials, "family-trials", 0, "preregistered trial count of the whole strategy family (>= 1), used only for the --dev-report-out DSR; the verdict keeps the trial log's M")
@@ -89,8 +89,8 @@ func parseCourtFlags(args []string) (courtFlags, error) {
 		return courtFlags{}, err
 	}
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "trial-log" {
-			cf.trialLogSet = true
+		if f.Name == "scratch-trial-log" {
+			cf.scratchLogSet = true
 		}
 	})
 	return cf, nil
@@ -101,8 +101,8 @@ func validateCourtFlags(cf courtFlags, logger *slog.Logger) bool {
 		logger.Error("required flags: --hypothesis, --prereg, --stream")
 		return false
 	}
-	if cf.trialLogSet && strings.TrimSpace(cf.trialLogPath) == "" {
-		logger.Error("--trial-log must be non-empty")
+	if cf.scratchLogSet && cf.unlockHoldout {
+		logger.Error("--unlock-holdout needs the canonical trial log and cannot run with --scratch-trial-log")
 		return false
 	}
 	if cf.unlockHoldout && strings.TrimSpace(cf.holdoutPath) == "" {
@@ -120,7 +120,7 @@ func validateCourtFlags(cf courtFlags, logger *slog.Logger) bool {
 	return true
 }
 
-func buildCourtRequest(cf courtFlags, canonicalLog string, logger *slog.Logger) (court.TrialRequest, int) {
+func buildCourtRequest(cf courtFlags, trialLog court.TrialLog, logger *slog.Logger) (court.TrialRequest, int) {
 	factory, err := resolveStrategyFactory(cf.strategyName)
 	if err != nil {
 		logger.Error("unknown strategy", "strategy", cf.strategyName, "err", err)
@@ -151,16 +151,15 @@ func buildCourtRequest(cf courtFlags, canonicalLog string, logger *slog.Logger) 
 		return court.TrialRequest{}, 2
 	}
 	return court.TrialRequest{
-		HypothesisID:      cf.hypothesisID,
-		PreregSHA256:      preregHash,
-		DataSHA256:        streams.devSHA,
-		HoldoutSHA256:     streams.holdoutSHA,
-		TrialLogPath:      canonicalLog,
-		TrialLogCanonical: true,
-		Stream:            streams.dev,
-		StrategyFactory:   factory,
-		UnlockHoldout:     cf.unlockHoldout,
-		HoldoutStream:     streams.holdout,
+		HypothesisID:    cf.hypothesisID,
+		PreregSHA256:    preregHash,
+		DataSHA256:      streams.devSHA,
+		HoldoutSHA256:   streams.holdoutSHA,
+		TrialLog:        trialLog,
+		Stream:          streams.dev,
+		StrategyFactory: factory,
+		UnlockHoldout:   cf.unlockHoldout,
+		HoldoutStream:   streams.holdout,
 		Config: engine.RunConfig{
 			Mode:                execution.ModeBacktest,
 			InitialCash:         initCash,
@@ -182,11 +181,11 @@ func runCourt(args []string) int {
 	if !validateCourtFlags(cf, logger) {
 		return 2
 	}
-	canonicalLog, ok := resolveCourtTrialLog(cf, logger)
+	trialLog, ok := resolveCourtTrialLog(cf, logger)
 	if !ok {
 		return 2
 	}
-	req, code := buildCourtRequest(cf, canonicalLog, logger)
+	req, code := buildCourtRequest(cf, trialLog, logger)
 	if code != 0 {
 		return code
 	}
@@ -209,6 +208,8 @@ func courtExitCode(s court.Status) int {
 		return 0
 	case court.StatusDevPass:
 		return 3
+	case court.StatusUncountedPass:
+		return 4
 	default:
 		return 1
 	}

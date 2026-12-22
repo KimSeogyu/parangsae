@@ -12,21 +12,20 @@ import (
 )
 
 type judgeContext struct {
-	trialLogPath      string
-	trialLogCanonical bool
-	prov              Provenance
-	hyp               string
-	prereg            string
-	trialDate         string
-	strategyName      string
-	devStream         *timeline.Stream
-	devCfg            engine.RunConfig
-	pre               holdoutPrecheck
-	holdoutSHA        string
-	streamDigest      string
-	holdoutStartISO   string
-	holdFirstDate     string
-	holdLastDate      string
+	trialLog        TrialLog
+	prov            Provenance
+	hyp             string
+	prereg          string
+	trialDate       string
+	strategyName    string
+	devStream       *timeline.Stream
+	devCfg          engine.RunConfig
+	pre             holdoutPrecheck
+	holdoutSHA      string
+	streamDigest    string
+	holdoutStartISO string
+	holdFirstDate   string
+	holdLastDate    string
 }
 
 type p4Result struct {
@@ -67,11 +66,10 @@ func validateJudgeRequest(req TrialRequest) (engine.Strategy, error) {
 }
 
 func validateTrialLogFields(req TrialRequest) error {
-	trialLogPath := strings.TrimSpace(req.TrialLogPath)
-	if req.UnlockHoldout && trialLogPath == "" {
+	if req.UnlockHoldout && req.TrialLog.path == "" {
 		return ErrMissingTrialLog
 	}
-	if trialLogPath == "" {
+	if req.TrialLog.path == "" {
 		return nil
 	}
 	if strings.TrimSpace(req.HypothesisID) == "" {
@@ -90,17 +88,16 @@ func prepareJudgeContext(req *TrialRequest, baseStrat engine.Strategy) judgeCont
 	}
 	devStream := engine.FilterDevStream(req.Stream, req.Config.HoldoutStart)
 	ctx := judgeContext{
-		trialLogPath:      strings.TrimSpace(req.TrialLogPath),
-		trialLogCanonical: req.TrialLogCanonical,
-		prov:              newProvenance(*req, devStream, baseStrat),
-		hyp:               strings.TrimSpace(req.HypothesisID),
-		prereg:            strings.TrimSpace(req.PreregSHA256),
-		trialDate:         trialDate,
-		strategyName:      baseStrat.Name(),
-		devStream:         devStream,
-		devCfg:            req.Config,
-		holdoutSHA:        strings.TrimSpace(req.HoldoutSHA256),
-		holdoutStartISO:   req.Config.HoldoutStart.ISO(),
+		trialLog:        req.TrialLog,
+		prov:            newProvenance(*req, devStream, baseStrat),
+		hyp:             strings.TrimSpace(req.HypothesisID),
+		prereg:          strings.TrimSpace(req.PreregSHA256),
+		trialDate:       trialDate,
+		strategyName:    baseStrat.Name(),
+		devStream:       devStream,
+		devCfg:          req.Config,
+		holdoutSHA:      strings.TrimSpace(req.HoldoutSHA256),
+		holdoutStartISO: req.Config.HoldoutStart.ISO(),
 	}
 	ctx.devCfg.SealHoldout()
 	ctx.devCfg.StopAfterDecision = timeline.DecisionTime{}
@@ -120,10 +117,10 @@ func prepareJudgeContext(req *TrialRequest, baseStrat engine.Strategy) judgeCont
 }
 
 func resolveInitialTrials(req TrialRequest, ctx judgeContext) (int, *TrialLogAnchor, error) {
-	if ctx.trialLogPath == "" {
+	if ctx.trialLog.path == "" {
 		return req.CumulativeTrialsM, nil, nil
 	}
-	existingTrials, err := forward.ReadTrials(ctx.trialLogPath)
+	existingTrials, err := forward.ReadTrials(ctx.trialLog.path)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -203,7 +200,7 @@ func judgeSealedDevP4(req TrialRequest, effectiveM int, devAppendix eval.Appendi
 func evaluateP4(req TrialRequest, ctx judgeContext, baseRes *engine.RunResult, devProps [3]Proposition) (p4Result, error) {
 	effectiveM := req.CumulativeTrialsM
 	devAppendix := buildAppendix(*baseRes, ctx.devCfg.IdleCashRateBps, effectiveM)
-	if !req.UnlockHoldout || ctx.trialLogPath == "" {
+	if !req.UnlockHoldout || ctx.trialLog.path == "" {
 		return judgeSealedDevP4(req, effectiveM, devAppendix, ctx.pre), nil
 	}
 	preProp, preOK := checkDevP4Preconditions(req, effectiveM, devAppendix, ctx.pre)
@@ -229,13 +226,15 @@ func evaluateP4(req TrialRequest, ctx judgeContext, baseRes *engine.RunResult, d
 	}, nil
 }
 
-func verdictStatus(props [4]Proposition, sealedDevPass bool) Status {
+func verdictStatus(props [4]Proposition, sealedDevPass, counted bool) Status {
 	devOK := props[0].Passed && props[1].Passed && props[2].Passed
 	switch {
 	case devOK && props[3].Passed:
 		return StatusProvenValid
-	case devOK && sealedDevPass:
+	case devOK && sealedDevPass && counted:
 		return StatusDevPass
+	case devOK && sealedDevPass:
+		return StatusUncountedPass
 	default:
 		return StatusRefuted
 	}
@@ -253,12 +252,16 @@ func finishVerdict(v *Verdict, devProps [3]Proposition, em edgeMetrics, p4r p4Re
 	v.FinalEquityTicks = em.finalEq
 	v.Appendix = p4r.appendix
 	v.Holdout = p4r.holdMetrics
-	v.Status = verdictStatus(v.Propositions, p4r.sealedDevPass)
+	counted := v.Provenance.TrialLog != nil && v.Provenance.TrialLog.Canonical
+	v.Status = verdictStatus(v.Propositions, p4r.sealedDevPass, counted)
 }
 
 func Judge(req TrialRequest) (Verdict, error) {
 	baseStrat, err := validateJudgeRequest(req)
 	if err != nil {
+		return Verdict{}, err
+	}
+	if err := verifyRequestedTrialLog(req); err != nil {
 		return Verdict{}, err
 	}
 	ctx := prepareJudgeContext(&req, baseStrat)
@@ -277,7 +280,7 @@ func Judge(req TrialRequest) (Verdict, error) {
 	v.Provenance.TrialLog = anchor
 	baseRes, err := engine.Run(ctx.devStream, baseStrat, ctx.devCfg)
 	if err != nil {
-		if ctx.trialLogPath != "" && req.UnlockHoldout {
+		if ctx.trialLog.path != "" && req.UnlockHoldout {
 			if m, runAnchor, recErr := recordDevRefuted(req, ctx); recErr == nil {
 				v.CumulativeTrialsM = m
 				v.Provenance.TrialLog = runAnchor

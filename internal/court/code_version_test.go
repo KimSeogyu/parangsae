@@ -176,7 +176,7 @@ func TestCourtCodeVersionCoversEverySourceTheVerdictDependsOn(t *testing.T) {
 }
 
 func TestReceiptsOfTheHandWrittenCodeVersionAreRejected(t *testing.T) {
-	raw, _ := wp6ProvenReceipt(t, t.TempDir())
+	raw, _ := wp6ProvenReceipt(t)
 	old := wp6MutateReceipt(t, raw, func(prov map[string]any) { prov["code_version"] = "parangsae-court/2026-12-22" })
 	if _, err := execution.VerifyProvenReceiptBytes(old, "multi_trade_event"); !errors.Is(err, execution.ErrInvalidReceipt) || !strings.Contains(err.Error(), "code_version") {
 		t.Fatalf("a receipt judged before the version was bound to the source must be rejected, got %v", err)

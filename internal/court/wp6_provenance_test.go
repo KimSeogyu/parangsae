@@ -74,13 +74,13 @@ func wp6TrialLines(t *testing.T, path string) []map[string]any {
 func TestWP6ReceiptRecordsDataStreamConfigCodeVersionAndTrialAnchor(t *testing.T) {
 	cfg := defaultCourtTestConfig()
 	cfg.MaxParticipationBps = fixed.NewBps(1000)
-	logPath := filepath.Join(t.TempDir(), "trials.jsonl")
+	trialLog := scratchTestLog(t, filepath.Join(t.TempDir(), "trials.jsonl"))
 	dataSHA := strings.Repeat("d", 64)
 	v, err := Judge(TrialRequest{
 		HypothesisID:    "H_WP6_PROV",
 		PreregSHA256:    strings.Repeat("e", 64),
 		DataSHA256:      dataSHA,
-		TrialLogPath:    logPath,
+		TrialLog:        trialLog,
 		Date:            "2026-12-22",
 		Stream:          buildSyntheticEdgeStream(2024),
 		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
@@ -125,12 +125,12 @@ func TestWP6ReceiptRecordsDataStreamConfigCodeVersionAndTrialAnchor(t *testing.T
 		t.Fatalf("trial_log anchor must not embed a filesystem path (receipts stay location-independent): %v", anchor)
 	}
 	if anchor["canonical"] != false {
-		t.Fatalf("a library run that did not assert a canonical log must anchor canonical=false, got %v", anchor["canonical"])
+		t.Fatalf("a run on a log outside a repository must anchor canonical=false, got %v", anchor["canonical"])
 	}
 	if anchor["seq"] != float64(v.CumulativeTrialsM) || v.CumulativeTrialsM != 1 {
 		t.Fatalf("trial_log.seq=%v, M=%d; want both 1", anchor["seq"], v.CumulativeTrialsM)
 	}
-	raw, err := os.ReadFile(logPath)
+	raw, err := os.ReadFile(trialLog.path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestWP6ReceiptRecordsDataStreamConfigCodeVersionAndTrialAnchor(t *testing.T
 	if anchor["record_sha256"] != hex.EncodeToString(sum[:]) {
 		t.Fatalf("trial_log.record_sha256=%v, want sha256 of the stored trial row", anchor["record_sha256"])
 	}
-	rows := wp6TrialLines(t, logPath)
+	rows := wp6TrialLines(t, trialLog.path)
 	if rows[0]["stream_sha256"] != prov["stream_sha256"] || rows[0]["code_version"] != prov["code_version"] {
 		t.Fatalf("trial row must carry the same stream_sha256/code_version as the receipt: row=%v prov=%v", rows[0], prov)
 	}
@@ -154,7 +154,7 @@ func TestWP6ReceiptRecordsDataStreamConfigCodeVersionAndTrialAnchor(t *testing.T
 }
 
 func TestWP6ReceiptAndTrialRowChangeWhenOnlyIdleRateFlagChanges(t *testing.T) {
-	logPath := filepath.Join(t.TempDir(), "trials.jsonl")
+	trialLog := scratchTestLog(t, filepath.Join(t.TempDir(), "trials.jsonl"))
 	var receipts []map[string]any
 	for _, bps := range []int64{300, 500} {
 		cfg := defaultCourtTestConfig()
@@ -163,7 +163,7 @@ func TestWP6ReceiptAndTrialRowChangeWhenOnlyIdleRateFlagChanges(t *testing.T) {
 			HypothesisID:    "H_WP6_RATE",
 			PreregSHA256:    strings.Repeat("f", 64),
 			DataSHA256:      strings.Repeat("d", 64),
-			TrialLogPath:    logPath,
+			TrialLog:        trialLog,
 			Stream:          buildSyntheticEdgeStream(2024),
 			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 			Config:          cfg,
@@ -179,7 +179,7 @@ func TestWP6ReceiptAndTrialRowChangeWhenOnlyIdleRateFlagChanges(t *testing.T) {
 	if rateOf(receipts[0]) != float64(300) || rateOf(receipts[1]) != float64(500) {
 		t.Fatalf("receipts must record the idle rate actually used: %v vs %v", rateOf(receipts[0]), rateOf(receipts[1]))
 	}
-	rows := wp6TrialLines(t, logPath)
+	rows := wp6TrialLines(t, trialLog.path)
 	if len(rows) != 2 {
 		t.Fatalf("expected 2 trial rows, got %d", len(rows))
 	}
@@ -249,7 +249,7 @@ func TestWP6ReceiptBytesIndependentOfTrialLogLocation(t *testing.T) {
 			HypothesisID:    "H_WP6_LOCATION",
 			PreregSHA256:    strings.Repeat("e", 64),
 			DataSHA256:      strings.Repeat("d", 64),
-			TrialLogPath:    filepath.Join(dir, "trials.jsonl"),
+			TrialLog:        scratchTestLog(t, filepath.Join(dir, "trials.jsonl")),
 			Date:            "2026-12-22",
 			Stream:          buildSyntheticEdgeStream(2024),
 			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },

@@ -355,9 +355,9 @@ func TestWP4StreamDecodeAndReceiptIndependentOfGOMAXPROCS(t *testing.T) {
 			"--hypothesis=H_WP4_DETERMINISM",
 			"--prereg=" + preregPath,
 			"--stream=" + streamPath,
-			"--trial-log=" + filepath.Join(runDir, "trials.jsonl"),
+			"--scratch-trial-log=" + filepath.Join(runDir, "trials.jsonl"),
 			"--receipt-out=" + receiptPath,
-		}); rc != 0 && rc != 1 && rc != 3 {
+		}); rc != 1 && rc != exitUncountedPass {
 			t.Fatalf("court exit %d", rc)
 		}
 		receipt, err := os.ReadFile(receiptPath)

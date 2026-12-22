@@ -27,12 +27,13 @@ func liveReceiptGateResult(t *testing.T, extra ...string) (bool, string) {
 	return ok, buf.String()
 }
 
-func liveCopyTrialLog(t *testing.T, src, dst string, keepLines int) string {
+func liveCopyTrialLogToAnotherRepo(t *testing.T, src string, keepLines int) string {
 	t.Helper()
 	lines := strings.SplitAfter(string(wp6FileBytes(t, src)), "\n")
 	if keepLines < len(lines) {
 		lines = lines[:keepLines]
 	}
+	dst := filepath.Join(courtTestRepo(t, "parangsae"), "research", "prereg", "trials.jsonl")
 	if err := os.WriteFile(dst, []byte(strings.Join(lines, "")), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +50,7 @@ func TestLiveProvenReceiptIsVerifiedAgainstItsAnchoredTrialLogRow(t *testing.T) 
 		t.Fatalf("expected PROVEN_VALID unlock, got exit %d", rc)
 	}
 	if ok, logs := liveReceiptGateResult(t, "--proven-receipt="+receipt, "--trial-log="+f.canonical); !ok {
-		t.Fatalf("live must accept the court's own receipt beside its canonical trial log: %s", logs)
+		t.Fatalf("live must accept the court's own receipt with its canonical trial log: %s", logs)
 	}
 
 	other := wp6NewCourtFixture(t)
@@ -58,8 +59,8 @@ func TestLiveProvenReceiptIsVerifiedAgainstItsAnchoredTrialLogRow(t *testing.T) 
 			t.Fatalf("expected a dev-only court trial in the foreign log, got exit %d", rc)
 		}
 	}
-	foreign := liveCopyTrialLog(t, other.canonical, filepath.Join(f.dir, "foreign.jsonl"), 2)
-	truncated := liveCopyTrialLog(t, f.canonical, filepath.Join(f.dir, "truncated.jsonl"), 1)
+	foreign := liveCopyTrialLogToAnotherRepo(t, other.canonical, 2)
+	truncated := liveCopyTrialLogToAnotherRepo(t, f.canonical, 1)
 	for _, c := range []struct {
 		name string
 		args []string

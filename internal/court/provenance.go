@@ -63,15 +63,15 @@ func newProvenance(req TrialRequest, devStream *timeline.Stream, freshStrategy e
 	}
 }
 
-func anchorTrialRecord(path string, seq int, canonical bool) (*TrialLogAnchor, error) {
-	rows, err := forward.ReadTrials(path)
+func anchorTrialRecord(log TrialLog, seq int) (*TrialLogAnchor, error) {
+	rows, err := forward.ReadTrials(log.path)
 	if err != nil {
 		return nil, err
 	}
 	if seq < 1 || seq > len(rows) {
-		return nil, fmt.Errorf("%w: recorded trial_seq=%d absent from %d rows of %s", ErrReceiptTrialLog, seq, len(rows), path)
+		return nil, fmt.Errorf("%w: recorded trial_seq=%d absent from %d rows of %s", ErrReceiptTrialLog, seq, len(rows), log.path)
 	}
-	return &TrialLogAnchor{Seq: seq, RecordSHA256: rows[seq-1].RecordSHA256, Canonical: canonical}, nil
+	return &TrialLogAnchor{Seq: seq, RecordSHA256: rows[seq-1].RecordSHA256, Canonical: log.canonical}, nil
 }
 
 func recordJudgeTrial(ctx judgeContext, rec forward.TrialRecord) (int, *TrialLogAnchor, error) {
@@ -84,11 +84,11 @@ func recordJudgeTrial(ctx judgeContext, rec forward.TrialRecord) (int, *TrialLog
 	cfg := ctx.prov.Config
 	rec.Config = &cfg
 	rec.Date = ctx.trialDate
-	m, err := forward.RecordTrial(ctx.trialLogPath, rec)
+	m, err := forward.RecordTrial(ctx.trialLog.path, rec)
 	if err != nil {
 		return 0, nil, err
 	}
-	anchor, err := anchorTrialRecord(ctx.trialLogPath, m, ctx.trialLogCanonical)
+	anchor, err := anchorTrialRecord(ctx.trialLog, m)
 	if err != nil {
 		return 0, nil, err
 	}

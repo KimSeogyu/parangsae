@@ -17,6 +17,8 @@ MAX_GO_BYTES=32768
 MAX_FILE_BYTES=512000
 LOCK_TIMEOUT_SEC=180
 
+CANONICAL_TRIAL_LOG="research/prereg/trials.jsonl"
+
 REALDATA_TEST_PATTERN='RealData'
 COURT_WORKLOADS=(etf_cta etf_risk_parity tender)
 BENCH_WORKLOADS=(etf_cta etf_risk_parity tender bench_p3)
@@ -405,8 +407,89 @@ cmd_pre_commit() {
   fi
 }
 
+require_trial_log_extends() {
+  local commit="$1"
+  local name="$2"
+  local entry committed size status=0
+  if [[ -z "$commit" ]] || ! git rev-parse --verify --quiet "${commit}^{commit}" >/dev/null; then
+    echo "trial-log: NOT CHECKED against $name: no such commit in this clone" >&2
+    if [[ -n "${CI:-}" ]]; then
+      echo "ERROR: trial-log: CI must check out the full history" >&2
+      return 1
+    fi
+    return 0
+  fi
+  if ! entry="$(git ls-tree "$commit" -- "$CANONICAL_TRIAL_LOG")"; then
+    echo "ERROR: trial-log: cannot read the directory of $CANONICAL_TRIAL_LOG at $name: nothing was compared" >&2
+    return 1
+  fi
+  if [[ -z "$entry" ]]; then
+    echo "trial-log: ABSENT at $name: no committed rows to compare"
+    return 0
+  fi
+  committed="$(mktemp)"
+  if ! git cat-file blob "${commit}:${CANONICAL_TRIAL_LOG}" >"$committed"; then
+    echo "ERROR: trial-log: cannot read $CANONICAL_TRIAL_LOG at $name: nothing was compared" >&2
+    status=1
+  else
+    size="$(($(wc -c <"$committed")))"
+    if cmp -s "$committed" <(head -c "$size" "$CANONICAL_TRIAL_LOG"); then
+      echo "trial-log: OK, all $size bytes at $name are kept"
+    else
+      echo "ERROR: trial-log: $CANONICAL_TRIAL_LOG at $name is not a byte prefix of the working file: rows were cut or rewritten" >&2
+      status=1
+    fi
+  fi
+  rm -f "$committed"
+  return "$status"
+}
+
+require_single_repo_root() {
+  local listed go_mod status=0
+  listed="$(mktemp)"
+  if ! git ls-files -z --cached --others --exclude-standard -- ':(icase,glob)**/go.mod' ':(exclude)go.mod' >"$listed"; then
+    echo "ERROR: trial-log: cannot list the go.mod files of this repository" >&2
+    status=1
+  fi
+  while IFS= read -r -d '' go_mod; do
+    if [[ -e "$go_mod" ]] && ! awk '{ gsub(/[\r\v\f]/, " ") } $1 == "module" && $2 == "parangsae" { exit 1 }' "$go_mod"; then
+      echo "ERROR: trial-log: $go_mod declares module parangsae again, so its directory would get a second canonical trial log" >&2
+      status=1
+    fi
+  done <"$listed"
+  rm -f "$listed"
+  return "$status"
+}
+
+cmd_trial_log() {
+  local base status=0
+  if [[ ! -f "$CANONICAL_TRIAL_LOG" || -L "$CANONICAL_TRIAL_LOG" ]]; then
+    echo "ERROR: trial-log: $CANONICAL_TRIAL_LOG must exist as a regular file" >&2
+    return 1
+  fi
+  require_single_repo_root || status=1
+  base="$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null || true)"
+  require_trial_log_extends HEAD HEAD || status=1
+  require_trial_log_extends "$base" "the merge base with origin/main" || status=1
+  return "$status"
+}
+
+run_keeping_trial_log() {
+  local snapshot status=0
+  snapshot="$(mktemp)"
+  cp "$CANONICAL_TRIAL_LOG" "$snapshot"
+  "$@" || status=$?
+  if ! cmp -s "$snapshot" "$CANONICAL_TRIAL_LOG"; then
+    echo "ERROR: trial-log: '$*' changed $CANONICAL_TRIAL_LOG" >&2
+    status=1
+  fi
+  rm -f "$snapshot"
+  return "$status"
+}
+
 cmd_go() {
   ensure_git_hooks
+  cmd_trial_log
   cmd_fmt
   go vet ./...
   cmd_filesize
@@ -418,7 +501,7 @@ cmd_go() {
     return 1
   fi
   rm -rf "$tmp_dir"
-  go test -count=1 -race ./...
+  run_keeping_trial_log go test -count=1 -race ./...
   echo "realdata: SKIPPED (not requested; run ./scripts/verify.sh realdata)"
 }
 
@@ -505,17 +588,16 @@ run_court_receipt() {
   local run_dir rc start end now
   run_dir="$(mktemp -d "$WORK_DIR/run.XXXXXX")"
   workload_args "$dir" "$workload"
-  cp "$WL_PREREG" "$run_dir/prereg.md"
   rm -f "$receipt"
   rc=0
   now="${EPOCHREALTIME:-0}"
   start="${now//[!0-9]/}"
-  "$bin" court "${WL_ARGS[@]}" --prereg "$run_dir/prereg.md" --hypothesis "verify_${workload}" \
-    --trial-log "$run_dir/trials.jsonl" --receipt-out "$receipt" >"$run_dir/court.log" 2>&1 || rc=$?
+  "$bin" court "${WL_ARGS[@]}" --prereg "$WL_PREREG" --hypothesis "verify_${workload}" \
+    --scratch-trial-log "$run_dir/trials.jsonl" --receipt-out "$receipt" >"$run_dir/court.log" 2>&1 || rc=$?
   now="${EPOCHREALTIME:-0}"
   end="${now//[!0-9]/}"
   LAST_RUN_US=$((end - start))
-  if [[ "$rc" -ne 0 && "$rc" -ne 1 && "$rc" -ne 3 ]] || [[ ! -s "$receipt" ]]; then
+  if [[ "$rc" -ne 1 && "$rc" -ne 4 ]] || [[ ! -s "$receipt" ]]; then
     echo "ERROR: court $workload with $bin exited $rc without a receipt" >&2
     tail -n 20 "$run_dir/court.log" >&2
     return 1
@@ -712,7 +794,7 @@ cmd_heavy_tlc() {
 }
 
 usage() {
-  echo "Usage: $0 [all|go|fmt|filesize|lint|pre-commit|setup|ensure-tools|ensure-golangci-lint|tla|fetch-tlc|heavy-fuzz|heavy-tlc|realdata|receipts <base>|bench [<base>]]" >&2
+  echo "Usage: $0 [all|go|fmt|filesize|trial-log|lint|pre-commit|setup|ensure-tools|ensure-golangci-lint|tla|fetch-tlc|heavy-fuzz|heavy-tlc|realdata|receipts <base>|bench [<base>]]" >&2
   exit 2
 }
 
@@ -729,6 +811,9 @@ case "${1:-all}" in
     ;;
   filesize)
     cmd_filesize
+    ;;
+  trial-log)
+    cmd_trial_log
     ;;
   lint)
     cmd_lint

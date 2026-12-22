@@ -1,12 +1,12 @@
 # parangsae
 
-`parangsae` is a Go 1.27 stdlib-only modular monolith for systematic event-driven and multi-sleeve trading. It combines a unified bitemporal event-timeline kernel, a 4-proposition adversarial refutation court (`PROVEN_VALID` | `DEV_PASS` | `REFUTED`), pure `10^8` fixed-point accounting, Korean exchange-executable disclosure strategies (OpenDART + KIS OpenAPI + Naver `fchart`), and the frozen 2026-12-19 forward-paper sleeves.
+`parangsae` is a Go 1.27 stdlib-only modular monolith for systematic event-driven and multi-sleeve trading. It combines a unified bitemporal event-timeline kernel, a 4-proposition adversarial refutation court (`PROVEN_VALID` | `DEV_PASS` | `UNCOUNTED_PASS` | `REFUTED`), pure `10^8` fixed-point accounting, Korean exchange-executable disclosure strategies (OpenDART + KIS OpenAPI + Naver `fchart`), and the frozen 2026-12-19 forward-paper sleeves.
 
 The previous Rust workspace is preserved at the `rust-archive` git tag, and the previous Python prototype is preserved at `python-legacy`. Do not port dead Binance legacy code back into Go.
 
 ## Core Principles
 
-1. **Four-Proposition Epistemic Truth.** Every strategy verdict is one of three states (`PROVEN_VALID`, `DEV_PASS`, `REFUTED`) over four mechanical propositions; `DEV_PASS` means a dev-only run passed P1-P3 and the dev side of P4 (prereg, trial count, `DSR >= 0.95`) while the holdout stayed sealed and unevaluated, and it never satisfies the live `PROVEN_VALID` receipt gate: (P1) Causality / 0-tick future-mutation prefix invariance, (P2) Real fills & 0-tick `math/big.Rat` ledger conservation on verified raw prices, with every open position's terminal mark at most `engine.MaxMissingBarSessions` market sessions old, (P3) Real excess return over risk-free idle-cash parking surviving `+1 bar` delay, `2x` friction, and dropping the top-1 contributor (the larger of the best single trade episode and the best symbol-aggregated net PnL, plus the idle-cash interest that amount could have earned from its entry date to the end of the run), and (P4) Frozen preregistration SHA-256 + trial count `M` from the hash-chained `trials.jsonl` beside the prereg (`M` and the holdout seal are scoped to that one log) + sealed single-shot Holdout pass.
+1. **Four-Proposition Epistemic Truth.** Every strategy verdict is one of four states (`PROVEN_VALID`, `DEV_PASS`, `UNCOUNTED_PASS`, `REFUTED`) over four mechanical propositions; `DEV_PASS` means a dev-only run passed P1-P3 and the dev side of P4 (prereg, trial count, `DSR >= 0.95`) while the holdout stayed sealed and unevaluated, and it never satisfies the live `PROVEN_VALID` receipt gate; `UNCOUNTED_PASS` means the same gates passed in a run that the canonical trial log did not count (`--scratch-trial-log`), so it is evidence of nothing beyond reproduction: (P1) Causality / 0-tick future-mutation prefix invariance, (P2) Real fills & 0-tick `math/big.Rat` ledger conservation on verified raw prices, with every open position's terminal mark at most `engine.MaxMissingBarSessions` market sessions old, (P3) Real excess return over risk-free idle-cash parking surviving `+1 bar` delay, `2x` friction, and dropping the top-1 contributor (the larger of the best single trade episode and the best symbol-aggregated net PnL, plus the idle-cash interest that amount could have earned from its entry date to the end of the run), and (P4) Frozen preregistration SHA-256 + trial count `M` from the repository's one hash-chained log, `research/prereg/trials.jsonl` (a prereg outside `research/prereg` is refused; rows are append-only, never cut or rewritten) + sealed single-shot Holdout pass.
 2. **Unified Bitemporal Kernel.** Market bars, disclosures (`initial -> amendment -> result`), and corporate actions flow as immutable `timeline.Fact(EventTs, AvailableTs, Seq)` values gated by sealed `timeline.Causal[T]`.
 3. **Money Path Is Integer Fixed-Point.** `internal/fixed`, `internal/timeline`, `internal/instrument`, `internal/pit`, `internal/event`, `internal/ledger`, `internal/execution`, `internal/engine`, `internal/forward`, `internal/secrets`, `internal/ingest`, `internal/broker`, and `cmd` forbid `float32`/`float64` and `unsafe`. `FloatAllowed` is strictly isolated to `internal/court`, `internal/eval`, and `internal/sleeves`.
 4. **Go stdlib-only & Zero Comments.** `go.mod` carries zero external dependencies (OpenDART CP949 decoding uses a built-in table with zero `os/exec`). All `.go` files carry zero comments (except `//go:` directives), enforced by `internal/archcheck`.
@@ -25,6 +25,7 @@ The previous Rust workspace is preserved at the `rust-archive` git tag, and the 
 | Sealed `Causal[T]` lookahead barrier | Unexported fields + runtime seal check in `internal/timeline` + `causal_sealed` AST rule in `internal/archcheck` |
 | Exact `10^8` fixed-point arithmetic without overflow wrap | `math/bits` 128-bit checked math in `internal/fixed` + `math/big.Rat` oracle & `testing.F` fuzzing |
 | Accounting conservation & atomic rollback | `ledger.VerifyConservation` (`math/big.Int`) on every engine step |
+| Append-only canonical trial log (`research/prereg/trials.jsonl`) | `prev_sha256` chain in `internal/forward` (edits, reorders) + `trial-log` in `scripts/verify.sh` (cut, rewritten or unreadable rows vs HEAD and the merge base with `origin/main`; only the root `go.mod` may declare `module parangsae`; `go test` must leave the file unchanged) |
 | Order lifecycle & manifest invariants | `specs/tla/execution/OrderLifecycle.tla` & `specs/tla/ManifestWrite.tla` checked by TLC |
 
 ## Required Verification Commands
@@ -32,13 +33,14 @@ The previous Rust workspace is preserved at the `rust-archive` git tag, and the 
 Both local checks and GitHub Actions (`.github/workflows/ci.yml`, `.github/workflows/verify-heavy.yml`) use `scripts/verify.sh` as the single source of truth. Pinned, SHA-256-verified tools (`golangci-lint`, `deadcode`, `tla2tools.jar`) auto-bootstrap under lock-safe versioned paths in `${PARANGSAE_TOOLS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/parangsae-tools}` and are shared across clones and parallel worktrees:
 
 ```bash
-./scripts/verify.sh            # runs go (hooks, gofmt, vet, filesize, lint, deadcode, build, -race test) + tla (ArchitecturePolicy, ManifestWrite, OrderLifecycle)
+./scripts/verify.sh            # runs go (hooks, trial-log, gofmt, vet, filesize, lint, deadcode, build, -race test) + tla (ArchitecturePolicy, ManifestWrite, OrderLifecycle)
 ./scripts/verify.sh setup      # bootstraps pinned tools and configures git core.hooksPath=.githooks
 ./scripts/verify.sh ensure-tools         # bootstraps pinned golangci-lint + deadcode and prints the golangci-lint directory
 ./scripts/verify.sh ensure-golangci-lint # bootstraps pinned golangci-lint and prints its path
-./scripts/verify.sh go         # Go checks only (incl. filesize, golangci-lint, deadcode)
+./scripts/verify.sh go         # Go checks only (incl. trial-log, filesize, golangci-lint, deadcode)
 ./scripts/verify.sh fmt        # gofmt -l check only
 ./scripts/verify.sh filesize   # File byte-size checks only (<= 32KB prod .go, <= 500KB other)
+./scripts/verify.sh trial-log  # research/prereg/trials.jsonl still starts with every byte committed at HEAD and at the merge base with origin/main, and only the root go.mod declares module parangsae
 ./scripts/verify.sh lint       # golangci-lint config verify, golangci-lint run, deadcode
 ./scripts/verify.sh pre-commit # Staged file checks (size, zero_comments, fmt, package lint) run by .githooks/pre-commit
 ./scripts/verify.sh tla        # TLC checks only (auto-fetches verified tla2tools.jar v1.7.4 if missing)

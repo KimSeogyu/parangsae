@@ -1067,11 +1067,11 @@ func buildCLITenderRecords(startYear, numCycles int) []StreamRecord {
 }
 
 func TestRunCourtCLISingleShotUnlockHoldout(t *testing.T) {
-	dir := t.TempDir()
-	preregPath := filepath.Join(dir, "prereg.md")
+	dir := courtTestRepo(t, "parangsae")
+	preregPath := filepath.Join(dir, "research", "prereg", "prereg.md")
 	devPath := filepath.Join(dir, "dev_stream.jsonl")
 	holdPath := filepath.Join(dir, "holdout_stream.jsonl")
-	trialLogPath := filepath.Join(dir, "trials.jsonl")
+	trialLogPath := filepath.Join(dir, "research", "prereg", "trials.jsonl")
 	devReceiptPath := filepath.Join(dir, "dev_receipt.json")
 	holdReceiptPath := filepath.Join(dir, "holdout_receipt.json")
 
@@ -1092,7 +1092,6 @@ func TestRunCourtCLISingleShotUnlockHoldout(t *testing.T) {
 		"--prereg=" + preregPath,
 		"--stream=" + devPath,
 		"--unlock-holdout",
-		"--trial-log=" + trialLogPath,
 	}); rc != 2 {
 		t.Fatalf("expected exit 2 when --unlock-holdout lacks --holdout-stream, got %d", rc)
 	}
@@ -1103,7 +1102,6 @@ func TestRunCourtCLISingleShotUnlockHoldout(t *testing.T) {
 		"--hypothesis=H_CLI_TENDER",
 		"--prereg=" + preregPath,
 		"--stream=" + devPath,
-		"--trial-log=" + trialLogPath,
 		"--receipt-out=" + devReceiptPath,
 	}); rc != 3 {
 		t.Fatalf("expected dev-only court run to exit 3 (DEV_PASS, holdout sealed), got %d", rc)
@@ -1121,7 +1119,6 @@ func TestRunCourtCLISingleShotUnlockHoldout(t *testing.T) {
 		"--stream=" + devPath,
 		"--holdout-stream=" + holdPath,
 		"--unlock-holdout",
-		"--trial-log=" + trialLogPath,
 		"--receipt-out=" + holdReceiptPath,
 	}); rc != 0 {
 		t.Fatalf("expected single-shot holdout unlock to exit 0 (PROVEN_VALID), got %d", rc)
@@ -1151,7 +1148,6 @@ func TestRunCourtCLISingleShotUnlockHoldout(t *testing.T) {
 		"--stream=" + devPath,
 		"--holdout-stream=" + holdPath,
 		"--unlock-holdout",
-		"--trial-log=" + trialLogPath,
 	}); rc != 1 {
 		t.Fatalf("expected second --unlock-holdout CLI call to fail with exit 1, got %d", rc)
 	}
@@ -1658,11 +1654,10 @@ func TestCollectToCourtEndToEndPipelineSurvivorshipAndCacheSafety(t *testing.T) 
 		t.Fatalf("expected collect holdout stream to exit 0, got %d", rc)
 	}
 
-	preregPath := filepath.Join(workDir, "prereg.md")
+	preregPath := filepath.Join(courtTestRepo(t, "parangsae"), "research", "prereg", "prereg.md")
 	if err := os.WriteFile(preregPath, []byte("# Frozen Wave3 End-to-End Tender Preregistration\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	trialLogPath := filepath.Join(workDir, "trials.jsonl")
 	receiptPath := filepath.Join(workDir, "verdict.json")
 	if rc := run([]string{
 		"court",
@@ -1672,7 +1667,6 @@ func TestCollectToCourtEndToEndPipelineSurvivorshipAndCacheSafety(t *testing.T) 
 		"--stream=" + devStreamPath,
 		"--holdout-stream=" + holdStreamPath,
 		"--unlock-holdout",
-		"--trial-log=" + trialLogPath,
 		"--receipt-out=" + receiptPath,
 	}); rc != 0 {
 		t.Fatalf("expected end-to-end collect -> court pipeline to exit 0 (PROVEN_VALID), got %d", rc)
@@ -1955,8 +1949,8 @@ func TestRunLiveVerifiedReceiptGateEndToEnd(t *testing.T) {
 
 	devPath := filepath.Join(dir, "dev_stream.jsonl")
 	holdPath := filepath.Join(dir, "hold_stream.jsonl")
-	preregPath := filepath.Join(dir, "prereg.md")
-	trialLogPath := filepath.Join(dir, "trials.jsonl")
+	preregPath := filepath.Join(courtTestRepo(t, "parangsae"), "research", "prereg", "prereg.md")
+	trialLogPath := filepath.Join(filepath.Dir(preregPath), "trials.jsonl")
 	genuineReceiptPath := filepath.Join(dir, "proven_tender.json")
 	if err := os.WriteFile(preregPath, []byte("# Frozen Tender Live Gate Preregistration\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1975,7 +1969,6 @@ func TestRunLiveVerifiedReceiptGateEndToEnd(t *testing.T) {
 		"--stream=" + devPath,
 		"--holdout-stream=" + holdPath,
 		"--unlock-holdout",
-		"--trial-log=" + trialLogPath,
 		"--receipt-out=" + genuineReceiptPath,
 	}); rc != 0 {
 		t.Fatalf("expected court to produce PROVEN_VALID receipt, got exit %d", rc)
@@ -4108,9 +4101,9 @@ func TestAstraLiveAsyncKISEndToEndSyncWorkingOrdersCancelDeltaAndRestartReconcil
 	mu.Unlock()
 }
 
-func TestAstraR203CourtCLIRejectsEmptyTrialLog(t *testing.T) {
-	dir := t.TempDir()
-	preregPath := filepath.Join(dir, "prereg.md")
+func TestAstraR203CourtCLIRejectsEmptyScratchTrialLog(t *testing.T) {
+	dir := courtTestRepo(t, "parangsae")
+	preregPath := filepath.Join(dir, "research", "prereg", "prereg.md")
 	devPath := filepath.Join(dir, "dev.jsonl")
 	if err := os.WriteFile(preregPath, []byte("# Frozen Prereg\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -4125,12 +4118,13 @@ func TestAstraR203CourtCLIRejectsEmptyTrialLog(t *testing.T) {
 			"--hypothesis=H_UNLOGGED_DEV",
 			"--prereg=" + preregPath,
 			"--stream=" + devPath,
-			"--trial-log=" + blank,
+			"--scratch-trial-log=" + blank,
 		})
 		if rc != 2 {
-			t.Fatalf("ASTRA-R2-03: expected --trial-log=%q to fail with exit code 2, got %d", blank, rc)
+			t.Fatalf("ASTRA-R2-03: expected --scratch-trial-log=%q to fail with exit code 2, got %d", blank, rc)
 		}
 	}
+	wp6AssertAbsent(t, filepath.Join(filepath.Dir(preregPath), "trials.jsonl"))
 }
 
 func TestAstraR201LiveMultiSliceVWAPAndPrimeRemainderZeroTickReconcile(t *testing.T) {

@@ -125,7 +125,7 @@ func verifyLiveReceipt(opt liveCLIOptions, stratName string, logger *slog.Logger
 		return nil, true
 	}
 	if strings.TrimSpace(opt.trialLog) == "" {
-		logger.Error("--proven-receipt requires --trial-log naming the canonical trials.jsonl the receipt is anchored to")
+		logger.Error("--proven-receipt requires --trial-log naming the canonical <repo root>/research/prereg/trials.jsonl")
 		return nil, false
 	}
 	rec, err := court.VerifyProvenReceipt(opt.provenReceipt, opt.trialLog, stratName)

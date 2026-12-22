@@ -3,7 +3,6 @@ package court
 import (
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,21 +10,20 @@ import (
 	"parangsae/internal/execution"
 )
 
-func wp6ProvenReceipt(t *testing.T, dir string) ([]byte, string) {
+func wp6ProvenReceipt(t *testing.T) ([]byte, TrialLog) {
 	t.Helper()
-	logPath := filepath.Join(dir, "trials.jsonl")
+	trialLog := canonicalTestLog(t)
 	v, err := Judge(TrialRequest{
-		HypothesisID:      "H_WP6_ROUNDTRIP",
-		PreregSHA256:      strings.Repeat("c", 64),
-		DataSHA256:        strings.Repeat("d", 64),
-		TrialLogPath:      logPath,
-		TrialLogCanonical: true,
-		Date:              "2026-12-22",
-		Stream:            buildSyntheticEdgeStream(2024),
-		StrategyFactory:   func() engine.Strategy { return &multiTradeStrat{} },
-		Config:            defaultCourtTestConfig(),
-		UnlockHoldout:     true,
-		HoldoutStream:     buildSyntheticEdgeStream(2025),
+		HypothesisID:    "H_WP6_ROUNDTRIP",
+		PreregSHA256:    strings.Repeat("c", 64),
+		DataSHA256:      strings.Repeat("d", 64),
+		TrialLog:        trialLog,
+		Date:            "2026-12-22",
+		Stream:          buildSyntheticEdgeStream(2024),
+		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
+		Config:          defaultCourtTestConfig(),
+		UnlockHoldout:   true,
+		HoldoutStream:   buildSyntheticEdgeStream(2025),
 	})
 	if err != nil || v.Status != StatusProvenValid {
 		t.Fatalf("expected PROVEN_VALID unlock, err=%v:\n%s", err, FormatVerdict(v))
@@ -34,7 +32,7 @@ func wp6ProvenReceipt(t *testing.T, dir string) ([]byte, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return raw, logPath
+	return raw, trialLog
 }
 
 func wp6MutateReceipt(t *testing.T, raw []byte, mutate func(prov map[string]any)) []byte {
@@ -56,7 +54,7 @@ func wp6MutateReceipt(t *testing.T, raw []byte, mutate func(prov map[string]any)
 }
 
 func TestWP6ExecutionVerifierAcceptsCourtReceiptAndRejectsForeignCodeVersion(t *testing.T) {
-	raw, _ := wp6ProvenReceipt(t, t.TempDir())
+	raw, _ := wp6ProvenReceipt(t)
 	if _, err := execution.VerifyProvenReceiptBytes(raw, "multi_trade_event"); err != nil {
 		t.Fatalf("live gate must accept the court's own PROVEN_VALID receipt: %v", err)
 	}
@@ -81,7 +79,7 @@ func TestWP6ExecutionVerifierAcceptsCourtReceiptAndRejectsForeignCodeVersion(t *
 }
 
 func TestWP6ExecutionVerifierReportsStatusAndStrategyBeforeProvenance(t *testing.T) {
-	raw, _ := wp6ProvenReceipt(t, t.TempDir())
+	raw, _ := wp6ProvenReceipt(t)
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
