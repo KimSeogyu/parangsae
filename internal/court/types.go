@@ -33,6 +33,8 @@ var (
 	ErrMissingStream       = errors.New("court: Stream required")
 	ErrMissingStrategy     = errors.New("court: StrategyFactory required")
 	ErrReceiptTrialLog     = errors.New("court: receipt does not match its anchored trial log record")
+	ErrMissingDevRun       = errors.New("court: verdict carries no completed dev run")
+	ErrInvalidFamilyTrials = errors.New("court: family trial count must be at least 1")
 )
 
 type Proposition struct {
@@ -79,6 +81,7 @@ type Verdict struct {
 	FinalEquityTicks  int64              `json:"final_equity_ticks"`
 	Appendix          eval.AppendixStats `json:"appendix"`
 	Holdout           *HoldoutMetrics    `json:"holdout,omitempty"`
+	devRun            *engine.RunResult
 }
 
 type TrialRequest struct {
