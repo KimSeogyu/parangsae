@@ -100,6 +100,7 @@ type liveRunner struct {
 	detailTypes     []string
 	cacheDir        string
 	ledgerStatePath string
+	pollTimeout     time.Duration
 	led             *ledger.Ledger
 	state           *liveRuntimeState
 	logger          *slog.Logger

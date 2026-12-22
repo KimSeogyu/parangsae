@@ -55,7 +55,7 @@ func parseLiveFlags(args []string) (liveCLIOptions, error) {
 	fs.Int64Var(&opt.cashToleranceKRW, "cash-tolerance-krw", 0, "integer KRW cash reconciliation tolerance")
 	fs.StringVar(&opt.detailTy, "detail-ty", "", "comma-separated OpenDART detail types to poll; unset uses the strategy default (tender: D004, rights: B001), an explicit empty value lists every type")
 	fs.DurationVar(&opt.pollInterval, "poll-interval", 30*time.Second, "intraday disclosure poll interval (>= 1s)")
-	fs.DurationVar(&opt.pollTimeout, "poll-timeout", 20*time.Second, "per-poll RPC timeout (> 0)")
+	fs.DurationVar(&opt.pollTimeout, "poll-timeout", 20*time.Second, "per-poll RPC timeout (> 0); each order or cancel still gets at least 15s of its own")
 	fs.StringVar(&opt.cacheDir, "cache-dir", "./data/live/dart_docs", "cache directory for intraday OpenDART disclosure ZIPs")
 	fs.StringVar(&opt.kisBaseURL, "kis-base-url", "", "optional KIS OpenAPI base URL override")
 	fs.StringVar(&opt.dartBaseURL, "dart-base-url", "", "optional OpenDART base URL override")

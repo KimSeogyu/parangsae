@@ -187,7 +187,7 @@ func (s *liveSession) newRunner(loaded loadedLiveLedger) *liveRunner {
 	runner := &liveRunner{
 		guard: s.guard, wal: s.wal, dart: s.dart, quotes: s.broker, parser: strat.parser,
 		strategyName: strat.name, maxOrderKRW: s.cfg.flags.MaxOrderKRW, detailTypes: strat.detailTypes,
-		cacheDir: s.opt.cacheDir, ledgerStatePath: s.opt.ledgerStatePath, led: loaded.led, state: loaded.state, logger: s.logger,
+		cacheDir: s.opt.cacheDir, ledgerStatePath: s.opt.ledgerStatePath, pollTimeout: s.opt.pollTimeout, led: loaded.led, state: loaded.state, logger: s.logger,
 	}
 	if strat.adapterFactory != nil {
 		runner.adapter = &liveAdapterConfig{factory: strat.adapterFactory, universe: strat.universe, bars: s.broker}

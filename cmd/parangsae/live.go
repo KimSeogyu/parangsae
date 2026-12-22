@@ -165,12 +165,7 @@ func initLiveClients(opt liveCLIOptions, cfg validatedLiveConfig, logger *slog.L
 }
 
 func runLiveLoop(ctx context.Context, s *liveSession, runner *liveRunner) int {
-	runOneCycle := func() error {
-		pollCtx, cancel := context.WithTimeout(ctx, s.opt.pollTimeout)
-		defer cancel()
-		return runner.pollOnce(pollCtx, s.now())
-	}
-	firstErr := runOneCycle()
+	firstErr := runner.pollOnce(ctx, s.now())
 	if s.opt.once {
 		resBytes, _ := json.Marshal(runner.guard.Residuals())
 		runner.logger.Info("single cycle complete", "residuals", string(resBytes), "halted", runner.guard.IsHalted())
@@ -191,7 +186,7 @@ func runLiveLoop(ctx context.Context, s *liveSession, runner *liveRunner) int {
 			runner.logger.Info("graceful shutdown complete", "mode", s.cfg.mode.String())
 			return 0
 		case <-ticker.C:
-			_ = runOneCycle()
+			_ = runner.pollOnce(ctx, s.now())
 		}
 	}
 }

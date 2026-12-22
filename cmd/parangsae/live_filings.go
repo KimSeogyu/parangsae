@@ -81,7 +81,11 @@ func (r *liveRunner) bookListedFilings(ctx context.Context, listed []opendart.Li
 	byCorp, corps := groupByLineageCorp(listed)
 	dirty := false
 	complete := true
-	for _, corp := range corps {
+	for i, corp := range corps {
+		if err := ctx.Err(); err != nil {
+			r.logger.Warn("booking listed filings ran out of poll time; the rest is booked on the next polls", "booked_corps", i, "listed_corps", len(corps), "err", err)
+			return dirty, false
+		}
 		b := &liveCorpBooking{ctx: ctx, corp: corp, seenUs: seenUs, texts: texts}
 		if !r.bookCorpFilings(b, byCorp[corp]) {
 			complete = false

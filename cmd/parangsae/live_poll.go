@@ -27,6 +27,7 @@ type parsedFiling struct {
 }
 
 type pollCycle struct {
+	runCtx       context.Context
 	ctx          context.Context
 	nowUs        timeline.UtcMicros
 	todayDate    timeline.Date
@@ -105,7 +106,7 @@ func (r *liveRunner) cleanupInactiveTargets() bool {
 	return dirty
 }
 
-func (r *liveRunner) resolveLiveSymbolMarket(pc *pollCycle, sym string, item *opendart.ListItem) (instrument.Market, bool) {
+func (r *liveRunner) resolveLiveSymbolMarket(ctx context.Context, pc *pollCycle, sym string, item *opendart.ListItem) (instrument.Market, bool) {
 	if item != nil {
 		if mkt, ok := opendart.ResolveMarketFromFiling(item.CorpCls, item.Rm); ok {
 			return mkt, true
@@ -117,7 +118,7 @@ func (r *liveRunner) resolveLiveSymbolMarket(pc *pollCycle, sym string, item *op
 	if m := r.state.symbolMarket[sym]; m != 0 && item == nil {
 		return m, true
 	}
-	meta, err := r.quotes.FetchSymbolMeta(pc.ctx, sym)
+	meta, err := r.quotes.FetchSymbolMeta(ctx, sym)
 	if err != nil {
 		r.logger.Error("resolve symbol market failed", "symbol", sym, "err", err)
 		pc.pollFailed = true
@@ -126,11 +127,11 @@ func (r *liveRunner) resolveLiveSymbolMarket(pc *pollCycle, sym string, item *op
 	return meta.Market, true
 }
 
-func (r *liveRunner) resolveLiveSpot(pc *pollCycle, sym string) (fixed.Price, bool) {
+func (r *liveRunner) resolveLiveSpot(ctx context.Context, pc *pollCycle, sym string) (fixed.Price, bool) {
 	if px, ok := pc.spotCache[sym]; ok {
 		return px, true
 	}
-	px, err := r.quotes.FetchCurrentPrice(pc.ctx, sym)
+	px, err := r.quotes.FetchCurrentPrice(ctx, sym)
 	if err != nil || px.IsZero() {
 		r.logger.Error("fetch current price failed", "symbol", sym, "err", err)
 		pc.pollFailed = true
@@ -173,7 +174,7 @@ func (r *liveRunner) parseActiveFiling(pc *pollCycle, item opendart.ListItem) (p
 		pc.stateDirty, pc.pollFailed = true, true
 		return parsedFiling{}, false
 	}
-	mkt, ok := r.resolveLiveSymbolMarket(pc, item.StockCode, &item)
+	mkt, ok := r.resolveLiveSymbolMarket(pc.ctx, pc, item.StockCode, &item)
 	if !ok {
 		return parsedFiling{}, false
 	}
@@ -199,7 +200,7 @@ func (r *liveRunner) planEntryCandidate(pc *pollCycle, pf parsedFiling) (evaluat
 	if plan.verdict != liveEntryEligible || !pc.windows.marketOrders {
 		return evaluatedDisclosure{}, false
 	}
-	px, ok := r.resolveLiveSpot(pc, pf.item.StockCode)
+	px, ok := r.resolveLiveSpot(pc.ctx, pc, pf.item.StockCode)
 	if !ok {
 		return evaluatedDisclosure{}, false
 	}

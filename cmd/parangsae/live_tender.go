@@ -9,7 +9,10 @@ func (r *liveRunner) cancelOpenBuysOnWithdrawal(pc *pollCycle, sym string) {
 		return
 	}
 	for _, buyCID := range r.openWorkingBuyOrderIDs(sym) {
-		if cErr := r.cancelWorkingOrder(pc.ctx, pc.todayDate, buyCID); cErr != nil {
+		ctx, cancel := pc.orderContext()
+		cErr := r.cancelWorkingOrder(ctx, pc.todayDate, buyCID)
+		cancel()
+		if cErr != nil {
 			r.logger.Error("cancel working buy on withdrawn tender failed", "symbol", sym, "client_order_id", buyCID, "err", cErr)
 			pc.pollFailed = true
 		}

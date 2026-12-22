@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -22,25 +23,28 @@ func (r *liveRunner) dispatchDueExits(pc *pollCycle) {
 		return
 	}
 	for _, sym := range liveHeldSymbols(r.led) {
-		exitDate, hasExit := r.state.targetExit[sym]
-		qty := livePosQty(r.led, sym)
-		if !hasExit || pc.todayDate.Before(exitDate) || r.hasActiveSymbolOrder(sym) || qty.IsZero() {
-			continue
+		if exitDate, hasExit := r.state.targetExit[sym]; hasExit && !pc.todayDate.Before(exitDate) && !r.hasActiveSymbolOrder(sym) {
+			r.dispatchDueExit(pc, sym)
 		}
-		if r.state.markAllSymbolOffersFilled(sym) {
-			pc.stateDirty = true
-		}
-		mkt, ok := r.resolveLiveSymbolMarket(pc, sym, nil)
-		if !ok {
-			continue
-		}
-		pc.mktCache[sym] = mkt
-		px, ok := r.resolveLiveSpot(pc, sym)
-		if !ok {
-			continue
-		}
-		r.dispatchSingleExit(pc, sym, exitOrderQuote{mkt: mkt, qty: qty, px: px})
 	}
+}
+
+func (r *liveRunner) dispatchDueExit(pc *pollCycle, sym string) {
+	if r.state.markAllSymbolOffersFilled(sym) {
+		pc.stateDirty = true
+	}
+	ctx, cancel := pc.orderContext()
+	defer cancel()
+	mkt, ok := r.resolveLiveSymbolMarket(ctx, pc, sym, nil)
+	if !ok {
+		return
+	}
+	pc.mktCache[sym] = mkt
+	px, ok := r.resolveLiveSpot(ctx, pc, sym)
+	if !ok {
+		return
+	}
+	r.dispatchSingleExit(ctx, pc, sym, exitOrderQuote{mkt: mkt, qty: livePosQty(r.led, sym), px: px})
 }
 
 type exitOrderQuote struct {
@@ -49,7 +53,7 @@ type exitOrderQuote struct {
 	px  fixed.Price
 }
 
-func (r *liveRunner) dispatchSingleExit(pc *pollCycle, sym string, q exitOrderQuote) {
+func (r *liveRunner) dispatchSingleExit(ctx context.Context, pc *pollCycle, sym string, q exitOrderQuote) {
 	prefix := "exit"
 	if r.strategyName == "kr_rights_exrights_v1" {
 		prefix = "rights-exit"
@@ -69,7 +73,7 @@ func (r *liveRunner) dispatchSingleExit(pc *pollCycle, sym string, q exitOrderQu
 		Symbol: sym, Market: q.mkt, Side: ledger.SideSell, Type: execution.OrderMarket, TIF: execution.TIFDay,
 		Qty: q.qty, ExpectedPrice: q.px, DecisionTime: timeline.NewDecisionTime(pc.nowUs), Date: pc.todayDate, ReduceOnly: true,
 	}
-	rep, err := r.guard.Dispatch(pc.ctx, r.led, ord)
+	rep, err := r.guard.Dispatch(ctx, r.led, ord)
 	if !rep.FilledQty.IsZero() {
 		if fErr := r.applyDispatchedFill(pc.todayDate, ord, rep); fErr != nil {
 			pc.pollFailed = true
@@ -210,7 +214,9 @@ func (r *liveRunner) dispatchSingleEntry(pc *pollCycle, cand evaluatedDisclosure
 		Symbol:        sym, Market: cand.market, Side: ledger.SideBuy, Type: execution.OrderMarket, TIF: execution.TIFDay,
 		Qty: qty, ExpectedPrice: cand.spot, DecisionTime: timeline.NewDecisionTime(pc.nowUs), Date: pc.todayDate,
 	}
-	rep, err := r.guard.Dispatch(pc.ctx, r.led, ord)
+	ctx, cancel := pc.orderContext()
+	defer cancel()
+	rep, err := r.guard.Dispatch(ctx, r.led, ord)
 	if err != nil {
 		nextCash := r.handleEntryDispatchError(pc, entryDispatchOutcome{cand: cand, ord: ord, rep: rep}, err)
 		return nextCash, r.guard.IsHalted()

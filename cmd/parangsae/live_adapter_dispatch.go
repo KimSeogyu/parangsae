@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -104,11 +105,11 @@ func (r *liveRunner) classifyAdapterDispatch(intent string, req execution.OrderR
 	}
 }
 
-func (r *liveRunner) capAdapterDispatch(pc *pollCycle, o liveAdapterOrder, remTicks int64) (liveAdapterOrder, int64, bool) {
+func (r *liveRunner) capAdapterDispatch(ctx context.Context, pc *pollCycle, o liveAdapterOrder, remTicks int64) (liveAdapterOrder, int64, bool) {
 	if o.side != ledger.SideBuy || r.maxOrderKRW.Ticks() <= 0 {
 		return o, remTicks, true
 	}
-	spot, ok := r.resolveLiveSpot(pc, o.symbol)
+	spot, ok := r.resolveLiveSpot(ctx, pc, o.symbol)
 	if !ok {
 		return o, 0, false
 	}
@@ -137,7 +138,9 @@ func (r *liveRunner) dispatchAdapterOrder(pc *pollCycle, st *liveAdapterState, o
 	if !o.reduceOnly && r.newRiskBlocked(pc, intent) {
 		return nil
 	}
-	o, remTicks, ok := r.capAdapterDispatch(pc, o, remTicks)
+	ctx, cancel := pc.orderContext()
+	defer cancel()
+	o, remTicks, ok := r.capAdapterDispatch(ctx, pc, o, remTicks)
 	if !ok {
 		return nil
 	}
@@ -153,7 +156,7 @@ func (r *liveRunner) dispatchAdapterOrder(pc *pollCycle, st *liveAdapterState, o
 		r.logger.Error("live adapter order rejected before PRE_SUBMIT", "intent_id", intent, "err", err)
 		return err
 	}
-	rep, err := r.guard.Dispatch(pc.ctx, r.led, req)
+	rep, err := r.guard.Dispatch(ctx, r.led, req)
 	var fillErr error
 	if !rep.FilledQty.IsZero() {
 		fillErr = r.applyDispatchedFill(pc.todayDate, req, rep)
