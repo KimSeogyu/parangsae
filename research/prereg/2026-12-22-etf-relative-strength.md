@@ -4,7 +4,7 @@
 - Hypothesis ID: `2026-12-22-etf-relative-strength`
 - Strategy: `etf_relative_strength`, reported by the court as `kr_etf_relative_strength_v1`
 - Status: written before any run of this strategy on real data and revised after an independent review, still before any run. The review changed the outputs in section 6, the risk measurement in section 7 and the pass rule in section 8. The universe, rule, costs and windows did not change.
-- Data seen before the freeze: the first and last bar dates of the collected cache, the number and dates of the corporate actions a full reconcile derives from it, and the raw and adjusted closes of its 32 zero-volume sessions (`133690`, `136340`, `140700`, `148070`) with the sessions next to them, read to fix how a distribution is dated. No strategy of this family was run on the cache and no strategy return was computed.
+- Data seen before the freeze: the first and last bar dates of the collected cache; the number of corporate actions per symbol that a full reconcile derives from it, and two of their dates (`136340` on 2013-12-06 and 2014-12-08); and, to fix how a distribution is dated, the full price rows (open, high, low, close, previous close, volume, adjusted close) of its 32 zero-volume sessions (`133690`, `136340`, `140700`, `148070`) with the sessions next to them and of `136340` on 2013-01-02 to 2013-01-04. No strategy of this family was run on the cache and no strategy return was computed.
 - The file is frozen when it is merged. The court binds each run to its SHA-256. A changed rule needs a new file and counts as a new trial.
 
 ## 1. Hypothesis
