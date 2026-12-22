@@ -52,15 +52,19 @@ func (c *Client) fetchDailyCcldPage(ctx context.Context, cq ccldQuery, trID stri
 	if err != nil {
 		return kisDailyCcldResp{}, nil, err
 	}
-	if res.statusCode != http.StatusOK {
-		return kisDailyCcldResp{}, nil, c.apiError("daily_ccld", res.statusCode, res.body)
+	if res.statusCode != http.StatusOK || isRateLimitBody(res.body) {
+		apiErr := c.apiError("daily_ccld", res)
+		if isTransientStatus(res.statusCode, res.body) {
+			return kisDailyCcldResp{}, nil, markTransient(apiErr)
+		}
+		return kisDailyCcldResp{}, nil, apiErr
 	}
 	var out kisDailyCcldResp
 	if err := json.Unmarshal(res.body, &out); err != nil {
-		return kisDailyCcldResp{}, nil, err
+		return kisDailyCcldResp{}, nil, fmt.Errorf("%w: daily_ccld response is not valid JSON: %w", execution.ErrPayloadInvalid, err)
 	}
 	if out.RtCd != "0" {
-		return kisDailyCcldResp{}, nil, fmt.Errorf("%w: %s", ErrAPIRejected, c.scrub(formatKISRejectReason(out.MsgCd, out.Msg1)))
+		return kisDailyCcldResp{}, nil, c.apiError("daily_ccld", res)
 	}
 	return out, res.header, nil
 }
@@ -147,7 +151,7 @@ func (c *Client) QueryOrder(ctx context.Context, req execution.QueryOrderRequest
 	if effDate.IsZero() {
 		effDate = currentKSTDate()
 	}
-	rows, err := c.fetchDailyCcld(ctx, ccldQuery{date: effDate, ccldDvsn: "00", brokerOrgNo: targetOrgNo, brokerOrderID: targetOrdID})
+	rows, err := c.fetchOrderStatusRows(ctx, ccldQuery{date: effDate, ccldDvsn: "00", brokerOrgNo: targetOrgNo, brokerOrderID: targetOrdID})
 	if err != nil {
 		return execution.OrderReport{}, err
 	}

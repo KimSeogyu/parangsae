@@ -96,12 +96,38 @@ func validateOrderConstraints(req execution.OrderRequest) error {
 	return nil
 }
 
+type kisOrderParams struct {
+	trID    string
+	ordDvsn string
+	ordUnpr string
+}
+
+func (c *Client) orderParams(req execution.OrderRequest) (kisOrderParams, error) {
+	if err := validateOrderConstraints(req); err != nil {
+		return kisOrderParams{}, err
+	}
+	trID, err := resolveOrderTRID(c.cfg.Mode, req.Side)
+	if err != nil {
+		return kisOrderParams{}, err
+	}
+	ordDvsn, ordUnpr, err := resolveOrderPricing(req)
+	if err != nil {
+		return kisOrderParams{}, err
+	}
+	return kisOrderParams{trID: trID, ordDvsn: ordDvsn, ordUnpr: ordUnpr}, nil
+}
+
+func (c *Client) ValidateOrder(req execution.OrderRequest) error {
+	_, err := c.orderParams(req)
+	return err
+}
+
 func (c *Client) decodeOrderPostResponse(op string, res httpResult) (kisOrderResponse, bool, error) {
 	if res.statusCode != http.StatusOK {
 		if res.statusCode == http.StatusUnauthorized || isExpiredTokenBody(res.body) {
 			c.invalidateToken(res.token)
 		}
-		return kisOrderResponse{}, false, c.apiErrorWithToken(op, res.statusCode, res.body, res.token)
+		return kisOrderResponse{}, false, c.apiErrorWithToken(op, res)
 	}
 	var out kisOrderResponse
 	if err := json.Unmarshal(res.body, &out); err != nil {
@@ -112,10 +138,10 @@ func (c *Client) decodeOrderPostResponse(op string, res httpResult) (kisOrderRes
 	}
 	if isExpiredTokenCode(out.MsgCd) || isExpiredTokenBody(res.body) {
 		c.invalidateToken(res.token)
-		return kisOrderResponse{}, false, c.apiErrorWithToken(op, res.statusCode, res.body, res.token)
+		return kisOrderResponse{}, false, c.apiErrorWithToken(op, res)
 	}
 	if !isDefinitiveOrderReject(out.MsgCd, out.Msg1) {
-		return kisOrderResponse{}, false, c.apiErrorWithToken(op, res.statusCode, res.body, res.token)
+		return kisOrderResponse{}, false, c.apiErrorWithToken(op, res)
 	}
 	return out, true, nil
 }
@@ -124,16 +150,9 @@ func (c *Client) SubmitOrder(ctx context.Context, reqOrder execution.OrderReques
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := validateOrderConstraints(reqOrder); err != nil {
-		return execution.OrderReport{}, err
-	}
-	trID, err := resolveOrderTRID(c.cfg.Mode, reqOrder.Side)
+	params, err := c.orderParams(reqOrder)
 	if err != nil {
-		return execution.OrderReport{}, err
-	}
-	ordDvsn, ordUnpr, err := resolveOrderPricing(reqOrder)
-	if err != nil {
-		return execution.OrderReport{}, err
+		return execution.OrderReport{}, fmt.Errorf("%w: %w", execution.ErrOrderNotSent, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -141,11 +160,18 @@ func (c *Client) SubmitOrder(ctx context.Context, reqOrder execution.OrderReques
 		"CANO":         c.cfg.AccountNo,
 		"ACNT_PRDT_CD": c.cfg.ProdCode,
 		"PDNO":         reqOrder.Symbol,
-		"ORD_DVSN":     ordDvsn,
+		"ORD_DVSN":     params.ordDvsn,
 		"ORD_QTY":      strconv.FormatInt(reqOrder.Qty.WholeInt(), 10),
-		"ORD_UNPR":     ordUnpr,
+		"ORD_UNPR":     params.ordUnpr,
 	}
-	res, err := c.postTradingJSON(ctx, "/uapi/domestic-stock/v1/trading/order-cash", trID, payload)
+	post, err := c.prepareTradingPost(ctx, "/uapi/domestic-stock/v1/trading/order-cash", params.trID, payload)
+	if err != nil {
+		return execution.OrderReport{}, fmt.Errorf("%w: %w", execution.ErrOrderNotSent, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return execution.OrderReport{}, fmt.Errorf("%w: %w", execution.ErrOrderNotSent, err)
+	}
+	res, err := c.sendTradingPost(post)
 	if err != nil {
 		return execution.OrderReport{}, err
 	}

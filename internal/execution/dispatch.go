@@ -17,7 +17,7 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 	g.opMu.Lock()
 	defer g.opMu.Unlock()
 
-	entry, err := g.prepareDispatchLocked(local, req)
+	entry, err := g.prepareDispatchLocked(ctx, local, req)
 	if err != nil {
 		return OrderReport{}, err
 	}
@@ -33,7 +33,7 @@ func (g *GuardedExecutor) Dispatch(ctx context.Context, local *ledger.Ledger, re
 	return g.handleSubmitReportLocked(entry, req, rep)
 }
 
-func (g *GuardedExecutor) prepareDispatchLocked(local *ledger.Ledger, req OrderRequest) (*OrderEntry, error) {
+func (g *GuardedExecutor) prepareDispatchLocked(ctx context.Context, local *ledger.Ledger, req OrderRequest) (*OrderEntry, error) {
 	g.stateMu.Lock()
 	defer g.stateMu.Unlock()
 
@@ -43,6 +43,9 @@ func (g *GuardedExecutor) prepareDispatchLocked(local *ledger.Ledger, req OrderR
 	}
 	attempt, unsentRetryPrev, err := g.resolveIntentAttemptLocked(req)
 	if err != nil {
+		return nil, err
+	}
+	if err := g.preflightSubmitLocked(ctx, req); err != nil {
 		return nil, err
 	}
 	if unsentRetryPrev != nil {
@@ -153,6 +156,9 @@ func (g *GuardedExecutor) handleSubmitErrorLocked(entry *OrderEntry, req OrderRe
 		rep.ClientOrderID = req.ClientOrderID
 		rep.State = StateRejected
 		return rep, submitErr
+	}
+	if errors.Is(submitErr, ErrOrderNotSent) {
+		return g.handleNotSentLocked(entry, req.ClientOrderID, submitErr)
 	}
 	_, _ = StepOrder(entry, EvTimeout, StepOrderOptions{MaxAttempts: g.maxAttempts})
 	_ = g.appendOrderReportWALLocked("TIMEOUT", entry, submitErr.Error())

@@ -20,8 +20,8 @@ func (g *GuardedExecutor) validateDispatchLocked(local *ledger.Ledger, req Order
 	if req.ApprovalEpoch != g.haltEpoch {
 		return fixed.Price{}, fmt.Errorf("%w: approval=%d current=%d", ErrStaleApprovalEpoch, req.ApprovalEpoch, g.haltEpoch)
 	}
-	if g.halted && !req.ReduceOnly {
-		return fixed.Price{}, ErrHalted
+	if err := g.entryGateLocked(req); err != nil {
+		return fixed.Price{}, err
 	}
 	if req.ReduceOnly {
 		if err := g.validateReduceOnlyLocked(local, req); err != nil {
@@ -40,6 +40,19 @@ func (g *GuardedExecutor) validateDispatchLocked(local *ledger.Ledger, req Order
 		return fixed.Price{}, fmt.Errorf("%w: notional=%d cap=%d", ErrOrderNotionalCap, notional.Ticks(), g.flags.MaxOrderKRW.Ticks())
 	}
 	return refPrice, nil
+}
+
+func (g *GuardedExecutor) entryGateLocked(req OrderRequest) error {
+	if req.ReduceOnly {
+		return nil
+	}
+	if g.halted {
+		return ErrHalted
+	}
+	if g.statusUnconfirmed {
+		return ErrStatusUnconfirmed
+	}
+	return nil
 }
 
 func (g *GuardedExecutor) validateDispatchBasicsLocked(req OrderRequest) error {
@@ -236,12 +249,12 @@ func maxPrice(a, b fixed.Price) fixed.Price {
 
 type intentScan struct {
 	filledSum       int64
-	maxAttempt      int
+	nextAttempt     int
 	unsentRetryPrev *OrderEntry
 }
 
 func (g *GuardedExecutor) scanIntentOrdersLocked(intentID string) (intentScan, error) {
-	scan := intentScan{maxAttempt: -1}
+	var scan intentScan
 	for _, e := range g.orders {
 		if e.IntentID != intentID {
 			continue
@@ -252,8 +265,8 @@ func (g *GuardedExecutor) scanIntentOrdersLocked(intentID string) (intentScan, e
 		if e.State == StatePendingNew && !e.Sent {
 			scan.unsentRetryPrev = e
 		}
-		if e.Attempt > scan.maxAttempt {
-			scan.maxAttempt = e.Attempt
+		if consumed := attemptsConsumed(e); consumed > scan.nextAttempt {
+			scan.nextAttempt = consumed
 		}
 		var err error
 		scan.filledSum, err = fixed.CheckedAdd(scan.filledSum, e.FilledQty.Ticks())
@@ -275,7 +288,7 @@ func (g *GuardedExecutor) resolveIntentAttemptLocked(req OrderRequest) (int, *Or
 	if err := g.checkIntentApprovedQtyLocked(req, scan.filledSum); err != nil {
 		return 0, nil, err
 	}
-	attempt := nextIntentAttempt(scan.unsentRetryPrev, scan.maxAttempt)
+	attempt := nextIntentAttempt(scan.unsentRetryPrev, scan.nextAttempt)
 	if attempt >= g.maxAttempts {
 		return 0, nil, fmt.Errorf("%w: intent %s attempt %d exhausted max=%d", ErrIntentConflict, req.IntentID, attempt, g.maxAttempts)
 	}
@@ -297,12 +310,9 @@ func (g *GuardedExecutor) checkIntentApprovedQtyLocked(req OrderRequest, intentF
 	return nil
 }
 
-func nextIntentAttempt(unsentRetryPrev *OrderEntry, maxAttempt int) int {
+func nextIntentAttempt(unsentRetryPrev *OrderEntry, nextAttempt int) int {
 	if unsentRetryPrev != nil {
 		return unsentRetryPrev.Attempt
 	}
-	if maxAttempt >= 0 {
-		return maxAttempt + 1
-	}
-	return 0
+	return nextAttempt
 }

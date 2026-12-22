@@ -11,7 +11,10 @@ import (
 
 const maxSecretsFileBytes = 1 << 20
 
-var ErrInsecurePermissions = errors.New("secrets: secret file permissions must be 0600")
+var (
+	ErrInsecurePermissions     = errors.New("secrets: secret file permissions must be 0600")
+	ErrIncompleteCredentialSet = errors.New("secrets: incomplete credential set")
+)
 
 type InsecurePermissionsError struct {
 	Violations []string
@@ -75,24 +78,13 @@ func (s Store) GoString() string {
 }
 
 func DefaultPaths() []string {
-	var candidates []string
 	if override := strings.TrimSpace(os.Getenv("PARANGSAE_SECRETS_FILE")); override != "" {
-		candidates = append(candidates, override)
+		return []string{filepath.Clean(override)}
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		candidates = append(candidates, filepath.Join(home, ".config", "parangsae", "secrets.env"))
+		return []string{filepath.Join(home, ".config", "parangsae", "secrets.env")}
 	}
-	seen := make(map[string]bool, len(candidates))
-	out := make([]string, 0, len(candidates))
-	for _, p := range candidates {
-		cleaned := filepath.Clean(p)
-		if seen[cleaned] {
-			continue
-		}
-		seen[cleaned] = true
-		out = append(out, cleaned)
-	}
-	return out
+	return nil
 }
 
 func DefaultCacheDir() (string, error) {
@@ -184,12 +176,27 @@ func LoadFrom(paths []string, getenv func(string) string) *Store {
 	return s
 }
 
-func (s *Store) lookupEnv(names ...string) (string, string, bool) {
-	if s == nil {
-		return "", "", false
+type valueSource struct {
+	name string
+	get  func(string) string
+}
+
+func (lf loadedFile) value(name string) string {
+	return lf.values[name]
+}
+
+func (s *Store) sources() []valueSource {
+	out := make([]valueSource, 0, len(s.loaded)+1)
+	out = append(out, valueSource{name: "env", get: s.getenv})
+	for _, lf := range s.loaded {
+		out = append(out, valueSource{name: lf.path, get: lf.value})
 	}
+	return out
+}
+
+func (src valueSource) first(names []string) (string, string, bool) {
 	for _, name := range names {
-		if v := strings.TrimSpace(s.getenv(name)); v != "" {
+		if v := strings.TrimSpace(src.get(name)); v != "" {
 			return v, name, true
 		}
 	}
@@ -206,13 +213,11 @@ func (s *Store) Lookup(names ...string) (LookupResult, bool) {
 	if s == nil {
 		return LookupResult{}, false
 	}
-	if v, name, ok := s.lookupEnv(names...); ok {
-		return LookupResult{Value: v, Name: name, Source: "env"}, true
-	}
-	for _, lf := range s.loaded {
-		for _, name := range names {
-			if v := strings.TrimSpace(lf.values[name]); v != "" {
-				return LookupResult{Value: v, Name: name, Source: lf.path}, true
+	sources := s.sources()
+	for _, name := range names {
+		for _, src := range sources {
+			if v := strings.TrimSpace(src.get(name)); v != "" {
+				return LookupResult{Value: v, Name: name, Source: src.name}, true
 			}
 		}
 	}
@@ -240,10 +245,10 @@ func (s *Store) Resolve(reqs []Requirement) (map[string]string, error) {
 	var missing []FieldStatus
 	needsFile := false
 	for _, req := range reqs {
-		if _, _, inEnv := s.lookupEnv(req.Names...); !inEnv {
+		res, ok := s.Lookup(req.Names...)
+		if !ok || res.Source != "env" {
 			needsFile = true
 		}
-		res, ok := s.Lookup(req.Names...)
 		if !ok {
 			missing = append(missing, FieldStatus{
 				Label:    req.Label,

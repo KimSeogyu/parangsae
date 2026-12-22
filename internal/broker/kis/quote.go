@@ -26,7 +26,7 @@ func (c *Client) fetchInquirePrice(ctx context.Context, symbol, op string) ([]by
 		return nil, err
 	}
 	if res.statusCode != http.StatusOK {
-		return nil, c.apiError(op, res.statusCode, res.body)
+		return nil, c.apiError(op, res)
 	}
 	return res.body, nil
 }

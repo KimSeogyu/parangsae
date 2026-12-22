@@ -53,6 +53,7 @@ func (g *GuardedExecutor) replayOrderWALRecord(rec WALRecord) error {
 	if err := validateOrderReplayTransition(e, isNew, rec); err != nil {
 		return err
 	}
+	neverSentPending := wasNeverSentPending(e)
 	applyOrderReplayMeta(e, rec)
 	if err := g.applyOrderReplayQtys(e, rec); err != nil {
 		return err
@@ -69,6 +70,8 @@ func (g *GuardedExecutor) replayOrderWALRecord(rec WALRecord) error {
 	} else if e.State == StateRejected {
 		e.Sent = false
 		e.CancelReq = false
+	} else if isNotSentCancelReplay(rec, e, neverSentPending) {
+		e.Sent = false
 	}
 	return nil
 }

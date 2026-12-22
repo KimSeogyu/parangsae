@@ -97,6 +97,40 @@ func (c *Client) invalidateToken(failedTok string) {
 	_ = forward.WriteFileAtomic(c.cfg.TokenCachePath, []byte("{}"), 0o600)
 }
 
+func (c *Client) fetchTokenBody(ctx context.Context) ([]byte, error) {
+	payload := map[string]string{
+		"grant_type": "client_credentials",
+		"appkey":     c.cfg.AppKey,
+		"appsecret":  c.cfg.AppSecret,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.cfg.BaseURL, "/")+"/oauth2/tokenP", bytes.NewReader(raw))
+	if err != nil {
+		return nil, c.scrubErrWithToken(err, c.token)
+	}
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, markTransient(c.scrubErrWithToken(err, c.token))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := readTransportBody(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		apiErr := c.apiErrorWithToken("token", httpResult{statusCode: resp.StatusCode, body: body, token: c.token})
+		if isTransientStatus(resp.StatusCode, body) {
+			return nil, markTransient(apiErr)
+		}
+		return nil, apiErr
+	}
+	return body, nil
+}
+
 func (c *Client) ensureToken(ctx context.Context) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -112,31 +146,9 @@ func (c *Client) ensureToken(ctx context.Context) (string, error) {
 	if err := c.pace(ctx); err != nil {
 		return "", err
 	}
-	payload := map[string]string{
-		"grant_type": "client_credentials",
-		"appkey":     c.cfg.AppKey,
-		"appsecret":  c.cfg.AppSecret,
-	}
-	raw, err := json.Marshal(payload)
+	body, err := c.fetchTokenBody(ctx)
 	if err != nil {
 		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.cfg.BaseURL, "/")+"/oauth2/tokenP", bytes.NewReader(raw))
-	if err != nil {
-		return "", c.scrubErrWithToken(err, c.token)
-	}
-	req.Header.Set("Content-Type", "application/json; charset=utf-8")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return "", c.scrubErrWithToken(err, c.token)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := readBounded(resp.Body, MaxResponseBytes)
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", c.apiErrorWithToken("token", resp.StatusCode, body, c.token)
 	}
 	var out struct {
 		AccessToken string `json:"access_token"`
