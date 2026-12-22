@@ -762,6 +762,8 @@ func containsUnnegatedCue(s string, cues []string) bool {
 	return false
 }
 
+var treasurySwapVerbCues = []string{"교부", "지급", "대체", "이전", "교환", "현물", "배정"}
+
 func hasSettlementTreasuryOrDeliverySwap(win string) bool {
 	search := win
 	for {
@@ -770,12 +772,14 @@ func hasSettlementTreasuryOrDeliverySwap(win string) bool {
 			break
 		}
 		after := search[idx+len("자기주식"):]
-		trimmedAfter := strings.TrimLeft(after, " \t의을를")
+		trimmedAfter := strings.TrimLeft(after, " \t의을를으로로")
+		nearAfter := sliceRunes(trimmedAfter, 16)
+		hasSwapVerb := containsAnySubstring(nearAfter, treasurySwapVerbCues)
 		isSelfAcquire := strings.HasPrefix(trimmedAfter, "취득") ||
 			strings.HasPrefix(trimmedAfter, "소각") ||
 			strings.HasPrefix(trimmedAfter, "공개매수") ||
 			strings.HasPrefix(trimmedAfter, "매수")
-		if !isSelfAcquire && !isNegatedSwapCueAfter(after) {
+		if hasSwapVerb && !isSelfAcquire && !isNegatedSwapCueAfter(after) {
 			return true
 		}
 		search = after
@@ -1486,8 +1490,84 @@ func wsOfferColumnRanks(hdr string, priceLoc, qtyLoc []int) [2]int {
 	return ranks
 }
 
+func extractVerticalOfferTable(lines []string, wantPreferred bool) (fixed.Price, fixed.Qty, bool, bool) {
+	nonEmpty := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		s := strings.TrimSpace(ln)
+		if s != "" {
+			nonEmpty = append(nonEmpty, s)
+		}
+	}
+	for i := 0; i+4 < len(nonEmpty); i++ {
+		if !reClassColHdr.MatchString(nonEmpty[i]) || len([]rune(nonEmpty[i])) > 20 {
+			continue
+		}
+		priceOff, qtyOff, endOff := -1, -1, 0
+		for off := 1; off <= 4 && i+off < len(nonEmpty); off++ {
+			cell := nonEmpty[i+off]
+			if len([]rune(cell)) > 24 {
+				break
+			}
+			if priceOff < 0 {
+				if loc := reOfferPriceAnchor.FindStringIndex(cell); loc != nil && !reOfferPriceSkipTail.MatchString(cell[loc[1]:]) {
+					priceOff = off
+					endOff = off
+					continue
+				}
+			}
+			if qtyOff < 0 && reTargetQtyAnchor.MatchString(cell) && !strings.Contains(cell, "최소") {
+				qtyOff = off
+				endOff = off
+				continue
+			}
+			if rePayCellAnchor.MatchString(cell) {
+				endOff = off
+				continue
+			}
+			break
+		}
+		if priceOff < 0 || qtyOff < 0 {
+			continue
+		}
+		numCols := endOff + 1
+		rowStart := i + numCols
+		if rowStart+endOff >= len(nonEmpty) {
+			continue
+		}
+		label := nonEmpty[rowStart]
+		isCom := reCommonKeyword.MatchString(label)
+		isPrf := rePrefKeyword.MatchString(label) || strings.Contains(label, "기타주")
+		if wantPreferred && isCom && !isPrf {
+			continue
+		}
+		if !wantPreferred && isPrf && !isCom {
+			continue
+		}
+		var outPx fixed.Price
+		var outQty fixed.Qty
+		hasPx, hasQty := false, false
+		if px, ok := parsePriceCell(nonEmpty[rowStart+priceOff]); ok && !px.IsZero() {
+			outPx = px
+			hasPx = true
+		}
+		qtyStr := strings.TrimPrefix(strings.TrimSpace(nonEmpty[rowStart+qtyOff]), "최대")
+		qtyStr = strings.TrimSpace(qtyStr)
+		if q, ok := parseQtyCell(qtyStr); ok && !q.IsZero() {
+			outQty = q
+			hasQty = true
+		}
+		if hasPx || hasQty {
+			return outPx, outQty, hasPx, hasQty
+		}
+	}
+	return fixed.Price{}, fixed.Qty{}, false, false
+}
+
 func extractMultiColOfferTable(txt string, wantPreferred bool) (fixed.Price, fixed.Qty, bool, bool) {
 	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(txt, "\r\n", "\n"), "\r", "\n"), "\n")
+	if px, q, hp, hq := extractVerticalOfferTable(lines, wantPreferred); hp || hq {
+		return px, q, hp, hq
+	}
 	for i := 0; i+1 < len(lines); i++ {
 		hdr := strings.TrimSpace(lines[i])
 		if hdr == "" {
@@ -2147,7 +2227,57 @@ func extractMultiColResultQtys(txt string, wantPreferred bool) (fixed.Qty, fixed
 			}
 		}
 	}
+	if tQty, eQty, bQty, ok := extractVerticalResultQtys(lines); ok {
+		return tQty, eQty, bQty, true
+	}
 	return fixed.Qty{}, fixed.Qty{}, fixed.Qty{}, false
+}
+
+func extractVerticalResultQtys(lines []string) (fixed.Qty, fixed.Qty, fixed.Qty, bool) {
+	nonEmpty := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		s := strings.TrimSpace(ln)
+		if s != "" {
+			nonEmpty = append(nonEmpty, s)
+		}
+	}
+	for i := 0; i+4 < len(nonEmpty); i++ {
+		if !reTargetQtyAnchor.MatchString(nonEmpty[i]) || len([]rune(nonEmpty[i])) > 20 {
+			continue
+		}
+		if !reTenderedQtyAnchor.MatchString(nonEmpty[i+1]) || len([]rune(nonEmpty[i+1])) > 20 {
+			continue
+		}
+		maskedNext := reTargetQtyAnchor.ReplaceAllString(nonEmpty[i+2], " ")
+		if !reBoughtQtyAnchor.MatchString(maskedNext) || len([]rune(nonEmpty[i+2])) > 20 {
+			continue
+		}
+		valStart := i + 3
+		if valStart+3 >= len(nonEmpty) {
+			break
+		}
+		if _, isQty := parseVerticalResultQtyCell(nonEmpty[valStart]); !isQty {
+			valStart++
+		}
+		if valStart+2 >= len(nonEmpty) {
+			continue
+		}
+		tq, tok := parseVerticalResultQtyCell(nonEmpty[valStart])
+		eq, eok := parseVerticalResultQtyCell(nonEmpty[valStart+1])
+		bq, bok := parseVerticalResultQtyCell(nonEmpty[valStart+2])
+		if tok && eok && bok {
+			return tq, eq, bq, true
+		}
+	}
+	return fixed.Qty{}, fixed.Qty{}, fixed.Qty{}, false
+}
+
+func parseVerticalResultQtyCell(cell string) (fixed.Qty, bool) {
+	cleaned := strings.TrimSpace(reFootnoteTag.ReplaceAllString(cell, " "))
+	if idx := strings.IndexByte(cleaned, '('); idx > 0 {
+		cleaned = strings.TrimSpace(cleaned[:idx])
+	}
+	return parseQtyCell(cleaned)
 }
 
 func rankOfThree(target, other1, other2 int) int {

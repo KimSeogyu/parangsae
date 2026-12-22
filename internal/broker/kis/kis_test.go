@@ -2138,3 +2138,83 @@ func TestFetchAccountStateRejectsEmptyOutput2(t *testing.T) {
 		t.Fatalf("expected ErrAPIRejected for empty output2, got %v", err)
 	}
 }
+
+func TestLoadConfigSplitsUnhyphenatedTenDigitAccountNo(t *testing.T) {
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, "secrets.env")
+	content := strings.Join([]string{
+		"KIS_PAPER_APP_KEY=paper-k",
+		"KIS_PAPER_APP_SECRET=paper-s",
+		"KIS_PAPER_ACCOUNT_NO=1234567802",
+	}, "\n")
+	if err := os.WriteFile(envPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfigFromStore(secrets.LoadFrom([]string{envPath}, nil), execution.ModePaper)
+	if err != nil {
+		t.Fatalf("LoadConfigFromStore failed: %v", err)
+	}
+	if cfg.AccountNo != "12345678" || cfg.ProdCode != "02" {
+		t.Fatalf("expected 12345678/02, got %s/%s", cfg.AccountNo, cfg.ProdCode)
+	}
+
+	contentOverride := content + "\nKIS_PAPER_PROD_CODE=22\n"
+	if err := os.WriteFile(envPath, []byte(contentOverride), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = LoadConfigFromStore(secrets.LoadFrom([]string{envPath}, nil), execution.ModePaper)
+	if err != nil {
+		t.Fatalf("LoadConfigFromStore override failed: %v", err)
+	}
+	if cfg.AccountNo != "12345678" || cfg.ProdCode != "22" {
+		t.Fatalf("expected explicit prod code 22 preserved, got %s/%s", cfg.AccountNo, cfg.ProdCode)
+	}
+}
+
+func TestKISAcceptsMarketKRXETFForDualBarsAndOrders(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/tokenP":
+			_, _ = w.Write([]byte(`{"access_token":"tok-etf","expires_in":3600}`))
+		case "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice":
+			_, _ = w.Write([]byte(`{"rt_cd":"0","output2":[{"stck_bsop_date":"20241227","stck_oprc":"35000","stck_hgpr":"35200","stck_lwpr":"34900","stck_clpr":"35100","acml_vol":"120000"}]}`))
+		case "/uapi/domestic-stock/v1/trading/order-cash":
+			_, _ = w.Write([]byte(`{"rt_cd":"0","output":{"KRX_FWDG_ORD_ORGNO":"91252","ODNO":"0000123456"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(Config{
+		Mode:      execution.ModePaper,
+		BaseURL:   srv.URL,
+		AppKey:    "k",
+		AppSecret: "s",
+		AccountNo: "12345678",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dt := timeline.MakeDate(2024, time.December, 27)
+	bars, err := c.FetchDailyDualOHLCV(context.Background(), "069500", instrument.MarketKRXETF, dt, dt)
+	if err != nil || len(bars) != 1 || bars[0].Bar.Market != instrument.MarketKRXETF || !bars[0].Bar.VerifiedRaw {
+		t.Fatalf("expected verified MarketKRXETF dual bar, got len=%d err=%v bars=%+v", len(bars), err, bars)
+	}
+	qty, err := fixed.QtyFromInt(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := c.SubmitOrder(context.Background(), execution.OrderRequest{
+		ClientOrderID: "etf-ord-1",
+		Symbol:        "069500",
+		Market:        instrument.MarketKRXETF,
+		Side:          ledger.SideBuy,
+		Type:          execution.OrderMarket,
+		Qty:           qty,
+		Date:          dt,
+	})
+	if err != nil || rep.BrokerOrderID != "0000123456" {
+		t.Fatalf("expected MarketKRXETF order accepted, got rep=%+v err=%v", rep, err)
+	}
+}

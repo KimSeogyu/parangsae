@@ -53,4 +53,14 @@ func TestBuybackParserActionsAndAmendments(t *testing.T) {
 	if _, ok := event.ParseWonKRW("(1,200)억원", "원"); !ok {
 		t.Fatalf("expected negative parenthesized won to parse")
 	}
+
+	wildText := "자기주식 취득 결정\n1. 취득예정주식(주)\n보통주식\n546,747\n기타주식\n-\n2. 취득예정금액(원)\n보통주식\n100,000,026,300\n기타주식\n-\n"
+	wpd, err := p.Parse("20241227000212", "20241227", "068270", "셀트리온", "주요사항보고서(자기주식취득결정)", wildText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wdoc := wpd.Detail.(Doc)
+	if wdoc.Action != ActionAcquire || wdoc.Shares != 546_747 || wdoc.AmountKRW != 100_000_026_300 {
+		t.Fatalf("wild vertical buyback parse failed: %+v", wdoc)
+	}
 }

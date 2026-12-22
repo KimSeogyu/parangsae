@@ -20,7 +20,10 @@ import (
 	"parangsae/internal/timeline"
 )
 
-const MaxXMLResponseBytes int64 = 16 << 20
+const (
+	MaxXMLResponseBytes int64 = 16 << 20
+	maxAdjOHLCDriftBps  int64 = 50
+)
 
 var (
 	ErrInvalidFChartXML        = errors.New("fchart: missing <chartdata> root")
@@ -130,6 +133,37 @@ func stripFChartCommentsAndCDATA(xmlBody string) (string, error) {
 	return sb.String(), nil
 }
 
+func normalizeAdjustedOHLC(po, ph, pl, pc fixed.Price) (fixed.Price, fixed.Price, bool) {
+	if po.IsZero() || ph.IsZero() || pl.IsZero() || pc.IsZero() || pl.Ticks() > ph.Ticks() {
+		return ph, pl, false
+	}
+	maxOC := po
+	if pc.Ticks() > maxOC.Ticks() {
+		maxOC = pc
+	}
+	minOC := po
+	if pc.Ticks() < minOC.Ticks() {
+		minOC = pc
+	}
+	if ph.Ticks() < maxOC.Ticks() {
+		diff := maxOC.Ticks() - ph.Ticks()
+		bps, err := fixed.MulDivCeil(diff, fixed.BpsDenom, maxOC.Ticks())
+		if err != nil || bps > maxAdjOHLCDriftBps {
+			return ph, pl, false
+		}
+		ph = maxOC
+	}
+	if pl.Ticks() > minOC.Ticks() {
+		diff := pl.Ticks() - minOC.Ticks()
+		bps, err := fixed.MulDivCeil(diff, fixed.BpsDenom, minOC.Ticks())
+		if err != nil || bps > maxAdjOHLCDriftBps {
+			return ph, pl, false
+		}
+		pl = minOC
+	}
+	return ph, pl, true
+}
+
 func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate timeline.Date) ([]pit.MarketBar, error) {
 	cleaned, err := stripFChartCommentsAndCDATA(xmlBody)
 	if err != nil {
@@ -181,25 +215,25 @@ func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate ti
 		if err != nil {
 			return nil, fmt.Errorf("%w: volume %q: %v", ErrMalformedItem, parts[5], err)
 		}
+		if !maxDate.IsZero() && dt.After(maxDate) {
+			continue
+		}
 		isHalted := po.IsZero() || qv.IsZero()
 		if !isHalted {
-			if po.IsZero() || ph.IsZero() || pl.IsZero() || pc.IsZero() ||
-				pl.Ticks() > po.Ticks() || po.Ticks() > ph.Ticks() ||
-				pl.Ticks() > pc.Ticks() || pc.Ticks() > ph.Ticks() {
+			normH, normL, ok := normalizeAdjustedOHLC(po, ph, pl, pc)
+			if !ok {
 				return nil, fmt.Errorf("%w: invalid OHLC bounds on %s", ErrMalformedItem, dt.ISO())
 			}
+			ph, pl = normH, normL
 		} else {
 			allZeroOHL := po.IsZero() && ph.IsZero() && pl.IsZero()
 			if !allZeroOHL {
-				if po.IsZero() || ph.IsZero() || pl.IsZero() || pc.IsZero() ||
-					pl.Ticks() > po.Ticks() || po.Ticks() > ph.Ticks() ||
-					pl.Ticks() > pc.Ticks() || pc.Ticks() > ph.Ticks() {
+				normH, normL, ok := normalizeAdjustedOHLC(po, ph, pl, pc)
+				if !ok {
 					return nil, fmt.Errorf("%w: invalid halted OHLC bounds on %s", ErrMalformedItem, dt.ISO())
 				}
+				ph, pl = normH, normL
 			}
-		}
-		if !maxDate.IsZero() && dt.After(maxDate) {
-			continue
 		}
 		if prev, dup := seenDates[dt.Int()]; dup {
 			if prev.open == po && prev.high == ph && prev.low == pl && prev.close == pc && prev.vol == qv {

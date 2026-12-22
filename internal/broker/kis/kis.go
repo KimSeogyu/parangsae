@@ -184,6 +184,18 @@ func LoadConfigFromEnv(mode execution.Mode) (Config, error) {
 	return LoadConfigFromStore(secrets.Load(), mode)
 }
 
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func LoadConfigFromStore(store *secrets.Store, mode execution.Mode) (Config, error) {
 	reqs, prodNames, urlNames := requirementsForMode(mode)
 	resolved, resolveErr := store.Resolve(reqs)
@@ -202,6 +214,12 @@ func LoadConfigFromStore(store *secrets.Store, mode execution.Mode) (Config, err
 		cfg.AccountNo = strings.TrimSpace(parts[0])
 		if cfg.ProdCode == "" && len(parts) == 2 {
 			cfg.ProdCode = strings.TrimSpace(parts[1])
+		}
+	} else if len(cfg.AccountNo) == 10 && isASCIIDigits(cfg.AccountNo) {
+		rawAcct := cfg.AccountNo
+		cfg.AccountNo = rawAcct[:8]
+		if cfg.ProdCode == "" {
+			cfg.ProdCode = rawAcct[8:]
 		}
 	}
 	if cfg.ProdCode == "" {
@@ -899,7 +917,7 @@ func (c *Client) FetchDailyDualOHLCV(ctx context.Context, symbol string, market 
 	if err := validateKRXSymbol(symbol); err != nil {
 		return nil, err
 	}
-	if market != instrument.MarketKRXKOSPI && market != instrument.MarketKRXKOSDAQ {
+	if !instrument.IsKRXExchangeMarket(market) {
 		return nil, fmt.Errorf("kis: unsupported KRX market %v", market)
 	}
 	if fromDate.IsZero() || toDate.IsZero() || fromDate.After(toDate) {
@@ -1112,7 +1130,7 @@ func (c *Client) SubmitOrder(ctx context.Context, reqOrder execution.OrderReques
 	if !reqOrder.StopPrice.IsZero() {
 		return execution.OrderReport{}, fmt.Errorf("%w: stop price unsupported by KIS cash order API", execution.ErrInvalidOrder)
 	}
-	if reqOrder.Market != 0 && reqOrder.Market != instrument.MarketKRXKOSPI && reqOrder.Market != instrument.MarketKRXKOSDAQ {
+	if reqOrder.Market != 0 && !instrument.IsKRXExchangeMarket(reqOrder.Market) {
 		return execution.OrderReport{}, fmt.Errorf("%w: unsupported KRX market %d", execution.ErrInvalidOrder, reqOrder.Market)
 	}
 	var trID string

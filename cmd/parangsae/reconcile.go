@@ -98,7 +98,7 @@ func LoadKRXRawCSV(path, symbol string, market instrument.Market, fromDate, toDa
 	if err := opendart.ValidateKRXSymbol(symbol); err != nil {
 		return nil, err
 	}
-	if market != instrument.MarketKRXKOSPI && market != instrument.MarketKRXKOSDAQ {
+	if !instrument.IsKRXExchangeMarket(market) {
 		return nil, fmt.Errorf("%w: %d", instrument.ErrInvalidMarket, market)
 	}
 	if fromDate.IsZero() || toDate.IsZero() || fromDate.After(toDate) {
@@ -611,7 +611,7 @@ func ReconcileSymbolTimeline(
 	if err := opendart.ValidateKRXSymbol(symbol); err != nil {
 		return nil, nil, err
 	}
-	if market != instrument.MarketKRXKOSPI && market != instrument.MarketKRXKOSDAQ {
+	if !instrument.IsKRXExchangeMarket(market) {
 		return nil, nil, fmt.Errorf("%w: %d", instrument.ErrInvalidMarket, market)
 	}
 	if fromDate.IsZero() || toDate.IsZero() || fromDate.After(toDate) {

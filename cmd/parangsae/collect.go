@@ -78,6 +78,8 @@ func parseCollectKRXMarket(raw string) (instrument.Market, error) {
 		return instrument.MarketKRXKOSPI, nil
 	case "KRX_KOSDAQ", "KOSDAQ":
 		return instrument.MarketKRXKOSDAQ, nil
+	case "KRX_ETF", "ETF":
+		return instrument.MarketKRXETF, nil
 	default:
 		return 0, fmt.Errorf("%w: %q", instrument.ErrInvalidMarket, raw)
 	}
@@ -350,7 +352,7 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 	bgn := fs.String("from", "20150101", "start date YYYYMMDD")
 	end := fs.String("to", "20241231", "end date YYYYMMDD")
 	detailTy := fs.String("detail-ty", "D004", "comma-separated OpenDART detail types (e.g. D004,B001)")
-	symbolsCSV := fs.String("symbols", "", "comma-separated 6-char KRX symbols with optional :KRX_KOSPI/:KRX_KOSDAQ suffix")
+	symbolsCSV := fs.String("symbols", "", "comma-separated 6-char KRX symbols with optional :KRX_KOSPI/:KRX_KOSDAQ/:KRX_ETF suffix")
 	outDir := fs.String("out-dir", "./data/kr_events", "output cache directory")
 	useKIS := fs.Bool("kis", false, "collect dual Raw+Adj daily OHLCV via KIS OpenAPI")
 	useFChart := fs.Bool("fchart", false, "collect delisted-inclusive adjusted daily OHLCV via Naver fchart")
@@ -638,7 +640,7 @@ func runCollectWithEnv(args []string, env collectEnv, logger *slog.Logger) error
 				kisMetaBySym[sym] = meta
 				mkt = meta.Market
 			}
-			if mkt != instrument.MarketKRXKOSPI && mkt != instrument.MarketKRXKOSDAQ {
+			if !instrument.IsKRXExchangeMarket(mkt) {
 				err := fmt.Errorf("unresolved KRX market for symbol %s", sym)
 				logger.Error("unresolved KRX market", "symbol", sym)
 				return collectExitError{code: 1, err: err}
