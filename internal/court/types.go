@@ -16,9 +16,10 @@ import (
 type Status string
 
 const (
-	StatusProvenValid Status = "PROVEN_VALID"
-	StatusDevPass     Status = "DEV_PASS"
-	StatusRefuted     Status = "REFUTED"
+	StatusProvenValid   Status = "PROVEN_VALID"
+	StatusDevPass       Status = "DEV_PASS"
+	StatusUncountedPass Status = "UNCOUNTED_PASS"
+	StatusRefuted       Status = "REFUTED"
 )
 
 const MinDeflatedSharpeProb = 0.95
@@ -93,7 +94,6 @@ type TrialRequest struct {
 	CumulativeTrialsM int
 	MaxTrialsM        int
 	TrialLogPath      string
-	TrialLogCanonical bool
 	Date              string
 	Stream            *timeline.Stream
 	StrategyFactory   func() engine.Strategy

@@ -75,9 +75,13 @@ func readReceiptTrialLog(path string) (forward.TrialLog, error) {
 	if strings.TrimSpace(path) == "" {
 		return forward.TrialLog{}, fmt.Errorf("%w: trial log path required", ErrReceiptTrialLog)
 	}
-	log, err := forward.ReadTrialLog(path)
+	canonical, err := requireCanonicalTrialLog(path)
 	if err != nil {
-		return forward.TrialLog{}, fmt.Errorf("%w: %s: %w", ErrReceiptTrialLog, path, err)
+		return forward.TrialLog{}, fmt.Errorf("%w: %w", ErrReceiptTrialLog, err)
+	}
+	log, err := forward.ReadTrialLog(canonical)
+	if err != nil {
+		return forward.TrialLog{}, fmt.Errorf("%w: %s: %w", ErrReceiptTrialLog, canonical, err)
 	}
 	return log, nil
 }

@@ -125,7 +125,7 @@ func TestWP6ReceiptRecordsDataStreamConfigCodeVersionAndTrialAnchor(t *testing.T
 		t.Fatalf("trial_log anchor must not embed a filesystem path (receipts stay location-independent): %v", anchor)
 	}
 	if anchor["canonical"] != false {
-		t.Fatalf("a library run that did not assert a canonical log must anchor canonical=false, got %v", anchor["canonical"])
+		t.Fatalf("a run on a log outside a repository must anchor canonical=false, got %v", anchor["canonical"])
 	}
 	if anchor["seq"] != float64(v.CumulativeTrialsM) || v.CumulativeTrialsM != 1 {
 		t.Fatalf("trial_log.seq=%v, M=%d; want both 1", anchor["seq"], v.CumulativeTrialsM)

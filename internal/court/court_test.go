@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -197,7 +196,7 @@ func TestCourtFourPropositionsDevAndHoldout(t *testing.T) {
 		t.Fatalf("expected ErrMissingTrialLog without TrialLogPath, got %v", err)
 	}
 
-	trialLogPath := filepath.Join(t.TempDir(), "trials.jsonl")
+	trialLogPath := canonicalTestLog(t)
 	devOnly, err := Judge(TrialRequest{
 		HypothesisID:    "H1_EVENT",
 		PreregSHA256:    "deadbeef12345678",
@@ -954,7 +953,7 @@ func TestP4HoldoutPrechecksSingleShotSealAndDSRGates(t *testing.T) {
 	devStream := buildSyntheticEdgeStream(2024)
 	holdStream := buildSyntheticEdgeStream(2025)
 	cfg := defaultCourtTestConfig()
-	trialLogPath := filepath.Join(t.TempDir(), "trials.jsonl")
+	trialLogPath := canonicalTestLog(t)
 
 	badDevAsHoldout, err := Judge(TrialRequest{
 		HypothesisID:    "H4_SEAL",
@@ -1282,7 +1281,7 @@ func TestASTRA05TrialLogDeferredBurnAndMarketDateBoundaries(t *testing.T) {
 	cfg := defaultCourtTestConfig()
 
 	t.Run("trial_log_requires_hypothesis_and_prereg_upfront", func(t *testing.T) {
-		trialLogPath := filepath.Join(t.TempDir(), "trials.jsonl")
+		trialLogPath := canonicalTestLog(t)
 		if _, err := Judge(TrialRequest{
 			HypothesisID:    "",
 			PreregSHA256:    "sha1",
@@ -1306,7 +1305,7 @@ func TestASTRA05TrialLogDeferredBurnAndMarketDateBoundaries(t *testing.T) {
 	})
 
 	t.Run("failed_dev_run_with_unlock_holdout_increments_m_without_burning_holdout", func(t *testing.T) {
-		trialLogPath := filepath.Join(t.TempDir(), "trials.jsonl")
+		trialLogPath := canonicalTestLog(t)
 		failedDev, err := Judge(TrialRequest{
 			HypothesisID:  "H_DEFERRED_BURN",
 			PreregSHA256:  "prereg_deferred_burn",
@@ -1371,7 +1370,7 @@ func TestASTRA05TrialLogDeferredBurnAndMarketDateBoundaries(t *testing.T) {
 	})
 
 	t.Run("holdout_rejects_pre_cutoff_bar_date_event_ts_and_2024_12_31_us_bar_while_dev_keeps_2024_12_31_us_bar", func(t *testing.T) {
-		trialLogPath := filepath.Join(t.TempDir(), "trials_bounds.jsonl")
+		trialLogPath := canonicalTestLog(t)
 		dHold := timeline.MakeDate(2025, time.January, 2)
 		dPreBar := timeline.MakeDate(2024, time.December, 20)
 		dPreEvent := timeline.MakeDate(2024, time.June, 1)
@@ -1524,7 +1523,7 @@ func TestAstraR203JudgeCanonicalHoldoutStreamSealDefeatsEmptyAndSpoofedSHA(t *te
 	devStream := buildSyntheticEdgeStream(2024)
 	holdStream := buildSyntheticEdgeStream(2025)
 	cfg := defaultCourtTestConfig()
-	trialLogPath := filepath.Join(t.TempDir(), "r203_trials.jsonl")
+	trialLogPath := canonicalTestLog(t)
 
 	shot1, err := Judge(TrialRequest{
 		HypothesisID:    "H_EMPTY_SHA_1",
@@ -1555,7 +1554,7 @@ func TestAstraR203JudgeCanonicalHoldoutStreamSealDefeatsEmptyAndSpoofedSHA(t *te
 		t.Fatalf("ASTRA-R2-03: Shot 2 on identical HoldoutStream with empty HoldoutSHA256 must fail with ErrHoldoutAlreadyUsed, got %v", err)
 	}
 
-	spoofLogPath := filepath.Join(t.TempDir(), "r203_spoof.jsonl")
+	spoofLogPath := canonicalTestLog(t)
 	if _, err := Judge(TrialRequest{
 		HypothesisID:    "H_SPOOF_1",
 		PreregSHA256:    strings.Repeat("a", 64),
@@ -1619,7 +1618,7 @@ func TestAstraR301ConcurrentSpoofedHoldoutSHAAndNonCausalMetadataSeal(t *testing
 	cfg := defaultCourtTestConfig()
 
 	t.Run("T3_X1_concurrent_spoofed_holdout_sha_on_identical_holdout_stream", func(t *testing.T) {
-		trialLogPath := filepath.Join(t.TempDir(), "t3_x1_trials.jsonl")
+		trialLogPath := canonicalTestLog(t)
 		const workers = 6
 		start := make(chan struct{})
 		var wg sync.WaitGroup
@@ -1683,7 +1682,7 @@ func TestAstraR301ConcurrentSpoofedHoldoutSHAAndNonCausalMetadataSeal(t *testing
 	})
 
 	t.Run("T3_X2_sequential_received_ts_seq_and_pre_holdout_padding_rejected", func(t *testing.T) {
-		trialLogPath := filepath.Join(t.TempDir(), "t3_x2_trials.jsonl")
+		trialLogPath := canonicalTestLog(t)
 		shot1, err := Judge(TrialRequest{
 			HypothesisID:    "H_T3_X2_SHOT1",
 			PreregSHA256:    strings.Repeat("1", 64),

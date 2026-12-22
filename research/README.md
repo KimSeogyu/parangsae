@@ -2,6 +2,10 @@
 
 This directory holds frozen experiment inputs, protocol amendments, preregistration records, and external research notes.
 
+## Canonical trial log
+
+[`prereg/trials.jsonl`](prereg/trials.jsonl) is the only log that counts court trials (`M`) and records holdout unlocks for this repository. `parangsae court` counts a run there when its `--prereg` lives in `prereg/` and refuses a preregistration anywhere else, so commit every new preregistration to `prereg/` before its first run. The log is append-only: never edit, reorder, cut or replace a row, and commit the new row with the result it records. `./scripts/verify.sh trial-log` fails when committed rows are missing or changed. Runs with `--scratch-trial-log` are reproductions or benchmarks; they are not trials and prove nothing.
+
 ## Frozen sweep inputs
 
 [`sweep-runner-inputs-v2.md`](sweep-runner-inputs-v2.md) is frozen with SHA-256 `be7f5dd05d9adc9d557355e509a4ab1c33742599a123a0167812b0fbec01dc75`. Do not edit it.

@@ -19,7 +19,7 @@ func recordHoldoutResult(ctx judgeContext, v Verdict) error {
 	if err != nil {
 		return err
 	}
-	return forward.RecordHoldoutResult(ctx.trialLogPath, forward.HoldoutResult{
+	return forward.RecordHoldoutResult(ctx.trialLog.path, forward.HoldoutResult{
 		ResultOfSeq:        v.Provenance.TrialLog.Seq,
 		UnlockRecordSHA256: v.Provenance.TrialLog.RecordSHA256,
 		VerdictStatus:      string(v.Status),

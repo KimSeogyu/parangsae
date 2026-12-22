@@ -2,7 +2,6 @@ package court
 
 import (
 	"errors"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -12,11 +11,12 @@ import (
 
 func TestWP6DevOnlyVerdictSeparatesDevPassFromDSRRefutation(t *testing.T) {
 	cfg := defaultCourtTestConfig()
-	judge := func(m int) Verdict {
+	judge := func(m int, logPath string) Verdict {
 		v, err := Judge(TrialRequest{
 			HypothesisID:      "H_WP6_DEVPASS",
 			PreregSHA256:      strings.Repeat("a", 64),
 			CumulativeTrialsM: m,
+			TrialLogPath:      logPath,
 			Stream:            buildSyntheticEdgeStream(2024),
 			StrategyFactory:   func() engine.Strategy { return &multiTradeStrat{} },
 			Config:            cfg,
@@ -26,14 +26,14 @@ func TestWP6DevOnlyVerdictSeparatesDevPassFromDSRRefutation(t *testing.T) {
 		}
 		return v
 	}
-	pass := judge(1)
+	pass := judge(1, canonicalTestLog(t))
 	if string(pass.Status) != "DEV_PASS" || pass.Holdout != nil {
 		t.Fatalf("P1..P3 + dev P4 gates passed with the holdout sealed must be DEV_PASS:\n%s", FormatVerdict(pass))
 	}
 	if pass.Propositions[3].Passed || pass.Propositions[3].Counterexample != "" {
 		t.Fatalf("a sealed holdout is not evaluated: P4 must stay unpassed with no counterexample, got %+v", pass.Propositions[3])
 	}
-	dsrFail := judge(1_000_000)
+	dsrFail := judge(1_000_000, "")
 	if dsrFail.Status != StatusRefuted || dsrFail.Propositions[3].Counterexample == "" {
 		t.Fatalf("a DSR failure at M must stay REFUTED with a P4 counterexample:\n%s", FormatVerdict(dsrFail))
 	}
@@ -47,11 +47,10 @@ func TestWP6DevOnlyVerdictSeparatesDevPassFromDSRRefutation(t *testing.T) {
 	if _, err := execution.VerifyProvenReceiptBytes(raw, "multi_trade_event"); !errors.Is(err, execution.ErrInvalidReceipt) {
 		t.Fatalf("a DEV_PASS receipt must never satisfy the live PROVEN_VALID gate, got %v", err)
 	}
-	logPath := filepath.Join(t.TempDir(), "trials.jsonl")
 	unlockFail, err := Judge(TrialRequest{
 		HypothesisID:    "H_WP6_DEVPASS_UNLOCK",
 		PreregSHA256:    strings.Repeat("b", 64),
-		TrialLogPath:    logPath,
+		TrialLogPath:    canonicalTestLog(t),
 		Stream:          buildSyntheticEdgeStream(2024),
 		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 		Config:          cfg,

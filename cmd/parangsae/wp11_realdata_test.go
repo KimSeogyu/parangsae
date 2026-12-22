@@ -86,15 +86,6 @@ func wp11Sha256FileHex(t *testing.T, path string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func wp11StagePrereg(t *testing.T, src, dir string) string {
-	t.Helper()
-	dst := filepath.Join(dir, filepath.Base(src))
-	if err := os.WriteFile(dst, wp11MustReadFile(t, src), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return dst
-}
-
 func wp11RunCourtReceipt(t *testing.T, dir string, w wp11RealDataWorkload, hypothesis string) []byte {
 	t.Helper()
 	scratch := t.TempDir()
@@ -103,12 +94,12 @@ func wp11RunCourtReceipt(t *testing.T, dir string, w wp11RealDataWorkload, hypot
 		"--strategy", w.strategy,
 		"--market", w.market,
 		"--stream", realDataFile(t, dir, w.stream),
-		"--prereg", wp11StagePrereg(t, realDataFile(t, dir, w.prereg), scratch),
+		"--prereg", realDataFile(t, dir, w.prereg),
 		"--hypothesis", hypothesis,
-		"--trial-log", filepath.Join(scratch, "trials.jsonl"),
+		"--scratch-trial-log", filepath.Join(scratch, "trials.jsonl"),
 		"--receipt-out", receiptPath,
 	})
-	if code != 0 && code != 1 && code != 3 {
+	if code != 1 && code != exitUncountedPass {
 		t.Fatalf("%s: court exited %d", w.name, code)
 	}
 	raw, err := os.ReadFile(receiptPath)

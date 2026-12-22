@@ -2,7 +2,6 @@ package court
 
 import (
 	"errors"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,7 +32,7 @@ func TestHardening_HoldoutReplayBlockedOnRenameAndDummyPadding(t *testing.T) {
 	devStream := buildSyntheticEdgeStream(2024)
 	holdStream := buildSyntheticEdgeStream(2025)
 	cfg := defaultCourtTestConfig()
-	trialLogPath := filepath.Join(t.TempDir(), "trials.jsonl")
+	trialLogPath := canonicalTestLog(t)
 
 	v1, err := Judge(TrialRequest{
 		HypothesisID:    "hyp_1",
@@ -172,7 +171,7 @@ func TestHardening_P3DropTop1RefutesOutlierPlusLosingDustWithIdleInterest(t *tes
 func TestHardening_HoldoutDSREnforcedWithEffectiveM(t *testing.T) {
 	devStream := buildSyntheticEdgeStream(2024)
 	cfg := defaultCourtTestConfig()
-	trialLogPath := filepath.Join(t.TempDir(), "trials_hold_dsr.jsonl")
+	trialLogPath := canonicalTestLog(t)
 
 	var holdFacts []timeline.Fact
 	seq := uint64(1)

@@ -44,7 +44,7 @@ func w2JudgeOnLog(t *testing.T, logPath, hyp string, tweak func(*TrialRequest)) 
 	t.Helper()
 	req := TrialRequest{
 		HypothesisID: hyp, PreregSHA256: strings.Repeat("c", 64), DataSHA256: strings.Repeat("d", 64),
-		TrialLogPath: logPath, TrialLogCanonical: true, Date: "2026-12-22",
+		TrialLogPath: logPath, Date: "2026-12-22",
 		Stream: buildSyntheticEdgeStream(2024), StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 		Config: defaultCourtTestConfig(),
 	}
@@ -74,7 +74,7 @@ func w2WriteVerdict(t *testing.T, path string, v Verdict) string {
 
 func TestW2ReceiptOfAFailedHoldoutCannotBeEditedToProven(t *testing.T) {
 	dir := t.TempDir()
-	logPath := filepath.Join(dir, "trials.jsonl")
+	logPath := canonicalTestLog(t)
 	v := w2JudgeOnLog(t, logPath, "H_W2_FAILED", w2Unlock(w2LosingStream(t, 2025)))
 	if v.Status != StatusRefuted || v.Holdout == nil || v.Holdout.NetExcessTicks >= 0 {
 		t.Fatalf("setup: the holdout must be evaluated and lose:\n%s", FormatVerdict(v))
@@ -91,7 +91,7 @@ func TestW2ReceiptOfAFailedHoldoutCannotBeEditedToProven(t *testing.T) {
 
 func TestW2ProvenReceiptMustMatchItsRecordedVerdict(t *testing.T) {
 	dir := t.TempDir()
-	logPath := filepath.Join(dir, "trials.jsonl")
+	logPath := canonicalTestLog(t)
 	v := w2JudgeOnLog(t, logPath, "H_W2_PROVEN", w2Unlock(buildSyntheticEdgeStream(2025)))
 	if _, err := VerifyProvenReceipt(w2WriteVerdict(t, filepath.Join(dir, "good.json"), v), logPath, "multi_trade_event"); err != nil {
 		t.Fatalf("the genuine receipt must verify: %v", err)
@@ -114,20 +114,39 @@ func TestW2ProvenReceiptMustMatchItsRecordedVerdict(t *testing.T) {
 
 func TestW2SideLogReceiptCannotBeEditedToCanonical(t *testing.T) {
 	dir := t.TempDir()
-	logPath := filepath.Join(dir, "side.jsonl")
-	v := w2JudgeOnLog(t, logPath, "H_W2_SIDE", func(req *TrialRequest) {
-		w2Unlock(buildSyntheticEdgeStream(2025))(req)
-		req.TrialLogCanonical = false
-	})
-	v.Provenance.TrialLog.Canonical = true
-	if _, err := VerifyProvenReceipt(w2WriteVerdict(t, filepath.Join(dir, "flag.json"), v), logPath, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) {
-		t.Fatalf("canonical=false edited to true must contradict the trial log, got %v", err)
+	canonical := canonicalTestLog(t)
+	genuine := w2JudgeOnLog(t, canonical, "H_W2_SIDE", w2Unlock(buildSyntheticEdgeStream(2025)))
+	raw, err := os.ReadFile(canonical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, sideLog := range map[string]string{
+		"outside_any_repository":   filepath.Join(dir, "trials.jsonl"),
+		"beside_the_canonical_log": filepath.Join(filepath.Dir(canonical), "side.jsonl"),
+	} {
+		if err := os.WriteFile(sideLog, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := VerifyProvenReceipt(w2WriteVerdict(t, filepath.Join(dir, name+".json"), genuine), sideLog, "multi_trade_event")
+		if !errors.Is(err, ErrReceiptTrialLog) || !errors.Is(err, ErrTrialLogNotCanonical) {
+			t.Errorf("%s: a receipt claiming canonical=true against a full copy of its log must be rejected, got %v", name, err)
+		}
+	}
+	scratch := filepath.Join(dir, "scratch.jsonl")
+	edited := genuine
+	edited.Provenance = w2JudgeOnLog(t, scratch, "H_W2_SIDE", func(*TrialRequest) {}).Provenance
+	edited.Provenance.TrialLog.Canonical = true
+	edited.Provenance.HoldoutStreamSHA256 = genuine.Provenance.HoldoutStreamSHA256
+	for _, logPath := range []string{scratch, canonical} {
+		if _, err := VerifyProvenReceipt(w2WriteVerdict(t, filepath.Join(dir, "flag.json"), edited), logPath, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) {
+			t.Errorf("a scratch anchor edited to canonical=true must contradict %s, got %v", logPath, err)
+		}
 	}
 }
 
 func TestW2ProvenReceiptWithoutARecordedResultIsRejected(t *testing.T) {
 	dir := t.TempDir()
-	logPath := filepath.Join(dir, "trials.jsonl")
+	logPath := canonicalTestLog(t)
 	v := w2JudgeOnLog(t, logPath, "H_W2_CUT", w2Unlock(buildSyntheticEdgeStream(2025)))
 	good := w2WriteVerdict(t, filepath.Join(dir, "good.json"), v)
 	raw, err := os.ReadFile(logPath)
@@ -148,7 +167,7 @@ func TestW2ProvenReceiptWithoutARecordedResultIsRejected(t *testing.T) {
 }
 
 func TestW2HoldoutResultRowIsNotCountedAsATrial(t *testing.T) {
-	logPath := filepath.Join(t.TempDir(), "trials.jsonl")
+	logPath := canonicalTestLog(t)
 	dev := func(*TrialRequest) {}
 	if v := w2JudgeOnLog(t, logPath, "H_W2_M1", dev); v.CumulativeTrialsM != 1 {
 		t.Fatalf("first dev trial M=%d, want 1", v.CumulativeTrialsM)

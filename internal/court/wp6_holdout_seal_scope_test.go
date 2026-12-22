@@ -2,7 +2,6 @@ package court
 
 import (
 	"errors"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +33,7 @@ func wp6ShiftedHoldout() *timeline.Stream {
 }
 
 func TestWP6HoldoutSealIsWindowGlobalAcrossStrategyNames(t *testing.T) {
-	logPath := filepath.Join(t.TempDir(), "trials.jsonl")
+	logPath := canonicalTestLog(t)
 	unlock := func(hyp, prereg, name string, hold *timeline.Stream) (Verdict, error) {
 		return Judge(TrialRequest{
 			HypothesisID:    hyp,

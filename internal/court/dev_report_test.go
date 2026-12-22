@@ -98,7 +98,7 @@ func TestDevReportFamilyDSRDoesNotDependOnTheRunOrder(t *testing.T) {
 	if a.FamilyDSR != b.FamilyDSR || a.FamilyDSR != eleventh.Appendix.DSR {
 		t.Fatalf("family DSR %.12f as the first run and %.12f as the eighth, want %.12f for both", a.FamilyDSR, b.FamilyDSR, eleventh.Appendix.DSR)
 	}
-	if a.CumulativeTrialsM != 1 || b.CumulativeTrialsM != 8 || a.Status != StatusDevPass || a.HypothesisID != "H_DEV_REPORT" || a.Provenance.StreamSHA256 != first.Provenance.StreamSHA256 {
+	if a.CumulativeTrialsM != 1 || b.CumulativeTrialsM != 8 || a.Status != StatusUncountedPass || a.HypothesisID != "H_DEV_REPORT" || a.Provenance.StreamSHA256 != first.Provenance.StreamSHA256 {
 		t.Fatalf("a report must identify its run: %+v / %+v", a, b)
 	}
 	late := devReportOf(t, devReportVerdict(t, 12, factory), 11)

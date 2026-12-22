@@ -24,7 +24,7 @@ func wp6WriteReceipt(t *testing.T, dir, name string, raw []byte) string {
 
 func TestWP6VerifyProvenReceiptBindsReceiptToTrialLogRecord(t *testing.T) {
 	dir := t.TempDir()
-	raw, logPath := wp6ProvenReceipt(t, dir)
+	raw, logPath := wp6ProvenReceipt(t)
 	good := wp6WriteReceipt(t, dir, "good.json", raw)
 	if _, err := VerifyProvenReceipt(good, logPath, "multi_trade_event"); err != nil {
 		t.Fatalf("genuine receipt must verify against its trial log: %v", err)
@@ -74,7 +74,7 @@ func TestWP6VerifyProvenReceiptBindsReceiptToTrialLogRecord(t *testing.T) {
 
 func TestWP6VerifyProvenReceiptRejectsEditedTrialLog(t *testing.T) {
 	dir := t.TempDir()
-	raw, logPath := wp6ProvenReceipt(t, dir)
+	raw, logPath := wp6ProvenReceipt(t)
 	good := wp6WriteReceipt(t, dir, "good.json", raw)
 	logBytes, err := os.ReadFile(logPath)
 	if err != nil {
@@ -94,7 +94,7 @@ func TestWP6VerifyProvenReceiptRejectsEditedTrialLog(t *testing.T) {
 
 func TestWP6VerifyProvenReceiptRequiresProvenanceAndCanonicalLog(t *testing.T) {
 	dir := t.TempDir()
-	raw, logPath := wp6ProvenReceipt(t, dir)
+	raw, logPath := wp6ProvenReceipt(t)
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
@@ -118,7 +118,7 @@ func TestWP6VerifyProvenReceiptRequiresProvenanceAndCanonicalLog(t *testing.T) {
 
 func TestVerifyProvenReceiptRejectsEmptyOrMissingReceiptFile(t *testing.T) {
 	dir := t.TempDir()
-	raw, logPath := wp6ProvenReceipt(t, dir)
+	raw, logPath := wp6ProvenReceipt(t)
 	rec, err := VerifyProvenReceipt(wp6WriteReceipt(t, dir, "good.json", raw), logPath, "multi_trade_event")
 	if err != nil {
 		t.Fatalf("genuine receipt must verify: %v", err)

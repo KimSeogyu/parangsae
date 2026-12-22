@@ -23,13 +23,9 @@ func TestW2CourtSymlinkedPreregKeepsItsCanonicalTrialLog(t *testing.T) {
 	if m := wp6ReceiptM(t, receipt); m != 2 {
 		t.Errorf("a symlink to the prereg must continue its trial count, got M=%d want 2", m)
 	}
-	besideLink := filepath.Join(filepath.Dir(linked.prereg), "trials.jsonl")
-	if rc := linked.court("H_W2_LINK", "--trial-log="+besideLink); rc != 2 {
-		t.Errorf("a log beside the symlink is a side log and must exit 2, got %d", rc)
-	}
-	wp6AssertAbsent(t, besideLink)
+	wp6AssertAbsent(t, filepath.Join(filepath.Dir(linked.prereg), "trials.jsonl"))
 	rows, err := forward.ReadTrials(f.canonical)
 	if err != nil || len(rows) != 2 {
-		t.Fatalf("both judged runs must land in the log beside the real prereg: rows=%d err=%v", len(rows), err)
+		t.Fatalf("both judged runs must land in the log of the repository that holds the real prereg: rows=%d err=%v", len(rows), err)
 	}
 }

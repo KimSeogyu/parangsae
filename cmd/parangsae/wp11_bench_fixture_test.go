@@ -57,8 +57,8 @@ func TestWP11BenchFixtureExercisesEveryP3Run(t *testing.T) {
 	stream, prereg := wp11WriteBenchFixture(t, dir)
 	scratch := t.TempDir()
 	receiptPath := filepath.Join(scratch, "receipt.json")
-	code := run([]string{"court", "--strategy", "etf_cta", "--market", "KRX_ETF", "--stream", stream, "--prereg", wp11StagePrereg(t, prereg, scratch), "--hypothesis", "wp11_bench_p3", "--trial-log", filepath.Join(scratch, "trials.jsonl"), "--receipt-out", receiptPath})
-	if code != 0 && code != 1 && code != 3 {
+	code := run([]string{"court", "--strategy", "etf_cta", "--market", "KRX_ETF", "--stream", stream, "--prereg", prereg, "--hypothesis", "wp11_bench_p3", "--scratch-trial-log", filepath.Join(scratch, "trials.jsonl"), "--receipt-out", receiptPath})
+	if code != 1 && code != exitUncountedPass {
 		t.Fatalf("court exited %d", code)
 	}
 	receipt := wp11DecodeJSONWithNumbers(t, wp11MustReadFile(t, receiptPath))

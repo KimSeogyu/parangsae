@@ -56,7 +56,7 @@ func TestReceiptCountsQuarantinedDisclosures(t *testing.T) {
 }
 
 func TestLiveReceiptGateParsesQuarantineCount(t *testing.T) {
-	raw, _ := wp6ProvenReceipt(t, t.TempDir())
+	raw, _ := wp6ProvenReceipt(t)
 	counted := wp6MutateReceipt(t, raw, func(prov map[string]any) { prov["quarantined_disclosures"] = 2 })
 	if _, err := execution.VerifyProvenReceiptBytes(counted, "multi_trade_event"); err != nil {
 		t.Fatalf("receipt with a quarantine count must stay readable: %v", err)
