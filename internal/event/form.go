@@ -201,6 +201,19 @@ func (l FormLabel) ReadShares(form string) (FormNumber, FormNumber) {
 	return slots[0], slots[1]
 }
 
+func (l FormLabel) StatesNone(form string) bool {
+	tail, ok := l.Tail(form)
+	if !ok {
+		return false
+	}
+	for _, cell := range leadingFormCells(tail) {
+		if value, _ := stripFormCellLabels(cell); value != "" {
+			return reFormNone.MatchString(value)
+		}
+	}
+	return false
+}
+
 type FieldRead struct {
 	Name string
 	Read bool

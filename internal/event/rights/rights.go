@@ -49,6 +49,8 @@ type rightsDocMeta struct {
 
 type Parser struct{}
 
+var recordDateLabel = event.NewFormLabel("신주배정기준일")
+
 func (Parser) Family() event.Family { return event.FamilyRights }
 
 func (Parser) Matches(reportName string) bool {
@@ -74,8 +76,20 @@ func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
 		StockCode:  in.StockCode,
 		ReportName: in.ReportName,
 		EventDate:  doc.RceptDate,
+		Unread:     unreadTerms(doc, in.PlainText),
 		Detail:     doc,
 	}, nil
+}
+
+func unreadTerms(doc RightsOfferingDoc, plainText string) string {
+	if doc.IsWithdrawn {
+		return ""
+	}
+	readsRecordDate := doc.Method != MethodShareholderAllotment || !doc.RecordDate.IsZero() || recordDateLabel.StatesNone(event.RestatedBody(plainText))
+	return event.UnreadFields(
+		event.FieldRead{Name: "method", Read: doc.Method != MethodUnknown},
+		event.FieldRead{Name: "record_date", Read: readsRecordDate},
+	)
 }
 
 func ComputeKRXExRightsDate(recordDate timeline.Date) timeline.Date {
