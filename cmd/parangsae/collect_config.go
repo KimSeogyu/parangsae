@@ -271,6 +271,10 @@ func parseFilingDate(item opendart.ListItem) (timeline.Date, error) {
 			return dt, nil
 		}
 	}
+	return filingSubmissionDate(item)
+}
+
+func filingSubmissionDate(item opendart.ListItem) (timeline.Date, error) {
 	if err := opendart.ValidateRceptNo(item.RceptNo); err != nil {
 		return timeline.Date{}, err
 	}

@@ -153,7 +153,7 @@ func (r *liveRunner) parseActiveFiling(pc *pollCycle, item opendart.ListItem) (p
 		pc.pollFailed = true
 		return parsedFiling{}, false
 	}
-	fdt, err := parseFilingDate(item)
+	fdt, err := filingSubmissionDate(item)
 	if err != nil {
 		fdt = pc.todayDate
 	}

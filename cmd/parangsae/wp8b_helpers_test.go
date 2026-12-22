@@ -42,6 +42,7 @@ type wp8bVenue struct {
 	cancelPost  int
 	ccldRows    []map[string]string
 	ccldCalls   int
+	ccldFail    bool
 	odnoSeq     int
 	dartItems   []opendart.ListItem
 	dartOnlyBg  string
@@ -99,6 +100,12 @@ func (v *wp8bVenue) serve(w http.ResponseWriter, r *http.Request) {
 	case "/uapi/domestic-stock/v1/trading/inquire-daily-ccld":
 		v.mu.Lock()
 		v.ccldCalls++
+		if v.ccldFail {
+			v.mu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"rt_cd":"1","msg_cd":"","msg1":"internal"}`))
+			return
+		}
 		rows := make([]map[string]string, 0, len(v.ccldRows))
 		for _, row := range v.ccldRows {
 			cp := make(map[string]string, len(row))

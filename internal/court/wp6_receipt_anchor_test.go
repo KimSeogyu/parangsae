@@ -124,7 +124,14 @@ func TestWP6VerifyProvenReceiptRequiresProvenanceAndCanonicalLog(t *testing.T) {
 
 func TestVerifyProvenReceiptRejectsEmptyOrMissingReceiptFile(t *testing.T) {
 	dir := t.TempDir()
-	_, logPath := wp6ProvenReceipt(t, dir)
+	raw, logPath := wp6ProvenReceipt(t, dir)
+	rec, err := VerifyProvenReceipt(wp6WriteReceipt(t, dir, "good.json", raw), logPath, "multi_trade_event")
+	if err != nil {
+		t.Fatalf("genuine receipt must verify: %v", err)
+	}
+	if want, _ := execution.VerifyProvenReceiptBytes(raw, "multi_trade_event"); rec.SHA256 != want.SHA256 || len(rec.SHA256) != 64 {
+		t.Fatalf("receipt SHA256 %q must hash the file bytes (%q)", rec.SHA256, want.SHA256)
+	}
 	for _, p := range []string{os.DevNull, filepath.Join(dir, "missing.json")} {
 		if _, err := VerifyProvenReceipt(p, logPath, "multi_trade_event"); !errors.Is(err, execution.ErrInvalidReceipt) {
 			t.Fatalf("receipt file %s must fail with ErrInvalidReceipt, got %v", p, err)
