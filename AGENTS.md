@@ -19,7 +19,7 @@ The previous Rust workspace is preserved at the `rust-archive` git tag, and the 
 | --- | --- |
 | Architecture DAG, `FloatAllowed`, `AllowedEffects`, `AllowedCapabilityCallers` | `spec/arch/ArchitecturePolicy.tla` (checked by TLC) + `internal/archcheck` (`go/ast` + `go/types`) with planted-violation tests |
 | Zero comments in `.go` files & prod/test separation | `internal/archcheck` (`zero_comments`, `prod_no_testing`, `prod_no_fortest`) |
-| Production structure & complexity (`<= 300` LOC, `<= 32 KB`, func `<= 60L/40S`, cyclomatic `<= 15`, cognitive `<= 15`, nesting `<= 3`, params `<= 4`, results `<= 3`, zero `init()`, no `//nolint`) | `.golangci.yml` (golangci-lint v2) + `scripts/verify.sh` (`filesize`, `lint`) + `lefthook.yml` + `.agents/hooks.json` (`internal/ingest/opendart/cp949_table.go` exempted from LOC/size only) |
+| Production structure & complexity (`<= 300` LOC, `<= 32 KB`, func `<= 60L/40S`, cyclomatic `<= 15`, cognitive `<= 15`, nesting `<= 3`, params `<= 4`, results `<= 3`, zero `init()`, no `//nolint`) | `.golangci.yml` (golangci-lint v2) + `scripts/verify.sh` (`setup`, `filesize`, `lint`, `pre-commit`) + `.githooks/` (`core.hooksPath`) + `.agents/hooks.json` (`internal/ingest/opendart/cp949_table.go` exempted from LOC/size only) |
 | Whole-program dead code & unused symbols | `golangci-lint` (`unused`, `unparam`, `ineffassign`, `wastedassign`) + `golang.org/x/tools/cmd/deadcode -test ./...` in `scripts/verify.sh` |
 | Zero `os/exec` process effect | `ArchitecturePolicy.tla` (`~(\E m: <<m, "process">> \in AllowedEffects)`) + `internal/archcheck` |
 | Sealed `Causal[T]` lookahead barrier | Unexported fields + runtime seal check in `internal/timeline` + `causal_sealed` AST rule in `internal/archcheck` |
@@ -29,19 +29,21 @@ The previous Rust workspace is preserved at the `rust-archive` git tag, and the 
 
 ## Required Verification Commands
 
-Both local checks and GitHub Actions (`.github/workflows/ci.yml`, `.github/workflows/verify-heavy.yml`) use `scripts/verify.sh` as the single source of truth:
+Both local checks and GitHub Actions (`.github/workflows/ci.yml`, `.github/workflows/verify-heavy.yml`) use `scripts/verify.sh` as the single source of truth. Pinned, SHA-256-verified tools (`golangci-lint`, `deadcode`, `tla2tools.jar`) auto-bootstrap into `${PARANGSAE_TOOLS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/parangsae-tools}` and are shared across clones and worktrees:
 
 ```bash
-./scripts/verify.sh            # runs go (gofmt, vet, filesize, lint, deadcode, build, -race test) + tla (ArchitecturePolicy, ManifestWrite, OrderLifecycle)
+./scripts/verify.sh            # runs go (hooks, gofmt, vet, filesize, lint, deadcode, build, -race test) + tla (ArchitecturePolicy, ManifestWrite, OrderLifecycle)
+./scripts/verify.sh setup      # bootstraps pinned tools and configures git core.hooksPath=.githooks
 ./scripts/verify.sh go         # Go checks only (incl. filesize, golangci-lint, deadcode)
 ./scripts/verify.sh filesize   # File byte-size checks only (<= 32KB prod .go, <= 500KB other)
 ./scripts/verify.sh lint       # golangci-lint config verify, golangci-lint run, deadcode
+./scripts/verify.sh pre-commit # Staged file checks run by .githooks/pre-commit
 ./scripts/verify.sh tla        # TLC checks only (auto-fetches verified tla2tools.jar v1.7.4 if missing)
 ./scripts/verify.sh heavy-fuzz # Go fuzzing on internal/fixed (FUZZTIME=60s default)
 ./scripts/verify.sh heavy-tlc  # OrderLifecycleTwoIntentSafety + SignalAggregation
 ```
 
-Local Git hooks are defined in `lefthook.yml` (`lefthook install`) and Antigravity lifecycle hooks in `.agents/hooks.json`.
+Tracked Git hooks live in `.githooks/` (`pre-commit`, `pre-push`) and are activated automatically with relative `core.hooksPath=.githooks` by `./scripts/verify.sh setup`, `./scripts/verify.sh go`, and the Antigravity `SessionStart` hook in `.agents/hooks.json`, so new `git worktree add` checkouts inherit active hooks automatically.
 
 ## Engineering & Delivery Discipline
 
