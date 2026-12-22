@@ -16,7 +16,7 @@ type LedgerEntry struct {
 }
 
 func ReadLedger(path string) ([]LedgerEntry, error) {
-	return readJSONLFile[LedgerEntry](path)
+	return readSharedLocked(path, readJSONLLocked[LedgerEntry])
 }
 
 func normalizeLedgerEntry(entry LedgerEntry) (LedgerEntry, error) {
@@ -103,6 +103,7 @@ func WriteSnapshotIfAppended(snapshotPath string, data []byte, appended bool) er
 
 type TrialRecord struct {
 	TrialSeq            int    `json:"trial_seq"`
+	PrevSHA256          string `json:"prev_sha256"`
 	HypothesisID        string `json:"hypothesis_id"`
 	StrategyName        string `json:"strategy_name,omitempty"`
 	PreregSHA256        string `json:"prereg_sha256"`
@@ -116,6 +117,7 @@ type TrialRecord struct {
 	Status              string `json:"status"`
 	Date                string `json:"date"`
 	Notes               string `json:"notes,omitempty"`
+	RecordSHA256        string `json:"-"`
 }
 
 const streamDigestNotePrefix = "stream_sha256="
@@ -229,7 +231,7 @@ func RecordTrial(path string, rec TrialRecord) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	existing, size, err := readJSONLLocked[TrialRecord](lf.file)
+	existing, size, err := readTrialChainLocked(lf.file)
 	if err != nil {
 		_ = lf.unlock()
 		return 0, err
@@ -241,6 +243,7 @@ func RecordTrial(path string, rec TrialRecord) (int, error) {
 		}
 	}
 	rec.TrialSeq = len(existing) + 1
+	rec.PrevSHA256 = trialChainTip(existing)
 	b, err := marshalJSONLLine(rec)
 	if err != nil {
 		_ = lf.unlock()
@@ -257,5 +260,5 @@ func RecordTrial(path string, rec TrialRecord) (int, error) {
 }
 
 func ReadTrials(path string) ([]TrialRecord, error) {
-	return readJSONLFile[TrialRecord](path)
+	return readSharedLocked(path, readTrialChainLocked)
 }
