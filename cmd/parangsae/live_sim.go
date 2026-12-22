@@ -24,6 +24,32 @@ const (
 	liveVenueSim liveVenue = "sim"
 )
 
+type liveMode struct {
+	exec  execution.Mode
+	venue liveVenue
+}
+
+func (m *liveMode) String() string {
+	if m.venue == liveVenueSim {
+		return string(liveVenueSim)
+	}
+	return m.exec.String()
+}
+
+func (m *liveMode) Set(raw string) error {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "paper":
+		*m = liveMode{exec: execution.ModePaper, venue: liveVenueKIS}
+	case "live":
+		*m = liveMode{exec: execution.ModeLive, venue: liveVenueKIS}
+	case "sim":
+		*m = liveMode{exec: execution.ModePaper, venue: liveVenueSim}
+	default:
+		return errors.New("want paper, live or sim")
+	}
+	return nil
+}
+
 func parseLiveVenue(raw string) (liveVenue, error) {
 	switch v := liveVenue(raw); v {
 	case liveVenueKIS, liveVenueSim:
@@ -60,7 +86,7 @@ func registerSimFlags(fs *flag.FlagSet, opt *liveSimOptions) {
 }
 
 func applySimPathDefaults(opt *liveCLIOptions, explicit map[string]bool) {
-	if !isSimMode(opt.modeStr) {
+	if opt.mode.venue != liveVenueSim {
 		return
 	}
 	for name, target := range map[string]struct {
@@ -77,10 +103,8 @@ func applySimPathDefaults(opt *liveCLIOptions, explicit map[string]bool) {
 	}
 }
 
-func isSimMode(raw string) bool { return strings.EqualFold(strings.TrimSpace(raw), "sim") }
-
 func validateSimOptions(opt liveCLIOptions) error {
-	if !isSimMode(opt.modeStr) {
+	if opt.mode.venue != liveVenueSim {
 		if opt.sim.accountSet || opt.sim.initialCashSet {
 			return errors.New("--sim-account and --sim-initial-cash-krw apply only with --mode=sim")
 		}
@@ -117,7 +141,7 @@ func requireDistinctPaths(paths ...string) error {
 }
 
 func preflightSimAccount(opt liveCLIOptions, logger *slog.Logger) int {
-	if !isSimMode(opt.modeStr) || !opt.bootstrapFromBroker {
+	if opt.mode.venue != liveVenueSim || !opt.bootstrapFromBroker {
 		return 0
 	}
 	_, statErr := os.Stat(opt.sim.accountPath)
@@ -136,7 +160,7 @@ func preflightSimAccount(opt liveCLIOptions, logger *slog.Logger) int {
 	}
 }
 
-func preflightLedgerVenue(opt liveCLIOptions, venue liveVenue, logger *slog.Logger) int {
+func preflightLedgerVenue(opt liveCLIOptions, logger *slog.Logger) int {
 	if _, statErr := os.Stat(opt.ledgerStatePath); errors.Is(statErr, os.ErrNotExist) {
 		return 0
 	}
@@ -145,34 +169,54 @@ func preflightLedgerVenue(opt liveCLIOptions, venue liveVenue, logger *slog.Logg
 		logger.Error("load --ledger-state failed", "path", opt.ledgerStatePath, "err", err)
 		return 1
 	}
-	if st.venue != venue {
-		logger.Error("--ledger-state belongs to another venue; give each venue its own --ledger-state and --wal", "path", opt.ledgerStatePath, "ledger_venue", st.venue.label(), "requested_venue", venue.label())
+	if st.venue != opt.mode.venue {
+		logger.Error("--ledger-state belongs to another venue; give each venue its own --ledger-state and --wal", "path", opt.ledgerStatePath, "ledger_venue", st.venue.label(), "requested_venue", opt.mode.venue.label())
 		return 2
 	}
 	return 0
 }
 
-func bindWALVenue(wal *execution.WAL, venue liveVenue, logger *slog.Logger) int {
-	err := wal.BindVenue(string(venue))
+func openVenueWAL(opt liveCLIOptions) (*execution.WAL, error) {
+	if opt.mode.venue == liveVenueKIS {
+		return execution.OpenWAL(opt.walPath)
+	}
+	return execution.OpenVenueWAL(opt.walPath, string(opt.mode.venue))
+}
+
+func openLiveWAL(opt liveCLIOptions, logger *slog.Logger) (*execution.WAL, int) {
+	wal, err := openVenueWAL(opt)
 	if err == nil {
-		return 0
+		return wal, 0
 	}
-	logger.Error("bind --wal to its venue failed", "requested_venue", venue.label(), "err", err)
 	if errors.Is(err, execution.ErrWALVenue) {
-		return 2
+		logger.Error("--wal cannot be used by this venue; give each venue its own --wal and --ledger-state", "path", opt.walPath, "requested_venue", opt.mode.venue.label(), "err", err)
+		return nil, 2
 	}
-	return 1
+	logger.Error("open wal failed", "err", err)
+	return nil, 1
+}
+
+func initSimQuotes(s *liveSession, store *secrets.Store) (*kis.QuoteClient, bool) {
+	cfg, err := kis.LoadQuoteConfigFromStore(store)
+	if err != nil {
+		s.logger.Error("load kis config failed", "err", err)
+		return nil, false
+	}
+	if base := strings.TrimSpace(s.opt.kisBaseURL); base != "" {
+		cfg.BaseURL = base
+	}
+	quotes, err := kis.NewQuoteClient(cfg)
+	if err != nil {
+		s.logger.Error("init kis quote client failed", "err", err)
+		return nil, false
+	}
+	s.logger.Info("simulated prices come from this KIS quote server", "quotes", cfg.String())
+	return quotes, true
 }
 
 func initSimClients(s *liveSession, store *secrets.Store) (liveVenueClients, int) {
-	kisCfg, err := liveKISConfig(s.opt, store, execution.ModeLive)
-	if err != nil {
-		s.logger.Error("load kis config failed", "err", err)
-		return liveVenueClients{}, 1
-	}
-	quotes, err := kis.NewQuoteClient(kisCfg)
-	if err != nil {
-		s.logger.Error("init kis quote client failed", "err", err)
+	quotes, ok := initSimQuotes(s, store)
+	if !ok {
 		return liveVenueClients{}, 1
 	}
 	account, err := s.openSimAccount(sim.Config{Path: s.opt.sim.accountPath, Quotes: quotes, Now: s.now, Logger: s.logger})
@@ -183,7 +227,7 @@ func initSimClients(s *liveSession, store *secrets.Store) (liveVenueClients, int
 		}
 		return liveVenueClients{}, 1
 	}
-	return liveVenueClients{port: account, quotes: quotes, bars: quotes, holdings: account, release: account.Close}, 0
+	return liveVenueClients{port: account, quotes: quotes, bars: quotes, holdings: account, orphans: account, release: account.Close}, 0
 }
 
 func (s *liveSession) openSimAccount(cfg sim.Config) (*sim.Broker, error) {
@@ -209,6 +253,17 @@ func (s *liveSession) openSimAccount(cfg sim.Config) (*sim.Broker, error) {
 
 type liveHoldingsVerifier interface {
 	VerifyHoldings(ctx context.Context) error
+}
+
+type liveOrphanSettler interface {
+	SettleOrphanOrders(ctx context.Context, known func(clientOrderID string) bool) error
+}
+
+func (s *liveSession) settleSimOrphans(ctx context.Context) error {
+	if s.venue.orphans == nil {
+		return nil
+	}
+	return s.venue.orphans.SettleOrphanOrders(ctx, s.wal.Has)
 }
 
 func (r *liveRunner) verifySimHoldings(pc *pollCycle) error {

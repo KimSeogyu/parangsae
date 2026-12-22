@@ -122,7 +122,7 @@ func (v *venue) reopen() {
 
 func (v *venue) quote(symbol string, price, volume int64) {
 	v.t.Helper()
-	v.quotes.spot[symbol] = kis.SessionQuote{Symbol: symbol, Price: won(v.t, price), UpperLimit: won(v.t, price*13/10), LowerLimit: won(v.t, price*7/10), Volume: shares(v.t, volume)}
+	v.quotes.spot[symbol] = kis.SessionQuote{Symbol: symbol, Price: won(v.t, price), UpperLimit: won(v.t, price*13/10), LowerLimit: won(v.t, price*7/10), Volume: shares(v.t, volume), StatusCode: "55"}
 }
 
 type rowSpec struct {
@@ -673,6 +673,8 @@ func TestDamagedAccountFileIsAnErrorNotAnEmptyAccount(t *testing.T) {
 		"dropped order":     {edit(func(m map[string]any) { m["orders"] = []any{} }), ErrAccountCorrupt},
 		"no orders field":   {edit(func(m map[string]any) { delete(m, "orders") }), ErrAccountCorrupt},
 		"no holdings field": {edit(func(m map[string]any) { delete(m, "holdings") }), ErrAccountCorrupt},
+		"no sales field":    {edit(func(m map[string]any) { delete(m, "unverified_sales") }), ErrAccountCorrupt},
+		"unusable sale":     {edit(func(m map[string]any) { m["unverified_sales"] = []any{map[string]any{"symbol": etf}} }), ErrAccountCorrupt},
 	} {
 		if err := v.broker.Close(); err != nil {
 			t.Fatal(err)
@@ -779,8 +781,8 @@ func TestASoldPositionIsForgottenOnceItsSaleSessionIsVerified(t *testing.T) {
 	reads := v.quotes.rowReads
 	v.now = kst(23, 18, 0, 0)
 	v.account()
-	if v.quotes.rowReads != reads || len(v.broker.state.Holdings) != 0 {
-		t.Fatalf("the sold position is still followed: %+v", v.broker.state.Holdings)
+	if v.quotes.rowReads != reads || len(v.broker.state.Holdings) != 0 || len(v.broker.state.UnverifiedSales) != 0 {
+		t.Fatalf("the sold position is still followed: %+v %+v", v.broker.state.Holdings, v.broker.state.UnverifiedSales)
 	}
 }
 

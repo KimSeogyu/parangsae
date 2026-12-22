@@ -11,7 +11,7 @@ import (
 )
 
 type liveCLIOptions struct {
-	modeStr             string
+	mode                liveMode
 	confirmLive         bool
 	maxOrderKRW         int64
 	maxDailyLossKRW     int64
@@ -39,8 +39,8 @@ type liveCLIOptions struct {
 
 func parseLiveFlags(args []string) (liveCLIOptions, error) {
 	fs := flag.NewFlagSet("live", flag.ContinueOnError)
-	var opt liveCLIOptions
-	fs.StringVar(&opt.modeStr, "mode", "paper", "execution mode: paper | live | sim (real KIS quotes, orders filled only in the local --sim-account)")
+	opt := liveCLIOptions{mode: liveMode{exec: execution.ModePaper, venue: liveVenueKIS}}
+	fs.Var(&opt.mode, "mode", "execution mode: paper | live | sim (real KIS quotes, orders filled only in the local --sim-account)")
 	fs.BoolVar(&opt.confirmLive, "confirm-live", false, "explicit acknowledgement required for --mode=live")
 	fs.Int64Var(&opt.maxOrderKRW, "max-order-krw", 0, "per-order notional cap in KRW at the reference price known when the order is sent; a market fill can land above it, and reduce-only sells are exempt")
 	fs.Int64Var(&opt.maxDailyLossKRW, "max-daily-loss-krw", 0, "hard daily loss kill-switch in KRW")
@@ -81,19 +81,6 @@ func liveStrategyDetailTypes(stratName string) ([]string, bool) {
 		return []string{"B001"}, true
 	default:
 		return nil, false
-	}
-}
-
-func parseLiveMode(raw string) (execution.Mode, liveVenue, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "paper":
-		return execution.ModePaper, liveVenueKIS, true
-	case "live":
-		return execution.ModeLive, liveVenueKIS, true
-	case "sim":
-		return execution.ModePaper, liveVenueSim, true
-	default:
-		return 0, "", false
 	}
 }
 

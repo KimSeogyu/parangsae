@@ -65,8 +65,8 @@ func (o order) verifyFilledState() error {
 }
 
 func (s accountState) verify() error {
-	if s.InitialCashTicks <= 0 || s.CashTicks < 0 || s.Holdings == nil || s.Orders == nil {
-		return errors.New("missing or negative cash, holdings or orders")
+	if s.InitialCashTicks <= 0 || s.CashTicks < 0 || s.Holdings == nil || s.UnverifiedSales == nil || s.Orders == nil {
+		return errors.New("missing or negative cash, holdings, unverified sales or orders")
 	}
 	cash := s.InitialCashTicks
 	held := make(map[string]int64)
@@ -95,12 +95,21 @@ func (s accountState) verify() error {
 	if cash != s.CashTicks {
 		return fmt.Errorf("cash is %d ticks but its fills add up to %d", s.CashTicks, cash)
 	}
-	return s.verifyHoldings(held)
+	return errors.Join(s.verifyHoldings(held), verifySpans(s.UnverifiedSales))
+}
+
+func verifySpans(sales []heldSpan) error {
+	for _, sold := range sales {
+		if sold.Symbol == "" || !instrument.IsKRXExchangeMarket(sold.Market) || sold.Since.IsZero() || sold.Through.Before(sold.Since) {
+			return fmt.Errorf("unverified sale of %q is unusable", sold.Symbol)
+		}
+	}
+	return nil
 }
 
 func (s accountState) verifyHoldings(fromFills map[string]int64) error {
 	for symbol, h := range s.Holdings {
-		if h.QtyTicks < 0 || h.HeldSince.IsZero() || !instrument.IsKRXExchangeMarket(h.Market) {
+		if h.QtyTicks <= 0 || h.HeldSince.IsZero() || !instrument.IsKRXExchangeMarket(h.Market) {
 			return fmt.Errorf("holding %s is unusable", symbol)
 		}
 		if h.QtyTicks != fromFills[symbol] {

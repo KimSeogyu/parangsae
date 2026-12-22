@@ -157,7 +157,11 @@ func (s accountState) sessionCapLeftTicks(o order, volume fixed.Qty) (int64, err
 
 func (s *accountState) fillAtQuote(idx int, quote kis.SessionQuote) error {
 	o := s.Orders[idx]
-	if o.lockedAt(quote.Price) {
+	halted, err := quote.IsHalted()
+	if err != nil {
+		return err
+	}
+	if halted || o.lockedAt(quote.Price) {
 		return nil
 	}
 	left, err := s.sessionCapLeftTicks(o, quote.Volume)

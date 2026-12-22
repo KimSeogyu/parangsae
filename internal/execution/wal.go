@@ -98,6 +98,10 @@ type WAL struct {
 }
 
 func OpenWAL(path string) (*WAL, error) {
+	return openOwnedWAL(path, "")
+}
+
+func openOwnedWAL(path, venue string) (*WAL, error) {
 	w := &WAL{
 		path: path,
 		seen: make(map[string]OrderState),
@@ -109,18 +113,30 @@ func OpenWAL(path string) (*WAL, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := scanWALRecords(f, w); err != nil {
-		_ = flockFile(f, syscall.LOCK_UN)
-		_ = f.Close()
-		return nil, err
-	}
-	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+	if err := w.load(f, venue); err != nil {
 		_ = flockFile(f, syscall.LOCK_UN)
 		_ = f.Close()
 		return nil, err
 	}
 	w.file = f
 	return w, nil
+}
+
+func (w *WAL) load(f *os.File, venue string) error {
+	validOffset, err := scanWALRecords(f, w)
+	if err != nil {
+		return err
+	}
+	if err := w.requireVenue(venue); err != nil {
+		return err
+	}
+	if w.hadTornTail {
+		if err := truncateTornTail(f, validOffset); err != nil {
+			return err
+		}
+	}
+	_, err = f.Seek(0, io.SeekEnd)
+	return err
 }
 
 func openAndLockWALFile(path string) (*os.File, error) {
@@ -176,47 +192,42 @@ func syncNewWAL(f *os.File, dir string) error {
 	return nil
 }
 
-func truncateTornTail(f *os.File, validOffset int64, label string) error {
+func truncateTornTail(f *os.File, validOffset int64) error {
 	if err := f.Truncate(validOffset); err != nil {
-		return fmt.Errorf("wal truncate %s: %w", label, err)
+		return fmt.Errorf("wal truncate torn tail: %w", err)
 	}
 	if err := f.Sync(); err != nil {
-		return fmt.Errorf("wal sync %s: %w", label, err)
+		return fmt.Errorf("wal sync torn tail: %w", err)
 	}
 	return nil
 }
 
 type walScanner struct {
-	file        *os.File
 	br          *bufio.Reader
 	wal         *WAL
 	validOffset int64
 }
 
-func scanWALRecords(f *os.File, w *WAL) error {
-	s := walScanner{
-		file: f,
-		br:   bufio.NewReaderSize(f, 64*1024),
-		wal:  w,
-	}
+func scanWALRecords(f *os.File, w *WAL) (int64, error) {
+	s := walScanner{br: bufio.NewReaderSize(f, 64*1024), wal: w}
 	for {
 		line, err := readWALLine(s.br, maxWALLineBytes)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if line.atEOF && len(line.data) == 0 {
-			return nil
+			return s.validOffset, nil
 		}
 		if !line.hasNL {
-			if err := truncateTornTail(s.file, s.validOffset, "torn tail"); err != nil {
-				return err
-			}
 			s.wal.hadTornTail = true
-			return nil
+			return s.validOffset, nil
 		}
 		done, err := s.processLine(line.data)
-		if err != nil || done {
-			return err
+		if err != nil {
+			return 0, err
+		}
+		if done {
+			return s.validOffset, nil
 		}
 	}
 }
@@ -236,9 +247,6 @@ func (s *walScanner) processLine(rawLine []byte) (bool, error) {
 	if err := json.Unmarshal(trimmed, &rec); err != nil {
 		if !isFinalLine {
 			return false, fmt.Errorf("%w: %w", ErrCorruptWAL, err)
-		}
-		if tErr := truncateTornTail(s.file, s.validOffset, "corrupt tail"); tErr != nil {
-			return false, tErr
 		}
 		s.wal.hadTornTail = true
 		return true, nil

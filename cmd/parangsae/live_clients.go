@@ -15,25 +15,18 @@ type liveVenueClients struct {
 	quotes   liveQuoteProvider
 	bars     liveBarProvider
 	holdings liveHoldingsVerifier
+	orphans  liveOrphanSettler
 	release  func() error
 }
 
-func liveKISConfig(opt liveCLIOptions, store *secrets.Store, mode execution.Mode) (kis.Config, error) {
-	cfg, err := kis.LoadConfigFromStore(store, mode)
-	if err != nil {
-		return kis.Config{}, err
-	}
-	if base := strings.TrimSpace(opt.kisBaseURL); base != "" {
-		cfg.BaseURL = base
-	}
-	return cfg, nil
-}
-
 func initKISClients(s *liveSession, store *secrets.Store) (liveVenueClients, int) {
-	kisCfg, err := liveKISConfig(s.opt, store, s.cfg.mode)
+	kisCfg, err := kis.LoadConfigFromStore(store, s.opt.mode.exec)
 	if err != nil {
 		s.logger.Error("load kis config failed", "err", err)
 		return liveVenueClients{}, 1
+	}
+	if base := strings.TrimSpace(s.opt.kisBaseURL); base != "" {
+		kisCfg.BaseURL = base
 	}
 	client, err := kis.NewClient(kisCfg)
 	if err != nil {
@@ -44,7 +37,7 @@ func initKISClients(s *liveSession, store *secrets.Store) (liveVenueClients, int
 }
 
 func initVenueClients(s *liveSession, store *secrets.Store) (liveVenueClients, int) {
-	if s.cfg.venue == liveVenueSim {
+	if s.opt.mode.venue == liveVenueSim {
 		return initSimClients(s, store)
 	}
 	return initKISClients(s, store)

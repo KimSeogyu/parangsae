@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -59,8 +59,12 @@ func newQuoteVenue(t *testing.T) (*quoteVenue, string) {
 	return v, srv.URL
 }
 
-func quoteTestConfig(baseURL string) Config {
-	return Config{Mode: execution.ModeLive, BaseURL: baseURL, AppKey: "quote-key", AppSecret: "quote-secret", AccountNo: "87654321", ProdCode: "01"}
+func quoteTestConfig(baseURL string) QuoteConfig {
+	return QuoteConfig{BaseURL: baseURL, AppKey: "quote-key", AppSecret: "quote-secret"}
+}
+
+func quoteTestStore(env map[string]string) *secrets.Store {
+	return secrets.LoadFrom(nil, func(k string) string { return env[k] })
 }
 
 func newTestQuoteClient(t *testing.T, baseURL string) *QuoteClient {
@@ -99,9 +103,21 @@ func TestQuoteClientExposesOnlyMarketDataMethods(t *testing.T) {
 	}
 }
 
-func TestQuoteClientDropsTheAccountNumber(t *testing.T) {
+func TestQuoteClientNeverHoldsTheAccountNumber(t *testing.T) {
 	v, base := newQuoteVenue(t)
-	q := newTestQuoteClient(t, base)
+	cfg, err := LoadQuoteConfigFromStore(quoteTestStore(map[string]string{
+		"KIS_LIVE_APP_KEY": "live-key", "KIS_LIVE_APP_SECRET": "live-secret", "KIS_LIVE_ACCOUNT_NO": "87654321-01", "KIS_LIVE_BASE_URL": base,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held := fmt.Sprintf("%+v %#v", cfg, struct{ QuoteConfig }{cfg}); strings.Contains(held, "87654321") || strings.Contains(held, "live-secret") {
+		t.Fatalf("the quote configuration shows a secret: %s", held)
+	}
+	q, err := NewQuoteClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if q.inner.cfg.AccountNo != "" || q.inner.cfg.ProdCode != "" {
 		t.Fatal("QuoteClient kept account fields")
 	}
@@ -210,38 +226,54 @@ func TestQuoteClientTransportStopsOrderMethodsOfTheInnerClient(t *testing.T) {
 	}
 }
 
-func TestQuoteClientKeepsABasePathPrefix(t *testing.T) {
-	tr := quoteOnlyTransport{scheme: "https", host: "quotes.example", pathPrefix: "/gw"}
-	for target, want := range map[string]bool{
-		"https://quotes.example/gw/uapi/domestic-stock/v1/quotations/inquire-price": true,
-		"https://quotes.example/uapi/domestic-stock/v1/quotations/inquire-price":    false,
-		"https://quotes.example/gw/uapi/domestic-stock/v1/trading/order-cash":       false,
-	} {
-		u, err := url.Parse(target)
-		if err != nil {
-			t.Fatal(err)
+func TestQuoteClientRefusesABaseURLWithAPath(t *testing.T) {
+	v, base := newQuoteVenue(t)
+	for _, suffix := range []string{"/gw", "/uapi/domestic-stock/v1/trading/order-cash", "/uapi/domestic-stock/v1/trading/order-cash%23", "/%2e%2e", "/."} {
+		if _, err := NewQuoteClient(quoteTestConfig(base + suffix)); !errors.Is(err, ErrQuoteServer) {
+			t.Fatalf("base URL with path %q: want ErrQuoteServer, got %v", suffix, err)
 		}
-		if got := tr.allows(&http.Request{Method: http.MethodGet, URL: u}); got != want {
-			t.Fatalf("allows(%s) = %v, want %v", target, got, want)
+	}
+	for _, suffix := range []string{"/", "//", "?", "#"} {
+		q := newTestQuoteClient(t, base+suffix)
+		if _, err := q.FetchCurrentPrice(context.Background(), "005930"); err != nil {
+			t.Fatalf("base URL ending in %q names the same server: %v", suffix, err)
+		}
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for _, line := range v.requests {
+		if line != "POST /oauth2/tokenP" && !strings.HasPrefix(line, "GET /uapi/domestic-stock/v1/quotations/") {
+			t.Fatalf("unexpected request %s", line)
 		}
 	}
 }
 
-func TestQuoteClientNeedsLiveCredentialsButNoAccount(t *testing.T) {
+func TestQuoteClientRefusesTheKISPaperServer(t *testing.T) {
+	t.Setenv("PARANGSAE_CACHE_DIR", t.TempDir())
+	for name, env := range map[string]map[string]string{
+		"live set":    {"KIS_LIVE_APP_KEY": "k", "KIS_LIVE_APP_SECRET": "s", "KIS_LIVE_BASE_URL": BaseURLPaper},
+		"generic set": {"KIS_APP_KEY": "k", "KIS_APP_SECRET": "s", "KIS_BASE_URL": BaseURLPaper},
+		"other form":  {"KIS_LIVE_APP_KEY": "k", "KIS_LIVE_APP_SECRET": "s", "KIS_LIVE_BASE_URL": "https://OpenAPIVTS.koreainvestment.com./"},
+	} {
+		cfg, err := LoadQuoteConfigFromStore(quoteTestStore(env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewQuoteClient(cfg); !errors.Is(err, ErrQuoteServer) || !strings.Contains(err.Error(), "paper server") {
+			t.Fatalf("%s: want ErrQuoteServer naming the paper server, got %v", name, err)
+		}
+	}
+}
+
+func TestQuoteClientUsesTheRealServerUnlessToldOtherwise(t *testing.T) {
 	cfg := quoteTestConfig("")
-	cfg.AccountNo = ""
 	cfg.TokenCachePath = t.TempDir() + "/token.json"
 	q, err := NewQuoteClient(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if q.inner.cfg.BaseURL != BaseURLLive {
-		t.Fatalf("quotes must default to the real KIS server, got %s", q.inner.cfg.BaseURL)
-	}
-	paper := quoteTestConfig("")
-	paper.Mode = execution.ModePaper
-	if _, err := NewQuoteClient(paper); !errors.Is(err, ErrMissingCreds) {
-		t.Fatalf("paper credentials must be refused, got %v", err)
+	if q.inner.cfg.BaseURL != BaseURLLive || q.inner.minInterval == 0 {
+		t.Fatalf("quotes must default to the paced real KIS server, got %s every %s", q.inner.cfg.BaseURL, q.inner.minInterval)
 	}
 	keyless := quoteTestConfig("")
 	keyless.AppKey = ""
@@ -254,12 +286,55 @@ func TestQuoteClientNeedsLiveCredentialsButNoAccount(t *testing.T) {
 	}
 }
 
-func TestQuoteClientBuiltFromTheLiveCredentialSet(t *testing.T) {
-	env := map[string]string{
-		"KIS_LIVE_APP_KEY": "live-key", "KIS_LIVE_APP_SECRET": "live-secret", "KIS_LIVE_ACCOUNT_NO": "87654321-01",
-		"KIS_PAPER_APP_KEY": "paper-key", "KIS_PAPER_APP_SECRET": "paper-secret", "KIS_PAPER_ACCOUNT_NO": "50123456-01",
+func TestQuoteConfigNeedsOneCompleteKeyPairAndNothingElse(t *testing.T) {
+	paper := map[string]string{"KIS_PAPER_APP_KEY": "paper-key", "KIS_PAPER_APP_SECRET": "paper-secret", "KIS_PAPER_ACCOUNT_NO": "50123456-01"}
+	for name, tc := range map[string]struct {
+		env     map[string]string
+		wantKey string
+	}{
+		"live pair without an account":    {map[string]string{"KIS_LIVE_APP_KEY": "live-key", "KIS_LIVE_APP_SECRET": "live-secret"}, "live-key"},
+		"live pair, malformed account":    {map[string]string{"KIS_LIVE_APP_KEY": "live-key", "KIS_LIVE_APP_SECRET": "live-secret", "KIS_LIVE_ACCOUNT_NO": "bogus"}, "live-key"},
+		"generic pair":                    {map[string]string{"KIS_APP_KEY": "generic-key", "KIS_APP_SECRET": "generic-secret"}, "generic-key"},
+		"live pair before generic pair":   {map[string]string{"KIS_LIVE_APP_KEY": "live-key", "KIS_LIVE_APP_SECRET": "live-secret", "KIS_APP_KEY": "generic-key", "KIS_APP_SECRET": "generic-secret"}, "live-key"},
+		"paper pair only":                 {nil, ""},
+		"pair split between the two sets": {map[string]string{"KIS_LIVE_APP_KEY": "live-key", "KIS_APP_SECRET": "generic-secret"}, ""},
+	} {
+		env := map[string]string{}
+		for _, src := range []map[string]string{paper, tc.env} {
+			for k, v := range src {
+				env[k] = v
+			}
+		}
+		cfg, err := LoadQuoteConfigFromStore(quoteTestStore(env))
+		if tc.wantKey == "" {
+			if !errors.Is(err, ErrMissingCreds) {
+				t.Fatalf("%s: want ErrMissingCreds, got %v", name, err)
+			}
+			continue
+		}
+		if err != nil || cfg.AppKey != tc.wantKey {
+			t.Fatalf("%s: key %q, %v; want %q", name, cfg.AppKey, err, tc.wantKey)
+		}
 	}
-	cfg, err := LoadConfigFromStore(secrets.LoadFrom(nil, func(k string) string { return env[k] }), execution.ModeLive)
+}
+
+func TestQuoteConfigRefusesSkippedSecretFilesLikeTheOrderClient(t *testing.T) {
+	path := t.TempDir() + "/wide.env"
+	if err := os.WriteFile(path, []byte("KIS_LIVE_APP_KEY=k\nKIS_LIVE_APP_SECRET=s\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadQuoteConfigFromStore(secrets.LoadFrom([]string{path}, nil)); !errors.Is(err, secrets.ErrInsecurePermissions) {
+		t.Fatalf("want ErrInsecurePermissions, got %v", err)
+	}
+}
+
+func TestQuoteClientDiagnosticsNameTheLiveKeyAndNoAccountVariable(t *testing.T) {
+	cfg, err := LoadQuoteConfigFromStore(quoteTestStore(map[string]string{
+		"KIS_LIVE_APP_KEY": "live-key", "KIS_LIVE_APP_SECRET": "live-secret", "KIS_LIVE_ACCOUNT_NO": "87654321-01",
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,6 +348,23 @@ func TestQuoteClientBuiltFromTheLiveCredentialSet(t *testing.T) {
 	}
 	if d := q.inner.diagnostic(""); strings.Contains(d, "ACCOUNT_NO") || !strings.Contains(d, "KIS_LIVE_APP_KEY") {
 		t.Fatalf("diagnostics must name the live key and no account variable: %s", d)
+	}
+}
+
+func TestSessionQuoteTellsAHaltFromAnUnknownStatus(t *testing.T) {
+	v, base := newQuoteVenue(t)
+	q := newTestQuoteClient(t, base)
+	for status, want := range map[string]struct{ halted, known bool }{"55": {false, true}, "58": {true, true}, "": {false, false}} {
+		v.mu.Lock()
+		v.price = strings.Replace(quoteVenuePrice, "\"iscd_stat_cls_code\":\"55\"", "\"iscd_stat_cls_code\":\""+status+"\"", 1)
+		v.mu.Unlock()
+		quote, err := q.FetchSessionQuote(context.Background(), "005930")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if halted, err := quote.IsHalted(); halted != want.halted || (err == nil) != want.known {
+			t.Fatalf("status %q: halted=%v err=%v, want %+v", status, halted, err, want)
+		}
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"path"
 	"strings"
 
@@ -15,9 +14,8 @@ import (
 )
 
 const (
-	tokenIssuePath            = "/oauth2/tokenP"
-	quotationsPathPrefix      = "/uapi/domestic-stock/v1/quotations/"
-	unusedCredentialNameLabel = "unused"
+	tokenIssuePath       = "/oauth2/tokenP"
+	quotationsPathPrefix = "/uapi/domestic-stock/v1/quotations/"
 )
 
 var ErrQuoteOnly = errors.New("kis: quote-only client refuses any request except token issuance and quotations")
@@ -28,46 +26,40 @@ type SessionQuote struct {
 	UpperLimit fixed.Price
 	LowerLimit fixed.Price
 	Volume     fixed.Qty
+	StatusCode string
+}
+
+func (q SessionQuote) IsHalted() (bool, error) {
+	if q.StatusCode == "" {
+		return false, fmt.Errorf("%w: session quote %s has no iscd_stat_cls_code, so a trading halt cannot be ruled out", ErrAPIRejected, q.Symbol)
+	}
+	return q.StatusCode == statusNotTradable, nil
 }
 
 type QuoteClient struct {
 	inner *Client
 }
 
-func NewQuoteClient(cfg Config) (*QuoteClient, error) {
-	if cfg.Mode != execution.ModeLive {
-		return nil, fmt.Errorf("%w: quotes need the live credential set, got mode %s", ErrMissingCreds, cfg.Mode.String())
-	}
-	if cfg.BaseURL == "" {
-		cfg.BaseURL = defaultBaseURL(cfg.Mode)
-	}
-	if err := validateBaseURL(cfg.Mode, cfg.BaseURL); err != nil {
+func NewQuoteClient(cfg QuoteConfig) (*QuoteClient, error) {
+	server, err := quoteServerURL(cfg.BaseURL)
+	if err != nil {
 		return nil, err
 	}
 	if cfg.AppKey == "" || cfg.AppSecret == "" {
 		return nil, ErrMissingCreds
 	}
-	base, err := url.Parse(strings.TrimSpace(cfg.BaseURL))
-	if err != nil {
-		return nil, fmt.Errorf("%w: invalid base URL", ErrInsecureBaseURL)
-	}
-	cfg.AccountNo, cfg.ProdCode = "", ""
-	cfg.provenance.accountNoName, cfg.provenance.prodCodeFrom = unusedCredentialNameLabel, unusedCredentialNameLabel
-	inner := newPacedClient(cfg)
-	inner.http.Transport = quoteOnlyTransport{
-		next:       http.DefaultTransport,
-		scheme:     base.Scheme,
-		host:       base.Host,
-		pathPrefix: strings.TrimRight(base.Path, "/"),
-	}
+	inner := newPacedClient(Config{
+		Mode: execution.ModeLive, BaseURL: server.String(), AppKey: cfg.AppKey, AppSecret: cfg.AppSecret,
+		TokenCachePath: cfg.TokenCachePath, provenance: cfg.provenance,
+	})
+	inner.http.Transport = quoteOnlyTransport{next: http.DefaultTransport, scheme: server.Scheme, host: server.Host}
 	return &QuoteClient{inner: inner}, nil
 }
 
 type quoteOnlyTransport struct {
-	next       http.RoundTripper
-	scheme     string
-	host       string
-	pathPrefix string
+	next   http.RoundTripper
+	scheme string
+	host   string
 }
 
 func (t quoteOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -85,15 +77,14 @@ func (t quoteOnlyTransport) allows(req *http.Request) bool {
 	if u.Scheme != t.scheme || u.Host != t.host || u.User != nil || (req.Host != "" && req.Host != t.host) {
 		return false
 	}
-	rest, ok := strings.CutPrefix(u.Path, t.pathPrefix)
-	if !ok || u.RawPath != "" || path.Clean(u.Path) != u.Path {
+	if u.RawPath != "" || path.Clean(u.Path) != u.Path {
 		return false
 	}
 	switch req.Method {
 	case http.MethodPost:
-		return rest == tokenIssuePath
+		return u.Path == tokenIssuePath
 	case http.MethodGet:
-		return strings.HasPrefix(rest, quotationsPathPrefix)
+		return strings.HasPrefix(u.Path, quotationsPathPrefix)
 	default:
 		return false
 	}
@@ -133,10 +124,11 @@ type sessionQuoteResp struct {
 	RtCd   string `json:"rt_cd"`
 	Msg1   string `json:"msg1"`
 	Output struct {
-		StckPrpr string `json:"stck_prpr"`
-		StckMxpr string `json:"stck_mxpr"`
-		StckLlam string `json:"stck_llam"`
-		AcmlVol  string `json:"acml_vol"`
+		StckPrpr        string `json:"stck_prpr"`
+		StckMxpr        string `json:"stck_mxpr"`
+		StckLlam        string `json:"stck_llam"`
+		AcmlVol         string `json:"acml_vol"`
+		IscdStatClsCode string `json:"iscd_stat_cls_code"`
 	} `json:"output"`
 }
 
@@ -160,5 +152,5 @@ func (r sessionQuoteResp) quote(symbol string) (SessionQuote, error) {
 	if lower.Ticks() <= 0 || price.Ticks() < lower.Ticks() || price.Ticks() > upper.Ticks() {
 		return SessionQuote{}, fmt.Errorf("%w: session quote %s price %s is outside its limits %s..%s", ErrAPIRejected, symbol, r.Output.StckPrpr, r.Output.StckLlam, r.Output.StckMxpr)
 	}
-	return SessionQuote{Symbol: symbol, Price: price, UpperLimit: upper, LowerLimit: lower, Volume: volume}, nil
+	return SessionQuote{Symbol: symbol, Price: price, UpperLimit: upper, LowerLimit: lower, Volume: volume, StatusCode: strings.TrimSpace(r.Output.IscdStatClsCode)}, nil
 }

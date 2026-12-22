@@ -37,6 +37,26 @@ func (b *Broker) query(ctx context.Context, clientOrderID, brokerOrderID string)
 	return b.state.Orders[idx].report()
 }
 
+func (b *Broker) SettleOrphanOrders(ctx context.Context, known func(clientOrderID string) bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.reloadIfStale(); err != nil {
+		return err
+	}
+	for idx := range b.state.Orders {
+		if known(b.state.Orders[idx].ClientOrderID) {
+			continue
+		}
+		if err := b.settle(ctx, idx); err != nil {
+			return err
+		}
+		if o := b.state.Orders[idx]; o.isOpen() {
+			return fmt.Errorf("simulated order %s of %s is still open but its WAL record is gone; it ends by itself, so try again after %s", o.BrokerOrderID, o.Session.ISO(), formatKST(o.endsAt()))
+		}
+	}
+	return nil
+}
+
 func (b *Broker) CancelOrder(_ context.Context, req execution.CancelRequest) (execution.OrderReport, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -76,6 +96,7 @@ func (b *Broker) end(next accountState, idx int, end orderEnd) error {
 	if err := b.commit(next); err != nil {
 		return err
 	}
+	b.verifiedThrough = timeline.Date{}
 	msg := "simulated order ended without a fill"
 	if next.Orders[idx].Fill.QtyTicks > 0 {
 		msg = "simulated order ended with a fill"
@@ -84,19 +105,20 @@ func (b *Broker) end(next accountState, idx int, end orderEnd) error {
 	return nil
 }
 
+func (o order) endsAt() timeline.UtcMicros {
+	if o.Call == callRegular {
+		return o.Session.KSTMarketCloseMicros()
+	}
+	return rowFinalAt(o.Session)
+}
+
 func (b *Broker) settle(ctx context.Context, idx int) error {
 	o, now := b.state.Orders[idx], b.nowMicros()
-	if !o.isOpen() {
+	if !o.isOpen() || now < o.endsAt() {
 		return nil
 	}
 	if o.Call == callRegular {
-		if now < o.Session.KSTMarketCloseMicros() {
-			return nil
-		}
 		return b.end(b.state.clone(), idx, orderEnd{state: execution.StateExpired, reason: "session ended"})
-	}
-	if now < rowFinalAt(o.Session) {
-		return nil
 	}
 	row, err := b.auctionRow(ctx, o)
 	if err == nil {
@@ -113,9 +135,9 @@ func (b *Broker) settle(ctx context.Context, idx int) error {
 }
 
 func (b *Broker) auctionRow(ctx context.Context, o order) (kis.DualDailyBar, error) {
-	span := heldSpan{symbol: o.Symbol, market: o.Market, since: o.Session, through: o.Session}
+	span := heldSpan{Symbol: o.Symbol, Market: o.Market, Since: o.Session, Through: o.Session}
 	if h, held := b.state.Holdings[o.Symbol]; held {
-		span.since = h.HeldSince
+		span.Since = h.HeldSince
 	}
 	rows, err := b.fetchSpan(ctx, span)
 	if err != nil {
@@ -173,7 +195,6 @@ func (b *Broker) settleAuction(idx int, row kis.DualDailyBar) error {
 		if err := next.book(idx, f); err != nil {
 			return err
 		}
-		b.verifiedThrough = timeline.Date{}
 	}
 	return b.end(next, idx, orderEnd{state: execution.StateExpired, reason: "participation cap of the session volume"})
 }

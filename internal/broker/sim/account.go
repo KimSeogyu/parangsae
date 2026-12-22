@@ -64,7 +64,7 @@ func (b *Broker) create(initialCash fixed.Cash) error {
 	}
 	return b.commit(accountState{
 		Schema: accountSchema, InitialCashTicks: initialCash.Ticks(), CashTicks: initialCash.Ticks(),
-		Holdings: map[string]holding{}, Orders: []order{},
+		Holdings: map[string]holding{}, UnverifiedSales: []heldSpan{}, Orders: []order{},
 	})
 }
 
@@ -137,9 +137,6 @@ func (b *Broker) FetchAccountState(ctx context.Context) (execution.AccountState,
 		Positions: make(map[string]fixed.Qty, len(b.state.Holdings)),
 	}
 	for symbol, h := range b.state.Holdings {
-		if h.QtyTicks == 0 {
-			continue
-		}
 		qty, err := fixed.NewQty(h.QtyTicks)
 		if err != nil {
 			return execution.AccountState{}, err

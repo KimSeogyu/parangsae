@@ -13,6 +13,8 @@ import (
 	"parangsae/internal/instrument"
 )
 
+const statusNotTradable = "58"
+
 func (c *Client) fetchInquirePrice(ctx context.Context, symbol, op string) (httpResult, error) {
 	if err := validateKRXSymbol(symbol); err != nil {
 		return httpResult{}, err
@@ -73,7 +75,7 @@ func (c *Client) FetchSymbolMeta(ctx context.Context, symbol string) (SymbolMeta
 		return SymbolMeta{}, fmt.Errorf("%w: %s", ErrAPIRejected, c.scrubWithToken(out.Msg1, res.token))
 	}
 	statusStr := strings.TrimSpace(out.Output.IscdStatClsCode)
-	isDelisted := statusStr == "58"
+	isDelisted := statusStr == statusNotTradable
 	market, err := classifySymbolMarket(symbol, out.Output.RprsMrktKorName, isDelisted)
 	if err != nil {
 		return SymbolMeta{}, err

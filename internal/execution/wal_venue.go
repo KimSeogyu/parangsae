@@ -1,7 +1,11 @@
 package execution
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -14,21 +18,57 @@ func validateVenueWALRecord(rec WALRecord) error {
 	return nil
 }
 
-func (w *WAL) venue() (string, bool) {
-	recs := w.Records()
-	if len(recs) > 0 && recs[0].Kind == walVenueKind {
-		return recs[0].Venue, true
+func OpenVenueWAL(path, venue string) (*WAL, error) {
+	rec := WALRecord{Kind: walVenueKind, Venue: venue}
+	if err := validateVenueWALRecord(rec); err != nil {
+		return nil, err
 	}
-	return "", len(recs) > 0
+	if strings.TrimSpace(path) == "" {
+		return nil, fmt.Errorf("%w: the WAL of venue %q needs a file path", ErrWALVenue, venue)
+	}
+	if err := createVenueWAL(path, rec); err != nil {
+		return nil, fmt.Errorf("wal create for venue %q: %w", venue, err)
+	}
+	return openOwnedWAL(path, venue)
 }
 
-func (w *WAL) BindVenue(venue string) error {
-	bound, used := w.venue()
-	if bound == venue {
+func (w *WAL) requireVenue(venue string) error {
+	owner := ""
+	if len(w.records) > 0 && w.records[0].Kind == walVenueKind {
+		owner = w.records[0].Venue
+	}
+	if owner == venue {
 		return nil
 	}
-	if used || venue == "" {
-		return fmt.Errorf("%w: it belongs to venue %q, not %q", ErrWALVenue, bound, venue)
+	if owner == "" {
+		return fmt.Errorf("%w: %s existed without a VENUE record, so venue %q cannot use it; name a new file", ErrWALVenue, w.path, venue)
 	}
-	return w.Append(WALRecord{Kind: walVenueKind, Venue: venue})
+	return fmt.Errorf("%w: %s belongs to venue %q, not %q", ErrWALVenue, w.path, owner, venue)
+}
+
+func createVenueWAL(path string, rec WALRecord) error {
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	line, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	_, writeErr := tmp.Write(append(line, '\n'))
+	if err := errors.Join(writeErr, tmp.Sync(), tmp.Close()); err != nil {
+		return err
+	}
+	if err := os.Link(tmp.Name(), path); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return syncDir(dir)
 }

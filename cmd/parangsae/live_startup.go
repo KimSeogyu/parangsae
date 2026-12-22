@@ -33,14 +33,14 @@ type liveSession struct {
 	today  timeline.Date
 }
 
-func preflightLiveState(opt liveCLIOptions, venue liveVenue, logger *slog.Logger) int {
+func preflightLiveState(opt liveCLIOptions, logger *slog.Logger) int {
 	if code := preflightBootstrapCheck(opt, logger); code != 0 {
 		return code
 	}
 	if code := preflightSimAccount(opt, logger); code != 0 {
 		return code
 	}
-	return preflightLedgerVenue(opt, venue, logger)
+	return preflightLedgerVenue(opt, logger)
 }
 
 func preflightBootstrapCheck(opt liveCLIOptions, logger *slog.Logger) int {
@@ -82,9 +82,6 @@ func (s *liveSession) releaseVenue() {
 }
 
 func (s *liveSession) initExecutor() int {
-	if code := bindWALVenue(s.wal, s.cfg.venue, s.logger); code != 0 {
-		return code
-	}
 	store := secrets.Load()
 	var code int
 	if s.venue, code = initVenueClients(s, store); code != 0 {
@@ -148,6 +145,10 @@ func (s *liveSession) resolveBeforeBootstrap(ctx context.Context) int {
 			return 1
 		}
 	}
+	if err := s.settleSimOrphans(ctx); err != nil {
+		s.logger.Error("settle simulated orders missing from --wal failed", "err", err)
+		return 1
+	}
 	return 0
 }
 
@@ -176,7 +177,7 @@ func (s *liveSession) bootstrapLedgerState(ctx context.Context) (loadedLiveLedge
 	}
 	st := newLiveRuntimeState()
 	st.strategy = s.cfg.strategy.name
-	st.venue = s.cfg.venue
+	st.venue = s.opt.mode.venue
 	st.currentKSTDay = s.today.Compact()
 	if st.appliedFills, err = walAppliedFills(s.wal, s.guard); err != nil {
 		s.logger.Error("seed applied fills from WAL failed", "err", err)
@@ -253,7 +254,7 @@ func (s *liveSession) reconcileStartup(ctx context.Context, runner *liveRunner) 
 		runner.logger.Error("startup reconciliation failed", "err", err)
 		return 1
 	}
-	runner.logger.Info("startup reconciliation passed", "mode", s.cfg.modeLabel(), "strategy", runner.strategyName, "cash_ticks", runner.led.Cash.Ticks(), "positions", len(runner.led.Positions))
+	runner.logger.Info("startup reconciliation passed", "mode", s.opt.mode.String(), "strategy", runner.strategyName, "cash_ticks", runner.led.Cash.Ticks(), "positions", len(runner.led.Positions))
 	if !runner.guard.IsHalted() {
 		return 0
 	}

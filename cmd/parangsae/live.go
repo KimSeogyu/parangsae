@@ -28,18 +28,9 @@ type liveStrategyConfig struct {
 }
 
 type validatedLiveConfig struct {
-	mode     execution.Mode
-	venue    liveVenue
 	cashTol  fixed.Cash
 	flags    execution.LiveSafetyFlags
 	strategy liveStrategyConfig
-}
-
-func (c validatedLiveConfig) modeLabel() string {
-	if c.venue == liveVenueSim {
-		return string(liveVenueSim)
-	}
-	return c.mode.String()
 }
 
 func resolveLiveStrategyConfig(opt liveCLIOptions, logger *slog.Logger) (liveStrategyConfig, bool) {
@@ -85,13 +76,8 @@ func resolveDisclosureStrategyConfig(opt liveCLIOptions, logger *slog.Logger, st
 }
 
 func validateLiveCLIOptions(opt liveCLIOptions, logger *slog.Logger) (validatedLiveConfig, bool) {
-	mode, venue, ok := parseLiveMode(opt.modeStr)
-	if !ok {
-		logger.Error("invalid --mode", "mode", opt.modeStr)
-		return validatedLiveConfig{}, false
-	}
 	if err := validateSimOptions(opt); err != nil {
-		logger.Error("invalid flags for --mode", "mode", opt.modeStr, "err", err)
+		logger.Error("invalid flags for --mode", "mode", opt.mode.String(), "err", err)
 		return validatedLiveConfig{}, false
 	}
 	cashTol, ok := validateLiveTimingAndPaths(opt, logger)
@@ -117,14 +103,14 @@ func validateLiveCLIOptions(opt liveCLIOptions, logger *slog.Logger) (validatedL
 		return validatedLiveConfig{}, false
 	}
 	flags := execution.LiveSafetyFlags{
-		Mode: mode, ConfirmLive: opt.confirmLive, MaxOrderKRW: maxOrd, MaxDailyLossKRW: maxLoss,
+		Mode: opt.mode.exec, ConfirmLive: opt.confirmLive, MaxOrderKRW: maxOrd, MaxDailyLossKRW: maxLoss,
 		StrategyName: strat.name, Receipt: receiptPtr, AllowUnverified: opt.allowUnverified,
 	}
 	if err := flags.Validate(); err != nil {
 		logger.Error("live safety flags rejected", "err", err)
 		return validatedLiveConfig{}, false
 	}
-	return validatedLiveConfig{mode: mode, venue: venue, cashTol: cashTol, flags: flags, strategy: strat}, true
+	return validatedLiveConfig{cashTol: cashTol, flags: flags, strategy: strat}, true
 }
 
 func verifyLiveReceipt(opt liveCLIOptions, stratName string, logger *slog.Logger) (*execution.VerifiedReceipt, bool) {
@@ -158,7 +144,7 @@ func runLiveLoop(ctx context.Context, s *liveSession, runner *liveRunner) int {
 		return 0
 	}
 	if ctx.Err() != nil {
-		runner.logger.Info("graceful shutdown complete", "mode", s.cfg.modeLabel())
+		runner.logger.Info("graceful shutdown complete", "mode", s.opt.mode.String())
 		return 0
 	}
 	ticker := time.NewTicker(s.opt.pollInterval)
@@ -166,7 +152,7 @@ func runLiveLoop(ctx context.Context, s *liveSession, runner *liveRunner) int {
 	for {
 		select {
 		case <-ctx.Done():
-			runner.logger.Info("graceful shutdown complete", "mode", s.cfg.modeLabel())
+			runner.logger.Info("graceful shutdown complete", "mode", s.opt.mode.String())
 			return 0
 		case <-ticker.C:
 			if err := runner.pollOnce(ctx, s.now()); errors.Is(err, sim.ErrCorporateAction) {
@@ -190,16 +176,15 @@ func runLiveWithClock(args []string, now func() time.Time) int {
 	if !ok {
 		return 2
 	}
-	if cfg.venue == liveVenueSim {
+	if opt.mode.venue == liveVenueSim {
 		logger = logger.With("simulated", true)
 	}
-	if code := preflightLiveState(opt, cfg.venue, logger); code != 0 {
+	if code := preflightLiveState(opt, logger); code != 0 {
 		return code
 	}
-	wal, err := execution.OpenWAL(opt.walPath)
-	if err != nil {
-		logger.Error("open wal failed", "err", err)
-		return 1
+	wal, code := openLiveWAL(opt, logger)
+	if code != 0 {
+		return code
 	}
 	defer func() { _ = wal.Close() }()
 	sess := &liveSession{opt: opt, cfg: cfg, wal: wal, logger: logger, now: now}

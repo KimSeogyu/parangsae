@@ -75,11 +75,13 @@ type accountState struct {
 	InitialCashTicks int64              `json:"initial_cash_ticks"`
 	CashTicks        int64              `json:"cash_ticks"`
 	Holdings         map[string]holding `json:"holdings"`
+	UnverifiedSales  []heldSpan         `json:"unverified_sales"`
 	Orders           []order            `json:"orders"`
 }
 
 func (s accountState) clone() accountState {
 	s.Holdings = maps.Clone(s.Holdings)
+	s.UnverifiedSales = slices.Clone(s.UnverifiedSales)
 	s.Orders = slices.Clone(s.Orders)
 	return s
 }
@@ -109,28 +111,48 @@ func (s *accountState) book(idx int, f fill) error {
 	if cash < 0 {
 		return fmt.Errorf("%w: the fill of %s costs more than the simulated cash", ErrMarketData, o.ClientOrderID)
 	}
-	h, known := s.Holdings[o.Symbol]
-	if !known {
-		h = holding{Market: o.Market, HeldSince: o.Session}
-	}
 	if o.Side == ledger.SideBuy {
-		h.QtyTicks, err = fixed.CheckedAdd(h.QtyTicks, f.QtyTicks)
+		err = s.addShares(*o, f.QtyTicks)
 	} else {
-		h.QtyTicks, err = fixed.CheckedSub(h.QtyTicks, f.QtyTicks)
+		err = s.removeShares(*o, f.QtyTicks)
 	}
 	if err != nil {
 		return err
 	}
-	if h.QtyTicks < 0 {
-		return fmt.Errorf("%w: the fill of %s sells more than is held", ErrMarketData, o.ClientOrderID)
-	}
 	s.CashTicks = cash
-	s.Holdings[o.Symbol] = h
 	o.Fill = f
 	o.State = execution.StatePartiallyFilled
 	if o.remainingTicks() == 0 {
 		o.State = execution.StateFilled
 	}
+	return nil
+}
+
+func (s *accountState) addShares(o order, qtyTicks int64) error {
+	h, held := s.Holdings[o.Symbol]
+	if !held {
+		h = holding{Market: o.Market, HeldSince: o.Session}
+	}
+	var err error
+	if h.QtyTicks, err = fixed.CheckedAdd(h.QtyTicks, qtyTicks); err != nil {
+		return err
+	}
+	s.Holdings[o.Symbol] = h
+	return nil
+}
+
+func (s *accountState) removeShares(o order, qtyTicks int64) error {
+	h := s.Holdings[o.Symbol]
+	if qtyTicks > h.QtyTicks {
+		return fmt.Errorf("%w: the fill of %s sells more than is held", ErrMarketData, o.ClientOrderID)
+	}
+	h.QtyTicks -= qtyTicks
+	if h.QtyTicks > 0 {
+		s.Holdings[o.Symbol] = h
+		return nil
+	}
+	delete(s.Holdings, o.Symbol)
+	s.UnverifiedSales = append(s.UnverifiedSales, heldSpan{Symbol: o.Symbol, Market: h.Market, Since: h.HeldSince, Through: o.Session})
 	return nil
 }
 
