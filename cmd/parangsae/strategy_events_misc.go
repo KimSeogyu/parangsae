@@ -53,6 +53,9 @@ func (s *flowSmartMoneyStrat) buildFlowExits(ctx *engine.CausalContext) []execut
 }
 
 func (s *flowSmartMoneyStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+	if err := refuseEventSelectedUniverse(ctx); err != nil {
+		return nil, err
+	}
 	if s.hist == nil {
 		s.hist = newBarHistory(4)
 		s.exitBySym = make(map[string]timeline.Date)
@@ -116,11 +119,10 @@ func matchedFlowSignStreak(ctx *engine.CausalContext, sym string, needDays int, 
 }
 
 type nxtPostDisclosureStrat struct {
-	maxGapBps     int64
-	holdDays      int
-	seenRcepts    map[string]bool
-	parentByRcept map[string]string
-	exitBySym     map[string]timeline.Date
+	maxGapBps int64
+	holdDays  int
+	filings   firstSightFilings
+	exitBySym map[string]timeline.Date
 }
 
 func (*nxtPostDisclosureStrat) Name() string { return "kr_nxt_post_disclosure_v1" }
@@ -136,28 +138,23 @@ func isTradableNXTBar(bar pit.MarketBar, maxGapBps int64) bool {
 	return okGap && gap < maxGapBps
 }
 
-func (s *nxtPostDisclosureStrat) tryNXTEntry(ctx *engine.CausalContext, disc pit.DisclosureRecord, remCash int64) (execution.OrderRequest, int64, bool) {
+func (s *nxtPostDisclosureStrat) tryNXTEntry(ctx *engine.CausalContext, disc pit.DisclosureRecord, remCash int64, ordered map[string]bool) (execution.OrderRequest, int64, bool) {
 	doc, ok := disc.Payload.(buyback.Doc)
 	if !ok || doc.StockCode == "" || doc.Action != buyback.ActionAcquire {
 		return execution.OrderRequest{}, 0, false
 	}
-	root := disclosureLineageRoot(doc.RceptNo, s.parentByRcept)
-	if s.seenRcepts[root] || (disc.Supersedes != "" && s.seenRcepts[disc.Supersedes]) {
-		s.seenRcepts[doc.RceptNo], s.seenRcepts[root] = true, true
-		return execution.OrderRequest{}, 0, false
-	}
 	bar, hasBar := ctx.LatestBar(doc.StockCode)
-	if s.seenRcepts[doc.RceptNo] || !hasBar || !isTradableNXTBar(bar, s.maxGapBps) {
+	if !hasBar || !isTradableNXTBar(bar, s.maxGapBps) {
 		return execution.OrderRequest{}, 0, false
 	}
-	if !ctx.PositionQty(doc.StockCode).IsZero() || ctx.HasPendingOrder(doc.StockCode) {
+	if ordered[doc.StockCode] || !ctx.PositionQty(doc.StockCode).IsZero() || ctx.HasPendingOrder(doc.StockCode) {
 		return execution.OrderRequest{}, 0, false
 	}
 	qty, reserved, ok := sizeFiveSlotEntry(remCash, bar.RawClose)
 	if !ok {
 		return execution.OrderRequest{}, 0, false
 	}
-	s.seenRcepts[doc.RceptNo], s.seenRcepts[root] = true, true
+	ordered[doc.StockCode] = true
 	hold := s.holdDays
 	if hold <= 0 {
 		hold = 5
@@ -172,17 +169,16 @@ func (s *nxtPostDisclosureStrat) tryNXTEntry(ctx *engine.CausalContext, disc pit
 }
 
 func (s *nxtPostDisclosureStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	if s.seenRcepts == nil {
-		s.seenRcepts = make(map[string]bool)
-		s.parentByRcept = make(map[string]string)
+	if s.exitBySym == nil {
 		s.exitBySym = make(map[string]timeline.Date)
 	}
-	updateDisclosureParents(ctx, s.parentByRcept)
+	fresh := s.filings.take(ctx, ctx.ActiveDisclosures())
 	cleanupInactiveExitDates(ctx, s.exitBySym, nil)
-	orders := buildScheduledExitOrders(ctx, s.exitBySym, "nxt-exit")
+	orders := buildScheduledExitOrders(ctx, s.exitBySym, "nxt-exit", dueFromSessionStart)
 	remCash := ctx.Cash().Ticks()
-	for _, disc := range ctx.ActiveDisclosures() {
-		ord, reserved, ok := s.tryNXTEntry(ctx, disc, remCash)
+	ordered := make(map[string]bool)
+	for _, disc := range fresh {
+		ord, reserved, ok := s.tryNXTEntry(ctx, disc, remCash, ordered)
 		if !ok {
 			continue
 		}

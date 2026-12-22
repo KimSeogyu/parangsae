@@ -1,9 +1,8 @@
 package main
 
 import (
+	"errors"
 	"fmt"
-	"math"
-	"math/big"
 
 	"parangsae/internal/engine"
 	"parangsae/internal/execution"
@@ -17,11 +16,18 @@ const (
 	maxAbsReturnBps        int64 = 1_000_000
 	rebalanceReserveBps    int64 = 150
 	defaultRebalanceDriftB int64 = 500
+	inverseVolScale        int64 = 1_000_000_000
+)
+
+var (
+	errEventSelectedUniverse = errors.New("cross-sectional strategy refuses an event-selected stream")
+	errRegimeSeriesMissing   = errors.New("regime series is missing")
+	errRegimeSeriesStale     = errors.New("regime series is stale")
+	errRegimeSeriesInvalid   = errors.New("regime series is unusable")
 )
 
 type seriesQuery struct {
 	series    string
-	symbol    string
 	wantUnit  pit.MetricUnit
 	targetExp int8
 }
@@ -45,7 +51,11 @@ func resolveStrategyFactory(name string) (func() engine.Strategy, error) {
 		return func() engine.Strategy { return &etfRiskParityStrat{volWin: 20, driftBps: defaultRebalanceDriftB} }, nil
 	case "regime_switch":
 		return func() engine.Strategy {
-			return &regimeSwitchStrat{trendWin: 20, volWin: 20, driftBps: defaultRebalanceDriftB}
+			return &regimeSwitchStrat{
+				trendWin: 20, volWin: 20, driftBps: defaultRebalanceDriftB,
+				vkospiStressX100: 2500, usdkrwStressX100: 145000, kr3yYieldStressBps: 400,
+				maxSeriesLagSessions: 1,
+			}
 		}, nil
 	case "residual_mom":
 		return func() engine.Strategy { return &residualMomStrat{lookback: 20, skip: 2, topK: 3} }, nil
@@ -66,18 +76,6 @@ func resolveStrategyFactory(name string) (func() engine.Strategy, error) {
 	default:
 		return nil, fmt.Errorf("unknown strategy %q", name)
 	}
-}
-
-func isqrtBig(n *big.Int) int64 {
-	if n == nil || n.Sign() <= 0 {
-		return 0
-	}
-	var r big.Int
-	r.Sqrt(n)
-	if !r.IsInt64() {
-		return math.MaxInt64
-	}
-	return r.Int64()
 }
 
 func clampedReturnBps(cur, prev fixed.Price) (int64, bool) {
@@ -129,12 +127,40 @@ func rescaleMetricToExp(val int64, fromExp, targetExp int8) (int64, bool) {
 	return cur, true
 }
 
-func latestSeriesScaled(ctx *engine.CausalContext, q seriesQuery) (int64, bool) {
-	rec, ok := ctx.LatestSeries(q.series, q.symbol)
-	if !ok || rec.Unit != q.wantUnit {
-		return 0, false
+func refuseEventSelectedUniverse(ctx *engine.CausalContext) error {
+	for _, cf := range ctx.StepFacts() {
+		if f := cf.Value(); f.Kind == timeline.FactDisclosure {
+			return fmt.Errorf("%w: stream carries a filing for %s, so its bar symbols were assembled around events; build the universe from a preregistered symbol list", errEventSelectedUniverse, f.Symbol)
+		}
 	}
-	return rescaleMetricToExp(rec.Value, rec.ScaleExp, q.targetExp)
+	return nil
+}
+
+func lastCompletedKRXSession(ctx *engine.CausalContext) timeline.Date {
+	today := ctx.Date()
+	if instrument.IsKRXTradingDay(today) && ctx.DecisionTime().Micros() >= today.KSTMarketCloseMicros() {
+		return today
+	}
+	return instrument.AddKRXTradingDays(today, -1)
+}
+
+func latestSeriesScaled(ctx *engine.CausalContext, q seriesQuery, maxLagSessions int) (int64, error) {
+	rec, ok := ctx.LatestSeries(q.series, "")
+	if !ok {
+		return 0, fmt.Errorf("%w: no %s print visible at %s", errRegimeSeriesMissing, q.series, ctx.Date().ISO())
+	}
+	if rec.Unit != q.wantUnit {
+		return 0, fmt.Errorf("%w: %s dated %s has unit %s, want %s", errRegimeSeriesInvalid, q.series, rec.Date.ISO(), rec.Unit, q.wantUnit)
+	}
+	oldest := instrument.AddKRXTradingDays(lastCompletedKRXSession(ctx), -maxLagSessions)
+	if rec.Date.Before(oldest) {
+		return 0, fmt.Errorf("%w: %s last dated %s, more than %d KRX session(s) before %s", errRegimeSeriesStale, q.series, rec.Date.ISO(), maxLagSessions, ctx.Date().ISO())
+	}
+	v, ok := rescaleMetricToExp(rec.Value, rec.ScaleExp, q.targetExp)
+	if !ok {
+		return 0, fmt.Errorf("%w: %s value %d at scale %d overflows scale %d", errRegimeSeriesInvalid, q.series, rec.Value, rec.ScaleExp, q.targetExp)
+	}
+	return v, nil
 }
 
 func estimateEquityTicks(ctx *engine.CausalContext) int64 {

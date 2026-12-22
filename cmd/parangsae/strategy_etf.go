@@ -112,26 +112,38 @@ func (s *etfRiskParityStrat) OnDecision(ctx *engine.CausalContext) ([]execution.
 }
 
 type regimeSwitchStrat struct {
-	trendWin int
-	volWin   int
-	driftBps int64
-	hist     *barHistory
+	trendWin             int
+	volWin               int
+	driftBps             int64
+	vkospiStressX100     int64
+	usdkrwStressX100     int64
+	kr3yYieldStressBps   int64
+	maxSeriesLagSessions int
+	hist                 *barHistory
 }
 
 func (*regimeSwitchStrat) Name() string { return "kr_regime_switch_v1" }
 
-func computeMacroStress(ctx *engine.CausalContext) int {
+func (s *regimeSwitchStrat) macroStress(ctx *engine.CausalContext) (int, error) {
+	indicators := [...]struct {
+		query     seriesQuery
+		threshold int64
+	}{
+		{seriesQuery{series: "VKOSPI", wantUnit: pit.UnitIndex, targetExp: -2}, s.vkospiStressX100},
+		{seriesQuery{series: "USDKRW", wantUnit: pit.UnitIndex, targetExp: -2}, s.usdkrwStressX100},
+		{seriesQuery{series: "KR_3Y_YIELD", wantUnit: pit.UnitBps, targetExp: 0}, s.kr3yYieldStressBps},
+	}
 	stress := 0
-	if v, ok := latestSeriesScaled(ctx, seriesQuery{series: "VKOSPI", wantUnit: pit.UnitIndex, targetExp: -2}); ok && v >= 2500 {
-		stress++
+	for _, ind := range indicators {
+		v, err := latestSeriesScaled(ctx, ind.query, s.maxSeriesLagSessions)
+		if err != nil {
+			return 0, err
+		}
+		if v >= ind.threshold {
+			stress++
+		}
 	}
-	if fx, ok := latestSeriesScaled(ctx, seriesQuery{series: "USDKRW", wantUnit: pit.UnitIndex, targetExp: -2}); ok && fx >= 145000 {
-		stress++
-	}
-	if y3, ok := latestSeriesScaled(ctx, seriesQuery{series: "KR_3Y_YIELD", wantUnit: pit.UnitBps, targetExp: 0}); ok && y3 >= 400 {
-		stress++
-	}
-	return stress
+	return stress, nil
 }
 
 func (s *regimeSwitchStrat) selectLowVolTarget(syms []string) map[string]int64 {
@@ -184,8 +196,12 @@ func (s *regimeSwitchStrat) OnDecision(ctx *engine.CausalContext) ([]execution.O
 	if len(syms) == 0 {
 		return nil, nil
 	}
+	stress, err := s.macroStress(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return rebalanceTargetOrders(ctx, rebalanceConfig{
-		targetsBps: s.computeTargets(syms, computeMacroStress(ctx)),
+		targetsBps: s.computeTargets(syms, stress),
 		markets:    s.hist.markets,
 		driftBps:   s.driftBps,
 		tif:        execution.TIFMOC,
@@ -202,6 +218,9 @@ type residualMomStrat struct {
 func (*residualMomStrat) Name() string { return "kr_residual_mom_v1" }
 
 func (s *residualMomStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+	if err := refuseEventSelectedUniverse(ctx); err != nil {
+		return nil, err
+	}
 	if s.hist == nil {
 		s.hist = newBarHistory(s.lookback + s.skip + 2)
 	}
