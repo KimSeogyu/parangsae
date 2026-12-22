@@ -83,7 +83,7 @@ func validateBarSymbolAndTS(rec StreamRecord, mkt instrument.Market) error {
 	return nil
 }
 
-func barRecordToFact(rec StreamRecord, ts timeline.Timestamps, seq uint64) (timeline.Fact, error) {
+func barRecordToFact(rec StreamRecord, ts timeline.Timestamps) (timeline.Fact, error) {
 	if rec.Bar == nil || rec.payloadCount() != 1 {
 		return timeline.Fact{}, fmt.Errorf("kind \"bar\" requires only bar payload")
 	}
@@ -99,7 +99,7 @@ func barRecordToFact(rec StreamRecord, ts timeline.Timestamps, seq uint64) (time
 	}
 	b := rec.Bar
 	return timeline.Fact{
-		TS: ts, Seq: seq, Symbol: rec.Symbol, Kind: timeline.FactBar,
+		TS: ts, Symbol: rec.Symbol, Kind: timeline.FactBar,
 		Payload: pit.MarketBar{
 			Date: rec.Date, Symbol: rec.Symbol, Market: mkt, Interval: b.Interval, Session: b.Session,
 			BarStartUs: b.BarStartUs, RawOpen: b.RawOpen, RawHigh: b.RawHigh, RawLow: b.RawLow,

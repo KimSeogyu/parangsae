@@ -1,17 +1,12 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"os"
 	"sort"
 
+	"parangsae/internal/event"
 	"parangsae/internal/forward"
 	"parangsae/internal/ingest/opendart"
 	"parangsae/internal/instrument"
@@ -34,7 +29,7 @@ func validateOptionalSymbolForMarket(sym string, mkt instrument.Market) error {
 	return validateStreamSymbol(sym)
 }
 
-func corpActionRecordToFact(rec StreamRecord, ts timeline.Timestamps, seq uint64) (timeline.Fact, error) {
+func corpActionRecordToFact(rec StreamRecord, ts timeline.Timestamps) (timeline.Fact, error) {
 	if rec.CorpAction == nil || rec.payloadCount() != 1 {
 		return timeline.Fact{}, fmt.Errorf("kind \"corp_action\" requires only corp_action payload")
 	}
@@ -62,7 +57,7 @@ func corpActionRecordToFact(rec StreamRecord, ts timeline.Timestamps, seq uint64
 		return timeline.Fact{}, err
 	}
 	return timeline.Fact{
-		TS: ts, Seq: seq, Symbol: rec.Symbol, Kind: timeline.FactCorpAction,
+		TS: ts, Symbol: rec.Symbol, Kind: timeline.FactCorpAction,
 		Payload: ledger.CorpAction{
 			Date: rec.Date, Symbol: rec.Symbol, Market: mkt, Kind: actKind, Num: ca.Num, Den: ca.Den,
 			CashPerShare: ca.CashPerShare, TaxBps: ca.TaxBps, EntitlementSymbol: ca.EntitlementSymbol,
@@ -70,7 +65,7 @@ func corpActionRecordToFact(rec StreamRecord, ts timeline.Timestamps, seq uint64
 	}, nil
 }
 
-func fundamentalRecordToFact(rec StreamRecord, ts timeline.Timestamps, seq uint64, fctx *streamFactContext) (timeline.Fact, error) {
+func fundamentalRecordToFact(rec StreamRecord, ts timeline.Timestamps) (timeline.Fact, error) {
 	if rec.Fundamental == nil || rec.payloadCount() != 1 {
 		return timeline.Fact{}, fmt.Errorf("kind \"fundamental\" requires only fundamental payload")
 	}
@@ -102,13 +97,10 @@ func fundamentalRecordToFact(rec StreamRecord, ts timeline.Timestamps, seq uint6
 	if err != nil {
 		return timeline.Fact{}, err
 	}
-	if err := fctx.fundIdx.Add(normRec); err != nil {
-		return timeline.Fact{}, err
-	}
-	return timeline.Fact{TS: ts, Seq: seq, Symbol: rec.Symbol, Kind: timeline.FactFundamental, Payload: normRec}, nil
+	return timeline.Fact{TS: ts, Symbol: rec.Symbol, Kind: timeline.FactFundamental, Payload: normRec}, nil
 }
 
-func seriesRecordToFact(rec StreamRecord, ts timeline.Timestamps, seq uint64, fctx *streamFactContext) (timeline.Fact, error) {
+func seriesRecordToFact(rec StreamRecord, ts timeline.Timestamps) (timeline.Fact, error) {
 	if rec.Series == nil || rec.payloadCount() != 1 {
 		return timeline.Fact{}, fmt.Errorf("kind \"series\" requires only series payload")
 	}
@@ -135,40 +127,59 @@ func seriesRecordToFact(rec StreamRecord, ts timeline.Timestamps, seq uint64, fc
 	if err != nil {
 		return timeline.Fact{}, err
 	}
-	if err := fctx.seriesIdx.Add(normRec); err != nil {
-		return timeline.Fact{}, err
-	}
-	return timeline.Fact{TS: ts, Seq: seq, Symbol: rec.Symbol, Kind: timeline.FactSeries, Payload: normRec}, nil
+	return timeline.Fact{TS: ts, Symbol: rec.Symbol, Kind: timeline.FactSeries, Payload: normRec}, nil
 }
 
-func streamRecordToFact(rec StreamRecord, seq uint64, fctx *streamFactContext) (timeline.Fact, error) {
+func checkStreamRecord(rec StreamRecord) (timeline.Fact, event.Parser, error) {
 	if rec.Date.IsZero() {
-		return timeline.Fact{}, timeline.ErrInvalidDate
+		return timeline.Fact{}, nil, timeline.ErrInvalidDate
 	}
 	if rec.EventTs.Micros() <= 0 {
-		return timeline.Fact{}, timeline.ErrInvalidTimestamp
+		return timeline.Fact{}, nil, timeline.ErrInvalidTimestamp
 	}
 	if rec.AvailableTs.Micros() < rec.EventTs.Micros() {
-		return timeline.Fact{}, timeline.ErrAcausalTimestamp
+		return timeline.Fact{}, nil, timeline.ErrAcausalTimestamp
 	}
 	if rec.ReceivedTs.Micros() < rec.AvailableTs.Micros() {
-		return timeline.Fact{}, fmt.Errorf("received_ts (%d) precedes available_ts (%d)", rec.ReceivedTs.Micros(), rec.AvailableTs.Micros())
+		return timeline.Fact{}, nil, fmt.Errorf("received_ts (%d) precedes available_ts (%d)", rec.ReceivedTs.Micros(), rec.AvailableTs.Micros())
 	}
-	ts := timeline.Timestamps{Event: rec.EventTs, Available: rec.AvailableTs, Received: rec.ReceivedTs}
+	ts := rec.timestamps()
 	switch rec.Kind {
 	case "bar":
-		return barRecordToFact(rec, ts, seq)
+		fact, err := barRecordToFact(rec, ts)
+		return fact, nil, err
 	case "disclosure":
-		return disclosureRecordToFact(rec, ts, seq, fctx)
+		parser, err := checkDisclosureRecord(rec)
+		return timeline.Fact{}, parser, err
 	case "corp_action":
-		return corpActionRecordToFact(rec, ts, seq)
+		fact, err := corpActionRecordToFact(rec, ts)
+		return fact, nil, err
 	case "fundamental":
-		return fundamentalRecordToFact(rec, ts, seq, fctx)
+		fact, err := fundamentalRecordToFact(rec, ts)
+		return fact, nil, err
 	case "series":
-		return seriesRecordToFact(rec, ts, seq, fctx)
+		fact, err := seriesRecordToFact(rec, ts)
+		return fact, nil, err
 	default:
-		return timeline.Fact{}, fmt.Errorf("unknown stream record kind %q", rec.Kind)
+		return timeline.Fact{}, nil, fmt.Errorf("unknown stream record kind %q", rec.Kind)
 	}
+}
+
+func streamRecordLess(a, b StreamRecord) bool {
+	if a.AvailableTs.Micros() != b.AvailableTs.Micros() {
+		return a.AvailableTs.Micros() < b.AvailableTs.Micros()
+	}
+	if a.EventTs.Micros() != b.EventTs.Micros() {
+		return a.EventTs.Micros() < b.EventTs.Micros()
+	}
+	ra, rb := streamKindRank(a.Kind), streamKindRank(b.Kind)
+	if ra != rb {
+		return ra < rb
+	}
+	if a.Symbol != b.Symbol {
+		return a.Symbol < b.Symbol
+	}
+	return streamRecordDetailKey(a) < streamRecordDetailKey(b)
 }
 
 func WriteStreamJSONL(path string, records []StreamRecord) error {
@@ -176,123 +187,24 @@ func WriteStreamJSONL(path string, records []StreamRecord) error {
 	for i, r := range records {
 		sorted[i] = fillCanonicalStreamTimestamps(r)
 	}
-	sort.SliceStable(sorted, func(i, j int) bool {
-		a, b := sorted[i], sorted[j]
-		if a.AvailableTs.Micros() != b.AvailableTs.Micros() {
-			return a.AvailableTs.Micros() < b.AvailableTs.Micros()
-		}
-		if a.EventTs.Micros() != b.EventTs.Micros() {
-			return a.EventTs.Micros() < b.EventTs.Micros()
-		}
-		ra, rb := streamKindRank(a.Kind), streamKindRank(b.Kind)
-		if ra != rb {
-			return ra < rb
-		}
-		if a.Symbol != b.Symbol {
-			return a.Symbol < b.Symbol
-		}
-		return streamRecordDetailKey(a) < streamRecordDetailKey(b)
-	})
-	fctx := newStreamFactContext()
-	var buf bytes.Buffer
+	sort.SliceStable(sorted, func(i, j int) bool { return streamRecordLess(sorted[i], sorted[j]) })
+	items := make([]streamItem, len(sorted))
 	for i, rec := range sorted {
-		if _, err := streamRecordToFact(rec, uint64(i+1), fctx); err != nil {
-			return fmt.Errorf("record %d: %w", i+1, err)
+		items[i] = streamItem{line: i + 1, rec: rec}
+	}
+	prepareStreamItems(items, false)
+	builder := newStreamFactBuilder()
+	var buf bytes.Buffer
+	for i := range items {
+		if _, err := builder.commit(&items[i], uint64(i+1)); err != nil {
+			return fmt.Errorf("record %d: %w", items[i].line, err)
 		}
-		line, err := json.Marshal(rec)
+		line, err := json.Marshal(items[i].rec)
 		if err != nil {
-			return fmt.Errorf("record %d: %w", i+1, err)
+			return fmt.Errorf("record %d: %w", items[i].line, err)
 		}
 		buf.Write(line)
 		buf.WriteByte('\n')
 	}
 	return forward.WriteFileAtomic(path, buf.Bytes(), 0o600)
-}
-
-func appendBoundedFrag(buf, frag []byte, maxBytes int) ([]byte, error) {
-	if len(buf)+len(frag) > maxBytes {
-		return nil, fmt.Errorf("stream line exceeds %d bytes", maxBytes)
-	}
-	if len(buf) == 0 {
-		return frag, nil
-	}
-	return append(buf, frag...), nil
-}
-
-func readBoundedJSONLLine(br *bufio.Reader, maxBytes int) ([]byte, bool, error) {
-	var buf []byte
-	for {
-		frag, err := br.ReadSlice('\n')
-		if err == nil || errors.Is(err, io.EOF) {
-			out, sizeErr := appendBoundedFrag(buf, frag, maxBytes)
-			if sizeErr != nil {
-				return nil, false, sizeErr
-			}
-			return out, errors.Is(err, io.EOF), nil
-		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			if len(buf)+len(frag) > maxBytes {
-				return nil, false, fmt.Errorf("stream line exceeds %d bytes", maxBytes)
-			}
-			buf = append(buf, frag...)
-			continue
-		}
-		return nil, false, err
-	}
-}
-
-func decodeStreamLine(line []byte, seq uint64, fctx *streamFactContext) (timeline.Fact, error) {
-	dec := json.NewDecoder(bytes.NewReader(line))
-	dec.DisallowUnknownFields()
-	var rec StreamRecord
-	if err := dec.Decode(&rec); err != nil {
-		return timeline.Fact{}, err
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return timeline.Fact{}, errors.New("unexpected trailing JSON data")
-	}
-	return streamRecordToFact(rec, seq, fctx)
-}
-
-func DecodeStreamJSONL(r io.Reader) (*timeline.Stream, string, error) {
-	h := sha256.New()
-	br := bufio.NewReaderSize(io.TeeReader(r, h), 64*1024)
-	fctx := newStreamFactContext()
-	var facts []timeline.Fact
-	lineNo := 0
-	for {
-		rawLine, atEOF, rErr := readBoundedJSONLLine(br, maxStreamJSONLLineBytes)
-		if rErr != nil {
-			return nil, "", fmt.Errorf("line %d: %w", lineNo+1, rErr)
-		}
-		if atEOF && len(rawLine) == 0 {
-			break
-		}
-		lineNo++
-		if line := bytes.TrimSpace(rawLine); len(line) != 0 {
-			fact, err := decodeStreamLine(line, uint64(len(facts)+1), fctx)
-			if err != nil {
-				return nil, "", fmt.Errorf("line %d: %w", lineNo, err)
-			}
-			facts = append(facts, fact)
-		}
-		if atEOF {
-			break
-		}
-	}
-	stream, err := timeline.NewStream(facts)
-	if err != nil {
-		return nil, "", err
-	}
-	return stream, hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func LoadStreamJSONL(path string) (*timeline.Stream, string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, "", err
-	}
-	defer func() { _ = f.Close() }()
-	return DecodeStreamJSONL(f)
 }
