@@ -36,12 +36,6 @@ const (
 	roleTerminalAmendment
 )
 
-type chainHead struct {
-	rceptNo    string
-	rceptDate  timeline.Date
-	isTerminal bool
-}
-
 type indexedDisclosure struct {
 	disc      RawDisclosure
 	rceptDate timeline.Date
@@ -135,12 +129,14 @@ func resolveDisclosureTimestamps(d *RawDisclosure, dt timeline.Date) error {
 }
 
 type chainLinkContext struct {
-	owners map[string]chainOwner
-	heads  map[chainGroupKey]chainHead
-	fam    event.Family
-	role   filingRole
-	gk     chainGroupKey
-	joint  bool
+	owners  map[string]chainOwner
+	chains  map[chainGroupKey][]*amendmentChain
+	chainOf map[string]*amendmentChain
+	fam     event.Family
+	role    filingRole
+	gk      chainGroupKey
+	joint   bool
+	order   int
 }
 
 func validateExplicitSupersede(d RawDisclosure, lc chainLinkContext) error {
@@ -178,7 +174,7 @@ func isExplicitParentMatch(d RawDisclosure, parent string, lc chainLinkContext) 
 		return false
 	}
 	parentOwner, parentInItems := lc.owners[parent]
-	if !parentInItems || parentOwner.key.corp != lc.gk.corp || parentOwner.key.family != lc.gk.family {
+	if !parentInItems || parentOwner.key.corp != lc.gk.corp || parentOwner.key.family != lc.gk.family || parentOwner.key.reportType != lc.gk.reportType {
 		return false
 	}
 	return filersCompatibleForSupersede(filerCompatCheck{
@@ -190,24 +186,51 @@ func isExplicitParentMatch(d RawDisclosure, parent string, lc chainLinkContext) 
 	})
 }
 
-func resolveImplicitSupersede(d *RawDisclosure, dt timeline.Date, lc chainLinkContext) {
-	parent := ExtractParentRceptNo(d.PlainText, d.Item.RceptNo)
-	explicitParent := isExplicitParentMatch(*d, parent, lc)
-	head, hasHead := lc.heads[lc.gk]
-	within365 := hasHead && dt.DaysSince(head.rceptDate) <= 365 && head.rceptNo < d.Item.RceptNo
-	isTerm := lc.role == roleTerminal || lc.role == roleTerminalAmendment
+func linkParentChain(d *RawDisclosure, lc chainLinkContext, cand chainCandidate) *amendmentChain {
 	if lc.role == roleInitial {
-		d.Supersedes = ""
-		lc.heads[lc.gk] = chainHead{rceptNo: d.Item.RceptNo, rceptDate: dt, isTerminal: false}
-		return
+		return nil
 	}
-	canUseHead := within365 && (lc.role == roleTerminalAmendment || !head.isTerminal)
-	if explicitParent {
+	parent := ExtractParentRceptNo(d.PlainText, d.Item.RceptNo)
+	if isExplicitParentMatch(*d, parent, lc) {
 		d.Supersedes = parent
-	} else if canUseHead {
-		d.Supersedes = head.rceptNo
+		if lc.owners[parent].key != lc.gk {
+			return nil
+		}
+		return lc.chainOf[parent]
 	}
-	lc.heads[lc.gk] = chainHead{rceptNo: d.Item.RceptNo, rceptDate: dt, isTerminal: isTerm}
+	c := selectParentChain(lc.chains[lc.gk], cand)
+	if c != nil {
+		d.Supersedes = c.head
+	}
+	return c
+}
+
+func (lc chainLinkContext) openChain(cand chainCandidate) *amendmentChain {
+	chain := &amendmentChain{origin: cand.filed}
+	if cand.role != roleInitial {
+		chain.origin, _ = declaredOriginalFilingDate(cand.text)
+	}
+	lc.chains[lc.gk] = append(lc.chains[lc.gk], chain)
+	return chain
+}
+
+func resolveImplicitSupersede(d *RawDisclosure, dt timeline.Date, lc chainLinkContext) {
+	claimed, current := filingOffering(lc.gk, d.PlainText)
+	cand := chainCandidate{
+		fam:     lc.fam,
+		role:    lc.role,
+		rceptNo: d.Item.RceptNo,
+		filed:   dt,
+		text:    d.PlainText,
+		claimed: claimed,
+		order:   lc.order,
+	}
+	chain := linkParentChain(d, lc, cand)
+	if chain == nil {
+		chain = lc.openChain(cand)
+	}
+	chain.extend(cand, current)
+	lc.chainOf[cand.rceptNo] = chain
 }
 
 func LinkAmendmentChains(items []RawDisclosure) ([]RawDisclosure, error) {
@@ -219,7 +242,8 @@ func LinkAmendmentChains(items []RawDisclosure) ([]RawDisclosure, error) {
 	if err != nil {
 		return nil, err
 	}
-	heads := make(map[chainGroupKey]chainHead)
+	chains := make(map[chainGroupKey][]*amendmentChain)
+	chainOf := make(map[string]*amendmentChain, len(work))
 	out := make([]RawDisclosure, len(work))
 	for i, w := range work {
 		d := w.disc
@@ -228,18 +252,20 @@ func LinkAmendmentChains(items []RawDisclosure) ([]RawDisclosure, error) {
 		}
 		fam, role := classifyDisclosureFamilyAndRole(d.Item.ReportNm, d.PlainText)
 		lc := chainLinkContext{
-			owners: owners,
-			heads:  heads,
-			fam:    fam,
-			role:   role,
-			gk:     makeChainGroupKey(d.Item, fam),
-			joint:  isJointFilerName(d.Item.FlrNm),
+			owners:  owners,
+			chains:  chains,
+			chainOf: chainOf,
+			fam:     fam,
+			role:    role,
+			gk:      makeChainGroupKey(d.Item, fam),
+			joint:   isJointFilerName(d.Item.FlrNm),
+			order:   i,
 		}
 		if d.Supersedes != "" {
 			if err := validateExplicitSupersede(d, lc); err != nil {
 				return nil, err
 			}
-		} else if fam != "" && lc.gk.corp != "" {
+		} else if role != 0 && lc.gk.corp != "" {
 			resolveImplicitSupersede(&d, w.rceptDate, lc)
 		}
 		if d.Supersedes != "" && d.Supersedes >= d.Item.RceptNo {
