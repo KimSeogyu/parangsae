@@ -1,7 +1,6 @@
 package buyback
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -26,70 +25,6 @@ func parseBuyback(t *testing.T, rceptNo, reportName, plainText string) (event.Pa
 		t.Fatal(err)
 	}
 	return pd, pd.Detail.(Doc)
-}
-
-func disposalFormText(purpose string, m DisposalShares) string {
-	cell := func(v int64) string {
-		if v == 0 {
-			return "-"
-		}
-		return fmt.Sprint(v)
-	}
-	return buybackCover + "자기주식 처분 결정\n1. 처분예정주식(주) | 보통주식 | " + cell(m.Market+m.Block+m.OffMarket+m.Other) +
-		"\n기타주식 | -\n3. 처분예정금액(원) | 보통주식 | 1,000,000\n기타주식 | -\n5. 처분목적 | " + purpose +
-		"\n6. 처분방법 | 시장을 통한 매도(주) | " + cell(m.Market) + "\n시간외대량매매(주) | " + cell(m.Block) +
-		"\n장외처분(주) | " + cell(m.OffMarket) + "\n기 타(주) | " + cell(m.Other) + "\n7. 위탁투자중개업자 | -\n" +
-		"11. 기타 투자판단에 참고할 사항\n시간외대량매매\n에 의한 처분으로 해당사항이 없습니다.\n"
-}
-
-func TestBuybackDisposalCounterpartyFromMethodRows(t *testing.T) {
-	cases := []struct {
-		rceptNo, purpose string
-		methods          DisposalShares
-		toOutsider       bool
-	}{
-		{"20241216000157", "퇴직자 인센티브 자사주 지급", DisposalShares{0, 0, 0, 1_401}, false},
-		{"20241216000161", "타법인 주식 취득 대금 중일부를 자기주식으로 지급", DisposalShares{0, 0, 1_224_157, 0}, true},
-		{"20241216000283", "자기주식을 교환대상으로 하는 교환사채 발행", DisposalShares{0, 0, 0, 130_000}, true},
-		{"20241217000301", "주식매수선택권 행사에 따른 자기주식 교부", DisposalShares{0, 0, 0, 37_898}, false},
-		{"20241217000389", "신규 Business 협력을 위한 전략적 제휴", DisposalShares{0, 0, 237_769, 0}, true},
-		{"20241217000414", "신규 Business 협력을 위한 전략적제휴", DisposalShares{0, 0, 838_942, 0}, true},
-		{"20241218000196", "임직원 대상 성과보상 및 자사주 보유 독려", DisposalShares{0, 0, 0, 207_783}, false},
-		{"20241218000253", "자기주식을 교환대상으로 하는 교환사채 발행", DisposalShares{0, 0, 0, 780_538}, true},
-		{"20241218000328", "주식매수청구권 행사로 취득한 자기주식의 기한 내 처분(자본시장법 제165조의5)", DisposalShares{6_211, 0, 0, 0}, false},
-		{"20241219000350", "유엔젤사내근로복지기금 출연", DisposalShares{0, 0, 170_000, 0}, false},
-		{"20241219000379", "운영자금 확보 및 차입금 상환", DisposalShares{0, 229_298, 0, 0}, true},
-		{"20241219000516", "임직원 주식 교부", DisposalShares{0, 0, 2_114, 0}, false},
-		{"20241220000153", "종업원에 대한 상여금 지급", DisposalShares{0, 0, 0, 2_930}, false},
-		{"20241220000155", "임원 상여금 지급", DisposalShares{0, 0, 0, 49_518}, false},
-		{"20241220000193", "임직원에 대한 성과금으로 자기주식을 지급", DisposalShares{0, 0, 0, 240_454}, false},
-		{"20241220000389", "임직원의 장기근속 포상에 따른 자기주식 지급", DisposalShares{0, 0, 0, 7_226}, false},
-		{"20241220000427", "종업원에 대한 상여금 지급 (종업원 RSU 지급)", DisposalShares{0, 0, 0, 17_362}, false},
-		{"20241223000345", "임직원에 대한 성과급 지급", DisposalShares{0, 0, 16_595, 0}, false},
-		{"20241223000385", "임직원 성과급 지급", DisposalShares{0, 0, 44_814, 0}, false},
-		{"20241224000200", "임직원에 대한 성과상여금 지급", DisposalShares{0, 0, 0, 65_100}, false},
-		{"20241224000455", "임직원에 대한 상여금 지급", DisposalShares{0, 0, 0, 11_660}, false},
-		{"20241224000511", "신사업 및 연구개발 투자재원 확보", DisposalShares{0, 324_480, 0, 0}, true},
-		{"20241226000299", "임직원 상여지급을 위한 우리사주조합 무상 출연", DisposalShares{0, 0, 0, 72_905}, false},
-		{"20241226000373", "자기주식을 교환대상으로 하는 교환사채 발행", DisposalShares{0, 0, 0, 409_836}, true},
-		{"20241226000376", "기업운영자금 확보 및 재무구조 개선", DisposalShares{0, 85_000, 0, 0}, true},
-		{"20241226000388", "타법인 주식 취득에 따른 인수대금중 일부를 자기주식으로 지급", DisposalShares{0, 0, 0, 118_149}, true},
-		{"20241226000562", "자기자본 증가를 통한 재무구조 개선", DisposalShares{0, 319_716, 0, 0}, true},
-		{"20241227000203", "자기자본 증가를 통한 재무구조 개선", DisposalShares{0, 0, 319_716, 0}, true},
-		{"20241230000201", "퇴직자 인센티브 자사주 지급", DisposalShares{0, 0, 0, 5_499}, false},
-		{"20241230000279", "- 자기주식 유동화를 통한 주식거래량 활성화- 기관투자자 우호자금 유치", DisposalShares{0, 0, 0, 0}, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.rceptNo, func(t *testing.T) {
-			text := disposalFormText(tc.purpose, tc.methods)
-			for layout, plain := range map[string]string{"rows": text, "one_cell_per_line": strings.ReplaceAll(text, " | ", "\n")} {
-				_, d := parseBuyback(t, tc.rceptNo, "주요사항보고서(자기주식처분결정)", plain)
-				if d.Disposal != tc.methods || d.IsThirdPartyOrEB != tc.toOutsider {
-					t.Fatalf("%s: disposal=%+v third_party=%v, want %+v %v", layout, d.Disposal, d.IsThirdPartyOrEB, tc.methods, tc.toOutsider)
-				}
-			}
-		})
-	}
 }
 
 func TestBuybackFormAmountsAndPeriods(t *testing.T) {

@@ -164,7 +164,7 @@ func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
 	if action == ActionDispose {
 		disposal, hasMethodRows := readDisposalShares(form)
 		doc.Disposal = disposal
-		doc.IsThirdPartyOrEB = movesSharesToOutsider(form, disposal, hasMethodRows)
+		doc.IsThirdPartyOrEB = movesSharesToOutsider(in.PlainText, form, disposal, hasMethodRows)
 	}
 	return event.ParsedDisclosure{
 		Family:      event.FamilyBuyback,
