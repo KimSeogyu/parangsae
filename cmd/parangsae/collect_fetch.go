@@ -57,6 +57,7 @@ type collectState struct {
 	krxRawBarsBySym  map[string][]pit.MarketBar
 	dartActionsBySym map[string][]opendart.CorpActionEvent
 	dartActionsOK    map[string]bool
+	fchartRecBySym   map[string]barCacheRecord
 }
 
 func (cs *collectState) getDARTClient() (*opendart.Client, error) {

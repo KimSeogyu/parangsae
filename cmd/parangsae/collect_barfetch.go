@@ -151,7 +151,7 @@ func (cs *collectState) loadCachedFChartBars(sym string) error {
 		return collectExitError{code: 1, err: err}
 	}
 	if cached != nil {
-		cs.fchartBarsBySym[sym] = cached.bars
+		cs.fchartBarsBySym[sym], cs.fchartRecBySym[sym] = cached.bars, cached.record
 	}
 	return nil
 }
@@ -198,7 +198,7 @@ func (cs *collectState) fetchFChartSymbol(ctx context.Context, fc *fchart.Client
 		cs.logger.Info("fchart returned 0 finished bars; preserving existing cache", "symbol", sym)
 		return barFetchEmpty, nil
 	}
-	cs.fchartBarsBySym[sym] = bars
+	cs.fchartBarsBySym[sym], cs.fchartRecBySym[sym] = bars, cs.newBarCacheRecord()
 	if err := writeBarCache(cs.opt.outDir, fchartCacheSource, sym, barCache[pit.MarketBar]{bars: bars, record: cs.newBarCacheRecord()}); err != nil {
 		cs.logger.Error("write fchart failed", "symbol", sym, "err", err)
 		return barFetchFailed, collectExitError{code: 1, err: err}

@@ -133,7 +133,7 @@ func buildCollectState(opt collectOptions, env collectEnv, store *secrets.Store,
 		wantCorpActions: opt.corpActions || wantStream, importedSeries: importedSeries,
 		kisBarsBySym: make(map[string][]kis.DualDailyBar), fchartBarsBySym: make(map[string][]pit.MarketBar),
 		krxRawBarsBySym: make(map[string][]pit.MarketBar), dartActionsBySym: make(map[string][]opendart.CorpActionEvent),
-		dartActionsOK: make(map[string]bool),
+		dartActionsOK: make(map[string]bool), fchartRecBySym: make(map[string]barCacheRecord),
 	}, nil
 }
 
@@ -220,14 +220,15 @@ func lastActiveSymbolDate(kisBars []kis.DualDailyBar, krxBars, fcBars []pit.Mark
 }
 
 func (cs *collectState) appendSymbolRecords(ctx context.Context, sym string, acc *streamCollectAcc) error {
-	delist := cs.resolveSymbolDelistInfo(ctx, sym, acc.windowFinal, acc.windowNearLive)
-	if err := cs.requireFChartCorpActions(sym); err != nil {
+	delist := cs.resolveSymbolDelistInfo(ctx, sym, acc.windowNearLive)
+	if err := cs.requireFChartEvidence(sym); err != nil {
 		return err
 	}
 	bars, corpRecs, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: sym, market: cs.resolvedMarket[sym], fromDate: cs.bgnDate, toDate: cs.endDate,
 		kisDualBars: cs.kisBarsBySym[sym], krxRawBars: cs.krxRawBarsBySym[sym],
-		fchartBars: cs.fchartBarsBySym[sym], dartActions: cs.dartActionsBySym[sym], delist: delist,
+		fchartBars: cs.fchartBarsBySym[sym], fchartCollectedOn: timeline.DateFromKSTMicros(cs.fchartRecBySym[sym].CollectedAtUs),
+		dartActions: cs.dartActionsBySym[sym], delist: delist,
 	})
 	if err != nil {
 		cs.logger.Error("reconcile symbol timeline failed", "symbol", sym, "err", err)
@@ -254,7 +255,6 @@ func (cs *collectState) appendSymbolRecords(ctx context.Context, sym string, acc
 }
 
 type streamCollectAcc struct {
-	windowFinal    timeline.Date
 	windowNearLive bool
 	records        []StreamRecord
 	reconciled     map[string][]pit.MarketBar

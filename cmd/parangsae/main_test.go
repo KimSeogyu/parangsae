@@ -971,7 +971,7 @@ func TestReconcileSymbolTimelineThreeTiersAndDelist(t *testing.T) {
 			},
 		}
 
-		barsOK, recsOK, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: fcBars, dartActions: splits})
+		barsOK, recsOK, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: fcBars, fchartCollectedOn: d3, dartActions: splits})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -994,7 +994,7 @@ func TestReconcileSymbolTimelineThreeTiersAndDelist(t *testing.T) {
 			mkFChartBar(d2, 10_000),
 			mkFChartBar(d3, 10_200),
 		}
-		barsOffGrid, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: distorted, dartActions: splits})
+		barsOffGrid, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: distorted, fchartCollectedOn: d3, dartActions: splits})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -3043,7 +3043,7 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 	}
 	if _, _, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2,
-		fchartBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 12_000)},
+		fchartBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 12_000)}, fchartCollectedOn: d2,
 	}); err == nil {
 		t.Fatal("expected conflicting duplicate fchart bar date to fail")
 	}
@@ -3077,7 +3077,7 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 	}
 	fcBars, fcCorpRecs, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3,
-		fchartBars: []pit.MarketBar{mkBar(d1, 1_137), mkBar(d2, 1_143), mkBar(d3, 1_150)}, dartActions: fcActions,
+		fchartBars: []pit.MarketBar{mkBar(d1, 1_137), mkBar(d2, 1_143), mkBar(d3, 1_150)}, fchartCollectedOn: postWindowSplitDt, dartActions: fcActions,
 	})
 	if err != nil {
 		t.Fatal(err)

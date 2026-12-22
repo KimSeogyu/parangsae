@@ -51,7 +51,15 @@ func hasAnyBarAfterDate(kisBars []kis.DualDailyBar, krxBars, fcBars []pit.Market
 	return false
 }
 
-func (cs *collectState) resolveSymbolDelistInfo(ctx context.Context, sym string, windowFinal timeline.Date, windowNearLive bool) DelistInfo {
+func (cs *collectState) symbolFinalSession(sym string) timeline.Date {
+	if cs.usesFChartTier(sym) {
+		return lastFinalKRXSession(cs.endDate, cs.fchartRecBySym[sym].CollectedAtUs)
+	}
+	return cs.lastFinalSession
+}
+
+func (cs *collectState) resolveSymbolDelistInfo(ctx context.Context, sym string, windowNearLive bool) DelistInfo {
+	windowFinal := cs.symbolFinalSession(sym)
 	kisBars, krxBars, fcBars := cs.kisBarsBySym[sym], cs.krxRawBarsBySym[sym], cs.fchartBarsBySym[sym]
 	tLast := lastActiveSymbolDate(kisBars, krxBars, fcBars)
 	entry, ok := cs.fileMarketMap[sym]
@@ -118,7 +126,6 @@ func (cs *collectState) appendDisclosureStreamRecords(out []StreamRecord) ([]Str
 func (cs *collectState) writeCollectStream(ctx context.Context) error {
 	todayKST := timeline.DateFromKSTMicros(cs.collectStartUs)
 	acc := &streamCollectAcc{
-		windowFinal:    cs.lastFinalSession,
 		windowNearLive: todayKST.DaysSince(instrument.PrevOrSameKRXTradingDay(cs.endDate)) <= 10,
 		reconciled:     make(map[string][]pit.MarketBar, len(cs.targetSyms)),
 		delistAvail:    make(map[string]timeline.UtcMicros, len(cs.targetSyms)),

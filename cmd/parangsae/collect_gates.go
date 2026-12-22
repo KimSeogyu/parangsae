@@ -76,8 +76,35 @@ func (cs *collectState) classifyFilingCoverage(bars []pit.MarketBar, delistAvail
 	return filingMissing
 }
 
+func (cs *collectState) usesFChartTier(sym string) bool {
+	return len(cs.kisBarsBySym[sym]) == 0 && len(cs.krxRawBarsBySym[sym]) == 0 && len(cs.fchartBarsBySym[sym]) > 0
+}
+
+func (cs *collectState) requireFChartEvidence(sym string) error {
+	if !cs.usesFChartTier(sym) {
+		return nil
+	}
+	if err := cs.requireFChartWindow(sym); err != nil {
+		return err
+	}
+	return cs.requireFChartCorpActions(sym)
+}
+
+func (cs *collectState) requireFChartWindow(sym string) error {
+	rec := cs.fchartRecBySym[sym]
+	if rec.From.After(cs.bgnDate) || rec.To.Before(cs.lastFinalSession) {
+		err := fmt.Errorf("%w: %s fchart cache collected for %s..%s does not hold %s..%s; refetch it with --fchart", ErrBarCacheWindowNotCovered, sym, rec.From.ISO(), rec.To.ISO(), cs.bgnDate.ISO(), cs.lastFinalSession.ISO())
+		cs.logger.Error("fchart cache does not cover window", "symbol", sym, "err", err)
+		return collectExitError{code: 1, err: err}
+	}
+	if final := cs.symbolFinalSession(sym); final.Before(cs.lastFinalSession) {
+		cs.logger.Warn("fchart cache was collected before the window's last final session; its bars end early", "symbol", sym, "cache_final_session", final.ISO(), "last_final_session", cs.lastFinalSession.ISO())
+	}
+	return nil
+}
+
 func (cs *collectState) requireFChartCorpActions(sym string) error {
-	if len(cs.kisBarsBySym[sym]) > 0 || len(cs.krxRawBarsBySym[sym]) > 0 || len(cs.fchartBarsBySym[sym]) == 0 || cs.dartActionsOK[sym] {
+	if cs.dartActionsOK[sym] {
 		return nil
 	}
 	err := fmt.Errorf("%w: %s has only adjusted fchart bars and no OpenDART corp_code, so its split history and raw prices cannot be reconstructed", ErrFChartWithoutCorpActions, sym)
