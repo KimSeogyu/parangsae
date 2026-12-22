@@ -2,8 +2,6 @@ package main
 
 import (
 	"fmt"
-	"math"
-	"math/big"
 
 	"parangsae/internal/engine"
 	"parangsae/internal/execution"
@@ -17,6 +15,7 @@ const (
 	maxAbsReturnBps        int64 = 1_000_000
 	rebalanceReserveBps    int64 = 150
 	defaultRebalanceDriftB int64 = 500
+	inverseVolScale        int64 = 1_000_000_000
 )
 
 type seriesQuery struct {
@@ -66,18 +65,6 @@ func resolveStrategyFactory(name string) (func() engine.Strategy, error) {
 	default:
 		return nil, fmt.Errorf("unknown strategy %q", name)
 	}
-}
-
-func isqrtBig(n *big.Int) int64 {
-	if n == nil || n.Sign() <= 0 {
-		return 0
-	}
-	var r big.Int
-	r.Sqrt(n)
-	if !r.IsInt64() {
-		return math.MaxInt64
-	}
-	return r.Int64()
 }
 
 func clampedReturnBps(cur, prev fixed.Price) (int64, bool) {

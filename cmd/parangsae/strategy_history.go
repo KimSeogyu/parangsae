@@ -1,7 +1,7 @@
 package main
 
 import (
-	"math/big"
+	"math/bits"
 	"sort"
 
 	"parangsae/internal/engine"
@@ -50,12 +50,20 @@ func (h *barHistory) ingest(ctx *engine.CausalContext, etfOnly bool) {
 		}
 		h.lastDt[bar.Symbol] = bar.Date
 		h.markets[bar.Symbol] = mkt
-		seq := append(h.closes[bar.Symbol], bar.RawClose)
-		if len(seq) > h.maxKeep {
-			seq = append([]fixed.Price(nil), seq[len(seq)-h.maxKeep:]...)
-		}
-		h.closes[bar.Symbol] = seq
+		h.push(bar.Symbol, bar.RawClose)
 	}
+}
+
+func (h *barHistory) push(sym string, closePx fixed.Price) {
+	seq := h.closes[sym]
+	if seq == nil {
+		seq = make([]fixed.Price, 0, h.maxKeep)
+	}
+	if len(seq) == h.maxKeep {
+		copy(seq, seq[1:])
+		seq = seq[:h.maxKeep-1]
+	}
+	h.closes[sym] = append(seq, closePx)
 }
 
 func (h *barHistory) symbols() []string {
@@ -88,58 +96,64 @@ func (h *barHistory) realizedVolBps(sym string, window int) (int64, bool) {
 	if window < 2 || len(seq) < window+1 {
 		return 0, false
 	}
-	sumSq := new(big.Int)
-	var sq, rb big.Int
-	var count int64
+	var sumHi, sumLo, carry uint64
+	var count uint64
 	for i := len(seq) - window; i < len(seq); i++ {
 		ret, ok := clampedReturnBps(seq[i], seq[i-1])
 		if !ok {
 			continue
 		}
-		rb.SetInt64(ret)
-		sq.Mul(&rb, &rb)
-		sumSq.Add(sumSq, &sq)
+		sumLo, carry = bits.Add64(sumLo, uint64(ret*ret), 0)
+		sumHi += carry
 		count++
 	}
 	if count == 0 {
 		return 0, false
 	}
-	var mean big.Int
-	mean.Quo(sumSq, big.NewInt(count))
-	return isqrtBig(&mean), true
+	mean, _ := bits.Div64(sumHi, sumLo, count)
+	return int64(isqrtUint64(mean)), true
+}
+
+func isqrtUint64(n uint64) uint64 {
+	if n < 2 {
+		return n
+	}
+	x := uint64(1) << ((bits.Len64(n) + 1) / 2)
+	for {
+		y := (x + n/x) / 2
+		if y >= x {
+			return x
+		}
+		x = y
+	}
 }
 
 func inverseVolWeightsBps(vols map[string]int64, syms []string) map[string]int64 {
 	type invEntry struct {
 		sym string
-		w   *big.Int
+		w   int64
 	}
 	var items []invEntry
-	total := new(big.Int)
-	lcmScale := big.NewInt(1_000_000_000)
+	var total int64
 	for _, sym := range syms {
 		v := vols[sym]
 		if v <= 0 {
 			continue
 		}
-		inv := new(big.Int).Quo(lcmScale, big.NewInt(v))
-		if inv.Sign() <= 0 {
+		inv := inverseVolScale / v
+		if inv <= 0 {
 			continue
 		}
 		items = append(items, invEntry{sym: sym, w: inv})
-		total.Add(total, inv)
+		total += inv
 	}
 	out := make(map[string]int64, len(items))
-	if total.Sign() <= 0 {
+	if total <= 0 {
 		return out
 	}
-	bpsBig := big.NewInt(fixed.BpsDenom)
-	var num, q big.Int
 	var allocated int64
 	for _, it := range items {
-		num.Mul(it.w, bpsBig)
-		q.Quo(&num, total)
-		w := q.Int64()
+		w := it.w * fixed.BpsDenom / total
 		if w > 0 && allocated+w <= fixed.BpsDenom {
 			out[it.sym] = w
 			allocated += w
