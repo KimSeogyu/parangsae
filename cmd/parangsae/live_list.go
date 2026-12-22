@@ -152,5 +152,6 @@ func (r *liveRunner) refreshFilingBook(pc *pollCycle) []opendart.ListItem {
 		r.state.listWatermark = pc.todayDate
 		pc.stateDirty = true
 	}
+	r.checkAwaitedDocuments(pc)
 	return r.activeFilingItems(pc)
 }

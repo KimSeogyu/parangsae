@@ -73,12 +73,12 @@ func (st *liveRuntimeState) isConsumed(rceptNo string) bool {
 	return st.filledRcepts[rceptNo] || st.filledRcepts[st.lineageRoot(rceptNo)]
 }
 
-func (st *liveRuntimeState) settleFiling(rceptNo string, status liveFilingStatus) bool {
+func (st *liveRuntimeState) settleFiling(rceptNo string) bool {
 	f, ok := st.filings[rceptNo]
 	if !ok || f.status != liveFilingActive {
 		return false
 	}
-	f.status = status
+	f.status = liveFilingDone
 	st.filings[rceptNo] = f
 	return true
 }
@@ -109,8 +109,12 @@ func (st *liveRuntimeState) isPostCancelRivalOffer(sym, rceptNo string) bool {
 }
 
 func (st *liveRuntimeState) withdrawalMatchesEntry(sym string, withdrawal liveFiling) bool {
-	if entryRc := st.pendingRcept[sym]; withdrawal.parent != "" && entryRc != "" {
+	entryRc := st.pendingRcept[sym]
+	if withdrawal.parent != "" && entryRc != "" {
 		return st.lineageRoot(withdrawal.parent) == st.lineageRoot(entryRc)
+	}
+	if entryRc > withdrawal.item.RceptNo {
+		return false
 	}
 	entryAv := st.entryAvail[sym]
 	return entryAv == 0 || withdrawal.seenUs >= entryAv

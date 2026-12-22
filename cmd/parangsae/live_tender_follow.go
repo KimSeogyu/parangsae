@@ -13,7 +13,7 @@ func (st *liveRuntimeState) lineageFilingsNewestFirst(rceptNo string) []liveFili
 	root := st.lineageRoot(rceptNo)
 	var out []liveFiling
 	for rc, f := range st.filings {
-		if f.status != liveFilingNoDocument && st.lineageRoot(rc) == root {
+		if f.hasDocument() && st.lineageRoot(rc) == root {
 			out = append(out, f)
 		}
 	}

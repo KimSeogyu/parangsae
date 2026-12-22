@@ -108,7 +108,7 @@ func (r *liveRunner) handleEntryDispatchError(pc *pollCycle, out entryDispatchOu
 	if !out.rep.FilledQty.IsZero() {
 		r.recordEntryTarget(out.cand)
 		r.state.markFilled(rceptNo)
-		r.state.settleFiling(rceptNo, liveFilingDone)
+		r.state.settleFiling(rceptNo)
 		if fErr := r.applyDispatchedFill(pc.todayDate, out.ord, out.rep); fErr != nil {
 			r.logger.Error("apply fill after dispatch error failed", "err", fErr)
 		} else {
@@ -118,7 +118,7 @@ func (r *liveRunner) handleEntryDispatchError(pc *pollCycle, out entryDispatchOu
 	}
 	if errors.Is(err, execution.ErrIntentConflict) {
 		r.state.seenRcept[rceptNo] = true
-		r.state.settleFiling(rceptNo, liveFilingDone)
+		r.state.settleFiling(rceptNo)
 		pc.stateDirty = true
 		return r.availableEntryCashTicks()
 	}
@@ -170,7 +170,7 @@ func (r *liveRunner) reportHaltBlockedEntry(pc *pollCycle, cand evaluatedDisclos
 func (r *liveRunner) entryCandidateDispatchable(pc *pollCycle, cand evaluatedDisclosure) bool {
 	sym, rceptNo := cand.item.StockCode, cand.item.RceptNo
 	if r.state.isConsumed(rceptNo) {
-		if r.state.settleFiling(rceptNo, liveFilingDone) {
+		if r.state.settleFiling(rceptNo) {
 			pc.stateDirty = true
 		}
 		return false

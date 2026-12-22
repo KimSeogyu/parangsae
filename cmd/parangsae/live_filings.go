@@ -12,9 +12,10 @@ import (
 type liveFilingStatus string
 
 const (
-	liveFilingActive     liveFilingStatus = "active"
-	liveFilingDone       liveFilingStatus = "done"
-	liveFilingNoDocument liveFilingStatus = "no_document"
+	liveFilingActive           liveFilingStatus = "active"
+	liveFilingDone             liveFilingStatus = "done"
+	liveFilingAwaitingDocument liveFilingStatus = "awaiting_document"
+	liveFilingNoDocument       liveFilingStatus = "no_document"
 )
 
 const (
@@ -23,10 +24,11 @@ const (
 )
 
 type liveFiling struct {
-	item   opendart.ListItem
-	seenUs int64
-	parent string
-	status liveFilingStatus
+	item      opendart.ListItem
+	seenUs    int64
+	checkedUs int64
+	parent    string
+	status    liveFilingStatus
 }
 
 type liveCorpBooking struct {
@@ -101,9 +103,7 @@ func (r *liveRunner) readFreshCorpFilings(b *liveCorpBooking, items []opendart.L
 	for _, item := range items {
 		text, err := r.filingText(b.ctx, item.RceptNo, b.texts)
 		if errors.Is(err, opendart.ErrDocumentNotFound) {
-			r.logger.Info("skipping opendart filing without xml document", "rcept_no", item.RceptNo, "report_nm", item.ReportNm)
-			r.state.filings[item.RceptNo] = liveFiling{item: item, seenUs: b.seenUs, status: liveFilingNoDocument}
-			r.state.seenRcept[item.RceptNo] = true
+			r.awaitDocument(item, b.seenUs)
 			b.dirty = true
 			continue
 		}
@@ -119,7 +119,7 @@ func (r *liveRunner) readFreshCorpFilings(b *liveCorpBooking, items []opendart.L
 
 func (r *liveRunner) readBookedCorpFilings(b *liveCorpBooking) bool {
 	for rc, f := range r.state.filings {
-		if f.status == liveFilingNoDocument || liveLineageCorp(f.item) != b.corp {
+		if !f.hasDocument() || liveLineageCorp(f.item) != b.corp {
 			continue
 		}
 		text, err := r.filingText(b.ctx, rc, b.texts)
@@ -148,12 +148,17 @@ func (r *liveRunner) bookCorpFilings(b *liveCorpBooking, items []opendart.ListIt
 		r.logger.Error("link opendart amendment chains failed; holding new filings unbooked", "corp", b.corp, "err", err)
 		return false
 	}
+	r.applyAmendmentLinks(b, linked)
+	return true
+}
+
+func (r *liveRunner) applyAmendmentLinks(b *liveCorpBooking, linked []opendart.RawDisclosure) {
 	parents := make(map[string]string, len(linked))
 	for _, ld := range linked {
 		parents[ld.Item.RceptNo] = ld.Supersedes
 	}
 	for _, item := range b.fresh {
-		r.state.filings[item.RceptNo] = liveFiling{item: item, seenUs: b.seenUs, parent: parents[item.RceptNo], status: liveFilingActive}
+		r.state.filings[item.RceptNo] = liveFiling{item: item, seenUs: r.state.firstSeenUs(item.RceptNo, b.seenUs), parent: parents[item.RceptNo], status: liveFilingActive}
 		b.dirty = true
 	}
 	for _, rc := range b.booked {
@@ -163,7 +168,11 @@ func (r *liveRunner) bookCorpFilings(b *liveCorpBooking, items []opendart.ListIt
 			b.dirty = true
 		}
 	}
-	return true
+	for _, rc := range b.booked {
+		if r.state.filledRcepts[rc] && r.state.markFilled(rc) {
+			b.dirty = true
+		}
+	}
 }
 
 func (r *liveRunner) activeFilingItems(pc *pollCycle) []opendart.ListItem {
@@ -179,7 +188,7 @@ func (r *liveRunner) activeFilingItems(pc *pollCycle) []opendart.ListItem {
 			continue
 		}
 		if superseded[rc] {
-			r.state.settleFiling(rc, liveFilingDone)
+			r.state.settleFiling(rc)
 			pc.stateDirty = true
 			continue
 		}
