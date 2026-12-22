@@ -228,6 +228,55 @@ func TestW2LiveWithdrawalSeenWithAnExtensionStillExitsTheHeldOffer(t *testing.T)
 	}
 }
 
+func TestW2LiveWithdrawalSeenBeforeALateFillIsNotUndoneByAnExtension(t *testing.T) {
+	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	v, f := wp8bSetupLive(t, 50_000_000)
+	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(8), ""))
+	c, qty := w2EnterTender(t, v, f, offer, w2OfferDay)
+	amend := w2TenderFiling(t, v, w2OfferDay, 31, "[기재정정]공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(20), "정정대상 공시 접수번호 "+offer.RceptNo+" "))
+	withdrawal := w2TenderFiling(t, v, w2OfferDay, 32, "공개매수철회신고서", "갑홀딩스", w2WithdrawalXML(amend.RceptNo))
+	v.setDartByRange([]opendart.ListItem{offer, amend, withdrawal})
+	if err := c.poll(wp8bKST(w2OfferDay, 15, 40, 0)); err != nil {
+		t.Fatal(err)
+	}
+	v.fillOrder("0000001", qty, qty*60_000, 60_000)
+	if err := c.poll(wp8bKST(w2OfferDay, 15, 45, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.poll(wp8bKST(w2SessionsAfterOffer(1), 9, 0, 30)); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(w2SellPosts(v)); got != 1 {
+		t.Fatalf("shares filled after the withdrawal must be sold at the next open, sells=%d exit=%s", got, c.runner.state.targetExit[w2TenderSym].ISO())
+	}
+}
+
+func TestW2LiveWithdrawalExitIsNotPostponedByALaterAmendment(t *testing.T) {
+	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	v, f := wp8bSetupLive(t, 50_000_000)
+	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(8), ""))
+	c, _ := w2EnterAndHoldTender(t, v, f, offer, w2OfferDay)
+	withdrawal := w2TenderFiling(t, v, w2OfferDay, 32, "공개매수철회신고서", "갑홀딩스", w2WithdrawalXML(offer.RceptNo))
+	v.setDartByRange([]opendart.ListItem{offer, withdrawal})
+	if err := c.poll(wp8bKST(w2OfferDay, 15, 40, 0)); err != nil {
+		t.Fatal(err)
+	}
+	late := w2TenderFiling(t, v, w2OfferDay, 33, "[기재정정]공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(20), "정정대상 공시 접수번호 "+offer.RceptNo+" "))
+	v.setDartByRange([]opendart.ListItem{offer, withdrawal, late})
+	if err := c.poll(wp8bKST(w2OfferDay, 18, 0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if st := c.runner.state; st.lineageRoot(late.RceptNo) != offer.RceptNo {
+		t.Fatalf("setup: the later amendment is linked to %q", st.lineageRoot(late.RceptNo))
+	}
+	if err := c.poll(wp8bKST(w2SessionsAfterOffer(1), 9, 0, 30)); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(w2SellPosts(v)); got != 1 {
+		t.Fatalf("a withdrawn offer must be sold at the next open, sells=%d exit=%s", got, c.runner.state.targetExit[w2TenderSym].ISO())
+	}
+}
+
 type w2RivalOffers struct {
 	held, rival, withdrawal opendart.ListItem
 	end                     timeline.Date
