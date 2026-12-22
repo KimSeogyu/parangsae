@@ -3,7 +3,7 @@
 - Date: 2026-12-22
 - Hypothesis ID: `2026-12-22-etf-equal-weight`
 - Strategy: `etf_equal_weight`, reported by the court as `kr_etf_equal_weight_v1`
-- Status: written before any run of this strategy on real data and revised after an independent review, still before any run. The review changed the outputs in section 6, the risk measurement in section 7 and the pass rule in section 8. The universe, rule, costs and windows did not change.
+- Status: written before any run of this strategy on real data and revised after an independent review, still before any run. The review changed the outputs in section 6, the risk measurement in section 7 and the pass rule in section 8. The universe, rule, costs and windows did not change. A last edit before any run split the pass rule in section 8 into two reported levels.
 - Data seen before the freeze: the first and last bar dates of the collected cache; the number of corporate actions per symbol that a full reconcile derives from it, and two of their dates (`136340` on 2013-12-06 and 2014-12-08); and, to fix how a distribution is dated, the full price rows (open, high, low, close, previous close, volume, adjusted close) of its 32 zero-volume sessions (`133690`, `136340`, `140700`, `148070`) with the sessions next to them and of `136340` on 2013-01-02 to 2013-01-04. No strategy of this family was run on the cache and no strategy return was computed.
 - The file is frozen when it is merged. The court binds each run to its SHA-256. A changed rule needs a new file and counts as a new trial.
 
@@ -127,8 +127,11 @@ parangsae court --strategy etf_equal_weight --market KRX_ETF \
 - Three earlier trials are disclosed: `tender`, `etf_cta` and `etf_risk_parity` were judged on real data before this file was written. They sit in an older log, so the court's own trial count M starts at 1 for this batch. Reports must also state the family-wide count of 11 trials (3 earlier + 8 here).
 - A run that aborts after the court has recorded it still counts as a trial.
 - The court's M runs from 1 to 8 with the run order, so its DSR alone would judge the first strategy without any correction for multiple testing. Every strategy of the batch is therefore judged at the family count of 11 trials, whatever its place in the order.
-- Pass on dev needs both: the court returns `DEV_PASS` (P1-P3 pass and `DSR >= 0.95` at the court's M), and the dev report shows `family_dsr >= 0.95`, the DSR of the same daily excess returns at `family_trials` = 11. `DEV_PASS` alone is not a pass, and a pass does not allow live trading.
-- `REFUTED`, or `DEV_PASS` with `family_dsr` below 0.95, closes this strategy for this universe and window. No parameter, universe or window change may reuse this file.
+- Two dev levels are fixed here before any run and are always reported separately:
+  - Practical candidate: the receipt shows propositions 1, 2 and 3 passed. This is the dev gate the user approved on 2026-12-22 for paper trading. It is not statistical proof of an edge.
+  - Statistical dev pass: the court returns `DEV_PASS` (P1-P3 pass and `DSR >= 0.95` at the court's M), and the dev report shows `family_dsr >= 0.95`, the DSR of the same daily excess returns at `family_trials` = 11. `DEV_PASS` alone does not reach this level.
+- Neither level allows live trading, which still needs a `PROVEN_VALID` receipt.
+- A failed P1, P2 or P3 closes this strategy for this universe and window. A practical candidate without the statistical dev pass may be paper traded but must be described as unproven. No parameter, universe or window change may reuse this file.
 
 ## 9. Known failure modes, stated before results
 
