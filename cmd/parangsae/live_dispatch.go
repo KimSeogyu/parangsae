@@ -181,6 +181,10 @@ func (r *liveRunner) entryCandidateDispatchable(pc *pollCycle, cand evaluatedDis
 	if !livePosQty(r.led, sym).IsZero() || r.hasActiveSymbolOrder(sym) {
 		return false
 	}
+	if unread := r.state.unreadRevisionOf(cand.item); unread != "" {
+		r.logger.Info("eligible entry waits for the document of a later amendment or withdrawal", "rcept_no", rceptNo, "symbol", sym, "unread_rcept_no", unread)
+		return false
+	}
 	if r.guard.IsHalted() {
 		r.reportHaltBlockedEntry(pc, cand)
 		return false

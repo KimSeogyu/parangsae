@@ -2900,8 +2900,8 @@ II. 공개매수 조건
 	if !st.seenRcept[rceptAttach] {
 		t.Fatalf("expected [첨부정정] rcept %s marked seen, got %+v", rceptAttach, st.seenRcept)
 	}
-	if len(port.orders) != 1 || port.orders[0].Symbol != "005390" || port.orders[0].Side != ledger.SideBuy {
-		t.Fatalf("expected liveRunner to dispatch buy order for 005390 real FSS cash tender, got %+v", port.orders)
+	if len(port.orders) != 0 {
+		t.Fatalf("the 005390 entry must wait while its later amendment %s has no document, got %+v", rcept014, port.orders)
 	}
 	docMu.Lock()
 	doc014Ready = true
@@ -2911,6 +2911,9 @@ II. 공개매수 조건
 	}
 	if !st.seenRcept[rcept014] {
 		t.Fatalf("expected status 014 rcept %s marked seen after delayed XML became downloadable, got %+v", rcept014, st.seenRcept)
+	}
+	if len(port.orders) != 1 || port.orders[0].Symbol != "005390" || port.orders[0].Side != ledger.SideBuy {
+		t.Fatalf("expected one 005390 buy once the amendment is readable, got %+v", port.orders)
 	}
 }
 

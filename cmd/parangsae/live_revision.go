@@ -1,9 +1,26 @@
 package main
 
 import (
+	"strings"
+
 	"parangsae/internal/event"
 	"parangsae/internal/ingest/opendart"
 )
+
+func liveFilingMayRevise(later, earlier opendart.ListItem) bool {
+	revises := event.IsAmendmentTitle(later.ReportNm) || strings.Contains(later.ReportNm, "철회")
+	return revises && opendart.MaySucceed(later, earlier)
+}
+
+func (st *liveRuntimeState) unreadRevisionOf(filing opendart.ListItem) string {
+	newest := ""
+	for rc, f := range st.filings {
+		if f.status == liveFilingAwaitingDocument && liveFilingMayRevise(f.item, filing) {
+			newest = max(newest, rc)
+		}
+	}
+	return newest
+}
 
 func (st *liveRuntimeState) citesAnotherOffer(entryRc, citedRc string) bool {
 	cited, booked := st.filings[citedRc]
