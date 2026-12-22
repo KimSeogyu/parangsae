@@ -14,6 +14,7 @@ import (
 
 const (
 	maxStreamJSONLLineBytes                    = 160 << 20
+	streamDecodeWindowBytes                    = 4 << 20
 	eod1800OffsetMicros     timeline.UtcMicros = 9 * 3600 * 1_000_000
 )
 
@@ -50,6 +51,10 @@ func (r StreamRecord) payloadCount() int {
 		n++
 	}
 	return n
+}
+
+func (r StreamRecord) timestamps() timeline.Timestamps {
+	return timeline.Timestamps{Event: r.EventTs, Available: r.AvailableTs, Received: r.ReceivedTs}
 }
 
 type StreamBar struct {
