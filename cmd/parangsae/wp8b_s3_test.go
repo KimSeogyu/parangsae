@@ -13,7 +13,11 @@ import (
 )
 
 func TestWP8bS3LiveStrategyAllowlistAndOnHoldRefusal(t *testing.T) {
-	for _, key := range []string{"etf_cta", "etf_risk_parity", "residual_mom"} {
+	keys := []string{"etf_cta", "etf_risk_parity", "residual_mom"}
+	for _, c := range w2etfCases() {
+		keys = append(keys, c.key)
+	}
+	for _, key := range keys {
 		name, factory, err := resolveLiveAdapterStrategy(key)
 		if err != nil {
 			t.Fatalf("bar strategy %s must be selectable live: %v", key, err)

@@ -54,6 +54,10 @@ func resolveLiveStrategyConfig(opt liveCLIOptions, logger *slog.Logger) (liveStr
 		logger.Error("invalid --universe", "err", err)
 		return liveStrategyConfig{}, false
 	}
+	if err := requirePinnedLiveUniverse(factory(), universe); err != nil {
+		logger.Error("invalid --universe", "strategy", name, "err", err)
+		return liveStrategyConfig{}, false
+	}
 	return liveStrategyConfig{name: name, adapterFactory: factory, universe: universe}, true
 }
 
