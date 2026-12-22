@@ -24,18 +24,22 @@ func (rs *runState) calcEffectiveSlippage(bar pit.MarketBar) (fixed.Bps, error) 
 	return fixed.NewBps(sumSlip), nil
 }
 
-func (rs *runState) calcBarAvailCap(bar pit.MarketBar, capKey barCapKey) (int64, bool, error) {
-	if rs.cfg.MaxParticipationBps.Int64() <= 0 {
-		return 0, false, nil
+func effectiveParticipationBps(capBps fixed.Bps) int64 {
+	if capBps.Int64() == 0 {
+		return fixed.BpsDenom
 	}
-	capTicks, err := fixed.MulDivFloor(bar.Volume.Ticks(), rs.cfg.MaxParticipationBps.Int64(), fixed.BpsDenom)
+	return capBps.Int64()
+}
+
+func (rs *runState) calcBarAvailCap(bar pit.MarketBar, capKey barCapKey) (int64, error) {
+	capTicks, err := fixed.MulDivFloor(bar.Volume.Ticks(), effectiveParticipationBps(rs.cfg.MaxParticipationBps), fixed.BpsDenom)
 	if err != nil {
-		return 0, false, err
+		return 0, err
 	}
 	if isKRXMarket(bar.Market) {
 		capTicks = (capTicks / fixed.Scale) * fixed.Scale
 	}
-	return capTicks - rs.barFilledQtyTicks[capKey], true, nil
+	return capTicks - rs.barFilledQtyTicks[capKey], nil
 }
 
 func (rs *runState) autoCoverExpiredShorts(dt timeline.DecisionTime, acctDate timeline.Date) error {
@@ -82,20 +86,18 @@ func (rs *runState) autoCoverAtBar(dt timeline.DecisionTime, bar pit.MarketBar, 
 		Side:          ledger.SideBuy,
 	}
 	coverQty := expQty
-	availCap, capped, err := rs.calcBarAvailCap(bar, capKey)
+	availCap, err := rs.calcBarAvailCap(bar, capKey)
 	if err != nil {
 		return err
 	}
-	if capped {
-		if availCap <= 0 {
-			rs.rejectOrder(dt, bar.Date, autoReq, "participation_cap_exceeded")
-			return nil
-		}
-		if coverQty.Ticks() > availCap {
-			coverQty, err = fixed.NewQty(availCap)
-			if err != nil {
-				return err
-			}
+	if availCap <= 0 {
+		rs.rejectOrder(dt, bar.Date, autoReq, "participation_cap_exceeded")
+		return nil
+	}
+	if coverQty.Ticks() > availCap {
+		coverQty, err = fixed.NewQty(availCap)
+		if err != nil {
+			return err
 		}
 	}
 	effSlip, err := rs.calcEffectiveSlippage(bar)
