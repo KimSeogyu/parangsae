@@ -38,6 +38,7 @@ type w2etfAdjustment struct {
 	session int
 	payout  int64
 	split   int64
+	idle    bool
 }
 
 func w2etfUniverseMembers(c w2etfStrategyCase) []liveUniverseMember {
@@ -109,6 +110,13 @@ func w2etfDualBars(c w2etfStrategyCase, days []timeline.Date, adjustments []w2et
 		for k := len(days) - 1; k >= 0; k-- {
 			cumulative *= factor[k]
 			bars[k].AdjClose = wp9Px(int64(math.Round(float64(bars[k].Bar.RawClose.Ticks()) / float64(fixed.Scale) * cumulative)))
+		}
+		for _, adj := range adjustments {
+			if adj.symbol == sym && adj.idle {
+				b := &bars[adj.session].Bar
+				b.RawOpen, b.RawHigh, b.RawLow = b.RawClose, b.RawClose, b.RawClose
+				b.Volume, b.IsHalted, b.VerifiedRaw = fixed.Qty{}, true, false
+			}
 		}
 		out[sym] = bars
 	}
@@ -195,6 +203,57 @@ func w2etfFirstMonthEndFrom(days []timeline.Date, from int) int {
 	}
 }
 
+type w2etfParityRun struct {
+	c        w2etfStrategyCase
+	days     []timeline.Date
+	dual     map[string][]kis.DualDailyBar
+	actions  int
+	sessions []timeline.Date
+}
+
+func (p w2etfParityRun) requireLiveMatchesCourt(t *testing.T) (map[timeline.Date]bool, int) {
+	t.Helper()
+	stream, actions := w2etfCourtStream(t, p.dual, p.days)
+	if len(actions) != p.actions {
+		t.Fatalf("reconciler derived %d corporate actions, want all %d: %+v", len(actions), p.actions, actions)
+	}
+	rec := &wp8bCourtRecorder{inner: w2etfStrategy(t, p.c.key)}
+	res, err := engine.Run(stream, rec, w2etfConfig(1000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final := w2etfLedgerAt(t, res, actions, p.days, p.days[len(p.days)-1]); final.Cash != res.FinalLedger.Cash {
+		t.Fatalf("replayed court ledger cash %d, want %d", final.Cash.Ticks(), res.FinalLedger.Cash.Ticks())
+	}
+	v, f := wp8bSetupLive(t, 100_000_000)
+	live := newWP8bAdapterRunner(t, v, f, p.c.key, w2etfUniverseMembers(p.c), w2etfDualFeed{dual: p.dual}, "")
+	decisions, sells := make(map[timeline.Date]bool), 0
+	for _, session := range p.sessions {
+		_, st, err := loadLiveSnapshot(f.ledger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		live.runner.state = st
+		live.runner.led = w2etfLedgerAt(t, res, actions, p.days, session)
+		if err := live.poll(wp8bKST(session, 18, 0, 1)); err != nil {
+			t.Fatalf("decision poll %s: %v", session.ISO(), err)
+		}
+		got, want := wp8bBookOrders(live.runner.state.adapter), wp8bCourtOrdersOn(rec, session)
+		if !slices.Equal(got, want) {
+			t.Fatalf("session %s: live book %v, court decision %v", session.ISO(), got, want)
+		}
+		if len(got) > 0 {
+			decisions[session] = true
+		}
+		for _, o := range live.runner.state.adapter.book {
+			if o.side == ledger.SideSell {
+				sells++
+			}
+		}
+	}
+	return decisions, sells
+}
+
 func TestW2ETFAdapterMatchesCourtThroughRestartsDistributionsAndSplits(t *testing.T) {
 	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	days := wp8bSessionsEndingAt(timeline.MakeDate(2026, time.December, 18), 362)
@@ -209,49 +268,36 @@ func TestW2ETFAdapterMatchesCourtThroughRestartsDistributionsAndSplits(t *testin
 				{symbol: c.assets[1], session: firstLive + 3, split: 2},
 				{symbol: w2etfCash, session: secondMonthEnd + 2, payout: 300},
 			})
-			stream, actions := w2etfCourtStream(t, dual, days)
-			if len(actions) != 5 {
-				t.Fatalf("reconciler derived %d corporate actions, want all 5: %+v", len(actions), actions)
-			}
-			rec := &wp8bCourtRecorder{inner: w2etfStrategy(t, c.key)}
-			res, err := engine.Run(stream, rec, w2etfConfig(1000))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if final := w2etfLedgerAt(t, res, actions, days, days[len(days)-1]); final.Cash != res.FinalLedger.Cash {
-				t.Fatalf("replayed court ledger cash %d, want %d", final.Cash.Ticks(), res.FinalLedger.Cash.Ticks())
-			}
-			v, f := wp8bSetupLive(t, 100_000_000)
-			live := newWP8bAdapterRunner(t, v, f, c.key, w2etfUniverseMembers(c), w2etfDualFeed{dual: dual}, "")
-			decisions, sells := make(map[timeline.Date]bool), 0
-			for _, session := range days[firstLive : secondMonthEnd+8] {
-				_, st, err := loadLiveSnapshot(f.ledger)
-				if err != nil {
-					t.Fatal(err)
-				}
-				live.runner.state = st
-				live.runner.led = w2etfLedgerAt(t, res, actions, days, session)
-				if err := live.poll(wp8bKST(session, 18, 0, 1)); err != nil {
-					t.Fatalf("decision poll %s: %v", session.ISO(), err)
-				}
-				got, want := wp8bBookOrders(live.runner.state.adapter), wp8bCourtOrdersOn(rec, session)
-				if !slices.Equal(got, want) {
-					t.Fatalf("session %s: live book %v, court decision %v", session.ISO(), got, want)
-				}
-				if len(got) > 0 {
-					decisions[session] = true
-				}
-				for _, o := range live.runner.state.adapter.book {
-					if o.side == ledger.SideSell {
-						sells++
-					}
-				}
-			}
+			decisions, sells := w2etfParityRun{c: c, days: days, dual: dual, actions: 5, sessions: days[firstLive : secondMonthEnd+8]}.requireLiveMatchesCourt(t)
 			if !decisions[days[firstLive]] || !decisions[days[secondMonthEnd]] || sells == 0 {
 				t.Fatalf("scenario too weak: orders on %v and %d sells, want both month-ends and a sale", decisions, sells)
 			}
 			if c.key != "etf_equal_weight" && len(decisions) < 3 {
 				t.Fatalf("scenario too weak: no order worked between the month-ends: %v", decisions)
+			}
+		})
+	}
+}
+
+func TestW2ETFLiveKeepsDecidingWhenADistributionMeetsAZeroVolumeSession(t *testing.T) {
+	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	days := wp8bSessionsEndingAt(timeline.MakeDate(2026, time.December, 18), 362)
+	firstLive := w2etfFirstMonthEndFrom(days, 302)
+	monthEnd := w2etfFirstMonthEndFrom(days, firstLive+1)
+	for _, key := range []string{"etf_equal_weight", "etf_risk_parity_v2"} {
+		t.Run(key, func(t *testing.T) {
+			c := w2etfStrategyCase{key, w2etfMultiAsset}
+			dual := w2etfDualBars(c, days, []w2etfAdjustment{
+				{symbol: "136340", session: firstLive - 20, idle: true},
+				{symbol: "136340", session: firstLive - 19, payout: 700},
+				{symbol: "148070", session: firstLive + 4, idle: true},
+				{symbol: "148070", session: firstLive + 5, payout: 800},
+				{symbol: "143850", session: monthEnd, idle: true},
+				{symbol: "143850", session: monthEnd, payout: 900},
+			})
+			decisions, _ := w2etfParityRun{c: c, days: days, dual: dual, actions: 3, sessions: days[firstLive : monthEnd+4]}.requireLiveMatchesCourt(t)
+			if !decisions[days[firstLive]] || !decisions[days[monthEnd]] {
+				t.Fatalf("both month-ends must rebalance, orders on %v", decisions)
 			}
 		})
 	}

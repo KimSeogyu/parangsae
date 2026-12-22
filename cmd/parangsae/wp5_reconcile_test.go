@@ -274,14 +274,24 @@ func TestWP5ReconcileETFFiledSplitDuringHaltIsNotDerivedAgain(t *testing.T) {
 func TestWP5ReconcileETFFactorRiseAcrossHaltFailsClosed(t *testing.T) {
 	etf := instrument.MarketKRXETF
 	d := func(day int) timeline.Date { return timeline.MakeDate(2024, time.July, day) }
-	dual := []kis.DualDailyBar{
-		wp5Dual(t, "111111", etf, d(22), 50_000, 50_200, 49_800, 50_000, 10_000, 48_000),
-		wp5Dual(t, "111111", etf, d(23), 50_000, 50_200, 49_800, 50_000, 10_000, 48_000),
-		wp5Dual(t, "111111", etf, d(24), 50_000, 50_000, 50_000, 50_000, 0, 48_000),
-		wp5Dual(t, "111111", etf, d(25), 48_000, 48_100, 47_900, 48_000, 10_000, 48_000),
-	}
-	if _, recs, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "111111", market: etf, fromDate: d(22), toDate: d(25), kisDualBars: dual}); !errors.Is(err, ErrUnmappedKISAdjFactorJump) {
-		t.Fatalf("expected an adjustment factor rise across a halt to fail closed instead of being dated as a distribution, got err=%v recs=%+v", err, recs)
+	unpriced := wp5Dual(t, "111111", etf, d(24), 50_000, 50_000, 50_000, 50_000, 0, 48_000)
+	unpriced.AdjClose = fixed.Price{}
+	for name, halted := range map[string]kis.DualDailyBar{
+		"halted_row_without_adjusted_close": unpriced,
+		"halted_row_rises_above_the_cap":    wp5Dual(t, "111111", etf, d(24), 50_000, 50_000, 50_000, 50_000, 0, 60_000),
+		"halted_row_falls":                  wp5Dual(t, "111111", etf, d(24), 50_000, 50_000, 50_000, 50_000, 0, 40_000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dual := []kis.DualDailyBar{
+				wp5Dual(t, "111111", etf, d(22), 50_000, 50_200, 49_800, 50_000, 10_000, 48_000),
+				wp5Dual(t, "111111", etf, d(23), 50_000, 50_200, 49_800, 50_000, 10_000, 48_000),
+				halted,
+				wp5Dual(t, "111111", etf, d(25), 48_000, 48_100, 47_900, 48_000, 10_000, 48_000),
+			}
+			if _, recs, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "111111", market: etf, fromDate: d(22), toDate: d(25), kisDualBars: dual}); !errors.Is(err, ErrUnmappedKISAdjFactorJump) {
+				t.Fatalf("expected an adjustment factor rise across a halt to fail closed instead of being dated as a distribution, got err=%v recs=%+v", err, recs)
+			}
+		})
 	}
 }
 

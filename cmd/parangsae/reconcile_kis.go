@@ -12,14 +12,14 @@ import (
 )
 
 type kisReconcileState struct {
-	prevClose           fixed.Price
-	prevDual            kis.DualDailyBar
-	hasPrevDual         bool
-	lastDual            kis.DualDailyBar
-	hasLastDual         bool
-	haltedSincePrevDual bool
-	synthesized         []opendart.CorpActionEvent
-	derived             []ledger.CorpAction
+	prevClose   fixed.Price
+	prevDual    kis.DualDailyBar
+	hasPrevDual bool
+	lastDual    kis.DualDailyBar
+	hasLastDual bool
+	trail       etfFactorTrail
+	synthesized []opendart.CorpActionEvent
+	derived     []ledger.CorpAction
 }
 
 type kisBarStep struct {
@@ -37,6 +37,9 @@ func (st *kisReconcileState) applyBar(req reconcileRequest, idx *corpActionIndex
 	}
 	isHalted := b.IsHalted || b.RawOpen.IsZero() || b.Volume.IsZero()
 	if b.Date.Before(req.fromDate) {
+		if isHalted {
+			st.trail.crossIdleSession(db)
+		}
 		st.advancePrev(db, isHalted)
 		return pit.MarketBar{}, false, nil
 	}
@@ -74,15 +77,13 @@ func (st *kisReconcileState) advancePrev(dual kis.DualDailyBar, isHalted bool) {
 	if hasKISAdjFactor(dual) {
 		st.lastDual, st.hasLastDual = dual, true
 	}
-	if isHalted {
-		st.haltedSincePrevDual = true
-	}
 	if dual.Bar.RawClose.IsZero() {
 		return
 	}
 	st.prevClose = dual.Bar.RawClose
 	if !isHalted {
-		st.prevDual, st.hasPrevDual, st.haltedSincePrevDual = dual, true, false
+		st.prevDual, st.hasPrevDual = dual, true
+		st.trail = etfFactorTrail{base: dual, hasBase: hasKISAdjFactor(dual)}
 	}
 }
 
@@ -119,10 +120,10 @@ func (st *kisReconcileState) detectSplit(req reconcileRequest, step kisBarStep) 
 }
 
 func (st *kisReconcileState) deriveETFDistribution(req reconcileRequest, step kisBarStep) error {
-	if step.isHalted || step.filedSincePrev || !st.hasPrevDual || !hasKISAdjFactor(step.cur) || !hasKISAdjFactor(st.prevDual) {
+	if step.filedSincePrev || !st.trail.hasBase {
 		return nil
 	}
-	cps, isDistribution, err := derivedETFDistribution(st.prevDual, step.cur, st.haltedSincePrevDual)
+	cps, isDistribution, err := st.trail.distributionOn(step)
 	if err != nil {
 		return fmt.Errorf("reconcile kis %s: %w", req.symbol, err)
 	}
