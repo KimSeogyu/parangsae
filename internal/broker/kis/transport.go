@@ -15,6 +15,7 @@ type httpResult struct {
 	header     http.Header
 	body       []byte
 	token      string
+	trID       string
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -132,7 +133,7 @@ func (c *Client) doReadOnly(ctx context.Context, buildReq func(token string) (*h
 }
 
 func (c *Client) getReadOnly(ctx context.Context, rawURL, trID, trCont string) (httpResult, error) {
-	return c.doReadOnly(ctx, func(tok string) (*http.Request, error) {
+	res, err := c.doReadOnly(ctx, func(tok string) (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 		if err != nil {
 			return nil, err
@@ -143,6 +144,8 @@ func (c *Client) getReadOnly(ctx context.Context, rawURL, trID, trCont string) (
 		}
 		return req, nil
 	})
+	res.trID = trID
+	return res, err
 }
 
 func (c *Client) postTradingJSON(ctx context.Context, path, trID string, payload map[string]string) (httpResult, error) {
@@ -177,6 +180,7 @@ func (c *Client) postTradingJSON(ctx context.Context, path, trID string, payload
 		header:     resp.Header,
 		body:       body,
 		token:      tok,
+		trID:       trID,
 	}, nil
 }
 

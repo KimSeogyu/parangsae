@@ -136,7 +136,7 @@ func (c *Client) ensureToken(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", c.apiErrorWithToken("token", resp.StatusCode, body, c.token)
+		return "", c.apiErrorWithToken("token", httpResult{statusCode: resp.StatusCode, body: body, token: c.token})
 	}
 	var out struct {
 		AccessToken string `json:"access_token"`

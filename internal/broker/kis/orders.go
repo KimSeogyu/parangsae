@@ -101,7 +101,7 @@ func (c *Client) decodeOrderPostResponse(op string, res httpResult) (kisOrderRes
 		if res.statusCode == http.StatusUnauthorized || isExpiredTokenBody(res.body) {
 			c.invalidateToken(res.token)
 		}
-		return kisOrderResponse{}, false, c.apiErrorWithToken(op, res.statusCode, res.body, res.token)
+		return kisOrderResponse{}, false, c.apiErrorWithToken(op, res)
 	}
 	var out kisOrderResponse
 	if err := json.Unmarshal(res.body, &out); err != nil {
@@ -112,10 +112,10 @@ func (c *Client) decodeOrderPostResponse(op string, res httpResult) (kisOrderRes
 	}
 	if isExpiredTokenCode(out.MsgCd) || isExpiredTokenBody(res.body) {
 		c.invalidateToken(res.token)
-		return kisOrderResponse{}, false, c.apiErrorWithToken(op, res.statusCode, res.body, res.token)
+		return kisOrderResponse{}, false, c.apiErrorWithToken(op, res)
 	}
 	if !isDefinitiveOrderReject(out.MsgCd, out.Msg1) {
-		return kisOrderResponse{}, false, c.apiErrorWithToken(op, res.statusCode, res.body, res.token)
+		return kisOrderResponse{}, false, c.apiErrorWithToken(op, res)
 	}
 	return out, true, nil
 }

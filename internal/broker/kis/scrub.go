@@ -192,22 +192,35 @@ func extractAPIErrorCodeMsg(body []byte) (string, string, bool) {
 	return code, msg, true
 }
 
-func (c *Client) apiErrorWithToken(op string, statusCode int, body []byte, tok string) error {
-	if code, msg, ok := extractAPIErrorCodeMsg(body); ok {
-		code = c.scrubWithToken(code, tok)
-		msg = c.scrubWithToken(msg, tok)
-		if code != "" || msg != "" {
-			return fmt.Errorf("%w: %s status=%d code=%s msg=%s", ErrAPIRejected, op, statusCode, code, msg)
-		}
+func (c *Client) diagnostic(trID string) string {
+	var b strings.Builder
+	b.WriteString("mode=")
+	b.WriteString(c.cfg.Mode.String())
+	if trID != "" {
+		b.WriteString(" tr_id=")
+		b.WriteString(trID)
 	}
-	return fmt.Errorf("%w: %s status=%d", ErrAPIRejected, op, statusCode)
+	b.WriteString(" credentials=")
+	b.WriteString(c.cfg.provenance.String())
+	return b.String()
 }
 
-func (c *Client) apiError(op string, statusCode int, body []byte) error {
+func (c *Client) apiErrorWithToken(op string, res httpResult) error {
+	if code, msg, ok := extractAPIErrorCodeMsg(res.body); ok {
+		code = c.scrubWithToken(code, res.token)
+		msg = c.scrubWithToken(msg, res.token)
+		if code != "" || msg != "" {
+			return fmt.Errorf("%w: %s status=%d code=%s msg=%s [%s]", ErrAPIRejected, op, res.statusCode, code, msg, c.diagnostic(res.trID))
+		}
+	}
+	return fmt.Errorf("%w: %s status=%d [%s]", ErrAPIRejected, op, res.statusCode, c.diagnostic(res.trID))
+}
+
+func (c *Client) apiError(op string, res httpResult) error {
 	c.mu.Lock()
-	tok := c.token
+	res.token = c.token
 	c.mu.Unlock()
-	return c.apiErrorWithToken(op, statusCode, body, tok)
+	return c.apiErrorWithToken(op, res)
 }
 
 func parseAPIError(op string, statusCode int, body []byte) error {

@@ -53,14 +53,14 @@ func (c *Client) fetchDailyCcldPage(ctx context.Context, cq ccldQuery, trID stri
 		return kisDailyCcldResp{}, nil, err
 	}
 	if res.statusCode != http.StatusOK {
-		return kisDailyCcldResp{}, nil, c.apiError("daily_ccld", res.statusCode, res.body)
+		return kisDailyCcldResp{}, nil, c.apiError("daily_ccld", res)
 	}
 	var out kisDailyCcldResp
 	if err := json.Unmarshal(res.body, &out); err != nil {
 		return kisDailyCcldResp{}, nil, err
 	}
 	if out.RtCd != "0" {
-		return kisDailyCcldResp{}, nil, fmt.Errorf("%w: %s", ErrAPIRejected, c.scrub(formatKISRejectReason(out.MsgCd, out.Msg1)))
+		return kisDailyCcldResp{}, nil, c.apiError("daily_ccld", res)
 	}
 	return out, res.header, nil
 }
