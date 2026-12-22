@@ -9,6 +9,7 @@ import (
 
 	"parangsae/internal/engine"
 	"parangsae/internal/eval"
+	"parangsae/internal/forward"
 	"parangsae/internal/timeline"
 )
 
@@ -30,6 +31,7 @@ var (
 	ErrMissingHypothesis   = errors.New("court: HypothesisID required when TrialLogPath is set")
 	ErrMissingStream       = errors.New("court: Stream required")
 	ErrMissingStrategy     = errors.New("court: StrategyFactory required")
+	ErrReceiptTrialLog     = errors.New("court: receipt does not match its anchored trial log record")
 )
 
 type Proposition struct {
@@ -48,11 +50,27 @@ type HoldoutMetrics struct {
 	Appendix         eval.AppendixStats `json:"appendix"`
 }
 
+type TrialLogAnchor struct {
+	Seq          int    `json:"seq"`
+	RecordSHA256 string `json:"record_sha256"`
+	Canonical    bool   `json:"canonical"`
+}
+
+type Provenance struct {
+	CodeVersion         string              `json:"code_version"`
+	DataSHA256          string              `json:"data_sha256"`
+	StreamSHA256        string              `json:"stream_sha256"`
+	HoldoutStreamSHA256 string              `json:"holdout_stream_sha256,omitempty"`
+	Config              forward.TrialConfig `json:"config"`
+	TrialLog            *TrialLogAnchor     `json:"trial_log,omitempty"`
+}
+
 type Verdict struct {
 	Status            Status             `json:"status"`
 	StrategyName      string             `json:"strategy_name"`
 	HypothesisID      string             `json:"hypothesis_id"`
 	PreregSHA256      string             `json:"prereg_sha256"`
+	Provenance        Provenance         `json:"provenance"`
 	CumulativeTrialsM int                `json:"cumulative_trials_m"`
 	Propositions      [4]Proposition     `json:"propositions"`
 	NetExcessTicks    int64              `json:"net_excess_ticks"`
@@ -70,6 +88,7 @@ type TrialRequest struct {
 	CumulativeTrialsM int
 	MaxTrialsM        int
 	TrialLogPath      string
+	TrialLogCanonical bool
 	Date              string
 	Stream            *timeline.Stream
 	StrategyFactory   func() engine.Strategy

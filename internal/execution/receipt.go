@@ -102,6 +102,7 @@ type strictReceiptPayload struct {
 	FinalEquityTicks  int64                      `json:"final_equity_ticks"`
 	Appendix          *strictReceiptAppendix     `json:"appendix"`
 	Holdout           *strictReceiptHoldout      `json:"holdout"`
+	Provenance        *strictReceiptProvenance   `json:"provenance"`
 }
 
 func checkVerifiedReceiptFields(rec VerifiedReceipt, expectedStrategyName string) error {
@@ -165,6 +166,9 @@ func VerifyProvenReceiptBytes(raw []byte, expectedStrategyName string) (Verified
 		return VerifiedReceipt{}, err
 	}
 	if err := checkVerifiedReceiptFields(rec, expectedStrategyName); err != nil {
+		return VerifiedReceipt{}, err
+	}
+	if err := checkReceiptProvenance(strict.Provenance, strict.CumulativeTrialsM); err != nil {
 		return VerifiedReceipt{}, err
 	}
 	sum := sha256.Sum256(raw)

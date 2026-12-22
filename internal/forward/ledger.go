@@ -102,22 +102,25 @@ func WriteSnapshotIfAppended(snapshotPath string, data []byte, appended bool) er
 }
 
 type TrialRecord struct {
-	TrialSeq            int    `json:"trial_seq"`
-	PrevSHA256          string `json:"prev_sha256"`
-	HypothesisID        string `json:"hypothesis_id"`
-	StrategyName        string `json:"strategy_name,omitempty"`
-	PreregSHA256        string `json:"prereg_sha256"`
-	DataSHA256          string `json:"data_sha256"`
-	HoldoutSHA256       string `json:"holdout_sha256,omitempty"`
-	HoldoutStreamSHA256 string `json:"holdout_stream_sha256,omitempty"`
-	HoldoutStart        string `json:"holdout_start,omitempty"`
-	HoldoutFirstDate    string `json:"holdout_first_date,omitempty"`
-	HoldoutLastDate     string `json:"holdout_last_date,omitempty"`
-	HoldoutUnlocked     bool   `json:"holdout_unlocked,omitempty"`
-	Status              string `json:"status"`
-	Date                string `json:"date"`
-	Notes               string `json:"notes,omitempty"`
-	RecordSHA256        string `json:"-"`
+	TrialSeq            int          `json:"trial_seq"`
+	PrevSHA256          string       `json:"prev_sha256"`
+	HypothesisID        string       `json:"hypothesis_id"`
+	StrategyName        string       `json:"strategy_name,omitempty"`
+	PreregSHA256        string       `json:"prereg_sha256"`
+	DataSHA256          string       `json:"data_sha256"`
+	StreamSHA256        string       `json:"stream_sha256,omitempty"`
+	CodeVersion         string       `json:"code_version,omitempty"`
+	Config              *TrialConfig `json:"config,omitempty"`
+	HoldoutSHA256       string       `json:"holdout_sha256,omitempty"`
+	HoldoutStreamSHA256 string       `json:"holdout_stream_sha256,omitempty"`
+	HoldoutStart        string       `json:"holdout_start,omitempty"`
+	HoldoutFirstDate    string       `json:"holdout_first_date,omitempty"`
+	HoldoutLastDate     string       `json:"holdout_last_date,omitempty"`
+	HoldoutUnlocked     bool         `json:"holdout_unlocked,omitempty"`
+	Status              string       `json:"status"`
+	Date                string       `json:"date"`
+	Notes               string       `json:"notes,omitempty"`
+	RecordSHA256        string       `json:"-"`
 }
 
 const streamDigestNotePrefix = "stream_sha256="
@@ -148,6 +151,7 @@ func normalizeTrialRecord(rec TrialRecord) TrialRecord {
 	rec.Notes = strings.TrimSpace(rec.Notes)
 	rec.PreregSHA256 = strings.ToLower(strings.TrimSpace(rec.PreregSHA256))
 	rec.DataSHA256 = strings.ToLower(strings.TrimSpace(rec.DataSHA256))
+	rec.StreamSHA256 = strings.ToLower(strings.TrimSpace(rec.StreamSHA256))
 	rec.HoldoutSHA256 = strings.ToLower(strings.TrimSpace(rec.HoldoutSHA256))
 	rec.HoldoutStreamSHA256 = strings.ToLower(strings.TrimSpace(rec.HoldoutStreamSHA256))
 	rec.HoldoutStart = strings.TrimSpace(rec.HoldoutStart)
