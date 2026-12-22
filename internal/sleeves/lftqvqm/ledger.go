@@ -130,6 +130,9 @@ func AppendForwardLedgerIdempotent(ledgerPath string, snapshot *LiveAllocationSn
 	if err := checkAsOfAfterLedger(rows, snapshot.AsOfDate); err != nil {
 		return false, err
 	}
+	if err := requireTrailingNewline(ledgerPath, prior); err != nil {
+		return false, err
+	}
 	snapshot.ForwardPaperDay = len(rows)
 	if err := appendLedgerLine(ledgerPath, prior, snapshot); err != nil {
 		return false, err
@@ -137,10 +140,14 @@ func AppendForwardLedgerIdempotent(ledgerPath string, snapshot *LiveAllocationSn
 	return true, nil
 }
 
-func appendLedgerLine(ledgerPath string, prior []byte, snapshot *LiveAllocationSnapshot) error {
+func requireTrailingNewline(ledgerPath string, prior []byte) error {
 	if len(prior) > 0 && prior[len(prior)-1] != '\n' {
 		return fmt.Errorf("corrupt ledger: %s does not end with a newline", ledgerPath)
 	}
+	return nil
+}
+
+func appendLedgerLine(ledgerPath string, prior []byte, snapshot *LiveAllocationSnapshot) error {
 	raw, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
