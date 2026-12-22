@@ -169,7 +169,7 @@ func wp8bCourtDisclosureFact(t *testing.T, seq uint64, item opendart.ListItem, z
 			ReportName:  item.ReportNm,
 			EventTs:     ts.Event,
 			AvailableTs: ts.Available,
-			Payload:     parsed.Detail,
+			Payload:     parsed.StreamPayload(),
 		},
 	}
 }

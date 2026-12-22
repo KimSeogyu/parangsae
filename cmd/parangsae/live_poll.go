@@ -152,6 +152,17 @@ func (r *liveRunner) parseFilingText(pc *pollCycle, item opendart.ListItem, plai
 	})
 }
 
+func (r *liveRunner) quarantineActiveFiling(pc *pollCycle, parsed event.ParsedDisclosure) bool {
+	quarantined, ok := parsed.StreamPayload().(event.QuarantinedDisclosure)
+	if !ok {
+		return false
+	}
+	r.logger.Warn("opendart disclosure quarantined with unread core fields; it is not traded, as in court", "rcept_no", quarantined.RceptNo, "stock_code", parsed.StockCode, "report_nm", parsed.ReportName, "unread_fields", quarantined.UnreadFields)
+	r.state.settleFiling(quarantined.RceptNo, liveFilingDone)
+	pc.stateDirty = true
+	return true
+}
+
 func (r *liveRunner) parseActiveFiling(pc *pollCycle, item opendart.ListItem) (parsedFiling, bool) {
 	plainText, err := r.filingText(pc.ctx, item.RceptNo, pc.texts)
 	if errors.Is(err, opendart.ErrDocumentNotFound) {
@@ -172,6 +183,9 @@ func (r *liveRunner) parseActiveFiling(pc *pollCycle, item opendart.ListItem) (p
 		r.state.seenRcept[item.RceptNo] = true
 		r.state.settleFiling(item.RceptNo, liveFilingDone)
 		pc.stateDirty, pc.pollFailed = true, true
+		return parsedFiling{}, false
+	}
+	if r.quarantineActiveFiling(pc, parsed) {
 		return parsedFiling{}, false
 	}
 	mkt, ok := r.resolveLiveSymbolMarket(pc.ctx, pc, item.StockCode, &item)
