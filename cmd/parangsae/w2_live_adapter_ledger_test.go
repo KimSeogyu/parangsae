@@ -143,7 +143,7 @@ func TestW2RebalanceStrategiesRefuseToSizeOnAnUnmarkedHolding(t *testing.T) {
 			}
 			var orders []execution.OrderRequest
 			for _, day := range days {
-				orders, err = ad.EvaluateCycle(liveEvalRequest{led: led, availableCashTicks: led.Cash.Ticks(), decision: timeline.NewDecisionTime(day.KSTMarketCloseMicros()), date: day, facts: liveAdapterDayFacts(day, byDay[day], &seq)})
+				orders, err = ad.EvaluateCycle(liveEvalRequest{led: led, availableCashTicks: led.Cash.Ticks(), decision: timeline.NewDecisionTime(day.KSTMarketCloseMicros()), date: day, facts: liveAdapterDayFacts(day, liveAdapterDay{bars: byDay[day]}, &seq)})
 			}
 			if err == nil || !strings.Contains(err.Error(), "999990") || len(orders) != 0 {
 				t.Fatalf("equity with an unmarked holding must fail the decision by symbol, got orders=%d err=%v", len(orders), err)

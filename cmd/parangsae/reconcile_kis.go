@@ -19,6 +19,7 @@ type kisReconcileState struct {
 	lastDual            kis.DualDailyBar
 	hasLastDual         bool
 	haltedSincePrevDual bool
+	trail               etfFactorTrail
 	synthesized         []opendart.CorpActionEvent
 	derived             []ledger.CorpAction
 }
@@ -41,7 +42,7 @@ func (st *kisReconcileState) applyBar(req reconcileRequest, idx *corpActionIndex
 	}
 	isHalted := b.IsHalted || b.RawOpen.IsZero() || b.Volume.IsZero()
 	if b.Date.Before(req.fromDate) {
-		st.advancePrev(db, isHalted)
+		st.observeBeforeWindow(db, isHalted)
 		return pit.MarketBar{}, false, nil
 	}
 	b.Symbol, b.Market, b.IsHalted = req.symbol, req.market, isHalted
@@ -60,6 +61,13 @@ func (st *kisReconcileState) applyBar(req reconcileRequest, idx *corpActionIndex
 	b.VerifiedRaw = b.VerifiedRaw && !isHalted && isBarOnKRXTickGrid(barToOHLC(b), req.market, b.Date)
 	st.advancePrev(kis.DualDailyBar{Bar: b, AdjClose: db.AdjClose}, isHalted)
 	return b, true, nil
+}
+
+func (st *kisReconcileState) observeBeforeWindow(db kis.DualDailyBar, isHalted bool) {
+	if isHalted {
+		st.trail.crossIdleSession(db)
+	}
+	st.advancePrev(db, isHalted)
 }
 
 func (st *kisReconcileState) enterSpan(req reconcileRequest, first kis.DualDailyBar) error {
@@ -109,6 +117,7 @@ func (st *kisReconcileState) advancePrev(dual kis.DualDailyBar, isHalted bool) {
 	st.prevClose = dual.Bar.RawClose
 	if !isHalted {
 		st.prevDual, st.hasPrevDual, st.haltedSincePrevDual = dual, true, false
+		st.trail = etfFactorTrail{base: dual, hasBase: hasKISAdjFactor(dual)}
 	}
 }
 
@@ -151,10 +160,10 @@ func (st *kisReconcileState) detectSplit(req reconcileRequest, step kisBarStep) 
 }
 
 func (st *kisReconcileState) deriveETFDistribution(req reconcileRequest, step kisBarStep) error {
-	if step.isHalted || !st.hasPrevDual || !hasKISAdjFactor(step.cur) || !hasKISAdjFactor(st.prevDual) {
+	if !st.trail.hasBase {
 		return nil
 	}
-	cps, isDistribution, err := derivedETFDistribution(st.prevDual, step.cur, st.haltedSincePrevDual)
+	cps, isDistribution, err := st.trail.distributionOn(step)
 	if err != nil {
 		return fmt.Errorf("reconcile kis %s: %w", req.symbol, err)
 	}

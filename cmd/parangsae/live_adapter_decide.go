@@ -22,8 +22,40 @@ type liveAdapterReplay struct {
 	prev    *liveAdapterState
 	anchor  timeline.Date
 	session timeline.Date
-	byDay   map[timeline.Date][]pit.MarketBar
+	byDay   map[timeline.Date]liveAdapterDay
 	days    []timeline.Date
+	spec    liveReplaySpec
+}
+
+func (rp liveAdapterReplay) steps() [][]timeline.Date {
+	warmup := 0
+	for rp.spec.singleStepWarmup && warmup < len(rp.days) && !rp.days[warmup].After(rp.anchor) {
+		warmup++
+	}
+	out := make([][]timeline.Date, 0, len(rp.days)-warmup+1)
+	if warmup > 0 {
+		out = append(out, rp.days[:warmup])
+	}
+	for i := warmup; i < len(rp.days); i++ {
+		out = append(out, rp.days[i:i+1])
+	}
+	return out
+}
+
+func (rp liveAdapterReplay) stepBars(step []timeline.Date) []pit.MarketBar {
+	var bars []pit.MarketBar
+	for _, day := range step {
+		bars = append(bars, rp.byDay[day].bars...)
+	}
+	return bars
+}
+
+func (rp liveAdapterReplay) stepFacts(step []timeline.Date, seq *uint64) []timeline.Fact {
+	var facts []timeline.Fact
+	for _, day := range step {
+		facts = append(facts, liveAdapterDayFacts(day, rp.byDay[day], seq)...)
+	}
+	return facts
 }
 
 func (r *liveRunner) pendingOrdersBySymbol() map[string]int {
@@ -36,21 +68,22 @@ func (r *liveRunner) pendingOrdersBySymbol() map[string]int {
 	return out
 }
 
-func (r *liveRunner) adapterSymbolBars(ctx context.Context, m liveUniverseMember) ([]pit.MarketBar, bool, error) {
-	if symBars, fetched := r.adapterFetch.bars[m.symbol]; fetched {
-		return symBars, true, nil
+func (r *liveRunner) adapterSymbolHistory(ctx context.Context, m liveUniverseMember) (liveSymbolHistory, bool, error) {
+	if hist, fetched := r.adapterFetch.history[m.symbol]; fetched {
+		return hist, true, nil
 	}
-	from, to := r.adapterFetch.from, r.adapterFetch.to
+	window := r.adapterFetch.window
+	from, to := window.from, window.to
 	dual, err := r.adapter.bars.FetchDailyDualOHLCV(ctx, kis.DualOHLCVRequest{Symbol: m.symbol, Market: m.market, FromDate: from, ToDate: to})
 	if err != nil {
-		return nil, false, fmt.Errorf("fetch daily bars for %s (%d of %d symbols fetched for this session): %w", m.symbol, len(r.adapterFetch.bars), len(r.adapter.universe), err)
+		return liveSymbolHistory{}, false, fmt.Errorf("fetch daily bars for %s (%d of %d symbols fetched for this session): %w", m.symbol, len(r.adapterFetch.history), len(r.adapter.universe), err)
 	}
 	symBars := make([]pit.MarketBar, 0, len(dual))
 	hasLast := false
 	for _, db := range dual {
 		b := db.Bar
 		if b.Symbol != m.symbol || b.Market != m.market || b.Date.Before(from) || b.Date.After(to) {
-			return nil, false, fmt.Errorf("daily bar provider returned %s/%d on %s outside the requested %s %s..%s", b.Symbol, b.Market, b.Date.ISO(), m.symbol, from.ISO(), to.ISO())
+			return liveSymbolHistory{}, false, fmt.Errorf("daily bar provider returned %s/%d on %s outside the requested %s %s..%s", b.Symbol, b.Market, b.Date.ISO(), m.symbol, from.ISO(), to.ISO())
 		}
 		if b.Date == to {
 			hasLast = true
@@ -58,20 +91,26 @@ func (r *liveRunner) adapterSymbolBars(ctx context.Context, m liveUniverseMember
 		symBars = append(symBars, b)
 	}
 	if !hasLast {
-		return nil, false, nil
+		return liveSymbolHistory{}, false, nil
 	}
-	r.adapterFetch.bars[m.symbol] = symBars
-	return symBars, true, nil
+	hist := liveSymbolHistory{bars: symBars}
+	if window.totalReturn {
+		if hist, err = totalReturnSymbolHistory(m, window, dual); err != nil {
+			return liveSymbolHistory{}, false, err
+		}
+	}
+	r.adapterFetch.history[m.symbol] = hist
+	return hist, true, nil
 }
 
-func (r *liveRunner) fetchAdapterBars(ctx context.Context, from, to timeline.Date) (map[timeline.Date][]pit.MarketBar, []timeline.Date, error) {
-	if r.adapterFetch == nil || r.adapterFetch.from != from || r.adapterFetch.to != to {
-		r.adapterFetch = &liveAdapterFetch{from: from, to: to, bars: make(map[string][]pit.MarketBar)}
+func (r *liveRunner) fetchAdapterSessions(ctx context.Context, window liveAdapterWindow) (map[timeline.Date]liveAdapterDay, []timeline.Date, error) {
+	if r.adapterFetch == nil || r.adapterFetch.window != window {
+		r.adapterFetch = &liveAdapterFetch{window: window, history: make(map[string]liveSymbolHistory)}
 	}
-	byDay := make(map[timeline.Date][]pit.MarketBar)
+	byDay := make(map[timeline.Date]liveAdapterDay)
 	var unpublished []string
 	for _, m := range r.adapter.universe {
-		symBars, published, err := r.adapterSymbolBars(ctx, m)
+		hist, published, err := r.adapterSymbolHistory(ctx, m)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -79,12 +118,13 @@ func (r *liveRunner) fetchAdapterBars(ctx context.Context, from, to timeline.Dat
 			unpublished = append(unpublished, m.symbol)
 			continue
 		}
-		for _, b := range symBars {
-			byDay[b.Date] = append(byDay[b.Date], b)
+		for _, b := range hist.bars {
+			day := byDay[b.Date]
+			byDay[b.Date] = liveAdapterDay{bars: append(day.bars, b), actions: append(day.actions, hist.actions[b.Date]...)}
 		}
 	}
 	if len(unpublished) > 0 {
-		return nil, nil, fmt.Errorf("live adapter: session %s daily bar not published yet for %s (%d of %d universe symbols); a halted session still has a row, so the decision waits", to.ISO(), strings.Join(unpublished, ","), len(unpublished), len(r.adapter.universe))
+		return nil, nil, fmt.Errorf("live adapter: session %s daily bar not published yet for %s (%d of %d universe symbols); a halted session still has a row, so the decision waits", window.to.ISO(), strings.Join(unpublished, ","), len(unpublished), len(r.adapter.universe))
 	}
 	days := make([]timeline.Date, 0, len(byDay))
 	for d := range byDay {
@@ -104,8 +144,9 @@ func (r *liveRunner) replayAdapterSessions(rp liveAdapterReplay) ([]execution.Or
 	restored := rp.prev == nil
 	var seq uint64
 	var orders []execution.OrderRequest
-	for _, day := range rp.days {
-		warmup.observe(rp.byDay[day])
+	for _, step := range rp.steps() {
+		day := step[len(step)-1]
+		warmup.observe(rp.stepBars(step))
 		if !restored && day.After(rp.anchor) {
 			if err := importLiveAdapterPathState(rp.strat, rp.prev.path); err != nil {
 				return nil, err
@@ -121,7 +162,7 @@ func (r *liveRunner) replayAdapterSessions(rp liveAdapterReplay) ([]execution.Or
 		}
 		out, err := rp.ad.EvaluateCycle(liveEvalRequest{
 			led: held, availableCashTicks: cashTicks, decision: timeline.NewDecisionTime(day.KSTMarketCloseMicros()),
-			date: day, facts: liveAdapterDayFacts(day, rp.byDay[day], &seq), pendingBySym: pending,
+			date: day, facts: rp.stepFacts(step, &seq), pendingBySym: pending,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("live adapter decision %s: %w", day.ISO(), err)
@@ -169,14 +210,16 @@ func (r *liveRunner) decideAdapterSession(ctx context.Context, session timeline.
 		}
 		anchor = prev.decidedThrough
 	}
-	from := instrument.AddKRXTradingDays(anchor, -(liveAdapterWarmupSessions - 1))
-	byDay, days, err := r.fetchAdapterBars(ctx, from, session)
+	strat := r.adapter.factory()
+	spec := liveReplaySpecOf(strat)
+	byDay, days, err := r.fetchAdapterSessions(ctx, liveAdapterWindow{
+		from: instrument.AddKRXTradingDays(anchor, -(spec.warmupSessions - 1)), to: session, totalReturn: spec.totalReturn,
+	})
 	if err != nil {
 		return err
 	}
-	strat := r.adapter.factory()
 	ad := newLiveStrategyAdapter(strat)
-	orders, err := r.replayAdapterSessions(liveAdapterReplay{strat: strat, ad: ad, prev: prev, anchor: anchor, session: session, byDay: byDay, days: days})
+	orders, err := r.replayAdapterSessions(liveAdapterReplay{strat: strat, ad: ad, prev: prev, anchor: anchor, session: session, byDay: byDay, days: days, spec: spec})
 	if err != nil {
 		return err
 	}

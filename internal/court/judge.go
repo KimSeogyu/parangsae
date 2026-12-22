@@ -285,6 +285,7 @@ func Judge(req TrialRequest) (Verdict, error) {
 		}
 		return v, err
 	}
+	v.devRun = baseRes
 	p1 := judgeCausality(ctx.devStream, req.StrategyFactory, ctx.devCfg, baseRes)
 	p2 := judgeRealFillsAndFreshMarks(baseRes, terminalWindowOf(ctx.devStream))
 	p3, em := judgeRealEdgeAndFragility(ctx.devStream, req.StrategyFactory, ctx.devCfg, baseRes)

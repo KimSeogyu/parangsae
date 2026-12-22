@@ -39,10 +39,25 @@ type liveAdapterConfig struct {
 	bars     liveBarProvider
 }
 
+type liveAdapterWindow struct {
+	from        timeline.Date
+	to          timeline.Date
+	totalReturn bool
+}
+
+type liveSymbolHistory struct {
+	bars    []pit.MarketBar
+	actions map[timeline.Date][]timeline.Fact
+}
+
 type liveAdapterFetch struct {
-	from timeline.Date
-	to   timeline.Date
-	bars map[string][]pit.MarketBar
+	window  liveAdapterWindow
+	history map[string]liveSymbolHistory
+}
+
+type liveAdapterDay struct {
+	bars    []pit.MarketBar
+	actions []timeline.Fact
 }
 
 type liveAdapterOrder struct {
@@ -58,6 +73,7 @@ type liveAdapterOrder struct {
 type liveAdapterPathState struct {
 	peaks        map[string]fixed.Price
 	stoppedPeaks map[string]fixed.Price
+	plan         monthlyETFPlan
 }
 
 type liveAdapterState struct {
@@ -70,7 +86,9 @@ type liveAdapterState struct {
 func resolveLiveAdapterStrategy(raw string) (string, func() engine.Strategy, error) {
 	key := strings.TrimSpace(raw)
 	switch key {
-	case "etf_cta", "etf_risk_parity", "residual_mom":
+	case "etf_cta", "etf_risk_parity", "residual_mom",
+		"etf_equal_weight", "etf_risk_parity_v2", "etf_tsmom_12_1", "etf_trend_10m",
+		"etf_relative_strength", "etf_sector_mom_12_1", "etf_sector_lowvol", "etf_sector_reversal_1m":
 		factory, err := resolveStrategyFactory(key)
 		if err != nil {
 			return "", nil, err
@@ -154,14 +172,20 @@ func exportLiveAdapterPathState(strat engine.Strategy) (liveAdapterPathState, er
 		return liveAdapterPathState{peaks: cloneLivePriceMap(s.peaks), stoppedPeaks: cloneLivePriceMap(s.stoppedPeak)}, nil
 	case *etfRiskParityStrat, *residualMomStrat:
 		return liveAdapterPathState{}, nil
+	case *monthlyETFStrat:
+		return liveAdapterPathState{plan: s.plan.clone()}, nil
 	default:
 		return liveAdapterPathState{}, fmt.Errorf("live adapter: strategy %s has no restart model", strat.Name())
 	}
 }
 
 func importLiveAdapterPathState(strat engine.Strategy, st liveAdapterPathState) error {
+	hasStops, hasPlan := len(st.peaks) > 0 || len(st.stoppedPeaks) > 0, !st.plan.decidedOn.IsZero()
 	switch s := strat.(type) {
 	case *etfCTAStrat:
+		if hasPlan {
+			return fmt.Errorf("live adapter: %s keeps no monthly plan but the snapshot holds one", s.Name())
+		}
 		if s.hist == nil {
 			return fmt.Errorf("live adapter: %s path state needs a replayed bar history first", s.Name())
 		}
@@ -169,21 +193,31 @@ func importLiveAdapterPathState(strat engine.Strategy, st liveAdapterPathState) 
 		s.stoppedPeak = cloneLivePriceMap(st.stoppedPeaks)
 		return nil
 	case *etfRiskParityStrat, *residualMomStrat:
-		if len(st.peaks) > 0 || len(st.stoppedPeaks) > 0 {
+		if hasStops || hasPlan {
 			return fmt.Errorf("live adapter: %s carries no path state but the snapshot holds some", strat.Name())
 		}
 		return nil
+	case *monthlyETFStrat:
+		if hasStops {
+			return fmt.Errorf("live adapter: %s keeps no trailing stops but the snapshot holds some", s.Name())
+		}
+		return s.restorePlan(st.plan)
 	default:
 		return fmt.Errorf("live adapter: strategy %s has no restart model", strat.Name())
 	}
 }
 
-func liveAdapterDayFacts(day timeline.Date, bars []pit.MarketBar, seq *uint64) []timeline.Fact {
-	sorted := append([]pit.MarketBar(nil), bars...)
+func liveAdapterDayFacts(day timeline.Date, data liveAdapterDay, seq *uint64) []timeline.Fact {
+	facts := make([]timeline.Fact, 0, len(data.actions)+len(data.bars))
+	for _, f := range data.actions {
+		*seq++
+		f.Seq = *seq
+		facts = append(facts, f)
+	}
+	sorted := append([]pit.MarketBar(nil), data.bars...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Symbol < sorted[j].Symbol })
 	closeUs := day.KSTMarketCloseMicros()
 	ts := timeline.Timestamps{Event: timeline.NewEventTs(closeUs), Available: timeline.NewAvailableTs(closeUs), Received: timeline.NewReceivedTs(closeUs)}
-	facts := make([]timeline.Fact, 0, len(sorted))
 	for _, b := range sorted {
 		*seq++
 		facts = append(facts, timeline.Fact{TS: ts, Seq: *seq, Symbol: b.Symbol, Kind: timeline.FactBar, Payload: b})

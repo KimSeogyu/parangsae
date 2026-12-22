@@ -62,6 +62,8 @@ type courtFlags struct {
 	trialLogPath  string
 	trialLogSet   bool
 	receiptOut    string
+	devReportOut  string
+	familyTrials  int
 	initialKRW    int64
 	idleRateBps   int64
 }
@@ -79,6 +81,8 @@ func parseCourtFlags(args []string) (courtFlags, error) {
 	fs.BoolVar(&cf.unlockHoldout, "unlock-holdout", false, "single-shot holdout unlock")
 	fs.StringVar(&cf.trialLogPath, "trial-log", "", "hash-chained trial log; must resolve to the canonical trials.jsonl beside --prereg, any other path exits 2 (M and the holdout seal are counted per canonical log)")
 	fs.StringVar(&cf.receiptOut, "receipt-out", "", "optional path to save verdict JSON receipt")
+	fs.StringVar(&cf.devReportOut, "dev-report-out", "", "optional path to save the dev run's daily equity, realized volatility and drawdown, and DSR at --family-trials; requires --family-trials")
+	fs.IntVar(&cf.familyTrials, "family-trials", 0, "preregistered trial count of the whole strategy family (>= 1), used only for the --dev-report-out DSR; the verdict keeps the trial log's M")
 	fs.Int64Var(&cf.initialKRW, "initial-krw", 100_000_000, "initial cash in KRW")
 	fs.Int64Var(&cf.idleRateBps, "idle-rate-bps", 300, "risk-free idle cash parking rate in bps")
 	if err := fs.Parse(args); err != nil {
@@ -103,6 +107,10 @@ func validateCourtFlags(cf courtFlags, logger *slog.Logger) bool {
 	}
 	if cf.unlockHoldout && strings.TrimSpace(cf.holdoutPath) == "" {
 		logger.Error("--holdout-stream is required when --unlock-holdout is set")
+		return false
+	}
+	if !validDevReportFlags(cf) {
+		logger.Error("--dev-report-out and --family-trials (>= 1) must be set together", "dev_report_out", cf.devReportOut, "family_trials", cf.familyTrials)
 		return false
 	}
 	if cf.maxPartBps < 0 || cf.maxPartBps > fixed.BpsDenom {
@@ -188,16 +196,9 @@ func runCourt(args []string) int {
 		return 1
 	}
 	fmt.Print(court.FormatVerdict(verdict))
-	if cf.receiptOut != "" {
-		b, err := court.MarshalVerdictJSON(verdict)
-		if err != nil {
-			logger.Error("marshal receipt failed", "err", err)
-			return 1
-		}
-		if err := forward.WriteFileAtomic(cf.receiptOut, b, 0o600); err != nil {
-			logger.Error("write receipt failed", "err", err)
-			return 1
-		}
+	if err := writeCourtOutputs(cf, verdict); err != nil {
+		logger.Error("write court outputs failed", "err", err)
+		return 1
 	}
 	return courtExitCode(verdict.Status)
 }

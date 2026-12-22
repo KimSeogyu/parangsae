@@ -25,6 +25,31 @@ const (
 	kisAdjFactorDown
 )
 
+type etfFactorTrail struct {
+	base    kis.DualDailyBar
+	hasBase bool
+	undated bool
+}
+
+func (tr *etfFactorTrail) distributionOn(step kisBarStep) (fixed.Price, bool, error) {
+	if step.isHalted {
+		cps, isDistribution := tr.crossIdleSession(step.cur)
+		return cps, isDistribution, nil
+	}
+	return derivedETFDistribution(tr.base, step.cur, tr.undated)
+}
+
+func (tr *etfFactorTrail) crossIdleSession(cur kis.DualDailyBar) (fixed.Price, bool) {
+	if tr.hasBase && hasKISAdjFactor(cur) {
+		if cps, isDistribution, err := derivedETFDistribution(tr.base, cur, tr.undated); err == nil {
+			tr.base, tr.undated = cur, false
+			return cps, isDistribution
+		}
+	}
+	tr.undated = true
+	return fixed.Price{}, false
+}
+
 func hasKISAdjFactor(db kis.DualDailyBar) bool {
 	return db.Bar.RawClose.Ticks() > 0 && db.AdjClose.Ticks() > 0
 }
@@ -57,15 +82,15 @@ func exceedsDerivedDistributionCap(cps, prevClose fixed.Price) bool {
 	return lhs.Cmp(rhs) > 0
 }
 
-func derivedETFDistribution(prev, cur kis.DualDailyBar, haltedBetween bool) (fixed.Price, bool, error) {
+func derivedETFDistribution(prev, cur kis.DualDailyBar, undated bool) (fixed.Price, bool, error) {
 	switch classifyKISAdjFactorStep(prev, cur) {
 	case kisAdjFactorFlat:
 		return fixed.Price{}, false, nil
 	case kisAdjFactorDown:
 		return fixed.Price{}, false, fmt.Errorf("%w: %s %s adjustment factor fell since %s without a filed or detected SPLIT", ErrUnmappedKISAdjFactorJump, cur.Bar.Symbol, cur.Bar.Date.ISO(), prev.Bar.Date.ISO())
 	}
-	if haltedBetween {
-		return fixed.Price{}, false, fmt.Errorf("%w: %s %s adjustment factor rose across halted sessions since %s, so neither a distribution date nor a split can be established", ErrUnmappedKISAdjFactorJump, cur.Bar.Symbol, cur.Bar.Date.ISO(), prev.Bar.Date.ISO())
+	if undated {
+		return fixed.Price{}, false, fmt.Errorf("%w: %s %s adjustment factor rose since %s across halted sessions whose rows do not show the step, so neither a distribution date nor a split can be established", ErrUnmappedKISAdjFactorJump, cur.Bar.Symbol, cur.Bar.Date.ISO(), prev.Bar.Date.ISO())
 	}
 	cps, err := derivedKISCashDistribution(prev, cur)
 	if err != nil {

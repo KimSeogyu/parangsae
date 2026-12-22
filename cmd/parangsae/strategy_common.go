@@ -72,6 +72,9 @@ func resolveStrategyFactory(name string) (func() engine.Strategy, error) {
 		return func() engine.Strategy {
 			return &longShortPairStrat{lookback: 20, holdDays: 5, locateID: "NSDS-PAIR"}
 		}, nil
+	case "etf_equal_weight", "etf_risk_parity_v2", "etf_tsmom_12_1", "etf_trend_10m",
+		"etf_relative_strength", "etf_sector_mom_12_1", "etf_sector_lowvol", "etf_sector_reversal_1m":
+		return monthlyETFFactory(name)
 	default:
 		return nil, fmt.Errorf("unknown strategy %q", name)
 	}

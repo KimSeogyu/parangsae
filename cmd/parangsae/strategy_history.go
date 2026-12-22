@@ -30,6 +30,10 @@ func newBarHistory(maxKeep int) *barHistory {
 	}
 }
 
+func isVerifiedTradedBar(bar pit.MarketBar) bool {
+	return bar.VerifiedRaw && !bar.IsHalted && !bar.IsDelisted && !bar.Volume.IsZero() && bar.RawClose.Ticks() > 0
+}
+
 func (h *barHistory) ingest(ctx *engine.CausalContext, etfOnly bool) {
 	today := ctx.Date()
 	for _, cf := range ctx.StepFacts() {
@@ -38,7 +42,7 @@ func (h *barHistory) ingest(ctx *engine.CausalContext, etfOnly bool) {
 			continue
 		}
 		bar, ok := f.Payload.(pit.MarketBar)
-		if !ok || bar.Date != today || !bar.VerifiedRaw || bar.IsHalted || bar.IsDelisted || bar.Volume.IsZero() || bar.RawClose.Ticks() <= 0 {
+		if !ok || bar.Date != today || !isVerifiedTradedBar(bar) {
 			continue
 		}
 		mkt := resolveBarMarket(bar)

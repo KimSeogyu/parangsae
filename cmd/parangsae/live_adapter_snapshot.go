@@ -27,6 +27,7 @@ type liveAdapterSnapshot struct {
 	DecidedThrough timeline.Date              `json:"decided_through"`
 	Peaks          map[string]int64           `json:"peaks,omitempty"`
 	StoppedPeaks   map[string]int64           `json:"stopped_peaks,omitempty"`
+	MonthlyPlan    *liveMonthlyPlanSnapshot   `json:"monthly_plan,omitempty"`
 	Book           []liveAdapterOrderSnapshot `json:"book,omitempty"`
 }
 
@@ -128,6 +129,7 @@ func encodeLiveAdapterState(st *liveAdapterState) (*liveAdapterSnapshot, error) 
 		DecidedThrough: st.decidedThrough,
 		Peaks:          encodeLivePriceMap(st.path.peaks),
 		StoppedPeaks:   encodeLivePriceMap(st.path.stoppedPeaks),
+		MonthlyPlan:    encodeLiveMonthlyPlan(st.path.plan),
 	}
 	for _, o := range st.book {
 		os, err := encodeLiveAdapterOrder(o)
@@ -190,7 +192,11 @@ func decodeLiveAdapterState(snap *liveAdapterSnapshot) (*liveAdapterState, error
 	if err != nil {
 		return nil, err
 	}
-	st := &liveAdapterState{strategy: snap.Strategy, decidedThrough: snap.DecidedThrough, path: liveAdapterPathState{peaks: peaks, stoppedPeaks: stopped}}
+	plan, err := decodeLiveMonthlyPlan(snap.MonthlyPlan, snap.DecidedThrough)
+	if err != nil {
+		return nil, err
+	}
+	st := &liveAdapterState{strategy: snap.Strategy, decidedThrough: snap.DecidedThrough, path: liveAdapterPathState{peaks: peaks, stoppedPeaks: stopped, plan: plan}}
 	for i, o := range snap.Book {
 		order, err := decodeLiveAdapterOrder(i, o)
 		if err != nil {

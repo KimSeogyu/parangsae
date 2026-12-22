@@ -82,6 +82,26 @@ func tryRebalanceBuy(rc rebalanceOrderCtx, wantShares int64) (execution.OrderReq
 	}, reserved, true
 }
 
+type rebalanceBatch struct {
+	sells        []execution.OrderRequest
+	buys         []execution.OrderRequest
+	remCashTicks int64
+}
+
+func (b *rebalanceBatch) add(sell, buy *execution.OrderRequest, reservedTicks int64) {
+	if sell != nil {
+		b.sells = append(b.sells, *sell)
+	}
+	if buy != nil {
+		b.buys = append(b.buys, *buy)
+		b.remCashTicks -= reservedTicks
+	}
+}
+
+func (b *rebalanceBatch) orders() []execution.OrderRequest {
+	return append(b.sells, b.buys...)
+}
+
 func rebalanceTargetOrders(ctx *engine.CausalContext, cfg rebalanceConfig) ([]execution.OrderRequest, error) {
 	equityTicks, err := estimateEquityTicks(ctx)
 	if err != nil {
@@ -90,19 +110,11 @@ func rebalanceTargetOrders(ctx *engine.CausalContext, cfg rebalanceConfig) ([]ex
 	if equityTicks <= 0 {
 		return nil, nil
 	}
-	var sells, buys []execution.OrderRequest
-	remCashTicks := ctx.Cash().Ticks()
+	batch := rebalanceBatch{remCashTicks: ctx.Cash().Ticks()}
 	for _, sym := range collectRebalanceSymbols(ctx, cfg.targetsBps) {
-		sell, buy, reserved := evalRebalanceSymbol(rebalanceOrderCtx{ctx: ctx, cfg: cfg, sym: sym, remCashTicks: remCashTicks}, equityTicks)
-		if sell != nil {
-			sells = append(sells, *sell)
-		}
-		if buy != nil {
-			buys = append(buys, *buy)
-			remCashTicks -= reserved
-		}
+		batch.add(evalRebalanceSymbol(rebalanceOrderCtx{ctx: ctx, cfg: cfg, sym: sym, remCashTicks: batch.remCashTicks}, equityTicks))
 	}
-	return append(sells, buys...), nil
+	return batch.orders(), nil
 }
 
 func evalRebalanceSymbol(rc rebalanceOrderCtx, equityTicks int64) (*execution.OrderRequest, *execution.OrderRequest, int64) {
