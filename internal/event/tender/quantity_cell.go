@@ -13,8 +13,8 @@ type targetCell struct {
 }
 
 func maximumQtySegment(cell string) (string, bool) {
-	if loc := reMaximumLabel.FindStringIndex(cell); loc != nil {
-		return cell[loc[1]:], true
+	if m := reStatedMaximumQty.FindStringSubmatchIndex(cell); m != nil {
+		return cell[m[2]:], true
 	}
 	if reLeadingMinimumLabel.MatchString(cell) {
 		return "", false

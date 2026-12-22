@@ -9,14 +9,20 @@ func splitTenderAmendmentSections(reportName, plainText string) (string, string)
 	norm := strings.ReplaceAll(strings.ReplaceAll(plainText, "\r\n", "\n"), "\r", "\n")
 	if titles := reRestatedFilingTitle.FindAllStringIndex(norm, -1); len(titles) > 0 {
 		at := titles[len(titles)-1][0]
-		return norm[at:], projectAmendedPreamble(isolateBlockMarkers(norm[:at]))
+		return norm[at:], projectAmendedPreamble(joinMarkerCells(isolateBlockMarkers(norm[:at])))
 	}
 	main, fallback := splitUnrestatedAmendment(isolateBlockMarkers(norm))
-	return dropPreAmendmentBlocks(main), fallback
+	return dropPreAmendmentValues(joinMarkerCells(main)), fallback
 }
 
 func isolateBlockMarkers(text string) string {
-	return reNumberedBlockMarker.ReplaceAllString(text, "${1}\n정정 ${2}")
+	return reNumberedBlockMarker.ReplaceAllString(reGluedBlockMarker.ReplaceAllString(text, "정정 ${1}\n${2}"), "${1}\n정정 ${2}")
+}
+
+const verticalTableHeader = "정정 전 정정 후"
+
+func joinMarkerCells(text string) string {
+	return reAdjacentMarkerCells.ReplaceAllString(text, verticalTableHeader)
 }
 
 func splitUnrestatedAmendment(norm string) (string, string) {
@@ -32,10 +38,17 @@ func splitUnrestatedAmendment(norm string) (string, string) {
 	return splitSideBySideAmend(lines, hdr)
 }
 
-func dropPreAmendmentBlocks(text string) string {
+func dropPreAmendmentValues(text string) string {
 	p := preambleProjector{}
 	for line := range strings.SplitSeq(text, "\n") {
-		if !p.stepBlockMarker(strings.TrimSpace(line)) && !p.inBefore {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case trimmed == verticalTableHeader:
+			p.inTable = true
+		case p.stepBlockMarker(trimmed):
+		case p.inTable && (reStandaloneDocTitle.MatchString(trimmed) || reBracketSectionHdr.MatchString(trimmed)):
+			p.inTable = false
+		case !p.inTable && !p.inBefore:
 			p.kept = append(p.kept, line)
 		}
 	}

@@ -99,6 +99,7 @@ func joinWrappedClauseLines(txt string) string {
 func classifyCondition(txt string) ConditionKind {
 	clauses := splitClauses(joinWrappedClauseLines(txt))
 	var hasCancelCond, hasProRata, hasStrictUncond, hasBuyAllPhrase bool
+	previous := ""
 	for _, c := range clauses {
 		if isStatutoryWithdrawalClause(c) {
 			continue
@@ -106,9 +107,10 @@ func classifyCondition(txt string) ConditionKind {
 		if isMinCancelClause(c) {
 			hasCancelCond = true
 		}
-		if isProRataClause(c) {
+		if isProRataClause(previous, c) {
 			hasProRata = true
 		}
+		previous = c
 		if !strings.Contains(c, "매수하지") && !reConditionalBuyAllGuard.MatchString(c) {
 			hasStrictUncond = hasStrictUncond || containsAnySubstring(c, strictUncondCues)
 			hasBuyAllPhrase = hasBuyAllPhrase || isBuyAllClause(c)
@@ -117,21 +119,34 @@ func classifyCondition(txt string) ConditionKind {
 	return resolveConditionKind(hasCancelCond, hasProRata, hasStrictUncond || hasBuyAllPhrase)
 }
 
-func isProRataClause(c string) bool {
-	return containsAnySubstring(c, proRataMatchCues) &&
-		!containsAnySubstring(c, proRataNegatedCues) &&
-		!isCoOfferorSplitClause(c)
+func isProRataClause(previous, c string) bool {
+	isShared := containsAnySubstring(c, proRataMatchCues) && !isCoOfferorSplitClause(previous, c)
+	return (isShared || reCappedPurchase.MatchString(c)) && !containsAnySubstring(c, proRataNegatedCues)
 }
 
-func isCoOfferorSplitClause(c string) bool {
-	return reCoOfferorSplit.MatchString(c) && reSeveralOfferors.MatchString(c) && !strings.Contains(c, "초과")
+func isCoOfferorSplitClause(previous, c string) bool {
+	return reCoOfferorSplit.MatchString(c) && reSeveralOfferors.MatchString(c) &&
+		!reOversubscribed.MatchString(c) &&
+		(!reOversubscribed.MatchString(previous) || containsAnySubstring(previous, proRataNegatedCues))
+}
+
+func dropRefusalOfExcessOnly(c string) string {
+	excess := reExcessNotBought.FindStringIndex(c)
+	if excess == nil {
+		return c
+	}
+	lead := c[:excess[0]]
+	if minimum := reMinThresholdCue.FindStringIndex(lead); minimum != nil && !reAffirmedPurchase.MatchString(lead[minimum[1]:]) {
+		return c
+	}
+	return reExcessNotBought.ReplaceAllString(c, " ")
 }
 
 func isMinCancelClause(clause string) bool {
 	if !reMinThresholdCue.MatchString(clause) {
 		return false
 	}
-	c := reExcessNotBought.ReplaceAllString(reNegatedFailure.ReplaceAllString(clause, " "), " ")
+	c := dropRefusalOfExcessOnly(reNegatedFailure.ReplaceAllString(clause, " "))
 	if !reMinThresholdCue.MatchString(c) {
 		return false
 	}

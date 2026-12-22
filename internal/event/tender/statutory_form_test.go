@@ -51,6 +51,38 @@ func TestRestatedBodyMissingFieldFallsBackToAmendedColumnOnly(t *testing.T) {
 	}
 }
 
+func TestVerticalComparisonTableNeverYieldsPreAmendmentValues(t *testing.T) {
+	const table = "정정신고(보고)\n3. 정정사항\n항 목\n정정요구ㆍ명령관련 여부\n정정사유\n정 정 전\n정 정 후\n" +
+		"<요약정보>매수가격\n아니오\n인상\n매수가격주당 금 육십육만(660,000)원\n매수가격주당 금 칠십오만(750,000)원\n" +
+		"공개매수기간\n아니오\n연장\n2024. 9.13. - 2024. 10. 4.(결제일: 2024. 10. 8)\n2024. 9.13. - 2024. 10. 6.(결제일: 2024. 10. 10)\n" +
+		"IV. 공개매수의 조건 2. 공개매수의 조건\n아니오\n기재정정\n주1) 정정 전\n주1) 정정 후\n"
+	const blocks = "주1) 정정 전\n공개매수가격 660,000원\n결제일 2024년 10월 8일\n주1) 정정 후\n공개매수가격 750,000원\n결제일 2024년 10월 10일\n"
+	const restated = "공 개 매 수 신 고 서\n금융위원회 귀중\n매수예정수량 3,024,881주\n"
+	for _, tc := range []struct {
+		name, text  string
+		px          int64
+		end, settle string
+	}{
+		{"table only", table, 0, "0000-00-00", "0000-00-00"},
+		{"table then restated body", table + restated, 0, "0000-00-00", "0000-00-00"},
+		{"table then blocks", table + blocks, 750_000, "0000-00-00", "2024-10-10"},
+		{"table then blocks then restated body", table + blocks + restated, 750_000, "0000-00-00", "2024-10-10"},
+		{"table then untitled-addressee body", table + "공개매수신고서\n공개매수가격 750,000원\n결제일 2024년 10월 10일\n", 750_000, "0000-00-00", "2024-10-10"},
+	} {
+		doc := mustParseOffer(t, "[기재정정]공개매수신고서", tc.text)
+		if doc.OfferPrice.Ticks() != tc.px*fixed.Scale || doc.EndDate.ISO() != tc.end || doc.SettleDate.ISO() != tc.settle {
+			t.Errorf("%s: px=%d end=%s settle=%s, want px=%d end=%s settle=%s", tc.name, doc.OfferPrice.Ticks()/fixed.Scale, doc.EndDate.ISO(), doc.SettleDate.ISO(), tc.px, tc.end, tc.settle)
+		}
+	}
+}
+
+func TestBlockMarkerGluedToItsOwnContentStillSplitsBlocks(t *testing.T) {
+	doc := mustParseOffer(t, "[기재정정]공개매수신고서", "(주1) 정정 전가. 공개매수가격 660,000원\n결제일 2024년 10월 8일\n(주1) 정정 후가. 공개매수가격 750,000원\n결제일 2024년 10월 10일\n공 개 매 수 신 고 서\n금융위원회 귀중\n매수예정수량 3,024,881주\n")
+	if doc.OfferPrice.Ticks() != 750_000*fixed.Scale || doc.SettleDate.ISO() != "2024-10-10" {
+		t.Fatalf("px=%d settle=%s, want the 정정 후 block", doc.OfferPrice.Ticks()/fixed.Scale, doc.SettleDate.ISO())
+	}
+}
+
 func TestTargetQuantityCellYieldsMaximum(t *testing.T) {
 	for cell, want := range map[string]int64{
 		"최소 19,315,214주 최대 25,934,385주":                          25_934_385,
@@ -61,6 +93,9 @@ func TestTargetQuantityCellYieldsMaximum(t *testing.T) {
 		"최대 3,024,881 주":                                         3_024_881,
 		"2 , 595,597주 (발행주식총수의 23.60%)":                          2_595_597,
 		"1,000,000(발행주식총수의 5.71%)":                               1_000_000,
+		"1,000,000주 (최대주주 보유 2,000,000주 제외)":                     1_000_000,
+		"1,000,000주(발행주식총수의 최대 30%)":                             1_000_000,
+		"최소 1,000,000주, 최대 매수예정수량 : 보통주 3,000,000주":              3_000_000,
 	} {
 		if got, ok := parseTargetQtyCell(cell); !ok || got.WholeInt() != want {
 			t.Errorf("%q: got %d ok=%v, want %d", cell, got.WholeInt(), ok, want)
@@ -68,6 +103,22 @@ func TestTargetQuantityCellYieldsMaximum(t *testing.T) {
 	}
 	if got, ok := parseTargetQtyCell("최소 19,315,214주"); ok {
 		t.Errorf("a minimum-only cell is not a target quantity, got %d", got.WholeInt())
+	}
+	if got, ok := parseTargetQtyCell("최소 1,000,000주 (최대주주 보유 2,000,000주 제외)"); ok {
+		t.Errorf("the largest shareholder's holding is not a maximum, got %d", got.WholeInt())
+	}
+}
+
+func TestLargestShareholderNoteKeepsTargetQuantityAndPercentage(t *testing.T) {
+	for _, cell := range []string{
+		"최대주주를 제외한 1,000,000주(발행주식총수의 10%)",
+		"1,000,000주(발행주식총수의 10%, 최대주주 보유분 제외)",
+		"1,000,000주(발행주식총수의 10%, 최대주주 보유 2,000,000주 제외)",
+	} {
+		got, ok := parseTargetCell(cell)
+		if !ok || got.qty.WholeInt() != 1_000_000 || got.pctBps.Int64() != 1_000 {
+			t.Errorf("%q: got %d shares %d bps ok=%v, want 1000000 shares 1000 bps", cell, got.qty.WholeInt(), got.pctBps.Int64(), ok)
+		}
 	}
 }
 
@@ -123,6 +174,39 @@ func TestTreasuryShareDeliveryIsShareSwap(t *testing.T) {
 	}
 }
 
+func TestTreasurySharesPaidAsConsiderationAreShareSwap(t *testing.T) {
+	const price = "\n공개매수가격 10,000원"
+	for text, wantSwap := range map[string]bool{
+		"지급방법 : 공개매수자가 보유한 자기주식으로 대금을 지급합니다.":       true,
+		"지급방법 : 응모주주에게 자기주식으로 매수대금을 지급":             true,
+		"지급방법 : 자기주식(취득가액 100원)을 매수대가로 교부합니다.":      true,
+		"지급방법 : 보유 자기주식을 현금 대신 응모주주에게 교부합니다.":       true,
+		"결제수단 : 자기주식을 현금에 갈음하여 지급":                  true,
+		"결제수단 : 자기주식을 현금에 갈음해 지급":                   true,
+		"결제수단 : 현금이 아닌 자기주식 100주를 지급":               true,
+		"지급방법 : 자기주식 보통주식 100주로 매수대금을 지급":           true,
+		"지급방법 : 자기주식 등으로 대금을 지급":                    true,
+		"지급방법 : 자기주식 공개매수대금은 결제일에 응모주주의 계좌로 지급합니다.": false,
+		"지급방법 : 자기주식의 매수대금을 응모주주의 계좌로 지급":           false,
+		"지급방법 : 자기주식을 매수하고 그 대금을 지급":                false,
+		"지급방법 : 자기주식을 대상으로 한 공개매수대금을 응모주주의 계좌로 지급":  false,
+		"지급방법 : 자기주식을 제외한 응모주식에 대하여 현금으로 응모주주에게 지급": false,
+	} {
+		isCash, isSwap := detectSettlementMedium(text + price)
+		if isSwap != wantSwap || isCash == wantSwap {
+			t.Errorf("cash=%v swap=%v, want swap=%v: %s", isCash, isSwap, wantSwap, text)
+		}
+	}
+	for _, mixed := range []string{
+		"지급방법 : 응모주주에게 자기주식과 현금을 교부합니다.",
+		"지급방법 : 자기주식을 현금과 함께 응모주주에게 교부합니다.",
+	} {
+		if isCash, isSwap := detectSettlementMedium(mixed + price); !isCash || !isSwap {
+			t.Errorf("cash=%v swap=%v, want a mixed settlement: %s", isCash, isSwap, mixed)
+		}
+	}
+}
+
 func TestCashSummaryNeverClearsShareDeliveryInPaymentCell(t *testing.T) {
 	const summary = "<요약정보>\n공개매수조건 | " + unconditionalSentence + "\nⅣ. 공개매수의 조건\n"
 	delivered := mustParseOffer(t, "공개매수신고서", summary+"지급방법 : 공개매수자가 보유한 자기주식(기명식 보통주 1,234,567주)을 응모주주에게 교부합니다.\n")
@@ -147,6 +231,9 @@ const (
 	genuineMinimumSentence   = "공개매수자는 공개매수에 응모한 주식이 최소 목표 수량인 2,500,000주(발행주식총수의 약 25.3%)에 미달하는 경우, 응모주식 전부를 매수하지 아니하고 최소 2,500,000주(발행주식총수의 약 25.3%) 이상부터 최대 매수 주수인 3,500,000주(발행주식총수의 35.5%) 까지는 응모주식 전부를 매수할 예정입니다."
 	belowTargetNotBought     = "공개매수자는 응모증권수가 매수예정수량 3,727,939 KDR을 하회할 경우 응모된 증권 전량을 매수하지 아니할 예정이며, 매수예정수량을 초과할 경우 응모된 증권 전량을 매수할 예정입니다."
 	singleOfferorSplit       = "공개매수자는 응모주식을 매수예정수량의 비율대로 안분하여 매수하며, 단수주가 발생하는 경우 소수점 이하 절상하여 1주 더 매수할 예정입니다."
+	sharedRefusalSentence    = "응모주식수가 최소 매수예정수량에 미달하는 경우의 응모주식 및 최대 매수예정수량을 초과하는 응모주식은 매수하지 아니합니다."
+	targetCompanySplit       = "공개매수자는 공개매수 응모주식을 각 공개매수자의 공개매수 예정 주식등의 수 비율대로 안분하여 매수하며, 단수주가 발생하는 경우 소수점 이하 절상하여 공개매수자 중 대상회사의 최대주주인 한국에프앤비홀딩스 유한회사가 1주 더 매수할 예정입니다."
+	splitTail                = " 각 공개매수자의 매수예정수량 비율대로 안분하여 매수하며, 단수주가 발생하는 경우 공개매수자 중 갑이 1주 더 매수할 예정입니다."
 	coOfferorSplitWithExcess = "공개매수자는 응모주식수가 매수예정수량을 초과하는 경우 응모주식수 비율대로 안분하여 매수하며, 단수주가 발생하는 경우 공개매수자가 1주 더 매수할 예정입니다."
 )
 
@@ -164,10 +251,47 @@ func TestClassifyConditionReadsRealFilingSentences(t *testing.T) {
 		{"split of an excess is pro-rata", unconditionalSentence + "\n" + coOfferorSplitWithExcess, ConditionPartialProRata},
 		{"a single offeror's split is pro-rata", unconditionalSentence + "\n" + singleOfferorSplit, ConditionPartialProRata},
 		{"boilerplate pro-rata without a summary", unconditionalSentence + "\n" + boilerplateProRata, ConditionPartialProRata},
+		{"whole purchase below target 009410", "매수예정주식수에 미달할 경우 전부매수, 초과할 경우 공개매수 신청주식수에 비례하여 안분배정하고 그 초과부분은 매수하지 않음.", ConditionPartialProRata},
+		{"co-offeror split naming the target company", unconditionalSentence + "\n" + targetCompanySplit, ConditionUnconditionalFull},
 	} {
 		if got := classifyCondition(tc.text); got != tc.want {
 			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestCapOrMinimumWordingOutranksBuyAllSentence(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		want       ConditionKind
+	}{
+		{"minimum and excess share one refusal", sharedRefusalSentence, ConditionConditionalMinCancel},
+		{"minimum or excess refused", "응모주식수가 최소 매수예정수량에 미달하거나 매수예정수량을 초과하는 주식은 매수하지 않습니다.", ConditionConditionalMinCancel},
+		{"minimum and excess joined by a comma", "응모주식수가 최소 매수예정수량에 미달하는 경우 응모주식 전부를, 최대 매수예정수량을 초과하는 경우 그 초과분을 매수하지 아니할 예정입니다.", ConditionConditionalMinCancel},
+		{"excess refused", "공개매수자는 매수예정수량을 초과하는 주식은 매수하지 않을 예정입니다.", ConditionPartialProRata},
+		{"excess tenders refused", "매수예정수량을 초과하여 응모된 주식에 대하여는 매수하지 않습니다.", ConditionPartialProRata},
+		{"pro-rata split below target, excess refused 009240", "공개매수자는 공개매수에 응모한 주식 수가 매수예정수량을 하회할 경우 공개매수 예정 주식등의 수 비율대로 안분하여 매수할 예정이며, 공개매수에 응모한 주식이 매수예정수량 1,818,182주를 초과하는 경우에는 매수예정수량만큼만 안분비례하여 매수할 예정이며 초과분은 매수하지 않고 공개매수대금은 현금으로 지급할 예정입니다.", ConditionPartialProRata},
+		{"whole purchase below target, excess refused", "공개매수자는 응모주식수가 매수예정수량에 미달하는 경우 응모주식 전부를 매수하고, 매수예정수량을 초과하는 주식은 매수하지 않을 예정입니다.", ConditionPartialProRata},
+		{"split above target 상회", "매수예정수량을 하회할 경우 전량 매수할 예정이며, 매수예정수량을 상회할 경우" + splitTail, ConditionPartialProRata},
+		{"split above target 넘는", "응모주식수가 매수예정수량을 넘는 경우" + splitTail, ConditionPartialProRata},
+		{"split above target 많은", "응모주식수가 매수예정수량보다 많은 경우" + splitTail, ConditionPartialProRata},
+		{"split above target 웃돌면", "응모주식수가 매수예정수량을 웃돌면" + splitTail, ConditionPartialProRata},
+		{"split announced by the previous sentence", "응모주식수가 매수예정수량보다 많은 경우 다음과 같이 매수합니다." + splitTail, ConditionPartialProRata},
+	} {
+		if got := classifyCondition(unconditionalSentence + "\n" + tc.text); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
+		}
+		summary := "<요약정보>\n매수 예정 수량(비율) | 최소 1,000,000주(발행주식총수의 10%) 최대 3,000,000주(발행주식총수의 30%)\n공개매수조건 | " + tc.text + " 그 밖의 경우에는 응모한 주식의 전부를 매수하며, 공개매수대금은 현금으로 지급할 예정입니다.\nⅣ. 공개매수의 조건\n지급방법 : 현금 지급\n"
+		if doc := mustParseOffer(t, "공개매수신고서", summary); doc.Condition != tc.want || !doc.IsCash || doc.IsShareSwap {
+			t.Errorf("%s: filing parsed as %s cash=%v swap=%v, want %s in cash", tc.name, doc.Condition, doc.IsCash, doc.IsShareSwap, tc.want)
+		}
+	}
+}
+
+func TestSplitAfterAWholePurchaseSentenceStaysUnconditional(t *testing.T) {
+	text := "매수예정수량을 초과하는 경우에도 응모주식 전부를 매수할 예정입니다." + splitTail
+	if got := classifyCondition(text); got != ConditionUnconditionalFull {
+		t.Errorf("got %s, want %s", got, ConditionUnconditionalFull)
 	}
 }
 

@@ -63,7 +63,7 @@ func (s offerSummary) overrideStatedFields(doc *OfferDoc, body string) {
 }
 
 func (s offerSummary) settlementMedium() (isCash, isShareSwap bool) {
-	for _, c := range splitClauses(reNegatedCashMethod.ReplaceAllString(s.condition, " ")) {
+	for _, c := range splitClauses(dropNegatedCash(s.condition)) {
 		isShareSwap = isShareSwap || containsUnnegatedCue(c, settlementSwapCues) || hasSettlementTreasuryOrDeliverySwap(c)
 		isCash = isCash || hasNonFractionalCashCue(c, []string{"현금"})
 	}

@@ -55,7 +55,8 @@ func hasUnnegatedSingleCue(s, cue string) bool {
 
 var (
 	treasurySwapVerbCues  = []string{"교부", "지급", "대체", "이전", "교환", "현물", "배정"}
-	treasuryRetentionCues = []string{"취득", "소각", "매수", "현금", "금전", "대금"}
+	treasuryRetentionCues = []string{"취득", "소각", "매수", "대상으로", "제외"}
+	treasuryPaymentCues   = []string{"현금", "금전", "대금"}
 )
 
 func hasSettlementTreasuryOrDeliverySwap(win string) bool {
@@ -78,16 +79,24 @@ func hasUnnegatedTreasurySwap(win string) bool {
 }
 
 func deliversTreasuryShares(after string) bool {
-	clause := reParenthetical.ReplaceAllString(after, "")
+	clause := reTreasuryBesideCash.ReplaceAllString(reParenthetical.ReplaceAllString(after, ""), "")
 	if end := reClauseEnd.FindStringIndex(clause); end != nil {
 		clause = clause[:end[0]]
 	}
 	for _, verb := range treasurySwapVerbCues {
-		if at := strings.Index(clause, verb); at >= 0 && !containsAnySubstring(clause[:at], treasuryRetentionCues) {
+		if at := strings.Index(clause, verb); at >= 0 && !keepsTreasuryShares(clause[:at]) {
 			return true
 		}
 	}
 	return false
+}
+
+func keepsTreasuryShares(lead string) bool {
+	if reTreasuryHandedOver.MatchString(lead) {
+		return reCashHandedOver.MatchString(lead) ||
+			containsAnySubstring(reTenderConsideration.ReplaceAllString(lead, " "), treasuryRetentionCues)
+	}
+	return containsAnySubstring(lead, treasuryRetentionCues) || containsAnySubstring(lead, treasuryPaymentCues)
 }
 
 func hasUnnegatedShareDeliverySwap(win string) bool {
@@ -140,8 +149,15 @@ func sliceSettlementFieldWindow(tail string, maxRunes int) string {
 	return strings.Join(kept, "\n")
 }
 
+func dropNegatedCash(text string) string {
+	for _, negated := range []*regexp.Regexp{reNegatedCashMethod, reReplacedCash, reReplacedMoney} {
+		text = negated.ReplaceAllString(text, " ")
+	}
+	return text
+}
+
 func detectSettlementMedium(plainText string) (isCash, isShareSwap bool) {
-	cleaned := reNegatedCashMethod.ReplaceAllString(rePriceOrSwapHeading.ReplaceAllString(plainText, " "), " ")
+	cleaned := dropNegatedCash(rePriceOrSwapHeading.ReplaceAllString(plainText, " "))
 	hasExplicitCash := hasNonFractionalCashCue(cleaned, explicitCashCues) ||
 		hasAnchoredNonFractionalCash(cleaned, rePayCellAnchor, 100) ||
 		hasAnchoredNonFractionalCash(cleaned, reTenderProceedsAnchor, 100)
