@@ -8,8 +8,11 @@ import (
 
 func isSideBySidePriceHeaderLine(line string) bool {
 	lc := reConfirmedPriceHeader.FindStringIndex(line)
+	if lc == nil {
+		return false
+	}
 	lp := rePlannedPriceHeader.FindStringIndex(line)
-	if lc == nil || lp == nil {
+	if lp == nil {
 		return false
 	}
 	midStart, midEnd := lc[1], lp[0]
