@@ -8,7 +8,8 @@ import (
 )
 
 func (l *Ledger) sumLongEquity(total int64, marks map[string]fixed.Price) (int64, error) {
-	for _, sym := range sortedKeys(l.Positions) {
+	var buf [heldSymbolsHint]string
+	for _, sym := range appendSortedKeys(buf[:0], l.Positions) {
 		pos := l.Positions[sym]
 		mark, ok := marks[sym]
 		if !ok {
@@ -27,7 +28,8 @@ func (l *Ledger) sumLongEquity(total int64, marks map[string]fixed.Price) (int64
 }
 
 func (l *Ledger) subShortEquity(total int64, marks map[string]fixed.Price) (int64, error) {
-	for _, sym := range sortedKeys(l.ShortPositions) {
+	var buf [heldSymbolsHint]string
+	for _, sym := range appendSortedKeys(buf[:0], l.ShortPositions) {
 		sp := l.ShortPositions[sym]
 		if sp == nil || sp.Qty.IsZero() {
 			continue
@@ -78,35 +80,34 @@ func (l *Ledger) hasActivity() bool {
 		l.DividendsEarned.Ticks() != 0
 }
 
-func (l *Ledger) verifyPending(lhs, cashPlusPending, committed *big.Int) error {
+func (l *Ledger) verifyPending(s *conservationSums) error {
 	for i, p := range l.Pending {
 		if p.Amount.Ticks() <= 0 {
 			return fmt.Errorf("%w: non-positive pending settlement[%d] %d", ErrConservationDrift, i, p.Amount.Ticks())
 		}
-		amtBig := big.NewInt(p.Amount.Ticks())
-		lhs.Add(lhs, amtBig)
-		cashPlusPending.Add(cashPlusPending, amtBig)
-		committed.Add(committed, amtBig)
+		s.add(&s.lhs, p.Amount.Ticks())
+		s.add(&s.cashPlusPending, p.Amount.Ticks())
+		s.add(&s.committed, p.Amount.Ticks())
 	}
 	return nil
 }
 
-func (l *Ledger) verifyNegativeCash(cashPlusPending, committed *big.Int) error {
+func (l *Ledger) verifyNegativeCash(s *conservationSums) error {
 	if l.Cash.Ticks() >= 0 {
 		return nil
 	}
 	if len(l.ShortPositions) > 0 {
 		return fmt.Errorf("%w: negative settled cash %d with open short positions", ErrConservationDrift, l.Cash.Ticks())
 	}
-	coveredPending := len(l.Pending) > 0 && cashPlusPending.Sign() >= 0
-	bootstrappedPos := !l.hasActivity() && len(l.Positions) > 0 && committed.Sign() >= 0
+	coveredPending := len(l.Pending) > 0 && s.cashPlusPending.Sign() >= 0
+	bootstrappedPos := !l.hasActivity() && len(l.Positions) > 0 && s.committed.Sign() >= 0
 	if l.InitialCash.Ticks() < 0 || (!coveredPending && !bootstrappedPos) {
 		return fmt.Errorf("%w: negative settled cash %d", ErrConservationDrift, l.Cash.Ticks())
 	}
 	return nil
 }
 
-func verifyLongPositionLots(sym string, pos *Position, mode LotAccounting) error {
+func (s *conservationSums) verifyLongPositionLots(sym string, pos *Position, mode LotAccounting) error {
 	switch mode {
 	case AccountingAvgCost:
 		if len(pos.Lots) != 0 {
@@ -117,16 +118,16 @@ func verifyLongPositionLots(sym string, pos *Position, mode LotAccounting) error
 		if len(pos.Lots) == 0 {
 			return fmt.Errorf("%w: %w: empty FIFO lots for %s", ErrConservationDrift, ErrLotMismatch, sym)
 		}
-		lotQtySum := new(big.Int)
-		lotBasisSum := new(big.Int)
+		s.lotQty.SetInt64(0)
+		s.lotBasis.SetInt64(0)
 		for _, lot := range pos.Lots {
 			if lot.Qty.Ticks() <= 0 || lot.CostBasisTicks < 0 {
 				return fmt.Errorf("%w: %w: invalid FIFO lot for %s", ErrConservationDrift, ErrLotMismatch, sym)
 			}
-			lotQtySum.Add(lotQtySum, big.NewInt(lot.Qty.Ticks()))
-			lotBasisSum.Add(lotBasisSum, big.NewInt(lot.CostBasisTicks))
+			s.add(&s.lotQty, lot.Qty.Ticks())
+			s.add(&s.lotBasis, lot.CostBasisTicks)
 		}
-		if lotQtySum.Cmp(big.NewInt(pos.Qty.Ticks())) != 0 || lotBasisSum.Cmp(big.NewInt(pos.CostBasisTicks)) != 0 {
+		if !s.equals(&s.lotQty, pos.Qty.Ticks()) || !s.equals(&s.lotBasis, pos.CostBasisTicks) {
 			return fmt.Errorf("%w: %w: FIFO lot sum mismatch for %s", ErrConservationDrift, ErrLotMismatch, sym)
 		}
 		return nil
@@ -135,7 +136,7 @@ func verifyLongPositionLots(sym string, pos *Position, mode LotAccounting) error
 	}
 }
 
-func (l *Ledger) verifyLongPositions(syms []string, marks map[string]fixed.Price, lhs, unrealized *big.Int) error {
+func (l *Ledger) verifyLongPositions(syms []string, marks map[string]fixed.Price, s *conservationSums) error {
 	for _, sym := range syms {
 		pos := l.Positions[sym]
 		if pos == nil || pos.Qty.Ticks() <= 0 {
@@ -147,7 +148,7 @@ func (l *Ledger) verifyLongPositions(syms []string, marks map[string]fixed.Price
 		if pos.LockedQty.Ticks() < 0 || pos.LockedQty.Ticks() > pos.Qty.Ticks() {
 			return fmt.Errorf("%w: invalid locked qty %d for %s (qty=%d)", ErrConservationDrift, pos.LockedQty.Ticks(), sym, pos.Qty.Ticks())
 		}
-		if err := verifyLongPositionLots(sym, pos, l.Accounting); err != nil {
+		if err := s.verifyLongPositionLots(sym, pos, l.Accounting); err != nil {
 			return err
 		}
 		mark, ok := marks[sym]
@@ -158,15 +159,16 @@ func (l *Ledger) verifyLongPositions(syms []string, marks map[string]fixed.Price
 		if err != nil {
 			return err
 		}
-		lhs.Add(lhs, big.NewInt(val.Ticks()))
-		unrealized.Add(unrealized, big.NewInt(val.Ticks()))
-		unrealized.Sub(unrealized, big.NewInt(pos.CostBasisTicks))
+		s.add(&s.lhs, val.Ticks())
+		s.add(&s.unrealized, val.Ticks())
+		s.sub(&s.unrealized, pos.CostBasisTicks)
 	}
 	return nil
 }
 
-func (l *Ledger) verifyShortPositions(marks map[string]fixed.Price, lhs, unrealized *big.Int) error {
-	for _, sym := range sortedKeys(l.ShortPositions) {
+func (l *Ledger) verifyShortPositions(marks map[string]fixed.Price, s *conservationSums) error {
+	var buf [heldSymbolsHint]string
+	for _, sym := range appendSortedKeys(buf[:0], l.ShortPositions) {
 		sp := l.ShortPositions[sym]
 		if sp == nil || sp.Qty.Ticks() <= 0 {
 			return fmt.Errorf("%w: non-positive short position qty for %s", ErrConservationDrift, sym)
@@ -185,56 +187,56 @@ func (l *Ledger) verifyShortPositions(marks map[string]fixed.Price, lhs, unreali
 		if err != nil {
 			return err
 		}
-		lhs.Sub(lhs, big.NewInt(val.Ticks()))
-		unrealized.Add(unrealized, big.NewInt(sp.ProceedsBasisTicks))
-		unrealized.Sub(unrealized, big.NewInt(val.Ticks()))
+		s.sub(&s.lhs, val.Ticks())
+		s.add(&s.unrealized, sp.ProceedsBasisTicks)
+		s.sub(&s.unrealized, val.Ticks())
 	}
 	return nil
 }
 
-func (l *Ledger) conservationRHS(unrealized *big.Int) *big.Int {
-	rhs := big.NewInt(l.InitialCash.Ticks())
-	rhs.Add(rhs, big.NewInt(l.RealizedPnL.Ticks()))
-	rhs.Add(rhs, unrealized)
-	rhs.Add(rhs, big.NewInt(l.InterestEarned.Ticks()))
-	rhs.Add(rhs, big.NewInt(l.DividendsEarned.Ticks()))
-	rhs.Sub(rhs, big.NewInt(l.FeesPaid.Ticks()))
-	rhs.Sub(rhs, big.NewInt(l.TaxesPaid.Ticks()))
-	rhs.Sub(rhs, big.NewInt(l.BorrowFeesPaid.Ticks()))
-	rhs.Sub(rhs, big.NewInt(l.DivCompPaid.Ticks()))
-	return rhs
+func (l *Ledger) sumConservationRHS(s *conservationSums) {
+	s.rhs.SetInt64(l.InitialCash.Ticks())
+	s.add(&s.rhs, l.RealizedPnL.Ticks())
+	s.rhs.Add(&s.rhs, &s.unrealized)
+	s.add(&s.rhs, l.InterestEarned.Ticks())
+	s.add(&s.rhs, l.DividendsEarned.Ticks())
+	s.sub(&s.rhs, l.FeesPaid.Ticks())
+	s.sub(&s.rhs, l.TaxesPaid.Ticks())
+	s.sub(&s.rhs, l.BorrowFeesPaid.Ticks())
+	s.sub(&s.rhs, l.DivCompPaid.Ticks())
 }
 
 func (l *Ledger) VerifyConservation(marks map[string]fixed.Price) error {
 	if !validAccounting(l.Accounting) {
 		return fmt.Errorf("%w: %w: %d", ErrConservationDrift, ErrInvalidAccounting, l.Accounting)
 	}
-	lhs := big.NewInt(l.Cash.Ticks())
-	cashPlusPending := big.NewInt(l.Cash.Ticks())
-	committed := big.NewInt(l.Cash.Ticks())
-	if err := l.verifyPending(lhs, cashPlusPending, committed); err != nil {
+	s := newConservationSums()
+	s.lhs.SetInt64(l.Cash.Ticks())
+	s.cashPlusPending.SetInt64(l.Cash.Ticks())
+	s.committed.SetInt64(l.Cash.Ticks())
+	if err := l.verifyPending(s); err != nil {
 		return err
 	}
-	syms := sortedKeys(l.Positions)
+	var buf [heldSymbolsHint]string
+	syms := appendSortedKeys(buf[:0], l.Positions)
 	for _, sym := range syms {
 		if pos := l.Positions[sym]; pos != nil && pos.CostBasisTicks > 0 {
-			committed.Add(committed, big.NewInt(pos.CostBasisTicks))
+			s.add(&s.committed, pos.CostBasisTicks)
 		}
 	}
-	if err := l.verifyNegativeCash(cashPlusPending, committed); err != nil {
+	if err := l.verifyNegativeCash(s); err != nil {
 		return err
 	}
-	unrealized := big.NewInt(0)
-	if err := l.verifyLongPositions(syms, marks, lhs, unrealized); err != nil {
+	if err := l.verifyLongPositions(syms, marks, s); err != nil {
 		return err
 	}
-	if err := l.verifyShortPositions(marks, lhs, unrealized); err != nil {
+	if err := l.verifyShortPositions(marks, s); err != nil {
 		return err
 	}
-	rhs := l.conservationRHS(unrealized)
-	if lhs.Cmp(rhs) != 0 {
-		diff := new(big.Int).Sub(lhs, rhs)
-		return fmt.Errorf("%w: lhs=%s rhs=%s diff=%s ticks", ErrConservationDrift, lhs.String(), rhs.String(), diff.String())
+	l.sumConservationRHS(s)
+	if s.lhs.Cmp(&s.rhs) != 0 {
+		diff := new(big.Int).Sub(&s.lhs, &s.rhs)
+		return fmt.Errorf("%w: lhs=%s rhs=%s diff=%s ticks", ErrConservationDrift, s.lhs.String(), s.rhs.String(), diff.String())
 	}
 	return nil
 }

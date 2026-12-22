@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"sort"
 
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
@@ -41,7 +42,7 @@ type runState struct {
 	stepBars          []pit.MarketBar
 	stepActions       []ledger.CorpAction
 	barsBySym         map[string][]pit.MarketBar
-	offeredBars       map[barIdentity]bool
+	offeredBars       offeredBars
 	pendingBySym      map[string]int
 	barFilledQtyTicks map[barCapKey]int64
 	preCloseMarks     map[string]fixed.Price
@@ -108,32 +109,40 @@ func newRunState(stream *timeline.Stream, strat Strategy, cfg RunConfig, numTime
 		ZeroBasisEntitlements: make(map[string]bool),
 	}
 	return &runState{
-		cfg:              cfg,
-		strat:            strat,
-		stream:           stream,
-		cur:              stream.Cursor(),
-		led:              led,
-		res:              res,
-		effCollateralBps: effCollateralBps,
-		effMaturityDays:  effMaturityDays,
-		missingBarLimit:  max(MaxMissingBarSessions, cfg.FillDelayBars+4),
-		latestBars:       make(map[string]pit.MarketBar),
-		directBarMark:    make(map[string]bool),
-		delistedSyms:     make(map[string]bool),
-		seenOrderIDs:     make(map[string]bool),
-		entitlementSpecs: make(map[string]entitlementMarkSpec),
-		discIdx:          pit.NewDisclosureIndex(),
-		fundIdx:          pit.NewFundamentalIndex(),
-		seriesIdx:        pit.NewSeriesIndex(),
-		parentSym:        make(map[string]string),
-		childrenByRoot:   make(map[string][]string),
-		activeEpisodes:   make(map[string]*symbolEpisode),
-		barsBySym:        make(map[string][]pit.MarketBar),
-		offeredBars:      make(map[barIdentity]bool),
-		pendingBySym:     make(map[string]int),
-		preCloseMarksBuf: make(map[string]fixed.Price),
-		openMarksBuf:     make(map[string]fixed.Price),
+		cfg:               cfg,
+		strat:             strat,
+		stream:            stream,
+		cur:               stream.Cursor(),
+		led:               led,
+		res:               res,
+		effCollateralBps:  effCollateralBps,
+		effMaturityDays:   effMaturityDays,
+		missingBarLimit:   max(MaxMissingBarSessions, cfg.FillDelayBars+4),
+		latestBars:        make(map[string]pit.MarketBar),
+		directBarMark:     make(map[string]bool),
+		delistedSyms:      make(map[string]bool),
+		seenOrderIDs:      make(map[string]bool),
+		entitlementSpecs:  make(map[string]entitlementMarkSpec),
+		discIdx:           pit.NewDisclosureIndex(),
+		fundIdx:           pit.NewFundamentalIndex(),
+		seriesIdx:         pit.NewSeriesIndex(),
+		parentSym:         make(map[string]string),
+		childrenByRoot:    make(map[string][]string),
+		activeEpisodes:    make(map[string]*symbolEpisode),
+		barsBySym:         make(map[string][]pit.MarketBar),
+		offeredBars:       make(offeredBars),
+		pendingBySym:      make(map[string]int),
+		barFilledQtyTicks: make(map[barCapKey]int64),
+		preCloseMarksBuf:  make(map[string]fixed.Price),
+		openMarksBuf:      make(map[string]fixed.Price),
 	}
+}
+
+func decisionTimesUpTo(times []timeline.DecisionTime, stop timeline.DecisionTime) []timeline.DecisionTime {
+	if stop.Micros() <= 0 {
+		return times
+	}
+	return times[:sort.Search(len(times), func(i int) bool { return times[i].Micros() > stop.Micros() })]
 }
 
 func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, error) {
@@ -144,12 +153,9 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 	if err != nil {
 		return nil, err
 	}
-	times := effectiveStream.DecisionTimes()
+	times := decisionTimesUpTo(effectiveStream.DecisionTimes(), cfg.StopAfterDecision)
 	rs := newRunState(effectiveStream, strat, cfg, len(times))
 	for _, dt := range times {
-		if cfg.StopAfterDecision.Micros() > 0 && dt.Micros() > cfg.StopAfterDecision.Micros() {
-			break
-		}
 		if err := rs.step(dt); err != nil {
 			return rs.stepErrorResult(err), err
 		}
@@ -196,7 +202,7 @@ func (rs *runState) step(dt timeline.DecisionTime) error {
 		return err
 	}
 	rs.groupStepBars()
-	rs.barFilledQtyTicks = make(map[barCapKey]int64)
+	clear(rs.barFilledQtyTicks)
 	if err := rs.autoCoverExpiredShorts(dt, acctDate); err != nil {
 		return err
 	}

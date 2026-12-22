@@ -56,8 +56,9 @@ func validAccounting(mode LotAccounting) bool {
 	return mode == AccountingFIFO || mode == AccountingAvgCost
 }
 
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
+const heldSymbolsHint = 16
+
+func appendSortedKeys[V any](keys []string, m map[string]V) []string {
 	for k := range m {
 		keys = append(keys, k)
 	}

@@ -15,7 +15,7 @@ func (rs *runState) clearSymbolMark(sym string) {
 func (rs *runState) snapshotOpenMarks() {
 	rs.preCloseMarks = nil
 	rs.openMarks = nil
-	if (len(rs.queued) == 0 && len(rs.led.ShortPositions) == 0) || len(rs.stepBars) == 0 {
+	if !rs.cfg.AllowShort || (len(rs.queued) == 0 && len(rs.led.ShortPositions) == 0) || len(rs.stepBars) == 0 {
 		return
 	}
 	clear(rs.preCloseMarksBuf)
@@ -121,11 +121,9 @@ func (rs *runState) groupStepBars() {
 		rs.barsBySym[k] = rs.barsBySym[k][:0]
 	}
 	for _, b := range rs.stepBars {
-		id := identifyBar(b)
-		if rs.offeredBars[id] {
+		if !rs.offeredBars.offer(b) {
 			continue
 		}
-		rs.offeredBars[id] = true
 		rs.barsBySym[b.Symbol] = append(rs.barsBySym[b.Symbol], b)
 	}
 }

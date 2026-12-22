@@ -262,7 +262,8 @@ func (l *Ledger) AccrueShortBorrowFees(marks map[string]fixed.Price, days int64)
 	if err != nil {
 		return err
 	}
-	for _, sym := range sortedKeys(l.ShortPositions) {
+	var buf [heldSymbolsHint]string
+	for _, sym := range appendSortedKeys(buf[:0], l.ShortPositions) {
 		if err := l.accrueShortSymbolFees(sym, marks, days, denom); err != nil {
 			l.restoreFrom(snap)
 			return err
