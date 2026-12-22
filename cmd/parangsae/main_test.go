@@ -1520,7 +1520,7 @@ func TestCollectToCourtEndToEndPipelineSurvivorshipAndCacheSafety(t *testing.T) 
 	_ = os.Remove(fchartCacheGuardPath)
 
 	gapStreamPath := filepath.Join(workDir, "gap.jsonl")
-	gapErr := runCollectWithEnv([]string{
+	gapArgs := []string{
 		"--from=" + from2022.Compact(),
 		"--to=" + to2022.Compact(),
 		"--detail-ty=D004,B001",
@@ -1528,7 +1528,15 @@ func TestCollectToCourtEndToEndPipelineSurvivorshipAndCacheSafety(t *testing.T) 
 		"--krx-raw-dir=" + krxRawDir,
 		"--out-dir=" + outDir,
 		"--stream-out=" + gapStreamPath,
-	}, collectEnv{store: secrets.Load()}, nil)
+	}
+	if guessErr := runCollectWithEnv(gapArgs, collectEnv{store: secrets.Load()}, nil); !errors.Is(guessErr, ErrSymbolMarketNotEstablished) {
+		t.Fatalf("expected the KIS status-58 KOSDAQ answer for corp_cls E 086520 not to count as its market, got %v", guessErr)
+	}
+	marketOnlyMapPath := filepath.Join(workDir, "market_only_map.json")
+	if err := os.WriteFile(marketOnlyMapPath, []byte(`{"086520":"KRX_KOSDAQ"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gapErr := runCollectWithEnv(append(gapArgs, "--market-map="+marketOnlyMapPath), collectEnv{store: secrets.Load()}, nil)
 	if !errors.Is(gapErr, ErrSurvivorshipGap) {
 		t.Fatalf("expected ErrSurvivorshipGap when delisted 086520 CSV is omitted, got %v", gapErr)
 	}

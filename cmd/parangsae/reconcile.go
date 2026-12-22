@@ -221,6 +221,11 @@ func ReconcileSymbolTimeline(req reconcileRequest) ([]pit.MarketBar, []StreamRec
 	if err != nil {
 		return nil, nil, err
 	}
+	if !usedTier3FChart {
+		if err := rejectWrongMarketTickGrid(req, outBars); err != nil {
+			return nil, nil, err
+		}
+	}
 	corpRecs, err := buildCorpActionRecords(req, idx, outBars, usedTier3FChart)
 	if err != nil {
 		return nil, nil, err

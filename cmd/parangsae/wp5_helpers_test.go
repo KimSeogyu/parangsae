@@ -38,6 +38,12 @@ type wp5Market struct {
 	docText    string
 	chartCalls map[string]int
 	chartDelay map[string]time.Duration
+	kisMeta    map[string]wp5KISMeta
+}
+
+type wp5KISMeta struct {
+	market string
+	status string
 }
 
 func newWP5Market(t *testing.T) *wp5Market {
@@ -48,6 +54,7 @@ func newWP5Market(t *testing.T) *wp5Market {
 		corpCodes:  make(map[string]string),
 		chartCalls: make(map[string]int),
 		chartDelay: make(map[string]time.Duration),
+		kisMeta:    make(map[string]wp5KISMeta),
 		docText:    "<DOCUMENT><P>현금 공개매수가격 12,500원 공개매수예정수량 50,000주 응모주식수 전부를 매수 공개매수기간 2024.12.02 ~ 2024.12.31</P></DOCUMENT>",
 	}
 }
@@ -100,6 +107,15 @@ func (m *wp5Market) serve(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"rt_cd": "0", "output2": out})
+	case "/uapi/domestic-stock/v1/quotations/inquire-price":
+		meta, ok := m.kisMeta[q.Get("FID_INPUT_ISCD")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"rt_cd": "0", "output": map[string]string{
+			"rprs_mrkt_kor_name": meta.market, "iscd_stat_cls_code": meta.status, "stck_prpr": "10000",
+		}})
 	case "/sise.nhn":
 		sym := q.Get("symbol")
 		body, ok := m.fchartXML[sym]
