@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,11 +23,13 @@ import (
 const simTestQuotationsPrefix = "GET /uapi/domestic-stock/v1/quotations/"
 
 type simQuoteServer struct {
-	srv      *httptest.Server
-	mu       sync.Mutex
-	now      time.Time
-	dual     map[string][]kis.DualDailyBar
-	requests []string
+	srv        *httptest.Server
+	mu         sync.Mutex
+	now        time.Time
+	dual       map[string][]kis.DualDailyBar
+	lateFactor map[string]time.Time
+	onChart    func(query url.Values)
+	requests   []string
 }
 
 func newSimQuoteServer(t *testing.T, dual map[string][]kis.DualDailyBar) *simQuoteServer {
@@ -62,6 +65,9 @@ func (q *simQuoteServer) visible(symbol string) []kis.DualDailyBar {
 		if db.Bar.Date.After(today) || (db.Bar.Date == today && !opened) {
 			continue
 		}
+		if q.now.Before(q.lateFactor[symbol]) {
+			db.AdjClose = db.Bar.RawClose
+		}
 		if db.Bar.Date == today && !closed && !db.Bar.Volume.IsZero() {
 			adj, err := fixed.MulDivTrunc(db.AdjClose.Ticks(), db.Bar.RawOpen.Ticks(), db.Bar.RawClose.Ticks())
 			if err != nil {
@@ -90,6 +96,9 @@ func (q *simQuoteServer) serveSpot(w http.ResponseWriter, symbol string) {
 
 func (q *simQuoteServer) serveChart(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
+	if q.onChart != nil {
+		q.onChart(query)
+	}
 	rows := q.visible(query.Get("FID_INPUT_ISCD"))
 	slices.Reverse(rows)
 	out := make([]map[string]string, 0, 100)
@@ -199,6 +208,8 @@ type simAccountOrder struct {
 	Fill          struct {
 		QtyTicks   int64 `json:"qty_ticks"`
 		PriceTicks int64 `json:"price_ticks"`
+		FeeTicks   int64 `json:"fee_ticks"`
+		TaxTicks   int64 `json:"tax_ticks"`
 	} `json:"fill"`
 }
 

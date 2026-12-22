@@ -210,6 +210,9 @@ func loadLiveSnapshot(path string) (*ledger.Ledger, *liveRuntimeState, error) {
 	if st.bookedLoss, err = decodeBookedLoss(snap.BookedLossTicks); err != nil {
 		return nil, nil, err
 	}
+	if st.distributions, err = decodeDistributions(snap); err != nil {
+		return nil, nil, err
+	}
 	return led, st, nil
 }
 

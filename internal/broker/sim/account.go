@@ -23,10 +23,11 @@ type Quotes interface {
 }
 
 type Config struct {
-	Path   string
-	Quotes Quotes
-	Now    func() time.Time
-	Logger *slog.Logger
+	Path             string
+	Quotes           Quotes
+	CorporateActions CorporateActions
+	Now              func() time.Time
+	Logger           *slog.Logger
 }
 
 type Broker struct {
@@ -64,7 +65,7 @@ func (b *Broker) create(initialCash fixed.Cash) error {
 	}
 	return b.commit(accountState{
 		Schema: accountSchema, InitialCashTicks: initialCash.Ticks(), CashTicks: initialCash.Ticks(),
-		Holdings: map[string]holding{}, UnverifiedSales: []heldSpan{}, Orders: []order{},
+		Holdings: map[string]holding{}, Orders: []order{}, ReleasedSales: []heldSpan{}, Distributions: []bookedDistribution{},
 	})
 }
 
@@ -73,7 +74,7 @@ func Open(cfg Config) (*Broker, error) {
 	if err != nil {
 		return nil, err
 	}
-	if b.state, err = readAccount(cfg.Path); err != nil {
+	if err := b.load(); err != nil {
 		return nil, errors.Join(err, b.Close())
 	}
 	return b, nil
@@ -115,9 +116,16 @@ func (b *Broker) reloadIfStale() error {
 	if !b.stale {
 		return nil
 	}
+	return b.load()
+}
+
+func (b *Broker) load() error {
 	fresh, err := readAccount(b.cfg.Path)
 	if err != nil {
 		return err
+	}
+	if err := fresh.verifyAsOf(b.nowMicros()); err != nil {
+		return fmt.Errorf("%w: %w", ErrAccountCorrupt, err)
 	}
 	b.state, b.stale = fresh, false
 	return nil
@@ -129,7 +137,7 @@ func (b *Broker) FetchAccountState(ctx context.Context) (execution.AccountState,
 	if err := b.reloadIfStale(); err != nil {
 		return execution.AccountState{}, err
 	}
-	if err := b.verifyHoldings(ctx, b.nowMicros()); err != nil {
+	if err := b.requireVerifiedHoldings(ctx, b.nowMicros()); err != nil {
 		return execution.AccountState{}, err
 	}
 	out := execution.AccountState{

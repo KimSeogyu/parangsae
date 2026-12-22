@@ -136,14 +136,16 @@ func (b *Broker) settle(ctx context.Context, idx int) error {
 
 func (b *Broker) auctionRow(ctx context.Context, o order) (kis.DualDailyBar, error) {
 	span := heldSpan{Symbol: o.Symbol, Market: o.Market, Since: o.Session, Through: o.Session}
-	if h, held := b.state.Holdings[o.Symbol]; held {
-		span.Since = h.HeldSince
+	for _, held := range b.state.heldSpans() {
+		if held.Symbol == o.Symbol && held.isHeld() && held.Since.Before(o.Session) {
+			span.Since = held.Since
+		}
 	}
-	rows, err := b.fetchSpan(ctx, span)
+	reading, err := b.readSpan(ctx, span)
 	if err != nil {
 		return kis.DualDailyBar{}, err
 	}
-	return span.verifiedRow(rows)
+	return reading.sessionRow()
 }
 
 func (o order) auctionPrice(bar pit.MarketBar) fixed.Price {

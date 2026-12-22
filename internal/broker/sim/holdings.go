@@ -2,44 +2,12 @@ package sim
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
-	"parangsae/internal/broker/kis"
 	"parangsae/internal/instrument"
-	"parangsae/internal/ledger"
 	"parangsae/internal/timeline"
 )
-
-var errNoSessionRow = errors.New("sim: no verified daily row for the session yet")
-
-type heldSpan struct {
-	Symbol  string            `json:"symbol"`
-	Market  instrument.Market `json:"market"`
-	Since   timeline.Date     `json:"since"`
-	Through timeline.Date     `json:"through"`
-}
-
-func (s accountState) heldSpans(final timeline.Date) []heldSpan {
-	spans := make([]heldSpan, 0, len(s.Holdings))
-	for symbol, h := range s.Holdings {
-		spans = append(spans, heldSpan{Symbol: symbol, Market: h.Market, Since: h.HeldSince, Through: s.surelyHeldThrough(symbol, final)})
-	}
-	slices.SortFunc(spans, func(x, y heldSpan) int { return strings.Compare(x.Symbol, y.Symbol) })
-	return spans
-}
-
-func (s accountState) surelyHeldThrough(symbol string, final timeline.Date) timeline.Date {
-	through := final
-	for _, o := range s.Orders {
-		if o.isOpen() && o.Side == ledger.SideSell && o.Symbol == symbol && o.Session.Before(through) {
-			through = o.Session
-		}
-	}
-	return through
-}
 
 func latestFinalSession(now timeline.UtcMicros) timeline.Date {
 	day := timeline.DateFromKSTMicros(now)
@@ -49,68 +17,91 @@ func latestFinalSession(now timeline.UtcMicros) timeline.Date {
 	return instrument.AddKRXTradingDays(day, -1)
 }
 
-func (b *Broker) VerifyHoldings(ctx context.Context) error {
+type holdingsReview struct {
+	now      timeline.UtcMicros
+	final    timeline.Date
+	due      []Distribution
+	released []heldSpan
+}
+
+func (b *Broker) VerifyHoldings(ctx context.Context) ([]Distribution, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := b.reloadIfStale(); err != nil {
-		return err
+		return nil, err
 	}
-	return b.verifyHoldings(ctx, b.nowMicros())
+	if now := b.nowMicros(); b.verifiedThrough != latestFinalSession(now) {
+		review, err := b.reviewHoldings(ctx, now)
+		if err != nil {
+			return nil, err
+		}
+		if err := b.adopt(review); err != nil {
+			return nil, err
+		}
+	}
+	booked := make([]Distribution, len(b.state.Distributions))
+	for i, d := range b.state.Distributions {
+		booked[i] = d.Distribution
+	}
+	return booked, nil
 }
 
-func (b *Broker) verifyHoldings(ctx context.Context, now timeline.UtcMicros) error {
-	final := latestFinalSession(now)
-	if b.verifiedThrough == final {
+func (b *Broker) requireVerifiedHoldings(ctx context.Context, now timeline.UtcMicros) error {
+	if b.verifiedThrough == latestFinalSession(now) {
 		return nil
 	}
-	for _, span := range b.state.heldSpans(final) {
-		if _, err := b.verifySpan(ctx, span, now); err != nil {
-			return err
-		}
-	}
-	if err := b.verifySales(ctx, final, now); err != nil {
+	review, err := b.reviewHoldings(ctx, now)
+	if err != nil {
 		return err
 	}
-	b.verifiedThrough = final
-	return nil
+	if len(review.due) > 0 {
+		return ErrDistributionDue
+	}
+	return b.adopt(review)
 }
 
-func (b *Broker) verifySales(ctx context.Context, final timeline.Date, now timeline.UtcMicros) error {
-	next := b.state.clone()
-	next.UnverifiedSales = []heldSpan{}
-	for _, sold := range b.state.UnverifiedSales {
-		verified := false
-		if !sold.Through.After(final) {
-			var err error
-			if verified, err = b.verifySpan(ctx, sold, now); err != nil {
-				return err
-			}
+func (b *Broker) reviewHoldings(ctx context.Context, now timeline.UtcMicros) (holdingsReview, error) {
+	review := holdingsReview{now: now, final: latestFinalSession(now)}
+	for _, span := range b.state.heldSpans() {
+		if slices.Contains(b.state.ReleasedSales, span) {
+			continue
 		}
-		if !verified {
-			next.UnverifiedSales = append(next.UnverifiedSales, sold)
+		known := span
+		known.Through = b.state.knownThrough(span, review.final)
+		verified, err := b.reviewSpan(ctx, known, &review)
+		if err != nil {
+			return holdingsReview{}, err
+		}
+		if verified && known == span && b.state.isSettled(span) && !review.final.Before(span.watchedThrough()) {
+			review.released = append(review.released, span)
 		}
 	}
-	if len(next.UnverifiedSales) == len(b.state.UnverifiedSales) {
-		return nil
-	}
-	return b.commit(next)
+	slices.SortFunc(review.due, CompareDistributions)
+	return review, nil
 }
 
-func (b *Broker) verifySpan(ctx context.Context, span heldSpan, now timeline.UtcMicros) (bool, error) {
-	if !span.Through.After(span.Since) {
+func (b *Broker) reviewSpan(ctx context.Context, span heldSpan, review *holdingsReview) (bool, error) {
+	if !span.heldOvernight() {
 		return true, nil
 	}
-	rows, err := b.fetchSpan(ctx, span)
+	reading, err := b.readSpan(ctx, span)
 	if err != nil {
 		return false, err
 	}
-	_, err = span.verifiedRow(rows)
-	if errors.Is(err, errNoSessionRow) && now >= nextOpeningCall(span.Through) {
-		b.cfg.Logger.Warn("simulated holding is not verified yet; it is checked again after the next session", "symbol", span.Symbol, "session", span.Through.ISO(), "err", err)
+	if reading.gap != nil && review.now < nextOpeningCall(span.Through) {
+		return false, reading.gap
+	}
+	due, waiting, err := b.state.dueDistributions(span.Symbol, reading)
+	if err != nil {
+		return false, err
+	}
+	review.due = append(review.due, due...)
+	if waiting {
+		b.cfg.Logger.Warn("simulated distribution waits for an order from before its ex-date that is still open", "symbol", span.Symbol)
+	}
+	if reading.gap != nil {
+		b.cfg.Logger.Warn("simulated holding is not verified yet; it is checked again after the next session", "symbol", span.Symbol, "session", span.Through.ISO(), "err", reading.gap)
 		return false, nil
-	}
-	if err != nil {
-		return false, err
 	}
 	if span.Market != instrument.MarketKRXETF {
 		b.cfg.Logger.Warn("KIS prices do not show a cash dividend of a stock; one that went ex while this simulated holding was open is missing from the simulated cash", "symbol", span.Symbol, "held_since", span.Since.ISO(), "through", span.Through.ISO())
@@ -118,54 +109,24 @@ func (b *Broker) verifySpan(ctx context.Context, span heldSpan, now timeline.Utc
 	return true, nil
 }
 
-func (b *Broker) fetchSpan(ctx context.Context, span heldSpan) ([]kis.DualDailyBar, error) {
-	rows, err := b.cfg.Quotes.FetchDailyDualOHLCV(ctx, kis.DualOHLCVRequest{Symbol: span.Symbol, Market: span.Market, FromDate: span.Since, ToDate: span.Through})
-	if err != nil {
-		return nil, fmt.Errorf("daily rows of %s %s..%s: %w", span.Symbol, span.Since.ISO(), span.Through.ISO(), err)
+func (b *Broker) adopt(review holdingsReview) error {
+	if len(review.due) > 0 || len(review.released) > 0 {
+		next := b.state.clone()
+		next.ReleasedSales = append(next.ReleasedSales, review.released...)
+		if err := next.credit(review.due, review.now); err != nil {
+			return fmt.Errorf("%w: %w", ErrMarketData, err)
+		}
+		if err := b.commit(next); err != nil {
+			return err
+		}
 	}
-	slices.SortFunc(rows, func(x, y kis.DualDailyBar) int { return x.Bar.Date.Compare(y.Bar.Date) })
-	return rows, nil
-}
-
-func (span heldSpan) verifiedRow(rows []kis.DualDailyBar) (kis.DualDailyBar, error) {
-	var priced []kis.DualDailyBar
-	var last kis.DualDailyBar
-	for _, row := range rows {
-		if row.Bar.Date.Before(span.Since) || row.Bar.Date.After(span.Through) {
+	b.logDistributions(review.due, review.final)
+	for _, sold := range review.released {
+		if sold.Market != instrument.MarketKRXETF {
 			continue
 		}
-		last = row
-		if row.HasAdjFactor() {
-			priced = append(priced, row)
-		} else if !row.Bar.Volume.IsZero() {
-			return kis.DualDailyBar{}, span.unadjusted(row.Bar.Date)
-		}
+		b.cfg.Logger.Info("simulated sale is no longer watched; a distribution that KIS dates into this holding from now on is not booked", "symbol", sold.Symbol, "held_since", sold.Since.ISO(), "sold_on", sold.Through.ISO())
 	}
-	if err := span.requireFlatFactor(priced); err != nil {
-		return kis.DualDailyBar{}, err
-	}
-	if last.Bar.Date != span.Through {
-		return kis.DualDailyBar{}, fmt.Errorf("%w: %s %s", errNoSessionRow, span.Symbol, span.Through.ISO())
-	}
-	return last, nil
-}
-
-func (span heldSpan) unadjusted(day timeline.Date) error {
-	kind := ErrMarketData
-	if day == span.Through {
-		kind = errNoSessionRow
-	}
-	return fmt.Errorf("%w: %s %s traded but has no adjusted close", kind, span.Symbol, day.ISO())
-}
-
-func (span heldSpan) requireFlatFactor(priced []kis.DualDailyBar) error {
-	if span.Through.After(span.Since) && (len(priced) == 0 || priced[0].Bar.Date != span.Since) {
-		return fmt.Errorf("%w: %s has no adjusted row for %s, the session it was bought in", ErrMarketData, span.Symbol, span.Since.ISO())
-	}
-	for i := 1; i < len(priced); i++ {
-		if kis.ClassifyAdjFactorStep(priced[i-1], priced[i]) != kis.AdjFactorFlat {
-			return fmt.Errorf("%w: %s adjustment factor moved between %s and %s", ErrCorporateAction, span.Symbol, priced[i-1].Bar.Date.ISO(), priced[i].Bar.Date.ISO())
-		}
-	}
+	b.verifiedThrough = review.final
 	return nil
 }

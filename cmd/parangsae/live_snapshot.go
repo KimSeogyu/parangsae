@@ -69,6 +69,7 @@ type liveLedgerSnapshot struct {
 	StrategyState        liveStrategyStateSnapshot          `json:"strategy_state,omitempty"`
 	AppliedFills         map[string]liveAppliedFillSnapshot `json:"applied_fills"`
 	BookedLossTicks      map[string]int64                   `json:"booked_loss_ticks"`
+	Distributions        liveDistributionBook               `json:"distributions,omitzero"`
 }
 
 func formatLotAccounting(acc ledger.LotAccounting) (string, error) {
@@ -265,6 +266,9 @@ func saveLiveSnapshot(path string, led *ledger.Ledger, st *liveRuntimeState) err
 	if st != nil {
 		snap.AppliedFills = encodeAppliedFills(st.appliedFills)
 		maps.Copy(snap.BookedLossTicks, st.bookedLoss)
+		if snap.Distributions, err = encodeDistributions(st); err != nil {
+			return err
+		}
 		stSnap, err := encodeStrategyStateSnapshot(st)
 		if err != nil {
 			return err

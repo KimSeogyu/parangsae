@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	accountSchema          = "parangsae-sim-account/1"
+	accountSchema          = "parangsae-sim-account/2"
 	maxAccountBytes  int64 = 64 << 20
 	brokerIDTemplate       = "SIM%010d"
 )
@@ -28,7 +28,7 @@ var (
 	ErrAccountExists   = errors.New("sim: simulated account file already exists")
 	ErrAccountCorrupt  = errors.New("sim: simulated account file is corrupt")
 	ErrNotSimAccount   = errors.New("sim: file is not a simulated account")
-	ErrCorporateAction = errors.New("sim: a held symbol had a split or a distribution, which the live ledger does not book; this simulated account cannot continue, start a new one with its own --sim-account, --wal and --ledger-state")
+	ErrCorporateAction = errors.New("sim: a held symbol had a split, a capital change, or an adjustment that cannot be told apart from one; this simulated account cannot continue, start a new one with its own --sim-account, --wal and --ledger-state")
 	ErrMarketData      = errors.New("sim: market data cannot be trusted for a simulated fill")
 )
 
@@ -65,24 +65,25 @@ func (o order) isOpen() bool {
 }
 
 type holding struct {
-	Market    instrument.Market `json:"market"`
-	QtyTicks  int64             `json:"qty_ticks"`
-	HeldSince timeline.Date     `json:"held_since"`
+	Market   instrument.Market `json:"market"`
+	QtyTicks int64             `json:"qty_ticks"`
 }
 
 type accountState struct {
-	Schema           string             `json:"schema"`
-	InitialCashTicks int64              `json:"initial_cash_ticks"`
-	CashTicks        int64              `json:"cash_ticks"`
-	Holdings         map[string]holding `json:"holdings"`
-	UnverifiedSales  []heldSpan         `json:"unverified_sales"`
-	Orders           []order            `json:"orders"`
+	Schema           string               `json:"schema"`
+	InitialCashTicks int64                `json:"initial_cash_ticks"`
+	CashTicks        int64                `json:"cash_ticks"`
+	Holdings         map[string]holding   `json:"holdings"`
+	Orders           []order              `json:"orders"`
+	ReleasedSales    []heldSpan           `json:"released_sales"`
+	Distributions    []bookedDistribution `json:"distributions"`
 }
 
 func (s accountState) clone() accountState {
 	s.Holdings = maps.Clone(s.Holdings)
-	s.UnverifiedSales = slices.Clone(s.UnverifiedSales)
 	s.Orders = slices.Clone(s.Orders)
+	s.ReleasedSales = slices.Clone(s.ReleasedSales)
+	s.Distributions = slices.Clone(s.Distributions)
 	return s
 }
 
@@ -129,15 +130,11 @@ func (s *accountState) book(idx int, f fill) error {
 }
 
 func (s *accountState) addShares(o order, qtyTicks int64) error {
-	h, held := s.Holdings[o.Symbol]
-	if !held {
-		h = holding{Market: o.Market, HeldSince: o.Session}
-	}
-	var err error
-	if h.QtyTicks, err = fixed.CheckedAdd(h.QtyTicks, qtyTicks); err != nil {
+	held, err := fixed.CheckedAdd(s.Holdings[o.Symbol].QtyTicks, qtyTicks)
+	if err != nil {
 		return err
 	}
-	s.Holdings[o.Symbol] = h
+	s.Holdings[o.Symbol] = holding{Market: o.Market, QtyTicks: held}
 	return nil
 }
 
@@ -147,12 +144,10 @@ func (s *accountState) removeShares(o order, qtyTicks int64) error {
 		return fmt.Errorf("%w: the fill of %s sells more than is held", ErrMarketData, o.ClientOrderID)
 	}
 	h.QtyTicks -= qtyTicks
-	if h.QtyTicks > 0 {
-		s.Holdings[o.Symbol] = h
-		return nil
+	s.Holdings[o.Symbol] = h
+	if h.QtyTicks == 0 {
+		delete(s.Holdings, o.Symbol)
 	}
-	delete(s.Holdings, o.Symbol)
-	s.UnverifiedSales = append(s.UnverifiedSales, heldSpan{Symbol: o.Symbol, Market: h.Market, Since: h.HeldSince, Through: o.Session})
 	return nil
 }
 

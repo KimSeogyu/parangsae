@@ -76,21 +76,23 @@ func TestAnUnfilledSaleKeepsTheHoldingUnderWatch(t *testing.T) {
 	v.reopen()
 	v.account()
 	v.wantOrder("exit", execution.StateExpired, 0, "0")
-	v.wantAccountError(ErrCorporateAction)
+	v.setPayout(etf, 23, 210)
+	v.wantBooked(paid(etf, 23, 210, 100))
 }
 
 func TestASoldPositionIsFollowedUntilItsSaleSessionHasARow(t *testing.T) {
 	v := newVenue(t, 10_000_000)
 	v.holdBoughtOn21(100)
 	v.now = kst(22, 10, 0, 0)
-	v.quote(etf, 9_500, 1_000_000)
+	v.quote(etf, 9_700, 1_000_000)
 	v.mustSubmit("exit", etf, ledger.SideSell, 100)
-	v.replaceRows(etf, flatRow(21, 10_000, 9_500))
+	v.replaceRows(etf, flatRow(21, 10_000, 9_700))
 	v.now = kst(23, 8, 31, 0)
-	v.account()
-	v.replaceRows(etf, flatRow(21, 10_000, 9_500), flatRow(22, 9_500, 9_500), flatRow(23, 9_500, 9_500))
+	v.wantBooked()
+	v.setPayout(etf, 22, 300)
+	v.replaceRows(etf, flatRow(21, 10_000, 9_700), flatRow(22, 9_700, 9_700), flatRow(23, 9_700, 9_700))
 	v.now = kst(23, 18, 5, 0)
-	v.wantAccountError(ErrCorporateAction)
+	v.wantBooked(paid(etf, 22, 300, 100))
 }
 
 func TestAPositionBoughtBackIsNotJudgedForTheNightsItWasNotHeld(t *testing.T) {
@@ -105,8 +107,9 @@ func TestAPositionBoughtBackIsNotJudgedForTheNightsItWasNotHeld(t *testing.T) {
 	v.now = kst(23, 18, 5, 0)
 	v.account()
 	v.replaceRows(etf, flatRow(21, 10_000, 9_400), flatRow(22, 10_000, 9_400), flatRow(23, 9_700, 9_400), flatRow(24, 9_400, 9_400))
+	v.setPayout(etf, 24, 300)
 	v.now = kst(24, 18, 5, 0)
-	v.wantAccountError(ErrCorporateAction)
+	v.wantBooked(paid(etf, 24, 300, 100))
 }
 
 func TestAStockHoldingWarnsThatACashDividendWouldBeMissing(t *testing.T) {

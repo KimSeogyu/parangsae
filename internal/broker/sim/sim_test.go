@@ -61,11 +61,19 @@ func (f *fakeQuotes) FetchDailyDualOHLCV(_ context.Context, req kis.DualOHLCVReq
 }
 
 type venue struct {
-	t      *testing.T
-	quotes *fakeQuotes
-	now    time.Time
-	path   string
-	broker *Broker
+	t       *testing.T
+	quotes  *fakeQuotes
+	payouts map[string]map[timeline.Date]int64
+	now     time.Time
+	path    string
+	broker  *Broker
+}
+
+func (v *venue) setPayout(symbol string, day int, payout int64) {
+	if v.payouts[symbol] == nil {
+		v.payouts[symbol] = make(map[timeline.Date]int64)
+	}
+	v.payouts[symbol][dec(day)] = payout
 }
 
 func kst(day, hour, minute, second int) time.Time {
@@ -93,12 +101,12 @@ func shares(t *testing.T, v int64) fixed.Qty {
 }
 
 func (v *venue) config() Config {
-	return Config{Path: v.path, Quotes: v.quotes, Now: func() time.Time { return v.now }, Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))}
+	return Config{Path: v.path, Quotes: v.quotes, CorporateActions: v.corporateActions, Now: func() time.Time { return v.now }, Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))}
 }
 
 func newVenue(t *testing.T, cashWon int64) *venue {
 	t.Helper()
-	v := &venue{t: t, quotes: &fakeQuotes{spot: map[string]kis.SessionQuote{}, rows: map[string][]kis.DualDailyBar{}}, now: kst(22, 2, 0, 0), path: filepath.Join(t.TempDir(), "account.json")}
+	v := &venue{t: t, quotes: &fakeQuotes{spot: map[string]kis.SessionQuote{}, rows: map[string][]kis.DualDailyBar{}}, payouts: map[string]map[timeline.Date]int64{}, now: kst(22, 2, 0, 0), path: filepath.Join(t.TempDir(), "account.json")}
 	b, err := Create(v.config(), fixed.NewCash(cashWon*fixed.Scale))
 	if err != nil {
 		t.Fatal(err)
@@ -673,8 +681,8 @@ func TestDamagedAccountFileIsAnErrorNotAnEmptyAccount(t *testing.T) {
 		"dropped order":     {edit(func(m map[string]any) { m["orders"] = []any{} }), ErrAccountCorrupt},
 		"no orders field":   {edit(func(m map[string]any) { delete(m, "orders") }), ErrAccountCorrupt},
 		"no holdings field": {edit(func(m map[string]any) { delete(m, "holdings") }), ErrAccountCorrupt},
-		"no sales field":    {edit(func(m map[string]any) { delete(m, "unverified_sales") }), ErrAccountCorrupt},
-		"unusable sale":     {edit(func(m map[string]any) { m["unverified_sales"] = []any{map[string]any{"symbol": etf}} }), ErrAccountCorrupt},
+		"no sales field":    {edit(func(m map[string]any) { delete(m, "released_sales") }), ErrAccountCorrupt},
+		"unusable sale":     {edit(func(m map[string]any) { m["released_sales"] = []any{map[string]any{"symbol": etf}} }), ErrAccountCorrupt},
 	} {
 		if err := v.broker.Close(); err != nil {
 			t.Fatal(err)
@@ -699,7 +707,7 @@ func TestDamagedAccountFileIsAnErrorNotAnEmptyAccount(t *testing.T) {
 func TestFactorChangeOnAHeldSymbolStopsTheAccount(t *testing.T) {
 	const older, newer = 10_000, 10_100
 	for name, rows := range map[string][2]rowSpec{
-		"distribution":  {{closing: older, adjClose: older - 80}, {closing: newer, adjClose: newer}},
+		"small split":   {{closing: older, adjClose: older * 10 / 11}, {closing: newer, adjClose: newer}},
 		"split":         {{closing: older, adjClose: older / 5}, {closing: older / 5, adjClose: older / 5}},
 		"reverse split": {{closing: older, adjClose: older * 2}, {closing: older * 2, adjClose: older * 2}},
 	} {
@@ -712,17 +720,14 @@ func TestFactorChangeOnAHeldSymbolStopsTheAccount(t *testing.T) {
 				v.row(etf, r)
 			}
 			v.now = kst(22, 17, 59, 0)
-			if err := v.broker.VerifyHoldings(context.Background()); err != nil {
-				t.Fatalf("a row that is not final yet must not be judged: %v", err)
+			if name == "small split" {
+				v.setPayout(etf, 22, older/11)
 			}
+			v.wantBooked()
 			for _, at := range []time.Time{kst(22, 18, 0, 0), kst(24, 7, 0, 0)} {
 				v.now = at
-				if err := v.broker.VerifyHoldings(context.Background()); !errors.Is(err, ErrCorporateAction) {
-					t.Fatalf("%s: want ErrCorporateAction, got %v", at, err)
-				}
-				if _, err := v.broker.FetchAccountState(context.Background()); !errors.Is(err, ErrCorporateAction) {
-					t.Fatalf("%s: reconciliation must see ErrCorporateAction, got %v", at, err)
-				}
+				v.wantVerifyError(ErrCorporateAction)
+				v.wantAccountError(ErrCorporateAction)
 			}
 			v.now = kst(23, 15, 25, 0)
 			if _, err := v.submit("sell", etf, ledger.SideSell, 100); !errors.Is(err, ErrCorporateAction) || !errors.Is(err, execution.ErrOrderNotSent) {
@@ -732,14 +737,14 @@ func TestFactorChangeOnAHeldSymbolStopsTheAccount(t *testing.T) {
 	}
 }
 
-func TestFactorChangeFoundAtSettlementStopsTheFill(t *testing.T) {
+func TestSplitFoundAtSettlementStopsTheFill(t *testing.T) {
 	v := newVenue(t, 10_000_000)
 	v.holdBoughtOn21(100)
 	v.now = kst(22, 15, 25, 0)
 	v.mustSubmit("sell", etf, ledger.SideSell, 100)
 	v.quotes.rows[etf] = nil
-	v.row(etf, rowSpec{day: 21, open: 10_000, high: 10_000, low: 10_000, closing: 10_000, adjClose: 9_900, prevClose: 10_000, volume: 1_000_000})
-	v.row(etf, rowSpec{day: 22, open: 10_000, high: 10_000, low: 9_900, closing: 9_950, adjClose: 9_950, prevClose: 10_000, volume: 1_000_000})
+	v.row(etf, rowSpec{day: 21, open: 10_000, high: 10_000, low: 10_000, closing: 10_000, adjClose: 5_000, prevClose: 10_000, volume: 1_000_000})
+	v.row(etf, rowSpec{day: 22, open: 5_000, high: 5_000, low: 4_900, closing: 4_950, adjClose: 4_950, prevClose: 5_000, volume: 1_000_000})
 	v.now = kst(22, 18, 0, 0)
 	if _, err := v.broker.QueryOrder(context.Background(), execution.QueryOrderRequest{ClientOrderID: "sell"}); !errors.Is(err, ErrCorporateAction) {
 		t.Fatalf("want ErrCorporateAction, got %v", err)
@@ -764,25 +769,32 @@ func TestAWholePositionSoldOnTheExDateIsStillCaughtThatEvening(t *testing.T) {
 	v.row(etf, rowSpec{day: 22, open: 2_000, high: 2_000, low: 2_000, closing: 2_000, adjClose: 2_000, prevClose: 2_000, volume: 1_000_000})
 	v.now = kst(22, 18, 0, 0)
 	v.reopen()
-	if err := v.broker.VerifyHoldings(context.Background()); !errors.Is(err, ErrCorporateAction) {
-		t.Fatalf("want ErrCorporateAction, got %v", err)
-	}
+	v.wantVerifyError(ErrCorporateAction)
 }
 
-func TestASoldPositionIsForgottenOnceItsSaleSessionIsVerified(t *testing.T) {
+func TestAStockSoldInFullIsForgottenOnceItsSaleSessionIsVerified(t *testing.T) {
+	const stock = "063160"
 	v := newVenue(t, 10_000_000)
-	v.holdBoughtOn21(100)
-	v.now = kst(22, 10, 0, 0)
-	v.mustSubmit("sell", etf, ledger.SideSell, 100)
-	v.row(etf, rowSpec{day: 22, open: 10_000, high: 10_000, low: 10_000, closing: 10_000, adjClose: 10_000, prevClose: 10_000, volume: 1_000_000})
+	v.quote(stock, 10_000, 1_000_000)
+	for i, side := range []ledger.Side{ledger.SideBuy, ledger.SideSell} {
+		v.now = kst(21+i, 10, 0, 0)
+		if _, err := v.broker.SubmitOrder(context.Background(), execution.OrderRequest{
+			ClientOrderID: fmt.Sprintf("stock-%d", i), Symbol: stock, Market: instrument.MarketKRXKOSPI, Side: side, Type: execution.OrderMarket, TIF: execution.TIFDay, Qty: shares(t, 100), Date: dec(21 + i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		row := flatRow(21+i, 10_000, 10_000)
+		row.market = instrument.MarketKRXKOSPI
+		v.row(stock, row)
+	}
 	v.now = kst(22, 18, 0, 0)
 	v.account()
 	v.reopen()
 	reads := v.quotes.rowReads
 	v.now = kst(23, 18, 0, 0)
 	v.account()
-	if v.quotes.rowReads != reads || len(v.broker.state.Holdings) != 0 || len(v.broker.state.UnverifiedSales) != 0 {
-		t.Fatalf("the sold position is still followed: %+v %+v", v.broker.state.Holdings, v.broker.state.UnverifiedSales)
+	if v.quotes.rowReads != reads || len(v.broker.state.Holdings) != 0 || len(v.broker.state.ReleasedSales) != 1 {
+		t.Fatalf("the sold position is still followed: %+v %+v", v.broker.state.Holdings, v.broker.state.ReleasedSales)
 	}
 }
 
@@ -803,14 +815,10 @@ func TestHoldingWithoutAnAdjustedCloseCannotBeVerified(t *testing.T) {
 	v.holdBoughtOn21(100)
 	v.row(etf, rowSpec{day: 22, open: 10_000, high: 10_000, low: 10_000, closing: 10_000, prevClose: 10_000, volume: 1_000_000})
 	v.now = kst(22, 18, 0, 0)
-	if err := v.broker.VerifyHoldings(context.Background()); err == nil {
-		t.Fatal("a final row without an adjusted close must not be trusted")
-	}
+	v.wantVerifyError(errNoSessionRow)
 	v.row(etf, rowSpec{day: 23, open: 10_000, high: 10_000, low: 10_000, closing: 10_000, adjClose: 10_000, prevClose: 10_000, volume: 1_000_000})
 	v.now = kst(23, 18, 0, 0)
-	if err := v.broker.VerifyHoldings(context.Background()); !errors.Is(err, ErrMarketData) {
-		t.Fatalf("want ErrMarketData, got %v", err)
-	}
+	v.wantVerifyError(ErrMarketData)
 }
 
 func TestVerifiedHoldingsAreNotFetchedAgainUntilTheNextFinalRow(t *testing.T) {
