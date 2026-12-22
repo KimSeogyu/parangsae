@@ -141,6 +141,9 @@ func (cs *collectState) writeCollectStream(ctx context.Context) error {
 	if err := cs.enforceSurvivorshipGate(acc.reconciled, acc.delistAvail); err != nil {
 		return err
 	}
+	if err := cs.enforceBarsReachWindowEnd(acc); err != nil {
+		return err
+	}
 	allRecords, err := cs.appendDisclosureStreamRecords(acc.records)
 	if err != nil {
 		return err

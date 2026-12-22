@@ -14,6 +14,7 @@ import (
 var (
 	ErrExplicitSymbolWithoutVerifiedBars = errors.New("collect: explicit --symbols entry has no verified raw bars in the window")
 	ErrFChartWithoutCorpActions          = errors.New("collect: fchart-only symbol has no OpenDART corporate action history")
+	ErrBarsEndMidWindow                  = errors.New("collect: bars end before the window's last final session without a DELIST record or a --market-map delisting")
 )
 
 type filingCoverage int
@@ -162,5 +163,37 @@ func (cs *collectState) reportSurvivorshipGate(pending, missing []string) error 
 		return collectExitError{code: 1, err: err}
 	}
 	cs.logger.Warn("survivorship gate bypassed by --allow-missing-delisted; uncovered filings kept in stream", "count", len(missing), "err", err)
+	return nil
+}
+
+func lastBarDate(bars []pit.MarketBar) timeline.Date {
+	var last timeline.Date
+	for _, b := range bars {
+		if b.Date.After(last) {
+			last = b.Date
+		}
+	}
+	return last
+}
+
+func (cs *collectState) enforceBarsReachWindowEnd(acc *streamCollectAcc) error {
+	var early []string
+	for _, sym := range cs.targetSyms {
+		last := lastBarDate(acc.reconciled[sym])
+		explained := acc.delistAvail[sym] > 0 || cs.fileMarketMap[sym].HasDelist
+		if last.IsZero() || explained || !last.Before(cs.lastFinalSession) {
+			continue
+		}
+		early = append(early, sym+" ends "+last.ISO())
+	}
+	if len(early) == 0 {
+		return nil
+	}
+	err := fmt.Errorf("%w: window ends %s but %s; add a --market-map delisting for each delisted symbol or refetch its bars", ErrBarsEndMidWindow, cs.lastFinalSession.ISO(), strings.Join(early, ", "))
+	if !cs.opt.allowMissingDelisted {
+		cs.logger.Error("bars end mid-window", "count", len(early), "err", err)
+		return collectExitError{code: 1, err: err}
+	}
+	cs.logger.Warn("bars end mid-window; bypassed by --allow-missing-delisted", "count", len(early), "err", err)
 	return nil
 }

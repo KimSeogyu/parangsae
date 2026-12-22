@@ -3265,11 +3265,35 @@ func TestAstraCollectSurvivorshipPostFilingBarsAliveNoFakeDelistAndBoundaryDelis
 	if err := os.MkdirAll(krxAliveDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	aliveCSV := strings.Join([]string{
+	stoppedCSV := strings.Join([]string{
 		"date,open,high,low,close,volume",
 		"2024-05-02,10000,10100,9900,10000,50000",
 		"2024-05-03,10000,10100,9900,10000,50000",
 		"2024-05-07,10000,10100,9900,10000,50000",
+	}, "\n") + "\n"
+	krxStoppedDir := filepath.Join(dir, "krx_stopped")
+	if err := os.MkdirAll(krxStoppedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(krxStoppedDir, "005930.csv"), []byte(stoppedCSV), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stoppedStreamPath := filepath.Join(dir, "stopped.jsonl")
+	if err := runCollectWithEnv([]string{
+		"--from=" + thu.Compact(),
+		"--to=" + endDt.Compact(),
+		"--detail-ty=D004",
+		"--kis",
+		"--krx-raw-dir=" + krxStoppedDir,
+		"--out-dir=" + filepath.Join(dir, "out_stopped"),
+		"--stream-out=" + stoppedStreamPath,
+	}, cEnv, silentLog); !errors.Is(err, ErrBarsEndMidWindow) {
+		t.Fatalf("expected bars stopping 2024-05-07 in a window through 2024-05-10 to be an error for a covered filing, got %v", err)
+	}
+	aliveCSV := stoppedCSV + strings.Join([]string{
+		"2024-05-08,10000,10100,9900,10000,50000",
+		"2024-05-09,10000,10100,9900,10000,50000",
+		"2024-05-10,10000,10100,9900,10000,50000",
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(krxAliveDir, "005930.csv"), []byte(aliveCSV), 0o600); err != nil {
 		t.Fatal(err)
@@ -3315,7 +3339,7 @@ func TestAstraCollectSurvivorshipPostFilingBarsAliveNoFakeDelistAndBoundaryDelis
 		"--to=" + endDt.Compact(),
 		"--detail-ty=D004",
 		"--kis",
-		"--krx-raw-dir=" + krxAliveDir,
+		"--krx-raw-dir=" + krxStoppedDir,
 		"--out-dir=" + filepath.Join(dir, "out_multifiling_gap"),
 		"--stream-out=" + filepath.Join(dir, "multi_gap.jsonl"),
 	}, cEnv, silentLog)
@@ -5301,15 +5325,23 @@ func TestAstra2CollectHistoricalWindowNoFutureStatus58Delist(t *testing.T) {
 
 	workDir := t.TempDir()
 	streamPath := filepath.Join(workDir, "hist.jsonl")
-	err := runCollectWithEnv([]string{
+	args := []string{
 		"--from=" + fromD.Compact(),
 		"--to=" + toD.Compact(),
 		"--detail-ty=D004",
 		"--kis",
 		"--out-dir=" + filepath.Join(workDir, "out"),
 		"--stream-out=" + streamPath,
-	}, collectEnv{store: secrets.Load()}, slog.New(slog.NewJSONHandler(io.Discard, nil)))
-	if err != nil {
+	}
+	silentLog := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	if err := runCollectWithEnv(args, collectEnv{store: secrets.Load()}, silentLog); !errors.Is(err, ErrBarsEndMidWindow) {
+		t.Fatalf("expected today's KIS status=58 not to explain bars that stop 2022-05-03 in a 2022 window, got %v", err)
+	}
+	marketMapPath := filepath.Join(workDir, "delisted_later.json")
+	if err := os.WriteFile(marketMapPath, []byte(`{"086520":{"market":"KRX_KOSDAQ","delist_date":"2022-06-30","cash_per_share":"0"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCollectWithEnv(append(args, "--market-map="+marketMapPath), collectEnv{store: secrets.Load()}, silentLog); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(streamPath)

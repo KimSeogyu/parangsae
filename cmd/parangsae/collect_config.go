@@ -103,7 +103,7 @@ func parseCollectFlags(args []string) (collectOptions, error) {
 	fs.StringVar(&opt.seriesCSVPath, "series-csv", "", "optional CSV path of canonical FactSeries records (date,series,symbol,unit,value,available_ts,revision_id)")
 	fs.StringVar(&opt.marketMapPath, "market-map", "", "optional JSON path mapping symbol -> KRX_KOSPI/KRX_KOSDAQ")
 	fs.StringVar(&opt.streamOut, "stream-out", "", "optional output path for canonical .jsonl fact stream")
-	fs.BoolVar(&opt.allowMissingDelisted, "allow-missing-delisted", false, "write the stream even when event filings lack verified post-filing raw bars; such filings stay in the stream and are logged as bypassed survivorship gaps")
+	fs.BoolVar(&opt.allowMissingDelisted, "allow-missing-delisted", false, "write the stream even when event filings lack verified post-filing raw bars; such filings stay in the stream and are logged as bypassed survivorship gaps, as are symbols whose bars end mid-window")
 	fs.BoolVar(&opt.allowHoldout, "allow-holdout", false, "explicitly allow collecting dates after 20241231")
 	fs.DurationVar(&opt.timeout, "timeout", 30*time.Minute, "collection timeout duration")
 	fs.BoolVar(&opt.checkCreds, "check-creds", false, "print safe non-secret credential presence diagnostics and exit")
