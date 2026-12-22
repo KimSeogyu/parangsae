@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"fmt"
+
 	"parangsae/internal/fixed"
 	"parangsae/internal/ledger"
 	"parangsae/internal/timeline"
@@ -50,7 +52,7 @@ func (rs *runState) applyStepActions(dt timeline.DecisionTime, ctxDate timeline.
 func (rs *runState) applySingleCorpAction(dt timeline.DecisionTime, ctxDate timeline.Date, act ledger.CorpAction) error {
 	snap := rs.captureActionSnapshot(act)
 	if err := rs.led.ApplyCorpAction(act); err != nil {
-		return err
+		return fmt.Errorf("engine: corporate action on %s %s: %w", act.Symbol, act.Date.ISO(), err)
 	}
 	switch act.Kind {
 	case ledger.CorpCashDividend:
