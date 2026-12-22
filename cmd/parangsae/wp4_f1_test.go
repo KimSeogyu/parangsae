@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +19,8 @@ import (
 	"time"
 
 	"parangsae/internal/event"
+	"parangsae/internal/fixed"
+	"parangsae/internal/pit"
 	"parangsae/internal/timeline"
 )
 
@@ -110,6 +114,107 @@ func TestWP4DecodeStreamReportsEarliestFailingLine(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWP4DecodeStreamAcrossDecodeWindows(t *testing.T) {
+	d1 := timeline.MakeDate(2024, time.May, 2)
+	d2 := timeline.MakeDate(2024, time.May, 3)
+	parent := wp4DisclosureLine(t, d1, "005930", event.FamilyTender, "20240502000001", "", "공개매수신고서", wp4TenderPlain)
+	windowFiller := "{" + strings.Repeat(" ", streamDecodeWindowBytes) + parent[1:]
+	bar := wp4BarLine(d2, "005930", 10_000, 10_000, 10_000, 10_000)
+	sameSymbolChild := wp4DisclosureLine(t, d2, "005930", event.FamilyTender, "20240503000002", "20240502000001", "[기재정정]공개매수신고서", wp4TenderPlain)
+	crossSymbolChild := wp4DisclosureLine(t, d2, "000660", event.FamilyTender, "20240503000002", "20240502000001", "[기재정정]공개매수신고서", wp4TenderPlain)
+
+	body := wp4JoinLines(windowFiller, bar, "", sameSymbolChild)
+	stream, gotHash, err := DecodeStreamJSONL(strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("decode across windows: %v", err)
+	}
+	sum := sha256.Sum256([]byte(body))
+	if gotHash != hex.EncodeToString(sum[:]) {
+		t.Fatalf("data sha %s does not cover every window", gotHash)
+	}
+	last, ok := stream.LastAvailable()
+	if !ok {
+		t.Fatal("empty stream")
+	}
+	facts := stream.CausalSlice(timeline.NewDecisionTime(last.Micros()))
+	if len(facts) != 3 {
+		t.Fatalf("expected 3 facts, got %d", len(facts))
+	}
+	seqs := make(map[uint64]bool, len(facts))
+	for _, cf := range facts {
+		seqs[cf.Value().Seq] = true
+	}
+	for seq := uint64(1); seq <= 3; seq++ {
+		if !seqs[seq] {
+			t.Fatalf("missing seq %d across windows: %v", seq, seqs)
+		}
+	}
+
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"commit_error_after_window", wp4JoinLines(windowFiller, bar, "", crossSymbolChild), "line 4: disclosure 20240503000002 (000660) cannot supersede cross-symbol 20240502000001 (005930)"},
+		{"json_error_after_window", wp4JoinLines(windowFiller, bar, "{"), "line 3: "},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := DecodeStreamJSONL(strings.NewReader(tc.body))
+			if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+				t.Fatalf("got %v, want prefix %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestWP4DecodeStreamKeepsWindowLinesIntactPastReaderBuffer(t *testing.T) {
+	d := timeline.MakeDate(2024, time.May, 2)
+	const n = 400
+	lines := make([]string, n)
+	want := make(map[string]bool, n)
+	for i := range lines {
+		sym := fmt.Sprintf("%06d", 100000+i)
+		lines[i] = wp4BarLine(d, sym, 10_000+int64(i), 10_100+int64(i), 9_900+int64(i), 10_000+int64(i))
+		want[sym] = true
+	}
+	body := wp4JoinLines(lines...)
+	if len(body) <= 64*1024 || len(body) >= streamDecodeWindowBytes {
+		t.Fatalf("body size %d must exceed the reader buffer and fit one decode window", len(body))
+	}
+	stream, _, err := DecodeStreamJSONL(strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	last, ok := stream.LastAvailable()
+	if !ok {
+		t.Fatal("empty stream")
+	}
+	facts := stream.CausalSlice(timeline.NewDecisionTime(last.Micros()))
+	if len(facts) != n {
+		t.Fatalf("expected %d facts, got %d", n, len(facts))
+	}
+	for _, cf := range facts {
+		f := cf.Value()
+		bar, ok := f.Payload.(pit.MarketBar)
+		if !ok {
+			t.Fatalf("unexpected payload %T", f.Payload)
+		}
+		i := int64(f.Seq) - 1
+		wantOpen, err := fixed.PriceFromInt(10_000 + i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wantSym := fmt.Sprintf("%06d", 100000+i); bar.Symbol != wantSym || bar.RawOpen.Ticks() != wantOpen.Ticks() {
+			t.Fatalf("seq %d decoded %s open %d, want %s open %d", f.Seq, bar.Symbol, bar.RawOpen.Ticks(), wantSym, wantOpen.Ticks())
+		}
+		delete(want, bar.Symbol)
+	}
+	if len(want) != 0 {
+		t.Fatalf("%d symbols missing after decode", len(want))
 	}
 }
 
