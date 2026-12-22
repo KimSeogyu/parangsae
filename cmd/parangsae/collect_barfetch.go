@@ -19,8 +19,8 @@ const (
 	barFetchTimedOut
 )
 
-func (cs *collectState) newBarCacheRecord() barCacheRecord {
-	return barCacheRecord{CollectedAtUs: cs.collectStartUs, From: cs.bgnDate, To: cs.endDate}
+func (cs *collectState) newBarCacheRecord(spans []sessionSpan) barCacheRecord {
+	return barCacheRecord{CollectedAtUs: cs.collectStartUs, From: cs.bgnDate, To: cs.endDate, Spans: spans}
 }
 
 func (cs *collectState) collectTimeoutError(ctx context.Context, stage string, done int) error {
@@ -55,18 +55,29 @@ func (cs *collectState) collectSymbolBars(ctx context.Context, stage string, fet
 	return hadErr, nil
 }
 
+func (cs *collectState) kisCacheSources() []barCacheSource {
+	if cs.selection.window.enabled() {
+		return []barCacheSource{kisEventCacheSource, kisDualCacheSource}
+	}
+	return []barCacheSource{kisDualCacheSource}
+}
+
 func (cs *collectState) reuseCoveringKISCache(sym string) bool {
-	cached, err := readBarCache(cs.opt.outDir, kisDualCacheSource, sym, kisDualBarDate)
-	if err != nil {
-		cs.logger.Info("kis dual cache not reusable; refetching", "symbol", sym, "err", err)
-		return false
+	spans := cs.requiredSpans(sym)
+	for _, src := range cs.kisCacheSources() {
+		cached, err := readBarCache(cs.opt.outDir, src, sym, kisDualBarDate)
+		if err != nil {
+			cs.logger.Info("kis dual cache not reusable; refetching", "symbol", sym, "err", err)
+			continue
+		}
+		if cached == nil || !cached.record.holdsFinalSessions(spans) {
+			continue
+		}
+		cs.kisBarsBySym[sym] = barsInSpans(cached.bars, kisDualBarDate, spans)
+		cs.logger.Info("kis dual cache covers window; skipping fetch", "symbol", sym, "collected_at_us", int64(cached.record.CollectedAtUs))
+		return true
 	}
-	if cached == nil || !cached.record.coversFinalSessions(cs.bgnDate, cs.lastFinalSession) {
-		return false
-	}
-	cs.kisBarsBySym[sym] = barsInWindow(cached.bars, kisDualBarDate, cs.bgnDate, cs.lastFinalSession)
-	cs.logger.Info("kis dual cache covers window; skipping fetch", "symbol", sym, "collected_at_us", int64(cached.record.CollectedAtUs))
-	return true
+	return false
 }
 
 func (cs *collectState) storeFetchedKISBars(sym string, fetched []kis.DualDailyBar) (barFetchOutcome, error) {
@@ -79,7 +90,8 @@ func (cs *collectState) storeFetchedKISBars(sym string, fetched []kis.DualDailyB
 		return barFetchEmpty, nil
 	}
 	cs.kisBarsBySym[sym] = bars
-	if err := writeBarCache(cs.opt.outDir, kisDualCacheSource, sym, barCache[kis.DualDailyBar]{bars: bars, record: cs.newBarCacheRecord()}); err != nil {
+	record := cs.newBarCacheRecord(cs.eventSpans[sym])
+	if err := writeBarCache(cs.opt.outDir, cs.kisCacheSources()[0], sym, barCache[kis.DualDailyBar]{bars: bars, record: record}); err != nil {
 		cs.logger.Error("write kis dual failed", "symbol", sym, "err", err)
 		return barFetchFailed, collectExitError{code: 1, err: err}
 	}
@@ -91,11 +103,15 @@ func (cs *collectState) fetchKISSymbol(ctx context.Context, kc *kis.Client, sym 
 	if cs.reuseCoveringKISCache(sym) {
 		return barFetchCached, nil
 	}
-	fetched, err := kc.FetchDailyDualOHLCV(ctx, kis.DualOHLCVRequest{
-		Symbol: sym, Market: cs.resolvedMarket[sym], FromDate: cs.bgnDate, ToDate: cs.endDate,
-	})
-	if err != nil {
-		return cs.fetchFailureOutcome(ctx, "kis dual fetch failed", sym, err), nil
+	var fetched []kis.DualDailyBar
+	for _, span := range cs.fetchSpans(sym) {
+		bars, err := kc.FetchDailyDualOHLCV(ctx, kis.DualOHLCVRequest{
+			Symbol: sym, Market: cs.resolvedMarket[sym], FromDate: span.From, ToDate: span.To,
+		})
+		if err != nil {
+			return cs.fetchFailureOutcome(ctx, "kis dual fetch failed", sym, err), nil
+		}
+		fetched = append(fetched, bars...)
 	}
 	return cs.storeFetchedKISBars(sym, fetched)
 }
@@ -115,21 +131,29 @@ func (cs *collectState) fetchKISBars(ctx context.Context) (bool, error) {
 }
 
 func (cs *collectState) loadCoveringKISCache(sym string) error {
-	cached, err := readBarCache(cs.opt.outDir, kisDualCacheSource, sym, kisDualBarDate)
-	if err != nil {
-		cs.logger.Error("read kis dual cache failed", "symbol", sym, "err", err)
-		return collectExitError{code: 1, err: err}
+	spans := cs.requiredSpans(sym)
+	var stale []string
+	for _, src := range cs.kisCacheSources() {
+		cached, err := readBarCache(cs.opt.outDir, src, sym, kisDualBarDate)
+		if err != nil {
+			cs.logger.Error("read kis dual cache failed", "symbol", sym, "err", err)
+			return collectExitError{code: 1, err: err}
+		}
+		if cached == nil {
+			continue
+		}
+		if cached.record.holdsFinalSessions(spans) {
+			cs.kisBarsBySym[sym] = barsInSpans(cached.bars, kisDualBarDate, spans)
+			return nil
+		}
+		stale = append(stale, fmt.Sprintf("%s cache collected at %d us holds %s", src.dir, int64(cached.record.CollectedAtUs), formatSpans(cached.record.heldSpans())))
 	}
-	if cached == nil {
+	if len(stale) == 0 {
 		return nil
 	}
-	if !cached.record.coversFinalSessions(cs.bgnDate, cs.lastFinalSession) {
-		err := fmt.Errorf("%w: %s kis_dual cache collected at %d us for %s..%s does not hold final sessions %s..%s; refetch it with --kis", ErrBarCacheWindowNotCovered, sym, int64(cached.record.CollectedAtUs), cached.record.From.ISO(), cached.record.To.ISO(), cs.bgnDate.ISO(), cs.lastFinalSession.ISO())
-		cs.logger.Error("kis dual cache does not cover window", "symbol", sym, "err", err)
-		return collectExitError{code: 1, err: err}
-	}
-	cs.kisBarsBySym[sym] = barsInWindow(cached.bars, kisDualBarDate, cs.bgnDate, cs.lastFinalSession)
-	return nil
+	err := fmt.Errorf("%w: %s %s, not final sessions %s; refetch it with --kis", ErrBarCacheWindowNotCovered, sym, strings.Join(stale, " and "), formatSpans(spans))
+	cs.logger.Error("kis dual cache does not cover window", "symbol", sym, "err", err)
+	return collectExitError{code: 1, err: err}
 }
 
 func (cs *collectState) loadAllCachedKISBars() error {
@@ -157,7 +181,7 @@ func (cs *collectState) loadCachedFChartBars(sym string) error {
 }
 
 func (cs *collectState) loadAllCachedFChartBars() error {
-	if !cs.wantStream {
+	if !cs.wantStream || cs.selection.window.enabled() {
 		return nil
 	}
 	for _, sym := range cs.targetSyms {
@@ -198,8 +222,8 @@ func (cs *collectState) fetchFChartSymbol(ctx context.Context, fc *fchart.Client
 		cs.logger.Info("fchart returned 0 finished bars; preserving existing cache", "symbol", sym)
 		return barFetchEmpty, nil
 	}
-	cs.fchartBarsBySym[sym], cs.fchartRecBySym[sym] = bars, cs.newBarCacheRecord()
-	if err := writeBarCache(cs.opt.outDir, fchartCacheSource, sym, barCache[pit.MarketBar]{bars: bars, record: cs.newBarCacheRecord()}); err != nil {
+	cs.fchartBarsBySym[sym], cs.fchartRecBySym[sym] = bars, cs.newBarCacheRecord(nil)
+	if err := writeBarCache(cs.opt.outDir, fchartCacheSource, sym, barCache[pit.MarketBar]{bars: bars, record: cs.fchartRecBySym[sym]}); err != nil {
 		cs.logger.Error("write fchart failed", "symbol", sym, "err", err)
 		return barFetchFailed, collectExitError{code: 1, err: err}
 	}

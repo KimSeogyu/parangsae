@@ -52,17 +52,22 @@ func hasAnyBarAfterDate(kisBars []kis.DualDailyBar, krxBars, fcBars []pit.Market
 	return false
 }
 
-func (cs *collectState) symbolFinalSession(sym string) timeline.Date {
+func (cs *collectState) symbolFinalSession(sym string, onOrAfter timeline.Date) timeline.Date {
 	if cs.usesFChartTier(sym) {
 		return lastFinalKRXSession(cs.endDate, cs.fchartRecBySym[sym].CollectedAtUs)
+	}
+	for _, span := range cs.requiredSpans(sym) {
+		if !onOrAfter.After(span.To) {
+			return instrument.PrevOrSameKRXTradingDay(span.To)
+		}
 	}
 	return cs.lastFinalSession
 }
 
 func (cs *collectState) resolveSymbolDelistInfo(ctx context.Context, sym string, windowNearLive bool) DelistInfo {
-	windowFinal := cs.symbolFinalSession(sym)
 	kisBars, krxBars, fcBars := cs.kisBarsBySym[sym], cs.krxRawBarsBySym[sym], cs.fchartBarsBySym[sym]
 	tLast := lastActiveSymbolDate(kisBars, krxBars, fcBars)
+	windowFinal := cs.symbolFinalSession(sym, tLast)
 	entry, ok := cs.fileMarketMap[sym]
 	delist := lookupDelistFromMap(entry, ok, delistDateWindow{endDate: cs.endDate, tLast: tLast, windowFinal: windowFinal})
 	if delist.IsDelisted || !windowNearLive || tLast.IsZero() || !tLast.Before(windowFinal) {

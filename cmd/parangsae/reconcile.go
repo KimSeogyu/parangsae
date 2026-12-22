@@ -33,6 +33,23 @@ type reconcileRequest struct {
 	fchartCollectedOn timeline.Date
 	dartActions       []opendart.CorpActionEvent
 	delist            DelistInfo
+	spans             []sessionSpan
+}
+
+func (req reconcileRequest) spanIndex(d timeline.Date) int {
+	for i, s := range req.spans {
+		if !d.After(s.To) {
+			return i
+		}
+	}
+	return len(req.spans)
+}
+
+func (req reconcileRequest) spanEnd(d timeline.Date) timeline.Date {
+	if i := req.spanIndex(d); i < len(req.spans) {
+		return req.spans[i].To
+	}
+	return req.toDate
 }
 
 type corpActionIndex struct {

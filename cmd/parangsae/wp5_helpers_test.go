@@ -39,6 +39,8 @@ type wp5Market struct {
 	chartCalls map[string]int
 	chartDelay map[string]time.Duration
 	kisMeta    map[string]wp5KISMeta
+
+	bonusIssues map[string]string
 }
 
 type wp5KISMeta struct {
@@ -140,7 +142,18 @@ func (m *wp5Market) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		buf.WriteString("</result>")
 		_, _ = w.Write(makeRTZipBytes(m.t, "CORPCODE.xml", buf.Bytes()))
-	case "/api/fricDecsn.json", "/api/crDecsn.json", "/api/piicDecsn.json":
+	case "/api/fricDecsn.json":
+		for sym, recordDate := range m.bonusIssues {
+			if q.Get("corp_code") == m.corpCodes[sym] {
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "000", "message": "ok", "list": []map[string]string{{
+					"rcept_no": "20240520000001", "rcept_dt": "20240520", "nstk_ostk_cnt": "1,000,000", "bfic_tisstk_ostk": "1,000,000",
+					"nstk_asstd": recordDate, "nstk_ascnt_ps_ostk": "1", "bddd": "2024년 05월 20일",
+				}}})
+				return
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "013", "message": "no data"})
+	case "/api/crDecsn.json", "/api/piicDecsn.json":
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "013", "message": "no data"})
 	default:
 		http.NotFound(w, r)

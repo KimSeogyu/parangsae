@@ -1,0 +1,195 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"parangsae/internal/instrument"
+	"parangsae/internal/timeline"
+)
+
+func w2SessionsAround(d timeline.Date, before, after int) []string {
+	var out []string
+	last := instrument.AddKRXTradingDays(d, after)
+	for cur := instrument.AddKRXTradingDays(d, -before); !cur.After(last); cur = instrument.AddKRXTradingDays(cur, 1) {
+		out = append(out, cur.ISO())
+	}
+	return out
+}
+
+func w2TwoFilingRun(t *testing.T) *w2SelectionRun {
+	return newW2SelectionRun(t,
+		w2Filing("005930", "공개매수신고서", "20240305000001"),
+		w2Filing("005930", "공개매수신고서", "20240903000001"),
+	)
+}
+
+func w2TwoFilingSessions() string {
+	want := append(w2SessionsAround(timeline.MakeDate(2024, time.March, 5), 3, 5), w2SessionsAround(timeline.MakeDate(2024, time.September, 3), 3, 5)...)
+	return strings.Join(want, ",")
+}
+
+func TestW2EventWindowKeepsOnlyBarsAroundFilings(t *testing.T) {
+	run := w2TwoFilingRun(t)
+	if err := run.collect(t, "--event-window=3:5"); err != nil {
+		t.Fatal(err)
+	}
+	recs := wp5ReadStream(t, run.stream)
+	if got := strings.Join(wp5BarDates(recs, "005930"), ","); got != w2TwoFilingSessions() {
+		t.Fatalf("expected 3 sessions before to 5 after each filing\nwant %s\ngot  %s", w2TwoFilingSessions(), got)
+	}
+	for _, r := range recs {
+		if r.Bar != nil && r.Bar.PrevClose != wp5Price(t, 10_000) {
+			t.Fatalf("expected each window to chain from the session before it, got %+v", r)
+		}
+	}
+}
+
+func TestW2EventWindowCacheIsSeparateFromTheFullWindowCache(t *testing.T) {
+	run := w2TwoFilingRun(t)
+	if err := run.collect(t, "--event-window=3:5"); err != nil {
+		t.Fatal(err)
+	}
+	eventStream, err := os.ReadFile(run.stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := run.market.chartCallCount("005930")
+	run.kisArgs = nil
+	if err := run.collect(t, "--event-window=3:5"); err != nil {
+		t.Fatalf("a cache-only rerun of the same windows must succeed: %v", err)
+	}
+	if again, err := os.ReadFile(run.stream); err != nil || string(again) != string(eventStream) {
+		t.Fatalf("cache-only stream differs from the fetched one, err=%v", err)
+	}
+	if err := run.collect(t, "--event-window=3:20"); !errors.Is(err, ErrBarCacheWindowNotCovered) {
+		t.Fatalf("expected wider windows than the cached ones to fail closed, got %v", err)
+	}
+	run.kisArgs = []string{"--kis"}
+	if err := run.collect(t); err != nil {
+		t.Fatal(err)
+	}
+	if got := run.market.chartCallCount("005930"); got == calls {
+		t.Fatal("a full-window run must not treat the event-window cache as covering")
+	}
+	if got := wp5BarDates(wp5ReadStream(t, run.stream), "005930"); len(got) < 200 {
+		t.Fatalf("expected a full year of sessions, got %d", len(got))
+	}
+	calls = run.market.chartCallCount("005930")
+	if err := os.RemoveAll(filepath.Join(run.outDir, kisEventCacheSource.dir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.collect(t, "--event-window=3:5"); err != nil {
+		t.Fatal(err)
+	}
+	if got := run.market.chartCallCount("005930"); got != calls {
+		t.Fatalf("a covering full-window cache must serve the event windows, chart calls %d -> %d", calls, got)
+	}
+	if fromFull, err := os.ReadFile(run.stream); err != nil || string(fromFull) != string(eventStream) {
+		t.Fatalf("event stream cut from the full cache differs from a fresh one, err=%v", err)
+	}
+}
+
+func w2DropRows(run *w2SelectionRun, sym string, from, through timeline.Date) {
+	var kept []wp5KISRow
+	for _, r := range run.market.kisRows[sym] {
+		if r.date.Before(from) || r.date.After(through) {
+			kept = append(kept, r)
+		}
+	}
+	run.market.kisRows[sym] = kept
+}
+
+func TestW2EventWindowKeepsTheSurvivorshipGate(t *testing.T) {
+	t.Run("filing_without_a_bar_in_its_own_window", func(t *testing.T) {
+		run := w2TwoFilingRun(t)
+		w2DropRows(run, "005930", timeline.MakeDate(2024, time.March, 6), timeline.MakeDate(2024, time.June, 28))
+		err := run.collect(t, "--event-window=3:5")
+		if !errors.Is(err, ErrSurvivorshipGap) || !strings.Contains(err.Error(), "20240305000001") || strings.Contains(err.Error(), "20240903000001") {
+			t.Fatalf("bars of the September window must not cover the March filing, got %v", err)
+		}
+		w2RequireNoStream(t, run.stream)
+	})
+	t.Run("bars_stop_inside_a_window", func(t *testing.T) {
+		run := w2TwoFilingRun(t)
+		w2DropRows(run, "005930", timeline.MakeDate(2024, time.September, 6), timeline.MakeDate(2024, time.December, 31))
+		err := run.collect(t, "--event-window=3:5")
+		if !errors.Is(err, ErrBarsEndMidWindow) || !strings.Contains(err.Error(), "2024-09-05") || !strings.Contains(err.Error(), "2024-09-10") {
+			t.Fatalf("expected the September window to end early, got %v", err)
+		}
+		w2RequireNoStream(t, run.stream)
+	})
+	t.Run("undated_delisting_inside_a_window", func(t *testing.T) {
+		run := w2TwoFilingRun(t)
+		w2DropRows(run, "005930", timeline.MakeDate(2024, time.September, 6), timeline.MakeDate(2024, time.December, 31))
+		if err := run.collect(t, "--event-window=3:5", w2MarketMap(t, `{"005930":{"is_delisted":true,"cash_per_share":"9000"}}`)); err != nil {
+			t.Fatal(err)
+		}
+		delists := wp5CorpRecords(wp5ReadStream(t, run.stream), "DELIST")
+		if len(delists) != 1 || delists[0].Date != timeline.MakeDate(2024, time.September, 6) {
+			t.Fatalf("expected the delisting on the session after the last bar, got %+v", delists)
+		}
+	})
+	t.Run("window_end_is_not_a_delisting", func(t *testing.T) {
+		run := w2TwoFilingRun(t)
+		if err := run.collect(t, "--event-window=3:5", w2MarketMap(t, `{"005930":{"is_delisted":true,"cash_per_share":"9000"}}`)); err != nil {
+			t.Fatal(err)
+		}
+		if delists := wp5CorpRecords(wp5ReadStream(t, run.stream), "DELIST"); len(delists) != 0 {
+			t.Fatalf("the end of an event window is not evidence of a delisting, got %+v", delists)
+		}
+	})
+}
+
+func TestW2EventWindowFactorStepBetweenWindowsFailsClosed(t *testing.T) {
+	run := w2TwoFilingRun(t)
+	rows := run.market.kisRows["005930"]
+	for i := range rows {
+		if rows[i].date.Before(timeline.MakeDate(2024, time.June, 3)) {
+			rows[i].adjClose = 5_000
+		}
+	}
+	err := run.collect(t, "--event-window=3:5")
+	if !errors.Is(err, ErrUnmappedKISAdjFactorJump) || !strings.Contains(err.Error(), "2024-08-29") || !strings.Contains(err.Error(), "2024-03-12") {
+		t.Fatalf("a factor step hidden between two windows must fail closed and name both edges, got %v", err)
+	}
+	w2RequireNoStream(t, run.stream)
+}
+
+func TestW2EventWindowCollectsBarsAroundFiledSplits(t *testing.T) {
+	run := w2TwoFilingRun(t)
+	run.market.bonusIssues = map[string]string{"005930": "2024년 06월 12일"}
+	exDate := timeline.MakeDate(2024, time.June, 11)
+	rows := run.market.kisRows["005930"]
+	for i := range rows {
+		if rows[i].date.Before(exDate) {
+			rows[i].adjClose = 5_000
+			continue
+		}
+		rows[i].open, rows[i].high, rows[i].low, rows[i].rawClose, rows[i].adjClose = 5_000, 5_010, 4_990, 5_000, 5_000
+	}
+	if err := run.collect(t, "--event-window=3:5"); err != nil {
+		t.Fatal(err)
+	}
+	recs := wp5ReadStream(t, run.stream)
+	splits := wp5CorpRecords(recs, "SPLIT")
+	if len(splits) != 1 || splits[0].Date != exDate {
+		t.Fatalf("expected the filed bonus issue between the two filings, got %+v", splits)
+	}
+	dates := strings.Join(wp5BarDates(recs, "005930"), ",")
+	if want := strings.Join(w2SessionsAround(exDate, 3, 5), ","); !strings.Contains(dates, want) {
+		t.Fatalf("expected bars around the split so a held position is re-marked, want %s in %s", want, dates)
+	}
+}
+
+func TestW2EventWindowNeedsAFilingForAnExplicitSymbol(t *testing.T) {
+	run := w2TwoFilingRun(t)
+	err := run.collect(t, "--event-window=3:5", "--symbols=005930:KRX_KOSPI,000660:KRX_KOSPI")
+	if !errors.Is(err, ErrNoFilingForEventWindow) || !strings.Contains(err.Error(), "000660") || strings.Contains(err.Error(), "005930") {
+		t.Fatalf("expected an explicit symbol without a filing to be named, got %v", err)
+	}
+}

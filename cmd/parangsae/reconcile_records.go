@@ -10,9 +10,9 @@ import (
 	"parangsae/internal/timeline"
 )
 
-func firstTradableOpenAfter(bars []pit.MarketBar, dt timeline.Date) fixed.Price {
+func firstTradableOpen(bars []pit.MarketBar, in sessionSpan) fixed.Price {
 	for _, b := range bars {
-		if !b.Date.Before(dt) && !b.IsDelisted && !b.IsHalted {
+		if !b.Date.Before(in.From) && !b.Date.After(in.To) && !b.IsDelisted && !b.IsHalted {
 			return b.RawOpen
 		}
 	}
@@ -22,10 +22,10 @@ func firstTradableOpenAfter(bars []pit.MarketBar, dt timeline.Date) fixed.Price 
 func splitCorpAction(req reconcileRequest, ev opendart.CorpActionEvent, outBars []pit.MarketBar) (ledger.CorpAction, error) {
 	cilPx := ev.CashPerShare
 	if cilPx.IsZero() {
-		cilPx = firstTradableOpenAfter(outBars, ev.EffectiveDate)
+		cilPx = firstTradableOpen(outBars, sessionSpan{From: ev.EffectiveDate, To: req.spanEnd(ev.EffectiveDate)})
 	}
 	if cilPx.IsZero() && splitCanLeaveFraction(ev.Num, ev.Den) {
-		return ledger.CorpAction{}, fmt.Errorf("%w: %s SPLIT %d/%d effective %s can leave fractional shares but has no cash-in-lieu price and no post-effective tradable bar; supply --market-map delist_date and cash_per_share for a delisted symbol, or move --to past the first session it trades again", ErrSurvivorshipGap, req.symbol, ev.Num, ev.Den, ev.EffectiveDate.ISO())
+		return ledger.CorpAction{}, fmt.Errorf("%w: %s SPLIT %d/%d effective %s can leave fractional shares but has no cash-in-lieu price and no post-effective tradable bar; supply --market-map delist_date and cash_per_share for a delisted symbol, or move --to (or the end of --event-window) past the first session it trades again", ErrSurvivorshipGap, req.symbol, ev.Num, ev.Den, ev.EffectiveDate.ISO())
 	}
 	return ledger.CorpAction{Date: ev.EffectiveDate, Symbol: req.symbol, Kind: ledger.CorpSplit, Num: ev.Num, Den: ev.Den, CashPerShare: cilPx}, nil
 }

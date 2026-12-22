@@ -12,6 +12,7 @@ import (
 )
 
 type kisReconcileState struct {
+	span                int
 	prevClose           fixed.Price
 	prevDual            kis.DualDailyBar
 	hasPrevDual         bool
@@ -35,6 +36,9 @@ func (st *kisReconcileState) applyBar(req reconcileRequest, idx *corpActionIndex
 	if b.Date.After(req.toDate) {
 		return pit.MarketBar{}, false, nil
 	}
+	if err := st.enterSpan(req, db); err != nil {
+		return pit.MarketBar{}, false, err
+	}
 	isHalted := b.IsHalted || b.RawOpen.IsZero() || b.Volume.IsZero()
 	if b.Date.Before(req.fromDate) {
 		st.advancePrev(db, isHalted)
@@ -56,6 +60,18 @@ func (st *kisReconcileState) applyBar(req reconcileRequest, idx *corpActionIndex
 	b.VerifiedRaw = b.VerifiedRaw && !isHalted && isBarOnKRXTickGrid(barToOHLC(b), req.market, b.Date)
 	st.advancePrev(kis.DualDailyBar{Bar: b, AdjClose: db.AdjClose}, isHalted)
 	return b, true, nil
+}
+
+func (st *kisReconcileState) enterSpan(req reconcileRequest, first kis.DualDailyBar) error {
+	span := req.spanIndex(first.Bar.Date)
+	if span == st.span {
+		return nil
+	}
+	if st.hasLastDual && hasKISAdjFactor(first) && classifyKISAdjFactorStep(st.lastDual, first) != kisAdjFactorFlat {
+		return fmt.Errorf("%w: %s adjustment factor moved between the collected windows ending %s and starting %s, so a position held across them would be mispriced; widen --event-window or collect the full window", ErrUnmappedKISAdjFactorJump, req.symbol, st.lastDual.Bar.Date.ISO(), first.Bar.Date.ISO())
+	}
+	*st = kisReconcileState{span: span, synthesized: st.synthesized, derived: st.derived}
+	return nil
 }
 
 func (st *kisReconcileState) newBarStep(idx *corpActionIndex, cur kis.DualDailyBar, isHalted bool) kisBarStep {

@@ -48,6 +48,9 @@ type collectState struct {
 	unlistedFilers   map[string]bool
 	corpCodeBySym    map[string]string
 	corpNameBySym    map[string]string
+	selection        collectSelection
+	eventSpans       map[string][]sessionSpan
+	filteredReports  map[string]int
 	targetSyms       []string
 	resolvedMarket   map[string]instrument.Market
 	kisMetaBySym     map[string]kis.SymbolMeta

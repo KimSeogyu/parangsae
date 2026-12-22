@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"log/slog"
 	"sort"
 	"strings"
 
@@ -34,19 +36,37 @@ func (cs *collectState) processDARTListItem(it opendart.ListItem) {
 	if it.CorpName != "" {
 		cs.corpNameBySym[sym] = it.CorpName
 	}
-	if _, matched := matchEventDisclosureFamily(it.ReportNm); matched {
-		cs.matchedFilings = append(cs.matchedFilings, it)
+	if _, matched := matchEventDisclosureFamily(it.ReportNm); !matched {
+		return
 	}
+	if !cs.selection.keepsReport(it.ReportNm) {
+		cs.filteredReports[strings.TrimSpace(it.ReportNm)]++
+		return
+	}
+	cs.matchedFilings = append(cs.matchedFilings, it)
+}
+
+func (cs *collectState) logReportNameFilter() {
+	if cs.selection.reportName == nil {
+		return
+	}
+	level := slog.LevelInfo
+	if len(cs.matchedFilings) == 0 {
+		level = slog.LevelWarn
+	}
+	cs.logger.Log(context.Background(), level, "report name filter applied; the stream holds only the kept filings", "regex", cs.selection.reportName.String(), "kept", len(cs.matchedFilings), "excluded_by_report_name", cs.filteredReports)
 }
 
 func (cs *collectState) classifyDARTFilings(allItems []opendart.ListItem) {
 	cs.filingMktBySym = make(map[string]instrument.Market)
 	cs.unlistedFilers = make(map[string]bool)
+	cs.filteredReports = make(map[string]int)
 	cs.corpCodeBySym = make(map[string]string)
 	cs.corpNameBySym = make(map[string]string)
 	for _, it := range allItems {
 		cs.processDARTListItem(it)
 	}
+	cs.logReportNameFilter()
 	if len(cs.explicitSyms) > 0 {
 		cs.targetSyms = append([]string(nil), cs.explicitSyms...)
 		return
