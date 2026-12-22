@@ -128,6 +128,9 @@ func selectProdCode(resolved secrets.ResolvedSet, suffix, source string) (string
 }
 
 func checkProdCodeAgreement(store *secrets.Store, resolved secrets.ResolvedSet, prodCode, prodCodeFrom string) error {
+	if skipped := store.PermissionWarnings(); prodCodeFrom == prodCodeFromDefault01 && len(skipped) > 0 {
+		return fmt.Errorf("%w: %s sets no product code and a skipped secrets file may define it: %w", ErrMissingCreds, resolved.Name, &secrets.InsecurePermissionsError{Violations: skipped})
+	}
 	agreeNames := prodCodeNamesForSet(resolved.Name)
 	if resolved.Name != genericCredentialSet && resolved.Names["prod_code"] == "" {
 		agreeNames = append(agreeNames, genericProdCodeNames()...)

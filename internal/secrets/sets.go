@@ -155,7 +155,8 @@ func (s *Store) ResolveSet(sets []CredentialSet) (ResolvedSet, error) {
 		return ResolvedSet{}, &MissingError{SearchedFiles: s.SearchedPaths(), Missing: labelsAcrossSets(sets)}
 	}
 	res, found, missing := resolveFromSource(set, src)
-	if len(missing) > 0 || src.name != "env" {
+	envTopSet := src.name == "env" && set.Name == sets[0].Name
+	if len(missing) > 0 || !envTopSet {
 		if err := s.insecureFilesError(); err != nil {
 			return ResolvedSet{}, err
 		}

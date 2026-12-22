@@ -26,7 +26,7 @@ Korea Investment & Securities (KIS) OpenAPI paper/live `execution.ExecutionPort`
 - Monotonic cancellation-safe pacing & race-free token eviction: `pace(ctx)` rolls back `lastReq` on context cancellation only when `lastReq.Equal(reserved)` (never pulling back slots reserved by subsequent goroutines), and `invalidateToken(failedTok)` clears matching in-memory state while reading `TokenCachePath` before overwriting it so a peer client's fresh disk-cached token (`!= failedTok`) is never clobbered (`[kis.go:(*Client).pace]`, `[kis.go:(*Client).invalidateToken]`).
 
 ## Side Effects
-- Credential resolution: `LoadConfigFromEnv` / `LoadConfigFromStore` delegate strictly to `secrets.Store`.
+- Credential resolution: `LoadConfigFromEnv` / `LoadConfigFromStore` delegate strictly to `secrets.Store`. When a secrets file was skipped (wrong mode or unreadable), loading fails if the selected set names no product code, instead of assuming `01`; a product code embedded in the account number counts as named (`[credential_set.go:checkProdCodeAgreement]`).
 - Token cache disk I/O: Reads `<cacheDir>/kis_token_<mode>_<sha256_6b>.json` and writes/evicts atomically (`0600`) exclusively via `forward.WriteFileAtomic` (zero direct `fs_write` syscalls in `internal/broker`).
 - Network (`net`) & live order capability (`live_order_submit`): Outbound HTTPS requests to `/oauth2/tokenP`, `/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice`, `/uapi/domestic-stock/v1/quotations/inquire-price`, `/uapi/domestic-stock/v1/trading/inquire-balance`, `/uapi/domestic-stock/v1/trading/inquire-daily-ccld`, `/uapi/domestic-stock/v1/trading/order-cash`, and `/uapi/domestic-stock/v1/trading/order-rvsecncl`.
 
