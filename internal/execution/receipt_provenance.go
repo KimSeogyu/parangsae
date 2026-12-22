@@ -8,8 +8,6 @@ import (
 	"parangsae/internal/fixed"
 )
 
-const CourtCodeVersion = "parangsae-court/2026-12-22"
-
 type strictReceiptConfig struct {
 	StrategyParams      string `json:"strategy_params"`
 	CostMarket          string `json:"cost_market"`
