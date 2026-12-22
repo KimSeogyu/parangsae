@@ -38,8 +38,8 @@ func TestAnAccountDatedAheadOfTheClockIsRefusedOnLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.now = kst(22, 10, 0, 0)
-	if _, err := Open(v.config()); !errors.Is(err, ErrAccountCorrupt) || !strings.Contains(err.Error(), "clock") {
-		t.Fatalf("a clock set back must be named as a possible cause, got %v", err)
+	if _, err := Open(v.config()); !errors.Is(err, ErrAccountCorrupt) || !strings.Contains(err.Error(), "if the clock was set back, start again after 2026-12-23T18:00:00+09:00") {
+		t.Fatalf("a clock set back must be named as a possible cause with the time that ends it, got %v", err)
 	}
 	v.now = kst(23, 18, 0, 0)
 	b, err := Open(v.config())
