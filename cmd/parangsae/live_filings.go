@@ -158,6 +158,7 @@ func (r *liveRunner) applyAmendmentLinks(b *liveCorpBooking, linked []opendart.R
 	for _, ld := range linked {
 		parents[ld.Item.RceptNo] = ld.Supersedes
 	}
+	before := r.state.lineagePlaces(b.booked)
 	for _, item := range b.fresh {
 		r.state.filings[item.RceptNo] = liveFiling{item: item, seenUs: r.state.firstSeenUs(item.RceptNo, b.seenUs), parent: parents[item.RceptNo], status: liveFilingActive}
 		b.dirty = true
@@ -174,15 +175,13 @@ func (r *liveRunner) applyAmendmentLinks(b *liveCorpBooking, linked []opendart.R
 			b.dirty = true
 		}
 	}
+	if r.state.reopenRelinkedFilings(before) {
+		b.dirty = true
+	}
 }
 
 func (r *liveRunner) activeFilingItems(pc *pollCycle) []opendart.ListItem {
-	superseded := make(map[string]bool)
-	for _, f := range r.state.filings {
-		if f.parent != "" {
-			superseded[f.parent] = true
-		}
-	}
+	superseded := r.state.supersededFilings()
 	var matched []opendart.ListItem
 	for rc, f := range r.state.filings {
 		if f.status != liveFilingActive || r.state.seenRcept[rc] {

@@ -2,9 +2,11 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"parangsae/internal/fixed"
+	"parangsae/internal/ingest/opendart"
 	"parangsae/internal/ledger"
 	"parangsae/internal/pit"
 	"parangsae/internal/timeline"
@@ -17,6 +19,20 @@ func w2OrdQty(t *testing.T, p map[string]string) int64 {
 		t.Fatalf("bad ORD_QTY in %v", p)
 	}
 	return qty
+}
+
+func w2AssertEntries(t *testing.T, c *wp8bClockedRunner, want ...opendart.ListItem) {
+	t.Helper()
+	var got, wanted []string
+	for _, cid := range wp8bEntryCIDs(t, c.wal) {
+		got = append(got, wp8bRceptFromCID(cid))
+	}
+	for _, item := range want {
+		wanted = append(wanted, item.RceptNo)
+	}
+	if !slices.Equal(got, wanted) {
+		t.Fatalf("entry orders were sent on filings %v, want %v", got, wanted)
+	}
 }
 
 func w2SellPosts(v *wp8bVenue) []map[string]string {

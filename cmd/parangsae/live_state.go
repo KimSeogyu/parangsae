@@ -150,17 +150,12 @@ func (st *liveRuntimeState) markAllSymbolOffersFilled(sym string) bool {
 	if st == nil || sym == "" {
 		return false
 	}
-	changed := false
-	entryRoot := ""
 	if rc := st.pendingRcept[sym]; rc != "" {
-		entryRoot = st.lineageRoot(rc)
-		changed = st.markFilled(rc)
+		return st.markFilled(rc)
 	}
+	changed := false
 	for rc, ok := range st.activeOffers[sym] {
 		if !ok || rc == "" || st.isPostCancelRivalOffer(sym, rc) {
-			continue
-		}
-		if entryRoot != "" && st.lineageRoot(rc) != entryRoot {
 			continue
 		}
 		if st.markFilled(rc) {

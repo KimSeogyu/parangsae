@@ -93,11 +93,11 @@ func TestW2LiveLateParentReleasesAnAmendmentHeldInATradedLineage(t *testing.T) {
 	v.setDartByRange([]opendart.ListItem{traded, reoffer, amended})
 	c := newW2GatedRunner(t, v, f, g)
 	c.runner.state.filledRcepts[traded.RceptNo] = true
-	wp8bSetSessionWindows(t, wp8bClosedMarket)
+	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	w2MustPoll(t, c, wp8bKST(w2OfferDay, 10, 0, 0))
 	st := c.runner.state
-	if !st.isConsumed(amended.RceptNo) {
-		t.Fatalf("setup: without its parent the amendment is linked to %q", st.filings[amended.RceptNo].parent)
+	if !st.isConsumed(amended.RceptNo) || len(v.buyPosts()) != 0 {
+		t.Fatalf("setup: without its parent the amendment is linked to %q, buys=%d", st.filings[amended.RceptNo].parent, len(v.buyPosts()))
 	}
 	g.publish(reoffer)
 	w2MustPoll(t, c, wp8bKST(w2OfferDay, 10, 1, 0))
@@ -107,6 +107,7 @@ func TestW2LiveLateParentReleasesAnAmendmentHeldInATradedLineage(t *testing.T) {
 	if st.isConsumed(amended.RceptNo) || st.isConsumed(reoffer.RceptNo) {
 		t.Fatal("an offer that was never traded was consumed through a link that no longer exists")
 	}
+	w2AssertEntries(t, c, amended)
 }
 
 func TestW2LiveLateWithdrawalDocumentExitsTheOfferItWithdraws(t *testing.T) {
