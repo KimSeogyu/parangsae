@@ -407,6 +407,8 @@ type wp11OracleParams struct {
 	holdout                wp11OracleDate
 	maxPartBps             int64
 	allowSubmitSessionFill bool
+	skipClosingAuctionLock bool
+	zeroCapUnbounded       bool
 }
 
 type wp11OracleResult struct {
@@ -427,6 +429,7 @@ type wp11OracleResult struct {
 
 	sameSessionBarSkips []string
 	capLimited          int
+	closingAuctionLocks map[string]int
 }
 
 var errWP11OracleUnsupported = errors.New("oracle does not model this input")
@@ -454,7 +457,8 @@ func wp11OracleRun(recs []wp11OracleRecord, decisions []engine.DecisionRecord, c
 	}
 	res := wp11OracleResult{
 		positions: map[string]*wp11OraclePosition{}, marks: map[string]*big.Int{}, verified: map[string]bool{}, splitHeld: map[string]bool{},
-		interest: wp11Int(0), fees: wp11Int(0), taxes: wp11Int(0), realized: wp11Int(0), dividends: wp11Int(0),
+		closingAuctionLocks: map[string]int{},
+		interest:            wp11Int(0), fees: wp11Int(0), taxes: wp11Int(0), realized: wp11Int(0), dividends: wp11Int(0),
 	}
 	scale := wp11Int(wp11Scale)
 	bps := wp11Int(10000)
@@ -736,8 +740,9 @@ func wp11OracleRun(recs []wp11OracleRecord, decisions []engine.DecisionRecord, c
 				res.rejects = append(res.rejects, wp11OracleReject{us, q.ord.ClientOrderID, hyg})
 				continue
 			}
-			if q.ord.TIF == execution.TIFMOC {
+			if q.ord.TIF == execution.TIFMOC && !p.skipClosingAuctionLock {
 				if lock := wp11OracleClosingAuctionLock(br, b.market, bd, isBuy); lock != "" {
+					res.closingAuctionLocks[lock]++
 					res.rejects = append(res.rejects, wp11OracleReject{us, q.ord.ClientOrderID, lock})
 					continue
 				}
@@ -762,7 +767,10 @@ func wp11OracleRun(recs []wp11OracleRecord, decisions []engine.DecisionRecord, c
 			qty := wp11Int(q.ord.Qty.Ticks())
 			partial := false
 			capBps := p.maxPartBps
-			if capBps == 0 {
+			switch {
+			case capBps == 0 && p.zeroCapUnbounded:
+				capBps = 1_000_000_000
+			case capBps == 0:
 				capBps = 10000
 			}
 			capQty := new(big.Int).Quo(wp11Mul(br.volume, wp11Int(capBps)), bps)

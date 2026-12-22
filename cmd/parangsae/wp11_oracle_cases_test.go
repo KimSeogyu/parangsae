@@ -23,6 +23,7 @@ type wp11OracleProbeStrategy struct {
 	held     map[string]int
 	forced   map[string][][2]string
 	forceQty map[string]int64
+	forceTIF map[string]execution.TimeInForce
 	notional int64
 }
 
@@ -99,6 +100,9 @@ func (s *wp11OracleProbeStrategy) OnDecision(ctx *engine.CausalContext) ([]execu
 			}
 		}
 		tif := wp11OracleProbeTIF(h)
+		if ft, ok := s.forceTIF[sym]; ok {
+			tif = ft
+		}
 		if pos.IsZero() {
 			want := h%5 == 0
 			if forced {

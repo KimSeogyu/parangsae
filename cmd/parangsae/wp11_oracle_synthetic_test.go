@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"parangsae/internal/engine"
+	"parangsae/internal/execution"
 	"parangsae/internal/instrument"
 	"parangsae/internal/timeline"
 )
@@ -43,6 +44,9 @@ const (
 	wp11SynthZeroVolume
 	wp11SynthMissing
 	wp11SynthDelistedBar
+	wp11SynthLimitUpClose
+	wp11SynthLimitDownClose
+	wp11SynthThinVolume
 )
 
 type wp11SynthSymbol struct {
@@ -196,6 +200,17 @@ func wp11BuildSynthRecords(t testing.TB, spec wp11SynthSpec) []wp11JSONRecord {
 			case wp11SynthLimitDownLock:
 				c = wp11SynthSnapUp(prev*7000/10000+1, sym.market, d)
 				o, hi, lo = c, c, c
+			case wp11SynthLimitUpClose:
+				c = wp11SynthSnapDown(prev*13000/10000, sym.market, d)
+				o = wp11SynthSnapDown(prev*10100/10000, sym.market, d)
+				hi, lo = c, o
+			case wp11SynthLimitDownClose:
+				tick := wp11OracleTickWon(prev, sym.market, d)
+				c = prev - prev*3000/10000/tick*tick
+				o = wp11SynthSnapDown(prev*9900/10000, sym.market, d)
+				hi, lo = o, c
+			case wp11SynthThinVolume:
+				vol = 40
 			case wp11SynthZeroVolume:
 				vol = 0
 			case wp11SynthDelistedBar:
@@ -326,6 +341,9 @@ func wp11SynthOracleSpec(t testing.TB, zeroCashFractionalSplit bool) wp11SynthSp
 			{code: "100070", market: "KRX_KOSPI", basePx: 150_000},
 			{code: "100080", market: "KRX_KOSPI", basePx: 30_000},
 			{code: "100090", market: "KRX_KOSPI", basePx: 12_000},
+			{code: "100100", market: "KRX_KOSPI", basePx: 10_000, special: map[string]wp11SynthBarKind{"2023-01-26": wp11SynthLimitUpClose}},
+			{code: "100110", market: "KRX_KOSDAQ", basePx: 20_000, special: map[string]wp11SynthBarKind{"2023-02-16": wp11SynthLimitDownClose}},
+			{code: "100120", market: "KRX_KOSPI", basePx: 5_000, special: map[string]wp11SynthBarKind{"2023-03-02": wp11SynthThinVolume}},
 		},
 		intraday: []wp11SynthIntradayTrigger{
 			{symbol: "100090", date: "2022-12-15", hour: 10},
@@ -351,7 +369,14 @@ func wp11SynthOracleProbeWindows() map[string][][2]string {
 		"100060": {{"2023-01-26", "2023-02-01"}, {"2023-02-20", "2099-01-01"}},
 		"100080": {{"2022-12-20", "2022-12-27"}},
 		"100090": nil,
+		"100100": {{"2023-01-25", "2023-01-27"}},
+		"100110": {{"2023-02-08", "2023-02-15"}},
+		"100120": {{"2023-02-28", "2023-03-03"}},
 	}
+}
+
+func wp11SynthOracleProbeTIFs() map[string]execution.TimeInForce {
+	return map[string]execution.TimeInForce{"100100": execution.TIFMOC, "100110": execution.TIFMOC, "100120": execution.TIFDay}
 }
 
 func wp11SynthOracleFixture(t *testing.T, zeroCashFractionalSplit bool) (*timeline.Stream, []wp11OracleRecord, wp11OracleCalendar, timeline.Date) {
@@ -367,7 +392,11 @@ func wp11SynthOracleFixture(t *testing.T, zeroCashFractionalSplit bool) (*timeli
 }
 
 func wp11SynthProbeFactory() func() engine.Strategy {
-	return func() engine.Strategy { return wp11NewOracleProbe(wp11SynthOracleProbeWindows(), nil) }
+	return func() engine.Strategy {
+		p := wp11NewOracleProbe(wp11SynthOracleProbeWindows(), nil)
+		p.forceTIF = wp11SynthOracleProbeTIFs()
+		return p
+	}
 }
 
 func wp11StrategyFactoryForTest(t *testing.T, name string) func() engine.Strategy {
@@ -385,7 +414,7 @@ func TestWP11EngineMatchesOracleOnSyntheticStream(t *testing.T) {
 		wp11OracleCase
 		mustReject []string
 	}{
-		{wp11OracleCase{name: "probe_delay1", factory: wp11SynthProbeFactory(), costMarket: instrument.MarketKRXKOSPI, delay: 1}, []string{"halted", "limit_up_lock"}},
+		{wp11OracleCase{name: "probe_delay1", factory: wp11SynthProbeFactory(), costMarket: instrument.MarketKRXKOSPI, delay: 1}, []string{"halted", "limit_up_lock", "partial_fill_participation_cap"}},
 		{wp11OracleCase{name: "probe_delay2", factory: wp11SynthProbeFactory(), costMarket: instrument.MarketKRXKOSPI, delay: 2}, nil},
 		{wp11OracleCase{name: "probe_cap300bps", factory: wp11SynthProbeFactory(), costMarket: instrument.MarketKRXKOSPI, delay: 1, partBps: 300}, []string{"partial_fill_participation_cap"}},
 		{wp11OracleCase{name: "probe_cap1bps", factory: wp11SynthProbeFactory(), costMarket: instrument.MarketKRXKOSPI, delay: 1, partBps: 1}, []string{"participation_cap_exceeded", "expired_gtc_ttl"}},
@@ -407,8 +436,6 @@ func TestWP11EngineMatchesOracleOnSyntheticStream(t *testing.T) {
 			wp11AssertFillsWithinParticipationCap(t, c.name, c.partBps, out)
 			if c.partBps > 0 {
 				wp11AssertCapBinds(t, c.name, c.partBps, out)
-			} else if out.capLimited > 0 {
-				t.Errorf("%s: %d uncapped synthetic orders hit 100%% of bar volume; keep uncapped cases below it so they do not depend on how cap 0 is enforced", c.name, out.capLimited)
 			}
 			for _, want := range c.mustReject {
 				if out.rejectReasons[want] == 0 {
@@ -438,6 +465,11 @@ func TestWP11SyntheticOracleStreamCoversRiskPaths(t *testing.T) {
 	for _, want := range []string{"halted", "vi_halt", "unverified_raw_price", "tick_grid_distorted", "limit_up_lock", "limit_down_lock", "expired_missing_bar"} {
 		if !seen[want] {
 			t.Errorf("synthetic stream no longer exercises reject path %q (seen %v)", want, seen)
+		}
+	}
+	for _, want := range []string{"limit_up_lock", "limit_down_lock"} {
+		if or.closingAuctionLocks[want] == 0 {
+			t.Errorf("no MOC order met a %s close on a bar that still traded below or above the limit (closing-auction locks %v); decision 6 is only tested on fully locked bars", want, or.closingAuctionLocks)
 		}
 	}
 	if or.dividends.Sign() <= 0 {
@@ -479,6 +511,8 @@ func TestWP11OracleDetectsPerturbedCostModel(t *testing.T) {
 		"idle_rate+1bp":       func(p *wp11OracleParams) { p.rateBps++ },
 		"delay+1":             func(p *wp11OracleParams) { p.delay++ },
 		"submit_session_fill": func(p *wp11OracleParams) { p.allowSubmitSessionFill = true },
+		"moc_fills_at_limit":  func(p *wp11OracleParams) { p.skipClosingAuctionLock = true },
+		"cap0_above_volume":   func(p *wp11OracleParams) { p.zeroCapUnbounded = true },
 	} {
 		out := wp11RunOracleCase(t, stream, recs, cal, holdout, base, mutate)
 		if len(out.diffs) == 0 {
