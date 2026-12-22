@@ -55,6 +55,9 @@ func (idx *corpActionIndex) addSynthesizedSplits(evs []opendart.CorpActionEvent)
 }
 
 func reconcileKRXRawBars(req reconcileRequest, byDate map[int]dayCorpActions) ([]pit.MarketBar, error) {
+	if req.market == instrument.MarketKRXETF {
+		return nil, fmt.Errorf("%w: %s KRX raw CSV bars carry no KIS adjusted close, so ETF distributions cannot be derived from them; collect the symbol with --kis", ErrUnmappedKISAdjFactorJump, req.symbol)
+	}
 	src, err := dedupAndSortMarketBars(req.symbol, req.krxRawBars)
 	if err != nil {
 		return nil, err
