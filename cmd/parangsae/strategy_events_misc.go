@@ -179,7 +179,7 @@ func (s *nxtPostDisclosureStrat) OnDecision(ctx *engine.CausalContext) ([]execut
 	}
 	updateDisclosureParents(ctx, s.parentByRcept)
 	cleanupInactiveExitDates(ctx, s.exitBySym, nil)
-	orders := buildScheduledExitOrders(ctx, s.exitBySym, "nxt-exit")
+	orders := buildScheduledExitOrders(ctx, s.exitBySym, "nxt-exit", dueFromSessionStart)
 	remCash := ctx.Cash().Ticks()
 	for _, disc := range ctx.ActiveDisclosures() {
 		ord, reserved, ok := s.tryNXTEntry(ctx, disc, remCash)
