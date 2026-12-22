@@ -116,12 +116,13 @@ func evaluateHoldoutRun(spec holdoutEvalSpec, prop Proposition) (Proposition, *H
 	baseHoldCfg := spec.req.Config
 	baseHoldCfg.HoldoutStart = spec.req.Config.HoldoutStart
 	baseHoldCfg.StopAfterDecision = timeline.DecisionTime{}
+	holdWin := activeWindowStreamForMode(spec.req.HoldoutStream, baseHoldCfg, true)
 	h1 := judgeCausalityWithHoldout(causalityRunSpec{
-		winStream: activeWindowStreamForMode(spec.req.HoldoutStream, baseHoldCfg, true),
+		winStream: holdWin,
 		cfg:       baseHoldCfg,
 		hold:      spec.hold,
 	}, spec.req.StrategyFactory, spec.holdRes)
-	h2 := judgeAccountingAndFills(spec.holdRes)
+	h2 := judgeRealFillsAndFreshMarks(spec.holdRes, lastBarBySymbol(holdWin))
 	h3, em := judgeRealEdgeAndFragilityWithHoldout(edgeRunSpec{
 		stream: spec.req.HoldoutStream,
 		cfg:    baseHoldCfg,
