@@ -7,6 +7,7 @@ import (
 
 type liveRuntimeState struct {
 	strategy       string
+	venue          liveVenue
 	currentKSTDay  string
 	seenRcept      map[string]bool
 	targetExit     map[string]timeline.Date

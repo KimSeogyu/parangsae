@@ -34,12 +34,13 @@ type liveCLIOptions struct {
 	kisBaseURL          string
 	dartBaseURL         string
 	once                bool
+	sim                 liveSimOptions
 }
 
 func parseLiveFlags(args []string) (liveCLIOptions, error) {
 	fs := flag.NewFlagSet("live", flag.ContinueOnError)
 	var opt liveCLIOptions
-	fs.StringVar(&opt.modeStr, "mode", "paper", "execution mode: paper | live")
+	fs.StringVar(&opt.modeStr, "mode", "paper", "execution mode: paper | live | sim (real KIS quotes, orders filled only in the local --sim-account)")
 	fs.BoolVar(&opt.confirmLive, "confirm-live", false, "explicit acknowledgement required for --mode=live")
 	fs.Int64Var(&opt.maxOrderKRW, "max-order-krw", 0, "per-order notional cap in KRW at the reference price known when the order is sent; a market fill can land above it, and reduce-only sells are exempt")
 	fs.Int64Var(&opt.maxDailyLossKRW, "max-daily-loss-krw", 0, "hard daily loss kill-switch in KRW")
@@ -60,17 +61,15 @@ func parseLiveFlags(args []string) (liveCLIOptions, error) {
 	fs.StringVar(&opt.kisBaseURL, "kis-base-url", "", "optional KIS OpenAPI base URL override")
 	fs.StringVar(&opt.dartBaseURL, "dart-base-url", "", "optional OpenDART base URL override")
 	fs.BoolVar(&opt.once, "once", false, "run startup reconciliation and one poll cycle then exit")
+	registerSimFlags(fs, &opt.sim)
 	if err := fs.Parse(args); err != nil {
 		return liveCLIOptions{}, err
 	}
-	fs.Visit(func(fl *flag.Flag) {
-		switch fl.Name {
-		case "detail-ty":
-			opt.detailTySet = true
-		case "universe":
-			opt.universeSet = true
-		}
-	})
+	explicit := make(map[string]bool)
+	fs.Visit(func(fl *flag.Flag) { explicit[fl.Name] = true })
+	opt.detailTySet, opt.universeSet = explicit["detail-ty"], explicit["universe"]
+	opt.sim.accountSet, opt.sim.initialCashSet = explicit["sim-account"], explicit["sim-initial-cash-krw"]
+	applySimPathDefaults(&opt, explicit)
 	return opt, nil
 }
 
@@ -85,14 +84,16 @@ func liveStrategyDetailTypes(stratName string) ([]string, bool) {
 	}
 }
 
-func parseLiveMode(raw string) (execution.Mode, bool) {
+func parseLiveMode(raw string) (execution.Mode, liveVenue, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "paper":
-		return execution.ModePaper, true
+		return execution.ModePaper, liveVenueKIS, true
 	case "live":
-		return execution.ModeLive, true
+		return execution.ModeLive, liveVenueKIS, true
+	case "sim":
+		return execution.ModePaper, liveVenueSim, true
 	default:
-		return 0, false
+		return 0, "", false
 	}
 }
 

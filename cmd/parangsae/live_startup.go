@@ -8,10 +8,10 @@ import (
 	"os"
 	"time"
 
-	"parangsae/internal/broker/kis"
 	"parangsae/internal/execution"
 	"parangsae/internal/ingest/opendart"
 	"parangsae/internal/ledger"
+	"parangsae/internal/secrets"
 	"parangsae/internal/timeline"
 )
 
@@ -25,12 +25,22 @@ type liveSession struct {
 	opt    liveCLIOptions
 	cfg    validatedLiveConfig
 	wal    *execution.WAL
-	broker *kis.Client
+	venue  liveVenueClients
 	dart   *opendart.Client
 	guard  *execution.GuardedExecutor
 	logger *slog.Logger
 	now    func() time.Time
 	today  timeline.Date
+}
+
+func preflightLiveState(opt liveCLIOptions, venue liveVenue, logger *slog.Logger) int {
+	if code := preflightBootstrapCheck(opt, logger); code != 0 {
+		return code
+	}
+	if code := preflightSimAccount(opt, logger); code != 0 {
+		return code
+	}
+	return preflightLedgerVenue(opt, venue, logger)
 }
 
 func preflightBootstrapCheck(opt liveCLIOptions, logger *slog.Logger) int {
@@ -62,21 +72,40 @@ func liveStateBindingError(stratName string, isAdapter bool, st *liveRuntimeStat
 	return nil
 }
 
-func (s *liveSession) initExecutor() bool {
-	brokerClient, dartClient, ok := initLiveClients(s.opt, s.cfg, s.logger)
-	if !ok {
-		return false
+func (s *liveSession) releaseVenue() {
+	if s.venue.release == nil {
+		return
 	}
-	guard, err := execution.NewGuardedExecutor(brokerClient, s.cfg.flags, s.wal)
+	if err := s.venue.release(); err != nil {
+		s.logger.Error("release --sim-account lock failed", "err", err)
+	}
+}
+
+func (s *liveSession) initExecutor() int {
+	if code := bindWALVenue(s.wal, s.cfg.venue, s.logger); code != 0 {
+		return code
+	}
+	store := secrets.Load()
+	var code int
+	if s.venue, code = initVenueClients(s, store); code != 0 {
+		return code
+	}
+	if s.cfg.strategy.adapterFactory == nil {
+		var ok bool
+		if s.dart, ok = initDARTClient(s.opt, store, s.logger); !ok {
+			return 1
+		}
+	}
+	guard, err := execution.NewGuardedExecutor(s.venue.port, s.cfg.flags, s.wal)
 	if err != nil {
 		s.logger.Error("init guarded executor failed", "err", err)
-		return false
+		return 1
 	}
 	guard.SetNotFoundAuthorityBound(liveUnknownNotFoundBound)
 	guard.SetClock(func() timeline.UtcMicros { return timeline.UtcMicros(s.now().UTC().UnixMicro()) })
-	s.broker, s.dart, s.guard = brokerClient, dartClient, guard
+	s.guard = guard
 	s.today = timeline.DateFromKSTMicros(timeline.UtcMicros(s.now().UTC().UnixMicro()))
-	return true
+	return 0
 }
 
 func (s *liveSession) initLedgerState(ctx context.Context) (loadedLiveLedger, int) {
@@ -137,7 +166,7 @@ func (s *liveSession) bootstrapLedgerState(ctx context.Context) (loadedLiveLedge
 	if code := s.resolveBeforeBootstrap(ctx); code != 0 {
 		return loadedLiveLedger{}, code
 	}
-	led, err := bootstrapLedgerFromBroker(ctx, s.broker, s.broker, s.today)
+	led, err := bootstrapLedgerFromBroker(ctx, s.venue.port, s.venue.quotes, s.today)
 	if err != nil {
 		s.logger.Error("bootstrap ledger from broker failed", "err", err)
 		return loadedLiveLedger{}, 1
@@ -147,6 +176,7 @@ func (s *liveSession) bootstrapLedgerState(ctx context.Context) (loadedLiveLedge
 	}
 	st := newLiveRuntimeState()
 	st.strategy = s.cfg.strategy.name
+	st.venue = s.cfg.venue
 	st.currentKSTDay = s.today.Compact()
 	if st.appliedFills, err = walAppliedFills(s.wal, s.guard); err != nil {
 		s.logger.Error("seed applied fills from WAL failed", "err", err)
@@ -185,12 +215,12 @@ func (s *liveSession) bindStrategy(loaded loadedLiveLedger) int {
 func (s *liveSession) newRunner(loaded loadedLiveLedger) *liveRunner {
 	strat := s.cfg.strategy
 	runner := &liveRunner{
-		guard: s.guard, wal: s.wal, dart: s.dart, quotes: s.broker, parser: strat.parser,
+		guard: s.guard, wal: s.wal, dart: s.dart, quotes: s.venue.quotes, holdings: s.venue.holdings, parser: strat.parser,
 		strategyName: strat.name, maxOrderKRW: s.cfg.flags.MaxOrderKRW, detailTypes: strat.detailTypes,
 		cacheDir: s.opt.cacheDir, ledgerStatePath: s.opt.ledgerStatePath, pollTimeout: s.opt.pollTimeout, led: loaded.led, state: loaded.state, logger: s.logger,
 	}
 	if strat.adapterFactory != nil {
-		runner.adapter = &liveAdapterConfig{factory: strat.adapterFactory, universe: strat.universe, bars: s.broker}
+		runner.adapter = &liveAdapterConfig{factory: strat.adapterFactory, universe: strat.universe, bars: s.venue.bars}
 	}
 	return runner
 }
@@ -223,7 +253,7 @@ func (s *liveSession) reconcileStartup(ctx context.Context, runner *liveRunner) 
 		runner.logger.Error("startup reconciliation failed", "err", err)
 		return 1
 	}
-	runner.logger.Info("startup reconciliation passed", "mode", s.cfg.mode.String(), "strategy", runner.strategyName, "cash_ticks", runner.led.Cash.Ticks(), "positions", len(runner.led.Positions))
+	runner.logger.Info("startup reconciliation passed", "mode", s.cfg.modeLabel(), "strategy", runner.strategyName, "cash_ticks", runner.led.Cash.Ticks(), "positions", len(runner.led.Positions))
 	if !runner.guard.IsHalted() {
 		return 0
 	}
