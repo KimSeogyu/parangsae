@@ -53,7 +53,7 @@ func (c *Client) fetchDailyCcldPage(ctx context.Context, cq ccldQuery, trID stri
 		return kisDailyCcldResp{}, nil, err
 	}
 	if res.statusCode != http.StatusOK || isRateLimitBody(res.body) {
-		apiErr := c.apiError("daily_ccld", res)
+		apiErr := c.apiErrorWithToken("daily_ccld", res)
 		if isTransientStatus(res.statusCode, res.body) {
 			return kisDailyCcldResp{}, nil, markTransient(apiErr)
 		}
@@ -64,7 +64,7 @@ func (c *Client) fetchDailyCcldPage(ctx context.Context, cq ccldQuery, trID stri
 		return kisDailyCcldResp{}, nil, fmt.Errorf("%w: daily_ccld response is not valid JSON: %w", execution.ErrPayloadInvalid, err)
 	}
 	if out.RtCd != "0" {
-		return kisDailyCcldResp{}, nil, c.apiError("daily_ccld", res)
+		return kisDailyCcldResp{}, nil, c.apiErrorWithToken("daily_ccld", res)
 	}
 	return out, res.header, nil
 }

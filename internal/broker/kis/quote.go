@@ -13,9 +13,9 @@ import (
 	"parangsae/internal/instrument"
 )
 
-func (c *Client) fetchInquirePrice(ctx context.Context, symbol, op string) ([]byte, error) {
+func (c *Client) fetchInquirePrice(ctx context.Context, symbol, op string) (httpResult, error) {
 	if err := validateKRXSymbol(symbol); err != nil {
-		return nil, err
+		return httpResult{}, err
 	}
 	q := url.Values{}
 	q.Set("FID_COND_MRKT_DIV_CODE", "J")
@@ -23,12 +23,12 @@ func (c *Client) fetchInquirePrice(ctx context.Context, symbol, op string) ([]by
 	u := strings.TrimRight(c.cfg.BaseURL, "/") + "/uapi/domestic-stock/v1/quotations/inquire-price?" + q.Encode()
 	res, err := c.getReadOnly(ctx, u, "FHKST01010100", "")
 	if err != nil {
-		return nil, err
+		return httpResult{}, err
 	}
 	if res.statusCode != http.StatusOK {
-		return nil, c.apiError(op, res)
+		return httpResult{}, c.apiErrorWithToken(op, res)
 	}
-	return res.body, nil
+	return res, nil
 }
 
 func classifySymbolMarket(symbol, rawMarket string, isDelisted bool) (instrument.Market, error) {
@@ -54,7 +54,7 @@ func (c *Client) FetchSymbolMeta(ctx context.Context, symbol string) (SymbolMeta
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	body, err := c.fetchInquirePrice(ctx, symbol, "symbol_meta")
+	res, err := c.fetchInquirePrice(ctx, symbol, "symbol_meta")
 	if err != nil {
 		return SymbolMeta{}, err
 	}
@@ -66,11 +66,11 @@ func (c *Client) FetchSymbolMeta(ctx context.Context, symbol string) (SymbolMeta
 			IscdStatClsCode string `json:"iscd_stat_cls_code"`
 		} `json:"output"`
 	}
-	if err := json.Unmarshal(body, &out); err != nil {
+	if err := json.Unmarshal(res.body, &out); err != nil {
 		return SymbolMeta{}, err
 	}
 	if out.RtCd != "0" {
-		return SymbolMeta{}, fmt.Errorf("%w: %s", ErrAPIRejected, c.scrub(out.Msg1))
+		return SymbolMeta{}, fmt.Errorf("%w: %s", ErrAPIRejected, c.scrubWithToken(out.Msg1, res.token))
 	}
 	statusStr := strings.TrimSpace(out.Output.IscdStatClsCode)
 	isDelisted := statusStr == "58"
@@ -90,7 +90,7 @@ func (c *Client) FetchCurrentPrice(ctx context.Context, symbol string) (fixed.Pr
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	body, err := c.fetchInquirePrice(ctx, symbol, "price")
+	res, err := c.fetchInquirePrice(ctx, symbol, "price")
 	if err != nil {
 		return fixed.Price{}, err
 	}
@@ -101,11 +101,11 @@ func (c *Client) FetchCurrentPrice(ctx context.Context, symbol string) (fixed.Pr
 			StckPrpr string `json:"stck_prpr"`
 		} `json:"output"`
 	}
-	if err := json.Unmarshal(body, &out); err != nil {
+	if err := json.Unmarshal(res.body, &out); err != nil {
 		return fixed.Price{}, err
 	}
 	if out.RtCd != "0" {
-		return fixed.Price{}, fmt.Errorf("%w: %s", ErrAPIRejected, c.scrub(out.Msg1))
+		return fixed.Price{}, fmt.Errorf("%w: %s", ErrAPIRejected, c.scrubWithToken(out.Msg1, res.token))
 	}
 	v, err := strconv.ParseInt(strings.TrimSpace(out.Output.StckPrpr), 10, 64)
 	if err != nil {
