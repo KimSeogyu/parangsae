@@ -233,6 +233,10 @@ func wp11OracleSellTaxBps(market string, settle wp11OracleDate) (int64, error) {
 		return 0, fmt.Errorf("oracle has no sell tax for market %q", market)
 	}
 	switch {
+	case settle.key() < 20190603:
+		return 30, nil
+	case settle.y <= 2020:
+		return 25, nil
 	case settle.y <= 2022:
 		return 23, nil
 	case settle.y == 2023:

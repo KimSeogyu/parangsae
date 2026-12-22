@@ -36,6 +36,8 @@ Eight rule-based ETF strategies, preregistered as one batch before any run on re
 - [`etf_sector_lowvol`](prereg/2026-12-22-etf-sector-lowvol.md): three lowest-volatility KRX sectors.
 - [`etf_sector_reversal_1m`](prereg/2026-12-22-etf-sector-reversal-1m.md): three worst KRX sectors of the last month.
 
+All nine were judged once on 2026-12-22; see the [campaign report](reports/2026-12-22-strategy-campaign.md). Two pass P1-P3 (`etf_equal_weight`, `etf_trend_10m`) and none passes statistically.
+
 One event strategy is preregistered after the batch as trial 12:
 
 - [`tender`](prereg/2026-12-22-tender-2015-2024.md): the unchanged tender-offer rule on 107 symbols and 316 filings of 2015-2024.
