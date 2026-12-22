@@ -19,7 +19,7 @@ Single binary built from `cmd/parangsae` ([./cmd/parangsae/README.md](./cmd/para
 
 - `parangsae collect`: Collect OpenDART disclosure lists and document ZIPs (linking `Supersedes` amendment chains), OpenDART corporate actions, KIS paginated dual `Raw+Adj` OHLCV, archival KRX raw CSVs (`--krx-raw-dir`), and Naver `fchart` bars into a survivorship-free canonical `.jsonl` bitemporal fact stream with Holdout date and survivorship gates, plus `--check-creds` safe diagnostics.
 - `parangsae court`: Run the 4-proposition adversarial court on a preregistered strategy (`tender` / `rights`) over canonical `.jsonl` dev and single-shot sealed holdout fact streams and emit a verdict receipt.
-- `parangsae live`: Flag-gated KIS startup broker reconciliation against persisted integer-tick ledger state (`--ledger-state`, one-time `--bootstrap-from-broker`), verified `PROVEN_VALID` court receipt enforcement (`--proven-receipt`), and intraday OpenDART disclosure parsing and `GuardedExecutor` order dispatch (`--mode=paper|live`).
+- `parangsae live`: Flag-gated KIS startup broker reconciliation against persisted integer-tick ledger state (`--ledger-state`, one-time `--bootstrap-from-broker`), verified `PROVEN_VALID` court receipt enforcement (`--proven-receipt`), KRX-session-gated `GuardedExecutor` order dispatch (`--mode=paper|live`) for the OpenDART disclosure strategies (`tender`, `rights`) and, through the universal live adapter, the bar strategies `etf_cta`, `etf_risk_parity` and `residual_mom` (`--universe`); the on-hold strategies are refused.
 - `parangsae forward`: Daily runner for the three frozen 2026-12-19 US forward-paper sleeves (`f1`, `inst_rp_cta`, `lft_qv_qm`).
 
 ## Global Invariants
