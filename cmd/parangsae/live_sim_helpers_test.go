@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,6 +28,7 @@ type simQuoteServer struct {
 	now        time.Time
 	dual       map[string][]kis.DualDailyBar
 	lateFactor map[string]time.Time
+	onChart    func(query url.Values)
 	requests   []string
 }
 
@@ -94,6 +96,9 @@ func (q *simQuoteServer) serveSpot(w http.ResponseWriter, symbol string) {
 
 func (q *simQuoteServer) serveChart(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
+	if q.onChart != nil {
+		q.onChart(query)
+	}
 	rows := q.visible(query.Get("FID_INPUT_ISCD"))
 	slices.Reverse(rows)
 	out := make([]map[string]string, 0, 100)
