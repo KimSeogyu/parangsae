@@ -42,9 +42,10 @@ func (s *offerSummary) absorbRow(line string) {
 	}
 }
 
-func (s offerSummary) overrideStatedFields(doc *OfferDoc) {
+func (s offerSummary) overrideStatedFields(doc *OfferDoc, body string) {
 	if isCash, isShareSwap := s.settlementMedium(); isCash || isShareSwap {
-		doc.IsCash, doc.IsShareSwap = isCash, isShareSwap
+		doc.IsCash = isCash
+		doc.IsShareSwap = isShareSwap || (doc.IsShareSwap && hasSettlementSwapAt(body, rePayCellAnchor, 160))
 	}
 	if target, ok := s.targetForClass(doc.IsPreferred); ok && !target.qty.IsZero() {
 		doc.TargetShares = target.qty

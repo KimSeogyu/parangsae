@@ -123,6 +123,14 @@ func TestTreasuryShareDeliveryIsShareSwap(t *testing.T) {
 	}
 }
 
+func TestCashSummaryNeverClearsShareDeliveryInPaymentCell(t *testing.T) {
+	const summary = "<요약정보>\n공개매수조건 | " + unconditionalSentence + "\nⅣ. 공개매수의 조건\n"
+	delivered := mustParseOffer(t, "공개매수신고서", summary+"지급방법 : 공개매수자가 보유한 자기주식(기명식 보통주 1,234,567주)을 응모주주에게 교부합니다.\n")
+	if !delivered.IsShareSwap {
+		t.Errorf("payment cell delivers treasury shares, got cash=%v swap=%v", delivered.IsCash, delivered.IsShareSwap)
+	}
+}
+
 func TestNegatedCashMethodIsNotCash(t *testing.T) {
 	isCash, isSwap := detectSettlementMedium("공개매수조건 | 기명식 보통주식의 주주에게 현금을 지급하는 '현금매수 방식'이 아닌, 응모주주에게 기명식 보통주식을 발행하여 교부하는 '현물출자 신주발행의 방식'임.")
 	if isCash || !isSwap {

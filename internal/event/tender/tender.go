@@ -182,7 +182,7 @@ func parseOfferFields(meta tenderDocMeta, body string) OfferDoc {
 	doc.StartDate, doc.EndDate = extractTenderPeriod(body)
 	doc.SettleDate = extractSettleDate(body)
 	doc.Condition = classifyCondition(body)
-	readOfferSummary(body).overrideStatedFields(&doc)
+	readOfferSummary(body).overrideStatedFields(&doc, body)
 	return doc
 }
 
