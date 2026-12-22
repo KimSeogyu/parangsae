@@ -137,5 +137,9 @@ func (cs *collectState) corpQueryEndDate(sym string) timeline.Date {
 	if !cs.opt.allowHoldout && corpQueryEnd.After(cs.holdoutCutoff) {
 		corpQueryEnd = cs.holdoutCutoff
 	}
+	delisted := cs.fileMarketMap[sym].DelistDate
+	if !delisted.IsZero() && delisted.Before(corpQueryEnd) && !delisted.Before(cs.bgnDate) {
+		corpQueryEnd = delisted
+	}
 	return corpQueryEnd
 }
