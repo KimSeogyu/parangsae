@@ -1,7 +1,6 @@
 package main
 
 import (
-	"math/big"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,11 +20,11 @@ import (
 )
 
 func TestWave3IntegerMathHelpers(t *testing.T) {
-	if got := isqrtBig(big.NewInt(0)); got != 0 {
-		t.Fatalf("isqrtBig(0) = %d", got)
+	if got := isqrtUint64(0); got != 0 {
+		t.Fatalf("isqrtUint64(0) = %d", got)
 	}
-	if got := isqrtBig(big.NewInt(144)); got != 12 {
-		t.Fatalf("isqrtBig(144) = %d", got)
+	if got := isqrtUint64(144); got != 12 {
+		t.Fatalf("isqrtUint64(144) = %d", got)
 	}
 	p1, _ := fixed.PriceFromInt(10_000)
 	p2, _ := fixed.PriceFromInt(10_500)
