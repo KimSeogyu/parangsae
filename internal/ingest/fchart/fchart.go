@@ -84,11 +84,6 @@ type DailyFetchRequest struct {
 	MaxDate timeline.Date
 }
 
-func (c *Client) FetchDailyAdjusted(ctx context.Context, in DailyFetchRequest) ([]pit.MarketBar, error) {
-	bars, _, err := c.FetchDailyAdjustedReport(ctx, in)
-	return bars, err
-}
-
 func (c *Client) FetchDailyAdjustedReport(ctx context.Context, in DailyFetchRequest) ([]pit.MarketBar, []NormalizedRow, error) {
 	symbol := in.Symbol
 	count := in.Count
@@ -225,11 +220,6 @@ func recordUniqueBar(seen map[int]pit.MarketBar, bar pit.MarketBar) (bool, error
 	}
 	seen[bar.Date.Int()] = bar
 	return true, nil
-}
-
-func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate timeline.Date) ([]pit.MarketBar, error) {
-	bars, _, err := ParseFChartXMLReport(xmlBody, symbol, market, maxDate)
-	return bars, err
 }
 
 func ParseFChartXMLReport(xmlBody, symbol string, market instrument.Market, maxDate timeline.Date) ([]pit.MarketBar, []NormalizedRow, error) {

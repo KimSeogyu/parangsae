@@ -241,7 +241,7 @@ func TestRTExploit07_FinancialsEmptyCurrencyFsDivStackedSignDupCapexAndDetermini
 
 func TestRTExploit08_FChartCommentedItemAndZeroVolOHLCBounds(t *testing.T) {
 	commented := `<chartdata symbol="005930"><!-- <item data="20240102|10000|10500|9500|10200|1000" /> --><item data="20240103|10200|10600|10100|10500|2000" /></chartdata>`
-	bars, err := fchart.ParseFChartXML(commented, "005930", instrument.MarketKRXKOSPI, timeline.Date{})
+	bars, _, err := fchart.ParseFChartXMLReport(commented, "005930", instrument.MarketKRXKOSPI, timeline.Date{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestRTExploit08_FChartCommentedItemAndZeroVolOHLCBounds(t *testing.T) {
 	}
 
 	invertedZeroVol := `<chartdata symbol="005930"><item data="20240102|1000|500|99999|1000|0" /></chartdata>`
-	if _, err := fchart.ParseFChartXML(invertedZeroVol, "005930", instrument.MarketKRXKOSPI, timeline.Date{}); !errors.Is(err, fchart.ErrMalformedItem) {
+	if _, _, err := fchart.ParseFChartXMLReport(invertedZeroVol, "005930", instrument.MarketKRXKOSPI, timeline.Date{}); !errors.Is(err, fchart.ErrMalformedItem) {
 		t.Fatalf("expected ErrMalformedItem on inverted zero-vol OHLC, got %v", err)
 	}
 }
