@@ -59,8 +59,13 @@ func (cs *collectState) resolveSymbolMarkets(ctx context.Context) error {
 	if !needSymbolWork || len(cs.targetSyms) == 0 {
 		return nil
 	}
+	var rejected []error
 	for _, sym := range cs.targetSyms {
 		mkt, err := cs.lookupSymbolMarket(ctx, sym)
+		if errors.Is(err, ErrSymbolMarketNotEstablished) {
+			rejected = append(rejected, err)
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -70,6 +75,9 @@ func (cs *collectState) resolveSymbolMarkets(ctx context.Context) error {
 			return collectExitError{code: 1, err: err}
 		}
 		cs.resolvedMarket[sym] = mkt
+	}
+	if len(rejected) > 0 {
+		return collectExitError{code: 1, err: errors.Join(rejected...)}
 	}
 	return nil
 }

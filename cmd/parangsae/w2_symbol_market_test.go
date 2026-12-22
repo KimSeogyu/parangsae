@@ -144,3 +144,16 @@ func TestW2PreUnificationTickGridExposesAWrongMarket(t *testing.T) {
 		})
 	}
 }
+
+func TestW2EverySymbolWithoutAMarketIsReportedAtOnce(t *testing.T) {
+	run := newW2MarketRun(t)
+	run.listFiling("E")
+	run.market.filings = append(run.market.filings, opendart.ListItem{
+		CorpCls: "E", CorpName: "상폐대상둘", CorpCode: "00999998", StockCode: "048260",
+		ReportNm: "공개매수신고서", RceptNo: "20241217000002", RceptDt: "20241217",
+	})
+	err := run.collect(t)
+	if !errors.Is(err, ErrSymbolMarketNotEstablished) || !strings.Contains(err.Error(), "086520") || !strings.Contains(err.Error(), "048260") {
+		t.Fatalf("expected both delisted symbols in one error, got %v", err)
+	}
+}

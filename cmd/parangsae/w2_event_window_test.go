@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -191,5 +192,24 @@ func TestW2EventWindowNeedsAFilingForAnExplicitSymbol(t *testing.T) {
 	err := run.collect(t, "--event-window=3:5", "--symbols=005930:KRX_KOSPI,000660:KRX_KOSPI")
 	if !errors.Is(err, ErrNoFilingForEventWindow) || !strings.Contains(err.Error(), "000660") || strings.Contains(err.Error(), "005930") {
 		t.Fatalf("expected an explicit symbol without a filing to be named, got %v", err)
+	}
+}
+
+func TestW2EventWindowNeverReachesPastTheWindowEnd(t *testing.T) {
+	run := newW2SelectionRun(t, w2Filing("005930", "공개매수신고서", "20241220000001"))
+	run.market.kisRows["005930"] = wp5FlatRows(timeline.MakeDate(2024, time.December, 2), timeline.MakeDate(2025, time.January, 9), 10_000)
+	if err := run.collect(t, "--event-window=3:60"); err != nil {
+		t.Fatal(err)
+	}
+	cached, err := readBarCache(run.outDir, kisEventCacheSource, "005930", kisDualBarDate)
+	if err != nil || cached == nil {
+		t.Fatalf("expected an event-window cache, got %+v err=%v", cached, err)
+	}
+	lastSession := timeline.MakeDate(2024, time.December, 30)
+	if last := cached.bars[len(cached.bars)-1].Bar.Date; last != lastSession {
+		t.Fatalf("AFTER=60 must stop at the last session of --to, got a bar on %s", last.ISO())
+	}
+	if want := []sessionSpan{{From: timeline.MakeDate(2024, time.December, 17), To: lastSession}}; !slices.Equal(cached.record.Spans, want) {
+		t.Fatalf("expected the record to hold the clipped span %v, got %v", want, cached.record.Spans)
 	}
 }
