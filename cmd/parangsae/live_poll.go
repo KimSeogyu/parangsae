@@ -158,7 +158,7 @@ func (r *liveRunner) quarantineActiveFiling(pc *pollCycle, parsed event.ParsedDi
 		return false
 	}
 	r.logger.Warn("opendart disclosure quarantined with unread core fields; it is not traded, as in court", "rcept_no", quarantined.RceptNo, "stock_code", parsed.StockCode, "report_nm", parsed.ReportName, "unread_fields", quarantined.UnreadFields)
-	r.state.settleFiling(quarantined.RceptNo, liveFilingDone)
+	r.state.settleFiling(quarantined.RceptNo)
 	pc.stateDirty = true
 	return true
 }
@@ -166,9 +166,7 @@ func (r *liveRunner) quarantineActiveFiling(pc *pollCycle, parsed event.ParsedDi
 func (r *liveRunner) parseActiveFiling(pc *pollCycle, item opendart.ListItem) (parsedFiling, bool) {
 	plainText, err := r.filingText(pc.ctx, item.RceptNo, pc.texts)
 	if errors.Is(err, opendart.ErrDocumentNotFound) {
-		r.logger.Info("skipping opendart filing without xml document", "rcept_no", item.RceptNo, "report_nm", item.ReportNm)
-		r.state.seenRcept[item.RceptNo] = true
-		r.state.settleFiling(item.RceptNo, liveFilingNoDocument)
+		r.awaitDocument(item, int64(pc.nowUs))
 		pc.stateDirty = true
 		return parsedFiling{}, false
 	}
@@ -181,7 +179,7 @@ func (r *liveRunner) parseActiveFiling(pc *pollCycle, item opendart.ListItem) (p
 	if err != nil {
 		r.logger.Error("parse opendart disclosure failed", "rcept_no", item.RceptNo, "err", err)
 		r.state.seenRcept[item.RceptNo] = true
-		r.state.settleFiling(item.RceptNo, liveFilingDone)
+		r.state.settleFiling(item.RceptNo)
 		pc.stateDirty, pc.pollFailed = true, true
 		return parsedFiling{}, false
 	}
@@ -194,7 +192,7 @@ func (r *liveRunner) parseActiveFiling(pc *pollCycle, item opendart.ListItem) (p
 	}
 	if mkt != instrument.MarketKRXKOSPI && mkt != instrument.MarketKRXKOSDAQ {
 		r.logger.Error("unsupported symbol market", "symbol", item.StockCode, "market", mkt)
-		r.state.settleFiling(item.RceptNo, liveFilingDone)
+		r.state.settleFiling(item.RceptNo)
 		pc.stateDirty, pc.pollFailed = true, true
 		return parsedFiling{}, false
 	}
@@ -206,9 +204,9 @@ func (r *liveRunner) planEntryCandidate(pc *pollCycle, pf parsedFiling) (evaluat
 	rceptNo := pf.item.RceptNo
 	plan := r.entryPlan(pf.parsed, pf.filing, pc.todayDate)
 	if plan.verdict == liveEntrySettled || r.state.isConsumed(rceptNo) {
-		if r.state.settleFiling(rceptNo, liveFilingDone) {
-			pc.stateDirty = true
-		}
+		r.state.seenRcept[rceptNo] = true
+		r.state.settleFiling(rceptNo)
+		pc.stateDirty = true
 		return evaluatedDisclosure{}, false
 	}
 	if plan.verdict != liveEntryEligible || !pc.windows.marketOrders {

@@ -10,10 +10,11 @@ import (
 )
 
 type liveFilingSnapshot struct {
-	Item   opendart.ListItem `json:"item"`
-	SeenUs int64             `json:"seen_us"`
-	Parent string            `json:"parent,omitempty"`
-	Status liveFilingStatus  `json:"status"`
+	Item      opendart.ListItem `json:"item"`
+	SeenUs    int64             `json:"seen_us"`
+	CheckedUs int64             `json:"checked_us,omitempty"`
+	Parent    string            `json:"parent,omitempty"`
+	Status    liveFilingStatus  `json:"status"`
 }
 
 type liveAppliedFillSnapshot struct {
@@ -35,7 +36,7 @@ func encodeFilings(src map[string]liveFiling) map[string]liveFilingSnapshot {
 	}
 	out := make(map[string]liveFilingSnapshot, len(src))
 	for rc, f := range src {
-		out[rc] = liveFilingSnapshot{Item: f.item, SeenUs: f.seenUs, Parent: f.parent, Status: f.status}
+		out[rc] = liveFilingSnapshot{Item: f.item, SeenUs: f.seenUs, CheckedUs: f.checkedUs, Parent: f.parent, Status: f.status}
 	}
 	return out
 }
@@ -72,8 +73,20 @@ func validateFilingSnapshot(rc string, fs liveFilingSnapshot) error {
 	if fs.Parent != "" && (opendart.ValidateRceptNo(fs.Parent) != nil || fs.Parent >= rc) {
 		return fmt.Errorf("decode ledger snapshot: filing %s has invalid parent %q", rc, fs.Parent)
 	}
+	return validateFilingStatus(rc, fs)
+}
+
+func validateFilingStatus(rc string, fs liveFilingSnapshot) error {
 	switch fs.Status {
+	case liveFilingAwaitingDocument:
+		if fs.CheckedUs < fs.SeenUs {
+			return fmt.Errorf("decode ledger snapshot: filing %s awaits its document but was checked at %d, before it was seen at %d", rc, fs.CheckedUs, fs.SeenUs)
+		}
+		return nil
 	case liveFilingActive, liveFilingDone, liveFilingNoDocument:
+		if fs.CheckedUs != 0 {
+			return fmt.Errorf("decode ledger snapshot: filing %s with status %q has a document check time", rc, fs.Status)
+		}
 		return nil
 	default:
 		return fmt.Errorf("decode ledger snapshot: filing %s has invalid status %q", rc, fs.Status)
@@ -86,7 +99,7 @@ func decodeFilings(src map[string]liveFilingSnapshot) (map[string]liveFiling, er
 		if err := validateFilingSnapshot(rc, fs); err != nil {
 			return nil, err
 		}
-		out[rc] = liveFiling{item: fs.Item, seenUs: fs.SeenUs, parent: fs.Parent, status: fs.Status}
+		out[rc] = liveFiling{item: fs.Item, seenUs: fs.SeenUs, checkedUs: fs.CheckedUs, parent: fs.Parent, status: fs.Status}
 	}
 	return out, nil
 }

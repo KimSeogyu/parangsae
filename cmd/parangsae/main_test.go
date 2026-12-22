@@ -2666,6 +2666,7 @@ II. 공개매수 조건
 
 	var docMu sync.Mutex
 	var docRequests []string
+	doc014Ready := false
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -2726,6 +2727,14 @@ II. 공개매수 조건
 				return
 			}
 			if rc == rcept014 {
+				docMu.Lock()
+				ready := doc014Ready
+				docMu.Unlock()
+				if ready {
+					w.Header().Set("Content-Type", "application/zip")
+					_, _ = w.Write(makeMockZipXML(t, realFSSCashXML))
+					return
+				}
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><result><status>014</status><message>파일이 존재하지 않습니다.</message></result>`))
 				return
@@ -2882,14 +2891,26 @@ II. 공개매수 조건
 	if err := runner.pollOnce(context.Background(), pollNow); err != nil {
 		t.Fatalf("liveRunner.pollOnce failed when status 014 / [첨부정정] present: %v", err)
 	}
-	if !strings.Contains(liveLog.String(), "skipping opendart filing without xml document") || !strings.Contains(liveLog.String(), rcept014) {
-		t.Fatalf("expected live log to record skipping status 014 rcept %s, got: %s", rcept014, liveLog.String())
+	if !strings.Contains(liveLog.String(), "deferring opendart filing without xml document yet") || !strings.Contains(liveLog.String(), rcept014) {
+		t.Fatalf("expected live log to record deferring status 014 rcept %s, got: %s", rcept014, liveLog.String())
 	}
-	if !st.seenRcept[rcept014] || !st.seenRcept[rceptAttach] {
-		t.Fatalf("expected status 014 and [첨부정정] rcepts marked seen, got %+v", st.seenRcept)
+	if st.seenRcept[rcept014] {
+		t.Fatalf("status 014 rcept %s must NOT be permanently marked seen before XML appears: %+v", rcept014, st.seenRcept)
+	}
+	if !st.seenRcept[rceptAttach] {
+		t.Fatalf("expected [첨부정정] rcept %s marked seen, got %+v", rceptAttach, st.seenRcept)
 	}
 	if len(port.orders) != 1 || port.orders[0].Symbol != "005390" || port.orders[0].Side != ledger.SideBuy {
 		t.Fatalf("expected liveRunner to dispatch buy order for 005390 real FSS cash tender, got %+v", port.orders)
+	}
+	docMu.Lock()
+	doc014Ready = true
+	docMu.Unlock()
+	if err := runner.pollOnce(context.Background(), pollNow.Add(time.Minute)); err != nil {
+		t.Fatalf("liveRunner retry pollOnce after XML publication failed: %v", err)
+	}
+	if !st.seenRcept[rcept014] {
+		t.Fatalf("expected status 014 rcept %s marked seen after delayed XML became downloadable, got %+v", rcept014, st.seenRcept)
 	}
 }
 

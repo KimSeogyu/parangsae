@@ -21,7 +21,7 @@ func (r *liveRunner) cancelOpenBuysOnWithdrawal(pc *pollCycle, sym string) {
 
 func (r *liveRunner) settleWithdrawal(pc *pollCycle, rceptNo string) {
 	r.state.seenRcept[rceptNo] = true
-	r.state.settleFiling(rceptNo, liveFilingDone)
+	r.state.settleFiling(rceptNo)
 	pc.stateDirty = true
 }
 
@@ -35,7 +35,7 @@ func (r *liveRunner) handleTenderCancellation(pc *pollCycle, pf parsedFiling, sy
 		r.state.cancelledRcept[sym] = rceptNo
 		pc.stateDirty = true
 	}
-	if !r.state.withdrawalMatchesEntry(sym, pf.filing) {
+	if !r.state.withdrawalMatchesEntry(sym, pf.filing, pf.parsed.Supersedes) {
 		r.state.consumeWithdrawnRival(sym, pf.filing.parent)
 		r.settleWithdrawal(pc, rceptNo)
 		return

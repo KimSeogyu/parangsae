@@ -148,6 +148,19 @@ func makeChainGroupKey(item ListItem, fam event.Family) chainGroupKey {
 	return key
 }
 
+func titleChainGroup(item ListItem) chainGroupKey {
+	fam, _ := classifyDisclosureFamilyAndRole(item.ReportNm, "")
+	return makeChainGroupKey(item, fam)
+}
+
+func MaySucceed(later, earlier ListItem) bool {
+	l, e := titleChainGroup(later), titleChainGroup(earlier)
+	if l.filer == "" || e.filer == "" {
+		l.filer = e.filer
+	}
+	return later.RceptNo > earlier.RceptNo && l == e
+}
+
 type chainOwner struct {
 	key         chainGroupKey
 	joint       bool
