@@ -14,88 +14,6 @@ const (
 	tagRowBreak      byte = '\v'
 )
 
-func isCellTagName(name string) bool {
-	return strings.EqualFold(name, "TD") ||
-		strings.EqualFold(name, "TH") ||
-		strings.EqualFold(name, "TE") ||
-		strings.EqualFold(name, "TU")
-}
-
-func isBlockCloseTagName(name string) bool {
-	return strings.EqualFold(name, "P") ||
-		strings.EqualFold(name, "DIV") ||
-		strings.EqualFold(name, "TITLE") ||
-		strings.EqualFold(name, "SECTION")
-}
-
-func isAlphaNumByte(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-}
-
-func parseXMLTagToken(inner string) (string, bool, bool) {
-	s := strings.TrimLeft(inner, " \t\r\n")
-	if s == "" || s[0] == '?' || s[0] == '!' {
-		return "", false, false
-	}
-	closing := false
-	if s[0] == '/' {
-		closing = true
-		s = strings.TrimLeft(s[1:], " \t\r\n")
-	}
-	end := 0
-	for end < len(s) && isAlphaNumByte(s[end]) {
-		end++
-	}
-	name := s[:end]
-	if name == "" {
-		return "", false, false
-	}
-	selfClosing := !closing && strings.HasSuffix(strings.TrimRight(s, " \t\r\n"), "/")
-	return name, closing, selfClosing
-}
-
-func classifyTableOrCellTag(name string, closing, selfClosing bool) byte {
-	if strings.EqualFold(name, "TABLE") {
-		if closing {
-			return tagTableClose
-		}
-		if selfClosing {
-			return tagRowBreak
-		}
-		return tagTableOpen
-	}
-	if strings.EqualFold(name, "TR") {
-		return tagRowBreak
-	}
-	if !isCellTagName(name) {
-		return 0
-	}
-	if closing {
-		return tagCellClose
-	}
-	if selfClosing {
-		return tagCellSelfClose
-	}
-	return tagCellOpen
-}
-
-func classifyXMLTag(inner string) byte {
-	name, closing, selfClosing := parseXMLTagToken(inner)
-	if name == "" {
-		return 0
-	}
-	if !closing && strings.EqualFold(name, "BR") {
-		return '\n'
-	}
-	if tok := classifyTableOrCellTag(name, closing, selfClosing); tok != 0 {
-		return tok
-	}
-	if closing && isBlockCloseTagName(name) {
-		return '\n'
-	}
-	return 0
-}
-
 type xmlTextNormalizer struct {
 	out            strings.Builder
 	hasContent     bool
@@ -255,8 +173,31 @@ func (n *xmlTextNormalizer) consumeAngleBracket(txt string, i int) int {
 		n.writeVisible('<')
 		return i + 1
 	}
-	n.applyTagToken(classifyXMLTag(txt[i+1 : tagEnd]))
+	inner := txt[i+1 : tagEnd]
+	n.applyTagToken(classifyXMLTag(inner))
+	if isTableStructureTag(inner) {
+		return skipTableLayoutWhitespace(txt, tagEnd+1)
+	}
 	return tagEnd + 1
+}
+
+func xmlWhitespaceRunEnd(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n' || s[i] == '\f') {
+		i++
+	}
+	return i
+}
+
+func skipTableLayoutWhitespace(txt string, i int) int {
+	wsEnd := xmlWhitespaceRunEnd(txt, i)
+	if wsEnd >= len(txt) || txt[wsEnd] != '<' {
+		return i
+	}
+	tagEnd := findXMLTagEnd(txt, wsEnd)
+	if tagEnd < 0 || !isTableStructureTag(txt[wsEnd+1:tagEnd]) {
+		return i
+	}
+	return wsEnd
 }
 
 type xmlEntity struct {
