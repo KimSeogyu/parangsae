@@ -84,6 +84,12 @@ func (g *GuardedExecutor) SetClock(fn func() timeline.UtcMicros) {
 	g.clockFn = fn
 }
 
+func (g *GuardedExecutor) SetNotFoundAuthorityBound(d time.Duration) {
+	g.stateMu.Lock()
+	defer g.stateMu.Unlock()
+	g.notFoundBoundMicros = max(d, 0).Microseconds()
+}
+
 func (g *GuardedExecutor) latchHaltLocked(reason string) error {
 	g.halted = true
 	g.reconciled = false

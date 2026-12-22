@@ -10,6 +10,7 @@ import (
 var testIsolatedHome string
 
 func TestMain(m *testing.M) {
+	liveSessionWindowsAt = wp8bLegacyTestsAssumeOpenMarket
 	dir, err := os.MkdirTemp("", "parangsae-cmd-test-home-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

@@ -6,6 +6,7 @@ import (
 )
 
 type liveRuntimeState struct {
+	strategy       string
 	currentKSTDay  string
 	seenRcept      map[string]bool
 	targetExit     map[string]timeline.Date
@@ -17,6 +18,10 @@ type liveRuntimeState struct {
 	activeOffers   map[string]map[string]bool
 	filledRcepts   map[string]bool
 	exitEpoch      map[string]int
+	appliedFills   map[string]liveAppliedFill
+	listWatermark  timeline.Date
+	filings        map[string]liveFiling
+	adapter        *liveAdapterState
 	lastOrderUs    int64
 }
 
@@ -32,12 +37,51 @@ func newLiveRuntimeState() *liveRuntimeState {
 		activeOffers:   make(map[string]map[string]bool),
 		filledRcepts:   make(map[string]bool),
 		exitEpoch:      make(map[string]int),
+		appliedFills:   make(map[string]liveAppliedFill),
+		filings:        make(map[string]liveFiling),
 	}
 }
 
-func (st *liveRuntimeState) recordActiveOffer(sym, rceptNo string) {
+func (st *liveRuntimeState) lineageRoot(rceptNo string) string {
+	cur := rceptNo
+	for hops := 0; hops <= len(st.filings); hops++ {
+		f, ok := st.filings[cur]
+		if !ok || f.parent == "" {
+			return cur
+		}
+		cur = f.parent
+	}
+	return cur
+}
+
+func (st *liveRuntimeState) markFilled(rceptNo string) bool {
+	changed := false
+	for _, rc := range []string{rceptNo, st.lineageRoot(rceptNo)} {
+		if rc != "" && !st.filledRcepts[rc] {
+			st.filledRcepts[rc] = true
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (st *liveRuntimeState) isConsumed(rceptNo string) bool {
+	return st.filledRcepts[rceptNo] || st.filledRcepts[st.lineageRoot(rceptNo)]
+}
+
+func (st *liveRuntimeState) settleFiling(rceptNo string, status liveFilingStatus) bool {
+	f, ok := st.filings[rceptNo]
+	if !ok || f.status != liveFilingActive {
+		return false
+	}
+	f.status = status
+	st.filings[rceptNo] = f
+	return true
+}
+
+func (st *liveRuntimeState) recordActiveOffer(sym, rceptNo string) bool {
 	if st == nil || sym == "" || rceptNo == "" {
-		return
+		return false
 	}
 	if st.activeOffers == nil {
 		st.activeOffers = make(map[string]map[string]bool)
@@ -45,7 +89,11 @@ func (st *liveRuntimeState) recordActiveOffer(sym, rceptNo string) {
 	if st.activeOffers[sym] == nil {
 		st.activeOffers[sym] = make(map[string]bool)
 	}
+	if st.activeOffers[sym][rceptNo] {
+		return false
+	}
 	st.activeOffers[sym][rceptNo] = true
+	return true
 }
 
 func (st *liveRuntimeState) isPostCancelRivalOffer(sym, rceptNo string) bool {
@@ -71,13 +119,19 @@ func (st *liveRuntimeState) markAllSymbolOffersFilled(sym string) bool {
 		return false
 	}
 	changed := false
-	if rc := st.pendingRcept[sym]; rc != "" && !st.filledRcepts[rc] {
-		st.filledRcepts[rc] = true
-		changed = true
+	entryRoot := ""
+	if rc := st.pendingRcept[sym]; rc != "" {
+		entryRoot = st.lineageRoot(rc)
+		changed = st.markFilled(rc)
 	}
 	for rc, ok := range st.activeOffers[sym] {
-		if ok && rc != "" && !st.filledRcepts[rc] && !st.isPostCancelRivalOffer(sym, rc) {
-			st.filledRcepts[rc] = true
+		if !ok || rc == "" || st.isPostCancelRivalOffer(sym, rc) {
+			continue
+		}
+		if entryRoot != "" && st.lineageRoot(rc) != entryRoot {
+			continue
+		}
+		if st.markFilled(rc) {
 			changed = true
 		}
 	}

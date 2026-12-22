@@ -161,6 +161,9 @@ func decodeStrategyStateSnapshot(sSnap liveStrategyStateSnapshot) (*liveRuntimeS
 		return nil, err
 	}
 	st.exitEpoch = epochs
+	if err := decodeRestartState(st, sSnap); err != nil {
+		return nil, err
+	}
 	return st, nil
 }
 
@@ -193,6 +196,9 @@ func loadLiveSnapshot(path string) (*ledger.Ledger, *liveRuntimeState, error) {
 	}
 	st, err := decodeStrategyStateSnapshot(snap.StrategyState)
 	if err != nil {
+		return nil, nil, err
+	}
+	if st.appliedFills, err = decodeAppliedFills(snap.AppliedFills); err != nil {
 		return nil, nil, err
 	}
 	return led, st, nil

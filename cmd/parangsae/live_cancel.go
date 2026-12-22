@@ -5,11 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"parangsae/internal/event/rights"
-	"parangsae/internal/event/tender"
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
-	"parangsae/internal/instrument"
 	"parangsae/internal/timeline"
 )
 
@@ -113,51 +110,4 @@ func (r *liveRunner) cancelWorkingOrder(ctx context.Context, todayDate timeline.
 		}
 	}
 	return cancelErr
-}
-
-func isEligibleRightsEntry(doc rights.RightsOfferingDoc, todayDate timeline.Date) bool {
-	return !doc.IsWithdrawn && !doc.IsPreferred && doc.Method == rights.MethodShareholderAllotment &&
-		!doc.ExRightsDate.IsZero() && todayDate == doc.ExRightsDate
-}
-
-func (r *liveRunner) isAfterTenderCancel(sym, rceptNo string, nowUs timeline.UtcMicros) bool {
-	cancelAv, cancelRc := r.state.cancelledAvail[sym], r.state.cancelledRcept[sym]
-	if cancelRc != "" {
-		return rceptNo > cancelRc && int64(nowUs) >= cancelAv
-	}
-	return cancelAv == 0 || int64(nowUs) > cancelAv
-}
-
-func (r *liveRunner) evaluateTenderEntryEligibility(cand evaluatedDisclosure, todayDate timeline.Date, nowUs timeline.UtcMicros) (timeline.Date, string, bool) {
-	doc, ok := cand.parsed.Detail.(tender.OfferDoc)
-	if !ok || !isEligibleTenderOffer(doc) || doc.EndDate.IsZero() || !instrument.AddKRXTradingDays(doc.EndDate, -2).After(todayDate) {
-		return timeline.Date{}, "", false
-	}
-	if !r.isAfterTenderCancel(cand.item.StockCode, cand.item.RceptNo, nowUs) {
-		return timeline.Date{}, "", false
-	}
-	discBps, err := tender.DiscountBps(doc.OfferPrice, cand.spot)
-	if err != nil || discBps.Int64() < 100 {
-		return timeline.Date{}, "", false
-	}
-	exitDt := instrument.AddKRXTradingDays(doc.EndDate, -3)
-	if !exitDt.After(todayDate) {
-		exitDt = instrument.AddKRXTradingDays(doc.EndDate, -2)
-	}
-	return exitDt, "entry", true
-}
-
-func (r *liveRunner) evaluateEntryEligibility(cand evaluatedDisclosure, todayDate timeline.Date, nowUs timeline.UtcMicros) (timeline.Date, string, bool) {
-	switch r.strategyName {
-	case "kr_rights_exrights_v1":
-		doc, ok := cand.parsed.Detail.(rights.RightsOfferingDoc)
-		if ok && isEligibleRightsEntry(doc, todayDate) {
-			return instrument.AddKRXTradingDays(doc.ExRightsDate, 5), "rights-entry", true
-		}
-		return timeline.Date{}, "", false
-	case "kr_tender_exchange_v1":
-		return r.evaluateTenderEntryEligibility(cand, todayDate, nowUs)
-	default:
-		return timeline.Date{}, "", false
-	}
 }
