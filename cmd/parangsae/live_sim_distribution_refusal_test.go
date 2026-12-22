@@ -2,11 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"parangsae/internal/fixed"
 	"parangsae/internal/instrument"
 	"parangsae/internal/timeline"
 )
@@ -83,5 +86,28 @@ func TestSimRefusesADistributionDatedAheadOfTheClock(t *testing.T) {
 	r.requireRefusedUnchanged(simDec28, 18, 5, "simulated account file is corrupt", "2026-12-30", "after the current time")
 	r.restore("account.json", good)
 	r.mustAt(simDec28, 18, 6)
+	r.requireBookedOnBothSides(want)
+}
+
+func TestSimStopsWhenKISRevisesABookedDistribution(t *testing.T) {
+	plain := simDualThroughJanuary("etf_equal_weight")
+	full := simDualThroughJanuary("etf_equal_weight", simPayout(t, simStockETF, simDec28, 300))
+	prior := simRawClose(t, plain, simStockETF, simDec24) / fixed.Scale
+	first := maps.Clone(full)
+	first[simStockETF] = slices.Clone(full[simStockETF])
+	for i, bar := range first[simStockETF] {
+		if raw := bar.Bar.RawClose.Ticks() / fixed.Scale; bar.Bar.Date.Before(simDec28) {
+			first[simStockETF][i].AdjClose = wp9Px((raw*(prior-100)*2/prior + 1) / 2)
+		}
+	}
+	r := newSimRun(t, "etf_equal_weight", first)
+	r.startAndBuy(10_000_000)
+	r.mustAt(simDec28, 18, 1)
+	want := simDistribution(simStockETF, simDec28, 100, r.holdingTicks(simStockETF))
+	r.requireBookedOnBothSides(want)
+	r.quotes.dual = full
+	r.requireRefusedUnchanged(simDec29, 18, 1, simStockETF, "2026-12-28", "a distribution of 300 KRW", "100 KRW per share is booked")
+	r.quotes.dual = first
+	r.mustAt(simDec29, 18, 5)
 	r.requireBookedOnBothSides(want)
 }

@@ -30,6 +30,15 @@ func (r spanReading) covers(exDate timeline.Date) bool {
 	return len(r.rows) > 0 && exDate.After(r.rows[0].Bar.Date) && !exDate.After(r.rows[len(r.rows)-1].Bar.Date)
 }
 
+func (r spanReading) shownOn(exDate timeline.Date) string {
+	for _, act := range r.distributions {
+		if act.Date == exDate {
+			return fmt.Sprintf("a distribution of %s KRW", fixed.FormatDecimal(act.CashPerShare.Ticks()))
+		}
+	}
+	return "no distribution"
+}
+
 func (r spanReading) sessionRow() (kis.DualDailyBar, error) {
 	if r.gap != nil {
 		return kis.DualDailyBar{}, r.gap
@@ -108,12 +117,20 @@ func (b *Broker) distributionsIn(span heldSpan, rows []kis.DualDailyBar) ([]ledg
 	return actions, nil
 }
 
-func requireCashStep(act ledger.CorpAction, rows []kis.DualDailyBar) error {
-	i := slices.IndexFunc(rows, func(row kis.DualDailyBar) bool { return row.Bar.Date == act.Date })
-	if i < 1 || rows[i-1].Bar.Date != instrument.AddKRXTradingDays(act.Date, -1) {
-		return fmt.Errorf("%w: %s has a distribution by %s but no row for the session before it, so its ex-date is unknown", ErrMarketData, act.Symbol, act.Date.ISO())
+func rowsAcross(symbol string, exDate timeline.Date, rows []kis.DualDailyBar) (prev, cur kis.DualDailyBar, err error) {
+	i := slices.IndexFunc(rows, func(row kis.DualDailyBar) bool { return row.Bar.Date == exDate })
+	if i < 1 || rows[i-1].Bar.Date != instrument.AddKRXTradingDays(exDate, -1) {
+		return prev, cur, fmt.Errorf("%w: %s has a distribution by %s but KIS sent no row for that session or the one before it, so its ex-date and amount are unknown", ErrMarketData, symbol, exDate.ISO())
 	}
-	if num, den, fits := fittingShareRatio(rows[i-1], rows[i]); fits {
+	return rows[i-1], rows[i], nil
+}
+
+func requireCashStep(act ledger.CorpAction, rows []kis.DualDailyBar) error {
+	prev, cur, err := rowsAcross(act.Symbol, act.Date, rows)
+	if err != nil {
+		return err
+	}
+	if num, den, fits := fittingShareRatio(prev, cur); fits {
 		return fmt.Errorf("%w: %s adjustment factor step on %s fits a distribution of %s KRW and also a %d-for-%d split", ErrCorporateAction, act.Symbol, act.Date.ISO(), fixed.FormatDecimal(act.CashPerShare.Ticks()), num, den)
 	}
 	return nil

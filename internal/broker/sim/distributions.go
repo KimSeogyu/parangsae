@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"parangsae/internal/broker/kis"
 	"parangsae/internal/fixed"
 	"parangsae/internal/instrument"
 	"parangsae/internal/ledger"
@@ -99,11 +100,30 @@ func (s accountState) requireBookedStillShown(symbol string, reading spanReading
 		if d.Symbol != symbol || !reading.covers(d.ExDate) {
 			continue
 		}
-		if !slices.ContainsFunc(reading.distributions, func(act ledger.CorpAction) bool { return act.Date == d.ExDate }) {
-			return fmt.Errorf("%w: KIS no longer shows the distribution of %s that is booked for %s", ErrMarketData, symbol, d.ExDate.ISO())
+		prev, cur, err := rowsAcross(symbol, d.ExDate, reading.rows)
+		if err != nil {
+			return err
+		}
+		if !d.fits(prev, cur) {
+			return fmt.Errorf("%w: KIS shows %s of %s on %s, but %s KRW per share is booked; the simulation goes on only when KIS shows the booked amount again, else start a new simulated account",
+				ErrMarketData, reading.shownOn(d.ExDate), symbol, d.ExDate.ISO(), fixed.FormatDecimal(d.CashPerShareTicks))
 		}
 	}
 	return nil
+}
+
+func (d Distribution) fits(prev, cur kis.DualDailyBar) bool {
+	return stepBeyond(d.CashPerShareTicks+fixed.Scale/2, prev, cur) != kis.AdjFactorUp &&
+		stepBeyond(d.CashPerShareTicks-fixed.Scale/2, prev, cur) != kis.AdjFactorDown
+}
+
+func stepBeyond(cashPerShareTicks int64, prev, cur kis.DualDailyBar) kis.AdjFactorStep {
+	exPrice, err := fixed.NewPrice(prev.Bar.RawClose.Ticks() - cashPerShareTicks)
+	if err != nil {
+		return kis.AdjFactorDown
+	}
+	prev.Bar.RawClose = exPrice
+	return kis.ClassifyAdjFactorStep(prev, cur)
 }
 
 func (s accountState) dueDistributions(symbol string, reading spanReading) ([]Distribution, bool, error) {

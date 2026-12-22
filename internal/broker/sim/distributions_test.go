@@ -342,14 +342,12 @@ func TestOnlyVerifyHoldingsBooksADistribution(t *testing.T) {
 func TestABookedDistributionKeepsItsAmountWhenLaterRowsRoundItDifferently(t *testing.T) {
 	v := newVenue(t, 10_000_000)
 	v.holdBoughtOn21(100)
-	v.publish(etf, 10_000, 23, map[int]int64{23: 476})
-	v.setPayout(etf, 23, 470)
-	v.replaceRows(etf, flatRow(21, 10_000, 9_530), flatRow(22, 10_000, 9_530), flatRow(23, 9_530, 9_530))
+	v.publish(etf, 10_000, 23, map[int]int64{23: 474})
 	v.now = kst(23, 18, 0, 0)
-	v.wantBooked(paid(etf, 23, 470, 100))
+	v.wantBooked(paid(etf, 23, 474, 100))
 	v.publish(etf, 10_000, 24, map[int]int64{23: 476, 24: 100})
 	v.now = kst(24, 18, 0, 0)
-	v.wantBooked(paid(etf, 23, 470, 100), paid(etf, 24, 100, 100))
+	v.wantBooked(paid(etf, 23, 474, 100), paid(etf, 24, 100, 100))
 }
 
 func TestAStepThatMovedToAnotherDateIsNotPaidTwice(t *testing.T) {
