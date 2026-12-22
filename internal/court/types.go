@@ -29,8 +29,8 @@ const streamDigestNotePrefix = "stream_sha256="
 var (
 	ErrMissingHoldoutStart = errors.New("court: HoldoutStart date required")
 	ErrNonFiniteMetric     = errors.New("court: non-finite float in verdict appendix")
-	ErrMissingTrialLog     = errors.New("court: TrialLogPath required to unlock holdout")
-	ErrMissingHypothesis   = errors.New("court: HypothesisID required when TrialLogPath is set")
+	ErrMissingTrialLog     = errors.New("court: TrialLog required to unlock holdout")
+	ErrMissingHypothesis   = errors.New("court: HypothesisID required when TrialLog is set")
 	ErrMissingStream       = errors.New("court: Stream required")
 	ErrMissingStrategy     = errors.New("court: StrategyFactory required")
 	ErrReceiptTrialLog     = errors.New("court: receipt does not match its anchored trial log record")
@@ -93,7 +93,7 @@ type TrialRequest struct {
 	HoldoutSHA256     string
 	CumulativeTrialsM int
 	MaxTrialsM        int
-	TrialLogPath      string
+	TrialLog          TrialLog
 	Date              string
 	Stream            *timeline.Stream
 	StrategyFactory   func() engine.Strategy

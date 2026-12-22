@@ -10,14 +10,14 @@ import (
 	"parangsae/internal/execution"
 )
 
-func wp6ProvenReceipt(t *testing.T) ([]byte, string) {
+func wp6ProvenReceipt(t *testing.T) ([]byte, TrialLog) {
 	t.Helper()
-	logPath := canonicalTestLog(t)
+	trialLog := canonicalTestLog(t)
 	v, err := Judge(TrialRequest{
 		HypothesisID:    "H_WP6_ROUNDTRIP",
 		PreregSHA256:    strings.Repeat("c", 64),
 		DataSHA256:      strings.Repeat("d", 64),
-		TrialLogPath:    logPath,
+		TrialLog:        trialLog,
 		Date:            "2026-12-22",
 		Stream:          buildSyntheticEdgeStream(2024),
 		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
@@ -32,7 +32,7 @@ func wp6ProvenReceipt(t *testing.T) ([]byte, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return raw, logPath
+	return raw, trialLog
 }
 
 func wp6MutateReceipt(t *testing.T, raw []byte, mutate func(prov map[string]any)) []byte {

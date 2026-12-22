@@ -14,10 +14,10 @@ const repoModule = "parangsae"
 var (
 	ErrPreregOutsideRepo     = errors.New("court: the preregistration must live in research/prereg of the repository whose go.mod declares module " + repoModule)
 	ErrTrialLogNotCanonical  = errors.New("court: trial log is not the canonical research/prereg/trials.jsonl of the repository")
-	ErrScratchLogIsCanonical = errors.New("court: a scratch trial log must not name the canonical trial log")
+	ErrScratchLogNotSeparate = errors.New("court: a scratch trial log must be a separate file outside research/prereg")
 )
 
-type trialLogLocation struct {
+type TrialLog struct {
 	path      string
 	canonical bool
 }
@@ -46,10 +46,14 @@ func resolveCreatable(path string) (string, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return resolved, err
 	}
-	if _, linkErr := os.Lstat(path); linkErr == nil {
+	entry := strings.TrimRight(path, string(filepath.Separator))
+	if _, linkErr := os.Lstat(entry); linkErr == nil {
 		return "", fmt.Errorf("dangling symlink: %w", err)
 	}
-	dir, base := filepath.Split(strings.TrimRight(path, string(filepath.Separator)))
+	dir, base := filepath.Split(entry)
+	if base == ".." {
+		return "", fmt.Errorf("parent of a missing directory: %w", err)
+	}
 	if dir == "" {
 		dir = "."
 	}
@@ -90,13 +94,13 @@ func nearestRepoRoot(dir string) (string, bool, error) {
 	}
 }
 
-func isSameFile(path, canonical string) bool {
-	if path == canonical {
-		return true
+func isInsideAnyPreregDir(path string) bool {
+	for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if strings.EqualFold(filepath.Base(dir), "prereg") && strings.EqualFold(filepath.Base(filepath.Dir(dir)), "research") {
+			return true
+		}
 	}
-	pathInfo, pathErr := os.Lstat(path)
-	canonicalInfo, canonicalErr := os.Lstat(canonical)
-	return pathErr == nil && canonicalErr == nil && os.SameFile(pathInfo, canonicalInfo)
+	return false
 }
 
 func hasOtherHardLinks(path string) (bool, error) {
@@ -111,81 +115,89 @@ func hasOtherHardLinks(path string) (bool, error) {
 	return ok && info.Mode().IsRegular() && stat.Nlink > 1, nil
 }
 
-func locateTrialLog(path string) (trialLogLocation, error) {
-	resolved, err := resolveCreatable(path)
-	if err != nil {
-		return trialLogLocation{}, fmt.Errorf("resolve trial log %s: %w", path, err)
+func (l TrialLog) verified() (TrialLog, error) {
+	if l.path == "" {
+		return TrialLog{}, nil
 	}
+	resolved, err := resolveCreatable(l.path)
+	if err != nil {
+		return TrialLog{}, fmt.Errorf("resolve trial log %s: %w", l.path, err)
+	}
+	check := requireSeparatePath
+	if l.canonical {
+		check = requireCanonicalPath
+	}
+	if err := check(l.path, resolved); err != nil {
+		return TrialLog{}, err
+	}
+	return l, nil
+}
+
+func requireCanonicalPath(path, resolved string) error {
 	root, found, err := nearestRepoRoot(filepath.Dir(resolved))
 	if err != nil {
-		return trialLogLocation{}, fmt.Errorf("find the repository of trial log %s: %w", resolved, err)
+		return fmt.Errorf("find the repository of trial log %s: %w", resolved, err)
 	}
-	return trialLogLocation{path: resolved, canonical: found && isSameFile(resolved, canonicalTrialLogOf(root))}, nil
+	if !found || resolved != path || resolved != canonicalTrialLogOf(root) {
+		return fmt.Errorf("%w: %s", ErrTrialLogNotCanonical, resolved)
+	}
+	return nil
 }
 
-func trialLogOf(req TrialRequest) (trialLogLocation, error) {
-	path := strings.TrimSpace(req.TrialLogPath)
-	if path == "" {
-		return trialLogLocation{}, nil
+func requireSeparatePath(path, resolved string) error {
+	if resolved != path || isInsideAnyPreregDir(resolved) {
+		return fmt.Errorf("%w: %s", ErrScratchLogNotSeparate, resolved)
 	}
-	log, err := locateTrialLog(path)
+	linked, err := hasOtherHardLinks(resolved)
 	if err != nil {
-		return trialLogLocation{}, err
+		return err
 	}
-	if req.UnlockHoldout && !log.canonical {
-		return trialLogLocation{}, fmt.Errorf("unlock holdout: %w: %s", ErrTrialLogNotCanonical, log.path)
+	if linked {
+		return fmt.Errorf("%w: %s has other hard links", ErrScratchLogNotSeparate, resolved)
 	}
-	return log, nil
+	return nil
 }
 
-func requireCanonicalTrialLog(path string) (string, error) {
-	log, err := locateTrialLog(path)
+func verifyRequestedTrialLog(req TrialRequest) error {
+	if _, err := req.TrialLog.verified(); err != nil {
+		return err
+	}
+	if req.UnlockHoldout && !req.TrialLog.canonical {
+		return fmt.Errorf("unlock holdout: %w: %s", ErrTrialLogNotCanonical, req.TrialLog.path)
+	}
+	return nil
+}
+
+func existingCanonicalTrialLog(path string) (TrialLog, error) {
+	resolved, err := resolveExisting(path)
 	if err != nil {
-		return "", err
+		return TrialLog{}, fmt.Errorf("resolve trial log %s: %w", path, err)
 	}
-	if !log.canonical {
-		return "", fmt.Errorf("%w: %s", ErrTrialLogNotCanonical, log.path)
-	}
-	return log.path, nil
+	return TrialLog{path: resolved, canonical: true}.verified()
 }
 
-func CanonicalTrialLog(preregPath string) (string, error) {
+func CanonicalTrialLog(preregPath string) (TrialLog, error) {
 	prereg, err := resolveExisting(preregPath)
 	if err != nil {
-		return "", fmt.Errorf("resolve preregistration: %w", err)
+		return TrialLog{}, fmt.Errorf("resolve preregistration: %w", err)
 	}
 	root, found, err := nearestRepoRoot(filepath.Dir(prereg))
 	if err != nil {
-		return "", fmt.Errorf("find the repository of preregistration %s: %w", prereg, err)
+		return TrialLog{}, fmt.Errorf("find the repository of preregistration %s: %w", prereg, err)
 	}
 	if !found || !strings.HasPrefix(prereg, preregDirOf(root)+string(filepath.Separator)) {
-		return "", fmt.Errorf("%w: %s", ErrPreregOutsideRepo, prereg)
+		return TrialLog{}, fmt.Errorf("%w: %s", ErrPreregOutsideRepo, prereg)
 	}
-	want := canonicalTrialLogOf(root)
-	log, err := requireCanonicalTrialLog(want)
-	if err != nil {
-		return "", err
-	}
-	if log != want {
-		return "", fmt.Errorf("%w: %s is a symlink to %s", ErrTrialLogNotCanonical, want, log)
-	}
-	return log, nil
+	return TrialLog{path: canonicalTrialLogOf(root), canonical: true}.verified()
 }
 
-func ScratchTrialLog(path string) (string, error) {
-	log, err := locateTrialLog(path)
+func ScratchTrialLog(path string) (TrialLog, error) {
+	if path == "" || path != strings.TrimSpace(path) {
+		return TrialLog{}, fmt.Errorf("scratch trial log path %q is blank or padded with whitespace", path)
+	}
+	resolved, err := resolveCreatable(path)
 	if err != nil {
-		return "", err
+		return TrialLog{}, fmt.Errorf("resolve trial log %s: %w", path, err)
 	}
-	if log.canonical {
-		return "", fmt.Errorf("%w: %s", ErrScratchLogIsCanonical, log.path)
-	}
-	linked, err := hasOtherHardLinks(log.path)
-	if err != nil {
-		return "", err
-	}
-	if linked {
-		return "", fmt.Errorf("%w: %s has other hard links", ErrScratchLogIsCanonical, log.path)
-	}
-	return log.path, nil
+	return TrialLog{path: resolved}.verified()
 }

@@ -12,7 +12,7 @@ import (
 )
 
 type judgeContext struct {
-	trialLog        trialLogLocation
+	trialLog        TrialLog
 	prov            Provenance
 	hyp             string
 	prereg          string
@@ -66,11 +66,10 @@ func validateJudgeRequest(req TrialRequest) (engine.Strategy, error) {
 }
 
 func validateTrialLogFields(req TrialRequest) error {
-	trialLogPath := strings.TrimSpace(req.TrialLogPath)
-	if req.UnlockHoldout && trialLogPath == "" {
+	if req.UnlockHoldout && req.TrialLog.path == "" {
 		return ErrMissingTrialLog
 	}
-	if trialLogPath == "" {
+	if req.TrialLog.path == "" {
 		return nil
 	}
 	if strings.TrimSpace(req.HypothesisID) == "" {
@@ -82,14 +81,14 @@ func validateTrialLogFields(req TrialRequest) error {
 	return nil
 }
 
-func prepareJudgeContext(req *TrialRequest, baseStrat engine.Strategy, trialLog trialLogLocation) judgeContext {
+func prepareJudgeContext(req *TrialRequest, baseStrat engine.Strategy) judgeContext {
 	trialDate := strings.TrimSpace(req.Date)
 	if trialDate == "" {
 		trialDate = time.Now().UTC().Format("2006-01-02")
 	}
 	devStream := engine.FilterDevStream(req.Stream, req.Config.HoldoutStart)
 	ctx := judgeContext{
-		trialLog:        trialLog,
+		trialLog:        req.TrialLog,
 		prov:            newProvenance(*req, devStream, baseStrat),
 		hyp:             strings.TrimSpace(req.HypothesisID),
 		prereg:          strings.TrimSpace(req.PreregSHA256),
@@ -262,11 +261,10 @@ func Judge(req TrialRequest) (Verdict, error) {
 	if err != nil {
 		return Verdict{}, err
 	}
-	trialLog, err := trialLogOf(req)
-	if err != nil {
+	if err := verifyRequestedTrialLog(req); err != nil {
 		return Verdict{}, err
 	}
-	ctx := prepareJudgeContext(&req, baseStrat, trialLog)
+	ctx := prepareJudgeContext(&req, baseStrat)
 	effectiveM, anchor, err := resolveInitialTrials(req, ctx)
 	if err != nil {
 		return Verdict{}, err

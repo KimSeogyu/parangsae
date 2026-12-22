@@ -410,7 +410,7 @@ cmd_pre_commit() {
 require_trial_log_extends() {
   local commit="$1"
   local name="$2"
-  local blob size
+  local entry committed size status=0
   if [[ -z "$commit" ]] || ! git rev-parse --verify --quiet "${commit}^{commit}" >/dev/null; then
     echo "trial-log: NOT CHECKED against $name: no such commit in this clone" >&2
     if [[ -n "${CI:-}" ]]; then
@@ -419,16 +419,46 @@ require_trial_log_extends() {
     fi
     return 0
   fi
-  if ! blob="$(git rev-parse --verify --quiet "${commit}:${CANONICAL_TRIAL_LOG}")"; then
+  if ! entry="$(git ls-tree "$commit" -- "$CANONICAL_TRIAL_LOG")"; then
+    echo "ERROR: trial-log: cannot read the directory of $CANONICAL_TRIAL_LOG at $name: nothing was compared" >&2
+    return 1
+  fi
+  if [[ -z "$entry" ]]; then
     echo "trial-log: ABSENT at $name: no committed rows to compare"
     return 0
   fi
-  size="$(git cat-file -s "$blob")"
-  if ! cmp -s <(git cat-file blob "$blob") <(head -c "$size" "$CANONICAL_TRIAL_LOG"); then
-    echo "ERROR: trial-log: $CANONICAL_TRIAL_LOG at $name is not a byte prefix of the working file: rows were cut or rewritten" >&2
-    return 1
+  committed="$(mktemp)"
+  if ! git cat-file blob "${commit}:${CANONICAL_TRIAL_LOG}" >"$committed"; then
+    echo "ERROR: trial-log: cannot read $CANONICAL_TRIAL_LOG at $name: nothing was compared" >&2
+    status=1
+  else
+    size="$(($(wc -c <"$committed")))"
+    if cmp -s "$committed" <(head -c "$size" "$CANONICAL_TRIAL_LOG"); then
+      echo "trial-log: OK, all $size bytes at $name are kept"
+    else
+      echo "ERROR: trial-log: $CANONICAL_TRIAL_LOG at $name is not a byte prefix of the working file: rows were cut or rewritten" >&2
+      status=1
+    fi
   fi
-  echo "trial-log: OK, all $size bytes at $name are kept"
+  rm -f "$committed"
+  return "$status"
+}
+
+require_single_repo_root() {
+  local listed go_mod status=0
+  listed="$(mktemp)"
+  if ! git ls-files -z --cached --others --exclude-standard -- ':(icase,glob)**/go.mod' ':(exclude)go.mod' >"$listed"; then
+    echo "ERROR: trial-log: cannot list the go.mod files of this repository" >&2
+    status=1
+  fi
+  while IFS= read -r -d '' go_mod; do
+    if [[ -e "$go_mod" ]] && ! awk '{ gsub(/[\r\v\f]/, " ") } $1 == "module" && $2 == "parangsae" { exit 1 }' "$go_mod"; then
+      echo "ERROR: trial-log: $go_mod declares module parangsae again, so its directory would get a second canonical trial log" >&2
+      status=1
+    fi
+  done <"$listed"
+  rm -f "$listed"
+  return "$status"
 }
 
 cmd_trial_log() {
@@ -437,6 +467,7 @@ cmd_trial_log() {
     echo "ERROR: trial-log: $CANONICAL_TRIAL_LOG must exist as a regular file" >&2
     return 1
   fi
+  require_single_repo_root || status=1
   base="$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null || true)"
   require_trial_log_extends HEAD HEAD || status=1
   require_trial_log_extends "$base" "the merge base with origin/main" || status=1

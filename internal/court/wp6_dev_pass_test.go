@@ -11,12 +11,12 @@ import (
 
 func TestWP6DevOnlyVerdictSeparatesDevPassFromDSRRefutation(t *testing.T) {
 	cfg := defaultCourtTestConfig()
-	judge := func(m int, logPath string) Verdict {
+	judge := func(m int, trialLog TrialLog) Verdict {
 		v, err := Judge(TrialRequest{
 			HypothesisID:      "H_WP6_DEVPASS",
 			PreregSHA256:      strings.Repeat("a", 64),
 			CumulativeTrialsM: m,
-			TrialLogPath:      logPath,
+			TrialLog:          trialLog,
 			Stream:            buildSyntheticEdgeStream(2024),
 			StrategyFactory:   func() engine.Strategy { return &multiTradeStrat{} },
 			Config:            cfg,
@@ -33,7 +33,7 @@ func TestWP6DevOnlyVerdictSeparatesDevPassFromDSRRefutation(t *testing.T) {
 	if pass.Propositions[3].Passed || pass.Propositions[3].Counterexample != "" {
 		t.Fatalf("a sealed holdout is not evaluated: P4 must stay unpassed with no counterexample, got %+v", pass.Propositions[3])
 	}
-	dsrFail := judge(1_000_000, "")
+	dsrFail := judge(1_000_000, TrialLog{})
 	if dsrFail.Status != StatusRefuted || dsrFail.Propositions[3].Counterexample == "" {
 		t.Fatalf("a DSR failure at M must stay REFUTED with a P4 counterexample:\n%s", FormatVerdict(dsrFail))
 	}
@@ -50,7 +50,7 @@ func TestWP6DevOnlyVerdictSeparatesDevPassFromDSRRefutation(t *testing.T) {
 	unlockFail, err := Judge(TrialRequest{
 		HypothesisID:    "H_WP6_DEVPASS_UNLOCK",
 		PreregSHA256:    strings.Repeat("b", 64),
-		TrialLogPath:    canonicalTestLog(t),
+		TrialLog:        canonicalTestLog(t),
 		Stream:          buildSyntheticEdgeStream(2024),
 		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 		Config:          cfg,

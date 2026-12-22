@@ -4,7 +4,7 @@ This directory holds frozen experiment inputs, protocol amendments, preregistrat
 
 ## Canonical trial log
 
-[`prereg/trials.jsonl`](prereg/trials.jsonl) is the only log that counts court trials (`M`) and records holdout unlocks for this repository. `parangsae court` counts a run there when its `--prereg` lives in `prereg/` and refuses a preregistration anywhere else, so commit every new preregistration to `prereg/` before its first run. The log is append-only: never edit, reorder, cut or replace a row, and commit the new row with the result it records. `./scripts/verify.sh trial-log` fails when committed rows are missing or changed. Runs with `--scratch-trial-log` are reproductions or benchmarks; they are not trials and prove nothing.
+[`prereg/trials.jsonl`](prereg/trials.jsonl) is the only log that counts court trials (`M`) and records holdout unlocks for this repository. `parangsae court` counts a run there when its `--prereg` lives in `prereg/` and refuses a preregistration anywhere else, so commit every new preregistration to `prereg/` before its first run. The log is append-only: never edit, reorder, cut or replace a row, and commit the new row with the result it records. `./scripts/verify.sh trial-log` fails when committed rows are missing or changed. Runs with `--scratch-trial-log` are reproductions or benchmarks; they are not trials and prove nothing, and their log must stay outside `prereg/`.
 
 ## Frozen sweep inputs
 

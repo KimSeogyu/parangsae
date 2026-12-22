@@ -34,6 +34,29 @@ func (r trialLogRepo) git(t *testing.T, args ...string) {
 	}
 }
 
+func (r trialLogRepo) removeObject(t *testing.T, revision string) {
+	t.Helper()
+	out, err := isolatedCommand(t, r.root, nil, "git", "rev-parse", "--verify", revision)
+	if err != nil {
+		t.Fatalf("rev-parse %s: %v\n%s", revision, err, out)
+	}
+	id := strings.TrimSpace(out)
+	if err := os.Remove(filepath.Join(r.root, ".git", "objects", id[:2], id[2:])); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r trialLogRepo) addFile(t *testing.T, rel, content string) {
+	t.Helper()
+	p := filepath.Join(r.root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (r trialLogRepo) write(t *testing.T, content string) {
 	t.Helper()
 	if err := os.WriteFile(r.log, []byte(content), 0o600); err != nil {
@@ -100,6 +123,83 @@ func TestVerifyTrialLogAcceptsOnlyAppendedRows(t *testing.T) {
 		if (err == nil) != c.ok || strings.Contains(out, "ERROR: trial-log") == c.ok {
 			t.Errorf("%s committed after the merge base: err=%v, want ok=%v\n%s", name, err, c.ok, out)
 		}
+	}
+}
+
+func TestVerifyTrialLogFailsWhenACommittedLogCannotBeRead(t *testing.T) {
+	for name, lost := range map[string]string{
+		"log_content":    "HEAD~1:research/prereg/trials.jsonl",
+		"log_directory":  "HEAD~1:research/prereg",
+		"root_directory": "HEAD~1^{tree}",
+	} {
+		r := newTrialLogRepo(t)
+		r.git(t, "update-ref", "refs/remotes/origin/main", "HEAD")
+		r.write(t, "{\"trial_seq\":1}\n")
+		r.commit(t)
+		if out, err := r.check(t); err == nil || !strings.Contains(out, "not a byte prefix") {
+			t.Fatalf("%s setup: the cut log must fail while the merge base is readable, err=%v\n%s", name, err, out)
+		}
+		r.removeObject(t, lost)
+		for _, env := range [][]string{nil, {"CI=true"}} {
+			if out, err := r.check(t, env...); err == nil || !strings.Contains(out, "cannot read") {
+				t.Errorf("%s env=%v: an unreadable merge base must fail and say so, err=%v\n%s", name, env, err, out)
+			}
+		}
+	}
+}
+
+func TestVerifyTrialLogRefusesASecondRepositoryRoot(t *testing.T) {
+	const module = "module parangsae\n\ngo 1.27\n"
+	for name, c := range map[string]struct {
+		plant func(t *testing.T, r trialLogRepo)
+		ok    bool
+	}{
+		"only_the_root": {func(*testing.T, trialLogRepo) {}, true},
+		"inside_research_prereg": {func(t *testing.T, r trialLogRepo) {
+			r.addFile(t, "research/prereg/n/go.mod", module)
+		}, false},
+		"elsewhere_with_a_comment": {func(t *testing.T, r trialLogRepo) {
+			r.addFile(t, "tools/파랑새/go.mod", "// copy\nmodule\tparangsae // fork\n")
+		}, false},
+		"upper_case_name": {func(t *testing.T, r trialLogRepo) {
+			r.addFile(t, "tools/GO.MOD", module)
+		}, false},
+		"windows_line_endings": {func(t *testing.T, r trialLogRepo) {
+			r.addFile(t, "tools/go.mod", "module parangsae\r\n\r\ngo 1.27\r\n")
+		}, false},
+		"link_to_the_root": {func(t *testing.T, r trialLogRepo) {
+			r.addFile(t, "tools/README.md", "tools\n")
+			if err := os.Symlink("../go.mod", filepath.Join(r.root, "tools", "go.mod")); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		"another_module": {func(t *testing.T, r trialLogRepo) {
+			r.addFile(t, "tools/go.mod", "module parangsae-tools\n")
+		}, true},
+	} {
+		r := newTrialLogRepo(t)
+		r.addFile(t, "go.mod", module)
+		r.commit(t)
+		r.git(t, "update-ref", "refs/remotes/origin/main", "HEAD")
+		c.plant(t, r)
+		for _, state := range []string{"untracked", "committed"} {
+			out, err := r.check(t)
+			if (err == nil) != c.ok || strings.Contains(out, "second canonical trial log") == c.ok {
+				t.Errorf("%s %s: err=%v, want ok=%v\n%s", name, state, err, c.ok, out)
+			}
+			r.commit(t)
+		}
+	}
+}
+
+func TestVerifyTrialLogAcceptsANestedWorktree(t *testing.T) {
+	r := newTrialLogRepo(t)
+	r.addFile(t, "go.mod", "module parangsae\n")
+	r.commit(t)
+	r.git(t, "update-ref", "refs/remotes/origin/main", "HEAD")
+	r.git(t, "worktree", "add", "-q", "-b", "nested", ".claude/worktrees/nested")
+	if out, err := r.check(t); err != nil {
+		t.Errorf("a worktree inside the repository is its own checkout and must pass, err=%v\n%s", err, out)
 	}
 }
 

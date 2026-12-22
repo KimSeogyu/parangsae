@@ -24,9 +24,9 @@ func wp6WriteReceipt(t *testing.T, dir, name string, raw []byte) string {
 
 func TestWP6VerifyProvenReceiptBindsReceiptToTrialLogRecord(t *testing.T) {
 	dir := t.TempDir()
-	raw, logPath := wp6ProvenReceipt(t)
+	raw, trialLog := wp6ProvenReceipt(t)
 	good := wp6WriteReceipt(t, dir, "good.json", raw)
-	if _, err := VerifyProvenReceipt(good, logPath, "multi_trade_event"); err != nil {
+	if _, err := VerifyProvenReceipt(good, trialLog.path, "multi_trade_event"); err != nil {
 		t.Fatalf("genuine receipt must verify against its trial log: %v", err)
 	}
 
@@ -44,15 +44,15 @@ func TestWP6VerifyProvenReceiptBindsReceiptToTrialLogRecord(t *testing.T) {
 	}
 	for name, mutate := range edits {
 		p := wp6WriteReceipt(t, dir, name+".json", wp6MutateReceipt(t, raw, mutate))
-		if _, err := VerifyProvenReceipt(p, logPath, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) {
+		if _, err := VerifyProvenReceipt(p, trialLog.path, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) {
 			t.Fatalf("receipt with edited %s must be rejected against the trial log, got %v", name, err)
 		}
 	}
 
-	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+	if err := os.WriteFile(trialLog.path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyProvenReceipt(good, logPath, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) || !strings.Contains(err.Error(), "absent") {
+	if _, err := VerifyProvenReceipt(good, trialLog.path, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) || !strings.Contains(err.Error(), "absent") {
 		t.Fatalf("truncating the anchored record must invalidate the receipt, got %v", err)
 	}
 
@@ -60,23 +60,23 @@ func TestWP6VerifyProvenReceiptBindsReceiptToTrialLogRecord(t *testing.T) {
 		HypothesisID:    "H_WP6_REFILL",
 		PreregSHA256:    strings.Repeat("c", 64),
 		DataSHA256:      strings.Repeat("d", 64),
-		TrialLogPath:    logPath,
+		TrialLog:        trialLog,
 		Stream:          buildSyntheticEdgeStream(2024),
 		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 		Config:          defaultCourtTestConfig(),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyProvenReceipt(good, logPath, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) || !strings.Contains(err.Error(), "record_sha256") {
+	if _, err := VerifyProvenReceipt(good, trialLog.path, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) || !strings.Contains(err.Error(), "record_sha256") {
 		t.Fatalf("a different record re-filling the anchored seq must not satisfy the receipt, got %v", err)
 	}
 }
 
 func TestWP6VerifyProvenReceiptRejectsEditedTrialLog(t *testing.T) {
 	dir := t.TempDir()
-	raw, logPath := wp6ProvenReceipt(t)
+	raw, trialLog := wp6ProvenReceipt(t)
 	good := wp6WriteReceipt(t, dir, "good.json", raw)
-	logBytes, err := os.ReadFile(logPath)
+	logBytes, err := os.ReadFile(trialLog.path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,17 +84,17 @@ func TestWP6VerifyProvenReceiptRejectsEditedTrialLog(t *testing.T) {
 	if bytes.Equal(edited, logBytes) {
 		t.Fatal("trial log lacks the recorded idle rate")
 	}
-	if err := os.WriteFile(logPath, edited, 0o600); err != nil {
+	if err := os.WriteFile(trialLog.path, edited, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyProvenReceipt(good, logPath, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) {
+	if _, err := VerifyProvenReceipt(good, trialLog.path, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) {
 		t.Fatalf("an edited trial log must break the chain and reject the receipt, got %v", err)
 	}
 }
 
 func TestWP6VerifyProvenReceiptRequiresProvenanceAndCanonicalLog(t *testing.T) {
 	dir := t.TempDir()
-	raw, logPath := wp6ProvenReceipt(t)
+	raw, trialLog := wp6ProvenReceipt(t)
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
@@ -105,21 +105,21 @@ func TestWP6VerifyProvenReceiptRequiresProvenanceAndCanonicalLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := wp6WriteReceipt(t, dir, "stripped.json", stripped)
-	if _, err := VerifyProvenReceipt(p, logPath, "multi_trade_event"); !errors.Is(err, execution.ErrInvalidReceipt) || !strings.Contains(err.Error(), "provenance") {
+	if _, err := VerifyProvenReceipt(p, trialLog.path, "multi_trade_event"); !errors.Is(err, execution.ErrInvalidReceipt) || !strings.Contains(err.Error(), "provenance") {
 		t.Fatalf("a receipt without provenance must be rejected by the live gate, got %v", err)
 	}
 	side := wp6WriteReceipt(t, dir, "side.json", wp6MutateReceipt(t, raw, func(prov map[string]any) {
 		prov["trial_log"].(map[string]any)["canonical"] = false
 	}))
-	if _, err := VerifyProvenReceipt(side, logPath, "multi_trade_event"); !errors.Is(err, execution.ErrInvalidReceipt) || !strings.Contains(err.Error(), "canonical") {
+	if _, err := VerifyProvenReceipt(side, trialLog.path, "multi_trade_event"); !errors.Is(err, execution.ErrInvalidReceipt) || !strings.Contains(err.Error(), "canonical") {
 		t.Fatalf("a holdout proof anchored to a non-canonical log must be rejected, got %v", err)
 	}
 }
 
 func TestVerifyProvenReceiptRejectsEmptyOrMissingReceiptFile(t *testing.T) {
 	dir := t.TempDir()
-	raw, logPath := wp6ProvenReceipt(t)
-	rec, err := VerifyProvenReceipt(wp6WriteReceipt(t, dir, "good.json", raw), logPath, "multi_trade_event")
+	raw, trialLog := wp6ProvenReceipt(t)
+	rec, err := VerifyProvenReceipt(wp6WriteReceipt(t, dir, "good.json", raw), trialLog.path, "multi_trade_event")
 	if err != nil {
 		t.Fatalf("genuine receipt must verify: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestVerifyProvenReceiptRejectsEmptyOrMissingReceiptFile(t *testing.T) {
 		t.Fatalf("receipt SHA256 %q must hash the file bytes (%q)", rec.SHA256, want.SHA256)
 	}
 	for _, p := range []string{os.DevNull, filepath.Join(dir, "missing.json")} {
-		if _, err := VerifyProvenReceipt(p, logPath, "multi_trade_event"); !errors.Is(err, execution.ErrInvalidReceipt) {
+		if _, err := VerifyProvenReceipt(p, trialLog.path, "multi_trade_event"); !errors.Is(err, execution.ErrInvalidReceipt) {
 			t.Fatalf("receipt file %s must fail with ErrInvalidReceipt, got %v", p, err)
 		}
 	}

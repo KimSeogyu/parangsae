@@ -33,13 +33,13 @@ func wp6ShiftedHoldout() *timeline.Stream {
 }
 
 func TestWP6HoldoutSealIsWindowGlobalAcrossStrategyNames(t *testing.T) {
-	logPath := canonicalTestLog(t)
+	trialLog := canonicalTestLog(t)
 	unlock := func(hyp, prereg, name string, hold *timeline.Stream) (Verdict, error) {
 		return Judge(TrialRequest{
 			HypothesisID:    hyp,
 			PreregSHA256:    prereg,
 			DataSHA256:      strings.Repeat("d", 64),
-			TrialLogPath:    logPath,
+			TrialLog:        trialLog,
 			Stream:          buildSyntheticEdgeStream(2024),
 			StrategyFactory: func() engine.Strategy { return &wp6NamedStrat{name: name} },
 			Config:          defaultCourtTestConfig(),

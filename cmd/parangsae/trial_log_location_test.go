@@ -151,11 +151,13 @@ func TestCourtRefusesAScratchLogThatNamesTheCanonicalLog(t *testing.T) {
 	requireScratchRunJudged(t, f)
 	before := wp6FileBytes(t, f.canonical)
 	links := t.TempDir()
+	hardLinked := copyTestFile(t, f.canonical, filepath.Join(courtTestRepo(t, "parangsae"), "research", "prereg", "trials.jsonl"))
 	hardLink := filepath.Join(links, "hard.jsonl")
-	if err := os.Link(f.canonical, hardLink); err != nil {
+	if err := os.Link(hardLinked, hardLink); err != nil {
 		t.Fatal(err)
 	}
 	fresh := courtTestRepo(t, "parangsae")
+	freshLog := filepath.Join(fresh, "research", "prereg", "trials.jsonl")
 	t.Chdir(filepath.Join(f.dir, "research"))
 	outside := f.withPrereg(copyTestFile(t, f.prereg, filepath.Join(t.TempDir(), "prereg.md"))).withoutStream()
 	for name, path := range map[string]string{
@@ -164,9 +166,18 @@ func TestCourtRefusesAScratchLogThatNamesTheCanonicalLog(t *testing.T) {
 		"file_symlink":            symlinkTo(t, f.canonical, filepath.Join(links, "file.jsonl")),
 		"directory_symlink":       filepath.Join(symlinkTo(t, filepath.Dir(f.canonical), filepath.Join(links, "dir")), "trials.jsonl"),
 		"hard_link":               hardLink,
-		"not_yet_created":         filepath.Join(fresh, "research", "prereg", "trials.jsonl"),
-		"dangling_symlink_to_it":  symlinkTo(t, filepath.Join(fresh, "research", "prereg", "trials.jsonl"), filepath.Join(links, "dangling.jsonl")),
+		"not_yet_created":         freshLog,
+		"dangling_symlink_to_it":  symlinkTo(t, freshLog, filepath.Join(links, "dangling.jsonl")),
+		"dangling_symlink_slash":  symlinkTo(t, freshLog, filepath.Join(links, "dangling_slash.jsonl")) + "/",
 		"parent_of_a_nested_link": symlinkTo(t, filepath.Join(f.dir, "research", "prereg"), filepath.Join(links, "nested")) + "/../prereg/trials.jsonl",
+		"trailing_space":          f.canonical + " ",
+		"trailing_newline":        f.canonical + "\n",
+		"hard_link_and_space":     hardLink + " ",
+		"file_link_past_missing":  links + "/no_such_dir/../file.jsonl",
+		"dir_link_past_missing":   links + "/no_such_dir/../dir/trials.jsonl",
+		"upper_case_file":         filepath.Join(fresh, "research", "prereg", "TRIALS.JSONL"),
+		"mixed_case_directories":  filepath.Join(fresh, "Research", "Prereg", "Trials.jsonl"),
+		"beside_it":               filepath.Join(f.dir, "research", "prereg", "scratch.jsonl"),
 		"blank":                   "  ",
 		"empty":                   "",
 	} {
@@ -174,10 +185,10 @@ func TestCourtRefusesAScratchLogThatNamesTheCanonicalLog(t *testing.T) {
 			t.Errorf("%s: a scratch log that names the canonical log must exit 2, got %d", name, rc)
 		}
 	}
-	if !bytes.Equal(before, wp6FileBytes(t, f.canonical)) {
+	if !bytes.Equal(before, wp6FileBytes(t, f.canonical)) || !bytes.Equal(before, wp6FileBytes(t, hardLinked)) {
 		t.Fatal("a refused scratch run must not touch the canonical log")
 	}
-	wp6AssertAbsent(t, filepath.Join(fresh, "research", "prereg", "trials.jsonl"))
+	wp6AssertAbsent(t, freshLog)
 }
 
 func TestCourtScratchRunCannotUnlockTheHoldout(t *testing.T) {
@@ -225,6 +236,37 @@ func TestLiveGateAcceptsOnlyTheCanonicalLogOfARepository(t *testing.T) {
 		t.Fatalf("live with a forged sibling log must exit 2, got %d", rc)
 	}
 	wp6AssertAbsent(t, filepath.Join(state, "orders.wal.jsonl"))
+}
+
+func TestLiveGateRefusesACanonicalLogSwappedForALink(t *testing.T) {
+	for name, swap := range map[string]func(t *testing.T, f wp6CourtFixture){
+		"file_outside_the_repo": func(t *testing.T, f wp6CourtFixture) {
+			moved := filepath.Join(t.TempDir(), "moved.jsonl")
+			if err := os.Rename(f.canonical, moved); err != nil {
+				t.Fatal(err)
+			}
+			symlinkTo(t, moved, f.canonical)
+		},
+		"directory_inside_the_repo": func(t *testing.T, f wp6CourtFixture) {
+			moved := filepath.Join(f.dir, "moved")
+			if err := os.Rename(filepath.Dir(f.canonical), moved); err != nil {
+				t.Fatal(err)
+			}
+			symlinkTo(t, moved, filepath.Dir(f.canonical))
+		},
+	} {
+		f := wp6NewCourtFixture(t)
+		receipt := filepath.Join(f.dir, "proven.json")
+		if rc := f.court("H_LIVE_SWAP", "--holdout-stream="+f.hold, "--unlock-holdout", "--receipt-out="+receipt); rc != 0 {
+			t.Fatalf("setup: expected PROVEN_VALID unlock, got exit %d", rc)
+		}
+		swap(t, f)
+		for _, path := range []string{f.canonical, f.dir + "/no_such_dir/../research/prereg/trials.jsonl"} {
+			if ok, logs := liveReceiptGateResult(t, "--proven-receipt="+receipt, "--trial-log="+path); ok {
+				t.Errorf("%s: live accepted --trial-log=%s although the canonical log is a link: %s", name, path, logs)
+			}
+		}
+	}
 }
 
 func TestLiveGateRefusesAScratchReceiptEvenWhenEdited(t *testing.T) {

@@ -79,7 +79,7 @@ func parseCourtFlags(args []string) (courtFlags, error) {
 	fs.StringVar(&cf.streamPath, "stream", "", "path to dev bitemporal fact stream JSONL")
 	fs.StringVar(&cf.holdoutPath, "holdout-stream", "", "optional sealed holdout stream JSONL")
 	fs.BoolVar(&cf.unlockHoldout, "unlock-holdout", false, "single-shot holdout unlock")
-	fs.StringVar(&cf.scratchLogPath, "scratch-trial-log", "", "record the run in this scratch log instead of the canonical <repo root>/research/prereg/trials.jsonl, for reproduction and benchmarks: --prereg may live anywhere, a pass is UNCOUNTED_PASS (exit 4), the receipt says canonical=false and never supports live; exits 2 with --unlock-holdout or when the path names the canonical log")
+	fs.StringVar(&cf.scratchLogPath, "scratch-trial-log", "", "record the run in this scratch log instead of the canonical <repo root>/research/prereg/trials.jsonl, for reproduction and benchmarks: --prereg may live anywhere, a pass is UNCOUNTED_PASS (exit 4), the receipt says canonical=false and never supports live; exits 2 with --unlock-holdout, or when the path is blank, padded with whitespace, inside a research/prereg directory or a hard link")
 	fs.StringVar(&cf.receiptOut, "receipt-out", "", "optional path to save verdict JSON receipt")
 	fs.StringVar(&cf.devReportOut, "dev-report-out", "", "optional path to save the dev run's daily equity, realized volatility and drawdown, and DSR at --family-trials; requires --family-trials")
 	fs.IntVar(&cf.familyTrials, "family-trials", 0, "preregistered trial count of the whole strategy family (>= 1), used only for the --dev-report-out DSR; the verdict keeps the trial log's M")
@@ -101,10 +101,6 @@ func validateCourtFlags(cf courtFlags, logger *slog.Logger) bool {
 		logger.Error("required flags: --hypothesis, --prereg, --stream")
 		return false
 	}
-	if cf.scratchLogSet && strings.TrimSpace(cf.scratchLogPath) == "" {
-		logger.Error("--scratch-trial-log must be non-empty")
-		return false
-	}
 	if cf.scratchLogSet && cf.unlockHoldout {
 		logger.Error("--unlock-holdout needs the canonical trial log and cannot run with --scratch-trial-log")
 		return false
@@ -124,7 +120,7 @@ func validateCourtFlags(cf courtFlags, logger *slog.Logger) bool {
 	return true
 }
 
-func buildCourtRequest(cf courtFlags, trialLog string, logger *slog.Logger) (court.TrialRequest, int) {
+func buildCourtRequest(cf courtFlags, trialLog court.TrialLog, logger *slog.Logger) (court.TrialRequest, int) {
 	factory, err := resolveStrategyFactory(cf.strategyName)
 	if err != nil {
 		logger.Error("unknown strategy", "strategy", cf.strategyName, "err", err)
@@ -159,7 +155,7 @@ func buildCourtRequest(cf courtFlags, trialLog string, logger *slog.Logger) (cou
 		PreregSHA256:    preregHash,
 		DataSHA256:      streams.devSHA,
 		HoldoutSHA256:   streams.holdoutSHA,
-		TrialLogPath:    trialLog,
+		TrialLog:        trialLog,
 		Stream:          streams.dev,
 		StrategyFactory: factory,
 		UnlockHoldout:   cf.unlockHoldout,

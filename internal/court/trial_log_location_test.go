@@ -1,6 +1,8 @@
 package court
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,24 +12,43 @@ import (
 	"parangsae/internal/forward"
 )
 
-func canonicalTestLog(t *testing.T) string {
+func canonicalTestLog(t *testing.T) TrialLog {
 	t.Helper()
 	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "research", "prereg"), 0o755); err != nil {
+	prereg := filepath.Join(root, "research", "prereg", "prereg.md")
+	if err := os.MkdirAll(filepath.Dir(prereg), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module parangsae\n\ngo 1.27\n"), 0o600); err != nil {
+	for path, content := range map[string]string{
+		filepath.Join(root, "go.mod"): "module parangsae\n\ngo 1.27\n",
+		prereg:                        "# prereg\n",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	trialLog, err := CanonicalTrialLog(prereg)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return filepath.Join(root, "research", "prereg", "trials.jsonl")
+	return trialLog
 }
 
-func locatedRequest(logPath string) TrialRequest {
+func scratchTestLog(t *testing.T, path string) TrialLog {
+	t.Helper()
+	trialLog, err := ScratchTrialLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return trialLog
+}
+
+func locatedRequest(trialLog TrialLog) TrialRequest {
 	return TrialRequest{
 		HypothesisID:    "H_LOG_LOCATION",
 		PreregSHA256:    strings.Repeat("a", 64),
 		DataSHA256:      strings.Repeat("d", 64),
-		TrialLogPath:    logPath,
+		TrialLog:        trialLog,
 		Stream:          buildSyntheticEdgeStream(2024),
 		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 		Config:          defaultCourtTestConfig(),
@@ -35,26 +56,52 @@ func locatedRequest(logPath string) TrialRequest {
 }
 
 func TestJudgeRefusesToUnlockTheHoldoutOnAScratchLog(t *testing.T) {
+	scratch := scratchTestLog(t, filepath.Join(t.TempDir(), "trials.jsonl"))
+	req := locatedRequest(scratch)
+	req.UnlockHoldout = true
+	req.HoldoutStream = buildSyntheticEdgeStream(2025)
+	if _, err := Judge(req); !errors.Is(err, ErrTrialLogNotCanonical) {
+		t.Errorf("Judge must refuse to open the holdout, got %v", err)
+	}
+	if _, err := os.Stat(scratch.path); !os.IsNotExist(err) {
+		t.Errorf("a refused unlock must not write a trial (err=%v)", err)
+	}
+}
+
+func TestScratchTrialLogRefusesAFileBesideTheCanonicalLog(t *testing.T) {
 	canonical := canonicalTestLog(t)
-	for name, logPath := range map[string]string{
-		"outside_any_repository":   filepath.Join(t.TempDir(), "trials.jsonl"),
-		"beside_the_canonical_log": filepath.Join(filepath.Dir(canonical), "side.jsonl"),
-	} {
-		req := locatedRequest(logPath)
-		req.UnlockHoldout = true
-		req.HoldoutStream = buildSyntheticEdgeStream(2025)
-		if _, err := Judge(req); err == nil || !strings.Contains(err.Error(), "canonical") {
-			t.Errorf("%s: Judge must refuse to open the holdout, got %v", name, err)
+	if _, err := ScratchTrialLog(filepath.Join(filepath.Dir(canonical.path), "side.jsonl")); !errors.Is(err, ErrScratchLogNotSeparate) {
+		t.Errorf("a scratch log must stay out of research/prereg, got %v", err)
+	}
+}
+
+func TestJudgeRefusesAScratchLogThatBecameTheCanonicalLogAfterItWasResolved(t *testing.T) {
+	canonical := canonicalTestLog(t)
+	if _, err := Judge(locatedRequest(canonical)); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(canonical.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, link := range map[string]func(target, path string) error{"symlink": os.Symlink, "hard_link": os.Link} {
+		scratch := scratchTestLog(t, filepath.Join(t.TempDir(), "scratch.jsonl"))
+		if err := link(canonical.path, scratch.path); err != nil {
+			t.Fatal(err)
 		}
-		if _, err := os.Stat(logPath); !os.IsNotExist(err) {
-			t.Errorf("%s: a refused unlock must not write a trial (err=%v)", name, err)
+		if _, err := Judge(locatedRequest(scratch)); !errors.Is(err, ErrScratchLogNotSeparate) {
+			t.Errorf("%s: Judge must refuse the scratch run, got %v", name, err)
 		}
+	}
+	after, err := os.ReadFile(canonical.path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("a refused scratch run must not extend the canonical log (err=%v)", err)
 	}
 }
 
 func TestJudgeReportsADevPassOnlyForARunCountedInTheCanonicalLog(t *testing.T) {
-	scratchPath := filepath.Join(t.TempDir(), "trials.jsonl")
-	unlogged := locatedRequest("")
+	scratch := scratchTestLog(t, filepath.Join(t.TempDir(), "trials.jsonl"))
+	unlogged := locatedRequest(TrialLog{})
 	unlogged.CumulativeTrialsM = 1
 	for name, c := range map[string]struct {
 		req       TrialRequest
@@ -62,7 +109,7 @@ func TestJudgeReportsADevPassOnlyForARunCountedInTheCanonicalLog(t *testing.T) {
 		canonical bool
 	}{
 		"canonical": {locatedRequest(canonicalTestLog(t)), "DEV_PASS", true},
-		"scratch":   {locatedRequest(scratchPath), "UNCOUNTED_PASS", false},
+		"scratch":   {locatedRequest(scratch), "UNCOUNTED_PASS", false},
 		"unlogged":  {unlogged, "UNCOUNTED_PASS", false},
 	} {
 		v, err := Judge(c.req)
@@ -74,7 +121,7 @@ func TestJudgeReportsADevPassOnlyForARunCountedInTheCanonicalLog(t *testing.T) {
 			t.Errorf("%s: status=%s canonical=%v, want %s and %v", name, v.Status, canonical, c.status, c.canonical)
 		}
 	}
-	if rows, err := forward.ReadTrials(scratchPath); err != nil || len(rows) != 1 {
+	if rows, err := forward.ReadTrials(scratch.path); err != nil || len(rows) != 1 {
 		t.Fatalf("the scratch run must be recorded in the scratch log: rows=%d err=%v", len(rows), err)
 	}
 }

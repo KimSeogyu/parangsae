@@ -63,7 +63,7 @@ func newProvenance(req TrialRequest, devStream *timeline.Stream, freshStrategy e
 	}
 }
 
-func anchorTrialRecord(log trialLogLocation, seq int) (*TrialLogAnchor, error) {
+func anchorTrialRecord(log TrialLog, seq int) (*TrialLogAnchor, error) {
 	rows, err := forward.ReadTrials(log.path)
 	if err != nil {
 		return nil, err
