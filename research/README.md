@@ -36,6 +36,10 @@ Eight rule-based ETF strategies, preregistered as one batch before any run on re
 - [`etf_sector_lowvol`](prereg/2026-12-22-etf-sector-lowvol.md): three lowest-volatility KRX sectors.
 - [`etf_sector_reversal_1m`](prereg/2026-12-22-etf-sector-reversal-1m.md): three worst KRX sectors of the last month.
 
+One event strategy is preregistered after the batch as trial 12:
+
+- [`tender`](prereg/2026-12-22-tender-2015-2024.md): the unchanged tender-offer rule on 107 symbols and 316 filings of 2015-2024.
+
 ## 2026-12-19 Multi-Asset Forward Paper & Research Campaign
 
 Frozen research archive for the three parallel unseen forward paper engines (`2026-12-21` onward) and the closed 2-year Holdout verdict (`2025-01-01..2026-12-17`). The forward-ledger, PIT-guard, and backtestkit primitives now live in Rust workspace crates (`crates/forward-ledger`, `crates/pit`, `crates/backtestkit`). Live forward runtime caches and ledgers remain under `/data/` (gitignored).
