@@ -23,24 +23,6 @@ type amendScanState struct {
 	inReason    bool
 }
 
-func splitTenderAmendmentSections(plainText string) (string, string) {
-	norm := strings.ReplaceAll(strings.ReplaceAll(plainText, "\r\n", "\n"), "\r", "\n")
-	lines := strings.Split(norm, "\n")
-	scanLimit := min(len(lines), 80)
-
-	if hdrIdx := findAmendHeaderIdx(lines[:scanLimit]); hdrIdx >= 0 {
-		hdr, ok := parseAmendHeader(hdrIdx, lines[hdrIdx])
-		if !ok {
-			return plainText, ""
-		}
-		return splitSideBySideAmend(lines, hdr)
-	}
-	if vert, ok := splitVerticalAmend(lines, scanLimit); ok {
-		return vert, ""
-	}
-	return plainText, ""
-}
-
 func findAmendHeaderIdx(lines []string) int {
 	for i, line := range lines {
 		if reAmendBefore.MatchString(line) && reAmendAfter.MatchString(line) {
@@ -230,47 +212,4 @@ func (st *amendScanState) handleUnprojectedSpaceLine(trimmed, key string) bool {
 	}
 	st.afterRows = append(st.afterRows, trimmed)
 	return false
-}
-
-func splitVerticalAmend(lines []string, scanLimit int) (string, bool) {
-	vertBeforeIdx, vertAfterIdx := findVertBounds(lines, scanLimit)
-	if vertBeforeIdx < 0 || vertAfterIdx <= vertBeforeIdx {
-		return "", false
-	}
-	var filtered []string
-	inBefore := false
-	for i, raw := range lines {
-		t := strings.TrimSpace(raw)
-		if i >= vertBeforeIdx && reAmendVertBefore.MatchString(t) {
-			inBefore = true
-			continue
-		}
-		if inBefore && reAmendVertAfter.MatchString(t) {
-			inBefore = false
-			if rest := strings.TrimSpace(reAmendVertAfter.ReplaceAllString(t, "")); rest != "" {
-				filtered = append(filtered, rest)
-			}
-			continue
-		}
-		if !inBefore {
-			filtered = append(filtered, raw)
-		}
-	}
-	return strings.Join(filtered, "\n"), true
-}
-
-func findVertBounds(lines []string, scanLimit int) (int, int) {
-	vertBeforeIdx, vertAfterIdx := -1, -1
-	for i := 0; i < scanLimit; i++ {
-		t := strings.TrimSpace(lines[i])
-		if vertBeforeIdx < 0 && reAmendVertBefore.MatchString(t) {
-			vertBeforeIdx = i
-			continue
-		}
-		if vertBeforeIdx >= 0 && reAmendVertAfter.MatchString(t) {
-			vertAfterIdx = i
-			break
-		}
-	}
-	return vertBeforeIdx, vertAfterIdx
 }

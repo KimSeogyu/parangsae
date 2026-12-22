@@ -3,8 +3,6 @@ package tender
 import (
 	"strings"
 	"unicode/utf8"
-
-	"parangsae/internal/fixed"
 )
 
 type verticalOfferCols struct {
@@ -27,13 +25,20 @@ func isShortCell(cell string, maxRunes int) bool {
 	return utf8.RuneCountInString(cell) <= maxRunes
 }
 
+func isClassHeaderCell(cell string) bool {
+	return containsAnySubstring(cell, []string{"류", "구"}) && reClassColHdr.MatchString(cell)
+}
+
 func isOfferPriceHeaderCell(cell string) bool {
+	if !strings.Contains(cell, "격") {
+		return false
+	}
 	loc := reOfferPriceAnchor.FindStringIndex(cell)
 	return loc != nil && !reOfferPriceSkipTail.MatchString(cell[loc[1]:])
 }
 
 func isTargetQtyHeaderCell(cell string) bool {
-	return reTargetQtyAnchor.MatchString(cell) && !strings.Contains(cell, "최소")
+	return strings.Contains(cell, "예") && reTargetQtyAnchor.MatchString(cell) && !strings.Contains(cell, "최소")
 }
 
 func (cols *verticalOfferCols) absorbHeaderCell(off int, cell string) bool {
@@ -84,8 +89,7 @@ func readVerticalOfferRow(window []string, wantPreferred bool) multiColOffer {
 	if px, ok := parsePriceCell(window[rowStart+cols.priceOff]); ok && !px.IsZero() {
 		out.price, out.hasPrice = px, true
 	}
-	qtyCell := strings.TrimSpace(strings.TrimPrefix(window[rowStart+cols.qtyOff], "최대"))
-	if q, ok := parseQtyCell(qtyCell); ok && !q.IsZero() {
+	if q, ok := parseTargetQtyCell(window[rowStart+cols.qtyOff]); ok && !q.IsZero() {
 		out.qty, out.hasQty = q, true
 	}
 	return out
@@ -94,7 +98,7 @@ func readVerticalOfferRow(window []string, wantPreferred bool) multiColOffer {
 func extractVerticalOfferTable(lines []string, wantPreferred bool) multiColOffer {
 	cells := nonEmptyTrimmedLines(lines)
 	for i := 0; i+4 < len(cells); i++ {
-		if !reClassColHdr.MatchString(cells[i]) || !isShortCell(cells[i], 20) {
+		if !isShortCell(cells[i], 20) || !isClassHeaderCell(cells[i]) {
 			continue
 		}
 		if out := readVerticalOfferRow(cells[i:], wantPreferred); out.hasPrice || out.hasQty {
@@ -113,37 +117,41 @@ func isVerticalResultHeader(target, tendered, bought string) bool {
 		reBoughtQtyAnchor.MatchString(reTargetQtyAnchor.ReplaceAllString(bought, " "))
 }
 
-func parseVerticalResultQtyCell(cell string) (fixed.Qty, bool) {
-	cleaned := strings.TrimSpace(reFootnoteTag.ReplaceAllString(cell, " "))
-	if idx := strings.IndexByte(cleaned, '('); idx > 0 {
-		cleaned = strings.TrimSpace(cleaned[:idx])
-	}
-	return parseQtyCell(cleaned)
-}
-
-func readVerticalResultQtys(values []string) multiColResult {
-	tq, tok := parseVerticalResultQtyCell(values[0])
-	eq, eok := parseVerticalResultQtyCell(values[1])
-	bq, bok := parseVerticalResultQtyCell(values[2])
-	if !tok || !eok || !bok {
-		return multiColResult{}
-	}
-	return multiColResult{target: tq, tendered: eq, bought: bq, ok: true}
-}
-
-func extractVerticalResultQtys(lines []string) multiColResult {
+func extractVerticalResultQtys(lines []string, wantPreferred bool) multiColResult {
 	cells := nonEmptyTrimmedLines(lines)
-	for i := 0; i+6 < len(cells); i++ {
+	for i := 0; i+6 <= len(cells); i++ {
 		if !isVerticalResultHeader(cells[i], cells[i+1], cells[i+2]) {
 			continue
 		}
-		valStart := i + 3
-		if _, isQty := parseVerticalResultQtyCell(cells[valStart]); !isQty {
-			valStart++
-		}
-		if out := readVerticalResultQtys(cells[valStart : valStart+3]); out.ok {
-			return out
+		rows := collectVerticalResultRows(cells[i+3:])
+		if chosen := selectClassSlice(rows, wantPreferred, false); chosen != nil {
+			return readResultRowQtys(chosen, resultPipeCols{tCol: 0, eCol: 1, bCol: 2})
 		}
 	}
 	return multiColResult{}
+}
+
+func collectVerticalResultRows(cells []string) classRows {
+	var rows classRows
+	for at := 0; at < len(cells); at += 3 {
+		label := ""
+		if !reShareCountCell.MatchString(cells[at]) {
+			label = cells[at]
+			at++
+		}
+		if at+3 > len(cells) || !areShareCountCells(cells[at:at+3]) {
+			break
+		}
+		assignResultPipeRow(label, cells[at:at+3], &rows)
+	}
+	return rows
+}
+
+func areShareCountCells(cells []string) bool {
+	for _, c := range cells {
+		if !reShareCountCell.MatchString(c) {
+			return false
+		}
+	}
+	return true
 }

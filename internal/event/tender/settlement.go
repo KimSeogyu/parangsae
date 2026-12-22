@@ -3,6 +3,7 @@ package tender
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 func containsAnySubstring(s string, subs []string) bool {
@@ -52,31 +53,50 @@ func hasUnnegatedSingleCue(s, cue string) bool {
 	}
 }
 
-var treasurySwapVerbCues = []string{"교부", "지급", "대체", "이전", "교환", "현물", "배정"}
+var (
+	treasurySwapVerbCues  = []string{"교부", "지급", "대체", "이전", "교환", "현물", "배정", "갈음"}
+	treasuryRetentionCues = []string{"취득", "소각", "매수", "대상으로", "제외"}
+	treasuryPaymentCues   = []string{"현금", "금전", "대금"}
+)
 
 func hasSettlementTreasuryOrDeliverySwap(win string) bool {
 	return hasUnnegatedTreasurySwap(win) || hasUnnegatedShareDeliverySwap(win)
 }
 
 func hasUnnegatedTreasurySwap(win string) bool {
-	search := win
+	search := joinWrappedClauseLines(win)
 	for {
 		idx := strings.Index(search, "자기주식")
 		if idx < 0 {
 			return false
 		}
 		after := search[idx+len("자기주식"):]
-		trimmedAfter := strings.TrimLeft(after, " \t의을를으로")
-		hasSwapVerb := containsAnySubstring(sliceRunes(trimmedAfter, 16), treasurySwapVerbCues)
-		isSelfAcquire := strings.HasPrefix(trimmedAfter, "취득") ||
-			strings.HasPrefix(trimmedAfter, "소각") ||
-			strings.HasPrefix(trimmedAfter, "공개매수") ||
-			strings.HasPrefix(trimmedAfter, "매수")
-		if hasSwapVerb && !isSelfAcquire && !isNegatedSwapCueAfter(after) {
+		if !isNegatedSwapCueAfter(after) && deliversTreasuryShares(after) {
 			return true
 		}
 		search = after
 	}
+}
+
+func deliversTreasuryShares(after string) bool {
+	clause := reTreasuryBesideCash.ReplaceAllString(reParenthetical.ReplaceAllString(after, ""), "")
+	if end := reClauseEnd.FindStringIndex(clause); end != nil {
+		clause = clause[:end[0]]
+	}
+	for _, verb := range treasurySwapVerbCues {
+		if at := strings.Index(clause, verb); at >= 0 && !keepsTreasuryShares(clause[:at]) {
+			return true
+		}
+	}
+	return false
+}
+
+func keepsTreasuryShares(lead string) bool {
+	if reTreasuryHandedOver.MatchString(lead) {
+		return reCashHandedOver.MatchString(lead) ||
+			containsAnySubstring(reTenderConsideration.ReplaceAllString(lead, " "), treasuryRetentionCues)
+	}
+	return containsAnySubstring(lead, treasuryRetentionCues) || containsAnySubstring(lead, treasuryPaymentCues)
 }
 
 func hasUnnegatedShareDeliverySwap(win string) bool {
@@ -100,11 +120,15 @@ func hasUnnegatedShareDeliverySwap(win string) bool {
 }
 
 func tailRunes(s string, maxRunes int) string {
-	r := []rune(s)
-	if len(r) <= maxRunes {
-		return s
+	start := len(s)
+	for range maxRunes {
+		if start == 0 {
+			break
+		}
+		_, size := utf8.DecodeLastRuneInString(s[:start])
+		start -= size
 	}
-	return string(r[len(r)-maxRunes:])
+	return s[start:]
 }
 
 func sliceSettlementFieldWindow(tail string, maxRunes int) string {
@@ -125,8 +149,15 @@ func sliceSettlementFieldWindow(tail string, maxRunes int) string {
 	return strings.Join(kept, "\n")
 }
 
+func dropNegatedCash(text string) string {
+	for _, negated := range []*regexp.Regexp{reNegatedCashMethod, reReplacedCash, reReplacedMoney} {
+		text = negated.ReplaceAllString(text, " ")
+	}
+	return text
+}
+
 func detectSettlementMedium(plainText string) (isCash, isShareSwap bool) {
-	cleaned := rePriceOrSwapHeading.ReplaceAllString(plainText, " ")
+	cleaned := dropNegatedCash(rePriceOrSwapHeading.ReplaceAllString(plainText, " "))
 	hasExplicitCash := hasNonFractionalCashCue(cleaned, explicitCashCues) ||
 		hasAnchoredNonFractionalCash(cleaned, rePayCellAnchor, 100) ||
 		hasAnchoredNonFractionalCash(cleaned, reTenderProceedsAnchor, 100)

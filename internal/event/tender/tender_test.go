@@ -874,7 +874,7 @@ func TestWildOpenDARTTenderBoilerplateAndVerticalTables(t *testing.T) {
 	if !offer.hasPrice || !offer.hasQty || offer.price.Ticks() != 5_500*fixed.Scale || offer.qty.WholeInt() != 3_200_000 {
 		t.Fatalf("vertical offer table failed: px=%d qty=%d %v %v", offer.price.Ticks(), offer.qty.WholeInt(), offer.hasPrice, offer.hasQty)
 	}
-	if detectIsPreferred("공개매수신고서", "059210", offerText) {
+	if detectIsPreferred("공개매수신고서", "059210", &offerTables{body: offerText}) {
 		t.Fatal("vertical common offer table with unrelated 우선주 line must not classify as preferred")
 	}
 
