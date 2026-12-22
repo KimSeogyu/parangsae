@@ -121,7 +121,7 @@ func (rs *runState) groupStepBars() {
 		rs.barsBySym[k] = rs.barsBySym[k][:0]
 	}
 	for _, b := range rs.stepBars {
-		if !rs.offeredBars.offer(b) {
+		if !rs.offerBar(b) {
 			continue
 		}
 		rs.barsBySym[b.Symbol] = append(rs.barsBySym[b.Symbol], b)

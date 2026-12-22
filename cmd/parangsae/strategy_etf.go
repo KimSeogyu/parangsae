@@ -56,7 +56,7 @@ func (s *etfCTAStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRe
 	}
 	s.hist.ingest(ctx, true)
 	syms := s.hist.symbols()
-	active := make([]string, 0, len(syms))
+	active := s.hist.scratch.eligible[:0]
 	vols := make(map[string]int64, len(syms))
 	for _, sym := range syms {
 		bar, ok := ctx.LatestBar(sym)
@@ -72,8 +72,9 @@ func (s *etfCTAStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRe
 		}
 	}
 	return rebalanceTargetOrders(ctx, rebalanceConfig{
-		targetsBps: inverseVolWeightsBps(vols, active),
+		targetsBps: s.hist.scratch.inverseVolWeightsBps(vols, active),
 		markets:    s.hist.markets,
+		scratch:    &s.hist.scratch,
 		driftBps:   defaultRebalanceDriftB,
 		tif:        execution.TIFMOC,
 	})
@@ -94,7 +95,7 @@ func (s *etfRiskParityStrat) OnDecision(ctx *engine.CausalContext) ([]execution.
 	s.hist.ingest(ctx, true)
 	syms := s.hist.symbols()
 	vols := make(map[string]int64, len(syms))
-	eligible := make([]string, 0, len(syms))
+	eligible := s.hist.scratch.eligible[:0]
 	for _, sym := range syms {
 		vol, ok := s.hist.realizedVolBps(sym, s.volWin)
 		if !ok || vol <= 0 {
@@ -104,8 +105,9 @@ func (s *etfRiskParityStrat) OnDecision(ctx *engine.CausalContext) ([]execution.
 		eligible = append(eligible, sym)
 	}
 	return rebalanceTargetOrders(ctx, rebalanceConfig{
-		targetsBps: inverseVolWeightsBps(vols, eligible),
+		targetsBps: s.hist.scratch.inverseVolWeightsBps(vols, eligible),
 		markets:    s.hist.markets,
+		scratch:    &s.hist.scratch,
 		driftBps:   s.driftBps,
 		tif:        execution.TIFMOC,
 	})
@@ -203,6 +205,7 @@ func (s *regimeSwitchStrat) OnDecision(ctx *engine.CausalContext) ([]execution.O
 	return rebalanceTargetOrders(ctx, rebalanceConfig{
 		targetsBps: s.computeTargets(syms, stress),
 		markets:    s.hist.markets,
+		scratch:    &s.hist.scratch,
 		driftBps:   s.driftBps,
 		tif:        execution.TIFMOC,
 	})
@@ -259,6 +262,7 @@ func (s *residualMomStrat) OnDecision(ctx *engine.CausalContext) ([]execution.Or
 	return rebalanceTargetOrders(ctx, rebalanceConfig{
 		targetsBps: targets,
 		markets:    s.hist.markets,
+		scratch:    &s.hist.scratch,
 		driftBps:   defaultRebalanceDriftB,
 		tif:        execution.TIFDay,
 	})

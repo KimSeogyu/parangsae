@@ -13,6 +13,19 @@ import (
 	"parangsae/internal/pit"
 )
 
+type rebalanceScratch struct {
+	eligible   []string
+	weightsBps map[string]int64
+	orders     []execution.OrderRequest
+}
+
+func (s *rebalanceScratch) inverseVolWeightsBps(vols map[string]int64, eligible []string) map[string]int64 {
+	s.eligible = eligible
+	clear(s.weightsBps)
+	addInverseVolWeightsBps(s.weightsBps, vols, eligible)
+	return s.weightsBps
+}
+
 type rebalanceOrderCtx struct {
 	ctx          *engine.CausalContext
 	cfg          rebalanceConfig
@@ -115,10 +128,11 @@ func rebalanceTargetOrders(ctx *engine.CausalContext, cfg rebalanceConfig) ([]ex
 	if equityTicks <= 0 {
 		return nil, nil
 	}
-	batch := rebalanceBatch{remCashTicks: ctx.Cash().Ticks()}
+	batch := rebalanceBatch{orders: cfg.scratch.orders[:0], remCashTicks: ctx.Cash().Ticks()}
 	for _, sym := range collectRebalanceSymbols(ctx, cfg.targetsBps) {
 		batch.add(evalRebalanceSymbol(rebalanceOrderCtx{ctx: ctx, cfg: cfg, sym: sym, remCashTicks: batch.remCashTicks}, equityTicks))
 	}
+	cfg.scratch.orders = batch.orders
 	return batch.orders, nil
 }
 

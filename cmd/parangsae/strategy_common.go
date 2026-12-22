@@ -36,6 +36,7 @@ type rebalanceConfig struct {
 	markets    map[string]instrument.Market
 	driftBps   int64
 	tif        execution.TimeInForce
+	scratch    *rebalanceScratch
 }
 
 func resolveStrategyFactory(name string) (func() engine.Strategy, error) {

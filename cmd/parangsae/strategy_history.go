@@ -23,6 +23,7 @@ type barHistory struct {
 	bySymbol map[string]*symbolCloses
 	sorted   []string
 	markets  map[string]instrument.Market
+	scratch  rebalanceScratch
 	maxKeep  int
 }
 
@@ -33,6 +34,7 @@ func newBarHistory(maxKeep int) *barHistory {
 	return &barHistory{
 		bySymbol: make(map[string]*symbolCloses),
 		markets:  make(map[string]instrument.Market),
+		scratch:  rebalanceScratch{weightsBps: make(map[string]int64)},
 		maxKeep:  maxKeep,
 	}
 }
@@ -153,6 +155,12 @@ func isqrtUint64(n uint64) uint64 {
 }
 
 func inverseVolWeightsBps(vols map[string]int64, syms []string) map[string]int64 {
+	out := make(map[string]int64, len(syms))
+	addInverseVolWeightsBps(out, vols, syms)
+	return out
+}
+
+func addInverseVolWeightsBps(out, vols map[string]int64, syms []string) {
 	type invEntry struct {
 		sym string
 		w   int64
@@ -172,9 +180,8 @@ func inverseVolWeightsBps(vols map[string]int64, syms []string) map[string]int64
 		items = append(items, invEntry{sym: sym, w: inv})
 		total += inv
 	}
-	out := make(map[string]int64, len(items))
 	if total <= 0 {
-		return out
+		return
 	}
 	var allocated int64
 	for _, it := range items {
@@ -184,5 +191,4 @@ func inverseVolWeightsBps(vols map[string]int64, syms []string) map[string]int64
 			allocated += w
 		}
 	}
-	return out
 }

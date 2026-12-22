@@ -29,17 +29,23 @@ func compareBarSlots(a, b barSlot) int {
 
 type offeredBars map[string][]barSlot
 
-func (o offeredBars) offer(bar pit.MarketBar) bool {
-	slots := o[bar.Symbol]
-	slot := slotOf(bar)
+func (o offeredBars) find(bar pit.MarketBar) (int, bool) {
+	slots, slot := o[bar.Symbol], slotOf(bar)
 	if n := len(slots); n == 0 || compareBarSlots(slots[n-1], slot) < 0 {
-		o[bar.Symbol] = append(slots, slot)
-		return true
+		return n, false
 	}
-	i, offered := slices.BinarySearchFunc(slots, slot, compareBarSlots)
+	return slices.BinarySearchFunc(slots, slot, compareBarSlots)
+}
+
+func (rs *runState) offerBar(bar pit.MarketBar) bool {
+	i, offered := rs.offeredBars.find(bar)
 	if offered {
 		return false
 	}
-	o[bar.Symbol] = slices.Insert(slots, i, slot)
+	slots := rs.offeredBars[bar.Symbol]
+	if len(slots) == cap(slots) {
+		slots = slices.Grow(slots, rs.projectedGrowth(len(slots)))
+	}
+	rs.offeredBars[bar.Symbol] = slices.Insert(slots, i, slotOf(bar))
 	return true
 }

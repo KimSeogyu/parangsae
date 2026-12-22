@@ -177,17 +177,19 @@ func (s *LiveFeedState) InvokeStrategy(req InvokeRequest) ([]execution.OrderRequ
 		pendCopy[k] = v
 	}
 	ctx := CausalContext{
-		decision:     req.Decision,
-		date:         req.Date,
-		stream:       stream,
-		stepFacts:    append([]timeline.Causal[timeline.Fact](nil), req.StepFacts...),
-		led:          req.Ledger.Clone(),
-		marks:        replay.marks,
-		latestBars:   replay.bars,
-		discIdx:      replay.discIdx,
-		fundIdx:      replay.fundIdx,
-		seriesIdx:    replay.seriesIdx,
-		pendingBySym: pendCopy,
+		decision:  req.Decision,
+		date:      req.Date,
+		stepFacts: append([]timeline.Causal[timeline.Fact](nil), req.StepFacts...),
+		state: &visibleState{
+			stream:       stream,
+			led:          req.Ledger.Clone(),
+			marks:        replay.marks,
+			latestBars:   replay.bars,
+			discIdx:      replay.discIdx,
+			fundIdx:      replay.fundIdx,
+			seriesIdx:    replay.seriesIdx,
+			pendingBySym: pendCopy,
+		},
 	}
 	orders, err := invokeOnDecision(req.Strategy, &ctx)
 	if err != nil {

@@ -21,7 +21,7 @@ func TestOfferedBarsAcceptEachBarIdentityOnceInAnyOrder(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(2, 3))
 	for range 50 {
-		offered := make(offeredBars)
+		run := &runState{offeredBars: make(offeredBars), res: &RunResult{}}
 		seen := make(map[identity]bool)
 		repeats := 0
 		for range 400 {
@@ -37,8 +37,8 @@ func TestOfferedBarsAcceptEachBarIdentityOnceInAnyOrder(t *testing.T) {
 			if bar.Interval != instrument.Interval1D {
 				id.open = BarOpenMicros(bar)
 			}
-			if got, want := offered.offer(bar), !seen[id]; got != want {
-				t.Fatalf("offer(%+v) = %v, want %v", bar, got, want)
+			if got, want := run.offerBar(bar), !seen[id]; got != want {
+				t.Fatalf("offerBar(%+v) = %v, want %v", bar, got, want)
 			}
 			if seen[id] {
 				repeats++

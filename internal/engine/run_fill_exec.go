@@ -232,11 +232,9 @@ func (rs *runState) commitOrderFill(oc orderCommit) (pendingOrder, bool, error) 
 	return rs.handlePartialFill(oc.dt, oc.po, oc.bar.Date, oc.ev.Qty)
 }
 
-const minFillCapacity = 64
-
 func (rs *runState) recordFill(dt timeline.DecisionTime, ev ledger.FillEvent, verifiedRaw bool) {
-	if n := len(rs.res.Fills); n == cap(rs.res.Fills) {
-		rs.res.Fills = slices.Grow(rs.res.Fills, max(n, minFillCapacity))
+	if len(rs.res.Fills) == cap(rs.res.Fills) {
+		rs.res.Fills = slices.Grow(rs.res.Fills, rs.projectedGrowth(len(rs.res.Fills)))
 	}
 	rs.res.Fills = append(rs.res.Fills, ev)
 	rs.res.FillDecisionTimes = append(rs.res.FillDecisionTimes, dt)

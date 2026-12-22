@@ -17,24 +17,19 @@ type barCapKey struct {
 }
 
 type runState struct {
+	visibleState
 	cfg               RunConfig
 	strat             Strategy
-	stream            *timeline.Stream
 	cur               timeline.StreamCursor
-	led               *ledger.Ledger
 	conservation      *ledger.ConservationCheck
 	res               *RunResult
 	effCollateralBps  fixed.Bps
 	effMaturityDays   int
 	missingBarLimit   int
-	latestBars        map[string]pit.MarketBar
 	directBarMark     map[string]bool
 	delistedSyms      map[string]bool
 	seenOrderIDs      map[string]bool
 	entitlementSpecs  map[string]entitlementMarkSpec
-	discIdx           *pit.DisclosureIndex
-	fundIdx           *pit.FundamentalIndex
-	seriesIdx         *pit.SeriesIndex
 	parentSym         map[string]string
 	childrenByRoot    map[string][]string
 	activeEpisodes    map[string]*symbolEpisode
@@ -44,7 +39,6 @@ type runState struct {
 	stepActions       []ledger.CorpAction
 	barsBySym         map[string][]pit.MarketBar
 	offeredBars       offeredBars
-	pendingBySym      map[string]int
 	barFilledQtyTicks map[barCapKey]int64
 	preCloseMarks     map[string]fixed.Price
 	openMarks         map[string]fixed.Price
@@ -110,30 +104,24 @@ func newRunState(stream *timeline.Stream, strat Strategy, cfg RunConfig, numTime
 		ZeroBasisEntitlements: make(map[string]bool),
 	}
 	return &runState{
+		visibleState:      newVisibleState(stream, led, res.Marks),
 		cfg:               cfg,
 		strat:             strat,
-		stream:            stream,
 		cur:               stream.Cursor(),
-		led:               led,
 		conservation:      ledger.NewConservationCheck(),
 		res:               res,
 		effCollateralBps:  effCollateralBps,
 		effMaturityDays:   effMaturityDays,
 		missingBarLimit:   max(MaxMissingBarSessions, cfg.FillDelayBars+4),
-		latestBars:        make(map[string]pit.MarketBar),
 		directBarMark:     make(map[string]bool),
 		delistedSyms:      make(map[string]bool),
 		seenOrderIDs:      make(map[string]bool),
 		entitlementSpecs:  make(map[string]entitlementMarkSpec),
-		discIdx:           pit.NewDisclosureIndex(),
-		fundIdx:           pit.NewFundamentalIndex(),
-		seriesIdx:         pit.NewSeriesIndex(),
 		parentSym:         make(map[string]string),
 		childrenByRoot:    make(map[string][]string),
 		activeEpisodes:    make(map[string]*symbolEpisode),
 		barsBySym:         make(map[string][]pit.MarketBar),
 		offeredBars:       make(offeredBars),
-		pendingBySym:      make(map[string]int),
 		barFilledQtyTicks: make(map[barCapKey]int64),
 		preCloseMarksBuf:  make(map[string]fixed.Price),
 		openMarksBuf:      make(map[string]fixed.Price),
@@ -173,6 +161,14 @@ func (rs *runState) stepErrorResult(err error) *RunResult {
 		return rs.res
 	}
 	return nil
+}
+
+const minRecordGrowth = 32
+
+func (rs *runState) projectedGrowth(recorded int) int {
+	taken := len(rs.res.EquityCurve) + 1
+	left := cap(rs.res.EquityCurve) - len(rs.res.EquityCurve)
+	return max(recorded*left/taken, minRecordGrowth)
 }
 
 func (rs *runState) rejectOrder(dt timeline.DecisionTime, date timeline.Date, req execution.OrderRequest, reason string) {

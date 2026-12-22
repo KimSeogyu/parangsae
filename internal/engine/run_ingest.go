@@ -129,19 +129,7 @@ func (rs *runState) invokeStrategy(dt timeline.DecisionTime, ctxDate timeline.Da
 	for _, po := range rs.queued {
 		rs.pendingBySym[po.req.Symbol]++
 	}
-	ctx := CausalContext{
-		decision:     dt,
-		date:         ctxDate,
-		stream:       rs.stream,
-		stepFacts:    rs.stepFactsBuf,
-		led:          rs.led,
-		marks:        rs.res.Marks,
-		latestBars:   rs.latestBars,
-		discIdx:      rs.discIdx,
-		fundIdx:      rs.fundIdx,
-		seriesIdx:    rs.seriesIdx,
-		pendingBySym: rs.pendingBySym,
-	}
+	ctx := CausalContext{decision: dt, date: ctxDate, stepFacts: rs.stepFactsBuf, state: &rs.visibleState}
 	orders, err := invokeOnDecision(rs.strat, &ctx)
 	if err != nil {
 		return fmt.Errorf("strategy %s at %d: %w", rs.strat.Name(), dt.Micros(), err)
