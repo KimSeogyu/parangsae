@@ -166,10 +166,7 @@ func (c *Client) SubmitOrder(ctx context.Context, reqOrder execution.OrderReques
 	}
 	post, err := c.prepareTradingPost(ctx, "/uapi/domestic-stock/v1/trading/order-cash", params.trID, payload)
 	if err != nil {
-		return execution.OrderReport{}, fmt.Errorf("%w: %w", execution.ErrOrderNotSent, err)
-	}
-	if err := ctx.Err(); err != nil {
-		return execution.OrderReport{}, fmt.Errorf("%w: %w", execution.ErrOrderNotSent, err)
+		return execution.OrderReport{}, err
 	}
 	res, err := c.sendTradingPost(post)
 	if err != nil {
@@ -255,7 +252,11 @@ func (c *Client) CancelOrder(ctx context.Context, req execution.CancelRequest) (
 		"ORD_UNPR":           "0",
 		"QTY_ALL_ORD_YN":     "Y",
 	}
-	res, err := c.postTradingJSON(ctx, "/uapi/domestic-stock/v1/trading/order-rvsecncl", trID, payload)
+	post, err := c.prepareTradingPost(ctx, "/uapi/domestic-stock/v1/trading/order-rvsecncl", trID, payload)
+	if err != nil {
+		return execution.OrderReport{}, err
+	}
+	res, err := c.sendTradingPost(post)
 	if err != nil {
 		return execution.OrderReport{}, err
 	}

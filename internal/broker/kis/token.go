@@ -123,7 +123,7 @@ func (c *Client) fetchTokenBody(ctx context.Context) ([]byte, error) {
 	}
 	if resp.StatusCode != http.StatusOK {
 		apiErr := c.apiErrorWithToken("token", httpResult{statusCode: resp.StatusCode, body: body, token: c.token})
-		if isTransientStatus(resp.StatusCode, body) {
+		if isTransientStatus(resp.StatusCode, body) || isTokenIssuanceLimitBody(body) {
 			return nil, markTransient(apiErr)
 		}
 		return nil, apiErr

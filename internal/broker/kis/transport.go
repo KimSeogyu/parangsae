@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"parangsae/internal/execution"
 )
 
 type httpResult struct {
@@ -154,7 +156,7 @@ type tradingPost struct {
 	trID  string
 }
 
-func (c *Client) prepareTradingPost(ctx context.Context, path, trID string, payload map[string]string) (tradingPost, error) {
+func (c *Client) buildTradingPost(ctx context.Context, path, trID string, payload map[string]string) (tradingPost, error) {
 	tok, err := c.ensureToken(ctx)
 	if err != nil {
 		return tradingPost{}, err
@@ -175,6 +177,17 @@ func (c *Client) prepareTradingPost(ctx context.Context, path, trID string, payl
 	return tradingPost{req: httpReq, token: tok, trID: trID}, nil
 }
 
+func (c *Client) prepareTradingPost(ctx context.Context, path, trID string, payload map[string]string) (tradingPost, error) {
+	post, err := c.buildTradingPost(ctx, path, trID, payload)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return tradingPost{}, fmt.Errorf("%w: %w", execution.ErrOrderNotSent, err)
+	}
+	return post, nil
+}
+
 func (c *Client) sendTradingPost(p tradingPost) (httpResult, error) {
 	resp, err := c.http.Do(p.req)
 	if err != nil {
@@ -192,14 +205,6 @@ func (c *Client) sendTradingPost(p tradingPost) (httpResult, error) {
 		token:      p.token,
 		trID:       p.trID,
 	}, nil
-}
-
-func (c *Client) postTradingJSON(ctx context.Context, path, trID string, payload map[string]string) (httpResult, error) {
-	p, err := c.prepareTradingPost(ctx, path, trID, payload)
-	if err != nil {
-		return httpResult{}, err
-	}
-	return c.sendTradingPost(p)
 }
 
 type contCursor struct {

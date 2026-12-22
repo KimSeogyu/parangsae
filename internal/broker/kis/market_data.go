@@ -60,14 +60,14 @@ func (c *Client) fetchDailyChart(ctx context.Context, cq dailyChartQuery) (*kisD
 		return nil, err
 	}
 	if res.statusCode != http.StatusOK {
-		return nil, c.apiError("chart", res)
+		return nil, c.apiErrorWithToken("chart", res)
 	}
 	var out kisDailyResp
 	if err := json.Unmarshal(res.body, &out); err != nil {
 		return nil, err
 	}
 	if out.RtCd != "0" {
-		return nil, fmt.Errorf("%w: %s", ErrAPIRejected, c.scrub(out.Msg1))
+		return nil, fmt.Errorf("%w: %s", ErrAPIRejected, c.scrubWithToken(out.Msg1, res.token))
 	}
 	return &out, nil
 }

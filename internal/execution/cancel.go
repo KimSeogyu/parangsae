@@ -129,28 +129,27 @@ func (g *GuardedExecutor) handleCancelErrorLocked(entry *OrderEntry, cancelErr e
 		if dErr != nil || deniedNext == StateUnknown {
 			_ = g.latchHaltLocked("cancel_denied_unknown:" + cid)
 		}
-		return OrderReport{
-			ClientOrderID:   cid,
-			BrokerOrgNo:     entry.BrokerOrgNo,
-			BrokerOrderID:   entry.BrokerOrderID,
-			State:           entry.State,
-			FilledQty:       entry.FilledQty,
-			AvgFillPrice:    entry.AvgFillPrice,
-			CumFillNotional: entry.FilledNotional,
-		}, cancelErr
+		return reportFromEntry(entry), cancelErr
+	}
+	if errors.Is(cancelErr, ErrOrderNotSent) {
+		return reportFromEntry(entry), cancelErr
 	}
 	_, _ = StepOrder(entry, EvTimeout, StepOrderOptions{MaxAttempts: g.maxAttempts})
 	_ = g.appendOrderReportWALLocked("TIMEOUT", entry, cancelErr.Error())
 	_ = g.latchHaltLocked("cancel_timeout:" + cid)
+	return reportFromEntry(entry), cancelErr
+}
+
+func reportFromEntry(entry *OrderEntry) OrderReport {
 	return OrderReport{
-		ClientOrderID:   cid,
+		ClientOrderID:   entry.ClientOrderID,
 		BrokerOrgNo:     entry.BrokerOrgNo,
 		BrokerOrderID:   entry.BrokerOrderID,
-		State:           StateUnknown,
+		State:           entry.State,
 		FilledQty:       entry.FilledQty,
 		AvgFillPrice:    entry.AvgFillPrice,
 		CumFillNotional: entry.FilledNotional,
-	}, cancelErr
+	}
 }
 
 func (g *GuardedExecutor) handleCancelReportLocked(entry *OrderEntry, rep OrderReport) (OrderReport, error) {

@@ -31,6 +31,10 @@ func isRateLimitBody(body []byte) bool {
 	return extractKISErrorCode(body) == "EGW00201"
 }
 
+func isTokenIssuanceLimitBody(body []byte) bool {
+	return extractKISErrorCode(body) == "EGW00133"
+}
+
 func isExpiredTokenCode(code string) bool {
 	switch strings.TrimSpace(code) {
 	case "EGW00121", "EGW00122", "EGW00123":
@@ -124,13 +128,6 @@ func (c *Client) scrubWithToken(s, tok string) string {
 	return out
 }
 
-func (c *Client) scrub(s string) string {
-	c.mu.Lock()
-	tok := c.token
-	c.mu.Unlock()
-	return c.scrubWithToken(s, tok)
-}
-
 func (c *Client) scrubURLWithToken(rawURL, tok string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -214,13 +211,6 @@ func (c *Client) apiErrorWithToken(op string, res httpResult) error {
 		}
 	}
 	return fmt.Errorf("%w: %s status=%d [%s]", ErrAPIRejected, op, res.statusCode, c.diagnostic(res.trID))
-}
-
-func (c *Client) apiError(op string, res httpResult) error {
-	c.mu.Lock()
-	res.token = c.token
-	c.mu.Unlock()
-	return c.apiErrorWithToken(op, res)
 }
 
 func parseAPIError(op string, statusCode int, body []byte) error {

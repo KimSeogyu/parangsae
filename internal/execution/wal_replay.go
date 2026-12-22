@@ -100,7 +100,8 @@ func validateOrderReplayTransition(e *OrderEntry, isNew bool, rec WALRecord) err
 func validatePendingNewReplay(e *OrderEntry, rec WALRecord) error {
 	hasPrior := e.FilledQty.Ticks() > 0 || e.Acked || trimNotEmpty(e.BrokerOrderID)
 	if !rec.Sent {
-		illegalUnsent := e.Sent && (rec.Kind != "QUERY" || e.State != StateUnknown)
+		resolvable := e.State == StateUnknown || e.State == StatePendingNew
+		illegalUnsent := e.Sent && (rec.Kind != "QUERY" || !resolvable)
 		if hasPrior || illegalUnsent {
 			return fmt.Errorf("%w: illegal reset to unsent PendingNew on %s", ErrCorruptWAL, rec.ClientOrderID)
 		}

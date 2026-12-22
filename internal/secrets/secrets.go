@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,22 +116,29 @@ func checkSecretFileInfo(p string, info os.FileInfo) string {
 	return ""
 }
 
+func secretFileAccessWarning(err error) string {
+	if errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	return err.Error()
+}
+
 func loadSecretFile(p string) (map[string]string, string, bool) {
 	preInfo, err := os.Lstat(p)
 	if err != nil {
-		return nil, "", false
+		return nil, secretFileAccessWarning(err), false
 	}
 	if warn := checkSecretFileInfo(p, preInfo); warn != "" {
 		return nil, warn, false
 	}
 	f, err := os.Open(p)
 	if err != nil {
-		return nil, "", false
+		return nil, secretFileAccessWarning(err), false
 	}
 	info, statErr := f.Stat()
 	if statErr != nil {
 		_ = f.Close()
-		return nil, "", false
+		return nil, secretFileAccessWarning(statErr), false
 	}
 	if warn := checkSecretFileInfo(p, info); warn != "" {
 		_ = f.Close()
@@ -143,7 +151,7 @@ func loadSecretFile(p string) (map[string]string, string, bool) {
 	b, readErr := io.ReadAll(io.LimitReader(f, maxSecretsFileBytes+1))
 	_ = f.Close()
 	if readErr != nil {
-		return nil, "", false
+		return nil, secretFileAccessWarning(readErr), false
 	}
 	if len(b) > maxSecretsFileBytes {
 		return nil, fmt.Sprintf("%s exceeds maximum size of %d bytes", p, maxSecretsFileBytes), false

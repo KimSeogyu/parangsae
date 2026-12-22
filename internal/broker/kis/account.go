@@ -62,14 +62,14 @@ func (c *Client) fetchBalancePage(ctx context.Context, trID string, cursor contC
 		return kisBalanceResp{}, nil, err
 	}
 	if res.statusCode != http.StatusOK {
-		return kisBalanceResp{}, nil, c.apiError("balance", res)
+		return kisBalanceResp{}, nil, c.apiErrorWithToken("balance", res)
 	}
 	var out kisBalanceResp
 	if err := json.Unmarshal(res.body, &out); err != nil {
 		return kisBalanceResp{}, nil, err
 	}
 	if out.RtCd != "0" {
-		return kisBalanceResp{}, nil, c.apiError("balance", res)
+		return kisBalanceResp{}, nil, c.apiErrorWithToken("balance", res)
 	}
 	return out, res.header, nil
 }
