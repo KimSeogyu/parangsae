@@ -20,6 +20,7 @@ type w2RightsCase struct {
 	lastUnderly int
 	exerciseIdx int
 	sellIdx     int
+	regrantIdx  int
 }
 
 func w2RightsActionFact(seq uint64, d timeline.Date, kind ledger.CorpActionKind, subKRW int64) timeline.Fact {
@@ -53,6 +54,9 @@ func w2JudgeHeldRights(t *testing.T, c w2RightsCase) Proposition {
 		}
 		if c.exerciseIdx > 0 && i == c.exerciseIdx {
 			add(w2RightsActionFact(0, d, ledger.CorpRightsExercise, c.subKRW))
+			add(w2RightsActionFact(0, d, ledger.CorpRightsEntitlement, c.subKRW))
+		}
+		if c.regrantIdx > 0 && i == c.regrantIdx {
 			add(w2RightsActionFact(0, d, ledger.CorpRightsEntitlement, c.subKRW))
 		}
 		if i <= c.lastUnderly {
@@ -99,6 +103,7 @@ func TestW2P2AcceptsRecentRightsMarkedFromFreshUnderlying(t *testing.T) {
 		"granted_at_the_limit":        {sessions: 12, grantIdx: 11 - limit, subKRW: 8_000, lastUnderly: 11},
 		"zero_intrinsic_value":        {sessions: 12, grantIdx: 9, subKRW: 12_000, lastUnderly: 11},
 		"underlying_bar_at_the_limit": {sessions: 14, grantIdx: 9, subKRW: 8_000, lastUnderly: 13 - limit},
+		"earlier_offering_not_held":   {sessions: 20, grantIdx: 1, subKRW: 8_000, lastUnderly: 19, regrantIdx: 19},
 		"regranted_after_exercise":    {sessions: 20, grantIdx: 4, subKRW: 8_000, lastUnderly: 19, exerciseIdx: 17},
 	} {
 		if p2 := w2JudgeHeldRights(t, c); !p2.Passed {
@@ -115,6 +120,10 @@ func TestW2P2RefutesRightsWithoutExpiryOrFreshUnderlying(t *testing.T) {
 	}{
 		"held_past_the_limit": {
 			rights:  w2RightsCase{sessions: 12, grantIdx: 10 - limit, subKRW: 8_000, lastUnderly: 11},
+			summary: "without an expiry or exercise record", about: "granted=",
+		},
+		"older_grant_still_held": {
+			rights:  w2RightsCase{sessions: 20, grantIdx: 4, subKRW: 8_000, lastUnderly: 19, regrantIdx: 19},
 			summary: "without an expiry or exercise record", about: "granted=",
 		},
 		"underlying_bars_stopped": {
