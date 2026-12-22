@@ -318,6 +318,16 @@ func TestQuoteConfigNeedsOneCompleteKeyPairAndNothingElse(t *testing.T) {
 	}
 }
 
+func TestQuoteConfigNamesTheServerItUsesWhenNoneIsConfigured(t *testing.T) {
+	cfg, err := LoadQuoteConfigFromStore(quoteTestStore(map[string]string{"KIS_LIVE_APP_KEY": "live-key", "KIS_LIVE_APP_SECRET": "live-secret"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held := cfg.String(); !strings.Contains(held, "BaseURL:"+BaseURLLive+" ") || !strings.Contains(held, "KIS_LIVE_APP_KEY") || strings.Contains(held, "live-key") {
+		t.Fatalf("the log form must name the real server and the variables only: %s", held)
+	}
+}
+
 func TestQuoteConfigRefusesSkippedSecretFilesLikeTheOrderClient(t *testing.T) {
 	path := t.TempDir() + "/wide.env"
 	if err := os.WriteFile(path, []byte("KIS_LIVE_APP_KEY=k\nKIS_LIVE_APP_SECRET=s\n"), 0o600); err != nil {
