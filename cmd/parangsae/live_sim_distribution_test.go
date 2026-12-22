@@ -42,12 +42,22 @@ type simBookedDistribution struct {
 func (r *simRun) distributionsIn(name string) []simBookedDistribution {
 	r.t.Helper()
 	var doc struct {
-		Distributions []simBookedDistribution `json:"distributions"`
+		Distributions json.RawMessage `json:"distributions"`
+	}
+	var book struct {
+		Booked []simBookedDistribution `json:"booked"`
 	}
 	if err := json.Unmarshal(r.read(name), &doc); err != nil {
 		r.t.Fatal(err)
 	}
-	return doc.Distributions
+	target := any(&book)
+	if name == "account.json" {
+		target = &book.Booked
+	}
+	if err := json.Unmarshal(doc.Distributions, target); err != nil {
+		r.t.Fatal(err)
+	}
+	return book.Booked
 }
 
 func (r *simRun) holdingTicks(symbol string) int64 {
@@ -403,6 +413,21 @@ func TestSimBootstrapTakesBookedDistributionsAsOpeningCash(t *testing.T) {
 	want := []simBookedDistribution{simDistribution(simStockETF, simDec28, 300, qty), simDistribution(simStockETF, simDec29, 200, qty)}
 	if got := r.distributionsIn("ledger.json"); !slices.Equal(got, want) {
 		t.Fatalf("the new ledger must know both booked distributions, got %+v", got)
+	}
+	good := r.read("ledger.json")
+	for name, change := range map[string]func(booked []any) []any{
+		"an opening distribution is lost":     func(booked []any) []any { return booked[1:] },
+		"all opening distributions are lost":  func([]any) []any { return []any{} },
+		"an opening distribution became new":  func(booked []any) []any { booked[0].(map[string]any)["in_opening_cash"] = false; return booked },
+		"an opening distribution is repeated": func(booked []any) []any { return append(booked, booked[0]) },
+	} {
+		r.edit("ledger.json", func(m map[string]any) {
+			book := m["distributions"].(map[string]any)
+			book["booked"] = change(book["booked"].([]any))
+		})
+		t.Log(name)
+		r.requireRefusedUnchanged(simDec29, 18, 3, "load --ledger-state failed", "distribution")
+		r.restore("ledger.json", good)
 	}
 	r.mustAt(simDec30, 18, 1)
 	want = append(want, simDistribution(simStockETF, simDec30, 100, qty))

@@ -69,7 +69,7 @@ type liveLedgerSnapshot struct {
 	StrategyState        liveStrategyStateSnapshot          `json:"strategy_state,omitempty"`
 	AppliedFills         map[string]liveAppliedFillSnapshot `json:"applied_fills"`
 	BookedLossTicks      map[string]int64                   `json:"booked_loss_ticks"`
-	Distributions        []liveBookedDistribution           `json:"distributions,omitzero"`
+	Distributions        liveDistributionBook               `json:"distributions,omitzero"`
 }
 
 func formatLotAccounting(acc ledger.LotAccounting) (string, error) {

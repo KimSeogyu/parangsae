@@ -127,12 +127,20 @@ func TestSimLedgerSnapshotIsRefusedWhenItsDistributionsDoNotAddUp(t *testing.T) 
 	r.mustAt(simDec28, 18, 1)
 	good := r.read("ledger.json")
 	type document = map[string]any
-	first := func(m document) document { return m["distributions"].([]any)[0].(document) }
+	book := func(m document) document { return m["distributions"].(document) }
+	first := func(m document) document { return book(m)["booked"].([]any)[0].(document) }
 	for name, change := range map[string]func(m document){
 		"no field":        func(m document) { delete(m, "distributions") },
 		"null field":      func(m document) { m["distributions"] = nil },
-		"dropped":         func(m document) { m["distributions"] = []any{} },
-		"repeated":        func(m document) { m["distributions"] = append(m["distributions"].([]any), first(m)) },
+		"empty section":   func(m document) { m["distributions"] = document{} },
+		"no list":         func(m document) { delete(book(m), "booked") },
+		"null list":       func(m document) { book(m)["booked"] = nil },
+		"no opening":      func(m document) { delete(book(m), "opening_cash_ticks") },
+		"null opening":    func(m document) { book(m)["opening_cash_ticks"] = nil },
+		"other opening":   func(m document) { book(m)["opening_cash_ticks"] = 1 },
+		"unknown section": func(m document) { book(m)["note"] = "x" },
+		"dropped":         func(m document) { book(m)["booked"] = []any{} },
+		"repeated":        func(m document) { book(m)["booked"] = append(book(m)["booked"].([]any), first(m)) },
 		"more per share":  func(m document) { first(m)["cash_per_share_ticks"] = 301 * fixed.Scale },
 		"more cash":       func(m document) { first(m)["cash_ticks"] = 1 },
 		"closed day":      func(m document) { first(m)["ex_date"] = "2026-12-25" },
@@ -169,6 +177,15 @@ func TestPaperAndLiveLedgersCarryNoDistributions(t *testing.T) {
 	}
 	if _, _, err := loadLiveSnapshot(path); err != nil {
 		t.Fatal(err)
+	}
+	plain := simReadFile(t, path)
+	for _, named := range []string{`"distributions": null`, `"Distributions": null`, `"distributions": {}`, `"distributions": []`, `"distributions": {"opening_cash_ticks": 0, "booked": []}`} {
+		if err := os.WriteFile(path, []byte(strings.Replace(plain, "{", "{"+named+",", 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := loadLiveSnapshot(path); err == nil || !strings.Contains(err.Error(), "distributions") {
+			t.Fatalf("a KIS snapshot with %s was accepted: %v", named, err)
+		}
 	}
 	st.distributions = []liveBookedDistribution{{Distribution: simPaid(300, 40)}}
 	if err := saveLiveSnapshot(path, led, st); err == nil {
