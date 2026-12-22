@@ -80,13 +80,42 @@ func TestW2LiveWithdrawalCancelGetsItsOwnTime(t *testing.T) {
 	}
 	withdrawal := w2TenderFiling(t, v, w2OfferDay, 22, "공개매수철회신고서", "갑홀딩스", w2WithdrawalXML(offer.RceptNo))
 	v.setDartByRange([]opendart.ListItem{offer, withdrawal})
-	slowDart := w2DelayedVenue(t, v.serve, map[string]time.Duration{"/api/list.json": 1400 * time.Millisecond})
+	slowDart := w2DelayedVenue(t, v.serve, map[string]time.Duration{"/api/list.json": time.Second})
 	slowKIS := w2DelayedVenue(t, v.serve, map[string]time.Duration{"/uapi/domestic-stock/v1/trading/order-rvsecncl": 1200 * time.Millisecond})
 	rc, out := wp8bRunAt(t, wp8bKST(w2OfferDay, 10, 5, 0), append(f.args(v), "--kis-base-url="+slowKIS.URL, "--dart-base-url="+slowDart.URL, "--poll-timeout=2s"))
 	if rc != 0 || !wp8bHasWAL(wp8bWALKinds(t, f.wal), "CANCEL_CONFIRMED/Canceled") {
-		t.Fatalf("a cancel sent with 600ms of poll time left must still be confirmed: rc=%d\n%s", rc, out)
+		t.Fatalf("a 1.2s cancel sent with at most 1s of poll time left must still be confirmed: rc=%d\n%s", rc, out)
 	}
 	w2RequireNoHalt(t, f, out)
+}
+
+func TestW2LiveShutdownSendsNoWithdrawalCancel(t *testing.T) {
+	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	v, f := wp8bSetupLive(t, 50_000_000)
+	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(12), ""))
+	c, _ := w2EnterTender(t, v, f, offer, w2OfferDay)
+	cancelWindow := wp8bProductionSessionWindows
+	wp8bSetSessionWindows(t, wp8bClosedMarket)
+	withdrawal := w2TenderFiling(t, v, w2OfferDay, 22, "공개매수철회신고서", "갑홀딩스", w2WithdrawalXML(offer.RceptNo))
+	v.setDartByRange([]opendart.ListItem{offer, withdrawal})
+	if err := c.poll(wp8bKST(w2OfferDay, 10, 1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	wp8bSetSessionWindows(t, cancelWindow)
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	now := wp8bKST(w2OfferDay, 10, 2, 0)
+	c.nowUs = timeline.UtcMicros(now.UnixMicro())
+	_ = c.runner.pollOnce(stopped, now)
+	if entries := c.runner.uniqueWALOrderEntries(); len(entries) != 1 || entries[0].State != execution.StateAcked || c.guard.IsHalted() {
+		t.Fatalf("a poll after shutdown must leave the working order alone, got %+v halted=%v", entries, c.guard.IsHalted())
+	}
+	if err := c.poll(now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if entries := c.runner.uniqueWALOrderEntries(); entries[0].State != execution.StateCanceled {
+		t.Fatalf("the withdrawal must still cancel the order on the next live poll, state=%s", entries[0].State)
+	}
 }
 
 func TestW2LiveShutdownLetsTheOrderInFlightFinishAndSendsNoMore(t *testing.T) {

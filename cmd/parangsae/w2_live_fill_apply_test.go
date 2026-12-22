@@ -115,7 +115,7 @@ func TestW2LiveBuyFilledAboveSettledCashIsBookedAgainstPendingProceeds(t *testin
 			t.Fatalf("restart from the snapshot saved %s: rc=%d\n%s", name, rc, out)
 		}
 	}
-	if rc, out := wp8bRunAt(t, wp8bKST(w2Wed, 18, 5, 0), b.f.adapterArgs(b.cv.srv.URL, "etf_risk_parity", wp8bETFUniverse())); rc != 1 || strings.Contains(out, "startup") && !strings.Contains(out, "startup reconciliation passed") {
+	if rc, out := wp8bRunAt(t, wp8bKST(w2Wed, 18, 5, 0), b.f.adapterArgs(b.cv.srv.URL, "etf_risk_parity", wp8bETFUniverse())); rc != 1 || !strings.Contains(out, "startup reconciliation passed") || !strings.Contains(out, "daily bar not published yet") {
 		t.Fatalf("settlement-day restart must start and only miss the unpublished session bars: rc=%d\n%s", rc, out)
 	}
 	settled, _, err := loadLiveSnapshot(b.f.ledger)
@@ -154,6 +154,22 @@ func TestW2LiveFlatLedgerWithCoveredNegativeCashReloads(t *testing.T) {
 	}
 	if _, _, err := loadLiveSnapshot(path); err == nil {
 		t.Fatal("negative cash beyond the pending proceeds must be rejected")
+	}
+}
+
+func TestW2LiveSnapshotWithoutBookedLossIsRejected(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "snapshot.json")
+	for name, body := range map[string]string{
+		"missing":      `{"initial_cash_ticks": 100000000000, "cash_ticks": 100000000000, "accounting": "FIFO", "applied_fills": {}}`,
+		"bad_date":     `{"initial_cash_ticks": 100000000000, "cash_ticks": 100000000000, "accounting": "FIFO", "applied_fills": {}, "booked_loss_ticks": {"2026-13-01": 1}}`,
+		"non_positive": `{"initial_cash_ticks": 100000000000, "cash_ticks": 100000000000, "accounting": "FIFO", "applied_fills": {}, "booked_loss_ticks": {"2026-12-22": 0}}`,
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := loadLiveSnapshot(path); err == nil || !strings.Contains(err.Error(), "booked_loss_ticks") {
+			t.Fatalf("%s: want a booked_loss_ticks rejection, got %v", name, err)
+		}
 	}
 }
 

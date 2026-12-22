@@ -5,7 +5,7 @@ import (
 )
 
 func (r *liveRunner) cancelOpenBuysOnWithdrawal(pc *pollCycle, sym string) {
-	if !pc.windows.cancels {
+	if !pc.windows.cancels || pc.runCtx.Err() != nil {
 		return
 	}
 	for _, buyCID := range r.openWorkingBuyOrderIDs(sym) {

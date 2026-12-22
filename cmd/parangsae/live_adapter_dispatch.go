@@ -117,10 +117,14 @@ func (r *liveRunner) capAdapterDispatch(ctx context.Context, pc *pollCycle, o li
 		o.expected = spot
 	}
 	capTicks := r.maxOrderKRW.Ticks() / o.expected.Ticks() * fixed.Scale
+	if capTicks <= 0 {
+		r.logger.Warn("live adapter buy held: one share exceeds --max-order-krw at the dispatch price", "symbol", o.symbol, "price_ticks", o.expected.Ticks(), "max_order_ticks", r.maxOrderKRW.Ticks())
+		return o, 0, false
+	}
 	if capTicks < remTicks {
 		r.logger.Warn("live adapter buy shrunk to --max-order-krw at the dispatch price", "symbol", o.symbol, "price_ticks", o.expected.Ticks(), "decided_qty_ticks", remTicks, "capped_qty_ticks", capTicks)
 	}
-	return o, min(remTicks, capTicks), capTicks > 0
+	return o, min(remTicks, capTicks), true
 }
 
 func (r *liveRunner) dispatchAdapterOrder(pc *pollCycle, st *liveAdapterState, o liveAdapterOrder) error {
