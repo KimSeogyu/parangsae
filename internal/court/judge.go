@@ -282,7 +282,7 @@ func Judge(req TrialRequest) (Verdict, error) {
 		return v, err
 	}
 	p1 := judgeCausality(ctx.devStream, req.StrategyFactory, ctx.devCfg, baseRes)
-	p2 := judgeRealFillsAndFreshMarks(baseRes, lastBarBySymbol(ctx.devStream))
+	p2 := judgeRealFillsAndFreshMarks(baseRes, terminalWindowOf(ctx.devStream))
 	p3, em := judgeRealEdgeAndFragility(ctx.devStream, req.StrategyFactory, ctx.devCfg, baseRes)
 	req.CumulativeTrialsM = effectiveM
 	p4r, err := evaluateP4(req, ctx, baseRes, [3]Proposition{p1, p2, p3})

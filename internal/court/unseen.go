@@ -117,7 +117,7 @@ func evaluateHoldoutRun(spec holdoutEvalSpec, prop Proposition) (Proposition, *H
 		cfg:       baseHoldCfg,
 		hold:      spec.hold,
 	}, spec.req.StrategyFactory, spec.holdRes)
-	h2 := judgeRealFillsAndFreshMarks(spec.holdRes, lastBarBySymbol(holdWin))
+	h2 := judgeRealFillsAndFreshMarks(spec.holdRes, terminalWindowOf(holdWin))
 	h3, em := judgeRealEdgeAndFragilityWithHoldout(edgeRunSpec{
 		stream: spec.req.HoldoutStream,
 		cfg:    baseHoldCfg,
