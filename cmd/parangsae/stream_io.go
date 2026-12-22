@@ -182,10 +182,29 @@ func streamRecordLess(a, b StreamRecord) bool {
 	return streamRecordDetailKey(a) < streamRecordDetailKey(b)
 }
 
+func canonicalDisclosureSubmissionDate(rec StreamRecord) StreamRecord {
+	if rec.Kind != "disclosure" || rec.Disclosure == nil || opendart.ValidateRceptNo(rec.Disclosure.RceptNo) != nil {
+		return rec
+	}
+	submitted, err := timeline.ParseDate(rec.Disclosure.RceptNo[:8])
+	if err != nil || !rec.Date.After(submitted) || rec.AvailableTs.Micros() < rec.EventTs.Micros() || rec.AvailableTs.Micros() < rec.Date.KSTDayStartMicros() {
+		return rec
+	}
+	eventDay := timeline.DateFromKSTMicros(rec.EventTs.Micros())
+	if eventDay != submitted && eventDay != rec.Date {
+		return rec
+	}
+	if eventDay != submitted {
+		rec.EventTs = timeline.NewEventTs(submitted.KSTMarketOpenMicros() + eod1800OffsetMicros)
+	}
+	rec.Date = submitted
+	return rec
+}
+
 func WriteStreamJSONL(path string, records []StreamRecord) error {
 	sorted := make([]StreamRecord, len(records))
 	for i, r := range records {
-		sorted[i] = fillCanonicalStreamTimestamps(r)
+		sorted[i] = canonicalDisclosureSubmissionDate(fillCanonicalStreamTimestamps(r))
 	}
 	sort.SliceStable(sorted, func(i, j int) bool { return streamRecordLess(sorted[i], sorted[j]) })
 	items := make([]streamItem, len(sorted))
