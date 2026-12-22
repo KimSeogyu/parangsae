@@ -69,7 +69,7 @@ type courtFlags struct {
 func parseCourtFlags(args []string) (courtFlags, error) {
 	fs := flag.NewFlagSet("court", flag.ContinueOnError)
 	var cf courtFlags
-	fs.StringVar(&cf.strategyName, "strategy", "tender", "strategy: tender | rights | etf_cta | etf_risk_parity | regime_switch | residual_mom | buyback_cliff | dividend_carry | cb_refix | flow_smart_money | nxt_post_disclosure")
+	fs.StringVar(&cf.strategyName, "strategy", "tender", courtStrategyUsage())
 	fs.StringVar(&cf.marketName, "market", "KRX_KOSPI", "default cost market: KRX_KOSPI | KRX_KOSDAQ | KRX_ETF | US")
 	fs.Int64Var(&cf.maxPartBps, "max-participation-bps", 0, "optional per-bar volume participation cap in bps [0..10000]")
 	fs.StringVar(&cf.hypothesisID, "hypothesis", "", "unique hypothesis id")
