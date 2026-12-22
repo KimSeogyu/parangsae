@@ -34,13 +34,20 @@ Both local checks and GitHub Actions (`.github/workflows/ci.yml`, `.github/workf
 ```bash
 ./scripts/verify.sh            # runs go (hooks, gofmt, vet, filesize, lint, deadcode, build, -race test) + tla (ArchitecturePolicy, ManifestWrite, OrderLifecycle)
 ./scripts/verify.sh setup      # bootstraps pinned tools and configures git core.hooksPath=.githooks
+./scripts/verify.sh ensure-tools         # bootstraps pinned golangci-lint + deadcode and prints the golangci-lint directory
+./scripts/verify.sh ensure-golangci-lint # bootstraps pinned golangci-lint and prints its path
 ./scripts/verify.sh go         # Go checks only (incl. filesize, golangci-lint, deadcode)
+./scripts/verify.sh fmt        # gofmt -l check only
 ./scripts/verify.sh filesize   # File byte-size checks only (<= 32KB prod .go, <= 500KB other)
 ./scripts/verify.sh lint       # golangci-lint config verify, golangci-lint run, deadcode
 ./scripts/verify.sh pre-commit # Staged file checks (size, zero_comments, fmt, package lint) run by .githooks/pre-commit
 ./scripts/verify.sh tla        # TLC checks only (auto-fetches verified tla2tools.jar v1.7.4 if missing)
-./scripts/verify.sh heavy-fuzz # Go fuzzing on internal/fixed (FUZZTIME=60s default)
+./scripts/verify.sh fetch-tlc  # verifies or downloads the pinned tla2tools.jar v1.7.4 only
+./scripts/verify.sh heavy-fuzz # Go fuzzing of all 7 FUZZ_TARGETS (fixed-point big.Rat oracle, tender/buyback parsers, fchart XML, OpenDART XML text, secrets env, stream decoder), FUZZTIME=60s per target
 ./scripts/verify.sh heavy-tlc  # OrderLifecycleTwoIntentSafety + SignalAggregation
+./scripts/verify.sh realdata   # R08 engine-vs-oracle, R09 receipt reproduction, R12 calendar and R13 tick/band audits on PARANGSAE_REALDATA_DIR (default ./data/real_run)
+./scripts/verify.sh receipts <base>  # R10: court receipts of the etf_cta, etf_risk_parity and tender real workloads must be byte-identical to <base> (git ref or binary)
+./scripts/verify.sh bench [<base>]   # interleaved court wall-time medians at all CPUs and GOMAXPROCS=2, receipt determinism, and base/current speedup when <base> is given
 ```
 
 Tracked Git hooks live in `.githooks/` (`pre-commit`, `pre-push`) and are activated automatically with relative `core.hooksPath=.githooks` by `./scripts/verify.sh setup`, `./scripts/verify.sh go`, and the Antigravity `SessionStart` hook in `.agents/hooks.json`, so new `git worktree add` checkouts inherit active hooks automatically. `scripts/check_go_comments.py` enforces `zero_comments` instantly in both `pre-commit` and Antigravity `PostToolUse` (which also runs `golangci-lint fmt` for `gofmt -s` + `goimports` on both production and `*_test.go` files).

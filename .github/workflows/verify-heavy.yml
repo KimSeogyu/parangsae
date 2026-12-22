@@ -9,7 +9,7 @@ on:
         default: all
         options: [all, fuzz, tlc]
       fuzztime:
-        description: Duration for Go fuzzing
+        description: Fuzz duration per target; heavy-fuzz runs all 7 FUZZ_TARGETS in sequence, so keep it at or below 5m to fit the job timeout
         type: string
         default: 60s
 
@@ -25,14 +25,14 @@ jobs:
     name: go-fuzz
     if: ${{ inputs.suite == 'all' || inputs.suite == 'fuzz' || inputs.suite == '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
-      - name: Fuzz fixed-point arithmetic against big.Rat oracle
+      - name: Fuzz every FUZZ_TARGETS entry (fixed-point oracle, parsers, fchart, OpenDART text, secrets env, stream decoder)
         env:
           FUZZTIME: ${{ inputs.fuzztime || '60s' }}
         run: ./scripts/verify.sh heavy-fuzz
