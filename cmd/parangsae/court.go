@@ -60,6 +60,7 @@ type courtFlags struct {
 	holdoutPath   string
 	unlockHoldout bool
 	trialLogPath  string
+	trialLogSet   bool
 	receiptOut    string
 	initialKRW    int64
 	idleRateBps   int64
@@ -68,21 +69,26 @@ type courtFlags struct {
 func parseCourtFlags(args []string) (courtFlags, error) {
 	fs := flag.NewFlagSet("court", flag.ContinueOnError)
 	var cf courtFlags
-	fs.StringVar(&cf.strategyName, "strategy", "tender", "strategy: tender | rights | etf_cta | etf_risk_parity | regime_switch | residual_mom | buyback_cliff | dividend_carry | cb_refix | flow_smart_money | nxt_post_disclosure")
+	fs.StringVar(&cf.strategyName, "strategy", "tender", courtStrategyUsage())
 	fs.StringVar(&cf.marketName, "market", "KRX_KOSPI", "default cost market: KRX_KOSPI | KRX_KOSDAQ | KRX_ETF | US")
-	fs.Int64Var(&cf.maxPartBps, "max-participation-bps", 0, "optional per-bar volume participation cap in bps [0..10000]")
+	fs.Int64Var(&cf.maxPartBps, "max-participation-bps", 1000, "per-bar volume participation cap in bps [0..10000]; recorded in the receipt config")
 	fs.StringVar(&cf.hypothesisID, "hypothesis", "", "unique hypothesis id")
 	fs.StringVar(&cf.preregPath, "prereg", "", "path to frozen preregistration markdown")
 	fs.StringVar(&cf.streamPath, "stream", "", "path to dev bitemporal fact stream JSONL")
 	fs.StringVar(&cf.holdoutPath, "holdout-stream", "", "optional sealed holdout stream JSONL")
 	fs.BoolVar(&cf.unlockHoldout, "unlock-holdout", false, "single-shot holdout unlock")
-	fs.StringVar(&cf.trialLogPath, "trial-log", "./data/trials.jsonl", "append-only trial counter log")
+	fs.StringVar(&cf.trialLogPath, "trial-log", "", "hash-chained trial log; must resolve to the canonical trials.jsonl beside --prereg, any other path exits 2 (M and the holdout seal are counted per canonical log)")
 	fs.StringVar(&cf.receiptOut, "receipt-out", "", "optional path to save verdict JSON receipt")
 	fs.Int64Var(&cf.initialKRW, "initial-krw", 100_000_000, "initial cash in KRW")
 	fs.Int64Var(&cf.idleRateBps, "idle-rate-bps", 300, "risk-free idle cash parking rate in bps")
 	if err := fs.Parse(args); err != nil {
 		return courtFlags{}, err
 	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "trial-log" {
+			cf.trialLogSet = true
+		}
+	})
 	return cf, nil
 }
 
@@ -91,7 +97,7 @@ func validateCourtFlags(cf courtFlags, logger *slog.Logger) bool {
 		logger.Error("required flags: --hypothesis, --prereg, --stream")
 		return false
 	}
-	if strings.TrimSpace(cf.trialLogPath) == "" {
+	if cf.trialLogSet && strings.TrimSpace(cf.trialLogPath) == "" {
 		logger.Error("--trial-log must be non-empty")
 		return false
 	}
@@ -106,7 +112,7 @@ func validateCourtFlags(cf courtFlags, logger *slog.Logger) bool {
 	return true
 }
 
-func buildCourtRequest(cf courtFlags, logger *slog.Logger) (court.TrialRequest, int) {
+func buildCourtRequest(cf courtFlags, canonicalLog string, logger *slog.Logger) (court.TrialRequest, int) {
 	factory, err := resolveStrategyFactory(cf.strategyName)
 	if err != nil {
 		logger.Error("unknown strategy", "strategy", cf.strategyName, "err", err)
@@ -142,15 +148,16 @@ func buildCourtRequest(cf courtFlags, logger *slog.Logger) (court.TrialRequest, 
 		}
 	}
 	return court.TrialRequest{
-		HypothesisID:    cf.hypothesisID,
-		PreregSHA256:    preregHash,
-		DataSHA256:      dataHash,
-		HoldoutSHA256:   holdoutHash,
-		TrialLogPath:    cf.trialLogPath,
-		Stream:          devStream,
-		StrategyFactory: factory,
-		UnlockHoldout:   cf.unlockHoldout,
-		HoldoutStream:   hs,
+		HypothesisID:      cf.hypothesisID,
+		PreregSHA256:      preregHash,
+		DataSHA256:        dataHash,
+		HoldoutSHA256:     holdoutHash,
+		TrialLogPath:      canonicalLog,
+		TrialLogCanonical: true,
+		Stream:            devStream,
+		StrategyFactory:   factory,
+		UnlockHoldout:     cf.unlockHoldout,
+		HoldoutStream:     hs,
 		Config: engine.RunConfig{
 			Mode:                execution.ModeBacktest,
 			InitialCash:         initCash,
@@ -172,7 +179,11 @@ func runCourt(args []string) int {
 	if !validateCourtFlags(cf, logger) {
 		return 2
 	}
-	req, code := buildCourtRequest(cf, logger)
+	canonicalLog, ok := resolveCourtTrialLog(cf, logger)
+	if !ok {
+		return 2
+	}
+	req, code := buildCourtRequest(cf, canonicalLog, logger)
 	if code != 0 {
 		return code
 	}
@@ -193,8 +204,16 @@ func runCourt(args []string) int {
 			return 1
 		}
 	}
-	if verdict.Status != court.StatusProvenValid {
+	return courtExitCode(verdict.Status)
+}
+
+func courtExitCode(s court.Status) int {
+	switch s {
+	case court.StatusProvenValid:
+		return 0
+	case court.StatusDevPass:
+		return 3
+	default:
 		return 1
 	}
-	return 0
 }

@@ -1115,8 +1115,8 @@ func TestRunCourtCLISingleShotUnlockHoldout(t *testing.T) {
 		"--stream=" + devPath,
 		"--trial-log=" + trialLogPath,
 		"--receipt-out=" + devReceiptPath,
-	}); rc != 1 {
-		t.Fatalf("expected dev-only court run to exit 1 (holdout sealed), got %d", rc)
+	}); rc != 3 {
+		t.Fatalf("expected dev-only court run to exit 3 (DEV_PASS, holdout sealed), got %d", rc)
 	}
 	trials1, err := forward.ReadTrials(trialLogPath)
 	if err != nil || len(trials1) != 1 || trials1[0].TrialSeq != 1 || trials1[0].HoldoutUnlocked {

@@ -223,8 +223,8 @@ func TestCourtFourPropositionsDevAndHoldout(t *testing.T) {
 	if devOnly.Holdout != nil {
 		t.Fatalf("dev-only verdict must leave Holdout nil")
 	}
-	if devOnly.Status != StatusRefuted || !devOnly.Propositions[0].Passed || !devOnly.Propositions[1].Passed || !devOnly.Propositions[2].Passed || devOnly.Propositions[3].Passed {
-		t.Fatalf("dev-only must pass P1..P3 and keep P4 FALSE until holdout:\n%s", FormatVerdict(devOnly))
+	if devOnly.Status != StatusDevPass || !devOnly.Propositions[0].Passed || !devOnly.Propositions[1].Passed || !devOnly.Propositions[2].Passed || devOnly.Propositions[3].Passed {
+		t.Fatalf("dev-only must be DEV_PASS: pass P1..P3 and keep P4 FALSE until holdout:\n%s", FormatVerdict(devOnly))
 	}
 
 	full, err := Judge(TrialRequest{
