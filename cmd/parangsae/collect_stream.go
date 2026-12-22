@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 
 	"parangsae/internal/broker/kis"
 	"parangsae/internal/instrument"
@@ -123,6 +124,19 @@ func (cs *collectState) appendDisclosureStreamRecords(out []StreamRecord) ([]Str
 	return out, nil
 }
 
+func (cs *collectState) reconcileTargets(ctx context.Context, acc *streamCollectAcc) error {
+	var failed []error
+	for _, sym := range cs.targetSyms {
+		if err := cs.appendSymbolRecords(ctx, sym, acc); err != nil {
+			failed = append(failed, err)
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	return collectExitError{code: 1, err: errors.Join(failed...)}
+}
+
 func (cs *collectState) writeCollectStream(ctx context.Context) error {
 	todayKST := timeline.DateFromKSTMicros(cs.collectStartUs)
 	acc := &streamCollectAcc{
@@ -130,10 +144,8 @@ func (cs *collectState) writeCollectStream(ctx context.Context) error {
 		reconciled:     make(map[string][]pit.MarketBar, len(cs.targetSyms)),
 		delistAvail:    make(map[string]timeline.UtcMicros, len(cs.targetSyms)),
 	}
-	for _, sym := range cs.targetSyms {
-		if err := cs.appendSymbolRecords(ctx, sym, acc); err != nil {
-			return err
-		}
+	if err := cs.reconcileTargets(ctx, acc); err != nil {
+		return err
 	}
 	if err := cs.enforceExplicitUniverse(acc.reconciled); err != nil {
 		return err

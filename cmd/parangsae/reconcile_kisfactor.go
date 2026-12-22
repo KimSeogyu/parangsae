@@ -7,9 +7,7 @@ import (
 
 	"parangsae/internal/broker/kis"
 	"parangsae/internal/fixed"
-	"parangsae/internal/ingest/opendart"
 	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
 )
 
 const (
@@ -77,15 +75,6 @@ func derivedETFDistribution(prev, cur kis.DualDailyBar, haltedBetween bool) (fix
 		return fixed.Price{}, false, fmt.Errorf("%w: %s %s derived distribution of %d KRW exceeds %d bps of the prior close %d KRW on %s", ErrUnmappedKISAdjFactorJump, cur.Bar.Symbol, cur.Bar.Date.ISO(), cps.Ticks()/fixed.Scale, maxDerivedDistributionBps, prev.Bar.RawClose.Ticks()/fixed.Scale, prev.Bar.Date.ISO())
 	}
 	return cps, true, nil
-}
-
-func hasFiledPriceActionIn(actions []opendart.CorpActionEvent, after, through timeline.Date) bool {
-	for _, ev := range actions {
-		if (ev.Kind == opendart.ActionSplit || ev.Kind == opendart.ActionRightsIssue) && ev.EffectiveDate.After(after) && !ev.EffectiveDate.After(through) {
-			return true
-		}
-	}
-	return false
 }
 
 func derivedKISCashDistribution(prev, cur kis.DualDailyBar) (fixed.Price, error) {
