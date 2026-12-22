@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 
 	"parangsae/internal/engine"
@@ -16,6 +17,10 @@ const (
 	rebalanceReserveBps    int64 = 150
 	defaultRebalanceDriftB int64 = 500
 	inverseVolScale        int64 = 1_000_000_000
+)
+
+var (
+	errEventSelectedUniverse = errors.New("cross-sectional strategy refuses an event-selected stream")
 )
 
 type seriesQuery struct {
@@ -114,6 +119,15 @@ func rescaleMetricToExp(val int64, fromExp, targetExp int8) (int64, bool) {
 		cur /= 10
 	}
 	return cur, true
+}
+
+func refuseEventSelectedUniverse(ctx *engine.CausalContext) error {
+	for _, cf := range ctx.StepFacts() {
+		if f := cf.Value(); f.Kind == timeline.FactDisclosure {
+			return fmt.Errorf("%w: stream carries a filing for %s, so its bar symbols were assembled around events; build the universe from a preregistered symbol list", errEventSelectedUniverse, f.Symbol)
+		}
+	}
+	return nil
 }
 
 func latestSeriesScaled(ctx *engine.CausalContext, q seriesQuery) (int64, bool) {

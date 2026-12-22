@@ -202,6 +202,9 @@ type residualMomStrat struct {
 func (*residualMomStrat) Name() string { return "kr_residual_mom_v1" }
 
 func (s *residualMomStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+	if err := refuseEventSelectedUniverse(ctx); err != nil {
+		return nil, err
+	}
 	if s.hist == nil {
 		s.hist = newBarHistory(s.lookback + s.skip + 2)
 	}
