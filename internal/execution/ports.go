@@ -175,6 +175,10 @@ type UnattributedOrderPort interface {
 	QueryUnattributedOrder(ctx context.Context, q UnattributedOrderQuery) (OrderReport, error)
 }
 
+type OrderValidator interface {
+	ValidateOrder(req OrderRequest) error
+}
+
 type ResidualRecord struct {
 	ClientOrderID  string `json:"client_order_id"`
 	Symbol         string `json:"symbol"`

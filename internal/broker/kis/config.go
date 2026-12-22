@@ -44,6 +44,7 @@ var (
 var (
 	_ execution.ExecutionPort         = (*Client)(nil)
 	_ execution.UnattributedOrderPort = (*Client)(nil)
+	_ execution.OrderValidator        = (*Client)(nil)
 )
 
 type Config struct {

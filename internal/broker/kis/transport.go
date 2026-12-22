@@ -148,27 +148,37 @@ func (c *Client) getReadOnly(ctx context.Context, rawURL, trID, trCont string) (
 	return res, err
 }
 
-func (c *Client) postTradingJSON(ctx context.Context, path, trID string, payload map[string]string) (httpResult, error) {
+type tradingPost struct {
+	req   *http.Request
+	token string
+	trID  string
+}
+
+func (c *Client) prepareTradingPost(ctx context.Context, path, trID string, payload map[string]string) (tradingPost, error) {
 	tok, err := c.ensureToken(ctx)
 	if err != nil {
-		return httpResult{}, err
+		return tradingPost{}, err
 	}
 	if err := c.pace(ctx); err != nil {
-		return httpResult{}, err
+		return tradingPost{}, err
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return httpResult{}, err
+		return tradingPost{}, err
 	}
 	endpoint := strings.TrimRight(c.cfg.BaseURL, "/") + path
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
 	if err != nil {
-		return httpResult{}, c.scrubErrWithToken(err, tok)
+		return tradingPost{}, c.scrubErrWithToken(err, tok)
 	}
 	c.setHeaders(httpReq, tok, trID)
-	resp, err := c.http.Do(httpReq)
+	return tradingPost{req: httpReq, token: tok, trID: trID}, nil
+}
+
+func (c *Client) sendTradingPost(p tradingPost) (httpResult, error) {
+	resp, err := c.http.Do(p.req)
 	if err != nil {
-		return httpResult{}, c.scrubErrWithToken(err, tok)
+		return httpResult{}, c.scrubErrWithToken(err, p.token)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := readBounded(resp.Body, MaxResponseBytes)
@@ -179,9 +189,17 @@ func (c *Client) postTradingJSON(ctx context.Context, path, trID string, payload
 		statusCode: resp.StatusCode,
 		header:     resp.Header,
 		body:       body,
-		token:      tok,
-		trID:       trID,
+		token:      p.token,
+		trID:       p.trID,
 	}, nil
+}
+
+func (c *Client) postTradingJSON(ctx context.Context, path, trID string, payload map[string]string) (httpResult, error) {
+	p, err := c.prepareTradingPost(ctx, path, trID, payload)
+	if err != nil {
+		return httpResult{}, err
+	}
+	return c.sendTradingPost(p)
 }
 
 type contCursor struct {

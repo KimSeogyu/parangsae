@@ -15,6 +15,10 @@ import (
 	"time"
 
 	"parangsae/internal/execution"
+	"parangsae/internal/fixed"
+	"parangsae/internal/instrument"
+	"parangsae/internal/ledger"
+	"parangsae/internal/timeline"
 )
 
 type wp8aBroker struct {
@@ -76,6 +80,65 @@ func newWP8aBroker(t *testing.T) *wp8aBroker {
 	}))
 	t.Cleanup(b.srv.Close)
 	return b
+}
+
+func (b *wp8aBroker) counts() (int, int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.tokenCalls, b.orderPosts
+}
+
+func wp8aGuard(t *testing.T, b *wp8aBroker) (*execution.GuardedExecutor, *execution.WAL, string) {
+	t.Helper()
+	dir := t.TempDir()
+	c, err := NewClient(Config{Mode: execution.ModePaper, BaseURL: b.srv.URL, AppKey: "wp8a-app-key", AppSecret: "wp8a-app-secret", AccountNo: "12345678", ProdCode: "01", TokenCachePath: filepath.Join(dir, "tok.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	walPath := filepath.Join(dir, "orders.wal.jsonl")
+	wal, err := execution.OpenWAL(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := execution.NewGuardedExecutor(c, execution.LiveSafetyFlags{Mode: execution.ModePaper}, wal)
+	if err != nil {
+		_ = wal.Close()
+		t.Fatal(err)
+	}
+	return g, wal, walPath
+}
+
+func wp8aOrder(g *execution.GuardedExecutor, cid string, mkt instrument.Market, sym string, tif execution.TimeInForce) execution.OrderRequest {
+	px, _ := fixed.PriceFromInt(35_000)
+	q, _ := fixed.QtyFromInt(10)
+	now := timeline.UtcMicros(time.Now().UTC().UnixMicro())
+	return execution.OrderRequest{
+		ClientOrderID: cid,
+		IntentID:      "intent-" + cid,
+		ApprovalEpoch: g.CurrentHaltEpoch(),
+		Symbol:        sym,
+		Market:        mkt,
+		Side:          ledger.SideBuy,
+		Type:          execution.OrderMarket,
+		TIF:           tif,
+		Qty:           q,
+		ExpectedPrice: px,
+		DecisionTime:  timeline.NewDecisionTime(now),
+		Date:          timeline.DateFromKSTMicros(now),
+	}
+}
+
+func wp8aKinds(wal *execution.WAL) []string {
+	var out []string
+	for _, r := range wal.Records() {
+		out = append(out, r.Kind+"/"+r.State.String())
+	}
+	return out
+}
+
+func wp8aLedger() *ledger.Ledger {
+	cash, _ := fixed.CashFromInt(10_000_000)
+	return ledger.New(cash, ledger.AccountingFIFO)
 }
 
 func TestWP8aBalanceRejectionNamesModeTrIDAndCredentialNames(t *testing.T) {

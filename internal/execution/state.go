@@ -270,4 +270,5 @@ var (
 	ErrOrderNotionalCap      = errors.New("execution: order exceeds max-order-krw cap")
 	ErrDailyLossKillSwitch   = errors.New("execution: daily loss kill-switch active")
 	ErrAmbiguousOrder        = errors.New("execution: ambiguous unattributed broker order")
+	ErrOrderNotSent          = errors.New("execution: order request never reached the broker")
 )
