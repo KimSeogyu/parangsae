@@ -1,7 +1,6 @@
 package event
 
 import (
-	"cmp"
 	"regexp"
 	"strings"
 )
@@ -100,50 +99,6 @@ func (l FormLabel) Tail(form string) (string, bool) {
 	return "", false
 }
 
-type formCellLabels struct {
-	unit    string
-	classes []int
-}
-
-func stripFormCellLabels(cell string) (string, formCellLabels) {
-	var labels formCellLabels
-	for {
-		if m := reFormUnit.FindStringSubmatch(cell); m != nil {
-			labels.unit = StripInlineSpaces(m[1])
-			cell = cell[len(m[0]):]
-			continue
-		}
-		if loc := reFormCommon.FindStringIndex(cell); loc != nil {
-			labels.classes = append(labels.classes, 0)
-			cell = cell[loc[1]:]
-			continue
-		}
-		if loc := reFormOther.FindStringIndex(cell); loc != nil {
-			labels.classes = append(labels.classes, 1)
-			cell = cell[loc[1]:]
-			continue
-		}
-		loc := reFormQualifier.FindStringIndex(cell)
-		if loc == nil {
-			return strings.TrimSpace(cell), labels
-		}
-		cell = cell[loc[1]:]
-	}
-}
-
-func leadingFormCells(tail string) []string {
-	cells := make([]string, 0, maxFormCells)
-	for len(cells) < maxFormCells {
-		end := strings.IndexAny(tail, "\n|")
-		if end < 0 {
-			return append(cells, tail)
-		}
-		cells = append(cells, tail[:end])
-		tail = tail[end+1:]
-	}
-	return cells
-}
-
 type formValueParser func(token, unit string) (int64, bool)
 
 func parseFormNumber(cell, unit string, parse formValueParser) FormNumber {
@@ -164,34 +119,6 @@ func parseFormNumber(cell, unit string, parse formValueParser) FormNumber {
 	return FormNumber{Value: v, Read: true}
 }
 
-func (l FormLabel) readByClass(form, defaultUnit string, parse formValueParser) [2]FormNumber {
-	var slots [2]FormNumber
-	tail, ok := l.Tail(form)
-	if !ok {
-		return slots
-	}
-	unit := ""
-	var pending []int
-	for _, cell := range leadingFormCells(tail) {
-		value, labels := stripFormCellLabels(cell)
-		unit = cmp.Or(labels.unit, unit)
-		pending = append(pending, labels.classes...)
-		if value == "" {
-			continue
-		}
-		slot := 0
-		if len(pending) > 0 {
-			slot, pending = pending[0], pending[1:]
-		}
-		n := parseFormNumber(value, cmp.Or(unit, defaultUnit), parse)
-		if !n.Read || slots[slot].Read {
-			return slots
-		}
-		slots[slot] = n
-	}
-	return slots
-}
-
 func (l FormLabel) ReadWon(form string) FormNumber {
 	return l.readByClass(form, DetectTableWonUnit(form), ParseWonKRW)[0]
 }
@@ -207,7 +134,7 @@ func (l FormLabel) StatesNone(form string) bool {
 		return false
 	}
 	for _, cell := range leadingFormCells(tail) {
-		if value, _ := stripFormCellLabels(cell); value != "" {
+		if value, _ := stripFormCellLabels(cell.text); value != "" {
 			return reFormNone.MatchString(value)
 		}
 	}

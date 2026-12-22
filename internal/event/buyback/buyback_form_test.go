@@ -169,6 +169,16 @@ func TestBuybackFootnoteDateIsNotAShareCount(t *testing.T) {
 	}
 }
 
+func TestBuybackBlankCommonCellsAreNotFilledFromTheOtherClass(t *testing.T) {
+	rows := buybackCover + "자기주식 취득 결정\n1. 취득예정주식(주) | 보통주식\n기타주식 | 829,012\n2. 취득예정금액(원) | 보통주식\n기타주식 | 6,263,580,280\n3. 취득예상기간 | 시작일 | 2024년 12월 24일\n종료일 | 2024년 12월 24일\n" + buybackAppendix
+	for layout, plain := range map[string]string{"rows": rows, "one_cell_per_line": strings.ReplaceAll(rows, " | ", "\n")} {
+		pd, d := parseBuyback(t, "20241216000362", "주요사항보고서(자기주식취득결정)", plain)
+		if d.Shares != 0 || d.AmountKRW != 0 || pd.Unread != "shares,amount" {
+			t.Fatalf("%s: shares=%d amount=%d unread=%q, want an unread common purchase", layout, d.Shares, d.AmountKRW, pd.Unread)
+		}
+	}
+}
+
 func TestBuybackReportsUnreadTermsInsteadOfZero(t *testing.T) {
 	cases := []struct {
 		reportName, plainText, want string

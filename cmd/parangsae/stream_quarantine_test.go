@@ -87,6 +87,31 @@ func TestStreamQuarantinesUnreadDisclosuresAndKeepsTheRest(t *testing.T) {
 	}
 }
 
+func TestBlankCommonCellIsQuarantinedInsteadOfBought(t *testing.T) {
+	const blankCommon = "1. 취득예정주식(주) | 보통주식\n기타주식 | 829,012\n2. 취득예정금액(원) | 보통주식\n기타주식 | 6,263,580,280\n"
+	dates := wp9Sessions(timeline.MakeDate(2024, time.March, 4), 10)
+	for layout, plain := range map[string]string{"rows": blankCommon, "one_cell_per_line": strings.ReplaceAll(blankCommon, " | ", "\n")} {
+		lines := []string{wp4DisclosureLine(t, dates[0], "005930", event.FamilyBuyback, "20240304000362", "", quarantineAcquireName, plain)}
+		for _, d := range dates {
+			lines = append(lines, wp4BarLine(d, "005930", 15_000, 15_000, 15_000, 15_000))
+		}
+		stream, _, err := DecodeStreamJSONL(strings.NewReader(wp4JoinLines(lines...)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := event.QuarantinedIn(stream); len(got) != 1 || got[0].UnreadFields != "shares,amount" {
+			t.Fatalf("%s: quarantined %+v, want the filing with the blank common cells", layout, got)
+		}
+		res, err := engine.Run(stream, &buybackCliffStrat{holdDays: 3}, wp9CourtConfig(instrument.MarketKRXKOSPI))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if buys := wp9FillDates(res, "005930", ledger.SideBuy); len(buys) != 0 {
+			t.Fatalf("%s: a preferred purchase bought the common stock on %v", layout, wp9ISO(buys))
+		}
+	}
+}
+
 func TestQuarantinedAmendmentStillRetiresItsOriginal(t *testing.T) {
 	dates := wp9Sessions(timeline.MakeDate(2024, time.March, 4), 10)
 	filed := dates[0]
