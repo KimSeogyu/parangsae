@@ -122,6 +122,17 @@ func (s *liveSession) resolveBeforeBootstrap(ctx context.Context) int {
 	return 0
 }
 
+func (s *liveSession) checkHoldings(led *ledger.Ledger) int {
+	if s.cfg.strategy.adapterFactory == nil {
+		return 0
+	}
+	if err := requireHoldingsInUniverse(led, s.cfg.strategy.universe); err != nil {
+		s.logger.Error("refusing to start a bar strategy over holdings it does not trade", "strategy", s.cfg.strategy.name, "err", err)
+		return 2
+	}
+	return 0
+}
+
 func (s *liveSession) bootstrapLedgerState(ctx context.Context) (loadedLiveLedger, int) {
 	if code := s.resolveBeforeBootstrap(ctx); code != 0 {
 		return loadedLiveLedger{}, code
@@ -131,11 +142,18 @@ func (s *liveSession) bootstrapLedgerState(ctx context.Context) (loadedLiveLedge
 		s.logger.Error("bootstrap ledger from broker failed", "err", err)
 		return loadedLiveLedger{}, 1
 	}
+	if code := s.checkHoldings(led); code != 0 {
+		return loadedLiveLedger{}, code
+	}
 	st := newLiveRuntimeState()
 	st.strategy = s.cfg.strategy.name
 	st.currentKSTDay = s.today.Compact()
 	if st.appliedFills, err = walAppliedFills(s.wal, s.guard); err != nil {
 		s.logger.Error("seed applied fills from WAL failed", "err", err)
+		return loadedLiveLedger{}, 1
+	}
+	if st.bookedLoss, err = walLoggedLoss(s.wal); err != nil {
+		s.logger.Error("seed booked daily loss from WAL failed", "err", err)
 		return loadedLiveLedger{}, 1
 	}
 	if err := saveLiveSnapshot(s.opt.ledgerStatePath, led, st); err != nil {
@@ -169,7 +187,7 @@ func (s *liveSession) newRunner(loaded loadedLiveLedger) *liveRunner {
 	runner := &liveRunner{
 		guard: s.guard, wal: s.wal, dart: s.dart, quotes: s.broker, parser: strat.parser,
 		strategyName: strat.name, maxOrderKRW: s.cfg.flags.MaxOrderKRW, detailTypes: strat.detailTypes,
-		cacheDir: s.opt.cacheDir, ledgerStatePath: s.opt.ledgerStatePath, led: loaded.led, state: loaded.state, logger: s.logger,
+		cacheDir: s.opt.cacheDir, ledgerStatePath: s.opt.ledgerStatePath, pollTimeout: s.opt.pollTimeout, led: loaded.led, state: loaded.state, logger: s.logger,
 	}
 	if strat.adapterFactory != nil {
 		runner.adapter = &liveAdapterConfig{factory: strat.adapterFactory, universe: strat.universe, bars: s.broker}
@@ -182,7 +200,7 @@ func (s *liveSession) catchUpExistingState(ctx context.Context, runner *liveRunn
 		s.logger.Error("re-apply WAL fills missing from ledger snapshot failed", "err", err)
 		return 1
 	}
-	resolvedDirty, err := runner.resolveUnknownOrders(ctx, s.now(), s.today)
+	resolvedDirty, err := runner.resolveUnknownOrders(ctx, s.now())
 	if err != nil {
 		s.logger.Error("startup Unknown order resolution failed", "err", err)
 		return 1
@@ -197,7 +215,7 @@ func (s *liveSession) catchUpExistingState(ctx context.Context, runner *liveRunn
 		s.logger.Error("startup working order sync failed", "err", err)
 		return 1
 	}
-	return 0
+	return s.checkHoldings(runner.led)
 }
 
 func (s *liveSession) reconcileStartup(ctx context.Context, runner *liveRunner) int {

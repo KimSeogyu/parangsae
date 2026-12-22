@@ -8,6 +8,7 @@ import (
 
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
+	"parangsae/internal/ledger"
 	"parangsae/internal/timeline"
 )
 
@@ -67,6 +68,21 @@ func walAppliedFills(wal *execution.WAL, guard *execution.GuardedExecutor) (map[
 	return out, nil
 }
 
+func walLoggedLoss(wal *execution.WAL) (map[string]int64, error) {
+	out := make(map[string]int64)
+	for _, rec := range wal.Records() {
+		if rec.Kind != "DAILY_LOSS" || rec.LossTicks == 0 {
+			continue
+		}
+		total, err := fixed.CheckedAdd(out[rec.Date], rec.LossTicks)
+		if err != nil {
+			return nil, err
+		}
+		out[rec.Date] = total
+	}
+	return out, nil
+}
+
 func (r *liveRunner) reconcileWithBroker(ctx context.Context, cashToleranceTicks int64) error {
 	slackTicks, err := r.state.wholeWonCostSlackTicks()
 	if err != nil {
@@ -121,22 +137,76 @@ func walFillGapDelta(e execution.OrderEntry, applied liveAppliedFill) (execution
 	}, true, nil
 }
 
+var errFillNotBooked = errors.New("live: a broker-confirmed fill is missing from the ledger; new decisions and buys stay blocked until it can be booked, or until --ledger-state is recreated with --bootstrap-from-broker")
+
+func (r *liveRunner) hasUnbookedFill() bool {
+	for _, e := range r.uniqueWALOrderEntries() {
+		if e.FilledQty.Ticks() > r.state.appliedFills[e.ClientOrderID].qtyTicks {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *liveRunner) bookFillGap(todayDate timeline.Date, e execution.OrderEntry) (bool, error) {
+	delta, hasGap, err := walFillGapDelta(e, r.state.appliedFills[e.ClientOrderID])
+	if err != nil || !hasGap {
+		return false, err
+	}
+	if err := r.applyFillDelta(todayDate, delta); err != nil {
+		return false, err
+	}
+	r.logger.Info("booked WAL fill into the ledger", "client_order_id", e.ClientOrderID, "qty_ticks", delta.DeltaQty.Ticks(), "notional_ticks", delta.DeltaNotional.Ticks())
+	return true, nil
+}
+
+func (r *liveRunner) bookMissingFills(todayDate timeline.Date) error {
+	for {
+		progressed := false
+		var firstErr error
+		for _, e := range r.uniqueWALOrderEntries() {
+			booked, err := r.bookFillGap(todayDate, e)
+			progressed = progressed || booked
+			if err != nil && firstErr == nil {
+				firstErr = fmt.Errorf("%w: order %s: %w", errFillNotBooked, e.ClientOrderID, err)
+			}
+		}
+		if firstErr == nil || !progressed {
+			return firstErr
+		}
+	}
+}
+
+func bookConfirmedFill(led *ledger.Ledger, ev ledger.FillEvent) error {
+	err := led.ApplyFill(ev)
+	if ev.Side != ledger.SideBuy || !errors.Is(err, ledger.ErrInsufficientCash) {
+		return err
+	}
+	pending, err := led.PendingCash()
+	if err != nil {
+		return err
+	}
+	settled := led.Cash
+	withPending, err := settled.Add(pending)
+	if err != nil {
+		return err
+	}
+	led.Cash = withPending
+	if err := led.ApplyFill(ev); err != nil {
+		led.Cash = settled
+		return err
+	}
+	led.Cash, err = led.Cash.Sub(pending)
+	return err
+}
+
 func (r *liveRunner) applyUnappliedWALFills(todayDate timeline.Date) error {
-	entries := r.uniqueWALOrderEntries()
-	inWAL := make(map[string]bool, len(entries))
-	for _, e := range entries {
+	if err := r.bookMissingFills(todayDate); err != nil {
+		return err
+	}
+	inWAL := make(map[string]bool)
+	for _, e := range r.uniqueWALOrderEntries() {
 		inWAL[e.ClientOrderID] = true
-		delta, hasGap, err := walFillGapDelta(e, r.state.appliedFills[e.ClientOrderID])
-		if err != nil {
-			return err
-		}
-		if !hasGap {
-			continue
-		}
-		if err := r.applyFillDelta(todayDate, delta); err != nil {
-			return err
-		}
-		r.logger.Info("re-applied WAL fill missing from ledger snapshot", "client_order_id", e.ClientOrderID, "qty_ticks", delta.DeltaQty.Ticks(), "notional_ticks", delta.DeltaNotional.Ticks())
 	}
 	for cid := range r.state.appliedFills {
 		if !inWAL[cid] {

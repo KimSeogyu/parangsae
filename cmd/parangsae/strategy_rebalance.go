@@ -82,10 +82,13 @@ func tryRebalanceBuy(rc rebalanceOrderCtx, wantShares int64) (execution.OrderReq
 	}, reserved, true
 }
 
-func rebalanceTargetOrders(ctx *engine.CausalContext, cfg rebalanceConfig) []execution.OrderRequest {
-	equityTicks := estimateEquityTicks(ctx)
+func rebalanceTargetOrders(ctx *engine.CausalContext, cfg rebalanceConfig) ([]execution.OrderRequest, error) {
+	equityTicks, err := estimateEquityTicks(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if equityTicks <= 0 {
-		return nil
+		return nil, nil
 	}
 	var sells, buys []execution.OrderRequest
 	remCashTicks := ctx.Cash().Ticks()
@@ -99,7 +102,7 @@ func rebalanceTargetOrders(ctx *engine.CausalContext, cfg rebalanceConfig) []exe
 			remCashTicks -= reserved
 		}
 	}
-	return append(sells, buys...)
+	return append(sells, buys...), nil
 }
 
 func evalRebalanceSymbol(rc rebalanceOrderCtx, equityTicks int64) (*execution.OrderRequest, *execution.OrderRequest, int64) {

@@ -118,6 +118,18 @@ func decodeAppliedFills(src map[string]liveAppliedFillSnapshot) (map[string]live
 	return out, nil
 }
 
+func decodeBookedLoss(src map[string]int64) (map[string]int64, error) {
+	if src == nil {
+		return nil, errors.New("decode ledger snapshot: missing booked_loss_ticks watermark; re-bootstrap the ledger snapshot from the broker")
+	}
+	for day, ticks := range src {
+		if dt, err := timeline.ParseDate(day); err != nil || dt.ISO() != day || ticks <= 0 {
+			return nil, fmt.Errorf("decode ledger snapshot: invalid booked_loss_ticks entry %q=%d", day, ticks)
+		}
+	}
+	return src, nil
+}
+
 func decodeRestartState(st *liveRuntimeState, sSnap liveStrategyStateSnapshot) error {
 	var err error
 	if st.listWatermark, err = decodeListWatermark(sSnap.ListWatermark); err != nil {

@@ -153,11 +153,12 @@ func latestSeriesScaled(ctx *engine.CausalContext, q seriesQuery, maxLagSessions
 	return v, nil
 }
 
-func estimateEquityTicks(ctx *engine.CausalContext) int64 {
-	if eq, err := ctx.Equity(); err == nil {
-		return eq.Ticks()
+func estimateEquityTicks(ctx *engine.CausalContext) (int64, error) {
+	eq, err := ctx.Equity()
+	if err != nil {
+		return 0, fmt.Errorf("rebalance equity: %w", err)
 	}
-	return ctx.Cash().Ticks()
+	return eq.Ticks(), nil
 }
 
 func updateDisclosureParents(ctx *engine.CausalContext, parents map[string]string) {

@@ -5,11 +5,14 @@ import (
 )
 
 func (r *liveRunner) cancelOpenBuysOnWithdrawal(pc *pollCycle, sym string) {
-	if !pc.windows.cancels {
+	if !pc.windows.cancels || pc.runCtx.Err() != nil {
 		return
 	}
 	for _, buyCID := range r.openWorkingBuyOrderIDs(sym) {
-		if cErr := r.cancelWorkingOrder(pc.ctx, pc.todayDate, buyCID); cErr != nil {
+		ctx, cancel := pc.orderContext()
+		cErr := r.cancelWorkingOrder(ctx, pc.todayDate, buyCID)
+		cancel()
+		if cErr != nil {
 			r.logger.Error("cancel working buy on withdrawn tender failed", "symbol", sym, "client_order_id", buyCID, "err", cErr)
 			pc.pollFailed = true
 		}
@@ -32,6 +35,11 @@ func (r *liveRunner) handleTenderCancellation(pc *pollCycle, pf parsedFiling, sy
 		r.state.cancelledRcept[sym] = rceptNo
 		pc.stateDirty = true
 	}
+	if !r.state.withdrawalMatchesEntry(sym, pf.filing) {
+		r.state.consumeWithdrawnRival(sym, pf.filing.parent)
+		r.settleWithdrawal(pc, rceptNo)
+		return
+	}
 	if r.state.markAllSymbolOffersFilled(sym) {
 		pc.stateDirty = true
 	}
@@ -43,12 +51,10 @@ func (r *liveRunner) handleTenderCancellation(pc *pollCycle, pf parsedFiling, sy
 		r.settleWithdrawal(pc, rceptNo)
 		return
 	}
-	entryAv := r.state.entryAvail[sym]
-	if (pf.parsed.Supersedes != "" && pf.parsed.Supersedes == r.state.pendingRcept[sym]) || entryAv == 0 || seenUs >= entryAv {
-		r.state.targetExit[sym] = pc.todayDate
-		r.state.symbolMarket[sym] = pf.market
-		pc.stateDirty = true
-	}
+	r.state.targetExit[sym] = pc.todayDate
+	r.state.symbolMarket[sym] = pf.market
+	delete(r.state.entryEndDate, sym)
+	pc.stateDirty = true
 	if !stillActive {
 		r.settleWithdrawal(pc, rceptNo)
 	}

@@ -15,15 +15,44 @@ type liveListChunk struct {
 	to       timeline.Date
 }
 
+func (r *liveRunner) listStart(today timeline.Date) timeline.Date {
+	wm := r.state.listWatermark
+	if wm.IsZero() {
+		from := today.AddDays(-liveListChunkDays)
+		r.logger.Info("no list watermark yet; listing filings back to the start of the lookback", "from", from.ISO(), "to", today.ISO())
+		return from
+	}
+	if wm.Before(today) {
+		return wm
+	}
+	return today
+}
+
+func latestListedDate(items []opendart.ListItem) timeline.Date {
+	var latest timeline.Date
+	for _, item := range items {
+		if dt, err := timeline.ParseDate(strings.TrimSpace(item.RceptDt)); err == nil && dt.After(latest) {
+			latest = dt
+		}
+	}
+	return latest
+}
+
+func (r *liveRunner) acceptsCappedLookback(chunk liveListChunk, lastPage []opendart.ListItem) bool {
+	cutAt := latestListedDate(lastPage)
+	if !r.state.listWatermark.IsZero() || cutAt.IsZero() || !cutAt.Before(chunk.to) {
+		return false
+	}
+	r.logger.Warn("first-start lookback cut at the page cap; older filings stay unlisted", "detail_ty", chunk.detailTy, "fully_listed_from", cutAt.AddDays(1).ISO(), "wanted_from", chunk.from.ISO())
+	return true
+}
+
 func (r *liveRunner) listFilingsSinceWatermark(pc *pollCycle) ([]opendart.ListItem, bool) {
 	dts := r.detailTypes
 	if len(dts) == 0 {
 		dts = []string{""}
 	}
-	listFrom := pc.todayDate
-	if wm := r.state.listWatermark; !wm.IsZero() && wm.Before(pc.todayDate) {
-		listFrom = wm
-	}
+	listFrom := r.listStart(pc.todayDate)
 	complete := true
 	var listed []opendart.ListItem
 	batchSeen := make(map[string]bool)
@@ -55,7 +84,7 @@ func (r *liveRunner) listChunk(pc *pollCycle, chunk liveListChunk, batchSeen map
 			return out, false
 		}
 		out = append(out, r.filterListedPage(resp.List, batchSeen, pc)...)
-		if page == liveMaxListPages && resp.TotalPage > liveMaxListPages {
+		if page == liveMaxListPages && resp.TotalPage > liveMaxListPages && !r.acceptsCappedLookback(chunk, resp.List) {
 			r.logger.Warn("opendart list truncated at the page cap; holding the list watermark", "detail_ty", chunk.detailTy, "bgn_de", chunk.from.Compact(), "end_de", chunk.to.Compact(), "total_page", resp.TotalPage)
 			complete = false
 		}

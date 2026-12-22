@@ -105,7 +105,7 @@ func (r *liveRunner) recordFillEventsAndLoss(fillDate timeline.Date, clientOrder
 	snap := r.led.Clone()
 	var totalCostTicks int64
 	for _, ev := range events {
-		if err := r.led.ApplyFill(ev); err != nil {
+		if err := bookConfirmedFill(r.led, ev); err != nil {
 			r.led = snap
 			r.logger.Error("apply fill to local ledger failed", "client_order_id", clientOrderID, "err", err)
 			return err
@@ -143,10 +143,7 @@ func (r *liveRunner) updateStateAfterFill(lastEv ledger.FillEvent) {
 	if lastEv.Side == ledger.SideSell && livePosQty(r.led, lastEv.Symbol).IsZero() && !r.hasActiveSymbolOrder(lastEv.Symbol) {
 		r.state.markAllSymbolOffersFilled(lastEv.Symbol)
 		r.state.bumpExitEpoch(lastEv.Symbol)
-		delete(r.state.targetExit, lastEv.Symbol)
-		delete(r.state.pendingRcept, lastEv.Symbol)
-		delete(r.state.entryAvail, lastEv.Symbol)
-		delete(r.state.symbolMarket, lastEv.Symbol)
+		r.clearSymbolTarget(lastEv.Symbol)
 	}
 }
 
@@ -161,11 +158,16 @@ func (r *liveRunner) recordDailyLossDelta(fillDate timeline.Date, clientOrderID 
 	if pnlDelta >= 0 {
 		return nil
 	}
-	lossTicks, err := fixed.CheckedSub(0, pnlDelta)
+	bookedTicks, err := fixed.CheckedSub(r.state.bookedLoss[fillDate.ISO()], pnlDelta)
 	if err != nil {
 		return err
 	}
-	if lErr := r.guard.AddDailyLoss(fillDate, fixed.NewCash(lossTicks)); lErr != nil {
+	r.state.bookedLoss[fillDate.ISO()] = bookedTicks
+	unloggedTicks, err := fixed.CheckedSub(bookedTicks, r.guard.DailyLoss(fillDate).Ticks())
+	if err != nil || unloggedTicks <= 0 {
+		return err
+	}
+	if lErr := r.guard.AddDailyLoss(fillDate, fixed.NewCash(unloggedTicks)); lErr != nil {
 		r.logger.Error("record daily loss failed", "client_order_id", clientOrderID, "err", lErr)
 		return lErr
 	}

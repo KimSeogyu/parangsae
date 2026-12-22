@@ -298,7 +298,7 @@ func TestWP8bL8SnapshotWithoutAppliedFillsIsRejected(t *testing.T) {
 
 func TestWP8bL8SnapshotAppliedFillAbsentFromWALFailsStartup(t *testing.T) {
 	v, f := wp8bSetupLive(t, 50_000_000)
-	body := `{"initial_cash_ticks": 5000000000000000, "cash_ticks": 5000000000000000, "accounting": "FIFO", "applied_fills": {"ghost-order": {"qty_ticks": 1000000000, "notional_ticks": 60000000000000}}}`
+	body := `{"initial_cash_ticks": 5000000000000000, "cash_ticks": 5000000000000000, "accounting": "FIFO", "booked_loss_ticks": {}, "applied_fills": {"ghost-order": {"qty_ticks": 1000000000, "notional_ticks": 60000000000000}}}`
 	if err := os.WriteFile(f.ledger, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

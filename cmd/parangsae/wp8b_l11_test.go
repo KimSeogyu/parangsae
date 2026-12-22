@@ -21,6 +21,7 @@ func TestWP8bL11AdapterCapShrinksBuyQtyToMaxOrderKRW(t *testing.T) {
 	closeWon := map[string]int64{}
 	for sym, series := range bars {
 		closeWon[sym] = series[len(series)-1].RawClose.Ticks() / fixed.Scale
+		v.setSpot(sym, closeWon[sym])
 	}
 
 	const capWon = 5_000_000

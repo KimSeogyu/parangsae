@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -47,6 +48,18 @@ func (r *liveRunner) intentProgress(intentID string) (int64, bool) {
 	return filled, active
 }
 
+func (r *liveRunner) adapterRemainingTicks(intent string, o liveAdapterOrder) int64 {
+	filled, active := r.intentProgress(intent)
+	if active {
+		return 0
+	}
+	limitTicks := o.qty.Ticks()
+	if approved, hasPrior := r.approvedIntentQty(intent); hasPrior {
+		limitTicks = min(limitTicks, approved.Ticks())
+	}
+	return limitTicks - filled
+}
+
 func (r *liveRunner) reportHaltBlockedIntent(intent string) {
 	epoch := r.guard.CurrentHaltEpoch()
 	if reported, ok := r.haltBlocked[intent]; ok && reported == epoch {
@@ -57,6 +70,18 @@ func (r *liveRunner) reportHaltBlockedIntent(intent string) {
 	}
 	r.haltBlocked[intent] = epoch
 	r.logger.Error("executor halted; live adapter order paused until an operator reset", "intent_id", intent, "halt_epoch", epoch)
+}
+
+func (r *liveRunner) newRiskBlocked(pc *pollCycle, intent string) bool {
+	if r.hasUnbookedFill() {
+		pc.pollFailed = true
+		return true
+	}
+	if r.guard.IsHalted() {
+		r.reportHaltBlockedIntent(intent)
+		return true
+	}
+	return false
 }
 
 func (r *liveRunner) classifyAdapterDispatch(intent string, req execution.OrderRequest, rep execution.OrderReport, err error) error {
@@ -80,6 +105,28 @@ func (r *liveRunner) classifyAdapterDispatch(intent string, req execution.OrderR
 	}
 }
 
+func (r *liveRunner) capAdapterDispatch(ctx context.Context, pc *pollCycle, o liveAdapterOrder, remTicks int64) (liveAdapterOrder, int64, bool) {
+	if o.side != ledger.SideBuy || r.maxOrderKRW.Ticks() <= 0 {
+		return o, remTicks, true
+	}
+	spot, ok := r.resolveLiveSpot(ctx, pc, o.symbol)
+	if !ok {
+		return o, 0, false
+	}
+	if spot.Ticks() > o.expected.Ticks() {
+		o.expected = spot
+	}
+	capTicks := r.maxOrderKRW.Ticks() / o.expected.Ticks() * fixed.Scale
+	if capTicks <= 0 {
+		r.logger.Warn("live adapter buy held: one share exceeds --max-order-krw at the dispatch price", "symbol", o.symbol, "price_ticks", o.expected.Ticks(), "max_order_ticks", r.maxOrderKRW.Ticks())
+		return o, 0, false
+	}
+	if capTicks < remTicks {
+		r.logger.Warn("live adapter buy shrunk to --max-order-krw at the dispatch price", "symbol", o.symbol, "price_ticks", o.expected.Ticks(), "decided_qty_ticks", remTicks, "capped_qty_ticks", capTicks)
+	}
+	return o, min(remTicks, capTicks), true
+}
+
 func (r *liveRunner) dispatchAdapterOrder(pc *pollCycle, st *liveAdapterState, o liveAdapterOrder) error {
 	if !liveAdapterWindowOpen(o.tif, pc.windows) {
 		return nil
@@ -88,13 +135,17 @@ func (r *liveRunner) dispatchAdapterOrder(pc *pollCycle, st *liveAdapterState, o
 	if r.adapterSpent[intent] {
 		return nil
 	}
-	filled, active := r.intentProgress(intent)
-	remTicks := o.qty.Ticks() - filled
-	if active || remTicks <= 0 {
+	remTicks := r.adapterRemainingTicks(intent, o)
+	if remTicks <= 0 {
 		return nil
 	}
-	if r.guard.IsHalted() && !o.reduceOnly {
-		r.reportHaltBlockedIntent(intent)
+	if !o.reduceOnly && r.newRiskBlocked(pc, intent) {
+		return nil
+	}
+	ctx, cancel := pc.orderContext()
+	defer cancel()
+	o, remTicks, ok := r.capAdapterDispatch(ctx, pc, o, remTicks)
+	if !ok {
 		return nil
 	}
 	remQty, err := fixed.NewQty(remTicks)
@@ -109,7 +160,7 @@ func (r *liveRunner) dispatchAdapterOrder(pc *pollCycle, st *liveAdapterState, o
 		r.logger.Error("live adapter order rejected before PRE_SUBMIT", "intent_id", intent, "err", err)
 		return err
 	}
-	rep, err := r.guard.Dispatch(pc.ctx, r.led, req)
+	rep, err := r.guard.Dispatch(ctx, r.led, req)
 	var fillErr error
 	if !rep.FilledQty.IsZero() {
 		fillErr = r.applyDispatchedFill(pc.todayDate, req, rep)
@@ -144,16 +195,24 @@ func (r *liveRunner) decideAdapterIfDue(pc *pollCycle, now time.Time) (bool, err
 		r.logger.Info("live adapter decision waits for working orders to resolve", "session", session.ISO(), "working_symbols", len(working))
 		return false, nil
 	}
+	if r.hasUnbookedFill() {
+		r.logger.Error("live adapter decision held", "session", session.ISO(), "err", errFillNotBooked)
+		pc.pollFailed = true
+		return false, nil
+	}
+	prev := r.state.adapter
 	if err := r.decideAdapterSession(pc.ctx, session); err != nil {
 		r.logger.Error("live adapter decision failed", "session", session.ISO(), "err", err)
 		pc.pollFailed = true
 		return false, nil
 	}
-	r.logger.Info("live adapter decision recorded", "session", session.ISO(), "orders", len(r.state.adapter.book))
 	if err := saveLiveSnapshot(r.ledgerStatePath, r.led, r.state); err != nil {
+		r.state.adapter = prev
 		r.logger.Error("persist live adapter decision failed; holding its orders", "session", session.ISO(), "err", err)
 		return false, errLiveAdapterPollFailed
 	}
+	r.adapterFetch = nil
+	r.logger.Info("live adapter decision recorded", "session", session.ISO(), "orders", len(r.state.adapter.book))
 	return true, nil
 }
 
