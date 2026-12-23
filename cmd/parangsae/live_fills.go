@@ -140,7 +140,7 @@ func (r *liveRunner) updateStateAfterFill(lastEv ledger.FillEvent) {
 		r.state.markAllSymbolOffersFilled(lastEv.Symbol)
 		return
 	}
-	if lastEv.Side == ledger.SideSell && livePosQty(r.led, lastEv.Symbol).IsZero() && !r.hasActiveSymbolOrder(lastEv.Symbol) {
+	if lastEv.Side == ledger.SideSell && r.hasNoSymbolExposure(lastEv.Symbol) {
 		r.state.markAllSymbolOffersFilled(lastEv.Symbol)
 		r.state.bumpExitEpoch(lastEv.Symbol)
 		r.clearSymbolTarget(lastEv.Symbol)
