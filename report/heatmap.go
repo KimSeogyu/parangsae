@@ -2,6 +2,7 @@ package report
 
 import (
 	"fmt"
+	"html/template"
 	"sort"
 
 	"github.com/KimSeogyu/parangsae/engine"
@@ -9,7 +10,7 @@ import (
 
 type monthlyCell struct {
 	Label string
-	Style string
+	Style template.CSS
 }
 
 type monthlyReturnRow struct {
