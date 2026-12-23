@@ -15,6 +15,7 @@ import (
 
 	"github.com/KimSeogyu/parangsae/fixed"
 	"github.com/KimSeogyu/parangsae/instrument"
+	intinst "github.com/KimSeogyu/parangsae/internal/instrument"
 	intpit "github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/timeline"
 )
@@ -214,7 +215,7 @@ func extractYahooBarRows(ts []int64, q yahooQuoteSeries, sym string, cfg YahooFe
 			continue
 		}
 		us := timeline.UtcMicros(sec * microsPerSec)
-		dt := dateForMarketMicros(us, cfg.Market)
+		dt := intinst.DateAt(us, cfg.Market)
 		if !cfg.From.IsZero() && dt.Before(cfg.From) {
 			continue
 		}
@@ -257,7 +258,7 @@ func parseYahooBarRow(dt timeline.Date, sym string, mkt instrument.Market, raws 
 		return parsedBarRow{}, fmt.Errorf("%w: volume on %s: %w", ErrFetchFailed, dt.ISO(), err)
 	}
 	halted := prices[0].IsZero() || vol.IsZero()
-	tsUs := marketCloseMicros(dt, mkt)
+	tsUs := instrument.DailyBarCloseMicros(dt, mkt)
 	bar := intpit.MarketBar{
 		Date:        dt,
 		Symbol:      sym,

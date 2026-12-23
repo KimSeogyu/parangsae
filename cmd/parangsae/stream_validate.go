@@ -60,19 +60,19 @@ func validateBarSymbolAndTS(rec StreamRecord, mkt instrument.Market) error {
 	return validateSessionTimestamps(rec, mkt)
 }
 
-func marketDateAt(us timeline.UtcMicros, mkt instrument.Market) (timeline.Date, string) {
+func calendarName(mkt instrument.Market) string {
 	switch mkt {
 	case instrument.MarketUS:
-		return timeline.DateFromNYMicros(us), "US"
+		return "US"
 	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
-		return timeline.DateFromUTCMicros(us), "UTC"
+		return "UTC"
 	default:
-		return timeline.DateFromKSTMicros(us), "KST"
+		return "KST"
 	}
 }
 
 func validateSessionTimestamps(rec StreamRecord, mkt instrument.Market) error {
-	date, calendar := marketDateAt(rec.EventTs.Micros(), mkt)
+	date, calendar := instrument.DateAt(rec.EventTs.Micros(), mkt), calendarName(mkt)
 	beforeOpen := false
 	if mkt == instrument.MarketUS {
 		calendar = "US session"

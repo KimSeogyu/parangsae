@@ -54,7 +54,7 @@ func validateBookRecordMeta(rec StreamRecord) (instrument.Market, error) {
 	if err := validateOptionalSymbolForMarket(rec.Symbol, mkt); err != nil {
 		return 0, err
 	}
-	if date, calendar := marketDateAt(rec.EventTs.Micros(), mkt); date != rec.Date {
+	if date, calendar := instrument.DateAt(rec.EventTs.Micros(), mkt), calendarName(mkt); date != rec.Date {
 		return 0, fmt.Errorf("%s event_ts (%d) mismatches %s date %s", rec.Kind, rec.EventTs.Micros(), calendar, rec.Date.ISO())
 	}
 	return mkt, nil

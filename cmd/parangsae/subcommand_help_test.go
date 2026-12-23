@@ -8,7 +8,7 @@ import (
 )
 
 func TestSubcommandHelpExitsZero(t *testing.T) {
-	for _, name := range []string{"collect", "court", "forward", "import", "compare"} {
+	for _, name := range []string{"collect", "court", "forward", "live", "import", "compare"} {
 		rc, stderr := runCapturingStderr(t, name, "--help")
 		if rc != 0 || !strings.Contains(stderr, "Usage of "+name) {
 			t.Errorf("%s --help exit=%d, want 0 with its usage:\n%s", name, rc, stderr)

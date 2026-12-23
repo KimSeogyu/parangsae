@@ -133,14 +133,7 @@ func DefaultCryptoPerpSchedule() CostSchedule {
 // DailyBarCloseMicros returns the instant a daily bar of market m dated date is complete.
 // Crypto markets trade around the clock, so their bar closes in the last microsecond of the UTC day.
 func DailyBarCloseMicros(date timeline.Date, m Market) timeline.UtcMicros {
-	switch m {
-	case MarketUS:
-		return date.USMarketCloseMicros()
-	case MarketCryptoSpot, MarketCryptoPerp:
-		return timeline.UtcMicros(date.AddDays(1).TimeUTC().UnixMicro() - 1)
-	default:
-		return date.KSTMarketCloseMicros()
-	}
+	return intinst.DailyBarCloseMicros(date, m)
 }
 
 // FormatMarket formats a Market into its canonical string identifier.

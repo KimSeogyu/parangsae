@@ -98,17 +98,6 @@ type bookDateResult struct {
 	matched bool
 }
 
-func dateForMarketTimestamp(us timeline.UtcMicros, m instrument.Market) timeline.Date {
-	switch m {
-	case instrument.MarketUS:
-		return timeline.DateFromNYMicros(us)
-	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
-		return timeline.DateFromUTCMicros(us)
-	default:
-		return timeline.DateFromKSTMicros(us)
-	}
-}
-
 func bookDateAndMarket(tsUs, avail timeline.UtcMicros, m instrument.Market) bookDateResult {
 	isUS := m == instrument.MarketUS
 	useUs := tsUs
@@ -118,7 +107,7 @@ func bookDateAndMarket(tsUs, avail timeline.UtcMicros, m instrument.Market) book
 	if useUs <= 0 {
 		return bookDateResult{isUS: isUS, matched: true}
 	}
-	return bookDateResult{date: dateForMarketTimestamp(useUs, m), ok: true, isUS: isUS, matched: true}
+	return bookDateResult{date: instrument.DateAt(useUs, m), ok: true, isUS: isUS, matched: true}
 }
 
 func bookPayloadDateAndMarket(f timeline.Fact) bookDateResult {

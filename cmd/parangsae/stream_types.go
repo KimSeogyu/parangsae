@@ -195,7 +195,7 @@ func barToStreamRecord(bar pit.MarketBar) (StreamRecord, error) {
 	if err != nil {
 		return StreamRecord{}, err
 	}
-	closeUs := marketCloseMicrosForDate(bar.Date, bar.Market)
+	closeUs := instrument.DailyBarCloseMicros(bar.Date, bar.Market)
 	return StreamRecord{
 		Kind:        "bar",
 		Date:        bar.Date,
@@ -226,17 +226,6 @@ func timestampMarket(raw string) instrument.Market {
 	return mkt
 }
 
-func marketCloseMicrosForDate(d timeline.Date, mkt instrument.Market) timeline.UtcMicros {
-	switch mkt {
-	case instrument.MarketUS:
-		return d.USMarketCloseMicros()
-	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
-		return timeline.UtcMicros(d.AddDays(1).TimeUTC().UnixMicro() - 1)
-	default:
-		return d.KSTMarketCloseMicros()
-	}
-}
-
 func canonicalTimestampForRecord(rec *StreamRecord) timeline.UtcMicros {
 	mkt := timestampMarket(rec.Market)
 	switch rec.Kind {
@@ -246,7 +235,7 @@ func canonicalTimestampForRecord(rec *StreamRecord) timeline.UtcMicros {
 		}
 		return rec.Date.KSTMarketOpenMicros()
 	case "bar":
-		return marketCloseMicrosForDate(rec.Date, mkt)
+		return instrument.DailyBarCloseMicros(rec.Date, mkt)
 	case "disclosure":
 		if rec.Disclosure != nil && rec.Disclosure.TimeSource == "" {
 			cp := *rec.Disclosure
@@ -258,7 +247,7 @@ func canonicalTimestampForRecord(rec *StreamRecord) timeline.UtcMicros {
 		if us := bookRecordPayloadTimestamp(*rec); us > 0 {
 			return us
 		}
-		return marketCloseMicrosForDate(rec.Date, mkt)
+		return instrument.DailyBarCloseMicros(rec.Date, mkt)
 	default:
 		return 0
 	}

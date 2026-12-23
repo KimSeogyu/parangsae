@@ -301,5 +301,5 @@ func (bs *bookState) bookDateForSymbol(sym string, effMarket instrument.Market, 
 	if tsUs <= 0 {
 		return fallback
 	}
-	return dateForMarketTimestamp(tsUs, effMarket)
+	return instrument.DateAt(tsUs, effMarket)
 }

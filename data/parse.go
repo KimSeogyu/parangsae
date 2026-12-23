@@ -13,7 +13,6 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 	intinst "github.com/KimSeogyu/parangsae/internal/instrument"
 	intpit "github.com/KimSeogyu/parangsae/internal/pit"
-	inttimeline "github.com/KimSeogyu/parangsae/internal/timeline"
 	"github.com/KimSeogyu/parangsae/timeline"
 )
 
@@ -89,42 +88,20 @@ func normalizeEpochMicros(raw int64) (timeline.UtcMicros, error) {
 	}
 }
 
-func marketCloseMicros(dt timeline.Date, market instrument.Market) timeline.UtcMicros {
-	switch market {
-	case instrument.MarketUS:
-		return dt.USMarketCloseMicros()
-	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
-		return timeline.UtcMicros(dt.AddDays(1).TimeUTC().UnixMicro() - 1)
-	default:
-		return dt.KSTMarketCloseMicros()
-	}
-}
-
-func dateForMarketMicros(us timeline.UtcMicros, market instrument.Market) timeline.Date {
-	switch market {
-	case instrument.MarketUS:
-		return timeline.DateFromNYMicros(us)
-	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
-		return inttimeline.DateFromUTCMicros(us)
-	default:
-		return timeline.DateFromKSTMicros(us)
-	}
-}
-
 func parseBarTimestamp(raw string, market instrument.Market) (timeline.Date, timeline.UtcMicros, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return timeline.Date{}, 0, timeline.ErrInvalidDate
 	}
 	if dt, ok := tryParseSessionDate(s); ok {
-		return dt, marketCloseMicros(dt, market), nil
+		return dt, instrument.DailyBarCloseMicros(dt, market), nil
 	}
 	if epoch, err := strconv.ParseInt(s, 10, 64); err == nil {
 		us, err := normalizeEpochMicros(epoch)
 		if err != nil {
 			return timeline.Date{}, 0, err
 		}
-		return dateForMarketMicros(us, market), us, nil
+		return intinst.DateAt(us, market), us, nil
 	}
 	return parseFormattedTimestamp(s, market)
 }
@@ -149,10 +126,10 @@ func parseFormattedTimestamp(s string, market instrument.Market) (timeline.Date,
 		utc := t.UTC()
 		if utc.Hour() == 0 && utc.Minute() == 0 && utc.Second() == 0 && utc.Nanosecond() == 0 {
 			dt := timeline.MakeDate(utc.Year(), utc.Month(), utc.Day())
-			return dt, marketCloseMicros(dt, market), nil
+			return dt, instrument.DailyBarCloseMicros(dt, market), nil
 		}
 		us := timeline.UtcMicros(utc.UnixMicro())
-		return dateForMarketMicros(us, market), us, nil
+		return intinst.DateAt(us, market), us, nil
 	}
 	return timeline.Date{}, 0, fmt.Errorf("%w: %q", timeline.ErrInvalidDate, s)
 }
@@ -183,7 +160,7 @@ func buildBarFactsStream(bars []intpit.MarketBar) (*timeline.Stream, error) {
 		}
 		tsMicros := b.BarStartUs
 		if tsMicros == 0 {
-			tsMicros = marketCloseMicros(b.Date, b.Market)
+			tsMicros = instrument.DailyBarCloseMicros(b.Date, b.Market)
 		}
 		b.BarStartUs = 0
 		facts[i] = timeline.Fact{

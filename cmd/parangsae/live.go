@@ -170,7 +170,7 @@ func runLiveWithClock(args []string, now func() time.Time) int {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	opt, err := parseLiveFlags(args)
 	if err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	cfg, ok := validateLiveCLIOptions(opt, logger)
 	if !ok {
