@@ -178,6 +178,10 @@ func runCourt(args []string, logger *slog.Logger) (*judgedCourtRun, int) {
 	if !ok {
 		return nil, 2
 	}
+	if err := verifyCourtOutputPaths(cf, trialLog); err != nil {
+		logger.Error("output path refused; nothing was read or recorded", "err", err)
+		return nil, 2
+	}
 	req, code := buildCourtRequest(cf, trialLog, logger)
 	if code != 0 {
 		return nil, code

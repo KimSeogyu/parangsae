@@ -53,6 +53,7 @@ func parseCompareFlags(args []string) (compareFlags, error) {
 	if err := parseFlagsOnly(fs, args); err != nil {
 		return compareFlags{}, err
 	}
+	f.reportHTMLOut = strings.TrimSpace(f.reportHTMLOut)
 	return f, nil
 }
 
@@ -179,13 +180,32 @@ func runCompare(args []string) int {
 		return 1
 	}
 	fmt.Print(report.FormatCompareTable(rep))
-	if strings.TrimSpace(cf.reportHTMLOut) != "" {
+	if cf.reportHTMLOut != "" {
 		if err := report.WriteCompareHTMLFile(cf.reportHTMLOut, rep); err != nil {
 			logger.Error("write compare report html failed", "err", err)
 			return 1
 		}
 	}
 	return 0
+}
+
+func validateComparePaths(cf compareFlags, logger *slog.Logger) bool {
+	var scratch court.TrialLog
+	if strings.TrimSpace(cf.scratchLogPath) != "" {
+		var err error
+		scratch, err = court.ScratchTrialLog(cf.scratchLogPath)
+		if err != nil {
+			logger.Error("invalid --scratch-trial-log", "err", err)
+			return false
+		}
+	}
+	outputs := []court.FlagPath{{Flag: "--report-html", Path: cf.reportHTMLOut}}
+	inputs := []court.FlagPath{{Flag: "--stream", Path: cf.streamPath}, {Flag: "--prereg", Path: cf.preregPath}}
+	if err := court.VerifyOutputPaths(scratch, outputs, inputs); err != nil {
+		logger.Error("output path refused; nothing was read or recorded", "err", err)
+		return false
+	}
+	return true
 }
 
 func buildCompareRequest(cf compareFlags, strats []string, logger *slog.Logger) (report.CompareRequest, int) {
@@ -201,11 +221,8 @@ func buildCompareRequest(cf compareFlags, strats []string, logger *slog.Logger) 
 		logger.Error("invalid --initial-krw", "err", err)
 		return report.CompareRequest{}, 2
 	}
-	if strings.TrimSpace(cf.scratchLogPath) != "" {
-		if _, err := court.ScratchTrialLog(cf.scratchLogPath); err != nil {
-			logger.Error("invalid --scratch-trial-log", "err", err)
-			return report.CompareRequest{}, 2
-		}
+	if !validateComparePaths(cf, logger) {
+		return report.CompareRequest{}, 2
 	}
 	stream, dataSHA, err := loadReportedStream(cf.streamPath, logger)
 	if err != nil {

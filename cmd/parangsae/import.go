@@ -12,6 +12,7 @@ import (
 
 	"github.com/KimSeogyu/parangsae/data"
 	"github.com/KimSeogyu/parangsae/instrument"
+	"github.com/KimSeogyu/parangsae/internal/court"
 	"github.com/KimSeogyu/parangsae/timeline"
 )
 
@@ -62,6 +63,10 @@ func validateImportFlags(f importFlags, logger *slog.Logger) (instrument.Market,
 	mkt, err := ParseMarket(f.marketName)
 	if err != nil {
 		logger.Error("invalid --market", "market", f.marketName, "err", err)
+		return 0, false
+	}
+	if err := court.VerifyOutputPaths(court.TrialLog{}, []court.FlagPath{{Flag: "--output", Path: f.outputPath}}, []court.FlagPath{{Flag: "--input", Path: f.inputPath}}); err != nil {
+		logger.Error("output path refused; nothing was imported", "err", err)
 		return 0, false
 	}
 	return mkt, true
