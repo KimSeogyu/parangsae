@@ -78,7 +78,7 @@ func main() {
 
 - `OnBar` runs after each step of the market data. It sees only facts that were available at that time and returns orders; nothing fills before the next bar.
 - `strategy.RebalanceWeights` turns target weights into orders. `strategy.MarketBuy`, `LimitSell` and similar functions build single orders.
-- `StrategyFactory` must return a new strategy each time, because the court runs the strategy many times.
+- `StrategyFactory` must return a new strategy each time, because the court runs the strategy many times. Keep its parameters in plain value fields, because the court records them in the receipt; a nested pointer would be recorded as a memory address.
 - `engine.DefaultConfig(market)` sets the fees, taxes and fill rules of that market and starts with 100,000,000 in cash.
 
 To use the packages in your own module, run `go get github.com/KimSeogyu/parangsae`. There is no tagged release yet, so this pins a commit.
@@ -146,6 +146,7 @@ Limits of the loaders today:
 
 - **Time zones.** A timestamp without an offset, such as `2024-01-02 09:30:00`, is read as UTC. For US data that is five hours before the New York open in winter, and a KRX bar at `15:20` lands on the next session. Write an offset (`2024-01-02T09:30:00-05:00`) or epoch time. A plain date is safe: it means the close of that session.
 - **Intraday bars.** The loaders accept them, but the engine treats every bar as a daily bar. An order placed on an intraday bar fills on the first bar of the next day. Use daily bars, ticks or order books.
+- **Large numbers.** One price, quantity or volume can be at most about 92.2 billion (`92233720368.54775807`). The loaders refuse a file with a larger volume, which some crypto tokens reach in a day.
 - **Funding rates** are visible to a strategy as a series. They do not change cash.
 
 ## 5. Test a claim that a strategy has an edge

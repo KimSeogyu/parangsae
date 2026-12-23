@@ -95,6 +95,7 @@ func TestDocumentationStatesCurrentLimits(t *testing.T) {
 		"docs/quickstart.md": {
 			"is read as UTC",
 			"fills on the first bar of the next day",
+			"92233720368.54775807",
 			"best result is `UNCOUNTED_PASS`",
 		},
 		"benchmarks/compare.md": {
