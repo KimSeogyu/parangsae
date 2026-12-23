@@ -113,6 +113,22 @@ func TestImportRejectsNonzeroQuantityThatWouldBecomeZero(t *testing.T) {
 	}
 }
 
+func TestOversizedVolumeErrorNamesTheLimit(t *testing.T) {
+	bar, err := loadFlatPriceBar("100", "92233720368.54775807")
+	if err != nil || bar.Volume.Ticks() != 1<<63-1 {
+		t.Fatalf("largest volume = %d ticks, err %v", bar.Volume.Ticks(), err)
+	}
+	for _, text := range []string{"100000000000", "1e14", "92233720368.547758075"} {
+		_, err := loadFlatPriceBar("100", text)
+		if !errors.Is(err, fixed.ErrOverflow) {
+			t.Fatalf("volume %q: err %v, want ErrOverflow", text, err)
+		}
+		if msg := err.Error(); !strings.Contains(msg, text) || !strings.Contains(msg, "92233720368.54775807") {
+			t.Errorf("volume %q: error %q does not name the value and the limit", text, msg)
+		}
+	}
+}
+
 func TestFetchYahooDailyAcceptsWidenedFloatPrices(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"chart":{"result":[{

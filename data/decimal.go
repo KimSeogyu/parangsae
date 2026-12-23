@@ -1,7 +1,9 @@
 package data
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -23,7 +25,11 @@ func parseDecimalString(raw string) (int64, error) {
 			return 0, err
 		}
 	}
-	return roundToTicks(plain)
+	ticks, err := roundToTicks(plain)
+	if errors.Is(err, fixed.ErrOverflow) {
+		return 0, fmt.Errorf("%w: %q is outside the storable range of ±%s", err, raw, fixed.FormatDecimal(math.MaxInt64))
+	}
+	return ticks, err
 }
 
 func expandExponent(mantissa, expText string) (string, error) {
