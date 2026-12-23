@@ -18,10 +18,11 @@ type symbolDepthSync struct {
 }
 
 type depthSnapResult struct {
-	symbol   string
-	snapshot pit.OrderBookL2
-	eventMs  int64
-	err      error
+	symbol     string
+	snapshot   pit.OrderBookL2
+	eventMs    int64
+	retryAfter time.Duration
+	err        error
 }
 
 type depthTracker struct {
