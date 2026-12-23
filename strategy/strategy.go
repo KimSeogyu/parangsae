@@ -192,10 +192,6 @@ func parseBarVolume(v float64) (fixed.Qty, error) {
 
 func parseBarPrices(bar Bar) ([5]fixed.Price, error) {
 	var out [5]fixed.Price
-	if bar.Low > min(bar.Open, bar.Close) || bar.High < max(bar.Open, bar.Close) {
-		return out, fmt.Errorf("%w: open %v and close %v must lie within low %v and high %v",
-			ErrInvalidOrderInput, bar.Open, bar.Close, bar.Low, bar.High)
-	}
 	raws := [4]float64{bar.Open, bar.High, bar.Low, bar.Close}
 	for i, v := range raws {
 		p, err := PriceFromFloat(v)
@@ -203,6 +199,11 @@ func parseBarPrices(bar Bar) ([5]fixed.Price, error) {
 			return out, err
 		}
 		out[i] = p
+	}
+	open, high, low, last := out[0].Ticks(), out[1].Ticks(), out[2].Ticks(), out[3].Ticks()
+	if low > min(open, last) || high < max(open, last) {
+		return out, fmt.Errorf("%w: open %v and close %v must lie within low %v and high %v",
+			ErrInvalidOrderInput, bar.Open, bar.Close, bar.Low, bar.High)
 	}
 	if bar.PrevClose == 0 {
 		return out, nil

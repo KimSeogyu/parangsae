@@ -52,3 +52,23 @@ func TestNewBarFactMarksZeroVolumeSessionAsHalted(t *testing.T) {
 		t.Fatalf("traded bar = %+v, want not halted", got)
 	}
 }
+
+func TestNewBarFactIgnoresPriceDifferencesBelowOneTick(t *testing.T) {
+	tenth, fifth := 0.1, 0.2
+	bar := validBar(instrument.MarketUS)
+	bar.Open, bar.High, bar.Low, bar.Close = tenth+fifth, 0.3, 0.29, 0.3
+	if bar.Open <= bar.High {
+		t.Fatalf("open %v must exceed high %v by float noise", bar.Open, bar.High)
+	}
+	fact, err := strategy.NewBarFact(1, bar)
+	if err != nil {
+		t.Fatalf("bar with equal open and high ticks: %v", err)
+	}
+	if got := fact.Payload.(intpit.MarketBar); got.RawOpen != got.RawHigh {
+		t.Fatalf("open = %v, high = %v, want the same ticks", got.RawOpen, got.RawHigh)
+	}
+	bar.Open = 0.30000001
+	if _, err := strategy.NewBarFact(1, bar); !errors.Is(err, strategy.ErrInvalidOrderInput) {
+		t.Fatalf("open one tick above high: error = %v, want ErrInvalidOrderInput", err)
+	}
+}
