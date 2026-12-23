@@ -23,13 +23,15 @@ const (
 	microsPerMilli int64 = 1_000
 )
 
+var errInputTooLarge = fmt.Errorf("%w: input exceeds %d bytes", ErrInvalidCSV, maxImportBytes)
+
 func readBoundedText(r io.Reader) (string, error) {
 	raw, err := io.ReadAll(io.LimitReader(r, maxImportBytes+1))
 	if err != nil {
 		return "", err
 	}
 	if int64(len(raw)) > maxImportBytes {
-		return "", fmt.Errorf("%w: input exceeds %d bytes", ErrInvalidCSV, maxImportBytes)
+		return "", errInputTooLarge
 	}
 	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
 		raw = raw[3:]
