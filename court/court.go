@@ -69,7 +69,11 @@ type Request struct {
 	// HypothesisID identifies the preregistered hypothesis being tested.
 	HypothesisID string
 
-	// PreregPath optionally points to a frozen preregistration markdown file.
+	// PreregPath optionally points to a frozen preregistration markdown file. Unless
+	// ScratchTrialLogPath is set, the file must be in research/prereg of a clone or fork of
+	// this repository, and the run is counted in the trials.jsonl next to it. Any other
+	// location is an error, so another module can reach at most StatusUncountedPass, either with
+	// ScratchTrialLogPath or with an empty PreregPath and PreregSHA256 set.
 	PreregPath string
 
 	// PreregSHA256 supplies or overrides the hex SHA-256 digest of the preregistration.
@@ -84,10 +88,13 @@ type Request struct {
 	// Stream is the primary bitemporal event stream evaluated by the court.
 	Stream *timeline.Stream
 
-	// HoldoutStream is the optional sealed out-of-sample stream for single-shot unlock.
+	// HoldoutStream is the sealed out-of-sample stream that UnlockHoldout evaluates. It is
+	// used only by a counted run inside this repository.
 	HoldoutStream *timeline.Stream
 
-	// UnlockHoldout requests single-shot holdout evaluation when canonical trial logging is active.
+	// UnlockHoldout evaluates HoldoutStream once. It needs a PreregPath inside this repository
+	// and is refused with ScratchTrialLogPath, without a trial log, and in TrackBetaAudit. One
+	// unlock closes the period of HoldoutStream for every strategy in the trial log.
 	UnlockHoldout bool
 
 	// StrategyFactory constructs fresh isolated strategy instances for stress and mutation runs.
@@ -96,7 +103,8 @@ type Request struct {
 	// Config configures the underlying fixed-point engine run.
 	Config engine.Config
 
-	// Track selects TrackAlpha (default) or TrackBetaAudit.
+	// Track selects TrackAlpha (default) or TrackBetaAudit. Outside this repository TrackAlpha
+	// returns at most StatusUncountedPass; TrackBetaAudit has no such limit.
 	Track Track
 
 	// BenchmarkSymbol optionally selects a symbol in Stream for Beta Audit attribution.
