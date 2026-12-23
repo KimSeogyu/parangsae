@@ -73,6 +73,9 @@ const (
 	FactRiskHalt
 	FactFundamental
 	FactSeries
+	FactTradeTick
+	FactQuoteL1
+	FactOrderBookL2
 )
 
 type Fact struct {

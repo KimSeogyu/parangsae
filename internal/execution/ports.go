@@ -42,16 +42,48 @@ type OrderEntry struct {
 }
 
 type LiveSafetyFlags struct {
-	Mode            Mode
-	ConfirmLive     bool
-	MaxOrderKRW     fixed.Notional
-	MaxDailyLossKRW fixed.Notional
-	StrategyName    string
-	Receipt         *VerifiedReceipt
-	AllowUnverified bool
+	Mode                       Mode
+	ConfirmLive                bool
+	MaxOrderKRW                fixed.Notional
+	MaxDailyLossKRW            fixed.Notional
+	BaseCurrency               ledger.Currency
+	MaxOrderNotionalByCurrency map[ledger.Currency]fixed.Notional
+	FXRatesToBase              map[ledger.Currency]fixed.Price
+	StrategyName               string
+	Receipt                    *VerifiedReceipt
+	AllowUnverified            bool
+}
+
+func hasPositiveCurrencyCap(caps map[ledger.Currency]fixed.Notional) bool {
+	for _, v := range caps {
+		if v.Ticks() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func validateCurrencyFlags(f LiveSafetyFlags) error {
+	if f.BaseCurrency != "" && !ledger.ValidCurrency(f.BaseCurrency) {
+		return fmt.Errorf("%w: invalid base currency %q", ErrUnsafeLiveFlags, f.BaseCurrency)
+	}
+	for ccy, capVal := range f.MaxOrderNotionalByCurrency {
+		if !ledger.ValidCurrency(ccy) || capVal.Ticks() < 0 {
+			return fmt.Errorf("%w: invalid currency notional cap for %q", ErrUnsafeLiveFlags, ccy)
+		}
+	}
+	for ccy, rate := range f.FXRatesToBase {
+		if !ledger.ValidCurrency(ccy) || rate.Ticks() < 0 {
+			return fmt.Errorf("%w: invalid FX rate for %q", ErrUnsafeLiveFlags, ccy)
+		}
+	}
+	return nil
 }
 
 func (f LiveSafetyFlags) Validate() error {
+	if err := validateCurrencyFlags(f); err != nil {
+		return err
+	}
 	switch f.Mode {
 	case ModeBacktest, ModePaper:
 		return nil
@@ -66,7 +98,7 @@ func (f LiveSafetyFlags) validateLive() error {
 	if !f.ConfirmLive {
 		return fmt.Errorf("%w: --confirm-live required", ErrUnsafeLiveFlags)
 	}
-	if f.MaxOrderKRW.Ticks() <= 0 {
+	if f.MaxOrderKRW.Ticks() <= 0 && !hasPositiveCurrencyCap(f.MaxOrderNotionalByCurrency) {
 		return fmt.Errorf("%w: positive --max-order-krw required", ErrUnsafeLiveFlags)
 	}
 	if f.MaxDailyLossKRW.Ticks() <= 0 {
@@ -106,6 +138,8 @@ type OrderRequest struct {
 	Date          timeline.Date
 	ReduceOnly    bool
 	LocateID      string
+	QuoteCurrency ledger.Currency
+	FXRateToBase  fixed.Price
 }
 
 type OrderReport struct {
@@ -136,7 +170,9 @@ type AccountState struct {
 	Cash             fixed.Cash
 	SettledT2Cash    fixed.Cash
 	HasSettledT2Cash bool
+	CurrencyCash     map[ledger.Currency]fixed.Cash
 	Positions        map[string]fixed.Qty
+	SignedPositions  map[string]fixed.SignedQty
 	OpenOrders       []OpenBrokerOrder
 }
 

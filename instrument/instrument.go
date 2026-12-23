@@ -19,6 +19,12 @@ const (
 	// MarketKRXETF identifies the Korea Exchange ETF market.
 	MarketKRXETF Market = intinst.MarketKRXETF
 
+	// MarketCryptoSpot identifies cryptocurrency spot exchanges.
+	MarketCryptoSpot Market = intinst.MarketCryptoSpot
+
+	// MarketCryptoPerp identifies cryptocurrency perpetual futures venues.
+	MarketCryptoPerp Market = intinst.MarketCryptoPerp
+
 	// Interval1D identifies daily bars.
 	Interval1D BarInterval = intinst.Interval1D
 
@@ -111,6 +117,26 @@ func DefaultUSSchedule() CostSchedule {
 		SellFeeBps:  fixed.NewBps(1),
 		SlippageBps: fixed.NewBps(5),
 	}
+}
+
+// DefaultCryptoSpotSchedule returns the default explicit crypto spot fee and slippage schedule.
+func DefaultCryptoSpotSchedule() CostSchedule {
+	return intinst.DefaultCryptoSpotSchedule()
+}
+
+// DefaultCryptoPerpSchedule returns the default explicit crypto perpetual futures fee and slippage schedule.
+func DefaultCryptoPerpSchedule() CostSchedule {
+	return intinst.DefaultCryptoPerpSchedule()
+}
+
+// FormatMarket formats a Market into its canonical string identifier.
+func FormatMarket(m Market) (string, error) {
+	return intinst.FormatMarket(m)
+}
+
+// ParseMarket parses a canonical market string identifier into a Market.
+func ParseMarket(raw string) (Market, error) {
+	return intinst.ParseMarket(raw)
 }
 
 // IsKRXExchangeMarket reports whether m is a KRX exchange market (KOSPI, KOSDAQ, or ETF).

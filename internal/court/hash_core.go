@@ -36,6 +36,9 @@ func hashCorePayload(h *streamHasher, payload any) bool {
 	if hashMarketOrCorpPayload(h, payload) {
 		return true
 	}
+	if hashBookPayload(h, payload) {
+		return true
+	}
 	if hashDisclosurePayload(h, payload) {
 		return true
 	}

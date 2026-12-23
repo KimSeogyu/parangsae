@@ -12,6 +12,7 @@ func (rs *runState) ingestStepFacts(dt timeline.DecisionTime) (timeline.Date, er
 	rs.stepFacts = rs.stepFacts[:0]
 	rs.stepBars = rs.stepBars[:0]
 	rs.stepActions = rs.stepActions[:0]
+	rs.books.beginStep()
 	var explicitDate timeline.Date
 	for {
 		cf, ok := rs.cur.NextAt(dt)
@@ -57,6 +58,8 @@ func (rs *runState) ingestSingleFact(f timeline.Fact, explicitDate *timeline.Dat
 		return rs.ingestFundamentalFact(f)
 	case timeline.FactSeries:
 		return rs.ingestSeriesFact(f)
+	case timeline.FactTradeTick, timeline.FactQuoteL1, timeline.FactOrderBookL2:
+		return rs.ingestBookFact(f, explicitDate)
 	}
 	return nil
 }
@@ -147,6 +150,7 @@ func (rs *runState) invokeStrategy(dt timeline.DecisionTime, ctxDate timeline.Da
 		seenIDs:      rs.seenOrderIDs,
 		delistedSyms: rs.delistedSyms,
 		latestBars:   rs.latestBars,
+		books:        rs.books,
 		allowShort:   rs.cfg.AllowShort,
 	}
 	for _, ord := range canonical {

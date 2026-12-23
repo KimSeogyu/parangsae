@@ -176,6 +176,10 @@ func mutateFutureFact(f timeline.Fact) timeline.Fact {
 		f.Payload = next
 		return f
 	}
+	if next, ok := mutateBookFactPayload(f.Payload); ok {
+		f.Payload = next
+		return f
+	}
 	if next, ok := mutateMetricOrScalarPayload(f.Payload); ok {
 		f.Payload = next
 	}

@@ -2,7 +2,9 @@ package instrument
 
 import (
 	"errors"
+	"fmt"
 	"math/big"
+	"strings"
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
@@ -16,6 +18,8 @@ const (
 	MarketKRXKOSDAQ
 	MarketUS
 	MarketKRXETF
+	MarketCryptoSpot
+	MarketCryptoPerp
 )
 
 type BarInterval uint8
@@ -156,7 +160,7 @@ func KRXPriceLimitBps(date timeline.Date) fixed.Bps {
 }
 
 func KRXSellTaxBps(market Market, date timeline.Date) fixed.Bps {
-	if market == MarketUS || market == MarketKRXETF {
+	if market == MarketUS || market == MarketKRXETF || market == MarketCryptoSpot || market == MarketCryptoPerp {
 		return fixed.NewBps(0)
 	}
 	if date.Before(timeline.MakeDate(2019, time.June, 3)) {
@@ -252,4 +256,42 @@ func isKRXMarket(m Market) bool {
 
 func IsKRXExchangeMarket(m Market) bool {
 	return m == MarketKRXKOSPI || m == MarketKRXKOSDAQ || m == MarketKRXETF
+}
+
+func FormatMarket(m Market) (string, error) {
+	switch m {
+	case MarketKRXKOSPI:
+		return "KRX_KOSPI", nil
+	case MarketKRXKOSDAQ:
+		return "KRX_KOSDAQ", nil
+	case MarketKRXETF:
+		return "KRX_ETF", nil
+	case MarketUS:
+		return "US", nil
+	case MarketCryptoSpot:
+		return "CRYPTO_SPOT", nil
+	case MarketCryptoPerp:
+		return "CRYPTO_PERP", nil
+	default:
+		return "", fmt.Errorf("%w: %d", ErrInvalidMarket, m)
+	}
+}
+
+func ParseMarket(raw string) (Market, error) {
+	switch strings.TrimSpace(raw) {
+	case "KRX_KOSPI":
+		return MarketKRXKOSPI, nil
+	case "KRX_KOSDAQ":
+		return MarketKRXKOSDAQ, nil
+	case "KRX_ETF":
+		return MarketKRXETF, nil
+	case "US":
+		return MarketUS, nil
+	case "CRYPTO_SPOT":
+		return MarketCryptoSpot, nil
+	case "CRYPTO_PERP":
+		return MarketCryptoPerp, nil
+	default:
+		return 0, fmt.Errorf("%w: %q", ErrInvalidMarket, raw)
+	}
 }

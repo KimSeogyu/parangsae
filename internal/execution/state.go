@@ -53,6 +53,8 @@ const (
 	TIFGTC
 	TIFMOO
 	TIFMOC
+	TIFIOC
+	TIFFOK
 )
 
 type OrderState uint8

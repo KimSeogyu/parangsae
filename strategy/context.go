@@ -34,6 +34,15 @@ type ContextBindings struct {
 	// LatestBar returns the latest visible MarketBar for symbol, if available.
 	LatestBar func(symbol string) (intpit.MarketBar, bool)
 
+	// LatestTradeTick returns the latest visible TradeTick for symbol, if available.
+	LatestTradeTick func(symbol string) (intpit.TradeTick, bool)
+
+	// LatestQuoteL1 returns the latest visible QuoteL1 for symbol, if available.
+	LatestQuoteL1 func(symbol string) (intpit.QuoteL1, bool)
+
+	// OrderBook returns a cloned L2 OrderBook for symbol, if available.
+	OrderBook func(symbol string) (intpit.OrderBookL2, bool)
+
 	// StepBars returns market bars that arrived at the current decision step.
 	StepBars func() []intpit.MarketBar
 

@@ -39,6 +39,9 @@ type streamRecordJSON struct {
 	CorpAction  *streamCorpActionJSON  `json:"corp_action,omitempty"`
 	Fundamental *streamFundamentalJSON `json:"fundamental,omitempty"`
 	Series      *streamSeriesJSON      `json:"series,omitempty"`
+	TradeTick   *streamTradeTickJSON   `json:"trade_tick,omitempty"`
+	QuoteL1     *streamQuoteL1JSON     `json:"quote_l1,omitempty"`
+	OrderBookL2 *streamOrderBookL2JSON `json:"order_book_l2,omitempty"`
 }
 
 type streamBarJSON struct {
@@ -128,7 +131,14 @@ func factToStreamRecord(f timeline.Fact) (streamRecordJSON, error) {
 	if base.ReceivedTs.Micros() == 0 {
 		base.ReceivedTs = timeline.NewReceivedTs(f.TS.Available.Micros())
 	}
-	switch p := f.Payload.(type) {
+	if rec, ok, err := bookFactToStreamRecord(base, f.Payload); ok {
+		return rec, err
+	}
+	return coreFactToStreamRecord(base, f.Payload)
+}
+
+func coreFactToStreamRecord(base streamRecordJSON, payload any) (streamRecordJSON, error) {
+	switch p := payload.(type) {
 	case intpit.MarketBar:
 		return barFactRecord(base, p)
 	case *intpit.MarketBar:
@@ -158,7 +168,7 @@ func factToStreamRecord(f timeline.Fact) (streamRecordJSON, error) {
 		}
 		return corpActionFactRecord(base, *p)
 	default:
-		return streamRecordJSON{}, fmt.Errorf("%w: %T", ErrUnsupportedFormat, f.Payload)
+		return streamRecordJSON{}, fmt.Errorf("%w: %T", ErrUnsupportedFormat, payload)
 	}
 }
 

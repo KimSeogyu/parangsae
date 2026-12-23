@@ -73,6 +73,7 @@ type orderValidationCtx struct {
 	seenIDs      map[string]bool
 	delistedSyms map[string]bool
 	latestBars   map[string]pit.MarketBar
+	books        *bookState
 	allowShort   bool
 }
 
@@ -100,7 +101,9 @@ func validateOrderHeader(ord execution.OrderRequest, vc orderValidationCtx) stri
 }
 
 func isValidOrderTIF(tif execution.TimeInForce) bool {
-	return tif == 0 || tif == execution.TIFDay || tif == execution.TIFGTC || tif == execution.TIFMOO || tif == execution.TIFMOC
+	return tif == 0 || tif == execution.TIFDay || tif == execution.TIFGTC ||
+		tif == execution.TIFMOO || tif == execution.TIFMOC ||
+		tif == execution.TIFIOC || tif == execution.TIFFOK
 }
 
 func validateOrderTypeAndPrices(ord execution.OrderRequest) string {
@@ -172,6 +175,8 @@ func validateOrderSubmission(ord execution.OrderRequest, vc orderValidationCtx) 
 	if effMarket == 0 {
 		if b, ok := vc.latestBars[ord.Symbol]; ok {
 			effMarket = b.Market
+		} else {
+			effMarket = vc.books.marketOf(ord.Symbol)
 		}
 	}
 	if isKRXMarket(effMarket) && ord.Qty.Ticks()%fixed.Scale != 0 {

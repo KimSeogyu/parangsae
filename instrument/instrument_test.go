@@ -29,4 +29,22 @@ func TestInstrumentSchedulesAndPolicies(t *testing.T) {
 	if !IsKRXExchangeMarket(MarketKRXETF) || IsKRXExchangeMarket(MarketUS) {
 		t.Fatal("IsKRXExchangeMarket mismatch")
 	}
+	if err := DefaultCryptoSpotSchedule().Validate(); err != nil {
+		t.Fatalf("DefaultCryptoSpotSchedule invalid: %v", err)
+	}
+	if err := DefaultCryptoPerpSchedule().Validate(); err != nil {
+		t.Fatalf("DefaultCryptoPerpSchedule invalid: %v", err)
+	}
+	for _, m := range []Market{MarketCryptoSpot, MarketCryptoPerp} {
+		if IsKRXExchangeMarket(m) {
+			t.Fatalf("IsKRXExchangeMarket(%v) = true, want false", m)
+		}
+		s, err := FormatMarket(m)
+		if err != nil {
+			t.Fatalf("FormatMarket(%v) error: %v", m, err)
+		}
+		if got, err := ParseMarket(s); err != nil || got != m {
+			t.Fatalf("ParseMarket(%q) = (%v, %v), want (%v, nil)", s, got, err, m)
+		}
+	}
 }

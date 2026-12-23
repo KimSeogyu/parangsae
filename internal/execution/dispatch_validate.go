@@ -36,8 +36,10 @@ func (g *GuardedExecutor) validateDispatchLocked(local *ledger.Ledger, req Order
 	if err != nil {
 		return fixed.Price{}, err
 	}
-	if !req.ReduceOnly && g.flags.MaxOrderKRW.Ticks() > 0 && notional.Ticks() > g.flags.MaxOrderKRW.Ticks() {
-		return fixed.Price{}, fmt.Errorf("%w: notional=%d cap=%d", ErrOrderNotionalCap, notional.Ticks(), g.flags.MaxOrderKRW.Ticks())
+	if !req.ReduceOnly {
+		if err := g.checkOrderNotionalCapLocked(req, notional); err != nil {
+			return fixed.Price{}, err
+		}
 	}
 	return refPrice, nil
 }
@@ -91,18 +93,25 @@ func validateDispatchOrderTerms(req OrderRequest) error {
 	if req.Qty.Ticks() <= 0 {
 		return fmt.Errorf("%w: non-positive qty", ErrInvalidOrder)
 	}
-	if req.Market != instrument.MarketUS && req.Qty.Ticks()%fixed.Scale != 0 {
+	if req.QuoteCurrency != "" && !ledger.ValidCurrency(req.QuoteCurrency) {
+		return fmt.Errorf("%w: invalid quote currency %q", ErrInvalidOrder, req.QuoteCurrency)
+	}
+	effMarket := req.Market
+	if effMarket == 0 {
+		effMarket = instrument.MarketKRXKOSPI
+	}
+	if instrument.IsKRXExchangeMarket(effMarket) && req.Qty.Ticks()%fixed.Scale != 0 {
 		return fmt.Errorf("%w: fractional KRX qty %d", ErrInvalidOrder, req.Qty.Ticks())
 	}
 	return nil
 }
 
 func isValidDispatchTIF(tif TimeInForce) bool {
-	return tif == 0 || tif == TIFDay || tif == TIFGTC || tif == TIFMOO || tif == TIFMOC
+	return tif == 0 || tif == TIFDay || tif == TIFGTC || tif == TIFMOO || tif == TIFMOC || tif == TIFIOC || tif == TIFFOK
 }
 
 func hasNegativeOrderPriceOrCost(req OrderRequest) bool {
-	return req.ExpectedPrice.Ticks() < 0 || req.LimitPrice.Ticks() < 0 || req.StopPrice.Ticks() < 0 || req.ExpectedCost.Ticks() < 0
+	return req.ExpectedPrice.Ticks() < 0 || req.LimitPrice.Ticks() < 0 || req.StopPrice.Ticks() < 0 || req.ExpectedCost.Ticks() < 0 || req.FXRateToBase.Ticks() < 0
 }
 
 func (g *GuardedExecutor) validateReduceOnlyLocked(local *ledger.Ledger, req OrderRequest) error {
@@ -115,44 +124,19 @@ func (g *GuardedExecutor) validateReduceOnlyLocked(local *ledger.Ledger, req Ord
 	if g.foreignOpen {
 		return fmt.Errorf("%w: foreign open order exposure", ErrReduceOnlyViolation)
 	}
-	if req.Side != ledger.SideSell {
-		return fmt.Errorf("%w: reduce-only order must be sell", ErrReduceOnlyViolation)
-	}
-	workingSellRem, err := g.workingSellRemainingLocked(req.Symbol)
+	reducibleTicks, err := reducibleExposureTicks(local, req.Symbol, req.Side)
 	if err != nil {
 		return err
 	}
-	var localPosTicks int64
-	if pos := local.Positions[req.Symbol]; pos != nil {
-		localPosTicks = pos.Qty.Ticks()
+	workingRem, err := g.workingReduceRemainingLocked(req.Symbol, req.Side)
+	if err != nil {
+		return err
 	}
-	availTicks := localPosTicks - workingSellRem
+	availTicks := reducibleTicks - workingRem
 	if availTicks <= 0 || req.Qty.Ticks() > availTicks {
 		return fmt.Errorf("%w: qty=%d exceeds reducible=%d", ErrReduceOnlyViolation, req.Qty.Ticks(), availTicks)
 	}
 	return nil
-}
-
-func (g *GuardedExecutor) workingSellRemainingLocked(symbol string) (int64, error) {
-	var workingSellRem int64
-	for _, e := range g.orders {
-		if e.Symbol != symbol || !isOpenAtVenueLocal(e) {
-			continue
-		}
-		if e.Side == ledger.SideBuy {
-			return 0, fmt.Errorf("%w: working buy order exists on %s", ErrReduceOnlyViolation, symbol)
-		}
-		rem := e.OrderQty.Ticks() - e.FilledQty.Ticks()
-		if rem <= 0 {
-			continue
-		}
-		var err error
-		workingSellRem, err = fixed.CheckedAdd(workingSellRem, rem)
-		if err != nil {
-			return 0, err
-		}
-	}
-	return workingSellRem, nil
 }
 
 func (g *GuardedExecutor) resolveDispatchRefPriceLocked(req OrderRequest) (fixed.Price, error) {

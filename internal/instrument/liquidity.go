@@ -16,10 +16,14 @@ const (
 var ErrInvalidLiquidityPolicy = errors.New("instrument: invalid liquidity policy")
 
 func DefaultLiquidityPolicy(m Market) LiquidityPolicy {
-	if m == MarketKRXETF {
+	switch m {
+	case MarketKRXETF:
 		return LiquidityETFLP
+	case MarketKRXKOSPI, MarketKRXKOSDAQ, MarketUS, MarketCryptoSpot, MarketCryptoPerp:
+		return LiquidityVolumeCap
+	default:
+		return LiquidityVolumeCap
 	}
-	return LiquidityVolumeCap
 }
 
 func FormatLiquidityPolicy(p LiquidityPolicy) string {

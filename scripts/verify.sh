@@ -528,6 +528,14 @@ cmd_tla() {
       -config OrderLifecycle.cfg \
       OrderLifecycle.tla
   )
+  (
+    cd specs/tla/ledger
+    java -XX:+UseParallelGC -Xmx512m -cp "$TLC_JAR" tlc2.TLC \
+      -workers 1 \
+      -cleanup \
+      -config MultiCurrencyPerp.cfg \
+      MultiCurrencyPerp.tla
+  )
 }
 
 cmd_heavy_fuzz() {
