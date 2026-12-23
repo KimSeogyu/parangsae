@@ -33,6 +33,7 @@ type wsTradeMsg struct {
 	Qty      string `json:"q"`
 	TradeMs  int64  `json:"T"`
 	BuyerMkr bool   `json:"m"`
+	Ignored  bool   `json:"M"`
 }
 
 type wsBookTickerMsg struct {
