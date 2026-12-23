@@ -1,4 +1,8 @@
 // Package data provides zero-API-key market data loaders and canonical bitemporal JSONL writers.
+//
+// Loaders round prices, quantities, and funding rates to 8 decimals, half away from zero, in both
+// plain and exponent notation. They reject nonzero values that would round to zero and commas
+// that are not thousands separators.
 package data
 
 import (
