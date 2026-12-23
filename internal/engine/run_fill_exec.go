@@ -156,7 +156,7 @@ func settleDateForMarket(date timeline.Date, market instrument.Market, isBuy boo
 	}
 	switch market {
 	case instrument.MarketUS:
-		return instrument.AddNYSETradingDays(date, 1)
+		return instrument.USSettlementDate(date)
 	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
 		return date
 	default:
