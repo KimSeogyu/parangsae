@@ -5,140 +5,96 @@
 [![CI](https://github.com/KimSeogyu/parangsae/actions/workflows/ci.yml/badge.svg)](https://github.com/KimSeogyu/parangsae/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/KimSeogyu/parangsae.svg)](https://pkg.go.dev/github.com/KimSeogyu/parangsae)
 
-**Go quantitative backtesting, epistemic verification, and live execution engine.**
+**A Go backtester that tries to prove your trading strategy wrong.**
 
-`parangsae` unifies a bitemporal `Causal[T]` event kernel, exact `10^8` integer fixed-point accounting with per-step `math/big.Int` balance-sheet conservation, L1/L2 order-book matching, multi-currency perpetual futures, static AST/type architecture verification (`internal/archcheck`), and an adversarial **2-Track Epistemic Court** designed to refute false edges before capital is risked.
+You write a strategy in Go. `parangsae` replays market data through it, keeps the books in exact integer arithmetic, and then attacks the result: it changes future prices to see whether the strategy peeked, delays every order by one bar, and doubles the costs. If you claim the strategy beats cash, it also takes away the best trade and counts how many strategies were tried. You get a verdict with the numbers behind it, not only an equity curve.
+
+It is built around daily data of the Korean market (KRX). The command-line tool can also run its built-in strategies on a paper, simulated or live account at Korea Investment & Securities (KIS).
+
+## Quickstart
+
+You need Go 1.27 or later. You do not need an API key or market data; the example brings its own sample.
+
+```bash
+git clone https://github.com/KimSeogyu/parangsae.git
+cd parangsae
+go run ./examples/etf_rebalance
+```
+
+This holds two ETFs at equal weight over 20 sessions and prints:
+
+```text
+FinalEquityTicks=10671757010016223
+VERDICT: AUDIT_PASS | Strategy=etf_equal_weight | Hypothesis=etf_rebalance_demo | M=1 | Prereg=
+  [TRUE ] P1 Causality (No Lookahead): 0-tick prefix diff across future price, disclosure, corporate action, fundamental & series mutations
+  [TRUE ] P2 Real Fills & Exact Conservation: 0-tick conservation & verified raw marks across 33 fills (0 unfillable orders rejected)
+  [TRUE ] P3 Portfolio Survival (Delay & 2x Cost): final=106717570.10016223 > 0; survives +1bar(106387837.19266627), 2x_cost(106587803.3161571)
+  [TRUE ] P4 Beta Audit Metrics & Benchmark: raw_sr=156.7757 ex_sr=151.5393 cagr=1.4097 vol=0.0056 mdd=0.0000 rejected=0 bench(069500 cagr=1.8751 sr=691.8825 te=0.0061 ir=-28.8461 beta=-0.8178)
+```
+
+How to read it:
+
+- `33 fills`: the strategy really traded. Check this first, because an audit with `0 fills` also passes.
+- `P1`: changing prices after a decision did not change anything before it.
+- `P2`: cash, positions, fees and profit add up exactly after every step.
+- `P3`: the final equity in KRW, and the same run with a one-bar delay and with doubled costs.
+- `P4`: return and risk figures. The sample prices are **synthetic** and rise almost every day, so a Sharpe ratio of 156 says nothing about a real market.
+
+The strategy is a few lines in [`examples/etf_rebalance/main.go`](./examples/etf_rebalance/main.go). `go run ./examples/sma_crossover` runs a moving-average crossover on two synthetic US stocks. The [quickstart guide](./docs/quickstart.md) continues with your own data, HTML reports and the command-line tool.
+
+## Concepts
+
+**Facts have three times.** Every bar, quote, filing and corporate action carries when it happened, when it could first be known, and when it was received. A strategy sees only what was known at its decision time. See [architecture](./docs/architecture.md).
+
+**Money is integers.** Prices, quantities and cash are `int64` ticks of `10^-8`. The engine checks after every step that the ledger balances to zero ticks.
+
+**Two kinds of verdict.** See [the court](./docs/court.md).
+
+| Track | Question | Verdicts |
+| --- | --- | --- |
+| `TrackBetaAudit` | Is this portfolio computed correctly, and does it survive delay and doubled costs? | `AUDIT_PASS`, `AUDIT_FAIL` |
+| `TrackAlpha` | Does it beat idle cash by more than luck, given how many strategies were tried? | `PROVEN_VALID`, `DEV_PASS`, `UNCOUNTED_PASS`, `REFUTED` |
+
+`AUDIT_PASS` is not a claim that a strategy makes money. Live trading asks for a `PROVEN_VALID` receipt unless the operator overrides it.
+
+## Limits
+
+- **Brokers.** `parangsae live` (modes `paper`, `sim` and `live`) works with KIS only. Alpaca, IBKR and Binance are Go adapters in [`broker`](./broker); no command uses them. The safety gates belong to `GuardedExecutor`; an adapter called directly has none, and a Go program that uses the executor must open the log, compare accounts and report losses itself. See [brokers](./docs/brokers.md).
+- **Perpetual futures, margin, funding, FX and liquidation** exist only as code in `internal/ledger`. No engine, court or command uses them. A `CRYPTO_PERP` backtest is booked like unlevered spot in one currency, and funding rates do not change its cash.
+- **Short selling** through the public Go API is always rejected, also with `AllowShort`, because `strategy.Order` has no locate field.
+- **Counted alpha verdicts** (`DEV_PASS`, `PROVEN_VALID`) are possible only inside a clone or fork of this repository. In your own module the best alpha result is `UNCOUNTED_PASS`.
+- **KRX ETF fills have no size limit by default.** The `etf_lp` policy ignores the traded volume of the day. Use `volume_cap` to limit fills to a share of it.
+- **Timestamps without a time zone are read as UTC**, not as exchange time.
+- **Intraday bars** from the public loaders are treated as daily bars. An order placed at or after the market open of a day fills on the first bar of the next day. An order placed before the open fills on the next bar, also on the same day; US times without a time zone are read hours too early, so many of them count as before the open.
+- **No release yet.** There is no version tag, so `go get` resolves to a commit.
+
+## Use it as a library
 
 ```bash
 go get github.com/KimSeogyu/parangsae
 ```
 
-## Key Capabilities
-
-- **Zero-Lookahead Bitemporal Kernel**: Market bars, L1/L2 order books, corporate actions, and amendment-linked disclosures flow as immutable `timeline.Fact(EventTs, AvailableTs, ReceivedTs, Seq)` values sealed behind `timeline.Causal[T]` and enforced at compile-test time by `internal/archcheck`.
-- **Exact `10^8` Integer Money Path**: Core accounting, engine matching, execution, and broker adapters forbid `float32`/`float64` and `unsafe`. Every simulation step checks 0-tick `math/big.Int` / `math/big.Rat` conservation (`VerifyConservation`, `VerifyMultiConservation`) and rolls back atomically on errors.
-- **2-Track Epistemic Court**:
-  - **Alpha Court (`TrackAlpha`)**: 4-proposition refutation over Causality (P1), Real Fills & Conservation (P2), Fragility & Top-1 Outlier Survival (P3), and Hash-Chained Multiple-Testing `DSR >= 0.95` + Single-Shot Sealed Holdout (P4) yielding `PROVEN_VALID` | `DEV_PASS` | `UNCOUNTED_PASS` | `REFUTED`.
-  - **Portfolio / Beta Audit (`TrackBetaAudit`)**: Evaluates causality (P1), conservation (P2), delay/cost survival (P3-Audit), and Raw/Excess Sharpe, CAGR, Tracking Error, Information Ratio, and Beta (P4-Audit) yielding `AUDIT_PASS` | `AUDIT_FAIL` without burning single-shot holdouts or masquerading as alpha.
-- **L1/L2 Order Book & Multi-Currency Perps**: Deterministic `TradeTick`, `QuoteL1`, and `OrderBookL2` (snapshot + delta) book-walking matcher (`TIFIOC`, `TIFFOK`, `TIFDay`, `TIFGTC`) alongside `KRW`/`USD`/`USDT` FX balances, initial/maintenance margin, periodic funding, and mark-price liquidation.
-- **Zero-API-Key Data Loaders & Offline Tearsheets**: Import plain CSV, Yahoo Finance, Binance Vision klines/funding, or L1/L2 feeds directly into canonical bitemporal JSONL streams and render single-file zero-CDN HTML tearsheets (`--report-html`) or side-by-side multi-strategy comparisons (`parangsae compare`).
-- **Flag-Gated Global Broker Execution**: Shared engine/WAL architecture (117-cell deterministic order lifecycle, startup reconciliation, `paper`/`live`/`sim` mode gating, isolated `secrets.env`) across KIS OpenAPI (KRX), Alpaca, Interactive Brokers (IBKR), and Binance Spot/Perps.
-
-## Architecture & Package Map
-
-```text
-  CSV / Yahoo / Binance / L2 / OpenDART / KIS
-                       │
-                       ▼
-          data  ──▶  timeline.Stream (sealed Causal[T])
-                       │
-                       ▼
-       strategy ──▶  engine.Run (10^8 fixed-point + big.Int conservation)
-                       │
-         ┌─────────────┴─────────────┐
-         ▼                           ▼
-       court                       report
-  (Alpha P1-P4 / Beta Audit)   (Offline HTML Tearsheet & Compare)
-         │
-         ▼ (PROVEN_VALID receipt + WAL + startup reconciliation)
-       broker (KIS / Alpaca / IBKR / Binance — paper | live | sim)
-```
-
-| Public Package | Role | Floating-Point Policy |
-| --- | --- | --- |
-| [`fixed`](./fixed) | `10^8` fixed-point types (`Price`, `Qty`, `Cash`, `Notional`, `Bps`) & checked 128-bit math | Forbidden (`no_float`) |
-| [`timeline`](./timeline) | Bitemporal timestamps, calendar dates, `Fact`, `Stream`, sealed `Causal[T]` | Forbidden (`no_float`) |
-| [`instrument`](./instrument) | Market presets (`KRX_*`, `US`, `Crypto*`), `CostSchedule`, `LiquidityPolicy` | Forbidden (`no_float`) |
-| [`strategy`](./strategy) | Idiomatic `Strategy` interface, bar/L2 accessors, float-to-fixed order builders | Allowed (converts to `fixed`) |
-| [`data`](./data) | Zero-API-key CSV, Yahoo Finance, Binance Vision, and L1/L2 JSONL/CSV importers | Forbidden (`no_float`) |
-| [`engine`](./engine) | Causal deterministic backtest runner, `Config`, `Result`, fills, trade PnLs | Forbidden (`no_float`) |
-| [`court`](./court) | `TrackAlpha` (P1–P4) & `TrackBetaAudit` (`Judge`, `Verdict`, `BetaAuditMetrics`) | Allowed |
-| [`report`](./report) | Single-file offline HTML tearsheets & `UNCOUNTED` multi-strategy `Compare` | Allowed |
-| [`broker`](./broker) | Public broker facade (KIS, Alpaca, IBKR, Binance) over `GuardedExecutor` | Forbidden (`no_float`) |
-
-## 2-Track Epistemic Court Summary
-
-| Verdict | Track | Meaning | Eligible for `--mode=live`? |
-| --- | --- | --- | --- |
-| `PROVEN_VALID` | `TrackAlpha` | Passed P1–P3, canonical `trials.jsonl` `DSR >= 0.95`, and single-shot Holdout | **Yes** |
-| `DEV_PASS` | `TrackAlpha` | Passed P1–P3 and counted dev P4 (`DSR >= 0.95`) with Holdout still sealed | No |
-| `UNCOUNTED_PASS` | `TrackAlpha` | Passed dev gates in a scratch/uncounted run (`--scratch-trial-log`) | No |
-| `REFUTED` | `TrackAlpha` | Failed at least one proposition in P1–P4 | No |
-| `AUDIT_PASS` | `TrackBetaAudit` | Passed P1 causality, P2 conservation, P3-Audit survival, and P4-Audit metrics | No |
-| `AUDIT_FAIL` | `TrackBetaAudit` | Failed at least one audit proposition | No |
-
-## 5-Minute Quickstart
-
-Run the bundled KRX ETF rebalance example (zero API keys required):
-
-```bash
-go run ./examples/etf_rebalance
-```
-
-Or import any OHLCV CSV, judge/compare strategies, and generate an offline HTML tearsheet via the CLI:
-
-```bash
-go build -o ./parangsae ./cmd/parangsae
-
-# 1. Convert an OHLCV CSV into a canonical bitemporal JSONL stream
-grep -E '^(date|.*,069500,)' examples/etf_rebalance/sample.csv > /tmp/prices.csv
-./parangsae import --format csv --input /tmp/prices.csv --output /tmp/stream.jsonl --symbol 069500 --market KRX_ETF
-
-# 2. Evaluate under TrackBetaAudit and render a standalone offline HTML tearsheet
-printf "# Quickstart Demo Prereg\n" > /tmp/demo_prereg.md
-./parangsae court \
-  --strategy etf_cta \
-  --market KRX_ETF \
-  --track beta_audit \
-  --liquidity-policy etf_lp \
-  --benchmark 069500 \
-  --hypothesis quickstart_demo \
-  --prereg /tmp/demo_prereg.md \
-  --scratch-trial-log /tmp/scratch_trials.jsonl \
-  --stream /tmp/stream.jsonl \
-  --report-html /tmp/tearsheet.html
-
-# 3. Compare multiple strategies side-by-side (strictly UNCOUNTED)
-./parangsae compare \
-  --strategies etf_cta,etf_risk_parity \
-  --market KRX_ETF \
-  --track beta_audit \
-  --liquidity-policy etf_lp \
-  --benchmark 069500 \
-  --stream /tmp/stream.jsonl \
-  --report-html /tmp/compare.html
-```
-
-See [docs/quickstart.md](./docs/quickstart.md) for the full Go SDK quickstart (`examples/etf_rebalance` in 36 lines and `examples/sma_crossover` in 39 lines, both `< 40` lines of Go).
-
-## Performance & Cross-Engine Reconciliation
-
-Benchmarked on Apple M3 Pro (11 cores, Go 1.27, `-benchtime=200ms`):
-
-- **Bar Throughput**: `2,262,651 bars/sec` (`445 us/op` over 4 symbols x 252 bars with per-step `big.Int` conservation)
-- **L2 Book-Walking Matcher**: `270,048 ticks/sec` (`741 us/op` over 200 snapshot+delta L2 updates)
-- **Ledger Conservation Check**: `410.3 ns/op`, **`0 B/op`, `0 allocs/op`** (`1,854 ns/op` multi-currency perp + FX)
-- **KRX Multi-ETF Campaign (2013–2024)**: With `LiquidityETFLP`, all 5 benchmark strategies reconcile to within `0.08%–1.94%` final equity and `0.01–0.04` Raw Sharpe of Backtrader and NautilusTrader with **0 participation-cap rejections** (vs 53–440 rejections pre-v1.0).
-
-See [benchmarks/compare.md](./benchmarks/compare.md) for full tables and `go test -bench=. -benchmem ./benchmarks/...` reproduction commands.
+| Package | Purpose |
+| --- | --- |
+| [`data`](./data) | Load CSV, Yahoo Finance, Binance Vision and order book files |
+| [`strategy`](./strategy) | The `Strategy` interface, market data access and order builders |
+| [`engine`](./engine) | Run a backtest |
+| [`court`](./court) | Judge a strategy |
+| [`report`](./report) | Write HTML reports and compare strategies |
+| [`broker`](./broker) | KIS, Alpaca, IBKR and Binance adapters |
+| [`instrument`](./instrument), [`timeline`](./timeline), [`fixed`](./fixed) | Market rules, time types and fixed-point numbers |
 
 ## Documentation
 
-- [5-Minute Quickstart](./docs/quickstart.md) — Zero-API-key CSV/Yahoo/Binance import, custom Go strategy, HTML tearsheets, and `compare`
-- [System Architecture](./docs/architecture.md) — Bitemporal `Causal[T]`, `10^8` fixed-point `big.Int` conservation, L1/L2 matcher, multi-currency perps, and Go-native static policy checks
-- [Epistemic Court & Beta Audit](./docs/court.md) — P1–P4 Alpha Court, `TrackBetaAudit`, preregistration, and DSR gating
-- [Brokers & Live Safety](./docs/brokers.md) — KIS, Alpaca, IBKR, Binance setup, `GuardedExecutor` WAL, startup reconciliation, and `secrets.env`
-- [Benchmarks & Comparison](./benchmarks/compare.md) — Throughput microbenchmarks and NautilusTrader/Backtrader reconciliation
-- [Contributing](./CONTRIBUTING.md) — Guardrails, dual-scope comments, `no_float` rules, and PR checklist
-
-## Verification
-
-Run the single-source-of-truth verification suite (formatting, `go vet`, file-size limits, `golangci-lint`, `deadcode`, `-race` tests including `internal/archcheck` policy verification and 117-cell order-lifecycle parity, and append-only `trials.jsonl` checks):
-
-```bash
-./scripts/verify.sh
-```
+- [Quickstart guide](./docs/quickstart.md)
+- [Architecture](./docs/architecture.md)
+- [Court and beta audit](./docs/court.md)
+- [Brokers and live safety](./docs/brokers.md)
+- [Command-line reference](./cmd/parangsae/README.md)
+- [Benchmarks and comparison with other engines](./benchmarks/compare.md)
+- [Research records](./research/README.md)
+- [Contributing](./CONTRIBUTING.md)
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](./LICENSE).
+[Apache License 2.0](./LICENSE)

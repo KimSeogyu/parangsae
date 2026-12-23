@@ -1,42 +1,42 @@
-# 5-Minute Quickstart
+# Quickstart guide
 
-Get from raw market files (zero API keys) to a causally verified Go strategy, an offline HTML tearsheet, and a multi-strategy comparison in under five minutes.
+This guide runs the bundled examples, writes a strategy with the Go API, and then uses the command-line tool on your own price file. You need Go 1.27 or later and no API key.
 
-## Prerequisites
-
-- **Go 1.27+** installed (`go version`)
-- No broker or exchange API keys required for local CSV, Yahoo Finance, Binance Vision, or L1/L2 JSONL backtesting.
-
-## 1. Run the Bundled < 40-Line Go Examples
-
-Clone or add the dependency:
+## 1. Run the examples
 
 ```bash
-go get github.com/KimSeogyu/parangsae
-```
-
-Run the bundled KRX ETF equal-weight rebalance example (`examples/etf_rebalance/main.go`, 36 lines):
-
-```bash
+git clone https://github.com/KimSeogyu/parangsae.git
+cd parangsae
 go run ./examples/etf_rebalance
-```
-
-And the bundled US equities dual-MA crossover example (`examples/sma_crossover/main.go`, 39 lines):
-
-```bash
 go run ./examples/sma_crossover
 ```
 
-Here is the complete 36-line Go strategy (`examples/etf_rebalance/main.go`) using the public SDK (`data`, `strategy`, `engine`, `court`, `instrument`):
+Both read a small **synthetic** price file that is compiled into the program. They show that the pipeline works; the returns mean nothing. The second one prints:
+
+```text
+FinalEquityTicks=10372411509995481
+VERDICT: AUDIT_PASS | Strategy=sma_crossover | Hypothesis=sma_crossover_demo | M=1 | Prereg=
+  [TRUE ] P1 Causality (No Lookahead): 0-tick prefix diff across future price, disclosure, corporate action, fundamental & series mutations
+  [TRUE ] P2 Real Fills & Exact Conservation: 0-tick conservation & verified raw marks across 18 fills (18 unfillable orders rejected)
+  [TRUE ] P3 Portfolio Survival (Delay & 2x Cost): final=103724115.09995481 > 0; survives +1bar(101941306.79271235), 2x_cost(103711517.46052895)
+  [TRUE ] P4 Beta Audit Metrics & Benchmark: raw_sr=16.6432 ex_sr=15.2073 cagr=0.3850 vol=0.0196 mdd=0.0000 rejected=18 bench(AAPL cagr=13.9757 sr=13.9997 te=0.1872 ir=-12.8914 beta=0.0474)
+```
+
+18 orders filled and 18 more were rejected. A rejected order is not an error of the run: look at it when the count is high, because the strategy then holds something else than it asked for.
+
+## 2. Write a strategy
+
+This is the complete [`examples/etf_rebalance/main.go`](../examples/etf_rebalance/main.go):
 
 ```go
+// Package main demonstrates a KRX ETF equal-weight rebalance evaluated under TrackBetaAudit.
 package main
 
 import (
 	"bytes"
 	_ "embed"
 	"fmt"
-	"os"
+	"log"
 
 	"github.com/KimSeogyu/parangsae/court"
 	"github.com/KimSeogyu/parangsae/data"
@@ -48,85 +48,48 @@ import (
 //go:embed sample.csv
 var sampleCSV []byte
 
-type equalETF struct{}
+type equalWeight struct{}
 
-func (*equalETF) Name() string { return "etf_equal_weight" }
+func (*equalWeight) Name() string { return "etf_equal_weight" }
 
-func (*equalETF) OnBar(ctx *strategy.Context) ([]strategy.Order, error) {
+func (*equalWeight) OnBar(ctx *strategy.Context) ([]strategy.Order, error) {
 	return strategy.RebalanceWeights(ctx, map[string]float64{"069500": 0.5, "114800": 0.5})
 }
 
 func main() {
 	stream, err := data.LoadOHLCVCSV(bytes.NewReader(sampleCSV), "", instrument.MarketKRXETF)
 	if err != nil {
-		os.Exit(1)
+		log.Fatal(err)
 	}
-	v, err := court.Judge(court.Request{
+	verdict, err := court.Judge(court.Request{
 		HypothesisID:    "etf_rebalance_demo",
 		Stream:          stream,
-		StrategyFactory: func() strategy.Strategy { return &equalETF{} },
+		StrategyFactory: func() strategy.Strategy { return &equalWeight{} },
 		Config:          engine.DefaultConfig(instrument.MarketKRXETF),
 		Track:           court.TrackBetaAudit,
 		BenchmarkSymbol: "069500",
 	})
 	if err != nil {
-		os.Exit(1)
+		log.Fatal(err)
 	}
-	fmt.Printf("FinalEquityTicks=%d\n%s", v.FinalEquityTicks, court.FormatVerdict(v))
+	fmt.Printf("FinalEquityTicks=%d\n%s", verdict.FinalEquityTicks, court.FormatVerdict(verdict))
 }
 ```
 
-## 2. Import Market Data Without API Keys
+- `OnBar` runs after each step of the market data. It sees only facts that were available at that time and returns orders; nothing fills before the next bar.
+- `strategy.RebalanceWeights` turns target weights into orders. `strategy.MarketBuy`, `LimitSell` and similar functions build single orders.
+- `StrategyFactory` must return a new strategy each time, because the court runs the strategy many times. Keep its parameters in plain value fields, because the court records them in the receipt; a nested pointer would be recorded as a memory address.
+- `engine.DefaultConfig(market)` sets the fees, taxes and fill rules of that market and starts with 100,000,000 in cash.
 
-Build the CLI:
+To use the packages in your own module, run `go get github.com/KimSeogyu/parangsae`. There is no tagged release yet, so this pins a commit.
 
-```bash
-go build -o ./parangsae ./cmd/parangsae
-```
-
-Convert standard CSVs, Yahoo Finance CSVs/API responses, or Binance Vision spot/futures archives into canonical bitemporal `.jsonl` streams:
-
-```bash
-# Generic OHLCV CSV (date,open,high,low,close,volume[,symbol,prev_close])
-./parangsae import --format csv --input ./prices.csv --output ./us_stream.jsonl --symbol AAPL --market US
-
-# Yahoo Finance CSV export
-./parangsae import --format yahoo-csv --input ./SPY.csv --output ./spy.jsonl --symbol SPY --market US
-
-# Yahoo Finance direct HTTP fetch (zero API key)
-./parangsae import --format yahoo-fetch --symbol SPY --market US --from 2020-01-01 --to 2024-12-31 --output ./spy.jsonl
-
-# Binance Vision public spot/futures klines or funding rates
-./parangsae import --format binance-kline --input ./BTCUSDT-1d.csv --output ./btc_klines.jsonl --symbol BTCUSDT --market US
-./parangsae import --format binance-funding --input ./BTCUSDT-funding.csv --output ./btc_funding.jsonl --symbol BTCUSDT --market US
-```
-
-Programmatic L1/L2 feeds are loaded with `data.LoadTradeTicksCSV`, `data.LoadQuotesL1CSV`, and `data.LoadOrderBookL2JSONL` (or imported to canonical `.jsonl` via `ImportOrderBookL2JSONL`).
-
-## 3. Generate a Standalone Offline HTML Tearsheet
-
-Add `--report-html <path>` to `parangsae court` (or call `report.WriteHTMLFile` in Go) to emit a single self-contained HTML file with inline SVG equity vs risk-free/benchmark curves, underwater drawdown, monthly returns heatmap, top-1 attribution, Raw vs Excess Sharpe vs DSR, and the P1–P4 proposition panel:
-
-```bash
-printf "# Demo Prereg\n" > /tmp/demo_prereg.md
-./parangsae court \
-  --strategy etf_cta \
-  --market KRX_ETF \
-  --track beta_audit \
-  --liquidity-policy etf_lp \
-  --benchmark 069500 \
-  --hypothesis demo_beta_audit \
-  --prereg /tmp/demo_prereg.md \
-  --scratch-trial-log /tmp/scratch_trials.jsonl \
-  --stream ./stream.jsonl \
-  --report-html ./tearsheet.html
-```
-
-In Go code:
+To write an HTML report from Go, run the engine yourself and pass its result on:
 
 ```go
 res, err := engine.Run(stream, strat, cfg)
-// ...
+if err != nil {
+	return err
+}
 err = report.WriteHTMLFile("tearsheet.html", report.TearsheetInput{
 	Verdict:   verdict,
 	Result:    res,
@@ -134,24 +97,62 @@ err = report.WriteHTMLFile("tearsheet.html", report.TearsheetInput{
 })
 ```
 
-## 4. Side-by-Side Strategy Comparison (`UNCOUNTED`)
+## 3. Judge a built-in strategy on your own prices
 
-`parangsae compare` (and `report.Compare` in Go) evaluates multiple candidate strategies over the same bitemporal stream strictly in `UNCOUNTED` mode (never touching `research/prereg/trials.jsonl` and refusing holdout unlock):
+The command-line tool runs the built-in strategies. It cannot load a strategy that you wrote; use the Go API for that.
+
+Save daily prices of one KRX ETF as `prices.csv` with the header `date,open,high,low,close,volume`. Use at least a year of data **before 2025**: `etf_cta` and `etf_risk_parity` need 21 sessions before their first order, and `court` and `compare` drop everything from 2025-01-01 on, which is the sealed holdout period. The sample files in `examples/` are too short or are not KRX ETFs, so they give `0 fills`.
 
 ```bash
+go build -o ./parangsae ./cmd/parangsae
+./parangsae import --format csv --input prices.csv --output stream.jsonl --symbol 069500 --market KRX_ETF
+./parangsae court \
+  --strategy etf_cta \
+  --market KRX_ETF \
+  --track beta_audit \
+  --benchmark 069500 \
+  --stream stream.jsonl \
+  --report-html tearsheet.html
 ./parangsae compare \
   --strategies etf_cta,etf_risk_parity \
   --market KRX_ETF \
-  --track beta_audit \
-  --liquidity-policy etf_lp \
   --benchmark 069500 \
-  --stream ./stream.jsonl \
-  --report-html ./compare.html
+  --stream stream.jsonl \
+  --report-html compare.html
 ```
 
-## 5. Alpha Court vs Beta Audit
+- `import` turns the CSV into the stream format that the other commands read. It takes one symbol per file.
+- `court` prints a verdict and writes `tearsheet.html`, one file that opens offline.
+- `compare` ranks several strategies on the same data. It never adds to the canonical trial log and never opens a holdout.
+- **Check the number of fills in `P2` first.** An audit without a single fill earns only interest on cash and still prints `AUDIT_PASS`.
+- For `KRX_ETF` the default liquidity policy is `etf_lp`, which fills any order size. Add `--liquidity-policy volume_cap` to limit fills to 10% of the day's volume.
 
-- Use `court.TrackBetaAudit` (`--track beta_audit`) when validating portfolio construction, beta overlays, or execution realism against a benchmark (`AUDIT_PASS` / `AUDIT_FAIL`).
-- Use `court.TrackAlpha` (default) with a frozen preregistration inside `research/prereg/` when testing a genuine alpha hypothesis (`PROVEN_VALID` / `DEV_PASS` / `REFUTED`). Only `PROVEN_VALID` receipts satisfy `--mode=live` verification gates.
+## 4. Import other formats
 
-See [court.md](./court.md) for the exact mathematical and epistemic rules of both tracks.
+These commands show the form; put in your own file names. `yahoo-fetch` is the only one that uses the network.
+
+| Source | Command |
+| --- | --- |
+| Yahoo Finance CSV | `./parangsae import --format yahoo-csv --input SPY.csv --output spy.jsonl --symbol SPY --market US` |
+| Yahoo Finance download | `./parangsae import --format yahoo-fetch --symbol SPY --market US --from 2020-01-01 --to 2024-12-31 --output spy.jsonl` |
+| Binance Vision spot klines | `./parangsae import --format binance-kline --input BTCUSDT-1d.csv --output btc.jsonl --symbol BTCUSDT --market CRYPTO_SPOT` |
+| Binance Vision funding rates | `./parangsae import --format binance-funding --input BTCUSDT-funding.csv --output funding.jsonl --symbol BTCUSDT --market CRYPTO_PERP` |
+
+`--market` decides the calendar, costs and price rules, so a wrong market gives a wrong result without an error.
+
+In Go, `data.LoadOHLCVCSV` with an empty symbol reads a CSV with a `symbol` column and several symbols. `data.LoadTradeTicksCSV`, `data.LoadQuotesL1CSV` and `data.LoadOrderBookL2JSONL` read ticks, quotes and order books. There is no public loader for the stream files that `import` writes, apart from order books; load the original file again.
+
+Limits of the loaders today:
+
+- **Time zones.** A timestamp without an offset, such as `2024-01-02 09:30:00`, is read as UTC. For US data that is five hours before the New York open in winter, and a KRX bar at `15:20` lands on the next session. Write an offset (`2024-01-02T09:30:00-05:00`) or epoch time. A plain date is safe: it means the close of that session.
+- **Intraday bars.** The loaders accept them, but the engine treats every bar as a daily bar. An order placed at or after the market open of a day fills on the first bar of the next day. An order placed before the open fills on the next bar, also on the same day. That happens with pre-market bars, and with US times that have no offset, because they are read hours too early. Use daily bars, ticks or order books.
+- **Large numbers.** One price, quantity or volume can be at most about 92.2 billion (`92233720368.54775807`). The loaders refuse a file with a larger volume, which some crypto tokens reach in a day.
+- **Funding rates** are visible to a strategy as a series. They do not change cash.
+
+## 5. Test a claim that a strategy has an edge
+
+`TrackBetaAudit` checks the calculation. To test whether a strategy beats idle cash by more than luck, use `TrackAlpha`, the default of `court`, with a hypothesis that you wrote down before the run.
+
+A counted verdict (`DEV_PASS` or `PROVEN_VALID`) is possible only inside a clone or fork whose `go.mod` declares `module github.com/KimSeogyu/parangsae`, with the hypothesis in its `research/prereg/`. From any other module the best result is `UNCOUNTED_PASS`: set `ScratchTrialLogPath`, or leave `PreregPath` empty and set `PreregSHA256`.
+
+Read [the court rules](./court.md) before you open a holdout. One unlock uses up that period for every strategy in the repository, and it cannot be undone.

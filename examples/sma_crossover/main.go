@@ -1,9 +1,11 @@
-// Package main demonstrates a dual-MA crossover strategy verified by parangsae.
+// Package main demonstrates a dual moving-average crossover evaluated under TrackBetaAudit.
 package main
 
 import (
 	"bytes"
 	_ "embed"
+	"fmt"
+	"log"
 
 	"github.com/KimSeogyu/parangsae/court"
 	"github.com/KimSeogyu/parangsae/data"
@@ -12,28 +14,56 @@ import (
 	"github.com/KimSeogyu/parangsae/strategy"
 )
 
+const (
+	symbol     = "AAPL"
+	fastWindow = 3
+	slowWindow = 10
+)
+
 //go:embed sample.csv
 var sampleCSV []byte
 
-type smaCross [13]float64
+type smaCross struct {
+	closes []float64
+}
 
 func (*smaCross) Name() string { return "sma_crossover" }
+
 func (s *smaCross) OnBar(ctx *strategy.Context) ([]strategy.Order, error) {
-	b, _ := ctx.Bar("AAPL")
-	s[10], s[11], s[int(s[12])%10], s[12] = s[10]+b.Close-s[(int(s[12])+7)%10], s[11]+b.Close-s[int(s[12])%10], b.Close, s[12]+1
-	if s[12] >= 10 && s[10]/3 > s[11]/10 {
-		return strategy.RebalanceWeights(ctx, map[string]float64{"AAPL": 0.9})
+	bar, ok := ctx.Bar(symbol)
+	if !ok {
+		return nil, nil
+	}
+	s.closes = append(s.closes, bar.Close)
+	if len(s.closes) >= slowWindow && average(s.closes, fastWindow) > average(s.closes, slowWindow) {
+		return strategy.RebalanceWeights(ctx, map[string]float64{symbol: 0.9})
 	}
 	return strategy.RebalanceWeights(ctx, nil)
 }
+
+func average(closes []float64, window int) float64 {
+	sum := 0.0
+	for _, px := range closes[len(closes)-window:] {
+		sum += px
+	}
+	return sum / float64(window)
+}
+
 func main() {
 	stream, err := data.LoadOHLCVCSV(bytes.NewReader(sampleCSV), "", instrument.MarketUS)
 	if err != nil {
-		panic(err)
+		log.Fatal(err)
 	}
-	v, err := court.Judge(court.Request{HypothesisID: "sma_crossover_demo", Stream: stream, StrategyFactory: func() strategy.Strategy { return &smaCross{} }, Config: engine.DefaultConfig(instrument.MarketUS), Track: court.TrackBetaAudit, BenchmarkSymbol: "AAPL"})
+	verdict, err := court.Judge(court.Request{
+		HypothesisID:    "sma_crossover_demo",
+		Stream:          stream,
+		StrategyFactory: func() strategy.Strategy { return &smaCross{} },
+		Config:          engine.DefaultConfig(instrument.MarketUS),
+		Track:           court.TrackBetaAudit,
+		BenchmarkSymbol: symbol,
+	})
 	if err != nil {
-		panic(err)
+		log.Fatal(err)
 	}
-	print("FinalEquityTicks=", v.FinalEquityTicks, "\n", court.FormatVerdict(v))
+	fmt.Printf("FinalEquityTicks=%d\n%s", verdict.FinalEquityTicks, court.FormatVerdict(verdict))
 }

@@ -1,68 +1,61 @@
 # Architecture
 
-`parangsae` is structured as a modular monolith with machine-checked dependency DAGs, capability boundaries, sealed bitemporal lookahead barriers, and `10^8` integer fixed-point accounting.
-
-## 1. Bitemporal Kernel & Sealed `Causal[T]`
-
-Every market bar, trade tick, L1 quote, L2 order-book update, corporate action, fundamental metric, macro series, and corporate disclosure flows through `timeline.Fact`:
+`parangsae` is one Go module. Public packages at the top level are thin layers over `internal/`, and `cmd/parangsae` is the only binary. [`spec/arch/policy.json`](../spec/arch/policy.json) lists which package may import which, and which may use floating point, the network, the environment or order submission. `internal/archcheck` enforces it in `go test`.
 
 ```text
-Fact{
-  TS: Timestamps{
-    Event:     EventTs     (when it happened in market/real-world time)
-    Available: AvailableTs (when a causal observer could first know it)
-    Received:  ReceivedTs  (when the local system recorded it)
-  },
-  Seq:     uint64,
-  Symbol:  string,
-  Kind:    FactKind,
-  Payload: any,
-}
+CSV / Yahoo / Binance / OpenDART / KIS
+                 |
+               data            builds a timeline.Stream
+                 |
+ strategy --> engine           fills orders, keeps the ledger
+                 |
+               court           runs the engine again under changed conditions
+                 |
+               report          HTML and tables
 ```
 
-- **Causal Ordering & Validation**: `timeline.NewStream` enforces `EventTs > 0`, `AvailableTs >= EventTs`, and `ReceivedTs >= AvailableTs`, sorting facts deterministically by `(AvailableTs, EventTs, Seq)`.
-- **Sealed Lookahead Barrier (`Causal[T]`)**: `internal/timeline.Causal[T]` holds unexported fields and can only be constructed inside `internal/timeline` (verified by `internal/archcheck` `causal_sealed` AST + `go/types` rules). `StreamCursor.NextAt(decisionTime)` refuses to release any fact with `AvailableTs > decisionTime`.
-- **Deep Cloning on Access**: Slice-bearing payloads such as `OrderBookL2` (`Bids`, `Asks`) implement `timeline.Cloner` so neither `Causal[T].Value()` nor `Context.OrderBook()` can alias engine state.
-- **Holdout Sealing**: Development runs physically filter out observations on or after `HoldoutStart` (`engine.FilterDevStream`). Unlocking holdout observations requires an unconsumed `HoldoutSession` / `HoldoutUnlockToken` owned solely by modules holding the `holdout_read` capability (`internal/court`, `internal/engine`).
+## Facts and time
 
-## 2. `10^8` Fixed-Point Money Path & `math/big.Int` Conservation
+Every observation is a `timeline.Fact` with three times:
 
-Core trading packages (`fixed`, `timeline`, `instrument`, `data`, `engine`, `broker`, `cmd`, and all money-path `internal/*` packages) are verified by `internal/archcheck` `no_float` to contain **zero** `float32`, `float64`, `complex*`, or `unsafe` references.
+- `Event`: when it happened.
+- `Available`: when an observer could first know it.
+- `Received`: when the local system recorded it.
 
-- **Exact Integer Ticks**: Prices, quantities, notionals, ratios, and cash balances are represented as signed/unsigned `int64` ticks scaled by `10^8` (`fixed.Scale = 100_000_000`). Multiplication and scaling (`MulDivFloor`, `MulDivCeil`, `MulDivTrunc`, `CalcNotional`) use 128-bit intermediate arithmetic via `math/bits` and are continuously fuzzed against a `math/big.Rat` oracle (`FuzzMulDivMatchesBigRat`).
-- **0-Tick Double-Entry Conservation (`VerifyConservation`)**: On every simulation step, `ConservationCheck.Verify` proves in arbitrary-precision `math/big.Int` that:
+`timeline.NewStream` checks that `Event` and `Available` are positive and that `Available >= Event`. It does **not** check `Received`. Only the JSONL reader of the command-line tool refuses `Received < Available`, so a stream that you build in Go can be written to a file that `court` then refuses. The Binance feed makes such facts when the exchange clock is ahead of the local one.
 
-  $$\text{Cash} + \text{Pending} + \text{LongMV} - \text{ShortMV} = \text{InitialCash} + \text{RealizedPnL} + \text{UnrealizedPnL} + \text{Interest} + \text{Dividends} - \text{Fees} - \text{Taxes} - \text{BorrowFees} - \text{DivComp}$$
+Facts are sorted by `Available`, `Event` and `Seq`. Kind, symbol, `Received` and payload break ties, so the order of the input does not matter.
 
-  to **0 ticks** (`410 ns/op`, `0 allocs/op`). Any fill or corporate-action error restores the ledger atomically via `Ledger.Clone()` / `restoreFrom()`.
+A strategy never gets a raw fact. It gets a `Causal[T]`, which only `internal/timeline` can create, and only when `Available` is not after the decision time. The architecture check refuses code that builds one elsewhere. Payloads with slices, such as order books, are copied on access so that a strategy cannot change engine state.
 
-## 3. L1/L2 Order Book & Liquidity Policies
+Development runs drop every fact on or after `HoldoutStart` before the engine sees the stream.
 
-- **Bar Matching & `LiquidityPolicy`**:
-  - `LiquidityVolumeCap` (default for `MarketKRXKOSPI`, `MarketKRXKOSDAQ`, `MarketUS`): Caps cumulative per-bar fills at `MaxParticipationBps` of printed `bar.Volume`.
-  - `LiquidityETFLP` (default for `MarketKRXETF`): Models continuous quotes from authorized KRX ETF Liquidity Providers so fills are not truncated by printed daily exchange volume while preserving KRX bar hygiene, tick-grid validation, price limits, and cash/position bounds.
-- **L1/L2 Book-Walking Matcher (`internal/engine/matcher_l2.go`)**:
-  - Maintains per-symbol sorted `OrderBookL2` state (`Bids` descending, `Asks` ascending) with strict monotonic `Sequence` validation (rejecting stale deltas or out-of-order snapshots).
-  - Supports `OrderMarket` and `OrderLimit` with `TIFIOC`, `TIFFOK`, `TIFDay`, `TIFGTC` on both `OrderBookL2` and 1-level `QuoteL1` books.
-  - Walks opposing levels in price-time priority, tracks intra-step consumed depth so concurrent orders in `sortOrdersCanonical` order never double-spend resting liquidity, enforces `TIFFOK` all-or-nothing depth pre-checks, and cancels unmatched `TIFIOC` remainders cleanly.
+## Money
 
-## 4. Multi-Currency & Perpetual Futures Ledger
+Prices, quantities and cash are `int64` ticks of `10^-8`. Products use a 128-bit intermediate value and return an error instead of wrapping. The packages on the money path may not use floating point; `strategy`, `court` and `report` may, and orders are converted to ticks before they reach the engine.
 
-`internal/ledger` supports multi-currency accounts (`KRW`, `USD`, `USDT`) and perpetual/dated futures contracts (`ContractSpec`, `DerivPosition`):
+After every engine step `ledger.ConservationCheck` proves with `math/big.Int` that cash, unsettled cash and positions equal the initial cash plus all profit, interest and dividends minus all costs. A fill or corporate action that fails restores the ledger to its state before it.
 
-- **Per-Currency Isolation**: `DepositCurrency`, `ConvertFX`, `SettlePendingCurrency`, and per-currency attribution maps (`InitialByCurrency`, `FXFlowByCurrency`, `RealizedByCurrency`, `FeesByCurrency`, `TaxesByCurrency`, `FundingByCurrency`) keep single-currency paths allocation-free when `ForeignCash == nil`.
-- **Derivatives Lifecycle**: Initial margin locking (`InitialMarginBps`), weighted-average entry updates, exact realized PnL with contract multipliers, periodic funding settlement (`ApplyFunding`), maintenance margin evaluation (`MarginStatus`), and mark-price liquidation (`Liquidate`) when equity drops below `MaintenanceMarginBps`.
-- **Cross-Currency Conservation (`VerifyMultiConservation`)**:
-  1. Verifies the 0-tick `math/big.Int` conservation identity independently for each active currency (invariant to FX mark moves).
-  2. Verifies the `math/big.Rat` FX-weighted total identity across all active currencies to 0 ticks.
+## Fills
 
-## 5. Static Architecture Policy & Go Property Verification
+- **Bars.** An order fills on a bar that opens after the order was submitted. `volume_cap` limits the fills of a bar to `MaxParticipationBps` of its volume (10% by default) and is the default outside KRX ETFs. `etf_lp`, the default for `KRX_ETF`, has no size limit; see [the court rules](./court.md#fill-size-of-krx-etfs).
+- **Quotes and order books.** An order walks the opposite levels of the book by price. Orders of the same step share the depth, so none is used twice. An older sequence number is refused.
+- **Only daily bars** behave correctly from the public loaders; see the [limits of the loaders](./quickstart.md#4-import-other-formats).
+- **Short selling** needs a locate id, which `strategy.Order` cannot carry. So the public API rejects every short order, with `Config.AllowShort` too (`locate_required`).
 
-Every PR and release runs `internal/archcheck` and `-race` property/state-machine tests via `./scripts/verify.sh`:
+## Perpetual futures and currencies: ledger code only
 
-| Guardrail | Scope & Key Invariants |
+`internal/ledger` can hold several currencies, convert them, and book perpetual contracts with margin, funding and liquidation. `VerifyMultiConservation` checks such a ledger. This code is covered by tests, but **no engine, court or command calls it**.
+
+A backtest always keeps one KRW-type cash account. With `CRYPTO_PERP` data a position is bought in full like spot: no leverage, no margin, no liquidation, and funding rates in the stream do not change cash.
+
+## What enforces the rules
+
+| Rule | Enforced by |
 | --- | --- |
-| [`spec/arch/policy.json`](../spec/arch/policy.json) | Single normative JSON source for `modules`, acyclic `allowed_dependencies`, `float_allowed`, `allowed_effects` (zero `"process"`, `"env"` exclusively on `internal/secrets`), and `allowed_capability_callers` (`holdout_read`, `live_order_submit`). Enforced statically by `internal/archcheck` (`go/ast` + `go/types`) with planted-violation tests. |
-| [`internal/execution/testdata/transitions.json`](../internal/execution/testdata/transitions.json) | Exhaustive 9-state x 13-event (117-cell) deterministic order-lifecycle matrix verified by `TestOrderLifecycle117CellTransitionsJSONParity` alongside WAL recovery, idempotency, and halt-reset tests. |
-| `internal/ledger` conservation & fuzzing | Per-step 0-tick `math/big.Int` (`VerifyConservation`) and cross-currency `math/big.Rat` (`VerifyMultiConservation`) checks plus `FuzzMulDivMatchesBigRat` oracle fuzzing (`./scripts/verify.sh heavy-fuzz`). |
-| `internal/forward` atomic manifests | Crash-safe temp-file + `fsync` + atomic rename manifest persistence and hash-chained `prev_sha256` append-only trial log verification. |
+| Imports, floating point, effects, sealed `Causal[T]` | `internal/archcheck` with planted violations |
+| Links and source references in the documentation | `internal/archcheck` |
+| Order lifecycle (9 states, 13 events) | [`transitions.json`](../internal/execution/testdata/transitions.json) and state-machine tests |
+| Ledger balance on every engine step | `VerifyConservation` through `ConservationCheck` |
+| Fixed-point arithmetic | Fuzzing against `math/big.Rat` |
+| Trial log is append-only | Hash chain in `internal/forward` and `./scripts/verify.sh trial-log` |

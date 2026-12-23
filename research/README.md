@@ -2,6 +2,8 @@
 
 This directory holds frozen experiment inputs, protocol amendments, preregistration records, and external research notes.
 
+Frozen documents are pinned by their SHA-256 and are never edited, so some of their links no longer work. Links that start with `file:///home/agent/` point to the author's private workspace and cannot be opened by anyone else.
+
 ## Canonical trial log
 
 [`prereg/trials.jsonl`](prereg/trials.jsonl) is the only log that counts court trials (`M`) and records holdout unlocks for this repository. `parangsae court` counts a run there when its `--prereg` lives in `prereg/` and refuses a preregistration anywhere else, so commit every new preregistration to `prereg/` before its first run. The log is append-only: never edit, reorder, cut or replace a row, and commit the new row with the result it records. `./scripts/verify.sh trial-log` fails when committed rows are missing or changed. Runs with `--scratch-trial-log` are reproductions or benchmarks; they are not trials and prove nothing, and their log must stay outside `prereg/`.
@@ -19,9 +21,9 @@ Protocol amendments apply on top of the frozen file:
 These documents record the PM1 preregistration, data probes, and Dev diagnostics:
 
 - [2026-12-16 PM multi-symbol carry preregistration draft](prereg/2026-12-16-pm-multisymbol-carry.md). Preserved pre-outcome draft (`sha256=cfea9b9bc36453d4cff3ca6da8609e2e19e5cebe09e8feb4233d606677d0980a`). Do not edit it in place. Record post-diagnostic protocol updates in a new revision file.
-- [5-symbol Binance Vision ingestion probe](../docs/data/multisymbol-vision-probe.md). Live archive availability and verification check across `BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `BNBUSDT`, and `XRPUSDT`.
-- [PM1 2024 empirical pilot](../docs/data/pm1-empirical-pilot.md). Historical point-in-time diagnostic run pinned to commit `f512be6d`. Its raw artifact `runs/pm1-pilot-2024/summary.json` is preserved in git history (`0cd5712`).
-- [PM1 2023-2025 Dev evaluation](../docs/data/pm1-dev-2023-2025-evaluation.md). Unfrozen Dev diagnostic over 884 scored days. Holdout (`2025-10-01` to present) remains locked.
+- [5-symbol Binance Vision ingestion probe](https://github.com/KimSeogyu/parangsae/blob/rust-archive/docs/data/multisymbol-vision-probe.md). Live archive availability and verification check across `BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `BNBUSDT`, and `XRPUSDT`.
+- [PM1 2024 empirical pilot](https://github.com/KimSeogyu/parangsae/blob/rust-archive/docs/data/pm1-empirical-pilot.md). Historical point-in-time diagnostic run pinned to commit `f512be6d`. Its raw artifact `runs/pm1-pilot-2024/summary.json` is preserved in git history (`0cd5712`).
+- [PM1 2023-2025 Dev evaluation](https://github.com/KimSeogyu/parangsae/blob/rust-archive/docs/data/pm1-dev-2023-2025-evaluation.md). Unfrozen Dev diagnostic over 884 scored days. Holdout (`2025-10-01` to present) remains locked.
 
 ## External research and independent review
 
@@ -48,7 +50,7 @@ One event strategy is preregistered after the batch as trial 12:
 
 ## 2026-12-19 Multi-Asset Forward Paper & Research Campaign
 
-Frozen research archive for the three parallel unseen forward paper engines (`2026-12-21` onward) and the closed 2-year Holdout verdict (`2025-01-01..2026-12-17`). The forward-ledger, PIT-guard, and backtestkit primitives now live in Rust workspace crates (`crates/forward-ledger`, `crates/pit`, `crates/backtestkit`). Live forward runtime caches and ledgers remain under `/data/` (gitignored).
+Frozen research archive for the three parallel unseen forward paper engines (`2026-12-21` onward) and the closed 2-year Holdout verdict (`2025-01-01..2026-12-17`). The forward ledger and the point-in-time guards now live in the Go packages `internal/forward` and `internal/pit`; the Rust crates that these documents name exist only at the `rust-archive` git tag. Live forward runtime caches and ledgers remain under `/data/` (gitignored).
 
 - **Preregistrations (`research/prereg/`)**:
   - [2026-12-19-regime-portfolio-2yr-holdout.md](prereg/2026-12-19-regime-portfolio-2yr-holdout.md)

@@ -1,0 +1,214 @@
+package examples_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/KimSeogyu/parangsae/broker"
+	"github.com/KimSeogyu/parangsae/data"
+	"github.com/KimSeogyu/parangsae/engine"
+	"github.com/KimSeogyu/parangsae/fixed"
+	"github.com/KimSeogyu/parangsae/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/strategy"
+	"github.com/KimSeogyu/parangsae/timeline"
+)
+
+type acceptingPort struct {
+	mode broker.Mode
+	cash fixed.Cash
+	sent []string
+	lose bool
+}
+
+func (p *acceptingPort) Mode() broker.Mode { return p.mode }
+
+func (p *acceptingPort) SubmitOrder(_ context.Context, req broker.OrderRequest) (broker.OrderReport, error) {
+	p.sent = append(p.sent, req.ClientOrderID)
+	if p.lose {
+		return broker.OrderReport{}, errors.New("connection reset")
+	}
+	return broker.OrderReport{ClientOrderID: req.ClientOrderID, BrokerOrderID: "B-" + req.ClientOrderID, State: broker.StateAcked}, nil
+}
+
+func (*acceptingPort) CancelOrder(context.Context, broker.CancelRequest) (broker.OrderReport, error) {
+	return broker.OrderReport{}, nil
+}
+
+func (*acceptingPort) QueryOrder(context.Context, broker.QueryOrderRequest) (broker.OrderReport, error) {
+	return broker.OrderReport{State: broker.StateCanceled}, nil
+}
+
+func (p *acceptingPort) FetchAccountState(context.Context) (broker.AccountState, error) {
+	return broker.AccountState{Cash: p.cash}, nil
+}
+
+func must[T any](t *testing.T) func(T, error) T {
+	return func(v T, err error) T {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+}
+
+func executorWithoutLog(t *testing.T, port *acceptingPort) *broker.GuardedExecutor {
+	t.Helper()
+	limit := must[fixed.Notional](t)(fixed.NewNotional(100_000 * fixed.Scale))
+	return must[*broker.GuardedExecutor](t)(broker.NewGuardedExecutor(port, broker.LiveSafetyFlags{
+		Mode:            port.mode,
+		ConfirmLive:     true,
+		MaxOrderKRW:     limit,
+		MaxDailyLossKRW: limit,
+		StrategyName:    "documented_limits",
+		AllowUnverified: true,
+	}, nil))
+}
+
+func buyOneShare(t *testing.T, guard *broker.GuardedExecutor, id string) error {
+	t.Helper()
+	_, err := guard.Dispatch(context.Background(), nil, broker.OrderRequest{
+		ClientOrderID: id,
+		ApprovalEpoch: guard.CurrentHaltEpoch(),
+		Symbol:        "069500",
+		Market:        instrument.MarketKRXETF,
+		Side:          strategy.SideBuy,
+		Type:          broker.OrderLimit,
+		TIF:           broker.TIFDay,
+		Qty:           must[fixed.Qty](t)(fixed.NewQty(fixed.Scale)),
+		LimitPrice:    must[fixed.Price](t)(fixed.NewPrice(30_000 * fixed.Scale)),
+	})
+	return err
+}
+
+func TestExecutorWithoutLogSendsAndOnlyLiveWaitsForReconciliation(t *testing.T) {
+	cash := fixed.NewCash(1_000_000 * fixed.Scale)
+	paper := &acceptingPort{mode: broker.ModePaper, cash: cash}
+	if err := buyOneShare(t, executorWithoutLog(t, paper), "paper"); err != nil || len(paper.sent) != 1 {
+		t.Errorf("paper order without a log or reconciliation: err=%v sent=%v, want it sent", err, paper.sent)
+	}
+
+	live := &acceptingPort{mode: broker.ModeLive, cash: cash}
+	guard := executorWithoutLog(t, live)
+	if err := buyOneShare(t, guard, "before"); err == nil || len(live.sent) != 0 {
+		t.Fatalf("live order before reconciliation: err=%v sent=%v, want a refusal", err, live.sent)
+	}
+	if err := guard.Reconcile(context.Background(), ledger.New(cash, ledger.AccountingFIFO), 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"first", "second"} {
+		if err := buyOneShare(t, guard, id); err != nil {
+			t.Errorf("live order %s after one reconciliation, without a log: %v", id, err)
+		}
+	}
+	if len(live.sent) != 2 {
+		t.Errorf("sent %v, want both live orders", live.sent)
+	}
+}
+
+func TestDailyLossLimitTriggersOnlyOnReportedLosses(t *testing.T) {
+	port := &acceptingPort{mode: broker.ModePaper}
+	guard := executorWithoutLog(t, port)
+	if err := buyOneShare(t, guard, "unreported"); err != nil {
+		t.Fatal(err)
+	}
+	if guard.IsHalted() {
+		t.Fatal("halted before any loss was reported")
+	}
+	if err := guard.AddDailyLoss(timeline.MakeDate(2024, 1, 2), fixed.NewCash(100_000*fixed.Scale)); err != nil {
+		t.Fatal(err)
+	}
+	if err := buyOneShare(t, guard, "after"); err == nil || len(port.sent) != 1 {
+		t.Errorf("order after the reported loss reached the limit: err=%v sent=%v, want a refusal", err, port.sent)
+	}
+}
+
+func TestLostAnswerHaltsUntilResolvedReconciledAndReset(t *testing.T) {
+	cash := fixed.NewCash(1_000_000 * fixed.Scale)
+	port := &acceptingPort{mode: broker.ModePaper, cash: cash, lose: true}
+	guard := executorWithoutLog(t, port)
+	day := timeline.MakeDate(2024, 1, 2)
+	if err := buyOneShare(t, guard, "lost"); err == nil || !guard.IsHalted() {
+		t.Fatalf("lost answer: err=%v halted=%v, want an error and a halt", err, guard.IsHalted())
+	}
+	port.lose = false
+	if err := buyOneShare(t, guard, "during"); err == nil || len(port.sent) != 1 {
+		t.Fatalf("order during the halt: err=%v sent=%v, want a refusal", err, port.sent)
+	}
+	if _, err := guard.ResolveUnknown(context.Background(), "lost", day, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := guard.OperatorReset(day); err == nil || !guard.IsHalted() {
+		t.Fatalf("reset before reconciliation: err=%v halted=%v, want a refusal", err, guard.IsHalted())
+	}
+	if err := guard.Reconcile(context.Background(), ledger.New(cash, ledger.AccountingFIFO), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := guard.OperatorReset(day); err != nil {
+		t.Fatal(err)
+	}
+	if err := buyOneShare(t, guard, "after"); err != nil || len(port.sent) != 2 {
+		t.Errorf("order after the reset: err=%v sent=%v, want it sent", err, port.sent)
+	}
+}
+
+type buyOnFirstBar struct{ ordered bool }
+
+func (*buyOnFirstBar) Name() string { return "buy_on_first_bar" }
+
+func (s *buyOnFirstBar) OnBar(ctx *strategy.Context) ([]strategy.Order, error) {
+	if s.ordered {
+		return nil, nil
+	}
+	s.ordered = true
+	return strategy.RebalanceWeights(ctx, map[string]float64{"SPY": 0.5})
+}
+
+func TestIntradayOrderFillsOnTheNextDayUnlessPlacedBeforeTheOpen(t *testing.T) {
+	for name, tc := range map[string]struct {
+		times    []string
+		wantDate timeline.Date
+		wantOpen int64
+	}{
+		"at the open": {
+			times:    []string{"2024-01-02T09:30:00-05:00", "2024-01-02T10:30:00-05:00", "2024-01-03T09:30:00-05:00"},
+			wantDate: timeline.MakeDate(2024, 1, 3),
+			wantOpen: 300,
+		},
+		"pre-market bar": {
+			times:    []string{"2024-01-02T08:30:00-05:00", "2024-01-02T09:30:00-05:00", "2024-01-03T09:30:00-05:00"},
+			wantDate: timeline.MakeDate(2024, 1, 2),
+			wantOpen: 200,
+		},
+		"US time without a zone": {
+			times:    []string{"2024-01-02 09:30:00", "2024-01-02 10:30:00", "2024-01-03 09:30:00"},
+			wantDate: timeline.MakeDate(2024, 1, 2),
+			wantOpen: 200,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			csv := "date,open,high,low,close,volume\n" +
+				tc.times[0] + ",100,100,100,100,1000000\n" +
+				tc.times[1] + ",200,200,200,200,1000000\n" +
+				tc.times[2] + ",300,300,300,300,1000000\n"
+			stream, err := data.LoadOHLCVCSV(strings.NewReader(csv), "SPY", instrument.MarketUS)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := engine.Run(stream, &buyOnFirstBar{}, engine.DefaultConfig(instrument.MarketUS))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fills := res.Fills()
+			if len(fills) != 1 {
+				t.Fatalf("got %d fills, want 1; rejected: %+v", len(fills), res.RejectedOrders())
+			}
+			if fills[0].Date != tc.wantDate || fills[0].Price.Ticks()/fixed.Scale != tc.wantOpen {
+				t.Errorf("filled on %s at %d ticks, want %s at an open of %d", fills[0].Date.ISO(), fills[0].Price.Ticks(), tc.wantDate.ISO(), tc.wantOpen)
+			}
+		})
+	}
+}
