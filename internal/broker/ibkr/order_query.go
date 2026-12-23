@@ -152,31 +152,6 @@ func orderReportFromProgress(p ibkrOrderProgress) (execution.OrderReport, error)
 	}, nil
 }
 
-func (c *Client) fetchLiveOrders(ctx context.Context) ([]ibkrLiveOrderRow, error) {
-	u := c.cfg.BaseURL + "/v1/api/iserver/account/orders"
-	res, err := c.doGet(ctx, u)
-	if err != nil {
-		if isTransientFailure(err) {
-			return nil, fmt.Errorf("%w: %w", execution.ErrStatusUnavailable, err)
-		}
-		return nil, err
-	}
-	if res.statusCode != http.StatusOK {
-		apiErr := c.apiError("account_orders", res.statusCode, res.body)
-		if isTransientStatus(res.statusCode) {
-			return nil, fmt.Errorf("%w: %w", execution.ErrStatusUnavailable, apiErr)
-		}
-		return nil, apiErr
-	}
-	var parsed struct {
-		Orders []ibkrLiveOrderRow `json:"orders"`
-	}
-	if err := json.Unmarshal(res.body, &parsed); err != nil {
-		return nil, fmt.Errorf("%w: decode account orders: %w", execution.ErrPayloadInvalid, err)
-	}
-	return parsed.Orders, nil
-}
-
 func (c *Client) fetchOrderStatusByID(ctx context.Context, brokerID string) (ibkrOrderStatusReply, error) {
 	u := c.cfg.BaseURL + "/v1/api/iserver/account/order/status/" + url.PathEscape(brokerID)
 	res, err := c.doGet(ctx, u)

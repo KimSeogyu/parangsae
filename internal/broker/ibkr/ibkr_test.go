@@ -434,6 +434,7 @@ func TestIBKRGuardedExecutorLifecycleAndQuoteClient(t *testing.T) {
 	srv.positions = []map[string]any{
 		{"ticker": "AAPL", "position": 3.5},
 	}
+	srv.recordOrder(ibkrOrderTicket{COID: "earlier-order", Side: "SELL", Quantity: json.RawMessage("1")}, "Cancelled", "0", "0")
 
 	c, err := NewClient(Config{
 		Mode:               execution.ModeLive,
