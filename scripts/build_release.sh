@@ -30,6 +30,14 @@ require_clean_stamp() {
   fi
 }
 
+write_checksums() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$@" >SHA256SUMS
+  else
+    shasum -a 256 "$@" >SHA256SUMS
+  fi
+}
+
 mkdir "$WORK_DIR/out"
 for target in "$@"; do
   os="${target%/*}"
@@ -41,6 +49,6 @@ for target in "$@"; do
   cp README.md LICENSE "$stage/"
   tar -czf "$WORK_DIR/out/parangsae_${TAG}_${os}_${arch}.tar.gz" -C "$stage" .
 done
-(cd "$WORK_DIR/out" && sha256sum parangsae_*.tar.gz >SHA256SUMS)
+(cd "$WORK_DIR/out" && write_checksums parangsae_*.tar.gz)
 mkdir -p dist
 mv "$WORK_DIR/out"/* dist/
