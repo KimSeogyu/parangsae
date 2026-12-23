@@ -142,12 +142,26 @@ func TargetShares(ctx *Context, symbol string, target float64) (Order, bool, err
 		ord, err := MarketBuy(symbol, diff)
 		return ord, err == nil, err
 	}
-	ord, err := MarketSell(symbol, -diff)
+	return sellDownTo(ctx, symbol, target)
+}
+
+func sellDownTo(ctx *Context, symbol string, target float64) (Order, bool, error) {
+	sym, err := validateOrderSymbol(symbol)
 	if err != nil {
 		return Order{}, false, err
 	}
-	ord.ReduceOnly = true
-	return ord, true, nil
+	sell := ctx.b.PositionQty(symbol).Ticks() - int64(math.Round(target*float64(fixed.Scale)))
+	if isKRXSymbol(ctx, symbol) {
+		sell -= sell % fixed.Scale
+	}
+	if sell <= 0 {
+		return Order{}, false, nil
+	}
+	qty, err := fixed.NewQty(sell)
+	if err != nil {
+		return Order{}, false, fmt.Errorf("%w: %w", ErrInvalidOrderInput, err)
+	}
+	return Order{Symbol: sym, Side: SideSell, Type: OrderMarket, TIF: TIFDay, Qty: qty, ReduceOnly: true}, true, nil
 }
 
 // RebalanceWeights computes deterministic sell-first orders to match target portfolio weights.
@@ -261,8 +275,8 @@ func planSymbolRebalance(st rebalanceStep) (rebalancePlan, error) {
 	}
 	diff := targetShares - curQty
 	if diff*float64(fixed.Scale) <= -1 {
-		ord, err := buildRebalanceSell(st.sym, -diff, isKRXSymbol(st.ctx, st.sym))
-		return rebalancePlan{order: ord, ok: err == nil}, err
+		ord, ok, err := sellDownTo(st.ctx, st.sym, targetShares)
+		return rebalancePlan{order: ord, ok: ok}, err
 	}
 	if diff*float64(fixed.Scale) >= 1 {
 		return buildRebalanceBuy(st, diff, mark)
@@ -286,21 +300,6 @@ func visibleMarket(ctx *Context, sym string) instrument.Market {
 	}
 	tick, _ := ctx.LatestTradeTick(sym)
 	return tick.Market
-}
-
-func buildRebalanceSell(sym string, qty float64, krx bool) (Order, error) {
-	if krx {
-		qty = math.Floor(qty)
-	}
-	if qty*float64(fixed.Scale) < 1 {
-		return Order{}, fmt.Errorf("%w: zero sell qty", ErrInvalidOrderInput)
-	}
-	ord, err := MarketSell(sym, qty)
-	if err != nil {
-		return Order{}, err
-	}
-	ord.ReduceOnly = true
-	return ord, nil
 }
 
 func buildRebalanceBuy(st rebalanceStep, diff, mark float64) (rebalancePlan, error) {
