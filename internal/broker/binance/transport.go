@@ -230,15 +230,14 @@ func cloneValues(in url.Values) url.Values {
 	return out
 }
 
-func (c *Client) retryTimestampSkew(ctx context.Context, res httpResult, syncedTime *bool) bool {
-	if *syncedTime || res.statusCode != http.StatusBadRequest {
+func (c *Client) resyncAfterTimestampSkew(ctx context.Context, res httpResult) bool {
+	if res.statusCode != http.StatusBadRequest {
 		return false
 	}
 	code, _, _ := extractAPIError(res.body)
 	if !isTimestampSkewCode(code) {
 		return false
 	}
-	*syncedTime = true
 	_, err := c.SyncTime(ctx)
 	return err == nil
 }
@@ -256,7 +255,8 @@ func (c *Client) getSigned(ctx context.Context, path string, params url.Values) 
 		if err != nil {
 			return httpResult{}, err
 		}
-		if c.retryTimestampSkew(ctx, res, &syncedTime) {
+		if !syncedTime && c.resyncAfterTimestampSkew(ctx, res) {
+			syncedTime = true
 			continue
 		}
 		if res.statusCode != http.StatusTooManyRequests || rateRetries >= maxRateRetries {
@@ -275,5 +275,10 @@ func (c *Client) sendSignedMutation(ctx context.Context, method, path string, pa
 	if err != nil {
 		return httpResult{}, err
 	}
-	return c.doRawRequest(req, sig)
+	res, err := c.doRawRequest(req, sig)
+	if err != nil {
+		return httpResult{}, err
+	}
+	c.resyncAfterTimestampSkew(ctx, res)
+	return res, nil
 }

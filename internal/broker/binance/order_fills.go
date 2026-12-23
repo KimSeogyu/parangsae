@@ -49,7 +49,7 @@ func parseBinanceDecimalTrunc(raw string) (int64, error) {
 	return fixed.ParseDecimal(s)
 }
 
-func resolveFillMetrics(out binanceOrderResponse, filledQty fixed.Qty) (fillMetrics, error) {
+func resolveFillMetrics(out binanceOrderResponse, baseAsset string, filledQty fixed.Qty) (fillMetrics, error) {
 	cumRaw := out.CummulativeQuoteQty
 	if strings.TrimSpace(cumRaw) == "" {
 		cumRaw = out.CumQuote
@@ -62,7 +62,7 @@ func resolveFillMetrics(out binanceOrderResponse, filledQty fixed.Qty) (fillMetr
 	if err != nil {
 		return fillMetrics{}, fmt.Errorf("%w: avgPrice %q: %w", execution.ErrPayloadInvalid, out.AvgPrice, err)
 	}
-	feeTicks, err := sumSpotFillsFee(out.Fills, &cumTicks)
+	feeTicks, err := sumSpotFillsFee(out.Fills, baseAsset, &cumTicks)
 	if err != nil {
 		return fillMetrics{}, err
 	}
@@ -123,15 +123,30 @@ func calcSingleFillNotional(f binanceOrderFill) (int64, error) {
 	return notional.Ticks(), nil
 }
 
-func sumSpotFillsFee(fills []binanceOrderFill, cumTicks *int64) (int64, error) {
+func calcFillFee(f binanceOrderFill, baseAsset string) (int64, error) {
+	commTicks, err := parseBinanceDecimalTrunc(f.Commission)
+	if err != nil {
+		return 0, fmt.Errorf("%w: commission %q: %w", execution.ErrPayloadInvalid, f.Commission, err)
+	}
+	if baseAsset == "" || f.CommissionAsset != baseAsset {
+		return commTicks, nil
+	}
+	pxTicks, err := parseBinanceDecimal(f.Price)
+	if err != nil {
+		return 0, fmt.Errorf("%w: fill price %q: %w", execution.ErrPayloadInvalid, f.Price, err)
+	}
+	return fixed.MulDivTrunc(commTicks, pxTicks, fixed.Scale)
+}
+
+func sumSpotFillsFee(fills []binanceOrderFill, baseAsset string, cumTicks *int64) (int64, error) {
 	var feeSum int64
 	var calcCum int64
 	for _, f := range fills {
-		commTicks, err := parseBinanceDecimalTrunc(f.Commission)
+		feeTicks, err := calcFillFee(f, baseAsset)
 		if err != nil {
-			return 0, fmt.Errorf("%w: commission %q: %w", execution.ErrPayloadInvalid, f.Commission, err)
+			return 0, err
 		}
-		if feeSum, err = fixed.CheckedAdd(feeSum, commTicks); err != nil {
+		if feeSum, err = fixed.CheckedAdd(feeSum, feeTicks); err != nil {
 			return 0, err
 		}
 		if *cumTicks != 0 {

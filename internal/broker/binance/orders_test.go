@@ -261,9 +261,9 @@ func TestOrderValidationAndOrderTypes(t *testing.T) {
 		t.Fatalf("expected ErrInvalidOrder for bad charset, got %v", err)
 	}
 	if err := spot.ValidateOrder(execution.OrderRequest{
-		ClientOrderID: "spot-reduce-bad", Symbol: "BTCUSDT", Side: ledger.SideSell, Type: execution.OrderMarket, Qty: qty, ReduceOnly: true,
+		ClientOrderID: "spot-reduce-bad", Symbol: "BTCUSDT", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: qty, ReduceOnly: true,
 	}); !errors.Is(err, execution.ErrInvalidOrder) {
-		t.Fatalf("spot must reject ReduceOnly, got %v", err)
+		t.Fatalf("spot must reject ReduceOnly buys, got %v", err)
 	}
 	if err := spot.ValidateOrder(execution.OrderRequest{
 		ClientOrderID: "spot-moc-bad", Symbol: "BTCUSDT", Side: ledger.SideBuy, Type: execution.OrderMarket, TIF: execution.TIFMOC, Qty: qty,
@@ -277,13 +277,11 @@ func TestOrderValidationAndOrderTypes(t *testing.T) {
 	if err != nil || stopParams.Get("type") != "STOP_LOSS_LIMIT" || stopParams.Get("timeInForce") != "GTC" {
 		t.Fatalf("unexpected spot stop-limit params: %v err=%v", stopParams, err)
 	}
-	perpStopParams, err := buildOrderParams(VenuePerp, execution.OrderRequest{
+	if err := perp.ValidateOrder(execution.OrderRequest{
 		ClientOrderID: "perp-stop-1", Symbol: "BTCUSDT", Side: ledger.SideSell, Type: execution.OrderStop, TIF: execution.TIFGTC, Qty: qty, StopPrice: stopPx,
-	})
-	if err != nil || perpStopParams.Get("type") != "STOP_MARKET" {
-		t.Fatalf("unexpected perp stop params: %v err=%v", perpStopParams, err)
+	}); !errors.Is(err, execution.ErrInvalidOrder) {
+		t.Fatalf("perp must reject stop orders, got %v", err)
 	}
-	_ = perp
 }
 
 func TestTimeout1007AndNotFoundAuthorityBound2013Recovery(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
 )
 
 func validateBinanceSymbol(symbol string) error {
@@ -74,8 +75,8 @@ func validateOrderTerms(venue Venue, req execution.OrderRequest) error {
 	if req.Qty.Ticks() <= 0 {
 		return fmt.Errorf("%w: non-positive order qty", execution.ErrInvalidOrder)
 	}
-	if req.ReduceOnly && venue != VenuePerp {
-		return fmt.Errorf("%w: reduceOnly only supported on futures", execution.ErrInvalidOrder)
+	if req.ReduceOnly && venue == VenueSpot && req.Side != ledger.SideSell {
+		return fmt.Errorf("%w: spot reduce-only orders must be sells", execution.ErrInvalidOrder)
 	}
 	if strings.TrimSpace(req.LocateID) != "" {
 		return fmt.Errorf("%w: locate_id unsupported by binance", execution.ErrInvalidOrder)

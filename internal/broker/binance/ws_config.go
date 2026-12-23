@@ -12,6 +12,7 @@ import (
 const (
 	defaultWSInitialBackoff = 200 * time.Millisecond
 	defaultWSMaxBackoff     = 30 * time.Second
+	defaultWSIdleTimeout    = time.Minute
 	defaultDepthLimit       = 100
 	maxWSMessageBytes       = int64(4 << 20)
 )
@@ -27,6 +28,7 @@ type FeedConfig struct {
 	DepthLimit          int
 	InitialBackoff      time.Duration
 	MaxBackoff          time.Duration
+	IdleTimeout         time.Duration
 }
 
 func validateFeedConfig(cfg *FeedConfig) error {
@@ -60,6 +62,9 @@ func validateFeedConfig(cfg *FeedConfig) error {
 	}
 	if cfg.MaxBackoff < cfg.InitialBackoff {
 		cfg.MaxBackoff = cfg.InitialBackoff
+	}
+	if cfg.IdleTimeout <= 0 {
+		cfg.IdleTimeout = defaultWSIdleTimeout
 	}
 	if strings.TrimSpace(cfg.WSURL) == "" {
 		cfg.WSURL = DefaultWSURL(cfg.Venue, execution.ModeLive)
