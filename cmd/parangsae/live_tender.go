@@ -46,7 +46,7 @@ func (r *liveRunner) handleTenderCancellation(pc *pollCycle, pf parsedFiling, sy
 	delete(r.state.activeOffers, sym)
 	r.cancelOpenBuysOnWithdrawal(pc, sym)
 	stillActive := r.hasActiveSymbolOrder(sym)
-	if livePosQty(r.led, sym).IsZero() && !stillActive {
+	if r.hasNoSymbolExposure(sym) {
 		r.clearSymbolTarget(sym)
 		r.settleWithdrawal(pc, rceptNo)
 		return

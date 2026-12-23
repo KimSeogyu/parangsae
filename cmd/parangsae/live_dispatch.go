@@ -91,14 +91,18 @@ func (r *liveRunner) dispatchSingleExit(ctx context.Context, pc *pollCycle, sym 
 	}
 }
 
-func (r *liveRunner) recordEntryTarget(cand evaluatedDisclosure) {
-	sym, rceptNo := cand.item.StockCode, cand.item.RceptNo
-	r.state.seenRcept[rceptNo] = true
+func (r *liveRunner) persistEntryTarget(cand evaluatedDisclosure) error {
+	sym := cand.item.StockCode
 	r.state.targetExit[sym] = cand.plan.exitDt
-	r.state.pendingRcept[sym] = rceptNo
+	r.state.pendingRcept[sym] = cand.item.RceptNo
 	r.state.entryAvail[sym] = cand.seenUs
 	r.state.entryEndDate[sym] = cand.plan.endDt
 	r.state.symbolMarket[sym] = cand.market
+	if err := saveLiveSnapshot(r.ledgerStatePath, r.led, r.state); err != nil {
+		r.clearSymbolTarget(sym)
+		return err
+	}
+	return nil
 }
 
 func (r *liveRunner) handleEntryDispatchError(pc *pollCycle, out entryDispatchOutcome, err error) int64 {
@@ -106,7 +110,7 @@ func (r *liveRunner) handleEntryDispatchError(pc *pollCycle, out entryDispatchOu
 	r.logger.Error("dispatch entry order failed", "symbol", out.ord.Symbol, "rcept_no", rceptNo, "client_order_id", out.ord.ClientOrderID, "err", err)
 	pc.pollFailed = true
 	if !out.rep.FilledQty.IsZero() {
-		r.recordEntryTarget(out.cand)
+		r.state.seenRcept[rceptNo] = true
 		r.state.markFilled(rceptNo)
 		r.state.settleFiling(rceptNo)
 		if fErr := r.applyDispatchedFill(pc.todayDate, out.ord, out.rep); fErr != nil {
@@ -115,6 +119,10 @@ func (r *liveRunner) handleEntryDispatchError(pc *pollCycle, out entryDispatchOu
 			pc.stateDirty = false
 		}
 		return r.availableEntryCashTicks()
+	}
+	if !r.hasActiveSymbolOrder(out.ord.Symbol) {
+		r.clearSymbolTarget(out.ord.Symbol)
+		pc.stateDirty = true
 	}
 	if errors.Is(err, execution.ErrIntentConflict) {
 		r.state.seenRcept[rceptNo] = true
@@ -128,7 +136,7 @@ func (r *liveRunner) handleEntryDispatchError(pc *pollCycle, out entryDispatchOu
 		return r.availableEntryCashTicks()
 	}
 	if out.rep.State == execution.StateUnknown || out.rep.State == execution.StateAcked || out.rep.State == execution.StatePartiallyFilled {
-		r.recordEntryTarget(out.cand)
+		r.state.seenRcept[rceptNo] = true
 		if sErr := saveLiveSnapshot(r.ledgerStatePath, r.led, r.state); sErr != nil {
 			r.logger.Error("persist ledger snapshot after unknown order failed", "err", sErr)
 		} else {
@@ -218,6 +226,11 @@ func (r *liveRunner) dispatchSingleEntry(pc *pollCycle, cand evaluatedDisclosure
 		Symbol:        sym, Market: cand.market, Side: ledger.SideBuy, Type: execution.OrderMarket, TIF: execution.TIFDay,
 		Qty: qty, ExpectedPrice: cand.spot, DecisionTime: timeline.NewDecisionTime(pc.nowUs), Date: pc.todayDate,
 	}
+	if err := r.persistEntryTarget(cand); err != nil {
+		r.logger.Error("persist entry target failed; holding its order", "symbol", sym, "rcept_no", rceptNo, "err", err)
+		pc.pollFailed = true
+		return remCashTicks, false
+	}
 	ctx, cancel := pc.orderContext()
 	defer cancel()
 	rep, err := r.guard.Dispatch(ctx, r.led, ord)
@@ -230,7 +243,7 @@ func (r *liveRunner) dispatchSingleEntry(pc *pollCycle, cand evaluatedDisclosure
 
 func (r *liveRunner) finalizeEntryDispatch(pc *pollCycle, out entryDispatchOutcome, remCashTicks, reservedTicks int64) (int64, bool) {
 	r.logger.Info("intraday entry order dispatched", "client_order_id", out.ord.ClientOrderID, "broker_order_id", out.rep.BrokerOrderID, "state", out.rep.State.String(), "symbol", out.ord.Symbol, "qty_whole", out.ord.Qty.WholeInt())
-	r.recordEntryTarget(out.cand)
+	r.state.seenRcept[out.cand.item.RceptNo] = true
 	pc.stateDirty = true
 	if !out.rep.FilledQty.IsZero() {
 		r.state.markFilled(out.cand.item.RceptNo)
