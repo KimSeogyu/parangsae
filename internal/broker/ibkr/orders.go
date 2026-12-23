@@ -233,6 +233,9 @@ func (c *Client) orderReportFromReplyItem(cid string, item ibkrOrderReplyItem) (
 	if err != nil {
 		return execution.OrderReport{}, err
 	}
+	if state == execution.StateFilled || state == execution.StatePartiallyFilled {
+		state = execution.StateAcked
+	}
 	rep := execution.OrderReport{
 		ClientOrderID: cid,
 		BrokerOrderID: strings.TrimSpace(item.OrderID),
