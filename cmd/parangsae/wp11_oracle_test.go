@@ -251,7 +251,7 @@ func wp11OracleSellTaxBps(market string, settle wp11OracleDate) (int64, error) {
 
 func wp11OracleTickWon(px int64, market string, d wp11OracleDate) int64 {
 	if market == "KRX_ETF" {
-		if d.key() >= 20230125 && px < 2000 {
+		if d.key() >= 20231211 && px < 2000 {
 			return 1
 		}
 		return 5
