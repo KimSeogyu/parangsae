@@ -37,7 +37,7 @@ func parseImportFlags(args []string) (importFlags, error) {
 	fs.StringVar(&f.fromRaw, "from", "", "optional inclusive start date for yahoo-fetch (YYYY-MM-DD)")
 	fs.StringVar(&f.toRaw, "to", "", "optional inclusive end date for yahoo-fetch (YYYY-MM-DD)")
 	fs.StringVar(&f.yahooBaseURL, "yahoo-base-url", "", "optional Yahoo Finance base URL override")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlagsOnly(fs, args); err != nil {
 		return importFlags{}, err
 	}
 	return f, nil

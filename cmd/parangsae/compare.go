@@ -50,7 +50,7 @@ func parseCompareFlags(args []string) (compareFlags, error) {
 	fs.Int64Var(&f.maxPartBps, "max-participation-bps", 1000, "per-bar volume participation cap in bps [0..10000]")
 	fs.Int64Var(&f.initialKRW, "initial-krw", 100_000_000, "initial cash in KRW")
 	fs.Int64Var(&f.idleRateBps, "idle-rate-bps", 300, "risk-free idle cash rate in bps")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlagsOnly(fs, args); err != nil {
 		return compareFlags{}, err
 	}
 	return f, nil

@@ -69,7 +69,7 @@ func runForward(args []string) int {
 	repoRoot := fs.String("repo-root", ".", "parangsae repository root for source SHA-256")
 	asOf := fs.String("as-of", time.Now().UTC().Format("2006-01-02"), "as-of UTC date YYYY-MM-DD")
 	forceRebalance := fs.Bool("force-rebalance", false, "force rebalance on lft_qv_qm")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlagsOnly(fs, args); err != nil {
 		return 2
 	}
 
