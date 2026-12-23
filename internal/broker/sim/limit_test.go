@@ -202,11 +202,16 @@ func TestAnAccountFileWithAnImpossibleLimitIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { v.broker, _ = Open(v.config()) })
+	type absent struct{}
 	for name, tc := range map[string]struct {
 		order int
-		limit int64
+		limit any
 		want  string
 	}{
+		"absent in a limit order":             {1, absent{}, "order 2 has no limit_price_ticks"},
+		"null in a limit order":               {1, nil, "order 2 has no limit_price_ticks"},
+		"absent in a market order":            {0, absent{}, "order 1 has no limit_price_ticks"},
+		"null in a market order":              {2, nil, "order 3 has no limit_price_ticks"},
 		"market order in the regular session": {0, 10_100 * fixed.Scale, "only a buy in the closing call"},
 		"sell in the closing call":            {2, 10_100 * fixed.Scale, "only a buy in the closing call"},
 		"negative":                            {1, -10_100 * fixed.Scale, "negative"},
@@ -220,7 +225,11 @@ func TestAnAccountFileWithAnImpossibleLimitIsRefused(t *testing.T) {
 		if err := json.Unmarshal(good, &m); err != nil {
 			t.Fatal(err)
 		}
-		m["orders"].([]any)[tc.order].(map[string]any)["limit_price_ticks"] = tc.limit
+		edited := m["orders"].([]any)[tc.order].(map[string]any)
+		edited["limit_price_ticks"] = tc.limit
+		if tc.limit == (absent{}) {
+			delete(edited, "limit_price_ticks")
+		}
 		raw, err := json.Marshal(m)
 		if err != nil {
 			t.Fatal(err)

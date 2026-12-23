@@ -189,8 +189,28 @@ func decodeAccount(raw []byte) (accountState, error) {
 	if err := dec.Decode(&s); err != nil {
 		return accountState{}, fmt.Errorf("%w: %w", ErrAccountCorrupt, err)
 	}
+	if err := requireLimitPrices(raw); err != nil {
+		return accountState{}, fmt.Errorf("%w: %w", ErrAccountCorrupt, err)
+	}
 	if err := s.verify(); err != nil {
 		return accountState{}, fmt.Errorf("%w: %w", ErrAccountCorrupt, err)
 	}
 	return s, nil
+}
+
+func requireLimitPrices(raw []byte) error {
+	var account struct {
+		Orders []struct {
+			LimitPriceTicks *int64 `json:"limit_price_ticks"`
+		} `json:"orders"`
+	}
+	if err := json.Unmarshal(raw, &account); err != nil {
+		return err
+	}
+	for i, o := range account.Orders {
+		if o.LimitPriceTicks == nil {
+			return fmt.Errorf("order %d has no limit_price_ticks; a market order states 0", i+1)
+		}
+	}
+	return nil
 }
