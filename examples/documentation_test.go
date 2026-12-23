@@ -61,12 +61,49 @@ func yearOfKRXETFPrices() string {
 	return csv.String()
 }
 
+func commandsNotSafeInATest(script string) []string {
+	allowed := regexp.MustCompile(`^\./parangsae (import|court|compare)( [\w./,=-]+)*$`)
+	forbidden := regexp.MustCompile(`prereg|holdout|yahoo-fetch`)
+	var refused []string
+	for line := range strings.Lines(strings.ReplaceAll(script, "\\\n", " ")) {
+		command := strings.Join(strings.Fields(line), " ")
+		if command != "" && (!allowed.MatchString(command) || forbidden.MatchString(command)) {
+			refused = append(refused, command)
+		}
+	}
+	return refused
+}
+
+func TestDocumentedCommandsThatTouchTheTrialLogBrokersOrTheNetworkAreNotRun(t *testing.T) {
+	for _, command := range []string{
+		"./parangsae court --stream s.jsonl --prereg research/prereg/h.md",
+		"./parangsae court \\\n  --stream s.jsonl \\\n  --prereg=h.md",
+		"./parangsae court --holdout-stream h.jsonl --unlock-holdout",
+		"./parangsae live --mode paper",
+		"./parangsae collect --kis",
+		"./parangsae forward",
+		"./parangsae import --format yahoo-fetch --symbol SPY",
+		"./parangsae compare --stream s.jsonl; ./parangsae live",
+		"curl https://example.com",
+	} {
+		if refused := commandsNotSafeInATest("./parangsae compare --stream s.jsonl\n" + command + "\n"); len(refused) != 1 {
+			t.Errorf("refused %q, want only %q", refused, command)
+		}
+	}
+	if refused := commandsNotSafeInATest("./parangsae import --format csv \\\n  --input prices.csv\n"); refused != nil {
+		t.Errorf("refused the safe command %q", refused)
+	}
+}
+
 func TestQuickstartCommandsForOwnPricesTradeAndWriteReports(t *testing.T) {
 	section := strings.SplitN(readDoc(t, "docs/quickstart.md"), "## 3. ", 2)[1]
 	commands := regexp.MustCompile("(?s)```bash\n(.*?)```").FindStringSubmatch(section)[1]
 	build, rest, found := strings.Cut(commands, "\n")
 	if !found || build != "go build -o ./parangsae ./cmd/parangsae" {
 		t.Fatalf("section 3 starts with %q, want the build command", build)
+	}
+	if refused := commandsNotSafeInATest(rest); len(refused) > 0 {
+		t.Fatalf("section 3 of docs/quickstart.md has commands that a test must not run: %q", refused)
 	}
 	dir := t.TempDir()
 	if out, err := exec.Command("go", "build", "-o", filepath.Join(dir, "parangsae"), "../cmd/parangsae").CombinedOutput(); err != nil {
