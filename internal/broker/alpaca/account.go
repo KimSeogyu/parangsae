@@ -212,5 +212,20 @@ func (c *Client) QueryUnattributedOrder(ctx context.Context, q execution.Unattri
 	if q.ExcludeBrokerOrderIDs[strings.TrimSpace(ao.ID)] {
 		return execution.OrderReport{}, execution.ErrOrderNotFound
 	}
+	if err := requireQueriedOrder(ao, q); err != nil {
+		return execution.OrderReport{}, err
+	}
 	return orderReportFromAlpaca(ao, cid, false)
+}
+
+func requireQueriedOrder(ao alpacaOrderResponse, q execution.UnattributedOrderQuery) error {
+	side, err := parseOrderSide(ao.Side)
+	if err != nil {
+		return err
+	}
+	if side != q.Side || ao.Qty.ticks != q.OrderQty.Ticks() || !strings.EqualFold(strings.TrimSpace(ao.Symbol), strings.TrimSpace(q.Symbol)) {
+		return fmt.Errorf("%w: %q belongs to a different broker order %s (%s %s %s)", execution.ErrDuplicateOrder,
+			q.ClientOrderID, ao.ID, ao.Side, fixed.FormatDecimal(ao.Qty.ticks), ao.Symbol)
+	}
+	return nil
 }
