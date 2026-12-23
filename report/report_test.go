@@ -169,6 +169,9 @@ func TestRenderHTMLAndWriteHTMLFileOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := string(htmlBytes)
+	if strings.Contains(html, "ZgotmplZ") {
+		t.Fatal("HTML tearsheet contains values blocked by html/template")
+	}
 	if strings.Contains(html, "http://") || strings.Contains(html, "https://") || strings.Contains(html, "<script") {
 		t.Fatalf("HTML tearsheet must be 100%% offline with zero external links/scripts")
 	}
