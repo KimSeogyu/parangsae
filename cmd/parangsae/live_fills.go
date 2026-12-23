@@ -174,14 +174,6 @@ func (r *liveRunner) recordDailyLossDelta(fillDate timeline.Date, clientOrderID 
 	return nil
 }
 
-func (r *liveRunner) recordFillAndLoss(fillDate timeline.Date, clientOrderID string, ev ledger.FillEvent) error {
-	notional, err := fixed.CalcNotional(ev.Price, ev.Qty)
-	if err != nil {
-		return err
-	}
-	return r.recordFillEventsAndLoss(fillDate, clientOrderID, []ledger.FillEvent{ev}, liveAppliedFill{qtyTicks: ev.Qty.Ticks(), notionalTicks: notional.Ticks()})
-}
-
 func (r *liveRunner) applyDispatchedFill(todayDate timeline.Date, ord execution.OrderRequest, rep execution.OrderReport) error {
 	fillPx := rep.AvgFillPrice
 	if fillPx.IsZero() {

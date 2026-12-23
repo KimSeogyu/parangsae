@@ -341,7 +341,8 @@ func TestWP8bL8DailyLossRecordedEvenWhenSnapshotSaveFails(t *testing.T) {
 	px, _ := fixed.PriceFromInt(50_000)
 	fee, _ := fixed.NotionalFromInt(100)
 	zero, _ := fixed.NewNotional(0)
-	err = runner.recordFillAndLoss(day, "loss-1", ledger.FillEvent{Date: day, SettleDate: day, Symbol: "005930", Side: ledger.SideBuy, Qty: qty, Price: px, Fee: fee, Tax: zero})
+	notional, _ := fixed.CalcNotional(px, qty)
+	err = runner.recordFillEventsAndLoss(day, "loss-1", []ledger.FillEvent{{Date: day, SettleDate: day, Symbol: "005930", Side: ledger.SideBuy, Qty: qty, Price: px, Fee: fee, Tax: zero}}, liveAppliedFill{qtyTicks: qty.Ticks(), notionalTicks: notional.Ticks()})
 	if err == nil {
 		t.Fatal("expected snapshot save into a non-directory parent to fail")
 	}
