@@ -27,6 +27,9 @@ type execQtyResolution struct {
 }
 
 func (rs *runState) resolveExecQty(po pendingOrder, bar pit.MarketBar, capKey barCapKey) (execQtyResolution, error) {
+	if rs.isETFLPLiquidityExempt(bar) {
+		return execQtyResolution{qty: po.req.Qty}, nil
+	}
 	availCap, err := rs.calcBarAvailCap(bar, capKey)
 	if err != nil {
 		return execQtyResolution{}, err

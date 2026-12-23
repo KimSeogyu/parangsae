@@ -51,21 +51,44 @@ func sizeFiveSlotEntry(remCashTicks int64, rawClose fixed.Price) (fixed.Qty, int
 }
 
 type courtFlags struct {
-	strategyName   string
-	marketName     string
-	maxPartBps     int64
-	hypothesisID   string
-	preregPath     string
-	streamPath     string
-	holdoutPath    string
-	unlockHoldout  bool
-	scratchLogPath string
-	scratchLogSet  bool
-	receiptOut     string
-	devReportOut   string
-	familyTrials   int
-	initialKRW     int64
-	idleRateBps    int64
+	strategyName    string
+	marketName      string
+	trackName       string
+	liquidityPolicy string
+	benchmarkSymbol string
+	maxPartBps      int64
+	hypothesisID    string
+	preregPath      string
+	streamPath      string
+	holdoutPath     string
+	unlockHoldout   bool
+	scratchLogPath  string
+	scratchLogSet   bool
+	receiptOut      string
+	devReportOut    string
+	familyTrials    int
+	initialKRW      int64
+	idleRateBps     int64
+}
+
+func parseCourtTrack(raw string) (court.Track, error) {
+	switch strings.TrimSpace(raw) {
+	case "", "alpha":
+		return court.TrackAlpha, nil
+	case "beta_audit":
+		return court.TrackBetaAudit, nil
+	default:
+		return "", fmt.Errorf("%w: %q", court.ErrInvalidTrack, raw)
+	}
+}
+
+func resolveCourtLiquidityPolicy(raw string, mkt instrument.Market) (instrument.LiquidityPolicy, error) {
+	switch strings.TrimSpace(raw) {
+	case "", "auto":
+		return instrument.DefaultLiquidityPolicy(mkt), nil
+	default:
+		return instrument.ParseLiquidityPolicy(raw)
+	}
 }
 
 func parseCourtFlags(args []string) (courtFlags, error) {
@@ -73,6 +96,9 @@ func parseCourtFlags(args []string) (courtFlags, error) {
 	var cf courtFlags
 	fs.StringVar(&cf.strategyName, "strategy", "tender", courtStrategyUsage())
 	fs.StringVar(&cf.marketName, "market", "KRX_KOSPI", "default cost market: KRX_KOSPI | KRX_KOSDAQ | KRX_ETF | US")
+	fs.StringVar(&cf.trackName, "track", "alpha", "evaluation track: alpha | beta_audit")
+	fs.StringVar(&cf.liquidityPolicy, "liquidity-policy", "auto", "liquidity policy: auto | volume_cap | etf_lp")
+	fs.StringVar(&cf.benchmarkSymbol, "benchmark", "", "optional benchmark symbol in --stream for beta_audit")
 	fs.Int64Var(&cf.maxPartBps, "max-participation-bps", 1000, "per-bar volume participation cap in bps [0..10000]; recorded in the receipt config")
 	fs.StringVar(&cf.hypothesisID, "hypothesis", "", "unique hypothesis id")
 	fs.StringVar(&cf.preregPath, "prereg", "", "path to frozen preregistration markdown; must live in <repo root>/research/prereg, whose trials.jsonl counts the run, unless --scratch-trial-log is set (exit 2)")
@@ -97,8 +123,18 @@ func parseCourtFlags(args []string) (courtFlags, error) {
 }
 
 func validateCourtFlags(cf courtFlags, logger *slog.Logger) bool {
-	if strings.TrimSpace(cf.hypothesisID) == "" || strings.TrimSpace(cf.preregPath) == "" || strings.TrimSpace(cf.streamPath) == "" {
-		logger.Error("required flags: --hypothesis, --prereg, --stream")
+	track, err := parseCourtTrack(cf.trackName)
+	if err != nil {
+		logger.Error("invalid --track", "track", cf.trackName, "err", err)
+		return false
+	}
+	if lp := strings.TrimSpace(cf.liquidityPolicy); lp != "" && lp != "auto" {
+		if _, err := instrument.ParseLiquidityPolicy(lp); err != nil {
+			logger.Error("invalid --liquidity-policy", "liquidity_policy", cf.liquidityPolicy, "err", err)
+			return false
+		}
+	}
+	if !validateCourtRequiredFlags(cf, track, logger) {
 		return false
 	}
 	if cf.scratchLogSet && cf.unlockHoldout {
@@ -120,26 +156,82 @@ func validateCourtFlags(cf courtFlags, logger *slog.Logger) bool {
 	return true
 }
 
-func buildCourtRequest(cf courtFlags, trialLog court.TrialLog, logger *slog.Logger) (court.TrialRequest, int) {
+func validateCourtRequiredFlags(cf courtFlags, track court.Track, logger *slog.Logger) bool {
+	if track == court.TrackBetaAudit {
+		if strings.TrimSpace(cf.streamPath) == "" {
+			logger.Error("required flag for beta_audit: --stream")
+			return false
+		}
+		if cf.unlockHoldout {
+			logger.Error("--unlock-holdout is forbidden on --track=beta_audit")
+			return false
+		}
+		needsMeta := cf.scratchLogSet || strings.TrimSpace(cf.preregPath) != ""
+		if needsMeta && (strings.TrimSpace(cf.hypothesisID) == "" || strings.TrimSpace(cf.preregPath) == "") {
+			logger.Error("required flags when recording a trial: --hypothesis, --prereg")
+			return false
+		}
+		return true
+	}
+	if strings.TrimSpace(cf.hypothesisID) == "" || strings.TrimSpace(cf.preregPath) == "" || strings.TrimSpace(cf.streamPath) == "" {
+		logger.Error("required flags: --hypothesis, --prereg, --stream")
+		return false
+	}
+	return true
+}
+
+type courtParsedInputs struct {
+	factory   func() engine.Strategy
+	mkt       instrument.Market
+	track     court.Track
+	liqPolicy instrument.LiquidityPolicy
+	initCash  fixed.Cash
+}
+
+func resolveCourtInputs(cf courtFlags, logger *slog.Logger) (courtParsedInputs, bool) {
 	factory, err := resolveStrategyFactory(cf.strategyName)
 	if err != nil {
 		logger.Error("unknown strategy", "strategy", cf.strategyName, "err", err)
-		return court.TrialRequest{}, 2
+		return courtParsedInputs{}, false
 	}
 	mkt, err := ParseMarket(cf.marketName)
 	if err != nil {
 		logger.Error("invalid market", "market", cf.marketName, "err", err)
-		return court.TrialRequest{}, 2
+		return courtParsedInputs{}, false
+	}
+	track, err := parseCourtTrack(cf.trackName)
+	if err != nil {
+		logger.Error("invalid track", "track", cf.trackName, "err", err)
+		return courtParsedInputs{}, false
+	}
+	liqPolicy, err := resolveCourtLiquidityPolicy(cf.liquidityPolicy, mkt)
+	if err != nil {
+		logger.Error("invalid liquidity-policy", "liquidity_policy", cf.liquidityPolicy, "err", err)
+		return courtParsedInputs{}, false
 	}
 	initCash, err := fixed.CashFromInt(cf.initialKRW)
 	if err != nil {
 		logger.Error("invalid initial-krw", "err", err)
+		return courtParsedInputs{}, false
+	}
+	return courtParsedInputs{
+		factory: factory, mkt: mkt, track: track, liqPolicy: liqPolicy, initCash: initCash,
+	}, true
+}
+
+func buildCourtRequest(cf courtFlags, trialLog court.TrialLog, logger *slog.Logger) (court.TrialRequest, int) {
+	in, ok := resolveCourtInputs(cf, logger)
+	if !ok {
 		return court.TrialRequest{}, 2
 	}
-	preregHash, err := forward.SHA256File(cf.preregPath)
-	if err != nil {
-		logger.Error("hash prereg failed", "err", err)
-		return court.TrialRequest{}, 1
+	preregHash := ""
+	if strings.TrimSpace(cf.preregPath) != "" {
+		var err error
+		preregHash, err = forward.SHA256File(cf.preregPath)
+		if err != nil {
+			logger.Error("hash prereg failed", "err", err)
+			return court.TrialRequest{}, 1
+		}
 	}
 	streams, err := loadCourtStreams(cf, logger)
 	if err != nil {
@@ -150,24 +242,21 @@ func buildCourtRequest(cf courtFlags, trialLog court.TrialLog, logger *slog.Logg
 		logger.Error("strategy refused for these streams; no trial recorded", "strategy", cf.strategyName, "err", err)
 		return court.TrialRequest{}, 2
 	}
+	hyp := strings.TrimSpace(cf.hypothesisID)
+	if hyp == "" && in.track == court.TrackBetaAudit {
+		hyp = cf.strategyName
+	}
 	return court.TrialRequest{
-		HypothesisID:    cf.hypothesisID,
-		PreregSHA256:    preregHash,
-		DataSHA256:      streams.devSHA,
-		HoldoutSHA256:   streams.holdoutSHA,
-		TrialLog:        trialLog,
-		Stream:          streams.dev,
-		StrategyFactory: factory,
-		UnlockHoldout:   cf.unlockHoldout,
-		HoldoutStream:   streams.holdout,
+		HypothesisID: hyp, PreregSHA256: preregHash,
+		DataSHA256: streams.devSHA, HoldoutSHA256: streams.holdoutSHA,
+		TrialLog: trialLog, Stream: streams.dev, StrategyFactory: in.factory,
+		UnlockHoldout: cf.unlockHoldout, HoldoutStream: streams.holdout,
+		Track: in.track, BenchmarkSymbol: strings.TrimSpace(cf.benchmarkSymbol),
 		Config: engine.RunConfig{
-			Mode:                execution.ModeBacktest,
-			InitialCash:         initCash,
-			Costs:               instrument.DefaultKRXSchedule(mkt),
-			IdleCashRateBps:     fixed.NewBps(cf.idleRateBps),
-			FillDelayBars:       1,
-			MaxParticipationBps: fixed.NewBps(cf.maxPartBps),
-			HoldoutStart:        timeline.MakeDate(2025, time.January, 1),
+			Mode: execution.ModeBacktest, InitialCash: in.initCash,
+			Costs: instrument.DefaultKRXSchedule(in.mkt), IdleCashRateBps: fixed.NewBps(cf.idleRateBps),
+			LiquidityPolicy: in.liqPolicy, FillDelayBars: 1,
+			MaxParticipationBps: fixed.NewBps(cf.maxPartBps), HoldoutStart: timeline.MakeDate(2025, time.January, 1),
 		},
 	}, 0
 }
@@ -204,7 +293,7 @@ func runCourt(args []string) int {
 
 func courtExitCode(s court.Status) int {
 	switch s {
-	case court.StatusProvenValid:
+	case court.StatusProvenValid, court.StatusAuditPass:
 		return 0
 	case court.StatusDevPass:
 		return 3

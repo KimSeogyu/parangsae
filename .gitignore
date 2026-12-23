@@ -29,7 +29,8 @@ specs/tla/states/
 specs/tla/tla2tools.jar
 
 # Local market data and forward paper caches
-/data/
+/data/*
+!/data/*.go
 
 # Python bytecode from guardrail scripts
 __pycache__/

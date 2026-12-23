@@ -31,6 +31,10 @@ func effectiveParticipationBps(capBps fixed.Bps) int64 {
 	return capBps.Int64()
 }
 
+func (rs *runState) isETFLPLiquidityExempt(bar pit.MarketBar) bool {
+	return rs.cfg.LiquidityPolicy == instrument.LiquidityETFLP && bar.Market == instrument.MarketKRXETF
+}
+
 func (rs *runState) calcBarAvailCap(bar pit.MarketBar, capKey barCapKey) (int64, error) {
 	capTicks, err := fixed.MulDivFloor(bar.Volume.Ticks(), effectiveParticipationBps(rs.cfg.MaxParticipationBps), fixed.BpsDenom)
 	if err != nil {
@@ -79,26 +83,40 @@ func (rs *runState) autoCoverSymbol(dt timeline.DecisionTime, acctDate timeline.
 	return nil
 }
 
+func (rs *runState) resolveAutoCoverQty(bar pit.MarketBar, capKey barCapKey, expQty fixed.Qty) (fixed.Qty, bool, error) {
+	if rs.isETFLPLiquidityExempt(bar) {
+		return expQty, true, nil
+	}
+	availCap, err := rs.calcBarAvailCap(bar, capKey)
+	if err != nil {
+		return fixed.Qty{}, false, err
+	}
+	if availCap <= 0 {
+		return fixed.Qty{}, false, nil
+	}
+	if expQty.Ticks() <= availCap {
+		return expQty, true, nil
+	}
+	capped, err := fixed.NewQty(availCap)
+	if err != nil {
+		return fixed.Qty{}, false, err
+	}
+	return capped, true, nil
+}
+
 func (rs *runState) autoCoverAtBar(dt timeline.DecisionTime, bar pit.MarketBar, capKey barCapKey, expQty fixed.Qty) error {
 	autoReq := execution.OrderRequest{
 		ClientOrderID: fmt.Sprintf("auto-cover:%s:%s", capKey.sym, bar.Date.ISO()),
 		Symbol:        capKey.sym,
 		Side:          ledger.SideBuy,
 	}
-	coverQty := expQty
-	availCap, err := rs.calcBarAvailCap(bar, capKey)
+	coverQty, ok, err := rs.resolveAutoCoverQty(bar, capKey, expQty)
 	if err != nil {
 		return err
 	}
-	if availCap <= 0 {
+	if !ok {
 		rs.rejectOrder(dt, bar.Date, autoReq, "participation_cap_exceeded")
 		return nil
-	}
-	if coverQty.Ticks() > availCap {
-		coverQty, err = fixed.NewQty(availCap)
-		if err != nil {
-			return err
-		}
 	}
 	effSlip, err := rs.calcEffectiveSlippage(bar)
 	if err != nil {

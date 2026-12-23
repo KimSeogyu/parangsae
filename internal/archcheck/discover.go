@@ -44,7 +44,7 @@ func discoverPackages(repoRoot, modulePath string, policy *Policy, fset *token.F
 }
 
 func shouldSkipDir(name string) bool {
-	return (len(name) > 1 && strings.HasPrefix(name, ".")) || name == "data" || name == "target" || name == "vendor" || name == "testdata"
+	return (len(name) > 1 && strings.HasPrefix(name, ".")) || name == "target" || name == "vendor" || name == "testdata"
 }
 
 func (d *pkgDiscoverer) walk(path string, entry fs.DirEntry, err error) error {
@@ -52,7 +52,7 @@ func (d *pkgDiscoverer) walk(path string, entry fs.DirEntry, err error) error {
 		return err
 	}
 	if entry.IsDir() {
-		if path != d.repoRoot && shouldSkipDir(entry.Name()) {
+		if path != d.repoRoot && (shouldSkipDir(entry.Name()) || filepath.Dir(path) == filepath.Join(d.repoRoot, "data")) {
 			return filepath.SkipDir
 		}
 		return nil

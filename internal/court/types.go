@@ -15,11 +15,20 @@ import (
 
 type Status string
 
+type Track string
+
+const (
+	TrackAlpha     Track = ""
+	TrackBetaAudit Track = "beta_audit"
+)
+
 const (
 	StatusProvenValid   Status = "PROVEN_VALID"
 	StatusDevPass       Status = "DEV_PASS"
 	StatusUncountedPass Status = "UNCOUNTED_PASS"
 	StatusRefuted       Status = "REFUTED"
+	StatusAuditPass     Status = "AUDIT_PASS"
+	StatusAuditFail     Status = "AUDIT_FAIL"
 )
 
 const MinDeflatedSharpeProb = 0.95
@@ -27,15 +36,17 @@ const MinDeflatedSharpeProb = 0.95
 const streamDigestNotePrefix = "stream_sha256="
 
 var (
-	ErrMissingHoldoutStart = errors.New("court: HoldoutStart date required")
-	ErrNonFiniteMetric     = errors.New("court: non-finite float in verdict appendix")
-	ErrMissingTrialLog     = errors.New("court: TrialLog required to unlock holdout")
-	ErrMissingHypothesis   = errors.New("court: HypothesisID required when TrialLog is set")
-	ErrMissingStream       = errors.New("court: Stream required")
-	ErrMissingStrategy     = errors.New("court: StrategyFactory required")
-	ErrReceiptTrialLog     = errors.New("court: receipt does not match its anchored trial log record")
-	ErrMissingDevRun       = errors.New("court: verdict carries no completed dev run")
-	ErrInvalidFamilyTrials = errors.New("court: family trial count must be at least 1")
+	ErrMissingHoldoutStart       = errors.New("court: HoldoutStart date required")
+	ErrNonFiniteMetric           = errors.New("court: non-finite float in verdict appendix")
+	ErrMissingTrialLog           = errors.New("court: TrialLog required to unlock holdout")
+	ErrMissingHypothesis         = errors.New("court: HypothesisID required when TrialLog is set")
+	ErrMissingStream             = errors.New("court: Stream required")
+	ErrMissingStrategy           = errors.New("court: StrategyFactory required")
+	ErrReceiptTrialLog           = errors.New("court: receipt does not match its anchored trial log record")
+	ErrMissingDevRun             = errors.New("court: verdict carries no completed dev run")
+	ErrInvalidFamilyTrials       = errors.New("court: family trial count must be at least 1")
+	ErrInvalidTrack              = errors.New("court: invalid evaluation track")
+	ErrBetaAuditHoldoutForbidden = errors.New("court: TrackBetaAudit cannot unlock holdout")
 )
 
 type Proposition struct {
@@ -70,8 +81,24 @@ type Provenance struct {
 	TrialLog               *TrialLogAnchor     `json:"trial_log,omitempty"`
 }
 
+type BetaAuditMetrics struct {
+	RawAnnualSharpe    float64 `json:"raw_annual_sharpe"`
+	ExcessAnnualSharpe float64 `json:"excess_annual_sharpe"`
+	CAGR               float64 `json:"cagr"`
+	AnnualVol          float64 `json:"annual_vol"`
+	MaxDrawdown        float64 `json:"max_drawdown"`
+	BenchmarkSymbol    string  `json:"benchmark_symbol,omitempty"`
+	BenchmarkCAGR      float64 `json:"benchmark_cagr,omitempty"`
+	BenchmarkSharpe    float64 `json:"benchmark_sharpe,omitempty"`
+	TrackingError      float64 `json:"tracking_error,omitempty"`
+	InformationRatio   float64 `json:"information_ratio,omitempty"`
+	Beta               float64 `json:"beta,omitempty"`
+	RejectedCount      int     `json:"rejected_count"`
+}
+
 type Verdict struct {
 	Status            Status             `json:"status"`
+	Track             Track              `json:"track,omitempty"`
 	StrategyName      string             `json:"strategy_name"`
 	HypothesisID      string             `json:"hypothesis_id"`
 	PreregSHA256      string             `json:"prereg_sha256"`
@@ -82,6 +109,7 @@ type Verdict struct {
 	RiskFreeEndTicks  int64              `json:"risk_free_end_ticks"`
 	FinalEquityTicks  int64              `json:"final_equity_ticks"`
 	Appendix          eval.AppendixStats `json:"appendix"`
+	AuditMetrics      *BetaAuditMetrics  `json:"audit_metrics,omitempty"`
 	Holdout           *HoldoutMetrics    `json:"holdout,omitempty"`
 	devRun            *engine.RunResult
 }
@@ -100,6 +128,8 @@ type TrialRequest struct {
 	Config            engine.RunConfig
 	UnlockHoldout     bool
 	HoldoutStream     *timeline.Stream
+	Track             Track
+	BenchmarkSymbol   string
 }
 
 type holdoutPrecheck struct {
@@ -135,8 +165,24 @@ func appendixFinite(a eval.AppendixStats) bool {
 		isFiniteFloat(a.PnLHHI)
 }
 
+func auditMetricsFinite(m *BetaAuditMetrics) bool {
+	if m == nil {
+		return true
+	}
+	return isFiniteFloat(m.RawAnnualSharpe) &&
+		isFiniteFloat(m.ExcessAnnualSharpe) &&
+		isFiniteFloat(m.CAGR) &&
+		isFiniteFloat(m.AnnualVol) &&
+		isFiniteFloat(m.MaxDrawdown) &&
+		isFiniteFloat(m.BenchmarkCAGR) &&
+		isFiniteFloat(m.BenchmarkSharpe) &&
+		isFiniteFloat(m.TrackingError) &&
+		isFiniteFloat(m.InformationRatio) &&
+		isFiniteFloat(m.Beta)
+}
+
 func MarshalVerdictJSON(v Verdict) ([]byte, error) {
-	if !appendixFinite(v.Appendix) {
+	if !appendixFinite(v.Appendix) || !auditMetricsFinite(v.AuditMetrics) {
 		return nil, ErrNonFiniteMetric
 	}
 	if v.Holdout != nil && !appendixFinite(v.Holdout.Appendix) {

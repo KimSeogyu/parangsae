@@ -10,6 +10,63 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
+func buildDevRefutedP4(preOK bool, preProp Proposition, hasHoldoutStream bool) Proposition {
+	if !preOK {
+		return preProp
+	}
+	if !hasHoldoutStream {
+		return Proposition{
+			Index:          4,
+			Name:           "Unseen Proof (Prereg + Sealed Holdout)",
+			Summary:        "missing holdout stream",
+			Counterexample: "holdout_stream is nil",
+		}
+	}
+	return Proposition{
+		Index:          4,
+		Name:           "Unseen Proof (Prereg + Sealed Holdout)",
+		Summary:        "holdout remained sealed because development propositions failed",
+		Counterexample: "dev refutation blocked holdout unlock",
+	}
+}
+
+func judgeSealedDevP4(req TrialRequest, effectiveM int, devAppendix eval.AppendixStats, pre holdoutPrecheck) p4Result {
+	p4, preOK := checkDevP4Preconditions(req, effectiveM, devAppendix, pre)
+	if preOK {
+		p4.Summary = fmt.Sprintf("dev gates passed at M=%d (DSR=%.4f); holdout sealed and not evaluated", effectiveM, devAppendix.DSR)
+	}
+	return p4Result{prop: p4, appendix: devAppendix, effectiveM: effectiveM, sealedDevPass: preOK}
+}
+
+func evaluateP4(req TrialRequest, ctx judgeContext, baseRes *engine.RunResult, devProps [3]Proposition) (p4Result, error) {
+	effectiveM := req.CumulativeTrialsM
+	devAppendix := buildAppendix(*baseRes, ctx.devCfg.IdleCashRateBps, effectiveM)
+	if !req.UnlockHoldout || ctx.trialLog.path == "" {
+		return judgeSealedDevP4(req, effectiveM, devAppendix, ctx.pre), nil
+	}
+	preProp, preOK := checkDevP4Preconditions(req, effectiveM, devAppendix, ctx.pre)
+	devAllOK := devProps[0].Passed && devProps[1].Passed && devProps[2].Passed && preOK && req.HoldoutStream != nil
+	if !devAllOK {
+		m, anchor, recErr := recordDevRefuted(req, ctx)
+		if recErr != nil {
+			return p4Result{}, recErr
+		}
+		devAppendix = buildAppendix(*baseRes, ctx.devCfg.IdleCashRateBps, m)
+		p4 := buildDevRefutedP4(preOK, preProp, req.HoldoutStream != nil)
+		return p4Result{prop: p4, appendix: devAppendix, effectiveM: m, anchor: anchor}, nil
+	}
+	m, anchor, recErr := recordHoldoutUnlocked(ctx)
+	if recErr != nil {
+		return p4Result{}, recErr
+	}
+	devAppendix = buildAppendix(*baseRes, ctx.devCfg.IdleCashRateBps, m)
+	p4, hm := judgeUnseenProof(req, m, devAppendix, ctx.pre)
+	return p4Result{
+		prop: p4, holdMetrics: hm, appendix: devAppendix, effectiveM: m,
+		anchor: anchor, holdoutStreamSHA256: ctx.streamDigest, holdoutUnlocked: true,
+	}, nil
+}
+
 func checkDevP4Preconditions(req TrialRequest, effectiveM int, devAppendix eval.AppendixStats, pre holdoutPrecheck) (Proposition, bool) {
 	prop := Proposition{
 		Index: 4,

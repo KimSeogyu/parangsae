@@ -19,6 +19,7 @@ type strictReceiptConfig struct {
 	SellTaxOverrideBps  int64  `json:"sell_tax_override_bps"`
 	InitialCashTicks    int64  `json:"initial_cash_ticks"`
 	IdleCashRateBps     int64  `json:"idle_cash_rate_bps"`
+	LiquidityPolicy     string `json:"liquidity_policy,omitempty"`
 	MaxParticipationBps int64  `json:"max_participation_bps"`
 	FillDelayBars       int    `json:"fill_delay_bars"`
 	AllowShort          bool   `json:"allow_short"`
@@ -87,6 +88,11 @@ func checkProvenanceConfig(c *strictReceiptConfig) error {
 	}
 	if c.IdleCashRateBps < 0 {
 		return fmt.Errorf("%w: provenance.config.idle_cash_rate_bps=%d < 0", ErrInvalidReceipt, c.IdleCashRateBps)
+	}
+	switch c.LiquidityPolicy {
+	case "", "volume_cap", "etf_lp":
+	default:
+		return fmt.Errorf("%w: provenance.config.liquidity_policy=%q invalid", ErrInvalidReceipt, c.LiquidityPolicy)
 	}
 	if c.MaxParticipationBps < 0 || c.MaxParticipationBps > fixed.BpsDenom {
 		return fmt.Errorf("%w: provenance.config.max_participation_bps=%d outside [0,%d]", ErrInvalidReceipt, c.MaxParticipationBps, fixed.BpsDenom)

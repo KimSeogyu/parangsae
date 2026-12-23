@@ -11,6 +11,7 @@ type TrialConfig struct {
 	SellTaxOverrideBps  int64  `json:"sell_tax_override_bps"`
 	InitialCashTicks    int64  `json:"initial_cash_ticks"`
 	IdleCashRateBps     int64  `json:"idle_cash_rate_bps"`
+	LiquidityPolicy     string `json:"liquidity_policy,omitempty"`
 	MaxParticipationBps int64  `json:"max_participation_bps"`
 	FillDelayBars       int    `json:"fill_delay_bars"`
 	AllowShort          bool   `json:"allow_short"`

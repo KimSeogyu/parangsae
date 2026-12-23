@@ -173,6 +173,7 @@ AllowedDependencies == {
   <<"report", "court">>,
   <<"report", "internal/fixed">>,
   <<"report", "internal/timeline">>,
+  <<"report", "internal/pit">>,
   <<"report", "internal/eval">>,
   <<"report", "internal/engine">>,
   <<"report", "internal/court">>,

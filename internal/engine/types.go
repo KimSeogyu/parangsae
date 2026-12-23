@@ -32,6 +32,7 @@ type RunConfig struct {
 	InitialCash         fixed.Cash
 	Costs               instrument.CostSchedule
 	IdleCashRateBps     fixed.Bps
+	LiquidityPolicy     instrument.LiquidityPolicy
 	FillDelayBars       int
 	MaxParticipationBps fixed.Bps
 	AllowShort          bool

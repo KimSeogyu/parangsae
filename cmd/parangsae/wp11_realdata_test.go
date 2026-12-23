@@ -93,6 +93,7 @@ func wp11RunCourtReceipt(t *testing.T, dir string, w wp11RealDataWorkload, hypot
 	code := run([]string{"court",
 		"--strategy", w.strategy,
 		"--market", w.market,
+		"--liquidity-policy", "volume_cap",
 		"--stream", realDataFile(t, dir, w.stream),
 		"--prereg", realDataFile(t, dir, w.prereg),
 		"--hypothesis", hypothesis,

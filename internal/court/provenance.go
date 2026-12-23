@@ -37,6 +37,7 @@ func trialConfigOf(cfg engine.RunConfig, freshStrategy engine.Strategy) forward.
 		NXTSlippageExtraBps: cfg.Costs.NXTSlippageExtraBps.Int64(),
 		InitialCashTicks:    cfg.InitialCash.Ticks(),
 		IdleCashRateBps:     cfg.IdleCashRateBps.Int64(),
+		LiquidityPolicy:     instrument.FormatLiquidityPolicy(cfg.LiquidityPolicy),
 		MaxParticipationBps: cfg.MaxParticipationBps.Int64(),
 		FillDelayBars:       cfg.FillDelayBars,
 		AllowShort:          cfg.AllowShort,

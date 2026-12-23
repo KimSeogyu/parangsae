@@ -2,12 +2,16 @@ package main
 
 import (
 	"log/slog"
+	"strings"
 
 	"github.com/KimSeogyu/parangsae/internal/court"
 )
 
 func resolveCourtTrialLog(cf courtFlags, logger *slog.Logger) (court.TrialLog, bool) {
 	if !cf.scratchLogSet {
+		if strings.TrimSpace(cf.preregPath) == "" {
+			return court.TrialLog{}, true
+		}
 		canonical, err := court.CanonicalTrialLog(cf.preregPath)
 		if err != nil {
 			logger.Error("no canonical trial log for --prereg; nothing was read or recorded", "err", err)

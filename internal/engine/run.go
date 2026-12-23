@@ -52,6 +52,9 @@ func validateRunConfig(cfg RunConfig) error {
 	if err := cfg.Costs.Validate(); err != nil {
 		return err
 	}
+	if err := cfg.LiquidityPolicy.Validate(); err != nil {
+		return err
+	}
 	if cfg.FillDelayBars < 1 {
 		return ErrInvalidDelay
 	}
