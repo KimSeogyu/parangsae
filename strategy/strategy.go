@@ -137,7 +137,7 @@ type Strategy interface {
 	OnBar(ctx *Context) ([]Order, error)
 }
 
-// NewBarFact converts a Bar into a bitemporal timeline.Fact aligned to market close.
+// NewBarFact converts a daily Bar into a bitemporal timeline.Fact available at instrument.DailyBarCloseMicros.
 func NewBarFact(seq uint64, bar Bar) (timeline.Fact, error) {
 	sym := strings.TrimSpace(bar.Symbol)
 	if sym == "" || bar.Date.IsZero() {
@@ -151,10 +151,7 @@ func NewBarFact(seq uint64, bar Bar) (timeline.Fact, error) {
 	if err != nil {
 		return timeline.Fact{}, err
 	}
-	closeUs := bar.Date.KSTMarketCloseMicros()
-	if bar.Market == instrument.MarketUS {
-		closeUs = bar.Date.USMarketCloseMicros()
-	}
+	closeUs := instrument.DailyBarCloseMicros(bar.Date, bar.Market)
 	return timeline.Fact{
 		TS: timeline.Timestamps{
 			Event:     timeline.NewEventTs(closeUs),
