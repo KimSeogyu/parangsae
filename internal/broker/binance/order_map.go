@@ -86,20 +86,17 @@ func mapBinanceTIF(tif execution.TimeInForce) (string, error) {
 }
 
 func mapBinanceOrderType(venue Venue, ot execution.OrderType) (binanceOrderTypeSpec, error) {
+	if venue == VenuePerp && (ot == execution.OrderStop || ot == execution.OrderStopLimit) {
+		return binanceOrderTypeSpec{}, fmt.Errorf("%w: futures stop orders need the unsupported algo order endpoint", execution.ErrInvalidOrder)
+	}
 	switch ot {
 	case execution.OrderMarket:
 		return binanceOrderTypeSpec{typeStr: "MARKET"}, nil
 	case execution.OrderLimit:
 		return binanceOrderTypeSpec{typeStr: "LIMIT", needLimit: true}, nil
 	case execution.OrderStop:
-		if venue == VenuePerp {
-			return binanceOrderTypeSpec{typeStr: "STOP_MARKET", needStop: true}, nil
-		}
 		return binanceOrderTypeSpec{typeStr: "STOP_LOSS", needStop: true}, nil
 	case execution.OrderStopLimit:
-		if venue == VenuePerp {
-			return binanceOrderTypeSpec{typeStr: "STOP", needLimit: true, needStop: true}, nil
-		}
 		return binanceOrderTypeSpec{typeStr: "STOP_LOSS_LIMIT", needLimit: true, needStop: true}, nil
 	default:
 		return binanceOrderTypeSpec{}, fmt.Errorf("%w: unsupported order type %d", execution.ErrInvalidOrder, ot)
@@ -135,8 +132,6 @@ func buildOrderParams(venue Venue, req execution.OrderRequest) (url.Values, erro
 func applyOrderOptionalParams(v url.Values, venue Venue, req execution.OrderRequest, spec binanceOrderTypeSpec) {
 	if spec.needLimit {
 		v.Set("price", fixed.FormatDecimal(req.LimitPrice.Ticks()))
-		v.Set("timeInForce", spec.tifStr)
-	} else if venue == VenuePerp && req.Type == execution.OrderStop && (req.TIF == execution.TIFIOC || req.TIF == execution.TIFFOK || req.TIF == execution.TIFGTC) {
 		v.Set("timeInForce", spec.tifStr)
 	}
 	if spec.needStop {

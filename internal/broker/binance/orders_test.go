@@ -277,13 +277,11 @@ func TestOrderValidationAndOrderTypes(t *testing.T) {
 	if err != nil || stopParams.Get("type") != "STOP_LOSS_LIMIT" || stopParams.Get("timeInForce") != "GTC" {
 		t.Fatalf("unexpected spot stop-limit params: %v err=%v", stopParams, err)
 	}
-	perpStopParams, err := buildOrderParams(VenuePerp, execution.OrderRequest{
+	if err := perp.ValidateOrder(execution.OrderRequest{
 		ClientOrderID: "perp-stop-1", Symbol: "BTCUSDT", Side: ledger.SideSell, Type: execution.OrderStop, TIF: execution.TIFGTC, Qty: qty, StopPrice: stopPx,
-	})
-	if err != nil || perpStopParams.Get("type") != "STOP_MARKET" {
-		t.Fatalf("unexpected perp stop params: %v err=%v", perpStopParams, err)
+	}); !errors.Is(err, execution.ErrInvalidOrder) {
+		t.Fatalf("perp must reject stop orders, got %v", err)
 	}
-	_ = perp
 }
 
 func TestTimeout1007AndNotFoundAuthorityBound2013Recovery(t *testing.T) {
