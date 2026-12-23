@@ -74,7 +74,7 @@ func checkUnitSyntaxAndBoundaries(fset *token.FileSet, units []*pkgUnit, moduleP
 				File: u.dir,
 				Line: 1,
 				Rule: "unknown_module",
-				Msg:  fmt.Sprintf("package %s is not registered in ArchitecturePolicy.tla Modules", u.importPath),
+				Msg:  fmt.Sprintf("package %s is not registered in spec/arch/policy.json modules", u.importPath),
 			})
 			continue
 		}

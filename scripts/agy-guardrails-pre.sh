@@ -148,7 +148,7 @@ if name in ("edit_file", "write_file"):
             "scripts/agy-guardrails-pre.sh",
             "scripts/agy-guardrails-post.sh",
             ".github/workflows/ci.yml",
-            "spec/arch/ArchitecturePolicy.tla",
+            "spec/arch/policy.json",
         }
         if rel in protected:
             emit("ask", f"Modifying guardrail configuration ({rel}) requires explicit user confirmation.")

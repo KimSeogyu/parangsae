@@ -68,7 +68,7 @@ Notes on reconciliation:
 | Portfolio / Beta Audit | Built-in `TrackBetaAudit` (`AUDIT_PASS` / `AUDIT_FAIL`) | Manual metrics | Manual analyzers |
 | L1/L2 Order Book Matching | `TradeTick`, `QuoteL1`, `OrderBookL2` + IOC/FOK book walker | Full L1/L2/L3 matching | Bar/OHLC focus |
 | Multi-Currency & Perps | `KRW`/`USD`/`USDT`, FX, margin, funding, liquidation | Multi-currency + margin | Limited |
-| Formal Verification | TLA+ (`ArchitecturePolicy`, `OrderLifecycle`, `ManifestWrite`, `MultiCurrencyPerp`) | None | None |
+| Static Policy & State-Machine Guardrails | `spec/arch/policy.json` (`internal/archcheck` AST/type) + 117-cell WAL transition matrix + fuzzing | None | None |
 | Offline HTML Tearsheet | Zero-CDN single-file `--report-html` + `compare` | External libraries | Matplotlib |
 
 ## 4. Reproducing These Benchmarks

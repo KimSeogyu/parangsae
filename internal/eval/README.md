@@ -2,7 +2,7 @@
 
 ## Overview
 
-Package `eval` (`parangsae/internal/eval`) provides pure, deterministic floating-point statistical estimators for non-money-path research reporting and court appendix diagnostics (`FloatAllowed` in `ArchitecturePolicy.tla`), including two-pass compensated sample moments, per-step and EOD ACT/365 excess-return extraction, time-aware annualized Sharpe ratio, maximum drawdown, Herfindahl-Hirschman concentration (`HHI`), normal CDF/quantile approximations, Probabilistic Sharpe Ratio (`PSR`), Deflated Sharpe Ratio (`DSR`), and Benjamini-Hochberg false discovery rate (`BHFDR`) adjustment.
+Package `eval` (`parangsae/internal/eval`) provides pure, deterministic floating-point statistical estimators for non-money-path research reporting and court appendix diagnostics (`FloatAllowed` in `policy.json`), including two-pass compensated sample moments, per-step and EOD ACT/365 excess-return extraction, time-aware annualized Sharpe ratio, maximum drawdown, Herfindahl-Hirschman concentration (`HHI`), normal CDF/quantile approximations, Probabilistic Sharpe Ratio (`PSR`), Deflated Sharpe Ratio (`DSR`), and Benjamini-Hochberg false discovery rate (`BHFDR`) adjustment.
 
 ## Interface
 

@@ -11,7 +11,7 @@ func TestExtDepsTempGOMODCACHEResolutionAndNoFloat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("find repo root: %v", err)
 	}
-	policyBytes, err := os.ReadFile(filepath.Join(root, "spec", "arch", "ArchitecturePolicy.tla"))
+	policyBytes, err := os.ReadFile(filepath.Join(root, "spec", "arch", "policy.json"))
 	if err != nil {
 		t.Fatalf("read policy: %v", err)
 	}
@@ -28,10 +28,10 @@ func TestExtDepsTempGOMODCACHEResolutionAndNoFloat(t *testing.T) {
 	t.Run("safe_external_dep_in_no_float_module_passes", func(t *testing.T) {
 		tmp := t.TempDir()
 		writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n\nrequire example.com/safeext v1.0.0\n")
-		writeTemp(t, tmp, "spec/arch/ArchitecturePolicy.tla", string(policyBytes))
+		writeTemp(t, tmp, "spec/arch/policy.json", string(policyBytes))
 		writeTemp(t, tmp, "internal/broker/ok.go", "package broker\nimport \"example.com/safeext\"\nfunc Build() safeext.Tick { return safeext.NewTick(\"AAPL\", 100) }\n")
 
-		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
+		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
 		if err != nil {
 			t.Fatalf("CheckRepo error: %v", err)
 		}
@@ -43,10 +43,10 @@ func TestExtDepsTempGOMODCACHEResolutionAndNoFloat(t *testing.T) {
 	t.Run("float_external_dep_in_no_float_module_rejected", func(t *testing.T) {
 		tmp := t.TempDir()
 		writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n\nrequire example.com/floatext v1.2.3\n")
-		writeTemp(t, tmp, "spec/arch/ArchitecturePolicy.tla", string(policyBytes))
+		writeTemp(t, tmp, "spec/arch/policy.json", string(policyBytes))
 		writeTemp(t, tmp, "internal/broker/bad.go", "package broker\nimport \"example.com/floatext/sub\"\nfunc Bad() sub.Quote { return sub.Quote{} }\n")
 
-		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
+		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
 		if err != nil {
 			t.Fatalf("CheckRepo error: %v", err)
 		}
@@ -56,10 +56,10 @@ func TestExtDepsTempGOMODCACHEResolutionAndNoFloat(t *testing.T) {
 	t.Run("float_external_dep_in_float_allowed_module_passes", func(t *testing.T) {
 		tmp := t.TempDir()
 		writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n\nrequire example.com/floatext v1.2.3\n")
-		writeTemp(t, tmp, "spec/arch/ArchitecturePolicy.tla", string(policyBytes))
+		writeTemp(t, tmp, "spec/arch/policy.json", string(policyBytes))
 		writeTemp(t, tmp, "strategy/ok.go", "package strategy\nimport \"example.com/floatext/sub\"\nfunc Ok() float64 { _ = sub.Quote{}; return sub.Mid() }\n")
 
-		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
+		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
 		if err != nil {
 			t.Fatalf("CheckRepo error: %v", err)
 		}
@@ -74,7 +74,7 @@ func TestExtDepsPolicyViolations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("find repo root: %v", err)
 	}
-	policyBytes, err := os.ReadFile(filepath.Join(root, "spec", "arch", "ArchitecturePolicy.tla"))
+	policyBytes, err := os.ReadFile(filepath.Join(root, "spec", "arch", "policy.json"))
 	if err != nil {
 		t.Fatalf("read policy: %v", err)
 	}
@@ -87,10 +87,10 @@ func TestExtDepsPolicyViolations(t *testing.T) {
 	t.Run("local_replace_forbidden", func(t *testing.T) {
 		tmp := t.TempDir()
 		writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n\nreplace example.com/safeext => ../local-escape\n")
-		writeTemp(t, tmp, "spec/arch/ArchitecturePolicy.tla", string(policyBytes))
+		writeTemp(t, tmp, "spec/arch/policy.json", string(policyBytes))
 		writeTemp(t, tmp, "internal/fixed/ok.go", "package fixed\nvar X = 1\n")
 
-		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
+		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
 		if err != nil {
 			t.Fatalf("CheckRepo error: %v", err)
 		}
@@ -100,10 +100,10 @@ func TestExtDepsPolicyViolations(t *testing.T) {
 	t.Run("disallowed_external_module_in_gomod_forbidden", func(t *testing.T) {
 		tmp := t.TempDir()
 		writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n\nrequire github.com/mattn/go-sqlite3 v1.14.0\n")
-		writeTemp(t, tmp, "spec/arch/ArchitecturePolicy.tla", string(policyBytes))
+		writeTemp(t, tmp, "spec/arch/policy.json", string(policyBytes))
 		writeTemp(t, tmp, "internal/fixed/ok.go", "package fixed\nvar X = 1\n")
 
-		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
+		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
 		if err != nil {
 			t.Fatalf("CheckRepo error: %v", err)
 		}
@@ -113,10 +113,10 @@ func TestExtDepsPolicyViolations(t *testing.T) {
 	t.Run("external_module_using_os_exec_forbidden", func(t *testing.T) {
 		tmp := t.TempDir()
 		writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n\nrequire example.com/procext v1.0.0\n")
-		writeTemp(t, tmp, "spec/arch/ArchitecturePolicy.tla", string(policyBytes))
+		writeTemp(t, tmp, "spec/arch/policy.json", string(policyBytes))
 		writeTemp(t, tmp, "internal/broker/bad.go", "package broker\nimport \"example.com/procext\"\nfunc Bad() error { return procext.Run() }\n")
 
-		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
+		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
 		if err != nil {
 			t.Fatalf("CheckRepo error: %v", err)
 		}

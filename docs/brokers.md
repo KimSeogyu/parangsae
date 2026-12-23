@@ -17,12 +17,12 @@ To run in `ModeLive`, all of the following are mechanically enforced before any 
 1. **Explicit Live Acknowledgement**: `--confirm-live` must be set.
 2. **Hard Per-Order & Daily-Loss Caps**: Positive `--max-order-krw` (or currency-specific `MaxOrderNotionalByCurrency` for `USD`/`USDT` venues) and positive `--max-daily-loss-krw`. Reduce-only exits remain permitted when daily-loss halt latches, while all new exposure is blocked.
 3. **Proven Epistemic Receipt**: A `PROVEN_VALID` receipt (`--proven-receipt`) matching the strategy name, stream/data digests, court code version, run config, and an anchored row in the canonical `<repo>/research/prereg/trials.jsonl` (`--trial-log`). `DEV_PASS`, `UNCOUNTED_PASS` (`--scratch-trial-log`), and `AUDIT_PASS` (`TrackBetaAudit`) receipts are rejected unless `--allow-unverified` is explicitly passed.
-4. **117-Cell WAL Idempotency (`OrderLifecycle.tla`)**: Every order intent receives a deterministic `ClientOrderID`, is fsynced to the WAL (`orders.wal.jsonl`) before HTTP dispatch, and records `ApprovalEpoch`. Unacknowledged `Unknown` orders after network timeouts are reconciled via `QueryOrder` / `QueryUnattributedOrder` before retry, respecting `NotFoundAuthorityBound` (`OrderLifecycle.tla`).
+4. **117-Cell WAL Idempotency**: Every order intent receives a deterministic `ClientOrderID`, is fsynced to the WAL (`orders.wal.jsonl`) before HTTP dispatch, and records `ApprovalEpoch`. Unacknowledged `Unknown` orders after network timeouts are reconciled via `QueryOrder` / `QueryUnattributedOrder` before retry, respecting `NotFoundAuthorityBound` across the 9-state x 13-event transition table (`internal/execution/testdata/transitions.json`).
 5. **Startup Broker Reconciliation**: On startup, `GuardedExecutor.Reconcile` compares local persisted ledger state (`--ledger-state`, including `applied_fills` and `booked_loss_ticks` watermarks) against `FetchAccountState` (cash, multi-currency `CurrencyCash`, spot `Positions`, and `SignedPositions`) within `--cash-tolerance-krw`. Drift aborts startup before any order is sent. First-time initialization uses `--bootstrap-from-broker` only when `--ledger-state` does not yet exist and zero open broker orders exist. Halted WAL states persist across restarts until explicitly cleared by `--reset-halt` (`OperatorReset`).
 
 ## 3. Credential & Secret Isolation (`internal/secrets`)
 
-`internal/secrets` is the sole module in the repository permitted the `"env"` effect (`spec/arch/ArchitecturePolicy.tla`). Secret values are never logged, error-leaked, or committed to Git.
+`internal/secrets` is the sole module in the repository permitted the `"env"` effect (`spec/arch/policy.json`). Secret values are never logged, error-leaked, or committed to Git.
 
 Store credentials in environment variables or `~/.config/parangsae/secrets.env` (must be a regular file with **`chmod 0600`**, overridable via `PARANGSAE_SECRETS_FILE`):
 

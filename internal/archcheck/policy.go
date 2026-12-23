@@ -1,9 +1,10 @@
 package archcheck
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
-	"regexp"
 	"sort"
 	"strings"
 )
@@ -16,11 +17,15 @@ type Policy struct {
 	AllowedCaps  map[string]map[string]bool
 }
 
-var (
-	reBlock  = regexp.MustCompile(`(?s)(\w+)\s*==\s*\{(.*?)\}`)
-	reString = regexp.MustCompile(`"([^"]+)"`)
-	reTuple  = regexp.MustCompile(`<<\s*"([^"]+)"\s*,\s*"([^"]+)"\s*>>`)
+type rawPolicyJSON struct {
+	Modules                  []string   `json:"modules"`
+	FloatAllowed             []string   `json:"float_allowed"`
+	AllowedDependencies      [][]string `json:"allowed_dependencies"`
+	AllowedEffects           [][]string `json:"allowed_effects"`
+	AllowedCapabilityCallers [][]string `json:"allowed_capability_callers"`
+}
 
+var (
 	knownEffects = map[string]bool{
 		"env":      true,
 		"fs_write": true,
@@ -42,42 +47,63 @@ func ParsePolicyFile(path string) (*Policy, error) {
 }
 
 func ParsePolicy(src string) (*Policy, error) {
-	cleaned, err := stripTLAComments(src)
+	dec := json.NewDecoder(strings.NewReader(src))
+	dec.DisallowUnknownFields()
+	var raw rawPolicyJSON
+	if err := dec.Decode(&raw); err != nil {
+		return nil, fmt.Errorf("parse policy json: %w", err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return nil, fmt.Errorf("unexpected trailing data in policy json")
+	}
+	p, err := buildPolicy(raw)
 	if err != nil {
 		return nil, err
-	}
-	p := &Policy{
-		Modules:      make(map[string]bool),
-		FloatAllowed: make(map[string]bool),
-		AllowedDeps:  make(map[string]map[string]bool),
-		AllowedEff:   make(map[string]map[string]bool),
-		AllowedCaps:  make(map[string]map[string]bool),
-	}
-	matches := reBlock.FindAllStringSubmatch(cleaned, -1)
-	for _, m := range matches {
-		name := m[1]
-		body := m[2]
-		switch name {
-		case "Modules":
-			for _, sm := range reString.FindAllStringSubmatch(body, -1) {
-				p.Modules[sm[1]] = true
-			}
-		case "FloatAllowed":
-			for _, sm := range reString.FindAllStringSubmatch(body, -1) {
-				p.FloatAllowed[sm[1]] = true
-			}
-		case "AllowedDependencies":
-			parsePairs(body, p.AllowedDeps)
-		case "AllowedEffects":
-			parsePairs(body, p.AllowedEff)
-		case "AllowedCapabilityCallers":
-			parsePairs(body, p.AllowedCaps)
-		}
 	}
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
 	return p, nil
+}
+
+func buildPolicy(raw rawPolicyJSON) (*Policy, error) {
+	p := &Policy{
+		Modules:      make(map[string]bool, len(raw.Modules)),
+		FloatAllowed: make(map[string]bool, len(raw.FloatAllowed)),
+		AllowedDeps:  make(map[string]map[string]bool),
+		AllowedEff:   make(map[string]map[string]bool),
+		AllowedCaps:  make(map[string]map[string]bool),
+	}
+	for _, m := range raw.Modules {
+		p.Modules[m] = true
+	}
+	for _, m := range raw.FloatAllowed {
+		p.FloatAllowed[m] = true
+	}
+	if err := addPairs("allowed_dependencies", raw.AllowedDependencies, p.AllowedDeps); err != nil {
+		return nil, err
+	}
+	if err := addPairs("allowed_effects", raw.AllowedEffects, p.AllowedEff); err != nil {
+		return nil, err
+	}
+	if err := addPairs("allowed_capability_callers", raw.AllowedCapabilityCallers, p.AllowedCaps); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func addPairs(field string, pairs [][]string, dst map[string]map[string]bool) error {
+	for _, pair := range pairs {
+		if len(pair) != 2 || pair[0] == "" || pair[1] == "" {
+			return fmt.Errorf("%s entry %q must be a non-empty 2-element pair", field, pair)
+		}
+		if dst[pair[0]] == nil {
+			dst[pair[0]] = make(map[string]bool)
+		}
+		dst[pair[0]][pair[1]] = true
+	}
+	return nil
 }
 
 func (p *Policy) Validate() error {
@@ -237,15 +263,6 @@ func sortedNestedKeys(m map[string]map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-func parsePairs(body string, dst map[string]map[string]bool) {
-	for _, tm := range reTuple.FindAllStringSubmatch(body, -1) {
-		if dst[tm[1]] == nil {
-			dst[tm[1]] = make(map[string]bool)
-		}
-		dst[tm[1]][tm[2]] = true
-	}
 }
 
 func (p *Policy) ModuleForPackage(modulePath, pkgImport string) (string, bool) {

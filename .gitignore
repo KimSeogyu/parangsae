@@ -24,10 +24,6 @@
 *.swp
 *~
 
-# TLC state directory and jar
-specs/tla/states/
-specs/tla/tla2tools.jar
-
 # Local market data and forward paper caches
 /data/*
 !/data/*.go

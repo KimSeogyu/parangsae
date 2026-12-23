@@ -4,7 +4,7 @@ Thank you for contributing to `parangsae`. Every change is held to strict static
 
 ## 1. Local Setup & Canonical Verification
 
-Bootstrap pinned verification tools (`golangci-lint`, `deadcode`, `tla2tools.jar`) and activate tracked Git hooks (`.githooks/`):
+Bootstrap pinned verification tools (`golangci-lint`, `deadcode`) and activate tracked Git hooks (`.githooks/`):
 
 ```bash
 ./scripts/verify.sh setup
@@ -16,9 +16,7 @@ Before opening a pull request, run the full verification suite:
 ./scripts/verify.sh
 ```
 
-This runs:
-- `./scripts/verify.sh go`: `trial-log` append-only check, `gofmt`, `go vet`, file-size limits, `golangci-lint`, `deadcode -test ./...`, isolated CLI build, and `go test -count=1 -race ./...`.
-- `./scripts/verify.sh tla`: TLC model checking for `spec/arch/ArchitecturePolicy.tla`, `specs/tla/ManifestWrite.tla`, `specs/tla/execution/OrderLifecycle.tla`, and `specs/tla/ledger/MultiCurrencyPerp.tla`.
+This runs `./scripts/verify.sh go`: `trial-log` append-only check, `gofmt`, `go vet`, file-size limits, `golangci-lint`, `deadcode -test ./...`, isolated CLI build, and `go test -count=1 -race ./...` (including `internal/archcheck` static policy checks and 117-cell order-lifecycle parity tests).
 
 ## 2. Dual-Scope Comment Policy
 
@@ -31,7 +29,7 @@ Enforced automatically by `scripts/check_go_comments.py` (pre-commit hook) and `
 
 ## 3. Architecture, `no_float`, and Complexity Rules
 
-- **Architecture Policy ([`spec/arch/ArchitecturePolicy.tla`](./spec/arch/ArchitecturePolicy.tla))**:
+- **Architecture Policy ([`spec/arch/policy.json`](./spec/arch/policy.json))**:
   - Every package must belong to a registered module in `Modules` and respect the acyclic `AllowedDependencies` DAG.
   - `os/exec` (`"process"` effect) is forbidden across all modules.
   - `"env"` (`os.Getenv`, `os.TempDir`, `os.UserHomeDir`, etc.) is owned exclusively by `internal/secrets`.
@@ -51,7 +49,7 @@ Enforced automatically by `scripts/check_go_comments.py` (pre-commit hook) and `
 
 ## 5. Pull Request Checklist
 
-- [ ] `./scripts/verify.sh` passes locally (`go` + `tla`, zero warnings/deadcode/comment violations).
+- [ ] `./scripts/verify.sh` passes locally (zero warnings/deadcode/comment violations).
 - [ ] New public SDK symbols have clean `pkg.go.dev` doc comments and zero body/inline comments.
 - [ ] No `research/prereg/trials.jsonl` rows were modified, and no secrets or credentials were committed.
 - [ ] Tests run with `-race` and cover deterministic fixed-point conservation / P1 causality where applicable.

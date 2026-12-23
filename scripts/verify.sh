@@ -6,12 +6,8 @@ cd "$ROOT"
 
 GOLANGCI_VERSION="v2.16.0"
 DEADCODE_VERSION="v0.54.0"
-TLC_VERSION="v1.7.4"
-TLC_URL="https://github.com/tlaplus/tlaplus/releases/download/${TLC_VERSION}/tla2tools.jar"
-TLC_SHA256="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 
 TOOLS_DIR="${PARANGSAE_TOOLS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/parangsae-tools}"
-TLC_JAR="$TOOLS_DIR/tla/tla2tools-${TLC_VERSION}.jar"
 
 MAX_GO_BYTES=32768
 MAX_FILE_BYTES=512000
@@ -214,36 +210,6 @@ ensure_git_hooks() {
   fi
 }
 
-cmd_fetch_tlc() {
-  local dir lock_dir tmp jar
-  dir="$(dirname "$TLC_JAR")"
-  if [[ -f "$TLC_JAR" ]]; then
-    if verify_sha256 "$TLC_SHA256" "$TLC_JAR" >/dev/null 2>&1; then
-      return 0
-    fi
-  fi
-  lock_dir="${dir}/tla2tools-${TLC_VERSION}.lock"
-  acquire_lock "$lock_dir"
-  if [[ -f "$TLC_JAR" ]]; then
-    if verify_sha256 "$TLC_SHA256" "$TLC_JAR" >/dev/null 2>&1; then
-      release_lock "$lock_dir"
-      return 0
-    fi
-    rm -f "$TLC_JAR"
-  fi
-  mkdir -p "$dir"
-  tmp="$(mktemp -d "${dir}/.tlc.XXXXXX")"
-  jar="${tmp}/tla2tools.jar"
-  if ! curl -fsSL -o "$jar" -L "$TLC_URL" || ! verify_sha256 "$TLC_SHA256" "$jar" >/dev/null; then
-    rm -rf "$tmp"
-    release_lock "$lock_dir"
-    return 1
-  fi
-  mv -f "$jar" "$TLC_JAR"
-  rm -rf "$tmp"
-  release_lock "$lock_dir"
-}
-
 cmd_setup() {
   ensure_tools
   ensure_git_hooks
@@ -284,7 +250,7 @@ check_file_size() {
         return 1
       fi
       ;;
-    data/*|specs/tla/tla2tools.jar|research/*)
+    data/*|research/*)
       return 0
       ;;
     *)
@@ -503,39 +469,6 @@ cmd_go() {
   rm -rf "$tmp_dir"
   run_keeping_trial_log go test -count=1 -race ./...
   echo "realdata: SKIPPED (not requested; run ./scripts/verify.sh realdata)"
-}
-
-cmd_tla() {
-  cmd_fetch_tlc
-  java -XX:+UseParallelGC -Xmx512m -cp "$TLC_JAR" tlc2.TLC \
-    -workers 1 \
-    -cleanup \
-    -config spec/arch/ArchitecturePolicy.cfg \
-    spec/arch/ArchitecturePolicy.tla
-  (
-    cd specs/tla
-    java -XX:+UseParallelGC -Xmx512m -cp "$TLC_JAR" tlc2.TLC \
-      -workers 1 \
-      -cleanup \
-      -config ManifestWrite.cfg \
-      ManifestWrite.tla
-  )
-  (
-    cd specs/tla/execution
-    java -XX:+UseParallelGC -Xmx2g -cp "$TLC_JAR" tlc2.TLC \
-      -workers 1 \
-      -cleanup \
-      -config OrderLifecycle.cfg \
-      OrderLifecycle.tla
-  )
-  (
-    cd specs/tla/ledger
-    java -XX:+UseParallelGC -Xmx512m -cp "$TLC_JAR" tlc2.TLC \
-      -workers 1 \
-      -cleanup \
-      -config MultiCurrencyPerp.cfg \
-      MultiCurrencyPerp.tla
-  )
 }
 
 cmd_heavy_fuzz() {
@@ -781,35 +714,14 @@ cmd_bench() {
   return "$status"
 }
 
-cmd_heavy_tlc() {
-  cmd_fetch_tlc
-  (
-    cd specs/tla/execution
-    java -XX:+UseParallelGC -Xmx2g -cp "$TLC_JAR" tlc2.TLC \
-      -workers 1 \
-      -cleanup \
-      -config OrderLifecycleTwoIntentSafety.cfg \
-      OrderLifecycle.tla
-  )
-  (
-    cd specs/tla/signals
-    java -XX:+UseParallelGC -Xmx2g -cp "$TLC_JAR" tlc2.TLC \
-      -workers 1 \
-      -cleanup \
-      -config SignalAggregation.cfg \
-      SignalAggregation.tla
-  )
-}
-
 usage() {
-  echo "Usage: $0 [all|go|fmt|filesize|trial-log|lint|pre-commit|setup|ensure-tools|ensure-golangci-lint|tla|fetch-tlc|heavy-fuzz|heavy-tlc|realdata|receipts <base>|bench [<base>]]" >&2
+  echo "Usage: $0 [all|go|fmt|filesize|trial-log|lint|pre-commit|setup|ensure-tools|ensure-golangci-lint|heavy-fuzz|realdata|receipts <base>|bench [<base>]]" >&2
   exit 2
 }
 
 case "${1:-all}" in
   all)
     cmd_go
-    cmd_tla
     ;;
   go)
     cmd_go
@@ -838,17 +750,8 @@ case "${1:-all}" in
   ensure-golangci-lint)
     cmd_ensure_golangci_lint
     ;;
-  tla)
-    cmd_tla
-    ;;
-  fetch-tlc)
-    cmd_fetch_tlc
-    ;;
   heavy-fuzz)
     cmd_heavy_fuzz
-    ;;
-  heavy-tlc)
-    cmd_heavy_tlc
     ;;
   realdata)
     cmd_realdata

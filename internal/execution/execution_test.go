@@ -169,7 +169,7 @@ func exerciseStepOrderOutcomes(t *testing.T, cur OrderState, ev LifecycleEvent) 
 }
 
 func TestOrderLifecycle117CellTransitionsJSONParity(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "specs", "tla", "execution", "transitions.json"))
+	raw, err := os.ReadFile(filepath.Join("testdata", "transitions.json"))
 	if err != nil {
 		t.Fatalf("read transitions.json: %v", err)
 	}
