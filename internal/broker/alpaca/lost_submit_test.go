@@ -2,6 +2,7 @@ package alpaca
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -79,5 +80,31 @@ func TestLostSubmitNeverAdoptsAnotherClientsOrder(t *testing.T) {
 	entry, ok := g.Order("mine")
 	if !ok || rep.State != execution.StateUnknown || entry.State != execution.StateUnknown || !entry.FilledQty.IsZero() || entry.BrokerOrderID != "" {
 		t.Fatalf("another client's order was adopted: rep=%+v entry=%+v", rep, entry)
+	}
+}
+
+func TestResendOfAcceptedOrderResolvesToItsRealFill(t *testing.T) {
+	srv := newMockAlpacaServer(t, true)
+	first, firstLedger := newUSDExecutor(t, srv, execution.ModePaper)
+	if _, err := first.Dispatch(context.Background(), firstLedger, limitBuy(t, "same-id", "intent-1")); err != nil {
+		t.Fatal(err)
+	}
+	srv.mu.Lock()
+	srv.ordersByCID["same-id"]["status"] = "filled"
+	srv.ordersByCID["same-id"]["filled_qty"] = "10"
+	srv.ordersByCID["same-id"]["filled_avg_price"] = "200"
+	srv.mu.Unlock()
+
+	fresh, freshLedger := newUSDExecutor(t, srv, execution.ModePaper)
+	rep, err := fresh.Dispatch(context.Background(), freshLedger, limitBuy(t, "same-id", "intent-1"))
+	if !errors.Is(err, execution.ErrDuplicateOrder) || errors.Is(err, execution.ErrOrderRejected) {
+		t.Fatalf("duplicate id must be reported as a duplicate and not as a reject, got %v", err)
+	}
+	if rep.State != execution.StateUnknown || !fresh.IsHalted() {
+		t.Fatalf("duplicate id must leave the order Unknown and halt, got rep=%+v halted=%v", rep, fresh.IsHalted())
+	}
+	resolved, err := fresh.ResolveUnknown(context.Background(), "same-id", timeline.Date{}, true)
+	if err != nil || resolved.State != execution.StateFilled || resolved.FilledQty.WholeInt() != 10 {
+		t.Fatalf("resolve must return the original fill, got rep=%+v err=%v", resolved, err)
 	}
 }
