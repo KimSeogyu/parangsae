@@ -108,6 +108,8 @@ func TestImportRefusesToReplaceItsInputOrWriteIntoAPreregDirectory(t *testing.T)
 		"link to input":        symlinkTo(t, in, filepath.Join(dir, "in_link.csv")),
 		"prereg directory":     filepath.Join(dir, "research", "prereg", "out.jsonl"),
 		"input in other words": dir + "/research/../in.csv",
+		"dangling link":        symlinkTo(t, filepath.Join(dir, "absent.jsonl"), filepath.Join(t.TempDir(), "dangling.jsonl")),
+		"missing directory":    dir + "/missing/../out.jsonl",
 	} {
 		t.Run(name, func(t *testing.T) {
 			requireRefusedWithoutTouchingFiles(t, dir, []string{
