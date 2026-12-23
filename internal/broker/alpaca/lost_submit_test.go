@@ -1,0 +1,83 @@
+package alpaca
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
+)
+
+func newStubAlpacaServer(t *testing.T, handler http.HandlerFunc) *mockAlpacaServer {
+	t.Helper()
+	s := &mockAlpacaServer{srv: httptest.NewTLSServer(handler)}
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
+func limitBuy(t *testing.T, cid, intent string) execution.OrderRequest {
+	t.Helper()
+	qty, err := fixed.QtyFromInt(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	px, err := fixed.PriceFromInt(200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return execution.OrderRequest{
+		ClientOrderID: cid,
+		IntentID:      intent,
+		Symbol:        "AAPL",
+		Market:        instrument.MarketUS,
+		Side:          ledger.SideBuy,
+		Type:          execution.OrderLimit,
+		TIF:           execution.TIFGTC,
+		Qty:           qty,
+		LimitPrice:    px,
+	}
+}
+
+func dropConnection(t *testing.T, w http.ResponseWriter) {
+	t.Helper()
+	conn, _, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		t.Errorf("hijack: %v", err)
+		return
+	}
+	_ = conn.Close()
+}
+
+func TestLostSubmitNeverAdoptsAnotherClientsOrder(t *testing.T) {
+	srv := newStubAlpacaServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost:
+			dropConnection(t, w)
+		case strings.HasSuffix(r.URL.Path, ":by_client_order_id"):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":40410000,"message":"order not found"}`))
+		default:
+			_, _ = w.Write([]byte(`[{"id":"foreign-1","client_order_id":"OTHER-BOT-77","symbol":"AAPL","side":"buy","status":"filled","qty":"10","filled_qty":"10","filled_avg_price":"199","submitted_at":"` + time.Now().UTC().Format(time.RFC3339Nano) + `"}]`))
+		}
+	})
+	g, local := newUSDExecutor(t, srv, execution.ModePaper)
+	if rep, err := g.Dispatch(context.Background(), local, limitBuy(t, "mine", "intent-mine")); err == nil || rep.State != execution.StateUnknown {
+		t.Fatalf("lost submit must be Unknown, got rep=%+v err=%v", rep, err)
+	}
+
+	rep, err := g.ResolveUnknown(context.Background(), "mine", timeline.Date{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := g.Order("mine")
+	if !ok || rep.State != execution.StateUnknown || entry.State != execution.StateUnknown || !entry.FilledQty.IsZero() || entry.BrokerOrderID != "" {
+		t.Fatalf("another client's order was adopted: rep=%+v entry=%+v", rep, entry)
+	}
+}

@@ -3,17 +3,14 @@ package alpaca
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type alpacaAccountResponse struct {
@@ -209,72 +206,11 @@ func (c *Client) QueryUnattributedOrder(ctx context.Context, q execution.Unattri
 	defer cancel()
 
 	ao, err := c.lookupOrderByClientID(ctx, cid)
-	if err == nil {
-		if q.ExcludeBrokerOrderIDs == nil || !q.ExcludeBrokerOrderIDs[strings.TrimSpace(ao.ID)] {
-			return orderReportFromAlpaca(ao, cid, false)
-		}
-		return execution.OrderReport{}, execution.ErrOrderNotFound
-	}
-	if !errors.Is(err, execution.ErrOrderNotFound) {
-		return execution.OrderReport{}, err
-	}
-	return c.searchUnattributedOrders(ctx, cid, q)
-}
-
-func (c *Client) searchUnattributedOrders(ctx context.Context, cid string, q execution.UnattributedOrderQuery) (execution.OrderReport, error) {
-	u := fmt.Sprintf("%s/v2/orders?status=all&symbols=%s&limit=%d", c.cfg.BaseURL, url.QueryEscape(strings.TrimSpace(q.Symbol)), maxOpenOrders)
-	res, err := c.doGet(ctx, u)
 	if err != nil {
 		return execution.OrderReport{}, err
 	}
-	if res.statusCode != http.StatusOK {
-		return execution.OrderReport{}, c.apiError("search_orders", res.statusCode, res.body)
-	}
-	var rows []alpacaOrderResponse
-	if err := json.Unmarshal(res.body, &rows); err != nil {
-		return execution.OrderReport{}, fmt.Errorf("%w: decode orders: %w", execution.ErrPayloadInvalid, err)
-	}
-	var matches []alpacaOrderResponse
-	for _, r := range rows {
-		if matchUnattributedAlpaca(r, q) {
-			matches = append(matches, r)
-		}
-	}
-	switch len(matches) {
-	case 0:
+	if q.ExcludeBrokerOrderIDs[strings.TrimSpace(ao.ID)] {
 		return execution.OrderReport{}, execution.ErrOrderNotFound
-	case 1:
-		return orderReportFromAlpaca(matches[0], cid, false)
-	default:
-		return execution.OrderReport{}, fmt.Errorf("%w: %d matching unattributed Alpaca orders", execution.ErrAmbiguousOrder, len(matches))
 	}
-}
-
-func matchUnattributedAlpaca(r alpacaOrderResponse, q execution.UnattributedOrderQuery) bool {
-	if q.ExcludeBrokerOrderIDs != nil && q.ExcludeBrokerOrderIDs[strings.TrimSpace(r.ID)] {
-		return false
-	}
-	if strings.TrimSpace(r.Symbol) != strings.TrimSpace(q.Symbol) {
-		return false
-	}
-	side, err := parseOrderSide(r.Side)
-	if err != nil || side != q.Side || r.Qty.ticks != q.OrderQty.Ticks() {
-		return false
-	}
-	if q.SentAtMicros <= 0 {
-		return true
-	}
-	tsRaw := r.SubmittedAt
-	if tsRaw == "" {
-		tsRaw = r.CreatedAt
-	}
-	if strings.TrimSpace(tsRaw) == "" {
-		return false
-	}
-	ts, err := time.Parse(time.RFC3339Nano, tsRaw)
-	if err != nil {
-		return false
-	}
-	us := int64(timeline.UtcMicros(ts.UTC().UnixMicro()))
-	return us >= int64(q.SentAtMicros)-unattributedSkewBeforeUs && us <= int64(q.SentAtMicros)+unattributedSkewAfterUs
+	return orderReportFromAlpaca(ao, cid, false)
 }

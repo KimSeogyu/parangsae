@@ -14,11 +14,6 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-const (
-	unattributedSkewBeforeUs int64 = 10 * 1_000_000
-	unattributedSkewAfterUs  int64 = 60 * 1_000_000
-)
-
 func mapAlpacaOrderState(status string, isSubmit bool, filledTicks int64) (execution.OrderState, error) {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "new", "accepted", "pending_new", "accepted_for_bidding", "held":
