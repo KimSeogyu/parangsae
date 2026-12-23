@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -22,7 +23,8 @@ func TestEveryCommandAndFlagIsDocumentedInTheCommandReference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	flags := 0
+	flags := make(map[string]map[string]bool)
+	total := 0
 	for _, source := range sources {
 		if strings.HasSuffix(source, "_test.go") {
 			continue
@@ -38,15 +40,17 @@ func TestEveryCommandAndFlagIsDocumentedInTheCommandReference(t *testing.T) {
 			}
 			return true
 		})
+		command := regexp.MustCompile(`^[a-z]+`).FindString(filepath.Base(source))
 		for name := range names {
-			flags++
-			if !strings.Contains(readme, "`"+name+"`") {
-				t.Errorf("cmd/parangsae/README.md does not document %s of %s", name, filepath.Base(source))
+			if flags[command] == nil {
+				flags[command] = make(map[string]bool)
 			}
+			flags[command][name] = true
+			total++
 		}
 	}
-	if flags < 60 {
-		t.Fatalf("found only %d flags in cmd/parangsae", flags)
+	if total < 60 {
+		t.Fatalf("found only %d flags in cmd/parangsae", total)
 	}
 	commands := regexp.MustCompile(`(?m)^\tcase "([a-z]+)":\n\t\treturn run`).FindAllStringSubmatch(readRepoFile(t, root, "cmd", "parangsae", "main.go"), -1)
 	if len(commands) == 0 {
@@ -57,6 +61,57 @@ func TestEveryCommandAndFlagIsDocumentedInTheCommandReference(t *testing.T) {
 			if !strings.Contains(readRepoFile(t, root, filepath.FromSlash(doc)), want) {
 				t.Errorf("%s does not describe the command %s", doc, command[1])
 			}
+		}
+		for _, name := range undocumentedFlags(readme, command[1], flags[command[1]]) {
+			t.Errorf("the section of %s in cmd/parangsae/README.md has no entry for %s", command[1], name)
+		}
+		delete(flags, command[1])
+	}
+	for prefix, names := range flags {
+		t.Errorf("cmd/parangsae/%s*.go defines the flags %v, but %s is not a command", prefix, names, prefix)
+	}
+}
+
+func undocumentedFlags(readme, command string, flags map[string]bool) []string {
+	_, section, _ := strings.Cut(readme, "\n- `parangsae "+command+"`")
+	if end := regexp.MustCompile(`\n\S`).FindStringIndex(section); end != nil {
+		section = section[:end[0]]
+	}
+	entry := regexp.MustCompile("(?m)^  - ((?:`--[a-z0-9-]+`(?: \\([^)]*\\))?(?:, | and )?)+): ")
+	documented := make(map[string]bool)
+	for _, head := range entry.FindAllStringSubmatch(section, -1) {
+		for _, name := range regexp.MustCompile("`(--[a-z0-9-]+)`").FindAllStringSubmatch(head[1], -1) {
+			documented[name[1]] = true
+		}
+	}
+	var missing []string
+	for name := range flags {
+		if !documented[name] {
+			missing = append(missing, name)
+		}
+	}
+	slices.Sort(missing)
+	return missing
+}
+
+func TestFlagCountsAsDocumentedOnlyInAnEntryOfItsOwnCommand(t *testing.T) {
+	readme := `# reference
+- ` + "`parangsae court`" + ` (anchor): Judges.
+  - ` + "`--stream` (`string`, required): Input. Read with `--market`." + `
+  - ` + "`--from`, `--to` (`string`, default `\"\"`): Dates." + `
+- ` + "`parangsae live`" + ` (anchor): Trades.
+  - ` + "`--market` (`string`): Market." + `
+
+- ` + "`--wal`: a note outside every section." + `
+`
+	flags := map[string]bool{"--stream": true, "--from": true, "--to": true, "--market": true, "--wal": true}
+	for command, want := range map[string][]string{
+		"court":  {"--market", "--wal"},
+		"live":   {"--from", "--stream", "--to", "--wal"},
+		"import": {"--from", "--market", "--stream", "--to", "--wal"},
+	} {
+		if got := undocumentedFlags(readme, command, flags); !slices.Equal(got, want) {
+			t.Errorf("%s: undocumented flags = %v, want %v", command, got, want)
 		}
 	}
 }
