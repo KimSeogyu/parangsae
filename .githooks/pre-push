@@ -9,8 +9,15 @@ while read -r local_ref local_sha remote_ref _; do
   if [[ "$local_sha" =~ ^0+$ ]]; then
     continue
   fi
+  object_type="$(git cat-file -t "${local_sha}^{}")"
+  if [[ "$object_type" != commit ]]; then
+    needs_check=1
+    echo "pre-push: NOT CHECKED: $local_ref points to a $object_type, not a commit; the check below covers HEAD only" >&2
+    continue
+  fi
   commit="$(git rev-parse --verify "${local_sha}^{commit}")"
-  if [[ "$remote_ref" == refs/tags/* ]] && git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+  if [[ "$remote_ref" == refs/tags/* ]] && git rev-parse -q --verify refs/remotes/origin/main >/dev/null &&
+    git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
     echo "pre-push: SKIPPED: the commit of $local_ref is already in origin/main" >&2
     continue
   fi

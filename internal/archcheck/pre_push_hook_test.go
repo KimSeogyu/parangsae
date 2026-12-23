@@ -139,3 +139,39 @@ func TestPrePushChecksATagOutsideOriginMain(t *testing.T) {
 		t.Errorf("release.yml publishes from tags, so an unmerged tag must be checked, err=%v runs=%q\n%s", err, r.verifyRuns(t), out)
 	}
 }
+
+func TestPrePushNamesATagWithoutACommitAndStillChecksHead(t *testing.T) {
+	r := newPushRepo(t)
+	r.git(t, "tag", "light")
+	r.git(t, "tag", "blob", "HEAD:source.txt")
+	r.git(t, "tag", "-a", "-m", "annotated", "tree", "HEAD^{tree}")
+	out, err := r.push(t, "--tags")
+	if err != nil {
+		t.Errorf("a tag without a commit must not stop the push: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"NOT CHECKED: refs/tags/blob points to a blob",
+		"NOT CHECKED: refs/tags/tree points to a tree",
+		"SKIPPED: the commit of refs/tags/light",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	if runs := r.verifyRuns(t); runs != "go fine\n" {
+		t.Errorf("the check of HEAD must still run once, got %q", runs)
+	}
+}
+
+func TestPrePushChecksATagWithoutAGitErrorWhenOriginMainIsUnknown(t *testing.T) {
+	r := newPushRepo(t)
+	r.git(t, "tag", "v1.0.0")
+	r.git(t, "update-ref", "-d", "refs/remotes/origin/main")
+	out, err := r.push(t, "v1.0.0")
+	if err != nil || strings.Contains(out, "fatal:") || strings.Contains(out, "SKIPPED") {
+		t.Errorf("an unknown origin/main means not merged, not a failure, err=%v\n%s", err, out)
+	}
+	if runs := r.verifyRuns(t); runs != "go fine\n" {
+		t.Errorf("a tag that cannot be compared with origin/main must be checked, got %q", runs)
+	}
+}
