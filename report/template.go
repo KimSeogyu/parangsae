@@ -45,7 +45,7 @@ var tearsheetTmpl = template.Must(template.New("tearsheet").Funcs(tmplFuncs).Par
     <div>
       <h1>{{.StrategyName}}</h1>
       <div class="meta">Hypothesis: <strong>{{.HypothesisID}}</strong> &middot; Track: {{.TrackLabel}} &middot; Window: {{.DateRange}}</div>
-      <div class="meta">Trials M={{.TrialsM}} &middot; Prereg: <code>{{.PreregShort}}</code> &middot; Code: <code>{{.CodeVersion}}</code></div>
+      <div class="meta">Trials M={{.TrialsM}} &middot; Prereg: <code>{{.PreregShort}}</code> &middot; Code: <code title="{{.CodeFull}}">{{.CodeShort}}</code></div>
     </div>
     <div><span class="badge {{.StatusClass}}">{{.Status}}</span></div>
   </div>
