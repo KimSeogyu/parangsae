@@ -117,11 +117,29 @@ func TestDelistingInUnitsOfAnUnseenConsolidationFailsClosed(t *testing.T) {
 	twoWindows := []sessionSpan{{From: w2MarchDay(4), To: w2MarchDay(8)}, {From: w2MarchDay(18), To: w2MarchDay(29)}}
 	oldUnits := []kis.DualDailyBar{bar(11, 10_000, 1_000, 100_000), bar(12, 10_000, 1_000, 100_000)}
 	for name, tc := range map[string]delistingCase{
-		"consolidation_after_the_last_bar":              {bars: oldUnits},
-		"one_for_two_consolidation_after_the_last_bar":  {bars: []kis.DualDailyBar{bar(12, 10_000, 1_000, 20_000)}},
-		"consolidation_in_a_halt_that_never_ends":       {bars: append(slices.Clone(oldUnits), bar(13, 10_000, 0, 100_000), bar(14, 100_000, 0, 100_000))},
-		"filed_ratio_contradicts_the_factor":            {bars: oldUnits, filed: filedConsolidation(t, 14, 2)},
-		"filed_consolidation_not_booked_before_payment": {bars: oldUnits, filed: filedConsolidation(t, 25, 10)},
+		"consolidation_after_the_last_bar":                                {bars: oldUnits},
+		"one_for_two_consolidation_after_the_last_bar":                    {bars: []kis.DualDailyBar{bar(12, 10_000, 1_000, 20_000)}},
+		"consolidation_in_a_halt_that_never_ends":                         {bars: append(slices.Clone(oldUnits), bar(13, 10_000, 0, 100_000), bar(14, 100_000, 0, 100_000))},
+		"filed_ratio_contradicts_the_factor":                              {bars: oldUnits, filed: filedConsolidation(t, 14, 2)},
+		"filed_consolidation_not_booked_before_payment":                   {bars: oldUnits, filed: filedConsolidation(t, 25, 10)},
+		"last_trade_without_an_adjusted_close_after_a_trade_in_old_units": {bars: []kis.DualDailyBar{oldUnits[0], bar(12, 10_000, 1_000, 0)}},
+		"only_trade_without_an_adjusted_close":                            {bars: []kis.DualDailyBar{bar(12, 10_000, 1_000, 0)}},
+		"only_trade_without_an_adjusted_close_then_a_halted_row":          {bars: []kis.DualDailyBar{bar(12, 10_000, 1_000, 0), bar(13, 100_000, 0, 100_000)}},
+		"no_adjusted_close_in_the_last_window_after_a_trade_in_old_units": {spans: twoWindows, bars: []kis.DualDailyBar{
+			bar(5, 10_000, 1_000, 100_000), bar(18, 10_000, 1_000, 0),
+		}},
+		"no_adjusted_close_in_any_window": {spans: twoWindows, bars: []kis.DualDailyBar{
+			bar(5, 10_000, 1_000, 0), bar(18, 10_000, 1_000, 0),
+		}},
+		"no_adjusted_close_on_the_only_trade_before_a_window_without_trades": {spans: twoWindows, bars: []kis.DualDailyBar{
+			bar(5, 10_000, 1_000, 0), bar(18, 100_000, 0, 100_000),
+		}},
+		"no_adjusted_close_in_a_middle_window_before_one_that_opens_in_the_halt": {
+			spans: []sessionSpan{{From: w2MarchDay(4), To: w2MarchDay(8)}, {From: w2MarchDay(11), To: w2MarchDay(13)}, {From: w2MarchDay(18), To: w2MarchDay(29)}},
+			bars: []kis.DualDailyBar{
+				bar(5, 10_000, 1_000, 100_000), bar(12, 10_000, 1_000, 0), bar(18, 10_000, 0, 100_000), bar(19, 100_000, 0, 100_000), bar(20, 100_000, 1_000, 100_000),
+			},
+		},
 		"next_window_opens_in_the_halt": {spans: twoWindows, bars: []kis.DualDailyBar{
 			bar(5, 10_000, 1_000, 100_000), bar(18, 10_000, 0, 100_000), bar(19, 100_000, 0, 100_000), bar(20, 100_000, 1_000, 100_000),
 		}},
@@ -160,6 +178,10 @@ func TestDelistingInUnitsOfTheCollectedSharesIsBooked(t *testing.T) {
 			},
 			filed: filedConsolidation(t, 20, 10),
 		}, "2024-03-20 SPLIT, 2024-03-25 DELIST"},
+		"last_trade_without_an_adjusted_close_after_a_trade_in_final_units": {delistingCase{bars: []kis.DualDailyBar{
+			bar(11, 100_000, 1_000, 100_000), bar(12, 100_000, 1_000, 0),
+		}}, "2024-03-25 DELIST"},
+		"halted_rows_without_any_trade": {delistingCase{bars: []kis.DualDailyBar{bar(12, 10_000, 0, 0)}}, "2024-03-25 DELIST"},
 		"halt_before_the_first_collected_trade_cannot_hide_a_holding": {delistingCase{bars: []kis.DualDailyBar{
 			bar(4, 10_000, 0, 100_000), bar(5, 100_000, 0, 100_000), bar(6, 100_000, 1_000, 100_000),
 		}}, "2024-03-25 DELIST"},

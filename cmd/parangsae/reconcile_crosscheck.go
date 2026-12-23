@@ -73,6 +73,9 @@ func (m kisFactorMove) requireExplained() error {
 }
 
 func requireDelistingInTradedUnits(lastTraded kis.DualDailyBar, actions []opendart.CorpActionEvent, delisted timeline.Date) error {
+	if !lastTraded.Bar.RawClose.IsZero() && !lastTraded.HasAdjFactor() {
+		return fmt.Errorf("%w: %s has no KIS adjusted close on any trade through %s, so a share count change before the DELIST on %s cannot be ruled out", ErrUnmappedKISAdjFactorJump, lastTraded.Bar.Symbol, lastTraded.Bar.Date.ISO(), delisted.ISO())
+	}
 	finalUnits := kis.DualDailyBar{Bar: pit.MarketBar{Symbol: lastTraded.Bar.Symbol, Date: delisted, RawClose: lastTraded.AdjClose}, AdjClose: lastTraded.AdjClose}
 	move := kisFactorMove{prev: lastTraded, cur: finalUnits, filed: filedPriceActionsIn(actions, lastTraded.Bar.Date, delisted.AddDays(-1))}
 	if err := move.requireExplained(); err != nil {

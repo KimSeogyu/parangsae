@@ -13,7 +13,7 @@ import (
 
 type kisReconcileState struct {
 	span                int
-	heldAcrossSpans     kis.DualDailyBar
+	priorTradedDual     kis.DualDailyBar
 	prevClose           fixed.Price
 	prevDual            kis.DualDailyBar
 	hasPrevDual         bool
@@ -80,22 +80,22 @@ func (st *kisReconcileState) enterSpan(req reconcileRequest, first kis.DualDaily
 	if st.hasLastDual && first.HasAdjFactor() && kis.ClassifyAdjFactorStep(st.lastDual, first) != kis.AdjFactorFlat {
 		return fmt.Errorf("%w: %s adjustment factor moved between the collected windows ending %s and starting %s, so a position held across them would be mispriced; widen --event-window or collect the full window", ErrUnmappedKISAdjFactorJump, req.symbol, st.lastDual.Bar.Date.ISO(), first.Bar.Date.ISO())
 	}
-	*st = kisReconcileState{span: span, heldAcrossSpans: st.lastTradedDual(), synthesized: st.synthesized, derived: st.derived}
+	*st = kisReconcileState{span: span, priorTradedDual: st.lastTradedDual(), synthesized: st.synthesized, derived: st.derived}
 	return nil
 }
 
 func (st *kisReconcileState) lastTradedDual() kis.DualDailyBar {
-	if st.trail.hasBase {
+	if st.trail.hasBase || (st.hasPrevDual && !st.priorTradedDual.HasAdjFactor()) {
 		return st.trail.base
 	}
-	return st.heldAcrossSpans
+	return st.priorTradedDual
 }
 
 func (st *kisReconcileState) requireHeldFactorExplained(step kisBarStep) error {
 	if step.isHalted || st.hasPrevDual {
 		return nil
 	}
-	move := kisFactorMove{prev: st.heldAcrossSpans, cur: step.cur, filed: step.filedSinceHeld, acrossHalt: len(step.filedSinceHeld) > 0}
+	move := kisFactorMove{prev: st.priorTradedDual, cur: step.cur, filed: step.filedSinceHeld, acrossHalt: len(step.filedSinceHeld) > 0}
 	if err := move.requireExplained(); err != nil {
 		return fmt.Errorf("%w; the collected window opens inside the halt that hides the step, so widen --event-window or collect the full window", err)
 	}
@@ -114,7 +114,7 @@ func (st *kisReconcileState) newBarStep(idx *corpActionIndex, cur kis.DualDailyB
 	if st.hasPrevDual {
 		step.filedSincePrev = filedPriceActionsIn(idx.sorted, st.prevDual.Bar.Date, d)
 	} else {
-		step.filedSinceHeld = filedPriceActionsIn(idx.sorted, st.heldAcrossSpans.Bar.Date, d)
+		step.filedSinceHeld = filedPriceActionsIn(idx.sorted, st.priorTradedDual.Bar.Date, d)
 	}
 	return step
 }
@@ -138,6 +138,7 @@ func (st *kisReconcileState) advancePrev(dual kis.DualDailyBar, isHalted bool) {
 	}
 	st.prevClose = dual.Bar.RawClose
 	if !isHalted {
+		st.priorTradedDual = st.lastTradedDual()
 		st.prevDual, st.hasPrevDual, st.haltedSincePrevDual = dual, true, false
 		st.trail = etfFactorTrail{base: dual, hasBase: dual.HasAdjFactor()}
 	}
