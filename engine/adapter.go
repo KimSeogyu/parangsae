@@ -22,6 +22,10 @@ func ToEngineStrategy(s strategy.Strategy) intengine.Strategy {
 	return strategyAdapter{strat: s}
 }
 
+func (a strategyAdapter) Format(f fmt.State, verb rune) {
+	_, _ = fmt.Fprintf(f, fmt.FormatString(f, verb), a.strat)
+}
+
 func (a strategyAdapter) Name() string {
 	return a.strat.Name()
 }

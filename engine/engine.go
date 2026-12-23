@@ -42,7 +42,7 @@ type Config struct {
 	// FillDelayBars is the minimum causal bar delay before order execution (>= 1).
 	FillDelayBars int
 
-	// MaxParticipationBps caps per-bar fills as a fraction of bar volume (0 = uncapped).
+	// MaxParticipationBps caps per-bar fills as a fraction of bar volume (0 = 100% of bar volume).
 	MaxParticipationBps fixed.Bps
 
 	// AllowShort enables short selling with locate and margin rules.
@@ -55,16 +55,25 @@ type Config struct {
 	Accounting int
 }
 
-// DefaultConfig returns a standard backtest Config for market.
-func DefaultConfig(market instrument.Market) Config {
-	costs := instrument.DefaultKRXSchedule(market)
-	if market == instrument.MarketUS {
-		costs = instrument.DefaultUSSchedule()
+func defaultCosts(market instrument.Market) instrument.CostSchedule {
+	switch market {
+	case instrument.MarketUS:
+		return instrument.DefaultUSSchedule()
+	case instrument.MarketCryptoSpot:
+		return instrument.DefaultCryptoSpotSchedule()
+	case instrument.MarketCryptoPerp:
+		return instrument.DefaultCryptoPerpSchedule()
+	default:
+		return instrument.DefaultKRXSchedule(market)
 	}
+}
+
+// DefaultConfig returns a standard backtest Config with the default cost schedule of market.
+func DefaultConfig(market instrument.Market) Config {
 	initCash, _ := fixed.CashFromInt(100_000_000)
 	return Config{
 		InitialCash:         initCash,
-		Costs:               costs,
+		Costs:               defaultCosts(market),
 		LiquidityPolicy:     instrument.DefaultLiquidityPolicy(market),
 		IdleCashRateBps:     fixed.NewBps(300),
 		FillDelayBars:       1,

@@ -119,12 +119,22 @@ func LimitSell(symbol string, qty, limitPrice float64) (Order, error) {
 }
 
 // TargetShares emits the delta market order needed to reach target units of symbol.
+// KRX targets are rounded down to whole shares once any fact of symbol is visible.
+// It emits nothing while symbol has any pending order, including a resting GTC limit or stop, so a changed
+// target takes effect only after that order fills or expires. For an immediate exit use MarketSell. The resting
+// order stays active after that exit, so set ReduceOnly on it if the engine allows shorts.
 func TargetShares(ctx *Context, symbol string, target float64) (Order, bool, error) {
-	if ctx == nil || ctx.b.PositionQty == nil {
+	if ctx == nil || ctx.b.PositionQty == nil || ctx.b.HasPendingOrder == nil || ctx.b.LatestBar == nil {
 		return Order{}, false, fmt.Errorf("%w: nil context", ErrInvalidOrderInput)
 	}
 	if math.IsNaN(target) || math.IsInf(target, 0) || target < 0 {
 		return Order{}, false, fmt.Errorf("%w: invalid target shares %v", ErrInvalidOrderInput, target)
+	}
+	if ctx.HasPendingOrder(symbol) {
+		return Order{}, false, nil
+	}
+	if isKRXSymbol(ctx, symbol) {
+		target = math.Floor(target)
 	}
 	diff := target - ctx.PositionQty(symbol)
 	if math.Abs(diff)*float64(fixed.Scale) < 1 {
@@ -134,15 +144,31 @@ func TargetShares(ctx *Context, symbol string, target float64) (Order, bool, err
 		ord, err := MarketBuy(symbol, diff)
 		return ord, err == nil, err
 	}
-	ord, err := MarketSell(symbol, -diff)
+	return sellDownTo(ctx, symbol, target)
+}
+
+func sellDownTo(ctx *Context, symbol string, target float64) (Order, bool, error) {
+	sym, err := validateOrderSymbol(symbol)
 	if err != nil {
 		return Order{}, false, err
 	}
-	ord.ReduceOnly = true
-	return ord, true, nil
+	sell := ctx.b.PositionQty(symbol).Ticks() - int64(math.Round(target*float64(fixed.Scale)))
+	if isKRXSymbol(ctx, symbol) {
+		sell -= sell % fixed.Scale
+	}
+	if sell <= 0 {
+		return Order{}, false, nil
+	}
+	qty, err := fixed.NewQty(sell)
+	if err != nil {
+		return Order{}, false, fmt.Errorf("%w: %w", ErrInvalidOrderInput, err)
+	}
+	return Order{Symbol: sym, Side: SideSell, Type: OrderMarket, TIF: TIFDay, Qty: qty, ReduceOnly: true}, true, nil
 }
 
 // RebalanceWeights computes deterministic sell-first orders to match target portfolio weights.
+// A positive weight on a symbol without a visible price is an error, so callers that mix listing dates
+// should weight only the symbols for which ctx.Mark reports a price.
 func RebalanceWeights(ctx *Context, weights map[string]float64) ([]Order, error) {
 	if ctx == nil || ctx.b.Equity == nil {
 		return nil, fmt.Errorf("%w: nil context", ErrInvalidOrderInput)
@@ -251,8 +277,8 @@ func planSymbolRebalance(st rebalanceStep) (rebalancePlan, error) {
 	}
 	diff := targetShares - curQty
 	if diff*float64(fixed.Scale) <= -1 {
-		ord, err := buildRebalanceSell(st.sym, -diff, isKRXSymbol(st.ctx, st.sym))
-		return rebalancePlan{order: ord, ok: err == nil}, err
+		ord, ok, err := sellDownTo(st.ctx, st.sym, targetShares)
+		return rebalancePlan{order: ord, ok: ok}, err
 	}
 	if diff*float64(fixed.Scale) >= 1 {
 		return buildRebalanceBuy(st, diff, mark)
@@ -261,23 +287,21 @@ func planSymbolRebalance(st rebalanceStep) (rebalancePlan, error) {
 }
 
 func isKRXSymbol(ctx *Context, sym string) bool {
-	bar, ok := ctx.Bar(sym)
-	return ok && instrument.IsKRXExchangeMarket(bar.Market)
+	return instrument.IsKRXExchangeMarket(visibleMarket(ctx, sym))
 }
 
-func buildRebalanceSell(sym string, qty float64, krx bool) (Order, error) {
-	if krx {
-		qty = math.Floor(qty)
+func visibleMarket(ctx *Context, sym string) instrument.Market {
+	if bar, ok := ctx.Bar(sym); ok {
+		return bar.Market
 	}
-	if qty*float64(fixed.Scale) < 1 {
-		return Order{}, fmt.Errorf("%w: zero sell qty", ErrInvalidOrderInput)
+	if book, ok := ctx.OrderBook(sym); ok {
+		return book.Market
 	}
-	ord, err := MarketSell(sym, qty)
-	if err != nil {
-		return Order{}, err
+	if quote, ok := ctx.LatestQuoteL1(sym); ok {
+		return quote.Market
 	}
-	ord.ReduceOnly = true
-	return ord, nil
+	tick, _ := ctx.LatestTradeTick(sym)
+	return tick.Market
 }
 
 func buildRebalanceBuy(st rebalanceStep, diff, mark float64) (rebalancePlan, error) {

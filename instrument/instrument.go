@@ -4,6 +4,7 @@ package instrument
 import (
 	"github.com/KimSeogyu/parangsae/fixed"
 	intinst "github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/timeline"
 )
 
 const (
@@ -127,6 +128,19 @@ func DefaultCryptoSpotSchedule() CostSchedule {
 // DefaultCryptoPerpSchedule returns the default explicit crypto perpetual futures fee and slippage schedule.
 func DefaultCryptoPerpSchedule() CostSchedule {
 	return intinst.DefaultCryptoPerpSchedule()
+}
+
+// DailyBarCloseMicros returns the instant a daily bar of market m dated date is complete.
+// Crypto markets trade around the clock, so their bar closes in the last microsecond of the UTC day.
+func DailyBarCloseMicros(date timeline.Date, m Market) timeline.UtcMicros {
+	switch m {
+	case MarketUS:
+		return date.USMarketCloseMicros()
+	case MarketCryptoSpot, MarketCryptoPerp:
+		return timeline.UtcMicros(date.AddDays(1).TimeUTC().UnixMicro() - 1)
+	default:
+		return date.KSTMarketCloseMicros()
+	}
 }
 
 // FormatMarket formats a Market into its canonical string identifier.
