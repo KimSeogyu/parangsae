@@ -162,6 +162,7 @@ if name in ("edit_file", "write_file"):
             ".githooks/pre-push",
             ".agents/hooks.json",
             "scripts/verify.sh",
+            "scripts/build_release.sh",
             "scripts/check_go_comments.py",
             "scripts/agy-session-setup.sh",
             "scripts/agy-guardrails-pre.sh",

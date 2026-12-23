@@ -75,6 +75,7 @@ func TestAgentGuardrailsAskBeforeEditingTheRuleEngineWorkflowsAndTrialLog(t *tes
 		"research/prereg/trials.jsonl":       "ask",
 		"spec/arch/policy.json":              "ask",
 		"scripts/verify.sh":                  "ask",
+		"scripts/build_release.sh":           "ask",
 		"internal/archcheckers/unrelated.go": "allow",
 		"internal/fixed/fixed.go":            "allow",
 		"research/prereg/new-hypothesis.md":  "allow",
