@@ -31,3 +31,4 @@
 # Python bytecode from guardrail scripts
 __pycache__/
 *.pyc
+/dist/
