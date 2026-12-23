@@ -56,6 +56,7 @@ func buildWave1CETFStreamFile(t *testing.T, dir string) string {
 }
 
 func TestWave1CImportAllFormatsRoundTrip(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	csvIn := filepath.Join(dir, "us.csv")
@@ -125,6 +126,7 @@ func TestWave1CImportAllFormatsRoundTrip(t *testing.T) {
 }
 
 func TestWave1CCourtBetaAuditReportHTMLAndCompare(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	streamPath := buildWave1CETFStreamFile(t, dir)
 	reportHTML := filepath.Join(dir, "court_tearsheet.html")
@@ -188,6 +190,7 @@ func TestWave1CCourtBetaAuditReportHTMLAndCompare(t *testing.T) {
 }
 
 func TestWave1CBinanceKlineCryptoSpotRoundTripIntoCourtBetaAudit(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	bkIn := filepath.Join(dir, "btc_spot.csv")
 	bkOut := filepath.Join(dir, "btc_spot.jsonl")

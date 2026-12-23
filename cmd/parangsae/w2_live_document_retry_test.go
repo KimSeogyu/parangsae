@@ -9,8 +9,9 @@ import (
 )
 
 func TestW2LiveFailedDocumentRequestIsRetriedAMinuteLater(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(15), ""))
 	v.setDartByRange([]opendart.ListItem{offer})
 	g := newW2DocumentGate(t, v, offer)
@@ -38,8 +39,9 @@ func TestW2LiveFailedDocumentRequestIsRetriedAMinuteLater(t *testing.T) {
 }
 
 func TestW2LiveFailingDocumentRequestsDoNotStarveOtherFilings(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	var items []opendart.ListItem
 	for i := range liveDocumentChecksPerPoll + 1 {
 		items = append(items, v.addFiling(t, wp8bFiling{

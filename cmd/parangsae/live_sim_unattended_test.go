@@ -9,6 +9,7 @@ import (
 )
 
 func TestSimAnIncompleteReadWhileAClosingOrderSettlesNeedsNoOperator(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
 	r.startAndBuy(30_000_000)
 	r.mustAt(simDec28, 18, 1)
@@ -45,6 +46,7 @@ func TestSimAnIncompleteReadWhileAClosingOrderSettlesNeedsNoOperator(t *testing.
 }
 
 func TestSimStartBehindTheLastBookingSaysWhenToStartAgain(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight", simPayout(t, simStockETF, simDec28, 300)))
 	r.startAndBuy(10_000_000)
 	r.mustAt(simDec28, 18, 1)

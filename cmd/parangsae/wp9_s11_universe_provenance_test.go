@@ -27,6 +27,7 @@ func wp9CrossSectionBars(w *wp9Facts, dates []timeline.Date) {
 }
 
 func TestWP9CrossSectionalStrategiesRefuseEventSelectedStream(t *testing.T) {
+	t.Parallel()
 	dates := wp9Sessions(timeline.MakeDate(2024, time.January, 2), 40)
 	filed := dates[25]
 	offer := tender.OfferDoc{
@@ -103,6 +104,7 @@ func TestWP9CourtRefusesEventSelectedStreamBeforeRecordingATrial(t *testing.T) {
 }
 
 func TestWP9ResidualMomStillRunsOnListBuiltStream(t *testing.T) {
+	t.Parallel()
 	dates := wp9Sessions(timeline.MakeDate(2024, time.January, 2), 40)
 	var w wp9Facts
 	wp9CrossSectionBars(&w, dates)

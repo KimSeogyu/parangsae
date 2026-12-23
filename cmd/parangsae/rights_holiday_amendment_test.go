@@ -66,6 +66,7 @@ func postponedRightsBuyDates(t *testing.T, disclosedOn string) []string {
 }
 
 func TestPostponedRightsOfferingTradesOnlyTheAmendedExRightsDate(t *testing.T) {
+	t.Parallel()
 	for name, disclosedOn := range map[string]string{
 		"disclosed on the submission date":  "20240913",
 		"disclosed after the Chuseok break": "20240919",

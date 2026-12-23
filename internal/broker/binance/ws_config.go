@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KimSeogyu/parangsae/internal/broker/venuehttp"
 	"github.com/KimSeogyu/parangsae/internal/execution"
 )
 
@@ -81,7 +82,7 @@ func validateWSURL(rawURL string) error {
 	case "wss":
 		return nil
 	case "ws":
-		if !isLoopbackHost(u.Hostname()) {
+		if !venuehttp.IsLoopbackHost(u.Hostname()) {
 			return fmt.Errorf("%w: non-loopback ws:// URL forbidden", ErrInsecureBaseURL)
 		}
 		return nil

@@ -35,8 +35,10 @@ func simTrendSoldOutBeforeAnExDate(t *testing.T) (*simRun, timeline.Date) {
 }
 
 func TestSimSoldPositionSurvivesALaterDistributionWhateverTheHostMissed(t *testing.T) {
+	t.Parallel()
 	for name, poll := range map[string]bool{"polled on the sale evening": true, "off until the ex-date evening": false} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r, exDate := simTrendSoldOutBeforeAnExDate(t)
 			if poll {
 				r.mustAt(simJan04, 18, 1)
@@ -52,6 +54,7 @@ func TestSimSoldPositionSurvivesALaterDistributionWhateverTheHostMissed(t *testi
 }
 
 func TestSimAccountCanBeBootstrappedAgainAfterItsWALIsLost(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
 	r.mustAt(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=10000000")
 	r.mustAt(simDec23, 15, 21)

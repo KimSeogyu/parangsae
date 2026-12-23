@@ -55,6 +55,7 @@ func w2etfAssertInverseVolBuys(t *testing.T, d engine.DecisionRecord, closes map
 }
 
 func TestW2ETFSplitInTheSignalMonthIsNotAReturn(t *testing.T) {
+	t.Parallel()
 	days := w2etfDaysBetween(timeline.MakeDate(2024, time.November, 4), timeline.MakeDate(2025, time.January, 10))
 	splitDay := timeline.MakeDate(2024, time.December, 16)
 	split, losers := w2etfSectors[9], w2etfSectors[4:7]
@@ -78,6 +79,7 @@ func TestW2ETFSplitInTheSignalMonthIsNotAReturn(t *testing.T) {
 }
 
 func TestW2ETFVolatilityIgnoresQuotesOfZeroVolumeSessions(t *testing.T) {
+	t.Parallel()
 	days := w2etfDaysBetween(timeline.MakeDate(2024, time.September, 2), timeline.MakeDate(2025, time.January, 3))
 	signalDay, idleAsset := timeline.MakeDate(2024, time.December, 30), "132030"
 	w := &w2etfStream{volume: 10_000_000}
@@ -142,6 +144,7 @@ func w2etfJanuary2003DecidedInFebruary(first timeline.Date, assets []string, jum
 }
 
 func TestW2ETFVolatilityOfAMonthDecidedLateExcludesTheNextMonth(t *testing.T) {
+	t.Parallel()
 	t.Run("etf_risk_parity_v2", func(t *testing.T) {
 		assets := w2etfMultiAsset[:10]
 		s := w2etfJanuary2003DecidedInFebruary(timeline.MakeDate(2002, time.October, 28), assets, assets[2])
@@ -164,6 +167,7 @@ func TestW2ETFVolatilityOfAMonthDecidedLateExcludesTheNextMonth(t *testing.T) {
 }
 
 func TestW2ETFMonthWithoutAnEligibleAssetKeepsThePositions(t *testing.T) {
+	t.Parallel()
 	days := w2etfDaysBetween(timeline.MakeDate(2024, time.September, 2), timeline.MakeDate(2024, time.December, 27))
 	w := &w2etfStream{volume: 10_000_000}
 	for _, sym := range w2etfMultiAsset {

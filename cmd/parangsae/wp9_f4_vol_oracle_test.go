@@ -178,6 +178,7 @@ func FuzzWP9InverseVolWeightsMatchBigOracle(f *testing.F) {
 }
 
 func TestWP9IntegerVolAndWeightsMatchBigOracleOnRandomInputs(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewPCG(20261222, 9))
 	for range 3000 {
 		raw := make([]byte, 2*(2+rng.IntN(300)))
@@ -192,6 +193,7 @@ func TestWP9IntegerVolAndWeightsMatchBigOracleOnRandomInputs(t *testing.T) {
 }
 
 func TestWP9IntegerSqrtIsExactFloor(t *testing.T) {
+	t.Parallel()
 	for _, n := range []uint64{0, 1, 2, 3, 4, 15, 16, 17, 143, 144, 145, 999_999_999_999, 1_000_000_000_000, 1<<62 - 1, 1 << 62, math.MaxUint64} {
 		r := isqrtUint64(n)
 		lo := new(big.Int).Mul(new(big.Int).SetUint64(r), new(big.Int).SetUint64(r))

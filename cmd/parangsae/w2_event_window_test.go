@@ -35,6 +35,7 @@ func w2TwoFilingSessions() string {
 }
 
 func TestW2EventWindowKeepsOnlyBarsAroundFilings(t *testing.T) {
+	t.Parallel()
 	run := w2TwoFilingRun(t)
 	if err := run.collect(t, "--event-window=3:5"); err != nil {
 		t.Fatal(err)
@@ -51,6 +52,7 @@ func TestW2EventWindowKeepsOnlyBarsAroundFilings(t *testing.T) {
 }
 
 func TestW2EventWindowCacheIsSeparateFromTheFullWindowCache(t *testing.T) {
+	t.Parallel()
 	run := w2TwoFilingRun(t)
 	if err := run.collect(t, "--event-window=3:5"); err != nil {
 		t.Fatal(err)
@@ -106,6 +108,7 @@ func w2DropRows(run *w2SelectionRun, sym string, from, through timeline.Date) {
 }
 
 func TestW2EventWindowKeepsTheSurvivorshipGate(t *testing.T) {
+	t.Parallel()
 	t.Run("filing_without_a_bar_in_its_own_window", func(t *testing.T) {
 		run := w2TwoFilingRun(t)
 		w2DropRows(run, "005930", timeline.MakeDate(2024, time.March, 6), timeline.MakeDate(2024, time.June, 28))
@@ -147,6 +150,7 @@ func TestW2EventWindowKeepsTheSurvivorshipGate(t *testing.T) {
 }
 
 func TestW2EventWindowFactorStepBetweenWindowsFailsClosed(t *testing.T) {
+	t.Parallel()
 	run := w2TwoFilingRun(t)
 	rows := run.market.kisRows["005930"]
 	for i := range rows {
@@ -162,6 +166,7 @@ func TestW2EventWindowFactorStepBetweenWindowsFailsClosed(t *testing.T) {
 }
 
 func TestW2EventWindowCollectsBarsAroundFiledSplits(t *testing.T) {
+	t.Parallel()
 	run := w2TwoFilingRun(t)
 	run.market.bonusIssues = map[string]string{"005930": "2024년 06월 12일"}
 	exDate := timeline.MakeDate(2024, time.June, 11)
@@ -188,6 +193,7 @@ func TestW2EventWindowCollectsBarsAroundFiledSplits(t *testing.T) {
 }
 
 func TestW2EventWindowNeedsAFilingForAnExplicitSymbol(t *testing.T) {
+	t.Parallel()
 	run := w2TwoFilingRun(t)
 	err := run.collect(t, "--event-window=3:5", "--symbols=005930:KRX_KOSPI,000660:KRX_KOSPI")
 	if !errors.Is(err, ErrNoFilingForEventWindow) || !strings.Contains(err.Error(), "000660") || strings.Contains(err.Error(), "005930") {
@@ -196,6 +202,7 @@ func TestW2EventWindowNeedsAFilingForAnExplicitSymbol(t *testing.T) {
 }
 
 func TestW2EventWindowNeverReachesPastTheWindowEnd(t *testing.T) {
+	t.Parallel()
 	run := newW2SelectionRun(t, w2Filing("005930", "공개매수신고서", "20241220000001"))
 	run.market.kisRows["005930"] = wp5FlatRows(timeline.MakeDate(2024, time.December, 2), timeline.MakeDate(2025, time.January, 9), 10_000)
 	if err := run.collect(t, "--event-window=3:60"); err != nil {

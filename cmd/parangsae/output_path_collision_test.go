@@ -98,6 +98,7 @@ func TestCourtRefusesAnOutputPathInsideAPreregDirectory(t *testing.T) {
 }
 
 func TestImportRefusesToReplaceItsInputOrWriteIntoAPreregDirectory(t *testing.T) {
+	t.Parallel()
 	dir := courtTestRepo(t, "github.com/KimSeogyu/parangsae")
 	in := filepath.Join(dir, "in.csv")
 	if err := os.WriteFile(in, []byte("date,open,high,low,close,volume\n2024-01-02,100,102,99,101,50000\n"), 0o600); err != nil {
@@ -137,6 +138,7 @@ func TestCompareRefusesAReportPathThatNamesAnotherFileOfTheRun(t *testing.T) {
 }
 
 func TestCompareRefusesAnExplicitlyBlankPath(t *testing.T) {
+	t.Parallel()
 	stream := buildWave1CETFStreamFile(t, t.TempDir())
 	for _, blank := range []string{"--report-html=", "--report-html= ", "--scratch-trial-log=", "--scratch-trial-log= "} {
 		if rc := run([]string{"compare", "--strategies=etf_equal_weight", "--market=KRX_ETF", "--stream=" + stream, blank}); rc != 2 {

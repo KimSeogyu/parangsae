@@ -17,7 +17,7 @@ import (
 )
 
 func TestW2LiveSkipsAFilingThatTheCourtQuarantines(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	exRights := timeline.MakeDate(2026, time.December, 21)
 	filed := instrument.AddKRXTradingDays(exRights, -10)
 	const sym = "247540"
@@ -31,6 +31,7 @@ func TestW2LiveSkipsAFilingThatTheCourtQuarantines(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v, f := wp8bSetupLive(t, 50_000_000)
+			f.windows = wp8bProductionSessionWindows
 			v.setSpot(sym, 50_000)
 			item := v.addFiling(t, wp8bFiling{sym: sym, corpCode: "01133217", corpName: "에코프로비엠", filed: filed, seq: 10, reportNm: "주요사항보고서(유상증자결정)", xml: tc.xml})
 			v.setDartByRange([]opendart.ListItem{item})

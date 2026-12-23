@@ -7,6 +7,7 @@ import (
 )
 
 func TestOracleETFTickFollowsTheDecember2023Cutover(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		date string
 		won  int64
@@ -29,6 +30,7 @@ func TestOracleETFTickFollowsTheDecember2023Cutover(t *testing.T) {
 }
 
 func TestOracleLocksAnETFClosingAtLimitUpOnTheFiveWonGrid(t *testing.T) {
+	t.Parallel()
 	bar := &wp11OracleBar{
 		prevClose: wp11Mul(wp11Int(1_455), wp11Int(wp11Scale)),
 		low:       wp11Mul(wp11Int(1_455), wp11Int(wp11Scale)),

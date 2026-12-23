@@ -96,6 +96,7 @@ func w2FirstRawClose(t *testing.T, recs []StreamRecord) int64 {
 }
 
 func TestW2FChartCacheCollectedForAShorterWindowFailsClosed(t *testing.T) {
+	t.Parallel()
 	run := newW2FChartCacheRun(t, timeline.MakeDate(2024, time.December, 10), wp5KST(2024, time.December, 10, 19, 0))
 	run.withUndatedDelisting(t)
 	err := run.collect(t)
@@ -108,6 +109,7 @@ func TestW2FChartCacheCollectedForAShorterWindowFailsClosed(t *testing.T) {
 }
 
 func TestW2StaleFChartCacheDoesNotBlockAKISCoveredSymbol(t *testing.T) {
+	t.Parallel()
 	run := newW2FChartCacheRun(t, timeline.MakeDate(2024, time.December, 10), wp5KST(2024, time.December, 10, 19, 0))
 	run.market.kisRows["005930"] = wp5FlatRows(timeline.MakeDate(2024, time.December, 2), timeline.MakeDate(2024, time.December, 30), 50_000)
 	run.args = append(run.args, "--kis")
@@ -117,6 +119,7 @@ func TestW2StaleFChartCacheDoesNotBlockAKISCoveredSymbol(t *testing.T) {
 }
 
 func TestW2FChartReconstructionIgnoresSplitsAfterCollection(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name        string
 		collectedAt time.Time
@@ -144,6 +147,7 @@ func TestW2FChartReconstructionIgnoresSplitsAfterCollection(t *testing.T) {
 }
 
 func TestW2EarlyCollectedFChartCacheWarnsAndInfersNoDelisting(t *testing.T) {
+	t.Parallel()
 	run := newW2FChartCacheRun(t, timeline.MakeDate(2024, time.December, 30), wp5KST(2024, time.December, 10, 19, 0))
 	run.withUndatedDelisting(t)
 	if err := run.collect(t); err != nil {
@@ -158,6 +162,7 @@ func TestW2EarlyCollectedFChartCacheWarnsAndInfersNoDelisting(t *testing.T) {
 }
 
 func TestW2FChartCacheCollectedAfterTheWindowStillInfersTheDelisting(t *testing.T) {
+	t.Parallel()
 	run := newW2FChartCacheRun(t, timeline.MakeDate(2024, time.December, 30), wp5KST(2024, time.December, 10, 19, 0))
 	run.withUndatedDelisting(t)
 	files := barCachePaths(run.outDir, fchartCacheSource, "005930")

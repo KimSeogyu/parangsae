@@ -114,6 +114,7 @@ func wp4ReadStreamRecords(t *testing.T, path string) []StreamRecord {
 }
 
 func TestWP4StreamWriteAcceptsAfterHoursFilingsAtSubmissionDate(t *testing.T) {
+	t.Parallel()
 	raws := wp4AfterHoursFilings()
 	rceptDtByNo := make(map[string]string, len(raws))
 	for _, r := range raws {
@@ -178,6 +179,7 @@ func TestWP4StreamWriteAcceptsAfterHoursFilingsAtSubmissionDate(t *testing.T) {
 }
 
 func TestWP4StreamWriteKeepsSubmissionDayEventTsOfAfterHoursFiling(t *testing.T) {
+	t.Parallel()
 	recs := wp4CollectShapedDisclosureRecords(t, wp4AfterHoursFilings()[:1])
 	rec := recs[0]
 	submitted := timeline.MakeDate(2024, time.December, 13)
@@ -204,6 +206,7 @@ func TestWP4StreamWriteKeepsSubmissionDayEventTsOfAfterHoursFiling(t *testing.T)
 }
 
 func TestWP4StreamWriteStillRejectsFilingDatedBeforeSubmission(t *testing.T) {
+	t.Parallel()
 	early := timeline.MakeDate(2024, time.December, 12)
 	ts := early.KSTMarketOpenMicros() + eod1800OffsetMicros
 	rec := StreamRecord{
@@ -223,6 +226,7 @@ func TestWP4StreamWriteStillRejectsFilingDatedBeforeSubmission(t *testing.T) {
 }
 
 func TestWP4StreamWriteKeepsRejectingAcausalAfterHoursFiling(t *testing.T) {
+	t.Parallel()
 	recs := wp4CollectShapedDisclosureRecords(t, wp4AfterHoursFilings()[:1])
 	rec := recs[0]
 	rec.AvailableTs = timeline.NewAvailableTs(rec.EventTs.Micros() - 3600*1_000_000)
@@ -234,6 +238,7 @@ func TestWP4StreamWriteKeepsRejectingAcausalAfterHoursFiling(t *testing.T) {
 }
 
 func TestWP4StreamDecodeKeepsStrictSubmissionDate(t *testing.T) {
+	t.Parallel()
 	recs := wp4CollectShapedDisclosureRecords(t, wp4AfterHoursFilings()[:1])
 	line, err := json.Marshal(recs[0])
 	if err != nil {

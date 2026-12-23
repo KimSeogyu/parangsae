@@ -42,6 +42,7 @@ func quarantinePayloads(t *testing.T, stream *timeline.Stream) map[string]any {
 }
 
 func TestStreamQuarantinesUnreadDisclosuresAndKeepsTheRest(t *testing.T) {
+	t.Parallel()
 	d := timeline.MakeDate(2024, time.December, 16)
 	next := timeline.MakeDate(2024, time.December, 17)
 	line := func(fam event.Family, rceptNo, reportName, plain string) string {
@@ -88,6 +89,7 @@ func TestStreamQuarantinesUnreadDisclosuresAndKeepsTheRest(t *testing.T) {
 }
 
 func TestBlankCommonCellIsQuarantinedInsteadOfBought(t *testing.T) {
+	t.Parallel()
 	const blankCommon = "1. 취득예정주식(주) | 보통주식\n기타주식 | 829,012\n2. 취득예정금액(원) | 보통주식\n기타주식 | 6,263,580,280\n"
 	dates := wp9Sessions(timeline.MakeDate(2024, time.March, 4), 10)
 	for layout, plain := range map[string]string{"rows": blankCommon, "one_cell_per_line": strings.ReplaceAll(blankCommon, " | ", "\n")} {
@@ -113,6 +115,7 @@ func TestBlankCommonCellIsQuarantinedInsteadOfBought(t *testing.T) {
 }
 
 func TestStreamQuarantinesUnreadSizesAndPrices(t *testing.T) {
+	t.Parallel()
 	const offering = "1. 신주의 종류와 수 | 보통주식 (주) | 30,120,482\n기타주식 (주) | -\n5. 증자방식 | 주주배정후 실권주 일반공모\n6. 신주 발행가액 | 확정발행가 | 보통주식 (원) | -\n기타주식 (원) | -\n예정발행가 | 보통주식 (원) | 6,640 | 확정예정일 | 2025년 02월 21일\n기타주식 (원) | - | 확정예정일 | -\n8. 신주배정기준일 | 2025년 01월 15일\n"
 	d := timeline.MakeDate(2024, time.December, 24)
 	replaced := func(text string, pairs ...string) string { return strings.NewReplacer(pairs...).Replace(text) }
@@ -149,6 +152,7 @@ func TestStreamQuarantinesUnreadSizesAndPrices(t *testing.T) {
 }
 
 func TestQuarantinedAmendmentStillRetiresItsOriginal(t *testing.T) {
+	t.Parallel()
 	dates := wp9Sessions(timeline.MakeDate(2024, time.March, 4), 10)
 	filed := dates[0]
 	original := wp4DisclosureLine(t, filed, "005930", event.FamilyBuyback, "20240304000001", "", quarantineAcquireName, quarantineAcquireText)
@@ -186,6 +190,7 @@ func TestQuarantinedAmendmentStillRetiresItsOriginal(t *testing.T) {
 }
 
 func TestCollectWritesAndReportsQuarantinedFilings(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "b001.jsonl")
 	filing := func(rceptNo, plain string) opendart.RawDisclosure {
 		return opendart.RawDisclosure{

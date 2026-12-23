@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path"
 	"strings"
 
+	"github.com/KimSeogyu/parangsae/internal/broker/venuehttp"
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
@@ -52,39 +52,16 @@ func NewQuoteClient(cfg QuoteConfig) (*QuoteClient, error) {
 		Mode: execution.ModeLive, BaseURL: server.String(), AppKey: cfg.AppKey, AppSecret: cfg.AppSecret,
 		TokenCachePath: cfg.TokenCachePath, provenance: cfg.provenance,
 	})
-	inner.http.Transport = quoteOnlyTransport{next: http.DefaultTransport, scheme: server.Scheme, host: server.Host}
+	inner.http.Transport = venuehttp.QuoteOnlyTransport{Next: http.DefaultTransport, Server: server, Allows: allowsQuoteRequest, Refused: ErrQuoteOnly}
 	return &QuoteClient{inner: inner}, nil
 }
 
-type quoteOnlyTransport struct {
-	next   http.RoundTripper
-	scheme string
-	host   string
-}
-
-func (t quoteOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if !t.allows(req) {
-		if req.Body != nil {
-			_ = req.Body.Close()
-		}
-		return nil, fmt.Errorf("%w: %s %s", ErrQuoteOnly, req.Method, req.URL.Path)
-	}
-	return t.next.RoundTrip(req)
-}
-
-func (t quoteOnlyTransport) allows(req *http.Request) bool {
-	u := req.URL
-	if u.Scheme != t.scheme || u.Host != t.host || u.User != nil || (req.Host != "" && req.Host != t.host) {
-		return false
-	}
-	if u.RawPath != "" || path.Clean(u.Path) != u.Path {
-		return false
-	}
-	switch req.Method {
+func allowsQuoteRequest(method, path string) bool {
+	switch method {
 	case http.MethodPost:
-		return u.Path == tokenIssuePath
+		return path == tokenIssuePath
 	case http.MethodGet:
-		return strings.HasPrefix(u.Path, quotationsPathPrefix)
+		return strings.HasPrefix(path, quotationsPathPrefix)
 	default:
 		return false
 	}

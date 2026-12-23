@@ -23,7 +23,7 @@ type wp8bReplayBar struct {
 }
 
 func TestWP8bT1TenderDecisionReplayMatchesCourtOn003410(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	const sym = "003410"
 	filed := timeline.MakeDate(2024, time.February, 5)
 	end := timeline.MakeDate(2024, time.March, 6)
@@ -37,6 +37,7 @@ func TestWP8bT1TenderDecisionReplayMatchesCourtOn003410(t *testing.T) {
 	}
 
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	offer := v.addFiling(t, wp8bFiling{sym: sym, corpCode: "00138224", corpName: "쌍용씨앤이", filed: filed, seq: 7, reportNm: "공개매수신고서", xml: wp8bOfferXML(7_000, filed, end, "")})
 	v.setDartByRange([]opendart.ListItem{offer})
 
@@ -105,7 +106,7 @@ func TestWP8bT1TenderDecisionReplayMatchesCourtOn003410(t *testing.T) {
 }
 
 func TestWP8bT1AmendmentOfConsumedOfferIsNotReentered(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	const sym = "005930"
 	d0 := timeline.MakeDate(2026, time.December, 14)
 	end := instrument.AddKRXTradingDays(d0, 4)
@@ -113,6 +114,7 @@ func TestWP8bT1AmendmentOfConsumedOfferIsNotReentered(t *testing.T) {
 	extended := instrument.AddKRXTradingDays(d0, 15)
 
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	offer := v.addFiling(t, wp8bFiling{sym: sym, corpCode: "00126380", corpName: "삼성전자", filed: d0, seq: 21, reportNm: "공개매수신고서", xml: wp8bOfferXML(66_000, d0, end, "")})
 	v.setDartByRange([]opendart.ListItem{offer})
 	c := newWP8bClockedRunner(t, v, f)
@@ -162,13 +164,14 @@ func TestWP8bT1AmendmentOfConsumedOfferIsNotReentered(t *testing.T) {
 }
 
 func TestWP8bT1WithdrawalRelistedNextDayDoesNotReplaySideEffects(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	const sym = "005930"
 	dayN := timeline.MakeDate(2026, time.December, 14)
 	dayN1 := instrument.AddKRXTradingDays(dayN, 1)
 	end := instrument.AddKRXTradingDays(dayN, 12)
 
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	first := v.addFiling(t, wp8bFiling{sym: sym, corpCode: "00126380", corpName: "삼성전자", filed: dayN, seq: 21, reportNm: "공개매수신고서", xml: wp8bOfferXML(66_000, dayN, end, "")})
 	first.FlrNm = "갑홀딩스"
 	withdrawal := v.addFiling(t, wp8bFiling{sym: sym, corpCode: "00126380", corpName: "삼성전자", filed: dayN, seq: 22, reportNm: "공개매수철회신고서", xml: "<DOCUMENT><P>공개매수를 철회합니다. 최초 접수번호 " + first.RceptNo + "</P></DOCUMENT>"})
@@ -214,13 +217,14 @@ func TestWP8bT1WithdrawalRelistedNextDayDoesNotReplaySideEffects(t *testing.T) {
 }
 
 func TestWP8bT1WithdrawalHeldOpenAcrossPollsKeepsItsFilingTimeAsTheCancelCutoff(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	const sym = "005930"
 	dayN := timeline.MakeDate(2026, time.December, 14)
 	dayN1 := instrument.AddKRXTradingDays(dayN, 1)
 	end := instrument.AddKRXTradingDays(dayN, 12)
 
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	first := v.addFiling(t, wp8bFiling{sym: sym, corpCode: "00126380", corpName: "삼성전자", filed: dayN, seq: 21, reportNm: "공개매수신고서", xml: wp8bOfferXML(66_000, dayN, end, "")})
 	first.FlrNm = "갑홀딩스"
 	v.setDartByRange([]opendart.ListItem{first})
@@ -268,13 +272,14 @@ func TestWP8bT1WithdrawalHeldOpenAcrossPollsKeepsItsFilingTimeAsTheCancelCutoff(
 }
 
 func TestWP8bT1WithdrawalReevaluatedAfterARivalEntryDoesNotForceTheRivalExit(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	const sym = "005930"
 	dayN := timeline.MakeDate(2026, time.December, 14)
 	dayN1 := instrument.AddKRXTradingDays(dayN, 1)
 	end := instrument.AddKRXTradingDays(dayN, 12)
 
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	first := v.addFiling(t, wp8bFiling{sym: sym, corpCode: "00126380", corpName: "삼성전자", filed: dayN, seq: 21, reportNm: "공개매수신고서", xml: wp8bOfferXML(66_000, dayN, end, "")})
 	first.FlrNm = "갑홀딩스"
 	v.setDartByRange([]opendart.ListItem{first})
@@ -341,10 +346,11 @@ func TestWP8bT1WithdrawalReevaluatedAfterARivalEntryDoesNotForceTheRivalExit(t *
 }
 
 func TestWP8bT1UnfilledEntryIsRetriedNextSessionWithinAttemptBudget(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	d0 := timeline.MakeDate(2026, time.December, 14)
 	end := instrument.AddKRXTradingDays(d0, 12)
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	offer := v.addFiling(t, wp8bFiling{sym: "005930", corpCode: "00126380", corpName: "삼성전자", filed: d0, seq: 21, reportNm: "공개매수신고서", xml: wp8bOfferXML(66_000, d0, end, "")})
 	v.setDartByRange([]opendart.ListItem{offer})
 	c := newWP8bClockedRunner(t, v, f)
@@ -388,7 +394,7 @@ func TestWP8bT1UnfilledEntryIsRetriedNextSessionWithinAttemptBudget(t *testing.T
 }
 
 func TestWP8bT1ConcurrentRivalOfferStaysEnterableAfterHeldOfferExits(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	const sym = "005930"
 	d0 := timeline.MakeDate(2026, time.November, 16)
 	endA := instrument.AddKRXTradingDays(d0, 5)
@@ -396,6 +402,7 @@ func TestWP8bT1ConcurrentRivalOfferStaysEnterableAfterHeldOfferExits(t *testing.
 	exitA := instrument.AddKRXTradingDays(endA, -3)
 
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	offerA := v.addFiling(t, wp8bFiling{sym: sym, corpCode: "00126380", corpName: "삼성전자", filed: d0, seq: 21, reportNm: "공개매수신고서", xml: wp8bOfferXML(66_000, d0, endA, "")})
 	offerA.FlrNm = "갑홀딩스"
 	offerB := v.addFiling(t, wp8bFiling{sym: sym, corpCode: "00126380", corpName: "삼성전자", filed: d0, seq: 22, reportNm: "공개매수신고서", xml: wp8bOfferXML(67_000, d0, endB, "대항공개매수 ")})

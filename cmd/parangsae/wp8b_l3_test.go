@@ -13,7 +13,7 @@ import (
 )
 
 func TestWP8bL3NoOrdersOutsideKRXRegularSessionAndQueueForNextSession(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	thu := timeline.MakeDate(2026, time.December, 24)
 	xmas := timeline.MakeDate(2026, time.December, 25)
 	sat := timeline.MakeDate(2026, time.December, 26)
@@ -24,6 +24,7 @@ func TestWP8bL3NoOrdersOutsideKRXRegularSessionAndQueueForNextSession(t *testing
 
 	t.Run("held_exit_waits_for_next_session_without_epoch_bumps", func(t *testing.T) {
 		v, f := wp8bSetupLive(t, 50_000_000)
+		f.windows = wp8bProductionSessionWindows
 		cash, _ := fixed.CashFromInt(50_000_000)
 		led := ledger.New(cash, ledger.AccountingFIFO)
 		px, _ := fixed.PriceFromInt(60_000)
@@ -92,6 +93,7 @@ func TestWP8bL3NoOrdersOutsideKRXRegularSessionAndQueueForNextSession(t *testing
 		fri := timeline.MakeDate(2026, time.December, 18)
 		nextMon := timeline.MakeDate(2026, time.December, 21)
 		v, f := wp8bSetupLive(t, 50_000_000)
+		f.windows = wp8bProductionSessionWindows
 		item := wp8bTenderItem(t, v, fri, 21)
 		v.setDart([]opendart.ListItem{item}, fri.Compact())
 
@@ -135,6 +137,7 @@ func TestWP8bL3NoOrdersOutsideKRXRegularSessionAndQueueForNextSession(t *testing
 }
 
 func TestWP8bL3WithdrawalCancelAllowedInClosingCallButNotAfterClose(t *testing.T) {
+	t.Parallel()
 	day := timeline.MakeDate(2026, time.December, 22)
 	for _, tc := range []struct {
 		label      string
@@ -145,8 +148,8 @@ func TestWP8bL3WithdrawalCancelAllowedInClosingCallButNotAfterClose(t *testing.T
 		{"after close 18:30", wp8bKST(day, 18, 30, 0), 0},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
-			wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 			v, f := wp8bSetupLive(t, 50_000_000)
+			f.windows = wp8bProductionSessionWindows
 			offer := wp8bTenderItem(t, v, day, 41)
 			v.setDart([]opendart.ListItem{offer}, "")
 			c := newWP8bClockedRunner(t, v, f)

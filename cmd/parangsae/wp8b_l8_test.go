@@ -17,6 +17,7 @@ import (
 )
 
 type wp8bLiveFiles struct {
+	*liveTestHost
 	dir     string
 	wal     string
 	ledger  string
@@ -28,11 +29,12 @@ func newWP8bLiveFiles(t *testing.T) wp8bLiveFiles {
 	t.Helper()
 	dir := t.TempDir()
 	return wp8bLiveFiles{
-		dir:     dir,
-		wal:     filepath.Join(dir, "orders.wal.jsonl"),
-		ledger:  filepath.Join(dir, "ledger_snapshot.json"),
-		cache:   filepath.Join(dir, "dart_docs"),
-		tokPath: filepath.Join(dir, "kis_token.json"),
+		liveTestHost: newLiveTestHost(wp8bLegacyTestsAssumeOpenMarket),
+		dir:          dir,
+		wal:          filepath.Join(dir, "orders.wal.jsonl"),
+		ledger:       filepath.Join(dir, "ledger_snapshot.json"),
+		cache:        filepath.Join(dir, "dart_docs"),
+		tokPath:      filepath.Join(dir, "kis_token.json"),
 	}
 }
 
@@ -69,8 +71,6 @@ func wp8bKISClient(t *testing.T, v *wp8bVenue, f wp8bLiveFiles) *kis.Client {
 
 func wp8bSetupLive(t *testing.T, cashWon int64) (*wp8bVenue, wp8bLiveFiles) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
-	setMockLiveCreds(t)
 	v := newWP8bVenue(t, cashWon)
 	f := newWP8bLiveFiles(t)
 	cash, err := fixed.CashFromInt(cashWon)
@@ -161,7 +161,7 @@ func wp8bRunFillScenario(t *testing.T, tc wp8bCrashCase, applyBeforeRestart []bo
 		t.Fatal(err)
 	}
 	v.setAccount(tc.brokerCash, map[string]int64{"005930": tc.brokerQty})
-	rc, out := wp8bRun(t, f.args(v))
+	rc, out := f.run(t, f.args(v))
 	finalLed, _, err := loadLiveSnapshot(f.ledger)
 	if err != nil {
 		t.Fatalf("reload snapshot after restart: %v", err)
@@ -184,6 +184,7 @@ func wp8bLedgerSummary(t *testing.T, led *ledger.Ledger) (int64, int64, int64, i
 }
 
 func TestWP8bL8FillPersistedInWALButNotLedgerIsReappliedOnRestart(t *testing.T) {
+	t.Parallel()
 	cases := []wp8bCrashCase{
 		{
 			name:       "single_fill",
@@ -231,6 +232,7 @@ func TestWP8bL8FillPersistedInWALButNotLedgerIsReappliedOnRestart(t *testing.T) 
 }
 
 func TestWP8bL8BootstrapOverFilledWALSeedsAppliedFillsWithoutDoubleCount(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name          string
 		syncBeforeRun bool
@@ -240,8 +242,6 @@ func TestWP8bL8BootstrapOverFilledWALSeedsAppliedFillsWithoutDoubleCount(t *test
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			setMockLiveCreds(t)
 			v := newWP8bVenue(t, 50_000_000)
 			f := newWP8bLiveFiles(t)
 			kc := wp8bKISClient(t, v, f)
@@ -267,10 +267,10 @@ func TestWP8bL8BootstrapOverFilledWALSeedsAppliedFillsWithoutDoubleCount(t *test
 			}
 			v.setAccount(50_000_000-600_000-120, map[string]int64{"005930": 10})
 
-			if rc, out := wp8bRun(t, f.args(v, "--bootstrap-from-broker")); rc != 0 {
+			if rc, out := f.run(t, f.args(v, "--bootstrap-from-broker")); rc != 0 {
 				t.Fatalf("bootstrap over filled WAL exit %d, want 0\n%s", rc, out)
 			}
-			if rc, out := wp8bRun(t, f.args(v)); rc != 0 {
+			if rc, out := f.run(t, f.args(v)); rc != 0 {
 				t.Fatalf("restart after bootstrap exit %d, want 0 (bootstrapped fills must not be re-applied)\n%s", rc, out)
 			}
 			led, _, err := loadLiveSnapshot(f.ledger)
@@ -285,6 +285,7 @@ func TestWP8bL8BootstrapOverFilledWALSeedsAppliedFillsWithoutDoubleCount(t *test
 }
 
 func TestWP8bL8SnapshotWithoutAppliedFillsIsRejected(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "legacy.json")
 	body := `{"initial_cash_ticks": 100000000000, "cash_ticks": 100000000000, "accounting": "FIFO"}`
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
@@ -297,18 +298,20 @@ func TestWP8bL8SnapshotWithoutAppliedFillsIsRejected(t *testing.T) {
 }
 
 func TestWP8bL8SnapshotAppliedFillAbsentFromWALFailsStartup(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	body := `{"initial_cash_ticks": 5000000000000000, "cash_ticks": 5000000000000000, "accounting": "FIFO", "booked_loss_ticks": {}, "applied_fills": {"ghost-order": {"qty_ticks": 1000000000, "notional_ticks": 60000000000000}}}`
 	if err := os.WriteFile(f.ledger, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rc, out := wp8bRun(t, f.args(v))
+	rc, out := f.run(t, f.args(v))
 	if rc != 1 || !strings.Contains(out, "ghost-order") {
 		t.Fatalf("snapshot fill for an order missing from the WAL must fail startup with exit 1, got %d\n%s", rc, out)
 	}
 }
 
 func TestWP8bL8DailyLossRecordedEvenWhenSnapshotSaveFails(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	blocker := filepath.Join(dir, "not-a-dir")
 	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
@@ -338,7 +341,8 @@ func TestWP8bL8DailyLossRecordedEvenWhenSnapshotSaveFails(t *testing.T) {
 	px, _ := fixed.PriceFromInt(50_000)
 	fee, _ := fixed.NotionalFromInt(100)
 	zero, _ := fixed.NewNotional(0)
-	err = runner.recordFillAndLoss(day, "loss-1", ledger.FillEvent{Date: day, SettleDate: day, Symbol: "005930", Side: ledger.SideBuy, Qty: qty, Price: px, Fee: fee, Tax: zero})
+	notional, _ := fixed.CalcNotional(px, qty)
+	err = runner.recordFillEventsAndLoss(day, "loss-1", []ledger.FillEvent{{Date: day, SettleDate: day, Symbol: "005930", Side: ledger.SideBuy, Qty: qty, Price: px, Fee: fee, Tax: zero}}, liveAppliedFill{qtyTicks: qty.Ticks(), notionalTicks: notional.Ticks()})
 	if err == nil {
 		t.Fatal("expected snapshot save into a non-directory parent to fail")
 	}
@@ -351,6 +355,7 @@ func TestWP8bL8DailyLossRecordedEvenWhenSnapshotSaveFails(t *testing.T) {
 }
 
 func TestWP8bL8CancelWithPartialFillKeepsWatermarkInStepWithWAL(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	kc := wp8bKISClient(t, v, f)
 	led, st, err := loadLiveSnapshot(f.ledger)
@@ -379,7 +384,7 @@ func TestWP8bL8CancelWithPartialFillKeepsWatermarkInStepWithWAL(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.setAccount(50_000_000-240_000-48, map[string]int64{"005930": 4})
-	if rc, out := wp8bRun(t, f.args(v)); rc != 0 {
+	if rc, out := f.run(t, f.args(v)); rc != 0 {
 		t.Fatalf("restart after a cancel with a partial fill exit %d, want 0\n%s", rc, out)
 	}
 	led2, _, err := loadLiveSnapshot(f.ledger)

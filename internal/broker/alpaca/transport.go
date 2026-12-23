@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/KimSeogyu/parangsae/internal/broker/venuehttp"
 	"github.com/KimSeogyu/parangsae/internal/execution"
 )
 
@@ -56,7 +57,7 @@ func (c *Client) doGet(ctx context.Context, rawURL string) (httpResult, error) {
 	if err != nil {
 		return httpResult{}, markTransient(c.scrubErr(err))
 	}
-	body, readErr := readBounded(resp.Body, MaxResponseBytes)
+	body, readErr := venuehttp.ReadBounded(resp.Body, MaxResponseBytes, ErrResponseTooLarge)
 	_ = resp.Body.Close()
 	if readErr != nil {
 		if !errors.Is(readErr, ErrResponseTooLarge) {
@@ -92,7 +93,7 @@ func (c *Client) sendWrite(req *http.Request) (httpResult, error) {
 	if err != nil {
 		return httpResult{}, c.scrubErr(err)
 	}
-	body, readErr := readBounded(resp.Body, MaxResponseBytes)
+	body, readErr := venuehttp.ReadBounded(resp.Body, MaxResponseBytes, ErrResponseTooLarge)
 	_ = resp.Body.Close()
 	if readErr != nil {
 		return httpResult{}, c.scrubErr(readErr)

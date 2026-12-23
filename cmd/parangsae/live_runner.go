@@ -106,6 +106,7 @@ type liveRunner struct {
 	led             *ledger.Ledger
 	state           *liveRuntimeState
 	logger          *slog.Logger
+	windows         func(time.Time) liveSessionWindows
 	unknownRequery  map[string]time.Time
 	haltBlocked     map[string]uint64
 	adapter         *liveAdapterConfig

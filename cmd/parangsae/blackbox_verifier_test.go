@@ -58,6 +58,7 @@ func bbDailyBars(sym string, mkt instrument.Market, start timeline.Date, n int, 
 }
 
 func TestBlackboxAll12StrategiesNonHollowCourtP1P2(t *testing.T) {
+	t.Parallel()
 	start := timeline.MakeDate(2026, time.January, 2)
 	d1 := instrument.AddKRXTradingDays(start, 1)
 	d2 := instrument.AddKRXTradingDays(start, 2)
@@ -249,6 +250,7 @@ func TestBlackboxAll12StrategiesNonHollowCourtP1P2(t *testing.T) {
 }
 
 func TestBlackboxStrategyTargetedCounterexamples(t *testing.T) {
+	t.Parallel()
 	d0 := timeline.MakeDate(2026, time.February, 2)
 	d1 := timeline.MakeDate(2026, time.February, 3)
 	d2 := timeline.MakeDate(2026, time.February, 4)

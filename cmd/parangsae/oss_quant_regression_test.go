@@ -25,6 +25,7 @@ import (
 )
 
 func TestOSSBarterRS300WinRateSanityViaCourt(t *testing.T) {
+	t.Parallel()
 	start := timeline.MakeDate(2026, time.January, 2)
 	var facts []timeline.Fact
 	d := start
@@ -110,6 +111,7 @@ func (s *funcStrategy) OnDecision(ctx *engine.CausalContext) ([]execution.OrderR
 }
 
 func TestOSSOpenDartReader7And11And50AndCP949(t *testing.T) {
+	t.Parallel()
 	av1 := timeline.NewAvailableTs(timeline.MakeDate(2025, time.March, 1).KSTMarketCloseMicros())
 	av2 := timeline.NewAvailableTs(timeline.MakeDate(2025, time.March, 10).KSTMarketCloseMicros())
 
@@ -210,6 +212,7 @@ func TestOSSOpenDartReader7And11And50AndCP949(t *testing.T) {
 }
 
 func TestOSSKISAdjFlagPolarityAPBKCodesPaginationAndT2Cash(t *testing.T) {
+	t.Parallel()
 	var rawCalls atomic.Int32
 	var adjCalls atomic.Int32
 	var tokenCalls atomic.Int32

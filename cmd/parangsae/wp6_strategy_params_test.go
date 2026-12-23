@@ -7,6 +7,7 @@ import (
 )
 
 func TestWP6CourtStrategyParamsRenderDeterministically(t *testing.T) {
+	t.Parallel()
 	for _, key := range wp6ResolvableStrategyKeys(t) {
 		factory, err := resolveStrategyFactory(key)
 		if err != nil {

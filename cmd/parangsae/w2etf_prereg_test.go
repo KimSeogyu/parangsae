@@ -11,6 +11,7 @@ import (
 const w2etfTrialsBeforeTheFamily = 3
 
 func TestW2ETFPreregistrationsStateTheFrozenParameters(t *testing.T) {
+	t.Parallel()
 	for _, c := range w2etfCases() {
 		slug := "2026-12-22-" + strings.ReplaceAll(c.key, "_", "-")
 		raw, err := os.ReadFile(filepath.Join("..", "..", "research", "prereg", slug+".md"))

@@ -13,6 +13,7 @@ import (
 )
 
 func TestWP9DividendCarryHolidayRecordDateExitsOnExDateAndSkipsLastCumEntry(t *testing.T) {
+	t.Parallel()
 	record := timeline.MakeDate(2024, time.December, 31)
 	exDate := timeline.MakeDate(2024, time.December, 27)
 	lastCum := timeline.MakeDate(2024, time.December, 26)
@@ -60,6 +61,7 @@ func TestWP9DividendCarryHolidayRecordDateExitsOnExDateAndSkipsLastCumEntry(t *t
 }
 
 func TestWP9DividendCarryTradingDayRecordDateKeepsTwoSessionCumBoundary(t *testing.T) {
+	t.Parallel()
 	record := timeline.MakeDate(2024, time.April, 1)
 	exDate := timeline.MakeDate(2024, time.March, 29)
 	dates := wp9Sessions(timeline.MakeDate(2024, time.March, 4), 30)
@@ -91,6 +93,7 @@ func TestWP9DividendCarryTradingDayRecordDateKeepsTwoSessionCumBoundary(t *testi
 }
 
 func TestWP9DividendCarryPreOpenStepOnLastCumDateKeepsPositionThroughClose(t *testing.T) {
+	t.Parallel()
 	record := timeline.MakeDate(2024, time.April, 1)
 	exDate := timeline.MakeDate(2024, time.March, 29)
 	lastCum := timeline.MakeDate(2024, time.March, 28)

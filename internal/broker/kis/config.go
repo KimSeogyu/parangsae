@@ -6,15 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/KimSeogyu/parangsae/internal/broker/venuehttp"
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
@@ -59,7 +58,7 @@ type Config struct {
 }
 
 func (cfg Config) String() string {
-	return fmt.Sprintf("kis.Config{Mode:%s BaseURL:%s AppKey:[REDACTED] AppSecret:[REDACTED] AccountNo:[REDACTED] ProdCode:[REDACTED] Credentials:%s}", cfg.Mode.String(), sanitizeBaseURLForLog(cfg.BaseURL), cfg.provenance.String())
+	return fmt.Sprintf("kis.Config{Mode:%s BaseURL:%s AppKey:[REDACTED] AppSecret:[REDACTED] AccountNo:[REDACTED] ProdCode:[REDACTED] Credentials:%s}", cfg.Mode.String(), venuehttp.URLForLog(cfg.BaseURL), cfg.provenance.String())
 }
 
 func (cfg Config) GoString() string {
@@ -101,64 +100,12 @@ type Client struct {
 
 func (c *Client) Mode() execution.Mode { return c.cfg.Mode }
 
-func sanitizeBaseURLForLog(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return "[INVALID_URL]"
-	}
-	u.User = nil
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u.String()
-}
-
-func isLoopbackHost(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	if h == "localhost" {
-		return true
-	}
-	if ip := net.ParseIP(h); ip != nil {
-		return ip.IsLoopback()
-	}
-	return false
-}
-
-func validateBaseURL(mode execution.Mode, rawURL string) error {
-	trimmed := strings.TrimSpace(rawURL)
-	u, err := url.Parse(trimmed)
-	if err != nil || u.Host == "" || u.Hostname() == "" {
-		return fmt.Errorf("%w: invalid base URL", ErrInsecureBaseURL)
-	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("%w: base URL must not contain userinfo, query, or fragment", ErrInsecureBaseURL)
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "https":
-		return nil
-	case "http":
-		if mode == execution.ModeLive && !isLoopbackHost(u.Hostname()) {
-			return fmt.Errorf("%w: got %s", ErrInsecureBaseURL, sanitizeBaseURLForLog(trimmed))
-		}
-		return nil
-	default:
-		return fmt.Errorf("%w: unsupported scheme %q", ErrInsecureBaseURL, u.Scheme)
-	}
-}
-
 func currentKSTDate() timeline.Date {
 	return timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))
 }
 
 func readBounded(r io.Reader, maxBytes int64) ([]byte, error) {
-	lr := io.LimitReader(r, maxBytes+1)
-	b, err := io.ReadAll(lr)
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(b)) > maxBytes {
-		return nil, ErrResponseTooLarge
-	}
-	return b, nil
+	return venuehttp.ReadBounded(r, maxBytes, ErrResponseTooLarge)
 }
 
 func validateKRXSymbol(symbol string) error {
@@ -201,7 +148,7 @@ func NewClient(cfg Config) (*Client, error) {
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = defaultBaseURL(cfg.Mode)
 	}
-	if err := validateBaseURL(cfg.Mode, cfg.BaseURL); err != nil {
+	if _, err := venuehttp.ParseBaseURL(cfg.Mode, cfg.BaseURL, ErrInsecureBaseURL); err != nil {
 		return nil, err
 	}
 	if cfg.AppKey == "" || cfg.AppSecret == "" || cfg.AccountNo == "" {
@@ -234,10 +181,8 @@ func newPacedClient(cfg Config) *Client {
 	return &Client{
 		cfg: cfg,
 		http: &http.Client{
-			Timeout: 20 * time.Second,
-			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-				return fmt.Errorf("%w: HTTP redirects are forbidden", ErrAPIRejected)
-			},
+			Timeout:       20 * time.Second,
+			CheckRedirect: venuehttp.RefuseRedirects(ErrAPIRejected),
 		},
 		minInterval:   minInterval,
 		rateRetryWait: rateRetryWait,

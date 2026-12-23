@@ -166,6 +166,7 @@ func wp11AssertAuditIssues(t *testing.T, name string, got, want []string) {
 }
 
 func TestWP11BarCalendarAuditFindsBarsOnClosedDaysAndMissingSessions(t *testing.T) {
+	t.Parallel()
 	recs := []wp11OracleRecord{
 		wp11AuditFixtureBar(t, "100010", "KRX_KOSPI", "2023-01-20", 5000, 5000, 5000, 5000, 10),
 		wp11AuditFixtureBar(t, "100010", "KRX_KOSPI", "2023-01-23", 5000, 5000, 5000, 5000, 10),
@@ -188,6 +189,7 @@ func TestWP11BarCalendarAuditFindsBarsOnClosedDaysAndMissingSessions(t *testing.
 }
 
 func TestWP11TickGridAndPriceBandAuditFindsViolations(t *testing.T) {
+	t.Parallel()
 	recs := []wp11OracleRecord{
 		wp11AuditFixtureBar(t, "100010", "KRX_KOSPI", "2023-02-01", 10000, 10100, 9900, 10000, 1000),
 		wp11AuditFixtureBar(t, "100010", "KRX_KOSPI", "2023-02-02", 10000, 13000, 9900, 12990, 1000),
@@ -216,6 +218,7 @@ func TestWP11TickGridAndPriceBandAuditFindsViolations(t *testing.T) {
 }
 
 func TestWP11RealDataBarCalendarMatchesKRXCalendar(t *testing.T) {
+	t.Parallel()
 	dir := realDataDir(t)
 	for _, name := range wp11RealDataCanonicalStreams {
 		t.Run(name, func(t *testing.T) {
@@ -228,6 +231,7 @@ func TestWP11RealDataBarCalendarMatchesKRXCalendar(t *testing.T) {
 }
 
 func TestWP11RealDataBarsRespectTickGridAndPriceBand(t *testing.T) {
+	t.Parallel()
 	dir := realDataDir(t)
 	for _, name := range wp11RealDataCanonicalStreams {
 		t.Run(name, func(t *testing.T) {

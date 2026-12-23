@@ -128,12 +128,13 @@ func fillCrashedEntry(t *testing.T, tc entryCrashCase, v *wp8bVenue, cashWon int
 }
 
 func TestLiveEntryInterruptedBeforeItsSnapshotStillSellsOnThePlannedDay(t *testing.T) {
+	t.Parallel()
 	const cashWon = 50_000_000
 	for _, tc := range entryCrashCases() {
 		for _, crash := range []string{"while_the_order_is_posted", "after_the_report_is_logged"} {
 			t.Run(tc.strategy+"/"+crash, func(t *testing.T) {
-				wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 				v, f := wp8bSetupLive(t, cashWon)
+				f.windows = wp8bProductionSessionWindows
 				v.setDartByRange([]opendart.ListItem{tc.filing(t, v)})
 				image, afterReport := crashDuringEntry(t, tc, v, f)
 				if crash == "after_the_report_is_logged" {
@@ -143,14 +144,14 @@ func TestLiveEntryInterruptedBeforeItsSnapshotStillSellsOnThePlannedDay(t *testi
 				fillCrashedEntry(t, tc, v, cashWon)
 
 				args := wp8bWithStrategy(f.args(v), tc.strategy)
-				if rc, out := wp8bRunAt(t, wp8bKST(tc.entryDay, 10, 5, 0), append(args, "--reset-halt")); rc != 0 {
+				if rc, out := f.runAt(t, wp8bKST(tc.entryDay, 10, 5, 0), append(args, "--reset-halt")); rc != 0 {
 					t.Fatalf("restart rc=%d\n%s", rc, out)
 				}
 				for d := instrument.AddKRXTradingDays(tc.entryDay, 1); !d.After(tc.exitDay); d = instrument.AddKRXTradingDays(d, 1) {
 					if got := len(w2SellPosts(v)); got != 0 {
 						t.Fatalf("sold before %s, planned exit %s", d.ISO(), tc.exitDay.ISO())
 					}
-					if rc, out := wp8bRunAt(t, wp8bKST(d, 10, 0, 0), args); rc != 0 {
+					if rc, out := f.runAt(t, wp8bKST(d, 10, 0, 0), args); rc != 0 {
 						t.Fatalf("%s restart rc=%d\n%s", d.ISO(), rc, out)
 					}
 				}
@@ -163,9 +164,10 @@ func TestLiveEntryInterruptedBeforeItsSnapshotStillSellsOnThePlannedDay(t *testi
 }
 
 func TestLiveEntryIsHeldUntilItsExitTargetIsOnDisk(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	tc := entryCrashCases()[0]
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	v.setDartByRange([]opendart.ListItem{tc.filing(t, v)})
 	c := tc.runner(t, v, f)
 	blocker := filepath.Join(f.dir, "not-a-dir")
@@ -196,8 +198,9 @@ func TestLiveEntryIsHeldUntilItsExitTargetIsOnDisk(t *testing.T) {
 }
 
 func TestLiveRejectedEntryLeavesTheSymbolOpenToARivalOfferInTheSamePoll(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	offers := w2AddRivalOffers(t, v, w2SessionsAfterOffer(2))
 	v.setDartByRange([]opendart.ListItem{offers.held, offers.rival})
 	interceptFirstOrder(t, v, func(w http.ResponseWriter, _ *http.Request) {

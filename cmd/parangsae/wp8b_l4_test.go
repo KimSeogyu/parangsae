@@ -9,11 +9,12 @@ import (
 )
 
 func TestWP8bL4FilingAfterCloseDuringDowntimeIsListedFromWatermark(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	fri := timeline.MakeDate(2026, time.December, 18)
 	mon := timeline.MakeDate(2026, time.December, 21)
 
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	v.setDartByRange(nil)
 	c := newWP8bClockedRunner(t, v, f)
 	if err := c.poll(wp8bKST(fri, 10, 0, 0)); err != nil {
@@ -44,12 +45,13 @@ func TestWP8bL4FilingAfterCloseDuringDowntimeIsListedFromWatermark(t *testing.T)
 }
 
 func TestWP8bL4FailedListDoesNotAdvanceWatermark(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	fri := timeline.MakeDate(2026, time.December, 18)
 	mon := timeline.MakeDate(2026, time.December, 21)
 	tue := timeline.MakeDate(2026, time.December, 22)
 
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	v.setDartByRange(nil)
 	c := newWP8bClockedRunner(t, v, f)
 	if err := c.poll(wp8bKST(fri, 10, 0, 0)); err != nil {

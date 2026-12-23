@@ -2,11 +2,11 @@ package binance
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
+
+	"github.com/KimSeogyu/parangsae/internal/broker/venuehttp"
 )
 
 type binanceErrorPayload struct {
@@ -59,106 +59,16 @@ func isTransientStatus(statusCode, apiCode int) bool {
 	return apiCode == -1001 || apiCode == -1007 || apiCode == -1008 || apiCode == -1016
 }
 
-func isQueryDelim(ch byte) bool {
-	switch ch {
-	case '&', ' ', '"', '\'', '\t', '\r', '\n', ')', ']', '}':
-		return true
-	default:
-		return false
+func (c *Client) scrubber(sig string) venuehttp.Scrubber {
+	return venuehttp.Scrubber{
+		Names:   []string{"signature", "apiKey", "apiSecret"},
+		Secrets: []string{c.cfg.APISecret, c.cfg.Ed25519PrivateKey, c.cfg.APIKey, sig},
 	}
 }
 
-func scrubQueryParam(s, key string) string {
-	lower := strings.ToLower(s)
-	needle := strings.ToLower(key) + "="
-	idx := 0
-	var sb strings.Builder
-	for {
-		pos := strings.Index(lower[idx:], needle)
-		if pos < 0 {
-			if idx == 0 {
-				return s
-			}
-			sb.WriteString(s[idx:])
-			return sb.String()
-		}
-		start := idx + pos
-		valStart := start + len(needle)
-		valEnd := valStart
-		for valEnd < len(s) && !isQueryDelim(s[valEnd]) {
-			valEnd++
-		}
-		sb.WriteString(s[idx:valStart])
-		sb.WriteString("[REDACTED]")
-		idx = valEnd
-	}
-}
+func (c *Client) scrub(s, sig string) string { return c.scrubber(sig).Text(s) }
 
-func scrubGenericSecrets(s string) string {
-	for _, k := range []string{"signature", "X-MBX-APIKEY", "apiKey", "apiSecret"} {
-		s = scrubQueryParam(s, k)
-	}
-	return s
-}
-
-func (c *Client) scrub(s, sig string) string {
-	out := scrubGenericSecrets(s)
-	escapedSig := ""
-	if sig != "" {
-		escapedSig = url.QueryEscape(sig)
-	}
-	for _, secret := range []string{c.cfg.APISecret, c.cfg.Ed25519PrivateKey, c.cfg.APIKey, escapedSig, sig} {
-		if secret != "" {
-			out = strings.ReplaceAll(out, secret, "[REDACTED]")
-		}
-	}
-	return out
-}
-
-func (c *Client) scrubURL(rawURL, sig string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return c.scrub(rawURL, sig)
-	}
-	u.User = nil
-	if u.RawQuery != "" {
-		q := u.Query()
-		for _, k := range []string{"signature", "apiKey"} {
-			if q.Has(k) {
-				q.Set(k, "REDACTED")
-			}
-		}
-		u.RawQuery = q.Encode()
-	}
-	return c.scrub(u.String(), sig)
-}
-
-func (c *Client) scrubErr(err error, sig string) error {
-	if err == nil {
-		return nil
-	}
-	var uErr *url.Error
-	if errors.As(err, &uErr) {
-		cleanURL := c.scrubURL(uErr.URL, sig)
-		inner := uErr.Err
-		if inner != nil {
-			orig := inner.Error()
-			if scrubbed := c.scrub(orig, sig); scrubbed != orig {
-				inner = errors.New(scrubbed)
-			}
-		}
-		return &url.Error{
-			Op:  uErr.Op,
-			URL: cleanURL,
-			Err: inner,
-		}
-	}
-	orig := err.Error()
-	if scrubbed := c.scrub(orig, sig); scrubbed != orig {
-		return errors.New(scrubbed)
-	}
-	return err
-}
+func (c *Client) scrubErr(err error, sig string) error { return c.scrubber(sig).Error(err) }
 
 func (c *Client) diagnostic() string {
 	return fmt.Sprintf("mode=%s venue=%s credentials=%s", c.cfg.Mode.String(), c.cfg.Venue.String(), c.cfg.provenance.String())

@@ -17,6 +17,7 @@ import (
 )
 
 func TestClosingCallBuyLimitIsTheHighestTickAtMostOnePercentAboveThePrice(t *testing.T) {
+	t.Parallel()
 	for _, market := range []instrument.Market{instrument.MarketKRXETF, instrument.MarketKRXKOSPI, instrument.MarketKRXKOSDAQ} {
 		for _, day := range []timeline.Date{timeline.MakeDate(2022, time.June, 2), w2Wed} {
 			for won := int64(1); won <= 600_000; won += 1 + won/997 {
@@ -46,9 +47,9 @@ type limitRetryCase struct {
 
 func newLimitRetryCase(t *testing.T, spotWon int64) *limitRetryCase {
 	t.Helper()
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	universe := wp8bETFUniverse()[:1]
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	cv := newWP8bChartVenue(t, v, wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(w2Tue, 80)))
 	c := &limitRetryCase{wp8bClockedRunner: newWP8bAdapterRunner(t, v, f, "etf_risk_parity", universe, nil, cv.srv.URL), venue: v, chart: cv, sym: universe[0].symbol, log: &bytes.Buffer{}}
 	c.runner.logger = slog.New(slog.NewJSONHandler(c.log, nil))
@@ -73,6 +74,7 @@ func (c *limitRetryCase) requireLimitBuys(t *testing.T, want ...[2]int64) {
 }
 
 func TestClosingCallBuyWaitsWhileItsLimitWouldPassTheUpperPriceLimit(t *testing.T) {
+	t.Parallel()
 	c := newLimitRetryCase(t, 20_000)
 	c.venue.upperWon[c.sym] = 20_195
 	if err := c.poll(wp8bKST(w2Tue, 15, 21, 0)); err != nil {
@@ -111,6 +113,7 @@ func (c *limitRetryCase) lastEntry(t *testing.T) execution.OrderEntry {
 }
 
 func TestClosingCallBuyAtExactlyTheUpperPriceLimitIsSent(t *testing.T) {
+	t.Parallel()
 	c := newLimitRetryCase(t, 20_000)
 	c.venue.upperWon[c.sym] = 20_200
 	if err := c.poll(wp8bKST(w2Tue, 15, 21, 0)); err != nil {
@@ -120,6 +123,7 @@ func TestClosingCallBuyAtExactlyTheUpperPriceLimitIsSent(t *testing.T) {
 }
 
 func TestClosingCallBuyIsRetriedAtAFreshLimitAfterAPartialFill(t *testing.T) {
+	t.Parallel()
 	c := newLimitRetryCase(t, 20_000)
 	if err := c.poll(wp8bKST(w2Tue, 15, 21, 0)); err != nil {
 		t.Fatal(err)
@@ -135,6 +139,7 @@ func TestClosingCallBuyIsRetriedAtAFreshLimitAfterAPartialFill(t *testing.T) {
 }
 
 func TestClosingCallBuyIsRetriedAtAFreshLimitAfterAnUnknownOutcome(t *testing.T) {
+	t.Parallel()
 	c := newLimitRetryCase(t, 20_000)
 	c.venue.setOrderMode(wp8bOrderHTTP500)
 	if err := c.poll(wp8bKST(w2Tue, 15, 21, 0)); err == nil || !c.guard.IsHalted() {
@@ -157,6 +162,7 @@ func TestClosingCallBuyIsRetriedAtAFreshLimitAfterAnUnknownOutcome(t *testing.T)
 }
 
 func TestCappedClosingCallBuyRetriedAtAHigherPriceShrinksToTheCapAtItsFreshLimit(t *testing.T) {
+	t.Parallel()
 	c := newLimitRetryCase(t, 20_000)
 	c.runner.maxOrderKRW, _ = fixed.NotionalFromInt(5_000_000)
 	c.chart.setRejectNext(1)
@@ -219,6 +225,7 @@ func TestClosingCallBuyKeepsItsFullTimeAfterASlowPriceLookup(t *testing.T) {
 }
 
 func TestClosingCallBuyThatMissedItsLimitIsDecidedAgainOnTheNextClose(t *testing.T) {
+	t.Parallel()
 	c := newLimitRetryCase(t, 20_000)
 	if err := c.poll(wp8bKST(w2Tue, 15, 21, 0)); err != nil {
 		t.Fatal(err)

@@ -10,8 +10,9 @@ import (
 )
 
 func TestWP8bL6AdapterDecisionProgressesAcrossPollsUnderBrokerPacing(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	mon := timeline.MakeDate(2026, time.December, 21)
 	inner := &wp8bBarFeed{bars: wp8bSynthBars(wp8bTrendPaths(wp8bETFUniverse()), wp8bSessionsEndingAt(mon, 80))}
 	feed := &wp8bBudgetFeed{inner: inner}
@@ -32,8 +33,9 @@ func TestWP8bL6AdapterDecisionProgressesAcrossPollsUnderBrokerPacing(t *testing.
 }
 
 func TestWP8bL6AdapterPersistsTheDecisionBeforeTheFirstOrderLeaves(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	mon := timeline.MakeDate(2026, time.December, 21)
 	cv := newWP8bChartVenue(t, v, wp8bSynthBars(wp8bTrendPaths(wp8bETFUniverse()), wp8bSessionsEndingAt(mon, 80)))
 	persistedAtFirstPost := false
@@ -56,8 +58,9 @@ func TestWP8bL6AdapterPersistsTheDecisionBeforeTheFirstOrderLeaves(t *testing.T)
 }
 
 func TestWP8bL6AdapterNextDecisionSeesItsOwnFills(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	tue := timeline.MakeDate(2026, time.December, 22)
 	bars := wp8bSynthBars(wp8bTrendPaths(wp8bETFUniverse()), wp8bSessionsEndingAt(tue, 80))
 	cv := newWP8bChartVenue(t, v, bars)

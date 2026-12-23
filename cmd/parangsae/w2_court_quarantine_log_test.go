@@ -14,6 +14,7 @@ import (
 )
 
 func TestW2CourtReportsQuarantinedFilingsOfBothStreams(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	streamWithUnreadable := func(name string, d timeline.Date, rceptNo string) string {
 		path := filepath.Join(dir, name)

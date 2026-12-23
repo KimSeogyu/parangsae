@@ -63,6 +63,7 @@ func TestBooleanFlagFollowedByFalseIsRefusedInsteadOfReadAsTrue(t *testing.T) {
 }
 
 func TestBooleanFlagWithAnAttachedValueIsAccepted(t *testing.T) {
+	t.Parallel()
 	cf, err := parseCourtFlags([]string{"--unlock-holdout=false", "--idle-rate-bps=0"})
 	if err != nil || cf.unlockHoldout || cf.idleRateBps != 0 {
 		t.Fatalf("--unlock-holdout=false parsed as unlock=%v idle=%d err=%v", cf.unlockHoldout, cf.idleRateBps, err)
@@ -78,6 +79,7 @@ func TestCourtWithAStrayArgumentRecordsNoTrial(t *testing.T) {
 }
 
 func TestImportWithAStrayArgumentWritesNoStream(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	in, out := filepath.Join(dir, "in.csv"), filepath.Join(dir, "out.jsonl")
 	if err := os.WriteFile(in, []byte("date,open,high,low,close,volume\n2024-01-02,100,102,99,101,50000\n"), 0o600); err != nil {

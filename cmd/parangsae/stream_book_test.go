@@ -14,6 +14,7 @@ import (
 )
 
 func TestDecodeAndWriteBookStreamRecords(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2024, time.January, 2)
 	t0 := d1.USMarketOpenMicros()
 	t1 := t0 + 1_000_000

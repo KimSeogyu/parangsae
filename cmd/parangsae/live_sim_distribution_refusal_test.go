@@ -32,6 +32,7 @@ func (r *simRun) requireRefusedUnchanged(d timeline.Date, hh, mm int, want ...st
 }
 
 func TestSimBooksNothingFromAReadThatTheFactorMovedIn(t *testing.T) {
+	t.Parallel()
 	exDate := timeline.MakeDate(2027, time.January, 27)
 	r := newSimRun(t, "etf_equal_weight", simTestDual("etf_equal_weight", simLastSession, 365, simPayout(t, simStockETF, exDate, 300)))
 	bought := instrument.AddKRXTradingDays(exDate, -129)
@@ -74,6 +75,7 @@ func (r *simRun) edit(name string, change func(m map[string]any)) {
 }
 
 func TestSimRefusesADistributionDatedAheadOfTheClock(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight", simPayout(t, simStockETF, simDec28, 300)))
 	r.startAndBuy(10_000_000)
 	r.mustAt(simDec28, 18, 1)
@@ -90,6 +92,7 @@ func TestSimRefusesADistributionDatedAheadOfTheClock(t *testing.T) {
 }
 
 func TestSimStopsWhenKISRevisesABookedDistribution(t *testing.T) {
+	t.Parallel()
 	plain := simDualThroughJanuary("etf_equal_weight")
 	full := simDualThroughJanuary("etf_equal_weight", simPayout(t, simStockETF, simDec28, 300))
 	prior := simRawClose(t, plain, simStockETF, simDec24) / fixed.Scale

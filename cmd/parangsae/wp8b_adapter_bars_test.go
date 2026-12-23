@@ -91,7 +91,7 @@ func wp8bAllSymbols(u []liveUniverseMember) []string {
 }
 
 func TestWP8bAdapterSessionMissingOneSymbolBarIsNotDecidedUntilItIsPublished(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	universe := wp8bETFUniverse()
 	days := wp8bSessionsEndingAt(timeline.MakeDate(2026, time.December, 18), 90)
 	bars := wp8bSynthBars(wp8bRegimePaths(universe), days)
@@ -99,6 +99,7 @@ func TestWP8bAdapterSessionMissingOneSymbolBarIsNotDecidedUntilItIsPublished(t *
 	res, rec := wp8bCourtRun(t, "etf_risk_parity", bars, initCash, instrument.MarketKRXETF)
 
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	feed := &wp8bWithholdingFeed{inner: &wp8bBarFeed{bars: bars}}
 	c := newWP8bAdapterRunner(t, v, f, "etf_risk_parity", universe, feed, "")
 	decisionsWithOrders := 0
@@ -145,10 +146,11 @@ func TestWP8bAdapterSessionMissingOneSymbolBarIsNotDecidedUntilItIsPublished(t *
 }
 
 func TestWP8bAdapterSessionBarsPublishedAfterTheFirstPollAreRefetched(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	universe := wp8bETFUniverse()
 	mon := timeline.MakeDate(2026, time.December, 21)
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	feed := &wp8bWithholdingFeed{inner: &wp8bBarFeed{bars: wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(mon, 80))}}
 	c := newWP8bAdapterRunner(t, v, f, "etf_risk_parity", universe, feed, "")
 
@@ -174,7 +176,7 @@ func TestWP8bAdapterSessionBarsPublishedAfterTheFirstPollAreRefetched(t *testing
 }
 
 func TestWP8bAdapterHaltedSessionRowStillDecides(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	universe := wp8bETFUniverse()
 	mon := timeline.MakeDate(2026, time.December, 21)
 	bars := wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(mon, 80))
@@ -188,6 +190,7 @@ func TestWP8bAdapterHaltedSessionRowStillDecides(t *testing.T) {
 	last.VerifiedRaw = false
 
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	c := newWP8bAdapterRunner(t, v, f, "etf_risk_parity", universe, &wp8bBarFeed{bars: bars}, "")
 	if err := c.poll(wp8bKST(mon, 18, 0, 1)); err != nil {
 		t.Fatalf("a halted session row is a published bar and must not block the decision: %v", err)

@@ -141,6 +141,7 @@ func (q *simQuoteServer) requireQuotesOnly(t *testing.T) {
 }
 
 type simRun struct {
+	*liveTestHost
 	t        *testing.T
 	quotes   *simQuoteServer
 	dir      string
@@ -150,13 +151,12 @@ type simRun struct {
 
 func newSimRun(t *testing.T, strategy string, dual map[string][]kis.DualDailyBar) *simRun {
 	t.Helper()
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
-	setMockLiveCreds(t)
+	host := newLiveTestHost(wp8bProductionSessionWindows)
 	for _, paperOnly := range []string{"KIS_PAPER_APP_KEY", "KIS_PAPER_APP_SECRET", "KIS_PAPER_ACCOUNT_NO"} {
-		t.Setenv(paperOnly, "")
+		delete(host.creds, paperOnly)
 	}
 	return &simRun{
-		t: t, quotes: newSimQuoteServer(t, dual), dir: t.TempDir(), strategy: strategy,
+		liveTestHost: host, t: t, quotes: newSimQuoteServer(t, dual), dir: t.TempDir(), strategy: strategy,
 		universe: w2etfUniverseMembers(w2etfStrategyCase{strategy, w2etfMultiAsset}),
 	}
 }
@@ -177,7 +177,7 @@ func (r *simRun) at(d timeline.Date, hh, mm int, extra ...string) (int, string) 
 	r.quotes.mu.Lock()
 	r.quotes.now = now
 	r.quotes.mu.Unlock()
-	return wp8bRunAt(r.t, now, r.args(extra...))
+	return r.runAt(r.t, now, r.args(extra...))
 }
 
 func (r *simRun) mustAt(d timeline.Date, hh, mm int, extra ...string) string {

@@ -38,6 +38,7 @@ import (
 )
 
 func TestRTExploit01_LinkAmendmentChainsCrossCorpCrossFamilyAndOrphan(t *testing.T) {
+	t.Parallel()
 	crossCorp := []opendart.RawDisclosure{
 		{Item: opendart.ListItem{CorpCode: "00126380", StockCode: "005930", ReportNm: "공개매수신고서", RceptNo: "20240501000001", RceptDt: "20240501", FlrNm: "에스엠"}, PlainText: "공개매수신고서"},
 		{Item: opendart.ListItem{CorpCode: "00164779", StockCode: "000660", ReportNm: "공개매수정정신고서", RceptNo: "20240502000002", RceptDt: "20240502", FlrNm: "하이브"}, Supersedes: "20240501000001", PlainText: "정정신고서"},
@@ -74,6 +75,7 @@ func TestRTExploit01_LinkAmendmentChainsCrossCorpCrossFamilyAndOrphan(t *testing
 }
 
 func TestRTExploit02_LinkAmendmentChainsRivalBidderJointFiler(t *testing.T) {
+	t.Parallel()
 	items := []opendart.RawDisclosure{
 		{Item: opendart.ListItem{CorpCode: "00126380", StockCode: "005930", ReportNm: "공개매수신고서", RceptNo: "20240501000001", RceptDt: "20240501", FlrNm: "카카오외1인"}, PlainText: "카카오 공개매수신고서"},
 		{Item: opendart.ListItem{CorpCode: "00126380", StockCode: "005930", ReportNm: "공개매수정정신고서", RceptNo: "20240502000002", RceptDt: "20240502", FlrNm: "하이브"}, PlainText: "최초 접수번호: 20240501000001"},
@@ -112,6 +114,7 @@ func TestRTExploit02_LinkAmendmentChainsRivalBidderJointFiler(t *testing.T) {
 }
 
 func TestRTExploit03_LinkAmendmentChainsRetroactiveAvailableTs(t *testing.T) {
+	t.Parallel()
 	retroTs := timeline.MakeDate(2020, time.January, 2).KSTMarketOpenMicros()
 	items := []opendart.RawDisclosure{{
 		Item:        opendart.ListItem{CorpCode: "00126380", StockCode: "005930", ReportNm: "공개매수신고서", RceptNo: "20240501000001", RceptDt: "20240501", FlrNm: "매수자"},
@@ -124,6 +127,7 @@ func TestRTExploit03_LinkAmendmentChainsRetroactiveAvailableTs(t *testing.T) {
 }
 
 func TestRTExploit04_DecodeKoreanXMLValidUTF8MentioningEUCKR(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`<?xml version="1.0" encoding="utf-8"?><!-- converted from euc-kr --><doc>공개매수신고서</doc>`)
 	got := opendart.DecodeKoreanXML(raw)
 	if !strings.Contains(got, "공개매수신고서") {
@@ -132,6 +136,7 @@ func TestRTExploit04_DecodeKoreanXMLValidUTF8MentioningEUCKR(t *testing.T) {
 }
 
 func TestRTExploit05_NormalizeXMLUnclosedCommentAndAttrGt(t *testing.T) {
+	t.Parallel()
 	unclosedComment := opendart.NormalizeXMLToText([]byte(`앞부분<!-- unclosed<p>공개매수가격 50000원</p>`))
 	if !strings.Contains(unclosedComment, "공개매수가격 50000원") {
 		t.Fatalf("unclosed comment truncated text: %q", unclosedComment)
@@ -147,6 +152,7 @@ func TestRTExploit05_NormalizeXMLUnclosedCommentAndAttrGt(t *testing.T) {
 }
 
 func TestRTExploit06_StockSplitNegatedWithdrawalProse(t *testing.T) {
+	t.Parallel()
 	text := strings.Join([]string{
 		"주요사항보고서(주식분할결정)",
 		"발행주식총수 보통주식 분할전 10,000,000 분할후 50,000,000",
@@ -167,6 +173,7 @@ func TestRTExploit06_StockSplitNegatedWithdrawalProse(t *testing.T) {
 }
 
 func TestRTExploit07_FinancialsEmptyCurrencyFsDivStackedSignDupCapexAndDeterministicFCF(t *testing.T) {
+	t.Parallel()
 	av := timeline.NewAvailableTs(timeline.MakeDate(2026, time.March, 12).KSTMarketCloseMicros())
 	rows := []opendart.FinancialRow{
 		{ReprtCode: "11011", BsnsYear: "2025", SjDiv: "IS", AccountID: "-표준계정코드 미사용-", AccountNm: "매출액", ThstrmAmount: "1000", Currency: "", FsDiv: "CFS"},
@@ -240,6 +247,7 @@ func TestRTExploit07_FinancialsEmptyCurrencyFsDivStackedSignDupCapexAndDetermini
 }
 
 func TestRTExploit08_FChartCommentedItemAndZeroVolOHLCBounds(t *testing.T) {
+	t.Parallel()
 	commented := `<chartdata symbol="005930"><!-- <item data="20240102|10000|10500|9500|10200|1000" /> --><item data="20240103|10200|10600|10100|10500|2000" /></chartdata>`
 	bars, _, err := fchart.ParseFChartXMLReport(commented, "005930", instrument.MarketKRXKOSPI, fchart.DateWindow{})
 	if err != nil {
@@ -275,6 +283,7 @@ func (r *repeatZeroReader) Read(p []byte) (int, error) {
 }
 
 func TestRTExploit09_SeriesDuplicateConflictUnitMismatchAndSizeCap(t *testing.T) {
+	t.Parallel()
 	dupCSV := "date,series,symbol,unit,value,available_ts,revision_id\n" +
 		"2026-01-02,FLOW_FOREIGN_NET_KRW,005930,KRW,100,2026-01-02T18:00:00+09:00,eod\n" +
 		"2026-01-02,FLOW_FOREIGN_NET_KRW,005930,KRW,999,2026-01-02T18:00:00+09:00,eod\n"
@@ -294,6 +303,7 @@ func TestRTExploit09_SeriesDuplicateConflictUnitMismatchAndSizeCap(t *testing.T)
 }
 
 func TestRTExploit10_EventWonUnitLeakForeignCurrencyNextLineDateDashAndNegations(t *testing.T) {
+	t.Parallel()
 	cp := contract.Parser{}
 	pd1, err := cp.Parse(event.DisclosureInput{RceptNo: "20250102000001", RceptDt: "20250102", StockCode: "005930", CorpName: "삼성전자", ReportName: "단일판매ㆍ공급계약체결", PlainText: "(단위: 백만원)\n계약금액(원): 10,000,000\n최근매출액: 100,000,000,000원\n계약해지 사유 없음"})
 	if err != nil {
@@ -334,6 +344,7 @@ func TestRTExploit10_EventWonUnitLeakForeignCurrencyNextLineDateDashAndNegations
 }
 
 func TestRTExploit11_GovernanceAuditOpinionAndCommonVsPreferredDPS(t *testing.T) {
+	t.Parallel()
 	gp := governance.Parser{}
 	aud, err := gp.Parse(event.DisclosureInput{RceptNo: "20250320000001", RceptDt: "20250320", StockCode: "005930", CorpName: "삼성전자", ReportName: "감사보고서제출", PlainText: "감사의견: 적정 (의견거절, 부적정, 한정 사유 없음)"})
 	if err != nil {
@@ -361,6 +372,7 @@ func TestRTExploit11_GovernanceAuditOpinionAndCommonVsPreferredDPS(t *testing.T)
 }
 
 func TestRTExploit12_OwnershipCheckedAddYearNotSharesAndParenNeg(t *testing.T) {
+	t.Parallel()
 	op := ownership.Parser{}
 	pdYear, err := op.Parse(event.DisclosureInput{RceptNo: "20250102000001", RceptDt: "20250102", StockCode: "005930", CorpName: "삼성전자", ReportName: "임원ㆍ주요주주특정증권등소유상황보고서", PlainText: "보고자: 홍길동\n장내매수 2025년 1월 2일 1,000주"})
 	if err != nil {
@@ -385,6 +397,7 @@ func TestRTExploit12_OwnershipCheckedAddYearNotSharesAndParenNeg(t *testing.T) {
 }
 
 func TestRTExploit13_MezzaninePipeTableAndRightsTenderNegatedWithdrawal(t *testing.T) {
+	t.Parallel()
 	mp := mezzanine.Parser{}
 	pm, err := mp.Parse(event.DisclosureInput{RceptNo: "20250401000001", RceptDt: "20250401", StockCode: "010101", CorpName: "테스트", ReportName: "전환가액의조정(전환사채)", PlainText: "| 구분 | 조정전 | 조정후 |\n| 전환가액 | 10,000원 | 7,000원 |"})
 	if err != nil {
@@ -427,6 +440,7 @@ func TestRTExploit13_MezzaninePipeTableAndRightsTenderNegatedWithdrawal(t *testi
 }
 
 func TestRTExploit14_DecodeStreamCrossCorpCrossFamilySupersedes(t *testing.T) {
+	t.Parallel()
 	ts1 := timeline.MakeDate(2024, time.May, 2).KSTMarketCloseMicros()
 	ts2 := timeline.MakeDate(2024, time.May, 3).KSTMarketCloseMicros()
 	lines := []string{
@@ -439,6 +453,7 @@ func TestRTExploit14_DecodeStreamCrossCorpCrossFamilySupersedes(t *testing.T) {
 }
 
 func TestRTExploit15_DecodeStreamHaltedOHLCAndEpochEventTs(t *testing.T) {
+	t.Parallel()
 	ts := timeline.MakeDate(2024, time.May, 2).KSTMarketCloseMicros()
 	haltedBad := `{"kind":"bar","date":"2024-05-02","event_ts":` + strconv.FormatInt(int64(ts), 10) + `,"available_ts":` + strconv.FormatInt(int64(ts), 10) + `,"received_ts":` + strconv.FormatInt(int64(ts), 10) + `,"symbol":"005930","market":"KRX_KOSPI","bar":{"raw_open":"1000","raw_high":"100","raw_low":"99999","raw_close":"1000","volume":"0","is_halted":true}}`
 	if _, _, err := DecodeStreamJSONL(strings.NewReader(haltedBad)); err == nil {
@@ -474,6 +489,7 @@ func makeRTZipBytes(t *testing.T, name string, payload []byte) []byte {
 }
 
 func TestRTExploit16_CollectFChartCorpActionsHoldoutClamp(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var queriedEnds []string
 
@@ -552,6 +568,7 @@ func TestRTExploit16_CollectFChartCorpActionsHoldoutClamp(t *testing.T) {
 }
 
 func TestRTExploit17_ETFCTATrailingStopNoReentryBelowPeak(t *testing.T) {
+	t.Parallel()
 	prices := []int64{
 		10000, 10050, 10100, 10150, 10200, 10250, 10300, 10350, 10400, 10450,
 		10500, 10600, 10700, 10800, 10900, 11000, 11200, 11400, 11600, 11800,
@@ -610,6 +627,7 @@ func TestRTExploit17_ETFCTATrailingStopNoReentryBelowPeak(t *testing.T) {
 }
 
 func TestRTExploit18_BuybackCliffIgnoresStalePreEntryThirdPartyEB(t *testing.T) {
+	t.Parallel()
 	p := func(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
 	q := func(v int64) fixed.Qty { x, _ := fixed.QtyFromInt(v); return x }
 	oldDate := timeline.MakeDate(2022, time.January, 3)
@@ -681,6 +699,7 @@ func TestRTExploit18_BuybackCliffIgnoresStalePreEntryThirdPartyEB(t *testing.T) 
 }
 
 func TestRTExploit19_FlowSmartMoneyNoChurnOnStaleStreak(t *testing.T) {
+	t.Parallel()
 	p := func(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
 	q := func(v int64) fixed.Qty { x, _ := fixed.QtyFromInt(v); return x }
 	d := timeline.MakeDate(2024, time.January, 2)
@@ -748,6 +767,7 @@ func TestRTExploit19_FlowSmartMoneyNoChurnOnStaleStreak(t *testing.T) {
 }
 
 func TestRTExploit20_TenderExchangeVerifiedBarAndSameLineageExit(t *testing.T) {
+	t.Parallel()
 	p := func(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
 	q := func(v int64) fixed.Qty { x, _ := fixed.QtyFromInt(v); return x }
 
@@ -887,6 +907,7 @@ func TestRTExploit20_TenderExchangeVerifiedBarAndSameLineageExit(t *testing.T) {
 }
 
 func TestRTExploit21_SkippedAmendmentChainNoDoubleEntry(t *testing.T) {
+	t.Parallel()
 	p := func(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
 	q := func(v int64) fixed.Qty { x, _ := fixed.QtyFromInt(v); return x }
 	d := timeline.MakeDate(2024, time.May, 2)
@@ -978,6 +999,7 @@ func TestRTExploit21_SkippedAmendmentChainNoDoubleEntry(t *testing.T) {
 }
 
 func TestRTExploit22_LongShortPairNoChurnOnFlatTies(t *testing.T) {
+	t.Parallel()
 	p := func(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
 	q := func(v int64) fixed.Qty { x, _ := fixed.QtyFromInt(v); return x }
 	d := timeline.MakeDate(2024, time.January, 2)
@@ -1023,6 +1045,7 @@ func TestRTExploit22_LongShortPairNoChurnOnFlatTies(t *testing.T) {
 }
 
 func TestRTExploit23_CBRefixRejectsUpwardPipeTableRefix(t *testing.T) {
+	t.Parallel()
 	mp := mezzanine.Parser{}
 	pd, err := mp.Parse(event.DisclosureInput{RceptNo: "20240502000001", RceptDt: "20240502", StockCode: "005930", CorpName: "삼성전자", ReportName: "전환가액의조정(전환사채)", PlainText: "| 구분 | 조정전 | 조정후 |\n| 전환가액 | 10,000원 | 15,000원 |\n최저조정가액비율 70%"})
 	if err != nil {
@@ -1092,6 +1115,7 @@ func TestRTExploit23_CBRefixRejectsUpwardPipeTableRefix(t *testing.T) {
 }
 
 func TestRTExploit24_DividendCarryCommonOnlyDPS(t *testing.T) {
+	t.Parallel()
 	gp := governance.Parser{}
 	pd, err := gp.Parse(event.DisclosureInput{RceptNo: "20240315000001", RceptDt: "20240315", StockCode: "005930", CorpName: "삼성전자", ReportName: "현금ㆍ현물배당결정", PlainText: "1주당 배당금: 우선주 2,500원 / 보통주 1,000원\n배당기준일 2024-03-29"})
 	if err != nil {
@@ -1161,6 +1185,7 @@ func TestRTExploit24_DividendCarryCommonOnlyDPS(t *testing.T) {
 }
 
 func TestR2_01_ParsedDisclosureDeepCloneInTimeline(t *testing.T) {
+	t.Parallel()
 	ts := timeline.Timestamps{
 		Event:     timeline.NewEventTs(1000),
 		Available: timeline.NewAvailableTs(1000),
@@ -1208,6 +1233,7 @@ func TestR2_01_ParsedDisclosureDeepCloneInTimeline(t *testing.T) {
 }
 
 func TestR2_10_HasUnnegatedKeywordScansAllOccurrencesInClause(t *testing.T) {
+	t.Parallel()
 	mixed := "교환사채 신규 발행은 하지 않으나 기존 교환사채 교환대상으로 자사주를 처분함"
 	if !event.HasUnnegatedKeyword(mixed, []string{"교환사채"}) {
 		t.Fatalf("HasUnnegatedKeyword must detect second affirmative occurrence in same clause")

@@ -13,6 +13,7 @@ import (
 )
 
 func TestBuybackCliffExitsEarlyOnlyWhenTreasurySharesReachAnOutsider(t *testing.T) {
+	t.Parallel()
 	const holdDays = 8
 	disposal := func(purpose, counterparty string) string {
 		text := "1. 처분예정주식(주) | 보통주식 | 12,000\n기타주식 | -\n3. 처분예정금액(원) | 보통주식 | 180,000,000\n기타주식 | -\n5. 처분목적 | " + purpose +

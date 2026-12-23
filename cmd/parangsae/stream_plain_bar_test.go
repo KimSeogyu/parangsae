@@ -32,6 +32,7 @@ func assertPlainBarAgreesWithJSON(t *testing.T, line string) bool {
 }
 
 func TestPlainBarDecoderReadsEveryBarTheCollectorWrites(t *testing.T) {
+	t.Parallel()
 	day := timeline.MakeDate(2024, time.December, 30)
 	for _, market := range []instrument.Market{instrument.MarketKRXETF, instrument.MarketKRXKOSPI, instrument.MarketKRXKOSDAQ, instrument.MarketUS} {
 		for _, flag := range []bool{false, true} {
@@ -54,6 +55,7 @@ func TestPlainBarDecoderReadsEveryBarTheCollectorWrites(t *testing.T) {
 }
 
 func TestPlainBarDecoderNeverDisagreesWithJSON(t *testing.T) {
+	t.Parallel()
 	if !assertPlainBarAgreesWithJSON(t, plainBarExample) {
 		t.Fatal("the example bar must be plain")
 	}

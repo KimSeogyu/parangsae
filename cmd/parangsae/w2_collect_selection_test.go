@@ -61,6 +61,7 @@ func w2RequireNoStream(t *testing.T, path string) {
 }
 
 func TestW2ReportNameRegexLimitsDocumentsAndBars(t *testing.T) {
+	t.Parallel()
 	run := newW2SelectionRun(t,
 		w2Filing("005930", "공개매수신고서", "20240305000001"),
 		w2Filing("000660", "공개매수결과보고서", "20240306000001"),
@@ -90,6 +91,7 @@ func TestW2ReportNameRegexLimitsDocumentsAndBars(t *testing.T) {
 }
 
 func TestW2InvalidSelectionFlagsExitTwoBeforeAnyRequest(t *testing.T) {
+	t.Parallel()
 	for _, extra := range [][]string{
 		{"--report-name-regex=("},
 		{"--event-window=20"},

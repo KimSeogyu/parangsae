@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"path"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/KimSeogyu/parangsae/internal/broker/venuehttp"
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
@@ -36,8 +36,8 @@ func (cfg QuoteConfig) String() string {
 	return fmt.Sprintf(
 		"binance.QuoteConfig{Venue:%s BaseURL:%s WSURL:%s APIKey:[REDACTED] Credentials:%s}",
 		cfg.Venue.String(),
-		sanitizeURLForLog(cfg.BaseURL),
-		sanitizeURLForLog(cfg.WSURL),
+		venuehttp.URLForLog(cfg.BaseURL),
+		venuehttp.URLForLog(cfg.WSURL),
 		cfg.provenance.String(),
 	)
 }
@@ -54,15 +54,12 @@ func quoteServerURL(venue Venue, raw string) (*url.URL, error) {
 	if strings.TrimSpace(raw) == "" {
 		raw = DefaultBaseURL(venue, execution.ModeLive)
 	}
-	if err := validateBaseURL(execution.ModeLive, raw); err != nil {
+	base, err := venuehttp.ParseBaseURL(execution.ModeLive, raw, ErrInsecureBaseURL)
+	if err != nil {
 		return nil, err
 	}
-	base, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return nil, fmt.Errorf("%w: invalid URL", ErrQuoteServer)
-	}
 	if strings.Trim(base.EscapedPath(), "/") != "" {
-		return nil, fmt.Errorf("%w: base URL must not have a path, got %s", ErrQuoteServer, sanitizeURLForLog(raw))
+		return nil, fmt.Errorf("%w: base URL must not have a path, got %s", ErrQuoteServer, venuehttp.URLForLog(raw))
 	}
 	return &url.URL{Scheme: base.Scheme, Host: base.Host}, nil
 }
@@ -89,15 +86,9 @@ func NewQuoteClient(cfg QuoteConfig) (*QuoteClient, error) {
 			provenance: cfg.provenance,
 		},
 		http: &http.Client{
-			Timeout: 15 * time.Second,
-			Transport: quoteOnlyTransport{
-				next:   http.DefaultTransport,
-				scheme: server.Scheme,
-				host:   server.Host,
-			},
-			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-				return fmt.Errorf("%w: HTTP redirects are forbidden", ErrAPIRejected)
-			},
+			Timeout:       15 * time.Second,
+			Transport:     venuehttp.QuoteOnlyTransport{Next: http.DefaultTransport, Server: server, Allows: allowsQuoteRequest, Refused: ErrQuoteOnly},
+			CheckRedirect: venuehttp.RefuseRedirects(ErrAPIRejected),
 		},
 		nowFn:        time.Now,
 		orderSymbols: make(map[string]string),
@@ -106,34 +97,8 @@ func NewQuoteClient(cfg QuoteConfig) (*QuoteClient, error) {
 	return &QuoteClient{inner: inner}, nil
 }
 
-type quoteOnlyTransport struct {
-	next   http.RoundTripper
-	scheme string
-	host   string
-}
-
-func (t quoteOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if !t.allows(req) {
-		if req.Body != nil {
-			_ = req.Body.Close()
-		}
-		return nil, fmt.Errorf("%w: %s %s", ErrQuoteOnly, req.Method, req.URL.Path)
-	}
-	return t.next.RoundTrip(req)
-}
-
-func (t quoteOnlyTransport) allows(req *http.Request) bool {
-	if req == nil || req.URL == nil || req.Method != http.MethodGet {
-		return false
-	}
-	u := req.URL
-	if u.Scheme != t.scheme || u.Host != t.host || u.User != nil || (req.Host != "" && req.Host != t.host) {
-		return false
-	}
-	if u.RawPath != "" || path.Clean(u.Path) != u.Path {
-		return false
-	}
-	return isAllowedQuotePath(u.Path)
+func allowsQuoteRequest(method, path string) bool {
+	return method == http.MethodGet && isAllowedQuotePath(path)
 }
 
 func isAllowedQuotePath(p string) bool {

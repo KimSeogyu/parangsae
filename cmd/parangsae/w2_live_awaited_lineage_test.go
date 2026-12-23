@@ -30,10 +30,11 @@ var w2AmendmentForms = []struct {
 }
 
 func TestW2LiveLateDocumentOfAnOlderAmendmentDoesNotReplaceTheNewestTerms(t *testing.T) {
+	t.Parallel()
 	for _, form := range w2AmendmentForms {
 		t.Run(form.name, func(t *testing.T) {
-			wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 			v, f := wp8bSetupLive(t, 50_000_000)
+			f.windows = wp8bProductionSessionWindows
 			offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(8), ""))
 			c, _ := w2EnterAndHoldTender(t, v, f, offer, w2OfferDay)
 			older := w2TenderFiling(t, v, w2OfferDay, 31, "[기재정정]공개매수신고서", "갑홀딩스", form.xml(offer, offer, 20))
@@ -66,10 +67,11 @@ func TestW2LiveLateDocumentOfAnOlderAmendmentDoesNotReplaceTheNewestTerms(t *tes
 }
 
 func TestW2LiveLateOriginalOfATradedAmendmentKeepsItsLineageConsumed(t *testing.T) {
+	t.Parallel()
 	for _, form := range w2AmendmentForms {
 		t.Run(form.name, func(t *testing.T) {
-			wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 			v, f := wp8bSetupLive(t, 50_000_000)
+			f.windows = wp8bProductionSessionWindows
 			original := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(3), ""))
 			traded := w2TenderFiling(t, v, w2OfferDay, 22, "[기재정정]공개매수신고서", "갑홀딩스", form.xml(original, original, 4))
 			extended := w2TenderFiling(t, v, w2SessionsAfterOffer(3), 23, "[기재정정]공개매수신고서", "갑홀딩스", form.xml(original, traded, 15))
@@ -111,6 +113,7 @@ func TestW2LiveLateOriginalOfATradedAmendmentKeepsItsLineageConsumed(t *testing.
 }
 
 func TestW2LiveLateParentReleasesAnAmendmentHeldInATradedLineage(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	traded := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(4), ""))
 	reoffer := w2TenderFiling(t, v, w2OfferDay, 22, "공개매수신고서", "갑홀딩스", wp8bOfferXML(67_000, w2OfferDay, w2SessionsAfterOffer(12), ""))
@@ -119,7 +122,7 @@ func TestW2LiveLateParentReleasesAnAmendmentHeldInATradedLineage(t *testing.T) {
 	v.setDartByRange([]opendart.ListItem{traded, reoffer, amended})
 	c := newW2GatedRunner(t, v, f, g)
 	c.runner.state.filledRcepts[traded.RceptNo] = true
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	f.windows = wp8bProductionSessionWindows
 	w2MustPoll(t, c, wp8bKST(w2OfferDay, 10, 0, 0))
 	st := c.runner.state
 	if !st.isConsumed(amended.RceptNo) || len(v.buyPosts()) != 0 {
@@ -137,8 +140,9 @@ func TestW2LiveLateParentReleasesAnAmendmentHeldInATradedLineage(t *testing.T) {
 }
 
 func TestW2LiveLateWithdrawalDocumentExitsTheOfferItWithdraws(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(8), ""))
 	c, _ := w2EnterAndHoldTender(t, v, f, offer, w2OfferDay)
 	withdrawal := w2TenderFiling(t, v, w2OfferDay, 32, "공개매수철회신고서", "갑홀딩스", w2WithdrawalXML(offer.RceptNo))
@@ -157,8 +161,9 @@ func TestW2LiveLateWithdrawalDocumentExitsTheOfferItWithdraws(t *testing.T) {
 }
 
 func TestW2LiveLateWithdrawalDocumentKeepsAnOfferFiledAfterIt(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	unread := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(65_000, w2OfferDay, w2SessionsAfterOffer(10), ""))
 	withdrawal := w2TenderFiling(t, v, w2OfferDay, 22, "공개매수철회신고서", "갑홀딩스", w2WithdrawalXML(unread.RceptNo))
 	entered := w2TenderFiling(t, v, w2OfferDay, 23, "공개매수신고서", "을파트너스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(12), ""))

@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/secrets"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -22,6 +20,7 @@ type loadedLiveLedger struct {
 }
 
 type liveSession struct {
+	liveEnv
 	opt    liveCLIOptions
 	cfg    validatedLiveConfig
 	wal    *execution.WAL
@@ -29,7 +28,6 @@ type liveSession struct {
 	dart   *opendart.Client
 	guard  *execution.GuardedExecutor
 	logger *slog.Logger
-	now    func() time.Time
 	today  timeline.Date
 }
 
@@ -82,7 +80,7 @@ func (s *liveSession) releaseVenue() {
 }
 
 func (s *liveSession) initExecutor() int {
-	store := secrets.Load()
+	store := s.loadSecrets()
 	var code int
 	if s.venue, code = initVenueClients(s, store); code != 0 {
 		return code
@@ -223,7 +221,7 @@ func (s *liveSession) newRunner(loaded loadedLiveLedger) *liveRunner {
 	runner := &liveRunner{
 		guard: s.guard, wal: s.wal, dart: s.dart, quotes: s.venue.quotes, holdings: s.venue.holdings, parser: strat.parser,
 		strategyName: strat.name, maxOrderKRW: s.cfg.flags.MaxOrderKRW, detailTypes: strat.detailTypes,
-		cacheDir: s.opt.cacheDir, ledgerStatePath: s.opt.ledgerStatePath, pollTimeout: s.opt.pollTimeout, led: loaded.led, state: loaded.state, logger: s.logger,
+		cacheDir: s.opt.cacheDir, ledgerStatePath: s.opt.ledgerStatePath, pollTimeout: s.opt.pollTimeout, led: loaded.led, state: loaded.state, logger: s.logger, windows: s.windows,
 	}
 	if strat.adapterFactory != nil {
 		runner.adapter = &liveAdapterConfig{factory: strat.adapterFactory, universe: strat.universe, bars: s.venue.bars}

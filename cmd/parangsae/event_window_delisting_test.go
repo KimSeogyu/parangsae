@@ -44,6 +44,7 @@ func delistingActions(recs []StreamRecord) string {
 }
 
 func TestEventWindowCollectsAConsolidationJustBeforeTheDelisting(t *testing.T) {
+	t.Parallel()
 	step := timeline.MakeDate(2024, time.September, 23)
 	run := consolidatedThenDelistedRun(t, step, step, step)
 	if err := run.collect(t, "--event-window=3:5", w2MarketMap(t, consolidationMarketMap)); err != nil {
@@ -62,6 +63,7 @@ func TestEventWindowCollectsAConsolidationJustBeforeTheDelisting(t *testing.T) {
 }
 
 func TestEventWindowRefusesAConsolidationHiddenBetweenTheLastWindowAndTheDelisting(t *testing.T) {
+	t.Parallel()
 	step := timeline.MakeDate(2024, time.June, 3)
 	run := consolidatedThenDelistedRun(t, step, step, step)
 	err := run.collect(t, "--event-window=3:5", w2MarketMap(t, consolidationMarketMap))
@@ -72,6 +74,7 @@ func TestEventWindowRefusesAConsolidationHiddenBetweenTheLastWindowAndTheDelisti
 }
 
 func TestEventWindowOpeningInsideTheHaltOfAConsolidationFailsClosedUntilWidened(t *testing.T) {
+	t.Parallel()
 	run := consolidatedThenDelistedRun(t, timeline.MakeDate(2024, time.September, 9), timeline.MakeDate(2024, time.September, 23), timeline.MakeDate(2024, time.September, 24))
 	marketMap := w2MarketMap(t, consolidationMarketMap)
 	err := run.collect(t, "--event-window=3:5", marketMap)
@@ -111,6 +114,7 @@ func filedConsolidation(t *testing.T, day int, den int64) []opendart.CorpActionE
 }
 
 func TestDelistingInUnitsOfAnUnseenConsolidationFailsClosed(t *testing.T) {
+	t.Parallel()
 	bar := func(day int, raw, vol, adj int64) kis.DualDailyBar {
 		return w2Bar(t, "005930", w2MarchDay(day), raw, vol, adj)
 	}
@@ -160,6 +164,7 @@ func TestDelistingInUnitsOfAnUnseenConsolidationFailsClosed(t *testing.T) {
 }
 
 func TestDelistingInUnitsOfTheCollectedSharesIsBooked(t *testing.T) {
+	t.Parallel()
 	bar := func(day int, raw, vol, adj int64) kis.DualDailyBar {
 		return w2Bar(t, "005930", w2MarchDay(day), raw, vol, adj)
 	}

@@ -10,12 +10,12 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func newPollCycle(runCtx context.Context, now time.Time) *pollCycle {
+func (r *liveRunner) newPollCycle(runCtx context.Context, now time.Time) *pollCycle {
 	nowUs := max(timeline.UtcMicros(now.UTC().UnixMicro()), 1)
 	todayDate := timeline.DateFromKSTMicros(nowUs)
 	return &pollCycle{
 		runCtx: runCtx, ctx: runCtx, nowUs: nowUs, todayDate: todayDate, todayCompact: todayDate.Compact(),
-		windows: liveSessionWindowsAt(now), spotCache: make(map[string]fixed.Price),
+		windows: r.windows(now), spotCache: make(map[string]fixed.Price),
 		mktCache: make(map[string]instrument.Market), texts: make(map[string]string),
 	}
 }
@@ -64,7 +64,7 @@ func (r *liveRunner) finishPollCycle(pc *pollCycle, failure error) error {
 }
 
 func (r *liveRunner) pollOnce(ctx context.Context, now time.Time) error {
-	pc := newPollCycle(ctx, now)
+	pc := r.newPollCycle(ctx, now)
 	pollCtx, cancel := r.pollContext(ctx)
 	defer cancel()
 	pc.ctx = pollCtx

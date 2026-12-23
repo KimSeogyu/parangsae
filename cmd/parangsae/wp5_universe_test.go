@@ -12,6 +12,7 @@ import (
 )
 
 func TestWP5ExplicitSymbolWithoutVerifiedBarsFailsClosed(t *testing.T) {
+	t.Parallel()
 	m := newWP5Market(t)
 	m.kisRows["069500"] = wp5FlatRows(timeline.MakeDate(2024, time.December, 16), timeline.MakeDate(2024, time.December, 20), 35_000)
 	srv := m.start()
@@ -35,6 +36,7 @@ func TestWP5ExplicitSymbolWithoutVerifiedBarsFailsClosed(t *testing.T) {
 }
 
 func TestWP5FChartOnlySymbolWithoutCorpActionsFailsClosed(t *testing.T) {
+	t.Parallel()
 	m := newWP5Market(t)
 	m.fchartXML["005930"] = `<chartdata symbol="005930"><item data="20241216|50000|50500|49500|50000|100000"/><item data="20241217|50000|50500|49500|50100|100000"/></chartdata>`
 	srv := m.start()

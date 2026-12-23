@@ -37,6 +37,7 @@ import (
 )
 
 func TestRunDispatchRejectsUnknownSubcommand(t *testing.T) {
+	t.Parallel()
 	if rc := run(nil); rc != 2 {
 		t.Fatalf("empty args: got %d want 2", rc)
 	}
@@ -49,6 +50,7 @@ func TestRunDispatchRejectsUnknownSubcommand(t *testing.T) {
 }
 
 func TestRunLiveRejectsModeLiveFailClosed(t *testing.T) {
+	t.Parallel()
 	rc := run([]string{
 		"live",
 		"--mode=live",
@@ -63,6 +65,7 @@ func TestRunLiveRejectsModeLiveFailClosed(t *testing.T) {
 }
 
 func TestBuildCredReportRedactsSecretsAndWarnsOnWideMode(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	widePath := filepath.Join(dir, "wide.env")
 	strictPath := filepath.Join(dir, "secrets.env")
@@ -155,6 +158,7 @@ func snapshotRunResult(t *testing.T, res *engine.RunResult) []byte {
 }
 
 func TestBuiltInStrategiesMultiSymbol20IterationDeterminism(t *testing.T) {
+	t.Parallel()
 	type symSpec struct {
 		code string
 		mkt  instrument.Market
@@ -303,6 +307,7 @@ func TestBuiltInStrategiesMultiSymbol20IterationDeterminism(t *testing.T) {
 }
 
 func TestBuiltInStrategiesLimitLockRejectionRecovery(t *testing.T) {
+	t.Parallel()
 	initCash, _ := fixed.CashFromInt(20_000_000)
 	cfg := engine.RunConfig{
 		Mode:            execution.ModeBacktest,
@@ -482,6 +487,7 @@ func TestBuiltInStrategiesLimitLockRejectionRecovery(t *testing.T) {
 }
 
 func TestRightsIgnoresWithdrawnPreferredAndTenderExitsOnCancelledResult(t *testing.T) {
+	t.Parallel()
 	initCash, _ := fixed.CashFromInt(50_000_000)
 	cfg := engine.RunConfig{
 		Mode:            execution.ModeBacktest,
@@ -628,6 +634,7 @@ func TestRightsIgnoresWithdrawnPreferredAndTenderExitsOnCancelledResult(t *testi
 }
 
 func TestStreamJSONLCodecRoundTripAndOrdering(t *testing.T) {
+	t.Parallel()
 	if _, err := FormatMarket(instrument.Market(99)); err == nil {
 		t.Fatal("expected FormatMarket to reject unknown market")
 	}
@@ -817,6 +824,7 @@ func TestStreamJSONLCodecRoundTripAndOrdering(t *testing.T) {
 }
 
 func TestLoadStreamJSONLStrictRejectionWithLineErrors(t *testing.T) {
+	t.Parallel()
 	validLine1 := `{"kind":"bar","date":"2024-05-02","event_ts":1714631400000000,"available_ts":1714631400000000,"received_ts":1714631400000000,"symbol":"005930","market":"KRX_KOSPI","bar":{"raw_open":"10000","raw_high":"10100","raw_low":"9900","raw_close":"10000","prev_close":"10000","volume":"50000","is_halted":false,"is_delisted":false,"verified_raw":true}}`
 
 	cases := []struct {
@@ -893,6 +901,7 @@ func TestLoadStreamJSONLStrictRejectionWithLineErrors(t *testing.T) {
 }
 
 func TestReconcileSymbolTimelineThreeTiersAndDelist(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2022, time.May, 2)
 	d2 := timeline.MakeDate(2022, time.May, 3)
 	d3 := timeline.MakeDate(2022, time.May, 4)
@@ -1067,6 +1076,7 @@ func buildCLITenderRecords(startYear, numCycles int) []StreamRecord {
 }
 
 func TestRunCourtCLISingleShotUnlockHoldout(t *testing.T) {
+	t.Parallel()
 	dir := courtTestRepo(t, "github.com/KimSeogyu/parangsae")
 	preregPath := filepath.Join(dir, "research", "prereg", "prereg.md")
 	devPath := filepath.Join(dir, "dev_stream.jsonl")
@@ -1827,18 +1837,15 @@ func newMockLiveHarness(t *testing.T, initialCashKRW int64) *mockLiveHarness {
 
 func setMockLiveCreds(t *testing.T) {
 	t.Helper()
-	t.Setenv("OPENDART_API_KEY", "test-dart-live-key")
-	t.Setenv("KIS_PAPER_APP_KEY", "test-kis-paper-key")
-	t.Setenv("KIS_PAPER_APP_SECRET", "test-kis-paper-secret")
-	t.Setenv("KIS_PAPER_ACCOUNT_NO", "50123456-01")
-	t.Setenv("KIS_LIVE_APP_KEY", "test-kis-live-key")
-	t.Setenv("KIS_LIVE_APP_SECRET", "test-kis-live-secret")
-	t.Setenv("KIS_LIVE_ACCOUNT_NO", "60123456-01")
+	for name, value := range mockLiveCreds() {
+		t.Setenv(name, value)
+	}
 	t.Setenv("PARANGSAE_CACHE_DIR", t.TempDir())
 	t.Setenv("PARANGSAE_SECRETS_FILE", filepath.Join(t.TempDir(), "nonexistent.env"))
 }
 
 func TestRunLiveFlagValidationAndZeroPollIntervalNoPanic(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		args []string
@@ -1903,7 +1910,8 @@ func writeTestCourtReceipt(t *testing.T, dir, name string, v court.Verdict) stri
 }
 
 func TestRunLiveVerifiedReceiptGateEndToEnd(t *testing.T) {
-	setMockLiveCreds(t)
+	t.Parallel()
+	host := newLiveTestHost(wp8bLegacyTestsAssumeOpenMarket)
 	h := newMockLiveHarness(t, 50_000_000)
 	dir := t.TempDir()
 
@@ -1985,7 +1993,7 @@ func TestRunLiveVerifiedReceiptGateEndToEnd(t *testing.T) {
 	}
 	for _, tc := range rejectCases {
 		t.Run(tc.name, func(t *testing.T) {
-			rc := run([]string{
+			rc, out := host.run(t, []string{
 				"live",
 				"--mode=live",
 				"--confirm-live",
@@ -2003,14 +2011,14 @@ func TestRunLiveVerifiedReceiptGateEndToEnd(t *testing.T) {
 				"--once",
 			})
 			if rc != 2 {
-				t.Fatalf("%s: expected exit code 2, got %d", tc.name, rc)
+				t.Fatalf("%s: expected exit code 2, got %d\n%s", tc.name, rc, out)
 			}
 		})
 	}
 
 	liveLedgerPath := filepath.Join(dir, "live_ok.ledger.json")
 	liveWALPath := filepath.Join(dir, "live_ok.wal.jsonl")
-	rc := run([]string{
+	rc, out := host.run(t, []string{
 		"live",
 		"--mode=live",
 		"--confirm-live",
@@ -2028,7 +2036,7 @@ func TestRunLiveVerifiedReceiptGateEndToEnd(t *testing.T) {
 		"--once",
 	})
 	if rc != 0 {
-		t.Fatalf("expected ModeLive with genuine PROVEN_VALID receipt to exit 0, got %d", rc)
+		t.Fatalf("expected ModeLive with genuine PROVEN_VALID receipt to exit 0, got %d\n%s", rc, out)
 	}
 	h.mu.Lock()
 	sawLiveTrID := false
@@ -2044,7 +2052,8 @@ func TestRunLiveVerifiedReceiptGateEndToEnd(t *testing.T) {
 }
 
 func TestRunLivePersistedLedgerBootstrapDriftAndHaltReset(t *testing.T) {
-	setMockLiveCreds(t)
+	t.Parallel()
+	host := newLiveTestHost(wp8bLegacyTestsAssumeOpenMarket)
 	h := newMockLiveHarness(t, 50_000_000)
 	dir := t.TempDir()
 	walPath := filepath.Join(dir, "orders.wal.jsonl")
@@ -2066,12 +2075,12 @@ func TestRunLivePersistedLedgerBootstrapDriftAndHaltReset(t *testing.T) {
 		return append(out, extra...)
 	}
 
-	if rc := run(baseArgs()); rc != 1 {
-		t.Fatalf("expected missing --ledger-state without --bootstrap-from-broker to exit 1, got %d", rc)
+	if rc, out := host.run(t, baseArgs()); rc != 1 {
+		t.Fatalf("expected missing --ledger-state without --bootstrap-from-broker to exit 1, got %d\n%s", rc, out)
 	}
 
-	if rc := run(baseArgs("--bootstrap-from-broker")); rc != 0 {
-		t.Fatalf("expected initial --bootstrap-from-broker to exit 0, got %d", rc)
+	if rc, out := host.run(t, baseArgs("--bootstrap-from-broker")); rc != 0 {
+		t.Fatalf("expected initial --bootstrap-from-broker to exit 0, got %d\n%s", rc, out)
 	}
 	info, err := os.Stat(ledgerPath)
 	if err != nil {
@@ -2081,39 +2090,40 @@ func TestRunLivePersistedLedgerBootstrapDriftAndHaltReset(t *testing.T) {
 		t.Fatalf("expected 0600 permissions on --ledger-state, got %04o", info.Mode().Perm())
 	}
 
-	if rc := run(baseArgs("--bootstrap-from-broker")); rc != 2 {
-		t.Fatalf("expected second --bootstrap-from-broker when snapshot exists to exit 2, got %d", rc)
+	if rc, out := host.run(t, baseArgs("--bootstrap-from-broker")); rc != 2 {
+		t.Fatalf("expected second --bootstrap-from-broker when snapshot exists to exit 2, got %d\n%s", rc, out)
 	}
 
-	if rc := run(baseArgs()); rc != 0 {
-		t.Fatalf("expected normal reconciliation run against matching snapshot to exit 0, got %d", rc)
+	if rc, out := host.run(t, baseArgs()); rc != 0 {
+		t.Fatalf("expected normal reconciliation run against matching snapshot to exit 0, got %d\n%s", rc, out)
 	}
 
 	h.mu.Lock()
 	h.cashKRW = 48_000_000
 	h.mu.Unlock()
-	if rc := run(baseArgs()); rc != 1 {
-		t.Fatalf("expected drifted --ledger-state vs broker to fail Reconcile with exit 1, got %d", rc)
+	if rc, out := host.run(t, baseArgs()); rc != 1 {
+		t.Fatalf("expected drifted --ledger-state vs broker to fail Reconcile with exit 1, got %d\n%s", rc, out)
 	}
 
 	h.mu.Lock()
 	h.cashKRW = 50_000_000
 	h.mu.Unlock()
-	if rc := run(baseArgs()); rc != 1 {
-		t.Fatalf("expected halted WAL to stay halted across Reconcile without --reset-halt (exit 1), got %d", rc)
+	if rc, out := host.run(t, baseArgs()); rc != 1 {
+		t.Fatalf("expected halted WAL to stay halted across Reconcile without --reset-halt (exit 1), got %d\n%s", rc, out)
 	}
 
-	if rc := run(baseArgs("--reset-halt")); rc != 0 {
-		t.Fatalf("expected explicit --reset-halt after passing Reconcile to clear halt and exit 0, got %d", rc)
+	if rc, out := host.run(t, baseArgs("--reset-halt")); rc != 0 {
+		t.Fatalf("expected explicit --reset-halt after passing Reconcile to clear halt and exit 0, got %d\n%s", rc, out)
 	}
 
-	if rc := run(baseArgs()); rc != 0 {
-		t.Fatalf("expected subsequent run after persisted OPERATOR_RESET to exit 0, got %d", rc)
+	if rc, out := host.run(t, baseArgs()); rc != 0 {
+		t.Fatalf("expected subsequent run after persisted OPERATOR_RESET to exit 0, got %d\n%s", rc, out)
 	}
 }
 
 func TestRunLivePaperOnceIntradayTenderDispatchCycle(t *testing.T) {
-	setMockLiveCreds(t)
+	t.Parallel()
+	host := newLiveTestHost(wp8bLegacyTestsAssumeOpenMarket)
 	h := newMockLiveHarness(t, 50_000_000)
 	dir := t.TempDir()
 	walPath := filepath.Join(dir, "orders.wal.jsonl")
@@ -2154,7 +2164,7 @@ func TestRunLivePaperOnceIntradayTenderDispatchCycle(t *testing.T) {
 	h.zipByRcept[tenderRcept] = makeMockZipXML(t, tenderXML)
 	h.mu.Unlock()
 
-	rc := run([]string{
+	rc, out := host.run(t, []string{
 		"live",
 		"--mode=paper",
 		"--strategy=tender",
@@ -2167,7 +2177,7 @@ func TestRunLivePaperOnceIntradayTenderDispatchCycle(t *testing.T) {
 		"--once",
 	})
 	if rc != 0 {
-		t.Fatalf("expected full paper --once intraday tender cycle to exit 0, got %d", rc)
+		t.Fatalf("expected full paper --once intraday tender cycle to exit 0, got %d\n%s", rc, out)
 	}
 
 	h.mu.Lock()
@@ -2311,6 +2321,7 @@ func (p *syncFillPort) FetchAccountState(_ context.Context) (execution.AccountSt
 }
 
 func TestLiveRunnerFillPersistenceRolloverExitAndDailyLossHalt(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	walPath := filepath.Join(dir, "fill.wal.jsonl")
 	ledgerPath := filepath.Join(dir, "fill.ledger.json")
@@ -2423,6 +2434,7 @@ func TestLiveRunnerFillPersistenceRolloverExitAndDailyLossHalt(t *testing.T) {
 		led:             led,
 		state:           st,
 		logger:          logger,
+		windows:         wp8bLegacyTestsAssumeOpenMarket,
 	}
 
 	day1Time := time.UnixMicro(int64(day1.KSTMarketOpenMicros()) + 3600*1_000_000)
@@ -2514,6 +2526,7 @@ func TestLiveRunnerFillPersistenceRolloverExitAndDailyLossHalt(t *testing.T) {
 }
 
 func TestLiveRunnerRightsStrategyAnd50PagePaginationCap(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	walPath := filepath.Join(dir, "rights.wal.jsonl")
 	ledgerPath := filepath.Join(dir, "rights.ledger.json")
@@ -2629,6 +2642,7 @@ func TestLiveRunnerRightsStrategyAnd50PagePaginationCap(t *testing.T) {
 		led:             led,
 		state:           st,
 		logger:          slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		windows:         wp8bLegacyTestsAssumeOpenMarket,
 	}
 	now := time.UnixMicro(int64(exRightsDay.KSTMarketOpenMicros()) + 3600*1_000_000)
 	if err := runner.pollOnce(context.Background(), now); err != nil {
@@ -2643,6 +2657,7 @@ func TestLiveRunnerRightsStrategyAnd50PagePaginationCap(t *testing.T) {
 }
 
 func TestCollectAndLiveSkipAttachmentAmendmentsAndStatus014Filings(t *testing.T) {
+	t.Parallel()
 	day := timeline.MakeDate(2024, time.June, 21)
 	endDt := timeline.MakeDate(2024, time.July, 22)
 	rceptCash := "20240621000001"
@@ -2883,6 +2898,7 @@ II. 공개매수 조건
 		led:             led,
 		state:           st,
 		logger:          slog.New(slog.NewJSONHandler(&liveLog, nil)),
+		windows:         wp8bLegacyTestsAssumeOpenMarket,
 	}
 	pollNow := time.UnixMicro(int64(day.KSTMarketOpenMicros()) + 3600*1_000_000)
 	if err := runner.pollOnce(context.Background(), pollNow); err != nil {
@@ -2926,6 +2942,7 @@ func (r repeatByteReader) Read(p []byte) (int, error) {
 }
 
 func TestAstraStreamUSMarketTimestampsDateValidationAnd17MiBJSONLRoundTrip(t *testing.T) {
+	t.Parallel()
 	usDateEDT := timeline.MakeDate(2024, time.June, 3)
 	usPx, _ := fixed.PriceFromInt(190)
 	usVol, _ := fixed.QtyFromInt(1_000_000)
@@ -3034,6 +3051,7 @@ func TestAstraStreamUSMarketTimestampsDateValidationAnd17MiBJSONLRoundTrip(t *te
 }
 
 func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2022, time.May, 2)
 	d2 := timeline.MakeDate(2022, time.May, 3)
 	d3 := timeline.MakeDate(2022, time.May, 4)
@@ -3195,6 +3213,7 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 }
 
 func TestAstraCollectSurvivorshipPostFilingBarsAliveNoFakeDelistAndBoundaryDelist(t *testing.T) {
+	t.Parallel()
 	fri := timeline.MakeDate(2024, time.May, 3)
 	thu := timeline.MakeDate(2024, time.May, 2)
 	endDt := timeline.MakeDate(2024, time.May, 10)
@@ -3393,6 +3412,7 @@ func TestAstraCollectSurvivorshipPostFilingBarsAliveNoFakeDelistAndBoundaryDelis
 }
 
 func TestAstraStrategyGuardsTenderCancelNoRebuyExpiredRejectAndRights0900CumRightsGuard(t *testing.T) {
+	t.Parallel()
 	initCash, _ := fixed.CashFromInt(50_000_000)
 	cfg := engine.RunConfig{
 		Mode:            execution.ModeBacktest,
@@ -3586,6 +3606,7 @@ func (p *staticAccountPort) FetchAccountState(_ context.Context) (execution.Acco
 }
 
 func TestAstraLiveBootstrapZeroAndNegativeSettledT2CashConservationAndReconcile(t *testing.T) {
+	t.Parallel()
 	dt := timeline.MakeDate(2026, time.May, 6)
 	cash10m, _ := fixed.CashFromInt(10_000_000)
 	cash0, _ := fixed.CashFromInt(0)
@@ -3654,7 +3675,8 @@ func TestAstraLiveBootstrapZeroAndNegativeSettledT2CashConservationAndReconcile(
 }
 
 func TestAstraLiveAsyncKISEndToEndSyncWorkingOrdersCancelDeltaAndRestartReconcile(t *testing.T) {
-	setMockLiveCreds(t)
+	t.Parallel()
+	host := newLiveTestHost(wp8bLegacyTestsAssumeOpenMarket)
 	dir := t.TempDir()
 	walPath := filepath.Join(dir, "async.wal.jsonl")
 	ledgerPath := filepath.Join(dir, "async.ledger.json")
@@ -3853,8 +3875,8 @@ func TestAstraLiveAsyncKISEndToEndSyncWorkingOrdersCancelDeltaAndRestartReconcil
 		return append(base, extra...)
 	}
 
-	if rc := run(liveArgs("--bootstrap-from-broker")); rc != 0 {
-		t.Fatalf("cycle 1 bootstrap + async entry SubmitOrder->StateAcked failed with exit %d", rc)
+	if rc, out := host.run(t, liveArgs("--bootstrap-from-broker")); rc != 0 {
+		t.Fatalf("cycle 1 bootstrap + async entry SubmitOrder->StateAcked failed with exit %d\n%s", rc, out)
 	}
 	mu.Lock()
 	if len(submittedOrders) != 1 || submittedOrders[0]["ORD_QTY"] != "165" {
@@ -3883,8 +3905,8 @@ func TestAstraLiveAsyncKISEndToEndSyncWorkingOrdersCancelDeltaAndRestartReconcil
 	}
 	mu.Unlock()
 
-	if rc := run(liveArgs()); rc != 0 {
-		t.Fatalf("cycle 2 startup SyncWorkingOrders + Reconcile + cancel-exit ReduceOnly sell failed with exit %d", rc)
+	if rc, out := host.run(t, liveArgs()); rc != 0 {
+		t.Fatalf("cycle 2 startup SyncWorkingOrders + Reconcile + cancel-exit ReduceOnly sell failed with exit %d\n%s", rc, out)
 	}
 	mu.Lock()
 	if len(submittedOrders) != 2 || submittedOrders[1]["ORD_QTY"] != "165" {
@@ -3904,8 +3926,8 @@ func TestAstraLiveAsyncKISEndToEndSyncWorkingOrdersCancelDeltaAndRestartReconcil
 	dartItems = nil
 	mu.Unlock()
 
-	if rc := run(liveArgs()); rc != 0 {
-		t.Fatalf("cycle 3 WAL reopen + startup SyncWorkingOrders sell fill + Reconcile failed with exit %d", rc)
+	if rc, out := host.run(t, liveArgs()); rc != 0 {
+		t.Fatalf("cycle 3 WAL reopen + startup SyncWorkingOrders sell fill + Reconcile failed with exit %d\n%s", rc, out)
 	}
 	finalLed, _, err := loadLiveSnapshot(ledgerPath)
 	if err != nil {
@@ -3993,6 +4015,7 @@ func TestAstraLiveAsyncKISEndToEndSyncWorkingOrdersCancelDeltaAndRestartReconcil
 		led:             cLed,
 		state:           cState,
 		logger:          slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		windows:         wp8bLegacyTestsAssumeOpenMarket,
 	}
 	now1 := time.Now()
 	if err := runner.pollOnce(context.Background(), now1); err != nil {
@@ -4083,6 +4106,7 @@ func TestAstraLiveAsyncKISEndToEndSyncWorkingOrdersCancelDeltaAndRestartReconcil
 		led:             pLed,
 		state:           pState,
 		logger:          slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		windows:         wp8bLegacyTestsAssumeOpenMarket,
 	}
 	if err := pRunner.pollOnce(context.Background(), now1.Add(20*time.Second)); err != nil {
 		t.Fatalf("partial-cancel pollOnce #1 failed: %v", err)
@@ -4109,6 +4133,7 @@ func TestAstraLiveAsyncKISEndToEndSyncWorkingOrdersCancelDeltaAndRestartReconcil
 }
 
 func TestAstraR203CourtCLIRejectsEmptyScratchTrialLog(t *testing.T) {
+	t.Parallel()
 	dir := courtTestRepo(t, "github.com/KimSeogyu/parangsae")
 	preregPath := filepath.Join(dir, "research", "prereg", "prereg.md")
 	devPath := filepath.Join(dir, "dev.jsonl")
@@ -4135,6 +4160,7 @@ func TestAstraR203CourtCLIRejectsEmptyScratchTrialLog(t *testing.T) {
 }
 
 func TestAstraR201LiveMultiSliceVWAPAndPrimeRemainderZeroTickReconcile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	todayDate := timeline.MakeDate(2025, time.March, 5)
 	todayCompact := todayDate.Compact()
@@ -4288,6 +4314,7 @@ func TestAstraR201LiveMultiSliceVWAPAndPrimeRemainderZeroTickReconcile(t *testin
 		led:             led,
 		state:           st,
 		logger:          slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		windows:         wp8bLegacyTestsAssumeOpenMarket,
 	}
 
 	mu.Lock()
@@ -4404,6 +4431,7 @@ func TestAstraR201LiveMultiSliceVWAPAndPrimeRemainderZeroTickReconcile(t *testin
 }
 
 func TestAstraR204WithdrawnTenderCancelDeniedRaceAndSamePollRivalOffer(t *testing.T) {
+	t.Parallel()
 	todayDate := timeline.MakeDate(2025, time.March, 5)
 	todayCompact := todayDate.Compact()
 	endDate := timeline.MakeDate(2025, time.March, 28)
@@ -4567,6 +4595,7 @@ func TestAstraR204WithdrawnTenderCancelDeniedRaceAndSamePollRivalOffer(t *testin
 			led:             led,
 			state:           st,
 			logger:          slog.New(slog.NewJSONHandler(io.Discard, nil)),
+			windows:         wp8bLegacyTestsAssumeOpenMarket,
 		}
 
 		mu.Lock()
@@ -4752,6 +4781,7 @@ func TestAstraR204WithdrawnTenderCancelDeniedRaceAndSamePollRivalOffer(t *testin
 			led:             led,
 			state:           st,
 			logger:          slog.New(slog.NewJSONHandler(io.Discard, nil)),
+			windows:         wp8bLegacyTestsAssumeOpenMarket,
 		}
 
 		mu.Lock()
@@ -4936,6 +4966,7 @@ func TestAstraR204WithdrawnTenderCancelDeniedRaceAndSamePollRivalOffer(t *testin
 			led:             led,
 			state:           st,
 			logger:          slog.New(slog.NewJSONHandler(io.Discard, nil)),
+			windows:         wp8bLegacyTestsAssumeOpenMarket,
 		}
 
 		mu.Lock()
@@ -4985,6 +5016,7 @@ func TestAstraR204WithdrawnTenderCancelDeniedRaceAndSamePollRivalOffer(t *testin
 }
 
 func TestAstra2ReconcileHaltBeforeParSplitSynthesizesSplit(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2024, time.April, 29)
 	d2 := timeline.MakeDate(2024, time.April, 30)
 	d3 := timeline.MakeDate(2024, time.May, 2)
@@ -5025,6 +5057,7 @@ func TestAstra2ReconcileHaltBeforeParSplitSynthesizesSplit(t *testing.T) {
 }
 
 func TestAstra2ReconcileSameDayDualSplitsFoldSequentially(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2024, time.May, 2)
 	d2 := timeline.MakeDate(2024, time.May, 3)
 	p100k, _ := fixed.PriceFromInt(100_000)
@@ -5049,6 +5082,7 @@ func TestAstra2ReconcileSameDayDualSplitsFoldSequentially(t *testing.T) {
 }
 
 func TestAstra2TenderStrategyRejectsMixedCashShareSwap(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2024, time.May, 2)
 	dEnd := timeline.MakeDate(2024, time.May, 20)
 	p10k, _ := fixed.PriceFromInt(10_000)
@@ -5099,6 +5133,7 @@ func TestAstra2TenderStrategyRejectsMixedCashShareSwap(t *testing.T) {
 }
 
 func TestAstra2TenderStrategyHandlesPostEntryAmendments(t *testing.T) {
+	t.Parallel()
 	t.Run("ineligible_amendment_triggers_immediate_exit", func(t *testing.T) {
 		d1 := timeline.MakeDate(2024, time.May, 2)
 		d2 := timeline.MakeDate(2024, time.May, 3)
@@ -5244,6 +5279,7 @@ func TestAstra2TenderStrategyHandlesPostEntryAmendments(t *testing.T) {
 }
 
 func TestAstra2DecodeStreamJSONLValidatesDisclosureDateAndRceptNo(t *testing.T) {
+	t.Parallel()
 	d := timeline.MakeDate(2024, time.May, 2)
 	dPrev := timeline.MakeDate(2024, time.May, 1)
 	okEvUs := d.KSTMarketOpenMicros() + 3600*1_000_000
@@ -5379,6 +5415,7 @@ func TestAstra2CollectHistoricalWindowNoFutureStatus58Delist(t *testing.T) {
 }
 
 func TestAstra2SizeLiveEntryRejectsWhenSpotExceedsMaxOrderKRW(t *testing.T) {
+	t.Parallel()
 	remCash := int64(50_000_000) * fixed.Scale
 	spot, _ := fixed.PriceFromInt(2_000_000)
 	maxOrder, _ := fixed.NotionalFromInt(1_000_000)
@@ -5389,6 +5426,7 @@ func TestAstra2SizeLiveEntryRejectsWhenSpotExceedsMaxOrderKRW(t *testing.T) {
 }
 
 func TestAstra2BuildExactNotionalFillEventsExactWhenInitialPxTooHigh(t *testing.T) {
+	t.Parallel()
 	d := timeline.MakeDate(2024, time.May, 2)
 	settle := instrument.AddKRXTradingDays(d, 2)
 	qty, _ := fixed.QtyFromInt(3)
@@ -5417,6 +5455,7 @@ func TestAstra2BuildExactNotionalFillEventsExactWhenInitialPxTooHigh(t *testing.
 }
 
 func TestAstra2LiveExitEpochPreventsCollisionAndRejectExhaustion(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	todayDate := timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))
 	todayCompact := todayDate.Compact()
@@ -5512,7 +5551,7 @@ func TestAstra2LiveExitEpochPreventsCollisionAndRejectExhaustion(t *testing.T) {
 		guard: guard, wal: wal, dart: opendart.New("k", srv.URL), quotes: kisCli,
 		parser: tender.Parser{}, strategyName: "kr_tender_exchange_v1", detailTypes: []string{"D004"},
 		cacheDir: filepath.Join(dir, "docs"), ledgerStatePath: ledgerPath,
-		led: led, state: st, logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		led: led, state: st, logger: slog.New(slog.NewJSONHandler(io.Discard, nil)), windows: wp8bLegacyTestsAssumeOpenMarket,
 	}
 
 	mu.Lock()
@@ -5541,6 +5580,7 @@ func TestAstra2LiveExitEpochPreventsCollisionAndRejectExhaustion(t *testing.T) {
 }
 
 func TestAstra2LivePollDoesNotPoisonRivalOfferInWithdrawalPoll(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	todayDate := timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))
 	todayCompact := todayDate.Compact()
@@ -5622,7 +5662,7 @@ func TestAstra2LivePollDoesNotPoisonRivalOfferInWithdrawalPoll(t *testing.T) {
 		guard: guard, wal: wal, dart: opendart.New("k", srv.URL), quotes: kisCli,
 		parser: tender.Parser{}, strategyName: "kr_tender_exchange_v1", detailTypes: []string{"D004"},
 		cacheDir: filepath.Join(dir, "docs"), ledgerStatePath: ledgerPath,
-		led: led, state: st, logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		led: led, state: st, logger: slog.New(slog.NewJSONHandler(io.Discard, nil)), windows: wp8bLegacyTestsAssumeOpenMarket,
 	}
 	t0 := time.UnixMicro(int64(todayDate.KSTMarketOpenMicros()) + 3600*1_000_000)
 	if err := runner.pollOnce(context.Background(), t0); err != nil {
@@ -5691,6 +5731,7 @@ func (p *scriptedExitPort) QueryOrder(_ context.Context, req execution.QueryOrde
 }
 
 func TestLiveReduceOnlyExitRotatesAfterExpiredOrCanceled(t *testing.T) {
+	t.Parallel()
 	todayDate := timeline.MakeDate(2024, time.May, 2)
 	todayCompact := todayDate.Compact()
 	p10k, _ := fixed.PriceFromInt(10_000)
@@ -5747,7 +5788,7 @@ func TestLiveReduceOnlyExitRotatesAfterExpiredOrCanceled(t *testing.T) {
 				guard: guard, wal: wal, dart: opendart.New("k", srv.URL), quotes: port,
 				parser: tender.Parser{}, strategyName: "kr_tender_exchange_v1", detailTypes: []string{"D004"},
 				cacheDir: filepath.Join(dir, "docs"), ledgerStatePath: ledgerPath,
-				led: led, state: st, logger: slog.New(slog.NewJSONHandler(&logBuf, nil)),
+				led: led, state: st, logger: slog.New(slog.NewJSONHandler(&logBuf, nil)), windows: wp8bLegacyTestsAssumeOpenMarket,
 			}
 			t0 := time.UnixMicro(int64(todayDate.KSTMarketOpenMicros()) + 3600*1_000_000)
 			for i := 0; i < tc.polls; i++ {
@@ -5763,6 +5804,7 @@ func TestLiveReduceOnlyExitRotatesAfterExpiredOrCanceled(t *testing.T) {
 }
 
 func TestStreamKRXETFRoundTrip(t *testing.T) {
+	t.Parallel()
 	mktStr, err := FormatMarket(instrument.MarketKRXETF)
 	if err != nil || mktStr != "KRX_ETF" {
 		t.Fatalf("FormatMarket(MarketKRXETF) = %q, %v", mktStr, err)
@@ -5807,6 +5849,7 @@ func TestStreamKRXETFRoundTrip(t *testing.T) {
 }
 
 func TestStreamFundamentalAndSeriesRoundTripAndDeterministicHash(t *testing.T) {
+	t.Parallel()
 	pEnd := timeline.MakeDate(2025, time.December, 31)
 	pStart := timeline.MakeDate(2025, time.January, 1)
 	fDate := timeline.MakeDate(2026, time.March, 12)
