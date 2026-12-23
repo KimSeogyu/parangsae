@@ -1,4 +1,40 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+head_commit="$(git rev-parse --verify 'HEAD^{commit}')"
+needs_check=0
+while read -r local_ref local_sha remote_ref _; do
+  if [[ "$local_sha" =~ ^0+$ ]]; then
+    continue
+  fi
+  commit="$(git rev-parse --verify "${local_sha}^{commit}")"
+  if [[ "$remote_ref" == refs/tags/* ]] && git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+    echo "pre-push: SKIPPED: the commit of $local_ref is already in origin/main" >&2
+    continue
+  fi
+  needs_check=1
+  if [[ "$commit" != "$head_commit" ]]; then
+    echo "pre-push: NOT CHECKED: $local_ref is not HEAD; the check below covers HEAD only, so CI decides on this ref" >&2
+  fi
+done
+
+if [[ "$needs_check" -eq 0 ]]; then
+  exit 0
+fi
+
+changed="$(git diff --name-only HEAD --)"
+if [[ -n "$changed" ]]; then
+  echo "ERROR: pre-push: these files differ from HEAD, so the check would not test what is pushed. Commit or stash them:" >&2
+  echo "$changed" >&2
+  exit 1
+fi
+
+untracked="$(git ls-files --others --exclude-standard)"
+if [[ -n "$untracked" ]]; then
+  echo "pre-push: NOT PUSHED, but seen by the check: these files are untracked:" >&2
+  echo "$untracked" >&2
+fi
+
 exec "$ROOT/scripts/verify.sh" go
