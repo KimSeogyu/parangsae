@@ -66,5 +66,8 @@ func (c *Client) requestLiveOrders(ctx context.Context) (ibkrLiveOrdersReply, er
 	if err := json.Unmarshal(res.body, &reply); err != nil {
 		return ibkrLiveOrdersReply{}, fmt.Errorf("%w: decode account orders: %w", execution.ErrPayloadInvalid, err)
 	}
+	if reply.Orders == nil {
+		return ibkrLiveOrdersReply{}, fmt.Errorf("%w: account orders reply has no orders list", execution.ErrPayloadInvalid)
+	}
 	return reply, nil
 }
