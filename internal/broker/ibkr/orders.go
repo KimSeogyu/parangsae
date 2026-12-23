@@ -171,6 +171,9 @@ func (c *Client) SubmitOrder(ctx context.Context, req execution.OrderRequest) (e
 	defer cancel()
 
 	conID, err := c.resolveConID(ctx, req.Symbol)
+	if errors.Is(err, errSeveralUSContracts) {
+		return execution.OrderReport{}, fmt.Errorf("%w: %w; pin one in Config.ConIDs", execution.ErrOrderNotSent, err)
+	}
 	if err != nil {
 		return execution.OrderReport{}, fmt.Errorf("%w: %w", execution.ErrOrderNotSent, err)
 	}

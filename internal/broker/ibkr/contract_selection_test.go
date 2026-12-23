@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/KimSeogyu/parangsae/internal/execution"
@@ -74,6 +75,21 @@ func TestSubmitOrderRefusesSymbolWithoutExactlyOneUSListing(t *testing.T) {
 				t.Fatalf("a refused lookup must not be cached: orders=%+v err=%v", listing.orders, err)
 			}
 		})
+	}
+}
+
+func TestPinningAdviceIsGivenOnlyWhereAContractCanBePinned(t *testing.T) {
+	listing := &stockListing{reply: `{"IBM":[{"contracts":[{"conid":8314,"exchange":"NYSE","isUS":true},{"conid":9999,"exchange":"PINK","isUS":true}]}]}`}
+	c := newScriptedClient(t, nil, listing.serve)
+	_, orderErr := c.SubmitOrder(context.Background(), buyFiveIBM(t, "cid-1"))
+	_, quoteErr := (&QuoteClient{inner: c}).FetchContractID(context.Background(), "IBM")
+	for name, err := range map[string]error{"order": orderErr, "quote": quoteErr} {
+		if !errors.Is(err, execution.ErrInvalidOrder) || !strings.Contains(err.Error(), "8314") || !strings.Contains(err.Error(), "9999") {
+			t.Fatalf("%s refusal must name both conids, got %v", name, err)
+		}
+		if got, want := strings.Contains(err.Error(), "Config.ConIDs"), name == "order"; got != want {
+			t.Fatalf("%s refusal mentions Config.ConIDs=%v, want %v: %v", name, got, want, err)
+		}
 	}
 }
 

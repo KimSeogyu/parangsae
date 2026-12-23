@@ -111,6 +111,8 @@ func NewQuoteClient(cfg QuoteConfig) (*QuoteClient, error) {
 	return &QuoteClient{inner: inner}, nil
 }
 
+var errSeveralUSContracts = fmt.Errorf("%w: several US contracts", execution.ErrInvalidOrder)
+
 type trsrvStockEntry struct {
 	Contracts []struct {
 		ConID int64 `json:"conid"`
@@ -161,7 +163,7 @@ func uniqueUSContractID(symbol string, entries []trsrvStockEntry) (int64, error)
 				continue
 			}
 			if found != 0 {
-				return 0, fmt.Errorf("%w: several US contracts for symbol %s (%d, %d); pin one in Config.ConIDs", execution.ErrInvalidOrder, symbol, found, ctr.ConID)
+				return 0, fmt.Errorf("%w for symbol %s (%d, %d)", errSeveralUSContracts, symbol, found, ctr.ConID)
 			}
 			found = ctr.ConID
 		}
