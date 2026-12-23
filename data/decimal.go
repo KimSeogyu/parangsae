@@ -60,7 +60,7 @@ func roundToTicks(plain string) (int64, error) {
 		cut := point + 1 + tickFracDigits
 		kept, dropped = plain[:cut], plain[cut:]
 	}
-	if strings.Trim(dropped, decimalDigitSet) != "" {
+	if kept != strings.TrimSpace(kept) || strings.Trim(dropped, decimalDigitSet) != "" {
 		return 0, fmt.Errorf("%w: %q", fixed.ErrInvalidText, plain)
 	}
 	ticks, err := fixed.ParseDecimal(kept)

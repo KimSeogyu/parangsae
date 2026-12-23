@@ -16,7 +16,7 @@ import (
 )
 
 func loadFlatPriceBar(price, volume string) (intpit.MarketBar, error) {
-	csvText := fmt.Sprintf("date,open,high,low,close,volume\n2024-01-02,%q,%q,%q,%q,%q\n", price, price, price, price, volume)
+	csvText := fmt.Sprintf("date,open,high,low,close,volume\n2024-01-02,\"%s\",\"%s\",\"%s\",\"%s\",\"%s\"\n", price, price, price, price, volume)
 	stream, err := LoadOHLCVCSV(strings.NewReader(csvText), "AAPL", instrument.MarketUS)
 	if err != nil {
 		return intpit.MarketBar{}, err
@@ -91,6 +91,7 @@ func TestImportRejectsMalformedDecimals(t *testing.T) {
 	for _, text := range []string{
 		"1,5", "1.234,56", "1234,567", "12,34,567", ",100", "1,5e2", "1,23456e-2",
 		"1.123456789x", "1.12345678.9", "1.12345678,9", "1.2.3e1", "1e", "e5", "1e19", "-", ".",
+		"1.1234567 8", "1.        5", "1 2e-9", "1. e0", "1.123456\u00a08",
 	} {
 		bar, err := loadFlatPriceBar(text, "1000")
 		if !errors.Is(err, fixed.ErrInvalidText) {
