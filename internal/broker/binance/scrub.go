@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/KimSeogyu/parangsae/internal/broker/venuehttp"
@@ -63,7 +62,7 @@ func isTransientStatus(statusCode, apiCode int) bool {
 func (c *Client) scrubber(sig string) venuehttp.Scrubber {
 	return venuehttp.Scrubber{
 		Names:   []string{"signature", "apiKey", "apiSecret"},
-		Secrets: []string{c.cfg.APISecret, c.cfg.Ed25519PrivateKey, c.cfg.APIKey, url.QueryEscape(sig), sig},
+		Secrets: []string{c.cfg.APISecret, c.cfg.Ed25519PrivateKey, c.cfg.APIKey, sig},
 	}
 }
 

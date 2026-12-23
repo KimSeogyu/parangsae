@@ -53,9 +53,11 @@ func (s Scrubber) Text(text string) string {
 		text = redactNamedValue(text, name)
 	}
 	for _, secret := range s.Secrets {
-		if secret != "" {
-			text = strings.ReplaceAll(text, secret, redacted)
+		if secret == "" {
+			continue
 		}
+		text = strings.ReplaceAll(text, url.QueryEscape(secret), redacted)
+		text = strings.ReplaceAll(text, secret, redacted)
 	}
 	return text
 }

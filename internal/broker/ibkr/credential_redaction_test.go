@@ -79,3 +79,16 @@ func TestRedactionKeepsTheIdentityOfErrorsWithoutCredentials(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+func TestQueryEscapedCredentialsAreRedacted(t *testing.T) {
+	c := redactionClient()
+	for _, secret := range []string{"cook/ie+1=", "tok/en+2="} {
+		escaped := url.QueryEscape(secret)
+		if got := redactText(c, "peer said "+escaped+" twice"); got != "peer said [REDACTED] twice" {
+			t.Errorf("text with the escaped %q = %q", secret, got)
+		}
+		err := redactError(c, &url.Error{Op: "Get", URL: "https://host.test/moved?echo=" + escaped, Err: errors.New("refused")})
+		if want := "Get \"https://host.test/moved?echo=[REDACTED]\": refused"; err.Error() != want {
+			t.Errorf("request URL with the escaped %q: got %s, want %s", secret, err, want)
+		}
+	}
+}
