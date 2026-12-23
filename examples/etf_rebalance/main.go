@@ -5,7 +5,7 @@ import (
 	"bytes"
 	_ "embed"
 	"fmt"
-	"os"
+	"log"
 
 	"github.com/KimSeogyu/parangsae/court"
 	"github.com/KimSeogyu/parangsae/data"
@@ -17,20 +17,29 @@ import (
 //go:embed sample.csv
 var sampleCSV []byte
 
-type equalETF struct{}
+type equalWeight struct{}
 
-func (*equalETF) Name() string { return "etf_equal_weight" }
-func (*equalETF) OnBar(ctx *strategy.Context) ([]strategy.Order, error) {
+func (*equalWeight) Name() string { return "etf_equal_weight" }
+
+func (*equalWeight) OnBar(ctx *strategy.Context) ([]strategy.Order, error) {
 	return strategy.RebalanceWeights(ctx, map[string]float64{"069500": 0.5, "114800": 0.5})
 }
+
 func main() {
 	stream, err := data.LoadOHLCVCSV(bytes.NewReader(sampleCSV), "", instrument.MarketKRXETF)
 	if err != nil {
-		os.Exit(1)
+		log.Fatal(err)
 	}
-	v, err := court.Judge(court.Request{HypothesisID: "etf_rebalance_demo", Stream: stream, StrategyFactory: func() strategy.Strategy { return &equalETF{} }, Config: engine.DefaultConfig(instrument.MarketKRXETF), Track: court.TrackBetaAudit, BenchmarkSymbol: "069500"})
+	verdict, err := court.Judge(court.Request{
+		HypothesisID:    "etf_rebalance_demo",
+		Stream:          stream,
+		StrategyFactory: func() strategy.Strategy { return &equalWeight{} },
+		Config:          engine.DefaultConfig(instrument.MarketKRXETF),
+		Track:           court.TrackBetaAudit,
+		BenchmarkSymbol: "069500",
+	})
 	if err != nil {
-		os.Exit(1)
+		log.Fatal(err)
 	}
-	fmt.Printf("FinalEquityTicks=%d\n%s", v.FinalEquityTicks, court.FormatVerdict(v))
+	fmt.Printf("FinalEquityTicks=%d\n%s", verdict.FinalEquityTicks, court.FormatVerdict(verdict))
 }

@@ -30,6 +30,8 @@ Idle cash at 300 bps ends at 143,328,509 KRW for the ETF window (2013-2024) and 
 
 The first oracle check on these streams found that the KRX calendar lacked 12 holidays of 2013 and 2014, so T+2 settlement fell on closed days. The calendar was fixed afterwards (`fix(instrument): close the 12 KRX holidays missing from 2013 and 2014`). A sensitivity run of all nine strategies with the fixed calendar, outside the canonical trial log, gave the same P1-P3 outcome for every strategy; final equity moved by at most 0.7%. The table keeps the first and only canonical run.
 
+> **Correction note, 2026-12-24.** Commit `483e3fa` produced these nine receipts (`code_version` `parangsae-court/sha256:298311d502b3c4b24fa5361e84312f765f29f1d84eed0729132d239759f9caac`), before the calendar fix in `2b8c684`. `483e3fa` is not in the history of `main`; it is reachable only from the branch `feat/super-improve`. Code on `main` reproduces the `tender` receipt, but its final equity differs from the eight ETF receipts by up to 0.7%; every P1-P3 outcome is the same. Do not use the ETF receipts to check newer code.
+
 After the calendar fix and a completed sell-tax table in the oracle (0.30% before 2019-06-03 and 0.25% through 2020), the engine and the independent math/big oracle agree on every fill and equity step of both streams in all oracle cases.
 
 ## Data

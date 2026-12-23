@@ -1,6 +1,6 @@
 # Contributing to parangsae
 
-Thank you for contributing to `parangsae`. Every change is held to strict static analysis, architectural isolation, fixed-point accounting, and formal verification invariants.
+Thank you for contributing to `parangsae`. Every change is held to strict static analysis, architectural isolation, and fixed-point accounting.
 
 ## 1. Local Setup & Canonical Verification
 

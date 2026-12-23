@@ -24,6 +24,6 @@ body:
     id: context
     attributes:
       label: Relevant context
-      description: If known, include the commit or version, affected crate, and environment. For public data issues, name the dataset and time range rather than uploading a full dataset.
+      description: If known, include the commit or version, affected package, and environment. For public data issues, name the dataset and time range rather than uploading a full dataset.
     validations:
       required: false

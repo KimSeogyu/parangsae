@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Describe one concrete problem. Early questions and open-ended ideas can start in [Discussions](https://github.com/KimSeogyu/parangsae/discussions).
+        Describe one concrete problem. For early questions and open-ended ideas, open a blank issue.
         A proposal does not need a finished design or formal proof. Do not include secrets or private account or trading data.
   - type: textarea
     id: problem

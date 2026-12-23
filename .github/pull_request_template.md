@@ -1,6 +1,6 @@
 ## Purpose
 
-<!-- What problem does this solve? Link an issue or discussion if there is one. -->
+<!-- What problem does this solve? Link an issue if there is one. -->
 
 ## Structural change
 
