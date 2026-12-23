@@ -74,6 +74,25 @@ func TestConcurrentLiveRunsKeepTheirOwnClockCredentialsWindowsAndOutput(t *testi
 	}
 }
 
+func TestLiveCommandOrderWindowFollowsTheKRXSessionAtAnyTimeOfDay(t *testing.T) {
+	t.Parallel()
+	windows := commandLiveEnv().windows
+	tradingDay, holiday := timeline.MakeDate(2026, time.December, 22), timeline.MakeDate(2026, time.December, 25)
+	for _, tc := range []struct {
+		at     time.Time
+		orders bool
+	}{
+		{wp8bKST(tradingDay, 8, 59, 59), false},
+		{wp8bKST(tradingDay, 10, 0, 0), true},
+		{wp8bKST(tradingDay, 15, 20, 0), false},
+		{wp8bKST(holiday, 10, 0, 0), false},
+	} {
+		if got := windows(tc.at).marketOrders; got != tc.orders {
+			t.Errorf("at %s the live command accepts market orders = %v, want %v", tc.at, got, tc.orders)
+		}
+	}
+}
+
 func TestLiveCommandOpensAndClosesWithTheKRXSession(t *testing.T) {
 	setMockLiveCreds(t)
 	for {

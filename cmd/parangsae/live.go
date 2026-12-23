@@ -171,8 +171,12 @@ type liveEnv struct {
 	windows     func(time.Time) liveSessionWindows
 }
 
+func commandLiveEnv() liveEnv {
+	return liveEnv{loadSecrets: secrets.Load, stdout: os.Stdout, now: time.Now, windows: krxRegularSessionWindows}
+}
+
 func runLive(args []string) int {
-	return runLiveWithEnv(args, liveEnv{loadSecrets: secrets.Load, stdout: os.Stdout, now: time.Now, windows: krxRegularSessionWindows})
+	return runLiveWithEnv(args, commandLiveEnv())
 }
 
 func runLiveWithEnv(args []string, env liveEnv) int {
