@@ -26,8 +26,8 @@ func TestW2LiveUnlinkedWithdrawalActsOnlyOnAnOfferItMayBelongTo(t *testing.T) {
 		{"filer_unknown", rival, "", func(opendart.ListItem) string { return w2WithdrawalXML("미기재") }, 22, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 			v, f := wp8bSetupLive(t, 50_000_000)
+			f.windows = wp8bProductionSessionWindows
 			held := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", own, wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(12), ""))
 			c, _ := w2EnterAndHoldTender(t, v, f, held, w2OfferDay)
 			unread := w2TenderFiling(t, v, w2OfferDay, tc.unreadSeq, "공개매수신고서", tc.unreadFiler, wp8bOfferXML(67_000, w2SessionsAfterOffer(-3), w2SessionsAfterOffer(9), ""))
@@ -58,8 +58,8 @@ func TestW2LiveUnlinkedWithdrawalActsOnlyOnAnOfferItMayBelongTo(t *testing.T) {
 }
 
 func TestW2LiveWithdrawalCitingTheUnreadOriginalOfTheHeldAmendmentExits(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	original := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2SessionsAfterOffer(-3), w2SessionsAfterOffer(9), ""))
 	amended := w2TenderFiling(t, v, w2OfferDay, 22, "[기재정정]공개매수신고서", "갑홀딩스", w2AmendedOfferXML(original, 12))
 	traded := w2TenderFiling(t, v, w2OfferDay, 23, "[기재정정]공개매수신고서", "갑홀딩스", w2AmendedOfferXML(amended, 14))
@@ -83,8 +83,8 @@ func TestW2LiveWithdrawalCitingTheUnreadOriginalOfTheHeldAmendmentExits(t *testi
 }
 
 func TestW2LiveWithdrawalCitingAnotherUnreadOfferKeepsTheHeldAmendment(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(9), ""))
 	unread := w2TenderFiling(t, v, w2OfferDay, 22, "공개매수신고서", "갑홀딩스", wp8bOfferXML(67_000, w2SessionsAfterOffer(-3), w2SessionsAfterOffer(9), ""))
 	traded := w2TenderFiling(t, v, w2OfferDay, 23, "[기재정정]공개매수신고서", "갑홀딩스", w2AmendedOfferXML(offer, 12))

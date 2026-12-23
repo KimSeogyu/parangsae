@@ -30,7 +30,7 @@ func TestSimStartedAcrossTheMomentTheRowBecomesFinalNeverLatchesAHalt(t *testing
 		}
 		r.quotes.now = wp8bKST(simDec28, 18, 0, 0)
 		calls := 0
-		rc, out := wp8bRunWithClock(t, func() time.Time {
+		rc, out := r.runWithClock(t, func() time.Time {
 			calls++
 			if calls <= crossAfter {
 				return wp8bKST(simDec28, 17, 59, 59)

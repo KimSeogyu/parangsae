@@ -27,8 +27,8 @@ func TestW2LiveEntryWaitsForAnUnreadRevisionOfTheSameOffer(t *testing.T) {
 		{"rival_amended", "[기재정정]공개매수신고서", "을파트너스", func(offer opendart.ListItem) string { return w2DeclaredDateOfferXML(offer, 20) }, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 			v, f := wp8bSetupLive(t, 50_000_000)
+			f.windows = wp8bProductionSessionWindows
 			offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(15), ""))
 			revision := w2TenderFiling(t, v, w2OfferDay, 22, tc.reportNm, tc.filer, tc.xml(offer))
 			g := newW2DocumentGate(t, v, revision)
@@ -62,8 +62,8 @@ func TestW2LiveEntryWaitsForAnUnreadRevisionOfTheSameOffer(t *testing.T) {
 }
 
 func TestW2LiveEntryResumesWhenARevisionNeverGetsADocument(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(15), ""))
 	revision := w2TenderFiling(t, v, w2OfferDay, 22, "[기재정정]공개매수신고서", "갑홀딩스", w2DeclaredDateOfferXML(offer, 20))
 	g := newW2DocumentGate(t, v, revision)
@@ -81,11 +81,11 @@ func TestW2LiveEntryResumesWhenARevisionNeverGetsADocument(t *testing.T) {
 }
 
 func TestW2LiveRightsEntryWaitsForAnUnreadPostponement(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	const sym = "247540"
 	oldExRights := timeline.MakeDate(2026, 12, 14)
 	newExRights := instrument.AddKRXTradingDays(oldExRights, 5)
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	v.setSpot(sym, 50_000)
 	filing := func(filed timeline.Date, seq int, reportNm, xml string) opendart.ListItem {
 		return v.addFiling(t, wp8bFiling{sym: sym, corpCode: "01133217", corpName: "에코프로비엠", filed: filed, seq: seq, reportNm: reportNm, xml: xml})

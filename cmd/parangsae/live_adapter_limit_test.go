@@ -46,9 +46,9 @@ type limitRetryCase struct {
 
 func newLimitRetryCase(t *testing.T, spotWon int64) *limitRetryCase {
 	t.Helper()
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	universe := wp8bETFUniverse()[:1]
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	cv := newWP8bChartVenue(t, v, wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(w2Tue, 80)))
 	c := &limitRetryCase{wp8bClockedRunner: newWP8bAdapterRunner(t, v, f, "etf_risk_parity", universe, nil, cv.srv.URL), venue: v, chart: cv, sym: universe[0].symbol, log: &bytes.Buffer{}}
 	c.runner.logger = slog.New(slog.NewJSONHandler(c.log, nil))

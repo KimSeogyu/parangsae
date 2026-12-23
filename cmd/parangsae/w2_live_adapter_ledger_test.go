@@ -34,18 +34,18 @@ func w2SettledLedger(won int64) *ledger.Ledger {
 }
 
 func TestW2LiveAdapterRefusesALedgerHoldingOutsideTheUniverse(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	universe := wp8bETFUniverse()
 	closingCall := wp8bKST(w2Tue, 15, 21, 0)
 
 	t.Run("existing_ledger_state", func(t *testing.T) {
 		v, f := wp8bSetupLive(t, 100_000_000)
+		f.windows = wp8bProductionSessionWindows
 		led := w2SettledLedger(100_600_000)
 		w2ApplyFill(t, led, ledger.SideBuy, "005930", 10, 60_000, w2Mon, w2Mon)
 		w2SaveLedger(t, f, led, newLiveRuntimeState())
 		v.setAccount(100_000_000, map[string]int64{"005930": 10})
 		cv := newWP8bChartVenue(t, v, wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(w2Mon, 80)))
-		rc, out := wp8bRunAt(t, closingCall, f.adapterArgs(cv.srv.URL, "etf_risk_parity", universe))
+		rc, out := f.runAt(t, closingCall, f.adapterArgs(cv.srv.URL, "etf_risk_parity", universe))
 		if rc != 2 || !strings.Contains(out, "005930") || !strings.Contains(out, "outside --universe") {
 			t.Fatalf("a ledger holding 005930 outside --universe must be refused by name: rc=%d\n%s", rc, out)
 		}
@@ -56,12 +56,13 @@ func TestW2LiveAdapterRefusesALedgerHoldingOutsideTheUniverse(t *testing.T) {
 
 	t.Run("bootstrap_leaves_no_ledger_state", func(t *testing.T) {
 		v, f := wp8bSetupLive(t, 100_000_000)
+		f.windows = wp8bProductionSessionWindows
 		if err := os.Remove(f.ledger); err != nil {
 			t.Fatal(err)
 		}
 		v.setAccount(100_000_000, map[string]int64{"005930": 10})
 		cv := newWP8bChartVenue(t, v, wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(w2Mon, 80)))
-		rc, out := wp8bRunAt(t, closingCall, f.adapterArgs(cv.srv.URL, "etf_risk_parity", universe, "--bootstrap-from-broker"))
+		rc, out := f.runAt(t, closingCall, f.adapterArgs(cv.srv.URL, "etf_risk_parity", universe, "--bootstrap-from-broker"))
 		if rc != 2 || !strings.Contains(out, "005930") || !strings.Contains(out, "outside --universe") {
 			t.Fatalf("bootstrapping 005930 outside --universe must be refused by name: rc=%d\n%s", rc, out)
 		}
@@ -75,6 +76,7 @@ func TestW2LiveAdapterRefusesALedgerHoldingOutsideTheUniverse(t *testing.T) {
 
 	t.Run("universe_member_dropped_on_restart", func(t *testing.T) {
 		v, f := wp8bSetupLive(t, 100_000_000)
+		f.windows = wp8bProductionSessionWindows
 		bars := wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(w2Tue, 80))
 		cv := newWP8bChartVenue(t, v, bars)
 		c := newWP8bAdapterRunner(t, v, f, "etf_risk_parity", universe, nil, cv.srv.URL)
@@ -90,7 +92,7 @@ func TestW2LiveAdapterRefusesALedgerHoldingOutsideTheUniverse(t *testing.T) {
 			t.Fatal(err)
 		}
 		v.setAccount(c.runner.led.Cash.Ticks()/fixed.Scale, w2HeldWhole(c.runner.led))
-		rc, out := wp8bRunAt(t, wp8bKST(w2Tue, 18, 5, 0), f.adapterArgs(cv.srv.URL, "etf_risk_parity", universe[:4], "--cash-tolerance-krw=1000"))
+		rc, out := f.runAt(t, wp8bKST(w2Tue, 18, 5, 0), f.adapterArgs(cv.srv.URL, "etf_risk_parity", universe[:4], "--cash-tolerance-krw=1000"))
 		if rc != 2 || !strings.Contains(out, "360750") || !strings.Contains(out, "outside --universe") {
 			t.Fatalf("dropping the held 360750 from --universe must be refused by name: rc=%d\n%s", rc, out)
 		}
@@ -105,6 +107,7 @@ func TestW2LiveAdapterRefusesALedgerHoldingOutsideTheUniverse(t *testing.T) {
 
 	t.Run("before_each_decision", func(t *testing.T) {
 		v, f := wp8bSetupLive(t, 100_000_000)
+		f.windows = wp8bProductionSessionWindows
 		c := newWP8bAdapterRunner(t, v, f, "etf_risk_parity", universe, &wp8bBarFeed{bars: wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(w2Mon, 80))}, "")
 		w2ApplyFill(t, c.runner.led, ledger.SideBuy, "005930", 10, 60_000, w2Mon, w2Mon)
 		if err := c.poll(wp8bKST(w2Mon, 18, 0, 1)); err == nil {
@@ -154,7 +157,6 @@ func TestW2RebalanceStrategiesRefuseToSizeOnAnUnmarkedHolding(t *testing.T) {
 }
 
 func TestW2LiveAdapterDecidesWhileAHoldingHasNoEarlyWarmupMark(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	universe := wp8bETFUniverse()
 	held := universe[4].symbol
 	halt := func(series []pit.MarketBar, from, to int) {
@@ -176,6 +178,7 @@ func TestW2LiveAdapterDecidesWhileAHoldingHasNoEarlyWarmupMark(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v, f := wp8bSetupLive(t, 100_000_000)
+			f.windows = wp8bProductionSessionWindows
 			bars := wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(w2Mon, 80))
 			full := bars[held]
 			lot := full[len(full)-1-tc.acquired]
@@ -213,7 +216,6 @@ func w2PreEntryPeakBars(universe []liveUniverseMember) map[string][]pit.MarketBa
 }
 
 func TestW2LiveCTAFirstStartIgnoresThePeakBeforeTheLotWasAcquired(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	universe := wp8bETFUniverse()[:1]
 	sym := universe[0].symbol
 	bars := w2PreEntryPeakBars(universe)
@@ -222,6 +224,7 @@ func TestW2LiveCTAFirstStartIgnoresThePeakBeforeTheLotWasAcquired(t *testing.T) 
 
 	t.Run("ledger_state_without_adapter_state", func(t *testing.T) {
 		v, f := wp8bSetupLive(t, 100_000_000)
+		f.windows = wp8bProductionSessionWindows
 		entry := series[len(series)-6]
 		led := w2SettledLedger(100_000_000)
 		w2ApplyFill(t, led, ledger.SideBuy, sym, 98_000_000/last, entry.RawClose.Ticks()/fixed.Scale, entry.Date, entry.Date)
@@ -241,13 +244,14 @@ func TestW2LiveCTAFirstStartIgnoresThePeakBeforeTheLotWasAcquired(t *testing.T) 
 
 	t.Run("bootstrap_from_broker", func(t *testing.T) {
 		v, f := wp8bSetupLive(t, 100_000_000)
+		f.windows = wp8bProductionSessionWindows
 		if err := os.Remove(f.ledger); err != nil {
 			t.Fatal(err)
 		}
 		v.setSpot(sym, last)
 		v.setAccount(2_000_000, map[string]int64{sym: 98_000_000 / last})
 		cv := newWP8bChartVenue(t, v, bars)
-		rc, out := wp8bRunAt(t, wp8bKST(w2Tue, 15, 21, 0), f.adapterArgs(cv.srv.URL, "etf_cta", universe, "--bootstrap-from-broker"))
+		rc, out := f.runAt(t, wp8bKST(w2Tue, 15, 21, 0), f.adapterArgs(cv.srv.URL, "etf_cta", universe, "--bootstrap-from-broker"))
 		if rc != 0 {
 			t.Fatalf("bootstrap run rc=%d\n%s", rc, out)
 		}
@@ -268,9 +272,9 @@ func TestW2LiveCTAFirstStartIgnoresThePeakBeforeTheLotWasAcquired(t *testing.T) 
 }
 
 func TestW2LiveAdapterUnpersistedDecisionIsHeldUntilItIsSaved(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	universe := wp8bETFUniverse()
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	bars := wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(w2Mon, 80))
 	cv := newWP8bChartVenue(t, v, bars)
 	feed := &wp8bBarFeed{bars: bars}
@@ -301,7 +305,6 @@ func TestW2LiveAdapterUnpersistedDecisionIsHeldUntilItIsSaved(t *testing.T) {
 }
 
 func TestW2LiveAdapterCapHoldsAtTheDispatchPrice(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	const capWon = 5_000_000
 	universe := wp8bETFUniverse()
 	for mode, flags := range map[string][]string{
@@ -310,13 +313,14 @@ func TestW2LiveAdapterCapHoldsAtTheDispatchPrice(t *testing.T) {
 	} {
 		t.Run(mode, func(t *testing.T) {
 			v, f := wp8bSetupLive(t, 100_000_000)
+			f.windows = wp8bProductionSessionWindows
 			bars := wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(w2Mon, 80))
 			cv := newWP8bChartVenue(t, v, bars)
 			spot := w2BarWon(bars, w2Mon, 11_000)
 			for sym, won := range spot {
 				v.setSpot(sym, won)
 			}
-			rc, out := wp8bRunAt(t, wp8bKST(w2Tue, 15, 21, 0), f.adapterArgs(cv.srv.URL, "etf_risk_parity", universe, append([]string{"--max-order-krw=5000000"}, flags...)...))
+			rc, out := f.runAt(t, wp8bKST(w2Tue, 15, 21, 0), f.adapterArgs(cv.srv.URL, "etf_risk_parity", universe, append([]string{"--max-order-krw=5000000"}, flags...)...))
 			if rc != 0 || v.orderPostCount() != len(universe) || !strings.Contains(out, "\"mode\":\""+mode+"\"") {
 				t.Fatalf("rc=%d posts=%d\n%s", rc, v.orderPostCount(), out)
 			}
@@ -334,10 +338,10 @@ func TestW2LiveAdapterCapHoldsAtTheDispatchPrice(t *testing.T) {
 }
 
 func TestW2LiveAdapterCappedRetryStaysWithinTheApprovedQuantity(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	universe := wp8bETFUniverse()[:1]
 	sym := universe[0].symbol
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	bars := wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(w2Mon, 80))
 	cv := newWP8bChartVenue(t, v, bars)
 	c := newWP8bAdapterRunner(t, v, f, "etf_risk_parity", universe, nil, cv.srv.URL)
@@ -393,9 +397,9 @@ func TestW2LiveAdapterQuoteOutageHoldsClosingCallBuysButNotSells(t *testing.T) {
 
 func w2RequireQuoteOutageHoldsOnlyTheBuy(t *testing.T, capWon int64) {
 	t.Helper()
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	universe := wp8bETFUniverse()[:2]
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	led := w2SettledLedger(100_000_000)
 	w2ApplyFill(t, led, ledger.SideBuy, universe[0].symbol, 10, 20_000, w2Mon, w2Mon)
 	ten, _ := fixed.QtyFromInt(10)

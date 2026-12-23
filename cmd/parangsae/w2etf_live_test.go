@@ -227,6 +227,7 @@ func (p w2etfParityRun) requireLiveMatchesCourt(t *testing.T) (map[timeline.Date
 		t.Fatalf("replayed court ledger cash %d, want %d", final.Cash.Ticks(), res.FinalLedger.Cash.Ticks())
 	}
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	live := newWP8bAdapterRunner(t, v, f, p.c.key, w2etfUniverseMembers(p.c), w2etfDualFeed{dual: p.dual}, "")
 	decisions, sells := make(map[timeline.Date]bool), 0
 	for _, session := range p.sessions {
@@ -256,7 +257,6 @@ func (p w2etfParityRun) requireLiveMatchesCourt(t *testing.T) (map[timeline.Date
 }
 
 func TestW2ETFAdapterMatchesCourtThroughRestartsDistributionsAndSplits(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	days := wp8bSessionsEndingAt(timeline.MakeDate(2026, time.December, 18), 362)
 	firstLive := w2etfFirstMonthEndFrom(days, 302)
 	secondMonthEnd := w2etfFirstMonthEndFrom(days, firstLive+1)
@@ -281,7 +281,6 @@ func TestW2ETFAdapterMatchesCourtThroughRestartsDistributionsAndSplits(t *testin
 }
 
 func TestW2ETFLiveKeepsDecidingWhenADistributionMeetsAZeroVolumeSession(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	days := wp8bSessionsEndingAt(timeline.MakeDate(2026, time.December, 18), 362)
 	firstLive := w2etfFirstMonthEndFrom(days, 302)
 	monthEnd := w2etfFirstMonthEndFrom(days, firstLive+1)
@@ -315,7 +314,7 @@ func TestW2ETFLiveRefusesAUniverseThatDiffersFromThePinnedOne(t *testing.T) {
 			"foreign": append(slices.Clone(pinned), liveUniverseMember{symbol: "114800", market: instrument.MarketKRXETF}),
 			"market":  asStock,
 		} {
-			rc, out := wp8bRun(t, f.adapterArgs(v.srv.URL, c.key, universe))
+			rc, out := f.run(t, f.adapterArgs(v.srv.URL, c.key, universe))
 			if rc != 2 || !strings.Contains(out, "invalid --universe") {
 				t.Fatalf("%s with a %s symbol: rc=%d, want usage exit 2\n%s", c.key, label, rc, out)
 			}
@@ -327,7 +326,6 @@ func TestW2ETFLiveRefusesAUniverseThatDiffersFromThePinnedOne(t *testing.T) {
 }
 
 func TestW2ETFFirstLiveRunMidMonthTradesTheLastCompletedMonthInTheClosingAuction(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	c := w2etfStrategyCase{"etf_equal_weight", w2etfMultiAsset}
 	monday, tuesday := timeline.MakeDate(2026, time.December, 21), timeline.MakeDate(2026, time.December, 22)
 	bars := make(map[string][]pit.MarketBar)
@@ -337,9 +335,10 @@ func TestW2ETFFirstLiveRunMidMonthTradesTheLastCompletedMonthInTheClosingAuction
 		}
 	}
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	cv := newWP8bChartVenue(t, v, bars)
 	args := f.adapterArgs(cv.srv.URL, c.key, w2etfUniverseMembers(c), "--poll-timeout=2m")
-	if rc, out := wp8bRunAt(t, wp8bKST(tuesday, 12, 0, 0), args); rc != 0 {
+	if rc, out := f.runAt(t, wp8bKST(tuesday, 12, 0, 0), args); rc != 0 {
 		t.Fatalf("decision run rc=%d\n%s", rc, out)
 	}
 	_, st, err := loadLiveSnapshot(f.ledger)
@@ -349,7 +348,7 @@ func TestW2ETFFirstLiveRunMidMonthTradesTheLastCompletedMonthInTheClosingAuction
 	if len(st.adapter.book) != len(w2etfMultiAsset) || v.orderPostCount() != 0 {
 		t.Fatalf("book %v with %d posts, want twelve persisted buys and nothing sent at noon", wp8bBookOrders(st.adapter), v.orderPostCount())
 	}
-	if rc, out := wp8bRunAt(t, wp8bKST(tuesday, 15, 21, 0), args); rc != 0 {
+	if rc, out := f.runAt(t, wp8bKST(tuesday, 15, 21, 0), args); rc != 0 {
 		t.Fatalf("closing auction run rc=%d\n%s", rc, out)
 	}
 	if got := v.orderPostCount(); got != len(w2etfMultiAsset) {
@@ -425,7 +424,6 @@ func TestW2ETFPathStateIsRefusedByTheWrongStrategy(t *testing.T) {
 }
 
 func TestW2ETFFirstLivePlanCountsHoldingsBookedToday(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	c := w2etfStrategyCase{"etf_equal_weight", w2etfMultiAsset}
 	tuesday := timeline.MakeDate(2026, time.December, 22)
 	days := wp8bSessionsEndingAt(timeline.MakeDate(2026, time.December, 21), 310)
@@ -434,6 +432,7 @@ func TestW2ETFFirstLivePlanCountsHoldingsBookedToday(t *testing.T) {
 	px := dual[held][len(days)-1].Bar.RawClose.Ticks() / fixed.Scale
 	planWithLotsOf := func(acquired timeline.Date) map[string]int64 {
 		v, f := wp8bSetupLive(t, 100_000_000)
+		f.windows = wp8bProductionSessionWindows
 		led := w2SettledLedger(100_000_000)
 		w2ApplyFill(t, led, ledger.SideBuy, held, 80_000_000/px, px, acquired, acquired)
 		live := newWP8bAdapterRunner(t, v, f, c.key, w2etfUniverseMembers(c), w2etfDualFeed{dual: dual}, "")

@@ -159,7 +159,7 @@ func TestSimRunningLoopStopsAtACorporateActionButRetriesAQuoteFailure(t *testing
 	outage := errors.New("quote outage")
 	holdings := &simScriptedHoldings{errs: []error{outage, outage, sim.ErrCorporateAction}}
 	c.runner.holdings = holdings
-	s := &liveSession{opt: liveCLIOptions{pollInterval: time.Millisecond}, now: func() time.Time { return wp8bKST(simDec23, 11, 0, 0) }}
+	s := &liveSession{opt: liveCLIOptions{pollInterval: time.Millisecond}, liveEnv: liveEnv{now: func() time.Time { return wp8bKST(simDec23, 11, 0, 0) }}}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if rc := runLiveLoop(ctx, s, c.runner); rc != 1 || holdings.calls != 3 {
@@ -233,12 +233,11 @@ func TestSimBootstrapCanBeRepeatedFromAnAccountThatWasAlreadyCreated(t *testing.
 func TestSimAndKISStateCannotBeMixed(t *testing.T) {
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
 	r.mustAt(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=10000000")
-	setMockLiveCreds(t)
 	v := newWP8bVenue(t, 10_000_000)
 	v.positions = map[string]int64{}
 	kisDir := t.TempDir()
-	kisFiles := wp8bLiveFiles{dir: kisDir, wal: filepath.Join(kisDir, "wal.jsonl"), ledger: filepath.Join(kisDir, "ledger.json"), cache: filepath.Join(kisDir, "docs")}
-	if rc, out := wp8bRunAt(t, wp8bKST(simDec22, 18, 1, 0), kisFiles.adapterArgs(v.srv.URL, "etf_equal_weight", r.universe, "--bootstrap-from-broker")); rc != 1 && rc != 0 {
+	kisFiles := wp8bLiveFiles{liveTestHost: newLiveTestHost(wp8bProductionSessionWindows), dir: kisDir, wal: filepath.Join(kisDir, "wal.jsonl"), ledger: filepath.Join(kisDir, "ledger.json"), cache: filepath.Join(kisDir, "docs")}
+	if rc, out := kisFiles.runAt(t, wp8bKST(simDec22, 18, 1, 0), kisFiles.adapterArgs(v.srv.URL, "etf_equal_weight", r.universe, "--bootstrap-from-broker")); rc != 1 && rc != 0 {
 		t.Fatalf("paper bootstrap rc=%d\n%s", rc, out)
 	}
 	if _, err := os.Stat(kisFiles.ledger); err != nil {
@@ -279,7 +278,7 @@ func TestSimAndKISStateCannotBeMixed(t *testing.T) {
 			before = append(before, string(raw))
 		}
 		args := append([]string{"live", "--strategy=etf_equal_weight", "--universe=" + wp8bUniverseFlag(r.universe), "--cache-dir=" + filepath.Join(kisDir, "docs"), "--kis-base-url=" + v.srv.URL, "--once"}, tc.args...)
-		if rc, out := wp8bRunAt(t, wp8bKST(simDec22, 18, 5, 0), args); rc != 2 || !strings.Contains(out, tc.want) {
+		if rc, out := kisFiles.runAt(t, wp8bKST(simDec22, 18, 5, 0), args); rc != 2 || !strings.Contains(out, tc.want) {
 			t.Fatalf("%s: rc=%d, want exit 2 naming %q\n%s", name, rc, tc.want, out)
 		}
 		for i, p := range watched {
@@ -354,9 +353,9 @@ func TestSimDefaultPathsDifferFromThePaperAndLiveDefaults(t *testing.T) {
 
 func TestSimNeedsTheLiveCredentialSetOnlyForQuotes(t *testing.T) {
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
-	t.Setenv("KIS_LIVE_APP_KEY", "")
-	t.Setenv("KIS_LIVE_APP_SECRET", "")
-	t.Setenv("KIS_LIVE_ACCOUNT_NO", "")
+	for _, name := range []string{"KIS_LIVE_APP_KEY", "KIS_LIVE_APP_SECRET", "KIS_LIVE_ACCOUNT_NO"} {
+		delete(r.creds, name)
+	}
 	if rc, out := r.at(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=10000000"); rc != 1 || !strings.Contains(out, "load kis config failed") {
 		t.Fatalf("rc=%d\n%s", rc, out)
 	}

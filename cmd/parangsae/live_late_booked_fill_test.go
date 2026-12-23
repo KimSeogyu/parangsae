@@ -51,8 +51,8 @@ func TestLiveEntryFillBookedLateIsStillSoldOnSchedule(t *testing.T) {
 		{"at_once_when_the_offer_was_withdrawn_meanwhile", true, w2SessionsAfterOffer(1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 			v, f := wp8bSetupLive(t, 50_000_000)
+			f.windows = wp8bProductionSessionWindows
 			seedHoldingSoldNextSession(t, f, fundingQty)
 			offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(12), ""))
 			c, qty := w2EnterTender(t, v, f, offer, w2OfferDay)
@@ -90,8 +90,8 @@ func TestLiveEntryFillBookedLateIsStillSoldOnSchedule(t *testing.T) {
 
 func TestLiveSharesBookedAfterTheRestWereSoldAreSoldToo(t *testing.T) {
 	const firstQty, restWon = 100, 730_000
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(12), ""))
 	c, qty := w2EnterTender(t, v, f, offer, w2OfferDay)
 	v.fillOrder("0000001", firstQty, firstQty*60_000, 60_000)

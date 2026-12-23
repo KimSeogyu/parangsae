@@ -66,7 +66,7 @@ func TestWP8bL12SubWonFeesReconcileAtZeroToleranceAcrossRestarts(t *testing.T) {
 	restart := func(step string) {
 		t.Helper()
 		v.setAccount(broker.cashWon, broker.positions)
-		rc, out := wp8bRun(t, f.args(v))
+		rc, out := f.run(t, f.args(v))
 		if rc != 0 {
 			t.Fatalf("%s: restart with --cash-tolerance-krw=0 exit %d, want 0\n%s", step, rc, out)
 		}

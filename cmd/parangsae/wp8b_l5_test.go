@@ -15,12 +15,12 @@ import (
 )
 
 func TestWP8bL5RightsFilingReevaluatedEachSessionUntilExRightsDate(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	exRights := timeline.MakeDate(2026, time.December, 21)
 	filed := instrument.AddKRXTradingDays(exRights, -10)
 	const sym = "247540"
 
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	v.setSpot(sym, 50_000)
 	item := v.addFiling(t, wp8bFiling{sym: sym, corpCode: "01133217", corpName: "에코프로비엠", filed: filed, seq: 10, reportNm: "주요사항보고서(유상증자결정)", xml: wp8bRightsXML(exRights)})
 	v.setDartByRange([]opendart.ListItem{item})
@@ -88,7 +88,7 @@ func TestWP8bL5RightsFilingReevaluatedEachSessionUntilExRightsDate(t *testing.T)
 
 func TestWP8bL5RightsLiveDefaultsToB001DetailType(t *testing.T) {
 	v, f := wp8bSetupLive(t, 50_000_000)
-	rc, out := wp8bRun(t, append(f.args(v), "--strategy=rights"))
+	rc, out := f.run(t, append(f.args(v), "--strategy=rights"))
 	if rc != 0 {
 		t.Fatalf("live --strategy=rights --once exit %d\n%s", rc, out)
 	}
@@ -102,7 +102,7 @@ func TestWP8bL5RightsLiveDefaultsToB001DetailType(t *testing.T) {
 		}
 	}
 	v2, f2 := wp8bSetupLive(t, 50_000_000)
-	if rc, out := wp8bRun(t, f2.args(v2)); rc != 0 {
+	if rc, out := f2.run(t, f2.args(v2)); rc != 0 {
 		t.Fatalf("live --strategy=tender --once exit %d\n%s", rc, out)
 	}
 	for _, q := range v2.listQueries() {
@@ -111,7 +111,7 @@ func TestWP8bL5RightsLiveDefaultsToB001DetailType(t *testing.T) {
 		}
 	}
 	v3, f3 := wp8bSetupLive(t, 50_000_000)
-	if rc, out := wp8bRun(t, append(f3.args(v3), "--strategy=rights", "--detail-ty=")); rc != 0 {
+	if rc, out := f3.run(t, append(f3.args(v3), "--strategy=rights", "--detail-ty=")); rc != 0 {
 		t.Fatalf("live --strategy=rights --detail-ty= --once exit %d\n%s", rc, out)
 	}
 	for _, q := range v3.listQueries() {

@@ -17,7 +17,7 @@ func TestLiveParsesAnAfterHoursFilingOnItsSubmissionDateLikeCourt(t *testing.T) 
 	item := v.addFiling(t, wp8bFiling{sym: "005930", corpCode: "00126380", corpName: "삼성전자", filed: submitted, seq: 657, reportNm: "공개매수신고서", xml: wp8bOfferXML(66_000, published, end, "")})
 	item.RceptDt = published.Compact()
 	c := newWP8bClockedRunner(t, v, f)
-	pf, ok := c.runner.parseActiveFiling(newPollCycle(context.Background(), wp8bKST(published, 18, 30, 0)), item)
+	pf, ok := c.runner.parseActiveFiling(c.runner.newPollCycle(context.Background(), wp8bKST(published, 18, 30, 0)), item)
 	if !ok {
 		t.Fatal("live could not parse the after-hours filing")
 	}

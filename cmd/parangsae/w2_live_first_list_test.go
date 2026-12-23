@@ -17,9 +17,9 @@ import (
 )
 
 func TestW2LiveFirstStartBooksRightsFilingsStillAheadOfTheirExRightsDate(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	const sym = "247540"
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	v.setSpot(sym, 50_000)
 	item := v.addFiling(t, wp8bFiling{sym: sym, corpCode: "01133217", corpName: "에코프로비엠", filed: instrument.AddKRXTradingDays(w2Mon, -10), seq: 10, reportNm: "주요사항보고서(유상증자결정)", xml: wp8bRightsXML(w2Mon)})
 	v.setDartByRange([]opendart.ListItem{item})
@@ -55,8 +55,8 @@ func TestW2LiveFirstStartBooksOpenTenderOffersButNotWithdrawnOnes(t *testing.T) 
 		{"withdrawn_offer", true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 			v, f := wp8bSetupLive(t, 50_000_000)
+			f.windows = wp8bProductionSessionWindows
 			offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(15), ""))
 			items := []opendart.ListItem{offer}
 			if tc.withdrawn {
@@ -92,8 +92,8 @@ func TestW2LiveFirstStartListCutAtThePageCapKeepsWhatItCoveredAndMovesOn(t *test
 		{"cap_ends_inside_today", 60, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			wp8bSetSessionWindows(t, wp8bClosedMarket)
 			v, f := wp8bSetupLive(t, 50_000_000)
+			f.windows = wp8bClosedMarket
 			var firstDays []string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				page, _ := strconv.Atoi(r.URL.Query().Get("page_no"))

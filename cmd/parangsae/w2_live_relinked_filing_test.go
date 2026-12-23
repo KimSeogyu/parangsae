@@ -18,8 +18,8 @@ func w2AddReoffer(t *testing.T, v *wp8bVenue) w2Reoffer {
 }
 
 func TestW2LiveLateParentReleasesTheNewestAmendmentOfItsLineage(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	o := w2AddReoffer(t, v)
 	newest := w2TenderFiling(t, v, w2OfferDay, 24, "[기재정정]공개매수신고서", "갑홀딩스", w2AmendedOfferXML(o.amended, 16))
 	g := newW2DocumentGate(t, v, o.second)
@@ -34,8 +34,8 @@ func TestW2LiveLateParentReleasesTheNewestAmendmentOfItsLineage(t *testing.T) {
 }
 
 func TestW2LiveLateParentReleasesAnAmendmentBookedWhileTheOldOfferWasHeld(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	o := w2AddReoffer(t, v)
 	c, qty := w2EnterAndHoldTender(t, v, f, o.first, w2OfferDay)
 	g := newW2DocumentGate(t, v, o.second)
@@ -62,8 +62,8 @@ func TestW2LiveLateParentReleasesAnAmendmentBookedWhileTheOldOfferWasHeld(t *tes
 }
 
 func TestW2LiveLateParentReleasesTheOfferItsAmendmentReplacedByMistake(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	v.setSpot(w2TenderSym, 70_000)
 	o := w2AddReoffer(t, v)
 	g := newW2DocumentGate(t, v, o.second)

@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -343,24 +342,6 @@ func wp8bKST(d timeline.Date, hh, mm, ss int) time.Time {
 
 func wp8bDiscardLogger() *slog.Logger {
 	return slog.New(slog.NewJSONHandler(io.Discard, nil))
-}
-
-func wp8bRun(t *testing.T, args []string) (int, string) {
-	t.Helper()
-	f, err := os.CreateTemp(t.TempDir(), "stdout")
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := os.Stdout
-	os.Stdout = f
-	rc := run(args)
-	os.Stdout = old
-	_ = f.Close()
-	b, err := os.ReadFile(f.Name())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return rc, string(b)
 }
 
 func wp8bWALKinds(t *testing.T, path string) []string {

@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/broker/kis"
 	"github.com/KimSeogyu/parangsae/internal/engine"
@@ -406,32 +404,6 @@ func (v *wp8bVenue) posts() []map[string]string {
 	out := make([]map[string]string, len(v.orderPosts))
 	copy(out, v.orderPosts)
 	return out
-}
-
-func wp8bRunAt(t *testing.T, at time.Time, args []string) (int, string) {
-	t.Helper()
-	return wp8bRunWithClock(t, func() time.Time { return at }, args)
-}
-
-func wp8bRunWithClock(t *testing.T, now func() time.Time, args []string) (int, string) {
-	t.Helper()
-	if len(args) == 0 || args[0] != "live" {
-		t.Fatalf("wp8bRunAt drives the live subcommand, got %v", args)
-	}
-	f, err := os.CreateTemp(t.TempDir(), "stdout")
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := os.Stdout
-	os.Stdout = f
-	rc := runLiveWithClock(args[1:], now)
-	os.Stdout = old
-	_ = f.Close()
-	b, err := os.ReadFile(f.Name())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return rc, string(b)
 }
 
 func (f wp8bLiveFiles) adapterArgs(kisURL, strategy string, universe []liveUniverseMember, extra ...string) []string {

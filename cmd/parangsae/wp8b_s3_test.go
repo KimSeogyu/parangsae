@@ -50,15 +50,15 @@ func TestWP8bS3LiveStrategyAllowlistAndOnHoldRefusal(t *testing.T) {
 func TestWP8bS3RunLiveRefusesUnroutableStrategiesWithUsageExit(t *testing.T) {
 	v, f := wp8bSetupLive(t, 100_000_000)
 	for _, key := range []string{"long_short_pair", "nxt_post_disclosure", "flow_smart_money", "regime_switch", "buyback_cliff"} {
-		rc, out := wp8bRun(t, f.adapterArgs(v.srv.URL, key, wp8bETFUniverse()))
+		rc, out := f.run(t, f.adapterArgs(v.srv.URL, key, wp8bETFUniverse()))
 		if rc != 2 || !strings.Contains(out, "invalid --strategy") {
 			t.Fatalf("%s: rc=%d, want usage exit 2 with invalid --strategy\n%s", key, rc, out)
 		}
 	}
-	if rc, out := wp8bRun(t, f.adapterArgs(v.srv.URL, "etf_cta", nil)); rc != 2 || !strings.Contains(out, "invalid --universe") {
+	if rc, out := f.run(t, f.adapterArgs(v.srv.URL, "etf_cta", nil)); rc != 2 || !strings.Contains(out, "invalid --universe") {
 		t.Fatalf("bar strategy without --universe: rc=%d\n%s", rc, out)
 	}
-	if rc, out := wp8bRun(t, append(f.args(v), "--universe=069500:KRX_ETF")); rc != 2 || !strings.Contains(out, "--universe applies only to bar strategies") {
+	if rc, out := f.run(t, append(f.args(v), "--universe=069500:KRX_ETF")); rc != 2 || !strings.Contains(out, "--universe applies only to bar strategies") {
 		t.Fatalf("--universe with tender: rc=%d\n%s", rc, out)
 	}
 	if got := v.orderPostCount(); got != 0 {
@@ -99,8 +99,8 @@ func wp8bAssertAdapterCourtParity(t *testing.T, tc wp8bParityCase, firstLive int
 		t.Fatalf("court ledger replay drifted: cash %d vs %d", final.Cash.Ticks(), res.FinalLedger.Cash.Ticks())
 	}
 
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	c := newWP8bAdapterRunner(t, v, f, tc.key, tc.universe, &wp8bBarFeed{bars: bars}, "")
 	var stats wp8bParityStats
 	for _, session := range days[firstLive:] {
@@ -210,12 +210,12 @@ func TestWP8bS3RunLiveDispatchesEachBarStrategyInItsAuction(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.key, func(t *testing.T) {
-			wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 			v, f := wp8bSetupLive(t, 100_000_000)
+			f.windows = wp8bProductionSessionWindows
 			days := wp8bSessionsEndingAt(mon, 80)
 			cv := newWP8bChartVenue(t, v, wp8bSynthBars(tc.paths(tc.universe), days))
 
-			if rc, out := wp8bRunAt(t, tc.idleAt, f.adapterArgs(cv.srv.URL, tc.key, tc.universe)); rc != 0 {
+			if rc, out := f.runAt(t, tc.idleAt, f.adapterArgs(cv.srv.URL, tc.key, tc.universe)); rc != 0 {
 				t.Fatalf("decision run outside the auction: rc=%d\n%s", rc, out)
 			}
 			if got := v.orderPostCount(); got != 0 {
@@ -226,7 +226,7 @@ func TestWP8bS3RunLiveDispatchesEachBarStrategyInItsAuction(t *testing.T) {
 				t.Fatalf("decision for %s must be persisted before the window opens: err=%v state=%+v", mon.ISO(), err, st)
 			}
 
-			if rc, out := wp8bRunAt(t, tc.sendAt, f.adapterArgs(cv.srv.URL, tc.key, tc.universe)); rc != 0 {
+			if rc, out := f.runAt(t, tc.sendAt, f.adapterArgs(cv.srv.URL, tc.key, tc.universe)); rc != 0 {
 				t.Fatalf("dispatch run inside the auction: rc=%d\n%s", rc, out)
 			}
 			posts := v.posts()
@@ -250,7 +250,7 @@ func TestWP8bS3RunLiveDispatchesEachBarStrategyInItsAuction(t *testing.T) {
 				}
 			}
 
-			if rc, out := wp8bRunAt(t, wp8bKST(timeline.MakeDate(2026, time.December, 26), tc.sendAt.Hour(), tc.sendAt.Minute(), 0), f.adapterArgs(cv.srv.URL, tc.key, tc.universe)); rc != 0 {
+			if rc, out := f.runAt(t, wp8bKST(timeline.MakeDate(2026, time.December, 26), tc.sendAt.Hour(), tc.sendAt.Minute(), 0), f.adapterArgs(cv.srv.URL, tc.key, tc.universe)); rc != 0 {
 				t.Fatalf("weekend run: rc=%d\n%s", rc, out)
 			}
 			if got := v.orderPostCount(); got != len(posts) {

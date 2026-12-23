@@ -37,8 +37,8 @@ func w2RequireNoHalt(t *testing.T, f wp8bLiveFiles, out string) {
 }
 
 func TestW2LiveDueExitGoesOutAfterTheFilingListUsedUpThePoll(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	led := w2SettledLedger(50_000_000)
 	w2ApplyFill(t, led, ledger.SideBuy, "005930", 10, 60_000, w2Mon, w2Mon)
 	st := newLiveRuntimeState()
@@ -47,7 +47,7 @@ func TestW2LiveDueExitGoesOutAfterTheFilingListUsedUpThePoll(t *testing.T) {
 	w2SaveLedger(t, f, led, st)
 	v.setAccount(49_400_000, map[string]int64{"005930": 10})
 	slow := w2DelayedVenue(t, v.serve, map[string]time.Duration{"/api/list.json": 1500 * time.Millisecond})
-	rc, out := wp8bRunAt(t, wp8bKST(w2Tue, 10, 0, 0), append(f.args(v), "--dart-base-url="+slow.URL, "--poll-timeout=1s"))
+	rc, out := f.runAt(t, wp8bKST(w2Tue, 10, 0, 0), append(f.args(v), "--dart-base-url="+slow.URL, "--poll-timeout=1s"))
 	if rc != 1 || !strings.Contains(out, "opendart list poll failed") {
 		t.Fatalf("setup: the filing list must time out, rc=%d\n%s", rc, out)
 	}
@@ -58,12 +58,12 @@ func TestW2LiveDueExitGoesOutAfterTheFilingListUsedUpThePoll(t *testing.T) {
 }
 
 func TestW2LiveAdapterGivesEveryOrderItsOwnTime(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	universe := wp8bETFUniverse()
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	cv := newWP8bChartVenue(t, v, wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(w2Mon, 80)))
 	cv.onOrder = func() { time.Sleep(600 * time.Millisecond) }
-	rc, out := wp8bRunAt(t, wp8bKST(w2Tue, 15, 21, 0), f.adapterArgs(cv.srv.URL, "etf_risk_parity", universe, "--poll-timeout=2s"))
+	rc, out := f.runAt(t, wp8bKST(w2Tue, 15, 21, 0), f.adapterArgs(cv.srv.URL, "etf_risk_parity", universe, "--poll-timeout=2s"))
 	if rc != 0 || v.orderPostCount() != len(universe) {
 		t.Fatalf("five 600ms orders in a 2s poll: rc=%d accepted=%d\n%s", rc, v.orderPostCount(), out)
 	}
@@ -71,8 +71,8 @@ func TestW2LiveAdapterGivesEveryOrderItsOwnTime(t *testing.T) {
 }
 
 func TestW2LiveWithdrawalCancelGetsItsOwnTime(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(12), ""))
 	c, _ := w2EnterTender(t, v, f, offer, w2OfferDay)
 	if err := c.wal.Close(); err != nil {
@@ -82,7 +82,7 @@ func TestW2LiveWithdrawalCancelGetsItsOwnTime(t *testing.T) {
 	v.setDartByRange([]opendart.ListItem{offer, withdrawal})
 	slowDart := w2DelayedVenue(t, v.serve, map[string]time.Duration{"/api/list.json": time.Second})
 	slowKIS := w2DelayedVenue(t, v.serve, map[string]time.Duration{"/uapi/domestic-stock/v1/trading/order-rvsecncl": 1200 * time.Millisecond})
-	rc, out := wp8bRunAt(t, wp8bKST(w2OfferDay, 10, 5, 0), append(f.args(v), "--kis-base-url="+slowKIS.URL, "--dart-base-url="+slowDart.URL, "--poll-timeout=2s"))
+	rc, out := f.runAt(t, wp8bKST(w2OfferDay, 10, 5, 0), append(f.args(v), "--kis-base-url="+slowKIS.URL, "--dart-base-url="+slowDart.URL, "--poll-timeout=2s"))
 	if rc != 0 || !wp8bHasWAL(wp8bWALKinds(t, f.wal), "CANCEL_CONFIRMED/Canceled") {
 		t.Fatalf("a 1.2s cancel sent with at most 1s of poll time left must still be confirmed: rc=%d\n%s", rc, out)
 	}
@@ -90,18 +90,18 @@ func TestW2LiveWithdrawalCancelGetsItsOwnTime(t *testing.T) {
 }
 
 func TestW2LiveShutdownSendsNoWithdrawalCancel(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(12), ""))
 	c, _ := w2EnterTender(t, v, f, offer, w2OfferDay)
 	cancelWindow := wp8bProductionSessionWindows
-	wp8bSetSessionWindows(t, wp8bClosedMarket)
+	f.windows = wp8bClosedMarket
 	withdrawal := w2TenderFiling(t, v, w2OfferDay, 22, "공개매수철회신고서", "갑홀딩스", w2WithdrawalXML(offer.RceptNo))
 	v.setDartByRange([]opendart.ListItem{offer, withdrawal})
 	if err := c.poll(wp8bKST(w2OfferDay, 10, 1, 0)); err != nil {
 		t.Fatal(err)
 	}
-	wp8bSetSessionWindows(t, cancelWindow)
+	f.windows = cancelWindow
 	stopped, stop := context.WithCancel(context.Background())
 	stop()
 	now := wp8bKST(w2OfferDay, 10, 2, 0)
@@ -119,9 +119,9 @@ func TestW2LiveShutdownSendsNoWithdrawalCancel(t *testing.T) {
 }
 
 func TestW2LiveShutdownLetsTheOrderInFlightFinishAndSendsNoMore(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	universe := wp8bETFUniverse()
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	cv := newWP8bChartVenue(t, v, wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(w2Mon, 80)))
 	c := newWP8bAdapterRunner(t, v, f, "etf_risk_parity", universe, nil, cv.srv.URL)
 	ctx, stop := context.WithCancel(context.Background())

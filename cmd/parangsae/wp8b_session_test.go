@@ -18,13 +18,6 @@ func wp8bClosedMarket(time.Time) liveSessionWindows {
 	return liveSessionWindows{}
 }
 
-func wp8bSetSessionWindows(t *testing.T, windows func(time.Time) liveSessionWindows) {
-	t.Helper()
-	prev := liveSessionWindowsAt
-	liveSessionWindowsAt = windows
-	t.Cleanup(func() { liveSessionWindowsAt = prev })
-}
-
 func TestWP8bL3ProductionSessionWindowsFollowKRXRegularSession(t *testing.T) {
 	tue := timeline.MakeDate(2026, time.December, 22)
 	cases := []struct {
@@ -60,8 +53,8 @@ func TestWP8bL3RunLiveDefersEntryWhileOrderWindowClosed(t *testing.T) {
 	today := timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))
 	v.setDart([]opendart.ListItem{wp8bTenderItem(t, v, today, 31)}, "")
 
-	wp8bSetSessionWindows(t, wp8bClosedMarket)
-	if rc, out := wp8bRun(t, f.args(v)); rc != 0 {
+	f.windows = wp8bClosedMarket
+	if rc, out := f.run(t, f.args(v)); rc != 0 {
 		t.Fatalf("closed-session run exit %d, want 0\n%s", rc, out)
 	}
 	if got := v.orderPostCount(); got != 0 {
@@ -69,8 +62,8 @@ func TestWP8bL3RunLiveDefersEntryWhileOrderWindowClosed(t *testing.T) {
 	}
 
 	v.setDart(nil, "")
-	wp8bSetSessionWindows(t, wp8bLegacyTestsAssumeOpenMarket)
-	if rc, out := wp8bRun(t, f.args(v)); rc != 0 {
+	f.windows = wp8bLegacyTestsAssumeOpenMarket
+	if rc, out := f.run(t, f.args(v)); rc != 0 {
 		t.Fatalf("next-session run exit %d, want 0\n%s", rc, out)
 	}
 	if got := v.orderPostCount(); got != 1 {

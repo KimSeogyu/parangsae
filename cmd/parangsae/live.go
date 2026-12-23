@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -17,6 +18,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/event"
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/secrets"
 )
 
 type liveStrategyConfig struct {
@@ -162,12 +164,19 @@ func runLiveLoop(ctx context.Context, s *liveSession, runner *liveRunner) int {
 	}
 }
 
-func runLive(args []string) int {
-	return runLiveWithClock(args, time.Now)
+type liveEnv struct {
+	loadSecrets func() *secrets.Store
+	stdout      io.Writer
+	now         func() time.Time
+	windows     func(time.Time) liveSessionWindows
 }
 
-func runLiveWithClock(args []string, now func() time.Time) int {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+func runLive(args []string) int {
+	return runLiveWithEnv(args, liveEnv{loadSecrets: secrets.Load, stdout: os.Stdout, now: time.Now, windows: krxRegularSessionWindows})
+}
+
+func runLiveWithEnv(args []string, env liveEnv) int {
+	logger := slog.New(slog.NewJSONHandler(env.stdout, nil))
 	opt, err := parseLiveFlags(args)
 	if err != nil {
 		return flagExitCode(err)
@@ -187,7 +196,7 @@ func runLiveWithClock(args []string, now func() time.Time) int {
 		return code
 	}
 	defer func() { _ = wal.Close() }()
-	sess := &liveSession{opt: opt, cfg: cfg, wal: wal, logger: logger, now: now}
+	sess := &liveSession{opt: opt, cfg: cfg, wal: wal, logger: logger, liveEnv: env}
 	defer sess.releaseVenue()
 	if code := sess.initExecutor(); code != 0 {
 		return code

@@ -9,8 +9,8 @@ import (
 )
 
 func TestW2LiveDeclaredFilingDateKeepsAnAmendmentOutOfATradedLineage(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	earlier := w2SessionsAfterOffer(-8)
 	traded := w2TenderFiling(t, v, earlier, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(65_000, earlier, w2SessionsAfterOffer(4), ""))
 	reoffer := w2TenderFiling(t, v, w2OfferDay, 22, "공개매수신고서", "갑홀딩스", wp8bOfferXML(67_000, w2OfferDay, w2SessionsAfterOffer(12), ""))
@@ -32,8 +32,8 @@ func TestW2LiveDeclaredFilingDateKeepsAnAmendmentOutOfATradedLineage(t *testing.
 }
 
 func TestW2LiveLateAmendmentOfAHeldOfferIsLinkedByItsDeclaredDate(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	held := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(12), ""))
 	c, _ := w2EnterAndHoldTender(t, v, f, held, w2OfferDay)
 	day := w2SessionsAfterOffer(5)
@@ -57,8 +57,8 @@ func TestW2LiveLateAmendmentOfAHeldOfferIsLinkedByItsDeclaredDate(t *testing.T) 
 }
 
 func TestW2LiveHeldLineageChecksAnUnreadableAmendmentOnSchedule(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(8), ""))
 	c, qty := w2EnterTender(t, v, f, offer, w2OfferDay)
 	extension := w2TenderFiling(t, v, w2OfferDay, 31, "[기재정정]공개매수신고서", "갑홀딩스", w2DeclaredDateOfferXML(offer, 20))

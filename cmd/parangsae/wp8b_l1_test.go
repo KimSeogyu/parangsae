@@ -66,6 +66,7 @@ func newWP8bClockedRunner(t *testing.T, v *wp8bVenue, f wp8bLiveFiles) *wp8bCloc
 		led:             led,
 		state:           st,
 		logger:          wp8bDiscardLogger(),
+		windows:         f.currentWindows,
 	}
 	return c
 }
@@ -130,8 +131,8 @@ func TestWP8bL1AmbiguousSubmitRecoversWithResetHaltAfterRestart(t *testing.T) {
 			}
 
 			v.setDart(nil, "")
-			wp8bSetSessionWindows(t, wp8bClosedMarket)
-			rc, out := wp8bRun(t, f.args(v, "--reset-halt"))
+			f.windows = wp8bClosedMarket
+			rc, out := f.run(t, f.args(v, "--reset-halt"))
 			if rc != 0 {
 				t.Fatalf("restart with --reset-halt exit %d, want 0: the Unknown order must be resolved against the broker before Reconcile\n%s", rc, out)
 			}
@@ -145,13 +146,13 @@ func TestWP8bL1AmbiguousSubmitRecoversWithResetHaltAfterRestart(t *testing.T) {
 			if !wp8bHasWAL(kinds, "OPERATOR_RESET") {
 				t.Fatalf("expected OPERATOR_RESET in WAL, got %v", kinds)
 			}
-			if rc, out := wp8bRun(t, f.args(v)); rc != 0 {
+			if rc, out := f.run(t, f.args(v)); rc != 0 {
 				t.Fatalf("subsequent restart without --reset-halt exit %d, want 0\n%s", rc, out)
 			}
 
 			v.setOrderMode(wp8bOrderAck)
-			wp8bSetSessionWindows(t, wp8bLegacyTestsAssumeOpenMarket)
-			if rc, out := wp8bRun(t, f.args(v)); rc != 0 {
+			f.windows = wp8bLegacyTestsAssumeOpenMarket
+			if rc, out := f.run(t, f.args(v)); rc != 0 {
 				t.Fatalf("restart inside the order window exit %d, want 0\n%s", rc, out)
 			}
 			if got := v.orderPostCount(); got != 2 {
@@ -255,7 +256,7 @@ func TestWP8bL1CrashAfterPreSubmitResolvesWithoutCorruptingWAL(t *testing.T) {
 	}
 	recovered := false
 	for attempt := 1; attempt <= 2 && !recovered; attempt++ {
-		rc, out := wp8bRun(t, f.args(v, "--reset-halt"))
+		rc, out := f.run(t, f.args(v, "--reset-halt"))
 		w, err := execution.OpenWAL(f.wal)
 		if err != nil {
 			t.Fatalf("restart %d: reopen WAL: %v", attempt, err)
@@ -280,8 +281,6 @@ func TestWP8bL1CrashAfterPreSubmitResolvesWithoutCorruptingWAL(t *testing.T) {
 }
 
 func TestWP8bL1BootstrapRefusedWhileWALOrderStillUnknown(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	setMockLiveCreds(t)
 	v := newWP8bVenue(t, 50_000_000)
 	f := newWP8bLiveFiles(t)
 	v.setOrderMode(wp8bOrderHTTP500)
@@ -318,7 +317,7 @@ func TestWP8bL1BootstrapRefusedWhileWALOrderStillUnknown(t *testing.T) {
 	if err := wal.Close(); err != nil {
 		t.Fatal(err)
 	}
-	rc, out := wp8bRun(t, f.args(v, "--bootstrap-from-broker"))
+	rc, out := f.run(t, f.args(v, "--bootstrap-from-broker"))
 	if rc != 1 || !strings.Contains(out, "still Unknown") {
 		t.Fatalf("bootstrap over a WAL order the broker cannot yet resolve must be refused, exit %d\n%s", rc, out)
 	}

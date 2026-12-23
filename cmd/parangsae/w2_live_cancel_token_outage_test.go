@@ -14,10 +14,10 @@ import (
 )
 
 func TestW2LiveWithdrawalCancelGoesOutOnceTheTokenOutageEnds(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	const sym = "005930"
 	day := timeline.MakeDate(2026, time.December, 14)
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	var tokenDown atomic.Bool
 	v.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {

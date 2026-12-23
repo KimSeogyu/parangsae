@@ -46,9 +46,9 @@ type w2FilledBook struct {
 
 func w2FillRiskParityBook(t *testing.T, led *ledger.Ledger, fillBps int64) *w2FilledBook {
 	t.Helper()
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	b := &w2FilledBook{}
 	b.v, b.f = wp8bSetupLive(t, 100_000_000)
+	b.f.windows = wp8bProductionSessionWindows
 	w2SaveLedger(t, b.f, led, newLiveRuntimeState())
 	universe := wp8bETFUniverse()
 	b.bars = wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(w2Tue, 80))
@@ -111,11 +111,11 @@ func TestW2LiveBuyFilledAboveSettledCashIsBookedAgainstPendingProceeds(t *testin
 				t.Fatal(err)
 			}
 		}
-		if rc, out := wp8bRunAt(t, wp8bKST(w2Tue, 18, 5, 0), args); rc != 0 {
+		if rc, out := b.f.runAt(t, wp8bKST(w2Tue, 18, 5, 0), args); rc != 0 {
 			t.Fatalf("restart from the snapshot saved %s: rc=%d\n%s", name, rc, out)
 		}
 	}
-	if rc, out := wp8bRunAt(t, wp8bKST(w2Wed, 18, 5, 0), b.f.adapterArgs(b.cv.srv.URL, "etf_risk_parity", wp8bETFUniverse())); rc != 1 || !strings.Contains(out, "startup reconciliation passed") || !strings.Contains(out, "daily bar not published yet") {
+	if rc, out := b.f.runAt(t, wp8bKST(w2Wed, 18, 5, 0), b.f.adapterArgs(b.cv.srv.URL, "etf_risk_parity", wp8bETFUniverse())); rc != 1 || !strings.Contains(out, "startup reconciliation passed") || !strings.Contains(out, "daily bar not published yet") {
 		t.Fatalf("settlement-day restart must start and only miss the unpublished session bars: rc=%d\n%s", rc, out)
 	}
 	settled, _, err := loadLiveSnapshot(b.f.ledger)
@@ -218,7 +218,7 @@ func TestW2LiveUnbookableFillRestartPointsToRebootstrap(t *testing.T) {
 	}
 	b.v.setAccount(100_000_000-b.spent, b.brokerHoldings())
 	at := wp8bKST(w2Tue, 16, 0, 0)
-	rc, out := wp8bRunAt(t, at, b.f.adapterArgs(b.cv.srv.URL, "etf_risk_parity", wp8bETFUniverse()))
+	rc, out := b.f.runAt(t, at, b.f.adapterArgs(b.cv.srv.URL, "etf_risk_parity", wp8bETFUniverse()))
 	if rc != 1 || !strings.Contains(out, "--bootstrap-from-broker") {
 		t.Fatalf("a restart that cannot book a fill must exit 1 and name the way out: rc=%d\n%s", rc, out)
 	}
@@ -228,14 +228,14 @@ func TestW2LiveUnbookableFillRestartPointsToRebootstrap(t *testing.T) {
 	for sym, won := range w2BarWon(b.bars, w2Tue, 10_000) {
 		b.v.setSpot(sym, won)
 	}
-	if rc, out := wp8bRunAt(t, at, b.f.adapterArgs(b.cv.srv.URL, "etf_risk_parity", wp8bETFUniverse(), "--bootstrap-from-broker")); rc != 0 {
+	if rc, out := b.f.runAt(t, at, b.f.adapterArgs(b.cv.srv.URL, "etf_risk_parity", wp8bETFUniverse(), "--bootstrap-from-broker")); rc != 0 {
 		t.Fatalf("re-bootstrap over the same WAL: rc=%d\n%s", rc, out)
 	}
 }
 
 func TestW2LiveUnbookableFillBlocksTenderEntries(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	v, f := wp8bSetupLive(t, 50_000_000)
+	f.windows = wp8bProductionSessionWindows
 	end := w2SessionsAfterOffer(12)
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, end, ""))
 	c, qty := w2EnterTender(t, v, f, offer, w2OfferDay)
@@ -295,8 +295,8 @@ func TestW2LiveDailyLossCountsEachFillOnceAcrossCrashRecovery(t *testing.T) {
 		{"nothing_logged_before_the_crash", 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			wp8bSetSessionWindows(t, wp8bClosedMarket)
 			v, f := wp8bSetupLive(t, 50_000_000)
+			f.windows = wp8bClosedMarket
 			c := newWP8bClockedRunner(t, v, f)
 			rep := w2DispatchBuy(t, c, "w2-loss-1")
 			if tc.loggedQty > 0 {
@@ -318,7 +318,7 @@ func TestW2LiveDailyLossCountsEachFillOnceAcrossCrashRecovery(t *testing.T) {
 			}
 			v.setAccount(50_000_000-600_000-feeWon, map[string]int64{"005930": 10})
 			for i := range 2 {
-				if rc, out := wp8bRunAt(t, wp8bKST(w2Tue, 10, 5+i, 0), f.args(v)); rc != 0 {
+				if rc, out := f.runAt(t, wp8bKST(w2Tue, 10, 5+i, 0), f.args(v)); rc != 0 {
 					t.Fatalf("restart %d rc=%d\n%s", i, rc, out)
 				}
 				if got := w2LoggedDailyLossWon(t, f, w2Tue); got != feeWon {
@@ -328,7 +328,7 @@ func TestW2LiveDailyLossCountsEachFillOnceAcrossCrashRecovery(t *testing.T) {
 			if err := os.Remove(f.ledger); err != nil {
 				t.Fatal(err)
 			}
-			if rc, out := wp8bRunAt(t, wp8bKST(w2Tue, 10, 8, 0), f.args(v, "--bootstrap-from-broker")); rc != 0 {
+			if rc, out := f.runAt(t, wp8bKST(w2Tue, 10, 8, 0), f.args(v, "--bootstrap-from-broker")); rc != 0 {
 				t.Fatalf("re-bootstrap rc=%d\n%s", rc, out)
 			}
 			next := newWP8bClockedRunner(t, v, f)

@@ -13,8 +13,8 @@ import (
 )
 
 func TestWP8bL11AdapterCapShrinksBuyQtyToMaxOrderKRW(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	mon := timeline.MakeDate(2026, time.December, 21)
 	days := wp8bSessionsEndingAt(mon, 80)
 	bars := wp8bSynthBars(wp8bTrendPaths(wp8bETFUniverse()), days)
@@ -26,7 +26,7 @@ func TestWP8bL11AdapterCapShrinksBuyQtyToMaxOrderKRW(t *testing.T) {
 	}
 
 	const capWon = 5_000_000
-	rc, out := wp8bRunAt(t, wp8bKST(timeline.MakeDate(2026, time.December, 22), 15, 21, 0), f.adapterArgs(cv.srv.URL, "etf_risk_parity", wp8bETFUniverse(), fmt.Sprintf("--max-order-krw=%d", capWon)))
+	rc, out := f.runAt(t, wp8bKST(timeline.MakeDate(2026, time.December, 22), 15, 21, 0), f.adapterArgs(cv.srv.URL, "etf_risk_parity", wp8bETFUniverse(), fmt.Sprintf("--max-order-krw=%d", capWon)))
 	if rc != 0 {
 		t.Fatalf("capped run rc=%d\n%s", rc, out)
 	}
@@ -53,8 +53,8 @@ func TestWP8bL11AdapterCapShrinksBuyQtyToMaxOrderKRW(t *testing.T) {
 }
 
 func TestWP8bL11AdapterIntentIsStableAndRetriesOnlyWithinTheAttemptBudget(t *testing.T) {
-	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	v, f := wp8bSetupLive(t, 100_000_000)
+	f.windows = wp8bProductionSessionWindows
 	mon := timeline.MakeDate(2026, time.December, 21)
 	tue := timeline.MakeDate(2026, time.December, 22)
 	days := wp8bSessionsEndingAt(mon, 80)
@@ -100,6 +100,7 @@ func TestWP8bL11AdapterIntentIsStableAndRetriesOnlyWithinTheAttemptBudget(t *tes
 	}
 
 	v2, f2 := wp8bSetupLive(t, 100_000_000)
+	f2.windows = wp8bProductionSessionWindows
 	cv2 := newWP8bChartVenue(t, v2, wp8bSynthBars(wp8bTrendPaths(wp8bETFUniverse()), days))
 	c2 := newWP8bAdapterRunner(t, v2, f2, "etf_risk_parity", wp8bETFUniverse(), nil, cv2.srv.URL)
 	cv2.setRejectNext(1000)

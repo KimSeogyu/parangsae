@@ -36,5 +36,3 @@ func krxRegularSessionWindows(now time.Time) liveSessionWindows {
 		closingAuction: us >= orderCutoff && us < closeUs,
 	}
 }
-
-var liveSessionWindowsAt = krxRegularSessionWindows

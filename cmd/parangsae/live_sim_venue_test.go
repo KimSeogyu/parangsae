@@ -20,12 +20,15 @@ type simKISSession struct {
 
 func newSimKISSession(t *testing.T, r *simRun, mode string) *simKISSession {
 	t.Helper()
-	setMockLiveCreds(t)
 	v := newWP8bVenue(t, 10_000_000)
 	v.positions = map[string]int64{}
 	dir := t.TempDir()
 	s := &simKISSession{t: t, r: r, venue: v, files: wp8bLiveFiles{
-		dir: dir, wal: filepath.Join(dir, "wal.jsonl"), ledger: filepath.Join(dir, "ledger.json"), cache: filepath.Join(dir, "docs"),
+		liveTestHost: newLiveTestHost(wp8bProductionSessionWindows),
+		dir:          dir,
+		wal:          filepath.Join(dir, "wal.jsonl"),
+		ledger:       filepath.Join(dir, "ledger.json"),
+		cache:        filepath.Join(dir, "docs"),
 	}}
 	if mode == "live" {
 		s.flags = []string{"--mode=live", "--confirm-live", "--max-order-krw=1000000", "--max-daily-loss-krw=1000000", "--allow-unverified"}
@@ -39,7 +42,7 @@ func newSimKISSession(t *testing.T, r *simRun, mode string) *simKISSession {
 func (s *simKISSession) run(extra ...string) (int, string) {
 	s.t.Helper()
 	args := append(append([]string{}, s.flags...), extra...)
-	return wp8bRunAt(s.t, wp8bKST(simDec22, 18, 4, 0), s.files.adapterArgs(s.venue.srv.URL, s.r.strategy, s.r.universe, args...))
+	return s.files.runAt(s.t, wp8bKST(simDec22, 18, 4, 0), s.files.adapterArgs(s.venue.srv.URL, s.r.strategy, s.r.universe, args...))
 }
 
 func (s *simKISSession) start(extra ...string) string {
@@ -140,13 +143,13 @@ func TestEverySpellingOfSimUsesTheSimRulesAndPaths(t *testing.T) {
 				"live", "--mode=" + mode, "--strategy=etf_equal_weight", "--universe=" + wp8bUniverseFlag(r.universe),
 				"--kis-base-url=" + r.quotes.srv.URL, "--poll-timeout=2m", "--once", "--bootstrap-from-broker", "--sim-initial-cash-krw=10000000",
 			}
-			if rc, out := wp8bRunAt(t, r.quotes.now, append(args, "--confirm-live")); rc != 2 {
+			if rc, out := r.runAt(t, r.quotes.now, append(args, "--confirm-live")); rc != 2 {
 				t.Fatalf("--confirm-live must be refused: rc=%d\n%s", rc, out)
 			}
 			if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
 				t.Fatalf("a refused run left %v (%v)", entries, err)
 			}
-			if rc, out := wp8bRunAt(t, r.quotes.now, args); rc != 0 {
+			if rc, out := r.runAt(t, r.quotes.now, args); rc != 0 {
 				t.Fatalf("rc=%d\n%s", rc, out)
 			}
 			for _, path := range []string{simAccountDefault, simWALDefault, simLedgerStateDefault} {
@@ -165,7 +168,7 @@ func TestSimStartsWithoutAUsableAccountNumber(t *testing.T) {
 	for name, account := range map[string]string{"missing": "", "malformed": "bogus"} {
 		t.Run(name, func(t *testing.T) {
 			r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
-			t.Setenv("KIS_LIVE_ACCOUNT_NO", account)
+			r.creds["KIS_LIVE_ACCOUNT_NO"] = account
 			r.mustAt(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=10000000")
 		})
 	}
@@ -187,10 +190,10 @@ func TestSimRefusesAQuoteServerURLWithAPath(t *testing.T) {
 func TestSimLogsWhereItsQuotesComeFrom(t *testing.T) {
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
 	for _, name := range []string{"KIS_LIVE_APP_KEY", "KIS_LIVE_APP_SECRET", "KIS_LIVE_ACCOUNT_NO"} {
-		t.Setenv(name, "")
+		delete(r.creds, name)
 	}
-	t.Setenv("KIS_APP_KEY", "generic-key-value")
-	t.Setenv("KIS_APP_SECRET", "generic-secret-value")
+	r.creds["KIS_APP_KEY"] = "generic-key-value"
+	r.creds["KIS_APP_SECRET"] = "generic-secret-value"
 	out := r.mustAt(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=10000000")
 	for _, want := range []string{r.quotes.srv.URL, "KIS@env", "KIS_APP_KEY"} {
 		if !strings.Contains(out, want) {
