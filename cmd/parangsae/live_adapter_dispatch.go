@@ -142,7 +142,9 @@ func (r *liveRunner) priceClosingCallBuy(ctx context.Context, pc *pollCycle, o l
 	return adapterDispatchPrice{orderType: execution.OrderLimit, limit: limit, expected: quote.Price}, true
 }
 
-func (r *liveRunner) priceAdapterDispatch(ctx context.Context, pc *pollCycle, o liveAdapterOrder) (adapterDispatchPrice, bool) {
+func (r *liveRunner) priceAdapterDispatch(pc *pollCycle, o liveAdapterOrder) (adapterDispatchPrice, bool) {
+	ctx, cancel := pc.orderContext()
+	defer cancel()
 	if o.side == ledger.SideBuy && o.tif == execution.TIFMOC {
 		return r.priceClosingCallBuy(ctx, pc, o)
 	}
@@ -188,9 +190,7 @@ func (r *liveRunner) dispatchAdapterOrder(pc *pollCycle, st *liveAdapterState, o
 	if !o.reduceOnly && r.newRiskBlocked(pc, intent) {
 		return nil
 	}
-	ctx, cancel := pc.orderContext()
-	defer cancel()
-	price, ok := r.priceAdapterDispatch(ctx, pc, o)
+	price, ok := r.priceAdapterDispatch(pc, o)
 	if !ok {
 		return nil
 	}
@@ -209,6 +209,8 @@ func (r *liveRunner) dispatchAdapterOrder(pc *pollCycle, st *liveAdapterState, o
 		r.logger.Error("live adapter order rejected before PRE_SUBMIT", "intent_id", intent, "err", err)
 		return err
 	}
+	ctx, cancel := pc.orderContext()
+	defer cancel()
 	rep, err := r.guard.Dispatch(ctx, r.led, req)
 	var fillErr error
 	if !rep.FilledQty.IsZero() {

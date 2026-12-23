@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"parangsae/internal/broker/kis"
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
 	"parangsae/internal/instrument"
@@ -170,6 +172,50 @@ func TestCappedClosingCallBuyRetriedAtAHigherPriceShrinksToTheCapAtItsFreshLimit
 		t.Fatalf("scenario too weak: rejected %v of %d decided shares", first, qty)
 	}
 	c.requireLimitBuys(t, [2]int64{5_000_000 / 24_240, 24_240})
+}
+
+type timedQuotes struct {
+	liveQuoteProvider
+	took       time.Duration
+	answeredAt time.Time
+}
+
+func (q *timedQuotes) FetchSessionQuote(ctx context.Context, symbol string) (kis.SessionQuote, error) {
+	time.Sleep(q.took)
+	quote, err := q.liveQuoteProvider.FetchSessionQuote(ctx, symbol)
+	q.answeredAt = time.Now()
+	return quote, err
+}
+
+type deadlinePort struct {
+	*kis.Client
+	deadlines []time.Time
+}
+
+func (p *deadlinePort) SubmitOrder(ctx context.Context, req execution.OrderRequest) (execution.OrderReport, error) {
+	deadline, _ := ctx.Deadline()
+	p.deadlines = append(p.deadlines, deadline)
+	return p.Client.SubmitOrder(ctx, req)
+}
+
+func TestClosingCallBuyKeepsItsFullTimeAfterASlowPriceLookup(t *testing.T) {
+	c := newLimitRetryCase(t, 20_000)
+	client := c.runner.quotes.(*kis.Client)
+	quotes := &timedQuotes{liveQuoteProvider: client, took: 50 * time.Millisecond}
+	port := &deadlinePort{Client: client}
+	guard, err := execution.NewGuardedExecutor(port, execution.LiveSafetyFlags{Mode: execution.ModePaper}, c.wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard.SetClock(func() timeline.UtcMicros { return c.nowUs })
+	c.runner.guard, c.runner.quotes, c.runner.pollTimeout = guard, quotes, 2*time.Second
+	if err := c.poll(wp8bKST(w2Tue, 15, 21, 0)); err != nil {
+		t.Fatal(err)
+	}
+	c.requireLimitBuys(t, [2]int64{c.decidedQty(t), 20_200})
+	if want := quotes.answeredAt.Add(liveOrderMinRemaining); port.deadlines[0].Before(want) {
+		t.Fatalf("the order had %s less than its own %s after the price lookup", want.Sub(port.deadlines[0]), liveOrderMinRemaining)
+	}
 }
 
 func TestClosingCallBuyThatMissedItsLimitIsDecidedAgainOnTheNextClose(t *testing.T) {
