@@ -62,7 +62,7 @@ func parseLiveFlags(args []string) (liveCLIOptions, error) {
 	fs.StringVar(&opt.dartBaseURL, "dart-base-url", "", "optional OpenDART base URL override")
 	fs.BoolVar(&opt.once, "once", false, "run startup reconciliation and one poll cycle then exit")
 	registerSimFlags(fs, &opt.sim)
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlagsOnly(fs, args); err != nil {
 		return liveCLIOptions{}, err
 	}
 	explicit := make(map[string]bool)

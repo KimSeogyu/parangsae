@@ -67,8 +67,8 @@ func wp6CourtUsage(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rc != 2 {
-		t.Fatalf("court -h exit=%d, want 2", rc)
+	if rc != 0 {
+		t.Fatalf("court -h exit=%d, want 0", rc)
 	}
 	return string(out)
 }

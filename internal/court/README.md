@@ -17,6 +17,8 @@ Package `court` (`github.com/KimSeogyu/parangsae/internal/court`) implements the
 - `type TrialLog struct` (opaque: no exported fields; the zero value means "no log"), built only by `func CanonicalTrialLog(preregPath string) (TrialLog, error)` and `func ScratchTrialLog(path string) (TrialLog, error)` `[trial_log_location.go:TrialLog]` `[trial_log_location.go:CanonicalTrialLog]` `[trial_log_location.go:ScratchTrialLog]`
 - `func MarshalVerdictJSON(v Verdict) ([]byte, error)` `[court.go:MarshalVerdictJSON]`
 - `func MarshalDevReportJSON(v Verdict, familyTrials int) ([]byte, error)` `[dev_report.go:MarshalDevReportJSON]`
+- `func DevRunOf(v Verdict) (*engine.RunResult, error)` returns the dev run the verdict was judged on, or `ErrMissingDevRun` `[dev_run.go:DevRunOf]`
+- `func VerifyOutputPaths(trialLog TrialLog, outputs, inputs []FlagPath) error` refuses an output path that, symlinks resolved, is the trial log, an input or another output (`ErrOutputReplacesFile`), lies inside a `research/prereg` directory (`ErrOutputInPreregDir`), is a dangling symlink, or uses `..` after a missing directory; a command calls it before it reads or records anything `[output_paths.go:VerifyOutputPaths]`
 - `func FormatVerdict(v Verdict) string` `[court.go:FormatVerdict]`
 - `func VerifyProvenReceipt(receiptPath, trialLogPath, expectedStrategyName string) (execution.VerifiedReceipt, error)` `[receipt_verify.go:VerifyProvenReceipt]`
 

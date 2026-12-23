@@ -15,6 +15,18 @@ func validDevReportFlags(cf courtFlags) bool {
 	return cf.familyTrials >= 1
 }
 
+func verifyCourtOutputPaths(cf courtFlags, trialLog court.TrialLog) error {
+	return court.VerifyOutputPaths(trialLog, []court.FlagPath{
+		{Flag: "--receipt-out", Path: cf.receiptOut},
+		{Flag: "--dev-report-out", Path: cf.devReportOut},
+		{Flag: "--report-html", Path: cf.reportHTMLOut},
+	}, []court.FlagPath{
+		{Flag: "--stream", Path: cf.streamPath},
+		{Flag: "--holdout-stream", Path: cf.holdoutPath},
+		{Flag: "--prereg", Path: cf.preregPath},
+	})
+}
+
 func writeCourtOutputs(cf courtFlags, verdict court.Verdict) error {
 	return errors.Join(
 		writeCourtOutput("receipt", cf.receiptOut, func() ([]byte, error) { return court.MarshalVerdictJSON(verdict) }),
