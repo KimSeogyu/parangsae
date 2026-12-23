@@ -145,7 +145,7 @@ In Go, `data.LoadOHLCVCSV` with an empty symbol reads a CSV with a `symbol` colu
 Limits of the loaders today:
 
 - **Time zones.** A timestamp without an offset, such as `2024-01-02 09:30:00`, is read as UTC. For US data that is five hours before the New York open in winter, and a KRX bar at `15:20` lands on the next session. Write an offset (`2024-01-02T09:30:00-05:00`) or epoch time. A plain date is safe: it means the close of that session.
-- **Intraday bars.** The loaders accept them, but the engine treats every bar as a daily bar. An order placed on an intraday bar fills on the first bar of the next day. Use daily bars, ticks or order books.
+- **Intraday bars.** The loaders accept them, but the engine treats every bar as a daily bar. An order placed at or after the market open of a day fills on the first bar of the next day. An order placed before the open fills on the next bar, also on the same day. That happens with pre-market bars, and with US times that have no offset, because they are read hours too early. Use daily bars, ticks or order books.
 - **Large numbers.** One price, quantity or volume can be at most about 92.2 billion (`92233720368.54775807`). The loaders refuse a file with a larger volume, which some crypto tokens reach in a day.
 - **Funding rates** are visible to a strategy as a series. They do not change cash.
 

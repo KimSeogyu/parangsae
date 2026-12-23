@@ -73,7 +73,8 @@ func TestDocumentationStatesCurrentLimits(t *testing.T) {
 			"possible only inside a clone or fork of this repository",
 			"KRX ETF fills have no size limit by default",
 			"read as UTC",
-			"fill on the next day",
+			"placed at or after the market open of a day fills on the first bar of the next day",
+			"placed before the open fills on the next bar, also on the same day",
 		},
 		"docs/architecture.md": {
 			"It does **not** check `Received`",
@@ -97,9 +98,14 @@ func TestDocumentationStatesCurrentLimits(t *testing.T) {
 			"`AUDIT_PASS` does not need a fill",
 			"ignore later data",
 		},
+		"cmd/parangsae/README.md": {
+			"placed at or after the market open of a day fills on the first bar of the next day",
+			"placed before the open fills on the next bar, also on the same day",
+		},
 		"docs/quickstart.md": {
 			"is read as UTC",
-			"fills on the first bar of the next day",
+			"placed at or after the market open of a day fills on the first bar of the next day",
+			"placed before the open fills on the next bar, also on the same day",
 			"92233720368.54775807",
 			"best result is `UNCOUNTED_PASS`",
 		},

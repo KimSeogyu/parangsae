@@ -65,7 +65,7 @@ The strategy is a few lines in [`examples/etf_rebalance/main.go`](./examples/etf
 - **Counted alpha verdicts** (`DEV_PASS`, `PROVEN_VALID`) are possible only inside a clone or fork of this repository. In your own module the best alpha result is `UNCOUNTED_PASS`.
 - **KRX ETF fills have no size limit by default.** The `etf_lp` policy ignores the traded volume of the day. Use `volume_cap` to limit fills to a share of it.
 - **Timestamps without a time zone are read as UTC**, not as exchange time.
-- **Intraday bars** from the public loaders fill on the next day, not on the next bar.
+- **Intraday bars** from the public loaders are treated as daily bars. An order placed at or after the market open of a day fills on the first bar of the next day. An order placed before the open fills on the next bar, also on the same day; US times without a time zone are read hours too early, so many of them count as before the open.
 - **No release yet.** There is no version tag, so `go get` resolves to a commit.
 
 ## Use it as a library

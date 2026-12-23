@@ -2,9 +2,12 @@ package examples_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/KimSeogyu/parangsae/broker"
+	"github.com/KimSeogyu/parangsae/data"
+	"github.com/KimSeogyu/parangsae/engine"
 	"github.com/KimSeogyu/parangsae/fixed"
 	"github.com/KimSeogyu/parangsae/instrument"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
@@ -115,5 +118,63 @@ func TestDailyLossLimitTriggersOnlyOnReportedLosses(t *testing.T) {
 	}
 	if err := buyOneShare(t, guard, "after"); err == nil || len(port.sent) != 1 {
 		t.Errorf("order after the reported loss reached the limit: err=%v sent=%v, want a refusal", err, port.sent)
+	}
+}
+
+type buyOnFirstBar struct{ ordered bool }
+
+func (*buyOnFirstBar) Name() string { return "buy_on_first_bar" }
+
+func (s *buyOnFirstBar) OnBar(ctx *strategy.Context) ([]strategy.Order, error) {
+	if s.ordered {
+		return nil, nil
+	}
+	s.ordered = true
+	return strategy.RebalanceWeights(ctx, map[string]float64{"SPY": 0.5})
+}
+
+func TestIntradayOrderFillsOnTheNextDayUnlessPlacedBeforeTheOpen(t *testing.T) {
+	for name, tc := range map[string]struct {
+		times    []string
+		wantDate timeline.Date
+		wantOpen int64
+	}{
+		"at the open": {
+			times:    []string{"2024-01-02T09:30:00-05:00", "2024-01-02T10:30:00-05:00", "2024-01-03T09:30:00-05:00"},
+			wantDate: timeline.MakeDate(2024, 1, 3),
+			wantOpen: 300,
+		},
+		"pre-market bar": {
+			times:    []string{"2024-01-02T08:30:00-05:00", "2024-01-02T09:30:00-05:00", "2024-01-03T09:30:00-05:00"},
+			wantDate: timeline.MakeDate(2024, 1, 2),
+			wantOpen: 200,
+		},
+		"US time without a zone": {
+			times:    []string{"2024-01-02 09:30:00", "2024-01-02 10:30:00", "2024-01-03 09:30:00"},
+			wantDate: timeline.MakeDate(2024, 1, 2),
+			wantOpen: 200,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			csv := "date,open,high,low,close,volume\n" +
+				tc.times[0] + ",100,100,100,100,1000000\n" +
+				tc.times[1] + ",200,200,200,200,1000000\n" +
+				tc.times[2] + ",300,300,300,300,1000000\n"
+			stream, err := data.LoadOHLCVCSV(strings.NewReader(csv), "SPY", instrument.MarketUS)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := engine.Run(stream, &buyOnFirstBar{}, engine.DefaultConfig(instrument.MarketUS))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fills := res.Fills()
+			if len(fills) != 1 {
+				t.Fatalf("got %d fills, want 1; rejected: %+v", len(fills), res.RejectedOrders())
+			}
+			if fills[0].Date != tc.wantDate || fills[0].Price.Ticks()/fixed.Scale != tc.wantOpen {
+				t.Errorf("filled on %s at %d ticks, want %s at an open of %d", fills[0].Date.ISO(), fills[0].Price.Ticks(), tc.wantDate.ISO(), tc.wantOpen)
+			}
+		})
 	}
 }
