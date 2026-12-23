@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"errors"
+
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
@@ -137,7 +139,7 @@ func (rs *runState) planBookMatches(po pendingOrder, effMarket instrument.Market
 		if isKRX {
 			take = (take / fixed.Scale) * fixed.Scale
 		}
-		if take <= 0 {
+		if take <= 0 || (!isBuy && take < rem && isBelowOneTick(lv.Price, take)) {
 			continue
 		}
 		out = append(out, bookFillSlice{price: lv.Price, qtyTicks: take})
@@ -174,7 +176,7 @@ func (rs *runState) prepareBookSlice(bctx bookFillCtx, sl bookFillSlice, led *le
 		return preparedBookSlice{}, "", err
 	}
 	isBuy := bctx.po.req.Side == ledger.SideBuy
-	longTicks, lockedErr := checkLongLockInLedger(led, bctx.po.req.Symbol, isBuy, qty)
+	longTicks, lockedErr := checkLongLock(led, bctx.po.req.Symbol, isBuy, qty)
 	if lockedErr != "" {
 		return preparedBookSlice{}, lockedErr, nil
 	}
@@ -198,6 +200,9 @@ func (rs *runState) prepareBookSlice(bctx bookFillCtx, sl bookFillSlice, led *le
 		opensShort:   opensShort,
 	}
 	ev, notional, err := rs.buildOrderFillEventOn(led, bctx.po, synthBar, ec)
+	if errors.Is(err, ledger.ErrZeroNotional) {
+		return preparedBookSlice{}, err.Error(), nil
+	}
 	if err != nil {
 		return preparedBookSlice{}, "", err
 	}
@@ -211,17 +216,6 @@ func (rs *runState) prepareBookSlice(bctx bookFillCtx, sl bookFillSlice, led *le
 		}
 	}
 	return preparedBookSlice{ec: ec, ev: ev, notional: notional}, "", nil
-}
-
-func checkLongLockInLedger(led *ledger.Ledger, sym string, isBuy bool, execQty fixed.Qty) (int64, string) {
-	lp := led.Positions[sym]
-	if lp == nil {
-		return 0, ""
-	}
-	if !isBuy && lp.LockedQty.Ticks() > 0 && execQty.Ticks() > led.UnlockedQty(sym).Ticks() {
-		return 0, "shares_locked"
-	}
-	return lp.Qty.Ticks(), ""
 }
 
 func (rs *runState) precheckFOKBookSlices(bctx bookFillCtx, slices []bookFillSlice) (string, error) {
