@@ -3,10 +3,10 @@ package engine
 import (
 	"sort"
 
-	"parangsae/internal/fixed"
-	"parangsae/internal/ledger"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type visibleState struct {
@@ -17,6 +17,7 @@ type visibleState struct {
 	led          *ledger.Ledger
 	marks        map[string]fixed.Price
 	latestBars   map[string]pit.MarketBar
+	books        *bookState
 	discIdx      *pit.DisclosureIndex
 	fundIdx      *pit.FundamentalIndex
 	seriesIdx    *pit.SeriesIndex
@@ -29,6 +30,7 @@ func newVisibleState(stream *timeline.Stream, led *ledger.Ledger, marks map[stri
 		led:          led,
 		marks:        marks,
 		latestBars:   make(map[string]pit.MarketBar),
+		books:        newBookState(),
 		discIdx:      pit.NewDisclosureIndex(),
 		fundIdx:      pit.NewFundamentalIndex(),
 		seriesIdx:    pit.NewSeriesIndex(),
@@ -189,6 +191,36 @@ func (c *CausalContext) LatestBar(symbol string) (pit.MarketBar, bool) {
 	c.checkOpen()
 	b, ok := c.state.latestBars[symbol]
 	return b, ok
+}
+
+func (c *CausalContext) LatestTradeTick(symbol string) (pit.TradeTick, bool) {
+	c.checkOpen()
+	if c.state.books == nil {
+		return pit.TradeTick{}, false
+	}
+	t, ok := c.state.books.latestTrades[symbol]
+	return t, ok
+}
+
+func (c *CausalContext) LatestQuoteL1(symbol string) (pit.QuoteL1, bool) {
+	c.checkOpen()
+	if c.state.books == nil {
+		return pit.QuoteL1{}, false
+	}
+	q, ok := c.state.books.latestQuotes[symbol]
+	return q, ok
+}
+
+func (c *CausalContext) OrderBook(symbol string) (pit.OrderBookL2, bool) {
+	c.checkOpen()
+	if c.state.books == nil {
+		return pit.OrderBookL2{}, false
+	}
+	b, ok := c.state.books.l2Books[symbol]
+	if !ok {
+		return pit.OrderBookL2{}, false
+	}
+	return b.snapshot(), true
 }
 
 func (c *CausalContext) ActiveDisclosures() []pit.DisclosureRecord {

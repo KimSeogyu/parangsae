@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event"
 )
 
 type DisposalShares struct {

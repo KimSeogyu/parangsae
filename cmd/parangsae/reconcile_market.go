@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 
-	"parangsae/internal/instrument"
-	"parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/pit"
 )
 
 var ErrMarketTickGridMismatch = errors.New("reconcile: traded prices are off the tick grid of the declared market but on the grid of the other KRX market")

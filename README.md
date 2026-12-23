@@ -1,46 +1,144 @@
-# parangsae Blueprint
+# parangsae
 
-## System Overview
+[![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
+[![CI](https://github.com/KimSeogyu/parangsae/actions/workflows/ci.yml/badge.svg)](https://github.com/KimSeogyu/parangsae/actions/workflows/ci.yml)
+[![TLA+ TLC](https://github.com/KimSeogyu/parangsae/actions/workflows/tla.yml/badge.svg)](https://github.com/KimSeogyu/parangsae/actions/workflows/tla.yml)
 
-`parangsae` is a Go 1.27 stdlib-only research and execution modular monolith designed to refute false trading edges before capital is risked across bitemporal `backtest` simulation and flag-gated `paper`/`live` broker connectivity. It combines `10^8` integer fixed-point accounting, a sealed `timeline.Causal[T]` lookahead barrier, a four-proposition adversarial refutation court (`PROVEN_VALID` | `DEV_PASS` | `UNCOUNTED_PASS` | `REFUTED`), Korean exchange-executable disclosure pipelines (OpenDART + KIS OpenAPI + Naver `fchart`), and the frozen 2026-12-19 US/global forward-paper sleeves.
+**Go quantitative backtesting, epistemic verification, and live execution engine.**
 
-## Subdirectories & System Boundaries
+`parangsae` unifies a bitemporal `Causal[T]` event kernel, exact `10^8` integer fixed-point accounting with per-step `math/big.Int` balance-sheet conservation, L1/L2 order-book matching, multi-currency perpetual futures, TLA+-verified architecture and order-lifecycle invariants, and an adversarial **2-Track Epistemic Court** designed to refute false edges before capital is risked.
 
-- `cmd`: [./cmd/README.md](./cmd/README.md) - Single `parangsae` CLI binary entrypoint ([./cmd/parangsae/README.md](./cmd/parangsae/README.md)) routing `collect`, `court`, `forward`, and `live` subcommands.
-- `internal`: [./internal/README.md](./internal/README.md) - Core private packages spanning `fixed`, `timeline`, `instrument`, `pit`, `event`, `ledger`, `execution`, `engine`, `court`, `eval`, `forward`, `secrets`, `ingest`, `broker`, `sleeves`, and `archcheck`.
-- `scripts`: [./scripts/README.md](./scripts/README.md) - Single-source-of-truth verification harness (`./scripts/verify.sh`) executing `gofmt`, `go vet`, isolated `go build`, `-race` unit tests, fixed-point fuzzing, and pinned TLC model checking.
-- `spec`: `spec/arch/ArchitecturePolicy.tla` (`ArchitecturePolicy.cfg`) - Formal TLA+ module dependency DAG, `FloatAllowed`, `AllowedEffects`, and `AllowedCapabilityCallers` policy checked by TLC and parsed statically by `internal/archcheck`.
-- `specs`: [./specs/README.md](./specs/README.md) - Formal TLA+ specifications and model-checking harnesses ([./specs/tla/README.md](./specs/tla/README.md)) for `ManifestWrite`, `OrderLifecycle`, and `SignalAggregation`.
-- `research`: [./research/README.md](./research/README.md) - Frozen preregistrations, protocol amendments, external research notes, and 2026-12-19 forward-paper campaign ledgers.
+```bash
+go get github.com/KimSeogyu/parangsae
+```
 
-## CLI
+## Key Capabilities
 
-Single binary built from `cmd/parangsae` ([./cmd/parangsae/README.md](./cmd/parangsae/README.md)) with four subcommands:
+- **Zero-Lookahead Bitemporal Kernel**: Market bars, L1/L2 order books, corporate actions, and amendment-linked disclosures flow as immutable `timeline.Fact(EventTs, AvailableTs, ReceivedTs, Seq)` values sealed behind `timeline.Causal[T]` and enforced at compile-test time by `internal/archcheck`.
+- **Exact `10^8` Integer Money Path**: Core accounting, engine matching, execution, and broker adapters forbid `float32`/`float64` and `unsafe`. Every simulation step checks 0-tick `math/big.Int` / `math/big.Rat` conservation (`VerifyConservation`, `VerifyMultiConservation`) and rolls back atomically on errors.
+- **2-Track Epistemic Court**:
+  - **Alpha Court (`TrackAlpha`)**: 4-proposition refutation over Causality (P1), Real Fills & Conservation (P2), Fragility & Top-1 Outlier Survival (P3), and Hash-Chained Multiple-Testing `DSR >= 0.95` + Single-Shot Sealed Holdout (P4) yielding `PROVEN_VALID` | `DEV_PASS` | `UNCOUNTED_PASS` | `REFUTED`.
+  - **Portfolio / Beta Audit (`TrackBetaAudit`)**: Evaluates causality (P1), conservation (P2), delay/cost survival (P3-Audit), and Raw/Excess Sharpe, CAGR, Tracking Error, Information Ratio, and Beta (P4-Audit) yielding `AUDIT_PASS` | `AUDIT_FAIL` without burning single-shot holdouts or masquerading as alpha.
+- **L1/L2 Order Book & Multi-Currency Perps**: Deterministic `TradeTick`, `QuoteL1`, and `OrderBookL2` (snapshot + delta) book-walking matcher (`TIFIOC`, `TIFFOK`, `TIFDay`, `TIFGTC`) alongside `KRW`/`USD`/`USDT` FX balances, initial/maintenance margin, periodic funding, and mark-price liquidation.
+- **Zero-API-Key Data Loaders & Offline Tearsheets**: Import plain CSV, Yahoo Finance, Binance Vision klines/funding, or L1/L2 feeds directly into canonical bitemporal JSONL streams and render single-file zero-CDN HTML tearsheets (`--report-html`) or side-by-side multi-strategy comparisons (`parangsae compare`).
+- **Flag-Gated Global Broker Execution**: Shared engine/WAL architecture (`OrderLifecycle.tla`, startup reconciliation, `paper`/`live`/`sim` mode gating, isolated `secrets.env`) across KIS OpenAPI (KRX), Alpaca, Interactive Brokers (IBKR), and Binance Spot/Perps.
 
-- `parangsae collect`: Collect OpenDART disclosure lists and document ZIPs (linking `Supersedes` amendment chains), OpenDART corporate actions, KIS paginated dual `Raw+Adj` OHLCV, archival KRX raw CSVs (`--krx-raw-dir`), and Naver `fchart` bars into a survivorship-free canonical `.jsonl` bitemporal fact stream with Holdout date and survivorship gates, plus `--check-creds` safe diagnostics.
-- `parangsae court`: Run the 4-proposition adversarial court on a preregistered built-in strategy (`tender`, `rights`, `etf_cta`, `etf_risk_parity`, `regime_switch`, `residual_mom`, `buyback_cliff`, `dividend_carry`, `cb_refix`, and the monthly ETF family `etf_equal_weight`, `etf_risk_parity_v2`, `etf_tsmom_12_1`, `etf_trend_10m`, `etf_relative_strength`, `etf_sector_mom_12_1`, `etf_sector_lowvol`, `etf_sector_reversal_1m`; `flow_smart_money`, `nxt_post_disclosure`, and `long_short_pair` are on hold and excluded from the strategy count) over canonical `.jsonl` dev and single-shot sealed holdout fact streams, count every run in the repository's one hash-chained log, `research/prereg/trials.jsonl` (a `--prereg` outside `research/prereg` exits `2`, so copying a prereg cannot restart `M` or reopen the single-shot holdout), or, for reproduction and benchmarks only, in a `--scratch-trial-log` that never counts, never unlocks the holdout and never supports live, exit `0` on `PROVEN_VALID`, `3` on `DEV_PASS` (a counted dev-only run that passed P1-P3 and `DSR >= 0.95` with the holdout sealed), `4` on `UNCOUNTED_PASS` (the same gates passed in a scratch run), and `1` on `REFUTED`, cap fills at 10% of bar volume by default (`--max-participation-bps=1000`), optionally write a dev-run report with daily equity, realized risk and the DSR at a preregistered family trial count (`--dev-report-out`, `--family-trials`), and emit a verdict receipt whose `provenance` block binds it to the raw stream SHA-256, the parsed-stream digest, the court code version, the full run config, and the anchored trial-log row.
-- `parangsae live`: Flag-gated KIS startup broker reconciliation against persisted integer-tick ledger state (`--ledger-state`, one-time `--bootstrap-from-broker`), verified `PROVEN_VALID` court receipt enforcement (`--proven-receipt`), KRX-session-gated `GuardedExecutor` order dispatch (`--mode=paper|live`, or `--mode=sim` for real KIS quotes with orders filled only in a local simulated account) for the OpenDART disclosure strategies (`tender`, `rights`) and, through the universal live adapter, the bar strategies `etf_cta`, `etf_risk_parity`, `residual_mom` and the monthly ETF family (`--universe`); the on-hold strategies are refused.
-- `parangsae forward`: Daily runner for the three frozen 2026-12-19 US forward-paper sleeves (`f1`, `inst_rp_cta`, `lft_qv_qm`).
+## Architecture & Package Map
 
-## Global Invariants
+```text
+  CSV / Yahoo / Binance / L2 / OpenDART / KIS
+                       │
+                       ▼
+          data  ──▶  timeline.Stream (sealed Causal[T])
+                       │
+                       ▼
+       strategy ──▶  engine.Run (10^8 fixed-point + big.Int conservation)
+                       │
+         ┌─────────────┴─────────────┐
+         ▼                           ▼
+       court                       report
+  (Alpha P1-P4 / Beta Audit)   (Offline HTML Tearsheet & Compare)
+         │
+         ▼ (PROVEN_VALID receipt + WAL + startup reconciliation)
+       broker (KIS / Alpaca / IBKR / Binance — paper | live | sim)
+```
 
-- **Stdlib-Only & Zero Go Comments**: `go.mod` (`module parangsae`, `go 1.27`) carries zero external dependencies and forbids `os/exec` (`~(\E m \in Modules : <<m, "process">> \in AllowedEffects)` in `spec/arch/ArchitecturePolicy.tla`); all `.go` files carry zero comments except `//go:` directives (`[internal/archcheck/check.go:checkComments]`).
-- **Integer Fixed-Point Money Path**: Every registered production module forbids `unsafe` (`[internal/archcheck/check.go:checkProdBoundaries]`), and every module outside `FloatAllowed` (`internal/court`, `internal/eval`, `internal/sleeves`) forbids `float32`/`float64`/`complex*` (`[internal/archcheck/check.go:checkTypes]`), representing prices, quantities, cash, and notionals as checked `10^8` integer ticks (`[internal/fixed/fixed.go:Scale]`).
-- **0-Tick Balance-Sheet Conservation**: Every simulation step verifies exact `math/big.Int` double-entry conservation (`[internal/ledger/ledger.go:Ledger.VerifyConservation]`) and rolls back atomically on fill or corporate-action errors.
-- **Bitemporal Lookahead & Holdout Sealing**: Facts are gated by unexported `timeline.Causal[T]` (`[internal/timeline/timeline.go:Causal]`, `causal_sealed` AST and `go/types` rule) and development runs physically filter observations before `HoldoutStart` unless an unconsumed `*engine.HoldoutUnlockToken` is supplied (`[internal/engine/engine.go:Run]`).
-- **Least-Privilege Effects & Live Safety Gate**: `internal/secrets` is the sole module in the repository granted the `env` effect (`spec/arch/ArchitecturePolicy.tla`); `internal/broker` owns `live_order_submit`; `execution.ModeLive` requires `--confirm-live`, positive `--max-order-krw` and `--max-daily-loss-krw`, a strategy-matched `PROVEN_VALID` court receipt with a complete `provenance` block verified by `court.VerifyProvenReceipt` against its anchored row in the canonical `research/prereg/trials.jsonl` passed as `--trial-log`, any other log being refused (unless `--allow-unverified` is explicitly set; `DEV_PASS` and scratch receipts are rejected) (`[internal/court/receipt_verify.go:VerifyProvenReceipt]`, `[internal/execution/execution.go:LiveSafetyFlags.Validate]`), startup broker reconciliation against persisted local ledger state (`[internal/execution/execution.go:GuardedExecutor.Reconcile]`, `[cmd/parangsae/live.go:runLive]`), operator-acknowledged halt resets (`[internal/execution/execution.go:GuardedExecutor.OperatorReset]`), and fsynced pre-submit 117-cell `OrderLifecycle.tla` WAL persistence on `Dispatch` (`[internal/execution/execution.go:GuardedExecutor.Dispatch]`).
+| Public Package | Role | Floating-Point Policy |
+| --- | --- | --- |
+| [`fixed`](./fixed) | `10^8` fixed-point types (`Price`, `Qty`, `Cash`, `Notional`, `Bps`) & checked 128-bit math | Forbidden (`no_float`) |
+| [`timeline`](./timeline) | Bitemporal timestamps, calendar dates, `Fact`, `Stream`, sealed `Causal[T]` | Forbidden (`no_float`) |
+| [`instrument`](./instrument) | Market presets (`KRX_*`, `US`, `Crypto*`), `CostSchedule`, `LiquidityPolicy` | Forbidden (`no_float`) |
+| [`strategy`](./strategy) | Idiomatic `Strategy` interface, bar/L2 accessors, float-to-fixed order builders | Allowed (converts to `fixed`) |
+| [`data`](./data) | Zero-API-key CSV, Yahoo Finance, Binance Vision, and L1/L2 JSONL/CSV importers | Forbidden (`no_float`) |
+| [`engine`](./engine) | Causal deterministic backtest runner, `Config`, `Result`, fills, trade PnLs | Forbidden (`no_float`) |
+| [`court`](./court) | `TrackAlpha` (P1–P4) & `TrackBetaAudit` (`Judge`, `Verdict`, `BetaAuditMetrics`) | Allowed |
+| [`report`](./report) | Single-file offline HTML tearsheets & `UNCOUNTED` multi-strategy `Compare` | Allowed |
+| [`broker`](./broker) | Public broker facade (KIS, Alpaca, IBKR, Binance) over `GuardedExecutor` | Forbidden (`no_float`) |
 
-## Global Side Effects
+## 2-Track Epistemic Court Summary
 
-- **Environment & Credentials**: Process environment reads (`os.Getenv`, `os.UserHomeDir`), `0600`-enforced local `.env` reads (`PARANGSAE_SECRETS_FILE`, `~/.config/parangsae/secrets.env`), and default cache directory resolution (`PARANGSAE_CACHE_DIR`, `~/.cache/parangsae`) are strictly isolated to `internal/secrets`.
-- **External Network I/O**: Outbound HTTP/HTTPS calls to OpenDART (`opendart.fss.or.kr`), KIS OpenAPI (`openapi.koreainvestment.com:9443`, `openapivts.koreainvestment.com:29443`), Naver Finance `fchart` (`fchart.stock.naver.com`), and public US/global sleeve feeds (Yahoo Finance, SEC EDGAR, BIS, Binance public funding, GitHub S&P 500 CSV).
-- **Local Filesystem Persistence**: Atomic temp-file + `fsync` + `os.Rename` writes (`internal/forward.WriteFileAtomic`) for Korean market/ZIP caches, OAuth2 token cache (`~/.cache/parangsae/`), court verdict receipts, and persisted live ledger snapshots (`--ledger-state`); fsynced `O_APPEND` JSONL writes for order WALs (`execution.WAL.Append`) and `prev_sha256` hash-chained trial logs (`forward.RecordTrial`, which refuses broken or legacy unchained logs); and local CSV/JSON caches plus idempotent `forward_ledger.jsonl` / dated allocation snapshots under gitignored `./data/` for the frozen forward sleeves.
+| Verdict | Track | Meaning | Eligible for `--mode=live`? |
+| --- | --- | --- | --- |
+| `PROVEN_VALID` | `TrackAlpha` | Passed P1–P3, canonical `trials.jsonl` `DSR >= 0.95`, and single-shot Holdout | **Yes** |
+| `DEV_PASS` | `TrackAlpha` | Passed P1–P3 and counted dev P4 (`DSR >= 0.95`) with Holdout still sealed | No |
+| `UNCOUNTED_PASS` | `TrackAlpha` | Passed dev gates in a scratch/uncounted run (`--scratch-trial-log`) | No |
+| `REFUTED` | `TrackAlpha` | Failed at least one proposition in P1–P4 | No |
+| `AUDIT_PASS` | `TrackBetaAudit` | Passed P1 causality, P2 conservation, P3-Audit survival, and P4-Audit metrics | No |
+| `AUDIT_FAIL` | `TrackBetaAudit` | Failed at least one audit proposition | No |
 
-## System Verification
+## 5-Minute Quickstart
 
-- Run: `./scripts/verify.sh` (executes `gofmt`, `go vet ./...`, isolated `go build ./cmd/...`, `go test -count=1 -race ./...`, and single-worker TLC model checks on `ArchitecturePolicy.tla`, `ManifestWrite.tla`, and `OrderLifecycle.tla`).
+Run the bundled KRX ETF rebalance example (zero API keys required):
 
-## Historical Archives
+```bash
+go run ./examples/etf_rebalance
+```
 
-- `rust-archive` git tag: Previous Rust workspace.
-- `python-legacy` git tag: Original Python prototype.
+Or import any OHLCV CSV, judge/compare strategies, and generate an offline HTML tearsheet via the CLI:
+
+```bash
+go build -o ./parangsae ./cmd/parangsae
+
+# 1. Convert an OHLCV CSV into a canonical bitemporal JSONL stream
+grep -E '^(date|.*,069500,)' examples/etf_rebalance/sample.csv > /tmp/prices.csv
+./parangsae import --format csv --input /tmp/prices.csv --output /tmp/stream.jsonl --symbol 069500 --market KRX_ETF
+
+# 2. Evaluate under TrackBetaAudit and render a standalone offline HTML tearsheet
+printf "# Quickstart Demo Prereg\n" > /tmp/demo_prereg.md
+./parangsae court \
+  --strategy etf_cta \
+  --market KRX_ETF \
+  --track beta_audit \
+  --liquidity-policy etf_lp \
+  --benchmark 069500 \
+  --hypothesis quickstart_demo \
+  --prereg /tmp/demo_prereg.md \
+  --scratch-trial-log /tmp/scratch_trials.jsonl \
+  --stream /tmp/stream.jsonl \
+  --report-html /tmp/tearsheet.html
+
+# 3. Compare multiple strategies side-by-side (strictly UNCOUNTED)
+./parangsae compare \
+  --strategies etf_cta,etf_risk_parity \
+  --market KRX_ETF \
+  --track beta_audit \
+  --liquidity-policy etf_lp \
+  --benchmark 069500 \
+  --stream /tmp/stream.jsonl \
+  --report-html /tmp/compare.html
+```
+
+See [docs/quickstart.md](./docs/quickstart.md) for the full Go SDK quickstart (`examples/etf_rebalance` in 36 lines and `examples/sma_crossover` in 39 lines, both `< 40` lines of Go).
+
+## Performance & Cross-Engine Reconciliation
+
+Benchmarked on Apple M3 Pro (11 cores, Go 1.27, `-benchtime=200ms`):
+
+- **Bar Throughput**: `2,262,651 bars/sec` (`445 us/op` over 4 symbols x 252 bars with per-step `big.Int` conservation)
+- **L2 Book-Walking Matcher**: `270,048 ticks/sec` (`741 us/op` over 200 snapshot+delta L2 updates)
+- **Ledger Conservation Check**: `410.3 ns/op`, **`0 B/op`, `0 allocs/op`** (`1,854 ns/op` multi-currency perp + FX)
+- **KRX Multi-ETF Campaign (2013–2024)**: With `LiquidityETFLP`, all 5 benchmark strategies reconcile to within `0.08%–1.94%` final equity and `0.01–0.04` Raw Sharpe of Backtrader and NautilusTrader with **0 participation-cap rejections** (vs 53–440 rejections pre-v1.0).
+
+See [benchmarks/compare.md](./benchmarks/compare.md) for full tables and `go test -bench=. -benchmem ./benchmarks/...` reproduction commands.
+
+## Documentation
+
+- [5-Minute Quickstart](./docs/quickstart.md) — Zero-API-key CSV/Yahoo/Binance import, custom Go strategy, HTML tearsheets, and `compare`
+- [System Architecture](./docs/architecture.md) — Bitemporal `Causal[T]`, `10^8` fixed-point `big.Int` conservation, L1/L2 matcher, multi-currency perps, and TLA+ specs
+- [Epistemic Court & Beta Audit](./docs/court.md) — P1–P4 Alpha Court, `TrackBetaAudit`, preregistration, and DSR gating
+- [Brokers & Live Safety](./docs/brokers.md) — KIS, Alpaca, IBKR, Binance setup, `GuardedExecutor` WAL, startup reconciliation, and `secrets.env`
+- [Benchmarks & Comparison](./benchmarks/compare.md) — Throughput microbenchmarks and NautilusTrader/Backtrader reconciliation
+- [Contributing](./CONTRIBUTING.md) — Guardrails, dual-scope comments, `no_float` rules, and PR checklist
+
+## Verification
+
+Run the single-source-of-truth verification suite (formatting, `go vet`, file-size limits, `golangci-lint`, `deadcode`, `-race` tests, append-only `trials.jsonl` check, and TLC model checking of `ArchitecturePolicy.tla`, `ManifestWrite.tla`, `OrderLifecycle.tla`, and `MultiCurrencyPerp.tla`):
+
+```bash
+./scripts/verify.sh
+```
+
+## License
+
+Licensed under the [Apache License, Version 2.0](./LICENSE).

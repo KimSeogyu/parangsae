@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/event/rights"
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/event/rights"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func TestW2LiveSkipsAFilingThatTheCourtQuarantines(t *testing.T) {

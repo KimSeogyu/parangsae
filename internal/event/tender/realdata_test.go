@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 )
 
 var realDataDir = flag.String("realdata", "", "path to data/real_run for the cached D004 golden test")

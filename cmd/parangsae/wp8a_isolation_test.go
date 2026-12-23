@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/secrets"
 )
 
 func TestWP8aCmdTestsNeverReadDeveloperSecretsFile(t *testing.T) {

@@ -7,10 +7,10 @@ import (
 	"maps"
 	"sort"
 
-	"parangsae/internal/forward"
-	"parangsae/internal/instrument"
-	"parangsae/internal/ledger"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 const maxLiveSnapshotBytes = 16 << 20

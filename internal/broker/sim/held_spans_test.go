@@ -9,10 +9,10 @@ import (
 	"os"
 	"testing"
 
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
-	"parangsae/internal/instrument"
-	"parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
 )
 
 type accountDocument = map[string]any

@@ -149,7 +149,7 @@ func TestVerifyTrialLogFailsWhenACommittedLogCannotBeRead(t *testing.T) {
 }
 
 func TestVerifyTrialLogRefusesASecondRepositoryRoot(t *testing.T) {
-	const module = "module parangsae\n\ngo 1.27\n"
+	const module = "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n"
 	for name, c := range map[string]struct {
 		plant func(t *testing.T, r trialLogRepo)
 		ok    bool
@@ -159,13 +159,13 @@ func TestVerifyTrialLogRefusesASecondRepositoryRoot(t *testing.T) {
 			r.addFile(t, "research/prereg/n/go.mod", module)
 		}, false},
 		"elsewhere_with_a_comment": {func(t *testing.T, r trialLogRepo) {
-			r.addFile(t, "tools/파랑새/go.mod", "// copy\nmodule\tparangsae // fork\n")
+			r.addFile(t, "tools/파랑새/go.mod", "// copy\nmodule\tgithub.com/KimSeogyu/parangsae // fork\n")
 		}, false},
 		"upper_case_name": {func(t *testing.T, r trialLogRepo) {
 			r.addFile(t, "tools/GO.MOD", module)
 		}, false},
 		"windows_line_endings": {func(t *testing.T, r trialLogRepo) {
-			r.addFile(t, "tools/go.mod", "module parangsae\r\n\r\ngo 1.27\r\n")
+			r.addFile(t, "tools/go.mod", "module github.com/KimSeogyu/parangsae\r\n\r\ngo 1.27\r\n")
 		}, false},
 		"link_to_the_root": {func(t *testing.T, r trialLogRepo) {
 			r.addFile(t, "tools/README.md", "tools\n")
@@ -194,7 +194,7 @@ func TestVerifyTrialLogRefusesASecondRepositoryRoot(t *testing.T) {
 
 func TestVerifyTrialLogAcceptsANestedWorktree(t *testing.T) {
 	r := newTrialLogRepo(t)
-	r.addFile(t, "go.mod", "module parangsae\n")
+	r.addFile(t, "go.mod", "module github.com/KimSeogyu/parangsae\n")
 	r.commit(t)
 	r.git(t, "update-ref", "refs/remotes/origin/main", "HEAD")
 	r.git(t, "worktree", "add", "-q", "-b", "nested", ".claude/worktrees/nested")

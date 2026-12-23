@@ -3,7 +3,7 @@ package ledger
 import (
 	"math/big"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func consumeAvgCostLots(pos *Position, sellQty fixed.Qty, remQtyTicks int64) (int64, error) {

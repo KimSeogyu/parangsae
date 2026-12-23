@@ -4,9 +4,9 @@ import (
 	"errors"
 	"sort"
 
-	"parangsae/internal/fixed"
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type Side uint8
@@ -115,19 +115,32 @@ type CorpAction struct {
 }
 
 type Ledger struct {
-	InitialCash     fixed.Cash
-	Cash            fixed.Cash
-	Pending         []PendingSettlement
-	Positions       map[string]*Position
-	ShortPositions  map[string]*ShortPosition
-	RealizedPnL     fixed.Cash
-	FeesPaid        fixed.Cash
-	TaxesPaid       fixed.Cash
-	BorrowFeesPaid  fixed.Cash
-	DivCompPaid     fixed.Cash
-	InterestEarned  fixed.Cash
-	DividendsEarned fixed.Cash
-	Accounting      LotAccounting
+	InitialCash        fixed.Cash
+	Cash               fixed.Cash
+	Pending            []PendingSettlement
+	Positions          map[string]*Position
+	ShortPositions     map[string]*ShortPosition
+	RealizedPnL        fixed.Cash
+	FeesPaid           fixed.Cash
+	TaxesPaid          fixed.Cash
+	BorrowFeesPaid     fixed.Cash
+	DivCompPaid        fixed.Cash
+	InterestEarned     fixed.Cash
+	DividendsEarned    fixed.Cash
+	Accounting         LotAccounting
+	BaseCurrency       Currency
+	ForeignCash        map[Currency]fixed.Cash
+	PendingByCurrency  map[Currency][]PendingSettlement
+	Contracts          map[string]ContractSpec
+	DerivPositions     map[string]*DerivPosition
+	FundingPaid        fixed.Cash
+	FundingEarned      fixed.Cash
+	InitialByCurrency  map[Currency]fixed.Cash
+	RealizedByCurrency map[Currency]fixed.Cash
+	FeesByCurrency     map[Currency]fixed.Cash
+	TaxesByCurrency    map[Currency]fixed.Cash
+	FundingByCurrency  map[Currency]fixed.Cash
+	FXFlowByCurrency   map[Currency]fixed.Cash
 }
 
 func New(initialCash fixed.Cash, accounting LotAccounting) *Ledger {
@@ -135,10 +148,11 @@ func New(initialCash fixed.Cash, accounting LotAccounting) *Ledger {
 		accounting = AccountingFIFO
 	}
 	return &Ledger{
-		InitialCash: initialCash,
-		Cash:        initialCash,
-		Positions:   make(map[string]*Position),
-		Accounting:  accounting,
+		InitialCash:  initialCash,
+		Cash:         initialCash,
+		Positions:    make(map[string]*Position),
+		Accounting:   accounting,
+		BaseCurrency: CurrencyKRW,
 	}
 }
 
@@ -149,19 +163,32 @@ func (l *Ledger) Clone() *Ledger {
 		copy(pending, l.Pending)
 	}
 	cp := &Ledger{
-		InitialCash:     l.InitialCash,
-		Cash:            l.Cash,
-		Pending:         pending,
-		Positions:       make(map[string]*Position, len(l.Positions)),
-		ShortPositions:  cloneShortPositions(l.ShortPositions),
-		RealizedPnL:     l.RealizedPnL,
-		FeesPaid:        l.FeesPaid,
-		TaxesPaid:       l.TaxesPaid,
-		BorrowFeesPaid:  l.BorrowFeesPaid,
-		DivCompPaid:     l.DivCompPaid,
-		InterestEarned:  l.InterestEarned,
-		DividendsEarned: l.DividendsEarned,
-		Accounting:      l.Accounting,
+		InitialCash:        l.InitialCash,
+		Cash:               l.Cash,
+		Pending:            pending,
+		Positions:          make(map[string]*Position, len(l.Positions)),
+		ShortPositions:     cloneShortPositions(l.ShortPositions),
+		RealizedPnL:        l.RealizedPnL,
+		FeesPaid:           l.FeesPaid,
+		TaxesPaid:          l.TaxesPaid,
+		BorrowFeesPaid:     l.BorrowFeesPaid,
+		DivCompPaid:        l.DivCompPaid,
+		InterestEarned:     l.InterestEarned,
+		DividendsEarned:    l.DividendsEarned,
+		Accounting:         l.Accounting,
+		BaseCurrency:       l.BaseCurrency,
+		ForeignCash:        cloneCurrencyCashMap(l.ForeignCash),
+		PendingByCurrency:  clonePendingByCurrency(l.PendingByCurrency),
+		Contracts:          cloneContracts(l.Contracts),
+		DerivPositions:     cloneDerivPositions(l.DerivPositions),
+		FundingPaid:        l.FundingPaid,
+		FundingEarned:      l.FundingEarned,
+		InitialByCurrency:  cloneCurrencyCashMap(l.InitialByCurrency),
+		RealizedByCurrency: cloneCurrencyCashMap(l.RealizedByCurrency),
+		FeesByCurrency:     cloneCurrencyCashMap(l.FeesByCurrency),
+		TaxesByCurrency:    cloneCurrencyCashMap(l.TaxesByCurrency),
+		FundingByCurrency:  cloneCurrencyCashMap(l.FundingByCurrency),
+		FXFlowByCurrency:   cloneCurrencyCashMap(l.FXFlowByCurrency),
 	}
 	for sym, pos := range l.Positions {
 		var lots []TaxLot
@@ -194,6 +221,19 @@ func (l *Ledger) restoreFrom(src *Ledger) {
 	l.InterestEarned = src.InterestEarned
 	l.DividendsEarned = src.DividendsEarned
 	l.Accounting = src.Accounting
+	l.BaseCurrency = src.BaseCurrency
+	l.ForeignCash = src.ForeignCash
+	l.PendingByCurrency = src.PendingByCurrency
+	l.Contracts = src.Contracts
+	l.DerivPositions = src.DerivPositions
+	l.FundingPaid = src.FundingPaid
+	l.FundingEarned = src.FundingEarned
+	l.InitialByCurrency = src.InitialByCurrency
+	l.RealizedByCurrency = src.RealizedByCurrency
+	l.FeesByCurrency = src.FeesByCurrency
+	l.TaxesByCurrency = src.TaxesByCurrency
+	l.FundingByCurrency = src.FundingByCurrency
+	l.FXFlowByCurrency = src.FXFlowByCurrency
 }
 
 func (l *Ledger) UnlockedQty(symbol string) fixed.Qty {

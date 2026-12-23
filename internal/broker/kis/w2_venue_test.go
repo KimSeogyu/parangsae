@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"parangsae/internal/execution"
-	"parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
 )
 
 const w2OrderID = "w2-order"

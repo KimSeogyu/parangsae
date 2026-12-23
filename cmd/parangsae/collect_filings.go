@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
 )
 
 func (cs *collectState) processDARTListItem(it opendart.ListItem) {

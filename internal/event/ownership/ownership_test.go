@@ -3,7 +3,7 @@ package ownership
 import (
 	"testing"
 
-	"parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event"
 )
 
 func TestOwnershipParserMajor5AndInsider(t *testing.T) {

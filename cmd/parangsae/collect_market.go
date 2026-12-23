@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"parangsae/internal/broker/kis"
-	"parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
 )
 
 const unlistedCorpCls = "E"

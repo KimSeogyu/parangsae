@@ -9,8 +9,8 @@ import (
 	"path"
 	"strings"
 
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 const (

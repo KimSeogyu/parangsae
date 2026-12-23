@@ -3,12 +3,12 @@ package engine
 import (
 	"errors"
 
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
-	"parangsae/internal/instrument"
-	"parangsae/internal/ledger"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type orderCommit struct {
@@ -27,6 +27,9 @@ type execQtyResolution struct {
 }
 
 func (rs *runState) resolveExecQty(po pendingOrder, bar pit.MarketBar, capKey barCapKey) (execQtyResolution, error) {
+	if rs.isETFLPLiquidityExempt(bar) {
+		return execQtyResolution{qty: po.req.Qty}, nil
+	}
 	availCap, err := rs.calcBarAvailCap(bar, capKey)
 	if err != nil {
 		return execQtyResolution{}, err
@@ -65,7 +68,11 @@ func (rs *runState) checkShortRules(po pendingOrder, bar pit.MarketBar, uptickBa
 }
 
 func (rs *runState) checkShortMargin(po pendingOrder, ev ledger.FillEvent) (string, error) {
-	simLed := rs.led.Clone()
+	return rs.checkShortMarginOn(rs.led, po, ev)
+}
+
+func (rs *runState) checkShortMarginOn(baseLed *ledger.Ledger, po pendingOrder, ev ledger.FillEvent) (string, error) {
+	simLed := baseLed.Clone()
 	if err := simLed.ApplyFill(ev); err != nil {
 		return err.Error(), nil
 	}
@@ -93,9 +100,13 @@ func (rs *runState) checkShortMargin(po pendingOrder, ev ledger.FillEvent) (stri
 }
 
 func (rs *runState) buildOrderFillEvent(po pendingOrder, bar pit.MarketBar, ec execOrderCtx) (ledger.FillEvent, fixed.Notional, error) {
+	return rs.buildOrderFillEventOn(rs.led, po, bar, ec)
+}
+
+func (rs *runState) buildOrderFillEventOn(led *ledger.Ledger, po pendingOrder, bar pit.MarketBar, ec execOrderCtx) (ledger.FillEvent, fixed.Notional, error) {
 	isBuy := po.req.Side == ledger.SideBuy
 	notional, err := calcFillNotional(fillNotionalReq{
-		led:    rs.led,
+		led:    led,
 		symbol: po.req.Symbol,
 		isBuy:  isBuy,
 		price:  ec.fillPrice,
@@ -112,14 +123,7 @@ func (rs *runState) buildOrderFillEvent(po pendingOrder, bar pit.MarketBar, ec e
 	if err != nil {
 		return ledger.FillEvent{}, fixed.Notional{}, err
 	}
-	settleDate := bar.Date
-	if !isBuy && ec.longQtyTicks > 0 {
-		if bar.Market == instrument.MarketUS {
-			settleDate = instrument.AddNYSETradingDays(bar.Date, 1)
-		} else {
-			settleDate = instrument.AddKRXTradingDays(bar.Date, 2)
-		}
-	}
+	settleDate := settleDateForMarket(bar.Date, bar.Market, isBuy, ec.longQtyTicks)
 	tax, _ := fixed.NewNotional(0)
 	if !isBuy {
 		tax, err = notional.FeeCeil(rs.cfg.Costs.SellTaxBpsForMarket(bar.Market, settleDate))
@@ -141,6 +145,20 @@ func (rs *runState) buildOrderFillEvent(po pendingOrder, bar pit.MarketBar, ec e
 		BorrowFeeBps: rs.cfg.DefaultBorrowFeeBps,
 		MaturityDays: rs.effMaturityDays,
 	}, notional, nil
+}
+
+func settleDateForMarket(date timeline.Date, market instrument.Market, isBuy bool, longQtyTicks int64) timeline.Date {
+	if isBuy || longQtyTicks <= 0 {
+		return date
+	}
+	switch market {
+	case instrument.MarketUS:
+		return instrument.AddNYSETradingDays(date, 1)
+	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
+		return date
+	default:
+		return instrument.AddKRXTradingDays(date, 2)
+	}
 }
 
 func (rs *runState) executeOrderAtPrice(dt timeline.DecisionTime, po pendingOrder, bar pit.MarketBar, ec execOrderCtx) (pendingOrder, bool, error) {

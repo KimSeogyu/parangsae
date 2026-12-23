@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/fixed"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func rollbackPrice(t *testing.T, ticks int64) fixed.Price {

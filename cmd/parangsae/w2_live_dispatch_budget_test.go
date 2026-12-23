@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/execution"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/instrument"
-	"parangsae/internal/ledger"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func w2DelayedVenue(t *testing.T, next http.HandlerFunc, delays map[string]time.Duration) *httptest.Server {

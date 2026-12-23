@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 )
 
 func TestW2LiveFailedDocumentRequestIsRetriedAMinuteLater(t *testing.T) {

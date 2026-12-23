@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/event"
-	"parangsae/internal/event/tender"
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event/tender"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 var realDataDir = flag.String("realdata", "", "path to data/real_run for real OpenDART cache golden tests")

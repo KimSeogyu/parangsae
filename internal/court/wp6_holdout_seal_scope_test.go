@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/forward"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type wp6NamedStrat struct {

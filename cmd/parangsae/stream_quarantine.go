@@ -3,8 +3,8 @@ package main
 import (
 	"log/slog"
 
-	"parangsae/internal/event"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func loadReportedStream(path string, logger *slog.Logger) (*timeline.Stream, string, error) {

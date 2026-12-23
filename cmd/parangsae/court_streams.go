@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 var errEventSelectedUniverse = errors.New("cross-sectional strategy refuses an event-selected stream")

@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"parangsae/internal/sleeves/f1pension"
-	"parangsae/internal/sleeves/instrpcta"
-	"parangsae/internal/sleeves/lftqvqm"
+	"github.com/KimSeogyu/parangsae/internal/sleeves/f1pension"
+	"github.com/KimSeogyu/parangsae/internal/sleeves/instrpcta"
+	"github.com/KimSeogyu/parangsae/internal/sleeves/lftqvqm"
 )
 
 func runForwardF1(dataRoot, repoRoot, asOf string) (map[string]any, error) {

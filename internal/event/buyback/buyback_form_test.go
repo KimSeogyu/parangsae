@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/event"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 const buybackCover = "주요사항보고서 / 거래소 신고의무 사항\n금융위원회 / 한국거래소 귀중 | 2024 년 12 월 27 일\n"

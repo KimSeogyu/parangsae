@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"math/big"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func (l *Ledger) sumLongEquity(total int64, marks map[string]fixed.Price) (int64, error) {

@@ -8,14 +8,14 @@ import (
 	"strings"
 	"time"
 
-	"parangsae/internal/broker/kis"
-	"parangsae/internal/event"
-	"parangsae/internal/event/rights"
-	"parangsae/internal/event/tender"
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event/rights"
+	"github.com/KimSeogyu/parangsae/internal/event/tender"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
 )
 
 func resolveLiveStrategy(raw string) (string, event.Parser, error) {

@@ -3,7 +3,7 @@ package timeline
 import (
 	"encoding/json"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func (d Date) MarshalJSON() ([]byte, error) {

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"parangsae/internal/fixed"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func (g *GuardedExecutor) ResolveUnknown(ctx context.Context, clientOrderID string, date timeline.Date, notFoundAuthoritative bool) (OrderReport, error) {

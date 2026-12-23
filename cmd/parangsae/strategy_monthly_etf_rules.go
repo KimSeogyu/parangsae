@@ -4,7 +4,7 @@ import (
 	"slices"
 	"sort"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 type monthlyETFRule interface {

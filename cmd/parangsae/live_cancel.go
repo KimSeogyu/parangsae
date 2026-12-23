@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"parangsae/internal/execution"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func (r *liveRunner) syncWorkingOrders(ctx context.Context, todayDate timeline.Date) error {

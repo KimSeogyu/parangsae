@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"sort"
 
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
-	"parangsae/internal/instrument"
-	"parangsae/internal/ledger"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func (rs *runState) calcEffectiveSlippage(bar pit.MarketBar) (fixed.Bps, error) {
@@ -29,6 +29,10 @@ func effectiveParticipationBps(capBps fixed.Bps) int64 {
 		return fixed.BpsDenom
 	}
 	return capBps.Int64()
+}
+
+func (rs *runState) isETFLPLiquidityExempt(bar pit.MarketBar) bool {
+	return rs.cfg.LiquidityPolicy == instrument.LiquidityETFLP && bar.Market == instrument.MarketKRXETF
 }
 
 func (rs *runState) calcBarAvailCap(bar pit.MarketBar, capKey barCapKey) (int64, error) {
@@ -79,26 +83,40 @@ func (rs *runState) autoCoverSymbol(dt timeline.DecisionTime, acctDate timeline.
 	return nil
 }
 
+func (rs *runState) resolveAutoCoverQty(bar pit.MarketBar, capKey barCapKey, expQty fixed.Qty) (fixed.Qty, bool, error) {
+	if rs.isETFLPLiquidityExempt(bar) {
+		return expQty, true, nil
+	}
+	availCap, err := rs.calcBarAvailCap(bar, capKey)
+	if err != nil {
+		return fixed.Qty{}, false, err
+	}
+	if availCap <= 0 {
+		return fixed.Qty{}, false, nil
+	}
+	if expQty.Ticks() <= availCap {
+		return expQty, true, nil
+	}
+	capped, err := fixed.NewQty(availCap)
+	if err != nil {
+		return fixed.Qty{}, false, err
+	}
+	return capped, true, nil
+}
+
 func (rs *runState) autoCoverAtBar(dt timeline.DecisionTime, bar pit.MarketBar, capKey barCapKey, expQty fixed.Qty) error {
 	autoReq := execution.OrderRequest{
 		ClientOrderID: fmt.Sprintf("auto-cover:%s:%s", capKey.sym, bar.Date.ISO()),
 		Symbol:        capKey.sym,
 		Side:          ledger.SideBuy,
 	}
-	coverQty := expQty
-	availCap, err := rs.calcBarAvailCap(bar, capKey)
+	coverQty, ok, err := rs.resolveAutoCoverQty(bar, capKey, expQty)
 	if err != nil {
 		return err
 	}
-	if availCap <= 0 {
+	if !ok {
 		rs.rejectOrder(dt, bar.Date, autoReq, "participation_cap_exceeded")
 		return nil
-	}
-	if coverQty.Ticks() > availCap {
-		coverQty, err = fixed.NewQty(availCap)
-		if err != nil {
-			return err
-		}
 	}
 	effSlip, err := rs.calcEffectiveSlippage(bar)
 	if err != nil {

@@ -3,7 +3,7 @@ package court
 import (
 	"fmt"
 
-	"parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/forward"
 )
 
 func verdictSHA256(v Verdict) (string, error) {

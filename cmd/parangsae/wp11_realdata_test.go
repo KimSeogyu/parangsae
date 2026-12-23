@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 var wp11RealDataDirFlag = flag.String("realdata", "", "directory with the real-data run (data/real_run); enables TestWP11RealData* checks")
@@ -93,6 +93,7 @@ func wp11RunCourtReceipt(t *testing.T, dir string, w wp11RealDataWorkload, hypot
 	code := run([]string{"court",
 		"--strategy", w.strategy,
 		"--market", w.market,
+		"--liquidity-policy", "volume_cap",
 		"--stream", realDataFile(t, dir, w.stream),
 		"--prereg", realDataFile(t, dir, w.prereg),
 		"--hypothesis", hypothesis,

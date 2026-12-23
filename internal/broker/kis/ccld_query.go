@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"parangsae/internal/execution"
-	"parangsae/internal/ledger"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type ccldQuery struct {

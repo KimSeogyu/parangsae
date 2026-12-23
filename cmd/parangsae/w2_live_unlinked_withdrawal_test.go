@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 )
 
 func w2PeriodWithdrawalXML(cited string, endSession int) string {

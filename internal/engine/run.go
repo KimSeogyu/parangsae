@@ -4,11 +4,11 @@ import (
 	"errors"
 	"sort"
 
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
-	"parangsae/internal/ledger"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type barCapKey struct {
@@ -50,6 +50,9 @@ type runState struct {
 
 func validateRunConfig(cfg RunConfig) error {
 	if err := cfg.Costs.Validate(); err != nil {
+		return err
+	}
+	if err := cfg.LiquidityPolicy.Validate(); err != nil {
 		return err
 	}
 	if cfg.FillDelayBars < 1 {

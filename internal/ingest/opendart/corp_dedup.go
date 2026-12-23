@@ -3,7 +3,7 @@ package opendart
 import (
 	"sort"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type corpActionSource uint8

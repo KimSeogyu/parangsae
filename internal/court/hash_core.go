@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"parangsae/internal/event"
-	"parangsae/internal/ledger"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func hashFactPayload(h *streamHasher, payload any) {
@@ -34,6 +34,9 @@ func hashFactPayload(h *streamHasher, payload any) {
 
 func hashCorePayload(h *streamHasher, payload any) bool {
 	if hashMarketOrCorpPayload(h, payload) {
+		return true
+	}
+	if hashBookPayload(h, payload) {
 		return true
 	}
 	if hashDisclosurePayload(h, payload) {

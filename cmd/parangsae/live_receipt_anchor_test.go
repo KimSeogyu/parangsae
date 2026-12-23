@@ -33,7 +33,7 @@ func liveCopyTrialLogToAnotherRepo(t *testing.T, src string, keepLines int) stri
 	if keepLines < len(lines) {
 		lines = lines[:keepLines]
 	}
-	dst := filepath.Join(courtTestRepo(t, "parangsae"), "research", "prereg", "trials.jsonl")
+	dst := filepath.Join(courtTestRepo(t, "github.com/KimSeogyu/parangsae"), "research", "prereg", "trials.jsonl")
 	if err := os.WriteFile(dst, []byte(strings.Join(lines, "")), 0o600); err != nil {
 		t.Fatal(err)
 	}

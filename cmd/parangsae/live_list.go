@@ -3,8 +3,8 @@ package main
 import (
 	"strings"
 
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 const liveMaxListPages = 50

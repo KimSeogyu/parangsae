@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/fixed"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/ledger"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func TestWP8bStageBSnapshotRoundTripsFilingBookAndRejectsPoison(t *testing.T) {

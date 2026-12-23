@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/event"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func TestBuybackParserActionsAndAmendments(t *testing.T) {

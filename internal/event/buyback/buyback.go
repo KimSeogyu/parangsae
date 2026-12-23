@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"parangsae/internal/event"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type ActionKind string

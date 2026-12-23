@@ -4,27 +4,19 @@ import (
 	"fmt"
 	"strings"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/event"
-	"parangsae/internal/execution"
-	"parangsae/internal/forward"
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func costMarketName(m instrument.Market) string {
-	switch m {
-	case instrument.MarketKRXKOSPI:
-		return "KRX_KOSPI"
-	case instrument.MarketKRXKOSDAQ:
-		return "KRX_KOSDAQ"
-	case instrument.MarketKRXETF:
-		return "KRX_ETF"
-	case instrument.MarketUS:
-		return "US"
-	default:
-		return fmt.Sprintf("MARKET_%d", m)
+	if name, err := instrument.FormatMarket(m); err == nil {
+		return name
 	}
+	return fmt.Sprintf("MARKET_%d", m)
 }
 
 func trialConfigOf(cfg engine.RunConfig, freshStrategy engine.Strategy) forward.TrialConfig {
@@ -37,6 +29,7 @@ func trialConfigOf(cfg engine.RunConfig, freshStrategy engine.Strategy) forward.
 		NXTSlippageExtraBps: cfg.Costs.NXTSlippageExtraBps.Int64(),
 		InitialCashTicks:    cfg.InitialCash.Ticks(),
 		IdleCashRateBps:     cfg.IdleCashRateBps.Int64(),
+		LiquidityPolicy:     instrument.FormatLiquidityPolicy(cfg.LiquidityPolicy),
 		MaxParticipationBps: cfg.MaxParticipationBps.Int64(),
 		FillDelayBars:       cfg.FillDelayBars,
 		AllowShort:          cfg.AllowShort,

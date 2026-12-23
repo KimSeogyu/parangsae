@@ -6,7 +6,7 @@ import (
 	"math/rand/v2"
 	"testing"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func isqrtBig(n *big.Int) int64 {

@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	regimedetector "parangsae/internal/sleeves/regimedetector"
+	regimedetector "github.com/KimSeogyu/parangsae/internal/sleeves/regimedetector"
 )
 
 func FetchBISPolicyRates(client *http.Client, startDate string) ([]RatePoint, error) {

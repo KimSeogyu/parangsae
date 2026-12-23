@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"slices"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 type liveDistributionBook struct {

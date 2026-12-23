@@ -1,12 +1,12 @@
 package court
 
 import (
-	"parangsae/internal/event/buyback"
-	"parangsae/internal/event/contract"
-	"parangsae/internal/event/governance"
-	"parangsae/internal/event/mezzanine"
-	"parangsae/internal/event/ownership"
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/event/buyback"
+	"github.com/KimSeogyu/parangsae/internal/event/contract"
+	"github.com/KimSeogyu/parangsae/internal/event/governance"
+	"github.com/KimSeogyu/parangsae/internal/event/mezzanine"
+	"github.com/KimSeogyu/parangsae/internal/event/ownership"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func mutateBuybackDoc(d buyback.Doc) buyback.Doc {

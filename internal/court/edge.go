@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"sync"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/fixed"
-	"parangsae/internal/ledger"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func computeRiskFreeEnd(cfg engine.RunConfig, curve []engine.EquityPoint) int64 {

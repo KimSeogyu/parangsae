@@ -1,8 +1,8 @@
 package main
 
 import (
-	"parangsae/internal/engine"
-	"parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/pit"
 )
 
 type firstSightFilings struct {

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func w2MidWindowRun(t *testing.T, logs *bytes.Buffer, rows map[string][]wp5KISRow, extra ...string) (string, error) {

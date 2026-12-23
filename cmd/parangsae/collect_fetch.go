@@ -9,14 +9,14 @@ import (
 	"path/filepath"
 	"strings"
 
-	"parangsae/internal/broker/kis"
-	"parangsae/internal/execution"
-	"parangsae/internal/forward"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/instrument"
-	"parangsae/internal/pit"
-	"parangsae/internal/secrets"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type collectState struct {

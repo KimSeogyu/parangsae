@@ -3,7 +3,7 @@ package rights
 import (
 	"strings"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func isSideBySidePriceHeaderLine(line string) bool {

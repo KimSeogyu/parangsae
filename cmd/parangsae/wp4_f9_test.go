@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/event"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 const wp4TenderPlain = "현금 공개매수가격 13,000원 공개매수예정수량 100,000주 응모주식수 전부를 매수 공개매수기간 2024-05-02 ~ 2024-05-20"

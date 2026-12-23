@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func w2SessionsAround(d timeline.Date, before, after int) []string {

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func simTrendSoldOutBeforeAnExDate(t *testing.T) (*simRun, timeline.Date) {

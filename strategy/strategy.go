@@ -1,0 +1,201 @@
+// Package strategy defines the public Strategy interface, bar/order models, and float-to-fixed builders.
+package strategy
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/KimSeogyu/parangsae/fixed"
+	"github.com/KimSeogyu/parangsae/instrument"
+	intexecution "github.com/KimSeogyu/parangsae/internal/execution"
+	intledger "github.com/KimSeogyu/parangsae/internal/ledger"
+	intpit "github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/timeline"
+)
+
+// ErrInvalidOrderInput indicates invalid order parameters such as NaN, Inf, or non-positive amounts.
+var ErrInvalidOrderInput = errors.New("strategy: invalid order input")
+
+// Side identifies buy or sell direction for an Order.
+type Side = intledger.Side
+
+const (
+	// SideBuy represents a buy order.
+	SideBuy Side = intledger.SideBuy
+
+	// SideSell represents a sell order.
+	SideSell Side = intledger.SideSell
+)
+
+// OrderType specifies the execution price condition of an Order.
+type OrderType = intexecution.OrderType
+
+const (
+	// OrderMarket executes at the next eligible market price.
+	OrderMarket OrderType = intexecution.OrderMarket
+
+	// OrderLimit executes at limitPrice or better.
+	OrderLimit OrderType = intexecution.OrderLimit
+
+	// OrderStop triggers a market order once stopPrice is reached.
+	OrderStop OrderType = intexecution.OrderStop
+
+	// OrderStopLimit triggers a limit order once stopPrice is reached.
+	OrderStopLimit OrderType = intexecution.OrderStopLimit
+)
+
+// TimeInForce specifies the lifetime and session behavior of an Order.
+type TimeInForce = intexecution.TimeInForce
+
+const (
+	// TIFDay expires at the end of the trading session if unfilled.
+	TIFDay TimeInForce = intexecution.TIFDay
+
+	// TIFGTC remains active across sessions up to the engine TTL.
+	TIFGTC TimeInForce = intexecution.TIFGTC
+
+	// TIFMOO executes at the market opening auction.
+	TIFMOO TimeInForce = intexecution.TIFMOO
+
+	// TIFMOC executes at the market closing auction.
+	TIFMOC TimeInForce = intexecution.TIFMOC
+)
+
+// Bar represents a decoded OHLCV market bar presented to strategies.
+type Bar struct {
+	// Date is the market session date.
+	Date timeline.Date
+
+	// Symbol is the instrument ticker or code.
+	Symbol string
+
+	// Market identifies the trading venue and regulatory rules.
+	Market instrument.Market
+
+	// Open is the session opening price.
+	Open float64
+
+	// High is the session highest price.
+	High float64
+
+	// Low is the session lowest price.
+	Low float64
+
+	// Close is the session closing price.
+	Close float64
+
+	// PrevClose is the prior session closing price.
+	PrevClose float64
+
+	// Volume is the traded volume during the bar.
+	Volume float64
+
+	// VerifiedRaw indicates the prices come from an unadjusted verified source.
+	VerifiedRaw bool
+}
+
+// Order represents a strategy-emitted order in exact 10^8 fixed-point ticks.
+type Order struct {
+	// ClientOrderID uniquely identifies the order; auto-assigned by the engine if empty.
+	ClientOrderID string
+
+	// Symbol is the target instrument ticker or code.
+	Symbol string
+
+	// Market optionally overrides the symbol market; inferred from bars if zero.
+	Market instrument.Market
+
+	// Side specifies buy or sell.
+	Side Side
+
+	// Type specifies market, limit, stop, or stop-limit execution.
+	Type OrderType
+
+	// TIF specifies time-in-force (defaults to TIFDay when zero).
+	TIF TimeInForce
+
+	// Qty is the order quantity in 10^8 fixed-point ticks.
+	Qty fixed.Qty
+
+	// LimitPrice is the limit price for limit and stop-limit orders.
+	LimitPrice fixed.Price
+
+	// StopPrice is the trigger price for stop and stop-limit orders.
+	StopPrice fixed.Price
+
+	// ReduceOnly restricts the order to reducing an existing position.
+	ReduceOnly bool
+}
+
+// Strategy defines a causal trading strategy evaluated at each decision step.
+type Strategy interface {
+	// Name returns the stable identifier for this strategy.
+	Name() string
+
+	// OnBar evaluates newly visible facts at ctx.DecisionTime and returns orders to submit.
+	OnBar(ctx *Context) ([]Order, error)
+}
+
+// NewBarFact converts a Bar into a bitemporal timeline.Fact aligned to market close.
+func NewBarFact(seq uint64, bar Bar) (timeline.Fact, error) {
+	sym := strings.TrimSpace(bar.Symbol)
+	if sym == "" || bar.Date.IsZero() {
+		return timeline.Fact{}, fmt.Errorf("%w: symbol and date required", ErrInvalidOrderInput)
+	}
+	prices, err := parseBarPrices(bar)
+	if err != nil {
+		return timeline.Fact{}, err
+	}
+	vol, err := QtyFromFloat(bar.Volume)
+	if err != nil {
+		return timeline.Fact{}, err
+	}
+	closeUs := bar.Date.KSTMarketCloseMicros()
+	if bar.Market == instrument.MarketUS {
+		closeUs = bar.Date.USMarketCloseMicros()
+	}
+	return timeline.Fact{
+		TS: timeline.Timestamps{
+			Event:     timeline.NewEventTs(closeUs),
+			Available: timeline.NewAvailableTs(closeUs),
+			Received:  timeline.NewReceivedTs(closeUs),
+		},
+		Seq:    seq,
+		Symbol: sym,
+		Kind:   timeline.FactBar,
+		Payload: intpit.MarketBar{
+			Date:        bar.Date,
+			Symbol:      sym,
+			Market:      bar.Market,
+			RawOpen:     prices[0],
+			RawHigh:     prices[1],
+			RawLow:      prices[2],
+			RawClose:    prices[3],
+			PrevClose:   prices[4],
+			Volume:      vol,
+			VerifiedRaw: bar.VerifiedRaw,
+		},
+	}, nil
+}
+
+func parseBarPrices(bar Bar) ([5]fixed.Price, error) {
+	var out [5]fixed.Price
+	raws := [4]float64{bar.Open, bar.High, bar.Low, bar.Close}
+	for i, v := range raws {
+		p, err := PriceFromFloat(v)
+		if err != nil {
+			return out, err
+		}
+		out[i] = p
+	}
+	if bar.PrevClose == 0 {
+		return out, nil
+	}
+	prev, err := PriceFromFloat(bar.PrevClose)
+	if err != nil {
+		return out, err
+	}
+	out[4] = prev
+	return out, nil
+}

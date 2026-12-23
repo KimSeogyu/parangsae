@@ -25,7 +25,7 @@ The previous Rust workspace is preserved at the `rust-archive` git tag, and the 
 | Sealed `Causal[T]` lookahead barrier | Unexported fields + runtime seal check in `internal/timeline` + `causal_sealed` AST rule in `internal/archcheck` |
 | Exact `10^8` fixed-point arithmetic without overflow wrap | `math/bits` 128-bit checked math in `internal/fixed` + `math/big.Rat` oracle & `testing.F` fuzzing |
 | Accounting conservation & atomic rollback | `ledger.VerifyConservation` (`math/big.Int`) on every engine step |
-| Append-only canonical trial log (`research/prereg/trials.jsonl`) | `prev_sha256` chain in `internal/forward` (edits, reorders) + `trial-log` in `scripts/verify.sh` (cut, rewritten or unreadable rows vs HEAD and the merge base with `origin/main`; only the root `go.mod` may declare `module parangsae`; `go test` must leave the file unchanged) |
+| Append-only canonical trial log (`research/prereg/trials.jsonl`) | `prev_sha256` chain in `internal/forward` (edits, reorders) + `trial-log` in `scripts/verify.sh` (cut, rewritten or unreadable rows vs HEAD and the merge base with `origin/main`; only the root `go.mod` may declare `module github.com/KimSeogyu/parangsae`; `go test` must leave the file unchanged) |
 | Order lifecycle & manifest invariants | `specs/tla/execution/OrderLifecycle.tla` & `specs/tla/ManifestWrite.tla` checked by TLC |
 
 ## Required Verification Commands
@@ -40,7 +40,7 @@ Both local checks and GitHub Actions (`.github/workflows/ci.yml`, `.github/workf
 ./scripts/verify.sh go         # Go checks only (incl. trial-log, filesize, golangci-lint, deadcode)
 ./scripts/verify.sh fmt        # gofmt -l check only
 ./scripts/verify.sh filesize   # File byte-size checks only (<= 32KB prod .go, <= 500KB other)
-./scripts/verify.sh trial-log  # research/prereg/trials.jsonl still starts with every byte committed at HEAD and at the merge base with origin/main, and only the root go.mod declares module parangsae
+./scripts/verify.sh trial-log  # research/prereg/trials.jsonl still starts with every byte committed at HEAD and at the merge base with origin/main, and only the root go.mod declares module github.com/KimSeogyu/parangsae
 ./scripts/verify.sh lint       # golangci-lint config verify, golangci-lint run, deadcode
 ./scripts/verify.sh pre-commit # Staged file checks (size, zero_comments, fmt, package lint) run by .githooks/pre-commit
 ./scripts/verify.sh tla        # TLC checks only (auto-fetches verified tla2tools.jar v1.7.4 if missing)

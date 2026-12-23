@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/event"
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 type goldenTable map[string]map[string]string

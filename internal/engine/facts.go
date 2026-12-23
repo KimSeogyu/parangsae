@@ -1,22 +1,28 @@
 package engine
 
 import (
-	"parangsae/internal/event"
-	"parangsae/internal/fixed"
-	"parangsae/internal/instrument"
-	"parangsae/internal/ledger"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"fmt"
+
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func BarOpenMicros(bar pit.MarketBar) timeline.UtcMicros {
 	if bar.BarStartUs > 0 {
 		return bar.BarStartUs
 	}
-	if bar.Market == instrument.MarketUS {
+	switch bar.Market {
+	case instrument.MarketUS:
 		return bar.Date.USMarketOpenMicros()
+	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
+		return timeline.UtcMicros(bar.Date.TimeUTC().UnixMicro())
+	default:
+		return bar.Date.KSTMarketOpenMicros()
 	}
-	return bar.Date.KSTMarketOpenMicros()
 }
 
 func disclosurePayloadDate(p pit.DisclosureRecord, avail timeline.UtcMicros) timeline.Date {
@@ -85,6 +91,65 @@ func disclosureOrRecordDate(f timeline.Fact) (timeline.Date, bool, bool) {
 	return timeline.Date{}, false, false
 }
 
+type bookDateResult struct {
+	date    timeline.Date
+	ok      bool
+	isUS    bool
+	matched bool
+}
+
+func dateForMarketTimestamp(us timeline.UtcMicros, m instrument.Market) timeline.Date {
+	switch m {
+	case instrument.MarketUS:
+		return timeline.DateFromNYMicros(us)
+	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
+		return timeline.DateFromUTCMicros(us)
+	default:
+		return timeline.DateFromKSTMicros(us)
+	}
+}
+
+func bookDateAndMarket(tsUs, avail timeline.UtcMicros, m instrument.Market) bookDateResult {
+	isUS := m == instrument.MarketUS
+	useUs := tsUs
+	if useUs <= 0 {
+		useUs = avail
+	}
+	if useUs <= 0 {
+		return bookDateResult{isUS: isUS, matched: true}
+	}
+	return bookDateResult{date: dateForMarketTimestamp(useUs, m), ok: true, isUS: isUS, matched: true}
+}
+
+func bookPayloadDateAndMarket(f timeline.Fact) bookDateResult {
+	avail := f.TS.Available.Micros()
+	switch p := f.Payload.(type) {
+	case pit.TradeTick:
+		return bookDateAndMarket(p.TimestampUs, avail, p.Market)
+	case *pit.TradeTick:
+		if p == nil {
+			return bookDateResult{matched: true}
+		}
+		return bookDateAndMarket(p.TimestampUs, avail, p.Market)
+	case pit.QuoteL1:
+		return bookDateAndMarket(p.TimestampUs, avail, p.Market)
+	case *pit.QuoteL1:
+		if p == nil {
+			return bookDateResult{matched: true}
+		}
+		return bookDateAndMarket(p.TimestampUs, avail, p.Market)
+	case pit.OrderBookL2:
+		return bookDateAndMarket(p.TimestampUs, avail, p.Market)
+	case *pit.OrderBookL2:
+		if p == nil {
+			return bookDateResult{matched: true}
+		}
+		return bookDateAndMarket(p.TimestampUs, avail, p.Market)
+	default:
+		return bookDateResult{}
+	}
+}
+
 func FactPayloadDateAndMarket(f timeline.Fact) (timeline.Date, bool, bool) {
 	switch p := f.Payload.(type) {
 	case pit.MarketBar:
@@ -102,6 +167,9 @@ func FactPayloadDateAndMarket(f timeline.Fact) (timeline.Date, bool, bool) {
 		}
 		return timeline.Date{}, false, false
 	default:
+		if r := bookPayloadDateAndMarket(f); r.matched {
+			return r.date, r.ok, r.isUS
+		}
 		return disclosureOrRecordDate(f)
 	}
 }
@@ -143,4 +211,82 @@ func maxPrice(a, b fixed.Price) fixed.Price {
 		return a
 	}
 	return b
+}
+
+func updateExplicitDateFromBook(f timeline.Fact, explicitDate *timeline.Date) {
+	if d, ok, _ := FactPayloadDateAndMarket(f); ok && d.After(*explicitDate) {
+		*explicitDate = d
+	}
+}
+
+func (rs *runState) ingestBookFact(f timeline.Fact, explicitDate *timeline.Date) error {
+	switch f.Kind {
+	case timeline.FactTradeTick:
+		return rs.ingestTradeTickFact(f, explicitDate)
+	case timeline.FactQuoteL1:
+		return rs.ingestQuoteL1Fact(f, explicitDate)
+	case timeline.FactOrderBookL2:
+		return rs.ingestOrderBookL2Fact(f, explicitDate)
+	}
+	return nil
+}
+
+func (rs *runState) ingestTradeTickFact(f timeline.Fact, explicitDate *timeline.Date) error {
+	var tick pit.TradeTick
+	switch p := f.Payload.(type) {
+	case pit.TradeTick:
+		tick = p
+	case *pit.TradeTick:
+		if p == nil {
+			return fmt.Errorf("%w: FactTradeTick nil payload", ErrInvalidFactPayload)
+		}
+		tick = *p
+	default:
+		return fmt.Errorf("%w: FactTradeTick got %T", ErrInvalidFactPayload, f.Payload)
+	}
+	if err := rs.books.applyTradeTick(f, tick); err != nil {
+		return err
+	}
+	updateExplicitDateFromBook(f, explicitDate)
+	return nil
+}
+
+func (rs *runState) ingestQuoteL1Fact(f timeline.Fact, explicitDate *timeline.Date) error {
+	var quote pit.QuoteL1
+	switch p := f.Payload.(type) {
+	case pit.QuoteL1:
+		quote = p
+	case *pit.QuoteL1:
+		if p == nil {
+			return fmt.Errorf("%w: FactQuoteL1 nil payload", ErrInvalidFactPayload)
+		}
+		quote = *p
+	default:
+		return fmt.Errorf("%w: FactQuoteL1 got %T", ErrInvalidFactPayload, f.Payload)
+	}
+	if err := rs.books.applyQuoteL1(f, quote); err != nil {
+		return err
+	}
+	updateExplicitDateFromBook(f, explicitDate)
+	return nil
+}
+
+func (rs *runState) ingestOrderBookL2Fact(f timeline.Fact, explicitDate *timeline.Date) error {
+	var ob pit.OrderBookL2
+	switch p := f.Payload.(type) {
+	case pit.OrderBookL2:
+		ob = p
+	case *pit.OrderBookL2:
+		if p == nil {
+			return fmt.Errorf("%w: FactOrderBookL2 nil payload", ErrInvalidFactPayload)
+		}
+		ob = *p
+	default:
+		return fmt.Errorf("%w: FactOrderBookL2 got %T", ErrInvalidFactPayload, f.Payload)
+	}
+	if err := rs.books.applyOrderBookL2(f, ob); err != nil {
+		return err
+	}
+	updateExplicitDateFromBook(f, explicitDate)
+	return nil
 }

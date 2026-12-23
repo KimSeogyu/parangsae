@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"parangsae/internal/broker/kis"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/pit"
-	"parangsae/internal/secrets"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func runCollect(args []string) int {

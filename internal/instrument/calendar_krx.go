@@ -3,7 +3,7 @@ package instrument
 import (
 	"time"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func IsKRXTradingDay(d timeline.Date) bool {

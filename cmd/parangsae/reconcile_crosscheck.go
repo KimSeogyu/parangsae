@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"math/big"
 
-	"parangsae/internal/broker/kis"
-	"parangsae/internal/fixed"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 const (

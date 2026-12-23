@@ -1,7 +1,7 @@
 package main
 
 import (
-	"parangsae/internal/event/tender"
+	"github.com/KimSeogyu/parangsae/internal/event/tender"
 )
 
 func (r *liveRunner) cancelOpenBuysOnWithdrawal(pc *pollCycle, sym string) {

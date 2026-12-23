@@ -2,7 +2,7 @@
 
 ## Overview
 
-TLA+ formal specifications and TLC model-checking configurations verifying idempotent manifest writes (`ManifestWrite.tla`), order lifecycle state machines and safety/liveness guarantees (`execution/`), and causal 200-signal hierarchical aggregation with JSONL trace validation (`signals/`). Checked in standard and heavy verification pipelines via `./scripts/verify.sh tla` and `./scripts/verify.sh heavy-tlc`.
+TLA+ formal specifications and TLC model-checking configurations verifying idempotent manifest writes (`ManifestWrite.tla`), order lifecycle state machines and safety/liveness guarantees (`execution/`), multi-currency cash and perpetual margin/liquidation invariants (`ledger/`), and causal 200-signal hierarchical aggregation with JSONL trace validation (`signals/`). Checked in standard and heavy verification pipelines via `./scripts/verify.sh tla` and `./scripts/verify.sh heavy-tlc`.
 
 ## Local Interface & Invariants
 
@@ -14,4 +14,5 @@ TLA+ formal specifications and TLC model-checking configurations verifying idemp
 ## Subdirectories & Boundaries
 
 - `execution`: [./execution/README.md](./execution/README.md) — `OrderLifecycle` v3.1 TLA+ specification (`OrderLifecycle.tla`, 9 states x 13 events = 117 cells), 1-intent safety+liveness (`OrderLifecycle.cfg`) and 2-intent symmetry-reduced safety (`OrderLifecycleTwoIntentSafety.cfg`) profiles, committed transition matrix (`transitions.json`), and `run_tlc.sh`.
+- `ledger`: [./ledger/MultiCurrencyPerp.tla](./ledger/MultiCurrencyPerp.tla), [./ledger/MultiCurrencyPerp.cfg](./ledger/MultiCurrencyPerp.cfg) — `MultiCurrencyPerp` TLA+ specification verifying multi-currency cash balances, FX flow conservation, initial/maintenance margin locking, funding transfers, bounded mark-price steps, bankruptcy insurance absorb, and mark-price liquidation (`TypeOK`, `ConservationHolds`, `LiquidationTriggersBelowMaintenance`, `NoNewExposureBelowMaintenance`).
 - `signals`: [./signals/README.md](./signals/README.md) — `SignalAggregation` and `SignalAggregationTrace` TLA+ specifications (`SignalAggregation.tla`, `SignalAggregationTrace.tla`, `SignalAggregation.cfg`) and `jq`+TLC JSONL trace validator (`signal-trace-check.sh`).

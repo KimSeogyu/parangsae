@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"sort"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/instrument"
-	"parangsae/internal/ledger"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 const staleTerminalMarkSummary = "stale terminal mark on open position"
@@ -29,9 +29,68 @@ type terminalWindow struct {
 }
 
 func (w terminalWindow) observeBar(sym string, bar pit.MarketBar) {
-	if prev, seen := w.bars[sym]; !seen || !bar.Date.Before(prev.date) {
-		w.bars[sym] = terminalBar{date: bar.Date, market: bar.Market}
+	w.observeMarketDate(sym, bar.Date, bar.Market)
+}
+
+func (w terminalWindow) observeMarketDate(sym string, date timeline.Date, market instrument.Market) {
+	if sym == "" || date.IsZero() {
+		return
 	}
+	if prev, seen := w.bars[sym]; !seen || !date.Before(prev.date) {
+		w.bars[sym] = terminalBar{date: date, market: market}
+	}
+}
+
+type bookWindowSample struct {
+	sym    string
+	date   timeline.Date
+	market instrument.Market
+	ok     bool
+}
+
+func bookWindowSampleOf(f timeline.Fact) bookWindowSample {
+	if f.Kind != timeline.FactTradeTick && f.Kind != timeline.FactQuoteL1 && f.Kind != timeline.FactOrderBookL2 {
+		return bookWindowSample{}
+	}
+	d, ok, _ := engine.FactPayloadDateAndMarket(f)
+	if !ok {
+		return bookWindowSample{}
+	}
+	sym, mkt := bookSymbolAndMarket(f)
+	return bookWindowSample{sym: sym, date: d, market: mkt, ok: sym != ""}
+}
+
+func bookSymbolAndMarket(f timeline.Fact) (string, instrument.Market) {
+	sym := f.Symbol
+	var mkt instrument.Market
+	switch p := f.Payload.(type) {
+	case pit.TradeTick:
+		sym, mkt = firstNonEmptyStr(p.Symbol, sym), p.Market
+	case *pit.TradeTick:
+		if p != nil {
+			sym, mkt = firstNonEmptyStr(p.Symbol, sym), p.Market
+		}
+	case pit.QuoteL1:
+		sym, mkt = firstNonEmptyStr(p.Symbol, sym), p.Market
+	case *pit.QuoteL1:
+		if p != nil {
+			sym, mkt = firstNonEmptyStr(p.Symbol, sym), p.Market
+		}
+	case pit.OrderBookL2:
+		sym, mkt = firstNonEmptyStr(p.Symbol, sym), p.Market
+	case *pit.OrderBookL2:
+		if p != nil {
+			sym, mkt = firstNonEmptyStr(p.Symbol, sym), p.Market
+		}
+	}
+	return sym, mkt
+}
+
+func firstNonEmptyStr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 func (w terminalWindow) observeCorpAction(act ledger.CorpAction) {
@@ -100,6 +159,10 @@ func terminalWindowOf(stream *timeline.Stream) terminalWindow {
 			out.observeBar(sym, bar)
 			continue
 		}
+		if b := bookWindowSampleOf(f); b.ok {
+			out.observeMarketDate(b.sym, b.date, b.market)
+			continue
+		}
 		if act, isAction := corpActionOf(f); isAction {
 			out.observeCorpAction(act)
 		}
@@ -107,10 +170,14 @@ func terminalWindowOf(stream *timeline.Stream) terminalWindow {
 }
 
 func isMarketSession(d timeline.Date, market instrument.Market) bool {
-	if market == instrument.MarketUS {
+	switch market {
+	case instrument.MarketUS:
 		return instrument.IsNYSETradingDay(d)
+	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
+		return true
+	default:
+		return instrument.IsKRXTradingDay(d)
 	}
-	return instrument.IsKRXTradingDay(d)
 }
 
 func sessionsAfterUpTo(last terminalBar, to timeline.Date, limit int) int {

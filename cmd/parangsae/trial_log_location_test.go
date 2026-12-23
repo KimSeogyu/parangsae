@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/forward"
 )
 
 const exitUncountedPass = 4
@@ -151,12 +151,12 @@ func TestCourtRefusesAScratchLogThatNamesTheCanonicalLog(t *testing.T) {
 	requireScratchRunJudged(t, f)
 	before := wp6FileBytes(t, f.canonical)
 	links := t.TempDir()
-	hardLinked := copyTestFile(t, f.canonical, filepath.Join(courtTestRepo(t, "parangsae"), "research", "prereg", "trials.jsonl"))
+	hardLinked := copyTestFile(t, f.canonical, filepath.Join(courtTestRepo(t, "github.com/KimSeogyu/parangsae"), "research", "prereg", "trials.jsonl"))
 	hardLink := filepath.Join(links, "hard.jsonl")
 	if err := os.Link(hardLinked, hardLink); err != nil {
 		t.Fatal(err)
 	}
-	fresh := courtTestRepo(t, "parangsae")
+	fresh := courtTestRepo(t, "github.com/KimSeogyu/parangsae")
 	freshLog := filepath.Join(fresh, "research", "prereg", "trials.jsonl")
 	t.Chdir(filepath.Join(f.dir, "research"))
 	outside := f.withPrereg(copyTestFile(t, f.prereg, filepath.Join(t.TempDir(), "prereg.md"))).withoutStream()

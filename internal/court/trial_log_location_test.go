@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/forward"
 )
 
 func canonicalTestLog(t *testing.T) TrialLog {
@@ -20,7 +20,7 @@ func canonicalTestLog(t *testing.T) TrialLog {
 		t.Fatal(err)
 	}
 	for path, content := range map[string]string{
-		filepath.Join(root, "go.mod"): "module parangsae\n\ngo 1.27\n",
+		filepath.Join(root, "go.mod"): "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n",
 		prereg:                        "# prereg\n",
 	} {
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {

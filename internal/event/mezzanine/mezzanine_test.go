@@ -3,7 +3,7 @@ package mezzanine
 import (
 	"testing"
 
-	"parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event"
 )
 
 func TestMezzanineParserRefixUpwardAndDownward(t *testing.T) {

@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"slices"
 
-	"parangsae/internal/broker/kis"
-	"parangsae/internal/broker/sim"
-	"parangsae/internal/fixed"
-	"parangsae/internal/instrument"
-	"parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/broker/sim"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
 )
 
 type liveHoldingsVerifier interface {

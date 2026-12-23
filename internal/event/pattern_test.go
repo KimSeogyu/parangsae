@@ -47,7 +47,7 @@ func typeCheckedPackage(t *testing.T, imp types.Importer, fset *token.FileSet, d
 		files = append(files, f)
 	}
 	info := &types.Info{Types: make(map[ast.Expr]types.TypeAndValue), Uses: make(map[*ast.Ident]types.Object)}
-	path := strings.TrimSuffix("parangsae/internal/event/"+filepath.ToSlash(dir), "/.")
+	path := strings.TrimSuffix("github.com/KimSeogyu/parangsae/internal/event/"+filepath.ToSlash(dir), "/.")
 	if _, err := (&types.Config{Importer: imp}).Check(path, fset, files, info); err != nil {
 		t.Fatal(err)
 	}

@@ -3,11 +3,11 @@ package main
 import (
 	"fmt"
 
-	"parangsae/internal/event/tender"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/instrument"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event/tender"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func isMalformedTenderOffer(doc tender.OfferDoc) bool {
@@ -62,6 +62,12 @@ func validateBarSymbolAndTS(rec StreamRecord, mkt instrument.Market) error {
 	}
 	if err := validateStreamSymbol(rec.Symbol); err != nil {
 		return err
+	}
+	if mkt == instrument.MarketCryptoSpot || mkt == instrument.MarketCryptoPerp {
+		if rec.AvailableTs.Micros() < rec.EventTs.Micros() || timeline.DateFromUTCMicros(rec.EventTs.Micros()) != rec.Date {
+			return fmt.Errorf("bar timestamp (%d/%d) mismatches UTC date %s", rec.EventTs.Micros(), rec.AvailableTs.Micros(), rec.Date.ISO())
+		}
+		return nil
 	}
 	minUs := rec.Date.USMarketOpenMicros()
 	if rec.EventTs.Micros() < minUs || rec.AvailableTs.Micros() < minUs || timeline.DateFromNYMicros(rec.EventTs.Micros()) != rec.Date {

@@ -5,9 +5,9 @@ import (
 	"strconv"
 	"strings"
 
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func parseKSTOrderTimeMicros(ordDate timeline.Date, ordTmd string) (timeline.UtcMicros, error) {

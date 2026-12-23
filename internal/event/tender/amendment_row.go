@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event"
 )
 
 func canonicalTenderFieldKey(line string) string {

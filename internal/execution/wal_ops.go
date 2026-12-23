@@ -7,7 +7,7 @@ import (
 	"strings"
 	"syscall"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func isOrderWALKind(kind string) bool {

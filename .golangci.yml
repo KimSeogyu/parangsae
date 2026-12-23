@@ -28,7 +28,7 @@ formatters:
       simplify: true
     goimports:
       local-prefixes:
-        - parangsae
+        - github.com/KimSeogyu/parangsae
 
 linters:
   default: none

@@ -5,9 +5,9 @@ import (
 	"math"
 	"strings"
 
-	"parangsae/internal/event"
-	"parangsae/internal/fixed"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type ReportKind string

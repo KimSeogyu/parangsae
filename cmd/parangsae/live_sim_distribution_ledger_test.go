@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/broker/sim"
-	"parangsae/internal/fixed"
-	"parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/broker/sim"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
 )
 
 func TestSimStartedAcrossTheMomentTheRowBecomesFinalNeverLatchesAHalt(t *testing.T) {

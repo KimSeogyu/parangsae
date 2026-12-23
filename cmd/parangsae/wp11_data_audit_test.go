@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/fixed"
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func (d wp11OracleDate) timeline() timeline.Date {

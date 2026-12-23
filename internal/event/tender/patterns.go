@@ -1,6 +1,6 @@
 package tender
 
-import "parangsae/internal/event"
+import "github.com/KimSeogyu/parangsae/internal/event"
 
 const (
 	ymdCapturePat      = `(20[0-9]{2})\s*(?:년|\.|/|-)\s*([0-9]{1,2})\s*(?:월|\.|/|-)\s*([0-9]{1,2})\s*(?:일|\.)?`

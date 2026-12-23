@@ -2,14 +2,13 @@ package main
 
 import (
 	"fmt"
-	"strings"
 
-	"parangsae/internal/event"
-	"parangsae/internal/fixed"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/instrument"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 const (
@@ -31,24 +30,26 @@ type StreamRecord struct {
 	CorpAction  *StreamCorpAction    `json:"corp_action,omitempty"`
 	Fundamental *StreamFundamental   `json:"fundamental,omitempty"`
 	Series      *StreamSeries        `json:"series,omitempty"`
+	TradeTick   *StreamTradeTick     `json:"trade_tick,omitempty"`
+	QuoteL1     *StreamQuoteL1       `json:"quote_l1,omitempty"`
+	OrderBookL2 *StreamOrderBookL2   `json:"order_book_l2,omitempty"`
 }
 
 func (r StreamRecord) payloadCount() int {
 	n := 0
-	if r.Bar != nil {
-		n++
-	}
-	if r.Disclosure != nil {
-		n++
-	}
-	if r.CorpAction != nil {
-		n++
-	}
-	if r.Fundamental != nil {
-		n++
-	}
-	if r.Series != nil {
-		n++
+	for _, set := range []bool{
+		r.Bar != nil,
+		r.Disclosure != nil,
+		r.CorpAction != nil,
+		r.Fundamental != nil,
+		r.Series != nil,
+		r.TradeTick != nil,
+		r.QuoteL1 != nil,
+		r.OrderBookL2 != nil,
+	} {
+		if set {
+			n++
+		}
 	}
 	return n
 }
@@ -114,33 +115,11 @@ type StreamSeries struct {
 }
 
 func FormatMarket(m instrument.Market) (string, error) {
-	switch m {
-	case instrument.MarketKRXKOSPI:
-		return "KRX_KOSPI", nil
-	case instrument.MarketKRXKOSDAQ:
-		return "KRX_KOSDAQ", nil
-	case instrument.MarketKRXETF:
-		return "KRX_ETF", nil
-	case instrument.MarketUS:
-		return "US", nil
-	default:
-		return "", fmt.Errorf("%w: %d", instrument.ErrInvalidMarket, m)
-	}
+	return instrument.FormatMarket(m)
 }
 
 func ParseMarket(raw string) (instrument.Market, error) {
-	switch strings.TrimSpace(raw) {
-	case "KRX_KOSPI":
-		return instrument.MarketKRXKOSPI, nil
-	case "KRX_KOSDAQ":
-		return instrument.MarketKRXKOSDAQ, nil
-	case "KRX_ETF":
-		return instrument.MarketKRXETF, nil
-	case "US":
-		return instrument.MarketUS, nil
-	default:
-		return 0, fmt.Errorf("%w: %q", instrument.ErrInvalidMarket, raw)
-	}
+	return instrument.ParseMarket(raw)
 }
 
 func streamKindRank(kind string) int {
@@ -155,8 +134,14 @@ func streamKindRank(kind string) int {
 		return 4
 	case "series":
 		return 5
-	default:
+	case "order_book_l2":
 		return 6
+	case "quote_l1":
+		return 7
+	case "trade_tick":
+		return 8
+	default:
+		return 9
 	}
 }
 
@@ -180,6 +165,8 @@ func streamRecordDetailKey(rec StreamRecord) string {
 			s := rec.Series
 			return fmt.Sprintf("%s|%08d|%s|%d|%d", s.Series, rec.Date.Int(), s.RevisionID, s.Value, s.ScaleExp)
 		}
+	default:
+		return bookStreamDetailKey(rec)
 	}
 	return ""
 }
@@ -234,13 +221,23 @@ func barToStreamRecord(bar pit.MarketBar) (StreamRecord, error) {
 	}, nil
 }
 
-func canonicalTimestampForRecord(rec *StreamRecord) timeline.UtcMicros {
-	isUS := false
-	if rec.Market != "" {
-		if mkt, err := ParseMarket(rec.Market); err == nil && mkt == instrument.MarketUS {
-			isUS = true
-		}
+func isUSRecordMarket(market string) bool {
+	if market == "" {
+		return false
 	}
+	mkt, err := ParseMarket(market)
+	return err == nil && mkt == instrument.MarketUS
+}
+
+func marketCloseMicrosForDate(d timeline.Date, isUS bool) timeline.UtcMicros {
+	if isUS {
+		return d.USMarketCloseMicros()
+	}
+	return d.KSTMarketCloseMicros()
+}
+
+func canonicalTimestampForRecord(rec *StreamRecord) timeline.UtcMicros {
+	isUS := isUSRecordMarket(rec.Market)
 	switch rec.Kind {
 	case "corp_action":
 		if isUS {
@@ -248,10 +245,7 @@ func canonicalTimestampForRecord(rec *StreamRecord) timeline.UtcMicros {
 		}
 		return rec.Date.KSTMarketOpenMicros()
 	case "bar":
-		if isUS {
-			return rec.Date.USMarketCloseMicros()
-		}
-		return rec.Date.KSTMarketCloseMicros()
+		return marketCloseMicrosForDate(rec.Date, isUS)
 	case "disclosure":
 		if rec.Disclosure != nil && rec.Disclosure.TimeSource == "" {
 			cp := *rec.Disclosure
@@ -259,6 +253,11 @@ func canonicalTimestampForRecord(rec *StreamRecord) timeline.UtcMicros {
 			rec.Disclosure = &cp
 		}
 		return rec.Date.KSTMarketOpenMicros() + eod1800OffsetMicros
+	case "trade_tick", "quote_l1", "order_book_l2":
+		if us := bookRecordPayloadTimestamp(*rec); us > 0 {
+			return us
+		}
+		return marketCloseMicrosForDate(rec.Date, isUS)
 	default:
 		return 0
 	}

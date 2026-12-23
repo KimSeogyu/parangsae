@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
 )
 
 func TestAnAccountDatedAheadOfTheClockIsRefusedOnLoad(t *testing.T) {

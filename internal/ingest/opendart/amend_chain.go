@@ -1,9 +1,9 @@
 package opendart
 
 import (
-	"parangsae/internal/event"
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 const declaredFilingDateToleranceDays = 3

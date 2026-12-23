@@ -10,11 +10,11 @@ import (
 	"sync"
 	"time"
 
-	"parangsae/internal/broker/kis"
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
-	"parangsae/internal/forward"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type Quotes interface {

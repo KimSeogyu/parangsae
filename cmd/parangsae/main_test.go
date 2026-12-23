@@ -19,21 +19,21 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/broker/kis"
-	"parangsae/internal/court"
-	"parangsae/internal/engine"
-	"parangsae/internal/event"
-	"parangsae/internal/event/rights"
-	"parangsae/internal/event/tender"
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
-	"parangsae/internal/forward"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/instrument"
-	"parangsae/internal/ledger"
-	"parangsae/internal/pit"
-	"parangsae/internal/secrets"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/court"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event/rights"
+	"github.com/KimSeogyu/parangsae/internal/event/tender"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func TestRunDispatchRejectsUnknownSubcommand(t *testing.T) {
@@ -1067,7 +1067,7 @@ func buildCLITenderRecords(startYear, numCycles int) []StreamRecord {
 }
 
 func TestRunCourtCLISingleShotUnlockHoldout(t *testing.T) {
-	dir := courtTestRepo(t, "parangsae")
+	dir := courtTestRepo(t, "github.com/KimSeogyu/parangsae")
 	preregPath := filepath.Join(dir, "research", "prereg", "prereg.md")
 	devPath := filepath.Join(dir, "dev_stream.jsonl")
 	holdPath := filepath.Join(dir, "holdout_stream.jsonl")
@@ -1654,7 +1654,7 @@ func TestCollectToCourtEndToEndPipelineSurvivorshipAndCacheSafety(t *testing.T) 
 		t.Fatalf("expected collect holdout stream to exit 0, got %d", rc)
 	}
 
-	preregPath := filepath.Join(courtTestRepo(t, "parangsae"), "research", "prereg", "prereg.md")
+	preregPath := filepath.Join(courtTestRepo(t, "github.com/KimSeogyu/parangsae"), "research", "prereg", "prereg.md")
 	if err := os.WriteFile(preregPath, []byte("# Frozen Wave3 End-to-End Tender Preregistration\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1949,7 +1949,7 @@ func TestRunLiveVerifiedReceiptGateEndToEnd(t *testing.T) {
 
 	devPath := filepath.Join(dir, "dev_stream.jsonl")
 	holdPath := filepath.Join(dir, "hold_stream.jsonl")
-	preregPath := filepath.Join(courtTestRepo(t, "parangsae"), "research", "prereg", "prereg.md")
+	preregPath := filepath.Join(courtTestRepo(t, "github.com/KimSeogyu/parangsae"), "research", "prereg", "prereg.md")
 	trialLogPath := filepath.Join(filepath.Dir(preregPath), "trials.jsonl")
 	genuineReceiptPath := filepath.Join(dir, "proven_tender.json")
 	if err := os.WriteFile(preregPath, []byte("# Frozen Tender Live Gate Preregistration\n"), 0o600); err != nil {
@@ -4109,7 +4109,7 @@ func TestAstraLiveAsyncKISEndToEndSyncWorkingOrdersCancelDeltaAndRestartReconcil
 }
 
 func TestAstraR203CourtCLIRejectsEmptyScratchTrialLog(t *testing.T) {
-	dir := courtTestRepo(t, "parangsae")
+	dir := courtTestRepo(t, "github.com/KimSeogyu/parangsae")
 	preregPath := filepath.Join(dir, "research", "prereg", "prereg.md")
 	devPath := filepath.Join(dir, "dev.jsonl")
 	if err := os.WriteFile(preregPath, []byte("# Frozen Prereg\n"), 0o600); err != nil {

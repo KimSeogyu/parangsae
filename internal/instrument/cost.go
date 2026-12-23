@@ -1,8 +1,8 @@
 package instrument
 
 import (
-	"parangsae/internal/fixed"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type CostSchedule struct {
@@ -55,7 +55,7 @@ func (c CostSchedule) Validate() error {
 		return ErrMissingCosts
 	}
 	switch c.Market {
-	case MarketKRXKOSPI, MarketKRXKOSDAQ, MarketUS, MarketKRXETF:
+	case MarketKRXKOSPI, MarketKRXKOSDAQ, MarketUS, MarketKRXETF, MarketCryptoSpot, MarketCryptoPerp:
 	default:
 		return ErrInvalidMarket
 	}
@@ -90,7 +90,7 @@ func (c CostSchedule) SellTaxBpsForMarket(market Market, date timeline.Date) fix
 	if c.SellTaxOverride != nil {
 		return *c.SellTaxOverride
 	}
-	if eff == MarketUS || eff == MarketKRXETF {
+	if eff == MarketUS || eff == MarketKRXETF || eff == MarketCryptoSpot || eff == MarketCryptoPerp {
 		return fixed.NewBps(0)
 	}
 	return KRXSellTaxBps(eff, date)
@@ -139,5 +139,25 @@ func DefaultKRXSchedule(market Market) CostSchedule {
 		BuyFeeBps:   fixed.NewBps(2),
 		SellFeeBps:  fixed.NewBps(2),
 		SlippageBps: fixed.NewBps(10),
+	}
+}
+
+func DefaultCryptoSpotSchedule() CostSchedule {
+	return CostSchedule{
+		Explicit:    true,
+		Market:      MarketCryptoSpot,
+		BuyFeeBps:   fixed.NewBps(10),
+		SellFeeBps:  fixed.NewBps(10),
+		SlippageBps: fixed.NewBps(5),
+	}
+}
+
+func DefaultCryptoPerpSchedule() CostSchedule {
+	return CostSchedule{
+		Explicit:    true,
+		Market:      MarketCryptoPerp,
+		BuyFeeBps:   fixed.NewBps(5),
+		SellFeeBps:  fixed.NewBps(5),
+		SlippageBps: fixed.NewBps(5),
 	}
 }

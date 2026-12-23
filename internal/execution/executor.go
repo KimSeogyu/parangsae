@@ -2,13 +2,24 @@ package execution
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
 
-	"parangsae/internal/fixed"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
+
+func cloneSafetyFlags(f LiveSafetyFlags) LiveSafetyFlags {
+	if f.MaxOrderNotionalByCurrency != nil {
+		f.MaxOrderNotionalByCurrency = maps.Clone(f.MaxOrderNotionalByCurrency)
+	}
+	if f.FXRatesToBase != nil {
+		f.FXRatesToBase = maps.Clone(f.FXRatesToBase)
+	}
+	return f
+}
 
 func nowUtcMicros() timeline.UtcMicros {
 	return timeline.UtcMicros(time.Now().UTC().UnixMicro())
@@ -49,7 +60,7 @@ func NewGuardedExecutor(port ExecutionPort, flags LiveSafetyFlags, wal *WAL) (*G
 	}
 	g := &GuardedExecutor{
 		port:                port,
-		flags:               flags,
+		flags:               cloneSafetyFlags(flags),
 		wal:                 wal,
 		maxAttempts:         DefaultMaxAttempts,
 		notFoundBoundMicros: DefaultNotFoundAuthorityBound.Microseconds(),

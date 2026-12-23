@@ -1,6 +1,6 @@
 package ledger
 
-import "parangsae/internal/fixed"
+import "github.com/KimSeogyu/parangsae/internal/fixed"
 
 func (l *Ledger) ApplyFill(ev FillEvent) error {
 	if !validAccounting(l.Accounting) {

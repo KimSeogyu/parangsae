@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/forward"
 )
 
 type devReportFile struct {

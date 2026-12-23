@@ -1,15 +1,16 @@
 package engine
 
 import (
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
-	"parangsae/internal/instrument"
-	"parangsae/internal/ledger"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func (rs *runState) processQueuedOrders(dt timeline.DecisionTime, ctxDate timeline.Date) error {
+	rs.books.resetConsumed()
 	if len(rs.queued) == 0 {
 		return nil
 	}
@@ -54,17 +55,30 @@ func (rs *runState) requeueOrRejectGTC(dt timeline.DecisionTime, barDate timelin
 func (rs *runState) processSingleOrder(dt timeline.DecisionTime, ctxDate timeline.Date, po pendingOrder) (pendingOrder, bool, error) {
 	symBars := rs.barsBySym[po.req.Symbol]
 	if rs.delistedSyms[po.req.Symbol] {
-		rejDate := ctxDate
-		if len(symBars) > 0 {
-			rejDate = symBars[0].Date
-		}
-		rs.rejectOrder(dt, rejDate, po.req, "delisted")
+		rs.rejectOrder(dt, rejectedBarDate(ctxDate, symBars), po.req, "delisted")
 		return pendingOrder{}, false, nil
 	}
+	if rs.books.hasStepSymbol(po.req.Symbol) && rs.books.hasMatchingBook(po.req.Symbol) {
+		return rs.processBookOrder(dt, ctxDate, po)
+	}
 	if len(symBars) == 0 {
+		if rs.books.hasMatchingBook(po.req.Symbol) {
+			return po, true, nil
+		}
 		updated, keep := rs.handleMissingBar(dt, ctxDate, po)
 		return updated, keep, nil
 	}
+	return rs.processBarOrder(dt, po, symBars)
+}
+
+func rejectedBarDate(ctxDate timeline.Date, symBars []pit.MarketBar) timeline.Date {
+	if len(symBars) > 0 {
+		return symBars[0].Date
+	}
+	return ctxDate
+}
+
+func (rs *runState) processBarOrder(dt timeline.DecisionTime, po pendingOrder, symBars []pit.MarketBar) (pendingOrder, bool, error) {
 	barIdx := findEligibleBarIndex(symBars, po.submittedAt)
 	if barIdx < 0 {
 		return po, true, nil

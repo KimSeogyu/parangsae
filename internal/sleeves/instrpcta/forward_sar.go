@@ -5,7 +5,7 @@ import (
 	"math"
 	"time"
 
-	regimedetector "parangsae/internal/sleeves/regimedetector"
+	regimedetector "github.com/KimSeogyu/parangsae/internal/sleeves/regimedetector"
 )
 
 type carryAcc struct {

@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/instrument"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func TestOfferedBarsAcceptEachBarIdentityOnceInAnyOrder(t *testing.T) {

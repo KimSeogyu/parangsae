@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"sort"
 
-	"parangsae/internal/fixed"
-	"parangsae/internal/ledger"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func (g *GuardedExecutor) Reconcile(ctx context.Context, local *ledger.Ledger, cashToleranceTicks int64) error {
@@ -155,6 +155,9 @@ func compareMatchedOpenOrder(ro OpenBrokerOrder, le *OrderEntry) string {
 }
 
 func reconcileCashDiff(local *ledger.Ledger, remote AccountState, tolerance int64) (string, error) {
+	if hasMultiCurrencyCash(local, remote) {
+		return reconcileMultiCashDiff(local, remote, tolerance)
+	}
 	pendingCash, err := local.PendingCash()
 	if err != nil {
 		return "", err
@@ -181,6 +184,9 @@ func reconcileCashDiff(local *ledger.Ledger, remote AccountState, tolerance int6
 }
 
 func reconcilePositions(local *ledger.Ledger, remote AccountState) string {
+	if hasSignedOrMultiPositions(local, remote) {
+		return reconcileSignedPositions(local, remote)
+	}
 	symSet := make(map[string]bool, len(local.Positions)+len(remote.Positions))
 	for sym := range local.Positions {
 		symSet[sym] = true

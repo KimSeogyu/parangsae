@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event"
 )
 
 func attachmentTitleByFamily() map[event.Family]string {

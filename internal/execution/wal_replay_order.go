@@ -3,7 +3,7 @@ package execution
 import (
 	"fmt"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func (g *GuardedExecutor) applyOrderReplayQtys(e *OrderEntry, rec WALRecord) error {

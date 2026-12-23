@@ -4,11 +4,11 @@ import (
 	"errors"
 	"testing"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/event"
-	"parangsae/internal/execution"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func TestReceiptCountsQuarantinedDisclosures(t *testing.T) {

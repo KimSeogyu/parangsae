@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
-	"parangsae/internal/event"
-	"parangsae/internal/fixed"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func hasRightsWithdrawalPhrase(txt string) bool {

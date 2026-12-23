@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/execution"
-	"parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/secrets"
 )
 
 func w2CredentialEnv(set, accountNo string) map[string]string {

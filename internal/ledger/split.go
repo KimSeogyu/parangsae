@@ -3,7 +3,7 @@ package ledger
 import (
 	"math/big"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 type splitPlan struct {

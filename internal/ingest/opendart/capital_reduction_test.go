@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func fetchCapitalReductionActions(t *testing.T, crRows string) ([]CorpActionEvent, error) {

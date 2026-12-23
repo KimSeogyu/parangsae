@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/execution"
 )
 
 func TestW2TokenIssuanceLimitCountsAsBoundedStatusMiss(t *testing.T) {

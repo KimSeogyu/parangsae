@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event"
 )
 
 const micoBioMedCB = `주요사항보고서(전환사채권 발행결정)

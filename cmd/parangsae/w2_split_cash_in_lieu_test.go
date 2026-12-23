@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/broker/kis"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func w2ReverseSplit(effective timeline.Date) []opendart.CorpActionEvent {

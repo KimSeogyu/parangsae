@@ -3,7 +3,7 @@ package rights
 import (
 	"strings"
 
-	"parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event"
 )
 
 type amendHeader struct {

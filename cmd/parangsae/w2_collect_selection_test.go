@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type w2SelectionRun struct {

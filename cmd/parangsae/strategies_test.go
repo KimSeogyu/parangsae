@@ -6,17 +6,17 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/broker/kis"
-	"parangsae/internal/court"
-	"parangsae/internal/engine"
-	"parangsae/internal/event"
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
-	"parangsae/internal/ingest/series"
-	"parangsae/internal/instrument"
-	"parangsae/internal/ledger"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/court"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ingest/series"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func TestWave3IntegerMathHelpers(t *testing.T) {

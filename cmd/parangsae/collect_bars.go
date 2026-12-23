@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"parangsae/internal/forward"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func (cs *collectState) loadKRXRawCSVBars() error {

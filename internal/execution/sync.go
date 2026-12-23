@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"sort"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func (g *GuardedExecutor) SyncWorkingOrders(ctx context.Context, date timeline.Date) ([]FillDelta, error) {

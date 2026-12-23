@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"parangsae/internal/fixed"
-	"parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
 )
 
 const statusNotTradable = "58"

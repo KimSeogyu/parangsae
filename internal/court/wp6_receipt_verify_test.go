@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/execution"
 )
 
 func wp6ProvenReceipt(t *testing.T) ([]byte, TrialLog) {

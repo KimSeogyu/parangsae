@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/fixed"
-	"parangsae/internal/instrument"
-	"parangsae/internal/pit"
-	"parangsae/internal/secrets"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func TestPureGoCP949DecodeMatchesKoreanDisclosures(t *testing.T) {

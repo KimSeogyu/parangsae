@@ -1,0 +1,65 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/parangsae-tools
+          key: parangsae-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'scripts/verify.sh') }}
+      - run: ./scripts/verify.sh
+
+  build-and-publish:
+    name: build-and-publish
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Cross-compile parangsae CLI
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            stage="dist/stage-${os}-${arch}"
+            mkdir -p "$stage"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "${stage}/parangsae" ./cmd/parangsae
+            cp README.md LICENSE "${stage}/"
+            tar -czf "dist/parangsae_${TAG}_${os}_${arch}.tar.gz" -C "$stage" .
+            rm -rf "$stage"
+          done
+          (cd dist && sha256sum parangsae_*.tar.gz > SHA256SUMS)
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/parangsae_*.tar.gz
+            dist/SHA256SUMS

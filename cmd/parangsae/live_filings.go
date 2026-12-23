@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 )
 
 type liveFilingStatus string

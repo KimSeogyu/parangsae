@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/court"
-	"parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/court"
+	"github.com/KimSeogyu/parangsae/internal/execution"
 )
 
 func wp6RewriteReceipt(t *testing.T, src, dst string, mutate func(m map[string]json.RawMessage)) string {

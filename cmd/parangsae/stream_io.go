@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"sort"
 
-	"parangsae/internal/event"
-	"parangsae/internal/forward"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/instrument"
-	"parangsae/internal/ledger"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func parseOptionalMarket(raw string) (instrument.Market, error) {
@@ -160,9 +160,52 @@ func checkStreamRecord(rec StreamRecord) (timeline.Fact, event.Parser, error) {
 	case "series":
 		fact, err := seriesRecordToFact(rec, ts)
 		return fact, nil, err
+	case "trade_tick":
+		fact, err := tradeTickRecordToFact(rec, ts)
+		return fact, nil, err
+	case "quote_l1":
+		fact, err := quoteL1RecordToFact(rec, ts)
+		return fact, nil, err
+	case "order_book_l2":
+		fact, err := orderBookL2RecordToFact(rec, ts)
+		return fact, nil, err
 	default:
 		return timeline.Fact{}, nil, fmt.Errorf("unknown stream record kind %q", rec.Kind)
 	}
+}
+
+func bookRecordPayloadTimestamp(rec StreamRecord) timeline.UtcMicros {
+	switch {
+	case rec.TradeTick != nil && rec.TradeTick.TimestampUs > 0:
+		return rec.TradeTick.TimestampUs
+	case rec.QuoteL1 != nil && rec.QuoteL1.TimestampUs > 0:
+		return rec.QuoteL1.TimestampUs
+	case rec.OrderBookL2 != nil && rec.OrderBookL2.TimestampUs > 0:
+		return rec.OrderBookL2.TimestampUs
+	default:
+		return 0
+	}
+}
+
+func bookStreamDetailKey(rec StreamRecord) string {
+	switch rec.Kind {
+	case "trade_tick":
+		if rec.TradeTick != nil {
+			t := rec.TradeTick
+			return fmt.Sprintf("%s|%d|%d|%s", t.TradeID, t.Price.Ticks(), t.Qty.Ticks(), t.AggressorSide)
+		}
+	case "quote_l1":
+		if rec.QuoteL1 != nil {
+			q := rec.QuoteL1
+			return fmt.Sprintf("%d|%d|%d|%d", q.BidPrice.Ticks(), q.BidQty.Ticks(), q.AskPrice.Ticks(), q.AskQty.Ticks())
+		}
+	case "order_book_l2":
+		if rec.OrderBookL2 != nil {
+			ob := rec.OrderBookL2
+			return fmt.Sprintf("%t|%020d|%d|%d", ob.IsSnapshot, ob.Sequence, len(ob.Bids), len(ob.Asks))
+		}
+	}
+	return ""
 }
 
 func streamRecordLess(a, b StreamRecord) bool {

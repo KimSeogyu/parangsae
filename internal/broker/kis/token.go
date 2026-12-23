@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/forward"
 )
 
 type cachedToken struct {

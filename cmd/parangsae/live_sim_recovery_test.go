@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/broker/sim"
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/broker/sim"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func (r *simRun) read(name string) []byte {

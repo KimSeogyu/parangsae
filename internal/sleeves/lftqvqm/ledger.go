@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/forward"
 )
 
 func ComputeSourceHashes(moduleDir string) (map[string]string, string, error) {

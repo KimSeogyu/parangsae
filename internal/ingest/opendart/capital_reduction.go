@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 var ErrUnsupportedCapitalReduction = errors.New("opendart: capital reduction holders cannot be modeled as a share split")

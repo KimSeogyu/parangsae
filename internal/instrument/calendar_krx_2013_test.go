@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func TestKRXWeekdayClosuresOf2013And2014MatchTheSessionsKODEX200Traded(t *testing.T) {

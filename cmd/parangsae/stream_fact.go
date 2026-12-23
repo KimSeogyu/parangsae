@@ -5,17 +5,17 @@ import (
 	"slices"
 	"strings"
 
-	"parangsae/internal/event"
-	"parangsae/internal/event/buyback"
-	"parangsae/internal/event/contract"
-	"parangsae/internal/event/governance"
-	"parangsae/internal/event/mezzanine"
-	"parangsae/internal/event/ownership"
-	"parangsae/internal/event/rights"
-	"parangsae/internal/event/tender"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event/buyback"
+	"github.com/KimSeogyu/parangsae/internal/event/contract"
+	"github.com/KimSeogyu/parangsae/internal/event/governance"
+	"github.com/KimSeogyu/parangsae/internal/event/mezzanine"
+	"github.com/KimSeogyu/parangsae/internal/event/ownership"
+	"github.com/KimSeogyu/parangsae/internal/event/rights"
+	"github.com/KimSeogyu/parangsae/internal/event/tender"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 var streamDisclosureParsers = []event.Parser{

@@ -3,7 +3,7 @@ package contract
 import (
 	"testing"
 
-	"parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event"
 )
 
 func TestContractParserAwardAndTermination(t *testing.T) {

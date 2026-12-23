@@ -3,9 +3,9 @@ package sim
 import (
 	"time"
 
-	"parangsae/internal/broker/kis"
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type marketCall string

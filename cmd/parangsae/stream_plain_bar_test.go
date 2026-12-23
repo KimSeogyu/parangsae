@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/instrument"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 const plainBarExample = `{"kind":"bar","date":"2022-01-03","event_ts":1641191400000000,"available_ts":1641191400000000,"received_ts":1641191400000000,"symbol":"069500","market":"KRX_ETF","bar":{"raw_open":"40050","raw_high":"40345.5","raw_low":"39825","raw_close":"39965","prev_close":"39870","volume":"4923712","is_halted":false,"is_delisted":false,"verified_raw":true}}`

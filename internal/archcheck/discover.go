@@ -44,7 +44,7 @@ func discoverPackages(repoRoot, modulePath string, policy *Policy, fset *token.F
 }
 
 func shouldSkipDir(name string) bool {
-	return name == ".git" || name == "data" || name == "target" || name == "vendor" || name == "testdata"
+	return (len(name) > 1 && strings.HasPrefix(name, ".")) || name == "target" || name == "vendor" || name == "testdata"
 }
 
 func (d *pkgDiscoverer) walk(path string, entry fs.DirEntry, err error) error {
@@ -52,7 +52,7 @@ func (d *pkgDiscoverer) walk(path string, entry fs.DirEntry, err error) error {
 		return err
 	}
 	if entry.IsDir() {
-		if shouldSkipDir(entry.Name()) {
+		if path != d.repoRoot && (shouldSkipDir(entry.Name()) || filepath.Dir(path) == filepath.Join(d.repoRoot, "data")) {
 			return filepath.SkipDir
 		}
 		return nil
@@ -105,27 +105,6 @@ func (d *pkgDiscoverer) unitForFile(path string) (*pkgUnit, error) {
 	return unit, nil
 }
 
-func checkComments(fset *token.FileSet, files []*ast.File, paths []string) []Violation {
-	var out []Violation
-	for idx, f := range files {
-		for _, cg := range f.Comments {
-			for _, c := range cg.List {
-				if strings.HasPrefix(c.Text, "//go:") {
-					continue
-				}
-				pos := fset.Position(c.Pos())
-				out = append(out, Violation{
-					File: paths[idx],
-					Line: pos.Line,
-					Rule: "zero_comments",
-					Msg:  fmt.Sprintf("disallowed comment: %s", c.Text),
-				})
-			}
-		}
-	}
-	return out
-}
-
 func checkDotImports(fset *token.FileSet, files []*ast.File, paths []string) []Violation {
 	var out []Violation
 	for idx, f := range files {
@@ -147,12 +126,15 @@ func checkDotImports(fset *token.FileSet, files []*ast.File, paths []string) []V
 }
 
 type localImporter struct {
-	modulePath string
-	fset       *token.FileSet
-	unitsByImp map[string]*pkgUnit
-	cache      map[string]*types.Package
-	infos      map[string]*types.Info
-	fallback   types.Importer
+	repoRoot      string
+	modulePath    string
+	fset          *token.FileSet
+	unitsByImp    map[string]*pkgUnit
+	modRequires   map[string]string
+	cache         map[string]*types.Package
+	infos         map[string]*types.Info
+	extViolations []Violation
+	fallback      types.Importer
 }
 
 func (li *localImporter) Import(path string) (*types.Package, error) {
@@ -162,7 +144,35 @@ func (li *localImporter) Import(path string) (*types.Package, error) {
 	if u, ok := li.unitsByImp[path]; ok {
 		return li.typeCheckUnit(u)
 	}
+	if !isStdlibImport(path) {
+		if pkg, ok, err := li.importExternal(path); ok || err != nil {
+			return pkg, err
+		}
+	}
 	return li.fallback.Import(path)
+}
+
+func (li *localImporter) importExternal(path string) (*types.Package, bool, error) {
+	pkgDir, modRoot, found := findExternalPkgDir(li.repoRoot, li.modRequires, path)
+	if !found {
+		return nil, false, nil
+	}
+	mergeExternalGoModRequires(modRoot, li.modRequires)
+	files, violations, err := parseExternalPkgFiles(li.fset, pkgDir)
+	if err != nil {
+		return nil, true, err
+	}
+	li.extViolations = append(li.extViolations, violations...)
+	if len(files) == 0 {
+		return nil, true, fmt.Errorf("external package %s has no buildable Go files in %s", path, pkgDir)
+	}
+	cfg := types.Config{Importer: li}
+	pkg, err := cfg.Check(path, li.fset, files, nil)
+	if err != nil {
+		return nil, true, fmt.Errorf("typecheck external %s: %w", path, err)
+	}
+	li.cache[path] = pkg
+	return pkg, true, nil
 }
 
 func (li *localImporter) typeCheckUnit(u *pkgUnit) (*types.Package, error) {
@@ -186,23 +196,38 @@ func (li *localImporter) typeCheckUnit(u *pkgUnit) (*types.Package, error) {
 	return pkg, nil
 }
 
-func checkTypes(fset *token.FileSet, units []*pkgUnit, modulePath string, policy *Policy) ([]Violation, error) {
-	byImp := make(map[string]*pkgUnit, len(units))
-	for _, u := range units {
+type checkTypesInput struct {
+	repoRoot    string
+	fset        *token.FileSet
+	units       []*pkgUnit
+	modulePath  string
+	policy      *Policy
+	modRequires map[string]string
+}
+
+func checkTypes(in checkTypesInput) ([]Violation, error) {
+	byImp := make(map[string]*pkgUnit, len(in.units))
+	for _, u := range in.units {
 		if len(u.files) > 0 {
 			byImp[u.importPath] = u
 		}
 	}
+	reqs := make(map[string]string, len(in.modRequires))
+	for k, v := range in.modRequires {
+		reqs[k] = v
+	}
 	imp := &localImporter{
-		modulePath: modulePath,
-		fset:       fset,
-		unitsByImp: byImp,
-		cache:      make(map[string]*types.Package),
-		infos:      make(map[string]*types.Info),
-		fallback:   importer.Default(),
+		repoRoot:    in.repoRoot,
+		modulePath:  in.modulePath,
+		fset:        in.fset,
+		unitsByImp:  byImp,
+		modRequires: reqs,
+		cache:       make(map[string]*types.Package),
+		infos:       make(map[string]*types.Info),
+		fallback:    importer.Default(),
 	}
 	var out []Violation
-	for _, u := range units {
+	for _, u := range in.units {
 		if len(u.files) == 0 || u.modName == "" || u.modName == "internal/archcheck" {
 			continue
 		}
@@ -210,16 +235,17 @@ func checkTypes(fset *token.FileSet, units []*pkgUnit, modulePath string, policy
 			return nil, err
 		}
 		ctx := newTypeCheckCtx(typeCheckInput{
-			fset:       fset,
+			fset:       in.fset,
 			info:       imp.infos[u.importPath],
 			unit:       u,
-			modulePath: modulePath,
-			policy:     policy,
+			modulePath: in.modulePath,
+			policy:     in.policy,
 		})
-		if !policy.FloatAllowed[u.modName] {
+		if !in.policy.FloatAllowed[u.modName] {
 			out = append(out, checkNoFloat(ctx)...)
 		}
 		out = append(out, ctx.run()...)
 	}
+	out = append(out, imp.extViolations...)
 	return out, nil
 }

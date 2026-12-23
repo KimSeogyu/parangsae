@@ -4,10 +4,10 @@ import (
 	"log/slog"
 	"strings"
 
-	"parangsae/internal/broker/kis"
-	"parangsae/internal/execution"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/secrets"
 )
 
 type liveVenueClients struct {
