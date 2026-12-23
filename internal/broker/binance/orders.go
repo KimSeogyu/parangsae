@@ -28,13 +28,6 @@ func (c *Client) openOrdersPath() string {
 	return "/api/v3/openOrders"
 }
 
-func (c *Client) allOrdersPath() string {
-	if c.cfg.Venue == VenuePerp {
-		return "/fapi/v1/allOrders"
-	}
-	return "/api/v3/allOrders"
-}
-
 func (c *Client) rememberOrderSymbol(cid, brokerOrderID, symbol string) {
 	sym := strings.TrimSpace(symbol)
 	if sym == "" {
