@@ -2,6 +2,7 @@ package examples_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -19,12 +20,16 @@ type acceptingPort struct {
 	mode broker.Mode
 	cash fixed.Cash
 	sent []string
+	lose bool
 }
 
 func (p *acceptingPort) Mode() broker.Mode { return p.mode }
 
 func (p *acceptingPort) SubmitOrder(_ context.Context, req broker.OrderRequest) (broker.OrderReport, error) {
 	p.sent = append(p.sent, req.ClientOrderID)
+	if p.lose {
+		return broker.OrderReport{}, errors.New("connection reset")
+	}
 	return broker.OrderReport{ClientOrderID: req.ClientOrderID, BrokerOrderID: "B-" + req.ClientOrderID, State: broker.StateAcked}, nil
 }
 
@@ -33,7 +38,7 @@ func (*acceptingPort) CancelOrder(context.Context, broker.CancelRequest) (broker
 }
 
 func (*acceptingPort) QueryOrder(context.Context, broker.QueryOrderRequest) (broker.OrderReport, error) {
-	return broker.OrderReport{}, nil
+	return broker.OrderReport{State: broker.StateCanceled}, nil
 }
 
 func (p *acceptingPort) FetchAccountState(context.Context) (broker.AccountState, error) {
@@ -118,6 +123,35 @@ func TestDailyLossLimitTriggersOnlyOnReportedLosses(t *testing.T) {
 	}
 	if err := buyOneShare(t, guard, "after"); err == nil || len(port.sent) != 1 {
 		t.Errorf("order after the reported loss reached the limit: err=%v sent=%v, want a refusal", err, port.sent)
+	}
+}
+
+func TestLostAnswerHaltsUntilResolvedReconciledAndReset(t *testing.T) {
+	cash := fixed.NewCash(1_000_000 * fixed.Scale)
+	port := &acceptingPort{mode: broker.ModePaper, cash: cash, lose: true}
+	guard := executorWithoutLog(t, port)
+	day := timeline.MakeDate(2024, 1, 2)
+	if err := buyOneShare(t, guard, "lost"); err == nil || !guard.IsHalted() {
+		t.Fatalf("lost answer: err=%v halted=%v, want an error and a halt", err, guard.IsHalted())
+	}
+	port.lose = false
+	if err := buyOneShare(t, guard, "during"); err == nil || len(port.sent) != 1 {
+		t.Fatalf("order during the halt: err=%v sent=%v, want a refusal", err, port.sent)
+	}
+	if _, err := guard.ResolveUnknown(context.Background(), "lost", day, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := guard.OperatorReset(day); err == nil || !guard.IsHalted() {
+		t.Fatalf("reset before reconciliation: err=%v halted=%v, want a refusal", err, guard.IsHalted())
+	}
+	if err := guard.Reconcile(context.Background(), ledger.New(cash, ledger.AccountingFIFO), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := guard.OperatorReset(day); err != nil {
+		t.Fatal(err)
+	}
+	if err := buyOneShare(t, guard, "after"); err != nil || len(port.sent) != 2 {
+		t.Errorf("order after the reset: err=%v sent=%v, want it sent", err, port.sent)
 	}
 }
 

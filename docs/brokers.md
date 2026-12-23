@@ -16,7 +16,7 @@ The quote client of `sim` has no order method and no account number, and its HTT
 
 These gates belong to `GuardedExecutor`. `parangsae live` sends every order through it and does everything in this section. Your own Go program must do [part of the work itself](#what-your-own-go-program-must-do).
 
-> **An adapter used directly has no gates.** `SubmitOrder` of a KIS, Alpaca, IBKR or Binance client created with `ModeLive` sends the order at once: no limits, no receipt, no write-ahead log. In your own program, put the adapter into `broker.NewGuardedExecutor` and send orders with `Dispatch`.
+> **An adapter used directly has no gates.** `SubmitOrder` of a KIS, Alpaca, IBKR or Binance client created with `ModeLive` sends the order at once: no limits, no receipt, no write-ahead log. In your own program, put the adapter into `broker.NewGuardedExecutor` and send orders with `Dispatch`, after the [three steps below](#what-your-own-go-program-must-do).
 
 For `ModeLive` the executor requires:
 

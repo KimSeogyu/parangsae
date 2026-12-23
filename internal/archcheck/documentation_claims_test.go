@@ -80,7 +80,7 @@ func undocumentedFlags(readme, command string, flags map[string]bool) []string {
 	entry := regexp.MustCompile("(?m)^  - ((?:`--[a-z0-9-]+`(?: \\([^)]*\\))?(?:, | and )?)+): ")
 	documented := make(map[string]bool)
 	for _, head := range entry.FindAllStringSubmatch(section, -1) {
-		for _, name := range regexp.MustCompile("`(--[a-z0-9-]+)`").FindAllStringSubmatch(head[1], -1) {
+		for _, name := range regexp.MustCompile("`(--[a-z0-9-]+)`").FindAllStringSubmatch(regexp.MustCompile(`\([^)]*\)`).ReplaceAllString(head[1], ""), -1) {
 			documented[name[1]] = true
 		}
 	}
@@ -97,7 +97,7 @@ func undocumentedFlags(readme, command string, flags map[string]bool) []string {
 func TestFlagCountsAsDocumentedOnlyInAnEntryOfItsOwnCommand(t *testing.T) {
 	readme := `# reference
 - ` + "`parangsae court`" + ` (anchor): Judges.
-  - ` + "`--stream` (`string`, required): Input. Read with `--market`." + `
+  - ` + "`--stream` (`string`, not with `--market`): Input. Read with `--market`." + `
   - ` + "`--from`, `--to` (`string`, default `\"\"`): Dates." + `
 - ` + "`parangsae live`" + ` (anchor): Trades.
   - ` + "`--market` (`string`): Market." + `
@@ -148,6 +148,8 @@ func TestDocumentationStatesCurrentLimits(t *testing.T) {
 			"`ModeLive` refuses every order until it has succeeded once; `ModePaper` does not check",
 			"Without these reports the daily loss limit never triggers",
 			"no public function creates one",
+			"look the order up with `ResolveUnknown`, call `Reconcile`, then `OperatorReset`",
+			"after the [three steps below]",
 		},
 		"docs/court.md": {
 			"covers a period that overlaps this one by even one day",
