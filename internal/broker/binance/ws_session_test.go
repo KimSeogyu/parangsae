@@ -120,15 +120,41 @@ func TestFeedWaitsRetryAfterWhenDepthSnapshotIsRateLimited(t *testing.T) {
 }
 
 func TestFeedBacksOffWhileDepthSnapshotsKeepFailing(t *testing.T) {
-	v := &feedVenue{
-		frames: []string{subscribeAckFrame, spotDepthFrame},
-		depth:  func(w http.ResponseWriter, _ int64) { w.WriteHeader(http.StatusInternalServerError) },
+	for _, tc := range []struct {
+		name   string
+		frames []string
+		cfg    FeedConfig
+	}{
+		{"depth only", []string{subscribeAckFrame, spotDepthFrame}, FeedConfig{Venue: VenueSpot, SubscribeDepth: true}},
+		{"trades still arriving", []string{subscribeAckFrame, spotTradeFrame, spotDepthFrame}, FeedConfig{Venue: VenueSpot, SubscribeTrades: true, SubscribeDepth: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := &feedVenue{
+				frames: tc.frames,
+				depth:  func(w http.ResponseWriter, _ int64) { w.WriteHeader(http.StatusInternalServerError) },
+			}
+			tc.cfg.InitialBackoff = 20 * time.Millisecond
+			startFeed(t, v, tc.cfg)
+			waitUntil(t, "a retry", func() bool { return v.conns.Load() >= 3 })
+			time.Sleep(600 * time.Millisecond)
+			if n := v.conns.Load(); n > 8 {
+				t.Fatalf("want at most 8 connections with exponential backoff, got %d", n)
+			}
+		})
 	}
-	startFeed(t, v, FeedConfig{Venue: VenueSpot, SubscribeDepth: true, InitialBackoff: 20 * time.Millisecond})
+}
+
+func TestFeedBacksOffWhenConnectionDropsBeforeDepthSyncs(t *testing.T) {
+	v := &feedVenue{
+		frames: []string{spotTradeFrame, spotDepthFrame},
+		hangUp: true,
+		depth:  func(w http.ResponseWriter, _ int64) { serveDepthSnapshot(w, "1") },
+	}
+	startFeed(t, v, FeedConfig{Venue: VenueSpot, SubscribeTrades: true, SubscribeDepth: true, InitialBackoff: 20 * time.Millisecond})
 	waitUntil(t, "a retry", func() bool { return v.conns.Load() >= 3 })
 	time.Sleep(600 * time.Millisecond)
 	if n := v.conns.Load(); n > 8 {
-		t.Fatalf("want at most 8 connections with exponential backoff, got %d", n)
+		t.Fatalf("trades must not reset the delay while depth is unsynced: got %d connections", n)
 	}
 }
 
