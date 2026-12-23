@@ -4,7 +4,8 @@ import re
 import sys
 
 TOOL_DIRECTIVE = re.compile(
-    r"//([a-z][a-z0-9_-]*:|[/ \t]*(nolint\b|revive:(enable|disable))| Code generated .* DO NOT EDIT\.$)|/[/*]line ",
+    r"^(//([a-z][a-z0-9_-]*:|[/ \t]*(nolint\b|revive:(enable|disable)))|/[/*]line )"
+    r"|(?m:^// Code generated .* DO NOT EDIT\.$)",
     re.ASCII,
 )
 
@@ -240,7 +241,7 @@ class _ScopeBParser:
             self.violations.append((sl, f"disallowed non-doc comment: {text[:80]}"))
 
     def allow_at(self, code_idx: int) -> None:
-        directives = [(sl, text) for sl, text in self.groups.pop(code_idx, []) if TOOL_DIRECTIVE.match(text)]
+        directives = [(sl, text) for sl, text in self.groups.pop(code_idx, []) if TOOL_DIRECTIVE.search(text)]
         self.violations.extend((sl, f"disallowed non-doc comment: {text[:80]}") for sl, text in directives)
 
     def parse(self) -> list[tuple[int, str]]:
