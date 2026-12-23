@@ -108,3 +108,18 @@ func TestResendOfAcceptedOrderResolvesToItsRealFill(t *testing.T) {
 		t.Fatalf("resolve must return the original fill, got rep=%+v err=%v", resolved, err)
 	}
 }
+
+func TestConflictReplyToSubmitLeavesOrderUnknownAndHalts(t *testing.T) {
+	srv := newStubAlpacaServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"code":40910000,"message":"conflict"}`))
+	})
+	g, local := newUSDExecutor(t, srv, execution.ModePaper)
+	rep, err := g.Dispatch(context.Background(), local, limitBuy(t, "c1", "intent-1"))
+	if !errors.Is(err, execution.ErrDuplicateOrder) || errors.Is(err, execution.ErrOrderRejected) {
+		t.Fatalf("a 409 must be reported as a duplicate and not as a reject, got %v", err)
+	}
+	if rep.State != execution.StateUnknown || !g.IsHalted() {
+		t.Fatalf("a 409 must leave the order Unknown and halt, got rep=%+v halted=%v", rep, g.IsHalted())
+	}
+}
