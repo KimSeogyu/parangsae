@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 import os
+import re
 import sys
+
+TOOL_DIRECTIVE = re.compile(r"//([a-z][a-z0-9_-]*:|[/ \t]*(nolint\b|revive:(enable|disable)))", re.ASCII)
 
 SCOPE_B_DIRS = {
     "fixed",
@@ -234,7 +237,8 @@ class _ScopeBParser:
             self.violations.append((sl, f"disallowed non-doc comment: {text[:80]}"))
 
     def allow_at(self, code_idx: int) -> None:
-        self.groups.pop(code_idx, None)
+        directives = [(sl, text) for sl, text in self.groups.pop(code_idx, []) if TOOL_DIRECTIVE.match(text)]
+        self.violations.extend((sl, f"disallowed non-doc comment: {text[:80]}") for sl, text in directives)
 
     def parse(self) -> list[tuple[int, str]]:
         i = 0
