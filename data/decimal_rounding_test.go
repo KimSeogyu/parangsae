@@ -100,6 +100,29 @@ func TestImportRejectsMalformedDecimals(t *testing.T) {
 	}
 }
 
+func TestOrderBookJSONLRoundsFlatRecordsAndKeepsCanonicalRecordsExact(t *testing.T) {
+	const flat = `{"symbol":"AAPL","timestamp_us":1704067200000000,"is_snapshot":true,"sequence":1,"bids":[{"price":"%s","qty":"1"}],"asks":[]}`
+	const canonical = `{"kind":"order_book_l2","event_ts":1704067200000000,"available_ts":1704067200000000,"received_ts":1704067200000000,"symbol":"AAPL","order_book_l2":{"is_snapshot":true,"sequence":1,"bids":[{"price":"%s","qty":"1"}],"asks":[]}}`
+	bidTicks := func(layout, price string) (int64, error) {
+		stream, err := LoadOrderBookL2JSONL(strings.NewReader(fmt.Sprintf(layout, price)), "", instrument.MarketUS)
+		if err != nil {
+			return 0, err
+		}
+		return streamPayloads[intpit.OrderBookL2](stream)[0].Bids[0].Price.Ticks(), nil
+	}
+	for _, text := range []string{"100.123456789", "1.00123456789e2"} {
+		if got, err := bidTicks(flat, text); err != nil || got != 100_12345679 {
+			t.Errorf("flat price %q = %d ticks, err %v; want 10012345679", text, got, err)
+		}
+		if got, err := bidTicks(canonical, text); !errors.Is(err, fixed.ErrInvalidText) {
+			t.Errorf("canonical price %q = %d ticks, err %v; want ErrInvalidText", text, got, err)
+		}
+	}
+	if got, err := bidTicks(canonical, "100.12345679"); err != nil || got != 100_12345679 {
+		t.Errorf("canonical price with 8 decimals = %d ticks, err %v; want 10012345679", got, err)
+	}
+}
+
 func TestImportRejectsNonzeroQuantityThatWouldBecomeZero(t *testing.T) {
 	for _, text := range []string{"0.000000004", "4e-9"} {
 		if _, err := loadFlatPriceBar("100", text); !errors.Is(err, fixed.ErrInvalidText) {
