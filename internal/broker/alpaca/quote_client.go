@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,7 +18,10 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-const stocksDataPathPrefix = "/v2/stocks/"
+const (
+	stocksDataPathPrefix = "/v2/stocks/"
+	maxDailyBars         = 10_000
+)
 
 type Quote struct {
 	Symbol    string
@@ -227,7 +231,8 @@ type alpacaBarRow struct {
 }
 
 type barsResp struct {
-	Bars []alpacaBarRow `json:"bars"`
+	Bars          []alpacaBarRow `json:"bars"`
+	NextPageToken string         `json:"next_page_token"`
 }
 
 func (q *QuoteClient) FetchDailyBars(ctx context.Context, symbol string, from, to timeline.Date) ([]pit.MarketBar, error) {
@@ -239,6 +244,7 @@ func (q *QuoteClient) FetchDailyBars(ctx context.Context, symbol string, from, t
 	}
 	params := url.Values{}
 	params.Set("timeframe", "1Day")
+	params.Set("limit", strconv.Itoa(maxDailyBars))
 	if !from.IsZero() {
 		params.Set("start", from.ISO())
 	}
@@ -256,6 +262,9 @@ func (q *QuoteClient) FetchDailyBars(ctx context.Context, symbol string, from, t
 	var out barsResp
 	if err := json.Unmarshal(res.body, &out); err != nil {
 		return nil, fmt.Errorf("%w: decode bars: %w", execution.ErrPayloadInvalid, err)
+	}
+	if out.NextPageToken != "" {
+		return nil, fmt.Errorf("%w: daily bars of %s do not fit in one page of %d; request a shorter date range", ErrResponseTooLarge, symbol, maxDailyBars)
 	}
 	bars := make([]pit.MarketBar, 0, len(out.Bars))
 	for _, b := range out.Bars {
