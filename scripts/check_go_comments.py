@@ -3,7 +3,10 @@ import os
 import re
 import sys
 
-TOOL_DIRECTIVE = re.compile(r"//([a-z][a-z0-9_-]*:|[/ \t]*(nolint\b|revive:(enable|disable)))", re.ASCII)
+TOOL_DIRECTIVE = re.compile(
+    r"//([a-z][a-z0-9_-]*:|[/ \t]*(nolint\b|revive:(enable|disable))| Code generated .* DO NOT EDIT\.$)|/[/*]line ",
+    re.ASCII,
+)
 
 SCOPE_B_DIRS = {
     "fixed",

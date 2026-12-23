@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-var toolDirective = regexp.MustCompile(`^//([a-z][a-z0-9_-]*:|[/ \t]*(nolint\b|revive:(enable|disable)))`)
+var toolDirective = regexp.MustCompile(`^(//([a-z][a-z0-9_-]*:|[/ \t]*(nolint\b|revive:(enable|disable))| Code generated .* DO NOT EDIT\.$)|/[/*]line )`)
 
 var scopeBModules = map[string]bool{
 	"fixed":      true,
