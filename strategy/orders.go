@@ -120,7 +120,9 @@ func LimitSell(symbol string, qty, limitPrice float64) (Order, error) {
 
 // TargetShares emits the delta market order needed to reach target units of symbol.
 // KRX targets are rounded down to whole shares once any fact of symbol is visible.
-// It emits nothing while symbol has a pending order, so a changed target takes effect on a later call.
+// It emits nothing while symbol has any pending order, including a resting GTC limit or stop, so a changed
+// target takes effect only after that order fills or expires. For an immediate exit use MarketSell. The resting
+// order stays active after that exit, so set ReduceOnly on it if the engine allows shorts.
 func TargetShares(ctx *Context, symbol string, target float64) (Order, bool, error) {
 	if ctx == nil || ctx.b.PositionQty == nil || ctx.b.HasPendingOrder == nil || ctx.b.LatestBar == nil {
 		return Order{}, false, fmt.Errorf("%w: nil context", ErrInvalidOrderInput)
