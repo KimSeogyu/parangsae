@@ -201,10 +201,12 @@ func TestWP8bS3RunLiveDispatchesEachBarStrategyInItsAuction(t *testing.T) {
 		paths    func([]liveUniverseMember) []wp8bPricePath
 		idleAt   time.Time
 		sendAt   time.Time
+		ordDvsn  string
+		ordUnpr  string
 	}{
-		{"etf_cta", wp8bETFUniverse(), wp8bTrendPaths, wp8bKST(tue, 8, 45, 0), wp8bKST(tue, 15, 25, 0)},
-		{"etf_risk_parity", wp8bETFUniverse(), wp8bTrendPaths, wp8bKST(tue, 12, 0, 0), wp8bKST(tue, 15, 21, 0)},
-		{"residual_mom", wp8bStockUniverse(), wp8bTrendPaths, wp8bKST(tue, 15, 25, 0), wp8bKST(tue, 8, 45, 0)},
+		{"etf_cta", wp8bETFUniverse(), wp8bTrendPaths, wp8bKST(tue, 8, 45, 0), wp8bKST(tue, 15, 25, 0), "00", "60600"},
+		{"etf_risk_parity", wp8bETFUniverse(), wp8bTrendPaths, wp8bKST(tue, 12, 0, 0), wp8bKST(tue, 15, 21, 0), "00", "60600"},
+		{"residual_mom", wp8bStockUniverse(), wp8bTrendPaths, wp8bKST(tue, 15, 25, 0), wp8bKST(tue, 8, 45, 0), "01", "0"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.key, func(t *testing.T) {
@@ -236,7 +238,7 @@ func TestWP8bS3RunLiveDispatchesEachBarStrategyInItsAuction(t *testing.T) {
 				inUniverse[m.symbol] = true
 			}
 			for _, p := range posts {
-				if !inUniverse[p["PDNO"]] || p["ORD_DVSN"] != "01" || p["wp8b_side"] != "02" {
+				if !inUniverse[p["PDNO"]] || p["ORD_DVSN"] != tc.ordDvsn || p["ORD_UNPR"] != tc.ordUnpr || p["wp8b_side"] != "02" {
 					t.Fatalf("unexpected order POST %v", p)
 				}
 			}

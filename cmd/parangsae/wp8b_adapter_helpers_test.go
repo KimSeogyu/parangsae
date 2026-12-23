@@ -49,6 +49,10 @@ func wp8bSnapTick(won int64, mkt instrument.Market, d timeline.Date) fixed.Price
 	panic(fmt.Sprintf("no KRX tick at or below %d", won))
 }
 
+func wp8bBuyLimitWon(spotWon int64, mkt instrument.Market, d timeline.Date) int64 {
+	return wp8bSnapTick(spotWon*101/100, mkt, d).Ticks() / fixed.Scale
+}
+
 func wp8bSynthBars(paths []wp8bPricePath, days []timeline.Date) map[string][]pit.MarketBar {
 	vol, _ := fixed.QtyFromInt(10_000_000)
 	out := make(map[string][]pit.MarketBar, len(paths))

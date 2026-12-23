@@ -2245,6 +2245,10 @@ func (p *syncFillPort) FetchCurrentPrice(_ context.Context, symbol string) (fixe
 	return p.spotBySym[symbol], nil
 }
 
+func (p *syncFillPort) FetchSessionQuote(ctx context.Context, symbol string) (kis.SessionQuote, error) {
+	return fakeSessionQuote(ctx, p, symbol)
+}
+
 func (p *syncFillPort) SubmitOrder(_ context.Context, req execution.OrderRequest) (execution.OrderReport, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -3564,6 +3568,9 @@ func (p *staticAccountPort) FetchSymbolMeta(_ context.Context, sym string) (kis.
 }
 func (p *staticAccountPort) FetchCurrentPrice(_ context.Context, sym string) (fixed.Price, error) {
 	return p.spots[sym], nil
+}
+func (p *staticAccountPort) FetchSessionQuote(ctx context.Context, sym string) (kis.SessionQuote, error) {
+	return fakeSessionQuote(ctx, p, sym)
 }
 func (p *staticAccountPort) SubmitOrder(_ context.Context, _ execution.OrderRequest) (execution.OrderReport, error) {
 	return execution.OrderReport{}, execution.ErrOrderRejected

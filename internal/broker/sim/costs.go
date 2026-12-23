@@ -51,7 +51,11 @@ func participationCapTicks(volume fixed.Qty) (int64, error) {
 }
 
 func buyReserveTicks(o order, remainingTicks int64) (int64, error) {
-	upper, err := fixed.NewPrice(o.UpperLimitTicks)
+	ceilingTicks := o.UpperLimitTicks
+	if o.isLimit() {
+		ceilingTicks = o.LimitPriceTicks
+	}
+	ceiling, err := fixed.NewPrice(ceilingTicks)
 	if err != nil {
 		return 0, err
 	}
@@ -59,7 +63,7 @@ func buyReserveTicks(o order, remainingTicks int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	notional, err := fixed.CalcNotionalCeil(upper, qty)
+	notional, err := fixed.CalcNotionalCeil(ceiling, qty)
 	if err != nil {
 		return 0, err
 	}

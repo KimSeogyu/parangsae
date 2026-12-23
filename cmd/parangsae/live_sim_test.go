@@ -21,6 +21,9 @@ var (
 	simDec29 = timeline.MakeDate(2026, time.December, 29)
 	simDec30 = timeline.MakeDate(2026, time.December, 30)
 	simJan04 = timeline.MakeDate(2027, time.January, 4)
+	simJan05 = timeline.MakeDate(2027, time.January, 5)
+	simJan06 = timeline.MakeDate(2027, time.January, 6)
+	simJan07 = timeline.MakeDate(2027, time.January, 7)
 )
 
 func simDualThroughJanuary(strategy string, adjustments ...w2etfAdjustment) map[string][]kis.DualDailyBar {
@@ -47,7 +50,7 @@ func simStates(orders []simAccountOrder) map[string]int {
 }
 
 func simRefusedBuys(out string) []string {
-	const marker = "insufficient simulated cash: a market buy of "
+	const marker = "insufficient simulated cash: a limit buy of "
 	var symbols []string
 	for _, line := range strings.Split(out, "\n") {
 		if i := strings.Index(line, marker); i >= 0 {
@@ -67,6 +70,9 @@ func (r *simRun) requireFilledAtTheClose(session timeline.Date, want int) {
 		if o.State != "Filled" || o.Fill.QtyTicks != o.QtyTicks || o.Fill.PriceTicks != simRawClose(r.t, r.quotes.dual, o.Symbol, session) {
 			r.t.Fatalf("%s order %+v must fill whole at that session's raw close", session.ISO(), o)
 		}
+		if isBuy := o.Side == int(ledger.SideBuy); isBuy != (o.LimitTicks > 0) || (isBuy && o.Fill.PriceTicks >= o.LimitTicks) {
+			r.t.Fatalf("%s order %+v: a buy fills below its limit and a sell has none", session.ISO(), o)
+		}
 	}
 }
 
@@ -76,22 +82,19 @@ func TestSimEqualWeightTradesReconcilesToTheWonAndNeverReachesTheTradingAPI(t *t
 		t.Fatalf("the first evening must decide twelve buys\n%s", out)
 	}
 	out := r.mustAt(simDec23, 15, 21)
-	if got, refused := simStates(r.ordersOf(simDec23)), simRefusedBuys(out); got["Acked"] != 9 || len(got) != 1 || !slices.Equal(refused, []string{"148070", "192090", "195930"}) {
+	if got, refused := simStates(r.ordersOf(simDec23)), simRefusedBuys(out); got["Acked"] != 12 || len(got) != 1 || len(refused) != 0 {
 		t.Fatalf("closing call accepted %v and refused %v", got, refused)
 	}
-	if out := r.mustAt(simDec23, 15, 45); simStates(r.ordersOf(simDec23))["Acked"] != 9 || strings.Contains(out, "ERROR") {
+	if out := r.mustAt(simDec23, 15, 45); simStates(r.ordersOf(simDec23))["Acked"] != 12 || strings.Contains(out, "ERROR") {
 		t.Fatalf("orders must stay acknowledged until the daily row is final\n%s", out)
 	}
 	r.mustAt(simDec24, 7, 30)
-	r.requireFilledAtTheClose(simDec23, 9)
-	if refused := simRefusedBuys(r.mustAt(simDec24, 15, 21)); !slices.Equal(refused, []string{"195930"}) {
-		t.Fatalf("second session refused %v", refused)
+	r.requireFilledAtTheClose(simDec23, 12)
+	for _, d := range []timeline.Date{simDec24, simDec28} {
+		r.mustAt(d, 15, 21)
+		r.mustAt(d, 18, 1)
+		r.requireFilledAtTheClose(d, 0)
 	}
-	r.mustAt(simDec24, 18, 1)
-	r.requireFilledAtTheClose(simDec24, 2)
-	r.mustAt(simDec28, 15, 21)
-	r.mustAt(simDec28, 18, 1)
-	r.requireFilledAtTheClose(simDec28, 1)
 	if held := len(r.account().Holdings); held != 12 {
 		t.Fatalf("holds %d ETFs, want 12", held)
 	}
@@ -200,32 +203,36 @@ func simLiquid(dual map[string][]kis.DualDailyBar) map[string][]kis.DualDailyBar
 	return dual
 }
 
-func TestSimUpperLimitBuyingPowerLeavesTheMonthlyStrategiesPartlyInCash(t *testing.T) {
+func TestSimLimitBuyingPowerFillsTheMonthlyPlansInTheirFirstSession(t *testing.T) {
 	for strategy, want := range map[string][]string{
 		"etf_equal_weight": {
-			"2026-12-23 bought=9 refused=148070+192090+195930 idle=26.18%",
-			"2026-12-24 bought=2 refused=195930 idle=9.80%",
-			"2026-12-28 bought=0 refused=195930 idle=9.80%",
-			"2026-12-29 bought=0 refused=195930 idle=9.80%",
-			"2026-12-30 bought=0 refused=195930 idle=9.80%",
-			"2027-01-04 bought=5 refused=195930 idle=9.88%",
-			"2027-01-05 bought=0 refused=195930 idle=9.87%",
+			"2026-12-23 bought=12 refused= idle=1.62%",
+			"2026-12-24 bought=0 refused= idle=1.62%",
+			"2026-12-28 bought=0 refused= idle=1.62%",
+			"2026-12-29 bought=0 refused= idle=1.62%",
+			"2026-12-30 bought=0 refused= idle=1.62%",
+			"2027-01-04 bought=5 refused= idle=1.63%",
+			"2027-01-05 bought=0 refused= idle=1.63%",
+			"2027-01-06 bought=0 refused= idle=1.63%",
+			"2027-01-07 bought=0 refused= idle=1.63%",
 		},
 		"etf_trend_10m": {
-			"2026-12-23 bought=4 refused=153130 idle=67.43%",
-			"2026-12-24 bought=0 refused=153130 idle=67.36%",
-			"2026-12-28 bought=0 refused=153130 idle=67.48%",
-			"2026-12-29 bought=0 refused=153130 idle=67.51%",
-			"2026-12-30 bought=0 refused=153130 idle=67.44%",
-			"2027-01-04 bought=4 refused=153130 idle=67.24%",
-			"2027-01-05 bought=1 refused= idle=16.95%",
+			"2026-12-23 bought=5 refused= idle=1.79%",
+			"2026-12-24 bought=0 refused= idle=1.79%",
+			"2026-12-28 bought=0 refused= idle=1.79%",
+			"2026-12-29 bought=0 refused= idle=1.79%",
+			"2026-12-30 bought=0 refused= idle=1.79%",
+			"2027-01-04 bought=3 refused= idle=24.48%",
+			"2027-01-05 bought=1 refused= idle=24.46%",
+			"2027-01-06 bought=0 refused= idle=24.45%",
+			"2027-01-07 bought=3 refused= idle=1.45%",
 		},
 	} {
 		t.Run(strategy, func(t *testing.T) {
 			r := newSimRun(t, strategy, simLiquid(simDualThroughJanuary(strategy)))
 			r.mustAt(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=100000000")
 			var got []string
-			for _, d := range []timeline.Date{simDec23, simDec24, simDec28, simDec29, simDec30, simJan04, nextKRXSession(simJan04)} {
+			for _, d := range []timeline.Date{simDec23, simDec24, simDec28, simDec29, simDec30, simJan04, simJan05, simJan06, simJan07} {
 				s := r.tradeSession(d)
 				got = append(got, fmt.Sprintf("%s bought=%d refused=%s idle=%d.%02d%%", s.session.ISO(), s.bought, strings.Join(s.refused, "+"), s.idleBps/100, s.idleBps%100))
 			}

@@ -8,6 +8,7 @@ import (
 
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
+	"parangsae/internal/instrument"
 	"parangsae/internal/timeline"
 )
 
@@ -41,9 +42,9 @@ func TestWP8bL11AdapterCapShrinksBuyQtyToMaxOrderKRW(t *testing.T) {
 		if _, err := fmt.Sscanf(p["ORD_QTY"], "%d", &qty); err != nil || qty <= 0 {
 			t.Fatalf("bad ORD_QTY in %v", p)
 		}
-		px := closeWon[p["PDNO"]]
-		if qty*px > capWon || (qty+1)*px <= capWon {
-			t.Fatalf("%s qty %d at %d won is not the largest whole qty under the %d won cap", p["PDNO"], qty, px, capWon)
+		limit := wp8bBuyLimitWon(closeWon[p["PDNO"]], instrument.MarketKRXETF, w2Tue)
+		if p["ORD_UNPR"] != fmt.Sprint(limit) || qty*limit > capWon || (qty+1)*limit <= capWon {
+			t.Fatalf("%s qty %d at a limit of %s won is not the largest whole qty under the %d won cap at a limit of %d won", p["PDNO"], qty, p["ORD_UNPR"], capWon, limit)
 		}
 	}
 	if !strings.Contains(out, "capped live adapter buy at --max-order-krw") {
