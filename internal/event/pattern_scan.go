@@ -1,6 +1,7 @@
 package event
 
 import (
+	"regexp"
 	"regexp/syntax"
 	"slices"
 	"strings"
@@ -52,8 +53,11 @@ func (sc *patternScan) next() (int, int, bool) {
 	}
 }
 
-func scannableLeads(expr string) []string {
-	re, err := syntax.Parse(expr, syntax.Perl)
+func scannableLeads(compiled *regexp.Regexp) []string {
+	if prefix, _ := compiled.LiteralPrefix(); prefix != "" {
+		return nil
+	}
+	re, err := syntax.Parse(compiled.String(), syntax.Perl)
 	if err != nil || looksBehind(re) {
 		return nil
 	}

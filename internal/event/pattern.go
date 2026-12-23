@@ -21,7 +21,7 @@ func LazyPattern(expr string) *Pattern {
 func (p *Pattern) regexp() *regexp.Regexp {
 	p.once.Do(func() {
 		p.compiled = regexp.MustCompile(p.expr)
-		if p.leads = scannableLeads(p.expr); p.leads != nil {
+		if p.leads = scannableLeads(p.compiled); p.leads != nil {
 			p.anchored = regexp.MustCompile(`\A(?:` + p.expr + `)`)
 		}
 	})

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 var overlappingRepeatExprs = []string{
@@ -23,11 +24,18 @@ var overlappingRepeatExprs = []string{
 	`ab(?:ab)+c`,
 	`a(?:b|(?i:A))+c`,
 	`(?:a|b)x?(?:[a-c]+)d`,
+	`(?:a|c)[^\n]*b`,
+	`(?:a|c)[^\n]{2,}b`,
+	`(?:a|c).*b`,
+	`(?:a|c)(?s:.)*b`,
+	`(?:ab|cb)(?:ab)+c`,
+	`(?:a|c)(?:b|(?i:A))+d`,
 }
 
 var scanEdgeExprs = append([]string{
 	`a`, `ab|ac`, `a|ab`, `(a|b)?c`, `a?b?c`, `(?i)a`, `a$`, `(?m)a$`, `\ba`, `a\b`, `(?m)^a`,
 	`a?`, `(?:a|)b`, `[a-c]b`, `[^a]b`, `a{2,3}b`, `a{0}b`, `a+?b`, `$a`, `\x{FFFD}a`, `[\x{FFFC}-\x{FFFD}]`,
+	`(?:a|b)$`, `(?m)(?:a|b)$`, `(?:a|c)\b`, `(?:a|b){2,3}c`, `(?:a|b)+?c`, `(?:a|b)c?`, `a\s|b`, `\x{FFFD}a|b`,
 	`공\s*개\s*매\s*수|공개`, `주(?:식|주)\s*(?:수|총)`,
 }, overlappingRepeatExprs...)
 
@@ -169,9 +177,9 @@ func searchTime(find func(string, int) [][]int, text string) time.Duration {
 	return time.Since(start)
 }
 
-func requireNoSlowerThanRegexpByFactor(t *testing.T, expr, text string) {
+func requireNoSlowerThanRegexpByFactor(t *testing.T, expr, text string, factor time.Duration) {
 	t.Helper()
-	const factor, attempts = 30, 5
+	const attempts = 5
 	p, re := LazyPattern(expr), regexp.MustCompile(expr)
 	p.MatchString("")
 	var got, want time.Duration
@@ -188,12 +196,12 @@ func TestRepeatedPatternStartsStayAsCheapAsRegexp(t *testing.T) {
 	const size = 8 << 10
 	exprs := append([]string(nil), overlappingRepeatExprs...)
 	for _, d := range declaredPatterns(t) {
-		if scannableLeads(d.expr) != nil {
+		if scannableLeads(regexp.MustCompile(d.expr)) != nil {
 			exprs = append(exprs, d.expr)
 		}
 	}
-	if len(exprs) < 80 {
-		t.Fatalf("only %d patterns are scanned by their first letters", len(exprs))
+	if scanned := len(exprs) - len(overlappingRepeatExprs); scanned < 40 {
+		t.Fatalf("only %d declared patterns are scanned by their first letters", scanned)
 	}
 	for _, expr := range exprs {
 		example := exampleOf(t, expr)
@@ -201,8 +209,25 @@ func TestRepeatedPatternStartsStayAsCheapAsRegexp(t *testing.T) {
 			continue
 		}
 		for _, unit := range []string{string(example[:1]), string(example[:max(1, len(example)-1)])} {
-			requireNoSlowerThanRegexpByFactor(t, expr, strings.Repeat(unit, size/len(unit)))
+			requireNoSlowerThanRegexpByFactor(t, expr, strings.Repeat(unit, size/len(unit)), 30)
 		}
+	}
+}
+
+func TestPatternWithALiteralPrefixSearchesAsFastAsRegexp(t *testing.T) {
+	const size = 200 << 10
+	checked := 0
+	for _, d := range declaredPatterns(t) {
+		prefix, _ := regexp.MustCompile(d.expr).LiteralPrefix()
+		if len(prefix) < 2 || prefix[0] >= utf8.RuneSelf {
+			continue
+		}
+		checked++
+		unit := prefix[:1] + " "
+		requireNoSlowerThanRegexpByFactor(t, d.expr, strings.Repeat(unit, size/len(unit)), 5)
+	}
+	if checked == 0 {
+		t.Fatal("no declared pattern starts with a literal of two or more letters")
 	}
 }
 
