@@ -186,3 +186,46 @@ func TestWave1CCourtBetaAuditReportHTMLAndCompare(t *testing.T) {
 		t.Fatalf("compare HTML missing strategy rows or SVG")
 	}
 }
+
+func TestWave1CBinanceKlineCryptoSpotRoundTripIntoCourtBetaAudit(t *testing.T) {
+	dir := t.TempDir()
+	bkIn := filepath.Join(dir, "btc_spot.csv")
+	bkOut := filepath.Join(dir, "btc_spot.jsonl")
+	receiptOut := filepath.Join(dir, "crypto_receipt.json")
+	var lines []string
+	dayStartMs := int64(1704067200000)
+	for i := 0; i < 26; i++ {
+		openMs := dayStartMs + int64(i)*86400_000
+		closeMs := openMs + 86399_999
+		px := 40000 + i*300
+		lines = append(lines, fmt.Sprintf("%d,%d,%d,%d,%d,1000,%d,44000000,100,500,22000000,0",
+			openMs, px, px+500, px-200, px+200, closeMs))
+	}
+	if err := os.WriteFile(bkIn, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rc := run([]string{
+		"import", "--format=binance-kline", "--input=" + bkIn, "--output=" + bkOut,
+		"--symbol=BTCUSDT", "--market=CRYPTO_SPOT",
+	}); rc != 0 {
+		t.Fatalf("import binance-kline CRYPTO_SPOT exit=%d", rc)
+	}
+	if rc := run([]string{
+		"court",
+		"--strategy=etf_cta",
+		"--market=CRYPTO_SPOT",
+		"--track=beta_audit",
+		"--benchmark=BTCUSDT",
+		"--stream=" + bkOut,
+		"--receipt-out=" + receiptOut,
+	}); rc != 0 {
+		t.Fatalf("court CRYPTO_SPOT beta_audit exit=%d, want 0", rc)
+	}
+	recRaw, err := os.ReadFile(receiptOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(recRaw), `"cost_market": "CRYPTO_SPOT"`) || !strings.Contains(string(recRaw), `"status": "AUDIT_PASS"`) {
+		t.Fatalf("expected CRYPTO_SPOT and AUDIT_PASS in receipt, got %s", string(recRaw))
+	}
+}

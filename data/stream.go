@@ -276,16 +276,5 @@ func formatCorpActionKind(k intledger.CorpActionKind) (string, error) {
 }
 
 func formatMarket(m instrument.Market) (string, error) {
-	switch m {
-	case instrument.MarketKRXKOSPI:
-		return "KRX_KOSPI", nil
-	case instrument.MarketKRXKOSDAQ:
-		return "KRX_KOSDAQ", nil
-	case instrument.MarketKRXETF:
-		return "KRX_ETF", nil
-	case instrument.MarketUS:
-		return "US", nil
-	default:
-		return "", fmt.Errorf("%w: %d", instrument.ErrInvalidMarket, m)
-	}
+	return instrument.FormatMarket(m)
 }

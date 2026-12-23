@@ -327,6 +327,80 @@ func TestCurrencyAwareOrderNotionalCap(t *testing.T) {
 	}
 }
 
+func TestModeLiveCurrencyCapRejectsUncappedCurrencies(t *testing.T) {
+	usdCap, _ := fixed.NewNotional(5_000 * fixed.Scale)
+	dailyCap, _ := fixed.NewNotional(20_000_000 * fixed.Scale)
+	initKRW, _ := fixed.CashFromInt(100_000_000)
+	local := ledger.New(initKRW, ledger.AccountingFIFO)
+	px1000, _ := fixed.PriceFromInt(1_000)
+	q1, _ := fixed.QtyFromInt(1)
+
+	livePort := &stubMultiVenuePort{
+		mode: ModeLive,
+		account: AccountState{
+			Cash: initKRW,
+		},
+	}
+	gLive, err := NewGuardedExecutor(livePort, LiveSafetyFlags{
+		Mode:            ModeLive,
+		ConfirmLive:     true,
+		MaxDailyLossKRW: dailyCap,
+		MaxOrderNotionalByCurrency: map[ledger.Currency]fixed.Notional{
+			ledger.CurrencyUSD: usdCap,
+		},
+		StrategyName:    "us_live_strat",
+		AllowUnverified: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gLive.Reconcile(context.Background(), local, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := gLive.Dispatch(context.Background(), local, OrderRequest{
+		ClientOrderID: "live-usd-ok",
+		Symbol:        "AAPL",
+		Market:        instrument.MarketUS,
+		Side:          ledger.SideBuy,
+		Type:          OrderLimit,
+		TIF:           TIFDay,
+		Qty:           q1,
+		LimitPrice:    px1000,
+		ApprovalEpoch: gLive.CurrentHaltEpoch(),
+	}); err != nil {
+		t.Fatalf("expected capped USD live order to pass, got %v", err)
+	}
+
+	if _, err := gLive.Dispatch(context.Background(), local, OrderRequest{
+		ClientOrderID: "live-krw-uncapped",
+		Symbol:        "005930",
+		Market:        instrument.MarketKRXKOSPI,
+		Side:          ledger.SideBuy,
+		Type:          OrderLimit,
+		TIF:           TIFDay,
+		Qty:           q1,
+		LimitPrice:    px1000,
+		ApprovalEpoch: gLive.CurrentHaltEpoch(),
+	}); !errors.Is(err, ErrOrderNotionalCap) {
+		t.Fatalf("expected uncapped KRW live order to fail ErrOrderNotionalCap, got %v", err)
+	}
+
+	if _, err := gLive.Dispatch(context.Background(), local, OrderRequest{
+		ClientOrderID: "live-usdt-uncapped",
+		Symbol:        "BTCUSDT",
+		Market:        instrument.MarketCryptoSpot,
+		Side:          ledger.SideBuy,
+		Type:          OrderLimit,
+		TIF:           TIFGTC,
+		Qty:           q1,
+		LimitPrice:    px1000,
+		ApprovalEpoch: gLive.CurrentHaltEpoch(),
+	}); !errors.Is(err, ErrOrderNotionalCap) {
+		t.Fatalf("expected uncapped USDT live order to fail ErrOrderNotionalCap, got %v", err)
+	}
+}
+
 func TestReconcileMultiCurrencyAndSignedPositions(t *testing.T) {
 	initKRW, _ := fixed.CashFromInt(10_000_000)
 	local := ledger.New(initKRW, ledger.AccountingFIFO)

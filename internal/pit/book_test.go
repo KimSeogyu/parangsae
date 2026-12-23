@@ -131,3 +131,31 @@ func TestValidateAndCloneOrderBookL2(t *testing.T) {
 		t.Fatalf("expected delta deletion with Qty=0 to be valid, got %v", err)
 	}
 }
+
+func TestCryptoMarketsAcceptedByBookValidators(t *testing.T) {
+	for _, mkt := range []instrument.Market{instrument.MarketCryptoSpot, instrument.MarketCryptoPerp} {
+		tick := TradeTick{
+			Symbol: "BTCUSDT", Market: mkt, Price: mustPrice(t, 45000), Qty: mustQty(t, 2),
+			AggressorSide: AggressorBuy, TradeID: "c1", TimestampUs: 1_704_067_200_000_000,
+		}
+		if err := ValidateTradeTick(tick); err != nil {
+			t.Fatalf("ValidateTradeTick(%v): %v", mkt, err)
+		}
+		quote := QuoteL1{
+			Symbol: "BTCUSDT", Market: mkt, BidPrice: mustPrice(t, 44990), BidQty: mustQty(t, 1),
+			AskPrice: mustPrice(t, 45010), AskQty: mustQty(t, 1), TimestampUs: 1_704_067_200_000_000,
+		}
+		if err := ValidateQuoteL1(quote); err != nil {
+			t.Fatalf("ValidateQuoteL1(%v): %v", mkt, err)
+		}
+		ob := OrderBookL2{
+			Symbol: "BTCUSDT", Market: mkt, IsSnapshot: true, Sequence: 1,
+			Bids:        []BookLevel{{Price: mustPrice(t, 44990), Qty: mustQty(t, 1)}},
+			Asks:        []BookLevel{{Price: mustPrice(t, 45010), Qty: mustQty(t, 1)}},
+			TimestampUs: 1_704_067_200_000_000,
+		}
+		if err := ValidateOrderBookL2(ob); err != nil {
+			t.Fatalf("ValidateOrderBookL2(%v): %v", mkt, err)
+		}
+	}
+}

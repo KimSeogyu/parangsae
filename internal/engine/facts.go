@@ -15,10 +15,14 @@ func BarOpenMicros(bar pit.MarketBar) timeline.UtcMicros {
 	if bar.BarStartUs > 0 {
 		return bar.BarStartUs
 	}
-	if bar.Market == instrument.MarketUS {
+	switch bar.Market {
+	case instrument.MarketUS:
 		return bar.Date.USMarketOpenMicros()
+	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
+		return timeline.UtcMicros(bar.Date.TimeUTC().UnixMicro())
+	default:
+		return bar.Date.KSTMarketOpenMicros()
 	}
-	return bar.Date.KSTMarketOpenMicros()
 }
 
 func disclosurePayloadDate(p pit.DisclosureRecord, avail timeline.UtcMicros) timeline.Date {
@@ -94,6 +98,17 @@ type bookDateResult struct {
 	matched bool
 }
 
+func dateForMarketTimestamp(us timeline.UtcMicros, m instrument.Market) timeline.Date {
+	switch m {
+	case instrument.MarketUS:
+		return timeline.DateFromNYMicros(us)
+	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
+		return timeline.DateFromUTCMicros(us)
+	default:
+		return timeline.DateFromKSTMicros(us)
+	}
+}
+
 func bookDateAndMarket(tsUs, avail timeline.UtcMicros, m instrument.Market) bookDateResult {
 	isUS := m == instrument.MarketUS
 	useUs := tsUs
@@ -103,10 +118,7 @@ func bookDateAndMarket(tsUs, avail timeline.UtcMicros, m instrument.Market) book
 	if useUs <= 0 {
 		return bookDateResult{isUS: isUS, matched: true}
 	}
-	if isUS {
-		return bookDateResult{date: timeline.DateFromNYMicros(useUs), ok: true, isUS: true, matched: true}
-	}
-	return bookDateResult{date: timeline.DateFromKSTMicros(useUs), ok: true, matched: true}
+	return bookDateResult{date: dateForMarketTimestamp(useUs, m), ok: true, isUS: isUS, matched: true}
 }
 
 func bookPayloadDateAndMarket(f timeline.Fact) bookDateResult {

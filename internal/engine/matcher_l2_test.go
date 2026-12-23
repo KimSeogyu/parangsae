@@ -328,3 +328,158 @@ func TestQuoteL1FallbackAndTradeTickMarksAndDelay(t *testing.T) {
 		t.Fatalf("expected delay=2 fill at t2 decision time, got fills=%+v times=%+v", res2.Fills, res2.FillDecisionTimes)
 	}
 }
+
+func TestCrossedL2DeltaRejected(t *testing.T) {
+	d1 := timeline.MakeDate(2024, time.January, 2)
+	t0 := d1.USMarketOpenMicros()
+	t1 := t0 + 1_000_000
+	stream, err := timeline.NewStream([]timeline.Fact{
+		{
+			TS: bookTS(t0), Seq: 1, Symbol: "AAPL", Kind: timeline.FactOrderBookL2,
+			Payload: pit.OrderBookL2{
+				Symbol: "AAPL", Market: instrument.MarketUS, IsSnapshot: true, Sequence: 1, TimestampUs: t0,
+				Bids: []pit.BookLevel{{Price: mustPx(t, 100), Qty: mustQtyInt(t, 10)}},
+				Asks: []pit.BookLevel{{Price: mustPx(t, 101), Qty: mustQtyInt(t, 10)}},
+			},
+		},
+		{
+			TS: bookTS(t1), Seq: 2, Symbol: "AAPL", Kind: timeline.FactOrderBookL2,
+			Payload: pit.OrderBookL2{
+				Symbol: "AAPL", Market: instrument.MarketUS, IsSnapshot: false, Sequence: 2, TimestampUs: t1,
+				Bids: []pit.BookLevel{{Price: mustPx(t, 102), Qty: mustQtyInt(t, 5)}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewStream: %v", err)
+	}
+	noop := &bookStepStrat{name: "noop", fn: func(*engine.CausalContext, int) ([]execution.OrderRequest, error) { return nil, nil }}
+	if _, err := engine.Run(stream, noop, usBookCfg(t, 1)); !errors.Is(err, pit.ErrInvalidOrderBookL2) {
+		t.Fatalf("expected pit.ErrInvalidOrderBookL2 for crossed delta, got %v", err)
+	}
+}
+
+func TestTIFFOKMultiSliceShortMarginRejectsAtomically(t *testing.T) {
+	d1 := timeline.MakeDate(2024, time.January, 2)
+	t0 := d1.USMarketOpenMicros()
+	t1 := t0 + 1_000_000
+	stream, err := timeline.NewStream([]timeline.Fact{
+		{
+			TS: bookTS(t0), Seq: 1, Symbol: "AAPL", Kind: timeline.FactOrderBookL2,
+			Payload: pit.OrderBookL2{
+				Symbol: "AAPL", Market: instrument.MarketUS, IsSnapshot: true, Sequence: 1, TimestampUs: t0,
+				Bids: []pit.BookLevel{{Price: mustPx(t, 100), Qty: mustQtyInt(t, 5)}, {Price: mustPx(t, 99), Qty: mustQtyInt(t, 6)}},
+				Asks: []pit.BookLevel{{Price: mustPx(t, 101), Qty: mustQtyInt(t, 10)}},
+			},
+		},
+		{
+			TS: bookTS(t1), Seq: 2, Symbol: "AAPL", Kind: timeline.FactOrderBookL2,
+			Payload: pit.OrderBookL2{
+				Symbol: "AAPL", Market: instrument.MarketUS, IsSnapshot: true, Sequence: 2, TimestampUs: t1,
+				Bids: []pit.BookLevel{{Price: mustPx(t, 100), Qty: mustQtyInt(t, 5)}, {Price: mustPx(t, 99), Qty: mustQtyInt(t, 6)}},
+				Asks: []pit.BookLevel{{Price: mustPx(t, 101), Qty: mustQtyInt(t, 10)}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewStream: %v", err)
+	}
+	cfg := usBookCfg(t, 1)
+	cfg.InitialCash = mustCashInt(t, 1_000)
+	cfg.AllowShort = true
+	cfg.ShortCollateralBps = fixed.NewBps(10500)
+	strat := &bookStepStrat{
+		name: "fok-short-margin",
+		fn: func(_ *engine.CausalContext, step int) ([]execution.OrderRequest, error) {
+			if step == 0 {
+				return []execution.OrderRequest{
+					{ClientOrderID: "1-fok-short", Symbol: "AAPL", Market: instrument.MarketUS, Side: ledger.SideSell, Type: execution.OrderMarket, TIF: execution.TIFFOK, Qty: mustQtyInt(t, 11), LocateID: "loc-1"},
+					{ClientOrderID: "2-day-short", Symbol: "AAPL", Market: instrument.MarketUS, Side: ledger.SideSell, Type: execution.OrderMarket, TIF: execution.TIFDay, Qty: mustQtyInt(t, 1), LocateID: "loc-1"},
+				}, nil
+			}
+			return nil, nil
+		},
+	}
+	res, err := engine.Run(stream, strat, cfg)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(res.RejectedOrders) != 1 || res.RejectedOrders[0].ClientOrderID != "1-fok-short" || res.RejectedOrders[0].Reason != ledger.ErrInsufficientMargin.Error() {
+		t.Fatalf("expected 1-fok-short rejected with ErrInsufficientMargin, got %+v", res.RejectedOrders)
+	}
+	if len(res.Fills) != 1 || res.Fills[0].Qty != mustQtyInt(t, 1) || res.Fills[0].Price != mustPx(t, 100) {
+		t.Fatalf("expected 0 fills from 1-fok-short and 1 fill @ 100 from 2-day-short (no consumed depth), got %+v", res.Fills)
+	}
+}
+
+func TestCryptoL2BookUTCDateAndT0Settlement(t *testing.T) {
+	t0 := timeline.UtcMicros(time.Date(2024, time.January, 6, 23, 0, 0, 0, time.UTC).UnixMicro())
+	t1 := t0 + 1_000_000
+	t2 := t0 + 2_000_000
+	wantDate := timeline.MakeDate(2024, time.January, 6)
+	stream, err := timeline.NewStream([]timeline.Fact{
+		{
+			TS: bookTS(t0), Seq: 1, Symbol: "BTCUSDT", Kind: timeline.FactOrderBookL2,
+			Payload: pit.OrderBookL2{
+				Symbol: "BTCUSDT", Market: instrument.MarketCryptoSpot, IsSnapshot: true, Sequence: 1, TimestampUs: t0,
+				Bids: []pit.BookLevel{{Price: mustPx(t, 44000), Qty: mustQtyInt(t, 5)}},
+				Asks: []pit.BookLevel{{Price: mustPx(t, 44010), Qty: mustQtyInt(t, 5)}},
+			},
+		},
+		{
+			TS: bookTS(t1), Seq: 2, Symbol: "BTCUSDT", Kind: timeline.FactOrderBookL2,
+			Payload: pit.OrderBookL2{
+				Symbol: "BTCUSDT", Market: instrument.MarketCryptoSpot, IsSnapshot: true, Sequence: 2, TimestampUs: t1,
+				Bids: []pit.BookLevel{{Price: mustPx(t, 44000), Qty: mustQtyInt(t, 5)}},
+				Asks: []pit.BookLevel{{Price: mustPx(t, 44010), Qty: mustQtyInt(t, 5)}},
+			},
+		},
+		{
+			TS: bookTS(t2), Seq: 3, Symbol: "BTCUSDT", Kind: timeline.FactOrderBookL2,
+			Payload: pit.OrderBookL2{
+				Symbol: "BTCUSDT", Market: instrument.MarketCryptoSpot, IsSnapshot: true, Sequence: 3, TimestampUs: t2,
+				Bids: []pit.BookLevel{{Price: mustPx(t, 44020), Qty: mustQtyInt(t, 5)}},
+				Asks: []pit.BookLevel{{Price: mustPx(t, 44030), Qty: mustQtyInt(t, 5)}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewStream: %v", err)
+	}
+	cfg := engine.RunConfig{
+		Mode:          execution.ModeBacktest,
+		InitialCash:   mustCashInt(t, 100_000),
+		Costs:         instrument.DefaultCryptoSpotSchedule(),
+		FillDelayBars: 1,
+		Accounting:    ledger.AccountingFIFO,
+	}
+	strat := &bookStepStrat{
+		name: "crypto-t0",
+		fn: func(_ *engine.CausalContext, step int) ([]execution.OrderRequest, error) {
+			switch step {
+			case 0:
+				return []execution.OrderRequest{{
+					ClientOrderID: "buy-btc", Symbol: "BTCUSDT", Market: instrument.MarketCryptoSpot,
+					Side: ledger.SideBuy, Type: execution.OrderMarket, TIF: execution.TIFIOC, Qty: mustQtyInt(t, 1),
+				}}, nil
+			case 1:
+				return []execution.OrderRequest{{
+					ClientOrderID: "sell-btc", Symbol: "BTCUSDT", Market: instrument.MarketCryptoSpot,
+					Side: ledger.SideSell, Type: execution.OrderMarket, TIF: execution.TIFIOC, Qty: mustQtyInt(t, 1), ReduceOnly: true,
+				}}, nil
+			}
+			return nil, nil
+		},
+	}
+	res, err := engine.Run(stream, strat, cfg)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(res.Fills) != 2 {
+		t.Fatalf("expected 2 fills, got %d", len(res.Fills))
+	}
+	sell := res.Fills[1]
+	if sell.Date != wantDate || sell.SettleDate != wantDate {
+		t.Fatalf("expected crypto UTC date %s and T+0 SettleDate %s, got Date=%s SettleDate=%s", wantDate.ISO(), wantDate.ISO(), sell.Date.ISO(), sell.SettleDate.ISO())
+	}
+}

@@ -128,7 +128,9 @@ func isValidBookMarket(m instrument.Market) bool {
 		m == instrument.MarketKRXKOSPI ||
 		m == instrument.MarketKRXKOSDAQ ||
 		m == instrument.MarketKRXETF ||
-		m == instrument.MarketUS
+		m == instrument.MarketUS ||
+		m == instrument.MarketCryptoSpot ||
+		m == instrument.MarketCryptoPerp
 }
 
 func validateBookHeader(symbol string, market instrument.Market, ts timeline.UtcMicros, sentinel error) error {

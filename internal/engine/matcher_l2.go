@@ -197,12 +197,12 @@ func (rs *runState) prepareBookSlice(bctx bookFillCtx, sl bookFillSlice, led *le
 		longQtyTicks: longTicks,
 		opensShort:   opensShort,
 	}
-	ev, notional, err := rs.buildOrderFillEvent(bctx.po, synthBar, ec)
+	ev, notional, err := rs.buildOrderFillEventOn(led, bctx.po, synthBar, ec)
 	if err != nil {
 		return preparedBookSlice{}, "", err
 	}
 	if opensShort {
-		reason, mErr := rs.checkShortMargin(bctx.po, ev)
+		reason, mErr := rs.checkShortMarginOn(led, bctx.po, ev)
 		if mErr != nil {
 			return preparedBookSlice{}, "", mErr
 		}

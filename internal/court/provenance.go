@@ -13,18 +13,10 @@ import (
 )
 
 func costMarketName(m instrument.Market) string {
-	switch m {
-	case instrument.MarketKRXKOSPI:
-		return "KRX_KOSPI"
-	case instrument.MarketKRXKOSDAQ:
-		return "KRX_KOSDAQ"
-	case instrument.MarketKRXETF:
-		return "KRX_ETF"
-	case instrument.MarketUS:
-		return "US"
-	default:
-		return fmt.Sprintf("MARKET_%d", m)
+	if name, err := instrument.FormatMarket(m); err == nil {
+		return name
 	}
+	return fmt.Sprintf("MARKET_%d", m)
 }
 
 func trialConfigOf(cfg engine.RunConfig, freshStrategy engine.Strategy) forward.TrialConfig {

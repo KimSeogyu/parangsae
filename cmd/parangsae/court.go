@@ -83,11 +83,22 @@ func parseCourtTrack(raw string) (court.Track, error) {
 }
 
 func resolveCourtLiquidityPolicy(raw string, mkt instrument.Market) (instrument.LiquidityPolicy, error) {
-	switch strings.TrimSpace(raw) {
-	case "", "auto":
+	if s := strings.TrimSpace(raw); s == "" || s == "auto" {
 		return instrument.DefaultLiquidityPolicy(mkt), nil
+	}
+	return instrument.ParseLiquidityPolicy(raw)
+}
+
+func defaultCostScheduleForMarket(mkt instrument.Market) instrument.CostSchedule {
+	switch mkt {
+	case instrument.MarketUS:
+		return instrument.CostSchedule{Explicit: true, Market: instrument.MarketUS, BuyFeeBps: fixed.NewBps(1), SellFeeBps: fixed.NewBps(1), SlippageBps: fixed.NewBps(5)}
+	case instrument.MarketCryptoSpot:
+		return instrument.DefaultCryptoSpotSchedule()
+	case instrument.MarketCryptoPerp:
+		return instrument.DefaultCryptoPerpSchedule()
 	default:
-		return instrument.ParseLiquidityPolicy(raw)
+		return instrument.DefaultKRXSchedule(mkt)
 	}
 }
 
@@ -95,7 +106,7 @@ func parseCourtFlags(args []string) (courtFlags, error) {
 	fs := flag.NewFlagSet("court", flag.ContinueOnError)
 	var cf courtFlags
 	fs.StringVar(&cf.strategyName, "strategy", "tender", courtStrategyUsage())
-	fs.StringVar(&cf.marketName, "market", "KRX_KOSPI", "default cost market: KRX_KOSPI | KRX_KOSDAQ | KRX_ETF | US")
+	fs.StringVar(&cf.marketName, "market", "KRX_KOSPI", "default cost market: KRX_KOSPI | KRX_KOSDAQ | KRX_ETF | US | CRYPTO_SPOT | CRYPTO_PERP")
 	fs.StringVar(&cf.trackName, "track", "alpha", "evaluation track: alpha | beta_audit")
 	fs.StringVar(&cf.liquidityPolicy, "liquidity-policy", "auto", "liquidity policy: auto | volume_cap | etf_lp")
 	fs.StringVar(&cf.benchmarkSymbol, "benchmark", "", "optional benchmark symbol in --stream for beta_audit")
@@ -254,7 +265,7 @@ func buildCourtRequest(cf courtFlags, trialLog court.TrialLog, logger *slog.Logg
 		Track: in.track, BenchmarkSymbol: strings.TrimSpace(cf.benchmarkSymbol),
 		Config: engine.RunConfig{
 			Mode: execution.ModeBacktest, InitialCash: in.initCash,
-			Costs: instrument.DefaultKRXSchedule(in.mkt), IdleCashRateBps: fixed.NewBps(cf.idleRateBps),
+			Costs: defaultCostScheduleForMarket(in.mkt), IdleCashRateBps: fixed.NewBps(cf.idleRateBps),
 			LiquidityPolicy: in.liqPolicy, FillDelayBars: 1,
 			MaxParticipationBps: fixed.NewBps(cf.maxPartBps), HoldoutStart: timeline.MakeDate(2025, time.January, 1),
 		},

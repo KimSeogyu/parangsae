@@ -17,14 +17,10 @@ import (
 //go:embed sample.csv
 var sampleCSV []byte
 
-type equalETF struct{ step int }
+type equalETF struct{}
 
 func (*equalETF) Name() string { return "etf_equal_weight" }
-func (s *equalETF) OnBar(ctx *strategy.Context) ([]strategy.Order, error) {
-	s.step++
-	if s.step != 1 && s.step%10 != 0 {
-		return nil, nil
-	}
+func (*equalETF) OnBar(ctx *strategy.Context) ([]strategy.Order, error) {
 	return strategy.RebalanceWeights(ctx, map[string]float64{"069500": 0.5, "114800": 0.5})
 }
 func main() {

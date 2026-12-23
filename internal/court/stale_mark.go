@@ -170,10 +170,14 @@ func terminalWindowOf(stream *timeline.Stream) terminalWindow {
 }
 
 func isMarketSession(d timeline.Date, market instrument.Market) bool {
-	if market == instrument.MarketUS {
+	switch market {
+	case instrument.MarketUS:
 		return instrument.IsNYSETradingDay(d)
+	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
+		return true
+	default:
+		return instrument.IsKRXTradingDay(d)
 	}
-	return instrument.IsKRXTradingDay(d)
 }
 
 func sessionsAfterUpTo(last terminalBar, to timeline.Date, limit int) int {

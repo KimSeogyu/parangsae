@@ -63,6 +63,12 @@ func validateBarSymbolAndTS(rec StreamRecord, mkt instrument.Market) error {
 	if err := validateStreamSymbol(rec.Symbol); err != nil {
 		return err
 	}
+	if mkt == instrument.MarketCryptoSpot || mkt == instrument.MarketCryptoPerp {
+		if rec.AvailableTs.Micros() < rec.EventTs.Micros() || timeline.DateFromUTCMicros(rec.EventTs.Micros()) != rec.Date {
+			return fmt.Errorf("bar timestamp (%d/%d) mismatches UTC date %s", rec.EventTs.Micros(), rec.AvailableTs.Micros(), rec.Date.ISO())
+		}
+		return nil
+	}
 	minUs := rec.Date.USMarketOpenMicros()
 	if rec.EventTs.Micros() < minUs || rec.AvailableTs.Micros() < minUs || timeline.DateFromNYMicros(rec.EventTs.Micros()) != rec.Date {
 		return fmt.Errorf("bar timestamp (%d/%d) mismatches US session date %s", rec.EventTs.Micros(), rec.AvailableTs.Micros(), rec.Date.ISO())

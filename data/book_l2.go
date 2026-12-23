@@ -114,18 +114,7 @@ func resolveBookLineSymbolAndMarket(rec rawL2RecordJSON, def bookLineDefaults) (
 }
 
 func parseBookMarketName(raw string) (instrument.Market, error) {
-	switch strings.TrimSpace(raw) {
-	case "KRX_KOSPI":
-		return instrument.MarketKRXKOSPI, nil
-	case "KRX_KOSDAQ":
-		return instrument.MarketKRXKOSDAQ, nil
-	case "KRX_ETF":
-		return instrument.MarketKRXETF, nil
-	case "US":
-		return instrument.MarketUS, nil
-	default:
-		return 0, fmt.Errorf("%w: %q", instrument.ErrInvalidMarket, raw)
-	}
+	return instrument.ParseMarket(raw)
 }
 
 func decodeCanonicalBookRecord(rec rawL2RecordJSON, def bookLineDefaults) (timeline.Fact, error) {

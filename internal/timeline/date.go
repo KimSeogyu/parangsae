@@ -82,6 +82,11 @@ func DateFromKSTMicros(us UtcMicros) Date {
 	return Date{year: t.Year(), month: t.Month(), day: t.Day()}
 }
 
+func DateFromUTCMicros(us UtcMicros) Date {
+	t := time.UnixMicro(int64(us)).UTC()
+	return Date{year: t.Year(), month: t.Month(), day: t.Day()}
+}
+
 func nthSundayOfMonth(year int, month time.Month, n int) Date {
 	first := MakeDate(year, month, 1)
 	delta := (7 - int(first.Weekday())) % 7

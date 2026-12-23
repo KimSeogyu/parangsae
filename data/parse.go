@@ -13,6 +13,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 	intinst "github.com/KimSeogyu/parangsae/internal/instrument"
 	intpit "github.com/KimSeogyu/parangsae/internal/pit"
+	inttimeline "github.com/KimSeogyu/parangsae/internal/timeline"
 	"github.com/KimSeogyu/parangsae/timeline"
 )
 
@@ -162,17 +163,25 @@ func normalizeEpochMicros(raw int64) (timeline.UtcMicros, error) {
 }
 
 func marketCloseMicros(dt timeline.Date, market instrument.Market) timeline.UtcMicros {
-	if market == instrument.MarketUS {
+	switch market {
+	case instrument.MarketUS:
 		return dt.USMarketCloseMicros()
+	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
+		return timeline.UtcMicros(dt.AddDays(1).TimeUTC().UnixMicro() - 1)
+	default:
+		return dt.KSTMarketCloseMicros()
 	}
-	return dt.KSTMarketCloseMicros()
 }
 
 func dateForMarketMicros(us timeline.UtcMicros, market instrument.Market) timeline.Date {
-	if market == instrument.MarketUS {
+	switch market {
+	case instrument.MarketUS:
 		return timeline.DateFromNYMicros(us)
+	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
+		return inttimeline.DateFromUTCMicros(us)
+	default:
+		return timeline.DateFromKSTMicros(us)
 	}
-	return timeline.DateFromKSTMicros(us)
 }
 
 func parseBarTimestamp(raw string, market instrument.Market) (timeline.Date, timeline.UtcMicros, error) {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/KimSeogyu/parangsae/internal/event"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
@@ -116,33 +115,11 @@ type StreamSeries struct {
 }
 
 func FormatMarket(m instrument.Market) (string, error) {
-	switch m {
-	case instrument.MarketKRXKOSPI:
-		return "KRX_KOSPI", nil
-	case instrument.MarketKRXKOSDAQ:
-		return "KRX_KOSDAQ", nil
-	case instrument.MarketKRXETF:
-		return "KRX_ETF", nil
-	case instrument.MarketUS:
-		return "US", nil
-	default:
-		return "", fmt.Errorf("%w: %d", instrument.ErrInvalidMarket, m)
-	}
+	return instrument.FormatMarket(m)
 }
 
 func ParseMarket(raw string) (instrument.Market, error) {
-	switch strings.TrimSpace(raw) {
-	case "KRX_KOSPI":
-		return instrument.MarketKRXKOSPI, nil
-	case "KRX_KOSDAQ":
-		return instrument.MarketKRXKOSDAQ, nil
-	case "KRX_ETF":
-		return instrument.MarketKRXETF, nil
-	case "US":
-		return instrument.MarketUS, nil
-	default:
-		return 0, fmt.Errorf("%w: %q", instrument.ErrInvalidMarket, raw)
-	}
+	return instrument.ParseMarket(raw)
 }
 
 func streamKindRank(kind string) int {

@@ -39,7 +39,7 @@ func parseCompareFlags(args []string) (compareFlags, error) {
 	fs := flag.NewFlagSet("compare", flag.ContinueOnError)
 	var f compareFlags
 	fs.StringVar(&f.strategiesRaw, "strategies", "", "comma-separated strategy keys to compare in UNCOUNTED mode")
-	fs.StringVar(&f.marketName, "market", "KRX_KOSPI", "cost market: KRX_KOSPI | KRX_KOSDAQ | KRX_ETF | US")
+	fs.StringVar(&f.marketName, "market", "KRX_KOSPI", "cost market: KRX_KOSPI | KRX_KOSDAQ | KRX_ETF | US | CRYPTO_SPOT | CRYPTO_PERP")
 	fs.StringVar(&f.streamPath, "stream", "", "path to bitemporal fact stream JSONL")
 	fs.StringVar(&f.trackName, "track", "beta_audit", "evaluation track: alpha | beta_audit")
 	fs.StringVar(&f.liquidityPolicy, "liquidity-policy", "auto", "liquidity policy: auto | volume_cap | etf_lp")
@@ -222,7 +222,7 @@ func buildCompareRequest(cf compareFlags, strats []string, logger *slog.Logger) 
 	}
 	holdoutStart := timeline.MakeDate(2025, time.January, 1)
 	runCfg := engine.RunConfig{
-		Mode: execution.ModeBacktest, InitialCash: initCash, Costs: instrument.DefaultKRXSchedule(mkt),
+		Mode: execution.ModeBacktest, InitialCash: initCash, Costs: defaultCostScheduleForMarket(mkt),
 		IdleCashRateBps: fixed.NewBps(cf.idleRateBps), LiquidityPolicy: liqPolicy,
 		FillDelayBars: 1, MaxParticipationBps: fixed.NewBps(cf.maxPartBps), HoldoutStart: holdoutStart,
 	}

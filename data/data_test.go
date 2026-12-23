@@ -157,7 +157,7 @@ func TestBinanceVisionKlinesAndFunding(t *testing.T) {
 		InputPath:  kPath,
 		OutputPath: kOut,
 		Symbol:     "BTCUSDT",
-		Market:     instrument.MarketUS,
+		Market:     instrument.MarketCryptoSpot,
 		Kind:       BinanceKlines,
 	})
 	if err != nil {
@@ -165,6 +165,16 @@ func TestBinanceVisionKlinesAndFunding(t *testing.T) {
 	}
 	if kStream.Len() != 2 {
 		t.Fatalf("kline Len = %d, want 2", kStream.Len())
+	}
+	kRaw, err := os.ReadFile(kOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(kRaw), `"market":"CRYPTO_SPOT"`) {
+		t.Fatalf("expected CRYPTO_SPOT in JSONL output, got %s", string(kRaw))
+	}
+	if _, err := LoadBinanceVisionKlines(strings.NewReader(klineCSV), "BTCUSDT", instrument.MarketCryptoPerp); err != nil {
+		t.Fatalf("LoadBinanceVisionKlines MarketCryptoPerp: %v", err)
 	}
 
 	fundingCSV := strings.Join([]string{

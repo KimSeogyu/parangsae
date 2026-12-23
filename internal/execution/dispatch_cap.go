@@ -29,6 +29,9 @@ func (g *GuardedExecutor) checkOrderNotionalCapLocked(req OrderRequest, notional
 		return fmt.Errorf("%w: %s notional=%d cap=%d", ErrOrderNotionalCap, quoteCcy, notional.Ticks(), ccyCap.Ticks())
 	}
 	if g.flags.MaxOrderKRW.Ticks() <= 0 {
+		if g.flags.Mode == ModeLive && ccyCap.Ticks() <= 0 {
+			return fmt.Errorf("%w: live order in %s has no notional cap", ErrOrderNotionalCap, quoteCcy)
+		}
 		return nil
 	}
 	baseCcy := g.flags.BaseCurrency

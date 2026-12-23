@@ -180,7 +180,9 @@ func (bs *bookState) applyOrderBookL2(f timeline.Fact, ob pit.OrderBookL2) error
 	if ob.Sequence <= existing.seq {
 		return fmt.Errorf("%w: %s delta seq=%d <= %d", ErrStaleBookSequence, ob.Symbol, ob.Sequence, existing.seq)
 	}
-	applyL2Delta(existing, ob)
+	if err := applyL2Delta(existing, ob); err != nil {
+		return err
+	}
 	bs.recordBookMark(ob.Symbol, existing)
 	return nil
 }
@@ -207,13 +209,21 @@ func buildSnapshotBook(ob pit.OrderBookL2, existing *symbolL2Book) *symbolL2Book
 	}
 }
 
-func applyL2Delta(b *symbolL2Book, ob pit.OrderBookL2) {
+func applyL2Delta(b *symbolL2Book, ob pit.OrderBookL2) error {
+	nextBids := slices.Clone(b.bids)
 	for _, lv := range ob.Bids {
-		b.bids = upsertBookLevel(b.bids, lv, true)
+		nextBids = upsertBookLevel(nextBids, lv, true)
 	}
+	nextAsks := slices.Clone(b.asks)
 	for _, lv := range ob.Asks {
-		b.asks = upsertBookLevel(b.asks, lv, false)
+		nextAsks = upsertBookLevel(nextAsks, lv, false)
 	}
+	if len(nextBids) > 0 && len(nextAsks) > 0 && nextBids[0].Price.Ticks() > nextAsks[0].Price.Ticks() {
+		return fmt.Errorf("%w: %s delta seq=%d crossed book best_bid=%d > best_ask=%d",
+			pit.ErrInvalidOrderBookL2, ob.Symbol, ob.Sequence, nextBids[0].Price.Ticks(), nextAsks[0].Price.Ticks())
+	}
+	b.bids = nextBids
+	b.asks = nextAsks
 	b.seq = ob.Sequence
 	if ob.Market != 0 {
 		b.market = ob.Market
@@ -221,6 +231,7 @@ func applyL2Delta(b *symbolL2Book, ob pit.OrderBookL2) {
 	if ob.TimestampUs > 0 {
 		b.timestampUs = ob.TimestampUs
 	}
+	return nil
 }
 
 func normalizeBookLevels(levels []pit.BookLevel, descending bool) []pit.BookLevel {
@@ -294,8 +305,5 @@ func (bs *bookState) bookDateForSymbol(sym string, effMarket instrument.Market, 
 	if tsUs <= 0 {
 		return fallback
 	}
-	if effMarket == instrument.MarketUS {
-		return timeline.DateFromNYMicros(tsUs)
-	}
-	return timeline.DateFromKSTMicros(tsUs)
+	return dateForMarketTimestamp(tsUs, effMarket)
 }

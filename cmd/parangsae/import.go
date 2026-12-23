@@ -33,7 +33,7 @@ func parseImportFlags(args []string) (importFlags, error) {
 	fs.StringVar(&f.inputPath, "input", "", "input file path (required for file formats)")
 	fs.StringVar(&f.outputPath, "output", "", "output canonical JSONL stream path")
 	fs.StringVar(&f.symbol, "symbol", "", "instrument symbol")
-	fs.StringVar(&f.marketName, "market", "US", "market rules: KRX_ETF | KRX_KOSPI | KRX_KOSDAQ | US")
+	fs.StringVar(&f.marketName, "market", "US", "market rules: KRX_ETF | KRX_KOSPI | KRX_KOSDAQ | US | CRYPTO_SPOT | CRYPTO_PERP")
 	fs.StringVar(&f.fromRaw, "from", "", "optional inclusive start date for yahoo-fetch (YYYY-MM-DD)")
 	fs.StringVar(&f.toRaw, "to", "", "optional inclusive end date for yahoo-fetch (YYYY-MM-DD)")
 	fs.StringVar(&f.yahooBaseURL, "yahoo-base-url", "", "optional Yahoo Finance base URL override")
