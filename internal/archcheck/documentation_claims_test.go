@@ -131,6 +131,9 @@ func TestDocumentationStatesCurrentLimits(t *testing.T) {
 			"placed at or after the market open of a day fills on the first bar of the next day",
 			"placed before the open fills on the next bar, also on the same day",
 		},
+		"internal/README.md": {
+			"([./broker/kis/README.md](./broker/kis/README.md)), the local simulated account ([./broker/sim/README.md](./broker/sim/README.md)), and Alpaca",
+		},
 		"docs/architecture.md": {
 			"It does **not** check `Received`",
 			"**no engine, court or command calls it**",
