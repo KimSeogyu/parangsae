@@ -179,6 +179,9 @@ func TestLiveEntryIsHeldUntilItsExitTargetIsOnDisk(t *testing.T) {
 	if got := v.orderPostCount(); got != 0 {
 		t.Fatalf("%d order(s) left without a saved exit target", got)
 	}
+	if exit, scheduled := c.runner.state.targetExit[tc.sym]; scheduled {
+		t.Fatalf("a held order must not leave an exit scheduled for %s", exit.ISO())
+	}
 	c.runner.ledgerStatePath = f.ledger
 	if err := c.poll(wp8bKST(tc.entryDay, 10, 1, 0)); err != nil {
 		t.Fatalf("poll after the disk recovered: %v", err)
