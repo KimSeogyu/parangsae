@@ -50,6 +50,7 @@ func wp11WriteBenchFixture(t testing.TB, dir string) (string, string) {
 }
 
 func TestWP11BenchFixtureExercisesEveryP3Run(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if out := strings.TrimSpace(*wp11BenchFixtureDirFlag); out != "" {
 		dir = out

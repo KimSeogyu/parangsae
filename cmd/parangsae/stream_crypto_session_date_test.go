@@ -40,6 +40,7 @@ func importCryptoBookStream(t *testing.T, kind string, market instrument.Market,
 }
 
 func TestCryptoBookStreamsImportedAtAnyUTCHourLoad(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"trade_tick", "quote_l1", "order_book_l2"} {
 		for _, market := range []instrument.Market{instrument.MarketCryptoSpot, instrument.MarketCryptoPerp} {
 			for _, hour := range []int{0, 10, 15, 16, 23} {
@@ -61,6 +62,7 @@ func cryptoCorpActionLine(date string, at time.Time) string {
 }
 
 func TestCryptoRecordsBelongToTheirUTCDate(t *testing.T) {
+	t.Parallel()
 	evening := time.Date(2023, time.January, 2, 16, 0, 0, 0, time.UTC)
 	if _, _, err := DecodeStreamJSONL(strings.NewReader(cryptoCorpActionLine("2023-01-02", evening))); err != nil {
 		t.Fatalf("a crypto corp action at 16:00Z belongs to that UTC date, got %v", err)
@@ -81,6 +83,7 @@ func TestCryptoRecordsBelongToTheirUTCDate(t *testing.T) {
 }
 
 func TestCryptoDailyRecordsBecomeAvailableAtTheEndOfTheUTCDay(t *testing.T) {
+	t.Parallel()
 	day := timeline.MakeDate(2023, time.January, 2)
 	lastMicro := timeline.UtcMicros(time.Date(2023, time.January, 3, 0, 0, 0, 0, time.UTC).UnixMicro() - 1)
 	px, err := fixed.PriceFromInt(16_500)

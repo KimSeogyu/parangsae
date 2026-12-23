@@ -181,6 +181,7 @@ func wp11StoredTrialRecord(t *testing.T, dir, hypothesis string) map[string]any 
 }
 
 func TestWP11RealDataReceiptReproduction(t *testing.T) {
+	t.Parallel()
 	dir := realDataDir(t)
 	for _, w := range wp11RealDataWorkloads {
 		t.Run(w.name, func(t *testing.T) {
@@ -231,6 +232,7 @@ func wp11RealDataProbeFactory() func() engine.Strategy {
 }
 
 func TestWP11RealDataEngineMatchesOracle(t *testing.T) {
+	t.Parallel()
 	dir := realDataDir(t)
 	holdout := timeline.MakeDate(2025, time.January, 1)
 	var tail []wp11OracleDate
@@ -300,6 +302,7 @@ const wp11ReceiptFixture = `{"status":"REFUTED","strategy_name":"s","hypothesis_
 "appendix":{"total_trades":3,"winning_trades":2,"win_rate":0.6,"annual_sharpe":0.3,"max_drawdown":0.09,"dsr":0.5,"pnl_hhi":0.4,"rejected_count":1}}`
 
 func TestWP11ReceiptReproductionUsesLatestTrialOfHypothesis(t *testing.T) {
+	t.Parallel()
 	trialLog := []byte(`{"trial_seq":1,"hypothesis_id":"h1","data_sha256":"old"}
 {"trial_seq":2,"hypothesis_id":"h2","data_sha256":"other"}
 
@@ -321,6 +324,7 @@ func TestWP11ReceiptReproductionUsesLatestTrialOfHypothesis(t *testing.T) {
 }
 
 func TestWP11ReceiptComparisonIgnoresOnlyTrialCountFields(t *testing.T) {
+	t.Parallel()
 	stored := wp11DecodeJSONWithNumbers(t, []byte(wp11ReceiptFixture))
 	sameButM := wp11DecodeJSONWithNumbers(t, []byte(strings.NewReplacer(`"status":"REFUTED"`, `"status":"DEV_PASS"`, `"cumulative_trials_m":1`, `"cumulative_trials_m":3`, "DSR=0.5 at M=1", "DSR=0.2 at M=3", `"dsr":0.5`, `"dsr":0.2`).Replace(wp11ReceiptFixture)))
 	if d := wp11DiffReceiptsIgnoringTrialCount(stored, sameButM); len(d) != 0 {

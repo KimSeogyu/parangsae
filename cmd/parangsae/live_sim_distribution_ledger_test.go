@@ -15,6 +15,7 @@ import (
 )
 
 func TestSimStartedAcrossTheMomentTheRowBecomesFinalNeverLatchesAHalt(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight", simPayout(t, simStockETF, simDec28, 300)))
 	r.startAndBuy(10_000_000)
 	files := []string{"account.json", "ledger.json", "orders.wal.jsonl"}
@@ -74,6 +75,7 @@ func simPaid(won, qty int64) sim.Distribution {
 }
 
 func TestSimLedgerRefusesADistributionThatTheAccountDoesNotHold(t *testing.T) {
+	t.Parallel()
 	for name, account := range map[string][]sim.Distribution{"missing": nil, "other amount": {simPaid(301, 40)}, "other shares": {simPaid(300, 41)}} {
 		t.Run(name, func(t *testing.T) {
 			runner, holdings := simLedgerRunner(t, simPaid(300, 40))
@@ -94,6 +96,7 @@ func TestSimLedgerRefusesADistributionThatTheAccountDoesNotHold(t *testing.T) {
 }
 
 func TestSimLedgerCreditThatCannotBeSavedIsRetriedOnce(t *testing.T) {
+	t.Parallel()
 	runner, _ := simLedgerRunner(t, simPaid(300, 40))
 	path, cash := runner.ledgerStatePath, runner.led.Cash.Ticks()
 	runner.ledgerStatePath = filepath.Join(t.TempDir(), "gone", "ledger.json")
@@ -122,6 +125,7 @@ func TestSimLedgerCreditThatCannotBeSavedIsRetriedOnce(t *testing.T) {
 }
 
 func TestSimLedgerSnapshotIsRefusedWhenItsDistributionsDoNotAddUp(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight", simPayout(t, simStockETF, simDec28, 300)))
 	r.startAndBuy(10_000_000)
 	r.mustAt(simDec28, 18, 1)
@@ -166,6 +170,7 @@ func TestSimLedgerSnapshotIsRefusedWhenItsDistributionsDoNotAddUp(t *testing.T) 
 }
 
 func TestPaperAndLiveLedgersCarryNoDistributions(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "ledger.json")
 	st := newLiveRuntimeState()
 	led := ledger.New(fixed.NewCash(1_000_000*fixed.Scale), ledger.AccountingFIFO)
@@ -198,6 +203,7 @@ func TestPaperAndLiveLedgersCarryNoDistributions(t *testing.T) {
 }
 
 func TestSimDerivationNamesWhyItRefuses(t *testing.T) {
+	t.Parallel()
 	dual := simDualThroughJanuary("etf_equal_weight", w2etfAdjustment{symbol: simStockETF, session: 200, split: 5})[simStockETF]
 	actions, err := simCorporateActions(simStockETF, dual[0].Bar.Market, dual[190:210])
 	if err != nil || len(actions) != 1 || actions[0].Kind != ledger.CorpSplit {

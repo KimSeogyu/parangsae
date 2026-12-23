@@ -91,6 +91,7 @@ func wp8bAllSymbols(u []liveUniverseMember) []string {
 }
 
 func TestWP8bAdapterSessionMissingOneSymbolBarIsNotDecidedUntilItIsPublished(t *testing.T) {
+	t.Parallel()
 	universe := wp8bETFUniverse()
 	days := wp8bSessionsEndingAt(timeline.MakeDate(2026, time.December, 18), 90)
 	bars := wp8bSynthBars(wp8bRegimePaths(universe), days)
@@ -145,6 +146,7 @@ func TestWP8bAdapterSessionMissingOneSymbolBarIsNotDecidedUntilItIsPublished(t *
 }
 
 func TestWP8bAdapterSessionBarsPublishedAfterTheFirstPollAreRefetched(t *testing.T) {
+	t.Parallel()
 	universe := wp8bETFUniverse()
 	mon := timeline.MakeDate(2026, time.December, 21)
 	v, f := wp8bSetupLive(t, 100_000_000)
@@ -174,6 +176,7 @@ func TestWP8bAdapterSessionBarsPublishedAfterTheFirstPollAreRefetched(t *testing
 }
 
 func TestWP8bAdapterHaltedSessionRowStillDecides(t *testing.T) {
+	t.Parallel()
 	universe := wp8bETFUniverse()
 	mon := timeline.MakeDate(2026, time.December, 21)
 	bars := wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(mon, 80))

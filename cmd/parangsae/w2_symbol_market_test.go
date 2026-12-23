@@ -62,6 +62,7 @@ func w2MarketMap(t *testing.T, body string) string {
 }
 
 func TestW2UnlistedClassSymbolNeedsAnExplicitMarket(t *testing.T) {
+	t.Parallel()
 	for _, meta := range []wp5KISMeta{{market: "KOSPI", status: "58"}, {market: "KOSDAQ", status: "58"}, {market: "KOSPI", status: "51"}} {
 		t.Run(meta.market+"_"+meta.status, func(t *testing.T) {
 			run := newW2MarketRun(t)
@@ -79,6 +80,7 @@ func TestW2UnlistedClassSymbolNeedsAnExplicitMarket(t *testing.T) {
 }
 
 func TestW2UnlistedClassSymbolUsesTheExplicitMarket(t *testing.T) {
+	t.Parallel()
 	run := newW2MarketRun(t)
 	run.listFiling("E")
 	run.market.kisMeta["086520"] = wp5KISMeta{market: "KOSPI", status: "58"}
@@ -93,6 +95,7 @@ func TestW2UnlistedClassSymbolUsesTheExplicitMarket(t *testing.T) {
 }
 
 func TestW2KISMarketOfADelistedSymbolIsNotEvidence(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		status  string
 		wantErr error
@@ -113,6 +116,7 @@ func w2OffKOSPIGridBars(t *testing.T, market instrument.Market, day timeline.Dat
 }
 
 func TestW2PreUnificationTickGridExposesAWrongMarket(t *testing.T) {
+	t.Parallel()
 	lastLegacy := timeline.MakeDate(2023, time.January, 20)
 	unified := timeline.MakeDate(2023, time.January, 25)
 	kospi, kosdaq := instrument.MarketKRXKOSPI, instrument.MarketKRXKOSDAQ
@@ -146,6 +150,7 @@ func TestW2PreUnificationTickGridExposesAWrongMarket(t *testing.T) {
 }
 
 func TestW2EverySymbolWithoutAMarketIsReportedAtOnce(t *testing.T) {
+	t.Parallel()
 	run := newW2MarketRun(t)
 	run.listFiling("E")
 	run.market.filings = append(run.market.filings, opendart.ListItem{

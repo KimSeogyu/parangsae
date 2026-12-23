@@ -50,6 +50,7 @@ func w2etfAssertHoldings(t *testing.T, label string, got, want map[string]int64)
 }
 
 func TestW2ETFEqualWeightDecidesAtMonthEndClosesAroundYearEndHolidays(t *testing.T) {
+	t.Parallel()
 	c := w2etfStrategyCase{"etf_equal_weight", w2etfMultiAsset}
 	days := w2etfDaysBetween(timeline.MakeDate(2024, time.November, 25), timeline.MakeDate(2025, time.January, 8))
 	res := w2etfRun(t, c.key, w2etfFlatStream(c.streamSymbols(), days, 1_000_000), 1000)
@@ -84,6 +85,7 @@ func w2etfReversalStream(days []timeline.Date, losersByMonth map[int][]string) *
 }
 
 func TestW2ETFFullRotationIsFundedByProceedsSettledTwoSessionsAfterTheSale(t *testing.T) {
+	t.Parallel()
 	days := w2etfDaysBetween(timeline.MakeDate(2024, time.September, 2), timeline.MakeDate(2024, time.December, 27))
 	losers, next := w2etfSectors[:3], w2etfSectors[3:6]
 	w := w2etfReversalStream(days, map[int][]string{202410: losers, 202411: next})
@@ -106,6 +108,7 @@ func TestW2ETFFullRotationIsFundedByProceedsSettledTwoSessionsAfterTheSale(t *te
 }
 
 func TestW2ETFPlanKeepsWorkingTheRemainderUnderTheParticipationCap(t *testing.T) {
+	t.Parallel()
 	c := w2etfStrategyCase{"etf_equal_weight", w2etfMultiAsset}
 	days := w2etfDaysBetween(timeline.MakeDate(2024, time.November, 25), timeline.MakeDate(2024, time.December, 27))
 	res := w2etfRun(t, c.key, w2etfFlatStream(c.streamSymbols(), days, 1_000), 1000)
@@ -123,6 +126,7 @@ func TestW2ETFPlanKeepsWorkingTheRemainderUnderTheParticipationCap(t *testing.T)
 }
 
 func TestW2ETFSplitDuringAnUnfinishedPlanScalesTheTarget(t *testing.T) {
+	t.Parallel()
 	c := w2etfStrategyCase{"etf_equal_weight", w2etfMultiAsset}
 	days := w2etfDaysBetween(timeline.MakeDate(2024, time.November, 25), timeline.MakeDate(2024, time.December, 27))
 	splitDay := timeline.MakeDate(2024, time.December, 3)
@@ -145,6 +149,7 @@ func TestW2ETFSplitDuringAnUnfinishedPlanScalesTheTarget(t *testing.T) {
 }
 
 func TestW2ETFMorningDistributionOnTheMonthEndSessionIsSignalNotTrigger(t *testing.T) {
+	t.Parallel()
 	days := w2etfDaysBetween(timeline.MakeDate(2024, time.November, 4), timeline.MakeDate(2025, time.January, 10))
 	exDate := timeline.MakeDate(2024, time.December, 30)
 	payer, losers := w2etfSectors[9], w2etfSectors[4:7]
@@ -185,6 +190,7 @@ func TestW2ETFMorningDistributionOnTheMonthEndSessionIsSignalNotTrigger(t *testi
 }
 
 func TestW2ETFMonthEndBeforeALunarHolidayMissingFromTheCalendarIsStillDecided(t *testing.T) {
+	t.Parallel()
 	days := slices.DeleteFunc(w2etfDaysBetween(timeline.MakeDate(2002, time.November, 1), timeline.MakeDate(2003, time.February, 14)), func(d timeline.Date) bool {
 		return d.Int() == 20030131
 	})
@@ -206,6 +212,7 @@ func TestW2ETFMonthEndBeforeALunarHolidayMissingFromTheCalendarIsStillDecided(t 
 }
 
 func TestW2ETFMomentumWaitsForThirteenMonthEnds(t *testing.T) {
+	t.Parallel()
 	days := w2etfDaysBetween(timeline.MakeDate(2023, time.December, 1), timeline.MakeDate(2025, time.January, 10))
 	w := &w2etfStream{volume: 10_000_000}
 	for i, sym := range append(slices.Clone(w2etfSectors), w2etfCash) {
@@ -228,6 +235,7 @@ func w2etfRunError(t *testing.T, key string, w *w2etfStream) error {
 }
 
 func TestW2ETFStreamSymbolsMustEqualThePinnedUniverse(t *testing.T) {
+	t.Parallel()
 	days := w2etfDaysBetween(timeline.MakeDate(2024, time.November, 25), timeline.MakeDate(2024, time.December, 6))
 	for _, c := range w2etfCases() {
 		t.Run(c.key, func(t *testing.T) {
@@ -254,6 +262,7 @@ func TestW2ETFStreamSymbolsMustEqualThePinnedUniverse(t *testing.T) {
 }
 
 func TestW2ETFLateListingsJoinTheUniverseOnTheirFirstSession(t *testing.T) {
+	t.Parallel()
 	days := w2etfDaysBetween(timeline.MakeDate(2014, time.January, 2), timeline.MakeDate(2014, time.May, 9))
 	first := map[string]timeline.Date{"192090": timeline.MakeDate(2014, time.February, 17), "195930": timeline.MakeDate(2014, time.April, 30)}
 	build := func(skip string) *w2etfStream {
@@ -287,6 +296,7 @@ func TestW2ETFLateListingsJoinTheUniverseOnTheirFirstSession(t *testing.T) {
 }
 
 func TestW2ETFDelayedFillsAreNotOrderedTwice(t *testing.T) {
+	t.Parallel()
 	c := w2etfStrategyCase{"etf_equal_weight", w2etfMultiAsset}
 	days := w2etfDaysBetween(timeline.MakeDate(2024, time.November, 25), timeline.MakeDate(2024, time.December, 27))
 	cfg := w2etfConfig(1000)
@@ -304,6 +314,7 @@ func TestW2ETFDelayedFillsAreNotOrderedTwice(t *testing.T) {
 }
 
 func TestW2ETFDelistedAssetLeavesThePlanAndTheNextWeights(t *testing.T) {
+	t.Parallel()
 	c := w2etfStrategyCase{"etf_equal_weight", w2etfMultiAsset}
 	days := w2etfDaysBetween(timeline.MakeDate(2024, time.November, 25), timeline.MakeDate(2025, time.January, 8))
 	gone, delistDay := "101280", timeline.MakeDate(2024, time.December, 16)

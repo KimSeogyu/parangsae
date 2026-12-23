@@ -184,6 +184,7 @@ func wp8bLedgerSummary(t *testing.T, led *ledger.Ledger) (int64, int64, int64, i
 }
 
 func TestWP8bL8FillPersistedInWALButNotLedgerIsReappliedOnRestart(t *testing.T) {
+	t.Parallel()
 	cases := []wp8bCrashCase{
 		{
 			name:       "single_fill",
@@ -231,6 +232,7 @@ func TestWP8bL8FillPersistedInWALButNotLedgerIsReappliedOnRestart(t *testing.T) 
 }
 
 func TestWP8bL8BootstrapOverFilledWALSeedsAppliedFillsWithoutDoubleCount(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name          string
 		syncBeforeRun bool
@@ -283,6 +285,7 @@ func TestWP8bL8BootstrapOverFilledWALSeedsAppliedFillsWithoutDoubleCount(t *test
 }
 
 func TestWP8bL8SnapshotWithoutAppliedFillsIsRejected(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "legacy.json")
 	body := `{"initial_cash_ticks": 100000000000, "cash_ticks": 100000000000, "accounting": "FIFO"}`
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
@@ -295,6 +298,7 @@ func TestWP8bL8SnapshotWithoutAppliedFillsIsRejected(t *testing.T) {
 }
 
 func TestWP8bL8SnapshotAppliedFillAbsentFromWALFailsStartup(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	body := `{"initial_cash_ticks": 5000000000000000, "cash_ticks": 5000000000000000, "accounting": "FIFO", "booked_loss_ticks": {}, "applied_fills": {"ghost-order": {"qty_ticks": 1000000000, "notional_ticks": 60000000000000}}}`
 	if err := os.WriteFile(f.ledger, []byte(body), 0o600); err != nil {
@@ -307,6 +311,7 @@ func TestWP8bL8SnapshotAppliedFillAbsentFromWALFailsStartup(t *testing.T) {
 }
 
 func TestWP8bL8DailyLossRecordedEvenWhenSnapshotSaveFails(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	blocker := filepath.Join(dir, "not-a-dir")
 	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
@@ -349,6 +354,7 @@ func TestWP8bL8DailyLossRecordedEvenWhenSnapshotSaveFails(t *testing.T) {
 }
 
 func TestWP8bL8CancelWithPartialFillKeepsWatermarkInStepWithWAL(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	kc := wp8bKISClient(t, v, f)
 	led, st, err := loadLiveSnapshot(f.ledger)

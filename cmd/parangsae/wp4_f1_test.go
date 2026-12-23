@@ -63,6 +63,7 @@ func wp4JoinLines(lines ...string) string {
 }
 
 func TestWP4DecodeStreamReportsEarliestFailingLine(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2024, time.May, 2)
 	d2 := timeline.MakeDate(2024, time.May, 3)
 	d3 := timeline.MakeDate(2024, time.May, 7)
@@ -118,6 +119,7 @@ func TestWP4DecodeStreamReportsEarliestFailingLine(t *testing.T) {
 }
 
 func TestWP4DecodeStreamAcrossDecodeWindows(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2024, time.May, 2)
 	d2 := timeline.MakeDate(2024, time.May, 3)
 	parent := wp4DisclosureLine(t, d1, "005930", event.FamilyTender, "20240502000001", "", "공개매수신고서", wp4TenderPlain)
@@ -172,6 +174,7 @@ func TestWP4DecodeStreamAcrossDecodeWindows(t *testing.T) {
 }
 
 func TestWP4DecodeStreamKeepsWindowLinesIntactPastReaderBuffer(t *testing.T) {
+	t.Parallel()
 	d := timeline.MakeDate(2024, time.May, 2)
 	const n = 400
 	lines := make([]string, n)

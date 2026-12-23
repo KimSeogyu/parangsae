@@ -55,6 +55,7 @@ func w2CollectWithPaidReductionFiledOn(t *testing.T, filedOn string) ([]StreamRe
 }
 
 func TestW2CollectIgnoresCorporateActionsFiledAfterTheMappedDelisting(t *testing.T) {
+	t.Parallel()
 	recs, err := w2CollectWithPaidReductionFiledOn(t, "20241216")
 	if err != nil {
 		t.Fatalf("a reduction filed after the delisting cannot touch a holder of the listed share: %v", err)
@@ -68,6 +69,7 @@ func TestW2CollectIgnoresCorporateActionsFiledAfterTheMappedDelisting(t *testing
 }
 
 func TestW2CollectStillRefusesAPaidReductionFiledBeforeTheMappedDelisting(t *testing.T) {
+	t.Parallel()
 	if _, err := w2CollectWithPaidReductionFiledOn(t, "20241205"); !errors.Is(err, opendart.ErrUnsupportedCapitalReduction) {
 		t.Fatalf("expected ErrUnsupportedCapitalReduction, got %v", err)
 	}

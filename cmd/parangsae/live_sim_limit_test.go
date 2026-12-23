@@ -106,6 +106,7 @@ func (r *simRun) requireReconciledRestart(d timeline.Date) {
 }
 
 func TestSimFullyInvestedPlanIsBoughtInOneClosingCallWhereMarketOrdersWouldBeRefused(t *testing.T) {
+	t.Parallel()
 	for strategy, want := range map[string]struct {
 		buys            int
 		refusedAsMarket []string
@@ -128,6 +129,7 @@ func TestSimFullyInvestedPlanIsBoughtInOneClosingCallWhereMarketOrdersWouldBeRef
 }
 
 func TestSimCloseAtOrAboveTheLimitLeavesTheETFForTheNextSession(t *testing.T) {
+	t.Parallel()
 	r := newSimLimitRun(t, "etf_equal_weight")
 	at, above := "069500", "195930"
 	r.movePrices(at, simDec23, r.dispatchPriceWon(at, simDec23), r.limitWon(at, simDec23))
@@ -160,6 +162,7 @@ func TestSimCloseAtOrAboveTheLimitLeavesTheETFForTheNextSession(t *testing.T) {
 }
 
 func TestSimPricesUpSinceTheDecisionLeaveTheLastBuyForTheNextSession(t *testing.T) {
+	t.Parallel()
 	const riseBps = 2 * (rebalanceReserveBps - closingCallBuyLimitBps)
 	for strategy, want := range map[string]struct {
 		buys int
@@ -191,6 +194,7 @@ func TestSimPricesUpSinceTheDecisionLeaveTheLastBuyForTheNextSession(t *testing.
 }
 
 func TestSimRestartsBetweenTheClosingCallAndTheFinalCloseChangeNoLimitOrder(t *testing.T) {
+	t.Parallel()
 	r := newSimLimitRun(t, "etf_equal_weight")
 	r.mustAt(simDec23, 15, 21)
 	account := string(r.read("account.json"))
@@ -206,6 +210,7 @@ func TestSimRestartsBetweenTheClosingCallAndTheFinalCloseChangeNoLimitOrder(t *t
 }
 
 func TestSimCrashBeforeTheAnswerSendsTheSameQuantityAtAFreshLimit(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
 	r.crashDuringFirstSubmit(0)
 	stale := r.limitWon("069500", simDec23)

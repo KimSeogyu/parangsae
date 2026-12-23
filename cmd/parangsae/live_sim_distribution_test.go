@@ -165,8 +165,10 @@ func (r *simRun) requireSameDistributionsAsTheCourt(cashWon int64) {
 }
 
 func TestSimHoldsThroughAnExDateBooksItOnBothSidesAndKeepsTrading(t *testing.T) {
+	t.Parallel()
 	for _, strategy := range []string{"etf_equal_weight", "etf_trend_10m"} {
 		t.Run(strategy, func(t *testing.T) {
+			t.Parallel()
 			r := newSimRun(t, strategy, simDualThroughJanuary(strategy, simPayout(t, simStockETF, simDec28, 300), simPayout(t, simBondETF, simDec28, 400)))
 			r.startAndBuy(10_000_000)
 			held := map[string]int64{simStockETF: r.holdingTicks(simStockETF), simBondETF: r.holdingTicks(simBondETF)}
@@ -220,6 +222,7 @@ func TestSimHoldsThroughAnExDateBooksItOnBothSidesAndKeepsTrading(t *testing.T) 
 }
 
 func TestSimCatchesUpOnEveryExDateItMissedInDateOrder(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight",
 		simPayout(t, simStockETF, simDec30, 200), simPayout(t, simBondETF, simDec28, 400), simPayout(t, simStockETF, simDec28, 300), simPayout(t, simBondETF, simDec29, 100)))
 	r.mustAt(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=10000000")
@@ -248,6 +251,7 @@ func TestSimCatchesUpOnEveryExDateItMissedInDateOrder(t *testing.T) {
 }
 
 func TestSimCrashAroundADistributionNeitherLosesNorRepeatsIt(t *testing.T) {
+	t.Parallel()
 	for name, undo := range map[string][]string{
 		"before either file was saved":      {"account.json", "ledger.json"},
 		"after the account was saved":       {"ledger.json"},
@@ -257,6 +261,7 @@ func TestSimCrashAroundADistributionNeitherLosesNorRepeatsIt(t *testing.T) {
 		"neither saved and days of outage ": {"account.json", "ledger.json"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight", simPayout(t, simStockETF, simDec28, 300)))
 			r.startAndBuy(10_000_000)
 			before := map[string][]byte{"account.json": r.read("account.json"), "ledger.json": r.read("ledger.json")}
@@ -279,6 +284,7 @@ func TestSimCrashAroundADistributionNeitherLosesNorRepeatsIt(t *testing.T) {
 }
 
 func TestSimBooksADistributionLateWhenKISMovesTheFactorLate(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight", simPayout(t, simStockETF, simDec28, 300)))
 	r.quotes.lateFactor = map[string]time.Time{simStockETF: wp8bKST(simDec29, 12, 0, 0)}
 	r.startAndBuy(10_000_000)
@@ -335,6 +341,7 @@ func (r *simRun) equityTicks(session timeline.Date) int64 {
 }
 
 func TestSimMonthlyPlanIsSizedWithTheCreditAndKeptAfterwards(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simLiquid(simDualThroughJanuary("etf_equal_weight",
 		simPayout(t, simStockETF, simDec28, 300), simPayout(t, simStockETF, simDec30, 700))))
 	r.startAndBuy(100_000_000)
@@ -372,6 +379,7 @@ func equalTargets(x, y map[string]int64) bool {
 }
 
 func TestSimStopsAtAStepThatIsOrCouldBeASplit(t *testing.T) {
+	t.Parallel()
 	plain := simDualThroughJanuary("etf_equal_weight")
 	prior := simRawClose(t, plain, simStockETF, simDec24) / fixed.Scale
 	split := simPayout(t, simStockETF, simDec28, 0)
@@ -383,6 +391,7 @@ func TestSimStopsAtAStepThatIsOrCouldBeASplit(t *testing.T) {
 		"more than the derivation calls cash": simPayout(t, simStockETF, simDec28, prior*12/100),
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight", adj))
 			r.startAndBuy(10_000_000)
 			r.mustAt(simDec28, 8, 0)
@@ -401,6 +410,7 @@ func TestSimStopsAtAStepThatIsOrCouldBeASplit(t *testing.T) {
 }
 
 func TestSimBootstrapTakesBookedDistributionsAsOpeningCash(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight",
 		simPayout(t, simStockETF, simDec28, 300), simPayout(t, simStockETF, simDec29, 200), simPayout(t, simStockETF, simDec30, 100)))
 	r.startAndBuy(10_000_000)

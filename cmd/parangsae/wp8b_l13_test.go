@@ -12,6 +12,7 @@ import (
 )
 
 func TestWP8bL13LedgerStateStaysBoundToOneLiveStrategy(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 100_000_000)
 	f.windows = wp8bProductionSessionWindows
 	mon := timeline.MakeDate(2026, time.December, 21)
@@ -59,6 +60,7 @@ func wp8bWithStrategy(args []string, strategy string) []string {
 }
 
 func TestWP8bL13DisclosureLedgerStateIsBoundToItsFirstStrategy(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		first, second string
 		bound         string
@@ -91,6 +93,7 @@ func TestWP8bL13DisclosureLedgerStateIsBoundToItsFirstStrategy(t *testing.T) {
 }
 
 func TestWP8bL13BootstrapBindsTheLedgerStateToItsStrategy(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bClosedMarket
 	if err := os.Remove(f.ledger); err != nil {

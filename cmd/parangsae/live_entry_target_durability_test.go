@@ -128,6 +128,7 @@ func fillCrashedEntry(t *testing.T, tc entryCrashCase, v *wp8bVenue, cashWon int
 }
 
 func TestLiveEntryInterruptedBeforeItsSnapshotStillSellsOnThePlannedDay(t *testing.T) {
+	t.Parallel()
 	const cashWon = 50_000_000
 	for _, tc := range entryCrashCases() {
 		for _, crash := range []string{"while_the_order_is_posted", "after_the_report_is_logged"} {
@@ -163,6 +164,7 @@ func TestLiveEntryInterruptedBeforeItsSnapshotStillSellsOnThePlannedDay(t *testi
 }
 
 func TestLiveEntryIsHeldUntilItsExitTargetIsOnDisk(t *testing.T) {
+	t.Parallel()
 	tc := entryCrashCases()[0]
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
@@ -196,6 +198,7 @@ func TestLiveEntryIsHeldUntilItsExitTargetIsOnDisk(t *testing.T) {
 }
 
 func TestLiveRejectedEntryLeavesTheSymbolOpenToARivalOfferInTheSamePoll(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	offers := w2AddRivalOffers(t, v, w2SessionsAfterOffer(2))

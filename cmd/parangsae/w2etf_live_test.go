@@ -257,11 +257,13 @@ func (p w2etfParityRun) requireLiveMatchesCourt(t *testing.T) (map[timeline.Date
 }
 
 func TestW2ETFAdapterMatchesCourtThroughRestartsDistributionsAndSplits(t *testing.T) {
+	t.Parallel()
 	days := wp8bSessionsEndingAt(timeline.MakeDate(2026, time.December, 18), 362)
 	firstLive := w2etfFirstMonthEndFrom(days, 302)
 	secondMonthEnd := w2etfFirstMonthEndFrom(days, firstLive+1)
 	for _, c := range w2etfCases() {
 		t.Run(c.key, func(t *testing.T) {
+			t.Parallel()
 			dual := w2etfDualBars(c, days, []w2etfAdjustment{
 				{symbol: c.assets[0], session: 150, payout: 400},
 				{symbol: c.assets[2], session: 210, split: 5},
@@ -281,11 +283,13 @@ func TestW2ETFAdapterMatchesCourtThroughRestartsDistributionsAndSplits(t *testin
 }
 
 func TestW2ETFLiveKeepsDecidingWhenADistributionMeetsAZeroVolumeSession(t *testing.T) {
+	t.Parallel()
 	days := wp8bSessionsEndingAt(timeline.MakeDate(2026, time.December, 18), 362)
 	firstLive := w2etfFirstMonthEndFrom(days, 302)
 	monthEnd := w2etfFirstMonthEndFrom(days, firstLive+1)
 	for _, key := range []string{"etf_equal_weight", "etf_risk_parity_v2"} {
 		t.Run(key, func(t *testing.T) {
+			t.Parallel()
 			c := w2etfStrategyCase{key, w2etfMultiAsset}
 			dual := w2etfDualBars(c, days, []w2etfAdjustment{
 				{symbol: "136340", session: firstLive - 20, idle: true},
@@ -304,6 +308,7 @@ func TestW2ETFLiveKeepsDecidingWhenADistributionMeetsAZeroVolumeSession(t *testi
 }
 
 func TestW2ETFLiveRefusesAUniverseThatDiffersFromThePinnedOne(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 100_000_000)
 	for _, c := range w2etfCases() {
 		pinned := w2etfUniverseMembers(c)
@@ -326,6 +331,7 @@ func TestW2ETFLiveRefusesAUniverseThatDiffersFromThePinnedOne(t *testing.T) {
 }
 
 func TestW2ETFFirstLiveRunMidMonthTradesTheLastCompletedMonthInTheClosingAuction(t *testing.T) {
+	t.Parallel()
 	c := w2etfStrategyCase{"etf_equal_weight", w2etfMultiAsset}
 	monday, tuesday := timeline.MakeDate(2026, time.December, 21), timeline.MakeDate(2026, time.December, 22)
 	bars := make(map[string][]pit.MarketBar)
@@ -357,6 +363,7 @@ func TestW2ETFFirstLiveRunMidMonthTradesTheLastCompletedMonthInTheClosingAuction
 }
 
 func TestW2ETFSnapshotRejectsAPoisonedMonthlyPlan(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ledger.json")
 	cash, err := fixed.CashFromInt(10_000_000)
@@ -404,6 +411,7 @@ func TestW2ETFSnapshotRejectsAPoisonedMonthlyPlan(t *testing.T) {
 }
 
 func TestW2ETFPathStateIsRefusedByTheWrongStrategy(t *testing.T) {
+	t.Parallel()
 	plan := liveAdapterPathState{plan: monthlyETFPlan{decidedOn: timeline.MakeDate(2026, time.November, 30), targetShares: map[string]int64{"069500": 1}}}
 	stops := liveAdapterPathState{peaks: map[string]fixed.Price{"069500": wp9Px(30_000)}}
 	cta := &etfCTAStrat{hist: newBarHistory(5)}
@@ -424,6 +432,7 @@ func TestW2ETFPathStateIsRefusedByTheWrongStrategy(t *testing.T) {
 }
 
 func TestW2ETFFirstLivePlanCountsHoldingsBookedToday(t *testing.T) {
+	t.Parallel()
 	c := w2etfStrategyCase{"etf_equal_weight", w2etfMultiAsset}
 	tuesday := timeline.MakeDate(2026, time.December, 22)
 	days := wp8bSessionsEndingAt(timeline.MakeDate(2026, time.December, 21), 310)

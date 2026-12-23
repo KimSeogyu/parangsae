@@ -10,6 +10,7 @@ import (
 )
 
 func TestLiveParsesAnAfterHoursFilingOnItsSubmissionDateLikeCourt(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	submitted := timeline.MakeDate(2024, time.December, 13)
 	published := timeline.MakeDate(2024, time.December, 16)

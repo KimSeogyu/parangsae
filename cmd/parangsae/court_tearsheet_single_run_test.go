@@ -9,6 +9,7 @@ import (
 )
 
 func TestCourtTearsheetShowsTheJudgedRunWithoutRunningTheStrategyAgain(t *testing.T) {
+	t.Parallel()
 	stream, dataSHA, err := LoadStreamJSONL(buildWave1CETFStreamFile(t, t.TempDir()))
 	if err != nil {
 		t.Fatal(err)

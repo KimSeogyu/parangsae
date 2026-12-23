@@ -21,6 +21,7 @@ import (
 )
 
 func TestWP5CorruptKISDualCacheFailsClosed(t *testing.T) {
+	t.Parallel()
 	m := newWP5Market(t)
 	srv := m.start()
 	dir := t.TempDir()
@@ -46,6 +47,7 @@ func TestWP5CorruptKISDualCacheFailsClosed(t *testing.T) {
 }
 
 func TestWP5KISCollectionResumesFromCoveringCache(t *testing.T) {
+	t.Parallel()
 	m := newWP5Market(t)
 	m.kisRows["069500"] = wp5FlatRows(timeline.MakeDate(2024, time.December, 16), timeline.MakeDate(2024, time.December, 20), 35_000)
 	m.kisRows["148070"] = wp5FlatRows(timeline.MakeDate(2024, time.December, 16), timeline.MakeDate(2024, time.December, 20), 117_000)
@@ -135,6 +137,7 @@ func wp5DistributionAcrossWindowStartRows() []wp5KISRow {
 }
 
 func TestWP5WideKISCacheReuseMatchesFreshCollection(t *testing.T) {
+	t.Parallel()
 	m := newWP5Market(t)
 	m.kisRows["148070"] = wp5DistributionAcrossWindowStartRows()
 	srv := m.start()
@@ -177,6 +180,7 @@ func TestWP5WideKISCacheReuseMatchesFreshCollection(t *testing.T) {
 }
 
 func TestWP5CacheOnlyStreamRejectsNarrowerCache(t *testing.T) {
+	t.Parallel()
 	m := newWP5Market(t)
 	srv := m.start()
 	dir := t.TempDir()
@@ -208,6 +212,7 @@ func TestWP5CacheOnlyStreamRejectsNarrowerCache(t *testing.T) {
 }
 
 func TestWP5CollectUsesOneClockForEverySymbol(t *testing.T) {
+	t.Parallel()
 	m := newWP5Market(t)
 	m.kisRows["069500"] = wp5FlatRows(timeline.MakeDate(2024, time.December, 16), timeline.MakeDate(2024, time.December, 20), 35_000)
 	m.kisRows["148070"] = wp5FlatRows(timeline.MakeDate(2024, time.December, 16), timeline.MakeDate(2024, time.December, 20), 117_000)
@@ -293,6 +298,7 @@ func wp5FChartEventRun(t *testing.T, rec *barCacheRecord) (string, error) {
 }
 
 func TestWP5CachedInSessionFChartBarIsDroppedOnReread(t *testing.T) {
+	t.Parallel()
 	streamPath, err := wp5FChartEventRun(t, &barCacheRecord{
 		CollectedAtUs: timeline.UtcMicros(wp5KST(2024, time.December, 27, 9, 21).UnixMicro()),
 		From:          timeline.MakeDate(2024, time.December, 20),
@@ -313,12 +319,14 @@ func TestWP5CachedInSessionFChartBarIsDroppedOnReread(t *testing.T) {
 }
 
 func TestWP5FChartCacheWithoutCollectionRecordFailsClosed(t *testing.T) {
+	t.Parallel()
 	if _, err := wp5FChartEventRun(t, nil); !errors.Is(err, ErrBarCacheUnproven) {
 		t.Fatalf("expected an fchart cache without collection record to fail closed, got %v", err)
 	}
 }
 
 func TestWP5FChartFetchRecordsCollectionTime(t *testing.T) {
+	t.Parallel()
 	m := newWP5Market(t)
 	m.kisRows["005930"] = wp5FlatRows(timeline.MakeDate(2024, time.December, 16), timeline.MakeDate(2024, time.December, 20), 50_000)
 	m.fchartXML["005930"] = `<chartdata symbol="005930"><item data="20241219|50000|50100|49900|50000|50000"/><item data="20241220|50000|50100|49900|50000|50000"/></chartdata>`

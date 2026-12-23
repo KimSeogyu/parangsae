@@ -41,6 +41,7 @@ func runLiveSyncGateScenario(t *testing.T, statusUnavailable bool) liveSyncGateO
 }
 
 func TestLiveSkipsNewEntriesWhileAnAckedOrderStatusIsUnavailable(t *testing.T) {
+	t.Parallel()
 	if control := runLiveSyncGateScenario(t, false); control.posts != 2 || control.pollErr != nil {
 		t.Fatalf("control: with a clean sync the second offer must be entered, posts=%d err=%v", control.posts, control.pollErr)
 	}

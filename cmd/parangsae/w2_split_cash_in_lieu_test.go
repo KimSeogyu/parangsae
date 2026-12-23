@@ -36,6 +36,7 @@ func w2HaltedReverseSplitBars(t *testing.T) []kis.DualDailyBar {
 }
 
 func TestW2FractionalSplitDuringHaltPricesCashInLieuAtFirstTradableOpen(t *testing.T) {
+	t.Parallel()
 	dual := w2HaltedReverseSplitBars(t)
 	_, recs, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: "005930", market: instrument.MarketKRXKOSPI,
@@ -51,6 +52,7 @@ func TestW2FractionalSplitDuringHaltPricesCashInLieuAtFirstTradableOpen(t *testi
 }
 
 func TestW2FractionalSplitWithOnlyHaltedBarsFailsClosed(t *testing.T) {
+	t.Parallel()
 	dual := w2HaltedReverseSplitBars(t)[:3]
 	_, recs, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: "005930", market: instrument.MarketKRXKOSPI,

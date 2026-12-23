@@ -37,6 +37,7 @@ import (
 )
 
 func TestRunDispatchRejectsUnknownSubcommand(t *testing.T) {
+	t.Parallel()
 	if rc := run(nil); rc != 2 {
 		t.Fatalf("empty args: got %d want 2", rc)
 	}
@@ -49,6 +50,7 @@ func TestRunDispatchRejectsUnknownSubcommand(t *testing.T) {
 }
 
 func TestRunLiveRejectsModeLiveFailClosed(t *testing.T) {
+	t.Parallel()
 	rc := run([]string{
 		"live",
 		"--mode=live",
@@ -63,6 +65,7 @@ func TestRunLiveRejectsModeLiveFailClosed(t *testing.T) {
 }
 
 func TestBuildCredReportRedactsSecretsAndWarnsOnWideMode(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	widePath := filepath.Join(dir, "wide.env")
 	strictPath := filepath.Join(dir, "secrets.env")
@@ -155,6 +158,7 @@ func snapshotRunResult(t *testing.T, res *engine.RunResult) []byte {
 }
 
 func TestBuiltInStrategiesMultiSymbol20IterationDeterminism(t *testing.T) {
+	t.Parallel()
 	type symSpec struct {
 		code string
 		mkt  instrument.Market
@@ -303,6 +307,7 @@ func TestBuiltInStrategiesMultiSymbol20IterationDeterminism(t *testing.T) {
 }
 
 func TestBuiltInStrategiesLimitLockRejectionRecovery(t *testing.T) {
+	t.Parallel()
 	initCash, _ := fixed.CashFromInt(20_000_000)
 	cfg := engine.RunConfig{
 		Mode:            execution.ModeBacktest,
@@ -482,6 +487,7 @@ func TestBuiltInStrategiesLimitLockRejectionRecovery(t *testing.T) {
 }
 
 func TestRightsIgnoresWithdrawnPreferredAndTenderExitsOnCancelledResult(t *testing.T) {
+	t.Parallel()
 	initCash, _ := fixed.CashFromInt(50_000_000)
 	cfg := engine.RunConfig{
 		Mode:            execution.ModeBacktest,
@@ -628,6 +634,7 @@ func TestRightsIgnoresWithdrawnPreferredAndTenderExitsOnCancelledResult(t *testi
 }
 
 func TestStreamJSONLCodecRoundTripAndOrdering(t *testing.T) {
+	t.Parallel()
 	if _, err := FormatMarket(instrument.Market(99)); err == nil {
 		t.Fatal("expected FormatMarket to reject unknown market")
 	}
@@ -817,6 +824,7 @@ func TestStreamJSONLCodecRoundTripAndOrdering(t *testing.T) {
 }
 
 func TestLoadStreamJSONLStrictRejectionWithLineErrors(t *testing.T) {
+	t.Parallel()
 	validLine1 := `{"kind":"bar","date":"2024-05-02","event_ts":1714631400000000,"available_ts":1714631400000000,"received_ts":1714631400000000,"symbol":"005930","market":"KRX_KOSPI","bar":{"raw_open":"10000","raw_high":"10100","raw_low":"9900","raw_close":"10000","prev_close":"10000","volume":"50000","is_halted":false,"is_delisted":false,"verified_raw":true}}`
 
 	cases := []struct {
@@ -893,6 +901,7 @@ func TestLoadStreamJSONLStrictRejectionWithLineErrors(t *testing.T) {
 }
 
 func TestReconcileSymbolTimelineThreeTiersAndDelist(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2022, time.May, 2)
 	d2 := timeline.MakeDate(2022, time.May, 3)
 	d3 := timeline.MakeDate(2022, time.May, 4)
@@ -1067,6 +1076,7 @@ func buildCLITenderRecords(startYear, numCycles int) []StreamRecord {
 }
 
 func TestRunCourtCLISingleShotUnlockHoldout(t *testing.T) {
+	t.Parallel()
 	dir := courtTestRepo(t, "github.com/KimSeogyu/parangsae")
 	preregPath := filepath.Join(dir, "research", "prereg", "prereg.md")
 	devPath := filepath.Join(dir, "dev_stream.jsonl")
@@ -1835,6 +1845,7 @@ func setMockLiveCreds(t *testing.T) {
 }
 
 func TestRunLiveFlagValidationAndZeroPollIntervalNoPanic(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		args []string
@@ -1899,6 +1910,7 @@ func writeTestCourtReceipt(t *testing.T, dir, name string, v court.Verdict) stri
 }
 
 func TestRunLiveVerifiedReceiptGateEndToEnd(t *testing.T) {
+	t.Parallel()
 	host := newLiveTestHost(wp8bLegacyTestsAssumeOpenMarket)
 	h := newMockLiveHarness(t, 50_000_000)
 	dir := t.TempDir()
@@ -2040,6 +2052,7 @@ func TestRunLiveVerifiedReceiptGateEndToEnd(t *testing.T) {
 }
 
 func TestRunLivePersistedLedgerBootstrapDriftAndHaltReset(t *testing.T) {
+	t.Parallel()
 	host := newLiveTestHost(wp8bLegacyTestsAssumeOpenMarket)
 	h := newMockLiveHarness(t, 50_000_000)
 	dir := t.TempDir()
@@ -2109,6 +2122,7 @@ func TestRunLivePersistedLedgerBootstrapDriftAndHaltReset(t *testing.T) {
 }
 
 func TestRunLivePaperOnceIntradayTenderDispatchCycle(t *testing.T) {
+	t.Parallel()
 	host := newLiveTestHost(wp8bLegacyTestsAssumeOpenMarket)
 	h := newMockLiveHarness(t, 50_000_000)
 	dir := t.TempDir()
@@ -2307,6 +2321,7 @@ func (p *syncFillPort) FetchAccountState(_ context.Context) (execution.AccountSt
 }
 
 func TestLiveRunnerFillPersistenceRolloverExitAndDailyLossHalt(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	walPath := filepath.Join(dir, "fill.wal.jsonl")
 	ledgerPath := filepath.Join(dir, "fill.ledger.json")
@@ -2511,6 +2526,7 @@ func TestLiveRunnerFillPersistenceRolloverExitAndDailyLossHalt(t *testing.T) {
 }
 
 func TestLiveRunnerRightsStrategyAnd50PagePaginationCap(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	walPath := filepath.Join(dir, "rights.wal.jsonl")
 	ledgerPath := filepath.Join(dir, "rights.ledger.json")
@@ -2641,6 +2657,7 @@ func TestLiveRunnerRightsStrategyAnd50PagePaginationCap(t *testing.T) {
 }
 
 func TestCollectAndLiveSkipAttachmentAmendmentsAndStatus014Filings(t *testing.T) {
+	t.Parallel()
 	day := timeline.MakeDate(2024, time.June, 21)
 	endDt := timeline.MakeDate(2024, time.July, 22)
 	rceptCash := "20240621000001"
@@ -2925,6 +2942,7 @@ func (r repeatByteReader) Read(p []byte) (int, error) {
 }
 
 func TestAstraStreamUSMarketTimestampsDateValidationAnd17MiBJSONLRoundTrip(t *testing.T) {
+	t.Parallel()
 	usDateEDT := timeline.MakeDate(2024, time.June, 3)
 	usPx, _ := fixed.PriceFromInt(190)
 	usVol, _ := fixed.QtyFromInt(1_000_000)
@@ -3033,6 +3051,7 @@ func TestAstraStreamUSMarketTimestampsDateValidationAnd17MiBJSONLRoundTrip(t *te
 }
 
 func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2022, time.May, 2)
 	d2 := timeline.MakeDate(2022, time.May, 3)
 	d3 := timeline.MakeDate(2022, time.May, 4)
@@ -3194,6 +3213,7 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 }
 
 func TestAstraCollectSurvivorshipPostFilingBarsAliveNoFakeDelistAndBoundaryDelist(t *testing.T) {
+	t.Parallel()
 	fri := timeline.MakeDate(2024, time.May, 3)
 	thu := timeline.MakeDate(2024, time.May, 2)
 	endDt := timeline.MakeDate(2024, time.May, 10)
@@ -3392,6 +3412,7 @@ func TestAstraCollectSurvivorshipPostFilingBarsAliveNoFakeDelistAndBoundaryDelis
 }
 
 func TestAstraStrategyGuardsTenderCancelNoRebuyExpiredRejectAndRights0900CumRightsGuard(t *testing.T) {
+	t.Parallel()
 	initCash, _ := fixed.CashFromInt(50_000_000)
 	cfg := engine.RunConfig{
 		Mode:            execution.ModeBacktest,
@@ -3585,6 +3606,7 @@ func (p *staticAccountPort) FetchAccountState(_ context.Context) (execution.Acco
 }
 
 func TestAstraLiveBootstrapZeroAndNegativeSettledT2CashConservationAndReconcile(t *testing.T) {
+	t.Parallel()
 	dt := timeline.MakeDate(2026, time.May, 6)
 	cash10m, _ := fixed.CashFromInt(10_000_000)
 	cash0, _ := fixed.CashFromInt(0)
@@ -3653,6 +3675,7 @@ func TestAstraLiveBootstrapZeroAndNegativeSettledT2CashConservationAndReconcile(
 }
 
 func TestAstraLiveAsyncKISEndToEndSyncWorkingOrdersCancelDeltaAndRestartReconcile(t *testing.T) {
+	t.Parallel()
 	host := newLiveTestHost(wp8bLegacyTestsAssumeOpenMarket)
 	dir := t.TempDir()
 	walPath := filepath.Join(dir, "async.wal.jsonl")
@@ -4110,6 +4133,7 @@ func TestAstraLiveAsyncKISEndToEndSyncWorkingOrdersCancelDeltaAndRestartReconcil
 }
 
 func TestAstraR203CourtCLIRejectsEmptyScratchTrialLog(t *testing.T) {
+	t.Parallel()
 	dir := courtTestRepo(t, "github.com/KimSeogyu/parangsae")
 	preregPath := filepath.Join(dir, "research", "prereg", "prereg.md")
 	devPath := filepath.Join(dir, "dev.jsonl")
@@ -4136,6 +4160,7 @@ func TestAstraR203CourtCLIRejectsEmptyScratchTrialLog(t *testing.T) {
 }
 
 func TestAstraR201LiveMultiSliceVWAPAndPrimeRemainderZeroTickReconcile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	todayDate := timeline.MakeDate(2025, time.March, 5)
 	todayCompact := todayDate.Compact()
@@ -4406,6 +4431,7 @@ func TestAstraR201LiveMultiSliceVWAPAndPrimeRemainderZeroTickReconcile(t *testin
 }
 
 func TestAstraR204WithdrawnTenderCancelDeniedRaceAndSamePollRivalOffer(t *testing.T) {
+	t.Parallel()
 	todayDate := timeline.MakeDate(2025, time.March, 5)
 	todayCompact := todayDate.Compact()
 	endDate := timeline.MakeDate(2025, time.March, 28)
@@ -4990,6 +5016,7 @@ func TestAstraR204WithdrawnTenderCancelDeniedRaceAndSamePollRivalOffer(t *testin
 }
 
 func TestAstra2ReconcileHaltBeforeParSplitSynthesizesSplit(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2024, time.April, 29)
 	d2 := timeline.MakeDate(2024, time.April, 30)
 	d3 := timeline.MakeDate(2024, time.May, 2)
@@ -5030,6 +5057,7 @@ func TestAstra2ReconcileHaltBeforeParSplitSynthesizesSplit(t *testing.T) {
 }
 
 func TestAstra2ReconcileSameDayDualSplitsFoldSequentially(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2024, time.May, 2)
 	d2 := timeline.MakeDate(2024, time.May, 3)
 	p100k, _ := fixed.PriceFromInt(100_000)
@@ -5054,6 +5082,7 @@ func TestAstra2ReconcileSameDayDualSplitsFoldSequentially(t *testing.T) {
 }
 
 func TestAstra2TenderStrategyRejectsMixedCashShareSwap(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2024, time.May, 2)
 	dEnd := timeline.MakeDate(2024, time.May, 20)
 	p10k, _ := fixed.PriceFromInt(10_000)
@@ -5104,6 +5133,7 @@ func TestAstra2TenderStrategyRejectsMixedCashShareSwap(t *testing.T) {
 }
 
 func TestAstra2TenderStrategyHandlesPostEntryAmendments(t *testing.T) {
+	t.Parallel()
 	t.Run("ineligible_amendment_triggers_immediate_exit", func(t *testing.T) {
 		d1 := timeline.MakeDate(2024, time.May, 2)
 		d2 := timeline.MakeDate(2024, time.May, 3)
@@ -5249,6 +5279,7 @@ func TestAstra2TenderStrategyHandlesPostEntryAmendments(t *testing.T) {
 }
 
 func TestAstra2DecodeStreamJSONLValidatesDisclosureDateAndRceptNo(t *testing.T) {
+	t.Parallel()
 	d := timeline.MakeDate(2024, time.May, 2)
 	dPrev := timeline.MakeDate(2024, time.May, 1)
 	okEvUs := d.KSTMarketOpenMicros() + 3600*1_000_000
@@ -5384,6 +5415,7 @@ func TestAstra2CollectHistoricalWindowNoFutureStatus58Delist(t *testing.T) {
 }
 
 func TestAstra2SizeLiveEntryRejectsWhenSpotExceedsMaxOrderKRW(t *testing.T) {
+	t.Parallel()
 	remCash := int64(50_000_000) * fixed.Scale
 	spot, _ := fixed.PriceFromInt(2_000_000)
 	maxOrder, _ := fixed.NotionalFromInt(1_000_000)
@@ -5394,6 +5426,7 @@ func TestAstra2SizeLiveEntryRejectsWhenSpotExceedsMaxOrderKRW(t *testing.T) {
 }
 
 func TestAstra2BuildExactNotionalFillEventsExactWhenInitialPxTooHigh(t *testing.T) {
+	t.Parallel()
 	d := timeline.MakeDate(2024, time.May, 2)
 	settle := instrument.AddKRXTradingDays(d, 2)
 	qty, _ := fixed.QtyFromInt(3)
@@ -5422,6 +5455,7 @@ func TestAstra2BuildExactNotionalFillEventsExactWhenInitialPxTooHigh(t *testing.
 }
 
 func TestAstra2LiveExitEpochPreventsCollisionAndRejectExhaustion(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	todayDate := timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))
 	todayCompact := todayDate.Compact()
@@ -5546,6 +5580,7 @@ func TestAstra2LiveExitEpochPreventsCollisionAndRejectExhaustion(t *testing.T) {
 }
 
 func TestAstra2LivePollDoesNotPoisonRivalOfferInWithdrawalPoll(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	todayDate := timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))
 	todayCompact := todayDate.Compact()
@@ -5696,6 +5731,7 @@ func (p *scriptedExitPort) QueryOrder(_ context.Context, req execution.QueryOrde
 }
 
 func TestLiveReduceOnlyExitRotatesAfterExpiredOrCanceled(t *testing.T) {
+	t.Parallel()
 	todayDate := timeline.MakeDate(2024, time.May, 2)
 	todayCompact := todayDate.Compact()
 	p10k, _ := fixed.PriceFromInt(10_000)
@@ -5768,6 +5804,7 @@ func TestLiveReduceOnlyExitRotatesAfterExpiredOrCanceled(t *testing.T) {
 }
 
 func TestStreamKRXETFRoundTrip(t *testing.T) {
+	t.Parallel()
 	mktStr, err := FormatMarket(instrument.MarketKRXETF)
 	if err != nil || mktStr != "KRX_ETF" {
 		t.Fatalf("FormatMarket(MarketKRXETF) = %q, %v", mktStr, err)
@@ -5812,6 +5849,7 @@ func TestStreamKRXETFRoundTrip(t *testing.T) {
 }
 
 func TestStreamFundamentalAndSeriesRoundTripAndDeterministicHash(t *testing.T) {
+	t.Parallel()
 	pEnd := timeline.MakeDate(2025, time.December, 31)
 	pStart := timeline.MakeDate(2025, time.January, 1)
 	fDate := timeline.MakeDate(2026, time.March, 12)

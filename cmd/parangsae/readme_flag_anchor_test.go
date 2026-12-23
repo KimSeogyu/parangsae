@@ -7,6 +7,7 @@ import (
 )
 
 func TestReadmeCourtFlagAnchorsNameTheFileThatDefinesTheFlag(t *testing.T) {
+	t.Parallel()
 	readme, err := os.ReadFile("README.md")
 	if err != nil {
 		t.Fatal(err)

@@ -44,6 +44,7 @@ func w2KISAndFChartRun(t *testing.T, xml string) (string, error) {
 }
 
 func TestW2OldInvalidFChartRowDoesNotBlockTheRequestedWindow(t *testing.T) {
+	t.Parallel()
 	streamPath, err := w2KISAndFChartRun(t, w2FChartXML(
 		"20060221|905|901|890|910|1000",
 		"20241213|50000|50100|49900|50000|50000",
@@ -58,6 +59,7 @@ func TestW2OldInvalidFChartRowDoesNotBlockTheRequestedWindow(t *testing.T) {
 }
 
 func TestW2InvalidFChartRowInsideTheWindowStillFails(t *testing.T) {
+	t.Parallel()
 	streamPath, err := w2KISAndFChartRun(t, w2FChartXML(
 		"20241213|50000|50100|49900|50000|50000",
 		"20241216|905|901|890|910|1000",

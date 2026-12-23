@@ -35,6 +35,7 @@ func w2etfDerivedPayouts(t *testing.T, dual []kis.DualDailyBar, from timeline.Da
 }
 
 func TestW2ETFDistributionAroundAZeroVolumeSessionIsDatedByTheFactorOfItsRow(t *testing.T) {
+	t.Parallel()
 	etf := instrument.MarketKRXETF
 	d := func(day int) timeline.Date { return timeline.MakeDate(2013, time.December, day) }
 	row := func(day int, closeWon, volume, adjWon int64) kis.DualDailyBar {

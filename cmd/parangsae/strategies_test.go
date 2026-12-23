@@ -20,6 +20,7 @@ import (
 )
 
 func TestWave3IntegerMathHelpers(t *testing.T) {
+	t.Parallel()
 	if got := isqrtUint64(0); got != 0 {
 		t.Fatalf("isqrtUint64(0) = %d", got)
 	}
@@ -139,6 +140,7 @@ func makeWave3ETFStream(t *testing.T, n int) *timeline.Stream {
 }
 
 func TestWave3AllStrategiesPassP1AndP2WithETFZeroSellTax(t *testing.T) {
+	t.Parallel()
 	stream := makeWave3ETFStream(t, 40)
 	initCash, _ := fixed.CashFromInt(50_000_000)
 	cfg := engine.RunConfig{
@@ -190,6 +192,7 @@ func TestWave3AllStrategiesPassP1AndP2WithETFZeroSellTax(t *testing.T) {
 }
 
 func TestWave4StreamRoundTripAndBuybackCliffP1P2(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2026, time.April, 1)
 	d2 := timeline.MakeDate(2026, time.April, 2)
 	d3 := timeline.MakeDate(2026, time.April, 3)
@@ -235,6 +238,7 @@ func TestWave4StreamRoundTripAndBuybackCliffP1P2(t *testing.T) {
 }
 
 func TestWave5DividendCarryAndCBRefixP1P2(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2026, time.March, 16)
 	d2 := timeline.MakeDate(2026, time.March, 17)
 	d3 := timeline.MakeDate(2026, time.March, 18)
@@ -280,6 +284,7 @@ func TestWave5DividendCarryAndCBRefixP1P2(t *testing.T) {
 }
 
 func TestWave6SeriesCSVMergeAndFlowSmartMoneyP1P2(t *testing.T) {
+	t.Parallel()
 	csvData := "date,series,symbol,unit,value,available_ts,revision_id\n" +
 		"2026-01-02,FLOW_FOREIGN_NET_KRW,005930,KRW,10000000000,2026-01-02T15:30:00+09:00,eod\n" +
 		"2026-01-02,FLOW_PENSION_NET_KRW,005930,KRW,5000000000,2026-01-02T15:30:00+09:00,eod\n" +
@@ -350,6 +355,7 @@ func TestWave6SeriesCSVMergeAndFlowSmartMoneyP1P2(t *testing.T) {
 }
 
 func TestWave9LongShortPairCourtP1P2(t *testing.T) {
+	t.Parallel()
 	p := func(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
 	q := func(v int64) fixed.Qty { x, _ := fixed.QtyFromInt(v); return x }
 	start := timeline.MakeDate(2026, time.January, 2)
@@ -440,6 +446,7 @@ func TestWave9LongShortPairCourtP1P2(t *testing.T) {
 }
 
 func TestWave10SpecialCAJSONLAndAllocatorCourtP1P2(t *testing.T) {
+	t.Parallel()
 	p := func(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
 	q := func(v int64) fixed.Qty { x, _ := fixed.QtyFromInt(v); return x }
 	d0 := timeline.MakeDate(2026, time.May, 4)
@@ -574,6 +581,7 @@ func (s *w10BuyOnceStrat) OnDecision(ctx *engine.CausalContext) ([]execution.Ord
 }
 
 func TestCollectAndReconcileAcceptMarketKRXETF(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{"KRX_ETF", "ETF", "etf"} {
 		mkt, err := parseCollectKRXMarket(raw)
 		if err != nil || mkt != instrument.MarketKRXETF {

@@ -409,6 +409,7 @@ func wp11StrategyFactoryForTest(t *testing.T, name string) func() engine.Strateg
 }
 
 func TestWP11EngineMatchesOracleOnSyntheticStream(t *testing.T) {
+	t.Parallel()
 	stream, recs, cal, holdout := wp11SynthOracleFixture(t, false)
 	cases := []struct {
 		wp11OracleCase
@@ -449,6 +450,7 @@ func TestWP11EngineMatchesOracleOnSyntheticStream(t *testing.T) {
 }
 
 func TestWP11SyntheticOracleStreamCoversRiskPaths(t *testing.T) {
+	t.Parallel()
 	stream, recs, cal, holdout := wp11SynthOracleFixture(t, false)
 	cfg, p := wp11OracleCaseConfig(t, holdout, wp11OracleCase{name: "probe", factory: wp11SynthProbeFactory(), costMarket: instrument.MarketKRXKOSPI, delay: 1})
 	rec := &wp11DecisionRecordingStrategy{inner: wp11SynthProbeFactory()()}
@@ -504,6 +506,7 @@ func TestWP11SyntheticOracleStreamCoversRiskPaths(t *testing.T) {
 }
 
 func TestWP11OracleDetectsPerturbedCostModel(t *testing.T) {
+	t.Parallel()
 	stream, recs, cal, holdout := wp11SynthOracleFixture(t, false)
 	base := wp11OracleCase{name: "probe", factory: wp11SynthProbeFactory(), costMarket: instrument.MarketKRXKOSPI, delay: 1}
 	for name, mutate := range map[string]func(*wp11OracleParams){
@@ -523,6 +526,7 @@ func TestWP11OracleDetectsPerturbedCostModel(t *testing.T) {
 }
 
 func TestWP11EngineAndOracleAgreeOnZeroCashFractionalSplitAbort(t *testing.T) {
+	t.Parallel()
 	stream, recs, cal, holdout := wp11SynthOracleFixture(t, true)
 	out := wp11RunOracleCase(t, stream, recs, cal, holdout, wp11OracleCase{name: "probe_zero_cil", factory: wp11SynthProbeFactory(), costMarket: instrument.MarketKRXKOSPI, delay: 1}, nil)
 	wp11ReportOracleDiffs(t, "probe_zero_cil", out)
@@ -535,6 +539,7 @@ func TestWP11EngineAndOracleAgreeOnZeroCashFractionalSplitAbort(t *testing.T) {
 }
 
 func TestWP11OracleClosingAuctionLockFollowsKRXPriceLimits(t *testing.T) {
+	t.Parallel()
 	won := func(v int64) *big.Int { return wp11Mul(wp11Int(v), wp11Int(wp11Scale)) }
 	d := wp11MustOracleDate(t, "2024-06-13")
 	for _, c := range []struct {
@@ -563,6 +568,7 @@ func TestWP11OracleClosingAuctionLockFollowsKRXPriceLimits(t *testing.T) {
 }
 
 func TestWP11OracleCalendarSearchIsBounded(t *testing.T) {
+	t.Parallel()
 	cal := wp11OracleCalendar{20230102: true}
 	if _, ok := cal.addTradingDays(wp11MustOracleDate(t, "2023-01-02"), 2); ok {
 		t.Fatal("T+2 past the end of the calendar must fail instead of looping")

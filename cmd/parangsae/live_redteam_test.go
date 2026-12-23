@@ -38,6 +38,7 @@ func TestRT_V05_RunLiveRejectsPlaintextRemoteHTTPBaseURL(t *testing.T) {
 }
 
 func TestRT_V08_LoadLiveSnapshotRejectsPoisonedState(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cases := []struct {
 		name string
@@ -113,6 +114,7 @@ func TestRT_V08_LoadLiveSnapshotRejectsPoisonedState(t *testing.T) {
 }
 
 func TestRT_V18_BuyFeesTrackedInDailyLossAndNoOpLiveStrategiesRejected(t *testing.T) {
+	t.Parallel()
 	for _, noop := range []string{"buyback_cliff", "dividend_carry", "cb_refix"} {
 		if _, _, err := resolveLiveStrategy(noop); err == nil {
 			t.Fatalf("expected resolveLiveStrategy(%q) to fail for unsupported no-op live strategy", noop)

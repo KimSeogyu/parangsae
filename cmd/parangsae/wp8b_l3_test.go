@@ -13,6 +13,7 @@ import (
 )
 
 func TestWP8bL3NoOrdersOutsideKRXRegularSessionAndQueueForNextSession(t *testing.T) {
+	t.Parallel()
 	thu := timeline.MakeDate(2026, time.December, 24)
 	xmas := timeline.MakeDate(2026, time.December, 25)
 	sat := timeline.MakeDate(2026, time.December, 26)
@@ -136,6 +137,7 @@ func TestWP8bL3NoOrdersOutsideKRXRegularSessionAndQueueForNextSession(t *testing
 }
 
 func TestWP8bL3WithdrawalCancelAllowedInClosingCallButNotAfterClose(t *testing.T) {
+	t.Parallel()
 	day := timeline.MakeDate(2026, time.December, 22)
 	for _, tc := range []struct {
 		label      string

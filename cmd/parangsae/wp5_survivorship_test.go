@@ -30,6 +30,7 @@ func wp5Disclosures(recs []StreamRecord) []string {
 }
 
 func TestWP5SurvivorshipSameDayFilingIsPendingAndPartialBarIsNotCoverage(t *testing.T) {
+	t.Parallel()
 	m := wp5PartialSessionMarket(t)
 	m.filings = []opendart.ListItem{wp5TenderFiling("20241226000001"), wp5TenderFiling("20241227000001")}
 	srv := m.start()
@@ -63,6 +64,7 @@ func TestWP5SurvivorshipSameDayFilingIsPendingAndPartialBarIsNotCoverage(t *test
 }
 
 func TestWP5SurvivorshipWindowEndFilingIsPending(t *testing.T) {
+	t.Parallel()
 	m := newWP5Market(t)
 	m.kisRows["005930"] = wp5FlatRows(timeline.MakeDate(2024, time.December, 20), timeline.MakeDate(2024, time.December, 30), 50_000)
 	m.corpCodes["005930"] = "00126380"
@@ -88,6 +90,7 @@ func TestWP5SurvivorshipWindowEndFilingIsPending(t *testing.T) {
 }
 
 func TestWP5SurvivorshipMissingBlocksAndAllowFlagKeepsFilings(t *testing.T) {
+	t.Parallel()
 	m := newWP5Market(t)
 	m.kisRows["005930"] = wp5FlatRows(timeline.MakeDate(2024, time.December, 16), timeline.MakeDate(2024, time.December, 20), 50_000)
 	m.corpCodes["005930"] = "00126380"

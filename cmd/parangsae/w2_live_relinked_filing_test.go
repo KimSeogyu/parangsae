@@ -18,6 +18,7 @@ func w2AddReoffer(t *testing.T, v *wp8bVenue) w2Reoffer {
 }
 
 func TestW2LiveLateParentReleasesTheNewestAmendmentOfItsLineage(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	o := w2AddReoffer(t, v)
@@ -34,6 +35,7 @@ func TestW2LiveLateParentReleasesTheNewestAmendmentOfItsLineage(t *testing.T) {
 }
 
 func TestW2LiveLateParentReleasesAnAmendmentBookedWhileTheOldOfferWasHeld(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	o := w2AddReoffer(t, v)
@@ -62,6 +64,7 @@ func TestW2LiveLateParentReleasesAnAmendmentBookedWhileTheOldOfferWasHeld(t *tes
 }
 
 func TestW2LiveLateParentReleasesTheOfferItsAmendmentReplacedByMistake(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	v.setSpot(w2TenderSym, 70_000)

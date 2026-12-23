@@ -113,6 +113,7 @@ func w2SessionsAfterOffer(n int) timeline.Date {
 }
 
 func TestW2LiveHeldTenderFollowsAmendmentsLikeCourt(t *testing.T) {
+	t.Parallel()
 	end := w2SessionsAfterOffer(8)
 	amended := w2SessionsAfterOffer(2)
 	for _, tc := range []struct {
@@ -152,6 +153,7 @@ func TestW2LiveHeldTenderFollowsAmendmentsLikeCourt(t *testing.T) {
 }
 
 func TestW2LiveHeldTenderKeepsFollowingAmendmentsAcrossARestart(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(8), ""))
@@ -178,6 +180,7 @@ func TestW2LiveHeldTenderKeepsFollowingAmendmentsAcrossARestart(t *testing.T) {
 }
 
 func TestW2LiveIneligibleAmendmentSeenBeforeTheEntryFillExitsOnceHeld(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	end := w2SessionsAfterOffer(8)
@@ -201,6 +204,7 @@ func TestW2LiveIneligibleAmendmentSeenBeforeTheEntryFillExitsOnceHeld(t *testing
 }
 
 func TestW2LiveWithdrawalSeenWithAnExtensionStillExitsTheHeldOffer(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(8), ""))
@@ -229,6 +233,7 @@ func TestW2LiveWithdrawalSeenWithAnExtensionStillExitsTheHeldOffer(t *testing.T)
 }
 
 func TestW2LiveWithdrawalSeenBeforeALateFillIsNotUndoneByAnExtension(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(8), ""))
@@ -252,6 +257,7 @@ func TestW2LiveWithdrawalSeenBeforeALateFillIsNotUndoneByAnExtension(t *testing.
 }
 
 func TestW2LiveWithdrawalExitIsNotPostponedByALaterAmendment(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(8), ""))
@@ -291,6 +297,7 @@ func w2AddRivalOffers(t *testing.T, v *wp8bVenue, withdrawn timeline.Date) w2Riv
 }
 
 func TestW2LiveRivalWithdrawalKeepsTheHeldOfferOnItsOwnSchedule(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	withdrawn := w2SessionsAfterOffer(2)
@@ -321,6 +328,7 @@ func TestW2LiveRivalWithdrawalKeepsTheHeldOfferOnItsOwnSchedule(t *testing.T) {
 }
 
 func TestW2LiveWithdrawalCancelsOnlyWorkingBuysOfItsOwnLineage(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		withdraw   func(o w2RivalOffers, v *wp8bVenue, t *testing.T) opendart.ListItem

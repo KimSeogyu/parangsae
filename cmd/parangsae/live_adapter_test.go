@@ -17,6 +17,7 @@ import (
 )
 
 func TestWave7LiveAdapterPreDispatchGuardAndParity(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2026, time.April, 1)
 	av1 := timeline.NewAvailableTs(d1.KSTMarketCloseMicros())
 	p70, _ := fixed.PriceFromInt(70_000)
@@ -78,6 +79,7 @@ func TestWave7LiveAdapterPreDispatchGuardAndParity(t *testing.T) {
 }
 
 func TestHardening_LiveAdapterAtomicityIdempotencyAndOrderValidation(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2026, time.April, 1)
 	av1 := timeline.NewAvailableTs(d1.KSTMarketCloseMicros())
 	p70, _ := fixed.PriceFromInt(70_000)

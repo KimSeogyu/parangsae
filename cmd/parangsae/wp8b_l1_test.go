@@ -100,6 +100,7 @@ func wp8bEntryCIDs(t *testing.T, wal *execution.WAL) []string {
 }
 
 func TestWP8bL1AmbiguousSubmitRecoversWithResetHaltAfterRestart(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		mode wp8bOrderMode
@@ -169,6 +170,7 @@ func TestWP8bL1AmbiguousSubmitRecoversWithResetHaltAfterRestart(t *testing.T) {
 }
 
 func TestWP8bL1UnknownEntryRetriesWithinAttemptBudgetThenRejects(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	v.setOrderMode(wp8bOrderNumericReject)
 	day := timeline.MakeDate(2026, time.December, 22)
@@ -226,6 +228,7 @@ func TestWP8bL1UnknownEntryRetriesWithinAttemptBudgetThenRejects(t *testing.T) {
 }
 
 func TestWP8bL1CrashAfterPreSubmitResolvesWithoutCorruptingWAL(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	sent := timeline.UtcMicros(time.Now().Add(-10 * time.Minute).UnixMicro())
 	wal, err := execution.OpenWAL(f.wal)
@@ -281,6 +284,7 @@ func TestWP8bL1CrashAfterPreSubmitResolvesWithoutCorruptingWAL(t *testing.T) {
 }
 
 func TestWP8bL1BootstrapRefusedWhileWALOrderStillUnknown(t *testing.T) {
+	t.Parallel()
 	v := newWP8bVenue(t, 50_000_000)
 	f := newWP8bLiveFiles(t)
 	v.setOrderMode(wp8bOrderHTTP500)

@@ -10,6 +10,7 @@ import (
 )
 
 func TestWP8bL6AdapterDecisionProgressesAcrossPollsUnderBrokerPacing(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 100_000_000)
 	f.windows = wp8bProductionSessionWindows
 	mon := timeline.MakeDate(2026, time.December, 21)
@@ -32,6 +33,7 @@ func TestWP8bL6AdapterDecisionProgressesAcrossPollsUnderBrokerPacing(t *testing.
 }
 
 func TestWP8bL6AdapterPersistsTheDecisionBeforeTheFirstOrderLeaves(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 100_000_000)
 	f.windows = wp8bProductionSessionWindows
 	mon := timeline.MakeDate(2026, time.December, 21)
@@ -56,6 +58,7 @@ func TestWP8bL6AdapterPersistsTheDecisionBeforeTheFirstOrderLeaves(t *testing.T)
 }
 
 func TestWP8bL6AdapterNextDecisionSeesItsOwnFills(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 100_000_000)
 	f.windows = wp8bProductionSessionWindows
 	tue := timeline.MakeDate(2026, time.December, 22)

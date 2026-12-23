@@ -39,6 +39,7 @@ func w2Filed(sym string, kind opendart.CorpActionKind, d timeline.Date, num, den
 func w2MarchDay(day int) timeline.Date { return timeline.MakeDate(2024, time.March, day) }
 
 func TestW2ExplainedKISFactorStepsPass(t *testing.T) {
+	t.Parallel()
 	d := w2MarchDay
 	rights := w2Filed("005930", opendart.ActionRightsIssue, d(12), 1, 2)
 	rights.CashPerShare = wp5Price(t, 7_000)
@@ -83,6 +84,7 @@ func TestW2ExplainedKISFactorStepsPass(t *testing.T) {
 }
 
 func TestW2UnexplainedKISFactorStepsFailClosed(t *testing.T) {
+	t.Parallel()
 	d := w2MarchDay
 	reverse := func(day int) []opendart.CorpActionEvent {
 		return []opendart.CorpActionEvent{w2Filed("005930", opendart.ActionSplit, d(day), 1, 10)}
@@ -136,6 +138,7 @@ func TestW2UnexplainedKISFactorStepsFailClosed(t *testing.T) {
 }
 
 func TestW2UnrelatedFiledSplitNearADerivedSplitIsNotAConflict(t *testing.T) {
+	t.Parallel()
 	d := w2MarchDay
 	tc := w2FactorCase{
 		symbol: "119860",
@@ -156,6 +159,7 @@ func TestW2UnrelatedFiledSplitNearADerivedSplitIsNotAConflict(t *testing.T) {
 }
 
 func TestW2CollectReportsEverySymbolThatFailsToReconcile(t *testing.T) {
+	t.Parallel()
 	m := newWP5Market(t)
 	symbols := []string{"018670", "078520"}
 	for _, sym := range symbols {

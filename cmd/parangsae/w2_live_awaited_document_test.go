@@ -115,6 +115,7 @@ func w2MustPoll(t *testing.T, c *wp8bClockedRunner, at time.Time) {
 }
 
 func TestW2LiveFilingWithoutADocumentIsTradedOnceItAppearsAfterARestart(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(15), ""))
@@ -143,6 +144,7 @@ func TestW2LiveFilingWithoutADocumentIsTradedOnceItAppearsAfterARestart(t *testi
 }
 
 func TestW2LiveFilingThatNeverGetsADocumentIsCheckedSparinglyAndExpires(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(15), ""))
@@ -197,6 +199,7 @@ func TestW2LiveFilingThatNeverGetsADocumentIsCheckedSparinglyAndExpires(t *testi
 }
 
 func TestW2LiveFirstStartGivesUpAtOnceOnAnOldFilingWithoutADocument(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(15), ""))
@@ -212,6 +215,7 @@ func TestW2LiveFirstStartGivesUpAtOnceOnAnOldFilingWithoutADocument(t *testing.T
 }
 
 func TestW2LiveManyFilingsWithoutDocumentsAreCheckedAFewPerPoll(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	var items []opendart.ListItem
@@ -280,6 +284,7 @@ func TestW2LiveStalledDocumentCheckLeavesTimeToTradeOtherFilings(t *testing.T) {
 }
 
 func TestW2LiveFilingWhoseCachedDocumentIsLostWaitsForItAgain(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(15), ""))

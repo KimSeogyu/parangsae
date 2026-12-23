@@ -8,6 +8,7 @@ import (
 )
 
 func TestW2LiveAndCourtTenderUseTheSameMinimumDiscount(t *testing.T) {
+	t.Parallel()
 	factory, err := resolveStrategyFactory("tender")
 	if err != nil {
 		t.Fatal(err)

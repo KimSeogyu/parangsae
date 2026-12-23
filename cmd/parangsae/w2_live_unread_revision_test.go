@@ -11,6 +11,7 @@ import (
 )
 
 func TestW2LiveEntryWaitsForAnUnreadRevisionOfTheSameOffer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, reportNm, filer string
 		xml                   func(offer opendart.ListItem) string
@@ -62,6 +63,7 @@ func TestW2LiveEntryWaitsForAnUnreadRevisionOfTheSameOffer(t *testing.T) {
 }
 
 func TestW2LiveEntryResumesWhenARevisionNeverGetsADocument(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(15), ""))
@@ -81,6 +83,7 @@ func TestW2LiveEntryResumesWhenARevisionNeverGetsADocument(t *testing.T) {
 }
 
 func TestW2LiveRightsEntryWaitsForAnUnreadPostponement(t *testing.T) {
+	t.Parallel()
 	const sym = "247540"
 	oldExRights := timeline.MakeDate(2026, 12, 14)
 	newExRights := instrument.AddKRXTradingDays(oldExRights, 5)

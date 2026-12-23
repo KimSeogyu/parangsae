@@ -12,6 +12,7 @@ func w2PeriodWithdrawalXML(cited string, endSession int) string {
 }
 
 func TestW2LiveUnlinkedWithdrawalActsOnlyOnAnOfferItMayBelongTo(t *testing.T) {
+	t.Parallel()
 	const own, rival = "갑홀딩스", "을파트너스"
 	for _, tc := range []struct {
 		name, unreadFiler, withdrawalFiler string
@@ -58,6 +59,7 @@ func TestW2LiveUnlinkedWithdrawalActsOnlyOnAnOfferItMayBelongTo(t *testing.T) {
 }
 
 func TestW2LiveWithdrawalCitingTheUnreadOriginalOfTheHeldAmendmentExits(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	original := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2SessionsAfterOffer(-3), w2SessionsAfterOffer(9), ""))
@@ -83,6 +85,7 @@ func TestW2LiveWithdrawalCitingTheUnreadOriginalOfTheHeldAmendmentExits(t *testi
 }
 
 func TestW2LiveWithdrawalCitingAnotherUnreadOfferKeepsTheHeldAmendment(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	offer := w2TenderFiling(t, v, w2OfferDay, 21, "공개매수신고서", "갑홀딩스", wp8bOfferXML(66_000, w2OfferDay, w2SessionsAfterOffer(9), ""))

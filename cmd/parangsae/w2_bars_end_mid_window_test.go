@@ -42,6 +42,7 @@ func w2DecemberRows(lastDay int) []wp5KISRow {
 }
 
 func TestW2BarsEndingMidWindowWithoutDelistingFailClosed(t *testing.T) {
+	t.Parallel()
 	streamPath, err := w2MidWindowRun(t, nil, map[string][]wp5KISRow{"069500": w2DecemberRows(30), "130680": w2DecemberRows(10), "148070": w2DecemberRows(12)})
 	if !errors.Is(err, ErrBarsEndMidWindow) {
 		t.Fatalf("expected symbols whose bars stop mid-window without a DELIST record to fail closed, got %v", err)
@@ -60,6 +61,7 @@ func TestW2BarsEndingMidWindowWithoutDelistingFailClosed(t *testing.T) {
 }
 
 func TestW2BarsEndingMidWindowPassWithAMarketMapDelisting(t *testing.T) {
+	t.Parallel()
 	rows := map[string][]wp5KISRow{"069500": w2DecemberRows(30), "130680": w2DecemberRows(10)}
 	cases := map[string]struct {
 		body       string
@@ -83,6 +85,7 @@ func TestW2BarsEndingMidWindowPassWithAMarketMapDelisting(t *testing.T) {
 }
 
 func TestW2HaltedRowsThroughTheWindowEndAreNotAnEarlyEnd(t *testing.T) {
+	t.Parallel()
 	rows := w2DecemberRows(30)
 	for i := range rows {
 		if rows[i].date.After(timeline.MakeDate(2024, time.December, 10)) {
@@ -95,6 +98,7 @@ func TestW2HaltedRowsThroughTheWindowEndAreNotAnEarlyEnd(t *testing.T) {
 }
 
 func TestW2AllowMissingDelistedLogsTheEarlyEnd(t *testing.T) {
+	t.Parallel()
 	var logs bytes.Buffer
 	streamPath, err := w2MidWindowRun(t, &logs, map[string][]wp5KISRow{"069500": w2DecemberRows(30), "130680": w2DecemberRows(10)}, "--allow-missing-delisted")
 	if err != nil {

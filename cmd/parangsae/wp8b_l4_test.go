@@ -9,6 +9,7 @@ import (
 )
 
 func TestWP8bL4FilingAfterCloseDuringDowntimeIsListedFromWatermark(t *testing.T) {
+	t.Parallel()
 	fri := timeline.MakeDate(2026, time.December, 18)
 	mon := timeline.MakeDate(2026, time.December, 21)
 
@@ -44,6 +45,7 @@ func TestWP8bL4FilingAfterCloseDuringDowntimeIsListedFromWatermark(t *testing.T)
 }
 
 func TestWP8bL4FailedListDoesNotAdvanceWatermark(t *testing.T) {
+	t.Parallel()
 	fri := timeline.MakeDate(2026, time.December, 18)
 	mon := timeline.MakeDate(2026, time.December, 21)
 	tue := timeline.MakeDate(2026, time.December, 22)

@@ -15,6 +15,7 @@ import (
 )
 
 func TestW2CollectRejectsAFractionalSplitWithoutACashPrice(t *testing.T) {
+	t.Parallel()
 	m := newWP5Market(t)
 	m.corpCodes["085370"] = "00123456"
 	m.kisRows["085370"] = wp5FlatRows(timeline.MakeDate(2024, time.December, 2), timeline.MakeDate(2024, time.December, 10), 36_700)

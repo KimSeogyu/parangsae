@@ -67,6 +67,7 @@ func assertLiquidityPolicyBinds(t *testing.T, c wp11OracleCase, out wp11OracleOu
 }
 
 func TestEngineMatchesOracleForMonthlyETFStrategies(t *testing.T) {
+	t.Parallel()
 	fixtures := map[string]oracleFixture{}
 	for _, strategy := range w2etfCases() {
 		pool := strategy.assets[0]
@@ -91,6 +92,7 @@ func TestEngineMatchesOracleForMonthlyETFStrategies(t *testing.T) {
 }
 
 func TestOracleSeparatesTheETFLiquidityPolicies(t *testing.T) {
+	t.Parallel()
 	fixture := thinMonthlyETFFixture(t, append(append([]string(nil), w2etfMultiAsset...), w2etfCash))
 	factory := wp11StrategyFactoryForTest(t, "etf_equal_weight")
 	for _, liquidity := range []instrument.LiquidityPolicy{instrument.LiquidityVolumeCap, instrument.LiquidityETFLP} {

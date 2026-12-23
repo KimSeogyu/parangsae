@@ -32,6 +32,7 @@ func wp5CorpRecords(recs []StreamRecord, kind string) []StreamRecord {
 }
 
 func TestWP5ReconcileDerivesETFCashDividendFromKISFactorJump(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2024, time.December, 24)
 	d2 := timeline.MakeDate(2024, time.December, 26)
 	d3 := timeline.MakeDate(2024, time.December, 27)
@@ -94,6 +95,7 @@ func TestWP5ReconcileDerivesETFCashDividendFromKISFactorJump(t *testing.T) {
 }
 
 func TestWP5ReconcileETFFactorDropWithoutSplitFailsClosed(t *testing.T) {
+	t.Parallel()
 	d1 := timeline.MakeDate(2024, time.December, 26)
 	d2 := timeline.MakeDate(2024, time.December, 27)
 	etf := instrument.MarketKRXETF
@@ -107,6 +109,7 @@ func TestWP5ReconcileETFFactorDropWithoutSplitFailsClosed(t *testing.T) {
 }
 
 func TestWP5ReconcileETFBarWithoutAdjustedCloseFailsClosed(t *testing.T) {
+	t.Parallel()
 	etf := instrument.MarketKRXETF
 	d1 := timeline.MakeDate(2024, time.December, 24)
 	d2 := timeline.MakeDate(2024, time.December, 26)
@@ -124,6 +127,7 @@ func TestWP5ReconcileETFBarWithoutAdjustedCloseFailsClosed(t *testing.T) {
 }
 
 func TestWP5ReconcileResumeAfterHaltUsesKISFactorBasePrice(t *testing.T) {
+	t.Parallel()
 	kospi := instrument.MarketKRXKOSPI
 	d1 := timeline.MakeDate(2023, time.October, 13)
 	d2 := timeline.MakeDate(2023, time.October, 16)
@@ -151,6 +155,7 @@ func TestWP5ReconcileResumeAfterHaltUsesKISFactorBasePrice(t *testing.T) {
 }
 
 func TestWP5ReconcileFractionalSplitWithoutPostEffectivePriceFailsClosed(t *testing.T) {
+	t.Parallel()
 	kospi := instrument.MarketKRXKOSPI
 	d1 := timeline.MakeDate(2023, time.October, 25)
 	d2 := timeline.MakeDate(2023, time.October, 26)
@@ -209,6 +214,7 @@ func wp5ETFSplitAroundHaltCases(t *testing.T) map[string][]kis.DualDailyBar {
 }
 
 func TestWP5ReconcileETFSplitAroundHaltIsNotADistribution(t *testing.T) {
+	t.Parallel()
 	wantSplitDate := map[string]timeline.Date{
 		"forward_split_raw_changes_on_halted_bar": timeline.MakeDate(2024, time.July, 26),
 		"forward_split_raw_changes_at_resumption": timeline.MakeDate(2024, time.July, 26),
@@ -252,6 +258,7 @@ func TestWP5ReconcileETFSplitAroundHaltIsNotADistribution(t *testing.T) {
 }
 
 func TestWP5ReconcileETFFiledSplitDuringHaltIsNotDerivedAgain(t *testing.T) {
+	t.Parallel()
 	dual := wp5ETFSplitAroundHaltCases(t)["forward_split_raw_changes_on_halted_bar"]
 	filed := []opendart.CorpActionEvent{{
 		RceptNo:       "20240710000001",
@@ -272,6 +279,7 @@ func TestWP5ReconcileETFFiledSplitDuringHaltIsNotDerivedAgain(t *testing.T) {
 }
 
 func TestWP5ReconcileETFFactorRiseAcrossHaltFailsClosed(t *testing.T) {
+	t.Parallel()
 	etf := instrument.MarketKRXETF
 	d := func(day int) timeline.Date { return timeline.MakeDate(2024, time.July, day) }
 	unpriced := wp5Dual(t, "111111", etf, d(24), 50_000, 50_000, 50_000, 50_000, 0, 48_000)
@@ -296,6 +304,7 @@ func TestWP5ReconcileETFFactorRiseAcrossHaltFailsClosed(t *testing.T) {
 }
 
 func TestWP5ReconcileETFOversizedDerivedDistributionFailsClosed(t *testing.T) {
+	t.Parallel()
 	etf := instrument.MarketKRXETF
 	d1 := timeline.MakeDate(2024, time.July, 22)
 	d2 := timeline.MakeDate(2024, time.July, 23)
@@ -309,6 +318,7 @@ func TestWP5ReconcileETFOversizedDerivedDistributionFailsClosed(t *testing.T) {
 }
 
 func TestWP5RealETFCacheDerivedDistributionsMatchAdjustedReturn(t *testing.T) {
+	t.Parallel()
 	if *wp5RealData == "" {
 		t.Skip("set -wp5-realdata=<data/real_run> to run the data-gated ETF distribution check")
 	}

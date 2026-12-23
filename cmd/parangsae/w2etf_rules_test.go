@@ -55,6 +55,7 @@ func w2etfAssertWeights(t *testing.T, key string, h totalReturnHistory, want map
 }
 
 func TestW2ETFTimeSeriesMomentumHoldsAssetsAheadOfCashAndSkipsTheLatestMonth(t *testing.T) {
+	t.Parallel()
 	h := w2etfHistory()
 	w2etfAddMonthEnds(h, w2etfCash, w2etfRamp(100_000, 103_000, 103_000)...)
 	for _, sym := range w2etfMultiAsset {
@@ -67,6 +68,7 @@ func TestW2ETFTimeSeriesMomentumHoldsAssetsAheadOfCashAndSkipsTheLatestMonth(t *
 }
 
 func TestW2ETFTrendHoldsOnlyClosesStrictlyAboveTheTenMonthAverage(t *testing.T) {
+	t.Parallel()
 	h := w2etfHistory()
 	w2etfAddMonthEnds(h, w2etfCash, 100_000)
 	w2etfAddMonthEnds(h, "069500", 10_000, 10_000, 10_000, 10_000, 10_000, 10_000, 10_000, 10_000, 10_000, 10_010)
@@ -78,6 +80,7 @@ func TestW2ETFTrendHoldsOnlyClosesStrictlyAboveTheTenMonthAverage(t *testing.T) 
 }
 
 func TestW2ETFRelativeStrengthFillsLosingSlotsWithCash(t *testing.T) {
+	t.Parallel()
 	h := w2etfHistory()
 	w2etfAddMonthEnds(h, w2etfCash, w2etfRamp(100_000, 110_000, 110_000)...)
 	for i, sym := range w2etfMultiAsset {
@@ -91,6 +94,7 @@ func TestW2ETFRelativeStrengthFillsLosingSlotsWithCash(t *testing.T) {
 }
 
 func TestW2ETFSectorMomentumBreaksTiesBySymbol(t *testing.T) {
+	t.Parallel()
 	h := w2etfHistory()
 	w2etfAddMonthEnds(h, w2etfCash, w2etfRamp(100_000, 101_000, 101_000)...)
 	for _, sym := range w2etfSectors {
@@ -100,6 +104,7 @@ func TestW2ETFSectorMomentumBreaksTiesBySymbol(t *testing.T) {
 }
 
 func TestW2ETFMomentumWithoutACashBenchmarkMakesNoPlan(t *testing.T) {
+	t.Parallel()
 	h := w2etfHistory()
 	w2etfAddMonthEnds(h, w2etfCash, 100_000, 100_100)
 	for _, sym := range w2etfSectors {
@@ -109,6 +114,7 @@ func TestW2ETFMomentumWithoutACashBenchmarkMakesNoPlan(t *testing.T) {
 }
 
 func TestW2ETFSectorReversalBuysTheThreeWorstMonths(t *testing.T) {
+	t.Parallel()
 	h := w2etfHistory()
 	w2etfAddMonthEnds(h, w2etfCash, 100_000, 100_000)
 	for i, sym := range w2etfSectors {
@@ -120,6 +126,7 @@ func TestW2ETFSectorReversalBuysTheThreeWorstMonths(t *testing.T) {
 }
 
 func TestW2ETFEqualWeightDividesByListedAssets(t *testing.T) {
+	t.Parallel()
 	h := w2etfHistory()
 	want := make(map[string]int64)
 	for _, sym := range w2etfMultiAsset[:10] {
@@ -158,6 +165,7 @@ func w2etfSampleStd(rets []float64) float64 {
 }
 
 func TestW2ETFDailyVolMatchesTheSampleStandardDeviationAtSubBasisPointScale(t *testing.T) {
+	t.Parallel()
 	h := w2etfHistory()
 	for _, amplitude := range []int64{20, 300, 25_000} {
 		sym := w2etfSectors[0]
@@ -180,6 +188,7 @@ func TestW2ETFDailyVolMatchesTheSampleStandardDeviationAtSubBasisPointScale(t *t
 }
 
 func TestW2ETFRiskParityWeightsAreInverseToVolatility(t *testing.T) {
+	t.Parallel()
 	h := w2etfHistory()
 	invSum := 0.0
 	inv := make(map[string]float64)
@@ -207,6 +216,7 @@ func TestW2ETFRiskParityWeightsAreInverseToVolatility(t *testing.T) {
 }
 
 func TestW2ETFLowVolPicksTheThreeQuietestSectors(t *testing.T) {
+	t.Parallel()
 	h := w2etfHistory()
 	for i, sym := range w2etfSectors {
 		w2etfAddDailyWave(h, sym, 252, 5_000-int64(i)*100)
@@ -223,6 +233,7 @@ func TestW2ETFLowVolPicksTheThreeQuietestSectors(t *testing.T) {
 }
 
 func TestW2ETFHistoryTurnsDistributionsAndSplitsIntoTotalReturn(t *testing.T) {
+	t.Parallel()
 	h := w2etfHistory()
 	sym := "069500"
 	w2etfAddMonthEnds(h, sym, 10_000, 10_000)

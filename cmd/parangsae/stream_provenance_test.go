@@ -13,6 +13,7 @@ func streamCorpActionLine(provenance string) string {
 }
 
 func TestStreamDecoderAcceptsOnlyKnownCorpActionProvenance(t *testing.T) {
+	t.Parallel()
 	for _, ok := range []string{"", `,"provenance":"derived"`} {
 		if _, _, err := DecodeStreamJSONL(strings.NewReader(streamCorpActionLine(ok))); err != nil {
 			t.Fatalf("corp action with provenance field %q must load: %v", ok, err)

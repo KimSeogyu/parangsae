@@ -13,6 +13,7 @@ import (
 )
 
 func TestWP8bS3LiveStrategyAllowlistAndOnHoldRefusal(t *testing.T) {
+	t.Parallel()
 	keys := []string{"etf_cta", "etf_risk_parity", "residual_mom"}
 	for _, c := range w2etfCases() {
 		keys = append(keys, c.key)
@@ -48,6 +49,7 @@ func TestWP8bS3LiveStrategyAllowlistAndOnHoldRefusal(t *testing.T) {
 }
 
 func TestWP8bS3RunLiveRefusesUnroutableStrategiesWithUsageExit(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 100_000_000)
 	for _, key := range []string{"long_short_pair", "nxt_post_disclosure", "flow_smart_money", "regime_switch", "buyback_cliff"} {
 		rc, out := f.run(t, f.adapterArgs(v.srv.URL, key, wp8bETFUniverse()))
@@ -149,8 +151,10 @@ func wp8bAssertAdapterCourtParity(t *testing.T, tc wp8bParityCase, firstLive int
 }
 
 func TestWP8bS3AdapterDecisionsMatchCourtOnTheSameBars(t *testing.T) {
+	t.Parallel()
 	for _, tc := range wp8bParityCases() {
 		t.Run(tc.key, func(t *testing.T) {
+			t.Parallel()
 			stats := wp8bAssertAdapterCourtParity(t, tc, 5, false)
 			if tc.key == "etf_cta" && !stats.stopped {
 				t.Fatalf("etf_cta scenario never tripped the trailing stop")
@@ -160,6 +164,7 @@ func TestWP8bS3AdapterDecisionsMatchCourtOnTheSameBars(t *testing.T) {
 }
 
 func TestWP8bS3AuctionWindowsMapCourtFillModel(t *testing.T) {
+	t.Parallel()
 	tue := timeline.MakeDate(2026, time.December, 22)
 	cases := []struct {
 		label   string
@@ -193,6 +198,7 @@ func TestWP8bS3AuctionWindowsMapCourtFillModel(t *testing.T) {
 }
 
 func TestWP8bS3RunLiveDispatchesEachBarStrategyInItsAuction(t *testing.T) {
+	t.Parallel()
 	tue := timeline.MakeDate(2026, time.December, 22)
 	mon := timeline.MakeDate(2026, time.December, 21)
 	cases := []struct {

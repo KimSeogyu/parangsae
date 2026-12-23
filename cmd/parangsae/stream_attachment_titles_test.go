@@ -19,6 +19,7 @@ func attachmentTitleByFamily() map[event.Family]string {
 }
 
 func TestEveryParserRejectsAttachmentOnlyAmendmentTitles(t *testing.T) {
+	t.Parallel()
 	titles := attachmentTitleByFamily()
 	if len(titles) != len(streamDisclosureParsers) {
 		t.Fatalf("title table covers %d families, parsers cover %d", len(titles), len(streamDisclosureParsers))
@@ -38,6 +39,7 @@ func TestEveryParserRejectsAttachmentOnlyAmendmentTitles(t *testing.T) {
 }
 
 func TestEveryParserKeepsOriginalFilingsRelabeledForAddedAttachments(t *testing.T) {
+	t.Parallel()
 	titles := attachmentTitleByFamily()
 	for _, p := range streamDisclosureParsers {
 		title := "[첨부추가]" + titles[p.Family()]

@@ -26,6 +26,7 @@ func wp5PartialSessionMarket(t *testing.T) *wp5Market {
 }
 
 func TestWP5CollectDropsInSessionKISBarAndRecordsCollectionTime(t *testing.T) {
+	t.Parallel()
 	m := wp5PartialSessionMarket(t)
 	srv := m.start()
 	now := wp5KST(2024, time.December, 27, 10, 0)
@@ -133,6 +134,7 @@ func wp5InSessionCacheRun(t *testing.T, now time.Time) (string, error) {
 }
 
 func TestWP5CachedInSessionKISBarIsDroppedOnReread(t *testing.T) {
+	t.Parallel()
 	streamPath, err := wp5InSessionCacheRun(t, wp5KST(2024, time.December, 27, 10, 0))
 	if err != nil {
 		t.Fatalf("collect from cache during the same session failed: %v", err)
@@ -149,6 +151,7 @@ func TestWP5CachedInSessionKISBarIsDroppedOnReread(t *testing.T) {
 }
 
 func TestWP5CacheMissingASessionFinalAtCollectionFailsClosed(t *testing.T) {
+	t.Parallel()
 	streamPath, err := wp5InSessionCacheRun(t, wp5KST(2024, time.December, 30, 12, 0))
 	if !errors.Is(err, ErrBarCacheWindowNotCovered) {
 		t.Fatalf("expected a cache collected before the 2024-12-27 close to fail closed once that session is final, got %v", err)
@@ -159,6 +162,7 @@ func TestWP5CacheMissingASessionFinalAtCollectionFailsClosed(t *testing.T) {
 }
 
 func TestWP5KISDualCacheWithoutCollectionRecordFailsClosed(t *testing.T) {
+	t.Parallel()
 	m := newWP5Market(t)
 	m.corpCodes["005930"] = "00126380"
 	srv := m.start()

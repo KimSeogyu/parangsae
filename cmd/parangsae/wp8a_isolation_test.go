@@ -9,6 +9,7 @@ import (
 )
 
 func TestWP8aCmdTestsNeverReadDeveloperSecretsFile(t *testing.T) {
+	t.Parallel()
 	paths := secrets.DefaultPaths()
 	if len(paths) != 1 || !strings.HasPrefix(paths[0], testIsolatedHome) {
 		t.Fatalf("cmd tests must only search the isolated secrets file, got %v", paths)

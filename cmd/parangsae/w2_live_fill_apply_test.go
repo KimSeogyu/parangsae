@@ -81,6 +81,7 @@ func (b *w2FilledBook) brokerHoldings() map[string]int64 {
 }
 
 func TestW2LiveBuyFilledAboveSettledCashIsBookedAgainstPendingProceeds(t *testing.T) {
+	t.Parallel()
 	led := w2SettledLedger(130_000_000)
 	bought := instrument.AddKRXTradingDays(w2Mon, -5)
 	w2ApplyFill(t, led, ledger.SideBuy, "005930", 500, 60_000, bought, bought)
@@ -128,6 +129,7 @@ func TestW2LiveBuyFilledAboveSettledCashIsBookedAgainstPendingProceeds(t *testin
 }
 
 func TestW2LiveFlatLedgerWithCoveredNegativeCashReloads(t *testing.T) {
+	t.Parallel()
 	led := w2SettledLedger(1_000_000)
 	w2ApplyFill(t, led, ledger.SideBuy, "005930", 10, 60_000, w2Mon, w2Mon)
 	w2ApplyFill(t, led, ledger.SideSell, "005930", 10, 60_000, w2Tue, instrument.AddKRXTradingDays(w2Tue, 2))
@@ -158,6 +160,7 @@ func TestW2LiveFlatLedgerWithCoveredNegativeCashReloads(t *testing.T) {
 }
 
 func TestW2LiveSnapshotWithoutBookedLossIsRejected(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "snapshot.json")
 	for name, body := range map[string]string{
 		"missing":      `{"initial_cash_ticks": 100000000000, "cash_ticks": 100000000000, "accounting": "FIFO", "applied_fills": {}}`,
@@ -174,6 +177,7 @@ func TestW2LiveSnapshotWithoutBookedLossIsRejected(t *testing.T) {
 }
 
 func TestW2LiveUnbookableFillBlocksNewRiskUntilTheLedgerCatchesUp(t *testing.T) {
+	t.Parallel()
 	b := w2FillRiskParityBook(t, w2SettledLedger(100_000_000), 10_250)
 	missing := w2UnappliedWALFills(b.c)
 	if b.fillErr == nil || len(missing) == 0 {
@@ -212,6 +216,7 @@ func TestW2LiveUnbookableFillBlocksNewRiskUntilTheLedgerCatchesUp(t *testing.T) 
 }
 
 func TestW2LiveUnbookableFillRestartPointsToRebootstrap(t *testing.T) {
+	t.Parallel()
 	b := w2FillRiskParityBook(t, w2SettledLedger(100_000_000), 10_250)
 	if err := b.c.wal.Close(); err != nil {
 		t.Fatal(err)
@@ -234,6 +239,7 @@ func TestW2LiveUnbookableFillRestartPointsToRebootstrap(t *testing.T) {
 }
 
 func TestW2LiveUnbookableFillBlocksTenderEntries(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
 	end := w2SessionsAfterOffer(12)
@@ -284,6 +290,7 @@ func w2DispatchBuy(t *testing.T, c *wp8bClockedRunner, cid string) execution.Ord
 }
 
 func TestW2LiveDailyLossCountsEachFillOnceAcrossCrashRecovery(t *testing.T) {
+	t.Parallel()
 	const feeWon = 120
 	for _, tc := range []struct {
 		name          string

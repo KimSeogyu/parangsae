@@ -15,6 +15,7 @@ import (
 )
 
 func TestWP8bL5RightsFilingReevaluatedEachSessionUntilExRightsDate(t *testing.T) {
+	t.Parallel()
 	exRights := timeline.MakeDate(2026, time.December, 21)
 	filed := instrument.AddKRXTradingDays(exRights, -10)
 	const sym = "247540"
@@ -87,6 +88,7 @@ func TestWP8bL5RightsFilingReevaluatedEachSessionUntilExRightsDate(t *testing.T)
 }
 
 func TestWP8bL5RightsLiveDefaultsToB001DetailType(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	rc, out := f.run(t, append(f.args(v), "--strategy=rights"))
 	if rc != 0 {

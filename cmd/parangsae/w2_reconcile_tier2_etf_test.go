@@ -22,6 +22,7 @@ func w2RawCSVCollectArgs(dir, csvDir, symbol string) []string {
 }
 
 func TestW2ETFRawCSVWithoutKISFactorFailsClosed(t *testing.T) {
+	t.Parallel()
 	srv := newWP5Market(t).start()
 	dir := t.TempDir()
 	csvDir := filepath.Join(dir, "krx")
@@ -51,6 +52,7 @@ func TestW2ETFRawCSVWithoutKISFactorFailsClosed(t *testing.T) {
 }
 
 func TestW2ETFWithoutAnyBarsKeepsTheEmptyUniverseError(t *testing.T) {
+	t.Parallel()
 	srv := newWP5Market(t).start()
 	dir := t.TempDir()
 	err := runCollectWithEnv(w2RawCSVCollectArgs(dir, dir, "148070:KRX_ETF"), wp5Env(t, srv, wp5KST(2025, time.January, 10, 12, 0)), wp5Logger(nil))

@@ -34,6 +34,7 @@ func w2SettledLedger(won int64) *ledger.Ledger {
 }
 
 func TestW2LiveAdapterRefusesALedgerHoldingOutsideTheUniverse(t *testing.T) {
+	t.Parallel()
 	universe := wp8bETFUniverse()
 	closingCall := wp8bKST(w2Tue, 15, 21, 0)
 
@@ -120,6 +121,7 @@ func TestW2LiveAdapterRefusesALedgerHoldingOutsideTheUniverse(t *testing.T) {
 }
 
 func TestW2RebalanceStrategiesRefuseToSizeOnAnUnmarkedHolding(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		key      string
 		universe []liveUniverseMember
@@ -157,6 +159,7 @@ func TestW2RebalanceStrategiesRefuseToSizeOnAnUnmarkedHolding(t *testing.T) {
 }
 
 func TestW2LiveAdapterDecidesWhileAHoldingHasNoEarlyWarmupMark(t *testing.T) {
+	t.Parallel()
 	universe := wp8bETFUniverse()
 	held := universe[4].symbol
 	halt := func(series []pit.MarketBar, from, to int) {
@@ -216,6 +219,7 @@ func w2PreEntryPeakBars(universe []liveUniverseMember) map[string][]pit.MarketBa
 }
 
 func TestW2LiveCTAFirstStartIgnoresThePeakBeforeTheLotWasAcquired(t *testing.T) {
+	t.Parallel()
 	universe := wp8bETFUniverse()[:1]
 	sym := universe[0].symbol
 	bars := w2PreEntryPeakBars(universe)
@@ -272,6 +276,7 @@ func TestW2LiveCTAFirstStartIgnoresThePeakBeforeTheLotWasAcquired(t *testing.T) 
 }
 
 func TestW2LiveAdapterUnpersistedDecisionIsHeldUntilItIsSaved(t *testing.T) {
+	t.Parallel()
 	universe := wp8bETFUniverse()
 	v, f := wp8bSetupLive(t, 100_000_000)
 	f.windows = wp8bProductionSessionWindows
@@ -305,6 +310,7 @@ func TestW2LiveAdapterUnpersistedDecisionIsHeldUntilItIsSaved(t *testing.T) {
 }
 
 func TestW2LiveAdapterCapHoldsAtTheDispatchPrice(t *testing.T) {
+	t.Parallel()
 	const capWon = 5_000_000
 	universe := wp8bETFUniverse()
 	for mode, flags := range map[string][]string{
@@ -338,6 +344,7 @@ func TestW2LiveAdapterCapHoldsAtTheDispatchPrice(t *testing.T) {
 }
 
 func TestW2LiveAdapterCappedRetryStaysWithinTheApprovedQuantity(t *testing.T) {
+	t.Parallel()
 	universe := wp8bETFUniverse()[:1]
 	sym := universe[0].symbol
 	v, f := wp8bSetupLive(t, 100_000_000)
@@ -390,6 +397,7 @@ func (q *w2NoSpotQuotes) FetchSessionQuote(ctx context.Context, symbol string) (
 }
 
 func TestW2LiveAdapterQuoteOutageHoldsClosingCallBuysButNotSells(t *testing.T) {
+	t.Parallel()
 	for name, capWon := range map[string]int64{"with --max-order-krw": 5_000_000, "without a cap": 0} {
 		t.Run(name, func(t *testing.T) { w2RequireQuoteOutageHoldsOnlyTheBuy(t, capWon) })
 	}

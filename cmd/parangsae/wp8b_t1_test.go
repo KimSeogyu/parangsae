@@ -23,6 +23,7 @@ type wp8bReplayBar struct {
 }
 
 func TestWP8bT1TenderDecisionReplayMatchesCourtOn003410(t *testing.T) {
+	t.Parallel()
 	const sym = "003410"
 	filed := timeline.MakeDate(2024, time.February, 5)
 	end := timeline.MakeDate(2024, time.March, 6)
@@ -105,6 +106,7 @@ func TestWP8bT1TenderDecisionReplayMatchesCourtOn003410(t *testing.T) {
 }
 
 func TestWP8bT1AmendmentOfConsumedOfferIsNotReentered(t *testing.T) {
+	t.Parallel()
 	const sym = "005930"
 	d0 := timeline.MakeDate(2026, time.December, 14)
 	end := instrument.AddKRXTradingDays(d0, 4)
@@ -162,6 +164,7 @@ func TestWP8bT1AmendmentOfConsumedOfferIsNotReentered(t *testing.T) {
 }
 
 func TestWP8bT1WithdrawalRelistedNextDayDoesNotReplaySideEffects(t *testing.T) {
+	t.Parallel()
 	const sym = "005930"
 	dayN := timeline.MakeDate(2026, time.December, 14)
 	dayN1 := instrument.AddKRXTradingDays(dayN, 1)
@@ -214,6 +217,7 @@ func TestWP8bT1WithdrawalRelistedNextDayDoesNotReplaySideEffects(t *testing.T) {
 }
 
 func TestWP8bT1WithdrawalHeldOpenAcrossPollsKeepsItsFilingTimeAsTheCancelCutoff(t *testing.T) {
+	t.Parallel()
 	const sym = "005930"
 	dayN := timeline.MakeDate(2026, time.December, 14)
 	dayN1 := instrument.AddKRXTradingDays(dayN, 1)
@@ -268,6 +272,7 @@ func TestWP8bT1WithdrawalHeldOpenAcrossPollsKeepsItsFilingTimeAsTheCancelCutoff(
 }
 
 func TestWP8bT1WithdrawalReevaluatedAfterARivalEntryDoesNotForceTheRivalExit(t *testing.T) {
+	t.Parallel()
 	const sym = "005930"
 	dayN := timeline.MakeDate(2026, time.December, 14)
 	dayN1 := instrument.AddKRXTradingDays(dayN, 1)
@@ -341,6 +346,7 @@ func TestWP8bT1WithdrawalReevaluatedAfterARivalEntryDoesNotForceTheRivalExit(t *
 }
 
 func TestWP8bT1UnfilledEntryIsRetriedNextSessionWithinAttemptBudget(t *testing.T) {
+	t.Parallel()
 	d0 := timeline.MakeDate(2026, time.December, 14)
 	end := instrument.AddKRXTradingDays(d0, 12)
 	v, f := wp8bSetupLive(t, 50_000_000)
@@ -388,6 +394,7 @@ func TestWP8bT1UnfilledEntryIsRetriedNextSessionWithinAttemptBudget(t *testing.T
 }
 
 func TestWP8bT1ConcurrentRivalOfferStaysEnterableAfterHeldOfferExits(t *testing.T) {
+	t.Parallel()
 	const sym = "005930"
 	d0 := timeline.MakeDate(2026, time.November, 16)
 	endA := instrument.AddKRXTradingDays(d0, 5)

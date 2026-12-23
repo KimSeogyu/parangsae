@@ -76,6 +76,7 @@ func simTear(t *testing.T, path string) string {
 }
 
 func TestSimRefusesTheWALOfAKISSessionThatHasNotOrderedYet(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"paper", "live"} {
 		t.Run(mode, func(t *testing.T) {
 			r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
@@ -101,6 +102,7 @@ func TestSimRefusesTheWALOfAKISSessionThatHasNotOrderedYet(t *testing.T) {
 }
 
 func TestARefusedRunLeavesTheTornTailOfAnotherVenuesWAL(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"paper", "live"} {
 		t.Run(mode, func(t *testing.T) {
 			r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
@@ -165,6 +167,7 @@ func TestEverySpellingOfSimUsesTheSimRulesAndPaths(t *testing.T) {
 }
 
 func TestSimStartsWithoutAUsableAccountNumber(t *testing.T) {
+	t.Parallel()
 	for name, account := range map[string]string{"missing": "", "malformed": "bogus"} {
 		t.Run(name, func(t *testing.T) {
 			r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
@@ -175,6 +178,7 @@ func TestSimStartsWithoutAUsableAccountNumber(t *testing.T) {
 }
 
 func TestSimRefusesAQuoteServerURLWithAPath(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
 	for _, suffix := range []string{"/gw", "/uapi/domestic-stock/v1/trading", "/uapi/domestic-stock/v1/trading/order-cash", "/uapi/domestic-stock/v1/trading/order-cash%23", "/uapi/domestic-stock/v1/trading/order-cash?"} {
 		rc, out := r.at(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=10000000", "--kis-base-url="+r.quotes.srv.URL+suffix)
@@ -188,6 +192,7 @@ func TestSimRefusesAQuoteServerURLWithAPath(t *testing.T) {
 }
 
 func TestSimLogsWhereItsQuotesComeFrom(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
 	for _, name := range []string{"KIS_LIVE_APP_KEY", "KIS_LIVE_APP_SECRET", "KIS_LIVE_ACCOUNT_NO"} {
 		delete(r.creds, name)

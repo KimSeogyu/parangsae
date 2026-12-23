@@ -19,6 +19,7 @@ func wp8bClosedMarket(time.Time) liveSessionWindows {
 }
 
 func TestWP8bL3ProductionSessionWindowsFollowKRXRegularSession(t *testing.T) {
+	t.Parallel()
 	tue := timeline.MakeDate(2026, time.December, 22)
 	cases := []struct {
 		label  string
@@ -49,6 +50,7 @@ func TestWP8bL3ProductionSessionWindowsFollowKRXRegularSession(t *testing.T) {
 }
 
 func TestWP8bL3RunLiveDefersEntryWhileOrderWindowClosed(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	today := timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))
 	v.setDart([]opendart.ListItem{wp8bTenderItem(t, v, today, 31)}, "")

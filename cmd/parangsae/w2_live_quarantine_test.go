@@ -17,6 +17,7 @@ import (
 )
 
 func TestW2LiveSkipsAFilingThatTheCourtQuarantines(t *testing.T) {
+	t.Parallel()
 	exRights := timeline.MakeDate(2026, time.December, 21)
 	filed := instrument.AddKRXTradingDays(exRights, -10)
 	const sym = "247540"

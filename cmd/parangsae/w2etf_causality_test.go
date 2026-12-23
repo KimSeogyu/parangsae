@@ -25,6 +25,7 @@ func w2etfDecisionLog(res *engine.RunResult, upTo timeline.DecisionTime) []strin
 }
 
 func TestW2ETFDecisionsNeverDependOnLaterFacts(t *testing.T) {
+	t.Parallel()
 	days := wp8bSessionsEndingAt(timeline.MakeDate(2024, time.December, 30), 330)
 	monthEnd := w2etfFirstMonthEndFrom(days, 290)
 	for _, c := range w2etfCases() {

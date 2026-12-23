@@ -23,6 +23,7 @@ func wp9DownwardRefix(rcept, sym string, d timeline.Date, prev, next int64) mezz
 }
 
 func TestWP9EventStrategiesNeverReenterOnFilingThatArrivedWhileHolding(t *testing.T) {
+	t.Parallel()
 	dates := wp9Sessions(timeline.MakeDate(2024, time.March, 4), 80)
 	cases := []struct {
 		name     string
@@ -52,6 +53,7 @@ func TestWP9EventStrategiesNeverReenterOnFilingThatArrivedWhileHolding(t *testin
 }
 
 func TestWP9EventStrategiesEvaluateFilingOnlyAtFirstDecision(t *testing.T) {
+	t.Parallel()
 	dates := wp9Sessions(timeline.MakeDate(2024, time.May, 2), 30)
 	cases := []struct {
 		name     string
@@ -80,6 +82,7 @@ func TestWP9EventStrategiesEvaluateFilingOnlyAtFirstDecision(t *testing.T) {
 }
 
 func TestWP9NXTPostDisclosureEvaluatesFilingOnlyAtFirstDecision(t *testing.T) {
+	t.Parallel()
 	dates := wp9Sessions(timeline.MakeDate(2024, time.May, 2), 10)
 	var w wp9Facts
 	w.sessionBar(dates[0], "005930", instrument.MarketKRXKOSPI, instrument.SessionNXTAfter, 50_000, 51_000, 50_000, false)
@@ -97,6 +100,7 @@ func TestWP9NXTPostDisclosureEvaluatesFilingOnlyAtFirstDecision(t *testing.T) {
 }
 
 func TestWP9UnlinkedSameCycleFilingPairEntersOnce(t *testing.T) {
+	t.Parallel()
 	dates := wp9Sessions(timeline.MakeDate(2024, time.December, 19), 40)
 	filed := timeline.MakeDate(2024, time.December, 20)
 	eod := filed.KSTMarketOpenMicros() + eod1800OffsetMicros

@@ -77,6 +77,7 @@ func (r *simRun) requireFilledAtTheClose(session timeline.Date, want int) {
 }
 
 func TestSimEqualWeightTradesReconcilesToTheWonAndNeverReachesTheTradingAPI(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
 	if out := r.mustAt(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=10000000"); !strings.Contains(out, "\"session\":\"2026-12-22\",\"orders\":12") {
 		t.Fatalf("the first evening must decide twelve buys\n%s", out)
@@ -146,6 +147,7 @@ func (r *simRun) requireLedgerEqualsAccount() {
 }
 
 func TestSimStartedAtTwoInTheMorningOfDecember23OrdersInThatDaysClosingCall(t *testing.T) {
+	t.Parallel()
 	for _, strategy := range []string{"etf_equal_weight", "etf_trend_10m"} {
 		t.Run(strategy, func(t *testing.T) {
 			r := newSimRun(t, strategy, simDualThroughJanuary(strategy))
@@ -204,6 +206,7 @@ func simLiquid(dual map[string][]kis.DualDailyBar) map[string][]kis.DualDailyBar
 }
 
 func TestSimLimitBuyingPowerFillsTheMonthlyPlansInTheirFirstSession(t *testing.T) {
+	t.Parallel()
 	for strategy, want := range map[string][]string{
 		"etf_equal_weight": {
 			"2026-12-23 bought=12 refused= idle=1.62%",
@@ -229,6 +232,7 @@ func TestSimLimitBuyingPowerFillsTheMonthlyPlansInTheirFirstSession(t *testing.T
 		},
 	} {
 		t.Run(strategy, func(t *testing.T) {
+			t.Parallel()
 			r := newSimRun(t, strategy, simLiquid(simDualThroughJanuary(strategy)))
 			r.mustAt(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=100000000")
 			var got []string

@@ -32,6 +32,7 @@ func wp4DisclosureLine(t testing.TB, date timeline.Date, symbol string, fam even
 }
 
 func TestWP4DecodeStreamNamesEarliestViolatingChildDeterministically(t *testing.T) {
+	t.Parallel()
 	parentDay := timeline.MakeDate(2024, time.May, 2)
 	childDay := timeline.MakeDate(2024, time.May, 3)
 	cases := []struct {

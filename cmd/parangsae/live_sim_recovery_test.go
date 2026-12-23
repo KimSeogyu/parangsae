@@ -86,6 +86,7 @@ func (r *simRun) ordersFor(symbol string) []simAccountOrder {
 }
 
 func TestSimCrashBetweenPersistingAndAcknowledgingAnOrderLosesAndRepeatsNothing(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
 	r.crashDuringFirstSubmit(1)
 	if rc, out := r.at(simDec23, 15, 23); rc != 1 || !strings.Contains(out, "unresolved Unknown order") {
@@ -110,6 +111,7 @@ func TestSimCrashBetweenPersistingAndAcknowledgingAnOrderLosesAndRepeatsNothing(
 }
 
 func TestSimCrashBeforePersistingAnOrderSendsItAgainOnlyAfterTheOperatorReset(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
 	r.crashDuringFirstSubmit(0)
 	if rc, _ := r.at(simDec23, 15, 24); rc != 1 {
@@ -125,6 +127,7 @@ func TestSimCrashBeforePersistingAnOrderSendsItAgainOnlyAfterTheOperatorReset(t 
 }
 
 func TestSimCrashAfterPersistingFillsBooksEachOfThemOnce(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
 	r.mustAt(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=10000000")
 	r.mustAt(simDec23, 15, 21)
@@ -154,6 +157,7 @@ func (h *simScriptedHoldings) VerifyHoldings(context.Context) ([]sim.Distributio
 }
 
 func TestSimRunningLoopStopsAtACorporateActionButRetriesAQuoteFailure(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 10_000_000)
 	c := newWP8bAdapterRunner(t, v, f, "etf_equal_weight", w2etfUniverseMembers(w2etfStrategyCase{"etf_equal_weight", w2etfMultiAsset}), w2etfDualFeed{}, "")
 	outage := errors.New("quote outage")
@@ -171,6 +175,7 @@ func TestSimRunningLoopStopsAtACorporateActionButRetriesAQuoteFailure(t *testing
 }
 
 func TestSimAccountIsOwnedByOneProcess(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
 	r.mustAt(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=10000000")
 	other, err := sim.Open(sim.Config{Path: r.path("account.json"), Now: time.Now, Logger: wp8bDiscardLogger()})
@@ -187,6 +192,7 @@ func TestSimAccountIsOwnedByOneProcess(t *testing.T) {
 }
 
 func TestSimMissingOrDamagedAccountIsAnErrorNotAFreshStart(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
 	r.mustAt(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=10000000")
 	r.mustAt(simDec23, 15, 21)
@@ -216,6 +222,7 @@ func TestSimMissingOrDamagedAccountIsAnErrorNotAFreshStart(t *testing.T) {
 }
 
 func TestSimBootstrapCanBeRepeatedFromAnAccountThatWasAlreadyCreated(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
 	r.mustAt(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=10000000")
 	if err := os.Remove(r.path("ledger.json")); err != nil {
@@ -231,6 +238,7 @@ func TestSimBootstrapCanBeRepeatedFromAnAccountThatWasAlreadyCreated(t *testing.
 }
 
 func TestSimAndKISStateCannotBeMixed(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
 	r.mustAt(simDec22, 18, 1, "--bootstrap-from-broker", "--sim-initial-cash-krw=10000000")
 	v := newWP8bVenue(t, 10_000_000)
@@ -297,6 +305,7 @@ func TestSimAndKISStateCannotBeMixed(t *testing.T) {
 }
 
 func TestSimFlagsAreRefusedWhereTheyDoNotApply(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", nil)
 	sameAsWAL := "--sim-account=" + r.path("orders.wal.jsonl")
 	lockAsLedger := "--ledger-state=" + r.path("account.json.lock")
@@ -328,6 +337,7 @@ func TestSimFlagsAreRefusedWhereTheyDoNotApply(t *testing.T) {
 }
 
 func TestSimDefaultPathsDifferFromThePaperAndLiveDefaults(t *testing.T) {
+	t.Parallel()
 	paper, err := parseLiveFlags(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -352,6 +362,7 @@ func TestSimDefaultPathsDifferFromThePaperAndLiveDefaults(t *testing.T) {
 }
 
 func TestSimNeedsTheLiveCredentialSetOnlyForQuotes(t *testing.T) {
+	t.Parallel()
 	r := newSimRun(t, "etf_equal_weight", simDualThroughJanuary("etf_equal_weight"))
 	for _, name := range []string{"KIS_LIVE_APP_KEY", "KIS_LIVE_APP_SECRET", "KIS_LIVE_ACCOUNT_NO"} {
 		delete(r.creds, name)

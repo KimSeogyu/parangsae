@@ -42,6 +42,7 @@ func wp9RegimeStrategy() engine.Strategy {
 }
 
 func TestWP9RegimeSwitchRejectsStaleSeries(t *testing.T) {
+	t.Parallel()
 	dates := wp9Sessions(timeline.MakeDate(2024, time.January, 2), 60)
 	var w wp9Facts
 	wp9RegimeBars(&w, dates)
@@ -53,6 +54,7 @@ func TestWP9RegimeSwitchRejectsStaleSeries(t *testing.T) {
 }
 
 func TestWP9RegimeSwitchRejectsMissingSeries(t *testing.T) {
+	t.Parallel()
 	dates := wp9Sessions(timeline.MakeDate(2024, time.January, 2), 30)
 	var w wp9Facts
 	wp9RegimeBars(&w, dates)
@@ -63,6 +65,7 @@ func TestWP9RegimeSwitchRejectsMissingSeries(t *testing.T) {
 }
 
 func TestWP9RegimeSwitchRejectsSeriesInUnexpectedUnit(t *testing.T) {
+	t.Parallel()
 	dates := wp9Sessions(timeline.MakeDate(2024, time.January, 2), 30)
 	var w wp9Facts
 	wp9RegimeBars(&w, dates)
@@ -76,6 +79,7 @@ func TestWP9RegimeSwitchRejectsSeriesInUnexpectedUnit(t *testing.T) {
 }
 
 func TestWP9RegimeSwitchAcceptsOneSessionPublicationLag(t *testing.T) {
+	t.Parallel()
 	dates := wp9Sessions(timeline.MakeDate(2024, time.January, 2), 60)
 	var w wp9Facts
 	wp9RegimeBars(&w, dates)
@@ -93,6 +97,7 @@ func TestWP9RegimeSwitchAcceptsOneSessionPublicationLag(t *testing.T) {
 }
 
 func TestWP9RegimeSwitchRejectsPartiallyMissingSeries(t *testing.T) {
+	t.Parallel()
 	dates := wp9Sessions(timeline.MakeDate(2024, time.January, 2), 30)
 	var w wp9Facts
 	wp9RegimeBars(&w, dates)
@@ -116,6 +121,7 @@ func wp9CalmSeriesSet(w *wp9Facts, d timeline.Date, availUs timeline.UtcMicros) 
 }
 
 func TestWP9RegimeSwitchMeasuresSeriesLagFromLastCompletedSession(t *testing.T) {
+	t.Parallel()
 	dates := wp9Sessions(timeline.MakeDate(2024, time.January, 2), 40)
 	var w wp9Facts
 	wp9RegimeBars(&w, dates)
@@ -134,6 +140,7 @@ func TestWP9RegimeSwitchMeasuresSeriesLagFromLastCompletedSession(t *testing.T) 
 }
 
 func TestWP9RegimeSwitchRejectsStalePrintAtPreOpenStep(t *testing.T) {
+	t.Parallel()
 	dates := wp9Sessions(timeline.MakeDate(2024, time.January, 2), 31)
 	bars, last, preOpen := dates[:29], dates[29], dates[30]
 	var w wp9Facts

@@ -11,6 +11,7 @@ import (
 )
 
 func TestConcurrentLiveRunsKeepTheirOwnClockCredentialsWindowsAndOutput(t *testing.T) {
+	t.Parallel()
 	type liveCase struct {
 		name    string
 		day     timeline.Date

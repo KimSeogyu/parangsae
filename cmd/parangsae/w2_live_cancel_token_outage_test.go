@@ -14,6 +14,7 @@ import (
 )
 
 func TestW2LiveWithdrawalCancelGoesOutOnceTheTokenOutageEnds(t *testing.T) {
+	t.Parallel()
 	const sym = "005930"
 	day := timeline.MakeDate(2026, time.December, 14)
 	v, f := wp8bSetupLive(t, 50_000_000)

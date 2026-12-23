@@ -41,6 +41,7 @@ func (b *wp8bFloorBroker) fill(odno string, side ledger.Side, qtyWhole, amtWon i
 }
 
 func TestWP8bL12SubWonFeesReconcileAtZeroToleranceAcrossRestarts(t *testing.T) {
+	t.Parallel()
 	v, f := wp8bSetupLive(t, 50_000_000)
 	broker := &wp8bFloorBroker{cashWon: 50_000_000, positions: map[string]int64{}, orderAmt: map[string]int64{}}
 	today := timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))
@@ -100,6 +101,7 @@ func TestWP8bL12SubWonFeesReconcileAtZeroToleranceAcrossRestarts(t *testing.T) {
 }
 
 func TestWP8bL12KISOrderResponsesNeverCarryAnImmediateFill(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		mode wp8bOrderMode

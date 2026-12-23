@@ -17,6 +17,7 @@ import (
 )
 
 func TestW2LiveFirstStartBooksRightsFilingsStillAheadOfTheirExRightsDate(t *testing.T) {
+	t.Parallel()
 	const sym = "247540"
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
@@ -46,6 +47,7 @@ func TestW2LiveFirstStartBooksRightsFilingsStillAheadOfTheirExRightsDate(t *test
 }
 
 func TestW2LiveFirstStartBooksOpenTenderOffersButNotWithdrawnOnes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		withdrawn bool
@@ -83,6 +85,7 @@ func TestW2LiveFirstStartBooksOpenTenderOffersButNotWithdrawnOnes(t *testing.T) 
 }
 
 func TestW2LiveFirstStartListCutAtThePageCapKeepsWhatItCoveredAndMovesOn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		pagesPerDay int

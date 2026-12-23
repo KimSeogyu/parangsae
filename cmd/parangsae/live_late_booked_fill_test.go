@@ -41,6 +41,7 @@ func seedHoldingSoldNextSession(t *testing.T, f wp8bLiveFiles, qty int64) {
 }
 
 func TestLiveEntryFillBookedLateIsStillSoldOnSchedule(t *testing.T) {
+	t.Parallel()
 	const fundingQty, fillWon = 400, 360_000
 	for _, tc := range []struct {
 		name      string
@@ -89,6 +90,7 @@ func TestLiveEntryFillBookedLateIsStillSoldOnSchedule(t *testing.T) {
 }
 
 func TestLiveSharesBookedAfterTheRestWereSoldAreSoldToo(t *testing.T) {
+	t.Parallel()
 	const firstQty, restWon = 100, 730_000
 	v, f := wp8bSetupLive(t, 50_000_000)
 	f.windows = wp8bProductionSessionWindows
