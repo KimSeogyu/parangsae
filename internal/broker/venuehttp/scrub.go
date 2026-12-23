@@ -3,6 +3,7 @@ package venuehttp
 import (
 	"errors"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -14,38 +15,9 @@ type Scrubber struct {
 	Secrets []string
 }
 
-func isValueDelimiter(ch byte) bool {
-	switch ch {
-	case '&', ' ', '"', '\'', '\t', '\r', '\n', ')', ']', '}':
-		return true
-	default:
-		return false
-	}
-}
-
 func redactNamedValue(s, name string) string {
-	lower := strings.ToLower(s)
-	needle := strings.ToLower(name) + "="
-	idx := 0
-	var sb strings.Builder
-	for {
-		pos := strings.Index(lower[idx:], needle)
-		if pos < 0 {
-			if idx == 0 {
-				return s
-			}
-			sb.WriteString(s[idx:])
-			return sb.String()
-		}
-		valStart := idx + pos + len(needle)
-		valEnd := valStart
-		for valEnd < len(s) && !isValueDelimiter(s[valEnd]) {
-			valEnd++
-		}
-		sb.WriteString(s[idx:valStart])
-		sb.WriteString(redacted)
-		idx = valEnd
-	}
+	named := regexp.MustCompile("(?i)(" + regexp.QuoteMeta(name) + "=)[^& \"'\t\r\n)\\]}]*")
+	return named.ReplaceAllString(s, "${1}"+redacted)
 }
 
 func (s Scrubber) Text(text string) string {
