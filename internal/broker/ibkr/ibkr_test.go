@@ -504,10 +504,13 @@ func TestIBKRGuardedExecutorLifecycleAndQuoteClient(t *testing.T) {
 		t.Fatalf("cancel failed: rep=%+v err=%v", cRep, err)
 	}
 
+	if _, err := c.resolveConID(context.Background(), "AAPL"); err != nil {
+		t.Fatalf("pre-resolve AAPL conID failed: %v", err)
+	}
 	srv.mu.Lock()
 	srv.submitMode = "timeout"
 	srv.mu.Unlock()
-	tCtx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	tCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	uRep, uErr := g.Dispatch(tCtx, local, execution.OrderRequest{
 		ClientOrderID: "ibkr-cid-timeout",

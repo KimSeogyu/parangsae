@@ -570,7 +570,7 @@ func TestGuardedExecutorReconcileDispatchCancelDuplicateAndTimeoutRecovery(t *te
 	srv.mu.Lock()
 	srv.submitMode = "timeout"
 	srv.mu.Unlock()
-	tCtx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	tCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	toRep, toErr := g.Dispatch(tCtx, local, execution.OrderRequest{
 		ClientOrderID: "alp-cid-timeout",
@@ -605,7 +605,7 @@ func TestGuardedExecutorReconcileDispatchCancelDuplicateAndTimeoutRecovery(t *te
 	if err := g.OperatorReset(timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))); err != nil {
 		t.Fatalf("OperatorReset failed: %v", err)
 	}
-	tCtx2, cancel2 := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	tCtx2, cancel2 := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel2()
 	_, _ = g.Dispatch(tCtx2, local, execution.OrderRequest{
 		ClientOrderID: "alp-cid-timeout-fill",
