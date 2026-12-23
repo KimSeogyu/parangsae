@@ -29,7 +29,9 @@ type compareFlags struct {
 	benchmarkSymbol string
 	preregPath      string
 	scratchLogPath  string
+	scratchLogSet   bool
 	reportHTMLOut   string
+	reportHTMLSet   bool
 	maxPartBps      int64
 	initialKRW      int64
 	idleRateBps     int64
@@ -53,6 +55,14 @@ func parseCompareFlags(args []string) (compareFlags, error) {
 	if err := parseFlagsOnly(fs, args); err != nil {
 		return compareFlags{}, err
 	}
+	fs.Visit(func(set *flag.Flag) {
+		switch set.Name {
+		case "scratch-trial-log":
+			f.scratchLogSet = true
+		case "report-html":
+			f.reportHTMLSet = true
+		}
+	})
 	f.reportHTMLOut = strings.TrimSpace(f.reportHTMLOut)
 	return f, nil
 }
@@ -187,13 +197,17 @@ func runCompare(args []string) int {
 
 func validateComparePaths(cf compareFlags, logger *slog.Logger) bool {
 	var scratch court.TrialLog
-	if strings.TrimSpace(cf.scratchLogPath) != "" {
+	if cf.scratchLogSet {
 		var err error
 		scratch, err = court.ScratchTrialLog(cf.scratchLogPath)
 		if err != nil {
 			logger.Error("invalid --scratch-trial-log", "err", err)
 			return false
 		}
+	}
+	if cf.reportHTMLSet && cf.reportHTMLOut == "" {
+		logger.Error("--report-html path must be non-empty")
+		return false
 	}
 	outputs := []court.FlagPath{{Flag: "--report-html", Path: cf.reportHTMLOut}}
 	inputs := []court.FlagPath{{Flag: "--stream", Path: cf.streamPath}, {Flag: "--prereg", Path: cf.preregPath}}

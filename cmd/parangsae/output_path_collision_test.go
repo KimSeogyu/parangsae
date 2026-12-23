@@ -44,6 +44,7 @@ func TestCourtRefusesAnOutputPathThatNamesAnotherFileOfTheRun(t *testing.T) {
 	streamLink := symlinkTo(t, f.dev, filepath.Join(f.dir, "dev_link.jsonl"))
 	freshLog := filepath.Join(f.dir, "fresh.jsonl")
 	receipt := filepath.Join(f.dir, "receipt.json")
+	danglingLink := symlinkTo(t, filepath.Join(f.dir, "absent.json"), filepath.Join(t.TempDir(), "dangling.json"))
 	for name, extra := range map[string][]string{
 		"receipt over scratch log":           {"--receipt-out=" + scratch},
 		"receipt over a log not yet written": {"--scratch-trial-log=" + freshLog, "--receipt-out=" + freshLog},
@@ -57,6 +58,8 @@ func TestCourtRefusesAnOutputPathThatNamesAnotherFileOfTheRun(t *testing.T) {
 		"receipt over dev report":            {"--receipt-out=" + receipt, "--dev-report-out=" + receipt, "--family-trials=1"},
 		"dev report over stream":             {"--dev-report-out=" + f.dev, "--family-trials=1"},
 		"report over stream":                 {"--report-html=" + f.dev},
+		"receipt through a dangling link":    {"--receipt-out=" + danglingLink},
+		"report above a missing directory":   {"--report-html=" + f.dir + "/missing/../report.html"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			args := append([]string{
@@ -128,5 +131,14 @@ func TestCompareRefusesAReportPathThatNamesAnotherFileOfTheRun(t *testing.T) {
 				"compare", "--strategies=tender", "--stream=" + f.dev, "--prereg=" + f.prereg, "--scratch-trial-log=" + scratch, "--report-html=" + out,
 			})
 		})
+	}
+}
+
+func TestCompareRefusesAnExplicitlyBlankPath(t *testing.T) {
+	stream := buildWave1CETFStreamFile(t, t.TempDir())
+	for _, blank := range []string{"--report-html=", "--report-html= ", "--scratch-trial-log=", "--scratch-trial-log= "} {
+		if rc := run([]string{"compare", "--strategies=etf_equal_weight", "--market=KRX_ETF", "--stream=" + stream, blank}); rc != 2 {
+			t.Errorf("%q exit=%d, want 2", blank, rc)
+		}
 	}
 }
