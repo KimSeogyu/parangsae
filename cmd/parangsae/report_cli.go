@@ -6,7 +6,6 @@ import (
 
 	"github.com/KimSeogyu/parangsae/internal/court"
 	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/timeline"
 	"github.com/KimSeogyu/parangsae/report"
 )
 
@@ -24,14 +23,11 @@ func runCourtCLI(args []string) int {
 }
 
 func writeCourtTearsheetHTML(req court.TrialRequest, verdict court.Verdict, reportHTMLPath string) error {
-	devStream := engine.FilterDevStream(req.Stream, req.Config.HoldoutStart)
-	devCfg := req.Config
-	devCfg.SealHoldout()
-	devCfg.StopAfterDecision = timeline.DecisionTime{}
-	devRes, err := engine.Run(devStream, req.StrategyFactory(), devCfg)
+	devRun, err := court.DevRunOf(verdict)
 	if err != nil {
 		return err
 	}
+	devStream := engine.FilterDevStream(req.Stream, req.Config.HoldoutStart)
 	bench := report.ExtractBenchmarkCurve(devStream, req.BenchmarkSymbol)
-	return report.WriteInternalHTMLFile(reportHTMLPath, verdict, devRes, bench)
+	return report.WriteInternalHTMLFile(reportHTMLPath, verdict, devRun, bench)
 }

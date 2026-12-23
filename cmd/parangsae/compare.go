@@ -147,15 +147,11 @@ func makeCompareCandidate(name string, factory func() engine.Strategy, spec comp
 			if err != nil {
 				return report.CompareOutcome{}, err
 			}
-			devStream := engine.FilterDevStream(ctx.Stream, spec.runCfg.HoldoutStart)
-			devCfg := spec.runCfg
-			devCfg.SealHoldout()
-			devCfg.StopAfterDecision = timeline.DecisionTime{}
-			devRes, err := engine.Run(devStream, factory(), devCfg)
+			devRun, err := court.DevRunOf(verdict)
 			if err != nil {
 				return report.CompareOutcome{}, err
 			}
-			return report.CompareOutcome{Verdict: verdict, RawResult: devRes}, nil
+			return report.CompareOutcome{Verdict: verdict, RawResult: devRun}, nil
 		},
 	}
 }
