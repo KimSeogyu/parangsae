@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"errors"
+
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
 )
@@ -41,6 +43,11 @@ func calcPositiveNotionalFloor(price fixed.Price, qtyTicks int64) (fixed.Notiona
 		return fixed.Notional{}, ledger.ErrZeroNotional
 	}
 	return n, nil
+}
+
+func isBelowOneTick(price fixed.Price, qtyTicks int64) bool {
+	_, err := calcPositiveNotionalFloor(price, qtyTicks)
+	return errors.Is(err, ledger.ErrZeroNotional)
 }
 
 func calcBuyNotional(req fillNotionalReq) (fixed.Notional, error) {

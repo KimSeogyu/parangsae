@@ -7,6 +7,7 @@ import (
 
 	"github.com/KimSeogyu/parangsae/fixed"
 	"github.com/KimSeogyu/parangsae/instrument"
+	intinst "github.com/KimSeogyu/parangsae/internal/instrument"
 	intpit "github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/timeline"
 )
@@ -130,7 +131,7 @@ func resolveBookRecordDateAndMarket(tsUs, avail timeline.UtcMicros, m instrument
 	if useUs <= 0 {
 		useUs = avail
 	}
-	return dateForMarketMicros(useUs, m), mktStr, nil
+	return intinst.DateAt(useUs, m), mktStr, nil
 }
 
 func tradeTickFactRecord(base streamRecordJSON, t intpit.TradeTick) (streamRecordJSON, error) {

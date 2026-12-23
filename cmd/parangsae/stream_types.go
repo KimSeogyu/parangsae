@@ -195,10 +195,7 @@ func barToStreamRecord(bar pit.MarketBar) (StreamRecord, error) {
 	if err != nil {
 		return StreamRecord{}, err
 	}
-	closeUs := bar.Date.KSTMarketCloseMicros()
-	if bar.Market == instrument.MarketUS {
-		closeUs = bar.Date.USMarketCloseMicros()
-	}
+	closeUs := instrument.DailyBarCloseMicros(bar.Date, bar.Market)
 	return StreamRecord{
 		Kind:        "bar",
 		Date:        bar.Date,
@@ -221,31 +218,24 @@ func barToStreamRecord(bar pit.MarketBar) (StreamRecord, error) {
 	}, nil
 }
 
-func isUSRecordMarket(market string) bool {
-	if market == "" {
-		return false
+func timestampMarket(raw string) instrument.Market {
+	mkt, err := ParseMarket(raw)
+	if err != nil {
+		return 0
 	}
-	mkt, err := ParseMarket(market)
-	return err == nil && mkt == instrument.MarketUS
-}
-
-func marketCloseMicrosForDate(d timeline.Date, isUS bool) timeline.UtcMicros {
-	if isUS {
-		return d.USMarketCloseMicros()
-	}
-	return d.KSTMarketCloseMicros()
+	return mkt
 }
 
 func canonicalTimestampForRecord(rec *StreamRecord) timeline.UtcMicros {
-	isUS := isUSRecordMarket(rec.Market)
+	mkt := timestampMarket(rec.Market)
 	switch rec.Kind {
 	case "corp_action":
-		if isUS {
+		if mkt == instrument.MarketUS {
 			return rec.Date.USMarketOpenMicros()
 		}
 		return rec.Date.KSTMarketOpenMicros()
 	case "bar":
-		return marketCloseMicrosForDate(rec.Date, isUS)
+		return instrument.DailyBarCloseMicros(rec.Date, mkt)
 	case "disclosure":
 		if rec.Disclosure != nil && rec.Disclosure.TimeSource == "" {
 			cp := *rec.Disclosure
@@ -257,7 +247,7 @@ func canonicalTimestampForRecord(rec *StreamRecord) timeline.UtcMicros {
 		if us := bookRecordPayloadTimestamp(*rec); us > 0 {
 			return us
 		}
-		return marketCloseMicrosForDate(rec.Date, isUS)
+		return instrument.DailyBarCloseMicros(rec.Date, mkt)
 	default:
 		return 0
 	}

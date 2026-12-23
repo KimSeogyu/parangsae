@@ -29,7 +29,9 @@ type compareFlags struct {
 	benchmarkSymbol string
 	preregPath      string
 	scratchLogPath  string
+	scratchLogSet   bool
 	reportHTMLOut   string
+	reportHTMLSet   bool
 	maxPartBps      int64
 	initialKRW      int64
 	idleRateBps     int64
@@ -50,9 +52,18 @@ func parseCompareFlags(args []string) (compareFlags, error) {
 	fs.Int64Var(&f.maxPartBps, "max-participation-bps", 1000, "per-bar volume participation cap in bps [0..10000]")
 	fs.Int64Var(&f.initialKRW, "initial-krw", 100_000_000, "initial cash in KRW")
 	fs.Int64Var(&f.idleRateBps, "idle-rate-bps", 300, "risk-free idle cash rate in bps")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlagsOnly(fs, args); err != nil {
 		return compareFlags{}, err
 	}
+	fs.Visit(func(set *flag.Flag) {
+		switch set.Name {
+		case "scratch-trial-log":
+			f.scratchLogSet = true
+		case "report-html":
+			f.reportHTMLSet = true
+		}
+	})
+	f.reportHTMLOut = strings.TrimSpace(f.reportHTMLOut)
 	return f, nil
 }
 
@@ -146,15 +157,11 @@ func makeCompareCandidate(name string, factory func() engine.Strategy, spec comp
 			if err != nil {
 				return report.CompareOutcome{}, err
 			}
-			devStream := engine.FilterDevStream(ctx.Stream, spec.runCfg.HoldoutStart)
-			devCfg := spec.runCfg
-			devCfg.SealHoldout()
-			devCfg.StopAfterDecision = timeline.DecisionTime{}
-			devRes, err := engine.Run(devStream, factory(), devCfg)
+			devRun, err := court.DevRunOf(verdict)
 			if err != nil {
 				return report.CompareOutcome{}, err
 			}
-			return report.CompareOutcome{Verdict: verdict, RawResult: devRes}, nil
+			return report.CompareOutcome{Verdict: verdict, RawResult: devRun}, nil
 		},
 	}
 }
@@ -163,7 +170,7 @@ func runCompare(args []string) int {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	cf, err := parseCompareFlags(args)
 	if err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	strats, ok := validateCompareFlags(cf, logger)
 	if !ok {
@@ -179,13 +186,36 @@ func runCompare(args []string) int {
 		return 1
 	}
 	fmt.Print(report.FormatCompareTable(rep))
-	if strings.TrimSpace(cf.reportHTMLOut) != "" {
+	if cf.reportHTMLOut != "" {
 		if err := report.WriteCompareHTMLFile(cf.reportHTMLOut, rep); err != nil {
 			logger.Error("write compare report html failed", "err", err)
 			return 1
 		}
 	}
 	return 0
+}
+
+func validateComparePaths(cf compareFlags, logger *slog.Logger) bool {
+	var scratch court.TrialLog
+	if cf.scratchLogSet {
+		var err error
+		scratch, err = court.ScratchTrialLog(cf.scratchLogPath)
+		if err != nil {
+			logger.Error("invalid --scratch-trial-log", "err", err)
+			return false
+		}
+	}
+	if cf.reportHTMLSet && cf.reportHTMLOut == "" {
+		logger.Error("--report-html path must be non-empty")
+		return false
+	}
+	outputs := []court.FlagPath{{Flag: "--report-html", Path: cf.reportHTMLOut}}
+	inputs := []court.FlagPath{{Flag: "--stream", Path: cf.streamPath}, {Flag: "--prereg", Path: cf.preregPath}}
+	if err := court.VerifyOutputPaths(scratch, outputs, inputs); err != nil {
+		logger.Error("output path refused; nothing was read or recorded", "err", err)
+		return false
+	}
+	return true
 }
 
 func buildCompareRequest(cf compareFlags, strats []string, logger *slog.Logger) (report.CompareRequest, int) {
@@ -201,11 +231,8 @@ func buildCompareRequest(cf compareFlags, strats []string, logger *slog.Logger) 
 		logger.Error("invalid --initial-krw", "err", err)
 		return report.CompareRequest{}, 2
 	}
-	if strings.TrimSpace(cf.scratchLogPath) != "" {
-		if _, err := court.ScratchTrialLog(cf.scratchLogPath); err != nil {
-			logger.Error("invalid --scratch-trial-log", "err", err)
-			return report.CompareRequest{}, 2
-		}
+	if !validateComparePaths(cf, logger) {
+		return report.CompareRequest{}, 2
 	}
 	stream, dataSHA, err := loadReportedStream(cf.streamPath, logger)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/KimSeogyu/parangsae/fixed"
 	"github.com/KimSeogyu/parangsae/instrument"
+	intinst "github.com/KimSeogyu/parangsae/internal/instrument"
 	intpit "github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/timeline"
 )
@@ -154,7 +155,7 @@ func parseBinanceKlineRow(rec []string, sym string, market instrument.Market) (p
 	if err != nil {
 		return parsedBarRow{}, err
 	}
-	dt := dateForMarketMicros(closeUs, market)
+	dt := intinst.DateAt(closeUs, market)
 	halted := prices[0].IsZero() || vol.IsZero()
 	bar := intpit.MarketBar{
 		Date:        dt,

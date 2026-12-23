@@ -54,14 +54,8 @@ func validateBookRecordMeta(rec StreamRecord) (instrument.Market, error) {
 	if err := validateOptionalSymbolForMarket(rec.Symbol, mkt); err != nil {
 		return 0, err
 	}
-	if mkt == instrument.MarketUS {
-		if timeline.DateFromNYMicros(rec.EventTs.Micros()) != rec.Date {
-			return 0, fmt.Errorf("%s event_ts (%d) mismatches US date %s", rec.Kind, rec.EventTs.Micros(), rec.Date.ISO())
-		}
-		return mkt, nil
-	}
-	if timeline.DateFromKSTMicros(rec.EventTs.Micros()) != rec.Date {
-		return 0, fmt.Errorf("%s event_ts (%d) mismatches KST date %s", rec.Kind, rec.EventTs.Micros(), rec.Date.ISO())
+	if date, calendar := instrument.DateAt(rec.EventTs.Micros(), mkt), calendarName(mkt); date != rec.Date {
+		return 0, fmt.Errorf("%s event_ts (%d) mismatches %s date %s", rec.Kind, rec.EventTs.Micros(), calendar, rec.Date.ISO())
 	}
 	return mkt, nil
 }

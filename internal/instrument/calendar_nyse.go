@@ -6,6 +6,11 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
+var (
+	usTwoDaySettlementStart = timeline.MakeDate(2017, time.September, 5)
+	usOneDaySettlementStart = timeline.MakeDate(2024, time.May, 28)
+)
+
 func easterSundayDate(year int) timeline.Date {
 	a := year % 19
 	b := year / 100
@@ -104,4 +109,15 @@ func AddNYSETradingDays(d timeline.Date, n int) timeline.Date {
 		}
 	}
 	return cur
+}
+
+func USSettlementDate(tradeDate timeline.Date) timeline.Date {
+	switch {
+	case tradeDate.Before(usTwoDaySettlementStart):
+		return AddNYSETradingDays(tradeDate, 3)
+	case tradeDate.Before(usOneDaySettlementStart):
+		return AddNYSETradingDays(tradeDate, 2)
+	default:
+		return AddNYSETradingDays(tradeDate, 1)
+	}
 }

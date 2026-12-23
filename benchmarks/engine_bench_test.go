@@ -1,16 +1,21 @@
 package benchmarks_test
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/KimSeogyu/parangsae/benchmarks"
 	"github.com/KimSeogyu/parangsae/court"
+	"github.com/KimSeogyu/parangsae/data"
 	"github.com/KimSeogyu/parangsae/engine"
 	"github.com/KimSeogyu/parangsae/instrument"
 	intfixed "github.com/KimSeogyu/parangsae/internal/fixed"
 	intledger "github.com/KimSeogyu/parangsae/internal/ledger"
 	inttimeline "github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/strategy"
+	"github.com/KimSeogyu/parangsae/timeline"
 )
 
 func TestBenchmarkHelpersConservationAndFills(t *testing.T) {
@@ -113,6 +118,65 @@ func BenchmarkEngineL2Ticks(b *testing.B) {
 	b.StopTimer()
 	if secs := b.Elapsed().Seconds(); secs > 0 {
 		b.ReportMetric(float64(stream.Len()*b.N)/secs, "ticks/sec")
+	}
+}
+
+type idleStrategy struct{}
+
+func (idleStrategy) Name() string { return "bench_idle" }
+
+func (idleStrategy) OnBar(*strategy.Context) ([]strategy.Order, error) { return nil, nil }
+
+func deepBookLevelsJSON(depth int, bestCents, stepCents int) string {
+	var sb strings.Builder
+	for i := range depth {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		cents := bestCents + i*stepCents
+		fmt.Fprintf(&sb, `{"price":"%d.%02d","qty":"50"}`, cents/100, cents%100)
+	}
+	return sb.String()
+}
+
+func buildDeepBookStream(depth, deltas int) (*timeline.Stream, error) {
+	const bestBidCents = 100_000
+	startUs := int64(timeline.MakeDate(2024, time.January, 2).USMarketOpenMicros())
+	const line = `{"symbol":"AAPL","market":"US","is_snapshot":%t,"sequence":%d,"timestamp_us":%d,"bids":[%s],"asks":[%s]}` + "\n"
+	var sb strings.Builder
+	fmt.Fprintf(&sb, line, true, 1, startUs, deepBookLevelsJSON(depth, bestBidCents, -1), deepBookLevelsJSON(depth, bestBidCents+1, 1))
+	for i := range deltas {
+		cents := bestBidCents - i%depth
+		bid := fmt.Sprintf(`{"price":"%d.%02d","qty":"%d"}`, cents/100, cents%100, 51+i)
+		fmt.Fprintf(&sb, line, false, i+2, startUs+int64(i+1)*1_000, bid, "")
+	}
+	return data.LoadOrderBookL2JSONL(strings.NewReader(sb.String()), "AAPL", instrument.MarketUS)
+}
+
+func BenchmarkEngineL2BookDepth(b *testing.B) {
+	const deltas = 2_000
+	for _, depth := range []int{10, 1_000} {
+		b.Run(fmt.Sprintf("Levels%d", depth), func(b *testing.B) {
+			stream, err := buildDeepBookStream(depth, deltas)
+			if err != nil {
+				b.Fatal(err)
+			}
+			ec, err := benchmarks.BuildEngineConfig(benchmarks.BenchmarkConfig{Symbols: 1, Steps: deltas, Market: instrument.MarketUS})
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, runErr := engine.Run(stream, idleStrategy{}, ec); runErr != nil {
+					b.Fatal(runErr)
+				}
+			}
+			b.StopTimer()
+			if secs := b.Elapsed().Seconds(); secs > 0 {
+				b.ReportMetric(float64(stream.Len()*b.N)/secs, "ticks/sec")
+			}
+		})
 	}
 }
 

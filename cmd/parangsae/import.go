@@ -12,6 +12,7 @@ import (
 
 	"github.com/KimSeogyu/parangsae/data"
 	"github.com/KimSeogyu/parangsae/instrument"
+	"github.com/KimSeogyu/parangsae/internal/court"
 	"github.com/KimSeogyu/parangsae/timeline"
 )
 
@@ -37,7 +38,7 @@ func parseImportFlags(args []string) (importFlags, error) {
 	fs.StringVar(&f.fromRaw, "from", "", "optional inclusive start date for yahoo-fetch (YYYY-MM-DD)")
 	fs.StringVar(&f.toRaw, "to", "", "optional inclusive end date for yahoo-fetch (YYYY-MM-DD)")
 	fs.StringVar(&f.yahooBaseURL, "yahoo-base-url", "", "optional Yahoo Finance base URL override")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlagsOnly(fs, args); err != nil {
 		return importFlags{}, err
 	}
 	return f, nil
@@ -62,6 +63,10 @@ func validateImportFlags(f importFlags, logger *slog.Logger) (instrument.Market,
 	mkt, err := ParseMarket(f.marketName)
 	if err != nil {
 		logger.Error("invalid --market", "market", f.marketName, "err", err)
+		return 0, false
+	}
+	if err := court.VerifyOutputPaths(court.TrialLog{}, []court.FlagPath{{Flag: "--output", Path: f.outputPath}}, []court.FlagPath{{Flag: "--input", Path: f.inputPath}}); err != nil {
+		logger.Error("output path refused; nothing was imported", "err", err)
 		return 0, false
 	}
 	return mkt, true
@@ -121,7 +126,7 @@ func runImport(args []string) int {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	f, err := parseImportFlags(args)
 	if err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	mkt, ok := validateImportFlags(f, logger)
 	if !ok {
