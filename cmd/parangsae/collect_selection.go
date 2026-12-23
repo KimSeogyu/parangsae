@@ -162,7 +162,7 @@ func (cs *collectState) planEventWindows() error {
 			without = append(without, sym)
 			continue
 		}
-		cs.eventSpans[sym] = cs.eventSpansAround(append(anchors[sym], filedPriceActionDates(cs.dartActionsBySym[sym])...))
+		cs.eventSpans[sym] = cs.eventSpansAround(append(anchors[sym], cs.shareCountAnchors(sym)...))
 		windows += len(cs.eventSpans[sym])
 	}
 	if len(without) > 0 {
@@ -185,6 +185,14 @@ func (cs *collectState) eventSpansAround(anchors []timeline.Date) []sessionSpan 
 		}
 	}
 	return mergeSpans(spans)
+}
+
+func (cs *collectState) shareCountAnchors(sym string) []timeline.Date {
+	dates := filedPriceActionDates(cs.dartActionsBySym[sym])
+	if delisted := cs.fileMarketMap[sym].DelistDate; !delisted.IsZero() {
+		dates = append(dates, delisted)
+	}
+	return dates
 }
 
 func filedPriceActionDates(actions []opendart.CorpActionEvent) []timeline.Date {
