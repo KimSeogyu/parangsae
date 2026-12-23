@@ -33,7 +33,24 @@ def find_repo_root(path):
             return ""
         cur = parent
 
+def strip_command_prefix(tokens):
+    i = 0
+    in_env = False
+    while i < len(tokens):
+        tok = tokens[i]
+        if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", tok):
+            i += 1
+        elif os.path.basename(tok) in ("env", "command"):
+            in_env = os.path.basename(tok) == "env"
+            i += 1
+        elif i > 0 and tok.startswith("-"):
+            i += 2 if in_env and tok in ("-u", "--unset", "-C", "--chdir") else 1
+        else:
+            break
+    return tokens[i:]
+
 def check_git_segment(tokens):
+    tokens = strip_command_prefix(tokens)
     if not tokens:
         return
     cmd = os.path.basename(tokens[0])
@@ -97,6 +114,8 @@ def check_git_segment(tokens):
                 continue
             j += 1
     elif sub == "push":
+        if any(t.startswith("+") for t in rest):
+            emit("deny", "Force-pushing (+ref) is forbidden by repository guardrails.")
         for t in rest:
             if t == "--":
                 break
@@ -147,10 +166,10 @@ if name in ("edit_file", "write_file"):
             "scripts/agy-session-setup.sh",
             "scripts/agy-guardrails-pre.sh",
             "scripts/agy-guardrails-post.sh",
-            ".github/workflows/ci.yml",
             "spec/arch/policy.json",
+            "research/prereg/trials.jsonl",
         }
-        if rel in protected:
+        if rel in protected or rel.startswith(("internal/archcheck/", ".github/")):
             emit("ask", f"Modifying guardrail configuration ({rel}) requires explicit user confirmation.")
     emit("allow")
 
