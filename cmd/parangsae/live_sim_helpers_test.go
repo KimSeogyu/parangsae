@@ -203,6 +203,7 @@ type simAccountOrder struct {
 	Side          int           `json:"side"`
 	Session       timeline.Date `json:"session"`
 	QtyTicks      int64         `json:"qty_ticks"`
+	LimitTicks    int64         `json:"limit_price_ticks"`
 	State         string        `json:"state"`
 	EndReason     string        `json:"end_reason"`
 	Fill          struct {

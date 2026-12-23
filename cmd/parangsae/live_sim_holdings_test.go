@@ -67,7 +67,7 @@ func TestSimAccountCanBeBootstrappedAgainAfterItsWALIsLost(t *testing.T) {
 		t.Fatal("the refused bootstrap wrote a ledger")
 	}
 	r.mustAt(simJan04, 18, 1, "--bootstrap-from-broker")
-	r.requireFilledAtTheClose(simDec23, 9)
+	r.requireFilledAtTheClose(simDec23, 12)
 	r.requireLedgerEqualsAccount()
 	r.mustAt(nextKRXSession(simJan04), 15, 21)
 }

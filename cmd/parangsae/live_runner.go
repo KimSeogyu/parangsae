@@ -32,6 +32,7 @@ func resolveLiveStrategy(raw string) (string, event.Parser, error) {
 type liveQuoteProvider interface {
 	FetchSymbolMeta(ctx context.Context, symbol string) (kis.SymbolMeta, error)
 	FetchCurrentPrice(ctx context.Context, symbol string) (fixed.Price, error)
+	FetchSessionQuote(ctx context.Context, symbol string) (kis.SessionQuote, error)
 }
 
 func livePosQty(led *ledger.Ledger, sym string) fixed.Qty {

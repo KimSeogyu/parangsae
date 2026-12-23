@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -303,21 +304,32 @@ func TestW2LiveAdapterCapHoldsAtTheDispatchPrice(t *testing.T) {
 	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	const capWon = 5_000_000
 	universe := wp8bETFUniverse()
-	v, f := wp8bSetupLive(t, 100_000_000)
-	bars := wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(w2Mon, 80))
-	cv := newWP8bChartVenue(t, v, bars)
-	spot := w2BarWon(bars, w2Mon, 11_000)
-	for sym, won := range spot {
-		v.setSpot(sym, won)
-	}
-	rc, out := wp8bRunAt(t, wp8bKST(w2Tue, 15, 21, 0), f.adapterArgs(cv.srv.URL, "etf_risk_parity", universe, "--max-order-krw=5000000"))
-	if rc != 0 || v.orderPostCount() != len(universe) {
-		t.Fatalf("rc=%d posts=%d\n%s", rc, v.orderPostCount(), out)
-	}
-	for _, p := range v.posts() {
-		if qty, px := w2OrdQty(t, p), spot[p["PDNO"]]; qty*px > capWon || (qty+1)*px <= capWon {
-			t.Fatalf("%s x%d at %d won is not the largest quantity under the %d won cap", p["PDNO"], qty, px, capWon)
-		}
+	for mode, flags := range map[string][]string{
+		"paper": nil,
+		"live":  {"--mode=live", "--confirm-live", "--max-daily-loss-krw=1000000", "--allow-unverified"},
+	} {
+		t.Run(mode, func(t *testing.T) {
+			v, f := wp8bSetupLive(t, 100_000_000)
+			bars := wp8bSynthBars(wp8bTrendPaths(universe), wp8bSessionsEndingAt(w2Mon, 80))
+			cv := newWP8bChartVenue(t, v, bars)
+			spot := w2BarWon(bars, w2Mon, 11_000)
+			for sym, won := range spot {
+				v.setSpot(sym, won)
+			}
+			rc, out := wp8bRunAt(t, wp8bKST(w2Tue, 15, 21, 0), f.adapterArgs(cv.srv.URL, "etf_risk_parity", universe, append([]string{"--max-order-krw=5000000"}, flags...)...))
+			if rc != 0 || v.orderPostCount() != len(universe) || !strings.Contains(out, "\"mode\":\""+mode+"\"") {
+				t.Fatalf("rc=%d posts=%d\n%s", rc, v.orderPostCount(), out)
+			}
+			for _, p := range v.posts() {
+				limit := wp8bBuyLimitWon(spot[p["PDNO"]], instrument.MarketKRXETF, w2Tue)
+				if qty := w2OrdQty(t, p); p["ORD_DVSN"] != "00" || p["ORD_UNPR"] != fmt.Sprint(limit) || qty*limit > capWon || (qty+1)*limit <= capWon {
+					t.Fatalf("%v is not a limit buy at %d won of the largest quantity under the %d won cap", p, limit, capWon)
+				}
+				if !strings.Contains(out, fmt.Sprintf("\"limit_price_ticks\":%d", limit*fixed.Scale)) {
+					t.Fatalf("the dispatch log does not show the limit of %d won\n%s", limit, out)
+				}
+			}
+		})
 	}
 }
 
@@ -330,7 +342,8 @@ func TestW2LiveAdapterCappedRetryStaysWithinTheApprovedQuantity(t *testing.T) {
 	cv := newWP8bChartVenue(t, v, bars)
 	c := newWP8bAdapterRunner(t, v, f, "etf_risk_parity", universe, nil, cv.srv.URL)
 	c.runner.maxOrderKRW, _ = fixed.NotionalFromInt(5_000_000)
-	v.setSpot(sym, w2BarWon(bars, w2Mon, 12_000)[sym])
+	high, low := w2BarWon(bars, w2Mon, 12_000)[sym], w2BarWon(bars, w2Mon, 9_000)[sym]
+	v.setSpot(sym, high)
 	cv.setRejectNext(1)
 	if err := c.poll(wp8bKST(w2Tue, 15, 21, 0)); err != nil {
 		t.Fatal(err)
@@ -338,7 +351,7 @@ func TestW2LiveAdapterCappedRetryStaysWithinTheApprovedQuantity(t *testing.T) {
 	if cv.rejectedCount() != 1 {
 		t.Fatalf("setup: expected one rejected attempt, got %d", cv.rejectedCount())
 	}
-	v.setSpot(sym, w2BarWon(bars, w2Mon, 9_000)[sym])
+	v.setSpot(sym, low)
 	if err := c.poll(wp8bKST(w2Tue, 15, 21, 30)); err != nil {
 		t.Fatal(err)
 	}
@@ -347,6 +360,11 @@ func TestW2LiveAdapterCappedRetryStaysWithinTheApprovedQuantity(t *testing.T) {
 	}
 	if first, retry := w2OrdQty(t, cv.rejected[0]), w2OrdQty(t, v.posts()[0]); retry != first {
 		t.Fatalf("retry quantity %d, approved %d", retry, first)
+	}
+	for won, unpr := range map[int64]string{high: cv.rejected[0]["ORD_UNPR"], low: v.posts()[0]["ORD_UNPR"]} {
+		if want := wp8bBuyLimitWon(won, instrument.MarketKRXETF, w2Tue); unpr != fmt.Sprint(want) {
+			t.Fatalf("limit %s at a price of %d won, want %d", unpr, won, want)
+		}
 	}
 }
 
@@ -363,7 +381,18 @@ func (q *w2NoSpotQuotes) FetchCurrentPrice(context.Context, string) (fixed.Price
 	return fixed.PriceFromInt(20_000)
 }
 
-func TestW2LiveAdapterQuoteOutageHoldsCappedBuysButNotSells(t *testing.T) {
+func (q *w2NoSpotQuotes) FetchSessionQuote(ctx context.Context, symbol string) (kis.SessionQuote, error) {
+	return fakeSessionQuote(ctx, q, symbol)
+}
+
+func TestW2LiveAdapterQuoteOutageHoldsClosingCallBuysButNotSells(t *testing.T) {
+	for name, capWon := range map[string]int64{"with --max-order-krw": 5_000_000, "without a cap": 0} {
+		t.Run(name, func(t *testing.T) { w2RequireQuoteOutageHoldsOnlyTheBuy(t, capWon) })
+	}
+}
+
+func w2RequireQuoteOutageHoldsOnlyTheBuy(t *testing.T, capWon int64) {
+	t.Helper()
 	wp8bSetSessionWindows(t, wp8bProductionSessionWindows)
 	universe := wp8bETFUniverse()[:2]
 	v, f := wp8bSetupLive(t, 100_000_000)
@@ -380,12 +409,15 @@ func TestW2LiveAdapterQuoteOutageHoldsCappedBuysButNotSells(t *testing.T) {
 	c := newWP8bAdapterRunner(t, v, f, "etf_risk_parity", universe, &wp8bBarFeed{}, "")
 	quotes := &w2NoSpotQuotes{failing: true}
 	c.runner.quotes = quotes
-	c.runner.maxOrderKRW, _ = fixed.NotionalFromInt(5_000_000)
+	c.runner.maxOrderKRW, _ = fixed.NotionalFromInt(capWon)
 	if err := c.poll(wp8bKST(w2Tue, 15, 21, 0)); err == nil {
 		t.Fatal("a buy held back by a quote outage must fail the poll")
 	}
 	if len(w2SellPosts(v)) != 1 || len(v.buyPosts()) != 0 {
 		t.Fatalf("quote outage: sells=%d buys=%d, want the sell alone", len(w2SellPosts(v)), len(v.buyPosts()))
+	}
+	if sell := w2SellPosts(v)[0]; sell["ORD_DVSN"] != "01" || sell["ORD_UNPR"] != "0" {
+		t.Fatalf("a closing-call sell must stay a market order, got %v", sell)
 	}
 	quotes.failing = false
 	if err := c.poll(wp8bKST(w2Tue, 15, 21, 30)); err != nil {
@@ -393,5 +425,8 @@ func TestW2LiveAdapterQuoteOutageHoldsCappedBuysButNotSells(t *testing.T) {
 	}
 	if len(v.buyPosts()) != 1 {
 		t.Fatalf("the held buy must go out once quotes recover, buys=%d", len(v.buyPosts()))
+	}
+	if buy := v.buyPosts()[0]; buy["ORD_DVSN"] != "00" || buy["ORD_UNPR"] != "20200" {
+		t.Fatalf("a closing-call buy must be a limit order 1%% above the price, got %v", buy)
 	}
 }

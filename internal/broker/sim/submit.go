@@ -23,8 +23,11 @@ func (*Broker) ValidateOrder(req execution.OrderRequest) error {
 	if !instrument.IsKRXExchangeMarket(req.Market) || (req.Side != ledger.SideBuy && req.Side != ledger.SideSell) {
 		return fmt.Errorf("%w: a simulated order needs its KRX market and a side", execution.ErrInvalidOrder)
 	}
-	if req.Type != execution.OrderMarket || !req.LimitPrice.IsZero() {
-		return fmt.Errorf("%w: the simulated account fills market orders only", execution.ErrInvalidOrder)
+	if req.Type == execution.OrderMarket && req.LimitPrice.IsZero() {
+		return nil
+	}
+	if req.Type != execution.OrderLimit || req.Side != ledger.SideBuy || req.LimitPrice.Ticks() <= 0 {
+		return fmt.Errorf("%w: the simulated account takes market orders and limit buys only", execution.ErrInvalidOrder)
 	}
 	return nil
 }
@@ -58,7 +61,7 @@ func (b *Broker) SubmitOrder(ctx context.Context, req execution.OrderRequest) (e
 	next.Orders = append(next.Orders, order{
 		ClientOrderID: req.ClientOrderID, BrokerOrderID: fmt.Sprintf(brokerIDTemplate, len(next.Orders)+1),
 		Symbol: req.Symbol, Market: req.Market, Side: req.Side, Call: call, Session: session, AcceptedAtUs: now,
-		QtyTicks: req.Qty.Ticks(), UpperLimitTicks: quote.UpperLimit.Ticks(), LowerLimitTicks: quote.LowerLimit.Ticks(),
+		QtyTicks: req.Qty.Ticks(), LimitPriceTicks: req.LimitPrice.Ticks(), UpperLimitTicks: quote.UpperLimit.Ticks(), LowerLimitTicks: quote.LowerLimit.Ticks(),
 		State: execution.StateAcked,
 	})
 	return b.accept(next, quote)
@@ -68,6 +71,9 @@ func (b *Broker) accept(next accountState, quote kis.SessionQuote) (execution.Or
 	idx := len(next.Orders) - 1
 	if err := next.requireKnownMarket(idx); err != nil {
 		return execution.OrderReport{}, err
+	}
+	if err := next.Orders[idx].verifyLimit(); err != nil {
+		return execution.OrderReport{}, fmt.Errorf("%w: %w", execution.ErrOrderRejected, err)
 	}
 	if err := next.requireCovered(idx); err != nil {
 		return execution.OrderReport{}, err
@@ -89,7 +95,7 @@ func (b *Broker) accept(next accountState, quote kis.SessionQuote) (execution.Or
 }
 
 func (o order) repeatAck(req execution.OrderRequest) (execution.OrderReport, error) {
-	if o.Symbol != req.Symbol || o.Side != req.Side || o.QtyTicks != req.Qty.Ticks() {
+	if o.Symbol != req.Symbol || o.Side != req.Side || o.QtyTicks != req.Qty.Ticks() || o.LimitPriceTicks != req.LimitPrice.Ticks() {
 		return execution.OrderReport{}, fmt.Errorf("%w: client order id %s already names another simulated order", execution.ErrOrderRejected, req.ClientOrderID)
 	}
 	o.State, o.Fill, o.EndReason = execution.StateAcked, fill{}, ""
@@ -144,7 +150,11 @@ func (s accountState) requireCovered(idx int) error {
 	if o.Side == ledger.SideSell {
 		return fmt.Errorf("%w: simulated account is short %d shares of %s after its open sells", execution.ErrOrderRejected, -free/fixed.Scale, o.Symbol)
 	}
-	return fmt.Errorf("%w: insufficient simulated cash: a market buy of %s reserves its upper limit price plus the fee and is %s KRW short", execution.ErrOrderRejected, o.Symbol, fixed.FormatDecimal(-free))
+	kind, ceiling := "market", "upper limit price"
+	if o.isLimit() {
+		kind, ceiling = "limit", "limit price"
+	}
+	return fmt.Errorf("%w: insufficient simulated cash: a %s buy of %s reserves its %s plus the fee and is %s KRW short", execution.ErrOrderRejected, kind, o.Symbol, ceiling, fixed.FormatDecimal(-free))
 }
 
 func (o order) claimTicks() (int64, error) {
@@ -216,5 +226,5 @@ func sideName(side ledger.Side) string {
 func (b *Broker) logOrder(msg string, o order) {
 	b.cfg.Logger.Info(msg, "client_order_id", o.ClientOrderID, "broker_order_id", o.BrokerOrderID, "symbol", o.Symbol,
 		"side", sideName(o.Side), "call", string(o.Call), "session", o.Session.ISO(), "state", o.State.String(), "qty_whole", o.QtyTicks/fixed.Scale,
-		"filled_whole", o.Fill.QtyTicks/fixed.Scale, "price", fixed.FormatDecimal(o.Fill.PriceTicks), "end_reason", o.EndReason)
+		"limit_price", fixed.FormatDecimal(o.LimitPriceTicks), "filled_whole", o.Fill.QtyTicks/fixed.Scale, "price", fixed.FormatDecimal(o.Fill.PriceTicks), "end_reason", o.EndReason)
 }

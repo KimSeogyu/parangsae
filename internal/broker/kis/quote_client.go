@@ -103,10 +103,14 @@ func (q *QuoteClient) FetchDailyDualOHLCV(ctx context.Context, req DualOHLCVRequ
 }
 
 func (q *QuoteClient) FetchSessionQuote(ctx context.Context, symbol string) (SessionQuote, error) {
+	return q.inner.FetchSessionQuote(ctx, symbol)
+}
+
+func (c *Client) FetchSessionQuote(ctx context.Context, symbol string) (SessionQuote, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	res, err := q.inner.fetchInquirePrice(ctx, symbol, "session_quote")
+	res, err := c.fetchInquirePrice(ctx, symbol, "session_quote")
 	if err != nil {
 		return SessionQuote{}, err
 	}
@@ -115,7 +119,7 @@ func (q *QuoteClient) FetchSessionQuote(ctx context.Context, symbol string) (Ses
 		return SessionQuote{}, err
 	}
 	if out.RtCd != "0" {
-		return SessionQuote{}, fmt.Errorf("%w: %s", ErrAPIRejected, q.inner.scrubWithToken(out.Msg1, res.token))
+		return SessionQuote{}, fmt.Errorf("%w: %s", ErrAPIRejected, c.scrubWithToken(out.Msg1, res.token))
 	}
 	return out.quote(symbol)
 }

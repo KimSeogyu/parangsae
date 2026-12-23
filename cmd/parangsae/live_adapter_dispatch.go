@@ -14,6 +14,8 @@ import (
 	"parangsae/internal/timeline"
 )
 
+const closingCallBuyLimitBps int64 = 100
+
 func liveAdapterIntentID(strategy string, decision timeline.Date, o liveAdapterOrder) string {
 	side := "buy"
 	if o.side == ledger.SideSell {
@@ -87,7 +89,7 @@ func (r *liveRunner) newRiskBlocked(pc *pollCycle, intent string) bool {
 func (r *liveRunner) classifyAdapterDispatch(intent string, req execution.OrderRequest, rep execution.OrderReport, err error) error {
 	switch {
 	case err == nil:
-		r.logger.Info("live adapter order dispatched", "client_order_id", req.ClientOrderID, "intent_id", intent, "state", rep.State.String(), "qty_whole", req.Qty.WholeInt())
+		r.logger.Info("live adapter order dispatched", "client_order_id", req.ClientOrderID, "intent_id", intent, "state", rep.State.String(), "qty_whole", req.Qty.WholeInt(), "limit_price_ticks", req.LimitPrice.Ticks())
 		return nil
 	case errors.Is(err, execution.ErrIntentConflict):
 		if r.adapterSpent == nil {
@@ -97,7 +99,7 @@ func (r *liveRunner) classifyAdapterDispatch(intent string, req execution.OrderR
 		r.logger.Warn("live adapter intent closed by the executor", "intent_id", intent, "err", err)
 		return nil
 	case errors.Is(err, execution.ErrOrderRejected):
-		r.logger.Warn("live adapter order rejected by the broker; retrying within the auction window", "intent_id", intent, "err", err)
+		r.logger.Warn("live adapter order rejected by the broker; retrying within the auction window", "intent_id", intent, "limit_price_ticks", req.LimitPrice.Ticks(), "err", err)
 		return nil
 	default:
 		r.logger.Error("dispatch live adapter order failed", "intent_id", intent, "err", err)
@@ -105,26 +107,72 @@ func (r *liveRunner) classifyAdapterDispatch(intent string, req execution.OrderR
 	}
 }
 
-func (r *liveRunner) capAdapterDispatch(ctx context.Context, pc *pollCycle, o liveAdapterOrder, remTicks int64) (liveAdapterOrder, int64, bool) {
+type adapterDispatchPrice struct {
+	orderType execution.OrderType
+	limit     fixed.Price
+	expected  fixed.Price
+}
+
+func closingCallBuyLimit(price fixed.Price, market instrument.Market, date timeline.Date) (fixed.Price, error) {
+	won, err := fixed.MulDivFloor(price.Ticks(), fixed.BpsDenom+closingCallBuyLimitBps, fixed.BpsDenom*fixed.Scale)
+	if err != nil {
+		return fixed.Price{}, err
+	}
+	return fixed.PriceFromInt(won - won%instrument.KRXTickSizeWon(won, market, date))
+}
+
+func (r *liveRunner) priceClosingCallBuy(ctx context.Context, pc *pollCycle, o liveAdapterOrder) (adapterDispatchPrice, bool) {
+	quote, err := r.quotes.FetchSessionQuote(ctx, o.symbol)
+	if err != nil {
+		r.logger.Error("live adapter buy held: fetch session quote failed", "symbol", o.symbol, "err", err)
+		pc.pollFailed = true
+		return adapterDispatchPrice{}, false
+	}
+	limit, err := closingCallBuyLimit(quote.Price, o.market, pc.todayDate)
+	if err != nil {
+		r.logger.Error("live adapter buy held: no usable limit price", "symbol", o.symbol, "price_ticks", quote.Price.Ticks(), "err", err)
+		pc.pollFailed = true
+		return adapterDispatchPrice{}, false
+	}
+	if limit.Ticks() > quote.UpperLimit.Ticks() {
+		r.logger.Warn("live adapter buy held: its limit would be above the day's upper price limit", "symbol", o.symbol,
+			"price_ticks", quote.Price.Ticks(), "limit_price_ticks", limit.Ticks(), "upper_limit_ticks", quote.UpperLimit.Ticks())
+		return adapterDispatchPrice{}, false
+	}
+	return adapterDispatchPrice{orderType: execution.OrderLimit, limit: limit, expected: quote.Price}, true
+}
+
+func (r *liveRunner) priceAdapterDispatch(pc *pollCycle, o liveAdapterOrder) (adapterDispatchPrice, bool) {
+	ctx, cancel := pc.orderContext()
+	defer cancel()
+	if o.side == ledger.SideBuy && o.tif == execution.TIFMOC {
+		return r.priceClosingCallBuy(ctx, pc, o)
+	}
+	market := adapterDispatchPrice{orderType: execution.OrderMarket, expected: o.expected}
 	if o.side != ledger.SideBuy || r.maxOrderKRW.Ticks() <= 0 {
-		return o, remTicks, true
+		return market, true
 	}
 	spot, ok := r.resolveLiveSpot(ctx, pc, o.symbol)
-	if !ok {
-		return o, 0, false
+	if spot.Ticks() > market.expected.Ticks() {
+		market.expected = spot
 	}
-	if spot.Ticks() > o.expected.Ticks() {
-		o.expected = spot
+	return market, ok
+}
+
+func (r *liveRunner) capAdapterDispatch(o liveAdapterOrder, price adapterDispatchPrice, remTicks int64) (int64, bool) {
+	if o.side != ledger.SideBuy || r.maxOrderKRW.Ticks() <= 0 {
+		return remTicks, true
 	}
-	capTicks := r.maxOrderKRW.Ticks() / o.expected.Ticks() * fixed.Scale
+	unitTicks := max(price.limit.Ticks(), price.expected.Ticks())
+	capTicks := r.maxOrderKRW.Ticks() / unitTicks * fixed.Scale
 	if capTicks <= 0 {
-		r.logger.Warn("live adapter buy held: one share exceeds --max-order-krw at the dispatch price", "symbol", o.symbol, "price_ticks", o.expected.Ticks(), "max_order_ticks", r.maxOrderKRW.Ticks())
-		return o, 0, false
+		r.logger.Warn("live adapter buy held: one share exceeds --max-order-krw at the dispatch price", "symbol", o.symbol, "price_ticks", unitTicks, "max_order_ticks", r.maxOrderKRW.Ticks())
+		return 0, false
 	}
 	if capTicks < remTicks {
-		r.logger.Warn("live adapter buy shrunk to --max-order-krw at the dispatch price", "symbol", o.symbol, "price_ticks", o.expected.Ticks(), "decided_qty_ticks", remTicks, "capped_qty_ticks", capTicks)
+		r.logger.Warn("live adapter buy shrunk to --max-order-krw at the dispatch price", "symbol", o.symbol, "price_ticks", unitTicks, "decided_qty_ticks", remTicks, "capped_qty_ticks", capTicks)
 	}
-	return o, min(remTicks, capTicks), true
+	return min(remTicks, capTicks), true
 }
 
 func (r *liveRunner) dispatchAdapterOrder(pc *pollCycle, st *liveAdapterState, o liveAdapterOrder) error {
@@ -142,10 +190,11 @@ func (r *liveRunner) dispatchAdapterOrder(pc *pollCycle, st *liveAdapterState, o
 	if !o.reduceOnly && r.newRiskBlocked(pc, intent) {
 		return nil
 	}
-	ctx, cancel := pc.orderContext()
-	defer cancel()
-	o, remTicks, ok := r.capAdapterDispatch(ctx, pc, o, remTicks)
+	price, ok := r.priceAdapterDispatch(pc, o)
 	if !ok {
+		return nil
+	}
+	if remTicks, ok = r.capAdapterDispatch(o, price, remTicks); !ok {
 		return nil
 	}
 	remQty, err := fixed.NewQty(remTicks)
@@ -153,13 +202,15 @@ func (r *liveRunner) dispatchAdapterOrder(pc *pollCycle, st *liveAdapterState, o
 		return err
 	}
 	req, err := prepareLiveOrder(execution.OrderRequest{
-		IntentID: intent, Symbol: o.symbol, Market: o.market, Side: o.side, Type: execution.OrderMarket, TIF: execution.TIFDay,
-		Qty: remQty, ExpectedPrice: o.expected, Date: pc.todayDate, ReduceOnly: o.reduceOnly,
+		IntentID: intent, Symbol: o.symbol, Market: o.market, Side: o.side, Type: price.orderType, TIF: execution.TIFDay,
+		Qty: remQty, LimitPrice: price.limit, ExpectedPrice: price.expected, Date: pc.todayDate, ReduceOnly: o.reduceOnly,
 	}, liveOrderParams{approvalEpoch: r.guard.CurrentHaltEpoch(), latestBar: pit.MarketBar{}, nowUs: pc.nowUs, seq: uint64(r.nextOrderSeq(int64(pc.nowUs)))})
 	if err != nil {
 		r.logger.Error("live adapter order rejected before PRE_SUBMIT", "intent_id", intent, "err", err)
 		return err
 	}
+	ctx, cancel := pc.orderContext()
+	defer cancel()
 	rep, err := r.guard.Dispatch(ctx, r.led, req)
 	var fillErr error
 	if !rep.FilledQty.IsZero() {

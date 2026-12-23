@@ -473,14 +473,18 @@ func TestUnusableOrdersAreRefusedBeforeTheyReachTheAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, mutate := range map[string]func(*execution.OrderRequest){
-		"no market":       func(r *execution.OrderRequest) { r.Market = 0 },
-		"us market":       func(r *execution.OrderRequest) { r.Market = instrument.MarketUS },
-		"no side":         func(r *execution.OrderRequest) { r.Side = 0 },
-		"limit order":     func(r *execution.OrderRequest) { r.Type = execution.OrderLimit; r.LimitPrice = won(t, 10_000) },
-		"half a share":    func(r *execution.OrderRequest) { r.Qty = half },
-		"gtc":             func(r *execution.OrderRequest) { r.TIF = execution.TIFGTC },
-		"reduce-only buy": func(r *execution.OrderRequest) { r.ReduceOnly = true },
-		"bad symbol":      func(r *execution.OrderRequest) { r.Symbol = "ABC" },
+		"no market": func(r *execution.OrderRequest) { r.Market = 0 },
+		"us market": func(r *execution.OrderRequest) { r.Market = instrument.MarketUS },
+		"no side":   func(r *execution.OrderRequest) { r.Side = 0 },
+		"limit sell": func(r *execution.OrderRequest) {
+			r.Side, r.Type, r.LimitPrice = ledger.SideSell, execution.OrderLimit, won(t, 10_000)
+		},
+		"limit buy without a limit": func(r *execution.OrderRequest) { r.Type = execution.OrderLimit },
+		"market buy with a limit":   func(r *execution.OrderRequest) { r.LimitPrice = won(t, 10_000) },
+		"half a share":              func(r *execution.OrderRequest) { r.Qty = half },
+		"gtc":                       func(r *execution.OrderRequest) { r.TIF = execution.TIFGTC },
+		"reduce-only buy":           func(r *execution.OrderRequest) { r.ReduceOnly = true },
+		"bad symbol":                func(r *execution.OrderRequest) { r.Symbol = "ABC" },
 	} {
 		req := good
 		mutate(&req)

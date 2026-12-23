@@ -37,6 +37,7 @@ type wp8bVenue struct {
 	cashWon     int64
 	positions   map[string]int64
 	spotWon     map[string]int64
+	upperWon    map[string]int64
 	orderMode   wp8bOrderMode
 	orderPosts  []map[string]string
 	cancelPost  int
@@ -65,6 +66,7 @@ func newWP8bVenue(t *testing.T, cashWon int64) *wp8bVenue {
 		cashWon:   cashWon,
 		positions: make(map[string]int64),
 		spotWon:   map[string]int64{"005930": 60_000},
+		upperWon:  make(map[string]int64),
 		zips:      make(map[string][]byte),
 	}
 	v.srv = httptest.NewServer(http.HandlerFunc(v.serve))
@@ -120,14 +122,19 @@ func (v *wp8bVenue) serve(w http.ResponseWriter, r *http.Request) {
 		sym := r.URL.Query().Get("FID_INPUT_ISCD")
 		v.mu.Lock()
 		px, ok := v.spotWon[sym]
+		upper := v.upperWon[sym]
 		v.mu.Unlock()
 		if !ok {
 			px = 60_000
 		}
+		if upper == 0 {
+			upper = px * 13 / 10
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"rt_cd":  "0",
-			"msg1":   "OK",
-			"output": map[string]string{"rprs_mrkt_kor_name": "KOSPI", "iscd_stat_cls_code": "51", "stck_prpr": fmt.Sprintf("%d", px)},
+			"rt_cd": "0",
+			"msg1":  "OK",
+			"output": map[string]string{"rprs_mrkt_kor_name": "KOSPI", "iscd_stat_cls_code": "51", "stck_prpr": fmt.Sprintf("%d", px),
+				"stck_mxpr": fmt.Sprintf("%d", upper), "stck_llam": fmt.Sprintf("%d", px*7/10), "acml_vol": "1000000"},
 		})
 	case "/uapi/domestic-stock/v1/trading/order-cash":
 		raw, _ := io.ReadAll(r.Body)
@@ -391,6 +398,26 @@ func (p *wp8bStaticPort) FetchSymbolMeta(_ context.Context, sym string) (kis.Sym
 
 func (p *wp8bStaticPort) FetchCurrentPrice(_ context.Context, _ string) (fixed.Price, error) {
 	return fixed.PriceFromInt(60_000)
+}
+
+func (p *wp8bStaticPort) FetchSessionQuote(ctx context.Context, sym string) (kis.SessionQuote, error) {
+	return fakeSessionQuote(ctx, p, sym)
+}
+
+type spotSource interface {
+	FetchCurrentPrice(ctx context.Context, symbol string) (fixed.Price, error)
+}
+
+func fakeSessionQuote(ctx context.Context, spots spotSource, symbol string) (kis.SessionQuote, error) {
+	price, err := spots.FetchCurrentPrice(ctx, symbol)
+	if err != nil {
+		return kis.SessionQuote{}, err
+	}
+	upper, err := fixed.PriceFromInt(price.Ticks() * 13 / 10 / fixed.Scale)
+	if err != nil {
+		return kis.SessionQuote{}, err
+	}
+	return kis.SessionQuote{Symbol: symbol, Price: price, UpperLimit: upper, LowerLimit: price, StatusCode: "51"}, nil
 }
 
 func (p *wp8bStaticPort) SubmitOrder(_ context.Context, _ execution.OrderRequest) (execution.OrderReport, error) {

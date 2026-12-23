@@ -12,6 +12,7 @@ import (
 
 	"parangsae/internal/broker/sim"
 	"parangsae/internal/execution"
+	"parangsae/internal/fixed"
 )
 
 func (r *simRun) read(name string) []byte {
@@ -95,7 +96,7 @@ func TestSimCrashBetweenPersistingAndAcknowledgingAnOrderLosesAndRepeatsNothing(
 	}
 	r.mustAt(simDec23, 18, 2, "--reset-halt")
 	first := r.ordersFor("069500")
-	if len(first) != 1 || first[0].State != "Filled" {
+	if len(first) != 1 || first[0].State != "Filled" || first[0].LimitTicks != r.limitWon("069500", simDec23)*fixed.Scale {
 		t.Fatalf("the persisted order must be filled exactly once, got %+v", first)
 	}
 	r.requireLedgerEqualsAccount()
@@ -136,7 +137,7 @@ func TestSimCrashAfterPersistingFillsBooksEachOfThemOnce(t *testing.T) {
 	if got := string(r.read("account.json")); got != accountAfter {
 		t.Fatal("restarting after the fills were persisted changed the simulated account")
 	}
-	r.requireFilledAtTheClose(simDec23, 9)
+	r.requireFilledAtTheClose(simDec23, 12)
 	r.requireLedgerEqualsAccount()
 }
 

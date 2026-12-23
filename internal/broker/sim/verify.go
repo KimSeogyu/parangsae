@@ -32,6 +32,24 @@ func (o order) verifyTerms() error {
 	if o.QtyTicks <= 0 || o.QtyTicks%fixed.Scale != 0 || o.LowerLimitTicks <= 0 || o.UpperLimitTicks < o.LowerLimitTicks {
 		return fmt.Errorf("order %s has an unusable quantity or price band", o.BrokerOrderID)
 	}
+	return o.verifyLimit()
+}
+
+func (o order) verifyLimit() error {
+	if !o.isLimit() {
+		return nil
+	}
+	if o.Side != ledger.SideBuy || o.Call != callClosing {
+		return fmt.Errorf("order %s has a limit price, which only a buy in the closing call can have, but is a %s in the %q call", o.BrokerOrderID, sideName(o.Side), o.Call)
+	}
+	limit, err := fixed.NewPrice(o.LimitPriceTicks)
+	if err != nil {
+		return fmt.Errorf("order %s: %w", o.BrokerOrderID, err)
+	}
+	if limit.Ticks() < o.LowerLimitTicks || limit.Ticks() > o.UpperLimitTicks || !instrument.IsOnKRXTickGrid(limit, o.Market, o.Session) {
+		return fmt.Errorf("order %s has a limit price of %s KRW outside its band %s..%s or off the KRX tick grid", o.BrokerOrderID,
+			fixed.FormatDecimal(o.LimitPriceTicks), fixed.FormatDecimal(o.LowerLimitTicks), fixed.FormatDecimal(o.UpperLimitTicks))
+	}
 	return nil
 }
 
@@ -48,6 +66,9 @@ func (o order) verifyFill() error {
 	}
 	if want, err := fixed.CheckedMul(f.PriceTicks, f.QtyTicks/fixed.Scale); err != nil || want != f.NotionalTicks {
 		return fmt.Errorf("order %s fill notional does not equal price times quantity", o.BrokerOrderID)
+	}
+	if o.isLimit() && f.PriceTicks >= o.LimitPriceTicks {
+		return fmt.Errorf("order %s is filled at %s KRW, not below its limit price of %s KRW", o.BrokerOrderID, fixed.FormatDecimal(f.PriceTicks), fixed.FormatDecimal(o.LimitPriceTicks))
 	}
 	return o.verifyFilledState()
 }

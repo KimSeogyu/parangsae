@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	accountSchema          = "parangsae-sim-account/2"
+	accountSchema          = "parangsae-sim-account/3"
 	maxAccountBytes  int64 = 64 << 20
 	brokerIDTemplate       = "SIM%010d"
 )
@@ -51,6 +51,7 @@ type order struct {
 	Session         timeline.Date        `json:"session"`
 	AcceptedAtUs    timeline.UtcMicros   `json:"accepted_at_us"`
 	QtyTicks        int64                `json:"qty_ticks"`
+	LimitPriceTicks int64                `json:"limit_price_ticks"`
 	UpperLimitTicks int64                `json:"upper_limit_ticks"`
 	LowerLimitTicks int64                `json:"lower_limit_ticks"`
 	State           execution.OrderState `json:"state"`
@@ -59,6 +60,8 @@ type order struct {
 }
 
 func (o order) remainingTicks() int64 { return o.QtyTicks - o.Fill.QtyTicks }
+
+func (o order) isLimit() bool { return o.LimitPriceTicks != 0 }
 
 func (o order) isOpen() bool {
 	return o.State == execution.StateAcked || o.State == execution.StatePartiallyFilled
@@ -186,8 +189,28 @@ func decodeAccount(raw []byte) (accountState, error) {
 	if err := dec.Decode(&s); err != nil {
 		return accountState{}, fmt.Errorf("%w: %w", ErrAccountCorrupt, err)
 	}
+	if err := requireLimitPrices(raw); err != nil {
+		return accountState{}, fmt.Errorf("%w: %w", ErrAccountCorrupt, err)
+	}
 	if err := s.verify(); err != nil {
 		return accountState{}, fmt.Errorf("%w: %w", ErrAccountCorrupt, err)
 	}
 	return s, nil
+}
+
+func requireLimitPrices(raw []byte) error {
+	var account struct {
+		Orders []struct {
+			LimitPriceTicks *int64 `json:"limit_price_ticks"`
+		} `json:"orders"`
+	}
+	if err := json.Unmarshal(raw, &account); err != nil {
+		return err
+	}
+	for i, o := range account.Orders {
+		if o.LimitPriceTicks == nil {
+			return fmt.Errorf("order %d has no limit_price_ticks; a market order states 0", i+1)
+		}
+	}
+	return nil
 }

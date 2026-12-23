@@ -464,6 +464,7 @@ func TestADamagedDistributionIsRefusedOnLoad(t *testing.T) {
 		"unmarked":              func(m document) { delete(first(m), "provenance") },
 		"unknown field":         func(m document) { first(m)["note"] = "x" },
 		"first schema":          func(m document) { m["schema"] = "parangsae-sim-account/1" },
+		"second schema":         func(m document) { m["schema"] = "parangsae-sim-account/2" },
 	} {
 		var m document
 		if err := json.Unmarshal(good, &m); err != nil {
@@ -478,7 +479,7 @@ func TestADamagedDistributionIsRefusedOnLoad(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := ErrAccountCorrupt
-		if name == "first schema" {
+		if strings.HasSuffix(name, "schema") {
 			want = ErrNotSimAccount
 		}
 		if b, err := Open(v.config()); !errors.Is(err, want) {

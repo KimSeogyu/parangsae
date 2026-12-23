@@ -185,6 +185,9 @@ func (b *Broker) settleAuction(idx int, row kis.DualDailyBar) error {
 		return fmt.Errorf("%w: %s %s auction price %s is outside the %s..%s band quoted at submission", ErrMarketData, o.Symbol, o.Session.ISO(),
 			fixed.FormatDecimal(price.Ticks()), fixed.FormatDecimal(o.LowerLimitTicks), fixed.FormatDecimal(o.UpperLimitTicks))
 	}
+	if o.isLimit() && price.Ticks() >= o.LimitPriceTicks {
+		return b.end(next, idx, orderEnd{state: execution.StateExpired, reason: "close not below the limit price"})
+	}
 	left, err := next.sessionCapLeftTicks(o, row.Bar.Volume)
 	if err != nil {
 		return err
