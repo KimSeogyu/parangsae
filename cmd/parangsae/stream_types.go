@@ -195,10 +195,7 @@ func barToStreamRecord(bar pit.MarketBar) (StreamRecord, error) {
 	if err != nil {
 		return StreamRecord{}, err
 	}
-	closeUs := bar.Date.KSTMarketCloseMicros()
-	if bar.Market == instrument.MarketUS {
-		closeUs = bar.Date.USMarketCloseMicros()
-	}
+	closeUs := marketCloseMicrosForDate(bar.Date, bar.Market)
 	return StreamRecord{
 		Kind:        "bar",
 		Date:        bar.Date,
@@ -221,31 +218,35 @@ func barToStreamRecord(bar pit.MarketBar) (StreamRecord, error) {
 	}, nil
 }
 
-func isUSRecordMarket(market string) bool {
-	if market == "" {
-		return false
+func timestampMarket(raw string) instrument.Market {
+	mkt, err := ParseMarket(raw)
+	if err != nil {
+		return 0
 	}
-	mkt, err := ParseMarket(market)
-	return err == nil && mkt == instrument.MarketUS
+	return mkt
 }
 
-func marketCloseMicrosForDate(d timeline.Date, isUS bool) timeline.UtcMicros {
-	if isUS {
+func marketCloseMicrosForDate(d timeline.Date, mkt instrument.Market) timeline.UtcMicros {
+	switch mkt {
+	case instrument.MarketUS:
 		return d.USMarketCloseMicros()
+	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
+		return timeline.UtcMicros(d.AddDays(1).TimeUTC().UnixMicro() - 1)
+	default:
+		return d.KSTMarketCloseMicros()
 	}
-	return d.KSTMarketCloseMicros()
 }
 
 func canonicalTimestampForRecord(rec *StreamRecord) timeline.UtcMicros {
-	isUS := isUSRecordMarket(rec.Market)
+	mkt := timestampMarket(rec.Market)
 	switch rec.Kind {
 	case "corp_action":
-		if isUS {
+		if mkt == instrument.MarketUS {
 			return rec.Date.USMarketOpenMicros()
 		}
 		return rec.Date.KSTMarketOpenMicros()
 	case "bar":
-		return marketCloseMicrosForDate(rec.Date, isUS)
+		return marketCloseMicrosForDate(rec.Date, mkt)
 	case "disclosure":
 		if rec.Disclosure != nil && rec.Disclosure.TimeSource == "" {
 			cp := *rec.Disclosure
@@ -257,7 +258,7 @@ func canonicalTimestampForRecord(rec *StreamRecord) timeline.UtcMicros {
 		if us := bookRecordPayloadTimestamp(*rec); us > 0 {
 			return us
 		}
-		return marketCloseMicrosForDate(rec.Date, isUS)
+		return marketCloseMicrosForDate(rec.Date, mkt)
 	default:
 		return 0
 	}

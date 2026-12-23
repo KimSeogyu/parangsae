@@ -11,10 +11,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 )
 
-func parserPackageDirs(t *testing.T) []string {
+func parserPackageDirs(t testing.TB) []string {
 	t.Helper()
 	dirs := []string{"."}
 	entries, err := os.ReadDir(".")
@@ -29,7 +30,7 @@ func parserPackageDirs(t *testing.T) []string {
 	return dirs
 }
 
-func typeCheckedPackage(t *testing.T, imp types.Importer, fset *token.FileSet, dir string) ([]*ast.File, *types.Info) {
+func typeCheckedPackage(t testing.TB, imp types.Importer, fset *token.FileSet, dir string) ([]*ast.File, *types.Info) {
 	t.Helper()
 	names, err := filepath.Glob(filepath.Join(dir, "*.go"))
 	if err != nil {
@@ -65,48 +66,63 @@ func calledFunc(info *types.Info, call *ast.CallExpr) string {
 	return info.Uses[id].Pkg().Name() + "." + id.Name
 }
 
-func TestEveryLazyPatternIsAConstantThatCompiles(t *testing.T) {
+type declaredPattern struct {
+	at      token.Position
+	expr    string
+	isLabel bool
+}
+
+func constantStrings(info *types.Info, args []ast.Expr) ([]string, bool) {
+	out := make([]string, len(args))
+	for i, a := range args {
+		v := info.Types[a].Value
+		if v == nil || v.Kind() != constant.String {
+			return nil, false
+		}
+		out[i] = constant.StringVal(v)
+	}
+	return out, true
+}
+
+func patternsOfCall(t testing.TB, info *types.Info, call *ast.CallExpr, at token.Position) []declaredPattern {
+	t.Helper()
+	name := calledFunc(info, call)
+	if name != "event.LazyPattern" && name != "event.NewFormLabel" {
+		return nil
+	}
+	args, ok := constantStrings(info, call.Args)
+	if !ok {
+		t.Errorf("%s: the arguments of %s must be constants so that this test can compile them", at, name)
+		return nil
+	}
+	if name == "event.LazyPattern" {
+		return []declaredPattern{{at: at, expr: args[0]}}
+	}
+	var out []declaredPattern
+	for _, p := range NewFormLabel(args...) {
+		out = append(out, declaredPattern{at: at, expr: p.expr, isLabel: true})
+	}
+	return out
+}
+
+var (
+	declaredOnce sync.Once
+	declared     []declaredPattern
+)
+
+func declaredPatterns(t testing.TB) []declaredPattern {
+	t.Helper()
+	declaredOnce.Do(func() { declared = readDeclaredPatterns(t) })
+	return declared
+}
+
+func readDeclaredPatterns(t testing.TB) []declaredPattern {
+	t.Helper()
 	fset := token.NewFileSet()
 	imp := importer.ForCompiler(fset, "source", nil)
-	patterns, labels := 0, 0
+	var out []declaredPattern
 	for _, dir := range parserPackageDirs(t) {
 		files, info := typeCheckedPackage(t, imp, fset, dir)
-		constArg := func(e ast.Expr) (string, bool) {
-			v := info.Types[e].Value
-			if v == nil || v.Kind() != constant.String {
-				return "", false
-			}
-			return constant.StringVal(v), true
-		}
-		inspectCall := func(call *ast.CallExpr) {
-			at := fset.Position(call.Pos())
-			switch calledFunc(info, call) {
-			case "event.LazyPattern":
-				expr, ok := constArg(call.Args[0])
-				if !ok {
-					t.Errorf("%s: a lazy pattern must be a constant so that this test can compile it", at)
-					return
-				}
-				if _, err := regexp.Compile(expr); err != nil {
-					t.Errorf("%s: %v", at, err)
-				}
-				patterns++
-			case "event.NewFormLabel":
-				names := make([]string, len(call.Args))
-				for i, a := range call.Args {
-					name, ok := constArg(a)
-					if !ok {
-						t.Errorf("%s: a form label must be a constant so that this test can compile it", at)
-						return
-					}
-					names[i] = name
-				}
-				for _, p := range NewFormLabel(names...) {
-					p.regexp()
-				}
-				labels++
-			}
-		}
 		for _, f := range files {
 			for _, decl := range f.Decls {
 				if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == "NewFormLabel" {
@@ -114,15 +130,30 @@ func TestEveryLazyPatternIsAConstantThatCompiles(t *testing.T) {
 				}
 				ast.Inspect(decl, func(n ast.Node) bool {
 					if call, ok := n.(*ast.CallExpr); ok {
-						inspectCall(call)
+						out = append(out, patternsOfCall(t, info, call, fset.Position(call.Pos()))...)
 					}
 					return true
 				})
 			}
 		}
 	}
-	if patterns < 150 || labels < 10 {
-		t.Fatalf("checked only %d patterns and %d form labels, the source scan is broken", patterns, labels)
+	return out
+}
+
+func TestEveryLazyPatternIsAConstantThatCompiles(t *testing.T) {
+	patterns, labelPatterns := 0, 0
+	for _, d := range declaredPatterns(t) {
+		if _, err := regexp.Compile(d.expr); err != nil {
+			t.Errorf("%s: %v", d.at, err)
+		}
+		if d.isLabel {
+			labelPatterns++
+		} else {
+			patterns++
+		}
+	}
+	if patterns < 150 || labelPatterns < 20 {
+		t.Fatalf("checked only %d patterns and %d form label patterns, the source scan is broken", patterns, labelPatterns)
 	}
 }
 

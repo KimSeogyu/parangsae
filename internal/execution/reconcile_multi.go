@@ -32,8 +32,8 @@ func collectCashCurrencies(local *ledger.Ledger, remote AccountState, baseCcy le
 }
 
 func remoteCurrencyCashTicks(remote AccountState, ccy, baseCcy ledger.Currency) int64 {
-	if v, ok := remote.CurrencyCash[ccy]; ok {
-		return v.Ticks()
+	if len(remote.CurrencyCash) > 0 {
+		return remote.CurrencyCash[ccy].Ticks()
 	}
 	if ccy != baseCcy {
 		return 0

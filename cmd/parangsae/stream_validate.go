@@ -54,24 +54,32 @@ func validateBarSymbolAndTS(rec StreamRecord, mkt instrument.Market) error {
 		if err := opendart.ValidateKRXSymbol(rec.Symbol); err != nil {
 			return err
 		}
-		minUs := rec.Date.KSTDayStartMicros()
-		if rec.EventTs.Micros() < minUs || rec.AvailableTs.Micros() < minUs || timeline.DateFromKSTMicros(rec.EventTs.Micros()) != rec.Date {
-			return fmt.Errorf("bar timestamp (%d/%d) mismatches KST date %s", rec.EventTs.Micros(), rec.AvailableTs.Micros(), rec.Date.ISO())
-		}
-		return nil
-	}
-	if err := validateStreamSymbol(rec.Symbol); err != nil {
+	} else if err := validateStreamSymbol(rec.Symbol); err != nil {
 		return err
 	}
-	if mkt == instrument.MarketCryptoSpot || mkt == instrument.MarketCryptoPerp {
-		if rec.AvailableTs.Micros() < rec.EventTs.Micros() || timeline.DateFromUTCMicros(rec.EventTs.Micros()) != rec.Date {
-			return fmt.Errorf("bar timestamp (%d/%d) mismatches UTC date %s", rec.EventTs.Micros(), rec.AvailableTs.Micros(), rec.Date.ISO())
-		}
-		return nil
+	return validateSessionTimestamps(rec, mkt)
+}
+
+func marketDateAt(us timeline.UtcMicros, mkt instrument.Market) (timeline.Date, string) {
+	switch mkt {
+	case instrument.MarketUS:
+		return timeline.DateFromNYMicros(us), "US"
+	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
+		return timeline.DateFromUTCMicros(us), "UTC"
+	default:
+		return timeline.DateFromKSTMicros(us), "KST"
 	}
-	minUs := rec.Date.USMarketOpenMicros()
-	if rec.EventTs.Micros() < minUs || rec.AvailableTs.Micros() < minUs || timeline.DateFromNYMicros(rec.EventTs.Micros()) != rec.Date {
-		return fmt.Errorf("bar timestamp (%d/%d) mismatches US session date %s", rec.EventTs.Micros(), rec.AvailableTs.Micros(), rec.Date.ISO())
+}
+
+func validateSessionTimestamps(rec StreamRecord, mkt instrument.Market) error {
+	date, calendar := marketDateAt(rec.EventTs.Micros(), mkt)
+	beforeOpen := false
+	if mkt == instrument.MarketUS {
+		calendar = "US session"
+		beforeOpen = rec.EventTs.Micros() < rec.Date.USMarketOpenMicros()
+	}
+	if date != rec.Date || beforeOpen {
+		return fmt.Errorf("%s timestamp (%d/%d) mismatches %s date %s", rec.Kind, rec.EventTs.Micros(), rec.AvailableTs.Micros(), calendar, rec.Date.ISO())
 	}
 	return nil
 }
