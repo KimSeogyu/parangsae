@@ -19,15 +19,6 @@ REALDATA_TEST_PATTERN='RealData'
 COURT_WORKLOADS=(etf_cta etf_risk_parity tender)
 BENCH_WORKLOADS=(etf_cta etf_risk_parity tender bench_p3)
 BENCH_MIN_RUNS=15
-FUZZ_TARGETS=(
-  "FuzzMulDivMatchesBigRat ./internal/fixed"
-  "FuzzParserParse ./internal/event/tender"
-  "FuzzParserParse ./internal/event/buyback"
-  "FuzzParseFChartXML ./internal/ingest/fchart"
-  "FuzzNormalizeXMLToText ./internal/ingest/opendart"
-  "FuzzParseEnvBytes ./internal/secrets"
-  "FuzzDecodeStreamJSONL ./cmd/parangsae"
-)
 
 detect_platform() {
   local os arch
@@ -471,13 +462,38 @@ cmd_go() {
   echo "realdata: SKIPPED (not requested; run ./scripts/verify.sh realdata)"
 }
 
-cmd_heavy_fuzz() {
-  local spec target pkg
-  for spec in "${FUZZ_TARGETS[@]}"; do
-    read -r target pkg <<<"$spec"
-    echo "heavy-fuzz: $target $pkg (${FUZZTIME:-60s})"
-    go test -run '^$' -fuzz="^${target}\$" -fuzztime="${FUZZTIME:-60s}" "$pkg"
+list_fuzz_targets() {
+  local pkgs pkg listed line
+  pkgs="$(go list ./...)" || return 1
+  for pkg in $pkgs; do
+    listed="$(go test -list '^Fuzz' "$pkg")" || { echo "$listed" >&2; return 1; }
+    while IFS= read -r line; do
+      if [[ "$line" == Fuzz* ]]; then
+        echo "$line $pkg"
+      fi
+    done <<<"$listed"
   done
+}
+
+cmd_heavy_fuzz() {
+  local targets target pkg log status=0
+  targets="$(list_fuzz_targets)"
+  if [[ -z "$targets" ]]; then
+    echo "ERROR: heavy-fuzz: no fuzz targets found in ./..." >&2
+    return 1
+  fi
+  log="$(mktemp)"
+  while read -r target pkg <&3; do
+    echo "heavy-fuzz: $target $pkg (${FUZZTIME:-60s})"
+    go test -run '^$' -fuzz="^${target}\$" -fuzztime="${FUZZTIME:-60s}" "$pkg" 2>&1 | tee "$log" || { status=1; break; }
+    if ! grep -q '^fuzz: elapsed: ' "$log"; then
+      echo "ERROR: heavy-fuzz: $target $pkg fuzzed nothing" >&2
+      status=1
+      break
+    fi
+  done 3<<<"$targets"
+  rm -f "$log"
+  return "$status"
 }
 
 realdata_dir() {
