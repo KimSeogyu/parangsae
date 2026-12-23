@@ -28,14 +28,14 @@ type ibkrLiveOrderRow struct {
 	TotalSize      decimalTicks    `json:"totalSize"`
 	FilledQuantity decimalTicks    `json:"filledQuantity"`
 	RemainingQty   decimalTicks    `json:"remainingQuantity"`
-	AvgPrice       decimalTicks    `json:"avgPrice"`
+	AvgPrice       averagePrice    `json:"avgPrice"`
 }
 
 type ibkrOrderStatusReply struct {
 	OrderID      json.RawMessage `json:"order_id"`
 	OrderStatus  string          `json:"order_status"`
 	CumFill      decimalTicks    `json:"cum_fill"`
-	AveragePrice decimalTicks    `json:"average_price"`
+	AveragePrice averagePrice    `json:"average_price"`
 }
 
 type ibkrOrderProgress struct {
@@ -43,7 +43,7 @@ type ibkrOrderProgress struct {
 	brokerOrderID string
 	status        string
 	filled        decimalTicks
-	avgPrice      decimalTicks
+	avgPrice      averagePrice
 }
 
 func orderIDText(raw json.RawMessage) string {
