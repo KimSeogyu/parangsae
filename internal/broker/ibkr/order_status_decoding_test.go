@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/KimSeogyu/parangsae/internal/execution"
@@ -70,6 +71,30 @@ func TestSyncBooksFillsFromDocumentedOrderStatusReply(t *testing.T) {
 			e, ok := g.Order("cid-1")
 			if !ok || e.State != tc.wantState || e.FilledQty.Ticks() != tc.wantFill*fixed.Scale || g.IsHalted() {
 				t.Fatalf("unexpected local order: state=%v filled=%d halted=%v", e.State, e.FilledQty.Ticks(), g.IsHalted())
+			}
+		})
+	}
+}
+
+func TestStatusReplyForAnotherOrderIsNeverBooked(t *testing.T) {
+	for name, id := range map[string]string{"number": `1799796560`, "string": `"1799796560"`} {
+		t.Run(name, func(t *testing.T) {
+			c := newScriptedClient(t, map[string]int64{"IBM": 8314}, func(r *http.Request) (int, string) {
+				if r.Method == http.MethodPost {
+					return http.StatusOK, submittedReply
+				}
+				return http.StatusOK, `{"order_id":` + id + `,"symbol":"MSFT","side":"S","total_size":"5.0","cum_fill":"5.0","order_status":"Filled","average_price":"192.26"}`
+			})
+			g := newPaperExecutor(t, c)
+			if _, err := g.Dispatch(context.Background(), nil, buyFiveIBM(t, "cid-1")); err != nil {
+				t.Fatal(err)
+			}
+			deltas, err := g.SyncWorkingOrders(context.Background(), timeline.Date{})
+			if !errors.Is(err, execution.ErrPayloadInvalid) || !strings.Contains(err.Error(), "1799796560") || len(deltas) != 0 {
+				t.Fatalf("expected ErrPayloadInvalid naming order 1799796560, got deltas=%+v err=%v", deltas, err)
+			}
+			if e, ok := g.Order("cid-1"); !ok || e.State != execution.StateUnknown || !e.FilledQty.IsZero() || !g.IsHalted() {
+				t.Fatalf("expected an unfilled Unknown order and a halt, got state=%v filled=%d halted=%v", e.State, e.FilledQty.Ticks(), g.IsHalted())
 			}
 		})
 	}

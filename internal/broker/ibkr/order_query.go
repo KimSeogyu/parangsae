@@ -32,9 +32,10 @@ type ibkrLiveOrderRow struct {
 }
 
 type ibkrOrderStatusReply struct {
-	OrderStatus  string       `json:"order_status"`
-	CumFill      decimalTicks `json:"cum_fill"`
-	AveragePrice decimalTicks `json:"average_price"`
+	OrderID      json.RawMessage `json:"order_id"`
+	OrderStatus  string          `json:"order_status"`
+	CumFill      decimalTicks    `json:"cum_fill"`
+	AveragePrice decimalTicks    `json:"average_price"`
 }
 
 type ibkrOrderProgress struct {
@@ -174,6 +175,9 @@ func (c *Client) fetchOrderStatusByID(ctx context.Context, brokerID string) (ibk
 	var reply ibkrOrderStatusReply
 	if err := json.Unmarshal(res.body, &reply); err != nil {
 		return ibkrOrderStatusReply{}, fmt.Errorf("%w: decode order status: %w", execution.ErrPayloadInvalid, err)
+	}
+	if id := orderIDText(reply.OrderID); id != "" && id != brokerID {
+		return ibkrOrderStatusReply{}, fmt.Errorf("%w: status of order %s requested, got order %s", execution.ErrPayloadInvalid, brokerID, id)
 	}
 	return reply, nil
 }
