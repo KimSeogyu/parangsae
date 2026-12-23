@@ -37,16 +37,8 @@ func corpActionRecordToFact(rec StreamRecord, ts timeline.Timestamps) (timeline.
 	if err != nil {
 		return timeline.Fact{}, err
 	}
-	if mkt == instrument.MarketUS {
-		minUs := rec.Date.USMarketOpenMicros()
-		if rec.EventTs.Micros() < minUs || rec.AvailableTs.Micros() < minUs || timeline.DateFromNYMicros(rec.EventTs.Micros()) != rec.Date {
-			return timeline.Fact{}, fmt.Errorf("corp_action timestamp (%d/%d) mismatches US session date %s", rec.EventTs.Micros(), rec.AvailableTs.Micros(), rec.Date.ISO())
-		}
-	} else {
-		minUs := rec.Date.KSTDayStartMicros()
-		if rec.EventTs.Micros() < minUs || rec.AvailableTs.Micros() < minUs || timeline.DateFromKSTMicros(rec.EventTs.Micros()) != rec.Date {
-			return timeline.Fact{}, fmt.Errorf("corp_action timestamp (%d/%d) mismatches KST date %s", rec.EventTs.Micros(), rec.AvailableTs.Micros(), rec.Date.ISO())
-		}
+	if err := validateSessionTimestamps(rec, mkt); err != nil {
+		return timeline.Fact{}, err
 	}
 	if err := validateStreamSymbol(rec.Symbol); err != nil {
 		return timeline.Fact{}, err
