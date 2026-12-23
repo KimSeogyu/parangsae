@@ -112,7 +112,7 @@ func (m *mockIBKRServer) handleTrsrvStocks(w http.ResponseWriter, r *http.Reques
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		sym: []map[string]any{
-			{"contracts": []map[string]any{{"conid": conid}}},
+			{"contracts": []map[string]any{{"conid": conid, "exchange": "NASDAQ", "isUS": true}}},
 		},
 	})
 }
