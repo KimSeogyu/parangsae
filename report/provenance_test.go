@@ -34,3 +34,15 @@ func TestTearsheetShowsCodeVersionHash(t *testing.T) {
 		})
 	}
 }
+
+func TestTearsheetShowsFullPreregHashInTitle(t *testing.T) {
+	prereg := "0123456789abcdef" + strings.Repeat("7", 48)
+	raw, err := RenderHTML(TearsheetInput{Verdict: court.Verdict{PreregSHA256: prereg}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `<code title="` + prereg + `">0123456789abcdef...</code>`
+	if !strings.Contains(string(raw), want) {
+		t.Fatalf("tearsheet missing %s", want)
+	}
+}
