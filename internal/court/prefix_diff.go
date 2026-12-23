@@ -2,7 +2,7 @@ package court
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 
 	"parangsae/internal/engine"
 	"parangsae/internal/execution"
@@ -46,11 +46,11 @@ func compareFullOrderRequests(a, b execution.OrderRequest) int {
 }
 
 func canonicalizeOrders(orders []execution.OrderRequest) []execution.OrderRequest {
-	cp := make([]execution.OrderRequest, len(orders))
-	copy(cp, orders)
-	sort.SliceStable(cp, func(i, j int) bool {
-		return compareFullOrderRequests(cp[i], cp[j]) < 0
-	})
+	if slices.IsSortedFunc(orders, compareFullOrderRequests) {
+		return orders
+	}
+	cp := slices.Clone(orders)
+	slices.SortStableFunc(cp, compareFullOrderRequests)
 	return cp
 }
 
@@ -71,6 +71,46 @@ func sameOrderRequestFields(a, b execution.OrderRequest) bool {
 		a.LocateID == b.LocateID
 }
 
+type prefixLog struct {
+	n      int
+	timeAt func(int) timeline.DecisionTime
+}
+
+func (l prefixLog) next(i int, cutoff timeline.DecisionTime) int {
+	for i < l.n && l.timeAt(i).Micros() > cutoff.Micros() {
+		i++
+	}
+	return i
+}
+
+func (l prefixLog) count(cutoff timeline.DecisionTime) int {
+	n := 0
+	for i := l.next(0, cutoff); i < l.n; i = l.next(i+1, cutoff) {
+		n++
+	}
+	return n
+}
+
+type prefixCheck struct {
+	what string
+	a, b prefixLog
+	diff func(pos, i, j int) string
+}
+
+func (c prefixCheck) firstDiff(cutoff timeline.DecisionTime) string {
+	if na, nb := c.a.count(cutoff), c.b.count(cutoff); na != nb {
+		return fmt.Sprintf("cutoff=%d %s count %d != %d", cutoff.Micros(), c.what, na, nb)
+	}
+	j := c.b.next(0, cutoff)
+	for pos, i := 0, c.a.next(0, cutoff); i < c.a.n; pos, i = pos+1, c.a.next(i+1, cutoff) {
+		if diff := c.diff(pos, i, j); diff != "" {
+			return diff
+		}
+		j = c.b.next(j+1, cutoff)
+	}
+	return ""
+}
+
 func firstPrefixDiff(a, b *engine.RunResult, cutoff timeline.DecisionTime) string {
 	if diff := firstEquityPrefixDiff(a.EquityCurve, b.EquityCurve, cutoff); diff != "" {
 		return diff
@@ -84,28 +124,18 @@ func firstPrefixDiff(a, b *engine.RunResult, cutoff timeline.DecisionTime) strin
 	return firstRejectedPrefixDiff(a.RejectedOrders, b.RejectedOrders, cutoff)
 }
 
-func filterEquityUpTo(pts []engine.EquityPoint, cutoff timeline.DecisionTime) []engine.EquityPoint {
-	var out []engine.EquityPoint
-	for _, pt := range pts {
-		if pt.DecisionTime.Micros() <= cutoff.Micros() {
-			out = append(out, pt)
-		}
-	}
-	return out
-}
-
 func firstEquityPrefixDiff(a, b []engine.EquityPoint, cutoff timeline.DecisionTime) string {
-	aEq := filterEquityUpTo(a, cutoff)
-	bEq := filterEquityUpTo(b, cutoff)
-	if len(aEq) != len(bEq) {
-		return fmt.Sprintf("cutoff=%d equity count %d != %d", cutoff.Micros(), len(aEq), len(bEq))
-	}
-	for i := range aEq {
-		if !sameEquityPoint(aEq[i], bEq[i]) {
-			return fmt.Sprintf("cutoff=%d date=%s equity point[%d] differs", cutoff.Micros(), aEq[i].Date.ISO(), i)
-		}
-	}
-	return ""
+	return prefixCheck{
+		what: "equity",
+		a:    prefixLog{n: len(a), timeAt: func(i int) timeline.DecisionTime { return a[i].DecisionTime }},
+		b:    prefixLog{n: len(b), timeAt: func(i int) timeline.DecisionTime { return b[i].DecisionTime }},
+		diff: func(pos, i, j int) string {
+			if sameEquityPoint(a[i], b[j]) {
+				return ""
+			}
+			return fmt.Sprintf("cutoff=%d date=%s equity point[%d] differs", cutoff.Micros(), a[i].Date.ISO(), pos)
+		},
+	}.firstDiff(cutoff)
 }
 
 func sameEquityPoint(a, b engine.EquityPoint) bool {
@@ -116,28 +146,13 @@ func sameEquityPoint(a, b engine.EquityPoint) bool {
 		a.PendingCash.Ticks() == b.PendingCash.Ticks()
 }
 
-func filterDecisionsUpTo(decs []engine.DecisionRecord, cutoff timeline.DecisionTime) []engine.DecisionRecord {
-	var out []engine.DecisionRecord
-	for _, d := range decs {
-		if d.DecisionTime.Micros() <= cutoff.Micros() {
-			out = append(out, d)
-		}
-	}
-	return out
-}
-
 func firstDecisionPrefixDiff(a, b []engine.DecisionRecord, cutoff timeline.DecisionTime) string {
-	aDec := filterDecisionsUpTo(a, cutoff)
-	bDec := filterDecisionsUpTo(b, cutoff)
-	if len(aDec) != len(bDec) {
-		return fmt.Sprintf("cutoff=%d decision count %d != %d", cutoff.Micros(), len(aDec), len(bDec))
-	}
-	for i := range aDec {
-		if diff := firstSingleDecisionDiff(aDec[i], bDec[i], i, cutoff); diff != "" {
-			return diff
-		}
-	}
-	return ""
+	return prefixCheck{
+		what: "decision",
+		a:    prefixLog{n: len(a), timeAt: func(i int) timeline.DecisionTime { return a[i].DecisionTime }},
+		b:    prefixLog{n: len(b), timeAt: func(i int) timeline.DecisionTime { return b[i].DecisionTime }},
+		diff: func(pos, i, j int) string { return firstSingleDecisionDiff(a[i], b[j], pos, cutoff) },
+	}.firstDiff(cutoff)
 }
 
 func firstSingleDecisionDiff(da, db engine.DecisionRecord, idx int, cutoff timeline.DecisionTime) string {
@@ -157,74 +172,48 @@ func firstSingleDecisionDiff(da, db engine.DecisionRecord, idx int, cutoff timel
 	return ""
 }
 
-type timedFill struct {
-	dt timeline.DecisionTime
-	ev ledger.FillEvent
-}
-
-func filterFillsUpTo(res *engine.RunResult, cutoff timeline.DecisionTime) []timedFill {
-	var out []timedFill
-	for i, ev := range res.Fills {
-		if res.FillDecisionTimes[i].Micros() <= cutoff.Micros() {
-			out = append(out, timedFill{dt: res.FillDecisionTimes[i], ev: ev})
-		}
-	}
-	return out
-}
-
 func firstFillPrefixDiff(a, b *engine.RunResult, cutoff timeline.DecisionTime) string {
 	if len(a.Fills) != len(a.FillDecisionTimes) || len(b.Fills) != len(b.FillDecisionTimes) {
 		return fmt.Sprintf("cutoff=%d fill decision timestamp length mismatch", cutoff.Micros())
 	}
-	aFills := filterFillsUpTo(a, cutoff)
-	bFills := filterFillsUpTo(b, cutoff)
-	if len(aFills) != len(bFills) {
-		return fmt.Sprintf("cutoff=%d fill count %d != %d", cutoff.Micros(), len(aFills), len(bFills))
-	}
-	for i := range aFills {
-		if !sameTimedFill(aFills[i], bFills[i]) {
-			return fmt.Sprintf("cutoff=%d fill[%d] differs at %d", cutoff.Micros(), i, aFills[i].dt.Micros())
-		}
-	}
-	return ""
+	return prefixCheck{
+		what: "fill",
+		a:    prefixLog{n: len(a.Fills), timeAt: func(i int) timeline.DecisionTime { return a.FillDecisionTimes[i] }},
+		b:    prefixLog{n: len(b.Fills), timeAt: func(i int) timeline.DecisionTime { return b.FillDecisionTimes[i] }},
+		diff: func(pos, i, j int) string {
+			at := a.FillDecisionTimes[i]
+			if at.Micros() == b.FillDecisionTimes[j].Micros() && sameFill(a.Fills[i], b.Fills[j]) {
+				return ""
+			}
+			return fmt.Sprintf("cutoff=%d fill[%d] differs at %d", cutoff.Micros(), pos, at.Micros())
+		},
+	}.firstDiff(cutoff)
 }
 
-func sameTimedFill(a, b timedFill) bool {
-	fa, fb := a.ev, b.ev
-	return a.dt.Micros() == b.dt.Micros() &&
-		fa.Date == fb.Date &&
-		fa.SettleDate == fb.SettleDate &&
-		fa.Symbol == fb.Symbol &&
-		fa.Side == fb.Side &&
-		fa.Qty.Ticks() == fb.Qty.Ticks() &&
-		fa.Price.Ticks() == fb.Price.Ticks() &&
-		fa.Fee.Ticks() == fb.Fee.Ticks() &&
-		fa.Tax.Ticks() == fb.Tax.Ticks() &&
-		fa.LocateID == fb.LocateID
-}
-
-func filterRejectedUpTo(rej []engine.RejectedOrder, cutoff timeline.DecisionTime) []engine.RejectedOrder {
-	var out []engine.RejectedOrder
-	for _, r := range rej {
-		if r.DecisionTime.Micros() <= cutoff.Micros() {
-			out = append(out, r)
-		}
-	}
-	return out
+func sameFill(a, b ledger.FillEvent) bool {
+	return a.Date == b.Date &&
+		a.SettleDate == b.SettleDate &&
+		a.Symbol == b.Symbol &&
+		a.Side == b.Side &&
+		a.Qty.Ticks() == b.Qty.Ticks() &&
+		a.Price.Ticks() == b.Price.Ticks() &&
+		a.Fee.Ticks() == b.Fee.Ticks() &&
+		a.Tax.Ticks() == b.Tax.Ticks() &&
+		a.LocateID == b.LocateID
 }
 
 func firstRejectedPrefixDiff(a, b []engine.RejectedOrder, cutoff timeline.DecisionTime) string {
-	aRej := filterRejectedUpTo(a, cutoff)
-	bRej := filterRejectedUpTo(b, cutoff)
-	if len(aRej) != len(bRej) {
-		return fmt.Sprintf("cutoff=%d rejected order count %d != %d", cutoff.Micros(), len(aRej), len(bRej))
-	}
-	for i := range aRej {
-		if !sameRejectedOrder(aRej[i], bRej[i]) {
-			return fmt.Sprintf("cutoff=%d rejected_order[%d] differs at %d", cutoff.Micros(), i, aRej[i].DecisionTime.Micros())
-		}
-	}
-	return ""
+	return prefixCheck{
+		what: "rejected order",
+		a:    prefixLog{n: len(a), timeAt: func(i int) timeline.DecisionTime { return a[i].DecisionTime }},
+		b:    prefixLog{n: len(b), timeAt: func(i int) timeline.DecisionTime { return b[i].DecisionTime }},
+		diff: func(pos, i, j int) string {
+			if sameRejectedOrder(a[i], b[j]) {
+				return ""
+			}
+			return fmt.Sprintf("cutoff=%d rejected_order[%d] differs at %d", cutoff.Micros(), pos, a[i].DecisionTime.Micros())
+		},
+	}.firstDiff(cutoff)
 }
 
 func sameRejectedOrder(a, b engine.RejectedOrder) bool {

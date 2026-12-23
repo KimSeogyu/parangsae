@@ -95,6 +95,9 @@ func validTenderOrAppraisal(ca *StreamCorpAction) (ledger.CorpActionKind, bool, 
 }
 
 func validateCorpActionParams(sym string, ca *StreamCorpAction) (ledger.CorpActionKind, error) {
+	if ca.Provenance != "" && ca.Provenance != derivedCorpActionProvenance {
+		return 0, fmt.Errorf("%w: unknown provenance %q", ledger.ErrInvalidAction, ca.Provenance)
+	}
 	switch ca.ActionKind {
 	case "SPLIT":
 		return ledger.CorpSplit, requireBool(validSplitParams(ca), "SPLIT")

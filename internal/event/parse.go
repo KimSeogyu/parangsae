@@ -2,7 +2,6 @@ package event
 
 import (
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -14,15 +13,16 @@ import (
 const YMDCapturePat = `(20[0-9]{2})\s*(?:년|\.|/|-)\s*([0-9]{1,2})\s*(?:월|\.|/|-)\s*([0-9]{1,2})\s*(?:일|\.)?`
 
 var (
-	reUnitHeader           = regexp.MustCompile(`단\s*위\s*[:\s]\s*(조\s*원|억\s*원|백\s*만\s*원|천\s*원|원)`)
-	reInlineWonUnit        = regexp.MustCompile(`^\s*\(\s*(?:단\s*위\s*[:\s]\s*)?(조\s*원|억\s*원|백\s*만\s*원|천\s*원|원)\s*\)`)
-	reInlineForeignUnit    = regexp.MustCompile(`(?i)^\s*\(\s*(?:단\s*위\s*[:\s]\s*)?(?:USD|US\$|EUR|JPY|CNY|RMB|GBP|HKD|SGD|AUD|CAD|CHF|달러|유로|엔화?|위안|파운드)\s*\)`)
-	reDateWithTrailingDash = regexp.MustCompile(YMDCapturePat + `\s*(?:~|-|∼|～)?`)
-	reUnitShare            = regexp.MustCompile(`단\s*위\s*[:\s]\s*(천\s*주|만\s*주|주)`)
-	reYMD                  = regexp.MustCompile(YMDCapturePat)
-	rePlainNum             = regexp.MustCompile(`(\(|△|▲|\-)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*\)?`)
-	rePct                  = regexp.MustCompile(`(\(|△|▲|\-)?\s*([0-9]+(?:\.[0-9]+)?)\s*%\s*\)?`)
-	reDateRange            = regexp.MustCompile(YMDCapturePat + `[^\n0-9]{0,20}(?:~|-|∼|～|부터)[^\n0-9]{0,20}` + YMDCapturePat)
+	reUnitHeader           = LazyPattern(`단\s*위\s*[:\s]\s*(조\s*원|억\s*원|백\s*만\s*원|천\s*원|원)`)
+	reInlineWonUnit        = LazyPattern(`^\s*\(\s*(?:단\s*위\s*[:\s]\s*)?(조\s*원|억\s*원|백\s*만\s*원|천\s*원|원)\s*\)`)
+	reInlineForeignUnit    = LazyPattern(`(?i)^\s*\(\s*(?:단\s*위\s*[:\s]\s*)?(?:USD|US\$|EUR|JPY|CNY|RMB|GBP|HKD|SGD|AUD|CAD|CHF|달러|유로|엔화?|위안|파운드)\s*\)`)
+	reDateWithTrailingDash = LazyPattern(YMDCapturePat + `\s*(?:~|-|∼|～)?`)
+	reUnitShare            = LazyPattern(`단\s*위\s*[:\s]\s*(천\s*주|만\s*주|주)`)
+	reYMD                  = LazyPattern(YMDCapturePat)
+	rePlainNum             = LazyPattern(`(\(|△|▲|\-)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*\)?`)
+	rePct                  = LazyPattern(`(\(|△|▲|\-)?\s*([0-9]+(?:\.[0-9]+)?)\s*%\s*\)?`)
+	reShareCount           = LazyPattern(`(\(|△|▲|\-)?\s*([0-9][0-9,]*)[ \t]*(만\s*주|천\s*주|주)([요식주])?`)
+	reDateRange            = LazyPattern(YMDCapturePat + `[^\n0-9]{0,20}(?:~|-|∼|～|부터)[^\n0-9]{0,20}` + YMDCapturePat)
 )
 
 func StripInlineSpaces(s string) string {
@@ -198,9 +198,14 @@ func ParseSignedInt(s string) (int64, bool) {
 }
 
 func ParseShares(segment, headerUnit string) (int64, bool) {
-	re := regexp.MustCompile(`(\(|△|▲|\-)?\s*([0-9][0-9,]*)\s*(만\s*주|천\s*주|주)\s*\)?`)
-	if ms := re.FindStringSubmatch(segment); len(ms) == 4 {
-		return parseScaledDecimalInt64(ms[2], shareUnitMult(ms[3]), ms[1] != "")
+	counts := reShareCount.FindAllStringSubmatch(segment, -1)
+	for _, m := range counts {
+		if m[4] == "" {
+			return parseScaledDecimalInt64(m[2], shareUnitMult(m[3]), m[1] != "")
+		}
+	}
+	if len(counts) > 0 {
+		return 0, false
 	}
 	if mp := rePlainNum.FindStringSubmatch(segment); len(mp) == 3 {
 		return parseScaledDecimalInt64(mp[2], shareUnitMult(headerUnit), mp[1] != "")
@@ -220,7 +225,7 @@ func ParsePctBps(segment string) (fixed.Bps, bool) {
 	return fixed.NewBps(bps), true
 }
 
-func AnchorTail(text string, re *regexp.Regexp, maxBytes int) string {
+func AnchorTail(text string, re *Pattern, maxBytes int) string {
 	loc := re.FindStringIndex(text)
 	if loc == nil {
 		return ""

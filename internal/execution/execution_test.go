@@ -299,8 +299,35 @@ func validReceiptJSON(strategyName string) []byte {
     "max_drawdown": 0.04,
     "dsr": 0.9912,
     "pnl_hhi": 0.18
+  },
+  "provenance": {
+    "code_version": %q,
+    "data_sha256": %q,
+    "stream_sha256": %q,
+    "holdout_stream_sha256": %q,
+    "config": {
+      "strategy_params": "&{minDiscountBps:100}",
+      "cost_market": "KRX_KOSPI",
+      "buy_fee_bps": 2,
+      "sell_fee_bps": 2,
+      "slippage_bps": 10,
+      "nxt_slippage_extra_bps": 0,
+      "has_sell_tax_override": false,
+      "sell_tax_override_bps": 0,
+      "initial_cash_ticks": 10000000000000000,
+      "idle_cash_rate_bps": 300,
+      "max_participation_bps": 1000,
+      "fill_delay_bars": 1,
+      "allow_short": false,
+      "short_collateral_bps": 0,
+      "default_borrow_fee_bps": 0,
+      "short_maturity_days": 0,
+      "lot_accounting": 0,
+      "holdout_start": "2025-01-01"
+    },
+    "trial_log": {"seq": 3, "record_sha256": %q, "canonical": true}
   }
-}`, strategyName, prereg))
+}`, strategyName, prereg, CourtCodeVersion, strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64), strings.Repeat("4", 64)))
 }
 
 func TestVerifyProvenReceiptBytesAndLiveSafetyFlags(t *testing.T) {
@@ -313,18 +340,8 @@ func TestVerifyProvenReceiptBytesAndLiveSafetyFlags(t *testing.T) {
 		t.Fatalf("unexpected VerifiedReceipt: %+v", rec)
 	}
 
-	dir := t.TempDir()
-	recPath := filepath.Join(dir, "receipt.json")
-	if err := os.WriteFile(recPath, validReceiptJSON(strat), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fileRec, err := VerifyProvenReceiptFile(recPath, strat)
-	if err != nil || !fileRec.IsVerified() || fileRec.SHA256 != rec.SHA256 {
-		t.Fatalf("VerifyProvenReceiptFile failed: rec=%+v err=%v", fileRec, err)
-	}
-
-	if _, err := VerifyProvenReceiptFile("/dev/null", strat); !errors.Is(err, ErrInvalidReceipt) {
-		t.Fatalf("expected /dev/null to fail with ErrInvalidReceipt, got %v", err)
+	if _, err := VerifyProvenReceiptBytes(nil, strat); !errors.Is(err, ErrInvalidReceipt) {
+		t.Fatalf("expected an empty receipt to fail with ErrInvalidReceipt, got %v", err)
 	}
 	if _, err := VerifyProvenReceiptBytes(make([]byte, MaxReceiptBytes+1), strat); !errors.Is(err, ErrInvalidReceipt) {
 		t.Fatalf("expected >1MiB receipt to fail with ErrInvalidReceipt, got %v", err)

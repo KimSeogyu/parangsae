@@ -23,10 +23,10 @@ func fetchSP500RawCSV(client *http.Client) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fetch sp500 constituents: %w", err)
 	}
-	body, readErr := io.ReadAll(resp.Body)
+	body, readErr := readBounded(resp.Body, maxHTTPResponseBytes)
 	_ = resp.Body.Close()
 	if readErr != nil {
-		return nil, readErr
+		return nil, fmt.Errorf("fetch sp500 constituents: %w", readErr)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("fetch sp500 constituents HTTP %d", resp.StatusCode)

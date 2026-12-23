@@ -54,20 +54,20 @@ func (c *Client) fetchDailyChart(ctx context.Context, cq dailyChartQuery) (*kisD
 	q.Set("FID_INPUT_DATE_2", cq.toDate.Compact())
 	q.Set("FID_PERIOD_DIV_CODE", "D")
 	q.Set("FID_ORG_ADJ_PRC", cq.adjFlag)
-	u := strings.TrimRight(c.cfg.BaseURL, "/") + "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice?" + q.Encode()
+	u := strings.TrimRight(c.cfg.BaseURL, "/") + quotationsPathPrefix + "inquire-daily-itemchartprice?" + q.Encode()
 	res, err := c.getReadOnly(ctx, u, "FHKST03010100", "")
 	if err != nil {
 		return nil, err
 	}
 	if res.statusCode != http.StatusOK {
-		return nil, c.apiError("chart", res.statusCode, res.body)
+		return nil, c.apiErrorWithToken("chart", res)
 	}
 	var out kisDailyResp
 	if err := json.Unmarshal(res.body, &out); err != nil {
 		return nil, err
 	}
 	if out.RtCd != "0" {
-		return nil, fmt.Errorf("%w: %s", ErrAPIRejected, c.scrub(out.Msg1))
+		return nil, fmt.Errorf("%w: %s", ErrAPIRejected, c.scrubWithToken(out.Msg1, res.token))
 	}
 	return &out, nil
 }
@@ -104,63 +104,60 @@ func parseDailyChartRow(symbol string, row kisDailyRawRow) (kisDailyRow, bool, e
 	return kisDailyRow{Date: dt, Open: po, High: ph, Low: pl, Close: pc, Volume: qv}, true, nil
 }
 
-func mergeDailyBatch(symbol string, rawRows []kisDailyRawRow, rowsByDate map[int]kisDailyRow) (int, timeline.Date, error) {
-	nonEmpty := 0
-	var minBatchDate timeline.Date
+type dailyPage struct {
+	rows           int
+	oldest, newest timeline.Date
+}
+
+func mergeDailyPage(symbol string, rawRows []kisDailyRawRow, rowsByDate map[int]kisDailyRow) (dailyPage, error) {
+	var page dailyPage
 	for _, row := range rawRows {
 		parsed, ok, err := parseDailyChartRow(symbol, row)
 		if err != nil {
-			return 0, timeline.Date{}, err
+			return dailyPage{}, err
 		}
 		if !ok {
 			continue
 		}
-		nonEmpty++
-		if minBatchDate.IsZero() || parsed.Date.Before(minBatchDate) {
-			minBatchDate = parsed.Date
+		page.rows++
+		if page.oldest.IsZero() || parsed.Date.Before(page.oldest) {
+			page.oldest = parsed.Date
+		}
+		if parsed.Date.After(page.newest) {
+			page.newest = parsed.Date
 		}
 		key := parsed.Date.Int()
 		if prev, exists := rowsByDate[key]; exists && prev != parsed {
-			return 0, timeline.Date{}, fmt.Errorf("kis chart %s %s: conflicting duplicate OHLCV row", symbol, parsed.Date.ISO())
+			return dailyPage{}, fmt.Errorf("kis chart %s %s: conflicting duplicate OHLCV row", symbol, parsed.Date.ISO())
 		}
 		rowsByDate[key] = parsed
 	}
-	return nonEmpty, minBatchDate, nil
+	return page, nil
 }
 
 func (c *Client) fetchDailySeries(ctx context.Context, cq dailyChartQuery) (map[int]kisDailyRow, error) {
 	maxPages := int(cq.toDate.DaysSince(cq.queryFrom))/50 + 16
-	if maxPages < 16 {
-		maxPages = 16
-	}
 	rowsByDate := make(map[int]kisDailyRow)
-	curEnd := cq.toDate
-	for page := 0; page < maxPages; page++ {
-		if curEnd.Before(cq.queryFrom) {
-			return rowsByDate, nil
-		}
-		pageQuery := dailyChartQuery{
-			symbol:    cq.symbol,
-			queryFrom: cq.queryFrom,
-			toDate:    curEnd,
-			adjFlag:   cq.adjFlag,
-		}
-		resp, err := c.fetchDailyChart(ctx, pageQuery)
+	next := cq
+	for range maxPages {
+		resp, err := c.fetchDailyChart(ctx, next)
 		if err != nil {
 			return nil, err
 		}
-		nonEmpty, minBatchDate, err := mergeDailyBatch(cq.symbol, resp.Output2, rowsByDate)
+		page, err := mergeDailyPage(cq.symbol, resp.Output2, rowsByDate)
 		if err != nil {
 			return nil, err
 		}
-		if nonEmpty < 100 || !minBatchDate.After(cq.queryFrom) {
+		if next != cq && page.newest != next.toDate {
+			return nil, fmt.Errorf("kis chart %s: the page ending %s does not repeat the row of that day, so it cannot be joined to the page before", cq.symbol, next.toDate.ISO())
+		}
+		if page.rows < 100 || !page.oldest.After(cq.queryFrom) {
 			return rowsByDate, nil
 		}
-		nextEnd := minBatchDate.AddDays(-1)
-		if !nextEnd.Before(curEnd) {
-			return nil, fmt.Errorf("kis chart %s: pagination stalled at %s", cq.symbol, curEnd.ISO())
+		if !page.oldest.Before(next.toDate) {
+			return nil, fmt.Errorf("kis chart %s: pagination stalled at %s", cq.symbol, next.toDate.ISO())
 		}
-		curEnd = nextEnd
+		next.toDate = page.oldest
 	}
 	return nil, fmt.Errorf("kis chart %s: exceeded max pagination pages (%d)", cq.symbol, maxPages)
 }

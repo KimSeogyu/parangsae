@@ -56,8 +56,9 @@ func validAccounting(mode LotAccounting) bool {
 	return mode == AccountingFIFO || mode == AccountingAvgCost
 }
 
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
+const heldSymbolsHint = 16
+
+func appendSortedKeys[V any](keys []string, m map[string]V) []string {
 	for k := range m {
 		keys = append(keys, k)
 	}
@@ -234,20 +235,20 @@ func (l *Ledger) SettlePending(date timeline.Date) error {
 	if !hasDue {
 		return nil
 	}
-	snap := l.Clone()
+	cash := l.Cash
 	var remaining []PendingSettlement
 	for _, p := range l.Pending {
-		if !p.SettleDate.After(date) {
-			nextCash, err := l.Cash.Add(p.Amount)
-			if err != nil {
-				l.restoreFrom(snap)
-				return err
-			}
-			l.Cash = nextCash
-		} else {
+		if p.SettleDate.After(date) {
 			remaining = append(remaining, p)
+			continue
 		}
+		nextCash, err := cash.Add(p.Amount)
+		if err != nil {
+			return err
+		}
+		cash = nextCash
 	}
+	l.Cash = cash
 	l.Pending = remaining
 	return nil
 }

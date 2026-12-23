@@ -27,9 +27,9 @@ type execQtyResolution struct {
 }
 
 func (rs *runState) resolveExecQty(po pendingOrder, bar pit.MarketBar, capKey barCapKey) (execQtyResolution, error) {
-	availCap, capped, err := rs.calcBarAvailCap(bar, capKey)
-	if err != nil || !capped {
-		return execQtyResolution{qty: po.req.Qty}, err
+	availCap, err := rs.calcBarAvailCap(bar, capKey)
+	if err != nil {
+		return execQtyResolution{}, err
 	}
 	if availCap <= 0 {
 		return execQtyResolution{capExceeded: true}, nil
@@ -213,9 +213,7 @@ func (rs *runState) commitOrderFill(oc orderCommit) (pendingOrder, bool, error) 
 		return pendingOrder{}, false, nil
 	}
 	rs.barFilledQtyTicks[oc.ec.capKey] += oc.ev.Qty.Ticks()
-	rs.res.Fills = append(rs.res.Fills, oc.ev)
-	rs.res.FillDecisionTimes = append(rs.res.FillDecisionTimes, oc.dt)
-	rs.res.AllFillsVerifiedRaw = rs.res.AllFillsVerifiedRaw && oc.bar.VerifiedRaw
+	rs.recordFill(oc.dt, oc.ev, oc.bar.VerifiedRaw)
 	if err := rs.recordFillEpisode(fillEpisodeUpdate{
 		symbol:     oc.po.req.Symbol,
 		date:       oc.bar.Date,
@@ -231,6 +229,12 @@ func (rs *runState) commitOrderFill(oc orderCommit) (pendingOrder, bool, error) 
 		return pendingOrder{}, false, nil
 	}
 	return rs.handlePartialFill(oc.dt, oc.po, oc.bar.Date, oc.ev.Qty)
+}
+
+func (rs *runState) recordFill(dt timeline.DecisionTime, ev ledger.FillEvent, verifiedRaw bool) {
+	rs.res.Fills = append(withRoom(rs, rs.res.Fills), ev)
+	rs.res.FillDecisionTimes = append(withRoom(rs, rs.res.FillDecisionTimes), dt)
+	rs.res.AllFillsVerifiedRaw = rs.res.AllFillsVerifiedRaw && verifiedRaw
 }
 
 func (rs *runState) handlePartialFill(dt timeline.DecisionTime, po pendingOrder, barDate timeline.Date, execQty fixed.Qty) (pendingOrder, bool, error) {

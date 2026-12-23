@@ -176,11 +176,11 @@ func (s *LiveFeedState) InvokeStrategy(req InvokeRequest) ([]execution.OrderRequ
 	for k, v := range req.PendingBySym {
 		pendCopy[k] = v
 	}
-	ctx := CausalContext{
+	ctx := CausalContext{state: &visibleState{
 		decision:     req.Decision,
 		date:         req.Date,
-		stream:       stream,
 		stepFacts:    append([]timeline.Causal[timeline.Fact](nil), req.StepFacts...),
+		stream:       stream,
 		led:          req.Ledger.Clone(),
 		marks:        replay.marks,
 		latestBars:   replay.bars,
@@ -188,7 +188,7 @@ func (s *LiveFeedState) InvokeStrategy(req InvokeRequest) ([]execution.OrderRequ
 		fundIdx:      replay.fundIdx,
 		seriesIdx:    replay.seriesIdx,
 		pendingBySym: pendCopy,
-	}
+	}}
 	orders, err := invokeOnDecision(req.Strategy, &ctx)
 	if err != nil {
 		return nil, fmt.Errorf("strategy %s at %d: %w", req.Strategy.Name(), req.Decision.Micros(), err)

@@ -102,13 +102,34 @@ func classifyDisclosureFamilyAndRole(reportName, plainText string) (event.Family
 	if strings.Contains(nm, "유상증자결정") {
 		return event.FamilyRights, roleFromFlags(isRightsWithdrawal(nm, plainText, isAmend), isAmend)
 	}
+	if _, amended, ok := splitReportTitleTags(nm); ok {
+		return "", roleFromFlags(false, amended)
+	}
 	return "", 0
 }
 
+func splitReportTitleTags(reportName string) (string, bool, bool) {
+	s := stripInlineSpaces(reportName)
+	amended := false
+	for strings.HasPrefix(s, "[") {
+		end := strings.IndexByte(s, ']')
+		if end < 0 {
+			break
+		}
+		tag := s[1:end]
+		if strings.Contains(tag, "정정") || strings.Contains(tag, "발행조건확정") || strings.Contains(tag, "연장결정") {
+			amended = true
+		}
+		s = s[end+1:]
+	}
+	return s, amended, s != ""
+}
+
 type chainGroupKey struct {
-	corp   string
-	family event.Family
-	filer  string
+	corp       string
+	family     event.Family
+	filer      string
+	reportType string
 }
 
 func makeChainGroupKey(item ListItem, fam event.Family) chainGroupKey {
@@ -116,15 +137,28 @@ func makeChainGroupKey(item ListItem, fam event.Family) chainGroupKey {
 	if corp == "" {
 		corp = strings.TrimSpace(item.StockCode)
 	}
-	var filer string
-	if fam == event.FamilyTender {
-		filer = normalizeFilerName(item.FlrNm)
+	key := chainGroupKey{corp: corp, family: fam}
+	switch fam {
+	case event.FamilyTender:
+		key.filer = normalizeFilerName(item.FlrNm)
+	case "":
+		key.filer = normalizeFilerName(item.FlrNm)
+		key.reportType, _, _ = splitReportTitleTags(item.ReportNm)
 	}
-	return chainGroupKey{
-		corp:   corp,
-		family: fam,
-		filer:  filer,
+	return key
+}
+
+func titleChainGroup(item ListItem) chainGroupKey {
+	fam, _ := classifyDisclosureFamilyAndRole(item.ReportNm, "")
+	return makeChainGroupKey(item, fam)
+}
+
+func MaySucceed(later, earlier ListItem) bool {
+	l, e := titleChainGroup(later), titleChainGroup(earlier)
+	if l.filer == "" || e.filer == "" {
+		l.filer = e.filer
 	}
+	return later.RceptNo > earlier.RceptNo && l == e
 }
 
 type chainOwner struct {

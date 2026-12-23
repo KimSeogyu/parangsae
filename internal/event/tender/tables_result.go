@@ -23,7 +23,7 @@ func extractMultiColResultQtys(txt string, wantPreferred bool) multiColResult {
 			return out
 		}
 	}
-	return extractVerticalResultQtys(lines)
+	return extractVerticalResultQtys(lines, wantPreferred)
 }
 
 func extractPipeResultQtys(afterLines []string, hdr string, wantPreferred bool) multiColResult {
@@ -106,7 +106,7 @@ func assignResultPipeRow(labelCell string, cells []string, rows *classRows) {
 func readResultRowQtys(chosen []string, cols resultPipeCols) multiColResult {
 	var out multiColResult
 	if cols.tCol >= 0 && cols.tCol < len(chosen) {
-		if q, ok := parseQtyCell(chosen[cols.tCol]); ok {
+		if q, ok := parseTargetQtyCell(chosen[cols.tCol]); ok {
 			out.target, out.ok = q, true
 		}
 	}
@@ -158,4 +158,15 @@ func extractWSResultQtys(afterLines []string, hdr string) multiColResult {
 		bought:   cellsByRank[rankOfThree(lb[0], lt[0], le[0])],
 		ok:       true,
 	}
+}
+
+func rankOfThree(target, other1, other2 int) int {
+	rank := 0
+	if target > other1 {
+		rank++
+	}
+	if target > other2 {
+		rank++
+	}
+	return rank
 }

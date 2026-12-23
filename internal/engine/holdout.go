@@ -70,18 +70,6 @@ func FactHoldoutCutoffMicros(isUS bool, cutoffDate timeline.Date) timeline.UtcMi
 	return HoldoutCutoff(cutoffDate).Micros()
 }
 
-func IsDevFact(f timeline.Fact, cutoffDate timeline.Date) bool {
-	if cutoffDate.IsZero() {
-		return true
-	}
-	pDate, hasDate, isUS := FactPayloadDateAndMarket(f)
-	if hasDate && !pDate.Before(cutoffDate) {
-		return false
-	}
-	cutUs := FactHoldoutCutoffMicros(isUS, cutoffDate)
-	return f.TS.Event.Micros() < cutUs && f.TS.Available.Micros() < cutUs
-}
-
 type holdoutBounds struct {
 	cutoffDate timeline.Date
 	cutUs      timeline.UtcMicros
@@ -275,9 +263,7 @@ func rebuildFilteredStream(stream *timeline.Stream, endDT timeline.DecisionTime,
 }
 
 func FilterDevStream(stream *timeline.Stream, cutoffDate timeline.Date) *timeline.Stream {
-	return filterStream(stream, cutoffDate, func(f timeline.Fact) bool {
-		return IsDevFact(f, cutoffDate)
-	})
+	return filterStream(stream, cutoffDate, devWindowBefore(cutoffDate).contains)
 }
 
 func FilterHoldoutStream(stream *timeline.Stream, cutoffDate timeline.Date) *timeline.Stream {

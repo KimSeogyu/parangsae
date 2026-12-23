@@ -2,6 +2,7 @@ package tender
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"parangsae/internal/fixed"
 )
@@ -63,8 +64,8 @@ func isStatutoryWithdrawalClause(clause string) bool {
 }
 
 func endsWithClauseTerminator(line string) bool {
-	runes := []rune(line)
-	switch runes[len(runes)-1] {
+	last, _ := utf8.DecodeLastRuneInString(line)
+	switch last {
 	case '.', '다', '함', '음', '임', ';', ':', '?', '!':
 		return true
 	}
@@ -73,7 +74,8 @@ func endsWithClauseTerminator(line string) bool {
 
 func joinWrappedClauseLines(txt string) string {
 	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(txt, "\r\n", "\n"), "\r", "\n"), "\n")
-	out := make([]string, 0, len(lines))
+	var out strings.Builder
+	out.Grow(len(txt))
 	continues := false
 	for _, ln := range lines {
 		t := strings.TrimSpace(ln)
@@ -81,19 +83,23 @@ func joinWrappedClauseLines(txt string) string {
 			continues = false
 			continue
 		}
-		if continues && !reWrapHeadingStart.MatchString(t) && !strings.Contains(t, "|") {
-			out[len(out)-1] += " " + t
-		} else {
-			out = append(out, t)
+		switch {
+		case out.Len() == 0:
+		case continues && !strings.Contains(t, "|") && !reWrapHeadingStart.MatchString(t):
+			out.WriteByte(' ')
+		default:
+			out.WriteByte('\n')
 		}
+		out.WriteString(t)
 		continues = !endsWithClauseTerminator(t) && !strings.Contains(t, "|")
 	}
-	return strings.Join(out, "\n")
+	return out.String()
 }
 
 func classifyCondition(txt string) ConditionKind {
 	clauses := splitClauses(joinWrappedClauseLines(txt))
 	var hasCancelCond, hasProRata, hasStrictUncond, hasBuyAllPhrase bool
+	previous := ""
 	for _, c := range clauses {
 		if isStatutoryWithdrawalClause(c) {
 			continue
@@ -101,9 +107,10 @@ func classifyCondition(txt string) ConditionKind {
 		if isMinCancelClause(c) {
 			hasCancelCond = true
 		}
-		if containsAnySubstring(c, proRataMatchCues) && !containsAnySubstring(c, proRataNegatedCues) {
+		if isProRataClause(previous, c) {
 			hasProRata = true
 		}
+		previous = c
 		if !strings.Contains(c, "매수하지") && !reConditionalBuyAllGuard.MatchString(c) {
 			hasStrictUncond = hasStrictUncond || containsAnySubstring(c, strictUncondCues)
 			hasBuyAllPhrase = hasBuyAllPhrase || isBuyAllClause(c)
@@ -112,7 +119,34 @@ func classifyCondition(txt string) ConditionKind {
 	return resolveConditionKind(hasCancelCond, hasProRata, hasStrictUncond || hasBuyAllPhrase)
 }
 
-func isMinCancelClause(c string) bool {
+func isProRataClause(previous, c string) bool {
+	isShared := containsAnySubstring(c, proRataMatchCues) && !isCoOfferorSplitClause(previous, c)
+	return (isShared || reCappedPurchase.MatchString(c)) && !containsAnySubstring(c, proRataNegatedCues)
+}
+
+func isCoOfferorSplitClause(previous, c string) bool {
+	return reCoOfferorSplit.MatchString(c) && reSeveralOfferors.MatchString(c) &&
+		!reOversubscribed.MatchString(c) &&
+		(!reOversubscribed.MatchString(previous) || containsAnySubstring(previous, proRataNegatedCues))
+}
+
+func dropRefusalOfExcessOnly(c string) string {
+	excess := reExcessNotBought.FindStringIndex(c)
+	if excess == nil {
+		return c
+	}
+	lead := c[:excess[0]]
+	if minimum := reMinThresholdCue.FindStringIndex(lead); minimum != nil && !reAffirmedPurchase.MatchString(lead[minimum[1]:]) {
+		return c
+	}
+	return reExcessNotBought.ReplaceAllString(c, " ")
+}
+
+func isMinCancelClause(clause string) bool {
+	if !reMinThresholdCue.MatchString(clause) {
+		return false
+	}
+	c := dropRefusalOfExcessOnly(reNegatedFailure.ReplaceAllString(clause, " "))
 	if !reMinThresholdCue.MatchString(c) {
 		return false
 	}

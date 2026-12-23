@@ -53,6 +53,7 @@ func (g *GuardedExecutor) replayOrderWALRecord(rec WALRecord) error {
 	if err := validateOrderReplayTransition(e, isNew, rec); err != nil {
 		return err
 	}
+	neverSentPending := wasNeverSentPending(e)
 	applyOrderReplayMeta(e, rec)
 	if err := g.applyOrderReplayQtys(e, rec); err != nil {
 		return err
@@ -69,6 +70,8 @@ func (g *GuardedExecutor) replayOrderWALRecord(rec WALRecord) error {
 	} else if e.State == StateRejected {
 		e.Sent = false
 		e.CancelReq = false
+	} else if isNotSentCancelReplay(rec, e, neverSentPending) {
+		e.Sent = false
 	}
 	return nil
 }
@@ -97,7 +100,8 @@ func validateOrderReplayTransition(e *OrderEntry, isNew bool, rec WALRecord) err
 func validatePendingNewReplay(e *OrderEntry, rec WALRecord) error {
 	hasPrior := e.FilledQty.Ticks() > 0 || e.Acked || trimNotEmpty(e.BrokerOrderID)
 	if !rec.Sent {
-		illegalUnsent := e.Sent && (rec.Kind != "QUERY" || e.State != StateUnknown)
+		resolvable := e.State == StateUnknown || e.State == StatePendingNew
+		illegalUnsent := e.Sent && (rec.Kind != "QUERY" || !resolvable)
 		if hasPrior || illegalUnsent {
 			return fmt.Errorf("%w: illegal reset to unsent PendingNew on %s", ErrCorruptWAL, rec.ClientOrderID)
 		}

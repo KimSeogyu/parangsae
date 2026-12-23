@@ -178,6 +178,9 @@ func RunForwardLive(cfg EngineConfig) (LiveAllocationSnapshot, bool, error) {
 	if row, ok := findPriorSnapshot(priorRows, cfg.AsOfDate); ok {
 		return row, false, writeSnapshotIfNeeded(snapPath, row, false)
 	}
+	if err := checkAsOfAfterLedger(priorRows, cfg.AsOfDate); err != nil {
+		return LiveAllocationSnapshot{}, false, err
+	}
 
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 	yahoo := NewYahooPriceProvider(filepath.Join(cfg.OutDir, "live_cache", "prices"), httpClient)

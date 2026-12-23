@@ -12,6 +12,7 @@ import (
 	"parangsae/internal/fixed"
 	"parangsae/internal/instrument"
 	"parangsae/internal/ledger"
+	"parangsae/internal/timeline"
 )
 
 func parseLotAccounting(raw string) (ledger.LotAccounting, error) {
@@ -97,6 +98,14 @@ func fillPositiveInt64Map(dst, src map[string]int64) {
 	}
 }
 
+func fillNonZeroDates(dst, src map[string]timeline.Date) {
+	for sym, dt := range src {
+		if s := strings.TrimSpace(sym); s != "" && !dt.IsZero() {
+			dst[s] = dt
+		}
+	}
+}
+
 func decodeSymbolMarkets(src map[string]string) (map[string]instrument.Market, error) {
 	out := make(map[string]instrument.Market, len(src))
 	for sym, mktStr := range src {
@@ -139,11 +148,8 @@ func decodeStrategyStateSnapshot(sSnap liveStrategyStateSnapshot) (*liveRuntimeS
 	fillTrimmedStringMap(st.cancelledRcept, sSnap.CancelledRcept)
 	fillPositiveInt64Map(st.entryAvail, sSnap.EntryAvail)
 	fillPositiveInt64Map(st.cancelledAvail, sSnap.CancelledAvail)
-	for sym, dt := range sSnap.TargetExit {
-		if s := strings.TrimSpace(sym); s != "" && !dt.IsZero() {
-			st.targetExit[s] = dt
-		}
-	}
+	fillNonZeroDates(st.targetExit, sSnap.TargetExit)
+	fillNonZeroDates(st.entryEndDate, sSnap.EntryEndDate)
 	symMkts, err := decodeSymbolMarkets(sSnap.SymbolMarket)
 	if err != nil {
 		return nil, err
@@ -161,6 +167,9 @@ func decodeStrategyStateSnapshot(sSnap liveStrategyStateSnapshot) (*liveRuntimeS
 		return nil, err
 	}
 	st.exitEpoch = epochs
+	if err := decodeRestartState(st, sSnap); err != nil {
+		return nil, err
+	}
 	return st, nil
 }
 
@@ -195,6 +204,15 @@ func loadLiveSnapshot(path string) (*ledger.Ledger, *liveRuntimeState, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if st.appliedFills, err = decodeAppliedFills(snap.AppliedFills); err != nil {
+		return nil, nil, err
+	}
+	if st.bookedLoss, err = decodeBookedLoss(snap.BookedLossTicks); err != nil {
+		return nil, nil, err
+	}
+	if st.distributions, err = decodeDistributions(snap); err != nil {
+		return nil, nil, err
+	}
 	return led, st, nil
 }
 
@@ -205,9 +223,6 @@ func decodeLedgerSnapshot(snap liveLedgerSnapshot) (*ledger.Ledger, error) {
 	}
 	if snap.InitialCashTicks < 0 {
 		return nil, fmt.Errorf("decode ledger snapshot: negative initial_cash_ticks %d", snap.InitialCashTicks)
-	}
-	if snap.CashTicks < 0 && len(snap.Positions) == 0 {
-		return nil, fmt.Errorf("decode ledger snapshot: negative cash_ticks %d without covering positions", snap.CashTicks)
 	}
 	if snap.FeesPaidTicks < 0 || snap.TaxesPaidTicks < 0 || snap.InterestEarnedTicks < 0 || snap.DividendsEarnedTicks < 0 {
 		return nil, errors.New("decode ledger snapshot: negative cumulative fee/tax/income field")

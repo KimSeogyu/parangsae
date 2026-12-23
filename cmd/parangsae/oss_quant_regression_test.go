@@ -261,7 +261,9 @@ func TestOSSKISAdjFlagPolarityAPBKCodesPaginationAndT2Cash(t *testing.T) {
 					out = append(out, row{StckBsopDate: dt.Compact(), StckOprc: px, StckHgpr: px, StckLwpr: px, StckClpr: px, AcmlVol: "1000"})
 				}
 			} else {
-				out = append(out, row{StckBsopDate: "20251220", StckOprc: px, StckHgpr: px, StckLwpr: px, StckClpr: px, AcmlVol: "1000"})
+				for _, day := range []string{endDt.Compact(), "20251220"} {
+					out = append(out, row{StckBsopDate: day, StckOprc: px, StckHgpr: px, StckLwpr: px, StckClpr: px, AcmlVol: "1000"})
+				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"rt_cd": "0", "output2": out})
 		case "/uapi/domestic-stock/v1/trading/order-cash":

@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 
-	"parangsae/internal/event/rights"
 	"parangsae/internal/event/tender"
 	"parangsae/internal/ingest/opendart"
 	"parangsae/internal/instrument"
@@ -21,30 +20,18 @@ func isMalformedTenderResult(doc tender.ResultDoc) bool {
 		doc.TenderedShares.IsZero() && doc.BoughtShares.IsZero()
 }
 
-func isMalformedRightsOffering(doc rights.RightsOfferingDoc) bool {
-	return !doc.IsWithdrawn && doc.Method == rights.MethodUnknown && doc.NewShares.IsZero() &&
-		doc.IssuePrice.IsZero() && doc.RecordDate.IsZero()
-}
-
-func validateTenderOrRightsDetail(detail any) (bool, error) {
+func rejectMalformedTender(detail any) error {
 	switch doc := detail.(type) {
 	case tender.OfferDoc:
 		if isMalformedTenderOffer(doc) {
-			return true, fmt.Errorf("malformed tender offer disclosure %s", doc.RceptNo)
+			return fmt.Errorf("malformed tender offer disclosure %s", doc.RceptNo)
 		}
-		return true, nil
 	case tender.ResultDoc:
 		if isMalformedTenderResult(doc) {
-			return true, fmt.Errorf("malformed tender result disclosure %s", doc.RceptNo)
+			return fmt.Errorf("malformed tender result disclosure %s", doc.RceptNo)
 		}
-		return true, nil
-	case rights.RightsOfferingDoc:
-		if isMalformedRightsOffering(doc) {
-			return true, fmt.Errorf("malformed rights offering disclosure %s", doc.RceptNo)
-		}
-		return true, nil
 	}
-	return false, nil
+	return nil
 }
 
 func validateStreamBarOHLC(b *StreamBar, symbol string, dt timeline.Date) error {
@@ -83,7 +70,7 @@ func validateBarSymbolAndTS(rec StreamRecord, mkt instrument.Market) error {
 	return nil
 }
 
-func barRecordToFact(rec StreamRecord, ts timeline.Timestamps, seq uint64) (timeline.Fact, error) {
+func barRecordToFact(rec StreamRecord, ts timeline.Timestamps) (timeline.Fact, error) {
 	if rec.Bar == nil || rec.payloadCount() != 1 {
 		return timeline.Fact{}, fmt.Errorf("kind \"bar\" requires only bar payload")
 	}
@@ -99,7 +86,7 @@ func barRecordToFact(rec StreamRecord, ts timeline.Timestamps, seq uint64) (time
 	}
 	b := rec.Bar
 	return timeline.Fact{
-		TS: ts, Seq: seq, Symbol: rec.Symbol, Kind: timeline.FactBar,
+		TS: ts, Symbol: rec.Symbol, Kind: timeline.FactBar,
 		Payload: pit.MarketBar{
 			Date: rec.Date, Symbol: rec.Symbol, Market: mkt, Interval: b.Interval, Session: b.Session,
 			BarStartUs: b.BarStartUs, RawOpen: b.RawOpen, RawHigh: b.RawHigh, RawLow: b.RawLow,

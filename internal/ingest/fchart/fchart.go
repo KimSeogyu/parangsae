@@ -77,20 +77,27 @@ func parseFixedQty(raw string) (fixed.Qty, error) {
 	return fixed.QtyFromInt(v)
 }
 
-type DailyFetchRequest struct {
-	Symbol  string
-	Market  instrument.Market
-	Count   int
-	MaxDate timeline.Date
+type DateWindow struct {
+	From    timeline.Date
+	Through timeline.Date
 }
 
-func (c *Client) FetchDailyAdjusted(ctx context.Context, in DailyFetchRequest) ([]pit.MarketBar, error) {
+func (w DateWindow) isAfter(d timeline.Date) bool {
+	return !w.Through.IsZero() && d.After(w.Through)
+}
+
+type DailyFetchRequest struct {
+	Symbol string
+	Market instrument.Market
+	Count  int
+	Window DateWindow
+}
+
+func (c *Client) FetchDailyAdjustedReport(ctx context.Context, in DailyFetchRequest) ([]pit.MarketBar, []NormalizedRow, error) {
 	symbol := in.Symbol
-	market := in.Market
 	count := in.Count
-	maxDate := in.MaxDate
 	if err := opendart.ValidateKRXSymbol(symbol); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if count <= 0 {
 		count = 4000
@@ -98,21 +105,21 @@ func (c *Client) FetchDailyAdjusted(ctx context.Context, in DailyFetchRequest) (
 	u := fmt.Sprintf("%s/sise.nhn?symbol=%s&timeframe=day&count=%d&requestType=0", c.baseURL, url.QueryEscape(symbol), count)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := readBounded(resp.Body, MaxXMLResponseBytes)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fchart status=%d symbol=%s", resp.StatusCode, symbol)
+		return nil, nil, fmt.Errorf("fchart status=%d symbol=%s", resp.StatusCode, symbol)
 	}
-	return ParseFChartXML(string(body), symbol, market, maxDate)
+	return ParseFChartXMLReport(string(body), symbol, in.Market, in.Window)
 }
 
 func stripFChartCommentsAndCDATA(xmlBody string) (string, error) {
@@ -173,46 +180,26 @@ func parseItemOHLCV(parts []string, dt timeline.Date) (pit.MarketBar, error) {
 	}, nil
 }
 
-func validateBarBounds(bar *pit.MarketBar) error {
-	if !bar.IsHalted {
-		if !normalizeAdjustedBar(bar) {
-			return fmt.Errorf("%w: invalid OHLC bounds on %s", ErrMalformedItem, bar.Date.ISO())
-		}
-		return nil
-	}
-	allZeroOHL := bar.RawOpen.IsZero() && bar.RawHigh.IsZero() && bar.RawLow.IsZero()
-	if !allZeroOHL && !normalizeAdjustedBar(bar) {
-		return fmt.Errorf("%w: invalid halted OHLC bounds on %s", ErrMalformedItem, bar.Date.ISO())
-	}
-	return nil
-}
-
-func parseItemTag(tag, symbol string, market instrument.Market, maxDate timeline.Date) (pit.MarketBar, bool, error) {
+func parseItemTag(tag, symbol string, market instrument.Market) (pit.MarketBar, error) {
 	dm := reItemData.FindStringSubmatch(tag)
 	if len(dm) != 2 {
-		return pit.MarketBar{}, false, fmt.Errorf("%w: missing data attribute in %q", ErrMalformedItem, tag)
+		return pit.MarketBar{}, fmt.Errorf("%w: missing data attribute in %q", ErrMalformedItem, tag)
 	}
 	parts := strings.Split(dm[1], "|")
 	if len(parts) != 6 {
-		return pit.MarketBar{}, false, fmt.Errorf("%w: expected 6 fields, got %d in %q", ErrMalformedItem, len(parts), dm[1])
+		return pit.MarketBar{}, fmt.Errorf("%w: expected 6 fields, got %d in %q", ErrMalformedItem, len(parts), dm[1])
 	}
 	dt, err := timeline.ParseDate(parts[0])
 	if err != nil {
-		return pit.MarketBar{}, false, fmt.Errorf("%w: %w", ErrMalformedItem, err)
+		return pit.MarketBar{}, fmt.Errorf("%w: %w", ErrMalformedItem, err)
 	}
 	bar, err := parseItemOHLCV(parts, dt)
 	if err != nil {
-		return pit.MarketBar{}, false, err
-	}
-	if !maxDate.IsZero() && bar.Date.After(maxDate) {
-		return pit.MarketBar{}, true, nil
-	}
-	if err := validateBarBounds(&bar); err != nil {
-		return pit.MarketBar{}, false, err
+		return pit.MarketBar{}, err
 	}
 	bar.Symbol = symbol
 	bar.Market = market
-	return bar, false, nil
+	return bar, nil
 }
 
 func sameOHLCV(a, b pit.MarketBar) bool {
@@ -244,7 +231,20 @@ func recordUniqueBar(seen map[int]pit.MarketBar, bar pit.MarketBar) (bool, error
 	return true, nil
 }
 
-func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate timeline.Date) ([]pit.MarketBar, error) {
+func keepLatestBaseline(baseline []pit.MarketBar, bar pit.MarketBar) []pit.MarketBar {
+	switch {
+	case bar.RawClose.IsZero():
+		return baseline
+	case len(baseline) == 0 || bar.Date.After(baseline[0].Date):
+		return []pit.MarketBar{bar}
+	case bar.Date == baseline[0].Date:
+		return append(baseline, bar)
+	default:
+		return baseline
+	}
+}
+
+func parseWindowRows(xmlBody, symbol string, market instrument.Market, window DateWindow) ([]pit.MarketBar, error) {
 	cleaned, err := stripFChartCommentsAndCDATA(xmlBody)
 	if err != nil {
 		return nil, err
@@ -253,25 +253,48 @@ func ParseFChartXML(xmlBody, symbol string, market instrument.Market, maxDate ti
 		return nil, ErrInvalidFChartXML
 	}
 	tags := reItemTag.FindAllString(cleaned, -1)
-	bars := make([]pit.MarketBar, 0, len(tags))
-	seenDates := make(map[int]pit.MarketBar, len(tags))
+	rows := make([]pit.MarketBar, 0, len(tags))
+	var baseline []pit.MarketBar
 	for _, tag := range tags {
-		bar, skipped, err := parseItemTag(tag, symbol, market, maxDate)
+		bar, err := parseItemTag(tag, symbol, market)
 		if err != nil {
 			return nil, err
 		}
-		if skipped {
-			continue
+		switch {
+		case window.isAfter(bar.Date):
+		case bar.Date.Before(window.From):
+			baseline = keepLatestBaseline(baseline, bar)
+		default:
+			rows = append(rows, bar)
+		}
+	}
+	return append(baseline, rows...), nil
+}
+
+func ParseFChartXMLReport(xmlBody, symbol string, market instrument.Market, window DateWindow) ([]pit.MarketBar, []NormalizedRow, error) {
+	parsed, err := parseWindowRows(xmlBody, symbol, market, window)
+	if err != nil {
+		return nil, nil, err
+	}
+	bars := make([]pit.MarketBar, 0, len(parsed))
+	var normalized []NormalizedRow
+	seenDates := make(map[int]pit.MarketBar, len(parsed))
+	for _, row := range parsed {
+		bar, rows, err := normalizeBarBounds(row)
+		if err != nil {
+			return nil, nil, err
 		}
 		added, err := recordUniqueBar(seenDates, bar)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if added {
 			bars = append(bars, bar)
+			normalized = append(normalized, rows...)
 		}
 	}
 	sort.Slice(bars, func(i, j int) bool { return bars[i].Date.Int() < bars[j].Date.Int() })
+	sort.SliceStable(normalized, func(i, j int) bool { return normalized[i].Date.Int() < normalized[j].Date.Int() })
 	setPrevCloses(bars)
-	return bars, nil
+	return bars, normalized, nil
 }

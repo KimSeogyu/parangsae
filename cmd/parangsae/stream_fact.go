@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"parangsae/internal/event"
@@ -28,60 +29,85 @@ var streamDisclosureParsers = []event.Parser{
 }
 
 type streamDiscOwner struct {
-	symbol     string
-	family     event.Family
-	supersedes string
+	symbol string
+	family event.Family
 }
 
-type streamFactContext struct {
-	discIdx    *pit.DisclosureIndex
-	discOwners map[string]streamDiscOwner
-	fundIdx    *pit.FundamentalIndex
-	seriesIdx  *pit.SeriesIndex
+type streamFactBuilder struct {
+	discIdx      *pit.DisclosureIndex
+	discOwners   map[string]streamDiscOwner
+	discChildren map[string][]string
+	fundIdx      *pit.FundamentalIndex
+	seriesIdx    *pit.SeriesIndex
 }
 
-func newStreamFactContext() *streamFactContext {
-	return &streamFactContext{
-		discIdx:    pit.NewDisclosureIndex(),
-		discOwners: make(map[string]streamDiscOwner),
-		fundIdx:    pit.NewFundamentalIndex(),
-		seriesIdx:  pit.NewSeriesIndex(),
+func newStreamFactBuilder() *streamFactBuilder {
+	return &streamFactBuilder{
+		discIdx:      pit.NewDisclosureIndex(),
+		discOwners:   make(map[string]streamDiscOwner),
+		discChildren: make(map[string][]string),
+		fundIdx:      pit.NewFundamentalIndex(),
+		seriesIdx:    pit.NewSeriesIndex(),
 	}
 }
 
-func validateParsedDisclosureDetail(detail any) error {
-	if handled, err := validateTenderOrRightsDetail(detail); handled {
+func (b *streamFactBuilder) commit(it *streamItem, seq uint64) (timeline.Fact, error) {
+	if it.err != nil {
+		return timeline.Fact{}, it.err
+	}
+	if err := b.index(it); err != nil {
+		return timeline.Fact{}, err
+	}
+	fact := it.fact
+	fact.Seq = seq
+	return fact, nil
+}
+
+func (b *streamFactBuilder) commitWindow(facts []timeline.Fact, window []streamItem) ([]timeline.Fact, error) {
+	facts = slices.Grow(facts, len(window))
+	for i := range window {
+		fact, err := b.commit(&window[i], uint64(len(facts)+1))
+		if err != nil {
+			return nil, fmt.Errorf("line %d: %w", window[i].line, err)
+		}
+		facts = append(facts, fact)
+	}
+	return facts, nil
+}
+
+func (b *streamFactBuilder) index(it *streamItem) error {
+	switch payload := it.fact.Payload.(type) {
+	case pit.DisclosureRecord:
+		return b.addDisclosure(payload, it.rec.Disclosure.Family)
+	case pit.FundamentalRecord:
+		return b.fundIdx.Add(payload)
+	case pit.SeriesRecord:
+		return b.seriesIdx.Add(payload)
+	default:
+		return nil
+	}
+}
+
+func (b *streamFactBuilder) addDisclosure(rec pit.DisclosureRecord, family event.Family) error {
+	self := streamDiscOwner{symbol: rec.StockCode, family: family}
+	if parent, exists := b.discOwners[rec.Supersedes]; rec.Supersedes != "" && exists {
+		if err := checkOwnerMatch(rec.RceptNo, self, rec.Supersedes, parent); err != nil {
+			return err
+		}
+	}
+	for _, childRcept := range b.discChildren[rec.RceptNo] {
+		if err := checkOwnerMatch(childRcept, b.discOwners[childRcept], rec.RceptNo, self); err != nil {
+			return err
+		}
+	}
+	if err := b.discIdx.Add(rec); err != nil {
 		return err
 	}
-	switch doc := detail.(type) {
-	case buyback.Doc:
-		if doc.Action == "" {
-			return fmt.Errorf("malformed buyback disclosure %s", doc.RceptNo)
-		}
-		return nil
-	case contract.Doc:
-		if doc.ContractAmountKRW == 0 && !doc.IsTerminated {
-			return fmt.Errorf("malformed contract disclosure %s", doc.RceptNo)
-		}
-		return nil
-	case ownership.Doc:
-		if doc.Kind == "" {
-			return fmt.Errorf("malformed ownership disclosure %s", doc.RceptNo)
-		}
-		return nil
-	case mezzanine.Doc:
-		if doc.Bond == "" || doc.Kind == "" {
-			return fmt.Errorf("malformed mezzanine disclosure %s", doc.RceptNo)
-		}
-		return nil
-	case governance.Doc:
-		if doc.Kind == "" {
-			return fmt.Errorf("malformed governance disclosure %s", doc.RceptNo)
-		}
-		return nil
-	default:
-		return fmt.Errorf("unexpected parsed disclosure detail %T", detail)
+	b.discOwners[rec.RceptNo] = self
+	if rec.Supersedes != "" {
+		b.discChildren[rec.Supersedes] = append(b.discChildren[rec.Supersedes], rec.RceptNo)
 	}
+	return nil
 }
 
 func validateSupersedesRef(rceptNo, supersedes string) error {
@@ -106,28 +132,6 @@ func checkOwnerMatch(childRcept string, child streamDiscOwner, parentRcept strin
 	}
 	if child.family != parent.family {
 		return fmt.Errorf("disclosure %s (%s) cannot supersede cross-family %s (%s)", childRcept, child.family, parentRcept, parent.family)
-	}
-	return nil
-}
-
-func validateDisclosureOwners(discOwners map[string]streamDiscOwner, rec StreamRecord, effSupersedes string) error {
-	if discOwners == nil {
-		return nil
-	}
-	d := rec.Disclosure
-	self := streamDiscOwner{symbol: rec.Symbol, family: d.Family, supersedes: effSupersedes}
-	if parent, exists := discOwners[effSupersedes]; effSupersedes != "" && exists {
-		if err := checkOwnerMatch(d.RceptNo, self, effSupersedes, parent); err != nil {
-			return err
-		}
-	}
-	for childRcept, child := range discOwners {
-		if child.supersedes != d.RceptNo {
-			continue
-		}
-		if err := checkOwnerMatch(childRcept, child, d.RceptNo, self); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -191,26 +195,31 @@ func findStreamDisclosureParser(family event.Family) event.Parser {
 	return nil
 }
 
-func disclosureRecordToFact(rec StreamRecord, ts timeline.Timestamps, seq uint64, fctx *streamFactContext) (timeline.Fact, error) {
+func checkDisclosureRecord(rec StreamRecord) (event.Parser, error) {
 	if err := validateDisclosureHeader(rec); err != nil {
-		return timeline.Fact{}, err
+		return nil, err
 	}
 	d := rec.Disclosure
-	matchedParser := findStreamDisclosureParser(d.Family)
-	if matchedParser == nil {
-		return timeline.Fact{}, fmt.Errorf("disclosure %s: unsupported family %q", d.RceptNo, d.Family)
+	parser := findStreamDisclosureParser(d.Family)
+	if parser == nil {
+		return nil, fmt.Errorf("disclosure %s: unsupported family %q", d.RceptNo, d.Family)
 	}
-	if !matchedParser.Matches(d.ReportName) {
-		return timeline.Fact{}, fmt.Errorf("disclosure %s: report_name %q does not match %s family", d.RceptNo, d.ReportName, d.Family)
+	if !parser.Matches(d.ReportName) {
+		return nil, fmt.Errorf("disclosure %s: report_name %q does not match %s family", d.RceptNo, d.ReportName, d.Family)
 	}
-	parsed, err := matchedParser.Parse(event.DisclosureInput{
+	return parser, nil
+}
+
+func parseStreamDisclosure(rec StreamRecord, parser event.Parser) (timeline.Fact, error) {
+	d := rec.Disclosure
+	parsed, err := parser.Parse(event.DisclosureInput{
 		RceptNo: d.RceptNo, RceptDt: rec.Date.ISO(), StockCode: rec.Symbol,
 		CorpName: d.CorpName, ReportName: d.ReportName, PlainText: d.PlainText,
 	})
 	if err != nil {
 		return timeline.Fact{}, err
 	}
-	if err := validateParsedDisclosureDetail(parsed.Detail); err != nil {
+	if err := rejectMalformedTender(parsed.Detail); err != nil {
 		return timeline.Fact{}, err
 	}
 	effSupersedes := d.Supersedes
@@ -220,16 +229,9 @@ func disclosureRecordToFact(rec StreamRecord, ts timeline.Timestamps, seq uint64
 		}
 		effSupersedes = parsed.Supersedes
 	}
-	if err := validateDisclosureOwners(fctx.discOwners, rec, effSupersedes); err != nil {
-		return timeline.Fact{}, err
-	}
 	discRec := pit.DisclosureRecord{
 		RceptNo: d.RceptNo, Supersedes: effSupersedes, StockCode: rec.Symbol,
-		ReportName: d.ReportName, EventTs: rec.EventTs, AvailableTs: rec.AvailableTs, Payload: parsed.Detail,
+		ReportName: d.ReportName, EventTs: rec.EventTs, AvailableTs: rec.AvailableTs, Payload: parsed.StreamPayload(),
 	}
-	if err := fctx.discIdx.Add(discRec); err != nil {
-		return timeline.Fact{}, err
-	}
-	fctx.discOwners[d.RceptNo] = streamDiscOwner{symbol: rec.Symbol, family: d.Family, supersedes: effSupersedes}
-	return timeline.Fact{TS: ts, Seq: seq, Symbol: rec.Symbol, Kind: timeline.FactDisclosure, Payload: discRec}, nil
+	return timeline.Fact{TS: rec.timestamps(), Symbol: rec.Symbol, Kind: timeline.FactDisclosure, Payload: discRec}, nil
 }

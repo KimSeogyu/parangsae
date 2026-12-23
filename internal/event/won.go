@@ -1,17 +1,16 @@
 package event
 
 import (
-	"regexp"
 	"strings"
 
 	"parangsae/internal/fixed"
 )
 
 var (
-	reForeignPrefix = regexp.MustCompile(`(?i)(?:^|[\s:|(\[/,])(?:USD|US\$|\$|EUR|€|JPY|¥|CNY|RMB|GBP|£|HKD|SGD|AUD|CAD|CHF|달러|유로|엔화|위안|파운드)\s*$`)
-	reForeignSuffix = regexp.MustCompile(`(?i)^\s*(?:USD|US\$|EUR|JPY|CNY|RMB|GBP|HKD|SGD|AUD|CAD|CHF|달러|유로|엔화|위안|파운드)(?:$|[\s,.)\]/|;])`)
-	reWonCompound   = regexp.MustCompile(`(?:\(\s*|\-\s*|△\s*|▲\s*)?([0-9][0-9,]*(?:\.[0-9]+)?)\s*조(?:\s*원)?(?:\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*억(?:\s*원)?)?`)
-	reWonSuffix     = regexp.MustCompile(`(\(|△|▲|\-)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(조\s*원|억\s*원|백\s*만\s*원|천\s*원|원)\s*\)?`)
+	reForeignPrefix = LazyPattern(`(?i)(?:^|[\s:|(\[/,])(?:USD|US\$|\$|EUR|€|JPY|¥|CNY|RMB|GBP|£|HKD|SGD|AUD|CAD|CHF|달러|유로|엔화|위안|파운드)\s*$`)
+	reForeignSuffix = LazyPattern(`(?i)^\s*(?:USD|US\$|EUR|JPY|CNY|RMB|GBP|HKD|SGD|AUD|CAD|CHF|달러|유로|엔화|위안|파운드)(?:$|[\s,.)\]/|;])`)
+	reWonCompound   = LazyPattern(`(?:\(\s*|\-\s*|△\s*|▲\s*)?([0-9][0-9,]*(?:\.[0-9]+)?)\s*조(?:\s*원)?(?:\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*억(?:\s*원)?)?`)
+	reWonSuffix     = LazyPattern(`(\(|△|▲|\-)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(조\s*원|억\s*원|백\s*만\s*원|천\s*원|원)\s*\)?`)
 )
 
 func wonUnitMult(unit string) int64 {

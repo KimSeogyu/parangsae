@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 
 	"parangsae/internal/timeline"
@@ -15,23 +16,31 @@ func (g *GuardedExecutor) SyncWorkingOrders(ctx context.Context, date timeline.D
 	g.opMu.Lock()
 	defer g.opMu.Unlock()
 
-	cids := g.workingOrderCIDs()
+	cids := g.beginWorkingOrderSync()
 	var deltas []FillDelta
+	var unavailable error
 	for _, cid := range cids {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			g.markStatusUnconfirmed()
+			return deltas, firstError(unavailable, ctxErr)
+		}
 		delta, hasDelta, err := g.syncSingleWorkingOrder(ctx, cid, date)
 		if hasDelta {
 			deltas = append(deltas, delta)
+		}
+		var miss *statusMissError
+		if errors.As(err, &miss) {
+			unavailable = firstError(unavailable, miss.err)
+			continue
 		}
 		if err != nil {
 			return deltas, err
 		}
 	}
-	return deltas, nil
+	return deltas, unavailable
 }
 
-func (g *GuardedExecutor) workingOrderCIDs() []string {
-	g.stateMu.Lock()
-	defer g.stateMu.Unlock()
+func (g *GuardedExecutor) workingOrderCIDsLocked() []string {
 	var cids []string
 	for cid, e := range g.orders {
 		if e != nil && e.State != StateUnknown && isOpenAtVenueLocal(e) {
@@ -55,6 +64,7 @@ func (g *GuardedExecutor) syncSingleWorkingOrder(ctx context.Context, cid string
 	if qErr != nil {
 		return FillDelta{}, false, g.handleSyncQueryErrorLocked(e, qErr, date, prep.qDate)
 	}
+	delete(g.statusMisses, e.ClientOrderID)
 	if err := g.validateSyncQueryReportLocked(e, qRep); err != nil {
 		return FillDelta{}, false, err
 	}
@@ -117,12 +127,23 @@ func (g *GuardedExecutor) handleSyncQueryErrorLocked(e *OrderEntry, qErr error, 
 			_ = g.latchHaltLocked("wal_append_sync_expire:" + cid)
 			return err
 		}
+		delete(g.statusMisses, cid)
 		return nil
 	}
+	haltReason := "sync_working_timeout:" + cid
+	if e.Acked && trimNotEmpty(e.BrokerOrderID) && isTransientStatusError(qErr) {
+		misses := g.recordStatusMissLocked(cid)
+		if misses < maxConsecutiveStatusMisses {
+			return &statusMissError{err: qErr}
+		}
+		qErr = fmt.Errorf("execution: status of %s unavailable for %d consecutive syncs: %w", cid, misses, qErr)
+		haltReason = "sync_status_unavailable:" + cid
+	}
+	delete(g.statusMisses, cid)
 	_, _ = StepOrder(e, EvTimeout, StepOrderOptions{MaxAttempts: g.maxAttempts})
 	g.reconciled = false
 	_ = g.appendOrderWALLocked("TIMEOUT", e, 0, qErr.Error())
-	_ = g.latchHaltLocked("sync_working_timeout:" + cid)
+	_ = g.latchHaltLocked(haltReason)
 	return qErr
 }
 

@@ -28,6 +28,7 @@ type ParsedDisclosure struct {
 	ReportName  string
 	EventDate   timeline.Date
 	AvailableTs timeline.AvailableTs
+	Unread      string
 	Detail      any
 }
 
@@ -82,7 +83,7 @@ func ToDisclosureFact(d ParsedDisclosure, seq uint64) timeline.Fact {
 			ReportName:  d.ReportName,
 			EventTs:     evTs,
 			AvailableTs: avTs,
-			Payload:     d.Detail,
+			Payload:     d.StreamPayload(),
 		},
 	}
 }
@@ -101,6 +102,10 @@ func IsValidRceptNoDigits(cand string) bool {
 		return false
 	}
 	return dt.Year() >= 1990 && dt.Year() <= 2100
+}
+
+func IsAttachmentOnlyAmendment(reportName string) bool {
+	return strings.Contains(reportName, "[첨부정정]")
 }
 
 func IsAmendmentTitle(reportName string) bool {

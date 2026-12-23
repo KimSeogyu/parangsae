@@ -2,7 +2,6 @@ package governance
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	"parangsae/internal/event"
@@ -35,13 +34,13 @@ type Doc struct {
 type Parser struct{}
 
 var (
-	reRecordDateAnchor = regexp.MustCompile(`(?:배\s*당\s*기\s*준\s*일|기\s*준\s*일)`)
-	reDPSAnchor        = regexp.MustCompile(`(?:1\s*주\s*당\s*배\s*당\s*금|주\s*당\s*배\s*당\s*금|현\s*금\s*배\s*당\s*금)`)
-	reDPSStop          = regexp.MustCompile(`(?:배\s*당\s*기\s*준\s*일|시\s*가\s*배\s*당|배\s*당\s*금\s*총\s*액|이\s*사\s*회\s*결\s*의\s*일)`)
-	reCommonLabel      = regexp.MustCompile(`보\s*통\s*주(?:식)?`)
-	rePreferredLabel   = regexp.MustCompile(`(?:우\s*선\s*주(?:식)?|종\s*류\s*주(?:식)?)`)
-	reAuditAnchor      = regexp.MustCompile(`감\s*사\s*의\s*견`)
-	reParenBlock       = regexp.MustCompile(`\([^)]*\)`)
+	reRecordDateAnchor = event.LazyPattern(`(?:배\s*당\s*기\s*준\s*일|기\s*준\s*일)`)
+	reDPSAnchor        = event.LazyPattern(`(?:1\s*주\s*당\s*배\s*당\s*금|주\s*당\s*배\s*당\s*금|현\s*금\s*배\s*당\s*금)`)
+	reDPSStop          = event.LazyPattern(`(?:배\s*당\s*기\s*준\s*일|시\s*가\s*배\s*당|배\s*당\s*금\s*총\s*액|이\s*사\s*회\s*결\s*의\s*일)`)
+	reCommonLabel      = event.LazyPattern(`보\s*통\s*주(?:식)?`)
+	rePreferredLabel   = event.LazyPattern(`(?:우\s*선\s*주(?:식)?|종\s*류\s*주(?:식)?)`)
+	reAuditAnchor      = event.LazyPattern(`감\s*사\s*의\s*견`)
+	reParenBlock       = event.LazyPattern(`\([^)]*\)`)
 )
 
 func (Parser) Family() event.Family { return event.FamilyGovernance }
@@ -64,7 +63,7 @@ func classifyEventKind(reportName string) (EventKind, bool) {
 
 func (Parser) Matches(reportName string) bool {
 	_, ok := classifyEventKind(reportName)
-	return ok
+	return ok && !event.IsAttachmentOnlyAmendment(reportName)
 }
 
 func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {

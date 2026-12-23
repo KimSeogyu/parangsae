@@ -1,7 +1,7 @@
 package engine
 
 import (
-	"sort"
+	"slices"
 
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
@@ -64,11 +64,8 @@ func CompareOrderRequests(a, b execution.OrderRequest) int {
 }
 
 func sortOrdersCanonical(orders []execution.OrderRequest) []execution.OrderRequest {
-	canonical := make([]execution.OrderRequest, len(orders))
-	copy(canonical, orders)
-	sort.SliceStable(canonical, func(i, j int) bool {
-		return CompareOrderRequests(canonical[i], canonical[j]) < 0
-	})
+	canonical := slices.Clone(orders)
+	slices.SortStableFunc(canonical, CompareOrderRequests)
 	return canonical
 }
 

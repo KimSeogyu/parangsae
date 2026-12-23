@@ -1,11 +1,11 @@
 package tender
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"parangsae/internal/event"
 	"parangsae/internal/timeline"
 )
 
@@ -34,7 +34,7 @@ func isCommonKRXCode(stockCode string) bool {
 	return true
 }
 
-func hasPositiveClassShares(txt string, re *regexp.Regexp) bool {
+func hasPositiveClassShares(txt string, re *event.Pattern) bool {
 	for _, loc := range re.FindAllStringSubmatchIndex(txt, -1) {
 		if len(loc) < 4 {
 			continue
@@ -75,18 +75,19 @@ type prefScanState struct {
 	sawUnnegatedPref  bool
 }
 
-func detectIsPreferred(reportName, stockCode, plainText string) bool {
+func detectIsPreferred(reportName, stockCode string, tables *offerTables) bool {
 	if strings.Contains(reportName, "우선주") || strings.Contains(reportName, "종류주") || isPreferredKRXCode(stockCode) {
 		return true
 	}
-	if !strings.Contains(plainText, "우선주") && !strings.Contains(plainText, "종류주식") {
+	if !strings.Contains(tables.body, "우선주") && !strings.Contains(tables.body, "종류주식") {
 		return false
 	}
-	st := prefScanState{
-		commonHasPositive: hasMultiColPositiveQty(plainText, false),
-		prefHasPositive:   hasMultiColPositiveQty(plainText, true),
+	st := prefScanState{commonHasPositive: tables.hasPositiveQty(false)}
+	if st.commonHasPositive && isCommonKRXCode(stockCode) {
+		return false
 	}
-	for _, clause := range splitClauses(plainText) {
+	st.prefHasPositive = tables.hasPositiveQty(true)
+	for _, clause := range splitClauses(tables.body) {
 		st.scanClause(clause)
 	}
 	if isCommonKRXCode(stockCode) && st.commonHasPositive {
@@ -98,8 +99,26 @@ func detectIsPreferred(reportName, stockCode, plainText string) bool {
 	return st.sawUnnegatedPref
 }
 
-func hasMultiColPositiveQty(plainText string, wantPreferred bool) bool {
-	tbl := extractMultiColOfferTable(plainText, wantPreferred)
+type offerTables struct {
+	body      string
+	common    *multiColOffer
+	preferred *multiColOffer
+}
+
+func (o *offerTables) forClass(wantPreferred bool) multiColOffer {
+	memo := &o.common
+	if wantPreferred {
+		memo = &o.preferred
+	}
+	if *memo == nil {
+		tbl := extractMultiColOfferTable(o.body, wantPreferred)
+		*memo = &tbl
+	}
+	return **memo
+}
+
+func (o *offerTables) hasPositiveQty(wantPreferred bool) bool {
+	tbl := o.forClass(wantPreferred)
 	return tbl.hasQty && !tbl.qty.IsZero()
 }
 

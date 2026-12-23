@@ -2,25 +2,13 @@ package tender
 
 import (
 	"strings"
-
-	"parangsae/internal/fixed"
+	"unicode/utf8"
 )
 
-type verticalOfferHeader struct {
+type verticalOfferCols struct {
 	priceOff int
 	qtyOff   int
 	endOff   int
-}
-
-func rankOfThree(target, other1, other2 int) int {
-	rank := 0
-	if target > other1 {
-		rank++
-	}
-	if target > other2 {
-		rank++
-	}
-	return rank
 }
 
 func nonEmptyTrimmedLines(lines []string) []string {
@@ -33,44 +21,53 @@ func nonEmptyTrimmedLines(lines []string) []string {
 	return out
 }
 
-func classifyVerticalOfferCell(cell string, hdr *verticalOfferHeader, off int) bool {
-	if len([]rune(cell)) > 24 {
-		return false
-	}
-	if hdr.priceOff < 0 {
-		if loc := reOfferPriceAnchor.FindStringIndex(cell); loc != nil && !reOfferPriceSkipTail.MatchString(cell[loc[1]:]) {
-			hdr.priceOff = off
-			hdr.endOff = off
-			return true
-		}
-	}
-	if hdr.qtyOff < 0 && reTargetQtyAnchor.MatchString(cell) && !strings.Contains(cell, "최소") {
-		hdr.qtyOff = off
-		hdr.endOff = off
-		return true
-	}
-	if rePayCellAnchor.MatchString(cell) {
-		hdr.endOff = off
-		return true
-	}
-	return false
+func isShortCell(cell string, maxRunes int) bool {
+	return utf8.RuneCountInString(cell) <= maxRunes
 }
 
-func matchVerticalOfferHeader(nonEmpty []string, idx int) (verticalOfferHeader, bool) {
-	if !reClassColHdr.MatchString(nonEmpty[idx]) || len([]rune(nonEmpty[idx])) > 20 {
-		return verticalOfferHeader{}, false
+func isClassHeaderCell(cell string) bool {
+	return containsAnySubstring(cell, []string{"류", "구"}) && reClassColHdr.MatchString(cell)
+}
+
+func isOfferPriceHeaderCell(cell string) bool {
+	if !strings.Contains(cell, "격") {
+		return false
 	}
-	hdr := verticalOfferHeader{priceOff: -1, qtyOff: -1}
-	limit := min(4, len(nonEmpty)-idx-1)
-	for off := 1; off <= limit; off++ {
-		if !classifyVerticalOfferCell(nonEmpty[idx+off], &hdr, off) {
+	loc := reOfferPriceAnchor.FindStringIndex(cell)
+	return loc != nil && !reOfferPriceSkipTail.MatchString(cell[loc[1]:])
+}
+
+func isTargetQtyHeaderCell(cell string) bool {
+	return strings.Contains(cell, "예") && reTargetQtyAnchor.MatchString(cell) && !strings.Contains(cell, "최소")
+}
+
+func (cols *verticalOfferCols) absorbHeaderCell(off int, cell string) bool {
+	if !isShortCell(cell, 24) {
+		return false
+	}
+	switch {
+	case cols.priceOff < 0 && isOfferPriceHeaderCell(cell):
+		cols.priceOff = off
+	case cols.qtyOff < 0 && isTargetQtyHeaderCell(cell):
+		cols.qtyOff = off
+	case !rePayCellAnchor.MatchString(cell):
+		return false
+	}
+	cols.endOff = off
+	return true
+}
+
+func findVerticalOfferCols(window []string) (verticalOfferCols, bool) {
+	cols := verticalOfferCols{priceOff: -1, qtyOff: -1}
+	for off := 1; off <= 4 && off < len(window); off++ {
+		if !cols.absorbHeaderCell(off, window[off]) {
 			break
 		}
 	}
-	return hdr, hdr.priceOff >= 0 && hdr.qtyOff >= 0
+	return cols, cols.priceOff >= 0 && cols.qtyOff >= 0
 }
 
-func classMatchesWant(label string, wantPreferred bool) bool {
+func verticalRowMatchesClass(label string, wantPreferred bool) bool {
 	isCom := reCommonKeyword.MatchString(label)
 	isPrf := rePrefKeyword.MatchString(label) || strings.Contains(label, "기타주")
 	if wantPreferred {
@@ -79,79 +76,82 @@ func classMatchesWant(label string, wantPreferred bool) bool {
 	return !isPrf || isCom
 }
 
-func extractVerticalOfferRow(nonEmpty []string, rowStart int, hdr verticalOfferHeader) multiColOffer {
-	var out multiColOffer
-	if px, ok := parsePriceCell(nonEmpty[rowStart+hdr.priceOff]); ok && !px.IsZero() {
-		out.price = px
-		out.hasPrice = true
+func readVerticalOfferRow(window []string, wantPreferred bool) multiColOffer {
+	cols, ok := findVerticalOfferCols(window)
+	if !ok {
+		return multiColOffer{}
 	}
-	qtyStr := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(nonEmpty[rowStart+hdr.qtyOff]), "최대"))
-	if q, ok := parseQtyCell(qtyStr); ok && !q.IsZero() {
-		out.qty = q
-		out.hasQty = true
+	rowStart := cols.endOff + 1
+	if rowStart+cols.endOff >= len(window) || !verticalRowMatchesClass(window[rowStart], wantPreferred) {
+		return multiColOffer{}
+	}
+	var out multiColOffer
+	if px, ok := parsePriceCell(window[rowStart+cols.priceOff]); ok && !px.IsZero() {
+		out.price, out.hasPrice = px, true
+	}
+	if q, ok := parseTargetQtyCell(window[rowStart+cols.qtyOff]); ok && !q.IsZero() {
+		out.qty, out.hasQty = q, true
 	}
 	return out
 }
 
 func extractVerticalOfferTable(lines []string, wantPreferred bool) multiColOffer {
-	nonEmpty := nonEmptyTrimmedLines(lines)
-	for i := 0; i+4 < len(nonEmpty); i++ {
-		hdr, ok := matchVerticalOfferHeader(nonEmpty, i)
-		if !ok {
+	cells := nonEmptyTrimmedLines(lines)
+	for i := 0; i+4 < len(cells); i++ {
+		if !isShortCell(cells[i], 20) || !isClassHeaderCell(cells[i]) {
 			continue
 		}
-		rowStart := i + hdr.endOff + 1
-		if rowStart+hdr.endOff >= len(nonEmpty) || !classMatchesWant(nonEmpty[rowStart], wantPreferred) {
-			continue
-		}
-		if out := extractVerticalOfferRow(nonEmpty, rowStart, hdr); out.hasPrice || out.hasQty {
+		if out := readVerticalOfferRow(cells[i:], wantPreferred); out.hasPrice || out.hasQty {
 			return out
 		}
 	}
 	return multiColOffer{}
 }
 
-func isVerticalResultHeader(nonEmpty []string, idx int) bool {
-	if !reTargetQtyAnchor.MatchString(nonEmpty[idx]) || len([]rune(nonEmpty[idx])) > 20 {
+func isVerticalResultHeader(target, tendered, bought string) bool {
+	if !isShortCell(target, 20) || !isShortCell(tendered, 20) || !isShortCell(bought, 20) {
 		return false
 	}
-	if !reTenderedQtyAnchor.MatchString(nonEmpty[idx+1]) || len([]rune(nonEmpty[idx+1])) > 20 {
-		return false
-	}
-	maskedNext := reTargetQtyAnchor.ReplaceAllString(nonEmpty[idx+2], " ")
-	return reBoughtQtyAnchor.MatchString(maskedNext) && len([]rune(nonEmpty[idx+2])) <= 20
+	return reTargetQtyAnchor.MatchString(target) &&
+		reTenderedQtyAnchor.MatchString(tendered) &&
+		reBoughtQtyAnchor.MatchString(reTargetQtyAnchor.ReplaceAllString(bought, " "))
 }
 
-func extractVerticalResultQtys(lines []string) multiColResult {
-	nonEmpty := nonEmptyTrimmedLines(lines)
-	for i := 0; i+4 < len(nonEmpty); i++ {
-		if !isVerticalResultHeader(nonEmpty, i) {
+func extractVerticalResultQtys(lines []string, wantPreferred bool) multiColResult {
+	cells := nonEmptyTrimmedLines(lines)
+	for i := 0; i+6 <= len(cells); i++ {
+		if !isVerticalResultHeader(cells[i], cells[i+1], cells[i+2]) {
 			continue
 		}
-		valStart := i + 3
-		if valStart+3 >= len(nonEmpty) {
-			break
-		}
-		if _, isQty := parseVerticalResultQtyCell(nonEmpty[valStart]); !isQty {
-			valStart++
-		}
-		if valStart+2 >= len(nonEmpty) {
-			continue
-		}
-		tq, tok := parseVerticalResultQtyCell(nonEmpty[valStart])
-		eq, eok := parseVerticalResultQtyCell(nonEmpty[valStart+1])
-		bq, bok := parseVerticalResultQtyCell(nonEmpty[valStart+2])
-		if tok && eok && bok {
-			return multiColResult{target: tq, tendered: eq, bought: bq, ok: true}
+		rows := collectVerticalResultRows(cells[i+3:])
+		if chosen := selectClassSlice(rows, wantPreferred, false); chosen != nil {
+			return readResultRowQtys(chosen, resultPipeCols{tCol: 0, eCol: 1, bCol: 2})
 		}
 	}
 	return multiColResult{}
 }
 
-func parseVerticalResultQtyCell(cell string) (fixed.Qty, bool) {
-	cleaned := strings.TrimSpace(reFootnoteTag.ReplaceAllString(cell, " "))
-	if idx := strings.IndexByte(cleaned, '('); idx > 0 {
-		cleaned = strings.TrimSpace(cleaned[:idx])
+func collectVerticalResultRows(cells []string) classRows {
+	var rows classRows
+	for at := 0; at < len(cells); at += 3 {
+		label := ""
+		if !reShareCountCell.MatchString(cells[at]) {
+			label = cells[at]
+			at++
+		}
+		if at+3 > len(cells) || !areShareCountCells(cells[at:at+3]) {
+			break
+		}
+		assignResultPipeRow(label, cells[at:at+3], &rows)
 	}
-	return parseQtyCell(cleaned)
+	return rows
+}
+
+func areShareCountCells(cells []string) bool {
+	for _, c := range cells {
+		if !reShareCountCell.MatchString(c) {
+			return false
+		}
+	}
+	return true
 }

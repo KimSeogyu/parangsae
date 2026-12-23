@@ -17,6 +17,22 @@ MAX_GO_BYTES=32768
 MAX_FILE_BYTES=512000
 LOCK_TIMEOUT_SEC=180
 
+CANONICAL_TRIAL_LOG="research/prereg/trials.jsonl"
+
+REALDATA_TEST_PATTERN='RealData'
+COURT_WORKLOADS=(etf_cta etf_risk_parity tender)
+BENCH_WORKLOADS=(etf_cta etf_risk_parity tender bench_p3)
+BENCH_MIN_RUNS=15
+FUZZ_TARGETS=(
+  "FuzzMulDivMatchesBigRat ./internal/fixed"
+  "FuzzParserParse ./internal/event/tender"
+  "FuzzParserParse ./internal/event/buyback"
+  "FuzzParseFChartXML ./internal/ingest/fchart"
+  "FuzzNormalizeXMLToText ./internal/ingest/opendart"
+  "FuzzParseEnvBytes ./internal/secrets"
+  "FuzzDecodeStreamJSONL ./cmd/parangsae"
+)
+
 detect_platform() {
   local os arch
   case "$(uname -s)" in
@@ -391,8 +407,89 @@ cmd_pre_commit() {
   fi
 }
 
+require_trial_log_extends() {
+  local commit="$1"
+  local name="$2"
+  local entry committed size status=0
+  if [[ -z "$commit" ]] || ! git rev-parse --verify --quiet "${commit}^{commit}" >/dev/null; then
+    echo "trial-log: NOT CHECKED against $name: no such commit in this clone" >&2
+    if [[ -n "${CI:-}" ]]; then
+      echo "ERROR: trial-log: CI must check out the full history" >&2
+      return 1
+    fi
+    return 0
+  fi
+  if ! entry="$(git ls-tree "$commit" -- "$CANONICAL_TRIAL_LOG")"; then
+    echo "ERROR: trial-log: cannot read the directory of $CANONICAL_TRIAL_LOG at $name: nothing was compared" >&2
+    return 1
+  fi
+  if [[ -z "$entry" ]]; then
+    echo "trial-log: ABSENT at $name: no committed rows to compare"
+    return 0
+  fi
+  committed="$(mktemp)"
+  if ! git cat-file blob "${commit}:${CANONICAL_TRIAL_LOG}" >"$committed"; then
+    echo "ERROR: trial-log: cannot read $CANONICAL_TRIAL_LOG at $name: nothing was compared" >&2
+    status=1
+  else
+    size="$(($(wc -c <"$committed")))"
+    if cmp -s "$committed" <(head -c "$size" "$CANONICAL_TRIAL_LOG"); then
+      echo "trial-log: OK, all $size bytes at $name are kept"
+    else
+      echo "ERROR: trial-log: $CANONICAL_TRIAL_LOG at $name is not a byte prefix of the working file: rows were cut or rewritten" >&2
+      status=1
+    fi
+  fi
+  rm -f "$committed"
+  return "$status"
+}
+
+require_single_repo_root() {
+  local listed go_mod status=0
+  listed="$(mktemp)"
+  if ! git ls-files -z --cached --others --exclude-standard -- ':(icase,glob)**/go.mod' ':(exclude)go.mod' >"$listed"; then
+    echo "ERROR: trial-log: cannot list the go.mod files of this repository" >&2
+    status=1
+  fi
+  while IFS= read -r -d '' go_mod; do
+    if [[ -e "$go_mod" ]] && ! awk '{ gsub(/[\r\v\f]/, " ") } $1 == "module" && $2 == "parangsae" { exit 1 }' "$go_mod"; then
+      echo "ERROR: trial-log: $go_mod declares module parangsae again, so its directory would get a second canonical trial log" >&2
+      status=1
+    fi
+  done <"$listed"
+  rm -f "$listed"
+  return "$status"
+}
+
+cmd_trial_log() {
+  local base status=0
+  if [[ ! -f "$CANONICAL_TRIAL_LOG" || -L "$CANONICAL_TRIAL_LOG" ]]; then
+    echo "ERROR: trial-log: $CANONICAL_TRIAL_LOG must exist as a regular file" >&2
+    return 1
+  fi
+  require_single_repo_root || status=1
+  base="$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null || true)"
+  require_trial_log_extends HEAD HEAD || status=1
+  require_trial_log_extends "$base" "the merge base with origin/main" || status=1
+  return "$status"
+}
+
+run_keeping_trial_log() {
+  local snapshot status=0
+  snapshot="$(mktemp)"
+  cp "$CANONICAL_TRIAL_LOG" "$snapshot"
+  "$@" || status=$?
+  if ! cmp -s "$snapshot" "$CANONICAL_TRIAL_LOG"; then
+    echo "ERROR: trial-log: '$*' changed $CANONICAL_TRIAL_LOG" >&2
+    status=1
+  fi
+  rm -f "$snapshot"
+  return "$status"
+}
+
 cmd_go() {
   ensure_git_hooks
+  cmd_trial_log
   cmd_fmt
   go vet ./...
   cmd_filesize
@@ -404,7 +501,8 @@ cmd_go() {
     return 1
   fi
   rm -rf "$tmp_dir"
-  go test -count=1 -race ./...
+  run_keeping_trial_log go test -count=1 -race ./...
+  echo "realdata: SKIPPED (not requested; run ./scripts/verify.sh realdata)"
 }
 
 cmd_tla() {
@@ -433,7 +531,246 @@ cmd_tla() {
 }
 
 cmd_heavy_fuzz() {
-  go test -fuzz=FuzzMulDivMatchesBigRat -fuzztime="${FUZZTIME:-60s}" ./internal/fixed
+  local spec target pkg
+  for spec in "${FUZZ_TARGETS[@]}"; do
+    read -r target pkg <<<"$spec"
+    echo "heavy-fuzz: $target $pkg (${FUZZTIME:-60s})"
+    go test -run '^$' -fuzz="^${target}\$" -fuzztime="${FUZZTIME:-60s}" "$pkg"
+  done
+}
+
+realdata_dir() {
+  local dir="${PARANGSAE_REALDATA_DIR:-$ROOT/data/real_run}"
+  if [[ ! -d "$dir" ]]; then
+    echo "ERROR: real-data directory not found: $dir (set PARANGSAE_REALDATA_DIR)" >&2
+    return 1
+  fi
+  (cd "$dir" && pwd)
+}
+
+new_work_dir() {
+  WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/parangsae-verify.XXXXXX")"
+  trap 'rm -rf "$WORK_DIR"' EXIT
+}
+
+workload_args() {
+  local dir="$1"
+  local workload="$2"
+  case "$workload" in
+    etf_cta)
+      WL_ARGS=(--strategy etf_cta --market KRX_ETF --stream "$dir/etf_dev.jsonl")
+      WL_PREREG="$dir/prereg_etf_cta.md"
+      ;;
+    etf_risk_parity)
+      WL_ARGS=(--strategy etf_risk_parity --market KRX_ETF --stream "$dir/etf_dev.jsonl")
+      WL_PREREG="$dir/prereg_etf_risk_parity.md"
+      ;;
+    tender)
+      WL_ARGS=(--strategy tender --market KRX_KOSPI --stream "$dir/tender_dev_kis.jsonl")
+      WL_PREREG="$dir/prereg_tender.md"
+      ;;
+    bench_p3)
+      WL_ARGS=(--strategy etf_cta --market KRX_ETF --stream "$WORK_DIR/fixture/bench_p3.jsonl")
+      WL_PREREG="$WORK_DIR/fixture/prereg_bench_p3.md"
+      ;;
+    *)
+      echo "ERROR: unknown court workload $workload" >&2
+      return 1
+      ;;
+  esac
+}
+
+run_court_receipt() {
+  local bin="$1"
+  local dir="$2"
+  local workload="$3"
+  local receipt="$4"
+  local run_dir rc start end now
+  run_dir="$(mktemp -d "$WORK_DIR/run.XXXXXX")"
+  workload_args "$dir" "$workload"
+  rm -f "$receipt"
+  rc=0
+  now="${EPOCHREALTIME:-0}"
+  start="${now//[!0-9]/}"
+  "$bin" court "${WL_ARGS[@]}" --prereg "$WL_PREREG" --hypothesis "verify_${workload}" \
+    --scratch-trial-log "$run_dir/trials.jsonl" --receipt-out "$receipt" >"$run_dir/court.log" 2>&1 || rc=$?
+  now="${EPOCHREALTIME:-0}"
+  end="${now//[!0-9]/}"
+  LAST_RUN_US=$((end - start))
+  if [[ "$rc" -ne 1 && "$rc" -ne 4 ]] || [[ ! -s "$receipt" ]]; then
+    echo "ERROR: court $workload with $bin exited $rc without a receipt" >&2
+    tail -n 20 "$run_dir/court.log" >&2
+    return 1
+  fi
+  rm -rf "$run_dir"
+}
+
+build_current_binary() {
+  go build -o "$1" ./cmd/parangsae
+}
+
+build_base_binary() {
+  local base="$1"
+  local out="$2"
+  if [[ -f "$base" && -x "$base" ]]; then
+    cp "$base" "$out"
+    return 0
+  fi
+  if ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null; then
+    echo "ERROR: base '$base' is neither an executable nor a git commit" >&2
+    return 1
+  fi
+  mkdir -p "$WORK_DIR/base_src"
+  git archive --format=tar "$base" | tar -x -C "$WORK_DIR/base_src"
+  (cd "$WORK_DIR/base_src" && go build -o "$out" ./cmd/parangsae)
+}
+
+cmd_realdata() {
+  local dir tests log status t
+  dir="$(realdata_dir)"
+  tests="$(go test -list "$REALDATA_TEST_PATTERN" ./cmd/parangsae | grep -E "$REALDATA_TEST_PATTERN" || true)"
+  if [[ -z "$tests" ]]; then
+    echo "ERROR: no tests match $REALDATA_TEST_PATTERN in ./cmd/parangsae" >&2
+    return 1
+  fi
+  log="$(mktemp "${TMPDIR:-/tmp}/parangsae-realdata.XXXXXX")"
+  status=0
+  go test -count=1 -v -run "$REALDATA_TEST_PATTERN" ./cmd/parangsae -args -realdata="$dir" >"$log" 2>&1 || status=$?
+  awk '/^ +[A-Za-z0-9_]+_test\.go:[0-9]+: /{show=1; print; next} show && /^        /{print; next} {show=0}' "$log"
+  for t in $tests; do
+    if grep -q "^--- PASS: $t " "$log"; then
+      echo "realdata: PASS $t"
+    elif grep -q "^--- FAIL: $t " "$log"; then
+      echo "realdata: FAIL $t"
+      status=1
+    else
+      echo "realdata: NOT RUN $t (skipped or missing)"
+      status=1
+    fi
+  done
+  echo "realdata: dir=$dir log=$log"
+  return "$status"
+}
+
+cmd_receipts() {
+  local base="${1:-}"
+  local dir workload status=0
+  if [[ -z "$base" ]]; then
+    echo "ERROR: usage: $0 receipts <base-git-ref|base-binary>" >&2
+    return 2
+  fi
+  dir="$(realdata_dir)"
+  new_work_dir
+  build_base_binary "$base" "$WORK_DIR/base"
+  build_current_binary "$WORK_DIR/current"
+  for workload in "${COURT_WORKLOADS[@]}"; do
+    run_court_receipt "$WORK_DIR/base" "$dir" "$workload" "$WORK_DIR/base_$workload.json" || { status=1; continue; }
+    run_court_receipt "$WORK_DIR/current" "$dir" "$workload" "$WORK_DIR/current_$workload.json" || { status=1; continue; }
+    if same_judgement "$WORK_DIR/base_$workload.json" "$WORK_DIR/current_$workload.json"; then
+      echo "receipts: IDENTICAL $workload (provenance.code_version and trial_log.record_sha256 not compared)"
+    else
+      echo "receipts: DIFFERENT $workload"
+      diff "$WORK_DIR/base_$workload.json" "$WORK_DIR/current_$workload.json" | head -n 40 || true
+      status=1
+    fi
+  done
+  return "$status"
+}
+
+RECEIPT_IDENTITY_FIELDS='^ *"(code_version|record_sha256)": '
+
+same_judgement() {
+  cmp -s <(grep -vE "$RECEIPT_IDENTITY_FIELDS" "$1") <(grep -vE "$RECEIPT_IDENTITY_FIELDS" "$2")
+}
+
+median_of() {
+  sort -n "$1" | awk '{a[NR] = $1} END {print a[int((NR + 1) / 2)]}'
+}
+
+bump_counter() {
+  echo $(($(cat "$1") + 1)) >"$1"
+}
+
+cmd_bench() {
+  local base="${1:-}"
+  local dir runs cpus procs workload r k i med own status=0
+  local -a labels bins
+  dir="$(realdata_dir)"
+  runs="${BENCH_RUNS:-$BENCH_MIN_RUNS}"
+  if [[ ! "$runs" =~ ^[0-9]+$ ]] || [[ "$runs" -lt "$BENCH_MIN_RUNS" ]]; then
+    echo "ERROR: BENCH_RUNS must be an integer >= $BENCH_MIN_RUNS (got $runs)" >&2
+    return 2
+  fi
+  if [[ -z "${EPOCHREALTIME:-}" ]]; then
+    echo "ERROR: bench needs bash >= 5 for EPOCHREALTIME millisecond timing" >&2
+    return 1
+  fi
+  new_work_dir
+  build_current_binary "$WORK_DIR/current"
+  labels=(current)
+  bins=("$WORK_DIR/current")
+  if [[ -n "$base" ]]; then
+    build_base_binary "$base" "$WORK_DIR/base"
+    labels=(base current)
+    bins=("$WORK_DIR/base" "$WORK_DIR/current")
+  fi
+  mkdir -p "$WORK_DIR/fixture"
+  if ! go test -count=1 -run '^TestWP11BenchFixtureExercisesEveryP3Run$' ./cmd/parangsae -args -benchfixture="$WORK_DIR/fixture" >"$WORK_DIR/fixture.log" 2>&1; then
+    cat "$WORK_DIR/fixture.log" >&2
+    return 1
+  fi
+  cpus="$(getconf _NPROCESSORS_ONLN)"
+  echo "bench: same_as column ignores provenance.code_version and trial_log.record_sha256; determinism compares every byte"
+  echo "bench: $runs interleaved runs after 1 warm-up per binary and workload; fresh trial log per run; wall time of the court process only; GOGC=${GOGC:-unset(100)}; realdata=$dir"
+  for procs in "$cpus" 2; do
+    export GOMAXPROCS="$procs"
+    for workload in "${BENCH_WORKLOADS[@]}"; do
+      for i in "${!bins[@]}"; do
+        run_court_receipt "${bins[$i]}" "$dir" "$workload" "$WORK_DIR/warm_${i}_$workload.json" || return 1
+        : >"$WORK_DIR/ms_${i}_$workload"
+        echo 0 >"$WORK_DIR/own_${i}_$workload"
+        echo 0 >"$WORK_DIR/ref_${i}_$workload"
+      done
+    done
+    for ((r = 0; r < runs; r++)); do
+      for workload in "${BENCH_WORKLOADS[@]}"; do
+        for k in "${!bins[@]}"; do
+          i="$k"
+          if ((r % 2 == 1)); then
+            i=$((${#bins[@]} - 1 - k))
+          fi
+          run_court_receipt "${bins[$i]}" "$dir" "$workload" "$WORK_DIR/run.json" || return 1
+          echo $((LAST_RUN_US / 1000)) >>"$WORK_DIR/ms_${i}_$workload"
+          if cmp -s "$WORK_DIR/run.json" "$WORK_DIR/warm_${i}_$workload.json"; then
+            bump_counter "$WORK_DIR/own_${i}_$workload"
+          fi
+          if same_judgement "$WORK_DIR/run.json" "$WORK_DIR/warm_0_$workload.json"; then
+            bump_counter "$WORK_DIR/ref_${i}_$workload"
+          fi
+        done
+      done
+    done
+    printf '%-10s %-16s %-8s %10s %8s %14s %16s\n' GOMAXPROCS workload binary median_ms min_ms deterministic "same_as_${labels[0]}"
+    for workload in "${BENCH_WORKLOADS[@]}"; do
+      for i in "${!bins[@]}"; do
+        med="$(median_of "$WORK_DIR/ms_${i}_$workload")"
+        own="$(cat "$WORK_DIR/own_${i}_$workload")"
+        echo "$med" >"$WORK_DIR/median_${i}_$workload"
+        printf '%-10s %-16s %-8s %10s %8s %14s %16s\n' "$procs" "$workload" "${labels[$i]}" "$med" \
+          "$(sort -n "$WORK_DIR/ms_${i}_$workload" | head -n 1)" "$own/$runs" "$(cat "$WORK_DIR/ref_${i}_$workload")/$runs"
+        if [[ "$own" -ne "$runs" ]]; then
+          echo "ERROR: $workload on ${labels[$i]} produced non-deterministic receipts" >&2
+          status=1
+        fi
+      done
+      if [[ "${#bins[@]}" -eq 2 ]]; then
+        awk -v b="$(cat "$WORK_DIR/median_0_$workload")" -v c="$(cat "$WORK_DIR/median_1_$workload")" -v p="$procs" -v w="$workload" \
+          'BEGIN { if (c > 0) printf "%-10s %-16s speedup base/current = %.2fx\n", p, w, b / c }'
+      fi
+    done
+  done
+  unset GOMAXPROCS
+  return "$status"
 }
 
 cmd_heavy_tlc() {
@@ -457,7 +794,7 @@ cmd_heavy_tlc() {
 }
 
 usage() {
-  echo "Usage: $0 [all|go|fmt|filesize|lint|pre-commit|setup|ensure-tools|ensure-golangci-lint|tla|fetch-tlc|heavy-fuzz|heavy-tlc]" >&2
+  echo "Usage: $0 [all|go|fmt|filesize|trial-log|lint|pre-commit|setup|ensure-tools|ensure-golangci-lint|tla|fetch-tlc|heavy-fuzz|heavy-tlc|realdata|receipts <base>|bench [<base>]]" >&2
   exit 2
 }
 
@@ -474,6 +811,9 @@ case "${1:-all}" in
     ;;
   filesize)
     cmd_filesize
+    ;;
+  trial-log)
+    cmd_trial_log
     ;;
   lint)
     cmd_lint
@@ -501,6 +841,15 @@ case "${1:-all}" in
     ;;
   heavy-tlc)
     cmd_heavy_tlc
+    ;;
+  realdata)
+    cmd_realdata
+    ;;
+  receipts)
+    cmd_receipts "${2:-}"
+    ;;
+  bench)
+    cmd_bench "${2:-}"
     ;;
   *)
     usage

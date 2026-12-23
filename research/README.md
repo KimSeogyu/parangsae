@@ -2,6 +2,10 @@
 
 This directory holds frozen experiment inputs, protocol amendments, preregistration records, and external research notes.
 
+## Canonical trial log
+
+[`prereg/trials.jsonl`](prereg/trials.jsonl) is the only log that counts court trials (`M`) and records holdout unlocks for this repository. `parangsae court` counts a run there when its `--prereg` lives in `prereg/` and refuses a preregistration anywhere else, so commit every new preregistration to `prereg/` before its first run. The log is append-only: never edit, reorder, cut or replace a row, and commit the new row with the result it records. `./scripts/verify.sh trial-log` fails when committed rows are missing or changed. Runs with `--scratch-trial-log` are reproductions or benchmarks; they are not trials and prove nothing, and their log must stay outside `prereg/`.
+
 ## Frozen sweep inputs
 
 [`sweep-runner-inputs-v2.md`](sweep-runner-inputs-v2.md) is frozen with SHA-256 `be7f5dd05d9adc9d557355e509a4ab1c33742599a123a0167812b0fbec01dc75`. Do not edit it.
@@ -22,6 +26,25 @@ These documents record the PM1 preregistration, data probes, and Dev diagnostics
 ## External research and independent review
 
 - [Quant knowledge hub](knowledge/README.md). Source-by-source notes, event-driven research, access and coverage limits, and handoff questions for the existing developer. This hub is research input only and does not alter frozen experiments or grant trading authorization.
+
+## 2026-12-22 KRX monthly ETF family
+
+Eight rule-based ETF strategies, preregistered as one batch before any run on real data. Each file fixes the universe, rule, costs, windows, risk tier and run order. Three earlier real-data trials (`tender`, `etf_cta`, `etf_risk_parity`) are disclosed in every file. Every strategy is judged at the family count of 11 trials (`family_dsr` in the court's `--dev-report-out` file), so a pass does not depend on the run order.
+
+- [`etf_equal_weight`](prereg/2026-12-22-etf-equal-weight.md): 1/N over the multi-asset ETF set.
+- [`etf_risk_parity_v2`](prereg/2026-12-22-etf-risk-parity-v2.md): inverse volatility over the multi-asset ETF set.
+- [`etf_tsmom_12_1`](prereg/2026-12-22-etf-tsmom-12-1.md): 12-1 time-series momentum over the multi-asset ETF set.
+- [`etf_trend_10m`](prereg/2026-12-22-etf-trend-10m.md): 10-month moving-average timing over the multi-asset ETF set.
+- [`etf_relative_strength`](prereg/2026-12-22-etf-relative-strength.md): top-3 relative strength with an absolute filter over the multi-asset ETF set.
+- [`etf_sector_mom_12_1`](prereg/2026-12-22-etf-sector-mom-12-1.md): top-3 KRX sector momentum with an absolute filter.
+- [`etf_sector_lowvol`](prereg/2026-12-22-etf-sector-lowvol.md): three lowest-volatility KRX sectors.
+- [`etf_sector_reversal_1m`](prereg/2026-12-22-etf-sector-reversal-1m.md): three worst KRX sectors of the last month.
+
+All nine were judged once on 2026-12-22; see the [campaign report](reports/2026-12-22-strategy-campaign.md). Two pass P1-P3 (`etf_equal_weight`, `etf_trend_10m`) and none passes statistically.
+
+One event strategy is preregistered after the batch as trial 12:
+
+- [`tender`](prereg/2026-12-22-tender-2015-2024.md): the unchanged tender-offer rule on 107 symbols and 316 filings of 2015-2024.
 
 ## 2026-12-19 Multi-Asset Forward Paper & Research Campaign
 

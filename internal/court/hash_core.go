@@ -1,12 +1,8 @@
 package court
 
 import (
-	"crypto/sha256"
-	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"hash"
 
 	"parangsae/internal/event"
 	"parangsae/internal/ledger"
@@ -14,30 +10,7 @@ import (
 	"parangsae/internal/timeline"
 )
 
-func hashUint64(h hash.Hash, v uint64) {
-	var b [8]byte
-	binary.BigEndian.PutUint64(b[:], v)
-	_, _ = h.Write(b[:])
-}
-
-func hashInt64(h hash.Hash, v int64) {
-	hashUint64(h, uint64(v))
-}
-
-func hashBool(h hash.Hash, v bool) {
-	if v {
-		_, _ = h.Write([]byte{1})
-		return
-	}
-	_, _ = h.Write([]byte{0})
-}
-
-func hashStr(h hash.Hash, s string) {
-	hashUint64(h, uint64(len(s)))
-	_, _ = h.Write([]byte(s))
-}
-
-func hashFactPayload(h hash.Hash, payload any) {
+func hashFactPayload(h *streamHasher, payload any) {
 	if payload == nil {
 		hashStr(h, "nil")
 		return
@@ -59,7 +32,7 @@ func hashFactPayload(h hash.Hash, payload any) {
 	hashStr(h, fmt.Sprintf("%#v", payload))
 }
 
-func hashCorePayload(h hash.Hash, payload any) bool {
+func hashCorePayload(h *streamHasher, payload any) bool {
 	if hashMarketOrCorpPayload(h, payload) {
 		return true
 	}
@@ -69,7 +42,7 @@ func hashCorePayload(h hash.Hash, payload any) bool {
 	return hashMetricPayload(h, payload)
 }
 
-func hashMarketOrCorpPayload(h hash.Hash, payload any) bool {
+func hashMarketOrCorpPayload(h *streamHasher, payload any) bool {
 	switch p := payload.(type) {
 	case pit.MarketBar:
 		hashMarketBar(h, p)
@@ -93,7 +66,7 @@ func hashMarketOrCorpPayload(h hash.Hash, payload any) bool {
 	return true
 }
 
-func hashDisclosurePayload(h hash.Hash, payload any) bool {
+func hashDisclosurePayload(h *streamHasher, payload any) bool {
 	switch p := payload.(type) {
 	case pit.DisclosureRecord:
 		hashDisclosureRecord(h, p)
@@ -117,7 +90,7 @@ func hashDisclosurePayload(h hash.Hash, payload any) bool {
 	return true
 }
 
-func hashMetricPayload(h hash.Hash, payload any) bool {
+func hashMetricPayload(h *streamHasher, payload any) bool {
 	switch p := payload.(type) {
 	case pit.FundamentalRecord:
 		hashFundamentalRecord(h, p)
@@ -141,15 +114,14 @@ func hashMetricPayload(h hash.Hash, payload any) bool {
 	return true
 }
 
-func hashScalarPayload(h hash.Hash, payload any) bool {
+func hashScalarPayload(h *streamHasher, payload any) bool {
 	switch p := payload.(type) {
 	case string:
 		hashStr(h, "string")
 		hashStr(h, p)
 	case []byte:
 		hashStr(h, "bytes")
-		hashUint64(h, uint64(len(p)))
-		_, _ = h.Write(p)
+		hashStr(h, string(p))
 	case int:
 		hashStr(h, "int")
 		hashInt64(h, int64(p))
@@ -168,7 +140,7 @@ func hashScalarPayload(h hash.Hash, payload any) bool {
 	return true
 }
 
-func hashMarketBar(h hash.Hash, p pit.MarketBar) {
+func hashMarketBar(h *streamHasher, p pit.MarketBar) {
 	hashStr(h, "bar")
 	hashStr(h, p.Date.ISO())
 	hashStr(h, p.Symbol)
@@ -188,7 +160,7 @@ func hashMarketBar(h hash.Hash, p pit.MarketBar) {
 	hashBool(h, p.IsVITriggered)
 }
 
-func hashCorpAction(h hash.Hash, p ledger.CorpAction) {
+func hashCorpAction(h *streamHasher, p ledger.CorpAction) {
 	hashStr(h, "corp_action")
 	hashStr(h, p.Date.ISO())
 	hashStr(h, p.Symbol)
@@ -201,7 +173,7 @@ func hashCorpAction(h hash.Hash, p ledger.CorpAction) {
 	hashInt64(h, p.TaxBps.Int64())
 }
 
-func hashDisclosureRecord(h hash.Hash, p pit.DisclosureRecord) {
+func hashDisclosureRecord(h *streamHasher, p pit.DisclosureRecord) {
 	hashStr(h, "disclosure_record")
 	hashStr(h, p.RceptNo)
 	hashStr(h, p.Supersedes)
@@ -212,7 +184,7 @@ func hashDisclosureRecord(h hash.Hash, p pit.DisclosureRecord) {
 	hashFactPayload(h, p.Payload)
 }
 
-func hashParsedDisclosure(h hash.Hash, p event.ParsedDisclosure) {
+func hashParsedDisclosure(h *streamHasher, p event.ParsedDisclosure) {
 	hashStr(h, "parsed_disclosure")
 	hashStr(h, string(p.Family))
 	hashStr(h, p.RceptNo)
@@ -221,10 +193,11 @@ func hashParsedDisclosure(h hash.Hash, p event.ParsedDisclosure) {
 	hashStr(h, p.ReportName)
 	hashStr(h, p.EventDate.ISO())
 	hashInt64(h, int64(p.AvailableTs.Micros()))
+	hashStr(h, p.Unread)
 	hashFactPayload(h, p.Detail)
 }
 
-func hashFundamentalRecord(h hash.Hash, p pit.FundamentalRecord) {
+func hashFundamentalRecord(h *streamHasher, p pit.FundamentalRecord) {
 	hashStr(h, "fundamental_record")
 	hashStr(h, p.Symbol)
 	hashStr(h, p.Metric)
@@ -242,7 +215,7 @@ func hashFundamentalRecord(h hash.Hash, p pit.FundamentalRecord) {
 	hashInt64(h, int64(p.AvailableTs.Micros()))
 }
 
-func hashSeriesRecord(h hash.Hash, p pit.SeriesRecord) {
+func hashSeriesRecord(h *streamHasher, p pit.SeriesRecord) {
 	hashStr(h, "series_record")
 	hashStr(h, p.Date.ISO())
 	hashStr(h, p.Series)
@@ -259,16 +232,16 @@ func hashSeriesRecord(h hash.Hash, p pit.SeriesRecord) {
 }
 
 func canonicalStreamSHA256(s *timeline.Stream) string {
-	h := sha256.New()
+	h := newStreamHasher()
 	hashStr(h, "parangsae:canonical_stream:v2")
 	if s == nil || s.Len() == 0 {
 		hashUint64(h, 0)
-		return hex.EncodeToString(h.Sum(nil))
+		return h.digest()
 	}
 	hashUint64(h, uint64(s.Len()))
 	lastAv, ok := s.LastAvailable()
 	if !ok {
-		return hex.EncodeToString(h.Sum(nil))
+		return h.digest()
 	}
 	cur := s.Cursor()
 	endDT := timeline.NewDecisionTime(lastAv.Micros())
@@ -284,5 +257,5 @@ func canonicalStreamSHA256(s *timeline.Stream) string {
 		hashInt64(h, int64(f.TS.Available.Micros()))
 		hashFactPayload(h, f.Payload)
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return h.digest()
 }

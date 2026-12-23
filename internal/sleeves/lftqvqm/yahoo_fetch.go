@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -138,7 +137,7 @@ func (p *YahooPriceProvider) doYahooRequest(ySym, host string, period1, period2 
 	if err != nil {
 		return nil, 0, err
 	}
-	body, readErr := io.ReadAll(resp.Body)
+	body, readErr := readBounded(resp.Body, maxHTTPResponseBytes)
 	_ = resp.Body.Close()
 	if readErr != nil {
 		return nil, 0, readErr
@@ -154,6 +153,9 @@ type yahooFetchResult struct {
 
 func (p *YahooPriceProvider) attemptYahooFetch(ySym, host string, period1, period2 int64) (yahooFetchResult, error) {
 	body, status, err := p.doYahooRequest(ySym, host, period1, period2)
+	if errors.Is(err, ErrResponseTooLarge) {
+		return yahooFetchResult{}, fmt.Errorf("yahoo %s: %w", ySym, err)
+	}
 	if err != nil {
 		return yahooFetchResult{retryable: true}, err
 	}

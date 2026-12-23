@@ -15,11 +15,13 @@ func (rs *runState) clearSymbolMark(sym string) {
 func (rs *runState) snapshotOpenMarks() {
 	rs.preCloseMarks = nil
 	rs.openMarks = nil
-	if (len(rs.queued) == 0 && len(rs.led.ShortPositions) == 0) || len(rs.stepBars) == 0 {
+	if !rs.cfg.AllowShort || (len(rs.queued) == 0 && len(rs.led.ShortPositions) == 0) || len(rs.stepBars) == 0 {
 		return
 	}
-	rs.preCloseMarks = make(map[string]fixed.Price, len(rs.res.Marks))
-	rs.openMarks = make(map[string]fixed.Price, len(rs.res.Marks)+len(rs.stepBars))
+	clear(rs.preCloseMarksBuf)
+	clear(rs.openMarksBuf)
+	rs.preCloseMarks = rs.preCloseMarksBuf
+	rs.openMarks = rs.openMarksBuf
 	for k, v := range rs.res.Marks {
 		rs.preCloseMarks[k] = v
 		rs.openMarks[k] = v
@@ -66,6 +68,9 @@ func (rs *runState) updateBarMarks() {
 }
 
 func (rs *runState) updateEntitlementMarks() error {
+	if len(rs.entitlementSpecs) == 0 {
+		return nil
+	}
 	for entSym, pos := range rs.led.Positions {
 		if pos == nil || pos.Qty.IsZero() || rs.directBarMark[entSym] {
 			continue
@@ -115,10 +120,18 @@ func (rs *runState) groupStepBars() {
 	if len(rs.queued) == 0 && len(rs.led.ShortPositions) == 0 {
 		return
 	}
-	for k := range rs.barsBySym {
-		rs.barsBySym[k] = rs.barsBySym[k][:0]
+	for _, sym := range rs.groupedSyms {
+		rs.barsBySym[sym] = rs.barsBySym[sym][:0]
 	}
+	rs.groupedSyms = rs.groupedSyms[:0]
 	for _, b := range rs.stepBars {
-		rs.barsBySym[b.Symbol] = append(rs.barsBySym[b.Symbol], b)
+		if !rs.offerBar(b) {
+			continue
+		}
+		bars := rs.barsBySym[b.Symbol]
+		if len(bars) == 0 {
+			rs.groupedSyms = append(rs.groupedSyms, b.Symbol)
+		}
+		rs.barsBySym[b.Symbol] = append(bars, b)
 	}
 }

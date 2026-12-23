@@ -2,7 +2,6 @@ package contract
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	"parangsae/internal/event"
@@ -29,15 +28,18 @@ type Doc struct {
 type Parser struct{}
 
 var (
-	reContractAmtAnchor = regexp.MustCompile(`(?:계\s*약\s*금\s*액|해\s*지\s*금\s*액)`)
-	rePrevSalesAnchor   = regexp.MustCompile(`최\s*근\s*매\s*출\s*액`)
-	reRatioAnchor       = regexp.MustCompile(`매\s*출\s*액\s*대\s*비`)
-	rePeriodAnchor      = regexp.MustCompile(`(?:계\s*약\s*기\s*간|계\s*약\s*시\s*작\s*일)`)
+	reContractAmtAnchor = event.LazyPattern(`(?:계\s*약\s*금\s*액|해\s*지\s*금\s*액)`)
+	rePrevSalesAnchor   = event.LazyPattern(`최\s*근\s*매\s*출\s*액`)
+	reRatioAnchor       = event.LazyPattern(`매\s*출\s*액\s*대\s*비`)
+	rePeriodAnchor      = event.LazyPattern(`(?:계\s*약\s*기\s*간|계\s*약\s*시\s*작\s*일)`)
 )
 
 func (Parser) Family() event.Family { return event.FamilyContract }
 
 func (Parser) Matches(reportName string) bool {
+	if event.IsAttachmentOnlyAmendment(reportName) {
+		return false
+	}
 	c := event.StripInlineSpaces(reportName)
 	return strings.Contains(c, "단일판매") || strings.Contains(c, "공급계약")
 }
@@ -119,6 +121,10 @@ func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
 		IsTerminated:      isTerm,
 		IsAmendment:       isAmend,
 	}
+	unread := ""
+	if amt == 0 && !isTerm {
+		unread = "contract_amount"
+	}
 	return event.ParsedDisclosure{
 		Family:      event.FamilyContract,
 		RceptNo:     in.RceptNo,
@@ -127,6 +133,7 @@ func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
 		ReportName:  in.ReportName,
 		EventDate:   dt,
 		AvailableTs: timeline.NewAvailableTs(dt.KSTMarketCloseMicros()),
+		Unread:      unread,
 		Detail:      doc,
 	}, nil
 }

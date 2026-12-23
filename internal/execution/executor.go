@@ -33,6 +33,8 @@ type GuardedExecutor struct {
 	orders              map[string]*OrderEntry
 	intentApproved      map[string]int64
 	residuals           []ResidualRecord
+	statusMisses        map[string]int
+	statusUnconfirmed   bool
 }
 
 func NewGuardedExecutor(port ExecutionPort, flags LiveSafetyFlags, wal *WAL) (*GuardedExecutor, error) {
@@ -56,6 +58,7 @@ func NewGuardedExecutor(port ExecutionPort, flags LiveSafetyFlags, wal *WAL) (*G
 		dailyLossByDate:     make(map[string]int64),
 		orders:              make(map[string]*OrderEntry),
 		intentApproved:      make(map[string]int64),
+		statusMisses:        make(map[string]int),
 	}
 	if wal != nil {
 		if err := g.replayWALStartup(wal); err != nil {
@@ -79,6 +82,12 @@ func (g *GuardedExecutor) SetClock(fn func() timeline.UtcMicros) {
 	g.stateMu.Lock()
 	defer g.stateMu.Unlock()
 	g.clockFn = fn
+}
+
+func (g *GuardedExecutor) SetNotFoundAuthorityBound(d time.Duration) {
+	g.stateMu.Lock()
+	defer g.stateMu.Unlock()
+	g.notFoundBoundMicros = max(d, 0).Microseconds()
 }
 
 func (g *GuardedExecutor) latchHaltLocked(reason string) error {

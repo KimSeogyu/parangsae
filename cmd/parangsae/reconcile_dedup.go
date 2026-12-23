@@ -5,10 +5,8 @@ import (
 	"sort"
 
 	"parangsae/internal/broker/kis"
-	"parangsae/internal/fixed"
 	"parangsae/internal/ingest/opendart"
 	"parangsae/internal/instrument"
-	"parangsae/internal/ledger"
 	"parangsae/internal/pit"
 	"parangsae/internal/timeline"
 )
@@ -155,62 +153,4 @@ func markDelistedFrom(bars []pit.MarketBar, ref timeline.Date, strictlyAfter boo
 			bars[i].IsDelisted, bars[i].VerifiedRaw = true, false
 		}
 	}
-}
-
-func firstActiveOpenAfter(bars []pit.MarketBar, dt timeline.Date) fixed.Price {
-	for _, b := range bars {
-		if !b.Date.Before(dt) && !b.IsDelisted && !b.RawOpen.IsZero() {
-			return b.RawOpen
-		}
-	}
-	return fixed.Price{}
-}
-
-func buildSingleCorpActionRecord(req reconcileRequest, ev opendart.CorpActionEvent, outBars []pit.MarketBar, usedTier3FChart bool) (StreamRecord, bool, error) {
-	var act ledger.CorpAction
-	switch ev.Kind {
-	case opendart.ActionSplit:
-		cilPx := ev.CashPerShare
-		if cilPx.IsZero() {
-			cilPx = firstActiveOpenAfter(outBars, ev.EffectiveDate)
-		}
-		act = ledger.CorpAction{Date: ev.EffectiveDate, Symbol: req.symbol, Kind: ledger.CorpSplit, Num: ev.Num, Den: ev.Den, CashPerShare: cilPx}
-	case opendart.ActionRightsIssue:
-		if ev.Num <= 0 || ev.Den <= 0 {
-			return StreamRecord{}, false, fmt.Errorf("reconcile %s: invalid rights ratio %d/%d on %s", req.symbol, ev.Num, ev.Den, ev.EffectiveDate.ISO())
-		}
-		if usedTier3FChart {
-			return StreamRecord{}, false, nil
-		}
-		act = ledger.CorpAction{Date: ev.EffectiveDate, Symbol: req.symbol, Kind: ledger.CorpRightsEntitlement, Num: ev.Num, Den: ev.Den, CashPerShare: ev.CashPerShare, EntitlementSymbol: req.symbol + ".RT"}
-	default:
-		return StreamRecord{}, false, nil
-	}
-	rec, err := corpActionToStreamRecord(act, req.market)
-	return rec, err == nil, err
-}
-
-func buildCorpActionRecords(req reconcileRequest, idx corpActionIndex, outBars []pit.MarketBar, usedTier3FChart bool) ([]StreamRecord, error) {
-	effDelist := applyDelistFlags(outBars, idx.delist)
-	var recs []StreamRecord
-	for _, ev := range idx.sorted {
-		if ev.EffectiveDate.Before(req.fromDate) || ev.EffectiveDate.After(req.toDate) || (!effDelist.IsZero() && !ev.EffectiveDate.Before(effDelist)) {
-			continue
-		}
-		rec, ok, err := buildSingleCorpActionRecord(req, ev, outBars, usedTier3FChart)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			recs = append(recs, rec)
-		}
-	}
-	if idx.delist.IsDelisted && !effDelist.IsZero() && !effDelist.Before(req.fromDate) && !effDelist.After(req.toDate) {
-		rec, err := corpActionToStreamRecord(ledger.CorpAction{Date: effDelist, Symbol: req.symbol, Kind: ledger.CorpDelist, CashPerShare: idx.delist.CashPerShare}, req.market)
-		if err != nil {
-			return nil, err
-		}
-		recs = append(recs, rec)
-	}
-	return recs, nil
 }

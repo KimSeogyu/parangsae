@@ -56,27 +56,29 @@ func (s *etfCTAStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRe
 	}
 	s.hist.ingest(ctx, true)
 	syms := s.hist.symbols()
-	active := make([]string, 0, len(syms))
+	active := s.hist.scratch.eligible[:0]
 	vols := make(map[string]int64, len(syms))
 	for _, sym := range syms {
 		bar, ok := ctx.LatestBar(sym)
 		if !ok || bar.RawClose.Ticks() <= 0 || s.checkCTATrailStop(sym, bar.RawClose, !ctx.PositionQty(sym).IsZero()) {
 			continue
 		}
-		sr, okS := s.hist.windowReturnBps(sym, s.shortWin, 0)
-		lr, okL := s.hist.windowReturnBps(sym, s.longWin, 0)
-		vol, okV := s.hist.realizedVolBps(sym, s.volWin)
+		seq := s.hist.bySymbol[sym]
+		sr, okS := seq.windowReturnBps(s.shortWin, 0)
+		lr, okL := seq.windowReturnBps(s.longWin, 0)
+		vol, okV := seq.realizedVolBps(s.volWin)
 		if okS && okL && okV && vol > 0 && sr > 0 && lr > 0 {
 			active = append(active, sym)
 			vols[sym] = vol
 		}
 	}
 	return rebalanceTargetOrders(ctx, rebalanceConfig{
-		targetsBps: inverseVolWeightsBps(vols, active),
+		targetsBps: s.hist.scratch.inverseVolWeightsBps(vols, active),
 		markets:    s.hist.markets,
+		scratch:    &s.hist.scratch,
 		driftBps:   defaultRebalanceDriftB,
 		tif:        execution.TIFMOC,
-	}), nil
+	})
 }
 
 type etfRiskParityStrat struct {
@@ -94,7 +96,7 @@ func (s *etfRiskParityStrat) OnDecision(ctx *engine.CausalContext) ([]execution.
 	s.hist.ingest(ctx, true)
 	syms := s.hist.symbols()
 	vols := make(map[string]int64, len(syms))
-	var eligible []string
+	eligible := s.hist.scratch.eligible[:0]
 	for _, sym := range syms {
 		vol, ok := s.hist.realizedVolBps(sym, s.volWin)
 		if !ok || vol <= 0 {
@@ -104,34 +106,47 @@ func (s *etfRiskParityStrat) OnDecision(ctx *engine.CausalContext) ([]execution.
 		eligible = append(eligible, sym)
 	}
 	return rebalanceTargetOrders(ctx, rebalanceConfig{
-		targetsBps: inverseVolWeightsBps(vols, eligible),
+		targetsBps: s.hist.scratch.inverseVolWeightsBps(vols, eligible),
 		markets:    s.hist.markets,
+		scratch:    &s.hist.scratch,
 		driftBps:   s.driftBps,
 		tif:        execution.TIFMOC,
-	}), nil
+	})
 }
 
 type regimeSwitchStrat struct {
-	trendWin int
-	volWin   int
-	driftBps int64
-	hist     *barHistory
+	trendWin             int
+	volWin               int
+	driftBps             int64
+	vkospiStressX100     int64
+	usdkrwStressX100     int64
+	kr3yYieldStressBps   int64
+	maxSeriesLagSessions int
+	hist                 *barHistory
 }
 
 func (*regimeSwitchStrat) Name() string { return "kr_regime_switch_v1" }
 
-func computeMacroStress(ctx *engine.CausalContext) int {
+func (s *regimeSwitchStrat) macroStress(ctx *engine.CausalContext) (int, error) {
+	indicators := [...]struct {
+		query     seriesQuery
+		threshold int64
+	}{
+		{seriesQuery{series: "VKOSPI", wantUnit: pit.UnitIndex, targetExp: -2}, s.vkospiStressX100},
+		{seriesQuery{series: "USDKRW", wantUnit: pit.UnitIndex, targetExp: -2}, s.usdkrwStressX100},
+		{seriesQuery{series: "KR_3Y_YIELD", wantUnit: pit.UnitBps, targetExp: 0}, s.kr3yYieldStressBps},
+	}
 	stress := 0
-	if v, ok := latestSeriesScaled(ctx, seriesQuery{series: "VKOSPI", wantUnit: pit.UnitIndex, targetExp: -2}); ok && v >= 2500 {
-		stress++
+	for _, ind := range indicators {
+		v, err := latestSeriesScaled(ctx, ind.query, s.maxSeriesLagSessions)
+		if err != nil {
+			return 0, err
+		}
+		if v >= ind.threshold {
+			stress++
+		}
 	}
-	if fx, ok := latestSeriesScaled(ctx, seriesQuery{series: "USDKRW", wantUnit: pit.UnitIndex, targetExp: -2}); ok && fx >= 145000 {
-		stress++
-	}
-	if y3, ok := latestSeriesScaled(ctx, seriesQuery{series: "KR_3Y_YIELD", wantUnit: pit.UnitBps, targetExp: 0}); ok && y3 >= 400 {
-		stress++
-	}
-	return stress
+	return stress, nil
 }
 
 func (s *regimeSwitchStrat) selectLowVolTarget(syms []string) map[string]int64 {
@@ -184,12 +199,17 @@ func (s *regimeSwitchStrat) OnDecision(ctx *engine.CausalContext) ([]execution.O
 	if len(syms) == 0 {
 		return nil, nil
 	}
+	stress, err := s.macroStress(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return rebalanceTargetOrders(ctx, rebalanceConfig{
-		targetsBps: s.computeTargets(syms, computeMacroStress(ctx)),
+		targetsBps: s.computeTargets(syms, stress),
 		markets:    s.hist.markets,
+		scratch:    &s.hist.scratch,
 		driftBps:   s.driftBps,
 		tif:        execution.TIFMOC,
-	}), nil
+	})
 }
 
 type residualMomStrat struct {
@@ -243,7 +263,8 @@ func (s *residualMomStrat) OnDecision(ctx *engine.CausalContext) ([]execution.Or
 	return rebalanceTargetOrders(ctx, rebalanceConfig{
 		targetsBps: targets,
 		markets:    s.hist.markets,
+		scratch:    &s.hist.scratch,
 		driftBps:   defaultRebalanceDriftB,
 		tif:        execution.TIFDay,
-	}), nil
+	})
 }

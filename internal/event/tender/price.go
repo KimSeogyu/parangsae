@@ -1,9 +1,9 @@
 package tender
 
 import (
-	"regexp"
 	"strings"
 
+	"parangsae/internal/event"
 	"parangsae/internal/fixed"
 )
 
@@ -18,7 +18,7 @@ func parsePriceCell(cell string) (fixed.Price, bool) {
 	if idx := strings.Index(cleaned, "액면"); idx >= 0 {
 		cleaned = cleaned[:idx]
 	}
-	for _, re := range []*regexp.Regexp{reOfferPriceWon, reOfferPriceWonParen, reHangulParenNum} {
+	for _, re := range []*event.Pattern{reOfferPriceWon, reOfferPriceWonParen, reHangulParenNum} {
 		if px, ok := priceFromSubmatch(cleaned, re); ok {
 			return px, true
 		}
@@ -36,7 +36,7 @@ func isEmptyPriceCell(cleaned string) bool {
 		strings.Contains(cleaned, "해당사항 없음") || strings.Contains(cleaned, "해당 없음")
 }
 
-func priceFromSubmatch(s string, re *regexp.Regexp) (fixed.Price, bool) {
+func priceFromSubmatch(s string, re *event.Pattern) (fixed.Price, bool) {
 	m := re.FindStringSubmatch(s)
 	if len(m) != 2 {
 		return fixed.Price{}, false
@@ -72,14 +72,14 @@ func extractOfferPriceForClass(txt string, wantPreferred bool) fixed.Price {
 	return extractOfferPrice(txt)
 }
 
-func classRegexPair(wantPreferred bool) (*regexp.Regexp, *regexp.Regexp) {
+func classRegexPair(wantPreferred bool) (*event.Pattern, *event.Pattern) {
 	if wantPreferred {
 		return rePrefKeyword, reCommonKeyword
 	}
 	return reCommonKeyword, rePrefKeyword
 }
 
-func extractClassSubWindow(tail string, targetClassRe, otherClassRe *regexp.Regexp) (string, bool) {
+func extractClassSubWindow(tail string, targetClassRe, otherClassRe *event.Pattern) (string, bool) {
 	win := sliceRunes(tail, 120)
 	if nl := strings.IndexByte(win, '\n'); nl >= 0 {
 		win = win[:nl]
@@ -186,7 +186,7 @@ func isDataValuePipeCell(ct string) bool {
 }
 
 func isAnchorHeaderCell(ct string) bool {
-	for _, re := range []*regexp.Regexp{
+	for _, re := range []*event.Pattern{
 		reOfferPriceAnchor, reTargetQtyAnchor, reTenderedQtyAnchor,
 		reBoughtQtyAnchor, reClassColHdr, rePayCellAnchor,
 		rePeriodAnchor, reSettleAnchor,

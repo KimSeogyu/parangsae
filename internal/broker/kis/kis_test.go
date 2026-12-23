@@ -2185,12 +2185,7 @@ func TestKISAcceptsMarketKRXETFForDualBarsAndOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 	dt := timeline.MakeDate(2024, time.December, 27)
-	bars, err := c.FetchDailyDualOHLCV(context.Background(), DualOHLCVRequest{
-		Symbol:   "069500",
-		Market:   instrument.MarketKRXETF,
-		FromDate: dt,
-		ToDate:   dt,
-	})
+	bars, err := c.FetchDailyDualOHLCV(context.Background(), DualOHLCVRequest{Symbol: "069500", Market: instrument.MarketKRXETF, FromDate: dt, ToDate: dt})
 	if err != nil || len(bars) != 1 || bars[0].Bar.Market != instrument.MarketKRXETF || !bars[0].Bar.VerifiedRaw {
 		t.Fatalf("expected verified MarketKRXETF dual bar, got len=%d err=%v bars=%+v", len(bars), err, bars)
 	}

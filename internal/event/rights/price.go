@@ -1,9 +1,9 @@
 package rights
 
 import (
-	"regexp"
 	"strings"
 
+	"parangsae/internal/event"
 	"parangsae/internal/fixed"
 )
 
@@ -15,7 +15,7 @@ func extractIssuePrice(txt string, allowPreferredFallback bool) fixed.Price {
 	if px := extractPriceForHeader(txt, reConfirmedPriceHeader, reConfirmedPriceStop, allowPreferredFallback); !px.IsZero() {
 		return px
 	}
-	for _, tier := range []*regexp.Regexp{reSecondPriceHeader, reFirstPriceHeader} {
+	for _, tier := range []*event.Pattern{reSecondPriceHeader, reFirstPriceHeader} {
 		if px := extractPriceForHeader(txt, tier, reTieredPriceStop, allowPreferredFallback); !px.IsZero() {
 			return px
 		}
@@ -61,7 +61,7 @@ func priceFromToken(tok string) fixed.Price {
 	return px
 }
 
-func extractPriceForHeader(txt string, headerRe, stopRe *regexp.Regexp, allowPreferredFallback bool) fixed.Price {
+func extractPriceForHeader(txt string, headerRe, stopRe *event.Pattern, allowPreferredFallback bool) fixed.Price {
 	for _, loc := range headerRe.FindAllStringIndex(txt, -1) {
 		if isPriceMatchSideBySide(txt, loc[0], loc[1]) {
 			continue
@@ -121,7 +121,7 @@ func parseTwoColPriceMatch(commonTok, otherTok string, allowPreferredFallback bo
 	return fixed.Price{}
 }
 
-func matchPriceRow(win string, re *regexp.Regexp) fixed.Price {
+func matchPriceRow(win string, re *event.Pattern) fixed.Price {
 	m := re.FindStringSubmatchIndex(win)
 	if len(m) < 6 {
 		return fixed.Price{}

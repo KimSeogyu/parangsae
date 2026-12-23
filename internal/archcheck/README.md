@@ -35,3 +35,4 @@ Package `archcheck` (`parangsae/internal/archcheck`) parses and validates the TL
 ## Verification
 
 - Run: `go test -race ./internal/archcheck/...`
+- The tests also guard `scripts/verify.sh`: every mode must be documented, and `trial-log` must refuse cut, rewritten, missing or linked trial logs, committed logs it cannot read, and a second `go.mod` that declares `module parangsae`, and name every comparison it could not make. The latter run a copy of the script with `bash` and `git` in a temporary repository `[verify_modes_doc_test.go]` `[verify_trial_log_test.go]`.

@@ -9,11 +9,11 @@ import (
 	"parangsae/internal/timeline"
 )
 
-type CausalContext struct {
+type visibleState struct {
 	decision     timeline.DecisionTime
 	date         timeline.Date
-	stream       *timeline.Stream
 	stepFacts    []timeline.Causal[timeline.Fact]
+	stream       *timeline.Stream
 	led          *ledger.Ledger
 	marks        map[string]fixed.Price
 	latestBars   map[string]pit.MarketBar
@@ -21,51 +21,58 @@ type CausalContext struct {
 	fundIdx      *pit.FundamentalIndex
 	seriesIdx    *pit.SeriesIndex
 	pendingBySym map[string]int
-	closed       bool
+}
+
+func newVisibleState(stream *timeline.Stream, led *ledger.Ledger, marks map[string]fixed.Price) visibleState {
+	return visibleState{
+		stream:       stream,
+		led:          led,
+		marks:        marks,
+		latestBars:   make(map[string]pit.MarketBar),
+		discIdx:      pit.NewDisclosureIndex(),
+		fundIdx:      pit.NewFundamentalIndex(),
+		seriesIdx:    pit.NewSeriesIndex(),
+		pendingBySym: make(map[string]int),
+	}
+}
+
+type CausalContext struct {
+	state *visibleState
 }
 
 func (c *CausalContext) checkOpen() {
-	if c == nil || c.closed {
+	if c == nil || c.state == nil {
 		panic(ErrContextClosed)
 	}
 }
 
 func (c *CausalContext) close() {
-	c.closed = true
-	c.stream = nil
-	c.stepFacts = nil
-	c.led = nil
-	c.marks = nil
-	c.latestBars = nil
-	c.discIdx = nil
-	c.fundIdx = nil
-	c.seriesIdx = nil
-	c.pendingBySym = nil
+	c.state = nil
 }
 
 func (c *CausalContext) DecisionTime() timeline.DecisionTime {
 	c.checkOpen()
-	return c.decision
+	return c.state.decision
 }
 
 func (c *CausalContext) Date() timeline.Date {
 	c.checkOpen()
-	return c.date
+	return c.state.date
 }
 
 func (c *CausalContext) Cash() fixed.Cash {
 	c.checkOpen()
-	return c.led.Cash
+	return c.state.led.Cash
 }
 
 func (c *CausalContext) PendingCash() (fixed.Cash, error) {
 	c.checkOpen()
-	return c.led.PendingCash()
+	return c.state.led.PendingCash()
 }
 
 func (c *CausalContext) PositionQty(symbol string) fixed.Qty {
 	c.checkOpen()
-	if pos := c.led.Positions[symbol]; pos != nil {
+	if pos := c.state.led.Positions[symbol]; pos != nil {
 		return pos.Qty
 	}
 	return fixed.Qty{}
@@ -73,23 +80,23 @@ func (c *CausalContext) PositionQty(symbol string) fixed.Qty {
 
 func (c *CausalContext) UnlockedPositionQty(symbol string) fixed.Qty {
 	c.checkOpen()
-	return c.led.UnlockedQty(symbol)
+	return c.state.led.UnlockedQty(symbol)
 }
 
 func (c *CausalContext) Mark(symbol string) (fixed.Price, bool) {
 	c.checkOpen()
-	m, ok := c.marks[symbol]
+	m, ok := c.state.marks[symbol]
 	return m, ok
 }
 
 func (c *CausalContext) Equity() (fixed.Cash, error) {
 	c.checkOpen()
-	return c.led.Equity(c.marks)
+	return c.state.led.Equity(c.state.marks)
 }
 
 func (c *CausalContext) Position(symbol string) (ledger.Position, bool) {
 	c.checkOpen()
-	pos := c.led.Positions[symbol]
+	pos := c.state.led.Positions[symbol]
 	if pos == nil || pos.Qty.IsZero() {
 		return ledger.Position{}, false
 	}
@@ -109,22 +116,27 @@ func (c *CausalContext) Position(symbol string) (ledger.Position, bool) {
 
 func (c *CausalContext) HeldSymbols() []string {
 	c.checkOpen()
-	if len(c.led.Positions) == 0 {
+	if len(c.state.led.Positions) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(c.led.Positions))
-	for sym, pos := range c.led.Positions {
+	return c.AppendHeldSymbols(make([]string, 0, len(c.state.led.Positions)))
+}
+
+func (c *CausalContext) AppendHeldSymbols(syms []string) []string {
+	c.checkOpen()
+	appended := len(syms)
+	for sym, pos := range c.state.led.Positions {
 		if pos != nil && !pos.Qty.IsZero() {
-			out = append(out, sym)
+			syms = append(syms, sym)
 		}
 	}
-	sort.Strings(out)
-	return out
+	sort.Strings(syms[appended:])
+	return syms
 }
 
 func (c *CausalContext) ShortPositionQty(symbol string) fixed.Qty {
 	c.checkOpen()
-	if sp := c.led.ShortPositions[symbol]; sp != nil {
+	if sp := c.state.led.ShortPositions[symbol]; sp != nil {
 		return sp.Qty
 	}
 	return fixed.Qty{}
@@ -132,11 +144,11 @@ func (c *CausalContext) ShortPositionQty(symbol string) fixed.Qty {
 
 func (c *CausalContext) ShortHeldSymbols() []string {
 	c.checkOpen()
-	if len(c.led.ShortPositions) == 0 {
+	if len(c.state.led.ShortPositions) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(c.led.ShortPositions))
-	for sym, sp := range c.led.ShortPositions {
+	out := make([]string, 0, len(c.state.led.ShortPositions))
+	for sym, sp := range c.state.led.ShortPositions {
 		if sp != nil && !sp.Qty.IsZero() {
 			out = append(out, sym)
 		}
@@ -147,51 +159,59 @@ func (c *CausalContext) ShortHeldSymbols() []string {
 
 func (c *CausalContext) HasPendingOrder(symbol string) bool {
 	c.checkOpen()
-	return c.pendingBySym[symbol] > 0
+	return c.state.pendingBySym[symbol] > 0
 }
 
 func (c *CausalContext) Ledger() *ledger.Ledger {
 	c.checkOpen()
-	return c.led.Clone()
+	return c.state.led.Clone()
 }
 
-func (c *CausalContext) StepFacts() []timeline.Causal[timeline.Fact] {
+func (c *CausalContext) StepFacts() func(yield func(timeline.Causal[timeline.Fact]) bool) {
 	c.checkOpen()
-	return append([]timeline.Causal[timeline.Fact](nil), c.stepFacts...)
+	return func(yield func(timeline.Causal[timeline.Fact]) bool) {
+		c.checkOpen()
+		for _, cf := range c.state.stepFacts {
+			if !yield(cf) {
+				return
+			}
+			c.checkOpen()
+		}
+	}
 }
 
 func (c *CausalContext) Facts() []timeline.Causal[timeline.Fact] {
 	c.checkOpen()
-	return c.stream.CausalSlice(c.decision)
+	return c.state.stream.CausalSlice(c.state.decision)
 }
 
 func (c *CausalContext) LatestBar(symbol string) (pit.MarketBar, bool) {
 	c.checkOpen()
-	b, ok := c.latestBars[symbol]
+	b, ok := c.state.latestBars[symbol]
 	return b, ok
 }
 
 func (c *CausalContext) ActiveDisclosures() []pit.DisclosureRecord {
 	c.checkOpen()
-	return c.discIdx.Active()
+	return c.state.discIdx.Active()
 }
 
 func (c *CausalContext) LatestFundamental(symbol, metric string) (pit.FundamentalRecord, bool) {
 	c.checkOpen()
-	return c.fundIdx.Latest(symbol, metric)
+	return c.state.fundIdx.Latest(symbol, metric)
 }
 
 func (c *CausalContext) FundamentalHistory(symbol, metric string) []pit.FundamentalRecord {
 	c.checkOpen()
-	return c.fundIdx.History(symbol, metric)
+	return c.state.fundIdx.History(symbol, metric)
 }
 
 func (c *CausalContext) LatestSeries(series, symbol string) (pit.SeriesRecord, bool) {
 	c.checkOpen()
-	return c.seriesIdx.Latest(series, symbol)
+	return c.state.seriesIdx.Latest(series, symbol)
 }
 
 func (c *CausalContext) SeriesHistory(series, symbol string) []pit.SeriesRecord {
 	c.checkOpen()
-	return c.seriesIdx.History(series, symbol)
+	return c.state.seriesIdx.History(series, symbol)
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
@@ -14,33 +13,38 @@ import (
 )
 
 type entryDispatchOutcome struct {
-	cand   evaluatedDisclosure
-	exitDt timeline.Date
-	ord    execution.OrderRequest
-	rep    execution.OrderReport
+	cand evaluatedDisclosure
+	ord  execution.OrderRequest
+	rep  execution.OrderReport
 }
 
 func (r *liveRunner) dispatchDueExits(pc *pollCycle) {
-	for _, sym := range liveHeldSymbols(r.led) {
-		exitDate, hasExit := r.state.targetExit[sym]
-		qty := livePosQty(r.led, sym)
-		if !hasExit || pc.todayDate.Before(exitDate) || r.hasActiveSymbolOrder(sym) || qty.IsZero() {
-			continue
-		}
-		if r.state.markAllSymbolOffersFilled(sym) {
-			pc.stateDirty = true
-		}
-		mkt, ok := r.resolveLiveSymbolMarket(pc, sym, nil)
-		if !ok {
-			continue
-		}
-		pc.mktCache[sym] = mkt
-		px, ok := r.resolveLiveSpot(pc, sym)
-		if !ok {
-			continue
-		}
-		r.dispatchSingleExit(pc, sym, exitOrderQuote{mkt: mkt, qty: qty, px: px})
+	if !pc.windows.marketOrders {
+		return
 	}
+	for _, sym := range liveHeldSymbols(r.led) {
+		if exitDate, hasExit := r.state.targetExit[sym]; hasExit && !pc.todayDate.Before(exitDate) && !r.hasActiveSymbolOrder(sym) {
+			r.dispatchDueExit(pc, sym)
+		}
+	}
+}
+
+func (r *liveRunner) dispatchDueExit(pc *pollCycle, sym string) {
+	if r.state.markAllSymbolOffersFilled(sym) {
+		pc.stateDirty = true
+	}
+	ctx, cancel := pc.orderContext()
+	defer cancel()
+	mkt, ok := r.resolveLiveSymbolMarket(ctx, pc, sym, nil)
+	if !ok {
+		return
+	}
+	pc.mktCache[sym] = mkt
+	px, ok := r.resolveLiveSpot(ctx, pc, sym)
+	if !ok {
+		return
+	}
+	r.dispatchSingleExit(ctx, pc, sym, exitOrderQuote{mkt: mkt, qty: livePosQty(r.led, sym), px: px})
 }
 
 type exitOrderQuote struct {
@@ -49,7 +53,7 @@ type exitOrderQuote struct {
 	px  fixed.Price
 }
 
-func (r *liveRunner) dispatchSingleExit(pc *pollCycle, sym string, q exitOrderQuote) {
+func (r *liveRunner) dispatchSingleExit(ctx context.Context, pc *pollCycle, sym string, q exitOrderQuote) {
 	prefix := "exit"
 	if r.strategyName == "kr_rights_exrights_v1" {
 		prefix = "rights-exit"
@@ -69,7 +73,7 @@ func (r *liveRunner) dispatchSingleExit(pc *pollCycle, sym string, q exitOrderQu
 		Symbol: sym, Market: q.mkt, Side: ledger.SideSell, Type: execution.OrderMarket, TIF: execution.TIFDay,
 		Qty: q.qty, ExpectedPrice: q.px, DecisionTime: timeline.NewDecisionTime(pc.nowUs), Date: pc.todayDate, ReduceOnly: true,
 	}
-	rep, err := r.guard.Dispatch(pc.ctx, r.led, ord)
+	rep, err := r.guard.Dispatch(ctx, r.led, ord)
 	if !rep.FilledQty.IsZero() {
 		if fErr := r.applyDispatchedFill(pc.todayDate, ord, rep); fErr != nil {
 			pc.pollFailed = true
@@ -87,21 +91,24 @@ func (r *liveRunner) dispatchSingleExit(pc *pollCycle, sym string, q exitOrderQu
 	}
 }
 
-func (r *liveRunner) recordEntryTarget(cand evaluatedDisclosure, exitDt timeline.Date, nowUs timeline.UtcMicros) {
+func (r *liveRunner) recordEntryTarget(cand evaluatedDisclosure) {
 	sym, rceptNo := cand.item.StockCode, cand.item.RceptNo
 	r.state.seenRcept[rceptNo] = true
-	r.state.targetExit[sym] = exitDt
+	r.state.targetExit[sym] = cand.plan.exitDt
 	r.state.pendingRcept[sym] = rceptNo
-	r.state.entryAvail[sym] = int64(nowUs)
+	r.state.entryAvail[sym] = cand.seenUs
+	r.state.entryEndDate[sym] = cand.plan.endDt
 	r.state.symbolMarket[sym] = cand.market
 }
 
 func (r *liveRunner) handleEntryDispatchError(pc *pollCycle, out entryDispatchOutcome, err error) int64 {
-	r.logger.Error("dispatch entry order failed", "symbol", out.ord.Symbol, "rcept_no", out.cand.item.RceptNo, "client_order_id", out.ord.ClientOrderID, "err", err)
+	rceptNo := out.cand.item.RceptNo
+	r.logger.Error("dispatch entry order failed", "symbol", out.ord.Symbol, "rcept_no", rceptNo, "client_order_id", out.ord.ClientOrderID, "err", err)
 	pc.pollFailed = true
 	if !out.rep.FilledQty.IsZero() {
-		r.recordEntryTarget(out.cand, out.exitDt, pc.nowUs)
-		r.state.filledRcepts[out.cand.item.RceptNo] = true
+		r.recordEntryTarget(out.cand)
+		r.state.markFilled(rceptNo)
+		r.state.settleFiling(rceptNo)
 		if fErr := r.applyDispatchedFill(pc.todayDate, out.ord, out.rep); fErr != nil {
 			r.logger.Error("apply fill after dispatch error failed", "err", fErr)
 		} else {
@@ -109,13 +116,19 @@ func (r *liveRunner) handleEntryDispatchError(pc *pollCycle, out entryDispatchOu
 		}
 		return r.availableEntryCashTicks()
 	}
+	if errors.Is(err, execution.ErrIntentConflict) {
+		r.state.seenRcept[rceptNo] = true
+		r.state.settleFiling(rceptNo)
+		pc.stateDirty = true
+		return r.availableEntryCashTicks()
+	}
 	if errors.Is(err, execution.ErrOrderRejected) {
-		r.state.seenRcept[out.cand.item.RceptNo] = true
+		r.state.seenRcept[rceptNo] = true
 		pc.stateDirty = true
 		return r.availableEntryCashTicks()
 	}
 	if out.rep.State == execution.StateUnknown || out.rep.State == execution.StateAcked || out.rep.State == execution.StatePartiallyFilled {
-		r.recordEntryTarget(out.cand, out.exitDt, pc.nowUs)
+		r.recordEntryTarget(out.cand)
 		if sErr := saveLiveSnapshot(r.ledgerStatePath, r.led, r.state); sErr != nil {
 			r.logger.Error("persist ledger snapshot after unknown order failed", "err", sErr)
 		} else {
@@ -129,18 +142,8 @@ func (r *liveRunner) dispatchEntryCandidates(pc *pollCycle, candidates []evaluat
 	if len(candidates) == 0 {
 		return
 	}
-	if r.guard.IsHalted() {
-		r.logger.Error("executor halted; stopping non-reduce-only dispatch", "halt_epoch", r.guard.CurrentHaltEpoch())
-		pc.pollFailed = true
-		return
-	}
 	remCashTicks := r.availableEntryCashTicks()
 	for _, cand := range candidates {
-		if r.guard.IsHalted() {
-			r.logger.Error("executor halted mid-cycle; stopping non-reduce-only dispatch", "halt_epoch", r.guard.CurrentHaltEpoch())
-			pc.pollFailed = true
-			return
-		}
 		nextCash, stop := r.dispatchSingleEntry(pc, cand, remCashTicks)
 		remCashTicks = nextCash
 		if stop {
@@ -149,41 +152,88 @@ func (r *liveRunner) dispatchEntryCandidates(pc *pollCycle, candidates []evaluat
 	}
 }
 
-func (r *liveRunner) dispatchSingleEntry(pc *pollCycle, cand evaluatedDisclosure, remCashTicks int64) (int64, bool) {
+func (r *liveRunner) reportHaltBlockedEntry(pc *pollCycle, cand evaluatedDisclosure) {
 	sym, rceptNo := cand.item.StockCode, cand.item.RceptNo
-	exitDt, prefix, eligible := r.evaluateEntryEligibility(cand, pc.todayDate, pc.nowUs)
-	_, hasTarget := r.state.targetExit[sym]
-	if !eligible || r.state.filledRcepts[rceptNo] || hasTarget || !livePosQty(r.led, sym).IsZero() || r.hasActiveSymbolOrder(sym) {
-		r.state.seenRcept[rceptNo] = true
-		pc.stateDirty = true
+	epoch := r.guard.CurrentHaltEpoch()
+	if reported, ok := r.haltBlocked[rceptNo]; ok && reported == epoch {
+		r.logger.Warn("executor halted; eligible entry still paused until an operator reset", "rcept_no", rceptNo, "symbol", sym, "halt_epoch", epoch)
+		return
+	}
+	if r.haltBlocked == nil {
+		r.haltBlocked = make(map[string]uint64)
+	}
+	r.haltBlocked[rceptNo] = epoch
+	r.logger.Error("executor halted; stopping non-reduce-only dispatch", "rcept_no", rceptNo, "symbol", sym, "halt_epoch", epoch)
+	pc.pollFailed = true
+}
+
+func (r *liveRunner) entryCandidateDispatchable(pc *pollCycle, cand evaluatedDisclosure) bool {
+	sym, rceptNo := cand.item.StockCode, cand.item.RceptNo
+	if r.state.isConsumed(rceptNo) {
+		if r.state.settleFiling(rceptNo) {
+			pc.stateDirty = true
+		}
+		return false
+	}
+	if _, hasTarget := r.state.targetExit[sym]; hasTarget || !r.isAfterTenderCancel(r.state.filings[rceptNo]) {
+		return false
+	}
+	if !livePosQty(r.led, sym).IsZero() || r.hasActiveSymbolOrder(sym) {
+		return false
+	}
+	if unread := r.state.unreadRevisionOf(cand.item); unread != "" {
+		r.logger.Info("eligible entry waits for the document of a later amendment or withdrawal", "rcept_no", rceptNo, "symbol", sym, "unread_rcept_no", unread)
+		return false
+	}
+	if r.guard.IsHalted() {
+		r.reportHaltBlockedEntry(pc, cand)
+		return false
+	}
+	if r.hasUnbookedFill() {
+		r.logger.Error("eligible entry held", "rcept_no", rceptNo, "symbol", sym, "err", errFillNotBooked)
+		pc.pollFailed = true
+		return false
+	}
+	return true
+}
+
+func (r *liveRunner) dispatchSingleEntry(pc *pollCycle, cand evaluatedDisclosure, remCashTicks int64) (int64, bool) {
+	if !r.entryCandidateDispatchable(pc, cand) {
 		return remCashTicks, false
 	}
+	sym, rceptNo, prefix := cand.item.StockCode, cand.item.RceptNo, cand.plan.prefix
 	qty, reservedTicks, ok := sizeLiveEntry(remCashTicks, cand.spot, r.maxOrderKRW)
 	if !ok {
 		return remCashTicks, false
 	}
+	intentID := fmt.Sprintf("%s:%s:%s", prefix, sym, rceptNo)
+	if approved, hasPrior := r.approvedIntentQty(intentID); hasPrior && qty.Ticks() > approved.Ticks() {
+		qty = approved
+	}
 	uid := r.nextOrderSeq(int64(pc.nowUs))
 	ord := execution.OrderRequest{
 		ClientOrderID: fmt.Sprintf("%s:%s:%s:%d", prefix, sym, rceptNo, uid),
-		IntentID:      fmt.Sprintf("%s:%s:%s", prefix, sym, rceptNo),
+		IntentID:      intentID,
 		ApprovalEpoch: r.guard.CurrentHaltEpoch(),
 		Symbol:        sym, Market: cand.market, Side: ledger.SideBuy, Type: execution.OrderMarket, TIF: execution.TIFDay,
 		Qty: qty, ExpectedPrice: cand.spot, DecisionTime: timeline.NewDecisionTime(pc.nowUs), Date: pc.todayDate,
 	}
-	rep, err := r.guard.Dispatch(pc.ctx, r.led, ord)
+	ctx, cancel := pc.orderContext()
+	defer cancel()
+	rep, err := r.guard.Dispatch(ctx, r.led, ord)
 	if err != nil {
-		nextCash := r.handleEntryDispatchError(pc, entryDispatchOutcome{cand: cand, exitDt: exitDt, ord: ord, rep: rep}, err)
+		nextCash := r.handleEntryDispatchError(pc, entryDispatchOutcome{cand: cand, ord: ord, rep: rep}, err)
 		return nextCash, r.guard.IsHalted()
 	}
-	return r.finalizeEntryDispatch(pc, entryDispatchOutcome{cand: cand, exitDt: exitDt, ord: ord, rep: rep}, remCashTicks, reservedTicks)
+	return r.finalizeEntryDispatch(pc, entryDispatchOutcome{cand: cand, ord: ord, rep: rep}, remCashTicks, reservedTicks)
 }
 
 func (r *liveRunner) finalizeEntryDispatch(pc *pollCycle, out entryDispatchOutcome, remCashTicks, reservedTicks int64) (int64, bool) {
 	r.logger.Info("intraday entry order dispatched", "client_order_id", out.ord.ClientOrderID, "broker_order_id", out.rep.BrokerOrderID, "state", out.rep.State.String(), "symbol", out.ord.Symbol, "qty_whole", out.ord.Qty.WholeInt())
-	r.recordEntryTarget(out.cand, out.exitDt, pc.nowUs)
+	r.recordEntryTarget(out.cand)
 	pc.stateDirty = true
 	if !out.rep.FilledQty.IsZero() {
-		r.state.filledRcepts[out.cand.item.RceptNo] = true
+		r.state.markFilled(out.cand.item.RceptNo)
 		if fErr := r.applyDispatchedFill(pc.todayDate, out.ord, out.rep); fErr != nil {
 			pc.pollFailed = true
 		} else {
@@ -204,48 +254,4 @@ func (r *liveRunner) finalizeEntryDispatch(pc *pollCycle, out entryDispatchOutco
 		pc.stateDirty = false
 	}
 	return nextCash, false
-}
-
-func (r *liveRunner) pollOnce(pollCtx context.Context, now time.Time) error {
-	nowUs := max(timeline.UtcMicros(now.UTC().UnixMicro()), 1)
-	todayDate := timeline.DateFromKSTMicros(nowUs)
-	pc := &pollCycle{
-		ctx: pollCtx, nowUs: nowUs, todayDate: todayDate, todayCompact: todayDate.Compact(),
-		spotCache: make(map[string]fixed.Price), mktCache: make(map[string]instrument.Market),
-	}
-	if err := r.syncWorkingOrders(pollCtx, todayDate); err != nil {
-		r.logger.Error("sync working orders failed", "date", todayDate.ISO(), "err", err)
-		pc.pollFailed = true
-	}
-	if r.rotateKSTDayAndPrune(todayDate, pc.todayCompact) {
-		pc.stateDirty = true
-	}
-	prevPending := len(r.led.Pending)
-	if err := r.led.SettlePending(todayDate); err != nil {
-		r.logger.Error("settle pending cash failed", "date", todayDate.ISO(), "err", err)
-		return err
-	}
-	if len(r.led.Pending) != prevPending || r.cleanupInactiveTargets() {
-		pc.stateDirty = true
-	}
-	var candidates []evaluatedDisclosure
-	for _, item := range r.pollIntradayFilings(pc) {
-		cand, ok := r.evaluateSingleDisclosure(pc, item)
-		if !ok || r.handleTenderDisclosure(pc, cand) {
-			continue
-		}
-		candidates = append(candidates, cand)
-	}
-	r.dispatchDueExits(pc)
-	r.dispatchEntryCandidates(pc, candidates)
-	if pc.stateDirty {
-		if sErr := saveLiveSnapshot(r.ledgerStatePath, r.led, r.state); sErr != nil {
-			r.logger.Error("persist ledger snapshot failed", "err", sErr)
-			pc.pollFailed = true
-		}
-	}
-	if pc.pollFailed {
-		return errors.New("live: intraday poll cycle failed")
-	}
-	return nil
 }

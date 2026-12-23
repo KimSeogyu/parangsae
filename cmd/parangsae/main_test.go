@@ -971,7 +971,7 @@ func TestReconcileSymbolTimelineThreeTiersAndDelist(t *testing.T) {
 			},
 		}
 
-		barsOK, recsOK, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: fcBars, dartActions: splits, dartActionsOK: true})
+		barsOK, recsOK, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: fcBars, fchartCollectedOn: d3, dartActions: splits})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -989,22 +989,12 @@ func TestReconcileSymbolTimelineThreeTiersAndDelist(t *testing.T) {
 			t.Fatalf("expected 1 SPLIT StreamRecord, got %+v", recsOK)
 		}
 
-		barsNoDART, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: fcBars, dartActions: splits, dartActionsOK: false})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, b := range barsNoDART {
-			if b.VerifiedRaw {
-				t.Fatalf("expected VerifiedRaw=false when dartActionsOK=false: %+v", b)
-			}
-		}
-
 		distorted := []pit.MarketBar{
 			mkFChartBar(d1, 10_003),
 			mkFChartBar(d2, 10_000),
 			mkFChartBar(d3, 10_200),
 		}
-		barsOffGrid, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: distorted, dartActions: splits, dartActionsOK: true})
+		barsOffGrid, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, fchartBars: distorted, fchartCollectedOn: d3, dartActions: splits})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1077,11 +1067,11 @@ func buildCLITenderRecords(startYear, numCycles int) []StreamRecord {
 }
 
 func TestRunCourtCLISingleShotUnlockHoldout(t *testing.T) {
-	dir := t.TempDir()
-	preregPath := filepath.Join(dir, "prereg.md")
+	dir := courtTestRepo(t, "parangsae")
+	preregPath := filepath.Join(dir, "research", "prereg", "prereg.md")
 	devPath := filepath.Join(dir, "dev_stream.jsonl")
 	holdPath := filepath.Join(dir, "holdout_stream.jsonl")
-	trialLogPath := filepath.Join(dir, "trials.jsonl")
+	trialLogPath := filepath.Join(dir, "research", "prereg", "trials.jsonl")
 	devReceiptPath := filepath.Join(dir, "dev_receipt.json")
 	holdReceiptPath := filepath.Join(dir, "holdout_receipt.json")
 
@@ -1102,7 +1092,6 @@ func TestRunCourtCLISingleShotUnlockHoldout(t *testing.T) {
 		"--prereg=" + preregPath,
 		"--stream=" + devPath,
 		"--unlock-holdout",
-		"--trial-log=" + trialLogPath,
 	}); rc != 2 {
 		t.Fatalf("expected exit 2 when --unlock-holdout lacks --holdout-stream, got %d", rc)
 	}
@@ -1113,10 +1102,9 @@ func TestRunCourtCLISingleShotUnlockHoldout(t *testing.T) {
 		"--hypothesis=H_CLI_TENDER",
 		"--prereg=" + preregPath,
 		"--stream=" + devPath,
-		"--trial-log=" + trialLogPath,
 		"--receipt-out=" + devReceiptPath,
-	}); rc != 1 {
-		t.Fatalf("expected dev-only court run to exit 1 (holdout sealed), got %d", rc)
+	}); rc != 3 {
+		t.Fatalf("expected dev-only court run to exit 3 (DEV_PASS, holdout sealed), got %d", rc)
 	}
 	trials1, err := forward.ReadTrials(trialLogPath)
 	if err != nil || len(trials1) != 1 || trials1[0].TrialSeq != 1 || trials1[0].HoldoutUnlocked {
@@ -1131,7 +1119,6 @@ func TestRunCourtCLISingleShotUnlockHoldout(t *testing.T) {
 		"--stream=" + devPath,
 		"--holdout-stream=" + holdPath,
 		"--unlock-holdout",
-		"--trial-log=" + trialLogPath,
 		"--receipt-out=" + holdReceiptPath,
 	}); rc != 0 {
 		t.Fatalf("expected single-shot holdout unlock to exit 0 (PROVEN_VALID), got %d", rc)
@@ -1161,7 +1148,6 @@ func TestRunCourtCLISingleShotUnlockHoldout(t *testing.T) {
 		"--stream=" + devPath,
 		"--holdout-stream=" + holdPath,
 		"--unlock-holdout",
-		"--trial-log=" + trialLogPath,
 	}); rc != 1 {
 		t.Fatalf("expected second --unlock-holdout CLI call to fail with exit 1, got %d", rc)
 	}
@@ -1530,7 +1516,7 @@ func TestCollectToCourtEndToEndPipelineSurvivorshipAndCacheSafety(t *testing.T) 
 	_ = os.Remove(fchartCacheGuardPath)
 
 	gapStreamPath := filepath.Join(workDir, "gap.jsonl")
-	gapErr := runCollectWithEnv([]string{
+	gapArgs := []string{
 		"--from=" + from2022.Compact(),
 		"--to=" + to2022.Compact(),
 		"--detail-ty=D004,B001",
@@ -1538,7 +1524,15 @@ func TestCollectToCourtEndToEndPipelineSurvivorshipAndCacheSafety(t *testing.T) 
 		"--krx-raw-dir=" + krxRawDir,
 		"--out-dir=" + outDir,
 		"--stream-out=" + gapStreamPath,
-	}, collectEnv{store: secrets.Load()}, nil)
+	}
+	if guessErr := runCollectWithEnv(gapArgs, collectEnv{store: secrets.Load()}, nil); !errors.Is(guessErr, ErrSymbolMarketNotEstablished) {
+		t.Fatalf("expected the KIS status-58 KOSDAQ answer for corp_cls E 086520 not to count as its market, got %v", guessErr)
+	}
+	marketOnlyMapPath := filepath.Join(workDir, "market_only_map.json")
+	if err := os.WriteFile(marketOnlyMapPath, []byte(`{"086520":"KRX_KOSDAQ"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gapErr := runCollectWithEnv(append(gapArgs, "--market-map="+marketOnlyMapPath), collectEnv{store: secrets.Load()}, nil)
 	if !errors.Is(gapErr, ErrSurvivorshipGap) {
 		t.Fatalf("expected ErrSurvivorshipGap when delisted 086520 CSV is omitted, got %v", gapErr)
 	}
@@ -1660,11 +1654,10 @@ func TestCollectToCourtEndToEndPipelineSurvivorshipAndCacheSafety(t *testing.T) 
 		t.Fatalf("expected collect holdout stream to exit 0, got %d", rc)
 	}
 
-	preregPath := filepath.Join(workDir, "prereg.md")
+	preregPath := filepath.Join(courtTestRepo(t, "parangsae"), "research", "prereg", "prereg.md")
 	if err := os.WriteFile(preregPath, []byte("# Frozen Wave3 End-to-End Tender Preregistration\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	trialLogPath := filepath.Join(workDir, "trials.jsonl")
 	receiptPath := filepath.Join(workDir, "verdict.json")
 	if rc := run([]string{
 		"court",
@@ -1674,7 +1667,6 @@ func TestCollectToCourtEndToEndPipelineSurvivorshipAndCacheSafety(t *testing.T) 
 		"--stream=" + devStreamPath,
 		"--holdout-stream=" + holdStreamPath,
 		"--unlock-holdout",
-		"--trial-log=" + trialLogPath,
 		"--receipt-out=" + receiptPath,
 	}); rc != 0 {
 		t.Fatalf("expected end-to-end collect -> court pipeline to exit 0 (PROVEN_VALID), got %d", rc)
@@ -1957,8 +1949,8 @@ func TestRunLiveVerifiedReceiptGateEndToEnd(t *testing.T) {
 
 	devPath := filepath.Join(dir, "dev_stream.jsonl")
 	holdPath := filepath.Join(dir, "hold_stream.jsonl")
-	preregPath := filepath.Join(dir, "prereg.md")
-	trialLogPath := filepath.Join(dir, "trials.jsonl")
+	preregPath := filepath.Join(courtTestRepo(t, "parangsae"), "research", "prereg", "prereg.md")
+	trialLogPath := filepath.Join(filepath.Dir(preregPath), "trials.jsonl")
 	genuineReceiptPath := filepath.Join(dir, "proven_tender.json")
 	if err := os.WriteFile(preregPath, []byte("# Frozen Tender Live Gate Preregistration\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1977,7 +1969,6 @@ func TestRunLiveVerifiedReceiptGateEndToEnd(t *testing.T) {
 		"--stream=" + devPath,
 		"--holdout-stream=" + holdPath,
 		"--unlock-holdout",
-		"--trial-log=" + trialLogPath,
 		"--receipt-out=" + genuineReceiptPath,
 	}); rc != 0 {
 		t.Fatalf("expected court to produce PROVEN_VALID receipt, got exit %d", rc)
@@ -2002,6 +1993,7 @@ func TestRunLiveVerifiedReceiptGateEndToEnd(t *testing.T) {
 				"--max-daily-loss-krw=500000",
 				"--strategy=tender",
 				"--proven-receipt=" + tc.receipt,
+				"--trial-log=" + trialLogPath,
 				"--wal=" + filepath.Join(dir, tc.name+".wal.jsonl"),
 				"--ledger-state=" + filepath.Join(dir, tc.name+".ledger.json"),
 				"--cache-dir=" + filepath.Join(dir, tc.name+"_docs"),
@@ -2026,6 +2018,7 @@ func TestRunLiveVerifiedReceiptGateEndToEnd(t *testing.T) {
 		"--max-daily-loss-krw=1000000",
 		"--strategy=tender",
 		"--proven-receipt=" + genuineReceiptPath,
+		"--trial-log=" + trialLogPath,
 		"--wal=" + liveWALPath,
 		"--ledger-state=" + liveLedgerPath,
 		"--cache-dir=" + filepath.Join(dir, "live_docs"),
@@ -2900,8 +2893,8 @@ II. 공개매수 조건
 	if !st.seenRcept[rceptAttach] {
 		t.Fatalf("expected [첨부정정] rcept %s marked seen, got %+v", rceptAttach, st.seenRcept)
 	}
-	if len(port.orders) != 1 || port.orders[0].Symbol != "005390" || port.orders[0].Side != ledger.SideBuy {
-		t.Fatalf("expected liveRunner to dispatch buy order for 005390 real FSS cash tender, got %+v", port.orders)
+	if len(port.orders) != 0 {
+		t.Fatalf("the 005390 entry must wait while its later amendment %s has no document, got %+v", rcept014, port.orders)
 	}
 	docMu.Lock()
 	doc014Ready = true
@@ -2911,6 +2904,9 @@ II. 공개매수 조건
 	}
 	if !st.seenRcept[rcept014] {
 		t.Fatalf("expected status 014 rcept %s marked seen after delayed XML became downloadable, got %+v", rcept014, st.seenRcept)
+	}
+	if len(port.orders) != 1 || port.orders[0].Symbol != "005390" || port.orders[0].Side != ledger.SideBuy {
+		t.Fatalf("expected one 005390 buy once the amendment is readable, got %+v", port.orders)
 	}
 }
 
@@ -3060,25 +3056,25 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 		kisDualBars: []kis.DualDailyBar{
 			{Bar: mkBar(d1, 10_000), AdjClose: mkBar(d1, 10_000).RawClose},
 			{Bar: mkBar(d1, 12_000), AdjClose: mkBar(d1, 12_000).RawClose},
-		}, dartActionsOK: true,
+		},
 	}); err == nil {
 		t.Fatal("expected conflicting duplicate KIS bar date to fail")
 	}
 	if _, _, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2,
-		krxRawBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 12_000)}, dartActionsOK: true,
+		krxRawBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 12_000)},
 	}); err == nil {
 		t.Fatal("expected conflicting duplicate KRX raw bar date to fail")
 	}
 	if _, _, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2,
-		fchartBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 12_000)}, dartActionsOK: true,
+		fchartBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 12_000)}, fchartCollectedOn: d2,
 	}); err == nil {
 		t.Fatal("expected conflicting duplicate fchart bar date to fail")
 	}
 	dedupBars, _, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2,
-		krxRawBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 10_000), mkBar(d2, 10_500)}, dartActionsOK: true,
+		krxRawBars: []pit.MarketBar{mkBar(d1, 10_000), mkBar(d1, 10_000), mkBar(d2, 10_500)},
 	})
 	if err != nil || len(dedupBars) != 2 {
 		t.Fatalf("expected identical duplicate date to deduplicate cleanly to 2 bars, got len=%d err=%v", len(dedupBars), err)
@@ -3106,7 +3102,7 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 	}
 	fcBars, fcCorpRecs, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3,
-		fchartBars: []pit.MarketBar{mkBar(d1, 1_137), mkBar(d2, 1_143), mkBar(d3, 1_150)}, dartActions: fcActions, dartActionsOK: true,
+		fchartBars: []pit.MarketBar{mkBar(d1, 1_137), mkBar(d2, 1_143), mkBar(d3, 1_150)}, fchartCollectedOn: postWindowSplitDt, dartActions: fcActions,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -3137,7 +3133,6 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 			Den:           1,
 			CashPerShare:  px8k,
 		}},
-		dartActionsOK: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -3163,7 +3158,6 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 			Den:           1,
 			CashPerShare:  px10k,
 		}},
-		dartActionsOK: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -3183,7 +3177,6 @@ func TestAstraReconcileTier3NeverVerifiedRawDuplicateDatesSplitSynthesisAndTERP(
 			{Bar: mkBar(d1, 2_650_000), AdjClose: adj53k},
 			{Bar: mkBar(d2, 53_000), AdjClose: adj53k},
 		},
-		dartActionsOK: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -3289,11 +3282,35 @@ func TestAstraCollectSurvivorshipPostFilingBarsAliveNoFakeDelistAndBoundaryDelis
 	if err := os.MkdirAll(krxAliveDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	aliveCSV := strings.Join([]string{
+	stoppedCSV := strings.Join([]string{
 		"date,open,high,low,close,volume",
 		"2024-05-02,10000,10100,9900,10000,50000",
 		"2024-05-03,10000,10100,9900,10000,50000",
 		"2024-05-07,10000,10100,9900,10000,50000",
+	}, "\n") + "\n"
+	krxStoppedDir := filepath.Join(dir, "krx_stopped")
+	if err := os.MkdirAll(krxStoppedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(krxStoppedDir, "005930.csv"), []byte(stoppedCSV), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stoppedStreamPath := filepath.Join(dir, "stopped.jsonl")
+	if err := runCollectWithEnv([]string{
+		"--from=" + thu.Compact(),
+		"--to=" + endDt.Compact(),
+		"--detail-ty=D004",
+		"--kis",
+		"--krx-raw-dir=" + krxStoppedDir,
+		"--out-dir=" + filepath.Join(dir, "out_stopped"),
+		"--stream-out=" + stoppedStreamPath,
+	}, cEnv, silentLog); !errors.Is(err, ErrBarsEndMidWindow) {
+		t.Fatalf("expected bars stopping 2024-05-07 in a window through 2024-05-10 to be an error for a covered filing, got %v", err)
+	}
+	aliveCSV := stoppedCSV + strings.Join([]string{
+		"2024-05-08,10000,10100,9900,10000,50000",
+		"2024-05-09,10000,10100,9900,10000,50000",
+		"2024-05-10,10000,10100,9900,10000,50000",
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(krxAliveDir, "005930.csv"), []byte(aliveCSV), 0o600); err != nil {
 		t.Fatal(err)
@@ -3339,7 +3356,7 @@ func TestAstraCollectSurvivorshipPostFilingBarsAliveNoFakeDelistAndBoundaryDelis
 		"--to=" + endDt.Compact(),
 		"--detail-ty=D004",
 		"--kis",
-		"--krx-raw-dir=" + krxAliveDir,
+		"--krx-raw-dir=" + krxStoppedDir,
 		"--out-dir=" + filepath.Join(dir, "out_multifiling_gap"),
 		"--stream-out=" + filepath.Join(dir, "multi_gap.jsonl"),
 	}, cEnv, silentLog)
@@ -3358,8 +3375,7 @@ func TestAstraCollectSurvivorshipPostFilingBarsAliveNoFakeDelistAndBoundaryDelis
 			{Date: thu, Symbol: "086520", Market: instrument.MarketKRXKOSDAQ, RawOpen: px10k, RawHigh: px10k, RawLow: px10k, RawClose: px10k, Volume: vol, VerifiedRaw: true},
 			{Date: fri, Symbol: "086520", Market: instrument.MarketKRXKOSDAQ, RawOpen: px10k, RawHigh: px10k, RawLow: px10k, RawClose: px10k, Volume: vol, VerifiedRaw: true},
 		},
-		dartActionsOK: true,
-		delist:        DelistInfo{IsDelisted: true, DelistDate: fri},
+		delist: DelistInfo{IsDelisted: true, DelistDate: fri},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -4085,9 +4101,9 @@ func TestAstraLiveAsyncKISEndToEndSyncWorkingOrdersCancelDeltaAndRestartReconcil
 	mu.Unlock()
 }
 
-func TestAstraR203CourtCLIRejectsEmptyTrialLog(t *testing.T) {
-	dir := t.TempDir()
-	preregPath := filepath.Join(dir, "prereg.md")
+func TestAstraR203CourtCLIRejectsEmptyScratchTrialLog(t *testing.T) {
+	dir := courtTestRepo(t, "parangsae")
+	preregPath := filepath.Join(dir, "research", "prereg", "prereg.md")
 	devPath := filepath.Join(dir, "dev.jsonl")
 	if err := os.WriteFile(preregPath, []byte("# Frozen Prereg\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -4102,12 +4118,13 @@ func TestAstraR203CourtCLIRejectsEmptyTrialLog(t *testing.T) {
 			"--hypothesis=H_UNLOGGED_DEV",
 			"--prereg=" + preregPath,
 			"--stream=" + devPath,
-			"--trial-log=" + blank,
+			"--scratch-trial-log=" + blank,
 		})
 		if rc != 2 {
-			t.Fatalf("ASTRA-R2-03: expected --trial-log=%q to fail with exit code 2, got %d", blank, rc)
+			t.Fatalf("ASTRA-R2-03: expected --scratch-trial-log=%q to fail with exit code 2, got %d", blank, rc)
 		}
 	}
+	wp6AssertAbsent(t, filepath.Join(filepath.Dir(preregPath), "trials.jsonl"))
 }
 
 func TestAstraR201LiveMultiSliceVWAPAndPrimeRemainderZeroTickReconcile(t *testing.T) {
@@ -4982,7 +4999,7 @@ func TestAstra2ReconcileHaltBeforeParSplitSynthesizesSplit(t *testing.T) {
 			AdjClose: p50k,
 		},
 	}
-	bars, recs, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, kisDualBars: dual, dartActionsOK: true})
+	bars, recs, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d3, kisDualBars: dual})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -5015,7 +5032,7 @@ func TestAstra2ReconcileSameDayDualSplitsFoldSequentially(t *testing.T) {
 		{StockCode: "005930", Kind: opendart.ActionSplit, EffectiveDate: d2, Num: 5, Den: 1, RceptNo: "20240401000001"},
 		{StockCode: "005930", Kind: opendart.ActionSplit, EffectiveDate: d2, Num: 2, Den: 1, RceptNo: "20240401000002"},
 	}
-	bars, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2, krxRawBars: rawBars, dartActions: actions, dartActionsOK: true})
+	bars, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: d1, toDate: d2, krxRawBars: rawBars, dartActions: actions})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -5326,15 +5343,23 @@ func TestAstra2CollectHistoricalWindowNoFutureStatus58Delist(t *testing.T) {
 
 	workDir := t.TempDir()
 	streamPath := filepath.Join(workDir, "hist.jsonl")
-	err := runCollectWithEnv([]string{
+	args := []string{
 		"--from=" + fromD.Compact(),
 		"--to=" + toD.Compact(),
 		"--detail-ty=D004",
 		"--kis",
 		"--out-dir=" + filepath.Join(workDir, "out"),
 		"--stream-out=" + streamPath,
-	}, collectEnv{store: secrets.Load()}, slog.New(slog.NewJSONHandler(io.Discard, nil)))
-	if err != nil {
+	}
+	silentLog := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	if err := runCollectWithEnv(args, collectEnv{store: secrets.Load()}, silentLog); !errors.Is(err, ErrBarsEndMidWindow) {
+		t.Fatalf("expected today's KIS status=58 not to explain bars that stop 2022-05-03 in a 2022 window, got %v", err)
+	}
+	marketMapPath := filepath.Join(workDir, "delisted_later.json")
+	if err := os.WriteFile(marketMapPath, []byte(`{"086520":{"market":"KRX_KOSDAQ","delist_date":"2022-06-30","cash_per_share":"0"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCollectWithEnv(append(args, "--market-map="+marketMapPath), collectEnv{store: secrets.Load()}, silentLog); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(streamPath)

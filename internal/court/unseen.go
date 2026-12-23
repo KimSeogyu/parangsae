@@ -63,11 +63,6 @@ func judgeUnseenProof(req TrialRequest, effectiveM int, devAppendix eval.Appendi
 	if !ok {
 		return prop, nil
 	}
-	if !req.UnlockHoldout || req.HoldoutStream == nil {
-		prop.Summary = "dev-only check passed M-deflated DSR; holdout remains sealed"
-		prop.Counterexample = fmt.Sprintf("holdout sealed at M=%d (DSR=%.4f)", effectiveM, devAppendix.DSR)
-		return prop, nil
-	}
 	hold := holdoutRef{
 		prereg: strings.TrimSpace(req.PreregSHA256),
 		hyp:    strings.TrimSpace(req.HypothesisID),
@@ -116,12 +111,13 @@ func evaluateHoldoutRun(spec holdoutEvalSpec, prop Proposition) (Proposition, *H
 	baseHoldCfg := spec.req.Config
 	baseHoldCfg.HoldoutStart = spec.req.Config.HoldoutStart
 	baseHoldCfg.StopAfterDecision = timeline.DecisionTime{}
+	holdWin := activeWindowStreamForMode(spec.req.HoldoutStream, baseHoldCfg, true)
 	h1 := judgeCausalityWithHoldout(causalityRunSpec{
-		winStream: activeWindowStreamForMode(spec.req.HoldoutStream, baseHoldCfg, true),
+		winStream: holdWin,
 		cfg:       baseHoldCfg,
 		hold:      spec.hold,
 	}, spec.req.StrategyFactory, spec.holdRes)
-	h2 := judgeAccountingAndFills(spec.holdRes)
+	h2 := judgeRealFillsAndFreshMarks(spec.holdRes, terminalWindowOf(holdWin))
 	h3, em := judgeRealEdgeAndFragilityWithHoldout(edgeRunSpec{
 		stream: spec.req.HoldoutStream,
 		cfg:    baseHoldCfg,

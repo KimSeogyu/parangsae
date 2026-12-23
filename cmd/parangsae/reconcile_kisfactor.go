@@ -1,0 +1,95 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"math/big"
+
+	"parangsae/internal/broker/kis"
+	"parangsae/internal/fixed"
+	"parangsae/internal/instrument"
+)
+
+const (
+	derivedCorpActionProvenance       = "derived"
+	maxDerivedDistributionBps   int64 = 1_000
+)
+
+var ErrUnmappedKISAdjFactorJump = errors.New("reconcile: KIS adjustment factor jump without a matching corporate action")
+
+type etfFactorTrail struct {
+	base    kis.DualDailyBar
+	hasBase bool
+	undated bool
+}
+
+func (tr *etfFactorTrail) distributionOn(step kisBarStep) (fixed.Price, bool, error) {
+	if step.isHalted {
+		cps, isDistribution := tr.crossIdleSession(step.cur)
+		return cps, isDistribution, nil
+	}
+	return derivedETFDistribution(tr.base, step.cur, tr.undated)
+}
+
+func (tr *etfFactorTrail) crossIdleSession(cur kis.DualDailyBar) (fixed.Price, bool) {
+	if tr.hasBase && cur.HasAdjFactor() {
+		if cps, isDistribution, err := derivedETFDistribution(tr.base, cur, tr.undated); err == nil {
+			tr.base, tr.undated = cur, false
+			return cps, isDistribution
+		}
+	}
+	tr.undated = true
+	return fixed.Price{}, false
+}
+
+func exceedsDerivedDistributionCap(cps, prevClose fixed.Price) bool {
+	lhs := new(big.Int).Mul(big.NewInt(cps.Ticks()), big.NewInt(fixed.BpsDenom))
+	rhs := new(big.Int).Mul(big.NewInt(prevClose.Ticks()), big.NewInt(maxDerivedDistributionBps))
+	return lhs.Cmp(rhs) > 0
+}
+
+func derivedETFDistribution(prev, cur kis.DualDailyBar, undated bool) (fixed.Price, bool, error) {
+	switch kis.ClassifyAdjFactorStep(prev, cur) {
+	case kis.AdjFactorFlat:
+		return fixed.Price{}, false, nil
+	case kis.AdjFactorDown:
+		return fixed.Price{}, false, fmt.Errorf("%w: %s %s adjustment factor fell since %s without a filed or detected SPLIT", ErrUnmappedKISAdjFactorJump, cur.Bar.Symbol, cur.Bar.Date.ISO(), prev.Bar.Date.ISO())
+	}
+	if undated {
+		return fixed.Price{}, false, fmt.Errorf("%w: %s %s adjustment factor rose since %s across halted sessions whose rows do not show the step, so neither a distribution date nor a split can be established", ErrUnmappedKISAdjFactorJump, cur.Bar.Symbol, cur.Bar.Date.ISO(), prev.Bar.Date.ISO())
+	}
+	cps, err := derivedKISCashDistribution(prev, cur)
+	if err != nil {
+		return fixed.Price{}, false, err
+	}
+	if exceedsDerivedDistributionCap(cps, prev.Bar.RawClose) {
+		return fixed.Price{}, false, fmt.Errorf("%w: %s %s derived distribution of %d KRW exceeds %d bps of the prior close %d KRW on %s", ErrUnmappedKISAdjFactorJump, cur.Bar.Symbol, cur.Bar.Date.ISO(), cps.Ticks()/fixed.Scale, maxDerivedDistributionBps, prev.Bar.RawClose.Ticks()/fixed.Scale, prev.Bar.Date.ISO())
+	}
+	return cps, true, nil
+}
+
+func derivedKISCashDistribution(prev, cur kis.DualDailyBar) (fixed.Price, error) {
+	cross := kis.AdjFactorCross(prev, cur)
+	if cross.Sign() <= 0 {
+		return fixed.Price{}, fmt.Errorf("%w: no positive adjustment factor step on %s", ErrUnmappedKISAdjFactorJump, cur.Bar.Date.ISO())
+	}
+	den := new(big.Int).Mul(big.NewInt(cur.AdjClose.Ticks()), big.NewInt(fixed.Scale))
+	won := new(big.Int).Quo(new(big.Int).Add(new(big.Int).Lsh(cross, 1), den), new(big.Int).Lsh(den, 1))
+	if !won.IsInt64() || won.Sign() <= 0 {
+		return fixed.Price{}, fmt.Errorf("%w: distribution rounds to %s KRW on %s", ErrUnmappedKISAdjFactorJump, won.String(), cur.Bar.Date.ISO())
+	}
+	return fixed.PriceFromInt(won.Int64())
+}
+
+func kisFactorBasePrice(prev, cur kis.DualDailyBar, market instrument.Market) (fixed.Price, error) {
+	ratio := splitRatio{num: cur.AdjClose.Ticks(), den: cur.Bar.RawClose.Ticks()}
+	base, ok := roundKRXSplitBasePrice(prev.AdjClose, ratio, market, cur.Bar.Date)
+	if !ok {
+		return fixed.Price{}, fmt.Errorf("%w: cannot rebase %s PrevClose from KIS factor on %s", ErrUnmappedKISAdjFactorJump, cur.Bar.Symbol, cur.Bar.Date.ISO())
+	}
+	return base, nil
+}
+
+func splitCanLeaveFraction(num, den int64) bool {
+	return den/gcdInt64(num, den) > 1
+}

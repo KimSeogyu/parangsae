@@ -123,16 +123,8 @@ func stripDecimalSign(s string) (string, bool) {
 }
 
 func splitDecimalParts(s string) (string, string, error) {
-	parts := strings.Split(s, ".")
-	if len(parts) > 2 {
-		return "", "", ErrInvalidText
-	}
-	intPart := parts[0]
-	fracPart := ""
-	if len(parts) == 2 {
-		fracPart = parts[1]
-	}
-	if strings.Contains(fracPart, ",") {
+	intPart, fracPart, _ := strings.Cut(s, ".")
+	if strings.ContainsAny(fracPart, ".,") {
 		return "", "", ErrInvalidText
 	}
 	if strings.Contains(intPart, ",") {

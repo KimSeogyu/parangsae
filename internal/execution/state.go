@@ -13,6 +13,7 @@ const (
 	maxWALLineBytes               = 4 * 1024 * 1024
 	DefaultMaxAttempts            = 2
 	DefaultNotFoundAuthorityBound = 30 * time.Second
+	maxConsecutiveStatusMisses    = 3
 )
 
 type Mode uint8
@@ -255,6 +256,7 @@ var (
 	ErrInvalidReceipt        = errors.New("execution: invalid or unverified proven receipt")
 	ErrWALLocked             = errors.New("execution: wal file is locked by another process")
 	ErrWALClosed             = errors.New("execution: wal is closed")
+	ErrWALVenue              = errors.New("execution: wal belongs to another venue")
 	ErrCorruptWAL            = errors.New("execution: corrupt wal record")
 	ErrEmptyClientOrderID    = errors.New("execution: client order id required")
 	ErrInvalidOrder          = errors.New("execution: invalid order request")
@@ -270,4 +272,7 @@ var (
 	ErrOrderNotionalCap      = errors.New("execution: order exceeds max-order-krw cap")
 	ErrDailyLossKillSwitch   = errors.New("execution: daily loss kill-switch active")
 	ErrAmbiguousOrder        = errors.New("execution: ambiguous unattributed broker order")
+	ErrOrderNotSent          = errors.New("execution: order request never reached the broker")
+	ErrStatusUnavailable     = errors.New("execution: broker order status temporarily unavailable")
+	ErrStatusUnconfirmed     = errors.New("execution: working order status unconfirmed by the last sync")
 )

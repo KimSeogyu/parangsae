@@ -18,9 +18,9 @@ func (l *Ledger) ApplyFill(ev FillEvent) error {
 	if ev.Symbol == "" {
 		return ErrInvalidAction
 	}
-	snap := l.Clone()
+	rollback := l.beginFill(ev.Symbol)
 	if err := l.applyFillUnchecked(ev); err != nil {
-		l.restoreFrom(snap)
+		rollback.undo(l)
 		return err
 	}
 	return nil

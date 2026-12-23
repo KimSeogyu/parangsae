@@ -97,7 +97,7 @@ func buildExactNotionalFillEvents(req exactFillRequest) ([]ledger.FillEvent, err
 	return splitExactNotionalEvents(req, basePx)
 }
 
-func (r *liveRunner) recordFillEventsAndLoss(fillDate timeline.Date, clientOrderID string, events []ledger.FillEvent) error {
+func (r *liveRunner) recordFillEventsAndLoss(fillDate timeline.Date, clientOrderID string, events []ledger.FillEvent, applied liveAppliedFill) error {
 	if len(events) == 0 {
 		return nil
 	}
@@ -105,7 +105,7 @@ func (r *liveRunner) recordFillEventsAndLoss(fillDate timeline.Date, clientOrder
 	snap := r.led.Clone()
 	var totalCostTicks int64
 	for _, ev := range events {
-		if err := r.led.ApplyFill(ev); err != nil {
+		if err := bookConfirmedFill(r.led, ev); err != nil {
 			r.led = snap
 			r.logger.Error("apply fill to local ledger failed", "client_order_id", clientOrderID, "err", err)
 			return err
@@ -120,12 +120,19 @@ func (r *liveRunner) recordFillEventsAndLoss(fillDate timeline.Date, clientOrder
 			return cErr
 		}
 	}
+	if err := r.state.addAppliedFill(clientOrderID, applied); err != nil {
+		r.led = snap
+		return err
+	}
 	r.updateStateAfterFill(events[len(events)-1])
+	if err := r.recordDailyLossDelta(fillDate, clientOrderID, prevRealizedTicks, totalCostTicks); err != nil {
+		return err
+	}
 	if err := saveLiveSnapshot(r.ledgerStatePath, r.led, r.state); err != nil {
 		r.logger.Error("persist ledger snapshot after fill failed", "client_order_id", clientOrderID, "err", err)
 		return err
 	}
-	return r.recordDailyLossDelta(fillDate, clientOrderID, prevRealizedTicks, totalCostTicks)
+	return nil
 }
 
 func (r *liveRunner) updateStateAfterFill(lastEv ledger.FillEvent) {
@@ -136,10 +143,7 @@ func (r *liveRunner) updateStateAfterFill(lastEv ledger.FillEvent) {
 	if lastEv.Side == ledger.SideSell && livePosQty(r.led, lastEv.Symbol).IsZero() && !r.hasActiveSymbolOrder(lastEv.Symbol) {
 		r.state.markAllSymbolOffersFilled(lastEv.Symbol)
 		r.state.bumpExitEpoch(lastEv.Symbol)
-		delete(r.state.targetExit, lastEv.Symbol)
-		delete(r.state.pendingRcept, lastEv.Symbol)
-		delete(r.state.entryAvail, lastEv.Symbol)
-		delete(r.state.symbolMarket, lastEv.Symbol)
+		r.clearSymbolTarget(lastEv.Symbol)
 	}
 }
 
@@ -154,11 +158,16 @@ func (r *liveRunner) recordDailyLossDelta(fillDate timeline.Date, clientOrderID 
 	if pnlDelta >= 0 {
 		return nil
 	}
-	lossTicks, err := fixed.CheckedSub(0, pnlDelta)
+	bookedTicks, err := fixed.CheckedSub(r.state.bookedLoss[fillDate.ISO()], pnlDelta)
 	if err != nil {
 		return err
 	}
-	if lErr := r.guard.AddDailyLoss(fillDate, fixed.NewCash(lossTicks)); lErr != nil {
+	r.state.bookedLoss[fillDate.ISO()] = bookedTicks
+	unloggedTicks, err := fixed.CheckedSub(bookedTicks, r.guard.DailyLoss(fillDate).Ticks())
+	if err != nil || unloggedTicks <= 0 {
+		return err
+	}
+	if lErr := r.guard.AddDailyLoss(fillDate, fixed.NewCash(unloggedTicks)); lErr != nil {
 		r.logger.Error("record daily loss failed", "client_order_id", clientOrderID, "err", lErr)
 		return lErr
 	}
@@ -166,7 +175,11 @@ func (r *liveRunner) recordDailyLossDelta(fillDate timeline.Date, clientOrderID 
 }
 
 func (r *liveRunner) recordFillAndLoss(fillDate timeline.Date, clientOrderID string, ev ledger.FillEvent) error {
-	return r.recordFillEventsAndLoss(fillDate, clientOrderID, []ledger.FillEvent{ev})
+	notional, err := fixed.CalcNotional(ev.Price, ev.Qty)
+	if err != nil {
+		return err
+	}
+	return r.recordFillEventsAndLoss(fillDate, clientOrderID, []ledger.FillEvent{ev}, liveAppliedFill{qtyTicks: ev.Qty.Ticks(), notionalTicks: notional.Ticks()})
 }
 
 func (r *liveRunner) applyDispatchedFill(todayDate timeline.Date, ord execution.OrderRequest, rep execution.OrderReport) error {
@@ -185,7 +198,13 @@ func (r *liveRunner) applyDispatchedFill(todayDate timeline.Date, ord execution.
 	if err != nil {
 		return err
 	}
-	return r.recordFillEventsAndLoss(todayDate, ord.ClientOrderID, events)
+	appliedNotional := rep.CumFillNotional
+	if appliedNotional.Ticks() <= 0 {
+		if appliedNotional, err = fixed.CalcNotional(fillPx, rep.FilledQty); err != nil {
+			return err
+		}
+	}
+	return r.recordFillEventsAndLoss(todayDate, ord.ClientOrderID, events, liveAppliedFill{qtyTicks: rep.FilledQty.Ticks(), notionalTicks: appliedNotional.Ticks()})
 }
 
 func resolveDeltaFillPrice(delta execution.FillDelta, ordEntry execution.OrderEntry, hasOrd bool) (fixed.Price, error) {
@@ -204,26 +223,6 @@ func resolveDeltaFillPrice(delta execution.FillDelta, ordEntry execution.OrderEn
 		}
 	}
 	return fillPx, nil
-}
-
-func computeDeltaFees(delta execution.FillDelta, deltaNotional fixed.Notional, effMarket instrument.Market, settleDate timeline.Date) (fixed.Notional, fixed.Notional, error) {
-	sched := instrument.DefaultKRXSchedule(effMarket)
-	feeBps := sched.SellFeeBps
-	if delta.Side == ledger.SideBuy {
-		feeBps = sched.BuyFeeBps
-	}
-	fee, err := deltaNotional.FeeCeil(feeBps)
-	if err != nil {
-		return fixed.Notional{}, fixed.Notional{}, err
-	}
-	tax, _ := fixed.NewNotional(0)
-	if delta.Side == ledger.SideSell {
-		tax, err = deltaNotional.FeeCeil(sched.SellTaxBpsForMarket(effMarket, settleDate))
-		if err != nil {
-			return fixed.Notional{}, fixed.Notional{}, err
-		}
-	}
-	return fee, tax, nil
 }
 
 func (r *liveRunner) applyFillDelta(todayDate timeline.Date, delta execution.FillDelta) error {
@@ -252,18 +251,21 @@ func (r *liveRunner) applyFillDelta(todayDate timeline.Date, delta execution.Fil
 			return err
 		}
 	}
-	fee, tax, err := computeDeltaFees(delta, deltaNotional, effMarket, settleDate)
+	costs, err := computeDeltaCosts(deltaCostRequest{
+		side: delta.Side, notional: deltaNotional, priorNotionalTicks: r.state.appliedFills[delta.ClientOrderID].notionalTicks,
+		market: effMarket, settleDate: settleDate,
+	})
 	if err != nil {
 		return err
 	}
 	events, err := buildExactNotionalFillEvents(exactFillRequest{
 		fillDate: fillDate, settleDate: settleDate, symbol: delta.Symbol, side: delta.Side,
-		qty: delta.DeltaQty, fillPx: fillPx, targetNotional: deltaNotional, fee: fee, tax: tax,
+		qty: delta.DeltaQty, fillPx: fillPx, targetNotional: deltaNotional, fee: costs.fee, tax: costs.tax,
 	})
 	if err != nil {
 		return err
 	}
-	return r.recordFillEventsAndLoss(fillDate, delta.ClientOrderID, events)
+	return r.recordFillEventsAndLoss(fillDate, delta.ClientOrderID, events, liveAppliedFill{qtyTicks: delta.DeltaQty.Ticks(), notionalTicks: deltaNotional.Ticks(), costSlackTicks: costs.slackTicks})
 }
 
 func (r *liveRunner) resolveDeltaMarket(delta execution.FillDelta, ordEntry execution.OrderEntry, hasOrd bool) instrument.Market {

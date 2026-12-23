@@ -44,6 +44,7 @@ var (
 var (
 	_ execution.ExecutionPort         = (*Client)(nil)
 	_ execution.UnattributedOrderPort = (*Client)(nil)
+	_ execution.OrderValidator        = (*Client)(nil)
 )
 
 type Config struct {
@@ -54,10 +55,11 @@ type Config struct {
 	AccountNo      string
 	ProdCode       string
 	TokenCachePath string
+	provenance     credentialProvenance
 }
 
 func (cfg Config) String() string {
-	return fmt.Sprintf("kis.Config{Mode:%s BaseURL:%s AppKey:[REDACTED] AppSecret:[REDACTED] AccountNo:[REDACTED] ProdCode:[REDACTED]}", cfg.Mode.String(), sanitizeBaseURLForLog(cfg.BaseURL))
+	return fmt.Sprintf("kis.Config{Mode:%s BaseURL:%s AppKey:[REDACTED] AppSecret:[REDACTED] AccountNo:[REDACTED] ProdCode:[REDACTED] Credentials:%s}", cfg.Mode.String(), sanitizeBaseURLForLog(cfg.BaseURL), cfg.provenance.String())
 }
 
 func (cfg Config) GoString() string {
@@ -70,6 +72,8 @@ type SymbolMeta struct {
 	StatusCode string
 	IsDelisted bool
 }
+
+const DailyRowFinalAfterClose = 150 * time.Minute
 
 type DualDailyBar struct {
 	Bar      pit.MarketBar
@@ -193,83 +197,6 @@ func defaultBaseURL(mode execution.Mode) string {
 	return BaseURLPaper
 }
 
-func requirementsForMode(mode execution.Mode) ([]secrets.Requirement, []string, []string) {
-	if mode == execution.ModeLive {
-		return []secrets.Requirement{
-				{Label: "app_key", Names: []string{"KIS_LIVE_APP_KEY", "KIS_APP_KEY", "KIS_APPKEY"}},
-				{Label: "app_secret", Names: []string{"KIS_LIVE_APP_SECRET", "KIS_APP_SECRET", "KIS_APPSECRET"}},
-				{Label: "account_no", Names: []string{"KIS_LIVE_ACCOUNT_NO", "KIS_ACCOUNT_NO", "KIS_CANO", "KIS_ACCOUNT"}},
-			},
-			[]string{"KIS_LIVE_PROD_CODE", "KIS_PROD_CODE", "KIS_ACNT_PRDT_CD"},
-			[]string{"KIS_LIVE_BASE_URL", "KIS_BASE_URL"}
-	}
-	return []secrets.Requirement{
-			{Label: "app_key", Names: []string{"KIS_PAPER_APP_KEY", "KIS_VTS_APP_KEY", "KIS_APP_KEY", "KIS_APPKEY"}},
-			{Label: "app_secret", Names: []string{"KIS_PAPER_APP_SECRET", "KIS_VTS_APP_SECRET", "KIS_APP_SECRET", "KIS_APPSECRET"}},
-			{Label: "account_no", Names: []string{"KIS_PAPER_ACCOUNT_NO", "KIS_VTS_ACCOUNT_NO", "KIS_ACCOUNT_NO", "KIS_CANO", "KIS_ACCOUNT"}},
-		},
-		[]string{"KIS_PAPER_PROD_CODE", "KIS_VTS_PROD_CODE", "KIS_PROD_CODE", "KIS_ACNT_PRDT_CD"},
-		[]string{"KIS_PAPER_BASE_URL", "KIS_VTS_BASE_URL", "KIS_BASE_URL"}
-}
-
-func CredentialStatus(store *secrets.Store, mode execution.Mode) []secrets.FieldStatus {
-	reqs, _, _ := requirementsForMode(mode)
-	return store.Inspect(reqs)
-}
-
-func isASCIIDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func LoadConfigFromStore(store *secrets.Store, mode execution.Mode) (Config, error) {
-	reqs, prodNames, urlNames := requirementsForMode(mode)
-	resolved, resolveErr := store.Resolve(reqs)
-	baseRes, _ := store.Lookup(urlNames...)
-	prodRes, _ := store.Lookup(prodNames...)
-	cfg := Config{
-		Mode:      mode,
-		BaseURL:   baseRes.Value,
-		AppKey:    resolved["app_key"],
-		AppSecret: resolved["app_secret"],
-		AccountNo: resolved["account_no"],
-		ProdCode:  prodRes.Value,
-	}
-	if strings.Contains(cfg.AccountNo, "-") {
-		parts := strings.SplitN(cfg.AccountNo, "-", 2)
-		cfg.AccountNo = strings.TrimSpace(parts[0])
-		if cfg.ProdCode == "" && len(parts) == 2 {
-			cfg.ProdCode = strings.TrimSpace(parts[1])
-		}
-	} else if len(cfg.AccountNo) == 10 && isASCIIDigits(cfg.AccountNo) {
-		rawAcct := cfg.AccountNo
-		cfg.AccountNo = rawAcct[:8]
-		if cfg.ProdCode == "" {
-			cfg.ProdCode = rawAcct[8:]
-		}
-	}
-	if cfg.ProdCode == "" {
-		cfg.ProdCode = "01"
-	}
-	if cfg.BaseURL == "" {
-		cfg.BaseURL = defaultBaseURL(mode)
-	}
-	if cfg.AppKey == "" || cfg.AppSecret == "" || cfg.AccountNo == "" {
-		if resolveErr != nil {
-			return Config{}, fmt.Errorf("%w: %w", ErrMissingCreds, resolveErr)
-		}
-		return Config{}, ErrMissingCreds
-	}
-	return cfg, nil
-}
-
 func NewClient(cfg Config) (*Client, error) {
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = defaultBaseURL(cfg.Mode)
@@ -283,6 +210,10 @@ func NewClient(cfg Config) (*Client, error) {
 	if cfg.ProdCode == "" {
 		cfg.ProdCode = "01"
 	}
+	return newPacedClient(cfg), nil
+}
+
+func newPacedClient(cfg Config) *Client {
 	baseTrim := strings.TrimRight(cfg.BaseURL, "/")
 	if cfg.TokenCachePath == "" && (baseTrim == BaseURLPaper || baseTrim == BaseURLLive) {
 		if cacheDir, err := secrets.DefaultCacheDir(); err == nil && cacheDir != "" {
@@ -310,5 +241,5 @@ func NewClient(cfg Config) (*Client, error) {
 		},
 		minInterval:   minInterval,
 		rateRetryWait: rateRetryWait,
-	}, nil
+	}
 }

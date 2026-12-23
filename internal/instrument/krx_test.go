@@ -165,7 +165,7 @@ func TestKRXCalendar2015To2030HolidaysSubstitutesAndExRights(t *testing.T) {
 		t.Fatalf("zero date calendar helpers must return zero date")
 	}
 
-	for _, ymd := range krxSpecialClosures2015To2030 {
+	for _, ymd := range krxSpecialClosures2013To2030 {
 		d := timeline.MakeDate(ymd/10000, time.Month((ymd/100)%100), ymd%100)
 		if IsKRXTradingDay(d) {
 			t.Fatalf("special closure %s must be closed", d.ISO())

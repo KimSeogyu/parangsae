@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"strings"
-	"time"
+	"errors"
 
 	"parangsae/internal/broker/kis"
 	"parangsae/internal/instrument"
@@ -54,36 +52,22 @@ func hasAnyBarAfterDate(kisBars []kis.DualDailyBar, krxBars, fcBars []pit.Market
 	return false
 }
 
-func isFilingCoveredByVerifiedBars(bars []pit.MarketBar, delistAvailUs timeline.UtcMicros, filingDate timeline.Date, filingAvail timeline.AvailableTs) bool {
-	hasAnyVerified := false
-	for _, b := range bars {
-		if b.VerifiedRaw && !b.IsDelisted && !b.IsHalted {
-			hasAnyVerified = true
-			break
+func (cs *collectState) symbolFinalSession(sym string, onOrAfter timeline.Date) timeline.Date {
+	if cs.usesFChartTier(sym) {
+		return lastFinalKRXSession(cs.endDate, cs.fchartRecBySym[sym].CollectedAtUs)
+	}
+	for _, span := range cs.requiredSpans(sym) {
+		if !onOrAfter.After(span.To) {
+			return instrument.PrevOrSameKRXTradingDay(span.To)
 		}
 	}
-	if !hasAnyVerified {
-		return false
-	}
-	availUs := filingAvail.Micros()
-	if availUs <= 0 {
-		availUs = filingDate.KSTMarketOpenMicros() + eod1800OffsetMicros
-	}
-	needNextDay := availUs >= filingDate.KSTMarketCloseMicros()
-	for _, b := range bars {
-		if !b.VerifiedRaw || b.IsDelisted || b.IsHalted {
-			continue
-		}
-		if b.Date.KSTMarketCloseMicros() > availUs && (!needNextDay || b.Date.After(filingDate)) {
-			return true
-		}
-	}
-	return delistAvailUs > availUs
+	return cs.lastFinalSession
 }
 
-func (cs *collectState) resolveSymbolDelistInfo(ctx context.Context, sym string, windowFinal timeline.Date, windowNearLive bool) DelistInfo {
+func (cs *collectState) resolveSymbolDelistInfo(ctx context.Context, sym string, windowNearLive bool) DelistInfo {
 	kisBars, krxBars, fcBars := cs.kisBarsBySym[sym], cs.krxRawBarsBySym[sym], cs.fchartBarsBySym[sym]
 	tLast := lastActiveSymbolDate(kisBars, krxBars, fcBars)
+	windowFinal := cs.symbolFinalSession(sym, tLast)
 	entry, ok := cs.fileMarketMap[sym]
 	delist := lookupDelistFromMap(entry, ok, delistDateWindow{endDate: cs.endDate, tLast: tLast, windowFinal: windowFinal})
 	if delist.IsDelisted || !windowNearLive || tLast.IsZero() || !tLast.Before(windowFinal) {
@@ -117,34 +101,7 @@ func (cs *collectState) checkKISDelisted(ctx context.Context, sym string) bool {
 	return hasMeta && meta.IsDelisted
 }
 
-func (cs *collectState) enforceSurvivorshipGate(reconciled map[string][]pit.MarketBar, delistAvail map[string]timeline.UtcMicros) error {
-	if cs.opt.allowMissingDelisted {
-		return nil
-	}
-	var missing []string
-	for _, ld := range cs.linkedDocs {
-		if _, ok := matchEventDisclosureFamily(ld.Item.ReportNm); !ok {
-			continue
-		}
-		sym := ld.Item.StockCode
-		fdt, err := parseFilingDate(ld.Item)
-		if err != nil {
-			return collectExitError{code: 1, err: err}
-		}
-		if !isFilingCoveredByVerifiedBars(reconciled[sym], delistAvail[sym], fdt, ld.AvailableTs) {
-			missing = append(missing, fmt.Sprintf("%s(corp_code=%s,corp_name=%s,rcept_no=%s,rcept_dt=%s)",
-				sym, cs.corpCodeBySym[sym], cs.corpNameBySym[sym], ld.Item.RceptNo, fdt.Compact()))
-		}
-	}
-	if len(missing) > 0 {
-		err := fmt.Errorf("%w: %s", ErrSurvivorshipGap, strings.Join(missing, ", "))
-		cs.logger.Error("survivorship gate blocked stream output", "err", err)
-		return collectExitError{code: 1, err: err}
-	}
-	return nil
-}
-
-func (cs *collectState) appendDisclosureStreamRecords(out []StreamRecord, reconciled map[string][]pit.MarketBar, delistAvail map[string]timeline.UtcMicros) ([]StreamRecord, error) {
+func (cs *collectState) appendDisclosureStreamRecords(out []StreamRecord) ([]StreamRecord, error) {
 	for _, ld := range cs.linkedDocs {
 		fam, ok := matchEventDisclosureFamily(ld.Item.ReportNm)
 		if !ok {
@@ -154,9 +111,6 @@ func (cs *collectState) appendDisclosureStreamRecords(out []StreamRecord, reconc
 		fdt, err := parseFilingDate(ld.Item)
 		if err != nil {
 			return nil, collectExitError{code: 1, err: err}
-		}
-		if cs.opt.allowMissingDelisted && !isFilingCoveredByVerifiedBars(reconciled[sym], delistAvail[sym], fdt, ld.AvailableTs) {
-			continue
 		}
 		mktStr, err := FormatMarket(cs.resolvedMarket[sym])
 		if err != nil {
@@ -175,24 +129,39 @@ func (cs *collectState) appendDisclosureStreamRecords(out []StreamRecord, reconc
 	return out, nil
 }
 
+func (cs *collectState) reconcileTargets(ctx context.Context, acc *streamCollectAcc) error {
+	var failed []error
+	for _, sym := range cs.targetSyms {
+		if err := cs.appendSymbolRecords(ctx, sym, acc); err != nil {
+			failed = append(failed, err)
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	return collectExitError{code: 1, err: errors.Join(failed...)}
+}
+
 func (cs *collectState) writeCollectStream(ctx context.Context) error {
-	windowFinal := instrument.PrevOrSameKRXTradingDay(cs.endDate)
-	todayKST := timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro()))
+	todayKST := timeline.DateFromKSTMicros(cs.collectStartUs)
 	acc := &streamCollectAcc{
-		windowFinal:    windowFinal,
-		windowNearLive: todayKST.DaysSince(windowFinal) <= 10,
+		windowNearLive: todayKST.DaysSince(instrument.PrevOrSameKRXTradingDay(cs.endDate)) <= 10,
 		reconciled:     make(map[string][]pit.MarketBar, len(cs.targetSyms)),
 		delistAvail:    make(map[string]timeline.UtcMicros, len(cs.targetSyms)),
 	}
-	for _, sym := range cs.targetSyms {
-		if err := cs.appendSymbolRecords(ctx, sym, acc); err != nil {
-			return err
-		}
+	if err := cs.reconcileTargets(ctx, acc); err != nil {
+		return err
+	}
+	if err := cs.enforceExplicitUniverse(acc.reconciled); err != nil {
+		return err
 	}
 	if err := cs.enforceSurvivorshipGate(acc.reconciled, acc.delistAvail); err != nil {
 		return err
 	}
-	allRecords, err := cs.appendDisclosureStreamRecords(acc.records, acc.reconciled, acc.delistAvail)
+	if err := cs.enforceBarsReachWindowEnd(acc); err != nil {
+		return err
+	}
+	allRecords, err := cs.appendDisclosureStreamRecords(acc.records)
 	if err != nil {
 		return err
 	}
@@ -207,6 +176,10 @@ func (cs *collectState) writeCollectStream(ctx context.Context) error {
 	}
 	if err := WriteStreamJSONL(cs.opt.streamOut, allRecords); err != nil {
 		cs.logger.Error("write stream jsonl failed", "path", cs.opt.streamOut, "err", err)
+		return collectExitError{code: 1, err: err}
+	}
+	if _, _, err := loadReportedStream(cs.opt.streamOut, cs.logger); err != nil {
+		cs.logger.Error("written stream jsonl does not load", "path", cs.opt.streamOut, "err", err)
 		return collectExitError{code: 1, err: err}
 	}
 	cs.logger.Info("canonical stream jsonl written", "path", cs.opt.streamOut, "records", len(allRecords))

@@ -31,6 +31,10 @@ func isRateLimitBody(body []byte) bool {
 	return extractKISErrorCode(body) == "EGW00201"
 }
 
+func isTokenIssuanceLimitBody(body []byte) bool {
+	return extractKISErrorCode(body) == "EGW00133"
+}
+
 func isExpiredTokenCode(code string) bool {
 	switch strings.TrimSpace(code) {
 	case "EGW00121", "EGW00122", "EGW00123":
@@ -124,13 +128,6 @@ func (c *Client) scrubWithToken(s, tok string) string {
 	return out
 }
 
-func (c *Client) scrub(s string) string {
-	c.mu.Lock()
-	tok := c.token
-	c.mu.Unlock()
-	return c.scrubWithToken(s, tok)
-}
-
 func (c *Client) scrubURLWithToken(rawURL, tok string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -192,22 +189,28 @@ func extractAPIErrorCodeMsg(body []byte) (string, string, bool) {
 	return code, msg, true
 }
 
-func (c *Client) apiErrorWithToken(op string, statusCode int, body []byte, tok string) error {
-	if code, msg, ok := extractAPIErrorCodeMsg(body); ok {
-		code = c.scrubWithToken(code, tok)
-		msg = c.scrubWithToken(msg, tok)
-		if code != "" || msg != "" {
-			return fmt.Errorf("%w: %s status=%d code=%s msg=%s", ErrAPIRejected, op, statusCode, code, msg)
-		}
+func (c *Client) diagnostic(trID string) string {
+	var b strings.Builder
+	b.WriteString("mode=")
+	b.WriteString(c.cfg.Mode.String())
+	if trID != "" {
+		b.WriteString(" tr_id=")
+		b.WriteString(trID)
 	}
-	return fmt.Errorf("%w: %s status=%d", ErrAPIRejected, op, statusCode)
+	b.WriteString(" credentials=")
+	b.WriteString(c.cfg.provenance.String())
+	return b.String()
 }
 
-func (c *Client) apiError(op string, statusCode int, body []byte) error {
-	c.mu.Lock()
-	tok := c.token
-	c.mu.Unlock()
-	return c.apiErrorWithToken(op, statusCode, body, tok)
+func (c *Client) apiErrorWithToken(op string, res httpResult) error {
+	if code, msg, ok := extractAPIErrorCodeMsg(res.body); ok {
+		code = c.scrubWithToken(code, res.token)
+		msg = c.scrubWithToken(msg, res.token)
+		if code != "" || msg != "" {
+			return fmt.Errorf("%w: %s status=%d code=%s msg=%s [%s]", ErrAPIRejected, op, res.statusCode, code, msg, c.diagnostic(res.trID))
+		}
+	}
+	return fmt.Errorf("%w: %s status=%d [%s]", ErrAPIRejected, op, res.statusCode, c.diagnostic(res.trID))
 }
 
 func parseAPIError(op string, statusCode int, body []byte) error {

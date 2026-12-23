@@ -72,6 +72,22 @@ func TestBlackboxAll12StrategiesNonHollowCourtP1P2(t *testing.T) {
 			return int64(30_000 - max(0, i-1)*100), int64(30_000 - i*100), int64(30_000 - max(0, i-1)*100)
 		})...,
 	)
+	var regimeSeries []timeline.Fact
+	for i := 0; i < 30; i++ {
+		d := instrument.AddKRXTradingDays(start, i)
+		av := d.KSTMarketCloseMicros()
+		for _, s := range []struct {
+			name string
+			unit pit.MetricUnit
+			exp  int8
+			val  int64
+		}{{"VKOSPI", pit.UnitIndex, -2, 1800}, {"USDKRW", pit.UnitIndex, -2, 133000}, {"KR_3Y_YIELD", pit.UnitBps, 0, 350}} {
+			regimeSeries = append(regimeSeries, timeline.Fact{
+				Kind: timeline.FactSeries, TS: bbTS(av, av),
+				Payload: pit.SeriesRecord{Date: d, Series: s.name, Unit: s.unit, Value: s.val, ScaleExp: s.exp, RevisionID: "eod", AvailableTs: timeline.NewAvailableTs(av)},
+			})
+		}
+	}
 	stockBars := bbDailyBars("005930", instrument.MarketKRXKOSPI, start, 30, func(i int) (int64, int64, int64) {
 		return 50_000, 50_000, 50_000
 	})
@@ -154,7 +170,7 @@ func TestBlackboxAll12StrategiesNonHollowCourtP1P2(t *testing.T) {
 		},
 		{name: "etf_cta", mkt: instrument.MarketKRXETF, facts: etfBars},
 		{name: "etf_risk_parity", mkt: instrument.MarketKRXETF, facts: etfBars},
-		{name: "regime_switch", mkt: instrument.MarketKRXETF, facts: etfBars},
+		{name: "regime_switch", mkt: instrument.MarketKRXETF, facts: append(append([]timeline.Fact(nil), etfBars...), regimeSeries...)},
 		{name: "residual_mom", mkt: instrument.MarketKRXKOSPI, facts: pairBars},
 		{
 			name: "buyback_cliff", mkt: instrument.MarketKRXKOSPI,

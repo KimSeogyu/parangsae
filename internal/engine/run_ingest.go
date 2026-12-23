@@ -9,7 +9,7 @@ import (
 )
 
 func (rs *runState) ingestStepFacts(dt timeline.DecisionTime) (timeline.Date, error) {
-	rs.stepFactsBuf = rs.stepFactsBuf[:0]
+	rs.stepFacts = rs.stepFacts[:0]
 	rs.stepBars = rs.stepBars[:0]
 	rs.stepActions = rs.stepActions[:0]
 	var explicitDate timeline.Date
@@ -18,7 +18,7 @@ func (rs *runState) ingestStepFacts(dt timeline.DecisionTime) (timeline.Date, er
 		if !ok {
 			return explicitDate, nil
 		}
-		rs.stepFactsBuf = append(rs.stepFactsBuf, cf)
+		rs.stepFacts = append(rs.stepFacts, cf)
 		if err := rs.ingestSingleFact(cf.Value(), &explicitDate); err != nil {
 			return timeline.Date{}, err
 		}
@@ -129,19 +129,8 @@ func (rs *runState) invokeStrategy(dt timeline.DecisionTime, ctxDate timeline.Da
 	for _, po := range rs.queued {
 		rs.pendingBySym[po.req.Symbol]++
 	}
-	ctx := CausalContext{
-		decision:     dt,
-		date:         ctxDate,
-		stream:       rs.stream,
-		stepFacts:    rs.stepFactsBuf,
-		led:          rs.led,
-		marks:        rs.res.Marks,
-		latestBars:   rs.latestBars,
-		discIdx:      rs.discIdx,
-		fundIdx:      rs.fundIdx,
-		seriesIdx:    rs.seriesIdx,
-		pendingBySym: rs.pendingBySym,
-	}
+	rs.decision, rs.date = dt, ctxDate
+	ctx := CausalContext{state: &rs.visibleState}
 	orders, err := invokeOnDecision(rs.strat, &ctx)
 	if err != nil {
 		return fmt.Errorf("strategy %s at %d: %w", rs.strat.Name(), dt.Micros(), err)
@@ -150,7 +139,7 @@ func (rs *runState) invokeStrategy(dt timeline.DecisionTime, ctxDate timeline.Da
 		return nil
 	}
 	canonical := sortOrdersCanonical(orders)
-	rs.res.Decisions = append(rs.res.Decisions, DecisionRecord{
+	rs.res.Decisions = append(withRoom(rs, rs.res.Decisions), DecisionRecord{
 		DecisionTime: dt,
 		Orders:       canonical,
 	})
@@ -177,7 +166,7 @@ func (rs *runState) invokeStrategy(dt timeline.DecisionTime, ctxDate timeline.Da
 }
 
 func (rs *runState) recordEquity(dt timeline.DecisionTime, ctxDate, acctDate timeline.Date) error {
-	if err := rs.led.VerifyConservation(rs.res.Marks); err != nil {
+	if err := rs.conservation.Verify(rs.led, rs.res.Marks); err != nil {
 		rs.res.ConservationErr = err
 		return err
 	}

@@ -24,6 +24,9 @@ type amendScanState struct {
 }
 
 func splitRightsAmendmentSections(plainText string) (string, string) {
+	if body := event.RestatedBody(plainText); len(body) < len(plainText) {
+		return body, ""
+	}
 	norm := strings.ReplaceAll(strings.ReplaceAll(plainText, "\r\n", "\n"), "\r", "\n")
 	lines := strings.Split(norm, "\n")
 	scanLimit := min(len(lines), 80)

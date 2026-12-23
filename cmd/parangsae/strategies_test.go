@@ -1,7 +1,6 @@
 package main
 
 import (
-	"math/big"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,11 +20,11 @@ import (
 )
 
 func TestWave3IntegerMathHelpers(t *testing.T) {
-	if got := isqrtBig(big.NewInt(0)); got != 0 {
-		t.Fatalf("isqrtBig(0) = %d", got)
+	if got := isqrtUint64(0); got != 0 {
+		t.Fatalf("isqrtUint64(0) = %d", got)
 	}
-	if got := isqrtBig(big.NewInt(144)); got != 12 {
-		t.Fatalf("isqrtBig(144) = %d", got)
+	if got := isqrtUint64(144); got != 12 {
+		t.Fatalf("isqrtUint64(144) = %d", got)
 	}
 	p1, _ := fixed.PriceFromInt(10_000)
 	p2, _ := fixed.PriceFromInt(10_500)
@@ -116,6 +115,17 @@ func makeWave3ETFStream(t *testing.T, n int) *timeline.Stream {
 			Payload: pit.SeriesRecord{
 				Date: d, Series: "USDKRW", Symbol: "", Unit: pit.UnitIndex,
 				Value: fxVal, ScaleExp: -2, RevisionID: "eod", AvailableTs: timeline.NewAvailableTs(ts),
+			},
+		})
+		seq++
+		facts = append(facts, timeline.Fact{
+			TS:     timeline.Timestamps{Event: timeline.NewEventTs(ts), Available: timeline.NewAvailableTs(ts)},
+			Seq:    seq,
+			Symbol: "",
+			Kind:   timeline.FactSeries,
+			Payload: pit.SeriesRecord{
+				Date: d, Series: "KR_3Y_YIELD", Symbol: "", Unit: pit.UnitBps,
+				Value: 350, ScaleExp: 0, RevisionID: "eod", AvailableTs: timeline.NewAvailableTs(ts),
 			},
 		})
 		seq++
@@ -595,7 +605,7 @@ func TestCollectAndReconcileAcceptMarketKRXETF(t *testing.T) {
 			},
 			AdjClose: pxClose,
 		}},
-		dartActionsOK: true,
+		delist: DelistInfo{},
 	})
 	if err != nil || len(bars) != 1 || bars[0].Market != instrument.MarketKRXETF || !bars[0].VerifiedRaw {
 		t.Fatalf("expected reconciled verified MarketKRXETF bar, got len=%d err=%v bars=%+v", len(bars), err, bars)

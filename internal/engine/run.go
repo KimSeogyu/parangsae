@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"sort"
 
 	"parangsae/internal/execution"
 	"parangsae/internal/fixed"
@@ -16,35 +17,33 @@ type barCapKey struct {
 }
 
 type runState struct {
+	visibleState
 	cfg               RunConfig
 	strat             Strategy
-	stream            *timeline.Stream
 	cur               timeline.StreamCursor
-	led               *ledger.Ledger
+	conservation      *ledger.ConservationCheck
 	res               *RunResult
 	effCollateralBps  fixed.Bps
 	effMaturityDays   int
 	missingBarLimit   int
-	latestBars        map[string]pit.MarketBar
 	directBarMark     map[string]bool
 	delistedSyms      map[string]bool
 	seenOrderIDs      map[string]bool
 	entitlementSpecs  map[string]entitlementMarkSpec
-	discIdx           *pit.DisclosureIndex
-	fundIdx           *pit.FundamentalIndex
-	seriesIdx         *pit.SeriesIndex
 	parentSym         map[string]string
 	childrenByRoot    map[string][]string
 	activeEpisodes    map[string]*symbolEpisode
 	queued            []pendingOrder
-	stepFactsBuf      []timeline.Causal[timeline.Fact]
 	stepBars          []pit.MarketBar
 	stepActions       []ledger.CorpAction
 	barsBySym         map[string][]pit.MarketBar
-	pendingBySym      map[string]int
+	groupedSyms       []string
+	offeredBars       offeredBars
 	barFilledQtyTicks map[barCapKey]int64
 	preCloseMarks     map[string]fixed.Price
 	openMarks         map[string]fixed.Price
+	preCloseMarksBuf  map[string]fixed.Price
+	openMarksBuf      map[string]fixed.Price
 	prevAcctDate      timeline.Date
 	lastCtxDate       timeline.Date
 }
@@ -105,29 +104,35 @@ func newRunState(stream *timeline.Stream, strat Strategy, cfg RunConfig, numTime
 		ZeroBasisEntitlements: make(map[string]bool),
 	}
 	return &runState{
-		cfg:              cfg,
-		strat:            strat,
-		stream:           stream,
-		cur:              stream.Cursor(),
-		led:              led,
-		res:              res,
-		effCollateralBps: effCollateralBps,
-		effMaturityDays:  effMaturityDays,
-		missingBarLimit:  max(MaxMissingBarSessions, cfg.FillDelayBars+4),
-		latestBars:       make(map[string]pit.MarketBar),
-		directBarMark:    make(map[string]bool),
-		delistedSyms:     make(map[string]bool),
-		seenOrderIDs:     make(map[string]bool),
-		entitlementSpecs: make(map[string]entitlementMarkSpec),
-		discIdx:          pit.NewDisclosureIndex(),
-		fundIdx:          pit.NewFundamentalIndex(),
-		seriesIdx:        pit.NewSeriesIndex(),
-		parentSym:        make(map[string]string),
-		childrenByRoot:   make(map[string][]string),
-		activeEpisodes:   make(map[string]*symbolEpisode),
-		barsBySym:        make(map[string][]pit.MarketBar),
-		pendingBySym:     make(map[string]int),
+		visibleState:      newVisibleState(stream, led, res.Marks),
+		cfg:               cfg,
+		strat:             strat,
+		cur:               stream.Cursor(),
+		conservation:      ledger.NewConservationCheck(),
+		res:               res,
+		effCollateralBps:  effCollateralBps,
+		effMaturityDays:   effMaturityDays,
+		missingBarLimit:   max(MaxMissingBarSessions, cfg.FillDelayBars+4),
+		directBarMark:     make(map[string]bool),
+		delistedSyms:      make(map[string]bool),
+		seenOrderIDs:      make(map[string]bool, minRecordGrowth),
+		entitlementSpecs:  make(map[string]entitlementMarkSpec),
+		parentSym:         make(map[string]string),
+		childrenByRoot:    make(map[string][]string),
+		activeEpisodes:    make(map[string]*symbolEpisode),
+		barsBySym:         make(map[string][]pit.MarketBar),
+		offeredBars:       make(offeredBars),
+		barFilledQtyTicks: make(map[barCapKey]int64),
+		preCloseMarksBuf:  make(map[string]fixed.Price),
+		openMarksBuf:      make(map[string]fixed.Price),
 	}
+}
+
+func decisionTimesUpTo(times []timeline.DecisionTime, stop timeline.DecisionTime) []timeline.DecisionTime {
+	if stop.Micros() <= 0 {
+		return times
+	}
+	return times[:sort.Search(len(times), func(i int) bool { return times[i].Micros() > stop.Micros() })]
 }
 
 func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, error) {
@@ -138,12 +143,9 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 	if err != nil {
 		return nil, err
 	}
-	times := effectiveStream.DecisionTimes()
+	times := decisionTimesUpTo(effectiveStream.DecisionTimes(), cfg.StopAfterDecision)
 	rs := newRunState(effectiveStream, strat, cfg, len(times))
 	for _, dt := range times {
-		if cfg.StopAfterDecision.Micros() > 0 && dt.Micros() > cfg.StopAfterDecision.Micros() {
-			break
-		}
 		if err := rs.step(dt); err != nil {
 			return rs.stepErrorResult(err), err
 		}
@@ -162,7 +164,7 @@ func (rs *runState) stepErrorResult(err error) *RunResult {
 }
 
 func (rs *runState) rejectOrder(dt timeline.DecisionTime, date timeline.Date, req execution.OrderRequest, reason string) {
-	rs.res.RejectedOrders = append(rs.res.RejectedOrders, RejectedOrder{
+	rs.res.RejectedOrders = append(withRoom(rs, rs.res.RejectedOrders), RejectedOrder{
 		DecisionTime:  dt,
 		Date:          date,
 		ClientOrderID: req.ClientOrderID,
@@ -190,7 +192,7 @@ func (rs *runState) step(dt timeline.DecisionTime) error {
 		return err
 	}
 	rs.groupStepBars()
-	rs.barFilledQtyTicks = make(map[barCapKey]int64)
+	clear(rs.barFilledQtyTicks)
 	if err := rs.autoCoverExpiredShorts(dt, acctDate); err != nil {
 		return err
 	}

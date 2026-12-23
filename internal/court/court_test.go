@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -194,15 +193,15 @@ func TestCourtFourPropositionsDevAndHoldout(t *testing.T) {
 		UnlockHoldout:   true,
 		HoldoutStream:   holdStream,
 	}); !errors.Is(err, ErrMissingTrialLog) {
-		t.Fatalf("expected ErrMissingTrialLog without TrialLogPath, got %v", err)
+		t.Fatalf("expected ErrMissingTrialLog without a TrialLog, got %v", err)
 	}
 
-	trialLogPath := filepath.Join(t.TempDir(), "trials.jsonl")
+	trialLog := canonicalTestLog(t)
 	devOnly, err := Judge(TrialRequest{
 		HypothesisID:    "H1_EVENT",
 		PreregSHA256:    "deadbeef12345678",
 		DataSHA256:      "dev_sha_1",
-		TrialLogPath:    trialLogPath,
+		TrialLog:        trialLog,
 		Date:            "2026-12-21",
 		Stream:          devStream,
 		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
@@ -223,8 +222,8 @@ func TestCourtFourPropositionsDevAndHoldout(t *testing.T) {
 	if devOnly.Holdout != nil {
 		t.Fatalf("dev-only verdict must leave Holdout nil")
 	}
-	if devOnly.Status != StatusRefuted || !devOnly.Propositions[0].Passed || !devOnly.Propositions[1].Passed || !devOnly.Propositions[2].Passed || devOnly.Propositions[3].Passed {
-		t.Fatalf("dev-only must pass P1..P3 and keep P4 FALSE until holdout:\n%s", FormatVerdict(devOnly))
+	if devOnly.Status != StatusDevPass || !devOnly.Propositions[0].Passed || !devOnly.Propositions[1].Passed || !devOnly.Propositions[2].Passed || devOnly.Propositions[3].Passed {
+		t.Fatalf("dev-only must be DEV_PASS: pass P1..P3 and keep P4 FALSE until holdout:\n%s", FormatVerdict(devOnly))
 	}
 
 	full, err := Judge(TrialRequest{
@@ -232,7 +231,7 @@ func TestCourtFourPropositionsDevAndHoldout(t *testing.T) {
 		PreregSHA256:    "deadbeef12345678",
 		DataSHA256:      "dev_sha_1",
 		HoldoutSHA256:   "hold_sha_1",
-		TrialLogPath:    trialLogPath,
+		TrialLog:        trialLog,
 		Date:            "2026-12-21",
 		Stream:          devStream,
 		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
@@ -493,7 +492,7 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		mutCheck, err := s.MutateAfter(timeline.NewDecisionTime(d1.KSTMarketCloseMicros()), mutateFutureFact)
+		mutCheck, err := s.MutateFuture(mutateFutureFact).After(timeline.NewDecisionTime(d1.KSTMarketCloseMicros()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -507,7 +506,7 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 			}
 		}
 		if !foundMutatedCA {
-			t.Fatalf("expected MutateAfter to mutate post-cutoff FactCorpAction into overflow-safe 1 KRW dividend")
+			t.Fatalf("expected MutateFuture to mutate post-cutoff FactCorpAction into overflow-safe 1 KRW dividend")
 		}
 		var sawFutureSplit atomic.Bool
 		verdict, err := Judge(TrialRequest{
@@ -520,7 +519,7 @@ func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
 				return &funcTestStrat{
 					name: "ca_peek",
 					fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-						for _, cf := range ctx.StepFacts() {
+						for cf := range ctx.StepFacts() {
 							f := cf.Value()
 							if f.Kind == timeline.FactCorpAction {
 								if act, ok := f.Payload.(ledger.CorpAction); ok {
@@ -954,12 +953,12 @@ func TestP4HoldoutPrechecksSingleShotSealAndDSRGates(t *testing.T) {
 	devStream := buildSyntheticEdgeStream(2024)
 	holdStream := buildSyntheticEdgeStream(2025)
 	cfg := defaultCourtTestConfig()
-	trialLogPath := filepath.Join(t.TempDir(), "trials.jsonl")
+	trialLog := canonicalTestLog(t)
 
 	badDevAsHoldout, err := Judge(TrialRequest{
 		HypothesisID:    "H4_SEAL",
 		PreregSHA256:    "prereg_sha_seal_1",
-		TrialLogPath:    trialLogPath,
+		TrialLog:        trialLog,
 		Stream:          devStream,
 		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 		Config:          cfg,
@@ -998,7 +997,7 @@ func TestP4HoldoutPrechecksSingleShotSealAndDSRGates(t *testing.T) {
 	badOverlap, err := Judge(TrialRequest{
 		HypothesisID:    "H4_SEAL",
 		PreregSHA256:    "prereg_sha_seal_1",
-		TrialLogPath:    trialLogPath,
+		TrialLog:        trialLog,
 		Stream:          devStream,
 		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 		Config:          cfg,
@@ -1013,7 +1012,7 @@ func TestP4HoldoutPrechecksSingleShotSealAndDSRGates(t *testing.T) {
 		t.Fatalf("expected overlapping RceptNo P4 failure, got:\n%s", FormatVerdict(badOverlap))
 	}
 
-	trialsBeforeUnlock, err := forward.ReadTrials(trialLogPath)
+	trialsBeforeUnlock, err := forward.ReadTrials(trialLog.path)
 	if err != nil || len(trialsBeforeUnlock) != 2 {
 		t.Fatalf("expected 2 non-burning trial records, got len=%d err=%v", len(trialsBeforeUnlock), err)
 	}
@@ -1026,7 +1025,7 @@ func TestP4HoldoutPrechecksSingleShotSealAndDSRGates(t *testing.T) {
 	proven, err := Judge(TrialRequest{
 		HypothesisID:    "H4_SEAL",
 		PreregSHA256:    "prereg_sha_seal_1",
-		TrialLogPath:    trialLogPath,
+		TrialLog:        trialLog,
 		Stream:          devStream,
 		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 		Config:          cfg,
@@ -1043,7 +1042,7 @@ func TestP4HoldoutPrechecksSingleShotSealAndDSRGates(t *testing.T) {
 	if _, err := Judge(TrialRequest{
 		HypothesisID:    "H4_SEAL",
 		PreregSHA256:    "different_prereg_sha",
-		TrialLogPath:    trialLogPath,
+		TrialLog:        trialLog,
 		Stream:          devStream,
 		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 		Config:          cfg,
@@ -1056,7 +1055,7 @@ func TestP4HoldoutPrechecksSingleShotSealAndDSRGates(t *testing.T) {
 	if _, err := Judge(TrialRequest{
 		HypothesisID:    "DIFFERENT_HYPOTHESIS",
 		PreregSHA256:    "prereg_sha_seal_1",
-		TrialLogPath:    trialLogPath,
+		TrialLog:        trialLog,
 		Stream:          devStream,
 		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 		Config:          cfg,
@@ -1282,36 +1281,36 @@ func TestASTRA05TrialLogDeferredBurnAndMarketDateBoundaries(t *testing.T) {
 	cfg := defaultCourtTestConfig()
 
 	t.Run("trial_log_requires_hypothesis_and_prereg_upfront", func(t *testing.T) {
-		trialLogPath := filepath.Join(t.TempDir(), "trials.jsonl")
+		trialLog := canonicalTestLog(t)
 		if _, err := Judge(TrialRequest{
 			HypothesisID:    "",
 			PreregSHA256:    "sha1",
-			TrialLogPath:    trialLogPath,
+			TrialLog:        trialLog,
 			Stream:          devStream,
 			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 			Config:          cfg,
 		}); err == nil {
-			t.Fatalf("expected error when TrialLogPath is set with empty HypothesisID")
+			t.Fatalf("expected error when TrialLog is set with empty HypothesisID")
 		}
 		if _, err := Judge(TrialRequest{
 			HypothesisID:    "H_REQ_PREREG",
 			PreregSHA256:    "",
-			TrialLogPath:    trialLogPath,
+			TrialLog:        trialLog,
 			Stream:          devStream,
 			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 			Config:          cfg,
 		}); !errors.Is(err, forward.ErrMissingPrereg) {
-			t.Fatalf("expected forward.ErrMissingPrereg when TrialLogPath is set with empty PreregSHA256, got %v", err)
+			t.Fatalf("expected forward.ErrMissingPrereg when TrialLog is set with empty PreregSHA256, got %v", err)
 		}
 	})
 
 	t.Run("failed_dev_run_with_unlock_holdout_increments_m_without_burning_holdout", func(t *testing.T) {
-		trialLogPath := filepath.Join(t.TempDir(), "trials.jsonl")
+		trialLog := canonicalTestLog(t)
 		failedDev, err := Judge(TrialRequest{
 			HypothesisID:  "H_DEFERRED_BURN",
 			PreregSHA256:  "prereg_deferred_burn",
 			HoldoutSHA256: "hold_sha_deferred",
-			TrialLogPath:  trialLogPath,
+			TrialLog:      trialLog,
 			Stream:        devStream,
 			Config:        cfg,
 			UnlockHoldout: true,
@@ -1332,7 +1331,7 @@ func TestASTRA05TrialLogDeferredBurnAndMarketDateBoundaries(t *testing.T) {
 			t.Fatalf("expected refuted dev verdict with Holdout==nil and M==1, got M=%d Holdout=%+v:\n%s",
 				failedDev.CumulativeTrialsM, failedDev.Holdout, FormatVerdict(failedDev))
 		}
-		trials, err := forward.ReadTrials(trialLogPath)
+		trials, err := forward.ReadTrials(trialLog.path)
 		if err != nil || len(trials) != 1 || trials[0].HoldoutUnlocked {
 			t.Fatalf("expected 1 DEV_REFUTED record with HoldoutUnlocked==false, got %+v err=%v", trials, err)
 		}
@@ -1341,7 +1340,7 @@ func TestASTRA05TrialLogDeferredBurnAndMarketDateBoundaries(t *testing.T) {
 			HypothesisID:    "H_DEFERRED_BURN",
 			PreregSHA256:    "prereg_deferred_burn",
 			HoldoutSHA256:   "hold_sha_deferred",
-			TrialLogPath:    trialLogPath,
+			TrialLog:        trialLog,
 			Stream:          devStream,
 			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 			Config:          cfg,
@@ -1359,7 +1358,7 @@ func TestASTRA05TrialLogDeferredBurnAndMarketDateBoundaries(t *testing.T) {
 			HypothesisID:    "H_NEW_HYP",
 			PreregSHA256:    "prereg_new_sha",
 			HoldoutSHA256:   "hold_sha_deferred",
-			TrialLogPath:    trialLogPath,
+			TrialLog:        trialLog,
 			Stream:          devStream,
 			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 			Config:          cfg,
@@ -1371,7 +1370,7 @@ func TestASTRA05TrialLogDeferredBurnAndMarketDateBoundaries(t *testing.T) {
 	})
 
 	t.Run("holdout_rejects_pre_cutoff_bar_date_event_ts_and_2024_12_31_us_bar_while_dev_keeps_2024_12_31_us_bar", func(t *testing.T) {
-		trialLogPath := filepath.Join(t.TempDir(), "trials_bounds.jsonl")
+		trialLog := canonicalTestLog(t)
 		dHold := timeline.MakeDate(2025, time.January, 2)
 		dPreBar := timeline.MakeDate(2024, time.December, 20)
 		dPreEvent := timeline.MakeDate(2024, time.June, 1)
@@ -1398,7 +1397,7 @@ func TestASTRA05TrialLogDeferredBurnAndMarketDateBoundaries(t *testing.T) {
 		v1, err := Judge(TrialRequest{
 			HypothesisID:    "H_BOUNDS",
 			PreregSHA256:    "prereg_bounds",
-			TrialLogPath:    trialLogPath,
+			TrialLog:        trialLog,
 			Stream:          devStream,
 			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 			Config:          cfg,
@@ -1429,7 +1428,7 @@ func TestASTRA05TrialLogDeferredBurnAndMarketDateBoundaries(t *testing.T) {
 		v2, err := Judge(TrialRequest{
 			HypothesisID:    "H_BOUNDS",
 			PreregSHA256:    "prereg_bounds",
-			TrialLogPath:    trialLogPath,
+			TrialLog:        trialLog,
 			Stream:          devStream,
 			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 			Config:          cfg,
@@ -1458,7 +1457,7 @@ func TestASTRA05TrialLogDeferredBurnAndMarketDateBoundaries(t *testing.T) {
 		v3, err := Judge(TrialRequest{
 			HypothesisID:    "H_BOUNDS",
 			PreregSHA256:    "prereg_bounds",
-			TrialLogPath:    trialLogPath,
+			TrialLog:        trialLog,
 			Stream:          devStream,
 			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 			Config:          cfg,
@@ -1524,13 +1523,13 @@ func TestAstraR203JudgeCanonicalHoldoutStreamSealDefeatsEmptyAndSpoofedSHA(t *te
 	devStream := buildSyntheticEdgeStream(2024)
 	holdStream := buildSyntheticEdgeStream(2025)
 	cfg := defaultCourtTestConfig()
-	trialLogPath := filepath.Join(t.TempDir(), "r203_trials.jsonl")
+	trialLog := canonicalTestLog(t)
 
 	shot1, err := Judge(TrialRequest{
 		HypothesisID:    "H_EMPTY_SHA_1",
 		PreregSHA256:    strings.Repeat("1", 64),
 		HoldoutSHA256:   "",
-		TrialLogPath:    trialLogPath,
+		TrialLog:        trialLog,
 		Stream:          devStream,
 		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 		Config:          cfg,
@@ -1545,7 +1544,7 @@ func TestAstraR203JudgeCanonicalHoldoutStreamSealDefeatsEmptyAndSpoofedSHA(t *te
 		HypothesisID:    "H_EMPTY_SHA_2",
 		PreregSHA256:    strings.Repeat("2", 64),
 		HoldoutSHA256:   "",
-		TrialLogPath:    trialLogPath,
+		TrialLog:        trialLog,
 		Stream:          devStream,
 		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 		Config:          cfg,
@@ -1555,12 +1554,12 @@ func TestAstraR203JudgeCanonicalHoldoutStreamSealDefeatsEmptyAndSpoofedSHA(t *te
 		t.Fatalf("ASTRA-R2-03: Shot 2 on identical HoldoutStream with empty HoldoutSHA256 must fail with ErrHoldoutAlreadyUsed, got %v", err)
 	}
 
-	spoofLogPath := filepath.Join(t.TempDir(), "r203_spoof.jsonl")
+	spoofLog := canonicalTestLog(t)
 	if _, err := Judge(TrialRequest{
 		HypothesisID:    "H_SPOOF_1",
 		PreregSHA256:    strings.Repeat("a", 64),
 		HoldoutSHA256:   strings.Repeat("c", 64),
-		TrialLogPath:    spoofLogPath,
+		TrialLog:        spoofLog,
 		Stream:          devStream,
 		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 		Config:          cfg,
@@ -1573,7 +1572,7 @@ func TestAstraR203JudgeCanonicalHoldoutStreamSealDefeatsEmptyAndSpoofedSHA(t *te
 		HypothesisID:    "H_SPOOF_2",
 		PreregSHA256:    strings.Repeat("b", 64),
 		HoldoutSHA256:   strings.Repeat("d", 64),
-		TrialLogPath:    spoofLogPath,
+		TrialLog:        spoofLog,
 		Stream:          devStream,
 		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 		Config:          cfg,
@@ -1619,7 +1618,7 @@ func TestAstraR301ConcurrentSpoofedHoldoutSHAAndNonCausalMetadataSeal(t *testing
 	cfg := defaultCourtTestConfig()
 
 	t.Run("T3_X1_concurrent_spoofed_holdout_sha_on_identical_holdout_stream", func(t *testing.T) {
-		trialLogPath := filepath.Join(t.TempDir(), "t3_x1_trials.jsonl")
+		trialLog := canonicalTestLog(t)
 		const workers = 6
 		start := make(chan struct{})
 		var wg sync.WaitGroup
@@ -1635,7 +1634,7 @@ func TestAstraR301ConcurrentSpoofedHoldoutSHAAndNonCausalMetadataSeal(t *testing
 					HypothesisID:    fmt.Sprintf("H_T3_X1_%d", id),
 					PreregSHA256:    fmt.Sprintf("%064x", 0x1000+id),
 					HoldoutSHA256:   fmt.Sprintf("%064x", 0xaaaa0000+id),
-					TrialLogPath:    trialLogPath,
+					TrialLog:        trialLog,
 					Stream:          devStream,
 					StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 					Config:          cfg,
@@ -1664,7 +1663,7 @@ func TestAstraR301ConcurrentSpoofedHoldoutSHAAndNonCausalMetadataSeal(t *testing
 			t.Fatalf("T3-X1 expected 1 PROVEN_VALID and %d ErrHoldoutAlreadyUsed, got proven=%d usedErr=%d",
 				workers-1, provenCount.Load(), usedErrCount.Load())
 		}
-		trials, err := forward.ReadTrials(trialLogPath)
+		trials, err := forward.ReadTrials(trialLog.path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1683,12 +1682,12 @@ func TestAstraR301ConcurrentSpoofedHoldoutSHAAndNonCausalMetadataSeal(t *testing
 	})
 
 	t.Run("T3_X2_sequential_received_ts_seq_and_pre_holdout_padding_rejected", func(t *testing.T) {
-		trialLogPath := filepath.Join(t.TempDir(), "t3_x2_trials.jsonl")
+		trialLog := canonicalTestLog(t)
 		shot1, err := Judge(TrialRequest{
 			HypothesisID:    "H_T3_X2_SHOT1",
 			PreregSHA256:    strings.Repeat("1", 64),
 			HoldoutSHA256:   strings.Repeat("a", 64),
-			TrialLogPath:    trialLogPath,
+			TrialLog:        trialLog,
 			Stream:          devStream,
 			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 			Config:          cfg,
@@ -1708,7 +1707,7 @@ func TestAstraR301ConcurrentSpoofedHoldoutSHAAndNonCausalMetadataSeal(t *testing
 			HypothesisID:    "H_T3_X2_SHOT2_RECV_SEQ",
 			PreregSHA256:    strings.Repeat("2", 64),
 			HoldoutSHA256:   strings.Repeat("b", 64),
-			TrialLogPath:    trialLogPath,
+			TrialLog:        trialLog,
 			Stream:          devStream,
 			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 			Config:          cfg,
@@ -1729,7 +1728,7 @@ func TestAstraR301ConcurrentSpoofedHoldoutSHAAndNonCausalMetadataSeal(t *testing
 			HypothesisID:    "H_T3_X2_SHOT3_PRE_PADDING",
 			PreregSHA256:    strings.Repeat("3", 64),
 			HoldoutSHA256:   strings.Repeat("c", 64),
-			TrialLogPath:    trialLogPath,
+			TrialLog:        trialLog,
 			Stream:          devStream,
 			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
 			Config:          cfg,
@@ -1904,12 +1903,12 @@ func TestWave2P1CatchesFundamentalAndSeriesLookaheadAndStopPriceDiff(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	mutFund, err := fundStream.MutateAfter(timeline.NewDecisionTime(av1.Micros()), mutateFutureFact)
+	mutFund, err := fundStream.MutateFuture(mutateFutureFact).After(timeline.NewDecisionTime(av1.Micros()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if canonicalStreamSHA256(fundStream) == canonicalStreamSHA256(mutFund) {
-		t.Fatalf("MutateAfter on FactFundamental must change canonicalStreamSHA256")
+		t.Fatalf("MutateFuture on FactFundamental must change canonicalStreamSHA256")
 	}
 
 	var sawFutureFund atomic.Bool
@@ -1970,12 +1969,12 @@ func TestWave2P1CatchesFundamentalAndSeriesLookaheadAndStopPriceDiff(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	mutSeries, err := seriesStream.MutateAfter(timeline.NewDecisionTime(av1.Micros()), mutateFutureFact)
+	mutSeries, err := seriesStream.MutateFuture(mutateFutureFact).After(timeline.NewDecisionTime(av1.Micros()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if canonicalStreamSHA256(seriesStream) == canonicalStreamSHA256(mutSeries) {
-		t.Fatalf("MutateAfter on FactSeries must change canonicalStreamSHA256")
+		t.Fatalf("MutateFuture on FactSeries must change canonicalStreamSHA256")
 	}
 
 	var sawFutureSeries atomic.Bool

@@ -33,7 +33,8 @@ func shortEncumbrance(sym string, sp *ShortPosition, marks map[string]fixed.Pric
 
 func (l *Ledger) freeCashForInterest(marks map[string]fixed.Price) (int64, error) {
 	freeCash := l.Cash.Ticks()
-	for _, sym := range sortedKeys(l.ShortPositions) {
+	var buf [heldSymbolsHint]string
+	for _, sym := range appendSortedKeys(buf[:0], l.ShortPositions) {
 		sp := l.ShortPositions[sym]
 		if sp == nil || sp.Qty.IsZero() {
 			continue

@@ -2,7 +2,6 @@ package court
 
 import (
 	"errors"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,12 +32,12 @@ func TestHardening_HoldoutReplayBlockedOnRenameAndDummyPadding(t *testing.T) {
 	devStream := buildSyntheticEdgeStream(2024)
 	holdStream := buildSyntheticEdgeStream(2025)
 	cfg := defaultCourtTestConfig()
-	trialLogPath := filepath.Join(t.TempDir(), "trials.jsonl")
+	trialLog := canonicalTestLog(t)
 
 	v1, err := Judge(TrialRequest{
 		HypothesisID:    "hyp_1",
 		PreregSHA256:    "prereg_1",
-		TrialLogPath:    trialLogPath,
+		TrialLog:        trialLog,
 		Stream:          devStream,
 		StrategyFactory: func() engine.Strategy { return &renamedMultiTradeStrat{name: "strat_v1"} },
 		Config:          cfg,
@@ -52,7 +51,7 @@ func TestHardening_HoldoutReplayBlockedOnRenameAndDummyPadding(t *testing.T) {
 	if _, err := Judge(TrialRequest{
 		HypothesisID:    "hyp_2",
 		PreregSHA256:    "prereg_2",
-		TrialLogPath:    trialLogPath,
+		TrialLog:        trialLog,
 		Stream:          devStream,
 		StrategyFactory: func() engine.Strategy { return &renamedMultiTradeStrat{name: "strat_v2"} },
 		Config:          cfg,
@@ -77,7 +76,7 @@ func TestHardening_HoldoutReplayBlockedOnRenameAndDummyPadding(t *testing.T) {
 	if _, err := Judge(TrialRequest{
 		HypothesisID:    "hyp_3",
 		PreregSHA256:    "prereg_3",
-		TrialLogPath:    trialLogPath,
+		TrialLog:        trialLog,
 		Stream:          devStream,
 		StrategyFactory: func() engine.Strategy { return &renamedMultiTradeStrat{name: "strat_v1"} },
 		Config:          cfg,
@@ -90,7 +89,7 @@ func TestHardening_HoldoutReplayBlockedOnRenameAndDummyPadding(t *testing.T) {
 	if _, err := Judge(TrialRequest{
 		HypothesisID:    "hyp_4",
 		PreregSHA256:    "prereg_4",
-		TrialLogPath:    trialLogPath,
+		TrialLog:        trialLog,
 		Stream:          devStream,
 		StrategyFactory: func() engine.Strategy { return &renamedMultiTradeStrat{name: "strat_v3"} },
 		Config:          cfg,
@@ -172,7 +171,7 @@ func TestHardening_P3DropTop1RefutesOutlierPlusLosingDustWithIdleInterest(t *tes
 func TestHardening_HoldoutDSREnforcedWithEffectiveM(t *testing.T) {
 	devStream := buildSyntheticEdgeStream(2024)
 	cfg := defaultCourtTestConfig()
-	trialLogPath := filepath.Join(t.TempDir(), "trials_hold_dsr.jsonl")
+	trialLog := canonicalTestLog(t)
 
 	var holdFacts []timeline.Fact
 	seq := uint64(1)
@@ -231,7 +230,7 @@ func TestHardening_HoldoutDSREnforcedWithEffectiveM(t *testing.T) {
 	v, err := Judge(TrialRequest{
 		HypothesisID:    "H_WEAK_HOLD_DSR",
 		PreregSHA256:    "prereg_weak_hold",
-		TrialLogPath:    trialLogPath,
+		TrialLog:        trialLog,
 		Stream:          devStream,
 		StrategyFactory: lowSellStrat,
 		Config:          cfg,

@@ -1,9 +1,9 @@
 package rights
 
 import (
-	"regexp"
 	"strings"
 
+	"parangsae/internal/event"
 	"parangsae/internal/fixed"
 )
 
@@ -146,7 +146,7 @@ func selectRatioTicks(comTicks, othTicks int64, allowPreferredFallback bool) int
 	return 0
 }
 
-func matchAllotRow(win string, re *regexp.Regexp) int64 {
+func matchAllotRow(win string, re *event.Pattern) int64 {
 	m := re.FindStringSubmatch(win)
 	if len(m) != 2 {
 		return 0

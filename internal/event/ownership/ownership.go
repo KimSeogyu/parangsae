@@ -3,7 +3,6 @@ package ownership
 import (
 	"fmt"
 	"math"
-	"regexp"
 	"strings"
 
 	"parangsae/internal/event"
@@ -46,15 +45,15 @@ type Doc struct {
 type Parser struct{}
 
 var (
-	reHolderAnchor    = regexp.MustCompile(`(?:보\s*고\s*자|성\s*명\s*\(?명\s*칭\)?|대\s*표\s*보\s*고\s*자)\s*[:|]?\s*([^\n|]{1,40})`)
-	rePrevRatio       = regexp.MustCompile(`(?:직\s*전\s*보\s*고\s*비\s*율|직\s*전\s*소\s*유\s*비\s*율)`)
-	reCurrRatio       = regexp.MustCompile(`(?:이\s*번\s*보\s*고\s*비\s*율|변\s*동\s*후\s*비\s*율|보\s*유\s*비\s*율)`)
-	reDeltaShares     = regexp.MustCompile(`(?:증\s*감\s*주\s*식\s*수|변\s*동\s*주\s*식\s*수)`)
-	reTxAction        = regexp.MustCompile(`(장\s*내\s*매\s*수|장\s*내\s*매\s*도|증\s*여|상\s*속|장\s*외\s*매\s*수|장\s*외\s*매\s*도)`)
-	reTxDate          = regexp.MustCompile(event.YMDCapturePat + `|(?:19|20)[0-9]{2}\s*년|\b[0-9]{1,2}\s*월|\b[0-9]{1,2}\s*일`)
-	reTxWonAmt        = regexp.MustCompile(`(?:\(\s*[0-9][0-9,]*\s*\)|[△▲\-+]?\s*[0-9][0-9,]*)\s*(?:조\s*원|억\s*원|백\s*만\s*원|천\s*원|원)`)
-	reTxShareExplicit = regexp.MustCompile(`(\(\s*[0-9][0-9,]*\s*\)|(?:△|▲|\-|\+)?\s*[0-9][0-9,]*)\s*주`)
-	reTxSharePlain    = regexp.MustCompile(`(\(\s*[0-9][0-9,]*\s*\)|(?:△|▲|\-|\+)?\s*[0-9][0-9,]*)`)
+	reHolderAnchor    = event.LazyPattern(`(?:보\s*고\s*자|성\s*명\s*\(?명\s*칭\)?|대\s*표\s*보\s*고\s*자)\s*[:|]?\s*([^\n|]{1,40})`)
+	rePrevRatio       = event.LazyPattern(`(?:직\s*전\s*보\s*고\s*비\s*율|직\s*전\s*소\s*유\s*비\s*율)`)
+	reCurrRatio       = event.LazyPattern(`(?:이\s*번\s*보\s*고\s*비\s*율|변\s*동\s*후\s*비\s*율|보\s*유\s*비\s*율)`)
+	reDeltaShares     = event.LazyPattern(`(?:증\s*감\s*주\s*식\s*수|변\s*동\s*주\s*식\s*수)`)
+	reTxAction        = event.LazyPattern(`(장\s*내\s*매\s*수|장\s*내\s*매\s*도|증\s*여|상\s*속|장\s*외\s*매\s*수|장\s*외\s*매\s*도)`)
+	reTxDate          = event.LazyPattern(event.YMDCapturePat + `|(?:19|20)[0-9]{2}\s*년|\b[0-9]{1,2}\s*월|\b[0-9]{1,2}\s*일`)
+	reTxWonAmt        = event.LazyPattern(`(?:\(\s*[0-9][0-9,]*\s*\)|[△▲\-+]?\s*[0-9][0-9,]*)\s*(?:조\s*원|억\s*원|백\s*만\s*원|천\s*원|원)`)
+	reTxShareExplicit = event.LazyPattern(`(\(\s*[0-9][0-9,]*\s*\)|(?:△|▲|\-|\+)?\s*[0-9][0-9,]*)\s*주`)
+	reTxSharePlain    = event.LazyPattern(`(\(\s*[0-9][0-9,]*\s*\)|(?:△|▲|\-|\+)?\s*[0-9][0-9,]*)`)
 )
 
 func parseTxLineShares(tail string) (int64, bool) {
@@ -87,7 +86,7 @@ func classifyReportKind(reportName string) (ReportKind, bool) {
 
 func (Parser) Matches(reportName string) bool {
 	_, ok := classifyReportKind(reportName)
-	return ok
+	return ok && !event.IsAttachmentOnlyAmendment(reportName)
 }
 
 func detectPurpose(plainText string) PurposeTier {
@@ -109,7 +108,7 @@ type txSharesSummary struct {
 	hasMarketBuy bool
 }
 
-func parseAnchorPctBps(plainText string, re *regexp.Regexp) fixed.Bps {
+func parseAnchorPctBps(plainText string, re *event.Pattern) fixed.Bps {
 	tail := event.AnchorTail(plainText, re, 64)
 	if tail == "" {
 		return fixed.Bps{}

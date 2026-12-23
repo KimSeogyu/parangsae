@@ -164,7 +164,7 @@ func TestRT_V10_ScrubsSecretsInErrorsURLErrorAndConfigFmt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	apiErr := c.apiErrorWithToken("token", http.StatusForbidden, []byte(`{"error_code":"EGW00133","error_description":"invalid appsecret `+dummySecret+`"}`), "DUMMY_TOK_V10")
+	apiErr := c.apiErrorWithToken("token", httpResult{statusCode: http.StatusForbidden, body: []byte(`{"error_code":"EGW00133","error_description":"invalid appsecret ` + dummySecret + `"}`), token: "DUMMY_TOK_V10"})
 	if strings.Contains(apiErr.Error(), dummySecret) {
 		t.Fatalf("apiError leaked appsecret: %v", apiErr)
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 
 	"parangsae/internal/forward"
@@ -35,31 +36,40 @@ type livePendingSnapshot struct {
 }
 
 type liveStrategyStateSnapshot struct {
-	CurrentKSTDay     string                   `json:"current_kst_day,omitempty"`
-	SeenRcepts        []string                 `json:"seen_rcepts,omitempty"`
-	TargetExit        map[string]timeline.Date `json:"target_exit,omitempty"`
-	SymbolMarket      map[string]string        `json:"symbol_market,omitempty"`
-	PendingRcept      map[string]string        `json:"pending_rcept,omitempty"`
-	EntryAvail        map[string]int64         `json:"entry_avail_us,omitempty"`
-	CancelledAvail    map[string]int64         `json:"cancelled_avail_us,omitempty"`
-	CancelledRcept    map[string]string        `json:"cancelled_rcept,omitempty"`
-	ActiveOfferRcepts map[string][]string      `json:"active_offer_rcepts,omitempty"`
-	FilledRcepts      []string                 `json:"filled_rcepts,omitempty"`
-	ExitEpoch         map[string]int           `json:"exit_epoch,omitempty"`
+	Strategy          string                        `json:"strategy,omitempty"`
+	Venue             string                        `json:"venue,omitempty"`
+	CurrentKSTDay     string                        `json:"current_kst_day,omitempty"`
+	SeenRcepts        []string                      `json:"seen_rcepts,omitempty"`
+	TargetExit        map[string]timeline.Date      `json:"target_exit,omitempty"`
+	SymbolMarket      map[string]string             `json:"symbol_market,omitempty"`
+	PendingRcept      map[string]string             `json:"pending_rcept,omitempty"`
+	EntryAvail        map[string]int64              `json:"entry_avail_us,omitempty"`
+	EntryEndDate      map[string]timeline.Date      `json:"entry_end_date,omitempty"`
+	CancelledAvail    map[string]int64              `json:"cancelled_avail_us,omitempty"`
+	CancelledRcept    map[string]string             `json:"cancelled_rcept,omitempty"`
+	ActiveOfferRcepts map[string][]string           `json:"active_offer_rcepts,omitempty"`
+	FilledRcepts      []string                      `json:"filled_rcepts,omitempty"`
+	ExitEpoch         map[string]int                `json:"exit_epoch,omitempty"`
+	ListWatermark     string                        `json:"list_watermark,omitempty"`
+	Filings           map[string]liveFilingSnapshot `json:"filings,omitempty"`
+	Adapter           *liveAdapterSnapshot          `json:"adapter,omitempty"`
 }
 
 type liveLedgerSnapshot struct {
-	InitialCashTicks     int64                           `json:"initial_cash_ticks"`
-	CashTicks            int64                           `json:"cash_ticks"`
-	Accounting           string                          `json:"accounting"`
-	Pending              []livePendingSnapshot           `json:"pending,omitempty"`
-	Positions            map[string]livePositionSnapshot `json:"positions,omitempty"`
-	RealizedPnLTicks     int64                           `json:"realized_pnl_ticks"`
-	InterestEarnedTicks  int64                           `json:"interest_earned_ticks"`
-	DividendsEarnedTicks int64                           `json:"dividends_earned_ticks"`
-	FeesPaidTicks        int64                           `json:"fees_paid_ticks"`
-	TaxesPaidTicks       int64                           `json:"taxes_paid_ticks"`
-	StrategyState        liveStrategyStateSnapshot       `json:"strategy_state,omitempty"`
+	InitialCashTicks     int64                              `json:"initial_cash_ticks"`
+	CashTicks            int64                              `json:"cash_ticks"`
+	Accounting           string                             `json:"accounting"`
+	Pending              []livePendingSnapshot              `json:"pending,omitempty"`
+	Positions            map[string]livePositionSnapshot    `json:"positions,omitempty"`
+	RealizedPnLTicks     int64                              `json:"realized_pnl_ticks"`
+	InterestEarnedTicks  int64                              `json:"interest_earned_ticks"`
+	DividendsEarnedTicks int64                              `json:"dividends_earned_ticks"`
+	FeesPaidTicks        int64                              `json:"fees_paid_ticks"`
+	TaxesPaidTicks       int64                              `json:"taxes_paid_ticks"`
+	StrategyState        liveStrategyStateSnapshot          `json:"strategy_state,omitempty"`
+	AppliedFills         map[string]liveAppliedFillSnapshot `json:"applied_fills"`
+	BookedLossTicks      map[string]int64                   `json:"booked_loss_ticks"`
+	Distributions        liveDistributionBook               `json:"distributions,omitzero"`
 }
 
 func formatLotAccounting(acc ledger.LotAccounting) (string, error) {
@@ -184,7 +194,13 @@ func encodeStrategyStateSnapshot(st *liveRuntimeState) (liveStrategyStateSnapsho
 	if err != nil {
 		return liveStrategyStateSnapshot{}, err
 	}
+	adapterSnap, err := encodeLiveAdapterState(st.adapter)
+	if err != nil {
+		return liveStrategyStateSnapshot{}, err
+	}
 	return liveStrategyStateSnapshot{
+		Strategy:          st.strategy,
+		Venue:             string(st.venue),
 		CurrentKSTDay:     st.currentKSTDay,
 		SeenRcepts:        sortedTrueKeys(st.seenRcept),
 		FilledRcepts:      sortedTrueKeys(st.filledRcepts),
@@ -192,10 +208,14 @@ func encodeStrategyStateSnapshot(st *liveRuntimeState) (liveStrategyStateSnapsho
 		SymbolMarket:      symMkts,
 		PendingRcept:      copyNonEmptyStrings(st.pendingRcept),
 		EntryAvail:        copyPositiveInt64(st.entryAvail),
+		EntryEndDate:      copyNonZeroDates(st.entryEndDate),
 		CancelledAvail:    copyPositiveInt64(st.cancelledAvail),
 		CancelledRcept:    copyNonEmptyStrings(st.cancelledRcept),
 		ActiveOfferRcepts: encodeActiveOffers(st.activeOffers),
 		ExitEpoch:         copyPositiveInts(st.exitEpoch),
+		ListWatermark:     encodeListWatermark(st.listWatermark),
+		Filings:           encodeFilings(st.filings),
+		Adapter:           adapterSnap,
 	}, nil
 }
 
@@ -232,6 +252,7 @@ func saveLiveSnapshot(path string, led *ledger.Ledger, st *liveRuntimeState) err
 		InitialCashTicks: led.InitialCash.Ticks(), CashTicks: led.Cash.Ticks(), Accounting: accStr,
 		RealizedPnLTicks: led.RealizedPnL.Ticks(), InterestEarnedTicks: led.InterestEarned.Ticks(),
 		DividendsEarnedTicks: led.DividendsEarned.Ticks(), FeesPaidTicks: led.FeesPaid.Ticks(), TaxesPaidTicks: led.TaxesPaid.Ticks(),
+		AppliedFills: make(map[string]liveAppliedFillSnapshot), BookedLossTicks: make(map[string]int64),
 	}
 	if len(led.Pending) > 0 {
 		snap.Pending = make([]livePendingSnapshot, len(led.Pending))
@@ -243,6 +264,11 @@ func saveLiveSnapshot(path string, led *ledger.Ledger, st *liveRuntimeState) err
 		snap.Positions = encodeSnapshotPositions(led.Positions)
 	}
 	if st != nil {
+		snap.AppliedFills = encodeAppliedFills(st.appliedFills)
+		maps.Copy(snap.BookedLossTicks, st.bookedLoss)
+		if snap.Distributions, err = encodeDistributions(st); err != nil {
+			return err
+		}
 		stSnap, err := encodeStrategyStateSnapshot(st)
 		if err != nil {
 			return err

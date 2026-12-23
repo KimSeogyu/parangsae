@@ -8,177 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
-	"parangsae/internal/broker/kis"
 	"parangsae/internal/forward"
-	"parangsae/internal/ingest/fchart"
 	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/pit"
 	"parangsae/internal/timeline"
 )
-
-func readCachedKISDualBarsIfPresent(path string) ([]kis.DualDailyBar, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	var bars []kis.DualDailyBar
-	if err := json.Unmarshal(raw, &bars); err != nil {
-		return nil, err
-	}
-	return bars, nil
-}
-
-func readCachedBarsIfPresent(path string) ([]pit.MarketBar, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	var bars []pit.MarketBar
-	if err := json.Unmarshal(raw, &bars); err != nil {
-		return nil, err
-	}
-	return bars, nil
-}
-
-func (cs *collectState) loadCachedKISBar(sym string) {
-	cachePath := filepath.Join(cs.opt.outDir, "kis_dual", sym+".json")
-	cached, err := readCachedKISDualBarsIfPresent(cachePath)
-	if err != nil {
-		cs.logger.Warn("read kis dual cache failed", "symbol", sym, "path", cachePath, "err", err)
-		return
-	}
-	if len(cached) > 0 {
-		cs.kisBarsBySym[sym] = cached
-	}
-}
-
-func (cs *collectState) saveKISBars(sym string, bars []kis.DualDailyBar) error {
-	cs.kisBarsBySym[sym] = bars
-	raw, err := json.Marshal(bars)
-	if err != nil {
-		return collectExitError{code: 1, err: err}
-	}
-	cachePath := filepath.Join(cs.opt.outDir, "kis_dual", sym+".json")
-	if err := forward.WriteFileAtomic(cachePath, raw, 0o600); err != nil {
-		cs.logger.Error("write kis dual failed", "symbol", sym, "err", err)
-		return collectExitError{code: 1, err: err}
-	}
-	cs.logger.Info("kis dual bars saved", "symbol", sym, "bars", len(bars))
-	return nil
-}
-
-func (cs *collectState) fetchKISBars(ctx context.Context) (bool, error) {
-	if !cs.opt.useKIS || len(cs.targetSyms) == 0 {
-		cs.loadAllCachedKISBars()
-		return false, nil
-	}
-	kc, err := cs.getKISClient()
-	if err != nil {
-		cs.logger.Error("init kis client failed", "err", err)
-		return false, collectExitError{code: 1, err: err}
-	}
-	hadErr := false
-	for _, sym := range cs.targetSyms {
-		bars, fErr := kc.FetchDailyDualOHLCV(ctx, kis.DualOHLCVRequest{
-			Symbol: sym, Market: cs.resolvedMarket[sym], FromDate: cs.bgnDate, ToDate: cs.endDate,
-		})
-		if fErr != nil {
-			cs.logger.Error("kis dual fetch failed", "symbol", sym, "err", fErr)
-			hadErr = true
-			continue
-		}
-		if len(bars) == 0 {
-			cs.loadCachedKISBar(sym)
-			cs.logger.Info("kis dual returned 0 bars; preserving existing cache", "symbol", sym)
-			continue
-		}
-		if err := cs.saveKISBars(sym, bars); err != nil {
-			return false, err
-		}
-	}
-	return hadErr, nil
-}
-
-func (cs *collectState) loadAllCachedKISBars() {
-	if !cs.wantStream {
-		return
-	}
-	for _, sym := range cs.targetSyms {
-		cs.loadCachedKISBar(sym)
-	}
-}
-
-func (cs *collectState) loadCachedFChartBar(sym string) {
-	cachePath := filepath.Join(cs.opt.outDir, "fchart", sym+".json")
-	cached, err := readCachedBarsIfPresent(cachePath)
-	if err != nil {
-		cs.logger.Warn("read fchart cache failed", "symbol", sym, "path", cachePath, "err", err)
-		return
-	}
-	if len(cached) > 0 {
-		cs.fchartBarsBySym[sym] = cached
-	}
-}
-
-func (cs *collectState) saveFChartBars(sym string, bars []pit.MarketBar) error {
-	cs.fchartBarsBySym[sym] = bars
-	raw, err := json.Marshal(bars)
-	if err != nil {
-		return collectExitError{code: 1, err: err}
-	}
-	cachePath := filepath.Join(cs.opt.outDir, "fchart", sym+".json")
-	if err := forward.WriteFileAtomic(cachePath, raw, 0o600); err != nil {
-		cs.logger.Error("write fchart failed", "symbol", sym, "err", err)
-		return collectExitError{code: 1, err: err}
-	}
-	cs.logger.Info("fchart bars saved", "symbol", sym, "bars", len(bars))
-	return nil
-}
-
-func (cs *collectState) loadAllCachedFChartBars() {
-	if !cs.wantStream {
-		return
-	}
-	for _, sym := range cs.targetSyms {
-		cs.loadCachedFChartBar(sym)
-	}
-}
-
-func (cs *collectState) fetchFChartBars(ctx context.Context) (bool, error) {
-	if !cs.opt.useFChart || len(cs.targetSyms) == 0 {
-		cs.loadAllCachedFChartBars()
-		return false, nil
-	}
-	fc := fchart.New(cs.fchartBaseURL)
-	hadErr := false
-	for _, sym := range cs.targetSyms {
-		bars, fErr := fc.FetchDailyAdjusted(ctx, fchart.DailyFetchRequest{
-			Symbol: sym, Market: cs.resolvedMarket[sym], Count: 4000, MaxDate: cs.endDate,
-		})
-		if fErr != nil {
-			cs.logger.Error("fchart fetch failed", "symbol", sym, "err", fErr)
-			hadErr = true
-			continue
-		}
-		if len(bars) == 0 {
-			cs.loadCachedFChartBar(sym)
-			cs.logger.Info("fchart returned 0 bars; preserving existing cache", "symbol", sym)
-			continue
-		}
-		if err := cs.saveFChartBars(sym, bars); err != nil {
-			return false, err
-		}
-	}
-	return hadErr, nil
-}
 
 func (cs *collectState) loadKRXRawCSVBars() error {
 	if strings.TrimSpace(cs.opt.krxRawDir) == "" || len(cs.targetSyms) == 0 {
@@ -295,14 +129,17 @@ func (cs *collectState) fetchCorpActions(ctx context.Context) error {
 
 func (cs *collectState) corpQueryEndDate(sym string) timeline.Date {
 	corpQueryEnd := cs.endDate
-	usesFChart := cs.opt.useFChart || (len(cs.kisBarsBySym[sym]) == 0 && len(cs.krxRawBarsBySym[sym]) == 0 && len(cs.fchartBarsBySym[sym]) > 0)
-	if usesFChart && cs.opt.allowHoldout {
-		if todayKST := timeline.DateFromKSTMicros(timeline.UtcMicros(time.Now().UTC().UnixMicro())); todayKST.After(corpQueryEnd) {
+	if (cs.opt.useFChart || cs.usesFChartTier(sym)) && cs.opt.allowHoldout {
+		if todayKST := timeline.DateFromKSTMicros(cs.collectStartUs); todayKST.After(corpQueryEnd) {
 			corpQueryEnd = todayKST
 		}
 	}
 	if !cs.opt.allowHoldout && corpQueryEnd.After(cs.holdoutCutoff) {
 		corpQueryEnd = cs.holdoutCutoff
+	}
+	delisted := cs.fileMarketMap[sym].DelistDate
+	if !delisted.IsZero() && delisted.Before(corpQueryEnd) && !delisted.Before(cs.bgnDate) {
+		corpQueryEnd = delisted
 	}
 	return corpQueryEnd
 }

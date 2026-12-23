@@ -9,14 +9,17 @@ import (
 
 	"parangsae/internal/engine"
 	"parangsae/internal/eval"
+	"parangsae/internal/forward"
 	"parangsae/internal/timeline"
 )
 
 type Status string
 
 const (
-	StatusProvenValid Status = "PROVEN_VALID"
-	StatusRefuted     Status = "REFUTED"
+	StatusProvenValid   Status = "PROVEN_VALID"
+	StatusDevPass       Status = "DEV_PASS"
+	StatusUncountedPass Status = "UNCOUNTED_PASS"
+	StatusRefuted       Status = "REFUTED"
 )
 
 const MinDeflatedSharpeProb = 0.95
@@ -26,10 +29,13 @@ const streamDigestNotePrefix = "stream_sha256="
 var (
 	ErrMissingHoldoutStart = errors.New("court: HoldoutStart date required")
 	ErrNonFiniteMetric     = errors.New("court: non-finite float in verdict appendix")
-	ErrMissingTrialLog     = errors.New("court: TrialLogPath required to unlock holdout")
-	ErrMissingHypothesis   = errors.New("court: HypothesisID required when TrialLogPath is set")
+	ErrMissingTrialLog     = errors.New("court: TrialLog required to unlock holdout")
+	ErrMissingHypothesis   = errors.New("court: HypothesisID required when TrialLog is set")
 	ErrMissingStream       = errors.New("court: Stream required")
 	ErrMissingStrategy     = errors.New("court: StrategyFactory required")
+	ErrReceiptTrialLog     = errors.New("court: receipt does not match its anchored trial log record")
+	ErrMissingDevRun       = errors.New("court: verdict carries no completed dev run")
+	ErrInvalidFamilyTrials = errors.New("court: family trial count must be at least 1")
 )
 
 type Proposition struct {
@@ -48,11 +54,28 @@ type HoldoutMetrics struct {
 	Appendix         eval.AppendixStats `json:"appendix"`
 }
 
+type TrialLogAnchor struct {
+	Seq          int    `json:"seq"`
+	RecordSHA256 string `json:"record_sha256"`
+	Canonical    bool   `json:"canonical"`
+}
+
+type Provenance struct {
+	CodeVersion            string              `json:"code_version"`
+	DataSHA256             string              `json:"data_sha256"`
+	StreamSHA256           string              `json:"stream_sha256"`
+	QuarantinedDisclosures int                 `json:"quarantined_disclosures,omitempty"`
+	HoldoutStreamSHA256    string              `json:"holdout_stream_sha256,omitempty"`
+	Config                 forward.TrialConfig `json:"config"`
+	TrialLog               *TrialLogAnchor     `json:"trial_log,omitempty"`
+}
+
 type Verdict struct {
 	Status            Status             `json:"status"`
 	StrategyName      string             `json:"strategy_name"`
 	HypothesisID      string             `json:"hypothesis_id"`
 	PreregSHA256      string             `json:"prereg_sha256"`
+	Provenance        Provenance         `json:"provenance"`
 	CumulativeTrialsM int                `json:"cumulative_trials_m"`
 	Propositions      [4]Proposition     `json:"propositions"`
 	NetExcessTicks    int64              `json:"net_excess_ticks"`
@@ -60,6 +83,7 @@ type Verdict struct {
 	FinalEquityTicks  int64              `json:"final_equity_ticks"`
 	Appendix          eval.AppendixStats `json:"appendix"`
 	Holdout           *HoldoutMetrics    `json:"holdout,omitempty"`
+	devRun            *engine.RunResult
 }
 
 type TrialRequest struct {
@@ -69,7 +93,7 @@ type TrialRequest struct {
 	HoldoutSHA256     string
 	CumulativeTrialsM int
 	MaxTrialsM        int
-	TrialLogPath      string
+	TrialLog          TrialLog
 	Date              string
 	Stream            *timeline.Stream
 	StrategyFactory   func() engine.Strategy

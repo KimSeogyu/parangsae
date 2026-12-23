@@ -56,6 +56,7 @@ type collectEnv struct {
 	kisBaseURL        string
 	fchartBaseURL     string
 	kisTokenCachePath string
+	now               func() time.Time
 }
 
 type marketMapEntry struct {
@@ -80,6 +81,8 @@ type collectOptions struct {
 	seriesCSVPath        string
 	marketMapPath        string
 	streamOut            string
+	reportNameRegex      string
+	eventWindow          string
 	allowMissingDelisted bool
 	allowHoldout         bool
 	timeout              time.Duration
@@ -102,7 +105,9 @@ func parseCollectFlags(args []string) (collectOptions, error) {
 	fs.StringVar(&opt.seriesCSVPath, "series-csv", "", "optional CSV path of canonical FactSeries records (date,series,symbol,unit,value,available_ts,revision_id)")
 	fs.StringVar(&opt.marketMapPath, "market-map", "", "optional JSON path mapping symbol -> KRX_KOSPI/KRX_KOSDAQ")
 	fs.StringVar(&opt.streamOut, "stream-out", "", "optional output path for canonical .jsonl fact stream")
-	fs.BoolVar(&opt.allowMissingDelisted, "allow-missing-delisted", false, "allow writing stream when an event symbol lacks verified raw bars")
+	fs.StringVar(&opt.reportNameRegex, "report-name-regex", "", "collect documents and bars only for event filings whose report name matches this RE2 expression")
+	fs.StringVar(&opt.eventWindow, "event-window", "", "collect KIS bars only BEFORE:AFTER KRX sessions around each filing and filed corporate action (e.g. 20:60) instead of the full window")
+	fs.BoolVar(&opt.allowMissingDelisted, "allow-missing-delisted", false, "write the stream even when event filings lack verified post-filing raw bars; such filings stay in the stream and are logged as bypassed survivorship gaps, as are symbols whose bars end mid-window")
 	fs.BoolVar(&opt.allowHoldout, "allow-holdout", false, "explicitly allow collecting dates after 20241231")
 	fs.DurationVar(&opt.timeout, "timeout", 30*time.Minute, "collection timeout duration")
 	fs.BoolVar(&opt.checkCreds, "check-creds", false, "print safe non-secret credential presence diagnostics and exit")
@@ -270,6 +275,10 @@ func parseFilingDate(item opendart.ListItem) (timeline.Date, error) {
 			return dt, nil
 		}
 	}
+	return filingSubmissionDate(item)
+}
+
+func filingSubmissionDate(item opendart.ListItem) (timeline.Date, error) {
 	if err := opendart.ValidateRceptNo(item.RceptNo); err != nil {
 		return timeline.Date{}, err
 	}

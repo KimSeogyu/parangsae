@@ -1,9 +1,9 @@
 package tender
 
 import (
-	"regexp"
 	"strings"
 
+	"parangsae/internal/event"
 	"parangsae/internal/fixed"
 	"parangsae/internal/timeline"
 )
@@ -65,12 +65,12 @@ func extractTargetSharesForClass(txt string, wantPreferred bool) fixed.Qty {
 	return extractShareMetric(txt, reTargetQtyAnchor, []string{"최소", "최소 "}, false)
 }
 
-func extractShareMetric(txt string, anchorRe *regexp.Regexp, forbidPrefix []string, strictForbid bool) fixed.Qty {
+func extractShareMetric(txt string, anchorRe *event.Pattern, forbidPrefix []string, strictForbid bool) fixed.Qty {
 	q, _ := extractShareMetricWithPresence(txt, anchorRe, forbidPrefix, strictForbid)
 	return q
 }
 
-func extractShareMetricWithPresence(txt string, anchorRe *regexp.Regexp, forbidPrefix []string, strictForbid bool) (fixed.Qty, bool) {
+func extractShareMetricWithPresence(txt string, anchorRe *event.Pattern, forbidPrefix []string, strictForbid bool) (fixed.Qty, bool) {
 	locs := anchorRe.FindAllStringIndex(txt, -1)
 	passes := 1
 	if len(forbidPrefix) > 0 && !strictForbid {
@@ -125,7 +125,7 @@ func extractShareFromTail(txt string, loc []int) (fixed.Qty, bool) {
 	return shareFromMatch(tail, m)
 }
 
-func matchShareTailRegex(tail string, re *regexp.Regexp) (fixed.Qty, bool) {
+func matchShareTailRegex(tail string, re *event.Pattern) (fixed.Qty, bool) {
 	m := re.FindStringSubmatchIndex(tail)
 	if len(m) < 6 {
 		return fixed.Qty{}, false

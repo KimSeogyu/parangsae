@@ -87,7 +87,18 @@ func (rs *runState) processSingleOrder(dt timeline.DecisionTime, ctxDate timelin
 		po.barsRemaining = 1
 		return po, true, nil
 	}
+	if lock := closingAuctionLock(po, bar); lock != pit.HygieneOK {
+		rs.rejectOrder(dt, bar.Date, po.req, lock.String())
+		return pendingOrder{}, false, nil
+	}
 	return rs.priceAndExecuteOrder(dt, po, bar, barCapKey{sym: bar.Symbol, idx: barIdx})
+}
+
+func closingAuctionLock(po pendingOrder, bar pit.MarketBar) pit.BarHygiene {
+	if po.req.TIF != execution.TIFMOC {
+		return pit.HygieneOK
+	}
+	return pit.CheckKRXClosingAuctionLock(bar, po.req.Side == ledger.SideBuy)
 }
 
 func (rs *runState) handleMissingBar(dt timeline.DecisionTime, ctxDate timeline.Date, po pendingOrder) (pendingOrder, bool) {

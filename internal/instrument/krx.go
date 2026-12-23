@@ -114,19 +114,23 @@ func lookupTickBand(priceWon int64, bands []tickBand, defaultStep int64) int64 {
 	return defaultStep
 }
 
+var (
+	krxETFTickCutover     = timeline.MakeDate(2023, time.December, 11)
+	krxUnifiedTickCutover = timeline.MakeDate(2023, time.January, 25)
+	krxPriceLimitWidening = timeline.MakeDate(2015, time.June, 15)
+)
+
 func KRXTickSizeWon(priceWon int64, market Market, date timeline.Date) int64 {
 	if priceWon <= 0 {
 		return 1
 	}
 	if market == MarketKRXETF {
-		etfCutover := timeline.MakeDate(2023, time.December, 11)
-		if !date.Before(etfCutover) && priceWon < 2_000 {
+		if !date.Before(krxETFTickCutover) && priceWon < 2_000 {
 			return 1
 		}
 		return 5
 	}
-	unifiedCutover := timeline.MakeDate(2023, time.January, 25)
-	if !date.Before(unifiedCutover) {
+	if !date.Before(krxUnifiedTickCutover) {
 		return lookupTickBand(priceWon, krxUnifiedTickBands, 1_000)
 	}
 	if market == MarketKRXKOSDAQ {
@@ -145,8 +149,7 @@ func IsOnKRXTickGrid(price fixed.Price, market Market, date timeline.Date) bool 
 }
 
 func KRXPriceLimitBps(date timeline.Date) fixed.Bps {
-	expansionDate := timeline.MakeDate(2015, time.June, 15)
-	if date.Before(expansionDate) {
+	if date.Before(krxPriceLimitWidening) {
 		return fixed.NewBps(1500)
 	}
 	return fixed.NewBps(3000)
