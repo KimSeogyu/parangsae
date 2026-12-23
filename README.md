@@ -59,7 +59,7 @@ The strategy is a few lines in [`examples/etf_rebalance/main.go`](./examples/etf
 
 ## Limits
 
-- **Brokers.** `parangsae live` (modes `paper`, `sim` and `live`) works with KIS only. Alpaca, IBKR and Binance are Go adapters in [`broker`](./broker); no command uses them. The safety gates belong to `GuardedExecutor`; an adapter called directly has none. See [brokers](./docs/brokers.md).
+- **Brokers.** `parangsae live` (modes `paper`, `sim` and `live`) works with KIS only. Alpaca, IBKR and Binance are Go adapters in [`broker`](./broker); no command uses them. The safety gates belong to `GuardedExecutor`; an adapter called directly has none, and a Go program that uses the executor must open the log, compare accounts and report losses itself. See [brokers](./docs/brokers.md).
 - **Perpetual futures, margin, funding, FX and liquidation** exist only as code in `internal/ledger`. No engine, court or command uses them. A `CRYPTO_PERP` backtest is booked like unlevered spot in one currency, and funding rates do not change its cash.
 - **Short selling** through the public Go API is always rejected, also with `AllowShort`, because `strategy.Order` has no locate field.
 - **Counted alpha verdicts** (`DEV_PASS`, `PROVEN_VALID`) are possible only inside a clone or fork of this repository. In your own module the best alpha result is `UNCOUNTED_PASS`.

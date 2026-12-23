@@ -84,6 +84,11 @@ func TestDocumentationStatesCurrentLimits(t *testing.T) {
 			"supports Korea Investment & Securities (KIS) only",
 			"An adapter used directly has no gates",
 			"It does not look at the keys of the other brokers",
+			"`NewGuardedExecutor` does not do these three things for you",
+			"With a `nil` log orders still go out, also in `ModeLive`, and nothing is recorded",
+			"`ModeLive` refuses every order until it has succeeded once; `ModePaper` does not check",
+			"Without these reports the daily loss limit never triggers",
+			"no public function creates one",
 		},
 		"docs/court.md": {
 			"covers a period that overlaps this one by even one day",

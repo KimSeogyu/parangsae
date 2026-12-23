@@ -14,22 +14,32 @@ The quote client of `sim` has no order method and no account number, and its HTT
 
 ## Safety gates
 
-These gates belong to `GuardedExecutor`. `parangsae live` sends every order through it.
+These gates belong to `GuardedExecutor`. `parangsae live` sends every order through it and does everything in this section. Your own Go program must do [part of the work itself](#what-your-own-go-program-must-do).
 
 > **An adapter used directly has no gates.** `SubmitOrder` of a KIS, Alpaca, IBKR or Binance client created with `ModeLive` sends the order at once: no limits, no receipt, no write-ahead log. In your own program, put the adapter into `broker.NewGuardedExecutor` and send orders with `Dispatch`.
 
 For `ModeLive` the executor requires:
 
 1. **Explicit consent:** `--confirm-live`.
-2. **Limits:** a positive `--max-order-krw` and `--max-daily-loss-krw`. Go callers can set limits per currency. After the daily loss limit is reached, only orders that reduce a position go out.
+2. **Limits:** a positive `--max-order-krw` and `--max-daily-loss-krw`. Go callers can set limits per currency. After the reported losses of a day reach the daily limit, only orders that reduce a position go out.
 3. **A receipt:** a `PROVEN_VALID` verdict (`--proven-receipt`) of the same strategy and court code, whose row is in `research/prereg/trials.jsonl` (`--trial-log`). No other verdict is accepted. `--allow-unverified` turns this gate off.
 
-In every mode it also:
+In every mode `parangsae live` also:
 
 4. **Writes before it sends.** Each order gets a fixed id and is saved to the write-ahead log before the request. An order whose answer was lost becomes `Unknown` and is looked up at the broker before anything is retried. The allowed state changes are in [`transitions.json`](../internal/execution/testdata/transitions.json).
 5. **Compares accounts at the start.** The local ledger must match the broker's cash, positions and open orders, within `--cash-tolerance-krw`. A difference stops the start. `--bootstrap-from-broker` creates the first ledger. A halt stays after a restart until `--reset-halt`.
 
-A receipt can be made only inside this repository, and the public packages have no function that checks one. A program in another module can therefore pass gate 3 only with `AllowUnverified`. Whether the Go API should support `ModeLive` is not decided; treat the adapters as paper and quote clients until then.
+### What your own Go program must do
+
+`NewGuardedExecutor` does not do these three things for you:
+
+- **Keep a log.** Open one with `broker.OpenWAL` (KIS) or `broker.OpenVenueWAL` (other brokers) and pass it in. With a `nil` log orders still go out, also in `ModeLive`, and nothing is recorded: a restart forgets sent orders, reported losses and halts.
+- **Compare accounts.** Call `Reconcile` before the first order. `ModeLive` refuses every order until it has succeeded once; `ModePaper` does not check.
+- **Report losses.** Pass every realized loss to `AddDailyLoss`. Without these reports the daily loss limit never triggers.
+
+An order whose answer was lost halts the executor, and only your program can end the halt: look the order up with `ResolveUnknown`, call `Reconcile`, then `OperatorReset`.
+
+**Limits for another module.** `Reconcile` and orders with `ReduceOnly` need a ledger from an internal package, and no public function creates one. A receipt can be made only inside this repository, and the public packages have no function that checks one, so gate 3 can be passed only with `AllowUnverified`. Whether the Go API should support `ModeLive` is not decided; treat the adapters as paper and quote clients until then.
 
 ## Credentials
 
