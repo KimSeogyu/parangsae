@@ -36,3 +36,4 @@ Package `archcheck` (`github.com/KimSeogyu/parangsae/internal/archcheck`) parses
 
 - Run: `go test -race ./internal/archcheck/...`
 - The tests also guard `scripts/verify.sh`: every mode must be documented, and `trial-log` must refuse cut, rewritten, missing or linked trial logs, committed logs it cannot read, and a second `go.mod` that declares `module github.com/KimSeogyu/parangsae`, and name every comparison it could not make. The latter run a copy of the script with `bash` and `git` in a temporary repository `[verify_modes_doc_test.go]` `[verify_trial_log_test.go]`.
+- The same kind of test, on temporary repositories and stub payloads, covers `heavy-fuzz`, `.githooks/pre-push`, `scripts/agy-guardrails-pre.sh`, `scripts/build_release.sh` and the workflow files `[verify_fuzz_test.go]` `[pre_push_hook_test.go]` `[agent_guardrails_test.go]` `[release_build_test.go]`.
