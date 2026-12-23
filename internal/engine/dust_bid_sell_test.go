@@ -114,7 +114,7 @@ func TestSellRemainderWorthLessThanOneTickIsRejected(t *testing.T) {
 func TestFOKSellEndingInDustIsRejectedWithoutFills(t *testing.T) {
 	bids := []pit.BookLevel{tickLevel(t, halfUnit, 5*fixed.Scale), tickLevel(t, fortyNineCents, 10*fixed.Scale)}
 	res, pending := sellHoldingsIntoBids(t, bids, 5*fixed.Scale+1, execution.TIFFOK)
-	if len(res.Fills) != 1 || len(res.RejectedOrders) != 1 || pending {
-		t.Fatalf("fills=%+v rejects=%+v pending=%t, want no sell fill and one reject", res.Fills, res.RejectedOrders, pending)
+	if len(res.Fills) != 1 || len(res.RejectedOrders) != 1 || res.RejectedOrders[0].Reason != ledger.ErrZeroNotional.Error() || pending {
+		t.Fatalf("fills=%+v rejects=%+v pending=%t, want no sell fill and one dust reject", res.Fills, res.RejectedOrders, pending)
 	}
 }
