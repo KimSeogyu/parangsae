@@ -171,6 +171,9 @@ func (c *Client) SubmitOrder(ctx context.Context, req execution.OrderRequest) (e
 	defer cancel()
 
 	conID, err := c.resolveConID(ctx, req.Symbol)
+	if errors.Is(err, errSeveralUSContracts) {
+		return execution.OrderReport{}, fmt.Errorf("%w: %w; pin one in Config.ConIDs", execution.ErrOrderNotSent, err)
+	}
 	if err != nil {
 		return execution.OrderReport{}, fmt.Errorf("%w: %w", execution.ErrOrderNotSent, err)
 	}
@@ -232,6 +235,9 @@ func (c *Client) orderReportFromReplyItem(cid string, item ibkrOrderReplyItem) (
 	state, err := mapIBKROrderState(item.OrderStatus, true, 0)
 	if err != nil {
 		return execution.OrderReport{}, err
+	}
+	if state == execution.StateFilled || state == execution.StatePartiallyFilled {
+		state = execution.StateAcked
 	}
 	rep := execution.OrderReport{
 		ClientOrderID: cid,
@@ -298,7 +304,7 @@ func (c *Client) queryCanceledOrder(ctx context.Context, cid, brokerID string) (
 		return execution.OrderReport{
 			ClientOrderID: cid,
 			BrokerOrderID: brokerID,
-			State:         execution.StateCanceled,
+			State:         execution.StatePendingCancel,
 			Timestamp:     timeline.UtcMicros(time.Now().UTC().UnixMicro()),
 		}, nil
 	}

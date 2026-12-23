@@ -111,9 +111,12 @@ func NewQuoteClient(cfg QuoteConfig) (*QuoteClient, error) {
 	return &QuoteClient{inner: inner}, nil
 }
 
+var errSeveralUSContracts = fmt.Errorf("%w: several US contracts", execution.ErrInvalidOrder)
+
 type trsrvStockEntry struct {
 	Contracts []struct {
 		ConID int64 `json:"conid"`
+		IsUS  bool  `json:"isUS"`
 	} `json:"contracts"`
 }
 
@@ -149,14 +152,26 @@ func (c *Client) fetchContractID(ctx context.Context, symbol string) (int64, err
 	if err := json.Unmarshal(res.body, &parsed); err != nil {
 		return 0, fmt.Errorf("%w: decode trsrv/stocks: %w", execution.ErrPayloadInvalid, err)
 	}
-	for _, entry := range parsed[symbol] {
+	return uniqueUSContractID(symbol, parsed[symbol])
+}
+
+func uniqueUSContractID(symbol string, entries []trsrvStockEntry) (int64, error) {
+	var found int64
+	for _, entry := range entries {
 		for _, ctr := range entry.Contracts {
-			if ctr.ConID > 0 {
-				return ctr.ConID, nil
+			if !ctr.IsUS || ctr.ConID <= 0 || ctr.ConID == found {
+				continue
 			}
+			if found != 0 {
+				return 0, fmt.Errorf("%w for symbol %s (%d, %d)", errSeveralUSContracts, symbol, found, ctr.ConID)
+			}
+			found = ctr.ConID
 		}
 	}
-	return 0, fmt.Errorf("%w: no IBKR contract id for symbol %s", execution.ErrInvalidOrder, symbol)
+	if found == 0 {
+		return 0, fmt.Errorf("%w: no US contract for symbol %s", execution.ErrInvalidOrder, symbol)
+	}
+	return found, nil
 }
 
 func (q *QuoteClient) FetchContractID(ctx context.Context, symbol string) (int64, error) {

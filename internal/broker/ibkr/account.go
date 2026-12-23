@@ -193,6 +193,9 @@ func openOrderFromRow(r ibkrLiveOrderRow) (execution.OpenBrokerOrder, bool, erro
 	if err != nil {
 		return execution.OpenBrokerOrder{}, false, err
 	}
+	if !r.TotalSize.set || !r.FilledQuantity.set {
+		return execution.OpenBrokerOrder{}, false, fmt.Errorf("%w: open order %s has no total size or filled quantity", execution.ErrPayloadInvalid, r.effectiveOrderID())
+	}
 	ordQty, err := fixed.NewQty(r.TotalSize.ticks)
 	if err != nil {
 		return execution.OpenBrokerOrder{}, false, err

@@ -285,10 +285,18 @@ type decimalTicks struct {
 }
 
 func (d *decimalTicks) UnmarshalJSON(raw []byte) error {
+	decoded, err := decodeDecimalTicks(raw, fixed.ParseDecimal)
+	if err != nil {
+		return err
+	}
+	*d = decoded
+	return nil
+}
+
+func decodeDecimalTicks(raw []byte, parse func(string) (int64, error)) (decimalTicks, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		*d = decimalTicks{}
-		return nil
+		return decimalTicks{}, nil
 	}
 	s := string(trimmed)
 	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
@@ -296,13 +304,11 @@ func (d *decimalTicks) UnmarshalJSON(raw []byte) error {
 	}
 	s = strings.TrimSpace(s)
 	if s == "" {
-		*d = decimalTicks{}
-		return nil
+		return decimalTicks{}, nil
 	}
-	t, err := fixed.ParseDecimal(s)
+	t, err := parse(s)
 	if err != nil {
-		return err
+		return decimalTicks{}, err
 	}
-	*d = decimalTicks{ticks: t, set: true}
-	return nil
+	return decimalTicks{ticks: t, set: true}, nil
 }
