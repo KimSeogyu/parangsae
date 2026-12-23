@@ -418,6 +418,7 @@ func TestWP11EngineMatchesOracleOnSyntheticStream(t *testing.T) {
 		{wp11OracleCase{name: "probe_delay2", factory: wp11SynthProbeFactory(), costMarket: instrument.MarketKRXKOSPI, delay: 2}, nil},
 		{wp11OracleCase{name: "probe_cap300bps", factory: wp11SynthProbeFactory(), costMarket: instrument.MarketKRXKOSPI, delay: 1, partBps: 300}, []string{"partial_fill_participation_cap"}},
 		{wp11OracleCase{name: "probe_cap1bps", factory: wp11SynthProbeFactory(), costMarket: instrument.MarketKRXKOSPI, delay: 1, partBps: 1}, []string{"participation_cap_exceeded", "expired_gtc_ttl"}},
+		{wp11OracleCase{name: "probe_cap300bps_etf_lp", factory: wp11SynthProbeFactory(), costMarket: instrument.MarketKRXKOSPI, delay: 1, partBps: 300, liquidity: instrument.LiquidityETFLP}, []string{"partial_fill_participation_cap"}},
 		{wp11OracleCase{name: "probe_cost2x", factory: wp11SynthProbeFactory(), costMarket: instrument.MarketKRXKOSPI, delay: 1, cost2x: true}, nil},
 		{wp11OracleCase{name: "probe_small_cash", factory: wp11SynthProbeFactory(), costMarket: instrument.MarketKRXKOSPI, delay: 1, initialKRW: 3_000_000}, []string{"insufficient_cash"}},
 		{wp11OracleCase{name: "etf_cta_cap_at_volume", factory: wp11StrategyFactoryForTest(t, "etf_cta"), costMarket: instrument.MarketKRXETF, delay: 1, partBps: 10000}, []string{"partial_fill_participation_cap"}},

@@ -413,6 +413,7 @@ type wp11OracleParams struct {
 	allowSubmitSessionFill bool
 	skipClosingAuctionLock bool
 	zeroCapUnbounded       bool
+	etfLiquidityProvider   bool
 }
 
 type wp11OracleResult struct {
@@ -772,6 +773,8 @@ func wp11OracleRun(recs []wp11OracleRecord, decisions []engine.DecisionRecord, c
 			partial := false
 			capBps := p.maxPartBps
 			switch {
+			case p.etfLiquidityProvider && b.market == "KRX_ETF":
+				capBps = 1_000_000_000
 			case capBps == 0 && p.zeroCapUnbounded:
 				capBps = 1_000_000_000
 			case capBps == 0:

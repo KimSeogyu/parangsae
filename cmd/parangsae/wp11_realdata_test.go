@@ -256,6 +256,11 @@ func TestWP11RealDataEngineMatchesOracle(t *testing.T) {
 			realCase{wp11OracleCase{name: s + "_cap10bps", factory: f, costMarket: instrument.MarketKRXETF, delay: 1, partBps: 10}, true},
 		)
 	}
+	for _, liquidity := range []instrument.LiquidityPolicy{instrument.LiquidityVolumeCap, instrument.LiquidityETFLP} {
+		for _, c := range defaultCapOracleVariants("etf_cta", wp11StrategyFactoryForTest(t, "etf_cta"), liquidity) {
+			cases = append(cases, realCase{c, true})
+		}
+	}
 	tender := wp11StrategyFactoryForTest(t, "tender")
 	cases = append(cases,
 		realCase{wp11OracleCase{name: "tender_base", factory: tender, costMarket: instrument.MarketKRXKOSPI, delay: 1}, false},
@@ -282,7 +287,7 @@ func TestWP11RealDataEngineMatchesOracle(t *testing.T) {
 			}
 			wp11AssertFillsWithinParticipationCap(t, c.name, c.partBps, out)
 			if c.partBps > 0 {
-				wp11AssertCapBinds(t, c.name, c.partBps, out)
+				assertLiquidityPolicyBinds(t, c.wp11OracleCase, out)
 			}
 			t.Logf("%s: fills=%d max_participation_bps=%d cap_limited=%d rejects=%v", c.name, out.fills, out.maxParticipationBps, out.capLimited, out.rejectReasons)
 		})
