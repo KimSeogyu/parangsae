@@ -40,6 +40,9 @@ func (rs *runState) resolveExecQty(po pendingOrder, bar pit.MarketBar, capKey ba
 	if po.req.Qty.Ticks() <= availCap {
 		return execQtyResolution{qty: po.req.Qty}, nil
 	}
+	if po.req.TIF == execution.TIFFOK {
+		return execQtyResolution{capExceeded: true}, nil
+	}
 	eq, err := fixed.NewQty(availCap)
 	if err != nil {
 		return execQtyResolution{}, err
