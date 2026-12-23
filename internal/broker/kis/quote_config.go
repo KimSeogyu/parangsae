@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/KimSeogyu/parangsae/internal/broker/venuehttp"
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/secrets"
 )
@@ -24,7 +25,7 @@ type QuoteConfig struct {
 }
 
 func (cfg QuoteConfig) String() string {
-	return fmt.Sprintf("kis.QuoteConfig{BaseURL:%s AppKey:[REDACTED] AppSecret:[REDACTED] Credentials:%s}", sanitizeBaseURLForLog(cfg.BaseURL), cfg.provenance.String())
+	return fmt.Sprintf("kis.QuoteConfig{BaseURL:%s AppKey:[REDACTED] AppSecret:[REDACTED] Credentials:%s}", venuehttp.URLForLog(cfg.BaseURL), cfg.provenance.String())
 }
 
 func (cfg QuoteConfig) GoString() string {
@@ -64,12 +65,9 @@ func quoteServerURL(raw string) (*url.URL, error) {
 	if raw == "" {
 		raw = defaultBaseURL(execution.ModeLive)
 	}
-	if err := validateBaseURL(execution.ModeLive, raw); err != nil {
-		return nil, err
-	}
-	base, err := url.Parse(strings.TrimSpace(raw))
+	base, err := venuehttp.ParseBaseURL(execution.ModeLive, raw, ErrInsecureBaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("%w: invalid URL", ErrQuoteServer)
+		return nil, err
 	}
 	paper, err := url.Parse(BaseURLPaper)
 	if err != nil {
@@ -79,7 +77,7 @@ func quoteServerURL(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: %s is the KIS paper server; name the live server or leave the base URL out", ErrQuoteServer, base.Host)
 	}
 	if strings.Trim(base.EscapedPath(), "/") != "" {
-		return nil, fmt.Errorf("%w: it must not have a path, got %s", ErrQuoteServer, sanitizeBaseURLForLog(raw))
+		return nil, fmt.Errorf("%w: it must not have a path, got %s", ErrQuoteServer, venuehttp.URLForLog(raw))
 	}
 	return &url.URL{Scheme: base.Scheme, Host: base.Host}, nil
 }

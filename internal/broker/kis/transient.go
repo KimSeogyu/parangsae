@@ -39,10 +39,10 @@ func (c *Client) fetchOrderStatusRows(ctx context.Context, cq ccldQuery) ([]kisD
 	return rows, err
 }
 
-func readTransportBody(r io.Reader) ([]byte, error) {
+func (c *Client) readTransportBody(r io.Reader, tok string) ([]byte, error) {
 	body, err := readBounded(r, MaxResponseBytes)
 	if err != nil && !errors.Is(err, ErrResponseTooLarge) {
-		return nil, markTransient(err)
+		return nil, markTransient(c.scrubErrWithToken(err, tok))
 	}
 	return body, err
 }

@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/KimSeogyu/parangsae/internal/broker/venuehttp"
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
 )
@@ -86,8 +86,8 @@ func (cfg Config) String() string {
 		"binance.Config{Mode:%s Venue:%s BaseURL:%s WSURL:%s APIKey:[REDACTED] APISecret:[REDACTED] Ed25519Key:[REDACTED] Credentials:%s}",
 		cfg.Mode.String(),
 		cfg.Venue.String(),
-		sanitizeURLForLog(cfg.BaseURL),
-		sanitizeURLForLog(cfg.WSURL),
+		venuehttp.URLForLog(cfg.BaseURL),
+		venuehttp.URLForLog(cfg.WSURL),
 		cfg.provenance.String(),
 	)
 }
@@ -144,21 +144,6 @@ func DefaultWSURL(venue Venue, mode execution.Mode) string {
 	return SpotWSURLPaper
 }
 
-func sanitizeURLForLog(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil {
-		return "[INVALID_URL]"
-	}
-	u.User = nil
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u.String()
-}
-
 func validateClientConfig(cfg *Config) (ed25519.PrivateKey, error) {
 	if cfg.Mode != execution.ModePaper && cfg.Mode != execution.ModeLive {
 		return nil, fmt.Errorf("%w: unsupported execution mode %s", ErrInvalidConfig, cfg.Mode.String())
@@ -172,7 +157,7 @@ func validateClientConfig(cfg *Config) (ed25519.PrivateKey, error) {
 	if cfg.WSURL == "" {
 		cfg.WSURL = DefaultWSURL(cfg.Venue, cfg.Mode)
 	}
-	if err := validateBaseURL(cfg.Mode, cfg.BaseURL); err != nil {
+	if _, err := venuehttp.ParseBaseURL(cfg.Mode, cfg.BaseURL, ErrInsecureBaseURL); err != nil {
 		return nil, err
 	}
 	if cfg.RecvWindowMs == 0 {
@@ -222,10 +207,8 @@ func NewClient(cfg Config) (*Client, error) {
 		cfg:   cfg,
 		edKey: edKey,
 		http: &http.Client{
-			Timeout: 20 * time.Second,
-			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-				return fmt.Errorf("%w: HTTP redirects are forbidden", ErrAPIRejected)
-			},
+			Timeout:       20 * time.Second,
+			CheckRedirect: venuehttp.RefuseRedirects(ErrAPIRejected),
 		},
 		nowFn:        time.Now,
 		orderSymbols: make(map[string]string),

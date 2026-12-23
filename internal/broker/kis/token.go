@@ -117,7 +117,7 @@ func (c *Client) fetchTokenBody(ctx context.Context) ([]byte, error) {
 		return nil, markTransient(c.scrubErrWithToken(err, c.token))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := readTransportBody(resp.Body)
+	body, err := c.readTransportBody(resp.Body, c.token)
 	if err != nil {
 		return nil, err
 	}

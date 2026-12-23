@@ -6,14 +6,13 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/KimSeogyu/parangsae/internal/broker/venuehttp"
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/secrets"
@@ -57,7 +56,7 @@ type Config struct {
 }
 
 func (cfg Config) String() string {
-	return fmt.Sprintf("ibkr.Config{Mode:%s BaseURL:%s AccountID:[REDACTED] SessionCookie:[REDACTED] Token:[REDACTED] InsecureSkipVerify:%t Source:%s}", cfg.Mode.String(), sanitizeBaseURL(cfg.BaseURL), cfg.InsecureSkipVerify, cfg.provenance)
+	return fmt.Sprintf("ibkr.Config{Mode:%s BaseURL:%s AccountID:[REDACTED] SessionCookie:[REDACTED] Token:[REDACTED] InsecureSkipVerify:%t Source:%s}", cfg.Mode.String(), venuehttp.URLForLog(cfg.BaseURL), cfg.InsecureSkipVerify, cfg.provenance)
 }
 
 func (cfg Config) GoString() string {
@@ -74,7 +73,7 @@ type QuoteConfig struct {
 }
 
 func (cfg QuoteConfig) String() string {
-	return fmt.Sprintf("ibkr.QuoteConfig{BaseURL:%s SessionCookie:[REDACTED] Token:[REDACTED] InsecureSkipVerify:%t Source:%s}", sanitizeBaseURL(cfg.BaseURL), cfg.InsecureSkipVerify, cfg.provenance)
+	return fmt.Sprintf("ibkr.QuoteConfig{BaseURL:%s SessionCookie:[REDACTED] Token:[REDACTED] InsecureSkipVerify:%t Source:%s}", venuehttp.URLForLog(cfg.BaseURL), cfg.InsecureSkipVerify, cfg.provenance)
 }
 
 func (cfg QuoteConfig) GoString() string {
@@ -94,51 +93,18 @@ func (c *Client) Mode() execution.Mode {
 	return c.cfg.Mode
 }
 
-func sanitizeBaseURL(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
+func parseBaseURL(mode execution.Mode, rawURL string, insecureSkipVerify bool) (*url.URL, error) {
+	u, err := venuehttp.ParseServerURL(rawURL, ErrInsecureBaseURL)
 	if err != nil {
-		return "[INVALID_URL]"
+		return nil, err
 	}
-	u.User = nil
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u.String()
-}
-
-func isLoopbackHost(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	if h == "localhost" {
-		return true
+	if insecureSkipVerify && mode == execution.ModeLive && !venuehttp.IsLoopbackHost(u.Hostname()) {
+		return nil, fmt.Errorf("%w: InsecureSkipVerify forbidden on remote live URL %s", ErrInsecureBaseURL, u)
 	}
-	if ip := net.ParseIP(h); ip != nil {
-		return ip.IsLoopback()
+	if err := venuehttp.RequireSecureScheme(mode, u, ErrInsecureBaseURL); err != nil {
+		return nil, err
 	}
-	return false
-}
-
-func validateBaseURL(mode execution.Mode, rawURL string, insecureSkipVerify bool) error {
-	trimmed := strings.TrimSpace(rawURL)
-	u, err := url.Parse(trimmed)
-	if err != nil || u.Host == "" || u.Hostname() == "" {
-		return fmt.Errorf("%w: invalid base URL", ErrInsecureBaseURL)
-	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("%w: base URL must not contain userinfo, query, or fragment", ErrInsecureBaseURL)
-	}
-	if insecureSkipVerify && mode == execution.ModeLive && !isLoopbackHost(u.Hostname()) {
-		return fmt.Errorf("%w: InsecureSkipVerify forbidden on remote live URL %s", ErrInsecureBaseURL, sanitizeBaseURL(trimmed))
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "https":
-		return nil
-	case "http":
-		if mode == execution.ModeLive && !isLoopbackHost(u.Hostname()) {
-			return fmt.Errorf("%w: got %s", ErrInsecureBaseURL, sanitizeBaseURL(trimmed))
-		}
-		return nil
-	default:
-		return fmt.Errorf("%w: unsupported scheme %q", ErrInsecureBaseURL, u.Scheme)
-	}
+	return u, nil
 }
 
 func credentialRequirements() []secrets.Requirement {
@@ -222,11 +188,9 @@ func buildHTTPClient(rootCAs *x509.CertPool, insecureSkipVerify bool) *http.Clie
 		}
 	}
 	return &http.Client{
-		Timeout:   20 * time.Second,
-		Transport: transport,
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return fmt.Errorf("%w: HTTP redirects are forbidden", ErrAPIRejected)
-		},
+		Timeout:       20 * time.Second,
+		Transport:     transport,
+		CheckRedirect: venuehttp.RefuseRedirects(ErrAPIRejected),
 	}
 }
 
@@ -247,7 +211,7 @@ func NewClient(cfg Config) (*Client, error) {
 	if strings.TrimSpace(cfg.BaseURL) == "" {
 		cfg.BaseURL = BaseURLDefault
 	}
-	if err := validateBaseURL(cfg.Mode, cfg.BaseURL, cfg.InsecureSkipVerify); err != nil {
+	if _, err := parseBaseURL(cfg.Mode, cfg.BaseURL, cfg.InsecureSkipVerify); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(cfg.AccountID) == "" || (strings.TrimSpace(cfg.SessionCookie) == "" && strings.TrimSpace(cfg.Token) == "") {
@@ -265,18 +229,6 @@ func NewClient(cfg Config) (*Client, error) {
 		approvedMsgs:   buildApprovedConfirmSet(cfg.ApprovedConfirmMessageIDs),
 		maxConfirmIter: maxIter,
 	}, nil
-}
-
-func readBounded(r io.Reader, maxBytes int64) ([]byte, error) {
-	lr := io.LimitReader(r, maxBytes+1)
-	b, err := io.ReadAll(lr)
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(b)) > maxBytes {
-		return nil, ErrResponseTooLarge
-	}
-	return b, nil
 }
 
 type decimalTicks struct {

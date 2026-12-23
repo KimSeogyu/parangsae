@@ -6,13 +6,11 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
+	"github.com/KimSeogyu/parangsae/internal/broker/venuehttp"
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/secrets"
@@ -52,7 +50,7 @@ type Config struct {
 }
 
 func (cfg Config) String() string {
-	return fmt.Sprintf("alpaca.Config{Mode:%s BaseURL:%s DataURL:%s APIKey:[REDACTED] APISecret:[REDACTED] Source:%s}", cfg.Mode.String(), sanitizeBaseURL(cfg.BaseURL), sanitizeBaseURL(cfg.DataURL), cfg.provenance)
+	return fmt.Sprintf("alpaca.Config{Mode:%s BaseURL:%s DataURL:%s APIKey:[REDACTED] APISecret:[REDACTED] Source:%s}", cfg.Mode.String(), venuehttp.URLForLog(cfg.BaseURL), venuehttp.URLForLog(cfg.DataURL), cfg.provenance)
 }
 
 func (cfg Config) GoString() string {
@@ -68,7 +66,7 @@ type QuoteConfig struct {
 }
 
 func (cfg QuoteConfig) String() string {
-	return fmt.Sprintf("alpaca.QuoteConfig{DataURL:%s APIKey:[REDACTED] APISecret:[REDACTED] Source:%s}", sanitizeBaseURL(cfg.DataURL), cfg.provenance)
+	return fmt.Sprintf("alpaca.QuoteConfig{DataURL:%s APIKey:[REDACTED] APISecret:[REDACTED] Source:%s}", venuehttp.URLForLog(cfg.DataURL), cfg.provenance)
 }
 
 func (cfg QuoteConfig) GoString() string {
@@ -89,50 +87,6 @@ func defaultBaseURL(mode execution.Mode) string {
 		return BaseURLLive
 	}
 	return BaseURLPaper
-}
-
-func sanitizeBaseURL(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return "[INVALID_URL]"
-	}
-	u.User = nil
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u.String()
-}
-
-func isLoopbackHost(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	if h == "localhost" {
-		return true
-	}
-	if ip := net.ParseIP(h); ip != nil {
-		return ip.IsLoopback()
-	}
-	return false
-}
-
-func validateBaseURL(mode execution.Mode, rawURL string) error {
-	trimmed := strings.TrimSpace(rawURL)
-	u, err := url.Parse(trimmed)
-	if err != nil || u.Host == "" || u.Hostname() == "" {
-		return fmt.Errorf("%w: invalid base URL", ErrInsecureBaseURL)
-	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("%w: base URL must not contain userinfo, query, or fragment", ErrInsecureBaseURL)
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "https":
-		return nil
-	case "http":
-		if mode == execution.ModeLive && !isLoopbackHost(u.Hostname()) {
-			return fmt.Errorf("%w: got %s", ErrInsecureBaseURL, sanitizeBaseURL(trimmed))
-		}
-		return nil
-	default:
-		return fmt.Errorf("%w: unsupported scheme %q", ErrInsecureBaseURL, u.Scheme)
-	}
 }
 
 func credentialRequirements() []secrets.Requirement {
@@ -200,11 +154,9 @@ func buildHTTPClient(rootCAs *x509.CertPool) *http.Client {
 		}
 	}
 	return &http.Client{
-		Timeout:   20 * time.Second,
-		Transport: transport,
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return fmt.Errorf("%w: HTTP redirects are forbidden", ErrAPIRejected)
-		},
+		Timeout:       20 * time.Second,
+		Transport:     transport,
+		CheckRedirect: venuehttp.RefuseRedirects(ErrAPIRejected),
 	}
 }
 
@@ -218,10 +170,10 @@ func NewClient(cfg Config) (*Client, error) {
 	if strings.TrimSpace(cfg.DataURL) == "" {
 		cfg.DataURL = BaseURLData
 	}
-	if err := validateBaseURL(cfg.Mode, cfg.BaseURL); err != nil {
+	if _, err := venuehttp.ParseBaseURL(cfg.Mode, cfg.BaseURL, ErrInsecureBaseURL); err != nil {
 		return nil, err
 	}
-	if err := validateBaseURL(cfg.Mode, cfg.DataURL); err != nil {
+	if _, err := venuehttp.ParseBaseURL(cfg.Mode, cfg.DataURL, ErrInsecureBaseURL); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(cfg.APIKey) == "" || strings.TrimSpace(cfg.APISecret) == "" {
@@ -233,18 +185,6 @@ func NewClient(cfg Config) (*Client, error) {
 		cfg:  cfg,
 		http: buildHTTPClient(cfg.RootCAs),
 	}, nil
-}
-
-func readBounded(r io.Reader, maxBytes int64) ([]byte, error) {
-	lr := io.LimitReader(r, maxBytes+1)
-	b, err := io.ReadAll(lr)
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(b)) > maxBytes {
-		return nil, ErrResponseTooLarge
-	}
-	return b, nil
 }
 
 type decimalTicks struct {

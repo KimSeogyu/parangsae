@@ -94,7 +94,7 @@ func (c *Client) doReadOnlyOnce(ctx context.Context, buildReq func(token string)
 	if err != nil {
 		return httpResult{}, markTransient(c.scrubErrWithToken(err, tok))
 	}
-	body, readErr := readTransportBody(resp.Body)
+	body, readErr := c.readTransportBody(resp.Body, tok)
 	_ = resp.Body.Close()
 	if readErr != nil {
 		return httpResult{}, readErr
@@ -196,7 +196,7 @@ func (c *Client) sendTradingPost(p tradingPost) (httpResult, error) {
 	defer func() { _ = resp.Body.Close() }()
 	body, err := readBounded(resp.Body, MaxResponseBytes)
 	if err != nil {
-		return httpResult{}, err
+		return httpResult{}, c.scrubErrWithToken(err, p.token)
 	}
 	return httpResult{
 		statusCode: resp.StatusCode,
