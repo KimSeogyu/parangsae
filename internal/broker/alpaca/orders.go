@@ -36,7 +36,7 @@ type alpacaOrderResponse struct {
 	Status         string       `json:"status"`
 	Qty            decimalTicks `json:"qty"`
 	FilledQty      decimalTicks `json:"filled_qty"`
-	FilledAvgPrice decimalTicks `json:"filled_avg_price"`
+	FilledAvgPrice averagePrice `json:"filled_avg_price"`
 	SubmittedAt    string       `json:"submitted_at"`
 	CreatedAt      string       `json:"created_at"`
 }

@@ -14,6 +14,32 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
+const maxDecimalPlaces = 8
+
+type averagePrice struct {
+	ticks int64
+}
+
+func (p *averagePrice) UnmarshalJSON(raw []byte) error {
+	s := decimalText(raw)
+	if s == "" {
+		*p = averagePrice{}
+		return nil
+	}
+	if whole, frac, _ := strings.Cut(s, "."); len(frac) > maxDecimalPlaces {
+		if strings.Trim(frac[maxDecimalPlaces:], "0123456789") != "" {
+			return fixed.ErrInvalidText
+		}
+		s = whole + "." + frac[:maxDecimalPlaces]
+	}
+	ticks, err := fixed.ParseDecimal(s)
+	if err != nil {
+		return err
+	}
+	*p = averagePrice{ticks: ticks}
+	return nil
+}
+
 func workingOrderState(filledTicks int64) execution.OrderState {
 	if filledTicks > 0 {
 		return execution.StatePartiallyFilled
