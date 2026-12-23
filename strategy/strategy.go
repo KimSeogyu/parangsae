@@ -129,6 +129,8 @@ type Order struct {
 }
 
 // Strategy defines a causal trading strategy evaluated at each decision step.
+// The court records the fields of a fresh instance as the trial parameters, so keep parameters in plain
+// value fields: a nested pointer, func, or channel is recorded as a memory address.
 type Strategy interface {
 	// Name returns the stable identifier for this strategy.
 	Name() string
