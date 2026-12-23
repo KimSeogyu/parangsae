@@ -301,7 +301,7 @@ func (c *Client) queryCanceledOrder(ctx context.Context, cid, brokerID string) (
 		return execution.OrderReport{
 			ClientOrderID: cid,
 			BrokerOrderID: brokerID,
-			State:         execution.StateCanceled,
+			State:         execution.StatePendingCancel,
 			Timestamp:     timeline.UtcMicros(time.Now().UTC().UnixMicro()),
 		}, nil
 	}
