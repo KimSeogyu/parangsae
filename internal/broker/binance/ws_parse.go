@@ -21,6 +21,7 @@ type wsEnvelope struct {
 	EventTime json.RawMessage `json:"E"`
 	Result    json.RawMessage `json:"result"`
 	ID        int64           `json:"id"`
+	Error     json.RawMessage `json:"error"`
 }
 
 type wsTradeMsg struct {
@@ -95,10 +96,22 @@ func unwrapWSEventPayload(raw []byte) (wsUnwrapped, error) {
 		}
 		return wsUnwrapped{payload: env.Data, event: inner.Event}, nil
 	}
-	if env.Event == "" && env.ID > 0 {
-		return wsUnwrapped{isAck: true}, nil
+	if env.Event != "" {
+		return wsUnwrapped{payload: raw, event: env.Event}, nil
 	}
-	return wsUnwrapped{payload: raw, event: env.Event}, nil
+	if err := wsRefusal(raw, env.Error); err != nil {
+		return wsUnwrapped{}, err
+	}
+	return wsUnwrapped{payload: raw, isAck: env.ID > 0}, nil
+}
+
+func wsRefusal(raw, nested []byte) error {
+	for _, body := range [][]byte{nested, raw} {
+		if code, msg, ok := extractAPIError(body); ok {
+			return fmt.Errorf("%w: websocket request code=%d msg=%s", ErrAPIRejected, code, msg)
+		}
+	}
+	return nil
 }
 
 func parseWSMessage(venue Venue, now time.Time, seq *atomic.Uint64, raw []byte) (parsedWSEvent, error) {

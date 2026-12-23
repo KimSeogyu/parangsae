@@ -25,6 +25,8 @@ type feedVenue struct {
 	snapshots atomic.Int64
 	frames    []string
 	hangUp    bool
+	repeat    string
+	every     time.Duration
 	depth     func(w http.ResponseWriter, call int64)
 }
 
@@ -46,6 +48,12 @@ func (v *feedVenue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err := conn.Write(r.Context(), websocket.MessageText, []byte(frame)); err != nil {
 			return
 		}
+	}
+	for v.repeat != "" {
+		if err := conn.Write(r.Context(), websocket.MessageText, []byte(v.repeat)); err != nil {
+			return
+		}
+		time.Sleep(v.every)
 	}
 	if v.hangUp {
 		time.Sleep(20 * time.Millisecond)

@@ -106,7 +106,7 @@ func (f *Feed) Run(ctx context.Context, out chan<- timeline.Fact) error {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		if res.progressed {
+		if res.resetBackoff {
 			backoff = f.cfg.InitialBackoff
 		}
 		f.setLastError(res.err)

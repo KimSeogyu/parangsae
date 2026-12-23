@@ -2,6 +2,7 @@ package binance
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -18,9 +19,9 @@ type wsReadMsg struct {
 }
 
 type sessionResult struct {
-	progressed bool
-	retryAfter time.Duration
-	err        error
+	resetBackoff bool
+	retryAfter   time.Duration
+	err          error
 }
 
 type wsSession struct {
@@ -29,6 +30,7 @@ type wsSession struct {
 	snapCh      chan depthSnapResult
 	out         chan<- timeline.Fact
 	resnapDelay map[string]time.Duration
+	idle        *time.Timer
 	progressed  bool
 }
 
@@ -43,13 +45,17 @@ func (f *Feed) pumpSession(ctx context.Context, conn *websocket.Conn, out chan<-
 		snapCh:      make(chan depthSnapResult, 8),
 		out:         out,
 		resnapDelay: make(map[string]time.Duration),
+		idle:        time.NewTimer(f.cfg.IdleTimeout),
 	}
+	defer sess.idle.Stop()
 	go readWSLoop(sessCtx, conn, readCh)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return sess.ended(ctx.Err())
+		case <-sess.idle.C:
+			return sessionResult{resetBackoff: true, err: fmt.Errorf("%w for %s", ErrFeedIdle, f.cfg.IdleTimeout)}
 		case msg := <-readCh:
 			if msg.err != nil {
 				return sess.ended(msg.err)
@@ -69,7 +75,7 @@ func (f *Feed) pumpSession(ctx context.Context, conn *websocket.Conn, out chan<-
 }
 
 func (s *wsSession) ended(err error) sessionResult {
-	return sessionResult{progressed: s.progressed, err: err}
+	return sessionResult{resetBackoff: s.progressed, err: err}
 }
 
 func readWSLoop(ctx context.Context, conn *websocket.Conn, readCh chan<- wsReadMsg) {
@@ -95,14 +101,15 @@ func (s *wsSession) handleData(ctx context.Context, data []byte) error {
 	if err != nil {
 		return err
 	}
+	if !ev.hasFact && !ev.hasDepth {
+		return nil
+	}
+	defer s.idle.Reset(s.feed.cfg.IdleTimeout)
 	if ev.hasFact {
 		if !s.feed.cfg.SubscribeDepth {
 			s.progressed = true
 		}
 		return emitFact(ctx, s.out, ev.fact)
-	}
-	if !ev.hasDepth {
-		return nil
 	}
 	facts, needSnap, isResync := s.tracker.onUpdate(ev.depthUpdate, s.feed.nowFn(), func() uint64 { return s.feed.seq.Add(1) })
 	if isResync {
@@ -122,6 +129,7 @@ func (s *wsSession) handleSnapshot(ctx context.Context, snap depthSnapResult) er
 	synced := len(facts) > 0
 	if synced {
 		s.progressed = true
+		s.idle.Reset(s.feed.cfg.IdleTimeout)
 		delete(s.resnapDelay, snap.symbol)
 	}
 	if !needResnap {
