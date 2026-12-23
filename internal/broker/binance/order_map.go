@@ -187,7 +187,7 @@ func resolveRespTimestamp(out binanceOrderResponse) timeline.UtcMicros {
 	return timeline.UtcMicros(time.Now().UTC().UnixMicro())
 }
 
-func toOrderReport(fallbackCID, fallbackSym string, out binanceOrderResponse) (execution.OrderReport, error) {
+func (c *Client) toOrderReport(fallbackCID, fallbackSym string, out binanceOrderResponse) (execution.OrderReport, error) {
 	state, err := mapBinanceOrderStatus(out.Status)
 	if err != nil {
 		return execution.OrderReport{}, err
@@ -200,13 +200,13 @@ func toOrderReport(fallbackCID, fallbackSym string, out binanceOrderResponse) (e
 	if err != nil {
 		return execution.OrderReport{}, err
 	}
-	fm, err := resolveFillMetrics(out, filledQty)
-	if err != nil {
-		return execution.OrderReport{}, err
-	}
 	sym := strings.TrimSpace(out.Symbol)
 	if sym == "" {
 		sym = fallbackSym
+	}
+	fm, err := resolveFillMetrics(out, c.baseAsset(sym), filledQty)
+	if err != nil {
+		return execution.OrderReport{}, err
 	}
 	ordID := ""
 	if out.OrderID > 0 {
