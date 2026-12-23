@@ -3,11 +3,11 @@
 [![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 [![CI](https://github.com/KimSeogyu/parangsae/actions/workflows/ci.yml/badge.svg)](https://github.com/KimSeogyu/parangsae/actions/workflows/ci.yml)
-[![TLA+ TLC](https://github.com/KimSeogyu/parangsae/actions/workflows/tla.yml/badge.svg)](https://github.com/KimSeogyu/parangsae/actions/workflows/tla.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/KimSeogyu/parangsae.svg)](https://pkg.go.dev/github.com/KimSeogyu/parangsae)
 
 **Go quantitative backtesting, epistemic verification, and live execution engine.**
 
-`parangsae` unifies a bitemporal `Causal[T]` event kernel, exact `10^8` integer fixed-point accounting with per-step `math/big.Int` balance-sheet conservation, L1/L2 order-book matching, multi-currency perpetual futures, TLA+-verified architecture and order-lifecycle invariants, and an adversarial **2-Track Epistemic Court** designed to refute false edges before capital is risked.
+`parangsae` unifies a bitemporal `Causal[T]` event kernel, exact `10^8` integer fixed-point accounting with per-step `math/big.Int` balance-sheet conservation, L1/L2 order-book matching, multi-currency perpetual futures, static AST/type architecture verification (`internal/archcheck`), and an adversarial **2-Track Epistemic Court** designed to refute false edges before capital is risked.
 
 ```bash
 go get github.com/KimSeogyu/parangsae
@@ -22,7 +22,7 @@ go get github.com/KimSeogyu/parangsae
   - **Portfolio / Beta Audit (`TrackBetaAudit`)**: Evaluates causality (P1), conservation (P2), delay/cost survival (P3-Audit), and Raw/Excess Sharpe, CAGR, Tracking Error, Information Ratio, and Beta (P4-Audit) yielding `AUDIT_PASS` | `AUDIT_FAIL` without burning single-shot holdouts or masquerading as alpha.
 - **L1/L2 Order Book & Multi-Currency Perps**: Deterministic `TradeTick`, `QuoteL1`, and `OrderBookL2` (snapshot + delta) book-walking matcher (`TIFIOC`, `TIFFOK`, `TIFDay`, `TIFGTC`) alongside `KRW`/`USD`/`USDT` FX balances, initial/maintenance margin, periodic funding, and mark-price liquidation.
 - **Zero-API-Key Data Loaders & Offline Tearsheets**: Import plain CSV, Yahoo Finance, Binance Vision klines/funding, or L1/L2 feeds directly into canonical bitemporal JSONL streams and render single-file zero-CDN HTML tearsheets (`--report-html`) or side-by-side multi-strategy comparisons (`parangsae compare`).
-- **Flag-Gated Global Broker Execution**: Shared engine/WAL architecture (`OrderLifecycle.tla`, startup reconciliation, `paper`/`live`/`sim` mode gating, isolated `secrets.env`) across KIS OpenAPI (KRX), Alpaca, Interactive Brokers (IBKR), and Binance Spot/Perps.
+- **Flag-Gated Global Broker Execution**: Shared engine/WAL architecture (117-cell deterministic order lifecycle, startup reconciliation, `paper`/`live`/`sim` mode gating, isolated `secrets.env`) across KIS OpenAPI (KRX), Alpaca, Interactive Brokers (IBKR), and Binance Spot/Perps.
 
 ## Architecture & Package Map
 
@@ -125,7 +125,7 @@ See [benchmarks/compare.md](./benchmarks/compare.md) for full tables and `go tes
 ## Documentation
 
 - [5-Minute Quickstart](./docs/quickstart.md) — Zero-API-key CSV/Yahoo/Binance import, custom Go strategy, HTML tearsheets, and `compare`
-- [System Architecture](./docs/architecture.md) — Bitemporal `Causal[T]`, `10^8` fixed-point `big.Int` conservation, L1/L2 matcher, multi-currency perps, and TLA+ specs
+- [System Architecture](./docs/architecture.md) — Bitemporal `Causal[T]`, `10^8` fixed-point `big.Int` conservation, L1/L2 matcher, multi-currency perps, and Go-native static policy checks
 - [Epistemic Court & Beta Audit](./docs/court.md) — P1–P4 Alpha Court, `TrackBetaAudit`, preregistration, and DSR gating
 - [Brokers & Live Safety](./docs/brokers.md) — KIS, Alpaca, IBKR, Binance setup, `GuardedExecutor` WAL, startup reconciliation, and `secrets.env`
 - [Benchmarks & Comparison](./benchmarks/compare.md) — Throughput microbenchmarks and NautilusTrader/Backtrader reconciliation
@@ -133,7 +133,7 @@ See [benchmarks/compare.md](./benchmarks/compare.md) for full tables and `go tes
 
 ## Verification
 
-Run the single-source-of-truth verification suite (formatting, `go vet`, file-size limits, `golangci-lint`, `deadcode`, `-race` tests, append-only `trials.jsonl` check, and TLC model checking of `ArchitecturePolicy.tla`, `ManifestWrite.tla`, `OrderLifecycle.tla`, and `MultiCurrencyPerp.tla`):
+Run the single-source-of-truth verification suite (formatting, `go vet`, file-size limits, `golangci-lint`, `deadcode`, `-race` tests including `internal/archcheck` policy verification and 117-cell order-lifecycle parity, and append-only `trials.jsonl` checks):
 
 ```bash
 ./scripts/verify.sh

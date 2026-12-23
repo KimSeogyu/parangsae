@@ -45,7 +45,7 @@ func TestRepoArchitecturePolicyAndZeroComments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("find repo root: %v", err)
 	}
-	policyPath := filepath.Join(root, "spec", "arch", "ArchitecturePolicy.tla")
+	policyPath := filepath.Join(root, "spec", "arch", "policy.json")
 	violations, err := CheckRepo(root, "github.com/KimSeogyu/parangsae", policyPath)
 	if err != nil {
 		t.Fatalf("CheckRepo failed: %v", err)
@@ -60,43 +60,24 @@ func TestRepoArchitecturePolicyAndZeroComments(t *testing.T) {
 	}
 }
 
-func TestParsePolicyCommentStrippingAndValidation(t *testing.T) {
-	validWithComments := strings.Join([]string{
-		`---- MODULE ArchitecturePolicy ----`,
-		`\* AllowedEffects == { <<"cmd", "env">>, <<"cmd", "process">> }`,
-		`(* outer comment { "ghost/mod" }`,
-		`   (* nested comment <<"a", "c">> *)`,
-		`   AllowedEffects == { <<"a", "process">> }`,
-		`*)`,
-		`Modules == { "internal/secrets", "a", "b", "c" }`,
-		`Note == "preserve \* and (* inside \"strings\" *)"`,
-		`FloatAllowed == { "a" }`,
-		`AllowedDependencies == {`,
-		`  <<"a", "b">>, \* inline comment <<"b", "a">>`,
-		`  (* inline block <<"c", "a">> *) <<"b", "c">>`,
-		`}`,
-		`AllowedEffects == { <<"internal/secrets", "env">> }`,
-		`AllowedCapabilityCallers == { <<"b", "live_order_submit">> }`,
-		`====`,
-	}, "\n")
+func TestParsePolicyValidation(t *testing.T) {
+	validJSON := `{
+  "modules": ["internal/secrets", "a", "b", "c"],
+  "float_allowed": ["a"],
+  "allowed_dependencies": [["a", "b"], ["b", "c"]],
+  "allowed_effects": [["internal/secrets", "env"]],
+  "allowed_capability_callers": [["b", "live_order_submit"]]
+}`
 
-	p, err := ParsePolicy(validWithComments)
+	p, err := ParsePolicy(validJSON)
 	if err != nil {
-		t.Fatalf("ParsePolicy failed on valid commented policy: %v", err)
+		t.Fatalf("ParsePolicy failed on valid JSON policy: %v", err)
 	}
 	if len(p.Modules) != 4 || p.Modules["ghost/mod"] {
 		t.Fatalf("unexpected Modules parsed: %+v", p.Modules)
 	}
 	if p.AllowedEff["cmd"]["env"] || p.AllowedEff["a"]["process"] || !p.AllowedEff["internal/secrets"]["env"] {
-		t.Fatalf("commented-out AllowedEffects leaked into policy: %+v", p.AllowedEff)
-	}
-
-	stripped, err := stripTLAComments(`X == "keep \* and (* literal *)" \* strip this`)
-	if err != nil {
-		t.Fatalf("stripTLAComments error: %v", err)
-	}
-	if !strings.Contains(stripped, `"keep \* and (* literal *)"`) || strings.Contains(stripped, "strip this") {
-		t.Fatalf("unexpected stripped output: %q", stripped)
+		t.Fatalf("unexpected AllowedEffects parsed: %+v", p.AllowedEff)
 	}
 
 	badPolicies := []struct {
@@ -105,53 +86,43 @@ func TestParsePolicyCommentStrippingAndValidation(t *testing.T) {
 		wantSub string
 	}{
 		{
-			name:    "unclosed_block_comment",
-			src:     "Modules == { \"a\" }\n(* unclosed (* nested *)",
-			wantSub: "unclosed TLA+ block comment",
+			name:    "unknown_field",
+			src:     `{"modules": ["a"], "unknown_key": true}`,
+			wantSub: "parse policy json",
 		},
 		{
-			name:    "unmatched_block_close",
-			src:     "Modules == { \"a\" }\n*)",
-			wantSub: "unmatched TLA+ block comment",
+			name:    "trailing_data",
+			src:     `{"modules": ["a"]} {"extra": 1}`,
+			wantSub: "trailing data",
 		},
 		{
-			name: "three_hop_cycle",
-			src: `
-Modules == { "a", "b", "c" }
-AllowedDependencies == { <<"a", "b">>, <<"b", "c">>, <<"c", "a">> }
-`,
+			name:    "malformed_pair",
+			src:     `{"modules": ["a", "b"], "allowed_dependencies": [["a"]]}`,
+			wantSub: "2-element pair",
+		},
+		{
+			name:    "three_hop_cycle",
+			src:     `{"modules": ["a", "b", "c"], "allowed_dependencies": [["a", "b"], ["b", "c"], ["c", "a"]]}`,
 			wantSub: "dependency cycle",
 		},
 		{
-			name: "self_dependency",
-			src: `
-Modules == { "a" }
-AllowedDependencies == { <<"a", "a">> }
-`,
+			name:    "self_dependency",
+			src:     `{"modules": ["a"], "allowed_dependencies": [["a", "a"]]}`,
 			wantSub: "self-dependency",
 		},
 		{
-			name: "process_effect_forbidden",
-			src: `
-Modules == { "a" }
-AllowedEffects == { <<"a", "process">> }
-`,
+			name:    "process_effect_forbidden",
+			src:     `{"modules": ["a"], "allowed_effects": [["a", "process"]]}`,
 			wantSub: "process effect",
 		},
 		{
-			name: "env_outside_secrets_forbidden",
-			src: `
-Modules == { "internal/secrets", "cmd" }
-AllowedEffects == { <<"cmd", "env">> }
-`,
+			name:    "env_outside_secrets_forbidden",
+			src:     `{"modules": ["internal/secrets", "cmd"], "allowed_effects": [["cmd", "env"]]}`,
 			wantSub: "internal/secrets is the sole allowed owner",
 		},
 		{
-			name: "unknown_module_in_float_allowed",
-			src: `
-Modules == { "a" }
-FloatAllowed == { "ghost" }
-`,
+			name:    "unknown_module_in_float_allowed",
+			src:     `{"modules": ["a"], "float_allowed": ["ghost"]}`,
 			wantSub: "unknown module",
 		},
 	}
@@ -170,13 +141,13 @@ func TestCleanConstructsPass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("find repo root: %v", err)
 	}
-	policyBytes, err := os.ReadFile(filepath.Join(root, "spec", "arch", "ArchitecturePolicy.tla"))
+	policyBytes, err := os.ReadFile(filepath.Join(root, "spec", "arch", "policy.json"))
 	if err != nil {
 		t.Fatalf("read policy: %v", err)
 	}
 	tmp := t.TempDir()
 	writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n")
-	writeTemp(t, tmp, "spec/arch/ArchitecturePolicy.tla", string(policyBytes))
+	writeTemp(t, tmp, "spec/arch/policy.json", string(policyBytes))
 	writeTemp(t, tmp, "internal/eval/stub.go", "package eval\ntype Report struct { Name string; Sharpe float64 }\nfunc Build() Report { return Report{Name: \"ok\", Sharpe: 1.5} }\n")
 	writeTemp(t, tmp, "internal/fixed/rec.go", "package fixed\ntype Node struct { Next *Node; Kids []Node; Val int64 }\ntype Iter interface { Next() Iter; Val() int64 }\n")
 	writeTemp(t, tmp, "internal/timeline/stub.go", "package timeline\ntype Causal[T any] struct{ v T }\n")
@@ -186,7 +157,7 @@ func TestCleanConstructsPass(t *testing.T) {
 	writeTemp(t, tmp, "internal/ingest/get.go", "package ingest\nimport (\n\t\"context\"\n\t\"net/http\"\n)\nfunc Ok(ctx context.Context, r *http.Request) (*http.Response, error) {\n\treq, _ := http.NewRequestWithContext(ctx, http.MethodGet, \"https://example.com\", nil)\n\t_ = r.Method != http.MethodGet\n\tc := &http.Client{Transport: &http.Transport{}}\n\treturn c.Do(req)\n}\n")
 	writeTemp(t, tmp, "cmd/parangsae/ok.go", "package main\nimport (\n\t\"github.com/KimSeogyu/parangsae/internal/engine\"\n\t\"github.com/KimSeogyu/parangsae/internal/eval\"\n)\nfunc main() {\n\tr := eval.Build()\n\tcfg := engine.RunConfig{FillDelayBars: 1}\n\t_ = r.Name\n\t_ = cfg.FillDelayBars\n}\n")
 
-	violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
+	violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
 	if err != nil {
 		t.Fatalf("CheckRepo error: %v", err)
 	}
@@ -200,7 +171,7 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 	if err != nil {
 		t.Fatalf("find repo root: %v", err)
 	}
-	policyBytes, err := os.ReadFile(filepath.Join(root, "spec", "arch", "ArchitecturePolicy.tla"))
+	policyBytes, err := os.ReadFile(filepath.Join(root, "spec", "arch", "policy.json"))
 	if err != nil {
 		t.Fatalf("read policy: %v", err)
 	}
@@ -894,12 +865,12 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tmp := t.TempDir()
 			writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n")
-			writeTemp(t, tmp, "spec/arch/ArchitecturePolicy.tla", string(policyBytes))
+			writeTemp(t, tmp, "spec/arch/policy.json", string(policyBytes))
 			writeTemp(t, tmp, "internal/eval/stub.go", "package eval\nvar X = 1\ntype Score float64\ntype Report struct { Name string; Sharpe float64 }\n")
 			writeTemp(t, tmp, "internal/timeline/stub.go", "package timeline\ntype Causal[T any] struct{ v T }\n")
 			writeTemp(t, tmp, "internal/engine/stub.go", testEngineStubSrc)
 			writeTemp(t, tmp, tc.relPath, tc.src)
-			violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
+			violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
 			if err != nil {
 				t.Fatalf("CheckRepo error: %v", err)
 			}

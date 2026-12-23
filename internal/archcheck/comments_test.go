@@ -13,7 +13,7 @@ func TestDualScopeCommentsAndPythonParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("find repo root: %v", err)
 	}
-	policyBytes, err := os.ReadFile(filepath.Join(root, "spec", "arch", "ArchitecturePolicy.tla"))
+	policyBytes, err := os.ReadFile(filepath.Join(root, "spec", "arch", "policy.json"))
 	if err != nil {
 		t.Fatalf("read policy: %v", err)
 	}
@@ -162,10 +162,10 @@ func TestDualScopeCommentsAndPythonParity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tmp := t.TempDir()
 			writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n")
-			writeTemp(t, tmp, "spec/arch/ArchitecturePolicy.tla", string(policyBytes))
+			writeTemp(t, tmp, "spec/arch/policy.json", string(policyBytes))
 			writeTemp(t, tmp, tc.relPath, tc.src)
 
-			violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
+			violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
 			if err != nil {
 				t.Fatalf("CheckRepo error: %v", err)
 			}

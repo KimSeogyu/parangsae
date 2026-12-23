@@ -3,11 +3,6 @@ name: heavy verification
 on:
   workflow_dispatch:
     inputs:
-      suite:
-        description: Verification suite
-        type: choice
-        default: all
-        options: [all, fuzz, tlc]
       fuzztime:
         description: Fuzz duration per target; heavy-fuzz runs all 7 FUZZ_TARGETS in sequence, so keep it at or below 5m to fit the job timeout
         type: string
@@ -23,7 +18,6 @@ concurrency:
 jobs:
   fuzz:
     name: go-fuzz
-    if: ${{ inputs.suite == 'all' || inputs.suite == 'fuzz' || inputs.suite == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -36,17 +30,3 @@ jobs:
         env:
           FUZZTIME: ${{ inputs.fuzztime || '60s' }}
         run: ./scripts/verify.sh heavy-fuzz
-
-  tlc-extended:
-    name: tlc-extended
-    if: ${{ inputs.suite == 'all' || inputs.suite == 'tlc' || inputs.suite == '' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-      - name: Run extended TLC model checks
-        run: ./scripts/verify.sh heavy-tlc

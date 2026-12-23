@@ -1,7 +1,7 @@
 # `internal/secrets`
 
 ## Overview
-`internal/secrets` is the sole package in the repository granted the `"env"` effect in `spec/arch/ArchitecturePolicy.tla` and owns environment-variable, local `.env` credential, and cache-directory path resolution in `parangsae`. It loads external API credentials (such as OpenDART and KIS OpenAPI keys) from environment variables or user-local secret files (`PARANGSAE_SECRETS_FILE` and `~/.config/parangsae/secrets.env`), enforces TOCTOU-free `0600` regular-file permissions before loading file secrets into memory, and provides non-secret presence diagnostics (`Inspect`, `InspectSet`) alongside fail-closed credential resolution (`Resolve`, `ResolveSet`).
+`internal/secrets` is the sole package in the repository granted the `"env"` effect in `spec/arch/policy.json` and owns environment-variable, local `.env` credential, and cache-directory path resolution in `parangsae`. It loads external API credentials (such as OpenDART and KIS OpenAPI keys) from environment variables or user-local secret files (`PARANGSAE_SECRETS_FILE` and `~/.config/parangsae/secrets.env`), enforces TOCTOU-free `0600` regular-file permissions before loading file secrets into memory, and provides non-secret presence diagnostics (`Inspect`, `InspectSet`) alongside fail-closed credential resolution (`Resolve`, `ResolveSet`).
 
 ## Interface
 - Types & Error Diagnostics:

@@ -56,14 +56,13 @@ Core trading packages (`fixed`, `timeline`, `instrument`, `data`, `engine`, `bro
   1. Verifies the 0-tick `math/big.Int` conservation identity independently for each active currency (invariant to FX mark moves).
   2. Verifies the `math/big.Rat` FX-weighted total identity across all active currencies to 0 ticks.
 
-## 5. Formal Verification (TLA+ / TLC) & Architecture Policy
+## 5. Static Architecture Policy & Go Property Verification
 
-Every PR and release runs TLC model checking (`./scripts/verify.sh tla`) alongside `internal/archcheck`:
+Every PR and release runs `internal/archcheck` and `-race` property/state-machine tests via `./scripts/verify.sh`:
 
-| Specification | Scope & Key Invariants |
+| Guardrail | Scope & Key Invariants |
 | --- | --- |
-| [`spec/arch/ArchitecturePolicy.tla`](../spec/arch/ArchitecturePolicy.tla) | Single normative source for `Modules`, acyclic `AllowedDependencies` (`IsAcyclic`), `FloatAllowed`, `AllowedEffects` (zero `"process"`, `"env"` exclusively on `internal/secrets`), and `AllowedCapabilityCallers` (`holdout_read`, `live_order_submit`). Parsed statically by `internal/archcheck` and checked by TLC. |
-| [`specs/tla/execution/OrderLifecycle.tla`](../specs/tla/execution/OrderLifecycle.tla) | 9-state x 13-event (117-cell) WAL-backed order lifecycle (`transitions.json`), 1-intent safety+liveness, and `NotFoundAuthorityBound` recovery for `Unknown` orders (`heavy-tlc` adds 2-intent symmetry-reduced safety). |
-| [`specs/tla/ledger/MultiCurrencyPerp.tla`](../specs/tla/ledger/MultiCurrencyPerp.tla) | Verifies `TypeOK`, `ConservationHolds`, `LiquidationTriggersBelowMaintenance`, and `NoNewExposureBelowMaintenance` across FX conversions, margin locking, funding, bounded price moves, and bankruptcy insurance absorb. |
-| [`specs/tla/ManifestWrite.tla`](../specs/tla/ManifestWrite.tla) | Verifies `TypeOK`, `ConflictKeepsStored`, and `StoredStable` for atomic manifest persistence. |
-| [`specs/tla/signals/SignalAggregation.tla`](../specs/tla/signals/SignalAggregation.tla) | Hierarchical 200-signal causal aggregation checked in `heavy-tlc`. |
+| [`spec/arch/policy.json`](../spec/arch/policy.json) | Single normative JSON source for `modules`, acyclic `allowed_dependencies`, `float_allowed`, `allowed_effects` (zero `"process"`, `"env"` exclusively on `internal/secrets`), and `allowed_capability_callers` (`holdout_read`, `live_order_submit`). Enforced statically by `internal/archcheck` (`go/ast` + `go/types`) with planted-violation tests. |
+| [`internal/execution/testdata/transitions.json`](../internal/execution/testdata/transitions.json) | Exhaustive 9-state x 13-event (117-cell) deterministic order-lifecycle matrix verified by `TestOrderLifecycle117CellTransitionsJSONParity` alongside WAL recovery, idempotency, and halt-reset tests. |
+| `internal/ledger` conservation & fuzzing | Per-step 0-tick `math/big.Int` (`VerifyConservation`) and cross-currency `math/big.Rat` (`VerifyMultiConservation`) checks plus `FuzzMulDivMatchesBigRat` oracle fuzzing (`./scripts/verify.sh heavy-fuzz`). |
+| `internal/forward` atomic manifests | Crash-safe temp-file + `fsync` + atomic rename manifest persistence and hash-chained `prev_sha256` append-only trial log verification. |
