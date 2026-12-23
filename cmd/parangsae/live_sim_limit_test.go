@@ -214,8 +214,22 @@ func TestSimCrashBeforeTheAnswerSendsTheSameQuantityAtAFreshLimit(t *testing.T) 
 		t.Fatalf("rc=%d, want 1 while the order outcome is unknown\n%s", rc, out)
 	}
 	r.requireAcceptedAtTheirLimits(simDec23, 12, r.mustAt(simDec23, 15, 25, "--reset-halt"))
-	if o := r.ordersFor("069500"); len(o) != 1 || o[0].LimitTicks <= stale*fixed.Scale || !strings.Contains(string(r.read("orders.wal.jsonl")), fmt.Sprintf("\"limit_price_ticks\":%d", stale*fixed.Scale)) {
-		t.Fatalf("scenario too weak: the limit did not move from %d won: %+v", stale, o)
+	retried := r.ordersFor("069500")
+	if len(retried) != 1 || retried[0].LimitTicks <= stale*fixed.Scale {
+		t.Fatalf("scenario too weak: the limit did not move from %d won: %+v", stale, retried)
+	}
+	lostAttempts := 0
+	for _, line := range strings.Split(string(r.read("orders.wal.jsonl")), "\n") {
+		if !strings.Contains(line, "PRE_SUBMIT") || !strings.Contains(line, fmt.Sprintf("\"limit_price_ticks\":%d,", stale*fixed.Scale)) || !strings.Contains(line, ":069500:buy") {
+			continue
+		}
+		lostAttempts++
+		if !strings.Contains(line, fmt.Sprintf("\"order_qty_ticks\":%d,", retried[0].QtyTicks)) {
+			t.Fatalf("the retry has %d ticks, the lost attempt was %s", retried[0].QtyTicks, line)
+		}
+	}
+	if lostAttempts != 1 {
+		t.Fatalf("%d lost attempts at %d won are recorded, want 1", lostAttempts, stale)
 	}
 	r.mustAt(simDec23, 18, 1)
 	r.requireFilledAtTheClose(simDec23, 12)
