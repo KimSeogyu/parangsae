@@ -130,7 +130,10 @@ type Order struct {
 
 // Strategy defines a causal trading strategy evaluated at each decision step.
 // The court records the fields of a fresh instance as the trial parameters, so keep parameters in plain
-// value fields: a nested pointer, func, or channel is recorded as a memory address.
+// value fields: a nested pointer, func, or channel is recorded as a memory address, which differs in every run.
+// Every element of a slice or map field is recorded too, and a very large record makes the court fail. Build a
+// large table in OnBar, or give it an exported field whose type has a String method that identifies its contents.
+// A String or Format method on the strategy itself replaces the recorded fields, so it must print every parameter.
 type Strategy interface {
 	// Name returns the stable identifier for this strategy.
 	Name() string

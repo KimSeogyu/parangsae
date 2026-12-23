@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,7 +22,19 @@ func (s *lotHolder) Name() string { return "lot_holder" }
 
 func (s *lotHolder) OnBar(*strategy.Context) ([]strategy.Order, error) { return nil, nil }
 
-func judgedParams(t *testing.T, lots int) string {
+type priceTable []float64
+
+func (p priceTable) String() string { return fmt.Sprintf("%d prices, first %g", len(p), p[0]) }
+
+type tableTrader struct {
+	Prices priceTable
+}
+
+func (s *tableTrader) Name() string { return "table_trader" }
+
+func (s *tableTrader) OnBar(*strategy.Context) ([]strategy.Order, error) { return nil, nil }
+
+func judgedParams(t *testing.T, factory func() strategy.Strategy) string {
 	t.Helper()
 	var facts []timeline.Fact
 	first := timeline.MakeDate(2024, time.March, 4)
@@ -46,7 +59,7 @@ func judgedParams(t *testing.T, lots int) string {
 		PreregSHA256:        strings.Repeat("a", 64),
 		ScratchTrialLogPath: filepath.Join(t.TempDir(), "trials.jsonl"),
 		Stream:              stream,
-		StrategyFactory:     func() strategy.Strategy { return &lotHolder{Lots: lots} },
+		StrategyFactory:     factory,
 		Config:              cfg,
 		Track:               court.TrackAlpha,
 	})
@@ -57,11 +70,23 @@ func judgedParams(t *testing.T, lots int) string {
 }
 
 func TestCourtRecordsTheParametersOfAnSDKStrategy(t *testing.T) {
-	seven, sevenAgain, nine := judgedParams(t, 7), judgedParams(t, 7), judgedParams(t, 9)
+	holder := func(lots int) func() strategy.Strategy {
+		return func() strategy.Strategy { return &lotHolder{Lots: lots} }
+	}
+	seven, sevenAgain, nine := judgedParams(t, holder(7)), judgedParams(t, holder(7)), judgedParams(t, holder(9))
 	if !strings.Contains(seven, "Lots:7") || !strings.Contains(nine, "Lots:9") {
 		t.Fatalf("strategy_params = %q and %q, want the Lots values", seven, nine)
 	}
 	if seven != sevenAgain {
 		t.Fatalf("equal parameters were recorded as %q and %q", seven, sevenAgain)
+	}
+}
+
+func TestCourtRecordsTheSummaryOfALargeTableField(t *testing.T) {
+	params := judgedParams(t, func() strategy.Strategy {
+		return &tableTrader{Prices: append(priceTable{42}, make(priceTable, 99_999)...)}
+	})
+	if want := "&{Prices:100000 prices, first 42}"; params != want {
+		t.Fatalf("strategy_params has %d bytes, want %q", len(params), want)
 	}
 }
