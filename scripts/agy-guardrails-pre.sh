@@ -43,6 +43,10 @@ def strip_command_prefix(tokens):
         elif os.path.basename(tok) in ("env", "command"):
             in_env = os.path.basename(tok) == "env"
             i += 1
+        elif in_env and (split := re.match(r"(?:-[0iv]*S|--split-string(?:=|$))(.*)", tok, re.DOTALL)):
+            rest = tokens[i + 1:]
+            command = split[1] or (rest.pop(0) if rest else "")
+            tokens = tokens[:i] + shlex.split(command) + rest
         elif i > 0 and tok.startswith("-"):
             i += 2 if in_env and tok in ("-u", "--unset", "-C", "--chdir") else 1
         else:
@@ -142,12 +146,10 @@ if name == "run_command":
         if not seg:
             continue
         try:
-            tokens = shlex.split(seg)
+            check_git_segment(shlex.split(seg))
         except ValueError:
             if re.search(r"--no-verify\b", seg):
                 emit("deny", "Bypassing git hooks (--no-verify) is forbidden by repository guardrails.")
-            continue
-        check_git_segment(tokens)
     emit("allow")
 
 if name in ("edit_file", "write_file"):
