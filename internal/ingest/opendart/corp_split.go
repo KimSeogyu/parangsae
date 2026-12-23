@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type StockSplitDocRequest struct {

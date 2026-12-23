@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	regimedetector "parangsae/internal/sleeves/regimedetector"
+	regimedetector "github.com/KimSeogyu/parangsae/internal/sleeves/regimedetector"
 )
 
 func yahooCacheFileForSymbol(sym string) string {

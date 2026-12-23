@@ -3,8 +3,8 @@ package eval
 import (
 	"sort"
 
-	"parangsae/internal/fixed"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func ExcessReturns(returns, rfPerStep []float64) ([]float64, error) {

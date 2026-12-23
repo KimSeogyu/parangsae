@@ -3,7 +3,7 @@ package tender
 import (
 	"strings"
 
-	"parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event"
 )
 
 func isFractionalCashAt(runes []rune, startRune, endRune int) bool {

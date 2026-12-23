@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"slices"
 
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func latestFinalSession(now timeline.UtcMicros) timeline.Date {

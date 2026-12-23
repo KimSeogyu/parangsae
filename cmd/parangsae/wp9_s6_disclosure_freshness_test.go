@@ -4,14 +4,14 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/event/buyback"
-	"parangsae/internal/event/governance"
-	"parangsae/internal/event/mezzanine"
-	"parangsae/internal/fixed"
-	"parangsae/internal/instrument"
-	"parangsae/internal/ledger"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/event/buyback"
+	"github.com/KimSeogyu/parangsae/internal/event/governance"
+	"github.com/KimSeogyu/parangsae/internal/event/mezzanine"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func wp9BuybackAcquire(rcept, sym string, d timeline.Date) buyback.Doc {

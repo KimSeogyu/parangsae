@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func TestWP9BarWindowKeepsLastClosesWithoutReallocating(t *testing.T) {

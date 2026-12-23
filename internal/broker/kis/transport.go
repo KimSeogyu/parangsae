@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/execution"
 )
 
 type httpResult struct {

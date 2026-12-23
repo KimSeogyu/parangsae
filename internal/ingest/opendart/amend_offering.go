@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event"
 )
 
 type unitsState uint8

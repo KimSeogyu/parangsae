@@ -3,9 +3,9 @@ package court
 import (
 	"testing"
 
-	"parangsae/internal/event"
-	"parangsae/internal/event/buyback"
-	"parangsae/internal/event/mezzanine"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event/buyback"
+	"github.com/KimSeogyu/parangsae/internal/event/mezzanine"
 )
 
 func payloadDigest(payload any) string {

@@ -3,9 +3,9 @@ package court
 import (
 	"strings"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/forward"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func extractStreamDigestFromNotes(notes string) string {

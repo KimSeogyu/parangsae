@@ -1,8 +1,8 @@
 package instrument
 
 import (
-	"parangsae/internal/fixed"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type CostSchedule struct {

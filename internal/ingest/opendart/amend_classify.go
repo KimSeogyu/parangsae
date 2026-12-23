@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strings"
 
-	"parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event"
 )
 
 var (

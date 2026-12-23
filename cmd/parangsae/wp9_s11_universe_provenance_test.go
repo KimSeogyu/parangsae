@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/event/tender"
-	"parangsae/internal/forward"
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/event/tender"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func wp9CrossSectionBars(w *wp9Facts, dates []timeline.Date) {

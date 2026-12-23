@@ -1,13 +1,13 @@
 package court
 
 import (
-	"parangsae/internal/event/buyback"
-	"parangsae/internal/event/contract"
-	"parangsae/internal/event/governance"
-	"parangsae/internal/event/mezzanine"
-	"parangsae/internal/event/ownership"
-	"parangsae/internal/event/rights"
-	"parangsae/internal/event/tender"
+	"github.com/KimSeogyu/parangsae/internal/event/buyback"
+	"github.com/KimSeogyu/parangsae/internal/event/contract"
+	"github.com/KimSeogyu/parangsae/internal/event/governance"
+	"github.com/KimSeogyu/parangsae/internal/event/mezzanine"
+	"github.com/KimSeogyu/parangsae/internal/event/ownership"
+	"github.com/KimSeogyu/parangsae/internal/event/rights"
+	"github.com/KimSeogyu/parangsae/internal/event/tender"
 )
 
 func hashEventDocPayload(h *streamHasher, payload any) bool {

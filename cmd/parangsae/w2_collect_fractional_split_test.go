@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func TestW2CollectRejectsAFractionalSplitWithoutACashPrice(t *testing.T) {

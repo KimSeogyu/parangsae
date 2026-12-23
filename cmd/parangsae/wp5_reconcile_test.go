@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/broker/kis"
-	"parangsae/internal/fixed"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/instrument"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 var wp5RealData = flag.String("wp5-realdata", "", "data/real_run directory for WP5 data-gated reconcile checks")

@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/execution"
 )
 
 func (v *w2Venue) cancelPostCount() int {

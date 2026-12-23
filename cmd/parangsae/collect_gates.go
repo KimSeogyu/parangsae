@@ -6,9 +6,9 @@ import (
 	"slices"
 	"strings"
 
-	"parangsae/internal/instrument"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 var (

@@ -1,7 +1,7 @@
 package ledger
 
 import (
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func (l *Ledger) hasShort(symbol string) bool {

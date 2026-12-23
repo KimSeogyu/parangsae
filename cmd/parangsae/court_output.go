@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 
-	"parangsae/internal/court"
-	"parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/court"
+	"github.com/KimSeogyu/parangsae/internal/forward"
 )
 
 func validDevReportFlags(cf courtFlags) bool {

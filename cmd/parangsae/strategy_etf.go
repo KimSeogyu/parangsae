@@ -4,10 +4,10 @@ import (
 	"math"
 	"sort"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
-	"parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/pit"
 )
 
 type etfCTAStrat struct {

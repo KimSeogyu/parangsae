@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type SeriesRecord struct {

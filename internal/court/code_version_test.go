@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/execution"
 )
 
 const (
@@ -31,10 +31,10 @@ var (
 	}
 	courtCommandPrefixes = []string{"court", "strategy_", "stream_"}
 	courtInputValidators = map[string]bool{
-		"parangsae/internal/ingest/opendart": true,
-		"barOHLC":                            true,
-		"isBarOHLCValid":                     true,
-		"derivedCorpActionProvenance":        true,
+		"github.com/KimSeogyu/parangsae/internal/ingest/opendart": true,
+		"barOHLC":                     true,
+		"isBarOHLCValid":              true,
+		"derivedCorpActionProvenance": true,
 	}
 )
 
@@ -133,7 +133,7 @@ func packageLevelNames(f *ast.File) []string {
 func TestCourtCodeVersionCoversEverySourceTheVerdictDependsOn(t *testing.T) {
 	covered := func(importPath string) bool {
 		for _, dir := range courtSourceDirs {
-			if importPath == "parangsae/"+dir || strings.HasPrefix(importPath, "parangsae/"+dir+"/") {
+			if importPath == "github.com/KimSeogyu/parangsae/"+dir || strings.HasPrefix(importPath, "github.com/KimSeogyu/parangsae/"+dir+"/") {
 				return true
 			}
 		}
@@ -156,7 +156,7 @@ func TestCourtCodeVersionCoversEverySourceTheVerdictDependsOn(t *testing.T) {
 		f := parseCourtFile(t, rel)
 		for _, imp := range f.Imports {
 			path := strings.Trim(imp.Path.Value, "\"")
-			if strings.HasPrefix(path, "parangsae/") && !covered(path) {
+			if strings.HasPrefix(path, "github.com/KimSeogyu/parangsae/") && !covered(path) {
 				t.Errorf("%s imports %s, which CourtCodeVersion does not cover", rel, path)
 			}
 		}

@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"parangsae/internal/forward"
-	"parangsae/internal/secrets"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 const (

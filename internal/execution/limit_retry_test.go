@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"testing"
 
-	"parangsae/internal/fixed"
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func limitBuyRequest(g *GuardedExecutor, cid string, limitWon, qty int64) OrderRequest {

@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/fixed"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func TestParseFChartRespectsHoldoutMaxDateAndMarksAdjustedUnverified(t *testing.T) {

@@ -3,7 +3,7 @@ package tender
 import (
 	"strings"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func extractMultiColResultQtys(txt string, wantPreferred bool) multiColResult {

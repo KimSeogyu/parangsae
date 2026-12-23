@@ -46,7 +46,7 @@ func TestRepoArchitecturePolicyAndZeroComments(t *testing.T) {
 		t.Fatalf("find repo root: %v", err)
 	}
 	policyPath := filepath.Join(root, "spec", "arch", "ArchitecturePolicy.tla")
-	violations, err := CheckRepo(root, "parangsae", policyPath)
+	violations, err := CheckRepo(root, "github.com/KimSeogyu/parangsae", policyPath)
 	if err != nil {
 		t.Fatalf("CheckRepo failed: %v", err)
 	}
@@ -175,18 +175,18 @@ func TestCleanConstructsPass(t *testing.T) {
 		t.Fatalf("read policy: %v", err)
 	}
 	tmp := t.TempDir()
-	writeTemp(t, tmp, "go.mod", "module parangsae\n\ngo 1.27\n")
+	writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n")
 	writeTemp(t, tmp, "spec/arch/ArchitecturePolicy.tla", string(policyBytes))
 	writeTemp(t, tmp, "internal/eval/stub.go", "package eval\ntype Report struct { Name string; Sharpe float64 }\nfunc Build() Report { return Report{Name: \"ok\", Sharpe: 1.5} }\n")
 	writeTemp(t, tmp, "internal/fixed/rec.go", "package fixed\ntype Node struct { Next *Node; Kids []Node; Val int64 }\ntype Iter interface { Next() Iter; Val() int64 }\n")
 	writeTemp(t, tmp, "internal/timeline/stub.go", "package timeline\ntype Causal[T any] struct{ v T }\n")
-	writeTemp(t, tmp, "internal/pit/ok.go", "package pit\nimport \"parangsae/internal/timeline\"\ntype Wrap struct { X int; C timeline.Causal[int] }\nfunc Ok(c timeline.Causal[int]) ([]timeline.Causal[int], *timeline.Causal[int], Wrap) {\n\tvar buf []timeline.Causal[int]\n\tvar ptr *timeline.Causal[int]\n\tbuf = append(buf, c)\n\treturn buf, ptr, Wrap{X: 1, C: c}\n}\n")
+	writeTemp(t, tmp, "internal/pit/ok.go", "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\ntype Wrap struct { X int; C timeline.Causal[int] }\nfunc Ok(c timeline.Causal[int]) ([]timeline.Causal[int], *timeline.Causal[int], Wrap) {\n\tvar buf []timeline.Causal[int]\n\tvar ptr *timeline.Causal[int]\n\tbuf = append(buf, c)\n\treturn buf, ptr, Wrap{X: 1, C: c}\n}\n")
 	writeTemp(t, tmp, "internal/engine/stub.go", testEngineStubSrc)
-	writeTemp(t, tmp, "internal/court/ok.go", "package court\nimport \"parangsae/internal/engine\"\nfunc Ok() engine.RunConfig {\n\ttok, _ := engine.NewHoldoutUnlockToken(\"sha\", \"H1\")\n\tsess, _ := tok.OpenSession(\"sha\", \"H1\")\n\tdefer sess.Close()\n\tvar cfg engine.RunConfig\n\tcfg.FillDelayBars = 1\n\tcfg.AuthorizeHoldout(sess)\n\treturn cfg\n}\n")
+	writeTemp(t, tmp, "internal/court/ok.go", "package court\nimport \"github.com/KimSeogyu/parangsae/internal/engine\"\nfunc Ok() engine.RunConfig {\n\ttok, _ := engine.NewHoldoutUnlockToken(\"sha\", \"H1\")\n\tsess, _ := tok.OpenSession(\"sha\", \"H1\")\n\tdefer sess.Close()\n\tvar cfg engine.RunConfig\n\tcfg.FillDelayBars = 1\n\tcfg.AuthorizeHoldout(sess)\n\treturn cfg\n}\n")
 	writeTemp(t, tmp, "internal/ingest/get.go", "package ingest\nimport (\n\t\"context\"\n\t\"net/http\"\n)\nfunc Ok(ctx context.Context, r *http.Request) (*http.Response, error) {\n\treq, _ := http.NewRequestWithContext(ctx, http.MethodGet, \"https://example.com\", nil)\n\t_ = r.Method != http.MethodGet\n\tc := &http.Client{Transport: &http.Transport{}}\n\treturn c.Do(req)\n}\n")
-	writeTemp(t, tmp, "cmd/parangsae/ok.go", "package main\nimport (\n\t\"parangsae/internal/engine\"\n\t\"parangsae/internal/eval\"\n)\nfunc main() {\n\tr := eval.Build()\n\tcfg := engine.RunConfig{FillDelayBars: 1}\n\t_ = r.Name\n\t_ = cfg.FillDelayBars\n}\n")
+	writeTemp(t, tmp, "cmd/parangsae/ok.go", "package main\nimport (\n\t\"github.com/KimSeogyu/parangsae/internal/engine\"\n\t\"github.com/KimSeogyu/parangsae/internal/eval\"\n)\nfunc main() {\n\tr := eval.Build()\n\tcfg := engine.RunConfig{FillDelayBars: 1}\n\t_ = r.Name\n\t_ = cfg.FillDelayBars\n}\n")
 
-	violations, err := CheckRepo(tmp, "parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
+	violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
 	if err != nil {
 		t.Fatalf("CheckRepo error: %v", err)
 	}
@@ -249,13 +249,13 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 		{
 			name:     "named_non_struct_float_from_eval_in_cmd",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport \"parangsae/internal/eval\"\nvar _ eval.Score\n",
+			src:      "package main\nimport \"github.com/KimSeogyu/parangsae/internal/eval\"\nvar _ eval.Score\n",
 			wantRule: "no_float",
 		},
 		{
 			name:     "float_field_access_on_exempt_struct_in_cmd",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport \"parangsae/internal/eval\"\nfunc Bad(r eval.Report) any { return r.Sharpe }\n",
+			src:      "package main\nimport \"github.com/KimSeogyu/parangsae/internal/eval\"\nfunc Bad(r eval.Report) any { return r.Sharpe }\n",
 			wantRule: "no_float",
 		},
 		{
@@ -381,55 +381,55 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 		{
 			name:     "cmd_new_holdout_unlock_token",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad() error { _, err := engine.NewHoldoutUnlockToken(\"sha\", \"H1\"); return err }\n",
+			src:      "package main\nimport \"github.com/KimSeogyu/parangsae/internal/engine\"\nfunc Bad() error { _, err := engine.NewHoldoutUnlockToken(\"sha\", \"H1\"); return err }\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "cmd_runconfig_allow_holdout_literal",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport \"parangsae/internal/engine\"\nvar _ = engine.RunConfig{AllowHoldout: true}\n",
+			src:      "package main\nimport \"github.com/KimSeogyu/parangsae/internal/engine\"\nvar _ = engine.RunConfig{AllowHoldout: true}\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "cmd_runconfig_unlock_token_assign",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad() { var c engine.RunConfig; c.UnlockToken = nil; _ = c }\n",
+			src:      "package main\nimport \"github.com/KimSeogyu/parangsae/internal/engine\"\nfunc Bad() { var c engine.RunConfig; c.UnlockToken = nil; _ = c }\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "cmd_runconfig_holdout_session_select",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad(c engine.RunConfig) any { return c.HoldoutSession }\n",
+			src:      "package main\nimport \"github.com/KimSeogyu/parangsae/internal/engine\"\nfunc Bad(c engine.RunConfig) any { return c.HoldoutSession }\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "cmd_holdout_token_type_reference",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport \"parangsae/internal/engine\"\nvar _ *engine.HoldoutUnlockToken\n",
+			src:      "package main\nimport \"github.com/KimSeogyu/parangsae/internal/engine\"\nvar _ *engine.HoldoutUnlockToken\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "cmd_holdout_session_type_reference",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport \"parangsae/internal/engine\"\nvar _ *engine.HoldoutSession\n",
+			src:      "package main\nimport \"github.com/KimSeogyu/parangsae/internal/engine\"\nvar _ *engine.HoldoutSession\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "cmd_positional_runconfig_literal",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport \"parangsae/internal/engine\"\nvar _ = engine.RunConfig{1, true, nil, nil}\n",
+			src:      "package main\nimport \"github.com/KimSeogyu/parangsae/internal/engine\"\nvar _ = engine.RunConfig{1, true, nil, nil}\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "cmd_defined_runconfig_type_bypass",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport \"parangsae/internal/engine\"\ntype myCfg engine.RunConfig\nvar _ = myCfg{1, true, nil, nil}\n",
+			src:      "package main\nimport \"github.com/KimSeogyu/parangsae/internal/engine\"\ntype myCfg engine.RunConfig\nvar _ = myCfg{1, true, nil, nil}\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "disallowed_dep_fixed_on_eval",
 			relPath:  "internal/fixed/bad.go",
-			src:      "package fixed\nimport \"parangsae/internal/eval\"\nvar _ = eval.X\n",
+			src:      "package fixed\nimport \"github.com/KimSeogyu/parangsae/internal/eval\"\nvar _ = eval.X\n",
 			wantRule: "disallowed_dep",
 		},
 		{
@@ -453,13 +453,13 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 		{
 			name:     "causal_literal_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() timeline.Causal[int] { return timeline.Causal[int]{} }\n",
+			src:      "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\nfunc Bad() timeline.Causal[int] { return timeline.Causal[int]{} }\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "type_aliased_causal_literal_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport \"parangsae/internal/timeline\"\ntype C[T any] = timeline.Causal[T]\nfunc Bad() C[int] { return C[int]{} }\n",
+			src:      "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\ntype C[T any] = timeline.Causal[T]\nfunc Bad() C[int] { return C[int]{} }\n",
 			wantRule: "causal_sealed",
 		},
 		{
@@ -549,85 +549,85 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 		{
 			name:     "causal_zero_var_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() timeline.Causal[int] { var z timeline.Causal[int]; return z }\n",
+			src:      "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\nfunc Bad() timeline.Causal[int] { var z timeline.Causal[int]; return z }\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "causal_nested_struct_zero_var_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport \"parangsae/internal/timeline\"\ntype wrap struct{ C timeline.Causal[int] }\nfunc Bad() wrap { var z wrap; return z }\n",
+			src:      "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\ntype wrap struct{ C timeline.Causal[int] }\nfunc Bad() wrap { var z wrap; return z }\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "causal_array_zero_var_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport \"parangsae/internal/timeline\"\nvar _ [1]timeline.Causal[int]\n",
+			src:      "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\nvar _ [1]timeline.Causal[int]\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "causal_new_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() *timeline.Causal[int] { return new(timeline.Causal[int]) }\n",
+			src:      "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\nfunc Bad() *timeline.Causal[int] { return new(timeline.Causal[int]) }\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "causal_nested_struct_omitted_field_literal_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport \"parangsae/internal/timeline\"\ntype wrap struct { X int; C timeline.Causal[int] }\nvar _ = wrap{X: 1}\n",
+			src:      "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\ntype wrap struct { X int; C timeline.Causal[int] }\nvar _ = wrap{X: 1}\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "causal_json_unmarshal_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport (\n\t\"encoding/json\"\n\t\"parangsae/internal/timeline\"\n)\nfunc Bad(p *timeline.Causal[int]) error { return json.Unmarshal([]byte(`{}`), p) }\n",
+			src:      "package pit\nimport (\n\t\"encoding/json\"\n\t\"github.com/KimSeogyu/parangsae/internal/timeline\"\n)\nfunc Bad(p *timeline.Causal[int]) error { return json.Unmarshal([]byte(`{}`), p) }\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "causal_json_decode_slice_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"parangsae/internal/timeline\"\n)\nfunc Bad(r io.Reader) error {\n\tvar s []timeline.Causal[int]\n\treturn json.NewDecoder(r).Decode(&s)\n}\n",
+			src:      "package pit\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"github.com/KimSeogyu/parangsae/internal/timeline\"\n)\nfunc Bad(r io.Reader) error {\n\tvar s []timeline.Causal[int]\n\treturn json.NewDecoder(r).Decode(&s)\n}\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "causal_reflect_valueof_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport (\n\t\"parangsae/internal/timeline\"\n\t\"reflect\"\n)\nfunc Bad(p *timeline.Causal[int]) any { return reflect.ValueOf(p) }\n",
+			src:      "package pit\nimport (\n\t\"github.com/KimSeogyu/parangsae/internal/timeline\"\n\t\"reflect\"\n)\nfunc Bad(p *timeline.Causal[int]) any { return reflect.ValueOf(p) }\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "cmd_runconfig_authorize_holdout_method",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad() { var c engine.RunConfig; c.AuthorizeHoldout(nil) }\n",
+			src:      "package main\nimport \"github.com/KimSeogyu/parangsae/internal/engine\"\nfunc Bad() { var c engine.RunConfig; c.AuthorizeHoldout(nil) }\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "cmd_engine_authorize_holdout_func",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad() { var c engine.RunConfig; engine.AuthorizeHoldout(&c, nil) }\n",
+			src:      "package main\nimport \"github.com/KimSeogyu/parangsae/internal/engine\"\nfunc Bad() { var c engine.RunConfig; engine.AuthorizeHoldout(&c, nil) }\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "cmd_json_unmarshal_runconfig",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport (\n\t\"encoding/json\"\n\t\"parangsae/internal/engine\"\n)\nfunc Bad() engine.RunConfig {\n\tvar c engine.RunConfig\n\t_ = json.Unmarshal([]byte(`{\"AllowHoldout\":true}`), &c)\n\treturn c\n}\n",
+			src:      "package main\nimport (\n\t\"encoding/json\"\n\t\"github.com/KimSeogyu/parangsae/internal/engine\"\n)\nfunc Bad() engine.RunConfig {\n\tvar c engine.RunConfig\n\t_ = json.Unmarshal([]byte(`{\"AllowHoldout\":true}`), &c)\n\treturn c\n}\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "cmd_json_unmarshal_new_runconfig",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport (\n\t\"encoding/json\"\n\t\"parangsae/internal/engine\"\n)\nfunc Bad() *engine.RunConfig {\n\tp := new(engine.RunConfig)\n\t_ = json.Unmarshal([]byte(`{\"AllowHoldout\":true}`), p)\n\treturn p\n}\n",
+			src:      "package main\nimport (\n\t\"encoding/json\"\n\t\"github.com/KimSeogyu/parangsae/internal/engine\"\n)\nfunc Bad() *engine.RunConfig {\n\tp := new(engine.RunConfig)\n\t_ = json.Unmarshal([]byte(`{\"AllowHoldout\":true}`), p)\n\treturn p\n}\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "cmd_json_decode_wrapped_runconfig",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"parangsae/internal/engine\"\n)\ntype cfgWrap struct{ C engine.RunConfig }\nfunc Bad(r io.Reader) error {\n\tvar w cfgWrap\n\treturn json.NewDecoder(r).Decode(&w)\n}\n",
+			src:      "package main\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"github.com/KimSeogyu/parangsae/internal/engine\"\n)\ntype cfgWrap struct{ C engine.RunConfig }\nfunc Bad(r io.Reader) error {\n\tvar w cfgWrap\n\treturn json.NewDecoder(r).Decode(&w)\n}\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "cmd_reflect_valueof_runconfig",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport (\n\t\"parangsae/internal/engine\"\n\t\"reflect\"\n)\nfunc Bad() {\n\tvar c engine.RunConfig\n\treflect.ValueOf(&c).Elem().FieldByName(\"AllowHoldout\").SetBool(true)\n}\n",
+			src:      "package main\nimport (\n\t\"github.com/KimSeogyu/parangsae/internal/engine\"\n\t\"reflect\"\n)\nfunc Bad() {\n\tvar c engine.RunConfig\n\treflect.ValueOf(&c).Elem().FieldByName(\"AllowHoldout\").SetBool(true)\n}\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
@@ -639,7 +639,7 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 		{
 			name:     "reflect_typefor_causal_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport (\n\t\"parangsae/internal/timeline\"\n\t\"reflect\"\n)\nfunc Bad() any { return reflect.New(reflect.TypeFor[timeline.Causal[int]]()) }\n",
+			src:      "package pit\nimport (\n\t\"github.com/KimSeogyu/parangsae/internal/timeline\"\n\t\"reflect\"\n)\nfunc Bad() any { return reflect.New(reflect.TypeFor[timeline.Causal[int]]()) }\n",
 			wantRule: "causal_sealed",
 		},
 		{
@@ -663,73 +663,73 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 		{
 			name:     "local_interface_decode_runconfig_in_cmd",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"parangsae/internal/engine\"\n)\nfunc Bad(r io.Reader) engine.RunConfig {\n\tvar dec interface{ Decode(any) error } = json.NewDecoder(r)\n\tvar c engine.RunConfig\n\t_ = dec.Decode(&c)\n\treturn c\n}\n",
+			src:      "package main\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"github.com/KimSeogyu/parangsae/internal/engine\"\n)\nfunc Bad(r io.Reader) engine.RunConfig {\n\tvar dec interface{ Decode(any) error } = json.NewDecoder(r)\n\tvar c engine.RunConfig\n\t_ = dec.Decode(&c)\n\treturn c\n}\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "generic_type_param_decode_runconfig_in_cmd",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"parangsae/internal/engine\"\n)\nfunc sneaky[T any](r io.Reader, v T) error {\n\tvar dec interface{ Decode(any) error } = json.NewDecoder(r)\n\treturn dec.Decode(v)\n}\nfunc Bad(r io.Reader) engine.RunConfig {\n\tvar c engine.RunConfig\n\t_ = sneaky(r, &c)\n\treturn c\n}\n",
+			src:      "package main\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"github.com/KimSeogyu/parangsae/internal/engine\"\n)\nfunc sneaky[T any](r io.Reader, v T) error {\n\tvar dec interface{ Decode(any) error } = json.NewDecoder(r)\n\treturn dec.Decode(v)\n}\nfunc Bad(r io.Reader) engine.RunConfig {\n\tvar c engine.RunConfig\n\t_ = sneaky(r, &c)\n\treturn c\n}\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "local_interface_decode_causal_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"parangsae/internal/timeline\"\n)\nfunc Bad(r io.Reader, p *timeline.Causal[int]) error {\n\tvar dec interface{ Decode(any) error } = json.NewDecoder(r)\n\treturn dec.Decode(p)\n}\n",
+			src:      "package pit\nimport (\n\t\"encoding/json\"\n\t\"io\"\n\t\"github.com/KimSeogyu/parangsae/internal/timeline\"\n)\nfunc Bad(r io.Reader, p *timeline.Causal[int]) error {\n\tvar dec interface{ Decode(any) error } = json.NewDecoder(r)\n\treturn dec.Decode(p)\n}\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "make_causal_slice_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() timeline.Causal[int] { return make([]timeline.Causal[int], 1)[0] }\n",
+			src:      "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\nfunc Bad() timeline.Causal[int] { return make([]timeline.Causal[int], 1)[0] }\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "make_causal_zero_len_cap_slice_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() timeline.Causal[int] { s := make([]timeline.Causal[int], 0, 1); return s[:1][0] }\n",
+			src:      "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\nfunc Bad() timeline.Causal[int] { s := make([]timeline.Causal[int], 0, 1); return s[:1][0] }\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "make_holdout_token_slice_in_cmd",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad() int { return len(make([]engine.HoldoutUnlockToken, 1)) }\n",
+			src:      "package main\nimport \"github.com/KimSeogyu/parangsae/internal/engine\"\nfunc Bad() int { return len(make([]engine.HoldoutUnlockToken, 1)) }\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "make_causal_map_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() any { return len(make(map[int]timeline.Causal[int])) }\n",
+			src:      "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\nfunc Bad() any { return len(make(map[int]timeline.Causal[int])) }\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "make_causal_chan_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() any { return len(make(chan timeline.Causal[int], 1)) }\n",
+			src:      "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\nfunc Bad() any { return len(make(chan timeline.Causal[int], 1)) }\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "type_assert_comma_ok_causal_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad() timeline.Causal[int] { var x any; c, _ := x.(timeline.Causal[int]); return c }\n",
+			src:      "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\nfunc Bad() timeline.Causal[int] { var x any; c, _ := x.(timeline.Causal[int]); return c }\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "type_assert_single_causal_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad(x any) timeline.Causal[int] { return x.(timeline.Causal[int]) }\n",
+			src:      "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\nfunc Bad(x any) timeline.Causal[int] { return x.(timeline.Causal[int]) }\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "type_switch_causal_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad(x any) { switch x.(type) { case timeline.Causal[int]: } }\n",
+			src:      "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\nfunc Bad(x any) { switch x.(type) { case timeline.Causal[int]: } }\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "type_switch_assign_ptr_causal_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad(x any) { switch v := x.(type) { case *timeline.Causal[int]: _ = v } }\n",
+			src:      "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\nfunc Bad(x any) { switch v := x.(type) { case *timeline.Causal[int]: _ = v } }\n",
 			wantRule: "causal_sealed",
 		},
 		{
@@ -765,31 +765,31 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 		{
 			name:     "type_assert_comma_ok_holdout_token_in_cmd",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad() { var x any; tok, _ := x.(engine.HoldoutUnlockToken); _ = tok }\n",
+			src:      "package main\nimport \"github.com/KimSeogyu/parangsae/internal/engine\"\nfunc Bad() { var x any; tok, _ := x.(engine.HoldoutUnlockToken); _ = tok }\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "type_assert_comma_ok_runconfig_in_cmd",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad() { var x any; cfg, _ := x.(engine.RunConfig); _ = cfg }\n",
+			src:      "package main\nimport \"github.com/KimSeogyu/parangsae/internal/engine\"\nfunc Bad() { var x any; cfg, _ := x.(engine.RunConfig); _ = cfg }\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "type_switch_runconfig_in_cmd",
 			relPath:  "cmd/parangsae/bad.go",
-			src:      "package main\nimport \"parangsae/internal/engine\"\nfunc Bad(x any) { switch x.(type) { case engine.RunConfig: } }\n",
+			src:      "package main\nimport \"github.com/KimSeogyu/parangsae/internal/engine\"\nfunc Bad(x any) { switch x.(type) { case engine.RunConfig: } }\n",
 			wantRule: "cap_holdout_read",
 		},
 		{
 			name:     "clear_causal_slice_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport \"parangsae/internal/timeline\"\nfunc Bad(s []timeline.Causal[int]) { clear(s) }\n",
+			src:      "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\nfunc Bad(s []timeline.Causal[int]) { clear(s) }\n",
 			wantRule: "causal_sealed",
 		},
 		{
 			name:     "defined_causal_parenthesized_type_assert_outside_timeline",
 			relPath:  "internal/pit/bad.go",
-			src:      "package pit\nimport \"parangsae/internal/timeline\"\ntype myCausal timeline.Causal[int]\nfunc Bad() myCausal { var x any; c, _ := x.((myCausal)); return c }\n",
+			src:      "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\ntype myCausal timeline.Causal[int]\nfunc Bad() myCausal { var x any; c, _ := x.((myCausal)); return c }\n",
 			wantRule: "causal_sealed",
 		},
 		{
@@ -893,13 +893,13 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tmp := t.TempDir()
-			writeTemp(t, tmp, "go.mod", "module parangsae\n\ngo 1.27\n")
+			writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n")
 			writeTemp(t, tmp, "spec/arch/ArchitecturePolicy.tla", string(policyBytes))
 			writeTemp(t, tmp, "internal/eval/stub.go", "package eval\nvar X = 1\ntype Score float64\ntype Report struct { Name string; Sharpe float64 }\n")
 			writeTemp(t, tmp, "internal/timeline/stub.go", "package timeline\ntype Causal[T any] struct{ v T }\n")
 			writeTemp(t, tmp, "internal/engine/stub.go", testEngineStubSrc)
 			writeTemp(t, tmp, tc.relPath, tc.src)
-			violations, err := CheckRepo(tmp, "parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
+			violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
 			if err != nil {
 				t.Fatalf("CheckRepo error: %v", err)
 			}

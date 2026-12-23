@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/event"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func wp4AfterHoursFilings() []opendart.RawDisclosure {

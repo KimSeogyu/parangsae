@@ -4,11 +4,11 @@ import (
 	"math/bits"
 	"sort"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/fixed"
-	"parangsae/internal/instrument"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 const noSquaredReturn int64 = -1

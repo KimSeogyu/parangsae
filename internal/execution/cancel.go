@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func (g *GuardedExecutor) CancelOrder(ctx context.Context, clientOrderID string) (OrderReport, error) {

@@ -7,8 +7,8 @@ import (
 	"sort"
 	"sync"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func activeWindowStream(stream *timeline.Stream, cfg engine.RunConfig) *timeline.Stream {

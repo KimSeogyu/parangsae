@@ -9,7 +9,7 @@ import (
 	"syscall"
 )
 
-const repoModule = "parangsae"
+const repoModule = "github.com/KimSeogyu/parangsae"
 
 var (
 	ErrPreregOutsideRepo     = errors.New("court: the preregistration must live in research/prereg of the repository whose go.mod declares module " + repoModule)

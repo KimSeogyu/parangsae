@@ -5,9 +5,9 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"parangsae/internal/event"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type HoldoutUnlockToken struct {

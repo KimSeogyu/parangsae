@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 var wp8bProductionSessionWindows = krxRegularSessionWindows

@@ -7,8 +7,8 @@ import (
 	"os"
 	"strings"
 
-	"parangsae/internal/execution"
-	"parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/forward"
 )
 
 func VerifyProvenReceipt(receiptPath, trialLogPath, expectedStrategyName string) (execution.VerifiedReceipt, error) {

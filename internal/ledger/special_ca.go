@@ -1,8 +1,8 @@
 package ledger
 
 import (
-	"parangsae/internal/fixed"
-	"parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
 )
 
 func floorActionQty(qty fixed.Qty, num, den int64, market instrument.Market) (fixed.Qty, error) {

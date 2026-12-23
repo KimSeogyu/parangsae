@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func TestWP5ExplicitSymbolWithoutVerifiedBarsFailsClosed(t *testing.T) {

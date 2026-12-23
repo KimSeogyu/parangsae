@@ -13,11 +13,11 @@ import (
 	"sync"
 	"testing"
 
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
-	"parangsae/internal/instrument"
-	"parangsae/internal/secrets"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type quoteVenue struct {

@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/execution"
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type wp8aCcldBroker struct {

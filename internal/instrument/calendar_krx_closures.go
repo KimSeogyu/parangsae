@@ -4,7 +4,7 @@ import (
 	"sort"
 	"time"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type krxSubRule uint8

@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"sort"
 
-	"parangsae/internal/fixed"
-	"parangsae/internal/ledger"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func (g *GuardedExecutor) Reconcile(ctx context.Context, local *ledger.Ledger, cashToleranceTicks int64) error {

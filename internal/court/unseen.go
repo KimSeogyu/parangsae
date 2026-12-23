@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"strings"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/eval"
-	"parangsae/internal/fixed"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/eval"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func checkDevP4Preconditions(req TrialRequest, effectiveM int, devAppendix eval.AppendixStats, pre holdoutPrecheck) (Proposition, bool) {

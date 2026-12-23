@@ -3,7 +3,7 @@ package instrpcta
 import (
 	"math"
 
-	regimedetector "parangsae/internal/sleeves/regimedetector"
+	regimedetector "github.com/KimSeogyu/parangsae/internal/sleeves/regimedetector"
 )
 
 func sleeveProxyVol(weights map[string]float64, fallbackSyms []string, cov [][]float64) float64 {

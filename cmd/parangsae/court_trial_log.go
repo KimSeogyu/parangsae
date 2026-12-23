@@ -3,7 +3,7 @@ package main
 import (
 	"log/slog"
 
-	"parangsae/internal/court"
+	"github.com/KimSeogyu/parangsae/internal/court"
 )
 
 func resolveCourtTrialLog(cf courtFlags, logger *slog.Logger) (court.TrialLog, bool) {

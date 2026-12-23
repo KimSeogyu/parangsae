@@ -10,11 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"parangsae/internal/broker/kis"
-	"parangsae/internal/broker/sim"
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
-	"parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/broker/sim"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/secrets"
 )
 
 type liveVenue string

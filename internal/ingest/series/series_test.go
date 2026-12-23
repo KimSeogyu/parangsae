@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func TestParseDecimalMetricAndCSV(t *testing.T) {

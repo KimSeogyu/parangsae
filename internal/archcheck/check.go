@@ -43,8 +43,19 @@ func CheckRepo(repoRoot, modulePath, policyPath string) ([]Violation, error) {
 	if len(units) == 0 {
 		return nil, fmt.Errorf("no Go packages discovered under %s", repoRoot)
 	}
-	violations := checkUnitSyntaxAndBoundaries(fset, units, modulePath, policy)
-	typeViolations, err := checkTypes(fset, units, modulePath, policy)
+	violations, modInfo, err := checkExtDeps(repoRoot, fset, units)
+	if err != nil {
+		return nil, err
+	}
+	violations = append(violations, checkUnitSyntaxAndBoundaries(fset, units, modulePath, policy)...)
+	typeViolations, err := checkTypes(checkTypesInput{
+		repoRoot:    repoRoot,
+		fset:        fset,
+		units:       units,
+		modulePath:  modulePath,
+		policy:      policy,
+		modRequires: modInfo.requires,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -55,8 +66,7 @@ func CheckRepo(repoRoot, modulePath, policyPath string) ([]Violation, error) {
 func checkUnitSyntaxAndBoundaries(fset *token.FileSet, units []*pkgUnit, modulePath string, policy *Policy) []Violation {
 	var violations []Violation
 	for _, u := range units {
-		violations = append(violations, checkComments(fset, u.files, u.filePaths)...)
-		violations = append(violations, checkComments(fset, u.testFiles, u.testPaths)...)
+		violations = append(violations, checkUnitComments(fset, u)...)
 		violations = append(violations, checkDotImports(fset, u.files, u.filePaths)...)
 		violations = append(violations, checkDotImports(fset, u.testFiles, u.testPaths)...)
 		if u.modName == "" {

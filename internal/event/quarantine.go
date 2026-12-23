@@ -1,8 +1,8 @@
 package event
 
 import (
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type QuarantinedDisclosure struct {

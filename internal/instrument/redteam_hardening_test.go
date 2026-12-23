@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func TestRedteamHardeningCostScheduleOver100PercentRejected(t *testing.T) {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
 )
 
 var wp11BenchFixtureDirFlag = flag.String("benchfixture", "", "directory to write the synthetic full-P3 court bench workload into (scripts/verify.sh bench)")

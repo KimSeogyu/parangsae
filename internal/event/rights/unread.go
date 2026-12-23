@@ -1,6 +1,6 @@
 package rights
 
-import "parangsae/internal/event"
+import "github.com/KimSeogyu/parangsae/internal/event"
 
 var (
 	newSharesLabel      = event.NewFormLabel("신주의 종류와 주식수", "신주의 종류와 수", "신주의 수")

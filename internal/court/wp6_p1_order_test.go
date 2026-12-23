@@ -5,8 +5,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/execution"
 )
 
 type p1OrderProbe struct {

@@ -1,8 +1,8 @@
 package engine
 
 import (
-	"parangsae/internal/fixed"
-	"parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
 )
 
 type fillNotionalReq struct {

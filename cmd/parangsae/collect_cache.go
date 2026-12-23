@@ -12,11 +12,11 @@ import (
 	"slices"
 	"time"
 
-	"parangsae/internal/broker/kis"
-	"parangsae/internal/forward"
-	"parangsae/internal/instrument"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 var (

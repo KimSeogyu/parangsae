@@ -8,14 +8,14 @@ import (
 	"strings"
 	"time"
 
-	"parangsae/internal/court"
-	"parangsae/internal/engine"
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
-	"parangsae/internal/forward"
-	"parangsae/internal/instrument"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/court"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 const buyReserveHeadroomBps int64 = 100

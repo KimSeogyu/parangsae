@@ -3,7 +3,7 @@ package event
 import (
 	"strings"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 var (

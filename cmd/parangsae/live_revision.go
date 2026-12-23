@@ -3,8 +3,8 @@ package main
 import (
 	"strings"
 
-	"parangsae/internal/event"
-	"parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 )
 
 func liveFilingMayRevise(later, earlier opendart.ListItem) bool {

@@ -11,12 +11,12 @@ import (
 	"syscall"
 	"time"
 
-	"parangsae/internal/broker/sim"
-	"parangsae/internal/court"
-	"parangsae/internal/engine"
-	"parangsae/internal/event"
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/broker/sim"
+	"github.com/KimSeogyu/parangsae/internal/court"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 type liveStrategyConfig struct {

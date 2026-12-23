@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/court"
-	"parangsae/internal/engine"
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/court"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func w2etfDecisionLog(res *engine.RunResult, upTo timeline.DecisionTime) []string {

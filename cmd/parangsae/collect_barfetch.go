@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"parangsae/internal/broker/kis"
-	"parangsae/internal/ingest/fchart"
-	"parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/ingest/fchart"
+	"github.com/KimSeogyu/parangsae/internal/pit"
 )
 
 type barFetchOutcome int

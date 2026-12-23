@@ -3,7 +3,7 @@ package execution
 import (
 	"strings"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 type StepOrderOptions struct {

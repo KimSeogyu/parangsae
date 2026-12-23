@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"sort"
 
-	"parangsae/internal/fixed"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func (g *GuardedExecutor) replayWALStartup(wal *WAL) error {

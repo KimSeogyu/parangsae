@@ -3,8 +3,8 @@ package engine
 import (
 	"fmt"
 
-	"parangsae/internal/fixed"
-	"parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
 )
 
 func rootSym(parent map[string]string, sym string) string {

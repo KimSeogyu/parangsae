@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/forward"
 )
 
 type wp6CourtFixture struct {
@@ -16,7 +16,7 @@ type wp6CourtFixture struct {
 
 func wp6NewCourtFixture(t *testing.T) wp6CourtFixture {
 	t.Helper()
-	dir := courtTestRepo(t, "parangsae")
+	dir := courtTestRepo(t, "github.com/KimSeogyu/parangsae")
 	f := wp6CourtFixture{
 		dir:       dir,
 		prereg:    filepath.Join(dir, "research", "prereg", "prereg.md"),

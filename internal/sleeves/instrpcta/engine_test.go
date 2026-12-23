@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	regimedetector "parangsae/internal/sleeves/regimedetector"
+	regimedetector "github.com/KimSeogyu/parangsae/internal/sleeves/regimedetector"
 )
 
 var testDevCacheDir = filepath.Join("..", "..", "..", "data", "regime_portfolio", "macro_rp_portfolio", "dev_cache")

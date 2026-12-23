@@ -50,7 +50,7 @@ if not os.path.isfile(os.path.join(scanner_dir, "check_go_comments.py")):
     scanner_dir = script_dir
 sys.dont_write_bytecode = True
 sys.path.insert(0, scanner_dir)
-from check_go_comments import scan_go_comments
+from check_go_comments import is_scope_b_path, scan_go_comments_for_path
 
 verify_sh = os.path.join(repo_root, "scripts", "verify.sh")
 golangci_bin = ""
@@ -80,9 +80,10 @@ if not is_cp949:
 try:
     with open(abs_file, "r", encoding="utf-8") as fp:
         src = fp.read()
-    comment_hits = scan_go_comments(src)
+    comment_hits = scan_go_comments_for_path(src, rel)
     if comment_hits:
-        lines = [f"{rel}:{ln} [zero_comments] {msg}" for ln, msg in comment_hits[:20]]
+        rule = "doc_comments_only" if is_scope_b_path(rel) else "zero_comments"
+        lines = [f"{rel}:{ln} [{rule}] {msg}" for ln, msg in comment_hits[:20]]
         errors.append("\n".join(lines))
 except OSError as exc:
     errors.append(f"[zero_comments] failed to read {rel}: {exc}")

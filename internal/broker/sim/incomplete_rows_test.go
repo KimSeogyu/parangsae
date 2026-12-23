@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/execution"
-	"parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
 )
 
 func TestAnAuctionOrderWaitsForRowsThatKISLeftOutOnce(t *testing.T) {

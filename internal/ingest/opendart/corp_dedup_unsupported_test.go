@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 const reductionReport = "주요사항보고서(감자결정)"

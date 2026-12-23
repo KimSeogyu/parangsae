@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/execution"
 )
 
 func wp6WriteReceipt(t *testing.T, dir, name string, raw []byte) string {

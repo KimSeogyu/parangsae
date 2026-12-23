@@ -3,7 +3,7 @@ package tender
 import (
 	"testing"
 
-	"parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event"
 )
 
 func FuzzParserParse(f *testing.F) {

@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 )
 
 type w2Reoffer struct {

@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"strings"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/event"
-	"parangsae/internal/execution"
-	"parangsae/internal/forward"
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func costMarketName(m instrument.Market) string {

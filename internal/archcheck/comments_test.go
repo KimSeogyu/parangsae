@@ -1,0 +1,186 @@
+package archcheck
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestDualScopeCommentsAndPythonParity(t *testing.T) {
+	root, err := FindRepoRoot()
+	if err != nil {
+		t.Fatalf("find repo root: %v", err)
+	}
+	policyBytes, err := os.ReadFile(filepath.Join(root, "spec", "arch", "ArchitecturePolicy.tla"))
+	if err != nil {
+		t.Fatalf("read policy: %v", err)
+	}
+	scriptPath := filepath.Join(root, "scripts", "check_go_comments.py")
+
+	cases := []struct {
+		name    string
+		relPath string
+		src     string
+		wantOK  bool
+	}{
+		{
+			name:    "scope_b_valid_pkg_and_exported_docs",
+			relPath: "strategy/valid.go",
+			src: strings.Join([]string{
+				"//go:build !ignore",
+				"",
+				"// Package strategy defines public strategy contracts.",
+				"package strategy",
+				"",
+				"// Version is exported.",
+				"const Version = 1",
+				"",
+				"// ExportedType holds exported fields.",
+				"type ExportedType struct {",
+				"\t// FieldA is exported.",
+				"\tFieldA int",
+				"}",
+				"",
+				"// Runner runs strategies.",
+				"type Runner interface {",
+				"\t// Run executes one bar.",
+				"\tRun() error",
+				"}",
+				"",
+				"// NewRunner constructs a value.",
+				"func NewRunner() ExportedType { return ExportedType{FieldA: 1} }",
+				"",
+				"// Method runs on exported receiver.",
+				"func (e ExportedType) Method() int { return e.FieldA }",
+			}, "\n") + "\n",
+			wantOK: true,
+		},
+		{
+			name:    "scope_b_examples_valid_docs",
+			relPath: "examples/sma/main.go",
+			src: strings.Join([]string{
+				"// Package main demonstrates a simple strategy.",
+				"package main",
+				"",
+				"// DefaultQty is the default order size.",
+				"var DefaultQty = 10",
+			}, "\n") + "\n",
+			wantOK: true,
+		},
+		{
+			name:    "scope_b_exported_grouped_decl_doc_allowed",
+			relPath: "fixed/grouped.go",
+			src: strings.Join([]string{
+				"package fixed",
+				"",
+				"// Constants for fixed math.",
+				"const (",
+				"\t// Scale is the tick scale.",
+				"\tScale = 100",
+				"\thidden = 1",
+				")",
+			}, "\n") + "\n",
+			wantOK: true,
+		},
+		{
+			name:    "scope_b_inline_comment_rejected",
+			relPath: "strategy/bad.go",
+			src:     "package strategy\ntype Exported struct {\n\tField int // inline\n}\n",
+			wantOK:  false,
+		},
+		{
+			name:    "scope_b_body_comment_rejected",
+			relPath: "strategy/bad.go",
+			src:     "package strategy\n// Run executes.\nfunc Run() {\n\t// body comment\n}\n",
+			wantOK:  false,
+		},
+		{
+			name:    "scope_b_unexported_func_doc_rejected",
+			relPath: "strategy/bad.go",
+			src:     "package strategy\n// helper does work.\nfunc helper() {}\n",
+			wantOK:  false,
+		},
+		{
+			name:    "scope_b_unexported_receiver_method_doc_rejected",
+			relPath: "strategy/bad.go",
+			src:     "package strategy\ntype priv struct{}\n// Run is exported name on unexported receiver.\nfunc (priv) Run() {}\n",
+			wantOK:  false,
+		},
+		{
+			name:    "scope_b_unexported_field_doc_rejected",
+			relPath: "strategy/bad.go",
+			src:     "package strategy\ntype Exported struct {\n\t// secret field.\n\tsecret int\n}\n",
+			wantOK:  false,
+		},
+		{
+			name:    "scope_b_unexported_iface_method_doc_rejected",
+			relPath: "strategy/bad.go",
+			src:     "package strategy\ntype Exported interface {\n\t// secret method.\n\tsecret()\n}\n",
+			wantOK:  false,
+		},
+		{
+			name:    "scope_b_detached_comment_rejected",
+			relPath: "strategy/bad.go",
+			src:     "package strategy\n// Detached comment.\n\nfunc Exported() {}\n",
+			wantOK:  false,
+		},
+		{
+			name:    "scope_b_import_doc_rejected",
+			relPath: "strategy/bad.go",
+			src:     "package strategy\n// Import doc.\nimport \"fmt\"\nvar _ = fmt.Sprint\n",
+			wantOK:  false,
+		},
+		{
+			name:    "scope_b_test_file_strict_zero_comments",
+			relPath: "strategy/valid_test.go",
+			src:     "package strategy\nimport \"testing\"\n// TestExported doc comment forbidden in tests.\nfunc TestExported(t *testing.T) {}\n",
+			wantOK:  false,
+		},
+		{
+			name:    "scope_a_internal_doc_comment_rejected",
+			relPath: "internal/fixed/bad.go",
+			src:     "package fixed\n// Exported doc forbidden in internal.\nvar Exported = 1\n",
+			wantOK:  false,
+		},
+		{
+			name:    "scope_a_cmd_doc_comment_rejected",
+			relPath: "cmd/parangsae/bad.go",
+			src:     "package main\n// Exported doc forbidden in cmd.\nfunc Exported() {}\n",
+			wantOK:  false,
+		},
+		{
+			name:    "scope_a_directive_allowed",
+			relPath: "internal/fixed/ok.go",
+			src:     "//go:build !ignore\npackage fixed\nvar Exported = 1\n",
+			wantOK:  true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n")
+			writeTemp(t, tmp, "spec/arch/ArchitecturePolicy.tla", string(policyBytes))
+			writeTemp(t, tmp, tc.relPath, tc.src)
+
+			violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/ArchitecturePolicy.tla"))
+			if err != nil {
+				t.Fatalf("CheckRepo error: %v", err)
+			}
+			goOK := len(violations) == 0
+			if goOK != tc.wantOK {
+				t.Errorf("CheckRepo ok=%v want %v (violations=%v)", goOK, tc.wantOK, violations)
+			}
+
+			cmd := exec.Command("python3", scriptPath, tc.relPath)
+			cmd.Dir = tmp
+			out, pyErr := cmd.CombinedOutput()
+			pyOK := pyErr == nil
+			if pyOK != tc.wantOK {
+				t.Errorf("check_go_comments.py ok=%v want %v (err=%v, out=%s)", pyOK, tc.wantOK, pyErr, string(out))
+			}
+		})
+	}
+}

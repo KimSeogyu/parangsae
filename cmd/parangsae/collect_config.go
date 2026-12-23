@@ -10,16 +10,16 @@ import (
 	"strings"
 	"time"
 
-	"parangsae/internal/broker/kis"
-	"parangsae/internal/event"
-	"parangsae/internal/execution"
-	"parangsae/internal/fixed"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/ingest/series"
-	"parangsae/internal/instrument"
-	"parangsae/internal/pit"
-	"parangsae/internal/secrets"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/ingest/series"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type credReport struct {

@@ -4,9 +4,9 @@ import (
 	"errors"
 	"sort"
 
-	"parangsae/internal/event/tender"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event/tender"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func (st *liveRuntimeState) lineageFilingsNewestFirst(rceptNo string) []liveFiling {

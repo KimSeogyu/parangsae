@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	regimedetector "parangsae/internal/sleeves/regimedetector"
+	regimedetector "github.com/KimSeogyu/parangsae/internal/sleeves/regimedetector"
 )
 
 func indexCSVHeader(header []string) map[string]int {

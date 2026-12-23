@@ -1,6 +1,6 @@
 package instrpcta
 
-import regimedetector "parangsae/internal/sleeves/regimedetector"
+import regimedetector "github.com/KimSeogyu/parangsae/internal/sleeves/regimedetector"
 
 var (
 	RPSymbols     = []string{"SPY", "IEF", "TLT", "GLD", "DBC"}

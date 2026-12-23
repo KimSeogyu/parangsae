@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 type piicRow struct {

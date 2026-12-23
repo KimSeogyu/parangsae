@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func TestSimAnIncompleteReadWhileAClosingOrderSettlesNeedsNoOperator(t *testing.T) {

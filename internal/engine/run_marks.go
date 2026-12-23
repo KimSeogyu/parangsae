@@ -1,8 +1,8 @@
 package engine
 
 import (
-	"parangsae/internal/fixed"
-	"parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/pit"
 )
 
 func (rs *runState) clearSymbolMark(sym string) {

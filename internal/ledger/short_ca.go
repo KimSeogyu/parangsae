@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"math/big"
 
-	"parangsae/internal/fixed"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func (l *Ledger) applyShortCashDividendUnchecked(sp *ShortPosition, act CorpAction) error {

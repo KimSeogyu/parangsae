@@ -8,8 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"parangsae/internal/event"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 var errStreamRecordPanic = errors.New("stream record processing panicked")

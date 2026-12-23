@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/execution"
-	"parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/secrets"
 )
 
 func wp8aStore(t *testing.T, fileLines []string, env map[string]string) (*secrets.Store, string) {

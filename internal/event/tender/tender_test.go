@@ -3,8 +3,8 @@ package tender
 import (
 	"testing"
 
-	"parangsae/internal/event"
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func TestParseOfferDocPureFixedPoint(t *testing.T) {

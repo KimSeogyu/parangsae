@@ -3,7 +3,7 @@ package ledger
 import (
 	"math/big"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func calcLongSellTicks(pos *Position, ev FillEvent) (int64, error) {

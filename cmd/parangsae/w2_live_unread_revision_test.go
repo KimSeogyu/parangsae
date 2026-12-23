@@ -4,10 +4,10 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/event/rights"
-	"parangsae/internal/ingest/opendart"
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/event/rights"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func TestW2LiveEntryWaitsForAnUnreadRevisionOfTheSameOffer(t *testing.T) {

@@ -267,9 +267,9 @@ func (p *Policy) ModuleForPackage(modulePath, pkgImport string) (string, bool) {
 			return cand, true
 		}
 	}
-	if len(parts) >= 1 && parts[0] == "cmd" {
-		if p.Modules["cmd"] {
-			return "cmd", true
+	if len(parts) >= 1 && (parts[0] == "cmd" || parts[0] == "examples" || parts[0] == "benchmarks") {
+		if p.Modules[parts[0]] {
+			return parts[0], true
 		}
 	}
 	return rel, false

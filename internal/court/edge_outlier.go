@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"sort"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/fixed"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type tradeAgg struct {

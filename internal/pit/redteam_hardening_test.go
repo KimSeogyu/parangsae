@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func TestHardening_DisclosureSupersedeCrossSymbolAndOlderTsRejected(t *testing.T) {

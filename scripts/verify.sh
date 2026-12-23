@@ -452,8 +452,8 @@ require_single_repo_root() {
     status=1
   fi
   while IFS= read -r -d '' go_mod; do
-    if [[ -e "$go_mod" ]] && ! awk '{ gsub(/[\r\v\f]/, " ") } $1 == "module" && $2 == "parangsae" { exit 1 }' "$go_mod"; then
-      echo "ERROR: trial-log: $go_mod declares module parangsae again, so its directory would get a second canonical trial log" >&2
+    if [[ -e "$go_mod" ]] && ! awk '{ gsub(/[\r\v\f]/, " ") } $1 == "module" && $2 == "github.com/KimSeogyu/parangsae" { exit 1 }' "$go_mod"; then
+      echo "ERROR: trial-log: $go_mod declares module github.com/KimSeogyu/parangsae again, so its directory would get a second canonical trial log" >&2
       status=1
     fi
   done <"$listed"

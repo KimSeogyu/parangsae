@@ -1,6 +1,6 @@
 package ledger
 
-import "parangsae/internal/fixed"
+import "github.com/KimSeogyu/parangsae/internal/fixed"
 
 func validCorpActionRatio(num, den int64, allowEqual bool) bool {
 	if num <= 0 || den <= 0 {

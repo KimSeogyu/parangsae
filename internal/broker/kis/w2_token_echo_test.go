@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/execution"
-	"parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
 )
 
 func w2RequireScrubbedEcho(t *testing.T, where, msg string) {

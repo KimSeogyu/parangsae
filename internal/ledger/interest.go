@@ -1,7 +1,7 @@
 package ledger
 
 import (
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func (l *Ledger) AccrueIdleCashInterest(annualRateBps fixed.Bps, days int64) error {

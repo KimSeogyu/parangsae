@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/forward"
 )
 
 var ErrForwardLedgerOrder = errors.New("forward ledger: as_of_date out of order")

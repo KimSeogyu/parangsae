@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
 )
 
 func streamCorpActionLine(provenance string) string {

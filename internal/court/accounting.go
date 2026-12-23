@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"sort"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func judgeAccountingAndFills(res *engine.RunResult) Proposition {

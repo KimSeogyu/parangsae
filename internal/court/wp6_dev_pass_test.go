@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/execution"
 )
 
 func TestWP6DevOnlyVerdictSeparatesDevPassFromDSRRefutation(t *testing.T) {

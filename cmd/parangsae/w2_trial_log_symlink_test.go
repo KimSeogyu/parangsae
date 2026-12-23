@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/forward"
 )
 
 func TestW2CourtSymlinkedPreregKeepsItsCanonicalTrialLog(t *testing.T) {

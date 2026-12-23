@@ -3,9 +3,9 @@ package engine
 import (
 	"fmt"
 
-	"parangsae/internal/ledger"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func (rs *runState) ingestStepFacts(dt timeline.DecisionTime) (timeline.Date, error) {

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 type strictReceiptConfig struct {

@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/instrument"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 var wp11RealDataDirFlag = flag.String("realdata", "", "directory with the real-data run (data/real_run); enables TestWP11RealData* checks")

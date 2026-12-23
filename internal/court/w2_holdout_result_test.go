@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"parangsae/internal/engine"
-	"parangsae/internal/fixed"
-	"parangsae/internal/forward"
-	"parangsae/internal/pit"
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func w2LosingStream(t *testing.T, year int) *timeline.Stream {

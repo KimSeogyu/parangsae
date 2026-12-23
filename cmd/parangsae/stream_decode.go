@@ -11,7 +11,7 @@ import (
 	"io"
 	"os"
 
-	"parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func appendBoundedFrag(buf, frag []byte, maxBytes int) ([]byte, error) {

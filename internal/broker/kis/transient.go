@@ -7,7 +7,7 @@ import (
 	"io"
 	"net/http"
 
-	"parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/execution"
 )
 
 type transientError struct {

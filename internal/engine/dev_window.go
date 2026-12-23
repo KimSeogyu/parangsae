@@ -1,6 +1,6 @@
 package engine
 
-import "parangsae/internal/timeline"
+import "github.com/KimSeogyu/parangsae/internal/timeline"
 
 type devWindow struct {
 	cutoffDate timeline.Date

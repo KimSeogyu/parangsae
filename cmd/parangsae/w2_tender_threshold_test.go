@@ -3,8 +3,8 @@ package main
 import (
 	"testing"
 
-	"parangsae/internal/event/tender"
-	"parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/event/tender"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func TestW2LiveAndCourtTenderUseTheSameMinimumDiscount(t *testing.T) {
