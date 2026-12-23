@@ -75,3 +75,54 @@ func TestTargetSharesNeverSellsMoreThanHeldMinusTarget(t *testing.T) {
 		})
 	}
 }
+
+func krxHolderContext(t *testing.T, heldTicks int64) *strategy.Context {
+	t.Helper()
+	held, err := fixed.NewQty(heldTicks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equity, err := fixed.CashFromInt(10_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark := krxPrice(t, 70_000)
+	return strategy.NewContext(strategy.ContextBindings{
+		Cash:            func() fixed.Cash { return equity },
+		Equity:          func() (fixed.Cash, error) { return equity, nil },
+		PositionQty:     func(string) fixed.Qty { return held },
+		HeldSymbols:     func() []string { return []string{"005930"} },
+		Mark:            func(string) (fixed.Price, bool) { return mark, true },
+		HasPendingOrder: func(string) bool { return false },
+		LatestBar: func(string) (intpit.MarketBar, bool) {
+			return intpit.MarketBar{Symbol: "005930", Market: instrument.MarketKRXKOSPI, RawClose: mark}, true
+		},
+	})
+}
+
+func TestExitOfFractionalKRXHoldingSellsOnlyWholeShares(t *testing.T) {
+	exits := map[string]func(*strategy.Context) ([]strategy.Order, error){
+		"TargetShares": func(ctx *strategy.Context) ([]strategy.Order, error) {
+			ord, ok, err := strategy.TargetShares(ctx, "005930", 0)
+			if !ok {
+				return nil, err
+			}
+			return []strategy.Order{ord}, err
+		},
+		"RebalanceWeights": func(ctx *strategy.Context) ([]strategy.Order, error) {
+			return strategy.RebalanceWeights(ctx, nil)
+		},
+	}
+	for name, exit := range exits {
+		t.Run(name, func(t *testing.T) {
+			orders, err := exit(krxHolderContext(t, 10*fixed.Scale+fixed.Scale/2))
+			if err != nil || len(orders) != 1 || orders[0].Side != strategy.SideSell || orders[0].Qty.Ticks() != 10*fixed.Scale {
+				t.Fatalf("exit of 10.5 shares = (%+v, %v), want one 10-share sell", orders, err)
+			}
+			orders, err = exit(krxHolderContext(t, fixed.Scale/2))
+			if err != nil || len(orders) != 0 {
+				t.Fatalf("exit of 0.5 shares = (%+v, %v), want no order and no error", orders, err)
+			}
+		})
+	}
+}
