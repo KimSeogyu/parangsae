@@ -42,7 +42,7 @@ type Config struct {
 	// FillDelayBars is the minimum causal bar delay before order execution (>= 1).
 	FillDelayBars int
 
-	// MaxParticipationBps caps per-bar fills as a fraction of bar volume (0 = uncapped).
+	// MaxParticipationBps caps per-bar fills as a fraction of bar volume (0 = 100% of bar volume).
 	MaxParticipationBps fixed.Bps
 
 	// AllowShort enables short selling with locate and margin rules.
