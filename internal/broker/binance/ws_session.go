@@ -65,7 +65,7 @@ func (f *Feed) pumpSession(ctx context.Context, conn *websocket.Conn, out chan<-
 			}
 		case snap := <-sess.snapCh:
 			if snap.err != nil {
-				return sessionResult{retryAfter: snap.retryAfter, err: snap.err}
+				return sessionResult{resetBackoff: sess.tracker.state(snap.symbol).hasSynced, retryAfter: snap.retryAfter, err: snap.err}
 			}
 			if err := sess.handleSnapshot(sessCtx, snap); err != nil {
 				return sess.ended(err)
@@ -178,7 +178,7 @@ func (f *Feed) fetchDepthSnapshot(ctx context.Context, symbol string) depthSnapR
 	if res.statusCode != http.StatusOK {
 		snap := depthSnapResult{symbol: symbol, err: f.quote.inner.apiError("ws_depth_snapshot", res)}
 		if res.statusCode == http.StatusTooManyRequests {
-			snap.retryAfter = parseRetryAfter(res.header, 0)
+			snap.retryAfter = parseRetryAfter(res.header, f.cfg.MaxBackoff)
 		}
 		return snap
 	}

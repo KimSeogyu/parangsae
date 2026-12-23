@@ -17,21 +17,29 @@ import (
 const (
 	subscribeAckFrame = `{"result":null,"id":1}`
 	spotDepthFrame    = `{"e":"depthUpdate","E":1700000000000,"s":"BTCUSDT","U":100,"u":101,"b":[],"a":[]}`
+	spotDepthGapFrame = `{"e":"depthUpdate","E":1700000000200,"s":"BTCUSDT","U":200,"u":201,"b":[],"a":[]}`
+	ethDepthFrame     = `{"e":"depthUpdate","E":1700000000000,"s":"ETHUSDT","U":100,"u":101,"b":[],"a":[]}`
 	spotTradeFrame    = `{"e":"trade","E":1700000000100,"s":"BTCUSDT","t":1,"p":"65000","q":"0.1","T":1700000000100,"m":false,"M":true}`
 )
 
 type feedVenue struct {
-	conns     atomic.Int64
-	snapshots atomic.Int64
-	frames    []string
-	hangUp    bool
-	repeat    string
-	every     time.Duration
-	depth     func(w http.ResponseWriter, call int64)
+	conns        atomic.Int64
+	snapshots    atomic.Int64
+	frames       []string
+	hangUp       bool
+	repeat       string
+	every        time.Duration
+	brokenSymbol string
+	depth        func(w http.ResponseWriter, call int64)
 }
 
 func (v *feedVenue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasSuffix(r.URL.Path, "/depth") {
+		if r.URL.Query().Get("symbol") == v.brokenSymbol {
+			time.Sleep(20 * time.Millisecond)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		v.depth(w, v.snapshots.Add(1))
 		return
 	}
@@ -68,7 +76,9 @@ func startFeed(t *testing.T, v *feedVenue, cfg FeedConfig) (*Feed, <-chan timeli
 	t.Cleanup(srv.Close)
 	cfg.WSURL = "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
 	cfg.RESTBaseURL = srv.URL
-	cfg.Symbols = []string{"BTCUSDT"}
+	if cfg.Symbols == nil {
+		cfg.Symbols = []string{"BTCUSDT"}
+	}
 	feed, err := NewFeed(cfg)
 	if err != nil {
 		t.Fatal(err)

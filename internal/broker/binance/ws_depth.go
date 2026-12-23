@@ -11,6 +11,7 @@ const maxDepthBufferLen = 4096
 
 type symbolDepthSync struct {
 	synced         bool
+	hasSynced      bool
 	haveFirstDelta bool
 	fetching       bool
 	lastUpdateID   uint64
@@ -91,6 +92,7 @@ func (dt *depthTracker) onSnapshot(res depthSnapResult, now time.Time, nextSeq f
 	}
 	st.buffer = nil
 	st.synced = true
+	st.hasSynced = true
 	st.haveFirstDelta = false
 	st.lastUpdateID = snapSeq
 
