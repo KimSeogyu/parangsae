@@ -142,7 +142,7 @@ func applyOrderOptionalParams(v url.Values, venue Venue, req execution.OrderRequ
 	if spec.needStop {
 		v.Set("stopPrice", fixed.FormatDecimal(req.StopPrice.Ticks()))
 	}
-	if req.ReduceOnly {
+	if req.ReduceOnly && venue == VenuePerp {
 		v.Set("reduceOnly", "true")
 	}
 	if venue == VenueSpot {

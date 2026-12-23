@@ -261,9 +261,9 @@ func TestOrderValidationAndOrderTypes(t *testing.T) {
 		t.Fatalf("expected ErrInvalidOrder for bad charset, got %v", err)
 	}
 	if err := spot.ValidateOrder(execution.OrderRequest{
-		ClientOrderID: "spot-reduce-bad", Symbol: "BTCUSDT", Side: ledger.SideSell, Type: execution.OrderMarket, Qty: qty, ReduceOnly: true,
+		ClientOrderID: "spot-reduce-bad", Symbol: "BTCUSDT", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: qty, ReduceOnly: true,
 	}); !errors.Is(err, execution.ErrInvalidOrder) {
-		t.Fatalf("spot must reject ReduceOnly, got %v", err)
+		t.Fatalf("spot must reject ReduceOnly buys, got %v", err)
 	}
 	if err := spot.ValidateOrder(execution.OrderRequest{
 		ClientOrderID: "spot-moc-bad", Symbol: "BTCUSDT", Side: ledger.SideBuy, Type: execution.OrderMarket, TIF: execution.TIFMOC, Qty: qty,
