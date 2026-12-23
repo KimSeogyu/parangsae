@@ -2,10 +2,10 @@ package kis
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"net/url"
 	"strings"
+
+	"github.com/KimSeogyu/parangsae/internal/broker/venuehttp"
 )
 
 type kisErrorPayload struct {
@@ -76,102 +76,20 @@ func formatKISRejectReason(msgCd, msg1 string) string {
 	return m
 }
 
-func isQueryDelim(ch byte) bool {
-	switch ch {
-	case '&', ' ', '"', '\'', '\t', '\r', '\n', ')', ']', '}':
-		return true
-	default:
-		return false
+func scrubberFor(secrets ...string) venuehttp.Scrubber {
+	return venuehttp.Scrubber{
+		Names:   []string{"CANO", "ACNT_PRDT_CD", "appkey", "appsecret", "access_token"},
+		Secrets: secrets,
 	}
 }
 
-func scrubQueryParam(s, key string) string {
-	lower := strings.ToLower(s)
-	needle := strings.ToLower(key) + "="
-	idx := 0
-	var sb strings.Builder
-	for {
-		pos := strings.Index(lower[idx:], needle)
-		if pos < 0 {
-			if idx == 0 {
-				return s
-			}
-			sb.WriteString(s[idx:])
-			return sb.String()
-		}
-		start := idx + pos
-		valStart := start + len(needle)
-		valEnd := valStart
-		for valEnd < len(s) && !isQueryDelim(s[valEnd]) {
-			valEnd++
-		}
-		sb.WriteString(s[idx:valStart])
-		sb.WriteString("[REDACTED]")
-		idx = valEnd
-	}
+func (c *Client) scrubber(tok string) venuehttp.Scrubber {
+	return scrubberFor(c.cfg.AppSecret, c.cfg.AppKey, c.cfg.AccountNo, tok)
 }
 
-func scrubGenericSecrets(s string) string {
-	for _, k := range []string{"CANO", "ACNT_PRDT_CD", "appkey", "appsecret", "access_token"} {
-		s = scrubQueryParam(s, k)
-	}
-	return s
-}
+func (c *Client) scrubWithToken(s, tok string) string { return c.scrubber(tok).Text(s) }
 
-func (c *Client) scrubWithToken(s, tok string) string {
-	out := scrubGenericSecrets(s)
-	for _, secret := range []string{c.cfg.AppSecret, c.cfg.AppKey, c.cfg.AccountNo, tok} {
-		if secret != "" {
-			out = strings.ReplaceAll(out, secret, "[REDACTED]")
-		}
-	}
-	return out
-}
-
-func (c *Client) scrubURLWithToken(rawURL, tok string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return c.scrubWithToken(rawURL, tok)
-	}
-	u.User = nil
-	if u.RawQuery != "" {
-		q := u.Query()
-		for _, k := range []string{"CANO", "ACNT_PRDT_CD", "cano", "acnt_prdt_cd"} {
-			if q.Has(k) {
-				q.Set(k, "REDACTED")
-			}
-		}
-		u.RawQuery = q.Encode()
-	}
-	return c.scrubWithToken(u.String(), tok)
-}
-
-func (c *Client) scrubErrWithToken(err error, tok string) error {
-	if err == nil {
-		return nil
-	}
-	var uErr *url.Error
-	if errors.As(err, &uErr) {
-		cleanURL := c.scrubURLWithToken(uErr.URL, tok)
-		inner := uErr.Err
-		if inner != nil {
-			orig := inner.Error()
-			if scrubbed := c.scrubWithToken(orig, tok); scrubbed != orig {
-				inner = errors.New(scrubbed)
-			}
-		}
-		return &url.Error{
-			Op:  uErr.Op,
-			URL: cleanURL,
-			Err: inner,
-		}
-	}
-	orig := err.Error()
-	if scrubbed := c.scrubWithToken(orig, tok); scrubbed != orig {
-		return errors.New(scrubbed)
-	}
-	return err
-}
+func (c *Client) scrubErrWithToken(err error, tok string) error { return c.scrubber(tok).Error(err) }
 
 func extractAPIErrorCodeMsg(body []byte) (string, string, bool) {
 	var parsed kisErrorPayload
@@ -215,7 +133,8 @@ func (c *Client) apiErrorWithToken(op string, res httpResult) error {
 
 func parseAPIError(op string, statusCode int, body []byte) error {
 	if code, msg, ok := extractAPIErrorCodeMsg(body); ok && (code != "" || msg != "") {
-		return fmt.Errorf("%w: %s status=%d code=%s msg=%s", ErrAPIRejected, op, statusCode, scrubGenericSecrets(code), scrubGenericSecrets(msg))
+		scrubber := scrubberFor()
+		return fmt.Errorf("%w: %s status=%d code=%s msg=%s", ErrAPIRejected, op, statusCode, scrubber.Text(code), scrubber.Text(msg))
 	}
 	return fmt.Errorf("%w: %s status=%d", ErrAPIRejected, op, statusCode)
 }

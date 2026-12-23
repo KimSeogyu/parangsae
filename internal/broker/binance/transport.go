@@ -4,14 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/KimSeogyu/parangsae/internal/broker/venuehttp"
 	"github.com/KimSeogyu/parangsae/internal/execution"
 )
 
@@ -20,51 +19,6 @@ type httpResult struct {
 	header     http.Header
 	body       []byte
 	sig        string
-}
-
-func isLoopbackHost(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	if h == "localhost" {
-		return true
-	}
-	if ip := net.ParseIP(h); ip != nil {
-		return ip.IsLoopback()
-	}
-	return false
-}
-
-func validateBaseURL(mode execution.Mode, rawURL string) error {
-	trimmed := strings.TrimSpace(rawURL)
-	u, err := url.Parse(trimmed)
-	if err != nil || u.Host == "" || u.Hostname() == "" {
-		return fmt.Errorf("%w: invalid base URL", ErrInsecureBaseURL)
-	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("%w: base URL must not contain userinfo, query, or fragment", ErrInsecureBaseURL)
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "https":
-		return nil
-	case "http":
-		if mode == execution.ModeLive && !isLoopbackHost(u.Hostname()) {
-			return fmt.Errorf("%w: got %s", ErrInsecureBaseURL, sanitizeURLForLog(trimmed))
-		}
-		return nil
-	default:
-		return fmt.Errorf("%w: unsupported scheme %q", ErrInsecureBaseURL, u.Scheme)
-	}
-}
-
-func readBounded(r io.Reader, maxBytes int64) ([]byte, error) {
-	lr := io.LimitReader(r, maxBytes+1)
-	b, err := io.ReadAll(lr)
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(b)) > maxBytes {
-		return nil, ErrResponseTooLarge
-	}
-	return b, nil
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -169,7 +123,7 @@ func (c *Client) doRawRequest(req *http.Request, sig string) (httpResult, error)
 	if err != nil {
 		return httpResult{}, c.scrubErr(err, sig)
 	}
-	body, readErr := readBounded(resp.Body, MaxResponseBytes)
+	body, readErr := venuehttp.ReadBounded(resp.Body, MaxResponseBytes, ErrResponseTooLarge)
 	_ = resp.Body.Close()
 	if readErr != nil {
 		return httpResult{}, c.scrubErr(readErr, sig)

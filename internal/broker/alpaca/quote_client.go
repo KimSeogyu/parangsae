@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"path"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/KimSeogyu/parangsae/internal/broker/venuehttp"
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
@@ -43,49 +43,20 @@ type QuoteClient struct {
 	inner *Client
 }
 
-type quoteOnlyTransport struct {
-	next   http.RoundTripper
-	scheme string
-	host   string
-}
-
-func (t quoteOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if !t.allows(req) {
-		if req.Body != nil {
-			_ = req.Body.Close()
-		}
-		return nil, fmt.Errorf("%w: %s %s", ErrQuoteOnly, req.Method, req.URL.Path)
-	}
-	return t.next.RoundTrip(req)
-}
-
-func (t quoteOnlyTransport) allows(req *http.Request) bool {
-	u := req.URL
-	if u.Scheme != t.scheme || u.Host != t.host || u.User != nil || (req.Host != "" && req.Host != t.host) {
-		return false
-	}
-	if u.RawPath != "" || path.Clean(u.Path) != u.Path {
-		return false
-	}
-	if req.Method != http.MethodGet {
-		return false
-	}
-	return strings.HasPrefix(u.Path, stocksDataPathPrefix)
+func allowsQuoteRequest(method, path string) bool {
+	return method == http.MethodGet && strings.HasPrefix(path, stocksDataPathPrefix)
 }
 
 func quoteDataURL(raw string) (*url.URL, error) {
 	if strings.TrimSpace(raw) == "" {
 		raw = BaseURLData
 	}
-	if err := validateBaseURL(execution.ModeLive, raw); err != nil {
+	u, err := venuehttp.ParseBaseURL(execution.ModeLive, raw, ErrInsecureBaseURL)
+	if err != nil {
 		return nil, err
 	}
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return nil, fmt.Errorf("%w: invalid URL", ErrQuoteServer)
-	}
 	if strings.Trim(u.EscapedPath(), "/") != "" {
-		return nil, fmt.Errorf("%w: data URL must not have a path, got %s", ErrQuoteServer, sanitizeBaseURL(raw))
+		return nil, fmt.Errorf("%w: data URL must not have a path, got %s", ErrQuoteServer, venuehttp.URLForLog(raw))
 	}
 	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
 }
@@ -103,11 +74,7 @@ func NewQuoteClient(cfg QuoteConfig) (*QuoteClient, error) {
 	if baseTransport == nil {
 		baseTransport = http.DefaultTransport
 	}
-	httpClient.Transport = quoteOnlyTransport{
-		next:   baseTransport,
-		scheme: server.Scheme,
-		host:   server.Host,
-	}
+	httpClient.Transport = venuehttp.QuoteOnlyTransport{Next: baseTransport, Server: server, Allows: allowsQuoteRequest, Refused: ErrQuoteOnly}
 	inner := &Client{
 		cfg: Config{
 			Mode:       execution.ModePaper,
