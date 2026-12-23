@@ -47,6 +47,9 @@ func ParsePolicyFile(path string) (*Policy, error) {
 }
 
 func ParsePolicy(src string) (*Policy, error) {
+	if err := rejectRepeatedPolicyKeys(src); err != nil {
+		return nil, err
+	}
 	dec := json.NewDecoder(strings.NewReader(src))
 	dec.DisallowUnknownFields()
 	var raw rawPolicyJSON

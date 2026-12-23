@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       fuzztime:
-        description: Fuzz duration per target; heavy-fuzz runs all 7 FUZZ_TARGETS in sequence, so keep it at or below 5m to fit the job timeout
+        description: Fuzz duration per target; heavy-fuzz runs every Fuzz function in sequence, so keep it at or below 5m to fit the job timeout
         type: string
         default: 60s
 
@@ -19,14 +19,14 @@ jobs:
   fuzz:
     name: go-fuzz
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
-      - name: Fuzz every FUZZ_TARGETS entry (fixed-point oracle, parsers, fchart, OpenDART text, secrets env, stream decoder)
+      - name: Fuzz every Fuzz function in the module
         env:
           FUZZTIME: ${{ inputs.fuzztime || '60s' }}
         run: ./scripts/verify.sh heavy-fuzz

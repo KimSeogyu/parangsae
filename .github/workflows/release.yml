@@ -20,10 +20,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
       - uses: actions/cache@v4
         with:
           path: ~/.cache/parangsae-tools
@@ -43,19 +39,7 @@ jobs:
       - name: Cross-compile parangsae CLI
         env:
           TAG: ${{ github.ref_name }}
-        run: |
-          mkdir -p dist
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
-            os="${target%/*}"
-            arch="${target#*/}"
-            stage="dist/stage-${os}-${arch}"
-            mkdir -p "$stage"
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "${stage}/parangsae" ./cmd/parangsae
-            cp README.md LICENSE "${stage}/"
-            tar -czf "dist/parangsae_${TAG}_${os}_${arch}.tar.gz" -C "$stage" .
-            rm -rf "$stage"
-          done
-          (cd dist && sha256sum parangsae_*.tar.gz > SHA256SUMS)
+        run: ./scripts/build_release.sh "$TAG" linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
