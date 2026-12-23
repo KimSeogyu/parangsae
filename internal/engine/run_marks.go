@@ -49,17 +49,13 @@ func (rs *runState) applyBarOpenMark(b pit.MarketBar) {
 }
 
 func (rs *runState) updateBarMarks() {
-	var stepBarMarked map[string]bool
 	for _, bar := range rs.stepBars {
 		if !rs.delistedSyms[bar.Symbol] && isValidVerifiedCloseMark(bar) {
 			rs.res.Marks[bar.Symbol] = bar.RawClose
 			rs.res.VerifiedMarks[bar.Symbol] = true
 			rs.directBarMark[bar.Symbol] = true
 			delete(rs.res.ZeroBasisEntitlements, bar.Symbol)
-			if stepBarMarked == nil {
-				stepBarMarked = make(map[string]bool, len(rs.stepBars))
-			}
-			stepBarMarked[bar.Symbol] = true
+			delete(rs.books.stepMarkOrder, bar.Symbol)
 			continue
 		}
 		delete(rs.res.VerifiedMarks, bar.Symbol)
@@ -70,15 +66,12 @@ func (rs *runState) updateBarMarks() {
 			delete(rs.res.ZeroBasisEntitlements, bar.Symbol)
 		}
 	}
-	rs.updateBookMarks(stepBarMarked)
+	rs.updateBookMarks()
 }
 
-func (rs *runState) updateBookMarks(stepBarMarked map[string]bool) {
-	if rs.books == nil || len(rs.books.stepMarkOrder) == 0 {
-		return
-	}
+func (rs *runState) updateBookMarks() {
 	for sym, px := range rs.books.stepMarkOrder {
-		if rs.delistedSyms[sym] || stepBarMarked[sym] || px.Ticks() <= 0 {
+		if rs.delistedSyms[sym] || px.Ticks() <= 0 {
 			continue
 		}
 		rs.res.Marks[sym] = px

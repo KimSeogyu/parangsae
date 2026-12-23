@@ -40,6 +40,9 @@ func (rs *runState) resolveExecQty(po pendingOrder, bar pit.MarketBar, capKey ba
 	if po.req.Qty.Ticks() <= availCap {
 		return execQtyResolution{qty: po.req.Qty}, nil
 	}
+	if po.req.TIF == execution.TIFFOK {
+		return execQtyResolution{capExceeded: true}, nil
+	}
 	eq, err := fixed.NewQty(availCap)
 	if err != nil {
 		return execQtyResolution{}, err
@@ -153,7 +156,7 @@ func settleDateForMarket(date timeline.Date, market instrument.Market, isBuy boo
 	}
 	switch market {
 	case instrument.MarketUS:
-		return instrument.AddNYSETradingDays(date, 1)
+		return instrument.USSettlementDate(date)
 	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
 		return date
 	default:
@@ -171,7 +174,7 @@ func (rs *runState) executeOrderAtPrice(dt timeline.DecisionTime, po pendingOrde
 		return updated, keep, nil
 	}
 	isBuy := po.req.Side == ledger.SideBuy
-	longQtyTicks, lockedErr := rs.checkLongLock(po, isBuy, qtyRes.qty)
+	longQtyTicks, lockedErr := checkLongLock(rs.led, po.req.Symbol, isBuy, qtyRes.qty)
 	if lockedErr != "" {
 		rs.rejectOrder(dt, bar.Date, po.req, lockedErr)
 		return pendingOrder{}, false, nil
@@ -214,12 +217,12 @@ func (rs *runState) executeOrderAtPrice(dt timeline.DecisionTime, po pendingOrde
 	})
 }
 
-func (rs *runState) checkLongLock(po pendingOrder, isBuy bool, execQty fixed.Qty) (int64, string) {
-	lp := rs.led.Positions[po.req.Symbol]
+func checkLongLock(led *ledger.Ledger, sym string, isBuy bool, execQty fixed.Qty) (int64, string) {
+	lp := led.Positions[sym]
 	if lp == nil {
 		return 0, ""
 	}
-	if !isBuy && lp.LockedQty.Ticks() > 0 && execQty.Ticks() > rs.led.UnlockedQty(po.req.Symbol).Ticks() {
+	if !isBuy && lp.LockedQty.Ticks() > 0 && execQty.Ticks() > led.UnlockedQty(sym).Ticks() {
 		return 0, "shares_locked"
 	}
 	return lp.Qty.Ticks(), ""

@@ -210,20 +210,16 @@ func buildSnapshotBook(ob pit.OrderBookL2, existing *symbolL2Book) *symbolL2Book
 }
 
 func applyL2Delta(b *symbolL2Book, ob pit.OrderBookL2) error {
-	nextBids := slices.Clone(b.bids)
 	for _, lv := range ob.Bids {
-		nextBids = upsertBookLevel(nextBids, lv, true)
+		b.bids = upsertBookLevel(b.bids, lv, true)
 	}
-	nextAsks := slices.Clone(b.asks)
 	for _, lv := range ob.Asks {
-		nextAsks = upsertBookLevel(nextAsks, lv, false)
+		b.asks = upsertBookLevel(b.asks, lv, false)
 	}
-	if len(nextBids) > 0 && len(nextAsks) > 0 && nextBids[0].Price.Ticks() > nextAsks[0].Price.Ticks() {
+	if len(b.bids) > 0 && len(b.asks) > 0 && b.bids[0].Price.Ticks() > b.asks[0].Price.Ticks() {
 		return fmt.Errorf("%w: %s delta seq=%d crossed book best_bid=%d > best_ask=%d",
-			pit.ErrInvalidOrderBookL2, ob.Symbol, ob.Sequence, nextBids[0].Price.Ticks(), nextAsks[0].Price.Ticks())
+			pit.ErrInvalidOrderBookL2, ob.Symbol, ob.Sequence, b.bids[0].Price.Ticks(), b.asks[0].Price.Ticks())
 	}
-	b.bids = nextBids
-	b.asks = nextAsks
 	b.seq = ob.Sequence
 	if ob.Market != 0 {
 		b.market = ob.Market

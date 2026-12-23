@@ -275,7 +275,11 @@ func (rs *runState) applySpinOffEffect(act ledger.CorpAction, snap corpActionSna
 		return nil
 	}
 	if _, hasMark := rs.res.Marks[act.EntitlementSymbol]; !hasMark {
-		rs.res.Marks[act.EntitlementSymbol] = avgCostBasisPrice(cPos)
+		provMark, hasParentMark := rs.res.Marks[act.Symbol]
+		if !hasParentMark {
+			provMark = avgCostBasisPrice(cPos)
+		}
+		rs.res.Marks[act.EntitlementSymbol] = provMark
 	}
 	delete(rs.res.VerifiedMarks, act.EntitlementSymbol)
 	return nil
