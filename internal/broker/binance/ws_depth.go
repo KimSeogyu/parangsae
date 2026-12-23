@@ -162,6 +162,9 @@ func (dt *depthTracker) applySyncedEvent(st *symbolDepthSync, ev depthUpdateEven
 			return nil, true
 		}
 		st.haveFirstDelta = true
+		if ev.FinalU == st.lastUpdateID {
+			return nil, false
+		}
 	} else {
 		if ev.FinalU <= st.lastUpdateID {
 			return nil, false
