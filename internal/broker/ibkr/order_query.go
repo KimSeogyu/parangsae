@@ -18,7 +18,7 @@ import (
 
 type ibkrLiveOrderRow struct {
 	OrderID        json.RawMessage `json:"orderId"`
-	OrderIDAlt     string          `json:"order_id"`
+	OrderIDAlt     json.RawMessage `json:"order_id"`
 	COID           string          `json:"cOID"`
 	OrderRef       string          `json:"order_ref"`
 	Ticker         string          `json:"ticker"`
@@ -28,15 +28,37 @@ type ibkrLiveOrderRow struct {
 	TotalSize      decimalTicks    `json:"totalSize"`
 	FilledQuantity decimalTicks    `json:"filledQuantity"`
 	RemainingQty   decimalTicks    `json:"remainingQuantity"`
-	AvgPrice       decimalTicks    `json:"avgPrice"`
-	LastExecTime   string          `json:"lastExecutionTime_r"`
+	AvgPrice       averagePrice    `json:"avgPrice"`
+}
+
+type ibkrOrderStatusReply struct {
+	OrderID      json.RawMessage `json:"order_id"`
+	OrderStatus  string          `json:"order_status"`
+	CumFill      decimalTicks    `json:"cum_fill"`
+	AveragePrice averagePrice    `json:"average_price"`
+}
+
+type ibkrOrderProgress struct {
+	clientOrderID string
+	brokerOrderID string
+	status        string
+	filled        decimalTicks
+	avgPrice      averagePrice
+}
+
+func orderIDText(raw json.RawMessage) string {
+	s := strings.TrimSpace(strings.Trim(strings.TrimSpace(string(raw)), `"`))
+	if s == "null" {
+		return ""
+	}
+	return s
 }
 
 func (r ibkrLiveOrderRow) effectiveOrderID() string {
-	if s := strings.Trim(strings.TrimSpace(string(r.OrderID)), `"`); s != "" && s != "null" {
+	if s := orderIDText(r.OrderID); s != "" {
 		return s
 	}
-	return strings.TrimSpace(r.OrderIDAlt)
+	return orderIDText(r.OrderIDAlt)
 }
 
 func (r ibkrLiveOrderRow) effectiveCID() string {
@@ -84,15 +106,32 @@ func mapIBKROrderState(status string, isSubmit bool, filledTicks int64) (executi
 }
 
 func orderReportFromRow(row ibkrLiveOrderRow, fallbackCID string) (execution.OrderReport, error) {
-	filledQty, err := fixed.NewQty(row.FilledQuantity.ticks)
-	if err != nil {
-		return execution.OrderReport{}, fmt.Errorf("%w: filledQuantity: %w", execution.ErrPayloadInvalid, err)
+	cid := row.effectiveCID()
+	if cid == "" {
+		cid = fallbackCID
 	}
-	avgPx, err := fixed.NewPrice(row.AvgPrice.ticks)
-	if err != nil {
-		return execution.OrderReport{}, fmt.Errorf("%w: avgPrice: %w", execution.ErrPayloadInvalid, err)
+	return orderReportFromProgress(ibkrOrderProgress{
+		clientOrderID: cid,
+		brokerOrderID: row.effectiveOrderID(),
+		status:        row.effectiveStatus(),
+		filled:        row.FilledQuantity,
+		avgPrice:      row.AvgPrice,
+	})
+}
+
+func orderReportFromProgress(p ibkrOrderProgress) (execution.OrderReport, error) {
+	if !p.filled.set {
+		return execution.OrderReport{}, fmt.Errorf("%w: order %s has no filled quantity", execution.ErrPayloadInvalid, p.brokerOrderID)
 	}
-	state, err := mapIBKROrderState(row.effectiveStatus(), false, filledQty.Ticks())
+	filledQty, err := fixed.NewQty(p.filled.ticks)
+	if err != nil {
+		return execution.OrderReport{}, fmt.Errorf("%w: filled quantity: %w", execution.ErrPayloadInvalid, err)
+	}
+	avgPx, err := fixed.NewPrice(p.avgPrice.ticks)
+	if err != nil {
+		return execution.OrderReport{}, fmt.Errorf("%w: average price: %w", execution.ErrPayloadInvalid, err)
+	}
+	state, err := mapIBKROrderState(p.status, false, filledQty.Ticks())
 	if err != nil {
 		return execution.OrderReport{}, err
 	}
@@ -103,13 +142,9 @@ func orderReportFromRow(row ibkrLiveOrderRow, fallbackCID string) (execution.Ord
 			return execution.OrderReport{}, err
 		}
 	}
-	cid := row.effectiveCID()
-	if cid == "" {
-		cid = fallbackCID
-	}
 	return execution.OrderReport{
-		ClientOrderID:   cid,
-		BrokerOrderID:   row.effectiveOrderID(),
+		ClientOrderID:   p.clientOrderID,
+		BrokerOrderID:   p.brokerOrderID,
 		State:           state,
 		FilledQty:       filledQty,
 		AvgFillPrice:    avgPx,
@@ -118,55 +153,33 @@ func orderReportFromRow(row ibkrLiveOrderRow, fallbackCID string) (execution.Ord
 	}, nil
 }
 
-func (c *Client) fetchLiveOrders(ctx context.Context) ([]ibkrLiveOrderRow, error) {
-	u := c.cfg.BaseURL + "/v1/api/iserver/account/orders"
-	res, err := c.doGet(ctx, u)
-	if err != nil {
-		if isTransientFailure(err) {
-			return nil, fmt.Errorf("%w: %w", execution.ErrStatusUnavailable, err)
-		}
-		return nil, err
-	}
-	if res.statusCode != http.StatusOK {
-		apiErr := c.apiError("account_orders", res.statusCode, res.body)
-		if isTransientStatus(res.statusCode) {
-			return nil, fmt.Errorf("%w: %w", execution.ErrStatusUnavailable, apiErr)
-		}
-		return nil, apiErr
-	}
-	var parsed struct {
-		Orders []ibkrLiveOrderRow `json:"orders"`
-	}
-	if err := json.Unmarshal(res.body, &parsed); err != nil {
-		return nil, fmt.Errorf("%w: decode account orders: %w", execution.ErrPayloadInvalid, err)
-	}
-	return parsed.Orders, nil
-}
-
-func (c *Client) fetchOrderStatusByID(ctx context.Context, brokerID string) (ibkrLiveOrderRow, error) {
+func (c *Client) fetchOrderStatusByID(ctx context.Context, brokerID string) (ibkrOrderStatusReply, error) {
 	u := c.cfg.BaseURL + "/v1/api/iserver/account/order/status/" + url.PathEscape(brokerID)
 	res, err := c.doGet(ctx, u)
 	if err != nil {
 		if isTransientFailure(err) {
-			return ibkrLiveOrderRow{}, fmt.Errorf("%w: %w", execution.ErrStatusUnavailable, err)
+			return ibkrOrderStatusReply{}, fmt.Errorf("%w: %w", execution.ErrStatusUnavailable, err)
 		}
-		return ibkrLiveOrderRow{}, err
+		return ibkrOrderStatusReply{}, err
 	}
 	if res.statusCode == http.StatusNotFound {
-		return ibkrLiveOrderRow{}, execution.ErrOrderNotFound
+		return ibkrOrderStatusReply{}, execution.ErrOrderNotFound
 	}
 	if res.statusCode != http.StatusOK {
 		apiErr := c.apiError("order_status", res.statusCode, res.body)
 		if isTransientStatus(res.statusCode) {
-			return ibkrLiveOrderRow{}, fmt.Errorf("%w: %w", execution.ErrStatusUnavailable, apiErr)
+			return ibkrOrderStatusReply{}, fmt.Errorf("%w: %w", execution.ErrStatusUnavailable, apiErr)
 		}
-		return ibkrLiveOrderRow{}, apiErr
+		return ibkrOrderStatusReply{}, apiErr
 	}
-	var row ibkrLiveOrderRow
-	if err := json.Unmarshal(res.body, &row); err != nil {
-		return ibkrLiveOrderRow{}, fmt.Errorf("%w: decode order status: %w", execution.ErrPayloadInvalid, err)
+	var reply ibkrOrderStatusReply
+	if err := json.Unmarshal(res.body, &reply); err != nil {
+		return ibkrOrderStatusReply{}, fmt.Errorf("%w: decode order status: %w", execution.ErrPayloadInvalid, err)
 	}
-	return row, nil
+	if id := orderIDText(reply.OrderID); id != "" && id != brokerID {
+		return ibkrOrderStatusReply{}, fmt.Errorf("%w: status of order %s requested, got order %s", execution.ErrPayloadInvalid, brokerID, id)
+	}
+	return reply, nil
 }
 
 func (c *Client) QueryOrder(ctx context.Context, req execution.QueryOrderRequest) (execution.OrderReport, error) {
@@ -182,9 +195,15 @@ func (c *Client) QueryOrder(ctx context.Context, req execution.QueryOrderRequest
 
 	bid := strings.TrimSpace(req.BrokerOrderID)
 	if bid != "" {
-		row, err := c.fetchOrderStatusByID(ctx, bid)
+		reply, err := c.fetchOrderStatusByID(ctx, bid)
 		if err == nil {
-			return orderReportFromRow(row, cid)
+			return orderReportFromProgress(ibkrOrderProgress{
+				clientOrderID: cid,
+				brokerOrderID: bid,
+				status:        reply.OrderStatus,
+				filled:        reply.CumFill,
+				avgPrice:      reply.AveragePrice,
+			})
 		}
 		if !errors.Is(err, execution.ErrOrderNotFound) {
 			return execution.OrderReport{}, err

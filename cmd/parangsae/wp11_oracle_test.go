@@ -251,7 +251,7 @@ func wp11OracleSellTaxBps(market string, settle wp11OracleDate) (int64, error) {
 
 func wp11OracleTickWon(px int64, market string, d wp11OracleDate) int64 {
 	if market == "KRX_ETF" {
-		if d.key() >= 20230125 && px < 2000 {
+		if d.key() >= 20231211 && px < 2000 {
 			return 1
 		}
 		return 5
@@ -413,6 +413,7 @@ type wp11OracleParams struct {
 	allowSubmitSessionFill bool
 	skipClosingAuctionLock bool
 	zeroCapUnbounded       bool
+	etfLiquidityProvider   bool
 }
 
 type wp11OracleResult struct {
@@ -772,6 +773,8 @@ func wp11OracleRun(recs []wp11OracleRecord, decisions []engine.DecisionRecord, c
 			partial := false
 			capBps := p.maxPartBps
 			switch {
+			case p.etfLiquidityProvider && b.market == "KRX_ETF":
+				capBps = 1_000_000_000
 			case capBps == 0 && p.zeroCapUnbounded:
 				capBps = 1_000_000_000
 			case capBps == 0:

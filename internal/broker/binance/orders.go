@@ -28,13 +28,6 @@ func (c *Client) openOrdersPath() string {
 	return "/api/v3/openOrders"
 }
 
-func (c *Client) allOrdersPath() string {
-	if c.cfg.Venue == VenuePerp {
-		return "/fapi/v1/allOrders"
-	}
-	return "/api/v3/allOrders"
-}
-
 func (c *Client) rememberOrderSymbol(cid, brokerOrderID, symbol string) {
 	sym := strings.TrimSpace(symbol)
 	if sym == "" {
@@ -47,15 +40,20 @@ func (c *Client) rememberOrderSymbol(cid, brokerOrderID, symbol string) {
 	if brokerOrderID != "" {
 		c.orderSymbols["id:"+brokerOrderID] = sym
 	}
-	if c.cfg.Venue == VenueSpot && c.cfg.QuoteCurrency != "" {
-		q := string(c.cfg.QuoteCurrency)
-		if base, ok := strings.CutSuffix(sym, q); ok && base != "" {
-			if _, exists := c.assetSymbols[base]; !exists {
-				c.assetSymbols[base] = sym
-			}
+	if base := c.baseAsset(sym); c.cfg.Venue == VenueSpot && base != "" {
+		if _, exists := c.assetSymbols[base]; !exists {
+			c.assetSymbols[base] = sym
 		}
 	}
 	c.symMu.Unlock()
+}
+
+func (c *Client) baseAsset(symbol string) string {
+	base, ok := strings.CutSuffix(symbol, string(c.cfg.QuoteCurrency))
+	if !ok {
+		return ""
+	}
+	return base
 }
 
 func (c *Client) lookupOrderSymbol(cid, brokerOrgNo, brokerOrderID string) string {
@@ -106,7 +104,7 @@ func (c *Client) decodeSubmitResponse(req execution.OrderRequest, res httpResult
 	if err := json.Unmarshal(res.body, &out); err != nil {
 		return execution.OrderReport{}, fmt.Errorf("%w: decode submit response: %w", execution.ErrPayloadInvalid, err)
 	}
-	rep, err := toOrderReport(req.ClientOrderID, req.Symbol, out)
+	rep, err := c.toOrderReport(req.ClientOrderID, req.Symbol, out)
 	if err != nil {
 		return execution.OrderReport{}, err
 	}
@@ -181,7 +179,7 @@ func (c *Client) decodeCancelResponse(ctx context.Context, req execution.CancelR
 		if err := json.Unmarshal(res.body, &out); err != nil {
 			return execution.OrderReport{}, fmt.Errorf("%w: decode cancel response: %w", execution.ErrPayloadInvalid, err)
 		}
-		rep, err := toOrderReport(req.ClientOrderID, sym, out)
+		rep, err := c.toOrderReport(req.ClientOrderID, sym, out)
 		if err != nil {
 			return execution.OrderReport{}, err
 		}
@@ -243,7 +241,7 @@ func (c *Client) fetchOrderByParams(ctx context.Context, cid, sym string, params
 	if err := json.Unmarshal(res.body, &out); err != nil {
 		return execution.OrderReport{}, fmt.Errorf("%w: decode order response: %w", execution.ErrPayloadInvalid, err)
 	}
-	rep, err := toOrderReport(cid, sym, out)
+	rep, err := c.toOrderReport(cid, sym, out)
 	if err != nil {
 		return execution.OrderReport{}, err
 	}
@@ -278,7 +276,7 @@ func (c *Client) queryOrderFromOpenOrders(ctx context.Context, cid, brokerOrderI
 	for _, r := range rows {
 		idStr := strconv.FormatInt(r.OrderID, 10)
 		if (brokerOrderID != "" && idStr == brokerOrderID) || (cid != "" && r.ClientOrderID == cid) {
-			rep, err := toOrderReport(cid, r.Symbol, r)
+			rep, err := c.toOrderReport(cid, r.Symbol, r)
 			if err != nil {
 				return execution.OrderReport{}, err
 			}

@@ -7,6 +7,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/broker/kis"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -69,6 +70,18 @@ func (m kisFactorMove) requireExplained() error {
 		return nil
 	}
 	return fmt.Errorf("%w: %s %s adjustment factor moved by %s since %s, but its %d filed SPLIT or RIGHTS actions explain only %s..%s", ErrUnmappedKISAdjFactorJump, m.cur.Bar.Symbol, m.cur.Bar.Date.ISO(), f.FloatString(4), m.prev.Bar.Date.ISO(), len(m.filed), lo.FloatString(4), hi.FloatString(4))
+}
+
+func requireDelistingInTradedUnits(lastTraded kis.DualDailyBar, actions []opendart.CorpActionEvent, delisted timeline.Date) error {
+	if !lastTraded.Bar.RawClose.IsZero() && !lastTraded.HasAdjFactor() {
+		return fmt.Errorf("%w: %s has no KIS adjusted close on any trade through %s, so a share count change before the DELIST on %s cannot be ruled out", ErrUnmappedKISAdjFactorJump, lastTraded.Bar.Symbol, lastTraded.Bar.Date.ISO(), delisted.ISO())
+	}
+	finalUnits := kis.DualDailyBar{Bar: pit.MarketBar{Symbol: lastTraded.Bar.Symbol, Date: delisted, RawClose: lastTraded.AdjClose}, AdjClose: lastTraded.AdjClose}
+	move := kisFactorMove{prev: lastTraded, cur: finalUnits, filed: filedPriceActionsIn(actions, lastTraded.Bar.Date, delisted.AddDays(-1))}
+	if err := move.requireExplained(); err != nil {
+		return fmt.Errorf("%w; the DELIST cash_per_share counts the final shares, not the shares of the last collected trade, so widen --event-window or collect the full window", err)
+	}
+	return nil
 }
 
 func isSameSplit(a, b opendart.CorpActionEvent) bool {

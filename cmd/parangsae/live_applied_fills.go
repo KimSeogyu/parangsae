@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/KimSeogyu/parangsae/internal/execution"
@@ -139,13 +140,21 @@ func walFillGapDelta(e execution.OrderEntry, applied liveAppliedFill) (execution
 
 var errFillNotBooked = errors.New("live: a broker-confirmed fill is missing from the ledger; new decisions and buys stay blocked until it can be booked, or until --ledger-state is recreated with --bootstrap-from-broker")
 
+func (r *liveRunner) isFillUnbooked(e execution.OrderEntry) bool {
+	return e.FilledQty.Ticks() > r.state.appliedFills[e.ClientOrderID].qtyTicks
+}
+
 func (r *liveRunner) hasUnbookedFill() bool {
-	for _, e := range r.uniqueWALOrderEntries() {
-		if e.FilledQty.Ticks() > r.state.appliedFills[e.ClientOrderID].qtyTicks {
-			return true
-		}
+	return slices.ContainsFunc(r.uniqueWALOrderEntries(), r.isFillUnbooked)
+}
+
+func (r *liveRunner) hasNoSymbolExposure(sym string) bool {
+	if !livePosQty(r.led, sym).IsZero() || r.hasActiveSymbolOrder(sym) {
+		return false
 	}
-	return false
+	return !slices.ContainsFunc(r.uniqueWALOrderEntries(), func(e execution.OrderEntry) bool {
+		return e.Symbol == sym && e.Side == ledger.SideBuy && r.isFillUnbooked(e)
+	})
 }
 
 func (r *liveRunner) bookFillGap(todayDate timeline.Date, e execution.OrderEntry) (bool, error) {

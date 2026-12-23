@@ -58,6 +58,7 @@ type corpActionIndex struct {
 	delist           DelistInfo
 	synthesizedDates map[int]bool
 	derived          []ledger.CorpAction
+	lastTradedDual   kis.DualDailyBar
 }
 
 func (idx *corpActionIndex) addSynthesizedSplits(evs []opendart.CorpActionEvent) {

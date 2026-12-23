@@ -106,6 +106,9 @@ func (bld corpRecordBuilder) appendDelistRecord(recs []StreamRecord) ([]StreamRe
 	if !bld.idx.delist.IsDelisted || eff.IsZero() || eff.Before(bld.req.fromDate) || eff.After(bld.req.toDate) {
 		return recs, nil
 	}
+	if err := requireDelistingInTradedUnits(bld.idx.lastTradedDual, bld.idx.sorted, eff); err != nil {
+		return nil, fmt.Errorf("reconcile %s: %w", bld.req.symbol, err)
+	}
 	rec, err := corpActionToStreamRecord(ledger.CorpAction{Date: eff, Symbol: bld.req.symbol, Kind: ledger.CorpDelist, CashPerShare: bld.idx.delist.CashPerShare}, bld.req.market)
 	if err != nil {
 		return nil, err

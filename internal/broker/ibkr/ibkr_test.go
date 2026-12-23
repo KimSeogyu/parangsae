@@ -112,7 +112,7 @@ func (m *mockIBKRServer) handleTrsrvStocks(w http.ResponseWriter, r *http.Reques
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		sym: []map[string]any{
-			{"contracts": []map[string]any{{"conid": conid}}},
+			{"contracts": []map[string]any{{"conid": conid, "exchange": "NASDAQ", "isUS": true}}},
 		},
 	})
 }
@@ -139,14 +139,22 @@ func (m *mockIBKRServer) handleListOrders(w http.ResponseWriter) {
 
 func (m *mockIBKRServer) handleOrderStatus(w http.ResponseWriter, id string) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	rec, ok := m.ordersByID[id]
-	m.mu.Unlock()
 	if !ok {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":"order not found"}`))
 		return
 	}
-	_ = json.NewEncoder(w).Encode(rec)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"order_id":      rec["orderId"],
+		"symbol":        rec["ticker"],
+		"side":          rec["side"],
+		"total_size":    rec["totalSize"],
+		"cum_fill":      rec["filledQuantity"],
+		"average_price": rec["avgPrice"],
+		"order_status":  rec["status"],
+	})
 }
 
 func (m *mockIBKRServer) handleSubmitOrders(w http.ResponseWriter, r *http.Request) {
@@ -236,14 +244,15 @@ func (m *mockIBKRServer) recordOrder(tkt ibkrOrderTicket, status, filled, avgPx 
 	defer m.mu.Unlock()
 	id := "ibkr-" + tkt.COID
 	rec := map[string]any{
-		"orderId":        id,
-		"cOID":           tkt.COID,
-		"ticker":         "AAPL",
-		"side":           tkt.Side,
-		"status":         status,
-		"totalSize":      string(tkt.Quantity),
-		"filledQuantity": filled,
-		"avgPrice":       avgPx,
+		"orderId":             id,
+		"order_ref":           tkt.COID,
+		"ticker":              "AAPL",
+		"side":                tkt.Side,
+		"status":              status,
+		"totalSize":           string(tkt.Quantity),
+		"filledQuantity":      filled,
+		"avgPrice":            avgPx,
+		"lastExecutionTime_r": 1702317649000,
 	}
 	m.ordersByCID[tkt.COID] = rec
 	m.ordersByID[id] = rec
@@ -425,6 +434,7 @@ func TestIBKRGuardedExecutorLifecycleAndQuoteClient(t *testing.T) {
 	srv.positions = []map[string]any{
 		{"ticker": "AAPL", "position": 3.5},
 	}
+	srv.recordOrder(ibkrOrderTicket{COID: "earlier-order", Side: "SELL", Quantity: json.RawMessage("1")}, "Cancelled", "0", "0")
 
 	c, err := NewClient(Config{
 		Mode:               execution.ModeLive,

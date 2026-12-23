@@ -227,6 +227,9 @@ func applyPerpPositions(positions map[string]fixed.Qty, signedPos map[string]fix
 		if amtTicks == 0 {
 			continue
 		}
+		if _, exists := signedPos[sym]; exists {
+			return fmt.Errorf("%w: more than one open position row for %s", execution.ErrPayloadInvalid, sym)
+		}
 		signedPos[sym] = fixed.NewSignedQty(amtTicks)
 		if amtTicks > 0 {
 			q, err := fixed.NewQty(amtTicks)

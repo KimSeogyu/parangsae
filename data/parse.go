@@ -23,13 +23,15 @@ const (
 	microsPerMilli int64 = 1_000
 )
 
+var errInputTooLarge = fmt.Errorf("%w: input exceeds %d bytes", ErrInvalidCSV, maxImportBytes)
+
 func readBoundedText(r io.Reader) (string, error) {
 	raw, err := io.ReadAll(io.LimitReader(r, maxImportBytes+1))
 	if err != nil {
 		return "", err
 	}
 	if int64(len(raw)) > maxImportBytes {
-		return "", fmt.Errorf("%w: input exceeds %d bytes", ErrInvalidCSV, maxImportBytes)
+		return "", errInputTooLarge
 	}
 	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
 		raw = raw[3:]
@@ -63,81 +65,6 @@ func validateSymbol(sym string) (string, error) {
 func validateMarket(m instrument.Market) error {
 	_, err := formatMarket(m)
 	return err
-}
-
-func parseDecimalString(raw string) (int64, error) {
-	s := strings.ReplaceAll(strings.TrimSpace(raw), ",", "")
-	if s == "" {
-		return 0, fixed.ErrInvalidText
-	}
-	expIdx := strings.IndexAny(s, "eE")
-	if expIdx < 0 {
-		return fixed.ParseDecimal(s)
-	}
-	return parseScientificDecimal(s[:expIdx], s[expIdx+1:])
-}
-
-func parseScientificDecimal(mantissa, expStr string) (int64, error) {
-	exp, err := strconv.ParseInt(expStr, 10, 64)
-	if err != nil || exp < -18 || exp > 18 {
-		return 0, fmt.Errorf("%w: invalid exponent %q", fixed.ErrInvalidText, expStr)
-	}
-	neg := false
-	if strings.HasPrefix(mantissa, "-") {
-		neg = true
-		mantissa = mantissa[1:]
-	} else if strings.HasPrefix(mantissa, "+") {
-		mantissa = mantissa[1:]
-	}
-	intPart, fracPart, hasDot := strings.Cut(mantissa, ".")
-	if hasDot && strings.Contains(fracPart, ".") {
-		return 0, fixed.ErrInvalidText
-	}
-	combined := intPart + fracPart
-	if combined == "" {
-		return 0, fixed.ErrInvalidText
-	}
-	val, err := strconv.ParseInt(combined, 10, 64)
-	if err != nil {
-		return 0, err
-	}
-	if neg {
-		val = -val
-	}
-	shift := 8 + exp - int64(len(fracPart))
-	return applyPow10Shift(val, shift)
-}
-
-func applyPow10Shift(val, shift int64) (int64, error) {
-	for shift > 0 {
-		var err error
-		val, err = fixed.CheckedMul(val, 10)
-		if err != nil {
-			return 0, err
-		}
-		shift--
-	}
-	for shift < 0 {
-		val /= 10
-		shift++
-	}
-	return val, nil
-}
-
-func parsePriceDecimal(raw string) (fixed.Price, error) {
-	ticks, err := parseDecimalString(raw)
-	if err != nil {
-		return fixed.Price{}, err
-	}
-	return fixed.NewPrice(ticks)
-}
-
-func parseQtyDecimal(raw string) (fixed.Qty, error) {
-	ticks, err := parseDecimalString(raw)
-	if err != nil {
-		return fixed.Qty{}, err
-	}
-	return fixed.NewQty(ticks)
 }
 
 func normalizeEpochMicros(raw int64) (timeline.UtcMicros, error) {

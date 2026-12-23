@@ -129,6 +129,11 @@ type Order struct {
 }
 
 // Strategy defines a causal trading strategy evaluated at each decision step.
+// The court records the fields of a fresh instance as the trial parameters, so keep parameters in plain
+// value fields: a nested pointer, func, or channel is recorded as a memory address, which differs in every run.
+// Every element of a slice or map field is recorded too, and a very large record makes the court fail. Build a
+// large table in OnBar, or give it an exported field whose type has a String method that identifies its contents.
+// A String or Format method on the strategy itself replaces the recorded fields, so it must print every parameter.
 type Strategy interface {
 	// Name returns the stable identifier for this strategy.
 	Name() string
@@ -137,24 +142,26 @@ type Strategy interface {
 	OnBar(ctx *Context) ([]Order, error)
 }
 
-// NewBarFact converts a Bar into a bitemporal timeline.Fact aligned to market close.
+// NewBarFact converts a daily Bar into a bitemporal timeline.Fact available at instrument.DailyBarCloseMicros.
+// It rejects an unknown Market and prices outside [Low, High], and marks a zero-volume session as halted.
+// A halted session may leave Open, High, and Low all zero, but it always needs a Close.
 func NewBarFact(seq uint64, bar Bar) (timeline.Fact, error) {
 	sym := strings.TrimSpace(bar.Symbol)
 	if sym == "" || bar.Date.IsZero() {
 		return timeline.Fact{}, fmt.Errorf("%w: symbol and date required", ErrInvalidOrderInput)
 	}
+	if _, err := instrument.FormatMarket(bar.Market); err != nil {
+		return timeline.Fact{}, fmt.Errorf("%w: %w", ErrInvalidOrderInput, err)
+	}
 	prices, err := parseBarPrices(bar)
 	if err != nil {
 		return timeline.Fact{}, err
 	}
-	vol, err := QtyFromFloat(bar.Volume)
+	vol, err := parseBarVolume(bar.Volume)
 	if err != nil {
 		return timeline.Fact{}, err
 	}
-	closeUs := bar.Date.KSTMarketCloseMicros()
-	if bar.Market == instrument.MarketUS {
-		closeUs = bar.Date.USMarketCloseMicros()
-	}
+	closeUs := instrument.DailyBarCloseMicros(bar.Date, bar.Market)
 	return timeline.Fact{
 		TS: timeline.Timestamps{
 			Event:     timeline.NewEventTs(closeUs),
@@ -174,28 +181,38 @@ func NewBarFact(seq uint64, bar Bar) (timeline.Fact, error) {
 			RawClose:    prices[3],
 			PrevClose:   prices[4],
 			Volume:      vol,
+			IsHalted:    vol.IsZero(),
 			VerifiedRaw: bar.VerifiedRaw,
 		},
 	}, nil
 }
 
+func parseBarVolume(v float64) (fixed.Qty, error) {
+	if v == 0 {
+		return fixed.Qty{}, nil
+	}
+	return QtyFromFloat(v)
+}
+
 func parseBarPrices(bar Bar) ([5]fixed.Price, error) {
 	var out [5]fixed.Price
-	raws := [4]float64{bar.Open, bar.High, bar.Low, bar.Close}
+	untraded := bar.Open == 0 && bar.High == 0 && bar.Low == 0 && bar.Volume == 0
+	raws := [5]float64{bar.Open, bar.High, bar.Low, bar.Close, bar.PrevClose}
+	mayBeZero := [5]bool{untraded, untraded, untraded, false, true}
 	for i, v := range raws {
+		if v == 0 && mayBeZero[i] {
+			continue
+		}
 		p, err := PriceFromFloat(v)
 		if err != nil {
 			return out, err
 		}
 		out[i] = p
 	}
-	if bar.PrevClose == 0 {
-		return out, nil
+	open, high, low, last := out[0].Ticks(), out[1].Ticks(), out[2].Ticks(), out[3].Ticks()
+	if !untraded && (low > min(open, last) || high < max(open, last)) {
+		return out, fmt.Errorf("%w: open %v and close %v must lie within low %v and high %v",
+			ErrInvalidOrderInput, bar.Open, bar.Close, bar.Low, bar.High)
 	}
-	prev, err := PriceFromFloat(bar.PrevClose)
-	if err != nil {
-		return out, err
-	}
-	out[4] = prev
 	return out, nil
 }

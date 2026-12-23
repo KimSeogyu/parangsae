@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"regexp"
 	"strings"
 )
+
+var toolDirective = regexp.MustCompile(`^(//([a-z][a-z0-9_-]*:|[/ \t]*(nolint\b|revive:(enable|disable)))|/[/*]line )|(?m:^// Code generated .* DO NOT EDIT\.$)`)
 
 var scopeBModules = map[string]bool{
 	"fixed":      true,
@@ -204,6 +207,6 @@ func addCommentGroup(allowed map[*ast.Comment]bool, cg *ast.CommentGroup) {
 		return
 	}
 	for _, c := range cg.List {
-		allowed[c] = true
+		allowed[c] = !toolDirective.MatchString(c.Text)
 	}
 }

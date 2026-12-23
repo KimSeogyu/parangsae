@@ -252,17 +252,20 @@ type decimalTicks struct {
 	set   bool
 }
 
-func (d *decimalTicks) UnmarshalJSON(raw []byte) error {
+func decimalText(raw []byte) string {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		*d = decimalTicks{}
-		return nil
+	if bytes.Equal(trimmed, []byte("null")) {
+		return ""
 	}
 	s := string(trimmed)
 	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
 		s = s[1 : len(s)-1]
 	}
-	s = strings.TrimSpace(s)
+	return strings.TrimSpace(s)
+}
+
+func (d *decimalTicks) UnmarshalJSON(raw []byte) error {
+	s := decimalText(raw)
 	if s == "" {
 		*d = decimalTicks{}
 		return nil

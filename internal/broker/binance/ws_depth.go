@@ -11,6 +11,7 @@ const maxDepthBufferLen = 4096
 
 type symbolDepthSync struct {
 	synced         bool
+	hasSynced      bool
 	haveFirstDelta bool
 	fetching       bool
 	lastUpdateID   uint64
@@ -18,10 +19,11 @@ type symbolDepthSync struct {
 }
 
 type depthSnapResult struct {
-	symbol   string
-	snapshot pit.OrderBookL2
-	eventMs  int64
-	err      error
+	symbol     string
+	snapshot   pit.OrderBookL2
+	eventMs    int64
+	retryAfter time.Duration
+	err        error
 }
 
 type depthTracker struct {
@@ -90,6 +92,7 @@ func (dt *depthTracker) onSnapshot(res depthSnapResult, now time.Time, nextSeq f
 	}
 	st.buffer = nil
 	st.synced = true
+	st.hasSynced = true
 	st.haveFirstDelta = false
 	st.lastUpdateID = snapSeq
 
@@ -161,6 +164,9 @@ func (dt *depthTracker) applySyncedEvent(st *symbolDepthSync, ev depthUpdateEven
 			return nil, true
 		}
 		st.haveFirstDelta = true
+		if ev.FinalU == st.lastUpdateID {
+			return nil, false
+		}
 	} else {
 		if ev.FinalU <= st.lastUpdateID {
 			return nil, false

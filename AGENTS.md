@@ -45,7 +45,7 @@ Both local checks and GitHub Actions (`.github/workflows/ci.yml`, `.github/workf
 ./scripts/verify.sh trial-log  # research/prereg/trials.jsonl still starts with every byte committed at HEAD and at the merge base with origin/main, and only the root go.mod declares module github.com/KimSeogyu/parangsae
 ./scripts/verify.sh lint       # golangci-lint config verify, golangci-lint run, deadcode
 ./scripts/verify.sh pre-commit # Staged file checks (size, comments, fmt, package lint) run by .githooks/pre-commit
-./scripts/verify.sh heavy-fuzz # Go fuzzing of all 7 FUZZ_TARGETS (fixed-point big.Rat oracle, tender/buyback parsers, fchart XML, OpenDART XML text, secrets env, stream decoder), FUZZTIME=60s per target
+./scripts/verify.sh heavy-fuzz # Go fuzzing of every Fuzz function in the module, FUZZTIME=60s per target
 ./scripts/verify.sh realdata   # R08 engine-vs-oracle, R09 receipt reproduction, R12 calendar and R13 tick/band audits on PARANGSAE_REALDATA_DIR (default ./data/real_run)
 ./scripts/verify.sh receipts <base>  # R10: court receipts of the etf_cta, etf_risk_parity and tender real workloads must be byte-identical to <base> (git ref or binary)
 ./scripts/verify.sh bench [<base>]   # interleaved court wall-time medians at all CPUs and GOMAXPROCS=2, receipt determinism, and base/current speedup when <base> is given

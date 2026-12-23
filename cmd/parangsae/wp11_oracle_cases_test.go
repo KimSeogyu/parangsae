@@ -169,15 +169,17 @@ type wp11OracleCase struct {
 	delay      int
 	partBps    int64
 	cost2x     bool
+	liquidity  instrument.LiquidityPolicy
 }
 
 type wp11OracleOutcome struct {
-	diffs               []string
-	abort               string
-	fills               int
-	rejectReasons       map[string]int
-	maxParticipationBps int64
-	capLimited          int
+	diffs                   []string
+	abort                   string
+	fills                   int
+	rejectReasons           map[string]int
+	maxParticipationBps     int64
+	maxProviderFillToBarBps int64
+	capLimited              int
 }
 
 func wp11OracleCaseConfig(t *testing.T, holdout timeline.Date, c wp11OracleCase) (engine.RunConfig, wp11OracleParams) {
@@ -197,13 +199,14 @@ func wp11OracleCaseConfig(t *testing.T, holdout timeline.Date, c wp11OracleCase)
 		IdleCashRateBps:     fixed.NewBps(300),
 		FillDelayBars:       c.delay,
 		MaxParticipationBps: fixed.NewBps(c.partBps),
+		LiquidityPolicy:     c.liquidity,
 		HoldoutStart:        holdout,
 	}
 	hd, err := wp11ParseOracleDate(holdout.ISO())
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := wp11OracleParams{initialKRW: initialKRW, buyFeeBps: 2, sellFeeBps: 2, slipBps: 10, rateBps: 300, delay: c.delay, holdout: hd, maxPartBps: c.partBps}
+	p := wp11OracleParams{initialKRW: initialKRW, buyFeeBps: 2, sellFeeBps: 2, slipBps: 10, rateBps: 300, delay: c.delay, holdout: hd, maxPartBps: c.partBps, etfLiquidityProvider: c.liquidity == instrument.LiquidityETFLP}
 	if c.cost2x {
 		scaled, err := cfg.Costs.Scaled(2)
 		if err != nil {
@@ -241,15 +244,16 @@ func wp11RunOracleCase(t *testing.T, stream *timeline.Stream, recs []wp11OracleR
 	for _, r := range or.rejects {
 		reasons[r.reason]++
 	}
-	maxBps, err := wp11EngineMaxParticipationBps(res.Fills, recs)
+	maxBps, maxProviderBps, err := wp11EngineMaxParticipationBps(res.Fills, recs, c.liquidity)
 	if err != nil {
 		return wp11OracleOutcome{diffs: []string{err.Error()}}
 	}
-	return wp11OracleOutcome{diffs: wp11CompareEngineWithOracle(res, or), fills: len(res.Fills), rejectReasons: reasons, maxParticipationBps: maxBps, capLimited: or.capLimited}
+	return wp11OracleOutcome{diffs: wp11CompareEngineWithOracle(res, or), fills: len(res.Fills), rejectReasons: reasons, maxParticipationBps: maxBps, maxProviderFillToBarBps: maxProviderBps, capLimited: or.capLimited}
 }
 
-func wp11EngineMaxParticipationBps(fills []ledger.FillEvent, recs []wp11OracleRecord) (int64, error) {
+func wp11EngineMaxParticipationBps(fills []ledger.FillEvent, recs []wp11OracleRecord, liquidity instrument.LiquidityPolicy) (int64, int64, error) {
 	volume := map[string]*big.Int{}
+	market := map[string]string{}
 	duplicate := map[string]bool{}
 	for _, r := range recs {
 		if r.kind != "bar" {
@@ -259,23 +263,28 @@ func wp11EngineMaxParticipationBps(fills []ledger.FillEvent, recs []wp11OracleRe
 		if _, seen := volume[k]; seen {
 			duplicate[k] = true
 		}
-		volume[k] = r.bar.volume
+		volume[k], market[k] = r.bar.volume, r.market
 	}
-	maxBps := int64(0)
+	maxBps, maxProviderBps := int64(0), int64(0)
 	for i, f := range fills {
 		k := f.Symbol + "|" + f.Date.ISO()
 		vol, ok := volume[k]
 		switch {
 		case !ok:
-			return 0, fmt.Errorf("engine fill #%d %s has no bar in the stream", i, k)
+			return 0, 0, fmt.Errorf("engine fill #%d %s has no bar in the stream", i, k)
 		case duplicate[k]:
-			return 0, fmt.Errorf("engine fill #%d %s matches several bars; participation is ambiguous", i, k)
+			return 0, 0, fmt.Errorf("engine fill #%d %s matches several bars; participation is ambiguous", i, k)
 		case vol.Sign() <= 0:
-			return 0, fmt.Errorf("engine fill #%d %s filled on a zero-volume bar", i, k)
+			return 0, 0, fmt.Errorf("engine fill #%d %s filled on a zero-volume bar", i, k)
 		}
-		maxBps = max(maxBps, new(big.Int).Quo(wp11Mul(wp11Int(f.Qty.Ticks()), wp11Int(10000)), vol).Int64())
+		fillBps := new(big.Int).Quo(wp11Mul(wp11Int(f.Qty.Ticks()), wp11Int(10000)), vol).Int64()
+		if liquidity == instrument.LiquidityETFLP && market[k] == "KRX_ETF" {
+			maxProviderBps = max(maxProviderBps, fillBps)
+			continue
+		}
+		maxBps = max(maxBps, fillBps)
 	}
-	return maxBps, nil
+	return maxBps, maxProviderBps, nil
 }
 
 func wp11AssertFillsWithinParticipationCap(t *testing.T, name string, capBps int64, out wp11OracleOutcome) {

@@ -57,6 +57,7 @@ var (
 	ErrResponseTooLarge = errors.New("binance: response exceeds size limit")
 	ErrInsecureBaseURL  = errors.New("binance: live mode requires https base URL")
 	ErrInvalidConfig    = errors.New("binance: invalid configuration")
+	ErrFeedIdle         = errors.New("binance: websocket feed sent no market data")
 )
 
 var (

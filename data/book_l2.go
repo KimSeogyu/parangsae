@@ -35,7 +35,22 @@ func LoadOrderBookL2JSONL(r io.Reader, symbol string, market instrument.Market) 
 			return nil, err
 		}
 	}
-	sc := bufio.NewScanner(io.LimitReader(r, maxImportBytes+1))
+	bounded := &io.LimitedReader{R: r, N: maxImportBytes + 1}
+	facts, err := scanBookJSONL(bounded, bookLineDefaults{symbol: defSym, market: market})
+	if bounded.N == 0 {
+		return nil, errInputTooLarge
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(facts) == 0 {
+		return nil, fmt.Errorf("%w: no order book JSONL records found", ErrInvalidCSV)
+	}
+	return timeline.NewStream(facts)
+}
+
+func scanBookJSONL(r io.Reader, def bookLineDefaults) ([]timeline.Fact, error) {
+	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 4<<20)
 	var facts []timeline.Fact
 	lineNo := 0
@@ -45,19 +60,14 @@ func LoadOrderBookL2JSONL(r io.Reader, symbol string, market instrument.Market) 
 		if len(line) == 0 {
 			continue
 		}
-		f, err := decodeBookJSONLLine(line, bookLineDefaults{symbol: defSym, market: market, seq: uint64(len(facts) + 1)})
+		def.seq = uint64(len(facts) + 1)
+		f, err := decodeBookJSONLLine(line, def)
 		if err != nil {
 			return nil, fmt.Errorf("%w: line %d: %w", ErrInvalidCSV, lineNo, err)
 		}
 		facts = append(facts, f)
 	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
-	if len(facts) == 0 {
-		return nil, fmt.Errorf("%w: no order book JSONL records found", ErrInvalidCSV)
-	}
-	return timeline.NewStream(facts)
+	return facts, sc.Err()
 }
 
 // ImportOrderBookL2JSONL reads an L2 JSONL file and writes canonical StreamRecord JSONL to outputPath.

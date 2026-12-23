@@ -1,4 +1,10 @@
 // Package data provides zero-API-key market data loaders and canonical bitemporal JSONL writers.
+//
+// Loaders round the prices, quantities, and funding rates of CSV, Yahoo, and flat L2 JSONL input to
+// 8 decimals, half away from zero, in both plain and exponent notation. They reject nonzero values
+// that would round to zero, magnitudes above 92233720368.54775807, and commas that are not
+// thousands separators. Canonical JSONL records are read exactly: a price or quantity with more
+// than 8 decimals or in exponent notation is an error.
 package data
 
 import (

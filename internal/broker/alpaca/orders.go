@@ -36,7 +36,7 @@ type alpacaOrderResponse struct {
 	Status         string       `json:"status"`
 	Qty            decimalTicks `json:"qty"`
 	FilledQty      decimalTicks `json:"filled_qty"`
-	FilledAvgPrice decimalTicks `json:"filled_avg_price"`
+	FilledAvgPrice averagePrice `json:"filled_avg_price"`
 	SubmittedAt    string       `json:"submitted_at"`
 	CreatedAt      string       `json:"created_at"`
 }
@@ -200,11 +200,7 @@ func (c *Client) SubmitOrder(ctx context.Context, req execution.OrderRequest) (e
 func (c *Client) handleSubmitHTTPError(cid string, res httpResult) (execution.OrderReport, error) {
 	apiErr := c.apiError("submit_order", res.statusCode, res.body)
 	if isDuplicateClientOrderError(res.statusCode, res.body) {
-		return execution.OrderReport{
-			ClientOrderID: cid,
-			State:         execution.StateRejected,
-			RejectReason:  c.scrub("duplicate client_order_id"),
-		}, fmt.Errorf("%w: %w: %w", execution.ErrOrderRejected, execution.ErrDuplicateOrder, apiErr)
+		return execution.OrderReport{}, fmt.Errorf("%w: %w", execution.ErrDuplicateOrder, apiErr)
 	}
 	if isDefinitiveRejectStatus(res.statusCode) {
 		_, msg := extractAPIError(res.body)

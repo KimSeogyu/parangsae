@@ -24,7 +24,8 @@ type tearsheetView struct {
 	TrialsM        int
 	PreregShort    string
 	PreregFull     string
-	CodeVersion    string
+	CodeShort      string
+	CodeFull       string
 	Metrics        tearsheetMetrics
 	HasAudit       bool
 	Audit          *court.BetaAuditMetrics
@@ -73,7 +74,8 @@ func buildTearsheetView(v court.Verdict, res *intengine.RunResult, benchmark []e
 		TrialsM:        v.CumulativeTrialsM,
 		PreregShort:    shortDigest(v.PreregSHA256),
 		PreregFull:     v.PreregSHA256,
-		CodeVersion:    shortDigest(v.Provenance.CodeVersion),
+		CodeShort:      shortDigest(v.Provenance.CodeVersion),
+		CodeFull:       v.Provenance.CodeVersion,
 		Metrics:        metrics,
 		HasAudit:       v.AuditMetrics != nil,
 		Audit:          v.AuditMetrics,
@@ -103,13 +105,6 @@ func trackDisplayLabel(t court.Track) string {
 		return "Portfolio / Beta Audit"
 	}
 	return "4-Proposition Alpha Court"
-}
-
-func shortDigest(s string) string {
-	if len(s) <= 16 {
-		return s
-	}
-	return s[:16] + "..."
 }
 
 func formatDateRange(closes []engine.EquityPoint) string {

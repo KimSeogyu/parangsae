@@ -14,32 +14,68 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-const (
-	unattributedSkewBeforeUs int64 = 10 * 1_000_000
-	unattributedSkewAfterUs  int64 = 60 * 1_000_000
-)
+const maxDecimalPlaces = 8
 
-func mapAlpacaOrderState(status string, isSubmit bool, filledTicks int64) (execution.OrderState, error) {
-	switch strings.ToLower(strings.TrimSpace(status)) {
+type averagePrice struct {
+	ticks int64
+}
+
+func (p *averagePrice) UnmarshalJSON(raw []byte) error {
+	s := decimalText(raw)
+	if s == "" {
+		*p = averagePrice{}
+		return nil
+	}
+	if whole, frac, _ := strings.Cut(s, "."); len(frac) > maxDecimalPlaces {
+		if strings.Trim(frac[maxDecimalPlaces:], "0123456789") != "" {
+			return fixed.ErrInvalidText
+		}
+		s = whole + "." + frac[:maxDecimalPlaces]
+	}
+	ticks, err := fixed.ParseDecimal(s)
+	if err != nil {
+		return err
+	}
+	*p = averagePrice{ticks: ticks}
+	return nil
+}
+
+func workingOrderState(filledTicks int64) execution.OrderState {
+	if filledTicks > 0 {
+		return execution.StatePartiallyFilled
+	}
+	return execution.StateAcked
+}
+
+func mapAlpacaOrderState(ao alpacaOrderResponse, isSubmit bool) (execution.OrderState, error) {
+	filledTicks := ao.FilledQty.ticks
+	switch strings.ToLower(strings.TrimSpace(ao.Status)) {
 	case "new", "accepted", "pending_new", "accepted_for_bidding", "held":
 		return execution.StateAcked, nil
+	case "done_for_day", "stopped", "suspended":
+		return workingOrderState(filledTicks), nil
+	case "calculated":
+		if filledTicks > 0 && filledTicks == ao.Qty.ticks {
+			return execution.StateFilled, nil
+		}
+		return workingOrderState(filledTicks), nil
 	case "partially_filled":
 		return execution.StatePartiallyFilled, nil
 	case "filled":
 		return execution.StateFilled, nil
 	case "pending_cancel", "pending_replace":
 		return execution.StatePendingCancel, nil
-	case "canceled", "done_for_day", "replaced":
+	case "canceled", "replaced":
 		if isSubmit && filledTicks == 0 {
 			return execution.StateExpired, nil
 		}
 		return execution.StateCanceled, nil
 	case "expired":
 		return execution.StateExpired, nil
-	case "rejected", "stopped", "suspended", "calculated":
+	case "rejected":
 		return execution.StateRejected, nil
 	default:
-		return 0, fmt.Errorf("%w: unrecognized Alpaca order status %q", execution.ErrPayloadInvalid, status)
+		return 0, fmt.Errorf("%w: unrecognized Alpaca order status %q", execution.ErrPayloadInvalid, ao.Status)
 	}
 }
 
@@ -64,7 +100,7 @@ func orderReportFromAlpaca(ao alpacaOrderResponse, fallbackCID string, isSubmit 
 	if err != nil {
 		return execution.OrderReport{}, fmt.Errorf("%w: filled_avg_price: %w", execution.ErrPayloadInvalid, err)
 	}
-	state, err := mapAlpacaOrderState(ao.Status, isSubmit, filledQty.Ticks())
+	state, err := mapAlpacaOrderState(ao, isSubmit)
 	if err != nil {
 		return execution.OrderReport{}, err
 	}

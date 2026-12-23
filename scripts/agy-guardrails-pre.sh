@@ -33,7 +33,28 @@ def find_repo_root(path):
             return ""
         cur = parent
 
+def strip_command_prefix(tokens):
+    i = 0
+    in_env = False
+    while i < len(tokens):
+        tok = tokens[i]
+        if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", tok):
+            i += 1
+        elif os.path.basename(tok) in ("env", "command"):
+            in_env = os.path.basename(tok) == "env"
+            i += 1
+        elif in_env and (split := re.match(r"(?:-[0iv]*S|--split-string(?:=|$))(.*)", tok, re.DOTALL)):
+            rest = tokens[i + 1:]
+            command = split[1] or (rest.pop(0) if rest else "")
+            tokens = tokens[:i] + shlex.split(command) + rest
+        elif i > 0 and tok.startswith("-"):
+            i += 2 if in_env and tok in ("-u", "--unset", "-C", "--chdir") else 1
+        else:
+            break
+    return tokens[i:]
+
 def check_git_segment(tokens):
+    tokens = strip_command_prefix(tokens)
     if not tokens:
         return
     cmd = os.path.basename(tokens[0])
@@ -97,6 +118,8 @@ def check_git_segment(tokens):
                 continue
             j += 1
     elif sub == "push":
+        if any(t.startswith("+") for t in rest):
+            emit("deny", "Force-pushing (+ref) is forbidden by repository guardrails.")
         for t in rest:
             if t == "--":
                 break
@@ -123,12 +146,10 @@ if name == "run_command":
         if not seg:
             continue
         try:
-            tokens = shlex.split(seg)
+            check_git_segment(shlex.split(seg))
         except ValueError:
             if re.search(r"--no-verify\b", seg):
                 emit("deny", "Bypassing git hooks (--no-verify) is forbidden by repository guardrails.")
-            continue
-        check_git_segment(tokens)
     emit("allow")
 
 if name in ("edit_file", "write_file"):
@@ -143,14 +164,15 @@ if name in ("edit_file", "write_file"):
             ".githooks/pre-push",
             ".agents/hooks.json",
             "scripts/verify.sh",
+            "scripts/build_release.sh",
             "scripts/check_go_comments.py",
             "scripts/agy-session-setup.sh",
             "scripts/agy-guardrails-pre.sh",
             "scripts/agy-guardrails-post.sh",
-            ".github/workflows/ci.yml",
             "spec/arch/policy.json",
+            "research/prereg/trials.jsonl",
         }
-        if rel in protected:
+        if rel in protected or rel.startswith(("internal/archcheck/", ".github/")):
             emit("ask", f"Modifying guardrail configuration ({rel}) requires explicit user confirmation.")
     emit("allow")
 

@@ -97,7 +97,7 @@ func (r *liveRunner) cleanupInactiveTargets() bool {
 		}
 	}
 	for sym := range r.state.targetExit {
-		if livePosQty(r.led, sym).IsZero() && !r.hasActiveSymbolOrder(sym) {
+		if r.hasNoSymbolExposure(sym) {
 			r.state.bumpExitEpoch(sym)
 			r.clearSymbolTarget(sym)
 			dirty = true
