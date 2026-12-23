@@ -138,16 +138,20 @@ type Strategy interface {
 }
 
 // NewBarFact converts a daily Bar into a bitemporal timeline.Fact available at instrument.DailyBarCloseMicros.
+// It rejects an unknown Market and prices outside [Low, High], and marks a zero-volume session as halted.
 func NewBarFact(seq uint64, bar Bar) (timeline.Fact, error) {
 	sym := strings.TrimSpace(bar.Symbol)
 	if sym == "" || bar.Date.IsZero() {
 		return timeline.Fact{}, fmt.Errorf("%w: symbol and date required", ErrInvalidOrderInput)
 	}
+	if _, err := instrument.FormatMarket(bar.Market); err != nil {
+		return timeline.Fact{}, fmt.Errorf("%w: %w", ErrInvalidOrderInput, err)
+	}
 	prices, err := parseBarPrices(bar)
 	if err != nil {
 		return timeline.Fact{}, err
 	}
-	vol, err := QtyFromFloat(bar.Volume)
+	vol, err := parseBarVolume(bar.Volume)
 	if err != nil {
 		return timeline.Fact{}, err
 	}
@@ -171,13 +175,25 @@ func NewBarFact(seq uint64, bar Bar) (timeline.Fact, error) {
 			RawClose:    prices[3],
 			PrevClose:   prices[4],
 			Volume:      vol,
+			IsHalted:    vol.IsZero(),
 			VerifiedRaw: bar.VerifiedRaw,
 		},
 	}, nil
 }
 
+func parseBarVolume(v float64) (fixed.Qty, error) {
+	if v == 0 {
+		return fixed.Qty{}, nil
+	}
+	return QtyFromFloat(v)
+}
+
 func parseBarPrices(bar Bar) ([5]fixed.Price, error) {
 	var out [5]fixed.Price
+	if bar.Low > min(bar.Open, bar.Close) || bar.High < max(bar.Open, bar.Close) {
+		return out, fmt.Errorf("%w: open %v and close %v must lie within low %v and high %v",
+			ErrInvalidOrderInput, bar.Open, bar.Close, bar.Low, bar.High)
+	}
 	raws := [4]float64{bar.Open, bar.High, bar.Low, bar.Close}
 	for i, v := range raws {
 		p, err := PriceFromFloat(v)
