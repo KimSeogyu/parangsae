@@ -119,12 +119,16 @@ func LimitSell(symbol string, qty, limitPrice float64) (Order, error) {
 }
 
 // TargetShares emits the delta market order needed to reach target units of symbol.
+// It emits nothing while symbol has a pending order, so a changed target takes effect on a later call.
 func TargetShares(ctx *Context, symbol string, target float64) (Order, bool, error) {
-	if ctx == nil || ctx.b.PositionQty == nil {
+	if ctx == nil || ctx.b.PositionQty == nil || ctx.b.HasPendingOrder == nil {
 		return Order{}, false, fmt.Errorf("%w: nil context", ErrInvalidOrderInput)
 	}
 	if math.IsNaN(target) || math.IsInf(target, 0) || target < 0 {
 		return Order{}, false, fmt.Errorf("%w: invalid target shares %v", ErrInvalidOrderInput, target)
+	}
+	if ctx.HasPendingOrder(symbol) {
+		return Order{}, false, nil
 	}
 	diff := target - ctx.PositionQty(symbol)
 	if math.Abs(diff)*float64(fixed.Scale) < 1 {
