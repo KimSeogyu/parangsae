@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,13 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 )
+
+func flagExitCode(err error) int {
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	return 2
+}
 
 func parseFlagsOnly(fs *flag.FlagSet, args []string) error {
 	if err := fs.Parse(args); err != nil {
@@ -39,6 +47,8 @@ type courtFlags struct {
 	scratchLogSet   bool
 	receiptOut      string
 	devReportOut    string
+	reportHTMLOut   string
+	reportHTMLSet   bool
 	familyTrials    int
 	initialKRW      int64
 	idleRateBps     int64
@@ -61,6 +71,7 @@ func parseCourtFlags(args []string) (courtFlags, error) {
 	fs.StringVar(&cf.scratchLogPath, "scratch-trial-log", "", "record the run in this scratch log instead of the canonical <repo root>/research/prereg/trials.jsonl, for reproduction and benchmarks: --prereg may live anywhere, a pass is UNCOUNTED_PASS (exit 4), the receipt says canonical=false and never supports live; exits 2 with --unlock-holdout, or when the path is blank, padded with whitespace, inside a research/prereg directory or a hard link")
 	fs.StringVar(&cf.receiptOut, "receipt-out", "", "optional path to save verdict JSON receipt")
 	fs.StringVar(&cf.devReportOut, "dev-report-out", "", "optional path to save the dev run's daily equity, realized volatility and drawdown, and DSR at --family-trials; requires --family-trials")
+	fs.StringVar(&cf.reportHTMLOut, "report-html", "", "optional path to save an offline HTML tearsheet of the dev run and its verdict")
 	fs.IntVar(&cf.familyTrials, "family-trials", 0, "preregistered trial count of the whole strategy family (>= 1), used only for the --dev-report-out DSR; the verdict keeps the trial log's M")
 	fs.Int64Var(&cf.initialKRW, "initial-krw", 100_000_000, "initial cash in KRW")
 	fs.Int64Var(&cf.idleRateBps, "idle-rate-bps", 300, "risk-free idle cash parking rate in bps")
@@ -68,10 +79,14 @@ func parseCourtFlags(args []string) (courtFlags, error) {
 		return courtFlags{}, err
 	}
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "scratch-trial-log" {
+		switch f.Name {
+		case "scratch-trial-log":
 			cf.scratchLogSet = true
+		case "report-html":
+			cf.reportHTMLSet = true
 		}
 	})
+	cf.reportHTMLOut = strings.TrimSpace(cf.reportHTMLOut)
 	return cf, nil
 }
 
@@ -100,6 +115,10 @@ func validateCourtFlags(cf courtFlags, logger *slog.Logger) bool {
 	}
 	if !validDevReportFlags(cf) {
 		logger.Error("--dev-report-out and --family-trials (>= 1) must be set together", "dev_report_out", cf.devReportOut, "family_trials", cf.familyTrials)
+		return false
+	}
+	if cf.reportHTMLSet && cf.reportHTMLOut == "" {
+		logger.Error("--report-html path must be non-empty")
 		return false
 	}
 	if cf.maxPartBps < 0 || cf.maxPartBps > fixed.BpsDenom {

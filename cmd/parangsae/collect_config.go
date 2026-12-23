@@ -112,7 +112,7 @@ func parseCollectFlags(args []string) (collectOptions, error) {
 	fs.DurationVar(&opt.timeout, "timeout", 30*time.Minute, "collection timeout duration")
 	fs.BoolVar(&opt.checkCreds, "check-creds", false, "print safe non-secret credential presence diagnostics and exit")
 	if err := parseFlagsOnly(fs, args); err != nil {
-		return collectOptions{}, collectExitError{code: 2, err: err}
+		return collectOptions{}, collectExitError{code: flagExitCode(err), err: err}
 	}
 	return opt, nil
 }

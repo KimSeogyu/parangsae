@@ -121,7 +121,7 @@ func runImport(args []string) int {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	f, err := parseImportFlags(args)
 	if err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	mkt, ok := validateImportFlags(f, logger)
 	if !ok {

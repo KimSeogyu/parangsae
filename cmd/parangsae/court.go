@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 	"time"
 
@@ -161,34 +160,39 @@ func buildCourtRequest(cf courtFlags, trialLog court.TrialLog, logger *slog.Logg
 	}, 0
 }
 
-func runCourt(args []string) int {
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+type judgedCourtRun struct {
+	flags   courtFlags
+	request court.TrialRequest
+	verdict court.Verdict
+}
+
+func runCourt(args []string, logger *slog.Logger) (*judgedCourtRun, int) {
 	cf, err := parseCourtFlags(args)
 	if err != nil {
-		return 2
+		return nil, flagExitCode(err)
 	}
 	if !validateCourtFlags(cf, logger) {
-		return 2
+		return nil, 2
 	}
 	trialLog, ok := resolveCourtTrialLog(cf, logger)
 	if !ok {
-		return 2
+		return nil, 2
 	}
 	req, code := buildCourtRequest(cf, trialLog, logger)
 	if code != 0 {
-		return code
+		return nil, code
 	}
 	verdict, err := court.Judge(req)
 	if err != nil {
 		logger.Error("court judge failed", "err", err)
-		return 1
+		return nil, 1
 	}
 	fmt.Print(court.FormatVerdict(verdict))
 	if err := writeCourtOutputs(cf, verdict); err != nil {
 		logger.Error("write court outputs failed", "err", err)
-		return 1
+		return nil, 1
 	}
-	return courtExitCode(verdict.Status)
+	return &judgedCourtRun{flags: cf, request: req, verdict: verdict}, courtExitCode(verdict.Status)
 }
 
 func courtExitCode(s court.Status) int {

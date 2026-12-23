@@ -163,7 +163,7 @@ func runCompare(args []string) int {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	cf, err := parseCompareFlags(args)
 	if err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	strats, ok := validateCompareFlags(cf, logger)
 	if !ok {
