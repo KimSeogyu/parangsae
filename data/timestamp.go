@@ -67,11 +67,12 @@ func parseInstant(raw string, market instrument.Market) (timeline.UtcMicros, err
 }
 
 func parseFormattedStamp(s string, market instrument.Market) (rowStamp, error) {
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+	spaced := strings.Replace(s, "T", " ", 1)
+	if t, err := time.Parse("2006-01-02 15:04:05Z07:00", spaced); err == nil {
 		return rowStamp{written: dateOf(t), us: timeline.UtcMicros(t.UnixMicro())}, nil
 	}
 	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04"} {
-		wall, err := time.Parse(layout, s)
+		wall, err := time.Parse(layout, spaced)
 		if err != nil {
 			continue
 		}

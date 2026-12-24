@@ -11,9 +11,11 @@
 //   - A time without a zone, such as 2024-01-02 09:30:00, is the local time of the market: Korea Standard
 //     Time for KRX markets, New York time with daylight saving for US, and UTC for crypto markets. A
 //     time that New York skips or repeats when its clocks change is an error.
-//   - A time with an offset, such as 2024-01-02T09:30:00-05:00, is that instant.
-//   - An integer is a Unix epoch in seconds, milliseconds or microseconds. An epoch outside the years
-//     1980 to 2099 is an error, and so is one in nanoseconds.
+//   - A time with an offset, such as 2024-01-02T09:30:00-05:00, is that instant. In both forms a T or a
+//     space separates the date from the time.
+//   - An integer that is not a YYYYMMDD date is a Unix epoch in seconds, milliseconds or microseconds,
+//     so 2024010209 is a second of the year 2034 and not an hour of 2024-01-02. An epoch outside
+//     the years 1980 to 2099 is an error, and so is one in nanoseconds.
 package data
 
 import (
