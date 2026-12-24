@@ -24,7 +24,6 @@ type symbolSpacing struct {
 	least     timeline.UtcMicros
 	common    timeline.UtcMicros
 	leastDays int64
-	sharesDay bool
 }
 
 // CSVOption changes how LoadOHLCVCSV and LoadYahooCSV read a file.
@@ -153,7 +152,6 @@ func (s *symbolSpacing) add(prev, next timeline.UtcMicros, market instrument.Mar
 		return
 	}
 	days := intinst.DateAt(next, market).DaysSince(intinst.DateAt(prev, market))
-	s.sharesDay = s.sharesDay || days == 0
 	if s.least == 0 {
 		s.least, s.common, s.leastDays = gap, gap, days
 		return
@@ -184,7 +182,7 @@ func (s symbolSpacing) interval() (instrument.BarInterval, error) {
 	if s.least == 0 {
 		return 0, fmt.Errorf("one timed bar of %s does not show its interval; declare the interval or write the date without a time", s.symbol)
 	}
-	if s.least > longestIntraday && !s.sharesDay && s.leastDays == 1 {
+	if s.least > longestIntraday && s.leastDays == 1 {
 		return instrument.Interval1D, nil
 	}
 	interval, ok := intervalOfSpan(s.least)

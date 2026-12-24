@@ -141,6 +141,7 @@ func TestSpacingThatDoesNotShowOneSupportedIntervalIsRefused(t *testing.T) {
 		"weekly":                   dailyCSV("2024-01-02 00:00", "2024-01-09 00:00", "2024-01-16 00:00"),
 		"uneven minutes":           dailyCSV("2024-01-02 09:30", "2024-01-02 09:35", "2024-01-02 09:42"),
 		"dates mixed with times":   dailyCSV("2024-01-02", "2024-01-03 09:30", "2024-01-03 10:30"),
+		"dates mixed with closes":  dailyCSV("2024-01-02", "2024-01-03 16:00", "2024-01-04 16:00"),
 		"second symbol has one":    twoSymbols,
 		"symbols disagree":         twoSymbols + "B,2024-01-02 10:05,1,1,1,1,1\n",
 	} {

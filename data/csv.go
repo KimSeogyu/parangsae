@@ -69,6 +69,8 @@ type barKey struct {
 //   - The time of an intraday bar is its start. The bar is available in its last microsecond, so an
 //     order placed on it can fill on the bar that follows. Its PrevClose is the last close of the
 //     previous date. Shift the times first when a source stamps the end of the bar.
+//   - Without a prev_close column, PrevClose is zero on the first date of a symbol. A KRX bar that trades
+//     at a single price then rejects orders as missing_prev_close, because it may be locked at a limit.
 func LoadOHLCVCSV(r io.Reader, symbol string, market instrument.Market, opts ...CSVOption) (*timeline.Stream, error) {
 	return loadBarCSV(r, symbol, newCSVLoadOpts(market, opts))
 }
