@@ -22,6 +22,7 @@ type IBKRQuoteClient = ibkr.QuoteClient
 type IBKRQuoteSnapshot = ibkr.QuoteSnapshot
 
 // NewIBKRClient constructs an IBKR Client Portal trading client for ModePaper or ModeLive.
+// In ModePaper no order or cancel is sent until the gateway reports that AccountID is its selected account and is a paper account.
 func NewIBKRClient(cfg IBKRConfig) (*IBKRClient, error) {
 	if cfg.Mode == ModeSim {
 		return nil, fmt.Errorf("%w: ModeSim requires NewIBKRQuoteClient", ibkr.ErrAPIRejected)

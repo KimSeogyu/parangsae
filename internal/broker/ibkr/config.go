@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/broker/venuehttp"
@@ -26,13 +27,14 @@ const (
 )
 
 var (
-	ErrMissingCreds     = errors.New("ibkr: missing IBKR credentials")
-	ErrAPIRejected      = errors.New("ibkr: broker API rejected request")
-	ErrResponseTooLarge = errors.New("ibkr: response exceeds size limit")
-	ErrInsecureBaseURL  = errors.New("ibkr: live mode requires https and verified TLS")
-	ErrConfirmRefused   = errors.New("ibkr: order confirmation refused")
-	ErrQuoteOnly        = errors.New("ibkr: quote-only client refuses trading and account endpoints")
-	ErrQuoteServer      = errors.New("ibkr: invalid quote server URL")
+	ErrMissingCreds            = errors.New("ibkr: missing IBKR credentials")
+	ErrAPIRejected             = errors.New("ibkr: broker API rejected request")
+	ErrResponseTooLarge        = errors.New("ibkr: response exceeds size limit")
+	ErrInsecureBaseURL         = errors.New("ibkr: live mode requires https and verified TLS")
+	ErrConfirmRefused          = errors.New("ibkr: order confirmation refused")
+	ErrPaperAccountUnconfirmed = errors.New("ibkr: paper mode needs a gateway login confirmed as a paper account")
+	ErrQuoteOnly               = errors.New("ibkr: quote-only client refuses trading and account endpoints")
+	ErrQuoteServer             = errors.New("ibkr: invalid quote server URL")
 )
 
 var (
@@ -87,6 +89,7 @@ type Client struct {
 	conIDs         map[string]int64
 	approvedMsgs   map[string]bool
 	maxConfirmIter int
+	paperConfirmed atomic.Bool
 }
 
 func (c *Client) Mode() execution.Mode {

@@ -72,6 +72,9 @@ func (c *Client) doGet(ctx context.Context, rawURL string) (httpResult, error) {
 }
 
 func (c *Client) prepareWrite(ctx context.Context, method, endpoint string, payload any) (*http.Request, error) {
+	if err := c.requirePaperAccount(ctx); err != nil {
+		return nil, fmt.Errorf("%w: %w", execution.ErrOrderNotSent, err)
+	}
 	var bodyReader io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)
