@@ -440,10 +440,13 @@ func TestWP11RealDataEngineMatchesOracle(t *testing.T) {
 			if out.abort != "" {
 				t.Fatalf("%s: %s: engine and oracle both aborted on real data, so nothing was compared: %s", causeInput, c.name, out.abort)
 			}
-			if out.fills == 0 && len(out.diffs) == 0 {
+			wp11AssertFillsWithinParticipationCap(t, c.name, c.partBps, out)
+			if len(out.diffs) > 0 {
+				return
+			}
+			if out.fills == 0 {
 				t.Errorf("%s: %s: zero fills on real data; the differential is vacuous", causeInput, c.name)
 			}
-			wp11AssertFillsWithinParticipationCap(t, c.name, c.partBps, out)
 			for _, sym := range c.mustFill {
 				if !out.filledSymbols[sym] {
 					t.Errorf("%s: %s: the probe window of %s fills nothing in this stream", causeInput, c.name, sym)
