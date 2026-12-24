@@ -189,7 +189,7 @@ func evaluateHoldoutRun(spec holdoutEvalSpec, prop Proposition) (Proposition, *H
 		hold:   spec.hold,
 	}, spec.req.StrategyFactory, spec.holdRes)
 	hm := &HoldoutMetrics{
-		Evaluated:        true,
+		Evaluated:        !endedByRunError(h1) && !endedByRunError(h3),
 		NetExcessTicks:   em.netExcess,
 		RiskFreeEndTicks: em.rfEnd,
 		FinalEquityTicks: em.finalEq,
