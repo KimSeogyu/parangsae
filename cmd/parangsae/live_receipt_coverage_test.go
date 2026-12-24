@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,8 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -49,9 +52,54 @@ func provenRunOf(t *testing.T, strategyKey string) provenRun {
 	}
 }
 
+type buyBeforeTheJump struct{ ordered map[string]bool }
+
+func (*buyBeforeTheJump) Name() string { return "buy_before_the_jump" }
+
+func (s *buyBeforeTheJump) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+	qty, err := fixed.QtyFromInt(1000)
+	if err != nil {
+		return nil, err
+	}
+	var orders []execution.OrderRequest
+	for f := range ctx.StepFacts() {
+		bar, ok := f.Value().Payload.(pit.MarketBar)
+		if !ok {
+			continue
+		}
+		side, id := ledger.SideBuy, "buy-"+bar.Symbol
+		if bar.RawClose.Ticks() > 10_000*fixed.Scale {
+			side, id = ledger.SideSell, "sell-"+bar.Symbol
+		}
+		if s.ordered[id] {
+			continue
+		}
+		s.ordered[id] = true
+		orders = append(orders, execution.OrderRequest{ClientOrderID: id, Symbol: bar.Symbol, Market: bar.Market, Side: side, Type: execution.OrderMarket, Qty: qty})
+	}
+	return orders, nil
+}
+
+func writeUSBarsOfTheTenderFixture(t *testing.T, path string, year, cycles int) {
+	t.Helper()
+	bars := slices.DeleteFunc(buildCLITenderRecords(year, cycles), func(rec StreamRecord) bool { return rec.Kind != "bar" })
+	for i := range bars {
+		bars[i].Market = "US"
+	}
+	if err := WriteStreamJSONL(path, bars); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (r provenRun) liveGateArgs(t *testing.T) []string {
 	t.Helper()
 	f := wp6NewCourtFixture(t)
+	newTrader := func() engine.Strategy { return w2etfStrategy(t, "tender") }
+	if r.config.Costs.Market == instrument.MarketUS {
+		newTrader = func() engine.Strategy { return &buyBeforeTheJump{ordered: map[string]bool{}} }
+		writeUSBarsOfTheTenderFixture(t, f.dev, 2024, 5)
+		writeUSBarsOfTheTenderFixture(t, f.hold, 2025, 3)
+	}
 	dev, _, err := LoadStreamJSONL(f.dev)
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +117,7 @@ func (r provenRun) liveGateArgs(t *testing.T) []string {
 		HypothesisID: "H_LIVE_COVERAGE", PreregSHA256: testHex64, DataSHA256: testHex64, TrialLog: trialLog,
 		Stream: dev, HoldoutStream: hold, UnlockHoldout: true, Config: r.config,
 		StrategyFactory: func() engine.Strategy {
-			return impersonatingStrategy{Strategy: w2etfStrategy(t, "tender"), name: name, params: r.params}
+			return impersonatingStrategy{Strategy: newTrader(), name: name, params: r.params}
 		},
 	})
 	if err != nil || v.Status != court.StatusProvenValid {
