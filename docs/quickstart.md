@@ -166,18 +166,21 @@ stream, err := data.LoadStreamJSONL(file)
 
 It keeps data from 2025-01-01 on, which `court` and `compare` drop; set `HoldoutStart` in `engine.Config` to leave it out. A Go strategy cannot read fundamentals and filings, and `data.WriteStreamJSONL` refuses a stream with filings.
 
-Raw prices fall by three quarters on the day of a 4:1 split. Without a record of the split, the engine books that as a loss. No price loader adds splits or dividends, so write them yourself, one line each, into the stream file. The order of the lines does not matter. These two lines are from [`examples/split_and_dividend`](../examples/split_and_dividend/sample.jsonl):
+Raw prices fall by three quarters on the day of a 4:1 split. Without a record of the split, the engine books that as a loss. No price loader adds splits or dividends, so write them yourself, one line each, into the stream file. These two lines are from [`examples/split_and_dividend`](../examples/split_and_dividend/sample.jsonl):
 
 ```json
 {"kind":"corp_action","date":"2024-01-09","event_ts":1704810600000000,"available_ts":1704810600000000,"received_ts":1704810600000000,"symbol":"DEMO","market":"US","corp_action":{"action_kind":"SPLIT","num":4,"den":1}}
 {"kind":"corp_action","date":"2024-01-12","event_ts":1705069800000000,"available_ts":1705069800000000,"received_ts":1705069800000000,"symbol":"DEMO","market":"US","corp_action":{"action_kind":"CASH_DIVIDEND","cash_per_share":"1"}}
 ```
 
+- Write a split only when the prices in the file really change on that day. Yahoo prices, from a CSV or a download, are already adjusted for splits: a split line on them multiplies the shares a second time and shows a false profit, and the court does not notice it.
+- `collect` already writes the splits it finds. The same line twice is applied twice.
+- Lines with different times can stand in any order; lines with the same times are applied in file order. If a split and a dividend fall on the same day, put the split first when the dividend is per new share, and the dividend first when it is per old share.
 - `date` is the first day that trades at the new price or without the dividend (the ex-date). Shares bought on that day do not get the dividend.
 - The three times are that day's open in microseconds since 1970 UTC: 09:30 in New York or 09:00 in Seoul. All three are required.
 - `num` and `den`: 4 and 1 turn 1000 shares into 4000. If a split can leave part of a share, add `cash_per_share`, the price paid for one whole new share; without it such a split ends the run with an error.
 - `cash_per_share` of a dividend is the amount for each share held on that day, as text. It is credited in full; no dividend tax is taken.
-- For a KRX stock, also set `prev_close` in the bar of that day to the last close before the split times `den / num`. The daily price limit starts from it, and at the limit nothing fills.
+- For a KRX stock, also set `prev_close` in the bar of that day to the last close before the split times `den / num`. Otherwise the engine can mistake the split for a move to the daily price limit. It then does not fill a `TIFMOC` sell on that day, and no sell at all if the day trades at one single price. After a reverse split the same holds for buys.
 - A benchmark is compared by its raw closes. It gets neither splits nor dividends, so do not use a `BenchmarkSymbol` that split in the period.
 
 The example buys 1000 shares, holds 4000 at the end and shows a profit of 23,699.975. Without the two lines the same prices show a loss of 370,300.025.

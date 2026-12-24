@@ -22,7 +22,9 @@ type bookLineDefaults struct {
 	seq    uint64
 }
 
-// LoadOrderBookL2JSONL parses L2 order book JSONL records (canonical StreamRecord or flat L2 JSON) into a causal Stream.
+// LoadOrderBookL2JSONL parses order book JSONL into a causal Stream. A line is a flat L2 record or a canonical
+// trade_tick, quote_l1 or order_book_l2 line. It accepts canonical lines that LoadStreamJSONL refuses: without
+// received_ts it uses available_ts, and a date that is missing or differs from event_ts is not an error.
 // The timestamp of a flat record follows the package rules and is never moved, midnight included. It is an
 // error when it has no time of day, or neither a zone nor a market. The field timestamp_us is in microseconds.
 func LoadOrderBookL2JSONL(r io.Reader, symbol string, market instrument.Market) (*timeline.Stream, error) {
@@ -73,7 +75,7 @@ func scanBookJSONL(r io.Reader, def bookLineDefaults) ([]timeline.Fact, error) {
 	return facts, sc.Err()
 }
 
-// ImportOrderBookL2JSONL reads an L2 JSONL file and writes canonical StreamRecord JSONL to outputPath.
+// ImportOrderBookL2JSONL reads an L2 JSONL file and writes a canonical JSONL stream to outputPath.
 func ImportOrderBookL2JSONL(inputPath, outputPath, symbol string, market instrument.Market) (*timeline.Stream, error) {
 	f, err := os.Open(inputPath)
 	if err != nil {

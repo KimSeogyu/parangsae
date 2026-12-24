@@ -70,8 +70,9 @@ type yahooQuoteSeries struct {
 	Volume []json.RawMessage `json:"volume"`
 }
 
-// LoadYahooCSV parses a Yahoo Finance CSV stream using unadjusted Close prices. It skips rows with null
-// cells and reads times and intervals as LoadOHLCVCSV does.
+// LoadYahooCSV parses a Yahoo Finance CSV stream using the Close column and not Adj Close. Yahoo adjusts
+// Close for splits but not for dividends, so a split must not be added to the stream. LoadYahooCSV skips
+// rows with null cells and reads times and intervals as LoadOHLCVCSV does.
 func LoadYahooCSV(r io.Reader, symbol string, market instrument.Market, opts ...CSVOption) (*timeline.Stream, error) {
 	o := newCSVLoadOpts(market, opts)
 	o.skipNullRows = true
@@ -96,7 +97,8 @@ func ImportYahooCSV(inputPath, outputPath, symbol string, market instrument.Mark
 	return stream, nil
 }
 
-// FetchYahooDaily fetches daily unadjusted OHLCV bars from Yahoo Finance with zero API keys.
+// FetchYahooDaily fetches daily OHLCV bars from Yahoo Finance with zero API keys. The prices are adjusted
+// for splits but not for dividends, as in LoadYahooCSV.
 func FetchYahooDaily(ctx context.Context, cfg YahooFetchConfig) (*timeline.Stream, error) {
 	sym, err := validateSymbol(cfg.Symbol)
 	if err != nil {
