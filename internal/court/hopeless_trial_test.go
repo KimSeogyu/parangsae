@@ -3,8 +3,11 @@ package court
 import (
 	"errors"
 	"math"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/execution"
@@ -36,8 +39,16 @@ func requireTrialRows(t *testing.T, trialLog TrialLog, want int) {
 }
 
 func TestJudgeRefusesAHopelessRequestBeforeItCountsATrial(t *testing.T) {
+	develop := func(stream *timeline.Stream) func(*TrialRequest) {
+		return func(r *TrialRequest) {
+			r.Stream, r.Config.HoldoutStart = stream, timeline.MakeDate(2026, time.January, 1)
+		}
+	}
 	for name, tweak := range map[string]func(*TrialRequest){
-		"negative idle rate":    func(r *TrialRequest) { r.Config.IdleCashRateBps = fixed.NewBps(-1) },
+		"negative idle rate": func(r *TrialRequest) { r.Config.IdleCashRateBps = fixed.NewBps(-1) },
+		"negative rate for one session": func(r *TrialRequest) {
+			r.Stream, r.Config.IdleCashRateBps = firstSessionsOf(t, r.Stream, 1), fixed.NewBps(-1)
+		},
 		"overflowing idle rate": func(r *TrialRequest) { r.Config.IdleCashRateBps = fixed.NewBps(math.MaxInt64) },
 		"no cash":               func(r *TrialRequest) { r.Config.InitialCash = fixed.NewCash(0) },
 		"negative cash":         func(r *TrialRequest) { r.Config.InitialCash = fixed.NewCash(-1) },
@@ -45,14 +56,43 @@ func TestJudgeRefusesAHopelessRequestBeforeItCountsATrial(t *testing.T) {
 		"unknown accounting":    func(r *TrialRequest) { r.Config.Accounting = ledger.LotAccounting(7) },
 		"participation cap":     func(r *TrialRequest) { r.Config.MaxParticipationBps = fixed.NewBps(fixed.BpsDenom + 1) },
 		"account currency":      func(r *TrialRequest) { r.Config.Costs.Market = instrument.MarketUS },
+		"fill delay":            func(r *TrialRequest) { r.Config.FillDelayBars = 0 },
+		"cost schedule":         func(r *TrialRequest) { r.Config.Costs.BuyFeeBps = fixed.NewBps(-1) },
 		"benchmark":             func(r *TrialRequest) { r.Track, r.BenchmarkSymbol = TrackBetaAudit, "ABSENT" },
+		"only later facts":      func(r *TrialRequest) { r.Stream = buildSyntheticEdgeStream(2025) },
+		"only later facts in an audit": func(r *TrialRequest) {
+			r.Stream, r.Track = buildSyntheticEdgeStream(2025), TrackBetaAudit
+		},
+		"no price":                   func(r *TrialRequest) { r.Stream = filingsOnly(t, r.Stream) },
+		"unverified prices":          develop(holdoutBarsChanged(t, func(bar *pit.MarketBar) { bar.VerifiedRaw = false })),
+		"book delta before snapshot": develop(holdoutFactsWith(t, holdoutBookFact(1, 1, false))),
 	} {
 		t.Run(name, func(t *testing.T) {
 			trialLog := canonicalTestLog(t)
-			if v, err := Judge(requestOnLog(trialLog, tweak)); err == nil {
-				t.Errorf("judged as %s, want a refusal", v.Status)
+			if v, err := Judge(requestOnLog(trialLog, tweak)); !errors.Is(err, ErrRefusedBeforeTrial) {
+				t.Errorf("judged as %q with err=%v, want ErrRefusedBeforeTrial", v.Status, err)
 			}
 			requireTrialRows(t, trialLog, 0)
+		})
+	}
+}
+
+func TestJudgeCountsAnAuditOnlyWithThreeBenchmarkCloses(t *testing.T) {
+	const benchmark = "069500"
+	for closes, refused := range map[int]bool{2: true, 3: false} {
+		t.Run(strconv.Itoa(closes), func(t *testing.T) {
+			trialLog := canonicalTestLog(t)
+			_, err := Judge(requestOnLog(trialLog, func(r *TrialRequest) {
+				facts := slices.Collect(factsOf(r.Stream))
+				for i := range closes {
+					facts = append(facts, mkCourtBarFact(uint64(90_000+i), timeline.MakeDate(2024, time.March, 4+i), benchmark, 10_000, 0, true))
+				}
+				r.Stream, r.Track, r.BenchmarkSymbol = streamOfFacts(t, facts), TrackBetaAudit, benchmark
+			}))
+			if errors.Is(err, ErrRefusedBeforeTrial) != refused || (err != nil) != refused {
+				t.Fatalf("%d closes: refused should be %v, got %v", closes, refused, err)
+			}
+			requireTrialRows(t, trialLog, map[bool]int{true: 0, false: 1}[refused])
 		})
 	}
 }
@@ -90,20 +130,26 @@ func TestJudgeKeepsTheHoldoutSealedWhenItSharesNoTradableSymbol(t *testing.T) {
 		}
 	}
 	same := func(*pit.MarketBar) {}
+	others := holdoutRenamed(t, "", same)
 	for name, tc := range map[string]struct {
 		holdout   *timeline.Stream
+		later     *timeline.Stream
 		byFilings bool
 		refused   bool
 	}{
-		"other symbols":                      {holdoutRenamed(t, "", same), false, true},
-		"shared symbol never usable":         {holdoutRenamed(t, shared, func(bar *pit.MarketBar) { bar.VerifiedRaw = false }), false, true},
-		"one shared symbol":                  {holdoutRenamed(t, shared, same), false, false},
-		"other symbols of a filing strategy": {holdoutRenamed(t, "", same), true, false},
+		"other symbols":                             {holdout: others, refused: true},
+		"shared symbol never usable":                {holdout: holdoutRenamed(t, shared, func(bar *pit.MarketBar) { bar.VerifiedRaw = false }), refused: true},
+		"shared only in facts after the dev period": {holdout: others, later: others, refused: true},
+		"one shared symbol":                         {holdout: holdoutRenamed(t, shared, same)},
+		"other symbols of a filing strategy":        {holdout: others, byFilings: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			trialLog := canonicalTestLog(t)
 			v, err := Judge(requestOnLog(trialLog, func(r *TrialRequest) {
 				r.UnlockHoldout, r.HoldoutStream, r.SelectsByFilings = true, tc.holdout, tc.byFilings
+				if tc.later != nil {
+					r.Stream = streamOfFacts(t, slices.AppendSeq(slices.Collect(factsOf(r.Stream)), factsOf(tc.later)))
+				}
 			}))
 			if err != nil {
 				t.Fatal(err)

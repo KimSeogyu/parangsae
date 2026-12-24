@@ -11,7 +11,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"syscall"
 )
 
@@ -66,9 +65,16 @@ func syncDir(dir string) error {
 	return closeErr
 }
 
-func stageBeside(path string, data []byte, perm os.FileMode) (string, error) {
+func requireFileName(path string) error {
 	if _, name := filepath.Split(path); name == "" || name == "." || name == ".." {
-		return "", fmt.Errorf("%w: %q", errNamesDirectory, path)
+		return fmt.Errorf("%w: %q", errNamesDirectory, path)
+	}
+	return nil
+}
+
+func stageBeside(path string, data []byte, perm os.FileMode) (string, error) {
+	if err := requireFileName(path); err != nil {
+		return "", err
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -100,37 +106,6 @@ func stageBeside(path string, data []byte, perm os.FileMode) (string, error) {
 		return "", fmt.Errorf("atomic close: %w", err)
 	}
 	return tmpName, nil
-}
-
-func VerifyWritable(path string) error {
-	info, err := os.Stat(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err == nil && !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", path)
-	}
-	for _, dir := range missingParents(path) {
-		defer func() { _ = os.Remove(dir) }()
-	}
-	tmpName, err := stageBeside(path, nil, 0o600)
-	if err != nil {
-		return err
-	}
-	if err := os.Remove(tmpName); err != nil {
-		return err
-	}
-	return syncDir(filepath.Dir(path))
-}
-
-func missingParents(path string) []string {
-	var topDown []string
-	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
-		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
-			return topDown
-		}
-		topDown = slices.Insert(topDown, 0, dir)
-	}
 }
 
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {

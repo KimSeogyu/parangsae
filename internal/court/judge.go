@@ -79,7 +79,7 @@ func validateJudgeRequest(req TrialRequest) (engine.Strategy, error) {
 	if err := validateTrialLogFields(req); err != nil {
 		return nil, err
 	}
-	return baseStrat, checkRunConfig(req.Config)
+	return baseStrat, nil
 }
 
 func validateTrialLogFields(req TrialRequest) error {
@@ -231,7 +231,7 @@ func Judge(req TrialRequest) (Verdict, error) {
 		return Verdict{}, err
 	}
 	ctx := prepareJudgeContext(&req, baseStrat)
-	if err := refuseHopelessTrial(req, ctx.devStream); err != nil {
+	if err := refuseHopelessTrial(req, ctx); err != nil {
 		return Verdict{}, err
 	}
 	effectiveM, anchor, err := resolveInitialTrials(req, ctx)

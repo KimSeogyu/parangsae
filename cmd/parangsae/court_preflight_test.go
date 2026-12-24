@@ -5,8 +5,12 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func pathsUnder(t *testing.T, dir string) []string {
@@ -50,6 +54,11 @@ func TestCourtRefusesAHopelessRequestBeforeItCountsATrial(t *testing.T) {
 		"benchmark without a price":            {"--track=beta_audit", "--benchmark=069500"},
 		"pinned universe absent from stream":   {"--strategy=etf_equal_weight", "--market=KRX_ETF"},
 		"regime series absent from stream":     {"--strategy=regime_switch", "--market=KRX_ETF", "--stream=" + etf},
+		"holdout file as the stream":           {"--stream=" + f.hold},
+		"holdout and stream swapped":           {"--stream=" + f.hold, "--holdout-stream=" + f.dev},
+		"holdout file for an ETF strategy":     {"--strategy=etf_cta", "--market=KRX_ETF", "--stream=" + f.hold},
+		"holdout file for a pinned universe":   {"--strategy=etf_equal_weight", "--market=KRX_ETF", "--stream=" + f.hold},
+		"holdout file for an audit":            {"--track=beta_audit", "--stream=" + f.hold},
 		"bar holdout with other symbols":       {"--strategy=etf_cta", "--market=KRX_ETF", "--stream=" + etf, "--holdout-stream=" + f.hold},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -82,6 +91,42 @@ func TestCourtJudgesAFilingStrategyOnCompaniesThatFileOnlyInTheHoldout(t *testin
 	}
 	if rc := f.court("H_NEW_FILERS", "--holdout-stream="+f.hold, "--unlock-holdout", "--receipt-out="+filepath.Join(f.dir, "r.json")); rc != 0 {
 		t.Fatalf("exit=%d, want 0 (PROVEN_VALID)", rc)
+	}
+}
+
+func TestCourtCatalogNamesEveryStrategyThatNeedsFilingsToTrade(t *testing.T) {
+	t.Parallel()
+	var flagged []string
+	for _, entry := range courtStrategyCatalog {
+		if entry.selectsByFilings {
+			flagged = append(flagged, entry.key)
+		}
+	}
+	want := []string{"tender", "rights", "buyback_cliff", "dividend_carry", "cb_refix", "nxt_post_disclosure"}
+	if !slices.Equal(flagged, want) {
+		t.Errorf("strategies exempt from the shared-symbol rule %v, want %v", flagged, want)
+	}
+	var bars wp9Facts
+	wp9CrossSectionBars(&bars, wp9Sessions(timeline.MakeDate(2024, time.January, 2), 60))
+	stream := bars.stream(t)
+	ordersOf := func(key string) int {
+		factory, err := resolveStrategyFactory(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := engine.Run(stream, factory(), wp9CourtConfig(instrument.MarketKRXKOSPI))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(res.Decisions)
+	}
+	if ordersOf("residual_mom") == 0 {
+		t.Fatal("setup: a strategy that reads only bars must order on this stream")
+	}
+	for _, key := range want {
+		if n := ordersOf(key); n != 0 {
+			t.Errorf("%s ordered in %d decisions without a single filing", key, n)
+		}
 	}
 }
 

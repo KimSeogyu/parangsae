@@ -86,7 +86,9 @@ type Request struct {
 	// ScratchTrialLogPath optionally writes trial rows to a non-canonical scratch log.
 	ScratchTrialLogPath string
 
-	// Stream is the primary bitemporal event stream evaluated by the court.
+	// Stream is the primary bitemporal event stream evaluated by the court. A run with a trial log
+	// is refused before the trial when an account of Config.Costs.Market can trade nothing in
+	// the facts before Config.HoldoutStart.
 	Stream *timeline.Stream
 
 	// HoldoutStream is the sealed out-of-sample stream that UnlockHoldout evaluates. It is
@@ -105,8 +107,9 @@ type Request struct {
 	StrategyFactory func() strategy.Strategy
 
 	// Config configures the underlying fixed-point engine run. Judge returns an error before it
-	// records a trial when the engine would refuse Config, when InitialCash is not above zero, or
-	// when InitialCash cannot earn IdleCashRateBps over the development period without an overflow.
+	// records a trial when the engine would refuse Config, when InitialCash is not above zero, when
+	// IdleCashRateBps is negative, or when the development period cannot be replayed with them
+	// even without an order, for example because the interest overflows.
 	Config engine.Config
 
 	// Track selects TrackAlpha (default) or TrackBetaAudit. Outside this repository TrackAlpha

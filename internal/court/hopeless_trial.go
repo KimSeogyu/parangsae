@@ -9,26 +9,15 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 var ErrRefusedBeforeTrial = errors.New("court: refused before a trial was recorded")
 
-func checkRunConfig(cfg engine.RunConfig) error {
-	empty, err := timeline.NewStream(nil)
-	if err != nil {
-		return err
-	}
-	cfg.SealHoldout()
-	_, err = engine.Run(empty, idleStrategy{}, cfg)
-	return err
-}
-
-func refuseHopelessTrial(req TrialRequest, devStream *timeline.Stream) error {
-	err := checkIdleAccount(req, devStream)
-	if err == nil && req.TrialLog.path != "" {
-		err = cmp.Or(checkAccountCurrency(req, devStream), checkBenchmark(req, devStream))
+func refuseHopelessTrial(req TrialRequest, ctx judgeContext) error {
+	err := checkIdleRun(ctx)
+	if err == nil && ctx.trialLog.path != "" {
+		err = cmp.Or(checkTradableSymbol(req, ctx.devStream), checkBenchmark(req, ctx.devStream))
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrRefusedBeforeTrial, err)
@@ -36,57 +25,34 @@ func refuseHopelessTrial(req TrialRequest, devStream *timeline.Stream) error {
 	return nil
 }
 
-func checkIdleAccount(req TrialRequest, devStream *timeline.Stream) error {
-	cfg := req.Config
-	if cfg.InitialCash.Ticks() <= 0 {
-		return fmt.Errorf("initial cash %s is not above zero", fixed.FormatDecimal(cfg.InitialCash.Ticks()))
+func checkIdleRun(ctx judgeContext) error {
+	cash, rateBps := fixed.FormatDecimal(ctx.devCfg.InitialCash.Ticks()), ctx.devCfg.IdleCashRateBps.Int64()
+	if ctx.devCfg.InitialCash.Ticks() <= 0 {
+		return fmt.Errorf("initial cash %s is not above zero", cash)
 	}
-	account := ledger.New(cfg.InitialCash, cfg.Accounting)
-	if err := account.VerifyConservation(nil); err != nil {
-		return err
+	if rateBps < 0 {
+		return fmt.Errorf("idle cash rate %d bps is negative", rateBps)
 	}
-	if err := accrueOverDatesOf(devStream, account, cfg.IdleCashRateBps); err != nil {
-		return fmt.Errorf("initial cash %s cannot earn an idle cash rate of %d bps over the development period: %w",
-			fixed.FormatDecimal(cfg.InitialCash.Ticks()), cfg.IdleCashRateBps.Int64(), err)
+	if _, err := engine.Run(ctx.devStream, idleStrategy{}, ctx.devCfg); err != nil {
+		return fmt.Errorf("the development period cannot be replayed even without an order, with initial cash %s and an idle cash rate of %d bps: %w", cash, rateBps, err)
 	}
 	return nil
 }
 
-func accrueOverDatesOf(stream *timeline.Stream, account *ledger.Ledger, rateBps fixed.Bps) error {
-	if err := account.AccrueIdleCashInterest(rateBps, 0); err != nil {
-		return err
-	}
-	var last timeline.Date
-	for _, step := range stream.DecisionTimes() {
-		today := timeline.DateFromKSTMicros(step.Micros())
-		if !last.IsZero() && today.After(last) {
-			if err := account.AccrueIdleCashInterest(rateBps, today.DaysSince(last)); err != nil {
-				return err
-			}
-		}
-		last = today
-	}
-	return nil
-}
-
-func checkAccountCurrency(req TrialRequest, devStream *timeline.Stream) error {
+func checkTradableSymbol(req TrialRequest, devStream *timeline.Stream) error {
 	account := req.Config.Costs.Market
-	foreign := ""
-	for f := range factsOf(devStream) {
-		p, priced := pricedFactOf(f, account)
-		if !priced {
-			continue
-		}
-		market := cmp.Or(p.market, account)
-		if tradesInAccount(account, market) {
-			return nil
-		}
-		foreign = cmp.Or(foreign, instrument.SymbolOfKind(p.symbol, market))
-	}
-	if foreign == "" {
+	for range tradableSymbolsOf(devStream, account) {
 		return nil
 	}
-	return fmt.Errorf("no symbol of the development stream can be traded in an account of cost market %s, the first is %s", costMarketName(account), foreign)
+	first := "no symbol has a price"
+	for f := range factsOf(devStream) {
+		if p, priced := pricedFactOf(f, account); priced {
+			first = "the first symbol with a price is " + instrument.SymbolOfKind(p.symbol, cmp.Or(p.market, account))
+			break
+		}
+	}
+	return fmt.Errorf("an account of cost market %s can trade nothing in the development period, which ends before HoldoutStart and needs a verified bar with volume or a book: %s",
+		costMarketName(account), first)
 }
 
 func checkBenchmark(req TrialRequest, devStream *timeline.Stream) error {
