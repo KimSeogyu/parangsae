@@ -81,13 +81,14 @@ type causalityRunSpec struct {
 }
 
 func judgeCausality(stream *timeline.Stream, factory func() engine.Strategy, cfg engine.RunConfig, baseRes *engine.RunResult) Proposition {
-	return judgeCausalityWithHoldout(causalityRunSpec{
+	prop, _ := judgeCausalityWithHoldout(causalityRunSpec{
 		winStream: activeWindowStreamForMode(stream, cfg, false),
 		cfg:       cfg,
 	}, factory, baseRes)
+	return prop
 }
 
-func judgeCausalityWithHoldout(spec causalityRunSpec, factory func() engine.Strategy, baseRes *engine.RunResult) Proposition {
+func judgeCausalityWithHoldout(spec causalityRunSpec, factory func() engine.Strategy, baseRes *engine.RunResult) (Proposition, error) {
 	prop := Proposition{
 		Index: 1,
 		Name:  "Causality (No Lookahead)",
@@ -97,20 +98,20 @@ func judgeCausalityWithHoldout(spec causalityRunSpec, factory func() engine.Stra
 	if len(cutIndices) == 0 {
 		prop.Passed = true
 		prop.Summary = "0 future cutoffs required (<2 timestamps)"
-		return prop
+		return prop, nil
 	}
 	cutoffs := make([]timeline.DecisionTime, len(cutIndices))
 	for i, ci := range cutIndices {
 		cutoffs[i] = times[ci]
 	}
-	if summary, ce, failed := firstCausalityFailure(runCausalityCutoffs(spec, factory, baseRes, cutoffs)); failed {
-		prop.Summary = summary
-		prop.Counterexample = ce
-		return prop
+	if fail := firstCausalityFailure(runCausalityCutoffs(spec, factory, baseRes, cutoffs)); fail.summary != "" {
+		prop.Summary = fail.summary
+		prop.Counterexample = fail.counterexample
+		return prop, fail.runErr
 	}
 	prop.Passed = true
 	prop.Summary = "0-tick prefix diff across future price, disclosure, corporate action, fundamental & series mutations"
-	return prop
+	return prop, nil
 }
 
 func runCausalityCutoffs(spec causalityRunSpec, factory func() engine.Strategy, baseRes *engine.RunResult, cutoffs []timeline.DecisionTime) []cutoffOutcome {
@@ -158,17 +159,25 @@ func runMutatedFuture(spec causalityRunSpec, mutStream *timeline.Stream, strat e
 	return engine.Run(mutStream, strat, mutCfg)
 }
 
-func firstCausalityFailure(outcomes []cutoffOutcome) (string, string, bool) {
+func firstCausalityFailure(outcomes []cutoffOutcome) holdoutPrecheck {
 	for _, out := range outcomes {
 		if out.mutErr != nil {
-			return "future mutation construction failed", fmt.Sprintf("mutate after cutoff=%d failed: %v", out.cutoff.Micros(), out.mutErr), true
+			return holdoutPrecheck{
+				summary:        "future mutation construction failed",
+				counterexample: fmt.Sprintf("mutate after cutoff=%d failed: %v", out.cutoff.Micros(), out.mutErr),
+				runErr:         out.mutErr,
+			}
 		}
 		if out.runErr != nil {
-			return "mutated future simulation failed", fmt.Sprintf("mutated run failed at cutoff=%d: %v", out.cutoff.Micros(), out.runErr), true
+			return holdoutPrecheck{
+				summary:        "mutated future simulation failed",
+				counterexample: fmt.Sprintf("mutated run failed at cutoff=%d: %v", out.cutoff.Micros(), out.runErr),
+				runErr:         out.runErr,
+			}
 		}
 		if out.diff != "" {
-			return "prefix changed under future mutation", out.diff, true
+			return holdoutPrecheck{summary: "prefix changed under future mutation", counterexample: out.diff}
 		}
 	}
-	return "", "", false
+	return holdoutPrecheck{}
 }

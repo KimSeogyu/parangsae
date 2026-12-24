@@ -23,15 +23,6 @@ func recordedHoldoutStatus(v Verdict) string {
 	return string(v.Status)
 }
 
-func endedByRunError(p Proposition) bool {
-	switch p.Summary {
-	case "future mutation construction failed", "mutated future simulation failed",
-		"+1 bar entry delay run failed", "2x friction stress run failed":
-		return true
-	}
-	return false
-}
-
 func recordHoldoutResult(ctx judgeContext, v Verdict) error {
 	sum, err := verdictSHA256(v)
 	if err != nil {

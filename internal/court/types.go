@@ -136,6 +136,7 @@ type holdoutPrecheck struct {
 	ok             bool
 	summary        string
 	counterexample string
+	runErr         error
 }
 
 type holdoutRef struct {
@@ -151,6 +152,7 @@ type edgeMetrics struct {
 	netExcess int64
 	rfEnd     int64
 	finalEq   int64
+	runErr    error
 }
 
 func isFiniteFloat(x float64) bool {

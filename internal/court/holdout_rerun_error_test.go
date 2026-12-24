@@ -25,21 +25,20 @@ func unlockWithInstances(instances *int, failing int) func(*TrialRequest) {
 
 func TestOnlyARunErrorLeavesTheHoldoutUnevaluated(t *testing.T) {
 	stopped := errors.New("run stopped")
-	cutoff := func(out cutoffOutcome) string {
-		summary, _, _ := firstCausalityFailure([]cutoffOutcome{out})
-		return summary
+	cutoff := func(out cutoffOutcome) holdoutPrecheck {
+		return firstCausalityFailure([]cutoffOutcome{out})
 	}
-	delay := func(out stressOutcome) string {
+	delay := func(out stressOutcome) holdoutPrecheck {
 		_, fail := checkDelayStressOutcome(defaultCourtTestConfig(), out, terminalWindow{})
-		return fail.summary
+		return fail
 	}
-	cost := func(out stressOutcome) string {
-		_, fail := checkCostStressOutcome(defaultCourtTestConfig(), nil, out, terminalWindow{})
-		return fail.summary
+	cost := func(scaleErr error, out stressOutcome) holdoutPrecheck {
+		_, fail := checkCostStressOutcome(defaultCourtTestConfig(), scaleErr, out, terminalWindow{})
+		return fail
 	}
 	finished := stressOutcome{res: &engine.RunResult{}}
 	for name, tc := range map[string]struct {
-		summary string
+		fail    holdoutPrecheck
 		errored bool
 	}{
 		"mutation not built":     {cutoff(cutoffOutcome{mutErr: stopped}), true},
@@ -47,12 +46,12 @@ func TestOnlyARunErrorLeavesTheHoldoutUnevaluated(t *testing.T) {
 		"lookahead found":        {cutoff(cutoffOutcome{diff: "equity differs"}), false},
 		"delay run stopped":      {delay(stressOutcome{err: stopped}), true},
 		"delay run finished":     {delay(finished), false},
-		"2x cost run stopped":    {cost(stressOutcome{err: stopped}), true},
-		"2x cost run finished":   {cost(finished), false},
-		"proposition that holds": {"0-tick conservation", false},
+		"2x cost run stopped":    {cost(nil, stressOutcome{err: stopped}), true},
+		"2x cost run finished":   {cost(nil, finished), false},
+		"2x costs out of bounds": {cost(stopped, stressOutcome{}), false},
 	} {
-		if tc.summary == "" || endedByRunError(Proposition{Summary: tc.summary}) != tc.errored {
-			t.Errorf("%s: %q must count as a run error: %v", name, tc.summary, tc.errored)
+		if tc.fail.summary == "" || errors.Is(tc.fail.runErr, stopped) != tc.errored {
+			t.Errorf("%s: %q must count as a run error: %v, got %v", name, tc.fail.summary, tc.errored, tc.fail.runErr)
 		}
 	}
 }
