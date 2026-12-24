@@ -76,7 +76,8 @@ func validateSessionTimestamps(rec StreamRecord, mkt instrument.Market) error {
 	beforeOpen := false
 	if mkt == instrument.MarketUS {
 		calendar = "US session"
-		beforeOpen = rec.EventTs.Micros() < rec.Date.USMarketOpenMicros()
+		isIntradayBar := rec.Bar != nil && rec.Bar.Interval != instrument.Interval1D
+		beforeOpen = !isIntradayBar && rec.EventTs.Micros() < rec.Date.USMarketOpenMicros()
 	}
 	if date != rec.Date || beforeOpen {
 		return fmt.Errorf("%s timestamp (%d/%d) mismatches %s date %s", rec.Kind, rec.EventTs.Micros(), rec.AvailableTs.Micros(), calendar, rec.Date.ISO())

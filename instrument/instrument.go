@@ -53,7 +53,8 @@ const (
 	// LiquidityVolumeCap caps fills at a participation fraction of printed bar volume.
 	LiquidityVolumeCap LiquidityPolicy = intinst.LiquidityVolumeCap
 
-	// LiquidityETFLP models continuous KRX ETF liquidity-provider quotes without volume-cap truncation.
+	// LiquidityETFLP models continuous KRX ETF liquidity-provider quotes without a fill size limit.
+	// Only court.TrackBetaAudit accepts it; court.TrackAlpha returns an error.
 	LiquidityETFLP LiquidityPolicy = intinst.LiquidityETFLP
 )
 
@@ -89,7 +90,8 @@ type CostSchedule = intinst.CostSchedule
 // LiquidityPolicy configures how per-bar fill capacity is constrained.
 type LiquidityPolicy = intinst.LiquidityPolicy
 
-// DefaultLiquidityPolicy returns the default LiquidityPolicy for a market.
+// DefaultLiquidityPolicy returns the default LiquidityPolicy for a market: LiquidityVolumeCap for
+// every market, because LiquidityETFLP is an explicit choice for beta audits.
 func DefaultLiquidityPolicy(m Market) LiquidityPolicy {
 	return intinst.DefaultLiquidityPolicy(m)
 }

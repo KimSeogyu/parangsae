@@ -30,6 +30,7 @@ type VerifiedReceipt struct {
 	Propositions      []ReceiptProposition `json:"propositions"`
 	NetExcessTicks    int64                `json:"net_excess_ticks"`
 	Holdout           *ReceiptHoldout      `json:"holdout"`
+	config            strictReceiptConfig
 	verified          bool
 }
 
@@ -172,6 +173,7 @@ func VerifyProvenReceiptBytes(raw []byte, expectedStrategyName string) (Verified
 	}
 	sum := sha256.Sum256(raw)
 	rec.SHA256 = hex.EncodeToString(sum[:])
+	rec.config = *strict.Provenance.Config
 	rec.verified = true
 	return rec, nil
 }

@@ -14,6 +14,15 @@ func verdictSHA256(v Verdict) (string, error) {
 	return forward.SHA256Bytes(raw), nil
 }
 
+const holdoutNotEvaluated = "HOLDOUT_NOT_EVALUATED"
+
+func recordedHoldoutStatus(v Verdict) string {
+	if v.Holdout == nil || !v.Holdout.Evaluated {
+		return holdoutNotEvaluated
+	}
+	return string(v.Status)
+}
+
 func recordHoldoutResult(ctx judgeContext, v Verdict) error {
 	sum, err := verdictSHA256(v)
 	if err != nil {
@@ -22,7 +31,7 @@ func recordHoldoutResult(ctx judgeContext, v Verdict) error {
 	return forward.RecordHoldoutResult(ctx.trialLog.path, forward.HoldoutResult{
 		ResultOfSeq:        v.Provenance.TrialLog.Seq,
 		UnlockRecordSHA256: v.Provenance.TrialLog.RecordSHA256,
-		VerdictStatus:      string(v.Status),
+		VerdictStatus:      recordedHoldoutStatus(v),
 		VerdictSHA256:      sum,
 		Date:               ctx.trialDate,
 	})
@@ -34,8 +43,8 @@ func checkRecordedHoldoutResult(v Verdict, log forward.TrialLog) error {
 	if !ok {
 		return fmt.Errorf("%w: trial_seq=%d has no holdout result record (interrupted run or truncated log)", ErrReceiptTrialLog, seq)
 	}
-	if res.VerdictStatus != string(v.Status) {
-		return receiptRowMismatch("status", v.Status, res.VerdictStatus)
+	if status := recordedHoldoutStatus(v); res.VerdictStatus != status {
+		return receiptRowMismatch("status", status, res.VerdictStatus)
 	}
 	sum, err := verdictSHA256(v)
 	if err != nil {

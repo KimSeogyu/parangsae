@@ -20,16 +20,13 @@ func orderQuoteCurrency(req OrderRequest) (ledger.Currency, error) {
 }
 
 func marketQuoteCurrency(market instrument.Market) (ledger.Currency, error) {
-	switch market {
-	case 0, instrument.MarketKRXKOSPI, instrument.MarketKRXKOSDAQ, instrument.MarketKRXETF:
-		return ledger.CurrencyKRW, nil
-	case instrument.MarketUS:
-		return ledger.CurrencyUSD, nil
-	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
-		return ledger.CurrencyUSDT, nil
-	default:
+	if market == 0 {
+		market = instrument.MarketKRXKOSPI
+	}
+	if _, err := instrument.FormatMarket(market); err != nil {
 		return "", fmt.Errorf("%w: unknown market %d", ErrInvalidOrder, market)
 	}
+	return ledger.MarketCurrency(market), nil
 }
 
 func (g *GuardedExecutor) checkOrderNotionalCapLocked(req OrderRequest, notional fixed.Notional) error {

@@ -96,6 +96,7 @@ func judgeRealEdgeAndFragilityWithHoldout(spec edgeRunSpec, factory func() engin
 	}
 	delayExcess, costExcess, fail := evaluateStressRuns(spec.stream, factory, spec.cfg, spec.hold)
 	if fail.summary != "" {
+		em.runErr = fail.runErr
 		prop.Summary = fail.summary
 		prop.Counterexample = fail.counterexample
 		return prop, em
@@ -178,6 +179,7 @@ func checkDelayStressOutcome(delayCfg engine.RunConfig, out stressOutcome, windo
 		return 0, holdoutPrecheck{
 			summary:        "+1 bar entry delay run failed",
 			counterexample: fmt.Sprintf("+1 bar delay run error: %v", out.err),
+			runErr:         out.err,
 		}
 	}
 	p2 := judgeRealFillsAndFreshMarks(out.res, window)
@@ -214,6 +216,7 @@ func checkCostStressOutcome(costCfg engine.RunConfig, scaleErr error, out stress
 		return 0, holdoutPrecheck{
 			summary:        "2x friction stress run failed",
 			counterexample: fmt.Sprintf("2x cost run error: %v", out.err),
+			runErr:         out.err,
 		}
 	}
 	p2 := judgeRealFillsAndFreshMarks(out.res, window)

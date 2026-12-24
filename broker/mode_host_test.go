@@ -20,6 +20,12 @@ func TestTradingClientsRefuseServersOfTheOtherMode(t *testing.T) {
 			sandbox:    []string{"https://paper-api.alpaca.markets", "https://broker-api.sandbox.alpaca.markets"},
 		},
 		{
+			name:       "kis",
+			open:       openKIS,
+			production: []string{"https://openapi.koreainvestment.com:9443", "https://OpenAPI.koreainvestment.com./"},
+			sandbox:    []string{"https://openapivts.koreainvestment.com:29443", "https://OPENAPIVTS.koreainvestment.com"},
+		},
+		{
 			name:       "binance spot",
 			open:       openBinance(broker.BinanceSpot),
 			production: []string{"https://api.binance.com", "https://api1.binance.com", "https://api-gcp.binance.com", "https://api.binance.us", "https://API.BINANCE.COM."},
@@ -85,6 +91,11 @@ func TestTradingClientsRefuseServerNamesThatHideTheirRealHost(t *testing.T) {
 			t.Errorf("paper mode refused server %q: %v", raw, err)
 		}
 	}
+}
+
+func openKIS(mode broker.Mode, baseURL string) error {
+	_, err := broker.NewKISClient(broker.KISConfig{Mode: mode, BaseURL: baseURL, AppKey: "k", AppSecret: "s", AccountNo: "12345678"})
+	return err
 }
 
 func openAlpaca(mode broker.Mode, baseURL string) error {

@@ -3,6 +3,7 @@ package examples_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -167,7 +168,7 @@ func (s *buyOnFirstBar) OnBar(ctx *strategy.Context) ([]strategy.Order, error) {
 	return strategy.RebalanceWeights(ctx, map[string]float64{"SPY": 0.5})
 }
 
-func TestIntradayOrderFillsOnTheNextDayUnlessPlacedBeforeTheOpen(t *testing.T) {
+func TestIntradayOrderFillsOnTheNextBarAlsoWithinTheSameDay(t *testing.T) {
 	for name, tc := range map[string]struct {
 		times    []string
 		wantDate timeline.Date
@@ -175,8 +176,8 @@ func TestIntradayOrderFillsOnTheNextDayUnlessPlacedBeforeTheOpen(t *testing.T) {
 	}{
 		"at the open": {
 			times:    []string{"2024-01-02T09:30:00-05:00", "2024-01-02T10:30:00-05:00", "2024-01-03T09:30:00-05:00"},
-			wantDate: timeline.MakeDate(2024, 1, 3),
-			wantOpen: 300,
+			wantDate: timeline.MakeDate(2024, 1, 2),
+			wantOpen: 200,
 		},
 		"pre-market bar": {
 			times:    []string{"2024-01-02T08:30:00-05:00", "2024-01-02T09:30:00-05:00", "2024-01-03T09:30:00-05:00"},
@@ -208,6 +209,89 @@ func TestIntradayOrderFillsOnTheNextDayUnlessPlacedBeforeTheOpen(t *testing.T) {
 			}
 			if fills[0].Date != tc.wantDate || fills[0].Price.Ticks()/fixed.Scale != tc.wantOpen {
 				t.Errorf("filled on %s at %d ticks, want %s at an open of %d", fills[0].Date.ISO(), fills[0].Price.Ticks(), tc.wantDate.ISO(), tc.wantOpen)
+			}
+		})
+	}
+}
+
+type orderOnFirstFact struct {
+	order strategy.Order
+	sent  bool
+}
+
+func (*orderOnFirstFact) Name() string { return "order_on_first_fact" }
+
+func (s *orderOnFirstFact) OnBar(*strategy.Context) ([]strategy.Order, error) {
+	if s.sent {
+		return nil, nil
+	}
+	s.sent = true
+	return []strategy.Order{s.order}, nil
+}
+
+func factsOf(t *testing.T, stream *timeline.Stream) []timeline.Fact {
+	t.Helper()
+	last, ok := stream.LastAvailable()
+	if !ok {
+		t.Fatal("the stream has no facts")
+	}
+	var facts []timeline.Fact
+	for _, sealed := range stream.CausalSlice(timeline.NewDecisionTime(last.Micros())) {
+		facts = append(facts, sealed.Value())
+	}
+	return facts
+}
+
+func TestTimeInForceOnIntradayBarsAndQuotes(t *testing.T) {
+	bars := must[*timeline.Stream](t)(data.LoadOHLCVCSV(strings.NewReader("date,open,high,low,close,volume\n"+
+		"2024-01-02 09:30:00,100,100,100,100,1000\n"+
+		"2024-01-02 10:30:00,200,210,190,205,1000\n"+
+		"2024-01-02 11:30:00,55,60,50,55,1000\n"), "SPY", instrument.MarketUS))
+	quotes := must[*timeline.Stream](t)(data.LoadQuotesL1CSV(strings.NewReader("timestamp,bid_price,bid_qty,ask_price,ask_qty\n"+
+		"2024-01-02 09:30:00,99,1,100,1\n"+
+		"2024-01-02 09:31:00,99,1,100,1\n"+
+		"2024-01-02 10:45:00,99,1,100,1\n"), "SPY", instrument.MarketUS))
+	oneQuoteThenBars := must[*timeline.Stream](t)(timeline.NewStream(slices.Concat(factsOf(t, quotes)[:1], factsOf(t, bars))))
+	quotesBetweenBars := must[*timeline.Stream](t)(timeline.NewStream(slices.Concat(factsOf(t, quotes), factsOf(t, bars))))
+	market := must[strategy.Order](t)(strategy.MarketBuy("SPY", 1))
+	limitAt60 := must[strategy.Order](t)(strategy.LimitBuy("SPY", 1, 60))
+	for name, tc := range map[string]struct {
+		stream     *timeline.Stream
+		order      strategy.Order
+		tif        strategy.TimeInForce
+		wantPrice  int64
+		wantReason string
+	}{
+		"day limit order ends after one bar":                     {stream: bars, order: limitAt60, tif: strategy.TIFDay, wantReason: "limit_not_reached"},
+		"GTC limit order waits for a later bar":                  {stream: bars, order: limitAt60, tif: strategy.TIFGTC, wantPrice: 55},
+		"MOO order takes the next bar's open":                    {stream: bars, order: market, tif: strategy.TIFMOO, wantPrice: 200},
+		"MOC order takes the next bar's close":                   {stream: bars, order: market, tif: strategy.TIFMOC, wantPrice: 205},
+		"MOO order is rejected on quotes":                        {stream: quotes, order: market, tif: strategy.TIFMOO, wantReason: "unsupported_book_tif"},
+		"MOC order is rejected on quotes":                        {stream: quotes, order: market, tif: strategy.TIFMOC, wantReason: "unsupported_book_tif"},
+		"MOO order after a quote takes the next bar's open":      {stream: oneQuoteThenBars, order: market, tif: strategy.TIFMOO, wantPrice: 200},
+		"MOC order after a quote takes the next bar's close":     {stream: oneQuoteThenBars, order: market, tif: strategy.TIFMOC, wantPrice: 205},
+		"MOO order is rejected on a quote before the next bar":   {stream: quotesBetweenBars, order: market, tif: strategy.TIFMOO, wantReason: "unsupported_book_tif"},
+		"day limit order ends after one bar between quotes":      {stream: quotesBetweenBars, order: limitAt60, tif: strategy.TIFDay, wantReason: "limit_not_reached"},
+		"day limit order stays open while there are only quotes": {stream: quotes, order: limitAt60, tif: strategy.TIFDay},
+		"day market order fills on a later quote":                {stream: quotes, order: market, tif: strategy.TIFDay, wantPrice: 100},
+	} {
+		t.Run(name, func(t *testing.T) {
+			order := tc.order
+			order.TIF = tc.tif
+			res, err := engine.Run(tc.stream, &orderOnFirstFact{order: order}, engine.DefaultConfig(instrument.MarketUS))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var price int64
+			for _, fill := range res.Fills() {
+				price = fill.Price.Ticks() / fixed.Scale
+			}
+			var reason string
+			for _, rejected := range res.RejectedOrders() {
+				reason = rejected.Reason
+			}
+			if price != tc.wantPrice || reason != tc.wantReason {
+				t.Errorf("filled at %d, rejected for %q; want %d and %q", price, reason, tc.wantPrice, tc.wantReason)
 			}
 		})
 	}

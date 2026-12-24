@@ -90,7 +90,8 @@ type tradeTickRowSpec struct {
 	market instrument.Market
 }
 
-// LoadTradeTicksCSV parses a trade-tick CSV stream into a causal bitemporal Stream.
+// LoadTradeTicksCSV parses a trade-tick CSV stream into a causal bitemporal Stream. Times follow the
+// package rules and are never moved, midnight included. A date without a time of day is an error.
 func LoadTradeTicksCSV(r io.Reader, symbol string, market instrument.Market) (*timeline.Stream, error) {
 	in, err := parseCSVBookRows(r, symbol, market)
 	if err != nil {
@@ -129,7 +130,7 @@ func buildTradeTickFact(rec []string, spec tradeTickRowSpec, seq uint64) (timeli
 	if err != nil {
 		return timeline.Fact{}, err
 	}
-	_, tsUs, err := parseBarTimestamp(rec[spec.cols.ts], spec.market)
+	tsUs, err := parseInstant(rec[spec.cols.ts], spec.market)
 	if err != nil {
 		return timeline.Fact{}, err
 	}
@@ -214,7 +215,8 @@ type quoteL1RowSpec struct {
 	market instrument.Market
 }
 
-// LoadQuotesL1CSV parses an L1 quote CSV stream into a causal bitemporal Stream.
+// LoadQuotesL1CSV parses an L1 quote CSV stream into a causal bitemporal Stream. Times follow the
+// package rules and are never moved, midnight included. A date without a time of day is an error.
 func LoadQuotesL1CSV(r io.Reader, symbol string, market instrument.Market) (*timeline.Stream, error) {
 	in, err := parseCSVBookRows(r, symbol, market)
 	if err != nil {
@@ -273,7 +275,7 @@ func buildQuoteL1Fact(rec []string, spec quoteL1RowSpec, seq uint64) (timeline.F
 	if err != nil {
 		return timeline.Fact{}, err
 	}
-	_, tsUs, err := parseBarTimestamp(rec[spec.cols.ts], spec.market)
+	tsUs, err := parseInstant(rec[spec.cols.ts], spec.market)
 	if err != nil {
 		return timeline.Fact{}, err
 	}

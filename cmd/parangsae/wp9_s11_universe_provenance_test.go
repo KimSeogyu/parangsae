@@ -45,15 +45,15 @@ func TestWP9CrossSectionalStrategiesRefuseEventSelectedStream(t *testing.T) {
 				"--stream":         {dev: filings.stream(t)},
 				"--holdout-stream": {dev: bars.stream(t), holdout: filings.stream(t)},
 			} {
-				err := refuseEventSelectedUniverse(name, streams)
+				err := refuseUnsuitableStreams(name, streams)
 				if !errors.Is(err, errEventSelectedUniverse) || !strings.Contains(err.Error(), where+" carries a filing for 035420") {
 					t.Fatalf("%s ranks every bar symbol in the stream; %s carrying filings was assembled around events and must be refused, got %v", name, where, err)
 				}
 			}
-			if err := refuseEventSelectedUniverse(name, courtStreams{dev: bars.stream(t), holdout: bars.stream(t)}); err != nil {
+			if err := refuseUnsuitableStreams(name, courtStreams{dev: bars.stream(t), holdout: bars.stream(t)}); err != nil {
 				t.Fatalf("%s must accept bars-only streams, got %v", name, err)
 			}
-			if err := refuseEventSelectedUniverse("tender", courtStreams{dev: filings.stream(t)}); err != nil {
+			if err := refuseUnsuitableStreams("tender", courtStreams{dev: filings.stream(t)}); err != nil {
 				t.Fatalf("an event strategy needs filings, got %v", err)
 			}
 		})

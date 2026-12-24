@@ -44,7 +44,7 @@ func parseCompareFlags(args []string) (compareFlags, error) {
 	fs.StringVar(&f.marketName, "market", "KRX_KOSPI", "cost market: KRX_KOSPI | KRX_KOSDAQ | KRX_ETF | US | CRYPTO_SPOT | CRYPTO_PERP")
 	fs.StringVar(&f.streamPath, "stream", "", "path to bitemporal fact stream JSONL")
 	fs.StringVar(&f.trackName, "track", "beta_audit", "evaluation track: alpha | beta_audit")
-	fs.StringVar(&f.liquidityPolicy, "liquidity-policy", "auto", "liquidity policy: auto | volume_cap | etf_lp")
+	fs.StringVar(&f.liquidityPolicy, "liquidity-policy", "auto", "liquidity policy: auto | volume_cap | etf_lp; etf_lp has no fill size limit and is for beta_audit only; auto is etf_lp for KRX_ETF under beta_audit and volume_cap otherwise")
 	fs.StringVar(&f.benchmarkSymbol, "benchmark", "", "optional benchmark symbol in --stream")
 	fs.StringVar(&f.preregPath, "prereg", "", "optional preregistration markdown path for alpha metadata")
 	fs.StringVar(&f.scratchLogPath, "scratch-trial-log", "", "optional non-canonical scratch trial log path")
@@ -120,7 +120,7 @@ func buildCompareCandidates(spec compareCandidateSpec) ([]report.CompareCandidat
 		if err != nil {
 			return nil, err
 		}
-		if err := refuseEventSelectedUniverse(name, courtStreams{dev: spec.stream}); err != nil {
+		if err := refuseUnsuitableStreams(name, courtStreams{dev: spec.stream}); err != nil {
 			return nil, err
 		}
 		cands = append(cands, makeCompareCandidate(name, factory, spec))
@@ -225,7 +225,11 @@ func buildCompareRequest(cf compareFlags, strats []string, logger *slog.Logger) 
 		return report.CompareRequest{}, 2
 	}
 	track, _ := parseCourtTrack(cf.trackName)
-	liqPolicy, _ := resolveCourtLiquidityPolicy(cf.liquidityPolicy, mkt)
+	liqPolicy, err := resolveCourtLiquidityPolicy(cf.liquidityPolicy, track, mkt)
+	if err != nil {
+		logger.Error("invalid --liquidity-policy", "liquidity_policy", cf.liquidityPolicy, "err", err)
+		return report.CompareRequest{}, 2
+	}
 	initCash, err := fixed.CashFromInt(cf.initialKRW)
 	if err != nil {
 		logger.Error("invalid --initial-krw", "err", err)

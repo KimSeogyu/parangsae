@@ -18,6 +18,8 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/event"
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/secrets"
 )
 
@@ -90,7 +92,7 @@ func validateLiveCLIOptions(opt liveCLIOptions, logger *slog.Logger) (validatedL
 	if !ok {
 		return validatedLiveConfig{}, false
 	}
-	receiptPtr, ok := verifyLiveReceipt(opt, strat.name, logger)
+	receiptPtr, ok := verifyLiveReceipt(opt, strat, logger)
 	if !ok {
 		return validatedLiveConfig{}, false
 	}
@@ -115,7 +117,23 @@ func validateLiveCLIOptions(opt liveCLIOptions, logger *slog.Logger) (validatedL
 	return validatedLiveConfig{cashTol: cashTol, flags: flags, strategy: strat}, true
 }
 
-func verifyLiveReceipt(opt liveCLIOptions, stratName string, logger *slog.Logger) (*execution.VerifiedReceipt, bool) {
+func liveRunOf(strategyFlag string, strat liveStrategyConfig) (execution.LiveRun, error) {
+	factory, err := resolveStrategyFactory(strings.TrimSpace(strategyFlag))
+	if err != nil {
+		return execution.LiveRun{}, err
+	}
+	symbols := make([]string, len(strat.universe))
+	for i, m := range strat.universe {
+		symbols[i] = instrument.SymbolOfKind(m.symbol, m.market)
+	}
+	return execution.LiveRun{
+		StrategyParams:   court.StrategyParams(factory()),
+		BarSymbols:       forward.CanonicalSymbols(symbols),
+		SelectsByFilings: strat.adapterFactory == nil,
+	}, nil
+}
+
+func verifyLiveReceipt(opt liveCLIOptions, strat liveStrategyConfig, logger *slog.Logger) (*execution.VerifiedReceipt, bool) {
 	if opt.provenReceipt == "" {
 		if opt.trialLog != "" {
 			logger.Error("--trial-log applies only with --proven-receipt")
@@ -127,9 +145,18 @@ func verifyLiveReceipt(opt liveCLIOptions, stratName string, logger *slog.Logger
 		logger.Error("--proven-receipt requires --trial-log naming the canonical <repo root>/research/prereg/trials.jsonl")
 		return nil, false
 	}
-	rec, err := court.VerifyProvenReceipt(opt.provenReceipt, opt.trialLog, stratName)
+	rec, err := court.VerifyProvenReceipt(opt.provenReceipt, opt.trialLog, strat.name)
 	if err != nil {
 		logger.Error("verify --proven-receipt failed", "err", err)
+		return nil, false
+	}
+	liveRun, err := liveRunOf(opt.strategyFlag, strat)
+	if err != nil {
+		logger.Error("invalid --strategy", "strategy", opt.strategyFlag, "err", err)
+		return nil, false
+	}
+	if err := rec.VerifyLiveRun(liveRun); err != nil {
+		logger.Error("--proven-receipt does not cover this live run", "strategy", strat.name, "err", err)
 		return nil, false
 	}
 	return &rec, true

@@ -1158,6 +1158,7 @@ func TestRunCourtCLISingleShotUnlockHoldout(t *testing.T) {
 		"--stream=" + devPath,
 		"--holdout-stream=" + holdPath,
 		"--unlock-holdout",
+		"--receipt-out=" + holdReceiptPath,
 	}); rc != 1 {
 		t.Fatalf("expected second --unlock-holdout CLI call to fail with exit 1, got %d", rc)
 	}

@@ -80,6 +80,6 @@ Only points that can be checked in the source of each project:
 | --- | --- | --- |
 | Prices and money | Fixed point, `int64` ticks of `10^-8` | Fixed point, `i64` or `i128` ([source](https://github.com/nautechsystems/nautilus_trader/blob/develop/crates/model/src/types/price.rs)) |
 | HTML report | One offline file (`--report-html`) | One self-contained file (`create_tearsheet`, [docs](https://github.com/nautechsystems/nautilus_trader/blob/develop/docs/concepts/visualization.md)) |
-| Perpetuals in a backtest | No: booked like unlevered spot, funding ignored | Not compared here |
+| Perpetuals in a backtest | No: an order for one ends the run with an error | Not compared here |
 
 What `parangsae` adds to a backtest is the [court](../docs/court.md): reruns with changed future data, delay and doubled costs, and a trial count kept in the repository.

@@ -38,16 +38,17 @@ After every engine step `ledger.ConservationCheck` proves with `math/big.Int` th
 
 ## Fills
 
-- **Bars.** An order fills on a bar that opens after the order was submitted. `volume_cap` limits the fills of a bar to `MaxParticipationBps` of its volume (10% by default) and is the default outside KRX ETFs. `etf_lp`, the default for `KRX_ETF`, has no size limit; see [the court rules](./court.md#fill-size-of-krx-etfs).
-- **Quotes and order books.** An order walks the opposite levels of the book by price. Orders of the same step share the depth, so none is used twice. An older sequence number is refused.
-- **Only daily bars** behave correctly from the public loaders; see the [limits of the loaders](./quickstart.md#4-import-other-formats).
+- **Bars.** An order fills on a bar that opens after the order was submitted. `volume_cap` limits the fills of a bar to `MaxParticipationBps` of its volume (10% by default) and is the default. `etf_lp`, which the command line uses for `KRX_ETF` in a beta audit, has no size limit; see [the court rules](./court.md#fill-size-of-krx-etfs).
+- **Quotes and order books.** An order walks the opposite levels of the book by price. Depth that an order took stays taken until a quote, delta or snapshot really changes that level, so none is used twice, in one step or across steps. An older sequence number is refused. A `TIFDay` order ends with its session, and `TIFMOO` and `TIFMOC` orders are rejected, because a book has no auction. When a symbol has both feeds, an order that is still open follows the rules of bars in a step with only a bar.
+- **Value of a holding.** With quotes or a book, a long is valued at the best bid and a short at the best ask, not at the midpoint; a later trade sets the value to its price. A quote with only an ask can lower the value of a long but never raise it.
+- **Intraday bars** fill the same way: an order placed on one bar fills on the next one. See the [rules of the loaders](./quickstart.md#4-import-other-formats).
 - **Short selling** needs a locate id, which `strategy.Order` cannot carry. So the public API rejects every short order, with `Config.AllowShort` too (`locate_required`).
 
 ## Perpetual futures and currencies: ledger code only
 
 `internal/ledger` can hold several currencies, convert them, and book perpetual contracts with margin, funding and liquidation. `VerifyMultiConservation` checks such a ledger. This code is covered by tests, but **no engine, court or command calls it**.
 
-A backtest always keeps one KRW-type cash account. With `CRYPTO_PERP` data a position is bought in full like spot: no leverage, no margin, no liquidation, and funding rates in the stream do not change cash.
+A backtest keeps one cash account in the currency of the cost market (`Costs.Market`). An order for a `CRYPTO_PERP` instrument, or for one in another currency, ends the run with an error (`ErrPerpUnsupported`, `ErrForeignCurrency`). Bars, quotes and funding rates of such instruments stay visible to the strategy and do not change cash.
 
 ## What enforces the rules
 

@@ -40,6 +40,11 @@ var (
 	ErrInsecureBaseURL  = errors.New("kis: live mode requires https base URL")
 )
 
+var tradingHosts = venuehttp.VenueHosts{
+	Production: []string{"openapi.koreainvestment.com"},
+	Sandbox:    []string{"openapivts.koreainvestment.com"},
+}
+
 var (
 	_ execution.ExecutionPort         = (*Client)(nil)
 	_ execution.UnattributedOrderPort = (*Client)(nil)
@@ -148,8 +153,12 @@ func NewClient(cfg Config) (*Client, error) {
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = defaultBaseURL(cfg.Mode)
 	}
-	if _, err := venuehttp.ParseBaseURL(cfg.Mode, cfg.BaseURL, ErrInsecureBaseURL); err != nil {
+	server, err := venuehttp.ParseBaseURL(cfg.Mode, cfg.BaseURL, ErrInsecureBaseURL)
+	if err != nil {
 		return nil, err
+	}
+	if err := tradingHosts.RequireModeHost(cfg.Mode, server); err != nil {
+		return nil, fmt.Errorf("kis: %w", err)
 	}
 	if cfg.AppKey == "" || cfg.AppSecret == "" || cfg.AccountNo == "" {
 		return nil, ErrMissingCreds

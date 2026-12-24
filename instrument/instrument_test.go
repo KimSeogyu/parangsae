@@ -14,8 +14,8 @@ func TestInstrumentSchedulesAndPolicies(t *testing.T) {
 	if us.BuyFeeBps.Int64() != 1 || us.SellFeeBps.Int64() != 1 || us.SlippageBps.Int64() != 5 {
 		t.Fatalf("unexpected US schedule: %+v", us)
 	}
-	if got := DefaultLiquidityPolicy(MarketKRXETF); got != LiquidityETFLP {
-		t.Fatalf("DefaultLiquidityPolicy(KRX_ETF) = %v want LiquidityETFLP", got)
+	if got := DefaultLiquidityPolicy(MarketKRXETF); got != LiquidityVolumeCap {
+		t.Fatalf("DefaultLiquidityPolicy(KRX_ETF) = %v want LiquidityVolumeCap", got)
 	}
 	if got := DefaultLiquidityPolicy(MarketKRXKOSPI); got != LiquidityVolumeCap {
 		t.Fatalf("DefaultLiquidityPolicy(KRX_KOSPI) = %v want LiquidityVolumeCap", got)

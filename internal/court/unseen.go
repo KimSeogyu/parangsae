@@ -46,6 +46,10 @@ func evaluateP4(req TrialRequest, ctx judgeContext, baseRes *engine.RunResult, d
 	}
 	preProp, preOK := checkDevP4Preconditions(req, effectiveM, devAppendix, ctx.pre)
 	devAllOK := devProps[0].Passed && devProps[1].Passed && devProps[2].Passed && preOK && req.HoldoutStream != nil
+	if devAllOK {
+		preProp, preOK = checkDevP4Preconditions(req, effectiveM, devAppendix, checkHoldoutReplay(req, ctx.devStream))
+		devAllOK = preOK
+	}
 	if !devAllOK {
 		m, anchor, recErr := recordDevRefuted(req, ctx)
 		if recErr != nil {
@@ -120,11 +124,8 @@ func judgeUnseenProof(req TrialRequest, effectiveM int, devAppendix eval.Appendi
 	if !ok {
 		return prop, nil
 	}
-	hold := holdoutRef{
-		prereg: strings.TrimSpace(req.PreregSHA256),
-		hyp:    strings.TrimSpace(req.HypothesisID),
-	}
-	holdRes, err := runHoldoutBase(req, hold)
+	hold := holdoutRefOf(req)
+	holdRes, err := runHoldoutBase(req, hold, req.StrategyFactory())
 	if err != nil {
 		prop.Summary = err.summary
 		prop.Counterexample = err.counterexample
@@ -147,7 +148,14 @@ type holdoutEvalSpec struct {
 	devAppendix eval.AppendixStats
 }
 
-func runHoldoutBase(req TrialRequest, hold holdoutRef) (*engine.RunResult, *holdoutPrecheck) {
+func holdoutRefOf(req TrialRequest) holdoutRef {
+	return holdoutRef{
+		prereg: strings.TrimSpace(req.PreregSHA256),
+		hyp:    strings.TrimSpace(req.HypothesisID),
+	}
+}
+
+func runHoldoutBase(req TrialRequest, hold holdoutRef, strat engine.Strategy) (*engine.RunResult, *holdoutPrecheck) {
 	sess, err := openSingleUseHoldoutSession(hold.prereg, hold.hyp)
 	if err != nil {
 		return nil, &holdoutPrecheck{summary: "holdout session open failed", counterexample: err.Error()}
@@ -157,7 +165,7 @@ func runHoldoutBase(req TrialRequest, hold holdoutRef) (*engine.RunResult, *hold
 	holdCfg.HoldoutStart = req.Config.HoldoutStart
 	holdCfg.StopAfterDecision = timeline.DecisionTime{}
 	holdCfg.AuthorizeHoldout(sess)
-	holdRes, err := engine.Run(req.HoldoutStream, req.StrategyFactory(), holdCfg)
+	holdRes, err := engine.Run(req.HoldoutStream, strat, holdCfg)
 	if err != nil {
 		return nil, &holdoutPrecheck{summary: "holdout run failed", counterexample: err.Error()}
 	}
@@ -169,7 +177,7 @@ func evaluateHoldoutRun(spec holdoutEvalSpec, prop Proposition) (Proposition, *H
 	baseHoldCfg.HoldoutStart = spec.req.Config.HoldoutStart
 	baseHoldCfg.StopAfterDecision = timeline.DecisionTime{}
 	holdWin := activeWindowStreamForMode(spec.req.HoldoutStream, baseHoldCfg, true)
-	h1 := judgeCausalityWithHoldout(causalityRunSpec{
+	h1, causalityRunErr := judgeCausalityWithHoldout(causalityRunSpec{
 		winStream: holdWin,
 		cfg:       baseHoldCfg,
 		hold:      spec.hold,
@@ -181,7 +189,7 @@ func evaluateHoldoutRun(spec holdoutEvalSpec, prop Proposition) (Proposition, *H
 		hold:   spec.hold,
 	}, spec.req.StrategyFactory, spec.holdRes)
 	hm := &HoldoutMetrics{
-		Evaluated:        true,
+		Evaluated:        causalityRunErr == nil && em.runErr == nil,
 		NetExcessTicks:   em.netExcess,
 		RiskFreeEndTicks: em.rfEnd,
 		FinalEquityTicks: em.finalEq,

@@ -13,6 +13,14 @@ import (
 	"github.com/KimSeogyu/parangsae/timeline"
 )
 
+var (
+	// ErrPerpUnsupported indicates an order for a perpetual future, which Run refuses.
+	ErrPerpUnsupported = intengine.ErrPerpUnsupported
+
+	// ErrForeignCurrency indicates an order in another currency than the account of Config.Costs.
+	ErrForeignCurrency = intengine.ErrForeignCurrency
+)
+
 // EquityPoint records portfolio mark-to-market equity at a single decision step.
 type EquityPoint = intengine.EquityPoint
 
@@ -33,7 +41,8 @@ type Config struct {
 	// Costs configures explicit fee, slippage, and tax schedules.
 	Costs instrument.CostSchedule
 
-	// LiquidityPolicy selects volume participation capping or ETF LP liquidity.
+	// LiquidityPolicy selects volume participation capping or ETF LP liquidity, which has no fill
+	// size limit and which court.TrackAlpha refuses.
 	LiquidityPolicy instrument.LiquidityPolicy
 
 	// IdleCashRateBps is the annualized risk-free rate applied to idle cash.
@@ -68,7 +77,8 @@ func defaultCosts(market instrument.Market) instrument.CostSchedule {
 	}
 }
 
-// DefaultConfig returns a standard backtest Config with the default cost schedule of market.
+// DefaultConfig returns a standard backtest Config with the default cost schedule of market and
+// fills capped at 10% of the bar volume.
 func DefaultConfig(market instrument.Market) Config {
 	initCash, _ := fixed.CashFromInt(100_000_000)
 	return Config{
@@ -148,7 +158,9 @@ func (r *Result) InternalResult() *intengine.RunResult {
 	return r.raw
 }
 
-// Run executes strat causally over stream using cfg in backtest mode.
+// Run executes strat causally over stream using cfg in backtest mode. The account is kept in the currency of
+// cfg.Costs.Market. An order for a perpetual future or in another currency ends the run with
+// ErrPerpUnsupported or ErrForeignCurrency.
 func Run(stream *timeline.Stream, strat strategy.Strategy, cfg Config) (*Result, error) {
 	if stream == nil {
 		return nil, errors.New("engine: nil stream")

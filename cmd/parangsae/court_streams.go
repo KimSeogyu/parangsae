@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -56,7 +58,55 @@ func firstFilingSymbol(s *timeline.Stream) (string, bool) {
 	}
 }
 
-func refuseEventSelectedUniverse(strategyKey string, s courtStreams) error {
+func requirePinnedHoldoutUniverse(strategyKey string, holdout *timeline.Stream) error {
+	factory, err := resolveStrategyFactory(strategyKey)
+	if err != nil {
+		return err
+	}
+	strat, pinned := factory().(*monthlyETFStrat)
+	if !pinned || holdout == nil {
+		return nil
+	}
+	cur := holdout.Cursor()
+	opened := false
+	for _, step := range holdout.DecisionTimes() {
+		session, err := ingestPinnedStep(strat, &cur, step)
+		if err != nil {
+			return err
+		}
+		if opened || session.IsZero() {
+			continue
+		}
+		opened = true
+		if err := strat.universe.requireSeen(strat.seen, lastCompletedMonth(session)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ingestPinnedStep(strat *monthlyETFStrat, cur *timeline.StreamCursor, step timeline.DecisionTime) (timeline.Date, error) {
+	var session timeline.Date
+	for cf, more := cur.NextAt(step); more; cf, more = cur.NextAt(step) {
+		var err error
+		switch p := cf.Value().Payload.(type) {
+		case pit.MarketBar:
+			session = p.Date
+			err = strat.ingestBar(p)
+		case ledger.CorpAction:
+			err = strat.ingestCorpAction(p)
+		}
+		if err != nil {
+			return timeline.Date{}, err
+		}
+	}
+	return session, nil
+}
+
+func refuseUnsuitableStreams(strategyKey string, s courtStreams) error {
+	if err := requirePinnedHoldoutUniverse(strategyKey, s.holdout); err != nil {
+		return fmt.Errorf("--holdout-stream: %w", err)
+	}
 	if !ranksWholeStream(strategyKey) {
 		return nil
 	}

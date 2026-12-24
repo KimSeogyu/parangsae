@@ -126,7 +126,7 @@ func TestWP6CourtHoldoutUnlockOnlyOnCanonicalLog(t *testing.T) {
 		t.Fatalf("--unlock-holdout on a scratch log must exit 2, got %d", rc)
 	}
 	wp6AssertAbsent(t, side)
-	if rc := f.court("H_WP6_UNLOCK", "--holdout-stream="+f.hold, "--unlock-holdout"); rc != 0 {
+	if rc := f.court("H_WP6_UNLOCK", "--holdout-stream="+f.hold, "--unlock-holdout", "--receipt-out="+filepath.Join(f.dir, "proven.json")); rc != 0 {
 		t.Fatalf("unlock on the canonical log must reach PROVEN_VALID, got %d", rc)
 	}
 	other := filepath.Join(f.dir, "other.jsonl")

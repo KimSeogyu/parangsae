@@ -28,6 +28,7 @@ var (
 	ErrPathOutsideRoot    = errors.New("forward: source path outside repo root")
 	ErrDuplicateSource    = errors.New("forward: duplicate source path in manifest")
 	ErrTrialChainBroken   = errors.New("forward: trial log hash chain broken")
+	errNamesDirectory     = errors.New("forward: path names a directory, not a file")
 
 	ErrInvalidHoldoutResult = errors.New("forward: holdout result does not close an open holdout unlock")
 )
@@ -64,14 +65,17 @@ func syncDir(dir string) error {
 	return closeErr
 }
 
-func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
+func stageBeside(path string, data []byte, perm os.FileMode) (string, error) {
+	if _, name := filepath.Split(path); name == "" || name == "." || name == ".." {
+		return "", fmt.Errorf("%w: %q", errNamesDirectory, path)
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("atomic mkdir: %w", err)
+		return "", fmt.Errorf("atomic mkdir: %w", err)
 	}
 	tmp, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
-		return fmt.Errorf("atomic create temp: %w", err)
+		return "", fmt.Errorf("atomic create temp: %w", err)
 	}
 	tmpName := tmp.Name()
 	cleanup := func() {
@@ -80,25 +84,48 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	}
 	if _, err := tmp.Write(data); err != nil {
 		cleanup()
-		return fmt.Errorf("atomic write: %w", err)
+		return "", fmt.Errorf("atomic write: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		cleanup()
-		return fmt.Errorf("atomic sync: %w", err)
+		return "", fmt.Errorf("atomic sync: %w", err)
 	}
 	if err := tmp.Chmod(perm); err != nil {
 		cleanup()
-		return fmt.Errorf("atomic chmod: %w", err)
+		return "", fmt.Errorf("atomic chmod: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpName)
-		return fmt.Errorf("atomic close: %w", err)
+		return "", fmt.Errorf("atomic close: %w", err)
+	}
+	return tmpName, nil
+}
+
+func VerifyWritable(path string) error {
+	info, err := os.Stat(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	tmpName, err := stageBeside(path, nil, 0o600)
+	if err != nil {
+		return err
+	}
+	return os.Remove(tmpName)
+}
+
+func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmpName, err := stageBeside(path, data, perm)
+	if err != nil {
+		return err
 	}
 	if err := os.Rename(tmpName, path); err != nil {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("atomic rename: %w", err)
 	}
-	if err := syncDir(dir); err != nil {
+	if err := syncDir(filepath.Dir(path)); err != nil {
 		return fmt.Errorf("atomic sync dir: %w", err)
 	}
 	return nil

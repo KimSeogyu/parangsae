@@ -34,7 +34,7 @@ VERDICT: AUDIT_PASS | Strategy=etf_equal_weight | Hypothesis=etf_rebalance_demo 
 
 How to read it:
 
-- `33 fills`: the strategy really traded. Check this first, because an audit with `0 fills` also passes.
+- `33 fills`: the strategy really traded. An audit with `0 fills` is an `AUDIT_FAIL`.
 - `P1`: changing prices after a decision did not change anything before it.
 - `P2`: cash, positions, fees and profit add up exactly after every step.
 - `P3`: the final equity in KRW, and the same run with a one-bar delay and with doubled costs.
@@ -55,17 +55,17 @@ The strategy is a few lines in [`examples/etf_rebalance/main.go`](./examples/etf
 | `TrackBetaAudit` | Is this portfolio computed correctly, and does it survive delay and doubled costs? | `AUDIT_PASS`, `AUDIT_FAIL` |
 | `TrackAlpha` | Does it beat idle cash by more than luck, given how many strategies were tried? | `PROVEN_VALID`, `DEV_PASS`, `UNCOUNTED_PASS`, `REFUTED` |
 
-`AUDIT_PASS` is not a claim that a strategy makes money. Live trading asks for a `PROVEN_VALID` receipt unless the operator overrides it.
+`AUDIT_PASS` is not a claim that a strategy makes money. Live trading asks for a `PROVEN_VALID` receipt that [fits the run](./docs/brokers.md#safety-gates) unless the operator overrides it.
 
 ## Limits
 
-- **Brokers.** `parangsae live` (modes `paper`, `sim` and `live`) works with KIS only. Alpaca, IBKR and Binance are Go adapters in [`broker`](./broker); no command uses them. The safety gates belong to `GuardedExecutor`; an adapter called directly has none, and a Go program that uses the executor must open the log, compare accounts and report losses itself. See [brokers](./docs/brokers.md).
-- **Perpetual futures, margin, funding, FX and liquidation** exist only as code in `internal/ledger`. No engine, court or command uses them. A `CRYPTO_PERP` backtest is booked like unlevered spot in one currency, and funding rates do not change its cash.
+- **Brokers.** `parangsae live` (modes `paper`, `sim` and `live`) works with KIS only. Alpaca, IBKR and Binance are Go adapters in [`broker`](./broker); no command uses them. The order limits, the receipt check and the order log belong to `GuardedExecutor`; an adapter called directly has none of them, and a Go program that uses the executor must open the log, compare accounts and report losses itself. See [brokers](./docs/brokers.md).
+- **Perpetual futures, margin, funding, FX and liquidation** exist only as code in `internal/ledger`. No engine, court or command uses them. An order for a `CRYPTO_PERP` instrument, or for one in another currency than the account, ends a run with an error. The account currency is the currency of the cost market.
 - **Short selling** through the public Go API is always rejected, also with `AllowShort`, because `strategy.Order` has no locate field.
 - **Counted alpha verdicts** (`DEV_PASS`, `PROVEN_VALID`) are possible only inside a clone or fork of this repository. In your own module the best alpha result is `UNCOUNTED_PASS`.
-- **KRX ETF fills have no size limit by default.** The `etf_lp` policy ignores the traded volume of the day. Use `volume_cap` to limit fills to a share of it.
-- **Timestamps without a time zone are read as UTC**, not as exchange time.
-- **Intraday bars** from the public loaders are treated as daily bars. An order placed at or after the market open of a day fills on the first bar of the next day. An order placed before the open fills on the next bar, also on the same day; US times without a time zone are read hours too early, so many of them count as before the open.
+- **KRX ETF fills have no size limit by default in a command-line beta audit.** The `etf_lp` policy ignores the traded volume of the day. Use `volume_cap` to limit fills to a share of it. The alpha track refuses `etf_lp`.
+- **Timestamps without a time zone are read as the local time of the market**: Korean time for KRX, New York time for US, UTC for crypto.
+- **Intraday bars** can be 1, 5, 15 or 60 minutes long. An order fills on the next bar that opens after it was placed, also within the same day.
 - **No release yet.** There is no version tag, so `go get` resolves to a commit.
 
 ## Use it as a library

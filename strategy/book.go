@@ -9,10 +9,12 @@ import (
 )
 
 const (
-	// TIFIOC executes available crossing depth immediately and cancels any remainder.
+	// TIFIOC executes the crossing depth of the first book after the fill delay and cancels any remainder.
+	// While the current session has no quote or order book yet, the order waits for one.
 	TIFIOC TimeInForce = intexecution.TIFIOC
 
-	// TIFFOK requires the full order quantity to fill immediately or cancels with zero fills.
+	// TIFFOK requires the first book after the fill delay to fill the whole quantity, or cancels with zero
+	// fills. It waits for a book as TIFIOC does.
 	TIFFOK TimeInForce = intexecution.TIFFOK
 )
 
@@ -139,7 +141,8 @@ func (c *Context) LatestQuoteL1(symbol string) (QuoteL1, bool) {
 	}, true
 }
 
-// OrderBook returns a cloned read-only L2 order book snapshot for symbol.
+// OrderBook returns a cloned read-only L2 order book snapshot for symbol. It shows the L2 feed alone, while
+// orders match a book that also follows newer quotes and leaves out depth that earlier orders took.
 func (c *Context) OrderBook(symbol string) (OrderBookL2, bool) {
 	if c == nil || c.b.OrderBook == nil {
 		return OrderBookL2{}, false

@@ -22,6 +22,8 @@ type bookLineDefaults struct {
 }
 
 // LoadOrderBookL2JSONL parses L2 order book JSONL records (canonical StreamRecord or flat L2 JSON) into a causal Stream.
+// The timestamp of a flat record follows the package rules and is never moved, midnight included. It is an
+// error when it has no time of day, or neither a zone nor a market. The field timestamp_us is in microseconds.
 func LoadOrderBookL2JSONL(r io.Reader, symbol string, market instrument.Market) (*timeline.Stream, error) {
 	if r == nil {
 		return nil, fmt.Errorf("%w: nil reader", ErrInvalidCSV)
@@ -251,13 +253,12 @@ func decodeFlatL2Record(rec rawL2RecordJSON, def bookLineDefaults) (timeline.Fac
 	}
 	tsUs := rec.TimestampUs
 	if tsUs == 0 && strings.TrimSpace(rec.Timestamp) != "" {
-		_, tsUs, err = parseBarTimestamp(rec.Timestamp, mkt)
+		tsUs, err = parseInstant(rec.Timestamp, mkt)
 		if err != nil {
 			return timeline.Fact{}, err
 		}
-	}
-	if tsUs <= 0 {
-		return timeline.Fact{}, timeline.ErrInvalidTimestamp
+	} else if err := requirePlausibleEpoch(tsUs); err != nil {
+		return timeline.Fact{}, err
 	}
 	bids, err := decodeRawBookLevels(rec.Bids)
 	if err != nil {
