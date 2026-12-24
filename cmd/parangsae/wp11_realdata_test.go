@@ -450,7 +450,11 @@ func TestWP11RealDataEngineMatchesOracle(t *testing.T) {
 				}
 			}
 			switch {
-			case c.partBps == 0 || c.staysBelowCap:
+			case c.partBps == 0:
+			case c.staysBelowCap:
+				if out.capLimited > 0 {
+					t.Errorf("%s: %s: the %d bps cap now limits %d orders, so this case must be checked like the other capped ones", causeInput, c.name, c.partBps, out.capLimited)
+				}
 			case c.liquidity == instrument.LiquidityVolumeCap:
 				wp11AssertCapBinds(t, c.name, c.partBps, out)
 			case out.maxProviderFillToBarBps <= c.partBps:
