@@ -70,12 +70,16 @@ type yahooQuoteSeries struct {
 	Volume []json.RawMessage `json:"volume"`
 }
 
-// LoadYahooCSV parses a Yahoo Finance CSV stream using unadjusted Close prices.
-func LoadYahooCSV(r io.Reader, symbol string, market instrument.Market) (*timeline.Stream, error) {
-	return loadOHLCVCSVWithOptions(r, symbol, market, true)
+// LoadYahooCSV parses a Yahoo Finance CSV stream using unadjusted Close prices. It skips rows with null
+// cells and reads times and intervals as LoadOHLCVCSV does.
+func LoadYahooCSV(r io.Reader, symbol string, market instrument.Market, opts ...CSVOption) (*timeline.Stream, error) {
+	o := newCSVLoadOpts(market, opts)
+	o.skipNullRows = true
+	return loadBarCSV(r, symbol, o)
 }
 
 // ImportYahooCSV loads a Yahoo Finance CSV file and writes a canonical JSONL stream to outputPath.
+// For a file that needs WithInterval, call LoadYahooCSV and WriteStreamJSONL.
 func ImportYahooCSV(inputPath, outputPath, symbol string, market instrument.Market) (*timeline.Stream, error) {
 	f, err := os.Open(inputPath)
 	if err != nil {
@@ -263,7 +267,6 @@ func parseYahooBarRow(dt timeline.Date, sym string, mkt instrument.Market, raws 
 		Date:        dt,
 		Symbol:      sym,
 		Market:      mkt,
-		BarStartUs:  tsUs,
 		RawOpen:     prices[0],
 		RawHigh:     prices[1],
 		RawLow:      prices[2],

@@ -45,6 +45,9 @@ type BinanceImportConfig struct {
 }
 
 // LoadBinanceVisionKlines parses a Binance Vision kline CSV (13-digit ms or 16-digit us timestamps).
+// The interval of a bar is the time from its open_time to its close_time and must be 1m, 5m, 15m, 1h or
+// 1d. An intraday bar starts at open_time, a daily bar must start at 00:00 UTC, and both are available at
+// close_time.
 func LoadBinanceVisionKlines(r io.Reader, symbol string, market instrument.Market) (*timeline.Stream, error) {
 	if r == nil {
 		return nil, fmt.Errorf("%w: nil reader", ErrInvalidCSV)
@@ -140,8 +143,9 @@ func parseBinanceKlineRow(rec []string, sym string, market instrument.Market) (p
 	if err != nil {
 		return parsedBarRow{}, fmt.Errorf("close_time: %w", err)
 	}
-	if closeUs <= openUs {
-		return parsedBarRow{}, fmt.Errorf("close_time (%d) <= open_time (%d)", closeUs, openUs)
+	interval, err := klineInterval(openUs, closeUs)
+	if err != nil {
+		return parsedBarRow{}, err
 	}
 	var prices [4]fixed.Price
 	for i := range 4 {
@@ -161,7 +165,7 @@ func parseBinanceKlineRow(rec []string, sym string, market instrument.Market) (p
 		Date:        dt,
 		Symbol:      sym,
 		Market:      market,
-		BarStartUs:  closeUs,
+		Interval:    interval,
 		RawOpen:     prices[0],
 		RawHigh:     prices[1],
 		RawLow:      prices[2],
@@ -173,5 +177,22 @@ func parseBinanceKlineRow(rec []string, sym string, market instrument.Market) (p
 	if !isValidBarOHLC(bar) {
 		return parsedBarRow{}, fmt.Errorf("invalid OHLC bounds on %s", dt.ISO())
 	}
+	if interval != instrument.Interval1D {
+		bar.BarStartUs = openUs
+	}
 	return parsedBarRow{ts: closeUs, bar: bar}, nil
+}
+
+func klineInterval(openUs, closeUs timeline.UtcMicros) (instrument.BarInterval, error) {
+	for _, lastUnit := range []timeline.UtcMicros{1, timeline.UtcMicros(microsPerMilli)} {
+		interval, ok := intervalOfSpan(closeUs - openUs + lastUnit)
+		if !ok {
+			continue
+		}
+		if interval == instrument.Interval1D && !isLocalMidnight(openUs, instrument.MarketCryptoSpot) {
+			return 0, fmt.Errorf("daily kline with open_time %d does not start at 00:00 UTC", openUs)
+		}
+		return interval, nil
+	}
+	return 0, fmt.Errorf("open_time (%d) to close_time (%d) is no supported interval: %s", openUs, closeUs, supportedIntervals)
 }
