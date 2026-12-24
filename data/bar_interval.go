@@ -227,12 +227,10 @@ func isDailyStamp(stamp rowStamp, day timeline.Date, market instrument.Market) b
 	if isLocalMidnight(stamp.us, market) {
 		return true
 	}
-	earliest := day.KSTMarketOpenMicros()
-	switch {
-	case market == instrument.MarketUS:
-		earliest = day.USMarketOpenMicros()
-	case isCryptoMarket(market):
-		earliest = instrument.DailyBarCloseMicros(day, market) + 1 - microsPerMinute
+	open := day.KSTMarketOpenMicros()
+	if market == instrument.MarketUS {
+		open = day.USMarketOpenMicros()
 	}
-	return stamp.written == day && stamp.us >= earliest
+	lastMinute := instrument.DailyBarCloseMicros(day, market) - microsPerMinute
+	return stamp.written == day && (stamp.us == open || stamp.us >= lastMinute)
 }

@@ -60,9 +60,11 @@ type barKey struct {
 //   - In a file of timed rows, the spacing decides. Each symbol must have rows on consecutive days
 //     (daily bars) or evenly spaced rows 1, 5, 15 or 60 minutes apart (intraday bars). Any other
 //     spacing, one row for a symbol, and a mix of both forms are errors unless WithInterval is given.
-//   - A timed daily bar must be stamped at local midnight or from the open of its session on, and in
-//     crypto markets at midnight or in the last minute of the UTC day. It is available at the close of
-//     the session, or at the stamp when that is later.
+//   - A timed daily bar must be stamped at local midnight, at the exact open of its session, or from
+//     the last minute before the close (16:00 for US, 15:30 for KRX, the end of the UTC day for crypto)
+//     on. It is available at that close, or at the stamp when that is later. Two rows of one symbol
+//     with different times on one date are an error, not one bar. An epoch at midnight in a zone where
+//     that falls after the close, such as London in summer for US bars, reads as the evening before.
 //   - The time of an intraday bar is its start. The bar is available in its last microsecond, so an
 //     order placed on it can fill on the bar that follows. Its PrevClose is the last close of the
 //     previous date. Shift the times first when a source stamps the end of the bar.
