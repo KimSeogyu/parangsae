@@ -50,18 +50,19 @@ type TimeInForce = intexecution.TimeInForce
 
 const (
 	// TIFDay fills on the first bar after the fill delay or is rejected, so on intraday bars it lasts one bar
-	// and not the whole day. On a symbol with quotes or an order book it lasts until the session ends.
+	// and not the whole day. Matched against quotes or an order book it lasts until that session ends, but a
+	// bar still ends it after one try.
 	TIFDay TimeInForce = intexecution.TIFDay
 
 	// TIFGTC remains active across sessions up to the engine TTL.
 	TIFGTC TimeInForce = intexecution.TIFGTC
 
 	// TIFMOO executes at the open of the next regular bar, which is the opening auction only for daily bars.
-	// It is rejected on a symbol with quotes or an order book.
+	// It is rejected when it is matched against quotes or an order book instead of a bar.
 	TIFMOO TimeInForce = intexecution.TIFMOO
 
 	// TIFMOC executes at the close of the next regular bar, which is the closing auction only for daily bars.
-	// It is rejected on a symbol with quotes or an order book.
+	// It is rejected when it is matched against quotes or an order book instead of a bar.
 	TIFMOC TimeInForce = intexecution.TIFMOC
 )
 

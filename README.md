@@ -55,7 +55,7 @@ The strategy is a few lines in [`examples/etf_rebalance/main.go`](./examples/etf
 | `TrackBetaAudit` | Is this portfolio computed correctly, and does it survive delay and doubled costs? | `AUDIT_PASS`, `AUDIT_FAIL` |
 | `TrackAlpha` | Does it beat idle cash by more than luck, given how many strategies were tried? | `PROVEN_VALID`, `DEV_PASS`, `UNCOUNTED_PASS`, `REFUTED` |
 
-`AUDIT_PASS` is not a claim that a strategy makes money. Live trading asks for a `PROVEN_VALID` receipt that fits the run (same parameters, symbols, costs and idle rate) unless the operator overrides it.
+`AUDIT_PASS` is not a claim that a strategy makes money. Live trading asks for a `PROVEN_VALID` receipt that [fits the run](./docs/brokers.md#safety-gates) unless the operator overrides it.
 
 ## Limits
 
