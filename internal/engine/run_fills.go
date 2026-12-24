@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"cmp"
+
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
@@ -10,7 +12,6 @@ import (
 )
 
 func (rs *runState) processQueuedOrders(dt timeline.DecisionTime, ctxDate timeline.Date) error {
-	rs.books.resetConsumed()
 	if len(rs.queued) == 0 {
 		return nil
 	}
@@ -58,8 +59,16 @@ func (rs *runState) processSingleOrder(dt timeline.DecisionTime, ctxDate timelin
 		rs.rejectOrder(dt, rejectedBarDate(ctxDate, symBars), po.req, "delisted")
 		return pendingOrder{}, false, nil
 	}
-	if rs.books.hasStepSymbol(po.req.Symbol) && rs.books.hasMatchingBook(po.req.Symbol) {
-		return rs.processBookOrder(dt, ctxDate, po)
+	onBook := rs.books.hasStepSymbol(po.req.Symbol) && rs.books.hasMatchingBook(po.req.Symbol)
+	if onBook || !po.matchingSince.IsZero() {
+		session := rs.bookSessionOf(dt, po)
+		if po.expiresBefore(session) {
+			rs.rejectOrder(dt, session.date, po.req, "expired_day")
+			return pendingOrder{}, false, nil
+		}
+		if onBook && (len(symBars) == 0 || rs.books.matching[po.req.Symbol].isLiveIn(session)) {
+			return rs.processBookOrder(dt, session, po)
+		}
 	}
 	if len(symBars) == 0 {
 		if rs.books.hasMatchingBook(po.req.Symbol) {
@@ -84,6 +93,9 @@ func (rs *runState) processBarOrder(dt timeline.DecisionTime, po pendingOrder, s
 		return po, true, nil
 	}
 	bar := symBars[barIdx]
+	if err := rs.checkOrderMarket(po.req, cmp.Or(bar.Market, rs.cfg.Costs.Market)); err != nil {
+		return pendingOrder{}, false, err
+	}
 	po.missingBarSessions = 0
 	po.lastCheckedBarDate = bar.Date
 	po.barsRemaining--

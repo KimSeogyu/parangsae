@@ -27,6 +27,7 @@ type runState struct {
 	effMaturityDays   int
 	missingBarLimit   int
 	directBarMark     map[string]bool
+	quoteMarks        map[string]closingPrices
 	delistedSyms      map[string]bool
 	seenOrderIDs      map[string]bool
 	entitlementSpecs  map[string]entitlementMarkSpec
@@ -97,6 +98,7 @@ func newRunState(stream *timeline.Stream, strat Strategy, cfg RunConfig, numTime
 		effMaturityDays = 90
 	}
 	led := ledger.New(cfg.InitialCash, cfg.Accounting)
+	led.BaseCurrency = ledger.MarketCurrency(cfg.Costs.Market)
 	res := &RunResult{
 		Mode:                  cfg.Mode,
 		FinalLedger:           led,
@@ -104,6 +106,7 @@ func newRunState(stream *timeline.Stream, strat Strategy, cfg RunConfig, numTime
 		AllFillsVerifiedRaw:   true,
 		Marks:                 make(map[string]fixed.Price),
 		VerifiedMarks:         make(map[string]bool),
+		MarkDates:             make(map[string]timeline.Date),
 		ZeroBasisEntitlements: make(map[string]bool),
 	}
 	return &runState{
@@ -117,6 +120,7 @@ func newRunState(stream *timeline.Stream, strat Strategy, cfg RunConfig, numTime
 		effMaturityDays:   effMaturityDays,
 		missingBarLimit:   max(MaxMissingBarSessions, cfg.FillDelayBars+4),
 		directBarMark:     make(map[string]bool),
+		quoteMarks:        make(map[string]closingPrices),
 		delistedSyms:      make(map[string]bool),
 		seenOrderIDs:      make(map[string]bool, minRecordGrowth),
 		entitlementSpecs:  make(map[string]entitlementMarkSpec),
@@ -156,6 +160,7 @@ func Run(stream *timeline.Stream, strat Strategy, cfg RunConfig) (*RunResult, er
 	if err := rs.finalizeOpenEpisodes(); err != nil {
 		return nil, err
 	}
+	rs.recordMarkDates()
 	return rs.res, nil
 }
 
@@ -178,6 +183,7 @@ func (rs *runState) rejectOrder(dt timeline.DecisionTime, date timeline.Date, re
 }
 
 func (rs *runState) step(dt timeline.DecisionTime) error {
+	fillsBefore := len(rs.res.Fills)
 	explicitDate, err := rs.ingestStepFacts(dt)
 	if err != nil {
 		return err
@@ -188,6 +194,9 @@ func (rs *runState) step(dt timeline.DecisionTime) error {
 	}
 	if err := rs.applyStepActions(dt, ctxDate); err != nil {
 		return err
+	}
+	if len(rs.stepActions) > 0 {
+		rs.markHoldingsAtClosingPrices()
 	}
 	rs.snapshotOpenMarks()
 	rs.updateBarMarks()
@@ -201,6 +210,9 @@ func (rs *runState) step(dt timeline.DecisionTime) error {
 	}
 	if err := rs.processQueuedOrders(dt, ctxDate); err != nil {
 		return err
+	}
+	if len(rs.res.Fills) > fillsBefore {
+		rs.markHoldingsAtClosingPrices()
 	}
 	if err := rs.closeFlatEpisodes(ctxDate); err != nil {
 		return err

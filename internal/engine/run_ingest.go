@@ -154,6 +154,9 @@ func (rs *runState) invokeStrategy(dt timeline.DecisionTime, ctxDate timeline.Da
 		allowShort:   rs.cfg.AllowShort,
 	}
 	for _, ord := range canonical {
+		if err := rs.checkSubmittedOrderMarkets(ord); err != nil {
+			return err
+		}
 		if reason := validateOrderSubmission(ord, vc); reason != "" {
 			rs.rejectOrder(dt, ctxDate, ord, reason)
 			continue

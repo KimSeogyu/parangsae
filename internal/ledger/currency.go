@@ -5,6 +5,7 @@ import (
 	"math/big"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -28,6 +29,17 @@ var (
 
 func ValidCurrency(c Currency) bool {
 	return c == CurrencyKRW || c == CurrencyUSD || c == CurrencyUSDT
+}
+
+func MarketCurrency(m instrument.Market) Currency {
+	switch m {
+	case instrument.MarketUS:
+		return CurrencyUSD
+	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
+		return CurrencyUSDT
+	default:
+		return CurrencyKRW
+	}
 }
 
 func NewWithCurrency(initialCash fixed.Cash, base Currency, accounting LotAccounting) (*Ledger, error) {

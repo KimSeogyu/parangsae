@@ -36,42 +36,69 @@ func (rs *runState) effectiveBookMarket(po pendingOrder) instrument.Market {
 	return rs.cfg.Costs.Market
 }
 
-func (rs *runState) processBookOrder(dt timeline.DecisionTime, ctxDate timeline.Date, po pendingOrder) (pendingOrder, bool, error) {
+func (rs *runState) bookSessionOf(dt timeline.DecisionTime, po pendingOrder) bookSession {
+	market := rs.effectiveBookMarket(po)
+	return bookSession{market: market, date: instrument.DateAt(dt.Micros(), market)}
+}
+
+func (rs *runState) processBookOrder(dt timeline.DecisionTime, session bookSession, po pendingOrder) (pendingOrder, bool, error) {
 	if dt.Micros() <= po.submittedAt.Micros() {
 		return po, true, nil
 	}
-	effMarket := rs.effectiveBookMarket(po)
-	bookDate := rs.books.bookDateForSymbol(po.req.Symbol, effMarket, ctxDate)
+	if err := rs.checkOrderMarket(po.req, session.market); err != nil {
+		return pendingOrder{}, false, err
+	}
+	bookDate := session.date
 	po.missingBarSessions = 0
 	po.lastCheckedBarDate = bookDate
 	po.barsRemaining--
 	if po.barsRemaining > 0 {
 		return po, true, nil
 	}
-	if reason := rs.checkBookOrderPreconditions(po, effMarket, bookDate); reason != "" {
+	if po.matchingSince.IsZero() {
+		po.matchingSince = session.date
+	}
+	if reason := rs.checkBookOrderPreconditions(po, session); reason != "" {
 		rs.rejectOrder(dt, bookDate, po.req, reason)
 		return pendingOrder{}, false, nil
 	}
-	slices, remTicks := rs.planBookMatches(po, effMarket)
+	book := rs.books.matching[po.req.Symbol]
+	if !book.isLiveIn(session) {
+		return rs.requeueBookUnmatched(dt, bookDate, po)
+	}
+	slices, remTicks := planBookMatches(book, po, session)
 	if po.req.TIF == execution.TIFFOK && remTicks > 0 {
 		rs.rejectOrder(dt, bookDate, po.req, "fok_insufficient_depth")
 		return pendingOrder{}, false, nil
 	}
 	if len(slices) == 0 {
+		if po.req.TIF == execution.TIFIOC {
+			rs.rejectOrder(dt, bookDate, po.req, "ioc_remainder_canceled")
+			return pendingOrder{}, false, nil
+		}
 		return rs.requeueBookUnmatched(dt, bookDate, po)
 	}
-	bctx := bookFillCtx{dt: dt, bookDate: bookDate, market: effMarket, po: po}
+	bctx := bookFillCtx{dt: dt, bookDate: bookDate, market: session.market, po: po}
 	return rs.executeBookSlices(bctx, slices)
 }
 
-func (rs *runState) checkBookOrderPreconditions(po pendingOrder, effMarket instrument.Market, bookDate timeline.Date) string {
+func (po pendingOrder) expiresBefore(session bookSession) bool {
+	isDayOrder := po.req.TIF == 0 || po.req.TIF == execution.TIFDay
+	return isDayOrder && !po.matchingSince.IsZero() && session.date.After(po.matchingSince)
+}
+
+func (rs *runState) checkBookOrderPreconditions(po pendingOrder, session bookSession) string {
 	if po.req.Type != execution.OrderMarket && po.req.Type != execution.OrderLimit {
 		return "unsupported_book_order_type"
 	}
-	if isKRXMarket(effMarket) && po.req.Qty.Ticks()%fixed.Scale != 0 {
+	if po.req.TIF == execution.TIFMOO || po.req.TIF == execution.TIFMOC {
+		return "unsupported_book_tif"
+	}
+	isKRX := isKRXMarket(session.market)
+	if isKRX && po.req.Qty.Ticks()%fixed.Scale != 0 {
 		return "fractional_krx_qty"
 	}
-	if po.req.Type == execution.OrderLimit && isKRXMarket(effMarket) && !instrument.IsOnKRXTickGrid(po.req.LimitPrice, effMarket, bookDate) {
+	if po.req.Type == execution.OrderLimit && isKRX && !instrument.IsOnKRXTickGrid(po.req.LimitPrice, session.market, session.date) {
 		return "limit_price_off_tick_grid"
 	}
 	if !po.req.ReduceOnly {
@@ -96,42 +123,16 @@ func bookLevelCrosses(req execution.OrderRequest, lvPrice fixed.Price) bool {
 	return lvPrice.Ticks() >= req.LimitPrice.Ticks()
 }
 
-func matchingBookLevels(bs *bookState, sym string, isBuy bool) ([]pit.BookLevel, bool) {
-	if bs == nil {
-		return nil, false
-	}
-	if b, ok := bs.l2Books[sym]; ok {
-		if isBuy {
-			return b.asks, true
-		}
-		return b.bids, true
-	}
-	if q, ok := bs.latestQuotes[sym]; ok {
-		if isBuy && q.AskPrice.Ticks() > 0 && q.AskQty.Ticks() > 0 {
-			return []pit.BookLevel{{Price: q.AskPrice, Qty: q.AskQty}}, true
-		}
-		if !isBuy && q.BidPrice.Ticks() > 0 && q.BidQty.Ticks() > 0 {
-			return []pit.BookLevel{{Price: q.BidPrice, Qty: q.BidQty}}, true
-		}
-		return nil, true
-	}
-	return nil, false
-}
-
-func (rs *runState) planBookMatches(po pendingOrder, effMarket instrument.Market) ([]bookFillSlice, int64) {
+func planBookMatches(book *matchingBook, po pendingOrder, session bookSession) ([]bookFillSlice, int64) {
 	isBuy := po.req.Side == ledger.SideBuy
-	levels, ok := matchingBookLevels(rs.books, po.req.Symbol, isBuy)
-	if !ok || len(levels) == 0 {
-		return nil, po.req.Qty.Ticks()
-	}
 	rem := po.req.Qty.Ticks()
-	isKRX := isKRXMarket(effMarket)
+	isKRX := isKRXMarket(session.market)
 	var out []bookFillSlice
-	for _, lv := range levels {
+	for _, lv := range book.levelsIn(isBuy, session) {
 		if !bookLevelCrosses(po.req, lv.Price) {
 			break
 		}
-		avail := lv.Qty.Ticks() - rs.books.consumed(po.req.Symbol, isBuy, lv.Price.Ticks())
+		avail := lv.Qty.Ticks() - book.taken[depthLevel{ask: isBuy, priceTicks: lv.Price.Ticks()}].takenTicks
 		if avail <= 0 {
 			continue
 		}
@@ -152,10 +153,6 @@ func (rs *runState) planBookMatches(po pendingOrder, effMarket instrument.Market
 }
 
 func (rs *runState) requeueBookUnmatched(dt timeline.DecisionTime, bookDate timeline.Date, po pendingOrder) (pendingOrder, bool, error) {
-	if po.req.TIF == execution.TIFIOC {
-		rs.rejectOrder(dt, bookDate, po.req, "ioc_remainder_canceled")
-		return pendingOrder{}, false, nil
-	}
 	if po.req.TIF == execution.TIFGTC && advanceGTCTTL(&po, bookDate) {
 		rs.rejectOrder(dt, bookDate, po.req, "expired_gtc_ttl")
 		return pendingOrder{}, false, nil
@@ -269,7 +266,8 @@ func (rs *runState) commitBookSlicesLoop(bctx bookFillCtx, slices []bookFillSlic
 			rs.rejectOrder(bctx.dt, bctx.bookDate, bctx.po.req, err.Error())
 			return filledTicks, true, nil
 		}
-		rs.books.consume(bctx.po.req.Symbol, isBuy, sl.price.Ticks(), sl.qtyTicks)
+		rs.books.matching[bctx.po.req.Symbol].take(depthLevel{ask: isBuy, priceTicks: sl.price.Ticks()}, sl.qtyTicks)
+		rs.seedMarkFromFill(bctx.po.req.Symbol, sl.price)
 		rs.recordFill(bctx.dt, prep.ev, true)
 		if err := rs.recordFillEpisode(fillEpisodeUpdate{
 			symbol:     bctx.po.req.Symbol,
