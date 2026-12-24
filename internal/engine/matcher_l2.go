@@ -63,6 +63,9 @@ func (rs *runState) processBookOrder(dt timeline.DecisionTime, session bookSessi
 		return pendingOrder{}, false, nil
 	}
 	book := rs.books.matching[po.req.Symbol]
+	if !book.isLiveIn(session) {
+		return rs.requeueBookUnmatched(dt, bookDate, po)
+	}
 	slices, remTicks := planBookMatches(book, po, session)
 	if po.req.TIF == execution.TIFFOK && remTicks > 0 {
 		rs.rejectOrder(dt, bookDate, po.req, "fok_insufficient_depth")

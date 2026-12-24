@@ -59,14 +59,14 @@ func (rs *runState) processSingleOrder(dt timeline.DecisionTime, ctxDate timelin
 		rs.rejectOrder(dt, rejectedBarDate(ctxDate, symBars), po.req, "delisted")
 		return pendingOrder{}, false, nil
 	}
-	hasBookFact := rs.books.hasStepSymbol(po.req.Symbol)
-	if hasBookFact || !po.matchingSince.IsZero() {
+	onBook := rs.books.hasStepSymbol(po.req.Symbol) && rs.books.hasMatchingBook(po.req.Symbol)
+	if onBook || !po.matchingSince.IsZero() {
 		session := rs.bookSessionOf(dt, po)
 		if po.expiresBefore(session) {
 			rs.rejectOrder(dt, session.date, po.req, "expired_day")
 			return pendingOrder{}, false, nil
 		}
-		if hasBookFact && rs.books.matching[po.req.Symbol].isLiveIn(session) {
+		if onBook && (len(symBars) == 0 || rs.books.matching[po.req.Symbol].isLiveIn(session)) {
 			return rs.processBookOrder(dt, session, po)
 		}
 	}
