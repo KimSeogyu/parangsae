@@ -39,8 +39,9 @@ After every engine step `ledger.ConservationCheck` proves with `math/big.Int` th
 ## Fills
 
 - **Bars.** An order fills on a bar that opens after the order was submitted. `volume_cap` limits the fills of a bar to `MaxParticipationBps` of its volume (10% by default) and is the default. `etf_lp`, which the command line uses for `KRX_ETF` in a beta audit, has no size limit; see [the court rules](./court.md#fill-size-of-krx-etfs).
-- **Quotes and order books.** An order walks the opposite levels of the book by price. Depth that an order took stays taken until a quote, delta or snapshot really changes that level, so none is used twice, in one step or across steps. An older sequence number is refused.
-- **Intraday bars** fill the same way: an order placed during one bar fills on the next one. See the [rules of the loaders](./quickstart.md#4-import-other-formats).
+- **Quotes and order books.** An order walks the opposite levels of the book by price. Depth that an order took stays taken until a quote, delta or snapshot really changes that level, so none is used twice, in one step or across steps. An older sequence number is refused. A `TIFDay` order ends with its session, and `TIFMOO` and `TIFMOC` orders are rejected, because a book has no auction.
+- **Value of a holding.** With quotes or a book, a long is valued at the best bid and a short at the best ask, not at the midpoint. A quote with only an ask can lower the value of a long but never raise it.
+- **Intraday bars** fill the same way: an order placed on one bar fills on the next one. See the [rules of the loaders](./quickstart.md#4-import-other-formats).
 - **Short selling** needs a locate id, which `strategy.Order` cannot carry. So the public API rejects every short order, with `Config.AllowShort` too (`locate_required`).
 
 ## Perpetual futures and currencies: ledger code only

@@ -158,7 +158,9 @@ func (r *Result) InternalResult() *intengine.RunResult {
 	return r.raw
 }
 
-// Run executes strat causally over stream using cfg in backtest mode.
+// Run executes strat causally over stream using cfg in backtest mode. The account is kept in the currency of
+// cfg.Costs.Market. An order for a perpetual future or in another currency ends the run with
+// ErrPerpUnsupported or ErrForeignCurrency.
 func Run(stream *timeline.Stream, strat strategy.Strategy, cfg Config) (*Result, error) {
 	if stream == nil {
 		return nil, errors.New("engine: nil stream")

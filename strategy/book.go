@@ -141,7 +141,8 @@ func (c *Context) LatestQuoteL1(symbol string) (QuoteL1, bool) {
 	}, true
 }
 
-// OrderBook returns a cloned read-only L2 order book snapshot for symbol.
+// OrderBook returns a cloned read-only L2 order book snapshot for symbol. It shows the L2 feed alone, while
+// orders match a book that also follows newer quotes and leaves out depth that earlier orders took.
 func (c *Context) OrderBook(symbol string) (OrderBookL2, bool) {
 	if c == nil || c.b.OrderBook == nil {
 		return OrderBookL2{}, false

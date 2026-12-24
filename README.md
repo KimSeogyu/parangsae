@@ -55,11 +55,11 @@ The strategy is a few lines in [`examples/etf_rebalance/main.go`](./examples/etf
 | `TrackBetaAudit` | Is this portfolio computed correctly, and does it survive delay and doubled costs? | `AUDIT_PASS`, `AUDIT_FAIL` |
 | `TrackAlpha` | Does it beat idle cash by more than luck, given how many strategies were tried? | `PROVEN_VALID`, `DEV_PASS`, `UNCOUNTED_PASS`, `REFUTED` |
 
-`AUDIT_PASS` is not a claim that a strategy makes money. Live trading asks for a `PROVEN_VALID` receipt unless the operator overrides it.
+`AUDIT_PASS` is not a claim that a strategy makes money. Live trading asks for a `PROVEN_VALID` receipt that fits the run (same parameters, symbols, costs and idle rate) unless the operator overrides it.
 
 ## Limits
 
-- **Brokers.** `parangsae live` (modes `paper`, `sim` and `live`) works with KIS only. Alpaca, IBKR and Binance are Go adapters in [`broker`](./broker); no command uses them. The safety gates belong to `GuardedExecutor`; an adapter called directly has none, and a Go program that uses the executor must open the log, compare accounts and report losses itself. See [brokers](./docs/brokers.md).
+- **Brokers.** `parangsae live` (modes `paper`, `sim` and `live`) works with KIS only. Alpaca, IBKR and Binance are Go adapters in [`broker`](./broker); no command uses them. The order limits, the receipt check and the order log belong to `GuardedExecutor`; an adapter called directly has none of them, and a Go program that uses the executor must open the log, compare accounts and report losses itself. See [brokers](./docs/brokers.md).
 - **Perpetual futures, margin, funding, FX and liquidation** exist only as code in `internal/ledger`. No engine, court or command uses them. An order for a `CRYPTO_PERP` instrument, or for one in another currency than the account, ends a run with an error. The account currency is the currency of the cost market.
 - **Short selling** through the public Go API is always rejected, also with `AllowShort`, because `strategy.Order` has no locate field.
 - **Counted alpha verdicts** (`DEV_PASS`, `PROVEN_VALID`) are possible only inside a clone or fork of this repository. In your own module the best alpha result is `UNCOUNTED_PASS`.

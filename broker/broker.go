@@ -26,12 +26,14 @@ type Mode = execution.Mode
 type GuardedExecutor = execution.GuardedExecutor
 
 // LiveSafetyFlags configures mode gating, notional caps, daily loss limits, and proven receipts.
+// MaxOrderKRW converts an order in another currency only with FXRatesToBase.
 type LiveSafetyFlags = execution.LiveSafetyFlags
 
 // AccountState holds reconciled cash balances, positions, and working orders from a broker.
 type AccountState = execution.AccountState
 
 // OrderRequest specifies a single broker order submission.
+// Alpaca, IBKR, and Binance clients refuse an order without a Market.
 type OrderRequest = execution.OrderRequest
 
 // OrderReport describes the acknowledged, filled, canceled, or rejected state of an order.
@@ -176,6 +178,7 @@ func LoadSecretsFrom(paths []string, getenv func(string) string) *SecretsStore {
 }
 
 // NewKISClient constructs a KIS trading client from cfg.
+// ModePaper refuses the KIS production server and ModeLive refuses the paper server.
 func NewKISClient(cfg KISConfig) (*KISClient, error) {
 	if cfg.Mode == ModeSim {
 		return nil, fmt.Errorf("%w: ModeSim requires NewKISQuoteClient", kis.ErrAPIRejected)

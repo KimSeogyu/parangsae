@@ -14,7 +14,7 @@ The court runs a strategy several times under changed conditions and returns a v
 ### The four propositions
 
 1. **P1, no lookahead.** The court changes prices, filings and other facts after a decision time (up to 32 different times) and runs again. Everything before that time must be identical to the last tick.
-2. **P2, real fills and exact books.** Fills need verified raw prices or a valid book. The ledger must balance to 0 ticks after every step. The last price of an open position must be at most `engine.MaxMissingBarSessions` sessions old.
+2. **P2, real fills and exact books.** Fills need verified raw prices or a valid book. The ledger must balance to 0 ticks after every step. The price that values an open position must be at most `engine.MaxMissingBarSessions` sessions old.
 3. **P3, the edge survives.** Final equity must beat idle cash at `IdleCashRateBps`, with at least one fill. It must still do so when
    - every order is delayed by one more bar,
    - commission, slippage and taxes are doubled,
@@ -38,7 +38,9 @@ On the command line, `court` and `compare` end the development period at 2025-01
 - has the same holdout data digest, **or**
 - covers a period that overlaps this one by even one day.
 
-One unlock therefore closes that period for **every** strategy in the log, also for hypotheses that were registered earlier and never opened it. Before the unlock is written, the court refuses a holdout stream that it can see is unfit: no prices, broken book updates, a symbol on another kind of market than in development, a new symbol that the account cannot trade (a perpetual or another currency), or no bar or book on which an order could fill one bar late. The unlock is written before the holdout runs. If the run then crashes or stops with an error, the period stays used, and no command can undo that. The trial log records such a run as `HOLDOUT_NOT_EVALUATED`; the printed verdict and the receipt still say `REFUTED`, with the error in P4. A refused stream does not use up the period, but the run counts as one more trial. The command also asks for a `--receipt-out` that it can write before it unlocks. Decide which hypothesis gets the period first. The refusal always says `holdout already unlocked for hypothesis or prereg`, also when only the dates overlap.
+One unlock therefore closes that period for **every** strategy in the log, also for hypotheses that were registered earlier and never opened it. Before the unlock is written, the court refuses a holdout stream that it can see is unfit: no prices, broken book updates, a symbol on another kind of market than in development, a new symbol that the account cannot trade (a perpetual or another currency), or no bar or book on which an order could fill one bar late. A stream refused by these checks does not use up the period, but **the run still counts as one more trial**, because its development result is already known. The command itself stops earlier, without counting a trial, when `--receipt-out` is missing or cannot be written, or when the stream lacks the fixed symbols of a monthly ETF strategy.
+
+The unlock is written before the holdout runs. If the run then crashes or stops with an error, the period stays used, and no command can undo that. When an error leaves the holdout undecided, the trial log records the result as `HOLDOUT_NOT_EVALUATED`; the printed verdict and the receipt still say `REFUTED`, with the error in P4. After a crash the log holds the unlock without a result. Decide which hypothesis gets the period first. The refusal always says `holdout already unlocked for hypothesis or prereg`, also when only the dates overlap.
 
 ### Fill size of KRX ETFs
 

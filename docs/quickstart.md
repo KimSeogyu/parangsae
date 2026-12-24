@@ -145,9 +145,10 @@ In Go, `data.LoadOHLCVCSV` with an empty symbol reads a CSV with a `symbol` colu
 Rules and limits of the loaders:
 
 - **Time zones.** A timestamp without an offset, such as `2024-01-02 09:30:00`, is read as the local time of the market: Korean time for KRX, New York time for US, UTC for crypto. A time with an offset (`2024-01-02T09:30:00-05:00`) or an epoch is that instant. A plain date means the close of that session; use it for daily bars, because a daily bar with a time of day is read only at local midnight, at the open, or from the last minute before the close on.
-- **Intraday bars.** Bars of 1, 5, 15 and 60 minutes are read as such; the time of a bar is its start. An order fills on the next bar that opens after it was placed, also within the same day. A bar without volume counts as halted: nothing fills on it, and a position whose last bar has no volume fails `P2`.
+- **Intraday bars.** Bars of 1, 5, 15 and 60 minutes are read as such; the time of a bar is its start. The spacing of the rows decides the interval. If they are uneven, or a symbol has only one row, the import fails until you state it: `--interval 5M` (`1D`, `1M`, `5M`, `15M` or `60M`), in Go `data.WithInterval`. An order fills on the next bar that opens after it was placed, also within the same day. A bar without volume counts as halted: nothing fills on it, and a position whose last bar has no volume fails `P2`. A `TIFDay` limit order is tried on one bar only; use `TIFGTC` to keep it for later bars.
+- **Older stream files.** Import intraday files again, Binance ones included, if their stream was written before `import` had `--interval`. Such a stream still loads without an error, but its bars count as daily bars, so the result is wrong. The same holds for Binance files imported without `--market`, which were stored as US stocks.
 - **Large numbers.** One price, quantity or volume can be at most about 92.2 billion (`92233720368.54775807`). The loaders refuse a file with a larger volume, which some crypto tokens reach in a day.
-- **Funding rates** are visible to a strategy as a series. They do not change cash.
+- **Funding rates** are visible to a strategy as a series. They do not change cash, and an order for a perpetual ends the run with an error.
 
 ## 5. Test a claim that a strategy has an edge
 

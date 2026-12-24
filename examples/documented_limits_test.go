@@ -212,3 +212,65 @@ func TestIntradayOrderFillsOnTheNextBarAlsoWithinTheSameDay(t *testing.T) {
 		})
 	}
 }
+
+type orderOnFirstFact struct {
+	order strategy.Order
+	sent  bool
+}
+
+func (*orderOnFirstFact) Name() string { return "order_on_first_fact" }
+
+func (s *orderOnFirstFact) OnBar(*strategy.Context) ([]strategy.Order, error) {
+	if s.sent {
+		return nil, nil
+	}
+	s.sent = true
+	return []strategy.Order{s.order}, nil
+}
+
+func TestTimeInForceOnIntradayBarsAndQuotes(t *testing.T) {
+	bars := must[*timeline.Stream](t)(data.LoadOHLCVCSV(strings.NewReader("date,open,high,low,close,volume\n"+
+		"2024-01-02 09:30:00,100,100,100,100,1000\n"+
+		"2024-01-02 10:30:00,200,210,190,205,1000\n"+
+		"2024-01-02 11:30:00,55,60,50,55,1000\n"), "SPY", instrument.MarketUS))
+	quotes := must[*timeline.Stream](t)(data.LoadQuotesL1CSV(strings.NewReader("timestamp,bid_price,bid_qty,ask_price,ask_qty\n"+
+		"2024-01-02 09:30:00,99,1,100,1\n"+
+		"2024-01-02 09:31:00,99,1,100,1\n"), "SPY", instrument.MarketUS))
+	market := must[strategy.Order](t)(strategy.MarketBuy("SPY", 1))
+	limitAt60 := must[strategy.Order](t)(strategy.LimitBuy("SPY", 1, 60))
+	for name, tc := range map[string]struct {
+		stream     *timeline.Stream
+		order      strategy.Order
+		tif        strategy.TimeInForce
+		wantPrice  int64
+		wantReason string
+	}{
+		"day limit order ends after one bar":      {stream: bars, order: limitAt60, tif: strategy.TIFDay, wantReason: "limit_not_reached"},
+		"GTC limit order waits for a later bar":   {stream: bars, order: limitAt60, tif: strategy.TIFGTC, wantPrice: 55},
+		"MOO order takes the next bar's open":     {stream: bars, order: market, tif: strategy.TIFMOO, wantPrice: 200},
+		"MOC order takes the next bar's close":    {stream: bars, order: market, tif: strategy.TIFMOC, wantPrice: 205},
+		"MOO order is rejected on quotes":         {stream: quotes, order: market, tif: strategy.TIFMOO, wantReason: "unsupported_book_tif"},
+		"MOC order is rejected on quotes":         {stream: quotes, order: market, tif: strategy.TIFMOC, wantReason: "unsupported_book_tif"},
+		"day market order fills on a later quote": {stream: quotes, order: market, tif: strategy.TIFDay, wantPrice: 100},
+	} {
+		t.Run(name, func(t *testing.T) {
+			order := tc.order
+			order.TIF = tc.tif
+			res, err := engine.Run(tc.stream, &orderOnFirstFact{order: order}, engine.DefaultConfig(instrument.MarketUS))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var price int64
+			for _, fill := range res.Fills() {
+				price = fill.Price.Ticks() / fixed.Scale
+			}
+			var reason string
+			for _, rejected := range res.RejectedOrders() {
+				reason = rejected.Reason
+			}
+			if price != tc.wantPrice || reason != tc.wantReason {
+				t.Errorf("filled at %d, rejected for %q; want %d and %q", price, reason, tc.wantPrice, tc.wantReason)
+			}
+		})
+	}
+}

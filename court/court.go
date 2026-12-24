@@ -95,7 +95,9 @@ type Request struct {
 
 	// UnlockHoldout evaluates HoldoutStream once. It needs a PreregPath inside this repository
 	// and is refused with ScratchTrialLogPath, without a trial log, and in TrackBetaAudit. One
-	// unlock closes the period of HoldoutStream for every strategy in the trial log.
+	// unlock closes the period of HoldoutStream for every strategy in the trial log, also when the
+	// run then ends with an error. A stream that Judge refuses before the unlock does not
+	// use up the period but still counts one trial.
 	UnlockHoldout bool
 
 	// StrategyFactory constructs fresh isolated strategy instances for stress and mutation runs.
