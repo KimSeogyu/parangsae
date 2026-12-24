@@ -1,6 +1,7 @@
 package court
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -8,8 +9,11 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/eval"
 	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
+
+var ErrAlphaLiquidityPolicy = errors.New("court: the alpha track refuses liquidity policy etf_lp, which has no fill size limit; use volume_cap, or the beta_audit track")
 
 type judgeContext struct {
 	trialLog        TrialLog
@@ -39,6 +43,13 @@ type p4Result struct {
 	sealedDevPass       bool
 }
 
+func CheckLiquidityPolicy(track Track, policy instrument.LiquidityPolicy) error {
+	if track == TrackAlpha && policy == instrument.LiquidityETFLP {
+		return ErrAlphaLiquidityPolicy
+	}
+	return nil
+}
+
 func validateJudgeRequest(req TrialRequest) (engine.Strategy, error) {
 	switch req.Track {
 	case TrackAlpha:
@@ -51,6 +62,9 @@ func validateJudgeRequest(req TrialRequest) (engine.Strategy, error) {
 		}
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrInvalidTrack, req.Track)
+	}
+	if err := CheckLiquidityPolicy(req.Track, req.Config.LiquidityPolicy); err != nil {
+		return nil, err
 	}
 	if req.Stream == nil {
 		return nil, ErrMissingStream

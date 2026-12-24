@@ -60,7 +60,7 @@ func parseCourtFlags(args []string) (courtFlags, error) {
 	fs.StringVar(&cf.strategyName, "strategy", "tender", courtStrategyUsage())
 	fs.StringVar(&cf.marketName, "market", "KRX_KOSPI", "default cost market: KRX_KOSPI | KRX_KOSDAQ | KRX_ETF | US | CRYPTO_SPOT | CRYPTO_PERP")
 	fs.StringVar(&cf.trackName, "track", "alpha", "evaluation track: alpha | beta_audit")
-	fs.StringVar(&cf.liquidityPolicy, "liquidity-policy", "auto", "liquidity policy: auto | volume_cap | etf_lp")
+	fs.StringVar(&cf.liquidityPolicy, "liquidity-policy", "auto", "liquidity policy: auto | volume_cap | etf_lp; etf_lp has no fill size limit and is for beta_audit only; auto is etf_lp for KRX_ETF under beta_audit and volume_cap otherwise")
 	fs.StringVar(&cf.benchmarkSymbol, "benchmark", "", "optional benchmark symbol in --stream for beta_audit")
 	fs.Int64Var(&cf.maxPartBps, "max-participation-bps", 1000, "per-bar volume participation cap in bps [0..10000]; recorded in the receipt config")
 	fs.StringVar(&cf.hypothesisID, "hypothesis", "", "unique hypothesis id")

@@ -6,10 +6,7 @@ import (
 )
 
 func TestLiquidityPolicyRoundTripAndDefaults(t *testing.T) {
-	if got := DefaultLiquidityPolicy(MarketKRXETF); got != LiquidityETFLP {
-		t.Fatalf("DefaultLiquidityPolicy(KRXETF) = %v, want LiquidityETFLP", got)
-	}
-	for _, m := range []Market{MarketKRXKOSPI, MarketKRXKOSDAQ, MarketUS, Market(0)} {
+	for _, m := range []Market{MarketKRXETF, MarketKRXKOSPI, MarketKRXKOSDAQ, MarketUS, Market(0)} {
 		if got := DefaultLiquidityPolicy(m); got != LiquidityVolumeCap {
 			t.Fatalf("DefaultLiquidityPolicy(%v) = %v, want LiquidityVolumeCap", m, got)
 		}

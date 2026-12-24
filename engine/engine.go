@@ -33,7 +33,8 @@ type Config struct {
 	// Costs configures explicit fee, slippage, and tax schedules.
 	Costs instrument.CostSchedule
 
-	// LiquidityPolicy selects volume participation capping or ETF LP liquidity.
+	// LiquidityPolicy selects volume participation capping or ETF LP liquidity, which has no fill
+	// size limit and which court.TrackAlpha refuses.
 	LiquidityPolicy instrument.LiquidityPolicy
 
 	// IdleCashRateBps is the annualized risk-free rate applied to idle cash.
@@ -68,7 +69,8 @@ func defaultCosts(market instrument.Market) instrument.CostSchedule {
 	}
 }
 
-// DefaultConfig returns a standard backtest Config with the default cost schedule of market.
+// DefaultConfig returns a standard backtest Config with the default cost schedule of market and
+// fills capped at 10% of the bar volume.
 func DefaultConfig(market instrument.Market) Config {
 	initCash, _ := fixed.CashFromInt(100_000_000)
 	return Config{

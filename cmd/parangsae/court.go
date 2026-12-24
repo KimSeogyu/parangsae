@@ -59,11 +59,18 @@ func parseCourtTrack(raw string) (court.Track, error) {
 	}
 }
 
-func resolveCourtLiquidityPolicy(raw string, mkt instrument.Market) (instrument.LiquidityPolicy, error) {
+func resolveCourtLiquidityPolicy(raw string, track court.Track, mkt instrument.Market) (instrument.LiquidityPolicy, error) {
 	if s := strings.TrimSpace(raw); s == "" || s == "auto" {
+		if track == court.TrackBetaAudit && mkt == instrument.MarketKRXETF {
+			return instrument.LiquidityETFLP, nil
+		}
 		return instrument.DefaultLiquidityPolicy(mkt), nil
 	}
-	return instrument.ParseLiquidityPolicy(raw)
+	policy, err := instrument.ParseLiquidityPolicy(raw)
+	if err != nil {
+		return policy, err
+	}
+	return policy, court.CheckLiquidityPolicy(track, policy)
 }
 
 func defaultCostScheduleForMarket(mkt instrument.Market) instrument.CostSchedule {
@@ -103,7 +110,7 @@ func resolveCourtInputs(cf courtFlags, logger *slog.Logger) (courtParsedInputs, 
 		logger.Error("invalid track", "track", cf.trackName, "err", err)
 		return courtParsedInputs{}, false
 	}
-	liqPolicy, err := resolveCourtLiquidityPolicy(cf.liquidityPolicy, mkt)
+	liqPolicy, err := resolveCourtLiquidityPolicy(cf.liquidityPolicy, track, mkt)
 	if err != nil {
 		logger.Error("invalid liquidity-policy", "liquidity_policy", cf.liquidityPolicy, "err", err)
 		return courtParsedInputs{}, false
