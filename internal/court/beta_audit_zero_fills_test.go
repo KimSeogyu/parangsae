@@ -50,9 +50,15 @@ func offTickLimitEveryStep(step int) []execution.OrderRequest {
 
 func auditScriptedETFOrders(t *testing.T, stream *timeline.Stream, orders func(int) []execution.OrderRequest) Verdict {
 	t.Helper()
+	return auditScriptedETFOrdersWithCash(t, stream, orders, 100_000_000)
+}
+
+func auditScriptedETFOrdersWithCash(t *testing.T, stream *timeline.Stream, orders func(int) []execution.OrderRequest, cashWon int64) Verdict {
+	t.Helper()
 	req := krxETFBuyHoldRequest(t, TrackBetaAudit, instrument.LiquidityETFLP)
 	req.Stream = stream
 	req.StrategyFactory = func() engine.Strategy { return &scriptedETFOrders{orders: orders} }
+	req.Config.InitialCash, _ = fixed.CashFromInt(cashWon)
 	v, err := Judge(req)
 	if err != nil {
 		t.Fatal(err)
@@ -99,6 +105,25 @@ func TestBetaAuditFailsWhenAStressRunDoesNotTrade(t *testing.T) {
 	}
 	if v := auditScriptedETFOrders(t, buildBetaAuditSyntheticStream(sessions), buyAtStep(sessions-2)); v.Status != StatusAuditPass {
 		t.Fatalf("an order that fills in every run must pass, got:\n%s", FormatVerdict(v))
+	}
+}
+
+func TestBetaAuditFailsWhenDoubledCostsLeaveNoFill(t *testing.T) {
+	const cashForOneShareAtNormalCost, cashForOneShareAtDoubledCost = 10_035, 10_060
+	audit := func(cashWon int64) Verdict {
+		return auditScriptedETFOrdersWithCash(t, buildBetaAuditSyntheticStream(10), buyAtStep(3), cashWon)
+	}
+	v := audit(cashForOneShareAtNormalCost)
+	if len(v.devRun.Fills) != 1 {
+		t.Fatalf("the run at normal cost must fill once, got %d fills", len(v.devRun.Fills))
+	}
+	p3 := v.Propositions[2]
+	if v.Status != StatusAuditFail || p3.Passed || p3.Summary != "2x friction stress run executed zero fills" ||
+		!strings.HasSuffix(p3.Counterexample, `rejected orders: 1, most often for "ledger: insufficient settled cash" (1)`) {
+		t.Fatalf("want AUDIT_FAIL because the order is unaffordable at doubled cost, got:\n%s", FormatVerdict(v))
+	}
+	if v := audit(cashForOneShareAtDoubledCost); v.Status != StatusAuditPass {
+		t.Fatalf("an order that is affordable at doubled cost must pass, got:\n%s", FormatVerdict(v))
 	}
 }
 
