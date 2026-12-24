@@ -83,6 +83,40 @@ func TestLastCryptoBarOfTheDayKeepsItsDate(t *testing.T) {
 	}
 }
 
+func TestKRXIntradayBarsTakeTheirDateFromSeoulNotFromTheWrittenZone(t *testing.T) {
+	stream, err := LoadOHLCVCSV(strings.NewReader(dailyCSV("2024-01-01T23:58:00Z", "2024-01-01T23:59:00Z", "2024-01-02T00:00:00Z")), "005930", instrument.MarketKRXKOSPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, bar := range streamPayloads[intpit.MarketBar](stream) {
+		if bar.Date.ISO() != "2024-01-02" {
+			t.Errorf("bar %d: date = %s, want 2024-01-02", i, bar.Date.ISO())
+		}
+	}
+}
+
+func TestIdenticalRowsAtTwoTimesOfADayAreNotOneDailyBar(t *testing.T) {
+	const row = ",100,100,100,100,10\n"
+	load := func(first, second string) (int, error) {
+		csv := "date,open,high,low,close,volume\n" + first + row + second + row
+		stream, err := LoadOHLCVCSV(strings.NewReader(csv), "SPY", instrument.MarketUS, WithInterval(instrument.Interval1D))
+		if err != nil {
+			return 0, err
+		}
+		return stream.Len(), nil
+	}
+	for _, second := range []string{"2024-01-02 00:00", "2024-01-02 09:30", "2024-01-02"} {
+		if n, err := load("2024-01-02 16:00", second); !errors.Is(err, ErrInvalidCSV) {
+			t.Errorf("16:00 and %q: %d bars, err = %v, want ErrInvalidCSV", second, n, err)
+		}
+	}
+	for _, same := range []string{"2024-01-02 16:00", "2024-01-02T21:00:00Z"} {
+		if n, err := load("2024-01-02 16:00", same); err != nil || n != 1 {
+			t.Errorf("one row written twice, second as %q: %d bars, err = %v, want 1", same, n, err)
+		}
+	}
+}
+
 func TestIntradayPrevCloseIsTheLastCloseOfThePreviousDate(t *testing.T) {
 	stream, err := LoadOHLCVCSV(strings.NewReader(dailyCSV("2024-01-02 14:00", "2024-01-02 15:00", "2024-01-03 09:00", "2024-01-03 10:00")), "005930", instrument.MarketKRXKOSPI)
 	if err != nil {

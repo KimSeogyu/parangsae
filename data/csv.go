@@ -43,8 +43,9 @@ type rowValues struct {
 }
 
 type parsedBarRow struct {
-	ts  timeline.UtcMicros
-	bar intpit.MarketBar
+	ts      timeline.UtcMicros
+	stampUs timeline.UtcMicros
+	bar     intpit.MarketBar
 }
 
 type barKey struct {

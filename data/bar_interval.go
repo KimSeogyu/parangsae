@@ -220,7 +220,7 @@ func placeDailyBar(row stampedBar) (parsedBarRow, error) {
 		}
 	}
 	closeUs := instrument.DailyBarCloseMicros(row.bar.Date, market)
-	return parsedBarRow{ts: max(closeUs, row.stamp.us), bar: row.bar}, nil
+	return parsedBarRow{ts: max(closeUs, row.stamp.us), stampUs: row.stamp.us, bar: row.bar}, nil
 }
 
 func isDailyStamp(stamp rowStamp, day timeline.Date, market instrument.Market) bool {
