@@ -111,7 +111,7 @@ func isValidDispatchTIF(tif TimeInForce) bool {
 }
 
 func hasNegativeOrderPriceOrCost(req OrderRequest) bool {
-	return req.ExpectedPrice.Ticks() < 0 || req.LimitPrice.Ticks() < 0 || req.StopPrice.Ticks() < 0 || req.ExpectedCost.Ticks() < 0 || req.FXRateToBase.Ticks() < 0
+	return req.ExpectedPrice.Ticks() < 0 || req.LimitPrice.Ticks() < 0 || req.StopPrice.Ticks() < 0 || req.ExpectedCost.Ticks() < 0
 }
 
 func (g *GuardedExecutor) validateReduceOnlyLocked(local *ledger.Ledger, req OrderRequest) error {

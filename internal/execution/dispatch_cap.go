@@ -58,12 +58,11 @@ func (g *GuardedExecutor) checkOrderNotionalCapLocked(req OrderRequest, notional
 		return nil
 	}
 	return g.checkFXConvertedBaseCapLocked(fxCapCheck{
-		req: req, quoteCcy: quoteCcy, baseCcy: baseCcy, notional: notional, ccyCap: ccyCap,
+		quoteCcy: quoteCcy, baseCcy: baseCcy, notional: notional, ccyCap: ccyCap,
 	})
 }
 
 type fxCapCheck struct {
-	req      OrderRequest
 	quoteCcy ledger.Currency
 	baseCcy  ledger.Currency
 	notional fixed.Notional
@@ -71,10 +70,7 @@ type fxCapCheck struct {
 }
 
 func (g *GuardedExecutor) checkFXConvertedBaseCapLocked(fc fxCapCheck) error {
-	fxTicks := fc.req.FXRateToBase.Ticks()
-	if fxTicks <= 0 {
-		fxTicks = g.flags.FXRatesToBase[fc.quoteCcy].Ticks()
-	}
+	fxTicks := g.flags.FXRatesToBase[fc.quoteCcy].Ticks()
 	if fxTicks <= 0 {
 		if fc.ccyCap.Ticks() > 0 {
 			return nil
