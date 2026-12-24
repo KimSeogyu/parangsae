@@ -10,6 +10,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/forward"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -80,13 +81,46 @@ func TestCourtRefusesAHopelessRequestBeforeItCountsATrial(t *testing.T) {
 	}
 }
 
-func TestCourtJudgesAFilingStrategyOnCompaniesThatFileOnlyInTheHoldout(t *testing.T) {
-	f := wp6NewCourtFixture(t)
+func otherCompaniesIn2025() []streamjsonl.Record {
 	records := buildCLITenderRecords(2025, 3)
 	for i := range records {
 		records[i].Symbol = "9" + records[i].Symbol[1:]
 	}
-	if err := WriteStreamJSONL(f.hold, records); err != nil {
+	return records
+}
+
+func TestCourtRefusesAFilingStrategyOnOtherCompaniesThatNeverFile(t *testing.T) {
+	f := wp6NewCourtFixture(t)
+	bars := slices.DeleteFunc(otherCompaniesIn2025(), func(r streamjsonl.Record) bool { return r.Kind != "bar" })
+	etfs := slices.Clone(bars)
+	for i := range etfs {
+		etfs[i].Market = "KRX_ETF"
+	}
+	for name, records := range map[string][]streamjsonl.Record{"stocks": bars, "ETFs": etfs} {
+		if err := WriteStreamJSONL(f.hold, records); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range courtStrategyCatalog {
+			if !entry.selectsByFilings {
+				continue
+			}
+			for _, unlock := range []string{"false", "true"} {
+				rc := f.court("H_NO_FILER", "--strategy="+entry.key, "--holdout-stream="+f.hold, "--unlock-holdout="+unlock, "--receipt-out="+filepath.Join(f.dir, "r.json"))
+				if rc != 2 {
+					t.Errorf("%s on %s without a filing, unlock=%s: exit=%d, want 2", entry.key, name, unlock, rc)
+				}
+			}
+		}
+	}
+	rows, err := forward.ReadTrials(f.canonical)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("a refused holdout must not count a trial, got %+v err=%v", rows, err)
+	}
+}
+
+func TestCourtJudgesAFilingStrategyOnCompaniesThatFileOnlyInTheHoldout(t *testing.T) {
+	f := wp6NewCourtFixture(t)
+	if err := WriteStreamJSONL(f.hold, otherCompaniesIn2025()); err != nil {
 		t.Fatal(err)
 	}
 	if rc := f.court("H_NEW_FILERS", "--holdout-stream="+f.hold, "--unlock-holdout", "--receipt-out="+filepath.Join(f.dir, "r.json")); rc != 0 {
@@ -104,7 +138,7 @@ func TestCourtCatalogNamesEveryStrategyThatNeedsFilingsToTrade(t *testing.T) {
 	}
 	want := []string{"tender", "rights", "buyback_cliff", "dividend_carry", "cb_refix", "nxt_post_disclosure"}
 	if !slices.Equal(flagged, want) {
-		t.Errorf("strategies exempt from the shared-symbol rule %v, want %v", flagged, want)
+		t.Errorf("strategies that may meet only new companies in the holdout %v, want %v", flagged, want)
 	}
 	var bars wp9Facts
 	wp9CrossSectionBars(&bars, wp9Sessions(timeline.MakeDate(2024, time.January, 2), 60))

@@ -96,21 +96,37 @@ func tradableSymbolsOf(stream *timeline.Stream, account instrument.Market) iter.
 }
 
 func CheckSharedSymbol(req TrialRequest) error {
-	if req.HoldoutStream == nil || req.SelectsByFilings {
+	if req.HoldoutStream == nil {
 		return nil
 	}
 	account, judged := req.Config.Costs.Market, make(map[string]bool)
 	for sym := range tradableSymbolsOf(engine.FilterDevStream(req.Stream, req.Config.HoldoutStart), account) {
 		judged[sym] = true
 	}
-	unseen := ""
+	first, unseen := "", make(map[string]bool)
 	for sym := range tradableSymbolsOf(req.HoldoutStream, account) {
 		if judged[sym] {
 			return nil
 		}
-		unseen = cmp.Or(unseen, sym)
+		first, unseen[sym] = cmp.Or(first, sym), true
 	}
-	return fmt.Errorf("%w: %d tradable symbols in development, first other symbol in the holdout %q", ErrNoSharedSymbol, len(judged), unseen)
+	err := fmt.Errorf("%w: %d tradable symbols in development, first other symbol in the holdout %q", ErrNoSharedSymbol, len(judged), first)
+	if !req.SelectsByFilings {
+		return err
+	}
+	if hasFilingOf(req.HoldoutStream, unseen) {
+		return nil
+	}
+	return fmt.Errorf("%w, and none of the %d tradable symbols in the holdout has a filing there", err, len(unseen))
+}
+
+func hasFilingOf(stream *timeline.Stream, symbols map[string]bool) bool {
+	for f := range factsOf(stream) {
+		if f.Kind == timeline.FactDisclosure && symbols[f.Symbol] {
+			return true
+		}
+	}
+	return false
 }
 
 func anyOrderCanFill(stream *timeline.Stream, cfg engine.RunConfig) bool {

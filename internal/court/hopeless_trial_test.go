@@ -131,17 +131,34 @@ func TestJudgeKeepsTheHoldoutSealedWhenItSharesNoTradableSymbol(t *testing.T) {
 	}
 	same := func(*pit.MarketBar) {}
 	others := holdoutRenamed(t, "", same)
+	var barsOnly, withFilings []timeline.Fact
+	for f := range factsOf(others) {
+		if filing, isFiling := f.Payload.(pit.DisclosureRecord); isFiling {
+			filing.StockCode = "X" + filing.StockCode
+			f.Symbol, f.Payload = filing.StockCode, filing
+		} else {
+			barsOnly = append(barsOnly, f)
+		}
+		withFilings = append(withFilings, f)
+	}
+	if len(barsOnly) == 0 || len(withFilings) == len(barsOnly) {
+		t.Fatalf("setup: want bars and filings, got %d bars of %d facts", len(barsOnly), len(withFilings))
+	}
 	for name, tc := range map[string]struct {
 		holdout   *timeline.Stream
 		later     *timeline.Stream
 		byFilings bool
 		refused   bool
 	}{
-		"other symbols":                             {holdout: others, refused: true},
-		"shared symbol never usable":                {holdout: holdoutRenamed(t, shared, func(bar *pit.MarketBar) { bar.VerifiedRaw = false }), refused: true},
-		"shared only in facts after the dev period": {holdout: others, later: others, refused: true},
-		"one shared symbol":                         {holdout: holdoutRenamed(t, shared, same)},
-		"other symbols of a filing strategy":        {holdout: others, byFilings: true},
+		"other symbols":                                {holdout: others, refused: true},
+		"shared symbol never usable":                   {holdout: holdoutRenamed(t, shared, func(bar *pit.MarketBar) { bar.VerifiedRaw = false }), refused: true},
+		"shared only in facts after the dev period":    {holdout: others, later: others, refused: true},
+		"one shared symbol":                            {holdout: holdoutRenamed(t, shared, same)},
+		"other symbols that file":                      {holdout: streamOfFacts(t, withFilings), refused: true},
+		"filing strategy without a filing":             {holdout: streamOfFacts(t, barsOnly), byFilings: true, refused: true},
+		"filing strategy without a filer it can trade": {holdout: others, byFilings: true, refused: true},
+		"filing strategy with new filers":              {holdout: streamOfFacts(t, withFilings), byFilings: true},
+		"filing strategy with one shared symbol":       {holdout: holdoutRenamed(t, shared, same), byFilings: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			trialLog := canonicalTestLog(t)
