@@ -1,0 +1,52 @@
+package forward
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestVerifyWritableAgreesWithWriteFileAtomicAndLeavesNoFile(t *testing.T) {
+	for name, tc := range map[string]struct {
+		path     string
+		writable bool
+	}{
+		"new file":      {"new.json", true},
+		"new directory": {filepath.Join("sub", "new.json"), true},
+		"existing file": {"existing.json", true},
+		"directory":     {"taken", false},
+		"below a file":  {filepath.Join("existing.json", "new.json"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			existing := filepath.Join(dir, "existing.json")
+			if err := os.WriteFile(existing, []byte("kept"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(dir, "taken"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, tc.path)
+			if err := VerifyWritable(path); (err == nil) != tc.writable {
+				t.Errorf("writable=%v, got %v", tc.writable, err)
+			}
+			var files []string
+			if err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					files = append(files, p)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(existing)
+			if err != nil || string(raw) != "kept" || len(files) != 1 {
+				t.Errorf("the check must not touch files: %q files=%v err=%v", raw, files, err)
+			}
+			if err := WriteFileAtomic(path, []byte("x"), 0o600); (err == nil) != tc.writable {
+				t.Errorf("writing disagrees with the check: writable=%v, got %v", tc.writable, err)
+			}
+		})
+	}
+}
