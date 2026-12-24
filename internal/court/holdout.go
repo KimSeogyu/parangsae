@@ -6,6 +6,7 @@ import (
 
 	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
@@ -141,6 +142,27 @@ func prevalidateHoldout(req TrialRequest, devStream *timeline.Stream) holdoutPre
 			summary:        "holdout stream shares disclosure RceptNo with dev window",
 			counterexample: fmt.Sprintf("overlapping rcept_no=%s across dev and holdout", dup),
 		}
+	}
+	return holdoutPrecheck{ok: true}
+}
+
+type idleStrategy struct{}
+
+func (idleStrategy) Name() string { return "idle" }
+
+func (idleStrategy) OnDecision(*engine.CausalContext) ([]execution.OrderRequest, error) {
+	return nil, nil
+}
+
+func checkHoldoutReplay(req TrialRequest) holdoutPrecheck {
+	if len(terminalWindowOf(req.HoldoutStream).bars) == 0 {
+		return holdoutPrecheck{
+			summary:        "holdout window is empty",
+			counterexample: fmt.Sprintf("no bar, trade or quote from %s on", req.Config.HoldoutStart.ISO()),
+		}
+	}
+	if _, fail := runHoldoutBase(req, holdoutRefOf(req), idleStrategy{}); fail != nil {
+		return holdoutPrecheck{summary: "holdout stream cannot be replayed", counterexample: fail.counterexample}
 	}
 	return holdoutPrecheck{ok: true}
 }
