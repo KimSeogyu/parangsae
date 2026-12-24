@@ -1,6 +1,7 @@
 package data_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,11 +16,15 @@ import (
 	"github.com/KimSeogyu/parangsae/timeline"
 )
 
-func runWithOneBpsFee(t *testing.T, stream *timeline.Stream, strat strategy.Strategy, market instrument.Market) *engine.Result {
-	t.Helper()
+func withOneBpsFee(market instrument.Market) engine.Config {
 	cfg := engine.DefaultConfig(market)
 	cfg.Costs = instrument.CostSchedule{Explicit: true, Market: market, BuyFeeBps: fixed.NewBps(1)}
-	res, err := engine.Run(stream, strat, cfg)
+	return cfg
+}
+
+func runWithOneBpsFee(t *testing.T, stream *timeline.Stream, strat strategy.Strategy, market instrument.Market) *engine.Result {
+	t.Helper()
+	res, err := engine.Run(stream, strat, withOneBpsFee(market))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +122,14 @@ func TestOrderOnAFundingRecordFillsAtTheOpenOfTheBarThatFollows(t *testing.T) {
 				t.Fatal(err)
 			}
 			strat := buyAt{at: timeline.UtcMicros(fundingAt.UnixMicro())}
-			fills := runWithOneBpsFee(t, mergeStreams(t, klines, rates), strat, market).Fills()
+			merged := mergeStreams(t, klines, rates)
+			if market == instrument.MarketCryptoPerp {
+				if _, err := engine.Run(merged, strat, withOneBpsFee(market)); !errors.Is(err, engine.ErrPerpUnsupported) {
+					t.Errorf("%s bars: order for a perpetual: err = %v, want ErrPerpUnsupported", span, err)
+				}
+				continue
+			}
+			fills := runWithOneBpsFee(t, merged, strat, market).Fills()
 			if len(fills) != 1 || fills[0].Price.Ticks() != int64(wantOpen)*fixed.Scale {
 				t.Errorf("%s bars of market %d: fills = %+v, want one at the open %d of %s", span, market, fills, wantOpen, wantStart)
 			}

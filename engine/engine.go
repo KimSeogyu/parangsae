@@ -13,6 +13,14 @@ import (
 	"github.com/KimSeogyu/parangsae/timeline"
 )
 
+var (
+	// ErrPerpUnsupported indicates an order for a perpetual future, which Run refuses.
+	ErrPerpUnsupported = intengine.ErrPerpUnsupported
+
+	// ErrForeignCurrency indicates an order in another currency than the account of Config.Costs.
+	ErrForeignCurrency = intengine.ErrForeignCurrency
+)
+
 // EquityPoint records portfolio mark-to-market equity at a single decision step.
 type EquityPoint = intengine.EquityPoint
 
