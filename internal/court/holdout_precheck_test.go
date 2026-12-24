@@ -60,6 +60,39 @@ func holdoutBookFact(seq uint64, minute int, snapshot bool) timeline.Fact {
 	}
 }
 
+func holdoutBarsChanged(t *testing.T, change func(*pit.MarketBar)) *timeline.Stream {
+	t.Helper()
+	var facts []timeline.Fact
+	for f := range factsOf(buildSyntheticEdgeStream(2025)) {
+		if bar, isBar := f.Payload.(pit.MarketBar); isBar {
+			change(&bar)
+			f.Payload = bar
+		}
+		facts = append(facts, f)
+	}
+	return streamOfFacts(t, facts)
+}
+
+func onMarket(m instrument.Market) func(*pit.MarketBar) {
+	return func(bar *pit.MarketBar) { bar.Market = m }
+}
+
+func firstSessionsOf(t *testing.T, src *timeline.Stream, sessions int) *timeline.Stream {
+	t.Helper()
+	var facts []timeline.Fact
+	seen := map[timeline.Date]bool{}
+	for f := range factsOf(src) {
+		if bar, isBar := f.Payload.(pit.MarketBar); isBar {
+			seen[bar.Date] = true
+		}
+		if len(seen) > sessions {
+			break
+		}
+		facts = append(facts, f)
+	}
+	return streamOfFacts(t, facts)
+}
+
 func TestAHoldoutStreamThatCannotBeJudgedLeavesTheHoldoutUnspent(t *testing.T) {
 	for name, tc := range map[string]struct {
 		holdout *timeline.Stream
@@ -67,8 +100,17 @@ func TestAHoldoutStreamThatCannotBeJudgedLeavesTheHoldoutUnspent(t *testing.T) {
 	}{
 		"book delta before its snapshot": {holdoutFactsWith(t, holdoutBookFact(1, 1, false), holdoutBookFact(2, 2, true)), "before snapshot"},
 		"book sequence going backwards":  {holdoutFactsWith(t, holdoutBookFact(5, 1, true), holdoutBookFact(4, 2, false)), "stale"},
-		"no price in the window":         {filingsOnly(t, buildSyntheticEdgeStream(2025)), "no bar"},
-		"no fact in the window":          {streamOfFacts(t, nil), "empty"},
+		"dollar bars":                    {holdoutBarsChanged(t, onMarket(instrument.MarketUS)), "US"},
+		"perpetual bars":                 {holdoutBarsChanged(t, onMarket(instrument.MarketCryptoPerp)), "CRYPTO_PERP"},
+		"tether bars":                    {holdoutBarsChanged(t, onMarket(instrument.MarketCryptoSpot)), "CRYPTO_SPOT"},
+		"stocks renamed to ETFs":         {holdoutBarsChanged(t, onMarket(instrument.MarketKRXETF)), "KRX_ETF"},
+		"other symbols in dollars": {holdoutBarsChanged(t, func(bar *pit.MarketBar) {
+			bar.Symbol, bar.Market = "X"+bar.Symbol, instrument.MarketUS
+		}), "no order can fill"},
+		"unverified prices":      {holdoutBarsChanged(t, func(bar *pit.MarketBar) { bar.VerifiedRaw = false }), "no order can fill"},
+		"one session":            {firstSessionsOf(t, buildSyntheticEdgeStream(2025), 1), "no order can fill"},
+		"no price in the window": {filingsOnly(t, buildSyntheticEdgeStream(2025)), "no bar"},
+		"no fact in the window":  {streamOfFacts(t, nil), "empty"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			trialLog := canonicalTestLog(t)

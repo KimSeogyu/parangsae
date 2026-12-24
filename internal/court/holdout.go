@@ -7,6 +7,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/event"
 	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
 	"github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
@@ -154,11 +155,21 @@ func (idleStrategy) OnDecision(*engine.CausalContext) ([]execution.OrderRequest,
 	return nil, nil
 }
 
-func checkHoldoutReplay(req TrialRequest) holdoutPrecheck {
+func checkHoldoutReplay(req TrialRequest, devStream *timeline.Stream) holdoutPrecheck {
 	if len(terminalWindowOf(req.HoldoutStream).bars) == 0 {
 		return holdoutPrecheck{
 			summary:        "holdout window is empty",
 			counterexample: fmt.Sprintf("no bar, trade or quote from %s on", req.Config.HoldoutStart.ISO()),
+		}
+	}
+	if markets := checkHoldoutMarkets(req, devStream); !markets.ok {
+		return markets
+	}
+	if !anyOrderCanFill(req.HoldoutStream, req.Config) {
+		return holdoutPrecheck{
+			summary: "no order can fill in the holdout stream",
+			counterexample: fmt.Sprintf("no symbol priced in %s has a verified bar or a book %d bars or more after the first decision, which the +1 bar delay run needs",
+				ledger.MarketCurrency(req.Config.Costs.Market), req.Config.FillDelayBars+1),
 		}
 	}
 	if _, fail := runHoldoutBase(req, holdoutRefOf(req), idleStrategy{}); fail != nil {

@@ -47,7 +47,7 @@ func evaluateP4(req TrialRequest, ctx judgeContext, baseRes *engine.RunResult, d
 	preProp, preOK := checkDevP4Preconditions(req, effectiveM, devAppendix, ctx.pre)
 	devAllOK := devProps[0].Passed && devProps[1].Passed && devProps[2].Passed && preOK && req.HoldoutStream != nil
 	if devAllOK {
-		preProp, preOK = checkDevP4Preconditions(req, effectiveM, devAppendix, checkHoldoutReplay(req))
+		preProp, preOK = checkDevP4Preconditions(req, effectiveM, devAppendix, checkHoldoutReplay(req, ctx.devStream))
 		devAllOK = preOK
 	}
 	if !devAllOK {
