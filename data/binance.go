@@ -37,7 +37,7 @@ type BinanceImportConfig struct {
 	// Symbol is the trading pair symbol (e.g., BTCUSDT).
 	Symbol string
 
-	// Market specifies the target venue rules (defaults to MarketUS when zero).
+	// Market is MarketCryptoSpot or MarketCryptoPerp. Any other value, zero included, is an error.
 	Market instrument.Market
 
 	// Kind selects BinanceKlines or BinanceFunding.
@@ -45,6 +45,9 @@ type BinanceImportConfig struct {
 }
 
 // LoadBinanceVisionKlines parses a Binance Vision kline CSV (13-digit ms or 16-digit us timestamps).
+// The interval of a bar is the time from its open_time to its close_time and must be 1m, 5m, 15m, 1h or
+// 1d. An intraday bar starts at open_time, a daily bar must start at 00:00 UTC, and both are available at
+// close_time. The market must be MarketCryptoSpot or MarketCryptoPerp.
 func LoadBinanceVisionKlines(r io.Reader, symbol string, market instrument.Market) (*timeline.Stream, error) {
 	if r == nil {
 		return nil, fmt.Errorf("%w: nil reader", ErrInvalidCSV)
@@ -53,7 +56,7 @@ func LoadBinanceVisionKlines(r io.Reader, symbol string, market instrument.Marke
 	if err != nil {
 		return nil, err
 	}
-	if err := validateMarket(market); err != nil {
+	if err := requireCryptoMarket(market); err != nil {
 		return nil, err
 	}
 	text, err := readBoundedText(r)
@@ -71,19 +74,18 @@ func LoadBinanceVisionKlines(r io.Reader, symbol string, market instrument.Marke
 
 // ImportBinanceVisionCSV loads a Binance Vision CSV file and writes a canonical JSONL stream.
 func ImportBinanceVisionCSV(cfg BinanceImportConfig) (*timeline.Stream, error) {
+	if err := requireCryptoMarket(cfg.Market); err != nil {
+		return nil, err
+	}
 	f, err := os.Open(cfg.InputPath)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	mkt := cfg.Market
-	if mkt == 0 {
-		mkt = instrument.MarketUS
-	}
 	var stream *timeline.Stream
 	switch cfg.Kind {
 	case BinanceKlines:
-		stream, err = LoadBinanceVisionKlines(f, cfg.Symbol, mkt)
+		stream, err = LoadBinanceVisionKlines(f, cfg.Symbol, cfg.Market)
 	case BinanceFunding:
 		stream, err = LoadBinanceVisionFunding(f, cfg.Symbol)
 	default:
@@ -96,6 +98,13 @@ func ImportBinanceVisionCSV(cfg BinanceImportConfig) (*timeline.Stream, error) {
 		return nil, err
 	}
 	return stream, nil
+}
+
+func requireCryptoMarket(m instrument.Market) error {
+	if isCryptoMarket(m) {
+		return nil
+	}
+	return fmt.Errorf("%w: a Binance file needs CRYPTO_SPOT or CRYPTO_PERP", instrument.ErrInvalidMarket)
 }
 
 func readBinanceKlineRows(cr *csv.Reader, sym string, market instrument.Market) ([]parsedBarRow, error) {
@@ -140,8 +149,9 @@ func parseBinanceKlineRow(rec []string, sym string, market instrument.Market) (p
 	if err != nil {
 		return parsedBarRow{}, fmt.Errorf("close_time: %w", err)
 	}
-	if closeUs <= openUs {
-		return parsedBarRow{}, fmt.Errorf("close_time (%d) <= open_time (%d)", closeUs, openUs)
+	interval, err := klineInterval(openUs, closeUs)
+	if err != nil {
+		return parsedBarRow{}, err
 	}
 	var prices [4]fixed.Price
 	for i := range 4 {
@@ -161,7 +171,7 @@ func parseBinanceKlineRow(rec []string, sym string, market instrument.Market) (p
 		Date:        dt,
 		Symbol:      sym,
 		Market:      market,
-		BarStartUs:  closeUs,
+		Interval:    interval,
 		RawOpen:     prices[0],
 		RawHigh:     prices[1],
 		RawLow:      prices[2],
@@ -173,5 +183,22 @@ func parseBinanceKlineRow(rec []string, sym string, market instrument.Market) (p
 	if !isValidBarOHLC(bar) {
 		return parsedBarRow{}, fmt.Errorf("invalid OHLC bounds on %s", dt.ISO())
 	}
+	if interval != instrument.Interval1D {
+		bar.BarStartUs = openUs
+	}
 	return parsedBarRow{ts: closeUs, bar: bar}, nil
+}
+
+func klineInterval(openUs, closeUs timeline.UtcMicros) (instrument.BarInterval, error) {
+	for _, lastUnit := range []timeline.UtcMicros{1, timeline.UtcMicros(microsPerMilli)} {
+		interval, ok := intervalOfSpan(closeUs - openUs + lastUnit)
+		if !ok {
+			continue
+		}
+		if interval == instrument.Interval1D && !isLocalMidnight(openUs, instrument.MarketCryptoSpot) {
+			return 0, fmt.Errorf("daily kline with open_time %d does not start at 00:00 UTC", openUs)
+		}
+		return interval, nil
+	}
+	return 0, fmt.Errorf("open_time (%d) to close_time (%d) is no supported interval: %s", openUs, closeUs, supportedIntervals)
 }

@@ -3,9 +3,7 @@ package data
 import (
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/KimSeogyu/parangsae/fixed"
@@ -16,11 +14,7 @@ import (
 	"github.com/KimSeogyu/parangsae/timeline"
 )
 
-const (
-	maxImportBytes int64 = 64 << 20
-	microsPerSec   int64 = 1_000_000
-	microsPerMilli int64 = 1_000
-)
+const maxImportBytes int64 = 64 << 20
 
 var errInputTooLarge = fmt.Errorf("%w: input exceeds %d bytes", ErrInvalidCSV, maxImportBytes)
 
@@ -66,74 +60,6 @@ func validateMarket(m instrument.Market) error {
 	return err
 }
 
-func normalizeEpochMicros(raw int64) (timeline.UtcMicros, error) {
-	if raw <= 0 {
-		return 0, timeline.ErrInvalidTimestamp
-	}
-	switch {
-	case raw < 100_000_000_000:
-		v, err := fixed.CheckedMul(raw, microsPerSec)
-		if err != nil {
-			return 0, err
-		}
-		return timeline.UtcMicros(v), nil
-	case raw < 100_000_000_000_000:
-		v, err := fixed.CheckedMul(raw, microsPerMilli)
-		if err != nil {
-			return 0, err
-		}
-		return timeline.UtcMicros(v), nil
-	default:
-		return timeline.UtcMicros(raw), nil
-	}
-}
-
-func parseBarTimestamp(raw string, market instrument.Market) (timeline.Date, timeline.UtcMicros, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return timeline.Date{}, 0, timeline.ErrInvalidDate
-	}
-	if dt, ok := tryParseSessionDate(s); ok {
-		return dt, instrument.DailyBarCloseMicros(dt, market), nil
-	}
-	if epoch, err := strconv.ParseInt(s, 10, 64); err == nil {
-		us, err := normalizeEpochMicros(epoch)
-		if err != nil {
-			return timeline.Date{}, 0, err
-		}
-		return intinst.DateAt(us, market), us, nil
-	}
-	return parseFormattedTimestamp(s, market)
-}
-
-func tryParseSessionDate(s string) (timeline.Date, bool) {
-	if dt, err := timeline.ParseDate(s); err == nil {
-		return dt, true
-	}
-	norm := strings.NewReplacer("/", "-", ".", "-").Replace(s)
-	if dt, err := timeline.ParseDate(norm); err == nil {
-		return dt, true
-	}
-	return timeline.Date{}, false
-}
-
-func parseFormattedTimestamp(s string, market instrument.Market) (timeline.Date, timeline.UtcMicros, error) {
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05", "2006-01-02 15:04"} {
-		t, err := time.Parse(layout, s)
-		if err != nil {
-			continue
-		}
-		utc := t.UTC()
-		if utc.Hour() == 0 && utc.Minute() == 0 && utc.Second() == 0 && utc.Nanosecond() == 0 {
-			dt := timeline.MakeDate(utc.Year(), utc.Month(), utc.Day())
-			return dt, instrument.DailyBarCloseMicros(dt, market), nil
-		}
-		us := timeline.UtcMicros(utc.UnixMicro())
-		return intinst.DateAt(us, market), us, nil
-	}
-	return timeline.Date{}, 0, fmt.Errorf("%w: %q", timeline.ErrInvalidDate, s)
-}
-
 func isValidBarOHLC(bar intpit.MarketBar) bool {
 	if bar.RawOpen.IsZero() && bar.RawHigh.IsZero() && bar.RawLow.IsZero() && bar.Volume.IsZero() {
 		return true
@@ -147,27 +73,39 @@ func isValidBarOHLC(bar intpit.MarketBar) bool {
 		bar.RawClose.Ticks() <= bar.RawHigh.Ticks()
 }
 
-func buildBarFactsStream(bars []intpit.MarketBar) (*timeline.Stream, error) {
-	facts := make([]timeline.Fact, len(bars))
-	var prevBySym = make(map[string]fixed.Price)
-	for i := range bars {
-		b := bars[i]
+type sessionCloses struct {
+	day    timeline.Date
+	prior  fixed.Price
+	latest fixed.Price
+}
+
+func (c *sessionCloses) before(bar intpit.MarketBar) fixed.Price {
+	if bar.Date != c.day {
+		c.day, c.prior = bar.Date, c.latest
+	}
+	if !bar.RawClose.IsZero() {
+		c.latest = bar.RawClose
+	}
+	return c.prior
+}
+
+func buildBarFactsStream(rows []parsedBarRow) (*timeline.Stream, error) {
+	facts := make([]timeline.Fact, len(rows))
+	closes := make(map[string]*sessionCloses)
+	for i, row := range rows {
+		b := row.bar
+		if closes[b.Symbol] == nil {
+			closes[b.Symbol] = &sessionCloses{}
+		}
+		prior := closes[b.Symbol].before(b)
 		if b.PrevClose.IsZero() {
-			b.PrevClose = prevBySym[b.Symbol]
+			b.PrevClose = prior
 		}
-		if !b.RawClose.IsZero() {
-			prevBySym[b.Symbol] = b.RawClose
-		}
-		tsMicros := b.BarStartUs
-		if tsMicros == 0 {
-			tsMicros = instrument.DailyBarCloseMicros(b.Date, b.Market)
-		}
-		b.BarStartUs = 0
 		facts[i] = timeline.Fact{
 			TS: timeline.Timestamps{
-				Event:     timeline.NewEventTs(tsMicros),
-				Available: timeline.NewAvailableTs(tsMicros),
-				Received:  timeline.NewReceivedTs(tsMicros),
+				Event:     timeline.NewEventTs(row.ts),
+				Available: timeline.NewAvailableTs(row.ts),
+				Received:  timeline.NewReceivedTs(row.ts),
 			},
 			Seq:     uint64(i + 1),
 			Symbol:  b.Symbol,

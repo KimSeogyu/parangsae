@@ -28,10 +28,12 @@ type ohlcvCols struct {
 }
 
 type csvLoadOpts struct {
-	cols         ohlcvCols
-	defaultSym   string
-	market       instrument.Market
-	skipNullRows bool
+	cols             ohlcvCols
+	defaultSym       string
+	market           instrument.Market
+	skipNullRows     bool
+	interval         instrument.BarInterval
+	intervalDeclared bool
 }
 
 type rowValues struct {
@@ -41,16 +43,40 @@ type rowValues struct {
 }
 
 type parsedBarRow struct {
-	ts  timeline.UtcMicros
-	bar intpit.MarketBar
+	ts      timeline.UtcMicros
+	stampUs timeline.UtcMicros
+	bar     intpit.MarketBar
+}
+
+type barKey struct {
+	symbol  string
+	day     timeline.Date
+	startUs timeline.UtcMicros
 }
 
 // LoadOHLCVCSV parses an OHLCV CSV stream into a causal bitemporal Stream.
-func LoadOHLCVCSV(r io.Reader, symbol string, market instrument.Market) (*timeline.Stream, error) {
-	return loadOHLCVCSVWithOptions(r, symbol, market, false)
+//
+// The time column follows the package rules. A file holds bars of one interval:
+//   - Rows without a time of day are daily bars, each available at the close of its session.
+//   - In a file of timed rows, the spacing decides. Each symbol must have rows on consecutive days
+//     (daily bars) or evenly spaced rows 1, 5, 15 or 60 minutes apart (intraday bars). Any other
+//     spacing, one row for a symbol, and a mix of both forms are errors unless WithInterval is given.
+//   - A timed daily bar must be stamped at local midnight, at the exact open of its session, or from
+//     the last minute before the close (16:00 for US, 15:30 for KRX, the end of the UTC day for crypto)
+//     on. It is available at that close, or at the stamp when that is later. Two rows of one symbol
+//     with different times on one date are an error, not one bar. An epoch at midnight in a zone where
+//     that falls after the close, such as London in summer for US bars, reads as the evening before.
+//   - The time of an intraday bar is its start. The bar is available in its last microsecond, so an
+//     order placed on it can fill on the bar that follows. Its PrevClose is the last close of the
+//     previous date. Shift the times first when a source stamps the end of the bar.
+//   - Without a prev_close column, PrevClose is zero on the first date of a symbol. A KRX bar that trades
+//     at a single price then rejects orders as missing_prev_close, because it may be locked at a limit.
+func LoadOHLCVCSV(r io.Reader, symbol string, market instrument.Market, opts ...CSVOption) (*timeline.Stream, error) {
+	return loadBarCSV(r, symbol, newCSVLoadOpts(market, opts))
 }
 
 // ImportOHLCVCSV loads an OHLCV CSV file and writes a canonical bitemporal JSONL stream to outputPath.
+// For a file that needs WithInterval, call LoadOHLCVCSV and WriteStreamJSONL.
 func ImportOHLCVCSV(inputPath, outputPath, symbol string, market instrument.Market) (*timeline.Stream, error) {
 	f, err := os.Open(inputPath)
 	if err != nil {
@@ -67,20 +93,16 @@ func ImportOHLCVCSV(inputPath, outputPath, symbol string, market instrument.Mark
 	return stream, nil
 }
 
-func loadOHLCVCSVWithOptions(r io.Reader, symbol string, market instrument.Market, skipNullRows bool) (*timeline.Stream, error) {
+func loadBarCSV(r io.Reader, symbol string, opts csvLoadOpts) (*timeline.Stream, error) {
 	if r == nil {
 		return nil, fmt.Errorf("%w: nil reader", ErrInvalidCSV)
 	}
-	if err := validateMarket(market); err != nil {
+	if err := validateMarket(opts.market); err != nil {
 		return nil, err
 	}
-	defaultSym := strings.TrimSpace(symbol)
-	if defaultSym != "" {
-		var err error
-		defaultSym, err = validateSymbol(defaultSym)
-		if err != nil {
-			return nil, err
-		}
+	var err error
+	if opts.defaultSym, err = validateOptionalDefaultSymbol(symbol); err != nil {
+		return nil, err
 	}
 	text, err := readBoundedText(r)
 	if err != nil {
@@ -92,19 +114,18 @@ func loadOHLCVCSVWithOptions(r io.Reader, symbol string, market instrument.Marke
 	if err != nil {
 		return nil, fmt.Errorf("%w: header: %w", ErrInvalidCSV, err)
 	}
-	cols, err := parseOHLCVHeader(header)
+	opts.cols, err = parseOHLCVHeader(header)
 	if err != nil {
 		return nil, err
 	}
-	if defaultSym == "" && cols.symbol < 0 {
+	if opts.defaultSym == "" && opts.cols.symbol < 0 {
 		return nil, fmt.Errorf("%w: symbol required when CSV has no symbol column", ErrInvalidCSV)
 	}
-	rows, err := readOHLCVRows(cr, csvLoadOpts{
-		cols:         cols,
-		defaultSym:   defaultSym,
-		market:       market,
-		skipNullRows: skipNullRows,
-	})
+	stamped, err := readOHLCVRows(cr, opts)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := placeBars(stamped, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -178,8 +199,8 @@ func hasNullOHLCVCell(rec []string, cols ohlcvCols) bool {
 	return false
 }
 
-func readOHLCVRows(cr *csv.Reader, opts csvLoadOpts) ([]parsedBarRow, error) {
-	var rows []parsedBarRow
+func readOHLCVRows(cr *csv.Reader, opts csvLoadOpts) ([]stampedBar, error) {
+	var rows []stampedBar
 	lineNo := 1
 	for {
 		rec, err := cr.Read()
@@ -199,7 +220,7 @@ func readOHLCVRows(cr *csv.Reader, opts csvLoadOpts) ([]parsedBarRow, error) {
 		if opts.skipNullRows && hasNullOHLCVCell(rec, opts.cols) {
 			continue
 		}
-		row, err := parseOHLCVRow(rec, opts.cols, opts.defaultSym, opts.market)
+		row, err := parseOHLCVRow(rec, opts)
 		if err != nil {
 			return nil, fmt.Errorf("%w: line %d: %w", ErrInvalidCSV, lineNo, err)
 		}
@@ -211,25 +232,23 @@ func readOHLCVRows(cr *csv.Reader, opts csvLoadOpts) ([]parsedBarRow, error) {
 	return rows, nil
 }
 
-func parseOHLCVRow(rec []string, cols ohlcvCols, defaultSym string, market instrument.Market) (parsedBarRow, error) {
-	sym, err := resolveRowSymbol(rec, cols.symbol, defaultSym)
+func parseOHLCVRow(rec []string, opts csvLoadOpts) (stampedBar, error) {
+	sym, err := resolveRowSymbol(rec, opts.cols.symbol, opts.defaultSym)
 	if err != nil {
-		return parsedBarRow{}, err
+		return stampedBar{}, err
 	}
-	dt, tsUs, err := parseBarTimestamp(rec[cols.date], market)
+	stamp, err := parseRowStamp(rec[opts.cols.date], opts.market)
 	if err != nil {
-		return parsedBarRow{}, err
+		return stampedBar{}, err
 	}
-	vals, err := parseRowPricesAndVol(rec, cols)
+	vals, err := parseRowPricesAndVol(rec, opts.cols)
 	if err != nil {
-		return parsedBarRow{}, err
+		return stampedBar{}, err
 	}
 	halted := vals.prices[0].IsZero() || vals.volume.IsZero()
 	bar := intpit.MarketBar{
-		Date:        dt,
 		Symbol:      sym,
-		Market:      market,
-		BarStartUs:  tsUs,
+		Market:      opts.market,
 		RawOpen:     vals.prices[0],
 		RawHigh:     vals.prices[1],
 		RawLow:      vals.prices[2],
@@ -240,9 +259,9 @@ func parseOHLCVRow(rec []string, cols ohlcvCols, defaultSym string, market instr
 		VerifiedRaw: !halted,
 	}
 	if !isValidBarOHLC(bar) {
-		return parsedBarRow{}, fmt.Errorf("invalid OHLC bounds for %s on %s", sym, dt.ISO())
+		return stampedBar{}, fmt.Errorf("invalid OHLC bounds for %s on %s", sym, stamp.written.ISO())
 	}
-	return parsedBarRow{ts: tsUs, bar: bar}, nil
+	return stampedBar{stamp: stamp, bar: bar}, nil
 }
 
 func resolveRowSymbol(rec []string, symCol int, defaultSym string) (string, error) {
@@ -298,15 +317,18 @@ func rowsToBarStream(rows []parsedBarRow) (*timeline.Stream, error) {
 		}
 		return rows[i].bar.Symbol < rows[j].bar.Symbol
 	})
-	bars := make([]intpit.MarketBar, 0, len(rows))
-	for i, r := range rows {
-		if i > 0 && rows[i-1].ts == r.ts && rows[i-1].bar.Symbol == r.bar.Symbol {
-			if rows[i-1].bar != r.bar {
+	first := make(map[barKey]parsedBarRow, len(rows))
+	unique := make([]parsedBarRow, 0, len(rows))
+	for _, r := range rows {
+		key := barKey{symbol: r.bar.Symbol, day: r.bar.Date, startUs: r.bar.BarStartUs}
+		if same, ok := first[key]; ok {
+			if same != r {
 				return nil, fmt.Errorf("%w: conflicting duplicate bar for %s on %s", ErrInvalidCSV, r.bar.Symbol, r.bar.Date.ISO())
 			}
 			continue
 		}
-		bars = append(bars, r.bar)
+		first[key] = r
+		unique = append(unique, r)
 	}
-	return buildBarFactsStream(bars)
+	return buildBarFactsStream(unique)
 }
