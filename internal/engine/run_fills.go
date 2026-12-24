@@ -66,7 +66,7 @@ func (rs *runState) processSingleOrder(dt timeline.DecisionTime, ctxDate timelin
 			rs.rejectOrder(dt, session.date, po.req, "expired_day")
 			return pendingOrder{}, false, nil
 		}
-		if hasBookFact && rs.books.hasBookIn(po.req.Symbol, session) {
+		if hasBookFact && rs.books.matching[po.req.Symbol].isLiveIn(session) {
 			return rs.processBookOrder(dt, session, po)
 		}
 	}

@@ -62,12 +62,17 @@ func (rs *runState) processBookOrder(dt timeline.DecisionTime, session bookSessi
 		rs.rejectOrder(dt, bookDate, po.req, reason)
 		return pendingOrder{}, false, nil
 	}
-	slices, remTicks := rs.planBookMatches(po, session)
+	book := rs.books.matching[po.req.Symbol]
+	slices, remTicks := planBookMatches(book, po, session)
 	if po.req.TIF == execution.TIFFOK && remTicks > 0 {
 		rs.rejectOrder(dt, bookDate, po.req, "fok_insufficient_depth")
 		return pendingOrder{}, false, nil
 	}
 	if len(slices) == 0 {
+		if po.req.TIF == execution.TIFIOC {
+			rs.rejectOrder(dt, bookDate, po.req, "ioc_remainder_canceled")
+			return pendingOrder{}, false, nil
+		}
 		return rs.requeueBookUnmatched(dt, bookDate, po)
 	}
 	bctx := bookFillCtx{dt: dt, bookDate: bookDate, market: session.market, po: po}
@@ -115,16 +120,16 @@ func bookLevelCrosses(req execution.OrderRequest, lvPrice fixed.Price) bool {
 	return lvPrice.Ticks() >= req.LimitPrice.Ticks()
 }
 
-func (rs *runState) planBookMatches(po pendingOrder, session bookSession) ([]bookFillSlice, int64) {
+func planBookMatches(book *matchingBook, po pendingOrder, session bookSession) ([]bookFillSlice, int64) {
 	isBuy := po.req.Side == ledger.SideBuy
 	rem := po.req.Qty.Ticks()
 	isKRX := isKRXMarket(session.market)
 	var out []bookFillSlice
-	for _, lv := range rs.books.matchingLevels(po.req.Symbol, isBuy, session) {
+	for _, lv := range book.levelsIn(isBuy, session) {
 		if !bookLevelCrosses(po.req, lv.Price) {
 			break
 		}
-		avail := lv.Qty.Ticks() - rs.books.taken(po.req.Symbol, depthLevel{ask: isBuy, priceTicks: lv.Price.Ticks()})
+		avail := lv.Qty.Ticks() - book.taken[depthLevel{ask: isBuy, priceTicks: lv.Price.Ticks()}].takenTicks
 		if avail <= 0 {
 			continue
 		}
@@ -145,10 +150,6 @@ func (rs *runState) planBookMatches(po pendingOrder, session bookSession) ([]boo
 }
 
 func (rs *runState) requeueBookUnmatched(dt timeline.DecisionTime, bookDate timeline.Date, po pendingOrder) (pendingOrder, bool, error) {
-	if po.req.TIF == execution.TIFIOC {
-		rs.rejectOrder(dt, bookDate, po.req, "ioc_remainder_canceled")
-		return pendingOrder{}, false, nil
-	}
 	if po.req.TIF == execution.TIFGTC && advanceGTCTTL(&po, bookDate) {
 		rs.rejectOrder(dt, bookDate, po.req, "expired_gtc_ttl")
 		return pendingOrder{}, false, nil
@@ -262,7 +263,7 @@ func (rs *runState) commitBookSlicesLoop(bctx bookFillCtx, slices []bookFillSlic
 			rs.rejectOrder(bctx.dt, bctx.bookDate, bctx.po.req, err.Error())
 			return filledTicks, true, nil
 		}
-		rs.books.take(bctx.po.req.Symbol, depthLevel{ask: isBuy, priceTicks: sl.price.Ticks()}, sl.qtyTicks)
+		rs.books.matching[bctx.po.req.Symbol].take(depthLevel{ask: isBuy, priceTicks: sl.price.Ticks()}, sl.qtyTicks)
 		rs.seedMarkFromFill(bctx.po.req.Symbol, sl.price)
 		rs.recordFill(bctx.dt, prep.ev, true)
 		if err := rs.recordFillEpisode(fillEpisodeUpdate{

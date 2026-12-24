@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"math"
+	"slices"
 	"sort"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
@@ -14,82 +16,37 @@ type depthLevel struct {
 	priceTicks int64
 }
 
+type takenDepth struct {
+	shownTicks int64
+	takenTicks int64
+}
+
+type bookSide struct {
+	ask            bool
+	levels         []pit.BookLevel
+	quoteOnlyTicks int64
+}
+
+type matchingBook struct {
+	market  instrument.Market
+	bids    bookSide
+	asks    bookSide
+	taken   map[depthLevel]takenDepth
+	l2Us    timeline.UtcMicros
+	quoteUs timeline.UtcMicros
+}
+
 type bookSession struct {
 	market instrument.Market
 	date   timeline.Date
 }
 
 func (s bookSession) contains(us timeline.UtcMicros) bool {
-	return instrument.DateAt(us, s.market) == s.date
+	return us > 0 && instrument.DateAt(us, s.market) == s.date
 }
 
-func (q receivedQuote) side(ask bool) pit.BookLevel {
-	if ask {
-		return pit.BookLevel{Price: q.AskPrice, Qty: q.AskQty}
-	}
-	return pit.BookLevel{Price: q.BidPrice, Qty: q.BidQty}
-}
-
-func (b *symbolL2Book) side(ask bool) []pit.BookLevel {
-	if ask {
-		return b.asks
-	}
-	return b.bids
-}
-
-func (b *symbolL2Book) best(ask bool) fixed.Price {
-	if levels := b.side(ask); len(levels) > 0 {
-		return levels[0].Price
-	}
-	return fixed.Price{}
-}
-
-func (b *symbolL2Book) isNewest() bool {
-	return b != nil && !b.quotedOver
-}
-
-func (bs *bookState) hasBookIn(sym string, session bookSession) bool {
-	if b := bs.l2Books[sym]; b.isNewest() {
-		return session.contains(b.receivedUs)
-	}
-	q, ok := bs.latestQuotes[sym]
-	return ok && session.contains(q.receivedUs)
-}
-
-func (bs *bookState) bestPrices(sym string) (bid, ask fixed.Price) {
-	if b := bs.l2Books[sym]; b.isNewest() {
-		return b.best(false), b.best(true)
-	}
-	q := bs.latestQuotes[sym]
-	return q.BidPrice, q.AskPrice
-}
-
-func (bs *bookState) prevCloseHint(sym string) fixed.Price {
-	if px, ok := midpointPrice(bs.bestPrices(sym)); ok {
-		return px
-	}
-	return bs.latestTrades[sym].Price
-}
-
-func (bs *bookState) matchingLevels(sym string, ask bool, session bookSession) []pit.BookLevel {
-	b := bs.l2Books[sym]
-	if b.isNewest() {
-		return b.side(ask)
-	}
-	top := bs.latestQuotes[sym].side(ask)
-	if top.Qty.IsZero() {
-		return nil
-	}
-	levels := []pit.BookLevel{top}
-	if b == nil || !session.contains(b.receivedUs) {
-		return levels
-	}
-	behind := b.side(ask)
-	i, found := searchBookLevel(behind, top.Price.Ticks(), !ask)
-	if found {
-		i++
-	}
-	return append(levels, behind[i:]...)
+func newMatchingBook() *matchingBook {
+	return &matchingBook{asks: bookSide{ask: true}, taken: make(map[depthLevel]takenDepth)}
 }
 
 func searchBookLevel(levels []pit.BookLevel, priceTicks int64, descending bool) (int, bool) {
@@ -99,63 +56,151 @@ func searchBookLevel(levels []pit.BookLevel, priceTicks int64, descending bool) 
 	return i, i < len(levels) && levels[i].Price.Ticks() == priceTicks
 }
 
-func (bs *bookState) displayedQty(sym string, lv depthLevel) fixed.Qty {
-	b := bs.l2Books[sym]
-	if !b.isNewest() {
-		top := bs.latestQuotes[sym].side(lv.ask)
-		if order := levelOrderCmp(lv.priceTicks, top.Price.Ticks(), !lv.ask); order == 0 {
-			return top.Qty
-		} else if order < 0 || top.Qty.IsZero() || b == nil {
-			return fixed.Qty{}
-		}
+func (s *bookSide) best() fixed.Price {
+	if len(s.levels) == 0 {
+		return fixed.Price{}
 	}
-	levels := b.side(lv.ask)
-	if i, found := searchBookLevel(levels, lv.priceTicks, !lv.ask); found {
-		return levels[i].Qty
-	}
-	return fixed.Qty{}
+	return s.levels[0].Price
 }
 
-func (bs *bookState) replenishFromQuote(q pit.QuoteL1) {
-	taken := bs.takenDepth[q.Symbol]
-	if len(taken) == 0 {
+func (s *bookSide) set(lv pit.BookLevel) {
+	if lv.Price.Ticks() == s.quoteOnlyTicks {
+		s.quoteOnlyTicks = 0
+	}
+	s.levels = upsertBookLevel(s.levels, lv, !s.ask)
+}
+
+func (s *bookSide) dropQuoteOnly() {
+	if i, found := searchBookLevel(s.levels, s.quoteOnlyTicks, !s.ask); found && s.quoteOnlyTicks > 0 {
+		s.levels = slices.Delete(s.levels, i, i+1)
+	}
+	s.quoteOnlyTicks = 0
+}
+
+func (b *matchingBook) side(ask bool) *bookSide {
+	if ask {
+		return &b.asks
+	}
+	return &b.bids
+}
+
+func (b *matchingBook) replaceBySnapshot(l2 *symbolL2Book, receivedUs timeline.UtcMicros) {
+	b.bids.levels, b.asks.levels = append(b.bids.levels[:0], l2.bids...), append(b.asks.levels[:0], l2.asks...)
+	b.bids.quoteOnlyTicks, b.asks.quoteOnlyTicks = 0, 0
+	clear(b.taken)
+	b.market, b.l2Us = l2.market, receivedUs
+}
+
+func (b *matchingBook) applyQuote(q pit.QuoteL1, receivedUs timeline.UtcMicros) {
+	if q.Market != 0 {
+		b.market = q.Market
+	}
+	b.quoteUs = receivedUs
+	b.applyQuotedSide(&b.bids, pit.BookLevel{Price: q.BidPrice, Qty: q.BidQty})
+	b.applyQuotedSide(&b.asks, pit.BookLevel{Price: q.AskPrice, Qty: q.AskQty})
+}
+
+func (b *matchingBook) applyQuotedSide(s *bookSide, top pit.BookLevel) {
+	s.dropQuoteOnly()
+	if top.Qty.IsZero() {
+		s.levels = s.levels[:0]
+		b.forgetTakenBefore(s.ask, worstPriceTicks(s.ask))
 		return
 	}
-	for _, ask := range [...]bool{false, true} {
-		shown := receivedQuote{QuoteL1: q}.side(ask)
-		lv := depthLevel{ask: ask, priceTicks: shown.Price.Ticks()}
-		if bs.displayedQty(q.Symbol, lv) != shown.Qty {
-			delete(taken, lv)
+	i, inL2 := searchBookLevel(s.levels, top.Price.Ticks(), !s.ask)
+	s.levels = slices.Delete(s.levels, 0, i)
+	b.forgetTakenBefore(s.ask, top.Price.Ticks())
+	b.show(s, top)
+	if !inL2 {
+		s.quoteOnlyTicks = top.Price.Ticks()
+	}
+}
+
+func worstPriceTicks(ask bool) int64 {
+	if ask {
+		return math.MaxInt64
+	}
+	return 0
+}
+
+func (b *matchingBook) applyDelta(ob pit.OrderBookL2, receivedUs timeline.UtcMicros) {
+	if ob.Market != 0 {
+		b.market = ob.Market
+	}
+	if b.quoteUs > 0 && instrument.DateAt(b.quoteUs, b.market) != instrument.DateAt(receivedUs, b.market) {
+		b.bids.dropQuoteOnly()
+		b.asks.dropQuoteOnly()
+	}
+	b.l2Us = receivedUs
+	for _, lv := range ob.Bids {
+		b.show(&b.bids, lv)
+	}
+	for _, lv := range ob.Asks {
+		b.show(&b.asks, lv)
+	}
+	b.dropCrossedQuote()
+}
+
+func (b *matchingBook) dropCrossedQuote() {
+	if ask := b.asks.best().Ticks(); ask > 0 && b.bids.quoteOnlyTicks > ask {
+		b.bids.dropQuoteOnly()
+		b.forgetTakenBefore(false, ask)
+	}
+	if bid := b.bids.best().Ticks(); b.asks.quoteOnlyTicks > 0 && b.asks.quoteOnlyTicks < bid {
+		b.asks.dropQuoteOnly()
+		b.forgetTakenBefore(true, bid)
+	}
+}
+
+func (b *matchingBook) show(s *bookSide, lv pit.BookLevel) {
+	s.set(lv)
+	key := depthLevel{ask: s.ask, priceTicks: lv.Price.Ticks()}
+	if rec, taken := b.taken[key]; taken && rec.shownTicks != lv.Qty.Ticks() {
+		delete(b.taken, key)
+	}
+}
+
+func (b *matchingBook) forgetTakenBefore(ask bool, priceTicks int64) {
+	for key := range b.taken {
+		if key.ask == ask && levelOrderCmp(key.priceTicks, priceTicks, !ask) < 0 {
+			delete(b.taken, key)
 		}
 	}
 }
 
-func (bs *bookState) replenishFromDelta(ob pit.OrderBookL2, quotedOver bool) {
-	taken := bs.takenDepth[ob.Symbol]
-	if len(taken) == 0 {
-		return
-	}
-	for _, ask := range [...]bool{false, true} {
-		named := ob.Bids
-		if ask {
-			named = ob.Asks
-		}
-		for _, lv := range named {
-			if quotedOver && bs.latestQuotes[ob.Symbol].side(ask) == lv {
-				continue
-			}
-			delete(taken, depthLevel{ask: ask, priceTicks: lv.Price.Ticks()})
-		}
+func (b *matchingBook) take(key depthLevel, qtyTicks int64) {
+	levels := b.side(key.ask).levels
+	if i, found := searchBookLevel(levels, key.priceTicks, !key.ask); found {
+		b.taken[key] = takenDepth{shownTicks: levels[i].Qty.Ticks(), takenTicks: b.taken[key].takenTicks + qtyTicks}
 	}
 }
 
-func (bs *bookState) taken(sym string, lv depthLevel) int64 {
-	return bs.takenDepth[sym][lv]
+func (b *matchingBook) isLiveIn(session bookSession) bool {
+	return b != nil && (session.contains(b.l2Us) || session.contains(b.quoteUs))
 }
 
-func (bs *bookState) take(sym string, lv depthLevel, qtyTicks int64) {
-	if bs.takenDepth[sym] == nil {
-		bs.takenDepth[sym] = make(map[depthLevel]int64)
+func (b *matchingBook) levelsIn(ask bool, session bookSession) []pit.BookLevel {
+	levels := b.side(ask).levels
+	if !session.contains(b.l2Us) {
+		return levels[:min(1, len(levels))]
 	}
-	bs.takenDepth[sym][lv] += qtyTicks
+	return levels
+}
+
+func (bs *bookState) matchingBookOf(sym string) *matchingBook {
+	b := bs.matching[sym]
+	if b == nil {
+		b = newMatchingBook()
+		bs.matching[sym] = b
+	}
+	return b
+}
+
+func (bs *bookState) prevCloseHint(sym string) fixed.Price {
+	if b := bs.matching[sym]; b != nil {
+		if px, ok := midpointPrice(b.bids.best(), b.asks.best()); ok {
+			return px
+		}
+	}
+	return bs.latestTrades[sym].Price
 }

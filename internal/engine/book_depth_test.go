@@ -144,6 +144,9 @@ func TestTakenDepthStaysTakenUntilItsLevelIsUpdated(t *testing.T) {
 		"quotes repeating the book":          {repeat(book, marketData{kind: "quote", bid: "98x5", ask: "100x5"}, marketData{kind: "quote", bid: "97x5", ask: "100x5"}), "100x5"},
 		"quotes with only the bid changed":   {repeat(quote, marketData{kind: "quote", bid: "98x5", ask: "100x5"}, marketData{kind: "quote", bid: "97x5", ask: "100x5"}), "100x5"},
 		"delta repeating the newer quote":    {repeat(book, marketData{kind: "quote", bid: "99x5", ask: "100x3"}, marketData{kind: "delta", ask: "100x3"}, marketData{kind: "trade", bid: "105x1"}), "100x5 100x3"},
+		"deltas repeating the level":         {repeat(book, marketData{kind: "delta", bid: "99x5", ask: "100x5"}, marketData{kind: "delta", bid: "99x5", ask: "100x5"}), "100x5"},
+		"same quote between deltas of a bid": {repeat(book, marketData{kind: "quote", bid: "99x5", ask: "100x3"}, marketData{kind: "delta", bid: "90x7"}, marketData{kind: "quote", bid: "99x5", ask: "100x3"}, marketData{kind: "delta", bid: "90x8"}, marketData{kind: "quote", bid: "99x5", ask: "100x3"}), "100x5 100x3"},
+		"better quote coming and going":      {repeat(quote, marketData{kind: "quote", bid: "98x5", ask: "99x1"}, marketData{kind: "quote", bid: "98x5", ask: "100x5"}), "100x5 99x1"},
 		"delta updating the level":           {repeat(book, marketData{kind: "delta", ask: "100x7"}, marketData{kind: "trade", bid: "105x1"}), "100x5 100x7"},
 		"quote updating the size":            {repeat(quote, marketData{kind: "quote", bid: "99x5", ask: "100x7"}, marketData{kind: "trade", bid: "105x1"}), "100x5 100x7"},
 		"quote leaving and coming back":      {repeat(quote, marketData{kind: "quote", bid: "99x5", ask: "101x5"}, marketData{kind: "quote", bid: "99x5", ask: "100x5"}), "100x5 100x5"},
@@ -195,9 +198,21 @@ func TestOrdersMatchTheNewestTopOfTheBook(t *testing.T) {
 			[]marketData{{kind: "snapshot", bid: "99x100", ask: "100x5 101x5 102x5"}, {at: 10 * ms, kind: "quote", bid: "100x100", ask: "101x4"}, {at: 20 * ms, kind: "quote", bid: "100x100", ask: "101x4"}},
 			20, "101x4 102x5",
 		},
-		"book update after the quote": {
-			[]marketData{{kind: "snapshot", bid: "99x100", ask: "100x5"}, {at: 10 * ms, kind: "quote", bid: "109x100", ask: "110x4"}, {at: 20 * ms, kind: "delta", bid: "98x1"}},
-			20, "100x5",
+		"update of a deeper bid after the quote": {
+			[]marketData{{kind: "snapshot", bid: "99x50", ask: "100x50"}, {at: 10 * ms, kind: "quote", bid: "104x50", ask: "105x50"}, {at: 20 * ms, kind: "delta", bid: "90x7"}},
+			10, "105x10",
+		},
+		"update of a deeper ask after the quote": {
+			[]marketData{{kind: "snapshot", bid: "99x50", ask: "100x50 107x5"}, {at: 10 * ms, kind: "quote", bid: "104x50", ask: "105x4"}, {at: 20 * ms, kind: "delta", ask: "111x7"}},
+			20, "105x4 107x5 111x7",
+		},
+		"update of a better ask after the quote": {
+			[]marketData{{kind: "snapshot", bid: "99x50", ask: "100x50"}, {at: 10 * ms, kind: "quote", bid: "104x50", ask: "105x4"}, {at: 20 * ms, kind: "delta", ask: "100x6"}},
+			20, "100x6 105x4",
+		},
+		"update in the session after the quote": {
+			[]marketData{{kind: "snapshot", bid: "99x50", ask: "100x50 107x5"}, {at: 10 * ms, kind: "quote", bid: "104x50", ask: "105x4"}, {at: sessionLength, kind: "delta", bid: "90x7"}},
+			20, "107x5",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -210,6 +225,22 @@ func TestOrdersMatchTheNewestTopOfTheBook(t *testing.T) {
 				t.Fatalf("fill dated %s, want the session of the match %s", res.Fills[0].Date.ISO(), want.ISO())
 			}
 		})
+	}
+}
+
+func TestSellDoesNotMeetAQuotedBidThatANewerAskHasCrossed(t *testing.T) {
+	data := []marketData{
+		{kind: "snapshot", bid: "99x50", ask: "100x50"},
+		{at: time.Second, kind: "trade", bid: "100x1"},
+		{at: 2 * time.Second, kind: "quote", bid: "104x50", ask: "105x50"},
+		{at: 3 * time.Second, kind: "delta", ask: "100x6"},
+	}
+	res := runOrders(t, data, usBookCfg(t, 1), map[int][]execution.OrderRequest{
+		0: {order(t, ledger.SideBuy, 5, 0, execution.TIFIOC)},
+		2: {order(t, ledger.SideSell, 5, 0, execution.TIFIOC)},
+	})
+	if got := fillLog(res); got != "100x5 99x5" {
+		t.Fatalf("fills %q, want the sale at the bid of 99 behind the crossed quote", got)
 	}
 }
 
@@ -234,8 +265,10 @@ func TestOrderWaitsForABookOfTheCurrentSession(t *testing.T) {
 		{at: sessionLength, kind: "trade", bid: "200x1"},
 		{at: sessionLength + time.Second, kind: "snapshot", bid: "199x100", ask: "201x100"},
 	}
-	res := runOrders(t, data, usBookCfg(t, 1), map[int][]execution.OrderRequest{0: {order(t, ledger.SideBuy, 10, 0, execution.TIFIOC)}})
-	if got := fillLog(res); got != "201x10" {
-		t.Fatalf("fills %q, want the order to skip the book of the previous session and fill at 201", got)
+	for _, tif := range []execution.TimeInForce{execution.TIFIOC, execution.TIFFOK} {
+		res := runOrders(t, data, usBookCfg(t, 1), map[int][]execution.OrderRequest{0: {order(t, ledger.SideBuy, 10, 0, tif)}})
+		if got := fillLog(res); got != "201x10" {
+			t.Fatalf("tif %d: fills %q, want the order to skip the book of the previous session and fill at 201", tif, got)
+		}
 	}
 }

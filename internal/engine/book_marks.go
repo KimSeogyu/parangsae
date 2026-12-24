@@ -1,8 +1,6 @@
 package engine
 
 import (
-	"cmp"
-
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
@@ -21,10 +19,6 @@ type stepMarks struct {
 
 func (q markQuote) hasPrice() bool {
 	return q.bid.Ticks() > 0 || q.ask.Ticks() > 0
-}
-
-func (b *symbolL2Book) markQuote() markQuote {
-	return markQuote{bid: b.best(false), ask: b.best(true), atUs: cmp.Or(b.timestampUs, b.receivedUs)}
 }
 
 func (bs *bookState) recordStepMark(sym string, q markQuote) {

@@ -23,13 +23,6 @@ type symbolL2Book struct {
 	bids        []pit.BookLevel
 	asks        []pit.BookLevel
 	timestampUs timeline.UtcMicros
-	receivedUs  timeline.UtcMicros
-	quotedOver  bool
-}
-
-type receivedQuote struct {
-	pit.QuoteL1
-	receivedUs timeline.UtcMicros
 }
 
 func (b *symbolL2Book) snapshot() pit.OrderBookL2 {
@@ -50,19 +43,19 @@ func (b *symbolL2Book) snapshot() pit.OrderBookL2 {
 
 type bookState struct {
 	latestTrades map[string]pit.TradeTick
-	latestQuotes map[string]receivedQuote
+	latestQuotes map[string]pit.QuoteL1
 	l2Books      map[string]*symbolL2Book
+	matching     map[string]*matchingBook
 	stepMarks    map[string]stepMarks
-	takenDepth   map[string]map[depthLevel]int64
 }
 
 func newBookState() *bookState {
 	return &bookState{
 		latestTrades: make(map[string]pit.TradeTick),
-		latestQuotes: make(map[string]receivedQuote),
+		latestQuotes: make(map[string]pit.QuoteL1),
 		l2Books:      make(map[string]*symbolL2Book),
+		matching:     make(map[string]*matchingBook),
 		stepMarks:    make(map[string]stepMarks),
-		takenDepth:   make(map[string]map[depthLevel]int64),
 	}
 }
 
@@ -82,29 +75,17 @@ func (bs *bookState) hasStepSymbol(sym string) bool {
 }
 
 func (bs *bookState) hasMatchingBook(sym string) bool {
-	if bs == nil {
-		return false
-	}
-	if _, ok := bs.l2Books[sym]; ok {
-		return true
-	}
-	_, ok := bs.latestQuotes[sym]
-	return ok
+	return bs != nil && bs.matching[sym] != nil
 }
 
 func (bs *bookState) marketOf(sym string) instrument.Market {
 	if bs == nil {
 		return 0
 	}
-	var inBook instrument.Market
-	b := bs.l2Books[sym]
-	if b != nil {
-		inBook = b.market
+	if b := bs.matching[sym]; b != nil && b.market != 0 {
+		return b.market
 	}
-	if b.isNewest() && inBook != 0 {
-		return inBook
-	}
-	return cmp.Or(bs.latestQuotes[sym].Market, inBook, bs.latestTrades[sym].Market)
+	return bs.latestTrades[sym].Market
 }
 
 func (bs *bookState) applyTradeTick(f timeline.Fact, tick pit.TradeTick) error {
@@ -126,11 +107,8 @@ func (bs *bookState) applyQuoteL1(f timeline.Fact, q pit.QuoteL1) error {
 	if f.Symbol != "" && q.Symbol != f.Symbol {
 		return fmt.Errorf("%w: FactQuoteL1 symbol mismatch %q vs %q", ErrInvalidFactPayload, q.Symbol, f.Symbol)
 	}
-	bs.replenishFromQuote(q)
-	bs.latestQuotes[q.Symbol] = receivedQuote{QuoteL1: q, receivedUs: f.TS.Available.Micros()}
-	if b := bs.l2Books[q.Symbol]; b != nil {
-		b.quotedOver = true
-	}
+	bs.latestQuotes[q.Symbol] = q
+	bs.matchingBookOf(q.Symbol).applyQuote(q, f.TS.Available.Micros())
 	bs.recordStepMark(q.Symbol, markQuote{bid: q.BidPrice, ask: q.AskPrice, atUs: cmp.Or(q.TimestampUs, f.TS.Available.Micros())})
 	return nil
 }
@@ -148,10 +126,9 @@ func (bs *bookState) applyOrderBookL2(f timeline.Fact, ob pit.OrderBookL2) error
 			return fmt.Errorf("%w: %s snapshot seq=%d <= %d", ErrStaleBookSequence, ob.Symbol, ob.Sequence, existing.seq)
 		}
 		b := buildSnapshotBook(ob, existing)
-		b.receivedUs = f.TS.Available.Micros()
-		clear(bs.takenDepth[ob.Symbol])
 		bs.l2Books[ob.Symbol] = b
-		bs.recordStepMark(ob.Symbol, b.markQuote())
+		bs.matchingBookOf(ob.Symbol).replaceBySnapshot(b, f.TS.Available.Micros())
+		bs.recordBookQuote(b, f)
 		return nil
 	}
 	if existing == nil {
@@ -163,10 +140,14 @@ func (bs *bookState) applyOrderBookL2(f timeline.Fact, ob pit.OrderBookL2) error
 	if err := applyL2Delta(existing, ob); err != nil {
 		return err
 	}
-	bs.replenishFromDelta(ob, existing.quotedOver)
-	existing.receivedUs, existing.quotedOver = f.TS.Available.Micros(), false
-	bs.recordStepMark(ob.Symbol, existing.markQuote())
+	bs.matchingBookOf(ob.Symbol).applyDelta(ob, f.TS.Available.Micros())
+	bs.recordBookQuote(existing, f)
 	return nil
+}
+
+func (bs *bookState) recordBookQuote(l2 *symbolL2Book, f timeline.Fact) {
+	b := bs.matching[l2.symbol]
+	bs.recordStepMark(l2.symbol, markQuote{bid: b.bids.best(), ask: b.asks.best(), atUs: cmp.Or(l2.timestampUs, f.TS.Available.Micros())})
 }
 
 func buildSnapshotBook(ob pit.OrderBookL2, existing *symbolL2Book) *symbolL2Book {
