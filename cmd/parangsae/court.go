@@ -144,7 +144,7 @@ func buildCourtRequest(cf courtFlags, trialLog court.TrialLog, logger *slog.Logg
 		logger.Error("load stream failed", "err", err)
 		return court.TrialRequest{}, 1
 	}
-	if err := refuseEventSelectedUniverse(cf.strategyName, streams); err != nil {
+	if err := refuseUnsuitableStreams(cf.strategyName, streams); err != nil {
 		logger.Error("strategy refused for these streams; no trial recorded", "strategy", cf.strategyName, "err", err)
 		return court.TrialRequest{}, 2
 	}

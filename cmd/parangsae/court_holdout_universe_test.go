@@ -64,14 +64,14 @@ func TestCourtRefusesAHoldoutThatThePinnedStrategyCannotRead(t *testing.T) {
 			if (runErr != nil) != tc.refused {
 				t.Fatalf("setup: the strategy itself must fail=%v on this stream, got %v", tc.refused, runErr)
 			}
-			err := refuseEventSelectedUniverse("etf_equal_weight", courtStreams{holdout: holdout})
+			err := refuseUnsuitableStreams("etf_equal_weight", courtStreams{holdout: holdout})
 			if (err != nil) != tc.refused {
 				t.Fatalf("refused=%v, want %v as in the run itself (%v)", err, tc.refused, runErr)
 			}
 			if err != nil && !errors.Is(err, errETFUniverseMismatch) && !errors.Is(err, errETFHistoryInvalid) {
 				t.Fatalf("the refusal must keep its cause, got %v", err)
 			}
-			if err := refuseEventSelectedUniverse("etf_cta", courtStreams{holdout: holdout}); err != nil {
+			if err := refuseUnsuitableStreams("etf_cta", courtStreams{holdout: holdout}); err != nil {
 				t.Fatalf("a strategy without a pinned universe takes any holdout symbols, got %v", err)
 			}
 		})

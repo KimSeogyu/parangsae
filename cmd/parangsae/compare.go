@@ -120,7 +120,7 @@ func buildCompareCandidates(spec compareCandidateSpec) ([]report.CompareCandidat
 		if err != nil {
 			return nil, err
 		}
-		if err := refuseEventSelectedUniverse(name, courtStreams{dev: spec.stream}); err != nil {
+		if err := refuseUnsuitableStreams(name, courtStreams{dev: spec.stream}); err != nil {
 			return nil, err
 		}
 		cands = append(cands, makeCompareCandidate(name, factory, spec))

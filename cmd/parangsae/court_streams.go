@@ -103,7 +103,7 @@ func ingestPinnedStep(strat *monthlyETFStrat, cur *timeline.StreamCursor, step t
 	return session, nil
 }
 
-func refuseEventSelectedUniverse(strategyKey string, s courtStreams) error {
+func refuseUnsuitableStreams(strategyKey string, s courtStreams) error {
 	if err := requirePinnedHoldoutUniverse(strategyKey, s.holdout); err != nil {
 		return fmt.Errorf("--holdout-stream: %w", err)
 	}
