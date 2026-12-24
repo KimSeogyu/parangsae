@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -188,6 +189,23 @@ func TestExercisedRightIsHeldAtTheLastBid(t *testing.T) {
 		t.Fatalf("setup: positions %+v, want the 10 exercised shares", res.FinalLedger.Positions)
 	}
 	requireMark(t, res, "AAPL", 2*99)
+}
+
+func TestExercisedSharesGiveNoMarginFromAWideQuote(t *testing.T) {
+	short := order(t, ledger.SideSell, 1_000, 0, execution.TIFIOC)
+	short.Symbol, short.LocateID = "MSFT", "locate"
+	orders := keepRightOnly(t)
+	orders[4] = []execution.OrderRequest{short}
+	for name, ask := range map[string]string{"narrow quote": "100x50", "wide quote": "200001x50"} {
+		t.Run(name, func(t *testing.T) {
+			data := rightThenQuotes(marketData{kind: "quote", bid: "99x50", ask: ask}, marketData{kind: "exercise", bid: "80x1"})
+			data = append(data, marketData{at: data[len(data)-1].at, kind: "quote", symbol: "MSFT", bid: "104x1000", ask: "105x1000"})
+			res := runOrders(t, data, shortingCfg(t), orders)
+			if fillLog(res) != "100x10 99x10" || !strings.HasSuffix(rejectLog(res), ledger.ErrInsufficientMargin.Error()) {
+				t.Fatalf("fills %q rejects %q, want the short of 104,000 refused for margin", fillLog(res), rejectLog(res))
+			}
+		})
+	}
 }
 
 func TestRightBesideAShortOfItsUnderlyingIsNotLiftedByAsks(t *testing.T) {

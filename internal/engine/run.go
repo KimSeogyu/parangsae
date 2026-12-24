@@ -195,6 +195,9 @@ func (rs *runState) step(dt timeline.DecisionTime) error {
 	if err := rs.applyStepActions(dt, ctxDate); err != nil {
 		return err
 	}
+	if len(rs.stepActions) > 0 {
+		rs.markHoldingsAtClosingPrices()
+	}
 	rs.snapshotOpenMarks()
 	rs.updateBarMarks()
 	if err := rs.updateEntitlementMarks(); err != nil {
@@ -208,7 +211,7 @@ func (rs *runState) step(dt timeline.DecisionTime) error {
 	if err := rs.processQueuedOrders(dt, ctxDate); err != nil {
 		return err
 	}
-	if len(rs.res.Fills) > fillsBefore || len(rs.stepActions) > 0 {
+	if len(rs.res.Fills) > fillsBefore {
 		rs.markHoldingsAtClosingPrices()
 	}
 	if err := rs.closeFlatEpisodes(ctxDate); err != nil {
