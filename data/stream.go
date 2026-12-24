@@ -6,7 +6,8 @@
 // thousands separators. Canonical JSONL records are read exactly: a price or quantity with more
 // than 8 decimals or in exponent notation is an error.
 //
-// Every loader reads a time of its input by the same rules:
+// Every loader except LoadStreamJSONL, whose times are UTC microseconds, reads a time of its input by
+// the same rules:
 //   - A date without a time of day, such as 2024-01-02, names a daily session of the market.
 //   - A time without a zone, such as 2024-01-02 09:30:00, is the local time of the market: Korea Standard
 //     Time for KRX markets, New York time with daylight saving for US, and UTC for crypto markets. A
@@ -66,8 +67,9 @@ func WriteStreamJSONL(path string, stream *timeline.Stream) error {
 // cash dividends.
 //
 // The checks and the limit of 160 MiB per line are those of the command-line tool, and an error names
-// the first bad line. Every line needs its date, event_ts, available_ts and received_ts. Empty input
-// gives an empty stream. A filing whose core fields cannot be read is not an error: it stays in the
+// the first bad line. The limit of 64 MiB for the whole input of the other loaders does not apply.
+// Every line needs its date and, in UTC microseconds, event_ts, available_ts and received_ts. Empty
+// input gives an empty stream. A filing whose core fields cannot be read is not an error: it stays in the
 // stream as quarantined, and a court receipt counts it in provenance.quarantined_disclosures. The
 // command-line tool also logs it.
 //

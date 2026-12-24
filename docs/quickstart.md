@@ -177,7 +177,7 @@ Raw prices fall by three quarters on the day of a 4:1 split. Without a record of
 - The three times are that day's open in microseconds since 1970 UTC: 09:30 in New York or 09:00 in Seoul. All three are required.
 - `num` and `den`: 4 and 1 turn 1000 shares into 4000. If a split can leave part of a share, add `cash_per_share`, the price paid for one whole new share; without it such a split ends the run with an error.
 - `cash_per_share` of a dividend is the amount for each share held on that day, as text. It is credited in full; no dividend tax is taken.
-- For a KRX stock, also set `prev_close` in the bar of that day to the price after the split, because the daily price limit starts from it.
+- For a KRX stock, also set `prev_close` in the bar of that day to the last close before the split times `den / num`. The daily price limit starts from it, and at the limit nothing fills.
 - A benchmark is compared by its raw closes. It gets neither splits nor dividends, so do not use a `BenchmarkSymbol` that split in the period.
 
 The example buys 1000 shares, holds 4000 at the end and shows a profit of 23,699.975. Without the two lines the same prices show a loss of 370,300.025.
