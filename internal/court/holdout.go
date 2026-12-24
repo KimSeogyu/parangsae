@@ -172,6 +172,9 @@ func checkHoldoutReplay(req TrialRequest, devStream *timeline.Stream) holdoutPre
 				ledger.MarketCurrency(req.Config.Costs.Market), req.Config.FillDelayBars+1),
 		}
 	}
+	if err := CheckSharedSymbol(req); err != nil {
+		return holdoutPrecheck{summary: "holdout stream shares no tradable symbol with dev", counterexample: err.Error()}
+	}
 	if _, fail := runHoldoutBase(req, holdoutRefOf(req), idleStrategy{}); fail != nil {
 		return holdoutPrecheck{summary: "holdout stream cannot be replayed", counterexample: fail.counterexample}
 	}

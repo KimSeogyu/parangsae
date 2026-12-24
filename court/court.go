@@ -90,7 +90,8 @@ type Request struct {
 	Stream *timeline.Stream
 
 	// HoldoutStream is the sealed out-of-sample stream that UnlockHoldout evaluates. It is
-	// used only by a counted run inside this repository.
+	// used only by a counted run inside this repository. Judge refuses it before the unlock when
+	// it has no tradable symbol in common with Stream.
 	HoldoutStream *timeline.Stream
 
 	// UnlockHoldout evaluates HoldoutStream once. It needs a PreregPath inside this repository
@@ -103,14 +104,17 @@ type Request struct {
 	// StrategyFactory constructs fresh isolated strategy instances for stress and mutation runs.
 	StrategyFactory func() strategy.Strategy
 
-	// Config configures the underlying fixed-point engine run.
+	// Config configures the underlying fixed-point engine run. Judge returns an error before it
+	// records a trial when the engine would refuse Config, when InitialCash is not above zero, or
+	// when InitialCash cannot earn IdleCashRateBps over the development period without an overflow.
 	Config engine.Config
 
 	// Track selects TrackAlpha (default) or TrackBetaAudit. Outside this repository TrackAlpha
 	// returns at most StatusUncountedPass; TrackBetaAudit has no such limit.
 	Track Track
 
-	// BenchmarkSymbol optionally selects a symbol in Stream for Beta Audit attribution.
+	// BenchmarkSymbol optionally selects a symbol in Stream for Beta Audit attribution. A run
+	// with a trial log is refused before the trial when the symbol has fewer than three closes.
 	BenchmarkSymbol string
 }
 

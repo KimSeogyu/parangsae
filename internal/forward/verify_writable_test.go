@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestVerifyWritableAgreesWithWriteFileAtomicAndLeavesNoFile(t *testing.T) {
+func TestVerifyWritableAgreesWithWriteFileAtomicAndLeavesNothing(t *testing.T) {
 	for name, tc := range map[string]struct {
 		path     string
 		writable bool
@@ -34,18 +34,16 @@ func TestVerifyWritableAgreesWithWriteFileAtomicAndLeavesNoFile(t *testing.T) {
 			if err := VerifyWritable(path); (err == nil) != tc.writable {
 				t.Errorf("writable=%v, got %v", tc.writable, err)
 			}
-			var files []string
-			if err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-				if err == nil && !d.IsDir() {
-					files = append(files, p)
-				}
+			var left []string
+			if err := filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
+				left = append(left, p)
 				return err
 			}); err != nil {
 				t.Fatal(err)
 			}
 			raw, err := os.ReadFile(existing)
-			if err != nil || string(raw) != "kept" || len(files) != 1 {
-				t.Errorf("the check must not touch files: %q files=%v err=%v", raw, files, err)
+			if err != nil || string(raw) != "kept" || len(left) != 3 {
+				t.Errorf("the check must leave only the directory, the file and the subdirectory of the setup: %q left=%v err=%v", raw, left, err)
 			}
 			if err := WriteFileAtomic(path, []byte("x"), 0o600); (err == nil) != tc.writable {
 				t.Errorf("writing disagrees with the check: writable=%v, got %v", tc.writable, err)

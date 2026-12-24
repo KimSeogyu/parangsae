@@ -11,6 +11,8 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
+const minBenchmarkSessions = 3
+
 type alignedAuditPoint struct {
 	date       timeline.Date
 	stratTicks int64
@@ -108,8 +110,8 @@ func populateBenchmarkMetrics(m *BetaAuditMetrics, closes []engine.EquityPoint, 
 		return false, fmt.Sprintf("benchmark symbol %q not found in stream", benchSym)
 	}
 	aligned := alignBenchmarkSeries(closes, benchByDate)
-	if len(aligned) < 3 {
-		return false, fmt.Sprintf("benchmark %q has %d aligned sessions (< 3 required for >= 2 returns)", benchSym, len(aligned))
+	if len(aligned) < minBenchmarkSessions {
+		return false, fmt.Sprintf("benchmark %q has %d aligned sessions (< %d required for >= 2 returns)", benchSym, len(aligned), minBenchmarkSessions)
 	}
 	ar := computeAlignedReturns(aligned)
 	if ar.totalDays <= 0 {

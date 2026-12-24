@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 )
 
@@ -109,11 +110,27 @@ func VerifyWritable(path string) error {
 	if err == nil && !info.Mode().IsRegular() {
 		return fmt.Errorf("%s is not a regular file", path)
 	}
+	for _, dir := range missingParents(path) {
+		defer func() { _ = os.Remove(dir) }()
+	}
 	tmpName, err := stageBeside(path, nil, 0o600)
 	if err != nil {
 		return err
 	}
-	return os.Remove(tmpName)
+	if err := os.Remove(tmpName); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+func missingParents(path string) []string {
+	var topDown []string
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			return topDown
+		}
+		topDown = slices.Insert(topDown, 0, dir)
+	}
 }
 
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {

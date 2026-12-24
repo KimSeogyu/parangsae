@@ -127,17 +127,22 @@ type regimeSwitchStrat struct {
 
 func (*regimeSwitchStrat) Name() string { return "kr_regime_switch_v1" }
 
-func (s *regimeSwitchStrat) macroStress(ctx *engine.CausalContext) (int, error) {
-	indicators := [...]struct {
-		query     seriesQuery
-		threshold int64
-	}{
+type regimeIndicator struct {
+	query     seriesQuery
+	threshold int64
+}
+
+func (s *regimeSwitchStrat) indicators() [3]regimeIndicator {
+	return [3]regimeIndicator{
 		{seriesQuery{series: "VKOSPI", wantUnit: pit.UnitIndex, targetExp: -2}, s.vkospiStressX100},
 		{seriesQuery{series: "USDKRW", wantUnit: pit.UnitIndex, targetExp: -2}, s.usdkrwStressX100},
 		{seriesQuery{series: "KR_3Y_YIELD", wantUnit: pit.UnitBps, targetExp: 0}, s.kr3yYieldStressBps},
 	}
+}
+
+func (s *regimeSwitchStrat) macroStress(ctx *engine.CausalContext) (int, error) {
 	stress := 0
-	for _, ind := range indicators {
+	for _, ind := range s.indicators() {
 		v, err := latestSeriesScaled(ctx, ind.query, s.maxSeriesLagSessions)
 		if err != nil {
 			return 0, err
