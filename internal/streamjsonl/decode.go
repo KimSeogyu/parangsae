@@ -37,12 +37,12 @@ func readBoundedJSONLLine(br *bufio.Reader, maxBytes int) ([]byte, bool, error) 
 	var buf []byte
 	for {
 		frag, err := br.ReadSlice('\n')
-		if err == nil || errors.Is(err, io.EOF) {
+		if err == nil || err == io.EOF {
 			out, sizeErr := appendBoundedFrag(buf, frag, maxBytes)
 			if sizeErr != nil {
 				return nil, false, sizeErr
 			}
-			return out, errors.Is(err, io.EOF), nil
+			return out, err == io.EOF, nil
 		}
 		if errors.Is(err, bufio.ErrBufferFull) {
 			if len(buf)+len(frag) > maxBytes {

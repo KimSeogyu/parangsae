@@ -159,9 +159,39 @@ func TestLoadStreamJSONLSeparatesBadInputFromAFailingReader(t *testing.T) {
 	if _, err := LoadStreamJSONL(io.MultiReader(strings.NewReader(good), iotest.ErrReader(failure))); !errors.Is(err, failure) || errors.Is(err, ErrInvalidCSV) {
 		t.Errorf("a failing reader gave %v, want its own error and not ErrInvalidCSV", err)
 	}
+	lost := fmt.Errorf("connection lost: %w", io.EOF)
+	if stream, err := LoadStreamJSONL(io.MultiReader(strings.NewReader(good), iotest.ErrReader(lost))); stream != nil || !errors.Is(err, lost) || errors.Is(err, ErrInvalidCSV) {
+		t.Errorf("a reader that lost its connection gave a stream (%t) and %v, want only its own error", stream != nil, err)
+	}
 	empty, err := LoadStreamJSONL(strings.NewReader(""))
 	if err != nil || empty.Len() != 0 {
 		t.Errorf("an empty file, as WriteStreamJSONL writes for an empty stream, gave %v", err)
+	}
+}
+
+func TestLoadOrderBookL2JSONLAcceptsCanonicalLinesThatLoadStreamJSONLRefuses(t *testing.T) {
+	t.Parallel()
+	const quote = `{"kind":"quote_l1","date":"2024-01-02","event_ts":1704205800000000,"available_ts":1704205800000000,"received_ts":1704205800000000,"symbol":"AAPL","market":"US","quote_l1":{"bid_price":"100","bid_qty":"1","ask_price":"101","ask_qty":"2"}}`
+	complete, err := LoadStreamJSONL(strings.NewReader(quote))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, line := range map[string]string{
+		"no received_ts": strings.Replace(quote, `"received_ts":1704205800000000,`, "", 1),
+		"no date":        strings.Replace(quote, `"date":"2024-01-02",`, "", 1),
+		"another date":   strings.Replace(quote, "2024-01-02", "2024-01-05", 1),
+	} {
+		if _, err := LoadStreamJSONL(strings.NewReader(line)); !errors.Is(err, ErrInvalidCSV) {
+			t.Errorf("%s: LoadStreamJSONL gave %v, want ErrInvalidCSV", name, err)
+		}
+		loaded, err := LoadOrderBookL2JSONL(strings.NewReader(line), "", 0)
+		if err != nil {
+			t.Errorf("%s: LoadOrderBookL2JSONL gave %v", name, err)
+			continue
+		}
+		if got, want := streamFacts(t, loaded), streamFacts(t, complete); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: loaded %+v, want %+v", name, got, want)
+		}
 	}
 }
 
