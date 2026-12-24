@@ -174,6 +174,7 @@ func TestBetaAuditPassWithBenchmarkAndIdleCashDecoupling(t *testing.T) {
 
 	alphaCfg := cfg
 	alphaCfg.HoldoutStart = timeline.MakeDate(2025, time.January, 1)
+	alphaCfg.LiquidityPolicy = instrument.LiquidityVolumeCap
 	alphaVerdict, err := Judge(TrialRequest{
 		HypothesisID:    "H_ALPHA_CONTROL",
 		PreregSHA256:    strings.Repeat("a", 64),

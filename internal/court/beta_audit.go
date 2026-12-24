@@ -1,7 +1,10 @@
 package court
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
@@ -34,6 +37,11 @@ func judgeBetaAuditP3(stream *timeline.Stream, factory func() engine.Strategy, c
 	rfEnd := computeRiskFreeEnd(cfg, baseRes.EquityCurve)
 	finalEq := finalEquityTicksOf(cfg, baseRes.EquityCurve)
 	em := edgeMetrics{netExcess: finalEq - rfEnd, rfEnd: rfEnd, finalEq: finalEq}
+	if len(baseRes.Fills) == 0 {
+		prop.Summary = "zero fills executed"
+		prop.Counterexample = "nothing traded, so there is no portfolio to audit: " + explainZeroFills(baseRes)
+		return prop, em
+	}
 	if finalEq <= 0 {
 		prop.Summary = "non-positive final equity"
 		prop.Counterexample = fmt.Sprintf("final=%s <= 0", fixed.FormatDecimal(finalEq))
@@ -52,6 +60,29 @@ func judgeBetaAuditP3(stream *timeline.Stream, factory func() engine.Strategy, c
 		fixed.FormatDecimal(costEq),
 	)
 	return prop, em
+}
+
+func explainZeroFills(res *engine.RunResult) string {
+	if len(res.EquityCurve) == 0 {
+		return "the stream has no data in the audited period"
+	}
+	if len(res.RejectedOrders) > 0 {
+		byReason := make(map[string]int)
+		for _, order := range res.RejectedOrders {
+			byReason[order.Reason]++
+		}
+		reasons := slices.Sorted(maps.Keys(byReason))
+		top := slices.MaxFunc(reasons, func(a, b string) int { return cmp.Compare(byReason[a], byReason[b]) })
+		return fmt.Sprintf("rejected orders: %d, most often for %q (%d)", len(res.RejectedOrders), top, byReason[top])
+	}
+	sent := 0
+	for _, decision := range res.Decisions {
+		sent += len(decision.Orders)
+	}
+	if sent == 0 {
+		return "the strategy sent no order"
+	}
+	return fmt.Sprintf("orders sent: %d, but the stream ended before any could fill", sent)
 }
 
 func evaluateBetaAuditStress(stream *timeline.Stream, factory func() engine.Strategy, cfg engine.RunConfig) (int64, int64, holdoutPrecheck) {
@@ -109,6 +140,12 @@ func checkBetaStressOutcome(sc betaStressCheck) (int64, holdoutPrecheck) {
 		return 0, holdoutPrecheck{
 			summary:        fmt.Sprintf("%s run failed accounting/mark check", sc.label),
 			counterexample: fmt.Sprintf("%s P2 failed: %s (%s)", sc.label, p2.Summary, p2.Counterexample),
+		}
+	}
+	if len(sc.out.res.Fills) == 0 {
+		return 0, holdoutPrecheck{
+			summary:        fmt.Sprintf("%s run executed zero fills", sc.label),
+			counterexample: fmt.Sprintf("%s: %s", sc.label, explainZeroFills(sc.out.res)),
 		}
 	}
 	finalEq := finalEquityTicksOf(sc.cfg, sc.out.res.EquityCurve)

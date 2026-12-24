@@ -51,7 +51,8 @@ const (
 	// StatusRefuted indicates at least one Alpha Court proposition failed.
 	StatusRefuted Status = intcourt.StatusRefuted
 
-	// StatusAuditPass indicates TrackBetaAudit passed causality, conservation, and stress checks.
+	// StatusAuditPass indicates TrackBetaAudit passed causality, conservation, and stress checks,
+	// and that the run and both of its stress runs traded.
 	StatusAuditPass Status = intcourt.StatusAuditPass
 
 	// StatusAuditFail indicates TrackBetaAudit failed at least one audit proposition.
