@@ -8,22 +8,35 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/ledger"
 )
 
-func resolveOrderQuoteCurrency(req OrderRequest) ledger.Currency {
-	if req.QuoteCurrency != "" {
-		return req.QuoteCurrency
+func orderQuoteCurrency(req OrderRequest) (ledger.Currency, error) {
+	ccy, err := marketQuoteCurrency(req.Market)
+	if err != nil {
+		return "", err
 	}
-	switch req.Market {
+	if req.QuoteCurrency != "" && req.QuoteCurrency != ccy {
+		return "", fmt.Errorf("%w: quote currency %q disagrees with %s of market %d", ErrInvalidOrder, req.QuoteCurrency, ccy, req.Market)
+	}
+	return ccy, nil
+}
+
+func marketQuoteCurrency(market instrument.Market) (ledger.Currency, error) {
+	switch market {
+	case 0, instrument.MarketKRXKOSPI, instrument.MarketKRXKOSDAQ, instrument.MarketKRXETF:
+		return ledger.CurrencyKRW, nil
 	case instrument.MarketUS:
-		return ledger.CurrencyUSD
+		return ledger.CurrencyUSD, nil
 	case instrument.MarketCryptoSpot, instrument.MarketCryptoPerp:
-		return ledger.CurrencyUSDT
+		return ledger.CurrencyUSDT, nil
 	default:
-		return ledger.CurrencyKRW
+		return "", fmt.Errorf("%w: unknown market %d", ErrInvalidOrder, market)
 	}
 }
 
 func (g *GuardedExecutor) checkOrderNotionalCapLocked(req OrderRequest, notional fixed.Notional) error {
-	quoteCcy := resolveOrderQuoteCurrency(req)
+	quoteCcy, err := orderQuoteCurrency(req)
+	if err != nil {
+		return err
+	}
 	ccyCap := g.flags.MaxOrderNotionalByCurrency[quoteCcy]
 	if ccyCap.Ticks() > 0 && notional.Ticks() > ccyCap.Ticks() {
 		return fmt.Errorf("%w: %s notional=%d cap=%d", ErrOrderNotionalCap, quoteCcy, notional.Ticks(), ccyCap.Ticks())
