@@ -228,24 +228,30 @@ func oldestLotDate(pos *ledger.Position, untracked timeline.Date) timeline.Date 
 	return oldest
 }
 
-func (w terminalWindow) staleMark(sym string, pos *ledger.Position, runEnd timeline.Date) (string, string) {
+func (w terminalWindow) lastMark(res *engine.RunResult, sym string) (terminalBar, bool) {
+	last, seen := w.bars[sym]
+	date, marked := res.MarkDates[sym]
+	return terminalBar{date: date, market: last.market}, seen && marked
+}
+
+func (w terminalWindow) staleMark(res *engine.RunResult, sym string, runEnd timeline.Date) (string, string) {
 	limit := engine.MaxMissingBarSessions
-	last, hasBar := w.bars[sym]
-	if hasBar {
+	last, hasMark := w.lastMark(res, sym)
+	if hasMark {
 		if olderThanMarkLimit(last, runEnd) {
 			return staleTerminalMarkSummary, fmt.Sprintf("symbol=%s last_bar=%s run_end=%s sessions_since_last_bar>%d", sym, last.date.ISO(), runEnd.ISO(), limit)
 		}
 		return "", ""
 	}
 	grant, isRight := w.grants[sym]
-	under, hasUnder := w.bars[grant.underlying]
+	under, hasUnder := w.lastMark(res, grant.underlying)
 	if !isRight || !hasUnder {
 		return staleTerminalMarkSummary, fmt.Sprintf("symbol=%s has no bar in the judged window (run_end=%s)", sym, runEnd.ISO())
 	}
 	if olderThanMarkLimit(under, runEnd) {
 		return staleTerminalMarkSummary, fmt.Sprintf("symbol=%s underlying=%s last_bar=%s run_end=%s sessions_since_last_bar>%d", sym, grant.underlying, under.date.ISO(), runEnd.ISO(), limit)
 	}
-	granted := oldestLotDate(pos, grant.date)
+	granted := oldestLotDate(res.FinalLedger.Positions[sym], grant.date)
 	if olderThanMarkLimit(terminalBar{date: granted, market: under.market}, runEnd) {
 		return "entitlement held without an expiry or exercise record", fmt.Sprintf("symbol=%s underlying=%s granted=%s run_end=%s sessions_since_grant>%d", sym, grant.underlying, granted.ISO(), runEnd.ISO(), limit)
 	}
@@ -258,7 +264,7 @@ func firstStaleTerminalMark(res *engine.RunResult, win terminalWindow) (string, 
 	}
 	runEnd := res.EquityCurve[len(res.EquityCurve)-1].Date
 	for _, sym := range heldTerminalSymbols(res) {
-		if summary, ce := win.staleMark(sym, res.FinalLedger.Positions[sym], runEnd); summary != "" {
+		if summary, ce := win.staleMark(res, sym, runEnd); summary != "" {
 			return summary, ce
 		}
 	}

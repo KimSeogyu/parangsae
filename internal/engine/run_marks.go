@@ -10,6 +10,14 @@ func (rs *runState) clearSymbolMark(sym string) {
 	delete(rs.res.VerifiedMarks, sym)
 	delete(rs.res.ZeroBasisEntitlements, sym)
 	delete(rs.directBarMark, sym)
+	delete(rs.quoteMarks, sym)
+}
+
+func (rs *runState) setVerifiedMark(sym string, px fixed.Price) {
+	rs.res.Marks[sym] = px
+	rs.res.VerifiedMarks[sym] = true
+	rs.directBarMark[sym] = true
+	delete(rs.res.ZeroBasisEntitlements, sym)
 }
 
 func (rs *runState) snapshotOpenMarks() {
@@ -51,11 +59,11 @@ func (rs *runState) applyBarOpenMark(b pit.MarketBar) {
 func (rs *runState) updateBarMarks() {
 	for _, bar := range rs.stepBars {
 		if !rs.delistedSyms[bar.Symbol] && isValidVerifiedCloseMark(bar) {
-			rs.res.Marks[bar.Symbol] = bar.RawClose
-			rs.res.VerifiedMarks[bar.Symbol] = true
-			rs.directBarMark[bar.Symbol] = true
-			delete(rs.res.ZeroBasisEntitlements, bar.Symbol)
-			delete(rs.books.stepMarkOrder, bar.Symbol)
+			rs.setVerifiedMark(bar.Symbol, bar.RawClose)
+			delete(rs.quoteMarks, bar.Symbol)
+			if rs.books.hasStepSymbol(bar.Symbol) {
+				rs.books.stepMarks[bar.Symbol] = stepMarks{}
+			}
 			continue
 		}
 		delete(rs.res.VerifiedMarks, bar.Symbol)
@@ -67,53 +75,6 @@ func (rs *runState) updateBarMarks() {
 		}
 	}
 	rs.updateBookMarks()
-}
-
-func (rs *runState) updateBookMarks() {
-	for sym, px := range rs.books.stepMarkOrder {
-		if rs.delistedSyms[sym] || px.Ticks() <= 0 {
-			continue
-		}
-		rs.res.Marks[sym] = px
-		rs.res.VerifiedMarks[sym] = true
-		rs.directBarMark[sym] = true
-		delete(rs.res.ZeroBasisEntitlements, sym)
-	}
-}
-
-func intMidpointPrice(a, b fixed.Price) (fixed.Price, bool) {
-	hasA := a.Ticks() > 0
-	hasB := b.Ticks() > 0
-	switch {
-	case hasA && hasB:
-		mid := a.Ticks()/2 + b.Ticks()/2 + (a.Ticks()%2+b.Ticks()%2)/2
-		px, err := fixed.NewPrice(mid)
-		return px, err == nil && px.Ticks() > 0
-	case hasA:
-		return a, true
-	case hasB:
-		return b, true
-	default:
-		return fixed.Price{}, false
-	}
-}
-
-func quoteMarkPrice(q pit.QuoteL1) (fixed.Price, bool) {
-	return intMidpointPrice(q.BidPrice, q.AskPrice)
-}
-
-func l2BookMarkPrice(b *symbolL2Book) (fixed.Price, bool) {
-	if b == nil {
-		return fixed.Price{}, false
-	}
-	var bestBid, bestAsk fixed.Price
-	if len(b.bids) > 0 {
-		bestBid = b.bids[0].Price
-	}
-	if len(b.asks) > 0 {
-		bestAsk = b.asks[0].Price
-	}
-	return intMidpointPrice(bestBid, bestAsk)
 }
 
 func (rs *runState) updateEntitlementMarks() error {
@@ -150,6 +111,9 @@ func (rs *runState) updateSingleEntitlementMark(entSym string, spec entitlementM
 	if !hasUnder {
 		delete(rs.res.VerifiedMarks, entSym)
 		return nil
+	}
+	if q := rs.quoteMarks[spec.underlying]; q.bid.Ticks() > 0 {
+		uMark = q.bid
 	}
 	intrMark, err := fixed.NewPrice(max(int64(0), uMark.Ticks()-spec.subPrice.Ticks()))
 	if err != nil {

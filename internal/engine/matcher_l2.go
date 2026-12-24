@@ -263,6 +263,7 @@ func (rs *runState) commitBookSlicesLoop(bctx bookFillCtx, slices []bookFillSlic
 			return filledTicks, true, nil
 		}
 		rs.books.take(bctx.po.req.Symbol, depthLevel{ask: isBuy, priceTicks: sl.price.Ticks()}, sl.qtyTicks)
+		rs.seedMarkFromFill(bctx.po.req.Symbol, sl.price)
 		rs.recordFill(bctx.dt, prep.ev, true)
 		if err := rs.recordFillEpisode(fillEpisodeUpdate{
 			symbol:     bctx.po.req.Symbol,

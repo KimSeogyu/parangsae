@@ -65,7 +65,7 @@ func (bs *bookState) bestPrices(sym string) (bid, ask fixed.Price) {
 }
 
 func (bs *bookState) prevCloseHint(sym string) fixed.Price {
-	if px, ok := intMidpointPrice(bs.bestPrices(sym)); ok {
+	if px, ok := midpointPrice(bs.bestPrices(sym)); ok {
 		return px
 	}
 	return bs.latestTrades[sym].Price

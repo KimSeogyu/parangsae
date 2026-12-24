@@ -129,6 +129,7 @@ func (rs *runState) applySplitEffect(dt timeline.DecisionTime, act ledger.CorpAc
 
 func (rs *runState) applySplitMarks(act ledger.CorpAction) error {
 	delete(rs.res.VerifiedMarks, act.Symbol)
+	delete(rs.quoteMarks, act.Symbol)
 	if oldMark, ok := rs.res.Marks[act.Symbol]; ok && oldMark.Ticks() > 0 {
 		scaledTicks, err := fixed.MulDivTrunc(oldMark.Ticks(), act.Den, act.Num)
 		if err != nil {
