@@ -50,6 +50,73 @@ func wp11AuditBarCalendar(recs []wp11OracleRecord, isTradingDay func(timeline.Da
 	return issues
 }
 
+const (
+	filingWindowSessionsBefore = 20
+	filingWindowSessionsAfter  = 60
+)
+
+func auditFilingWindowCalendar(recs []wp11OracleRecord) []string {
+	barDays := map[string]map[timeline.Date]bool{}
+	symbolsOnClosedDays := map[timeline.Date][]string{}
+	delisted := map[string]timeline.Date{}
+	var first, last timeline.Date
+	for _, r := range recs {
+		d := r.date.timeline()
+		switch {
+		case r.kind == "bar":
+			if barDays[r.symbol] == nil {
+				barDays[r.symbol] = map[timeline.Date]bool{}
+			}
+			barDays[r.symbol][d] = true
+			if first.IsZero() || d.Before(first) {
+				first = d
+			}
+			if d.After(last) {
+				last = d
+			}
+			if !instrument.IsKRXTradingDay(d) {
+				symbolsOnClosedDays[d] = append(symbolsOnClosedDays[d], r.symbol)
+			}
+		case r.kind == "corp_action" && r.ca.kind == "DELIST":
+			delisted[r.symbol] = d
+		}
+	}
+	if first.IsZero() {
+		return []string{"stream has no bars"}
+	}
+	var issues []string
+	for d, syms := range symbolsOnClosedDays {
+		sort.Strings(syms)
+		issues = append(issues, fmt.Sprintf("%s is not a KRX trading day but has bars for %s", d.ISO(), strings.Join(syms, ",")))
+	}
+	reported := map[string]bool{}
+	filings := 0
+	for _, r := range recs {
+		if r.kind != "disclosure" {
+			continue
+		}
+		filings++
+		anchor := instrument.NextOrSameKRXTradingDay(r.date.timeline())
+		end := instrument.AddKRXTradingDays(anchor, filingWindowSessionsAfter)
+		for d := instrument.AddKRXTradingDays(anchor, -filingWindowSessionsBefore); !d.After(end); d = instrument.AddKRXTradingDays(d, 1) {
+			gone, isDelisted := delisted[r.symbol]
+			if d.Before(first) || d.After(last) || (isDelisted && !d.Before(gone)) || barDays[r.symbol][d] {
+				continue
+			}
+			issue := fmt.Sprintf("%s is a KRX trading day inside a filing window of %s but %s has no bar", d.ISO(), r.symbol, r.symbol)
+			if !reported[issue] {
+				reported[issue] = true
+				issues = append(issues, issue)
+			}
+		}
+	}
+	if filings == 0 {
+		issues = append(issues, "stream has no filings, so no filing window was checked")
+	}
+	sort.Strings(issues)
+	return issues
+}
+
 func wp11PriceFromOracleTicks(v *big.Int) (fixed.Price, bool) {
 	if !v.IsInt64() {
 		return fixed.Price{}, false
@@ -73,16 +140,68 @@ func wp11KrxPriceLimitBandWon(prevWon int64, market instrument.Market, d timelin
 	return up, down
 }
 
-func wp11AuditTickGridAndPriceBand(recs []wp11OracleRecord) []string {
-	type lastBar struct {
-		date  wp11OracleDate
-		close *big.Int
+const (
+	krxLiquidationSessions = 7
+	maxResumptionFactor    = 2
+)
+
+type bandReference struct {
+	date        wp11OracleDate
+	close       *big.Int
+	halted      bool
+	tradedDate  wp11OracleDate
+	tradedClose *big.Int
+}
+
+func (b bandReference) isPrecedingSessionOf(d timeline.Date) bool {
+	return !b.date.isZero() && instrument.AddKRXTradingDays(b.date.timeline(), 1) == d
+}
+
+func (b bandReference) after(r wp11OracleRecord) bandReference {
+	next := bandReference{date: r.date, close: r.bar.close, halted: r.bar.halted || r.bar.volume.Sign() == 0}
+	if b.isPrecedingSessionOf(r.date.timeline()) {
+		next.tradedDate, next.tradedClose = b.tradedDate, b.tradedClose
 	}
-	prevBySym := map[string]lastBar{}
+	if !next.halted {
+		next.tradedDate, next.tradedClose = r.date, r.bar.close
+	}
+	return next
+}
+
+func (b bandReference) basePrice(r wp11OracleRecord, acted bool) (*big.Int, error) {
+	precedes := b.isPrecedingSessionOf(r.date.timeline())
+	if precedes && !b.halted {
+		return b.close, nil
+	}
+	base := r.bar.prevClose
+	if base.Sign() <= 0 {
+		return nil, fmt.Errorf("follows a halt or a gap on %s without a prev_close, so its price limit is unknown", b.date.iso())
+	}
+	if !precedes || b.tradedClose == nil || acted {
+		return base, nil
+	}
+	factor := wp11Int(maxResumptionFactor)
+	if base.Cmp(wp11Mul(b.tradedClose, factor)) > 0 || wp11Mul(base, factor).Cmp(b.tradedClose) < 0 {
+		return nil, fmt.Errorf("resumes from a halt with prev_close=%s, more than %dx away from the last traded close %s on %s, without a corporate action", wp11OracleFmt(base), maxResumptionFactor, wp11OracleFmt(b.tradedClose), b.tradedDate.iso())
+	}
+	return base, nil
+}
+
+func inLiquidationTrading(d, delisting timeline.Date) bool {
+	return !delisting.IsZero() && d.Before(delisting) && !d.Before(instrument.AddKRXTradingDays(delisting, -krxLiquidationSessions))
+}
+
+func wp11AuditTickGridAndPriceBand(recs []wp11OracleRecord) []string {
+	references := map[string]bandReference{}
 	actionDays := map[string][]wp11OracleDate{}
+	delistings := map[string]timeline.Date{}
 	for _, r := range recs {
-		if r.kind == "corp_action" {
-			actionDays[r.symbol] = append(actionDays[r.symbol], r.date)
+		if r.kind != "corp_action" {
+			continue
+		}
+		actionDays[r.symbol] = append(actionDays[r.symbol], r.date)
+		if r.ca.kind == "DELIST" {
+			delistings[r.symbol] = r.date.timeline()
 		}
 	}
 	actionBetween := func(sym string, after, upTo wp11OracleDate) bool {
@@ -108,8 +227,8 @@ func wp11AuditTickGridAndPriceBand(recs []wp11OracleRecord) []string {
 			continue
 		}
 		b := r.bar
-		prev, hasPrev := prevBySym[r.symbol]
-		prevBySym[r.symbol] = lastBar{r.date, b.close}
+		ref, hasRef := references[r.symbol]
+		references[r.symbol] = ref.after(r)
 		if b.halted || b.volume.Sign() == 0 {
 			continue
 		}
@@ -124,15 +243,20 @@ func wp11AuditTickGridAndPriceBand(recs []wp11OracleRecord) []string {
 				break
 			}
 		}
-		if !hasPrev || prev.close.Sign() <= 0 || actionBetween(r.symbol, prev.date, r.date) {
+		if !hasRef || ref.close.Sign() <= 0 || actionBetween(r.symbol, ref.date, r.date) || inLiquidationTrading(d, delistings[r.symbol]) {
 			continue
 		}
-		prevWon := new(big.Int).Quo(prev.close, scale).Int64()
+		base, err := ref.basePrice(r, actionBetween(r.symbol, ref.tradedDate, r.date))
+		if err != nil {
+			issues = append(issues, fmt.Sprintf("%s %s %v", r.symbol, r.date.iso(), err))
+			continue
+		}
+		prevWon := new(big.Int).Quo(base, scale).Int64()
 		up, down := wp11KrxPriceLimitBandWon(prevWon, market, d)
 		highWon := new(big.Int).Quo(b.high, scale).Int64()
 		lowWon := new(big.Int).Quo(b.low, scale).Int64()
 		if highWon > up || lowWon < down {
-			issues = append(issues, fmt.Sprintf("%s %s high=%d low=%d outside the price-limit band [%d,%d] from previous close %d on %s", r.symbol, r.date.iso(), highWon, lowWon, down, up, prevWon, prev.date.iso()))
+			issues = append(issues, fmt.Sprintf("%s %s high=%d low=%d outside the price-limit band [%d,%d] from previous close %d on %s", r.symbol, r.date.iso(), highWon, lowWon, down, up, prevWon, ref.date.iso()))
 		}
 	}
 	return issues
@@ -217,14 +341,113 @@ func TestWP11TickGridAndPriceBandAuditFindsViolations(t *testing.T) {
 	})
 }
 
+func auditFixturePrevClose(t *testing.T, bar wp11OracleRecord, won int64) wp11OracleRecord {
+	t.Helper()
+	bar.bar.prevClose = wp11Mul(wp11Int(won), wp11Int(wp11Scale))
+	return bar
+}
+
+func auditFixtureDelisting(t *testing.T, sym, date string) wp11OracleRecord {
+	t.Helper()
+	rec := wp11AuditFixtureAction(t, sym, date)
+	rec.ca.kind = "DELIST"
+	return rec
+}
+
+func TestPriceBandAuditUsesTheExchangeBasePriceAfterAHaltOrAGap(t *testing.T) {
+	t.Parallel()
+	bar := func(sym, date string, prev, o, h, l, c, vol int64) wp11OracleRecord {
+		return auditFixturePrevClose(t, wp11AuditFixtureBar(t, sym, "KRX_KOSPI", date, o, h, l, c, vol), prev)
+	}
+	recs := []wp11OracleRecord{
+		bar("rebased_by_auction", "2021-12-01", 950, 950, 950, 950, 950, 10),
+		bar("rebased_by_auction", "2021-12-02", 950, 950, 950, 950, 950, 0),
+		bar("rebased_by_auction", "2021-12-03", 1500, 1500, 1725, 1280, 1415, 10),
+		bar("outside_rebased_band", "2021-12-01", 950, 950, 950, 950, 950, 10),
+		bar("outside_rebased_band", "2021-12-02", 950, 950, 950, 950, 950, 0),
+		bar("outside_rebased_band", "2021-12-03", 1500, 1500, 1955, 1500, 1500, 10),
+		bar("consolidated_in_halt", "2023-07-21", 188000, 188000, 188000, 188000, 188000, 10),
+		bar("consolidated_in_halt", "2023-07-24", 188000, 188000, 188000, 188000, 188000, 0),
+		bar("consolidated_in_halt", "2023-07-25", 188000, 1880000, 1880000, 1880000, 1880000, 0),
+		bar("consolidated_in_halt", "2023-07-26", 1880000, 1900000, 1900000, 1900000, 1900000, 10),
+		bar("recorded_consolidation", "2023-07-21", 188000, 188000, 188000, 188000, 188000, 10),
+		wp11AuditFixtureAction(t, "recorded_consolidation", "2023-07-24"),
+		bar("recorded_consolidation", "2023-07-24", 1880000, 1880000, 1880000, 1880000, 1880000, 0),
+		bar("recorded_consolidation", "2023-07-25", 1880000, 1900000, 1900000, 1900000, 1900000, 10),
+		bar("next_filing_window", "2015-08-10", 10000, 10000, 10000, 10000, 10000, 10),
+		bar("next_filing_window", "2017-05-18", 30000, 30000, 39000, 30000, 30000, 10),
+		bar("outside_after_gap", "2015-08-10", 10000, 10000, 10000, 10000, 10000, 10),
+		bar("outside_after_gap", "2017-05-18", 30000, 30000, 39050, 30000, 30000, 10),
+		bar("unknown_base", "2015-08-10", 10000, 10000, 10000, 10000, 10000, 10),
+		bar("unknown_base", "2017-05-18", 0, 10000, 10000, 10000, 10000, 10),
+		bar("prev_close_is_no_excuse", "2023-02-01", 10000, 10000, 10000, 10000, 10000, 10),
+		bar("prev_close_is_no_excuse", "2023-02-02", 20000, 20000, 20000, 20000, 20000, 10),
+	}
+	wp11AssertAuditIssues(t, "band after halt or gap", wp11AuditTickGridAndPriceBand(recs), []string{
+		"outside_rebased_band 2021-12-03 high=1955 low=1500 outside the price-limit band [1050,1950] from previous close 1500 on 2021-12-02",
+		"consolidated_in_halt 2023-07-26 resumes from a halt with prev_close=1880000, more than 2x away from the last traded close 188000 on 2023-07-21, without a corporate action",
+		"outside_after_gap 2017-05-18 high=39050 low=30000 outside the price-limit band [21000,39000] from previous close 30000 on 2015-08-10",
+		"unknown_base 2017-05-18 follows a halt or a gap on 2015-08-10 without a prev_close, so its price limit is unknown",
+		"prev_close_is_no_excuse 2023-02-02 high=20000 low=20000 outside the price-limit band [7000,13000] from previous close 10000 on 2023-02-01",
+	})
+}
+
+func TestPriceBandAuditExemptsOnlyTheSevenSessionsBeforeADelisting(t *testing.T) {
+	t.Parallel()
+	recs := []wp11OracleRecord{
+		wp11AuditFixtureBar(t, "900130", "KRX_KOSDAQ", "2017-07-12", 1000, 1000, 1000, 1000, 10),
+		wp11AuditFixtureBar(t, "900130", "KRX_KOSDAQ", "2017-07-13", 1000, 1400, 1000, 1000, 10),
+		wp11AuditFixtureBar(t, "900130", "KRX_KOSDAQ", "2017-07-14", 1000, 2000, 500, 1000, 10),
+		wp11AuditFixtureBar(t, "900130", "KRX_KOSDAQ", "2017-07-17", 1000, 1000, 1000, 1001, 10),
+		wp11AuditFixtureBar(t, "900130", "KRX_KOSDAQ", "2017-07-24", 100, 100, 100, 100, 10),
+		auditFixtureDelisting(t, "900130", "2017-07-25"),
+	}
+	wp11AssertAuditIssues(t, "liquidation trading", wp11AuditTickGridAndPriceBand(recs), []string{
+		"900130 2017-07-13 high=1400 low=1000 outside the price-limit band [700,1300] from previous close 1000 on 2017-07-12",
+		"900130 2017-07-17 close=1001 is off the KRX_KOSDAQ tick grid",
+	})
+}
+
+func TestFilingWindowCalendarAuditFindsMissingSessionsAndBarsOnClosedDays(t *testing.T) {
+	t.Parallel()
+	from, to := wp11MustOracleDate(t, "2023-01-02").timeline(), wp11MustOracleDate(t, "2023-12-28").timeline()
+	filing := wp11OracleRecord{kind: "disclosure", symbol: "100010", date: wp11MustOracleDate(t, "2023-03-02")}
+	lastInWindow := wp11MustOracleDate(t, "2023-05-30").timeline()
+	recs := []wp11OracleRecord{filing}
+	for d := from; !d.After(to); d = instrument.AddKRXTradingDays(d, 1) {
+		recs = append(recs, wp11AuditFixtureBar(t, "100020", "KRX_KOSPI", d.ISO(), 5000, 5000, 5000, 5000, 10))
+		inWindow := !d.Before(wp11MustOracleDate(t, "2023-02-01").timeline()) && !d.After(lastInWindow)
+		if inWindow && d.ISO() != "2023-03-15" && d != lastInWindow {
+			recs = append(recs, wp11AuditFixtureBar(t, "100010", "KRX_KOSPI", d.ISO(), 5000, 5000, 5000, 5000, 10))
+		}
+	}
+	missing := []string{
+		"2023-03-15 is a KRX trading day inside a filing window of 100010 but 100010 has no bar",
+		"2023-05-30 is a KRX trading day inside a filing window of 100010 but 100010 has no bar",
+	}
+	wp11AssertAuditIssues(t, "missing sessions", auditFilingWindowCalendar(recs), missing)
+	closed := append(recs, wp11AuditFixtureBar(t, "100010", "KRX_KOSPI", "2023-03-01", 5000, 5000, 5000, 5000, 10))
+	wp11AssertAuditIssues(t, "bar on a holiday", auditFilingWindowCalendar(closed), append([]string{"2023-03-01 is not a KRX trading day but has bars for 100010"}, missing...))
+	delisted := append(recs, auditFixtureDelisting(t, "100010", "2023-05-30"))
+	wp11AssertAuditIssues(t, "delisted inside the window", auditFilingWindowCalendar(delisted), missing[:1])
+	wp11AssertAuditIssues(t, "no filings", auditFilingWindowCalendar(recs[1:2]), []string{"stream has no filings, so no filing window was checked"})
+	wp11AssertAuditIssues(t, "no bars", auditFilingWindowCalendar(recs[:1]), []string{"stream has no bars"})
+}
+
 func TestWP11RealDataBarCalendarMatchesKRXCalendar(t *testing.T) {
 	t.Parallel()
 	dir := realDataDir(t)
-	for _, name := range wp11RealDataCanonicalStreams {
-		t.Run(name, func(t *testing.T) {
-			issues := wp11AuditBarCalendar(wp11LoadOracleRecords(t, realDataFile(t, dir, name)), instrument.IsKRXTradingDay)
+	for _, s := range wp11RealDataCanonicalStreams {
+		t.Run(s.name, func(t *testing.T) {
+			recs := realDataRecords(t, dir, s.name)
+			var issues []string
+			if s.filingWindows {
+				issues = auditFilingWindowCalendar(recs)
+			} else {
+				issues = wp11AuditBarCalendar(recs, instrument.IsKRXTradingDay)
+			}
 			for _, issue := range issues {
-				t.Errorf("%s: %s", name, issue)
+				t.Errorf("%s: %s: %s", causeInput, s.name, issue)
 			}
 		})
 	}
@@ -233,11 +456,10 @@ func TestWP11RealDataBarCalendarMatchesKRXCalendar(t *testing.T) {
 func TestWP11RealDataBarsRespectTickGridAndPriceBand(t *testing.T) {
 	t.Parallel()
 	dir := realDataDir(t)
-	for _, name := range wp11RealDataCanonicalStreams {
-		t.Run(name, func(t *testing.T) {
-			issues := wp11AuditTickGridAndPriceBand(wp11LoadOracleRecords(t, realDataFile(t, dir, name)))
-			for _, issue := range issues {
-				t.Errorf("%s: %s", name, issue)
+	for _, s := range wp11RealDataCanonicalStreams {
+		t.Run(s.name, func(t *testing.T) {
+			for _, issue := range wp11AuditTickGridAndPriceBand(realDataRecords(t, dir, s.name)) {
+				t.Errorf("%s: %s: %s", causeInput, s.name, issue)
 			}
 		})
 	}

@@ -15,6 +15,7 @@ LOCK_TIMEOUT_SEC=180
 
 CANONICAL_TRIAL_LOG="research/prereg/trials.jsonl"
 
+REALDATA_DEFAULT_DIR="data/realdata_20261224"
 REALDATA_TEST_PATTERN='RealData'
 COURT_WORKLOADS=(etf_cta etf_risk_parity tender)
 BENCH_WORKLOADS=(etf_cta etf_risk_parity tender bench_p3)
@@ -497,7 +498,7 @@ cmd_heavy_fuzz() {
 }
 
 realdata_dir() {
-  local dir="${PARANGSAE_REALDATA_DIR:-$ROOT/data/real_run}"
+  local dir="${PARANGSAE_REALDATA_DIR:-$ROOT/$REALDATA_DEFAULT_DIR}"
   if [[ ! -d "$dir" ]]; then
     echo "ERROR: real-data directory not found: $dir (set PARANGSAE_REALDATA_DIR)" >&2
     return 1
@@ -582,8 +583,30 @@ build_base_binary() {
   (cd "$WORK_DIR/base_src" && go build -o "$out" ./cmd/parangsae)
 }
 
+failure_causes() {
+  awk -v test="$2" '
+    /^=== [A-Z]+ +Test/ { split($3, path, "/"); current = path[1]; next }
+    current == test && match($0, /^ +[A-Za-z0-9_]+_test\.go:[0-9]+: (INPUT|ENGINE|RECEIPT): /) { cause = $2; sub(/:$/, "", cause); seen[cause] = 1 }
+    END {
+      count = split("INPUT ENGINE RECEIPT", order, " ")
+      for (i = 1; i <= count; i++) if (order[i] in seen) causes = causes (causes == "" ? "" : "+") order[i]
+      print (causes == "" ? "UNCLASSIFIED" : causes)
+    }
+  ' "$1"
+}
+
+root_causes() {
+  local cause found=""
+  for cause in INPUT ENGINE UNCLASSIFIED; do
+    if [[ "$1" == *"$cause"* ]]; then
+      found="${found:+$found+}$cause"
+    fi
+  done
+  echo "${found:-RECEIPT}"
+}
+
 cmd_realdata() {
-  local dir tests log status t
+  local dir tests log status t cause causes="" total=0 passed=0
   dir="$(realdata_dir)"
   tests="$(go test -list "$REALDATA_TEST_PATTERN" ./cmd/parangsae | grep -E "$REALDATA_TEST_PATTERN" || true)"
   if [[ -z "$tests" ]]; then
@@ -593,19 +616,33 @@ cmd_realdata() {
   log="$(mktemp "${TMPDIR:-/tmp}/parangsae-realdata.XXXXXX")"
   status=0
   go test -count=1 -v -run "$REALDATA_TEST_PATTERN" ./cmd/parangsae -args -realdata="$dir" >"$log" 2>&1 || status=$?
-  awk '/^ +[A-Za-z0-9_]+_test\.go:[0-9]+: /{show=1; print; next} show && /^        /{print; next} {show=0}' "$log"
+  awk '/^ +[A-Za-z0-9_]+_test\.go:[0-9]+: (INPUT|ENGINE|RECEIPT): /{show=1; print; next} show && /^        /{print; next} {show=0}' "$log"
   for t in $tests; do
+    total=$((total + 1))
     if grep -q "^--- PASS: $t " "$log"; then
       echo "realdata: PASS $t"
+      passed=$((passed + 1))
     elif grep -q "^--- FAIL: $t " "$log"; then
-      echo "realdata: FAIL $t"
+      cause="$(failure_causes "$log" "$t")"
+      causes+=" $cause"
+      echo "realdata: FAIL $cause $t"
       status=1
     else
+      causes+=" UNCLASSIFIED"
       echo "realdata: NOT RUN $t (skipped or missing)"
       status=1
     fi
   done
   echo "realdata: dir=$dir log=$log"
+  if [[ "$status" -eq 0 ]]; then
+    echo "realdata: RESULT PASS $passed of $total"
+    return 0
+  fi
+  cause="$(root_causes "${causes:- UNCLASSIFIED}")"
+  if [[ "$cause" == *UNCLASSIFIED* ]]; then
+    tail -n 30 "$log" >&2
+  fi
+  echo "realdata: RESULT FAIL $cause ($passed of $total passed)"
   return "$status"
 }
 
