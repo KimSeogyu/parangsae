@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -25,6 +26,7 @@ type importFlags struct {
 	fromRaw      string
 	toRaw        string
 	yahooBaseURL string
+	interval     string
 }
 
 func parseImportFlags(args []string) (importFlags, error) {
@@ -38,6 +40,7 @@ func parseImportFlags(args []string) (importFlags, error) {
 	fs.StringVar(&f.fromRaw, "from", "", "optional inclusive start date for yahoo-fetch (YYYY-MM-DD)")
 	fs.StringVar(&f.toRaw, "to", "", "optional inclusive end date for yahoo-fetch (YYYY-MM-DD)")
 	fs.StringVar(&f.yahooBaseURL, "yahoo-base-url", "", "optional Yahoo Finance base URL override")
+	fs.StringVar(&f.interval, "interval", "", "csv and yahoo-csv: bar interval 1D | 1M | 5M | 15M | 60M; empty derives it from the spacing of the rows")
 	if err := parseFlagsOnly(fs, args); err != nil {
 		return importFlags{}, err
 	}
@@ -60,6 +63,10 @@ func validateImportFlags(f importFlags, logger *slog.Logger) (instrument.Market,
 		logger.Error("--input is required for format", "format", format)
 		return 0, false
 	}
+	if _, err := importCSVOptions(f); err != nil {
+		logger.Error("invalid --interval", "interval", f.interval, "err", err)
+		return 0, false
+	}
 	mkt, err := ParseMarket(f.marketName)
 	if err != nil {
 		logger.Error("invalid --market", "market", f.marketName, "err", err)
@@ -80,13 +87,50 @@ func parseOptionalImportDate(raw string) (timeline.Date, error) {
 	return timeline.ParseDate(s)
 }
 
+func importCSVOptions(f importFlags) ([]data.CSVOption, error) {
+	name := strings.TrimSpace(f.interval)
+	if name == "" {
+		return nil, nil
+	}
+	if format := strings.TrimSpace(f.format); format != "csv" && format != "yahoo-csv" {
+		return nil, fmt.Errorf("format %s has a fixed interval", format)
+	}
+	interval, ok := map[string]instrument.BarInterval{
+		"1D": instrument.Interval1D, "1M": instrument.Interval1M, "5M": instrument.Interval5M,
+		"15M": instrument.Interval15M, "60M": instrument.Interval60M,
+	}[name]
+	if !ok {
+		return nil, fmt.Errorf("unknown interval %q", name)
+	}
+	return []data.CSVOption{data.WithInterval(interval)}, nil
+}
+
+type barCSVLoader func(io.Reader, string, instrument.Market, ...data.CSVOption) (*timeline.Stream, error)
+
+func importBarCSV(f importFlags, mkt instrument.Market, load barCSVLoader) (*timeline.Stream, error) {
+	opts, err := importCSVOptions(f)
+	if err != nil {
+		return nil, err
+	}
+	in, err := os.Open(f.inputPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = in.Close() }()
+	stream, err := load(in, strings.TrimSpace(f.symbol), mkt, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return stream, data.WriteStreamJSONL(f.outputPath, stream)
+}
+
 func executeImport(f importFlags, mkt instrument.Market) (*timeline.Stream, error) {
 	sym := strings.TrimSpace(f.symbol)
 	switch strings.TrimSpace(f.format) {
 	case "csv":
-		return data.ImportOHLCVCSV(f.inputPath, f.outputPath, sym, mkt)
+		return importBarCSV(f, mkt, data.LoadOHLCVCSV)
 	case "yahoo-csv":
-		return data.ImportYahooCSV(f.inputPath, f.outputPath, sym, mkt)
+		return importBarCSV(f, mkt, data.LoadYahooCSV)
 	case "binance-kline":
 		return data.ImportBinanceVisionCSV(data.BinanceImportConfig{
 			InputPath: f.inputPath, OutputPath: f.outputPath, Symbol: sym, Market: mkt, Kind: data.BinanceKlines,
