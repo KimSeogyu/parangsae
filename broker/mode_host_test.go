@@ -14,11 +14,8 @@ func TestTradingClientsRefuseServersOfTheOtherMode(t *testing.T) {
 		sandbox    []string
 	}{
 		{
-			name: "alpaca",
-			open: func(mode broker.Mode, baseURL string) error {
-				_, err := broker.NewAlpacaClient(broker.AlpacaConfig{Mode: mode, BaseURL: baseURL, APIKey: "k", APISecret: "s"})
-				return err
-			},
+			name:       "alpaca",
+			open:       openAlpaca,
 			production: []string{"https://api.alpaca.markets", "https://API.alpaca.markets:443/", " https://api.alpaca.markets. "},
 			sandbox:    []string{"https://paper-api.alpaca.markets", "https://broker-api.sandbox.alpaca.markets"},
 		},
@@ -61,6 +58,38 @@ func TestTradingClientsRefuseServersOfTheOtherMode(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTradingClientsRefuseServerNamesThatHideTheirRealHost(t *testing.T) {
+	for _, server := range []struct {
+		open func(mode broker.Mode, baseURL string) error
+		raw  string
+	}{
+		{openBinance(broker.BinanceSpot), "https://api.\uff42inance.com"},
+		{openBinance(broker.BinanceSpot), "https://api.%EF%BD%82inance.com"},
+		{openBinance(broker.BinanceSpot), "https://api.binance\u3002com"},
+		{openBinance(broker.BinanceSpot), "https://api.binance.com.."},
+		{openBinance(broker.BinanceSpot), "https://api.binance..com"},
+		{openBinance(broker.BinanceSpot), "https://testnet.\uff42inance.vision"},
+		{openAlpaca, "https://api.\uff41lpaca.markets"},
+		{openAlpaca, "https://paper-api.alpaca\u3002markets"},
+	} {
+		for _, mode := range []broker.Mode{broker.ModePaper, broker.ModeLive} {
+			if err := server.open(mode, server.raw); err == nil {
+				t.Errorf("%s mode accepted server %+q", mode, server.raw)
+			}
+		}
+	}
+	for _, raw := range []string{"http://[::1]:8080", "http://localhost.:8080"} {
+		if err := openAlpaca(broker.ModePaper, raw); err != nil {
+			t.Errorf("paper mode refused server %q: %v", raw, err)
+		}
+	}
+}
+
+func openAlpaca(mode broker.Mode, baseURL string) error {
+	_, err := broker.NewAlpacaClient(broker.AlpacaConfig{Mode: mode, BaseURL: baseURL, APIKey: "k", APISecret: "s"})
+	return err
 }
 
 func openBinance(venue broker.BinanceVenue) func(broker.Mode, string) error {
