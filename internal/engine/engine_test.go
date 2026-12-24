@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -440,7 +441,7 @@ func TestLimitOrdersReduceOnlyAndPerBarMarketTax(t *testing.T) {
 	qFrac, _ := fixed.NewQty(fixed.Scale / 2)
 
 	fired := make(map[string]bool)
-	strat := &funcStrat{fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+	mixedOrders := func(ctx *CausalContext) ([]execution.OrderRequest, error) {
 		d := ctx.Date()
 		isKRXStep := ctx.DecisionTime().Micros() == d.KSTMarketCloseMicros()
 		if isKRXStep && d == dates[0] && !fired["d0"] {
@@ -473,32 +474,41 @@ func TestLimitOrdersReduceOnlyAndPerBarMarketTax(t *testing.T) {
 			}, nil
 		}
 		return nil, nil
-	}}
+	}
 
 	initCash, _ := fixed.CashFromInt(50_000_000)
-	usDefaultCosts := instrument.CostSchedule{
-		Explicit:    true,
-		Market:      instrument.MarketUS,
-		BuyFeeBps:   fixed.NewBps(2),
-		SellFeeBps:  fixed.NewBps(2),
-		SlippageBps: fixed.NewBps(50),
+	runTrading := func(symbol string, costMarket instrument.Market) *RunResult {
+		clear(fired)
+		strat := &funcStrat{fn: func(ctx *CausalContext) ([]execution.OrderRequest, error) {
+			orders, err := mixedOrders(ctx)
+			return slices.DeleteFunc(orders, func(o execution.OrderRequest) bool { return o.Symbol != symbol }), err
+		}}
+		res, err := Run(stream, strat, RunConfig{
+			Mode:        execution.ModeBacktest,
+			InitialCash: initCash,
+			Costs: instrument.CostSchedule{
+				Explicit:    true,
+				Market:      costMarket,
+				BuyFeeBps:   fixed.NewBps(2),
+				SellFeeBps:  fixed.NewBps(2),
+				SlippageBps: fixed.NewBps(50),
+			},
+			FillDelayBars: 1,
+		})
+		if err != nil {
+			t.Fatalf("Run trading %s failed: %v", symbol, err)
+		}
+		return res
 	}
-	res, err := Run(stream, strat, RunConfig{
-		Mode:          execution.ModeBacktest,
-		InitialCash:   initCash,
-		Costs:         usDefaultCosts,
-		FillDelayBars: 1,
-	})
-	if err != nil {
-		t.Fatalf("Run failed: %v", err)
-	}
+	res := runTrading("035720", instrument.MarketKRXETF)
+	usRes := runTrading("AAPL", instrument.MarketUS)
 
 	if len(res.Decisions) == 0 || res.Decisions[0].Orders[0].Side != ledger.SideSell {
 		t.Fatalf("CompareOrderRequests must sort SideSell before SideBuy, got %+v", res.Decisions[0].Orders[0])
 	}
 
 	fillBySymDate := make(map[string]ledger.FillEvent)
-	for _, f := range res.Fills {
+	for _, f := range slices.Concat(res.Fills, usRes.Fills) {
 		fillBySymDate[f.Symbol+":"+f.Date.ISO()+":"+fmt.Sprint(f.Side)] = f
 	}
 
@@ -528,7 +538,7 @@ func TestLimitOrdersReduceOnlyAndPerBarMarketTax(t *testing.T) {
 		t.Fatalf("gap-up sell limit price got %d want %d", gtcSell.Price.Ticks(), wantSellSlipped.Ticks())
 	}
 	if gtcSell.Tax.Ticks() == 0 {
-		t.Fatalf("expected 2024 KOSDAQ 18bps statutory sell tax even when RunConfig.Costs.Market == MarketUS")
+		t.Fatalf("expected 2024 KOSDAQ 18bps statutory sell tax even when RunConfig.Costs.Market == MarketKRXETF")
 	}
 	sellNotional, _ := fixed.CalcNotional(gtcSell.Price, gtcSell.Qty)
 	wantTax, _ := sellNotional.FeeCeil(fixed.NewBps(18))
@@ -538,7 +548,7 @@ func TestLimitOrdersReduceOnlyAndPerBarMarketTax(t *testing.T) {
 
 	usSell, ok := fillBySymDate["AAPL:"+dates[1].ISO()+":2"]
 	if !ok {
-		t.Fatalf("missing US sell fill on %s, fills=%+v", dates[1].ISO(), res.Fills)
+		t.Fatalf("missing US sell fill on %s, fills=%+v", dates[1].ISO(), usRes.Fills)
 	}
 	if usSell.Tax.Ticks() != 0 {
 		t.Fatalf("US sell tax must be 0, got %d", usSell.Tax.Ticks())
@@ -1846,14 +1856,8 @@ func TestAstra2KRXWholeShareEnforcedAtFillExecution(t *testing.T) {
 				Mode: execution.ModeBacktest, InitialCash: initCash,
 				Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1,
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(res.Fills) != 0 {
-				t.Fatalf("expected 0 fills for fractional KRX qty spoofed as MarketUS, got %+v", res.Fills)
-			}
-			if len(res.RejectedOrders) != 1 || res.RejectedOrders[0].Reason != "fractional_krx_qty" {
-				t.Fatalf("expected fractional_krx_qty rejection, got %+v", res.RejectedOrders)
+			if !errors.Is(err, ErrForeignCurrency) || res != nil {
+				t.Fatalf("a fractional KRX order spoofed as MarketUS must fail the KRW run without a fill, got res=%+v err=%v", res, err)
 			}
 		})
 	}

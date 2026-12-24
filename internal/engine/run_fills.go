@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"cmp"
+
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
@@ -84,6 +86,9 @@ func (rs *runState) processBarOrder(dt timeline.DecisionTime, po pendingOrder, s
 		return po, true, nil
 	}
 	bar := symBars[barIdx]
+	if err := rs.checkOrderMarket(po.req, cmp.Or(bar.Market, rs.cfg.Costs.Market)); err != nil {
+		return pendingOrder{}, false, err
+	}
 	po.missingBarSessions = 0
 	po.lastCheckedBarDate = bar.Date
 	po.barsRemaining--

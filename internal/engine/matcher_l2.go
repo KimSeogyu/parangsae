@@ -41,6 +41,9 @@ func (rs *runState) processBookOrder(dt timeline.DecisionTime, ctxDate timeline.
 		return po, true, nil
 	}
 	effMarket := rs.effectiveBookMarket(po)
+	if err := rs.checkOrderMarket(po.req, effMarket); err != nil {
+		return pendingOrder{}, false, err
+	}
 	bookDate := rs.books.bookDateForSymbol(po.req.Symbol, effMarket, ctxDate)
 	po.missingBarSessions = 0
 	po.lastCheckedBarDate = bookDate

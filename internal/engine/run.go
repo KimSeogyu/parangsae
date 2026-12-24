@@ -97,6 +97,7 @@ func newRunState(stream *timeline.Stream, strat Strategy, cfg RunConfig, numTime
 		effMaturityDays = 90
 	}
 	led := ledger.New(cfg.InitialCash, cfg.Accounting)
+	led.BaseCurrency = ledger.MarketCurrency(cfg.Costs.Market)
 	res := &RunResult{
 		Mode:                  cfg.Mode,
 		FinalLedger:           led,
