@@ -133,6 +133,7 @@ type pendingOrder struct {
 	lastGTCSessionDate timeline.Date
 	gtcBarsSeen        int
 	stopTriggered      bool
+	matchingSince      timeline.Date
 }
 
 type entitlementMarkSpec struct {

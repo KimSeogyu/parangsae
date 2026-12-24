@@ -55,6 +55,9 @@ func (rs *runState) processBookOrder(dt timeline.DecisionTime, session bookSessi
 	if po.barsRemaining > 0 {
 		return po, true, nil
 	}
+	if po.matchingSince.IsZero() {
+		po.matchingSince = session.date
+	}
 	if reason := rs.checkBookOrderPreconditions(po, session); reason != "" {
 		rs.rejectOrder(dt, bookDate, po.req, reason)
 		return pendingOrder{}, false, nil
@@ -71,9 +74,17 @@ func (rs *runState) processBookOrder(dt timeline.DecisionTime, session bookSessi
 	return rs.executeBookSlices(bctx, slices)
 }
 
+func (po pendingOrder) expiresBefore(session bookSession) bool {
+	isDayOrder := po.req.TIF == 0 || po.req.TIF == execution.TIFDay
+	return isDayOrder && !po.matchingSince.IsZero() && session.date.After(po.matchingSince)
+}
+
 func (rs *runState) checkBookOrderPreconditions(po pendingOrder, session bookSession) string {
 	if po.req.Type != execution.OrderMarket && po.req.Type != execution.OrderLimit {
 		return "unsupported_book_order_type"
+	}
+	if po.req.TIF == execution.TIFMOO || po.req.TIF == execution.TIFMOC {
+		return "unsupported_book_tif"
 	}
 	isKRX := isKRXMarket(session.market)
 	if isKRX && po.req.Qty.Ticks()%fixed.Scale != 0 {
