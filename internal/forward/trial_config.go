@@ -1,7 +1,14 @@
 package forward
 
+import (
+	"slices"
+	"sort"
+	"strings"
+)
+
 type TrialConfig struct {
 	StrategyParams      string `json:"strategy_params"`
+	BarSymbols          string `json:"bar_symbols"`
 	CostMarket          string `json:"cost_market"`
 	BuyFeeBps           int64  `json:"buy_fee_bps"`
 	SellFeeBps          int64  `json:"sell_fee_bps"`
@@ -20,4 +27,10 @@ type TrialConfig struct {
 	ShortMaturityDays   int    `json:"short_maturity_days"`
 	LotAccounting       int    `json:"lot_accounting"`
 	HoldoutStart        string `json:"holdout_start"`
+}
+
+func CanonicalSymbols(symbols []string) string {
+	sorted := slices.Clone(symbols)
+	sort.Strings(sorted)
+	return strings.Join(slices.Compact(sorted), ",")
 }

@@ -2,6 +2,8 @@ package court
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/KimSeogyu/parangsae/internal/engine"
@@ -19,9 +21,30 @@ func costMarketName(m instrument.Market) string {
 	return fmt.Sprintf("MARKET_%d", m)
 }
 
-func trialConfigOf(cfg engine.RunConfig, freshStrategy engine.Strategy) forward.TrialConfig {
+func StrategyParams(freshStrategy engine.Strategy) string {
+	return fmt.Sprintf("%+v", freshStrategy)
+}
+
+func barSymbolsOf(stream *timeline.Stream) string {
+	last, ok := stream.LastAvailable()
+	if !ok {
+		return ""
+	}
+	seen := make(map[string]bool)
+	cur := stream.Cursor()
+	end := timeline.NewDecisionTime(last.Micros())
+	for cf, more := cur.NextAt(end); more; cf, more = cur.NextAt(end) {
+		if sym, _, isBar := marketBarOf(cf.Value()); isBar {
+			seen[sym] = true
+		}
+	}
+	return forward.CanonicalSymbols(slices.Collect(maps.Keys(seen)))
+}
+
+func trialConfigOf(cfg engine.RunConfig, freshStrategy engine.Strategy, devStream *timeline.Stream) forward.TrialConfig {
 	c := forward.TrialConfig{
-		StrategyParams:      fmt.Sprintf("%+v", freshStrategy),
+		StrategyParams:      StrategyParams(freshStrategy),
+		BarSymbols:          barSymbolsOf(devStream),
 		CostMarket:          costMarketName(cfg.Costs.Market),
 		BuyFeeBps:           cfg.Costs.BuyFeeBps.Int64(),
 		SellFeeBps:          cfg.Costs.SellFeeBps.Int64(),
@@ -52,7 +75,7 @@ func newProvenance(req TrialRequest, devStream *timeline.Stream, freshStrategy e
 		DataSHA256:             strings.ToLower(strings.TrimSpace(req.DataSHA256)),
 		StreamSHA256:           canonicalStreamSHA256(devStream),
 		QuarantinedDisclosures: len(event.QuarantinedIn(devStream)),
-		Config:                 trialConfigOf(req.Config, freshStrategy),
+		Config:                 trialConfigOf(req.Config, freshStrategy, devStream),
 	}
 }
 
