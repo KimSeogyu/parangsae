@@ -1,4 +1,4 @@
-package main
+package streamjsonl
 
 import (
 	"bytes"
@@ -18,7 +18,7 @@ func FuzzDecodeStreamJSONL(f *testing.F) {
 		f.Add([]byte(seed))
 	}
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		stream, hash, err := DecodeStreamJSONL(bytes.NewReader(raw))
+		stream, hash, err := Decode(bytes.NewReader(raw))
 		if err != nil {
 			if stream != nil || hash != "" {
 				t.Fatalf("failed decode returned stream=%v hash=%q with error %v", stream != nil, hash, err)

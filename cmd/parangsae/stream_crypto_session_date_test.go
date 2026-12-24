@@ -13,6 +13,7 @@ import (
 	"github.com/KimSeogyu/parangsae/instrument"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
 	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -64,10 +65,10 @@ func cryptoCorpActionLine(date string, at time.Time) string {
 func TestCryptoRecordsBelongToTheirUTCDate(t *testing.T) {
 	t.Parallel()
 	evening := time.Date(2023, time.January, 2, 16, 0, 0, 0, time.UTC)
-	if _, _, err := DecodeStreamJSONL(strings.NewReader(cryptoCorpActionLine("2023-01-02", evening))); err != nil {
+	if _, _, err := streamjsonl.Decode(strings.NewReader(cryptoCorpActionLine("2023-01-02", evening))); err != nil {
 		t.Fatalf("a crypto corp action at 16:00Z belongs to that UTC date, got %v", err)
 	}
-	_, _, err := DecodeStreamJSONL(strings.NewReader(cryptoCorpActionLine("2023-01-03", evening)))
+	_, _, err := streamjsonl.Decode(strings.NewReader(cryptoCorpActionLine("2023-01-03", evening)))
 	if err == nil || !strings.Contains(err.Error(), "mismatches UTC date 2023-01-03") {
 		t.Fatalf("a crypto corp action filed under the KST date must be refused, got %v", err)
 	}
@@ -76,7 +77,7 @@ func TestCryptoRecordsBelongToTheirUTCDate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = DecodeStreamJSONL(strings.NewReader(strings.Replace(string(raw), "2023-01-02", "2023-01-03", 1)))
+	_, _, err = streamjsonl.Decode(strings.NewReader(strings.Replace(string(raw), "2023-01-02", "2023-01-03", 1)))
 	if err == nil || !strings.Contains(err.Error(), "mismatches UTC date 2023-01-03") {
 		t.Fatalf("a crypto tick filed under the KST date must be refused, got %v", err)
 	}
@@ -91,17 +92,17 @@ func TestCryptoDailyRecordsBecomeAvailableAtTheEndOfTheUTCDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	bar := pit.MarketBar{Date: day, Symbol: "BTCUSDT", Market: instrument.MarketCryptoSpot, RawOpen: px, RawHigh: px, RawLow: px, RawClose: px, VerifiedRaw: true}
-	rec, err := barToStreamRecord(bar)
+	rec, err := streamjsonl.BarRecord(bar)
 	if err != nil || rec.AvailableTs.Micros() != lastMicro {
 		t.Fatalf("a daily crypto bar must be available at %d, got %d (%v)", lastMicro, rec.AvailableTs.Micros(), err)
 	}
 	rec.EventTs, rec.AvailableTs, rec.ReceivedTs = timeline.EventTs{}, timeline.AvailableTs{}, timeline.ReceivedTs{}
-	split, err := corpActionToStreamRecord(ledger.CorpAction{Date: day, Symbol: "BTCUSDT", Kind: ledger.CorpSplit, Num: 10, Den: 1}, instrument.MarketCryptoSpot)
+	split, err := streamjsonl.CorpActionRecord(ledger.CorpAction{Date: day, Symbol: "BTCUSDT", Kind: ledger.CorpSplit, Num: 10, Den: 1}, instrument.MarketCryptoSpot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "daily.jsonl")
-	if err := WriteStreamJSONL(path, []StreamRecord{rec, split}); err != nil {
+	if err := WriteStreamJSONL(path, []streamjsonl.Record{rec, split}); err != nil {
 		t.Fatal(err)
 	}
 	stream, _, err := LoadStreamJSONL(path)

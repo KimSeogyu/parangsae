@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -15,12 +16,12 @@ const wp4TenderPlain = "현금 공개매수가격 13,000원 공개매수예정�
 
 func wp4DisclosureLine(t testing.TB, date timeline.Date, symbol string, fam event.Family, rceptNo, supersedes, reportName, plain string) string {
 	t.Helper()
-	ts := date.KSTMarketOpenMicros() + eod1800OffsetMicros
-	b, err := json.Marshal(StreamRecord{
+	ts := date.KSTMarketOpenMicros() + streamjsonl.EOD1800OffsetMicros
+	b, err := json.Marshal(streamjsonl.Record{
 		Kind: "disclosure", Date: date,
 		EventTs: timeline.NewEventTs(ts), AvailableTs: timeline.NewAvailableTs(ts), ReceivedTs: timeline.NewReceivedTs(ts),
 		Symbol: symbol, Market: "KRX_KOSPI",
-		Disclosure: &StreamDisclosure{
+		Disclosure: &streamjsonl.Disclosure{
 			Family: fam, RceptNo: rceptNo, Supersedes: supersedes,
 			ReportName: reportName, PlainText: plain, TimeSource: "estimated_eod_1800_kst",
 		},
@@ -68,7 +69,7 @@ func TestWP4DecodeStreamNamesEarliestViolatingChildDeterministically(t *testing.
 				wp4DisclosureLine(t, parentDay, tc.parentSymbol, tc.parentFamily, "20240502000001", "", tc.parentReport, tc.parentPlain),
 			}, "\n") + "\n"
 			for i := 0; i < 64; i++ {
-				_, _, err := DecodeStreamJSONL(strings.NewReader(body))
+				_, _, err := streamjsonl.Decode(strings.NewReader(body))
 				if err == nil || err.Error() != tc.want {
 					t.Fatalf("iteration %d: got %v, want %q", i, err, tc.want)
 				}
@@ -97,7 +98,7 @@ func BenchmarkWP4DecodeStream5000SupersedingDisclosures(b *testing.B) {
 	b.SetBytes(int64(len(body)))
 	b.ResetTimer()
 	for b.Loop() {
-		if _, _, err := DecodeStreamJSONL(strings.NewReader(body)); err != nil {
+		if _, _, err := streamjsonl.Decode(strings.NewReader(body)); err != nil {
 			b.Fatal(err)
 		}
 	}

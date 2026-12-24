@@ -17,6 +17,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -24,7 +25,7 @@ const maxKRXRawCSVBytes int64 = 64 << 20
 
 type rawCSVRow struct {
 	date   timeline.Date
-	ohlc   barOHLC
+	ohlc   streamjsonl.OHLC
 	volume fixed.Qty
 }
 
@@ -194,9 +195,9 @@ func parseKRXCSVRow(path string, lineNo int, rec []string, colIdx map[string]int
 	if err != nil {
 		return rawCSVRow{}, fmt.Errorf("krx csv %s line %d volume: %w", path, lineNo, err)
 	}
-	ohlc := barOHLC{open: po, high: ph, low: pl, close: pc}
+	ohlc := streamjsonl.OHLC{Open: po, High: ph, Low: pl, Close: pc}
 	isHalted := po.IsZero() || qv.IsZero()
-	if !isHalted && !isBarOHLCValid(ohlc) {
+	if !isHalted && !ohlc.Valid() {
 		return rawCSVRow{}, fmt.Errorf("krx csv %s line %d (%s): invalid OHLC bounds", path, lineNo, dt.ISO())
 	}
 	return rawCSVRow{date: dt, ohlc: ohlc, volume: qv}, nil
@@ -247,28 +248,28 @@ func buildKRXMarketBars(req krxCSVRequest, byDate map[int]rawCSVRow) []pit.Marke
 			continue
 		}
 		if row.date.Before(req.fromDate) {
-			if !row.ohlc.close.IsZero() {
-				prevClose = row.ohlc.close
+			if !row.ohlc.Close.IsZero() {
+				prevClose = row.ohlc.Close
 			}
 			continue
 		}
-		isHalted := row.ohlc.open.IsZero() || row.volume.IsZero()
+		isHalted := row.ohlc.Open.IsZero() || row.volume.IsZero()
 		verified := !isHalted && isBarOnKRXTickGrid(row.ohlc, req.market, row.date)
 		out = append(out, pit.MarketBar{
 			Date:        row.date,
 			Symbol:      req.symbol,
 			Market:      req.market,
-			RawOpen:     row.ohlc.open,
-			RawHigh:     row.ohlc.high,
-			RawLow:      row.ohlc.low,
-			RawClose:    row.ohlc.close,
+			RawOpen:     row.ohlc.Open,
+			RawHigh:     row.ohlc.High,
+			RawLow:      row.ohlc.Low,
+			RawClose:    row.ohlc.Close,
 			PrevClose:   prevClose,
 			Volume:      row.volume,
 			IsHalted:    isHalted,
 			VerifiedRaw: verified,
 		})
-		if !row.ohlc.close.IsZero() {
-			prevClose = row.ohlc.close
+		if !row.ohlc.Close.IsZero() {
+			prevClose = row.ohlc.Close
 		}
 	}
 	return out

@@ -10,6 +10,7 @@ import (
 	"github.com/KimSeogyu/parangsae/fixed"
 	"github.com/KimSeogyu/parangsae/instrument"
 	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -23,21 +24,21 @@ func TestDecodeAndWriteBookStreamRecords(t *testing.T) {
 	p101, _ := fixed.PriceFromInt(101)
 	q10, _ := fixed.QtyFromInt(10)
 
-	recs := []StreamRecord{
+	recs := []streamjsonl.Record{
 		{
 			Kind: "trade_tick", Date: d1, Symbol: "AAPL", Market: "US",
-			TradeTick: &StreamTradeTick{Price: p100, Qty: q10, AggressorSide: "BUY", TradeID: "tr1", TimestampUs: t2},
+			TradeTick: &streamjsonl.TradeTick{Price: p100, Qty: q10, AggressorSide: "BUY", TradeID: "tr1", TimestampUs: t2},
 		},
 		{
 			Kind: "quote_l1", Date: d1, Symbol: "AAPL", Market: "US",
-			QuoteL1: &StreamQuoteL1{BidPrice: p100, BidQty: q10, AskPrice: p101, AskQty: q10, TimestampUs: t1},
+			QuoteL1: &streamjsonl.QuoteL1{BidPrice: p100, BidQty: q10, AskPrice: p101, AskQty: q10, TimestampUs: t1},
 		},
 		{
 			Kind: "order_book_l2", Date: d1, Symbol: "AAPL", Market: "US",
-			OrderBookL2: &StreamOrderBookL2{
+			OrderBookL2: &streamjsonl.OrderBookL2{
 				IsSnapshot: true, Sequence: 1,
-				Bids:        []StreamBookLevel{{Price: p100, Qty: q10}},
-				Asks:        []StreamBookLevel{{Price: p101, Qty: q10}},
+				Bids:        []streamjsonl.BookLevel{{Price: p100, Qty: q10}},
+				Asks:        []streamjsonl.BookLevel{{Price: p101, Qty: q10}},
 				TimestampUs: t0,
 			},
 		},
@@ -63,12 +64,8 @@ func TestDecodeAndWriteBookStreamRecords(t *testing.T) {
 	}
 
 	unknownField := `{"kind":"trade_tick","date":"2024-01-02","event_ts":1704205800000000,"available_ts":1704205800000000,"received_ts":1704205800000000,"symbol":"AAPL","market":"US","trade_tick":{"price":"100.00000000","qty":"10.00000000","extra":1}}`
-	if _, err := decodeStreamRecordJSON([]byte(unknownField)); err == nil {
-		t.Fatalf("expected DisallowUnknownFields to reject unknown field in StreamTradeTick")
-	}
-
-	if streamKindRank("order_book_l2") >= streamKindRank("quote_l1") || streamKindRank("quote_l1") >= streamKindRank("trade_tick") {
-		t.Fatalf("unexpected streamKindRank ordering for book records")
+	if _, _, err := streamjsonl.Decode(strings.NewReader(unknownField)); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("expected DisallowUnknownFields to reject unknown field in trade_tick")
 	}
 
 	csvPath := filepath.Join(t.TempDir(), "quotes.csv")

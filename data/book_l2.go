@@ -12,6 +12,7 @@ import (
 
 	"github.com/KimSeogyu/parangsae/instrument"
 	intpit "github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/timeline"
 )
 
@@ -138,93 +139,38 @@ func decodeCanonicalBookRecord(rec rawL2RecordJSON, def bookLineDefaults) (timel
 	if ts.Received.Micros() == 0 && ts.Available.Micros() > 0 {
 		ts.Received = timeline.NewReceivedTs(ts.Available.Micros())
 	}
-	meta := bookFactMeta{ts: ts, seq: def.seq, sym: sym, mkt: mkt}
+	key := streamjsonl.BookKey{Symbol: sym, Market: mkt, Event: ts.Event}
+	meta := bookFactMeta{ts: ts, seq: def.seq, sym: sym}
 	switch rec.Kind {
 	case "trade_tick":
-		return canonicalTradeTickToFact(rec, meta)
+		if rec.TradeTick == nil {
+			return timeline.Fact{}, fmt.Errorf("missing trade_tick payload")
+		}
+		meta.kind = timeline.FactTradeTick
+		return observedBookFact(meta, key, rec.TradeTick.Observation)
 	case "quote_l1":
-		return canonicalQuoteL1ToFact(rec, meta)
+		if rec.QuoteL1 == nil {
+			return timeline.Fact{}, fmt.Errorf("missing quote_l1 payload")
+		}
+		meta.kind = timeline.FactQuoteL1
+		return observedBookFact(meta, key, rec.QuoteL1.Observation)
 	case "order_book_l2":
-		return canonicalOrderBookL2ToFact(rec, meta)
+		if rec.OrderBookL2 == nil {
+			return timeline.Fact{}, fmt.Errorf("missing order_book_l2 payload")
+		}
+		meta.kind = timeline.FactOrderBookL2
+		return observedBookFact(meta, key, rec.OrderBookL2.Observation)
 	default:
 		return timeline.Fact{}, fmt.Errorf("%w: unsupported book kind %q", ErrUnsupportedFormat, rec.Kind)
 	}
 }
 
-func canonicalTradeTickToFact(rec rawL2RecordJSON, meta bookFactMeta) (timeline.Fact, error) {
-	if rec.TradeTick == nil {
-		return timeline.Fact{}, fmt.Errorf("missing trade_tick payload")
-	}
-	side, err := intpit.ParseAggressorSide(rec.TradeTick.AggressorSide)
+func observedBookFact[T any](meta bookFactMeta, key streamjsonl.BookKey, observe func(streamjsonl.BookKey) (T, error)) (timeline.Fact, error) {
+	payload, err := observe(key)
 	if err != nil {
 		return timeline.Fact{}, err
 	}
-	tsUs := rec.TradeTick.TimestampUs
-	if tsUs == 0 {
-		tsUs = meta.ts.Event.Micros()
-	}
-	p := intpit.TradeTick{
-		Symbol: meta.sym, Market: meta.mkt, Price: rec.TradeTick.Price, Qty: rec.TradeTick.Qty,
-		AggressorSide: side, TradeID: rec.TradeTick.TradeID, TimestampUs: tsUs,
-	}
-	if err := intpit.ValidateTradeTick(p); err != nil {
-		return timeline.Fact{}, err
-	}
-	meta.kind = timeline.FactTradeTick
-	return makeBookFact(meta, p), nil
-}
-
-func canonicalQuoteL1ToFact(rec rawL2RecordJSON, meta bookFactMeta) (timeline.Fact, error) {
-	if rec.QuoteL1 == nil {
-		return timeline.Fact{}, fmt.Errorf("missing quote_l1 payload")
-	}
-	tsUs := rec.QuoteL1.TimestampUs
-	if tsUs == 0 {
-		tsUs = meta.ts.Event.Micros()
-	}
-	p := intpit.QuoteL1{
-		Symbol: meta.sym, Market: meta.mkt,
-		BidPrice: rec.QuoteL1.BidPrice, BidQty: rec.QuoteL1.BidQty,
-		AskPrice: rec.QuoteL1.AskPrice, AskQty: rec.QuoteL1.AskQty,
-		TimestampUs: tsUs,
-	}
-	if err := intpit.ValidateQuoteL1(p); err != nil {
-		return timeline.Fact{}, err
-	}
-	meta.kind = timeline.FactQuoteL1
-	return makeBookFact(meta, p), nil
-}
-
-func canonicalOrderBookL2ToFact(rec rawL2RecordJSON, meta bookFactMeta) (timeline.Fact, error) {
-	if rec.OrderBookL2 == nil {
-		return timeline.Fact{}, fmt.Errorf("missing order_book_l2 payload")
-	}
-	tsUs := rec.OrderBookL2.TimestampUs
-	if tsUs == 0 {
-		tsUs = meta.ts.Event.Micros()
-	}
-	p := intpit.OrderBookL2{
-		Symbol: meta.sym, Market: meta.mkt,
-		IsSnapshot: rec.OrderBookL2.IsSnapshot, Sequence: rec.OrderBookL2.Sequence,
-		Bids: decodeStreamBookLevels(rec.OrderBookL2.Bids), Asks: decodeStreamBookLevels(rec.OrderBookL2.Asks),
-		TimestampUs: tsUs,
-	}
-	if err := intpit.ValidateOrderBookL2(p); err != nil {
-		return timeline.Fact{}, err
-	}
-	meta.kind = timeline.FactOrderBookL2
-	return makeBookFact(meta, p), nil
-}
-
-func decodeStreamBookLevels(in []streamBookLevelJSON) []intpit.BookLevel {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]intpit.BookLevel, len(in))
-	for i, lv := range in {
-		out[i] = intpit.BookLevel{Price: lv.Price, Qty: lv.Qty}
-	}
-	return out
+	return makeBookFact(meta, payload), nil
 }
 
 func decodeRawBookLevels(in []rawBookLevelJSON) ([]intpit.BookLevel, error) {

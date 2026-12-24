@@ -56,7 +56,7 @@ func totalReturnSymbolHistory(m liveUniverseMember, w liveAdapterWindow, dual []
 	}
 	actions := make(map[timeline.Date][]timeline.Fact, len(recs))
 	for _, rec := range recs {
-		fact, _, err := checkStreamRecord(rec)
+		fact, err := rec.Fact()
 		if err != nil {
 			return liveSymbolHistory{}, err
 		}

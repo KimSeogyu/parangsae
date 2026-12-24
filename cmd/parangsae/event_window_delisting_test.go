@@ -10,6 +10,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/broker/kis"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -33,7 +34,7 @@ func consolidatedThenDelistedRun(t *testing.T, haltFrom, stepOn, resumeOn timeli
 	return run
 }
 
-func delistingActions(recs []StreamRecord) string {
+func delistingActions(recs []streamjsonl.Record) string {
 	var out []string
 	for _, r := range recs {
 		if r.CorpAction != nil {
@@ -96,7 +97,7 @@ type delistingCase struct {
 	spans []sessionSpan
 }
 
-func (c delistingCase) reconcile(t *testing.T) ([]StreamRecord, error) {
+func (c delistingCase) reconcile(t *testing.T) ([]streamjsonl.Record, error) {
 	t.Helper()
 	_, recs, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: "005930", market: instrument.MarketKRXKOSPI, fromDate: w2MarchDay(4), toDate: w2MarchDay(29),

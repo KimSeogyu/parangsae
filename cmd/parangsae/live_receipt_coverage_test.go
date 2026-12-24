@@ -16,6 +16,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
 	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -83,7 +84,7 @@ func (s *buyBeforeTheJump) OnDecision(ctx *engine.CausalContext) ([]execution.Or
 
 func writeBarsOfTheTenderFixture(t *testing.T, path, market string, year, cycles int) {
 	t.Helper()
-	bars := slices.DeleteFunc(buildCLITenderRecords(year, cycles), func(rec StreamRecord) bool { return rec.Kind != "bar" })
+	bars := slices.DeleteFunc(buildCLITenderRecords(year, cycles), func(rec streamjsonl.Record) bool { return rec.Kind != "bar" })
 	for i := range bars {
 		bars[i].Market = market
 	}

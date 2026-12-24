@@ -1,4 +1,4 @@
-package main
+package streamjsonl
 
 import (
 	"testing"
@@ -21,10 +21,10 @@ func attachmentTitleByFamily() map[event.Family]string {
 func TestEveryParserRejectsAttachmentOnlyAmendmentTitles(t *testing.T) {
 	t.Parallel()
 	titles := attachmentTitleByFamily()
-	if len(titles) != len(streamDisclosureParsers) {
-		t.Fatalf("title table covers %d families, parsers cover %d", len(titles), len(streamDisclosureParsers))
+	if len(titles) != len(disclosureParsers) {
+		t.Fatalf("title table covers %d families, parsers cover %d", len(titles), len(disclosureParsers))
 	}
-	for _, p := range streamDisclosureParsers {
+	for _, p := range disclosureParsers {
 		title := titles[p.Family()]
 		if !p.Matches(title) || !p.Matches("[기재정정]"+title) {
 			t.Fatalf("%s parser must match %q and its content amendment", p.Family(), title)
@@ -33,7 +33,7 @@ func TestEveryParserRejectsAttachmentOnlyAmendmentTitles(t *testing.T) {
 			t.Fatalf("%s parser must reject the attachment-only amendment [첨부정정]%s", p.Family(), title)
 		}
 	}
-	if fam, ok := matchEventDisclosureFamily("[첨부정정]주요사항보고서(전환사채권발행결정)"); ok {
+	if fam, ok := DisclosureFamily("[첨부정정]주요사항보고서(전환사채권발행결정)"); ok {
 		t.Fatalf("collect must not route an attachment-only amendment, got family %q", fam)
 	}
 }
@@ -41,7 +41,7 @@ func TestEveryParserRejectsAttachmentOnlyAmendmentTitles(t *testing.T) {
 func TestEveryParserKeepsOriginalFilingsRelabeledForAddedAttachments(t *testing.T) {
 	t.Parallel()
 	titles := attachmentTitleByFamily()
-	for _, p := range streamDisclosureParsers {
+	for _, p := range disclosureParsers {
 		title := "[첨부추가]" + titles[p.Family()]
 		if !p.Matches(title) {
 			t.Fatalf("%s parser must keep %q: DART relabels the only copy of the original filing", p.Family(), title)

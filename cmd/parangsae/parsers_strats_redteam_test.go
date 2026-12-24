@@ -34,6 +34,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/ledger"
 	"github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -447,8 +448,8 @@ func TestRTExploit14_DecodeStreamCrossCorpCrossFamilySupersedes(t *testing.T) {
 		`{"kind":"disclosure","date":"2024-05-02","event_ts":` + strconv.FormatInt(int64(ts1), 10) + `,"available_ts":` + strconv.FormatInt(int64(ts1), 10) + `,"received_ts":` + strconv.FormatInt(int64(ts1), 10) + `,"symbol":"005930","market":"KRX_KOSPI","disclosure":{"family":"buyback","rcept_no":"20240502000001","report_name":"자기주식 취득 결정","plain_text":"취득예정주식수: 100,000주\n취득예정금액: 5,000,000,000원","time_source":"observed_live"}}`,
 		`{"kind":"disclosure","date":"2024-05-03","event_ts":` + strconv.FormatInt(int64(ts2), 10) + `,"available_ts":` + strconv.FormatInt(int64(ts2), 10) + `,"received_ts":` + strconv.FormatInt(int64(ts2), 10) + `,"symbol":"000660","market":"KRX_KOSPI","disclosure":{"family":"tender","rcept_no":"20240503000002","supersedes":"20240502000001","report_name":"공개매수정정신고서","plain_text":"공개매수가격: 150,000원\n공개매수예정수량: 100,000주","time_source":"observed_live"}}`,
 	}
-	if _, _, err := DecodeStreamJSONL(strings.NewReader(strings.Join(lines, "\n"))); err == nil {
-		t.Fatal("expected DecodeStreamJSONL to reject cross-corp/cross-family Supersedes")
+	if _, _, err := streamjsonl.Decode(strings.NewReader(strings.Join(lines, "\n"))); err == nil {
+		t.Fatal("expected streamjsonl.Decode to reject cross-corp/cross-family Supersedes")
 	}
 }
 
@@ -456,18 +457,18 @@ func TestRTExploit15_DecodeStreamHaltedOHLCAndEpochEventTs(t *testing.T) {
 	t.Parallel()
 	ts := timeline.MakeDate(2024, time.May, 2).KSTMarketCloseMicros()
 	haltedBad := `{"kind":"bar","date":"2024-05-02","event_ts":` + strconv.FormatInt(int64(ts), 10) + `,"available_ts":` + strconv.FormatInt(int64(ts), 10) + `,"received_ts":` + strconv.FormatInt(int64(ts), 10) + `,"symbol":"005930","market":"KRX_KOSPI","bar":{"raw_open":"1000","raw_high":"100","raw_low":"99999","raw_close":"1000","volume":"0","is_halted":true}}`
-	if _, _, err := DecodeStreamJSONL(strings.NewReader(haltedBad)); err == nil {
-		t.Fatal("expected DecodeStreamJSONL to reject halted bar with inverted OHLC")
+	if _, _, err := streamjsonl.Decode(strings.NewReader(haltedBad)); err == nil {
+		t.Fatal("expected streamjsonl.Decode to reject halted bar with inverted OHLC")
 	}
 
 	fundEpoch := `{"kind":"fundamental","date":"2024-05-02","event_ts":1,"available_ts":` + strconv.FormatInt(int64(ts), 10) + `,"received_ts":` + strconv.FormatInt(int64(ts), 10) + `,"symbol":"005930","market":"KRX_KOSPI","fundamental":{"metric":"REVENUE_CFS","period_start":"2024-01-01","period_end":"2024-03-31","report_code":"11013","filing_id":"20240502000001","unit":"KRW","value":1000}}`
-	if _, _, err := DecodeStreamJSONL(strings.NewReader(fundEpoch)); err == nil {
-		t.Fatal("expected DecodeStreamJSONL to reject fundamental with 1970 epoch EventTs")
+	if _, _, err := streamjsonl.Decode(strings.NewReader(fundEpoch)); err == nil {
+		t.Fatal("expected streamjsonl.Decode to reject fundamental with 1970 epoch EventTs")
 	}
 
 	seriesEpoch := `{"kind":"series","date":"2024-05-02","event_ts":1,"available_ts":` + strconv.FormatInt(int64(ts), 10) + `,"received_ts":` + strconv.FormatInt(int64(ts), 10) + `,"symbol":"005930","market":"KRX_KOSPI","series":{"series":"FLOW_FOREIGN_NET_KRW","unit":"KRW","value":1000,"revision_id":"eod"}}`
-	if _, _, err := DecodeStreamJSONL(strings.NewReader(seriesEpoch)); err == nil {
-		t.Fatal("expected DecodeStreamJSONL to reject series with 1970 epoch EventTs")
+	if _, _, err := streamjsonl.Decode(strings.NewReader(seriesEpoch)); err == nil {
+		t.Fatal("expected streamjsonl.Decode to reject series with 1970 epoch EventTs")
 	}
 }
 

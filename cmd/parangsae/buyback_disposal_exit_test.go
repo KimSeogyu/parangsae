@@ -9,6 +9,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/event"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -33,7 +34,7 @@ func TestBuybackCliffExitsEarlyOnlyWhenTreasurySharesReachAnOutsider(t *testing.
 		for _, d := range dates {
 			lines = append(lines, wp4BarLine(d, "005930", 15_000, 15_000, 15_000, 15_000))
 		}
-		stream, _, err := DecodeStreamJSONL(strings.NewReader(wp4JoinLines(lines...)))
+		stream, _, err := streamjsonl.Decode(strings.NewReader(wp4JoinLines(lines...)))
 		if err != nil {
 			t.Fatal(err)
 		}
