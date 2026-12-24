@@ -1,4 +1,4 @@
-// Package data provides zero-API-key market data loaders and canonical bitemporal JSONL writers.
+// Package data provides zero-API-key market data loaders and reads and writes canonical bitemporal JSONL streams.
 //
 // Loaders round the prices, quantities, and funding rates of CSV, Yahoo, and flat L2 JSONL input to
 // 8 decimals, half away from zero, in both plain and exponent notation. They reject nonzero values
@@ -22,6 +22,7 @@ package data
 import (
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/KimSeogyu/parangsae/instrument"
@@ -31,7 +32,7 @@ import (
 )
 
 var (
-	// ErrInvalidCSV indicates malformed CSV headers, rows, or OHLC values.
+	// ErrInvalidCSV indicates malformed CSV or JSONL input: headers, rows, records, or OHLC values.
 	ErrInvalidCSV = errors.New("data: invalid CSV input")
 
 	// ErrFetchFailed indicates a network or API failure during remote data retrieval.
@@ -43,6 +44,8 @@ var (
 
 // WriteStreamJSONL encodes stream into canonical bitemporal JSONL lines at path. A bar of a KRX market
 // whose symbol is not six digits or capital letters is an error, because no command could read it back.
+// So is a filing that LoadStreamJSONL has read, because the stream no longer holds its text. The
+// provenance of a corporate action and the market of a fundamental or series are not written again.
 func WriteStreamJSONL(path string, stream *timeline.Stream) error {
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("%w: empty output path", ErrUnsupportedFormat)
@@ -55,6 +58,35 @@ func WriteStreamJSONL(path string, stream *timeline.Stream) error {
 		return err
 	}
 	return intforward.WriteFileAtomic(path, raw, 0o600)
+}
+
+// LoadStreamJSONL reads a stream in the canonical JSONL format, one record per line, which
+// WriteStreamJSONL and the import and collect commands write. It reads every record kind: bars, trade
+// ticks, L1 quotes, L2 books, series, fundamentals, filings, and corporate actions such as splits and
+// cash dividends.
+//
+// The checks and the limit of 160 MiB per line are those of the command-line tool, and an error names
+// the first bad line. Every line needs its date, event_ts, available_ts and received_ts. Empty input
+// gives an empty stream. A filing whose core fields cannot be read is not an error: it stays in the
+// stream as quarantined, and a court receipt counts it in provenance.quarantined_disclosures. The
+// command-line tool also logs it.
+//
+// LoadStreamJSONL does not do what the court and compare commands add for their built-in strategies.
+// It keeps facts from 2025-01-01 on, the sealed holdout period of this repository: set HoldoutStart
+// in engine.Config to leave them out. It also does not refuse a stream that does not fit a strategy.
+func LoadStreamJSONL(r io.Reader) (*timeline.Stream, error) {
+	if r == nil {
+		return nil, fmt.Errorf("%w: nil reader", ErrInvalidCSV)
+	}
+	stream, _, err := streamjsonl.Decode(r)
+	var readErr streamjsonl.ReadError
+	if errors.As(err, &readErr) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidCSV, err)
+	}
+	return stream, nil
 }
 
 func formatMarket(m instrument.Market) (string, error) {

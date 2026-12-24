@@ -9,9 +9,10 @@ git clone https://github.com/KimSeogyu/parangsae.git
 cd parangsae
 go run ./examples/etf_rebalance
 go run ./examples/sma_crossover
+go run ./examples/split_and_dividend
 ```
 
-Both read a small **synthetic** price file that is compiled into the program. They show that the pipeline works; the returns mean nothing. The second one prints:
+They read a small **synthetic** file that is compiled into the program. They show that the pipeline works; the returns mean nothing. The last one is explained in [section 4](#use-stream-files-splits-and-dividends-in-go). The second one prints:
 
 ```text
 FinalEquityTicks=10372411509995481
@@ -140,7 +141,7 @@ These commands show the form; put in your own file names. `yahoo-fetch` is the o
 
 `--market` decides the calendar, costs and price rules, so a wrong market can give a wrong result without an error. Only the Binance formats refuse a market other than `CRYPTO_SPOT` and `CRYPTO_PERP`; the default is `US`.
 
-In Go, `data.LoadOHLCVCSV` with an empty symbol reads a CSV with a `symbol` column and several symbols. `data.LoadTradeTicksCSV`, `data.LoadQuotesL1CSV` and `data.LoadOrderBookL2JSONL` read ticks, quotes and order books. There is no public loader for the stream files that `import` writes, apart from order books; load the original file again.
+In Go, `data.LoadOHLCVCSV` with an empty symbol reads a CSV with a `symbol` column and several symbols. `data.LoadTradeTicksCSV`, `data.LoadQuotesL1CSV` and `data.LoadOrderBookL2JSONL` read ticks, quotes and order books.
 
 Rules and limits of the loaders:
 
@@ -149,6 +150,37 @@ Rules and limits of the loaders:
 - **Older stream files.** Import intraday files again, Binance ones included, and daily files whose rows have a time of day (other than midnight without an offset), if their stream was written before `import` had `--interval`. `court` refuses such a stream when a US bar lies before the session open. Otherwise it loads the stream without an error, and the result can be wrong: intraday bars count as daily bars, and a daily bar can carry the wrong session date or closing time. The same holds for Binance files imported without `--market`, which were stored as US stocks.
 - **Large numbers.** One price, quantity or volume can be at most about 92.2 billion (`92233720368.54775807`). The loaders refuse a file with a larger volume, which some crypto tokens reach in a day.
 - **Funding rates** are visible to a strategy as a series. They do not change cash, and an order for a perpetual ends the run with an error.
+
+### Use stream files, splits and dividends in Go
+
+`data.LoadStreamJSONL` reads the stream files that `import`, `collect` and `data.WriteStreamJSONL` write, with every kind of record:
+
+```go
+file, err := os.Open("stream.jsonl")
+if err != nil {
+	return err
+}
+defer file.Close()
+stream, err := data.LoadStreamJSONL(file)
+```
+
+It keeps data from 2025-01-01 on, which `court` and `compare` drop; set `HoldoutStart` in `engine.Config` to leave it out. A Go strategy cannot read fundamentals and filings, and `data.WriteStreamJSONL` refuses a stream with filings.
+
+Raw prices fall by three quarters on the day of a 4:1 split. Without a record of the split, the engine books that as a loss. No price loader adds splits or dividends, so write them yourself, one line each, into the stream file. The order of the lines does not matter. These two lines are from [`examples/split_and_dividend`](../examples/split_and_dividend/sample.jsonl):
+
+```json
+{"kind":"corp_action","date":"2024-01-09","event_ts":1704810600000000,"available_ts":1704810600000000,"received_ts":1704810600000000,"symbol":"DEMO","market":"US","corp_action":{"action_kind":"SPLIT","num":4,"den":1}}
+{"kind":"corp_action","date":"2024-01-12","event_ts":1705069800000000,"available_ts":1705069800000000,"received_ts":1705069800000000,"symbol":"DEMO","market":"US","corp_action":{"action_kind":"CASH_DIVIDEND","cash_per_share":"1"}}
+```
+
+- `date` is the first day that trades at the new price or without the dividend (the ex-date). Shares bought on that day do not get the dividend.
+- The three times are that day's open in microseconds since 1970 UTC: 09:30 in New York or 09:00 in Seoul. All three are required.
+- `num` and `den`: 4 and 1 turn 1000 shares into 4000. If a split can leave part of a share, add `cash_per_share`, the price paid for one whole new share; without it such a split ends the run with an error.
+- `cash_per_share` of a dividend is the amount for each share held on that day, as text. It is credited in full; no dividend tax is taken.
+- For a KRX stock, also set `prev_close` in the bar of that day to the price after the split, because the daily price limit starts from it.
+- A benchmark is compared by its raw closes. It gets neither splits nor dividends, so do not use a `BenchmarkSymbol` that split in the period.
+
+The example buys 1000 shares, holds 4000 at the end and shows a profit of 23,699.975. Without the two lines the same prices show a loss of 370,300.025.
 
 ## 5. Test a claim that a strategy has an edge
 
