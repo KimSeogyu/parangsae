@@ -13,6 +13,7 @@ import (
 
 	"github.com/KimSeogyu/parangsae/instrument"
 	intpit "github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/timeline"
 )
 
@@ -57,7 +58,7 @@ func TestLoadAndImportOHLCVCSV(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("jsonl lines = %d, want 2", len(lines))
 	}
-	var rec streamRecordJSON
+	var rec streamjsonl.Record
 	if err := json.Unmarshal([]byte(lines[1]), &rec); err != nil {
 		t.Fatal(err)
 	}

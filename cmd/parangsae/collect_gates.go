@@ -8,6 +8,7 @@ import (
 
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -33,7 +34,7 @@ func filingAvailMicros(filingDate timeline.Date, filingAvail timeline.AvailableT
 	if availUs := filingAvail.Micros(); availUs > 0 {
 		return availUs
 	}
-	return filingDate.KSTMarketOpenMicros() + eod1800OffsetMicros
+	return filingDate.KSTMarketOpenMicros() + streamjsonl.EOD1800OffsetMicros
 }
 
 func isFilingCoveredByVerifiedBars(bars []pit.MarketBar, delistAvailUs timeline.UtcMicros, filingDate timeline.Date, filingAvail timeline.AvailableTs) bool {
@@ -131,7 +132,7 @@ func (cs *collectState) enforceExplicitUniverse(reconciled map[string][]pit.Mark
 func (cs *collectState) enforceSurvivorshipGate(reconciled map[string][]pit.MarketBar, delistAvail map[string]timeline.UtcMicros) error {
 	var missing, pending []string
 	for _, ld := range cs.linkedDocs {
-		if _, ok := matchEventDisclosureFamily(ld.Item.ReportNm); !ok {
+		if _, ok := streamjsonl.DisclosureFamily(ld.Item.ReportNm); !ok {
 			continue
 		}
 		sym := ld.Item.StockCode

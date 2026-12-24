@@ -15,6 +15,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -84,7 +85,7 @@ func (run *w2FChartCacheRun) collect(t *testing.T) error {
 	return runCollectWithEnv(run.args, wp5Env(t, srv, wp5KST(2025, time.January, 10, 12, 0)), wp5Logger(&run.logs))
 }
 
-func w2FirstRawClose(t *testing.T, recs []StreamRecord) int64 {
+func w2FirstRawClose(t *testing.T, recs []streamjsonl.Record) int64 {
 	t.Helper()
 	for _, r := range recs {
 		if r.Bar != nil {

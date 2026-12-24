@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -19,7 +20,7 @@ func wp5TenderFiling(rceptNo string) opendart.ListItem {
 	}
 }
 
-func wp5Disclosures(recs []StreamRecord) []string {
+func wp5Disclosures(recs []streamjsonl.Record) []string {
 	var out []string
 	for _, r := range recs {
 		if r.Kind == "disclosure" && r.Disclosure != nil {

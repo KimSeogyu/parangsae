@@ -11,10 +11,11 @@ import (
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func w2CollectWithPaidReductionFiledOn(t *testing.T, filedOn string) ([]StreamRecord, error) {
+func w2CollectWithPaidReductionFiledOn(t *testing.T, filedOn string) ([]streamjsonl.Record, error) {
 	t.Helper()
 	m := newWP5Market(t)
 	m.corpCodes["085370"] = "00123456"

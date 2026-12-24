@@ -22,7 +22,7 @@ Every observation is a `timeline.Fact` with three times:
 - `Available`: when an observer could first know it.
 - `Received`: when the local system recorded it.
 
-`timeline.NewStream` checks that `Event` and `Available` are positive and that `Available >= Event`. It does **not** check `Received`. Only the JSONL reader of the command-line tool refuses `Received < Available`, so a stream that you build in Go can be written to a file that `court` then refuses. The Binance feed makes such facts when the exchange clock is ahead of the local one.
+`timeline.NewStream` checks that `Event` and `Available` are positive and that `Available >= Event`. It does **not** check `Received`. Only the JSONL reader, which the command-line tool and `data.LoadStreamJSONL` share, refuses `Received < Available`, so a stream that you build in Go can be written to a file that neither reads back. The Binance feed makes such facts when the exchange clock is ahead of the local one.
 
 Facts are sorted by `Available`, `Event` and `Seq`. Kind, symbol, `Received` and payload break ties, so the order of the input does not matter.
 

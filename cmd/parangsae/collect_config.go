@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/broker/kis"
-	"github.com/KimSeogyu/parangsae/internal/event"
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
@@ -258,15 +257,6 @@ func parseDetailTypes(raw string) []string {
 		out = append(out, dt)
 	}
 	return out
-}
-
-func matchEventDisclosureFamily(reportName string) (event.Family, bool) {
-	for _, p := range streamDisclosureParsers {
-		if p.Matches(reportName) {
-			return p.Family(), true
-		}
-	}
-	return "", false
 }
 
 func parseFilingDate(item opendart.ListItem) (timeline.Date, error) {

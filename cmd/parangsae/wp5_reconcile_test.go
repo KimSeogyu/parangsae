@@ -16,13 +16,14 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 var wp5RealData = flag.String("wp5-realdata", "", "data/real_run directory for WP5 data-gated reconcile checks")
 
-func wp5CorpRecords(recs []StreamRecord, kind string) []StreamRecord {
-	var out []StreamRecord
+func wp5CorpRecords(recs []streamjsonl.Record, kind string) []streamjsonl.Record {
+	var out []streamjsonl.Record
 	for _, r := range recs {
 		if r.Kind == "corp_action" && r.CorpAction != nil && r.CorpAction.ActionKind == kind {
 			out = append(out, r)
@@ -60,9 +61,9 @@ func TestWP5ReconcileDerivesETFCashDividendFromKISFactorJump(t *testing.T) {
 		t.Fatalf("ETF distribution must not rebase PrevClose, got %d", bars[2].PrevClose.Ticks()/fixed.Scale)
 	}
 	path := filepath.Join(t.TempDir(), "etf.jsonl")
-	var all []StreamRecord
+	var all []streamjsonl.Record
 	for _, b := range bars {
-		rec, err := barToStreamRecord(b)
+		rec, err := streamjsonl.BarRecord(b)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -238,9 +239,9 @@ func TestWP5ReconcileETFSplitAroundHaltIsNotADistribution(t *testing.T) {
 			if sp.Date != wantSplitDate[name] || sp.CorpAction.Num != 5 || sp.CorpAction.Den != 1 || sp.CorpAction.Provenance != "derived" {
 				t.Fatalf("expected derived SPLIT 5/1 on %s, got %+v / %+v", wantSplitDate[name].ISO(), sp, sp.CorpAction)
 			}
-			var all []StreamRecord
+			var all []streamjsonl.Record
 			for _, b := range bars {
-				rec, err := barToStreamRecord(b)
+				rec, err := streamjsonl.BarRecord(b)
 				if err != nil {
 					t.Fatal(err)
 				}

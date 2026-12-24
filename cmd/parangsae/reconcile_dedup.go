@@ -8,11 +8,12 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func barToOHLC(b pit.MarketBar) barOHLC {
-	return barOHLC{open: b.RawOpen, high: b.RawHigh, low: b.RawLow, close: b.RawClose}
+func barToOHLC(b pit.MarketBar) streamjsonl.OHLC {
+	return streamjsonl.OHLC{Open: b.RawOpen, High: b.RawHigh, Low: b.RawLow, Close: b.RawClose}
 }
 
 func sameMarketBarOHLCV(a, b pit.MarketBar) bool {

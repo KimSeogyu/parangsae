@@ -11,6 +11,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/event/tender"
 	"github.com/KimSeogyu/parangsae/internal/forward"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -62,7 +63,7 @@ func TestWP9CrossSectionalStrategiesRefuseEventSelectedStream(t *testing.T) {
 
 func wp9WriteBarsOnlyStream(t *testing.T, path string, year int) {
 	t.Helper()
-	var bars []StreamRecord
+	var bars []streamjsonl.Record
 	for _, rec := range buildCLITenderRecords(year, 3) {
 		if rec.Kind == "bar" {
 			bars = append(bars, rec)

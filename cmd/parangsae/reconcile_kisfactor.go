@@ -10,10 +10,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 )
 
-const (
-	derivedCorpActionProvenance       = "derived"
-	maxDerivedDistributionBps   int64 = 1_000
-)
+const maxDerivedDistributionBps int64 = 1_000
 
 var ErrUnmappedKISAdjFactorJump = errors.New("reconcile: KIS adjustment factor jump without a matching corporate action")
 

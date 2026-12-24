@@ -11,6 +11,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -103,7 +104,7 @@ func TestWP9UnlinkedSameCycleFilingPairEntersOnce(t *testing.T) {
 	t.Parallel()
 	dates := wp9Sessions(timeline.MakeDate(2024, time.December, 19), 40)
 	filed := timeline.MakeDate(2024, time.December, 20)
-	eod := filed.KSTMarketOpenMicros() + eod1800OffsetMicros
+	eod := filed.KSTMarketOpenMicros() + streamjsonl.EOD1800OffsetMicros
 	record := timeline.MakeDate(2025, time.January, 31)
 	cases := []struct {
 		name     string
