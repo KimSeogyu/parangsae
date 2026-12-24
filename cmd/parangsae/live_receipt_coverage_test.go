@@ -31,6 +31,7 @@ func (s impersonatingStrategy) Format(f fmt.State, _ rune) { _, _ = fmt.Fprint(f
 
 type provenRun struct {
 	strategyKey string
+	barMarket   string
 	params      string
 	config      engine.RunConfig
 }
@@ -80,11 +81,11 @@ func (s *buyBeforeTheJump) OnDecision(ctx *engine.CausalContext) ([]execution.Or
 	return orders, nil
 }
 
-func writeUSBarsOfTheTenderFixture(t *testing.T, path string, year, cycles int) {
+func writeBarsOfTheTenderFixture(t *testing.T, path, market string, year, cycles int) {
 	t.Helper()
 	bars := slices.DeleteFunc(buildCLITenderRecords(year, cycles), func(rec StreamRecord) bool { return rec.Kind != "bar" })
 	for i := range bars {
-		bars[i].Market = "US"
+		bars[i].Market = market
 	}
 	if err := WriteStreamJSONL(path, bars); err != nil {
 		t.Fatal(err)
@@ -95,10 +96,10 @@ func (r provenRun) liveGateArgs(t *testing.T) []string {
 	t.Helper()
 	f := wp6NewCourtFixture(t)
 	newTrader := func() engine.Strategy { return w2etfStrategy(t, "tender") }
-	if r.config.Costs.Market == instrument.MarketUS {
+	if r.barMarket != "" {
 		newTrader = func() engine.Strategy { return &buyBeforeTheJump{ordered: map[string]bool{}} }
-		writeUSBarsOfTheTenderFixture(t, f.dev, 2024, 5)
-		writeUSBarsOfTheTenderFixture(t, f.hold, 2025, 3)
+		writeBarsOfTheTenderFixture(t, f.dev, r.barMarket, 2024, 5)
+		writeBarsOfTheTenderFixture(t, f.hold, r.barMarket, 2025, 3)
 	}
 	dev, _, err := LoadStreamJSONL(f.dev)
 	if err != nil {
@@ -152,13 +153,38 @@ func TestLiveAcceptsAReceiptOnlyForTheUniverseItWasJudgedOn(t *testing.T) {
 	}
 }
 
+func TestLiveSellsUnderTheTaxThatTheReceiptWasJudgedWith(t *testing.T) {
+	asStocks := judgedTenderFixtureUniverse
+	asETFs := strings.ReplaceAll(asStocks, "KRX_KOSPI", "KRX_ETF")
+	afterAMove := strings.Replace(asStocks, "001010:KRX_KOSPI", "001010:KRX_KOSDAQ", 1)
+	for _, tc := range []struct {
+		judged, universe string
+		accepted         bool
+	}{
+		{"KRX_ETF", asStocks, false},
+		{"KRX_ETF", asETFs, true},
+		{"KRX_KOSPI", asETFs, false},
+		{"KRX_KOSPI", asStocks, true},
+		{"KRX_KOSPI", afterAMove, true},
+	} {
+		judged := provenRunOf(t, "etf_cta")
+		judged.barMarket = tc.judged
+		ok, logs := liveReceiptGateResult(t, append(judged.liveGateArgs(t), "--universe="+tc.universe)...)
+		if ok != tc.accepted || (!tc.accepted && !strings.Contains(logs, "bar_symbols")) {
+			t.Errorf("judged on %s bars, live with %s: accepted=%v, want %v, logs=%s", tc.judged, tc.universe, ok, tc.accepted, logs)
+		}
+	}
+}
+
 func TestLiveRefusesAReceiptJudgedUnderOtherTermsThanItWillRunWith(t *testing.T) {
 	for name, tc := range map[string]struct {
 		change func(*provenRun)
 		field  string
 	}{
 		"other parameters": {func(r *provenRun) { r.params = "&{never:trades}" }, "strategy_params"},
-		"US costs":         {func(r *provenRun) { r.config.Costs = defaultCostScheduleForMarket(instrument.MarketUS) }, "cost_market"},
+		"US costs": {func(r *provenRun) {
+			r.barMarket, r.config.Costs = "US", defaultCostScheduleForMarket(instrument.MarketUS)
+		}, "cost_market"},
 		"cheaper slippage": {func(r *provenRun) { r.config.Costs.SlippageBps = fixed.NewBps(9) }, "slippage_bps"},
 		"no idle interest": {func(r *provenRun) { r.config.IdleCashRateBps = fixed.NewBps(0) }, "idle_cash_rate_bps"},
 		"other idle rate":  {func(r *provenRun) { r.config.IdleCashRateBps = fixed.NewBps(301) }, "idle_cash_rate_bps"},

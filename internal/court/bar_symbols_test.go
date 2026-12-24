@@ -29,7 +29,7 @@ func TestTrialRowAndReceiptRecordTheBarSymbolsOfTheDevWindow(t *testing.T) {
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("rows=%d err=%v", len(rows), err)
 	}
-	const want = "001010,001110"
+	const want = "001010:KRX_STOCK,001110:KRX_STOCK"
 	if got := v.Provenance.Config.BarSymbols; got != want {
 		t.Errorf("receipt bar symbols %q, want the judged dev symbols %q without the holdout symbol", got, want)
 	}

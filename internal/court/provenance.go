@@ -1,7 +1,9 @@
 package court
 
 import (
+	"cmp"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -25,17 +27,31 @@ func StrategyParams(freshStrategy engine.Strategy) string {
 	return fmt.Sprintf("%+v", freshStrategy)
 }
 
-func barSymbolsOf(stream *timeline.Stream) string {
-	last, ok := stream.LastAvailable()
-	if !ok {
-		return ""
+func factsOf(stream *timeline.Stream) iter.Seq[timeline.Fact] {
+	return func(yield func(timeline.Fact) bool) {
+		if stream == nil {
+			return
+		}
+		last, ok := stream.LastAvailable()
+		if !ok {
+			return
+		}
+		cur := stream.Cursor()
+		end := timeline.NewDecisionTime(last.Micros())
+		for {
+			cf, more := cur.NextAt(end)
+			if !more || !yield(cf.Value()) {
+				return
+			}
+		}
 	}
+}
+
+func barSymbolsOf(stream *timeline.Stream, costMarket instrument.Market) string {
 	seen := make(map[string]bool)
-	cur := stream.Cursor()
-	end := timeline.NewDecisionTime(last.Micros())
-	for cf, more := cur.NextAt(end); more; cf, more = cur.NextAt(end) {
-		if sym, _, isBar := marketBarOf(cf.Value()); isBar {
-			seen[sym] = true
+	for f := range factsOf(stream) {
+		if sym, bar, isBar := marketBarOf(f); isBar {
+			seen[instrument.SymbolOfKind(sym, cmp.Or(bar.Market, costMarket))] = true
 		}
 	}
 	return forward.CanonicalSymbols(slices.Collect(maps.Keys(seen)))
@@ -44,7 +60,7 @@ func barSymbolsOf(stream *timeline.Stream) string {
 func trialConfigOf(cfg engine.RunConfig, freshStrategy engine.Strategy, devStream *timeline.Stream) forward.TrialConfig {
 	c := forward.TrialConfig{
 		StrategyParams:      StrategyParams(freshStrategy),
-		BarSymbols:          barSymbolsOf(devStream),
+		BarSymbols:          barSymbolsOf(devStream, cfg.Costs.Market),
 		CostMarket:          costMarketName(cfg.Costs.Market),
 		BuyFeeBps:           cfg.Costs.BuyFeeBps.Int64(),
 		SellFeeBps:          cfg.Costs.SellFeeBps.Int64(),

@@ -19,6 +19,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/secrets"
 )
 
@@ -123,7 +124,7 @@ func liveRunOf(strategyFlag string, strat liveStrategyConfig) (execution.LiveRun
 	}
 	symbols := make([]string, len(strat.universe))
 	for i, m := range strat.universe {
-		symbols[i] = m.symbol
+		symbols[i] = instrument.SymbolOfKind(m.symbol, m.market)
 	}
 	return execution.LiveRun{
 		StrategyParams:   court.StrategyParams(factory()),

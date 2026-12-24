@@ -24,7 +24,7 @@ func TestCommittedTrialLogStillVerifiesAndTakesARowWithBarSymbols(t *testing.T) 
 			t.Fatalf("trial_seq=%d was written without bar symbols, got config %+v", row.TrialSeq, row.Config)
 		}
 	}
-	seq, err := RecordTrial(path, TrialRecord{HypothesisID: "H_NEXT", Status: "DEV", Config: &TrialConfig{BarSymbols: CanonicalSymbols([]string{"114800", "069500", "114800"})}})
+	seq, err := RecordTrial(path, TrialRecord{HypothesisID: "H_NEXT", Status: "DEV", Config: &TrialConfig{BarSymbols: CanonicalSymbols([]string{"114800:KRX_ETF", "069500:KRX_ETF", "114800:KRX_ETF"})}})
 	if err != nil || seq != len(before.Trials)+1 {
 		t.Fatalf("seq=%d err=%v", seq, err)
 	}
@@ -32,7 +32,7 @@ func TestCommittedTrialLogStillVerifiesAndTakesARowWithBarSymbols(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := after.Trials[seq-1].Config.BarSymbols; got != "069500,114800" {
+	if got := after.Trials[seq-1].Config.BarSymbols; got != "069500:KRX_ETF,114800:KRX_ETF" {
 		t.Fatalf("bar symbols %q, want them sorted and unique", got)
 	}
 }

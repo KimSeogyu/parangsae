@@ -10,7 +10,7 @@ import (
 func liveRunReceipt(t *testing.T, edits ...string) VerifiedReceipt {
 	t.Helper()
 	const strat = "kr_etf_cta_v1"
-	raw := bytes.Replace(validReceiptJSON(strat), []byte(`"cost_market"`), []byte(`"bar_symbols": "069500,114800",
+	raw := bytes.Replace(validReceiptJSON(strat), []byte(`"cost_market"`), []byte(`"bar_symbols": "069500:KRX_ETF,114800:KRX_ETF",
       "cost_market"`), 1)
 	for i := 0; i < len(edits); i += 2 {
 		if !bytes.Contains(raw, []byte(edits[i])) {
@@ -26,7 +26,7 @@ func liveRunReceipt(t *testing.T, edits ...string) VerifiedReceipt {
 }
 
 func judgedLiveRun() LiveRun {
-	return LiveRun{StrategyParams: "&{minDiscountBps:100}", BarSymbols: "069500,114800"}
+	return LiveRun{StrategyParams: "&{minDiscountBps:100}", BarSymbols: "069500:KRX_ETF,114800:KRX_ETF"}
 }
 
 func TestReceiptCoversOnlyTheRunItWasJudgedFor(t *testing.T) {
@@ -44,8 +44,9 @@ func TestReceiptCoversOnlyTheRunItWasJudgedFor(t *testing.T) {
 		edits []string
 		field string
 	}{
-		"receipt written before the universe was recorded": {[]string{`"bar_symbols": "069500,114800",`, ""}, "bar_symbols"},
-		"other universe":         {[]string{"069500,114800", "069500"}, "bar_symbols"},
+		"receipt written before the universe was recorded": {[]string{`"bar_symbols": "069500:KRX_ETF,114800:KRX_ETF",`, ""}, "bar_symbols"},
+		"other universe":         {[]string{"069500:KRX_ETF,114800:KRX_ETF", "069500:KRX_ETF"}, "bar_symbols"},
+		"judged as a stock":      {[]string{"114800:KRX_ETF", "114800:KRX_STOCK"}, "bar_symbols"},
 		"other parameters":       {[]string{"minDiscountBps:100", "minDiscountBps:50"}, "strategy_params"},
 		"idle rate above":        {[]string{`"idle_cash_rate_bps": 300`, `"idle_cash_rate_bps": 350`}, "idle_cash_rate_bps"},
 		"idle rate below":        {[]string{`"idle_cash_rate_bps": 300`, `"idle_cash_rate_bps": 0`}, "idle_cash_rate_bps"},
@@ -61,7 +62,7 @@ func TestReceiptCoversOnlyTheRunItWasJudgedFor(t *testing.T) {
 			t.Errorf("%s: want a refusal naming %s, got %v", name, tc.field, err)
 		}
 	}
-	filingsBeforeRecording := liveRunReceipt(t, `"bar_symbols": "069500,114800",`, "")
+	filingsBeforeRecording := liveRunReceipt(t, `"bar_symbols": "069500:KRX_ETF,114800:KRX_ETF",`, "")
 	if err := filingsBeforeRecording.VerifyLiveRun(filings); !errors.Is(err, ErrInvalidReceipt) {
 		t.Errorf("a receipt without the judged universe must be refused for every strategy, got %v", err)
 	}

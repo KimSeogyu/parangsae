@@ -25,13 +25,16 @@ func (r VerifiedReceipt) VerifyLiveRun(run LiveRun) error {
 	if c.StrategyParams != run.StrategyParams {
 		return liveRunMismatch("strategy_params", c.StrategyParams, run.StrategyParams)
 	}
-	if !run.SelectsByFilings && *c.BarSymbols != run.BarSymbols {
-		return liveRunMismatch("bar_symbols", *c.BarSymbols, run.BarSymbols)
-	}
 	if c.IdleCashRateBps != LiveIdleCashRateBps {
 		return liveRunMismatch("idle_cash_rate_bps", c.IdleCashRateBps, LiveIdleCashRateBps)
 	}
-	return c.verifyLiveCosts()
+	if err := c.verifyLiveCosts(); err != nil {
+		return err
+	}
+	if !run.SelectsByFilings && *c.BarSymbols != run.BarSymbols {
+		return liveRunMismatch("bar_symbols", *c.BarSymbols, run.BarSymbols)
+	}
+	return nil
 }
 
 func liveRunMismatch(field string, judged, live any) error {
