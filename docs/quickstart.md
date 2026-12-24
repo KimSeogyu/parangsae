@@ -101,7 +101,7 @@ err = report.WriteHTMLFile("tearsheet.html", report.TearsheetInput{
 
 The command-line tool runs the built-in strategies. It cannot load a strategy that you wrote; use the Go API for that.
 
-Save daily prices of one KRX ETF as `prices.csv` with the header `date,open,high,low,close,volume`. Use at least a year of data **before 2025**: `etf_cta` and `etf_risk_parity` need 21 sessions before their first order, and `court` and `compare` drop everything from 2025-01-01 on, which is the sealed holdout period. The sample files in `examples/` are too short or are not KRX ETFs, so they give `0 fills`.
+Save daily prices of one KRX ETF as `prices.csv` with the header `date,open,high,low,close,volume`. Use at least a year of data **before 2025**: `etf_cta` and `etf_risk_parity` need 21 sessions before their first order, and `court` and `compare` drop everything from 2025-01-01 on, which is the sealed holdout period. The sample files in `examples/` are too short or are not KRX ETFs, so they give `0 fills` and `AUDIT_FAIL`.
 
 ```bash
 go build -o ./parangsae ./cmd/parangsae
@@ -138,13 +138,13 @@ These commands show the form; put in your own file names. `yahoo-fetch` is the o
 | Binance Vision spot klines | `./parangsae import --format binance-kline --input BTCUSDT-1d.csv --output btc.jsonl --symbol BTCUSDT --market CRYPTO_SPOT` |
 | Binance Vision funding rates | `./parangsae import --format binance-funding --input BTCUSDT-funding.csv --output funding.jsonl --symbol BTCUSDT --market CRYPTO_PERP` |
 
-`--market` decides the calendar, costs and price rules, so a wrong market gives a wrong result without an error.
+`--market` decides the calendar, costs and price rules, so a wrong market can give a wrong result without an error. Only the Binance formats refuse a market other than `CRYPTO_SPOT` and `CRYPTO_PERP`; the default is `US`.
 
 In Go, `data.LoadOHLCVCSV` with an empty symbol reads a CSV with a `symbol` column and several symbols. `data.LoadTradeTicksCSV`, `data.LoadQuotesL1CSV` and `data.LoadOrderBookL2JSONL` read ticks, quotes and order books. There is no public loader for the stream files that `import` writes, apart from order books; load the original file again.
 
 Rules and limits of the loaders:
 
-- **Time zones.** A timestamp without an offset, such as `2024-01-02 09:30:00`, is read as the local time of the market: Korean time for KRX, New York time for US, UTC for crypto. A time with an offset (`2024-01-02T09:30:00-05:00`) or an epoch is that instant. A plain date means the close of that session; use it for daily bars.
+- **Time zones.** A timestamp without an offset, such as `2024-01-02 09:30:00`, is read as the local time of the market: Korean time for KRX, New York time for US, UTC for crypto. A time with an offset (`2024-01-02T09:30:00-05:00`) or an epoch is that instant. A plain date means the close of that session; use it for daily bars, because a daily bar with a time of day is read only at local midnight, at the open, or from the last minute before the close on.
 - **Intraday bars.** Bars of 1, 5, 15 and 60 minutes are read as such; the time of a bar is its start. An order fills on the next bar that opens after it was placed, also within the same day. A bar without volume counts as halted: nothing fills on it, and a position whose last bar has no volume fails `P2`.
 - **Large numbers.** One price, quantity or volume can be at most about 92.2 billion (`92233720368.54775807`). The loaders refuse a file with a larger volume, which some crypto tokens reach in a day.
 - **Funding rates** are visible to a strategy as a series. They do not change cash.

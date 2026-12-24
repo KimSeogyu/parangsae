@@ -34,7 +34,7 @@ VERDICT: AUDIT_PASS | Strategy=etf_equal_weight | Hypothesis=etf_rebalance_demo 
 
 How to read it:
 
-- `33 fills`: the strategy really traded. Check this first, because an audit with `0 fills` also passes.
+- `33 fills`: the strategy really traded. An audit with `0 fills` is an `AUDIT_FAIL`.
 - `P1`: changing prices after a decision did not change anything before it.
 - `P2`: cash, positions, fees and profit add up exactly after every step.
 - `P3`: the final equity in KRW, and the same run with a one-bar delay and with doubled costs.

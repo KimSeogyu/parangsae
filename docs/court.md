@@ -38,7 +38,7 @@ On the command line, `court` and `compare` end the development period at 2025-01
 - has the same holdout data digest, **or**
 - covers a period that overlaps this one by even one day.
 
-One unlock therefore closes that period for **every** strategy in the log, also for hypotheses that were registered earlier and never opened it. Before the unlock is written, the court refuses a holdout stream that it can see is unfit: no prices, broken book updates, a symbol on another kind of market than in development, or no bar or book on which an order could fill one bar late. The unlock is written before the holdout runs. If the run then crashes or stops with an error, the period stays used, and no command can undo that. The trial log records such a run as `HOLDOUT_NOT_EVALUATED`; the printed verdict and the receipt still say `REFUTED`, with the error in P4. Decide which hypothesis gets the period first. The refusal always says `holdout already unlocked for hypothesis or prereg`, also when only the dates overlap.
+One unlock therefore closes that period for **every** strategy in the log, also for hypotheses that were registered earlier and never opened it. Before the unlock is written, the court refuses a holdout stream that it can see is unfit: no prices, broken book updates, a symbol on another kind of market than in development, or no bar or book on which an order could fill one bar late. The unlock is written before the holdout runs. If the run then crashes or stops with an error, the period stays used, and no command can undo that. The trial log records such a run as `HOLDOUT_NOT_EVALUATED`; the printed verdict and the receipt still say `REFUTED`, with the error in P4. A refused stream does not use up the period, but the run counts as one more trial. The command also asks for a `--receipt-out` that it can write before it unlocks. Decide which hypothesis gets the period first. The refusal always says `holdout already unlocked for hypothesis or prereg`, also when only the dates overlap.
 
 ### Fill size of KRX ETFs
 
@@ -54,7 +54,7 @@ Index portfolios, risk parity and similar strategies earn market returns. They r
 | --- | --- | --- |
 | P1 no lookahead | Required | Same check |
 | P2 real fills and exact books | Required | Same check |
-| P3 | Beats idle cash after delay, doubled costs and removal of the best contributor | Final equity stays above zero after delay and doubled costs |
+| P3 | Beats idle cash after delay, doubled costs and removal of the best contributor | At least one fill and a final equity above zero, also after delay and with doubled costs |
 | P4 | Preregistration, trial count, `DSR >= 0.95`, holdout | Reports the figures below; no threshold |
 | Holdout unlock | Once | Refused |
 | Accepted by `--mode=live` | `PROVEN_VALID` only | Never |
