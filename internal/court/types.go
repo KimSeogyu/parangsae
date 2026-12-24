@@ -130,6 +130,7 @@ type TrialRequest struct {
 	HoldoutStream     *timeline.Stream
 	Track             Track
 	BenchmarkSymbol   string
+	SelectsByFilings  bool
 }
 
 type holdoutPrecheck struct {

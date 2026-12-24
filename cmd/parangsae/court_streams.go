@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/KimSeogyu/parangsae/internal/engine"
+	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
 	"github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
@@ -58,18 +60,59 @@ func firstFilingSymbol(s *timeline.Stream) (string, bool) {
 	}
 }
 
-func requirePinnedHoldoutUniverse(strategyKey string, holdout *timeline.Stream) error {
+func requireStrategyInputs(strategyKey string, s courtStreams) error {
 	factory, err := resolveStrategyFactory(strategyKey)
 	if err != nil {
 		return err
 	}
-	strat, pinned := factory().(*monthlyETFStrat)
-	if !pinned || holdout == nil {
+	var check func(*timeline.Stream) error
+	switch factory().(type) {
+	case *monthlyETFStrat:
+		check = func(in *timeline.Stream) error { return requirePinnedUniverse(factory().(*monthlyETFStrat), in) }
+	case *regimeSwitchStrat:
+		check = func(in *timeline.Stream) error { return requireRegimeSeries(factory().(*regimeSwitchStrat), in) }
+	default:
 		return nil
 	}
-	cur := holdout.Cursor()
+	if s.dev != nil {
+		if err := check(engine.FilterDevStream(s.dev, courtHoldoutStart())); err != nil {
+			return fmt.Errorf("--stream: %w", err)
+		}
+	}
+	if s.holdout != nil {
+		if err := check(s.holdout); err != nil {
+			return fmt.Errorf("--holdout-stream: %w", err)
+		}
+	}
+	return nil
+}
+
+func requireRegimeSeries(strat *regimeSwitchStrat, stream *timeline.Stream) error {
+	seen := make(map[string]bool)
+	traded := false
+	cur := stream.Cursor()
+	for _, step := range stream.DecisionTimes() {
+		for cf, more := cur.NextAt(step); more; cf, more = cur.NextAt(step) {
+			switch p := cf.Value().Payload.(type) {
+			case pit.MarketBar:
+				traded = traded || (isVerifiedTradedBar(p) && resolveBarMarket(p) == instrument.MarketKRXETF)
+			case pit.SeriesRecord:
+				seen[p.Series] = true
+			}
+		}
+	}
+	for _, ind := range strat.indicators() {
+		if traded && !seen[ind.query.series] {
+			return fmt.Errorf("%w: no %s print in the stream", errRegimeSeriesMissing, ind.query.series)
+		}
+	}
+	return nil
+}
+
+func requirePinnedUniverse(strat *monthlyETFStrat, stream *timeline.Stream) error {
+	cur := stream.Cursor()
 	opened := false
-	for _, step := range holdout.DecisionTimes() {
+	for _, step := range stream.DecisionTimes() {
 		session, err := ingestPinnedStep(strat, &cur, step)
 		if err != nil {
 			return err
@@ -104,10 +147,10 @@ func ingestPinnedStep(strat *monthlyETFStrat, cur *timeline.StreamCursor, step t
 }
 
 func refuseUnsuitableStreams(strategyKey string, s courtStreams) error {
-	if err := requirePinnedHoldoutUniverse(strategyKey, s.holdout); err != nil {
-		return fmt.Errorf("--holdout-stream: %w", err)
+	if err := requireStrategyInputs(strategyKey, s); err != nil {
+		return err
 	}
-	if !ranksWholeStream(strategyKey) {
+	if !courtStrategyOf(strategyKey).ranksWholeStream {
 		return nil
 	}
 	for _, in := range [...]struct {

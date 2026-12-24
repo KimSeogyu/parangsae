@@ -19,28 +19,30 @@ func validDevReportFlags(cf courtFlags) bool {
 var errHoldoutNeedsReceipt = errors.New("--unlock-holdout spends the holdout once, so it needs a --receipt-out that can be written")
 
 func verifyCourtOutputPaths(cf courtFlags, trialLog court.TrialLog) error {
-	if err := verifyDistinctCourtPaths(cf, trialLog); err != nil || !cf.unlockHoldout {
-		return err
-	}
-	if strings.TrimSpace(cf.receiptOut) == "" {
-		return errHoldoutNeedsReceipt
-	}
-	if err := forward.VerifyWritable(cf.receiptOut); err != nil {
-		return fmt.Errorf("%w: %w", errHoldoutNeedsReceipt, err)
-	}
-	return nil
-}
-
-func verifyDistinctCourtPaths(cf courtFlags, trialLog court.TrialLog) error {
-	return court.VerifyOutputPaths(trialLog, []court.FlagPath{
+	outputs := []court.FlagPath{
 		{Flag: "--receipt-out", Path: cf.receiptOut},
 		{Flag: "--dev-report-out", Path: cf.devReportOut},
 		{Flag: "--report-html", Path: cf.reportHTMLOut},
-	}, []court.FlagPath{
+	}
+	if err := court.VerifyOutputPaths(trialLog, outputs, []court.FlagPath{
 		{Flag: "--stream", Path: cf.streamPath},
 		{Flag: "--holdout-stream", Path: cf.holdoutPath},
 		{Flag: "--prereg", Path: cf.preregPath},
-	})
+	}); err != nil {
+		return err
+	}
+	if cf.unlockHoldout && strings.TrimSpace(cf.receiptOut) == "" {
+		return errHoldoutNeedsReceipt
+	}
+	for _, out := range outputs {
+		if out.Path == "" {
+			continue
+		}
+		if err := forward.VerifyWritable(out.Path); err != nil {
+			return fmt.Errorf("%s cannot be written: %w", out.Flag, err)
+		}
+	}
+	return nil
 }
 
 func writeCourtOutputs(cf courtFlags, verdict court.Verdict) error {
