@@ -58,7 +58,14 @@ func checkHoldoutMarkets(req TrialRequest, devStream *timeline.Stream) holdoutPr
 			continue
 		}
 		judged, inDev := dev[p.symbol]
-		if kind := instrument.KindOfMarket(p.market); inDev && !slices.Contains(judged, kind) {
+		kind := instrument.KindOfMarket(p.market)
+		if !inDev && !tradesInAccount(costMarket, p.market) {
+			return holdoutPrecheck{
+				summary:        "holdout stream adds a symbol that the account cannot trade",
+				counterexample: fmt.Sprintf("%s is %s in the holdout and has no price in dev, account in %s", p.symbol, kind, ledger.MarketCurrency(costMarket)),
+			}
+		}
+		if inDev && !slices.Contains(judged, kind) {
 			return holdoutPrecheck{
 				summary:        "holdout stream puts a symbol of the dev stream on another market",
 				counterexample: fmt.Sprintf("%s is %s in the holdout and %s in dev", p.symbol, kind, strings.Join(judged, " and ")),

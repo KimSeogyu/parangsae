@@ -1,23 +1,21 @@
 package court
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/forward"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func withDollarSignal(t *testing.T, src *timeline.Stream, year int) *timeline.Stream {
-	t.Helper()
+func dollarBars(year int) []timeline.Fact {
 	price, _ := fixed.PriceFromInt(500)
 	volume, _ := fixed.QtyFromInt(1_000)
 	var facts []timeline.Fact
-	for f := range factsOf(src) {
-		facts = append(facts, f)
-	}
 	for i, day := range []int{5, 6, 7} {
 		date := timeline.MakeDate(year, time.March, day)
 		us := date.USMarketCloseMicros()
@@ -30,21 +28,35 @@ func withDollarSignal(t *testing.T, src *timeline.Stream, year int) *timeline.St
 			},
 		})
 	}
-	return streamOfFacts(t, facts)
+	return facts
 }
 
-func TestAForeignSignalDoesNotSealTheHoldout(t *testing.T) {
-	dev, hold := buildSyntheticEdgeStream(2024), buildSyntheticEdgeStream(2025)
-	for name, tc := range map[string]struct{ dev, hold *timeline.Stream }{
-		"in both streams":     {withDollarSignal(t, dev, 2024), withDollarSignal(t, hold, 2025)},
-		"only in the holdout": {dev, withDollarSignal(t, hold, 2025)},
+func withDollarSignal(t *testing.T, src *timeline.Stream, year int) *timeline.Stream {
+	t.Helper()
+	return streamOfFacts(t, slices.AppendSeq(dollarBars(year), factsOf(src)))
+}
+
+func TestAForeignSignalOpensTheHoldoutOnlyWhenDevelopmentHadIt(t *testing.T) {
+	dev, hold := buildSyntheticEdgeStream(2024), withDollarSignal(t, buildSyntheticEdgeStream(2025), 2025)
+	for name, tc := range map[string]struct {
+		dev      *timeline.Stream
+		want     Status
+		unlocked bool
+	}{
+		"in both streams":     {withDollarSignal(t, dev, 2024), StatusProvenValid, true},
+		"only in the holdout": {dev, StatusRefuted, false},
 	} {
-		v := w2JudgeOnLog(t, canonicalTestLog(t), "H_SIGNAL", func(req *TrialRequest) {
-			w2Unlock(tc.hold)(req)
+		trialLog := canonicalTestLog(t)
+		v := w2JudgeOnLog(t, trialLog, "H_SIGNAL", func(req *TrialRequest) {
+			w2Unlock(hold)(req)
 			req.Stream = tc.dev
 		})
-		if v.Status != StatusProvenValid {
-			t.Errorf("%s: a symbol that is only watched must not stop the holdout:\n%s", name, FormatVerdict(v))
+		rows, err := forward.ReadTrials(trialLog.path)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("%s: rows=%d err=%v", name, len(rows), err)
+		}
+		if v.Status != tc.want || rows[0].HoldoutUnlocked != tc.unlocked {
+			t.Errorf("%s: status=%v unlocked=%v, want %v and %v:\n%s", name, v.Status, rows[0].HoldoutUnlocked, tc.want, tc.unlocked, FormatVerdict(v))
 		}
 	}
 }
@@ -83,6 +95,7 @@ func TestAnyOrderCanFillLeavesRoomForTheDelayRun(t *testing.T) {
 		"three minutes of one session":        {[]timeline.Fact{minute(0), minute(1), minute(2)}, true},
 		"two minutes of one session":          {[]timeline.Fact{minute(0), minute(1)}, false},
 		"three books of one session":          {[]timeline.Fact{holdoutBookFact(1, 1, true), holdoutBookFact(2, 2, true), holdoutBookFact(3, 3, true)}, true},
+		"three sessions in dollars":           {dollarBars(2025), false},
 		"two books":                           {[]timeline.Fact{holdoutBookFact(1, 1, true), holdoutBookFact(2, 2, true)}, false},
 	} {
 		if got := anyOrderCanFill(streamOfFacts(t, tc.facts), defaultCourtTestConfig()); got != tc.want {

@@ -60,6 +60,14 @@ func holdoutBookFact(seq uint64, minute int, snapshot bool) timeline.Fact {
 	}
 }
 
+func holdoutBookOn(m instrument.Market) []timeline.Fact {
+	f := holdoutBookFact(1, 1, true)
+	book := f.Payload.(pit.OrderBookL2)
+	book.Market = m
+	f.Payload = book
+	return []timeline.Fact{f}
+}
+
 func holdoutBarsChanged(t *testing.T, change func(*pit.MarketBar)) *timeline.Stream {
 	t.Helper()
 	var facts []timeline.Fact
@@ -106,11 +114,13 @@ func TestAHoldoutStreamThatCannotBeJudgedLeavesTheHoldoutUnspent(t *testing.T) {
 		"stocks renamed to ETFs":         {holdoutBarsChanged(t, onMarket(instrument.MarketKRXETF)), "KRX_ETF"},
 		"other symbols in dollars": {holdoutBarsChanged(t, func(bar *pit.MarketBar) {
 			bar.Symbol, bar.Market = "X"+bar.Symbol, instrument.MarketUS
-		}), "no order can fill"},
-		"unverified prices":      {holdoutBarsChanged(t, func(bar *pit.MarketBar) { bar.VerifiedRaw = false }), "no order can fill"},
-		"one session":            {firstSessionsOf(t, buildSyntheticEdgeStream(2025), 1), "no order can fill"},
-		"no price in the window": {filingsOnly(t, buildSyntheticEdgeStream(2025)), "no bar"},
-		"no fact in the window":  {streamOfFacts(t, nil), "empty"},
+		}), "is US in the holdout and has no price in dev"},
+		"a new symbol in dollars": {holdoutFactsWith(t, dollarBars(2025)...), "SPY is US in the holdout and has no price in dev"},
+		"a new perpetual":         {holdoutFactsWith(t, holdoutBookOn(instrument.MarketCryptoPerp)...), "005930 is CRYPTO_PERP in the holdout and has no price in dev"},
+		"unverified prices":       {holdoutBarsChanged(t, func(bar *pit.MarketBar) { bar.VerifiedRaw = false }), "no order can fill"},
+		"one session":             {firstSessionsOf(t, buildSyntheticEdgeStream(2025), 1), "no order can fill"},
+		"no price in the window":  {filingsOnly(t, buildSyntheticEdgeStream(2025)), "no bar"},
+		"no fact in the window":   {streamOfFacts(t, nil), "empty"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			trialLog := canonicalTestLog(t)
