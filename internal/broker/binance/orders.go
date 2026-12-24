@@ -74,15 +74,22 @@ func (c *Client) lookupOrderSymbol(cid, brokerOrgNo, brokerOrderID string) strin
 }
 
 func (c *Client) ValidateOrder(req execution.OrderRequest) error {
-	_, err := buildOrderParams(c.cfg.Venue, req)
+	_, err := c.orderParams(req)
 	return err
+}
+
+func (c *Client) orderParams(req execution.OrderRequest) (url.Values, error) {
+	if c.baseAsset(req.Symbol) == "" {
+		return nil, fmt.Errorf("%w: symbol %q is not quoted in %s", execution.ErrInvalidOrder, req.Symbol, c.cfg.QuoteCurrency)
+	}
+	return buildOrderParams(c.cfg.Venue, req)
 }
 
 func (c *Client) SubmitOrder(ctx context.Context, req execution.OrderRequest) (execution.OrderReport, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	params, err := buildOrderParams(c.cfg.Venue, req)
+	params, err := c.orderParams(req)
 	if err != nil {
 		return execution.OrderReport{}, fmt.Errorf("%w: %w", execution.ErrOrderNotSent, err)
 	}

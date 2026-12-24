@@ -120,7 +120,7 @@ func buildOrderPayload(req execution.OrderRequest) (alpacaOrderPayload, error) {
 	if err := validateSymbol(req.Symbol); err != nil {
 		return alpacaOrderPayload{}, err
 	}
-	if req.Market != 0 && req.Market != instrument.MarketUS {
+	if req.Market != instrument.MarketUS {
 		return alpacaOrderPayload{}, fmt.Errorf("%w: unsupported Alpaca market %d", execution.ErrInvalidOrder, req.Market)
 	}
 	if req.Qty.Ticks() <= 0 {

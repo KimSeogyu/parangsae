@@ -71,6 +71,8 @@ func (m *mockIBKRServer) handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
+	case r.URL.Path == accountsPath && r.Method == http.MethodGet:
+		_, _ = w.Write([]byte(paperLoginReply))
 	case r.URL.Path == "/v1/api/trsrv/stocks" && r.Method == http.MethodGet:
 		m.handleTrsrvStocks(w, r)
 	case r.URL.Path == "/v1/api/iserver/marketdata/snapshot" && r.Method == http.MethodGet:

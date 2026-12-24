@@ -251,34 +251,34 @@ func TestOrderValidationAndOrderTypes(t *testing.T) {
 	stopPx, _ := fixed.PriceFromInt(95)
 
 	if err := spot.ValidateOrder(execution.OrderRequest{
-		ClientOrderID: "too-long-client-order-id-exceeds-36-chars", Symbol: "BTCUSDT", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: qty,
+		ClientOrderID: "too-long-client-order-id-exceeds-36-chars", Symbol: "BTCUSDT", Market: instrument.MarketCryptoSpot, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: qty,
 	}); !errors.Is(err, execution.ErrInvalidOrder) {
 		t.Fatalf("expected ErrInvalidOrder for >36 char ClientOrderID, got %v", err)
 	}
 	if err := spot.ValidateOrder(execution.OrderRequest{
-		ClientOrderID: "bad char!", Symbol: "BTCUSDT", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: qty,
+		ClientOrderID: "bad char!", Symbol: "BTCUSDT", Market: instrument.MarketCryptoSpot, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: qty,
 	}); !errors.Is(err, execution.ErrInvalidOrder) {
 		t.Fatalf("expected ErrInvalidOrder for bad charset, got %v", err)
 	}
 	if err := spot.ValidateOrder(execution.OrderRequest{
-		ClientOrderID: "spot-reduce-bad", Symbol: "BTCUSDT", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: qty, ReduceOnly: true,
+		ClientOrderID: "spot-reduce-bad", Symbol: "BTCUSDT", Market: instrument.MarketCryptoSpot, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: qty, ReduceOnly: true,
 	}); !errors.Is(err, execution.ErrInvalidOrder) {
 		t.Fatalf("spot must reject ReduceOnly buys, got %v", err)
 	}
 	if err := spot.ValidateOrder(execution.OrderRequest{
-		ClientOrderID: "spot-moc-bad", Symbol: "BTCUSDT", Side: ledger.SideBuy, Type: execution.OrderMarket, TIF: execution.TIFMOC, Qty: qty,
+		ClientOrderID: "spot-moc-bad", Symbol: "BTCUSDT", Market: instrument.MarketCryptoSpot, Side: ledger.SideBuy, Type: execution.OrderMarket, TIF: execution.TIFMOC, Qty: qty,
 	}); !errors.Is(err, execution.ErrInvalidOrder) {
 		t.Fatalf("spot must reject TIFMOC, got %v", err)
 	}
 
 	stopParams, err := buildOrderParams(VenueSpot, execution.OrderRequest{
-		ClientOrderID: "spot-sl-1", Symbol: "BTCUSDT", Side: ledger.SideSell, Type: execution.OrderStopLimit, TIF: execution.TIFDay, Qty: qty, LimitPrice: px, StopPrice: stopPx,
+		ClientOrderID: "spot-sl-1", Symbol: "BTCUSDT", Market: instrument.MarketCryptoSpot, Side: ledger.SideSell, Type: execution.OrderStopLimit, TIF: execution.TIFDay, Qty: qty, LimitPrice: px, StopPrice: stopPx,
 	})
 	if err != nil || stopParams.Get("type") != "STOP_LOSS_LIMIT" || stopParams.Get("timeInForce") != "GTC" {
 		t.Fatalf("unexpected spot stop-limit params: %v err=%v", stopParams, err)
 	}
 	if err := perp.ValidateOrder(execution.OrderRequest{
-		ClientOrderID: "perp-stop-1", Symbol: "BTCUSDT", Side: ledger.SideSell, Type: execution.OrderStop, TIF: execution.TIFGTC, Qty: qty, StopPrice: stopPx,
+		ClientOrderID: "perp-stop-1", Symbol: "BTCUSDT", Market: instrument.MarketCryptoPerp, Side: ledger.SideSell, Type: execution.OrderStop, TIF: execution.TIFGTC, Qty: qty, StopPrice: stopPx,
 	}); !errors.Is(err, execution.ErrInvalidOrder) {
 		t.Fatalf("perp must reject stop orders, got %v", err)
 	}

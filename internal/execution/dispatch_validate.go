@@ -93,8 +93,8 @@ func validateDispatchOrderTerms(req OrderRequest) error {
 	if req.Qty.Ticks() <= 0 {
 		return fmt.Errorf("%w: non-positive qty", ErrInvalidOrder)
 	}
-	if req.QuoteCurrency != "" && !ledger.ValidCurrency(req.QuoteCurrency) {
-		return fmt.Errorf("%w: invalid quote currency %q", ErrInvalidOrder, req.QuoteCurrency)
+	if _, err := orderQuoteCurrency(req); err != nil {
+		return err
 	}
 	effMarket := req.Market
 	if effMarket == 0 {
@@ -111,7 +111,7 @@ func isValidDispatchTIF(tif TimeInForce) bool {
 }
 
 func hasNegativeOrderPriceOrCost(req OrderRequest) bool {
-	return req.ExpectedPrice.Ticks() < 0 || req.LimitPrice.Ticks() < 0 || req.StopPrice.Ticks() < 0 || req.ExpectedCost.Ticks() < 0 || req.FXRateToBase.Ticks() < 0
+	return req.ExpectedPrice.Ticks() < 0 || req.LimitPrice.Ticks() < 0 || req.StopPrice.Ticks() < 0 || req.ExpectedCost.Ticks() < 0
 }
 
 func (g *GuardedExecutor) validateReduceOnlyLocked(local *ledger.Ledger, req OrderRequest) error {

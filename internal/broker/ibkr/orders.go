@@ -117,7 +117,7 @@ func buildOrderTicket(req execution.OrderRequest, conID int64) (ibkrOrderTicket,
 	if err := validateSymbol(req.Symbol); err != nil {
 		return ibkrOrderTicket{}, err
 	}
-	if req.Market != 0 && req.Market != instrument.MarketUS {
+	if req.Market != instrument.MarketUS {
 		return ibkrOrderTicket{}, fmt.Errorf("%w: unsupported IBKR market %d", execution.ErrInvalidOrder, req.Market)
 	}
 	if req.Qty.Ticks() <= 0 {

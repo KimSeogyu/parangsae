@@ -16,6 +16,8 @@ import (
 const (
 	liveOrdersPath    = "/v1/api/iserver/account/orders"
 	orderStatusPrefix = "/v1/api/iserver/account/order/status/"
+	accountsPath      = "/v1/api/iserver/accounts"
+	paperLoginReply   = `{"accounts":["U1234567"],"selectedAccount":"U1234567","isPaper":true}`
 	submittedReply    = `[{"order_id":"1799796559","order_status":"Submitted"}]`
 )
 
@@ -35,6 +37,16 @@ func (g scriptedGateway) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func newScriptedClient(t *testing.T, conIDs map[string]int64, gateway scriptedGateway) *Client {
+	t.Helper()
+	return newClientWithLogin(t, conIDs, func(r *http.Request) (int, string) {
+		if r.URL.Path == accountsPath {
+			return http.StatusOK, paperLoginReply
+		}
+		return gateway(r)
+	})
+}
+
+func newClientWithLogin(t *testing.T, conIDs map[string]int64, gateway scriptedGateway) *Client {
 	t.Helper()
 	c, err := NewClient(Config{
 		Mode:      execution.ModePaper,

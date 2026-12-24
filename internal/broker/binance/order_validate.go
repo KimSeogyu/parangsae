@@ -50,9 +50,6 @@ func isAllowedClientOrderIDChar(venue Venue, ch byte) bool {
 }
 
 func validateOrderMarket(venue Venue, m instrument.Market) error {
-	if m == 0 {
-		return nil
-	}
 	if venue == VenueSpot && m != instrument.MarketCryptoSpot {
 		return fmt.Errorf("%w: spot client rejects market %d", execution.ErrInvalidOrder, m)
 	}

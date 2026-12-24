@@ -311,8 +311,16 @@ func TestCurrencyAwareOrderNotionalCap(t *testing.T) {
 	}); !errors.Is(err, ErrOrderNotionalCap) || !strings.Contains(err.Error(), "missing FX rate") {
 		t.Fatalf("expected missing FX rate fail-closed ErrOrderNotionalCap, got %v", err)
 	}
-	if _, err := gFX.Dispatch(context.Background(), local, OrderRequest{
-		ClientOrderID: "fx-req-override-ok",
+	gUSDT, err := NewGuardedExecutor(port, LiveSafetyFlags{
+		Mode:          ModePaper,
+		MaxOrderKRW:   krwCap,
+		FXRatesToBase: map[ledger.Currency]fixed.Price{ledger.CurrencyUSDT: fx1400},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gUSDT.Dispatch(context.Background(), local, OrderRequest{
+		ClientOrderID: "fx-usdt-ok",
 		Symbol:        "BTCUSDT",
 		Market:        instrument.MarketCryptoSpot,
 		Side:          ledger.SideBuy,
@@ -320,10 +328,9 @@ func TestCurrencyAwareOrderNotionalCap(t *testing.T) {
 		TIF:           TIFGTC,
 		Qty:           q4,
 		LimitPrice:    px1000,
-		FXRateToBase:  fx1400,
-		ApprovalEpoch: gFX.CurrentHaltEpoch(),
+		ApprovalEpoch: gUSDT.CurrentHaltEpoch(),
 	}); err != nil {
-		t.Fatalf("expected per-request FXRateToBase 4000*1400=5.6M <= 10M KRW to pass, got %v", err)
+		t.Fatalf("expected flag rate 4000*1400=5.6M <= 10M KRW to pass, got %v", err)
 	}
 }
 

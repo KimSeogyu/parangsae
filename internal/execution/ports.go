@@ -139,7 +139,6 @@ type OrderRequest struct {
 	ReduceOnly    bool
 	LocateID      string
 	QuoteCurrency ledger.Currency
-	FXRateToBase  fixed.Price
 }
 
 type OrderReport struct {
