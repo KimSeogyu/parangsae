@@ -38,13 +38,13 @@ On the command line, `court` and `compare` end the development period at 2025-01
 - has the same holdout data digest, **or**
 - covers a period that overlaps this one by even one day.
 
-One unlock therefore closes that period for **every** strategy in the log, also for hypotheses that were registered earlier and never opened it. The unlock is written before the holdout runs. If the run then crashes, the period stays used, and no command can undo that. Decide which hypothesis gets the period first. The refusal always says `holdout already unlocked for hypothesis or prereg`, also when only the dates overlap.
+One unlock therefore closes that period for **every** strategy in the log, also for hypotheses that were registered earlier and never opened it. Before the unlock is written, the court refuses a holdout stream that it can see is unfit: no prices, broken book updates, a symbol on another kind of market than in development, or no bar or book on which an order could fill one bar late. The unlock is written before the holdout runs. If the run then crashes or stops with an error, the period stays used, and no command can undo that. The trial log records such a run as `HOLDOUT_NOT_EVALUATED`; the printed verdict and the receipt still say `REFUTED`, with the error in P4. Decide which hypothesis gets the period first. The refusal always says `holdout already unlocked for hypothesis or prereg`, also when only the dates overlap.
 
 ### Fill size of KRX ETFs
 
-For `--market KRX_ETF` the default liquidity policy (`auto`) is `etf_lp` in both tracks. It assumes that a liquidity provider quotes any size, so fills have **no size limit**, even on a day with almost no trading. The receipt records `liquidity_policy: etf_lp` next to a `max_participation_bps` that was not applied.
+For `--market KRX_ETF` the default liquidity policy (`auto`) of the command line is `etf_lp` in the beta audit. It assumes that a liquidity provider quotes any size, so fills have **no size limit**, even on a day with almost no trading. The receipt records `liquidity_policy: etf_lp` next to a `max_participation_bps` that was not applied.
 
-An alpha result under `etf_lp` can depend on fills that no market would give. Pass `--liquidity-policy volume_cap` to limit fills to `--max-participation-bps` of the day's volume. The preregistrations of 2026-12-22 fixed that limit at 1000 bps, so reproduce them with `volume_cap`.
+An alpha result under `etf_lp` could depend on fills that no market would give, so the alpha track refuses it and `auto` means `volume_cap` there: fills are limited to `--max-participation-bps` of the day's volume. Pass `--liquidity-policy volume_cap` to audit a portfolio under the same limit.
 
 ## Beta audit (`TrackBetaAudit`)
 
@@ -61,7 +61,7 @@ Index portfolios, risk parity and similar strategies earn market returns. They r
 
 A beta audit does not need a preregistration. Leave `--prereg` out: with a file from `research/prereg/` the run is added to the canonical log and raises the trial count for later alpha runs.
 
-**`AUDIT_PASS` does not need a fill.** A strategy that never trades earns interest on cash and passes. Check the fill count in P2.
+**`AUDIT_PASS` needs fills.** A strategy without a single fill, in the base run or under delay or doubled costs, gets `AUDIT_FAIL`. The verdict names the most common reason for rejected orders.
 
 Definitions of the figures:
 

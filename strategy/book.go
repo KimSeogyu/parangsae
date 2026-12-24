@@ -9,10 +9,12 @@ import (
 )
 
 const (
-	// TIFIOC executes available crossing depth immediately and cancels any remainder.
+	// TIFIOC executes the crossing depth of the first book after the fill delay and cancels any remainder.
+	// While the current session has no quote or order book yet, the order waits for one.
 	TIFIOC TimeInForce = intexecution.TIFIOC
 
-	// TIFFOK requires the full order quantity to fill immediately or cancels with zero fills.
+	// TIFFOK requires the first book after the fill delay to fill the whole quantity, or cancels with zero
+	// fills. It waits for a book as TIFIOC does.
 	TIFFOK TimeInForce = intexecution.TIFFOK
 )
 

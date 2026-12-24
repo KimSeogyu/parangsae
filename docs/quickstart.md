@@ -124,8 +124,8 @@ go build -o ./parangsae ./cmd/parangsae
 - `import` turns the CSV into the stream format that the other commands read. It takes one symbol per file.
 - `court` prints a verdict and writes `tearsheet.html`, one file that opens offline.
 - `compare` ranks several strategies on the same data. It never adds to the canonical trial log and never opens a holdout.
-- **Check the number of fills in `P2` first.** An audit without a single fill earns only interest on cash and still prints `AUDIT_PASS`.
-- For `KRX_ETF` the default liquidity policy is `etf_lp`, which fills any order size. Add `--liquidity-policy volume_cap` to limit fills to 10% of the day's volume.
+- **Check the number of fills in `P2` first.** An audit without a single fill prints `AUDIT_FAIL`.
+- For `KRX_ETF` the default liquidity policy of the beta audit is `etf_lp`, which fills any order size. Add `--liquidity-policy volume_cap` to limit fills to 10% of the day's volume.
 
 ## 4. Import other formats
 
@@ -142,10 +142,10 @@ These commands show the form; put in your own file names. `yahoo-fetch` is the o
 
 In Go, `data.LoadOHLCVCSV` with an empty symbol reads a CSV with a `symbol` column and several symbols. `data.LoadTradeTicksCSV`, `data.LoadQuotesL1CSV` and `data.LoadOrderBookL2JSONL` read ticks, quotes and order books. There is no public loader for the stream files that `import` writes, apart from order books; load the original file again.
 
-Limits of the loaders today:
+Rules and limits of the loaders:
 
-- **Time zones.** A timestamp without an offset, such as `2024-01-02 09:30:00`, is read as UTC. For US data that is five hours before the New York open in winter, and a KRX bar at `15:20` lands on the next session. Write an offset (`2024-01-02T09:30:00-05:00`) or epoch time. A plain date is safe: it means the close of that session.
-- **Intraday bars.** The loaders accept them, but the engine treats every bar as a daily bar. An order placed at or after the market open of a day fills on the first bar of the next day. An order placed before the open fills on the next bar, also on the same day. That happens with pre-market bars, and with US times that have no offset, because they are read hours too early. Use daily bars, ticks or order books.
+- **Time zones.** A timestamp without an offset, such as `2024-01-02 09:30:00`, is read as the local time of the market: Korean time for KRX, New York time for US, UTC for crypto. A time with an offset (`2024-01-02T09:30:00-05:00`) or an epoch is that instant. A plain date means the close of that session; use it for daily bars.
+- **Intraday bars.** Bars of 1, 5, 15 and 60 minutes are read as such; the time of a bar is its start. An order fills on the next bar that opens after it was placed, also within the same day. A bar without volume counts as halted: nothing fills on it, and a position whose last bar has no volume fails `P2`.
 - **Large numbers.** One price, quantity or volume can be at most about 92.2 billion (`92233720368.54775807`). The loaders refuse a file with a larger volume, which some crypto tokens reach in a day.
 - **Funding rates** are visible to a strategy as a series. They do not change cash.
 

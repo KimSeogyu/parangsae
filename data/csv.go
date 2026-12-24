@@ -71,6 +71,8 @@ type barKey struct {
 //     previous date. Shift the times first when a source stamps the end of the bar.
 //   - Without a prev_close column, PrevClose is zero on the first date of a symbol. A KRX bar that trades
 //     at a single price then rejects orders as missing_prev_close, because it may be locked at a limit.
+//   - A bar without volume counts as halted, also a minute in which nothing traded: no order fills on it,
+//     and court refutes a run that ends holding a symbol whose last bar has no volume.
 func LoadOHLCVCSV(r io.Reader, symbol string, market instrument.Market, opts ...CSVOption) (*timeline.Stream, error) {
 	return loadBarCSV(r, symbol, newCSVLoadOpts(market, opts))
 }

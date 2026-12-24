@@ -47,7 +47,8 @@ type BinanceImportConfig struct {
 // LoadBinanceVisionKlines parses a Binance Vision kline CSV (13-digit ms or 16-digit us timestamps).
 // The interval of a bar is the time from its open_time to its close_time and must be 1m, 5m, 15m, 1h or
 // 1d. An intraday bar starts at open_time, a daily bar must start at 00:00 UTC, and both are available at
-// close_time. The market must be MarketCryptoSpot or MarketCryptoPerp.
+// close_time. The market must be MarketCryptoSpot or MarketCryptoPerp. As in LoadOHLCVCSV, a bar without
+// volume counts as halted.
 func LoadBinanceVisionKlines(r io.Reader, symbol string, market instrument.Market) (*timeline.Stream, error) {
 	if r == nil {
 		return nil, fmt.Errorf("%w: nil reader", ErrInvalidCSV)
