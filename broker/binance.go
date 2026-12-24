@@ -47,6 +47,7 @@ func LoadBinanceQuoteConfig(store *SecretsStore, venue BinanceVenue) (BinanceQuo
 }
 
 // NewBinanceClient validates cfg and constructs a Binance spot or USD-M perpetual execution client.
+// ModePaper refuses Binance's production hosts and ModeLive refuses its testnet and demo hosts.
 func NewBinanceClient(cfg BinanceConfig) (*BinanceClient, error) {
 	if cfg.Mode == ModeSim {
 		return nil, fmt.Errorf("%w: ModeSim requires NewBinanceQuoteClient", intbinance.ErrAPIRejected)

@@ -25,6 +25,7 @@ type AlpacaQuote = alpaca.Quote
 type AlpacaTrade = alpaca.Trade
 
 // NewAlpacaClient constructs an Alpaca trading client for ModePaper or ModeLive.
+// ModePaper refuses Alpaca's production host and ModeLive refuses its sandbox hosts.
 func NewAlpacaClient(cfg AlpacaConfig) (*AlpacaClient, error) {
 	if cfg.Mode == ModeSim {
 		return nil, fmt.Errorf("%w: ModeSim requires NewAlpacaQuoteClient", alpaca.ErrAPIRejected)

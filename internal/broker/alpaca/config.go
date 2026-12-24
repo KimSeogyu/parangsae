@@ -33,6 +33,11 @@ var (
 	ErrQuoteServer      = errors.New("alpaca: invalid quote data server URL")
 )
 
+var tradingHosts = venuehttp.VenueHosts{
+	Production: []string{"alpaca.markets"},
+	Sandbox:    []string{"paper-api.alpaca.markets", "sandbox.alpaca.markets"},
+}
+
 var (
 	_ execution.ExecutionPort         = (*Client)(nil)
 	_ execution.UnattributedOrderPort = (*Client)(nil)
@@ -170,8 +175,12 @@ func NewClient(cfg Config) (*Client, error) {
 	if strings.TrimSpace(cfg.DataURL) == "" {
 		cfg.DataURL = BaseURLData
 	}
-	if _, err := venuehttp.ParseBaseURL(cfg.Mode, cfg.BaseURL, ErrInsecureBaseURL); err != nil {
+	server, err := venuehttp.ParseBaseURL(cfg.Mode, cfg.BaseURL, ErrInsecureBaseURL)
+	if err != nil {
 		return nil, err
+	}
+	if err := tradingHosts.RequireModeHost(cfg.Mode, server); err != nil {
+		return nil, fmt.Errorf("alpaca: %w", err)
 	}
 	if _, err := venuehttp.ParseBaseURL(cfg.Mode, cfg.DataURL, ErrInsecureBaseURL); err != nil {
 		return nil, err

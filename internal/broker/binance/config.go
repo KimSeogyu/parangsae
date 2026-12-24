@@ -60,6 +60,11 @@ var (
 	ErrFeedIdle         = errors.New("binance: websocket feed sent no market data")
 )
 
+var tradingHosts = venuehttp.VenueHosts{
+	Production: []string{"binance.com", "binance.us"},
+	Sandbox:    []string{"testnet.binance.vision", "testnet.binancefuture.com", "demo-api.binance.com", "demo-fapi.binance.com"},
+}
+
 var (
 	_ execution.ExecutionPort         = (*Client)(nil)
 	_ execution.UnattributedOrderPort = (*Client)(nil)
@@ -157,8 +162,12 @@ func validateClientConfig(cfg *Config) (ed25519.PrivateKey, error) {
 	if cfg.WSURL == "" {
 		cfg.WSURL = DefaultWSURL(cfg.Venue, cfg.Mode)
 	}
-	if _, err := venuehttp.ParseBaseURL(cfg.Mode, cfg.BaseURL, ErrInsecureBaseURL); err != nil {
+	server, err := venuehttp.ParseBaseURL(cfg.Mode, cfg.BaseURL, ErrInsecureBaseURL)
+	if err != nil {
 		return nil, err
+	}
+	if err := tradingHosts.RequireModeHost(cfg.Mode, server); err != nil {
+		return nil, fmt.Errorf("binance: %w", err)
 	}
 	if cfg.RecvWindowMs == 0 {
 		cfg.RecvWindowMs = DefaultRecvWindowMs
