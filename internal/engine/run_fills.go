@@ -12,7 +12,6 @@ import (
 )
 
 func (rs *runState) processQueuedOrders(dt timeline.DecisionTime, ctxDate timeline.Date) error {
-	rs.books.resetConsumed()
 	if len(rs.queued) == 0 {
 		return nil
 	}
@@ -60,8 +59,10 @@ func (rs *runState) processSingleOrder(dt timeline.DecisionTime, ctxDate timelin
 		rs.rejectOrder(dt, rejectedBarDate(ctxDate, symBars), po.req, "delisted")
 		return pendingOrder{}, false, nil
 	}
-	if rs.books.hasStepSymbol(po.req.Symbol) && rs.books.hasMatchingBook(po.req.Symbol) {
-		return rs.processBookOrder(dt, ctxDate, po)
+	if rs.books.hasStepSymbol(po.req.Symbol) {
+		if session := rs.bookSessionOf(dt, po); rs.books.hasBookIn(po.req.Symbol, session) {
+			return rs.processBookOrder(dt, session, po)
+		}
 	}
 	if len(symBars) == 0 {
 		if rs.books.hasMatchingBook(po.req.Symbol) {

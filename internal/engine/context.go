@@ -208,7 +208,7 @@ func (c *CausalContext) LatestQuoteL1(symbol string) (pit.QuoteL1, bool) {
 		return pit.QuoteL1{}, false
 	}
 	q, ok := c.state.books.latestQuotes[symbol]
-	return q, ok
+	return q.QuoteL1, ok
 }
 
 func (c *CausalContext) OrderBook(symbol string) (pit.OrderBookL2, bool) {

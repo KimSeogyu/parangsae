@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
@@ -17,12 +16,6 @@ var (
 	ErrMissingBookSnapshot = errors.New("engine: order book delta received before snapshot")
 )
 
-type bookConsumeKey struct {
-	symbol     string
-	fromAsk    bool
-	priceTicks int64
-}
-
 type symbolL2Book struct {
 	symbol      string
 	market      instrument.Market
@@ -30,6 +23,13 @@ type symbolL2Book struct {
 	bids        []pit.BookLevel
 	asks        []pit.BookLevel
 	timestampUs timeline.UtcMicros
+	receivedUs  timeline.UtcMicros
+	quotedOver  bool
+}
+
+type receivedQuote struct {
+	pit.QuoteL1
+	receivedUs timeline.UtcMicros
 }
 
 func (b *symbolL2Book) snapshot() pit.OrderBookL2 {
@@ -50,21 +50,23 @@ func (b *symbolL2Book) snapshot() pit.OrderBookL2 {
 
 type bookState struct {
 	latestTrades  map[string]pit.TradeTick
-	latestQuotes  map[string]pit.QuoteL1
+	latestQuotes  map[string]receivedQuote
 	l2Books       map[string]*symbolL2Book
+	markets       map[string]instrument.Market
 	stepBookSyms  map[string]bool
 	stepMarkOrder map[string]fixed.Price
-	stepConsumed  map[bookConsumeKey]int64
+	takenDepth    map[string]map[depthLevel]int64
 }
 
 func newBookState() *bookState {
 	return &bookState{
 		latestTrades:  make(map[string]pit.TradeTick),
-		latestQuotes:  make(map[string]pit.QuoteL1),
+		latestQuotes:  make(map[string]receivedQuote),
 		l2Books:       make(map[string]*symbolL2Book),
+		markets:       make(map[string]instrument.Market),
 		stepBookSyms:  make(map[string]bool),
 		stepMarkOrder: make(map[string]fixed.Price),
-		stepConsumed:  make(map[bookConsumeKey]int64),
+		takenDepth:    make(map[string]map[depthLevel]int64),
 	}
 }
 
@@ -74,13 +76,6 @@ func (bs *bookState) beginStep() {
 	}
 	clear(bs.stepBookSyms)
 	clear(bs.stepMarkOrder)
-}
-
-func (bs *bookState) resetConsumed() {
-	if bs == nil {
-		return
-	}
-	clear(bs.stepConsumed)
 }
 
 func (bs *bookState) hasStepSymbol(sym string) bool {
@@ -102,31 +97,13 @@ func (bs *bookState) marketOf(sym string) instrument.Market {
 	if bs == nil {
 		return 0
 	}
-	if b, ok := bs.l2Books[sym]; ok && b.market != 0 {
-		return b.market
-	}
-	if q, ok := bs.latestQuotes[sym]; ok && q.Market != 0 {
-		return q.Market
-	}
-	if t, ok := bs.latestTrades[sym]; ok && t.Market != 0 {
-		return t.Market
-	}
-	return 0
+	return bs.markets[sym]
 }
 
-func (bs *bookState) consumed(sym string, fromAsk bool, priceTicks int64) int64 {
-	if bs == nil {
-		return 0
+func (bs *bookState) recordMarket(sym string, m instrument.Market) {
+	if m != 0 {
+		bs.markets[sym] = m
 	}
-	return bs.stepConsumed[bookConsumeKey{symbol: sym, fromAsk: fromAsk, priceTicks: priceTicks}]
-}
-
-func (bs *bookState) consume(sym string, fromAsk bool, priceTicks, qtyTicks int64) {
-	if bs == nil || qtyTicks <= 0 {
-		return
-	}
-	k := bookConsumeKey{symbol: sym, fromAsk: fromAsk, priceTicks: priceTicks}
-	bs.stepConsumed[k] += qtyTicks
 }
 
 func (bs *bookState) applyTradeTick(f timeline.Fact, tick pit.TradeTick) error {
@@ -136,6 +113,7 @@ func (bs *bookState) applyTradeTick(f timeline.Fact, tick pit.TradeTick) error {
 	if f.Symbol != "" && tick.Symbol != f.Symbol {
 		return fmt.Errorf("%w: FactTradeTick symbol mismatch %q vs %q", ErrInvalidFactPayload, tick.Symbol, f.Symbol)
 	}
+	bs.recordMarket(tick.Symbol, tick.Market)
 	bs.latestTrades[tick.Symbol] = tick
 	bs.stepBookSyms[tick.Symbol] = true
 	bs.stepMarkOrder[tick.Symbol] = tick.Price
@@ -149,7 +127,12 @@ func (bs *bookState) applyQuoteL1(f timeline.Fact, q pit.QuoteL1) error {
 	if f.Symbol != "" && q.Symbol != f.Symbol {
 		return fmt.Errorf("%w: FactQuoteL1 symbol mismatch %q vs %q", ErrInvalidFactPayload, q.Symbol, f.Symbol)
 	}
-	bs.latestQuotes[q.Symbol] = q
+	bs.recordMarket(q.Symbol, q.Market)
+	bs.replenishFromQuote(q)
+	bs.latestQuotes[q.Symbol] = receivedQuote{QuoteL1: q, receivedUs: f.TS.Available.Micros()}
+	if b := bs.l2Books[q.Symbol]; b != nil {
+		b.quotedOver = true
+	}
 	bs.stepBookSyms[q.Symbol] = true
 	if px, ok := quoteMarkPrice(q); ok {
 		bs.stepMarkOrder[q.Symbol] = px
@@ -170,6 +153,9 @@ func (bs *bookState) applyOrderBookL2(f timeline.Fact, ob pit.OrderBookL2) error
 			return fmt.Errorf("%w: %s snapshot seq=%d <= %d", ErrStaleBookSequence, ob.Symbol, ob.Sequence, existing.seq)
 		}
 		b := buildSnapshotBook(ob, existing)
+		b.receivedUs = f.TS.Available.Micros()
+		clear(bs.takenDepth[ob.Symbol])
+		bs.recordMarket(ob.Symbol, ob.Market)
 		bs.l2Books[ob.Symbol] = b
 		bs.recordBookMark(ob.Symbol, b)
 		return nil
@@ -183,6 +169,9 @@ func (bs *bookState) applyOrderBookL2(f timeline.Fact, ob pit.OrderBookL2) error
 	if err := applyL2Delta(existing, ob); err != nil {
 		return err
 	}
+	bs.replenishFromDelta(ob, existing.quotedOver)
+	bs.recordMarket(ob.Symbol, ob.Market)
+	existing.receivedUs, existing.quotedOver = f.TS.Available.Micros(), false
 	bs.recordBookMark(ob.Symbol, existing)
 	return nil
 }
@@ -249,11 +238,8 @@ func levelOrderCmp(a, b int64, descending bool) int {
 }
 
 func upsertBookLevel(levels []pit.BookLevel, lv pit.BookLevel, descending bool) []pit.BookLevel {
-	target := lv.Price.Ticks()
-	idx := sort.Search(len(levels), func(i int) bool {
-		return levelOrderCmp(levels[i].Price.Ticks(), target, descending) >= 0
-	})
-	if idx < len(levels) && levels[idx].Price.Ticks() == target {
+	idx, found := searchBookLevel(levels, lv.Price.Ticks(), descending)
+	if found {
 		if lv.Qty.IsZero() {
 			return slices.Delete(levels, idx, idx+1)
 		}
@@ -264,42 +250,4 @@ func upsertBookLevel(levels []pit.BookLevel, lv pit.BookLevel, descending bool) 
 		return levels
 	}
 	return slices.Insert(levels, idx, lv)
-}
-
-func (bs *bookState) prevCloseHint(sym string) fixed.Price {
-	if bs == nil {
-		return fixed.Price{}
-	}
-	if q, ok := bs.latestQuotes[sym]; ok {
-		if px, has := quoteMarkPrice(q); has {
-			return px
-		}
-	}
-	if b, ok := bs.l2Books[sym]; ok {
-		if px, has := l2BookMarkPrice(b); has {
-			return px
-		}
-	}
-	if t, ok := bs.latestTrades[sym]; ok {
-		return t.Price
-	}
-	return fixed.Price{}
-}
-
-func (bs *bookState) bookDateForSymbol(sym string, effMarket instrument.Market, fallback timeline.Date) timeline.Date {
-	if bs == nil {
-		return fallback
-	}
-	var tsUs timeline.UtcMicros
-	if b, ok := bs.l2Books[sym]; ok && b.timestampUs > 0 {
-		tsUs = b.timestampUs
-	} else if q, ok := bs.latestQuotes[sym]; ok && q.TimestampUs > 0 {
-		tsUs = q.TimestampUs
-	} else if t, ok := bs.latestTrades[sym]; ok && t.TimestampUs > 0 {
-		tsUs = t.TimestampUs
-	}
-	if tsUs <= 0 {
-		return fallback
-	}
-	return instrument.DateAt(tsUs, effMarket)
 }
