@@ -46,7 +46,7 @@ Both local checks and GitHub Actions (`.github/workflows/ci.yml`, `.github/workf
 ./scripts/verify.sh lint       # golangci-lint config verify, golangci-lint run, deadcode
 ./scripts/verify.sh pre-commit # Staged file checks (size, comments, fmt, package lint) run by .githooks/pre-commit
 ./scripts/verify.sh heavy-fuzz # Go fuzzing of every Fuzz function in the module, FUZZTIME=60s per target
-./scripts/verify.sh realdata   # R08 engine-vs-oracle, R09 receipt reproduction, R12 calendar and R13 tick/band audits on PARANGSAE_REALDATA_DIR (default ./data/real_run)
+./scripts/verify.sh realdata   # R08 engine-vs-oracle, R09 receipt reproduction, R12 calendar and R13 tick/band audits on PARANGSAE_REALDATA_DIR (default ./data/realdata_20261224); a failure is named INPUT, RECEIPT or ENGINE
 ./scripts/verify.sh receipts <base>  # R10: court receipts of the etf_cta, etf_risk_parity and tender real workloads must be byte-identical to <base> (git ref or binary)
 ./scripts/verify.sh bench [<base>]   # interleaved court wall-time medians at all CPUs and GOMAXPROCS=2, receipt determinism, and base/current speedup when <base> is given
 ```

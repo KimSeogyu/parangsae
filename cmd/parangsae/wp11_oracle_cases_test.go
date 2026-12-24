@@ -174,6 +174,8 @@ type wp11OracleCase struct {
 
 type wp11OracleOutcome struct {
 	diffs                   []string
+	oracleFailed            bool
+	filledSymbols           map[string]bool
 	abort                   string
 	fills                   int
 	rejectReasons           map[string]int
@@ -228,7 +230,7 @@ func wp11RunOracleCase(t *testing.T, stream *timeline.Stream, recs []wp11OracleR
 	res, runErr := engine.Run(stream, rec, cfg)
 	or, err := wp11OracleRun(recs, rec.decisions, cal, p)
 	if err != nil {
-		return wp11OracleOutcome{diffs: []string{fmt.Sprintf("oracle failed: %v", err)}}
+		return wp11OracleOutcome{oracleFailed: true, diffs: []string{fmt.Sprintf("oracle failed: %v", err)}}
 	}
 	switch {
 	case or.abort == "" && runErr != nil:
@@ -248,7 +250,11 @@ func wp11RunOracleCase(t *testing.T, stream *timeline.Stream, recs []wp11OracleR
 	if err != nil {
 		return wp11OracleOutcome{diffs: []string{err.Error()}}
 	}
-	return wp11OracleOutcome{diffs: wp11CompareEngineWithOracle(res, or), fills: len(res.Fills), rejectReasons: reasons, maxParticipationBps: maxBps, maxProviderFillToBarBps: maxProviderBps, capLimited: or.capLimited}
+	filled := map[string]bool{}
+	for _, f := range res.Fills {
+		filled[f.Symbol] = true
+	}
+	return wp11OracleOutcome{diffs: wp11CompareEngineWithOracle(res, or), fills: len(res.Fills), filledSymbols: filled, rejectReasons: reasons, maxParticipationBps: maxBps, maxProviderFillToBarBps: maxProviderBps, capLimited: or.capLimited}
 }
 
 func wp11EngineMaxParticipationBps(fills []ledger.FillEvent, recs []wp11OracleRecord, liquidity instrument.LiquidityPolicy) (int64, int64, error) {
@@ -294,14 +300,14 @@ func wp11AssertFillsWithinParticipationCap(t *testing.T, name string, capBps int
 		limit = 10000
 	}
 	if out.maxParticipationBps > limit {
-		t.Errorf("%s: an engine fill takes %d bps of its bar's volume, above the %d bps limit (participation cap %d bps; fills never exceed bar volume even at cap 0)", name, out.maxParticipationBps, limit, capBps)
+		t.Errorf("%s: %s: an engine fill takes %d bps of its bar's volume, above the %d bps limit (participation cap %d bps; fills never exceed bar volume even at cap 0)", causeEngine, name, out.maxParticipationBps, limit, capBps)
 	}
 }
 
 func wp11AssertCapBinds(t *testing.T, name string, capBps int64, out wp11OracleOutcome) {
 	t.Helper()
 	if out.rejectReasons["partial_fill_participation_cap"]+out.rejectReasons["participation_cap_exceeded"] == 0 {
-		t.Errorf("%s: the %d bps participation cap never cut an order (cap-limited fills=%d, rejects %v); the case is the uncapped run again", name, capBps, out.capLimited, out.rejectReasons)
+		t.Errorf("%s: %s: the %d bps participation cap never cut an order (cap-limited fills=%d, rejects %v); the case is the uncapped run again", causeInput, name, capBps, out.capLimited, out.rejectReasons)
 	}
 }
 
@@ -314,5 +320,9 @@ func wp11ReportOracleDiffs(t *testing.T, name string, out wp11OracleOutcome) {
 	if len(shown) > 40 {
 		shown = append(shown[:40:40], fmt.Sprintf("... %d more", len(out.diffs)-40))
 	}
-	t.Errorf("%s: engine and math/big oracle disagree (%d diffs):\n%s", name, len(out.diffs), strings.Join(shown, "\n"))
+	if out.oracleFailed {
+		t.Errorf("%s: %s: the oracle cannot replay this input: %s", causeInput, name, strings.Join(shown, "\n"))
+		return
+	}
+	t.Errorf("%s: %s: engine and math/big oracle disagree (%d diffs):\n%s", causeEngine, name, len(out.diffs), strings.Join(shown, "\n"))
 }

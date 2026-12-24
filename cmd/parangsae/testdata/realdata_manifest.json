@@ -1,0 +1,50 @@
+{
+  "dataset": "realdata_20261224",
+  "files": {
+    "etf_dev.jsonl": {
+      "sha256": "f956e50ab051361f4ec741567477f649b9f95d27215fc71660dd672e544a35e2",
+      "source": "data/campaign_20261222/etf_multi_2013_2024.jsonl"
+    },
+    "etf_sector.jsonl": {
+      "sha256": "2fa374f35ba797a2a05ed406cd81521363d7f82836927870688ae90f3122f007",
+      "source": "data/campaign_20261222/etf_sector_2013_2024.jsonl"
+    },
+    "prereg_etf_cta.md": {
+      "sha256": "0526acbcca486dbbd6502c54dadf9979d70afde167baa38faee386005c972a80",
+      "source": "written for this gate; not a research hypothesis"
+    },
+    "prereg_etf_risk_parity.md": {
+      "sha256": "653f7e8e7538fc105c468d9d8d72027b01082f0e0ad2be7c948aee09e118e058",
+      "source": "written for this gate; not a research hypothesis"
+    },
+    "prereg_tender.md": {
+      "sha256": "d91fe3de901b6d2e644955c9b0a8af6bf42fd4a17da1a02dbada1d7301805b48",
+      "source": "written for this gate; not a research hypothesis"
+    },
+    "receipt_etf_cta.json": {
+      "sha256": "873673b9e121307092d883ab46507d4ac60539924fafb9e8feed31fe331884fb",
+      "source": "recorded on 2026-12-24 with an explicit configuration and --scratch-trial-log; provenance.code_version names the code"
+    },
+    "receipt_etf_rp.json": {
+      "sha256": "c1e9c90281a2acd539966f07fcf81eedd01167bb041125fa8a96c3a32c953203",
+      "source": "recorded on 2026-12-24 with an explicit configuration and --scratch-trial-log; provenance.code_version names the code"
+    },
+    "receipt_tender.json": {
+      "sha256": "f22b7804d4c41238a56581819e6701c95550b1967b8af0f239a105161e272143",
+      "source": "recorded on 2026-12-24 with an explicit configuration and --scratch-trial-log; provenance.code_version names the code"
+    },
+    "tender_dev_kis.jsonl": {
+      "sha256": "b92e909e8ae6111ba8a77412292c9ade31cc154975c422c1c04fc99b9017f979",
+      "source": "data/campaign_20261222/tender_ew2060.jsonl",
+      "source_sha256": "5a7deb914d3d0abf0382ddb2f81dd140cb3c3781da4c44fc15ae2403ca019407",
+      "corrections": [
+        "line 11054, DELIST of 220630 on 2022-05-31: cash_per_share 62000 -> 6200. KIS rows in tender/kis_dual/220630.json show a 10-to-1 share consolidation inside the halt (close 6470 on 2022-05-18, 64700 on 2022-05-19) that has no record in this stream, whose last bar is 2022-05-18; the last close of 62000 per new share is 6200 per old share.",
+        "line 12255, DELIST of 048260 on 2023-08-14: cash_per_share 1900000 -> 190000. KIS rows in tender/kis_dual/048260.json show a 10-to-1 share consolidation inside the halt (close 188000 on 2023-07-24, 1880000 on 2023-07-25) that has no record in this stream, whose last bar is 2023-07-12; the last close of 1900000 per new share is 190000 per old share."
+      ]
+    },
+    "trials.jsonl": {
+      "sha256": "9a4066c0ecde8544758db4c591228a589e865a66fcedf1812e933ef348974f3a",
+      "source": "scratch trial log of the three receipts; never the canonical log"
+    }
+  }
+}
