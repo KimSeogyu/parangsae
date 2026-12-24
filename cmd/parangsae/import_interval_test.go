@@ -42,11 +42,12 @@ func TestImportedIntradayBarsLoadWithTheirIntervalAndStart(t *testing.T) {
 		args   []string
 		starts []timeline.UtcMicros
 	}{
-		"kospi":            {header + "2024-01-02 09:00,100,100,100,100,1\n2024-01-02 10:00,100,100,100,100,1\n", []string{"--format=csv", "--symbol=005930", "--market=KRX_KOSPI"}, []timeline.UtcMicros{1704153600000000, 1704157200000000}},
-		"us":               {header + "2024-01-02 09:30,100,100,100,100,1\n2024-01-02 10:30,100,100,100,100,1\n", []string{"--format=yahoo-csv", "--symbol=SPY", "--market=US"}, []timeline.UtcMicros{1704205800000000, 1704209400000000}},
-		"crypto":           {header + "2024-01-02 22:00,100,100,100,100,1\n2024-01-02 23:00,100,100,100,100,1\n", []string{"--format=csv", "--symbol=BTCUSDT", "--market=CRYPTO_SPOT"}, []timeline.UtcMicros{1704232800000000, 1704236400000000}},
-		"kline":            {"1704232800000,1,1,1,1,1,1704236399999,1,1,1,1,0\n1704236400000,1,1,1,1,1,1704239999999,1,1,1,1,0\n", []string{"--format=binance-kline", "--symbol=BTCUSDT", "--market=CRYPTO_PERP"}, []timeline.UtcMicros{1704232800000000, 1704236400000000}},
-		"one declared bar": {header + "2024-01-02 09:30,100,100,100,100,1\n", []string{"--format=csv", "--symbol=SPY", "--market=US", "--interval=60M"}, []timeline.UtcMicros{1704205800000000}},
+		"kospi":              {header + "2024-01-02 09:00,100,100,100,100,1\n2024-01-02 10:00,100,100,100,100,1\n", []string{"--format=csv", "--symbol=005930", "--market=KRX_KOSPI"}, []timeline.UtcMicros{1704153600000000, 1704157200000000}},
+		"us":                 {header + "2024-01-02 09:30,100,100,100,100,1\n2024-01-02 10:30,100,100,100,100,1\n", []string{"--format=yahoo-csv", "--symbol=SPY", "--market=US"}, []timeline.UtcMicros{1704205800000000, 1704209400000000}},
+		"us before the open": {header + "2024-01-02 04:00,100,100,100,100,1\n2024-01-02 05:00,100,100,100,100,1\n", []string{"--format=csv", "--symbol=SPY", "--market=US"}, []timeline.UtcMicros{1704186000000000, 1704189600000000}},
+		"crypto":             {header + "2024-01-02 22:00,100,100,100,100,1\n2024-01-02 23:00,100,100,100,100,1\n", []string{"--format=csv", "--symbol=BTCUSDT", "--market=CRYPTO_SPOT"}, []timeline.UtcMicros{1704232800000000, 1704236400000000}},
+		"kline":              {"1704232800000,1,1,1,1,1,1704236399999,1,1,1,1,0\n1704236400000,1,1,1,1,1,1704239999999,1,1,1,1,0\n", []string{"--format=binance-kline", "--symbol=BTCUSDT", "--market=CRYPTO_PERP"}, []timeline.UtcMicros{1704232800000000, 1704236400000000}},
+		"one declared bar":   {header + "2024-01-02 09:30,100,100,100,100,1\n", []string{"--format=csv", "--symbol=SPY", "--market=US", "--interval=60M"}, []timeline.UtcMicros{1704205800000000}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rc, stderr, bars := importedBars(t, tc.body, tc.args...)
