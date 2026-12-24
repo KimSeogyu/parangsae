@@ -104,7 +104,7 @@ func TestWave1CImportAllFormatsRoundTrip(t *testing.T) {
 	if err := os.WriteFile(bkIn, []byte(bkBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if rc := run([]string{"import", "--format=binance-kline", "--input=" + bkIn, "--output=" + bkOut, "--symbol=BTCUSDT", "--market=US"}); rc != 0 {
+	if rc := run([]string{"import", "--format=binance-kline", "--input=" + bkIn, "--output=" + bkOut, "--symbol=BTCUSDT", "--market=CRYPTO_SPOT"}); rc != 0 {
 		t.Fatalf("import binance-kline exit=%d", rc)
 	}
 	if s, _, err := LoadStreamJSONL(bkOut); err != nil || s.Len() != 2 {
@@ -117,7 +117,7 @@ func TestWave1CImportAllFormatsRoundTrip(t *testing.T) {
 	if err := os.WriteFile(bfIn, []byte(bfBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if rc := run([]string{"import", "--format=binance-funding", "--input=" + bfIn, "--output=" + bfOut, "--symbol=BTCUSDT", "--market=US"}); rc != 0 {
+	if rc := run([]string{"import", "--format=binance-funding", "--input=" + bfIn, "--output=" + bfOut, "--symbol=BTCUSDT", "--market=CRYPTO_PERP"}); rc != 0 {
 		t.Fatalf("import binance-funding exit=%d", rc)
 	}
 	if s, _, err := LoadStreamJSONL(bfOut); err != nil || s.Len() != 2 {

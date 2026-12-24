@@ -191,6 +191,7 @@ func TestBinanceVisionKlinesAndFunding(t *testing.T) {
 		InputPath:  fPath,
 		OutputPath: fOut,
 		Symbol:     "BTCUSDT",
+		Market:     instrument.MarketCryptoPerp,
 		Kind:       BinanceFunding,
 	})
 	if err != nil {
