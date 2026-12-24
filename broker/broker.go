@@ -26,7 +26,8 @@ type Mode = execution.Mode
 type GuardedExecutor = execution.GuardedExecutor
 
 // LiveSafetyFlags configures mode gating, notional caps, daily loss limits, and proven receipts.
-// MaxOrderKRW converts an order in another currency only with FXRatesToBase.
+// MaxOrderKRW converts an order in another currency only with FXRatesToBase. The executor does not compare
+// the receipt with the parameters, symbols, costs, or idle rate of the run.
 type LiveSafetyFlags = execution.LiveSafetyFlags
 
 // AccountState holds reconciled cash balances, positions, and working orders from a broker.
