@@ -209,6 +209,10 @@ func TestOrdersMatchTheNewestTopOfTheBook(t *testing.T) {
 			[]marketData{{kind: "snapshot", bid: "99x100", ask: "100x5 101x5 102x5"}, {at: 10 * ms, kind: "quote", bid: "100x100", ask: "101x4"}, {at: 20 * ms, kind: "quote", bid: "100x100", ask: "101x4"}},
 			20, "101x4 102x5",
 		},
+		"book update after the quote": {
+			[]marketData{{kind: "snapshot", bid: "99x100", ask: "100x5"}, {at: 10 * ms, kind: "quote", bid: "109x100", ask: "110x4"}, {at: 20 * ms, kind: "delta", bid: "98x1"}},
+			20, "110x4",
+		},
 		"update of a deeper bid after the quote": {
 			[]marketData{{kind: "snapshot", bid: "99x50", ask: "100x50"}, {at: 10 * ms, kind: "quote", bid: "104x50", ask: "105x50"}, {at: 20 * ms, kind: "delta", bid: "90x7"}},
 			10, "105x10",

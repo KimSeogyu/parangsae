@@ -97,6 +97,13 @@ func TestOrderForAPerpetualFailsTheRun(t *testing.T) {
 	}
 }
 
+func TestSnapshotWithoutAMarketKeepsTheMarketOfTheQuotes(t *testing.T) {
+	perp, unnamed := listing{"BTCUSDT", instrument.MarketCryptoPerp}, listing{"BTCUSDT", 0}
+	facts := []timeline.Fact{perp.factAt(t, timeline.FactQuoteL1, 0), unnamed.factAt(t, timeline.FactOrderBookL2, 1), unnamed.factAt(t, timeline.FactOrderBookL2, 2)}
+	res, err := runBuyingOn(t, instrument.MarketCryptoSpot, facts, execution.OrderRequest{Symbol: perp.symbol}, 1)
+	requireRunError(t, res, err, "perpetual", "not supported", perp.symbol)
+}
+
 func TestOrderInAnotherCurrencyFailsTheRun(t *testing.T) {
 	aapl := listing{"AAPL", instrument.MarketUS}
 	samsung := listing{"005930", instrument.MarketKRXKOSPI}

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"sort"
@@ -88,7 +89,7 @@ func (b *matchingBook) replaceBySnapshot(l2 *symbolL2Book, receivedUs timeline.U
 	b.bids.levels, b.asks.levels = append(b.bids.levels[:0], l2.bids...), append(b.asks.levels[:0], l2.asks...)
 	b.bids.quoteOnlyTicks, b.asks.quoteOnlyTicks = 0, 0
 	clear(b.taken)
-	b.market, b.l2Us = l2.market, receivedUs
+	b.market, b.l2Us = cmp.Or(l2.market, b.market), receivedUs
 }
 
 func (b *matchingBook) applyQuote(q pit.QuoteL1, receivedUs timeline.UtcMicros) {
