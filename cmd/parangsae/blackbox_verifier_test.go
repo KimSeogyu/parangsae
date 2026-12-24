@@ -21,6 +21,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
 	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -355,12 +356,12 @@ func TestBlackboxStrategyTargetedCounterexamples(t *testing.T) {
 		t.Fatalf("expected LocateID order blocked before PRE_SUBMIT")
 	}
 
-	badRec := fillCanonicalStreamTimestamps(StreamRecord{
+	badRec := streamjsonl.Record{
 		Kind: "corp_action", Date: d0, Symbol: "005930", Market: "KRX_KOSPI",
-		CorpAction: &StreamCorpAction{ActionKind: "SPLIT", Num: 2, Den: 1, TaxBps: fixed.NewBps(10)},
-	})
+		CorpAction: &streamjsonl.CorpAction{ActionKind: "SPLIT", Num: 2, Den: 1, TaxBps: fixed.NewBps(10)},
+	}
 	badPath := filepath.Join(t.TempDir(), "bad_tax.jsonl")
-	if err := WriteStreamJSONL(badPath, []StreamRecord{badRec}); err == nil || !strings.Contains(err.Error(), "SPLIT") {
+	if err := WriteStreamJSONL(badPath, []streamjsonl.Record{badRec}); err == nil || !strings.Contains(err.Error(), "SPLIT") {
 		t.Fatalf("expected SPLIT with TaxBps!=0 rejected by WriteStreamJSONL, got %v", err)
 	}
 

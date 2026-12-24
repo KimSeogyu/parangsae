@@ -14,6 +14,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 	"github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -258,7 +259,7 @@ func (cs *collectState) appendSymbolRecords(ctx context.Context, sym string, acc
 	}
 	acc.reconciled[sym] = bars
 	for _, b := range bars {
-		rec, err := barToStreamRecord(b)
+		rec, err := streamjsonl.BarRecord(b)
 		if err != nil {
 			return collectExitError{code: 1, err: err}
 		}
@@ -278,7 +279,7 @@ func (cs *collectState) appendSymbolRecords(ctx context.Context, sym string, acc
 
 type streamCollectAcc struct {
 	windowNearLive bool
-	records        []StreamRecord
+	records        []streamjsonl.Record
 	reconciled     map[string][]pit.MarketBar
 	delistAvail    map[string]timeline.UtcMicros
 }

@@ -34,7 +34,7 @@ func simCorporateActions(symbol string, market instrument.Market, rows []kis.Dua
 	}
 	actions := make([]ledger.CorpAction, len(recs))
 	for i, rec := range recs {
-		fact, _, err := checkStreamRecord(rec)
+		fact, err := rec.Fact()
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", sim.ErrMarketData, err)
 		}

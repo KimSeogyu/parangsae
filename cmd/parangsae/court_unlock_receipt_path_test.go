@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/KimSeogyu/parangsae/internal/court"
@@ -40,8 +42,25 @@ func TestCourtKeepsTheHoldoutSealedWithoutAWritableReceiptPath(t *testing.T) {
 
 func TestCourtPrintsAReceiptItCannotSave(t *testing.T) {
 	f := wp6NewCourtFixture(t)
+	receipt := filepath.Join(f.dir, "receipt.json")
+	content := wp6FileBytes(t, f.dev)
+	f.dev = filepath.Join(f.dir, "dev.pipe")
+	if err := syscall.Mkfifo(f.dev, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		pipe, err := os.OpenFile(f.dev, os.O_WRONLY, 0)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, writeErr := pipe.Write(content)
+		if err := errors.Join(os.Mkdir(receipt, 0o755), writeErr, pipe.Close()); err != nil {
+			t.Error(err)
+		}
+	}()
 	rc, out := wp8aCaptureStdout(t, func() int {
-		return f.court("H_LOST_RECEIPT", "--scratch-trial-log="+filepath.Join(f.dir, "scratch.jsonl"), "--receipt-out="+t.TempDir())
+		return f.court("H_LOST_RECEIPT", "--scratch-trial-log="+filepath.Join(f.dir, "scratch.jsonl"), "--receipt-out="+receipt)
 	})
 	if rc != 1 {
 		t.Fatalf("a receipt that cannot be saved must exit 1, got %d", rc)

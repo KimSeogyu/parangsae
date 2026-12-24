@@ -17,6 +17,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
 	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -60,7 +61,7 @@ func TestStreamQuarantinesUnreadDisclosuresAndKeepsTheRest(t *testing.T) {
 		line(event.FamilyContract, "20241216000006", "단일판매ㆍ공급계약체결", "계약금액: USD 50,000,000"),
 		wp4BarLine(next, "005930", 15_000, 15_000, 15_000, 15_000),
 	)
-	stream, _, err := DecodeStreamJSONL(strings.NewReader(body))
+	stream, _, err := streamjsonl.Decode(strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("one unreadable filing must not fail the whole file: %v", err)
 	}
@@ -97,7 +98,7 @@ func TestBlankCommonCellIsQuarantinedInsteadOfBought(t *testing.T) {
 		for _, d := range dates {
 			lines = append(lines, wp4BarLine(d, "005930", 15_000, 15_000, 15_000, 15_000))
 		}
-		stream, _, err := DecodeStreamJSONL(strings.NewReader(wp4JoinLines(lines...)))
+		stream, _, err := streamjsonl.Decode(strings.NewReader(wp4JoinLines(lines...)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +134,7 @@ func TestStreamQuarantinesUnreadSizesAndPrices(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			stream, _, err := DecodeStreamJSONL(strings.NewReader(wp4JoinLines(
+			stream, _, err := streamjsonl.Decode(strings.NewReader(wp4JoinLines(
 				wp4BarLine(d, "005930", 15_000, 15_000, 15_000, 15_000),
 				wp4DisclosureLine(t, d, "005930", tc.fam, "20241224000481", "", tc.reportName, tc.plain),
 			)))
@@ -174,7 +175,7 @@ func TestQuarantinedAmendmentStillRetiresItsOriginal(t *testing.T) {
 			for _, d := range dates {
 				lines = append(lines, wp4BarLine(d, "005930", 15_000, 15_000, 15_000, 15_000))
 			}
-			stream, _, err := DecodeStreamJSONL(strings.NewReader(wp4JoinLines(lines...)))
+			stream, _, err := streamjsonl.Decode(strings.NewReader(wp4JoinLines(lines...)))
 			if err != nil {
 				t.Fatal(err)
 			}

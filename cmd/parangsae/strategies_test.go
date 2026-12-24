@@ -16,6 +16,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
 	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -202,14 +203,14 @@ func TestWave4StreamRoundTripAndBuybackCliffP1P2(t *testing.T) {
 	av2 := timeline.NewAvailableTs(d2.KSTMarketCloseMicros())
 	av3 := timeline.NewAvailableTs(d3.KSTMarketCloseMicros())
 
-	records := []StreamRecord{
-		{Kind: "bar", Date: d1, EventTs: timeline.NewEventTs(av1.Micros()), AvailableTs: av1, ReceivedTs: timeline.NewReceivedTs(av1.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &StreamBar{RawOpen: p(70_000), RawHigh: p(71_000), RawLow: p(69_500), RawClose: p(70_500), PrevClose: p(70_000), Volume: q(100_000), VerifiedRaw: true}},
-		{Kind: "bar", Date: d2, EventTs: timeline.NewEventTs(av2.Micros()), AvailableTs: av2, ReceivedTs: timeline.NewReceivedTs(av2.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &StreamBar{RawOpen: p(70_500), RawHigh: p(72_000), RawLow: p(70_000), RawClose: p(71_500), PrevClose: p(70_500), Volume: q(100_000), VerifiedRaw: true}},
-		{Kind: "bar", Date: d3, EventTs: timeline.NewEventTs(av3.Micros()), AvailableTs: av3, ReceivedTs: timeline.NewReceivedTs(av3.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &StreamBar{RawOpen: p(71_500), RawHigh: p(72_500), RawLow: p(71_000), RawClose: p(72_000), PrevClose: p(71_500), Volume: q(100_000), VerifiedRaw: true}},
-		{Kind: "disclosure", Date: d1, EventTs: timeline.NewEventTs(av1.Micros()), AvailableTs: av1, ReceivedTs: timeline.NewReceivedTs(av1.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &StreamDisclosure{Family: event.FamilyBuyback, RceptNo: "20260401000001", ReportName: "주식소각결정(자기주식)", PlainText: "소각할 주식수 500,000주 소각예정금액 350억원 소각예정일 2026-04-15"}},
-		{Kind: "disclosure", Date: d2, EventTs: timeline.NewEventTs(av2.Micros()), AvailableTs: av2, ReceivedTs: timeline.NewReceivedTs(av2.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &StreamDisclosure{Family: event.FamilyContract, RceptNo: "20260402000002", ReportName: "단일판매ㆍ공급계약체결", PlainText: "계약금액 1,000억원 최근매출액 5,000억원 매출액대비 20%"}},
-		{Kind: "disclosure", Date: d2, EventTs: timeline.NewEventTs(av2.Micros()), AvailableTs: av2, ReceivedTs: timeline.NewReceivedTs(av2.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &StreamDisclosure{Family: event.FamilyOwnership, RceptNo: "20260402000003", ReportName: "주식등의대량보유상황보고서", PlainText: "보고자: 펀드A 보유목적: 경영권 영향 장내매수 10,000주"}},
-		{Kind: "disclosure", Date: d3, EventTs: timeline.NewEventTs(av3.Micros()), AvailableTs: av3, ReceivedTs: timeline.NewReceivedTs(av3.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &StreamDisclosure{Family: event.FamilyBuyback, RceptNo: "20260403000004", ReportName: "주요사항보고서(자기주식처분결정)", PlainText: "처분예정주식수 200,000주 처분예정금액 140억원 교환사채 발행"}},
+	records := []streamjsonl.Record{
+		{Kind: "bar", Date: d1, EventTs: timeline.NewEventTs(av1.Micros()), AvailableTs: av1, ReceivedTs: timeline.NewReceivedTs(av1.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &streamjsonl.Bar{RawOpen: p(70_000), RawHigh: p(71_000), RawLow: p(69_500), RawClose: p(70_500), PrevClose: p(70_000), Volume: q(100_000), VerifiedRaw: true}},
+		{Kind: "bar", Date: d2, EventTs: timeline.NewEventTs(av2.Micros()), AvailableTs: av2, ReceivedTs: timeline.NewReceivedTs(av2.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &streamjsonl.Bar{RawOpen: p(70_500), RawHigh: p(72_000), RawLow: p(70_000), RawClose: p(71_500), PrevClose: p(70_500), Volume: q(100_000), VerifiedRaw: true}},
+		{Kind: "bar", Date: d3, EventTs: timeline.NewEventTs(av3.Micros()), AvailableTs: av3, ReceivedTs: timeline.NewReceivedTs(av3.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &streamjsonl.Bar{RawOpen: p(71_500), RawHigh: p(72_500), RawLow: p(71_000), RawClose: p(72_000), PrevClose: p(71_500), Volume: q(100_000), VerifiedRaw: true}},
+		{Kind: "disclosure", Date: d1, EventTs: timeline.NewEventTs(av1.Micros()), AvailableTs: av1, ReceivedTs: timeline.NewReceivedTs(av1.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &streamjsonl.Disclosure{Family: event.FamilyBuyback, RceptNo: "20260401000001", ReportName: "주식소각결정(자기주식)", PlainText: "소각할 주식수 500,000주 소각예정금액 350억원 소각예정일 2026-04-15"}},
+		{Kind: "disclosure", Date: d2, EventTs: timeline.NewEventTs(av2.Micros()), AvailableTs: av2, ReceivedTs: timeline.NewReceivedTs(av2.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &streamjsonl.Disclosure{Family: event.FamilyContract, RceptNo: "20260402000002", ReportName: "단일판매ㆍ공급계약체결", PlainText: "계약금액 1,000억원 최근매출액 5,000억원 매출액대비 20%"}},
+		{Kind: "disclosure", Date: d2, EventTs: timeline.NewEventTs(av2.Micros()), AvailableTs: av2, ReceivedTs: timeline.NewReceivedTs(av2.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &streamjsonl.Disclosure{Family: event.FamilyOwnership, RceptNo: "20260402000003", ReportName: "주식등의대량보유상황보고서", PlainText: "보고자: 펀드A 보유목적: 경영권 영향 장내매수 10,000주"}},
+		{Kind: "disclosure", Date: d3, EventTs: timeline.NewEventTs(av3.Micros()), AvailableTs: av3, ReceivedTs: timeline.NewReceivedTs(av3.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &streamjsonl.Disclosure{Family: event.FamilyBuyback, RceptNo: "20260403000004", ReportName: "주요사항보고서(자기주식처분결정)", PlainText: "처분예정주식수 200,000주 처분예정금액 140억원 교환사채 발행"}},
 	}
 	outPath := filepath.Join(t.TempDir(), "w4.jsonl")
 	if err := WriteStreamJSONL(outPath, records); err != nil {
@@ -248,12 +249,12 @@ func TestWave5DividendCarryAndCBRefixP1P2(t *testing.T) {
 	av2 := timeline.NewAvailableTs(d2.KSTMarketCloseMicros())
 	av3 := timeline.NewAvailableTs(d3.KSTMarketCloseMicros())
 
-	records := []StreamRecord{
-		{Kind: "bar", Date: d1, EventTs: timeline.NewEventTs(av1.Micros()), AvailableTs: av1, ReceivedTs: timeline.NewReceivedTs(av1.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &StreamBar{RawOpen: p(20_000), RawHigh: p(20_500), RawLow: p(19_800), RawClose: p(20_000), PrevClose: p(20_000), Volume: q(100_000), VerifiedRaw: true}},
-		{Kind: "bar", Date: d2, EventTs: timeline.NewEventTs(av2.Micros()), AvailableTs: av2, ReceivedTs: timeline.NewReceivedTs(av2.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &StreamBar{RawOpen: p(20_000), RawHigh: p(20_600), RawLow: p(19_900), RawClose: p(20_400), PrevClose: p(20_000), Volume: q(100_000), VerifiedRaw: true}},
-		{Kind: "bar", Date: d3, EventTs: timeline.NewEventTs(av3.Micros()), AvailableTs: av3, ReceivedTs: timeline.NewReceivedTs(av3.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &StreamBar{RawOpen: p(20_400), RawHigh: p(20_800), RawLow: p(20_200), RawClose: p(20_600), PrevClose: p(20_400), Volume: q(100_000), VerifiedRaw: true}},
-		{Kind: "disclosure", Date: d1, EventTs: timeline.NewEventTs(av1.Micros()), AvailableTs: av1, ReceivedTs: timeline.NewReceivedTs(av1.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &StreamDisclosure{Family: event.FamilyGovernance, RceptNo: "20260316000001", ReportName: "현금ㆍ현물배당결정", PlainText: "1주당 배당금 1,000원 배당기준일 2026-03-27"}},
-		{Kind: "disclosure", Date: d1, EventTs: timeline.NewEventTs(av1.Micros()), AvailableTs: av1, ReceivedTs: timeline.NewReceivedTs(av1.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &StreamDisclosure{Family: event.FamilyMezzanine, RceptNo: "20260316000002", ReportName: "전환가액의조정(전환사채)", PlainText: "조정전 전환가액 10,000원 조정후 전환가액 7,000원 최저조정가액비율 70% 전환가능주식수 100,000주"}},
+	records := []streamjsonl.Record{
+		{Kind: "bar", Date: d1, EventTs: timeline.NewEventTs(av1.Micros()), AvailableTs: av1, ReceivedTs: timeline.NewReceivedTs(av1.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &streamjsonl.Bar{RawOpen: p(20_000), RawHigh: p(20_500), RawLow: p(19_800), RawClose: p(20_000), PrevClose: p(20_000), Volume: q(100_000), VerifiedRaw: true}},
+		{Kind: "bar", Date: d2, EventTs: timeline.NewEventTs(av2.Micros()), AvailableTs: av2, ReceivedTs: timeline.NewReceivedTs(av2.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &streamjsonl.Bar{RawOpen: p(20_000), RawHigh: p(20_600), RawLow: p(19_900), RawClose: p(20_400), PrevClose: p(20_000), Volume: q(100_000), VerifiedRaw: true}},
+		{Kind: "bar", Date: d3, EventTs: timeline.NewEventTs(av3.Micros()), AvailableTs: av3, ReceivedTs: timeline.NewReceivedTs(av3.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Bar: &streamjsonl.Bar{RawOpen: p(20_400), RawHigh: p(20_800), RawLow: p(20_200), RawClose: p(20_600), PrevClose: p(20_400), Volume: q(100_000), VerifiedRaw: true}},
+		{Kind: "disclosure", Date: d1, EventTs: timeline.NewEventTs(av1.Micros()), AvailableTs: av1, ReceivedTs: timeline.NewReceivedTs(av1.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &streamjsonl.Disclosure{Family: event.FamilyGovernance, RceptNo: "20260316000001", ReportName: "현금ㆍ현물배당결정", PlainText: "1주당 배당금 1,000원 배당기준일 2026-03-27"}},
+		{Kind: "disclosure", Date: d1, EventTs: timeline.NewEventTs(av1.Micros()), AvailableTs: av1, ReceivedTs: timeline.NewReceivedTs(av1.Micros()), Symbol: "005930", Market: "KRX_KOSPI", Disclosure: &streamjsonl.Disclosure{Family: event.FamilyMezzanine, RceptNo: "20260316000002", ReportName: "전환가액의조정(전환사채)", PlainText: "조정전 전환가액 10,000원 조정후 전환가액 7,000원 최저조정가액비율 70% 전환가능주식수 100,000주"}},
 	}
 	outPath := filepath.Join(t.TempDir(), "w5.jsonl")
 	if err := WriteStreamJSONL(outPath, records); err != nil {
@@ -310,22 +311,22 @@ func TestWave6SeriesCSVMergeAndFlowSmartMoneyP1P2(t *testing.T) {
 	}
 	p := func(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
 	q := func(v int64) fixed.Qty { x, _ := fixed.QtyFromInt(v); return x }
-	var sRecs []StreamRecord
+	var sRecs []streamjsonl.Record
 	for i, d := range dates {
 		px := int64(70_000 + i*500)
 		prev := int64(70_000 + max(0, i-1)*500)
 		av := timeline.NewAvailableTs(d.KSTMarketCloseMicros())
-		sRecs = append(sRecs, StreamRecord{
+		sRecs = append(sRecs, streamjsonl.Record{
 			Kind: "bar", Date: d, EventTs: timeline.NewEventTs(av.Micros()), AvailableTs: av, ReceivedTs: timeline.NewReceivedTs(av.Micros()),
 			Symbol: "005930", Market: "KRX_KOSPI",
-			Bar: &StreamBar{RawOpen: p(prev), RawHigh: p(px + 500), RawLow: p(prev - 500), RawClose: p(px), PrevClose: p(prev), Volume: q(100_000), VerifiedRaw: true},
+			Bar: &streamjsonl.Bar{RawOpen: p(prev), RawHigh: p(px + 500), RawLow: p(prev - 500), RawClose: p(px), PrevClose: p(prev), Volume: q(100_000), VerifiedRaw: true},
 		})
 	}
 	for _, sr := range recs {
 		ev := sr.Date.KSTDayStartMicros()
-		sRecs = append(sRecs, StreamRecord{
+		sRecs = append(sRecs, streamjsonl.Record{
 			Kind: "series", Date: sr.Date, EventTs: timeline.NewEventTs(ev), AvailableTs: sr.AvailableTs, ReceivedTs: timeline.NewReceivedTs(sr.AvailableTs.Micros()),
-			Symbol: sr.Symbol, Series: &StreamSeries{Series: sr.Series, Unit: sr.Unit, Value: sr.Value, ScaleExp: sr.ScaleExp, RevisionID: sr.RevisionID},
+			Symbol: sr.Symbol, Series: &streamjsonl.Series{Series: sr.Series, Unit: sr.Unit, Value: sr.Value, ScaleExp: sr.ScaleExp, RevisionID: sr.RevisionID},
 		})
 	}
 	outPath := filepath.Join(t.TempDir(), "w6.jsonl")
@@ -456,66 +457,63 @@ func TestWave10SpecialCAJSONLAndAllocatorCourtP1P2(t *testing.T) {
 	d4 := timeline.MakeDate(2026, time.May, 8)
 	d5 := timeline.MakeDate(2026, time.May, 11)
 
-	sRecs := []StreamRecord{
+	sRecs := []streamjsonl.Record{
 		{
 			Kind: "bar", Date: d0, Symbol: "005930", Market: "KRX_KOSPI",
-			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+			Bar: &streamjsonl.Bar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
 		},
 		{
 			Kind: "bar", Date: d1, Symbol: "005930", Market: "KRX_KOSPI",
-			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+			Bar: &streamjsonl.Bar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
 		},
 		{
 			Kind: "corp_action", Date: d2, Symbol: "005930", Market: "KRX_KOSPI",
-			CorpAction: &StreamCorpAction{ActionKind: "SPIN_OFF", Num: 1, Den: 2, EntitlementSymbol: "00593S"},
+			CorpAction: &streamjsonl.CorpAction{ActionKind: "SPIN_OFF", Num: 1, Den: 2, EntitlementSymbol: "00593S"},
 		},
 		{
 			Kind: "corp_action", Date: d3, Symbol: "005930", Market: "KRX_KOSPI",
-			CorpAction: &StreamCorpAction{ActionKind: "TENDER_PRO_RATA", Num: 1, Den: 2, CashPerShare: p(60_000), TaxBps: fixed.NewBps(35)},
+			CorpAction: &streamjsonl.CorpAction{ActionKind: "TENDER_PRO_RATA", Num: 1, Den: 2, CashPerShare: p(60_000), TaxBps: fixed.NewBps(35)},
 		},
 		{
 			Kind: "corp_action", Date: d4, Symbol: "005930", Market: "KRX_KOSPI",
-			CorpAction: &StreamCorpAction{ActionKind: "APPRAISAL_LOCK", Num: 1, Den: 1},
+			CorpAction: &streamjsonl.CorpAction{ActionKind: "APPRAISAL_LOCK", Num: 1, Den: 1},
 		},
 		{
 			Kind: "corp_action", Date: d5, Symbol: "005930", Market: "KRX_KOSPI",
-			CorpAction: &StreamCorpAction{ActionKind: "APPRAISAL_SETTLE", CashPerShare: p(58_000), TaxBps: fixed.NewBps(35)},
+			CorpAction: &streamjsonl.CorpAction{ActionKind: "APPRAISAL_SETTLE", CashPerShare: p(58_000), TaxBps: fixed.NewBps(35)},
 		},
 		{
 			Kind: "bar", Date: d2, Symbol: "005930", Market: "KRX_KOSPI",
-			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+			Bar: &streamjsonl.Bar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
 		},
 		{
 			Kind: "bar", Date: d2, Symbol: "00593S", Market: "KRX_KOSPI",
-			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+			Bar: &streamjsonl.Bar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
 		},
 		{
 			Kind: "bar", Date: d3, Symbol: "005930", Market: "KRX_KOSPI",
-			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+			Bar: &streamjsonl.Bar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
 		},
 		{
 			Kind: "bar", Date: d3, Symbol: "00593S", Market: "KRX_KOSPI",
-			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+			Bar: &streamjsonl.Bar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
 		},
 		{
 			Kind: "bar", Date: d4, Symbol: "005930", Market: "KRX_KOSPI",
-			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+			Bar: &streamjsonl.Bar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
 		},
 		{
 			Kind: "bar", Date: d4, Symbol: "00593S", Market: "KRX_KOSPI",
-			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+			Bar: &streamjsonl.Bar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
 		},
 		{
 			Kind: "bar", Date: d5, Symbol: "005930", Market: "KRX_KOSPI",
-			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+			Bar: &streamjsonl.Bar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
 		},
 		{
 			Kind: "bar", Date: d5, Symbol: "00593S", Market: "KRX_KOSPI",
-			Bar: &StreamBar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
+			Bar: &streamjsonl.Bar{RawOpen: p(50_000), RawHigh: p(51_000), RawLow: p(49_000), RawClose: p(50_000), PrevClose: p(50_000), Volume: q(1_000_000), VerifiedRaw: true},
 		},
-	}
-	for i := range sRecs {
-		sRecs[i] = fillCanonicalStreamTimestamps(sRecs[i])
 	}
 	outPath := filepath.Join(t.TempDir(), "w10.jsonl")
 	if err := WriteStreamJSONL(outPath, sRecs); err != nil {

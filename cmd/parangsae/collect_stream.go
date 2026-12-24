@@ -7,6 +7,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/broker/kis"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -101,9 +102,9 @@ func (cs *collectState) checkKISDelisted(ctx context.Context, sym string) bool {
 	return hasMeta && meta.IsDelisted
 }
 
-func (cs *collectState) appendDisclosureStreamRecords(out []StreamRecord) ([]StreamRecord, error) {
+func (cs *collectState) appendDisclosureStreamRecords(out []streamjsonl.Record) ([]streamjsonl.Record, error) {
 	for _, ld := range cs.linkedDocs {
-		fam, ok := matchEventDisclosureFamily(ld.Item.ReportNm)
+		fam, ok := streamjsonl.DisclosureFamily(ld.Item.ReportNm)
 		if !ok {
 			continue
 		}
@@ -116,10 +117,10 @@ func (cs *collectState) appendDisclosureStreamRecords(out []StreamRecord) ([]Str
 		if err != nil {
 			return nil, collectExitError{code: 1, err: err}
 		}
-		out = append(out, StreamRecord{
+		out = append(out, streamjsonl.Record{
 			Kind: "disclosure", Date: fdt, EventTs: ld.EventTs, AvailableTs: ld.AvailableTs,
 			ReceivedTs: timeline.NewReceivedTs(ld.AvailableTs.Micros()), Symbol: sym, Market: mktStr,
-			Disclosure: &StreamDisclosure{
+			Disclosure: &streamjsonl.Disclosure{
 				Family: fam, RceptNo: ld.Item.RceptNo, Supersedes: ld.Supersedes,
 				CorpCode: ld.Item.CorpCode, CorpName: ld.Item.CorpName,
 				ReportName: ld.Item.ReportNm, PlainText: ld.PlainText, TimeSource: ld.TimeSource,
@@ -166,10 +167,10 @@ func (cs *collectState) writeCollectStream(ctx context.Context) error {
 		return err
 	}
 	for _, sr := range cs.importedSeries {
-		allRecords = append(allRecords, StreamRecord{
+		allRecords = append(allRecords, streamjsonl.Record{
 			Kind: "series", Date: sr.Date, EventTs: timeline.NewEventTs(sr.Date.KSTDayStartMicros()),
 			AvailableTs: sr.AvailableTs, ReceivedTs: timeline.NewReceivedTs(sr.AvailableTs.Micros()),
-			Symbol: sr.Symbol, Series: &StreamSeries{
+			Symbol: sr.Symbol, Series: &streamjsonl.Series{
 				Series: sr.Series, Unit: sr.Unit, Value: sr.Value, ScaleExp: sr.ScaleExp, RevisionID: sr.RevisionID,
 			},
 		})

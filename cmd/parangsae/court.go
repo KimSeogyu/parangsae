@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -94,6 +95,10 @@ type courtParsedInputs struct {
 	initCash  fixed.Cash
 }
 
+func courtHoldoutStart() timeline.Date {
+	return timeline.MakeDate(2025, time.January, 1)
+}
+
 func resolveCourtInputs(cf courtFlags, logger *slog.Logger) (courtParsedInputs, bool) {
 	factory, err := resolveStrategyFactory(cf.strategyName)
 	if err != nil {
@@ -152,19 +157,25 @@ func buildCourtRequest(cf courtFlags, trialLog court.TrialLog, logger *slog.Logg
 	if hyp == "" && in.track == court.TrackBetaAudit {
 		hyp = cf.strategyName
 	}
-	return court.TrialRequest{
+	req := court.TrialRequest{
 		HypothesisID: hyp, PreregSHA256: preregHash,
 		DataSHA256: streams.devSHA, HoldoutSHA256: streams.holdoutSHA,
 		TrialLog: trialLog, Stream: streams.dev, StrategyFactory: in.factory,
 		UnlockHoldout: cf.unlockHoldout, HoldoutStream: streams.holdout,
 		Track: in.track, BenchmarkSymbol: strings.TrimSpace(cf.benchmarkSymbol),
+		SelectsByFilings: courtStrategyOf(cf.strategyName).selectsByFilings,
 		Config: engine.RunConfig{
 			Mode: execution.ModeBacktest, InitialCash: in.initCash,
 			Costs: defaultCostScheduleForMarket(in.mkt), IdleCashRateBps: fixed.NewBps(cf.idleRateBps),
 			LiquidityPolicy: in.liqPolicy, FillDelayBars: 1,
-			MaxParticipationBps: fixed.NewBps(cf.maxPartBps), HoldoutStart: timeline.MakeDate(2025, time.January, 1),
+			MaxParticipationBps: fixed.NewBps(cf.maxPartBps), HoldoutStart: courtHoldoutStart(),
 		},
-	}, 0
+	}
+	if err := court.CheckSharedSymbol(req); err != nil {
+		logger.Error("--holdout-stream refused; no trial recorded", "strategy", cf.strategyName, "err", err)
+		return court.TrialRequest{}, 2
+	}
+	return req, 0
 }
 
 type judgedCourtRun struct {
@@ -194,6 +205,10 @@ func runCourt(args []string, logger *slog.Logger) (*judgedCourtRun, int) {
 		return nil, code
 	}
 	verdict, err := court.Judge(req)
+	if errors.Is(err, court.ErrRefusedBeforeTrial) {
+		logger.Error("court refused the request", "err", err)
+		return nil, 2
+	}
 	if err != nil {
 		logger.Error("court judge failed", "err", err)
 		return nil, 1

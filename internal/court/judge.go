@@ -79,12 +79,6 @@ func validateJudgeRequest(req TrialRequest) (engine.Strategy, error) {
 	if err := validateTrialLogFields(req); err != nil {
 		return nil, err
 	}
-	if err := req.Config.Costs.Validate(); err != nil {
-		return nil, err
-	}
-	if req.Config.FillDelayBars < 1 {
-		return nil, engine.ErrInvalidDelay
-	}
 	return baseStrat, nil
 }
 
@@ -237,6 +231,9 @@ func Judge(req TrialRequest) (Verdict, error) {
 		return Verdict{}, err
 	}
 	ctx := prepareJudgeContext(&req, baseStrat)
+	if err := refuseHopelessTrial(req, ctx); err != nil {
+		return Verdict{}, err
+	}
 	effectiveM, anchor, err := resolveInitialTrials(req, ctx)
 	if err != nil {
 		return Verdict{}, err

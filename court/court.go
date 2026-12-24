@@ -86,11 +86,14 @@ type Request struct {
 	// ScratchTrialLogPath optionally writes trial rows to a non-canonical scratch log.
 	ScratchTrialLogPath string
 
-	// Stream is the primary bitemporal event stream evaluated by the court.
+	// Stream is the primary bitemporal event stream evaluated by the court. A run with a trial log
+	// is refused before the trial when an account of Config.Costs.Market can trade nothing in
+	// the facts before Config.HoldoutStart.
 	Stream *timeline.Stream
 
 	// HoldoutStream is the sealed out-of-sample stream that UnlockHoldout evaluates. It is
-	// used only by a counted run inside this repository.
+	// used only by a counted run inside this repository. Judge refuses it before the unlock when
+	// it has no tradable symbol in common with Stream.
 	HoldoutStream *timeline.Stream
 
 	// UnlockHoldout evaluates HoldoutStream once. It needs a PreregPath inside this repository
@@ -103,14 +106,18 @@ type Request struct {
 	// StrategyFactory constructs fresh isolated strategy instances for stress and mutation runs.
 	StrategyFactory func() strategy.Strategy
 
-	// Config configures the underlying fixed-point engine run.
+	// Config configures the underlying fixed-point engine run. Judge returns an error before it
+	// records a trial when the engine would refuse Config, when InitialCash is not above zero, when
+	// IdleCashRateBps is negative, or when the development period cannot be replayed with them
+	// even without an order, for example because the interest overflows.
 	Config engine.Config
 
 	// Track selects TrackAlpha (default) or TrackBetaAudit. Outside this repository TrackAlpha
 	// returns at most StatusUncountedPass; TrackBetaAudit has no such limit.
 	Track Track
 
-	// BenchmarkSymbol optionally selects a symbol in Stream for Beta Audit attribution.
+	// BenchmarkSymbol optionally selects a symbol in Stream for Beta Audit attribution. A run
+	// with a trial log is refused before the trial when the symbol has fewer than three closes.
 	BenchmarkSymbol string
 }
 

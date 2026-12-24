@@ -10,6 +10,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/broker/kis"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -19,7 +20,7 @@ type w2FactorCase struct {
 	filed  []opendart.CorpActionEvent
 }
 
-func (c w2FactorCase) reconcile() ([]StreamRecord, error) {
+func (c w2FactorCase) reconcile() ([]streamjsonl.Record, error) {
 	_, recs, err := ReconcileSymbolTimeline(reconcileRequest{
 		symbol: c.symbol, market: instrument.MarketKRXKOSPI,
 		fromDate: c.bars[0].Bar.Date, toDate: c.bars[len(c.bars)-1].Bar.Date, kisDualBars: c.bars, dartActions: c.filed,

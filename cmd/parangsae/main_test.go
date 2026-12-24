@@ -33,6 +33,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/ledger"
 	"github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -579,7 +580,7 @@ func TestRightsIgnoresWithdrawnPreferredAndTenderExitsOnCancelledResult(t *testi
 			facts = append(facts, mkCLIBarFact(seq, dt, "005930", instrument.MarketKRXKOSPI, 10_000, 10_200, 9_800, 10_000, 10_000))
 			seq++
 		}
-		eod0 := dates[0].KSTMarketOpenMicros() + eod1800OffsetMicros
+		eod0 := dates[0].KSTMarketOpenMicros() + streamjsonl.EOD1800OffsetMicros
 		ts0 := timeline.Timestamps{Event: timeline.NewEventTs(eod0), Available: timeline.NewAvailableTs(eod0)}
 		offerPx, _ := fixed.PriceFromInt(13_000)
 		facts = append(facts, timeline.Fact{
@@ -595,7 +596,7 @@ func TestRightsIgnoresWithdrawnPreferredAndTenderExitsOnCancelledResult(t *testi
 		})
 		seq++
 
-		eod2 := dates[2].KSTMarketOpenMicros() + eod1800OffsetMicros
+		eod2 := dates[2].KSTMarketOpenMicros() + streamjsonl.EOD1800OffsetMicros
 		ts2 := timeline.Timestamps{Event: timeline.NewEventTs(eod2), Available: timeline.NewAvailableTs(eod2)}
 		facts = append(facts, timeline.Fact{
 			TS: ts2, Seq: seq, Symbol: "005930", Kind: timeline.FactDisclosure,
@@ -664,13 +665,13 @@ func TestStreamJSONLCodecRoundTripAndOrdering(t *testing.T) {
 	liveEvent := liveAvail - 5_000_000
 	liveRecv := liveAvail + 1_000_000
 
-	records := []StreamRecord{
+	records := []streamjsonl.Record{
 		{
 			Kind:   "disclosure",
 			Date:   d2,
 			Symbol: "005930",
 			Market: "KRX_KOSPI",
-			Disclosure: &StreamDisclosure{
+			Disclosure: &streamjsonl.Disclosure{
 				Family:     event.FamilyTender,
 				RceptNo:    "20240503000002",
 				Supersedes: "20240502000001",
@@ -688,7 +689,7 @@ func TestStreamJSONLCodecRoundTripAndOrdering(t *testing.T) {
 			ReceivedTs:  timeline.NewReceivedTs(liveRecv),
 			Symbol:      "005930",
 			Market:      "KRX_KOSPI",
-			Disclosure: &StreamDisclosure{
+			Disclosure: &streamjsonl.Disclosure{
 				Family:     event.FamilyTender,
 				RceptNo:    "20240502000001",
 				CorpCode:   "00126380",
@@ -703,7 +704,7 @@ func TestStreamJSONLCodecRoundTripAndOrdering(t *testing.T) {
 			Date:   d1,
 			Symbol: "247540",
 			Market: "KRX_KOSDAQ",
-			Disclosure: &StreamDisclosure{
+			Disclosure: &streamjsonl.Disclosure{
 				Family:     event.FamilyRights,
 				RceptNo:    "20240502000005",
 				CorpCode:   "01133217",
@@ -717,7 +718,7 @@ func TestStreamJSONLCodecRoundTripAndOrdering(t *testing.T) {
 			Date:   d1,
 			Symbol: "005930",
 			Market: "KRX_KOSPI",
-			Bar: &StreamBar{
+			Bar: &streamjsonl.Bar{
 				RawOpen: px10k, RawHigh: px11k, RawLow: px10k, RawClose: px10k,
 				PrevClose: px10k, Volume: vol, VerifiedRaw: true,
 			},
@@ -727,7 +728,7 @@ func TestStreamJSONLCodecRoundTripAndOrdering(t *testing.T) {
 			Date:   d1,
 			Symbol: "005930",
 			Market: "KRX_KOSPI",
-			CorpAction: &StreamCorpAction{
+			CorpAction: &streamjsonl.CorpAction{
 				ActionKind: "SPLIT",
 				Num:        2,
 				Den:        1,
@@ -738,7 +739,7 @@ func TestStreamJSONLCodecRoundTripAndOrdering(t *testing.T) {
 			Date:   d1,
 			Symbol: "005930",
 			Market: "KRX_KOSPI",
-			CorpAction: &StreamCorpAction{
+			CorpAction: &streamjsonl.CorpAction{
 				ActionKind:   "CASH_DIVIDEND",
 				CashPerShare: px500,
 			},
@@ -748,7 +749,7 @@ func TestStreamJSONLCodecRoundTripAndOrdering(t *testing.T) {
 			Date:   d1,
 			Symbol: "247540",
 			Market: "KRX_KOSDAQ",
-			CorpAction: &StreamCorpAction{
+			CorpAction: &streamjsonl.CorpAction{
 				ActionKind:        "RIGHTS_ENTITLEMENT",
 				Num:               1,
 				Den:               4,
@@ -761,7 +762,7 @@ func TestStreamJSONLCodecRoundTripAndOrdering(t *testing.T) {
 			Date:   d2,
 			Symbol: "247540",
 			Market: "KRX_KOSDAQ",
-			CorpAction: &StreamCorpAction{
+			CorpAction: &streamjsonl.CorpAction{
 				ActionKind:        "RIGHTS_EXERCISE",
 				Num:               1,
 				Den:               1,
@@ -774,7 +775,7 @@ func TestStreamJSONLCodecRoundTripAndOrdering(t *testing.T) {
 			Date:   d2,
 			Symbol: "005930",
 			Market: "KRX_KOSPI",
-			CorpAction: &StreamCorpAction{
+			CorpAction: &streamjsonl.CorpAction{
 				ActionKind: "DELIST",
 			},
 		},
@@ -995,7 +996,7 @@ func TestReconcileSymbolTimelineThreeTiersAndDelist(t *testing.T) {
 			}
 		}
 		if len(recsOK) != 1 || recsOK[0].CorpAction == nil || recsOK[0].CorpAction.ActionKind != "SPLIT" {
-			t.Fatalf("expected 1 SPLIT StreamRecord, got %+v", recsOK)
+			t.Fatalf("expected 1 SPLIT streamjsonl.Record, got %+v", recsOK)
 		}
 
 		distorted := []pit.MarketBar{
@@ -1015,8 +1016,8 @@ func TestReconcileSymbolTimelineThreeTiersAndDelist(t *testing.T) {
 	})
 }
 
-func buildCLITenderRecords(startYear, numCycles int) []StreamRecord {
-	var records []StreamRecord
+func buildCLITenderRecords(startYear, numCycles int) []streamjsonl.Record {
+	var records []streamjsonl.Record
 	cur := timeline.MakeDate(startYear, time.March, 4)
 	cyclePrices := []int64{10_000, 10_000, 10_000, 11_800, 11_800, 11_800, 11_800}
 	var dates []timeline.Date
@@ -1040,12 +1041,12 @@ func buildCLITenderRecords(startYear, numCycles int) []StreamRecord {
 			}
 			pCur, _ := fixed.PriceFromInt(px)
 			pPrev, _ := fixed.PriceFromInt(prev)
-			records = append(records, StreamRecord{
+			records = append(records, streamjsonl.Record{
 				Kind:   "bar",
 				Date:   d,
 				Symbol: sym,
 				Market: "KRX_KOSPI",
-				Bar: &StreamBar{
+				Bar: &streamjsonl.Bar{
 					RawOpen:     pCur,
 					RawHigh:     pCur,
 					RawLow:      pCur,
@@ -1056,12 +1057,12 @@ func buildCLITenderRecords(startYear, numCycles int) []StreamRecord {
 				},
 			})
 			if k == 0 {
-				records = append(records, StreamRecord{
+				records = append(records, streamjsonl.Record{
 					Kind:   "disclosure",
 					Date:   d,
 					Symbol: sym,
 					Market: "KRX_KOSPI",
-					Disclosure: &StreamDisclosure{
+					Disclosure: &streamjsonl.Disclosure{
 						Family:     event.FamilyTender,
 						RceptNo:    fmt.Sprintf("%s%06d", d.Compact(), c+1),
 						ReportName: "공개매수신고서",
@@ -2931,24 +2932,13 @@ II. 공개매수 조건
 	}
 }
 
-type repeatByteReader struct {
-	b byte
-}
-
-func (r repeatByteReader) Read(p []byte) (int, error) {
-	for i := range p {
-		p[i] = r.b
-	}
-	return len(p), nil
-}
-
 func TestAstraStreamUSMarketTimestampsDateValidationAnd17MiBJSONLRoundTrip(t *testing.T) {
 	t.Parallel()
 	usDateEDT := timeline.MakeDate(2024, time.June, 3)
 	usPx, _ := fixed.PriceFromInt(190)
 	usVol, _ := fixed.QtyFromInt(1_000_000)
 
-	usBarRec, err := barToStreamRecord(pit.MarketBar{
+	usBarRec, err := streamjsonl.BarRecord(pit.MarketBar{
 		Date:        usDateEDT,
 		Symbol:      "AAPL",
 		Market:      instrument.MarketUS,
@@ -2968,7 +2958,7 @@ func TestAstraStreamUSMarketTimestampsDateValidationAnd17MiBJSONLRoundTrip(t *te
 			usDateEDT.USMarketCloseMicros(), usBarRec.EventTs.Micros(), usBarRec.AvailableTs.Micros())
 	}
 
-	usCorpRec, err := corpActionToStreamRecord(ledger.CorpAction{
+	usCorpRec, err := streamjsonl.CorpActionRecord(ledger.CorpAction{
 		Date:   usDateEDT,
 		Symbol: "AAPL",
 		Kind:   ledger.CorpSplit,
@@ -2987,20 +2977,20 @@ func TestAstraStreamUSMarketTimestampsDateValidationAnd17MiBJSONLRoundTrip(t *te
 	beforeKRXDay := krxDate.KSTDayStartMicros() - 1
 	badKRXLine := fmt.Sprintf(`{"kind":"bar","date":"2024-05-03","event_ts":%d,"available_ts":%d,"received_ts":%d,"symbol":"005930","market":"KRX_KOSPI","bar":{"raw_open":"10000","raw_high":"10000","raw_low":"10000","raw_close":"10000","prev_close":"10000","volume":"50000","is_halted":false,"is_delisted":false,"verified_raw":true}}`,
 		beforeKRXDay, beforeKRXDay, beforeKRXDay)
-	if _, _, err := DecodeStreamJSONL(strings.NewReader(badKRXLine + "\n")); err == nil {
+	if _, _, err := streamjsonl.Decode(strings.NewReader(badKRXLine + "\n")); err == nil {
 		t.Fatal("expected KRX bar preceding KSTDayStartMicros to be rejected")
 	}
 
 	beforeUSOpen := usDateEDT.USMarketOpenMicros() - 1
 	badUSLine := fmt.Sprintf(`{"kind":"bar","date":"2024-06-03","event_ts":%d,"available_ts":%d,"received_ts":%d,"symbol":"AAPL","market":"US","bar":{"raw_open":"190","raw_high":"190","raw_low":"190","raw_close":"190","prev_close":"190","volume":"100000","is_halted":false,"is_delisted":false,"verified_raw":true}}`,
 		beforeUSOpen, beforeUSOpen, beforeUSOpen)
-	if _, _, err := DecodeStreamJSONL(strings.NewReader(badUSLine + "\n")); err == nil {
+	if _, _, err := streamjsonl.Decode(strings.NewReader(badUSLine + "\n")); err == nil {
 		t.Fatal("expected MarketUS bar preceding USMarketOpenMicros to be rejected")
 	}
 
 	badCorpLine := fmt.Sprintf(`{"kind":"corp_action","date":"2024-05-03","event_ts":%d,"available_ts":%d,"received_ts":%d,"symbol":"005930","market":"KRX_KOSPI","corp_action":{"action_kind":"SPLIT","num":2,"den":1}}`,
 		beforeKRXDay, beforeKRXDay, beforeKRXDay)
-	if _, _, err := DecodeStreamJSONL(strings.NewReader(badCorpLine + "\n")); err == nil {
+	if _, _, err := streamjsonl.Decode(strings.NewReader(badCorpLine + "\n")); err == nil {
 		t.Fatal("expected KRX corp_action preceding KSTDayStartMicros to be rejected")
 	}
 
@@ -3015,7 +3005,7 @@ func TestAstraStreamUSMarketTimestampsDateValidationAnd17MiBJSONLRoundTrip(t *te
 	}, "\n") + "\n"
 	largeText := largeHeader + largePadding
 	largePath := filepath.Join(t.TempDir(), "large_17mib.jsonl")
-	if err := WriteStreamJSONL(largePath, []StreamRecord{
+	if err := WriteStreamJSONL(largePath, []streamjsonl.Record{
 		usCorpRec,
 		usBarRec,
 		{
@@ -3023,7 +3013,7 @@ func TestAstraStreamUSMarketTimestampsDateValidationAnd17MiBJSONLRoundTrip(t *te
 			Date:   krxDate,
 			Symbol: "005930",
 			Market: "KRX_KOSPI",
-			Disclosure: &StreamDisclosure{
+			Disclosure: &streamjsonl.Disclosure{
 				Family:     event.FamilyRights,
 				RceptNo:    "20240503000077",
 				ReportName: "주요사항보고서(유상증자결정)",
@@ -3043,11 +3033,6 @@ func TestAstraStreamUSMarketTimestampsDateValidationAnd17MiBJSONLRoundTrip(t *te
 	}
 	if gotSHA != wantSHA || decodedStream.Len() != 3 {
 		t.Fatalf("unexpected 17 MiB round-trip sha=%s want=%s len=%d", gotSHA, wantSHA, decodedStream.Len())
-	}
-
-	overCapReader := io.LimitReader(repeatByteReader{b: 'X'}, maxStreamJSONLLineBytes+64*1024)
-	if _, _, err := DecodeStreamJSONL(overCapReader); err == nil {
-		t.Fatal("expected >160 MiB JSONL line to be rejected")
 	}
 }
 
@@ -3443,7 +3428,7 @@ func TestAstraStrategyGuardsTenderCancelNoRebuyExpiredRejectAndRights0900CumRigh
 			seq++
 		}
 		mkTS := func(d timeline.Date) timeline.Timestamps {
-			us := d.KSTMarketOpenMicros() + eod1800OffsetMicros
+			us := d.KSTMarketOpenMicros() + streamjsonl.EOD1800OffsetMicros
 			return timeline.Timestamps{Event: timeline.NewEventTs(us), Available: timeline.NewAvailableTs(us)}
 		}
 		offer13k, _ := fixed.PriceFromInt(13_000)
@@ -3530,7 +3515,7 @@ func TestAstraStrategyGuardsTenderCancelNoRebuyExpiredRejectAndRights0900CumRigh
 			seq++
 		}
 		exDate := dates[1]
-		discUs := dates[0].KSTMarketOpenMicros() + eod1800OffsetMicros
+		discUs := dates[0].KSTMarketOpenMicros() + streamjsonl.EOD1800OffsetMicros
 		discTS := timeline.Timestamps{Event: timeline.NewEventTs(discUs), Available: timeline.NewAvailableTs(discUs)}
 		facts = append(facts, timeline.Fact{
 			TS: discTS, Seq: seq, Symbol: "005930", Kind: timeline.FactDisclosure,
@@ -5287,7 +5272,7 @@ func TestAstra2DecodeStreamJSONLValidatesDisclosureDateAndRceptNo(t *testing.T) 
 	badEvUs := dPrev.KSTMarketCloseMicros()
 	plain := "현금 공개매수가격 13,000원 공개매수예정수량 100,000주 응모주식수 전부를 매수 공개매수기간 2024-05-02 ~ 2024-05-20"
 
-	mkLine := func(rec StreamRecord) string {
+	mkLine := func(rec streamjsonl.Record) string {
 		b, err := json.Marshal(rec)
 		if err != nil {
 			t.Fatal(err)
@@ -5297,40 +5282,40 @@ func TestAstra2DecodeStreamJSONLValidatesDisclosureDateAndRceptNo(t *testing.T) 
 
 	cases := []struct {
 		name string
-		rec  StreamRecord
+		rec  streamjsonl.Record
 	}{
 		{
 			name: "event_ts_date_mismatch",
-			rec: StreamRecord{
+			rec: streamjsonl.Record{
 				Kind: "disclosure", Date: d, EventTs: timeline.NewEventTs(badEvUs),
 				AvailableTs: timeline.NewAvailableTs(okEvUs), ReceivedTs: timeline.NewReceivedTs(okEvUs),
 				Symbol: "005930", Market: "KRX_KOSPI",
-				Disclosure: &StreamDisclosure{Family: event.FamilyTender, RceptNo: "20240502000001", ReportName: "공개매수신고서", PlainText: plain},
+				Disclosure: &streamjsonl.Disclosure{Family: event.FamilyTender, RceptNo: "20240502000001", ReportName: "공개매수신고서", PlainText: plain},
 			},
 		},
 		{
 			name: "rcept_no_prefix_mismatch",
-			rec: StreamRecord{
+			rec: streamjsonl.Record{
 				Kind: "disclosure", Date: d, EventTs: timeline.NewEventTs(okEvUs),
 				AvailableTs: timeline.NewAvailableTs(okEvUs), ReceivedTs: timeline.NewReceivedTs(okEvUs),
 				Symbol: "005930", Market: "KRX_KOSPI",
-				Disclosure: &StreamDisclosure{Family: event.FamilyTender, RceptNo: "20240501000001", ReportName: "공개매수신고서", PlainText: plain},
+				Disclosure: &streamjsonl.Disclosure{Family: event.FamilyTender, RceptNo: "20240501000001", ReportName: "공개매수신고서", PlainText: plain},
 			},
 		},
 		{
 			name: "supersedes_not_older",
-			rec: StreamRecord{
+			rec: streamjsonl.Record{
 				Kind: "disclosure", Date: d, EventTs: timeline.NewEventTs(okEvUs),
 				AvailableTs: timeline.NewAvailableTs(okEvUs), ReceivedTs: timeline.NewReceivedTs(okEvUs),
 				Symbol: "005930", Market: "KRX_KOSPI",
-				Disclosure: &StreamDisclosure{Family: event.FamilyTender, RceptNo: "20240502000001", Supersedes: "20240502000009", ReportName: "[기재정정]공개매수신고서", PlainText: plain},
+				Disclosure: &streamjsonl.Disclosure{Family: event.FamilyTender, RceptNo: "20240502000001", Supersedes: "20240502000009", ReportName: "[기재정정]공개매수신고서", PlainText: plain},
 			},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, _, err := DecodeStreamJSONL(strings.NewReader(mkLine(tc.rec))); err == nil {
-				t.Fatalf("expected DecodeStreamJSONL to reject %s", tc.name)
+			if _, _, err := streamjsonl.Decode(strings.NewReader(mkLine(tc.rec))); err == nil {
+				t.Fatalf("expected streamjsonl.Decode to reject %s", tc.name)
 			}
 		})
 	}
@@ -5818,7 +5803,7 @@ func TestStreamKRXETFRoundTrip(t *testing.T) {
 	p, _ := fixed.PriceFromInt(35_005)
 	q, _ := fixed.QtyFromInt(100)
 	ts := d.KSTMarketCloseMicros()
-	records := []StreamRecord{{
+	records := []streamjsonl.Record{{
 		Kind:        "bar",
 		Date:        d,
 		EventTs:     timeline.NewEventTs(ts),
@@ -5826,7 +5811,7 @@ func TestStreamKRXETFRoundTrip(t *testing.T) {
 		ReceivedTs:  timeline.NewReceivedTs(ts),
 		Symbol:      "069500",
 		Market:      mktStr,
-		Bar: &StreamBar{
+		Bar: &streamjsonl.Bar{
 			RawOpen: p, RawHigh: p, RawLow: p, RawClose: p, PrevClose: p,
 			Volume: q, VerifiedRaw: true,
 		},
@@ -5858,32 +5843,32 @@ func TestStreamFundamentalAndSeriesRoundTripAndDeterministicHash(t *testing.T) {
 	avFile := timeline.NewAvailableTs(fDate.KSTMarketCloseMicros())
 	rxFile := timeline.NewReceivedTs(fDate.KSTMarketCloseMicros())
 
-	rRev := StreamRecord{
+	rRev := streamjsonl.Record{
 		Kind: "fundamental", Date: fDate, EventTs: evLag, AvailableTs: avFile, ReceivedTs: rxFile,
 		Symbol: "005930", Market: "KRX_KOSPI",
-		Fundamental: &StreamFundamental{
+		Fundamental: &streamjsonl.Fundamental{
 			Metric: "REVENUE", PeriodStart: pStart, PeriodEnd: pEnd,
 			ReportCode: "11011", FilingID: "20260312000001", Unit: pit.UnitKRW, Value: 300_000_000_000_000, ScaleExp: 0,
 		},
 	}
-	rOP := StreamRecord{
+	rOP := streamjsonl.Record{
 		Kind: "fundamental", Date: fDate, EventTs: evLag, AvailableTs: avFile, ReceivedTs: rxFile,
 		Symbol: "005930", Market: "KRX_KOSPI",
-		Fundamental: &StreamFundamental{
+		Fundamental: &streamjsonl.Fundamental{
 			Metric: "OP", PeriodStart: pStart, PeriodEnd: pEnd,
 			ReportCode: "11011", FilingID: "20260312000001", Unit: pit.UnitKRW, Value: 32_000_000_000_000, ScaleExp: 0,
 		},
 	}
-	rMacro := StreamRecord{
+	rMacro := streamjsonl.Record{
 		Kind: "series", Date: fDate, EventTs: timeline.NewEventTs(fDate.KSTMarketCloseMicros()), AvailableTs: avFile, ReceivedTs: rxFile,
-		Series: &StreamSeries{
+		Series: &streamjsonl.Series{
 			Series: "USDKRW", Unit: pit.UnitIndex, Value: 145500, ScaleExp: -2, RevisionID: "eod",
 		},
 	}
-	rFlow := StreamRecord{
+	rFlow := streamjsonl.Record{
 		Kind: "series", Date: fDate, EventTs: timeline.NewEventTs(fDate.KSTMarketCloseMicros()), AvailableTs: avFile, ReceivedTs: rxFile,
 		Symbol: "005930", Market: "KRX_KOSPI",
-		Series: &StreamSeries{
+		Series: &streamjsonl.Series{
 			Series: "FLOW_FOREIGN_NET_KRW", Unit: pit.UnitKRW, Value: -150_000_000_000, ScaleExp: 0, RevisionID: "eod",
 		},
 	}
@@ -5891,10 +5876,10 @@ func TestStreamFundamentalAndSeriesRoundTripAndDeterministicHash(t *testing.T) {
 	dir := t.TempDir()
 	pA := filepath.Join(dir, "a.jsonl")
 	pB := filepath.Join(dir, "b.jsonl")
-	if err := WriteStreamJSONL(pA, []StreamRecord{rFlow, rRev, rMacro, rOP}); err != nil {
+	if err := WriteStreamJSONL(pA, []streamjsonl.Record{rFlow, rRev, rMacro, rOP}); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteStreamJSONL(pB, []StreamRecord{rOP, rMacro, rFlow, rRev}); err != nil {
+	if err := WriteStreamJSONL(pB, []streamjsonl.Record{rOP, rMacro, rFlow, rRev}); err != nil {
 		t.Fatal(err)
 	}
 	loadedA, hashA, err := LoadStreamJSONL(pA)
@@ -5917,21 +5902,21 @@ func TestStreamFundamentalAndSeriesRoundTripAndDeterministicHash(t *testing.T) {
 	badMissingTS.EventTs = timeline.EventTs{}
 	badMissingTS.AvailableTs = timeline.AvailableTs{}
 	badMissingTS.ReceivedTs = timeline.ReceivedTs{}
-	if err := WriteStreamJSONL(filepath.Join(dir, "bad_ts.jsonl"), []StreamRecord{badMissingTS}); err == nil {
+	if err := WriteStreamJSONL(filepath.Join(dir, "bad_ts.jsonl"), []streamjsonl.Record{badMissingTS}); err == nil {
 		t.Fatalf("expected rejection of fundamental without explicit timestamps")
 	}
 
 	badPeriod := rRev
-	badPeriod.Fundamental = &StreamFundamental{
+	badPeriod.Fundamental = &streamjsonl.Fundamental{
 		Metric: "REVENUE", PeriodEnd: fDate.AddDays(1), ReportCode: "11011", Unit: pit.UnitKRW, Value: 1,
 	}
-	if err := WriteStreamJSONL(filepath.Join(dir, "bad_period.jsonl"), []StreamRecord{badPeriod}); err == nil {
+	if err := WriteStreamJSONL(filepath.Join(dir, "bad_period.jsonl"), []streamjsonl.Record{badPeriod}); err == nil {
 		t.Fatalf("expected rejection of fundamental with period_end > filing date")
 	}
 
 	badScale := rMacro
-	badScale.Series = &StreamSeries{Series: "USDKRW", Unit: pit.UnitIndex, Value: 1, ScaleExp: 2}
-	if err := WriteStreamJSONL(filepath.Join(dir, "bad_scale.jsonl"), []StreamRecord{badScale}); err == nil {
+	badScale.Series = &streamjsonl.Series{Series: "USDKRW", Unit: pit.UnitIndex, Value: 1, ScaleExp: 2}
+	if err := WriteStreamJSONL(filepath.Join(dir, "bad_scale.jsonl"), []streamjsonl.Record{badScale}); err == nil {
 		t.Fatalf("expected rejection of series with invalid scale_exp")
 	}
 }

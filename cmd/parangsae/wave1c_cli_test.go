@@ -12,13 +12,14 @@ import (
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func buildWave1CETFStreamFile(t *testing.T, dir string) string {
 	t.Helper()
 	symbols := multiAssetETFUniverse.symbols()
-	var records []StreamRecord
+	var records []streamjsonl.Record
 	d := timeline.MakeDate(2023, time.January, 2)
 	sessions := 0
 	for sessions < 280 {
@@ -33,12 +34,12 @@ func buildWave1CETFStreamFile(t *testing.T, dir string) string {
 				pLow, _ := fixed.PriceFromInt(px - 50)
 				pClose, _ := fixed.PriceFromInt(px)
 				vol, _ := fixed.QtyFromInt(100_000)
-				records = append(records, StreamRecord{
+				records = append(records, streamjsonl.Record{
 					Kind:   "bar",
 					Date:   d,
 					Symbol: sym,
 					Market: "KRX_ETF",
-					Bar: &StreamBar{
+					Bar: &streamjsonl.Bar{
 						RawOpen: pOpen, RawHigh: pHigh, RawLow: pLow, RawClose: pClose,
 						PrevClose: pClose, Volume: vol, VerifiedRaw: true,
 					},

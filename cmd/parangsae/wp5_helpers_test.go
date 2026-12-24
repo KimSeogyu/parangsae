@@ -18,6 +18,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -205,18 +206,18 @@ func wp5FlatRows(from, to timeline.Date, px int64) []wp5KISRow {
 	return rows
 }
 
-func wp5ReadStream(t *testing.T, path string) []StreamRecord {
+func wp5ReadStream(t *testing.T, path string) []streamjsonl.Record {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out []StreamRecord
+	var out []streamjsonl.Record
 	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		var rec StreamRecord
+		var rec streamjsonl.Record
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			t.Fatalf("decode stream line %q: %v", line, err)
 		}
@@ -225,7 +226,7 @@ func wp5ReadStream(t *testing.T, path string) []StreamRecord {
 	return out
 }
 
-func wp5BarDates(recs []StreamRecord, sym string) []string {
+func wp5BarDates(recs []streamjsonl.Record, sym string) []string {
 	var out []string
 	for _, r := range recs {
 		if r.Kind == "bar" && r.Symbol == sym {

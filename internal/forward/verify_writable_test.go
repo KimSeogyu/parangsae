@@ -4,10 +4,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 )
 
-func TestVerifyWritableAgreesWithWriteFileAtomicAndLeavesNoFile(t *testing.T) {
+func TestVerifyWritableAgreesWithWriteFileAtomicAndLeavesNothing(t *testing.T) {
 	for name, tc := range map[string]struct {
 		path     string
 		writable bool
@@ -20,6 +23,9 @@ func TestVerifyWritableAgreesWithWriteFileAtomicAndLeavesNoFile(t *testing.T) {
 		"nested new directory":           {filepath.Join("a", "b") + string(filepath.Separator), false},
 		"new directory with a dot":       {"sub" + string(filepath.Separator) + ".", false},
 		"below a file":                   {filepath.Join("existing.json", "new.json"), false},
+		"name above the length limit":    {strings.Repeat("n", 300), false},
+		"new directory with such a name": {filepath.Join("sub", strings.Repeat("n", 300), "new.json"), false},
+		"such a name in a new directory": {filepath.Join("sub", strings.Repeat("n", 300)), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -34,22 +40,40 @@ func TestVerifyWritableAgreesWithWriteFileAtomicAndLeavesNoFile(t *testing.T) {
 			if err := VerifyWritable(path); (err == nil) != tc.writable {
 				t.Errorf("writable=%v, got %v", tc.writable, err)
 			}
-			var files []string
-			if err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-				if err == nil && !d.IsDir() {
-					files = append(files, p)
-				}
+			var left []string
+			if err := filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
+				left = append(left, p)
 				return err
 			}); err != nil {
 				t.Fatal(err)
 			}
 			raw, err := os.ReadFile(existing)
-			if err != nil || string(raw) != "kept" || len(files) != 1 {
-				t.Errorf("the check must not touch files: %q files=%v err=%v", raw, files, err)
+			if err != nil || string(raw) != "kept" || len(left) != 3 {
+				t.Errorf("the check must leave only the directory, the file and the subdirectory of the setup: %q left=%v err=%v", raw, left, err)
 			}
 			if err := WriteFileAtomic(path, []byte("x"), 0o600); (err == nil) != tc.writable {
 				t.Errorf("writing disagrees with the check: writable=%v, got %v", tc.writable, err)
 			}
 		})
+	}
+}
+
+func TestVerifyWritableDoesNotDisturbRunsThatShareANewDirectory(t *testing.T) {
+	const rounds, runs = 20, 8
+	for range rounds {
+		dir := filepath.Join(t.TempDir(), "out", "deep")
+		var wg sync.WaitGroup
+		for i := range runs {
+			path := filepath.Join(dir, strconv.Itoa(i)+".json")
+			wg.Go(func() {
+				if err := VerifyWritable(path); err != nil {
+					t.Errorf("a writable path was refused: %v", err)
+				}
+				if err := WriteFileAtomic(path, []byte("x"), 0o600); err != nil {
+					t.Errorf("another run's check broke this write: %v", err)
+				}
+			})
+		}
+		wg.Wait()
 	}
 }

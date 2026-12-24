@@ -48,7 +48,7 @@ func (st *kisReconcileState) applyBar(req reconcileRequest, idx *corpActionIndex
 		return pit.MarketBar{}, false, nil
 	}
 	b.Symbol, b.Market, b.IsHalted = req.symbol, req.market, isHalted
-	if !isHalted && !isBarOHLCValid(barToOHLC(b)) {
+	if !isHalted && !barToOHLC(b).Valid() {
 		return pit.MarketBar{}, false, fmt.Errorf("reconcile kis %s %s: invalid OHLC bounds", req.symbol, b.Date.ISO())
 	}
 	step := st.newBarStep(idx, kis.DualDailyBar{Bar: b, AdjClose: db.AdjClose}, isHalted)

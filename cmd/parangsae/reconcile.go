@@ -11,6 +11,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
 	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -108,7 +109,7 @@ func reconcileKRXRawBars(req reconcileRequest, byDate map[int]dayCorpActions) ([
 func normalizeKRXRawBar(req reconcileRequest, b pit.MarketBar, prevClose fixed.Price, day dayCorpActions) (pit.MarketBar, error) {
 	isHalted := b.IsHalted || b.RawOpen.IsZero() || b.Volume.IsZero()
 	b.Symbol, b.Market, b.IsHalted = req.symbol, req.market, isHalted
-	if !isHalted && !isBarOHLCValid(barToOHLC(b)) {
+	if !isHalted && !barToOHLC(b).Valid() {
 		return pit.MarketBar{}, fmt.Errorf("reconcile krx raw %s %s: invalid OHLC bounds", req.symbol, b.Date.ISO())
 	}
 	effPrev := prevClose
@@ -165,7 +166,7 @@ func reverseAdjustFChartBars(src []pit.MarketBar, req reconcileRequest, sortedAc
 				return err
 			}
 		}
-		if !b.IsHalted && !isBarOHLCValid(barToOHLC(*b)) {
+		if !b.IsHalted && !barToOHLC(*b).Valid() {
 			return fmt.Errorf("reconcile fchart %s %s: invalid reconstructed OHLC bounds", req.symbol, b.Date.ISO())
 		}
 	}
@@ -208,7 +209,7 @@ func reconcileFChartBars(req reconcileRequest, idx corpActionIndex) ([]pit.Marke
 	return outBars, nil
 }
 
-func ReconcileSymbolTimeline(req reconcileRequest) ([]pit.MarketBar, []StreamRecord, error) {
+func ReconcileSymbolTimeline(req reconcileRequest) ([]pit.MarketBar, []streamjsonl.Record, error) {
 	if err := opendart.ValidateKRXSymbol(req.symbol); err != nil {
 		return nil, nil, err
 	}

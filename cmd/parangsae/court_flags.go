@@ -65,16 +65,16 @@ func parseCourtFlags(args []string) (courtFlags, error) {
 	fs.Int64Var(&cf.maxPartBps, "max-participation-bps", 1000, "per-bar volume participation cap in bps [0..10000]; recorded in the receipt config")
 	fs.StringVar(&cf.hypothesisID, "hypothesis", "", "unique hypothesis id")
 	fs.StringVar(&cf.preregPath, "prereg", "", "path to frozen preregistration markdown; must live in <repo root>/research/prereg, whose trials.jsonl counts the run, unless --scratch-trial-log is set (exit 2)")
-	fs.StringVar(&cf.streamPath, "stream", "", "path to dev bitemporal fact stream JSONL")
-	fs.StringVar(&cf.holdoutPath, "holdout-stream", "", "optional sealed holdout stream JSONL")
+	fs.StringVar(&cf.streamPath, "stream", "", "path to dev bitemporal fact stream JSONL; exits 2 before a trial is recorded when --market can trade nothing in it before 2025-01-01")
+	fs.StringVar(&cf.holdoutPath, "holdout-stream", "", "optional sealed holdout stream JSONL; exits 2 when it shares no tradable symbol with --stream, unless the strategy chooses symbols from filings and a tradable symbol has a filing in it")
 	fs.BoolVar(&cf.unlockHoldout, "unlock-holdout", false, "run the sealed --holdout-stream; the unlock is recorded before the run and cannot be repeated, so it needs a --receipt-out that can be written; exits 2 without one, with --scratch-trial-log, or on --track=beta_audit")
 	fs.StringVar(&cf.scratchLogPath, "scratch-trial-log", "", "record the run in this scratch log instead of the canonical <repo root>/research/prereg/trials.jsonl, for reproduction and benchmarks: --prereg may live anywhere, a pass is UNCOUNTED_PASS (exit 4), the receipt says canonical=false and never supports live; exits 2 with --unlock-holdout, or when the path is blank, padded with whitespace, inside a research/prereg directory or a hard link")
-	fs.StringVar(&cf.receiptOut, "receipt-out", "", "path to save the verdict JSON receipt; optional, but --unlock-holdout requires it and exits 2 when it cannot be written")
+	fs.StringVar(&cf.receiptOut, "receipt-out", "", "path to save the verdict JSON receipt; optional, but --unlock-holdout requires it; exits 2 before a trial is recorded when it cannot be written, like the other output paths")
 	fs.StringVar(&cf.devReportOut, "dev-report-out", "", "optional path to save the dev run's daily equity, realized volatility and drawdown, and DSR at --family-trials; requires --family-trials")
 	fs.StringVar(&cf.reportHTMLOut, "report-html", "", "optional path to save an offline HTML tearsheet of the dev run and its verdict")
 	fs.IntVar(&cf.familyTrials, "family-trials", 0, "preregistered trial count of the whole strategy family (>= 1), used only for the --dev-report-out DSR; the verdict keeps the trial log's M")
-	fs.Int64Var(&cf.initialKRW, "initial-krw", 100_000_000, "initial cash in KRW")
-	fs.Int64Var(&cf.idleRateBps, "idle-rate-bps", 300, "risk-free idle cash parking rate in bps")
+	fs.Int64Var(&cf.initialKRW, "initial-krw", 100_000_000, "initial cash in KRW, above 0")
+	fs.Int64Var(&cf.idleRateBps, "idle-rate-bps", 300, "risk-free idle cash parking rate in bps, 0 or more")
 	if err := parseFlagsOnly(fs, args); err != nil {
 		return courtFlags{}, err
 	}

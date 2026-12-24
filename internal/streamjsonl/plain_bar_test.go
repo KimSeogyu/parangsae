@@ -1,4 +1,4 @@
-package main
+package streamjsonl
 
 import (
 	"encoding/json"
@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
@@ -15,13 +16,22 @@ import (
 
 const plainBarExample = `{"kind":"bar","date":"2022-01-03","event_ts":1641191400000000,"available_ts":1641191400000000,"received_ts":1641191400000000,"symbol":"069500","market":"KRX_ETF","bar":{"raw_open":"40050","raw_high":"40345.5","raw_low":"39825","raw_close":"39965","prev_close":"39870","volume":"4923712","is_halted":false,"is_delisted":false,"verified_raw":true}}`
 
+func mustPrice(t *testing.T, units int64) fixed.Price {
+	t.Helper()
+	px, err := fixed.PriceFromInt(units)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return px
+}
+
 func assertPlainBarAgreesWithJSON(t *testing.T, line string) bool {
 	t.Helper()
 	plain, ok := decodePlainBarLine([]byte(line))
 	if !ok {
 		return false
 	}
-	want, err := decodeStreamRecordJSON([]byte(line))
+	want, err := decodeJSON([]byte(line))
 	if err != nil {
 		t.Fatalf("plain decoder accepted a line encoding/json rejects with %v:\n%s", err, line)
 	}
@@ -36,9 +46,9 @@ func TestPlainBarDecoderReadsEveryBarTheCollectorWrites(t *testing.T) {
 	day := timeline.MakeDate(2024, time.December, 30)
 	for _, market := range []instrument.Market{instrument.MarketKRXETF, instrument.MarketKRXKOSPI, instrument.MarketKRXKOSDAQ, instrument.MarketUS} {
 		for _, flag := range []bool{false, true} {
-			rec, err := barToStreamRecord(pit.MarketBar{
-				Date: day, Symbol: "069500", Market: market, RawOpen: wp9Px(100), RawHigh: wp9Px(120), RawLow: wp9Px(90), RawClose: wp9Px(110),
-				PrevClose: wp9Px(99), IsHalted: flag, IsDelisted: flag, VerifiedRaw: !flag,
+			rec, err := BarRecord(pit.MarketBar{
+				Date: day, Symbol: "069500", Market: market, RawOpen: mustPrice(t, 100), RawHigh: mustPrice(t, 120), RawLow: mustPrice(t, 90), RawClose: mustPrice(t, 110),
+				PrevClose: mustPrice(t, 99), IsHalted: flag, IsDelisted: flag, VerifiedRaw: !flag,
 			})
 			if err != nil {
 				t.Fatal(err)

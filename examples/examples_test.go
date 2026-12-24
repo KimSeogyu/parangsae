@@ -13,6 +13,7 @@ func TestExamplesRunCleanly(t *testing.T) {
 	}{
 		{dir: "./sma_crossover", wantText: "VERDICT:"},
 		{dir: "./etf_rebalance", wantText: "VERDICT: AUDIT_PASS"},
+		{dir: "./split_and_dividend", wantText: "bought 1000 shares, hold 4000, profit with the dividend 23699.975\nVERDICT: AUDIT_PASS"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.dir, func(t *testing.T) {

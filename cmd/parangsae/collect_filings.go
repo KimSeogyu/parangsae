@@ -8,6 +8,7 @@ import (
 
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 )
 
 func (cs *collectState) processDARTListItem(it opendart.ListItem) {
@@ -36,7 +37,7 @@ func (cs *collectState) processDARTListItem(it opendart.ListItem) {
 	if it.CorpName != "" {
 		cs.corpNameBySym[sym] = it.CorpName
 	}
-	if _, matched := matchEventDisclosureFamily(it.ReportNm); !matched {
+	if _, matched := streamjsonl.DisclosureFamily(it.ReportNm); !matched {
 		return
 	}
 	if !cs.selection.keepsReport(it.ReportNm) {

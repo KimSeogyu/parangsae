@@ -22,7 +22,7 @@ Every observation is a `timeline.Fact` with three times:
 - `Available`: when an observer could first know it.
 - `Received`: when the local system recorded it.
 
-`timeline.NewStream` checks that `Event` and `Available` are positive and that `Available >= Event`. It does **not** check `Received`. Only the JSONL reader of the command-line tool refuses `Received < Available`, so a stream that you build in Go can be written to a file that `court` then refuses. The Binance feed makes such facts when the exchange clock is ahead of the local one.
+`timeline.NewStream` checks that `Event` and `Available` are positive and that `Available >= Event`. It does **not** check `Received`. Only the JSONL reader, which the command-line tool and `data.LoadStreamJSONL` share, refuses `Received < Available`, so a stream that you build in Go can be written to a file that neither reads back. The Binance feed makes such facts when the exchange clock is ahead of the local one.
 
 Facts are sorted by `Available`, `Event` and `Seq`. Kind, symbol, `Received` and payload break ties, so the order of the input does not matter.
 
@@ -40,7 +40,7 @@ After every engine step `ledger.ConservationCheck` proves with `math/big.Int` th
 
 - **Bars.** An order fills on a bar that opens after the order was submitted. `volume_cap` limits the fills of a bar to `MaxParticipationBps` of its volume (10% by default) and is the default. `etf_lp`, which the command line uses for `KRX_ETF` in a beta audit, has no size limit; see [the court rules](./court.md#fill-size-of-krx-etfs).
 - **Quotes and order books.** An order walks the opposite levels of the book by price. Depth that an order took stays taken until a quote, delta or snapshot really changes that level, so none is used twice, in one step or across steps. An older sequence number is refused. A `TIFDay` order ends with its session, and `TIFMOO` and `TIFMOC` orders are rejected, because a book has no auction. When a symbol has both feeds, an order that is still open follows the rules of bars in a step with only a bar.
-- **Value of a holding.** With quotes or a book, a long is valued at the best bid and a short at the best ask, not at the midpoint; a later trade sets the value to its price. A quote with only an ask can lower the value of a long but never raise it.
+- **Value of a holding.** With quotes or a book, a long is valued at the best bid and a short at the best ask, not at the midpoint; a later trade sets the value to its price. A quote with only an ask can lower the value of a long but never raise it. A quote with only a bid may raise a long to that bid, because the long can be sold there. For a short the two sides swap roles.
 - **Intraday bars** fill the same way: an order placed on one bar fills on the next one. See the [rules of the loaders](./quickstart.md#4-import-other-formats).
 - **Short selling** needs a locate id, which `strategy.Order` cannot carry. So the public API rejects every short order, with `Config.AllowShort` too (`locate_required`).
 

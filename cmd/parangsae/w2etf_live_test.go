@@ -17,6 +17,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
 	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -139,14 +140,14 @@ func w2etfCourtStream(t *testing.T, dual map[string][]kis.DualDailyBar, days []t
 			t.Fatal(err)
 		}
 		for _, b := range bars {
-			rec, err := barToStreamRecord(b)
+			rec, err := streamjsonl.BarRecord(b)
 			if err != nil {
 				t.Fatal(err)
 			}
 			recs = append(recs, rec)
 		}
 		for _, rec := range recs {
-			fact, _, err := checkStreamRecord(rec)
+			fact, err := rec.Fact()
 			if err != nil {
 				t.Fatal(err)
 			}

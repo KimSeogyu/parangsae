@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 	"strings"
-	"time"
 
 	pubcourt "github.com/KimSeogyu/parangsae/court"
 	pubengine "github.com/KimSeogyu/parangsae/engine"
@@ -251,7 +250,7 @@ func buildCompareRequest(cf compareFlags, strats []string, logger *slog.Logger) 
 			return report.CompareRequest{}, 1
 		}
 	}
-	holdoutStart := timeline.MakeDate(2025, time.January, 1)
+	holdoutStart := courtHoldoutStart()
 	runCfg := engine.RunConfig{
 		Mode: execution.ModeBacktest, InitialCash: initCash, Costs: defaultCostScheduleForMarket(mkt),
 		IdleCashRateBps: fixed.NewBps(cf.idleRateBps), LiquidityPolicy: liqPolicy,

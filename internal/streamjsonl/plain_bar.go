@@ -1,4 +1,4 @@
-package main
+package streamjsonl
 
 import (
 	"bytes"
@@ -90,9 +90,9 @@ func (p *plainBarScanner) qty(key string) fixed.Qty {
 	return v
 }
 
-func decodePlainBarLine(line []byte) (StreamRecord, bool) {
+func decodePlainBarLine(line []byte) (Record, bool) {
 	p := plainBarScanner{rest: line}
-	rec := StreamRecord{
+	rec := Record{
 		Kind:        "bar",
 		Date:        p.date(`{"kind":"bar","date":`),
 		EventTs:     timeline.NewEventTs(p.micros(`,"event_ts":`)),
@@ -100,7 +100,7 @@ func decodePlainBarLine(line []byte) (StreamRecord, bool) {
 		ReceivedTs:  timeline.NewReceivedTs(p.micros(`,"received_ts":`)),
 		Symbol:      p.text(`,"symbol":`),
 		Market:      p.text(`,"market":`),
-		Bar: &StreamBar{
+		Bar: &Bar{
 			RawOpen:     p.price(`,"bar":{"raw_open":`),
 			RawHigh:     p.price(`,"raw_high":`),
 			RawLow:      p.price(`,"raw_low":`),

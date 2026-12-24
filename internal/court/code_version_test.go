@@ -27,15 +27,10 @@ const (
 var (
 	courtSourceDirs = []string{
 		"internal/court", "internal/engine", "internal/eval", "internal/event", "internal/execution", "internal/fixed",
-		"internal/forward", "internal/instrument", "internal/ledger", "internal/pit", "internal/timeline",
+		"internal/forward", "internal/instrument", "internal/ledger", "internal/pit", "internal/streamjsonl", "internal/timeline",
 	}
 	courtCommandPrefixes = []string{"court", "strategy_", "stream_"}
-	courtInputValidators = map[string]bool{
-		"github.com/KimSeogyu/parangsae/internal/ingest/opendart": true,
-		"barOHLC":                     true,
-		"isBarOHLCValid":              true,
-		"derivedCorpActionProvenance": true,
-	}
+	courtInputValidators = map[string]bool{"github.com/KimSeogyu/parangsae/internal/ingest/opendart": true}
 )
 
 func isCourtCommandFile(name string) bool {

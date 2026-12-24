@@ -2,7 +2,9 @@ package court
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 
@@ -12,6 +14,8 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
+
+var ErrNoSharedSymbol = errors.New("court: the holdout stream shares no tradable symbol with the development stream")
 
 type pricedFact struct {
 	symbol  string
@@ -77,6 +81,52 @@ func checkHoldoutMarkets(req TrialRequest, devStream *timeline.Stream) holdoutPr
 
 func tradesInAccount(account, m instrument.Market) bool {
 	return m != instrument.MarketCryptoPerp && ledger.MarketCurrency(m) == ledger.MarketCurrency(account)
+}
+
+func tradableSymbolsOf(stream *timeline.Stream, account instrument.Market) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for f := range factsOf(stream) {
+			p, priced := pricedFactOf(f, account)
+			tradable := priced && (p.canFill || p.isBook) && tradesInAccount(account, cmp.Or(p.market, account))
+			if tradable && !yield(p.symbol) {
+				return
+			}
+		}
+	}
+}
+
+func CheckSharedSymbol(req TrialRequest) error {
+	if req.HoldoutStream == nil {
+		return nil
+	}
+	account, judged := req.Config.Costs.Market, make(map[string]bool)
+	for sym := range tradableSymbolsOf(engine.FilterDevStream(req.Stream, req.Config.HoldoutStart), account) {
+		judged[sym] = true
+	}
+	first, unseen := "", make(map[string]bool)
+	for sym := range tradableSymbolsOf(req.HoldoutStream, account) {
+		if judged[sym] {
+			return nil
+		}
+		first, unseen[sym] = cmp.Or(first, sym), true
+	}
+	err := fmt.Errorf("%w: %d tradable symbols in development, first other symbol in the holdout %q", ErrNoSharedSymbol, len(judged), first)
+	if !req.SelectsByFilings {
+		return err
+	}
+	if hasFilingOf(req.HoldoutStream, unseen) {
+		return nil
+	}
+	return fmt.Errorf("%w, and none of the %d tradable symbols in the holdout has a filing there", err, len(unseen))
+}
+
+func hasFilingOf(stream *timeline.Stream, symbols map[string]bool) bool {
+	for f := range factsOf(stream) {
+		if f.Kind == timeline.FactDisclosure && symbols[f.Symbol] {
+			return true
+		}
+	}
+	return false
 }
 
 func anyOrderCanFill(stream *timeline.Stream, cfg engine.RunConfig) bool {

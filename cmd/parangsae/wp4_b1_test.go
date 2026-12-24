@@ -13,6 +13,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/event"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -42,23 +43,23 @@ func wp4AfterHoursFilings() []opendart.RawDisclosure {
 	}
 }
 
-func wp4CollectShapedDisclosureRecords(t *testing.T, raws []opendart.RawDisclosure) []StreamRecord {
+func wp4CollectShapedDisclosureRecords(t *testing.T, raws []opendart.RawDisclosure) []streamjsonl.Record {
 	t.Helper()
 	linked, err := opendart.LinkAmendmentChains(raws)
 	if err != nil {
 		t.Fatalf("LinkAmendmentChains: %v", err)
 	}
-	var recs []StreamRecord
+	var recs []streamjsonl.Record
 	for _, ld := range linked {
 		fdt, err := parseFilingDate(ld.Item)
 		if err != nil {
 			t.Fatal(err)
 		}
-		fam, ok := matchEventDisclosureFamily(ld.Item.ReportNm)
+		fam, ok := streamjsonl.DisclosureFamily(ld.Item.ReportNm)
 		if !ok {
 			t.Fatalf("no event family for %q", ld.Item.ReportNm)
 		}
-		recs = append(recs, StreamRecord{
+		recs = append(recs, streamjsonl.Record{
 			Kind:        "disclosure",
 			Date:        fdt,
 			EventTs:     ld.EventTs,
@@ -66,7 +67,7 @@ func wp4CollectShapedDisclosureRecords(t *testing.T, raws []opendart.RawDisclosu
 			ReceivedTs:  timeline.NewReceivedTs(ld.AvailableTs.Micros()),
 			Symbol:      ld.Item.StockCode,
 			Market:      "KRX_KOSDAQ",
-			Disclosure: &StreamDisclosure{
+			Disclosure: &streamjsonl.Disclosure{
 				Family:     fam,
 				RceptNo:    ld.Item.RceptNo,
 				Supersedes: ld.Supersedes,
@@ -87,21 +88,21 @@ func wp4FilingEOD(t *testing.T, compact string) timeline.UtcMicros {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return d.KSTMarketOpenMicros() + eod1800OffsetMicros
+	return d.KSTMarketOpenMicros() + streamjsonl.EOD1800OffsetMicros
 }
 
-func wp4ReadStreamRecords(t *testing.T, path string) []StreamRecord {
+func wp4ReadStreamRecords(t *testing.T, path string) []streamjsonl.Record {
 	t.Helper()
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	var out []StreamRecord
+	var out []streamjsonl.Record
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 1<<20), 1<<24)
 	for sc.Scan() {
-		var rec StreamRecord
+		var rec streamjsonl.Record
 		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil {
 			t.Fatal(err)
 		}
@@ -186,7 +187,7 @@ func TestWP4StreamWriteKeepsSubmissionDayEventTsOfAfterHoursFiling(t *testing.T)
 	submittedEvent := submitted.KSTMarketOpenMicros() + 8*3600*1_000_000
 	rec.EventTs = timeline.NewEventTs(submittedEvent)
 	path := filepath.Join(t.TempDir(), "submission_day_event.jsonl")
-	if err := WriteStreamJSONL(path, []StreamRecord{rec}); err != nil {
+	if err := WriteStreamJSONL(path, []streamjsonl.Record{rec}); err != nil {
 		t.Fatalf("WriteStreamJSONL rejected after-hours filing with submission-day event_ts: %v", err)
 	}
 	written := wp4ReadStreamRecords(t, path)
@@ -208,18 +209,18 @@ func TestWP4StreamWriteKeepsSubmissionDayEventTsOfAfterHoursFiling(t *testing.T)
 func TestWP4StreamWriteStillRejectsFilingDatedBeforeSubmission(t *testing.T) {
 	t.Parallel()
 	early := timeline.MakeDate(2024, time.December, 12)
-	ts := early.KSTMarketOpenMicros() + eod1800OffsetMicros
-	rec := StreamRecord{
+	ts := early.KSTMarketOpenMicros() + streamjsonl.EOD1800OffsetMicros
+	rec := streamjsonl.Record{
 		Kind: "disclosure", Date: early,
 		EventTs: timeline.NewEventTs(ts), AvailableTs: timeline.NewAvailableTs(ts), ReceivedTs: timeline.NewReceivedTs(ts),
 		Symbol: "023440", Market: "KRX_KOSDAQ",
-		Disclosure: &StreamDisclosure{
+		Disclosure: &streamjsonl.Disclosure{
 			Family: event.FamilyRights, RceptNo: "20241213000657",
 			ReportName: "[기재정정]주요사항보고서(유상증자결정)",
 			PlainText:  "신주의 종류와 수 보통주식 1,000,000주\n예정발행가액 7,000원",
 		},
 	}
-	err := WriteStreamJSONL(filepath.Join(t.TempDir(), "early.jsonl"), []StreamRecord{rec})
+	err := WriteStreamJSONL(filepath.Join(t.TempDir(), "early.jsonl"), []streamjsonl.Record{rec})
 	if err == nil || !strings.Contains(err.Error(), "mismatches rcept_no prefix") {
 		t.Fatalf("expected rcept_no prefix rejection for a date before submission, got %v", err)
 	}
@@ -231,7 +232,7 @@ func TestWP4StreamWriteKeepsRejectingAcausalAfterHoursFiling(t *testing.T) {
 	rec := recs[0]
 	rec.AvailableTs = timeline.NewAvailableTs(rec.EventTs.Micros() - 3600*1_000_000)
 	rec.ReceivedTs = timeline.NewReceivedTs(rec.AvailableTs.Micros())
-	err := WriteStreamJSONL(filepath.Join(t.TempDir(), "acausal.jsonl"), []StreamRecord{rec})
+	err := WriteStreamJSONL(filepath.Join(t.TempDir(), "acausal.jsonl"), []streamjsonl.Record{rec})
 	if !errors.Is(err, timeline.ErrAcausalTimestamp) {
 		t.Fatalf("expected acausal after-hours filing to stay rejected, got %v", err)
 	}
@@ -244,7 +245,7 @@ func TestWP4StreamDecodeKeepsStrictSubmissionDate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = DecodeStreamJSONL(strings.NewReader(string(line) + "\n"))
+	_, _, err = streamjsonl.Decode(strings.NewReader(string(line) + "\n"))
 	if err == nil || !strings.Contains(err.Error(), "mismatches rcept_no prefix") {
 		t.Fatalf("expected decoder to keep rejecting date != rcept_no prefix, got %v", err)
 	}

@@ -7,32 +7,15 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-type barOHLC struct {
-	open  fixed.Price
-	high  fixed.Price
-	low   fixed.Price
-	close fixed.Price
-}
-
-func isBarOHLCValid(b barOHLC) bool {
-	return !b.open.IsZero() &&
-		!b.high.IsZero() &&
-		!b.low.IsZero() &&
-		!b.close.IsZero() &&
-		b.low.Ticks() <= b.open.Ticks() &&
-		b.open.Ticks() <= b.high.Ticks() &&
-		b.low.Ticks() <= b.close.Ticks() &&
-		b.close.Ticks() <= b.high.Ticks()
-}
-
-func isBarOnKRXTickGrid(b barOHLC, market instrument.Market, dt timeline.Date) bool {
-	return instrument.IsOnKRXTickGrid(b.open, market, dt) &&
-		instrument.IsOnKRXTickGrid(b.high, market, dt) &&
-		instrument.IsOnKRXTickGrid(b.low, market, dt) &&
-		instrument.IsOnKRXTickGrid(b.close, market, dt)
+func isBarOnKRXTickGrid(b streamjsonl.OHLC, market instrument.Market, dt timeline.Date) bool {
+	return instrument.IsOnKRXTickGrid(b.Open, market, dt) &&
+		instrument.IsOnKRXTickGrid(b.High, market, dt) &&
+		instrument.IsOnKRXTickGrid(b.Low, market, dt) &&
+		instrument.IsOnKRXTickGrid(b.Close, market, dt)
 }
 
 type splitRatio struct {
