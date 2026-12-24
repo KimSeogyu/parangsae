@@ -2,7 +2,6 @@ package engine
 
 import (
 	"cmp"
-	"math"
 	"slices"
 	"sort"
 
@@ -12,12 +11,8 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-type depthLevel struct {
-	ask        bool
-	priceTicks int64
-}
-
 type takenDepth struct {
+	priceTicks int64
 	shownTicks int64
 	takenTicks int64
 }
@@ -25,6 +20,7 @@ type takenDepth struct {
 type bookSide struct {
 	ask            bool
 	levels         []pit.BookLevel
+	takenWorstUp   []takenDepth
 	quoteOnlyTicks int64
 }
 
@@ -32,7 +28,6 @@ type matchingBook struct {
 	market  instrument.Market
 	bids    bookSide
 	asks    bookSide
-	taken   map[depthLevel]takenDepth
 	l2Us    timeline.UtcMicros
 	quoteUs timeline.UtcMicros
 }
@@ -47,7 +42,7 @@ func (s bookSession) contains(us timeline.UtcMicros) bool {
 }
 
 func newMatchingBook() *matchingBook {
-	return &matchingBook{asks: bookSide{ask: true}, taken: make(map[depthLevel]takenDepth)}
+	return &matchingBook{asks: bookSide{ask: true}}
 }
 
 func searchBookLevel(levels []pit.BookLevel, priceTicks int64, descending bool) (int, bool) {
@@ -64,11 +59,55 @@ func (s *bookSide) best() fixed.Price {
 	return s.levels[0].Price
 }
 
-func (s *bookSide) set(lv pit.BookLevel) {
+func (s *bookSide) show(lv pit.BookLevel) {
 	if lv.Price.Ticks() == s.quoteOnlyTicks {
 		s.quoteOnlyTicks = 0
 	}
 	s.levels = upsertBookLevel(s.levels, lv, !s.ask)
+	if i, taken := s.searchTaken(lv.Price.Ticks()); taken && s.takenWorstUp[i].shownTicks != lv.Qty.Ticks() {
+		s.takenWorstUp = slices.Delete(s.takenWorstUp, i, i+1)
+	}
+}
+
+func (s *bookSide) replace(levels []pit.BookLevel) {
+	s.levels, s.quoteOnlyTicks = append(s.levels[:0], levels...), 0
+	s.takenWorstUp = slices.DeleteFunc(s.takenWorstUp, func(t takenDepth) bool { return s.shownAt(t.priceTicks) != t.shownTicks })
+}
+
+func (s *bookSide) shownAt(priceTicks int64) int64 {
+	if i, found := searchBookLevel(s.levels, priceTicks, !s.ask); found {
+		return s.levels[i].Qty.Ticks()
+	}
+	return 0
+}
+
+func (s *bookSide) searchTaken(priceTicks int64) (int, bool) {
+	return slices.BinarySearchFunc(s.takenWorstUp, priceTicks, func(t takenDepth, px int64) int {
+		return levelOrderCmp(px, t.priceTicks, !s.ask)
+	})
+}
+
+func (s *bookSide) takenAt(priceTicks int64) int64 {
+	if i, taken := s.searchTaken(priceTicks); taken {
+		return s.takenWorstUp[i].takenTicks
+	}
+	return 0
+}
+
+func (s *bookSide) take(priceTicks, qtyTicks int64) {
+	i, taken := s.searchTaken(priceTicks)
+	if !taken {
+		s.takenWorstUp = slices.Insert(s.takenWorstUp, i, takenDepth{priceTicks: priceTicks, shownTicks: s.shownAt(priceTicks)})
+	}
+	s.takenWorstUp[i].takenTicks += qtyTicks
+}
+
+func (s *bookSide) forgetTakenBefore(priceTicks int64) {
+	i, taken := s.searchTaken(priceTicks)
+	if taken {
+		i++
+	}
+	s.takenWorstUp = s.takenWorstUp[:i]
 }
 
 func (s *bookSide) dropQuoteOnly() {
@@ -86,9 +125,8 @@ func (b *matchingBook) side(ask bool) *bookSide {
 }
 
 func (b *matchingBook) replaceBySnapshot(l2 *symbolL2Book, receivedUs timeline.UtcMicros) {
-	b.bids.levels, b.asks.levels = append(b.bids.levels[:0], l2.bids...), append(b.asks.levels[:0], l2.asks...)
-	b.bids.quoteOnlyTicks, b.asks.quoteOnlyTicks = 0, 0
-	clear(b.taken)
+	b.bids.replace(l2.bids)
+	b.asks.replace(l2.asks)
 	b.market, b.l2Us = cmp.Or(l2.market, b.market), receivedUs
 }
 
@@ -97,31 +135,23 @@ func (b *matchingBook) applyQuote(q pit.QuoteL1, receivedUs timeline.UtcMicros) 
 		b.market = q.Market
 	}
 	b.quoteUs = receivedUs
-	b.applyQuotedSide(&b.bids, pit.BookLevel{Price: q.BidPrice, Qty: q.BidQty})
-	b.applyQuotedSide(&b.asks, pit.BookLevel{Price: q.AskPrice, Qty: q.AskQty})
+	b.bids.applyQuoted(pit.BookLevel{Price: q.BidPrice, Qty: q.BidQty})
+	b.asks.applyQuoted(pit.BookLevel{Price: q.AskPrice, Qty: q.AskQty})
 }
 
-func (b *matchingBook) applyQuotedSide(s *bookSide, top pit.BookLevel) {
+func (s *bookSide) applyQuoted(top pit.BookLevel) {
 	s.dropQuoteOnly()
 	if top.Qty.IsZero() {
-		s.levels = s.levels[:0]
-		b.forgetTakenBefore(s.ask, worstPriceTicks(s.ask))
+		s.levels, s.takenWorstUp = s.levels[:0], s.takenWorstUp[:0]
 		return
 	}
 	i, inL2 := searchBookLevel(s.levels, top.Price.Ticks(), !s.ask)
 	s.levels = slices.Delete(s.levels, 0, i)
-	b.forgetTakenBefore(s.ask, top.Price.Ticks())
-	b.show(s, top)
+	s.forgetTakenBefore(top.Price.Ticks())
+	s.show(top)
 	if !inL2 {
 		s.quoteOnlyTicks = top.Price.Ticks()
 	}
-}
-
-func worstPriceTicks(ask bool) int64 {
-	if ask {
-		return math.MaxInt64
-	}
-	return 0
 }
 
 func (b *matchingBook) applyDelta(ob pit.OrderBookL2, receivedUs timeline.UtcMicros) {
@@ -134,10 +164,10 @@ func (b *matchingBook) applyDelta(ob pit.OrderBookL2, receivedUs timeline.UtcMic
 	}
 	b.l2Us = receivedUs
 	for _, lv := range ob.Bids {
-		b.show(&b.bids, lv)
+		b.bids.show(lv)
 	}
 	for _, lv := range ob.Asks {
-		b.show(&b.asks, lv)
+		b.asks.show(lv)
 	}
 	b.dropCrossedQuote()
 }
@@ -145,34 +175,11 @@ func (b *matchingBook) applyDelta(ob pit.OrderBookL2, receivedUs timeline.UtcMic
 func (b *matchingBook) dropCrossedQuote() {
 	if ask := b.asks.best().Ticks(); ask > 0 && b.bids.quoteOnlyTicks > ask {
 		b.bids.dropQuoteOnly()
-		b.forgetTakenBefore(false, ask)
+		b.bids.forgetTakenBefore(ask)
 	}
 	if bid := b.bids.best().Ticks(); b.asks.quoteOnlyTicks > 0 && b.asks.quoteOnlyTicks < bid {
 		b.asks.dropQuoteOnly()
-		b.forgetTakenBefore(true, bid)
-	}
-}
-
-func (b *matchingBook) show(s *bookSide, lv pit.BookLevel) {
-	s.set(lv)
-	key := depthLevel{ask: s.ask, priceTicks: lv.Price.Ticks()}
-	if rec, taken := b.taken[key]; taken && rec.shownTicks != lv.Qty.Ticks() {
-		delete(b.taken, key)
-	}
-}
-
-func (b *matchingBook) forgetTakenBefore(ask bool, priceTicks int64) {
-	for key := range b.taken {
-		if key.ask == ask && levelOrderCmp(key.priceTicks, priceTicks, !ask) < 0 {
-			delete(b.taken, key)
-		}
-	}
-}
-
-func (b *matchingBook) take(key depthLevel, qtyTicks int64) {
-	levels := b.side(key.ask).levels
-	if i, found := searchBookLevel(levels, key.priceTicks, !key.ask); found {
-		b.taken[key] = takenDepth{shownTicks: levels[i].Qty.Ticks(), takenTicks: b.taken[key].takenTicks + qtyTicks}
+		b.asks.forgetTakenBefore(bid)
 	}
 }
 

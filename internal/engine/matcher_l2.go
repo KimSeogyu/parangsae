@@ -132,7 +132,7 @@ func planBookMatches(book *matchingBook, po pendingOrder, session bookSession) (
 		if !bookLevelCrosses(po.req, lv.Price) {
 			break
 		}
-		avail := lv.Qty.Ticks() - book.taken[depthLevel{ask: isBuy, priceTicks: lv.Price.Ticks()}].takenTicks
+		avail := lv.Qty.Ticks() - book.side(isBuy).takenAt(lv.Price.Ticks())
 		if avail <= 0 {
 			continue
 		}
@@ -266,7 +266,7 @@ func (rs *runState) commitBookSlicesLoop(bctx bookFillCtx, slices []bookFillSlic
 			rs.rejectOrder(bctx.dt, bctx.bookDate, bctx.po.req, err.Error())
 			return filledTicks, true, nil
 		}
-		rs.books.matching[bctx.po.req.Symbol].take(depthLevel{ask: isBuy, priceTicks: sl.price.Ticks()}, sl.qtyTicks)
+		rs.books.matching[bctx.po.req.Symbol].side(isBuy).take(sl.price.Ticks(), sl.qtyTicks)
 		rs.seedMarkFromFill(bctx.po.req.Symbol, sl.price)
 		rs.recordFill(bctx.dt, prep.ev, true)
 		if err := rs.recordFillEpisode(fillEpisodeUpdate{

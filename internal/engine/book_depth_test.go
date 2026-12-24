@@ -161,7 +161,10 @@ func TestTakenDepthStaysTakenUntilItsLevelIsUpdated(t *testing.T) {
 		"delta updating the level":           {repeat(book, marketData{kind: "delta", ask: "100x7"}, marketData{kind: "trade", bid: "105x1"}), "100x5 100x7"},
 		"quote updating the size":            {repeat(quote, marketData{kind: "quote", bid: "99x5", ask: "100x7"}, marketData{kind: "trade", bid: "105x1"}), "100x5 100x7"},
 		"quote leaving and coming back":      {repeat(quote, marketData{kind: "quote", bid: "99x5", ask: "101x5"}, marketData{kind: "quote", bid: "99x5", ask: "100x5"}), "100x5 100x5"},
-		"snapshot replacing the whole book":  {repeat(book, marketData{kind: "snapshot", bid: "99x5", ask: "100x5"}, marketData{kind: "trade", bid: "105x1"}), "100x5 100x5"},
+		"snapshots repeating the level":      {repeat(book, marketData{kind: "snapshot", bid: "98x7", ask: "100x5"}, marketData{kind: "snapshot", bid: "97x7", ask: "100x5"}), "100x5"},
+		"snapshot updating the size":         {repeat(book, marketData{kind: "snapshot", bid: "99x5", ask: "100x7"}, marketData{kind: "trade", bid: "105x1"}), "100x5 100x7"},
+		"snapshot without the level":         {repeat(book, marketData{kind: "snapshot", bid: "99x5", ask: "101x5"}, marketData{kind: "snapshot", bid: "99x5", ask: "100x5"}), "100x5 100x5"},
+		"snapshot with an empty side":        {repeat(book, marketData{kind: "snapshot", bid: "99x5"}, marketData{kind: "snapshot", bid: "99x5", ask: "100x5"}), "100x5 100x5"},
 		"level deleted, then added by delta": {repeat(book, marketData{kind: "delta", ask: "100x0"}, marketData{kind: "delta", ask: "100x4"}), "100x5 100x4"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -170,6 +173,29 @@ func TestTakenDepthStaysTakenUntilItsLevelIsUpdated(t *testing.T) {
 				t.Fatalf("fills %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSnapshotsDeltasAndQuotesOfTheSameMarketFillAlike(t *testing.T) {
+	for name, next := range map[string]func(i int) marketData{
+		"snapshots": func(i int) marketData {
+			return marketData{kind: "snapshot", bid: fmt.Sprintf("99x%d", 10+i), ask: "100x5"}
+		},
+		"deltas": func(i int) marketData { return marketData{kind: "delta", bid: fmt.Sprintf("99x%d", 10+i)} },
+		"quotes": func(i int) marketData {
+			return marketData{kind: "quote", bid: fmt.Sprintf("99x%d", 10+i), ask: "100x5"}
+		},
+	} {
+		data := []marketData{{kind: "snapshot", bid: "99x5", ask: "100x5"}}
+		for i := range 60 {
+			d := next(i)
+			d.at = time.Duration(i+1) * time.Second
+			data = append(data, d)
+		}
+		res := runOrders(t, data, usBookCfg(t, 1), map[int][]execution.OrderRequest{0: {order(t, ledger.SideBuy, 500, 100, execution.TIFDay)}})
+		if got := fillLog(res); got != "100x5" {
+			t.Errorf("%s: fills %q, want the 5 shares that the ask shows for the whole minute", name, got)
+		}
 	}
 }
 
