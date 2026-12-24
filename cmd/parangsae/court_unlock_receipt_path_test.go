@@ -22,6 +22,7 @@ func TestCourtKeepsTheHoldoutSealedWithoutAWritableReceiptPath(t *testing.T) {
 		"blank receipt path":  {"--receipt-out= "},
 		"path is a directory": {"--receipt-out=" + t.TempDir()},
 		"below a file":        {"--receipt-out=" + filepath.Join(f.dev, "receipt.json")},
+		"new directory":       {"--receipt-out=" + filepath.Join(f.dir, "receipts") + string(filepath.Separator)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			requireRefusedWithoutTouchingFiles(t, f.dir, append(unlock[:len(unlock):len(unlock)], extra...))

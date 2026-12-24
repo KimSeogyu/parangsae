@@ -28,6 +28,7 @@ var (
 	ErrPathOutsideRoot    = errors.New("forward: source path outside repo root")
 	ErrDuplicateSource    = errors.New("forward: duplicate source path in manifest")
 	ErrTrialChainBroken   = errors.New("forward: trial log hash chain broken")
+	errNamesDirectory     = errors.New("forward: path names a directory, not a file")
 
 	ErrInvalidHoldoutResult = errors.New("forward: holdout result does not close an open holdout unlock")
 )
@@ -65,6 +66,9 @@ func syncDir(dir string) error {
 }
 
 func stageBeside(path string, data []byte, perm os.FileMode) (string, error) {
+	if _, name := filepath.Split(path); name == "" || name == "." || name == ".." {
+		return "", fmt.Errorf("%w: %q", errNamesDirectory, path)
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("atomic mkdir: %w", err)

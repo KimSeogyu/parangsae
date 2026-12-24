@@ -12,11 +12,14 @@ func TestVerifyWritableAgreesWithWriteFileAtomicAndLeavesNoFile(t *testing.T) {
 		path     string
 		writable bool
 	}{
-		"new file":      {"new.json", true},
-		"new directory": {filepath.Join("sub", "new.json"), true},
-		"existing file": {"existing.json", true},
-		"directory":     {"taken", false},
-		"below a file":  {filepath.Join("existing.json", "new.json"), false},
+		"new file":                       {"new.json", true},
+		"new directory":                  {filepath.Join("sub", "new.json"), true},
+		"existing file":                  {"existing.json", true},
+		"directory":                      {"taken", false},
+		"new directory with a separator": {"sub" + string(filepath.Separator), false},
+		"nested new directory":           {filepath.Join("a", "b") + string(filepath.Separator), false},
+		"new directory with a dot":       {"sub" + string(filepath.Separator) + ".", false},
+		"below a file":                   {filepath.Join("existing.json", "new.json"), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -27,7 +30,7 @@ func TestVerifyWritableAgreesWithWriteFileAtomicAndLeavesNoFile(t *testing.T) {
 			if err := os.Mkdir(filepath.Join(dir, "taken"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			path := filepath.Join(dir, tc.path)
+			path := dir + string(filepath.Separator) + tc.path
 			if err := VerifyWritable(path); (err == nil) != tc.writable {
 				t.Errorf("writable=%v, got %v", tc.writable, err)
 			}
