@@ -26,6 +26,7 @@ import (
 	"github.com/KimSeogyu/parangsae/fixed"
 	"github.com/KimSeogyu/parangsae/instrument"
 	intforward "github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 	intledger "github.com/KimSeogyu/parangsae/internal/ledger"
 	intpit "github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/timeline"
@@ -103,7 +104,8 @@ type streamSeriesJSON struct {
 	RevisionID string            `json:"revision_id,omitempty"`
 }
 
-// WriteStreamJSONL encodes stream into canonical bitemporal JSONL lines at path.
+// WriteStreamJSONL encodes stream into canonical bitemporal JSONL lines at path. A bar of a KRX market
+// whose symbol is not six digits or capital letters is an error, because no command could read it back.
 func WriteStreamJSONL(path string, stream *timeline.Stream) error {
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("%w: empty output path", ErrUnsupportedFormat)
@@ -191,6 +193,11 @@ func barFactRecord(base streamRecordJSON, bar intpit.MarketBar) (streamRecordJSO
 	mktStr, err := formatMarket(bar.Market)
 	if err != nil {
 		return streamRecordJSON{}, err
+	}
+	if instrument.IsKRXExchangeMarket(bar.Market) {
+		if err := opendart.ValidateKRXSymbol(bar.Symbol); err != nil {
+			return streamRecordJSON{}, err
+		}
 	}
 	base.Kind = "bar"
 	base.Date = bar.Date
