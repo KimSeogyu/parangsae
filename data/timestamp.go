@@ -20,14 +20,15 @@ const (
 	microsPerDay          = 24 * 60 * microsPerMinute
 
 	earliestEpochYear = 1980
-	latestEpochYear   = 2100
+	firstRefusedYear  = 2100
 
 	usOpenAfterMidnight = 9*time.Hour + 30*time.Minute
 	usClockChangeHour   = 2 * time.Hour
 )
 
 var (
-	errImplausibleEpoch = fmt.Errorf("%w: epoch outside the years %d to %d", timeline.ErrInvalidTimestamp, earliestEpochYear, latestEpochYear-1)
+	errImplausibleEpoch = fmt.Errorf("%w: epoch outside the years %d to %d", timeline.ErrInvalidTimestamp, earliestEpochYear, firstRefusedYear-1)
+	errTooLate          = fmt.Errorf("%w: no time after the year %d is read", timeline.ErrInvalidTimestamp, firstRefusedYear-1)
 	errMissingClock     = errors.New("a date without a time of day does not place a tick, quote or book record")
 )
 
@@ -38,7 +39,17 @@ type rowStamp struct {
 }
 
 func parseRowStamp(raw string, market instrument.Market) (rowStamp, error) {
-	s := strings.TrimSpace(raw)
+	stamp, err := readRowStamp(strings.TrimSpace(raw), market)
+	if err != nil {
+		return rowStamp{}, err
+	}
+	if stamp.written.Year() >= firstRefusedYear {
+		return rowStamp{}, fmt.Errorf("%w: %q", errTooLate, raw)
+	}
+	return stamp, nil
+}
+
+func readRowStamp(s string, market instrument.Market) (rowStamp, error) {
 	if s == "" {
 		return rowStamp{}, timeline.ErrInvalidDate
 	}
@@ -113,7 +124,7 @@ func normalizeEpochMicros(raw int64) (timeline.UtcMicros, error) {
 }
 
 func requirePlausibleEpoch(us timeline.UtcMicros) error {
-	if year := time.UnixMicro(int64(us)).UTC().Year(); year < earliestEpochYear || year >= latestEpochYear {
+	if year := time.UnixMicro(int64(us)).UTC().Year(); year < earliestEpochYear || year >= firstRefusedYear {
 		return errImplausibleEpoch
 	}
 	return nil

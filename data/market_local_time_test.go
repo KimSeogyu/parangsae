@@ -161,6 +161,31 @@ func TestImplausibleEpochsAreRefused(t *testing.T) {
 	}
 }
 
+func TestWrittenTimesFrom2100OnAreRefused(t *testing.T) {
+	for _, stamp := range []string{"9999-12-31T00:00:00Z", "9999-12-31 23:59:59", "2100-01-01T00:00:00", "2100-01-01 09:30:00-05:00"} {
+		for name, load := range instantLoaders {
+			if _, err := load(stamp, instrument.MarketUS); !errors.Is(err, ErrInvalidCSV) || !errors.Is(err, timeline.ErrInvalidTimestamp) {
+				t.Errorf("%s %q: err = %v, want ErrInvalidTimestamp", name, stamp, err)
+			}
+		}
+	}
+	for _, stamp := range []string{"9999-12-31", "9999-12-31 16:00:00"} {
+		if _, err := LoadOHLCVCSV(strings.NewReader(dailyCSV("2024-01-02", stamp)), "SPY", instrument.MarketUS, WithInterval(instrument.Interval1D)); !errors.Is(err, timeline.ErrInvalidTimestamp) {
+			t.Errorf("daily bar %q: err = %v, want ErrInvalidTimestamp", stamp, err)
+		}
+	}
+}
+
+func TestWrittenDailyStampsBefore1980Load(t *testing.T) {
+	stream, err := LoadOHLCVCSV(strings.NewReader(dailyCSV("1975-01-02 16:00:00", "1975-01-03 16:00:00")), "SPY", instrument.MarketUS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bars := streamPayloads[intpit.MarketBar](stream); len(bars) != 2 || bars[0].Date.ISO() != "1975-01-02" {
+		t.Fatalf("bars = %+v, want the two sessions of 1975", bars)
+	}
+}
+
 func TestOpeningBookSnapshotStaysBeforeItsFirstDelta(t *testing.T) {
 	lines := `{"timestamp":"2024-01-02T09:00:00+09:00","is_snapshot":true,"sequence":1,"bids":[{"price":"70000","qty":"1"}],"asks":[{"price":"70100","qty":"1"}]}
 {"timestamp":"2024-01-02T09:00:01+09:00","is_snapshot":false,"sequence":2,"bids":[{"price":"70000","qty":"2"}],"asks":[]}`

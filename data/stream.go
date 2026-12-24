@@ -14,8 +14,9 @@
 //   - A time with an offset, such as 2024-01-02T09:30:00-05:00, is that instant. In both forms a T or a
 //     space separates the date from the time.
 //   - An integer that is not a YYYYMMDD date is a Unix epoch in seconds, milliseconds or microseconds,
-//     so 2024010209 is a second of the year 2034 and not an hour of 2024-01-02. An epoch outside
-//     the years 1980 to 2099 is an error, and so is one in nanoseconds.
+//     so 2024010209 is a second of the year 2034 and not an hour of 2024-01-02. An epoch before 1980
+//     is an error, and so is one in nanoseconds.
+//   - A date or time after the year 2099 is an error in every form.
 package data
 
 import (
