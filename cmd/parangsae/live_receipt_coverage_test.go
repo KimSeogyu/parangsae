@@ -158,20 +158,24 @@ func TestLiveSellsUnderTheTaxThatTheReceiptWasJudgedWith(t *testing.T) {
 	asETFs := strings.ReplaceAll(asStocks, "KRX_KOSPI", "KRX_ETF")
 	afterAMove := strings.Replace(asStocks, "001010:KRX_KOSPI", "001010:KRX_KOSDAQ", 1)
 	for _, tc := range []struct {
-		judged, universe string
-		accepted         bool
+		strategyKey, judged string
+		universe            []string
+		accepted            bool
 	}{
-		{"KRX_ETF", asStocks, false},
-		{"KRX_ETF", asETFs, true},
-		{"KRX_KOSPI", asETFs, false},
-		{"KRX_KOSPI", asStocks, true},
-		{"KRX_KOSPI", afterAMove, true},
+		{"etf_cta", "KRX_ETF", []string{"--universe=" + asStocks}, false},
+		{"etf_cta", "KRX_ETF", []string{"--universe=" + asETFs}, true},
+		{"etf_cta", "KRX_KOSPI", []string{"--universe=" + asETFs}, false},
+		{"etf_cta", "KRX_KOSPI", []string{"--universe=" + asStocks}, true},
+		{"etf_cta", "KRX_KOSPI", []string{"--universe=" + afterAMove}, true},
+		{"tender", "KRX_ETF", nil, false},
+		{"tender", "KRX_KOSPI", nil, true},
+		{"tender", "KRX_KOSDAQ", nil, true},
 	} {
-		judged := provenRunOf(t, "etf_cta")
+		judged := provenRunOf(t, tc.strategyKey)
 		judged.barMarket = tc.judged
-		ok, logs := liveReceiptGateResult(t, append(judged.liveGateArgs(t), "--universe="+tc.universe)...)
+		ok, logs := liveReceiptGateResult(t, append(judged.liveGateArgs(t), tc.universe...)...)
 		if ok != tc.accepted || (!tc.accepted && !strings.Contains(logs, "bar_symbols")) {
-			t.Errorf("judged on %s bars, live with %s: accepted=%v, want %v, logs=%s", tc.judged, tc.universe, ok, tc.accepted, logs)
+			t.Errorf("%s judged on %s bars, live with %v: accepted=%v, want %v, logs=%s", tc.strategyKey, tc.judged, tc.universe, ok, tc.accepted, logs)
 		}
 	}
 }

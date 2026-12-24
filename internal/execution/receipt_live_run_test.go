@@ -30,12 +30,8 @@ func judgedLiveRun() LiveRun {
 }
 
 func TestReceiptCoversOnlyTheRunItWasJudgedFor(t *testing.T) {
-	filings := judgedLiveRun()
-	filings.BarSymbols, filings.SelectsByFilings = "", true
-	for name, run := range map[string]LiveRun{"judged universe": judgedLiveRun(), "symbols picked by filings": filings} {
-		if err := liveRunReceipt(t).VerifyLiveRun(run); err != nil {
-			t.Errorf("%s: %v", name, err)
-		}
+	if err := liveRunReceipt(t).VerifyLiveRun(judgedLiveRun()); err != nil {
+		t.Errorf("judged universe: %v", err)
 	}
 	if err := liveRunReceipt(t, `"slippage_bps": 10`, `"slippage_bps": 25`).VerifyLiveRun(judgedLiveRun()); err != nil {
 		t.Errorf("costs above the default schedule are conservative and must be accepted: %v", err)
@@ -62,11 +58,36 @@ func TestReceiptCoversOnlyTheRunItWasJudgedFor(t *testing.T) {
 			t.Errorf("%s: want a refusal naming %s, got %v", name, tc.field, err)
 		}
 	}
-	filingsBeforeRecording := liveRunReceipt(t, `"bar_symbols": "069500:KRX_ETF,114800:KRX_ETF",`, "")
-	if err := filingsBeforeRecording.VerifyLiveRun(filings); !errors.Is(err, ErrInvalidReceipt) {
-		t.Errorf("a receipt without the judged universe must be refused for every strategy, got %v", err)
-	}
 	if err := (VerifiedReceipt{}).VerifyLiveRun(LiveRun{}); !errors.Is(err, ErrInvalidReceipt) {
 		t.Errorf("an unverified receipt covers no run, got %v", err)
+	}
+}
+
+func TestReceiptCoversAFilingStrategyOnlyWhenItWasJudgedOnStocks(t *testing.T) {
+	filings := judgedLiveRun()
+	filings.BarSymbols, filings.SelectsByFilings = "", true
+	const recorded = `"bar_symbols": "069500:KRX_ETF,114800:KRX_ETF",`
+	for name, tc := range map[string]struct {
+		barSymbols string
+		accepted   bool
+	}{
+		"one stock":              {`"bar_symbols": "001010:KRX_STOCK",`, true},
+		"many stocks":            {`"bar_symbols": "001010:KRX_STOCK,001110:KRX_STOCK",`, true},
+		"ETFs":                   {recorded, false},
+		"an ETF after a stock":   {`"bar_symbols": "001010:KRX_STOCK,069500:KRX_ETF",`, false},
+		"an ETF before a stock":  {`"bar_symbols": "001010:KRX_ETF,001110:KRX_STOCK",`, false},
+		"a US stock":             {`"bar_symbols": "001010:KRX_STOCK,SPY:US",`, false},
+		"no bar":                 {`"bar_symbols": "",`, false},
+		"universe not recorded":  {"", false},
+		"symbol without a kind":  {`"bar_symbols": "001010",`, false},
+		"kind that only ends so": {`"bar_symbols": "001010:NOT_KRX_STOCK",`, false},
+	} {
+		err := liveRunReceipt(t, recorded, tc.barSymbols).VerifyLiveRun(filings)
+		if tc.accepted && err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if !tc.accepted && (!errors.Is(err, ErrInvalidReceipt) || !strings.Contains(err.Error(), "bar_symbols")) {
+			t.Errorf("%s: want a refusal naming bar_symbols, got %v", name, err)
+		}
 	}
 }

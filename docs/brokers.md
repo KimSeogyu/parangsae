@@ -22,7 +22,7 @@ For `ModeLive` the executor requires:
 
 1. **Explicit consent:** `--confirm-live`.
 2. **Limits:** a positive `--max-order-krw` and `--max-daily-loss-krw`. Go callers can set limits per currency. After the reported losses of a day reach the daily limit, only orders that reduce a position go out.
-3. **A receipt:** a `PROVEN_VALID` verdict (`--proven-receipt`) of the same strategy and court code, whose row is in `research/prereg/trials.jsonl` (`--trial-log`). No other verdict is accepted. The receipt must also fit the run: the same strategy parameters, an idle-cash rate of 300 bps, KRX costs not below the default schedule, and for bar strategies the same symbols as `--universe`, each judged as a stock or as an ETF as it will be traded. `--allow-unverified` turns this gate off.
+3. **A receipt:** a `PROVEN_VALID` verdict (`--proven-receipt`) of the same strategy and court code, whose row is in `research/prereg/trials.jsonl` (`--trial-log`). No other verdict is accepted. The receipt must also fit the run: the same strategy parameters, an idle-cash rate of 300 bps, KRX costs not below the default schedule, and for bar strategies the same symbols as `--universe`, each judged as a stock or as an ETF as it will be traded. A filing strategy has no `--universe` and trades only KOSPI and KOSDAQ stocks, so every symbol in its receipt must have been judged as a stock. `--allow-unverified` turns this gate off.
 
 In every mode `parangsae live` also:
 

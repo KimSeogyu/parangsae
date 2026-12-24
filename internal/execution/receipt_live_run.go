@@ -2,6 +2,8 @@ package execution
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/KimSeogyu/parangsae/internal/instrument"
 )
@@ -31,8 +33,21 @@ func (r VerifiedReceipt) VerifyLiveRun(run LiveRun) error {
 	if err := c.verifyLiveCosts(); err != nil {
 		return err
 	}
-	if !run.SelectsByFilings && *c.BarSymbols != run.BarSymbols {
+	if run.SelectsByFilings {
+		return verifyJudgedOnStocks(*c.BarSymbols)
+	}
+	if *c.BarSymbols != run.BarSymbols {
 		return liveRunMismatch("bar_symbols", *c.BarSymbols, run.BarSymbols)
+	}
+	return nil
+}
+
+func verifyJudgedOnStocks(barSymbols string) error {
+	stock := instrument.SymbolOfKind("", instrument.MarketKRXKOSPI)
+	for judged := range strings.SplitSeq(barSymbols, ",") {
+		if !strings.HasSuffix(judged, stock) {
+			return liveRunMismatch("bar_symbols", strconv.Quote(judged), "SYMBOL"+stock+" for every symbol of a filing strategy")
+		}
 	}
 	return nil
 }
