@@ -8,9 +8,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func shortingCfg(t *testing.T) engine.RunConfig {
@@ -114,37 +112,90 @@ func TestVerifiedBarCloseYieldsToTheClosingPriceOfALaterQuote(t *testing.T) {
 	}
 }
 
-func TestRightIsNotLiftedByAWideQuoteOfItsUnderlying(t *testing.T) {
-	stream := marketDataStream(t, []marketData{
+func keepRightOnly(t *testing.T) map[int][]execution.OrderRequest {
+	t.Helper()
+	return map[int][]execution.OrderRequest{
+		0: {order(t, ledger.SideBuy, 10, 0, execution.TIFIOC)},
+		2: {order(t, ledger.SideSell, 10, 0, execution.TIFIOC)},
+	}
+}
+
+func rightThenQuotes(next ...marketData) []marketData {
+	data := []marketData{
 		{kind: "quote", bid: "99x50", ask: "100x50"},
 		{at: time.Second, kind: "quote", bid: "99x50", ask: "100x50"},
+		{at: 2 * time.Second, kind: "grant", bid: "80x1"},
+		{at: 3 * time.Second, kind: "quote", bid: "99x50", ask: "100x50"},
+	}
+	for i, d := range next {
+		d.at = time.Duration(4+i) * time.Second
+		data = append(data, d)
+	}
+	return data
+}
+
+func TestRightIsValuedAtTheBidOfItsUnderlying(t *testing.T) {
+	wide, askOnly := marketData{kind: "quote", bid: "99x50", ask: "1901x50"}, marketData{kind: "quote", ask: "1901x50"}
+	for name, tc := range map[string]struct {
+		next     []marketData
+		halves   int64
+		verified bool
+	}{
+		"wide quote":                       {[]marketData{wide}, 2 * (99 - 80), true},
+		"ask-only quote after a wide one":  {[]marketData{wide, askOnly}, 2 * (99 - 80), true},
+		"lower ask-only quote":             {[]marketData{wide, {kind: "quote", ask: "90x50"}}, 2 * (90 - 80), true},
+		"bid-only quote above":             {[]marketData{wide, {kind: "quote", bid: "110x50"}}, 2 * (110 - 80), true},
+		"split after a wide quote":         {[]marketData{wide, {kind: "split"}, {kind: "trade", bid: "7x1", symbol: "MSFT"}}, 99 - 80, false},
+		"bar close, then ask-only quote":   {[]marketData{{kind: "bar", bid: "95x1"}, askOnly}, 2 * (95 - 80), true},
+		"ask-only quote, wide, and a bid":  {[]marketData{askOnly, wide, {kind: "quote", bid: "98x50"}}, 2 * (98 - 80), true},
+		"trade, then ask-only quote":       {[]marketData{{kind: "trade", bid: "97x1"}, askOnly}, 2 * (97 - 80), true},
+		"ask-only quotes going down to up": {[]marketData{{kind: "quote", ask: "85x50"}, askOnly}, 2 * (85 - 80), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := runOrders(t, rightThenQuotes(tc.next...), usBookCfg(t, 1), keepRightOnly(t))
+			if fillLog(res) != "100x10 99x10" || res.FinalLedger.Positions["AAPL.RT"] == nil {
+				t.Fatalf("setup: fills %q positions %+v, want only the right left", fillLog(res), res.FinalLedger.Positions)
+			}
+			requireMark(t, res, "AAPL.RT", tc.halves)
+			if res.VerifiedMarks["AAPL.RT"] != tc.verified {
+				t.Fatalf("verified=%t, want %t", res.VerifiedMarks["AAPL.RT"], tc.verified)
+			}
+		})
+	}
+}
+
+func TestRightIsNotLiftedByAWideQuoteOfItsUnderlying(t *testing.T) {
+	res := runOrders(t, []marketData{
+		{kind: "quote", bid: "99x50", ask: "100x50"},
+		{at: time.Second, kind: "quote", bid: "99x50", ask: "100x50"},
+		{at: 2 * time.Second, kind: "grant", bid: "80x1"},
 		{at: 3 * time.Second, kind: "quote", bid: "99x50", ask: "1901x50"},
-	})
-	last, _ := stream.LastAvailable()
-	var facts []timeline.Fact
-	for _, cf := range stream.CausalSlice(timeline.NewDecisionTime(last.Micros())) {
-		facts = append(facts, cf.Value())
-	}
-	granted := last.Micros() - 1_000_000
-	facts = append(facts, timeline.Fact{TS: bookTS(granted), Seq: 9, Symbol: "AAPL", Kind: timeline.FactCorpAction, Payload: ledger.CorpAction{
-		Date: instrument.DateAt(granted, instrument.MarketUS), Symbol: "AAPL", Market: instrument.MarketUS, Kind: ledger.CorpRightsEntitlement,
-		Num: 1, Den: 1, CashPerShare: mustPx(t, 80), EntitlementSymbol: "AAPL.RT",
-	}})
-	withGrant, err := timeline.NewStream(facts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sell := order(t, ledger.SideSell, 10, 0, execution.TIFIOC)
-	res, err := engine.Run(withGrant, &bookStepStrat{name: "keep_right", fn: func(_ *engine.CausalContext, step int) ([]execution.OrderRequest, error) {
-		buy := order(t, ledger.SideBuy, 10, 0, execution.TIFIOC)
-		buy.ClientOrderID, sell.ClientOrderID = "buy", "sell"
-		return map[int][]execution.OrderRequest{0: {buy}, 2: {sell}}[step], nil
-	}}, usBookCfg(t, 1))
-	if err != nil {
-		t.Fatal(err)
-	}
+	}, usBookCfg(t, 1), keepRightOnly(t))
 	if fillLog(res) != "100x10 99x10" || res.FinalLedger.Positions["AAPL.RT"] == nil {
 		t.Fatalf("setup: fills %q positions %+v, want only the right left", fillLog(res), res.FinalLedger.Positions)
 	}
+	requireMark(t, res, "AAPL.RT", 2*(99-80))
+}
+
+func TestExercisedRightIsHeldAtTheLastBid(t *testing.T) {
+	data := rightThenQuotes(
+		marketData{kind: "quote", bid: "99x50", ask: "1901x50"},
+		marketData{kind: "quote", ask: "1901x50"},
+		marketData{kind: "exercise", bid: "80x1"},
+	)
+	res := runOrders(t, data, usBookCfg(t, 1), keepRightOnly(t))
+	if pos := res.FinalLedger.Positions["AAPL"]; pos == nil || pos.Qty != mustQtyInt(t, 10) {
+		t.Fatalf("setup: positions %+v, want the 10 exercised shares", res.FinalLedger.Positions)
+	}
+	requireMark(t, res, "AAPL", 2*99)
+}
+
+func TestRightBesideAShortOfItsUnderlyingIsNotLiftedByAsks(t *testing.T) {
+	cfg := shortingCfg(t)
+	short := order(t, ledger.SideSell, 20, 0, execution.TIFIOC)
+	short.LocateID = "locate"
+	data := rightThenQuotes(marketData{kind: "quote", ask: "1901x50"})
+	res := runOrders(t, data, cfg, map[int][]execution.OrderRequest{0: {order(t, ledger.SideBuy, 10, 0, execution.TIFIOC)}, 2: {short}})
+	requireMark(t, res, "AAPL", 2*1901)
 	requireMark(t, res, "AAPL.RT", 2*(99-80))
 }

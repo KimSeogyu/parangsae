@@ -27,7 +27,7 @@ type runState struct {
 	effMaturityDays   int
 	missingBarLimit   int
 	directBarMark     map[string]bool
-	quoteMarks        map[string]markQuote
+	quoteMarks        map[string]closingPrices
 	delistedSyms      map[string]bool
 	seenOrderIDs      map[string]bool
 	entitlementSpecs  map[string]entitlementMarkSpec
@@ -120,7 +120,7 @@ func newRunState(stream *timeline.Stream, strat Strategy, cfg RunConfig, numTime
 		effMaturityDays:   effMaturityDays,
 		missingBarLimit:   max(MaxMissingBarSessions, cfg.FillDelayBars+4),
 		directBarMark:     make(map[string]bool),
-		quoteMarks:        make(map[string]markQuote),
+		quoteMarks:        make(map[string]closingPrices),
 		delistedSyms:      make(map[string]bool),
 		seenOrderIDs:      make(map[string]bool, minRecordGrowth),
 		entitlementSpecs:  make(map[string]entitlementMarkSpec),

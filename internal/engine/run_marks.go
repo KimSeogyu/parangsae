@@ -61,12 +61,10 @@ func (rs *runState) updateBarMarks() {
 		if !rs.delistedSyms[bar.Symbol] && isValidVerifiedCloseMark(bar) {
 			rs.setVerifiedMark(bar.Symbol, bar.RawClose)
 			delete(rs.quoteMarks, bar.Symbol)
-			if rs.books.hasStepSymbol(bar.Symbol) {
-				rs.books.stepMarks[bar.Symbol] = stepMarks{}
-			}
+			rs.books.dropStepQuotes(bar.Symbol)
 			continue
 		}
-		delete(rs.res.VerifiedMarks, bar.Symbol)
+		rs.unverifyMark(bar.Symbol)
 		_, hasExisting := rs.res.Marks[bar.Symbol]
 		if !hasExisting && bar.RawClose.Ticks() > 0 && (!rs.delistedSyms[bar.Symbol] || rs.led.Positions[bar.Symbol] != nil) {
 			rs.res.Marks[bar.Symbol] = bar.RawClose
@@ -107,20 +105,17 @@ func (rs *runState) updateSingleEntitlementMark(entSym string, spec entitlementM
 		delete(rs.res.VerifiedMarks, entSym)
 		return nil
 	}
-	uMark, hasUnder := rs.res.Marks[spec.underlying]
+	uMark, verified, hasUnder := rs.sellablePrice(spec.underlying)
 	if !hasUnder {
 		delete(rs.res.VerifiedMarks, entSym)
 		return nil
-	}
-	if q := rs.quoteMarks[spec.underlying]; q.bid.Ticks() > 0 {
-		uMark = q.bid
 	}
 	intrMark, err := fixed.NewPrice(max(int64(0), uMark.Ticks()-spec.subPrice.Ticks()))
 	if err != nil {
 		return err
 	}
 	rs.res.Marks[entSym] = intrMark
-	if rs.res.VerifiedMarks[spec.underlying] {
+	if verified {
 		rs.res.VerifiedMarks[entSym] = true
 	} else {
 		delete(rs.res.VerifiedMarks, entSym)

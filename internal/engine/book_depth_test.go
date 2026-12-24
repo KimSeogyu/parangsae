@@ -56,6 +56,17 @@ func (d marketData) payload(t *testing.T, seq int, at timeline.UtcMicros) (timel
 		return timeline.FactQuoteL1, q
 	case "trade":
 		return timeline.FactTradeTick, pit.TradeTick{Symbol: d.symbol, Market: d.declare, TimestampUs: at, Price: bids[0].Price, Qty: bids[0].Qty}
+	case "grant", "exercise", "split":
+		act := ledger.CorpAction{Date: instrument.DateAt(at, d.declare), Symbol: d.symbol, Market: d.declare, Num: 1, Den: 1}
+		switch d.kind {
+		case "grant":
+			act.Kind, act.CashPerShare, act.EntitlementSymbol = ledger.CorpRightsEntitlement, bids[0].Price, d.symbol+".RT"
+		case "exercise":
+			act.Kind, act.CashPerShare, act.EntitlementSymbol = ledger.CorpRightsExercise, bids[0].Price, d.symbol+".RT"
+		default:
+			act.Kind, act.Num = ledger.CorpSplit, 2
+		}
+		return timeline.FactCorpAction, act
 	case "bar":
 		date := instrument.DateAt(at, d.declare)
 		return timeline.FactBar, pit.MarketBar{

@@ -46,7 +46,8 @@ type bookState struct {
 	latestQuotes map[string]pit.QuoteL1
 	l2Books      map[string]*symbolL2Book
 	matching     map[string]*matchingBook
-	stepMarks    map[string]stepMarks
+	stepSymbols  map[string]bool
+	stepQuotes   []symbolQuote
 }
 
 func newBookState() *bookState {
@@ -55,7 +56,7 @@ func newBookState() *bookState {
 		latestQuotes: make(map[string]pit.QuoteL1),
 		l2Books:      make(map[string]*symbolL2Book),
 		matching:     make(map[string]*matchingBook),
-		stepMarks:    make(map[string]stepMarks),
+		stepSymbols:  make(map[string]bool),
 	}
 }
 
@@ -63,15 +64,12 @@ func (bs *bookState) beginStep() {
 	if bs == nil {
 		return
 	}
-	clear(bs.stepMarks)
+	clear(bs.stepSymbols)
+	bs.stepQuotes = bs.stepQuotes[:0]
 }
 
 func (bs *bookState) hasStepSymbol(sym string) bool {
-	if bs == nil {
-		return false
-	}
-	_, ok := bs.stepMarks[sym]
-	return ok
+	return bs != nil && bs.stepSymbols[sym]
 }
 
 func (bs *bookState) hasMatchingBook(sym string) bool {
@@ -96,7 +94,7 @@ func (bs *bookState) applyTradeTick(f timeline.Fact, tick pit.TradeTick) error {
 		return fmt.Errorf("%w: FactTradeTick symbol mismatch %q vs %q", ErrInvalidFactPayload, tick.Symbol, f.Symbol)
 	}
 	bs.latestTrades[tick.Symbol] = tick
-	bs.recordStepMark(tick.Symbol, markQuote{bid: tick.Price, ask: tick.Price, atUs: cmp.Or(tick.TimestampUs, f.TS.Available.Micros())})
+	bs.recordQuote(symbolQuote{symbol: tick.Symbol, bid: tick.Price, ask: tick.Price, atUs: cmp.Or(tick.TimestampUs, f.TS.Available.Micros())})
 	return nil
 }
 
@@ -109,7 +107,7 @@ func (bs *bookState) applyQuoteL1(f timeline.Fact, q pit.QuoteL1) error {
 	}
 	bs.latestQuotes[q.Symbol] = q
 	bs.matchingBookOf(q.Symbol).applyQuote(q, f.TS.Available.Micros())
-	bs.recordStepMark(q.Symbol, markQuote{bid: q.BidPrice, ask: q.AskPrice, atUs: cmp.Or(q.TimestampUs, f.TS.Available.Micros())})
+	bs.recordQuote(symbolQuote{symbol: q.Symbol, bid: q.BidPrice, ask: q.AskPrice, atUs: cmp.Or(q.TimestampUs, f.TS.Available.Micros())})
 	return nil
 }
 
@@ -147,7 +145,7 @@ func (bs *bookState) applyOrderBookL2(f timeline.Fact, ob pit.OrderBookL2) error
 
 func (bs *bookState) recordBookQuote(l2 *symbolL2Book, f timeline.Fact) {
 	b := bs.matching[l2.symbol]
-	bs.recordStepMark(l2.symbol, markQuote{bid: b.bids.best(), ask: b.asks.best(), atUs: cmp.Or(l2.timestampUs, f.TS.Available.Micros())})
+	bs.recordQuote(symbolQuote{symbol: l2.symbol, bid: b.bids.best(), ask: b.asks.best(), atUs: cmp.Or(l2.timestampUs, f.TS.Available.Micros())})
 }
 
 func buildSnapshotBook(ob pit.OrderBookL2, existing *symbolL2Book) *symbolL2Book {

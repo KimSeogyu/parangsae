@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
@@ -128,21 +129,22 @@ func (rs *runState) applySplitEffect(dt timeline.DecisionTime, act ledger.CorpAc
 }
 
 func (rs *runState) applySplitMarks(act ledger.CorpAction) error {
-	delete(rs.res.VerifiedMarks, act.Symbol)
-	delete(rs.quoteMarks, act.Symbol)
-	if oldMark, ok := rs.res.Marks[act.Symbol]; ok && oldMark.Ticks() > 0 {
-		scaledTicks, err := fixed.MulDivTrunc(oldMark.Ticks(), act.Den, act.Num)
-		if err != nil {
-			return err
-		}
-		if scaledTicks == 0 {
-			scaledTicks = 1
-		}
-		scaledMark, err := fixed.NewPrice(scaledTicks)
+	rs.unverifyMark(act.Symbol)
+	if oldMark, ok := rs.res.Marks[act.Symbol]; ok {
+		scaledMark, err := splitMark(oldMark, act)
 		if err != nil {
 			return err
 		}
 		rs.res.Marks[act.Symbol] = scaledMark
+	}
+	if c, quoted := rs.quoteMarks[act.Symbol]; quoted {
+		var bidErr, askErr error
+		c.bid.price, bidErr = splitMark(c.bid.price, act)
+		c.ask.price, askErr = splitMark(c.ask.price, act)
+		if err := errors.Join(bidErr, askErr); err != nil {
+			return err
+		}
+		rs.quoteMarks[act.Symbol] = c
 	}
 	for entSym, spec := range rs.entitlementSpecs {
 		if spec.underlying != act.Symbol {
@@ -153,6 +155,17 @@ func (rs *runState) applySplitMarks(act ledger.CorpAction) error {
 		}
 	}
 	return nil
+}
+
+func splitMark(px fixed.Price, act ledger.CorpAction) (fixed.Price, error) {
+	if px.IsZero() {
+		return px, nil
+	}
+	scaledTicks, err := fixed.MulDivTrunc(px.Ticks(), act.Den, act.Num)
+	if err != nil {
+		return fixed.Price{}, err
+	}
+	return fixed.NewPrice(max(scaledTicks, 1))
 }
 
 func (rs *runState) scaleEntitlementSubPrice(entSym string, spec entitlementMarkSpec, act ledger.CorpAction) error {
@@ -270,7 +283,7 @@ func (rs *runState) applySpinOffEffect(act ledger.CorpAction, snap corpActionSna
 			return err
 		}
 	}
-	delete(rs.res.VerifiedMarks, act.Symbol)
+	rs.unverifyMark(act.Symbol)
 	cPos := rs.led.Positions[act.EntitlementSymbol]
 	if cPos == nil || cPos.Qty.IsZero() {
 		return nil
