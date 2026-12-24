@@ -167,7 +167,7 @@ func (s *buyOnFirstBar) OnBar(ctx *strategy.Context) ([]strategy.Order, error) {
 	return strategy.RebalanceWeights(ctx, map[string]float64{"SPY": 0.5})
 }
 
-func TestIntradayOrderFillsOnTheNextDayUnlessPlacedBeforeTheOpen(t *testing.T) {
+func TestIntradayOrderFillsOnTheNextBarAlsoWithinTheSameDay(t *testing.T) {
 	for name, tc := range map[string]struct {
 		times    []string
 		wantDate timeline.Date
@@ -175,8 +175,8 @@ func TestIntradayOrderFillsOnTheNextDayUnlessPlacedBeforeTheOpen(t *testing.T) {
 	}{
 		"at the open": {
 			times:    []string{"2024-01-02T09:30:00-05:00", "2024-01-02T10:30:00-05:00", "2024-01-03T09:30:00-05:00"},
-			wantDate: timeline.MakeDate(2024, 1, 3),
-			wantOpen: 300,
+			wantDate: timeline.MakeDate(2024, 1, 2),
+			wantOpen: 200,
 		},
 		"pre-market bar": {
 			times:    []string{"2024-01-02T08:30:00-05:00", "2024-01-02T09:30:00-05:00", "2024-01-03T09:30:00-05:00"},
