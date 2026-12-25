@@ -205,17 +205,41 @@ func NewFXLookup(lastFX map[string]runtime.FXSnapshot, fallbackNowUs int64) ledg
 		if len(lastFX) == 0 {
 			return fixed.Int128{}, 0, false
 		}
-		if snap, ok := lastFX[string(from)+"/"+string(to)]; ok && snap.Rate.Sign() > 0 {
-			return snap.Rate, snap.TsUtcUs, true
+		if r, ts, ok := directOrInverseFX(lastFX, from, to); ok {
+			return r, ts, true
 		}
-		if inv, ok := lastFX[string(to)+"/"+string(from)]; ok && inv.Rate.Sign() > 0 {
-			rate, err := fixed.ScaleInt128.MulDivFloor(fixed.ScaleInt128, inv.Rate)
-			if err == nil && rate.Sign() > 0 {
-				return rate, inv.TsUtcUs, true
-			}
-		}
-		return fixed.Int128{}, 0, false
+		return pivotFX(lastFX, from, to)
 	}
+}
+
+func pivotFX(lastFX map[string]runtime.FXSnapshot, from, to spec.AssetID) (fixed.Int128, int64, bool) {
+	for _, pivot := range []spec.AssetID{spec.AssetUSD, spec.AssetUSDC, spec.AssetUSDT, spec.AssetKRW} {
+		if pivot == from || pivot == to {
+			continue
+		}
+		r1, ts1, ok1 := directOrInverseFX(lastFX, from, pivot)
+		r2, ts2, ok2 := directOrInverseFX(lastFX, pivot, to)
+		if !ok1 || !ok2 {
+			continue
+		}
+		if rate, err := r1.MulDivFloor(r2, fixed.ScaleInt128); err == nil && rate.Sign() > 0 {
+			return rate, min(ts1, ts2), true
+		}
+	}
+	return fixed.Int128{}, 0, false
+}
+
+func directOrInverseFX(lastFX map[string]runtime.FXSnapshot, from, to spec.AssetID) (fixed.Int128, int64, bool) {
+	if snap, ok := lastFX[string(from)+"/"+string(to)]; ok && snap.Rate.Sign() > 0 {
+		return snap.Rate, snap.TsUtcUs, true
+	}
+	if inv, ok := lastFX[string(to)+"/"+string(from)]; ok && inv.Rate.Sign() > 0 {
+		rate, err := fixed.ScaleInt128.MulDivFloor(fixed.ScaleInt128, inv.Rate)
+		if err == nil && rate.Sign() > 0 {
+			return rate, inv.TsUtcUs, true
+		}
+	}
+	return fixed.Int128{}, 0, false
 }
 
 func ConvertViaFX(amt fixed.Int128, from, to spec.AssetID, fx ledger.FXLookup) (fixed.Int128, error) {

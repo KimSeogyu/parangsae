@@ -267,22 +267,8 @@ func minKRXStatutoryTaxBps(board spec.Board, minUs, maxUs int64) fixed.Bps {
 		return spec.KRXSellTaxBps(board, timeline.MakeDate(2025, time.January, 2))
 	}
 	minTax := spec.KRXSellTaxBps(board, start)
-	for y := start.Year(); y <= end.Year(); y++ {
-		minTax = minYearKRXTax(board, y, [2]timeline.Date{start, end}, minTax)
-	}
-	return minTax
-}
-
-func minYearKRXTax(board spec.Board, y int, span [2]timeline.Date, minTax fixed.Bps) fixed.Bps {
-	for _, probe := range []timeline.Date{
-		timeline.MakeDate(y, time.January, 2),
-		timeline.MakeDate(y, time.June, 3),
-		timeline.MakeDate(y, time.December, 30),
-	} {
-		if probe.Before(span[0]) || probe.After(span[1]) {
-			continue
-		}
-		if b := spec.KRXSellTaxBps(board, probe); b.Int64() < minTax.Int64() {
+	for d := start; !d.After(end); d = cal.AddTradingDays(d, 1) {
+		if b := spec.KRXSellTaxBps(board, d); b.Int64() < minTax.Int64() {
 			minTax = b
 		}
 	}

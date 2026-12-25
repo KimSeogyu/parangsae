@@ -84,3 +84,43 @@ func TestDriftHardeningLockedCollateralQuoteClampAndAutoCancel(t *testing.T) {
 		t.Fatalf("expected non-zero PortfolioView.LockedCollateral after perp fill, got %s", locked)
 	}
 }
+
+func TestDriftCleanupLimitBarOpenCrossTakerAndShortReserve(t *testing.T) {
+	openPx, _ := fixed.Int128FromInt(100)
+	limPx, _ := fixed.Int128FromInt(105)
+	wo := WorkingOrderView{Side: spec.SideBuy, OrderType: spec.OrderLimit, TIF: spec.TIFGTC, LimitPrice: limPx}
+	bar := timeline.BarPayload{Open: openPx, High: limPx, Low: openPx, Close: openPx}
+	px, isMaker, reason := limitBarFillPrice(wo, bar)
+	if reason != "" || px.Cmp(openPx) != 0 || isMaker {
+		t.Fatalf("immediate bar-open cross expected taker fill at %s, got px=%s isMaker=%v reason=%q", openPx, px, isMaker, reason)
+	}
+
+	reg, err := spec.LoadRegistry("../../spec/markets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	interner := spec.NewMutableInternerFrom(nil)
+	realm := spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDKRX, AccountID: "krx1"}
+	id := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "005930"}
+	interner.Intern(id, spec.BoardKOSPI)
+	st, err := NewRuntimeState(RunConfig{
+		Mode: RunModeOnline, Registry: reg, Interner: interner, DefaultRealm: realm,
+		DefaultSleeveID: "DEFAULT", ReportingCurrency: spec.AssetKRW, BarInterval: "1d",
+	}, &scriptStrategy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	venue, _ := reg.Venue(spec.VenueIDKRX)
+	listing, _ := st.listingAt(id, 1_700_000_000_000_000)
+	listing.AllowShort = true
+	listing.ShortInitialMarginBps = fixed.MustBps(2000)
+	qty, _ := fixed.Int128FromInt(10)
+	refPx, _ := fixed.Int128FromInt(1000)
+	im := estimateIntentIM(st, Intent{
+		Realm: realm, InstrumentID: id, Side: spec.SideSell, OrderType: spec.OrderLimit, Qty: qty,
+	}, refPx, preTradeEnv{listing: listing, venue: venue})
+	wantIM, _ := fixed.Int128FromInt(2000)
+	if im.Cmp(wantIM) != 0 {
+		t.Fatalf("KRX short estimateIntentIM = %s, want %s", im, wantIM)
+	}
+}

@@ -75,3 +75,26 @@ func TestDriftHardeningWSControlWALKindPrevalidateFSMAndCodecs(t *testing.T) {
 		}
 	}
 }
+
+func TestDriftCleanupFXPivotAndBinanceFlattenMarketType(t *testing.T) {
+	usdKrw, _ := fixed.Int128FromInt(1400)
+	usdcUsd, _ := fixed.ParseInt128("1")
+	fx := NewFXLookup(map[string]runtime.FXSnapshot{
+		"USD/KRW":  {Rate: usdKrw, TsUtcUs: 200},
+		"USDC/USD": {Rate: usdcUsd, TsUtcUs: 100},
+	}, 300)
+	rate, ts, ok := fx(spec.AssetUSDC, spec.AssetKRW)
+	if !ok || rate.Cmp(usdKrw) != 0 || ts != 100 {
+		t.Fatalf("3-step FX pivot USDC->USD->KRW got (%s, %d, %v), want (%s, 100, true)", rate, ts, ok, usdKrw)
+	}
+
+	_, err := openFlattenPorts(EmergencyFlattenRequest{
+		Realm: spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDBinance, AccountID: "b1"},
+		PortFactory: func(spec.Realm, spec.MarketType) (VenuePorts, error) {
+			return VenuePorts{}, nil
+		},
+	}, nil)
+	if err == nil {
+		t.Fatal("expected Binance openFlattenPorts with empty interner and empty MarketType to return UsageError")
+	}
+}

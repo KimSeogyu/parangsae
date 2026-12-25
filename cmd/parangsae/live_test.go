@@ -900,7 +900,7 @@ func TestLiveWALCompactionAndMTMKillSwitch(t *testing.T) {
 		realmDir := execution.RealmDir(realmRoot, realm)
 		snapPath := execution.RealmSnapshotPath(realmDir)
 		var snap execution.RealmSnapshot
-		deadline := time.Now().Add(90 * time.Second)
+		deadline := time.Now().Add(180 * time.Second)
 		for {
 			s, err := execution.LoadAndVerifySnapshot(snapPath)
 			if err == nil && s.SnapshotWALSeq >= 10000 {

@@ -245,18 +245,43 @@ func intentRefPrice(in Intent, mq MarkSnapshot) fixed.Int128 {
 }
 
 func estimateIntentIM(st *RuntimeState, in Intent, px fixed.Int128, env preTradeEnv) fixed.Int128 {
+	effPx := bufferedIntentRefPrice(in, px, env.venue.MarketOrderReserveBufferBps)
 	if in.InstrumentID.MarketType == spec.MarketPerp {
-		imReq := perpInitialMarginReq(st, in, px, env)
+		imReq := perpInitialMarginReq(st, in, effPx, env)
 		conv, _ := imReq.MulDivCeil(resolveReportingRate(st, env.listing.MarginAsset, env.venue.AccountBaseCurrency), fixed.ScaleInt128)
 		return conv
 	}
 	if in.Side == spec.SideBuy {
-		notional, _ := in.Qty.MulDivCeil(px, fixed.ScaleInt128)
+		notional, _ := in.Qty.MulDivCeil(effPx, fixed.ScaleInt128)
 		conv, _ := notional.MulDivCeil(resolveReportingRate(st, env.listing.QuoteAsset, env.venue.AccountBaseCurrency), fixed.ScaleInt128)
 		hc, _ := conv.FeeCeil(env.listing.CollateralHaircutBps)
 		return hc
 	}
+	if env.listing.AllowShort && env.listing.ShortInitialMarginBps.Int64() > 0 {
+		pos := st.View().Position(in.Realm, in.InstrumentID)
+		shortInc := in.Qty
+		if pos.NetQty.Sign() > 0 {
+			shortInc, _ = in.Qty.Sub(pos.NetQty)
+		}
+		if shortInc.Sign() > 0 {
+			notional, _ := shortInc.MulDivCeil(effPx, fixed.ScaleInt128)
+			conv, _ := notional.MulDivCeil(resolveReportingRate(st, env.listing.QuoteAsset, env.venue.AccountBaseCurrency), fixed.ScaleInt128)
+			req, _ := conv.FeeCeil(env.listing.ShortInitialMarginBps)
+			return req
+		}
+	}
 	return fixed.Int128{}
+}
+
+func bufferedIntentRefPrice(in Intent, px fixed.Int128, buf fixed.Bps) fixed.Int128 {
+	if in.OrderType != spec.OrderMarket || buf.Int64() <= 0 {
+		return px
+	}
+	out, err := px.ApplySlippage(buf, true)
+	if err != nil {
+		return px
+	}
+	return out
 }
 
 func (a *stepAcc) precheckExecDedup(kind timeline.FactKind, wo *WorkingOrderView, meta timeline.ControlMeta) (bool, bool) {

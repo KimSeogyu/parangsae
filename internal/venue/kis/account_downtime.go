@@ -136,9 +136,14 @@ func convertPeriodProfitRow(cal spec.Calendar, row kisPeriodProfitRow, fallbackU
 	if err != nil {
 		return execution.DowntimeLedgerEvent{}, false, err
 	}
+	var instID spec.InstrumentID
+	if kind == "corp_action" && strings.TrimSpace(row.Pdno) != "" {
+		instID = spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: strings.TrimSpace(row.Pdno)}
+	}
 	return execution.DowntimeLedgerEvent{
 		VenueEventID: fmt.Sprintf("kis:CTRP6548R:%s:%d", dateStr, seq),
 		EventKind:    kind,
+		InstrumentID: instID,
 		Asset:        spec.AssetKRW,
 		Amount:       amt,
 		AvailUs:      availUs,
@@ -148,6 +153,8 @@ func convertPeriodProfitRow(cal spec.Calendar, row kisPeriodProfitRow, fallbackU
 
 func classifyDowntimeLabel(label string) string {
 	switch {
+	case strings.Contains(label, "배당"):
+		return "corp_action"
 	case strings.Contains(label, "이자"):
 		return "interest_settled"
 	case strings.Contains(label, "결제"):
@@ -160,6 +167,9 @@ func classifyDowntimeLabel(label string) string {
 }
 
 func encodeLedgerEventPayload(kind string, amt fixed.Int128) ([]byte, error) {
+	if kind == "corp_action" {
+		return json.Marshal(timeline.CorpActionPayload{Kind: timeline.CorpActionCashDividend, CashPerShare: amt})
+	}
 	if kind == "external_cashflow" {
 		return json.Marshal(struct {
 			Asset spec.AssetID `json:"asset"`

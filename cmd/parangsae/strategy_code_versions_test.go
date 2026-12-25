@@ -380,6 +380,9 @@ func extractRegistryEntryLits(t *testing.T, af *ast.File) []*ast.CompositeLit {
 }
 
 func isAllowedStratInternalImport(importPath string) bool {
+	if importPath == strings.TrimSuffix(stratRepoImportPrefix, "/") {
+		return false
+	}
 	if !strings.HasPrefix(importPath, stratRepoImportPrefix) {
 		return true
 	}

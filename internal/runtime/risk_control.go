@@ -179,11 +179,12 @@ func (st *RuntimeState) clearHaltBits(realm spec.Realm, mask HaltReasonMask) {
 
 func (st *RuntimeState) addBaselineCashFlow(realm spec.Realm, asset spec.AssetID, delta fixed.Int128) error {
 	b := st.dailyBaselines[realm]
-	rep := st.cfg.ReportingCurrency
+	var rep spec.AssetID
+	if v, err := st.cfg.Registry.Venue(realm.VenueID); err == nil && v.AccountBaseCurrency != "" {
+		rep = v.AccountBaseCurrency
+	}
 	if rep == "" {
-		if v, err := st.cfg.Registry.Venue(realm.VenueID); err == nil {
-			rep = v.AccountBaseCurrency
-		}
+		rep = st.cfg.ReportingCurrency
 	}
 	rate := resolveReportingRate(st, asset, rep)
 	conv, err := delta.MulDivFloor(rate, fixed.ScaleInt128)

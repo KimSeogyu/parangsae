@@ -509,7 +509,7 @@ func TestTokenCacheFileReadWrite(t *testing.T) {
 		t.Fatalf("ReadTokenCacheFile: got %q err=%v", got, err)
 	}
 
-	for _, bad := range []string{"", ".", dir + string(filepath.Separator)} {
+	for _, bad := range []string{"", ".", dir + string(filepath.Separator), filepath.Join(dir, "other.json"), filepath.Join(dir, "kis_token_.json")} {
 		if err := WriteTokenCacheFile(bad, payload); err == nil {
 			t.Fatalf("expected WriteTokenCacheFile(%q) to fail", bad)
 		}
