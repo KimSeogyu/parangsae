@@ -1,0 +1,3 @@
+package hlmargin
+
+const CodeVersion = "bde9a4c8349b627c64814a0b5a9dada3cec6906edf07dd38c97e6b002f8d2bc2"

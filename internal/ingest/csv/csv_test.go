@@ -162,3 +162,133 @@ func TestLoadFXCSVAndUniverseStatusCSV(t *testing.T) {
 		t.Fatalf("expected invalid status error, got %v", err)
 	}
 }
+
+func TestLoadMarkIndexCSV(t *testing.T) {
+	interner := spec.NewMutableInternerFrom(nil)
+	id := spec.InstrumentID{VenueID: spec.VenueIDHyperliquid, MarketType: spec.MarketPerp, NativeSymbol: "NVDA"}
+	raw := "ts_utc,mark,index,underlying_ref_close\n" +
+		"2026-04-01T14:30:00Z,120.5,120.25,\n" +
+		"   ,   ,   ,   \n" +
+		"2026-04-01T14:29:00Z,119.0,118.75,118.5\n" +
+		"2026-04-01T14:29:00Z,119.0,118.75,118.5\n" +
+		"1775053860000,121.0,120.75,0\n"
+	facts, err := LoadMarkIndexCSV(strings.NewReader(raw), MarkIndexLoadRequest{
+		Instrument: id, Board: spec.BoardPERP, Interner: interner,
+	})
+	if err != nil {
+		t.Fatalf("LoadMarkIndexCSV: %v", err)
+	}
+	if len(facts) != 3 {
+		t.Fatalf("len(facts) = %d, want 3", len(facts))
+	}
+	for i, f := range facts {
+		if f.Kind != timeline.FactMarkIndex || f.TS.IngestSeq != uint64(i+1) {
+			t.Fatalf("fact[%d] bad kind/seq: %+v", i, f)
+		}
+		if i > 0 && f.TS.SourceAvailable <= facts[i-1].TS.SourceAvailable {
+			t.Fatalf("fact[%d] not sorted ascending: %d <= %d", i, f.TS.SourceAvailable, facts[i-1].TS.SourceAvailable)
+		}
+	}
+	p0, ok0 := facts[0].MarkIndex()
+	p1, ok1 := facts[1].MarkIndex()
+	p2, ok2 := facts[2].MarkIndex()
+	wantRef0, _ := fixed.ParseInt128("118.5")
+	if !ok0 || !ok1 || !ok2 || p0.UnderlyingRefClose != wantRef0 || !p1.UnderlyingRefClose.IsZero() || !p2.UnderlyingRefClose.IsZero() {
+		t.Fatalf("unexpected mark-index payloads: p0=%+v p1=%+v p2=%+v", p0, p1, p2)
+	}
+
+	req := MarkIndexLoadRequest{Instrument: id, Board: spec.BoardPERP, Interner: interner}
+	badCases := []string{
+		"ts_utc,mark,index\n2026-04-01T14:30:00Z,100,100\n",
+		"ts_utc,mark,index,underlying_ref_close\n",
+		"ts_utc,mark,index,underlying_ref_close\n2026-04-01T14:30:00Z,100,100\n",
+		"ts_utc,mark,index,underlying_ref_close\n2026-04-01T14:30:00Z,0,100,0\n",
+		"ts_utc,mark,index,underlying_ref_close\n2026-04-01T14:30:00Z,100,-1,0\n",
+		"ts_utc,mark,index,underlying_ref_close\n2026-04-01T14:30:00Z,100,100,-5\n",
+		"ts_utc,mark,index,underlying_ref_close\n2026-04-01T14:30:00Z,100,100,0\n2026-04-01T14:30:00Z,101,100,0\n",
+	}
+	for _, tc := range badCases {
+		if _, err := LoadMarkIndexCSV(strings.NewReader(tc), req); !errors.Is(err, ErrInvalidCSV) {
+			t.Fatalf("expected ErrInvalidCSV for %q, got %v", tc, err)
+		}
+	}
+	if _, err := LoadMarkIndexCSV(strings.NewReader(raw), MarkIndexLoadRequest{Instrument: id, Board: spec.BoardPERP}); !errors.Is(err, ErrInvalidCSV) {
+		t.Fatal("expected nil interner error")
+	}
+	if _, err := LoadMarkIndexCSV(strings.NewReader(raw), MarkIndexLoadRequest{Board: spec.BoardPERP, Interner: interner}); !errors.Is(err, ErrInvalidCSV) {
+		t.Fatal("expected invalid instrument error")
+	}
+	if _, err := LoadMarkIndexCSV(strings.NewReader(raw), MarkIndexLoadRequest{Instrument: id, Board: spec.Board("BAD"), Interner: interner}); !errors.Is(err, ErrInvalidCSV) {
+		t.Fatal("expected invalid board error")
+	}
+}
+
+func TestLoadFundingCSVAndSignedDecimal(t *testing.T) {
+	neg, err := parseSignedDecimalStrict("-0.000125")
+	wantNeg := fixed.Int128FromRaw(-125_000_000)
+	if err != nil || neg != wantNeg {
+		t.Fatalf("parseSignedDecimalStrict(-0.000125) = (%v, %v)", neg, err)
+	}
+	if _, err := parseDecimalStrict("-0.000125"); !errors.Is(err, fixed.ErrNegative) {
+		t.Fatalf("expected fixed.ErrNegative from parseDecimalStrict, got %v", err)
+	}
+
+	interner := spec.NewMutableInternerFrom(nil)
+	id := spec.InstrumentID{VenueID: spec.VenueIDHyperliquid, MarketType: spec.MarketPerp, NativeSymbol: "NVDA"}
+	raw := "ts_utc,rate\n" +
+		"2026-04-01T15:00:00Z,0.0001\n" +
+		",\n" +
+		"2026-04-01T14:00:00Z,-0.00025\n" +
+		"2026-04-01T14:00:00Z,-0.00025\n" +
+		"1775059200000,0\n"
+	facts, err := LoadFundingCSV(strings.NewReader(raw), FundingLoadRequest{
+		Instrument: id, Board: spec.BoardPERP, Interner: interner,
+	})
+	if err != nil {
+		t.Fatalf("LoadFundingCSV: %v", err)
+	}
+	if len(facts) != 3 {
+		t.Fatalf("len(facts) = %d, want 3", len(facts))
+	}
+	r0, _, ok0 := facts[0].FundingRate()
+	r1, _, ok1 := facts[1].FundingRate()
+	r2, _, ok2 := facts[2].FundingRate()
+	if !ok0 || !ok1 || !ok2 || r0 != fixed.Int128FromRaw(-250_000_000) || r1 != fixed.Int128FromRaw(100_000_000) || !r2.IsZero() {
+		t.Fatalf("unexpected funding rates: r0=%v r1=%v r2=%v", r0, r1, r2)
+	}
+	for i, f := range facts {
+		if f.TS.IngestSeq != uint64(i+1) {
+			t.Fatalf("fact[%d] seq = %d, want %d", i, f.TS.IngestSeq, i+1)
+		}
+	}
+
+	spotID := spec.InstrumentID{VenueID: spec.VenueIDBinance, MarketType: spec.MarketSpot, NativeSymbol: "BTCUSDT"}
+	if _, err := LoadFundingCSV(strings.NewReader(raw), FundingLoadRequest{
+		Instrument: spotID, Board: spec.BoardSPOT, Interner: interner,
+	}); !errors.Is(err, ErrInvalidCSV) {
+		t.Fatalf("expected non-perp rejection, got %v", err)
+	}
+	if _, err := LoadFundingCSV(strings.NewReader(raw), FundingLoadRequest{Instrument: id, Board: spec.BoardPERP}); !errors.Is(err, ErrInvalidCSV) {
+		t.Fatal("expected nil interner error")
+	}
+	if _, err := LoadFundingCSV(strings.NewReader(raw), FundingLoadRequest{Board: spec.BoardPERP, Interner: interner}); !errors.Is(err, ErrInvalidCSV) {
+		t.Fatal("expected invalid instrument error")
+	}
+	if _, err := LoadFundingCSV(strings.NewReader(raw), FundingLoadRequest{Instrument: id, Board: spec.Board("BAD"), Interner: interner}); !errors.Is(err, ErrInvalidCSV) {
+		t.Fatal("expected invalid board error")
+	}
+
+	req := FundingLoadRequest{Instrument: id, Board: spec.BoardPERP, Interner: interner}
+	badCases := []string{
+		"ts_utc,funding_rate\n2026-04-01T14:00:00Z,0.0001\n",
+		"ts_utc,rate\n",
+		"ts_utc,rate\n2026-04-01T14:00:00Z\n",
+		"ts_utc,rate\n2026-04-01T14:00:00Z,bad\n",
+		"ts_utc,rate\n2026-04-01T14:00:00Z,0.0001\n2026-04-01T14:00:00Z,-0.0001\n",
+	}
+	for _, tc := range badCases {
+		if _, err := LoadFundingCSV(strings.NewReader(tc), req); !errors.Is(err, ErrInvalidCSV) {
+			t.Fatalf("expected ErrInvalidCSV for %q, got %v", tc, err)
+		}
+	}
+}

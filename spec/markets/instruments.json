@@ -170,6 +170,24 @@
       "allow_fractional_qty": true,
       "corp_actions": [],
       "base_currency": "ETH"
+    },
+    {
+      "instrument_id": "HYPERLIQUID:perp:NVDA",
+      "board": "PERP",
+      "asset_class": "TOKENIZED_EQUITY",
+      "underlying_code": "NVDA",
+      "allow_fractional_qty": true,
+      "corp_actions": [],
+      "base_currency": "NVDA"
+    },
+    {
+      "instrument_id": "HYPERLIQUID:perp:TSLA",
+      "board": "PERP",
+      "asset_class": "TOKENIZED_EQUITY",
+      "underlying_code": "TSLA",
+      "allow_fractional_qty": true,
+      "corp_actions": [],
+      "base_currency": "TSLA"
     }
   ]
 }

@@ -41,7 +41,7 @@ CLI entrypoint routing `parangsae` subcommands (`collect`, `import`, `export-jso
   - `--timeout` (`duration`, default `30m`): Collection timeout duration (`[collect_config.go:--timeout]`).
   - `--check-creds` (`bool`, default `false`): Print non-secret `credReport` JSON (`opendart`, `kis_paper`, `kis_live`) to stdout and exit `0` (`[collect_config.go:--check-creds]`, `[collect_config.go:credReport]`, `[collect_config.go:buildCredReport]`).
 - `parangsae import` (`[import.go:runImport]`, `[import.go:parseImportFlags]`, `[import.go:prepareImport]`, `[import.go:executeImportPlan]`):
-  - `--source` (`string`, default `""`): Input source (`csv | yahoo-csv | yahoo-fetch | binance-kline | binance-funding | binance-mark-index | fx-csv | universe-status-csv`) (`[import.go:--source]`).
+  - `--source` (`string`, default `""`): Input source (`csv | yahoo-csv | yahoo-fetch | binance-kline | binance-funding | binance-mark-index | mark-index-csv | funding-csv | fx-csv | universe-status-csv`) (`[import.go:--source]`).
   - `--asset-class` (`string`, required): Target dataset asset class (`KRX_EQUITY | CRYPTO_SPOT_PERP | TOKENIZED_EQUITY | US_EQUITY`) (`[import.go:--asset-class]`).
   - `--venue` (`string`, default `""`): Target venue ID (`[import.go:--venue]`).
   - `--market-type` (`string`, default `""`): Market type (`equity | etf | spot | perp`) (`[import.go:--market-type]`).

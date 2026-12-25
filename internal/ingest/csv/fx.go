@@ -94,7 +94,7 @@ func parseUTCEpochOrRFC3339(raw string) (int64, error) {
 	return NormalizeEpochMicros(v)
 }
 
-func parseDecimalStrict(raw string) (fixed.Int128, error) {
+func parseSignedDecimalStrict(raw string) (fixed.Int128, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" || strings.ContainsAny(s, ", \t\r\n") {
 		return fixed.Int128{}, fmt.Errorf("%w: invalid decimal %q", ErrInvalidCSV, raw)
@@ -102,6 +102,14 @@ func parseDecimalStrict(raw string) (fixed.Int128, error) {
 	v, err := fixed.ParseQuantize(s, fixed.Int128{}, fixed.RoundTrunc)
 	if err != nil {
 		return fixed.Int128{}, fmt.Errorf("%w: %w", ErrInvalidCSV, err)
+	}
+	return v, nil
+}
+
+func parseDecimalStrict(raw string) (fixed.Int128, error) {
+	v, err := parseSignedDecimalStrict(raw)
+	if err != nil {
+		return fixed.Int128{}, err
 	}
 	if v.Sign() < 0 {
 		return fixed.Int128{}, fmt.Errorf("%w: %w", ErrInvalidCSV, fixed.ErrNegative)

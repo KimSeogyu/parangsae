@@ -1,11 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/forward"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
@@ -106,5 +108,102 @@ func TestImportRefusesAnIntervalItCannotUse(t *testing.T) {
 		if rc != tc.want || !strings.Contains(stderr, "interval") {
 			t.Errorf("%s: import exit=%d, want %d naming interval:\n%s", name, rc, tc.want, stderr)
 		}
+	}
+}
+
+func TestImportMarkIndexAndFundingCSVsAndManifestBatch(t *testing.T) {
+	markBody := "ts_utc,mark,index,underlying_ref_close\n" +
+		"2026-04-01T14:29:00Z,119.0,118.75,118.5\n" +
+		"2026-04-01T14:30:00Z,120.5,120.25,\n" +
+		"2026-04-01T14:31:00Z,121.0,120.75,0\n"
+	hlArgs := []string{"--asset-class=TOKENIZED_EQUITY", "--venue=HYPERLIQUID", "--market-type=perp", "--symbol=NVDA"}
+	rc, stderr, mFacts, mMeta := importedParquetBars(t, markBody, append([]string{"--source=mark-index-csv"}, hlArgs...)...)
+	if rc != 0 || len(mFacts) != 3 || mMeta.AssetClass != "TOKENIZED_EQUITY" {
+		t.Fatalf("mark-index-csv exit=%d facts=%d meta=%+v:\n%s", rc, len(mFacts), mMeta, stderr)
+	}
+	wantRef0, _ := fixed.ParseInt128("118.5")
+	p0, ok0 := mFacts[0].MarkIndex()
+	p1, ok1 := mFacts[1].MarkIndex()
+	p2, ok2 := mFacts[2].MarkIndex()
+	if !ok0 || !ok1 || !ok2 || p0.UnderlyingRefClose != wantRef0 || !p1.UnderlyingRefClose.IsZero() || !p2.UnderlyingRefClose.IsZero() {
+		t.Fatalf("mark-index payloads mismatch: %+v %+v %+v", p0, p1, p2)
+	}
+
+	fundingBody := "ts_utc,rate\n2026-04-01T14:00:00Z,0.0001\n2026-04-01T15:00:00Z,-0.000125\n"
+	rc, stderr, fFacts, _ := importedParquetBars(t, fundingBody, append([]string{"--source=funding-csv"}, hlArgs...)...)
+	if rc != 0 || len(fFacts) != 2 {
+		t.Fatalf("funding-csv exit=%d facts=%d:\n%s", rc, len(fFacts), stderr)
+	}
+	r0, _, okF0 := fFacts[0].FundingRate()
+	r1, _, okF1 := fFacts[1].FundingRate()
+	if !okF0 || !okF1 || r0 != fixed.Int128FromRaw(100_000_000) || r1 != fixed.Int128FromRaw(-125_000_000) {
+		t.Fatalf("funding rates mismatch: %v (%v), %v (%v)", r0, okF0, r1, okF1)
+	}
+
+	for name, tc := range map[string]struct {
+		body string
+		args []string
+	}{
+		"mark-index-csv explicit interval": {markBody, append([]string{"--source=mark-index-csv", "--interval=1h"}, hlArgs...)},
+		"funding-csv explicit interval":    {fundingBody, append([]string{"--source=funding-csv", "--interval=1h"}, hlArgs...)},
+		"funding-csv non-perp market":      {fundingBody, []string{"--source=funding-csv", "--asset-class=CRYPTO_SPOT_PERP", "--venue=BINANCE", "--market-type=spot", "--symbol=BTCUSDT"}},
+	} {
+		rc, stderr, _, _ := importedParquetBars(t, tc.body, tc.args...)
+		if rc != 2 {
+			t.Errorf("%s: exit=%d, want 2:\n%s", name, rc, stderr)
+		}
+	}
+
+	dir := t.TempDir()
+	barsPath := filepath.Join(dir, "bars.csv")
+	markPath := filepath.Join(dir, "mark.csv")
+	fundPath := filepath.Join(dir, "fund.csv")
+	if err := os.WriteFile(barsPath, []byte("date,open,high,low,close,volume\n2026-04-01 14:00,119,121,118,120,100\n2026-04-01 15:00,120,122,119,121,100\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(markPath, []byte(markBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fundPath, []byte(fundingBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeManifest := func(path string, doc importManifestDoc) {
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	badMF := filepath.Join(dir, "bad_manifest.json")
+	writeManifest(badMF, importManifestDoc{
+		BarInterval: "1h",
+		Inputs: []importInputSpec{
+			{Source: "mark-index-csv", Venue: "HYPERLIQUID", MarketType: "perp", Symbol: "NVDA", Input: markPath, Interval: "1h"},
+		},
+	})
+	badOut := filepath.Join(dir, "bad_out")
+	if rc, stderr := runCapturingStderr(t, "import", "--inputs-manifest="+badMF, "--asset-class=TOKENIZED_EQUITY", "--out-dir="+badOut); rc != 2 {
+		t.Fatalf("manifest mark-index-csv with interval: exit=%d want 2:\n%s", rc, stderr)
+	}
+
+	goodMF := filepath.Join(dir, "good_manifest.json")
+	writeManifest(goodMF, importManifestDoc{
+		BarInterval: "1h",
+		Inputs: []importInputSpec{
+			{Source: "csv", Venue: "HYPERLIQUID", MarketType: "perp", Board: "PERP", Symbol: "NVDA", Input: barsPath},
+			{Source: "mark-index-csv", Venue: "HYPERLIQUID", MarketType: "perp", Symbol: "NVDA", Input: markPath},
+			{Source: "funding-csv", Venue: "HYPERLIQUID", MarketType: "perp", Symbol: "NVDA", Input: fundPath},
+		},
+	})
+	outDir := filepath.Join(dir, "out_ds")
+	if rc, stderr := runCapturingStderr(t, "import", "--inputs-manifest="+goodMF, "--asset-class=TOKENIZED_EQUITY", "--out-dir="+outDir); rc != 0 {
+		t.Fatalf("batch import exit=%d want 0:\n%s", rc, stderr)
+	}
+	allFacts, batchMeta := wp5ReadManifestFacts(t, filepath.Join(outDir, "manifest.json"))
+	if batchMeta.BarInterval != "1h" || len(allFacts) != 7 {
+		t.Fatalf("batch meta=%+v len(facts)=%d, want 1h and 7 facts", batchMeta, len(allFacts))
 	}
 }

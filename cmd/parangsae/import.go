@@ -72,7 +72,7 @@ func (f importFlags) manifestPath() string {
 func parseImportFlags(args []string) (importFlags, error) {
 	fs := flag.NewFlagSet("import", flag.ContinueOnError)
 	var f importFlags
-	fs.StringVar(&f.source, "source", "", "source: csv|yahoo-csv|yahoo-fetch|binance-kline|binance-funding|binance-mark-index|fx-csv|universe-status-csv")
+	fs.StringVar(&f.source, "source", "", "source: csv|yahoo-csv|yahoo-fetch|binance-kline|binance-funding|binance-mark-index|mark-index-csv|funding-csv|fx-csv|universe-status-csv")
 	fs.StringVar(&f.assetClass, "asset-class", "", "required asset class")
 	fs.StringVar(&f.venue, "venue", "", "venue ID")
 	fs.StringVar(&f.marketType, "market-type", "", "market type: equity|etf|spot|perp")
@@ -235,18 +235,10 @@ func loadEntryFacts(e importInputSpec, reg *spec.Registry, interner spec.Mutable
 			return yahoo.LoadCSV(fl, req)
 		}
 		return ingestcsv.LoadOHLCVCSV(fl, req)
-	case "binance-kline":
-		return binancevision.LoadKlines(fl, binancevision.KlineRequest{Market: spec.MarketType(e.MarketType), Board: spec.Board(e.Board), Symbol: e.Symbol, ExpectedInterval: e.Interval, Interner: interner})
-	case "binance-funding":
-		facts, err := binancevision.LoadFunding(fl, binancevision.FundingRequest{Board: spec.Board(e.Board), Symbol: e.Symbol, Interner: interner})
-		return facts, "", err
-	case "binance-mark-index":
-		ixf, err := os.Open(e.IndexInput)
-		if err != nil {
-			return nil, "", err
-		}
-		defer func() { _ = ixf.Close() }()
-		return binancevision.LoadMarkIndex(fl, ixf, binancevision.MarkIndexRequest{Board: spec.Board(e.Board), Symbol: e.Symbol, ExpectedInterval: e.Interval, Interner: interner})
+	case "binance-kline", "binance-funding", "binance-mark-index":
+		return loadBinanceImportFacts(fl, e, interner)
+	case "mark-index-csv", "funding-csv":
+		return loadCSVNonBarFacts(fl, e, interner)
 	case "fx-csv", "universe-status-csv":
 		if e.Source == "fx-csv" {
 			facts, err := ingestcsv.LoadFXCSV(fl, interner)
@@ -257,4 +249,31 @@ func loadEntryFacts(e importInputSpec, reg *spec.Registry, interner spec.Mutable
 	default:
 		return nil, "", fmt.Errorf("unsupported source %q", e.Source)
 	}
+}
+
+func loadBinanceImportFacts(fl *os.File, e importInputSpec, interner spec.MutableInterner) ([]timeline.Fact, string, error) {
+	switch e.Source {
+	case "binance-kline":
+		return binancevision.LoadKlines(fl, binancevision.KlineRequest{Market: spec.MarketType(e.MarketType), Board: spec.Board(e.Board), Symbol: e.Symbol, ExpectedInterval: e.Interval, Interner: interner})
+	case "binance-funding":
+		facts, err := binancevision.LoadFunding(fl, binancevision.FundingRequest{Board: spec.Board(e.Board), Symbol: e.Symbol, Interner: interner})
+		return facts, "", err
+	default:
+		ixf, err := os.Open(e.IndexInput)
+		if err != nil {
+			return nil, "", err
+		}
+		defer func() { _ = ixf.Close() }()
+		return binancevision.LoadMarkIndex(fl, ixf, binancevision.MarkIndexRequest{Board: spec.Board(e.Board), Symbol: e.Symbol, ExpectedInterval: e.Interval, Interner: interner})
+	}
+}
+
+func loadCSVNonBarFacts(fl *os.File, e importInputSpec, interner spec.MutableInterner) ([]timeline.Fact, string, error) {
+	id := spec.InstrumentID{VenueID: spec.VenueID(e.Venue), MarketType: spec.MarketType(e.MarketType), NativeSymbol: e.Symbol}
+	if e.Source == "mark-index-csv" {
+		facts, err := ingestcsv.LoadMarkIndexCSV(fl, ingestcsv.MarkIndexLoadRequest{Instrument: id, Board: spec.Board(e.Board), Interner: interner})
+		return facts, "", err
+	}
+	facts, err := ingestcsv.LoadFundingCSV(fl, ingestcsv.FundingLoadRequest{Instrument: id, Board: spec.Board(e.Board), Interner: interner})
+	return facts, "", err
 }

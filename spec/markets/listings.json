@@ -587,6 +587,100 @@
       ],
       "collateral_haircut_bps": 0,
       "underlying_reference_calendar": "24x7"
+    },
+    {
+      "instrument_id": "HYPERLIQUID:perp:NVDA",
+      "board": "PERP",
+      "effective_from": "2024-01-01T00:00:00Z",
+      "effective_to": "",
+      "tick_table": [
+        {"min_price": "0", "tick_size": "0.01"}
+      ],
+      "lot_step": "0.001",
+      "min_notional": "10",
+      "quote_asset": "USDC",
+      "margin_asset": "USDC",
+      "margin_mode": "isolated",
+      "maker_fee_bps": 1,
+      "taker_fee_bps": 5,
+      "slippage_bps": 5,
+      "nxt_slippage_extra_bps": 0,
+      "sell_tax_schedule": "none",
+      "sell_tax_bps": 0,
+      "dividend_withholding_tax_bps": 0,
+      "allow_short": true,
+      "short_initial_margin_bps": 0,
+      "short_maintenance_collateral_bps": 10000,
+      "short_maturity_days": 0,
+      "default_borrow_fee_bps": 0,
+      "funding_interval_duration": "1h",
+      "mark_oracle_source": "exchange_mark",
+      "max_mark_staleness_duration": "1m",
+      "max_mark_staleness_sessions": 0,
+      "margin_tiers": [
+        {
+          "max_notional": "10000000",
+          "imr_bps": 1000,
+          "mmr_bps": 500,
+          "im_deduction": "0",
+          "maintenance_amount": "0",
+          "max_leverage": "10"
+        }
+      ],
+      "collateral_haircut_bps": 0,
+      "execution_calendar": "24x7",
+      "underlying_reference_calendar": "NYSE"
+    },
+    {
+      "instrument_id": "HYPERLIQUID:perp:TSLA",
+      "board": "PERP",
+      "effective_from": "2024-01-01T00:00:00Z",
+      "effective_to": "",
+      "tick_table": [
+        {"min_price": "0", "tick_size": "0.01"}
+      ],
+      "lot_step": "0.001",
+      "min_notional": "10",
+      "quote_asset": "USDC",
+      "margin_asset": "USDC",
+      "margin_mode": "isolated",
+      "maker_fee_bps": 1,
+      "taker_fee_bps": 5,
+      "slippage_bps": 5,
+      "nxt_slippage_extra_bps": 0,
+      "sell_tax_schedule": "none",
+      "sell_tax_bps": 0,
+      "dividend_withholding_tax_bps": 0,
+      "allow_short": true,
+      "short_initial_margin_bps": 0,
+      "short_maintenance_collateral_bps": 10000,
+      "short_maturity_days": 0,
+      "default_borrow_fee_bps": 0,
+      "funding_interval_duration": "1h",
+      "mark_oracle_source": "exchange_mark",
+      "max_mark_staleness_duration": "1m",
+      "max_mark_staleness_sessions": 0,
+      "margin_tiers": [
+        {
+          "max_notional": "5000000",
+          "imr_bps": 1000,
+          "mmr_bps": 500,
+          "im_deduction": "0",
+          "maintenance_amount": "0",
+          "max_leverage": "10"
+        },
+        {
+          "max_notional": "25000000",
+          "imr_bps": 2000,
+          "mmr_bps": 1000,
+          "im_deduction": "500000",
+          "maintenance_amount": "250000",
+          "max_leverage": "5"
+        }
+      ],
+      "collateral_haircut_bps": 0,
+      "execution_calendar": "24x7",
+      "underlying_reference_calendar": "NYSE"
     }
   ]
 }

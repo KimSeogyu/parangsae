@@ -12,6 +12,7 @@ Tier 2: internal/forward  ->  internal/eval  ->  internal/court  ->  internal/re
 Tier 1: internal/ledger (GLControl)  |  internal/event (+codec)  |  internal/signal  |  internal/runtime (Step/Run)
            |
 Tier 0: internal/fixed (Int128 10^12)  |  internal/timeline (144 B Fact, Causal[T])  |  internal/spec (Registry, Calendars)
+        + sibling Tier 0 (Phase 3a): internal/tokenizedspec  |  internal/hlmargin
            |
 Tier 5: package parangsae (root facade ".")  |  cmd/parangsae (CLI)  |  examples  |  benchmarks  |  internal/archcheck
 ```
@@ -33,7 +34,7 @@ Holdout datasets (`split: "holdout"`) are opened only through `OpenHoldout` with
 
 Prices, quantities, cash, margin, and fees are `internal/fixed.Int128` integers at fixed scale `10^12` (`Scale = 1_000_000_000_000`). Packages on the money path forbid `float32`, `float64`, `complex*`, `unsafe`, and `reflect`. `float_allowed` is isolated to `.` (root facade), `benchmarks`, `examples`, `internal/court`, `internal/eval`, `internal/report`, and `internal/signal`.
 
-`internal/ledger.GLControl` maintains a 24-bucket Chart of Accounts (`SettledCash`, `UnsettledCash`, `LockedCollateral`, `PositionInventory`, `PositionCost`, `ShortLiability`, `PerpLongNotional`, `PerpShortNotional`, `TradingClearing`, `FXTranslation`, `RoundingDust`, etc.) across arbitrary `Realm(Env, VenueID, AccountID)` accounts and assets. Every journal entry enforces O(1) double-entry conservation (`ΣDebit == ΣCredit`, `|RoundingDust| <= 1 ULP` per currency), supporting multi-currency FX conversion (`FXLookup`), KRX equities/ETFs, T+N settlement, 12 corporate actions (`101..112`), KRX short selling (requiring `LocateID`), and linear crypto perpetuals (`MarginCross` and `MarginIsolated`) with tiered `IM`/`MM` liquidation.
+`internal/ledger.GLControl` maintains a 24-bucket Chart of Accounts (`SettledCash`, `UnsettledCash`, `LockedCollateral`, `PositionInventory`, `PositionCost`, `ShortLiability`, `PerpLongNotional`, `PerpShortNotional`, `TradingClearing`, `FXTranslation`, `RoundingDust`, etc.) across arbitrary `Realm(Env, VenueID, AccountID)` accounts and assets. Every journal entry enforces O(1) double-entry conservation (`ΣDebit == ΣCredit`, `|RoundingDust| <= 1 ULP` per currency), supporting multi-currency FX conversion (`FXLookup`), KRX equities/ETFs, T+N settlement, 12 corporate actions (`101..112`), KRX short selling (requiring `LocateID`), and linear crypto perpetuals (`MarginCross` and `MarginIsolated`) with tiered `IM`/`MM` liquidation. Sibling Tier 0 extensions (`internal/tokenizedspec` for `AssetTokenizedEquity` pre-trade/ramp risk rules and `internal/hlmargin` for Hyperliquid `MarginCross`/`MarginIsolated` rules) inject `spec.AssetSpecProvider` policies bound by `asset_spec_code_sha256` without mutating `internal/spec` or Phase 1–2 `CourtCodeVersion`.
 
 ## Execution reducer, fills, and dual-protocol FSMs
 

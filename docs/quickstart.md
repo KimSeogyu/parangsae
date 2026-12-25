@@ -150,6 +150,8 @@ CGO_ENABLED=0 go build -o ./parangsae ./cmd/parangsae
 | Binance Vision spot klines | `./parangsae import --source binance-kline --input BTCUSDT-1d.csv --out-dir ./crypto_dev --symbol BTCUSDT --asset-class CRYPTO_SPOT_PERP --venue BINANCE --market-type spot --board SPOT` |
 | Binance Vision funding rates | `./parangsae import --source binance-funding --input BTCUSDT-funding.csv --out-dir ./crypto_dev --symbol BTCUSDT --asset-class CRYPTO_SPOT_PERP --venue BINANCE --market-type perp --board PERP` |
 | Binance Vision mark/index | `./parangsae import --source binance-mark-index --input BTCUSDT-mark.csv --index-input BTCUSDT-index.csv --out-dir ./crypto_dev --symbol BTCUSDT --asset-class CRYPTO_SPOT_PERP --venue BINANCE --market-type perp --board PERP` |
+| Tokenized equity / Perp mark-index CSV (Phase 3a) | `./parangsae import --source mark-index-csv --input nvda_mark.csv --out-dir ./hl_dev --symbol NVDA --asset-class TOKENIZED_EQUITY --venue HYPERLIQUID --market-type perp --board PERP` |
+| Perpetual funding CSV (Phase 3a) | `./parangsae import --source funding-csv --input nvda_funding.csv --out-dir ./hl_dev --symbol NVDA --asset-class TOKENIZED_EQUITY --venue HYPERLIQUID --market-type perp --board PERP` |
 | FX rates / Universe status | `./parangsae import --source fx-csv --input fx.csv --asset-class CRYPTO_SPOT_PERP --out-dir ./crypto_dev` |
 
 Rules and limits:
