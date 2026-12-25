@@ -79,7 +79,8 @@ func validateEndpointsByEnv(epMap map[Env][]EndpointSpec) error {
 			return fmt.Errorf("spec: invalid endpoint env %q", env)
 		}
 		for _, ep := range eps {
-			if ep.Scheme == "" || ep.Host == "" || !strings.HasPrefix(ep.Path, "/") {
+			if ep.Scheme == "" || ep.Host == "" || !strings.HasPrefix(ep.Path, "/") ||
+				strings.ContainsAny(ep.Path, "?#") || strings.Contains(ep.Path, "..") {
 				return fmt.Errorf("spec: invalid endpoint %+v for env %s", ep, env)
 			}
 		}
@@ -164,6 +165,9 @@ func validateVenueStaleness(v VenueSpec) error {
 	r := v.RolloverRule
 	if r.Timezone == "" || r.Hour < 0 || r.Hour > 23 || r.Minute < 0 || r.Minute > 59 {
 		return fmt.Errorf("spec: invalid rollover_rule for %s", v.VenueID)
+	}
+	if _, err := time.LoadLocation(r.Timezone); err != nil {
+		return fmt.Errorf("spec: invalid rollover_rule timezone %q for %s: %w", r.Timezone, v.VenueID, err)
 	}
 	return nil
 }

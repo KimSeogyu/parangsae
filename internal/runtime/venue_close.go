@@ -145,7 +145,11 @@ func (vm *VenueMechanics) emitShortCoverOrder(mc orderMatchCtx, r spec.Realm, id
 		}
 	}
 	if wo, ok := mc.st.Order(cid); ok {
-		px, _ := bar.Close.ApplySlippage(mc.listing.SlippageBps, true)
+		slipBps := mc.listing.SlippageBps.Int64()
+		if bar.Flags&(timeline.FactFlagBarSessionNXTPre|timeline.FactFlagBarSessionNXTAfter) != 0 {
+			slipBps += mc.listing.NXTSlippageExtraBps.Int64()
+		}
+		px, _ := bar.Close.ApplySlippage(fixed.MustBps(min(fixed.BpsDenom-1, slipBps*int64(max(1, mc.st.cfg.CostStressMultiplier)))), true)
 		mc.wo = wo
 		return vm.emitFill(mc, px, qty, false)
 	}
@@ -245,10 +249,12 @@ func limitBarFillPrice(wo WorkingOrderView, bar timeline.BarPayload) (fixed.Int1
 		return fixed.Int128{}, false, ""
 	}
 	px := wo.LimitPrice
-	if wo.TIF != spec.TIFPostOnly && ((isBuy && bar.Open.Cmp(px) < 0) || (!isBuy && bar.Open.Cmp(px) > 0)) {
+	isMaker := true
+	if wo.TIF != spec.TIFPostOnly && ((isBuy && bar.Open.Cmp(px) <= 0) || (!isBuy && bar.Open.Cmp(px) >= 0)) {
 		px = bar.Open
+		isMaker = false
 	}
-	return px, true, ""
+	return px, isMaker, ""
 }
 
 func (vm *VenueMechanics) maybeExpireTIF(mc orderMatchCtx) error {

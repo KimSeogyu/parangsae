@@ -237,6 +237,9 @@ func openFlattenPorts(req EmergencyFlattenRequest, ids []spec.InstrumentID) (Ven
 	if mkt == "" && req.Realm.VenueID == spec.VenueIDHyperliquid {
 		mkt = spec.MarketPerp
 	}
+	if mkt == "" && req.Realm.VenueID == spec.VenueIDBinance {
+		return VenuePorts{}, UsageError("--market-type required on BINANCE when snapshot has no interned instruments")
+	}
 	return req.PortFactory(req.Realm, mkt)
 }
 

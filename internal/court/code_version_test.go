@@ -216,6 +216,9 @@ func TestCourtCodeVersionCoversEverySourceTheVerdictDependsOn(t *testing.T) {
 		if courtInputValidators[importPath] {
 			return true
 		}
+		if rel == "cmd/parangsae/court_streams.go" && importPath == "github.com/KimSeogyu/parangsae" {
+			return true
+		}
 		return rel == "cmd/parangsae/court_output.go" && importPath == "github.com/KimSeogyu/parangsae/internal/report"
 	}
 
@@ -233,7 +236,7 @@ func TestCourtCodeVersionCoversEverySourceTheVerdictDependsOn(t *testing.T) {
 		}
 		for _, imp := range af.Imports {
 			p := strings.Trim(imp.Path.Value, "\"")
-			if strings.HasPrefix(p, "github.com/KimSeogyu/parangsae/") && !covered(rel, p) {
+			if (p == "github.com/KimSeogyu/parangsae" || strings.HasPrefix(p, "github.com/KimSeogyu/parangsae/")) && !covered(rel, p) {
 				t.Errorf("%s imports %s, which CourtCodeVersion does not cover", rel, p)
 			}
 		}
