@@ -48,6 +48,34 @@ func isExpiredTokenBody(body []byte) bool {
 	return isExpiredTokenCode(extractKISErrorCode(body))
 }
 
+func isDefinitiveOrderReject(msgCd, msg1 string) bool {
+	cd := strings.ToUpper(strings.TrimSpace(msgCd))
+	if cd == "" {
+		return strings.EqualFold(strings.TrimSpace(msg1), "VI halt")
+	}
+	if !strings.HasPrefix(cd, "APBK") || len(cd) < 8 {
+		return false
+	}
+	for i := 4; i < len(cd); i++ {
+		if cd[i] < '0' || cd[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func formatKISRejectReason(msgCd, msg1 string) string {
+	cd := strings.TrimSpace(msgCd)
+	m := strings.TrimSpace(msg1)
+	if cd != "" && m != "" {
+		return cd + ": " + m
+	}
+	if cd != "" {
+		return cd
+	}
+	return m
+}
+
 func scrubberFor(secrets ...string) venuehttp.Scrubber {
 	return venuehttp.Scrubber{
 		Names:   []string{"CANO", "ACNT_PRDT_CD", "appkey", "appsecret", "access_token"},
@@ -55,13 +83,13 @@ func scrubberFor(secrets ...string) venuehttp.Scrubber {
 	}
 }
 
-func (c *client) scrubber(tok string) venuehttp.Scrubber {
-	return scrubberFor(c.cfg.appSecret, c.cfg.appKey, tok)
+func (c *Client) scrubber(tok string) venuehttp.Scrubber {
+	return scrubberFor(c.cfg.appSecret, c.cfg.appKey, c.cfg.accountNo, tok)
 }
 
-func (c *client) scrubWithToken(s, tok string) string { return c.scrubber(tok).Text(s) }
+func (c *Client) scrubWithToken(s, tok string) string { return c.scrubber(tok).Text(s) }
 
-func (c *client) scrubErrWithToken(err error, tok string) error { return c.scrubber(tok).Error(err) }
+func (c *Client) scrubErrWithToken(err error, tok string) error { return c.scrubber(tok).Error(err) }
 
 func extractAPIErrorCodeMsg(body []byte) (string, string, bool) {
 	var parsed kisErrorPayload
@@ -79,7 +107,7 @@ func extractAPIErrorCodeMsg(body []byte) (string, string, bool) {
 	return code, msg, true
 }
 
-func (c *client) diagnostic(trID string) string {
+func (c *Client) diagnostic(trID string) string {
 	var b strings.Builder
 	b.WriteString("env=")
 	b.WriteString(string(c.cfg.env))
@@ -92,7 +120,7 @@ func (c *client) diagnostic(trID string) string {
 	return b.String()
 }
 
-func (c *client) apiErrorWithToken(op string, res httpResult) error {
+func (c *Client) apiErrorWithToken(op string, res httpResult) error {
 	if code, msg, ok := extractAPIErrorCodeMsg(res.body); ok {
 		code = c.scrubWithToken(code, res.token)
 		msg = c.scrubWithToken(msg, res.token)

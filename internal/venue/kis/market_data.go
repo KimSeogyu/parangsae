@@ -45,7 +45,7 @@ type dailyChartQuery struct {
 	adjFlag   string
 }
 
-func (c *client) fetchDailyChart(ctx context.Context, cq dailyChartQuery) (*kisDailyResp, error) {
+func (c *Client) fetchDailyChart(ctx context.Context, cq dailyChartQuery) (*kisDailyResp, error) {
 	q := url.Values{}
 	q.Set("FID_COND_MRKT_DIV_CODE", "J")
 	q.Set("FID_INPUT_ISCD", cq.symbol)
@@ -134,7 +134,7 @@ func mergeDailyPage(symbol string, rawRows []kisDailyRawRow, rowsByDate map[int]
 	return page, nil
 }
 
-func (c *client) fetchDailySeries(ctx context.Context, cq dailyChartQuery) (map[int]kisDailyRow, error) {
+func (c *Client) fetchDailySeries(ctx context.Context, cq dailyChartQuery) (map[int]kisDailyRow, error) {
 	maxPages := int(cq.toDate.DaysSince(cq.queryFrom))/50 + 16
 	rowsByDate := make(map[int]kisDailyRow)
 	next := cq
@@ -241,7 +241,7 @@ func buildSingleDualBar(req DualOHLCVRequest, row, adjRow kisDailyRow, prevClose
 	}, nil
 }
 
-func (c *client) fetchDailyDualOHLCV(ctx context.Context, req DualOHLCVRequest) ([]DualDailyBar, error) {
+func (c *Client) fetchDailyDualOHLCV(ctx context.Context, req DualOHLCVRequest) ([]DualDailyBar, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}

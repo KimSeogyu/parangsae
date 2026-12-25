@@ -34,6 +34,7 @@ func TestEverySubcommandNamesTheStrayArgumentItRefuses(t *testing.T) {
 		{"collect", "--timeout=0s", "stray"},
 		{"court", "--track=bogus", "stray"},
 		{"live", "stray"},
+		{"emergency-flatten", "--realm=paper/KRX/default", "stray"},
 		{"import", "--source=bogus", "stray"},
 		{"compare", "--track=bogus", "stray"},
 		{"export-jsonl", "--manifest=x", "stray"},

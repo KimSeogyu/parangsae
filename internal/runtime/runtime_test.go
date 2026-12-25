@@ -636,3 +636,41 @@ func TestStepAllFactKindsAnd20ReasonCodes(t *testing.T) {
 		t.Fatalf("expected telemetry sink callbacks")
 	}
 }
+
+func TestExternalOrderSubmittedOnlineAndForensic(t *testing.T) {
+	reg, interner := loadTestRegistry(t)
+	krx := mustID("KRX:equity:005930")
+	key := interner.Intern(krx, spec.BoardKOSPI)
+	t0 := timeline.MakeDate(2026, 4, 1).TimeUTC().UnixMicro()
+	for _, tc := range []struct {
+		mode  RunMode
+		realm spec.Realm
+	}{
+		{RunModeOnline, mustRealm("live/KRX/main")},
+		{RunModeForensicReplay, mustRealm("paper/KRX/main")},
+	} {
+		st, err := NewRuntimeState(RunConfig{
+			Mode: tc.mode, Registry: reg, Interner: interner, DefaultRealm: tc.realm, DefaultSleeveID: "alpha",
+		}, &scriptStrategy{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cid := DeriveExternalClientOrderID(tc.realm, "alpha", 1)
+		f := timeline.NewControlFact(mustTs(t0), timeline.FactExternalOrderSubmitted, key, timeline.ControlMeta{
+			OrderAction: timeline.OrderActionSubmit, RealmKey: tc.realm.String(), SleeveID: "alpha",
+			ClientOrderID: cid, SubmittedAtUs: t0, Side: encodeSide(spec.SideSell),
+			OrderType: encodeOrderType(spec.OrderMarket), TIF: encodeTIF(spec.TIFIOC), Qty: mustI(5), ReduceOnly: true,
+		})
+		if _, err := Step(st, f); err != nil {
+			t.Fatalf("mode=%v Step(FactExternalOrderSubmitted): %v", tc.mode, err)
+		}
+		snap, err := st.Snapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		wo, ok := st.Order(cid)
+		if !ok || wo.State != spec.StateDispatching || !wo.ReduceOnly || snap.ExternalOrderSeq != 1 {
+			t.Fatalf("mode=%v unexpected state: ok=%v wo=%+v seq=%d", tc.mode, ok, wo, snap.ExternalOrderSeq)
+		}
+	}
+}

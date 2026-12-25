@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/KimSeogyu/parangsae/internal/spec"
 )
 
 func TestParseEnvBytes(t *testing.T) {
@@ -518,5 +520,356 @@ func TestTokenCacheFileReadWrite(t *testing.T) {
 	}
 	if _, err := ReadTokenCacheFile(cachePath, 4096); !errors.Is(err, ErrSecretFilePermission) {
 		t.Fatalf("expected ErrSecretFilePermission for 0644 token cache, got %v", err)
+	}
+}
+
+func TestRedactionHelpers(t *testing.T) {
+	if got := Redact(""); got != "" {
+		t.Fatalf("Redact empty: got %q want empty", got)
+	}
+	if got := Redact("x"); got != "[REDACTED]" {
+		t.Fatalf("Redact non-empty: got %q want [REDACTED]", got)
+	}
+
+	creds := VenueCreds{
+		KISAppKey:         "kis-app-key-secret",
+		KISAppSecret:      "kis-app-secret-val",
+		KISAccountNo:      "12345678",
+		KISProdCode:       "01",
+		BinanceAPIKey:     "bin-api-key-secret",
+		BinanceAPISecret:  "bin-api-secret-val",
+		HLAgentPrivateKey: "0xdeadbeefdeadbeef",
+		HLAccountAddress:  "0x1111222233334444",
+		HLVaultAddress:    "0x5555666677778888",
+	}
+	forbiddenCreds := []string{
+		creds.KISAppKey,
+		creds.KISAppSecret,
+		creds.KISAccountNo,
+		creds.KISProdCode,
+		creds.BinanceAPIKey,
+		creds.BinanceAPISecret,
+		creds.HLAgentPrivateKey,
+		creds.HLAccountAddress,
+		creds.HLVaultAddress,
+	}
+	for _, formatted := range []string{
+		fmt.Sprintf("%v", creds),
+		fmt.Sprintf("%+v", creds),
+		fmt.Sprintf("%#v", creds),
+		fmt.Sprintf("%v", &creds),
+		fmt.Sprintf("%#v", &creds),
+	} {
+		for _, secretVal := range forbiddenCreds {
+			if strings.Contains(formatted, secretVal) {
+				t.Fatalf("VenueCreds format leaked %q: %s", secretVal, formatted)
+			}
+		}
+		if !strings.Contains(formatted, "[REDACTED]") {
+			t.Fatalf("VenueCreds format missing [REDACTED]: %s", formatted)
+		}
+	}
+	if emptyStr := (VenueCreds{}).GoString(); emptyStr != "secrets.VenueCreds{}" {
+		t.Fatalf("empty VenueCreds GoString: got %q", emptyStr)
+	}
+
+	lr := LookupResult{Value: "super-secret-lookup", Name: "API_KEY", Source: "env"}
+	for _, formatted := range []string{
+		fmt.Sprintf("%v", lr),
+		fmt.Sprintf("%+v", lr),
+		fmt.Sprintf("%#v", lr),
+	} {
+		if strings.Contains(formatted, lr.Value) {
+			t.Fatalf("LookupResult format leaked value: %s", formatted)
+		}
+		if !strings.Contains(formatted, "API_KEY") || !strings.Contains(formatted, "[REDACTED]") {
+			t.Fatalf("LookupResult format unexpected: %s", formatted)
+		}
+	}
+	if emptyLR := (LookupResult{}).String(); strings.Contains(emptyLR, "[REDACTED]") {
+		t.Fatalf("empty LookupResult should not contain [REDACTED]: %s", emptyLR)
+	}
+
+	rs := ResolvedSet{
+		Name:   "BINANCE_PAPER",
+		Source: "env",
+		Values: map[string]string{"api_key": "bk-secret", "api_secret": "bs-secret"},
+		Names:  map[string]string{"api_key": "BINANCE_PAPER_API_KEY", "api_secret": "BINANCE_PAPER_API_SECRET"},
+	}
+	for _, formatted := range []string{
+		fmt.Sprintf("%v", rs),
+		fmt.Sprintf("%+v", rs),
+		fmt.Sprintf("%#v", rs),
+	} {
+		if strings.Contains(formatted, "bk-secret") || strings.Contains(formatted, "bs-secret") {
+			t.Fatalf("ResolvedSet format leaked value: %s", formatted)
+		}
+		if !strings.Contains(formatted, "BINANCE_PAPER") || !strings.Contains(formatted, "[REDACTED]") {
+			t.Fatalf("ResolvedSet format unexpected: %s", formatted)
+		}
+	}
+	if emptyRS := (ResolvedSet{}).GoString(); !strings.Contains(emptyRS, "Values:{}") {
+		t.Fatalf("empty ResolvedSet GoString unexpected: %s", emptyRS)
+	}
+}
+
+func TestResolveVenueCredsKRX(t *testing.T) {
+	env := map[string]string{
+		"KIS_PAPER_APP_KEY":            "paper-key",
+		"KIS_PAPER_APP_SECRET":         "paper-secret",
+		"KIS_PAPER_ACCOUNT_NO":         "50001234",
+		"KIS_LIVE_APP_KEY":             "live-key",
+		"KIS_LIVE_APP_SECRET":          "live-secret",
+		"KIS_LIVE_ACCOUNT_NO":          "60005678",
+		"KIS_LIVE_PROD_CODE":           "22",
+		"KIS_PAPER_ALPHA_1_APP_KEY":    "alpha-paper-key",
+		"KIS_PAPER_ALPHA_1_APP_SECRET": "alpha-paper-secret",
+		"KIS_PAPER_ALPHA_1_ACCOUNT_NO": "70001111",
+		"KIS_LIVE_ALPHA_1_APP_KEY":     "alpha-live-key",
+		"KIS_LIVE_ALPHA_1_APP_SECRET":  "alpha-live-secret",
+		"KIS_LIVE_ALPHA_1_ACCOUNT_NO":  "80002222",
+		"KIS_LIVE_ALPHA_1_PROD_CODE":   "03",
+	}
+	store := LoadFrom(nil, func(k string) string { return env[k] })
+
+	for _, mt := range []spec.MarketType{spec.MarketEquity, spec.MarketETF} {
+		got, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDKRX, AccountID: "default"}, mt)
+		if err != nil {
+			t.Fatalf("KRX paper default (%s): %v", mt, err)
+		}
+		if got.KISAppKey != "paper-key" || got.KISAppSecret != "paper-secret" || got.KISAccountNo != "50001234" || got.KISProdCode != "01" {
+			t.Fatalf("unexpected KRX paper default (%s) creds: %#v", mt, got)
+		}
+
+		gotLive, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvLive, VenueID: spec.VenueIDKRX, AccountID: "default"}, mt)
+		if err != nil {
+			t.Fatalf("KRX live default (%s): %v", mt, err)
+		}
+		if gotLive.KISAppKey != "live-key" || gotLive.KISAppSecret != "live-secret" || gotLive.KISAccountNo != "60005678" || gotLive.KISProdCode != "22" {
+			t.Fatalf("unexpected KRX live default (%s) creds: %#v", mt, gotLive)
+		}
+	}
+
+	gotNamedPaper, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDKRX, AccountID: "alpha_1"}, spec.MarketEquity)
+	if err != nil {
+		t.Fatalf("KRX paper alpha_1: %v", err)
+	}
+	if gotNamedPaper.KISAppKey != "alpha-paper-key" || gotNamedPaper.KISAccountNo != "70001111" || gotNamedPaper.KISProdCode != "01" {
+		t.Fatalf("unexpected KRX paper alpha_1 creds: %#v", gotNamedPaper)
+	}
+
+	gotNamedLive, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvLive, VenueID: spec.VenueIDKRX, AccountID: "alpha_1"}, spec.MarketETF)
+	if err != nil {
+		t.Fatalf("KRX live alpha_1: %v", err)
+	}
+	if gotNamedLive.KISAppKey != "alpha-live-key" || gotNamedLive.KISAccountNo != "80002222" || gotNamedLive.KISProdCode != "03" {
+		t.Fatalf("unexpected KRX live alpha_1 creds: %#v", gotNamedLive)
+	}
+
+	if _, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDKRX, AccountID: "default"}, spec.MarketSpot); err == nil {
+		t.Fatal("expected KRX MarketSpot to fail")
+	}
+
+	paperOnly := LoadFrom(nil, func(k string) string {
+		return map[string]string{
+			"KIS_PAPER_APP_KEY":    "pk",
+			"KIS_PAPER_APP_SECRET": "ps",
+			"KIS_PAPER_ACCOUNT_NO": "pa",
+			"KIS_APP_KEY":          "gk",
+			"KIS_APP_SECRET":       "gs",
+			"KIS_ACCOUNT_NO":       "ga",
+		}[k]
+	})
+	if _, err := paperOnly.ResolveVenueCreds(spec.Realm{Env: spec.EnvLive, VenueID: spec.VenueIDKRX, AccountID: "default"}, spec.MarketEquity); err == nil {
+		t.Fatal("expected KRX EnvLive not to fall back to paper or generic KIS_*")
+	}
+	if _, err := paperOnly.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDKRX, AccountID: "beta"}, spec.MarketEquity); err == nil {
+		t.Fatal("expected KRX named account not to fall back to default")
+	}
+}
+
+func TestResolveVenueCredsBinance(t *testing.T) {
+	env := map[string]string{
+		"BINANCE_PAPER_SPOT_API_KEY":        "ps-key",
+		"BINANCE_PAPER_SPOT_API_SECRET":     "ps-sec",
+		"BINANCE_PAPER_PERP_API_KEY":        "pp-key",
+		"BINANCE_PAPER_PERP_API_SECRET":     "pp-sec",
+		"BINANCE_LIVE_API_KEY":              "l-fallback-key",
+		"BINANCE_LIVE_API_SECRET":           "l-fallback-sec",
+		"BINANCE_LIVE_PERP_API_KEY":         "lp-key",
+		"BINANCE_LIVE_PERP_API_SECRET":      "lp-sec",
+		"BINANCE_PAPER_ACC_SPOT_API_KEY":    "acc-spot-key",
+		"BINANCE_PAPER_ACC_SPOT_API_SECRET": "acc-spot-sec",
+		"BINANCE_LIVE_ACC_SUB_1_API_KEY":    "acc-sub1-key",
+		"BINANCE_LIVE_ACC_SUB_1_API_SECRET": "acc-sub1-sec",
+	}
+	store := LoadFrom(nil, func(k string) string { return env[k] })
+
+	gotPS, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDBinance, AccountID: "default"}, spec.MarketSpot)
+	if err != nil || gotPS.BinanceAPIKey != "ps-key" || gotPS.BinanceAPISecret != "ps-sec" {
+		t.Fatalf("BINANCE paper spot: got %#v err=%v", gotPS, err)
+	}
+	gotPP, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDBinance, AccountID: "default"}, spec.MarketPerp)
+	if err != nil || gotPP.BinanceAPIKey != "pp-key" || gotPP.BinanceAPISecret != "pp-sec" {
+		t.Fatalf("BINANCE paper perp: got %#v err=%v", gotPP, err)
+	}
+	gotLSFallback, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvLive, VenueID: spec.VenueIDBinance, AccountID: "default"}, spec.MarketSpot)
+	if err != nil || gotLSFallback.BinanceAPIKey != "l-fallback-key" || gotLSFallback.BinanceAPISecret != "l-fallback-sec" {
+		t.Fatalf("BINANCE live spot fallback: got %#v err=%v", gotLSFallback, err)
+	}
+	gotLP, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvLive, VenueID: spec.VenueIDBinance, AccountID: "default"}, spec.MarketPerp)
+	if err != nil || gotLP.BinanceAPIKey != "lp-key" || gotLP.BinanceAPISecret != "lp-sec" {
+		t.Fatalf("BINANCE live perp: got %#v err=%v", gotLP, err)
+	}
+
+	gotAccSpot, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDBinance, AccountID: "spot"}, spec.MarketSpot)
+	if err != nil || gotAccSpot.BinanceAPIKey != "acc-spot-key" || gotAccSpot.BinanceAPISecret != "acc-spot-sec" {
+		t.Fatalf("BINANCE named account 'spot' must use ACC_SPOT: got %#v err=%v", gotAccSpot, err)
+	}
+	gotAccSub, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvLive, VenueID: spec.VenueIDBinance, AccountID: "sub_1"}, spec.MarketPerp)
+	if err != nil || gotAccSub.BinanceAPIKey != "acc-sub1-key" || gotAccSub.BinanceAPISecret != "acc-sub1-sec" {
+		t.Fatalf("BINANCE named account 'sub_1': got %#v err=%v", gotAccSub, err)
+	}
+
+	if _, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDBinance, AccountID: "perp"}, spec.MarketPerp); err == nil {
+		t.Fatal("expected BINANCE named account 'perp' not to collide with BINANCE_PAPER_PERP_*")
+	}
+	if _, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDBinance, AccountID: "default"}, spec.MarketEquity); err == nil {
+		t.Fatal("expected BINANCE MarketEquity to fail")
+	}
+	if _, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDBinance, AccountID: "default"}, ""); err == nil {
+		t.Fatal("expected BINANCE empty marketType to fail")
+	}
+
+	partialPrimary := LoadFrom(nil, func(k string) string {
+		return map[string]string{
+			"BINANCE_PAPER_SPOT_API_KEY": "only-spot-key",
+			"BINANCE_PAPER_API_KEY":      "generic-key",
+			"BINANCE_PAPER_API_SECRET":   "generic-sec",
+		}[k]
+	})
+	if _, err := partialPrimary.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDBinance, AccountID: "default"}, spec.MarketSpot); !errors.Is(err, ErrIncompleteCredentialSet) {
+		t.Fatalf("expected partial primary BINANCE_PAPER_SPOT to fail with ErrIncompleteCredentialSet instead of falling back, got %v", err)
+	}
+}
+
+func TestResolveVenueCredsHyperliquid(t *testing.T) {
+	env := map[string]string{
+		"HYPERLIQUID_PAPER_AGENT_PRIVATE_KEY":         "0xpaperagent",
+		"HYPERLIQUID_PAPER_ACCOUNT_ADDRESS":           "0xpaperacct",
+		"HYPERLIQUID_LIVE_AGENT_PRIVATE_KEY":          "0xliveagent",
+		"HYPERLIQUID_LIVE_ACCOUNT_ADDRESS":            "0xliveacct",
+		"HYPERLIQUID_LIVE_VAULT_ADDRESS":              "0xlivevault",
+		"HYPERLIQUID_PAPER_VAULT_1_AGENT_PRIVATE_KEY": "0xnamedagent",
+		"HYPERLIQUID_PAPER_VAULT_1_ACCOUNT_ADDRESS":   "0xnamedacct",
+		"HYPERLIQUID_PAPER_VAULT_1_VAULT_ADDRESS":     "0xnamedvault",
+	}
+	store := LoadFrom(nil, func(k string) string { return env[k] })
+
+	gotPaper, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDHyperliquid, AccountID: "default"}, spec.MarketPerp)
+	if err != nil {
+		t.Fatalf("HYPERLIQUID paper default: %v", err)
+	}
+	if gotPaper.HLAgentPrivateKey != "0xpaperagent" || gotPaper.HLAccountAddress != "0xpaperacct" || gotPaper.HLVaultAddress != "" {
+		t.Fatalf("unexpected HL paper default creds: %#v", gotPaper)
+	}
+
+	gotLive, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvLive, VenueID: spec.VenueIDHyperliquid, AccountID: "default"}, spec.MarketSpot)
+	if err != nil {
+		t.Fatalf("HYPERLIQUID live default: %v", err)
+	}
+	if gotLive.HLAgentPrivateKey != "0xliveagent" || gotLive.HLAccountAddress != "0xliveacct" || gotLive.HLVaultAddress != "0xlivevault" {
+		t.Fatalf("unexpected HL live default creds: %#v", gotLive)
+	}
+
+	gotNamed, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDHyperliquid, AccountID: "vault_1"}, "")
+	if err != nil {
+		t.Fatalf("HYPERLIQUID named account: %v", err)
+	}
+	if gotNamed.HLAgentPrivateKey != "0xnamedagent" || gotNamed.HLAccountAddress != "0xnamedacct" || gotNamed.HLVaultAddress != "0xnamedvault" {
+		t.Fatalf("unexpected HL named creds: %#v", gotNamed)
+	}
+
+	if _, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvLive, VenueID: spec.VenueIDHyperliquid, AccountID: "vault_1"}, spec.MarketPerp); err == nil {
+		t.Fatal("expected HL live vault_1 not to fall back to paper or default")
+	}
+	if _, err := store.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDHyperliquid, AccountID: "default"}, spec.MarketEquity); err == nil {
+		t.Fatal("expected HL MarketEquity to fail")
+	}
+}
+
+func TestResolveVenueCredsSecurityAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	validFile := filepath.Join(dir, "valid.env")
+	body := strings.Join([]string{
+		"KIS_PAPER_APP_KEY=file-kis-key",
+		"KIS_PAPER_APP_SECRET=file-kis-secret",
+		"KIS_PAPER_ACCOUNT_NO=file-kis-acct",
+		"BINANCE_LIVE_PERP_API_KEY=file-bin-key",
+		"BINANCE_LIVE_PERP_API_SECRET=file-bin-sec",
+	}, "\n") + "\n"
+	if err := os.WriteFile(validFile, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(validFile, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	validStore := LoadFrom([]string{validFile}, nil)
+	gotKIS, err := validStore.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDKRX, AccountID: "default"}, spec.MarketEquity)
+	if err != nil || gotKIS.KISAppKey != "file-kis-key" {
+		t.Fatalf("0600 file KRX resolve: got %#v err=%v", gotKIS, err)
+	}
+	gotBin, err := validStore.ResolveVenueCreds(spec.Realm{Env: spec.EnvLive, VenueID: spec.VenueIDBinance, AccountID: "default"}, spec.MarketPerp)
+	if err != nil || gotBin.BinanceAPIKey != "file-bin-key" {
+		t.Fatalf("0600 file BINANCE resolve: got %#v err=%v", gotBin, err)
+	}
+
+	wideFile := filepath.Join(dir, "wide.env")
+	if err := os.WriteFile(wideFile, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(wideFile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wideStore := LoadFrom([]string{wideFile}, nil)
+	if _, err := wideStore.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDKRX, AccountID: "default"}, spec.MarketEquity); !errors.Is(err, ErrInsecurePermissions) {
+		t.Fatalf("expected ErrInsecurePermissions for 0644 file, got %v", err)
+	}
+
+	symFile := filepath.Join(dir, "sym.env")
+	if err := os.Symlink(validFile, symFile); err != nil {
+		t.Fatal(err)
+	}
+	symStore := LoadFrom([]string{symFile}, nil)
+	if _, err := symStore.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDKRX, AccountID: "default"}, spec.MarketEquity); !errors.Is(err, ErrInsecurePermissions) {
+		t.Fatalf("expected ErrInsecurePermissions for symlinked file, got %v", err)
+	}
+
+	var nilStore *Store
+	if _, err := nilStore.ResolveVenueCreds(spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDKRX, AccountID: "default"}, spec.MarketEquity); err == nil {
+		t.Fatal("expected nil Store ResolveVenueCreds to fail closed")
+	}
+
+	for _, bad := range []struct {
+		realm spec.Realm
+		mt    spec.MarketType
+	}{
+		{spec.Realm{}, spec.MarketEquity},
+		{spec.Realm{Env: spec.EnvBacktest, VenueID: spec.VenueIDKRX, AccountID: "default"}, spec.MarketEquity},
+		{spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDUS, AccountID: "default"}, spec.MarketEquity},
+		{spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDKRX, AccountID: "BadUpper"}, spec.MarketEquity},
+		{spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDKRX, AccountID: "_bad"}, spec.MarketEquity},
+	} {
+		if _, err := validStore.ResolveVenueCreds(bad.realm, bad.mt); err == nil {
+			t.Fatalf("expected invalid realm %+v to fail closed", bad.realm)
+		}
+	}
+
+	if _, err := normalizeRealmAccount(""); err == nil {
+		t.Fatal("expected normalizeRealmAccount empty to error")
+	}
+	if _, err := normalizeRealmAccount("bad-dash"); err == nil {
+		t.Fatal("expected normalizeRealmAccount invalid char to error")
 	}
 }

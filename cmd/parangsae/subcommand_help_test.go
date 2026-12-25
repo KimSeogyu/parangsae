@@ -8,7 +8,7 @@ import (
 )
 
 func TestSubcommandHelpExitsZero(t *testing.T) {
-	for _, name := range []string{"collect", "court", "live", "import", "compare", "export-jsonl"} {
+	for _, name := range []string{"collect", "court", "live", "emergency-flatten", "import", "compare", "export-jsonl"} {
 		rc, stderr := runCapturingStderr(t, name, "--help")
 		if rc != 0 || !strings.Contains(stderr, "Usage of "+name) {
 			t.Errorf("%s --help exit=%d, want 0 with its usage:\n%s", name, rc, stderr)
@@ -17,7 +17,7 @@ func TestSubcommandHelpExitsZero(t *testing.T) {
 }
 
 func TestUnknownFlagStillExitsTwo(t *testing.T) {
-	for _, name := range []string{"collect", "court", "live", "import", "compare", "export-jsonl"} {
+	for _, name := range []string{"collect", "court", "live", "emergency-flatten", "import", "compare", "export-jsonl"} {
 		if rc, _ := runCapturingStderr(t, name, "--no-such-flag"); rc != 2 {
 			t.Errorf("%s --no-such-flag exit=%d, want 2", name, rc)
 		}

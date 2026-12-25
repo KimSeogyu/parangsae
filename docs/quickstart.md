@@ -167,3 +167,15 @@ Rules and limits:
 Counted verdicts (`DEV_PASS` or `PROVEN_VALID`) require running inside a clone or fork whose root `go.mod` declares `module github.com/KimSeogyu/parangsae`, with canonical `research/prereg/trials.jsonl` (and a `0600` local Ed25519 signing key for `--unlock-holdout` `PROVEN_VALID` receipts). External Go modules or `--scratch-trial-log` runs reach at most `UNCOUNTED_PASS`.
 
 Read [the court rules](./court.md) before calling `--unlock-holdout`: a holdout unlock seals `(AssetClass, HoldoutStart..HoldoutEnd)` permanently across the repository and cannot be undone.
+
+## 6. Run live/paper execution and emergency flatten (Phase 2a)
+
+Once a strategy earns a `PROVEN_VALID` receipt (or in `--mode=paper` for paper validation), `parangsae live` runs it inside an isolated `Realm` (`./.parangsae_data/realms/<env>/<venue>/<account>/`) over KIS (single- or multi-sleeve `--sleeves-config` with optional OpenDART `--detail-ty` polling) or single-market Binance Spot / USD-M Perp:
+
+```bash
+./parangsae live --mode=paper --venue KRX --strategy etf_cta --universe KRX:etf:069500,KRX:etf:114800 --reporting-currency KRW
+./parangsae emergency-flatten --realm paper/KRX/default --reduce-only=true
+```
+
+Single-realm `BINANCE` runs target either `spot` or `perp` (mixing `spot` and `perp` in one realm exits `2`); cross-realm spot+perp carry requires Phase 2b `--hedge-group-config`. See [brokers and live safety](./brokers.md) and the [command-line reference](../cmd/parangsae/README.md) for `--mode=live --confirm-live --receipt ... --trial-log ...` requirements, multi-`Realm` credentials in [`.env.example`](../.env.example), and `emergency-flatten` usage.
+

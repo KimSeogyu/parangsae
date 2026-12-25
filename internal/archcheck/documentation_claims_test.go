@@ -42,8 +42,11 @@ func TestEveryCommandAndFlagIsDocumentedInTheCommandReference(t *testing.T) {
 		})
 		base := filepath.Base(source)
 		command := regexp.MustCompile(`^[a-z]+`).FindString(base)
-		if strings.HasPrefix(base, "export_") {
+		switch {
+		case strings.HasPrefix(base, "export_"):
 			command = "export-jsonl"
+		case strings.HasPrefix(base, "emergency_"):
+			command = "emergency-flatten"
 		}
 		for name := range names {
 			if flags[command] == nil {
@@ -127,7 +130,7 @@ func TestDocumentationStatesCurrentLimits(t *testing.T) {
 	}
 	for doc, statements := range map[string][]string{
 		"README.md": {
-			"`internal/venue/kis` is read-only (`QuoteClient` for `parangsae collect --kis`), and `parangsae live` is a CLI stub pending Phase 2a",
+			"**Live execution & safety gates (Phase 2a).** `internal/execution` drives `parangsae live` (`--mode=paper|live`, single-`Realm` and KIS multi-sleeve `--sleeves-config`) and `parangsae emergency-flatten` (`--reduce-only`) over `internal/venue/kis`, `internal/venue/binance` (Spot and USD-M Perp), and OpenDART live polling (`opendart/live_feed.go`), enforcing `0700` `Realm` isolation, `WAL-First` persistence, startup reconciliation, MTM/feed kill-switches, and Ed25519 `PROVEN_VALID` receipt verification (`--allow-unverified` is permanently removed).",
 			"External Go modules reach at most `UNCOUNTED_PASS`. `US_EQUITY` holdout unlocks are forbidden on `TrackAlpha`.",
 			"possible only inside a clone or fork whose root `go.mod` declares `module github.com/KimSeogyu/parangsae`",
 			"Under `TrackBetaAudit` for KRX ETF-only universes, `auto` liquidity policy resolves to `etf_lp` (no bar-volume fill cap). `TrackAlpha` refuses `etf_lp` and enforces `volume_cap` (`--max-participation-bps`).",
@@ -135,8 +138,9 @@ func TestDocumentationStatesCurrentLimits(t *testing.T) {
 			"fill on the next bar opening after order submission (`FillDelayBars >= 1`).",
 		},
 		"internal/README.md": {
-			"The sole external dependency in Phase 1 (`PR 1b`) is `github.com/parquet-go/parquet-go` (plus its transitive pure-Go dependencies), strictly isolated to `internal/storage/parquet`.",
-			"`venue/kis`: [./venue/kis/README.md](./venue/kis/README.md) — Phase 1 read-only (`\"market_net\"`) KIS OpenAPI `QuoteClient`",
+			"External pure-Go dependencies are allowlisted per importer in `spec/arch/policy.json`: `github.com/parquet-go/parquet-go` (plus its transitive pure-Go dependencies) is isolated to `internal/storage/parquet`, `github.com/coder/websocket` is isolated to `internal/venue/binance`, and `golang.org/x/sys` is allowlisted for `internal/execution` (`local_ipc` on Darwin).",
+			"`venue/binance`: [./venue/binance/README.md](./venue/binance/README.md) — Phase 2a Binance Spot and USD-M Perpetual Futures REST + WebSocket execution, reconciliation, `ScheduleCancelPort` (`countdownCancelAll`), and `FeedEventSource` adapter (`\"market_net\"`, `\"exec_net\"`, `github.com/coder/websocket`; zero `\"fs_write\"`).",
+			"`venue/kis`: [./venue/kis/README.md](./venue/kis/README.md) — KIS OpenAPI read-only `QuoteClient` (`FetchDailyDualOHLCV`, `FetchSymbolMeta`, `CredentialStatus`) and Phase 2a live/paper `ExecutionPort` + `FeedEventSource` (`Client`, `CTRP6548R` downtime ledger events) over `venuehttp`, `secrets`, and `execution` (`\"market_net\"`, `\"exec_net\"`; zero `\"fs_write\"`).",
 		},
 		"docs/architecture.md": {
 			"Orders fill on a bar opening after submission (`FillDelayBars >= 1`).",
@@ -147,9 +151,10 @@ func TestDocumentationStatesCurrentLimits(t *testing.T) {
 			"Prices, quantities, cash, margin, and fees are `internal/fixed.Int128` integers at fixed scale `10^12`",
 		},
 		"docs/brokers.md": {
-			"`internal/venue/kis` is read-only (`\"market_net\"` only).",
-			"`parangsae live` is a CLI stub.",
-			"any live execution flags or trailing arguments exit `2` pending Phase 2a",
+			"`parangsae` drives paper (`--mode=paper`) and production (`--mode=live`) execution through `internal/execution` (`RunLiveSingleRealm`, `RunLiveMultiSleeve`, `RunEmergencyFlatten`), sharing the same deterministic `internal/runtime.Step` reducer used in backtests and court runs:",
+			"Supports single-sleeve and KIS `MarginCashOnly` multi-sleeve execution (`--sleeves-config`), `CTRP6548R` live downtime ledger reconciliation (with T+2 snapshot synthesis in `EnvPaper`), and optional OpenDART live filing polling",
+			"Physical `Realm` isolation (`0700`).** Every `(Env, VenueID, AccountID)` account keeps an isolated WAL, snapshot, `realm.lock`, and UID-checked `realm.sock` IPC listener (`peercred_{linux,darwin}.go`) under `./.parangsae_data/realms/<env>/<venue>/<account>/`, plus pre-submit disk-free checks (`diskfree_{linux,darwin}.go`).",
+			"`--mode=live` requires `--confirm-live`, explicit `--max-order-notional`, `--max-daily-loss`, `--reporting-currency`, and an Ed25519-verified `PROVEN_VALID` `SignedReceiptV2`",
 			"`internal/secrets` is the sole module granted the `\"env\"` effect in `spec/arch/policy.json`.",
 			"symlink and wide-mode files are refused fail-closed via TOCTOU-free `Lstat` + `f.Stat()` + `os.SameFile`",
 			"`--allow-unverified` is permanently removed",
@@ -163,7 +168,8 @@ func TestDocumentationStatesCurrentLimits(t *testing.T) {
 			"Because `TrackAlpha` rejects `etf_lp` (`ErrAlphaLiquidityPolicy`), `auto` resolves to `volume_cap` on alpha runs",
 		},
 		"cmd/parangsae/README.md": {
-			"Phase 2a placeholder stub (`--help` exits `0` with `\"Usage of live\"`; execution or stray arguments exit `2`).",
+			"Multi-realm hedge group config JSON path (deferred to Phase 2b; refused with exit `2`)",
+			"Reduce-only safety guard (`--reduce-only=false` is refused with exit `2`)",
 			"Zero comments (`//`, `/* */`), zero `init()`, zero `float32`/`float64`, zero `\"env\"` calls, zero `fs_write` calls",
 			"tracks collection-time session finality, drops unfinished bars, enforces survivorship (`ErrSurvivorshipGap`) and mid-window continuity (`ErrBarsEndMidWindow`)",
 			"Source dev Parquet manifest path (refuses `holdout` manifests with exit `2`)",

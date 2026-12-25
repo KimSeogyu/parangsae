@@ -19,7 +19,7 @@ type cachedToken struct {
 	ExpiresAtUnix int64  `json:"expires_at_unix"`
 }
 
-func (c *client) loadCachedToken() bool {
+func (c *Client) loadCachedToken() bool {
 	if c.cfg.tokenCachePath == "" {
 		return false
 	}
@@ -40,7 +40,7 @@ func (c *client) loadCachedToken() bool {
 	return true
 }
 
-func (c *client) saveCachedToken() {
+func (c *Client) saveCachedToken() {
 	if c.cfg.tokenCachePath == "" || c.token == "" {
 		return
 	}
@@ -54,7 +54,7 @@ func (c *client) saveCachedToken() {
 	_ = secrets.WriteTokenCacheFile(c.cfg.tokenCachePath, raw)
 }
 
-func (c *client) invalidateToken(failedTok string) {
+func (c *Client) invalidateToken(failedTok string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if failedTok == "" || c.token == failedTok {
@@ -77,7 +77,7 @@ func (c *client) invalidateToken(failedTok string) {
 	_ = secrets.WriteTokenCacheFile(c.cfg.tokenCachePath, []byte("{}"))
 }
 
-func (c *client) fetchTokenBody(ctx context.Context) ([]byte, error) {
+func (c *Client) fetchTokenBody(ctx context.Context) ([]byte, error) {
 	payload := map[string]string{
 		"grant_type": "client_credentials",
 		"appkey":     c.cfg.appKey,
@@ -120,7 +120,7 @@ func (c *client) fetchTokenBody(ctx context.Context) ([]byte, error) {
 	return body, nil
 }
 
-func (c *client) ensureToken(ctx context.Context) (string, error) {
+func (c *Client) ensureToken(ctx context.Context) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := ctx.Err(); err != nil {

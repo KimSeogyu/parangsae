@@ -55,7 +55,7 @@ See the [quickstart guide](./docs/quickstart.md) to write your own strategy, imp
 
 ## Limits
 
-- **Live execution status (Phase 1 / PR 1b).** `internal/venue/kis` is read-only (`QuoteClient` for `parangsae collect --kis`), and `parangsae live` is a CLI stub pending Phase 2a (`internal/execution` `Realm` isolation, `WAL-First`, KIS/Binance order adapters, and Ed25519 `PROVEN_VALID` receipt verification without `--allow-unverified`). See [brokers](./docs/brokers.md).
+- **Live execution & safety gates (Phase 2a).** `internal/execution` drives `parangsae live` (`--mode=paper|live`, single-`Realm` and KIS multi-sleeve `--sleeves-config`) and `parangsae emergency-flatten` (`--reduce-only`) over `internal/venue/kis`, `internal/venue/binance` (Spot and USD-M Perp), and OpenDART live polling (`opendart/live_feed.go`), enforcing `0700` `Realm` isolation, `WAL-First` persistence, startup reconciliation, MTM/feed kill-switches, and Ed25519 `PROVEN_VALID` receipt verification (`--allow-unverified` is permanently removed). See [brokers](./docs/brokers.md).
 - **Multi-currency & perpetuals.** `GLControl` and `internal/runtime` support multi-currency cash, FX conversion, funding rates, and linear perpetual futures (`MarginCross` and `MarginIsolated`) across `RunBacktest`, `RunCourt`, and `parangsae court`.
 - **Short selling.** Short orders require a locate ID (`Intent.LocateID`) or `AllowShort` on the listing; unlocated short orders are rejected (`ErrLocateRequired`).
 - **Counted alpha verdicts (`DEV_PASS`, `PROVEN_VALID`)** are possible only inside a clone or fork whose root `go.mod` declares `module github.com/KimSeogyu/parangsae`, with preregistration in `research/prereg/` and canonical `research/prereg/trials.jsonl` (`PROVEN_VALID` additionally requires a `0600` local Ed25519 signing key). External Go modules reach at most `UNCOUNTED_PASS`. `US_EQUITY` holdout unlocks are forbidden on `TrackAlpha`.
@@ -79,7 +79,7 @@ The root package `github.com/KimSeogyu/parangsae` exposes the public Go research
 
 ## Command-line tool (`cmd/parangsae`)
 
-`parangsae` provides six subcommands: `collect` (KRX daily collection & `--check-creds`), `import` (Parquet dataset ingestion), `export-jsonl` (canonical dev Parquet-to-JSONL export), `court` (adversarial P1–P4 refutation & Ed25519 receipt issuance), `compare` (uncounted side-by-side ranking & HTML report), and `live` (Phase 1 stub). See the [command-line reference](./cmd/parangsae/README.md).
+`parangsae` provides seven subcommands: `collect` (KRX daily collection & `--check-creds`), `import` (Parquet dataset ingestion), `export-jsonl` (canonical dev Parquet-to-JSONL export), `court` (adversarial P1–P4 refutation & Ed25519 receipt issuance), `compare` (uncounted side-by-side ranking & HTML report), `live` (Phase 2a `Realm`-isolated live/paper execution over KIS, Binance Spot/USD-M Perp, and OpenDART live feed), and `emergency-flatten` (online/offline `--reduce-only` position liquidation). See the [command-line reference](./cmd/parangsae/README.md).
 
 ## Documentation
 

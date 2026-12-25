@@ -3,9 +3,9 @@
 `parangsae` is one Go module structured into six acyclic Trust Tiers (`Tier 0`–`Tier 4` inside `internal/` plus `Tier 5` at the root facade, CLI, examples, benchmarks, and static verifier). [`spec/arch/policy.json`](../spec/arch/policy.json) declares which module may import which, and which may use floating point, filesystem writes, network I/O, environment variables, or sealed capabilities. `internal/archcheck` enforces these rules statically in `go test`.
 
 ```text
-Tier 4: internal/ingest/*  |  internal/venue/{kis,venuehttp}
+Tier 4: internal/ingest/* (incl. opendart/live_feed.go)  |  internal/venue/{kis,binance,venuehttp}
            |
-Tier 3: internal/storage/parquet (Parquet I/O)  |  internal/secrets (env, 0600 keys)
+Tier 3: internal/execution (Realm, WAL-First, KillSwitch)  |  internal/storage/parquet (Parquet I/O)  |  internal/secrets (env, 0600 keys)
            |
 Tier 2: internal/forward  ->  internal/eval  ->  internal/court  ->  internal/report
            |
@@ -48,6 +48,16 @@ Prices, quantities, cash, margin, and fees are `internal/fixed.Int128` integers 
 - **Quotes and order books.** Orders walk opposite L1/L2 levels up to 20 levels (`BookMatcher`). Consumed depth stays consumed until a new quote, delta, or snapshot changes that level; older sequence numbers are rejected. `TIFDay` expires at session end; `TIFMOO`/`TIFMOC` are rejected on pure-book symbols. Longs are marked at best bid (or lower ask bound) and shorts at best ask (or higher bid bound).
 - **Intraday bars.** `1m`, `5m`, `15m`, `1h`, and `1d` bars follow the same next-bar fill delay; see [the import format rules](./quickstart.md#4-import-other-formats).
 - **Dual-protocol order FSMs.** Order lifecycle transitions are validated against 170-cell `OrderBookProtocol` ([`transitions_orderbook.json`](../internal/runtime/testdata/transitions_orderbook.json)) and 228-cell `OnChainCLOBProtocol` ([`transitions_onchain_clob.json`](../internal/runtime/testdata/transitions_onchain_clob.json)) transition matrices.
+
+## Live Execution (`internal/execution`, Phase 2a)
+
+`internal/execution` executes the same `internal/runtime.Step` reducer in `RunModeOnline` (`parangsae live`) and `RunModeForensicReplay` (`OpenForensic`, `ReplayMultiSleeveForensic`):
+
+- **Physical `Realm` isolation (`0700`).** Each `(Env, VenueID, AccountID)` account owns an isolated WAL, snapshot, `realm.lock`, and authenticated `realm.sock` IPC listener (`peercred_{linux,darwin}.go`) plus disk-free guard (`diskfree_{linux,darwin}.go`).
+- **`WAL-First` & `C0 -> C1 -> C2` compaction.** Every risk-increasing order writes and `fsync`s `PRE_SUBMIT` (CRC32C framed JSONL) before network dispatch; periodic 3-phase compaction prunes 14-day windows and rotates 30-day gzip segments.
+- **Step 1 -> 2 -> 3 startup recovery & kill-switches.** Startup replays WAL records, resolves unknown in-flight orders and downtime ledger events, warms up signal state via `FeedEventSource.BackfillRange`, and arms MTM daily-loss, feed-staleness, and `ScheduleCancelPort` kill-switches.
+- **KIS multi-sleeve (`--sleeves-config`).** Shares a `MarginCashOnly` KRX account across isolated per-sleeve `RuntimeState`s and a passive `"SYSTEM"` sleeve under `SleeveGuard` and `PendingDispatchQueue`, maintaining `Σ(Sleeves + SYSTEM) == GLControl` to 0 ULP.
+- **Emergency flatten (`parangsae emergency-flatten`).** Flattens open positions (`--reduce-only`) via `realm.sock` IPC or offline WAL/broker recovery (`--force-venue-state`).
 
 ## What enforces the rules
 

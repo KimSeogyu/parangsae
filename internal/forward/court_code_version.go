@@ -1,3 +1,3 @@
 package forward
 
-const CourtCodeVersion = "ee31faea3759e7fc74bf7b2b5590a426fe8485e832df59853a6c17b8cfead142"
+const CourtCodeVersion = "a98e7c9485a2f3579d7e29b5cfdb657e61738a6d068c69c4569de8db5b4d8955"

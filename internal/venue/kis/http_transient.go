@@ -1,6 +1,7 @@
 package kis
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -22,7 +23,12 @@ func isTransientStatus(statusCode int, body []byte) bool {
 	return statusCode >= http.StatusInternalServerError || isRateLimitBody(body)
 }
 
-func (c *client) readTransportBody(r io.Reader, tok string) ([]byte, error) {
+func isTransientFailure(err error) bool {
+	var te *transientError
+	return errors.As(err, &te) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func (c *Client) readTransportBody(r io.Reader, tok string) ([]byte, error) {
 	body, err := readBounded(r, MaxResponseBytes)
 	if err != nil && !errors.Is(err, ErrResponseTooLarge) {
 		return nil, markTransient(c.scrubErrWithToken(err, tok))

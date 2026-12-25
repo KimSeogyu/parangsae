@@ -51,7 +51,7 @@ func (a *stepAcc) dispatch(f timeline.Fact) error {
 		return a.applyMarketFact(f)
 	case f.Kind == timeline.FactHorizonWatermark:
 		return a.applyHorizonFact(f)
-	case f.Kind >= timeline.FactOrderDispatched && f.Kind <= timeline.FactOrderUnknown:
+	case (f.Kind >= timeline.FactOrderDispatched && f.Kind <= timeline.FactOrderUnknown) || f.Kind == timeline.FactExternalOrderSubmitted:
 		return a.applyExecFact(f)
 	case f.Kind == timeline.FactLiquidationOrADL:
 		return a.applyLiquidationFact(f)

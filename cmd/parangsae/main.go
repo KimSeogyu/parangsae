@@ -33,6 +33,8 @@ func run(args []string) int {
 		return runCourtCLI(args[1:])
 	case "live":
 		return runLive(args[1:])
+	case "emergency-flatten":
+		return runEmergencyFlatten(args[1:])
 	case "import":
 		return runImport(args[1:])
 	case "compare":
@@ -50,7 +52,7 @@ func run(args []string) int {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "usage: parangsae <collect|court|live|import|compare|export-jsonl> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: parangsae <collect|court|live|emergency-flatten|import|compare|export-jsonl> [flags]")
 }
 
 func parseOptionalDate(raw string) (timeline.Date, error) {

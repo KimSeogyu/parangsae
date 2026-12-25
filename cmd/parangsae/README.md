@@ -2,7 +2,7 @@
 
 ## Purpose
 
-CLI entrypoint routing `parangsae` subcommands (`collect`, `import`, `export-jsonl`, `court`, `compare`, `live`, `help`) to canonical data collection, dataset ingestion, sealed statistical judging, strategy comparison, and report generation.
+CLI entrypoint routing `parangsae` subcommands (`collect`, `import`, `export-jsonl`, `court`, `compare`, `live`, `emergency-flatten`, `help`) to canonical data collection, dataset ingestion, sealed statistical judging, strategy comparison, live execution, and emergency flattening.
 
 ## Public API
 
@@ -12,7 +12,8 @@ CLI entrypoint routing `parangsae` subcommands (`collect`, `import`, `export-jso
   - `export-jsonl` -> `[export_jsonl.go:runExportJSONL]`, `[export_jsonl.go:parseExportJSONLFlags]`
   - `court` -> `[report_cli.go:runCourtCLI]`, `[court.go:runCourtWithEnv]`, `[court_flags.go:parseCourtFlags]`
   - `compare` -> `[compare.go:runCompare]`, `[compare.go:parseCompareFlags]`
-  - `live` -> `[live.go:runLive]` (Phase 2a stub: `--help` exits `0`, execution/stray args exit `2`)
+  - `live` -> `[live.go:runLive]`, `[live_flags.go:parseLiveFlags]`, `[live_sleeves.go:runMultiSleeveLive]`, `[live_ports.go:buildLivePortFactory]`
+  - `emergency-flatten` -> `[emergency_flatten.go:runEmergencyFlatten]`, `[emergency_flatten.go:parseFlattenFlags]`
 - `parangsae collect` (`[collect.go:runCollectWithEnv]`, `[collect_config.go:parseCollectFlags]`):
   - `--venue` (`string`, default `"KRX"`): Venue ID (`KRX` only; use `parangsae import` for other venues) (`[collect_config.go:--venue]`).
   - `--market-type` (`string`, default `""`): Optional KRX market type filter (`equity | etf`) (`[collect_config.go:--market-type]`).
@@ -101,12 +102,47 @@ CLI entrypoint routing `parangsae` subcommands (`collect`, `import`, `export-jso
   - `--realm-map` (repeatable `string`, optional): `<instrument_id>=<venue>:<account>` (`[compare.go:--realm-map]`).
   - `--reporting-currency` (`string`, required): Reporting currency asset ID (`[compare.go:--reporting-currency]`).
   - `--eval-return-interval` (`string`, default `"1d"`): Evaluation return interval (`"1d"` | `"1h"`) (`[compare.go:--eval-return-interval]`).
-- `parangsae live` (`[live.go:runLive]`):
-  - Phase 2a placeholder stub (`--help` exits `0` with `"Usage of live"`; execution or stray arguments exit `2`).
+- `parangsae live` (`[live.go:runLive]`, `[live.go:runLiveWithEnv]`, `[live_flags.go:parseLiveFlags]`, `[live_ports.go:buildLivePortFactory]`, `[live_feed_mux.go:muxFeedSource]`):
+  - `--mode` (`string`, default `"paper"`): Execution mode (`paper | live`) (`[live_flags.go:--mode]`).
+  - `--confirm-live` (`bool`, default `false`): Explicit confirmation required when `--mode=live` (`[live_flags.go:--confirm-live]`).
+  - `--venue` (`string`, default `""`): Venue ID (`KRX | BINANCE`; required for single-realm, optional check for `--sleeves-config`) (`[live_flags.go:--venue]`).
+  - `--account` (`string`, default `"default"`): Realm account ID (`[live_flags.go:--account]`).
+  - `--strategy` (`string`, default `""`): Strategy CLI key resolved by `lookupStrategyByCLIKey` (single-realm only) (`[live_flags.go:--strategy]`).
+  - `--bar-interval` (`string`, default `"1d"`): Live bar interval (`1m | 5m | 15m | 1h | 1d | tick`; defaults to strategy `BarInterval` when omitted) (`[live_flags.go:--bar-interval]`).
+  - `--receipt` (`string`, default `""`): Verified court receipt JSON path (required for `--mode=live` single-realm) (`[live_flags.go:--receipt]`).
+  - `--trial-log` (`string`, default `""`): Canonical trial log JSONL path checked when verifying `--receipt` (`[live_flags.go:--trial-log]`).
+  - `--reporting-currency` (`string`, default `""`): Reporting currency asset ID (required for `--mode=live`; defaults to venue `AccountBaseCurrency` in `--mode=paper`) (`[live_flags.go:--reporting-currency]`).
+  - `--sleeves-config` (`string`, default `""`): KIS shared-account multi-sleeve config JSON path (exclusive with single-realm flags) (`[live_flags.go:--sleeves-config]`, `[live_sleeves.go:runMultiSleeveLive]`).
+  - `--hedge-group-config` (`string`, default `""`): Multi-realm hedge group config JSON path (deferred to Phase 2b; refused with exit `2`) (`[live_flags.go:--hedge-group-config]`).
+  - `--dissolve` (`bool`, default `false`): Dissolve a multi-realm hedge group (deferred to Phase 2b; refused with exit `2`) (`[live_flags.go:--dissolve]`).
+  - `--universe` (`string`, default `""`): Comma-separated `<venue>:<market_type>:<native_symbol>[:<board>]` instruments (`[live_flags.go:--universe]`).
+  - `--max-order-notional` (`string`, default `""`): Single-order notional cap `<asset>:<amount>` (required for `--mode=live`) (`[live_flags.go:--max-order-notional]`).
+  - `--max-daily-loss` (`string`, default `""`): Daily MTM loss cap `<asset>:<amount>` (required for `--mode=live`) (`[live_flags.go:--max-daily-loss]`).
+  - `--max-slippage-bps` (`int64`, default `50`): Slippage cap in `[0, 10000]` bps (`[live_flags.go:--max-slippage-bps]`).
+  - `--cash-tolerance` (repeatable `string`, optional): Cash reconciliation tolerance `<asset>:<amount>` (`[live_flags.go:--cash-tolerance]`).
+  - `--detail-ty` (`string`, default `""`): Comma-separated OpenDART detail types enabling multiplexed KIS + OpenDART live feed (`[live_flags.go:--detail-ty]`, `[live_ports.go:buildOpenDARTLiveFeed]`).
+  - `--poll-interval` (`duration`, default `15s`): Quote and feed polling interval (`[live_flags.go:--poll-interval]`).
+  - `--poll-timeout` (`duration`, default `10s`): HTTP/order reconciliation timeout (`[live_flags.go:--poll-timeout]`).
+  - `--once` (`bool`, default `false`): Execute bootstrap/recovery and a single feed/maintenance cycle then exit (`[live_flags.go:--once]`).
+  - `--bootstrap-from-broker` (`bool`, default `false`): Initialize an empty realm from settled broker balances (`[live_flags.go:--bootstrap-from-broker]`).
+  - `--reset-halt` (`bool`, default `false`): Clear safe manual/daily-loss halts after Step 2 reconciliation (`[live_flags.go:--reset-halt]`).
+  - `--cache-dir` (`string`, default `""`): OpenDART live document cache directory (defaults to `<realm-root>/<env>/<venue>/<account>/dart_docs`) (`[live_flags.go:--cache-dir]`).
+  - `--spec-dir` (`string`, default `"spec/markets"`): Market specification directory (`[live_flags.go:--spec-dir]`).
+  - `--realm-root` (`string`, default `"./.parangsae_data/realms"`): Root directory for isolated realm WAL and snapshot state (`[live_flags.go:--realm-root]`).
+- `parangsae emergency-flatten` (`[emergency_flatten.go:runEmergencyFlatten]`, `[emergency_flatten.go:parseFlattenFlags]`):
+  - `--realm` (`string`, required): Target realm `<env>/<venue>/<account>` (`[emergency_flatten.go:--realm]`).
+  - `--market-type` (`string`, default `""`): Market type (`spot | perp | equity | etf`; required for `BINANCE` `--force-venue-state` or empty interner offline flatten) (`[emergency_flatten.go:--market-type]`).
+  - `--hedge-group-config` (`string`, default `""`): Multi-realm hedge group config path (deferred to Phase 2b; refused with exit `2`) (`[emergency_flatten.go:--hedge-group-config]`).
+  - `--realm-root` (`string`, default `"./.parangsae_data/realms"`): Root directory for isolated realm WAL and snapshot state (`[emergency_flatten.go:--realm-root]`).
+  - `--spec-dir` (`string`, default `"spec/markets"`): Market specification directory (`[emergency_flatten.go:--spec-dir]`).
+  - `--reduce-only` (`bool`, default `true`): Reduce-only safety guard (`--reduce-only=false` is refused with exit `2`) (`[emergency_flatten.go:--reduce-only]`).
+  - `--max-slippage-bps` (`int64`, default `50`): IOC limit slippage offset in `[0, 10000]` bps (`[emergency_flatten.go:--max-slippage-bps]`).
+  - `--force-venue-state` (`bool`, default `false`): Offline-only WAL corruption bypass (refused with exit `2` while daemon owns `realm.sock`) (`[emergency_flatten.go:--force-venue-state]`).
+  - `--timeout` (`duration`, default `30s`): Emergency flatten timeout duration (`[emergency_flatten.go:--timeout]`).
 
 ## Invariants
 
-- Zero comments (`//`, `/* */`), zero `init()`, zero `float32`/`float64`, zero `"env"` calls, zero `fs_write` calls (`os.WriteFile`, `os.Create`, `os.MkdirAll`, `forward.WriteFileAtomic`, `forward.VerifyWritable` are delegated to `internal/report`, `internal/ingest/opendart`, and `internal/storage/parquet`), and `<= 300` effective LOC per production Go file.
+- Zero comments (`//`, `/* */`), zero `init()`, zero `float32`/`float64`, zero `"env"` calls, zero `fs_write` calls (`os.WriteFile`, `os.Create`, `os.MkdirAll`, `forward.WriteFileAtomic`, `forward.VerifyWritable` are delegated to `internal/report`, `internal/ingest/opendart`, `internal/storage/parquet`, `internal/execution`, and `internal/secrets`), zero `net`, zero `syscall` locks, and `<= 300` effective LOC per production Go file.
 - `court*.go` files import only standard library packages and approved internal packages (`internal/report` allowed strictly in `court_output.go`), enforcing exact `court_code_version` and `strategy_code_sha256` immutability (`[../../internal/court/code_version_test.go]`).
 - `collect` uses `*kis.QuoteClient` (paper credentials unused), tracks collection-time session finality, drops unfinished bars, enforces survivorship (`ErrSurvivorshipGap`) and mid-window continuity (`ErrBarsEndMidWindow`), and tracks quarantined OpenDART disclosures in `WriteMeta.QuarantinedDisclosures` (`[collect.go:runCollectWithEnv]`, `[collect_selection.go:(*collectState).planEventWindows]`, `[reconcile_kis.go:(*kisReconcileState).enterSpan]`).
 

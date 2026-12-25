@@ -22,7 +22,7 @@ const (
 var ErrQuoteOnly = errors.New("kis: quote-only client refuses any request except token issuance and quotations")
 
 type QuoteClient struct {
-	inner *client
+	inner *Client
 }
 
 func NewQuoteClient(cfg QuoteConfig) (*QuoteClient, error) {
@@ -70,7 +70,7 @@ func (q *QuoteClient) FetchDailyDualOHLCV(ctx context.Context, req DualOHLCVRequ
 	return q.inner.fetchDailyDualOHLCV(ctx, req)
 }
 
-func (c *client) fetchInquirePrice(ctx context.Context, symbol, op string) (httpResult, error) {
+func (c *Client) fetchInquirePrice(ctx context.Context, symbol, op string) (httpResult, error) {
 	if err := validateKRXSymbol(symbol); err != nil {
 		return httpResult{}, err
 	}
@@ -107,7 +107,7 @@ func classifySymbolMarket(symbol, rawMarket string, isDelisted bool) (spec.Board
 	}
 }
 
-func (c *client) fetchSymbolMeta(ctx context.Context, symbol string) (SymbolMeta, error) {
+func (c *Client) fetchSymbolMeta(ctx context.Context, symbol string) (SymbolMeta, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}

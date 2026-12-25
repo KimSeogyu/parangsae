@@ -260,11 +260,26 @@ type commitExecReq struct {
 func (a *stepAcc) commitExec(r commitExecReq) error {
 	wo := r.wo
 	wo.State = r.next
+	a.applyExecOrderFlags(r, &wo)
+	if r.kind == timeline.FactOrderFill {
+		if err := a.applyOrderFillPosting(r.realm, &wo, r.meta, r.postFilled); err != nil {
+			return err
+		}
+	}
+	isTerm := r.next == spec.StateFilled || r.next == spec.StateCanceled || r.next == spec.StateRejected
+	a.storeOrder(wo, isTerm)
+	return nil
+}
+
+func (a *stepAcc) applyExecOrderFlags(r commitExecReq, wo *WorkingOrderView) {
 	if r.meta.VenueOrderID != "" {
 		wo.VenueOrderID = r.meta.VenueOrderID
 	}
 	if r.ev == FSMEvOrderDispatched || r.ev == FSMEvExternalOrderSubmitted {
 		a.st.interner.observeID(wo.InstrumentID)
+	}
+	if r.ev == FSMEvExternalOrderSubmitted && a.st.cfg.Mode != RunModeSimulatedBacktest {
+		a.st.externalOrderSeq++
 	}
 	if r.ev == FSMEvCancelRequested || r.ev == FSMEvCancelDispatched {
 		wo.CancelRequested, wo.CancelSticky = true, wo.CancelSticky || r.meta.CancelSticky
@@ -272,21 +287,6 @@ func (a *stepAcc) commitExec(r commitExecReq) error {
 	if r.ev == FSMEvOrderCancelReject {
 		wo.CancelRequested = a.st.IsHalted(r.realm) || a.st.dailyBaselines[r.realm].DailyLossBreached || wo.CancelSticky
 	}
-	if r.kind == timeline.FactOrderFill {
-		if err := a.applyOrderFillPosting(r.realm, &wo, r.meta, r.postFilled); err != nil {
-			return err
-		}
-	}
-	isTerm := r.next == spec.StateFilled || r.next == spec.StateCanceled || r.next == spec.StateRejected
-	if isTerm {
-		wo.CancelRequested, wo.CancelSticky, wo.TerminalAtUs = false, false, a.availUs
-		delete(a.st.workingOrders, wo.ClientOrderID)
-		rec := a.st.appliedFillIDs[wo.ClientOrderID]
-		rec.TerminalAtUs = a.availUs
-		a.st.appliedFillIDs[wo.ClientOrderID] = rec
-	}
-	a.storeOrder(wo, isTerm)
-	return nil
 }
 
 func (a *stepAcc) loadOrder(realm spec.Realm, id spec.InstrumentID, meta timeline.ControlMeta) (WorkingOrderView, bool) {
@@ -305,9 +305,14 @@ func (a *stepAcc) loadOrder(realm spec.Realm, id spec.InstrumentID, meta timelin
 }
 
 func (a *stepAcc) storeOrder(wo WorkingOrderView, terminal bool) {
-	if terminal {
-		a.st.recentlyTerminalOrders[wo.ClientOrderID] = wo
+	if !terminal {
+		a.st.workingOrders[wo.ClientOrderID] = wo
 		return
 	}
-	a.st.workingOrders[wo.ClientOrderID] = wo
+	wo.CancelRequested, wo.CancelSticky, wo.TerminalAtUs = false, false, a.availUs
+	delete(a.st.workingOrders, wo.ClientOrderID)
+	rec := a.st.appliedFillIDs[wo.ClientOrderID]
+	rec.TerminalAtUs = a.availUs
+	a.st.appliedFillIDs[wo.ClientOrderID] = rec
+	a.st.recentlyTerminalOrders[wo.ClientOrderID] = wo
 }

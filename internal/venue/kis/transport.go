@@ -28,11 +28,11 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func (c *client) pace(ctx context.Context) error {
+func (c *Client) reservePaceSlot(ctx context.Context, interval time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if c.minInterval <= 0 {
+	if interval <= 0 {
 		return nil
 	}
 	c.reqMu.Lock()
@@ -41,7 +41,7 @@ func (c *client) pace(ctx context.Context) error {
 	var wait time.Duration
 	reserved := now
 	if !prev.IsZero() {
-		if next := prev.Add(c.minInterval); next.After(now) {
+		if next := prev.Add(interval); next.After(now) {
 			wait = next.Sub(now)
 			reserved = next
 		}
@@ -63,7 +63,16 @@ func (c *client) pace(ctx context.Context) error {
 	return nil
 }
 
-func (c *client) setHeaders(h http.Header, token, trID string) {
+func (c *Client) pace(ctx context.Context) error {
+	for c.priorityPending.Load() > 0 {
+		if err := sleepCtx(ctx, 2*time.Millisecond); err != nil {
+			return err
+		}
+	}
+	return c.reservePaceSlot(ctx, c.minInterval)
+}
+
+func (c *Client) setHeaders(h http.Header, token, trID string) {
 	h.Set("Content-Type", "application/json; charset=utf-8")
 	h.Set("authorization", "Bearer "+token)
 	h.Set("appkey", c.cfg.appKey)
@@ -72,7 +81,7 @@ func (c *client) setHeaders(h http.Header, token, trID string) {
 	h.Set("custtype", "P")
 }
 
-func (c *client) doReadOnlyOnce(ctx context.Context, rawURL, trID, trCont string) (httpResult, error) {
+func (c *Client) doReadOnlyOnce(ctx context.Context, rawURL, trID, trCont string) (httpResult, error) {
 	tok, err := c.ensureToken(ctx)
 	if err != nil {
 		return httpResult{}, err
@@ -106,7 +115,7 @@ func (c *client) doReadOnlyOnce(ctx context.Context, rawURL, trID, trCont string
 	}, nil
 }
 
-func (c *client) doReadOnly(ctx context.Context, rawURL, trID, trCont string) (httpResult, error) {
+func (c *Client) doReadOnly(ctx context.Context, rawURL, trID, trCont string) (httpResult, error) {
 	const maxRateRetries = 2
 	tokenRefreshed := false
 	rateRetries := 0
@@ -133,6 +142,6 @@ func (c *client) doReadOnly(ctx context.Context, rawURL, trID, trCont string) (h
 	}
 }
 
-func (c *client) getReadOnly(ctx context.Context, rawURL, trID, trCont string) (httpResult, error) {
+func (c *Client) getReadOnly(ctx context.Context, rawURL, trID, trCont string) (httpResult, error) {
 	return c.doReadOnly(ctx, rawURL, trID, trCont)
 }

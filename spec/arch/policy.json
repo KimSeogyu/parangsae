@@ -8,6 +8,7 @@
     "internal/court",
     "internal/eval",
     "internal/event",
+    "internal/execution",
     "internal/fixed",
     "internal/forward",
     "internal/ingest",
@@ -19,6 +20,7 @@
     "internal/spec",
     "internal/storage/parquet",
     "internal/timeline",
+    "internal/venue/binance",
     "internal/venue/kis",
     "internal/venue/venuehttp"
   ],
@@ -71,6 +73,13 @@
     ["internal/report", "internal/forward"],
     ["internal/report", "internal/court"],
     ["internal/secrets", "internal/forward"],
+    ["internal/secrets", "internal/spec"],
+    ["internal/execution", "internal/fixed"],
+    ["internal/execution", "internal/timeline"],
+    ["internal/execution", "internal/spec"],
+    ["internal/execution", "internal/ledger"],
+    ["internal/execution", "internal/runtime"],
+    ["internal/execution", "internal/forward"],
     ["internal/storage/parquet", "internal/fixed"],
     ["internal/storage/parquet", "internal/timeline"],
     ["internal/storage/parquet", "internal/spec"],
@@ -81,6 +90,13 @@
     ["internal/venue/kis", "internal/spec"],
     ["internal/venue/kis", "internal/secrets"],
     ["internal/venue/kis", "internal/venue/venuehttp"],
+    ["internal/venue/kis", "internal/execution"],
+    ["internal/venue/binance", "internal/fixed"],
+    ["internal/venue/binance", "internal/timeline"],
+    ["internal/venue/binance", "internal/spec"],
+    ["internal/venue/binance", "internal/secrets"],
+    ["internal/venue/binance", "internal/venue/venuehttp"],
+    ["internal/venue/binance", "internal/execution"],
     ["internal/ingest", "internal/fixed"],
     ["internal/ingest", "internal/timeline"],
     ["internal/ingest", "internal/spec"],
@@ -88,6 +104,7 @@
     ["internal/ingest", "internal/forward"],
     ["internal/ingest", "internal/secrets"],
     ["internal/ingest", "internal/venue/venuehttp"],
+    ["internal/ingest", "internal/execution"],
     [".", "internal/fixed"],
     [".", "internal/timeline"],
     [".", "internal/spec"],
@@ -118,20 +135,26 @@
     ["cmd", "internal/court"],
     ["cmd", "internal/report"],
     ["cmd", "internal/secrets"],
+    ["cmd", "internal/execution"],
     ["cmd", "internal/storage/parquet"],
     ["cmd", "internal/venue/venuehttp"],
     ["cmd", "internal/venue/kis"],
+    ["cmd", "internal/venue/binance"],
     ["cmd", "internal/ingest"]
   ],
   "allowed_effects": [
     ["internal/secrets", "env"],
     ["internal/secrets", "fs_write"],
+    ["internal/execution", "fs_write"],
     ["internal/forward", "fs_write"],
     ["internal/report", "fs_write"],
     ["internal/storage/parquet", "fs_write"],
     ["internal/ingest", "market_net"],
     ["internal/ingest", "fs_write"],
     ["internal/venue/kis", "market_net"],
+    ["internal/venue/kis", "exec_net"],
+    ["internal/venue/binance", "market_net"],
+    ["internal/venue/binance", "exec_net"],
     ["internal/venue/venuehttp", "market_net"]
   ],
   "allowed_capability_callers": [
@@ -142,11 +165,13 @@
     ["internal/signal", "causal_combinator"],
     ["internal/runtime", "fact_seal"],
     ["internal/storage/parquet", "parquet_io"],
-    ["internal/venue/venuehttp", "read_rpc_post"]
+    ["internal/venue/venuehttp", "read_rpc_post"],
+    ["internal/execution", "local_ipc"]
   ],
   "allowed_ext_modules": [
     "github.com/parquet-go/parquet-go",
     "github.com/andybalholm/brotli",
+    "github.com/coder/websocket",
     "github.com/google/uuid",
     "github.com/hexops/gotextdiff",
     "github.com/klauspost/compress",
@@ -158,8 +183,14 @@
     "github.com/rivo/uniseg"
   ],
   "allowed_ext_importers": {
+    "internal/execution": [
+      "golang.org/x/sys"
+    ],
     "internal/storage/parquet": [
       "github.com/parquet-go/parquet-go"
+    ],
+    "internal/venue/binance": [
+      "github.com/coder/websocket"
     ]
   },
   "no_clock_wall_modules": [
