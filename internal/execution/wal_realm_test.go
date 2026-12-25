@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"testing"
 	"time"
 
@@ -252,8 +253,14 @@ func TestWALReplayAndCompactionPerformance(t *testing.T) {
 		t.Fatalf("CompactSingleRealm: %v", err)
 	}
 	_ = newWAL.Close()
-	if compactElapsed > 200*time.Millisecond {
-		t.Fatalf("compaction pause %v exceeded 200ms SLA", compactElapsed)
+	compactSLA := 200 * time.Millisecond
+	replaySLA := time.Second
+	if isExecutionRaceBuild() {
+		compactSLA = time.Second
+		replaySLA = 5 * time.Second
+	}
+	if compactElapsed > compactSLA {
+		t.Fatalf("compaction pause %v exceeded %v SLA", compactElapsed, compactSLA)
 	}
 
 	recs, err := readWALRecordsAfter(dir, 0)
@@ -272,7 +279,20 @@ func TestWALReplayAndCompactionPerformance(t *testing.T) {
 	if len(recs) != 10_001 {
 		t.Fatalf("expected 10001 replayed records (10000 + compaction_prune), got %d", len(recs))
 	}
-	if replayElapsed > time.Second {
-		t.Fatalf("10000 WAL replay took %v (> 1s SLA)", replayElapsed)
+	if replayElapsed > replaySLA {
+		t.Fatalf("10000 WAL replay took %v (> %v SLA)", replayElapsed, replaySLA)
 	}
+}
+
+func isExecutionRaceBuild() bool {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return false
+	}
+	for _, s := range bi.Settings {
+		if s.Key == "-race" && s.Value == "true" {
+			return true
+		}
+	}
+	return false
 }
