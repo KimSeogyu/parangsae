@@ -152,6 +152,7 @@ func TestDocumentationStatesCurrentLimits(t *testing.T) {
 		},
 		"docs/brokers.md": {
 			"`parangsae` drives paper (`--mode=paper`) and production (`--mode=live`) execution through `internal/execution` (`RunLiveSingleRealm`, `RunLiveMultiSleeve`, `RunEmergencyFlatten`), sharing the same deterministic `internal/runtime.Step` reducer used in backtests and court runs:",
+			"**Cross-Realm Hedge Groups (`--hedge-group-config`, Phase 2b).** `RunLiveHedgeGroup` and `DissolveHedgeGroup` coordinate multi-`Realm` Spot+Perp hedge groups in a single process with `group.wal.jsonl`, `hedge_group.ref` bindings, and the Cross-Realm Risk Coordinator.",
 			"Supports single-sleeve and KIS `MarginCashOnly` multi-sleeve execution (`--sleeves-config`), `CTRP6548R` live downtime ledger reconciliation (with T+2 snapshot synthesis in `EnvPaper`), and optional OpenDART live filing polling",
 			"Physical `Realm` isolation (`0700`).** Every `(Env, VenueID, AccountID)` account keeps an isolated WAL, snapshot, `realm.lock`, and UID-checked `realm.sock` IPC listener (`peercred_{linux,darwin}.go`) under `./.parangsae_data/realms/<env>/<venue>/<account>/`, plus pre-submit disk-free checks (`diskfree_{linux,darwin}.go`).",
 			"`--mode=live` requires `--confirm-live`, explicit `--max-order-notional`, `--max-daily-loss`, `--reporting-currency`, and an Ed25519-verified `PROVEN_VALID` `SignedReceiptV2`",
@@ -168,7 +169,9 @@ func TestDocumentationStatesCurrentLimits(t *testing.T) {
 			"Because `TrackAlpha` rejects `etf_lp` (`ErrAlphaLiquidityPolicy`), `auto` resolves to `volume_cap` on alpha runs",
 		},
 		"cmd/parangsae/README.md": {
-			"Multi-realm hedge group config JSON path (deferred to Phase 2b; refused with exit `2`)",
+			"Multi-realm hedge group config JSON path (exclusive with single-realm and `--sleeves-config` flags)",
+			"Verify all member legs flat and remove `hedge_group.ref` bindings for `--hedge-group-config`",
+			"Multi-realm hedge group config path (requires `--realm` membership; flattens all member legs online or offline)",
 			"Reduce-only safety guard (`--reduce-only=false` is refused with exit `2`)",
 			"Zero comments (`//`, `/* */`), zero `init()`, zero `float32`/`float64`, zero `\"env\"` calls, zero `fs_write` calls",
 			"tracks collection-time session finality, drops unfinished bars, enforces survivorship (`ErrSurvivorshipGap`) and mid-window continuity (`ErrBarsEndMidWindow`)",

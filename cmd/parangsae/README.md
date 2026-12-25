@@ -12,7 +12,7 @@ CLI entrypoint routing `parangsae` subcommands (`collect`, `import`, `export-jso
   - `export-jsonl` -> `[export_jsonl.go:runExportJSONL]`, `[export_jsonl.go:parseExportJSONLFlags]`
   - `court` -> `[report_cli.go:runCourtCLI]`, `[court.go:runCourtWithEnv]`, `[court_flags.go:parseCourtFlags]`
   - `compare` -> `[compare.go:runCompare]`, `[compare.go:parseCompareFlags]`
-  - `live` -> `[live.go:runLive]`, `[live_flags.go:parseLiveFlags]`, `[live_sleeves.go:runMultiSleeveLive]`, `[live_ports.go:buildLivePortFactory]`
+  - `live` -> `[live.go:runLive]`, `[live_flags.go:parseLiveFlags]`, `[live_sleeves.go:runMultiSleeveLive]`, `[live_hedge_group.go:runHedgeGroupLive]`, `[live_ports.go:buildLivePortFactory]`
   - `emergency-flatten` -> `[emergency_flatten.go:runEmergencyFlatten]`, `[emergency_flatten.go:parseFlattenFlags]`
 - `parangsae collect` (`[collect.go:runCollectWithEnv]`, `[collect_config.go:parseCollectFlags]`):
   - `--venue` (`string`, default `"KRX"`): Venue ID (`KRX` only; use `parangsae import` for other venues) (`[collect_config.go:--venue]`).
@@ -102,7 +102,7 @@ CLI entrypoint routing `parangsae` subcommands (`collect`, `import`, `export-jso
   - `--realm-map` (repeatable `string`, optional): `<instrument_id>=<venue>:<account>` (`[compare.go:--realm-map]`).
   - `--reporting-currency` (`string`, required): Reporting currency asset ID (`[compare.go:--reporting-currency]`).
   - `--eval-return-interval` (`string`, default `"1d"`): Evaluation return interval (`"1d"` | `"1h"`) (`[compare.go:--eval-return-interval]`).
-- `parangsae live` (`[live.go:runLive]`, `[live.go:runLiveWithEnv]`, `[live_flags.go:parseLiveFlags]`, `[live_ports.go:buildLivePortFactory]`, `[live_feed_mux.go:muxFeedSource]`):
+- `parangsae live` (`[live.go:runLive]`, `[live.go:runLiveWithEnv]`, `[live_flags.go:parseLiveFlags]`, `[live_ports.go:buildLivePortFactory]`, `[live_feed_mux.go:muxFeedSource]`, `[live_hedge_group.go:runHedgeGroupLive]`):
   - `--mode` (`string`, default `"paper"`): Execution mode (`paper | live`) (`[live_flags.go:--mode]`).
   - `--confirm-live` (`bool`, default `false`): Explicit confirmation required when `--mode=live` (`[live_flags.go:--confirm-live]`).
   - `--venue` (`string`, default `""`): Venue ID (`KRX | BINANCE`; required for single-realm, optional check for `--sleeves-config`) (`[live_flags.go:--venue]`).
@@ -113,8 +113,8 @@ CLI entrypoint routing `parangsae` subcommands (`collect`, `import`, `export-jso
   - `--trial-log` (`string`, default `""`): Canonical trial log JSONL path checked when verifying `--receipt` (`[live_flags.go:--trial-log]`).
   - `--reporting-currency` (`string`, default `""`): Reporting currency asset ID (required for `--mode=live`; defaults to venue `AccountBaseCurrency` in `--mode=paper`) (`[live_flags.go:--reporting-currency]`).
   - `--sleeves-config` (`string`, default `""`): KIS shared-account multi-sleeve config JSON path (exclusive with single-realm flags) (`[live_flags.go:--sleeves-config]`, `[live_sleeves.go:runMultiSleeveLive]`).
-  - `--hedge-group-config` (`string`, default `""`): Multi-realm hedge group config JSON path (deferred to Phase 2b; refused with exit `2`) (`[live_flags.go:--hedge-group-config]`).
-  - `--dissolve` (`bool`, default `false`): Dissolve a multi-realm hedge group (deferred to Phase 2b; refused with exit `2`) (`[live_flags.go:--dissolve]`).
+  - `--hedge-group-config` (`string`, default `""`): Multi-realm hedge group config JSON path (exclusive with single-realm and `--sleeves-config` flags) (`[live_flags.go:--hedge-group-config]`, `[live_hedge_group.go:runHedgeGroupLive]`).
+  - `--dissolve` (`bool`, default `false`): Verify all member legs flat and remove `hedge_group.ref` bindings for `--hedge-group-config` (`[live_flags.go:--dissolve]`, `[live_hedge_group.go:runHedgeGroupLive]`).
   - `--universe` (`string`, default `""`): Comma-separated `<venue>:<market_type>:<native_symbol>[:<board>]` instruments (`[live_flags.go:--universe]`).
   - `--max-order-notional` (`string`, default `""`): Single-order notional cap `<asset>:<amount>` (required for `--mode=live`) (`[live_flags.go:--max-order-notional]`).
   - `--max-daily-loss` (`string`, default `""`): Daily MTM loss cap `<asset>:<amount>` (required for `--mode=live`) (`[live_flags.go:--max-daily-loss]`).
@@ -132,7 +132,7 @@ CLI entrypoint routing `parangsae` subcommands (`collect`, `import`, `export-jso
 - `parangsae emergency-flatten` (`[emergency_flatten.go:runEmergencyFlatten]`, `[emergency_flatten.go:parseFlattenFlags]`):
   - `--realm` (`string`, required): Target realm `<env>/<venue>/<account>` (`[emergency_flatten.go:--realm]`).
   - `--market-type` (`string`, default `""`): Market type (`spot | perp | equity | etf`; required for `BINANCE` `--force-venue-state` or empty interner offline flatten) (`[emergency_flatten.go:--market-type]`).
-  - `--hedge-group-config` (`string`, default `""`): Multi-realm hedge group config path (deferred to Phase 2b; refused with exit `2`) (`[emergency_flatten.go:--hedge-group-config]`).
+  - `--hedge-group-config` (`string`, default `""`): Multi-realm hedge group config path (requires `--realm` membership; flattens all member legs online or offline) (`[emergency_flatten.go:--hedge-group-config]`).
   - `--realm-root` (`string`, default `"./.parangsae_data/realms"`): Root directory for isolated realm WAL and snapshot state (`[emergency_flatten.go:--realm-root]`).
   - `--spec-dir` (`string`, default `"spec/markets"`): Market specification directory (`[emergency_flatten.go:--spec-dir]`).
   - `--reduce-only` (`bool`, default `true`): Reduce-only safety guard (`--reduce-only=false` is refused with exit `2`) (`[emergency_flatten.go:--reduce-only]`).

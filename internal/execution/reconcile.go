@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
@@ -35,6 +34,7 @@ type Step2Context struct {
 	NowFn                  func() int64
 	PositionRules          []spec.PositionRiskRule
 	Sleeves                *MultiSleeveHost
+	OnLedgerFact           func(timeline.Fact)
 }
 
 func (c *Step2Context) nowUs() int64 {
@@ -154,14 +154,15 @@ func (c *Step2Context) commitReconcileMarks(bal AccountBalanceReport) error {
 }
 
 func (c *Step2Context) collectAllWorkingOrders() []runtime.WorkingOrderView {
+	var raw []runtime.WorkingOrderView
 	if c.Sleeves != nil {
-		var out []runtime.WorkingOrderView
 		for _, sid := range c.Sleeves.SortedSleeveIDs() {
-			out = append(out, c.Sleeves.Sleeves[sid].State.WorkingOrders()...)
+			raw = append(raw, c.Sleeves.Sleeves[sid].State.WorkingOrders()...)
 		}
-		return out
+	} else {
+		raw = c.State.WorkingOrders()
 	}
-	return c.State.WorkingOrders()
+	return filterWorkingOrdersRealm(raw, c.Realm)
 }
 
 func (c *Step2Context) lookupOrder(sleeveID, clientOrderID string) (runtime.WorkingOrderView, bool) {
@@ -298,20 +299,11 @@ func (c *Step2Context) commitAndStepControl(f timeline.Fact, walKind string, sta
 	if _, err := c.WAL.AppendAndSync(rec); err != nil {
 		return err
 	}
-	_, err = runtime.Step(c.State, f)
-	return err
-}
-
-func sortedIDs(ids []spec.InstrumentID) []spec.InstrumentID {
-	cp := slices.Clone(ids)
-	slices.SortFunc(cp, func(a, b spec.InstrumentID) int {
-		if a.String() < b.String() {
-			return -1
-		}
-		if a.String() > b.String() {
-			return 1
-		}
-		return 0
-	})
-	return cp
+	if _, err = runtime.Step(c.State, f); err != nil {
+		return err
+	}
+	if c.OnLedgerFact != nil {
+		c.OnLedgerFact(f)
+	}
+	return nil
 }

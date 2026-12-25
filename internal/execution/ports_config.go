@@ -124,3 +124,76 @@ type MultiSleeveReplayResult struct {
 	FinalWALSeq  uint64
 	RollingHash  runtime.Hash32
 }
+
+type HedgeGroupLiveConfig struct {
+	Env                 spec.Env
+	RealmRoot           string
+	SpecDir             string
+	Registry            *spec.Registry
+	HedgeGroupPath      string
+	StrategyID          string
+	AssetClass          spec.AssetClass
+	SelectsByFilings    bool
+	StrategyFactory     func() runtime.Strategy
+	AssetSpecProvider   spec.AssetSpecProvider
+	PositionRiskRules   []spec.PositionRiskRule
+	ClockOffsetUs       int64
+	ExpectedVersions    forward.ExpectedCodeVersions
+	ReceiptPath         string
+	TrialLogPath        string
+	CashTolerance       map[spec.AssetID]fixed.Int128
+	PollInterval        time.Duration
+	PollTimeout         time.Duration
+	Once                bool
+	BootstrapFromBroker bool
+	ResetHalt           bool
+	PortFactory         PortFactory
+	AlertSink           AlertSink
+}
+
+type DissolveConfig struct {
+	Env            spec.Env
+	RealmRoot      string
+	SpecDir        string
+	Registry       *spec.Registry
+	HedgeGroupPath string
+	PortFactory    PortFactory
+}
+
+type UnderlyingImbalanceState struct {
+	State              string       `json:"state"`
+	GraceDeadlineUtcUs int64        `json:"grace_deadline_utc_us"`
+	RelaxStep          int          `json:"relax_step"`
+	NetDelta           fixed.Int128 `json:"net_delta"`
+	Reason             string       `json:"reason"`
+}
+
+type CoordinatorSnapshot struct {
+	HedgeGroupID               string                              `json:"hedge_group_id"`
+	EntryHalted                bool                                `json:"entry_halted"`
+	EntryHaltReason            string                              `json:"entry_halt_reason"`
+	State                      string                              `json:"state"`
+	FailingRealm               string                              `json:"failing_realm"`
+	GraceDeadlineUtcUs         int64                               `json:"grace_deadline_utc_us"`
+	DeleverageRelaxStep        int                                 `json:"deleverage_relax_step"`
+	GroupDailyBaseline         runtime.DailyPnLBaseline            `json:"group_daily_baseline"`
+	ImbalancesByUnderlying     map[string]UnderlyingImbalanceState `json:"imbalances_by_underlying"`
+	ConfirmedDeltaByUnderlying map[string]fixed.Int128             `json:"confirmed_delta_by_underlying"`
+	KnownBaseFeeDust           map[string]fixed.Int128             `json:"known_base_fee_dust"`
+	Reason                     string                              `json:"reason"`
+}
+
+type MultiRealmReplayConfig struct {
+	BaseSnapshotPath  string
+	Registry          *spec.Registry
+	HedgeGroupPath    string
+	StrategyFactory   func() runtime.Strategy
+	AssetSpecProvider spec.AssetSpecProvider
+}
+
+type MultiRealmReplayResult struct {
+	State            runtime.StateSnapshot
+	CoordinatorState CoordinatorSnapshot
+	FinalWALSeq      uint64
+	RollingHash      runtime.Hash32
+}

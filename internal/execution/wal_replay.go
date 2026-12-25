@@ -97,6 +97,13 @@ func appendRecordsAfter(out, recs []WALRecord, afterSeq uint64) []WALRecord {
 }
 
 func checkHeaderRealmMatch(got, want WALHeader) error {
+	if got.Magic == walMagicGroup || want.Magic == walMagicGroup {
+		if got.Magic != want.Magic || got.Env != want.Env || got.HedgeGroupID != want.HedgeGroupID {
+			return UsageError(fmt.Sprintf("group WAL %s/%s mismatch expected %s/%s",
+				got.Env, got.HedgeGroupID, want.Env, want.HedgeGroupID))
+		}
+		return nil
+	}
 	if got.Env != want.Env || got.Venue != want.Venue || got.Account != want.Account {
 		return UsageError(fmt.Sprintf("WAL realm %s/%s/%s mismatch expected %s/%s/%s",
 			got.Env, got.Venue, got.Account, want.Env, want.Venue, want.Account))

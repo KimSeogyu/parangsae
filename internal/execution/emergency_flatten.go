@@ -16,32 +16,51 @@ import (
 )
 
 func RunEmergencyFlatten(ctx context.Context, req EmergencyFlattenRequest) (EmergencyFlattenResult, error) {
-	if !req.ReduceOnly {
-		return EmergencyFlattenResult{}, UsageError("emergency-flatten requires ReduceOnly=true")
+	if !req.ReduceOnly || req.RealmRoot == "" || (req.SpecDir == "" && req.Registry == nil) || req.PortFactory == nil {
+		return EmergencyFlattenResult{}, UsageError("invalid or incomplete EmergencyFlattenRequest")
 	}
-	if req.RealmRoot == "" || (req.SpecDir == "" && req.Registry == nil) || req.PortFactory == nil {
-		return EmergencyFlattenResult{}, UsageError("missing required EmergencyFlattenRequest field")
-	}
-	realmDir := RealmDir(req.RealmRoot, req.Realm)
-	if err := CheckHedgeGroupRefAbsent(realmDir); err != nil {
+	if err := validateGroupMembershipForFlatten(req); err != nil {
 		return EmergencyFlattenResult{}, err
 	}
-	if req.HedgeGroupPath != "" {
-		if err := CheckHedgeGroupRefAbsent(req.HedgeGroupPath); err != nil {
-			return EmergencyFlattenResult{}, err
-		}
+	realmDir := RealmDir(req.RealmRoot, req.Realm)
+	if resp, alive, err := tryCallFlattenIPC(ctx, RealmSockPath(realmDir), req); alive {
+		return handleAliveFlattenIPC(req, resp, err)
 	}
-	sockPath := RealmSockPath(realmDir)
-	if resp, alive, err := tryCallFlattenIPC(ctx, sockPath, req); alive {
-		if req.ForceVenueState {
-			return EmergencyFlattenResult{}, UsageError("--force-venue-state refused while live daemon owns realm.sock")
-		}
+	if req.HedgeGroupPath != "" {
+		reg, err := loadConfigRegistry(req.SpecDir, req.Registry)
 		if err != nil {
 			return EmergencyFlattenResult{}, err
 		}
-		return convertIPCFlattenResult(req.Realm, resp), nil
+		return runGroupOfflineFlatten(ctx, reg, req)
+	}
+	if err := CheckHedgeGroupRefAbsent(realmDir); err != nil {
+		return EmergencyFlattenResult{}, err
 	}
 	return runOfflineEmergencyFlatten(ctx, realmDir, req)
+}
+
+func validateGroupMembershipForFlatten(req EmergencyFlattenRequest) error {
+	if req.HedgeGroupPath == "" {
+		return nil
+	}
+	doc, err := ParseHedgeGroupConfig(req.HedgeGroupPath, req.Realm.Env)
+	if err != nil {
+		return err
+	}
+	if !groupHasMemberRealm(doc, req.Realm) {
+		return UsageError(fmt.Sprintf("realm %s is not a member of hedge group %q", req.Realm, doc.HedgeGroupID))
+	}
+	return nil
+}
+
+func handleAliveFlattenIPC(req EmergencyFlattenRequest, resp IPCFlattenResponse, err error) (EmergencyFlattenResult, error) {
+	if req.ForceVenueState {
+		return EmergencyFlattenResult{}, UsageError("--force-venue-state refused while live daemon owns realm.sock")
+	}
+	if err != nil {
+		return EmergencyFlattenResult{}, err
+	}
+	return convertIPCFlattenResult(req.Realm, resp), nil
 }
 
 func tryCallFlattenIPC(ctx context.Context, sockPath string, req EmergencyFlattenRequest) (IPCFlattenResponse, bool, error) {
@@ -53,7 +72,7 @@ func tryCallFlattenIPC(ctx context.Context, sockPath string, req EmergencyFlatte
 		slip = fixed.MustBps(500)
 	}
 	resp, err := CallRealmIPC(ctx, sockPath, IPCFlattenRequest{
-		Cmd: "EMERGENCY_FLATTEN", ReduceOnly: true, MaxSlippageBps: slip.Int64(),
+		Cmd: "EMERGENCY_FLATTEN", ReduceOnly: true, ForceVenueState: req.ForceVenueState, MaxSlippageBps: slip.Int64(),
 	})
 	if err != nil {
 		return IPCFlattenResponse{}, false, err

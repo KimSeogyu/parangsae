@@ -35,7 +35,7 @@ func parseFlattenFlags(args []string) (flattenFlags, error) {
 	var f flattenFlags
 	fs.StringVar(&f.realmRaw, "realm", "", "required target realm <env>/<venue>/<account>")
 	fs.StringVar(&f.marketTypeRaw, "market-type", "", "market type (spot | perp; required for BINANCE --force-venue-state or empty interner)")
-	fs.StringVar(&f.hedgeGroupPath, "hedge-group-config", "", "hedge group config JSON path (Phase 2b)")
+	fs.StringVar(&f.hedgeGroupPath, "hedge-group-config", "", "multi-realm hedge group configuration JSON path")
 	fs.StringVar(&f.realmRoot, "realm-root", "./.parangsae_data/realms", "root directory for isolated realm WAL and snapshot state")
 	fs.StringVar(&f.specDir, "spec-dir", "spec/markets", "market specification directory")
 	fs.BoolVar(&f.reduceOnly, "reduce-only", true, "must remain true; --reduce-only=false is refused")
@@ -100,10 +100,6 @@ func buildFlattenRequest(f flattenFlags, env liveEnv, logger *slog.Logger) (exec
 		logger.Error("emergency-flatten refuses --reduce-only=false")
 		return execution.EmergencyFlattenRequest{}, false
 	}
-	if strings.TrimSpace(f.hedgeGroupPath) != "" {
-		logger.Error("emergency-flatten: --hedge-group-config is deferred to Phase 2b")
-		return execution.EmergencyFlattenRequest{}, false
-	}
 	realm, mkt, ok := validateFlattenIdentity(f, logger)
 	if !ok {
 		return execution.EmergencyFlattenRequest{}, false
@@ -118,8 +114,14 @@ func buildFlattenRequest(f flattenFlags, env liveEnv, logger *slog.Logger) (exec
 		}
 	}
 	specDir := resolveLiveSpecDir(f.specDir, f.specDirSet)
+	maps, barInterval, ok := resolveFlattenGroupMaps(f.hedgeGroupPath, realm, logger)
+	if !ok {
+		return execution.EmergencyFlattenRequest{}, false
+	}
 	pf, err := buildLivePortFactory(portBuildOpts{
-		env: env, reg: reg, specDir: specDir, realmRoot: f.realmRoot, pollTimeout: f.timeout,
+		env: env, reg: reg, specDir: specDir, realmRoot: f.realmRoot,
+		barInterval: barInterval, pollTimeout: f.timeout,
+		realmUniverses: maps.universes, realmBoards: maps.boards,
 	})
 	if err != nil {
 		logger.Error("configure venue ports failed", "err", err)
@@ -139,6 +141,19 @@ func buildFlattenRequest(f flattenFlags, env liveEnv, logger *slog.Logger) (exec
 		PortFactory:     pf,
 		AlertSink:       resolveLiveAlertSink(env, f.realmRoot, realm.Env),
 	}, true
+}
+
+func resolveFlattenGroupMaps(path string, realm spec.Realm, logger *slog.Logger) (groupPortMaps, string, bool) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return groupPortMaps{}, "", true
+	}
+	doc, err := execution.ParseHedgeGroupConfig(trimmed, realm.Env)
+	if err != nil {
+		logger.Error("invalid --hedge-group-config", "err", err)
+		return groupPortMaps{}, "", false
+	}
+	return buildGroupPortMaps(doc.Legs), doc.BarInterval, true
 }
 
 func validateFlattenIdentity(f flattenFlags, logger *slog.Logger) (spec.Realm, spec.MarketType, bool) {

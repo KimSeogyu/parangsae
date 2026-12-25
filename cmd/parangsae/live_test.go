@@ -312,6 +312,52 @@ func (f *mockBlockingFeed) Stream(ctx context.Context) (<-chan execution.FeedEve
 	return evCh, errCh
 }
 
+func writeTestBinanceHedgeGroupJSON(t *testing.T, path, groupID, minPerpMargin string) execution.HedgeGroupConfigDoc {
+	t.Helper()
+	btcSpot := spec.InstrumentID{VenueID: spec.VenueIDBinance, MarketType: spec.MarketSpot, NativeSymbol: "BTCUSDT"}
+	btcPerp := spec.InstrumentID{VenueID: spec.VenueIDBinance, MarketType: spec.MarketPerp, NativeSymbol: "BTCUSDT"}
+	doc := execution.HedgeGroupConfigDoc{
+		HedgeGroupID:         groupID,
+		ReportingCurrency:    spec.AssetUSDT,
+		BarInterval:          "1h",
+		RolloverRule:         spec.RolloverRule{Timezone: "UTC"},
+		GracePeriodSec:       1,
+		ImbalanceGraceSec:    1,
+		MaxDeltaImbalanceBps: fixed.MustBps(100),
+		MaxUnhedgedNotional:  execution.MoneyLimit{Asset: spec.AssetUSDT, Amount: fixedInt(t, "500")},
+		MaxGroupDailyLoss:    execution.MoneyLimit{Asset: spec.AssetUSDT, Amount: fixedInt(t, "5000")},
+		MaxSlippageBps:       fixed.MustBps(50),
+		PriceRelaxSteps:      2,
+		Legs: []execution.HedgeGroupLegConfig{
+			{
+				Realm:            spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDBinance, AccountID: "spot_leg"},
+				SleeveID:         "CARRY",
+				InstrumentID:     btcSpot,
+				Board:            spec.BoardSPOT,
+				HedgeRatio:       fixedInt(t, "1"),
+				MaxOrderNotional: execution.MoneyLimit{Asset: spec.AssetUSDT, Amount: fixedInt(t, "200000")},
+			},
+			{
+				Realm:            spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDBinance, AccountID: "perp_leg"},
+				SleeveID:         "CARRY",
+				InstrumentID:     btcPerp,
+				Board:            spec.BoardPERP,
+				HedgeRatio:       fixedInt(t, "1"),
+				MaxOrderNotional: execution.MoneyLimit{Asset: spec.AssetUSDT, Amount: fixedInt(t, "200000")},
+				MinFreeMargin:    execution.MoneyLimit{Asset: spec.AssetUSDT, Amount: fixedInt(t, minPerpMargin)},
+			},
+		},
+	}
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
 func TestLiveFlagRefusalsAndPhase2bGuards(t *testing.T) {
 	dir := t.TempDir()
 	sleevePath := filepath.Join(dir, "sleeves.json")
@@ -322,14 +368,28 @@ func TestLiveFlagRefusalsAndPhase2bGuards(t *testing.T) {
 	if err := os.WriteFile(badReceipt, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	hgPath := filepath.Join(dir, "hg.json")
+	writeTestBinanceHedgeGroupJSON(t, hgPath, "hg_guard", "100")
 
 	cases := []struct {
 		name string
 		args []string
 	}{
 		{"allow_unverified_rejected", []string{"live", "--allow-unverified", "--mode=paper"}},
-		{"hedge_group_phase2b", []string{"live", "--hedge-group-config=" + sleevePath}},
-		{"dissolve_phase2b", []string{"live", "--dissolve"}},
+		{"hedge_group_missing_strategy", []string{"live", "--hedge-group-config=" + hgPath}},
+		{"hedge_group_exclusive_venue", []string{"live", "--hedge-group-config=" + hgPath, "--strategy=crypto_funding_carry", "--venue=BINANCE"}},
+		{"hedge_group_exclusive_account", []string{"live", "--hedge-group-config=" + hgPath, "--strategy=crypto_funding_carry", "--account=default"}},
+		{"hedge_group_exclusive_bar_interval", []string{"live", "--hedge-group-config=" + hgPath, "--strategy=crypto_funding_carry", "--bar-interval=1h"}},
+		{"hedge_group_exclusive_universe", []string{"live", "--hedge-group-config=" + hgPath, "--strategy=crypto_funding_carry", "--universe=BINANCE:spot:BTCUSDT"}},
+		{"hedge_group_exclusive_sleeves", []string{"live", "--hedge-group-config=" + hgPath, "--sleeves-config=" + sleevePath, "--strategy=crypto_funding_carry"}},
+		{"hedge_group_exclusive_slippage", []string{"live", "--hedge-group-config=" + hgPath, "--strategy=crypto_funding_carry", "--max-slippage-bps=25"}},
+		{"hedge_group_live_needs_confirm_receipt", []string{"live", "--mode=live", "--hedge-group-config=" + hgPath, "--strategy=crypto_funding_carry"}},
+		{"dissolve_without_config", []string{"live", "--dissolve"}},
+		{"dissolve_forbids_strategy", []string{"live", "--dissolve", "--hedge-group-config=" + hgPath, "--strategy=crypto_funding_carry"}},
+		{"dissolve_forbids_confirm_live", []string{"live", "--dissolve", "--hedge-group-config=" + hgPath, "--confirm-live=true"}},
+		{"dissolve_forbids_once", []string{"live", "--dissolve", "--hedge-group-config=" + hgPath, "--once=true"}},
+		{"dissolve_forbids_bootstrap", []string{"live", "--dissolve", "--hedge-group-config=" + hgPath, "--bootstrap-from-broker=true"}},
+		{"dissolve_env_mismatch", []string{"live", "--mode=live", "--dissolve", "--hedge-group-config=" + hgPath}},
 		{"sleeves_exclusive_strategy", []string{"live", "--sleeves-config=" + sleevePath, "--strategy=etf_cta"}},
 		{"sleeves_exclusive_universe", []string{"live", "--sleeves-config=" + sleevePath, "--universe=KRX:equity:005930"}},
 		{"sleeves_exclusive_slippage", []string{"live", "--sleeves-config=" + sleevePath, "--max-slippage-bps=25"}},
@@ -343,7 +403,7 @@ func TestLiveFlagRefusalsAndPhase2bGuards(t *testing.T) {
 		{"binance_bnb_base", []string{"live", "--mode=paper", "--venue=BINANCE", "--strategy=crypto_funding_carry", "--universe=BINANCE:spot:BNBUSDT", "--realm-root=" + dir}},
 		{"binance_multi_quote", []string{"live", "--mode=paper", "--venue=BINANCE", "--strategy=crypto_funding_carry", "--universe=BINANCE:spot:BTCUSDT,BINANCE:spot:BTCUSDC", "--realm-root=" + dir}},
 		{"flatten_reduce_only_false", []string{"emergency-flatten", "--realm=paper/KRX/default", "--reduce-only=false"}},
-		{"flatten_hedge_group_phase2b", []string{"emergency-flatten", "--realm=paper/KRX/default", "--hedge-group-config=" + sleevePath}},
+		{"flatten_hedge_group_non_member", []string{"emergency-flatten", "--realm=paper/BINANCE/other", "--hedge-group-config=" + hgPath, "--realm-root=" + dir}},
 		{"flatten_binance_force_needs_mkt", []string{"emergency-flatten", "--realm=paper/BINANCE/default", "--force-venue-state=true", "--realm-root=" + dir}},
 	}
 	for _, tc := range cases {
@@ -962,4 +1022,297 @@ func TestLiveWALCompactionAndMTMKillSwitch(t *testing.T) {
 			t.Fatalf("expected daily_loss_breached halt recorded in WAL (err=%v)", err)
 		}
 	})
+}
+
+func TestHedgeGroupSpotPerpCarryAndReplayMultiRealmForensic(t *testing.T) {
+	binSrv := newMockBinanceRESTServer(t)
+	defer binSrv.Close()
+	store := liveTestStore(map[string]string{
+		"BINANCE_PAPER_ACC_SPOT_LEG_API_KEY":    "sk",
+		"BINANCE_PAPER_ACC_SPOT_LEG_API_SECRET": "ss",
+		"BINANCE_PAPER_ACC_PERP_LEG_API_KEY":    "pk",
+		"BINANCE_PAPER_ACC_PERP_LEG_API_SECRET": "ps",
+	})
+	dir, err := os.MkdirTemp("", "ps-hg1-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	realmRoot := filepath.Join(dir, "r")
+	hgPath := filepath.Join(dir, "hg.json")
+	doc := writeTestBinanceHedgeGroupJSON(t, hgPath, "carry_btc", "100")
+
+	rc := runLiveWithEnv([]string{
+		"--mode=paper", "--hedge-group-config=" + hgPath, "--strategy=crypto_funding_carry",
+		"--bootstrap-from-broker=true", "--once=true", "--realm-root=" + realmRoot,
+	}, liveEnv{store: store, binanceRESTURL: binSrv.URL})
+	if rc != 0 {
+		t.Fatalf("hedge group carry live failed: exit=%d", rc)
+	}
+
+	spotRealm := spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDBinance, AccountID: "spot_leg"}
+	perpRealm := spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDBinance, AccountID: "perp_leg"}
+	for _, r := range []spec.Realm{spotRealm, perpRealm} {
+		if _, ok, err := execution.ReadHedgeGroupRef(execution.RealmDir(realmRoot, r)); err != nil || !ok {
+			t.Fatalf("expected hedge_group.ref in %s: ok=%v err=%v", r, ok, err)
+		}
+	}
+
+	standaloneRC := runLiveWithEnv([]string{
+		"--mode=paper", "--venue=BINANCE", "--account=spot_leg", "--strategy=crypto_funding_carry",
+		"--universe=BINANCE:spot:BTCUSDT", "--once=true", "--realm-root=" + realmRoot,
+	}, liveEnv{store: store, binanceRESTURL: binSrv.URL})
+	if standaloneRC != 2 {
+		t.Fatalf("expected standalone live exit 2 when hedge_group.ref exists, got %d", standaloneRC)
+	}
+
+	groupDir := execution.HedgeGroupDir(realmRoot, spec.EnvPaper, doc.HedgeGroupID)
+	groupSnap, err := execution.LoadAndVerifySnapshot(execution.RealmSnapshotPath(groupDir))
+	if err != nil {
+		t.Fatalf("LoadAndVerifySnapshot group: %v", err)
+	}
+	res, err := execution.ReplayMultiRealmForensic(groupDir, execution.MultiRealmReplayConfig{
+		Registry:        loadTestCLIRegistry(t),
+		HedgeGroupPath:  hgPath,
+		StrategyFactory: newCryptoFundingCarryStrat,
+	})
+	if err != nil {
+		t.Fatalf("ReplayMultiRealmForensic: %v", err)
+	}
+	if res.FinalWALSeq == 0 || res.RollingHash == (runtime.Hash32{}) || res.CoordinatorState.HedgeGroupID != doc.HedgeGroupID {
+		t.Fatalf("unexpected group replay result: seq=%d hash=%x coord=%+v", res.FinalWALSeq, res.RollingHash, res.CoordinatorState)
+	}
+	if groupSnap.SnapshotWALSeq > 0 && res.RollingHash != groupSnap.RollingHash {
+		t.Fatalf("group snapshot hash mismatch")
+	}
+}
+
+func TestHedgeGroupDissolveAndMultiRealmEmergencyFlattenE2E(t *testing.T) {
+	reg := loadTestCLIRegistry(t)
+	dir, err := os.MkdirTemp("", "ps-hg2-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	realmRoot := filepath.Join(dir, "r")
+	hgPath := filepath.Join(dir, "hg.json")
+	writeTestBinanceHedgeGroupJSON(t, hgPath, "carry_dissolve", "100")
+
+	spotID := spec.InstrumentID{VenueID: spec.VenueIDBinance, MarketType: spec.MarketSpot, NativeSymbol: "BTCUSDT"}
+	perpID := spec.InstrumentID{VenueID: spec.VenueIDBinance, MarketType: spec.MarketPerp, NativeSymbol: "BTCUSDT"}
+	spotRealm := spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDBinance, AccountID: "spot_leg"}
+	perpRealm := spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDBinance, AccountID: "perp_leg"}
+
+	spotExec := &mockFlattenExec{
+		reg: reg, ids: []spec.InstrumentID{spotID}, boards: map[spec.InstrumentID]spec.Board{spotID: spec.BoardSPOT},
+		cash:  map[spec.AssetID]fixed.Int128{spec.AssetUSDT: fixedInt(t, "10000")},
+		marks: map[spec.InstrumentID]execution.MarkReport{spotID: {Price: fixedInt(t, "50000"), BidPrice: fixedInt(t, "50000"), AskPrice: fixedInt(t, "50000"), HasBid: true, HasAsk: true}},
+	}
+	perpExec := &mockFlattenExec{
+		reg: reg, ids: []spec.InstrumentID{perpID}, boards: map[spec.InstrumentID]spec.Board{perpID: spec.BoardPERP},
+		cash:  map[spec.AssetID]fixed.Int128{spec.AssetUSDT: fixedInt(t, "10000")},
+		marks: map[spec.InstrumentID]execution.MarkReport{perpID: {Price: fixedInt(t, "50000")}},
+	}
+
+	spotReady := make(chan struct{})
+	perpReady := make(chan struct{})
+	pfLive := func(r spec.Realm, _ spec.MarketType) (execution.VenuePorts, error) {
+		if r == spotRealm {
+			return execution.VenuePorts{Exec: spotExec, Feed: &mockBlockingFeed{block: true, ready: spotReady}}, nil
+		}
+		return execution.VenuePorts{Exec: perpExec, Feed: &mockBlockingFeed{block: true, ready: perpReady}}, nil
+	}
+	pfSync := func(r spec.Realm, _ spec.MarketType) (execution.VenuePorts, error) {
+		if r == spotRealm {
+			return execution.VenuePorts{Exec: spotExec, Feed: &mockBlockingFeed{block: false}}, nil
+		}
+		return execution.VenuePorts{Exec: perpExec, Feed: &mockBlockingFeed{block: false}}, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+	go func() {
+		done <- runLiveWithEnv([]string{
+			"--mode=paper", "--hedge-group-config=" + hgPath, "--strategy=crypto_funding_carry",
+			"--bootstrap-from-broker=true", "--poll-interval=10s", "--realm-root=" + realmRoot,
+		}, liveEnv{ctx: ctx, portFactory: pfLive, registry: reg})
+	}()
+	<-spotReady
+	<-perpReady
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		_, err1 := os.Stat(execution.RealmSockPath(execution.RealmDir(realmRoot, spotRealm)))
+		_, err2 := os.Stat(execution.RealmSockPath(execution.RealmDir(realmRoot, perpRealm)))
+		if err1 == nil && err2 == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatal("member realm.sock files did not appear")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if rc := runEmergencyFlattenWithEnv([]string{
+		"--realm=paper/BINANCE/spot_leg", "--hedge-group-config=" + hgPath, "--force-venue-state=true", "--realm-root=" + realmRoot,
+	}, liveEnv{portFactory: pfSync, registry: reg}); rc != 2 {
+		cancel()
+		<-done
+		t.Fatalf("expected exit 2 for --force-venue-state while group daemon runs, got %d", rc)
+	}
+	if rc := runEmergencyFlattenWithEnv([]string{
+		"--realm=paper/BINANCE/spot_leg", "--hedge-group-config=" + hgPath, "--realm-root=" + realmRoot,
+	}, liveEnv{portFactory: pfSync, registry: reg}); rc != 0 {
+		cancel()
+		<-done
+		t.Fatalf("online multi-realm IPC emergency-flatten exit=%d, want 0", rc)
+	}
+	cancel()
+	if rc := <-done; rc != 0 && !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("live hedge group daemon exited %d", rc)
+	}
+
+	spotExec.positions = []execution.VenuePositionReport{{
+		InstrumentID: spotID, SignedQty: fixedInt(t, "1"), EntryPrice: fixedInt(t, "50000"),
+		MarkPrice: fixedInt(t, "50000"), MarginMode: spec.MarginCashOnly,
+	}}
+	perpExec.positions = []execution.VenuePositionReport{{
+		InstrumentID: perpID, SignedQty: fixedInt(t, "-1"), EntryPrice: fixedInt(t, "50000"),
+		MarkPrice: fixedInt(t, "50000"), MarginMode: spec.MarginCross, InitialMargin: fixedInt(t, "5000"),
+	}}
+	if rc := runLiveWithEnv([]string{
+		"--mode=paper", "--dissolve", "--hedge-group-config=" + hgPath, "--realm-root=" + realmRoot,
+	}, liveEnv{portFactory: pfSync, registry: reg}); rc != 2 {
+		t.Fatalf("expected non-flat --dissolve exit 2, got %d", rc)
+	}
+	if _, ok, err := execution.ReadHedgeGroupRef(execution.RealmDir(realmRoot, spotRealm)); err != nil || !ok {
+		t.Fatalf("expected hedge_group.ref preserved on refused dissolve")
+	}
+
+	spotExec.clearOnOrder = true
+	perpExec.clearOnOrder = true
+	if rc := runEmergencyFlattenWithEnv([]string{
+		"--realm=paper/BINANCE/spot_leg", "--hedge-group-config=" + hgPath, "--force-venue-state=true", "--realm-root=" + realmRoot,
+	}, liveEnv{portFactory: pfSync, registry: reg}); rc != 0 {
+		t.Fatalf("offline multi-realm emergency-flatten exit=%d, want 0", rc)
+	}
+
+	if rc := runLiveWithEnv([]string{
+		"--mode=paper", "--dissolve", "--hedge-group-config=" + hgPath, "--realm-root=" + realmRoot,
+	}, liveEnv{portFactory: pfSync, registry: reg}); rc != 0 {
+		t.Fatalf("flat --dissolve exit=%d, want 0", rc)
+	}
+	for _, r := range []spec.Realm{spotRealm, perpRealm} {
+		if _, ok, err := execution.ReadHedgeGroupRef(execution.RealmDir(realmRoot, r)); err != nil || ok {
+			t.Fatalf("expected hedge_group.ref removed from %s after dissolve: ok=%v err=%v", r, ok, err)
+		}
+	}
+
+	if rc := runLiveWithEnv([]string{
+		"--mode=paper", "--venue=BINANCE", "--account=spot_leg", "--strategy=crypto_funding_carry",
+		"--universe=BINANCE:spot:BTCUSDT", "--bootstrap-from-broker=true", "--once=true", "--realm-root=" + realmRoot,
+	}, liveEnv{portFactory: pfSync, registry: reg}); rc != 0 {
+		t.Fatalf("standalone spot_leg after dissolve exit=%d, want 0", rc)
+	}
+}
+
+func TestHedgeGroupCoordinatorDeleverageCLI(t *testing.T) {
+	reg := loadTestCLIRegistry(t)
+	dir, err := os.MkdirTemp("", "ps-hg-dlv-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	realmRoot := filepath.Join(dir, "r")
+	hgPath := filepath.Join(dir, "hg.json")
+	doc := writeTestBinanceHedgeGroupJSON(t, hgPath, "carry_dlv", "6000")
+
+	spotID := spec.InstrumentID{VenueID: spec.VenueIDBinance, MarketType: spec.MarketSpot, NativeSymbol: "BTCUSDT"}
+	perpID := spec.InstrumentID{VenueID: spec.VenueIDBinance, MarketType: spec.MarketPerp, NativeSymbol: "BTCUSDT"}
+	spotRealm := spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDBinance, AccountID: "spot_leg"}
+
+	spotExec := &mockFlattenExec{
+		reg: reg, ids: []spec.InstrumentID{spotID}, boards: map[spec.InstrumentID]spec.Board{spotID: spec.BoardSPOT},
+		cash:  map[spec.AssetID]fixed.Int128{spec.AssetUSDT: fixedInt(t, "5000")},
+		marks: map[spec.InstrumentID]execution.MarkReport{spotID: {Price: fixedInt(t, "50000"), BidPrice: fixedInt(t, "50000"), AskPrice: fixedInt(t, "50000"), HasBid: true, HasAsk: true}},
+		positions: []execution.VenuePositionReport{{
+			InstrumentID: spotID, SignedQty: fixedInt(t, "1"), EntryPrice: fixedInt(t, "50000"),
+			MarkPrice: fixedInt(t, "50000"), MarginMode: spec.MarginCashOnly,
+		}},
+		clearOnOrder: true,
+	}
+	perpExec := &mockFlattenExec{
+		reg: reg, ids: []spec.InstrumentID{perpID}, boards: map[spec.InstrumentID]spec.Board{perpID: spec.BoardPERP},
+		cash:  map[spec.AssetID]fixed.Int128{spec.AssetUSDT: fixedInt(t, "5000")},
+		marks: map[spec.InstrumentID]execution.MarkReport{perpID: {Price: fixedInt(t, "50000")}},
+		positions: []execution.VenuePositionReport{{
+			InstrumentID: perpID, SignedQty: fixedInt(t, "-1"), EntryPrice: fixedInt(t, "50000"),
+			MarkPrice: fixedInt(t, "50000"), MarginMode: spec.MarginCross, InitialMargin: fixedInt(t, "5000"),
+		}},
+		clearOnOrder: true,
+	}
+	nowUs := time.Now().UTC().UnixMicro()
+	ts := timeline.Timestamps{SourceEvent: nowUs + 1000, SourceAvailable: nowUs + 1000, LocalReceived: nowUs + 1000}
+	spotFeed := &scriptStreamFeed{events: []execution.FeedEvent{{
+		InstrumentID: spotID, Board: spec.BoardSPOT,
+		Fact: timeline.NewQuoteL1Fact(ts, 0, timeline.QuoteL1Payload{
+			BidPrice: fixedInt(t, "50000"), BidQty: fixedInt(t, "1"),
+			AskPrice: fixedInt(t, "50000"), AskQty: fixedInt(t, "1"),
+		}),
+	}}}
+	perpFeed := &scriptStreamFeed{events: []execution.FeedEvent{{
+		InstrumentID: perpID, Board: spec.BoardPERP,
+		Fact: timeline.NewMarkIndexFact(ts, 0, timeline.MarkIndexPayload{
+			Mark: fixedInt(t, "50000"), Index: fixedInt(t, "50000"),
+		}),
+	}}}
+
+	sink := &captureAlertSink{hitCh: make(chan execution.AlertEvent, 4)}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+	go func() {
+		done <- runLiveWithEnv([]string{
+			"--mode=paper", "--hedge-group-config=" + hgPath, "--strategy=crypto_funding_carry",
+			"--bootstrap-from-broker=true", "--poll-interval=10ms", "--realm-root=" + realmRoot,
+		}, liveEnv{
+			ctx: ctx, alertSink: sink, registry: reg,
+			portFactory: func(r spec.Realm, _ spec.MarketType) (execution.VenuePorts, error) {
+				if r == spotRealm {
+					return execution.VenuePorts{Exec: spotExec, Feed: spotFeed}, nil
+				}
+				return execution.VenuePorts{Exec: perpExec, Feed: perpFeed}, nil
+			},
+		})
+	}()
+
+	walPath := filepath.Join(execution.RealmWALDir(execution.HedgeGroupDir(realmRoot, spec.EnvPaper, doc.HedgeGroupID)), "group.wal.jsonl")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		b, err := os.ReadFile(walPath)
+		if err == nil && strings.Contains(string(b), `"kind":"COORD"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatalf("timed out waiting for COORD transition in group.wal.jsonl (err=%v)", err)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	cancel()
+	<-done
+
+	groupDir := execution.HedgeGroupDir(realmRoot, spec.EnvPaper, doc.HedgeGroupID)
+	res, err := execution.ReplayMultiRealmForensic(groupDir, execution.MultiRealmReplayConfig{
+		Registry:        reg,
+		HedgeGroupPath:  hgPath,
+		StrategyFactory: newCryptoFundingCarryStrat,
+	})
+	if err != nil {
+		t.Fatalf("ReplayMultiRealmForensic deleverage: %v", err)
+	}
+	if res.CoordinatorState.HedgeGroupID != doc.HedgeGroupID || res.FinalWALSeq == 0 {
+		t.Fatalf("unexpected replay coordinator state: %+v seq=%d", res.CoordinatorState, res.FinalWALSeq)
+	}
 }

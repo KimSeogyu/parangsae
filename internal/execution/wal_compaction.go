@@ -174,6 +174,7 @@ func writeSnapshotAndAnchor(realmDir string, snap RealmSnapshot) error {
 
 type rotateWALReq struct {
 	RealmDir      string
+	Prefix        string
 	WAL           *FramedLog
 	Header        WALHeader
 	NextBaseSeq   uint64
@@ -182,8 +183,12 @@ type rotateWALReq struct {
 }
 
 func rotateAndArchiveWAL(req rotateWALReq) (*FramedLog, error) {
+	prefix := req.Prefix
+	if prefix == "" {
+		prefix = "realm"
+	}
 	walDir := RealmWALDir(req.RealmDir)
-	rotPath := filepath.Join(walDir, fmt.Sprintf("realm.%020d.jsonl", req.WAL.BaseSeq()))
+	rotPath := filepath.Join(walDir, fmt.Sprintf("%s.%020d.jsonl", prefix, req.WAL.BaseSeq()))
 	activePath := req.WAL.Path()
 	if err := req.WAL.Close(); err != nil {
 		return nil, err
@@ -201,15 +206,15 @@ func rotateAndArchiveWAL(req rotateWALReq) (*FramedLog, error) {
 		return nil, err
 	}
 	if req.RetentionDays > 0 {
-		if err := archiveOldSegments(req.RealmDir, walDir, req.RetentionDays, req.NowUs); err != nil {
+		if err := archiveOldSegments(req.RealmDir, prefix, req.RetentionDays, req.NowUs); err != nil {
 			return newWAL, err
 		}
 	}
 	return newWAL, nil
 }
 
-func archiveOldSegments(realmDir, walDir string, retentionDays int, nowUs int64) error {
-	segs, err := ListRotatedSegments(walDir, "realm")
+func archiveOldSegments(realmDir, prefix string, retentionDays int, nowUs int64) error {
+	segs, err := ListRotatedSegments(RealmWALDir(realmDir), prefix)
 	if err != nil || len(segs) <= 1 {
 		return err
 	}

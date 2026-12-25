@@ -71,7 +71,11 @@ func RestoreInternerFromEntries(interner spec.MutableInterner, entries []spec.In
 }
 
 func readWALRecordsAfter(dir string, afterSeq uint64) ([]WALRecord, error) {
-	paths, err := collectOrderedWALPaths(dir)
+	return readWALRecordsAfterWithPrefix(dir, "realm", RealmActiveWALPath(dir), afterSeq)
+}
+
+func readWALRecordsAfterWithPrefix(dir, prefix, activePath string, afterSeq uint64) ([]WALRecord, error) {
+	paths, err := collectOrderedWALPathsWithPrefix(dir, prefix, activePath)
 	if err != nil {
 		return nil, err
 	}
@@ -98,9 +102,9 @@ func readWALRecordsAfter(dir string, afterSeq uint64) ([]WALRecord, error) {
 	return out, nil
 }
 
-func collectOrderedWALPaths(dir string) ([]string, error) {
+func collectOrderedWALPathsWithPrefix(dir, prefix, activePath string) ([]string, error) {
 	walDir := RealmWALDir(dir)
-	segs, err := ListRotatedSegments(walDir, "realm")
+	segs, err := ListRotatedSegments(walDir, prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +112,6 @@ func collectOrderedWALPaths(dir string) ([]string, error) {
 	for _, seg := range segs {
 		paths = append(paths, seg.Path)
 	}
-	activePath := RealmActiveWALPath(dir)
 	if _, statErr := os.Stat(activePath); statErr == nil {
 		paths = append(paths, activePath)
 	} else if !errors.Is(statErr, os.ErrNotExist) {

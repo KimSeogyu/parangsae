@@ -97,7 +97,7 @@ func executeStateFlatten(ctx context.Context, fc flattenCtx) (int, error) {
 		return 0, err
 	}
 	for _, wo := range fc.state.WorkingOrders() {
-		if isTerminalState(wo.State) {
+		if wo.Realm != fc.realm || isTerminalState(wo.State) {
 			continue
 		}
 		if err := cancelAndConfirmFlattenOrder(ctx, fc, wo); err != nil {
@@ -156,7 +156,7 @@ func verifyNoOpenFlattenOrders(ctx context.Context, fc flattenCtx) error {
 		return err
 	}
 	for _, oo := range open {
-		if wo, ok := fc.state.OrderIncludingTerminal(oo.ClientOrderID); ok && wo.SleeveID == fc.sleeveID {
+		if wo, ok := fc.state.OrderIncludingTerminal(oo.ClientOrderID); ok && wo.Realm == fc.realm && wo.SleeveID == fc.sleeveID {
 			return fmt.Errorf("execution: open order %s remained after cancel", oo.ClientOrderID)
 		}
 	}

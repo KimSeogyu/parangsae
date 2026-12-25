@@ -45,6 +45,7 @@ type liveFlags struct {
 	specDir             string
 	specDirSet          bool
 	realmRoot           string
+	setFlags            map[string]bool
 }
 
 func registerLiveIdentityFlags(fs *flag.FlagSet, f *liveFlags) {
@@ -58,8 +59,8 @@ func registerLiveIdentityFlags(fs *flag.FlagSet, f *liveFlags) {
 	fs.StringVar(&f.trialLogPath, "trial-log", "", "path to canonical trial log JSONL")
 	fs.StringVar(&f.reportingCurrency, "reporting-currency", "", "reporting currency asset ID")
 	fs.StringVar(&f.sleevesConfig, "sleeves-config", "", "KIS multi-sleeve configuration JSON path")
-	fs.StringVar(&f.hedgeGroupConfig, "hedge-group-config", "", "multi-realm hedge group configuration JSON path (Phase 2b)")
-	fs.BoolVar(&f.dissolve, "dissolve", false, "dissolve an existing hedge group (Phase 2b)")
+	fs.StringVar(&f.hedgeGroupConfig, "hedge-group-config", "", "multi-realm hedge group configuration JSON path")
+	fs.BoolVar(&f.dissolve, "dissolve", false, "dissolve a flat multi-realm hedge group and remove member locks/refs")
 	fs.StringVar(&f.universeRaw, "universe", "", "comma-separated <venue>:<market_type>:<native_symbol>[:<board>]")
 }
 
@@ -82,12 +83,14 @@ func registerLiveControlFlags(fs *flag.FlagSet, f *liveFlags) {
 func parseLiveFlags(args []string) (liveFlags, error) {
 	fs := flag.NewFlagSet("live", flag.ContinueOnError)
 	var f liveFlags
+	f.setFlags = make(map[string]bool)
 	registerLiveIdentityFlags(fs, &f)
 	registerLiveControlFlags(fs, &f)
 	if err := parseFlagsOnly(fs, args); err != nil {
 		return liveFlags{}, err
 	}
 	fs.Visit(func(set *flag.Flag) {
+		f.setFlags[set.Name] = true
 		switch set.Name {
 		case "mode":
 			f.modeSet = true
@@ -157,104 +160,7 @@ func splitDetailTypes(raw string) []string {
 	return out
 }
 
-func parseUniverseAndBoards(raw string, venue spec.VenueID) ([]spec.InstrumentID, map[spec.InstrumentID]spec.Board, error) {
-	parts := strings.Split(raw, ",")
-	out := make([]spec.InstrumentID, 0, len(parts))
-	boards := make(map[spec.InstrumentID]spec.Board)
-	seen := make(map[spec.InstrumentID]bool, len(parts))
-	for _, tok := range parts {
-		parsed, err := parseOneUniverseToken(tok, venue)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !parsed.ok || seen[parsed.id] {
-			continue
-		}
-		seen[parsed.id] = true
-		out = append(out, parsed.id)
-		if parsed.board != "" {
-			boards[parsed.id] = parsed.board
-		}
-	}
-	if len(out) == 0 {
-		return nil, nil, fmt.Errorf("--universe cannot be empty")
-	}
-	return out, boards, nil
-}
-
-type parsedUniverseToken struct {
-	id    spec.InstrumentID
-	board spec.Board
-	ok    bool
-}
-
-func parseOneUniverseToken(raw string, venue spec.VenueID) (parsedUniverseToken, error) {
-	tok := strings.TrimSpace(raw)
-	if tok == "" {
-		return parsedUniverseToken{}, nil
-	}
-	segs := strings.Split(tok, ":")
-	if len(segs) != 3 && len(segs) != 4 {
-		return parsedUniverseToken{}, fmt.Errorf("invalid universe entry %q: want <venue>:<market_type>:<native_symbol>[:<board>]", tok)
-	}
-	id, err := spec.ParseInstrumentID(strings.Join(segs[:3], ":"))
-	if err != nil {
-		return parsedUniverseToken{}, err
-	}
-	if venue != "" && id.VenueID != venue {
-		return parsedUniverseToken{}, fmt.Errorf("universe instrument %s does not belong to --venue %s", id, venue)
-	}
-	board := defaultBoardForMarket(id.VenueID, id.MarketType)
-	if len(segs) == 4 {
-		explicit := spec.Board(strings.ToUpper(strings.TrimSpace(segs[3])))
-		if err := validateInstrumentBoard(id, explicit); err != nil {
-			return parsedUniverseToken{}, err
-		}
-		board = explicit
-	}
-	return parsedUniverseToken{id: id, board: board, ok: true}, nil
-}
-
-func defaultBoardForMarket(venue spec.VenueID, mkt spec.MarketType) spec.Board {
-	switch {
-	case venue == spec.VenueIDKRX && mkt == spec.MarketETF:
-		return spec.BoardETF
-	case venue == spec.VenueIDBinance && mkt == spec.MarketSpot:
-		return spec.BoardSPOT
-	case venue == spec.VenueIDBinance && mkt == spec.MarketPerp:
-		return spec.BoardPERP
-	default:
-		return ""
-	}
-}
-
-func validateInstrumentBoard(id spec.InstrumentID, board spec.Board) error {
-	switch id.MarketType {
-	case spec.MarketEquity:
-		if board != spec.BoardKOSPI && board != spec.BoardKOSDAQ && board != spec.BoardUS {
-			return fmt.Errorf("invalid board %q for equity %s", board, id)
-		}
-	case spec.MarketETF:
-		if board != spec.BoardETF {
-			return fmt.Errorf("invalid board %q for etf %s", board, id)
-		}
-	case spec.MarketSpot:
-		if board != spec.BoardSPOT {
-			return fmt.Errorf("invalid board %q for spot %s", board, id)
-		}
-	case spec.MarketPerp:
-		if board != spec.BoardPERP {
-			return fmt.Errorf("invalid board %q for perp %s", board, id)
-		}
-	}
-	return nil
-}
-
 func validateCommonLiveFlags(f liveFlags, logger *slog.Logger) (spec.Env, bool) {
-	if strings.TrimSpace(f.hedgeGroupConfig) != "" || f.dissolve {
-		logger.Error("live: --hedge-group-config and --dissolve are deferred to Phase 2b")
-		return "", false
-	}
 	mode := spec.Env(strings.TrimSpace(f.mode))
 	if mode != spec.EnvPaper && mode != spec.EnvLive {
 		logger.Error("invalid --mode (want paper | live)", "mode", f.mode)
@@ -268,12 +174,56 @@ func validateCommonLiveFlags(f liveFlags, logger *slog.Logger) (spec.Env, bool) 
 		logger.Error("--poll-interval, --poll-timeout, and --realm-root must be positive/non-empty")
 		return "", false
 	}
+	if f.dissolve {
+		if !validateDissolveFlags(f, logger) {
+			return "", false
+		}
+		return mode, true
+	}
+	if strings.TrimSpace(f.hedgeGroupConfig) != "" {
+		if !validateHedgeGroupExclusivity(f, logger) {
+			return "", false
+		}
+		return mode, true
+	}
 	if f.sleevesConfig != "" {
 		if !validateSleevesExclusivity(f, logger) {
 			return "", false
 		}
 	}
 	return mode, true
+}
+
+func validateHedgeGroupExclusivity(f liveFlags, logger *slog.Logger) bool {
+	if anyLiveFlagSet(f.setFlags, "venue", "account", "bar-interval", "reporting-currency", "universe", "max-order-notional", "max-daily-loss", "max-slippage-bps", "sleeves-config", "detail-ty", "cache-dir") {
+		logger.Error("--hedge-group-config is mutually exclusive with --venue, --account, --bar-interval, --reporting-currency, --universe, --max-order-notional, --max-daily-loss, --max-slippage-bps, --sleeves-config, --detail-ty, and --cache-dir")
+		return false
+	}
+	return true
+}
+
+func validateDissolveFlags(f liveFlags, logger *slog.Logger) bool {
+	if strings.TrimSpace(f.hedgeGroupConfig) == "" {
+		logger.Error("--dissolve requires --hedge-group-config")
+		return false
+	}
+	if !validateHedgeGroupExclusivity(f, logger) {
+		return false
+	}
+	if anyLiveFlagSet(f.setFlags, "strategy", "receipt", "trial-log", "confirm-live", "once", "bootstrap-from-broker", "reset-halt", "poll-interval", "poll-timeout", "cash-tolerance") {
+		logger.Error("--dissolve forbids runtime execution and trading flags")
+		return false
+	}
+	return true
+}
+
+func anyLiveFlagSet(set map[string]bool, names ...string) bool {
+	for _, n := range names {
+		if set[n] {
+			return true
+		}
+	}
+	return false
 }
 
 func validateSleevesExclusivity(f liveFlags, logger *slog.Logger) bool {

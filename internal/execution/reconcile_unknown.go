@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/runtime"
@@ -71,33 +72,43 @@ func (c *Step2Context) collectAttributedVenueOrderIDs() map[string]bool {
 	if c.Sleeves != nil {
 		for _, ss := range c.Sleeves.Sleeves {
 			if snap, err := ss.State.Snapshot(); err == nil {
-				addAttributedIDsFromSnap(out, snap)
+				addAttributedIDsFromSnap(out, snap, c.Realm)
 			}
 		}
 		return out
 	}
 	if snap, err := c.State.Snapshot(); err == nil {
-		addAttributedIDsFromSnap(out, snap)
+		addAttributedIDsFromSnap(out, snap, c.Realm)
 	}
 	return out
 }
 
-func addAttributedIDsFromSnap(out map[string]bool, snap runtime.StateSnapshot) {
+func addAttributedIDsFromSnap(out map[string]bool, snap runtime.StateSnapshot, realm spec.Realm) {
 	for _, wo := range snap.WorkingOrders {
-		if wo.VenueOrderID != "" {
+		if wo.Realm == realm && wo.VenueOrderID != "" {
 			out[wo.VenueOrderID] = true
 		}
 	}
 	for _, wo := range snap.RecentlyTerminalOrders {
-		if wo.VenueOrderID != "" {
+		if wo.Realm == realm && wo.VenueOrderID != "" {
 			out[wo.VenueOrderID] = true
 		}
 	}
-	for _, rec := range snap.AppliedFillIDs {
-		if rec.VenueOrderID != "" {
+	for cid, rec := range snap.AppliedFillIDs {
+		if rec.VenueOrderID != "" && cidMatchesRealm(snap, cid, realm) {
 			out[rec.VenueOrderID] = true
 		}
 	}
+}
+
+func cidMatchesRealm(snap runtime.StateSnapshot, cid string, realm spec.Realm) bool {
+	if wo, ok := snap.RecentlyTerminalOrders[cid]; ok {
+		return wo.Realm == realm
+	}
+	if wo, ok := snap.WorkingOrders[cid]; ok {
+		return wo.Realm == realm
+	}
+	return true
 }
 
 func (c *Step2Context) handleQueryNotFound(ctx context.Context, wo runtime.WorkingOrderView) error {
@@ -183,4 +194,28 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
+}
+
+func filterWorkingOrdersRealm(orders []runtime.WorkingOrderView, r spec.Realm) []runtime.WorkingOrderView {
+	out := make([]runtime.WorkingOrderView, 0, len(orders))
+	for _, wo := range orders {
+		if wo.Realm == r {
+			out = append(out, wo)
+		}
+	}
+	return out
+}
+
+func sortedIDs(ids []spec.InstrumentID) []spec.InstrumentID {
+	cp := slices.Clone(ids)
+	slices.SortFunc(cp, func(a, b spec.InstrumentID) int {
+		if a.String() < b.String() {
+			return -1
+		}
+		if a.String() > b.String() {
+			return 1
+		}
+		return 0
+	})
+	return cp
 }

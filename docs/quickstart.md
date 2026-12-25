@@ -168,7 +168,7 @@ Counted verdicts (`DEV_PASS` or `PROVEN_VALID`) require running inside a clone o
 
 Read [the court rules](./court.md) before calling `--unlock-holdout`: a holdout unlock seals `(AssetClass, HoldoutStart..HoldoutEnd)` permanently across the repository and cannot be undone.
 
-## 6. Run live/paper execution and emergency flatten (Phase 2a)
+## 6. Run live/paper execution, multi-realm hedge groups, and emergency flatten (Phase 2a–2b)
 
 Once a strategy earns a `PROVEN_VALID` receipt (or in `--mode=paper` for paper validation), `parangsae live` runs it inside an isolated `Realm` (`./.parangsae_data/realms/<env>/<venue>/<account>/`) over KIS (single- or multi-sleeve `--sleeves-config` with optional OpenDART `--detail-ty` polling) or single-market Binance Spot / USD-M Perp:
 
@@ -177,5 +177,13 @@ Once a strategy earns a `PROVEN_VALID` receipt (or in `--mode=paper` for paper v
 ./parangsae emergency-flatten --realm paper/KRX/default --reduce-only=true
 ```
 
-Single-realm `BINANCE` runs target either `spot` or `perp` (mixing `spot` and `perp` in one realm exits `2`); cross-realm spot+perp carry requires Phase 2b `--hedge-group-config`. See [brokers and live safety](./brokers.md) and the [command-line reference](../cmd/parangsae/README.md) for `--mode=live --confirm-live --receipt ... --trial-log ...` requirements, multi-`Realm` credentials in [`.env.example`](../.env.example), and `emergency-flatten` usage.
+Single-realm `BINANCE` runs target either `spot` or `perp` (mixing `spot` and `perp` in one realm exits `2`). To run cross-realm Spot+Perp carry (`crypto_funding_carry` across `BINANCE:spot` and `BINANCE:perp`) under the Cross-Realm Risk Coordinator, pass `--hedge-group-config` (and `--dissolve` once flat to unbind `hedge_group.ref`):
+
+```bash
+./parangsae live --mode=paper --strategy crypto_funding_carry --hedge-group-config ./hedge_group.json
+./parangsae emergency-flatten --realm paper/BINANCE/spot_main --hedge-group-config ./hedge_group.json --reduce-only=true
+./parangsae live --mode=paper --hedge-group-config ./hedge_group.json --dissolve=true
+```
+
+See [brokers and live safety](./brokers.md) and the [command-line reference](../cmd/parangsae/README.md) for `--mode=live --confirm-live --receipt ... --trial-log ...` requirements, multi-`Realm` credentials in [`.env.example`](../.env.example), and `emergency-flatten` usage.
 

@@ -49,6 +49,9 @@ func runLiveWithEnv(args []string, env liveEnv) int {
 	}
 	specDir := resolveLiveSpecDir(f.specDir, f.specDirSet)
 	rc := liveRunCtx{mode: mode, reg: reg, specDir: specDir, cashTol: cashTol, env: env, logger: logger}
+	if strings.TrimSpace(f.hedgeGroupConfig) != "" {
+		return runHedgeGroupLive(ctx, f, rc)
+	}
 	if strings.TrimSpace(f.sleevesConfig) != "" {
 		return runMultiSleeveLive(ctx, f, rc)
 	}

@@ -15,6 +15,7 @@ import (
 
 const (
 	walMagic       = "PARANGSAE_WAL_V2"
+	walMagicGroup  = "PARANGSAE_GROUP_WAL_V2"
 	walSchemaVer   = 2
 	maxWALLineSize = 8 * 1024 * 1024
 )
@@ -31,8 +32,9 @@ type WALHeader struct {
 	Magic               string                     `json:"magic"`
 	SchemaVersion       int                        `json:"schema_version"`
 	Env                 spec.Env                   `json:"env"`
-	Venue               spec.VenueID               `json:"venue"`
-	Account             string                     `json:"account"`
+	Venue               spec.VenueID               `json:"venue,omitempty"`
+	Account             string                     `json:"account,omitempty"`
+	HedgeGroupID        string                     `json:"hedge_group_id,omitempty"`
 	BaseSeq             uint64                     `json:"base_seq"`
 	StrategyID          string                     `json:"strategy_id,omitempty"`
 	CanonicalSpecSHA256 string                     `json:"canonical_spec_sha256,omitempty"`
@@ -69,8 +71,17 @@ func ComputeWALRecordCRC32C(rec WALRecord) (uint32, error) {
 }
 
 func validateWALHeader(h WALHeader) error {
-	if h.Magic != walMagic || h.SchemaVersion != walSchemaVer {
-		return UsageError(fmt.Sprintf("invalid WAL header magic=%q version=%d", h.Magic, h.SchemaVersion))
+	if h.SchemaVersion != walSchemaVer {
+		return UsageError(fmt.Sprintf("invalid WAL header version=%d", h.SchemaVersion))
+	}
+	if h.Magic == walMagicGroup {
+		if !h.Env.Valid() || !isSafeGroupID(h.HedgeGroupID) || h.Venue != "" || h.Account != "" {
+			return UsageError(fmt.Sprintf("invalid group WAL header env=%q group=%q", h.Env, h.HedgeGroupID))
+		}
+		return nil
+	}
+	if h.Magic != walMagic {
+		return UsageError(fmt.Sprintf("invalid WAL header magic=%q", h.Magic))
 	}
 	r := spec.Realm{Env: h.Env, VenueID: h.Venue, AccountID: h.Account}
 	if err := r.Validate(); err != nil {
@@ -80,17 +91,20 @@ func validateWALHeader(h WALHeader) error {
 }
 
 type FramedLog struct {
-	path      string
-	file      *os.File
-	bw        *bufio.Writer
-	header    WALHeader
-	lastSeq   uint64
-	bytesSize int64
-	records   int
+	path         string
+	file         *os.File
+	bw           *bufio.Writer
+	header       WALHeader
+	defaultRealm spec.Realm
+	lastSeq      uint64
+	bytesSize    int64
+	records      int
 }
 
 func CreateFramedLog(path string, hdr WALHeader) (*FramedLog, error) {
-	hdr.Magic = walMagic
+	if hdr.Magic != walMagicGroup {
+		hdr.Magic = walMagic
+	}
 	hdr.SchemaVersion = walSchemaVer
 	if err := validateWALHeader(hdr); err != nil {
 		return nil, err
@@ -149,6 +163,12 @@ func OpenFramedLog(path string) (*FramedLog, []WALRecord, error) {
 	}, res.Records, nil
 }
 
+func (l *FramedLog) SetDefaultCorrelationRealm(r spec.Realm) {
+	if l != nil {
+		l.defaultRealm = r
+	}
+}
+
 func (l *FramedLog) Header() WALHeader { return l.header }
 func (l *FramedLog) Path() string      { return l.path }
 func (l *FramedLog) BaseSeq() uint64   { return l.header.BaseSeq }
@@ -161,7 +181,14 @@ func (l *FramedLog) Append(rec WALRecord) (WALRecord, error) {
 		rec.PayloadJSON = json.RawMessage("{}")
 	}
 	if rec.Correlation.Realm == (spec.Realm{}) {
-		rec.Correlation.Realm = spec.Realm{Env: l.header.Env, VenueID: l.header.Venue, AccountID: l.header.Account}
+		if l.header.Magic == walMagicGroup {
+			rec.Correlation.Realm = l.defaultRealm
+		} else {
+			rec.Correlation.Realm = spec.Realm{Env: l.header.Env, VenueID: l.header.Venue, AccountID: l.header.Account}
+		}
+	}
+	if rec.Correlation.Realm == (spec.Realm{}) {
+		return WALRecord{}, fmt.Errorf("%w: missing correlation realm in WAL record", ErrCorruptWAL)
 	}
 	if rec.WALSeq == 0 {
 		rec.WALSeq = l.lastSeq + 1

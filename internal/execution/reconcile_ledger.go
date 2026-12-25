@@ -83,8 +83,13 @@ func (c *Step2Context) applyDowntimeLedgerEvent(ev DowntimeLedgerEvent) error {
 	if _, err := c.WAL.AppendAndSync(rec); err != nil {
 		return err
 	}
-	_, err = runtime.Step(c.State, f)
-	return err
+	if _, err = runtime.Step(c.State, f); err != nil {
+		return err
+	}
+	if c.OnLedgerFact != nil {
+		c.OnLedgerFact(f)
+	}
+	return nil
 }
 
 func downtimeEventToFact(realm spec.Realm, interner spec.MutableInterner, ev DowntimeLedgerEvent) (timeline.Fact, error) {

@@ -209,11 +209,15 @@ func (h *singleHost) commitFactAndStep(f timeline.Fact) error {
 }
 
 func (h *singleHost) prevalidateFact(f timeline.Fact) error {
+	return prevalidateStateFact(h.state, f)
+}
+
+func prevalidateStateFact(st *runtime.RuntimeState, f timeline.Fact) error {
 	if !f.Kind.Valid() {
 		return fmt.Errorf("invalid fact kind %d", f.Kind)
 	}
-	if f.TS.SourceAvailable > 0 && f.TS.SourceAvailable < h.state.LastAvailUs() {
-		return fmt.Errorf("non-monotonic fact avail_us %d < %d", f.TS.SourceAvailable, h.state.LastAvailUs())
+	if f.TS.SourceAvailable > 0 && f.TS.SourceAvailable < st.LastAvailUs() {
+		return fmt.Errorf("non-monotonic fact avail_us %d < %d", f.TS.SourceAvailable, st.LastAvailUs())
 	}
 	return nil
 }

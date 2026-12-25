@@ -49,15 +49,16 @@ Prices, quantities, cash, margin, and fees are `internal/fixed.Int128` integers 
 - **Intraday bars.** `1m`, `5m`, `15m`, `1h`, and `1d` bars follow the same next-bar fill delay; see [the import format rules](./quickstart.md#4-import-other-formats).
 - **Dual-protocol order FSMs.** Order lifecycle transitions are validated against 170-cell `OrderBookProtocol` ([`transitions_orderbook.json`](../internal/runtime/testdata/transitions_orderbook.json)) and 228-cell `OnChainCLOBProtocol` ([`transitions_onchain_clob.json`](../internal/runtime/testdata/transitions_onchain_clob.json)) transition matrices.
 
-## Live Execution (`internal/execution`, Phase 2a)
+## Live Execution (`internal/execution`, Phase 2a–2b)
 
-`internal/execution` executes the same `internal/runtime.Step` reducer in `RunModeOnline` (`parangsae live`) and `RunModeForensicReplay` (`OpenForensic`, `ReplayMultiSleeveForensic`):
+`internal/execution` executes the same `internal/runtime.Step` reducer in `RunModeOnline` (`parangsae live`) and `RunModeForensicReplay` (`OpenForensic`, `ReplayMultiSleeveForensic`, `ReplayMultiRealmForensic`):
 
 - **Physical `Realm` isolation (`0700`).** Each `(Env, VenueID, AccountID)` account owns an isolated WAL, snapshot, `realm.lock`, and authenticated `realm.sock` IPC listener (`peercred_{linux,darwin}.go`) plus disk-free guard (`diskfree_{linux,darwin}.go`).
 - **`WAL-First` & `C0 -> C1 -> C2` compaction.** Every risk-increasing order writes and `fsync`s `PRE_SUBMIT` (CRC32C framed JSONL) before network dispatch; periodic 3-phase compaction prunes 14-day windows and rotates 30-day gzip segments.
 - **Step 1 -> 2 -> 3 startup recovery & kill-switches.** Startup replays WAL records, resolves unknown in-flight orders and downtime ledger events, warms up signal state via `FeedEventSource.BackfillRange`, and arms MTM daily-loss, feed-staleness, and `ScheduleCancelPort` kill-switches.
 - **KIS multi-sleeve (`--sleeves-config`).** Shares a `MarginCashOnly` KRX account across isolated per-sleeve `RuntimeState`s and a passive `"SYSTEM"` sleeve under `SleeveGuard` and `PendingDispatchQueue`, maintaining `Σ(Sleeves + SYSTEM) == GLControl` to 0 ULP.
-- **Emergency flatten (`parangsae emergency-flatten`).** Flattens open positions (`--reduce-only`) via `realm.sock` IPC or offline WAL/broker recovery (`--force-venue-state`).
+- **Multi-`Realm` Hedge Group Process & Cross-Realm Risk Coordinator (`--hedge-group-config`, Phase 2b).** Runs all member realms in a single process owning `coordinator.lock` -> sorted member `realm.lock`s, `hedge_group.ref` member bindings, every member's `realm.sock` endpoint, `group.wal.jsonl` (`PARANGSAE_GROUP_WAL_V2`), and atomic multi-leg batch `PRE_SUBMIT`. The 2-axis Coordinator (`entry_halted` ⊥ `CoordIdle..CoordEscalated`) executes `CoordGuardedWait` (bounded grace + REST reconciliation), `CoordDeleveraging` (`min_free_margin` proportional unwind), and `CoordNeutralizing` (pre-cancel barrier + `price_relax_steps` residual neutralization, accounting for `knownBaseFeeDust`), escalating unrecoverable states to `CoordEscalated`.
+- **Emergency flatten (`parangsae emergency-flatten`).** Flattens open positions (`--reduce-only`) via `realm.sock` IPC or offline WAL/broker recovery (`--force-venue-state`), including multi-realm groups via `--hedge-group-config`.
 
 ## What enforces the rules
 

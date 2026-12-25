@@ -18,11 +18,12 @@ import (
 )
 
 type IPCFlattenRequest struct {
-	Cmd            string `json:"cmd"`
-	ReduceOnly     bool   `json:"reduce_only"`
-	MaxSlippageBps int64  `json:"max_slippage_bps"`
-	TimeoutMs      int64  `json:"timeout_ms"`
-	RequestID      string `json:"request_id"`
+	Cmd             string `json:"cmd"`
+	ReduceOnly      bool   `json:"reduce_only"`
+	ForceVenueState bool   `json:"force_venue_state,omitempty"`
+	MaxSlippageBps  int64  `json:"max_slippage_bps"`
+	TimeoutMs       int64  `json:"timeout_ms"`
+	RequestID       string `json:"request_id"`
 }
 
 type IPCFlattenResponse struct {
@@ -54,6 +55,22 @@ func RealmLockPath(realmDir string) string {
 
 func RealmSockPath(realmDir string) string {
 	return filepath.Join(realmDir, "realm.sock")
+}
+
+func HedgeGroupDir(realmRoot string, env spec.Env, groupID string) string {
+	return filepath.Join(realmRoot, string(env), "coordinator", groupID)
+}
+
+func HedgeGroupWALPath(groupDir string) string {
+	return filepath.Join(RealmWALDir(groupDir), "group.wal.jsonl")
+}
+
+func HedgeGroupLockPath(groupDir string) string {
+	return filepath.Join(groupDir, "coordinator.lock")
+}
+
+func HedgeGroupRefPath(realmDir string) string {
+	return filepath.Join(realmDir, "hedge_group.ref")
 }
 
 func EnsureRealmDirs(realmDir string) error {
@@ -170,6 +187,10 @@ func (s *RealmIPCServer) handleConn(conn *net.UnixConn) {
 	}
 	if req.Cmd != "EMERGENCY_FLATTEN" || !req.ReduceOnly {
 		writeIPCResponse(conn, IPCFlattenResponse{Error: "unsupported or non-reduce-only command"})
+		return
+	}
+	if req.ForceVenueState {
+		writeIPCResponse(conn, IPCFlattenResponse{Error: "--force-venue-state refused while live daemon owns realm.sock"})
 		return
 	}
 	resp := s.handler(req)
