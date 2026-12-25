@@ -115,7 +115,7 @@ func restoreOfflineFlattenState(r flattenRestoreReq) (*runtime.RuntimeState, err
 		r.realm.VenueID: lookupMarginRule(r.provider, r.realm.VenueID),
 	}
 	rcfg := runtime.RunConfig{
-		Mode: runtime.RunModeOnline, Registry: r.reg, Interner: r.interner,
+		Mode: runtime.RunModeForensicReplay, Registry: r.reg, Interner: r.interner,
 		DefaultRealm: r.realm, DefaultSleeveID: "DEFAULT",
 		AssetSpecProvider: r.provider, MarginRules: marginRules,
 	}

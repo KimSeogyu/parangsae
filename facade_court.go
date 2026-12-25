@@ -167,7 +167,10 @@ func RunBacktest(cfg BacktestConfig, s Strategy) (BacktestResult, error) {
 	if err != nil {
 		return BacktestResult{}, err
 	}
-	lp := resolveBacktestLiquidity(cfg.LiquidityPolicy, prep.meta)
+	lp, err := resolveBacktestLiquidity(cfg.LiquidityPolicy)
+	if err != nil {
+		return BacktestResult{}, err
+	}
 	runCfg := runtime.RunConfig{
 		Mode: runtime.RunModeSimulatedBacktest, Registry: prep.reg, Interner: prep.meta.Interner,
 		DefaultRealm: prep.defaultRealm, DefaultSleeveID: "default", InstrumentRealms: prep.instRealms,

@@ -25,6 +25,7 @@ type runAcc struct {
 	extraTS      int
 	lastExtraTS  int64
 	cutoffHit    bool
+	groupMutated bool
 }
 
 func Run(ctx context.Context, cfg RunConfig, src FactSource, s Strategy) (RunResult, error) {
@@ -143,6 +144,7 @@ func nextTimestampGroup(src FactSource, peeked **timeline.Fact) ([]timeline.Fact
 }
 
 func (acc *runAcc) runTimestampGroup(vm *VenueMechanics, ts int64, group []timeline.Fact) error {
+	acc.groupMutated = false
 	if err := acc.step1PreOpen(vm, ts, group); err != nil {
 		return err
 	}
@@ -270,7 +272,7 @@ func (acc *runAcc) step4Barrier(ts int64, group []timeline.Fact) ([]BoundIntent,
 		return nil, false, err
 	}
 	acc.ingestStepOutput(ts, f, out)
-	return acc.enforcePositionRiskRules(ts, out.Intents), f.Flags&timeline.FactFlagWarmup == 0, nil
+	return out.Intents, f.Flags&timeline.FactFlagWarmup == 0, nil
 }
 
 func (acc *runAcc) feedKinds(ts int64, group []timeline.Fact, lo, hi timeline.FactKind) error {
@@ -303,7 +305,7 @@ func (acc *runAcc) recordBucketAndCutoff(ts int64, isDec bool, out StepOutput) {
 	if acc.st.cfg.PrefixHashCutoffUs > 0 && ts <= acc.st.cfg.PrefixHashCutoffUs {
 		acc.res.PrefixRollingHash = acc.st.rollingHash
 	}
-	hasMut := len(out.Intents) > 0 || len(out.Journal) > 0 || acc.st.IsHalted(acc.st.cfg.DefaultRealm)
+	hasMut := acc.groupMutated || len(out.Intents) > 0 || len(out.Journal) > 0 || acc.anyRealmHalted()
 	acc.cps.record(ts, acc.st.rollingHash, isDec, hasMut)
 	acc.sampleEquityBucket(ts)
 }

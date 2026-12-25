@@ -140,12 +140,12 @@ func (op *regimeOperator) consumeFunding(availUs int64, f timeline.Fact, interne
 	if err != nil || !op.fundingSet[id] {
 		return err
 	}
-	rate, override, ok := f.FundingRate()
-	if !ok {
+	if f.Flags&timeline.FactFlagFundingSettledOverride != 0 {
 		return nil
 	}
-	if f.Flags&timeline.FactFlagFundingSettledOverride != 0 {
-		rate = override
+	rate, _, ok := f.FundingRate()
+	if !ok {
+		return nil
 	}
 	val, err := int128ToFloat64(rate)
 	if err != nil {

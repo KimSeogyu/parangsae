@@ -239,9 +239,7 @@ func (g *GLControl) applySettlementOverride(req SettlementRequest) ([]JournalEnt
 	if g.balance(CoAKey{Realm: g.realm, SleeveID: req.SleeveID, AssetID: req.Asset, Bucket: BucketUnsettledCash}).Cmp(amt) < 0 {
 		return nil, ErrInsufficientCash
 	}
-	if !g.drainPendingWhere(amt, func(p PendingSettlement) bool { return p.SleeveID == req.SleeveID && p.Asset == req.Asset }).IsZero() {
-		return nil, ErrInsufficientCash
-	}
+	_ = g.drainPendingWhere(amt, func(p PendingSettlement) bool { return p.SleeveID == req.SleeveID && p.Asset == req.Asset })
 	b := newEntryBuilder(g.realm)
 	b.pair(b.acct(req.SleeveID, req.Asset, BucketSettledCash), b.acct(req.SleeveID, req.Asset, BucketUnsettledCash), amt)
 	if err := g.appendBorrowPayableOffsets(b, req.SleeveID, req.Asset); err != nil {

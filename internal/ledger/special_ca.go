@@ -237,19 +237,20 @@ func (g *GLControl) checkSpotPairMark(q equityQuery, pair spec.InstrumentID) (fi
 }
 
 func (g *GLControl) resolvePositionMark(q equityQuery, sleeve string, id spec.InstrumentID, posSign int) (fixed.Int128, error) {
+	if mq, ok := lookupMark(q.marks, id); ok {
+		if px, err := g.verifyMarkQuote(q.nowUs, id, mq, posSign); err == nil {
+			return px, nil
+		}
+	}
 	if specMap := g.entitlementSpecs[sleeve]; specMap != nil {
 		if es, ok := specMap[id]; ok {
 			return g.resolveEntitlementIntrinsic(q, es)
 		}
 	}
-	if q.marks == nil {
-		return fixed.Int128{}, ErrStaleMark
+	if mq, ok := lookupMark(q.marks, id); ok {
+		return g.verifyMarkQuote(q.nowUs, id, mq, posSign)
 	}
-	mq, ok := q.marks(id)
-	if !ok {
-		return fixed.Int128{}, ErrStaleMark
-	}
-	return g.verifyMarkQuote(q.nowUs, id, mq, posSign)
+	return fixed.Int128{}, ErrStaleMark
 }
 
 func (g *GLControl) verifyMarkQuote(nowUs int64, id spec.InstrumentID, mq MarkQuote, posSign int) (fixed.Int128, error) {
@@ -296,23 +297,4 @@ func lookupMark(marks MarkLookup, id spec.InstrumentID) (MarkQuote, bool) {
 		return MarkQuote{}, false
 	}
 	return marks(id)
-}
-
-func selectMarkPriceAndTs(mq MarkQuote, mkt spec.MarketType, posSign int) (fixed.Int128, int64) {
-	if mkt != spec.MarketPerp && posSign > 0 && mq.BidPrice.Sign() > 0 {
-		if mq.BidTsUtcUs != 0 {
-			return mq.BidPrice, mq.BidTsUtcUs
-		}
-		return mq.BidPrice, mq.TsUtcUs
-	}
-	if mkt != spec.MarketPerp && posSign < 0 && mq.AskPrice.Sign() > 0 {
-		if mq.AskTsUtcUs != 0 {
-			return mq.AskPrice, mq.AskTsUtcUs
-		}
-		return mq.AskPrice, mq.TsUtcUs
-	}
-	if mq.Price.Sign() > 0 {
-		return mq.Price, mq.TsUtcUs
-	}
-	return mq.IndexPrice, mq.TsUtcUs
 }

@@ -123,11 +123,12 @@ func finalizeDevOnlyVerdict(in devOnlyInput) (Verdict, error) {
 	status := StatusRefuted
 	rowStatus := "DEV_REFUTED"
 	if in.devAllOK {
-		rowStatus = StatusDevPass
 		if !in.ec.req.TrialLog.IsZero() && in.ec.req.TrialLog.IsCanonical() {
 			status = StatusDevPass
+			rowStatus = StatusDevPass
 		} else {
 			status = StatusUncountedPass
+			rowStatus = StatusUncountedPass
 		}
 	}
 	var anchor *forward.TrialLogAnchor

@@ -42,7 +42,9 @@ func judgeBetaAudit(ctx context.Context, ec *evalContext, baseRes runtime.RunRes
 			return Verdict{}, err
 		}
 		anchor = &a
-		ec.effectiveM = max(1, a.TrialSeq)
+		if updatedLog, err := forward.ReadTrialLog(ec.req.TrialLog.path); err == nil {
+			ec.effectiveM = max(1, forward.CountByAssetClass(updatedLog, ec.req.AssetClass, a.TrialSeq))
+		}
 	}
 
 	payload := buildReceiptPayload(receiptPayloadInput{

@@ -156,15 +156,16 @@ func validateCourtRequiredFlags(cf courtFlags, logger *slog.Logger) bool {
 			logger.Error("--unlock-holdout is forbidden on --track=beta_audit")
 			return false
 		}
-		needsMeta := cf.scratchLogSet || strings.TrimSpace(cf.preregPath) != ""
-		if needsMeta && (strings.TrimSpace(cf.hypothesisID) == "" || strings.TrimSpace(cf.preregPath) == "") {
-			logger.Error("required flags when recording a trial: --hypothesis, --prereg")
+		if cf.scratchLogSet && strings.TrimSpace(cf.hypothesisID) == "" {
+			logger.Error("required flag when recording a scratch trial: --hypothesis")
 			return false
 		}
 		return true
 	}
-	if strings.TrimSpace(cf.hypothesisID) == "" || strings.TrimSpace(cf.preregPath) == "" {
-		logger.Error("required flags for alpha: --hypothesis, --prereg")
+	hasPrereg := strings.TrimSpace(cf.preregPath) != ""
+	hasPreregSHA := strings.TrimSpace(cf.preregSHA256) != ""
+	if strings.TrimSpace(cf.hypothesisID) == "" || (!hasPrereg && (!cf.scratchLogSet || !hasPreregSHA)) {
+		logger.Error("required flags for alpha: --hypothesis, --prereg (or --prereg-sha256 with --scratch-trial-log)")
 		return false
 	}
 	return true

@@ -354,8 +354,27 @@ func TestLiveFeedBackfillRangeWatermarksDedupAndTimeBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(evs2) != 0 {
-		t.Fatalf("expected 0 events at or before FactDisclosure watermark, got %d", len(evs2))
+	if len(evs2) != 1 || evs2[0].Fact.TS.SourceAvailable != evs[1].Fact.TS.SourceAvailable {
+		t.Fatalf("expected 1 equal-watermark event for downstream SeenDiscriminators dedup, got %d", len(evs2))
+	}
+	fromAfterDisc := map[spec.InstrumentID]map[timeline.FactKind]int64{
+		id: {timeline.FactDisclosure: evs[1].Fact.TS.SourceAvailable + 1},
+	}
+	lf3, err := NewLiveFeed(LiveFeedConfig{
+		Client:       New("LIVE_BF_KEY", srv.URL),
+		Symbols:      []string{"005930"},
+		Boards:       map[string]spec.Board{"005930": spec.BoardKOSPI},
+		BackfillDays: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs3, err := lf3.BackfillRange(context.Background(), fromAfterDisc, toUs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs3) != 0 {
+		t.Fatalf("expected 0 events strictly before FactDisclosure watermark, got %d", len(evs3))
 	}
 }
 

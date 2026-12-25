@@ -281,7 +281,7 @@ func filterBackfillEvents(evs []execution.FeedEvent, fromByInstrumentKind map[sp
 			continue
 		}
 		if byKind := fromByInstrumentKind[ev.InstrumentID]; byKind != nil {
-			if wm := byKind[ev.Fact.Kind]; wm > 0 && avail <= wm {
+			if wm := byKind[ev.Fact.Kind]; wm > 0 && avail < wm {
 				continue
 			}
 		}

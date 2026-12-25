@@ -127,10 +127,21 @@ func verifyDatasetIO(outDir, mfOut string, inputs []court.FlagPath, logger *slog
 	return true
 }
 
-func checkFactAvailWindow(facts []timeline.Fact, hsRaw, heRaw string) error {
+func checkFactAvailWindow(facts []timeline.Fact, assetClass spec.AssetClass, hsRaw, heRaw string) error {
 	hs, _ := timeline.ParseDate(hsRaw)
 	he, _ := timeline.ParseDate(heRaw)
-	minUs, maxUs := hs.TimeUTC().UnixMicro(), he.AddDays(1).TimeUTC().UnixMicro()-1
+	calName := "24x7"
+	switch assetClass {
+	case spec.AssetKRXEquity:
+		calName = "KRX"
+	case spec.AssetUSEquity:
+		calName = "NYSE"
+	}
+	cal, err := spec.CalendarByName(calName)
+	if err != nil {
+		return err
+	}
+	minUs, maxUs := cal.DayStartMicros(hs), cal.DayStartMicros(he.AddDays(1))-1
 	for _, fact := range facts {
 		if fact.TS.SourceAvailable < minUs || fact.TS.SourceAvailable > maxUs {
 			return fmt.Errorf("imported fact timestamp %d outside holdout window [%s..%s]", fact.TS.SourceAvailable, hs.ISO(), he.ISO())

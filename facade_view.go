@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/forward"
 	"github.com/KimSeogyu/parangsae/internal/runtime"
 	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
@@ -245,21 +244,13 @@ func resolveReportingCurrency(raw string, reg *spec.Registry, defRealm spec.Real
 	return v.AccountBaseCurrency, nil
 }
 
-func resolveBacktestLiquidity(raw string, meta forward.ManifestMeta) spec.LiquidityPolicy {
-	if raw == string(spec.LiquidityVolumeCap) || raw == string(spec.LiquidityETFLP) {
-		return spec.LiquidityPolicy(raw)
+func resolveBacktestLiquidity(raw string) (spec.LiquidityPolicy, error) {
+	switch strings.TrimSpace(raw) {
+	case "", string(spec.LiquidityAuto), string(spec.LiquidityVolumeCap):
+		return spec.LiquidityVolumeCap, nil
+	case string(spec.LiquidityETFLP):
+		return spec.LiquidityETFLP, nil
+	default:
+		return "", fmt.Errorf("parangsae: unsupported liquidity policy %q", raw)
 	}
-	if meta.AssetClass == spec.AssetKRXEquity && len(meta.TradableInstrumentKeys) > 0 && meta.Interner != nil {
-		allETF := true
-		for _, k := range meta.TradableInstrumentKeys {
-			if id, ok := meta.Interner.InstrumentByKey(k); !ok || id.MarketType != spec.MarketETF {
-				allETF = false
-				break
-			}
-		}
-		if allETF {
-			return spec.LiquidityETFLP
-		}
-	}
-	return spec.LiquidityVolumeCap
 }

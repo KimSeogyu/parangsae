@@ -8,8 +8,9 @@ import (
 )
 
 func resolveCourtTrialLog(cf courtFlags, logger *slog.Logger) (court.TrialLog, bool) {
+	track, _ := parseCourtTrack(cf.trackName)
 	if !cf.scratchLogSet {
-		if strings.TrimSpace(cf.preregPath) == "" {
+		if track == court.TrackBetaAudit || strings.TrimSpace(cf.preregPath) == "" {
 			return court.TrialLog{}, true
 		}
 		canonical, err := court.CanonicalTrialLog(cf.preregPath)

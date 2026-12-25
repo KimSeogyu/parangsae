@@ -222,16 +222,36 @@ func resolveHoldoutWindowArgs(cf courtFlags, holdMeta *forward.ManifestMeta, log
 	return hs, he, true
 }
 
+func isValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < 64; i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func resolveCourtPreregHash(cf courtFlags, logger *slog.Logger) (string, int) {
+	want := strings.ToLower(strings.TrimSpace(cf.preregSHA256))
 	if strings.TrimSpace(cf.preregPath) == "" {
-		return "", 0
+		if want == "" {
+			return "", 0
+		}
+		if !isValidSHA256Hex(want) {
+			logger.Error("invalid --prereg-sha256: expected 64-char hex digest", "prereg_sha256", cf.preregSHA256)
+			return "", 2
+		}
+		return want, 0
 	}
 	sum, err := forward.SHA256File(cf.preregPath)
 	if err != nil {
 		logger.Error("hash --prereg failed", "err", err)
 		return "", 1
 	}
-	want := strings.ToLower(strings.TrimSpace(cf.preregSHA256))
 	if want != "" && want != sum {
 		logger.Error("--prereg-sha256 does not match --prereg", "want", want, "got", sum)
 		return "", 2

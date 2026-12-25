@@ -376,7 +376,10 @@ func TestFundingCarryAndMaxAge(t *testing.T) {
 	if err := op.Step(makeFundingCausal(1_000_000, k, "0.0001", false), interner); err != nil {
 		t.Fatal(err)
 	}
-	if err := op.Step(makeFundingCausal(2_000_000, k, "0.0003", true), interner); err != nil {
+	if err := op.Step(makeFundingCausal(1_500_000, k, "-5000", true), interner); err != nil {
+		t.Fatal(err)
+	}
+	if err := op.Step(makeFundingCausal(2_000_000, k, "0.0003", false), interner); err != nil {
 		t.Fatal(err)
 	}
 	ts := timeline.Timestamps{SourceEvent: 20_000_000, SourceAvailable: 20_000_000, LocalReceived: 20_000_000, IngestSeq: 9}

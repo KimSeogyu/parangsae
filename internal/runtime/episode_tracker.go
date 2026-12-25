@@ -116,7 +116,19 @@ func (acc *runAcc) finalize() RunResult {
 	return acc.res
 }
 
+func (acc *runAcc) anyRealmHalted() bool {
+	for _, r := range acc.st.realms {
+		if acc.st.IsHalted(r) {
+			return true
+		}
+	}
+	return false
+}
+
 func (acc *runAcc) ingestStepOutput(ts int64, f timeline.Fact, out StepOutput) {
+	if len(out.Intents) > 0 || len(out.Journal) > 0 || out.Halted {
+		acc.groupMutated = true
+	}
 	acc.res.SentOrderCount += len(out.Intents)
 	acc.res.RejectedCount += len(out.Rejects)
 	for _, r := range out.Rejects {

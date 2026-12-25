@@ -183,11 +183,6 @@ func (c *Client) convertNonFundingLedger(it wireNonFundingLedger) (execution.Dow
 			VenueEventID: evID, EventKind: "isolated_collateral_adjusted",
 			InstrumentID: id, Asset: spec.AssetUSDC, Amount: amt, AvailUs: it.Time * 1000, PayloadJSON: raw,
 		}, true, nil
-	case "liquidation":
-		return execution.DowntimeLedgerEvent{
-			VenueEventID: evID, EventKind: "liquidation_or_adl",
-			InstrumentID: c.instrumentFromWireCoin(it.Delta.Coin), AvailUs: it.Time * 1000,
-		}, true, nil
 	default:
 		return execution.DowntimeLedgerEvent{}, false, nil
 	}

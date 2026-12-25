@@ -3,7 +3,6 @@ package execution
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -194,7 +193,7 @@ func (h *singleHost) commitFactAndStep(f timeline.Fact) error {
 	if err := h.prevalidateFact(f); err != nil {
 		return h.haltOnProtocolError(err.Error())
 	}
-	rec, err := EncodeFactWALRecord(f, WALTransition{Kind: WALKindFACT}, h.interner)
+	rec, err := EncodeFactWALRecord(f, WALTransition{Kind: walKindForFeedFact(f)}, h.interner)
 	if err != nil {
 		return err
 	}
@@ -209,17 +208,7 @@ func (h *singleHost) commitFactAndStep(f timeline.Fact) error {
 }
 
 func (h *singleHost) prevalidateFact(f timeline.Fact) error {
-	return prevalidateStateFact(h.state, f)
-}
-
-func prevalidateStateFact(st *runtime.RuntimeState, f timeline.Fact) error {
-	if !f.Kind.Valid() {
-		return fmt.Errorf("invalid fact kind %d", f.Kind)
-	}
-	if f.TS.SourceAvailable > 0 && f.TS.SourceAvailable < st.LastAvailUs() {
-		return fmt.Errorf("non-monotonic fact avail_us %d < %d", f.TS.SourceAvailable, st.LastAvailUs())
-	}
-	return nil
+	return prevalidateStateFact(h.state, h.reg, f)
 }
 
 func (h *singleHost) commitAndStepControl(f timeline.Fact, walKind string, stateAfter spec.OrderState) error {

@@ -191,10 +191,10 @@ func (h *groupHost) processGroupFeedEvent(ctx context.Context, r spec.Realm, ev 
 	f.InstrumentKey = h.interner.Intern(ev.InstrumentID, ev.Board)
 	h.ingestSeq++
 	f.TS.IngestSeq = h.ingestSeq
-	if err := prevalidateStateFact(h.state, f); err != nil {
+	if err := prevalidateStateFact(h.state, h.reg, f); err != nil {
 		return h.latchRealmHalt(r, runtime.HaltManual, err.Error(), nowUs)
 	}
-	rec, err := EncodeFactWALRecord(f, WALTransition{Kind: WALKindFACT}, h.interner)
+	rec, err := EncodeFactWALRecord(f, WALTransition{Kind: walKindForFeedFact(f)}, h.interner)
 	if err != nil {
 		return err
 	}

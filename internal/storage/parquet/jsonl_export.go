@@ -103,8 +103,15 @@ func seriesRowToFact(r seriesRow, interner spec.InstrumentInterner) (timeline.Fa
 	if !unit.Valid() {
 		return timeline.Fact{}, errInvalidFactPayload
 	}
+	dt := timeline.DateFromUTCMicros(timeline.UtcMicros(r.SourceEventUs))
+	if krxCal, err := spec.CalendarByName("KRX"); err == nil {
+		kd := krxCal.TradingDateAt(r.SourceEventUs)
+		if krxCal.DayStartMicros(kd) == r.SourceEventUs {
+			dt = kd
+		}
+	}
 	p := timeline.SeriesPayload{
-		Date: timeline.DateFromUTCMicros(timeline.UtcMicros(r.SourceEventUs)), Series: string(r.SeriesName),
+		Date: dt, Series: string(r.SeriesName),
 		Unit: unit, Value: fixed.Int128FromBytes16(r.Value), RevisionID: string(r.RevisionID), AvailableTs: r.SourceAvailUs,
 	}
 	if r.InstrumentKey > 0 && interner != nil {

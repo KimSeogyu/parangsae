@@ -56,7 +56,7 @@ func (h *groupHost) prepareSignedBatchStruct(p batchPrepReq) (groupBatchSubmit, 
 		ReduceOnly: bi.Intent.ReduceOnly, Qty: bi.Intent.Qty, LimitPrice: bi.Intent.LimitPrice,
 		StopPrice: bi.Intent.StopPrice, LocateID: bi.Intent.LocateID,
 	})
-	if err := prevalidateStateFact(h.state, pre); err != nil {
+	if err := prevalidateStateFact(h.state, h.reg, pre); err != nil {
 		return groupBatchSubmit{}, false, err
 	}
 	return groupBatchSubmit{bi: bi, key: key, pre: pre, req: req, tx: tx, nonce: p.nonce, epoch: h.state.HaltEpoch(), onchain: p.onchain}, true, nil
