@@ -11,49 +11,44 @@ import (
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func buildWave1CETFStreamFile(t *testing.T, dir string) string {
+func buildWave1CETFManifest(t *testing.T, dir string) string {
 	t.Helper()
 	symbols := multiAssetETFUniverse.symbols()
-	var records []streamjsonl.Record
+	cal, _ := spec.CalendarByName("KRX")
+	interner := spec.NewMutableInternerFrom(nil)
+	var facts []timeline.Fact
 	d := timeline.MakeDate(2023, time.January, 2)
 	sessions := 0
 	for sessions < 280 {
-		if instrument.IsKRXTradingDay(d) {
+		if cal.IsTradingDay(d) {
+			evUs, avUs := int64(d.KSTMarketOpenMicros()), int64(d.KSTMarketCloseMicros())
+			ts := timeline.Timestamps{SourceEvent: evUs, SourceAvailable: avUs, LocalReceived: avUs}
 			for idx, sym := range symbols {
 				px := int64(10_000 + sessions*20 + idx*100)
 				if sym == "130680" {
 					px = int64(10_000 - sessions*5)
 				}
-				pOpen, _ := fixed.PriceFromInt(px)
-				pHigh, _ := fixed.PriceFromInt(px + 50)
-				pLow, _ := fixed.PriceFromInt(px - 50)
-				pClose, _ := fixed.PriceFromInt(px)
-				vol, _ := fixed.QtyFromInt(100_000)
-				records = append(records, streamjsonl.Record{
-					Kind:   "bar",
-					Date:   d,
-					Symbol: sym,
-					Market: "KRX_ETF",
-					Bar: &streamjsonl.Bar{
-						RawOpen: pOpen, RawHigh: pHigh, RawLow: pLow, RawClose: pClose,
-						PrevClose: pClose, Volume: vol, VerifiedRaw: true,
-					},
-				})
+				id := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketETF, NativeSymbol: sym}
+				key := interner.Intern(id, spec.BoardETF)
+				pOpen, _ := fixed.Int128FromInt(px)
+				pHigh, _ := fixed.Int128FromInt(px + 50)
+				pLow, _ := fixed.Int128FromInt(px - 50)
+				pClose, _ := fixed.Int128FromInt(px)
+				vol, _ := fixed.Int128FromInt(100_000)
+				facts = append(facts, timeline.NewBarFact(ts, key, timeline.BarPayload{
+					Symbol: sym, Date: d, Open: pOpen, High: pHigh, Low: pLow,
+					Close: pClose, PrevClose: pClose, Volume: vol, Flags: timeline.FactFlagBarVerifiedRaw,
+				}))
 			}
 			sessions++
 		}
 		d = d.AddDays(1)
 	}
-	p := filepath.Join(dir, "etf_stream.jsonl")
-	if err := WriteStreamJSONL(p, records); err != nil {
-		t.Fatal(err)
-	}
-	return p
+	return wp5WriteParquetManifest(t, dir, "dev", spec.AssetKRXEquity, "1d", "", "", interner, facts)
 }
 
 func TestWave1CImportAllFormatsRoundTrip(t *testing.T) {
@@ -61,86 +56,88 @@ func TestWave1CImportAllFormatsRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 
 	csvIn := filepath.Join(dir, "us.csv")
-	csvOut := filepath.Join(dir, "us.jsonl")
+	csvOutDir := filepath.Join(dir, "us_ds")
 	csvBody := "date,open,high,low,close,volume\n2024-01-02,100,102,99,101,50000\n2024-01-03,101,103,100,102,60000\n"
 	if err := os.WriteFile(csvIn, []byte(csvBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if rc := run([]string{"import", "--format=csv", "--input=" + csvIn, "--output=" + csvOut, "--symbol=SPY", "--market=US"}); rc != 0 {
+	if rc := run([]string{"import", "--source=csv", "--asset-class=US_EQUITY", "--venue=US", "--market-type=equity", "--board=US", "--input=" + csvIn, "--out-dir=" + csvOutDir, "--symbol=SPY"}); rc != 0 {
 		t.Fatalf("import csv exit=%d", rc)
 	}
-	if s, _, err := LoadStreamJSONL(csvOut); err != nil || s.Len() != 2 {
-		t.Fatalf("LoadStreamJSONL(csvOut) len=%d err=%v", s.Len(), err)
+	if facts, _ := wp5ReadManifestFacts(t, filepath.Join(csvOutDir, "manifest.json")); len(facts) != 2 {
+		t.Fatalf("us_ds len=%d, want 2", len(facts))
 	}
 
 	yIn := filepath.Join(dir, "yahoo.csv")
-	yOut := filepath.Join(dir, "yahoo.jsonl")
+	yOutDir := filepath.Join(dir, "yahoo_ds")
 	yBody := "Date,Open,High,Low,Close,Adj Close,Volume\n2024-01-02,100,102,99,101,95,50000\n2024-01-03,null,null,null,null,null,null\n2024-01-04,101,104,100,103,97,70000\n"
 	if err := os.WriteFile(yIn, []byte(yBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if rc := run([]string{"import", "--format=yahoo-csv", "--input=" + yIn, "--output=" + yOut, "--symbol=AAPL", "--market=US"}); rc != 0 {
+	if rc := run([]string{"import", "--source=yahoo-csv", "--asset-class=US_EQUITY", "--venue=US", "--market-type=equity", "--board=US", "--input=" + yIn, "--out-dir=" + yOutDir, "--symbol=AAPL"}); rc != 0 {
 		t.Fatalf("import yahoo-csv exit=%d", rc)
 	}
-	if s, _, err := LoadStreamJSONL(yOut); err != nil || s.Len() != 2 {
-		t.Fatalf("LoadStreamJSONL(yOut) len=%d err=%v", s.Len(), err)
+	if facts, _ := wp5ReadManifestFacts(t, filepath.Join(yOutDir, "manifest.json")); len(facts) != 2 {
+		t.Fatalf("yahoo_ds len=%d, want 2", len(facts))
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprint(w, `{"chart":{"result":[{"timestamp":[1704207600,1704294000],"indicators":{"quote":[{"open":[470,472],"high":[475,476],"low":[469,471],"close":[474,475],"volume":[100000,120000]}]}}],"error":null}}`)
 	}))
 	defer srv.Close()
-	yfOut := filepath.Join(dir, "yahoo_fetch.jsonl")
-	if rc := run([]string{"import", "--format=yahoo-fetch", "--output=" + yfOut, "--symbol=SPY", "--market=US", "--from=2024-01-01", "--to=2024-01-10", "--yahoo-base-url=" + srv.URL}); rc != 0 {
+	yfOutDir := filepath.Join(dir, "yahoo_fetch_ds")
+	if rc := run([]string{"import", "--source=yahoo-fetch", "--asset-class=US_EQUITY", "--venue=US", "--market-type=equity", "--board=US", "--out-dir=" + yfOutDir, "--symbol=SPY", "--from=2024-01-01", "--to=2024-01-10", "--yahoo-base-url=" + srv.URL}); rc != 0 {
 		t.Fatalf("import yahoo-fetch exit=%d", rc)
 	}
-	if s, _, err := LoadStreamJSONL(yfOut); err != nil || s.Len() != 2 {
-		t.Fatalf("LoadStreamJSONL(yfOut) len=%d err=%v", s.Len(), err)
+	if facts, _ := wp5ReadManifestFacts(t, filepath.Join(yfOutDir, "manifest.json")); len(facts) != 2 {
+		t.Fatalf("yahoo_fetch_ds len=%d, want 2", len(facts))
 	}
 
 	bkIn := filepath.Join(dir, "binance_kline.csv")
-	bkOut := filepath.Join(dir, "binance_kline.jsonl")
+	bkOutDir := filepath.Join(dir, "binance_kline_ds")
 	bkBody := "1704067200000,42000,43000,41500,42500,1000,1704153599999,42500000,100,500,21250000,0\n" +
 		"1704153600000000,42500,44000,42000,43500,1200,1704239999999999,52000000,120,600,26000000,0\n"
 	if err := os.WriteFile(bkIn, []byte(bkBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if rc := run([]string{"import", "--format=binance-kline", "--input=" + bkIn, "--output=" + bkOut, "--symbol=BTCUSDT", "--market=CRYPTO_SPOT"}); rc != 0 {
+	if rc := run([]string{"import", "--source=binance-kline", "--asset-class=CRYPTO_SPOT_PERP", "--venue=BINANCE", "--market-type=spot", "--board=SPOT", "--input=" + bkIn, "--out-dir=" + bkOutDir, "--symbol=BTCUSDT"}); rc != 0 {
 		t.Fatalf("import binance-kline exit=%d", rc)
 	}
-	if s, _, err := LoadStreamJSONL(bkOut); err != nil || s.Len() != 2 {
-		t.Fatalf("LoadStreamJSONL(bkOut) len=%d err=%v", s.Len(), err)
+	if facts, _ := wp5ReadManifestFacts(t, filepath.Join(bkOutDir, "manifest.json")); len(facts) != 2 {
+		t.Fatalf("binance_kline_ds len=%d, want 2", len(facts))
 	}
 
 	bfIn := filepath.Join(dir, "binance_funding.csv")
-	bfOut := filepath.Join(dir, "binance_funding.jsonl")
+	bfOutDir := filepath.Join(dir, "binance_funding_ds")
 	bfBody := "calc_time,funding_interval_hours,last_funding_rate\n1704067200000,8,0.0001\n1704096000000000,8,-0.0002\n"
 	if err := os.WriteFile(bfIn, []byte(bfBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if rc := run([]string{"import", "--format=binance-funding", "--input=" + bfIn, "--output=" + bfOut, "--symbol=BTCUSDT", "--market=CRYPTO_PERP"}); rc != 0 {
+	if rc := run([]string{"import", "--source=binance-funding", "--asset-class=CRYPTO_SPOT_PERP", "--venue=BINANCE", "--market-type=perp", "--board=PERP", "--input=" + bfIn, "--out-dir=" + bfOutDir, "--symbol=BTCUSDT"}); rc != 0 {
 		t.Fatalf("import binance-funding exit=%d", rc)
 	}
-	if s, _, err := LoadStreamJSONL(bfOut); err != nil || s.Len() != 2 {
-		t.Fatalf("LoadStreamJSONL(bfOut) len=%d err=%v", s.Len(), err)
+	if facts, _ := wp5ReadManifestFacts(t, filepath.Join(bfOutDir, "manifest.json")); len(facts) != 2 {
+		t.Fatalf("binance_funding_ds len=%d, want 2", len(facts))
 	}
 }
 
 func TestWave1CCourtBetaAuditReportHTMLAndCompare(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	streamPath := buildWave1CETFStreamFile(t, dir)
+	manifestPath := buildWave1CETFManifest(t, filepath.Join(dir, "etf_ds"))
 	reportHTML := filepath.Join(dir, "court_tearsheet.html")
 	receiptOut := filepath.Join(dir, "receipt.json")
 
 	if rc := run([]string{
 		"court",
 		"--strategy=etf_equal_weight",
-		"--market=KRX_ETF",
+		"--asset-class=KRX_EQUITY",
 		"--track=beta_audit",
 		"--liquidity-policy=auto",
-		"--benchmark=069500",
-		"--stream=" + streamPath,
+		"--benchmark=KRX:etf:069500",
+		"--dev-manifest=" + manifestPath,
+		"--initial-capital=KRW:100000000",
+		"--reporting-currency=KRW",
 		"--receipt-out=" + receiptOut,
 		"--report-html=" + reportHTML,
 	}); rc != 0 {
@@ -161,10 +158,12 @@ func TestWave1CCourtBetaAuditReportHTMLAndCompare(t *testing.T) {
 	if rc := run([]string{
 		"court",
 		"--strategy=etf_equal_weight",
-		"--market=KRX_ETF",
+		"--asset-class=KRX_EQUITY",
 		"--track=beta_audit",
 		"--unlock-holdout",
-		"--stream=" + streamPath,
+		"--dev-manifest=" + manifestPath,
+		"--initial-capital=KRW:100000000",
+		"--reporting-currency=KRW",
 	}); rc != 2 {
 		t.Fatalf("beta_audit with --unlock-holdout exit=%d, want 2", rc)
 	}
@@ -173,9 +172,11 @@ func TestWave1CCourtBetaAuditReportHTMLAndCompare(t *testing.T) {
 	if rc := run([]string{
 		"compare",
 		"--strategies=etf_equal_weight,etf_tsmom_12_1",
-		"--market=KRX_ETF",
-		"--stream=" + streamPath,
-		"--benchmark=069500",
+		"--asset-class=KRX_EQUITY",
+		"--dev-manifest=" + manifestPath,
+		"--initial-capital=KRW:100000000",
+		"--reporting-currency=KRW",
+		"--benchmark=KRX:etf:069500",
 		"--report-html=" + compareHTML,
 	}); rc != 0 {
 		t.Fatalf("compare exit=%d, want 0", rc)
@@ -190,52 +191,72 @@ func TestWave1CCourtBetaAuditReportHTMLAndCompare(t *testing.T) {
 	}
 }
 
-func importBinanceSpotDays(t *testing.T, dir, symbol string, dailyGain int) []byte {
+func writeCrypto1hKlineCSV(t *testing.T, dir, name string, basePx int64, hours int) string {
 	t.Helper()
-	bkIn := filepath.Join(dir, symbol+".csv")
-	bkOut := filepath.Join(dir, symbol+".jsonl")
+	p := filepath.Join(dir, name+".csv")
 	var lines []string
-	dayStartMs := int64(1704067200000)
-	for i := 0; i < 26; i++ {
-		openMs := dayStartMs + int64(i)*86400_000
-		closeMs := openMs + 86399_999
-		px := 40000 + i*dailyGain
+	startMs := int64(1704067200000)
+	for i := 0; i < hours; i++ {
+		openMs := startMs + int64(i)*3600_000
+		closeMs := openMs + 3599_999
 		lines = append(lines, fmt.Sprintf("%d,%d,%d,%d,%d,1000,%d,44000000,100,500,22000000,0",
-			openMs, px, px+500, px-200, px+200, closeMs))
+			openMs, basePx, basePx+50, basePx-50, basePx, closeMs))
 	}
-	if err := os.WriteFile(bkIn, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if rc := run([]string{
-		"import", "--format=binance-kline", "--input=" + bkIn, "--output=" + bkOut,
-		"--symbol=" + symbol, "--market=CRYPTO_SPOT",
-	}); rc != 0 {
-		t.Fatalf("import binance-kline CRYPTO_SPOT exit=%d", rc)
+	return p
+}
+
+func writeCryptoFundingCSV(t *testing.T, dir, sym string, hours int) string {
+	t.Helper()
+	p := filepath.Join(dir, sym+"_funding.csv")
+	lines := []string{"calc_time,funding_interval_hours,last_funding_rate"}
+	startMs := int64(1704067200000)
+	for i := 0; i < hours; i++ {
+		rate := "0.0002"
+		if i == hours-1 {
+			rate = "-0.0002"
+		}
+		lines = append(lines, fmt.Sprintf("%d,1,%s", startMs+int64(i)*3600_000, rate))
 	}
-	facts, err := os.ReadFile(bkOut)
-	if err != nil {
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return facts
+	return p
 }
 
 func TestWave1CBinanceKlineCryptoSpotRoundTripIntoCourtBetaAudit(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	stream := filepath.Join(dir, "crypto_spot.jsonl")
+	spotCSV := writeCrypto1hKlineCSV(t, dir, "BTCUSDT_spot", 50_000, 24)
+	perpCSV := writeCrypto1hKlineCSV(t, dir, "BTCUSDT_perp", 50_000, 24)
+	indexCSV := writeCrypto1hKlineCSV(t, dir, "BTCUSDT_index", 50_000, 24)
+	fundCSV := writeCryptoFundingCSV(t, dir, "BTCUSDT", 24)
+	dsDir := filepath.Join(dir, "crypto_spot_ds")
 	receiptOut := filepath.Join(dir, "crypto_receipt.json")
-	facts := importBinanceSpotDays(t, dir, "BTCUSDT", 300)
-	facts = append(facts, importBinanceSpotDays(t, dir, "ETHUSDT", 100)...)
-	if err := os.WriteFile(stream, facts, 0o600); err != nil {
-		t.Fatal(err)
+	for _, imp := range [][]string{
+		{"import", "--source=binance-kline", "--asset-class=CRYPTO_SPOT_PERP", "--venue=BINANCE", "--market-type=spot", "--board=SPOT", "--input=" + spotCSV, "--out-dir=" + dsDir, "--symbol=BTCUSDT", "--interval=1h"},
+		{"import", "--source=binance-mark-index", "--asset-class=CRYPTO_SPOT_PERP", "--venue=BINANCE", "--market-type=perp", "--board=PERP", "--input=" + perpCSV, "--index-input=" + indexCSV, "--out-dir=" + dsDir, "--symbol=BTCUSDT", "--interval=1h"},
+		{"import", "--source=binance-funding", "--asset-class=CRYPTO_SPOT_PERP", "--venue=BINANCE", "--market-type=perp", "--board=PERP", "--input=" + fundCSV, "--out-dir=" + dsDir, "--symbol=BTCUSDT"},
+	} {
+		if rc := run(imp); rc != 0 {
+			t.Fatalf("import %v exit=%d", imp, rc)
+		}
 	}
 	if rc := run([]string{
 		"court",
-		"--strategy=residual_mom",
-		"--market=CRYPTO_SPOT",
+		"--strategy=crypto_funding_carry",
+		"--asset-class=CRYPTO_SPOT_PERP",
 		"--track=beta_audit",
-		"--benchmark=BTCUSDT",
-		"--stream=" + stream,
+		"--benchmark=BINANCE:spot:BTCUSDT",
+		"--dev-manifest=" + filepath.Join(dsDir, "manifest.json"),
+		"--initial-capital=BINANCE:spot:USDT:100000",
+		"--initial-capital=BINANCE:perp:USDT:100000",
+		"--realm-map=BINANCE:spot:BTCUSDT=BINANCE:spot",
+		"--realm-map=BINANCE:perp:BTCUSDT=BINANCE:perp",
+		"--reporting-currency=USDT",
+		"--eval-return-interval=1h",
 		"--receipt-out=" + receiptOut,
 	}); rc != 0 {
 		t.Fatalf("court CRYPTO_SPOT beta_audit exit=%d, want 0", rc)
@@ -244,7 +265,7 @@ func TestWave1CBinanceKlineCryptoSpotRoundTripIntoCourtBetaAudit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(recRaw), `"cost_market": "CRYPTO_SPOT"`) || !strings.Contains(string(recRaw), `"status": "AUDIT_PASS"`) {
-		t.Fatalf("expected CRYPTO_SPOT and AUDIT_PASS in receipt, got %s", string(recRaw))
+	if !strings.Contains(string(recRaw), `"asset_class": "CRYPTO_SPOT_PERP"`) || !strings.Contains(string(recRaw), `"verdict_status": "AUDIT_PASS"`) {
+		t.Fatalf("expected CRYPTO_SPOT_PERP and AUDIT_PASS in receipt, got %s", string(recRaw))
 	}
 }

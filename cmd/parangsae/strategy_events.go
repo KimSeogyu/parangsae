@@ -1,273 +1,259 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"strconv"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/event/buyback"
-	"github.com/KimSeogyu/parangsae/internal/event/governance"
-	"github.com/KimSeogyu/parangsae/internal/event/mezzanine"
-	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func syncLineageSeen(discs []pit.DisclosureRecord, parents map[string]string, seen map[string]bool) {
-	for _, disc := range discs {
-		root := disclosureLineageRoot(disc.RceptNo, parents)
-		if seen[root] || (disc.Supersedes != "" && seen[disc.Supersedes]) {
-			seen[disc.RceptNo] = true
-			seen[root] = true
-		}
-	}
-}
-
-func cleanupInactiveExitDates(ctx *engine.CausalContext, exitBySym map[string]timeline.Date, entryTime map[string]timeline.UtcMicros) {
+func cleanupInactiveExitDates(view runtime.PortfolioView, feed *stratFeedState, exitBySym map[string]timeline.Date, entryTime map[string]int64) {
 	for sym := range exitBySym {
-		if ctx.PositionQty(sym).IsZero() && !ctx.HasPendingOrder(sym) {
-			delete(exitBySym, sym)
-			if entryTime != nil {
-				delete(entryTime, sym)
+		id, ok := feed.idForSymbol(sym, view)
+		if ok && !longPositionQty(view, id).IsZero() {
+			continue
+		}
+		if ok && hasWorkingOrder(view, id) {
+			continue
+		}
+		delete(exitBySym, sym)
+		if entryTime != nil {
+			delete(entryTime, sym)
+		}
+	}
+}
+
+type exitDue func(availUs int64, exitDate timeline.Date) bool
+
+func dueFromSessionStart(availUs int64, exitDate timeline.Date) bool {
+	today := timeline.DateFromKSTMicros(timeline.UtcMicros(availUs))
+	return !today.Before(exitDate)
+}
+
+func dueAfterSessionClose(availUs int64, lastCum timeline.Date) bool {
+	return availUs >= int64(lastCum.KSTMarketCloseMicros())
+}
+
+type scheduledExitReq struct {
+	view      runtime.PortfolioView
+	feed      *stratFeedState
+	availUs   int64
+	exitBySym map[string]timeline.Date
+	prefix    string
+	due       exitDue
+}
+
+func buildScheduledExitOrders(req scheduledExitReq) []runtime.Intent {
+	var intents []runtime.Intent
+	for _, r := range req.view.Realms() {
+		for _, id := range req.view.HeldInstruments(r) {
+			ex, ok := req.exitBySym[id.NativeSymbol]
+			if !ok || !req.due(req.availUs, ex) || hasWorkingOrder(req.view, id) {
+				continue
 			}
+			qty := longPositionQty(req.view, id)
+			bar, hasBar := req.feed.LatestBars[id]
+			if qty.IsZero() || !hasBar || bar.Flags&timeline.FactFlagBarVerifiedRaw == 0 {
+				continue
+			}
+			intents = append(intents, buildIntent(intentBuildReq{
+				id: id, realm: r, side: spec.SideSell,
+				orderType: spec.OrderMarket, tif: spec.TIFDay, qty: qty,
+				reduce: true, intentID: makeIntentID(req.prefix, id.NativeSymbol, req.availUs),
+			}))
 		}
 	}
+	return intents
 }
 
-type exitDue func(ctx *engine.CausalContext, exitDate timeline.Date) bool
-
-func dueFromSessionStart(ctx *engine.CausalContext, exitDate timeline.Date) bool {
-	return !ctx.Date().Before(exitDate)
+type fiveSlotBuyReq struct {
+	view    runtime.PortfolioView
+	feed    *stratFeedState
+	availUs int64
+	sym     string
+	remCash fixed.Int128
+	cid     string
 }
 
-func dueAfterSessionClose(ctx *engine.CausalContext, lastCum timeline.Date) bool {
-	return ctx.DecisionTime().Micros() >= lastCum.KSTMarketCloseMicros()
-}
-
-func buildScheduledExitOrders(ctx *engine.CausalContext, exitBySym map[string]timeline.Date, prefix string, due exitDue) []execution.OrderRequest {
-	today := ctx.Date()
-	var orders []execution.OrderRequest
-	for _, sym := range ctx.HeldSymbols() {
-		ex, ok := exitBySym[sym]
-		if !ok || !due(ctx, ex) || ctx.HasPendingOrder(sym) {
-			continue
-		}
-		qty := ctx.PositionQty(sym)
-		bar, hasBar := ctx.LatestBar(sym)
-		if qty.IsZero() || !hasBar || !bar.VerifiedRaw {
-			continue
-		}
-		orders = append(orders, execution.OrderRequest{
-			ClientOrderID: fmt.Sprintf("%s:%s:%d", prefix, sym, ctx.DecisionTime().Micros()),
-			Symbol:        sym,
-			Market:        resolveBarMarket(bar),
-			Side:          ledger.SideSell,
-			Type:          execution.OrderMarket,
-			Qty:           qty,
-			Date:          today,
-			ReduceOnly:    true,
-		})
+func tryFiveSlotBuyOrder(req fiveSlotBuyReq) (runtime.Intent, fixed.Int128, bool) {
+	id, ok := req.feed.idForSymbol(req.sym, req.view)
+	if !ok || id.IsZero() || !longPositionQty(req.view, id).IsZero() || hasWorkingOrder(req.view, id) {
+		return runtime.Intent{}, fixed.Int128{}, false
 	}
-	return orders
-}
-
-func tryFiveSlotBuyOrder(ctx *engine.CausalContext, sym string, remCash int64, cid string) (execution.OrderRequest, int64, bool) {
-	if !ctx.PositionQty(sym).IsZero() || ctx.HasPendingOrder(sym) {
-		return execution.OrderRequest{}, 0, false
+	bar, hasBar := req.feed.LatestBars[id]
+	if !hasBar || bar.Flags&timeline.FactFlagBarVerifiedRaw == 0 || bar.Close.Sign() <= 0 {
+		return runtime.Intent{}, fixed.Int128{}, false
 	}
-	bar, hasBar := ctx.LatestBar(sym)
-	if !hasBar || !bar.VerifiedRaw || bar.RawClose.Ticks() <= 0 {
-		return execution.OrderRequest{}, 0, false
-	}
-	qty, reserved, ok := sizeFiveSlotEntry(remCash, bar.RawClose)
+	qty, reserved, ok := sizeFiveSlotEntry(req.remCash, bar.Close)
 	if !ok {
-		return execution.OrderRequest{}, 0, false
+		return runtime.Intent{}, fixed.Int128{}, false
 	}
-	return execution.OrderRequest{
-		ClientOrderID: cid,
-		Symbol:        sym,
-		Market:        resolveBarMarket(bar),
-		Side:          ledger.SideBuy,
-		Type:          execution.OrderMarket,
-		Qty:           qty,
-		ExpectedPrice: bar.RawClose,
-		Date:          ctx.Date(),
-	}, reserved, true
+	return buildIntent(intentBuildReq{
+		id: id, realm: realmForInstrument(req.view, id), side: spec.SideBuy,
+		orderType: spec.OrderMarket, tif: spec.TIFDay, qty: qty, intentID: req.cid,
+	}), reserved, true
 }
 
 type buybackCliffStrat struct {
 	holdDays  int
+	feed      stratFeedState
+	discs     stratDisclosureIndex
 	exitBySym map[string]timeline.Date
-	entryTime map[string]timeline.UtcMicros
+	entryTime map[string]int64
 	filings   firstSightFilings
 }
 
-func (*buybackCliffStrat) Name() string { return "kr_buyback_cliff_v1" }
+type buybackCliffSnapshot struct {
+	Feed      stratFeedState           `json:"feed"`
+	RawDiscs  []stratDisclosureRaw     `json:"raw_discs"`
+	ExitBySym map[string]timeline.Date `json:"exit_by_sym"`
+	EntryTime map[string]int64         `json:"entry_time"`
+	Filings   firstSightFilings        `json:"filings"`
+}
 
-func (s *buybackCliffStrat) markThirdPartyExits(ctx *engine.CausalContext, discs []pit.DisclosureRecord) {
-	today := ctx.Date()
+func newBuybackCliffStrat(holdDays int) *buybackCliffStrat {
+	return &buybackCliffStrat{holdDays: holdDays}
+}
+
+func newDefaultBuybackCliffStrat() runtime.Strategy {
+	return newBuybackCliffStrat(20)
+}
+
+func (s *buybackCliffStrat) ensureInit() {
+	s.feed.ensureInit()
+	s.discs.ensureInit()
+	if s.exitBySym == nil {
+		s.exitBySym = make(map[string]timeline.Date)
+	}
+	if s.entryTime == nil {
+		s.entryTime = make(map[string]int64)
+	}
+}
+
+func (s *buybackCliffStrat) CanonicalSpec() string {
+	return fmt.Sprintf("kr_buyback_cliff_v1(hold=%d)", s.holdDays)
+}
+
+func (*buybackCliffStrat) Ready() bool { return true }
+
+func (s *buybackCliffStrat) OnFact(ev timeline.Causal[timeline.Fact], view runtime.PortfolioView) error {
+	s.ensureInit()
+	f, availUs := ev.Value(), ev.AvailableTs()
+	s.feed.onFact(f, availUs, view)
+	s.discs.addFact(f, availUs, view)
+	return nil
+}
+
+func (s *buybackCliffStrat) OnWarmupFact(ev timeline.Causal[timeline.Fact], view runtime.PortfolioView) error {
+	if err := s.OnFact(ev, view); err != nil {
+		return err
+	}
+	switch ev.Value().Kind {
+	case timeline.FactDisclosure:
+		s.filings.take(&s.discs)
+	case timeline.FactBar:
+		s.feed.clearStep()
+	}
+	return nil
+}
+
+func (s *buybackCliffStrat) Snapshot() ([]byte, error) {
+	s.ensureInit()
+	return json.Marshal(buybackCliffSnapshot{
+		Feed: s.feed, RawDiscs: s.discs.rawSnapshot(),
+		ExitBySym: s.exitBySym, EntryTime: s.entryTime, Filings: s.filings,
+	})
+}
+
+func (s *buybackCliffStrat) Restore(data []byte) error {
+	var snap buybackCliffSnapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return err
+	}
+	s.feed = snap.Feed
+	s.discs.restoreRaw(snap.RawDiscs)
+	s.exitBySym = snap.ExitBySym
+	s.entryTime = snap.EntryTime
+	s.filings = snap.Filings
+	s.ensureInit()
+	return nil
+}
+
+func (s *buybackCliffStrat) markThirdPartyExits(availUs int64, view runtime.PortfolioView, discs []stratDisclosure) {
+	today := timeline.DateFromKSTMicros(timeline.UtcMicros(availUs))
 	for _, disc := range discs {
-		doc, ok := disc.Payload.(buyback.Doc)
-		if !ok || doc.StockCode == "" || !doc.IsThirdPartyOrEB || ctx.PositionQty(doc.StockCode).IsZero() {
+		doc, ok := disc.Detail.(buyback.Doc)
+		if !ok || doc.StockCode == "" || !doc.IsThirdPartyOrEB {
 			continue
 		}
-		if entryUs := s.entryTime[doc.StockCode]; entryUs == 0 || disc.AvailableTs.Micros() > entryUs {
+		id, hasID := s.feed.idForSymbol(doc.StockCode, view)
+		if !hasID || longPositionQty(view, id).IsZero() {
+			continue
+		}
+		if entryUs := s.entryTime[doc.StockCode]; entryUs == 0 || disc.AvailUs > entryUs {
 			s.exitBySym[doc.StockCode] = today
 		}
 	}
 }
 
-func (s *buybackCliffStrat) tryBuybackEntry(ctx *engine.CausalContext, disc pit.DisclosureRecord, remCash int64, ordered map[string]bool) (execution.OrderRequest, int64, bool) {
-	doc, ok := disc.Payload.(buyback.Doc)
+type buybackEntryReq struct {
+	availUs int64
+	view    runtime.PortfolioView
+	disc    stratDisclosure
+	remCash fixed.Int128
+	ordered map[string]bool
+}
+
+func (s *buybackCliffStrat) tryBuybackEntry(req buybackEntryReq) (runtime.Intent, fixed.Int128, bool) {
+	doc, ok := req.disc.Detail.(buyback.Doc)
 	if !ok || doc.StockCode == "" || (doc.Action != buyback.ActionCancel && doc.Action != buyback.ActionAcquire) {
-		return execution.OrderRequest{}, 0, false
+		return runtime.Intent{}, fixed.Int128{}, false
 	}
-	if (doc.Shares <= 0 && doc.AmountKRW <= 0) || ordered[doc.StockCode] {
-		return execution.OrderRequest{}, 0, false
+	if (doc.Shares <= 0 && doc.AmountKRW <= 0) || req.ordered[doc.StockCode] {
+		return runtime.Intent{}, fixed.Int128{}, false
 	}
-	cid := fmt.Sprintf("bb-buy:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros())
-	ord, reserved, ok := tryFiveSlotBuyOrder(ctx, doc.StockCode, remCash, cid)
+	cid := "bb-buy:" + doc.StockCode + ":" + doc.RceptNo + ":" + strconv.FormatInt(req.availUs, 10)
+	ord, reserved, ok := tryFiveSlotBuyOrder(fiveSlotBuyReq{
+		view: req.view, feed: &s.feed, availUs: req.availUs,
+		sym: doc.StockCode, remCash: req.remCash, cid: cid,
+	})
 	if !ok {
-		return execution.OrderRequest{}, 0, false
+		return runtime.Intent{}, fixed.Int128{}, false
 	}
-	ordered[doc.StockCode] = true
-	s.entryTime[doc.StockCode] = ctx.DecisionTime().Micros()
-	s.exitBySym[doc.StockCode] = instrument.AddKRXTradingDays(ctx.Date(), s.holdDays)
+	req.ordered[doc.StockCode] = true
+	s.entryTime[doc.StockCode] = req.availUs
+	today := timeline.DateFromKSTMicros(timeline.UtcMicros(req.availUs))
+	s.exitBySym[doc.StockCode] = krxCalendar().AddTradingDays(today, s.holdDays)
 	return ord, reserved, true
 }
 
-func (s *buybackCliffStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	if s.exitBySym == nil {
-		s.exitBySym = make(map[string]timeline.Date)
-		s.entryTime = make(map[string]timeline.UtcMicros)
-	}
-	discs := ctx.ActiveDisclosures()
-	fresh := s.filings.take(ctx, discs)
-	cleanupInactiveExitDates(ctx, s.exitBySym, s.entryTime)
-	s.markThirdPartyExits(ctx, discs)
-	orders := buildScheduledExitOrders(ctx, s.exitBySym, "bb-exit", dueFromSessionStart)
-	remCash := ctx.Cash().Ticks()
+func (s *buybackCliffStrat) OnDecision(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+	s.ensureInit()
+	defer s.feed.clearStep()
+	discs := s.discs.activeList()
+	fresh := s.filings.take(&s.discs)
+	cleanupInactiveExitDates(view, &s.feed, s.exitBySym, s.entryTime)
+	s.markThirdPartyExits(availUs, view, discs)
+	intents := buildScheduledExitOrders(scheduledExitReq{
+		view: view, feed: &s.feed, availUs: availUs,
+		exitBySym: s.exitBySym, prefix: "bb-exit", due: dueFromSessionStart,
+	})
+	remCash := view.Cash(view.DefaultRealm(), spec.AssetKRW)
 	ordered := make(map[string]bool)
 	for _, disc := range fresh {
-		ord, reserved, ok := s.tryBuybackEntry(ctx, disc, remCash, ordered)
+		ord, reserved, ok := s.tryBuybackEntry(buybackEntryReq{
+			availUs: availUs, view: view, disc: disc, remCash: remCash, ordered: ordered,
+		})
 		if !ok {
 			continue
 		}
-		remCash -= reserved
-		orders = append(orders, ord)
+		remCash, _ = remCash.Sub(reserved)
+		intents = append(intents, ord)
 	}
-	return orders, nil
-}
-
-type dividendCarryStrat struct {
-	minYieldBps   int64
-	entryLeadDays int
-	exitBySym     map[string]timeline.Date
-	seenRcepts    map[string]bool
-	parentByRcept map[string]string
-}
-
-func (*dividendCarryStrat) Name() string { return "kr_dividend_carry_v1" }
-
-func meetsDividendYield(ctx *engine.CausalContext, doc governance.Doc, minYieldBps int64) bool {
-	bar, hasBar := ctx.LatestBar(doc.StockCode)
-	if !hasBar || !bar.VerifiedRaw || bar.RawClose.Ticks() <= 0 {
-		return false
-	}
-	dpsTicks, err := fixed.CheckedMul(doc.DPS, fixed.Scale)
-	if err != nil {
-		return false
-	}
-	yieldBps, err := fixed.MulDivFloor(dpsTicks, fixed.BpsDenom, bar.RawClose.Ticks())
-	return err == nil && yieldBps >= minYieldBps
-}
-
-func (s *dividendCarryStrat) tryDividendEntry(ctx *engine.CausalContext, disc pit.DisclosureRecord, remCash int64, ordered map[string]bool) (execution.OrderRequest, int64, bool) {
-	doc, ok := disc.Payload.(governance.Doc)
-	if !ok || doc.Kind != governance.EventDividend || doc.StockCode == "" || doc.RecordDate.IsZero() || doc.DPS <= 0 {
-		return execution.OrderRequest{}, 0, false
-	}
-	root := disclosureLineageRoot(doc.RceptNo, s.parentByRcept)
-	if s.seenRcepts[doc.RceptNo] || s.seenRcepts[root] {
-		return execution.OrderRequest{}, 0, false
-	}
-	lastCum := instrument.AddKRXTradingDays(instrument.KRXExRightsDate(doc.RecordDate), -1)
-	today := ctx.Date()
-	if !today.Before(lastCum) || today.Before(instrument.AddKRXTradingDays(lastCum, -s.entryLeadDays)) || ordered[doc.StockCode] || !meetsDividendYield(ctx, doc, s.minYieldBps) {
-		return execution.OrderRequest{}, 0, false
-	}
-	cid := fmt.Sprintf("div-buy:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros())
-	ord, reserved, ok := tryFiveSlotBuyOrder(ctx, doc.StockCode, remCash, cid)
-	if !ok {
-		return execution.OrderRequest{}, 0, false
-	}
-	ordered[doc.StockCode] = true
-	s.seenRcepts[doc.RceptNo], s.seenRcepts[root] = true, true
-	s.exitBySym[doc.StockCode] = lastCum
-	return ord, reserved, true
-}
-
-func (s *dividendCarryStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	if s.exitBySym == nil {
-		s.exitBySym = make(map[string]timeline.Date)
-		s.seenRcepts = make(map[string]bool)
-		s.parentByRcept = make(map[string]string)
-	}
-	cleanupInactiveExitDates(ctx, s.exitBySym, nil)
-	updateDisclosureParents(ctx, s.parentByRcept)
-	activeDiscs := ctx.ActiveDisclosures()
-	syncLineageSeen(activeDiscs, s.parentByRcept, s.seenRcepts)
-	orders := buildScheduledExitOrders(ctx, s.exitBySym, "div-exit", dueAfterSessionClose)
-	remCash := ctx.Cash().Ticks()
-	ordered := make(map[string]bool)
-	for _, disc := range activeDiscs {
-		ord, reserved, ok := s.tryDividendEntry(ctx, disc, remCash, ordered)
-		if !ok {
-			continue
-		}
-		remCash -= reserved
-		orders = append(orders, ord)
-	}
-	return orders, nil
-}
-
-type cbRefixStrat struct {
-	holdDays  int
-	exitBySym map[string]timeline.Date
-	filings   firstSightFilings
-}
-
-func (*cbRefixStrat) Name() string { return "kr_cb_refix_v1" }
-
-func (s *cbRefixStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	if s.exitBySym == nil {
-		s.exitBySym = make(map[string]timeline.Date)
-	}
-	today := ctx.Date()
-	cleanupInactiveExitDates(ctx, s.exitBySym, nil)
-	fresh := s.filings.take(ctx, ctx.ActiveDisclosures())
-	orders := buildScheduledExitOrders(ctx, s.exitBySym, "cb-exit", dueFromSessionStart)
-	remCash := ctx.Cash().Ticks()
-	ordered := make(map[string]bool)
-	for _, disc := range fresh {
-		doc, ok := disc.Payload.(mezzanine.Doc)
-		if !ok || doc.StockCode == "" || doc.Kind != mezzanine.EventRefix || ordered[doc.StockCode] {
-			continue
-		}
-		if doc.IsUpwardRefix || doc.ConversionPrice <= 0 || doc.PrevPrice <= 0 || doc.ConversionPrice >= doc.PrevPrice || doc.FloorRefixBps.Int64() == 0 || doc.FloorRefixBps.Int64() > 7500 {
-			continue
-		}
-		cid := fmt.Sprintf("cb-buy:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros())
-		ord, reserved, ok := tryFiveSlotBuyOrder(ctx, doc.StockCode, remCash, cid)
-		if !ok {
-			continue
-		}
-		remCash -= reserved
-		ordered[doc.StockCode] = true
-		s.exitBySym[doc.StockCode] = instrument.AddKRXTradingDays(today, s.holdDays)
-		orders = append(orders, ord)
-	}
-	return orders, nil
+	return intents, nil
 }

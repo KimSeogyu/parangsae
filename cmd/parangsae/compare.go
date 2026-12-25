@@ -1,56 +1,60 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"strings"
 
-	pubcourt "github.com/KimSeogyu/parangsae/court"
-	pubengine "github.com/KimSeogyu/parangsae/engine"
 	"github.com/KimSeogyu/parangsae/internal/court"
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/forward"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/timeline"
-	"github.com/KimSeogyu/parangsae/report"
+	"github.com/KimSeogyu/parangsae/internal/report"
+	"github.com/KimSeogyu/parangsae/internal/spec"
+	"github.com/KimSeogyu/parangsae/internal/storage/parquet"
 )
 
 type compareFlags struct {
-	strategiesRaw   string
-	marketName      string
-	streamPath      string
-	trackName       string
-	liquidityPolicy string
-	benchmarkSymbol string
-	preregPath      string
-	scratchLogPath  string
-	scratchLogSet   bool
-	reportHTMLOut   string
-	reportHTMLSet   bool
-	maxPartBps      int64
-	initialKRW      int64
-	idleRateBps     int64
+	strategiesRaw      string
+	devManifest        string
+	assetClass         string
+	specDir            string
+	specDirSet         bool
+	trackName          string
+	preregPath         string
+	scratchLogPath     string
+	scratchLogSet      bool
+	evalReturnInterval string
+	liquidityPolicy    string
+	maxPartBps         int64
+	benchmarkSymbol    string
+	initialCapitals    stringSliceFlag
+	realmMaps          stringSliceFlag
+	reportingCurrency  string
+	reportHTMLOut      string
+	reportHTMLSet      bool
 }
 
 func parseCompareFlags(args []string) (compareFlags, error) {
 	fs := flag.NewFlagSet("compare", flag.ContinueOnError)
 	var f compareFlags
 	fs.StringVar(&f.strategiesRaw, "strategies", "", "comma-separated strategy keys to compare in UNCOUNTED mode")
-	fs.StringVar(&f.marketName, "market", "KRX_KOSPI", "cost market: KRX_KOSPI | KRX_KOSDAQ | KRX_ETF | US | CRYPTO_SPOT | CRYPTO_PERP")
-	fs.StringVar(&f.streamPath, "stream", "", "path to bitemporal fact stream JSONL")
-	fs.StringVar(&f.trackName, "track", "beta_audit", "evaluation track: alpha | beta_audit")
-	fs.StringVar(&f.liquidityPolicy, "liquidity-policy", "auto", "liquidity policy: auto | volume_cap | etf_lp; etf_lp has no fill size limit and is for beta_audit only; auto is etf_lp for KRX_ETF under beta_audit and volume_cap otherwise")
-	fs.StringVar(&f.benchmarkSymbol, "benchmark", "", "optional benchmark symbol in --stream")
-	fs.StringVar(&f.preregPath, "prereg", "", "optional preregistration markdown path for alpha metadata")
+	fs.StringVar(&f.devManifest, "dev-manifest", "", "path to dev dataset manifest.json")
+	fs.StringVar(&f.assetClass, "asset-class", "", "required asset class")
+	fs.StringVar(&f.specDir, "spec-dir", "spec/markets", "market specification directory")
+	fs.StringVar(&f.trackName, "track", "beta_audit", "evaluation track: beta_audit | alpha")
+	fs.StringVar(&f.preregPath, "prereg", "", "optional preregistration markdown path")
 	fs.StringVar(&f.scratchLogPath, "scratch-trial-log", "", "optional non-canonical scratch trial log path")
-	fs.StringVar(&f.reportHTMLOut, "report-html", "", "optional output path for offline HTML comparison tearsheet")
+	fs.StringVar(&f.evalReturnInterval, "eval-return-interval", "1d", "evaluation return interval: 1d | 1h")
+	fs.StringVar(&f.liquidityPolicy, "liquidity-policy", "auto", "liquidity policy: auto | volume_cap | etf_lp")
 	fs.Int64Var(&f.maxPartBps, "max-participation-bps", 1000, "per-bar volume participation cap in bps [0..10000]")
-	fs.Int64Var(&f.initialKRW, "initial-krw", 100_000_000, "initial cash in KRW")
-	fs.Int64Var(&f.idleRateBps, "idle-rate-bps", 300, "risk-free idle cash rate in bps")
+	fs.StringVar(&f.benchmarkSymbol, "benchmark", "", "optional benchmark instrument id")
+	fs.Var(&f.initialCapitals, "initial-capital", "repeatable <venue>:<account>:<asset>:<amount> or single-venue shorthand <asset>:<amount>")
+	fs.Var(&f.realmMaps, "realm-map", "repeatable <instrument_id>=<venue>:<account>")
+	fs.StringVar(&f.reportingCurrency, "reporting-currency", "", "required reporting currency asset ID")
+	fs.StringVar(&f.reportHTMLOut, "report-html", "", "optional output path for offline HTML comparison tearsheet")
 	if err := parseFlagsOnly(fs, args); err != nil {
 		return compareFlags{}, err
 	}
@@ -60,6 +64,8 @@ func parseCompareFlags(args []string) (compareFlags, error) {
 			f.scratchLogSet = true
 		case "report-html":
 			f.reportHTMLSet = true
+		case "spec-dir":
+			f.specDirSet = true
 		}
 	})
 	f.reportHTMLOut = strings.TrimSpace(f.reportHTMLOut)
@@ -71,20 +77,22 @@ func splitStrategyNames(raw string) []string {
 	seen := make(map[string]bool, len(parts))
 	out := make([]string, 0, len(parts))
 	for _, p := range parts {
-		name := strings.TrimSpace(p)
-		if name == "" || seen[name] {
-			continue
+		if name := strings.TrimSpace(p); name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
 		}
-		seen[name] = true
-		out = append(out, name)
 	}
 	return out
 }
 
 func validateCompareFlags(f compareFlags, logger *slog.Logger) ([]string, bool) {
 	strats := splitStrategyNames(f.strategiesRaw)
-	if len(strats) == 0 || strings.TrimSpace(f.streamPath) == "" {
-		logger.Error("required flags: --strategies, --stream")
+	if len(strats) == 0 || strings.TrimSpace(f.devManifest) == "" || len(f.initialCapitals) == 0 || strings.TrimSpace(f.reportingCurrency) == "" {
+		logger.Error("required flags: --strategies, --dev-manifest, --initial-capital, --reporting-currency")
+		return nil, false
+	}
+	if !spec.AssetClass(strings.TrimSpace(f.assetClass)).Valid() {
+		logger.Error("invalid or missing --asset-class", "asset_class", f.assetClass)
 		return nil, false
 	}
 	if f.maxPartBps < 0 || f.maxPartBps > fixed.BpsDenom {
@@ -92,77 +100,48 @@ func validateCompareFlags(f compareFlags, logger *slog.Logger) ([]string, bool) 
 		return nil, false
 	}
 	if _, err := parseCourtTrack(f.trackName); err != nil {
-		logger.Error("invalid --track", "track", f.trackName, "err", err)
+		logger.Error("invalid --track", "err", err)
 		return nil, false
 	}
 	if lp := strings.TrimSpace(f.liquidityPolicy); lp != "" && lp != "auto" {
-		if _, err := instrument.ParseLiquidityPolicy(lp); err != nil {
-			logger.Error("invalid --liquidity-policy", "liquidity_policy", f.liquidityPolicy, "err", err)
+		if _, err := parseCourtLiquidityPolicyStr(lp); err != nil {
+			logger.Error("invalid --liquidity-policy", "err", err)
 			return nil, false
 		}
+	}
+	iv := spec.ReturnInterval(strings.TrimSpace(f.evalReturnInterval))
+	if iv != spec.ReturnInterval1D && iv != spec.ReturnInterval1H {
+		logger.Error("invalid --eval-return-interval", "value", f.evalReturnInterval)
+		return nil, false
 	}
 	return strats, true
 }
 
-type compareCandidateSpec struct {
-	strats    []string
-	stream    *timeline.Stream
-	dataSHA   string
-	preregSHA string
-	runCfg    engine.RunConfig
-}
-
-func buildCompareCandidates(spec compareCandidateSpec) ([]report.CompareCandidate, error) {
-	cands := make([]report.CompareCandidate, 0, len(spec.strats))
-	for _, name := range spec.strats {
-		factory, err := resolveStrategyFactory(name)
-		if err != nil {
+func buildCompareCandidates(strats []string, devMeta forward.ManifestMeta) ([]report.CompareCandidate, error) {
+	cands := make([]report.CompareCandidate, 0, len(strats))
+	for _, name := range strats {
+		desc, ok := lookupStrategyByCLIKey(name)
+		if !ok {
+			return nil, fmt.Errorf("unknown strategy %q", name)
+		}
+		if err := refuseUnsuitableManifest(desc, devMeta, nil); err != nil {
 			return nil, err
 		}
-		if err := refuseUnsuitableStreams(name, courtStreams{dev: spec.stream}); err != nil {
-			return nil, err
+		var prov spec.AssetSpecProvider
+		if desc.AssetSpecProvider != nil {
+			var err error
+			if prov, err = desc.AssetSpecProvider(); err != nil {
+				return nil, err
+			}
 		}
-		cands = append(cands, makeCompareCandidate(name, factory, spec))
+		codeSHA, _ := strategyCodeSHA256(desc.StrategyID)
+		cands = append(cands, report.CompareCandidate{
+			CLIKey: desc.CLIKey, StrategyID: desc.StrategyID, SelectsByFilings: desc.SelectsByFilings,
+			StrategyFactory: desc.Factory, ValidateManifest: desc.ValidateManifest,
+			ValidateDevStream: desc.ValidateDevStream, AssetSpecProvider: prov, StrategyCodeSHA256: codeSHA,
+		})
 	}
 	return cands, nil
-}
-
-func makeCompareCandidate(name string, factory func() engine.Strategy, spec compareCandidateSpec) report.CompareCandidate {
-	return report.CompareCandidate{
-		Name: name,
-		Evaluate: func(ctx report.CompareContext) (report.CompareOutcome, error) {
-			var tLog court.TrialLog
-			if ctx.ScratchTrialLogPath != "" {
-				var err error
-				tLog, err = court.ScratchTrialLog(ctx.ScratchTrialLogPath)
-				if err != nil {
-					return report.CompareOutcome{}, err
-				}
-			}
-			intReq := court.TrialRequest{
-				HypothesisID:      "compare_" + name,
-				PreregSHA256:      spec.preregSHA,
-				DataSHA256:        spec.dataSHA,
-				CumulativeTrialsM: 1,
-				TrialLog:          tLog,
-				Stream:            ctx.Stream,
-				StrategyFactory:   factory,
-				UnlockHoldout:     false,
-				Track:             ctx.Track,
-				BenchmarkSymbol:   ctx.BenchmarkSymbol,
-				Config:            spec.runCfg,
-			}
-			verdict, err := court.Judge(intReq)
-			if err != nil {
-				return report.CompareOutcome{}, err
-			}
-			devRun, err := court.DevRunOf(verdict)
-			if err != nil {
-				return report.CompareOutcome{}, err
-			}
-			return report.CompareOutcome{Verdict: verdict, RawResult: devRun}, nil
-		},
-	}
 }
 
 func runCompare(args []string) int {
@@ -175,13 +154,18 @@ func runCompare(args []string) int {
 	if !ok {
 		return 2
 	}
-	req, code := buildCompareRequest(cf, strats, logger)
+	fac := parquet.NewFactIteratorFactory()
+	defer func() { _ = fac.Close() }()
+	req, code := buildCompareRequest(cf, strats, fac, logger)
 	if code != 0 {
 		return code
 	}
-	rep, err := report.Compare(req)
+	rep, err := report.RunCompare(context.Background(), req)
 	if err != nil {
 		logger.Error("compare failed", "err", err)
+		if !isCourtRuntimeErr(err) {
+			return 2
+		}
 		return 1
 	}
 	fmt.Print(report.FormatCompareTable(rep))
@@ -194,83 +178,74 @@ func runCompare(args []string) int {
 	return 0
 }
 
-func validateComparePaths(cf compareFlags, logger *slog.Logger) bool {
+func validateComparePaths(cf compareFlags, logger *slog.Logger) (court.TrialLog, bool) {
 	var scratch court.TrialLog
 	if cf.scratchLogSet {
 		var err error
 		scratch, err = court.ScratchTrialLog(cf.scratchLogPath)
 		if err != nil {
 			logger.Error("invalid --scratch-trial-log", "err", err)
-			return false
+			return court.TrialLog{}, false
 		}
 	}
 	if cf.reportHTMLSet && cf.reportHTMLOut == "" {
 		logger.Error("--report-html path must be non-empty")
-		return false
+		return court.TrialLog{}, false
 	}
 	outputs := []court.FlagPath{{Flag: "--report-html", Path: cf.reportHTMLOut}}
-	inputs := []court.FlagPath{{Flag: "--stream", Path: cf.streamPath}, {Flag: "--prereg", Path: cf.preregPath}}
+	inputs := []court.FlagPath{{Flag: "--dev-manifest", Path: cf.devManifest}, {Flag: "--prereg", Path: cf.preregPath}}
 	if err := court.VerifyOutputPaths(scratch, outputs, inputs); err != nil {
 		logger.Error("output path refused; nothing was read or recorded", "err", err)
-		return false
+		return court.TrialLog{}, false
 	}
-	return true
-}
-
-func buildCompareRequest(cf compareFlags, strats []string, logger *slog.Logger) (report.CompareRequest, int) {
-	mkt, err := ParseMarket(cf.marketName)
-	if err != nil {
-		logger.Error("invalid --market", "err", err)
-		return report.CompareRequest{}, 2
-	}
-	track, _ := parseCourtTrack(cf.trackName)
-	liqPolicy, err := resolveCourtLiquidityPolicy(cf.liquidityPolicy, track, mkt)
-	if err != nil {
-		logger.Error("invalid --liquidity-policy", "liquidity_policy", cf.liquidityPolicy, "err", err)
-		return report.CompareRequest{}, 2
-	}
-	initCash, err := fixed.CashFromInt(cf.initialKRW)
-	if err != nil {
-		logger.Error("invalid --initial-krw", "err", err)
-		return report.CompareRequest{}, 2
-	}
-	if !validateComparePaths(cf, logger) {
-		return report.CompareRequest{}, 2
-	}
-	stream, dataSHA, err := loadReportedStream(cf.streamPath, logger)
-	if err != nil {
-		logger.Error("load stream failed", "err", err)
-		return report.CompareRequest{}, 1
-	}
-	preregSHA := ""
-	if strings.TrimSpace(cf.preregPath) != "" {
-		preregSHA, err = forward.SHA256File(cf.preregPath)
-		if err != nil {
-			logger.Error("hash prereg failed", "err", err)
-			return report.CompareRequest{}, 1
+	if cf.reportHTMLOut != "" {
+		if err := report.VerifyWritablePath(cf.reportHTMLOut); err != nil {
+			logger.Error("--report-html cannot be written", "err", err)
+			return court.TrialLog{}, false
 		}
 	}
-	holdoutStart := courtHoldoutStart()
-	runCfg := engine.RunConfig{
-		Mode: execution.ModeBacktest, InitialCash: initCash, Costs: defaultCostScheduleForMarket(mkt),
-		IdleCashRateBps: fixed.NewBps(cf.idleRateBps), LiquidityPolicy: liqPolicy,
-		FillDelayBars: 1, MaxParticipationBps: fixed.NewBps(cf.maxPartBps), HoldoutStart: holdoutStart,
+	return scratch, true
+}
+
+func buildCompareRequest(cf compareFlags, strats []string, fac forward.FactIteratorFactory, logger *slog.Logger) (report.CompareRequest, int) {
+	scratch, ok := validateComparePaths(cf, logger)
+	if !ok {
+		return report.CompareRequest{}, 2
 	}
-	cands, err := buildCompareCandidates(compareCandidateSpec{
-		strats: strats, stream: stream, dataSHA: dataSHA, preregSHA: preregSHA, runCfg: runCfg,
-	})
+	reg, err := loadCLIRegistry(cf.specDir, cf.specDirSet)
+	if err != nil {
+		logger.Error("load --spec-dir failed", "err", err)
+		return report.CompareRequest{}, 2
+	}
+	devMeta, err := fac.InspectManifest(cf.devManifest)
+	if err != nil {
+		logger.Error("inspect --dev-manifest failed", "err", err)
+		return report.CompareRequest{}, 1
+	}
+	parsedRealms, err := parseCapitalAndRealms(cf.initialCapitals, cf.realmMaps, devMeta)
+	if err != nil {
+		logger.Error("invalid capital/realm flags", "err", err)
+		return report.CompareRequest{}, 2
+	}
+	var benchID spec.InstrumentID
+	if strings.TrimSpace(cf.benchmarkSymbol) != "" {
+		if benchID, err = spec.ParseInstrumentID(cf.benchmarkSymbol); err != nil {
+			logger.Error("invalid --benchmark", "err", err)
+			return report.CompareRequest{}, 2
+		}
+	}
+	cands, err := buildCompareCandidates(strats, devMeta)
 	if err != nil {
 		logger.Error("invalid comparison strategy", "err", err)
 		return report.CompareRequest{}, 2
 	}
+	track, _ := parseCourtTrack(cf.trackName)
+	lp, _ := parseCourtLiquidityPolicyStr(cf.liquidityPolicy)
 	return report.CompareRequest{
-		Stream: stream, Track: pubcourt.Track(track),
-		BenchmarkSymbol: strings.TrimSpace(cf.benchmarkSymbol), ScratchTrialLogPath: strings.TrimSpace(cf.scratchLogPath),
-		Config: pubengine.Config{
-			InitialCash: initCash, Costs: runCfg.Costs, LiquidityPolicy: liqPolicy,
-			IdleCashRateBps: fixed.NewBps(cf.idleRateBps), FillDelayBars: 1,
-			MaxParticipationBps: fixed.NewBps(cf.maxPartBps), HoldoutStart: holdoutStart,
-		},
-		Candidates: cands,
+		Track: track, AssetClass: spec.AssetClass(strings.TrimSpace(cf.assetClass)), Registry: reg, FactFactory: fac,
+		DevManifestPath: cf.devManifest, DefaultRealm: parsedRealms.defaultRealm, InstrumentRealms: parsedRealms.instrumentRealms, InitialCapital: parsedRealms.initialCapital,
+		ReportingCurrency: spec.AssetID(strings.TrimSpace(cf.reportingCurrency)), EvalReturnInterval: spec.ReturnInterval(strings.TrimSpace(cf.evalReturnInterval)),
+		LiquidityPolicy: lp, MaxParticipationBps: fixed.MustBps(cf.maxPartBps), BenchmarkID: benchID,
+		PreregPath: cf.preregPath, TrialLog: scratch, Candidates: cands,
 	}, 0
 }

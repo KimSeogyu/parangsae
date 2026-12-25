@@ -1,14 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/event/buyback"
-	"github.com/KimSeogyu/parangsae/internal/execution"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -16,90 +13,173 @@ type flowSmartMoneyStrat struct {
 	streakDays          int
 	exitSellDays        int
 	holdDays            int
+	feed                stratFeedState
 	hist                *barHistory
 	exitBySym           map[string]timeline.Date
 	lastEnteredFlowDate map[string]timeline.Date
 }
 
-func (*flowSmartMoneyStrat) Name() string { return "kr_flow_smart_money_v1" }
-
-func (s *flowSmartMoneyStrat) buildFlowExits(ctx *engine.CausalContext) []execution.OrderRequest {
-	today := ctx.Date()
-	var orders []execution.OrderRequest
-	for _, sym := range ctx.HeldSymbols() {
-		if ctx.HasPendingOrder(sym) {
-			continue
-		}
-		ex, hasEx := s.exitBySym[sym]
-		sellDate, sellStreak := matchedFlowSignStreak(ctx, sym, s.exitSellDays, -1)
-		if sellStreak && !sellDate.After(s.lastEnteredFlowDate[sym]) {
-			sellStreak = false
-		}
-		if (!hasEx || today.Before(ex)) && !sellStreak {
-			continue
-		}
-		qty := ctx.PositionQty(sym)
-		bar, hasBar := ctx.LatestBar(sym)
-		if qty.IsZero() || !hasBar || !bar.VerifiedRaw {
-			continue
-		}
-		orders = append(orders, execution.OrderRequest{
-			ClientOrderID: fmt.Sprintf("flow-exit:%s:%d", sym, ctx.DecisionTime().Micros()),
-			Symbol:        sym, Market: resolveBarMarket(bar), Side: ledger.SideSell,
-			Type: execution.OrderMarket, Qty: qty, Date: today, ReduceOnly: true,
-		})
-	}
-	return orders
+type flowSmartMoneySnapshot struct {
+	Feed                stratFeedState           `json:"feed"`
+	Hist                *barHistory              `json:"hist"`
+	ExitBySym           map[string]timeline.Date `json:"exit_by_sym"`
+	LastEnteredFlowDate map[string]timeline.Date `json:"last_entered_flow_date"`
 }
 
-func (s *flowSmartMoneyStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+func newFlowSmartMoneyStrat(streakDays, exitSellDays, holdDays int) *flowSmartMoneyStrat {
+	return &flowSmartMoneyStrat{streakDays: streakDays, exitSellDays: exitSellDays, holdDays: holdDays}
+}
+
+func newDefaultFlowSmartMoneyStrat() runtime.Strategy {
+	return newFlowSmartMoneyStrat(3, 2, 10)
+}
+
+func (s *flowSmartMoneyStrat) ensureInit() {
+	s.feed.ensureInit()
 	if s.hist == nil {
 		s.hist = newBarHistory(4)
+	}
+	if s.exitBySym == nil {
 		s.exitBySym = make(map[string]timeline.Date)
+	}
+	if s.lastEnteredFlowDate == nil {
 		s.lastEnteredFlowDate = make(map[string]timeline.Date)
 	}
-	s.hist.ingest(ctx, false)
-	today := ctx.Date()
-	cleanupInactiveExitDates(ctx, s.exitBySym, nil)
-	orders := s.buildFlowExits(ctx)
-	remCash := ctx.Cash().Ticks()
+}
+
+func (s *flowSmartMoneyStrat) CanonicalSpec() string {
+	return fmt.Sprintf("kr_flow_smart_money_v1(streak=%d,exit_sell=%d,hold=%d)", s.streakDays, s.exitSellDays, s.holdDays)
+}
+
+func (*flowSmartMoneyStrat) Ready() bool { return true }
+
+func (s *flowSmartMoneyStrat) OnFact(ev timeline.Causal[timeline.Fact], view runtime.PortfolioView) error {
+	s.ensureInit()
+	s.feed.onFact(ev.Value(), ev.AvailableTs(), view)
+	return nil
+}
+
+func (s *flowSmartMoneyStrat) OnWarmupFact(ev timeline.Causal[timeline.Fact], view runtime.PortfolioView) error {
+	if err := s.OnFact(ev, view); err != nil {
+		return err
+	}
+	if ev.Value().Kind == timeline.FactBar {
+		s.hist.ingestStep(s.feed.StepBars, false)
+		s.feed.clearStep()
+	}
+	return nil
+}
+
+func (s *flowSmartMoneyStrat) Snapshot() ([]byte, error) {
+	s.ensureInit()
+	return json.Marshal(flowSmartMoneySnapshot{
+		Feed: s.feed, Hist: s.hist,
+		ExitBySym: s.exitBySym, LastEnteredFlowDate: s.lastEnteredFlowDate,
+	})
+}
+
+func (s *flowSmartMoneyStrat) Restore(data []byte) error {
+	var snap flowSmartMoneySnapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return err
+	}
+	s.feed = snap.Feed
+	s.hist = snap.Hist
+	s.exitBySym = snap.ExitBySym
+	s.lastEnteredFlowDate = snap.LastEnteredFlowDate
+	s.ensureInit()
+	s.hist.ensureScratch()
+	return nil
+}
+
+func (s *flowSmartMoneyStrat) flowExitIntent(availUs int64, view runtime.PortfolioView, r spec.Realm, id spec.InstrumentID) (runtime.Intent, bool) {
+	if hasWorkingOrder(view, id) {
+		return runtime.Intent{}, false
+	}
+	today := timeline.DateFromKSTMicros(timeline.UtcMicros(availUs))
+	sym := id.NativeSymbol
+	ex, hasEx := s.exitBySym[sym]
+	sellDate, sellStreak := matchedFlowSignStreak(&s.feed, sym, s.exitSellDays, -1)
+	if sellStreak && !sellDate.After(s.lastEnteredFlowDate[sym]) {
+		sellStreak = false
+	}
+	if (!hasEx || today.Before(ex)) && !sellStreak {
+		return runtime.Intent{}, false
+	}
+	qty := longPositionQty(view, id)
+	bar, hasBar := s.feed.LatestBars[id]
+	if qty.IsZero() || !hasBar || bar.Flags&timeline.FactFlagBarVerifiedRaw == 0 {
+		return runtime.Intent{}, false
+	}
+	return buildIntent(intentBuildReq{
+		id: id, realm: r, side: spec.SideSell,
+		orderType: spec.OrderMarket, tif: spec.TIFDay, qty: qty,
+		reduce: true, intentID: makeIntentID("flow-exit", sym, availUs),
+	}), true
+}
+
+func (s *flowSmartMoneyStrat) buildFlowExits(availUs int64, view runtime.PortfolioView) []runtime.Intent {
+	var intents []runtime.Intent
+	for _, r := range view.Realms() {
+		for _, id := range view.HeldInstruments(r) {
+			if ord, ok := s.flowExitIntent(availUs, view, r, id); ok {
+				intents = append(intents, ord)
+			}
+		}
+	}
+	return intents
+}
+
+func (s *flowSmartMoneyStrat) OnDecision(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+	s.ensureInit()
+	s.hist.ingestStep(s.feed.StepBars, false)
+	defer s.feed.clearStep()
+	today := timeline.DateFromKSTMicros(timeline.UtcMicros(availUs))
+	cleanupInactiveExitDates(view, &s.feed, s.exitBySym, nil)
+	intents := s.buildFlowExits(availUs, view)
+	remCash := view.Cash(view.DefaultRealm(), spec.AssetKRW)
+	cal := krxCalendar()
 	for _, sym := range s.hist.symbols() {
-		if !ctx.PositionQty(sym).IsZero() || ctx.HasPendingOrder(sym) {
+		id := s.hist.IDs[sym]
+		if !longPositionQty(view, id).IsZero() || hasWorkingOrder(view, id) {
 			continue
 		}
-		flowDate, okStreak := matchedFlowSignStreak(ctx, sym, s.streakDays, 1)
-		if !okStreak || !flowDate.After(s.lastEnteredFlowDate[sym]) || flowDate.Before(instrument.AddKRXTradingDays(today, -1)) {
+		flowDate, okStreak := matchedFlowSignStreak(&s.feed, sym, s.streakDays, 1)
+		if !okStreak || !flowDate.After(s.lastEnteredFlowDate[sym]) || flowDate.Before(cal.AddTradingDays(today, -1)) {
 			continue
 		}
-		cid := fmt.Sprintf("flow-buy:%s:%d", sym, ctx.DecisionTime().Micros())
-		ord, reserved, ok := tryFiveSlotBuyOrder(ctx, sym, remCash, cid)
+		cid := makeIntentID("flow-buy", sym, availUs)
+		ord, reserved, ok := tryFiveSlotBuyOrder(fiveSlotBuyReq{
+			view: view, feed: &s.feed, availUs: availUs,
+			sym: sym, remCash: remCash, cid: cid,
+		})
 		if !ok {
 			continue
 		}
-		remCash -= reserved
+		remCash, _ = remCash.Sub(reserved)
 		s.lastEnteredFlowDate[sym] = flowDate
-		s.exitBySym[sym] = instrument.AddKRXTradingDays(today, s.holdDays)
-		orders = append(orders, ord)
+		s.exitBySym[sym] = cal.AddTradingDays(today, s.holdDays)
+		intents = append(intents, ord)
 	}
-	return orders, nil
+	return intents, nil
 }
 
-func flowRecordMatchesSign(fRec, pRec pit.SeriesRecord, sign int) bool {
-	if fRec.Unit != pit.UnitKRW || pRec.Unit != pit.UnitKRW || fRec.Date != pRec.Date {
+func flowRecordMatchesSign(fRec, pRec stratSeriesRecord, sign int) bool {
+	if fRec.Unit != timeline.UnitKRW || pRec.Unit != timeline.UnitKRW || fRec.Date != pRec.Date {
 		return false
 	}
 	if sign > 0 {
-		return fRec.Value > 0 && pRec.Value > 0
+		return fRec.Value.Sign() > 0 && pRec.Value.Sign() > 0
 	}
-	return fRec.Value < 0 && pRec.Value < 0
+	return fRec.Value.Sign() < 0 && pRec.Value.Sign() < 0
 }
 
-func matchedFlowSignStreak(ctx *engine.CausalContext, sym string, needDays int, sign int) (timeline.Date, bool) {
+func matchedFlowSignStreak(feed *stratFeedState, sym string, needDays int, sign int) (timeline.Date, bool) {
 	if needDays <= 0 {
 		return timeline.Date{}, false
 	}
-	fHist := ctx.SeriesHistory("FLOW_FOREIGN_NET_KRW", sym)
-	pHist := ctx.SeriesHistory("FLOW_PENSION_NET_KRW", sym)
+	fHist := feed.SeriesHistory[seriesMapKey("FLOW_FOREIGN_NET_KRW", sym)]
+	pHist := feed.SeriesHistory[seriesMapKey("FLOW_PENSION_NET_KRW", sym)]
 	if len(fHist) < needDays || len(pHist) < needDays {
 		return timeline.Date{}, false
 	}
@@ -113,74 +193,4 @@ func matchedFlowSignStreak(ctx *engine.CausalContext, sym string, needDays int, 
 		}
 	}
 	return fTail[needDays-1].Date, true
-}
-
-type nxtPostDisclosureStrat struct {
-	maxGapBps int64
-	holdDays  int
-	filings   firstSightFilings
-	exitBySym map[string]timeline.Date
-}
-
-func (*nxtPostDisclosureStrat) Name() string { return "kr_nxt_post_disclosure_v1" }
-
-func isTradableNXTBar(bar pit.MarketBar, maxGapBps int64) bool {
-	if !bar.VerifiedRaw || bar.IsVITriggered || bar.RawClose.Ticks() <= 0 || bar.PrevClose.Ticks() <= 0 {
-		return false
-	}
-	if bar.Session != instrument.SessionNXTPre && bar.Session != instrument.SessionNXTAfter {
-		return false
-	}
-	gap, okGap := clampedReturnBps(bar.RawClose, bar.PrevClose)
-	return okGap && gap < maxGapBps
-}
-
-func (s *nxtPostDisclosureStrat) tryNXTEntry(ctx *engine.CausalContext, disc pit.DisclosureRecord, remCash int64, ordered map[string]bool) (execution.OrderRequest, int64, bool) {
-	doc, ok := disc.Payload.(buyback.Doc)
-	if !ok || doc.StockCode == "" || doc.Action != buyback.ActionAcquire {
-		return execution.OrderRequest{}, 0, false
-	}
-	bar, hasBar := ctx.LatestBar(doc.StockCode)
-	if !hasBar || !isTradableNXTBar(bar, s.maxGapBps) {
-		return execution.OrderRequest{}, 0, false
-	}
-	if ordered[doc.StockCode] || !ctx.PositionQty(doc.StockCode).IsZero() || ctx.HasPendingOrder(doc.StockCode) {
-		return execution.OrderRequest{}, 0, false
-	}
-	qty, reserved, ok := sizeFiveSlotEntry(remCash, bar.RawClose)
-	if !ok {
-		return execution.OrderRequest{}, 0, false
-	}
-	ordered[doc.StockCode] = true
-	hold := s.holdDays
-	if hold <= 0 {
-		hold = 5
-	}
-	s.exitBySym[doc.StockCode] = instrument.AddKRXTradingDays(ctx.Date(), hold)
-	return execution.OrderRequest{
-		ClientOrderID: fmt.Sprintf("nxt-buy:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros()),
-		Symbol:        doc.StockCode, Market: resolveBarMarket(bar), Side: ledger.SideBuy,
-		Type: execution.OrderLimit, TIF: execution.TIFGTC, LimitPrice: bar.RawClose,
-		Qty: qty, ExpectedPrice: bar.RawClose, Date: ctx.Date(),
-	}, reserved, true
-}
-
-func (s *nxtPostDisclosureStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	if s.exitBySym == nil {
-		s.exitBySym = make(map[string]timeline.Date)
-	}
-	fresh := s.filings.take(ctx, ctx.ActiveDisclosures())
-	cleanupInactiveExitDates(ctx, s.exitBySym, nil)
-	orders := buildScheduledExitOrders(ctx, s.exitBySym, "nxt-exit", dueFromSessionStart)
-	remCash := ctx.Cash().Ticks()
-	ordered := make(map[string]bool)
-	for _, disc := range fresh {
-		ord, reserved, ok := s.tryNXTEntry(ctx, disc, remCash, ordered)
-		if !ok {
-			continue
-		}
-		remCash -= reserved
-		orders = append(orders, ord)
-	}
-	return orders, nil
 }

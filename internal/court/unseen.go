@@ -1,262 +1,300 @@
 package court
 
 import (
+	"context"
 	"fmt"
-	"strings"
+	"strconv"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/eval"
-	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
 )
 
-func buildDevRefutedP4(preOK bool, preProp Proposition, hasHoldoutStream bool) Proposition {
-	if !preOK {
-		return preProp
+func evaluateAlphaP4AndFinalize(ctx context.Context, ec *evalContext, baseRes runtime.RunResult, devProps [3]forward.PropositionSummary) (Verdict, error) {
+	devEval := evaluateCurveDSR(ec, baseRes, ec.effectiveM, true)
+	ec.devPeriodsPerYear = devEval.ret.PeriodsPerYear
+	devMetrics, err := formatReceiptMetrics(baseRes, devEval.dsr, ec.devInitReporting)
+	if err != nil {
+		return Verdict{}, err
 	}
-	if !hasHoldoutStream {
-		return Proposition{
-			Index:          4,
-			Name:           "Unseen Proof (Prereg + Sealed Holdout)",
-			Summary:        "missing holdout stream",
-			Counterexample: "holdout_stream is nil",
-		}
-	}
-	return Proposition{
-		Index:          4,
-		Name:           "Unseen Proof (Prereg + Sealed Holdout)",
-		Summary:        "holdout remained sealed because development propositions failed",
-		Counterexample: "dev refutation blocked holdout unlock",
-	}
-}
+	devAllOK := devProps[0].Passed && devProps[1].Passed && devProps[2].Passed && devEval.preOK
 
-func judgeSealedDevP4(req TrialRequest, effectiveM int, devAppendix eval.AppendixStats, pre holdoutPrecheck) p4Result {
-	p4, preOK := checkDevP4Preconditions(req, effectiveM, devAppendix, pre)
-	if preOK {
-		p4.Summary = fmt.Sprintf("dev gates passed at M=%d (DSR=%.4f); holdout sealed and not evaluated", effectiveM, devAppendix.DSR)
-	}
-	return p4Result{prop: p4, appendix: devAppendix, effectiveM: effectiveM, sealedDevPass: preOK}
-}
-
-func evaluateP4(req TrialRequest, ctx judgeContext, baseRes *engine.RunResult, devProps [3]Proposition) (p4Result, error) {
-	effectiveM := req.CumulativeTrialsM
-	devAppendix := buildAppendix(*baseRes, ctx.devCfg.IdleCashRateBps, effectiveM)
-	if !req.UnlockHoldout || ctx.trialLog.path == "" {
-		return judgeSealedDevP4(req, effectiveM, devAppendix, ctx.pre), nil
-	}
-	preProp, preOK := checkDevP4Preconditions(req, effectiveM, devAppendix, ctx.pre)
-	devAllOK := devProps[0].Passed && devProps[1].Passed && devProps[2].Passed && preOK && req.HoldoutStream != nil
-	if devAllOK {
-		preProp, preOK = checkDevP4Preconditions(req, effectiveM, devAppendix, checkHoldoutReplay(req, ctx.devStream))
-		devAllOK = preOK
+	if !ec.req.UnlockHoldout || ec.req.TrialLog.IsZero() {
+		return finalizeDevOnlyVerdict(devOnlyInput{
+			ec: ec, baseRes: baseRes, devProps: devProps,
+			devEval: devEval, devMetrics: devMetrics, devAllOK: devAllOK,
+		})
 	}
 	if !devAllOK {
-		m, anchor, recErr := recordDevRefuted(req, ctx)
-		if recErr != nil {
-			return p4Result{}, recErr
+		return finalizeDevRefutedOnUnlock(devOnlyInput{
+			ec: ec, baseRes: baseRes, devProps: devProps,
+			devEval: devEval, devMetrics: devMetrics,
+		})
+	}
+	return runAndFinalizeHoldout(ctx, holdoutEvalInput{
+		ec: ec, baseRes: baseRes, devProps: devProps,
+		devMetrics: devMetrics, devSRStr: devEval.devSRStr,
+	})
+}
+
+func parseSRStrings(raw []string) []float64 {
+	out := make([]float64, 0, len(raw))
+	for _, s := range raw {
+		if v, err := strconv.ParseFloat(s, 64); err == nil {
+			out = append(out, v)
 		}
-		devAppendix = buildAppendix(*baseRes, ctx.devCfg.IdleCashRateBps, m)
-		p4 := buildDevRefutedP4(preOK, preProp, req.HoldoutStream != nil)
-		return p4Result{prop: p4, appendix: devAppendix, effectiveM: m, anchor: anchor}, nil
 	}
-	m, anchor, recErr := recordHoldoutUnlocked(ctx)
-	if recErr != nil {
-		return p4Result{}, recErr
+	return out
+}
+
+func evaluateCurveDSR(ec *evalContext, res runtime.RunResult, trialsM int, includeCurrentInVar bool) devEvalOutcome {
+	p4 := forward.PropositionSummary{ID: "P4"}
+	if hasBankruptcyOrNonPosCurve(res) {
+		p4.Summary = "bankruptcy or non-positive equity"
+		p4.Counterexample = "equity <= 0 or liquidation/bankruptcy triggered"
+		return devEvalOutcome{p4: p4}
 	}
-	devAppendix = buildAppendix(*baseRes, ctx.devCfg.IdleCashRateBps, m)
-	p4, hm := judgeUnseenProof(req, m, devAppendix, ctx.pre)
-	return p4Result{
-		prop: p4, holdMetrics: hm, appendix: devAppendix, effectiveM: m,
-		anchor: anchor, holdoutStreamSHA256: ctx.streamDigest, holdoutUnlocked: true,
+	ret, retErr := eval.ReturnsFromCurve(res.EquityCurve, ec.req.EvalReturnInterval, ec.cal)
+	if retErr != nil || res.FillCount == 0 {
+		p4.Summary = fmt.Sprintf("insufficient return observations (fills=%d, err=%v)", res.FillCount, retErr)
+		p4.Counterexample = p4.Summary
+		return devEvalOutcome{ret: ret, p4: p4}
+	}
+	dsr1, err := eval.ComputeHACDSR(ret, 1, 0, 0)
+	if err != nil {
+		p4.Summary = "failed to compute Sharpe statistics"
+		p4.Counterexample = err.Error()
+		return devEvalOutcome{ret: ret, p4: p4}
+	}
+	devSRStr := ""
+	srs := append([]float64(nil), ec.priorDevSRs...)
+	if eval.SampleStd(ret.ExcessValues) > 0 {
+		if s, err := eval.FormatStatFloat(dsr1.AnnualSharpe); err == nil {
+			devSRStr = s
+			if includeCurrentInVar {
+				srs = append(srs, dsr1.AnnualSharpe)
+			}
+		}
+	}
+	srVar, sampleN := eval.EmpiricalSRVariance(srs)
+	dsrRes, err := eval.ComputeHACDSR(ret, max(1, trialsM), srVar, sampleN)
+	if err != nil {
+		p4.Summary = "failed to compute HAC-DSR"
+		p4.Counterexample = err.Error()
+		return devEvalOutcome{ret: ret, p4: p4, devSRStr: devSRStr, srVar: srVar, sampleN: sampleN}
+	}
+	preOK := checkDevP4Threshold(&p4, ec, dsrRes, trialsM)
+	return devEvalOutcome{ret: ret, dsr: dsrRes, p4: p4, preOK: preOK, devSRStr: devSRStr, srVar: srVar, sampleN: sampleN}
+}
+
+func hasBankruptcyOrNonPosCurve(res runtime.RunResult) bool {
+	if len(res.BankruptRealms) > 0 || res.LiquidationCount > 0 {
+		return true
+	}
+	for _, pt := range res.EquityCurve {
+		if pt.Equity.Sign() <= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func checkDevP4Threshold(p4 *forward.PropositionSummary, ec *evalContext, dsr eval.DSRResult, trialsM int) bool {
+	if !ec.req.TrialLog.IsZero() && ec.preregSHA == "" {
+		p4.Summary = "missing preregistration sha256"
+		p4.Counterexample = "prereg_sha256 is empty"
+		return false
+	}
+	if !ec.req.TrialLog.IsZero() && ec.hyp == "" {
+		p4.Summary = "missing hypothesis id"
+		p4.Counterexample = "hypothesis_id is empty"
+		return false
+	}
+	if dsr.DSR < MinDeflatedSharpeProb {
+		p4.Summary = fmt.Sprintf("deflated sharpe DSR=%.4f < %.2f at M=%d", dsr.DSR, MinDeflatedSharpeProb, trialsM)
+		p4.Counterexample = fmt.Sprintf("DSR=%.4f below threshold %.2f", dsr.DSR, MinDeflatedSharpeProb)
+		return false
+	}
+	p4.Summary = fmt.Sprintf("dev gates passed at M=%d (DSR=%.4f); holdout sealed and not evaluated", trialsM, dsr.DSR)
+	return true
+}
+
+func finalizeDevOnlyVerdict(in devOnlyInput) (Verdict, error) {
+	status := StatusRefuted
+	rowStatus := "DEV_REFUTED"
+	if in.devAllOK {
+		rowStatus = StatusDevPass
+		if !in.ec.req.TrialLog.IsZero() && in.ec.req.TrialLog.IsCanonical() {
+			status = StatusDevPass
+		} else {
+			status = StatusUncountedPass
+		}
+	}
+	var anchor *forward.TrialLogAnchor
+	if !in.ec.req.TrialLog.IsZero() {
+		a, err := recordTrialRow1(in.ec, rowStatus, in.devEval.devSRStr, false)
+		if err != nil {
+			return Verdict{}, err
+		}
+		anchor = &a
+	}
+	props := []forward.PropositionSummary{in.devProps[0], in.devProps[1], in.devProps[2], in.devEval.p4}
+	payload := buildReceiptPayload(receiptPayloadInput{
+		ec: in.ec, status: status, props: props, metrics: in.devMetrics, anchor: anchor,
+	})
+	return Verdict{
+		Status: status, Propositions: props, Metrics: in.devMetrics,
+		Receipt: unsignedReceipt(payload), DevEquityCurve: in.baseRes.EquityCurve,
+		UnderlyingPnL: in.baseRes.UnderlyingPnL, FirstFillUs: in.baseRes.FirstFillUs,
+		RejectedCount: in.baseRes.RejectedCount, PeriodsPerYear: in.devEval.ret.PeriodsPerYear,
+		AssetClassAnnualSRVar: in.devEval.srVar, AssetClassSRSampleCount: in.devEval.sampleN,
+		QuarantinedDisclosures: payload.QuarantinedDisclosures,
 	}, nil
 }
 
-func checkDevP4Preconditions(req TrialRequest, effectiveM int, devAppendix eval.AppendixStats, pre holdoutPrecheck) (Proposition, bool) {
-	prop := Proposition{
-		Index: 4,
-		Name:  "Unseen Proof (Prereg + Sealed Holdout)",
-	}
-	if fail, hasFail := checkDevP4Metadata(req, effectiveM); hasFail {
-		prop.Summary = fail.summary
-		prop.Counterexample = fail.counterexample
-		return prop, false
-	}
-	if req.UnlockHoldout && !pre.ok {
-		prop.Summary = pre.summary
-		prop.Counterexample = pre.counterexample
-		return prop, false
-	}
-	if devAppendix.DSR < MinDeflatedSharpeProb {
-		prop.Summary = fmt.Sprintf("deflated sharpe DSR=%.4f < %.2f at M=%d", devAppendix.DSR, MinDeflatedSharpeProb, effectiveM)
-		prop.Counterexample = fmt.Sprintf("DSR=%.4f below threshold %.2f", devAppendix.DSR, MinDeflatedSharpeProb)
-		return prop, false
-	}
-	return prop, true
-}
-
-func checkDevP4Metadata(req TrialRequest, effectiveM int) (holdoutPrecheck, bool) {
-	if req.Config.HoldoutStart.IsZero() {
-		return holdoutPrecheck{summary: "HoldoutStart date required", counterexample: "HoldoutStart is zero"}, true
-	}
-	if strings.TrimSpace(req.PreregSHA256) == "" {
-		return holdoutPrecheck{summary: "missing preregistration sha256", counterexample: "prereg_sha256 is empty"}, true
-	}
-	if strings.TrimSpace(req.HypothesisID) == "" {
-		return holdoutPrecheck{summary: "missing hypothesis id", counterexample: "hypothesis_id is empty"}, true
-	}
-	if effectiveM < 1 {
-		return holdoutPrecheck{summary: "trial counter M missing", counterexample: fmt.Sprintf("M=%d < 1", effectiveM)}, true
-	}
-	if req.MaxTrialsM < 0 {
-		return holdoutPrecheck{summary: "invalid negative max_trials_m", counterexample: fmt.Sprintf("max_trials_m=%d < 0", req.MaxTrialsM)}, true
-	}
-	if req.MaxTrialsM > 0 && effectiveM > req.MaxTrialsM {
-		return holdoutPrecheck{
-			summary:        "trial budget M exceeded prereg cap",
-			counterexample: fmt.Sprintf("M=%d > max_trials_m=%d", effectiveM, req.MaxTrialsM),
-		}, true
-	}
-	return holdoutPrecheck{}, false
-}
-
-func judgeUnseenProof(req TrialRequest, effectiveM int, devAppendix eval.AppendixStats, pre holdoutPrecheck) (Proposition, *HoldoutMetrics) {
-	prop, ok := checkDevP4Preconditions(req, effectiveM, devAppendix, pre)
-	if !ok {
-		return prop, nil
-	}
-	hold := holdoutRefOf(req)
-	holdRes, err := runHoldoutBase(req, hold, req.StrategyFactory())
+func finalizeDevRefutedOnUnlock(in devOnlyInput) (Verdict, error) {
+	a, err := recordTrialRow1(in.ec, "DEV_REFUTED", in.devEval.devSRStr, false)
 	if err != nil {
-		prop.Summary = err.summary
-		prop.Counterexample = err.counterexample
-		return prop, nil
+		return Verdict{}, err
 	}
-	return evaluateHoldoutRun(holdoutEvalSpec{
-		req:         req,
-		hold:        hold,
-		holdRes:     holdRes,
-		effectiveM:  effectiveM,
-		devAppendix: devAppendix,
-	}, prop)
-}
-
-type holdoutEvalSpec struct {
-	req         TrialRequest
-	hold        holdoutRef
-	holdRes     *engine.RunResult
-	effectiveM  int
-	devAppendix eval.AppendixStats
-}
-
-func holdoutRefOf(req TrialRequest) holdoutRef {
-	return holdoutRef{
-		prereg: strings.TrimSpace(req.PreregSHA256),
-		hyp:    strings.TrimSpace(req.HypothesisID),
+	if in.devEval.p4.Counterexample == "" {
+		in.devEval.p4.Summary = "holdout remained sealed because development propositions failed"
+		in.devEval.p4.Counterexample = "dev refutation blocked holdout unlock"
 	}
+	props := []forward.PropositionSummary{in.devProps[0], in.devProps[1], in.devProps[2], in.devEval.p4}
+	payload := buildReceiptPayload(receiptPayloadInput{
+		ec: in.ec, status: StatusRefuted, props: props, metrics: in.devMetrics, anchor: &a,
+	})
+	return Verdict{
+		Status: StatusRefuted, Propositions: props, Metrics: in.devMetrics,
+		Receipt: unsignedReceipt(payload), DevEquityCurve: in.baseRes.EquityCurve,
+		UnderlyingPnL: in.baseRes.UnderlyingPnL, FirstFillUs: in.baseRes.FirstFillUs,
+		RejectedCount: in.baseRes.RejectedCount, PeriodsPerYear: in.devEval.ret.PeriodsPerYear,
+		AssetClassAnnualSRVar: in.devEval.srVar, AssetClassSRSampleCount: in.devEval.sampleN,
+		QuarantinedDisclosures: payload.QuarantinedDisclosures,
+	}, nil
 }
 
-func runHoldoutBase(req TrialRequest, hold holdoutRef, strat engine.Strategy) (*engine.RunResult, *holdoutPrecheck) {
-	sess, err := openSingleUseHoldoutSession(hold.prereg, hold.hyp)
+func runAndFinalizeHoldout(ctx context.Context, in holdoutEvalInput) (Verdict, error) {
+	anchor, err := recordTrialRow1(in.ec, "HOLDOUT_UNLOCKED", in.devSRStr, true)
 	if err != nil {
-		return nil, &holdoutPrecheck{summary: "holdout session open failed", counterexample: err.Error()}
+		return Verdict{}, err
 	}
-	defer sess.Close()
-	holdCfg := req.Config
-	holdCfg.HoldoutStart = req.Config.HoldoutStart
-	holdCfg.StopAfterDecision = timeline.DecisionTime{}
-	holdCfg.AuthorizeHoldout(sess)
-	holdRes, err := engine.Run(req.HoldoutStream, strat, holdCfg)
+	updatedLog, err := forward.ReadTrialLog(in.ec.req.TrialLog.path)
 	if err != nil {
-		return nil, &holdoutPrecheck{summary: "holdout run failed", counterexample: err.Error()}
+		return Verdict{}, err
 	}
-	return holdRes, nil
+	in.ec.effectiveM = forward.CountByAssetClass(updatedLog, in.ec.req.AssetClass, anchor.TrialSeq)
+	in.ec.priorDevSRs = parseSRStrings(forward.ValidDevSRStrings(updatedLog, in.ec.req.AssetClass, anchor.TrialSeq))
+
+	hold := holdoutRef{
+		prereg: in.ec.preregSHA, hyp: in.ec.hyp, assetClass: in.ec.req.AssetClass,
+		manifestPath: in.ec.req.HoldoutManifestPath, manifestSHA: in.ec.holdMeta.ManifestSHA256,
+	}
+	return executeAndRecordHoldout(ctx, in, anchor, hold)
 }
 
-func evaluateHoldoutRun(spec holdoutEvalSpec, prop Proposition) (Proposition, *HoldoutMetrics) {
-	baseHoldCfg := spec.req.Config
-	baseHoldCfg.HoldoutStart = spec.req.Config.HoldoutStart
-	baseHoldCfg.StopAfterDecision = timeline.DecisionTime{}
-	holdWin := activeWindowStreamForMode(spec.req.HoldoutStream, baseHoldCfg, true)
-	h1, causalityRunErr := judgeCausalityWithHoldout(causalityRunSpec{
-		winStream: holdWin,
-		cfg:       baseHoldCfg,
-		hold:      spec.hold,
-	}, spec.req.StrategyFactory, spec.holdRes)
-	h2 := judgeRealFillsAndFreshMarks(spec.holdRes, terminalWindowOf(holdWin))
-	h3, em := judgeRealEdgeAndFragilityWithHoldout(edgeRunSpec{
-		stream: spec.req.HoldoutStream,
-		cfg:    baseHoldCfg,
-		hold:   spec.hold,
-	}, spec.req.StrategyFactory, spec.holdRes)
-	hm := &HoldoutMetrics{
-		Evaluated:        causalityRunErr == nil && em.runErr == nil,
-		NetExcessTicks:   em.netExcess,
-		RiskFreeEndTicks: em.rfEnd,
-		FinalEquityTicks: em.finalEq,
-		Appendix:         buildAppendix(*spec.holdRes, baseHoldCfg.IdleCashRateBps, spec.effectiveM),
-	}
-	if summary, ce, failed := firstHoldoutPropFailure([3]Proposition{h1, h2, h3}, hm.Appendix.DSR, spec.effectiveM); failed {
-		prop.Summary = summary
-		prop.Counterexample = ce
-		return prop, hm
-	}
-	prop.Passed = true
-	prop.Summary = fmt.Sprintf("single-shot holdout PROVEN (M=%d, DSR=%.4f, holdout_DSR=%.4f, prereg=%s, excess=%s)", spec.effectiveM, spec.devAppendix.DSR, hm.Appendix.DSR, spec.hold.prereg[:min(8, len(spec.hold.prereg))], fixed.FormatDecimal(em.netExcess))
-	return prop, hm
-}
-
-func firstHoldoutPropFailure(props [3]Proposition, holdDSR float64, effectiveM int) (string, string, bool) {
-	if !props[0].Passed {
-		return "holdout failed causality", props[0].Counterexample, true
-	}
-	if !props[1].Passed {
-		return "holdout failed conservation", props[1].Counterexample, true
-	}
-	if !props[2].Passed {
-		return "holdout failed real edge & fragility", props[2].Counterexample, true
-	}
-	if holdDSR < MinDeflatedSharpeProb {
-		return fmt.Sprintf("holdout deflated sharpe DSR=%.4f < %.2f at M=%d", holdDSR, MinDeflatedSharpeProb, effectiveM),
-			fmt.Sprintf("holdout DSR=%.4f below threshold %.2f at M=%d", holdDSR, MinDeflatedSharpeProb, effectiveM),
-			true
-	}
-	return "", "", false
-}
-
-func buildAppendix(res engine.RunResult, idleRateBps fixed.Bps, trialsM int) eval.AppendixStats {
-	st := eval.AppendixStats{
-		TotalTrades:   len(res.TradePnLs),
-		RejectedCount: len(res.RejectedOrders),
-	}
-	posPnLs := make([]float64, 0, len(res.TradePnLs))
-	for _, tr := range res.TradePnLs {
-		if tr.NetPnL.Ticks() > 0 {
-			st.WinningTrades++
-			posPnLs = append(posPnLs, float64(tr.NetPnL.Ticks())/float64(fixed.Scale))
+func executeAndRecordHoldout(ctx context.Context, in holdoutEvalInput, anchor forward.TrialLogAnchor, hold holdoutRef) (Verdict, error) {
+	ec := in.ec
+	rawIt, openErr := openFactSource(ec.req, hold)
+	var holdRes runtime.RunResult
+	var baseErr error
+	var fxCap *fxCaptureIterator
+	if openErr != nil {
+		baseErr = openErr
+	} else {
+		guardIt, gErr := newHoldoutGuardIterator(rawIt, holdoutGuardSpec{
+			ac: ec.req.AssetClass, start: ec.req.HoldoutStart, end: ec.req.HoldoutEnd, devRcepts: ec.devMeta.DisclosureRceptNos,
+		})
+		if gErr != nil {
+			_ = rawIt.Close()
+			baseErr = gErr
+		} else {
+			fxCap = newFXCaptureIterator(guardIt, ec.holdMeta.Interner, ec.cal, ec.req.EvalReturnInterval)
+			holdRes, baseErr = runtime.Run(ctx, ec.holdCfg, fxCap, ec.req.StrategyFactory())
 		}
 	}
-	if st.TotalTrades > 0 {
-		st.WinRate = float64(st.WinningTrades) / float64(st.TotalTrades)
+	if baseErr != nil {
+		return recordHoldoutNotEvaluatedWithMetrics(holdoutSkipInput{
+			in: in, anchor: anchor, summary: "holdout run failed", ce: baseErr.Error(),
+		})
 	}
-	st.PnLHHI = eval.HHI(posPnLs)
-	n := len(res.EquityCurve)
-	eq := make([]float64, n)
-	dates := make([]timeline.Date, n)
-	equityTicks := make([]int64, n)
-	for i, pt := range res.EquityCurve {
-		dates[i] = pt.Date
-		equityTicks[i] = pt.Equity.Ticks()
-		eq[i] = float64(pt.Equity.Ticks()) / float64(fixed.Scale)
+	initRep, fxErr := computeInitialCapitalReporting(ec.req, fxCap.capturedRates())
+	if fxErr != nil {
+		return recordHoldoutNotEvaluatedWithMetrics(holdoutSkipInput{
+			in: in, anchor: anchor, summary: "holdout initial capital FX conversion failed", ce: fxErr.Error(),
+		})
 	}
-	if mdd, err := eval.MaxDrawdown(eq); err == nil {
-		st.MaxDrawdown = mdd
+	ec.holdInitReporting = initRep
+	return evaluateHoldoutSubruns(ctx, holdoutSubrunInput{
+		in: in, anchor: anchor, hold: hold, holdRes: holdRes,
+	})
+}
+
+type holdoutSubrunInput struct {
+	in      holdoutEvalInput
+	anchor  forward.TrialLogAnchor
+	hold    holdoutRef
+	holdRes runtime.RunResult
+}
+
+func evaluateHoldoutSubruns(ctx context.Context, s holdoutSubrunInput) (Verdict, error) {
+	in, anchor, hold, holdRes := s.in, s.anchor, s.hold, s.holdRes
+	ec := in.ec
+	h1, h1Err := judgeCausality(ctx, causalityRunSpec{req: ec.req, cfg: ec.holdCfg, hold: hold}, holdRes)
+	h2 := judgeRealFillsAndFreshMarks(TrackAlpha, ec.holdCfg, holdRes)
+	h3, em := judgeRealEdgeAndFragility(ctx, edgeRunSpec{req: ec.req, cfg: ec.holdCfg, hold: hold, initReporting: ec.holdInitReporting}, holdRes)
+	hEval := evaluateCurveDSR(ec, holdRes, ec.effectiveM, false)
+	holdMetrics, err := formatReceiptMetrics(holdRes, hEval.dsr, ec.holdInitReporting)
+	if err != nil {
+		return Verdict{}, err
 	}
-	if len(res.Fills) > 0 {
-		excess, periodsPerYear := eval.DailyExcessReturns(dates, equityTicks, idleRateBps)
-		if len(excess) >= 2 && periodsPerYear > 0 {
-			st.AnnualSharpe = eval.AnnualizedSharpe(excess, periodsPerYear)
-			st.DSR = eval.DSR(excess, max(1, trialsM), 0)
+	if h1Err != nil || em.runErr != nil {
+		ce := h1.Counterexample
+		if em.runErr != nil {
+			ce = h3.Counterexample
 		}
+		return recordHoldoutNotEvaluatedWithMetrics(holdoutSkipInput{
+			in: in, anchor: anchor, holdMetrics: &holdMetrics, summary: "holdout rerun failed", ce: ce,
+		})
 	}
-	return st
+	return finalizeEvaluatedHoldout(holdFinalizeInput{
+		in: in, anchor: anchor, holdProps: [3]forward.PropositionSummary{h1, h2, h3},
+		hEval: hEval, holdMetrics: holdMetrics,
+	})
+}
+
+func finalizeEvaluatedHoldout(hf holdFinalizeInput) (Verdict, error) {
+	ec := hf.in.ec
+	p4 := hf.hEval.p4
+	allOK := hf.holdProps[0].Passed && hf.holdProps[1].Passed && hf.holdProps[2].Passed && hf.hEval.preOK
+	status := StatusRefuted
+	if allOK {
+		status = StatusProvenValid
+		p4.Passed = true
+		p4.Summary = fmt.Sprintf("single-shot holdout PROVEN (M=%d, DSR=%.4f, prereg=%s, excess=%s)",
+			ec.effectiveM, hf.hEval.dsr.DSR, ec.preregSHA[:min(8, len(ec.preregSHA))], hf.holdMetrics.NetExcess)
+		p4.Counterexample = ""
+	} else {
+		p4.Summary, p4.Counterexample = firstHoldoutFailSummary(hf.holdProps, p4)
+	}
+	props := []forward.PropositionSummary{hf.in.devProps[0], hf.in.devProps[1], hf.in.devProps[2], p4}
+	payload := buildReceiptPayload(receiptPayloadInput{
+		ec: ec, status: status, props: props, metrics: hf.in.devMetrics,
+		holdMetrics: &hf.holdMetrics, anchor: &hf.anchor, isHoldout: true,
+	})
+	signed, err := signAndCloseHoldoutResult(holdoutSignInput{
+		in: hf.in, anchor: hf.anchor, holdMetrics: hf.holdMetrics, status: status, payload: payload,
+	})
+	if err != nil {
+		return Verdict{}, err
+	}
+	return Verdict{
+		Status: status, Propositions: props, Metrics: hf.in.devMetrics,
+		HoldoutMetrics: &hf.holdMetrics, Receipt: signed,
+		DevEquityCurve: hf.in.baseRes.EquityCurve, UnderlyingPnL: hf.in.baseRes.UnderlyingPnL,
+		FirstFillUs: hf.in.baseRes.FirstFillUs, RejectedCount: hf.in.baseRes.RejectedCount,
+		PeriodsPerYear: hf.hEval.ret.PeriodsPerYear, AssetClassAnnualSRVar: hf.hEval.srVar,
+		AssetClassSRSampleCount: hf.hEval.sampleN, QuarantinedDisclosures: payload.QuarantinedDisclosures,
+	}, nil
 }

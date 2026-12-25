@@ -15,24 +15,22 @@ import (
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/pit"
-	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 const maxKRXRawCSVBytes int64 = 64 << 20
 
 type rawCSVRow struct {
-	date   timeline.Date
-	ohlc   streamjsonl.OHLC
-	volume fixed.Qty
+	date                   timeline.Date
+	open, high, low, close fixed.Int128
+	volume                 fixed.Int128
 }
 
 type krxCSVRequest struct {
 	path     string
 	symbol   string
-	market   instrument.Market
+	board    spec.Board
 	fromDate timeline.Date
 	toDate   timeline.Date
 }
@@ -158,12 +156,12 @@ func isBlankCSVRecord(rec []string) bool {
 	return true
 }
 
-func parseCSVPriceField(raw string) (fixed.Price, error) {
+func parseCSVNonNegInt128(raw string) (fixed.Int128, error) {
 	v, err := parseCSVUnsignedInt(raw)
 	if err != nil {
-		return fixed.Price{}, err
+		return fixed.Int128{}, err
 	}
-	return fixed.PriceFromInt(v)
+	return fixed.Int128FromInt(v)
 }
 
 func parseKRXCSVRow(path string, lineNo int, rec []string, colIdx map[string]int) (rawCSVRow, error) {
@@ -171,36 +169,21 @@ func parseKRXCSVRow(path string, lineNo int, rec []string, colIdx map[string]int
 	if err != nil {
 		return rawCSVRow{}, fmt.Errorf("krx csv %s line %d date: %w", path, lineNo, err)
 	}
-	po, err := parseCSVPriceField(rec[colIdx["open"]])
-	if err != nil {
-		return rawCSVRow{}, fmt.Errorf("krx csv %s line %d open: %w", path, lineNo, err)
+	fields := [5]string{"open", "high", "low", "close", "volume"}
+	var vals [5]fixed.Int128
+	for i, name := range fields {
+		v, pErr := parseCSVNonNegInt128(rec[colIdx[name]])
+		if pErr != nil {
+			return rawCSVRow{}, fmt.Errorf("krx csv %s line %d %s: %w", path, lineNo, name, pErr)
+		}
+		vals[i] = v
 	}
-	ph, err := parseCSVPriceField(rec[colIdx["high"]])
-	if err != nil {
-		return rawCSVRow{}, fmt.Errorf("krx csv %s line %d high: %w", path, lineNo, err)
-	}
-	pl, err := parseCSVPriceField(rec[colIdx["low"]])
-	if err != nil {
-		return rawCSVRow{}, fmt.Errorf("krx csv %s line %d low: %w", path, lineNo, err)
-	}
-	pc, err := parseCSVPriceField(rec[colIdx["close"]])
-	if err != nil {
-		return rawCSVRow{}, fmt.Errorf("krx csv %s line %d close: %w", path, lineNo, err)
-	}
-	vv, err := parseCSVUnsignedInt(rec[colIdx["volume"]])
-	if err != nil {
-		return rawCSVRow{}, fmt.Errorf("krx csv %s line %d volume: %w", path, lineNo, err)
-	}
-	qv, err := fixed.QtyFromInt(vv)
-	if err != nil {
-		return rawCSVRow{}, fmt.Errorf("krx csv %s line %d volume: %w", path, lineNo, err)
-	}
-	ohlc := streamjsonl.OHLC{Open: po, High: ph, Low: pl, Close: pc}
-	isHalted := po.IsZero() || qv.IsZero()
-	if !isHalted && !ohlc.Valid() {
+	row := rawCSVRow{date: dt, open: vals[0], high: vals[1], low: vals[2], close: vals[3], volume: vals[4]}
+	probe := timeline.BarPayload{Open: row.open, High: row.high, Low: row.low, Close: row.close, Volume: row.volume}
+	if !isBarHalted(probe) && !isBarOHLCValid(probe) {
 		return rawCSVRow{}, fmt.Errorf("krx csv %s line %d (%s): invalid OHLC bounds", path, lineNo, dt.ISO())
 	}
-	return rawCSVRow{date: dt, ohlc: ohlc, volume: qv}, nil
+	return row, nil
 }
 
 func readKRXCSVRows(path string, cr *csv.Reader, colIdx map[string]int, maxCol int) (map[int]rawCSVRow, error) {
@@ -234,53 +217,45 @@ func readKRXCSVRows(path string, cr *csv.Reader, colIdx map[string]int, maxCol i
 	return byDate, nil
 }
 
-func buildKRXMarketBars(req krxCSVRequest, byDate map[int]rawCSVRow) []pit.MarketBar {
+func buildKRXMarketBars(req krxCSVRequest, byDate map[int]rawCSVRow) []timeline.BarPayload {
 	keys := make([]int, 0, len(byDate))
 	for k := range byDate {
 		keys = append(keys, k)
 	}
 	sort.Ints(keys)
-	var prevClose fixed.Price
-	out := make([]pit.MarketBar, 0, len(keys))
+	var prevClose fixed.Int128
+	out := make([]timeline.BarPayload, 0, len(keys))
 	for _, k := range keys {
 		row := byDate[k]
 		if row.date.After(req.toDate) {
 			continue
 		}
 		if row.date.Before(req.fromDate) {
-			if !row.ohlc.Close.IsZero() {
-				prevClose = row.ohlc.Close
+			if !row.close.IsZero() {
+				prevClose = row.close
 			}
 			continue
 		}
-		isHalted := row.ohlc.Open.IsZero() || row.volume.IsZero()
-		verified := !isHalted && isBarOnKRXTickGrid(row.ohlc, req.market, row.date)
-		out = append(out, pit.MarketBar{
-			Date:        row.date,
-			Symbol:      req.symbol,
-			Market:      req.market,
-			RawOpen:     row.ohlc.Open,
-			RawHigh:     row.ohlc.High,
-			RawLow:      row.ohlc.Low,
-			RawClose:    row.ohlc.Close,
-			PrevClose:   prevClose,
-			Volume:      row.volume,
-			IsHalted:    isHalted,
-			VerifiedRaw: verified,
-		})
-		if !row.ohlc.Close.IsZero() {
-			prevClose = row.ohlc.Close
+		halted := row.open.IsZero() || row.volume.IsZero()
+		b := timeline.BarPayload{
+			Date: row.date, Symbol: req.symbol, Open: row.open, High: row.high, Low: row.low, Close: row.close, PrevClose: prevClose, Volume: row.volume,
+		}
+		b.Flags = setBarFlag(0, timeline.FactFlagBarHalted, halted)
+		b.Flags = setBarFlag(b.Flags, timeline.FactFlagBarVerifiedRaw, !halted && isBarOnKRXTickGrid(b, req.board, row.date))
+		out = append(out, b)
+		if !row.close.IsZero() {
+			prevClose = row.close
 		}
 	}
 	return out
 }
 
-func LoadKRXRawCSV(req krxCSVRequest) ([]pit.MarketBar, error) {
+func LoadKRXRawCSV(req krxCSVRequest) ([]timeline.BarPayload, error) {
 	if err := opendart.ValidateKRXSymbol(req.symbol); err != nil {
 		return nil, err
 	}
-	if !instrument.IsKRXExchangeMarket(req.market) {
-		return nil, fmt.Errorf("%w: %d", instrument.ErrInvalidMarket, req.market)
+	if !isKRXBoard(req.board) {
+		return nil, fmt.Errorf("%w: %q", spec.ErrInvalidID, req.board)
 	}
 	if req.fromDate.IsZero() || req.toDate.IsZero() || req.fromDate.After(req.toDate) {
 		return nil, fmt.Errorf("krx csv %s: invalid date range %s..%s", req.symbol, req.fromDate.ISO(), req.toDate.ISO())

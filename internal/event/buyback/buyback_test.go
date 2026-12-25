@@ -15,8 +15,8 @@ func TestBuybackParserActionsAndAmendments(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc, ok := pd.Detail.(Doc)
-	if !ok || doc.Action != ActionAcquire || doc.Shares != 1_000_000 || doc.AmountKRW != 1_230_000_000_000 {
-		t.Fatalf("unexpected buyback acquire doc: %+v", doc)
+	if !ok || pd.AvailableTs != 0 || doc.DisclosureFamily() != event.FamilyBuyback || doc.Action != ActionAcquire || doc.Shares != 1_000_000 || doc.AmountKRW != 1_230_000_000_000 {
+		t.Fatalf("unexpected buyback acquire doc: pd=%+v doc=%+v", pd, doc)
 	}
 	if doc.StartDate != timeline.MakeDate(2026, time.April, 2) || doc.EndDate != timeline.MakeDate(2026, time.July, 1) {
 		t.Fatalf("unexpected dates: %+v", doc)

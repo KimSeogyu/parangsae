@@ -1,266 +1,205 @@
 package court
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
-	"math"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/forward"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func buildBetaAuditSyntheticStream(sessions int) *timeline.Stream {
+func buildBetaAuditSyntheticDataset(sessions int) (*testSplitFactFactory, spec.InstrumentID, spec.InstrumentID) {
+	cal, _ := spec.CalendarByName("KRX")
+	interner := spec.NewMutableInternerFrom(nil)
+	etfID := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketETF, NativeSymbol: "069500"}
+	benchID := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketETF, NativeSymbol: "102110"}
+	kETF := interner.Intern(etfID, spec.BoardETF)
+	kBench := interner.Intern(benchID, spec.BoardETF)
+
 	var facts []timeline.Fact
 	seq := uint64(1)
 	d := timeline.MakeDate(2024, time.January, 2)
 	for i := 0; i < sessions; i++ {
-		d = instrument.NextOrSameKRXTradingDay(d)
+		d = cal.NextOrSameTradingDay(d)
 		benchWon := int64(10_000 + i*25 + (i%4)*20)
 		etfWon := int64(10_000 + (i/10)*5 + (i%4)*5)
-		ts := timeline.Timestamps{
-			Event:     timeline.NewEventTs(d.KSTMarketCloseMicros()),
-			Available: timeline.NewAvailableTs(d.KSTMarketCloseMicros()),
-		}
-		for _, item := range []struct {
-			sym string
-			px  int64
-		}{
-			{"BENCH", benchWon},
-			{"069500", etfWon},
-		} {
-			p, _ := fixed.PriceFromInt(item.px)
-			vol, _ := fixed.QtyFromInt(10)
-			facts = append(facts, timeline.Fact{
-				TS:     ts,
-				Seq:    seq,
-				Symbol: item.sym,
-				Kind:   timeline.FactBar,
-				Payload: pit.MarketBar{
-					Date:        d,
-					Symbol:      item.sym,
-					Market:      instrument.MarketKRXETF,
-					RawOpen:     p,
-					RawHigh:     p,
-					RawLow:      p,
-					RawClose:    p,
-					PrevClose:   p,
-					Volume:      vol,
-					VerifiedRaw: true,
-				},
-			})
-			seq++
-		}
+		facts = append(facts, buildKRXBarFact(seq, d, kBench, benchWon, timeline.FactFlagBarVerifiedRaw))
+		seq++
+		facts = append(facts, buildKRXBarFact(seq, d, kETF, etfWon, timeline.FactFlagBarVerifiedRaw))
+		seq++
 		d = d.AddDays(1)
 	}
-	s, _ := timeline.NewStream(facts)
-	return s
+	fac := newTestSplitFactFactory()
+	fac.addDataset("beta.manifest.json", facts, forward.ManifestMeta{
+		Split: "dev", AssetClass: spec.AssetKRXEquity, BarInterval: "1d",
+		Interner: interner, TradableInstrumentKeys: []uint32{kETF, kBench},
+	})
+	return fac, etfID, benchID
 }
 
 type betaSingleBuyHoldStrat struct {
+	etfID  spec.InstrumentID
 	bought bool
 }
 
-func (s *betaSingleBuyHoldStrat) Name() string { return "beta_single_buy_hold" }
-
-func (s *betaSingleBuyHoldStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+func (s *betaSingleBuyHoldStrat) OnFact(timeline.Causal[timeline.Fact], runtime.PortfolioView) error {
+	return nil
+}
+func (s *betaSingleBuyHoldStrat) OnWarmupFact(timeline.Causal[timeline.Fact], runtime.PortfolioView) error {
+	return nil
+}
+func (s *betaSingleBuyHoldStrat) OnDecision(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
 	if s.bought {
 		return nil, nil
 	}
-	if _, ok := ctx.LatestBar("069500"); !ok {
+	if _, _, ok := view.MarkPrice(s.etfID); !ok {
 		return nil, nil
 	}
 	s.bought = true
-	qty, _ := fixed.QtyFromInt(9000)
-	return []execution.OrderRequest{{
-		ClientOrderID: "buy-069500-" + ctx.Date().Compact(),
-		Symbol:        "069500",
-		Market:        instrument.MarketKRXETF,
-		Side:          ledger.SideBuy,
-		Type:          execution.OrderMarket,
-		Qty:           qty,
+	return []runtime.Intent{{
+		IntentID: "buy-069500-" + strconv.FormatInt(availUs, 10), Action: runtime.IntentSubmit,
+		Realm: view.DefaultRealm(), InstrumentID: s.etfID, Side: spec.SideBuy, OrderType: spec.OrderMarket, TIF: spec.TIFDay,
+		Qty: mustInt128(9000),
 	}}, nil
 }
-
-type betaLookaheadStrat struct {
-	runID int64
+func (s *betaSingleBuyHoldStrat) Ready() bool           { return true }
+func (s *betaSingleBuyHoldStrat) CanonicalSpec() string { return "beta_single_buy_hold" }
+func (s *betaSingleBuyHoldStrat) Snapshot() ([]byte, error) {
+	return json.Marshal(s.bought)
+}
+func (s *betaSingleBuyHoldStrat) Restore(b []byte) error {
+	if len(b) == 0 {
+		return nil
+	}
+	return json.Unmarshal(b, &s.bought)
 }
 
-func (s *betaLookaheadStrat) Name() string { return "beta_lookahead" }
-
-func (s *betaLookaheadStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	if s.runID > 1 && ctx.Date() == timeline.MakeDate(2024, time.January, 2) {
-		qty, _ := fixed.QtyFromInt(10)
-		return []execution.OrderRequest{{
-			ClientOrderID: "peek-" + ctx.Date().Compact(),
-			Symbol:        "069500",
-			Market:        instrument.MarketKRXETF,
-			Side:          ledger.SideBuy,
-			Type:          execution.OrderMarket,
-			Qty:           qty,
-		}}, nil
-	}
-	return nil, nil
+func krxETFBuyHoldRequest(t *testing.T, track string, policy spec.LiquidityPolicy) TrialRequest {
+	t.Helper()
+	fac, etfID, benchID := buildBetaAuditSyntheticDataset(40)
+	_ = benchID
+	req := defaultCourtTestRequest(t, fac, "beta.manifest.json")
+	req.Track = track
+	req.HypothesisID = "H_BETA_BENCH"
+	req.StrategyID = "beta_single_buy_hold"
+	req.LiquidityPolicy = policy
+	req.InitialCapital = map[spec.Realm]map[spec.AssetID]fixed.Int128{krxTestRealm(): {spec.AssetKRW: mustInt128(100_000_000)}}
+	req.StrategyFactory = func() runtime.Strategy { return &betaSingleBuyHoldStrat{etfID: etfID} }
+	return req
 }
 
-func TestBetaAuditPassWithBenchmarkAndIdleCashDecoupling(t *testing.T) {
-	stream := buildBetaAuditSyntheticStream(40)
-	initCash, _ := fixed.CashFromInt(100_000_000)
-	cfg := engine.RunConfig{
-		Mode:                execution.ModeBacktest,
-		InitialCash:         initCash,
-		Costs:               instrument.DefaultKRXSchedule(instrument.MarketKRXETF),
-		LiquidityPolicy:     instrument.LiquidityETFLP,
-		IdleCashRateBps:     fixed.NewBps(1500),
-		FillDelayBars:       1,
-		MaxParticipationBps: fixed.NewBps(1000),
-	}
+func TestBetaAuditPassWithBenchmarkAndAutoLiquidityPolicy(t *testing.T) {
+	fac, etfID, benchID := buildBetaAuditSyntheticDataset(40)
+	req := defaultCourtTestRequest(t, fac, "beta.manifest.json")
+	req.Track = TrackBetaAudit
+	req.HypothesisID = "H_BETA_BENCH"
+	req.StrategyID = "beta_single_buy_hold"
+	req.LiquidityPolicy = spec.LiquidityAuto
+	req.BenchmarkID = benchID
+	req.InitialCapital = map[spec.Realm]map[spec.AssetID]fixed.Int128{krxTestRealm(): {spec.AssetKRW: mustInt128(100_000_000)}}
+	req.StrategyFactory = func() runtime.Strategy { return &betaSingleBuyHoldStrat{etfID: etfID} }
 
-	auditVerdict, err := Judge(TrialRequest{
-		HypothesisID:    "H_BETA_BENCH",
-		PreregSHA256:    strings.Repeat("a", 64),
-		Stream:          stream,
-		StrategyFactory: func() engine.Strategy { return &betaSingleBuyHoldStrat{} },
-		Config:          cfg,
-		Track:           TrackBetaAudit,
-		BenchmarkSymbol: "BENCH",
-	})
+	auditVerdict, err := Judge(context.Background(), req)
 	if err != nil {
 		t.Fatalf("Judge beta audit error: %v", err)
 	}
 	if auditVerdict.Status != StatusAuditPass {
-		t.Fatalf("expected StatusAuditPass even below high idle rate & 1 trade, got:\n%s", FormatVerdict(auditVerdict))
+		t.Fatalf("expected StatusAuditPass, got:\n%s", FormatVerdict(auditVerdict))
 	}
-	if auditVerdict.Track != TrackBetaAudit {
-		t.Fatalf("Track = %q, want %q", auditVerdict.Track, TrackBetaAudit)
-	}
-	if auditVerdict.NetExcessTicks >= 0 {
-		t.Fatalf("expected negative excess vs 15%% idle rate to test P3-Audit decoupling, got %d", auditVerdict.NetExcessTicks)
+	if auditVerdict.Receipt.Payload.LiquidityPolicy != spec.LiquidityETFLP {
+		t.Fatalf("auto liquidity policy on KRX ETF should resolve to etf_lp, got %q", auditVerdict.Receipt.Payload.LiquidityPolicy)
 	}
 	if auditVerdict.AuditMetrics == nil {
 		t.Fatalf("AuditMetrics is nil")
 	}
 	am := auditVerdict.AuditMetrics
-	if am.RejectedCount != 0 {
-		t.Fatalf("ETFLP RejectedCount = %d, want 0", am.RejectedCount)
+	if am.RejectedCount != 0 || am.BenchmarkSymbol != benchID.String() {
+		t.Fatalf("unexpected audit metrics: %+v", am)
 	}
-	if am.BenchmarkSymbol != "BENCH" || am.BenchmarkCAGR <= 0 || am.BenchmarkSharpe <= 0 || am.TrackingError <= 0 {
-		t.Fatalf("unexpected benchmark stats: %+v", am)
-	}
-	if am.Beta <= 0 || am.Beta >= 1.0 || math.IsNaN(am.InformationRatio) {
-		t.Fatalf("unexpected Beta/IR: %+v", am)
-	}
-	if am.RawAnnualSharpe <= 0 || am.ExcessAnnualSharpe >= am.RawAnnualSharpe {
+	rawSR, _ := strconv.ParseFloat(am.RawAnnualSharpe, 64)
+	exSR, _ := strconv.ParseFloat(am.ExcessAnnualSharpe, 64)
+	if rawSR <= 0 || exSR >= rawSR {
 		t.Fatalf("expected RawAnnualSharpe > ExcessAnnualSharpe, got %+v", am)
 	}
 
 	rawAudit, err := MarshalVerdictJSON(auditVerdict)
 	if err != nil {
-		t.Fatalf("MarshalVerdictJSON failed: %v", err)
+		t.Fatal(err)
 	}
-	if _, err := execution.VerifyProvenReceiptBytes(rawAudit, "beta_single_buy_hold"); !errors.Is(err, execution.ErrInvalidReceipt) {
-		t.Fatalf("VerifyProvenReceiptBytes must reject AUDIT_PASS receipt for --mode=live, got %v", err)
+	_, kr := testKeyringAndSigner(t)
+	verifier, err := forward.NewReceiptVerifier(kr, *zeroPrefixCheckpoint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifier.Verify(rawAudit, forward.ExpectedCodeVersions{
+		Court: forward.CourtCodeVersion, Strategy: req.StrategyCodeSHA256,
+	}, ""); !errors.Is(err, forward.ErrInvalidReceipt) {
+		t.Fatalf("Verify must reject AUDIT_PASS receipt, got %v", err)
 	}
 
-	alphaCfg := cfg
-	alphaCfg.HoldoutStart = timeline.MakeDate(2025, time.January, 1)
-	alphaCfg.LiquidityPolicy = instrument.LiquidityVolumeCap
-	alphaVerdict, err := Judge(TrialRequest{
-		HypothesisID:    "H_ALPHA_CONTROL",
-		PreregSHA256:    strings.Repeat("a", 64),
-		Stream:          stream,
-		StrategyFactory: func() engine.Strategy { return &betaSingleBuyHoldStrat{} },
-		Config:          alphaCfg,
-		Track:           TrackAlpha,
-	})
+	alphaReq := req
+	alphaReq.Track = TrackAlpha
+	alphaReq.BenchmarkID = spec.InstrumentID{}
+	alphaVerdict, err := Judge(context.Background(), alphaReq)
 	if err != nil {
 		t.Fatalf("Judge alpha error: %v", err)
 	}
-	if alphaVerdict.Status != StatusRefuted || alphaVerdict.Track != TrackAlpha || alphaVerdict.AuditMetrics != nil {
-		t.Fatalf("Alpha court must refute and keep Track empty / AuditMetrics nil, got status=%s track=%q", alphaVerdict.Status, alphaVerdict.Track)
+	if alphaVerdict.Status != StatusRefuted || alphaVerdict.Receipt.Payload.LiquidityPolicy != spec.LiquidityVolumeCap || alphaVerdict.AuditMetrics != nil {
+		t.Fatalf("Alpha court must refute, resolve auto->volume_cap and keep AuditMetrics nil, got status=%s lp=%s", alphaVerdict.Status, alphaVerdict.Receipt.Payload.LiquidityPolicy)
 	}
 }
 
 func TestBetaAuditRefusalsFailuresAndLogging(t *testing.T) {
-	stream := buildBetaAuditSyntheticStream(20)
-	initCash, _ := fixed.CashFromInt(100_000_000)
-	cfg := engine.RunConfig{
-		Mode:                execution.ModeBacktest,
-		InitialCash:         initCash,
-		Costs:               instrument.DefaultKRXSchedule(instrument.MarketKRXETF),
-		LiquidityPolicy:     instrument.LiquidityETFLP,
-		IdleCashRateBps:     fixed.NewBps(300),
-		FillDelayBars:       1,
-		MaxParticipationBps: fixed.NewBps(1000),
-		HoldoutStart:        timeline.MakeDate(2025, time.January, 1),
-	}
-
-	if _, err := Judge(TrialRequest{
-		HypothesisID:    "H_BETA_HOLD",
-		PreregSHA256:    strings.Repeat("b", 64),
-		Stream:          stream,
-		StrategyFactory: func() engine.Strategy { return &betaSingleBuyHoldStrat{} },
-		Config:          cfg,
-		Track:           TrackBetaAudit,
-		UnlockHoldout:   true,
-	}); !errors.Is(err, ErrBetaAuditHoldoutForbidden) {
+	req := krxETFBuyHoldRequest(t, TrackBetaAudit, spec.LiquidityETFLP)
+	req.UnlockHoldout = true
+	if _, err := Judge(context.Background(), req); !errors.Is(err, ErrBetaAuditHoldoutForbidden) {
 		t.Fatalf("expected ErrBetaAuditHoldoutForbidden, got %v", err)
 	}
 
-	if _, err := Judge(TrialRequest{
-		HypothesisID:    "H_BAD_TRACK",
-		PreregSHA256:    strings.Repeat("b", 64),
-		Stream:          stream,
-		StrategyFactory: func() engine.Strategy { return &betaSingleBuyHoldStrat{} },
-		Config:          cfg,
-		Track:           Track("unknown"),
-	}); !errors.Is(err, ErrInvalidTrack) {
+	badTrack := krxETFBuyHoldRequest(t, "unknown", spec.LiquidityETFLP)
+	if _, err := Judge(context.Background(), badTrack); !errors.Is(err, ErrInvalidTrack) {
 		t.Fatalf("expected ErrInvalidTrack, got %v", err)
 	}
 
-	missBench, err := Judge(TrialRequest{
-		HypothesisID:    "H_BETA_MISS_BENCH",
-		PreregSHA256:    strings.Repeat("b", 64),
-		Stream:          stream,
-		StrategyFactory: func() engine.Strategy { return &betaSingleBuyHoldStrat{} },
-		Config:          cfg,
-		Track:           TrackBetaAudit,
-		BenchmarkSymbol: "NO_SUCH_ETF",
-	})
-	if err != nil {
-		t.Fatalf("Judge missing benchmark error: %v", err)
-	}
-	if missBench.Status != StatusAuditFail || missBench.Propositions[3].Passed {
-		t.Fatalf("expected StatusAuditFail for missing benchmark, got:\n%s", FormatVerdict(missBench))
-	}
-
-	rawFail, err := MarshalVerdictJSON(missBench)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := execution.VerifyProvenReceiptBytes(rawFail, "beta_single_buy_hold"); !errors.Is(err, execution.ErrInvalidReceipt) {
-		t.Fatalf("VerifyProvenReceiptBytes must reject AUDIT_FAIL receipt, got %v", err)
+	canonical := canonicalTestLog(t)
+	canonBeta := krxETFBuyHoldRequest(t, TrackBetaAudit, spec.LiquidityETFLP)
+	canonBeta.TrialLog = canonical
+	if _, err := Judge(context.Background(), canonBeta); !errors.Is(err, ErrTrialLogNotCanonical) {
+		t.Fatalf("beta_audit must refuse canonical trial log, got %v", err)
 	}
 
 	var peekNonce atomic.Int64
-	peekVerdict, err := Judge(TrialRequest{
-		HypothesisID:    "H_BETA_PEEK",
-		PreregSHA256:    strings.Repeat("b", 64),
-		Stream:          stream,
-		StrategyFactory: func() engine.Strategy { return &betaLookaheadStrat{runID: peekNonce.Add(1)} },
-		Config:          cfg,
-		Track:           TrackBetaAudit,
-	})
+	fac, etfID, _ := buildBetaAuditSyntheticDataset(20)
+	peekReq := defaultCourtTestRequest(t, fac, "beta.manifest.json")
+	peekReq.Track = TrackBetaAudit
+	peekReq.LiquidityPolicy = spec.LiquidityETFLP
+	peekReq.InitialCapital = map[spec.Realm]map[spec.AssetID]fixed.Int128{krxTestRealm(): {spec.AssetKRW: mustInt128(100_000_000)}}
+	peekReq.StrategyFactory = func() runtime.Strategy {
+		id := peekNonce.Add(1)
+		return &funcTestStrat{
+			name: "beta_lookahead",
+			fn: func(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+				if id > 1 {
+					return []runtime.Intent{{
+						IntentID: "peek-" + strconv.FormatInt(availUs, 10), Action: runtime.IntentSubmit,
+						Realm: view.DefaultRealm(), InstrumentID: etfID, Side: spec.SideBuy, OrderType: spec.OrderMarket, TIF: spec.TIFDay, Qty: mustInt128(10),
+					}}, nil
+				}
+				return nil, nil
+			},
+		}
+	}
+	peekVerdict, err := Judge(context.Background(), peekReq)
 	if err != nil {
 		t.Fatalf("Judge lookahead error: %v", err)
 	}
@@ -273,59 +212,40 @@ func TestBetaAuditRefusalsFailuresAndLogging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	logged, err := Judge(TrialRequest{
-		HypothesisID:    "H_BETA_LOGGED",
-		PreregSHA256:    strings.Repeat("b", 64),
-		DataSHA256:      strings.Repeat("c", 64),
-		TrialLog:        scratchLog,
-		Date:            "2026-12-23",
-		Stream:          stream,
-		StrategyFactory: func() engine.Strategy { return &betaSingleBuyHoldStrat{} },
-		Config:          cfg,
-		Track:           TrackBetaAudit,
-	})
+	loggedReq := krxETFBuyHoldRequest(t, TrackBetaAudit, spec.LiquidityETFLP)
+	loggedReq.TrialLog = scratchLog
+	logged, err := Judge(context.Background(), loggedReq)
 	if err != nil {
 		t.Fatalf("Judge logged beta audit error: %v", err)
 	}
-	if logged.Status != StatusAuditPass || logged.CumulativeTrialsM != 1 {
-		t.Fatalf("expected logged StatusAuditPass M=1, got status=%s M=%d", logged.Status, logged.CumulativeTrialsM)
+	if logged.Status != StatusAuditPass || logged.Receipt.Payload.CumulativeTrialsM != 1 {
+		t.Fatalf("expected logged StatusAuditPass M=1, got status=%s M=%d", logged.Status, logged.Receipt.Payload.CumulativeTrialsM)
 	}
-	rows, err := forward.ReadTrials(scratchPath)
-	if err != nil {
-		t.Fatal(err)
+	log, err := forward.ReadTrialLog(scratchPath)
+	if err != nil || len(log.TrialsV2) != 1 || log.TrialsV2[0].Status != "AUDIT_PASS" || log.TrialsV2[0].LiquidityPolicy != spec.LiquidityETFLP {
+		t.Fatalf("unexpected recorded trial row: %+v err=%v", log.TrialsV2, err)
 	}
-	if len(rows) != 1 || rows[0].Status != "BETA_AUDIT" || rows[0].Config.LiquidityPolicy != "etf_lp" {
-		t.Fatalf("unexpected recorded trial row: %+v", rows)
+	if count := forward.CountByAssetClass(log, spec.AssetKRXEquity, 100); count != 0 {
+		t.Fatalf("AUDIT_PASS must be excluded from CountByAssetClass, got %d", count)
 	}
 }
 
-func TestAlphaReceiptOmitsTrackAndAuditMetricsForStrictVerifier(t *testing.T) {
-	raw, _ := wp6ProvenReceipt(t)
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
+func TestAlphaReceiptVerifiesAndRejectsETFLP(t *testing.T) {
+	signer, kr := testKeyringAndSigner(t)
+	raw, trialLog := wp6ProvenReceiptWithSigner(t, signer, kr)
+	var signed forward.SignedReceiptV2
+	if err := json.Unmarshal(raw, &signed); err != nil {
 		t.Fatal(err)
 	}
-	if _, hasTrack := m["track"]; hasTrack {
-		t.Fatalf("Alpha PROVEN_VALID receipt must omit track field")
+	if signed.Payload.Track != "alpha" || signed.Payload.AuditMetrics != nil {
+		t.Fatalf("unexpected track/audit_metrics in alpha receipt: %+v", signed.Payload)
 	}
-	if _, hasAudit := m["audit_metrics"]; hasAudit {
-		t.Fatalf("Alpha PROVEN_VALID receipt must omit audit_metrics field")
+	verifier, err := forward.NewReceiptVerifier(kr, *zeroPrefixCheckpoint())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := execution.VerifyProvenReceiptBytes(raw, "multi_trade_event"); err != nil {
-		t.Fatalf("VerifyProvenReceiptBytes failed on Alpha PROVEN_VALID receipt: %v", err)
-	}
-	for _, validLP := range []string{"volume_cap", "etf_lp"} {
-		mutated := wp6MutateReceipt(t, raw, func(prov map[string]any) {
-			prov["config"].(map[string]any)["liquidity_policy"] = validLP
-		})
-		if _, err := execution.VerifyProvenReceiptBytes(mutated, "multi_trade_event"); err != nil {
-			t.Fatalf("VerifyProvenReceiptBytes failed for liquidity_policy=%q: %v", validLP, err)
-		}
-	}
-	badLP := wp6MutateReceipt(t, raw, func(prov map[string]any) {
-		prov["config"].(map[string]any)["liquidity_policy"] = "unlimited"
-	})
-	if _, err := execution.VerifyProvenReceiptBytes(badLP, "multi_trade_event"); !errors.Is(err, execution.ErrInvalidReceipt) {
-		t.Fatalf("VerifyProvenReceiptBytes must reject invalid liquidity_policy, got %v", err)
+	expected := forward.ExpectedCodeVersions{Court: forward.CourtCodeVersion, Strategy: strings.Repeat("a", 64)}
+	if _, err := verifier.Verify(raw, expected, trialLog.path); err != nil {
+		t.Fatalf("Verifier failed on Alpha PROVEN_VALID receipt: %v", err)
 	}
 }

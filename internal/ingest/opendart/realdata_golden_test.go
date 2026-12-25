@@ -49,16 +49,21 @@ func TestRealDARTDocsKeepTableCellDelimiters(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.rceptNo, err)
 		}
-		if doc.OfferPrice.Ticks() != tc.wantPx*fixed.Scale {
-			t.Fatalf("%s: OfferPrice ticks=%d, want %d won", tc.rceptNo, doc.OfferPrice.Ticks(), tc.wantPx)
+		wantPx, err := fixed.Int128FromInt(tc.wantPx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if doc.OfferPrice != wantPx {
+			t.Fatalf("%s: OfferPrice=%s, want %d won", tc.rceptNo, doc.OfferPrice, tc.wantPx)
 		}
 	}
 	oci, err := tender.ParseOfferDoc(event.DisclosureInput{RceptNo: "20230728000579", RceptDt: "2023-07-28", StockCode: "456040", ReportName: "공개매수신고서", PlainText: readRealTenderDoc(t, root, "20230728000579")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if oci.OfferPrice.Ticks() != 139_000*fixed.Scale {
-		t.Fatalf("20230728000579: OfferPrice ticks=%d, want 139000 won", oci.OfferPrice.Ticks())
+	wantOCI, _ := fixed.Int128FromInt(139_000)
+	if oci.OfferPrice != wantOCI {
+		t.Fatalf("20230728000579: OfferPrice=%s, want 139000 won", oci.OfferPrice)
 	}
 	unconditional := []struct{ rceptNo, date, symbol, name string }{
 		{"20240418000003", "2024-04-18", "115390", "공개매수신고서"},

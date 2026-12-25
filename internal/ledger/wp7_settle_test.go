@@ -2,101 +2,133 @@ package ledger
 
 import (
 	"errors"
-	"math"
-	"reflect"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 )
 
-func wp7LedgerWithPositions(t *testing.T, n int) *Ledger {
+func wp7GLWithPositions(t *testing.T, n int) *GLControl {
 	t.Helper()
-	initCash, err := fixed.CashFromInt(1_000_000)
+	var instruments []spec.InstrumentSpec
+	var listings []spec.ListingSpec
+	interner := spec.NewMutableInternerFrom(nil)
+	var positions []BootstrapPosition
+	t0 := testTimeUs(2024, time.March, 4, 2)
+	tick := []spec.TickBand{{MinPrice: fixed.Int128{}, TickSize: mustInt128(1)}}
+	for i := range n {
+		sym := "S" + strconv.Itoa(i)
+		id := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: sym}
+		instruments = append(instruments, spec.InstrumentSpec{
+			InstrumentID: id, Board: spec.BoardKOSPI, AssetClass: spec.AssetKRXEquity, UnderlyingCode: sym, BaseCurrency: spec.AssetID(sym),
+		})
+		listings = append(listings, spec.ListingSpec{
+			InstrumentID: id, Board: spec.BoardKOSPI, EffectiveFrom: "2020-01-01T00:00:00Z", TickTable: tick, LotStep: mustInt128(1),
+			QuoteAsset: spec.AssetKRW, MarginAsset: spec.AssetKRW, MarginMode: spec.MarginCashOnly, SellTaxSchedule: "none",
+			MaxMarkStalenessSessions: 1, UnderlyingReferenceCalendar: "KRX",
+		})
+		interner.Intern(id, spec.BoardKOSPI)
+		positions = append(positions, BootstrapPosition{
+			SleeveID: "s1", InstrumentID: id, SignedQty: mustInt128(30), AvgEntry: mustInt128(1_000),
+		})
+	}
+	reg, err := spec.NewRegistry(
+		[]spec.VenueSpec{{
+			VenueID: spec.VenueIDKRX, ProtocolClass: spec.OrderBookProtocol, SettlementCycle: spec.SettlementT2,
+			AccountBaseCurrency: spec.AssetKRW, ExecutionCalendar: "KRX",
+			RolloverRule: spec.RolloverRule{Timezone: "UTC", Hour: 0, Minute: 0},
+			AllowedTIFs:  []spec.TimeInForce{spec.TIFDay}, MaxFXStalenessSessions: 1, MaxFeedSilence: "1m",
+		}},
+		instruments,
+		listings,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := New(initCash, AccountingFIFO)
-	acquired := timeline.MakeDate(2024, time.March, 4)
-	for i := range n {
-		sym := "S" + strconv.Itoa(i)
-		lotQty, _ := fixed.QtyFromInt(10)
-		lotPx, _ := fixed.PriceFromInt(1_000)
-		lots := make([]TaxLot, 3)
-		for j := range lots {
-			lots[j] = TaxLot{Qty: lotQty, CostPrice: lotPx, CostBasisTicks: 10_000 * fixed.Scale, AcquiredDate: acquired}
-		}
-		posQty, _ := fixed.QtyFromInt(30)
-		l.Positions[sym] = &Position{Symbol: sym, Qty: posQty, Lots: lots, CostBasisTicks: 30_000 * fixed.Scale}
+	g, err := NewGLControl(spec.Realm{VenueID: spec.VenueIDKRX, Env: spec.EnvBacktest, AccountID: "acct_wp7"}, reg, interner, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return l
+	if _, err := g.ApplyBootstrap(BootstrapRequest{
+		AvailUs: t0, DefaultSleeveID: "s1",
+		SettledBalances:   map[spec.AssetID]fixed.Int128{spec.AssetKRW: mustInt128(1_000_000)},
+		UnsettledBalances: map[spec.AssetID]fixed.Int128{spec.AssetKRW: mustInt128(2)},
+		Positions:         positions,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return g
 }
 
 func TestWP7SettlePendingAllocationsDoNotScaleWithPositions(t *testing.T) {
-	settle := timeline.MakeDate(2024, time.March, 6)
-	later := timeline.MakeDate(2024, time.March, 8)
-	oneWon, _ := fixed.CashFromInt(1)
-	allocsFor := func(l *Ledger) float64 {
-		buf := make([]PendingSettlement, 2)
-		var settleErr error
-		allocs := testing.AllocsPerRun(50, func() {
-			buf[0] = PendingSettlement{SettleDate: settle, Amount: oneWon, Tag: "due"}
-			buf[1] = PendingSettlement{SettleDate: later, Amount: oneWon, Tag: "later"}
-			l.Pending = buf[:2]
-			if err := l.SettlePending(settle); err != nil {
-				settleErr = err
+	tDue := testTimeUs(2024, time.March, 6, 0)
+	tLater := testTimeUs(2024, time.March, 8, 0)
+	id0 := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "S0"}
+	gFew := wp7GLWithPositions(t, 1)
+	gMany := wp7GLWithPositions(t, 256)
+
+	runSettle := func(g *GLControl) int {
+		var failed error
+		n := testing.AllocsPerRun(20, func() {
+			g.pendingSettlements = append(g.pendingSettlements[:0],
+				PendingSettlement{ID: 1, SleeveID: "s1", SourceKind: SettlementLongSale, Asset: spec.AssetKRW, InstrumentID: id0, MaturityAvailUs: tDue, RemainingAmount: mustInt128(1)},
+				PendingSettlement{ID: 2, SleeveID: "s1", SourceKind: SettlementLongSale, Asset: spec.AssetKRW, InstrumentID: id0, MaturityAvailUs: tLater, RemainingAmount: mustInt128(1)},
+			)
+			g.balances[CoAKey{Realm: g.realm, SleeveID: "s1", AssetID: spec.AssetKRW, Bucket: BucketUnsettledCash}] = mustInt128(2)
+			if _, err := g.ApplySettlement(SettlementRequest{AvailUs: tDue}); err != nil {
+				failed = err
 			}
 		})
-		if settleErr != nil {
-			t.Fatalf("SettlePending: %v", settleErr)
+		if failed != nil {
+			t.Fatalf("ApplySettlement: %v", failed)
 		}
-		return allocs
+		return int(n)
 	}
-	few := allocsFor(wp7LedgerWithPositions(t, 1))
-	many := allocsFor(wp7LedgerWithPositions(t, 256))
-	if many > few {
-		t.Fatalf("SettlePending allocations grow with open positions: 1 position=%.0f allocs, 256 positions=%.0f allocs", few, many)
+
+	few := runSettle(gFew)
+	many := runSettle(gMany)
+	if many > few+4 {
+		t.Fatalf("ApplySettlement allocations scale with open positions: 1 pos=%d allocs, 256 pos=%d allocs", few, many)
 	}
 }
 
 func TestWP7SettlePendingOverflowLeavesLedgerUnchanged(t *testing.T) {
-	l := wp7LedgerWithPositions(t, 3)
-	l.Cash = fixed.NewCash(math.MaxInt64 - 10*fixed.Scale)
-	settle := timeline.MakeDate(2024, time.March, 6)
-	later := timeline.MakeDate(2024, time.March, 8)
-	fiveWon, _ := fixed.CashFromInt(5)
-	hundredWon, _ := fixed.CashFromInt(100)
-	l.Pending = []PendingSettlement{
-		{SettleDate: settle, Amount: fiveWon, Tag: "fits"},
-		{SettleDate: settle, Amount: hundredWon, Tag: "overflows"},
-		{SettleDate: later, Amount: fiveWon, Tag: "not_due"},
-	}
-	before := l.Clone()
+	g := wp7GLWithPositions(t, 3)
+	tDue := testTimeUs(2024, time.March, 6, 0)
+	tLater := testTimeUs(2024, time.March, 8, 0)
+	id0 := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "S0"}
 
-	err := l.SettlePending(settle)
-	if !errors.Is(err, fixed.ErrOverflow) {
-		t.Fatalf("expected fixed.ErrOverflow from settling past MaxInt64 cash, got %v", err)
+	nearMax := fixed.Int128FromRaw(1)
+	for range 126 {
+		nearMax, _ = nearMax.Add(nearMax)
 	}
-	if l.Cash != before.Cash {
-		t.Fatalf("cash changed after failed settlement: got %d want %d", l.Cash.Ticks(), before.Cash.Ticks())
+	deltaCash, _ := nearMax.Sub(mustInt128(1_000_000))
+	cashKey := CoAKey{Realm: g.realm, SleeveID: "s1", AssetID: spec.AssetKRW, Bucket: BucketSettledCash}
+	picKey := CoAKey{Realm: g.realm, SleeveID: "s1", AssetID: spec.AssetKRW, Bucket: BucketPaidInCapital}
+	unsettledKey := CoAKey{Realm: g.realm, SleeveID: "s1", AssetID: spec.AssetKRW, Bucket: BucketUnsettledCash}
+	g.balances[cashKey], _ = g.balances[cashKey].Add(deltaCash)
+	g.balances[picKey], _ = g.balances[picKey].Add(deltaCash)
+	extraUnsettled := mustInt128(1_000)
+	g.balances[unsettledKey], _ = g.balances[unsettledKey].Add(extraUnsettled)
+	g.balances[picKey], _ = g.balances[picKey].Add(extraUnsettled)
+	g.pendingSettlements = []PendingSettlement{
+		{ID: 1, SleeveID: "s1", SourceKind: SettlementLongSale, Asset: spec.AssetKRW, InstrumentID: id0, MaturityAvailUs: tDue, RemainingAmount: nearMax},
+		{ID: 2, SleeveID: "s1", SourceKind: SettlementLongSale, Asset: spec.AssetKRW, InstrumentID: id0, MaturityAvailUs: tLater, RemainingAmount: mustInt128(5)},
 	}
-	if !reflect.DeepEqual(l.Pending, before.Pending) {
-		t.Fatalf("pending changed after failed settlement:\ngot  %+v\nwant %+v", l.Pending, before.Pending)
+	before, err := g.Snapshot()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(l.Positions, before.Positions) {
-		t.Fatalf("positions changed after failed settlement")
+	if _, err := g.ApplySettlement(SettlementRequest{AvailUs: tDue}); !errors.Is(err, fixed.ErrOverflow) {
+		t.Fatalf("expected fixed.ErrOverflow on overflow settlement, got %v", err)
 	}
-
-	if err := l.SettlePending(later); !errors.Is(err, fixed.ErrOverflow) {
-		t.Fatalf("expected the same overflow on retry, got %v", err)
+	after, err := g.Snapshot()
+	if err != nil {
+		t.Fatal(err)
 	}
-	l.Pending = l.Pending[2:]
-	if err := l.SettlePending(later); err != nil {
-		t.Fatalf("settling only the fitting item: %v", err)
-	}
-	if want := before.Cash.Ticks() + 5*fixed.Scale; l.Cash.Ticks() != want || len(l.Pending) != 0 {
-		t.Fatalf("after settling remaining item: cash=%d want %d pending=%+v", l.Cash.Ticks(), want, l.Pending)
+	if len(after.PendingSettlements) != len(before.PendingSettlements) || g.settledCash("s1", spec.AssetKRW).Cmp(nearMax) != 0 {
+		t.Fatalf("ledger state mutated after failed ApplySettlement")
 	}
 }

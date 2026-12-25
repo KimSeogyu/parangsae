@@ -6,10 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/broker/kis"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/venue/kis"
 )
 
 func w2ReverseSplit(effective timeline.Date) []opendart.CorpActionEvent {
@@ -25,7 +26,7 @@ func w2ReverseSplit(effective timeline.Date) []opendart.CorpActionEvent {
 }
 
 func w2HaltedReverseSplitBars(t *testing.T) []kis.DualDailyBar {
-	kospi := instrument.MarketKRXKOSPI
+	kospi := spec.BoardKOSPI
 	d := func(day int) timeline.Date { return timeline.MakeDate(2024, time.December, day) }
 	return []kis.DualDailyBar{
 		wp5Dual(t, "005930", kospi, d(23), 188_000, 188_000, 188_000, 188_000, 100, 1_880_000),
@@ -39,15 +40,15 @@ func TestW2FractionalSplitDuringHaltPricesCashInLieuAtFirstTradableOpen(t *testi
 	t.Parallel()
 	dual := w2HaltedReverseSplitBars(t)
 	_, recs, err := ReconcileSymbolTimeline(reconcileRequest{
-		symbol: "005930", market: instrument.MarketKRXKOSPI,
+		symbol: "005930", board: spec.BoardKOSPI,
 		fromDate: dual[0].Bar.Date, toDate: dual[3].Bar.Date, kisDualBars: dual, dartActions: w2ReverseSplit(dual[1].Bar.Date),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	splits := wp5CorpRecords(recs, "SPLIT")
-	if len(splits) != 1 || splits[0].CorpAction.CashPerShare != wp5Price(t, 1_900_000) {
-		t.Fatalf("expected one SPLIT priced at the 1900000 KRW resumption open instead of the halted pre-split 188000, got %+v", recs)
+	splits := wp5CorpRecords(recs, timeline.CorpActionSplit)
+	if len(splits) != 1 || splits[0].Payload.CashPerShare.Cmp(wp5Price(t, 1_900_000)) != 0 {
+		t.Fatalf("expected one SPLIT priced at the 1900000 KRW resumption open instead of the halted pre-split 188000, got %s %+v", fixed.FormatInt128(splits[0].Payload.CashPerShare), recs)
 	}
 }
 
@@ -55,7 +56,7 @@ func TestW2FractionalSplitWithOnlyHaltedBarsFailsClosed(t *testing.T) {
 	t.Parallel()
 	dual := w2HaltedReverseSplitBars(t)[:3]
 	_, recs, err := ReconcileSymbolTimeline(reconcileRequest{
-		symbol: "005930", market: instrument.MarketKRXKOSPI,
+		symbol: "005930", board: spec.BoardKOSPI,
 		fromDate: dual[0].Bar.Date, toDate: dual[2].Bar.Date, kisDualBars: dual, dartActions: w2ReverseSplit(dual[1].Bar.Date),
 	})
 	if !errors.Is(err, ErrSurvivorshipGap) {

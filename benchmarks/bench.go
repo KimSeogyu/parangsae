@@ -1,197 +1,227 @@
-// Package benchmarks provides reproducible throughput, L2 matching, and causality benchmark helpers.
 package benchmarks
 
 import (
+	"context"
+	"fmt"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/court"
-	"github.com/KimSeogyu/parangsae/engine"
-	"github.com/KimSeogyu/parangsae/fixed"
-	"github.com/KimSeogyu/parangsae/instrument"
-	"github.com/KimSeogyu/parangsae/timeline"
+	"github.com/KimSeogyu/parangsae/internal/court"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-const (
-	defaultBenchSymbols = 4
-	defaultBenchSteps   = 252
-)
-
-// BenchmarkConfig configures synthetic multi-symbol throughput and causality benchmarks.
-type BenchmarkConfig struct {
-	// Symbols is the number of synthetic instruments in the stream.
-	Symbols int
-
-	// Steps is the number of causal decision timestamps in the stream.
-	Steps int
-
-	// Market specifies the venue and cost schedule rules.
-	Market instrument.Market
-
-	// InitialCashTicks sets starting cash in 10^8 ticks (defaults to 100,000,000 units).
-	InitialCashTicks int64
+type rebalanceBenchStrategy struct {
+	realm   spec.Realm
+	ids     []spec.InstrumentID
+	everyN  int
+	step    int
+	lastDay int
 }
 
-// BenchSummary captures execution throughput, fills, and conservation verification status.
-type BenchSummary struct {
-	// Symbols is the number of instruments evaluated.
-	Symbols int
-
-	// Steps is the number of causal steps processed.
-	Steps int
-
-	// Fills is the total executed fill count.
-	Fills int
-
-	// RejectedOrders is the total rejected order count.
-	RejectedOrders int
-
-	// FinalEquityTicks is ending mark-to-market equity in 10^8 fixed-point ticks.
-	FinalEquityTicks int64
-
-	// ElapsedNs is wall-clock duration in nanoseconds.
-	ElapsedNs int64
-
-	// ThroughputPerSec is processed facts per second.
-	ThroughputPerSec float64
-
-	// ConservationOK reports whether 0-tick ledger conservation held throughout.
-	ConservationOK bool
-
-	// VerdictStatus reports the court status when court evaluation was run.
-	VerdictStatus court.Status
+// NewRebalanceBenchStrategy returns a deterministic periodic equal-weight KRX ETF strategy.
+func NewRebalanceBenchStrategy(realm spec.Realm, ids []spec.InstrumentID, everyN int) runtime.Strategy {
+	return &rebalanceBenchStrategy{realm: realm, ids: ids, everyN: max(1, everyN)}
 }
 
-func normalizeConfig(cfg BenchmarkConfig) (BenchmarkConfig, error) {
-	if cfg.Symbols <= 0 {
-		cfg.Symbols = defaultBenchSymbols
+func (*rebalanceBenchStrategy) CanonicalSpec() string { return "bench_rebalance" }
+func (*rebalanceBenchStrategy) Ready() bool           { return true }
+func (*rebalanceBenchStrategy) Snapshot() ([]byte, error) {
+	return nil, nil
+}
+func (*rebalanceBenchStrategy) Restore([]byte) error { return nil }
+func (s *rebalanceBenchStrategy) OnFact(ev timeline.Causal[timeline.Fact], _ runtime.PortfolioView) error {
+	if ev.Value().Kind == timeline.FactBar {
+		s.step++
 	}
-	if cfg.Steps <= 0 {
-		cfg.Steps = defaultBenchSteps
+	return nil
+}
+func (s *rebalanceBenchStrategy) OnWarmupFact(ev timeline.Causal[timeline.Fact], v runtime.PortfolioView) error {
+	return s.OnFact(ev, v)
+}
+
+func (s *rebalanceBenchStrategy) OnDecision(_ int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+	if s.step == 0 || s.step == s.lastDay || (s.step/max(1, len(s.ids)))%s.everyN != 0 {
+		return nil, nil
 	}
-	if cfg.Market == 0 {
-		cfg.Market = instrument.MarketUS
-	}
-	if cfg.InitialCashTicks <= 0 {
-		cash, err := fixed.CashFromInt(100_000_000)
-		if err != nil {
-			return BenchmarkConfig{}, err
+	s.lastDay = s.step
+	var sells, buys []runtime.Intent
+	for i, id := range s.ids {
+		pos := view.Position(s.realm, id).NetQty
+		want := fixed.Int128FromRaw(10 * fixed.Scale)
+		if (s.step/len(s.ids)+i)%2 == 0 {
+			want = fixed.Int128FromRaw(20 * fixed.Scale)
 		}
-		cfg.InitialCashTicks = cash.Ticks()
+		if pos.Cmp(want) > 0 {
+			q, _ := pos.Sub(want)
+			sells = append(sells, runtime.Intent{
+				Action: runtime.IntentSubmit, Realm: s.realm, InstrumentID: id,
+				Side: spec.SideSell, OrderType: spec.OrderMarket, TIF: spec.TIFDay, Qty: q,
+			})
+		} else if pos.Cmp(want) < 0 {
+			q, _ := want.Sub(pos)
+			buys = append(buys, runtime.Intent{
+				Action: runtime.IntentSubmit, Realm: s.realm, InstrumentID: id,
+				Side: spec.SideBuy, OrderType: spec.OrderMarket, TIF: spec.TIFDay, Qty: q,
+			})
+		}
 	}
-	return cfg, nil
+	return append(sells, buys...), nil
 }
 
-// BuildEngineConfig constructs an engine.Config from cfg.
-func BuildEngineConfig(cfg BenchmarkConfig) (engine.Config, error) {
-	norm, err := normalizeConfig(cfg)
-	if err != nil {
-		return engine.Config{}, err
-	}
-	ec := engine.DefaultConfig(norm.Market)
-	ec.InitialCash = fixed.NewCash(norm.InitialCashTicks)
-	ec.HoldoutStart = timeline.MakeDate(2030, time.January, 1)
-	return ec, nil
+type l2BookBenchStrategy struct {
+	realm  spec.Realm
+	id     spec.InstrumentID
+	everyN int
+	step   int
 }
 
-// RunThroughputBench executes a deterministic multi-symbol bar throughput run.
-func RunThroughputBench(cfg BenchmarkConfig) (BenchSummary, error) {
-	norm, err := normalizeConfig(cfg)
-	if err != nil {
-		return BenchSummary{}, err
-	}
-	stream, err := BuildBarStream(norm.Symbols, norm.Steps, norm.Market)
-	if err != nil {
-		return BenchSummary{}, err
-	}
-	ec, err := BuildEngineConfig(norm)
-	if err != nil {
-		return BenchSummary{}, err
-	}
-	start := time.Now()
-	res, err := engine.Run(stream, NewRebalanceStrategy(), ec)
-	elapsed := time.Since(start)
-	if err != nil {
-		return BenchSummary{}, err
-	}
-	return buildSummary(norm.Symbols, stream.Len(), res, elapsed)
+// NewL2BookStrategy returns a deterministic L2 market-order execution strategy.
+func NewL2BookStrategy(realm spec.Realm, id spec.InstrumentID, everyN int) runtime.Strategy {
+	return &l2BookBenchStrategy{realm: realm, id: id, everyN: max(1, everyN)}
 }
 
-// RunL2ThroughputBench executes a deterministic L2 book-walking throughput run.
-func RunL2ThroughputBench(steps int, market instrument.Market) (BenchSummary, error) {
-	if market == 0 {
-		market = instrument.MarketUS
-	}
-	stream, err := BuildL2Stream(steps, market)
-	if err != nil {
-		return BenchSummary{}, err
-	}
-	ec, err := BuildEngineConfig(BenchmarkConfig{Symbols: 1, Steps: steps, Market: market})
-	if err != nil {
-		return BenchSummary{}, err
-	}
-	start := time.Now()
-	res, err := engine.Run(stream, NewL2BookStrategy(), ec)
-	elapsed := time.Since(start)
-	if err != nil {
-		return BenchSummary{}, err
-	}
-	return buildSummary(1, stream.Len(), res, elapsed)
+func (*l2BookBenchStrategy) CanonicalSpec() string { return "bench_l2_book" }
+func (*l2BookBenchStrategy) Ready() bool           { return true }
+func (*l2BookBenchStrategy) Snapshot() ([]byte, error) {
+	return nil, nil
+}
+func (*l2BookBenchStrategy) Restore([]byte) error { return nil }
+func (*l2BookBenchStrategy) OnFact(timeline.Causal[timeline.Fact], runtime.PortfolioView) error {
+	return nil
+}
+func (*l2BookBenchStrategy) OnWarmupFact(timeline.Causal[timeline.Fact], runtime.PortfolioView) error {
+	return nil
 }
 
-func buildSummary(symbols, facts int, res *engine.Result, elapsed time.Duration) (BenchSummary, error) {
-	finalEq, err := res.FinalEquity()
+func (s *l2BookBenchStrategy) OnDecision(_ int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+	s.step++
+	if s.step%s.everyN != 0 {
+		return nil, nil
+	}
+	pos := view.Position(s.realm, s.id).NetQty
+	side, qty := spec.SideBuy, fixed.Int128FromRaw(2*fixed.Scale)
+	if pos.Sign() > 0 {
+		side, qty = spec.SideSell, pos
+	}
+	return []runtime.Intent{{
+		Action: runtime.IntentSubmit, Realm: s.realm, InstrumentID: s.id,
+		Side: side, OrderType: spec.OrderMarket, TIF: spec.TIFIOC, Qty: qty,
+	}}, nil
+}
+
+// RunBarThroughputBench executes a simulated multi-symbol daily bar backtest and returns throughput metrics.
+func RunBarThroughputBench(cfg BenchmarkConfig) (BenchSummary, error) {
+	u, err := NewBenchRegistry(cfg.Symbols)
 	if err != nil {
 		return BenchSummary{}, err
 	}
-	ns := max(elapsed.Nanoseconds(), 1)
-	tps := float64(facts) / (float64(ns) / 1e9)
-	return BenchSummary{
-		Symbols:          symbols,
-		Steps:            facts,
-		Fills:            len(res.Fills()),
-		RejectedOrders:   len(res.RejectedOrders()),
-		FinalEquityTicks: finalEq.Ticks(),
-		ElapsedNs:        ns,
-		ThroughputPerSec: tps,
-		ConservationOK:   res.ConservationErr() == nil,
-	}, nil
+	facts, meta, err := BuildBarStream(cfg, u.Interner, u.IDs)
+	if err != nil {
+		return BenchSummary{}, err
+	}
+	return runRuntimeBench(runtimeBenchReq{cfg, u.Registry, meta, facts, func(r spec.Realm) runtime.Strategy {
+		return NewRebalanceBenchStrategy(r, u.IDs, 5)
+	}})
 }
 
-// RunCausalityBench executes concurrent P1 prefix-invariance verification via court.Judge.
+// RunL2ThroughputBench executes an L2 book snapshot and delta matching benchmark.
+func RunL2ThroughputBench(cfg BenchmarkConfig) (BenchSummary, error) {
+	u, err := NewBenchRegistry(max(1, cfg.Symbols))
+	if err != nil {
+		return BenchSummary{}, err
+	}
+	facts, meta, err := BuildL2Stream(cfg, u.Interner, u.IDs)
+	if err != nil {
+		return BenchSummary{}, err
+	}
+	return runRuntimeBench(runtimeBenchReq{cfg, u.Registry, meta, facts, func(r spec.Realm) runtime.Strategy {
+		return NewL2BookStrategy(r, u.IDs[0], 5)
+	}})
+}
+
+// RunCausalityBench evaluates P1-P4 causality invariants using Court v2 over an in-memory bar stream.
 func RunCausalityBench(cfg BenchmarkConfig) (BenchSummary, error) {
-	norm, err := normalizeConfig(cfg)
+	u, err := NewBenchRegistry(cfg.Symbols)
 	if err != nil {
 		return BenchSummary{}, err
 	}
-	stream, err := BuildBarStream(norm.Symbols, norm.Steps, norm.Market)
+	facts, meta, err := BuildBarStream(cfg, u.Interner, u.IDs)
 	if err != nil {
 		return BenchSummary{}, err
 	}
-	ec, err := BuildEngineConfig(norm)
-	if err != nil {
-		return BenchSummary{}, err
-	}
-	start := time.Now()
-	v, err := court.Judge(court.Request{
-		HypothesisID:    "bench_causality_p1",
-		Stream:          stream,
-		StrategyFactory: NewRebalanceStrategy,
-		Config:          ec,
-		Track:           court.TrackBetaAudit,
+	fac := forward.NewMemoryFactIteratorFactory(facts, meta)
+	defer func() { _ = fac.Close() }()
+	realm, initCap := benchRealmAndCapital(cfg.InitialCapital)
+	t0 := time.Now()
+	verdict, err := court.Judge(context.Background(), court.TrialRequest{
+		Track: court.TrackBetaAudit, HypothesisID: "bench_p1", StrategyID: "bench_rebalance",
+		StrategyFactory: func() runtime.Strategy { return NewRebalanceBenchStrategy(realm, u.IDs, 5) },
+		Registry:        u.Registry, FactFactory: fac, DevManifestPath: "memory://dev",
+		AssetClass: spec.AssetKRXEquity, DefaultRealm: realm, InitialCapital: initCap,
+		ReportingCurrency: spec.AssetKRW, EvalReturnInterval: spec.ReturnInterval1D,
+		LiquidityPolicy: spec.LiquidityETFLP, MaxParticipationBps: fixed.MustBps(1000),
+		BenchmarkID: u.IDs[0],
 	})
-	elapsed := time.Since(start)
 	if err != nil {
 		return BenchSummary{}, err
 	}
-	ns := max(elapsed.Nanoseconds(), 1)
-	tps := float64(stream.Len()) / (float64(ns) / 1e9)
+	elapsed := time.Since(t0)
 	return BenchSummary{
-		Symbols:          norm.Symbols,
-		Steps:            stream.Len(),
-		FinalEquityTicks: v.FinalEquityTicks,
-		ElapsedNs:        ns,
-		ThroughputPerSec: tps,
-		ConservationOK:   v.Propositions[0].Passed && v.Propositions[1].Passed,
-		VerdictStatus:    v.Status,
+		Facts: len(facts), Fills: verdict.Metrics.FillCount, Trades: verdict.Metrics.TradeCount,
+		ConservationOK: verdict.Status == court.StatusAuditPass, Elapsed: elapsed,
+		FactsPerSec: float64(len(facts)) / elapsed.Seconds(), VerdictStatus: verdict.Status,
 	}, nil
+}
+
+type runtimeBenchReq struct {
+	cfg   BenchmarkConfig
+	reg   *spec.Registry
+	meta  forward.ManifestMeta
+	facts []timeline.Fact
+	mk    func(spec.Realm) runtime.Strategy
+}
+
+func runRuntimeBench(r runtimeBenchReq) (BenchSummary, error) {
+	fac := forward.NewMemoryFactIteratorFactory(r.facts, r.meta)
+	defer func() { _ = fac.Close() }()
+	it, _, err := fac.Open("memory://dev", forward.RangeFilter{})
+	if err != nil {
+		return BenchSummary{}, err
+	}
+	realm, initCap := benchRealmAndCapital(r.cfg.InitialCapital)
+	runCfg := runtime.RunConfig{
+		Mode: runtime.RunModeSimulatedBacktest, Registry: r.reg, Interner: r.meta.Interner,
+		DefaultRealm: realm, DefaultSleeveID: "default", InitialCapital: initCap,
+		ReportingCurrency: spec.AssetKRW, BarInterval: r.meta.BarInterval, EvalReturnInterval: spec.ReturnInterval1D,
+		FillDelayBars: 1, CostStressMultiplier: 1, LiquidityPolicy: spec.LiquidityETFLP,
+		MaxParticipationBps: fixed.MustBps(1000),
+	}
+	t0 := time.Now()
+	res, err := runtime.Run(context.Background(), runCfg, it, r.mk(realm))
+	if err != nil {
+		return BenchSummary{}, err
+	}
+	elapsed := time.Since(t0)
+	if !res.ConservationOK {
+		return BenchSummary{}, fmt.Errorf("conservation violation: %s", res.ConservationErr)
+	}
+	return BenchSummary{
+		Facts: len(r.facts), Fills: res.FillCount, Trades: res.TradeCount, Rejected: res.RejectedCount,
+		ConservationOK: res.ConservationOK, Elapsed: elapsed, FactsPerSec: float64(len(r.facts)) / elapsed.Seconds(),
+	}, nil
+}
+
+func benchRealmAndCapital(capKRW int64) (spec.Realm, map[spec.Realm]map[spec.AssetID]fixed.Int128) {
+	if capKRW <= 0 {
+		capKRW = 100_000_000
+	}
+	realm := spec.Realm{Env: spec.EnvBacktest, VenueID: spec.VenueIDKRX, AccountID: "bench"}
+	amt, err := fixed.Int128FromInt(capKRW)
+	if err != nil {
+		amt, _ = fixed.Int128FromInt(100_000_000)
+	}
+	return realm, map[spec.Realm]map[spec.AssetID]fixed.Int128{realm: {spec.AssetKRW: amt}}
 }

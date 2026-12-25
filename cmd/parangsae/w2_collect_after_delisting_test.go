@@ -11,11 +11,10 @@ import (
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
-	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func w2CollectWithPaidReductionFiledOn(t *testing.T, filedOn string) ([]streamjsonl.Record, error) {
+func w2CollectWithPaidReductionFiledOn(t *testing.T, filedOn string) ([]timeline.Fact, error) {
 	t.Helper()
 	m := newWP5Market(t)
 	m.corpCodes["085370"] = "00123456"
@@ -37,34 +36,38 @@ func w2CollectWithPaidReductionFiledOn(t *testing.T, filedOn string) ([]streamjs
 	if err := os.WriteFile(mapPath, []byte(entry), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	streamPath := filepath.Join(dir, "s.jsonl")
+	dsDir := filepath.Join(dir, "ds")
+	manifestPath := filepath.Join(dsDir, "manifest.json")
 	err := runCollectWithEnv([]string{
 		"--from=20241202",
 		"--to=20241230",
 		"--detail-ty=",
-		"--symbols=085370:KRX_KOSDAQ",
+		"--symbols=085370:KOSDAQ",
 		"--market-map=" + mapPath,
 		"--kis",
 		"--corp-actions",
-		"--out-dir=" + filepath.Join(dir, "out"),
-		"--stream-out=" + streamPath,
+		"--cache-dir=" + filepath.Join(dir, "cache"),
+		"--out-dir=" + dsDir,
+		"--manifest-out=" + manifestPath,
 	}, wp5Env(t, srv, wp5KST(2025, time.January, 10, 12, 0)), wp5Logger(nil))
 	if err != nil {
 		return nil, err
 	}
-	return wp5ReadStream(t, streamPath), nil
+	facts, _ := wp5ReadManifestFacts(t, manifestPath)
+	return facts, nil
 }
 
 func TestW2CollectIgnoresCorporateActionsFiledAfterTheMappedDelisting(t *testing.T) {
 	t.Parallel()
-	recs, err := w2CollectWithPaidReductionFiledOn(t, "20241216")
+	facts, err := w2CollectWithPaidReductionFiledOn(t, "20241216")
 	if err != nil {
 		t.Fatalf("a reduction filed after the delisting cannot touch a holder of the listed share: %v", err)
 	}
-	if got := wp5CorpRecords(recs, "DELIST"); len(got) != 1 || got[0].Date.ISO() != "2024-12-11" {
-		t.Fatalf("expected one DELIST on 2024-12-11, got %+v", got)
+	delists := wp5CorpActionFacts(facts, timeline.CorpActionDelist)
+	if len(delists) != 1 || timeline.DateFromKSTMicros(timeline.UtcMicros(delists[0].TS.SourceEvent)).ISO() != "2024-12-11" {
+		t.Fatalf("expected one DELIST on 2024-12-11, got %+v", delists)
 	}
-	if got := wp5CorpRecords(recs, "SPLIT"); len(got) != 0 {
+	if got := wp5CorpActionFacts(facts, timeline.CorpActionSplit); len(got) != 0 {
 		t.Fatalf("expected no SPLIT, got %+v", got)
 	}
 }

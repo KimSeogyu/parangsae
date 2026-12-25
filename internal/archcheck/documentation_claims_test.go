@@ -40,7 +40,14 @@ func TestEveryCommandAndFlagIsDocumentedInTheCommandReference(t *testing.T) {
 			}
 			return true
 		})
-		command := regexp.MustCompile(`^[a-z]+`).FindString(filepath.Base(source))
+		base := filepath.Base(source)
+		command := regexp.MustCompile(`^[a-z]+`).FindString(base)
+		switch {
+		case strings.HasPrefix(base, "export_"):
+			command = "export-jsonl"
+		case strings.HasPrefix(base, "emergency_"):
+			command = "emergency-flatten"
+		}
 		for name := range names {
 			if flags[command] == nil {
 				flags[command] = make(map[string]bool)
@@ -52,7 +59,7 @@ func TestEveryCommandAndFlagIsDocumentedInTheCommandReference(t *testing.T) {
 	if total < 60 {
 		t.Fatalf("found only %d flags in cmd/parangsae", total)
 	}
-	commands := regexp.MustCompile(`(?m)^\tcase "([a-z]+)":\n\t\treturn run`).FindAllStringSubmatch(readRepoFile(t, root, "cmd", "parangsae", "main.go"), -1)
+	commands := regexp.MustCompile(`(?m)^\tcase "([a-z][a-z0-9-]*)":\n\t\treturn run`).FindAllStringSubmatch(readRepoFile(t, root, "cmd", "parangsae", "main.go"), -1)
 	if len(commands) == 0 {
 		t.Fatal("no commands found in cmd/parangsae/main.go")
 	}
@@ -123,81 +130,73 @@ func TestDocumentationStatesCurrentLimits(t *testing.T) {
 	}
 	for doc, statements := range map[string][]string{
 		"README.md": {
-			"works with KIS only",
-			"No engine, court or command uses them",
-			"possible only inside a clone or fork of this repository",
-			"KRX ETF fills have no size limit by default in a command-line beta audit",
-			"ends a run with an error",
-			"read as the local time of the market",
-			"fills on the next bar that opens after it was placed, also within the same day",
+			"**Live execution & safety gates (Phase 2a).** `internal/execution` drives `parangsae live` (`--mode=paper|live`, single-`Realm` and KIS multi-sleeve `--sleeves-config`) and `parangsae emergency-flatten` (`--reduce-only`) over `internal/venue/kis`, `internal/venue/binance` (Spot and USD-M Perp), and OpenDART live polling (`opendart/live_feed.go`), enforcing `0700` `Realm` isolation, `WAL-First` persistence, startup reconciliation, MTM/feed kill-switches, and Ed25519 `PROVEN_VALID` receipt verification (`--allow-unverified` is permanently removed).",
+			"External Go modules reach at most `UNCOUNTED_PASS`. `US_EQUITY` holdout unlocks are forbidden on `TrackAlpha`.",
+			"possible only inside a clone or fork whose root `go.mod` declares `module github.com/KimSeogyu/parangsae`",
+			"Under `TrackBetaAudit` for KRX ETF-only universes, `auto` liquidity policy resolves to `etf_lp` (no bar-volume fill cap). `TrackAlpha` refuses `etf_lp` and enforces `volume_cap` (`--max-participation-bps`).",
+			"parsed in the local calendar of the listing's `ExecutionCalendar` (`KRX` = KST, `NYSE` = US/Eastern, `24x7` = UTC).",
+			"fill on the next bar opening after order submission (`FillDelayBars >= 1`).",
 		},
 		"internal/README.md": {
-			"([./broker/kis/README.md](./broker/kis/README.md)), the local simulated account ([./broker/sim/README.md](./broker/sim/README.md)), and Alpaca",
+			"External pure-Go dependencies are allowlisted per importer in `spec/arch/policy.json`: `github.com/parquet-go/parquet-go` (plus its transitive pure-Go dependencies) is isolated to `internal/storage/parquet`, `github.com/coder/websocket` is isolated to `internal/venue/binance`, and `golang.org/x/sys` is allowlisted for `internal/execution` (`local_ipc` on Darwin).",
+			"`venue/binance`: [./venue/binance/README.md](./venue/binance/README.md) — Phase 2a Binance Spot and USD-M Perpetual Futures REST + WebSocket execution, reconciliation, `ScheduleCancelPort` (`countdownCancelAll`), and `FeedEventSource` adapter (`\"market_net\"`, `\"exec_net\"`, `github.com/coder/websocket`; zero `\"fs_write\"`).",
+			"`venue/kis`: [./venue/kis/README.md](./venue/kis/README.md) — KIS OpenAPI read-only `QuoteClient` (`FetchDailyDualOHLCV`, `FetchSymbolMeta`, `CredentialStatus`) and Phase 2a live/paper `ExecutionPort` + `FeedEventSource` (`Client`, `CTRP6548R` downtime ledger events) over `venuehttp`, `secrets`, and `execution` (`\"market_net\"`, `\"exec_net\"`; zero `\"fs_write\"`).",
 		},
 		"docs/architecture.md": {
-			"It does **not** check `Received`",
-			"**no engine, court or command calls it**",
-			"rejects every short order",
-			"stays taken until a quote, delta or snapshot really changes that level",
-			"`ErrPerpUnsupported`, `ErrForeignCurrency`",
-			"can lower the value of a long but never raise it",
+			"Orders fill on a bar opening after submission (`FillDelayBars >= 1`).",
+			"Consumed depth stays consumed until a new quote, delta, or snapshot changes that level; older sequence numbers are rejected.",
+			"Longs are marked at best bid (or lower ask bound) and shorts at best ask (or higher bid bound).",
+			"A strategy never constructs or mutates raw future facts: `internal/runtime.Step` seals each observation into `timeline.Causal[T]` (`fact_seal`)",
+			"Holdout datasets (`split: \"holdout\"`) are opened only through `OpenHoldout` with a single-use `HoldoutUnlockToken` minted by `internal/court` (`holdout_mint`).",
+			"Prices, quantities, cash, margin, and fees are `internal/fixed.Int128` integers at fixed scale `10^12`",
 		},
 		"docs/brokers.md": {
-			"supports Korea Investment & Securities (KIS) only",
-			"An adapter used directly has no limits, no receipt check and no order log",
-			"which `GuardedExecutor` does not",
-			"`ModePaper` refuses the known production servers",
-			"An Alpaca, IBKR or Binance order must set `Market`",
-			"only with a rate in `LiveSafetyFlags.FXRatesToBase`",
-			"tested with a scripted gateway only, never with a real one",
-			"It does not look at the keys of the other brokers",
-			"`NewGuardedExecutor` does not do these three things for you",
-			"With a `nil` log orders still go out, also in `ModeLive`, and nothing is recorded",
-			"`ModeLive` refuses every order until it has succeeded once; `ModePaper` does not check",
-			"Without these reports the daily loss limit never triggers",
-			"no public function creates one",
-			"look the order up with `ResolveUnknown`, call `Reconcile`, then `OperatorReset`",
-			"after the [three steps below]",
+			"`parangsae` drives paper (`--mode=paper`) and production (`--mode=live`) execution through `internal/execution` (`RunLiveSingleRealm`, `RunLiveMultiSleeve`, `RunEmergencyFlatten`), sharing the same deterministic `internal/runtime.Step` reducer used in backtests and court runs:",
+			"**Cross-Realm Hedge Groups (`--hedge-group-config`, Phase 2b).** `RunLiveHedgeGroup` and `DissolveHedgeGroup` coordinate multi-`Realm` Spot+Perp hedge groups in a single process with `group.wal.jsonl`, `hedge_group.ref` bindings, and the Cross-Realm Risk Coordinator.",
+			"Supports single-sleeve and KIS `MarginCashOnly` multi-sleeve execution (`--sleeves-config`), `CTRP6548R` live downtime ledger reconciliation (with T+2 snapshot synthesis in `EnvPaper`), and optional OpenDART live filing polling",
+			"Physical `Realm` isolation (`0700`).** Every `(Env, VenueID, AccountID)` account keeps an isolated WAL, snapshot, `realm.lock`, and UID-checked `realm.sock` IPC listener (`peercred_{linux,darwin}.go`) under `./.parangsae_data/realms/<env>/<venue>/<account>/`, plus pre-submit disk-free checks (`diskfree_{linux,darwin}.go`).",
+			"`--mode=live` requires `--confirm-live`, explicit `--max-order-notional`, `--max-daily-loss`, `--reporting-currency`, and an Ed25519-verified `PROVEN_VALID` `SignedReceiptV2`",
+			"`internal/secrets` is the sole module granted the `\"env\"` effect in `spec/arch/policy.json`.",
+			"symlink and wide-mode files are refused fail-closed via TOCTOU-free `Lstat` + `f.Stat()` + `os.SameFile`",
+			"`--allow-unverified` is permanently removed",
 		},
 		"docs/court.md": {
-			"covers a period that overlaps this one by even one day",
-			"no command can undo that",
-			"so fills have **no size limit**",
-			"`AUDIT_PASS` needs fills",
-			"ignore later data",
-			"the alpha track refuses it",
-			"records the result as `HOLDOUT_NOT_EVALUATED`",
-			"the run still counts as one more trial",
-			"when `--receipt-out` is missing or cannot be written",
+			"belongs to the same `asset_class` with an overlapping `[holdout_start, holdout_end]` date range",
+			"Additionally, `US_EQUITY` holdout unlocks are forbidden on `TrackAlpha` (`ErrUSEquityHoldoutForbidden`).",
+			"If an error occurs after Row 1 is recorded and leaves the holdout undecided, Row 2 records `HOLDOUT_NOT_EVALUATED` and the verdict reports `REFUTED`.",
+			"External modules using `parangsae.RunCourt`, or CLI runs using `--scratch-trial-log`, can reach at most `UNCOUNTED_PASS` and never mint a signed `PROVEN_VALID` receipt.",
+			"`AUDIT_PASS` requires at least one fill across base, `+1 bar`, and `2x` cost runs; a zero-fill run always fails with `AUDIT_FAIL` and reports `ZeroFillReason`.",
+			"Because `TrackAlpha` rejects `etf_lp` (`ErrAlphaLiquidityPolicy`), `auto` resolves to `volume_cap` on alpha runs",
 		},
 		"cmd/parangsae/README.md": {
-			"read as the local time of the market",
-			"fills on the next bar that opens after it was placed, also within the same day",
-			"run without a single fill is `AUDIT_FAIL`",
-			"the KIS paper server only",
-			"stays sealed, and still counts one trial",
-			"but their bars count as daily bars, or as US stocks",
-			"or daily from rows with a time of day",
-			"when an error leaves the holdout undecided",
+			"Multi-realm hedge group config JSON path (exclusive with single-realm and `--sleeves-config` flags)",
+			"Verify all member legs flat and remove `hedge_group.ref` bindings for `--hedge-group-config`",
+			"Multi-realm hedge group config path (requires `--realm` membership; flattens all member legs online or offline)",
+			"Reduce-only safety guard (`--reduce-only=false` is refused with exit `2`)",
+			"Zero comments (`//`, `/* */`), zero `init()`, zero `float32`/`float64`, zero `\"env\"` calls, zero `fs_write` calls",
+			"tracks collection-time session finality, drops unfinished bars, enforces survivorship (`ErrSurvivorshipGap`) and mid-window continuity (`ErrBarsEndMidWindow`)",
+			"Source dev Parquet manifest path (refuses `holdout` manifests with exit `2`)",
 		},
 		"docs/quickstart.md": {
-			"is read as the local time of the market",
-			"fills on the next bar that opens after it was placed, also within the same day",
-			"without a single fill prints `AUDIT_FAIL`",
-			"Import intraday files again, Binance ones included, and daily files whose rows have a time of day",
-			"a gap is fine when it is a multiple of that spacing",
-			"A `TIFDay` limit order is tried on one bar only",
-			"92233720368.54775807",
-			"best result is `UNCOUNTED_PASS`",
+			"A timestamp without an offset is parsed in the local timezone of the listing's `ExecutionCalendar` (`KRX` = KST, `NYSE` = US/Eastern, `24x7` = UTC).",
+			"Orders fill on a later bar (`FillDelayBars >= 1`). A zero-volume bar is marked halted (`FactFlagBarHalted`) and cannot fill orders.",
+			"All prices, quantities, and volumes use `Int128` at `10^12` scale (up to `±1.7e26` with 12 fractional digits).",
+			"External Go modules or `--scratch-trial-log` runs reach at most `UNCOUNTED_PASS`.",
+			"a holdout unlock seals `(AssetClass, HoldoutStart..HoldoutEnd)` permanently across the repository and cannot be undone.",
 		},
 		"benchmarks/compare.md": {
-			"You cannot reproduce this section from the repository",
-			"which **no engine run uses**",
-			"**no fill size limit**",
+			"You cannot reproduce this table from a fresh clone alone.",
+			"`LiquidityETFLP` has **no fill size limit** (used only by default for KRX ETFs under `TrackBetaAudit`). `TrackAlpha` refuses `etf_lp` and enforces `volume_cap`.",
 		},
-		"court/court.go": {
-			"another module can reach at most StatusUncountedPass",
-			"unlock closes the period of HoldoutStream for every strategy in the trial log",
+		"facade_court.go": {
+			"RunCourt forbids non-default FillDelayBars or CostStressMultiplier",
+		},
+		"internal/court/holdout_unlock.go": {
+			"return r.AssetClass == q.assetClass && holdoutDateRangesOverlap(r.HoldoutStart, r.HoldoutEnd, q.holdoutStart, q.holdoutEnd)",
+		},
+		"internal/court/holdout.go": {
+			"if in.req.AssetClass == spec.AssetUSEquity",
+			"return ErrUSEquityHoldoutForbidden",
 		},
 		"research/reports/2026-12-22-strategy-campaign.md": {
 			"Commit `483e3fa` produced these nine receipts",

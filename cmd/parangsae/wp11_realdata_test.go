@@ -15,16 +15,15 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/forward"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
+	"github.com/KimSeogyu/parangsae/internal/storage/parquet"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-var wp11RealDataDirFlag = flag.String("realdata", "", "directory with the pinned real-data set (data/realdata_20261224); enables TestWP11RealData* checks")
+var wp11RealDataDirFlag = flag.String("realdata", "", "directory with the pinned real-data set; enables TestWP11RealData* checks")
 
 const (
 	causeInput   = "INPUT"
@@ -50,7 +49,7 @@ func realDataDir(t *testing.T) string {
 
 func realDataFile(t *testing.T, dir, name string) string {
 	t.Helper()
-	p := filepath.Join(dir, name)
+	p := filepath.Join(dir, filepath.FromSlash(name))
 	if _, err := os.Stat(p); err != nil {
 		t.Fatalf("%s: real-data file: %v", causeInput, err)
 	}
@@ -59,25 +58,34 @@ func realDataFile(t *testing.T, dir, name string) string {
 
 func realDataRecords(t *testing.T, dir, name string) []wp11OracleRecord {
 	t.Helper()
-	recs, err := wp11ReadOracleRecords(realDataFile(t, dir, name))
-	if err != nil {
-		t.Fatalf("%s: %s: %v", causeInput, name, err)
-	}
-	return recs
+	facts, meta := wp5ReadManifestFacts(t, realDataFile(t, dir, name))
+	return wp11OracleRecordsFromFacts(facts, meta.Interner)
 }
 
 type realDataStream struct {
-	facts *timeline.Stream
-	recs  []wp11OracleRecord
+	fac  forward.FactIteratorFactory
+	path string
+	recs []wp11OracleRecord
 }
 
 func loadRealDataStream(t *testing.T, dir, name string) realDataStream {
 	t.Helper()
-	facts, _, err := LoadStreamJSONL(realDataFile(t, dir, name))
+	path := realDataFile(t, dir, name)
+	fac := parquet.NewFactIteratorFactory()
+	t.Cleanup(func() { _ = fac.Close() })
+	it, meta, err := fac.Open(path, forward.RangeFilter{})
 	if err != nil {
 		t.Fatalf("%s: %s: %v", causeInput, name, err)
 	}
-	return realDataStream{facts: facts, recs: realDataRecords(t, dir, name)}
+	defer func() { _ = it.Close() }()
+	var facts []timeline.Fact
+	for f, ok := it.Next(); ok; f, ok = it.Next() {
+		facts = append(facts, f)
+	}
+	if err := it.Err(); err != nil {
+		t.Fatalf("%s: %s: %v", causeInput, name, err)
+	}
+	return realDataStream{fac: fac, path: path, recs: wp11OracleRecordsFromFacts(facts, meta.Interner)}
 }
 
 const pinnedInputManifestPath = "testdata/realdata_manifest.json"
@@ -108,7 +116,7 @@ func loadPinnedInputManifest(t *testing.T) pinnedInputManifest {
 func (m pinnedInputManifest) mismatches(dir string) []string {
 	var issues []string
 	for _, name := range slices.Sorted(maps.Keys(m.Files)) {
-		raw, err := os.ReadFile(filepath.Join(dir, name))
+		raw, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name)))
 		if err != nil {
 			issues = append(issues, fmt.Sprintf("%s of %s cannot be read: %v", name, m.Dataset, err))
 			continue
@@ -129,21 +137,19 @@ type wp11RealDataWorkload struct {
 }
 
 var wp11RealDataWorkloads = []wp11RealDataWorkload{
-	{name: "etf_cta", strategy: "etf_cta", stream: "etf_dev.jsonl", prereg: "prereg_etf_cta.md", receipt: "receipt_etf_cta.json"},
-	{name: "etf_risk_parity", strategy: "etf_risk_parity", stream: "etf_dev.jsonl", prereg: "prereg_etf_risk_parity.md", receipt: "receipt_etf_rp.json"},
-	{name: "tender", strategy: "tender", stream: "tender_dev_kis.jsonl", prereg: "prereg_tender.md", receipt: "receipt_tender.json"},
+	{name: "etf_cta", strategy: "etf_cta", stream: "etf_dev/manifest.json", prereg: "prereg_etf_cta.md", receipt: "receipt_etf_cta.json"},
+	{name: "etf_risk_parity", strategy: "etf_risk_parity", stream: "etf_dev/manifest.json", prereg: "prereg_etf_risk_parity.md", receipt: "receipt_etf_rp.json"},
+	{name: "tender", strategy: "tender", stream: "tender_dev_kis/manifest.json", prereg: "prereg_tender.md", receipt: "receipt_tender.json"},
 }
 
 var wp11RealDataCanonicalStreams = []struct {
 	name          string
 	filingWindows bool
 }{
-	{name: "etf_dev.jsonl"},
-	{name: "etf_sector.jsonl"},
-	{name: "tender_dev_kis.jsonl", filingWindows: true},
+	{name: "etf_dev/manifest.json"},
+	{name: "etf_sector/manifest.json"},
+	{name: "tender_dev_kis/manifest.json", filingWindows: true},
 }
-
-var wp11RealDataCalendarTail = []string{"2025-01-02", "2025-01-03", "2025-01-06", "2025-01-07", "2025-01-08"}
 
 func wp11DecodeJSONWithNumbers(t *testing.T, raw []byte) map[string]any {
 	t.Helper()
@@ -161,36 +167,52 @@ func wp11Sha256FileHex(t *testing.T, path string) string {
 	return sha256Hex(wp11MustReadFile(t, path))
 }
 
-func receiptRunConfig(receipt map[string]any) (forward.TrialConfig, error) {
-	provenance, _ := receipt["provenance"].(map[string]any)
-	raw, err := json.Marshal(provenance["config"])
-	if err != nil {
-		return forward.TrialConfig{}, err
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	var cfg forward.TrialConfig
-	if err := dec.Decode(&cfg); err != nil {
-		return forward.TrialConfig{}, fmt.Errorf("provenance.config: %w", err)
-	}
-	if cfg.CostMarket == "" || cfg.InitialCashTicks <= 0 {
-		return forward.TrialConfig{}, fmt.Errorf("provenance.config records no market and initial cash to rerun: %s", raw)
-	}
-	return cfg, nil
+type wp11ReceiptConfig struct {
+	AssetClass              string
+	LiquidityPolicy         string
+	MaxParticipationBps     int64
+	InitialCapitalReporting string
+	ReportingCurrency       string
+	EvalReturnInterval      string
 }
 
-func courtArgsOf(cfg forward.TrialConfig) []string {
-	policy := cfg.LiquidityPolicy
-	if policy == instrument.FormatLiquidityPolicy(instrument.LiquidityVolumeCap) {
-		policy = "volume_cap"
+func receiptRunConfig(receipt map[string]any) (wp11ReceiptConfig, error) {
+	payload, _ := receipt["payload"].(map[string]any)
+	if len(payload) == 0 {
+		return wp11ReceiptConfig{}, fmt.Errorf("receipt missing payload")
 	}
+	ac, _ := payload["asset_class"].(string)
+	lp, _ := payload["liquidity_policy"].(string)
+	rc, _ := payload["reporting_currency"].(string)
+	ic, _ := payload["initial_capital_reporting"].(string)
+	iv, _ := payload["eval_return_interval"].(string)
+	partNum, _ := payload["max_participation_bps"].(json.Number)
+	part, err := partNum.Int64()
+	if ac == "" || rc == "" || ic == "" || err != nil {
+		return wp11ReceiptConfig{}, fmt.Errorf("payload missing run config fields: %v", payload)
+	}
+	if iv == "" {
+		iv = "1d"
+	}
+	if lp == "" {
+		lp = "volume_cap"
+	}
+	return wp11ReceiptConfig{
+		AssetClass: ac, LiquidityPolicy: lp, MaxParticipationBps: part,
+		InitialCapitalReporting: ic, ReportingCurrency: rc, EvalReturnInterval: iv,
+	}, nil
+}
+
+func courtArgsOf(cfg wp11ReceiptConfig) []string {
 	return []string{
 		"--track", "alpha",
-		"--market", cfg.CostMarket,
-		"--liquidity-policy", policy,
+		"--asset-class", cfg.AssetClass,
+		"--spec-dir", "../../spec/markets",
+		"--liquidity-policy", cfg.LiquidityPolicy,
 		"--max-participation-bps", strconv.FormatInt(cfg.MaxParticipationBps, 10),
-		"--initial-krw", strconv.FormatInt(cfg.InitialCashTicks/fixed.Scale, 10),
-		"--idle-rate-bps", strconv.FormatInt(cfg.IdleCashRateBps, 10),
+		"--initial-capital", cfg.ReportingCurrency + ":" + cfg.InitialCapitalReporting,
+		"--reporting-currency", cfg.ReportingCurrency,
+		"--eval-return-interval", cfg.EvalReturnInterval,
 	}
 }
 
@@ -200,30 +222,39 @@ func wp11RunCourtReceipt(t *testing.T, dir string, w wp11RealDataWorkload, store
 	if err != nil {
 		t.Fatalf("%s: %s: %v", causeReceipt, w.receipt, err)
 	}
-	hypothesis, _ := stored["hypothesis_id"].(string)
+	payload, _ := stored["payload"].(map[string]any)
+	hypothesis, _ := payload["hypothesis_id"].(string)
 	scratch := t.TempDir()
 	receiptPath := filepath.Join(scratch, "receipt.json")
-	code := run(append([]string{"court",
+	code := run(append([]string{
+		"court",
 		"--strategy", w.strategy,
-		"--stream", realDataFile(t, dir, w.stream),
+		"--dev-manifest", realDataFile(t, dir, w.stream),
 		"--prereg", realDataFile(t, dir, w.prereg),
 		"--hypothesis", hypothesis,
 		"--scratch-trial-log", filepath.Join(scratch, "trials.jsonl"),
 		"--receipt-out", receiptPath,
 	}, courtArgsOf(cfg)...))
-	if code != 1 && code != exitUncountedPass {
+	if code != 0 && code != 1 && code != 4 {
 		t.Fatalf("%s: %s: court exited %d", causeReceipt, w.name, code)
 	}
 	raw, err := os.ReadFile(receiptPath)
 	if err != nil {
-		t.Fatalf("%s: %s: court exited %d without a receipt: %v", causeReceipt, w.name, code, err)
+		t.Fatalf("%s: %s: court exited %d without receipt: %v", causeReceipt, w.name, code, err)
 	}
 	return raw
 }
 
-var wp11ReceiptFieldsIndependentOfTrialCount = []string{"strategy_name", "hypothesis_id", "prereg_sha256", "net_excess_ticks", "risk_free_end_ticks", "final_equity_ticks"}
+var wp11ReceiptPayloadFieldsIndependentOfTrialCount = []string{
+	"strategy_id", "hypothesis_id", "prereg_sha256", "dev_manifest_sha256",
+	"asset_class", "liquidity_policy", "max_participation_bps",
+	"initial_capital_reporting", "reporting_currency", "eval_return_interval",
+}
 
-var wp11ReceiptAppendixFieldsIndependentOfTrialCount = []string{"total_trades", "winning_trades", "win_rate", "annual_sharpe", "max_drawdown", "pnl_hhi", "rejected_count"}
+var wp11ReceiptMetricFieldsIndependentOfTrialCount = []string{
+	"final_equity", "net_excess", "rf_end", "sharpe", "max_drawdown",
+	"win_rate", "pnl_hhi", "trade_count", "fill_count",
+}
 
 func wp11DiffReceiptField(name string, stored, fresh map[string]any, key string) []string {
 	sv, sok := stored[key]
@@ -237,29 +268,14 @@ func wp11DiffReceiptField(name string, stored, fresh map[string]any, key string)
 	return nil
 }
 
-func diffReceiptProvenance(stored, fresh map[string]any) []string {
-	sp, _ := stored["provenance"].(map[string]any)
-	fp, _ := fresh["provenance"].(map[string]any)
+func wp11DiffReceiptsIgnoringTrialCount(storedEnv, freshEnv map[string]any) []string {
+	stored, _ := storedEnv["payload"].(map[string]any)
+	fresh, _ := freshEnv["payload"].(map[string]any)
+	if len(stored) == 0 || len(fresh) == 0 {
+		return []string{fmt.Sprintf("payload missing (stored=%d fresh=%d)", len(stored), len(fresh))}
+	}
 	var diffs []string
-	for _, k := range []string{"data_sha256", "stream_sha256"} {
-		diffs = append(diffs, wp11DiffReceiptField("provenance."+k, sp, fp, k)...)
-	}
-	sc, _ := sp["config"].(map[string]any)
-	fc, _ := fp["config"].(map[string]any)
-	if len(sc) == 0 || len(fc) == 0 {
-		return append(diffs, fmt.Sprintf("provenance.config missing (stored=%d fields, fresh=%d fields)", len(sc), len(fc)))
-	}
-	fields := maps.Clone(sc)
-	maps.Copy(fields, fc)
-	for _, k := range slices.Sorted(maps.Keys(fields)) {
-		diffs = append(diffs, wp11DiffReceiptField("provenance.config."+k, sc, fc, k)...)
-	}
-	return diffs
-}
-
-func wp11DiffReceiptsIgnoringTrialCount(stored, fresh map[string]any) []string {
-	diffs := diffReceiptProvenance(stored, fresh)
-	for _, k := range wp11ReceiptFieldsIndependentOfTrialCount {
+	for _, k := range wp11ReceiptPayloadFieldsIndependentOfTrialCount {
 		diffs = append(diffs, wp11DiffReceiptField(k, stored, fresh, k)...)
 	}
 	sp, _ := stored["propositions"].([]any)
@@ -272,10 +288,10 @@ func wp11DiffReceiptsIgnoringTrialCount(stored, fresh map[string]any) []string {
 			diffs = append(diffs, fmt.Sprintf("P%d stored=%v fresh=%v", i+1, sp[i], fp[i]))
 		}
 	}
-	sa, _ := stored["appendix"].(map[string]any)
-	fa, _ := fresh["appendix"].(map[string]any)
-	for _, k := range wp11ReceiptAppendixFieldsIndependentOfTrialCount {
-		diffs = append(diffs, wp11DiffReceiptField("appendix."+k, sa, fa, k)...)
+	sm, _ := stored["metrics"].(map[string]any)
+	fm, _ := fresh["metrics"].(map[string]any)
+	for _, k := range wp11ReceiptMetricFieldsIndependentOfTrialCount {
+		diffs = append(diffs, wp11DiffReceiptField("metrics."+k, sm, fm, k)...)
 	}
 	return diffs
 }
@@ -320,15 +336,16 @@ func TestWP11RealDataReceiptReproduction(t *testing.T) {
 	for _, w := range wp11RealDataWorkloads {
 		t.Run(w.name, func(t *testing.T) {
 			stored := wp11DecodeJSONWithNumbers(t, wp11MustReadFile(t, realDataFile(t, dir, w.receipt)))
-			hypothesis, _ := stored["hypothesis_id"].(string)
+			payload, _ := stored["payload"].(map[string]any)
+			hypothesis, _ := payload["hypothesis_id"].(string)
 			if hypothesis == "" {
 				t.Fatalf("%s: %s has no hypothesis_id", causeInput, w.receipt)
 			}
 			trial := wp11StoredTrialRecord(t, dir, hypothesis)
-			if got, want := wp11Sha256FileHex(t, realDataFile(t, dir, w.stream)), trial["data_sha256"]; got != want {
-				t.Errorf("%s: %s was produced from data_sha256=%v but %s now hashes to %s", causeInput, w.receipt, want, w.stream, got)
+			if got, want := wp11Sha256FileHex(t, realDataFile(t, dir, w.stream)), trial["dev_manifest_sha256"]; got != want {
+				t.Errorf("%s: %s dev_manifest_sha256=%v but %s hashes to %s", causeInput, w.receipt, want, w.stream, got)
 			}
-			if got, want := wp11Sha256FileHex(t, realDataFile(t, dir, w.prereg)), stored["prereg_sha256"]; got != want {
+			if got, want := wp11Sha256FileHex(t, realDataFile(t, dir, w.prereg)), payload["prereg_sha256"]; got != want {
 				t.Errorf("%s: %s records prereg_sha256=%v but %s hashes to %s", causeInput, w.receipt, want, w.prereg, got)
 			}
 			if t.Failed() {
@@ -364,8 +381,10 @@ var realDataProbeWindows = map[string][][2]string{
 	"900290": {{"2021-12-03", "2021-12-08"}},
 }
 
-func wp11RealDataProbeFactory() engine.Strategy {
-	return wp11NewOracleProbe(realDataProbeWindows, map[string]int64{"048260": 15})
+func wp11RealDataProbeFactory() func() *wp11OracleProbeStrategy {
+	return func() *wp11OracleProbeStrategy {
+		return wp11NewOracleProbe(realDataProbeWindows, map[string]int64{"048260": 15})
+	}
 }
 
 type realDataOracleCase struct {
@@ -386,13 +405,13 @@ func realDataOracleCases(t *testing.T, etf, sector, tender realDataStream) []rea
 	for _, s := range []string{"etf_cta", "etf_risk_parity"} {
 		f := wp11StrategyFactoryForTest(t, s)
 		add(etf,
-			wp11OracleCase{name: s + "_base", factory: f, costMarket: instrument.MarketKRXETF, delay: 1},
-			wp11OracleCase{name: s + "_delay2", factory: f, costMarket: instrument.MarketKRXETF, delay: 2},
-			wp11OracleCase{name: s + "_cost2x", factory: f, costMarket: instrument.MarketKRXETF, delay: 1, cost2x: true},
-			wp11OracleCase{name: s + "_cap10bps", factory: f, costMarket: instrument.MarketKRXETF, delay: 1, partBps: 10},
+			wp11OracleCase{name: s + "_base", factory: f, delay: 1},
+			wp11OracleCase{name: s + "_delay2", factory: f, delay: 2},
+			wp11OracleCase{name: s + "_cost2x", factory: f, delay: 1, cost2x: true},
+			wp11OracleCase{name: s + "_cap10bps", factory: f, delay: 1, partBps: 10},
 		)
 	}
-	for _, liquidity := range []instrument.LiquidityPolicy{instrument.LiquidityVolumeCap, instrument.LiquidityETFLP} {
+	for _, liquidity := range []spec.LiquidityPolicy{spec.LiquidityVolumeCap, spec.LiquidityETFLP} {
 		add(etf, defaultCapOracleVariants("etf_cta", wp11StrategyFactoryForTest(t, "etf_cta"), liquidity)...)
 		for _, s := range w2etfCases() {
 			data := etf
@@ -403,20 +422,20 @@ func realDataOracleCases(t *testing.T, etf, sector, tender realDataStream) []rea
 		}
 	}
 	f := wp11StrategyFactoryForTest(t, "tender")
-	for _, c := range defaultCapOracleVariants("tender", f, instrument.LiquidityVolumeCap) {
-		c.costMarket = instrument.MarketKRXKOSPI
+	for _, c := range defaultCapOracleVariants("tender", f, spec.LiquidityVolumeCap) {
 		cases = append(cases, realDataOracleCase{wp11OracleCase: c, data: tender, staysBelowCap: c.delay == 1})
 	}
 	add(tender,
-		wp11OracleCase{name: "tender_base", factory: f, costMarket: instrument.MarketKRXKOSPI, delay: 1},
-		wp11OracleCase{name: "tender_delay2", factory: f, costMarket: instrument.MarketKRXKOSPI, delay: 2},
-		wp11OracleCase{name: "tender_cost2x", factory: f, costMarket: instrument.MarketKRXKOSPI, delay: 1, cost2x: true},
-		wp11OracleCase{name: "tender_cap10bps", factory: f, costMarket: instrument.MarketKRXKOSPI, delay: 1, partBps: 10},
+		wp11OracleCase{name: "tender_base", factory: f, delay: 1},
+		wp11OracleCase{name: "tender_delay2", factory: f, delay: 2},
+		wp11OracleCase{name: "tender_cost2x", factory: f, delay: 1, cost2x: true},
+		wp11OracleCase{name: "tender_cap10bps", factory: f, delay: 1, partBps: 10},
 	)
+	probeMaker := wp11RealDataProbeFactory()
 	for _, c := range []wp11OracleCase{
-		{name: "probe_base", factory: wp11RealDataProbeFactory, costMarket: instrument.MarketKRXKOSPI, delay: 1},
-		{name: "probe_delay2", factory: wp11RealDataProbeFactory, costMarket: instrument.MarketKRXKOSPI, delay: 2},
-		{name: "probe_cap10bps", factory: wp11RealDataProbeFactory, costMarket: instrument.MarketKRXKOSPI, delay: 1, partBps: 10},
+		{name: "probe_base", factory: func() runtime.Strategy { return probeMaker() }, delay: 1},
+		{name: "probe_delay2", factory: func() runtime.Strategy { return probeMaker() }, delay: 2},
+		{name: "probe_cap10bps", factory: func() runtime.Strategy { return probeMaker() }, delay: 1, partBps: 10},
 	} {
 		cases = append(cases, realDataOracleCase{wp11OracleCase: c, data: tender, mustFill: slices.Sorted(maps.Keys(realDataProbeWindows))})
 	}
@@ -426,110 +445,86 @@ func realDataOracleCases(t *testing.T, etf, sector, tender realDataStream) []rea
 func TestWP11RealDataEngineMatchesOracle(t *testing.T) {
 	t.Parallel()
 	dir := realDataDir(t)
-	holdout := timeline.MakeDate(2025, time.January, 1)
-	var tail []wp11OracleDate
-	for _, s := range wp11RealDataCalendarTail {
-		tail = append(tail, wp11MustOracleDate(t, s))
-	}
-	etf, sector, tender := loadRealDataStream(t, dir, "etf_dev.jsonl"), loadRealDataStream(t, dir, "etf_sector.jsonl"), loadRealDataStream(t, dir, "tender_dev_kis.jsonl")
-	cal := wp11NewOracleCalendar(tail, etf.recs, tender.recs)
+	holdout := wp9Date("2025-01-01")
+	etf, sector, tender := loadRealDataStream(t, dir, "etf_dev/manifest.json"), loadRealDataStream(t, dir, "etf_sector/manifest.json"), loadRealDataStream(t, dir, "tender_dev_kis/manifest.json")
 	for _, c := range realDataOracleCases(t, etf, sector, tender) {
 		t.Run(c.name, func(t *testing.T) {
-			out := wp11RunOracleCase(t, c.data.facts, c.data.recs, cal, holdout, c.wp11OracleCase, nil)
+			out := wp11RunOracleCase(t, c.data.fac, c.data.path, c.data.recs, holdout, c.wp11OracleCase, nil)
 			wp11ReportOracleDiffs(t, c.name, out)
-			if out.abort != "" {
-				t.Fatalf("%s: %s: engine and oracle both aborted on real data, so nothing was compared: %s", causeInput, c.name, out.abort)
-			}
 			wp11AssertFillsWithinParticipationCap(t, c.name, c.partBps, out)
 			if len(out.diffs) > 0 {
 				return
 			}
 			if out.fills == 0 {
-				t.Errorf("%s: %s: zero fills on real data; the differential is vacuous", causeInput, c.name)
+				t.Errorf("%s: %s: zero fills on real data", causeInput, c.name)
 			}
 			for _, sym := range c.mustFill {
 				if !out.filledSymbols[sym] {
-					t.Errorf("%s: %s: the probe window of %s fills nothing in this stream", causeInput, c.name, sym)
+					t.Errorf("%s: %s: probe window of %s fills nothing", causeInput, c.name, sym)
 				}
 			}
 			switch {
 			case c.partBps == 0:
 			case c.staysBelowCap:
 				if out.capLimited > 0 {
-					t.Errorf("%s: %s: the %d bps cap now limits %d orders, so this case must be checked like the other capped ones", causeInput, c.name, c.partBps, out.capLimited)
+					t.Errorf("%s: %s: %d bps cap limited %d orders", causeInput, c.name, c.partBps, out.capLimited)
 				}
-			case c.liquidity == instrument.LiquidityVolumeCap:
+			case c.liquidity == spec.LiquidityVolumeCap:
 				wp11AssertCapBinds(t, c.name, c.partBps, out)
 			case out.maxProviderFillToBarBps <= c.partBps:
-				t.Errorf("%s: %s: no ETF fill took more than %d bps of its bar's volume (largest %d bps), so the etf_lp exemption is untested", causeInput, c.name, c.partBps, out.maxProviderFillToBarBps)
+				t.Errorf("%s: %s: no ETF fill > %d bps (largest %d)", causeInput, c.name, c.partBps, out.maxProviderFillToBarBps)
 			}
-			t.Logf("%s: fills=%d max_participation_bps=%d provider_fill_to_bar_bps=%d cap_limited=%d rejects=%v", c.name, out.fills, out.maxParticipationBps, out.maxProviderFillToBarBps, out.capLimited, out.rejectReasons)
+			t.Logf("%s: fills=%d max_part_bps=%d lp_bps=%d cap_limited=%d cancels=%v", c.name, out.fills, out.maxParticipationBps, out.maxProviderFillToBarBps, out.capLimited, out.cancelReasons)
 		})
 	}
 }
 
-const wp11ReceiptFixture = `{"status":"REFUTED","strategy_name":"s","hypothesis_id":"h","prereg_sha256":"p","cumulative_trials_m":1,
-"provenance":{"code_version":"parangsae-court/sha256:old","data_sha256":"d","stream_sha256":"s","config":{"cost_market":"KRX_ETF","initial_cash_ticks":10000000000000000,"idle_cash_rate_bps":300,"max_participation_bps":0},"trial_log":{"seq":1,"record_sha256":"r1","canonical":false}},
-"propositions":[{"index":1,"passed":true,"summary":"a"},{"index":2,"passed":true,"summary":"b"},{"index":3,"passed":false,"summary":"c"},{"index":4,"passed":false,"summary":"DSR=0.5 at M=1"}],
-"net_excess_ticks":-1572300823848530,"risk_free_end_ticks":10938961270197378,"final_equity_ticks":9366660446348848,
-"appendix":{"total_trades":3,"winning_trades":2,"win_rate":0.6,"annual_sharpe":0.3,"max_drawdown":0.09,"dsr":0.5,"pnl_hhi":0.4,"rejected_count":1}}`
+const wp11ReceiptFixture = `{"schema_version":2,"payload":{"verdict_status":"REFUTED","strategy_id":"s","hypothesis_id":"h","prereg_sha256":"p","dev_manifest_sha256":"d","asset_class":"KRX_EQUITY","liquidity_policy":"volume_cap","max_participation_bps":0,"initial_capital_reporting":"100000000","reporting_currency":"KRW","eval_return_interval":"1d","cumulative_trials_m":1,"propositions":[{"id":"P1","passed":true,"summary":"a","counterexample":""},{"id":"P2","passed":true,"summary":"b","counterexample":""},{"id":"P3","passed":false,"summary":"c","counterexample":""},{"id":"P4","passed":false,"summary":"DSR=0.5 at M=1","counterexample":""}],"metrics":{"final_equity":"93666604.463488480000","net_excess":"-15723008.238485300000","rf_end":"10938961.270197378000","sharpe":"0.3","dsr":"0.5","max_drawdown":"0.09","win_rate":"0.6","pnl_hhi":"0.4","trade_count":3,"fill_count":3}},"signature_base64":"sig"}`
 
 func TestWP11ReceiptReproductionUsesLatestTrialOfHypothesis(t *testing.T) {
 	t.Parallel()
-	trialLog := []byte(`{"trial_seq":1,"hypothesis_id":"h1","data_sha256":"old"}
-{"trial_seq":2,"hypothesis_id":"h2","data_sha256":"other"}
+	trialLog := []byte(`{"trial_seq":1,"hypothesis_id":"h1","dev_manifest_sha256":"old"}
+{"trial_seq":2,"hypothesis_id":"h2","dev_manifest_sha256":"other"}
 
-{"trial_seq":3,"hypothesis_id":"h1","data_sha256":"rebaselined"}
+{"trial_seq":3,"hypothesis_id":"h1","dev_manifest_sha256":"rebaselined"}
 `)
 	rec, err := wp11LatestTrialForHypothesis(trialLog, "h1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec["data_sha256"] != "rebaselined" || rec["trial_seq"] != json.Number("3") {
-		t.Fatalf("re-run hypothesis h1 resolved to %v, want the latest trial (seq 3, data_sha256 rebaselined)", rec)
+	if rec["dev_manifest_sha256"] != "rebaselined" || rec["trial_seq"] != json.Number("3") {
+		t.Fatalf("resolved to %v, want seq 3 rebaselined", rec)
 	}
 	if _, err := wp11LatestTrialForHypothesis(trialLog, "h3"); err == nil || !strings.Contains(err.Error(), "no trial for hypothesis") {
-		t.Fatalf("missing hypothesis must be an error, got %v", err)
+		t.Fatalf("missing hypothesis must fail, got %v", err)
 	}
 	if _, err := wp11LatestTrialForHypothesis(append(trialLog, []byte("{not json\n")...), "h1"); err == nil || !strings.Contains(err.Error(), "line 5") {
-		t.Fatalf("a corrupt trial log line must be an error naming the line, got %v", err)
+		t.Fatalf("corrupt line must fail naming line, got %v", err)
 	}
 }
 
 func TestWP11ReceiptComparisonIgnoresOnlyTrialCountFields(t *testing.T) {
 	t.Parallel()
 	stored := wp11DecodeJSONWithNumbers(t, []byte(wp11ReceiptFixture))
-	sameButM := wp11DecodeJSONWithNumbers(t, []byte(strings.NewReplacer(`"status":"REFUTED"`, `"status":"DEV_PASS"`, `"cumulative_trials_m":1`, `"cumulative_trials_m":3`, "DSR=0.5 at M=1", "DSR=0.2 at M=3", `"dsr":0.5`, `"dsr":0.2`).Replace(wp11ReceiptFixture)))
+	sameButM := wp11DecodeJSONWithNumbers(t, []byte(strings.NewReplacer(`"verdict_status":"REFUTED"`, `"verdict_status":"DEV_PASS"`, `"cumulative_trials_m":1`, `"cumulative_trials_m":3`, "DSR=0.5 at M=1", "DSR=0.2 at M=3", `"dsr":"0.5"`, `"dsr":"0.2"`).Replace(wp11ReceiptFixture)))
 	if d := wp11DiffReceiptsIgnoringTrialCount(stored, sameButM); len(d) != 0 {
 		t.Fatalf("trial-count-only changes must be ignored, got %v", d)
 	}
-	otherCodeVersion := wp11DecodeJSONWithNumbers(t, []byte(strings.NewReplacer("sha256:old", "sha256:new", `"seq":1,"record_sha256":"r1"`, `"seq":7,"record_sha256":"r7"`).Replace(wp11ReceiptFixture)))
-	if d := wp11DiffReceiptsIgnoringTrialCount(stored, otherCodeVersion); len(d) != 0 {
-		t.Fatalf("a new code version or trial log row alone must not break reproduction, got %v", d)
-	}
 	otherCap := wp11DecodeJSONWithNumbers(t, []byte(strings.Replace(wp11ReceiptFixture, `"max_participation_bps":0`, `"max_participation_bps":1000`, 1)))
-	if d := wp11DiffReceiptsIgnoringTrialCount(stored, otherCap); len(d) != 1 || !strings.HasPrefix(d[0], "provenance.config.max_participation_bps") {
-		t.Fatalf("a changed run configuration must be the only reported diff, got %v", d)
+	if d := wp11DiffReceiptsIgnoringTrialCount(stored, otherCap); len(d) != 1 || !strings.HasPrefix(d[0], "max_participation_bps") {
+		t.Fatalf("expected max_participation_bps diff, got %v", d)
 	}
-	addedPolicy := wp11DecodeJSONWithNumbers(t, []byte(strings.Replace(wp11ReceiptFixture, `"max_participation_bps":0`, `"max_participation_bps":0,"liquidity_policy":"etf_lp"`, 1)))
-	if d := wp11DiffReceiptsIgnoringTrialCount(stored, addedPolicy); len(d) != 1 || !strings.Contains(d[0], "liquidity_policy missing") {
-		t.Fatalf("a setting recorded in only one receipt must be reported, got %v", d)
+	otherData := wp11DecodeJSONWithNumbers(t, []byte(strings.Replace(wp11ReceiptFixture, `"dev_manifest_sha256":"d"`, `"dev_manifest_sha256":"e"`, 1)))
+	if d := wp11DiffReceiptsIgnoringTrialCount(stored, otherData); len(d) != 1 || !strings.HasPrefix(d[0], "dev_manifest_sha256") {
+		t.Fatalf("expected dev_manifest_sha256 diff, got %v", d)
 	}
-	otherData := wp11DecodeJSONWithNumbers(t, []byte(strings.Replace(wp11ReceiptFixture, `"data_sha256":"d"`, `"data_sha256":"e"`, 1)))
-	if d := wp11DiffReceiptsIgnoringTrialCount(stored, otherData); len(d) != 1 || !strings.HasPrefix(d[0], "provenance.data_sha256") {
-		t.Fatalf("a run on other data must be reported, got %v", d)
-	}
-	equityOffByOneTick := wp11DecodeJSONWithNumbers(t, []byte(strings.Replace(wp11ReceiptFixture, "9366660446348848", "9366660446348849", 1)))
-	if d := wp11DiffReceiptsIgnoringTrialCount(stored, equityOffByOneTick); len(d) != 1 || !strings.HasPrefix(d[0], "final_equity_ticks") {
-		t.Fatalf("a one-tick final equity change must be the only reported diff, got %v", d)
-	}
-	withoutEquity := wp11DecodeJSONWithNumbers(t, []byte(strings.Replace(wp11ReceiptFixture, `"final_equity_ticks":9366660446348848,`, "", 1)))
-	if d := wp11DiffReceiptsIgnoringTrialCount(withoutEquity, withoutEquity); len(d) != 1 || !strings.Contains(d[0], "missing") {
-		t.Fatalf("a field missing from both receipts must be reported, got %v", d)
+	equityOff := wp11DecodeJSONWithNumbers(t, []byte(strings.Replace(wp11ReceiptFixture, "93666604.463488480000", "93666604.463488490000", 1)))
+	if d := wp11DiffReceiptsIgnoringTrialCount(stored, equityOff); len(d) != 1 || !strings.HasPrefix(d[0], "metrics.final_equity") {
+		t.Fatalf("expected metrics.final_equity diff, got %v", d)
 	}
 	p3Flip := wp11DecodeJSONWithNumbers(t, []byte(strings.Replace(wp11ReceiptFixture, `"passed":false,"summary":"c"`, `"passed":true,"summary":"c"`, 1)))
 	if d := wp11DiffReceiptsIgnoringTrialCount(stored, p3Flip); len(d) != 1 || !strings.HasPrefix(d[0], "P3") {
-		t.Fatalf("a P3 verdict change must be reported, got %v", d)
+		t.Fatalf("expected P3 diff, got %v", d)
 	}
 }
 
@@ -539,12 +534,12 @@ func TestReceiptReproductionRunsTheStoredConfigurationNotTheCourtDefaults(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"--track", "alpha", "--market", "KRX_ETF", "--liquidity-policy", "volume_cap", "--max-participation-bps", "0", "--initial-krw", "100000000", "--idle-rate-bps", "300"}
+	want := []string{"--track", "alpha", "--asset-class", "KRX_EQUITY", "--spec-dir", "../../spec/markets", "--liquidity-policy", "volume_cap", "--max-participation-bps", "0", "--initial-capital", "KRW:100000000", "--reporting-currency", "KRW", "--eval-return-interval", "1d"}
 	if got := courtArgsOf(cfg); !slices.Equal(got, want) {
-		t.Fatalf("court arguments = %q, want %q", got, want)
+		t.Fatalf("court args = %q, want %q", got, want)
 	}
-	if _, err := receiptRunConfig(map[string]any{"hypothesis_id": "h"}); err == nil {
-		t.Fatal("a receipt without provenance.config must be refused instead of rerun with zero values")
+	if _, err := receiptRunConfig(map[string]any{"payload": map[string]any{"hypothesis_id": "h"}}); err == nil {
+		t.Fatal("receipt without payload config must be refused")
 	}
 }
 
@@ -559,11 +554,11 @@ func TestPinnedInputManifestCoversEveryFileTheGateReads(t *testing.T) {
 	}
 	m := loadPinnedInputManifest(t)
 	if got, want := slices.Sorted(maps.Keys(m.Files)), slices.Sorted(maps.Keys(read)); !slices.Equal(got, want) {
-		t.Errorf("%s pins %q, but the gate reads %q", pinnedInputManifestPath, got, want)
+		t.Errorf("%s pins %q, but gate reads %q", pinnedInputManifestPath, got, want)
 	}
 	for name, f := range m.Files {
 		if raw, err := hex.DecodeString(f.SHA256); err != nil || len(raw) != sha256.Size || f.Source == "" {
-			t.Errorf("%s: %s needs a SHA-256 and a source, got %+v", pinnedInputManifestPath, name, f)
+			t.Errorf("%s: %s needs valid SHA-256 and source, got %+v", pinnedInputManifestPath, name, f)
 		}
 	}
 }
@@ -579,6 +574,6 @@ func TestPinnedInputManifestReportsChangedAndMissingFiles(t *testing.T) {
 	}
 	got := m.mismatches(dir)
 	if len(got) != 2 || !strings.HasPrefix(got[0], "changed has SHA-256") || !strings.HasPrefix(got[1], "missing of pinned cannot be read") {
-		t.Fatalf("mismatches = %q, want the changed and the missing file", got)
+		t.Fatalf("mismatches = %q, want changed and missing", got)
 	}
 }

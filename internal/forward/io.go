@@ -1,8 +1,6 @@
 package forward
 
 import (
-	"bufio"
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -17,20 +15,16 @@ import (
 const maxJSONLLineBytes = 4 * 1024 * 1024
 
 var (
-	ErrDuplicateDate      = errors.New("forward: entry for date already exists")
-	ErrCorruptLedger      = errors.New("forward: corrupt ledger line")
-	ErrHashMismatch       = errors.New("forward: sha256 mismatch")
-	ErrEmptyHypothesis    = errors.New("forward: hypothesis id required")
-	ErrMissingPrereg      = errors.New("forward: preregistration sha256 required for holdout")
-	ErrMissingHoldoutSHA  = errors.New("forward: HoldoutSHA256 required for holdout trial")
-	ErrInvalidEntry       = errors.New("forward: invalid record fields")
-	ErrHoldoutAlreadyUsed = errors.New("forward: holdout already unlocked for hypothesis or prereg")
-	ErrPathOutsideRoot    = errors.New("forward: source path outside repo root")
-	ErrDuplicateSource    = errors.New("forward: duplicate source path in manifest")
-	ErrTrialChainBroken   = errors.New("forward: trial log hash chain broken")
-	errNamesDirectory     = errors.New("forward: path names a directory, not a file")
-
-	ErrInvalidHoldoutResult = errors.New("forward: holdout result does not close an open holdout unlock")
+	ErrCorruptLedger          = errors.New("forward: corrupt ledger line")
+	ErrHashMismatch           = errors.New("forward: sha256 mismatch")
+	ErrEmptyHypothesis        = errors.New("forward: hypothesis id required")
+	ErrMissingPrereg          = errors.New("forward: preregistration sha256 required for holdout")
+	ErrMissingHoldoutManifest = errors.New("forward: holdout_manifest_sha256 required for holdout trial")
+	ErrInvalidEntry           = errors.New("forward: invalid record fields")
+	ErrHoldoutAlreadyUsed     = errors.New("forward: holdout already unlocked for hypothesis, prereg, or window")
+	ErrTrialChainBroken       = errors.New("forward: trial log hash chain broken")
+	ErrInvalidHoldoutResult   = errors.New("forward: holdout result does not close an open holdout unlock")
+	errNamesDirectory         = errors.New("forward: path names a directory, not a file")
 )
 
 func flockFile(f *os.File, how int) error {
@@ -52,19 +46,6 @@ func flockFile(f *os.File, how int) error {
 	return flockErr
 }
 
-func syncDir(dir string) error {
-	df, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	syncErr := df.Sync()
-	closeErr := df.Close()
-	if syncErr != nil {
-		return syncErr
-	}
-	return closeErr
-}
-
 func requireFileName(path string) error {
 	if _, name := filepath.Split(path); name == "" || name == "." || name == ".." {
 		return fmt.Errorf("%w: %q", errNamesDirectory, path)
@@ -72,12 +53,12 @@ func requireFileName(path string) error {
 	return nil
 }
 
-func stageBeside(path string, data []byte, perm os.FileMode) (string, error) {
+func stageBeside(path string, data []byte, filePerm, dirPerm os.FileMode) (string, error) {
 	if err := requireFileName(path); err != nil {
 		return "", err
 	}
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return "", fmt.Errorf("atomic mkdir: %w", err)
 	}
 	tmp, err := os.CreateTemp(dir, ".tmp-*")
@@ -97,7 +78,7 @@ func stageBeside(path string, data []byte, perm os.FileMode) (string, error) {
 		cleanup()
 		return "", fmt.Errorf("atomic sync: %w", err)
 	}
-	if err := tmp.Chmod(perm); err != nil {
+	if err := tmp.Chmod(filePerm); err != nil {
 		cleanup()
 		return "", fmt.Errorf("atomic chmod: %w", err)
 	}
@@ -108,8 +89,8 @@ func stageBeside(path string, data []byte, perm os.FileMode) (string, error) {
 	return tmpName, nil
 }
 
-func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
-	tmpName, err := stageBeside(path, data, perm)
+func WriteFileAtomic(path string, data []byte, filePerm, dirPerm os.FileMode) error {
+	tmpName, err := stageBeside(path, data, filePerm, dirPerm)
 	if err != nil {
 		return err
 	}
@@ -117,7 +98,7 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("atomic rename: %w", err)
 	}
-	if err := syncDir(filepath.Dir(path)); err != nil {
+	if err := SyncDir(filepath.Dir(path)); err != nil {
 		return fmt.Errorf("atomic sync dir: %w", err)
 	}
 	return nil
@@ -162,34 +143,6 @@ func checkTailAndRewind(f *os.File) (int64, error) {
 	return size, nil
 }
 
-func readJSONLLocked[T any](f *os.File) ([]T, int64, error) {
-	size, err := checkTailAndRewind(f)
-	if err != nil {
-		return nil, 0, err
-	}
-	if size == 0 {
-		return nil, 0, nil
-	}
-	var out []T
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), maxJSONLLineBytes)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		var row T
-		if err := json.Unmarshal(line, &row); err != nil {
-			return nil, 0, fmt.Errorf("%w: %w", ErrCorruptLedger, err)
-		}
-		out = append(out, row)
-	}
-	if err := sc.Err(); err != nil {
-		return nil, 0, fmt.Errorf("%w: %w", ErrCorruptLedger, err)
-	}
-	return out, size, nil
-}
-
 func appendLineLocked(f *os.File, dir string, prevSize int64, b []byte) error {
 	if _, err := f.Seek(0, io.SeekEnd); err != nil {
 		return err
@@ -204,7 +157,7 @@ func appendLineLocked(f *os.File, dir string, prevSize int64, b []byte) error {
 		return err
 	}
 	if prevSize == 0 {
-		if err := syncDir(dir); err != nil {
+		if err := SyncDir(dir); err != nil {
 			return err
 		}
 	}
@@ -217,9 +170,9 @@ type lockedAppendFile struct {
 	unlock func() error
 }
 
-func openLockedAppendFile(path string) (lockedAppendFile, error) {
+func openLockedAppendFile(path string, dirPerm os.FileMode) (lockedAppendFile, error) {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return lockedAppendFile{}, err
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)

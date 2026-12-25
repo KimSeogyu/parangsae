@@ -1,13 +1,13 @@
 package main
 
 import (
-	"math"
-	"sort"
+	"encoding/json"
+	"fmt"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type etfCTAStrat struct {
@@ -15,19 +15,104 @@ type etfCTAStrat struct {
 	longWin     int
 	volWin      int
 	trailBps    int64
+	feed        stratFeedState
 	hist        *barHistory
-	peaks       map[string]fixed.Price
-	stoppedPeak map[string]fixed.Price
+	peaks       map[string]fixed.Int128
+	stoppedPeak map[string]fixed.Int128
 }
 
-func (*etfCTAStrat) Name() string { return "kr_etf_cta_v1" }
+type etfCTASnapshot struct {
+	Feed        stratFeedState          `json:"feed"`
+	Hist        *barHistory             `json:"hist"`
+	Peaks       map[string]fixed.Int128 `json:"peaks"`
+	StoppedPeak map[string]fixed.Int128 `json:"stopped_peak"`
+}
 
-func (s *etfCTAStrat) checkCTATrailStop(sym string, closePx fixed.Price, held bool) bool {
+func newETFCTAStrat(shortWin, longWin, volWin int, trailBps int64) *etfCTAStrat {
+	return &etfCTAStrat{shortWin: shortWin, longWin: longWin, volWin: volWin, trailBps: trailBps}
+}
+
+func newDefaultETFCTAStrat() runtime.Strategy {
+	return newETFCTAStrat(5, 20, 20, 800)
+}
+
+func (s *etfCTAStrat) ensureInit() {
+	s.feed.ensureInit()
+	if s.hist == nil {
+		s.hist = newBarHistory(max(s.longWin, s.volWin) + 2)
+	}
+	if s.peaks == nil {
+		s.peaks = make(map[string]fixed.Int128)
+	}
+	if s.stoppedPeak == nil {
+		s.stoppedPeak = make(map[string]fixed.Int128)
+	}
+}
+
+func (s *etfCTAStrat) CanonicalSpec() string {
+	return fmt.Sprintf("kr_etf_cta_v1(short=%d,long=%d,vol=%d,trail_bps=%d)", s.shortWin, s.longWin, s.volWin, s.trailBps)
+}
+
+func (s *etfCTAStrat) Ready() bool {
+	if s.hist == nil {
+		return false
+	}
+	need := max(s.longWin, s.volWin)
+	for _, seq := range s.hist.BySymbol {
+		if len(seq.Closes) > need {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *etfCTAStrat) OnFact(ev timeline.Causal[timeline.Fact], view runtime.PortfolioView) error {
+	s.ensureInit()
+	s.feed.onFact(ev.Value(), ev.AvailableTs(), view)
+	return nil
+}
+
+func (s *etfCTAStrat) OnWarmupFact(ev timeline.Causal[timeline.Fact], view runtime.PortfolioView) error {
+	if err := s.OnFact(ev, view); err != nil {
+		return err
+	}
+	if ev.Value().Kind == timeline.FactBar {
+		s.hist.ingestStep(s.feed.StepBars, true)
+		s.feed.clearStep()
+	}
+	return nil
+}
+
+func (s *etfCTAStrat) Snapshot() ([]byte, error) {
+	s.ensureInit()
+	return json.Marshal(etfCTASnapshot{
+		Feed:        s.feed,
+		Hist:        s.hist,
+		Peaks:       s.peaks,
+		StoppedPeak: s.stoppedPeak,
+	})
+}
+
+func (s *etfCTAStrat) Restore(data []byte) error {
+	var snap etfCTASnapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return err
+	}
+	s.feed = snap.Feed
+	s.hist = snap.Hist
+	s.peaks = snap.Peaks
+	s.stoppedPeak = snap.StoppedPeak
+	s.ensureInit()
+	s.hist.ensureScratch()
+	return nil
+}
+
+func (s *etfCTAStrat) checkCTATrailStop(sym string, closePx fixed.Int128, held bool) bool {
 	if held {
-		if peak, seen := s.peaks[sym]; !seen || closePx.Ticks() > peak.Ticks() {
+		if peak, seen := s.peaks[sym]; !seen || closePx.Cmp(peak) > 0 {
 			s.peaks[sym] = closePx
 		}
-		if peak := s.peaks[sym]; peak.Ticks() > 0 {
+		if peak := s.peaks[sym]; peak.Sign() > 0 {
 			dd, ok := clampedReturnBps(closePx, peak)
 			if ok && dd <= -s.trailBps {
 				s.stoppedPeak[sym] = peak
@@ -41,29 +126,27 @@ func (s *etfCTAStrat) checkCTATrailStop(sym string, closePx fixed.Price, held bo
 	if !stopped {
 		return false
 	}
-	if closePx.Ticks() < sp.Ticks() {
+	if closePx.Cmp(sp) < 0 {
 		return true
 	}
 	delete(s.stoppedPeak, sym)
 	return false
 }
 
-func (s *etfCTAStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	if s.hist == nil {
-		s.hist = newBarHistory(max(s.longWin, s.volWin) + 2)
-		s.peaks = make(map[string]fixed.Price)
-		s.stoppedPeak = make(map[string]fixed.Price)
-	}
-	s.hist.ingest(ctx, true)
+func (s *etfCTAStrat) OnDecision(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+	s.ensureInit()
+	s.hist.ingestStep(s.feed.StepBars, true)
+	defer s.feed.clearStep()
 	syms := s.hist.symbols()
 	active := s.hist.scratch.eligible[:0]
 	vols := make(map[string]int64, len(syms))
 	for _, sym := range syms {
-		bar, ok := ctx.LatestBar(sym)
-		if !ok || bar.RawClose.Ticks() <= 0 || s.checkCTATrailStop(sym, bar.RawClose, !ctx.PositionQty(sym).IsZero()) {
+		id := s.hist.IDs[sym]
+		bar, ok := s.feed.LatestBars[id]
+		if !ok || bar.Close.Sign() <= 0 || s.checkCTATrailStop(sym, bar.Close, longPositionQty(view, id).Sign() > 0) {
 			continue
 		}
-		seq := s.hist.bySymbol[sym]
+		seq := s.hist.BySymbol[sym]
 		sr, okS := seq.windowReturnBps(s.shortWin, 0)
 		lr, okL := seq.windowReturnBps(s.longWin, 0)
 		vol, okV := seq.realizedVolBps(s.volWin)
@@ -72,28 +155,97 @@ func (s *etfCTAStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRe
 			vols[sym] = vol
 		}
 	}
-	return rebalanceTargetOrders(ctx, rebalanceConfig{
+	return rebalanceTargetOrders(availUs, view, rebalanceConfig{
 		targetsBps: s.hist.scratch.inverseVolWeightsBps(vols, active),
-		markets:    s.hist.markets,
+		ids:        s.hist.IDs,
 		scratch:    &s.hist.scratch,
 		driftBps:   defaultRebalanceDriftB,
-		tif:        execution.TIFMOC,
+		tif:        spec.TIFMOC,
+		feed:       &s.feed,
 	})
 }
 
 type etfRiskParityStrat struct {
 	volWin   int
 	driftBps int64
+	feed     stratFeedState
 	hist     *barHistory
 }
 
-func (*etfRiskParityStrat) Name() string { return "kr_etf_risk_parity_v1" }
+type etfRiskParitySnapshot struct {
+	Feed stratFeedState `json:"feed"`
+	Hist *barHistory    `json:"hist"`
+}
 
-func (s *etfRiskParityStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+func newETFRiskParityStrat(volWin int, driftBps int64) *etfRiskParityStrat {
+	return &etfRiskParityStrat{volWin: volWin, driftBps: driftBps}
+}
+
+func newDefaultETFRiskParityStrat() runtime.Strategy {
+	return newETFRiskParityStrat(20, defaultRebalanceDriftB)
+}
+
+func (s *etfRiskParityStrat) ensureInit() {
+	s.feed.ensureInit()
 	if s.hist == nil {
 		s.hist = newBarHistory(s.volWin + 2)
 	}
-	s.hist.ingest(ctx, true)
+}
+
+func (s *etfRiskParityStrat) CanonicalSpec() string {
+	return fmt.Sprintf("kr_etf_risk_parity_v1(vol=%d,drift_bps=%d)", s.volWin, s.driftBps)
+}
+
+func (s *etfRiskParityStrat) Ready() bool {
+	if s.hist == nil {
+		return false
+	}
+	for _, seq := range s.hist.BySymbol {
+		if len(seq.Closes) > s.volWin {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *etfRiskParityStrat) OnFact(ev timeline.Causal[timeline.Fact], view runtime.PortfolioView) error {
+	s.ensureInit()
+	s.feed.onFact(ev.Value(), ev.AvailableTs(), view)
+	return nil
+}
+
+func (s *etfRiskParityStrat) OnWarmupFact(ev timeline.Causal[timeline.Fact], view runtime.PortfolioView) error {
+	if err := s.OnFact(ev, view); err != nil {
+		return err
+	}
+	if ev.Value().Kind == timeline.FactBar {
+		s.hist.ingestStep(s.feed.StepBars, true)
+		s.feed.clearStep()
+	}
+	return nil
+}
+
+func (s *etfRiskParityStrat) Snapshot() ([]byte, error) {
+	s.ensureInit()
+	return json.Marshal(etfRiskParitySnapshot{Feed: s.feed, Hist: s.hist})
+}
+
+func (s *etfRiskParityStrat) Restore(data []byte) error {
+	var snap etfRiskParitySnapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return err
+	}
+	s.feed = snap.Feed
+	s.hist = snap.Hist
+	s.ensureInit()
+	s.hist.ensureScratch()
+	return nil
+}
+
+func (s *etfRiskParityStrat) OnDecision(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+	s.ensureInit()
+	s.hist.ingestStep(s.feed.StepBars, true)
+	defer s.feed.clearStep()
 	syms := s.hist.symbols()
 	vols := make(map[string]int64, len(syms))
 	eligible := s.hist.scratch.eligible[:0]
@@ -105,171 +257,12 @@ func (s *etfRiskParityStrat) OnDecision(ctx *engine.CausalContext) ([]execution.
 		vols[sym] = vol
 		eligible = append(eligible, sym)
 	}
-	return rebalanceTargetOrders(ctx, rebalanceConfig{
+	return rebalanceTargetOrders(availUs, view, rebalanceConfig{
 		targetsBps: s.hist.scratch.inverseVolWeightsBps(vols, eligible),
-		markets:    s.hist.markets,
+		ids:        s.hist.IDs,
 		scratch:    &s.hist.scratch,
 		driftBps:   s.driftBps,
-		tif:        execution.TIFMOC,
-	})
-}
-
-type regimeSwitchStrat struct {
-	trendWin             int
-	volWin               int
-	driftBps             int64
-	vkospiStressX100     int64
-	usdkrwStressX100     int64
-	kr3yYieldStressBps   int64
-	maxSeriesLagSessions int
-	hist                 *barHistory
-}
-
-func (*regimeSwitchStrat) Name() string { return "kr_regime_switch_v1" }
-
-type regimeIndicator struct {
-	query     seriesQuery
-	threshold int64
-}
-
-func (s *regimeSwitchStrat) indicators() [3]regimeIndicator {
-	return [3]regimeIndicator{
-		{seriesQuery{series: "VKOSPI", wantUnit: pit.UnitIndex, targetExp: -2}, s.vkospiStressX100},
-		{seriesQuery{series: "USDKRW", wantUnit: pit.UnitIndex, targetExp: -2}, s.usdkrwStressX100},
-		{seriesQuery{series: "KR_3Y_YIELD", wantUnit: pit.UnitBps, targetExp: 0}, s.kr3yYieldStressBps},
-	}
-}
-
-func (s *regimeSwitchStrat) macroStress(ctx *engine.CausalContext) (int, error) {
-	stress := 0
-	for _, ind := range s.indicators() {
-		v, err := latestSeriesScaled(ctx, ind.query, s.maxSeriesLagSessions)
-		if err != nil {
-			return 0, err
-		}
-		if v >= ind.threshold {
-			stress++
-		}
-	}
-	return stress, nil
-}
-
-func (s *regimeSwitchStrat) selectLowVolTarget(syms []string) map[string]int64 {
-	targets := make(map[string]int64)
-	lowSym, lowVol := "", int64(math.MaxInt64)
-	for _, sym := range syms {
-		if vol, ok := s.hist.realizedVolBps(sym, s.volWin); ok && vol > 0 && vol < lowVol {
-			lowVol, lowSym = vol, sym
-		}
-	}
-	if lowSym != "" {
-		targets[lowSym] = 9000
-	}
-	return targets
-}
-
-func (s *regimeSwitchStrat) computeTargets(syms []string, stress int) map[string]int64 {
-	if stress >= 2 {
-		return s.selectLowVolTarget(syms)
-	}
-	var bull []string
-	vols := make(map[string]int64)
-	for _, sym := range syms {
-		ret, okR := s.hist.windowReturnBps(sym, s.trendWin, 0)
-		vol, okV := s.hist.realizedVolBps(sym, s.volWin)
-		if okR && okV && vol > 0 && ret > 0 {
-			bull = append(bull, sym)
-			vols[sym] = vol
-		}
-	}
-	scale := int64(10000)
-	if stress == 1 {
-		scale = 5000
-	}
-	targets := make(map[string]int64)
-	for sym, w := range inverseVolWeightsBps(vols, bull) {
-		if scaled := (w * scale) / fixed.BpsDenom; scaled > 0 {
-			targets[sym] = scaled
-		}
-	}
-	return targets
-}
-
-func (s *regimeSwitchStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	if s.hist == nil {
-		s.hist = newBarHistory(max(s.trendWin, s.volWin) + 2)
-	}
-	s.hist.ingest(ctx, true)
-	syms := s.hist.symbols()
-	if len(syms) == 0 {
-		return nil, nil
-	}
-	stress, err := s.macroStress(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return rebalanceTargetOrders(ctx, rebalanceConfig{
-		targetsBps: s.computeTargets(syms, stress),
-		markets:    s.hist.markets,
-		scratch:    &s.hist.scratch,
-		driftBps:   s.driftBps,
-		tif:        execution.TIFMOC,
-	})
-}
-
-type residualMomStrat struct {
-	lookback int
-	skip     int
-	topK     int
-	hist     *barHistory
-}
-
-func (*residualMomStrat) Name() string { return "kr_residual_mom_v1" }
-
-func (s *residualMomStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	if s.hist == nil {
-		s.hist = newBarHistory(s.lookback + s.skip + 2)
-	}
-	s.hist.ingest(ctx, false)
-	type scored struct {
-		sym   string
-		score int64
-	}
-	syms := s.hist.symbols()
-	raw := make([]scored, 0, len(syms))
-	var sum int64
-	for _, sym := range syms {
-		if ret, ok := s.hist.windowReturnBps(sym, s.lookback, s.skip); ok {
-			raw = append(raw, scored{sym: sym, score: ret})
-			sum += ret
-		}
-	}
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	bench := sum / int64(len(raw))
-	for i := range raw {
-		raw[i].score -= bench
-	}
-	sort.Slice(raw, func(i, j int) bool {
-		if raw[i].score != raw[j].score {
-			return raw[i].score > raw[j].score
-		}
-		return raw[i].sym < raw[j].sym
-	})
-	k := min(s.topK, len(raw))
-	targets := make(map[string]int64, k)
-	weight := fixed.BpsDenom / int64(k)
-	for i := 0; i < k; i++ {
-		if raw[i].score > 0 {
-			targets[raw[i].sym] = weight
-		}
-	}
-	return rebalanceTargetOrders(ctx, rebalanceConfig{
-		targetsBps: targets,
-		markets:    s.hist.markets,
-		scratch:    &s.hist.scratch,
-		driftBps:   defaultRebalanceDriftB,
-		tif:        execution.TIFDay,
+		tif:        spec.TIFMOC,
+		feed:       &s.feed,
 	})
 }

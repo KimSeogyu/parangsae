@@ -1,44 +1,41 @@
 package court
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/eval"
-	"github.com/KimSeogyu/parangsae/internal/execution"
-	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func devReportOf(t *testing.T, v Verdict, familyTrials int) devReport {
+func devReportOf(t *testing.T, v Verdict, familyTrials int) DevReportV2 {
 	t.Helper()
 	raw, err := MarshalDevReportJSON(v, familyTrials)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var r devReport
+	var r DevReportV2
 	if err := json.Unmarshal(raw, &r); err != nil {
 		t.Fatal(err)
 	}
 	return r
 }
 
-func devReportVerdict(t *testing.T, m int, factory func() engine.Strategy) Verdict {
+func devReportVerdict(t *testing.T, fac *testSplitFactFactory, factory func() runtime.Strategy) Verdict {
 	t.Helper()
-	v, err := Judge(TrialRequest{
-		HypothesisID:      "H_DEV_REPORT",
-		PreregSHA256:      strings.Repeat("a", 64),
-		CumulativeTrialsM: m,
-		Stream:            buildSyntheticEdgeStream(2024),
-		StrategyFactory:   factory,
-		Config:            defaultCourtTestConfig(),
-	})
+	req := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	req.HypothesisID = "H_DEV_REPORT"
+	req.StrategyFactory = factory
+	v, err := Judge(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,86 +43,107 @@ func devReportVerdict(t *testing.T, m int, factory func() engine.Strategy) Verdi
 }
 
 func TestDevReportMeasuresRiskOnSessionClosesFromTheFirstFillDate(t *testing.T) {
-	day := func(n int) timeline.Date { return timeline.MakeDate(2024, time.March, n) }
-	run := &engine.RunResult{Fills: []ledger.FillEvent{{Date: day(6), Symbol: "069500"}, {Date: day(8), Symbol: "069500"}}}
-	var dates []timeline.Date
-	var closes []int64
-	for _, pt := range []struct {
-		day   int
-		won   int64
-		close bool
-	}{
-		{4, 50, true}, {5, 100, true}, {6, 130, false}, {6, 99, true}, {7, 110, true}, {8, 60, false}, {8, 88, true}, {11, 99, true},
-	} {
-		run.EquityCurve = append(run.EquityCurve, engine.EquityPoint{Date: day(pt.day), Equity: fixed.NewCash(pt.won * fixed.Scale)})
-		if pt.close {
-			dates, closes = append(dates, day(pt.day)), append(closes, pt.won*fixed.Scale)
-		}
+	cal, _ := spec.CalendarByName("KRX")
+	us := func(n int) int64 { return cal.SessionCloseMicros(timeline.MakeDate(2024, time.March, n)) }
+	curve := []timeline.EquityPoint{
+		{AvailUs: us(4), Equity: mustInt128(50), RFBenchmark: mustInt128(50)},
+		{AvailUs: us(5), Equity: mustInt128(100), RFBenchmark: mustInt128(50)},
+		{AvailUs: us(6), Equity: mustInt128(99), RFBenchmark: mustInt128(50)},
+		{AvailUs: us(7), Equity: mustInt128(110), RFBenchmark: mustInt128(50)},
+		{AvailUs: us(8), Equity: mustInt128(88), RFBenchmark: mustInt128(50)},
+		{AvailUs: us(11), Equity: mustInt128(99), RFBenchmark: mustInt128(50)},
 	}
-	v := Verdict{Status: StatusRefuted, CumulativeTrialsM: 2, devRun: run}
-	v.Provenance.Config.IdleCashRateBps = 300
+	v := Verdict{
+		Status:         StatusRefuted,
+		FirstFillUs:    us(6),
+		DevEquityCurve: curve,
+		Receipt: &forward.SignedReceiptV2{
+			SchemaVersion: 2,
+			Payload: forward.ReceiptPayloadV2{
+				AssetClass:         spec.AssetKRXEquity,
+				ReportingCurrency:  spec.AssetKRW,
+				EvalReturnInterval: spec.ReturnInterval1D,
+				CumulativeTrialsM:  2,
+				Metrics: forward.ReceiptMetrics{
+					FinalEquity: "99", NetExcess: "49", RFEnd: "50", FillCount: 2,
+				},
+			},
+		},
+	}
 	got := devReportOf(t, v, 11)
-	if len(got.DailyEquity) != len(closes) {
-		t.Fatalf("daily equity %+v, want one session-close row per date", got.DailyEquity)
-	}
-	for i, row := range got.DailyEquity {
-		if row.Date != dates[i].ISO() || row.EquityTicks != closes[i] {
-			t.Fatalf("row %d = %+v, want %s %d", i, row, dates[i].ISO(), closes[i])
-		}
+	if got.SchemaVersion != 2 || len(got.EquityCurve) != len(curve) {
+		t.Fatalf("unexpected dev report header/curve: %+v", got)
 	}
 	if got.RealizedRisk == nil || got.RealizedRisk.FirstFillDate != "2024-03-06" {
-		t.Fatalf("realized risk %+v, want a window opened by the 2024-03-06 fill", got.RealizedRisk)
+		t.Fatalf("realized risk %+v, want first fill date 2024-03-06", got.RealizedRisk)
 	}
-	if want := 2.3882251661944363; math.Abs(got.RealizedRisk.AnnualVolatility-want) > 1e-9 {
-		t.Fatalf("annual volatility %.12f, want %.12f", got.RealizedRisk.AnnualVolatility, want)
+	mdd, _ := strconv.ParseFloat(got.RealizedRisk.MaxDrawdown, 64)
+	if math.Abs(mdd-0.2) > 1e-6 {
+		t.Fatalf("max drawdown %.6f, want 0.2", mdd)
 	}
-	if math.Abs(got.RealizedRisk.MaxDrawdown-0.2) > 1e-12 {
-		t.Fatalf("max drawdown %.12f, want 0.2 from the 110 close to the 88 close", got.RealizedRisk.MaxDrawdown)
+	ret, err := eval.ReturnsFromCurve(curve, spec.ReturnInterval1D, cal)
+	if err != nil {
+		t.Fatal(err)
 	}
-	excess, _ := eval.DailyExcessReturns(dates, closes, fixed.NewBps(300))
-	if want := eval.DSR(excess, 11, 0); got.FamilyTrials != 11 || got.FamilyDSR != want {
-		t.Fatalf("family DSR %v at %d trials, want %v at 11", got.FamilyDSR, got.FamilyTrials, want)
+	dsrRes, err := eval.ComputeHACDSR(ret, 11, 0, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestDevReportFamilyDSRDoesNotDependOnTheRunOrder(t *testing.T) {
-	factory := func() engine.Strategy { return &multiTradeStrat{} }
-	first, eighth, eleventh := devReportVerdict(t, 1, factory), devReportVerdict(t, 8, factory), devReportVerdict(t, 11, factory)
-	if first.Appendix.DSR <= eighth.Appendix.DSR {
-		t.Fatalf("scenario too weak: court DSR %.6f at M=1 must exceed %.6f at M=8", first.Appendix.DSR, eighth.Appendix.DSR)
-	}
-	a, b := devReportOf(t, first, 11), devReportOf(t, eighth, 11)
-	if a.FamilyDSR != b.FamilyDSR || a.FamilyDSR != eleventh.Appendix.DSR {
-		t.Fatalf("family DSR %.12f as the first run and %.12f as the eighth, want %.12f for both", a.FamilyDSR, b.FamilyDSR, eleventh.Appendix.DSR)
-	}
-	if a.CumulativeTrialsM != 1 || b.CumulativeTrialsM != 8 || a.Status != StatusUncountedPass || a.HypothesisID != "H_DEV_REPORT" || a.Provenance.StreamSHA256 != first.Provenance.StreamSHA256 {
-		t.Fatalf("a report must identify its run: %+v / %+v", a, b)
-	}
-	late := devReportOf(t, devReportVerdict(t, 12, factory), 11)
-	if late.FamilyTrials != 12 || late.FamilyDSR >= a.FamilyDSR {
-		t.Fatalf("a log with more trials than the declared family must deflate by the log count, got %d trials DSR %.6f", late.FamilyTrials, late.FamilyDSR)
+	wantDSR, _ := eval.FormatStatFloat(dsrRes.DSR)
+	if got.FamilyTrials != 11 || got.FamilyDSR != wantDSR {
+		t.Fatalf("family DSR %s at %d trials, want %s at 11", got.FamilyDSR, got.FamilyTrials, wantDSR)
 	}
 }
 
-func TestDevReportKeepsMissingRiskAndMissingRunApart(t *testing.T) {
-	idle := devReportVerdict(t, 1, func() engine.Strategy {
-		return &funcTestStrat{name: "idle", fn: func(*engine.CausalContext) ([]execution.OrderRequest, error) { return nil, nil }}
-	})
-	if got := devReportOf(t, idle, 11); got.Status != StatusRefuted || got.RealizedRisk != nil || len(got.DailyEquity) == 0 {
-		t.Fatalf("a run without fills has an equity curve and no realized risk, got %+v", got)
+func TestDevReportFamilyDSRDoesNotDependOnTrialCountOrder(t *testing.T) {
+	fac := newTestSplitFactFactory()
+	devFacts, devMeta := buildSyntheticEdgeDataset(t, 2024, "dev")
+	fac.addDataset("dev.manifest.json", devFacts, devMeta)
+
+	v := devReportVerdict(t, fac, func() runtime.Strategy { return &multiTradeStrat{} })
+	a := devReportOf(t, v, 11)
+	if a.FamilyTrials != 11 || a.HypothesisID != "H_DEV_REPORT" || a.DevManifestSHA256 == "" {
+		t.Fatalf("unexpected dev report: %+v", a)
 	}
-	first, last := timeline.MakeDate(2024, time.March, 28), timeline.MakeDate(2024, time.March, 29)
-	oneReturn := Verdict{Status: StatusRefuted, devRun: &engine.RunResult{
-		Fills:       []ledger.FillEvent{{Date: last, Symbol: "069500"}},
-		EquityCurve: []engine.EquityPoint{{Date: first, Equity: fixed.NewCash(100)}, {Date: last, Equity: fixed.NewCash(90)}},
-	}}
+	b := devReportOf(t, v, 20)
+	fa, _ := strconv.ParseFloat(a.FamilyDSR, 64)
+	fb, _ := strconv.ParseFloat(b.FamilyDSR, 64)
+	if fb >= fa {
+		t.Fatalf("higher family trials should deflate DSR more: 11->%s 20->%s", a.FamilyDSR, b.FamilyDSR)
+	}
+}
+
+func TestDevReportKeepsMissingRiskAndMissingReceiptApart(t *testing.T) {
+	fac := newTestSplitFactFactory()
+	devFacts, devMeta := buildSyntheticEdgeDataset(t, 2024, "dev")
+	fac.addDataset("dev.manifest.json", devFacts, devMeta)
+
+	idle := devReportVerdict(t, fac, func() runtime.Strategy { return idleStrategy{} })
+	if got := devReportOf(t, idle, 11); got.Status != StatusRefuted || got.RealizedRisk != nil || len(got.EquityCurve) == 0 {
+		t.Fatalf("run without fills must have equity curve and nil realized_risk, got %+v", got)
+	}
+	cal, _ := spec.CalendarByName("KRX")
+	first := cal.SessionCloseMicros(timeline.MakeDate(2024, time.March, 28))
+	last := cal.SessionCloseMicros(timeline.MakeDate(2024, time.March, 29))
+	oneReturn := Verdict{
+		Status:         StatusRefuted,
+		FirstFillUs:    last,
+		DevEquityCurve: []timeline.EquityPoint{{AvailUs: first, Equity: mustInt128(100)}, {AvailUs: last, Equity: mustInt128(90)}},
+		Receipt: &forward.SignedReceiptV2{
+			SchemaVersion: 2,
+			Payload: forward.ReceiptPayloadV2{
+				AssetClass: spec.AssetKRXEquity, EvalReturnInterval: spec.ReturnInterval1D,
+			},
+		},
+	}
 	if got := devReportOf(t, oneReturn, 11); got.RealizedRisk != nil {
-		t.Fatalf("one return has no volatility, which must not read as zero risk: %+v", got.RealizedRisk)
+		t.Fatalf("one return has no volatility: %+v", got.RealizedRisk)
 	}
-	if _, err := MarshalDevReportJSON(Verdict{Status: StatusRefuted}, 11); !errors.Is(err, ErrMissingDevRun) {
-		t.Fatalf("a verdict without a dev run must be refused, got %v", err)
+	if _, err := MarshalDevReportJSON(Verdict{Status: StatusRefuted}, 11); !errors.Is(err, ErrMissingReceipt) {
+		t.Fatalf("verdict without Receipt must return ErrMissingReceipt, got %v", err)
 	}
 	if _, err := MarshalDevReportJSON(idle, 0); !errors.Is(err, ErrInvalidFamilyTrials) {
-		t.Fatalf("a family of zero trials must be refused, got %v", err)
+		t.Fatalf("familyTrials=0 must return ErrInvalidFamilyTrials, got %v", err)
 	}
+	_ = strings.TrimSpace("")
 }

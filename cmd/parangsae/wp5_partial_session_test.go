@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/broker/kis"
 	"github.com/KimSeogyu/parangsae/internal/forward"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/venue/kis"
 )
 
 func wp5PartialSessionMarket(t *testing.T) *wp5Market {
@@ -31,26 +31,27 @@ func TestWP5CollectDropsInSessionKISBarAndRecordsCollectionTime(t *testing.T) {
 	srv := m.start()
 	now := wp5KST(2024, time.December, 27, 10, 0)
 	dir := t.TempDir()
-	outDir := filepath.Join(dir, "out")
-	streamPath := filepath.Join(dir, "s.jsonl")
+	cacheDir := filepath.Join(dir, "cache")
+	dsDir := filepath.Join(dir, "ds")
 	err := runCollectWithEnv([]string{
 		"--from=20241220",
 		"--to=20241227",
 		"--detail-ty=",
-		"--symbols=005930:KRX_KOSPI",
+		"--symbols=005930:KOSPI",
 		"--kis",
-		"--out-dir=" + outDir,
-		"--stream-out=" + streamPath,
+		"--cache-dir=" + cacheDir,
+		"--out-dir=" + dsDir,
 	}, wp5Env(t, srv, now), wp5Logger(nil))
 	if err != nil {
 		t.Fatalf("collect failed: %v", err)
 	}
-	for _, d := range wp5BarDates(wp5ReadStream(t, streamPath), "005930") {
+	facts, meta := wp5ReadManifestFacts(t, filepath.Join(dsDir, "manifest.json"))
+	for _, d := range wp5BarDates(facts, meta.Interner, "005930") {
 		if d == "2024-12-27" {
 			t.Fatalf("in-session 2024-12-27 bar collected at 10:00 KST was written to the stream as a daily bar")
 		}
 	}
-	raw, err := os.ReadFile(filepath.Join(outDir, "kis_dual", "005930.json"))
+	raw, err := os.ReadFile(filepath.Join(cacheDir, "kis_dual", "005930.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +67,7 @@ func TestWP5CollectDropsInSessionKISBarAndRecordsCollectionTime(t *testing.T) {
 			t.Fatalf("in-session bar persisted into kis_dual cache: %+v", db)
 		}
 	}
-	recRaw, err := os.ReadFile(filepath.Join(outDir, "kis_dual", "005930.collected.json"))
+	recRaw, err := os.ReadFile(filepath.Join(cacheDir, "kis_dual", "005930.collected.json"))
 	if err != nil {
 		t.Fatalf("expected kis_dual collection record: %v", err)
 	}
@@ -79,13 +80,13 @@ func TestWP5CollectDropsInSessionKISBarAndRecordsCollectionTime(t *testing.T) {
 	}
 }
 
-func wp5WriteBarCache[T any](t *testing.T, outDir, dir, sym string, bars []T, rec *barCacheRecord) {
+func wp5WriteBarCache[T any](t *testing.T, cacheDir, dir, sym string, bars []T, rec *barCacheRecord) {
 	t.Helper()
 	raw, err := json.Marshal(bars)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := forward.WriteFileAtomic(filepath.Join(outDir, dir, sym+".json"), raw, 0o600); err != nil {
+	if err := forward.WriteFileAtomic(filepath.Join(cacheDir, dir, sym+".json"), raw, 0o600, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if rec == nil {
@@ -97,7 +98,7 @@ func wp5WriteBarCache[T any](t *testing.T, outDir, dir, sym string, bars []T, re
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := forward.WriteFileAtomic(filepath.Join(outDir, dir, sym+".collected.json"), recRaw, 0o600); err != nil {
+	if err := forward.WriteFileAtomic(filepath.Join(cacheDir, dir, sym+".collected.json"), recRaw, 0o600, 0o755); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -105,7 +106,7 @@ func wp5WriteBarCache[T any](t *testing.T, outDir, dir, sym string, bars []T, re
 func wp5PartialSessionCacheBars(t *testing.T) []kis.DualDailyBar {
 	var bars []kis.DualDailyBar
 	for _, r := range wp5PartialSessionMarket(t).kisRows["005930"] {
-		bars = append(bars, wp5Dual(t, "005930", instrument.MarketKRXKOSPI, r.date, r.open, r.high, r.low, r.rawClose, r.volume, r.adjClose))
+		bars = append(bars, wp5Dual(t, "005930", spec.BoardKOSPI, r.date, r.open, r.high, r.low, r.rawClose, r.volume, r.adjClose))
 	}
 	return bars
 }
@@ -116,30 +117,31 @@ func wp5InSessionCacheRun(t *testing.T, now time.Time) (string, error) {
 	m.corpCodes["005930"] = "00126380"
 	srv := m.start()
 	dir := t.TempDir()
-	outDir := filepath.Join(dir, "out")
-	wp5WriteBarCache(t, outDir, "kis_dual", "005930", wp5PartialSessionCacheBars(t), &barCacheRecord{
+	cacheDir := filepath.Join(dir, "cache")
+	dsDir := filepath.Join(dir, "ds")
+	wp5WriteBarCache(t, cacheDir, "kis_dual", "005930", wp5PartialSessionCacheBars(t), &barCacheRecord{
 		CollectedAtUs: timeline.UtcMicros(wp5KST(2024, time.December, 27, 9, 21).UnixMicro()),
 		From:          timeline.MakeDate(2024, time.December, 20),
 		To:            timeline.MakeDate(2024, time.December, 27),
 	})
-	streamPath := filepath.Join(dir, "s.jsonl")
-	return streamPath, runCollectWithEnv([]string{
+	return filepath.Join(dsDir, "manifest.json"), runCollectWithEnv([]string{
 		"--from=20241220",
 		"--to=20241227",
 		"--detail-ty=",
-		"--symbols=005930:KRX_KOSPI",
-		"--out-dir=" + outDir,
-		"--stream-out=" + streamPath,
+		"--symbols=005930:KOSPI",
+		"--cache-dir=" + cacheDir,
+		"--out-dir=" + dsDir,
 	}, wp5Env(t, srv, now), wp5Logger(nil))
 }
 
 func TestWP5CachedInSessionKISBarIsDroppedOnReread(t *testing.T) {
 	t.Parallel()
-	streamPath, err := wp5InSessionCacheRun(t, wp5KST(2024, time.December, 27, 10, 0))
+	manifestPath, err := wp5InSessionCacheRun(t, wp5KST(2024, time.December, 27, 10, 0))
 	if err != nil {
 		t.Fatalf("collect from cache during the same session failed: %v", err)
 	}
-	dates := wp5BarDates(wp5ReadStream(t, streamPath), "005930")
+	facts, meta := wp5ReadManifestFacts(t, manifestPath)
+	dates := wp5BarDates(facts, meta.Interner, "005930")
 	if len(dates) != 4 {
 		t.Fatalf("expected the 4 finished sessions 2024-12-20..26 from cache, got %v", dates)
 	}
@@ -152,13 +154,11 @@ func TestWP5CachedInSessionKISBarIsDroppedOnReread(t *testing.T) {
 
 func TestWP5CacheMissingASessionFinalAtCollectionFailsClosed(t *testing.T) {
 	t.Parallel()
-	streamPath, err := wp5InSessionCacheRun(t, wp5KST(2024, time.December, 30, 12, 0))
+	manifestPath, err := wp5InSessionCacheRun(t, wp5KST(2024, time.December, 30, 12, 0))
 	if !errors.Is(err, ErrBarCacheWindowNotCovered) {
 		t.Fatalf("expected a cache collected before the 2024-12-27 close to fail closed once that session is final, got %v", err)
 	}
-	if _, statErr := os.Stat(streamPath); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("stream must not be written from a cache missing a final session: %v", statErr)
-	}
+	wp5EnsureNoFile(t, manifestPath)
 }
 
 func TestWP5KISDualCacheWithoutCollectionRecordFailsClosed(t *testing.T) {
@@ -167,15 +167,16 @@ func TestWP5KISDualCacheWithoutCollectionRecordFailsClosed(t *testing.T) {
 	m.corpCodes["005930"] = "00126380"
 	srv := m.start()
 	dir := t.TempDir()
-	outDir := filepath.Join(dir, "out")
-	wp5WriteBarCache(t, outDir, "kis_dual", "005930", wp5PartialSessionCacheBars(t), nil)
+	cacheDir := filepath.Join(dir, "cache")
+	dsDir := filepath.Join(dir, "ds")
+	wp5WriteBarCache(t, cacheDir, "kis_dual", "005930", wp5PartialSessionCacheBars(t), nil)
 	err := runCollectWithEnv([]string{
 		"--from=20241220",
 		"--to=20241227",
 		"--detail-ty=",
-		"--symbols=005930:KRX_KOSPI",
-		"--out-dir=" + outDir,
-		"--stream-out=" + filepath.Join(dir, "s.jsonl"),
+		"--symbols=005930:KOSPI",
+		"--cache-dir=" + cacheDir,
+		"--out-dir=" + dsDir,
 	}, wp5Env(t, srv, wp5KST(2024, time.December, 30, 12, 0)), wp5Logger(nil))
 	if !errors.Is(err, ErrBarCacheUnproven) {
 		t.Fatalf("expected kis_dual cache without collection record to fail closed, got %v", err)

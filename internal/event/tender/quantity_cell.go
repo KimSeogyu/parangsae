@@ -7,7 +7,7 @@ import (
 )
 
 type targetCell struct {
-	qty    fixed.Qty
+	qty    fixed.Int128
 	pctBps fixed.Bps
 	hasPct bool
 }
@@ -25,7 +25,7 @@ func maximumQtySegment(cell string) (string, bool) {
 	return cell, true
 }
 
-func parseTargetQtyCell(cell string) (fixed.Qty, bool) {
+func parseTargetQtyCell(cell string) (fixed.Int128, bool) {
 	target, ok := parseTargetCell(cell)
 	return target.qty, ok
 }
@@ -45,19 +45,27 @@ func parseTargetCell(cell string) (targetCell, bool) {
 		if m[2] != "" {
 			stated = m[2]
 		}
-		out.pctBps, out.hasPct = pctToBps(stated)
+		if sb, ok := pctToBps(stated); ok {
+			if b, err := fixed.NewBps(sb.Int64()); err == nil {
+				out.pctBps, out.hasPct = b, true
+			}
+		}
 	}
 	return out, true
 }
 
-func pctToBps(stated string) (fixed.Bps, bool) {
-	ticks, err := fixed.ParseDecimal(truncateDecimal8(strings.ReplaceAll(stated, " ", "")))
+func pctToBps(stated string) (fixed.SignedBps, bool) {
+	val, err := fixed.ParseInt128(truncateDecimal8(strings.ReplaceAll(stated, " ", "")))
 	if err != nil {
-		return fixed.Bps{}, false
+		return fixed.SignedBps{}, false
 	}
-	bps, err := fixed.MulDivFloor(ticks, 100, fixed.Scale)
+	bpsVal, err := val.MulDivFloor(fixed.Int128FromRaw(100), fixed.ScaleInt128)
 	if err != nil {
-		return fixed.Bps{}, false
+		return fixed.SignedBps{}, false
 	}
-	return fixed.NewBps(bps), true
+	bps, err := bpsVal.RawToInt64()
+	if err != nil {
+		return fixed.SignedBps{}, false
+	}
+	return fixed.NewSignedBps(bps), true
 }

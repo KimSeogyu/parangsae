@@ -2,13 +2,13 @@ package court
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/forward"
 )
 
@@ -22,6 +22,7 @@ func canonicalTestLog(t *testing.T) TrialLog {
 	for path, content := range map[string]string{
 		filepath.Join(root, "go.mod"): "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n",
 		prereg:                        "# prereg\n",
+		filepath.Join(filepath.Dir(prereg), "trials.jsonl"): "",
 	} {
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
@@ -43,24 +44,36 @@ func scratchTestLog(t *testing.T, path string) TrialLog {
 	return trialLog
 }
 
-func locatedRequest(trialLog TrialLog) TrialRequest {
-	return TrialRequest{
-		HypothesisID:    "H_LOG_LOCATION",
-		PreregSHA256:    strings.Repeat("a", 64),
-		DataSHA256:      strings.Repeat("d", 64),
-		TrialLog:        trialLog,
-		Stream:          buildSyntheticEdgeStream(2024),
-		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-		Config:          defaultCourtTestConfig(),
+func locatedRequest(t *testing.T, trialLog TrialLog) TrialRequest {
+	t.Helper()
+	fac := newTestSplitFactFactory()
+	devFacts, devMeta := buildSyntheticEdgeDataset(t, 2024, "dev")
+	holdFacts, holdMeta := buildSyntheticEdgeDataset(t, 2025, "holdout")
+	fac.addDataset("dev.manifest.json", devFacts, devMeta)
+	fac.addDataset("hold.manifest.json", holdFacts, holdMeta)
+	req := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	req.HypothesisID = "H_LOG_LOCATION"
+	req.TrialLog = trialLog
+	if trialLog.canonical {
+		req.PreregPath = preregPathFor(trialLog)
+		req.PreregSHA256 = ""
+	} else {
+		req.PreregSHA256 = strings.Repeat("a", 64)
 	}
+	return req
 }
 
 func TestJudgeRefusesToUnlockTheHoldoutOnAScratchLog(t *testing.T) {
 	scratch := scratchTestLog(t, filepath.Join(t.TempDir(), "trials.jsonl"))
-	req := locatedRequest(scratch)
+	signer, kr := testKeyringAndSigner(t)
+	req := locatedRequest(t, scratch)
 	req.UnlockHoldout = true
-	req.HoldoutStream = buildSyntheticEdgeStream(2025)
-	if _, err := Judge(req); !errors.Is(err, ErrTrialLogNotCanonical) {
+	req.HoldoutManifestPath = "hold.manifest.json"
+	req.HoldoutStart = "2025-01-01"
+	req.HoldoutEnd = "2025-12-31"
+	req.ReceiptSigner = signer
+	req.ReceiptKeyring = &kr
+	if _, err := Judge(context.Background(), req); !errors.Is(err, ErrTrialLogNotCanonical) {
 		t.Errorf("Judge must refuse to open the holdout, got %v", err)
 	}
 	if _, err := os.Stat(scratch.path); !os.IsNotExist(err) {
@@ -77,7 +90,7 @@ func TestScratchTrialLogRefusesAFileBesideTheCanonicalLog(t *testing.T) {
 
 func TestJudgeRefusesAScratchLogThatBecameTheCanonicalLogAfterItWasResolved(t *testing.T) {
 	canonical := canonicalTestLog(t)
-	if _, err := Judge(locatedRequest(canonical)); err != nil {
+	if _, err := Judge(context.Background(), locatedRequest(t, canonical)); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.ReadFile(canonical.path)
@@ -89,7 +102,7 @@ func TestJudgeRefusesAScratchLogThatBecameTheCanonicalLogAfterItWasResolved(t *t
 		if err := link(canonical.path, scratch.path); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Judge(locatedRequest(scratch)); !errors.Is(err, ErrScratchLogNotSeparate) {
+		if _, err := Judge(context.Background(), locatedRequest(t, scratch)); !errors.Is(err, ErrScratchLogNotSeparate) {
 			t.Errorf("%s: Judge must refuse the scratch run, got %v", name, err)
 		}
 	}
@@ -101,27 +114,78 @@ func TestJudgeRefusesAScratchLogThatBecameTheCanonicalLogAfterItWasResolved(t *t
 
 func TestJudgeReportsADevPassOnlyForARunCountedInTheCanonicalLog(t *testing.T) {
 	scratch := scratchTestLog(t, filepath.Join(t.TempDir(), "trials.jsonl"))
-	unlogged := locatedRequest(TrialLog{})
-	unlogged.CumulativeTrialsM = 1
+	unlogged := locatedRequest(t, TrialLog{})
 	for name, c := range map[string]struct {
 		req       TrialRequest
 		status    string
 		canonical bool
 	}{
-		"canonical": {locatedRequest(canonicalTestLog(t)), "DEV_PASS", true},
-		"scratch":   {locatedRequest(scratch), "UNCOUNTED_PASS", false},
+		"canonical": {locatedRequest(t, canonicalTestLog(t)), "DEV_PASS", true},
+		"scratch":   {locatedRequest(t, scratch), "UNCOUNTED_PASS", false},
 		"unlogged":  {unlogged, "UNCOUNTED_PASS", false},
 	} {
-		v, err := Judge(c.req)
+		v, err := Judge(context.Background(), c.req)
 		if err != nil {
 			t.Fatal(err)
 		}
-		canonical := v.Provenance.TrialLog != nil && v.Provenance.TrialLog.Canonical
-		if string(v.Status) != c.status || canonical != c.canonical {
+		canonical := v.Receipt.Payload.TrialLogAnchor != nil && v.Receipt.Payload.TrialLogAnchor.Canonical
+		if v.Status != c.status || canonical != c.canonical {
 			t.Errorf("%s: status=%s canonical=%v, want %s and %v", name, v.Status, canonical, c.status, c.canonical)
 		}
 	}
-	if rows, err := forward.ReadTrials(scratch.path); err != nil || len(rows) != 1 {
-		t.Fatalf("the scratch run must be recorded in the scratch log: rows=%d err=%v", len(rows), err)
+	if log, err := forward.ReadTrialLog(scratch.path); err != nil || len(log.TrialsV2) != 1 {
+		t.Fatalf("the scratch run must be recorded in the scratch log: rows=%d err=%v", len(log.TrialsV2), err)
+	}
+}
+
+func TestCanonicalCheckpointZeroAllowsMissingFileButRefusesNonZeroOrSymlink(t *testing.T) {
+	trialLog := canonicalTestLog(t)
+	if err := os.Remove(trialLog.path); err != nil {
+		t.Fatal(err)
+	}
+
+	req := locatedRequest(t, trialLog)
+	req.TrialLogCheckpoint = zeroPrefixCheckpoint()
+	v, err := Judge(context.Background(), req)
+	if err != nil {
+		t.Fatalf("canonical run with zero checkpoint and missing trials.jsonl must succeed, got %v", err)
+	}
+	if v.Status != StatusDevPass {
+		t.Fatalf("expected DEV_PASS, got %s", v.Status)
+	}
+
+	fresh := canonicalTestLog(t)
+	if err := os.Remove(fresh.path); err != nil {
+		t.Fatal(err)
+	}
+	for name, cp := range map[string]*forward.TrialLogCheckpoint{
+		"nil default checkpoint": nil,
+		"non-zero prefix bytes": {
+			PrefixBytes:  5,
+			PrefixSHA256: forward.SHA256Bytes([]byte("hello")),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := locatedRequest(t, fresh)
+			r.TrialLogCheckpoint = cp
+			if _, err := Judge(context.Background(), r); !errors.Is(err, forward.ErrCheckpointMismatch) {
+				t.Fatalf("missing trials.jsonl with %s must fail with ErrCheckpointMismatch, got %v", name, err)
+			}
+		})
+	}
+
+	symlinkLog := canonicalTestLog(t)
+	if err := os.Remove(symlinkLog.path); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "target.jsonl")
+	if err := os.WriteFile(target, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, symlinkLog.path); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyCanonicalCheckpoint(zeroPrefixCheckpoint(), symlinkLog.path); !errors.Is(err, forward.ErrCheckpointMismatch) {
+		t.Fatalf("symlink at trials.jsonl must fail closed with ErrCheckpointMismatch, got %v", err)
 	}
 }

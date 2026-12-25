@@ -91,7 +91,7 @@ func parseWonCompound(work string, mc []int) (int64, bool) {
 			return 0, false
 		}
 		var err error
-		total, err = fixed.CheckedAdd(total, eok)
+		total, err = fixed.CheckedAddInt64(total, eok)
 		if err != nil {
 			return 0, false
 		}

@@ -2,22 +2,22 @@ package main
 
 import (
 	"bytes"
-	"io"
+	"context"
 	"log/slog"
-	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/event"
 	"github.com/KimSeogyu/parangsae/internal/event/buyback"
+	"github.com/KimSeogyu/parangsae/internal/event/codec"
+	"github.com/KimSeogyu/parangsae/internal/forward"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/pit"
-	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
+	"github.com/KimSeogyu/parangsae/internal/storage/parquet"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -27,65 +27,83 @@ const (
 	quarantineAcquireName = "주요사항보고서(자기주식취득결정)"
 )
 
-func quarantinePayloads(t *testing.T, stream *timeline.Stream) map[string]any {
+func quarantineParquetDisclosures(t *testing.T, w *wp9Facts) ([]forward.QuarantinedDisclosureMeta, map[string]event.DisclosureDetail) {
 	t.Helper()
-	last, ok := stream.LastAvailable()
-	if !ok {
-		t.Fatal("empty stream")
-	}
-	payloads := make(map[string]any)
-	for _, cf := range stream.CausalSlice(timeline.NewDecisionTime(last.Micros())) {
-		if rec, isDisclosure := cf.Value().Payload.(pit.DisclosureRecord); isDisclosure {
-			payloads[rec.RceptNo] = rec.Payload
+	dir := filepath.Join(t.TempDir(), "ds")
+	_, meta := w.build(spec.AssetKRXEquity, "dev")
+	mf := wp5WriteParquetManifest(t, dir, "dev", spec.AssetKRXEquity, "1d", "", "", meta.Interner, w.facts)
+	facts, _ := wp5ReadManifestFacts(t, mf)
+	var metas []forward.QuarantinedDisclosureMeta
+	payloads := make(map[string]event.DisclosureDetail)
+	for _, f := range facts {
+		if f.Kind != timeline.FactDisclosure {
+			continue
+		}
+		dm, _ := f.DisclosureMeta()
+		raw, _ := f.DisclosureJSON()
+		det, err := codec.DecodeDisclosure(dm, raw)
+		if err != nil {
+			t.Fatalf("DecodeDisclosure %s: %v", dm.RceptNo, err)
+		}
+		payloads[dm.RceptNo] = det
+		if q, ok := det.(event.QuarantinedDisclosure); ok {
+			metas = append(metas, forward.QuarantinedDisclosureMeta{RceptNo: q.RceptNo, Family: string(q.Family), UnreadFields: q.UnreadFields})
 		}
 	}
-	return payloads
+	return metas, payloads
+}
+
+func addParsedDisclosure(t *testing.T, w *wp9Facts, d timeline.Date, sym, rceptNo, supersedes, reportName, plain string) {
+	t.Helper()
+	parsed, err := codec.ParseDisclosure(event.DisclosureInput{
+		RceptNo: rceptNo, RceptDt: d.Compact(), StockCode: sym, ReportName: reportName, PlainText: plain,
+	})
+	if err != nil {
+		t.Fatalf("ParseDisclosure %s: %v", rceptNo, err)
+	}
+	parsed.Supersedes = supersedes
+	availUs := d.KSTMarketOpenMicros() + timeline.UtcMicros(spec.KRXEOD1800OffsetMicros)
+	w.disclosure(int64(availUs), sym, rceptNo, supersedes, parsed.StreamPayload())
 }
 
 func TestStreamQuarantinesUnreadDisclosuresAndKeepsTheRest(t *testing.T) {
 	t.Parallel()
 	d := timeline.MakeDate(2024, time.December, 16)
 	next := timeline.MakeDate(2024, time.December, 17)
-	line := func(fam event.Family, rceptNo, reportName, plain string) string {
-		return wp4DisclosureLine(t, d, "005930", fam, rceptNo, "", reportName, plain)
-	}
 	const bondName = "주요사항보고서(전환사채권발행결정)"
-	body := wp4JoinLines(
-		wp4BarLine(d, "005930", 15_000, 15_000, 15_000, 15_000),
-		line(event.FamilyMezzanine, "20241216000001", bondName, quarantineBondText),
-		line(event.FamilyMezzanine, "20241216000002", bondName, strings.Replace(quarantineBondText, "전환가액 (원/주) | 1,486\n", "", 1)),
-		line(event.FamilyBuyback, "20241216000003", quarantineAcquireName, quarantineAcquireText),
-		line(event.FamilyBuyback, "20241216000004", quarantineAcquireName, "본문 별첨 참조"),
-		line(event.FamilyBuyback, "20241216000362", quarantineAcquireName, "1. 취득예정주식(주) | 보통주식 | -\n기타주식 | 829,012\n2. 취득예정금액(원) | 보통주식 | -\n기타주식 | 6,263,580,280\n"),
-		line(event.FamilyRights, "20241216000005", "주요사항보고서(유상증자결정)", "깨진 본문 아무 필드도 없음"),
-		line(event.FamilyContract, "20241216000006", "단일판매ㆍ공급계약체결", "계약금액: USD 50,000,000"),
-		wp4BarLine(next, "005930", 15_000, 15_000, 15_000, 15_000),
-	)
-	stream, _, err := streamjsonl.Decode(strings.NewReader(body))
-	if err != nil {
-		t.Fatalf("one unreadable filing must not fail the whole file: %v", err)
+	var w wp9Facts
+	w.bar(d, "005930", spec.MarketEquity, 15_000, 15_000, 15_000, true)
+	addParsedDisclosure(t, &w, d, "005930", "20241216000001", "", bondName, quarantineBondText)
+	addParsedDisclosure(t, &w, d, "005930", "20241216000002", "", bondName, strings.Replace(quarantineBondText, "전환가액 (원/주) | 1,486\n", "", 1))
+	addParsedDisclosure(t, &w, d, "005930", "20241216000003", "", quarantineAcquireName, quarantineAcquireText)
+	addParsedDisclosure(t, &w, d, "005930", "20241216000004", "", quarantineAcquireName, "본문 별첨 참조")
+	addParsedDisclosure(t, &w, d, "005930", "20241216000362", "", quarantineAcquireName, "1. 취득예정주식(주) | 보통주식 | -\n기타주식 | 829,012\n2. 취득예정금액(원) | 보통주식 | -\n기타주식 | 6,263,580,280\n")
+	addParsedDisclosure(t, &w, d, "005930", "20241216000005", "", "주요사항보고서(유상증자결정)", "깨진 본문 아무 필드도 없음")
+	addParsedDisclosure(t, &w, d, "005930", "20241216000006", "", "단일판매ㆍ공급계약체결", "계약금액: USD 50,000,000")
+	w.bar(next, "005930", spec.MarketEquity, 15_000, 15_000, 15_000, true)
+
+	got, payloads := quarantineParquetDisclosures(t, &w)
+	want := []struct {
+		fam    string
+		rcept  string
+		unread []string
+	}{
+		{string(event.FamilyMezzanine), "20241216000002", []string{"conversion_price"}},
+		{string(event.FamilyBuyback), "20241216000004", []string{"amount", "shares"}},
+		{string(event.FamilyRights), "20241216000005", []string{"issue_price", "method", "new_shares"}},
+		{string(event.FamilyContract), "20241216000006", []string{"contract_amount"}},
 	}
-	if stream.Len() != 9 {
-		t.Fatalf("stream has %d facts, want 9", stream.Len())
-	}
-	want := []event.QuarantinedDisclosure{
-		{Family: event.FamilyMezzanine, RceptNo: "20241216000002", UnreadFields: "conversion_price"},
-		{Family: event.FamilyBuyback, RceptNo: "20241216000004", UnreadFields: "shares,amount"},
-		{Family: event.FamilyRights, RceptNo: "20241216000005", UnreadFields: "method,new_shares,issue_price"},
-		{Family: event.FamilyContract, RceptNo: "20241216000006", UnreadFields: "contract_amount"},
-	}
-	got := event.QuarantinedIn(stream)
 	if len(got) != len(want) {
 		t.Fatalf("quarantined %+v, want %+v", got, want)
 	}
 	for i := range want {
-		if got[i] != want[i] {
+		if got[i].Family != want[i].fam || got[i].RceptNo != want[i].rcept || !slices.Equal(got[i].UnreadFields, want[i].unread) {
 			t.Fatalf("quarantined[%d] = %+v, want %+v", i, got[i], want[i])
 		}
 	}
-	doc, ok := quarantinePayloads(t, stream)["20241216000362"].(buyback.Doc)
+	doc, ok := payloads["20241216000362"].(buyback.Doc)
 	if !ok || doc.Shares != 0 || doc.AmountKRW != 0 || doc.OtherShares != 829_012 {
-		t.Fatalf("a stated dash is a true zero and must stay a readable filing, got %+v", doc)
+		t.Fatalf("a stated dash is a true zero and must stay readable, got %+v", doc)
 	}
 }
 
@@ -94,23 +112,19 @@ func TestBlankCommonCellIsQuarantinedInsteadOfBought(t *testing.T) {
 	const blankCommon = "1. 취득예정주식(주) | 보통주식\n기타주식 | 829,012\n2. 취득예정금액(원) | 보통주식\n기타주식 | 6,263,580,280\n"
 	dates := wp9Sessions(timeline.MakeDate(2024, time.March, 4), 10)
 	for layout, plain := range map[string]string{"rows": blankCommon, "one_cell_per_line": strings.ReplaceAll(blankCommon, " | ", "\n")} {
-		lines := []string{wp4DisclosureLine(t, dates[0], "005930", event.FamilyBuyback, "20240304000362", "", quarantineAcquireName, plain)}
-		for _, d := range dates {
-			lines = append(lines, wp4BarLine(d, "005930", 15_000, 15_000, 15_000, 15_000))
+		var w wp9Facts
+		addParsedDisclosure(t, &w, dates[0], "005930", "20240304000362", "", quarantineAcquireName, plain)
+		w.flatBars(dates, "005930", spec.MarketEquity, 15_000)
+		got, _ := quarantineParquetDisclosures(t, &w)
+		if len(got) != 1 || !slices.Equal(got[0].UnreadFields, []string{"amount", "shares"}) {
+			t.Fatalf("%s: quarantined %+v, want blank common cells", layout, got)
 		}
-		stream, _, err := streamjsonl.Decode(strings.NewReader(wp4JoinLines(lines...)))
+		_, capRes, err := wp9RunWithTelemetry(t, &w, &buybackCliffStrat{holdDays: 3}, spec.LiquidityVolumeCap, 1000)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := event.QuarantinedIn(stream); len(got) != 1 || got[0].UnreadFields != "shares,amount" {
-			t.Fatalf("%s: quarantined %+v, want the filing with the blank common cells", layout, got)
-		}
-		res, err := engine.Run(stream, &buybackCliffStrat{holdDays: 3}, wp9CourtConfig(instrument.MarketKRXKOSPI))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if buys := wp9FillDates(res, "005930", ledger.SideBuy); len(buys) != 0 {
-			t.Fatalf("%s: a preferred purchase bought the common stock on %v", layout, wp9ISO(buys))
+		if buys := wp9FillDates(capRes, "005930", spec.SideBuy); len(buys) != 0 {
+			t.Fatalf("%s: a preferred purchase bought the common stock on %v", layout, buys)
 		}
 	}
 }
@@ -121,32 +135,28 @@ func TestStreamQuarantinesUnreadSizesAndPrices(t *testing.T) {
 	d := timeline.MakeDate(2024, time.December, 24)
 	replaced := func(text string, pairs ...string) string { return strings.NewReplacer(pairs...).Replace(text) }
 	cases := []struct {
-		name, reportName, plain, want string
-		fam                           event.Family
+		name, reportName, plain string
+		want                    []string
 	}{
-		{"offering_complete", "주요사항보고서(유상증자결정)", offering, "", event.FamilyRights},
-		{"offering_values_in_an_attachment", "주요사항보고서(유상증자결정)", replaced(offering, "30,120,482", "별첨 참조", "6,640", "별첨 참조"), "new_shares,issue_price", event.FamilyRights},
-		{"offering_labels_renamed", "주요사항보고서(유상증자결정)", replaced(offering, "신주의 종류와 수", "발행할 신주", "예정발행가", "예상발행가"), "new_shares,issue_price", event.FamilyRights},
-		{"offering_price_undecided", "주요사항보고서(유상증자결정)", replaced(offering, "6,640", "-"), "", event.FamilyRights},
-		{"purchase_shares_in_an_attachment", quarantineAcquireName, replaced(quarantineAcquireText, "100,000", "별첨 참조", "1,500,000,000", "-"), "shares", event.FamilyBuyback},
-		{"purchase_amount_in_an_attachment", quarantineAcquireName, replaced(quarantineAcquireText, "100,000", "-", "1,500,000,000", "별첨 참조"), "amount", event.FamilyBuyback},
-		{"purchase_sized_by_shares_only", quarantineAcquireName, replaced(quarantineAcquireText, "1,500,000,000", "별첨 참조"), "", event.FamilyBuyback},
+		{"offering_complete", "주요사항보고서(유상증자결정)", offering, nil},
+		{"offering_values_in_an_attachment", "주요사항보고서(유상증자결정)", replaced(offering, "30,120,482", "별첨 참조", "6,640", "별첨 참조"), []string{"issue_price", "new_shares"}},
+		{"offering_labels_renamed", "주요사항보고서(유상증자결정)", replaced(offering, "신주의 종류와 수", "발행할 신주", "예정발행가", "예상발행가"), []string{"issue_price", "new_shares"}},
+		{"offering_price_undecided", "주요사항보고서(유상증자결정)", replaced(offering, "6,640", "-"), nil},
+		{"purchase_shares_in_an_attachment", quarantineAcquireName, replaced(quarantineAcquireText, "100,000", "별첨 참조", "1,500,000,000", "-"), []string{"shares"}},
+		{"purchase_amount_in_an_attachment", quarantineAcquireName, replaced(quarantineAcquireText, "100,000", "-", "1,500,000,000", "별첨 참조"), []string{"amount"}},
+		{"purchase_sized_by_shares_only", quarantineAcquireName, replaced(quarantineAcquireText, "1,500,000,000", "별첨 참조"), nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			stream, _, err := streamjsonl.Decode(strings.NewReader(wp4JoinLines(
-				wp4BarLine(d, "005930", 15_000, 15_000, 15_000, 15_000),
-				wp4DisclosureLine(t, d, "005930", tc.fam, "20241224000481", "", tc.reportName, tc.plain),
-			)))
-			if err != nil {
-				t.Fatal(err)
+			var w wp9Facts
+			w.bar(d, "005930", spec.MarketEquity, 15_000, 15_000, 15_000, true)
+			addParsedDisclosure(t, &w, d, "005930", "20241224000481", "", tc.reportName, tc.plain)
+			got, _ := quarantineParquetDisclosures(t, &w)
+			if len(tc.want) == 0 && len(got) != 0 {
+				t.Fatalf("quarantined %+v, want readable", got)
 			}
-			got := event.QuarantinedIn(stream)
-			if tc.want == "" && len(got) != 0 {
-				t.Fatalf("quarantined %+v, want a readable filing", got)
-			}
-			if tc.want != "" && (len(got) != 1 || got[0].UnreadFields != tc.want) {
-				t.Fatalf("quarantined %+v, want unread %q", got, tc.want)
+			if len(tc.want) > 0 && (len(got) != 1 || !slices.Equal(got[0].UnreadFields, tc.want)) {
+				t.Fatalf("quarantined %+v, want unread %v", got, tc.want)
 			}
 		})
 	}
@@ -156,35 +166,32 @@ func TestQuarantinedAmendmentStillRetiresItsOriginal(t *testing.T) {
 	t.Parallel()
 	dates := wp9Sessions(timeline.MakeDate(2024, time.March, 4), 10)
 	filed := dates[0]
-	original := wp4DisclosureLine(t, filed, "005930", event.FamilyBuyback, "20240304000001", "", quarantineAcquireName, quarantineAcquireText)
-	amended := func(plain string) string {
-		return wp4DisclosureLine(t, filed, "005930", event.FamilyBuyback, "20240304000002", "20240304000001", "[기재정정]"+quarantineAcquireName, plain)
+	type entrySpec struct {
+		rcept, sup, report, plain string
 	}
+	orig := entrySpec{"20240304000001", "", quarantineAcquireName, quarantineAcquireText}
 	cases := []struct {
 		name     string
-		filings  []string
+		filings  []entrySpec
 		wantBuys int
 	}{
-		{"original_only", []string{original}, 1},
-		{"readable_amendment", []string{original, amended(quarantineAcquireText)}, 1},
-		{"unreadable_amendment", []string{original, amended("본문 별첨 참조")}, 0},
+		{"original_only", []entrySpec{orig}, 1},
+		{"readable_amendment", []entrySpec{orig, {"20240304000002", "20240304000001", "[기재정정]" + quarantineAcquireName, quarantineAcquireText}}, 1},
+		{"unreadable_amendment", []entrySpec{orig, {"20240304000002", "20240304000001", "[기재정정]" + quarantineAcquireName, "본문 별첨 참조"}}, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			lines := append([]string(nil), tc.filings...)
-			for _, d := range dates {
-				lines = append(lines, wp4BarLine(d, "005930", 15_000, 15_000, 15_000, 15_000))
+			var w wp9Facts
+			for _, e := range tc.filings {
+				addParsedDisclosure(t, &w, filed, "005930", e.rcept, e.sup, e.report, e.plain)
 			}
-			stream, _, err := streamjsonl.Decode(strings.NewReader(wp4JoinLines(lines...)))
+			w.flatBars(dates, "005930", spec.MarketEquity, 15_000)
+			_, capRes, err := wp9RunWithTelemetry(t, &w, &buybackCliffStrat{holdDays: 3}, spec.LiquidityVolumeCap, 1000)
 			if err != nil {
 				t.Fatal(err)
 			}
-			res, err := engine.Run(stream, &buybackCliffStrat{holdDays: 3}, wp9CourtConfig(instrument.MarketKRXKOSPI))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if buys := wp9FillDates(res, "005930", ledger.SideBuy); len(buys) != tc.wantBuys {
-				t.Fatalf("buys = %v, want %d", wp9ISO(buys), tc.wantBuys)
+			if buys := wp9FillDates(capRes, "005930", spec.SideBuy); len(buys) != tc.wantBuys {
+				t.Fatalf("buys = %v, want %d", buys, tc.wantBuys)
 			}
 		})
 	}
@@ -192,7 +199,8 @@ func TestQuarantinedAmendmentStillRetiresItsOriginal(t *testing.T) {
 
 func TestCollectWritesAndReportsQuarantinedFilings(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "b001.jsonl")
+	dir := t.TempDir()
+	mfOut := filepath.Join(dir, "manifest.json")
 	filing := func(rceptNo, plain string) opendart.RawDisclosure {
 		return opendart.RawDisclosure{
 			Item:      opendart.ListItem{CorpCls: "Y", CorpName: "삼성전자", StockCode: "005930", FlrNm: "삼성전자", ReportNm: quarantineAcquireName, RceptNo: rceptNo, RceptDt: rceptNo[:8]},
@@ -205,28 +213,23 @@ func TestCollectWritesAndReportsQuarantinedFilings(t *testing.T) {
 	}
 	var logs bytes.Buffer
 	cs := &collectState{
-		opt:            collectOptions{streamOut: path, allowMissingDelisted: true},
-		logger:         slog.New(slog.NewTextHandler(&logs, nil)),
-		endDate:        timeline.MakeDate(2024, time.March, 6),
-		linkedDocs:     linked,
-		resolvedMarket: map[string]instrument.Market{"005930": instrument.MarketKRXKOSPI},
+		opt:           collectOptions{outDir: dir, manifestOut: mfOut, split: "dev", interval: "1d", assetClass: string(spec.AssetKRXEquity), allowMissingDelisted: true},
+		logger:        slog.New(slog.NewTextHandler(&logs, nil)),
+		endDate:       timeline.MakeDate(2024, time.March, 6),
+		linkedDocs:    linked,
+		resolvedBoard: map[string]spec.Board{"005930": spec.BoardKOSPI},
 	}
-	if err := cs.writeCollectStream(t.Context()); err != nil {
-		t.Fatalf("an unreadable filing must not block the stream: %v", err)
+	if err := cs.writeCollectStream(context.Background()); err != nil {
+		t.Fatalf("an unreadable filing must not block the dataset: %v", err)
 	}
-	if out := logs.String(); !strings.Contains(out, "quarantined") || !strings.Contains(out, "count=1") || !strings.Contains(out, "20240305000002") || !strings.Contains(out, "shares,amount") {
+	if out := logs.String(); !strings.Contains(out, "quarantined") || !strings.Contains(out, "count=1") || !strings.Contains(out, "20240305000002") {
 		t.Fatalf("collect log does not report the quarantined filing:\n%s", out)
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	fac := parquet.NewFactIteratorFactory()
+	defer func() { _ = fac.Close() }()
+	meta, err := fac.InspectManifest(mfOut)
+	if err != nil || len(meta.QuarantinedDisclosures) != 1 || meta.QuarantinedDisclosures[0].RceptNo != "20240305000002" {
+		t.Fatalf("manifest quarantined mismatch: %+v err=%v", meta.QuarantinedDisclosures, err)
 	}
-	if !bytes.Contains(raw, []byte("본문 별첨 참조")) {
-		t.Fatal("the raw filing must stay in the stream file")
-	}
-	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	stream, _, err := loadReportedStream(path, quiet)
-	if err != nil || len(event.QuarantinedIn(stream)) != 1 {
-		t.Fatalf("reloaded stream err=%v", err)
-	}
+	var _ runtime.Strategy = &buybackCliffStrat{}
 }

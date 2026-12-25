@@ -1,128 +1,302 @@
 package court
 
 import (
-	"cmp"
+	"encoding/json"
 	"fmt"
-	"iter"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/event"
-	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/forward"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func costMarketName(m instrument.Market) string {
-	if name, err := instrument.FormatMarket(m); err == nil {
-		return name
-	}
-	return fmt.Sprintf("MARKET_%d", m)
+type universeCostInfo struct {
+	universe   []spec.InstrumentID
+	realms     map[spec.InstrumentID]spec.Realm
+	specSHA256 string
+	costModel  forward.ReceiptCostModel
 }
 
-func StrategyParams(freshStrategy engine.Strategy) string {
-	return fmt.Sprintf("%+v", freshStrategy)
+type universeSpecEntry struct {
+	Instrument spec.InstrumentSpec `json:"instrument_spec"`
+	Venue      spec.VenueSpec      `json:"venue_spec"`
+	Listings   []spec.ListingSpec  `json:"listings"`
 }
 
-func factsOf(stream *timeline.Stream) iter.Seq[timeline.Fact] {
-	return func(yield func(timeline.Fact) bool) {
-		if stream == nil {
-			return
-		}
-		last, ok := stream.LastAvailable()
-		if !ok {
-			return
-		}
-		cur := stream.Cursor()
-		end := timeline.NewDecisionTime(last.Micros())
-		for {
-			cf, more := cur.NextAt(end)
-			if !more || !yield(cf.Value()) {
-				return
+type universeBounds struct {
+	idSet    map[spec.InstrumentID]spec.Board
+	universe []spec.InstrumentID
+	minUs    int64
+	maxUs    int64
+}
+
+func collectUniverseAndBounds(devMeta forward.ManifestMeta, holdMeta *forward.ManifestMeta) universeBounds {
+	idSet := tradableInstrumentSet(devMeta)
+	minUs, maxUs := devMeta.MinAvailUs, devMeta.MaxAvailUs
+	if holdMeta != nil {
+		for id, board := range tradableInstrumentSet(*holdMeta) {
+			if _, ok := idSet[id]; !ok {
+				idSet[id] = board
 			}
 		}
-	}
-}
-
-func barSymbolsOf(stream *timeline.Stream, costMarket instrument.Market) string {
-	seen := make(map[string]bool)
-	for f := range factsOf(stream) {
-		if sym, bar, isBar := marketBarOf(f); isBar {
-			seen[instrument.SymbolOfKind(sym, cmp.Or(bar.Market, costMarket))] = true
+		if holdMeta.MinAvailUs > 0 && (minUs == 0 || holdMeta.MinAvailUs < minUs) {
+			minUs = holdMeta.MinAvailUs
+		}
+		if holdMeta.MaxAvailUs > maxUs {
+			maxUs = holdMeta.MaxAvailUs
 		}
 	}
-	return forward.CanonicalSymbols(slices.Collect(maps.Keys(seen)))
+	universe := make([]spec.InstrumentID, 0, len(idSet))
+	for id := range idSet {
+		universe = append(universe, id)
+	}
+	slices.SortFunc(universe, func(a, b spec.InstrumentID) int { return strings.Compare(a.String(), b.String()) })
+	return universeBounds{idSet: idSet, universe: universe, minUs: minUs, maxUs: maxUs}
 }
 
-func trialConfigOf(cfg engine.RunConfig, freshStrategy engine.Strategy, devStream *timeline.Stream) forward.TrialConfig {
-	c := forward.TrialConfig{
-		StrategyParams:      StrategyParams(freshStrategy),
-		BarSymbols:          barSymbolsOf(devStream, cfg.Costs.Market),
-		CostMarket:          costMarketName(cfg.Costs.Market),
-		BuyFeeBps:           cfg.Costs.BuyFeeBps.Int64(),
-		SellFeeBps:          cfg.Costs.SellFeeBps.Int64(),
-		SlippageBps:         cfg.Costs.SlippageBps.Int64(),
-		NXTSlippageExtraBps: cfg.Costs.NXTSlippageExtraBps.Int64(),
-		InitialCashTicks:    cfg.InitialCash.Ticks(),
-		IdleCashRateBps:     cfg.IdleCashRateBps.Int64(),
-		LiquidityPolicy:     instrument.FormatLiquidityPolicy(cfg.LiquidityPolicy),
-		MaxParticipationBps: cfg.MaxParticipationBps.Int64(),
-		FillDelayBars:       cfg.FillDelayBars,
-		AllowShort:          cfg.AllowShort,
-		ShortCollateralBps:  cfg.ShortCollateralBps.Int64(),
-		DefaultBorrowFeeBps: cfg.DefaultBorrowFeeBps.Int64(),
-		ShortMaturityDays:   cfg.ShortMaturityDays,
-		LotAccounting:       int(cfg.Accounting),
-		HoldoutStart:        cfg.HoldoutStart.ISO(),
+func buildUniverseAndCostModel(req TrialRequest, devMeta forward.ManifestMeta, holdMeta *forward.ManifestMeta) (universeCostInfo, error) {
+	b := collectUniverseAndBounds(devMeta, holdMeta)
+	realms := make(map[spec.InstrumentID]spec.Realm, len(b.universe))
+	for _, id := range b.universe {
+		if r, ok := resolveInstrumentRealm(req, id); ok {
+			realms[id] = r
+		}
 	}
-	if cfg.Costs.SellTaxOverride != nil {
-		c.HasSellTaxOverride = true
-		c.SellTaxOverrideBps = cfg.Costs.SellTaxOverride.Int64()
+	cm := forward.ReceiptCostModel{
+		FeeBpsSource:      "listing_spec_effective_dated",
+		SlippageModel:     "fixed_bps_plus_nxt_extra",
+		BorrowFeeSource:   "listing_spec_default_borrow_bps",
+		FundingMultiplier: 1,
 	}
-	return c
-}
-
-func newProvenance(req TrialRequest, devStream *timeline.Stream, freshStrategy engine.Strategy) Provenance {
-	return Provenance{
-		CodeVersion:            execution.CourtCodeVersion,
-		DataSHA256:             strings.ToLower(strings.TrimSpace(req.DataSHA256)),
-		StreamSHA256:           canonicalStreamSHA256(devStream),
-		QuarantinedDisclosures: len(event.QuarantinedIn(devStream)),
-		Config:                 trialConfigOf(req.Config, freshStrategy, devStream),
-	}
-}
-
-func anchorTrialRecord(log TrialLog, seq int) (*TrialLogAnchor, error) {
-	rows, err := forward.ReadTrials(log.path)
+	specRecords, err := populateCostFloors(&cm, req, fixedFloorReq{
+		reg: req.Registry, universe: b.universe, boards: b.idSet, minUs: b.minUs, maxUs: b.maxUs,
+	})
 	if err != nil {
-		return nil, err
+		return universeCostInfo{}, err
 	}
-	if seq < 1 || seq > len(rows) {
-		return nil, fmt.Errorf("%w: recorded trial_seq=%d absent from %d rows of %s", ErrReceiptTrialLog, seq, len(rows), log.path)
+	specSHA, err := hashUniverseSpecs(specRecords)
+	if err != nil {
+		return universeCostInfo{}, err
 	}
-	return &TrialLogAnchor{Seq: seq, RecordSHA256: rows[seq-1].RecordSHA256, Canonical: log.canonical}, nil
+	return universeCostInfo{universe: b.universe, realms: realms, specSHA256: specSHA, costModel: cm}, nil
 }
 
-func recordJudgeTrial(ctx judgeContext, rec forward.TrialRecord) (int, *TrialLogAnchor, error) {
-	rec.HypothesisID = ctx.hyp
-	rec.StrategyName = ctx.strategyName
-	rec.PreregSHA256 = ctx.prereg
-	rec.DataSHA256 = ctx.prov.DataSHA256
-	rec.StreamSHA256 = ctx.prov.StreamSHA256
-	rec.CodeVersion = ctx.prov.CodeVersion
-	cfg := ctx.prov.Config
-	rec.Config = &cfg
-	rec.Date = ctx.trialDate
-	m, err := forward.RecordTrial(ctx.trialLog.path, rec)
-	if err != nil {
-		return 0, nil, err
+func populateCostFloors(cm *forward.ReceiptCostModel, req TrialRequest, fReq fixedFloorReq) ([]any, error) {
+	if req.SelectsByFilings {
+		tplFloors, recs, err := buildKRXTemplateFloors(fReq.reg, fReq.minUs, fReq.maxUs)
+		cm.JudgedTemplateFloors = tplFloors
+		return recs, err
 	}
-	anchor, err := anchorTrialRecord(ctx.trialLog, m)
-	if err != nil {
-		return 0, nil, err
+	instFloors, recs, err := buildFixedUniverseFloors(fReq)
+	cm.JudgedCostFloors = instFloors
+	return recs, err
+}
+
+type fixedFloorReq struct {
+	reg      *spec.Registry
+	universe []spec.InstrumentID
+	boards   map[spec.InstrumentID]spec.Board
+	minUs    int64
+	maxUs    int64
+}
+
+func buildFixedUniverseFloors(in fixedFloorReq) (map[spec.InstrumentID]forward.JudgedCostFloors, []any, error) {
+	floors := make(map[spec.InstrumentID]forward.JudgedCostFloors, len(in.universe))
+	recs := make([]any, 0, len(in.universe))
+	for _, id := range in.universe {
+		board := in.boards[id]
+		inst, err := in.reg.Instrument(id, board)
+		if err != nil {
+			return nil, nil, err
+		}
+		venue, err := in.reg.Venue(id.VenueID)
+		if err != nil {
+			return nil, nil, err
+		}
+		listings, err := in.reg.ListingsInRange(id, board, in.minUs, in.maxUs)
+		if err != nil {
+			return nil, nil, err
+		}
+		floors[id] = aggregateCostFloors(venue, listings, floorWindow{board: board, minUs: in.minUs, maxUs: in.maxUs})
+		recs = append(recs, universeSpecEntry{Instrument: inst, Venue: venue, Listings: listings})
 	}
-	return m, anchor, nil
+	return floors, recs, nil
+}
+
+func buildKRXTemplateFloors(reg *spec.Registry, minUs, maxUs int64) (map[string]forward.JudgedCostFloors, []any, error) {
+	templates := []struct {
+		mkt   spec.MarketType
+		board spec.Board
+	}{
+		{spec.MarketEquity, spec.BoardKOSPI},
+		{spec.MarketEquity, spec.BoardKOSDAQ},
+		{spec.MarketETF, spec.BoardETF},
+	}
+	venue, err := reg.Venue(spec.VenueIDKRX)
+	if err != nil {
+		return nil, nil, err
+	}
+	floors := make(map[string]forward.JudgedCostFloors, len(templates))
+	recs := make([]any, 0, len(templates))
+	for _, tpl := range templates {
+		probe := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: tpl.mkt, NativeSymbol: "000000"}
+		inst, err := reg.Instrument(probe, tpl.board)
+		if err != nil {
+			continue
+		}
+		listings, err := reg.ListingsInRange(probe, tpl.board, minUs, maxUs)
+		if err != nil {
+			continue
+		}
+		key := fmt.Sprintf("%s:%s:%s:*", spec.VenueIDKRX, tpl.mkt, tpl.board)
+		floors[key] = aggregateCostFloors(venue, listings, floorWindow{board: tpl.board, minUs: minUs, maxUs: maxUs})
+		recs = append(recs, universeSpecEntry{Instrument: inst, Venue: venue, Listings: listings})
+	}
+	return floors, recs, nil
+}
+
+type floorWindow struct {
+	board spec.Board
+	minUs int64
+	maxUs int64
+}
+
+func aggregateCostFloors(venue spec.VenueSpec, listings []spec.ListingSpec, w floorWindow) forward.JudgedCostFloors {
+	first := listings[0]
+	execCal := first.ExecutionCalendar
+	if execCal == "" {
+		execCal = venue.ExecutionCalendar
+	}
+	haircuts := maps.Clone(venue.MarginCollateralHaircutBps)
+	if haircuts == nil {
+		haircuts = make(map[spec.AssetID]fixed.Bps)
+	}
+	out := forward.JudgedCostFloors{
+		QuoteAsset:                    first.QuoteAsset,
+		MarginAsset:                   first.MarginAsset,
+		SettlementCycle:               venue.SettlementCycle,
+		MakerFeeBps:                   first.MakerFeeBps,
+		TakerFeeBps:                   first.TakerFeeBps,
+		SlippageBps:                   first.SlippageBps,
+		NXTSlippageExtraBps:           first.NXTSlippageExtraBps,
+		DefaultBorrowFeeBps:           first.DefaultBorrowFeeBps,
+		DividendWithholdingTaxBps:     first.DividendWithholdingTaxBps,
+		AllowShort:                    first.AllowShort,
+		ShortInitialMarginBps:         first.ShortInitialMarginBps,
+		ShortMaintenanceCollateralBps: first.ShortMaintenanceCollateralBps,
+		ShortMaturityDays:             first.ShortMaturityDays,
+		CollateralHaircutBps:          first.CollateralHaircutBps,
+		MarginCollateralHaircutBps:    haircuts,
+		MarginMode:                    first.MarginMode,
+		FundingIntervalDuration:       first.FundingIntervalDuration,
+		ExecutionCalendar:             execCal,
+		UnderlyingReferenceCalendar:   first.UnderlyingReferenceCalendar,
+		MarginTierSnapshots:           make([][]spec.MarginTier, 0, len(listings)),
+	}
+	minTax := fixed.BpsFull
+	for _, l := range listings {
+		updateMinCostFields(&out, l)
+		tax := minListingSellTaxBps(l, w.board, w.minUs, w.maxUs)
+		if tax.Int64() < minTax.Int64() {
+			minTax = tax
+		}
+		out.MarginTierSnapshots = append(out.MarginTierSnapshots, slices.Clone(l.MarginTiers))
+	}
+	out.MinEffectiveSellTaxBps = minTax
+	return out
+}
+
+func updateMinCostFields(out *forward.JudgedCostFloors, l spec.ListingSpec) {
+	if l.MakerFeeBps.Int64() < out.MakerFeeBps.Int64() {
+		out.MakerFeeBps = l.MakerFeeBps
+	}
+	if l.TakerFeeBps.Int64() < out.TakerFeeBps.Int64() {
+		out.TakerFeeBps = l.TakerFeeBps
+	}
+	if l.SlippageBps.Int64() < out.SlippageBps.Int64() {
+		out.SlippageBps = l.SlippageBps
+	}
+	if l.NXTSlippageExtraBps.Int64() < out.NXTSlippageExtraBps.Int64() {
+		out.NXTSlippageExtraBps = l.NXTSlippageExtraBps
+	}
+	if l.DefaultBorrowFeeBps.Int64() < out.DefaultBorrowFeeBps.Int64() {
+		out.DefaultBorrowFeeBps = l.DefaultBorrowFeeBps
+	}
+	if l.DividendWithholdingTaxBps.Int64() < out.DividendWithholdingTaxBps.Int64() {
+		out.DividendWithholdingTaxBps = l.DividendWithholdingTaxBps
+	}
+	if l.ShortInitialMarginBps.Int64() < out.ShortInitialMarginBps.Int64() {
+		out.ShortInitialMarginBps = l.ShortInitialMarginBps
+	}
+	if l.ShortMaintenanceCollateralBps.Int64() < out.ShortMaintenanceCollateralBps.Int64() {
+		out.ShortMaintenanceCollateralBps = l.ShortMaintenanceCollateralBps
+	}
+	if l.ShortMaturityDays > out.ShortMaturityDays {
+		out.ShortMaturityDays = l.ShortMaturityDays
+	}
+	if l.CollateralHaircutBps.Int64() < out.CollateralHaircutBps.Int64() {
+		out.CollateralHaircutBps = l.CollateralHaircutBps
+	}
+}
+
+func minListingSellTaxBps(l spec.ListingSpec, board spec.Board, minUs, maxUs int64) fixed.Bps {
+	switch l.SellTaxSchedule {
+	case "none":
+		return fixed.BpsZero
+	case "fixed":
+		return l.SellTaxBps
+	case "krx_equity_statutory":
+		return minKRXStatutoryTaxBps(board, minUs, maxUs)
+	default:
+		return l.SellTaxBps
+	}
+}
+
+func minKRXStatutoryTaxBps(board spec.Board, minUs, maxUs int64) fixed.Bps {
+	cal, err := spec.CalendarByName("KRX")
+	if err != nil {
+		return fixed.BpsZero
+	}
+	start := cal.TradingDateAt(minUs)
+	end := cal.TradingDateAt(maxUs)
+	if start.IsZero() || end.IsZero() {
+		return spec.KRXSellTaxBps(board, timeline.MakeDate(2025, time.January, 2))
+	}
+	minTax := spec.KRXSellTaxBps(board, start)
+	for y := start.Year(); y <= end.Year(); y++ {
+		minTax = minYearKRXTax(board, y, [2]timeline.Date{start, end}, minTax)
+	}
+	return minTax
+}
+
+func minYearKRXTax(board spec.Board, y int, span [2]timeline.Date, minTax fixed.Bps) fixed.Bps {
+	for _, probe := range []timeline.Date{
+		timeline.MakeDate(y, time.January, 2),
+		timeline.MakeDate(y, time.June, 3),
+		timeline.MakeDate(y, time.December, 30),
+	} {
+		if probe.Before(span[0]) || probe.After(span[1]) {
+			continue
+		}
+		if b := spec.KRXSellTaxBps(board, probe); b.Int64() < minTax.Int64() {
+			minTax = b
+		}
+	}
+	return minTax
+}
+
+func hashUniverseSpecs(recs []any) (string, error) {
+	raw, err := json.Marshal(recs)
+	if err != nil {
+		return "", err
+	}
+	canon, ok := forward.CanonicalJSONBytes(raw)
+	if !ok {
+		return "", fmt.Errorf("court: failed to canonicalize universe specs")
+	}
+	return forward.SHA256Bytes(canon), nil
 }

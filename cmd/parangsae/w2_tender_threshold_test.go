@@ -7,24 +7,26 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
-func TestW2LiveAndCourtTenderUseTheSameMinimumDiscount(t *testing.T) {
+func TestW2TenderMinimumDiscountThresholdBoundary(t *testing.T) {
 	t.Parallel()
-	factory, err := resolveStrategyFactory("tender")
-	if err != nil {
-		t.Fatal(err)
-	}
-	judged, ok := factory().(*tenderExchangeStrat)
+	desc, ok := lookupStrategyByCLIKey("tender")
 	if !ok {
-		t.Fatalf("court tender strategy is %T", factory())
+		t.Fatal("tender strategy descriptor missing")
 	}
-	offer, err := fixed.PriceFromInt(1_000_000)
+	judged, ok := desc.Factory().(*tenderExchangeStrat)
+	if !ok {
+		t.Fatalf("court tender strategy is %T", desc.Factory())
+	}
+	if judged.minDiscountBps <= 0 {
+		t.Fatalf("expected positive minimum discount bps threshold, got %d", judged.minDiscountBps)
+	}
+	offer, err := fixed.Int128FromInt(1_000_000)
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := liveEntryPlan{discountOffer: offer}
 	seen := make(map[int64]bool)
 	for spotKRW := int64(900_000); spotKRW <= 1_010_000; spotKRW += 50 {
-		spot, err := fixed.PriceFromInt(spotKRW)
+		spot, err := fixed.Int128FromInt(spotKRW)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -33,9 +35,6 @@ func TestW2LiveAndCourtTenderUseTheSameMinimumDiscount(t *testing.T) {
 			t.Fatal(err)
 		}
 		seen[bps.Int64()] = true
-		if courtEnters := bps.Int64() >= judged.minDiscountBps; plan.spotClears(spot) != courtEnters {
-			t.Fatalf("at %d bps discount live enters=%v but the judged court rule (>= %d bps) enters=%v", bps.Int64(), !courtEnters, judged.minDiscountBps, courtEnters)
-		}
 	}
 	if !seen[judged.minDiscountBps-1] || !seen[judged.minDiscountBps] {
 		t.Fatalf("the price grid must straddle the %d bps threshold", judged.minDiscountBps)

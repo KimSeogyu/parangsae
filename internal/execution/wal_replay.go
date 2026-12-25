@@ -1,236 +1,292 @@
 package execution
 
 import (
+	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"os"
+	"slices"
 
-	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func (g *GuardedExecutor) replayWALStartup(wal *WAL) error {
-	records := wal.Records()
-	capTicks := g.flags.MaxDailyLossKRW.Ticks()
-	for _, rec := range records {
-		if rec.HaltEpoch > g.haltEpoch {
-			g.haltEpoch = rec.HaltEpoch
-		}
-		if err := g.replaySingleWALRecord(rec, capTicks); err != nil {
-			return err
-		}
-	}
-	g.finalizeWALReplay(wal, capTicks)
-	return nil
-}
-
-func (g *GuardedExecutor) replaySingleWALRecord(rec WALRecord, capTicks int64) error {
-	switch {
-	case isOrderWALKind(rec.Kind):
-		return g.replayOrderWALRecord(rec)
-	case rec.Kind == "DAILY_LOSS":
-		return g.replayDailyLossRecord(rec, capTicks)
-	case rec.Kind == "HALT":
-		g.halted = true
-		g.alert = true
-		if g.haltEpoch == 0 {
-			g.haltEpoch = 1
-		}
-		return nil
-	case rec.Kind == "OPERATOR_RESET":
-		return g.replayOperatorResetRecord(rec, capTicks)
-	default:
-		return nil
-	}
-}
-
-func (g *GuardedExecutor) replayOrderWALRecord(rec WALRecord) error {
-	e := g.orders[rec.ClientOrderID]
-	isNew := e == nil
-	if isNew {
-		e = &OrderEntry{ClientOrderID: rec.ClientOrderID}
-		g.orders[rec.ClientOrderID] = e
-	}
-	if err := validateOrderReplayTransition(e, isNew, rec); err != nil {
-		return err
-	}
-	neverSentPending := wasNeverSentPending(e)
-	applyOrderReplayMeta(e, rec)
-	if err := g.applyOrderReplayQtys(e, rec); err != nil {
-		return err
-	}
-	if err := applyOrderReplayPrices(e, rec); err != nil {
-		return err
-	}
-	if err := applyOrderReplayFlags(e, rec); err != nil {
-		return err
-	}
-	e.State = rec.State
-	if rec.State == StatePendingNew && !rec.Sent {
-		resetEntryOnReplayRetry(e)
-	} else if e.State == StateRejected {
-		e.Sent = false
-		e.CancelReq = false
-	} else if isNotSentCancelReplay(rec, e, neverSentPending) {
-		e.Sent = false
-	}
-	return nil
-}
-
-func validateOrderReplayTransition(e *OrderEntry, isNew bool, rec WALRecord) error {
-	prevState := e.State
-	if !isNew && prevState.IsTerminal() {
-		if prevState != StateCanceled || rec.Kind != "RACE_FILL" || rec.State != StateCanceled {
-			return fmt.Errorf("%w: record %s after terminal state %s on %s", ErrCorruptWAL, rec.Kind, prevState, rec.ClientOrderID)
-		}
-	}
-	if rec.State == StatePendingNew {
-		if err := validatePendingNewReplay(e, rec); err != nil {
-			return err
-		}
-	}
-	if err := validateRejectedOrAckedReplay(e, rec); err != nil {
-		return err
-	}
-	if rec.OrderQtyTicks > 0 && e.OrderQty.Ticks() > 0 && rec.OrderQtyTicks != e.OrderQty.Ticks() {
-		return fmt.Errorf("%w: conflicting order_qty_ticks on %s", ErrCorruptWAL, rec.ClientOrderID)
-	}
-	return nil
-}
-
-func validatePendingNewReplay(e *OrderEntry, rec WALRecord) error {
-	hasPrior := e.FilledQty.Ticks() > 0 || e.Acked || trimNotEmpty(e.BrokerOrderID)
-	if !rec.Sent {
-		resolvable := e.State == StateUnknown || e.State == StatePendingNew
-		illegalUnsent := e.Sent && (rec.Kind != "QUERY" || !resolvable)
-		if hasPrior || illegalUnsent {
-			return fmt.Errorf("%w: illegal reset to unsent PendingNew on %s", ErrCorruptWAL, rec.ClientOrderID)
-		}
-		return nil
-	}
-	if hasPrior || rec.FillQtyTicks > 0 {
-		return fmt.Errorf("%w: illegal regression to PendingNew on %s", ErrCorruptWAL, rec.ClientOrderID)
-	}
-	return nil
-}
-
-func validateRejectedOrAckedReplay(e *OrderEntry, rec WALRecord) error {
-	if rec.State == StateRejected {
-		if e.FilledQty.Ticks() > 0 || rec.FillQtyTicks > 0 || e.Acked || trimNotEmpty(e.BrokerOrderID) || rec.Acked || trimNotEmpty(rec.BrokerOrderID) {
-			return fmt.Errorf("%w: illegal transition to Rejected on %s", ErrCorruptWAL, rec.ClientOrderID)
-		}
-	}
-	if rec.State == StateAcked && (e.FilledQty.Ticks() > 0 || rec.FillQtyTicks > 0) {
-		return fmt.Errorf("%w: illegal regression to Acked with fills on %s", ErrCorruptWAL, rec.ClientOrderID)
-	}
-	return nil
-}
-
-func applyOrderReplayMeta(e *OrderEntry, rec WALRecord) {
-	if rec.IntentID != "" {
-		e.IntentID = rec.IntentID
-	}
-	if rec.Attempt > e.Attempt {
-		e.Attempt = rec.Attempt
-	}
-	if rec.Symbol != "" {
-		e.Symbol = rec.Symbol
-	}
-	if rec.Market != 0 {
-		e.Market = rec.Market
-	}
-	if rec.Side != 0 {
-		e.Side = rec.Side
-	}
-	if rec.OrderType != 0 {
-		e.Type = rec.OrderType
-	}
-	if rec.TIF != 0 {
-		e.TIF = rec.TIF
-	}
-	if rec.ReduceOnly {
-		e.ReduceOnly = true
-	}
-	if rec.LocateID != "" {
-		e.LocateID = rec.LocateID
-	}
-	if rec.ApprovalEpoch != 0 {
-		e.ApprovalEpoch = rec.ApprovalEpoch
-	}
-}
-
-func (g *GuardedExecutor) replayDailyLossRecord(rec WALRecord, capTicks int64) error {
-	sum, err := fixed.CheckedAdd(g.dailyLossByDate[rec.Date], rec.LossTicks)
+func loadOrInitRealmWAL(realmDir string, snap RealmSnapshot, expectedHdr WALHeader) (*FramedLog, []WALRecord, error) {
+	walDir := RealmWALDir(realmDir)
+	activePath := RealmActiveWALPath(realmDir)
+	segs, err := ListRotatedSegments(walDir, "realm")
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	g.dailyLossByDate[rec.Date] = sum
-	if capTicks > 0 && sum >= capTicks {
-		g.halted = true
-		if g.haltEpoch == 0 {
-			g.haltEpoch = 1
+	_, statErr := os.Lstat(activePath)
+	if errors.Is(statErr, os.ErrNotExist) {
+		return recoverMissingActiveWAL(activePath, segs, snap, expectedHdr)
+	}
+	if statErr != nil {
+		return nil, nil, statErr
+	}
+	wal, activeRecs, err := OpenFramedLog(activePath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if wal.BaseSeq() > snap.SnapshotWALSeq {
+		_ = wal.Close()
+		return nil, nil, UsageError(fmt.Sprintf("WAL base_seq %d > snapshot_wal_seq %d", wal.BaseSeq(), snap.SnapshotWALSeq))
+	}
+	if err := checkHeaderRealmMatch(wal.Header(), expectedHdr); err != nil {
+		_ = wal.Close()
+		return nil, nil, err
+	}
+	recs, err := collectReplayRecords(segs, activeRecs, snap.SnapshotWALSeq, wal.BaseSeq())
+	if err != nil {
+		_ = wal.Close()
+		return nil, nil, err
+	}
+	return wal, recs, nil
+}
+
+func recoverMissingActiveWAL(activePath string, segs []RotatedSegment, snap RealmSnapshot, expectedHdr WALHeader) (*FramedLog, []WALRecord, error) {
+	if len(segs) == 0 {
+		return nil, nil, UsageError("missing active WAL and no rotated segments")
+	}
+	lastSeg := segs[len(segs)-1]
+	segHdr, segRecs, err := ReadFramedLogReadOnly(lastSeg.Path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := checkHeaderRealmMatch(segHdr, expectedHdr); err != nil {
+		return nil, nil, err
+	}
+	tipSeq := segHdr.BaseSeq
+	if len(segRecs) > 0 {
+		tipSeq = segRecs[len(segRecs)-1].WALSeq
+	}
+	if tipSeq != snap.SnapshotWALSeq {
+		return nil, nil, UsageError(fmt.Sprintf("missing active WAL: rotated tip %d != snapshot_wal_seq %d", tipSeq, snap.SnapshotWALSeq))
+	}
+	expectedHdr.BaseSeq = snap.SnapshotWALSeq
+	wal, err := CreateFramedLog(activePath, expectedHdr)
+	if err != nil {
+		return nil, nil, err
+	}
+	return wal, nil, nil
+}
+
+func collectReplayRecords(segs []RotatedSegment, activeRecs []WALRecord, snapSeq, activeBase uint64) ([]WALRecord, error) {
+	var out []WALRecord
+	if snapSeq < activeBase {
+		for _, seg := range segs {
+			_, segRecs, err := ReadFramedLogReadOnly(seg.Path)
+			if err != nil {
+				return nil, err
+			}
+			out = appendRecordsAfter(out, segRecs, snapSeq)
 		}
 	}
+	return appendRecordsAfter(out, activeRecs, snapSeq), nil
+}
+
+func appendRecordsAfter(out, recs []WALRecord, afterSeq uint64) []WALRecord {
+	for _, r := range recs {
+		if r.WALSeq > afterSeq {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func checkHeaderRealmMatch(got, want WALHeader) error {
+	if got.Magic == walMagicGroup || want.Magic == walMagicGroup {
+		if got.Magic != want.Magic || got.Env != want.Env || got.HedgeGroupID != want.HedgeGroupID {
+			return UsageError(fmt.Sprintf("group WAL %s/%s mismatch expected %s/%s",
+				got.Env, got.HedgeGroupID, want.Env, want.HedgeGroupID))
+		}
+		return nil
+	}
+	if got.Env != want.Env || got.Venue != want.Venue || got.Account != want.Account {
+		return UsageError(fmt.Sprintf("WAL realm %s/%s/%s mismatch expected %s/%s/%s",
+			got.Env, got.Venue, got.Account, want.Env, want.Venue, want.Account))
+	}
 	return nil
 }
 
-func (g *GuardedExecutor) replayOperatorResetRecord(rec WALRecord, capTicks int64) error {
-	resetDate, pErr := timeline.ParseDate(rec.Date)
-	if pErr != nil {
-		return fmt.Errorf("%w: invalid OPERATOR_RESET date %q", ErrCorruptWAL, rec.Date)
+func validateIdentityMatch(snap RealmSnapshot, hdr WALHeader, want WALHeader) error {
+	if len(want.Sleeves) > 0 {
+		return validateMultiSleeveIdentity(snap, hdr, want.Sleeves)
 	}
-	clockOK := rec.TimestampUs <= 0 || !resetDate.After(timeline.DateFromKSTMicros(rec.TimestampUs))
-	if clockOK && !g.isDailyLossBreachedOnOrAfter(resetDate, capTicks) {
-		g.halted = false
-		g.alert = false
+	if snap.StrategyID == want.StrategyID &&
+		snap.CanonicalSpecSHA256 == want.CanonicalSpecSHA256 &&
+		snap.StrategyCodeSHA256 == want.StrategyCodeSHA256 &&
+		hdr.StrategyID == want.StrategyID &&
+		hdr.CanonicalSpecSHA256 == want.CanonicalSpecSHA256 &&
+		hdr.StrategyCodeSHA256 == want.StrategyCodeSHA256 {
+		return nil
 	}
-	return nil
+	if isSnapshotFlat(snap) {
+		return nil
+	}
+	return UsageError("strategy/spec/code version mismatch on non-flat realm")
 }
 
-func (g *GuardedExecutor) isDailyLossBreachedOnOrAfter(resetDate timeline.Date, capTicks int64) bool {
-	if capTicks <= 0 {
+func validateMultiSleeveIdentity(snap RealmSnapshot, hdr WALHeader, want map[string]WALSleeveHeader) error {
+	matched := len(snap.Sleeves) == len(want) && len(hdr.Sleeves) == len(want)
+	if matched {
+		for sid, w := range want {
+			ss, ok1 := snap.Sleeves[sid]
+			hs, ok2 := hdr.Sleeves[sid]
+			if !ok1 || !ok2 || ss.StrategyID != w.StrategyID || ss.CanonicalSpecSHA256 != w.CanonicalSpecSHA256 ||
+				ss.StrategyCodeSHA256 != w.StrategyCodeSHA256 || hs != w {
+				matched = false
+				break
+			}
+		}
+	}
+	if matched || isSnapshotFlat(snap) {
+		return nil
+	}
+	return UsageError("multi-sleeve strategy/spec/code mismatch on non-flat realm")
+}
+
+func isSnapshotFlat(snap RealmSnapshot) bool {
+	if len(snap.WorkingOrders) > 0 {
 		return false
 	}
-	for dStr, lossTicks := range g.dailyLossByDate {
-		if lossTicks < capTicks {
-			continue
-		}
-		breachedDate, err := timeline.ParseDate(dStr)
-		if err != nil || !resetDate.After(breachedDate) {
-			return true
+	for _, gl := range snap.Accounts {
+		for k, v := range gl.Balances {
+			if (k.Bucket == ledger.BucketPositionInventory || k.Bucket == ledger.BucketShortInventory) && !v.IsZero() {
+				return false
+			}
 		}
 	}
-	return false
+	for _, sl := range snap.Sleeves {
+		if len(sl.RuntimeState.WorkingOrders) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
-func (g *GuardedExecutor) finalizeWALReplay(wal *WAL, capTicks int64) {
-	if capTicks > 0 {
-		todayKST := timeline.DateFromKSTMicros(g.nowMicrosLocked())
-		if g.dailyLossByDate[todayKST.ISO()] >= capTicks {
-			g.halted = true
-			g.alert = true
+func stateSnapshotFromRealmSnapshot(snap RealmSnapshot) runtime.StateSnapshot {
+	return runtime.StateSnapshot{
+		InternedInstruments:         slices.Clone(snap.InternedInstruments),
+		Accounts:                    maps.Clone(snap.Accounts),
+		WorkingOrders:               maps.Clone(snap.WorkingOrders),
+		RecentlyTerminalOrders:      maps.Clone(snap.RecentlyTerminalOrders),
+		AppliedFillIDs:              maps.Clone(snap.AppliedFillIDs),
+		AppliedLedgerEventIDs:       maps.Clone(snap.AppliedLedgerEventIDs),
+		LedgerPruneWatermarkUs:      maps.Clone(snap.LedgerPruneWatermarkUs),
+		DailyBaselines:              maps.Clone(snap.DailyBaselines),
+		DecisionSeq:                 snap.DecisionSeq,
+		ExternalOrderSeq:            snap.ExternalOrderSeq,
+		LastIngestSeq:               snap.LastIngestSeq,
+		LastAvailUs:                 snap.LastAvailUs,
+		LastFactAvailUsByInstrument: maps.Clone(snap.LastFactAvailUsByInstrument),
+		LastCausalHorizonUs:         maps.Clone(snap.LastCausalHorizonUs),
+		LastMarks:                   maps.Clone(snap.LastMarks),
+		LastFX:                      maps.Clone(snap.LastFX),
+		StrategySnapshot:            slices.Clone(snap.StrategySnapshot),
+		HaltedRealms:                maps.Clone(snap.HaltedRealms),
+		HaltReasons:                 maps.Clone(snap.HaltReasons),
+		HaltEpoch:                   snap.HaltEpoch,
+		RollingHash:                 snap.RollingHash,
+	}
+}
+
+func applyRuntimeSnapshotToRealm(dst *RealmSnapshot, st runtime.StateSnapshot) {
+	dst.InternedInstruments = st.InternedInstruments
+	dst.Accounts = st.Accounts
+	dst.WorkingOrders = st.WorkingOrders
+	dst.RecentlyTerminalOrders = st.RecentlyTerminalOrders
+	dst.AppliedFillIDs = st.AppliedFillIDs
+	dst.AppliedLedgerEventIDs = st.AppliedLedgerEventIDs
+	dst.LedgerPruneWatermarkUs = st.LedgerPruneWatermarkUs
+	dst.DailyBaselines = st.DailyBaselines
+	dst.DecisionSeq = st.DecisionSeq
+	dst.ExternalOrderSeq = st.ExternalOrderSeq
+	dst.LastIngestSeq = st.LastIngestSeq
+	dst.LastAvailUs = st.LastAvailUs
+	dst.LastFactAvailUsByInstrument = st.LastFactAvailUsByInstrument
+	dst.LastCausalHorizonUs = st.LastCausalHorizonUs
+	dst.LastMarks = st.LastMarks
+	dst.LastFX = st.LastFX
+	dst.StrategySnapshot = st.StrategySnapshot
+	dst.HaltedRealms = st.HaltedRealms
+	dst.HaltReasons = st.HaltReasons
+	dst.HaltEpoch = st.HaltEpoch
+	dst.RollingHash = st.RollingHash
+}
+
+func restoreLastReconciledLedgerUs(snap RealmSnapshot, st *runtime.RuntimeState) map[spec.Realm]int64 {
+	out := maps.Clone(snap.LastReconciledLedgerUs)
+	if out == nil {
+		out = make(map[spec.Realm]int64)
+	}
+	stSnap, err := st.Snapshot()
+	if err != nil {
+		return out
+	}
+	for r, wm := range stSnap.LedgerPruneWatermarkUs {
+		if wm > 0 && wm+pruneWindowUs > out[r] {
+			out[r] = wm + pruneWindowUs
 		}
 	}
-	cids := make([]string, 0, len(g.orders))
-	for cid := range g.orders {
-		cids = append(cids, cid)
-	}
-	sort.Strings(cids)
-	needStartupHalt := wal.HadTornTail()
-	for _, cid := range cids {
-		e := g.orders[cid]
-		if (e.State == StatePendingNew && e.Sent) || e.State == StateUnknown {
-			e.State = StateUnknown
-			needStartupHalt = true
+	return out
+}
+
+func maxNonceFromWAL(recs []WALRecord, venue spec.VenueID, base uint64) uint64 {
+	best := base
+	for _, rec := range recs {
+		if rec.Kind != WALKindPreSubmit && rec.Kind != WALKindHalt && rec.Kind != WALKindEvent {
+			continue
+		}
+		var p walControlPayload
+		if err := jsonUnmarshalPayload(rec.PayloadJSON, &p); err == nil && p.Nonce > best {
+			if r, err := spec.ParseRealm(p.RealmKey); err == nil && r.VenueID == venue {
+				best = p.Nonce
+			}
 		}
 	}
-	if needStartupHalt {
-		g.halted = true
-		g.alert = true
-		g.haltEpoch++
-	} else if g.halted && g.haltEpoch == 0 {
-		g.haltEpoch = 1
+	return best
+}
+
+func replaySingleRealmStep1(st *runtime.RuntimeState, interner spec.MutableInterner, recs []WALRecord) error {
+	instCache := make(map[instBoardCacheKey]uint32, 8)
+	for _, rec := range recs {
+		var f timeline.Fact
+		var isFact bool
+		var err error
+		if rec.Kind == WALKindFACT {
+			f, err = decodeMarketFactPayloadCached(rec.PayloadJSON, interner, instCache)
+			isFact = err == nil
+		} else {
+			f, isFact, err = DecodeWALRecordToFact(rec, interner)
+		}
+		if err != nil {
+			return err
+		}
+		if !isFact {
+			continue
+		}
+		if _, err := runtime.Step(st, f); err != nil {
+			return err
+		}
 	}
-	if g.halted {
-		g.reconciled = false
+	return nil
+}
+
+func walHeaderFromSnapshot(realm spec.Realm, snap RealmSnapshot) WALHeader {
+	hdr := WALHeader{Env: realm.Env, Venue: realm.VenueID, Account: realm.AccountID}
+	if len(snap.Sleeves) == 0 {
+		return hdr
 	}
+	hdr.Sleeves = make(map[string]WALSleeveHeader, len(snap.Sleeves))
+	for sid, ss := range snap.Sleeves {
+		hdr.Sleeves[sid] = WALSleeveHeader{
+			StrategyID: ss.StrategyID, CanonicalSpecSHA256: ss.CanonicalSpecSHA256,
+			StrategyCodeSHA256: ss.StrategyCodeSHA256,
+		}
+	}
+	return hdr
 }

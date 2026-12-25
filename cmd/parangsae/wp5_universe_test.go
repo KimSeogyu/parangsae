@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,22 +16,20 @@ func TestWP5ExplicitSymbolWithoutVerifiedBarsFailsClosed(t *testing.T) {
 	m.kisRows["069500"] = wp5FlatRows(timeline.MakeDate(2024, time.December, 16), timeline.MakeDate(2024, time.December, 20), 35_000)
 	srv := m.start()
 	dir := t.TempDir()
-	streamPath := filepath.Join(dir, "s.jsonl")
+	dsDir := filepath.Join(dir, "ds")
 	err := runCollectWithEnv([]string{
 		"--from=20241216",
 		"--to=20241220",
 		"--detail-ty=",
-		"--symbols=069500:KRX_ETF,148070:KRX_ETF",
+		"--symbols=069500:ETF,148070:ETF",
 		"--kis",
-		"--out-dir=" + filepath.Join(dir, "out"),
-		"--stream-out=" + streamPath,
+		"--cache-dir=" + filepath.Join(dir, "cache"),
+		"--out-dir=" + dsDir,
 	}, wp5Env(t, srv, wp5KST(2025, time.January, 10, 12, 0)), wp5Logger(nil))
 	if !errors.Is(err, ErrExplicitSymbolWithoutVerifiedBars) || !strings.Contains(err.Error(), "148070") {
 		t.Fatalf("expected explicit --symbols entry without verified bars to fail closed, got %v", err)
 	}
-	if _, statErr := os.Stat(streamPath); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("a shrunken universe stream must not be written: %v", statErr)
-	}
+	wp5EnsureNoFile(t, filepath.Join(dsDir, "manifest.json"))
 }
 
 func TestWP5FChartOnlySymbolWithoutCorpActionsFailsClosed(t *testing.T) {
@@ -45,10 +42,10 @@ func TestWP5FChartOnlySymbolWithoutCorpActionsFailsClosed(t *testing.T) {
 		"--from=20241216",
 		"--to=20241220",
 		"--detail-ty=",
-		"--symbols=005930:KRX_KOSPI",
+		"--symbols=005930:KOSPI",
 		"--fchart",
-		"--out-dir=" + filepath.Join(dir, "out"),
-		"--stream-out=" + filepath.Join(dir, "s.jsonl"),
+		"--cache-dir=" + filepath.Join(dir, "cache"),
+		"--out-dir=" + filepath.Join(dir, "ds"),
 	}, wp5Env(t, srv, wp5KST(2025, time.January, 10, 12, 0)), wp5Logger(nil))
 	if !errors.Is(err, ErrFChartWithoutCorpActions) {
 		t.Fatalf("expected adjusted-only fchart bars without an OpenDART split history to fail closed, got %v", err)

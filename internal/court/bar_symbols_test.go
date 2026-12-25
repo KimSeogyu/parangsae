@@ -1,39 +1,63 @@
 package court
 
 import (
+	"context"
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func TestTrialRowAndReceiptRecordTheBarSymbolsOfTheDevWindow(t *testing.T) {
+func TestTrialRowAndReceiptRecordTheUniverseOfTheDevWindow(t *testing.T) {
 	day := func(year int, month time.Month, d int) timeline.Date { return timeline.MakeDate(year, month, d) }
-	stream, err := timeline.NewStream([]timeline.Fact{
-		mkCourtBarFact(1, day(2024, time.March, 4), "001110", 10_000, 0, true),
-		mkCourtBarFact(2, day(2024, time.March, 5), "001010", 10_000, 0, true),
-		mkCourtBarFact(3, day(2024, time.March, 6), "001110", 10_000, 0, true),
-		mkCourtBarFact(4, day(2025, time.March, 4), "009990", 10_000, 0, true),
+	interner := spec.NewMutableInternerFrom(nil)
+	id1 := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "001010"}
+	id2 := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "001110"}
+	idHold := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "009990"}
+	k1 := interner.Intern(id1, spec.BoardKOSPI)
+	k2 := interner.Intern(id2, spec.BoardKOSPI)
+	kHold := interner.Intern(idHold, spec.BoardKOSPI)
+
+	devFacts := []timeline.Fact{
+		buildKRXBarFact(1, day(2024, time.March, 4), k2, 10_000, timeline.FactFlagBarVerifiedRaw),
+		buildKRXBarFact(2, day(2024, time.March, 5), k1, 10_000, timeline.FactFlagBarVerifiedRaw),
+		buildKRXBarFact(3, day(2024, time.March, 6), k2, 10_000, timeline.FactFlagBarVerifiedRaw),
+	}
+	holdFacts := []timeline.Fact{
+		buildKRXBarFact(4, day(2025, time.March, 4), kHold, 10_000, timeline.FactFlagBarVerifiedRaw),
+	}
+	fac := newTestSplitFactFactory()
+	fac.addDataset("dev.manifest.json", devFacts, forward.ManifestMeta{
+		Split: "dev", AssetClass: spec.AssetKRXEquity, BarInterval: "1d",
+		Interner: interner, TradableInstrumentKeys: []uint32{k2, k1},
 	})
+	fac.addDataset("hold.manifest.json", holdFacts, forward.ManifestMeta{
+		Split: "holdout", AssetClass: spec.AssetKRXEquity, BarInterval: "1d",
+		HoldoutStart: "2025-01-01", HoldoutEnd: "2025-12-31",
+		Interner: interner, TradableInstrumentKeys: []uint32{kHold},
+	})
+
+	trialLog := canonicalTestLog(t)
+	req := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	req.HypothesisID = "H_BAR_SYMBOLS"
+	req.TrialLog = trialLog
+	req.PreregPath = preregPathFor(trialLog)
+	req.PreregSHA256 = ""
+
+	v, err := Judge(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	trialLog := canonicalTestLog(t)
-	v := w2JudgeOnLog(t, trialLog, "H_BAR_SYMBOLS", func(req *TrialRequest) {
-		req.Stream = stream
-		req.StrategyFactory = func() engine.Strategy { return &multiTradeStrat{} }
-	})
-	rows, err := forward.ReadTrials(trialLog.path)
-	if err != nil || len(rows) != 1 {
-		t.Fatalf("rows=%d err=%v", len(rows), err)
+	log, err := forward.ReadTrialLog(trialLog.path)
+	if err != nil || len(log.TrialsV2) != 1 {
+		t.Fatalf("rows=%d err=%v", len(log.TrialsV2), err)
 	}
-	const want = "001010:KRX_STOCK,001110:KRX_STOCK"
-	if got := v.Provenance.Config.BarSymbols; got != want {
-		t.Errorf("receipt bar symbols %q, want the judged dev symbols %q without the holdout symbol", got, want)
+	if len(v.Receipt.Payload.Universe) != 2 || v.Receipt.Payload.Universe[0] != id1 || v.Receipt.Payload.Universe[1] != id2 {
+		t.Errorf("receipt universe %+v, want sorted [%s %s] without holdout symbol", v.Receipt.Payload.Universe, id1, id2)
 	}
-	if got := rows[0].Config.BarSymbols; got != want {
-		t.Errorf("trial row bar symbols %q, want %q", got, want)
+	if log.TrialsV2[0].UniverseSpecSHA256 != v.Receipt.Payload.UniverseSpecSHA256 {
+		t.Errorf("trial row universe_spec_sha256 %q != receipt %q", log.TrialsV2[0].UniverseSpecSHA256, v.Receipt.Payload.UniverseSpecSHA256)
 	}
 }

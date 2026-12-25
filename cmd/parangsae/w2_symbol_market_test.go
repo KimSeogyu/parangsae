@@ -8,17 +8,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/broker/kis"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/venue/kis"
 )
 
 type w2MarketRun struct {
-	market *wp5Market
-	args   []string
-	stream string
+	market       *wp5Market
+	args         []string
+	manifestPath string
 }
 
 func newW2MarketRun(t *testing.T) *w2MarketRun {
@@ -27,13 +26,15 @@ func newW2MarketRun(t *testing.T) *w2MarketRun {
 	m.kisRows["086520"] = wp5FlatRows(timeline.MakeDate(2024, time.December, 16), timeline.MakeDate(2024, time.December, 20), 50_000)
 	m.corpCodes["086520"] = "00999999"
 	dir := t.TempDir()
-	run := &w2MarketRun{market: m, stream: filepath.Join(dir, "s.jsonl")}
+	dsDir := filepath.Join(dir, "ds")
+	run := &w2MarketRun{market: m, manifestPath: filepath.Join(dsDir, "manifest.json")}
 	run.args = []string{
 		"--from=20241216",
 		"--to=20241220",
 		"--kis",
-		"--out-dir=" + filepath.Join(dir, "out"),
-		"--stream-out=" + run.stream,
+		"--cache-dir=" + filepath.Join(dir, "cache"),
+		"--out-dir=" + dsDir,
+		"--manifest-out=" + run.manifestPath,
 	}
 	return run
 }
@@ -72,9 +73,7 @@ func TestW2UnlistedClassSymbolNeedsAnExplicitMarket(t *testing.T) {
 			if !errors.Is(err, ErrSymbolMarketNotEstablished) || !strings.Contains(err.Error(), "086520") || !strings.Contains(err.Error(), "--market-map") {
 				t.Fatalf("expected a corp_cls E symbol to need an explicit market whatever KIS answers, got %v", err)
 			}
-			if _, statErr := os.Stat(run.stream); !errors.Is(statErr, os.ErrNotExist) {
-				t.Fatalf("stream must not be written with a guessed market: %v", statErr)
-			}
+			wp5EnsureNoFile(t, run.manifestPath)
 		})
 	}
 }
@@ -87,9 +86,10 @@ func TestW2UnlistedClassSymbolUsesTheExplicitMarket(t *testing.T) {
 	if err := run.collect(t, w2MarketMap(t, `{"086520":"KRX_KOSDAQ"}`)); err != nil {
 		t.Fatal(err)
 	}
-	for _, r := range wp5ReadStream(t, run.stream) {
-		if r.Market != "KRX_KOSDAQ" {
-			t.Fatalf("expected every record on the explicit KRX_KOSDAQ market, got %+v", r)
+	_, meta := wp5ReadManifestFacts(t, run.manifestPath)
+	for _, entry := range meta.Interner.Entries() {
+		if entry.Board != spec.BoardKOSDAQ {
+			t.Fatalf("expected every interned instrument on the explicit KOSDAQ board, got %+v", entry)
 		}
 	}
 }
@@ -111,18 +111,18 @@ func TestW2KISMarketOfADelistedSymbolIsNotEvidence(t *testing.T) {
 	}
 }
 
-func w2OffKOSPIGridBars(t *testing.T, market instrument.Market, day timeline.Date, volume int64) []kis.DualDailyBar {
-	return []kis.DualDailyBar{wp5Dual(t, "048260", market, day, 138_200, 139_000, 137_500, 138_500, volume, 1_385_000)}
+func w2OffKOSPIGridBars(t *testing.T, board spec.Board, day timeline.Date, volume int64) []kis.DualDailyBar {
+	return []kis.DualDailyBar{wp5Dual(t, "048260", board, day, 138_200, 139_000, 137_500, 138_500, volume, 1_385_000)}
 }
 
 func TestW2PreUnificationTickGridExposesAWrongMarket(t *testing.T) {
 	t.Parallel()
 	lastLegacy := timeline.MakeDate(2023, time.January, 20)
 	unified := timeline.MakeDate(2023, time.January, 25)
-	kospi, kosdaq := instrument.MarketKRXKOSPI, instrument.MarketKRXKOSDAQ
+	kospi, kosdaq := spec.BoardKOSPI, spec.BoardKOSDAQ
 	cases := []struct {
 		name    string
-		market  instrument.Market
+		board   spec.Board
 		day     timeline.Date
 		volume  int64
 		wantErr error
@@ -134,15 +134,15 @@ func TestW2PreUnificationTickGridExposesAWrongMarket(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			dual := w2OffKOSPIGridBars(t, tc.market, tc.day, tc.volume)
-			_, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "048260", market: tc.market, fromDate: tc.day, toDate: tc.day, kisDualBars: dual})
+			dual := w2OffKOSPIGridBars(t, tc.board, tc.day, tc.volume)
+			_, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "048260", board: tc.board, fromDate: tc.day, toDate: tc.day, kisDualBars: dual})
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("kis tier: expected %v, got %v", tc.wantErr, err)
 			}
 			if tc.wantErr != nil && (!strings.Contains(err.Error(), "048260 2023-01-20") || !strings.Contains(err.Error(), "KRX_KOSDAQ")) {
 				t.Fatalf("expected the error to name the symbol, date and fitting market, got %v", err)
 			}
-			if _, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "048260", market: tc.market, fromDate: tc.day, toDate: tc.day, krxRawBars: []pit.MarketBar{dual[0].Bar}}); !errors.Is(err, tc.wantErr) {
+			if _, _, err := ReconcileSymbolTimeline(reconcileRequest{symbol: "048260", board: tc.board, fromDate: tc.day, toDate: tc.day, krxRawBars: []timeline.BarPayload{dual[0].Bar}}); !errors.Is(err, tc.wantErr) {
 				t.Fatalf("krx raw tier: expected %v, got %v", tc.wantErr, err)
 			}
 		})

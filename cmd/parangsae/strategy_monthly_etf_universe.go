@@ -6,7 +6,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -83,12 +84,12 @@ func (u pinnedETFUniverse) contains(symbol string) bool {
 	return symbol == u.cash || slices.ContainsFunc(u.assets, func(a pinnedETF) bool { return a.symbol == symbol })
 }
 
-func (u pinnedETFUniverse) requireMember(symbol string, market instrument.Market) error {
-	if !u.contains(symbol) {
-		return fmt.Errorf("%w: %s is not in %s", errETFUniverseMismatch, symbol, u.name)
+func (u pinnedETFUniverse) requireMember(id spec.InstrumentID) error {
+	if !u.contains(id.NativeSymbol) {
+		return fmt.Errorf("%w: %s is not in %s", errETFUniverseMismatch, id.NativeSymbol, u.name)
 	}
-	if market != instrument.MarketKRXETF {
-		return fmt.Errorf("%w: %s of %s must trade as KRX_ETF, got market %d", errETFUniverseMismatch, symbol, u.name, market)
+	if id.VenueID != spec.VenueIDKRX || id.MarketType != spec.MarketETF {
+		return fmt.Errorf("%w: %s of %s must trade as KRX:etf, got %s", errETFUniverseMismatch, id.NativeSymbol, u.name, id.String())
 	}
 	return nil
 }
@@ -100,4 +101,36 @@ func (u pinnedETFUniverse) requireSeen(seen map[string]bool, month int) error {
 		}
 	}
 	return nil
+}
+
+func newETFEqualWeightStrat() runtime.Strategy {
+	return newMonthlyETFStrat("kr_etf_equal_weight_v1", equalWeightRule{}, multiAssetETFUniverse)
+}
+
+func newETFRiskParityV2Strat() runtime.Strategy {
+	return newMonthlyETFStrat("kr_etf_risk_parity_v2", inverseVolRule{volSessions: 60}, multiAssetETFUniverse)
+}
+
+func newETFTSMOM121Strat() runtime.Strategy {
+	return newMonthlyETFStrat("kr_etf_tsmom_12_1_v1", momentumRule{window: returnWindow{months: 12, skip: 1}, slots: 12}, multiAssetETFUniverse)
+}
+
+func newETFTrend10MStrat() runtime.Strategy {
+	return newMonthlyETFStrat("kr_etf_trend_10m_v1", movingAverageRule{months: 10}, multiAssetETFUniverse)
+}
+
+func newETFRelativeStrengthStrat() runtime.Strategy {
+	return newMonthlyETFStrat("kr_etf_relative_strength_v1", momentumRule{window: returnWindow{months: 12, skip: 1}, slots: 3}, multiAssetETFUniverse)
+}
+
+func newETFSectorMom121Strat() runtime.Strategy {
+	return newMonthlyETFStrat("kr_etf_sector_mom_12_1_v1", momentumRule{window: returnWindow{months: 12, skip: 1}, slots: 3}, sectorETFUniverse)
+}
+
+func newETFSectorLowvolStrat() runtime.Strategy {
+	return newMonthlyETFStrat("kr_etf_sector_lowvol_v1", lowVolRule{volSessions: 252, slots: 3}, sectorETFUniverse)
+}
+
+func newETFSectorReversal1MStrat() runtime.Strategy {
+	return newMonthlyETFStrat("kr_etf_sector_reversal_1m_v1", reversalRule{window: returnWindow{months: 1}, slots: 3}, sectorETFUniverse)
 }

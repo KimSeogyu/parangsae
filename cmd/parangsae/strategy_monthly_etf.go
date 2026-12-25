@@ -1,16 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -22,205 +19,272 @@ var (
 )
 
 type monthlyETFPlan struct {
-	decidedOn    timeline.Date
-	targetShares map[string]int64
+	DecidedOn    timeline.Date    `json:"decided_on"`
+	TargetShares map[string]int64 `json:"target_shares"`
 }
 
 type monthlyETFStrat struct {
-	name     string
-	rule     monthlyETFRule
-	universe pinnedETFUniverse
-	seen     map[string]bool
-	hist     totalReturnHistory
-	plan     monthlyETFPlan
+	name       string
+	rule       monthlyETFRule
+	universe   pinnedETFUniverse
+	feed       stratFeedState
+	seen       map[string]bool
+	ids        map[string]spec.InstrumentID
+	hist       totalReturnHistory
+	plan       monthlyETFPlan
+	closedStep bool
 }
 
-type monthlyETFSpec struct {
-	key      string
-	name     string
-	rule     monthlyETFRule
-	universe pinnedETFUniverse
+type monthlyETFSnapshot struct {
+	Feed       stratFeedState               `json:"feed"`
+	Seen       map[string]bool              `json:"seen"`
+	IDs        map[string]spec.InstrumentID `json:"ids"`
+	Hist       totalReturnHistory           `json:"hist"`
+	Plan       monthlyETFPlan               `json:"plan"`
+	ClosedStep bool                         `json:"closed_step"`
 }
 
-var monthlyETFSpecs = []monthlyETFSpec{
-	{"etf_equal_weight", "kr_etf_equal_weight_v1", equalWeightRule{}, multiAssetETFUniverse},
-	{"etf_risk_parity_v2", "kr_etf_risk_parity_v2", inverseVolRule{volSessions: 60}, multiAssetETFUniverse},
-	{"etf_tsmom_12_1", "kr_etf_tsmom_12_1_v1", momentumRule{window: returnWindow{months: 12, skip: 1}, slots: 12}, multiAssetETFUniverse},
-	{"etf_trend_10m", "kr_etf_trend_10m_v1", movingAverageRule{months: 10}, multiAssetETFUniverse},
-	{"etf_relative_strength", "kr_etf_relative_strength_v1", momentumRule{window: returnWindow{months: 12, skip: 1}, slots: 3}, multiAssetETFUniverse},
-	{"etf_sector_mom_12_1", "kr_etf_sector_mom_12_1_v1", momentumRule{window: returnWindow{months: 12, skip: 1}, slots: 3}, sectorETFUniverse},
-	{"etf_sector_lowvol", "kr_etf_sector_lowvol_v1", lowVolRule{volSessions: 252, slots: 3}, sectorETFUniverse},
-	{"etf_sector_reversal_1m", "kr_etf_sector_reversal_1m_v1", reversalRule{window: returnWindow{months: 1}, slots: 3}, sectorETFUniverse},
-}
-
-func monthlyETFFactory(key string) (func() engine.Strategy, error) {
-	for _, spec := range monthlyETFSpecs {
-		if spec.key == key {
-			return func() engine.Strategy { return newMonthlyETFStrat(spec) }, nil
-		}
-	}
-	return nil, fmt.Errorf("unknown monthly ETF strategy %q", key)
-}
-
-func newMonthlyETFStrat(spec monthlyETFSpec) *monthlyETFStrat {
+func newMonthlyETFStrat(name string, rule monthlyETFRule, universe pinnedETFUniverse) *monthlyETFStrat {
 	return &monthlyETFStrat{
-		name:     spec.name,
-		rule:     spec.rule,
-		universe: spec.universe,
+		name:     name,
+		rule:     rule,
+		universe: universe,
 		seen:     make(map[string]bool),
-		hist:     totalReturnHistory{series: make(map[string][]datedClose)},
+		ids:      make(map[string]spec.InstrumentID),
+		hist:     totalReturnHistory{Series: make(map[string][]datedClose)},
 	}
 }
 
-func (p monthlyETFPlan) clone() monthlyETFPlan {
-	return monthlyETFPlan{decidedOn: p.decidedOn, targetShares: maps.Clone(p.targetShares)}
+func (s *monthlyETFStrat) ensureInit() {
+	s.feed.ensureInit()
+	if s.seen == nil {
+		s.seen = make(map[string]bool)
+	}
+	if s.ids == nil {
+		s.ids = make(map[string]spec.InstrumentID)
+	}
+	if s.hist.Series == nil {
+		s.hist.Series = make(map[string][]datedClose)
+	}
 }
+
+func (s *monthlyETFStrat) CanonicalSpec() string {
+	return fmt.Sprintf("%s(universe=%s)", s.name, s.universe.name)
+}
+
+func (*monthlyETFStrat) Ready() bool { return true }
 
 func lastCompletedMonth(session timeline.Date) int {
 	month := monthIndex(session)
-	if monthIndex(instrument.AddKRXTradingDays(session, 1)) == month {
+	if monthIndex(krxCalendar().AddTradingDays(session, 1)) == month {
 		return month - 1
 	}
 	return month
 }
 
-func (s *monthlyETFStrat) Name() string { return s.name }
-
-func (s *monthlyETFStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	closed, err := s.ingest(ctx)
-	if err != nil || !closed {
-		return nil, err
+func (s *monthlyETFStrat) OnFact(ev timeline.Causal[timeline.Fact], view runtime.PortfolioView) error {
+	s.ensureInit()
+	f, availUs := ev.Value(), ev.AvailableTs()
+	s.feed.onFact(f, availUs, view)
+	switch f.Kind {
+	case timeline.FactBar:
+		return s.ingestBarFact(f, availUs, view)
+	case timeline.FactCorpAction:
+		return s.ingestCorpActionFact(f, view)
+	default:
+		return nil
 	}
-	month := lastCompletedMonth(ctx.Date())
-	if s.plan.decidedOn.IsZero() || month > lastCompletedMonth(s.plan.decidedOn) {
-		if s.plan, err = s.newPlan(ctx, month); err != nil {
-			return nil, err
-		}
-	}
-	return s.outstandingOrders(ctx), nil
 }
 
-func (s *monthlyETFStrat) ingest(ctx *engine.CausalContext) (bool, error) {
-	closed := false
-	for cf := range ctx.StepFacts() {
-		switch p := cf.Value().Payload.(type) {
-		case pit.MarketBar:
-			if err := s.ingestBar(p); err != nil {
-				return false, err
-			}
-			closed = closed || p.Date == ctx.Date()
-		case ledger.CorpAction:
-			if err := s.ingestCorpAction(p); err != nil {
-				return false, err
-			}
-		}
-	}
-	return closed, nil
-}
-
-func (s *monthlyETFStrat) ingestBar(bar pit.MarketBar) error {
-	if err := s.universe.requireMember(bar.Symbol, resolveBarMarket(bar)); err != nil {
+func (s *monthlyETFStrat) OnWarmupFact(ev timeline.Causal[timeline.Fact], view runtime.PortfolioView) error {
+	if err := s.OnFact(ev, view); err != nil {
 		return err
 	}
-	s.seen[bar.Symbol] = true
-	if isVerifiedTradedBar(bar) {
-		s.hist.add(bar.Symbol, bar.Date, bar.RawClose)
+	if ev.Value().Kind == timeline.FactBar {
+		s.feed.clearStep()
+		s.closedStep = false
 	}
 	return nil
 }
 
-func (s *monthlyETFStrat) ingestCorpAction(act ledger.CorpAction) error {
-	if err := s.universe.requireMember(act.Symbol, instrument.MarketKRXETF); err != nil {
+func (s *monthlyETFStrat) Snapshot() ([]byte, error) {
+	s.ensureInit()
+	return json.Marshal(monthlyETFSnapshot{
+		Feed: s.feed, Seen: s.seen, IDs: s.ids,
+		Hist: s.hist, Plan: s.plan, ClosedStep: s.closedStep,
+	})
+}
+
+func (s *monthlyETFStrat) Restore(data []byte) error {
+	var snap monthlyETFSnapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return err
+	}
+	s.feed = snap.Feed
+	s.seen = snap.Seen
+	s.ids = snap.IDs
+	s.hist = snap.Hist
+	s.plan = snap.Plan
+	s.closedStep = snap.ClosedStep
+	s.ensureInit()
+	return nil
+}
+
+func (s *monthlyETFStrat) ingestBarFact(f timeline.Fact, availUs int64, view runtime.PortfolioView) error {
+	id, ok := view.InstrumentByKey(f.InstrumentKey)
+	if !ok || id.IsZero() {
+		return nil
+	}
+	if err := s.universe.requireMember(id); err != nil {
+		return err
+	}
+	s.seen[id.NativeSymbol] = true
+	s.ids[id.NativeSymbol] = id
+	if sb, has := s.feed.LatestBars[id]; has && isVerifiedTradedBar(sb) {
+		s.hist.add(id.NativeSymbol, sb.Date, sb.Close)
+	}
+	today := timeline.DateFromKSTMicros(timeline.UtcMicros(availUs))
+	if sb, has := s.feed.LatestBars[id]; has && sb.Date == today {
+		s.closedStep = true
+	}
+	return nil
+}
+
+func (s *monthlyETFStrat) ingestCorpActionFact(f timeline.Fact, view runtime.PortfolioView) error {
+	act, okAct := f.CorpActionData()
+	id, okID := view.InstrumentByKey(f.InstrumentKey)
+	if !okAct || !okID || id.IsZero() {
+		return nil
+	}
+	if err := s.universe.requireMember(id); err != nil {
 		return err
 	}
 	switch act.Kind {
-	case ledger.CorpCashDividend:
-		return s.hist.applyDistribution(act.Symbol, act.CashPerShare)
-	case ledger.CorpSplit:
-		return s.applySplit(act)
-	case ledger.CorpDelist:
-		delete(s.hist.series, act.Symbol)
+	case timeline.CorpActionCashDividend:
+		return s.hist.applyDistribution(id.NativeSymbol, act.CashPerShare)
+	case timeline.CorpActionSplit:
+		return s.applySplit(id.NativeSymbol, act)
+	case timeline.CorpActionDelist:
+		delete(s.hist.Series, id.NativeSymbol)
 		return nil
 	default:
-		return fmt.Errorf("%w: %s has unsupported corporate action kind %d on %s", errETFHistoryInvalid, act.Symbol, act.Kind, act.Date.ISO())
+		return fmt.Errorf("%w: %s has unsupported corporate action kind %d", errETFHistoryInvalid, id.NativeSymbol, act.Kind)
 	}
 }
 
-func (s *monthlyETFStrat) applySplit(act ledger.CorpAction) error {
+func (s *monthlyETFStrat) applySplit(sym string, act timeline.CorpActionPayload) error {
 	if act.Num <= 0 || act.Den <= 0 {
-		return fmt.Errorf("%w: %s split %d/%d on %s", errETFHistoryInvalid, act.Symbol, act.Num, act.Den, act.Date.ISO())
+		return fmt.Errorf("%w: %s split %d/%d", errETFHistoryInvalid, sym, act.Num, act.Den)
 	}
-	if target := s.plan.targetShares[act.Symbol]; target > 0 {
-		scaled, err := fixed.MulDivFloor(target, act.Num, act.Den)
+	if target := s.plan.TargetShares[sym]; target > 0 {
+		scaled, err := fixed.Int128FromRaw(target).MulDivFloor(fixed.Int128FromRaw(act.Num), fixed.Int128FromRaw(act.Den))
 		if err != nil {
 			return err
 		}
-		s.plan.targetShares[act.Symbol] = scaled
+		v, err := scaled.RawToInt64()
+		if err != nil {
+			return err
+		}
+		s.plan.TargetShares[sym] = v
 	}
-	return s.hist.rescale(act.Symbol, act.Den, act.Num)
+	return s.hist.rescale(sym, act.Den, act.Num)
 }
 
-func (s *monthlyETFStrat) newPlan(ctx *engine.CausalContext, month int) (monthlyETFPlan, error) {
+func (s *monthlyETFStrat) OnDecision(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+	s.ensureInit()
+	closed := s.closedStep
+	s.closedStep = false
+	defer s.feed.clearStep()
+	if !closed {
+		return nil, nil
+	}
+	today := timeline.DateFromKSTMicros(timeline.UtcMicros(availUs))
+	month := lastCompletedMonth(today)
+	if s.plan.DecidedOn.IsZero() || month > lastCompletedMonth(s.plan.DecidedOn) {
+		plan, err := s.newPlan(today, view, month)
+		if err != nil {
+			return nil, err
+		}
+		s.plan = plan
+	}
+	return s.outstandingOrders(availUs, today, view), nil
+}
+
+func (s *monthlyETFStrat) newPlan(today timeline.Date, view runtime.PortfolioView, month int) (monthlyETFPlan, error) {
 	if err := s.universe.requireSeen(s.seen, month); err != nil {
 		return monthlyETFPlan{}, err
 	}
-	s.hist.dropBefore(instrument.AddKRXTradingDays(ctx.Date(), -(monthlyETFHistorySessions - 1)))
+	s.hist.dropBefore(krxCalendar().AddTradingDays(today, -(monthlyETFHistorySessions - 1)))
 	weights, err := s.rule.weightsBps(s.hist, s.universe, month)
 	if err != nil {
 		return monthlyETFPlan{}, err
 	}
-	plan := monthlyETFPlan{decidedOn: ctx.Date()}
+	plan := monthlyETFPlan{DecidedOn: today}
 	if len(weights) == 0 {
 		return plan, nil
 	}
-	equity, err := ctx.Equity()
+	equity, err := view.Equity(view.DefaultRealm(), spec.AssetKRW)
 	if err != nil {
 		return monthlyETFPlan{}, err
 	}
-	plan.targetShares, err = s.sizeTargets(equity, weights)
+	plan.TargetShares, err = s.sizeTargets(equity, weights)
 	return plan, err
 }
 
-func (s *monthlyETFStrat) sizeTargets(equity fixed.Cash, weights map[string]int64) (map[string]int64, error) {
+func (s *monthlyETFStrat) sizeTargets(equity fixed.Int128, weights map[string]int64) (map[string]int64, error) {
 	shares := make(map[string]int64, len(s.universe.assets)+1)
+	resNum := fixed.Int128FromRaw(fixed.BpsDenom + rebalanceReserveBps)
+	resDen := fixed.Int128FromRaw(fixed.BpsDenom)
 	for _, symbol := range s.universe.symbols() {
 		shares[symbol] = 0
 		px, ok := s.hist.lastClose(symbol)
 		if !ok || weights[symbol] == 0 {
 			continue
 		}
-		value, err := fixed.MulDivFloor(equity.Ticks(), weights[symbol], fixed.BpsDenom)
+		value, err := equity.MulDivFloor(fixed.Int128FromRaw(weights[symbol]), resDen)
 		if err != nil {
 			return nil, err
 		}
-		unitCost, err := fixed.MulDivCeil(px.Ticks(), fixed.BpsDenom+rebalanceReserveBps, fixed.BpsDenom)
+		unitCost, err := px.MulDivCeil(resNum, resDen)
 		if err != nil {
 			return nil, err
 		}
-		shares[symbol] = value / unitCost
+		q, err := value.MulDivFloor(fixed.Int128FromRaw(1), unitCost)
+		if err != nil {
+			return nil, err
+		}
+		v, err := q.RawToInt64()
+		if err != nil {
+			return nil, err
+		}
+		shares[symbol] = v
 	}
 	return shares, nil
 }
 
-func (s *monthlyETFStrat) outstandingOrders(ctx *engine.CausalContext) []execution.OrderRequest {
-	if len(s.plan.targetShares) == 0 {
+func (s *monthlyETFStrat) outstandingOrders(availUs int64, today timeline.Date, view runtime.PortfolioView) []runtime.Intent {
+	if len(s.plan.TargetShares) == 0 {
 		return nil
 	}
 	symbols := s.universe.symbols()
 	for _, symbol := range symbols {
-		if ctx.HasPendingOrder(symbol) {
+		if id, ok := s.ids[symbol]; ok && hasWorkingOrder(view, id) {
 			return nil
 		}
 	}
-	batch := rebalanceBatch{remCashTicks: ctx.Cash().Ticks()}
+	batch := rebalanceBatch{remCash: view.Cash(view.DefaultRealm(), spec.AssetKRW)}
 	for _, symbol := range symbols {
-		bar, ok := ctx.LatestBar(symbol)
-		if !ok || bar.Date != ctx.Date() || !isVerifiedTradedBar(bar) {
+		id, hasID := s.ids[symbol]
+		bar, ok := s.feed.LatestBars[id]
+		if !hasID || !ok || bar.Date != today || !isVerifiedTradedBar(bar) {
 			continue
 		}
+		curShares, _ := longPositionQty(view, id).WholeInt64()
 		batch.add(buildRebalanceDelta(rebalanceOrderCtx{
-			ctx: ctx, cfg: rebalanceConfig{tif: execution.TIFMOC}, sym: symbol, mkt: instrument.MarketKRXETF, bar: bar, remCashTicks: batch.remCashTicks,
-		}, s.plan.targetShares[symbol], ctx.PositionQty(symbol).WholeInt()))
+			view: view, availUs: availUs, cfg: rebalanceConfig{tif: spec.TIFMOC},
+			sym: symbol, id: id, realm: realmForInstrument(view, id),
+			bar: bar, remCash: batch.remCash,
+		}, s.plan.TargetShares[symbol], curShares))
 	}
-	return batch.orders
+	return batch.intents
 }

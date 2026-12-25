@@ -1,4 +1,4 @@
-// Package main demonstrates a dual moving-average crossover evaluated under TrackBetaAudit.
+// Package main demonstrates a dual moving-average crossover evaluated under beta_audit.
 package main
 
 import (
@@ -6,16 +6,12 @@ import (
 	_ "embed"
 	"fmt"
 	"log"
+	"strconv"
 
-	"github.com/KimSeogyu/parangsae/court"
-	"github.com/KimSeogyu/parangsae/data"
-	"github.com/KimSeogyu/parangsae/engine"
-	"github.com/KimSeogyu/parangsae/instrument"
-	"github.com/KimSeogyu/parangsae/strategy"
+	"github.com/KimSeogyu/parangsae"
 )
 
 const (
-	symbol     = "AAPL"
 	fastWindow = 3
 	slowWindow = 10
 )
@@ -23,47 +19,83 @@ const (
 //go:embed sample.csv
 var sampleCSV []byte
 
+var aaplID = parangsae.InstrumentID{VenueID: "US", MarketType: "equity", NativeSymbol: "AAPL"}
+
 type smaCross struct {
-	closes []float64
+	fast parangsae.SignalOperator
+	slow parangsae.SignalOperator
 }
 
-func (*smaCross) Name() string { return "sma_crossover" }
-
-func (s *smaCross) OnBar(ctx *strategy.Context) ([]strategy.Order, error) {
-	bar, ok := ctx.Bar(symbol)
-	if !ok {
-		return nil, nil
+func newSMACross() (parangsae.Strategy, error) {
+	fast, err := parangsae.NewSMAOperator(fastWindow)
+	if err != nil {
+		return nil, err
 	}
-	s.closes = append(s.closes, bar.Close)
-	if len(s.closes) >= slowWindow && average(s.closes, fastWindow) > average(s.closes, slowWindow) {
-		return strategy.RebalanceWeights(ctx, map[string]float64{symbol: 0.9})
+	slow, err := parangsae.NewSMAOperator(slowWindow)
+	if err != nil {
+		return nil, err
 	}
-	return strategy.RebalanceWeights(ctx, nil)
+	return &smaCross{fast: fast, slow: slow}, nil
 }
 
-func average(closes []float64, window int) float64 {
-	sum := 0.0
-	for _, px := range closes[len(closes)-window:] {
-		sum += px
+func (*smaCross) CanonicalSpec() string { return "sma_crossover" }
+
+func (s *smaCross) OnFact(ev parangsae.CausalFact, _ parangsae.PortfolioView) error {
+	if err := s.fast.Step(ev); err != nil {
+		return err
 	}
-	return sum / float64(window)
+	return s.slow.Step(ev)
+}
+
+func (s *smaCross) OnDecision(availUs int64, view parangsae.PortfolioView) ([]parangsae.Intent, error) {
+	if s.fast.Ready() && s.slow.Ready() {
+		fVal, err1 := s.fast.Value(availUs)
+		sVal, err2 := s.slow.Value(availUs)
+		if err1 == nil && err2 == nil {
+			fNum, _ := strconv.ParseFloat(fVal.Value()[aaplID], 64)
+			sNum, _ := strconv.ParseFloat(sVal.Value()[aaplID], 64)
+			if fNum > sNum {
+				return parangsae.RebalanceWeights(view, view.DefaultRealm(), "USD", map[parangsae.InstrumentID]float64{aaplID: 0.9})
+			}
+		}
+	}
+	return parangsae.RebalanceWeights(view, view.DefaultRealm(), "USD", nil)
 }
 
 func main() {
-	stream, err := data.LoadOHLCVCSV(bytes.NewReader(sampleCSV), "", instrument.MarketUS)
+	facts, err := parangsae.LoadOHLCVCSV(bytes.NewReader(sampleCSV), parangsae.InstrumentID{VenueID: "US", MarketType: "equity"}, "")
 	if err != nil {
 		log.Fatal(err)
 	}
-	verdict, err := court.Judge(court.Request{
-		HypothesisID:    "sma_crossover_demo",
-		Stream:          stream,
-		StrategyFactory: func() strategy.Strategy { return &smaCross{} },
-		Config:          engine.DefaultConfig(instrument.MarketUS),
-		Track:           court.TrackBetaAudit,
-		BenchmarkSymbol: symbol,
+	realm := parangsae.Realm{Env: "backtest", VenueID: "US", AccountID: "default"}
+	cfg := parangsae.CourtConfig{
+		BacktestConfig: parangsae.BacktestConfig{
+			Facts:             facts,
+			BarInterval:       "1d",
+			DefaultRealm:      realm,
+			InitialCapital:    map[parangsae.Realm]map[string]string{realm: {"USD": "100000000"}},
+			ReportingCurrency: "USD",
+		},
+		StrategyID:   "sma_crossover",
+		Track:        "beta_audit",
+		HypothesisID: "sma_crossover_demo",
+		AssetClass:   "US_EQUITY",
+		BenchmarkID:  aaplID,
+	}
+	strat, err := newSMACross()
+	if err != nil {
+		log.Fatal(err)
+	}
+	bt, err := parangsae.RunBacktest(cfg.BacktestConfig, strat)
+	if err != nil {
+		log.Fatal(err)
+	}
+	verdict, err := parangsae.RunCourt(cfg, func() parangsae.Strategy {
+		s, _ := newSMACross()
+		return s
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Printf("FinalEquityTicks=%d\n%s", verdict.FinalEquityTicks, court.FormatVerdict(verdict))
+	fmt.Printf("FinalEquity=%s\n%s", bt.FinalEquity, parangsae.FormatVerdict(verdict))
 }

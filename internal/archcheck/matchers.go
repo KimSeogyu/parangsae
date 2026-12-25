@@ -52,53 +52,57 @@ func makeTypeAllocatesTarget(t types.Type, match func(types.Type) bool) bool {
 	return false
 }
 
-func hasHoldoutRunConfigField(t types.Type, enginePkgPath string) bool {
-	if t == nil {
-		return false
-	}
-	st, ok := t.Underlying().(*types.Struct)
-	if !ok {
-		return false
-	}
-	for i := 0; i < st.NumFields(); i++ {
-		if _, banned := isHoldoutProtectedObj(st.Field(i), enginePkgPath); banned {
-			return true
-		}
-	}
-	return false
-}
-
-func isHoldoutProtectedObj(obj types.Object, enginePkgPath string) (string, bool) {
-	if obj == nil || obj.Pkg() == nil || obj.Pkg().Path() != enginePkgPath {
+func isHoldoutProtectedObj(obj types.Object, forwardPkgPath, parquetPkgPath string) (string, bool) {
+	if obj == nil || obj.Pkg() == nil {
 		return "", false
 	}
-	if obj.Parent() == obj.Pkg().Scope() && holdoutEngineSymbols[obj.Name()] {
-		return fmt.Sprintf("%s.%s", enginePkgPath, obj.Name()), true
+	pkgPath := obj.Pkg().Path()
+	if pkgPath == forwardPkgPath {
+		if obj.Parent() == obj.Pkg().Scope() && obj.Name() == "HoldoutUnlockToken" {
+			return fmt.Sprintf("%s.HoldoutUnlockToken", forwardPkgPath), true
+		}
+		if v, ok := obj.(*types.Var); ok && v.IsField() && isStructFieldOf(v, forwardPkgPath, "HoldoutUnlockToken") {
+			return fmt.Sprintf("%s.HoldoutUnlockToken.%s", forwardPkgPath, obj.Name()), true
+		}
+		return isHoldoutForwardFuncObj(obj, forwardPkgPath)
 	}
-	if isHoldoutRunConfigFieldObj(obj, enginePkgPath) {
-		return fmt.Sprintf("%s.RunConfig.%s", enginePkgPath, obj.Name()), true
-	}
-	if isHoldoutRunConfigMethodObj(obj, enginePkgPath) {
-		return fmt.Sprintf("%s.RunConfig.%s", enginePkgPath, obj.Name()), true
+	if pkgPath == parquetPkgPath {
+		if fn, ok := obj.(*types.Func); ok && fn.Name() == "OpenHoldout" {
+			return fmt.Sprintf("%s.OpenHoldout", parquetPkgPath), true
+		}
 	}
 	return "", false
 }
 
-func isHoldoutRunConfigFieldObj(obj types.Object, enginePkgPath string) bool {
-	v, ok := obj.(*types.Var)
-	return ok && v.IsField() && holdoutRunConfigFields[v.Name()] && isStructFieldOf(v, enginePkgPath, "RunConfig")
-}
-
-func isHoldoutRunConfigMethodObj(obj types.Object, enginePkgPath string) bool {
+func isHoldoutForwardFuncObj(obj types.Object, forwardPkgPath string) (string, bool) {
 	fn, ok := obj.(*types.Func)
-	if !ok || !holdoutRunConfigMethods[fn.Name()] {
-		return false
+	if !ok {
+		return "", false
 	}
 	sig, ok := fn.Type().(*types.Signature)
 	if !ok || sig.Recv() == nil {
+		return "", false
+	}
+	recvBase := derefUnalias(sig.Recv().Type())
+	if isNamedType(recvBase, forwardPkgPath, "HoldoutUnlockToken") {
+		return fmt.Sprintf("%s.HoldoutUnlockToken.%s", forwardPkgPath, fn.Name()), true
+	}
+	if fn.Name() == "OpenHoldout" && isNamedType(recvBase, forwardPkgPath, "FactIteratorFactory") {
+		return fmt.Sprintf("%s.FactIteratorFactory.OpenHoldout", forwardPkgPath), true
+	}
+	return "", false
+}
+
+func isHoldoutFactoryReceiver(t types.Type, forwardPkgPath, parquetPkgPath string) bool {
+	if isNamedType(t, forwardPkgPath, "FactIteratorFactory") {
+		return true
+	}
+	named, ok := t.(*types.Named)
+	if !ok {
 		return false
 	}
-	return isTargetNamedOrDefinedStruct(derefUnalias(sig.Recv().Type()), enginePkgPath, "RunConfig")
+	obj := named.Obj()
+	return obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == parquetPkgPath
 }
 
 func isStructFieldOf(field *types.Var, pkgPath, typeName string) bool {

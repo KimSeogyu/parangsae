@@ -1,182 +1,167 @@
 package court
 
 import (
+	"context"
 	"fmt"
-	"runtime"
+	stdruntime "runtime"
 	"slices"
 	"sort"
 	"sync"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
 )
 
-func activeWindowStream(stream *timeline.Stream, cfg engine.RunConfig) *timeline.Stream {
-	return activeWindowStreamForMode(stream, cfg, cfg.HoldoutAuthorized())
-}
+const maxCausalityCutoffs = 32
 
-func activeWindowStreamForMode(stream *timeline.Stream, cfg engine.RunConfig, isHoldout bool) *timeline.Stream {
-	if isHoldout || cfg.HoldoutAuthorized() {
-		if !cfg.HoldoutStart.IsZero() {
-			return engine.FilterHoldoutStream(stream, cfg.HoldoutStart)
-		}
-		return stream
-	}
-	if !cfg.HoldoutStart.IsZero() {
-		return engine.FilterDevStream(stream, cfg.HoldoutStart)
-	}
-	return stream
-}
-
-func causalityCutoffIndices(n int) []int {
-	if n < 2 {
-		return nil
-	}
-	const maxCutoffs = 32
-	if n-1 <= maxCutoffs {
-		out := make([]int, n-1)
-		for i := 0; i < n-1; i++ {
-			out[i] = i
-		}
-		return out
-	}
-	seen := make(map[int]bool, maxCutoffs)
-	add := func(idx int) {
-		if idx < 0 {
-			idx = 0
-		}
-		if idx > n-2 {
-			idx = n - 2
-		}
-		seen[idx] = true
-	}
-	add(0)
-	add(1)
-	add(n - 3)
-	add(n - 2)
-	slots := maxCutoffs - len(seen)
-	for i := 1; i <= slots; i++ {
-		idx := (i * (n - 2)) / (slots + 1)
-		add(idx)
-	}
-	out := make([]int, 0, len(seen))
-	for idx := range seen {
-		out = append(out, idx)
-	}
-	sort.Ints(out)
-	return out
+type causalityRunSpec struct {
+	req  TrialRequest
+	cfg  runtime.RunConfig
+	hold holdoutRef
 }
 
 type cutoffOutcome struct {
-	cutoff timeline.DecisionTime
-	mutErr error
-	runErr error
-	diff   string
+	availUs int64
+	runErr  error
+	diff    string
 }
 
-type causalityRunSpec struct {
-	winStream *timeline.Stream
-	cfg       engine.RunConfig
-	hold      holdoutRef
-}
-
-func judgeCausality(stream *timeline.Stream, factory func() engine.Strategy, cfg engine.RunConfig, baseRes *engine.RunResult) Proposition {
-	prop, _ := judgeCausalityWithHoldout(causalityRunSpec{
-		winStream: activeWindowStreamForMode(stream, cfg, false),
-		cfg:       cfg,
-	}, factory, baseRes)
-	return prop
-}
-
-func judgeCausalityWithHoldout(spec causalityRunSpec, factory func() engine.Strategy, baseRes *engine.RunResult) (Proposition, error) {
-	prop := Proposition{
-		Index: 1,
-		Name:  "Causality (No Lookahead)",
+func selectCausalityCutoffs(checkpoints []runtime.HashCheckpoint, maxAvailUs int64) []runtime.HashCheckpoint {
+	var valid []runtime.HashCheckpoint
+	for _, cp := range checkpoints {
+		if cp.AvailUs > 0 && cp.AvailUs < maxAvailUs {
+			valid = append(valid, cp)
+		}
 	}
-	times := spec.winStream.DecisionTimes()
-	cutIndices := causalityCutoffIndices(len(times))
-	if len(cutIndices) == 0 {
+	if len(valid) <= maxCausalityCutoffs {
+		return valid
+	}
+	chosen := make(map[int]bool, maxCausalityCutoffs)
+	pickMutatedCheckpoints(valid, chosen)
+	fillRemainingCheckpoints(valid, chosen)
+	indices := make([]int, 0, len(chosen))
+	for idx := range chosen {
+		indices = append(indices, idx)
+	}
+	sort.Ints(indices)
+	out := make([]runtime.HashCheckpoint, len(indices))
+	for i, idx := range indices {
+		out[i] = valid[idx]
+	}
+	return out
+}
+
+func pickMutatedCheckpoints(valid []runtime.HashCheckpoint, chosen map[int]bool) {
+	var mutIdx []int
+	for i, cp := range valid {
+		if cp.HasStateMutation {
+			mutIdx = append(mutIdx, i)
+		}
+	}
+	const maxMut = maxCausalityCutoffs / 2
+	if len(mutIdx) <= maxMut {
+		for _, idx := range mutIdx {
+			chosen[idx] = true
+		}
+		return
+	}
+	for k := range maxMut {
+		pos := (k * (len(mutIdx) - 1)) / (maxMut - 1)
+		chosen[mutIdx[pos]] = true
+	}
+}
+
+func fillRemainingCheckpoints(valid []runtime.HashCheckpoint, chosen map[int]bool) {
+	n := len(valid)
+	chosen[0] = true
+	chosen[n-1] = true
+	slots := maxCausalityCutoffs - len(chosen)
+	for i := 1; i <= slots && len(chosen) < maxCausalityCutoffs; i++ {
+		idx := (i * (n - 1)) / (slots + 1)
+		for idx < n && chosen[idx] {
+			idx++
+		}
+		if idx < n {
+			chosen[idx] = true
+		}
+	}
+}
+
+func judgeCausality(ctx context.Context, runSpec causalityRunSpec, baseRes runtime.RunResult) (forward.PropositionSummary, error) {
+	prop := forward.PropositionSummary{ID: "P1"}
+	cutoffs := selectCausalityCutoffs(baseRes.PrefixCheckpoints, baseRes.RunEndAvailUs)
+	if len(cutoffs) == 0 {
 		prop.Passed = true
 		prop.Summary = "0 future cutoffs required (<2 timestamps)"
 		return prop, nil
 	}
-	cutoffs := make([]timeline.DecisionTime, len(cutIndices))
-	for i, ci := range cutIndices {
-		cutoffs[i] = times[ci]
-	}
-	if fail := firstCausalityFailure(runCausalityCutoffs(spec, factory, baseRes, cutoffs)); fail.summary != "" {
+	outcomes := runCausalityCutoffs(ctx, runSpec, cutoffs)
+	if fail := firstCausalityFailure(outcomes); fail.summary != "" {
 		prop.Summary = fail.summary
 		prop.Counterexample = fail.counterexample
 		return prop, fail.runErr
 	}
 	prop.Passed = true
-	prop.Summary = "0-tick prefix diff across future price, disclosure, corporate action, fundamental & series mutations"
+	prop.Summary = "0-ULP prefix hash invariance across future market, book, disclosure, corp_action, series, funding & fx mutations"
 	return prop, nil
 }
 
-func runCausalityCutoffs(spec causalityRunSpec, factory func() engine.Strategy, baseRes *engine.RunResult, cutoffs []timeline.DecisionTime) []cutoffOutcome {
-	strats := make([]engine.Strategy, len(cutoffs))
+func runCausalityCutoffs(ctx context.Context, runSpec causalityRunSpec, cutoffs []runtime.HashCheckpoint) []cutoffOutcome {
+	strats := make([]runtime.Strategy, len(cutoffs))
 	for i := range strats {
-		strats[i] = factory()
+		strats[i] = runSpec.req.StrategyFactory()
 	}
-	mutation := spec.winStream.MutateFuture(mutateFutureFact)
 	outcomes := make([]cutoffOutcome, len(cutoffs))
-	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
+	sem := make(chan struct{}, max(1, stdruntime.GOMAXPROCS(0)))
 	var wg sync.WaitGroup
-	for i, cutoff := range slices.Backward(cutoffs) {
+	for i, cp := range slices.Backward(cutoffs) {
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			outcomes[i] = cutoffOutcome{cutoff: cutoff}
-			mutStream, err := mutation.After(cutoff)
-			if err != nil {
-				outcomes[i].mutErr = err
-				return
-			}
-			mutRes, err := runMutatedFuture(spec, mutStream, strats[i], cutoff)
-			if err != nil {
-				outcomes[i].runErr = err
-				return
-			}
-			outcomes[i].diff = firstPrefixDiff(baseRes, mutRes, cutoff)
+			outcomes[i] = evalSingleCutoff(ctx, runSpec, strats[i], cp)
 		})
 	}
 	wg.Wait()
 	return outcomes
 }
 
-func runMutatedFuture(spec causalityRunSpec, mutStream *timeline.Stream, strat engine.Strategy, cutoff timeline.DecisionTime) (*engine.RunResult, error) {
-	mutCfg := spec.cfg
-	mutCfg.StopAfterDecision = cutoff
-	if spec.hold.active() {
-		sess, err := openSingleUseHoldoutSession(spec.hold.prereg, spec.hold.hyp)
-		if err != nil {
-			return nil, err
-		}
-		defer sess.Close()
-		mutCfg.AuthorizeHoldout(sess)
+func evalSingleCutoff(ctx context.Context, runSpec causalityRunSpec, strat runtime.Strategy, cp runtime.HashCheckpoint) cutoffOutcome {
+	out := cutoffOutcome{availUs: cp.AvailUs}
+	it, err := openFactSource(runSpec.req, runSpec.hold)
+	if err != nil {
+		out.runErr = err
+		return out
 	}
-	return engine.Run(mutStream, strat, mutCfg)
+	mutIt := NewMutatingFactIterator(it, cp.AvailUs)
+	mutCfg := runSpec.cfg
+	mutCfg.PrefixHashCutoffUs = cp.AvailUs
+	mutCfg.StopAfterExtraTimestamps = 2
+	mutRes, err := runtime.Run(ctx, mutCfg, mutIt, strat)
+	if err != nil {
+		out.runErr = err
+		return out
+	}
+	if mutRes.PrefixRollingHash != cp.Hash {
+		out.diff = fmt.Sprintf("prefix rolling hash changed at cutoff=%d: got=%s want=%s",
+			cp.AvailUs, mutRes.PrefixRollingHash.String(), cp.Hash.String())
+	}
+	return out
 }
 
 func firstCausalityFailure(outcomes []cutoffOutcome) holdoutPrecheck {
 	for _, out := range outcomes {
-		if out.mutErr != nil {
-			return holdoutPrecheck{
-				summary:        "future mutation construction failed",
-				counterexample: fmt.Sprintf("mutate after cutoff=%d failed: %v", out.cutoff.Micros(), out.mutErr),
-				runErr:         out.mutErr,
-			}
-		}
 		if out.runErr != nil {
 			return holdoutPrecheck{
 				summary:        "mutated future simulation failed",
-				counterexample: fmt.Sprintf("mutated run failed at cutoff=%d: %v", out.cutoff.Micros(), out.runErr),
+				counterexample: fmt.Sprintf("mutated run failed at cutoff=%d: %v", out.availUs, out.runErr),
 				runErr:         out.runErr,
 			}
 		}
 		if out.diff != "" {
-			return holdoutPrecheck{summary: "prefix changed under future mutation", counterexample: out.diff}
+			return holdoutPrecheck{
+				summary:        "prefix changed under future mutation",
+				counterexample: out.diff,
+			}
 		}
 	}
 	return holdoutPrecheck{}

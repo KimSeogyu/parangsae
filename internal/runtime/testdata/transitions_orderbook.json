@@ -1,0 +1,1426 @@
+{
+ "protocol": "order_book",
+ "states": [
+  "StateNone",
+  "StateDispatching",
+  "StateAcked",
+  "StatePartialFill",
+  "StateFilled",
+  "StateCancelPending",
+  "StateCanceled",
+  "StateRejected",
+  "StateUnknownSubmit",
+  "StateUnknownCancel"
+ ],
+ "events": [
+  "OrderDispatched",
+  "ExternalOrderSubmitted",
+  "OrderAck",
+  "OrderReject",
+  "PartialFill",
+  "FullFill",
+  "CancelRequested",
+  "CancelDispatched",
+  "CancelConfirmed",
+  "OrderCancelReject",
+  "SubmitTimeout",
+  "CancelTimeout",
+  "QueryWorking",
+  "QueryFilled",
+  "QueryCanceled",
+  "QueryRejected",
+  "QueryNotFound"
+ ],
+ "state_count": 10,
+ "event_count": 17,
+ "cell_count": 170,
+ "cells": [
+  {
+   "state": "StateNone",
+   "event": "OrderDispatched",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateDispatching"
+   ]
+  },
+  {
+   "state": "StateNone",
+   "event": "ExternalOrderSubmitted",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateDispatching"
+   ]
+  },
+  {
+   "state": "StateNone",
+   "event": "OrderAck",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateNone",
+   "event": "OrderReject",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateRejected"
+   ]
+  },
+  {
+   "state": "StateNone",
+   "event": "PartialFill",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateNone",
+   "event": "FullFill",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateNone",
+   "event": "CancelRequested",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateNone",
+   "event": "CancelDispatched",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateNone",
+   "event": "CancelConfirmed",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateNone",
+   "event": "OrderCancelReject",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateNone",
+   "event": "SubmitTimeout",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateNone",
+   "event": "CancelTimeout",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateNone",
+   "event": "QueryWorking",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateNone",
+   "event": "QueryFilled",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateNone",
+   "event": "QueryCanceled",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateNone",
+   "event": "QueryRejected",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateNone",
+   "event": "QueryNotFound",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateDispatching",
+   "event": "OrderDispatched",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateDispatching",
+   "event": "ExternalOrderSubmitted",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateDispatching",
+   "event": "OrderAck",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateAcked"
+   ]
+  },
+  {
+   "state": "StateDispatching",
+   "event": "OrderReject",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateRejected"
+   ]
+  },
+  {
+   "state": "StateDispatching",
+   "event": "PartialFill",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StatePartialFill"
+   ]
+  },
+  {
+   "state": "StateDispatching",
+   "event": "FullFill",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateDispatching",
+   "event": "CancelRequested",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateDispatching"
+   ]
+  },
+  {
+   "state": "StateDispatching",
+   "event": "CancelDispatched",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateDispatching",
+   "event": "CancelConfirmed",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateDispatching",
+   "event": "OrderCancelReject",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateDispatching",
+   "event": "SubmitTimeout",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateUnknownSubmit"
+   ]
+  },
+  {
+   "state": "StateDispatching",
+   "event": "CancelTimeout",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateDispatching",
+   "event": "QueryWorking",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateAcked",
+    "StatePartialFill"
+   ]
+  },
+  {
+   "state": "StateDispatching",
+   "event": "QueryFilled",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateDispatching",
+   "event": "QueryCanceled",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateDispatching",
+   "event": "QueryRejected",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateRejected"
+   ]
+  },
+  {
+   "state": "StateDispatching",
+   "event": "QueryNotFound",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateAcked",
+   "event": "OrderDispatched",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateAcked",
+   "event": "ExternalOrderSubmitted",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateAcked",
+   "event": "OrderAck",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateAcked"
+   ]
+  },
+  {
+   "state": "StateAcked",
+   "event": "OrderReject",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateAcked",
+   "event": "PartialFill",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StatePartialFill"
+   ]
+  },
+  {
+   "state": "StateAcked",
+   "event": "FullFill",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateAcked",
+   "event": "CancelRequested",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateAcked",
+   "event": "CancelDispatched",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateCancelPending"
+   ]
+  },
+  {
+   "state": "StateAcked",
+   "event": "CancelConfirmed",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateAcked",
+   "event": "OrderCancelReject",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateAcked"
+   ]
+  },
+  {
+   "state": "StateAcked",
+   "event": "SubmitTimeout",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateAcked"
+   ]
+  },
+  {
+   "state": "StateAcked",
+   "event": "CancelTimeout",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateAcked"
+   ]
+  },
+  {
+   "state": "StateAcked",
+   "event": "QueryWorking",
+   "kind": "conditional",
+   "changed": null,
+   "next": [
+    "StateAcked",
+    "StatePartialFill"
+   ]
+  },
+  {
+   "state": "StateAcked",
+   "event": "QueryFilled",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateAcked",
+   "event": "QueryCanceled",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateAcked",
+   "event": "QueryRejected",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateAcked",
+   "event": "QueryNotFound",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StatePartialFill",
+   "event": "OrderDispatched",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StatePartialFill",
+   "event": "ExternalOrderSubmitted",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StatePartialFill",
+   "event": "OrderAck",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StatePartialFill"
+   ]
+  },
+  {
+   "state": "StatePartialFill",
+   "event": "OrderReject",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StatePartialFill",
+   "event": "PartialFill",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StatePartialFill"
+   ]
+  },
+  {
+   "state": "StatePartialFill",
+   "event": "FullFill",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StatePartialFill",
+   "event": "CancelRequested",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StatePartialFill",
+   "event": "CancelDispatched",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateCancelPending"
+   ]
+  },
+  {
+   "state": "StatePartialFill",
+   "event": "CancelConfirmed",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StatePartialFill",
+   "event": "OrderCancelReject",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StatePartialFill"
+   ]
+  },
+  {
+   "state": "StatePartialFill",
+   "event": "SubmitTimeout",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StatePartialFill"
+   ]
+  },
+  {
+   "state": "StatePartialFill",
+   "event": "CancelTimeout",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StatePartialFill"
+   ]
+  },
+  {
+   "state": "StatePartialFill",
+   "event": "QueryWorking",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StatePartialFill"
+   ]
+  },
+  {
+   "state": "StatePartialFill",
+   "event": "QueryFilled",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StatePartialFill",
+   "event": "QueryCanceled",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StatePartialFill",
+   "event": "QueryRejected",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StatePartialFill",
+   "event": "QueryNotFound",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateFilled",
+   "event": "OrderDispatched",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateFilled",
+   "event": "ExternalOrderSubmitted",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateFilled",
+   "event": "OrderAck",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateFilled",
+   "event": "OrderReject",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateFilled",
+   "event": "PartialFill",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateFilled",
+   "event": "FullFill",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateFilled",
+   "event": "CancelRequested",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateFilled",
+   "event": "CancelDispatched",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateFilled",
+   "event": "CancelConfirmed",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateFilled",
+   "event": "OrderCancelReject",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateFilled",
+   "event": "SubmitTimeout",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateFilled",
+   "event": "CancelTimeout",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateFilled",
+   "event": "QueryWorking",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateFilled",
+   "event": "QueryFilled",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateFilled",
+   "event": "QueryCanceled",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateFilled",
+   "event": "QueryRejected",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateFilled",
+   "event": "QueryNotFound",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateCancelPending",
+   "event": "OrderDispatched",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateCancelPending",
+   "event": "ExternalOrderSubmitted",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateCancelPending",
+   "event": "OrderAck",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateCancelPending"
+   ]
+  },
+  {
+   "state": "StateCancelPending",
+   "event": "OrderReject",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateCancelPending",
+   "event": "PartialFill",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateCancelPending"
+   ]
+  },
+  {
+   "state": "StateCancelPending",
+   "event": "FullFill",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateCancelPending",
+   "event": "CancelRequested",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateCancelPending"
+   ]
+  },
+  {
+   "state": "StateCancelPending",
+   "event": "CancelDispatched",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateCancelPending",
+   "event": "CancelConfirmed",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateCancelPending",
+   "event": "OrderCancelReject",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateAcked",
+    "StatePartialFill"
+   ]
+  },
+  {
+   "state": "StateCancelPending",
+   "event": "SubmitTimeout",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateCancelPending"
+   ]
+  },
+  {
+   "state": "StateCancelPending",
+   "event": "CancelTimeout",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateUnknownCancel"
+   ]
+  },
+  {
+   "state": "StateCancelPending",
+   "event": "QueryWorking",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateAcked",
+    "StatePartialFill"
+   ]
+  },
+  {
+   "state": "StateCancelPending",
+   "event": "QueryFilled",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateCancelPending",
+   "event": "QueryCanceled",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateCancelPending",
+   "event": "QueryRejected",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateCancelPending",
+   "event": "QueryNotFound",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateCanceled",
+   "event": "OrderDispatched",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateCanceled",
+   "event": "ExternalOrderSubmitted",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateCanceled",
+   "event": "OrderAck",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateCanceled",
+   "event": "OrderReject",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateCanceled",
+   "event": "PartialFill",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateCanceled",
+   "event": "FullFill",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateCanceled",
+   "event": "CancelRequested",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateCanceled",
+   "event": "CancelDispatched",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateCanceled",
+   "event": "CancelConfirmed",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateCanceled",
+   "event": "OrderCancelReject",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateCanceled",
+   "event": "SubmitTimeout",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateCanceled",
+   "event": "CancelTimeout",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateCanceled",
+   "event": "QueryWorking",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateCanceled",
+   "event": "QueryFilled",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateCanceled",
+   "event": "QueryCanceled",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateCanceled",
+   "event": "QueryRejected",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateCanceled",
+   "event": "QueryNotFound",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateRejected",
+   "event": "OrderDispatched",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateRejected",
+   "event": "ExternalOrderSubmitted",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateRejected",
+   "event": "OrderAck",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateRejected",
+   "event": "OrderReject",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateRejected"
+   ]
+  },
+  {
+   "state": "StateRejected",
+   "event": "PartialFill",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateRejected",
+   "event": "FullFill",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateRejected",
+   "event": "CancelRequested",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateRejected",
+   "event": "CancelDispatched",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateRejected",
+   "event": "CancelConfirmed",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateRejected",
+   "event": "OrderCancelReject",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateRejected"
+   ]
+  },
+  {
+   "state": "StateRejected",
+   "event": "SubmitTimeout",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateRejected"
+   ]
+  },
+  {
+   "state": "StateRejected",
+   "event": "CancelTimeout",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateRejected"
+   ]
+  },
+  {
+   "state": "StateRejected",
+   "event": "QueryWorking",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateRejected",
+   "event": "QueryFilled",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateRejected",
+   "event": "QueryCanceled",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateRejected",
+   "event": "QueryRejected",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateRejected"
+   ]
+  },
+  {
+   "state": "StateRejected",
+   "event": "QueryNotFound",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateUnknownSubmit",
+   "event": "OrderDispatched",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateUnknownSubmit",
+   "event": "ExternalOrderSubmitted",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateUnknownSubmit",
+   "event": "OrderAck",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateAcked"
+   ]
+  },
+  {
+   "state": "StateUnknownSubmit",
+   "event": "OrderReject",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateRejected"
+   ]
+  },
+  {
+   "state": "StateUnknownSubmit",
+   "event": "PartialFill",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StatePartialFill"
+   ]
+  },
+  {
+   "state": "StateUnknownSubmit",
+   "event": "FullFill",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateUnknownSubmit",
+   "event": "CancelRequested",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateUnknownSubmit"
+   ]
+  },
+  {
+   "state": "StateUnknownSubmit",
+   "event": "CancelDispatched",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateUnknownSubmit",
+   "event": "CancelConfirmed",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateUnknownSubmit",
+   "event": "OrderCancelReject",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateUnknownSubmit",
+   "event": "SubmitTimeout",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateUnknownSubmit"
+   ]
+  },
+  {
+   "state": "StateUnknownSubmit",
+   "event": "CancelTimeout",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateUnknownSubmit",
+   "event": "QueryWorking",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateAcked",
+    "StatePartialFill"
+   ]
+  },
+  {
+   "state": "StateUnknownSubmit",
+   "event": "QueryFilled",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateUnknownSubmit",
+   "event": "QueryCanceled",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateUnknownSubmit",
+   "event": "QueryRejected",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateRejected"
+   ]
+  },
+  {
+   "state": "StateUnknownSubmit",
+   "event": "QueryNotFound",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateRejected"
+   ]
+  },
+  {
+   "state": "StateUnknownCancel",
+   "event": "OrderDispatched",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateUnknownCancel",
+   "event": "ExternalOrderSubmitted",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateUnknownCancel",
+   "event": "OrderAck",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateUnknownCancel"
+   ]
+  },
+  {
+   "state": "StateUnknownCancel",
+   "event": "OrderReject",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateUnknownCancel",
+   "event": "PartialFill",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StatePartialFill"
+   ]
+  },
+  {
+   "state": "StateUnknownCancel",
+   "event": "FullFill",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateUnknownCancel",
+   "event": "CancelRequested",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateUnknownCancel"
+   ]
+  },
+  {
+   "state": "StateUnknownCancel",
+   "event": "CancelDispatched",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateUnknownCancel",
+   "event": "CancelConfirmed",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateUnknownCancel",
+   "event": "OrderCancelReject",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateAcked",
+    "StatePartialFill"
+   ]
+  },
+  {
+   "state": "StateUnknownCancel",
+   "event": "SubmitTimeout",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateUnknownCancel"
+   ]
+  },
+  {
+   "state": "StateUnknownCancel",
+   "event": "CancelTimeout",
+   "kind": "noop",
+   "changed": false,
+   "next": [
+    "StateUnknownCancel"
+   ]
+  },
+  {
+   "state": "StateUnknownCancel",
+   "event": "QueryWorking",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateAcked",
+    "StatePartialFill"
+   ]
+  },
+  {
+   "state": "StateUnknownCancel",
+   "event": "QueryFilled",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateFilled"
+   ]
+  },
+  {
+   "state": "StateUnknownCancel",
+   "event": "QueryCanceled",
+   "kind": "transition",
+   "changed": true,
+   "next": [
+    "StateCanceled"
+   ]
+  },
+  {
+   "state": "StateUnknownCancel",
+   "event": "QueryRejected",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  },
+  {
+   "state": "StateUnknownCancel",
+   "event": "QueryNotFound",
+   "kind": "illegal",
+   "changed": false,
+   "next": []
+  }
+ ]
+}

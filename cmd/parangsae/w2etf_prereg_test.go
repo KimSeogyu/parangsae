@@ -19,8 +19,13 @@ func TestW2ETFPreregistrationsStateTheFrozenParameters(t *testing.T) {
 			t.Fatal(err)
 		}
 		doc := string(raw)
+		strat, ok := w2etfStrategy(t, c.key).(*monthlyETFStrat)
+		if !ok {
+			t.Fatalf("%s is not a monthlyETFStrat", c.key)
+		}
 		for _, want := range append(c.streamSymbols(),
-			fmt.Sprintf("%+v", w2etfStrategy(t, c.key)),
+			strat.name,
+			strat.universe.name,
 			"Hypothesis ID: `"+slug+"`",
 			"--strategy "+c.key+" --market KRX_ETF",
 			"--initial-krw 100000000 --idle-rate-bps 300 --max-participation-bps 1000",

@@ -6,83 +6,167 @@ import (
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func TestShortLedgerZeroTickConservationAndCorpActions(t *testing.T) {
-	d1 := timeline.MakeDate(2026, time.April, 1)
-	d2 := timeline.MakeDate(2026, time.April, 2)
-	initCash, _ := fixed.CashFromInt(10_000_000)
-	p := func(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
-	q := func(v int64) fixed.Qty { x, _ := fixed.QtyFromInt(v); return x }
-	n := func(v int64) fixed.Notional { x, _ := fixed.NotionalFromInt(v); return x }
+func TestShortLedgerOpenCoverMaturityAndLocateRules(t *testing.T) {
+	reg := buildTestRegistry(t)
+	krxStock := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "005930"}
+	interner := newKRXInterner(krxStock)
 
-	led := New(initCash, AccountingFIFO)
-	if err := led.ApplyFill(FillEvent{
-		Date: d1, SettleDate: d1, Symbol: "005930", Side: SideSell, Qty: q(10), Price: p(50_000), Fee: n(100), Tax: n(1_000),
-	}); !errors.Is(err, ErrInsufficientShares) {
-		t.Fatalf("expected ErrInsufficientShares without AllowShort, got %v", err)
+	gLive, err := NewGLControl(spec.Realm{VenueID: spec.VenueIDKRX, Env: spec.EnvLive, AccountID: "acct_live"}, reg, interner, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := led.ApplyFill(FillEvent{
-		Date: d1, SettleDate: d1, Symbol: "005930", Side: SideSell, Qty: q(10), Price: p(50_000), Fee: n(100), Tax: n(1_000),
-		AllowShort: true, MaturityDays: 90,
-	}); !errors.Is(err, ErrLocateRequired) {
-		t.Fatalf("expected ErrLocateRequired, got %v", err)
+	t0 := testTimeUs(2024, time.March, 4, 2)
+	_, err = gLive.ApplyBootstrap(BootstrapRequest{
+		AvailUs: t0, DefaultSleeveID: "s1",
+		SettledBalances: map[spec.AssetID]fixed.Int128{spec.AssetKRW: mustInt128(5_000_000)},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := led.ApplyFill(FillEvent{
-		Date: d1, SettleDate: d1, Symbol: "005930", Side: SideSell, Qty: q(10), Price: p(50_000), Fee: n(100), Tax: n(1_000),
-		AllowShort: true, LocateID: "NSDS-1", BorrowFeeBps: fixed.NewBps(365), MaturityDays: 90,
+	_, err = gLive.ApplyFill(FillPosting{
+		AvailUs: t0, SleeveID: "s1", InstrumentID: krxStock, Side: spec.SideSell,
+		Qty: mustInt128(10), Price: mustInt128(10_000),
+	})
+	if !errors.Is(err, ErrLocateRequired) {
+		t.Fatalf("expected ErrLocateRequired in live env without LocateID, got %v", err)
+	}
+
+	entries, err := gLive.ApplyFill(FillPosting{
+		AvailUs: t0, SleeveID: "s1", InstrumentID: krxStock, Side: spec.SideSell,
+		Qty: mustInt128(10), Price: mustInt128(10_000), Fee: mustInt128(100), LocateID: "LOC-1",
+	})
+	if err != nil {
+		t.Fatalf("short open with locate_id: %v", err)
+	}
+	assertEntriesBalanced(t, entries)
+	lots := gLive.ShortLots("s1", krxStock)
+	if len(lots) != 1 || lots[0].LocateID != "LOC-1" || lots[0].Qty.Cmp(mustInt128(10)) != 0 {
+		t.Fatalf("unexpected short lots: %+v", lots)
+	}
+
+	marks := func(id spec.InstrumentID) (MarkQuote, bool) {
+		if id == krxStock {
+			return MarkQuote{AskPrice: mustInt128(10_500), BidPrice: mustInt128(10_400), TsUtcUs: t0}, true
+		}
+		return MarkQuote{}, false
+	}
+	mm, err := defaultMarginRule{}.MaintenanceMargin(spec.MarginContext{
+		Listing: spec.ListingSpec{
+			InstrumentID: krxStock, AllowShort: true,
+			ShortInitialMarginBps: fixed.MustBps(2000), ShortMaintenanceCollateralBps: fixed.NewSignedBps(14000),
+		},
+		PositionQty: mustInt128(-10), MarkPrice: mustInt128(10_500), ShortLiability: mustInt128(100_000),
+	})
+	if err != nil || mm.Cmp(mustInt128(42_000)) != 0 {
+		t.Fatalf("expected KRX short MM 42000 (140%% of 105000 - 105000), got %s err=%v", mm, err)
+	}
+	free, err := gLive.FreeMargin(MarginQuery{NowUs: t0, Asset: spec.AssetKRW, Marks: marks})
+	if err != nil {
+		t.Fatalf("FreeMargin: %v", err)
+	}
+	if free.Sign() <= 0 {
+		t.Fatalf("expected positive FreeMargin, got %s", free)
+	}
+
+	coverEntries, err := gLive.ApplyFill(FillPosting{
+		AvailUs: t0, SleeveID: "s1", InstrumentID: krxStock, Side: spec.SideBuy,
+		Qty: mustInt128(10), Price: mustInt128(9_000), Fee: mustInt128(90),
+	})
+	if err != nil {
+		t.Fatalf("short cover: %v", err)
+	}
+	assertEntriesBalanced(t, coverEntries)
+	if len(gLive.ShortLots("s1", krxStock)) != 0 {
+		t.Fatalf("expected all short lots covered")
+	}
+	assertGLConserved(t, gLive)
+}
+
+func TestShortBorrowFeePayableOffsetAndCorpActionRules(t *testing.T) {
+	reg := buildTestRegistry(t)
+	krxStock := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "005930"}
+	krxChild := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "005931"}
+	interner := newKRXInterner(krxStock, krxChild)
+
+	g, err := NewGLControl(spec.Realm{VenueID: spec.VenueIDKRX, Env: spec.EnvBacktest, AccountID: "short_ca"}, reg, interner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := testTimeUs(2024, time.March, 4, 2)
+	_, err = g.ApplyBootstrap(BootstrapRequest{
+		AvailUs: t0, DefaultSleeveID: "s1",
+		SettledBalances: map[spec.AssetID]fixed.Int128{spec.AssetKRW: mustInt128(100)},
+		Positions: []BootstrapPosition{{
+			SleeveID: "s1", InstrumentID: krxStock, SignedQty: mustInt128(-10), AvgEntry: mustInt128(10_000),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t1 := testTimeUs(2024, time.March, 14, 2)
+	marks := func(id spec.InstrumentID) (MarkQuote, bool) {
+		if id == krxStock {
+			return MarkQuote{AskPrice: mustInt128(12_000), TsUtcUs: t1}, true
+		}
+		return MarkQuote{}, false
+	}
+	bfAccrual, err := g.ApplyBorrowFee(BorrowFeePosting{AvailUs: t1, SleeveID: "s1", InstrumentID: krxStock, Marks: marks})
+	if err != nil || len(bfAccrual) != 1 {
+		t.Fatalf("ApplyBorrowFee accrual: %v len=%d", err, len(bfAccrual))
+	}
+	ovrFee := mustInt128(500)
+	bfOvr, err := g.ApplyBorrowFee(BorrowFeePosting{AvailUs: t1, SleeveID: "s1", InstrumentID: krxStock, SettledOverride: &ovrFee})
+	if err != nil || len(bfOvr) != 1 {
+		t.Fatalf("ApplyBorrowFee override: %v", err)
+	}
+	bpKey := CoAKey{Realm: g.realm, SleeveID: "s1", AssetID: spec.AssetKRW, InstrumentID: krxStock, Bucket: BucketBorrowPayable}
+	if g.Balance(bpKey).Sign() <= 0 {
+		t.Fatalf("expected unpaid BorrowPayable when settled cash=100, got %s", g.Balance(bpKey))
+	}
+
+	if _, err := g.ApplyExternalCashFlow(CashFlowPosting{
+		AvailUs: t1, SleeveID: "s1", Asset: spec.AssetKRW, Delta: mustInt128(10_000), ReasonCode: "topup",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	marks := map[string]fixed.Price{"005930": p(52_000)}
-	if err := led.VerifyConservation(marks); err != nil {
-		t.Fatalf("conservation after short open failed: %v", err)
+	if !g.Balance(bpKey).IsZero() {
+		t.Fatalf("expected incoming cash to auto-offset BorrowPayable, remaining %s", g.Balance(bpKey))
 	}
-	coll, err := led.ShortCollateralRequired(marks, fixed.NewBps(10_500))
-	if err != nil || coll.Ticks() != 546_000*fixed.Scale {
-		t.Fatalf("unexpected 105%% collateral: %+v err=%v", coll, err)
+
+	pilEntries, err := g.ApplyCorpAction(CorpActionPosting{
+		AvailUs: t1, SleeveID: "s1", InstrumentID: krxStock, Kind: timeline.CorpActionCashDividend, CashPerShare: mustInt128(500),
+	})
+	if err != nil || len(pilEntries) != 1 {
+		t.Fatalf("short dividend PIL: %v", err)
 	}
-	if err := led.AccrueShortBorrowFees(marks, 10); err != nil {
-		t.Fatal(err)
+
+	splitEntries, err := g.ApplyCorpAction(CorpActionPosting{
+		AvailUs: t1, SleeveID: "s1", InstrumentID: krxStock, Kind: timeline.CorpActionSplit, Num: 2, Den: 1,
+	})
+	if err != nil || len(splitEntries) != 1 {
+		t.Fatalf("short 2:1 integer split: %v", err)
 	}
-	if err := led.VerifyConservation(marks); err != nil {
-		t.Fatalf("conservation after borrow fee failed: %v", err)
+	shortInvKey := CoAKey{Realm: g.realm, SleeveID: "s1", AssetID: "005930", InstrumentID: krxStock, Bucket: BucketShortInventory}
+	if g.Balance(shortInvKey).Cmp(mustInt128(20)) != 0 {
+		t.Fatalf("expected 20 short shares after 2:1 split, got %s", g.Balance(shortInvKey))
 	}
-	if err := led.ApplyCorpAction(CorpAction{Date: d2, Symbol: "005930", Kind: CorpCashDividend, CashPerShare: p(500)}); err != nil {
-		t.Fatal(err)
+
+	if _, err := g.ApplyCorpAction(CorpActionPosting{
+		AvailUs: t1, SleeveID: "s1", InstrumentID: krxStock, EntitlementInstrumentID: krxChild,
+		Kind: timeline.CorpActionSpinoff, Num: 1, Den: 5,
+	}); !errors.Is(err, ErrShortCorpActionConflict) {
+		t.Fatalf("expected ErrShortCorpActionConflict on spinoff, got %v", err)
 	}
-	if err := led.VerifyConservation(marks); err != nil {
-		t.Fatalf("conservation after short div comp failed: %v", err)
+	if entries, err := g.ApplyCorpAction(CorpActionPosting{
+		AvailUs: t1, SleeveID: "s1", InstrumentID: krxStock, Kind: timeline.CorpActionTenderProRata,
+		Num: 1, Den: 2, CashPerShare: mustInt128(10_000),
+	}); err != nil || len(entries) != 0 {
+		t.Fatalf("expected long-only no-op (nil, nil) on CA 110 with only short, got %v err=%v", entries, err)
 	}
-	if err := led.ApplyCorpAction(CorpAction{Date: d2, Symbol: "005930", Kind: CorpSplit, Num: 2, Den: 1}); err != nil {
-		t.Fatal(err)
-	}
-	marks["005930"] = p(26_000)
-	if err := led.VerifyConservation(marks); err != nil {
-		t.Fatalf("conservation after short split failed: %v", err)
-	}
-	if led.ShortPositions["005930"].Qty != q(20) {
-		t.Fatalf("expected 20 short shares after 2:1 split, got %+v", led.ShortPositions["005930"])
-	}
-	if err := led.ApplyFill(FillEvent{
-		Date: d2, SettleDate: d2, Symbol: "005930", Side: SideBuy, Qty: q(12), Price: p(25_000), Fee: n(50),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := led.VerifyConservation(marks); err != nil {
-		t.Fatalf("conservation after partial cover failed: %v", err)
-	}
-	if exp, err := led.ExpiredShortQty("005930", d1.AddDays(90)); err != nil || exp != q(8) {
-		t.Fatalf("expected 8 expired short shares at day 90, got %+v err=%v", exp, err)
-	}
-	if err := led.ApplyCorpAction(CorpAction{Date: d2, Symbol: "005930", Kind: CorpDelist, CashPerShare: p(20_000)}); err != nil {
-		t.Fatal(err)
-	}
-	if err := led.VerifyConservation(marks); err != nil {
-		t.Fatalf("conservation after short delist failed: %v", err)
-	}
-	if len(led.ShortPositions) != 0 {
-		t.Fatalf("expected short position cleared on delist")
-	}
+	assertGLConserved(t, g)
 }

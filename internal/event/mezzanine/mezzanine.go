@@ -46,17 +46,23 @@ type Doc struct {
 	IsAmendment     bool
 }
 
+func (Doc) DisclosureFamily() event.Family { return event.FamilyMezzanine }
+
 type Parser struct{}
 
 var (
 	principalLabel       = event.NewFormLabel("사채의 권면(전자등록)총액", "사채의 권면총액", "사채권면총액", "권면(전자등록)총액", "권면총액", "발행총액")
 	conversionPriceLabel = event.NewFormLabel("보고일 현재 전환가액", "보고일 현재 행사가액", "보고일 현재 교환가액", "전환가액", "행사가액", "교환가액")
 	floorPriceLabel      = event.NewFormLabel("최저 조정가액")
-	newSharesLabel       = append(event.FormLabel{reUnderlyingShares}, event.NewFormLabel("전환가능 주식수", "발행할 주식수", "전환청구 주식수", "상장예정 주식수")...)
+	newSharesLabel       = buildNewSharesLabel()
 
 	reUnderlyingShares = event.LazyPattern(`(?:발\s*행\s*할\s*주\s*식|교\s*환\s*대\s*상)[\s|]*종\s*류[\s|]*[^\n]*\n[\s|]*주\s*식\s*수`)
 	reListingAnchor    = event.LazyPattern(`(?:상\s*장\s*예\s*정\s*일|신\s*주\s*상\s*장\s*일)`)
 )
+
+func buildNewSharesLabel() event.FormLabel {
+	return append(event.FormLabel{reUnderlyingShares}, event.NewFormLabel("전환가능 주식수", "발행할 주식수", "전환청구 주식수", "상장예정 주식수")...)
+}
 
 func (Parser) Family() event.Family { return event.FamilyMezzanine }
 
@@ -178,14 +184,13 @@ func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
 		IsAmendment:     isAmend,
 	}
 	return event.ParsedDisclosure{
-		Family:      event.FamilyMezzanine,
-		RceptNo:     in.RceptNo,
-		Supersedes:  supersedes,
-		StockCode:   in.StockCode,
-		ReportName:  in.ReportName,
-		EventDate:   dt,
-		AvailableTs: timeline.NewAvailableTs(dt.KSTMarketCloseMicros()),
-		Unread:      terms.unread(kind),
-		Detail:      doc,
+		Family:     event.FamilyMezzanine,
+		RceptNo:    in.RceptNo,
+		Supersedes: supersedes,
+		StockCode:  in.StockCode,
+		ReportName: in.ReportName,
+		EventDate:  dt,
+		Unread:     terms.unread(kind),
+		Detail:     doc,
 	}, nil
 }

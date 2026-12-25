@@ -1,266 +1,225 @@
 package execution
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
-	"strings"
-	"sync"
-	"syscall"
+
+	"github.com/KimSeogyu/parangsae/internal/spec"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func flockFile(f *os.File, how int) error {
-	rc, err := f.SyscallConn()
+func isValidLedgerEventKind(kind string) bool {
+	switch kind {
+	case "funding", "corp_action", "settlement_matured", "daily_rollover", "bootstrap",
+		"external_cashflow", "baseline_cashflow_adjust", "interest_settled", "borrow_fee_settled",
+		"isolated_collateral_adjusted", "insurance_clearance", "liquidation_or_adl":
+		return true
+	default:
+		return false
+	}
+}
+
+func isVenueDowntimeLedgerKind(kind string) bool {
+	return isValidLedgerEventKind(kind) && kind != "baseline_cashflow_adjust"
+}
+
+func encodeControlFactPayload(f timeline.Fact, interner spec.InstrumentInterner) ([]byte, error) {
+	meta, _ := f.ControlMeta()
+	idStr, board := resolveInstAndBoard(f.InstrumentKey, interner)
+	p := walControlPayload{
+		InstrumentID: idStr, Board: board, Kind: f.Kind,
+		SourceEvent: f.TS.SourceEvent, SourceAvail: f.TS.SourceAvailable,
+		LocalRecv: f.TS.LocalReceived, IngestSeq: f.TS.IngestSeq, Flags: f.Flags,
+		ControlSource: meta.ControlSource, OrderAction: meta.OrderAction, CancelStage: meta.CancelStage,
+		CancelSticky: meta.CancelSticky, HaltReasonMask: meta.HaltReasonMask,
+		HasPostFillIsolatedLocked: meta.HasPostFillIsolatedLocked, PostFillIsolatedLocked: meta.PostFillIsolatedLocked,
+		WindowElapsed: meta.WindowElapsed, ReasonCode: meta.ReasonCode, RealmKey: meta.RealmKey,
+		SleeveID: meta.SleeveID, IntentID: meta.IntentID, ClientOrderID: meta.ClientOrderID,
+		VenueOrderID: meta.VenueOrderID, VenueFillID: meta.VenueFillID, VenueEventID: meta.VenueEventID,
+		FeeAsset: meta.FeeAsset, LocateID: meta.LocateID, DecisionTimeUs: meta.DecisionTimeUs,
+		SubmittedAtUs: meta.SubmittedAtUs, Nonce: meta.Nonce, ExpiresAfterMs: meta.ExpiresAfterMs,
+		Side: meta.Side, OrderType: meta.OrderType, TIF: meta.TIF, ReduceOnly: meta.ReduceOnly,
+		Qty: meta.Qty, CumFilledQty: meta.CumFilledQty, Price: meta.Price,
+		LimitPrice: meta.LimitPrice, StopPrice: meta.StopPrice, Fee: meta.Fee, Tax: meta.Tax,
+		InsuranceCredit: meta.InsuranceCredit, RawJSON: json.RawMessage(meta.RawJSON),
+	}
+	return json.Marshal(p)
+}
+
+func decodeControlFactPayload(raw []byte, interner spec.MutableInterner) (timeline.Fact, error) {
+	var p walControlPayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return timeline.Fact{}, err
+	}
+	key, err := internPayloadInst(p.InstrumentID, p.Board, interner)
 	if err != nil {
-		return err
+		return timeline.Fact{}, err
 	}
-	var flockErr error
-	if err := rc.Control(func(fd uintptr) {
-		for {
-			flockErr = syscall.Flock(int(fd), how)
-			if !errors.Is(flockErr, syscall.EINTR) {
-				return
-			}
-		}
-	}); err != nil {
-		return err
+	ts := timeline.Timestamps{
+		SourceEvent: p.SourceEvent, SourceAvailable: p.SourceAvail,
+		LocalReceived: p.LocalRecv, IngestSeq: p.IngestSeq,
 	}
-	if errors.Is(flockErr, syscall.EWOULDBLOCK) || errors.Is(flockErr, syscall.EAGAIN) {
-		return fmt.Errorf("%w: %w", ErrWALLocked, flockErr)
+	meta := timeline.ControlMeta{
+		ControlSource: p.ControlSource, OrderAction: p.OrderAction, CancelStage: p.CancelStage,
+		CancelSticky: p.CancelSticky, HaltReasonMask: p.HaltReasonMask,
+		HasPostFillIsolatedLocked: p.HasPostFillIsolatedLocked, PostFillIsolatedLocked: p.PostFillIsolatedLocked,
+		WindowElapsed: p.WindowElapsed, ReasonCode: p.ReasonCode, RealmKey: p.RealmKey,
+		SleeveID: p.SleeveID, IntentID: p.IntentID, ClientOrderID: p.ClientOrderID,
+		VenueOrderID: p.VenueOrderID, VenueFillID: p.VenueFillID, VenueEventID: p.VenueEventID,
+		FeeAsset: p.FeeAsset, LocateID: p.LocateID, DecisionTimeUs: p.DecisionTimeUs,
+		SubmittedAtUs: p.SubmittedAtUs, Nonce: p.Nonce, ExpiresAfterMs: p.ExpiresAfterMs,
+		Side: p.Side, OrderType: p.OrderType, TIF: p.TIF, ReduceOnly: p.ReduceOnly,
+		Qty: p.Qty, CumFilledQty: p.CumFilledQty, Price: p.Price,
+		LimitPrice: p.LimitPrice, StopPrice: p.StopPrice, Fee: p.Fee, Tax: p.Tax,
+		InsuranceCredit: p.InsuranceCredit, RawJSON: p.RawJSON,
 	}
-	return flockErr
-}
-
-func syncDir(dir string) error {
-	df, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	syncErr := df.Sync()
-	closeErr := df.Close()
-	if syncErr != nil {
-		return syncErr
-	}
-	return closeErr
-}
-
-type walLine struct {
-	data  []byte
-	hasNL bool
-	atEOF bool
-}
-
-func readWALLine(r *bufio.Reader, maxBytes int) (walLine, error) {
-	var buf []byte
-	for {
-		frag, err := r.ReadSlice('\n')
-		if len(buf)+len(frag) > maxBytes {
-			return walLine{}, fmt.Errorf("%w: line exceeds %d bytes", ErrCorruptWAL, maxBytes)
-		}
-		if err == nil {
-			out := appendWALFrag(buf, frag)
-			return walLine{data: out, hasNL: true}, nil
-		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			buf = append(buf, frag...)
-			continue
-		}
-		if errors.Is(err, io.EOF) {
-			buf = append(buf, frag...)
-			return walLine{data: buf, atEOF: true}, nil
-		}
-		return walLine{}, err
-	}
-}
-
-func appendWALFrag(buf, frag []byte) []byte {
-	if len(buf) == 0 {
-		out := make([]byte, len(frag))
-		copy(out, frag)
-		return out
-	}
-	return append(buf, frag...)
-}
-
-type WAL struct {
-	mu          sync.Mutex
-	path        string
-	file        *os.File
-	hadTornTail bool
-	closed      bool
-	seen        map[string]OrderState
-	records     []WALRecord
-}
-
-func OpenWAL(path string) (*WAL, error) {
-	return openOwnedWAL(path, "")
-}
-
-func openOwnedWAL(path, venue string) (*WAL, error) {
-	w := &WAL{
-		path: path,
-		seen: make(map[string]OrderState),
-	}
-	if strings.TrimSpace(path) == "" {
-		return w, nil
-	}
-	f, err := openAndLockWALFile(path)
-	if err != nil {
-		return nil, err
-	}
-	if err := w.load(f, venue); err != nil {
-		_ = flockFile(f, syscall.LOCK_UN)
-		_ = f.Close()
-		return nil, err
-	}
-	w.file = f
-	return w, nil
-}
-
-func (w *WAL) load(f *os.File, venue string) error {
-	validOffset, err := scanWALRecords(f, w)
-	if err != nil {
-		return err
-	}
-	if err := w.requireVenue(venue); err != nil {
-		return err
-	}
-	if w.hadTornTail {
-		if err := truncateTornTail(f, validOffset); err != nil {
-			return err
-		}
-	}
-	_, err = f.Seek(0, io.SeekEnd)
-	return err
-}
-
-func openAndLockWALFile(path string) (*os.File, error) {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, fmt.Errorf("wal mkdir: %w", err)
-	}
-	f, created, err := createOrOpenWAL(path)
-	if err != nil {
-		return nil, err
-	}
-	if err := flockFile(f, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	if created {
-		if err := syncNewWAL(f, dir); err != nil {
-			_ = flockFile(f, syscall.LOCK_UN)
-			_ = f.Close()
-			return nil, err
-		}
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		_ = flockFile(f, syscall.LOCK_UN)
-		_ = f.Close()
-		return nil, err
-	}
+	f := timeline.NewControlFact(ts, p.Kind, key, meta)
+	f.Flags = p.Flags
 	return f, nil
 }
 
-func createOrOpenWAL(path string) (*os.File, bool, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
-	if err == nil {
-		return f, true, nil
+func encodeLedgerEventPayload(f timeline.Fact, evKind string, interner spec.InstrumentInterner) ([]byte, error) {
+	if !isValidLedgerEventKind(evKind) {
+		return nil, fmt.Errorf("%w: invalid ledger event kind %q", ErrCorruptWAL, evKind)
 	}
-	if !errors.Is(err, os.ErrExist) {
-		return nil, false, fmt.Errorf("wal open: %w", err)
+	idStr, board := resolveInstAndBoard(f.InstrumentKey, interner)
+	meta, _ := f.ControlMeta()
+	p := walLedgerPayload{
+		EventKind: evKind, InstrumentID: idStr, Board: board,
+		SourceEvent: f.TS.SourceEvent, SourceAvail: f.TS.SourceAvailable,
+		LocalRecv: f.TS.LocalReceived, IngestSeq: f.TS.IngestSeq,
+		RealmKey: meta.RealmKey, SleeveID: meta.SleeveID, VenueEventID: meta.VenueEventID,
+		ControlSource: meta.ControlSource, HaltReasonMask: meta.HaltReasonMask,
+		FeeAsset: meta.FeeAsset, Qty: meta.Qty, Price: meta.Price, Fee: meta.Fee,
+		InsuranceCredit: meta.InsuranceCredit, HasPostFillIsolatedLocked: meta.HasPostFillIsolatedLocked,
+		PostFillIsolatedLocked: meta.PostFillIsolatedLocked, RawJSON: json.RawMessage(meta.RawJSON),
 	}
-	f, err = os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if f.Kind == timeline.FactFundingRate {
+		_, settled, _ := f.FundingRate()
+		p.SettledCashflow = settled
+	}
+	if f.Kind == timeline.FactCorpAction {
+		ca, _ := f.CorpActionData()
+		p.CorpAction = &ca
+	}
+	return json.Marshal(p)
+}
+
+func decodeLedgerEventPayload(raw []byte, interner spec.MutableInterner) (timeline.Fact, error) {
+	var p walLedgerPayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return timeline.Fact{}, err
+	}
+	if !isValidLedgerEventKind(p.EventKind) {
+		return timeline.Fact{}, fmt.Errorf("%w: unknown ledger event_kind %q", ErrCorruptWAL, p.EventKind)
+	}
+	key, err := internPayloadInst(p.InstrumentID, p.Board, interner)
 	if err != nil {
-		return nil, false, fmt.Errorf("wal open: %w", err)
+		return timeline.Fact{}, err
 	}
-	return f, false, nil
+	ts := timeline.Timestamps{
+		SourceEvent: p.SourceEvent, SourceAvailable: p.SourceAvail,
+		LocalReceived: p.LocalRecv, IngestSeq: p.IngestSeq,
+	}
+	return buildLedgerFact(ts, key, p), nil
 }
 
-func syncNewWAL(f *os.File, dir string) error {
-	if err := f.Sync(); err != nil {
-		return fmt.Errorf("wal sync new file: %w", err)
+func buildLedgerFact(ts timeline.Timestamps, key uint32, p walLedgerPayload) timeline.Fact {
+	meta := timeline.ControlMeta{
+		ControlSource: p.ControlSource, HaltReasonMask: p.HaltReasonMask,
+		RealmKey: p.RealmKey, SleeveID: p.SleeveID, VenueEventID: p.VenueEventID,
+		ReasonCode: p.EventKind, RawJSON: p.RawJSON,
 	}
-	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("wal sync dir: %w", err)
-	}
-	return nil
-}
-
-func truncateTornTail(f *os.File, validOffset int64) error {
-	if err := f.Truncate(validOffset); err != nil {
-		return fmt.Errorf("wal truncate torn tail: %w", err)
-	}
-	if err := f.Sync(); err != nil {
-		return fmt.Errorf("wal sync torn tail: %w", err)
-	}
-	return nil
-}
-
-type walScanner struct {
-	br          *bufio.Reader
-	wal         *WAL
-	validOffset int64
-}
-
-func scanWALRecords(f *os.File, w *WAL) (int64, error) {
-	s := walScanner{br: bufio.NewReaderSize(f, 64*1024), wal: w}
-	for {
-		line, err := readWALLine(s.br, maxWALLineBytes)
-		if err != nil {
-			return 0, err
-		}
-		if line.atEOF && len(line.data) == 0 {
-			return s.validOffset, nil
-		}
-		if !line.hasNL {
-			s.wal.hadTornTail = true
-			return s.validOffset, nil
-		}
-		done, err := s.processLine(line.data)
-		if err != nil {
-			return 0, err
-		}
-		if done {
-			return s.validOffset, nil
-		}
+	switch p.EventKind {
+	case "funding":
+		return timeline.NewSettledFundingRateFact(ts, key, p.SettledCashflow, meta)
+	case "corp_action":
+		return timeline.NewSettledCorpActionFact(ts, key, derefOrZero(p.CorpAction), meta)
+	case "liquidation_or_adl":
+		meta.ReasonCode = ""
+		meta.FeeAsset, meta.Qty, meta.Price, meta.Fee = p.FeeAsset, p.Qty, p.Price, p.Fee
+		meta.InsuranceCredit = p.InsuranceCredit
+		meta.HasPostFillIsolatedLocked, meta.PostFillIsolatedLocked = p.HasPostFillIsolatedLocked, p.PostFillIsolatedLocked
+		return timeline.NewControlFact(ts, timeline.FactLiquidationOrADL, key, meta)
+	default:
+		return timeline.NewControlFact(ts, timeline.FactRiskControlEvent, key, meta)
 	}
 }
 
-func (s *walScanner) processLine(rawLine []byte) (bool, error) {
-	_, peekErr := s.br.Peek(1)
-	isFinalLine := errors.Is(peekErr, io.EOF)
-	if peekErr != nil && !isFinalLine {
-		return false, fmt.Errorf("wal read: %w", peekErr)
+type WALTransition struct {
+	Kind   string
+	Before spec.OrderState
+	After  spec.OrderState
+}
+
+func EncodeFactWALRecord(f timeline.Fact, tr WALTransition, interner spec.InstrumentInterner) (WALRecord, error) {
+	var payload []byte
+	var err error
+	var corr spec.CorrelationEnvelope
+	switch tr.Kind {
+	case WALKindFACT:
+		payload, err = encodeMarketFactPayload(f, interner)
+	case WALKindPreSubmit, WALKindEvent, WALKindFill, WALKindHalt:
+		payload, err = encodeControlFactPayload(f, interner)
+		corr = correlationFromFact(f, interner)
+	case WALKindLedgerEvent:
+		evKind := ledgerEventKindFromFact(f)
+		payload, err = encodeLedgerEventPayload(f, evKind, interner)
+		corr = correlationFromFact(f, interner)
+	default:
+		return WALRecord{}, fmt.Errorf("execution: invalid fact WAL kind %q", tr.Kind)
 	}
-	trimmed := bytes.TrimSpace(rawLine)
-	if len(trimmed) == 0 {
-		s.validOffset += int64(len(rawLine))
-		return false, nil
+	if err != nil {
+		return WALRecord{}, err
 	}
-	var rec WALRecord
-	if err := json.Unmarshal(trimmed, &rec); err != nil {
-		if !isFinalLine {
-			return false, fmt.Errorf("%w: %w", ErrCorruptWAL, err)
-		}
-		s.wal.hadTornTail = true
-		return true, nil
+	return WALRecord{
+		IngestSeq: f.TS.IngestSeq, TsUtcUs: f.TS.SourceAvailable, Kind: tr.Kind,
+		Correlation: corr, StateBefore: tr.Before.String(), StateAfter: tr.After.String(), PayloadJSON: payload,
+	}, nil
+}
+
+func ledgerEventKindFromFact(f timeline.Fact) string {
+	if f.Kind == timeline.FactFundingRate {
+		return "funding"
 	}
-	if err := validateWALRecord(rec); err != nil {
-		return false, err
+	if f.Kind == timeline.FactCorpAction {
+		return "corp_action"
 	}
-	if rec.Kind == walVenueKind && len(s.wal.records) > 0 {
-		return false, fmt.Errorf("%w: VENUE record after other records", ErrCorruptWAL)
+	if f.Kind == timeline.FactLiquidationOrADL {
+		return "liquidation_or_adl"
 	}
-	s.validOffset += int64(len(rawLine))
-	s.wal.records = append(s.wal.records, rec)
-	if rec.ClientOrderID != "" {
-		s.wal.seen[rec.ClientOrderID] = rec.State
+	meta, _ := f.ControlMeta()
+	return meta.ReasonCode
+}
+
+func correlationFromFact(f timeline.Fact, interner spec.InstrumentInterner) spec.CorrelationEnvelope {
+	meta, _ := f.ControlMeta()
+	realm, _ := spec.ParseRealm(meta.RealmKey)
+	var id spec.InstrumentID
+	if f.InstrumentKey != 0 && interner != nil {
+		id, _ = interner.InstrumentByKey(f.InstrumentKey)
 	}
-	return false, nil
+	return spec.CorrelationEnvelope{
+		Realm: realm, SleeveID: meta.SleeveID, InstrumentID: id,
+		DecisionTimeUs: meta.DecisionTimeUs, IntentID: meta.IntentID, ClientOrderID: meta.ClientOrderID,
+		VenueOrderID: meta.VenueOrderID, VenueFillID: meta.VenueFillID,
+	}
+}
+
+func DecodeWALRecordToFact(rec WALRecord, interner spec.MutableInterner) (timeline.Fact, bool, error) {
+	switch rec.Kind {
+	case WALKindFACT:
+		f, err := decodeMarketFactPayload(rec.PayloadJSON, interner)
+		return f, err == nil, err
+	case WALKindPreSubmit, WALKindEvent, WALKindFill, WALKindHalt:
+		f, err := decodeControlFactPayload(rec.PayloadJSON, interner)
+		return f, err == nil, err
+	case WALKindLedgerEvent:
+		f, err := decodeLedgerEventPayload(rec.PayloadJSON, interner)
+		return f, err == nil, err
+	case WALKindSleeveQueue, WALKindCoord:
+		return timeline.Fact{}, false, nil
+	default:
+		return timeline.Fact{}, false, fmt.Errorf("%w: unknown WAL record kind %q", ErrCorruptWAL, rec.Kind)
+	}
 }

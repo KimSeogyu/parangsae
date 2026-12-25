@@ -15,7 +15,7 @@ LOCK_TIMEOUT_SEC=180
 
 CANONICAL_TRIAL_LOG="research/prereg/trials.jsonl"
 
-REALDATA_DEFAULT_DIR="data/realdata_20261224"
+REALDATA_DEFAULT_DIR=".parangsae_data/realdata_20261224"
 REALDATA_TEST_PATTERN='RealData'
 COURT_WORKLOADS=(etf_cta etf_risk_parity tender)
 BENCH_WORKLOADS=(etf_cta etf_risk_parity tender bench_p3)
@@ -242,7 +242,7 @@ check_file_size() {
         return 1
       fi
       ;;
-    data/*|research/*)
+    data/*|.parangsae_data/*|research/*)
       return 0
       ;;
     *)
@@ -454,7 +454,7 @@ cmd_go() {
   cmd_lint
   local tmp_dir
   tmp_dir="$(mktemp -d)"
-  if ! go build -o "$tmp_dir/" ./cmd/...; then
+  if ! CGO_ENABLED=0 go build ./... || ! CGO_ENABLED=0 go build -o "$tmp_dir/" ./cmd/...; then
     rm -rf "$tmp_dir"
     return 1
   fi
@@ -516,19 +516,19 @@ workload_args() {
   local workload="$2"
   case "$workload" in
     etf_cta)
-      WL_ARGS=(--strategy etf_cta --market KRX_ETF --stream "$dir/etf_dev.jsonl")
+      WL_ARGS=(--strategy etf_cta --asset-class KRX_EQUITY --dev-manifest "$dir/etf_dev/manifest.json" --initial-capital KRW:100000000 --reporting-currency KRW)
       WL_PREREG="$dir/prereg_etf_cta.md"
       ;;
     etf_risk_parity)
-      WL_ARGS=(--strategy etf_risk_parity --market KRX_ETF --stream "$dir/etf_dev.jsonl")
+      WL_ARGS=(--strategy etf_risk_parity --asset-class KRX_EQUITY --dev-manifest "$dir/etf_dev/manifest.json" --initial-capital KRW:100000000 --reporting-currency KRW)
       WL_PREREG="$dir/prereg_etf_risk_parity.md"
       ;;
     tender)
-      WL_ARGS=(--strategy tender --market KRX_KOSPI --stream "$dir/tender_dev_kis.jsonl")
+      WL_ARGS=(--strategy tender --asset-class KRX_EQUITY --dev-manifest "$dir/tender_dev_kis/manifest.json" --initial-capital KRW:100000000 --reporting-currency KRW)
       WL_PREREG="$dir/prereg_tender.md"
       ;;
     bench_p3)
-      WL_ARGS=(--strategy etf_cta --market KRX_ETF --stream "$WORK_DIR/fixture/bench_p3.jsonl")
+      WL_ARGS=(--strategy etf_cta --asset-class KRX_EQUITY --dev-manifest "$WORK_DIR/fixture/bench_p3/manifest.json" --initial-capital KRW:100000000 --reporting-currency KRW)
       WL_PREREG="$WORK_DIR/fixture/prereg_bench_p3.md"
       ;;
     *)
@@ -564,7 +564,7 @@ run_court_receipt() {
 }
 
 build_current_binary() {
-  go build -o "$1" ./cmd/parangsae
+  CGO_ENABLED=0 go build -o "$1" ./cmd/parangsae
 }
 
 build_base_binary() {
@@ -580,7 +580,7 @@ build_base_binary() {
   fi
   mkdir -p "$WORK_DIR/base_src"
   git archive --format=tar "$base" | tar -x -C "$WORK_DIR/base_src"
-  (cd "$WORK_DIR/base_src" && go build -o "$out" ./cmd/parangsae)
+  (cd "$WORK_DIR/base_src" && CGO_ENABLED=0 go build -o "$out" ./cmd/parangsae)
 }
 
 failure_causes() {
@@ -661,7 +661,7 @@ cmd_receipts() {
     run_court_receipt "$WORK_DIR/base" "$dir" "$workload" "$WORK_DIR/base_$workload.json" || { status=1; continue; }
     run_court_receipt "$WORK_DIR/current" "$dir" "$workload" "$WORK_DIR/current_$workload.json" || { status=1; continue; }
     if same_judgement "$WORK_DIR/base_$workload.json" "$WORK_DIR/current_$workload.json"; then
-      echo "receipts: IDENTICAL $workload (provenance.code_version and trial_log.record_sha256 not compared)"
+      echo "receipts: IDENTICAL $workload (code versions, signature fields, and trial_log.record_sha256 not compared)"
     else
       echo "receipts: DIFFERENT $workload"
       diff "$WORK_DIR/base_$workload.json" "$WORK_DIR/current_$workload.json" | head -n 40 || true
@@ -671,7 +671,7 @@ cmd_receipts() {
   return "$status"
 }
 
-RECEIPT_IDENTITY_FIELDS='^ *"(code_version|record_sha256)": '
+RECEIPT_IDENTITY_FIELDS='^ *"(court_code_version|strategy_code_sha256|asset_spec_code_sha256|key_id|issued_at|signature_base64|record_sha256)": '
 
 same_judgement() {
   cmp -s <(grep -vE "$RECEIPT_IDENTITY_FIELDS" "$1") <(grep -vE "$RECEIPT_IDENTITY_FIELDS" "$2")
@@ -714,7 +714,7 @@ cmd_bench() {
     return 1
   fi
   cpus="$(getconf _NPROCESSORS_ONLN)"
-  echo "bench: same_as column ignores provenance.code_version and trial_log.record_sha256; determinism compares every byte"
+  echo "bench: same_as column ignores code versions, signature fields, and trial_log.record_sha256; determinism compares every byte"
   echo "bench: $runs interleaved runs after 1 warm-up per binary and workload; fresh trial log per run; wall time of the court process only; GOGC=${GOGC:-unset(100)}; realdata=$dir"
   for procs in "$cpus" 2; do
     export GOMAXPROCS="$procs"

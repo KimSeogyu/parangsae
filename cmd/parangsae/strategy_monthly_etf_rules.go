@@ -122,14 +122,20 @@ func (r movingAverageRule) weightsBps(h totalReturnHistory, u pinnedETFUniverse,
 		if !ok {
 			return 0, false, nil
 		}
-		var gap int64
+		var gapSum fixed.Int128
+		cur := closes[r.months-1]
 		for _, px := range closes {
-			var err error
-			if gap, err = fixed.CheckedAdd(gap, closes[r.months-1]-px); err != nil {
+			diff, err := cur.Sub(px)
+			if err != nil {
+				return 0, false, err
+			}
+			gapSum, err = gapSum.Add(diff)
+			if err != nil {
 				return 0, false, err
 			}
 		}
-		return gap, true, nil
+		gap, err := gapSum.RawToInt64()
+		return gap, err == nil, err
 	})
 	if err != nil || len(scored) == 0 {
 		return nil, err

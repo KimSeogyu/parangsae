@@ -10,8 +10,7 @@ import (
 	"strings"
 
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -37,9 +36,10 @@ type collectSelection struct {
 func (w eventWindow) enabled() bool { return w.after > 0 }
 
 func (w eventWindow) around(d timeline.Date) sessionSpan {
+	cal, _ := spec.CalendarByName("KRX")
 	return sessionSpan{
-		From: instrument.AddKRXTradingDays(instrument.PrevOrSameKRXTradingDay(d), -w.before),
-		To:   instrument.AddKRXTradingDays(instrument.NextOrSameKRXTradingDay(d), w.after),
+		From: cal.AddTradingDays(cal.PrevOrSameTradingDay(d), -w.before),
+		To:   cal.AddTradingDays(cal.NextOrSameTradingDay(d), w.after),
 	}
 }
 
@@ -93,11 +93,12 @@ func clipSpan(s, bounds sessionSpan) (sessionSpan, bool) {
 }
 
 func mergeSpans(spans []sessionSpan) []sessionSpan {
+	cal, _ := spec.CalendarByName("KRX")
 	sorted := slices.Clone(spans)
 	slices.SortFunc(sorted, func(a, b sessionSpan) int { return a.From.Int() - b.From.Int() })
 	var merged []sessionSpan
 	for _, s := range sorted {
-		if n := len(merged); n > 0 && !s.From.After(instrument.AddKRXTradingDays(merged[n-1].To, 1)) {
+		if n := len(merged); n > 0 && !s.From.After(cal.AddTradingDays(merged[n-1].To, 1)) {
 			if s.To.After(merged[n-1].To) {
 				merged[n-1].To = s.To
 			}
@@ -170,7 +171,7 @@ func (cs *collectState) planEventWindows() error {
 		cs.logger.Error("event window planning failed", "err", err)
 		return collectExitError{code: 1, err: err}
 	}
-	cs.logger.Info("event windows planned; the stream has no bars between them, so AFTER must cover the longest holding period", "symbols", len(cs.eventSpans), "windows", windows, "sessions_before", cs.selection.window.before, "sessions_after", cs.selection.window.after)
+	cs.logger.Info("event windows planned; the dataset has no bars between them, so AFTER must cover the longest holding period", "symbols", len(cs.eventSpans), "windows", windows, "sessions_before", cs.selection.window.before, "sessions_after", cs.selection.window.after)
 	return nil
 }
 
@@ -205,7 +206,7 @@ func filedPriceActionDates(actions []opendart.CorpActionEvent) []timeline.Date {
 	return dates
 }
 
-func (cs *collectState) filingWindowBars(filed timeline.Date, bars []pit.MarketBar) []pit.MarketBar {
+func (cs *collectState) filingWindowBars(filed timeline.Date, bars []timeline.BarPayload) []timeline.BarPayload {
 	if !cs.selection.window.enabled() {
 		return bars
 	}

@@ -9,16 +9,9 @@ TOOL_DIRECTIVE = re.compile(
     re.ASCII,
 )
 
+ALLOWED_GO_DIRECTIVE = re.compile(r"^//go:(build|embed)(?:[ \t]|$)")
+
 SCOPE_B_DIRS = {
-    "fixed",
-    "timeline",
-    "instrument",
-    "strategy",
-    "data",
-    "engine",
-    "court",
-    "report",
-    "broker",
     "examples",
     "benchmarks",
 }
@@ -30,6 +23,8 @@ def is_scope_b_path(rel_path: str) -> bool:
         rel = rel[2:]
     if not rel.endswith(".go") or rel.endswith("_test.go"):
         return False
+    if "/" not in rel:
+        return True
     top = rel.split("/", 1)[0]
     return top in SCOPE_B_DIRS
 
@@ -66,7 +61,7 @@ def scan_go_comments(src: str) -> list[tuple[int, str]]:
                 if end == -1:
                     end = n
                 text = src[i:end]
-                if not text.startswith("//go:"):
+                if not ALLOWED_GO_DIRECTIVE.match(text):
                     violations.append((start_line, f"forbidden line comment: {text[:80]}"))
                 i = end
                 continue
@@ -157,7 +152,7 @@ def _tokenize_go(src: str) -> tuple[list[tuple[str, str, int, int]], list[tuple[
                 if end == -1:
                     end = n
                 text = src[i:end]
-                kind = "DIRECTIVE" if text.startswith("//go:") else "COMMENT"
+                kind = "DIRECTIVE" if ALLOWED_GO_DIRECTIVE.match(text) else "COMMENT"
                 tokens.append((kind, text, line, line))
                 i = end
                 continue

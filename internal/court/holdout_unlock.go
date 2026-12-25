@@ -1,61 +1,51 @@
 package court
 
 import (
+	"fmt"
 	"strings"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func extractStreamDigestFromNotes(notes string) string {
-	for _, tok := range strings.Fields(notes) {
-		if len(tok) >= len(streamDigestNotePrefix) && strings.EqualFold(tok[:len(streamDigestNotePrefix)], streamDigestNotePrefix) {
-			v := strings.ToLower(strings.TrimSpace(tok[len(streamDigestNotePrefix):]))
-			if v != "" {
-				return v
-			}
-		}
-	}
-	return ""
+type holdoutUnlockQuery struct {
+	hyp                string
+	prereg             string
+	holdoutManifestSHA string
+	assetClass         spec.AssetClass
+	holdoutStart       string
+	holdoutEnd         string
 }
 
-func factDateOrAvailable(f timeline.Fact) timeline.Date {
-	d, hasDate, _ := engine.FactPayloadDateAndMarket(f)
-	if !hasDate || d.IsZero() {
-		return timeline.DateFromKSTMicros(f.TS.Available.Micros())
+func (q holdoutUnlockQuery) normalized() holdoutUnlockQuery {
+	return holdoutUnlockQuery{
+		hyp:                strings.TrimSpace(q.hyp),
+		prereg:             strings.ToLower(strings.TrimSpace(q.prereg)),
+		holdoutManifestSHA: strings.ToLower(strings.TrimSpace(q.holdoutManifestSHA)),
+		assetClass:         q.assetClass,
+		holdoutStart:       strings.TrimSpace(q.holdoutStart),
+		holdoutEnd:         strings.TrimSpace(q.holdoutEnd),
 	}
-	return d
 }
 
-func holdoutStreamDateBounds(s *timeline.Stream) (string, string) {
-	if s == nil || s.Len() == 0 {
-		return "", ""
+func holdoutWindowBounds(ac spec.AssetClass, startRaw, endRaw string) (int64, int64, error) {
+	startDate, err := timeline.ParseDate(strings.TrimSpace(startRaw))
+	if err != nil {
+		return 0, 0, fmt.Errorf("%w: invalid holdout_start %q", ErrMissingHoldoutWindow, startRaw)
 	}
-	lastAv, ok := s.LastAvailable()
-	if !ok {
-		return "", ""
+	endDate, err := timeline.ParseDate(strings.TrimSpace(endRaw))
+	if err != nil {
+		return 0, 0, fmt.Errorf("%w: invalid holdout_end %q", ErrMissingHoldoutWindow, endRaw)
 	}
-	var minDate, maxDate timeline.Date
-	cur := s.Cursor()
-	endDT := timeline.NewDecisionTime(lastAv.Micros())
-	for {
-		cf, hasNext := cur.NextAt(endDT)
-		if !hasNext {
-			break
-		}
-		d := factDateOrAvailable(cf.Value())
-		if minDate.IsZero() || d.Before(minDate) {
-			minDate = d
-		}
-		if maxDate.IsZero() || d.After(maxDate) {
-			maxDate = d
-		}
+	if startDate.After(endDate) {
+		return 0, 0, fmt.Errorf("%w: holdout_start %s > holdout_end %s", ErrMissingHoldoutWindow, startDate.ISO(), endDate.ISO())
 	}
-	if minDate.IsZero() || maxDate.IsZero() {
-		return "", ""
+	cal, err := assetClassCalendar(ac)
+	if err != nil {
+		return 0, 0, err
 	}
-	return minDate.ISO(), maxDate.ISO()
+	return cal.DayStartMicros(startDate), cal.DayStartMicros(endDate.AddDays(1)), nil
 }
 
 func holdoutDateRangesOverlap(aStart, aEnd, bStart, bEnd string) bool {
@@ -65,42 +55,22 @@ func holdoutDateRangesOverlap(aStart, aEnd, bStart, bEnd string) bool {
 	return aStart <= bEnd && bStart <= aEnd
 }
 
-type holdoutUnlockQuery struct {
-	hyp          string
-	prereg       string
-	holdoutSHA   string
-	streamDigest string
-	holdoutStart string
-	holdFirst    string
-	holdLast     string
+func isHoldoutAlreadyUnlocked(existing forward.TrialLog, q holdoutUnlockQuery) bool {
+	nq := q.normalized()
+	for _, r := range existing.TrialsV1 {
+		if v1MatchesUnlock(r, nq) {
+			return true
+		}
+	}
+	for _, r := range existing.TrialsV2 {
+		if v2MatchesUnlock(r, nq) {
+			return true
+		}
+	}
+	return false
 }
 
-func (q holdoutUnlockQuery) normalized() holdoutUnlockQuery {
-	return holdoutUnlockQuery{
-		hyp:          strings.TrimSpace(q.hyp),
-		prereg:       strings.TrimSpace(q.prereg),
-		holdoutSHA:   strings.ToLower(strings.TrimSpace(q.holdoutSHA)),
-		streamDigest: strings.ToLower(strings.TrimSpace(q.streamDigest)),
-		holdoutStart: strings.TrimSpace(q.holdoutStart),
-		holdFirst:    strings.TrimSpace(q.holdFirst),
-		holdLast:     strings.TrimSpace(q.holdLast),
-	}
-}
-
-func trialMatchesHoldoutDigest(r forward.TrialRecord, q holdoutUnlockQuery) bool {
-	rHold := strings.ToLower(strings.TrimSpace(r.HoldoutSHA256))
-	rNoteStream := extractStreamDigestFromNotes(r.Notes)
-	rStream := strings.ToLower(strings.TrimSpace(r.HoldoutStreamSHA256))
-	if rStream == "" {
-		rStream = rNoteStream
-	}
-	if q.holdoutSHA != "" && (rHold == q.holdoutSHA || rStream == q.holdoutSHA || rNoteStream == q.holdoutSHA) {
-		return true
-	}
-	return q.streamDigest != "" && (rHold == q.streamDigest || rStream == q.streamDigest || rNoteStream == q.streamDigest)
-}
-
-func trialMatchesHoldoutUnlock(r forward.TrialRecord, q holdoutUnlockQuery) bool {
+func v1MatchesUnlock(r forward.TrialRecordV1, q holdoutUnlockQuery) bool {
 	unlocked := r.HoldoutUnlocked || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(r.Status)), "HOLDOUT")
 	if !unlocked {
 		return false
@@ -111,36 +81,49 @@ func trialMatchesHoldoutUnlock(r forward.TrialRecord, q holdoutUnlockQuery) bool
 	if q.prereg != "" && strings.EqualFold(strings.TrimSpace(r.PreregSHA256), q.prereg) {
 		return true
 	}
-	if trialMatchesHoldoutDigest(r, q) {
-		return true
-	}
-	return trialMatchesHoldoutWindow(r, q)
-}
-
-func trialMatchesHoldoutWindow(r forward.TrialRecord, q holdoutUnlockQuery) bool {
-	rFirst := strings.TrimSpace(r.HoldoutFirstDate)
-	rLast := strings.TrimSpace(r.HoldoutLastDate)
-	if holdoutDateRangesOverlap(rFirst, rLast, q.holdFirst, q.holdLast) {
-		return true
-	}
-	rStart := strings.TrimSpace(r.HoldoutStart)
-	return rStart != "" && q.holdoutStart != "" && rStart == q.holdoutStart && (rFirst == "" || q.holdFirst == "")
-}
-
-func isHoldoutAlreadyUnlocked(existing []forward.TrialRecord, q holdoutUnlockQuery) bool {
-	nq := q.normalized()
-	for _, r := range existing {
-		if trialMatchesHoldoutUnlock(r, nq) {
+	if q.holdoutManifestSHA != "" {
+		if strings.EqualFold(strings.TrimSpace(r.HoldoutSHA256), q.holdoutManifestSHA) ||
+			strings.EqualFold(strings.TrimSpace(r.HoldoutStreamSHA256), q.holdoutManifestSHA) {
 			return true
 		}
 	}
-	return false
+	if q.assetClass != spec.AssetKRXEquity {
+		return false
+	}
+	rFirst := strings.TrimSpace(r.HoldoutFirstDate)
+	rLast := strings.TrimSpace(r.HoldoutLastDate)
+	if holdoutDateRangesOverlap(rFirst, rLast, q.holdoutStart, q.holdoutEnd) {
+		return true
+	}
+	rStart := strings.TrimSpace(r.HoldoutStart)
+	return rStart != "" && q.holdoutStart != "" && rStart >= q.holdoutStart && rStart <= q.holdoutEnd
 }
 
-func openSingleUseHoldoutSession(prereg, hyp string) (*engine.HoldoutSession, error) {
-	tok, err := engine.NewHoldoutUnlockToken(prereg, hyp)
-	if err != nil {
-		return nil, err
+func v2MatchesUnlock(r forward.TrialRecordV2, q holdoutUnlockQuery) bool {
+	if !r.HoldoutUnlocked && strings.ToUpper(strings.TrimSpace(r.Status)) != "HOLDOUT_UNLOCKED" {
+		return false
 	}
-	return tok.OpenSession(prereg, hyp)
+	if q.hyp != "" && strings.EqualFold(strings.TrimSpace(r.HypothesisID), q.hyp) {
+		return true
+	}
+	if q.prereg != "" && strings.EqualFold(strings.TrimSpace(r.PreregSHA256), q.prereg) {
+		return true
+	}
+	if q.holdoutManifestSHA != "" && strings.EqualFold(strings.TrimSpace(r.HoldoutManifestSHA256), q.holdoutManifestSHA) {
+		return true
+	}
+	return r.AssetClass == q.assetClass && holdoutDateRangesOverlap(r.HoldoutStart, r.HoldoutEnd, q.holdoutStart, q.holdoutEnd)
+}
+
+func openFactSource(req TrialRequest, hold holdoutRef) (forward.FactIterator, error) {
+	if hold.active() {
+		tok, err := forward.NewHoldoutUnlockToken(hold.prereg, hold.hyp, hold.assetClass, hold.manifestSHA)
+		if err != nil {
+			return nil, err
+		}
+		it, _, err := req.FactFactory.OpenHoldout(tok, hold.manifestPath, forward.RangeFilter{})
+		return it, err
+	}
+	it, _, err := req.FactFactory.Open(req.DevManifestPath, forward.RangeFilter{})
+	return it, err
 }

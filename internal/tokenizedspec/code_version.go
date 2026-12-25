@@ -1,0 +1,3 @@
+package tokenizedspec
+
+const CodeVersion = "68f2da24f8ebf18ccc1a760304544cf1e01a3d98a1f95ce743c7854b51ed48e6"

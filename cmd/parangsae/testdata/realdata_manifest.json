@@ -1,11 +1,11 @@
 {
   "dataset": "realdata_20261224",
   "files": {
-    "etf_dev.jsonl": {
+    "etf_dev/manifest.json": {
       "sha256": "f956e50ab051361f4ec741567477f649b9f95d27215fc71660dd672e544a35e2",
       "source": "data/campaign_20261222/etf_multi_2013_2024.jsonl"
     },
-    "etf_sector.jsonl": {
+    "etf_sector/manifest.json": {
       "sha256": "2fa374f35ba797a2a05ed406cd81521363d7f82836927870688ae90f3122f007",
       "source": "data/campaign_20261222/etf_sector_2013_2024.jsonl"
     },
@@ -33,7 +33,7 @@
       "sha256": "f22b7804d4c41238a56581819e6701c95550b1967b8af0f239a105161e272143",
       "source": "recorded on 2026-12-24 with an explicit configuration and --scratch-trial-log; provenance.code_version names the code"
     },
-    "tender_dev_kis.jsonl": {
+    "tender_dev_kis/manifest.json": {
       "sha256": "b92e909e8ae6111ba8a77412292c9ade31cc154975c422c1c04fc99b9017f979",
       "source": "data/campaign_20261222/tender_ew2060.jsonl",
       "source_sha256": "5a7deb914d3d0abf0382ddb2f81dd140cb3c3781da4c44fc15ae2403ca019407",

@@ -1,30 +1,30 @@
 package main
 
 import (
+	"fmt"
+	"math/big"
 	"math/bits"
 	"sort"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 const noSquaredReturn int64 = -1
 
 type symbolCloses struct {
-	closes  []fixed.Price
-	sqRets  []int64
-	lastBar timeline.Date
+	Closes  []fixed.Int128 `json:"closes"`
+	SqRets  []int64        `json:"sq_rets"`
+	LastBar timeline.Date  `json:"last_bar"`
 }
 
 type barHistory struct {
-	bySymbol map[string]*symbolCloses
-	sorted   []string
-	markets  map[string]instrument.Market
+	BySymbol map[string]*symbolCloses     `json:"by_symbol"`
+	Sorted   []string                     `json:"sorted"`
+	IDs      map[string]spec.InstrumentID `json:"ids"`
 	scratch  rebalanceScratch
-	maxKeep  int
+	MaxKeep  int `json:"max_keep"`
 }
 
 func newBarHistory(maxKeep int) *barHistory {
@@ -32,99 +32,102 @@ func newBarHistory(maxKeep int) *barHistory {
 		maxKeep = 2
 	}
 	return &barHistory{
-		bySymbol: make(map[string]*symbolCloses),
-		markets:  make(map[string]instrument.Market),
+		BySymbol: make(map[string]*symbolCloses),
+		IDs:      make(map[string]spec.InstrumentID),
 		scratch:  rebalanceScratch{weightsBps: make(map[string]int64)},
-		maxKeep:  maxKeep,
+		MaxKeep:  maxKeep,
 	}
 }
 
-func isVerifiedTradedBar(bar pit.MarketBar) bool {
-	return bar.VerifiedRaw && !bar.IsHalted && !bar.IsDelisted && !bar.Volume.IsZero() && bar.RawClose.Ticks() > 0
+func (h *barHistory) ensureScratch() {
+	if h.scratch.weightsBps == nil {
+		h.scratch.weightsBps = make(map[string]int64)
+	}
+	if h.BySymbol == nil {
+		h.BySymbol = make(map[string]*symbolCloses)
+	}
+	if h.IDs == nil {
+		h.IDs = make(map[string]spec.InstrumentID)
+	}
 }
 
-func (h *barHistory) ingest(ctx *engine.CausalContext, etfOnly bool) {
-	today := ctx.Date()
-	for cf := range ctx.StepFacts() {
-		f := cf.Value()
-		if f.Kind != timeline.FactBar {
+func (h *barHistory) ingestStep(bars []stratBar, etfOnly bool) {
+	h.ensureScratch()
+	for _, bar := range bars {
+		if !isVerifiedTradedBar(bar) {
 			continue
 		}
-		bar, ok := f.Payload.(pit.MarketBar)
-		if !ok || bar.Date != today || !isVerifiedTradedBar(bar) {
+		if etfOnly && bar.ID.MarketType != spec.MarketETF {
 			continue
 		}
-		mkt := resolveBarMarket(bar)
-		if etfOnly && mkt != instrument.MarketKRXETF {
+		sym := bar.ID.NativeSymbol
+		seq := h.symbol(sym)
+		if !seq.LastBar.IsZero() && !bar.Date.After(seq.LastBar) {
 			continue
 		}
-		seq := h.symbol(bar.Symbol)
-		if !seq.lastBar.IsZero() && !bar.Date.After(seq.lastBar) {
-			continue
-		}
-		seq.lastBar = bar.Date
-		h.markets[bar.Symbol] = mkt
-		seq.push(bar.RawClose, h.maxKeep)
+		seq.LastBar = bar.Date
+		h.IDs[sym] = bar.ID
+		seq.push(bar.Close, h.MaxKeep)
 	}
 }
 
 func (h *barHistory) symbol(sym string) *symbolCloses {
-	if seq := h.bySymbol[sym]; seq != nil {
+	if seq := h.BySymbol[sym]; seq != nil {
 		return seq
 	}
-	seq := &symbolCloses{closes: make([]fixed.Price, 0, h.maxKeep), sqRets: make([]int64, 0, h.maxKeep)}
-	h.bySymbol[sym] = seq
-	h.sorted = append(h.sorted, sym)
-	sort.Strings(h.sorted)
+	seq := &symbolCloses{Closes: make([]fixed.Int128, 0, h.MaxKeep), SqRets: make([]int64, 0, h.MaxKeep)}
+	h.BySymbol[sym] = seq
+	h.Sorted = append(h.Sorted, sym)
+	sort.Strings(h.Sorted)
 	return seq
 }
 
-func (s *symbolCloses) push(closePx fixed.Price, maxKeep int) {
+func (s *symbolCloses) push(closePx fixed.Int128, maxKeep int) {
 	sqRet := noSquaredReturn
-	if n := len(s.closes); n > 0 {
-		if ret, ok := clampedReturnBps(closePx, s.closes[n-1]); ok {
+	if n := len(s.Closes); n > 0 {
+		if ret, ok := clampedReturnBps(closePx, s.Closes[n-1]); ok {
 			sqRet = ret * ret
 		}
 	}
-	if len(s.closes) == maxKeep {
-		s.closes = s.closes[:copy(s.closes, s.closes[1:])]
-		s.sqRets = s.sqRets[:copy(s.sqRets, s.sqRets[1:])]
+	if len(s.Closes) == maxKeep {
+		s.Closes = s.Closes[:copy(s.Closes, s.Closes[1:])]
+		s.SqRets = s.SqRets[:copy(s.SqRets, s.SqRets[1:])]
 	}
-	s.closes = append(s.closes, closePx)
-	s.sqRets = append(s.sqRets, sqRet)
+	s.Closes = append(s.Closes, closePx)
+	s.SqRets = append(s.SqRets, sqRet)
 }
 
 func (h *barHistory) symbols() []string {
-	return h.sorted
+	return h.Sorted
 }
 
 func (h *barHistory) windowReturnBps(sym string, lookback, skip int) (int64, bool) {
-	return h.bySymbol[sym].windowReturnBps(lookback, skip)
+	return h.BySymbol[sym].windowReturnBps(lookback, skip)
 }
 
 func (s *symbolCloses) windowReturnBps(lookback, skip int) (int64, bool) {
-	if s == nil || len(s.closes) < lookback+skip+1 {
+	if s == nil || len(s.Closes) < lookback+skip+1 {
 		return 0, false
 	}
-	endIdx := len(s.closes) - 1 - skip
+	endIdx := len(s.Closes) - 1 - skip
 	startIdx := endIdx - lookback
 	if startIdx < 0 || endIdx <= startIdx {
 		return 0, false
 	}
-	return clampedReturnBps(s.closes[endIdx], s.closes[startIdx])
+	return clampedReturnBps(s.Closes[endIdx], s.Closes[startIdx])
 }
 
 func (h *barHistory) realizedVolBps(sym string, window int) (int64, bool) {
-	return h.bySymbol[sym].realizedVolBps(window)
+	return h.BySymbol[sym].realizedVolBps(window)
 }
 
 func (s *symbolCloses) realizedVolBps(window int) (int64, bool) {
-	if s == nil || window < 2 || len(s.closes) < window+1 {
+	if s == nil || window < 2 || len(s.Closes) < window+1 {
 		return 0, false
 	}
 	var sumHi, sumLo, carry uint64
 	var count uint64
-	for _, sqRet := range s.sqRets[len(s.sqRets)-window:] {
+	for _, sqRet := range s.SqRets[len(s.SqRets)-window:] {
 		if sqRet == noSquaredReturn {
 			continue
 		}
@@ -162,32 +165,66 @@ func inverseVolWeightsBps(vols map[string]int64, syms []string) map[string]int64
 func addInverseVolWeightsBps(out, vols map[string]int64, syms []string) {
 	type invEntry struct {
 		sym string
-		w   int64
+		w   *big.Int
 	}
-	var buf [16]invEntry
-	items := buf[:0]
-	var total int64
+	var items []invEntry
+	scale := big.NewInt(inverseVolScale)
+	total := big.NewInt(0)
 	for _, sym := range syms {
 		v := vols[sym]
 		if v <= 0 {
 			continue
 		}
-		inv := inverseVolScale / v
-		if inv <= 0 {
+		inv := new(big.Int).Quo(scale, big.NewInt(v))
+		if inv.Sign() <= 0 {
 			continue
 		}
 		items = append(items, invEntry{sym: sym, w: inv})
-		total += inv
+		total.Add(total, inv)
 	}
-	if total <= 0 {
+	if total.Sign() <= 0 {
 		return
 	}
+	bpsDenom := big.NewInt(fixed.BpsDenom)
 	var allocated int64
 	for _, it := range items {
-		w := it.w * fixed.BpsDenom / total
+		w := new(big.Int).Quo(new(big.Int).Mul(it.w, bpsDenom), total).Int64()
 		if w > 0 && allocated+w <= fixed.BpsDenom {
 			out[it.sym] = w
 			allocated += w
 		}
 	}
+}
+
+func lastCompletedKRXSession(availUs int64, today timeline.Date) timeline.Date {
+	cal := krxCalendar()
+	if cal.IsTradingDay(today) && availUs >= cal.SessionCloseMicros(today) {
+		return today
+	}
+	return cal.AddTradingDays(today, -1)
+}
+
+type seriesQueryReq struct {
+	feed           *stratFeedState
+	seriesName     string
+	wantUnit       timeline.MetricUnit
+	availUs        int64
+	maxLagSessions int
+}
+
+func latestSeriesInt128(req seriesQueryReq) (fixed.Int128, error) {
+	rec, ok := req.feed.LatestSeries[seriesMapKey(req.seriesName, "")]
+	if !ok {
+		today := timeline.DateFromKSTMicros(timeline.UtcMicros(req.availUs))
+		return fixed.Int128{}, fmt.Errorf("%w: no %s print visible at %s", errRegimeSeriesMissing, req.seriesName, today.ISO())
+	}
+	if rec.Unit != req.wantUnit {
+		return fixed.Int128{}, fmt.Errorf("%w: %s dated %s has unit %s, want %s", errRegimeSeriesInvalid, req.seriesName, rec.Date.ISO(), rec.Unit, req.wantUnit)
+	}
+	today := timeline.DateFromKSTMicros(timeline.UtcMicros(req.availUs))
+	oldest := krxCalendar().AddTradingDays(lastCompletedKRXSession(req.availUs, today), -req.maxLagSessions)
+	if rec.Date.Before(oldest) {
+		return fixed.Int128{}, fmt.Errorf("%w: %s last dated %s, more than %d KRX session(s) before %s", errRegimeSeriesStale, req.seriesName, rec.Date.ISO(), req.maxLagSessions, today.ISO())
+	}
+	return rec.Value, nil
 }

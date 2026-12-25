@@ -172,7 +172,7 @@ if name in ("edit_file", "write_file"):
             "spec/arch/policy.json",
             "research/prereg/trials.jsonl",
         }
-        if rel in protected or rel.startswith(("internal/archcheck/", ".github/")):
+        if rel in protected or rel.startswith(("internal/archcheck/", ".github/", "internal/forward/keys/")):
             emit("ask", f"Modifying guardrail configuration ({rel}) requires explicit user confirmation.")
     emit("allow")
 

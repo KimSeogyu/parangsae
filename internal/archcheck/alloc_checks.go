@@ -35,16 +35,16 @@ func (c *typeCheckCtx) checkValueSpecZero(x *ast.ValueSpec) {
 	if c.unit.modName != "internal/timeline" && c.valueSpecAllocates(x, c.matchCausal) {
 		c.emit(pos, "causal_sealed", "Causal zero-value declaration is forbidden outside internal/timeline")
 	}
-	if !c.allowLiveSubmit && c.valueSpecAllocates(x, matchHTTPRequest) {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not declare zero-value net/http.Request without live_order_submit capability", c.unit.modName))
+	if !c.allowNetWrite && c.valueSpecAllocates(x, matchHTTPRequest) {
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not declare zero-value net/http.Request without exec_net effect", c.unit.modName))
 	}
-	if !c.allowHoldoutRead && c.valueSpecAllocates(x, c.matchHoldoutTokenOrSession) {
-		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not declare zero-value holdout token/session without holdout_read capability", c.unit.modName))
+	if !c.allowHoldoutRead && c.valueSpecAllocates(x, c.matchHoldoutToken) {
+		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not declare zero-value holdout token without holdout_read capability", c.unit.modName))
 	}
 }
 
 func (c *typeCheckCtx) checkValueSpecInitHTTP(x *ast.ValueSpec) {
-	if c.allowLiveSubmit {
+	if c.allowNetWrite {
 		return
 	}
 	for _, id := range x.Names {
@@ -53,7 +53,7 @@ func (c *typeCheckCtx) checkValueSpecInitHTTP(x *ast.ValueSpec) {
 		}
 		obj := c.info.Defs[id]
 		if obj != nil && obj.Type() != nil && typeAllocatesTarget(obj.Type(), matchHTTPRequest, make(map[types.Type]bool)) {
-			c.emit(c.fset.Position(id.Pos()), "cap_live_order_submit", fmt.Sprintf("module %s may not initialize net/http.Request value without live_order_submit capability", c.unit.modName))
+			c.emit(c.fset.Position(id.Pos()), "effect_exec_net", fmt.Sprintf("module %s may not initialize net/http.Request value without exec_net effect", c.unit.modName))
 		}
 	}
 }
@@ -78,7 +78,12 @@ func (c *typeCheckCtx) checkValueSpecInterfaceFlow(x *ast.ValueSpec) {
 			continue
 		}
 		if obj := c.info.Defs[id]; obj != nil && isInterfaceSlot(obj.Type()) {
-			c.emitInterfaceFlowViolations(pos, obj.Type(), []types.Type{tup.At(i).Type()}, "interface variable")
+			c.emitInterfaceFlowViolations(interfaceFlowCheck{
+				pos:        pos,
+				targetType: obj.Type(),
+				argTypes:   []types.Type{tup.At(i).Type()},
+				sinkDesc:   "interface variable",
+			})
 		}
 	}
 }
@@ -91,7 +96,13 @@ func (c *typeCheckCtx) checkValueSpecSingleFlow(id *ast.Ident, val ast.Expr) {
 	if obj == nil || !isInterfaceSlot(obj.Type()) {
 		return
 	}
-	c.emitInterfaceFlowViolations(c.fset.Position(val.Pos()), obj.Type(), collectExprTypes(val, c.info, c.varAssignedTypes), "interface variable")
+	c.emitInterfaceFlowViolations(interfaceFlowCheck{
+		pos:        c.fset.Position(val.Pos()),
+		targetType: obj.Type(),
+		argTypes:   collectExprTypes(val, c.info, c.varAssignedTypes),
+		expr:       val,
+		sinkDesc:   "interface variable",
+	})
 }
 
 func (c *typeCheckCtx) walkFuncType(x *ast.FuncType) {
@@ -114,11 +125,11 @@ func (c *typeCheckCtx) checkNamedReturnAlloc(pos token.Position, retType types.T
 	if c.unit.modName != "internal/timeline" && typeAllocatesTarget(retType, c.matchCausal, make(map[types.Type]bool)) {
 		c.emit(pos, "causal_sealed", "Causal named return zero-value allocation is forbidden outside internal/timeline")
 	}
-	if !c.allowLiveSubmit && typeAllocatesTarget(retType, matchHTTPRequest, make(map[types.Type]bool)) {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not allocate named return net/http.Request without live_order_submit capability", c.unit.modName))
+	if !c.allowNetWrite && typeAllocatesTarget(retType, matchHTTPRequest, make(map[types.Type]bool)) {
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not allocate named return net/http.Request without exec_net effect", c.unit.modName))
 	}
-	if !c.allowHoldoutRead && typeAllocatesTarget(retType, c.matchHoldoutTokenOrSession, make(map[types.Type]bool)) {
-		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not allocate named return holdout token/session without holdout_read capability", c.unit.modName))
+	if !c.allowHoldoutRead && typeAllocatesTarget(retType, c.matchHoldoutToken, make(map[types.Type]bool)) {
+		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not allocate named return holdout token without holdout_read capability", c.unit.modName))
 	}
 }
 
@@ -128,17 +139,17 @@ func (c *typeCheckCtx) walkAssignStmt(x *ast.AssignStmt) {
 }
 
 func (c *typeCheckCtx) checkAssignHTTPMutation(x *ast.AssignStmt) {
-	if c.allowLiveSubmit {
+	if c.allowNetWrite {
 		return
 	}
 	for _, lhs := range x.Lhs {
 		pos := c.fset.Position(lhs.Pos())
 		if fieldName, ok := httpRequestFieldName(lhs, c.info); ok {
-			c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not mutate net/http.Request.%s without live_order_submit capability", c.unit.modName, fieldName))
+			c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not mutate net/http.Request.%s without exec_net effect", c.unit.modName, fieldName))
 			continue
 		}
 		if lhsType := exprTargetType(lhs, c.info); lhsType != nil && typeAllocatesTarget(lhsType, matchHTTPRequest, make(map[types.Type]bool)) {
-			c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not overwrite net/http.Request without live_order_submit capability", c.unit.modName))
+			c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not overwrite net/http.Request without exec_net effect", c.unit.modName))
 		}
 	}
 }
@@ -168,7 +179,13 @@ func (c *typeCheckCtx) checkAssignSingleFlow(lhs, rhs ast.Expr) {
 		return
 	}
 	if lhsT := exprTargetType(lhs, c.info); isInterfaceSlot(lhsT) {
-		c.emitInterfaceFlowViolations(c.fset.Position(rhs.Pos()), lhsT, collectExprTypes(rhs, c.info, c.varAssignedTypes), "interface assignment")
+		c.emitInterfaceFlowViolations(interfaceFlowCheck{
+			pos:        c.fset.Position(rhs.Pos()),
+			targetType: lhsT,
+			argTypes:   collectExprTypes(rhs, c.info, c.varAssignedTypes),
+			expr:       rhs,
+			sinkDesc:   "interface assignment",
+		})
 	}
 }
 
@@ -177,7 +194,12 @@ func (c *typeCheckCtx) checkAssignTupleFlow(pos token.Position, lhs ast.Expr, tu
 		return
 	}
 	if lhsT := exprTargetType(lhs, c.info); isInterfaceSlot(lhsT) {
-		c.emitInterfaceFlowViolations(pos, lhsT, []types.Type{tup.At(idx).Type()}, "interface assignment")
+		c.emitInterfaceFlowViolations(interfaceFlowCheck{
+			pos:        pos,
+			targetType: lhsT,
+			argTypes:   []types.Type{tup.At(idx).Type()},
+			sinkDesc:   "interface assignment",
+		})
 	}
 }
 
@@ -195,27 +217,27 @@ func (c *typeCheckCtx) walkIndexExpr(x *ast.IndexExpr) {
 	if c.unit.modName != "internal/timeline" && typeAllocatesTarget(elem, c.matchCausal, make(map[types.Type]bool)) {
 		c.emit(pos, "causal_sealed", "Causal map zero-value lookup is forbidden outside internal/timeline")
 	}
-	if !c.allowLiveSubmit && typeAllocatesTarget(elem, matchHTTPRequest, make(map[types.Type]bool)) {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not perform map zero-value lookup of net/http.Request without live_order_submit capability", c.unit.modName))
+	if !c.allowNetWrite && typeAllocatesTarget(elem, matchHTTPRequest, make(map[types.Type]bool)) {
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not perform map zero-value lookup of net/http.Request without exec_net effect", c.unit.modName))
 	}
-	if !c.allowHoldoutRead && typeAllocatesTarget(elem, c.matchHoldoutTokenOrSession, make(map[types.Type]bool)) {
-		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not perform map zero-value lookup of holdout token/session without holdout_read capability", c.unit.modName))
+	if !c.allowHoldoutRead && typeAllocatesTarget(elem, c.matchHoldoutToken, make(map[types.Type]bool)) {
+		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not perform map zero-value lookup of holdout token without holdout_read capability", c.unit.modName))
 	}
 }
 
 func (c *typeCheckCtx) walkIncDecStmt(x *ast.IncDecStmt) {
-	if c.allowLiveSubmit {
+	if c.allowNetWrite {
 		return
 	}
 	if fieldName, ok := httpRequestFieldName(x.X, c.info); ok {
-		c.emit(c.fset.Position(x.Pos()), "cap_live_order_submit", fmt.Sprintf("module %s may not mutate net/http.Request.%s without live_order_submit capability", c.unit.modName, fieldName))
+		c.emit(c.fset.Position(x.Pos()), "effect_exec_net", fmt.Sprintf("module %s may not mutate net/http.Request.%s without exec_net effect", c.unit.modName, fieldName))
 	}
 }
 
 func (c *typeCheckCtx) walkUnaryExpr(x *ast.UnaryExpr) {
-	if !c.allowLiveSubmit && x.Op == token.AND {
+	if !c.allowNetWrite && x.Op == token.AND {
 		if fieldName, ok := httpRequestFieldName(x.X, c.info); ok {
-			c.emit(c.fset.Position(x.Pos()), "cap_live_order_submit", fmt.Sprintf("module %s may not take address of net/http.Request.%s without live_order_submit capability", c.unit.modName, fieldName))
+			c.emit(c.fset.Position(x.Pos()), "effect_exec_net", fmt.Sprintf("module %s may not take address of net/http.Request.%s without exec_net effect", c.unit.modName, fieldName))
 		}
 		return
 	}
@@ -235,10 +257,10 @@ func (c *typeCheckCtx) walkUnaryExpr(x *ast.UnaryExpr) {
 	if c.unit.modName != "internal/timeline" && typeAllocatesTarget(elem, c.matchCausal, make(map[types.Type]bool)) {
 		c.emit(pos, "causal_sealed", "Causal channel receive zero-value allocation is forbidden outside internal/timeline")
 	}
-	if !c.allowLiveSubmit && typeAllocatesTarget(elem, matchHTTPRequest, make(map[types.Type]bool)) {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not receive net/http.Request from channel without live_order_submit capability", c.unit.modName))
+	if !c.allowNetWrite && typeAllocatesTarget(elem, matchHTTPRequest, make(map[types.Type]bool)) {
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not receive net/http.Request from channel without exec_net effect", c.unit.modName))
 	}
-	if !c.allowHoldoutRead && typeAllocatesTarget(elem, c.matchHoldoutTokenOrSession, make(map[types.Type]bool)) {
-		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not receive holdout token/session from channel without holdout_read capability", c.unit.modName))
+	if !c.allowHoldoutRead && typeAllocatesTarget(elem, c.matchHoldoutToken, make(map[types.Type]bool)) {
+		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not receive holdout token from channel without holdout_read capability", c.unit.modName))
 	}
 }

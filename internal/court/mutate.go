@@ -1,259 +1,233 @@
 package court
 
 import (
-	"time"
-
-	"github.com/KimSeogyu/parangsae/internal/event"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/forward"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func mutateDateValue(d timeline.Date) timeline.Date {
-	if d.IsZero() {
-		return timeline.MakeDate(2099, time.January, 2)
-	}
-	return d.AddDays(1)
+type MutatingFactIterator struct {
+	inner         forward.FactIterator
+	cutoffAvailUs int64
+	err           error
 }
 
-func mutateMarketValue(m instrument.Market) instrument.Market {
-	if m == instrument.MarketKRXKOSPI {
-		return instrument.MarketKRXKOSDAQ
-	}
-	return instrument.MarketKRXKOSPI
+func NewMutatingFactIterator(inner forward.FactIterator, cutoffAvailUs int64) *MutatingFactIterator {
+	return &MutatingFactIterator{inner: inner, cutoffAvailUs: cutoffAvailUs}
 }
 
-func toggleString(cur, a, b string) string {
-	if cur == a {
-		return b
+func (m *MutatingFactIterator) Next() (timeline.Fact, bool) {
+	if m.err != nil || m.inner == nil {
+		return timeline.Fact{}, false
 	}
-	return a
+	f, ok := m.inner.Next()
+	if !ok {
+		return timeline.Fact{}, false
+	}
+	if f.TS.SourceAvailable <= m.cutoffAvailUs {
+		return f, true
+	}
+	mut, err := mutateFutureFact(f)
+	if err != nil {
+		m.err = err
+		return timeline.Fact{}, false
+	}
+	return mut, true
 }
 
-func mutateMarketBarValue(p pit.MarketBar) pit.MarketBar {
-	mutOHLC, _ := fixed.PriceFromInt(1)
-	for cand := int64(1); cand <= 5; cand++ {
-		cp, _ := fixed.PriceFromInt(cand)
-		if cp != p.RawOpen && cp != p.RawHigh && cp != p.RawLow && cp != p.RawClose {
-			mutOHLC = cp
-			break
-		}
+func (m *MutatingFactIterator) Err() error {
+	if m.err != nil {
+		return m.err
 	}
-	mutPrev, _ := fixed.PriceFromInt(1)
-	if p.PrevClose == mutPrev {
-		mutPrev, _ = fixed.PriceFromInt(2)
+	if m.inner == nil {
+		return nil
 	}
-	mutVol, _ := fixed.QtyFromInt(1)
-	if p.Volume == mutVol {
-		mutVol, _ = fixed.QtyFromInt(2)
+	return m.inner.Err()
+}
+
+func (m *MutatingFactIterator) Close() error {
+	if m.inner == nil {
+		return nil
 	}
-	p.Date = mutateDateValue(p.Date)
-	p.Market = mutateMarketValue(p.Market)
-	if p.Interval == instrument.Interval5M {
-		p.Interval = instrument.Interval15M
-	} else {
-		p.Interval = instrument.Interval5M
+	return m.inner.Close()
+}
+
+func mutateFutureFact(f timeline.Fact) (timeline.Fact, error) {
+	switch f.Kind {
+	case timeline.FactBar:
+		return mutateBarFact(f), nil
+	case timeline.FactTradeTick:
+		return mutateTradeTickFact(f), nil
+	case timeline.FactQuoteL1:
+		return mutateQuoteL1Fact(f), nil
+	case timeline.FactBookL2Snapshot, timeline.FactBookL2Delta:
+		return mutateBookL2Fact(f), nil
+	case timeline.FactDisclosure:
+		return mutateDisclosureFact(f)
+	case timeline.FactCorpAction:
+		return mutateCorpActionFact(f), nil
+	case timeline.FactSeries:
+		return mutateSeriesFact(f), nil
+	case timeline.FactFundingRate:
+		return mutateFundingRateFact(f), nil
+	case timeline.FactMarkIndex:
+		return mutateMarkIndexFact(f), nil
+	case timeline.FactFXRate:
+		return mutateFXRateFact(f), nil
+	case timeline.FactUniverseStatus:
+		return mutateUniverseStatusFact(f), nil
+	default:
+		return f, nil
 	}
-	if p.Session == instrument.SessionNXTPre {
-		p.Session = instrument.SessionNXTAfter
-	} else {
-		p.Session = instrument.SessionNXTPre
+}
+
+func mutateBarFact(f timeline.Fact) timeline.Fact {
+	p, ok := f.Bar()
+	if !ok {
+		return f
 	}
-	p.BarStartUs += 1_000_000
-	p.RawOpen = mutOHLC
-	p.RawHigh = mutOHLC
-	p.RawLow = mutOHLC
-	p.RawClose = mutOHLC
+	mutOHLC := distinctFixedInt128(p.Open, p.High, p.Low, p.Close)
+	mutPrev := distinctBookQty(p.PrevClose)
+	mutVol := distinctBookQty(p.Volume)
+	p.Open = mutOHLC
+	p.High = mutOHLC
+	p.Low = mutOHLC
+	p.Close = mutOHLC
 	p.PrevClose = mutPrev
 	p.Volume = mutVol
-	p.IsHalted = !p.IsHalted
-	p.IsVITriggered = !p.IsVITriggered
-	p.IsDelisted = !p.IsDelisted
-	p.VerifiedRaw = !p.VerifiedRaw
-	return p
+	p.Flags ^= timeline.FactFlagBarHalted | timeline.FactFlagBarDelisted | timeline.FactFlagBarVITriggered | timeline.FactFlagBarVerifiedRaw
+	if p.Flags&timeline.FactFlagBarSessionNXTPre != 0 {
+		p.Flags &^= timeline.FactFlagBarSessionNXTPre
+		p.Flags |= timeline.FactFlagBarSessionNXTAfter
+	} else {
+		p.Flags &^= timeline.FactFlagBarSessionNXTAfter
+		p.Flags |= timeline.FactFlagBarSessionNXTPre
+	}
+	return timeline.NewBarFact(f.TS, f.InstrumentKey, p)
 }
 
-func mutateDisclosureRecordValue(p pit.DisclosureRecord) pit.DisclosureRecord {
-	p.ReportName = toggleString(p.ReportName, "MUTATED_FUTURE_DISCLOSURE", "MUTATED_FUTURE_DISCLOSURE_ALT")
-	p.Supersedes = ""
-	if pd, ok := p.Payload.(event.ParsedDisclosure); ok {
-		pd.ReportName = p.ReportName
-		pd.Supersedes = ""
-		pd.Detail = mutateDisclosureDetail(pd.Detail, "MUTATED_DETAIL")
-		p.Payload = pd
-		return p
+func mutateCorpActionFact(f timeline.Fact) timeline.Fact {
+	p, ok := f.CorpActionData()
+	if !ok {
+		return f
 	}
-	if pd, ok := p.Payload.(*event.ParsedDisclosure); ok && pd != nil {
-		cp := *pd
-		cp.ReportName = p.ReportName
-		cp.Supersedes = ""
-		cp.Detail = mutateDisclosureDetail(cp.Detail, "MUTATED_DETAIL")
-		p.Payload = &cp
-		return p
+	one, _ := fixed.Int128FromInt(1)
+	two, _ := fixed.Int128FromInt(2)
+	divPx := one
+	if p.Kind == timeline.CorpActionCashDividend && p.CashPerShare.Cmp(one) == 0 {
+		divPx = two
 	}
-	p.Payload = mutateDisclosureDetail(p.Payload, "MUTATED_PAYLOAD")
-	return p
-}
-
-func mutateParsedDisclosureValue(p event.ParsedDisclosure) event.ParsedDisclosure {
-	p.ReportName = toggleString(p.ReportName, "MUTATED_FUTURE_DISCLOSURE", "MUTATED_FUTURE_DISCLOSURE_ALT")
-	p.Supersedes = ""
-	p.EventDate = mutateDateValue(p.EventDate)
-	p.Detail = mutateDisclosureDetail(p.Detail, "MUTATED_DETAIL")
-	return p
-}
-
-func mutateCorpActionValue(p ledger.CorpAction, fallbackSym string) ledger.CorpAction {
-	divPx, _ := fixed.PriceFromInt(1)
-	if p.Kind == ledger.CorpCashDividend && p.CashPerShare == divPx {
-		divPx, _ = fixed.PriceFromInt(2)
-	}
-	if p.Symbol == "" {
-		p.Symbol = fallbackSym
-	}
-	p.Date = mutateDateValue(p.Date)
-	p.Market = mutateMarketValue(p.Market)
-	p.Kind = ledger.CorpCashDividend
+	p.Kind = timeline.CorpActionCashDividend
 	p.CashPerShare = divPx
-	p.TaxBps = fixed.NewBps(0)
-	p.Num = 1
-	p.Den = 1
-	p.EntitlementSymbol = ""
-	return p
+	p.TaxBps = fixed.BpsZero
+	p.Num = 0
+	p.Den = 0
+	p.EntitlementInstrumentID = ""
+	p.Override = nil
+	return timeline.NewCorpActionFact(f.TS, f.InstrumentKey, p)
 }
 
-func mutateFundamentalRecordValue(p pit.FundamentalRecord) pit.FundamentalRecord {
-	if p.Value > 0 {
-		p.Value = -2
+func mutateSeriesFact(f timeline.Fact) timeline.Fact {
+	p, ok := f.SeriesMeta()
+	if !ok {
+		return f
+	}
+	one, _ := fixed.Int128FromInt(1)
+	negTenPct, _ := p.Value.MulDivFloor(fixed.Int128FromRaw(9_000), fixed.Int128FromRaw(fixed.BpsDenom))
+	if p.Value.IsZero() {
+		p.Value = one
+	} else if negTenPct.Cmp(p.Value) == 0 {
+		p.Value, _ = p.Value.Neg()
 	} else {
-		p.Value = 1
+		p.Value = negTenPct
 	}
-	if p.ScaleExp == 0 {
-		p.ScaleExp = -2
-	} else {
-		p.ScaleExp = 0
-	}
-	p.ReportCode = toggleString(p.ReportCode, "MUTATED_REPORT", "MUTATED_REPORT_ALT")
-	p.FilingID = toggleString(p.FilingID, "MUTATED_FILING", "MUTATED_FILING_ALT")
-	p.PeriodStart = mutateDateValue(p.PeriodStart)
-	p.PeriodEnd = mutateDateValue(p.PeriodEnd)
-	if p.PeriodEnd.Before(p.PeriodStart) {
-		p.PeriodEnd = p.PeriodStart
-	}
-	if p.Unit == pit.UnitKRW {
-		p.Unit = pit.UnitUSD
-	} else {
-		p.Unit = pit.UnitKRW
-	}
-	return p
-}
-
-func mutateSeriesRecordValue(p pit.SeriesRecord) pit.SeriesRecord {
-	if p.Value > 0 {
-		p.Value = -2
-	} else {
-		p.Value = 1
-	}
-	if p.ScaleExp == 0 {
-		p.ScaleExp = -2
-	} else {
-		p.ScaleExp = 0
-	}
-	p.RevisionID = toggleString(p.RevisionID, "MUTATED_REV", "MUTATED_REV_ALT")
 	p.Date = mutateDateValue(p.Date)
-	if p.Unit == pit.UnitIndex {
-		p.Unit = pit.UnitBps
+	if p.RevisionID == "MUTATED_REV" {
+		p.RevisionID = "MUTATED_REV_ALT"
 	} else {
-		p.Unit = pit.UnitIndex
+		p.RevisionID = "MUTATED_REV"
 	}
-	return p
+	return timeline.NewSeriesFact(f.TS, f.InstrumentKey, p)
 }
 
-func mutateFutureFact(f timeline.Fact) timeline.Fact {
-	if next, ok := mutateCoreFactPayload(f.Payload, f.Symbol); ok {
-		f.Payload = next
+func mutateFundingRateFact(f timeline.Fact) timeline.Fact {
+	rate, override, ok := f.FundingRate()
+	if !ok {
 		return f
 	}
-	if next, ok := mutateBookFactPayload(f.Payload); ok {
-		f.Payload = next
+	if rate.IsZero() {
+		rate = fixed.Int128FromRaw(100_000_000)
+	} else {
+		neg, _ := rate.Neg()
+		scaled, err := neg.MulDivFloor(fixed.Int128FromRaw(15_000), fixed.Int128FromRaw(fixed.BpsDenom))
+		if err == nil && !scaled.IsZero() {
+			rate = scaled
+		} else {
+			rate = neg
+		}
+	}
+	if f.Flags&timeline.FactFlagFundingSettledOverride != 0 {
+		if !override.IsZero() {
+			override, _ = override.Neg()
+		} else {
+			override = fixed.ScaleInt128
+		}
+		meta, _ := f.ControlMeta()
+		return timeline.NewSettledFundingRateFact(f.TS, f.InstrumentKey, override, meta)
+	}
+	return timeline.NewFundingRateFact(f.TS, f.InstrumentKey, rate, override)
+}
+
+func shockTenPct(v fixed.Int128) fixed.Int128 {
+	if v.IsZero() {
+		return fixed.ScaleInt128
+	}
+	up, err := v.MulDivFloor(fixed.Int128FromRaw(11_000), fixed.Int128FromRaw(fixed.BpsDenom))
+	if err == nil && up.Cmp(v) != 0 {
+		return up
+	}
+	next, _ := v.Add(fixed.ScaleInt128)
+	return next
+}
+
+func mutateMarkIndexFact(f timeline.Fact) timeline.Fact {
+	p, ok := f.MarkIndex()
+	if !ok {
 		return f
 	}
-	if next, ok := mutateMetricOrScalarPayload(f.Payload); ok {
-		f.Payload = next
+	p.Mark = shockTenPct(p.Mark)
+	p.Index = shockTenPct(p.Index)
+	if !p.UnderlyingRefClose.IsZero() {
+		p.UnderlyingRefClose = shockTenPct(p.UnderlyingRefClose)
 	}
-	return f
+	return timeline.NewMarkIndexFact(f.TS, f.InstrumentKey, p)
 }
 
-func mutateCoreFactPayload(payload any, fallbackSym string) (any, bool) {
-	switch p := payload.(type) {
-	case pit.MarketBar:
-		return mutateMarketBarValue(p), true
-	case *pit.MarketBar:
-		if p == nil {
-			return payload, true
-		}
-		cp := mutateMarketBarValue(*p)
-		return &cp, true
-	case pit.DisclosureRecord:
-		return mutateDisclosureRecordValue(p), true
-	case *pit.DisclosureRecord:
-		if p == nil {
-			return payload, true
-		}
-		cp := mutateDisclosureRecordValue(*p)
-		return &cp, true
-	case event.ParsedDisclosure:
-		return mutateParsedDisclosureValue(p), true
-	case *event.ParsedDisclosure:
-		if p == nil {
-			return payload, true
-		}
-		cp := mutateParsedDisclosureValue(*p)
-		return &cp, true
-	case ledger.CorpAction:
-		return mutateCorpActionValue(p, fallbackSym), true
-	case *ledger.CorpAction:
-		if p == nil {
-			return payload, true
-		}
-		cp := mutateCorpActionValue(*p, fallbackSym)
-		return &cp, true
-	default:
-		return nil, false
+func mutateFXRateFact(f timeline.Fact) timeline.Fact {
+	rate, ok := f.FXRate()
+	if !ok {
+		return f
 	}
+	if rate.IsZero() {
+		rate = fixed.ScaleInt128
+	} else {
+		up, err := rate.MulDivFloor(fixed.Int128FromRaw(10_500), fixed.Int128FromRaw(fixed.BpsDenom))
+		if err == nil && up.Cmp(rate) != 0 {
+			rate = up
+		} else {
+			rate, _ = rate.Add(fixed.ScaleInt128)
+		}
+	}
+	return timeline.NewFXRateFact(f.TS, f.InstrumentKey, rate)
 }
 
-func mutateMetricOrScalarPayload(payload any) (any, bool) {
-	switch p := payload.(type) {
-	case pit.FundamentalRecord:
-		return mutateFundamentalRecordValue(p), true
-	case *pit.FundamentalRecord:
-		if p == nil {
-			return payload, true
-		}
-		cp := mutateFundamentalRecordValue(*p)
-		return &cp, true
-	case pit.SeriesRecord:
-		return mutateSeriesRecordValue(p), true
-	case *pit.SeriesRecord:
-		if p == nil {
-			return payload, true
-		}
-		cp := mutateSeriesRecordValue(*p)
-		return &cp, true
-	case string:
-		return toggleString(p, "MUTATED_STRING", "MUTATED_STRING_ALT"), true
-	case int:
-		return p ^ 1, true
-	case int64:
-		return p ^ 1, true
-	case uint64:
-		return p ^ 1, true
-	case bool:
-		return !p, true
-	default:
-		return nil, false
+func mutateUniverseStatusFact(f timeline.Fact) timeline.Fact {
+	st, ok := f.UniverseStatus()
+	if !ok {
+		return f
 	}
+	if st == timeline.UniverseListed {
+		return timeline.NewUniverseStatusFact(f.TS, f.InstrumentKey, timeline.UniverseHalted)
+	}
+	return timeline.NewUniverseStatusFact(f.TS, f.InstrumentKey, timeline.UniverseListed)
 }

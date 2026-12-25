@@ -2,21 +2,23 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
+	"sync"
 	"testing"
+	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/court"
+	"github.com/KimSeogyu/parangsae/internal/forward"
 )
 
 func TestCourtKeepsTheHoldoutSealedWithoutAWritableReceiptPath(t *testing.T) {
 	f := wp6NewCourtFixture(t)
 	unlock := []string{
-		"court", "--strategy=tender", "--hypothesis=H_RECEIPT_PATH", "--prereg=" + f.prereg, "--stream=" + f.dev,
-		"--holdout-stream=" + f.hold, "--unlock-holdout",
+		"court", "--strategy=tender", "--asset-class=KRX_EQUITY", "--hypothesis=H_RECEIPT_PATH",
+		"--prereg=" + f.prereg, "--dev-manifest=" + f.dev, "--holdout-manifest=" + f.hold,
+		"--holdout-start=2025-01-01", "--holdout-end=2025-12-31", "--unlock-holdout",
+		"--initial-capital=KRW:100000000", "--reporting-currency=KRW",
 	}
 	for name, extra := range map[string][]string{
 		"no receipt path":     nil,
@@ -32,7 +34,7 @@ func TestCourtKeepsTheHoldoutSealedWithoutAWritableReceiptPath(t *testing.T) {
 	}
 	wp6AssertAbsent(t, f.canonical)
 	receipt := filepath.Join(f.dir, "new", "receipt.json")
-	if rc := run(append(unlock, "--receipt-out="+receipt)); rc != 0 {
+	if rc := f.court("H_RECEIPT_PATH", "--holdout-manifest="+f.hold, "--holdout-start=2025-01-01", "--holdout-end=2025-12-31", "--unlock-holdout", "--receipt-out="+receipt); rc != 0 {
 		t.Fatalf("the refused runs must leave the holdout usable, got exit %d", rc)
 	}
 	if entries, err := os.ReadDir(filepath.Dir(receipt)); err != nil || len(entries) != 1 {
@@ -43,22 +45,11 @@ func TestCourtKeepsTheHoldoutSealedWithoutAWritableReceiptPath(t *testing.T) {
 func TestCourtPrintsAReceiptItCannotSave(t *testing.T) {
 	f := wp6NewCourtFixture(t)
 	receipt := filepath.Join(f.dir, "receipt.json")
-	content := wp6FileBytes(t, f.dev)
-	f.dev = filepath.Join(f.dir, "dev.pipe")
-	if err := syscall.Mkfifo(f.dev, 0o600); err != nil {
-		t.Fatal(err)
+	var once sync.Once
+	f.env.now = func() time.Time {
+		once.Do(func() { _ = os.Mkdir(receipt, 0o755) })
+		return time.Now().UTC()
 	}
-	go func() {
-		pipe, err := os.OpenFile(f.dev, os.O_WRONLY, 0)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		_, writeErr := pipe.Write(content)
-		if err := errors.Join(os.Mkdir(receipt, 0o755), writeErr, pipe.Close()); err != nil {
-			t.Error(err)
-		}
-	}()
 	rc, out := wp8aCaptureStdout(t, func() int {
 		return f.court("H_LOST_RECEIPT", "--scratch-trial-log="+filepath.Join(f.dir, "scratch.jsonl"), "--receipt-out="+receipt)
 	})
@@ -69,8 +60,8 @@ func TestCourtPrintsAReceiptItCannotSave(t *testing.T) {
 	if start < 0 {
 		t.Fatalf("stdout must carry the receipt JSON, got %s", out)
 	}
-	var v court.Verdict
-	if err := json.NewDecoder(strings.NewReader(out[start:])).Decode(&v); err != nil || v.HypothesisID != "H_LOST_RECEIPT" {
+	var v forward.SignedReceiptV2
+	if err := json.NewDecoder(strings.NewReader(out[start:])).Decode(&v); err != nil || v.Payload.HypothesisID != "H_LOST_RECEIPT" {
 		t.Fatalf("printed receipt %+v err=%v", v, err)
 	}
 }

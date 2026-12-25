@@ -1,87 +1,66 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/data"
-	"github.com/KimSeogyu/parangsae/fixed"
-	"github.com/KimSeogyu/parangsae/instrument"
-	"github.com/KimSeogyu/parangsae/internal/pit"
-	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func TestDecodeAndWriteBookStreamRecords(t *testing.T) {
+func TestDecodeAndWriteBookParquetAndExportJSONL(t *testing.T) {
 	t.Parallel()
 	d1 := timeline.MakeDate(2024, time.January, 2)
-	t0 := d1.USMarketOpenMicros()
+	t0 := int64(d1.USMarketOpenMicros())
 	t1 := t0 + 1_000_000
 	t2 := t0 + 2_000_000
-	p100, _ := fixed.PriceFromInt(100)
-	p101, _ := fixed.PriceFromInt(101)
-	q10, _ := fixed.QtyFromInt(10)
+	p100, _ := fixed.Int128FromInt(100)
+	p101, _ := fixed.Int128FromInt(101)
+	q10, _ := fixed.Int128FromInt(10)
 
-	recs := []streamjsonl.Record{
-		{
-			Kind: "trade_tick", Date: d1, Symbol: "AAPL", Market: "US",
-			TradeTick: &streamjsonl.TradeTick{Price: p100, Qty: q10, AggressorSide: "BUY", TradeID: "tr1", TimestampUs: t2},
-		},
-		{
-			Kind: "quote_l1", Date: d1, Symbol: "AAPL", Market: "US",
-			QuoteL1: &streamjsonl.QuoteL1{BidPrice: p100, BidQty: q10, AskPrice: p101, AskQty: q10, TimestampUs: t1},
-		},
-		{
-			Kind: "order_book_l2", Date: d1, Symbol: "AAPL", Market: "US",
-			OrderBookL2: &streamjsonl.OrderBookL2{
-				IsSnapshot: true, Sequence: 1,
-				Bids:        []streamjsonl.BookLevel{{Price: p100, Qty: q10}},
-				Asks:        []streamjsonl.BookLevel{{Price: p101, Qty: q10}},
-				TimestampUs: t0,
-			},
-		},
+	interner := spec.NewMutableInternerFrom(nil)
+	id := spec.InstrumentID{VenueID: spec.VenueIDUS, MarketType: spec.MarketEquity, NativeSymbol: "AAPL"}
+	key := interner.Intern(id, spec.BoardUS)
+
+	facts := []timeline.Fact{
+		timeline.NewTradeTickFact(timeline.Timestamps{SourceEvent: t2, SourceAvailable: t2, LocalReceived: t2, IngestSeq: 3}, key, timeline.TradeTickPayload{
+			Price: p100, Qty: q10, AggressorSide: 1, Sequence: 1,
+		}),
+		timeline.NewQuoteL1Fact(timeline.Timestamps{SourceEvent: t1, SourceAvailable: t1, LocalReceived: t1, IngestSeq: 2}, key, timeline.QuoteL1Payload{
+			BidPrice: p100, BidQty: q10, AskPrice: p101, AskQty: q10,
+		}),
+		timeline.NewBookL2SnapshotFact(timeline.Timestamps{SourceEvent: t0, SourceAvailable: t0, LocalReceived: t0, IngestSeq: 1}, key, 1, timeline.BookL2Payload{
+			Bids: []timeline.BookLevel{{Price: p100, Qty: q10}},
+			Asks: []timeline.BookLevel{{Price: p101, Qty: q10}},
+		}),
 	}
-	outPath := filepath.Join(t.TempDir(), "book_stream.jsonl")
-	if err := WriteStreamJSONL(outPath, recs); err != nil {
-		t.Fatalf("WriteStreamJSONL: %v", err)
+	dir := t.TempDir()
+	mf := wp5WriteParquetManifest(t, filepath.Join(dir, "ds"), "dev", spec.AssetUSEquity, "1d", "", "", interner, facts)
+	loaded, _ := wp5ReadManifestFacts(t, mf)
+	if len(loaded) != 3 {
+		t.Fatalf("expected 3 facts, got %d", len(loaded))
 	}
-	stream, _, err := LoadStreamJSONL(outPath)
+	if loaded[0].Kind != timeline.FactBookL2Snapshot || loaded[1].Kind != timeline.FactQuoteL1 || loaded[2].Kind != timeline.FactTradeTick {
+		t.Fatalf("unexpected fact ordering: %v, %v, %v", loaded[0].Kind, loaded[1].Kind, loaded[2].Kind)
+	}
+	b2, ok := loaded[0].BookL2()
+	if !ok || len(b2.Bids) != 1 || b2.Bids[0].Price != p100 {
+		t.Fatalf("expected BookL2 payload, got %+v", b2)
+	}
+
+	jsonlOut := filepath.Join(dir, "out.jsonl")
+	if rc := run([]string{"export-jsonl", "--manifest=" + mf, "--out=" + jsonlOut}); rc != 0 {
+		t.Fatalf("export-jsonl exit=%d, want 0", rc)
+	}
+	raw, err := os.ReadFile(jsonlOut)
 	if err != nil {
-		t.Fatalf("LoadStreamJSONL: %v", err)
+		t.Fatal(err)
 	}
-	if stream.Len() != 3 {
-		t.Fatalf("expected 3 facts, got %d", stream.Len())
-	}
-	lastAv, _ := stream.LastAvailable()
-	facts := stream.CausalSlice(timeline.NewDecisionTime(lastAv.Micros()))
-	if facts[0].Value().Kind != timeline.FactOrderBookL2 || facts[1].Value().Kind != timeline.FactQuoteL1 || facts[2].Value().Kind != timeline.FactTradeTick {
-		t.Fatalf("unexpected fact ordering: %v, %v, %v", facts[0].Value().Kind, facts[1].Value().Kind, facts[2].Value().Kind)
-	}
-	if _, ok := facts[0].Value().Payload.(pit.OrderBookL2); !ok {
-		t.Fatalf("expected OrderBookL2 payload")
-	}
-
-	unknownField := `{"kind":"trade_tick","date":"2024-01-02","event_ts":1704205800000000,"available_ts":1704205800000000,"received_ts":1704205800000000,"symbol":"AAPL","market":"US","trade_tick":{"price":"100.00000000","qty":"10.00000000","extra":1}}`
-	if _, _, err := streamjsonl.Decode(strings.NewReader(unknownField)); err == nil || !strings.Contains(err.Error(), "unknown field") {
-		t.Fatalf("expected DisallowUnknownFields to reject unknown field in trade_tick")
-	}
-
-	csvPath := filepath.Join(t.TempDir(), "quotes.csv")
-	jsonlPath := filepath.Join(t.TempDir(), "quotes.jsonl")
-	if err := data.WriteStreamJSONL(jsonlPath, func() *timeline.Stream {
-		s, err := data.LoadQuotesL1CSV(strings.NewReader("timestamp,bid_price,bid_qty,ask_price,ask_qty\n2024-01-02 09:30:00,100.0,10,100.5,10\n"), "AAPL", instrument.MarketUS)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s
-	}()); err != nil {
-		t.Fatalf("data.WriteStreamJSONL: %v", err)
-	}
-	_ = csvPath
-	decoded, _, err := LoadStreamJSONL(jsonlPath)
-	if err != nil || decoded.Len() != 1 {
-		t.Fatalf("cmd.LoadStreamJSONL on data.WriteStreamJSONL output failed: len=%d err=%v", decoded.Len(), err)
+	if lines := strings.Split(strings.TrimSpace(string(raw)), "\n"); len(lines) != 3 {
+		t.Fatalf("exported %d jsonl lines, want 3", len(lines))
 	}
 }

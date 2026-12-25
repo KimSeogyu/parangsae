@@ -1,14 +1,15 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -47,32 +48,44 @@ func TestCourtRefusesAHoldoutThatThePinnedStrategyCannotRead(t *testing.T) {
 				w.addSeries(sym, days, w2etfFlat(10_000))
 			}
 			w.addSeries(universe[0], days[:30], w2etfFlat(10_000))
-			w.addBarOf(instrument.MarketKRXKOSPI, universe[0], days[30], 10_000, 10_000)
+			w.addBarOf(spec.MarketEquity, universe[0], days[30], 10_000, 10_000)
 		}, true},
 		"distribution above the price": {func(w *w2etfStream) {
 			for _, sym := range universe {
 				w.addSeries(sym, days, w2etfFlat(10_000))
 			}
-			w.cashDividend(days[30], universe[0], instrument.MarketKRXETF, 20_000)
+			w.cashDividend(days[30], universe[0], spec.MarketETF, 20_000)
 		}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := &w2etfStream{volume: 1_000_000}
 			tc.build(w)
-			holdout := w.stream(t)
-			_, runErr := engine.Run(holdout, w2etfStrategy(t, "etf_equal_weight"), w2etfConfig(1000))
+			runSrc, meta := w.factSource()
+			defer func() { _ = runSrc.Close() }()
+			_, runErr := runtime.Run(context.Background(), w2etfConfig(t, meta.Interner, 1000, nil), runSrc, w2etfStrategy(t, "etf_equal_weight"))
 			if (runErr != nil) != tc.refused {
 				t.Fatalf("setup: the strategy itself must fail=%v on this stream, got %v", tc.refused, runErr)
 			}
-			err := refuseUnsuitableStreams("etf_equal_weight", courtStreams{holdout: holdout})
+			desc, _ := lookupStrategyByCLIKey("etf_equal_weight")
+			err := desc.ValidateManifest(meta)
+			if err == nil && desc.ValidateDevStream != nil {
+				valSrc, _ := w.factSource()
+				defer func() { _ = valSrc.Close() }()
+				err = desc.ValidateDevStream(meta, valSrc)
+			}
 			if (err != nil) != tc.refused {
-				t.Fatalf("refused=%v, want %v as in the run itself (%v)", err, tc.refused, runErr)
+				t.Fatalf("refused=%v, want %v as in the run itself (%v)", err != nil, tc.refused, runErr)
 			}
 			if err != nil && !errors.Is(err, errETFUniverseMismatch) && !errors.Is(err, errETFHistoryInvalid) {
 				t.Fatalf("the refusal must keep its cause, got %v", err)
 			}
-			if err := refuseUnsuitableStreams("etf_cta", courtStreams{holdout: holdout}); err != nil {
-				t.Fatalf("a strategy without a pinned universe takes any holdout symbols, got %v", err)
+			ctaDesc, _ := lookupStrategyByCLIKey("etf_cta")
+			if ctaDesc.ValidateDevStream != nil {
+				ctaSrc, _ := w.factSource()
+				defer func() { _ = ctaSrc.Close() }()
+				if ctaErr := ctaDesc.ValidateDevStream(meta, ctaSrc); ctaErr != nil {
+					t.Fatalf("a strategy without a pinned universe takes any holdout symbols, got %v", ctaErr)
+				}
 			}
 		})
 	}
@@ -80,10 +93,13 @@ func TestCourtRefusesAHoldoutThatThePinnedStrategyCannotRead(t *testing.T) {
 
 func TestCourtExitsBeforeATrialWhenTheHoldoutLacksAPinnedETF(t *testing.T) {
 	f := wp6NewCourtFixture(t)
-	dev := buildWave1CETFStreamFile(t, f.dir)
+	dev := buildWave1CETFManifest(t, filepath.Join(f.dir, "etf_ds"))
 	args := []string{
-		"court", "--strategy=etf_equal_weight", "--market=KRX_ETF", "--hypothesis=H_PINNED", "--prereg=" + f.prereg,
-		"--stream=" + dev, "--holdout-stream=" + f.hold, "--unlock-holdout", "--receipt-out=" + filepath.Join(f.dir, "receipt.json"),
+		"court", "--strategy=etf_equal_weight", "--asset-class=KRX_EQUITY", "--hypothesis=H_PINNED",
+		"--prereg=" + f.prereg, "--dev-manifest=" + dev, "--holdout-manifest=" + f.hold,
+		"--holdout-start=2025-01-01", "--holdout-end=2025-12-31", "--unlock-holdout",
+		"--initial-capital=KRW:100000000", "--reporting-currency=KRW",
+		"--receipt-out=" + filepath.Join(f.dir, "receipt.json"),
 	}
 	requireRefusedWithoutTouchingFiles(t, f.dir, args)
 	wp6AssertAbsent(t, f.canonical)

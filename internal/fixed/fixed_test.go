@@ -4,164 +4,125 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"math/big"
 	"strings"
 	"testing"
 )
 
-func ratFloor(a, b, d int64) (*big.Int, bool) {
-	num := new(big.Int).Mul(big.NewInt(a), big.NewInt(b))
-	den := big.NewInt(d)
-	if den.Sign() < 0 {
-		num.Neg(num)
-		den.Neg(den)
+func TestCheckedInt64AndNewBps(t *testing.T) {
+	if v, err := CheckedAddInt64(10, -3); err != nil || v != 7 {
+		t.Fatalf("CheckedAddInt64 got (%d, %v)", v, err)
 	}
-	q := new(big.Int)
-	r := new(big.Int)
-	q.QuoRem(num, den, r)
-	if r.Sign() < 0 {
-		q.Sub(q, big.NewInt(1))
+	if _, err := CheckedAddInt64(math.MaxInt64, 1); !errors.Is(err, ErrOverflow) {
+		t.Fatalf("CheckedAddInt64 overflow expected, got %v", err)
 	}
-	if !q.IsInt64() {
-		return q, false
+	if _, err := CheckedAddInt64(math.MinInt64, -1); !errors.Is(err, ErrOverflow) {
+		t.Fatalf("CheckedAddInt64 underflow expected, got %v", err)
 	}
-	return q, true
-}
 
-func ratCeil(a, b, d int64) (*big.Int, bool) {
-	num := new(big.Int).Mul(big.NewInt(a), big.NewInt(b))
-	den := big.NewInt(d)
-	if den.Sign() < 0 {
-		num.Neg(num)
-		den.Neg(den)
+	if v, err := CheckedSubInt64(10, 15); err != nil || v != -5 {
+		t.Fatalf("CheckedSubInt64 got (%d, %v)", v, err)
 	}
-	q := new(big.Int)
-	r := new(big.Int)
-	q.QuoRem(num, den, r)
-	if r.Sign() > 0 {
-		q.Add(q, big.NewInt(1))
+	if _, err := CheckedSubInt64(math.MinInt64, 1); !errors.Is(err, ErrOverflow) {
+		t.Fatalf("CheckedSubInt64 underflow expected, got %v", err)
 	}
-	if !q.IsInt64() {
-		return q, false
+	if _, err := CheckedSubInt64(math.MaxInt64, -1); !errors.Is(err, ErrOverflow) {
+		t.Fatalf("CheckedSubInt64 overflow expected, got %v", err)
 	}
-	return q, true
-}
 
-func ratTrunc(a, b, d int64) (*big.Int, bool) {
-	num := new(big.Int).Mul(big.NewInt(a), big.NewInt(b))
-	q := new(big.Int).Quo(num, big.NewInt(d))
-	if !q.IsInt64() {
-		return q, false
+	if v, err := CheckedMulInt64(-6, 7); err != nil || v != -42 {
+		t.Fatalf("CheckedMulInt64 got (%d, %v)", v, err)
 	}
-	return q, true
-}
-
-func TestMulDivMatchesBigRatOracle(t *testing.T) {
-	vals := []int64{
-		0, 1, -1, 2, -2, 7, -7, 9999, -9999,
-		Scale, -Scale, Scale + 1, -Scale - 1,
-		1_000_000 * Scale, -1_000_000 * Scale,
-		math.MaxInt64, math.MinInt64, math.MaxInt64 - 1, math.MinInt64 + 1,
+	if v, err := CheckedMulInt64(0, math.MinInt64); err != nil || v != 0 {
+		t.Fatalf("CheckedMulInt64(0, MinInt64) got (%d, %v)", v, err)
 	}
-	denoms := []int64{1, -1, 3, -3, BpsDenom, Scale, -Scale, math.MaxInt64, math.MinInt64}
-	for _, a := range vals {
-		for _, b := range vals {
-			for _, d := range denoms {
-				gotT, errT := MulDivTrunc(a, b, d)
-				wantT, okT := ratTrunc(a, b, d)
-				if okT {
-					if errT != nil || gotT != wantT.Int64() {
-						t.Fatalf("trunc(%d,%d,%d): got (%d,%v) want (%d,nil)", a, b, d, gotT, errT, wantT.Int64())
-					}
-				} else if !errors.Is(errT, ErrOverflow) {
-					t.Fatalf("trunc(%d,%d,%d): expected ErrOverflow, got (%d,%v)", a, b, d, gotT, errT)
-				}
+	if _, err := CheckedMulInt64(math.MinInt64, -1); !errors.Is(err, ErrOverflow) {
+		t.Fatalf("CheckedMulInt64(MinInt64, -1) overflow expected, got %v", err)
+	}
+	if _, err := CheckedMulInt64(math.MaxInt64, 2); !errors.Is(err, ErrOverflow) {
+		t.Fatalf("CheckedMulInt64(MaxInt64, 2) overflow expected, got %v", err)
+	}
+	if v, err := CheckedMulInt64(math.MinInt64, 1); err != nil || v != math.MinInt64 {
+		t.Fatalf("CheckedMulInt64(MinInt64, 1) got (%d, %v)", v, err)
+	}
 
-				gotF, errF := MulDivFloor(a, b, d)
-				wantF, okF := ratFloor(a, b, d)
-				if okF {
-					if errF != nil || gotF != wantF.Int64() {
-						t.Fatalf("floor(%d,%d,%d): got (%d,%v) want (%d,nil)", a, b, d, gotF, errF, wantF.Int64())
-					}
-				} else if !errors.Is(errF, ErrOverflow) {
-					t.Fatalf("floor(%d,%d,%d): expected ErrOverflow, got (%d,%v)", a, b, d, gotF, errF)
-				}
-
-				gotC, errC := MulDivCeil(a, b, d)
-				wantC, okC := ratCeil(a, b, d)
-				if okC {
-					if errC != nil || gotC != wantC.Int64() {
-						t.Fatalf("ceil(%d,%d,%d): got (%d,%v) want (%d,nil)", a, b, d, gotC, errC, wantC.Int64())
-					}
-				} else if !errors.Is(errC, ErrOverflow) {
-					t.Fatalf("ceil(%d,%d,%d): expected ErrOverflow, got (%d,%v)", a, b, d, gotC, errC)
-				}
-			}
+	for _, okVal := range []int64{0, 35, BpsDenom} {
+		b, err := NewBps(okVal)
+		if err != nil || b.Int64() != okVal {
+			t.Fatalf("NewBps(%d) got (%v, %v)", okVal, b, err)
+		}
+	}
+	for _, badVal := range []int64{-1, math.MinInt64, BpsDenom + 1, math.MaxInt64} {
+		if _, err := NewBps(badVal); !errors.Is(err, ErrInvalidBps) {
+			t.Fatalf("NewBps(%d) expected ErrInvalidBps, got %v", badVal, err)
 		}
 	}
 }
 
-func TestNotionalAndOverflowMatchesRustCore(t *testing.T) {
-	p, err := PriceFromInt(50_000)
+func TestNotionalAndOverflowInt128(t *testing.T) {
+	p, err := Int128FromInt(50_000)
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := QtyFromInt(200)
+	q, err := Int128FromInt(200)
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := CalcNotional(p, q)
+	n, err := p.MulDivTrunc(q, ScaleInt128)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n.Ticks() != 10_000_000*Scale {
-		t.Fatalf("got %d want %d", n.Ticks(), 10_000_000*Scale)
+	wantNotional, _ := Int128FromInt(10_000_000)
+	if n != wantNotional {
+		t.Fatalf("got %v want %v", n, wantNotional)
 	}
-	maxP, _ := NewPrice(math.MaxInt64)
-	maxQ, _ := NewQty(math.MaxInt64)
-	if _, err := CalcNotional(maxP, maxQ); !errors.Is(err, ErrOverflow) {
+	maxVal := Int128{hi: math.MaxInt64, lo: math.MaxUint64}
+	if _, err := maxVal.MulDivTrunc(maxVal, ScaleInt128); !errors.Is(err, ErrOverflow) {
 		t.Fatalf("expected overflow, got %v", err)
 	}
-	fee, err := n.FeeCeil(NewBps(35))
+	bps35, err := NewBps(35)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fee.Ticks() != 35_000*Scale {
-		t.Fatalf("fee got %d want %d", fee.Ticks(), 35_000*Scale)
+	fee, err := n.FeeCeil(bps35)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFee, _ := Int128FromInt(35_000)
+	if fee != wantFee {
+		t.Fatalf("fee got %v want %v", fee, wantFee)
 	}
 }
 
-func TestParseAndFormatDecimal(t *testing.T) {
+func TestParseAndFormatInt128Cases(t *testing.T) {
 	cases := []struct {
 		in   string
-		want int64
+		want Int128
 		fmt  string
 	}{
-		{"0", 0, "0"},
-		{"1,000", 1_000 * Scale, "1000"},
-		{"50,000", 50_000 * Scale, "50000"},
-		{"123,456", 123_456 * Scale, "123456"},
-		{"1,234,567.89", 1_234_567*Scale + 89_000_000, "1234567.89"},
-		{"-50,000.25", -50_000*Scale - 25_000_000, "-50000.25"},
-		{"+9,999,999", 9_999_999 * Scale, "9999999"},
-		{"123.45", 123*Scale + 45_000_000, "123.45"},
-		{"-0.00000001", -1, "-0.00000001"},
-		{"0.35", 35_000_000, "0.35"},
+		{"0", Int128{}, "0"},
+		{"1,000", Int128FromRaw(1_000 * Scale), "1000"},
+		{"50,000", Int128FromRaw(50_000 * Scale), "50000"},
+		{"123,456", Int128FromRaw(123_456 * Scale), "123456"},
+		{"1,234,567.89", Int128FromRaw(1_234_567*Scale + 890_000_000_000), "1234567.89"},
+		{"-50,000.25", Int128FromRaw(-50_000*Scale - 250_000_000_000), "-50000.25"},
+		{"123.45", Int128FromRaw(123*Scale + 450_000_000_000), "123.45"},
+		{"-0.000000000001", Int128FromRaw(-1), "-0.000000000001"},
+		{"0.35", Int128FromRaw(350_000_000_000), "0.35"},
 	}
 	for _, tc := range cases {
-		got, err := ParseDecimal(tc.in)
+		got, err := ParseInt128(tc.in)
 		if err != nil {
-			t.Fatalf("ParseDecimal(%q): %v", tc.in, err)
+			t.Fatalf("ParseInt128(%q): %v", tc.in, err)
 		}
 		if got != tc.want {
-			t.Fatalf("ParseDecimal(%q)=%d want %d", tc.in, got, tc.want)
+			t.Fatalf("ParseInt128(%q)=%v want %v", tc.in, got, tc.want)
 		}
-		if f := FormatDecimal(got); f != tc.fmt {
-			t.Fatalf("FormatDecimal(%d)=%q want %q", got, f, tc.fmt)
+		if f := FormatInt128(got); f != tc.fmt {
+			t.Fatalf("FormatInt128(%v)=%q want %q", got, f, tc.fmt)
 		}
 	}
 	invalid := []string{
-		"1.123456789",
+		"+9,999,999",
 		",100",
 		"-,100",
 		"+,100",
@@ -178,106 +139,134 @@ func TestParseAndFormatDecimal(t *testing.T) {
 		",.5",
 	}
 	for _, bad := range invalid {
-		if _, err := ParseDecimal(bad); !errors.Is(err, ErrInvalidText) {
-			t.Fatalf("ParseDecimal(%q): expected ErrInvalidText, got %v", bad, err)
+		if _, err := ParseInt128(bad); !errors.Is(err, ErrInvalidText) {
+			t.Fatalf("ParseInt128(%q): expected ErrInvalidText, got %v", bad, err)
 		}
+	}
+	if _, err := ParseInt128("1.0000000000001"); !errors.Is(err, ErrPrecisionLoss) {
+		t.Fatalf("expected ErrPrecisionLoss, got %v", err)
 	}
 }
 
-func FuzzParseFormatRoundTrip(f *testing.F) {
-	f.Add(int64(0), "0")
-	f.Add(int64(1), "0.00000001")
-	f.Add(int64(-1), "-0.00000001")
-	f.Add(int64(50_000*Scale), "50,000")
-	f.Add(int64(math.MaxInt64), "1,234,567.89")
-	f.Add(int64(math.MinInt64), "1.2,3")
-	f.Fuzz(func(t *testing.T, ticks int64, raw string) {
-		formatted := FormatDecimal(ticks)
-		got, err := ParseDecimal(formatted)
-		if err != nil || got != ticks {
-			t.Fatalf("ticks round-trip failed for %d -> %q: got (%d, %v)", ticks, formatted, got, err)
-		}
-		if parsed, err := ParseDecimal(raw); err == nil {
-			trimmed := strings.TrimSpace(raw)
-			if dot := strings.IndexByte(trimmed, '.'); dot >= 0 && strings.Contains(trimmed[dot+1:], ",") {
-				t.Fatalf("ParseDecimal(%q) accepted comma in fractional part", raw)
+func FuzzInt128MulDivMatchesBigRat(f *testing.F) {
+	f.Add(int64(0), uint64(Scale), int64(0), uint64(250_000_000_000), int64(0), uint64(Scale))
+	f.Add(int64(-1), ^uint64(999_999_998), int64(0), uint64(35), int64(0), uint64(BpsDenom))
+	f.Add(int64(math.MaxInt64), uint64(math.MaxUint64), int64(0), uint64(1), int64(0), uint64(Scale))
+	f.Add(int64(math.MinInt64), uint64(0), int64(-1), ^uint64(0), int64(0), uint64(1))
+	f.Add(int64(1<<40), uint64(123456789), int64(0), uint64(Scale), int64(1), uint64(7))
+	f.Fuzz(func(t *testing.T, aHi int64, aLo uint64, bHi int64, bLo uint64, dHi int64, dLo uint64) {
+		a := Int128{hi: aHi, lo: aLo}
+		b := Int128{hi: bHi, lo: bLo}
+		d := Int128{hi: dHi, lo: dLo}
+		if d.IsZero() {
+			if _, err := a.MulDivTrunc(b, d); !errors.Is(err, ErrDivByZero) {
+				t.Fatalf("expected ErrDivByZero for Trunc")
 			}
-			canonical := FormatDecimal(parsed)
-			reparsed, err2 := ParseDecimal(canonical)
-			if err2 != nil || reparsed != parsed {
-				t.Fatalf("string round-trip failed for %q -> %d -> %q: got (%d, %v)", raw, parsed, canonical, reparsed, err2)
+			if _, err := a.MulDivFloor(b, d); !errors.Is(err, ErrDivByZero) {
+				t.Fatalf("expected ErrDivByZero for Floor")
 			}
-		}
-	})
-}
-
-func FuzzMulDivMatchesBigRat(f *testing.F) {
-	f.Add(int64(100_000_000), int64(250_000_000), int64(100_000_000))
-	f.Add(int64(-999_999_999), int64(35), int64(10_000))
-	f.Fuzz(func(t *testing.T, a, b, d int64) {
-		if d == 0 {
-			if _, err := MulDivFloor(a, b, 0); !errors.Is(err, ErrDivByZero) {
-				t.Fatalf("expected ErrDivByZero")
+			if _, err := a.MulDivCeil(b, d); !errors.Is(err, ErrDivByZero) {
+				t.Fatalf("expected ErrDivByZero for Ceil")
 			}
 			return
 		}
-		gotF, errF := MulDivFloor(a, b, d)
-		wantF, okF := ratFloor(a, b, d)
-		if okF {
-			if errF != nil || gotF != wantF.Int64() {
-				t.Fatalf("floor mismatch (%d,%d,%d): %d vs %d", a, b, d, gotF, wantF.Int64())
+		ab, bb, db := a.BigInt(), b.BigInt(), d.BigInt()
+		for _, tc := range []struct {
+			mode RoundMode
+			fn   func(Int128, Int128) (Int128, error)
+		}{
+			{RoundTrunc, a.MulDivTrunc},
+			{RoundFloor, a.MulDivFloor},
+			{RoundCeil, a.MulDivCeil},
+		} {
+			got, err := tc.fn(b, d)
+			want, ok := bigRatDiv128(ab, bb, db, tc.mode)
+			if ok {
+				if err != nil || got.BigInt().Cmp(want) != 0 {
+					t.Fatalf("mode %d mismatch (%v,%v,%v): got (%v,%v) want %v", tc.mode, a, b, d, got.BigInt(), err, want)
+				}
+			} else if !errors.Is(err, ErrOverflow) {
+				t.Fatalf("mode %d overflow expected (%v,%v,%v), got (%v,%v)", tc.mode, a, b, d, got, err)
 			}
-		} else if !errors.Is(errF, ErrOverflow) {
-			t.Fatalf("floor overflow expected")
-		}
-		gotC, errC := MulDivCeil(a, b, d)
-		wantC, okC := ratCeil(a, b, d)
-		if okC {
-			if errC != nil || gotC != wantC.Int64() {
-				t.Fatalf("ceil mismatch (%d,%d,%d): %d vs %d", a, b, d, gotC, wantC.Int64())
-			}
-		} else if !errors.Is(errC, ErrOverflow) {
-			t.Fatalf("ceil overflow expected")
 		}
 	})
 }
 
-func TestJSONRoundTripNullNoOpAndNegativeRejection(t *testing.T) {
-	p, err := NewPrice(53_200*Scale + 12_340_000)
+func FuzzInt128StringAndBinaryRoundTrip(f *testing.F) {
+	f.Add(int64(0), uint64(0), "0")
+	f.Add(int64(0), uint64(1), "0.000000000001")
+	f.Add(int64(-1), ^uint64(0), "-0.000000000001")
+	f.Add(int64(0), uint64(50_000*Scale), "50,000")
+	f.Add(int64(math.MaxInt64), uint64(math.MaxUint64), "1,234,567.89")
+	f.Add(int64(math.MinInt64), uint64(0), "1.2,3")
+	f.Fuzz(func(t *testing.T, hi int64, lo uint64, raw string) {
+		a := Int128{hi: hi, lo: lo}
+		if Int128FromBytes16(a.Bytes16()) != a {
+			t.Fatalf("Bytes16 round-trip failed for %+v", a)
+		}
+		formatted := FormatInt128(a)
+		got, err := ParseInt128(formatted)
+		if err != nil || got != a {
+			t.Fatalf("string round-trip failed for %+v -> %q: got (%+v, %v)", a, formatted, got, err)
+		}
+		if parsed, err := ParseInt128(raw); err == nil {
+			trimmed := strings.TrimSpace(raw)
+			if dot := strings.IndexByte(trimmed, '.'); dot >= 0 && strings.Contains(trimmed[dot+1:], ",") {
+				t.Fatalf("ParseInt128(%q) accepted comma in fractional part", raw)
+			}
+			canonical := FormatInt128(parsed)
+			reparsed, err2 := ParseInt128(canonical)
+			if err2 != nil || reparsed != parsed {
+				t.Fatalf("canonical round-trip failed for %q -> %v -> %q: got (%v, %v)", raw, parsed, canonical, reparsed, err2)
+			}
+			quantized, qErr := ParseQuantize(raw, Int128{}, RoundTrunc)
+			if qErr != nil || quantized != parsed {
+				t.Fatalf("ParseQuantize(%q) = (%v, %v), want %v", raw, quantized, qErr, parsed)
+			}
+		}
+	})
+}
+
+func TestJSONRoundTripNullNoOpAndBpsBounds(t *testing.T) {
+	p, err := ParseInt128("53200.1234")
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := QtyFromInt(125)
+	q, err := Int128FromInt(125)
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := CalcNotional(p, q)
+	n, err := p.MulDivTrunc(q, ScaleInt128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b35, err := NewBps(35)
 	if err != nil {
 		t.Fatal(err)
 	}
 	type payload struct {
-		P  Price     `json:"p"`
-		Q  Qty       `json:"q"`
-		N  Notional  `json:"n"`
-		SQ SignedQty `json:"sq"`
-		C  Cash      `json:"c"`
-		R  Ratio     `json:"r"`
+		P  Int128    `json:"p"`
+		Q  Int128    `json:"q"`
+		N  Int128    `json:"n"`
+		SQ Int128    `json:"sq"`
+		C  Int128    `json:"c"`
 		B  Bps       `json:"b"`
+		SB SignedBps `json:"sb"`
 	}
 	sample := payload{
 		P:  p,
 		Q:  q,
 		N:  n,
-		SQ: NewSignedQty(-5 * Scale),
-		C:  NewCash(-100*Scale - 50_000_000),
-		R:  NewRatio(1*Scale + 25_000_000),
-		B:  NewBps(35),
+		SQ: Int128FromRaw(-5 * Scale),
+		C:  Int128FromRaw(-100*Scale - 500_000_000_000),
+		B:  b35,
+		SB: NewSignedBps(-15000),
 	}
 	raw, err := json.Marshal(sample)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"p":"53200.1234","q":"125","n":"6650015.425","sq":"-5","c":"-100.5","r":"1.25","b":35}`
+	want := `{"p":"53200.1234","q":"125","n":"6650015.425","sq":"-5","c":"-100.5","b":35,"sb":-15000}`
 	if string(raw) != want {
 		t.Fatalf("marshal got %s want %s", string(raw), want)
 	}
@@ -290,7 +279,7 @@ func TestJSONRoundTripNullNoOpAndNegativeRejection(t *testing.T) {
 	}
 
 	nullTarget := sample
-	if err := json.Unmarshal([]byte(`{"p":null,"q":null,"n":null,"sq":null,"c":null,"r":null,"b":null}`), &nullTarget); err != nil {
+	if err := json.Unmarshal([]byte(`{"p":null,"q":null,"n":null,"sq":null,"c":null,"b":null,"sb":null}`), &nullTarget); err != nil {
 		t.Fatalf("null struct unmarshal failed: %v", err)
 	}
 	if nullTarget != sample {
@@ -298,52 +287,23 @@ func TestJSONRoundTripNullNoOpAndNegativeRejection(t *testing.T) {
 	}
 
 	var zeroTarget payload
-	if err := json.Unmarshal([]byte(`{"p":null,"q":null,"n":null,"sq":null,"c":null,"r":null,"b":null}`), &zeroTarget); err != nil {
+	if err := json.Unmarshal([]byte(`{"p":null,"q":null,"n":null,"sq":null,"c":null,"b":null,"sb":null}`), &zeroTarget); err != nil {
 		t.Fatalf("null zero-struct unmarshal failed: %v", err)
 	}
 	if zeroTarget != (payload{}) {
 		t.Fatalf("JSON null into zero struct must stay zero: got %+v", zeroTarget)
 	}
 
-	pDirect := p
-	if err := pDirect.UnmarshalJSON([]byte(" null \n")); err != nil || pDirect != p {
-		t.Fatalf("Price direct null unmarshal failed: got (%v, %v)", pDirect, err)
-	}
-	qDirect := q
-	if err := qDirect.UnmarshalJSON([]byte(" null ")); err != nil || qDirect != q {
-		t.Fatalf("Qty direct null unmarshal failed: got (%v, %v)", qDirect, err)
-	}
-	nDirect := n
-	if err := nDirect.UnmarshalJSON([]byte("null")); err != nil || nDirect != n {
-		t.Fatalf("Notional direct null unmarshal failed: got (%v, %v)", nDirect, err)
-	}
-	sqDirect := sample.SQ
-	if err := sqDirect.UnmarshalJSON([]byte(" null ")); err != nil || sqDirect != sample.SQ {
-		t.Fatalf("SignedQty direct null unmarshal failed: got (%v, %v)", sqDirect, err)
-	}
-	cDirect := sample.C
-	if err := cDirect.UnmarshalJSON([]byte("null")); err != nil || cDirect != sample.C {
-		t.Fatalf("Cash direct null unmarshal failed: got (%v, %v)", cDirect, err)
-	}
-	rDirect := sample.R
-	if err := rDirect.UnmarshalJSON([]byte(" null ")); err != nil || rDirect != sample.R {
-		t.Fatalf("Ratio direct null unmarshal failed: got (%v, %v)", rDirect, err)
-	}
 	bDirect := sample.B
 	if err := bDirect.UnmarshalJSON([]byte(" null ")); err != nil || bDirect != sample.B {
 		t.Fatalf("Bps direct null unmarshal failed: got (%v, %v)", bDirect, err)
 	}
-
-	var negP Price
-	if err := json.Unmarshal([]byte(`"-1"`), &negP); !errors.Is(err, ErrNegative) {
-		t.Fatalf("expected ErrNegative for negative Price, got %v", err)
-	}
-	var negQ Qty
-	if err := json.Unmarshal([]byte(`"-0.1"`), &negQ); !errors.Is(err, ErrNegative) {
-		t.Fatalf("expected ErrNegative for negative Qty, got %v", err)
-	}
-	var negN Notional
-	if err := json.Unmarshal([]byte(`"-10"`), &negN); !errors.Is(err, ErrNegative) {
-		t.Fatalf("expected ErrNegative for negative Notional, got %v", err)
+	for _, badJSON := range []string{"-1", "10001"} {
+		if err := json.Unmarshal([]byte(badJSON), &bDirect); !errors.Is(err, ErrInvalidBps) {
+			t.Fatalf("Bps UnmarshalJSON(%s) expected ErrInvalidBps, got %v", badJSON, err)
+		}
+		if bDirect != sample.B {
+			t.Fatalf("failed Bps UnmarshalJSON modified receiver: got %v", bDirect)
+		}
 	}
 }

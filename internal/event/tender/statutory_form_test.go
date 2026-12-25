@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/KimSeogyu/parangsae/internal/event"
-	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func mustParseOffer(t *testing.T, reportName, plainText string) OfferDoc {
@@ -30,13 +29,13 @@ func TestAmendmentBlocksNeverYieldPreAmendmentValues(t *testing.T) {
 		"table then blocks":      "항 목 | 정정사유 | 정 정 전 | 정 정 후\n매수조건 | 변경 | 주4) 정정 전 | 주4) 정정 후\n주4) 정정 전\n" + before + "주4) 정정 후\n" + after,
 	} {
 		doc := mustParseOffer(t, "[기재정정]공개매수신고서", text)
-		if doc.OfferPrice.Ticks() != 890_000*fixed.Scale || doc.TargetShares.WholeInt() != 4_140_657 {
-			t.Errorf("%s: px=%d qty=%d, want the 정정 후 table", name, doc.OfferPrice.Ticks()/fixed.Scale, doc.TargetShares.WholeInt())
+		if doc.OfferPrice != mustInt128(890_000) || wholeInt64(t, doc.TargetShares) != 4_140_657 {
+			t.Errorf("%s: px=%s qty=%d, want the 정정 후 table", name, doc.OfferPrice.String(), wholeInt64(t, doc.TargetShares))
 		}
 	}
 	unpaired := mustParseOffer(t, "[기재정정]공개매수신고서", "(주4) 정정 전\n"+before)
 	if !unpaired.OfferPrice.IsZero() || !unpaired.TargetShares.IsZero() {
-		t.Errorf("a filing that carries only the 정정 전 block must stay empty, got px=%d qty=%d", unpaired.OfferPrice.Ticks()/fixed.Scale, unpaired.TargetShares.WholeInt())
+		t.Errorf("a filing that carries only the 정정 전 block must stay empty, got px=%s qty=%d", unpaired.OfferPrice.String(), wholeInt64(t, unpaired.TargetShares))
 	}
 }
 
@@ -46,8 +45,8 @@ func TestRestatedBodyMissingFieldFallsBackToAmendedColumnOnly(t *testing.T) {
 		"주1) 정정 전\n결제일 | 2024년 10월 8일\n주1) 정정 후\n결제일 | 2024년 10월 10일\n" +
 		"공 개 매 수 신 고 서\n금융위원회 귀중 | 2024년 9월 13일\n매수예정수량 3,024,881주\n"
 	doc := mustParseOffer(t, "[기재정정]공개매수신고서", text)
-	if doc.OfferPrice.Ticks() != 750_000*fixed.Scale || doc.EndDate.ISO() != "2024-10-06" || doc.SettleDate.ISO() != "2024-10-10" || doc.TargetShares.WholeInt() != 3_024_881 {
-		t.Fatalf("px=%d end=%s settle=%s qty=%d", doc.OfferPrice.Ticks()/fixed.Scale, doc.EndDate.ISO(), doc.SettleDate.ISO(), doc.TargetShares.WholeInt())
+	if doc.OfferPrice != mustInt128(750_000) || doc.EndDate.ISO() != "2024-10-06" || doc.SettleDate.ISO() != "2024-10-10" || wholeInt64(t, doc.TargetShares) != 3_024_881 {
+		t.Fatalf("px=%s end=%s settle=%s qty=%d", doc.OfferPrice.String(), doc.EndDate.ISO(), doc.SettleDate.ISO(), wholeInt64(t, doc.TargetShares))
 	}
 }
 
@@ -70,16 +69,16 @@ func TestVerticalComparisonTableNeverYieldsPreAmendmentValues(t *testing.T) {
 		{"table then untitled-addressee body", table + "공개매수신고서\n공개매수가격 750,000원\n결제일 2024년 10월 10일\n", 750_000, "0000-00-00", "2024-10-10"},
 	} {
 		doc := mustParseOffer(t, "[기재정정]공개매수신고서", tc.text)
-		if doc.OfferPrice.Ticks() != tc.px*fixed.Scale || doc.EndDate.ISO() != tc.end || doc.SettleDate.ISO() != tc.settle {
-			t.Errorf("%s: px=%d end=%s settle=%s, want px=%d end=%s settle=%s", tc.name, doc.OfferPrice.Ticks()/fixed.Scale, doc.EndDate.ISO(), doc.SettleDate.ISO(), tc.px, tc.end, tc.settle)
+		if doc.OfferPrice != mustInt128(tc.px) || doc.EndDate.ISO() != tc.end || doc.SettleDate.ISO() != tc.settle {
+			t.Errorf("%s: px=%s end=%s settle=%s, want px=%d end=%s settle=%s", tc.name, doc.OfferPrice.String(), doc.EndDate.ISO(), doc.SettleDate.ISO(), tc.px, tc.end, tc.settle)
 		}
 	}
 }
 
 func TestBlockMarkerGluedToItsOwnContentStillSplitsBlocks(t *testing.T) {
 	doc := mustParseOffer(t, "[기재정정]공개매수신고서", "(주1) 정정 전가. 공개매수가격 660,000원\n결제일 2024년 10월 8일\n(주1) 정정 후가. 공개매수가격 750,000원\n결제일 2024년 10월 10일\n공 개 매 수 신 고 서\n금융위원회 귀중\n매수예정수량 3,024,881주\n")
-	if doc.OfferPrice.Ticks() != 750_000*fixed.Scale || doc.SettleDate.ISO() != "2024-10-10" {
-		t.Fatalf("px=%d settle=%s, want the 정정 후 block", doc.OfferPrice.Ticks()/fixed.Scale, doc.SettleDate.ISO())
+	if doc.OfferPrice != mustInt128(750_000) || doc.SettleDate.ISO() != "2024-10-10" {
+		t.Fatalf("px=%s settle=%s, want the 정정 후 block", doc.OfferPrice.String(), doc.SettleDate.ISO())
 	}
 }
 
@@ -97,15 +96,15 @@ func TestTargetQuantityCellYieldsMaximum(t *testing.T) {
 		"1,000,000주(발행주식총수의 최대 30%)":                             1_000_000,
 		"최소 1,000,000주, 최대 매수예정수량 : 보통주 3,000,000주":              3_000_000,
 	} {
-		if got, ok := parseTargetQtyCell(cell); !ok || got.WholeInt() != want {
-			t.Errorf("%q: got %d ok=%v, want %d", cell, got.WholeInt(), ok, want)
+		if got, ok := parseTargetQtyCell(cell); !ok || wholeInt64(t, got) != want {
+			t.Errorf("%q: got %s ok=%v, want %d", cell, got.String(), ok, want)
 		}
 	}
 	if got, ok := parseTargetQtyCell("최소 19,315,214주"); ok {
-		t.Errorf("a minimum-only cell is not a target quantity, got %d", got.WholeInt())
+		t.Errorf("a minimum-only cell is not a target quantity, got %s", got.String())
 	}
 	if got, ok := parseTargetQtyCell("최소 1,000,000주 (최대주주 보유 2,000,000주 제외)"); ok {
-		t.Errorf("the largest shareholder's holding is not a maximum, got %d", got.WholeInt())
+		t.Errorf("the largest shareholder's holding is not a maximum, got %s", got.String())
 	}
 }
 
@@ -116,23 +115,23 @@ func TestLargestShareholderNoteKeepsTargetQuantityAndPercentage(t *testing.T) {
 		"1,000,000주(발행주식총수의 10%, 최대주주 보유 2,000,000주 제외)",
 	} {
 		got, ok := parseTargetCell(cell)
-		if !ok || got.qty.WholeInt() != 1_000_000 || got.pctBps.Int64() != 1_000 {
-			t.Errorf("%q: got %d shares %d bps ok=%v, want 1000000 shares 1000 bps", cell, got.qty.WholeInt(), got.pctBps.Int64(), ok)
+		if !ok || wholeInt64(t, got.qty) != 1_000_000 || got.pctBps.Int64() != 1_000 {
+			t.Errorf("%q: got %s shares %d bps ok=%v, want 1000000 shares 1000 bps", cell, got.qty.String(), got.pctBps.Int64(), ok)
 		}
 	}
 }
 
 func TestVerticalTablesUseMaximumTargetQuantity(t *testing.T) {
 	offer := extractMultiColOfferTable("주식 등의 종류\n매수가격\n매수예정수량\n결제수단\n주권\n주당 20,000원\n최소 19,315,214주 최대 25,934,385주\n현금 지급\n", false)
-	if !offer.hasQty || offer.qty.WholeInt() != 25_934_385 {
-		t.Errorf("vertical offer table: got %d", offer.qty.WholeInt())
+	if !offer.hasQty || wholeInt64(t, offer.qty) != 25_934_385 {
+		t.Errorf("vertical offer table: got %s", offer.qty.String())
 	}
 	minimumOnly := mustParseOffer(t, "공개매수신고서", "주식 등의 종류\n매수가격\n매수예정수량\n결제수단\n주권\n주당 20,000원\n최소 19,315,214주\n현금 지급\n최대매수예정수량 25,934,385주\n")
-	if minimumOnly.TargetShares.WholeInt() != 25_934_385 {
-		t.Errorf("minimum-only table cell must defer to prose, got %d", minimumOnly.TargetShares.WholeInt())
+	if wholeInt64(t, minimumOnly.TargetShares) != 25_934_385 {
+		t.Errorf("minimum-only table cell must defer to prose, got %s", minimumOnly.TargetShares.String())
 	}
 	result := extractMultiColResultQtys("주식등의 종류\n예정주식수\n응모주식수\n매수주식수\n한국앤컴퍼니 주식회사 기명식 보통주식\n최소19,315,214주(발행주식총수의 약 20.35%)최대25,934,385주(발행주식총수의 약 27.32%)\n8,388,317주\n-\n", false)
-	if !result.ok || result.target.WholeInt() != 25_934_385 || result.tendered.WholeInt() != 8_388_317 || !result.bought.IsZero() {
+	if !result.ok || wholeInt64(t, result.target) != 25_934_385 || wholeInt64(t, result.tendered) != 8_388_317 || !result.bought.IsZero() {
 		t.Errorf("vertical result table: %+v", result)
 	}
 }
@@ -151,7 +150,7 @@ func TestVerticalResultTableSelectsShareClassRow(t *testing.T) {
 		{header + preferred, true, 50_000, 10_000, 9_000},
 	} {
 		got := extractMultiColResultQtys(tc.text, tc.wantPreferred)
-		if !got.ok || got.target.WholeInt() != tc.target || got.tendered.WholeInt() != tc.tendered || got.bought.WholeInt() != tc.bt {
+		if !got.ok || wholeInt64(t, got.target) != tc.target || wholeInt64(t, got.tendered) != tc.tendered || wholeInt64(t, got.bought) != tc.bt {
 			t.Errorf("wantPreferred=%v: got %+v for %q", tc.wantPreferred, got, tc.text)
 		}
 	}

@@ -6,24 +6,33 @@ import (
 	"testing"
 )
 
-func TestExamplesRunCleanly(t *testing.T) {
-	cases := []struct {
-		dir      string
-		wantText string
-	}{
-		{dir: "./sma_crossover", wantText: "VERDICT:"},
-		{dir: "./etf_rebalance", wantText: "VERDICT: AUDIT_PASS"},
-		{dir: "./split_and_dividend", wantText: "bought 1000 shares, hold 4000, profit with the dividend 23699.975\nVERDICT: AUDIT_PASS"},
+func runExampleDir(t *testing.T, dir string) string {
+	t.Helper()
+	cmd := exec.Command("go", "run", ".")
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go run %s failed: %v\n%s", dir, err, string(out))
 	}
-	for _, tc := range cases {
+	return string(out)
+}
+
+func TestExamplesRunAndPassAudit(t *testing.T) {
+	for _, tc := range []struct {
+		dir      string
+		contains []string
+	}{
+		{dir: "etf_rebalance", contains: []string{"FinalEquity=", "VERDICT: AUDIT_PASS", "[TRUE ] P1:", "[TRUE ] P2:", "[TRUE ] P3:", "[TRUE ] P4:"}},
+		{dir: "sma_crossover", contains: []string{"FinalEquity=", "VERDICT: AUDIT_PASS", "[TRUE ] P1:", "[TRUE ] P2:", "[TRUE ] P3:", "[TRUE ] P4:"}},
+		{dir: "split_and_dividend", contains: []string{"bought 1000 shares, hold 4000", "VERDICT: AUDIT_PASS", "[TRUE ] P1:", "[TRUE ] P2:", "[TRUE ] P3:", "[TRUE ] P4:"}},
+		{dir: "crypto_funding_carry", contains: []string{"FinalEquity=", "VERDICT: AUDIT_PASS", "[TRUE ] P1:", "[TRUE ] P2:", "[TRUE ] P3:", "[TRUE ] P4:"}},
+	} {
 		t.Run(tc.dir, func(t *testing.T) {
-			cmd := exec.Command("go", "run", tc.dir)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("go run %s failed: %v\n%s", tc.dir, err, string(out))
-			}
-			if !strings.Contains(string(out), tc.wantText) {
-				t.Fatalf("output for %s missing %q:\n%s", tc.dir, tc.wantText, string(out))
+			out := runExampleDir(t, tc.dir)
+			for _, want := range tc.contains {
+				if !strings.Contains(out, want) {
+					t.Fatalf("example %s missing %q in output:\n%s", tc.dir, want, out)
+				}
 			}
 		})
 	}

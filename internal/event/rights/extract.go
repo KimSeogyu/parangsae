@@ -80,7 +80,7 @@ func earliestMethodIn(s string) MethodKind {
 	return bestKind
 }
 
-func extractNewSharesAndPreferred(txt string, wantPreferred bool) (fixed.Qty, bool) {
+func extractNewSharesAndPreferred(txt string, wantPreferred bool) (fixed.Int128, bool) {
 	for _, loc := range reNewSharesHeader.FindAllStringIndex(txt, -1) {
 		win := sliceRunes(txt[loc[1]:], 300)
 		if stop := reNewSharesStopBound.FindStringIndex(win); stop != nil {
@@ -96,7 +96,7 @@ func extractNewSharesAndPreferred(txt string, wantPreferred bool) (fixed.Qty, bo
 			return q, pref
 		}
 	}
-	return fixed.Qty{}, false
+	return fixed.Int128{}, false
 }
 
 func parseShareCellToken(tok string) (int64, bool) {
@@ -117,17 +117,17 @@ type shareClassCounts struct {
 	commonZero  bool
 }
 
-func extractTwoColNewShares(win string, wantPreferred bool) (fixed.Qty, bool, bool) {
+func extractTwoColNewShares(win string, wantPreferred bool) (fixed.Int128, bool, bool) {
 	m := reTwoColSharesBlock.FindStringSubmatch(win)
 	if len(m) != 3 {
-		return fixed.Qty{}, false, false
+		return fixed.Int128{}, false, false
 	}
 	cVal, cZero := parseShareCellToken(m[1])
 	oVal, _ := parseShareCellToken(m[2])
 	return pickShareClassQty(shareClassCounts{cVal: cVal, oVal: oVal, commonFound: true, commonZero: cZero}, wantPreferred)
 }
 
-func extractRowNewShares(win string, wantPreferred bool) (fixed.Qty, bool, bool) {
+func extractRowNewShares(win string, wantPreferred bool) (fixed.Int128, bool, bool) {
 	counts := shareClassCounts{}
 	if m := reCommonSharesRow.FindStringSubmatch(win); len(m) == 2 {
 		counts.commonFound = true
@@ -138,7 +138,7 @@ func extractRowNewShares(win string, wantPreferred bool) (fixed.Qty, bool, bool)
 		return q, pref, true
 	}
 	if counts.commonFound {
-		return fixed.Qty{}, false, false
+		return fixed.Int128{}, false, false
 	}
 	return extractInlineNewShares(win)
 }
@@ -155,40 +155,40 @@ func maxOtherSharesVal(win string) int64 {
 	return otherVal
 }
 
-func pickShareClassQty(counts shareClassCounts, wantPreferred bool) (fixed.Qty, bool, bool) {
+func pickShareClassQty(counts shareClassCounts, wantPreferred bool) (fixed.Int128, bool, bool) {
 	if wantPreferred && counts.oVal > 0 {
-		q, _ := fixed.QtyFromInt(counts.oVal)
+		q, _ := fixed.Int128FromInt(counts.oVal)
 		return q, true, true
 	}
 	if counts.cVal > 0 {
-		q, _ := fixed.QtyFromInt(counts.cVal)
+		q, _ := fixed.Int128FromInt(counts.cVal)
 		return q, false, true
 	}
 	if counts.oVal > 0 && (!counts.commonFound || counts.commonZero) {
-		q, _ := fixed.QtyFromInt(counts.oVal)
+		q, _ := fixed.Int128FromInt(counts.oVal)
 		return q, true, true
 	}
-	return fixed.Qty{}, false, false
+	return fixed.Int128{}, false, false
 }
 
-func extractInlineNewShares(win string) (fixed.Qty, bool, bool) {
+func extractInlineNewShares(win string) (fixed.Int128, bool, bool) {
 	m := reInlineNewShares.FindStringSubmatchIndex(win)
 	if len(m) < 6 {
-		return fixed.Qty{}, false, false
+		return fixed.Int128{}, false, false
 	}
 	tok := win[m[2]:m[3]]
 	if tok == "-" {
-		return fixed.Qty{}, false, false
+		return fixed.Int128{}, false, false
 	}
 	hadJu := m[4] >= 0 && m[5] > m[4]
 	if isDisallowedBareQtySuffix(win[m[1]:], hadJu) {
-		return fixed.Qty{}, false, false
+		return fixed.Int128{}, false, false
 	}
 	v, err := parseCommaInt(tok)
 	if err != nil || v <= 0 {
-		return fixed.Qty{}, false, false
+		return fixed.Int128{}, false, false
 	}
-	q, _ := fixed.QtyFromInt(v)
+	q, _ := fixed.Int128FromInt(v)
 	return q, false, true
 }
 
@@ -258,12 +258,12 @@ func parseStrictYMD(ys, ms, ds string) timeline.Date {
 	return timeline.MakeDate(y, time.Month(m), d)
 }
 
-func truncateDecimal8(s string) string {
+func truncateDecimal12(s string) string {
 	idx := strings.IndexByte(s, '.')
-	if idx < 0 || len(s)-(idx+1) <= 8 {
+	if idx < 0 || len(s)-(idx+1) <= 12 {
 		return s
 	}
-	return s[:idx+1+8]
+	return s[:idx+1+12]
 }
 
 func sliceRunes(s string, maxRunes int) string {

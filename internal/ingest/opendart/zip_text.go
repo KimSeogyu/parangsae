@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/KimSeogyu/parangsae/internal/venue/venuehttp"
 )
 
 func isMarkupZipEntry(name string) bool {
@@ -59,7 +61,7 @@ func readSingleZipEntry(f *zip.File, rem int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, readErr := readBounded(rc, rem)
+	raw, readErr := venuehttp.ReadBounded(rc, rem, ErrResponseTooLarge)
 	_ = rc.Close()
 	if readErr != nil {
 		if errors.Is(readErr, zip.ErrFormat) {

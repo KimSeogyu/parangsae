@@ -3,7 +3,6 @@ package event
 import (
 	"strings"
 
-	"github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -20,6 +19,10 @@ const (
 	FamilyAdmin      Family = "admin"
 )
 
+type DisclosureDetail interface {
+	DisclosureFamily() Family
+}
+
 type ParsedDisclosure struct {
 	Family      Family
 	RceptNo     string
@@ -27,23 +30,9 @@ type ParsedDisclosure struct {
 	StockCode   string
 	ReportName  string
 	EventDate   timeline.Date
-	AvailableTs timeline.AvailableTs
+	AvailableTs int64
 	Unread      string
-	Detail      any
-}
-
-func (d ParsedDisclosure) Clone() any {
-	d.Detail = timeline.ClonePayload(d.Detail)
-	return d
-}
-
-func (d *ParsedDisclosure) ClonePtr() any {
-	if d == nil {
-		return (*ParsedDisclosure)(nil)
-	}
-	cp := *d
-	cp.Detail = timeline.ClonePayload(cp.Detail)
-	return &cp
+	Detail      DisclosureDetail
 }
 
 type DisclosureInput struct {
@@ -59,33 +48,6 @@ type Parser interface {
 	Family() Family
 	Matches(reportName string) bool
 	Parse(in DisclosureInput) (ParsedDisclosure, error)
-}
-
-func ToDisclosureFact(d ParsedDisclosure, seq uint64) timeline.Fact {
-	evTs := timeline.NewEventTs(d.EventDate.KSTMarketCloseMicros())
-	avTs := d.AvailableTs
-	if avTs.Micros() == 0 {
-		avTs = timeline.NewAvailableTs(d.EventDate.KSTMarketCloseMicros())
-	}
-	return timeline.Fact{
-		TS: timeline.Timestamps{
-			Event:     evTs,
-			Available: avTs,
-			Received:  timeline.NewReceivedTs(avTs.Micros()),
-		},
-		Seq:    seq,
-		Symbol: d.StockCode,
-		Kind:   timeline.FactDisclosure,
-		Payload: pit.DisclosureRecord{
-			RceptNo:     d.RceptNo,
-			Supersedes:  d.Supersedes,
-			StockCode:   d.StockCode,
-			ReportName:  d.ReportName,
-			EventTs:     evTs,
-			AvailableTs: avTs,
-			Payload:     d.StreamPayload(),
-		},
-	}
 }
 
 func IsValidRceptNoDigits(cand string) bool {

@@ -1,151 +1,165 @@
 package court
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
-	"iter"
-	"slices"
-	"strings"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/pit"
-	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 )
 
 var ErrNoSharedSymbol = errors.New("court: the holdout stream shares no tradable symbol with the development stream")
 
-type pricedFact struct {
-	symbol  string
-	market  instrument.Market
-	openUs  timeline.UtcMicros
-	isBook  bool
-	canFill bool
-}
-
-func pricedFactOf(f timeline.Fact, costMarket instrument.Market) (pricedFact, bool) {
-	if sym, bar, isBar := marketBarOf(f); isBar {
-		return pricedFact{
-			symbol: sym, market: cmp.Or(bar.Market, costMarket), openUs: engine.BarOpenMicros(bar),
-			canFill: pit.CheckKRXBarHygiene(bar, true) == pit.HygieneOK || pit.CheckKRXBarHygiene(bar, false) == pit.HygieneOK,
-		}, true
+func assetClassCalendar(ac spec.AssetClass) (spec.Calendar, error) {
+	switch ac {
+	case spec.AssetKRXEquity:
+		return spec.CalendarByName("KRX")
+	case spec.AssetUSEquity:
+		return spec.CalendarByName("NYSE")
+	case spec.AssetCryptoSpotPerp, spec.AssetTokenizedEquity:
+		return spec.CalendarByName("24x7")
+	default:
+		return nil, fmt.Errorf("court: unsupported asset_class %q", ac)
 	}
-	sample := bookWindowSampleOf(f)
-	return pricedFact{
-		symbol: sample.sym, market: sample.market, openUs: f.TS.Available.Micros(),
-		isBook: f.Kind != timeline.FactTradeTick,
-	}, sample.ok
 }
 
-func marketKindsOf(stream *timeline.Stream, costMarket instrument.Market) map[string][]string {
-	kinds := make(map[string][]string)
-	for f := range factsOf(stream) {
-		p, priced := pricedFactOf(f, costMarket)
-		if !priced || p.market == 0 {
+func resolveInstrumentRealm(req TrialRequest, id spec.InstrumentID) (spec.Realm, bool) {
+	if r, ok := req.InstrumentRealms[id]; ok {
+		return r, true
+	}
+	if len(req.InitialCapital) <= 1 && id.VenueID == req.DefaultRealm.VenueID {
+		return req.DefaultRealm, true
+	}
+	var match spec.Realm
+	count := 0
+	for r := range req.InitialCapital {
+		if r.VenueID == id.VenueID {
+			match = r
+			count++
+		}
+	}
+	if count == 1 && len(req.InstrumentRealms) == 0 {
+		return match, true
+	}
+	return spec.Realm{}, false
+}
+
+func tradableInstrumentSet(meta forward.ManifestMeta) map[spec.InstrumentID]spec.Board {
+	out := make(map[spec.InstrumentID]spec.Board, len(meta.TradableInstrumentKeys))
+	if meta.Interner == nil {
+		return out
+	}
+	for _, k := range meta.TradableInstrumentKeys {
+		id, ok := meta.Interner.InstrumentByKey(k)
+		if !ok || id.IsZero() {
 			continue
 		}
-		if kind := instrument.KindOfMarket(p.market); !slices.Contains(kinds[p.symbol], kind) {
-			kinds[p.symbol] = append(kinds[p.symbol], kind)
+		board, _ := meta.Interner.BoardFor(id)
+		out[id] = board
+	}
+	return out
+}
+
+func checkHoldoutTradableInstrument(req TrialRequest, id spec.InstrumentID, board spec.Board, devByVenueSym map[string]spec.MarketType) error {
+	inst, err := req.Registry.Instrument(id, board)
+	if err != nil {
+		return fmt.Errorf("%w: holdout instrument %s (%s): %w", ErrInvalidManifest, id.String(), board, err)
+	}
+	if inst.AssetClass != req.AssetClass {
+		return fmt.Errorf("%w: holdout instrument %s has asset_class %s, want %s", ErrInvalidManifest, id.String(), inst.AssetClass, req.AssetClass)
+	}
+	realm, ok := resolveInstrumentRealm(req, id)
+	if !ok {
+		return fmt.Errorf("%w: holdout instrument %s has no mapped realm in initial capital", ErrInvalidManifest, id.String())
+	}
+	if _, hasCap := req.InitialCapital[realm]; !hasCap && realm != req.DefaultRealm {
+		return fmt.Errorf("%w: holdout instrument %s realm %s has no initial capital", ErrInvalidManifest, id.String(), realm.String())
+	}
+	vsKey := string(id.VenueID) + ":" + id.NativeSymbol
+	if devMkt, seen := devByVenueSym[vsKey]; seen && devMkt != id.MarketType {
+		return fmt.Errorf("%w: %s switched market type from %s in dev to %s in holdout", ErrInvalidManifest, id.NativeSymbol, devMkt, id.MarketType)
+	}
+	return nil
+}
+
+func checkHoldoutMarkets(req TrialRequest, devMeta, holdMeta forward.ManifestMeta) error {
+	devSet := tradableInstrumentSet(devMeta)
+	holdSet := tradableInstrumentSet(holdMeta)
+	devByVenueSym := make(map[string]spec.MarketType, len(devSet))
+	for id := range devSet {
+		devByVenueSym[string(id.VenueID)+":"+id.NativeSymbol] = id.MarketType
+	}
+	shared := false
+	for id, board := range holdSet {
+		if err := checkHoldoutTradableInstrument(req, id, board, devByVenueSym); err != nil {
+			return err
+		}
+		if _, ok := devSet[id]; ok {
+			shared = true
 		}
 	}
-	return kinds
-}
-
-func checkHoldoutMarkets(req TrialRequest, devStream *timeline.Stream) holdoutPrecheck {
-	costMarket := req.Config.Costs.Market
-	dev := marketKindsOf(devStream, costMarket)
-	for f := range factsOf(req.HoldoutStream) {
-		p, priced := pricedFactOf(f, costMarket)
-		if !priced || p.market == 0 {
-			continue
-		}
-		judged, inDev := dev[p.symbol]
-		kind := instrument.KindOfMarket(p.market)
-		if !inDev && !tradesInAccount(costMarket, p.market) {
-			return holdoutPrecheck{
-				summary:        "holdout stream adds a symbol that the account cannot trade",
-				counterexample: fmt.Sprintf("%s is %s in the holdout and has no price in dev, account in %s", p.symbol, kind, ledger.MarketCurrency(costMarket)),
-			}
-		}
-		if inDev && !slices.Contains(judged, kind) {
-			return holdoutPrecheck{
-				summary:        "holdout stream puts a symbol of the dev stream on another market",
-				counterexample: fmt.Sprintf("%s is %s in the holdout and %s in dev", p.symbol, kind, strings.Join(judged, " and ")),
-			}
-		}
-	}
-	return holdoutPrecheck{ok: true}
-}
-
-func tradesInAccount(account, m instrument.Market) bool {
-	return m != instrument.MarketCryptoPerp && ledger.MarketCurrency(m) == ledger.MarketCurrency(account)
-}
-
-func tradableSymbolsOf(stream *timeline.Stream, account instrument.Market) iter.Seq[string] {
-	return func(yield func(string) bool) {
-		for f := range factsOf(stream) {
-			p, priced := pricedFactOf(f, account)
-			tradable := priced && (p.canFill || p.isBook) && tradesInAccount(account, cmp.Or(p.market, account))
-			if tradable && !yield(p.symbol) {
-				return
-			}
-		}
-	}
-}
-
-func CheckSharedSymbol(req TrialRequest) error {
-	if req.HoldoutStream == nil {
+	if shared {
 		return nil
 	}
-	account, judged := req.Config.Costs.Market, make(map[string]bool)
-	for sym := range tradableSymbolsOf(engine.FilterDevStream(req.Stream, req.Config.HoldoutStart), account) {
-		judged[sym] = true
-	}
-	first, unseen := "", make(map[string]bool)
-	for sym := range tradableSymbolsOf(req.HoldoutStream, account) {
-		if judged[sym] {
-			return nil
-		}
-		first, unseen[sym] = cmp.Or(first, sym), true
-	}
-	err := fmt.Errorf("%w: %d tradable symbols in development, first other symbol in the holdout %q", ErrNoSharedSymbol, len(judged), first)
 	if !req.SelectsByFilings {
-		return err
+		return fmt.Errorf("%w: %d tradable instruments in dev, %d in holdout", ErrNoSharedSymbol, len(devSet), len(holdSet))
 	}
-	if hasFilingOf(req.HoldoutStream, unseen) {
+	if hasTradableDisclosureOverlap(holdMeta) {
 		return nil
 	}
-	return fmt.Errorf("%w, and none of the %d tradable symbols in the holdout has a filing there", err, len(unseen))
+	return fmt.Errorf("%w: selects_by_filings holdout has no tradable instrument with a disclosure", ErrNoSharedSymbol)
 }
 
-func hasFilingOf(stream *timeline.Stream, symbols map[string]bool) bool {
-	for f := range factsOf(stream) {
-		if f.Kind == timeline.FactDisclosure && symbols[f.Symbol] {
+func hasTradableDisclosureOverlap(meta forward.ManifestMeta) bool {
+	if len(meta.TradableInstrumentKeys) == 0 || len(meta.DisclosureInstrumentKeys) == 0 {
+		return false
+	}
+	discSet := make(map[uint32]bool, len(meta.DisclosureInstrumentKeys))
+	for _, k := range meta.DisclosureInstrumentKeys {
+		discSet[k] = true
+	}
+	for _, k := range meta.TradableInstrumentKeys {
+		if discSet[k] {
 			return true
 		}
 	}
 	return false
 }
 
-func anyOrderCanFill(stream *timeline.Stream, cfg engine.RunConfig) bool {
-	chances, hasBook := make(map[string]int), make(map[string]bool)
-	var firstDecisionUs timeline.UtcMicros
-	for f := range factsOf(stream) {
-		firstDecisionUs = cmp.Or(firstDecisionUs, f.TS.Available.Micros())
-		p, priced := pricedFactOf(f, cfg.Costs.Market)
-		if !priced || !tradesInAccount(cfg.Costs.Market, cmp.Or(p.market, cfg.Costs.Market)) {
-			continue
+func resolveLiquidityPolicy(track string, policy spec.LiquidityPolicy, devMeta forward.ManifestMeta) (spec.LiquidityPolicy, error) {
+	if track == TrackAlpha {
+		if policy == "" || policy == spec.LiquidityAuto {
+			return spec.LiquidityVolumeCap, nil
 		}
-		hasBook[p.symbol] = hasBook[p.symbol] || p.isBook
-		if p.openUs <= firstDecisionUs {
-			continue
+		if policy == spec.LiquidityETFLP {
+			return "", ErrAlphaLiquidityPolicy
 		}
-		chances[p.symbol]++
-		if chances[p.symbol] > cfg.FillDelayBars && (p.canFill || hasBook[p.symbol]) {
-			return true
+		if policy == spec.LiquidityVolumeCap {
+			return policy, nil
+		}
+		return "", fmt.Errorf("court: unsupported liquidity_policy %q", policy)
+	}
+	if policy == "" || policy == spec.LiquidityAuto {
+		if devMeta.AssetClass == spec.AssetKRXEquity && allTradableAreETF(devMeta) {
+			return spec.LiquidityETFLP, nil
+		}
+		return spec.LiquidityVolumeCap, nil
+	}
+	if policy == spec.LiquidityVolumeCap || policy == spec.LiquidityETFLP {
+		return policy, nil
+	}
+	return "", fmt.Errorf("court: unsupported liquidity_policy %q", policy)
+}
+
+func allTradableAreETF(meta forward.ManifestMeta) bool {
+	if len(meta.TradableInstrumentKeys) == 0 || meta.Interner == nil {
+		return false
+	}
+	for _, k := range meta.TradableInstrumentKeys {
+		id, ok := meta.Interner.InstrumentByKey(k)
+		if !ok || id.MarketType != spec.MarketETF {
+			return false
 		}
 	}
-	return false
+	return true
 }

@@ -21,7 +21,7 @@ func w2etfMonthEnds(n int) []timeline.Date {
 }
 
 func w2etfHistory() totalReturnHistory {
-	return totalReturnHistory{series: make(map[string][]datedClose)}
+	return totalReturnHistory{Series: make(map[string][]datedClose)}
 }
 
 func w2etfAddMonthEnds(h totalReturnHistory, sym string, closes ...int64) {
@@ -61,7 +61,7 @@ func TestW2ETFTimeSeriesMomentumHoldsAssetsAheadOfCashAndSkipsTheLatestMonth(t *
 	for _, sym := range w2etfMultiAsset {
 		w2etfAddMonthEnds(h, sym, w2etfRamp(10_000, 9_000, 20_000)...)
 	}
-	h.series["069500"], h.series["133690"] = nil, nil
+	h.Series["069500"], h.Series["133690"] = nil, nil
 	w2etfAddMonthEnds(h, "069500", w2etfRamp(10_000, 11_000, 5_000)...)
 	w2etfAddMonthEnds(h, "133690", w2etfRamp(10_000, 10_300, 20_000)...)
 	w2etfAssertWeights(t, "etf_tsmom_12_1", h, map[string]int64{"069500": 833, w2etfCash: 833 * 11})
@@ -87,7 +87,7 @@ func TestW2ETFRelativeStrengthFillsLosingSlotsWithCash(t *testing.T) {
 		w2etfAddMonthEnds(h, sym, w2etfRamp(10_000, 10_000-int64(i)*10, 90_000)...)
 	}
 	for sym, end := range map[string]int64{"130680": 13_000, "143850": 12_000, "195930": 10_500} {
-		h.series[sym] = nil
+		h.Series[sym] = nil
 		w2etfAddMonthEnds(h, sym, w2etfRamp(10_000, end, 1_000)...)
 	}
 	w2etfAssertWeights(t, "etf_relative_strength", h, map[string]int64{"130680": 3333, "143850": 3333, w2etfCash: 3333})
@@ -121,7 +121,7 @@ func TestW2ETFSectorReversalBuysTheThreeWorstMonths(t *testing.T) {
 		w2etfAddMonthEnds(h, sym, 10_000, 10_000+int64(i-6)*100)
 	}
 	w2etfAssertWeights(t, "etf_sector_reversal_1m", h, map[string]int64{"091160": 3333, "091170": 3333, "091180": 3333})
-	h.series["091160"] = h.series["091160"][1:]
+	h.Series["091160"] = h.Series["091160"][1:]
 	w2etfAssertWeights(t, "etf_sector_reversal_1m", h, map[string]int64{"091170": 3333, "091180": 3333, "102960": 3333})
 }
 
@@ -139,7 +139,7 @@ func TestW2ETFEqualWeightDividesByListedAssets(t *testing.T) {
 }
 
 func w2etfAddDailyWave(h totalReturnHistory, sym string, sessions int, amplitudeWon int64) []float64 {
-	days := wp8bSessionsEndingAt(timeline.MakeDate(2023, time.December, 28), sessions+1)
+	days := w2etfSessionsEndingAt(timeline.MakeDate(2023, time.December, 28), sessions+1)
 	rets := make([]float64, 0, sessions)
 	prev := int64(0)
 	for i, d := range days {
@@ -169,7 +169,7 @@ func TestW2ETFDailyVolMatchesTheSampleStandardDeviationAtSubBasisPointScale(t *t
 	h := w2etfHistory()
 	for _, amplitude := range []int64{20, 300, 25_000} {
 		sym := w2etfSectors[0]
-		h.series[sym] = nil
+		h.Series[sym] = nil
 		want := w2etfSampleStd(w2etfAddDailyWave(h, sym, 252, amplitude))
 		got, ok, err := h.dailyVol(sym, w2etfSignalMonth, 252)
 		if err != nil || !ok {
@@ -222,13 +222,13 @@ func TestW2ETFLowVolPicksTheThreeQuietestSectors(t *testing.T) {
 		w2etfAddDailyWave(h, sym, 252, 5_000-int64(i)*100)
 	}
 	w2etfAssertWeights(t, "etf_sector_lowvol", h, map[string]int64{"117700": 3333, "140700": 3333, "140710": 3333})
-	h.series["140710"] = h.series["140710"][1:]
+	h.Series["140710"] = h.Series["140710"][1:]
 	w2etfAssertWeights(t, "etf_sector_lowvol", h, map[string]int64{"117680": 3333, "117700": 3333, "140700": 3333})
 	for _, sym := range w2etfSectors[1:] {
-		h.series[sym] = nil
+		h.Series[sym] = nil
 	}
 	w2etfAssertWeights(t, "etf_sector_lowvol", h, map[string]int64{"091160": 3333, w2etfCash: 6666})
-	h.series["091160"] = nil
+	h.Series["091160"] = nil
 	w2etfAssertWeights(t, "etf_sector_lowvol", h, nil)
 }
 
@@ -240,7 +240,7 @@ func TestW2ETFHistoryTurnsDistributionsAndSplitsIntoTotalReturn(t *testing.T) {
 	if err := h.applyDistribution(sym, wp9Px(500)); err != nil {
 		t.Fatal(err)
 	}
-	h.series[sym] = h.series[sym][:1]
+	h.Series[sym] = h.Series[sym][:1]
 	h.add(sym, timeline.MakeDate(2023, time.December, 28), wp9Px(9_500))
 	if ret, ok, err := h.windowReturn(sym, w2etfSignalMonth, returnWindow{months: 1}); err != nil || !ok || ret != 0 {
 		t.Fatalf("an ex-distribution drop equal to the payout must be a zero return, got %d ok=%v err=%v", ret, ok, err)

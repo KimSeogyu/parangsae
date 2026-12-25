@@ -17,10 +17,10 @@ import (
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/venue/venuehttp"
 )
 
 func TestPureGoCP949DecodeMatchesKoreanDisclosures(t *testing.T) {
@@ -377,17 +377,17 @@ func TestFetchCorpCodesCachedAndResolveMarketFromFiling(t *testing.T) {
 	cases := []struct {
 		cls  string
 		rm   string
-		want instrument.Market
+		want spec.Board
 		ok   bool
 	}{
-		{"E", "유", instrument.MarketKRXKOSPI, true},
-		{"E", "코정", instrument.MarketKRXKOSDAQ, true},
-		{"K", "넥", 0, false},
-		{"", "코넥스", 0, false},
-		{"Y", "", instrument.MarketKRXKOSPI, true},
-		{"K", "", instrument.MarketKRXKOSDAQ, true},
-		{"N", "", 0, false},
-		{"E", "", 0, false},
+		{"E", "유", spec.BoardKOSPI, true},
+		{"E", "코정", spec.BoardKOSDAQ, true},
+		{"K", "넥", "", false},
+		{"", "코넥스", "", false},
+		{"Y", "", spec.BoardKOSPI, true},
+		{"K", "", spec.BoardKOSDAQ, true},
+		{"N", "", "", false},
+		{"E", "", "", false},
 	}
 	for _, tc := range cases {
 		got, ok := ResolveMarketFromFiling(tc.cls, tc.rm)
@@ -493,7 +493,8 @@ func TestFetchCorpActionsBonusReductionRightsAndRevisionDedup(t *testing.T) {
 	if evs[1].Kind != ActionSplit || evs[1].EffectiveDate.ISO() != "2024-08-20" || evs[1].Num != 2_000_000 || evs[1].Den != 10_000_000 {
 		t.Fatalf("unexpected capital reduction event: %+v", evs[1])
 	}
-	if evs[2].Kind != ActionRightsIssue || evs[2].RceptNo != "20241005000200" || evs[2].EffectiveDate.ISO() != "2024-10-14" || evs[2].Num != 5_000_000 || evs[2].Den != 10_000_000 || evs[2].CashPerShare.Ticks() != 6_850*fixed.Scale {
+	wantIssuePx, _ := fixed.Int128FromInt(6_850)
+	if evs[2].Kind != ActionRightsIssue || evs[2].RceptNo != "20241005000200" || evs[2].EffectiveDate.ISO() != "2024-10-14" || evs[2].Num != 5_000_000 || evs[2].Den != 10_000_000 || evs[2].CashPerShare != wantIssuePx {
 		t.Fatalf("unexpected rights issue event (latest revision should win): %+v", evs[2])
 	}
 
@@ -592,27 +593,24 @@ func TestLinkAmendmentChainsAndExtractParentRceptNo(t *testing.T) {
 		t.Fatalf("LinkAmendmentChains failed: %v", err)
 	}
 	byRcept := make(map[string]RawDisclosure, len(linked))
-	idx := pit.NewDisclosureIndex()
 	for _, d := range linked {
 		byRcept[d.Item.RceptNo] = d
 		if d.Supersedes != "" && d.Supersedes >= d.Item.RceptNo {
 			t.Fatalf("Supersedes ordering violated: %s -> %s", d.Item.RceptNo, d.Supersedes)
 		}
-		if err := idx.Add(pit.DisclosureRecord{
-			RceptNo:     d.Item.RceptNo,
-			Supersedes:  d.Supersedes,
-			StockCode:   d.Item.StockCode,
-			ReportName:  d.Item.ReportNm,
-			EventTs:     d.EventTs,
-			AvailableTs: d.AvailableTs,
-		}); err != nil {
-			t.Fatalf("DisclosureIndex rejected linked record %s: %v", d.Item.RceptNo, err)
+		if d.AvailableTs <= 0 || d.EventTs <= 0 || d.AvailableTs < d.EventTs {
+			t.Fatalf("invalid causal timestamps on %s: event=%d avail=%d", d.Item.RceptNo, d.EventTs, d.AvailableTs)
+		}
+		if d.Supersedes != "" {
+			if _, ok := byRcept[d.Supersedes]; !ok {
+				t.Fatalf("supersedes %s missing prior disclosure for %s", d.Supersedes, d.Item.RceptNo)
+			}
 		}
 	}
 
 	r1 := byRcept["20240201000001"]
-	wantTs := timeline.MakeDate(2024, time.February, 1).KSTMarketOpenMicros() + 9*3600*1_000_000
-	if r1.Supersedes != "" || r1.AvailableTs.Micros() != wantTs || r1.EventTs.Micros() != wantTs || r1.TimeSource != TimeSourceEstimatedEOD1800KST {
+	wantTs := krxCalendar().SessionOpenMicros(timeline.MakeDate(2024, time.February, 1)) + spec.KRXEOD1800OffsetMicros
+	if r1.Supersedes != "" || r1.AvailableTs != wantTs || r1.EventTs != wantTs || r1.TimeSource != TimeSourceEstimatedEOD1800KST {
 		t.Fatalf("unexpected R1 defaults: %+v wantTs=%d", r1, wantTs)
 	}
 	if byRcept["20240210000002"].Supersedes != "20240201000001" {
@@ -892,7 +890,8 @@ func TestCorpActionWithdrawalTombstonesPostponedDedupAndStockSplits(t *testing.T
 	if evs[1].Kind != ActionSplit || evs[1].RceptNo != "20240401000200" || evs[1].EffectiveDate.ISO() != "2024-05-23" || evs[1].Num != 50_000_000 || evs[1].Den != 10_000_000 {
 		t.Fatalf("expected amended stock split event on 2024-05-23, got %+v", evs[1])
 	}
-	if evs[2].Kind != ActionRightsIssue || evs[2].RceptNo != "20240805000200" || evs[2].EffectiveDate.ISO() != "2024-09-24" || evs[2].CashPerShare.Ticks() != 6_500*fixed.Scale {
+	wantCash, _ := fixed.Int128FromInt(6_500)
+	if evs[2].Kind != ActionRightsIssue || evs[2].RceptNo != "20240805000200" || evs[2].EffectiveDate.ISO() != "2024-09-24" || evs[2].CashPerShare != wantCash {
 		t.Fatalf("expected postponed September rights offering superseding August schedule, got %+v", evs[2])
 	}
 
@@ -1014,5 +1013,37 @@ func TestCDATAPreservationZipMarkupFilterAndStalledPagination(t *testing.T) {
 	)
 	if err == nil || runawayCalls != 100 || strings.Contains(err.Error(), "RUNAWAY_SECRET_KEY") {
 		t.Fatalf("expected hard 100-page cap error with scrubbed key, got calls=%d err=%v", runawayCalls, err)
+	}
+}
+
+func TestCacheOpsAndHTTPGuards(t *testing.T) {
+	dir := t.TempDir()
+	cachePath := filepath.Join(dir, "sub", "cache.json")
+	if err := WriteCacheFile(cachePath, []byte(`{"ok":true}`)); err != nil {
+		t.Fatalf("WriteCacheFile: %v", err)
+	}
+	got, err := os.ReadFile(cachePath)
+	if err != nil || string(got) != `{"ok":true}` {
+		t.Fatalf("read back cache file: got=%q err=%v", got, err)
+	}
+	if err := RemoveCacheFile(cachePath); err != nil {
+		t.Fatalf("RemoveCacheFile: %v", err)
+	}
+	if _, err := os.Stat(cachePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected removed cache file, stat err=%v", err)
+	}
+
+	cInsecure := New("KEY", "http://opendart.fss.or.kr")
+	if _, err := cInsecure.FetchListPage(context.Background(), ListPageRequest{BgnDe: "20240101", EndDe: "20240131", Page: 1}); !errors.Is(err, venuehttp.ErrInsecureScheme) {
+		t.Fatalf("expected ErrInsecureScheme for non-loopback http, got %v", err)
+	}
+
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://example.com", http.StatusFound)
+	}))
+	defer redirSrv.Close()
+	cRedir := New("KEY", redirSrv.URL)
+	if _, err := cRedir.FetchListPage(context.Background(), ListPageRequest{BgnDe: "20240101", EndDe: "20240131", Page: 1}); !errors.Is(err, ErrRedirectRefused) {
+		t.Fatalf("expected ErrRedirectRefused on 302 redirect, got %v", err)
 	}
 }

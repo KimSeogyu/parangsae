@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -10,359 +12,294 @@ import (
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/court"
-	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/event/buyback"
 	"github.com/KimSeogyu/parangsae/internal/event/governance"
 	"github.com/KimSeogyu/parangsae/internal/event/mezzanine"
 	"github.com/KimSeogyu/parangsae/internal/event/rights"
 	"github.com/KimSeogyu/parangsae/internal/event/tender"
-	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/pit"
-	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func bbPrice(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
-func bbQty(v int64) fixed.Qty     { x, _ := fixed.QtyFromInt(v); return x }
-func bbTS(ev, av timeline.UtcMicros) timeline.Timestamps {
-	return timeline.Timestamps{
-		Event:     timeline.NewEventTs(ev),
-		Available: timeline.NewAvailableTs(av),
-		Received:  timeline.NewReceivedTs(av),
-	}
-}
-
-func bbDailyBars(sym string, mkt instrument.Market, start timeline.Date, n int, pxFn func(i int) (open, closePx, prevClose int64)) []timeline.Fact {
-	out := make([]timeline.Fact, 0, n)
-	d := start
-	for i := 0; i < n; i++ {
-		if i > 0 {
-			d = instrument.AddKRXTradingDays(d, 1)
+func bbBuildCryptoCarryFacts(t *testing.T, start timeline.Date) wp9Facts {
+	t.Helper()
+	var w wp9Facts
+	w.ensureInterner()
+	for _, sym := range []string{"BTCUSDT", "ETHUSDT"} {
+		spotID := spec.InstrumentID{VenueID: spec.VenueIDBinance, MarketType: spec.MarketSpot, NativeSymbol: sym}
+		perpID := spec.InstrumentID{VenueID: spec.VenueIDBinance, MarketType: spec.MarketPerp, NativeSymbol: sym}
+		spotKey := w.interner.Intern(spotID, spec.BoardSPOT)
+		perpKey := w.interner.Intern(perpID, spec.BoardPERP)
+		basePx := int64(50_000)
+		if sym == "ETHUSDT" {
+			basePx = 3_000
 		}
-		o, c, pc := pxFn(i)
-		av := d.KSTMarketCloseMicros()
-		out = append(out, timeline.Fact{
-			Kind:   timeline.FactBar,
-			Symbol: sym,
-			TS:     bbTS(av, av),
-			Payload: pit.MarketBar{
-				Symbol: sym, Market: mkt, Date: d,
-				RawOpen: bbPrice(o), RawHigh: bbPrice(max(o, c) + 500), RawLow: bbPrice(min(o, c) - 500), RawClose: bbPrice(c), PrevClose: bbPrice(pc),
-				Volume: bbQty(1_000_000), VerifiedRaw: true,
-			},
-		})
+		rate, _ := fixed.ParseInt128("0.0002")
+		for i := 0; i < 16; i++ {
+			av := int64(start.KSTMarketCloseMicros()) + int64(i)*3600*1_000_000
+			if i == 15 {
+				rate, _ = fixed.ParseInt128("-0.0002")
+			}
+			px := wp9Px(basePx)
+			w.facts = append(w.facts,
+				timeline.NewBarFact(w.nextTS(av, av), spotKey, timeline.BarPayload{
+					Symbol: sym, Date: start, Open: px, High: px, Low: px, Close: px, PrevClose: px,
+					Volume: wp9Qty(1_000), Flags: timeline.FactFlagBarVerifiedRaw,
+				}),
+				timeline.NewBarFact(w.nextTS(av, av), perpKey, timeline.BarPayload{
+					Symbol: sym, Date: start, Open: px, High: px, Low: px, Close: px, PrevClose: px,
+					Volume: wp9Qty(1_000), Flags: timeline.FactFlagBarVerifiedRaw,
+				}),
+				timeline.NewMarkIndexFact(w.nextTS(av, av), perpKey, timeline.MarkIndexPayload{
+					Mark: px, Index: px, UnderlyingRefClose: px,
+				}),
+				timeline.NewFundingRateFact(w.nextTS(av, av), perpKey, rate, fixed.Int128{}),
+			)
+		}
 	}
-	return out
+	return w
 }
 
-func TestBlackboxAll12StrategiesNonHollowCourtP1P2(t *testing.T) {
+func TestBlackboxAll13StrategiesNonHollowCourtP1P2(t *testing.T) {
 	t.Parallel()
-	start := timeline.MakeDate(2026, time.January, 2)
-	d1 := instrument.AddKRXTradingDays(start, 1)
-	d2 := instrument.AddKRXTradingDays(start, 2)
-	d15 := instrument.AddKRXTradingDays(start, 15)
-	initCash, _ := fixed.CashFromInt(50_000_000)
+	dates := wp9Sessions(timeline.MakeDate(2026, time.January, 2), 30)
+	start, d1, d2, d15 := dates[0], dates[1], dates[2], dates[15]
 
-	etfBars := append(
-		bbDailyBars("069500", instrument.MarketKRXETF, start, 30, func(i int) (int64, int64, int64) {
-			return int64(20_000 + max(0, i-1)*200), int64(20_000 + i*200), int64(20_000 + max(0, i-1)*200)
-		}),
-		bbDailyBars("114800", instrument.MarketKRXETF, start, 30, func(i int) (int64, int64, int64) {
-			return int64(30_000 - max(0, i-1)*100), int64(30_000 - i*100), int64(30_000 - max(0, i-1)*100)
-		})...,
-	)
-	var regimeSeries []timeline.Fact
-	for i := 0; i < 30; i++ {
-		d := instrument.AddKRXTradingDays(start, i)
-		av := d.KSTMarketCloseMicros()
-		for _, s := range []struct {
-			name string
-			unit pit.MetricUnit
-			exp  int8
-			val  int64
-		}{{"VKOSPI", pit.UnitIndex, -2, 1800}, {"USDKRW", pit.UnitIndex, -2, 133000}, {"KR_3Y_YIELD", pit.UnitBps, 0, 350}} {
-			regimeSeries = append(regimeSeries, timeline.Fact{
-				Kind: timeline.FactSeries, TS: bbTS(av, av),
-				Payload: pit.SeriesRecord{Date: d, Series: s.name, Unit: s.unit, Value: s.val, ScaleExp: s.exp, RevisionID: "eod", AvailableTs: timeline.NewAvailableTs(av)},
-			})
-		}
+	var etfW wp9Facts
+	prevA, prevB, prevC := int64(20_000), int64(30_000), int64(25_000)
+	for i, d := range dates {
+		curA := 20_000 + int64(i)*200
+		curB := 30_000 - int64(i)*100
+		curC := 25_000 + int64(i)*150
+		etfW.bar(d, "069500", spec.MarketETF, prevA, curA, prevA, true)
+		etfW.bar(d, "114800", spec.MarketETF, prevB, curB, prevB, true)
+		etfW.bar(d, "148070", spec.MarketETF, prevC, curC, prevC, true)
+		prevA, prevB, prevC = curA, curB, curC
 	}
-	stockBars := bbDailyBars("005930", instrument.MarketKRXKOSPI, start, 30, func(i int) (int64, int64, int64) {
-		return 50_000, 50_000, 50_000
+
+	regimeW := etfW.clone()
+	for _, d := range dates {
+		av := int64(d.KSTMarketCloseMicros())
+		regimeW.series(d, av, "VKOSPI", timeline.UnitINDEX, wp9Px(18))
+		regimeW.series(d, av, "USDKRW", timeline.UnitINDEX, wp9Px(1330))
+		regimeW.series(d, av, "KR_3Y_YIELD", timeline.UnitBPS, wp9Px(350))
+	}
+
+	var stockW wp9Facts
+	stockW.flatBars(dates, "005930", spec.MarketEquity, 50_000)
+
+	var pairW wp9Facts
+	prevLong, prevShort := int64(50_000), int64(50_000)
+	for i, d := range dates {
+		curLong := 50_000 + int64(i)*1_000
+		curShort := 50_000 - int64(i)*500
+		pairW.bar(d, "005930", spec.MarketEquity, prevLong, curLong, prevLong, true)
+		pairW.bar(d, "000660", spec.MarketEquity, prevShort, curShort, prevShort, true)
+		prevLong, prevShort = curLong, curShort
+	}
+
+	tenderW := stockW.clone()
+	tenderW.disclosure(int64(start.KSTMarketCloseMicros()), "005930", "20260102000001", "", tender.OfferDoc{
+		RceptNo: "20260102000001", RceptDate: start, StockCode: "005930",
+		OfferPrice: wp9Px(55_000), StartDate: start, EndDate: d15,
+		IsCash: true, Condition: tender.ConditionUnconditionalFull,
 	})
-	pairBars := append(
-		bbDailyBars("005930", instrument.MarketKRXKOSPI, start, 30, func(i int) (int64, int64, int64) {
-			prev := int64(50_000 + max(0, i-1)*1_000)
-			return prev, int64(50_000 + i*1_000), prev
-		}),
-		bbDailyBars("000660", instrument.MarketKRXKOSPI, start, 30, func(i int) (int64, int64, int64) {
-			prev := int64(50_000 - max(0, i-1)*500)
-			return prev, int64(50_000 - i*500), prev
-		})...,
-	)
-	nxtBars := []timeline.Fact{
-		{
-			Kind: timeline.FactBar, Symbol: "005930", TS: bbTS(start.KSTMarketCloseMicros(), start.KSTMarketCloseMicros()),
-			Payload: pit.MarketBar{
-				Symbol: "005930", Market: instrument.MarketKRXKOSPI, Session: instrument.SessionNXTAfter, Date: start,
-				RawOpen: bbPrice(50_000), RawHigh: bbPrice(51_500), RawLow: bbPrice(49_500), RawClose: bbPrice(51_000), PrevClose: bbPrice(50_000),
-				Volume: bbQty(1_000_000), VerifiedRaw: true,
-			},
-		},
-		{
-			Kind: timeline.FactBar, Symbol: "005930", TS: bbTS(d1.KSTMarketCloseMicros(), d1.KSTMarketCloseMicros()),
-			Payload: pit.MarketBar{
-				Symbol: "005930", Market: instrument.MarketKRXKOSPI, Session: instrument.SessionNXTAfter, Date: d1,
-				RawOpen: bbPrice(50_500), RawHigh: bbPrice(51_500), RawLow: bbPrice(50_000), RawClose: bbPrice(51_000), PrevClose: bbPrice(51_000),
-				Volume: bbQty(1_000_000), VerifiedRaw: true,
-			},
-		},
-	}
 
-	discFact := func(d timeline.Date, rcept string, payload any) timeline.Fact {
-		av := d.KSTMarketCloseMicros()
-		return timeline.Fact{
-			Kind:   timeline.FactDisclosure,
-			Symbol: "005930",
-			TS:     bbTS(d.KSTDayStartMicros(), av),
-			Payload: pit.DisclosureRecord{
-				RceptNo: rcept, StockCode: "005930", ReportName: "bb",
-				EventTs: timeline.NewEventTs(d.KSTDayStartMicros()), AvailableTs: timeline.NewAvailableTs(av),
-				Payload: payload,
-			},
-		}
-	}
+	rightsW := stockW.clone()
+	rightsW.disclosure(int64(start.KSTMarketCloseMicros()), "005930", "20260102000002", "", rights.RightsOfferingDoc{
+		RceptNo: "20260102000002", RceptDate: start, StockCode: "005930",
+		NewShares: wp9Qty(1000), IssuePrice: wp9Px(40_000), RecordDate: d2, ExRightsDate: d1,
+		Method: rights.MethodShareholderAllotment, DiscountBps: fixed.NewSignedBps(2_000),
+	})
 
-	mkFlow := func(d timeline.Date, series string, val int64) timeline.Fact {
-		av := d.KSTMarketCloseMicros()
-		return timeline.Fact{
-			Kind:   timeline.FactSeries,
-			Symbol: "005930",
-			TS:     bbTS(d.KSTDayStartMicros(), av),
-			Payload: pit.SeriesRecord{
-				Date: d, Series: series, Symbol: "005930", Unit: pit.UnitKRW, Value: val, AvailableTs: timeline.NewAvailableTs(av),
-			},
-		}
-	}
+	buybackW := stockW.clone()
+	buybackW.disclosure(int64(start.KSTMarketCloseMicros()), "005930", "20260102000003", "", buyback.Doc{
+		RceptNo: "20260102000003", RceptDate: start, StockCode: "005930",
+		Action: buyback.ActionAcquire, Shares: 100_000, AmountKRW: 5_000_000_000,
+	})
+
+	divW := stockW.clone()
+	divW.disclosure(int64(start.KSTMarketCloseMicros()), "005930", "20260102000004", "", governance.Doc{
+		RceptNo: "20260102000004", RceptDate: start, StockCode: "005930",
+		Kind: governance.EventDividend, RecordDate: wp9KRXCal().AddTradingDays(start, 8), DPS: 2_500,
+	})
+
+	cbW := stockW.clone()
+	cbW.disclosure(int64(start.KSTMarketCloseMicros()), "005930", "20260102000005", "", mezzanine.Doc{
+		RceptNo: "20260102000005", RceptDate: start, StockCode: "005930",
+		Bond: mezzanine.BondCB, Kind: mezzanine.EventRefix, PrevPrice: 5_000, ConversionPrice: 4_000, FloorRefixBps: fixed.MustBps(7_000),
+	})
+
+	flowW := stockW.clone()
+	flowW.seriesSym(start, int64(start.KSTMarketCloseMicros()), "FLOW_FOREIGN_NET_KRW", "005930", timeline.UnitKRW, wp9Px(100))
+	flowW.seriesSym(start, int64(start.KSTMarketCloseMicros()), "FLOW_PENSION_NET_KRW", "005930", timeline.UnitKRW, wp9Px(100))
+	flowW.seriesSym(d1, int64(d1.KSTMarketCloseMicros()), "FLOW_FOREIGN_NET_KRW", "005930", timeline.UnitKRW, wp9Px(200))
+	flowW.seriesSym(d1, int64(d1.KSTMarketCloseMicros()), "FLOW_PENSION_NET_KRW", "005930", timeline.UnitKRW, wp9Px(200))
+	flowW.seriesSym(d2, int64(d2.KSTMarketCloseMicros()), "FLOW_FOREIGN_NET_KRW", "005930", timeline.UnitKRW, wp9Px(300))
+	flowW.seriesSym(d2, int64(d2.KSTMarketCloseMicros()), "FLOW_PENSION_NET_KRW", "005930", timeline.UnitKRW, wp9Px(300))
+
+	var nxtW wp9Facts
+	nxtW.sessionBar(start, "005930", spec.MarketEquity, timeline.FactFlagBarSessionNXTAfter, 50_000, 51_000, 50_000, true)
+	nxtW.sessionBar(d1, "005930", spec.MarketEquity, timeline.FactFlagBarSessionNXTAfter, 50_500, 51_000, 51_000, true)
+	nxtW.disclosure(int64(start.KSTMarketCloseMicros()), "005930", "20260102000006", "", buyback.Doc{
+		RceptNo: "20260102000006", RceptDate: start, StockCode: "005930",
+		Action: buyback.ActionAcquire, Shares: 100_000, AmountKRW: 5_000_000_000,
+	})
+
+	cryptoW := bbBuildCryptoCarryFacts(t, start)
 
 	cases := []struct {
-		name  string
-		mkt   instrument.Market
-		short bool
-		facts []timeline.Fact
+		name string
+		w    wp9Facts
 	}{
-		{
-			name: "tender", mkt: instrument.MarketKRXKOSPI,
-			facts: append(append([]timeline.Fact(nil), stockBars...), discFact(start, "20260102000001", tender.OfferDoc{
-				RceptNo: "20260102000001", RceptDate: start, StockCode: "005930",
-				OfferPrice: bbPrice(55_000), StartDate: start, EndDate: d15,
-				IsCash: true, Condition: tender.ConditionUnconditionalFull,
-			})),
-		},
-		{
-			name: "rights", mkt: instrument.MarketKRXKOSPI,
-			facts: append(append([]timeline.Fact(nil), stockBars...), discFact(start, "20260102000002", rights.RightsOfferingDoc{
-				RceptNo: "20260102000002", RceptDate: start, StockCode: "005930",
-				NewShares: bbQty(1000), IssuePrice: bbPrice(40_000), RecordDate: d2, ExRightsDate: d1,
-				Method: rights.MethodShareholderAllotment, DiscountBps: fixed.NewBps(2_000),
-			})),
-		},
-		{name: "etf_cta", mkt: instrument.MarketKRXETF, facts: etfBars},
-		{name: "etf_risk_parity", mkt: instrument.MarketKRXETF, facts: etfBars},
-		{name: "regime_switch", mkt: instrument.MarketKRXETF, facts: append(append([]timeline.Fact(nil), etfBars...), regimeSeries...)},
-		{name: "residual_mom", mkt: instrument.MarketKRXKOSPI, facts: pairBars},
-		{
-			name: "buyback_cliff", mkt: instrument.MarketKRXKOSPI,
-			facts: append(append([]timeline.Fact(nil), stockBars...), discFact(start, "20260102000003", buyback.Doc{
-				RceptNo: "20260102000003", RceptDate: start, StockCode: "005930",
-				Action: buyback.ActionAcquire, Shares: 100_000, AmountKRW: 5_000_000_000,
-			})),
-		},
-		{
-			name: "dividend_carry", mkt: instrument.MarketKRXKOSPI,
-			facts: append(append([]timeline.Fact(nil), stockBars...), discFact(start, "20260102000004", governance.Doc{
-				RceptNo: "20260102000004", RceptDate: start, StockCode: "005930",
-				Kind: governance.EventDividend, RecordDate: instrument.AddKRXTradingDays(start, 8), DPS: 2_500,
-			})),
-		},
-		{
-			name: "cb_refix", mkt: instrument.MarketKRXKOSPI,
-			facts: append(append([]timeline.Fact(nil), stockBars...), discFact(start, "20260102000005", mezzanine.Doc{
-				RceptNo: "20260102000005", RceptDate: start, StockCode: "005930",
-				Bond: mezzanine.BondCB, Kind: mezzanine.EventRefix, PrevPrice: 5_000, ConversionPrice: 4_000, FloorRefixBps: fixed.NewBps(7_000),
-			})),
-		},
-		{
-			name: "flow_smart_money", mkt: instrument.MarketKRXKOSPI,
-			facts: append(append([]timeline.Fact(nil), stockBars...),
-				mkFlow(start, "FLOW_FOREIGN_NET_KRW", 100), mkFlow(start, "FLOW_PENSION_NET_KRW", 100),
-				mkFlow(d1, "FLOW_FOREIGN_NET_KRW", 200), mkFlow(d1, "FLOW_PENSION_NET_KRW", 200),
-				mkFlow(d2, "FLOW_FOREIGN_NET_KRW", 300), mkFlow(d2, "FLOW_PENSION_NET_KRW", 300),
-			),
-		},
-		{
-			name: "nxt_post_disclosure", mkt: instrument.MarketKRXKOSPI,
-			facts: append(nxtBars, discFact(start, "20260102000006", buyback.Doc{
-				RceptNo: "20260102000006", RceptDate: start, StockCode: "005930",
-				Action: buyback.ActionAcquire, Shares: 100_000, AmountKRW: 5_000_000_000,
-			})),
-		},
-		{name: "long_short_pair", mkt: instrument.MarketKRXKOSPI, short: true, facts: pairBars},
+		{"tender", tenderW},
+		{"rights", rightsW},
+		{"etf_cta", etfW},
+		{"etf_risk_parity", etfW},
+		{"regime_switch", regimeW},
+		{"residual_mom", pairW},
+		{"buyback_cliff", buybackW},
+		{"dividend_carry", divW},
+		{"cb_refix", cbW},
+		{"flow_smart_money", flowW},
+		{"nxt_post_disclosure", nxtW},
+		{"long_short_pair", pairW},
+		{"crypto_funding_carry", cryptoW},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			stream, err := timeline.NewStream(tc.facts)
-			if err != nil {
-				t.Fatal(err)
+			desc, ok := lookupStrategyByCLIKey(tc.name)
+			if !ok {
+				t.Fatalf("unknown strategy %q", tc.name)
 			}
-			factory, err := resolveStrategyFactory(tc.name)
-			if err != nil {
-				t.Fatal(err)
+			if tc.name == "crypto_funding_carry" {
+				runBlackboxCryptoCheck(t, desc, &tc.w)
+				return
 			}
-			cfg := engine.RunConfig{
-				Mode: execution.ModeBacktest, InitialCash: initCash,
-				Costs: instrument.DefaultKRXSchedule(tc.mkt), FillDelayBars: 1,
-				AllowShort: tc.short, ShortCollateralBps: fixed.NewBps(10_500), ShortMaturityDays: 90,
-				HoldoutStart: timeline.MakeDate(2027, time.January, 1),
-			}
-			res, err := engine.Run(stream, factory(), cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(res.Fills) == 0 {
+			res, _ := wp9Run(t, &tc.w, desc.Factory())
+			if res.FillCount == 0 {
 				t.Fatalf("hollow black-box check: strategy %s produced 0 fills", tc.name)
 			}
-			v, err := court.Judge(court.TrialRequest{
-				HypothesisID: "bb_nh_" + tc.name, PreregSHA256: "sha_bb_nh_" + tc.name, CumulativeTrialsM: 1,
-				Stream: stream, StrategyFactory: factory, Config: cfg,
-			})
+			_, fac := tc.w.memoryFactory()
+			req := wp9CourtRequest(t, fac, "dev", desc)
+			v, err := court.Judge(context.Background(), req)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !v.Propositions[0].Passed || !v.Propositions[1].Passed {
-				t.Fatalf("strategy %s failed P1/P2:\n%s", tc.name, court.FormatVerdict(v))
+				t.Fatalf("strategy %s failed P1/P2: %+v", tc.name, v.Propositions)
 			}
 		})
+	}
+}
+
+func runBlackboxCryptoCheck(t *testing.T, desc strategyDescriptor, w *wp9Facts) {
+	t.Helper()
+	facts, meta := w.build(spec.AssetCryptoSpotPerp, "dev")
+	meta.BarInterval = "1h"
+	fac := forward.NewMemoryFactIteratorFactory(facts, meta)
+	spotRealm := spec.Realm{Env: spec.EnvBacktest, VenueID: spec.VenueIDBinance, AccountID: "spot"}
+	perpRealm := spec.Realm{Env: spec.EnvBacktest, VenueID: spec.VenueIDBinance, AccountID: "perp"}
+	capUSDT := wp9Px(100_000)
+	instRealms := map[spec.InstrumentID]spec.Realm{
+		{VenueID: spec.VenueIDBinance, MarketType: spec.MarketSpot, NativeSymbol: "BTCUSDT"}: spotRealm,
+		{VenueID: spec.VenueIDBinance, MarketType: spec.MarketSpot, NativeSymbol: "ETHUSDT"}: spotRealm,
+		{VenueID: spec.VenueIDBinance, MarketType: spec.MarketPerp, NativeSymbol: "BTCUSDT"}: perpRealm,
+		{VenueID: spec.VenueIDBinance, MarketType: spec.MarketPerp, NativeSymbol: "ETHUSDT"}: perpRealm,
+	}
+	initCap := map[spec.Realm]map[spec.AssetID]fixed.Int128{
+		spotRealm: {spec.AssetUSDT: capUSDT},
+		perpRealm: {spec.AssetUSDT: capUSDT},
+	}
+	sha, _ := strategyCodeSHA256(desc.StrategyID)
+	src, _, err := fac.Open("dev", forward.RangeFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := runtime.RunConfig{
+		Mode: runtime.RunModeSimulatedBacktest, Registry: wp9Registry(t), Interner: meta.Interner,
+		DefaultRealm: spotRealm, DefaultSleeveID: "default", InstrumentRealms: instRealms,
+		InitialCapital: initCap, ReportingCurrency: spec.AssetUSDT, BarInterval: "1h",
+		EvalReturnInterval: spec.ReturnInterval1H, FillDelayBars: 1, CostStressMultiplier: 1,
+		LiquidityPolicy: spec.LiquidityVolumeCap, MaxParticipationBps: fixed.MustBps(1000),
+	}
+	res, err := runtime.Run(context.Background(), cfg, src, desc.Factory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FillCount == 0 {
+		t.Fatalf("crypto_funding_carry produced 0 fills")
+	}
+	v, err := court.Judge(context.Background(), court.TrialRequest{
+		Track: court.TrackAlpha, HypothesisID: "bb_nh_crypto", StrategyID: desc.StrategyID,
+		StrategyFactory: desc.Factory, StrategyCodeSHA256: sha, Registry: wp9Registry(t),
+		FactFactory: fac, DevManifestPath: "dev", AssetClass: spec.AssetCryptoSpotPerp,
+		DefaultRealm: spotRealm, InstrumentRealms: instRealms, InitialCapital: initCap,
+		ReportingCurrency: spec.AssetUSDT, EvalReturnInterval: spec.ReturnInterval1H,
+		LiquidityPolicy: spec.LiquidityVolumeCap, MaxParticipationBps: fixed.MustBps(1000),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.Propositions[0].Passed || !v.Propositions[1].Passed {
+		t.Fatalf("crypto_funding_carry failed P1/P2: %+v", v.Propositions)
 	}
 }
 
 func TestBlackboxStrategyTargetedCounterexamples(t *testing.T) {
 	t.Parallel()
-	d0 := timeline.MakeDate(2026, time.February, 2)
-	d1 := timeline.MakeDate(2026, time.February, 3)
-	d2 := timeline.MakeDate(2026, time.February, 4)
-	d3 := timeline.MakeDate(2026, time.February, 5)
-	initCash, _ := fixed.CashFromInt(20_000_000)
+	dates := wp9Sessions(timeline.MakeDate(2026, time.February, 2), 26)
+	d0, d1, d2 := dates[0], dates[1], dates[2]
 
-	zeroFlowFacts := []timeline.Fact{
-		{Kind: timeline.FactBar, Symbol: "005930", TS: bbTS(d0.KSTDayStartMicros(), d0.KSTMarketCloseMicros()), Payload: pit.MarketBar{Symbol: "005930", Market: instrument.MarketKRXKOSPI, Date: d0, RawOpen: bbPrice(50_000), RawHigh: bbPrice(51_000), RawLow: bbPrice(49_000), RawClose: bbPrice(50_000), PrevClose: bbPrice(50_000), Volume: bbQty(1_000_000), VerifiedRaw: true}},
-		{Kind: timeline.FactBar, Symbol: "005930", TS: bbTS(d1.KSTDayStartMicros(), d1.KSTMarketCloseMicros()), Payload: pit.MarketBar{Symbol: "005930", Market: instrument.MarketKRXKOSPI, Date: d1, RawOpen: bbPrice(50_000), RawHigh: bbPrice(51_000), RawLow: bbPrice(49_000), RawClose: bbPrice(50_000), PrevClose: bbPrice(50_000), Volume: bbQty(1_000_000), VerifiedRaw: true}},
-		{Kind: timeline.FactBar, Symbol: "005930", TS: bbTS(d2.KSTDayStartMicros(), d2.KSTMarketCloseMicros()), Payload: pit.MarketBar{Symbol: "005930", Market: instrument.MarketKRXKOSPI, Date: d2, RawOpen: bbPrice(50_000), RawHigh: bbPrice(51_000), RawLow: bbPrice(49_000), RawClose: bbPrice(50_000), PrevClose: bbPrice(50_000), Volume: bbQty(1_000_000), VerifiedRaw: true}},
-		{Kind: timeline.FactBar, Symbol: "005930", TS: bbTS(d3.KSTDayStartMicros(), d3.KSTMarketCloseMicros()), Payload: pit.MarketBar{Symbol: "005930", Market: instrument.MarketKRXKOSPI, Date: d3, RawOpen: bbPrice(50_000), RawHigh: bbPrice(51_000), RawLow: bbPrice(49_000), RawClose: bbPrice(50_000), PrevClose: bbPrice(50_000), Volume: bbQty(1_000_000), VerifiedRaw: true}},
-		{Kind: timeline.FactSeries, Symbol: "005930", TS: bbTS(d0.KSTDayStartMicros(), d0.KSTMarketCloseMicros()), Payload: pit.SeriesRecord{Series: "FLOW_FOREIGN_NET_KRW", Symbol: "005930", Date: d0, Unit: pit.UnitKRW, Value: 100, AvailableTs: timeline.NewAvailableTs(d0.KSTMarketCloseMicros())}},
-		{Kind: timeline.FactSeries, Symbol: "005930", TS: bbTS(d0.KSTDayStartMicros(), d0.KSTMarketCloseMicros()), Payload: pit.SeriesRecord{Series: "FLOW_PENSION_NET_KRW", Symbol: "005930", Date: d0, Unit: pit.UnitKRW, Value: 100, AvailableTs: timeline.NewAvailableTs(d0.KSTMarketCloseMicros())}},
-		{Kind: timeline.FactSeries, Symbol: "005930", TS: bbTS(d1.KSTDayStartMicros(), d1.KSTMarketCloseMicros()), Payload: pit.SeriesRecord{Series: "FLOW_FOREIGN_NET_KRW", Symbol: "005930", Date: d1, Unit: pit.UnitKRW, Value: 0, AvailableTs: timeline.NewAvailableTs(d1.KSTMarketCloseMicros())}},
-		{Kind: timeline.FactSeries, Symbol: "005930", TS: bbTS(d1.KSTDayStartMicros(), d1.KSTMarketCloseMicros()), Payload: pit.SeriesRecord{Series: "FLOW_PENSION_NET_KRW", Symbol: "005930", Date: d1, Unit: pit.UnitKRW, Value: 100, AvailableTs: timeline.NewAvailableTs(d1.KSTMarketCloseMicros())}},
-		{Kind: timeline.FactSeries, Symbol: "005930", TS: bbTS(d2.KSTDayStartMicros(), d2.KSTMarketCloseMicros()), Payload: pit.SeriesRecord{Series: "FLOW_FOREIGN_NET_KRW", Symbol: "005930", Date: d2, Unit: pit.UnitKRW, Value: 100, AvailableTs: timeline.NewAvailableTs(d2.KSTMarketCloseMicros())}},
-		{Kind: timeline.FactSeries, Symbol: "005930", TS: bbTS(d2.KSTDayStartMicros(), d2.KSTMarketCloseMicros()), Payload: pit.SeriesRecord{Series: "FLOW_PENSION_NET_KRW", Symbol: "005930", Date: d2, Unit: pit.UnitKRW, Value: 100, AvailableTs: timeline.NewAvailableTs(d2.KSTMarketCloseMicros())}},
-		{Kind: timeline.FactSeries, Symbol: "005930", TS: bbTS(d2.KSTDayStartMicros(), d2.KSTMarketCloseMicros()+1), Payload: pit.SeriesRecord{Series: "FLOW_FOREIGN_NET_KRW", Symbol: "005930", Date: d2, Unit: pit.UnitKRW, Value: 200, RevisionID: "r2", AvailableTs: timeline.NewAvailableTs(d2.KSTMarketCloseMicros() + 1)}},
-		{Kind: timeline.FactSeries, Symbol: "005930", TS: bbTS(d2.KSTDayStartMicros(), d2.KSTMarketCloseMicros()+1), Payload: pit.SeriesRecord{Series: "FLOW_PENSION_NET_KRW", Symbol: "005930", Date: d2, Unit: pit.UnitKRW, Value: 200, RevisionID: "r2", AvailableTs: timeline.NewAvailableTs(d2.KSTMarketCloseMicros() + 1)}},
+	var zeroFlowW wp9Facts
+	zeroFlowW.flatBars(dates[:4], "005930", spec.MarketEquity, 50_000)
+	zeroFlowW.seriesSym(d0, int64(d0.KSTMarketCloseMicros()), "FLOW_FOREIGN_NET_KRW", "005930", timeline.UnitKRW, wp9Px(100))
+	zeroFlowW.seriesSym(d0, int64(d0.KSTMarketCloseMicros()), "FLOW_PENSION_NET_KRW", "005930", timeline.UnitKRW, wp9Px(100))
+	zeroFlowW.seriesSym(d1, int64(d1.KSTMarketCloseMicros()), "FLOW_FOREIGN_NET_KRW", "005930", timeline.UnitKRW, wp9Px(0))
+	zeroFlowW.seriesSym(d1, int64(d1.KSTMarketCloseMicros()), "FLOW_PENSION_NET_KRW", "005930", timeline.UnitKRW, wp9Px(100))
+	zeroFlowW.seriesSym(d2, int64(d2.KSTMarketCloseMicros()), "FLOW_FOREIGN_NET_KRW", "005930", timeline.UnitKRW, wp9Px(100))
+	zeroFlowW.seriesSym(d2, int64(d2.KSTMarketCloseMicros()), "FLOW_PENSION_NET_KRW", "005930", timeline.UnitKRW, wp9Px(100))
+	zeroFlowW.seriesSym(d2, int64(d2.KSTMarketCloseMicros())+1, "FLOW_FOREIGN_NET_KRW", "005930", timeline.UnitKRW, wp9Px(200))
+	zeroFlowW.seriesSym(d2, int64(d2.KSTMarketCloseMicros())+1, "FLOW_PENSION_NET_KRW", "005930", timeline.UnitKRW, wp9Px(200))
+	if zRes, _ := wp9Run(t, &zeroFlowW, newFlowSmartMoneyStrat(3, 2, 10)); zRes.FillCount != 0 {
+		t.Fatalf("flow_smart_money must reject exact-zero flow and same-date revision stuffing, got %d fills", zRes.FillCount)
 	}
-	zStream, err := timeline.NewStream(zeroFlowFacts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	zRes, err := engine.Run(zStream, &flowSmartMoneyStrat{streakDays: 3, exitSellDays: 2, holdDays: 10}, engine.RunConfig{
-		Mode: execution.ModeBacktest, InitialCash: initCash, Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1,
+
+	var nxtBadW wp9Facts
+	nxtBadW.sessionBar(d0, "005930", spec.MarketEquity, timeline.FactFlagBarSessionNXTAfter, 50_000, 50_000, 0, true)
+	nxtBadW.disclosure(int64(d0.KSTMarketCloseMicros()), "005930", "20260202000001", "", buyback.Doc{
+		RceptNo: "20260202000001", RceptDate: d0, StockCode: "005930", Action: buyback.ActionAcquire, Shares: 1000,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(zRes.Fills) != 0 {
-		t.Fatalf("flow_smart_money must reject exact-zero flow and same-date revision stuffing, got %+v", zRes.Fills)
+	nxtBadW.sessionBar(d1, "005930", spec.MarketEquity, timeline.FactFlagBarSessionNXTAfter, 53_000, 53_000, 50_000, true)
+	if nRes, _ := wp9Run(t, &nxtBadW, newNXTPostDisclosureStrat(600, 5)); nRes.FillCount != 0 {
+		t.Fatalf("nxt_post_disclosure must reject PrevClose==0 and exact +600bps gap, got %d fills", nRes.FillCount)
 	}
 
-	nxtBadFacts := []timeline.Fact{
-		{Kind: timeline.FactBar, Symbol: "005930", TS: bbTS(d0.KSTMarketCloseMicros(), d0.KSTMarketCloseMicros()), Payload: pit.MarketBar{Symbol: "005930", Market: instrument.MarketKRXKOSPI, Session: instrument.SessionNXTAfter, Date: d0, RawOpen: bbPrice(50_000), RawHigh: bbPrice(51_000), RawLow: bbPrice(49_000), RawClose: bbPrice(50_000), PrevClose: bbPrice(0), Volume: bbQty(1_000_000), VerifiedRaw: true}},
-		{Kind: timeline.FactDisclosure, Symbol: "005930", TS: bbTS(d0.KSTDayStartMicros(), d0.KSTMarketCloseMicros()), Payload: pit.DisclosureRecord{RceptNo: "20260202000001", StockCode: "005930", EventTs: timeline.NewEventTs(d0.KSTDayStartMicros()), AvailableTs: timeline.NewAvailableTs(d0.KSTMarketCloseMicros()), Payload: buyback.Doc{RceptNo: "20260202000001", RceptDate: d0, StockCode: "005930", Action: buyback.ActionAcquire, Shares: 1000}}},
-		{Kind: timeline.FactBar, Symbol: "005930", TS: bbTS(d1.KSTMarketCloseMicros(), d1.KSTMarketCloseMicros()), Payload: pit.MarketBar{Symbol: "005930", Market: instrument.MarketKRXKOSPI, Session: instrument.SessionNXTAfter, Date: d1, RawOpen: bbPrice(53_000), RawHigh: bbPrice(54_000), RawLow: bbPrice(52_000), RawClose: bbPrice(53_000), PrevClose: bbPrice(50_000), Volume: bbQty(1_000_000), VerifiedRaw: true}},
-	}
-	nStream, err := timeline.NewStream(nxtBadFacts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	nRes, err := engine.Run(nStream, &nxtPostDisclosureStrat{maxGapBps: 600, holdDays: 5}, engine.RunConfig{
-		Mode: execution.ModeBacktest, InitialCash: initCash, Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1,
+	var cbW wp9Facts
+	cbW.flatBars(dates, "005930", spec.MarketEquity, 50_000)
+	cbW.disclosure(int64(d0.KSTMarketCloseMicros()), "005930", "20260202000010", "", mezzanine.Doc{
+		RceptNo: "20260202000010", RceptDate: d0, StockCode: "005930", Bond: mezzanine.BondCB, Kind: mezzanine.EventRefix, PrevPrice: 5_000, ConversionPrice: 5_000, FloorRefixBps: fixed.MustBps(7_000),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(nRes.Fills) != 0 {
-		t.Fatalf("nxt_post_disclosure must reject PrevClose==0 and exact +600bps gap, got %+v", nRes.Fills)
-	}
-
-	cbBars := bbDailyBars("005930", instrument.MarketKRXKOSPI, d0, 26, func(i int) (int64, int64, int64) { return 50_000, 50_000, 50_000 })
-	cbFacts := append(cbBars,
-		timeline.Fact{Kind: timeline.FactDisclosure, Symbol: "005930", TS: bbTS(d0.KSTDayStartMicros(), d0.KSTMarketCloseMicros()), Payload: pit.DisclosureRecord{RceptNo: "20260202000010", StockCode: "005930", EventTs: timeline.NewEventTs(d0.KSTDayStartMicros()), AvailableTs: timeline.NewAvailableTs(d0.KSTMarketCloseMicros()), Payload: mezzanine.Doc{RceptNo: "20260202000010", RceptDate: d0, StockCode: "005930", Bond: mezzanine.BondCB, Kind: mezzanine.EventRefix, PrevPrice: 5_000, ConversionPrice: 5_000, FloorRefixBps: fixed.NewBps(7_000)}}},
-		timeline.Fact{Kind: timeline.FactDisclosure, Symbol: "005930", TS: bbTS(d1.KSTDayStartMicros(), d1.KSTMarketCloseMicros()), Payload: pit.DisclosureRecord{RceptNo: "20260203000011", StockCode: "005930", EventTs: timeline.NewEventTs(d1.KSTDayStartMicros()), AvailableTs: timeline.NewAvailableTs(d1.KSTMarketCloseMicros()), Payload: mezzanine.Doc{RceptNo: "20260203000011", RceptDate: d1, StockCode: "005930", Bond: mezzanine.BondCB, Kind: mezzanine.EventRefix, PrevPrice: 5_000, ConversionPrice: 4_000, FloorRefixBps: fixed.NewBps(7_000)}}},
-		timeline.Fact{Kind: timeline.FactDisclosure, Symbol: "005930", TS: bbTS(d2.KSTDayStartMicros(), d2.KSTMarketCloseMicros()), Payload: pit.DisclosureRecord{RceptNo: "20260204000012", Supersedes: "20260203000011", StockCode: "005930", EventTs: timeline.NewEventTs(d2.KSTDayStartMicros()), AvailableTs: timeline.NewAvailableTs(d2.KSTMarketCloseMicros()), Payload: mezzanine.Doc{RceptNo: "20260204000012", RceptDate: d2, StockCode: "005930", Bond: mezzanine.BondCB, Kind: mezzanine.EventRefix, PrevPrice: 5_000, ConversionPrice: 4_000, FloorRefixBps: fixed.NewBps(7_000)}}},
-	)
-	cbStream, err := timeline.NewStream(cbFacts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cbRes, err := engine.Run(cbStream, &cbRefixStrat{holdDays: 20}, engine.RunConfig{
-		Mode: execution.ModeBacktest, InitialCash: initCash, Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1,
+	cbW.disclosure(int64(d1.KSTMarketCloseMicros()), "005930", "20260203000011", "", mezzanine.Doc{
+		RceptNo: "20260203000011", RceptDate: d1, StockCode: "005930", Bond: mezzanine.BondCB, Kind: mezzanine.EventRefix, PrevPrice: 5_000, ConversionPrice: 4_000, FloorRefixBps: fixed.MustBps(7_000),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cbRes.Fills) != 2 {
-		t.Fatalf("cb_refix must ignore zero-change refix and NOT re-enter on superseded amendment after exit (want 2 fills, got %d: %+v)", len(cbRes.Fills), cbRes.Fills)
-	}
-
-	futureUs := timeline.MakeDate(2026, time.January, 5).KSTMarketCloseMicros()
-	decisionUs := timeline.MakeDate(2026, time.January, 2).KSTMarketCloseMicros()
-	adapter := newLiveStrategyAdapter(&w10BuyOnceStrat{sym: "005930", qty: bbQty(1), date: timeline.MakeDate(2026, time.January, 5)})
-	led := ledger.New(initCash, ledger.AccountingFIFO)
-	ords, err := adapter.EvaluateCycle(liveEvalRequest{
-		led:                led,
-		availableCashTicks: initCash.Ticks(),
-		decision:           timeline.NewDecisionTime(decisionUs),
-		date:               timeline.MakeDate(2026, time.January, 2),
-		facts: []timeline.Fact{
-			{
-				Kind:   timeline.FactBar,
-				Symbol: "005930",
-				TS:     bbTS(futureUs, futureUs),
-				Payload: pit.MarketBar{
-					Symbol: "005930", Market: instrument.MarketKRXKOSPI, Date: timeline.MakeDate(2026, time.January, 5),
-					RawOpen: bbPrice(50_000), RawHigh: bbPrice(51_000), RawLow: bbPrice(49_000), RawClose: bbPrice(50_000), Volume: bbQty(100_000), VerifiedRaw: true,
-				},
-			},
-		},
+	cbW.disclosure(int64(d2.KSTMarketCloseMicros()), "005930", "20260204000012", "20260203000011", mezzanine.Doc{
+		RceptNo: "20260204000012", RceptDate: d2, StockCode: "005930", Bond: mezzanine.BondCB, Kind: mezzanine.EventRefix, PrevPrice: 5_000, ConversionPrice: 4_000, FloorRefixBps: fixed.MustBps(7_000),
 	})
-	if err != nil || len(ords) != 0 {
-		t.Fatalf("expected future fact blocked before ingestion, got ords=%+v err=%v", ords, err)
-	}
-	if _, leaked := adapter.feed.LatestBar("005930"); leaked {
-		t.Fatalf("future bar leaked into LiveFeedState.latestBars")
-	}
-	if err := isKISSupportedOrder(execution.OrderRequest{Type: execution.OrderMarket, TIF: execution.TIFDay, LocateID: "NSDS-1"}); err == nil {
-		t.Fatalf("expected LocateID order blocked before PRE_SUBMIT")
+	if cbRes, _ := wp9Run(t, &cbW, newCBRefixStrat(20)); cbRes.FillCount != 2 {
+		t.Fatalf("cb_refix must ignore zero-change refix and NOT re-enter on superseded amendment after exit (want 2 fills, got %d)", cbRes.FillCount)
 	}
 
-	badRec := streamjsonl.Record{
-		Kind: "corp_action", Date: d0, Symbol: "005930", Market: "KRX_KOSPI",
-		CorpAction: &streamjsonl.CorpAction{ActionKind: "SPLIT", Num: 2, Den: 1, TaxBps: fixed.NewBps(10)},
-	}
-	badPath := filepath.Join(t.TempDir(), "bad_tax.jsonl")
-	if err := WriteStreamJSONL(badPath, []streamjsonl.Record{badRec}); err == nil || !strings.Contains(err.Error(), "SPLIT") {
-		t.Fatalf("expected SPLIT with TaxBps!=0 rejected by WriteStreamJSONL, got %v", err)
+	futureEv := int64(timeline.MakeDate(2026, time.January, 5).KSTMarketCloseMicros())
+	earlyAv := int64(timeline.MakeDate(2026, time.January, 2).KSTMarketCloseMicros())
+	if _, err := timeline.NewStream([]timeline.Fact{
+		timeline.NewBarFact(timeline.Timestamps{SourceEvent: futureEv, SourceAvailable: earlyAv, LocalReceived: earlyAv, IngestSeq: 1}, 1, timeline.BarPayload{Close: wp9Px(50_000)}),
+	}); !errors.Is(err, timeline.ErrAcausalTimestamp) {
+		t.Fatalf("expected ErrAcausalTimestamp when SourceAvailable < SourceEvent, got %v", err)
 	}
 
 	csvPath := filepath.Join(t.TempDir(), "retro.csv")
@@ -371,14 +308,20 @@ func TestBlackboxStrategyTargetedCounterexamples(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logBuf bytes.Buffer
-	err = runCollectWithEnv([]string{
-		"--symbols", "005930",
+	outDir := t.TempDir()
+	m := newWP5Market(t)
+	m.kisRows["005930"] = wp5FlatRows(timeline.MakeDate(2024, time.December, 2), timeline.MakeDate(2024, time.December, 30), 50_000)
+	srv := m.start()
+	err := runCollectWithEnv([]string{
+		"--symbols", "005930:KOSPI",
 		"--from", "20241201",
 		"--to", "20241231",
-		"--out-dir", t.TempDir(),
-		"--stream-out", filepath.Join(t.TempDir(), "s.jsonl"),
+		"--kis",
+		"--out-dir", outDir,
+		"--manifest-out", filepath.Join(outDir, "manifest.json"),
+		"--cache-dir", t.TempDir(),
 		"--series-csv", csvPath,
-	}, collectEnv{}, slog.New(slog.NewTextHandler(&logBuf, nil)))
+	}, wp5Env(t, srv, wp5KST(2025, time.January, 10, 12, 0)), slog.New(slog.NewTextHandler(&logBuf, nil)))
 	if err == nil || !strings.Contains(err.Error(), "holdout series") {
 		t.Fatalf("expected retroactive available_ts in --series-csv blocked by holdout gate, got err=%v logs=%s", err, logBuf.String())
 	}

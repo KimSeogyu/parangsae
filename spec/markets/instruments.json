@@ -1,0 +1,193 @@
+{
+  "schema_version": 2,
+  "instruments": [
+    {
+      "instrument_id": "KRX:equity:*",
+      "board": "KOSPI",
+      "asset_class": "KRX_EQUITY",
+      "underlying_code": "*",
+      "allow_fractional_qty": false,
+      "corp_actions": [
+        "cash_dividend",
+        "stock_dividend",
+        "split",
+        "reverse_split",
+        "spinoff",
+        "capital_reduction",
+        "rights_entitlement",
+        "rights_exercise",
+        "delist",
+        "tender_pro_rata",
+        "appraisal_lock",
+        "appraisal_settle"
+      ],
+      "base_currency": "*"
+    },
+    {
+      "instrument_id": "KRX:equity:*",
+      "board": "KOSDAQ",
+      "asset_class": "KRX_EQUITY",
+      "underlying_code": "*",
+      "allow_fractional_qty": false,
+      "corp_actions": [
+        "cash_dividend",
+        "stock_dividend",
+        "split",
+        "reverse_split",
+        "spinoff",
+        "capital_reduction",
+        "rights_entitlement",
+        "rights_exercise",
+        "delist",
+        "tender_pro_rata",
+        "appraisal_lock",
+        "appraisal_settle"
+      ],
+      "base_currency": "*"
+    },
+    {
+      "instrument_id": "KRX:etf:*",
+      "board": "ETF",
+      "asset_class": "KRX_EQUITY",
+      "underlying_code": "*",
+      "allow_fractional_qty": false,
+      "corp_actions": [
+        "cash_dividend",
+        "stock_dividend",
+        "split",
+        "reverse_split",
+        "delist"
+      ],
+      "base_currency": "*"
+    },
+    {
+      "instrument_id": "BINANCE:spot:BTCUSDT",
+      "board": "SPOT",
+      "asset_class": "CRYPTO_SPOT_PERP",
+      "underlying_code": "BTC",
+      "allow_fractional_qty": true,
+      "corp_actions": [],
+      "base_currency": "BTC"
+    },
+    {
+      "instrument_id": "BINANCE:spot:ETHUSDT",
+      "board": "SPOT",
+      "asset_class": "CRYPTO_SPOT_PERP",
+      "underlying_code": "ETH",
+      "allow_fractional_qty": true,
+      "corp_actions": [],
+      "base_currency": "ETH"
+    },
+    {
+      "instrument_id": "BINANCE:spot:BNBUSDT",
+      "board": "SPOT",
+      "asset_class": "CRYPTO_SPOT_PERP",
+      "underlying_code": "BNB",
+      "allow_fractional_qty": true,
+      "corp_actions": [],
+      "base_currency": "BNB"
+    },
+    {
+      "instrument_id": "BINANCE:perp:BTCUSDT",
+      "board": "PERP",
+      "asset_class": "CRYPTO_SPOT_PERP",
+      "underlying_code": "BTC",
+      "allow_fractional_qty": true,
+      "corp_actions": [],
+      "base_currency": "BTC"
+    },
+    {
+      "instrument_id": "BINANCE:perp:ETHUSDT",
+      "board": "PERP",
+      "asset_class": "CRYPTO_SPOT_PERP",
+      "underlying_code": "ETH",
+      "allow_fractional_qty": true,
+      "corp_actions": [],
+      "base_currency": "ETH"
+    },
+    {
+      "instrument_id": "US:equity:AAPL",
+      "board": "US",
+      "asset_class": "US_EQUITY",
+      "underlying_code": "AAPL",
+      "allow_fractional_qty": false,
+      "corp_actions": [
+        "cash_dividend",
+        "stock_dividend",
+        "split",
+        "reverse_split",
+        "spinoff",
+        "delist"
+      ],
+      "base_currency": "AAPL"
+    },
+    {
+      "instrument_id": "US:equity:MSFT",
+      "board": "US",
+      "asset_class": "US_EQUITY",
+      "underlying_code": "MSFT",
+      "allow_fractional_qty": false,
+      "corp_actions": [
+        "cash_dividend",
+        "stock_dividend",
+        "split",
+        "reverse_split",
+        "spinoff",
+        "delist"
+      ],
+      "base_currency": "MSFT"
+    },
+    {
+      "instrument_id": "US:equity:DEMO",
+      "board": "US",
+      "asset_class": "US_EQUITY",
+      "underlying_code": "DEMO",
+      "allow_fractional_qty": false,
+      "corp_actions": [
+        "cash_dividend",
+        "stock_dividend",
+        "split",
+        "reverse_split",
+        "spinoff",
+        "delist"
+      ],
+      "base_currency": "DEMO"
+    },
+    {
+      "instrument_id": "HYPERLIQUID:perp:BTC",
+      "board": "PERP",
+      "asset_class": "CRYPTO_SPOT_PERP",
+      "underlying_code": "BTC",
+      "allow_fractional_qty": true,
+      "corp_actions": [],
+      "base_currency": "BTC"
+    },
+    {
+      "instrument_id": "HYPERLIQUID:perp:ETH",
+      "board": "PERP",
+      "asset_class": "CRYPTO_SPOT_PERP",
+      "underlying_code": "ETH",
+      "allow_fractional_qty": true,
+      "corp_actions": [],
+      "base_currency": "ETH"
+    },
+    {
+      "instrument_id": "HYPERLIQUID:perp:NVDA",
+      "board": "PERP",
+      "asset_class": "TOKENIZED_EQUITY",
+      "underlying_code": "NVDA",
+      "allow_fractional_qty": true,
+      "corp_actions": [],
+      "base_currency": "NVDA"
+    },
+    {
+      "instrument_id": "HYPERLIQUID:perp:TSLA",
+      "board": "PERP",
+      "asset_class": "TOKENIZED_EQUITY",
+      "underlying_code": "TSLA",
+      "allow_fractional_qty": true,
+      "corp_actions": [],
+      "base_currency": "TSLA"
+    }
+  ]
+}

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -108,5 +107,5 @@ func capitalReductionEffectiveDate(row crRow) (timeline.Date, bool) {
 	if !ok {
 		return timeline.Date{}, false
 	}
-	return instrument.NextOrSameKRXTradingDay(recordDate), true
+	return krxCalendar().NextOrSameTradingDay(recordDate), true
 }

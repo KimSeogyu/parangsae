@@ -1,190 +1,234 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/court"
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/forward"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/pit"
-	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/spec"
+	"github.com/KimSeogyu/parangsae/internal/storage/parquet"
 )
 
-const buyReserveHeadroomBps int64 = 100
-
-func resolveBarMarket(bar pit.MarketBar) instrument.Market {
-	if bar.Market != 0 {
-		return bar.Market
-	}
-	return instrument.MarketKRXKOSPI
-}
-
-func sizeFiveSlotEntry(remCashTicks int64, rawClose fixed.Price) (fixed.Qty, int64, bool) {
-	if remCashTicks <= 0 || rawClose.IsZero() {
-		return fixed.Qty{}, 0, false
-	}
-	unitCostTicks, err := fixed.MulDivCeil(rawClose.Ticks(), fixed.BpsDenom+buyReserveHeadroomBps, fixed.BpsDenom)
-	if err != nil || unitCostTicks <= 0 {
-		return fixed.Qty{}, 0, false
-	}
-	shares := (remCashTicks / 5) / unitCostTicks
-	if shares <= 0 {
-		return fixed.Qty{}, 0, false
-	}
-	qty, err := fixed.QtyFromInt(shares)
-	if err != nil {
-		return fixed.Qty{}, 0, false
-	}
-	reservedTicks, err := fixed.CheckedMul(shares, unitCostTicks)
-	if err != nil || reservedTicks <= 0 || reservedTicks > remCashTicks {
-		return fixed.Qty{}, 0, false
-	}
-	return qty, reservedTicks, true
-}
-
-func parseCourtTrack(raw string) (court.Track, error) {
-	switch strings.TrimSpace(raw) {
-	case "", "alpha":
-		return court.TrackAlpha, nil
-	case "beta_audit":
-		return court.TrackBetaAudit, nil
-	default:
-		return "", fmt.Errorf("%w: %q", court.ErrInvalidTrack, raw)
-	}
-}
-
-func resolveCourtLiquidityPolicy(raw string, track court.Track, mkt instrument.Market) (instrument.LiquidityPolicy, error) {
-	if s := strings.TrimSpace(raw); s == "" || s == "auto" {
-		if track == court.TrackBetaAudit && mkt == instrument.MarketKRXETF {
-			return instrument.LiquidityETFLP, nil
-		}
-		return instrument.DefaultLiquidityPolicy(mkt), nil
-	}
-	policy, err := instrument.ParseLiquidityPolicy(raw)
-	if err != nil {
-		return policy, err
-	}
-	return policy, court.CheckLiquidityPolicy(track, policy)
-}
-
-func defaultCostScheduleForMarket(mkt instrument.Market) instrument.CostSchedule {
-	switch mkt {
-	case instrument.MarketUS:
-		return instrument.CostSchedule{Explicit: true, Market: instrument.MarketUS, BuyFeeBps: fixed.NewBps(1), SellFeeBps: fixed.NewBps(1), SlippageBps: fixed.NewBps(5)}
-	case instrument.MarketCryptoSpot:
-		return instrument.DefaultCryptoSpotSchedule()
-	case instrument.MarketCryptoPerp:
-		return instrument.DefaultCryptoPerpSchedule()
-	default:
-		return instrument.DefaultKRXSchedule(mkt)
-	}
-}
-
-type courtParsedInputs struct {
-	factory   func() engine.Strategy
-	mkt       instrument.Market
-	track     court.Track
-	liqPolicy instrument.LiquidityPolicy
-	initCash  fixed.Cash
-}
-
-func courtHoldoutStart() timeline.Date {
-	return timeline.MakeDate(2025, time.January, 1)
-}
-
-func resolveCourtInputs(cf courtFlags, logger *slog.Logger) (courtParsedInputs, bool) {
-	factory, err := resolveStrategyFactory(cf.strategyName)
-	if err != nil {
-		logger.Error("unknown strategy", "strategy", cf.strategyName, "err", err)
-		return courtParsedInputs{}, false
-	}
-	mkt, err := ParseMarket(cf.marketName)
-	if err != nil {
-		logger.Error("invalid market", "market", cf.marketName, "err", err)
-		return courtParsedInputs{}, false
-	}
-	track, err := parseCourtTrack(cf.trackName)
-	if err != nil {
-		logger.Error("invalid track", "track", cf.trackName, "err", err)
-		return courtParsedInputs{}, false
-	}
-	liqPolicy, err := resolveCourtLiquidityPolicy(cf.liquidityPolicy, track, mkt)
-	if err != nil {
-		logger.Error("invalid liquidity-policy", "liquidity_policy", cf.liquidityPolicy, "err", err)
-		return courtParsedInputs{}, false
-	}
-	initCash, err := fixed.CashFromInt(cf.initialKRW)
-	if err != nil {
-		logger.Error("invalid initial-krw", "err", err)
-		return courtParsedInputs{}, false
-	}
-	return courtParsedInputs{
-		factory: factory, mkt: mkt, track: track, liqPolicy: liqPolicy, initCash: initCash,
-	}, true
-}
-
-func buildCourtRequest(cf courtFlags, trialLog court.TrialLog, logger *slog.Logger) (court.TrialRequest, int) {
-	in, ok := resolveCourtInputs(cf, logger)
-	if !ok {
-		return court.TrialRequest{}, 2
-	}
-	preregHash := ""
-	if strings.TrimSpace(cf.preregPath) != "" {
-		var err error
-		preregHash, err = forward.SHA256File(cf.preregPath)
-		if err != nil {
-			logger.Error("hash prereg failed", "err", err)
-			return court.TrialRequest{}, 1
-		}
-	}
-	streams, err := loadCourtStreams(cf, logger)
-	if err != nil {
-		logger.Error("load stream failed", "err", err)
-		return court.TrialRequest{}, 1
-	}
-	if err := refuseUnsuitableStreams(cf.strategyName, streams); err != nil {
-		logger.Error("strategy refused for these streams; no trial recorded", "strategy", cf.strategyName, "err", err)
-		return court.TrialRequest{}, 2
-	}
-	hyp := strings.TrimSpace(cf.hypothesisID)
-	if hyp == "" && in.track == court.TrackBetaAudit {
-		hyp = cf.strategyName
-	}
-	req := court.TrialRequest{
-		HypothesisID: hyp, PreregSHA256: preregHash,
-		DataSHA256: streams.devSHA, HoldoutSHA256: streams.holdoutSHA,
-		TrialLog: trialLog, Stream: streams.dev, StrategyFactory: in.factory,
-		UnlockHoldout: cf.unlockHoldout, HoldoutStream: streams.holdout,
-		Track: in.track, BenchmarkSymbol: strings.TrimSpace(cf.benchmarkSymbol),
-		SelectsByFilings: courtStrategyOf(cf.strategyName).selectsByFilings,
-		Config: engine.RunConfig{
-			Mode: execution.ModeBacktest, InitialCash: in.initCash,
-			Costs: defaultCostScheduleForMarket(in.mkt), IdleCashRateBps: fixed.NewBps(cf.idleRateBps),
-			LiquidityPolicy: in.liqPolicy, FillDelayBars: 1,
-			MaxParticipationBps: fixed.NewBps(cf.maxPartBps), HoldoutStart: courtHoldoutStart(),
-		},
-	}
-	if err := court.CheckSharedSymbol(req); err != nil {
-		logger.Error("--holdout-stream refused; no trial recorded", "strategy", cf.strategyName, "err", err)
-		return court.TrialRequest{}, 2
-	}
-	return req, 0
+type courtEnv struct {
+	registry    *spec.Registry
+	factFactory forward.FactIteratorFactory
+	signer      forward.ReceiptSigner
+	keyring     *forward.Keyring
+	checkpoint  *forward.TrialLogCheckpoint
+	now         func() time.Time
 }
 
 type judgedCourtRun struct {
 	flags   courtFlags
 	request court.TrialRequest
 	verdict court.Verdict
+	closeFn func() error
 }
 
-func runCourt(args []string, logger *slog.Logger) (*judgedCourtRun, int) {
+func (j *judgedCourtRun) close() {
+	if j != nil && j.closeFn != nil {
+		_ = j.closeFn()
+	}
+}
+
+func parseCourtTrack(raw string) (string, error) {
+	switch strings.TrimSpace(raw) {
+	case "", court.TrackAlpha:
+		return court.TrackAlpha, nil
+	case court.TrackBetaAudit:
+		return court.TrackBetaAudit, nil
+	default:
+		return "", fmt.Errorf("%w: %q", court.ErrInvalidTrack, raw)
+	}
+}
+
+func resolveCourtSpecDir(specDir string, explicit bool) string {
+	trimmed := strings.TrimSpace(specDir)
+	if explicit || trimmed == "" {
+		return trimmed
+	}
+	if st, err := os.Stat(trimmed); err == nil && st.IsDir() {
+		return trimmed
+	}
+	cur, err := os.Getwd()
+	if err != nil {
+		return trimmed
+	}
+	for range 6 {
+		cand := filepath.Join(cur, trimmed)
+		if st, err := os.Stat(cand); err == nil && st.IsDir() {
+			return cand
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return trimmed
+}
+
+type courtReqArgs struct {
+	cf         courtFlags
+	env        courtEnv
+	desc       strategyDescriptor
+	reg        *spec.Registry
+	fac        forward.FactIteratorFactory
+	trialLog   court.TrialLog
+	devMeta    forward.ManifestMeta
+	holdMeta   *forward.ManifestMeta
+	hStart     string
+	hEnd       string
+	preregHash string
+	defRealm   spec.Realm
+	instRealms map[spec.InstrumentID]spec.Realm
+	capitals   map[spec.Realm]map[spec.AssetID]fixed.Int128
+	benchID    spec.InstrumentID
+	signer     forward.ReceiptSigner
+	assetProv  spec.AssetSpecProvider
+	codeSHA    string
+}
+
+type courtPrepInput struct {
+	cf       courtFlags
+	env      courtEnv
+	fac      forward.FactIteratorFactory
+	trialLog court.TrialLog
+}
+
+func prepareCourtRequest(in courtPrepInput, logger *slog.Logger) (court.TrialRequest, int) {
+	cf, env, fac, trialLog := in.cf, in.env, in.fac, in.trialLog
+	desc, ok := lookupStrategyByCLIKey(cf.strategyName)
+	if !ok {
+		logger.Error("unknown --strategy", "strategy", cf.strategyName)
+		return court.TrialRequest{}, 2
+	}
+	if desc.AssetClass != "" && desc.AssetClass != spec.AssetClass(strings.TrimSpace(cf.assetClass)) {
+		logger.Error("strategy does not match --asset-class", "strategy", cf.strategyName, "asset_class", cf.assetClass)
+		return court.TrialRequest{}, 2
+	}
+	var reg *spec.Registry
+	var err error
+	if cf.specDirSet || env.registry == nil {
+		reg, err = loadCourtRegistry(cf.specDir, cf.specDirSet)
+	} else {
+		reg = env.registry
+	}
+	if err != nil {
+		logger.Error("load --spec-dir failed", "err", err)
+		return court.TrialRequest{}, 2
+	}
+	devMeta, holdMeta, code := loadManifestInputs(cf, fac, logger)
+	if code != 0 {
+		return court.TrialRequest{}, code
+	}
+	hStart, hEnd, ok := resolveHoldoutWindowArgs(cf, holdMeta, logger)
+	if !ok {
+		return court.TrialRequest{}, 2
+	}
+	if err := refuseUnsuitableManifest(desc, devMeta, holdMeta); err != nil {
+		logger.Error("strategy refused for manifest", "strategy", cf.strategyName, "err", err)
+		return court.TrialRequest{}, 2
+	}
+	preregHash, code := resolveCourtPreregHash(cf, logger)
+	if code != 0 {
+		return court.TrialRequest{}, code
+	}
+	return finishCourtRequest(courtReqArgs{
+		cf: cf, env: env, desc: desc, reg: reg, fac: fac, trialLog: trialLog,
+		devMeta: devMeta, holdMeta: holdMeta, hStart: hStart, hEnd: hEnd, preregHash: preregHash,
+	}, logger)
+}
+
+func finishCourtRequest(a courtReqArgs, logger *slog.Logger) (court.TrialRequest, int) {
+	metas := []forward.ManifestMeta{a.devMeta}
+	if a.holdMeta != nil {
+		metas = append(metas, *a.holdMeta)
+	}
+	parsedRealms, err := parseCapitalAndRealms(a.cf.initialCapitals, a.cf.realmMaps, metas...)
+	if err != nil {
+		logger.Error("invalid capital/realm flags", "err", err)
+		return court.TrialRequest{}, 2
+	}
+	var benchID spec.InstrumentID
+	if strings.TrimSpace(a.cf.benchmarkSymbol) != "" {
+		if benchID, err = spec.ParseInstrumentID(a.cf.benchmarkSymbol); err != nil {
+			logger.Error("invalid --benchmark", "benchmark", a.cf.benchmarkSymbol, "err", err)
+			return court.TrialRequest{}, 2
+		}
+	}
+	if a.cf.unlockHoldout {
+		if a.signer = a.env.signer; a.signer == nil {
+			if a.signer, err = secrets.LoadReceiptSigningKey(""); err != nil {
+				logger.Error("load receipt signing key failed", "err", err)
+				return court.TrialRequest{}, 2
+			}
+		}
+	}
+	if a.desc.AssetSpecProvider != nil {
+		if a.assetProv, err = a.desc.AssetSpecProvider(); err != nil {
+			logger.Error("init asset spec provider failed", "err", err)
+			return court.TrialRequest{}, 1
+		}
+	}
+	a.defRealm, a.instRealms, a.capitals, a.benchID = parsedRealms.defaultRealm, parsedRealms.instrumentRealms, parsedRealms.initialCapital, benchID
+	a.codeSHA, _ = strategyCodeSHA256(a.desc.StrategyID)
+	return buildCourtTrialRequest(a), 0
+}
+
+func buildCourtTrialRequest(a courtReqArgs) court.TrialRequest {
+	track, _ := parseCourtTrack(a.cf.trackName)
+	hyp := strings.TrimSpace(a.cf.hypothesisID)
+	if hyp == "" && track == court.TrackBetaAudit {
+		hyp = a.desc.CLIKey
+	}
+	lp, _ := parseCourtLiquidityPolicyStr(a.cf.liquidityPolicy)
+	return court.TrialRequest{
+		Track:               track,
+		HypothesisID:        hyp,
+		StrategyID:          a.desc.StrategyID,
+		SelectsByFilings:    a.desc.SelectsByFilings,
+		StrategyFactory:     a.desc.Factory,
+		ValidateManifest:    a.desc.ValidateManifest,
+		ValidateDevStream:   a.desc.ValidateDevStream,
+		AssetSpecProvider:   a.assetProv,
+		StrategyCodeSHA256:  a.codeSHA,
+		Registry:            a.reg,
+		FactFactory:         a.fac,
+		DevManifestPath:     a.cf.devManifest,
+		HoldoutManifestPath: a.cf.holdoutManifest,
+		HoldoutStart:        a.hStart,
+		HoldoutEnd:          a.hEnd,
+		AssetClass:          spec.AssetClass(strings.TrimSpace(a.cf.assetClass)),
+		DefaultRealm:        a.defRealm,
+		InstrumentRealms:    a.instRealms,
+		InitialCapital:      a.capitals,
+		ReportingCurrency:   spec.AssetID(strings.TrimSpace(a.cf.reportingCurrency)),
+		EvalReturnInterval:  spec.ReturnInterval(strings.TrimSpace(a.cf.evalReturnInterval)),
+		LiquidityPolicy:     lp,
+		MaxParticipationBps: fixed.MustBps(a.cf.maxPartBps),
+		BenchmarkID:         a.benchID,
+		PreregPath:          a.cf.preregPath,
+		PreregSHA256:        a.preregHash,
+		TrialLog:            a.trialLog,
+		UnlockHoldout:       a.cf.unlockHoldout,
+		Now:                 a.env.now,
+		ReceiptSigner:       a.signer,
+		ReceiptKeyring:      a.env.keyring,
+		TrialLogCheckpoint:  a.env.checkpoint,
+	}
+}
+
+func runCourtWithEnv(args []string, env courtEnv, logger *slog.Logger) (*judgedCourtRun, int) {
 	cf, err := parseCourtFlags(args)
 	if err != nil {
 		return nil, flagExitCode(err)
@@ -200,28 +244,48 @@ func runCourt(args []string, logger *slog.Logger) (*judgedCourtRun, int) {
 		logger.Error("output path refused; nothing was read or recorded", "err", err)
 		return nil, 2
 	}
-	req, code := buildCourtRequest(cf, trialLog, logger)
+	fac := env.factFactory
+	if fac == nil {
+		fac = parquet.NewFactIteratorFactory()
+	}
+	req, code := prepareCourtRequest(courtPrepInput{cf: cf, env: env, fac: fac, trialLog: trialLog}, logger)
 	if code != 0 {
+		_ = fac.Close()
 		return nil, code
 	}
-	verdict, err := court.Judge(req)
-	if errors.Is(err, court.ErrRefusedBeforeTrial) {
+	verdict, err := court.Judge(context.Background(), req)
+	if err != nil && verdict.Status == "" {
+		_ = fac.Close()
+		if isCourtRuntimeErr(err) {
+			logger.Error("court judge failed", "err", err)
+			return nil, 1
+		}
 		logger.Error("court refused the request", "err", err)
 		return nil, 2
 	}
 	if err != nil {
+		_ = fac.Close()
 		logger.Error("court judge failed", "err", err)
 		return nil, 1
 	}
 	fmt.Print(court.FormatVerdict(verdict))
 	if err := writeCourtOutputs(cf, verdict); err != nil {
+		_ = fac.Close()
 		logger.Error("write court outputs failed", "err", err)
 		return nil, 1
 	}
-	return &judgedCourtRun{flags: cf, request: req, verdict: verdict}, courtExitCode(verdict.Status)
+	return &judgedCourtRun{flags: cf, request: req, verdict: verdict, closeFn: fac.Close}, courtExitCode(verdict.Status)
 }
 
-func courtExitCode(s court.Status) int {
+func isCourtRuntimeErr(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, forward.ErrCorruptLedger) ||
+		errors.Is(err, forward.ErrTrialChainBroken) ||
+		errors.Is(err, forward.ErrHashMismatch) ||
+		strings.Contains(err.Error(), "checkpoint")
+}
+
+func courtExitCode(s string) int {
 	switch s {
 	case court.StatusProvenValid, court.StatusAuditPass:
 		return 0

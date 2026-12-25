@@ -4,107 +4,92 @@ import (
 	"testing"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func TestBookClonerIsolationInCausalStreamAndMutation(t *testing.T) {
-	p100, _ := fixed.PriceFromInt(100)
-	p101, _ := fixed.PriceFromInt(101)
-	p999, _ := fixed.PriceFromInt(999)
-	q10, _ := fixed.QtyFromInt(10)
-	q20, _ := fixed.QtyFromInt(20)
-	t1 := timeline.UtcMicros(1_700_000_000_000_000)
+func TestBookL2AndQuoteTradeIsolationInCausalStreamAndMutation(t *testing.T) {
+	p100, _ := fixed.Int128FromInt(100)
+	p101, _ := fixed.Int128FromInt(101)
+	p999, _ := fixed.Int128FromInt(999)
+	q10, _ := fixed.Int128FromInt(10)
+	q20, _ := fixed.Int128FromInt(20)
+	t1 := int64(1_700_000_000_000_000)
 	t2 := t1 + 1_000_000
-	ob := pit.OrderBookL2{
-		Symbol:     "AAPL",
-		Market:     instrument.MarketUS,
-		IsSnapshot: true,
-		Sequence:   1,
-		Bids:       []pit.BookLevel{{Price: p100, Qty: q10}},
-		Asks:       []pit.BookLevel{{Price: p101, Qty: q20}},
+
+	ob := timeline.BookL2Payload{
+		Bids: []timeline.BookLevel{{Price: p100, Qty: q10}},
+		Asks: []timeline.BookLevel{{Price: p101, Qty: q20}},
 	}
-	tt := pit.TradeTick{Symbol: "AAPL", Market: instrument.MarketUS, Price: p100, Qty: q10}
-	ql := pit.QuoteL1{Symbol: "AAPL", Market: instrument.MarketUS, BidPrice: p100, BidQty: q10, AskPrice: p101, AskQty: q20}
 	facts := []timeline.Fact{
-		{
-			TS:      timeline.Timestamps{Event: timeline.NewEventTs(t1), Available: timeline.NewAvailableTs(t1), Received: timeline.NewReceivedTs(t1)},
-			Seq:     1,
-			Symbol:  "AAPL",
-			Kind:    timeline.FactOrderBookL2,
-			Payload: ob,
-		},
-		{
-			TS:      timeline.Timestamps{Event: timeline.NewEventTs(t2), Available: timeline.NewAvailableTs(t2), Received: timeline.NewReceivedTs(t2)},
-			Seq:     2,
-			Symbol:  "AAPL",
-			Kind:    timeline.FactOrderBookL2,
-			Payload: &ob,
-		},
-		{
-			TS:      timeline.Timestamps{Event: timeline.NewEventTs(t2), Available: timeline.NewAvailableTs(t2), Received: timeline.NewReceivedTs(t2)},
-			Seq:     3,
-			Symbol:  "AAPL",
-			Kind:    timeline.FactTradeTick,
-			Payload: &tt,
-		},
-		{
-			TS:      timeline.Timestamps{Event: timeline.NewEventTs(t2), Available: timeline.NewAvailableTs(t2), Received: timeline.NewReceivedTs(t2)},
-			Seq:     4,
-			Symbol:  "AAPL",
-			Kind:    timeline.FactQuoteL1,
-			Payload: &ql,
-		},
+		timeline.NewBookL2SnapshotFact(timeline.Timestamps{SourceEvent: t1, SourceAvailable: t1, LocalReceived: t1, IngestSeq: 1}, 1, 11, ob),
+		timeline.NewBookL2DeltaFact(timeline.Timestamps{SourceEvent: t2, SourceAvailable: t2, LocalReceived: t2, IngestSeq: 2}, 1, 12, ob),
+		timeline.NewTradeTickFact(timeline.Timestamps{SourceEvent: t2, SourceAvailable: t2, LocalReceived: t2, IngestSeq: 3}, 1, timeline.TradeTickPayload{Price: p100, Qty: q10, AggressorSide: 1, Sequence: 13}),
+		timeline.NewQuoteL1Fact(timeline.Timestamps{SourceEvent: t2, SourceAvailable: t2, LocalReceived: t2, IngestSeq: 4}, 1, timeline.QuoteL1Payload{BidPrice: p100, BidQty: q10, AskPrice: p101, AskQty: q20}),
 	}
 	stream, err := timeline.NewStream(facts)
 	if err != nil {
 		t.Fatalf("NewStream: %v", err)
 	}
 	ob.Bids[0].Price = p999
-	slice1 := stream.CausalSlice(timeline.NewDecisionTime(t2))
+
+	slice1 := stream.CausalSlice(timeline.NewDecisionTime(timeline.UtcMicros(t2)))
 	if len(slice1) != 4 {
 		t.Fatalf("expected 4 causal facts, got %d", len(slice1))
 	}
-	v0 := slice1[0].Value().Payload.(pit.OrderBookL2)
-	if v0.Bids[0].Price != p100 {
-		t.Fatalf("stream aliased input OrderBookL2 slice: got %v want %v", v0.Bids[0].Price, p100)
+	v0 := slice1[0].Value()
+	book0, ok := v0.BookL2()
+	if !ok || book0.Bids[0].Price != p100 || v0.BookSequence() != 11 {
+		t.Fatalf("stream aliased input BookL2 slice: got %v want %v", book0.Bids[0].Price, p100)
 	}
-	v0.Bids[0].Price = p999
-	v0Again := slice1[0].Value().Payload.(pit.OrderBookL2)
-	if v0Again.Bids[0].Price != p100 {
-		t.Fatalf("Causal.Value() aliased OrderBookL2 backing slice")
+	book0.Bids[0].Price = p999
+	book0Again, _ := slice1[0].Value().BookL2()
+	if book0Again.Bids[0].Price != p100 {
+		t.Fatalf("BookL2() aliased backing slice")
 	}
-	v1 := slice1[1].Value().Payload.(*pit.OrderBookL2)
-	v1.Asks[0].Price = p999
-	v1Again := slice1[1].Value().Payload.(*pit.OrderBookL2)
-	if v1Again.Asks[0].Price != p101 {
-		t.Fatalf("Causal.Value() aliased *OrderBookL2 backing slice")
+
+	if v0.BidCount() != 1 || v0.AskCount() != 1 || v0.BidAt(0).Price != p100 || v0.AskAt(0).Price != p101 {
+		t.Fatalf("BidAt/AskAt mismatch")
 	}
-	v2 := slice1[2].Value().Payload.(*pit.TradeTick)
-	v2.Price = p999
-	if slice1[2].Value().Payload.(*pit.TradeTick).Price != p100 {
-		t.Fatalf("Causal.Value() aliased *TradeTick")
+	if v0.BidAt(-1) != (timeline.BookLevel{}) || v0.AskAt(99) != (timeline.BookLevel{}) {
+		t.Fatalf("out-of-bounds BidAt/AskAt must return zero")
 	}
-	v3 := slice1[3].Value().Payload.(*pit.QuoteL1)
-	v3.BidPrice = p999
-	if slice1[3].Value().Payload.(*pit.QuoteL1).BidPrice != p100 {
-		t.Fatalf("Causal.Value() aliased *QuoteL1")
+	dstBids := make([]timeline.BookLevel, 0, 4)
+	dstAsks := make([]timeline.BookLevel, 0, 4)
+	dstBids, dstAsks = v0.CopyLevels(dstBids, dstAsks)
+	if len(dstBids) != 1 || dstBids[0].Price != p100 || len(dstAsks) != 1 || dstAsks[0].Price != p101 {
+		t.Fatalf("CopyLevels mismatch")
 	}
-	mut := stream.MutateFuture(func(f timeline.Fact) timeline.Fact {
-		if b, ok := f.Payload.(pit.OrderBookL2); ok {
-			b.Bids[0].Price = p999
-			f.Payload = b
+	dstBids[0].Price = p999
+	if v0.BidAt(0).Price != p100 {
+		t.Fatalf("CopyLevels aliased backing slice")
+	}
+
+	if slice1[1].Value().Kind != timeline.FactQuoteL1 || slice1[2].Value().Kind != timeline.FactTradeTick || slice1[3].Value().Kind != timeline.FactBookL2Delta {
+		t.Fatalf("unexpected priority order at t2: %v, %v, %v", slice1[1].Value().Kind, slice1[2].Value().Kind, slice1[3].Value().Kind)
+	}
+	ql, ok := slice1[1].Value().QuoteL1()
+	if !ok || ql.BidPrice != p100 || ql.AskPrice != p101 {
+		t.Fatalf("QuoteL1 mismatch: %+v, %v", ql, ok)
+	}
+	tt, ok := slice1[2].Value().TradeTick()
+	if !ok || tt.Price != p100 || tt.Sequence != 13 {
+		t.Fatalf("TradeTick mismatch: %+v, %v", tt, ok)
+	}
+
+	mutStream, err := stream.MutateFuture(func(f timeline.Fact) timeline.Fact {
+		if f.Kind == timeline.FactBookL2Delta {
+			return timeline.NewBookL2DeltaFact(f.TS, f.InstrumentKey, 99, timeline.BookL2Payload{
+				Bids: []timeline.BookLevel{{Price: p999, Qty: q10}},
+			})
 		}
 		return f
-	})
-	mutStream, err := mut.After(timeline.NewDecisionTime(t1))
+	}).After(timeline.NewDecisionTime(timeline.UtcMicros(t1)))
 	if err != nil {
 		t.Fatalf("MutateFuture.After: %v", err)
 	}
-	origFirst := stream.CausalSlice(timeline.NewDecisionTime(t1))[0].Value().Payload.(pit.OrderBookL2)
-	mutFirst := mutStream.CausalSlice(timeline.NewDecisionTime(t1))[0].Value().Payload.(pit.OrderBookL2)
-	if origFirst.Bids[0].Price != p100 || mutFirst.Bids[0].Price != p100 {
+	origFirst := stream.CausalSlice(timeline.NewDecisionTime(timeline.UtcMicros(t1)))[0].Value()
+	mutFirst := mutStream.CausalSlice(timeline.NewDecisionTime(timeline.UtcMicros(t1)))[0].Value()
+	if origFirst.BidAt(0).Price != p100 || mutFirst.BidAt(0).Price != p100 {
 		t.Fatalf("prefix corrupted by future mutation")
 	}
 }

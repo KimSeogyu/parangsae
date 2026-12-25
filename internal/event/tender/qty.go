@@ -8,13 +8,13 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func parseQtyCell(cell string) (fixed.Qty, bool) {
+func parseQtyCell(cell string) (fixed.Int128, bool) {
 	cleaned := strings.TrimSpace(reFootnoteTag.ReplaceAllString(cell, " "))
 	if cleaned == "" {
-		return fixed.Qty{}, false
+		return fixed.Int128{}, false
 	}
 	if isEmptyQtyCell(cleaned) {
-		return fixed.Qty{}, true
+		return fixed.Int128{}, true
 	}
 	if m := reShareProse.FindStringSubmatchIndex(cleaned); len(m) >= 4 && !strings.HasPrefix(cleaned[m[1]:], "당") {
 		if q, ok := nonNegQtyFromToken(cleaned[m[2]:m[3]]); ok {
@@ -24,7 +24,7 @@ func parseQtyCell(cell string) (fixed.Qty, bool) {
 	if m := rePlainCommaOrInt.FindStringSubmatchIndex(cleaned); len(m) >= 4 && !isDisallowedBareQtySuffix(cleaned[m[1]:], false) {
 		return nonNegQtyFromToken(cleaned[m[2]:m[3]])
 	}
-	return fixed.Qty{}, false
+	return fixed.Int128{}, false
 }
 
 func isEmptyQtyCell(cleaned string) bool {
@@ -32,25 +32,25 @@ func isEmptyQtyCell(cleaned string) bool {
 		cleaned == "없음" || strings.Contains(cleaned, "해당사항 없음") || strings.Contains(cleaned, "해당 없음")
 }
 
-func nonNegQtyFromToken(tok string) (fixed.Qty, bool) {
+func nonNegQtyFromToken(tok string) (fixed.Int128, bool) {
 	if tok == "-" {
-		return fixed.Qty{}, true
+		return fixed.Int128{}, true
 	}
 	v, err := parseCommaInt(tok)
 	if err != nil || v < 0 {
-		return fixed.Qty{}, false
+		return fixed.Int128{}, false
 	}
 	if v == 0 {
-		return fixed.Qty{}, true
+		return fixed.Int128{}, true
 	}
-	q, err := fixed.QtyFromInt(v)
+	q, err := fixed.Int128FromInt(v)
 	if err != nil {
-		return fixed.Qty{}, false
+		return fixed.Int128{}, false
 	}
 	return q, true
 }
 
-func extractTargetSharesForClass(txt string, wantPreferred bool) fixed.Qty {
+func extractTargetSharesForClass(txt string, wantPreferred bool) fixed.Int128 {
 	targetClassRe, otherClassRe := classRegexPair(wantPreferred)
 	for _, loc := range reTargetQtyAnchor.FindAllStringIndex(txt, -1) {
 		if hasForbiddenPrefix(txt, loc[0], []string{"최소", "최소 "}) {
@@ -65,12 +65,12 @@ func extractTargetSharesForClass(txt string, wantPreferred bool) fixed.Qty {
 	return extractShareMetric(txt, reTargetQtyAnchor, []string{"최소", "최소 "}, false)
 }
 
-func extractShareMetric(txt string, anchorRe *event.Pattern, forbidPrefix []string, strictForbid bool) fixed.Qty {
+func extractShareMetric(txt string, anchorRe *event.Pattern, forbidPrefix []string, strictForbid bool) fixed.Int128 {
 	q, _ := extractShareMetricWithPresence(txt, anchorRe, forbidPrefix, strictForbid)
 	return q
 }
 
-func extractShareMetricWithPresence(txt string, anchorRe *event.Pattern, forbidPrefix []string, strictForbid bool) (fixed.Qty, bool) {
+func extractShareMetricWithPresence(txt string, anchorRe *event.Pattern, forbidPrefix []string, strictForbid bool) (fixed.Int128, bool) {
 	locs := anchorRe.FindAllStringIndex(txt, -1)
 	passes := 1
 	if len(forbidPrefix) > 0 && !strictForbid {
@@ -84,10 +84,10 @@ func extractShareMetricWithPresence(txt string, anchorRe *event.Pattern, forbidP
 			return q, true
 		}
 	}
-	return fixed.Qty{}, false
+	return fixed.Int128{}, false
 }
 
-func scanShareTablePass(txt string, locs [][]int, forbidPrefix []string, enforceForbid bool) (fixed.Qty, bool) {
+func scanShareTablePass(txt string, locs [][]int, forbidPrefix []string, enforceForbid bool) (fixed.Int128, bool) {
 	for _, loc := range locs {
 		if enforceForbid && hasForbiddenPrefix(txt, loc[0], forbidPrefix) {
 			continue
@@ -99,48 +99,48 @@ func scanShareTablePass(txt string, locs [][]int, forbidPrefix []string, enforce
 			return q, true
 		}
 	}
-	return fixed.Qty{}, false
+	return fixed.Int128{}, false
 }
 
-func extractShareFromTail(txt string, loc []int) (fixed.Qty, bool) {
+func extractShareFromTail(txt string, loc []int) (fixed.Int128, bool) {
 	tail := txt[loc[1]:]
 	if q, ok := matchShareTailRegex(tail, reShareTableSameLine); ok {
 		return q, true
 	}
 	anchorLine := enclosingLine(txt, loc[0], loc[1])
 	if strings.Contains(anchorLine, "|") || hasMultipleShareAnchors(anchorLine) {
-		return fixed.Qty{}, false
+		return fixed.Int128{}, false
 	}
 	m := reShareTableNextLine.FindStringSubmatchIndex(tail)
 	if len(m) < 6 {
-		return fixed.Qty{}, false
+		return fixed.Int128{}, false
 	}
 	nextLine := tail[m[0]:]
 	if nl := strings.IndexByte(nextLine, '\n'); nl >= 0 {
 		nextLine = nextLine[:nl]
 	}
 	if strings.Contains(nextLine, "|") {
-		return fixed.Qty{}, false
+		return fixed.Int128{}, false
 	}
 	return shareFromMatch(tail, m)
 }
 
-func matchShareTailRegex(tail string, re *event.Pattern) (fixed.Qty, bool) {
+func matchShareTailRegex(tail string, re *event.Pattern) (fixed.Int128, bool) {
 	m := re.FindStringSubmatchIndex(tail)
 	if len(m) < 6 {
-		return fixed.Qty{}, false
+		return fixed.Int128{}, false
 	}
 	return shareFromMatch(tail, m)
 }
 
-func shareFromMatch(tail string, m []int) (fixed.Qty, bool) {
+func shareFromMatch(tail string, m []int) (fixed.Int128, bool) {
 	numStr := tail[m[2]:m[3]]
 	if numStr == "-" {
-		return fixed.Qty{}, true
+		return fixed.Int128{}, true
 	}
 	hadJu := m[4] >= 0 && m[5] > m[4]
 	if isDisallowedBareQtySuffix(tail[m[1]:], hadJu) {
-		return fixed.Qty{}, false
+		return fixed.Int128{}, false
 	}
 	return nonNegQtyFromToken(numStr)
 }
@@ -154,7 +154,7 @@ func enclosingLine(txt string, start, end int) string {
 	return txt[lineStart:lineEnd]
 }
 
-func scanShareProsePass(txt string, locs [][]int, forbidPrefix []string, enforceForbid bool) (fixed.Qty, bool) {
+func scanShareProsePass(txt string, locs [][]int, forbidPrefix []string, enforceForbid bool) (fixed.Int128, bool) {
 	for _, loc := range locs {
 		if enforceForbid && hasForbiddenPrefix(txt, loc[0], forbidPrefix) {
 			continue
@@ -166,10 +166,10 @@ func scanShareProsePass(txt string, locs [][]int, forbidPrefix []string, enforce
 			return q, true
 		}
 	}
-	return fixed.Qty{}, false
+	return fixed.Int128{}, false
 }
 
-func extractShareProseAt(tail string) (fixed.Qty, bool) {
+func extractShareProseAt(tail string) (fixed.Int128, bool) {
 	win := sliceRunes(tail, 80)
 	if nl := strings.IndexByte(win, '\n'); nl >= 0 {
 		win = win[:nl]
@@ -182,7 +182,7 @@ func extractShareProseAt(tail string) (fixed.Qty, bool) {
 	cleaned := reFootnoteTag.ReplaceAllString(win, " ")
 	m := reShareProse.FindStringSubmatchIndex(cleaned)
 	if len(m) < 4 || strings.HasPrefix(cleaned[m[1]:], "당") {
-		return fixed.Qty{}, false
+		return fixed.Int128{}, false
 	}
 	return nonNegQtyFromToken(cleaned[m[2]:m[3]])
 }

@@ -6,7 +6,7 @@ import (
 
 	"github.com/KimSeogyu/parangsae/internal/event"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -20,22 +20,24 @@ const (
 )
 
 type RightsOfferingDoc struct {
-	RceptNo         string
-	RceptDate       timeline.Date
-	StockCode       string
-	CorpName        string
-	ReportName      string
-	Method          MethodKind
-	NewShares       fixed.Qty
-	IssuePrice      fixed.Price
-	RecordDate      timeline.Date
-	ExRightsDate    timeline.Date
-	AllotRatioTicks int64
-	DiscountBps     fixed.Bps
-	IsPreferred     bool
-	IsAmendment     bool
-	IsWithdrawn     bool
+	RceptNo      string
+	RceptDate    timeline.Date
+	StockCode    string
+	CorpName     string
+	ReportName   string
+	Method       MethodKind
+	NewShares    fixed.Int128
+	IssuePrice   fixed.Int128
+	RecordDate   timeline.Date
+	ExRightsDate timeline.Date
+	AllotRatio   fixed.Int128
+	DiscountBps  fixed.SignedBps
+	IsPreferred  bool
+	IsAmendment  bool
+	IsWithdrawn  bool
 }
+
+func (RightsOfferingDoc) DisclosureFamily() event.Family { return event.FamilyRights }
 
 type rightsDocMeta struct {
 	rceptNo     string
@@ -80,7 +82,11 @@ func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
 }
 
 func ComputeKRXExRightsDate(recordDate timeline.Date) timeline.Date {
-	return instrument.KRXExRightsDate(recordDate)
+	cal, err := spec.CalendarByName("KRX")
+	if err != nil {
+		return timeline.Date{}
+	}
+	return cal.ExRightsDate(recordDate)
 }
 
 func ParseRightsDoc(in event.DisclosureInput) (RightsOfferingDoc, error) {
@@ -147,8 +153,8 @@ func mergeRightsFallback(doc *RightsOfferingDoc, fb RightsOfferingDoc) {
 		doc.RecordDate = fb.RecordDate
 		doc.ExRightsDate = fb.ExRightsDate
 	}
-	if doc.AllotRatioTicks == 0 {
-		doc.AllotRatioTicks = fb.AllotRatioTicks
+	if doc.AllotRatio.IsZero() {
+		doc.AllotRatio = fb.AllotRatio
 	}
 	if doc.DiscountBps.Int64() == 0 {
 		doc.DiscountBps = fb.DiscountBps
@@ -174,7 +180,7 @@ func parseRightsFields(meta rightsDocMeta, body string) RightsOfferingDoc {
 	}
 	doc.IssuePrice = extractIssuePrice(body, doc.IsPreferred)
 	doc.RecordDate, doc.ExRightsDate = extractRecordAndExRightsDate(body)
-	doc.AllotRatioTicks = extractAllotRatioTicks(body, doc.IsPreferred)
+	doc.AllotRatio = extractAllotRatio(body, doc.IsPreferred)
 	doc.DiscountBps = extractDiscountBps(body)
 	return doc
 }
@@ -193,41 +199,41 @@ func extractRecordAndExRightsDate(body string) (timeline.Date, timeline.Date) {
 	return timeline.Date{}, timeline.Date{}
 }
 
-func extractDiscountBps(body string) fixed.Bps {
+func extractDiscountBps(body string) fixed.SignedBps {
 	m := reDiscount.FindStringSubmatch(body)
 	if len(m) != 2 {
-		return fixed.Bps{}
+		return fixed.SignedBps{}
 	}
-	ticks, err := fixed.ParseDecimal(truncateDecimal8(m[1]))
+	ratio, err := fixed.ParseInt128(truncateDecimal12(m[1]))
 	if err != nil {
-		return fixed.Bps{}
+		return fixed.SignedBps{}
 	}
-	bps, err := fixed.MulDivFloor(ticks, 100, fixed.Scale)
+	bpsVal, err := ratio.MulDivFloor(fixed.Int128FromRaw(100), fixed.ScaleInt128)
 	if err != nil {
-		return fixed.Bps{}
+		return fixed.SignedBps{}
 	}
-	return fixed.NewBps(bps)
+	bps, err := bpsVal.RawToInt64()
+	if err != nil {
+		return fixed.SignedBps{}
+	}
+	return fixed.NewSignedBps(bps)
 }
 
-func TheoreticalExRightsPrice(cumPrice, issuePrice fixed.Price, allotRatioTicks int64) (fixed.Price, error) {
-	if cumPrice.IsZero() || allotRatioTicks <= 0 {
-		return fixed.Price{}, fmt.Errorf("rights: invalid inputs for theoretical ex-rights price")
+func TheoreticalExRightsPrice(cumPrice, issuePrice, allotRatio fixed.Int128) (fixed.Int128, error) {
+	if cumPrice.Sign() <= 0 || issuePrice.Sign() < 0 || allotRatio.Sign() <= 0 {
+		return fixed.Int128{}, fmt.Errorf("rights: invalid inputs for theoretical ex-rights price")
 	}
-	issuePart, err := fixed.MulDivFloor(issuePrice.Ticks(), allotRatioTicks, fixed.Scale)
+	issuePart, err := issuePrice.MulDivFloor(allotRatio, fixed.ScaleInt128)
 	if err != nil {
-		return fixed.Price{}, err
+		return fixed.Int128{}, err
 	}
-	num, err := fixed.CheckedAdd(cumPrice.Ticks(), issuePart)
+	num, err := cumPrice.Add(issuePart)
 	if err != nil {
-		return fixed.Price{}, err
+		return fixed.Int128{}, err
 	}
-	den, err := fixed.CheckedAdd(fixed.Scale, allotRatioTicks)
+	den, err := fixed.ScaleInt128.Add(allotRatio)
 	if err != nil {
-		return fixed.Price{}, err
+		return fixed.Int128{}, err
 	}
-	resTicks, err := fixed.MulDivFloor(num, fixed.Scale, den)
-	if err != nil {
-		return fixed.Price{}, err
-	}
-	return fixed.NewPrice(resTicks)
+	return num.MulDivFloor(fixed.ScaleInt128, den)
 }

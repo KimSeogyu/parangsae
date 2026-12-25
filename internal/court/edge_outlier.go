@@ -3,122 +3,112 @@ package court
 import (
 	"fmt"
 	"sort"
+	"strings"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
 )
 
-type tradeAgg struct {
-	totalTradePnL int64
-	top1Ticks     int64
-	top1Date      timeline.Date
-	symbolCount   int
+type outlierSummary struct {
+	nonFXCount       int
+	totalExcess      fixed.Int128
+	top1             fixed.Int128
+	remainingUnder   fixed.Int128
+	remainingExcess  fixed.Int128
+	top1Code         string
+	hasOverflow      bool
+	overflowDescribe string
 }
 
-func isEarlierDate(cand, cur timeline.Date) bool {
-	return !cand.IsZero() && (cur.IsZero() || cand.Before(cur))
-}
-
-func aggregateTradePnLs(trades []engine.TradePnL) (tradeAgg, holdoutPrecheck) {
-	var maxEp int64
-	var maxEpDate timeline.Date
-	var total int64
-	bySymbol := make(map[string]int64, len(trades))
-	symFirstDate := make(map[string]timeline.Date, len(trades))
-	for _, ep := range trades {
-		var err error
-		total, err = fixed.CheckedAdd(total, ep.NetPnL.Ticks())
-		if err != nil {
-			return tradeAgg{}, holdoutPrecheck{
-				summary:        "trade PnL aggregation overflow",
-				counterexample: fmt.Sprintf("trade PnL sum overflow: %v", err),
-			}
-		}
-		if ep.NetPnL.Ticks() > maxEp || (ep.NetPnL.Ticks() == maxEp && isEarlierDate(ep.EntryDate, maxEpDate)) {
-			maxEp = ep.NetPnL.Ticks()
-			maxEpDate = ep.EntryDate
-		}
-		sum, err := fixed.CheckedAdd(bySymbol[ep.Symbol], ep.NetPnL.Ticks())
-		if err != nil {
-			return tradeAgg{}, holdoutPrecheck{
-				summary:        "symbol PnL aggregation overflow",
-				counterexample: fmt.Sprintf("symbol=%s overflow: %v", ep.Symbol, err),
-			}
-		}
-		bySymbol[ep.Symbol] = sum
-		if prevD, ok := symFirstDate[ep.Symbol]; !ok || isEarlierDate(ep.EntryDate, prevD) {
-			symFirstDate[ep.Symbol] = ep.EntryDate
-		}
-	}
-	maxSym, maxSymDate := maxSymbolPnL(bySymbol, symFirstDate)
-	top1Ticks, top1Date := pickTop1(maxEp, maxEpDate, maxSym, maxSymDate)
-	return tradeAgg{totalTradePnL: total, top1Ticks: top1Ticks, top1Date: top1Date, symbolCount: len(bySymbol)}, holdoutPrecheck{}
-}
-
-func maxSymbolPnL(bySymbol map[string]int64, symFirstDate map[string]timeline.Date) (int64, timeline.Date) {
-	syms := make([]string, 0, len(bySymbol))
-	for sym := range bySymbol {
-		syms = append(syms, sym)
-	}
-	sort.Strings(syms)
-	var maxSum int64
-	var maxDate timeline.Date
-	for _, sym := range syms {
-		sum := bySymbol[sym]
-		d := symFirstDate[sym]
-		if sum > maxSum || (sum == maxSum && isEarlierDate(d, maxDate)) {
-			maxSum = sum
-			maxDate = d
-		}
-	}
-	return maxSum, maxDate
-}
-
-func pickTop1(epTicks int64, epDate timeline.Date, symTicks int64, symDate timeline.Date) (int64, timeline.Date) {
-	if symTicks > epTicks {
-		return symTicks, symDate
-	}
-	if symTicks == epTicks && isEarlierDate(symDate, epDate) {
-		return epTicks, symDate
-	}
-	return epTicks, epDate
-}
-
-func checkDropTop1Outlier(cfg engine.RunConfig, baseRes *engine.RunResult, netExcess int64) (int64, holdoutPrecheck) {
-	agg, fail := aggregateTradePnLs(baseRes.TradePnLs)
-	if fail.summary != "" {
-		return 0, fail
-	}
-	remainingTradePnL, err := fixed.CheckedSub(agg.totalTradePnL, agg.top1Ticks)
+func sumFour(a, b, c, d fixed.Int128) (fixed.Int128, error) {
+	s1, err := a.Add(b)
 	if err != nil {
-		return 0, holdoutPrecheck{
-			summary:        "drop-top-1 trade PnL overflow",
-			counterexample: fmt.Sprintf("drop-top-1 trade PnL overflow: %v", err),
-		}
+		return fixed.Int128{}, err
 	}
-	top1MaxInterest := computeWindfallMaxInterest(agg.top1Ticks, cfg.IdleCashRateBps, agg.top1Date, baseRes.EquityCurve)
-	top1WithInterest, err := fixed.CheckedAdd(agg.top1Ticks, top1MaxInterest)
+	s2, err := s1.Add(c)
 	if err != nil {
-		return 0, holdoutPrecheck{
-			summary:        "drop-top-1 interest aggregation overflow",
-			counterexample: fmt.Sprintf("drop-top-1 interest overflow: %v", err),
-		}
+		return fixed.Int128{}, err
 	}
-	remainingExcess, err := fixed.CheckedSub(netExcess, top1WithInterest)
+	return s2.Add(d)
+}
+
+func accumulateUnderlyingCode(out *outlierSummary, code string, u runtime.UnderlyingPnL) bool {
+	if !strings.HasPrefix(code, "FX:") {
+		out.nonFXCount++
+	}
+	underEx, err := sumFour(u.RealizedNetPnL, u.FundingAndDiv, u.EndOpenMTMPnL, u.NetCashFlowRFInt)
 	if err != nil {
-		return 0, holdoutPrecheck{
-			summary:        "drop-top-1 excess overflow",
-			counterexample: fmt.Sprintf("drop-top-1 excess overflow: %v", err),
+		out.hasOverflow = true
+		out.overflowDescribe = fmt.Sprintf("underlying=%s excess overflow: %v", code, err)
+		return false
+	}
+	epEx, err := u.MaxEpisodePnL.Add(u.MaxEpisodeNetCashFlowRFInt)
+	if err != nil {
+		out.hasOverflow = true
+		out.overflowDescribe = fmt.Sprintf("underlying=%s episode overflow: %v", code, err)
+		return false
+	}
+	out.totalExcess, err = out.totalExcess.Add(underEx)
+	if err != nil {
+		out.hasOverflow = true
+		out.overflowDescribe = fmt.Sprintf("total underlying excess overflow: %v", err)
+		return false
+	}
+	cand := underEx
+	if epEx.Cmp(cand) > 0 {
+		cand = epEx
+	}
+	if cand.Cmp(out.top1) > 0 {
+		out.top1 = cand
+		out.top1Code = code
+	}
+	return true
+}
+
+func aggregateUnderlyingOutliers(byCode map[string]runtime.UnderlyingPnL, netExcess fixed.Int128) outlierSummary {
+	codes := make([]string, 0, len(byCode))
+	for c := range byCode {
+		codes = append(codes, c)
+	}
+	sort.Strings(codes)
+
+	var out outlierSummary
+	for _, code := range codes {
+		if !accumulateUnderlyingCode(&out, code, byCode[code]) {
+			return out
 		}
 	}
-	if len(baseRes.TradePnLs) < 2 || remainingTradePnL <= 0 || remainingExcess <= 0 {
-		return 0, holdoutPrecheck{
-			summary: "edge depends on single top-1 outlier episode",
-			counterexample: fmt.Sprintf("episodes=%d symbols=%d excess=%s top1=%s top1_int=%s rem_trade_pnl=%s remaining=%s",
-				len(baseRes.TradePnLs), agg.symbolCount, fixed.FormatDecimal(netExcess), fixed.FormatDecimal(agg.top1Ticks),
-				fixed.FormatDecimal(top1MaxInterest), fixed.FormatDecimal(remainingTradePnL), fixed.FormatDecimal(remainingExcess)),
+	var err error
+	out.remainingUnder, err = out.totalExcess.Sub(out.top1)
+	if err != nil {
+		out.hasOverflow = true
+		out.overflowDescribe = fmt.Sprintf("remaining underlying excess overflow: %v", err)
+		return out
+	}
+	out.remainingExcess, err = netExcess.Sub(out.top1)
+	if err != nil {
+		out.hasOverflow = true
+		out.overflowDescribe = fmt.Sprintf("remaining net excess overflow: %v", err)
+		return out
+	}
+	return out
+}
+
+func checkDropTop1Outlier(res runtime.RunResult, netExcess fixed.Int128) (fixed.Int128, holdoutPrecheck) {
+	agg := aggregateUnderlyingOutliers(res.UnderlyingPnL, netExcess)
+	if agg.hasOverflow {
+		return fixed.Int128{}, holdoutPrecheck{
+			summary:        "drop-top-1 PnL aggregation overflow",
+			counterexample: agg.overflowDescribe,
 		}
 	}
-	return remainingExcess, holdoutPrecheck{}
+	if agg.nonFXCount < 2 || agg.remainingUnder.Sign() <= 0 || agg.remainingExcess.Sign() <= 0 {
+		return fixed.Int128{}, holdoutPrecheck{
+			summary: "edge depends on single top-1 outlier underlying",
+			counterexample: fmt.Sprintf("non_fx_underlyings=%d excess=%s top1=%s(%s) rem_underlying=%s remaining=%s",
+				agg.nonFXCount, netExcess.String(), agg.top1.String(), agg.top1Code,
+				agg.remainingUnder.String(), agg.remainingExcess.String()),
+		}
+	}
+	return agg.remainingExcess, holdoutPrecheck{}
 }

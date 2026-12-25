@@ -2,314 +2,141 @@ package benchmarks_test
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/KimSeogyu/parangsae/benchmarks"
-	"github.com/KimSeogyu/parangsae/court"
-	"github.com/KimSeogyu/parangsae/data"
-	"github.com/KimSeogyu/parangsae/engine"
-	"github.com/KimSeogyu/parangsae/instrument"
-	intfixed "github.com/KimSeogyu/parangsae/internal/fixed"
-	intledger "github.com/KimSeogyu/parangsae/internal/ledger"
-	inttimeline "github.com/KimSeogyu/parangsae/internal/timeline"
-	"github.com/KimSeogyu/parangsae/strategy"
-	"github.com/KimSeogyu/parangsae/timeline"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 )
 
 func TestBenchmarkHelpersConservationAndFills(t *testing.T) {
-	barSum, err := benchmarks.RunThroughputBench(benchmarks.BenchmarkConfig{
-		Symbols: 4,
-		Steps:   60,
-		Market:  instrument.MarketUS,
+	barSum, err := benchmarks.RunBarThroughputBench(benchmarks.BenchmarkConfig{
+		Symbols: 5, Days: 30, InitialCapital: 100_000_000,
 	})
 	if err != nil {
-		t.Fatalf("RunThroughputBench: %v", err)
+		t.Fatalf("RunBarThroughputBench: %v", err)
 	}
-	if !barSum.ConservationOK {
-		t.Fatalf("RunThroughputBench failed conservation")
-	}
-	if barSum.Fills == 0 {
-		t.Fatalf("expected non-zero fills in bar throughput benchmark")
-	}
-	if barSum.FinalEquityTicks <= 0 {
-		t.Fatalf("expected positive final equity, got %d", barSum.FinalEquityTicks)
+	if !barSum.ConservationOK || barSum.Fills == 0 {
+		t.Fatalf("expected fills and conservation on bar bench, got %+v", barSum)
 	}
 
-	l2Sum, err := benchmarks.RunL2ThroughputBench(20, instrument.MarketUS)
+	l2Sum, err := benchmarks.RunL2ThroughputBench(benchmarks.BenchmarkConfig{
+		Symbols: 2, Days: 30, BookLevels: 10, InitialCapital: 100_000_000,
+	})
 	if err != nil {
 		t.Fatalf("RunL2ThroughputBench: %v", err)
 	}
-	if !l2Sum.ConservationOK {
-		t.Fatalf("RunL2ThroughputBench failed conservation")
-	}
-	if l2Sum.Fills == 0 {
-		t.Fatalf("expected non-zero fills in L2 benchmark")
-	}
-	if l2Sum.RejectedOrders != 0 {
-		t.Fatalf("expected 0 rejected orders in L2 benchmark, got %d", l2Sum.RejectedOrders)
+	if !l2Sum.ConservationOK || l2Sum.Fills == 0 {
+		t.Fatalf("expected fills and conservation on L2 bench, got %+v", l2Sum)
 	}
 
-	p1Sum, err := benchmarks.RunCausalityBench(benchmarks.BenchmarkConfig{
-		Symbols: 2,
-		Steps:   30,
-		Market:  instrument.MarketUS,
+	courtSum, err := benchmarks.RunCausalityBench(benchmarks.BenchmarkConfig{
+		Symbols: 3, Days: 25, InitialCapital: 100_000_000,
 	})
 	if err != nil {
 		t.Fatalf("RunCausalityBench: %v", err)
 	}
-	if !p1Sum.ConservationOK {
-		t.Fatalf("RunCausalityBench P1/P2 failed")
-	}
-	if p1Sum.VerdictStatus != court.StatusAuditPass {
-		t.Fatalf("expected AUDIT_PASS, got %s", p1Sum.VerdictStatus)
+	if !courtSum.ConservationOK || courtSum.VerdictStatus != "AUDIT_PASS" || courtSum.Fills == 0 {
+		t.Fatalf("expected AUDIT_PASS with fills, got %+v", courtSum)
 	}
 }
 
 func BenchmarkEngineBars(b *testing.B) {
-	cfg := benchmarks.BenchmarkConfig{Symbols: 4, Steps: 252, Market: instrument.MarketUS}
-	stream, err := benchmarks.BuildBarStream(cfg.Symbols, cfg.Steps, cfg.Market)
-	if err != nil {
-		b.Fatal(err)
-	}
-	ec, err := benchmarks.BuildEngineConfig(cfg)
-	if err != nil {
-		b.Fatal(err)
-	}
+	cfg := benchmarks.BenchmarkConfig{Symbols: 10, Days: 120, InitialCapital: 500_000_000}
 	b.ReportAllocs()
-	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		res, runErr := engine.Run(stream, benchmarks.NewRebalanceStrategy(), ec)
-		if runErr != nil {
-			b.Fatal(runErr)
+		sum, err := benchmarks.RunBarThroughputBench(cfg)
+		if err != nil || !sum.ConservationOK {
+			b.Fatalf("bar bench failed: %v %+v", err, sum)
 		}
-		if res.ConservationErr() != nil {
-			b.Fatal(res.ConservationErr())
-		}
-	}
-	b.StopTimer()
-	if secs := b.Elapsed().Seconds(); secs > 0 {
-		b.ReportMetric(float64(stream.Len()*b.N)/secs, "bars/sec")
+		b.ReportMetric(sum.FactsPerSec, "facts/s")
 	}
 }
 
 func BenchmarkEngineL2Ticks(b *testing.B) {
-	const steps = 200
-	stream, err := benchmarks.BuildL2Stream(steps, instrument.MarketUS)
-	if err != nil {
-		b.Fatal(err)
-	}
-	ec, err := benchmarks.BuildEngineConfig(benchmarks.BenchmarkConfig{Symbols: 1, Steps: steps, Market: instrument.MarketUS})
-	if err != nil {
-		b.Fatal(err)
-	}
+	cfg := benchmarks.BenchmarkConfig{Symbols: 2, Days: 100, BookLevels: 10, InitialCapital: 100_000_000}
 	b.ReportAllocs()
-	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		res, runErr := engine.Run(stream, benchmarks.NewL2BookStrategy(), ec)
-		if runErr != nil {
-			b.Fatal(runErr)
+		sum, err := benchmarks.RunL2ThroughputBench(cfg)
+		if err != nil || !sum.ConservationOK {
+			b.Fatalf("l2 bench failed: %v %+v", err, sum)
 		}
-		if res.ConservationErr() != nil {
-			b.Fatal(res.ConservationErr())
-		}
+		b.ReportMetric(sum.FactsPerSec, "ticks/s")
 	}
-	b.StopTimer()
-	if secs := b.Elapsed().Seconds(); secs > 0 {
-		b.ReportMetric(float64(stream.Len()*b.N)/secs, "ticks/sec")
-	}
-}
-
-type idleStrategy struct{}
-
-func (idleStrategy) Name() string { return "bench_idle" }
-
-func (idleStrategy) OnBar(*strategy.Context) ([]strategy.Order, error) { return nil, nil }
-
-func deepBookLevelsJSON(depth int, bestCents, stepCents int) string {
-	var sb strings.Builder
-	for i := range depth {
-		if i > 0 {
-			sb.WriteByte(',')
-		}
-		cents := bestCents + i*stepCents
-		fmt.Fprintf(&sb, `{"price":"%d.%02d","qty":"50"}`, cents/100, cents%100)
-	}
-	return sb.String()
-}
-
-func buildDeepBookStream(depth, deltas int) (*timeline.Stream, error) {
-	const bestBidCents = 100_000
-	startUs := int64(timeline.MakeDate(2024, time.January, 2).USMarketOpenMicros())
-	const line = `{"symbol":"AAPL","market":"US","is_snapshot":%t,"sequence":%d,"timestamp_us":%d,"bids":[%s],"asks":[%s]}` + "\n"
-	var sb strings.Builder
-	fmt.Fprintf(&sb, line, true, 1, startUs, deepBookLevelsJSON(depth, bestBidCents, -1), deepBookLevelsJSON(depth, bestBidCents+1, 1))
-	for i := range deltas {
-		cents := bestBidCents - i%depth
-		bid := fmt.Sprintf(`{"price":"%d.%02d","qty":"%d"}`, cents/100, cents%100, 51+i)
-		fmt.Fprintf(&sb, line, false, i+2, startUs+int64(i+1)*1_000, bid, "")
-	}
-	return data.LoadOrderBookL2JSONL(strings.NewReader(sb.String()), "AAPL", instrument.MarketUS)
 }
 
 func BenchmarkEngineL2BookDepth(b *testing.B) {
-	const deltas = 2_000
-	for _, depth := range []int{10, 1_000} {
-		b.Run(fmt.Sprintf("Levels%d", depth), func(b *testing.B) {
-			stream, err := buildDeepBookStream(depth, deltas)
-			if err != nil {
-				b.Fatal(err)
-			}
-			ec, err := benchmarks.BuildEngineConfig(benchmarks.BenchmarkConfig{Symbols: 1, Steps: deltas, Market: instrument.MarketUS})
-			if err != nil {
-				b.Fatal(err)
-			}
+	for _, levels := range []int{5, 20, 50} {
+		b.Run(fmt.Sprintf("levels=%d", levels), func(b *testing.B) {
+			cfg := benchmarks.BenchmarkConfig{Symbols: 1, Days: 80, BookLevels: levels, InitialCapital: 100_000_000}
 			b.ReportAllocs()
-			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if _, runErr := engine.Run(stream, idleStrategy{}, ec); runErr != nil {
-					b.Fatal(runErr)
+				sum, err := benchmarks.RunL2ThroughputBench(cfg)
+				if err != nil || !sum.ConservationOK {
+					b.Fatalf("l2 depth bench failed: %v %+v", err, sum)
 				}
-			}
-			b.StopTimer()
-			if secs := b.Elapsed().Seconds(); secs > 0 {
-				b.ReportMetric(float64(stream.Len()*b.N)/secs, "ticks/sec")
 			}
 		})
 	}
 }
 
 func BenchmarkLedgerVerifyConservation(b *testing.B) {
-	singleRes, err := buildSampleEngineResult()
+	u, err := benchmarks.NewBenchRegistry(1)
 	if err != nil {
-		b.Fatal(err)
+		b.Fatalf("NewBenchRegistry: %v", err)
 	}
-	raw := singleRes.InternalResult()
-	check := intledger.NewConservationCheck()
-	b.Run("SingleCurrency", func(b *testing.B) {
-		b.ReportAllocs()
-		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
-			if err := check.Verify(raw.FinalLedger, raw.Marks); err != nil {
-				b.Fatal(err)
+	realm := spec.Realm{Env: spec.EnvBacktest, VenueID: spec.VenueIDKRX, AccountID: "bench"}
+	gl, err := ledger.NewGLControl(realm, u.Registry, u.Interner, nil)
+	if err != nil {
+		b.Fatalf("NewGLControl: %v", err)
+	}
+	t0 := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC).UnixMicro()
+	initCash, _ := fixed.Int128FromInt(1_000_000_000)
+	if _, err := gl.ApplyBootstrap(ledger.BootstrapRequest{
+		AvailUs: t0, DefaultSleeveID: "default",
+		SettledBalances: map[spec.AssetID]fixed.Int128{spec.AssetKRW: initCash},
+	}); err != nil {
+		b.Fatalf("ApplyBootstrap: %v", err)
+	}
+	px := fixed.Int128FromRaw(10000 * fixed.Scale)
+	qty := fixed.Int128FromRaw(1 * fixed.Scale)
+	fee := fixed.Int128FromRaw(2 * fixed.Scale)
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		ts := t0 + int64(i+1)*1000
+		side := spec.SideBuy
+		if i%2 == 1 {
+			side = spec.SideSell
+		}
+		if _, err := gl.ApplyFill(ledger.FillPosting{
+			AvailUs: ts, SleeveID: "default", InstrumentID: u.IDs[0], Side: side,
+			Qty: qty, Price: px, MarkPrice: px, Fee: fee,
+			Correlation: spec.CorrelationEnvelope{Realm: realm, SleeveID: "default", InstrumentID: u.IDs[0], ClientOrderID: "bench", VenueFillID: fmt.Sprintf("f-%d", i)},
+		}); err != nil {
+			b.Fatalf("ApplyFill: %v", err)
+		}
+		if i%100 == 0 {
+			snap, err := gl.Snapshot()
+			if err != nil {
+				b.Fatalf("Snapshot: %v", err)
+			}
+			if err := gl.Restore(snap); err != nil {
+				b.Fatalf("Restore conservation: %v", err)
 			}
 		}
-	})
-
-	multiLed, marks, fxRates, err := buildMultiCurrencyLedger()
-	if err != nil {
-		b.Fatal(err)
 	}
-	b.Run("MultiCurrency", func(b *testing.B) {
-		b.ReportAllocs()
-		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
-			if err := multiLed.VerifyMultiConservation(marks, fxRates); err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
 }
 
 func BenchmarkCourtCausalityP1(b *testing.B) {
-	cfg := benchmarks.BenchmarkConfig{Symbols: 2, Steps: 40, Market: instrument.MarketUS}
-	stream, err := benchmarks.BuildBarStream(cfg.Symbols, cfg.Steps, cfg.Market)
-	if err != nil {
-		b.Fatal(err)
-	}
-	ec, err := benchmarks.BuildEngineConfig(cfg)
-	if err != nil {
-		b.Fatal(err)
-	}
-	req := court.Request{
-		HypothesisID:    "bench_p1_concurrent",
-		Stream:          stream,
-		StrategyFactory: benchmarks.NewRebalanceStrategy,
-		Config:          ec,
-		Track:           court.TrackBetaAudit,
-	}
+	cfg := benchmarks.BenchmarkConfig{Symbols: 3, Days: 25, InitialCapital: 100_000_000}
 	b.ReportAllocs()
-	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		v, judgeErr := court.Judge(req)
-		if judgeErr != nil {
-			b.Fatal(judgeErr)
-		}
-		if !v.Propositions[0].Passed {
-			b.Fatalf("P1 failed: %s", v.Propositions[0].Counterexample)
+		sum, err := benchmarks.RunCausalityBench(cfg)
+		if err != nil || !sum.ConservationOK {
+			b.Fatalf("causality bench failed: %v %+v", err, sum)
 		}
 	}
-}
-
-func buildSampleEngineResult() (*engine.Result, error) {
-	cfg := benchmarks.BenchmarkConfig{Symbols: 4, Steps: 40, Market: instrument.MarketUS}
-	stream, err := benchmarks.BuildBarStream(cfg.Symbols, cfg.Steps, cfg.Market)
-	if err != nil {
-		return nil, err
-	}
-	ec, err := benchmarks.BuildEngineConfig(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return engine.Run(stream, benchmarks.NewRebalanceStrategy(), ec)
-}
-
-func buildMultiCurrencyLedger() (*intledger.Ledger, map[string]intfixed.Price, map[intledger.Currency]intfixed.Price, error) {
-	initUSD, err := intfixed.CashFromInt(100_000)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	led, err := intledger.NewWithCurrency(initUSD, intledger.CurrencyUSD, intledger.AccountingFIFO)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	usdtDep, err := intfixed.CashFromInt(50_000)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if err := led.DepositCurrency(intledger.CurrencyUSDT, usdtDep); err != nil {
-		return nil, nil, nil, err
-	}
-	if err := led.RegisterContract(intledger.ContractSpec{
-		Symbol:               "BTCUSDT",
-		QuoteCurrency:        intledger.CurrencyUSDT,
-		Multiplier:           intfixed.NewRatio(intfixed.Scale),
-		InitialMarginBps:     intfixed.NewBps(1000),
-		MaintenanceMarginBps: intfixed.NewBps(500),
-		IsPerpetual:          true,
-	}); err != nil {
-		return nil, nil, nil, err
-	}
-	px, err := intfixed.PriceFromInt(50_000)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	qty, err := intfixed.QtyFromInt(1)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	fee, err := intfixed.NotionalFromInt(25)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if err := led.ApplyDerivFill(intledger.DerivFillEvent{
-		Date:   inttimeline.MakeDate(2024, time.January, 2),
-		Symbol: "BTCUSDT",
-		Side:   intledger.SideBuy,
-		Qty:    qty,
-		Price:  px,
-		Fee:    fee,
-	}); err != nil {
-		return nil, nil, nil, err
-	}
-	markPx, err := intfixed.PriceFromInt(51_000)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	fxRate, err := intfixed.PriceFromInt(1)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return led, map[string]intfixed.Price{"BTCUSDT": markPx}, map[intledger.Currency]intfixed.Price{intledger.CurrencyUSDT: fxRate}, nil
 }

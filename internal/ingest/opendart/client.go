@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +17,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/forward"
 	"github.com/KimSeogyu/parangsae/internal/secrets"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/venue/venuehttp"
 )
 
 const (
@@ -33,6 +33,7 @@ var (
 	ErrInvalidKRXSymbol = errors.New("opendart: symbol must be 6 uppercase alphanumeric chars")
 	ErrResponseTooLarge = errors.New("opendart: payload exceeds size limit")
 	ErrDocumentNotFound = errors.New("opendart: document xml not found")
+	ErrRedirectRefused  = errors.New("opendart: redirect refused")
 )
 
 func ValidateRceptNo(rceptNo string) error {
@@ -74,16 +75,27 @@ func ValidateKRXSymbol(symbol string) error {
 	return nil
 }
 
-func readBounded(r io.Reader, maxBytes int64) ([]byte, error) {
-	lr := io.LimitReader(r, maxBytes+1)
-	b, err := io.ReadAll(lr)
-	if err != nil {
-		return nil, err
+func NewHTTPClient(timeout time.Duration) *http.Client {
+	tr := &http.Transport{
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			CipherSuites: []uint16{
+				tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+				tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+				tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+				tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+				tls.TLS_RSA_WITH_AES_128_GCM_SHA256,
+				tls.TLS_RSA_WITH_AES_256_GCM_SHA384,
+				tls.TLS_RSA_WITH_AES_128_CBC_SHA,
+				tls.TLS_RSA_WITH_AES_256_CBC_SHA,
+			},
+		},
 	}
-	if int64(len(b)) > maxBytes {
-		return nil, ErrResponseTooLarge
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     tr,
+		CheckRedirect: venuehttp.RefuseRedirects(ErrRedirectRefused),
 	}
-	return b, nil
 }
 
 type ListResp struct {
@@ -130,25 +142,6 @@ func LoadKeyFromStore(store *secrets.Store) (string, error) {
 		return "", fmt.Errorf("opendart: %w", resolveErr)
 	}
 	return resolved["api_key"], nil
-}
-
-func NewHTTPClient(timeout time.Duration) *http.Client {
-	tr := &http.Transport{
-		TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			CipherSuites: []uint16{
-				tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-				tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-				tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-				tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-				tls.TLS_RSA_WITH_AES_128_GCM_SHA256,
-				tls.TLS_RSA_WITH_AES_256_GCM_SHA384,
-				tls.TLS_RSA_WITH_AES_128_CBC_SHA,
-				tls.TLS_RSA_WITH_AES_256_CBC_SHA,
-			},
-		},
-	}
-	return &http.Client{Timeout: timeout, Transport: tr}
 }
 
 func New(key string, baseURL string) *Client {
@@ -301,7 +294,7 @@ func (c *Client) FetchDocumentZipCached(ctx context.Context, rceptNo, cacheDir s
 	if statusCode != http.StatusOK || !IsValidZipBytes(body) {
 		return "", c.scrub(fmt.Errorf("opendart document %s invalid zip (status=%d len=%d)", rceptNo, statusCode, len(body)))
 	}
-	if err := forward.WriteFileAtomic(dst, body, 0o600); err != nil {
+	if err := forward.WriteFileAtomic(dst, body, 0o600, 0o755); err != nil {
 		return "", c.scrub(err)
 	}
 	return dst, nil

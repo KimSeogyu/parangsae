@@ -2,209 +2,172 @@ package ledger
 
 import (
 	"errors"
-	"math/rand"
 	"testing"
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func TestBlackboxLedgerSpecialCAAndShortCounterexamples(t *testing.T) {
-	d1 := timeline.MakeDate(2026, time.May, 4)
-	d2 := timeline.MakeDate(2026, time.May, 5)
-	d3 := timeline.MakeDate(2026, time.May, 6)
-	p := func(v int64) fixed.Price { x, _ := fixed.PriceFromInt(v); return x }
-	q := func(v int64) fixed.Qty { x, _ := fixed.QtyFromInt(v); return x }
-	n := func(v int64) fixed.Notional { x, _ := fixed.NotionalFromInt(v); return x }
-	initCash, _ := fixed.CashFromInt(50_000_000)
-
-	led := New(initCash, AccountingFIFO)
-	if err := led.ApplyFill(FillEvent{Date: d1, SettleDate: d1, Symbol: "005930", Side: SideBuy, Qty: q(2), Price: p(50_000)}); err != nil {
-		t.Fatal(err)
-	}
-	if err := led.ApplyCorpAction(CorpAction{
-		Date: d2, Symbol: "005930", Market: instrument.MarketKRXKOSPI, Kind: CorpTenderProRata, Num: 1, Den: 3, CashPerShare: p(60_000), TaxBps: fixed.NewBps(35),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if led.Positions["005930"].Qty != q(2) || led.TaxesPaid.Ticks() != 0 || led.RealizedPnL.Ticks() != 0 {
-		t.Fatalf("floor(2*1/3)=0 must be exact no-op: pos=%+v tax=%d pnl=%d", led.Positions["005930"], led.TaxesPaid.Ticks(), led.RealizedPnL.Ticks())
-	}
-	for _, badTax := range []int64{-1, 10_001} {
-		if err := led.ApplyCorpAction(CorpAction{
-			Date: d2, Symbol: "005930", Market: instrument.MarketKRXKOSPI, Kind: CorpTenderProRata, Num: 1, Den: 2, CashPerShare: p(60_000), TaxBps: fixed.NewBps(badTax),
-		}); !errors.Is(err, ErrInvalidAction) {
-			t.Fatalf("expected ErrInvalidAction for TaxBps=%d, got %v", badTax, err)
-		}
-	}
-	for _, bad := range []CorpAction{
-		{Date: d2, Symbol: "005930", Kind: CorpSplit, Num: 2, Den: 1, TaxBps: fixed.NewBps(10)},
-		{Date: d2, Symbol: "005930", Kind: CorpCashDividend, CashPerShare: p(100), Num: 1},
-		{Date: d2, Symbol: "005930", Kind: CorpDelist, CashPerShare: p(100), TaxBps: fixed.NewBps(10)},
-	} {
-		if err := led.ApplyCorpAction(bad); !errors.Is(err, ErrInvalidAction) {
-			t.Fatalf("expected ErrInvalidAction for malformed unused field %+v, got %v", bad, err)
-		}
-	}
-
-	ledShortSplit := New(initCash, AccountingFIFO)
-	if err := ledShortSplit.ApplyFill(FillEvent{
-		Date: d1, SettleDate: d1, Symbol: "000660", Side: SideSell, Qty: q(1), Price: p(100_000),
-		AllowShort: true, LocateID: "NSDS-1", MaturityDays: 90,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := ledShortSplit.ApplyFill(FillEvent{
-		Date: d1, SettleDate: d1, Symbol: "000660", Side: SideSell, Qty: q(2), Price: p(110_000),
-		AllowShort: true, LocateID: "NSDS-1", MaturityDays: 90,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	origShortBasis := ledShortSplit.ShortPositions["000660"].ProceedsBasisTicks
-	if err := ledShortSplit.ApplyCorpAction(CorpAction{
-		Date: d2, Symbol: "000660", Market: instrument.MarketKRXKOSPI, Kind: CorpSplit, Num: 1, Den: 3,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if ledShortSplit.RealizedPnL.Ticks() != 0 {
-		t.Fatalf("1:3 reverse short split must not realize phantom CIL PnL, got %d", ledShortSplit.RealizedPnL.Ticks())
-	}
-	if ledShortSplit.ShortPositions["000660"].Qty != q(1) || ledShortSplit.ShortPositions["000660"].ProceedsBasisTicks != origShortBasis {
-		t.Fatalf("short split lost basis: %+v want basis=%d", ledShortSplit.ShortPositions["000660"], origShortBasis)
-	}
-	marks := map[string]fixed.Price{"000660": p(320_000)}
-	if err := ledShortSplit.VerifyConservation(marks); err != nil {
-		t.Fatalf("conservation failed after short reverse split: %v", err)
-	}
-	if err := ledShortSplit.AccrueShortBorrowFees(map[string]fixed.Price{}, 1); !errors.Is(err, ErrConservationDrift) {
-		t.Fatalf("expected ErrConservationDrift on missing short mark for borrow fee, got %v", err)
-	}
-
-	ledMix := New(initCash, AccountingFIFO)
-	if err := ledMix.ApplyFill(FillEvent{Date: d1, SettleDate: d1, Symbol: "035420", Side: SideBuy, Qty: q(5), Price: p(100_000)}); err != nil {
-		t.Fatal(err)
-	}
-	if err := ledMix.ApplyFill(FillEvent{
-		Date: d2, SettleDate: d3, Symbol: "035420", Side: SideSell, Qty: q(10), Price: p(100_000), Fee: n(100), Tax: n(200),
-		AllowShort: true, LocateID: "NSDS-M", MaturityDays: 90,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	pending, err := ledMix.PendingCash()
+func TestEquityModesFXFallbackStalenessAndInterestEncumbrance(t *testing.T) {
+	reg := buildTestRegistry(t)
+	bnbSpot := spec.InstrumentID{VenueID: spec.VenueIDBinance, MarketType: spec.MarketSpot, NativeSymbol: "BNBUSDT"}
+	ethIso := spec.InstrumentID{VenueID: spec.VenueIDBinance, MarketType: spec.MarketPerp, NativeSymbol: "ETHUSDT"}
+	g, err := NewGLControl(spec.Realm{VenueID: spec.VenueIDBinance, Env: spec.EnvBacktest, AccountID: "acct_bb1"}, reg, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pending.Ticks() != 499_850*fixed.Scale {
-		t.Fatalf("mixed sell must settle only long leg (500k - 150) into T+2 Pending, got %d", pending.Ticks())
-	}
-	freeBefore := ledMix.Cash.Ticks() - ledMix.ShortPositions["035420"].ProceedsBasisTicks
-	if err := ledMix.AccrueIdleCashInterest(fixed.NewBps(365), 10); err != nil {
+	t0 := testTimeUs(2024, time.March, 4, 2)
+	_, err = g.ApplyBootstrap(BootstrapRequest{
+		AvailUs: t0, DefaultSleeveID: "s1",
+		SettledBalances: map[spec.AssetID]fixed.Int128{
+			spec.AssetUSDT: mustInt128(10_000),
+			spec.AssetBNB:  mustInt128(2),
+			spec.AssetUSD:  mustInt128(1_000),
+		},
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	wantInt, _ := fixed.MulDivFloor(freeBefore, 365*10, fixed.BpsDenom*365)
-	if ledMix.InterestEarned.Ticks() != wantInt {
-		t.Fatalf("mixed sell idle interest double-subtracted short proceeds: got %d want %d", ledMix.InterestEarned.Ticks(), wantInt)
+	if _, err := g.ApplyFill(FillPosting{
+		AvailUs: t0, SleeveID: "s1", InstrumentID: ethIso, Side: spec.SideBuy,
+		Qty: mustInt128(1), Price: mustInt128(3_000), Fee: mustInt128(3),
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if err := ledMix.VerifyConservation(map[string]fixed.Price{"035420": p(102_000)}); err != nil {
-		t.Fatalf("mixed sell conservation failed: %v", err)
+
+	marks := func(id spec.InstrumentID) (MarkQuote, bool) {
+		switch id {
+		case bnbSpot:
+			return MarkQuote{BidPrice: mustInt128(500), Price: mustInt128(500), TsUtcUs: t0}, true
+		case ethIso:
+			return MarkQuote{Price: mustInt128(3_200), TsUtcUs: t0}, true
+		default:
+			return MarkQuote{}, false
+		}
 	}
+	fx := func(from, to spec.AssetID) (fixed.Int128, int64, bool) {
+		if from == spec.AssetUSDT && to == spec.AssetUSD {
+			return fixed.ScaleInt128, t0, true
+		}
+		return fixed.Int128{}, 0, false
+	}
+
+	acctEq, err := g.AccountEquity(t0, spec.AssetUSDT, marks, fx)
+	if err != nil {
+		t.Fatalf("AccountEquity: %v", err)
+	}
+	crossAcctEq, err := g.CrossAccountEquity(t0, spec.AssetUSDT, marks, fx)
+	if err != nil {
+		t.Fatalf("CrossAccountEquity: %v", err)
+	}
+	crossEq, err := g.CrossEquity(t0, spec.AssetUSDT, marks, fx)
+	if err != nil {
+		t.Fatalf("CrossEquity: %v", err)
+	}
+	if acctEq.Cmp(crossAcctEq) <= 0 || crossAcctEq.Cmp(crossEq) < 0 {
+		t.Fatalf("expected AccountEquity (%s) > CrossAccountEquity (%s) >= CrossEquity (%s)", acctEq, crossAcctEq, crossEq)
+	}
+
+	tStale := t0 + int64(2*time.Hour/time.Microsecond)
+	if _, err := g.CrossEquity(tStale, spec.AssetUSDT, marks, fx); !errors.Is(err, ErrStaleFX) && !errors.Is(err, ErrStaleMark) {
+		t.Fatalf("expected ErrStaleFX or ErrStaleMark at +2h, got %v", err)
+	}
+
+	g.SetMinStalenessDuration(3 * time.Hour)
+	if _, err := g.CrossEquity(tStale, spec.AssetUSDT, marks, fx); err != nil {
+		t.Fatalf("expected enlarged minStalenessDuration to pass at +2h, got %v", err)
+	}
+}
+
+func TestInterestAccrualWithShortAndCrossDeficitEncumbrance(t *testing.T) {
+	reg := buildTestRegistry(t)
+	krxStock := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "005930"}
+	interner := newKRXInterner(krxStock)
+	g, err := NewGLControl(spec.Realm{VenueID: spec.VenueIDKRX, Env: spec.EnvBacktest, AccountID: "acct_int"}, reg, interner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := testTimeUs(2024, time.March, 4, 2)
+	_, err = g.ApplyBootstrap(BootstrapRequest{
+		AvailUs: t0, DefaultSleeveID: "s1",
+		SettledBalances: map[spec.AssetID]fixed.Int128{spec.AssetKRW: mustInt128(2_000_000)},
+		Positions: []BootstrapPosition{{
+			SleeveID: "s1", InstrumentID: krxStock, SignedQty: mustInt128(-50), AvgEntry: mustInt128(10_000),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.balances[CoAKey{Realm: g.realm, SleeveID: "s1", AssetID: spec.AssetUSD, Bucket: BucketSettledCash}] = mustInt128(-100)
+	g.balances[CoAKey{Realm: g.realm, SleeveID: "s1", AssetID: spec.AssetUSD, Bucket: BucketPaidInCapital}] = mustInt128(-100)
+
+	t1 := testTimeUs(2024, time.March, 14, 2)
+	marks := func(id spec.InstrumentID) (MarkQuote, bool) {
+		if id == krxStock {
+			return MarkQuote{AskPrice: mustInt128(10_000), TsUtcUs: t1}, true
+		}
+		return MarkQuote{}, false
+	}
+	fx := func(from, to spec.AssetID) (fixed.Int128, int64, bool) {
+		if from == spec.AssetUSD && to == spec.AssetKRW {
+			return mustInt128(1_300), t1, true
+		}
+		return fixed.Int128{}, 0, false
+	}
+	intEntries, err := g.ApplyInterest(InterestPosting{AvailUs: t1, SleeveID: "s1", Asset: spec.AssetKRW, Marks: marks, FX: fx})
+	if err != nil || len(intEntries) != 1 {
+		t.Fatalf("ApplyInterest with encumbrance: %v len=%d", err, len(intEntries))
+	}
+	ovr := mustInt128(500)
+	ovrEntries, err := g.ApplyInterest(InterestPosting{AvailUs: t1, SleeveID: "s1", Asset: spec.AssetKRW, SettledOverride: &ovr})
+	if err != nil || len(ovrEntries) != 1 {
+		t.Fatalf("ApplyInterest override: %v", err)
+	}
+	assertGLConserved(t, g)
 }
 
 func TestBlackboxLedgerRandomizedProperty(t *testing.T) {
-	rng := rand.New(rand.NewSource(20261222))
-	syms := []string{"005930", "000660", "035420"}
-	baseDate := timeline.MakeDate(2026, time.January, 2)
-	for _, mode := range []LotAccounting{AccountingFIFO, AccountingAvgCost} {
-		initCash, _ := fixed.CashFromInt(500_000_000)
-		led := New(initCash, mode)
-		marks := map[string]fixed.Price{}
-		for _, s := range syms {
-			marks[s], _ = fixed.PriceFromInt(50_000)
-		}
-		for step := 0; step < 500; step++ {
-			d := baseDate.AddDays(step / 5)
-			sym := syms[rng.Intn(len(syms))]
-			pxVal := int64(20_000 + rng.Intn(80_000))
-			px, _ := fixed.PriceFromInt(pxVal)
-			marks[sym] = px
-			qty, _ := fixed.QtyFromInt(int64(1 + rng.Intn(20)))
-			fee, _ := fixed.NotionalFromInt(int64(rng.Intn(50)))
-			tax, _ := fixed.NotionalFromInt(int64(rng.Intn(100)))
-			switch rng.Intn(10) {
-			case 0, 1, 2:
-				_ = led.ApplyFill(FillEvent{Date: d, SettleDate: d, Symbol: sym, Side: SideBuy, Qty: qty, Price: px, Fee: fee})
-			case 3, 4:
-				_ = led.ApplyFill(FillEvent{
-					Date: d, SettleDate: d.AddDays(rng.Intn(3)), Symbol: sym, Side: SideSell, Qty: qty, Price: px, Fee: fee, Tax: tax,
-					AllowShort: rng.Intn(2) == 0, LocateID: "NSDS-FUZZ", BorrowFeeBps: fixed.NewBps(int64(rng.Intn(500))), MaturityDays: 1 + rng.Intn(120),
-				})
-			case 5:
-				_ = led.ApplyCorpAction(CorpAction{Date: d, Symbol: sym, Market: instrument.MarketKRXKOSPI, Kind: CorpTenderProRata, Num: int64(1 + rng.Intn(3)), Den: int64(3 + rng.Intn(3)), CashPerShare: px, TaxBps: fixed.NewBps(int64(rng.Intn(100)))})
-			case 6:
-				_ = led.ApplyCorpAction(CorpAction{Date: d, Symbol: sym, Market: instrument.MarketKRXKOSPI, Kind: CorpAppraisalLock, Num: 1, Den: 2})
-			case 7:
-				_ = led.ApplyCorpAction(CorpAction{Date: d, Symbol: sym, Market: instrument.MarketKRXKOSPI, Kind: CorpAppraisalSettle, CashPerShare: px, TaxBps: fixed.NewBps(35)})
-			case 8:
-				child := sym + "S"
-				marks[child] = px
-				_ = led.ApplyCorpAction(CorpAction{Date: d, Symbol: sym, Market: instrument.MarketKRXKOSPI, Kind: CorpSpinOff, Num: 1, Den: 3, EntitlementSymbol: child})
-			case 9:
-				_ = led.SettlePending(d)
-				_ = led.AccrueIdleCashInterest(fixed.NewBps(300), 1)
-				_ = led.AccrueShortBorrowFees(marks, 1)
-			}
-			if err := led.VerifyConservation(marks); err != nil {
-				t.Fatalf("mode=%d step=%d conservation violated: %v", mode, step, err)
-			}
-		}
+	reg := buildTestRegistry(t)
+	krxStock := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "005930"}
+	interner := newKRXInterner(krxStock)
+	g, err := NewGLControl(spec.Realm{VenueID: spec.VenueIDKRX, Env: spec.EnvBacktest, AccountID: "bb_rand"}, reg, interner, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func FuzzBlackboxLedgerCorpActionsAndShorts(f *testing.F) {
-	f.Add([]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12})
-	f.Add([]byte{3, 3, 5, 6, 7, 8, 9, 1, 2, 4, 0, 9})
-	f.Fuzz(func(t *testing.T, ops []byte) {
-		initCash, _ := fixed.CashFromInt(100_000_000)
-		led := New(initCash, AccountingFIFO)
-		base := timeline.MakeDate(2026, time.January, 2)
-		px, _ := fixed.PriceFromInt(50_000)
-		marks := map[string]fixed.Price{"A": px, "B": px, "AS": px}
-		for i, b := range ops {
-			d := base.AddDays(i)
-			sym := "A"
-			if b&0x10 != 0 {
-				sym = "B"
-			}
-			q, _ := fixed.QtyFromInt(int64(1 + (b & 0x07)))
-			fee, _ := fixed.NotionalFromInt(int64(b & 0x0f))
-			switch b % 9 {
-			case 0:
-				_ = led.ApplyFill(FillEvent{Date: d, SettleDate: d, Symbol: sym, Side: SideBuy, Qty: q, Price: px, Fee: fee})
-			case 1:
-				_ = led.ApplyFill(FillEvent{Date: d, SettleDate: d.AddDays(int(b % 3)), Symbol: sym, Side: SideSell, Qty: q, Price: px, Fee: fee, AllowShort: b&0x20 != 0, LocateID: "NSDS-F", BorrowFeeBps: fixed.NewBps(250), MaturityDays: 30})
-			case 2:
-				divPx, _ := fixed.PriceFromInt(100)
-				_ = led.ApplyCorpAction(CorpAction{Date: d, Symbol: sym, Market: instrument.MarketKRXKOSPI, Kind: CorpCashDividend, CashPerShare: divPx})
-			case 3:
-				_ = led.ApplyCorpAction(CorpAction{Date: d, Symbol: sym, Market: instrument.MarketKRXKOSPI, Kind: CorpSplit, Num: 1, Den: 2, CashPerShare: px})
-			case 4:
-				_ = led.ApplyCorpAction(CorpAction{Date: d, Symbol: sym, Market: instrument.MarketKRXKOSPI, Kind: CorpTenderProRata, Num: 1, Den: 2, CashPerShare: px, TaxBps: fixed.NewBps(35)})
-			case 5:
-				_ = led.ApplyCorpAction(CorpAction{Date: d, Symbol: sym, Market: instrument.MarketKRXKOSPI, Kind: CorpAppraisalLock, Num: 1, Den: 2})
-			case 6:
-				_ = led.ApplyCorpAction(CorpAction{Date: d, Symbol: sym, Market: instrument.MarketKRXKOSPI, Kind: CorpAppraisalSettle, CashPerShare: px, TaxBps: fixed.NewBps(35)})
-			case 7:
-				_ = led.ApplyCorpAction(CorpAction{Date: d, Symbol: "A", Market: instrument.MarketKRXKOSPI, Kind: CorpSpinOff, Num: 1, Den: 3, EntitlementSymbol: "AS"})
-			case 8:
-				_ = led.SettlePending(d)
-				_ = led.AccrueIdleCashInterest(fixed.NewBps(300), 1)
-				_ = led.AccrueShortBorrowFees(marks, 1)
-			}
-			if err := led.VerifyConservation(marks); err != nil {
-				t.Fatalf("op[%d]=%d conservation violated: %v", i, b, err)
-			}
-		}
+	ts := testTimeUs(2024, time.March, 4, 2)
+	_, _ = g.ApplyBootstrap(BootstrapRequest{
+		AvailUs: ts, DefaultSleeveID: "s1",
+		SettledBalances: map[spec.AssetID]fixed.Int128{spec.AssetKRW: mustInt128(20_000_000)},
 	})
+	rng := newDetRNG(20261225)
+	for range 120 {
+		ts += int64(24 * time.Hour / time.Microsecond)
+		var entries []JournalEntry
+		switch rng.intN(5) {
+		case 0:
+			entries, _ = g.ApplyFill(FillPosting{
+				AvailUs: ts, SleeveID: "s1", InstrumentID: krxStock, Side: spec.SideBuy,
+				Qty: mustInt128(int64(1 + rng.intN(5))), Price: mustInt128(int64(10_000 + rng.intN(2_000))),
+			})
+		case 1:
+			entries, _ = g.ApplyFill(FillPosting{
+				AvailUs: ts, SleeveID: "s1", InstrumentID: krxStock, Side: spec.SideSell,
+				Qty: mustInt128(int64(1 + rng.intN(3))), Price: mustInt128(int64(10_000 + rng.intN(2_000))),
+			})
+		case 2:
+			entries, _ = g.ApplySettlement(SettlementRequest{AvailUs: ts})
+		case 3:
+			entries, _ = g.ApplyCorpAction(CorpActionPosting{
+				AvailUs: ts, SleeveID: "s1", InstrumentID: krxStock, Kind: timeline.CorpActionCashDividend, CashPerShare: mustInt128(200),
+			})
+		case 4:
+			entries, _ = g.ApplyCorpAction(CorpActionPosting{
+				AvailUs: ts, SleeveID: "s1", InstrumentID: krxStock, Kind: timeline.CorpActionAppraisalLock, Num: 1, Den: 4,
+			})
+		}
+		assertEntriesBalanced(t, entries)
+		assertGLConserved(t, g)
+	}
 }

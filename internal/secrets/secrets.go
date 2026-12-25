@@ -3,8 +3,6 @@ package secrets
 import (
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,55 +104,10 @@ func Load() *Store {
 	return LoadFrom(DefaultPaths(), os.Getenv)
 }
 
-func checkSecretFileInfo(p string, info os.FileInfo) string {
-	if !info.Mode().IsRegular() {
-		return fmt.Sprintf("%s is not a regular file (mode %s); expected regular 0600 file", p, info.Mode().String())
-	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return fmt.Sprintf("%s has mode %04o; expected 0600", p, info.Mode().Perm())
-	}
-	return ""
-}
-
-func secretFileAccessWarning(err error) string {
-	if errors.Is(err, fs.ErrNotExist) {
-		return ""
-	}
-	return err.Error()
-}
-
 func loadSecretFile(p string) (map[string]string, string, bool) {
-	preInfo, err := os.Lstat(p)
+	b, warn, err := readSecureFileDetailed(p, maxSecretsFileBytes)
 	if err != nil {
-		return nil, secretFileAccessWarning(err), false
-	}
-	if warn := checkSecretFileInfo(p, preInfo); warn != "" {
 		return nil, warn, false
-	}
-	f, err := os.Open(p)
-	if err != nil {
-		return nil, secretFileAccessWarning(err), false
-	}
-	info, statErr := f.Stat()
-	if statErr != nil {
-		_ = f.Close()
-		return nil, secretFileAccessWarning(statErr), false
-	}
-	if warn := checkSecretFileInfo(p, info); warn != "" {
-		_ = f.Close()
-		return nil, warn, false
-	}
-	if !os.SameFile(preInfo, info) {
-		_ = f.Close()
-		return nil, fmt.Sprintf("%s changed inode during open; expected stable regular 0600 file", p), false
-	}
-	b, readErr := io.ReadAll(io.LimitReader(f, maxSecretsFileBytes+1))
-	_ = f.Close()
-	if readErr != nil {
-		return nil, secretFileAccessWarning(readErr), false
-	}
-	if len(b) > maxSecretsFileBytes {
-		return nil, fmt.Sprintf("%s exceeds maximum size of %d bytes", p, maxSecretsFileBytes), false
 	}
 	return ParseEnvBytes(b), "", true
 }

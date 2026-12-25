@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"strings"
 )
 
 type typeCheckInput struct {
@@ -13,47 +14,78 @@ type typeCheckInput struct {
 	unit       *pkgUnit
 	modulePath string
 	policy     *Policy
+	extUsesNet map[string]bool
 }
 
 type typeCheckCtx struct {
-	fset                *token.FileSet
-	info                *types.Info
-	unit                *pkgUnit
-	modulePath          string
-	policy              *Policy
-	enginePkgPath       string
-	timelinePkgPath     string
-	allowNet            bool
-	allowProc           bool
-	allowEnv            bool
-	allowFSW            bool
-	allowLiveSubmit     bool
-	allowHoldoutRead    bool
-	allowedNewReqIdents map[*ast.Ident]bool
-	aliasedCallee       map[types.Object]types.Object
-	varAssignedTypes    map[types.Object][]types.Type
-	violations          []Violation
+	fset                  *token.FileSet
+	info                  *types.Info
+	unit                  *pkgUnit
+	modulePath            string
+	policy                *Policy
+	facadePkgPath         string
+	forwardPkgPath        string
+	parquetPkgPath        string
+	secretsPkgPath        string
+	timelinePkgPath       string
+	allowNetRead          bool
+	allowNetWrite         bool
+	allowReadRPCPost      bool
+	allowLocalIPC         bool
+	allowTxSign           bool
+	allowFactSeal         bool
+	allowCausalCombinator bool
+	allowProc             bool
+	allowEnv              bool
+	allowFSW              bool
+	allowHoldoutMint      bool
+	allowHoldoutRead      bool
+	allowedNewReqIdents   map[*ast.Ident]bool
+	allowedLocalIPCIdents map[*ast.Ident]bool
+	allowedCausalZeroLits map[*ast.CompositeLit]bool
+	extUsesNet            map[string]bool
+	nonNilErrSentinels    map[types.Object]bool
+	mutatedVars           map[types.Object]bool
+	aliasedCallee         map[types.Object]types.Object
+	varAssignedTypes      map[types.Object][]types.Type
+	violations            []Violation
 }
 
 func newTypeCheckCtx(in typeCheckInput) *typeCheckCtx {
 	mod := in.unit.modName
+	eff := in.policy.AllowedEff[mod]
+	caps := in.policy.AllowedCaps[mod]
 	return &typeCheckCtx{
-		fset:                in.fset,
-		info:                in.info,
-		unit:                in.unit,
-		modulePath:          in.modulePath,
-		policy:              in.policy,
-		enginePkgPath:       in.modulePath + "/internal/engine",
-		timelinePkgPath:     in.modulePath + "/internal/timeline",
-		allowNet:            in.policy.AllowedEff[mod]["net"],
-		allowProc:           in.policy.AllowedEff[mod]["process"],
-		allowEnv:            in.policy.AllowedEff[mod]["env"],
-		allowFSW:            in.policy.AllowedEff[mod]["fs_write"],
-		allowLiveSubmit:     in.policy.AllowedCaps[mod]["live_order_submit"],
-		allowHoldoutRead:    in.policy.AllowedCaps[mod]["holdout_read"],
-		allowedNewReqIdents: make(map[*ast.Ident]bool),
-		aliasedCallee:       make(map[types.Object]types.Object),
-		varAssignedTypes:    make(map[types.Object][]types.Type),
+		fset:                  in.fset,
+		info:                  in.info,
+		unit:                  in.unit,
+		modulePath:            in.modulePath,
+		policy:                in.policy,
+		facadePkgPath:         in.modulePath,
+		forwardPkgPath:        in.modulePath + "/internal/forward",
+		parquetPkgPath:        in.modulePath + "/internal/storage/parquet",
+		secretsPkgPath:        in.modulePath + "/internal/secrets",
+		timelinePkgPath:       in.modulePath + "/internal/timeline",
+		allowNetRead:          eff["market_net"] || eff["exec_net"],
+		allowNetWrite:         eff["exec_net"],
+		allowReadRPCPost:      caps["read_rpc_post"],
+		allowLocalIPC:         caps["local_ipc"],
+		allowTxSign:           caps["tx_sign"],
+		allowFactSeal:         caps["fact_seal"],
+		allowCausalCombinator: caps["causal_combinator"],
+		allowProc:             eff["process"],
+		allowEnv:              eff["env"],
+		allowFSW:              eff["fs_write"],
+		allowHoldoutMint:      caps["holdout_mint"],
+		allowHoldoutRead:      caps["holdout_read"],
+		allowedNewReqIdents:   make(map[*ast.Ident]bool),
+		allowedLocalIPCIdents: make(map[*ast.Ident]bool),
+		allowedCausalZeroLits: make(map[*ast.CompositeLit]bool),
+		extUsesNet:            in.extUsesNet,
+		nonNilErrSentinels:    make(map[types.Object]bool),
+		mutatedVars:           make(map[types.Object]bool),
+		aliasedCallee:         make(map[types.Object]types.Object),
+		varAssignedTypes:      make(map[types.Object][]types.Type),
 	}
 }
 
@@ -77,42 +109,6 @@ func (c *typeCheckCtx) emit(pos token.Position, rule, msg string) {
 	})
 }
 
-func matchHTTPRequest(t types.Type) bool {
-	return isTargetNamedOrDefinedStruct(t, "net/http", "Request")
-}
-
-func matchRawDialer(t types.Type) bool {
-	return isTargetNamedOrDefinedStruct(t, "net", "Dialer") ||
-		isTargetNamedOrDefinedStruct(t, "crypto/tls", "Dialer")
-}
-
-func matchOSFile(t types.Type) bool {
-	return isTargetNamedOrDefinedStruct(t, "os", "File")
-}
-
-func matchOSRoot(t types.Type) bool {
-	return isTargetNamedOrDefinedStruct(t, "os", "Root")
-}
-
-func (c *typeCheckCtx) matchCausal(t types.Type) bool {
-	return isTargetNamedOrDefinedStruct(t, c.timelinePkgPath, "Causal")
-}
-
-func (c *typeCheckCtx) matchHoldoutTokenOrSession(t types.Type) bool {
-	return isTargetNamedOrDefinedStruct(t, c.enginePkgPath, "HoldoutUnlockToken") ||
-		isTargetNamedOrDefinedStruct(t, c.enginePkgPath, "HoldoutSession")
-}
-
-func (c *typeCheckCtx) matchHoldout(t types.Type) bool {
-	return isTargetNamedOrDefinedStruct(t, c.enginePkgPath, "RunConfig") ||
-		c.matchHoldoutTokenOrSession(t) ||
-		hasHoldoutRunConfigField(t, c.enginePkgPath)
-}
-
-func (c *typeCheckCtx) containsProtected(t types.Type, match func(types.Type) bool) bool {
-	return typeTransitivelyContains(t, c.modulePath, match, make(map[types.Type]bool))
-}
-
 func (c *typeCheckCtx) recordAssignments() {
 	for _, f := range c.unit.files {
 		ast.Inspect(f, c.recordAssignNode)
@@ -122,22 +118,51 @@ func (c *typeCheckCtx) recordAssignments() {
 func (c *typeCheckCtx) recordAssignNode(n ast.Node) bool {
 	switch x := n.(type) {
 	case *ast.ValueSpec:
-		for i, id := range x.Names {
-			if i < len(x.Values) {
-				c.recordAssign(id, x.Values[i])
-			}
-		}
+		c.recordAssignValueSpec(x)
 	case *ast.AssignStmt:
-		if len(x.Lhs) != len(x.Rhs) {
-			return true
+		c.recordAssignStmt(x)
+	}
+	return true
+}
+
+func (c *typeCheckCtx) recordAssignValueSpec(x *ast.ValueSpec) {
+	for i, id := range x.Names {
+		if i < len(x.Values) {
+			c.recordAssign(id, x.Values[i])
+			c.recordErrSentinel(id, x.Values[i])
 		}
-		for i, lhs := range x.Lhs {
-			if id, ok := unwrapParens(lhs).(*ast.Ident); ok {
-				c.recordAssign(id, x.Rhs[i])
+	}
+}
+
+func (c *typeCheckCtx) recordAssignStmt(x *ast.AssignStmt) {
+	for _, lhs := range x.Lhs {
+		if id, ok := unwrapParens(lhs).(*ast.Ident); ok {
+			if obj := c.info.Uses[id]; obj != nil {
+				c.mutatedVars[obj] = true
 			}
 		}
 	}
-	return true
+	if len(x.Lhs) != len(x.Rhs) {
+		return
+	}
+	for i, lhs := range x.Lhs {
+		if id, ok := unwrapParens(lhs).(*ast.Ident); ok {
+			c.recordAssign(id, x.Rhs[i])
+		}
+	}
+}
+
+func (c *typeCheckCtx) recordErrSentinel(lhsIdent *ast.Ident, rhs ast.Expr) {
+	if lhsIdent == nil || rhs == nil || !strings.HasPrefix(lhsIdent.Name, "Err") {
+		return
+	}
+	obj := c.info.Defs[lhsIdent]
+	if obj == nil || obj.Pkg() == nil || obj.Parent() != obj.Pkg().Scope() {
+		return
+	}
+	if isErrNewOrErrorfCall(c.info, unwrapParens(rhs)) {
+		c.nonNilErrSentinels[obj] = true
+	}
 }
 
 func (c *typeCheckCtx) recordAssign(lhsIdent *ast.Ident, rhs ast.Expr) {
@@ -272,13 +297,13 @@ func (c *typeCheckCtx) checkGenericInstances() {
 }
 
 func (c *typeCheckCtx) checkGenericTypeArg(pos token.Position, ta types.Type) {
-	if !c.allowLiveSubmit && c.containsProtected(ta, matchHTTPRequest) {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not instantiate generic with net/http.Request without live_order_submit capability", c.unit.modName))
+	if !c.allowNetWrite && c.containsProtected(ta, matchHTTPRequest) {
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not instantiate generic with net/http.Request without exec_net effect", c.unit.modName))
 	}
 	if c.unit.modName != "internal/timeline" && c.containsProtected(ta, c.matchCausal) {
 		c.emit(pos, "causal_sealed", fmt.Sprintf("module %s may not instantiate generic with timeline.Causal outside internal/timeline", c.unit.modName))
 	}
 	if !c.allowHoldoutRead && c.containsProtected(ta, c.matchHoldout) {
-		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not instantiate generic with holdout-protected engine type without holdout_read capability", c.unit.modName))
+		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not instantiate generic with holdout-protected type without holdout_read capability", c.unit.modName))
 	}
 }

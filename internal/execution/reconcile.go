@@ -2,302 +2,316 @@ package execution
 
 import (
 	"context"
-	"fmt"
-	"sort"
+	"encoding/json"
+	"errors"
+	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func (g *GuardedExecutor) Reconcile(ctx context.Context, local *ledger.Ledger, cashToleranceTicks int64) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	g.opMu.Lock()
-	defer g.opMu.Unlock()
+const (
+	defaultClockMarginMs = int64(10_000)
+	defaultRecvWindowMs  = int64(5_000)
+	defaultHTTPTimeoutMs = int64(10_000)
+)
 
-	if local == nil {
-		return fmt.Errorf("%w: nil local ledger", ErrReconcileMismatch)
+type Step2Context struct {
+	Realm                  spec.Realm
+	State                  *runtime.RuntimeState
+	WAL                    *FramedLog
+	Interner               spec.MutableInterner
+	Registry               *spec.Registry
+	Exec                   ExecutionPort
+	Signed                 SignedOrderPort
+	OnChain                *OnChainCLOBTracker
+	AlertSink              AlertSink
+	Universe               []spec.InstrumentID
+	CashTolerance          map[spec.AssetID]fixed.Int128
+	LastReconciledLedgerUs map[spec.Realm]int64
+	PollTimeout            time.Duration
+	ClockOffsetUs          int64
+	NowFn                  func() int64
+	PositionRules          []spec.PositionRiskRule
+	Sleeves                *MultiSleeveHost
+	OnLedgerFact           func(timeline.Fact)
+}
+
+func (c *Step2Context) nowUs() int64 {
+	if c.NowFn != nil {
+		return c.NowFn()
 	}
-	if cashToleranceTicks < 0 {
-		return fmt.Errorf("%w: negative cash tolerance %d", ErrReconcileMismatch, cashToleranceTicks)
+	return time.Now().UTC().UnixMicro()
+}
+
+func RunStep2Reconcile(ctx context.Context, c *Step2Context) error {
+	if err := c.syncStep2ClockOffset(ctx); err != nil {
+		return err
 	}
-	remote, err := g.port.FetchAccountState(ctx)
+	if err := c.promoteInflightToUnknown(); err != nil {
+		return err
+	}
+	bal, _, err := c.Exec.QueryAccountState(ctx, c.Universe)
 	if err != nil {
 		return err
 	}
-
-	g.stateMu.Lock()
-	defer g.stateMu.Unlock()
-
-	if hasForeign, reason := g.reconcileOpenOrdersLocked(remote.OpenOrders); reason != "" {
-		return g.failReconcileMismatchLocked(hasForeign, reason)
-	}
-	if reason, err := reconcileCashDiff(local, remote, cashToleranceTicks); err != nil {
+	if err := c.commitReconcileMarks(bal); err != nil {
 		return err
-	} else if reason != "" {
-		return g.failReconcileMismatchLocked(false, reason)
 	}
-	if reason := reconcilePositions(local, remote); reason != "" {
-		return g.failReconcileMismatchLocked(false, reason)
+	if err := c.reconcileUnknownOrders(ctx); err != nil {
+		return err
 	}
-
-	g.foreignOpen = false
-	g.reconciled = true
-	g.liveBootReconciled = true
-	return nil
+	if err := c.reconcileOpenOrdersCloid(ctx); err != nil {
+		return err
+	}
+	if err := c.reconcileDowntimeLedger(ctx, bal); err != nil {
+		return err
+	}
+	var positions []VenuePositionReport
+	bal, positions, err = c.Exec.QueryAccountState(ctx, c.Universe)
+	if err != nil {
+		return err
+	}
+	if err := c.verifyBalancesAndPositions(ctx, bal, positions); err != nil {
+		return err
+	}
+	if err := c.clearReconcileUnknownIfReady(ctx); err != nil {
+		return err
+	}
+	if err := c.dispatchSurvivingCancels(ctx); err != nil {
+		return err
+	}
+	return c.evaluatePositionRiskRules(ctx, bal, positions)
 }
 
-func (g *GuardedExecutor) failReconcileMismatchLocked(hasForeign bool, reason string) error {
-	g.foreignOpen = hasForeign
-	g.reconciled = false
-	_ = g.latchHaltLocked("reconcile_mismatch:" + reason)
-	return fmt.Errorf("%w: %s", ErrReconcileMismatch, reason)
+type unknownPromote struct {
+	fact  timeline.Fact
+	state spec.OrderState
 }
 
-type localReconcileIndex struct {
-	cids                []string
-	localOpenByBrokerID map[string]*OrderEntry
-	firstUnknownCID     string
-	missingBrokerIDCID  string
-}
-
-func (g *GuardedExecutor) indexLocalOrdersForReconcileLocked() localReconcileIndex {
-	idx := localReconcileIndex{
-		cids:                make([]string, 0, len(g.orders)),
-		localOpenByBrokerID: make(map[string]*OrderEntry),
-	}
-	for cid := range g.orders {
-		idx.cids = append(idx.cids, cid)
-	}
-	sort.Strings(idx.cids)
-	for _, cid := range idx.cids {
-		e := g.orders[cid]
-		if e.State == StateUnknown && idx.firstUnknownCID == "" {
-			idx.firstUnknownCID = cid
-		}
-		if !isOpenAtVenueLocal(e) {
+func (c *Step2Context) promoteInflightToUnknown() error {
+	orders := c.collectAllWorkingOrders()
+	var unknowns []unknownPromote
+	nowUs := c.nowUs()
+	for _, wo := range orders {
+		action, nextState, ok := classifyInflightOrder(wo.State)
+		if !ok {
 			continue
 		}
-		if e.BrokerOrderID == "" {
-			if idx.missingBrokerIDCID == "" {
-				idx.missingBrokerIDCID = cid
+		key := c.Interner.Intern(wo.InstrumentID, "")
+		ts := timeline.Timestamps{SourceEvent: nowUs, SourceAvailable: nowUs, LocalReceived: nowUs}
+		f := timeline.NewControlFact(ts, timeline.FactOrderUnknown, key, timeline.ControlMeta{
+			ControlSource: timeline.ControlSourceReconcile, OrderAction: action,
+			RealmKey: wo.Realm.String(), SleeveID: wo.SleeveID, ClientOrderID: wo.ClientOrderID, VenueOrderID: wo.VenueOrderID,
+		})
+		unknowns = append(unknowns, unknownPromote{fact: f, state: nextState})
+	}
+	if len(unknowns) == 0 {
+		return nil
+	}
+	for _, u := range unknowns {
+		if err := c.commitAndStepControl(u.fact, WALKindEvent, u.state); err != nil {
+			return err
+		}
+	}
+	ts := timeline.Timestamps{SourceEvent: nowUs, SourceAvailable: nowUs, LocalReceived: nowUs}
+	haltFact := timeline.NewControlFact(ts, timeline.FactRiskControlEvent, 0, timeline.ControlMeta{
+		ControlSource: timeline.ControlSourceReconcile, ReasonCode: "halt_triggered",
+		HaltReasonMask: uint16(runtime.HaltReconcileUnknown), RealmKey: c.Realm.String(),
+	})
+	if err := c.commitAndStepControl(haltFact, WALKindHalt, spec.StateNone); err != nil {
+		return err
+	}
+	return c.dropMultiQueueOnHalt(nowUs)
+}
+
+func (c *Step2Context) commitReconcileMarks(bal AccountBalanceReport) error {
+	nowUs := c.nowUs()
+	marks := make(map[spec.InstrumentID]runtime.MarkSnapshot, len(bal.Marks))
+	for id, m := range bal.Marks {
+		ts := m.TsUtcUs
+		if ts == 0 {
+			ts = nowUs
+		}
+		marks[id] = runtime.MarkSnapshot{
+			Price: m.Price, BidPrice: m.BidPrice, AskPrice: m.AskPrice,
+			IndexPrice: m.IndexPrice, UnderlyingRefClose: m.UnderlyingRefClose,
+			TsUtcUs: ts, BidTsUtcUs: ts, AskTsUtcUs: ts, HasBid: m.HasBid, HasAsk: m.HasAsk,
+		}
+	}
+	fxMap := make(map[string]runtime.FXSnapshot, len(bal.FX))
+	for pair, r := range bal.FX {
+		ts := r.TsUtcUs
+		if ts == 0 {
+			ts = nowUs
+		}
+		fxMap[pair] = runtime.FXSnapshot{Rate: r.Rate, TsUtcUs: ts}
+	}
+	raw, err := json.Marshal(runtime.ReconcileMarksPayload{Marks: marks, FX: fxMap})
+	if err != nil {
+		return err
+	}
+	ts := timeline.Timestamps{SourceEvent: nowUs, SourceAvailable: nowUs, LocalReceived: nowUs}
+	f := timeline.NewControlFact(ts, timeline.FactRiskControlEvent, 0, timeline.ControlMeta{
+		ControlSource: timeline.ControlSourceReconcile, ReasonCode: "reconcile_mark_snapshot",
+		RealmKey: c.Realm.String(), RawJSON: raw,
+	})
+	return c.commitAndStepControl(f, WALKindEvent, spec.StateNone)
+}
+
+func (c *Step2Context) collectAllWorkingOrders() []runtime.WorkingOrderView {
+	var raw []runtime.WorkingOrderView
+	if c.Sleeves != nil {
+		for _, sid := range c.Sleeves.SortedSleeveIDs() {
+			raw = append(raw, c.Sleeves.Sleeves[sid].State.WorkingOrders()...)
+		}
+	} else {
+		raw = c.State.WorkingOrders()
+	}
+	return filterWorkingOrdersRealm(raw, c.Realm)
+}
+
+func (c *Step2Context) lookupOrder(sleeveID, clientOrderID string) (runtime.WorkingOrderView, bool) {
+	if c.Sleeves != nil {
+		if sl, ok := c.Sleeves.Sleeves[sleeveID]; ok {
+			return sl.State.OrderIncludingTerminal(clientOrderID)
+		}
+		return runtime.WorkingOrderView{}, false
+	}
+	return c.State.OrderIncludingTerminal(clientOrderID)
+}
+
+func (c *Step2Context) countUnknownOrders() int {
+	n := 0
+	for _, wo := range c.collectAllWorkingOrders() {
+		if wo.State == spec.StateUnknownSubmit || wo.State == spec.StateUnknownCancel {
+			n++
+		}
+	}
+	return n
+}
+
+func (c *Step2Context) clearReconcileUnknownIfReady(_ context.Context) error {
+	if c.countUnknownOrders() > 0 {
+		return nil
+	}
+	hasUnknownHalt := false
+	if c.Sleeves != nil {
+		for _, sid := range c.Sleeves.SortedSleeveIDs() {
+			if c.Sleeves.Sleeves[sid].State.HaltReasons(c.Realm)&runtime.HaltReconcileUnknown != 0 {
+				hasUnknownHalt = true
+			}
+		}
+	} else {
+		hasUnknownHalt = c.State.HaltReasons(c.Realm)&runtime.HaltReconcileUnknown != 0
+	}
+	if !hasUnknownHalt {
+		return nil
+	}
+	nowUs := c.nowUs()
+	ts := timeline.Timestamps{SourceEvent: nowUs, SourceAvailable: nowUs, LocalReceived: nowUs}
+	f := timeline.NewControlFact(ts, timeline.FactRiskControlEvent, 0, timeline.ControlMeta{
+		ControlSource: timeline.ControlSourceReconcile, ReasonCode: "halt_cleared",
+		RealmKey: c.Realm.String(),
+	})
+	return c.commitAndStepControl(f, WALKindHalt, spec.StateNone)
+}
+
+func (c *Step2Context) dispatchSurvivingCancels(ctx context.Context) error {
+	onchain := c.Signed != nil && IsOnChainCLOBVenue(c.Registry, c.Realm.VenueID) && c.OnChain != nil
+	for _, wo := range c.collectAllWorkingOrders() {
+		if !wo.CancelRequested || (wo.State != spec.StateAcked && wo.State != spec.StatePartialFill) {
+			continue
+		}
+		nowUs := c.nowUs()
+		if onchain {
+			if err := c.dispatchSignedSurvivingCancel(ctx, wo, nowUs); err != nil {
+				return err
 			}
 			continue
 		}
-		idx.localOpenByBrokerID[e.BrokerOrderID] = e
-	}
-	return idx
-}
-
-func (g *GuardedExecutor) reconcileOpenOrdersLocked(remoteOpen []OpenBrokerOrder) (bool, string) {
-	idx := g.indexLocalOrdersForReconcileLocked()
-	matchedLocal := make(map[string]bool, len(idx.localOpenByBrokerID))
-	hasForeign := false
-	var errReason string
-	for _, ro := range remoteOpen {
-		foreign, reason := matchRemoteOpenOrder(ro, idx.localOpenByBrokerID, matchedLocal)
-		if foreign {
-			hasForeign = true
-		}
-		if errReason == "" && reason != "" {
-			errReason = reason
-		}
-	}
-	if idx.firstUnknownCID != "" {
-		return hasForeign, fmt.Sprintf("unresolved Unknown order %s", idx.firstUnknownCID)
-	}
-	if hasForeign || errReason != "" {
-		return hasForeign, errReason
-	}
-	if idx.missingBrokerIDCID != "" {
-		return false, fmt.Sprintf("working local order %s missing broker id", idx.missingBrokerIDCID)
-	}
-	for _, cid := range idx.cids {
-		e := g.orders[cid]
-		if isOpenAtVenueLocal(e) && !matchedLocal[e.BrokerOrderID] {
-			return false, fmt.Sprintf("missing working order %s (broker=%s) at venue", cid, e.BrokerOrderID)
-		}
-	}
-	return false, ""
-}
-
-func matchRemoteOpenOrder(ro OpenBrokerOrder, localOpen map[string]*OrderEntry, matched map[string]bool) (bool, string) {
-	if ro.BrokerOrderID == "" {
-		return true, "foreign broker open order with empty id"
-	}
-	le, ok := localOpen[ro.BrokerOrderID]
-	if !ok || matched[ro.BrokerOrderID] {
-		return true, fmt.Sprintf("foreign broker open order %s", ro.BrokerOrderID)
-	}
-	if ro.BrokerOrgNo != "" && le.BrokerOrgNo != "" && ro.BrokerOrgNo != le.BrokerOrgNo {
-		return true, fmt.Sprintf("broker org mismatch on %s", ro.BrokerOrderID)
-	}
-	matched[ro.BrokerOrderID] = true
-	return false, compareMatchedOpenOrder(ro, le)
-}
-
-func compareMatchedOpenOrder(ro OpenBrokerOrder, le *OrderEntry) string {
-	if ro.Symbol != "" && le.Symbol != "" && ro.Symbol != le.Symbol {
-		return fmt.Sprintf("open order %s symbol local=%s remote=%s", ro.BrokerOrderID, le.Symbol, ro.Symbol)
-	}
-	if ro.Side != 0 && le.Side != 0 && ro.Side != le.Side {
-		return fmt.Sprintf("open order %s side mismatch", ro.BrokerOrderID)
-	}
-	if ro.OrderQty.Ticks() > 0 && ro.OrderQty.Ticks() != le.OrderQty.Ticks() {
-		return fmt.Sprintf("open order %s qty local=%d remote=%d", ro.BrokerOrderID, le.OrderQty.Ticks(), ro.OrderQty.Ticks())
-	}
-	if ro.FilledQty.Ticks() != le.FilledQty.Ticks() {
-		return fmt.Sprintf("open order %s filled qty local=%d remote=%d", ro.BrokerOrderID, le.FilledQty.Ticks(), ro.FilledQty.Ticks())
-	}
-	return ""
-}
-
-func reconcileCashDiff(local *ledger.Ledger, remote AccountState, tolerance int64) (string, error) {
-	if hasMultiCurrencyCash(local, remote) {
-		return reconcileMultiCashDiff(local, remote, tolerance)
-	}
-	pendingCash, err := local.PendingCash()
-	if err != nil {
-		return "", err
-	}
-	localTotalCash, err := fixed.CheckedAdd(local.Cash.Ticks(), pendingCash.Ticks())
-	if err != nil {
-		return "", err
-	}
-	remoteCashTicks := remote.Cash.Ticks()
-	if remote.HasSettledT2Cash {
-		remoteCashTicks = remote.SettledT2Cash.Ticks()
-	}
-	cashDiff, err := fixed.CheckedSub(localTotalCash, remoteCashTicks)
-	if err != nil {
-		return "", err
-	}
-	if cashDiff < 0 {
-		cashDiff = -cashDiff
-	}
-	if cashDiff > tolerance {
-		return fmt.Sprintf("cash local=%d remote=%d", localTotalCash, remoteCashTicks), nil
-	}
-	return "", nil
-}
-
-func reconcilePositions(local *ledger.Ledger, remote AccountState) string {
-	if hasSignedOrMultiPositions(local, remote) {
-		return reconcileSignedPositions(local, remote)
-	}
-	symSet := make(map[string]bool, len(local.Positions)+len(remote.Positions))
-	for sym := range local.Positions {
-		symSet[sym] = true
-	}
-	for sym := range remote.Positions {
-		symSet[sym] = true
-	}
-	syms := make([]string, 0, len(symSet))
-	for sym := range symSet {
-		syms = append(syms, sym)
-	}
-	sort.Strings(syms)
-	for _, sym := range syms {
-		var localQty int64
-		if pos := local.Positions[sym]; pos != nil {
-			localQty = pos.Qty.Ticks()
-		}
-		remoteQty := remote.Positions[sym].Ticks()
-		if localQty != remoteQty {
-			return fmt.Sprintf("%s qty local=%d remote=%d", sym, localQty, remoteQty)
-		}
-	}
-	return ""
-}
-
-func (g *GuardedExecutor) OperatorReset(date timeline.Date) error {
-	g.opMu.Lock()
-	defer g.opMu.Unlock()
-	g.stateMu.Lock()
-	defer g.stateMu.Unlock()
-
-	if date.IsZero() {
-		return fmt.Errorf("%w: valid trading date required", ErrOperatorResetBlocked)
-	}
-	nowDate := timeline.DateFromKSTMicros(g.nowMicrosLocked())
-	if date.After(nowDate) {
-		return fmt.Errorf("%w: reset date %s exceeds current date %s", ErrOperatorResetBlocked, date.ISO(), nowDate.ISO())
-	}
-	if err := g.checkResetDailyLossLocked(date, nowDate); err != nil {
-		return err
-	}
-	if !g.reconciled {
-		return fmt.Errorf("%w: %w", ErrOperatorResetBlocked, ErrNotReconciled)
-	}
-	if g.hasUnknownOrderLocked() {
-		return fmt.Errorf("%w: unresolved Unknown order present", ErrOperatorResetBlocked)
-	}
-	if g.foreignOpen {
-		return fmt.Errorf("%w: foreign open order present", ErrOperatorResetBlocked)
-	}
-	if g.wal != nil {
-		if err := g.wal.Append(WALRecord{
-			Kind:        "OPERATOR_RESET",
-			TimestampUs: g.nowMicrosLocked(),
-			Date:        date.ISO(),
-			HaltEpoch:   g.haltEpoch,
-		}); err != nil {
+		key := c.Interner.Intern(wo.InstrumentID, "")
+		ts := timeline.Timestamps{SourceEvent: nowUs, SourceAvailable: nowUs, LocalReceived: nowUs}
+		f := timeline.NewControlFact(ts, timeline.FactOrderDispatched, key, timeline.ControlMeta{
+			ControlSource: timeline.ControlSourceReconcile, OrderAction: timeline.OrderActionCancel,
+			CancelStage: timeline.CancelStageDispatched, CancelSticky: wo.CancelSticky,
+			RealmKey: wo.Realm.String(), SleeveID: wo.SleeveID, ClientOrderID: wo.ClientOrderID, VenueOrderID: wo.VenueOrderID,
+		})
+		if err := c.commitAndStepControl(f, WALKindPreSubmit, spec.StateCancelPending); err != nil {
 			return err
 		}
-	}
-	g.halted = false
-	g.alert = false
-	return nil
-}
-
-func (g *GuardedExecutor) checkResetDailyLossLocked(date, nowDate timeline.Date) error {
-	capTicks := g.flags.MaxDailyLossKRW.Ticks()
-	if capTicks <= 0 {
-		return nil
-	}
-	if g.dailyLossByDate[date.ISO()] >= capTicks || g.dailyLossByDate[nowDate.ISO()] >= capTicks {
-		return fmt.Errorf("%w: %w", ErrOperatorResetBlocked, ErrDailyLossKillSwitch)
-	}
-	if g.isDailyLossBreachedOnOrAfter(date, capTicks) {
-		return fmt.Errorf("%w: %w", ErrOperatorResetBlocked, ErrDailyLossKillSwitch)
+		if err := c.Exec.CancelOrder(ctx, CancelOrderReq{
+			Realm: c.Realm, InstrumentID: wo.InstrumentID, ClientOrderID: wo.ClientOrderID, VenueOrderID: wo.VenueOrderID,
+		}); err != nil {
+			_ = c.handleCancelError(wo, err)
+		}
 	}
 	return nil
 }
 
-func (g *GuardedExecutor) AddDailyLoss(date timeline.Date, lossDelta fixed.Cash) error {
-	if date.IsZero() {
-		return fmt.Errorf("%w: zero date", ErrInvalidOrder)
+func (c *Step2Context) handleCancelError(wo runtime.WorkingOrderView, err error) error {
+	nowUs := c.nowUs()
+	key := c.Interner.Intern(wo.InstrumentID, "")
+	ts := timeline.Timestamps{SourceEvent: nowUs, SourceAvailable: nowUs, LocalReceived: nowUs}
+	if errors.Is(err, ErrCancelRejected) {
+		f := timeline.NewControlFact(ts, timeline.FactOrderCancelReject, key, timeline.ControlMeta{
+			ControlSource: timeline.ControlSourceReconcile, RealmKey: wo.Realm.String(), SleeveID: wo.SleeveID,
+			ClientOrderID: wo.ClientOrderID, VenueOrderID: wo.VenueOrderID, ReasonCode: err.Error(),
+		})
+		return c.commitAndStepControl(f, WALKindEvent, spec.StateAcked)
 	}
-	if lossDelta.Ticks() < 0 {
-		return fixed.ErrNegative
-	}
-	g.opMu.Lock()
-	defer g.opMu.Unlock()
-	g.stateMu.Lock()
-	defer g.stateMu.Unlock()
+	f := timeline.NewControlFact(ts, timeline.FactOrderUnknown, key, timeline.ControlMeta{
+		ControlSource: timeline.ControlSourceReconcile, OrderAction: timeline.OrderActionCancel,
+		RealmKey: wo.Realm.String(), SleeveID: wo.SleeveID, ClientOrderID: wo.ClientOrderID, VenueOrderID: wo.VenueOrderID,
+	})
+	return c.commitAndStepControl(f, WALKindEvent, spec.StateUnknownCancel)
+}
 
-	dateKey := date.ISO()
-	nextLoss, err := fixed.CheckedAdd(g.dailyLossByDate[dateKey], lossDelta.Ticks())
+func (c *Step2Context) latchManualHalt(ctx context.Context, code, msg string) error {
+	nowUs := c.nowUs()
+	ts := timeline.Timestamps{SourceEvent: nowUs, SourceAvailable: nowUs, LocalReceived: nowUs}
+	f := timeline.NewControlFact(ts, timeline.FactRiskControlEvent, 0, timeline.ControlMeta{
+		ControlSource: timeline.ControlSourceReconcile, ReasonCode: "halt_triggered",
+		HaltReasonMask: uint16(runtime.HaltManual), RealmKey: c.Realm.String(),
+	})
+	if err := c.commitAndStepControl(f, WALKindHalt, spec.StateNone); err != nil {
+		return err
+	}
+	if err := c.dropMultiQueueOnHalt(nowUs); err != nil {
+		return err
+	}
+	sendAlert(ctx, c.AlertSink, AlertEvent{
+		Severity: "ERROR", Code: code, Message: msg, Realm: c.Realm, AvailUs: nowUs,
+		Correlation: spec.CorrelationEnvelope{Realm: c.Realm},
+	})
+	return nil
+}
+
+func (c *Step2Context) commitAndStepControl(f timeline.Fact, walKind string, stateAfter spec.OrderState) error {
+	if c.Sleeves != nil {
+		return c.Sleeves.CommitAndStepControl(c.WAL, f, walKind, stateAfter)
+	}
+	meta, _ := f.ControlMeta()
+	var stateBefore spec.OrderState
+	if meta.ClientOrderID != "" {
+		if wo, ok := c.State.OrderIncludingTerminal(meta.ClientOrderID); ok {
+			stateBefore = wo.State
+		}
+	}
+	rec, err := EncodeFactWALRecord(f, WALTransition{Kind: walKind, Before: stateBefore, After: stateAfter}, c.Interner)
 	if err != nil {
 		return err
 	}
-	if g.wal != nil {
-		if err := g.wal.Append(WALRecord{
-			Kind:        "DAILY_LOSS",
-			TimestampUs: g.nowMicrosLocked(),
-			Date:        dateKey,
-			LossTicks:   lossDelta.Ticks(),
-			HaltEpoch:   g.haltEpoch,
-		}); err != nil {
-			return err
-		}
+	if _, err := c.WAL.AppendAndSync(rec); err != nil {
+		return err
 	}
-	g.dailyLossByDate[dateKey] = nextLoss
-	capTicks := g.flags.MaxDailyLossKRW.Ticks()
-	if capTicks > 0 && nextLoss >= capTicks {
-		return g.latchHaltLocked("daily_loss_cap:" + dateKey)
+	if _, err = runtime.Step(c.State, f); err != nil {
+		return err
+	}
+	if c.OnLedgerFact != nil {
+		c.OnLedgerFact(f)
 	}
 	return nil
 }

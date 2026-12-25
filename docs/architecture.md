@@ -1,62 +1,74 @@
 # Architecture
 
-`parangsae` is one Go module. Public packages at the top level are thin layers over `internal/`, and `cmd/parangsae` is the only binary. [`spec/arch/policy.json`](../spec/arch/policy.json) lists which package may import which, and which may use floating point, the network, the environment or order submission. `internal/archcheck` enforces it in `go test`.
+`parangsae` is one Go module structured into six acyclic Trust Tiers (`Tier 0`–`Tier 4` inside `internal/` plus `Tier 5` at the root facade, CLI, examples, benchmarks, and static verifier). [`spec/arch/policy.json`](../spec/arch/policy.json) declares which module may import which, and which may use floating point, filesystem writes, network I/O, environment variables, or sealed capabilities. `internal/archcheck` enforces these rules statically in `go test`.
 
 ```text
-CSV / Yahoo / Binance / OpenDART / KIS
-                 |
-               data            builds a timeline.Stream
-                 |
- strategy --> engine           fills orders, keeps the ledger
-                 |
-               court           runs the engine again under changed conditions
-                 |
-               report          HTML and tables
+Tier 4: internal/ingest/* (incl. opendart/live_feed.go)  |  internal/venue/{kis,binance,hyperliquid,venuehttp}
+           |
+Tier 3: internal/execution (Realm, WAL-First, KillSwitch)  |  internal/storage/parquet (Parquet I/O)  |  internal/secrets (env, 0600 keys)
+           |
+Tier 2: internal/forward  ->  internal/eval  ->  internal/court  ->  internal/report
+           |
+Tier 1: internal/ledger (GLControl)  |  internal/event (+codec)  |  internal/signal  |  internal/runtime (Step/Run)
+           |
+Tier 0: internal/fixed (Int128 10^12)  |  internal/timeline (144 B Fact, Causal[T])  |  internal/spec (Registry, Calendars)
+        + sibling Tier 0 (Phase 3a): internal/tokenizedspec  |  internal/hlmargin
+           |
+Tier 5: package parangsae (root facade ".")  |  cmd/parangsae (CLI)  |  examples  |  benchmarks  |  internal/archcheck
 ```
 
-## Facts and time
+## Facts, time, and Parquet datasets
 
-Every observation is a `timeline.Fact` with three times:
+Every observation is an immutable `144 B` `timeline.Fact` with four timing/sequence fields:
 
-- `Event`: when it happened.
-- `Available`: when an observer could first know it.
-- `Received`: when the local system recorded it.
+- `SourceEvent`: when the event occurred at the source.
+- `SourceAvailable`: when an observer could first know it.
+- `LocalReceived`: when the local process recorded it.
+- `IngestSeq`: monotonic ingestion sequence number.
 
-`timeline.NewStream` checks that `Event` and `Available` are positive and that `Available >= Event`. It does **not** check `Received`. Only the JSONL reader, which the command-line tool and `data.LoadStreamJSONL` share, refuses `Received < Available`, so a stream that you build in Go can be written to a file that neither reads back. The Binance feed makes such facts when the exchange clock is ahead of the local one.
+Facts are sorted deterministically by `(SourceAvailable, FactKindPriority, SourceEvent, CanonicalInstrumentID, FactDiscriminator)` and stored in partitioned pure-Go Parquet datasets (`internal/storage/parquet`, `manifest.json` `schema_version: 2` + `partitions/<kind>/<YYYY-MM>.parquet`). A strategy never constructs or mutates raw future facts: `internal/runtime.Step` seals each observation into `timeline.Causal[T]` (`fact_seal`), and `internal/signal` emits derived quantized features via `SealDerived` (`causal_combinator`).
 
-Facts are sorted by `Available`, `Event` and `Seq`. Kind, symbol, `Received` and payload break ties, so the order of the input does not matter.
+Holdout datasets (`split: "holdout"`) are opened only through `OpenHoldout` with a single-use `HoldoutUnlockToken` minted by `internal/court` (`holdout_mint`). Development runs (`split: "dev"`) never access holdout partitions.
 
-A strategy never gets a raw fact. It gets a `Causal[T]`, which only `internal/timeline` can create, and only when `Available` is not after the decision time. The architecture check refuses code that builds one elsewhere. Payloads with slices, such as order books, are copied on access so that a strategy cannot change engine state.
+## Money and double-entry accounting
 
-Development runs drop every fact on or after `HoldoutStart` before the engine sees the stream.
+Prices, quantities, cash, margin, and fees are `internal/fixed.Int128` integers at fixed scale `10^12` (`Scale = 1_000_000_000_000`). Packages on the money path forbid `float32`, `float64`, `complex*`, `unsafe`, and `reflect`. `float_allowed` is isolated to `.` (root facade), `benchmarks`, `examples`, `internal/court`, `internal/eval`, `internal/report`, and `internal/signal`.
 
-## Money
+`internal/ledger.GLControl` maintains a 24-bucket Chart of Accounts (`SettledCash`, `UnsettledCash`, `LockedCollateral`, `PositionInventory`, `PositionCost`, `ShortLiability`, `PerpLongNotional`, `PerpShortNotional`, `TradingClearing`, `FXTranslation`, `RoundingDust`, etc.) across arbitrary `Realm(Env, VenueID, AccountID)` accounts and assets. Every journal entry enforces O(1) double-entry conservation (`ΣDebit == ΣCredit`, `|RoundingDust| <= 1 ULP` per currency), supporting multi-currency FX conversion (`FXLookup`), KRX equities/ETFs, T+N settlement, 12 corporate actions (`101..112`), KRX short selling (requiring `LocateID`), and linear crypto perpetuals (`MarginCross` and `MarginIsolated`) with tiered `IM`/`MM` liquidation. Sibling Tier 0 extensions (`internal/tokenizedspec` for `AssetTokenizedEquity` pre-trade/ramp risk rules and `internal/hlmargin` for Hyperliquid `MarginCross`/`MarginIsolated` rules) inject `spec.AssetSpecProvider` policies bound by `asset_spec_code_sha256` without mutating `internal/spec` or Phase 1–2 `CourtCodeVersion`.
 
-Prices, quantities and cash are `int64` ticks of `10^-8`. Products use a 128-bit intermediate value and return an error instead of wrapping. The packages on the money path may not use floating point; `strategy`, `court` and `report` may, and orders are converted to ticks before they reach the engine.
+## Execution reducer, fills, and dual-protocol FSMs
 
-After every engine step `ledger.ConservationCheck` proves with `math/big.Int` that cash, unsettled cash and positions equal the initial cash plus all profit, interest and dividends minus all costs. A fill or corporate action that fails restores the ledger to its state before it.
+`internal/runtime.Run` executes a deterministic 5-step loop over `internal/runtime.Step`:
+1. Daily interest/borrow fee accrual, pre-open T+N settlement, and corporate-action mark rescaling.
+2. Intraday/open fills (`2a`) and close mark alignment, MOC/short-maturity settlement, and margin liquidation (`2b`).
+3. Market/funding/disclosure routing (`Step`) updating `PortfolioView` and causal horizon state.
+4. `FactFlagDecisionBarrier` invoking `Strategy.OnDecision` and enforcing position risk trims.
+5. `VenueMechanics` submitting or canceling orders (`FillDelayBars >= 1` for simulated bars).
 
-## Fills
+- **Bars.** Orders fill on a bar opening after submission (`FillDelayBars >= 1`). `volume_cap` caps bar fills at `MaxParticipationBps` (10% by default); `etf_lp` (used only by default for KRX ETFs in `TrackBetaAudit`) has no fill size limit; see [the court rules](./court.md#fill-size-of-krx-etfs). KRX bar hygiene (`CheckKRXBarHygiene`) rejects off-grid, halted, delisted, unverified, and limit-locked auction fills.
+- **Quotes and order books.** Orders walk opposite L1/L2 levels up to 20 levels (`BookMatcher`). Consumed depth stays consumed until a new quote, delta, or snapshot changes that level; older sequence numbers are rejected. `TIFDay` expires at session end; `TIFMOO`/`TIFMOC` are rejected on pure-book symbols. Longs are marked at best bid (or lower ask bound) and shorts at best ask (or higher bid bound).
+- **Intraday bars.** `1m`, `5m`, `15m`, `1h`, and `1d` bars follow the same next-bar fill delay; see [the import format rules](./quickstart.md#4-import-other-formats).
+- **Dual-protocol order FSMs.** Order lifecycle transitions are validated against 170-cell `OrderBookProtocol` ([`transitions_orderbook.json`](../internal/runtime/testdata/transitions_orderbook.json)) and 228-cell `OnChainCLOBProtocol` ([`transitions_onchain_clob.json`](../internal/runtime/testdata/transitions_onchain_clob.json)) transition matrices.
 
-- **Bars.** An order fills on a bar that opens after the order was submitted. `volume_cap` limits the fills of a bar to `MaxParticipationBps` of its volume (10% by default) and is the default. `etf_lp`, which the command line uses for `KRX_ETF` in a beta audit, has no size limit; see [the court rules](./court.md#fill-size-of-krx-etfs).
-- **Quotes and order books.** An order walks the opposite levels of the book by price. Depth that an order took stays taken until a quote, delta or snapshot really changes that level, so none is used twice, in one step or across steps. An older sequence number is refused. A `TIFDay` order ends with its session, and `TIFMOO` and `TIFMOC` orders are rejected, because a book has no auction. When a symbol has both feeds, an order that is still open follows the rules of bars in a step with only a bar.
-- **Value of a holding.** With quotes or a book, a long is valued at the best bid and a short at the best ask, not at the midpoint; a later trade sets the value to its price. A quote with only an ask can lower the value of a long but never raise it. A quote with only a bid may raise a long to that bid, because the long can be sold there. For a short the two sides swap roles.
-- **Intraday bars** fill the same way: an order placed on one bar fills on the next one. See the [rules of the loaders](./quickstart.md#4-import-other-formats).
-- **Short selling** needs a locate id, which `strategy.Order` cannot carry. So the public API rejects every short order, with `Config.AllowShort` too (`locate_required`).
+## Live Execution (`internal/execution`, Phase 2a–3b)
 
-## Perpetual futures and currencies: ledger code only
+`internal/execution` executes the same `internal/runtime.Step` reducer in `RunModeOnline` (`parangsae live`) and `RunModeForensicReplay` (`OpenForensic`, `ReplayMultiSleeveForensic`, `ReplayMultiRealmForensic`):
 
-`internal/ledger` can hold several currencies, convert them, and book perpetual contracts with margin, funding and liquidation. `VerifyMultiConservation` checks such a ledger. This code is covered by tests, but **no engine, court or command calls it**.
-
-A backtest keeps one cash account in the currency of the cost market (`Costs.Market`). An order for a `CRYPTO_PERP` instrument, or for one in another currency, ends the run with an error (`ErrPerpUnsupported`, `ErrForeignCurrency`). Bars, quotes and funding rates of such instruments stay visible to the strategy and do not change cash.
+- **Physical `Realm` isolation (`0700`).** Each `(Env, VenueID, AccountID)` account owns an isolated WAL, snapshot, `realm.lock`, and authenticated `realm.sock` IPC listener (`peercred_{linux,darwin}.go`) plus disk-free guard (`diskfree_{linux,darwin}.go`).
+- **`WAL-First` & `C0 -> C1 -> C2` compaction.** Every risk-increasing order writes and `fsync`s `PRE_SUBMIT` (CRC32C framed JSONL) before network dispatch; periodic 3-phase compaction prunes 14-day windows and rotates 30-day gzip segments.
+- **Step 1 -> 2 -> 3 startup recovery & kill-switches.** Startup replays WAL records, resolves unknown in-flight orders and downtime ledger events, warms up signal state via `FeedEventSource.BackfillRange`, and arms MTM daily-loss, feed-staleness, and `ScheduleCancelPort` / `OnChainCLOBTracker.PrepareScheduleCancel` kill-switches.
+- **KIS multi-sleeve (`--sleeves-config`).** Shares a `MarginCashOnly` KRX account across isolated per-sleeve `RuntimeState`s and a passive `"SYSTEM"` sleeve under `SleeveGuard` and `PendingDispatchQueue`, maintaining `Σ(Sleeves + SYSTEM) == GLControl` to 0 ULP.
+- **Multi-`Realm` Hedge Group Process & Cross-Realm Risk Coordinator (`--hedge-group-config`, Phase 2b).** Runs all member realms in a single process owning `coordinator.lock` -> sorted member `realm.lock`s, `hedge_group.ref` member bindings, every member's `realm.sock` endpoint, `group.wal.jsonl` (`PARANGSAE_GROUP_WAL_V2`), and atomic multi-leg batch `PRE_SUBMIT`. The 2-axis Coordinator (`entry_halted` ⊥ `CoordIdle..CoordEscalated`) executes `CoordGuardedWait` (bounded grace + REST reconciliation), `CoordDeleveraging` (`min_free_margin` proportional unwind), and `CoordNeutralizing` (pre-cancel barrier + `price_relax_steps` residual neutralization, accounting for `knownBaseFeeDust`), escalating unrecoverable states to `CoordEscalated`.
+- **`OnChainCLOBProtocol` (`internal/execution/onchain_clob.go`, Phase 3b).** Drives Hyperliquid via `SignedOrderPort` (`StateSigned` / `StateCancelSigned` `PRE_SUBMIT` before `BroadcastSigned`), monotonic nonce serialization (`[est-48h, +24h]`), `30s` remote `ServerTimePort` clock-drift halt (`HaltClockDrift`), mandatory `expiresAfter = est + 5000ms`, `10`/UTC-day `scheduleCancel` cap persistence, and `WaitInflightExpired` drain during recovery and flatten.
+- **Emergency flatten (`parangsae emergency-flatten`).** Flattens open positions (`--reduce-only`) via `realm.sock` IPC or offline WAL/broker recovery (`--force-venue-state`), including multi-realm groups via `--hedge-group-config`.
 
 ## What enforces the rules
 
 | Rule | Enforced by |
 | --- | --- |
-| Imports, floating point, effects, sealed `Causal[T]` | `internal/archcheck` with planted violations |
-| Links and source references in the documentation | `internal/archcheck` |
-| Order lifecycle (9 states, 13 events) | [`transitions.json`](../internal/execution/testdata/transitions.json) and state-machine tests |
-| Ledger balance on every engine step | `VerifyConservation` through `ConservationCheck` |
-| Fixed-point arithmetic | Fuzzing against `math/big.Rat` |
-| Trial log is append-only | Hash chain in `internal/forward` and `./scripts/verify.sh trial-log` |
+| Trust Tier DAG, effects, capabilities, `float_allowed`, `no_clock_wall`, sealed `Causal[T]` | `internal/archcheck` with planted-violation tests against `spec/arch/policy.json` |
+| Documentation links and `file.go:Symbol` source anchors | `internal/archcheck` (`TestRepoMarkdownLinksAndSourceAnchorsResolve`) |
+| Order lifecycle (`OrderBookProtocol` 170 cells, `OnChainCLOBProtocol` 228 cells) | `internal/runtime` parity tests against [`transitions_orderbook.json`](../internal/runtime/testdata/transitions_orderbook.json) and [`transitions_onchain_clob.json`](../internal/runtime/testdata/transitions_onchain_clob.json) |
+| Double-entry ledger balance (`|RoundingDust| <= 1 ULP`) | O(1) per-entry conservation in `internal/ledger.GLControl` & `FuzzDoubleEntryConservation` / `FuzzTwoTierDoubleEntryConservation` |
+| `10^12` `Int128` fixed-point arithmetic | `FuzzInt128MulDivMatchesBigRat` & `FuzzInt128StringAndBinaryRoundTrip` |
+| Trial log append-only integrity | `v1`/`v2` `prev_sha256` chain + embedded checkpoint in `internal/forward` and `./scripts/verify.sh trial-log` |

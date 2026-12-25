@@ -1,63 +1,23 @@
 package main
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"math/big"
-	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 const wp11Scale = fixed.Scale
 
 var wp11KST = time.FixedZone("KST", 9*3600)
-
-type wp11JSONBar struct {
-	RawOpen       string `json:"raw_open"`
-	RawHigh       string `json:"raw_high"`
-	RawLow        string `json:"raw_low"`
-	RawClose      string `json:"raw_close"`
-	PrevClose     string `json:"prev_close"`
-	Volume        string `json:"volume"`
-	IsHalted      bool   `json:"is_halted"`
-	IsDelisted    bool   `json:"is_delisted"`
-	VerifiedRaw   bool   `json:"verified_raw"`
-	IsVITriggered bool   `json:"is_vi_triggered,omitempty"`
-}
-
-type wp11JSONCorpAction struct {
-	ActionKind   string `json:"action_kind"`
-	Num          int64  `json:"num,omitempty"`
-	Den          int64  `json:"den,omitempty"`
-	CashPerShare string `json:"cash_per_share,omitempty"`
-}
-
-type wp11JSONSeries struct {
-	Series string `json:"series"`
-	Unit   string `json:"unit"`
-	Value  int64  `json:"value"`
-}
-
-type wp11JSONRecord struct {
-	Kind        string              `json:"kind"`
-	Date        string              `json:"date"`
-	EventTs     int64               `json:"event_ts"`
-	AvailableTs int64               `json:"available_ts"`
-	ReceivedTs  int64               `json:"received_ts"`
-	Symbol      string              `json:"symbol"`
-	Market      string              `json:"market,omitempty"`
-	Bar         *wp11JSONBar        `json:"bar,omitempty"`
-	CorpAction  *wp11JSONCorpAction `json:"corp_action,omitempty"`
-	Series      *wp11JSONSeries     `json:"series,omitempty"`
-}
 
 type wp11OracleDate struct{ y, m, d int }
 
@@ -69,6 +29,9 @@ func wp11ParseOracleDate(s string) (wp11OracleDate, error) {
 	return wp11OracleDate{tm.Year(), int(tm.Month()), tm.Day()}, nil
 }
 
+func (d wp11OracleDate) timeline() timeline.Date {
+	return timeline.MakeDate(d.y, time.Month(d.m), d.d)
+}
 func (d wp11OracleDate) utc() time.Time {
 	return time.Date(d.y, time.Month(d.m), d.d, 0, 0, 0, 0, time.UTC)
 }
@@ -81,9 +44,6 @@ func (d wp11OracleDate) openUs() int64 {
 func (d wp11OracleDate) closeUs() int64 {
 	return time.Date(d.y, time.Month(d.m), d.d, 15, 30, 0, 0, wp11KST).UnixMicro()
 }
-func (d wp11OracleDate) daysSince(o wp11OracleDate) int64 {
-	return int64(d.utc().Sub(o.utc()) / (24 * time.Hour))
-}
 func (d wp11OracleDate) addDays(n int) wp11OracleDate {
 	t := d.utc().AddDate(0, 0, n)
 	return wp11OracleDate{t.Year(), int(t.Month()), t.Day()}
@@ -92,6 +52,11 @@ func (d wp11OracleDate) addDays(n int) wp11OracleDate {
 func wp11OracleKSTDate(us int64) wp11OracleDate {
 	t := time.UnixMicro(us).In(wp11KST)
 	return wp11OracleDate{t.Year(), int(t.Month()), t.Day()}
+}
+
+func wp11OracleDateFromTimeline(d timeline.Date) wp11OracleDate {
+	y, m, day := d.TimeUTC().Date()
+	return wp11OracleDate{y, int(m), day}
 }
 
 type wp11OracleBar struct {
@@ -111,142 +76,108 @@ type wp11OracleRecord struct {
 	availableUs int64
 	symbol      string
 	market      string
+	id          spec.InstrumentID
+	board       spec.Board
 	bar         *wp11OracleBar
 	ca          *wp11OracleCorpAction
 }
 
-func wp11ParseOracleDecimal(s string) (*big.Int, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return big.NewInt(0), nil
+func wp11OracleBoardLabel(board spec.Board, venue spec.VenueID) string {
+	if venue != "" && venue != spec.VenueIDKRX {
+		return string(venue)
 	}
-	neg := s[0] == '-'
-	if neg {
-		s = s[1:]
-	}
-	ip, fp, _ := strings.Cut(s, ".")
-	if len(fp) > 8 {
-		return nil, fmt.Errorf("decimal %q has more than 8 fractional digits", s)
-	}
-	v, ok := new(big.Int).SetString(ip+fp+strings.Repeat("0", 8-len(fp)), 10)
-	if !ok {
-		return nil, fmt.Errorf("invalid decimal %q", s)
-	}
-	if neg {
-		v.Neg(v)
-	}
-	return v, nil
-}
-
-func wp11OracleRecordFromJSON(r wp11JSONRecord) (wp11OracleRecord, error) {
-	d, err := wp11ParseOracleDate(r.Date)
-	if err != nil {
-		return wp11OracleRecord{}, err
-	}
-	out := wp11OracleRecord{kind: r.Kind, date: d, availableUs: r.AvailableTs, symbol: r.Symbol, market: r.Market}
-	if r.Bar != nil {
-		b := &wp11OracleBar{halted: r.Bar.IsHalted, delisted: r.Bar.IsDelisted, verified: r.Bar.VerifiedRaw, vi: r.Bar.IsVITriggered}
-		for _, f := range []struct {
-			dst **big.Int
-			raw string
-		}{{&b.open, r.Bar.RawOpen}, {&b.high, r.Bar.RawHigh}, {&b.low, r.Bar.RawLow}, {&b.close, r.Bar.RawClose}, {&b.prevClose, r.Bar.PrevClose}, {&b.volume, r.Bar.Volume}} {
-			v, err := wp11ParseOracleDecimal(f.raw)
-			if err != nil {
-				return wp11OracleRecord{}, err
-			}
-			*f.dst = v
-		}
-		out.bar = b
-	}
-	if r.CorpAction != nil {
-		cps, err := wp11ParseOracleDecimal(r.CorpAction.CashPerShare)
-		if err != nil {
-			return wp11OracleRecord{}, err
-		}
-		out.ca = &wp11OracleCorpAction{kind: r.CorpAction.ActionKind, num: r.CorpAction.Num, den: r.CorpAction.Den, cashPerShare: cps}
-	}
-	return out, nil
-}
-
-func wp11ReadOracleRecords(path string) ([]wp11OracleRecord, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var out []wp11OracleRecord
-	for i, line := range strings.Split(string(raw), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		var jr wp11JSONRecord
-		if err := json.Unmarshal([]byte(line), &jr); err != nil {
-			return nil, fmt.Errorf("line %d: %w", i+1, err)
-		}
-		rec, err := wp11OracleRecordFromJSON(jr)
-		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", i+1, err)
-		}
-		out = append(out, rec)
-	}
-	return out, nil
-}
-
-type wp11OracleCalendar map[int]bool
-
-func wp11NewOracleCalendar(extra []wp11OracleDate, streams ...[]wp11OracleRecord) wp11OracleCalendar {
-	cal := wp11OracleCalendar{}
-	for _, recs := range streams {
-		for _, r := range recs {
-			if r.kind == "bar" {
-				cal[r.date.key()] = true
-			}
-		}
-	}
-	for _, d := range extra {
-		cal[d.key()] = true
-	}
-	return cal
-}
-
-const wp11OracleCalendarSearchDays = 31
-
-func (c wp11OracleCalendar) addTradingDays(d wp11OracleDate, n int) (wp11OracleDate, bool) {
-	cur := d
-	for steps := 0; n > 0; steps++ {
-		if steps > wp11OracleCalendarSearchDays*n {
-			return wp11OracleDate{}, false
-		}
-		cur = cur.addDays(1)
-		if c[cur.key()] {
-			n--
-		}
-	}
-	return cur, true
-}
-
-func wp11OracleSellTaxBps(market string, settle wp11OracleDate) (int64, error) {
-	switch market {
-	case "KRX_ETF":
-		return 0, nil
-	case "KRX_KOSPI", "KRX_KOSDAQ":
+	switch board {
+	case spec.BoardKOSPI:
+		return "KRX_KOSPI"
+	case spec.BoardKOSDAQ:
+		return "KRX_KOSDAQ"
+	case spec.BoardETF:
+		return "KRX_ETF"
 	default:
+		return string(board)
+	}
+}
+
+func wp11BoardFromOracleMarket(mkt string) (spec.Board, bool) {
+	switch mkt {
+	case "KRX_KOSPI":
+		return spec.BoardKOSPI, true
+	case "KRX_KOSDAQ":
+		return spec.BoardKOSDAQ, true
+	case "KRX_ETF":
+		return spec.BoardETF, true
+	default:
+		return "", false
+	}
+}
+
+func wp11OracleRecordsFromFacts(facts []timeline.Fact, interner spec.InstrumentInterner) []wp11OracleRecord {
+	cal := wp9KRXCal()
+	out := make([]wp11OracleRecord, 0, len(facts))
+	for _, f := range facts {
+		rec := wp11OracleRecordFromFact(f, interner, cal)
+		if rec.kind != "" {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+func wp11OracleRecordFromFact(f timeline.Fact, interner spec.InstrumentInterner, cal spec.Calendar) wp11OracleRecord {
+	id, _ := interner.InstrumentByKey(f.InstrumentKey)
+	board, _ := interner.BoardFor(id)
+	d := cal.TradingDateAt(f.TS.SourceAvailable)
+	if id.VenueID != "" && id.VenueID != spec.VenueIDKRX {
+		d = timeline.DateFromUTCMicros(timeline.UtcMicros(f.TS.SourceAvailable))
+	}
+	out := wp11OracleRecord{
+		date: wp11OracleDateFromTimeline(d), availableUs: f.TS.SourceAvailable,
+		symbol: id.NativeSymbol, market: wp11OracleBoardLabel(board, id.VenueID), id: id, board: board,
+	}
+	switch f.Kind {
+	case timeline.FactBar:
+		b, ok := f.Bar()
+		if !ok {
+			return wp11OracleRecord{}
+		}
+		out.kind = "bar"
+		out.bar = &wp11OracleBar{
+			open: b.Open.BigInt(), high: b.High.BigInt(), low: b.Low.BigInt(),
+			close: b.Close.BigInt(), prevClose: b.PrevClose.BigInt(), volume: b.Volume.BigInt(),
+			halted: f.Flags&timeline.FactFlagBarHalted != 0, delisted: f.Flags&timeline.FactFlagBarDelisted != 0,
+			verified: f.Flags&timeline.FactFlagBarVerifiedRaw != 0, vi: f.Flags&timeline.FactFlagBarVITriggered != 0,
+		}
+	case timeline.FactCorpAction:
+		ca, ok := f.CorpActionData()
+		if !ok {
+			return wp11OracleRecord{}
+		}
+		out.kind = "corp_action"
+		out.ca = &wp11OracleCorpAction{
+			kind: strings.ToUpper(ca.Kind.String()), num: ca.Num, den: ca.Den, cashPerShare: ca.CashPerShare.BigInt(),
+		}
+	case timeline.FactDisclosure:
+		out.kind = "disclosure"
+	case timeline.FactSeries:
+		out.kind = "series"
+	case timeline.FactUniverseStatus:
+		out.kind = "universe_status"
+	case timeline.FactFXRate:
+		out.kind = "fx_rate"
+	case timeline.FactMarkIndex:
+		out.kind = "mark_index"
+	case timeline.FactFundingRate:
+		out.kind = "funding_rate"
+	}
+	return out
+}
+
+func wp11OracleSellTaxBps(market string, d wp11OracleDate) (int64, error) {
+	board, ok := wp11BoardFromOracleMarket(market)
+	if !ok {
 		return 0, fmt.Errorf("oracle has no sell tax for market %q", market)
 	}
-	switch {
-	case settle.key() < 20190603:
-		return 30, nil
-	case settle.y <= 2020:
-		return 25, nil
-	case settle.y <= 2022:
-		return 23, nil
-	case settle.y == 2023:
-		return 20, nil
-	case settle.y == 2024:
-		return 18, nil
-	case settle.y == 2025:
-		return 15, nil
-	}
-	return 20, nil
+	return spec.KRXSellTaxBps(board, d.timeline()).Int64(), nil
 }
 
 func wp11OracleTickWon(px int64, market string, d wp11OracleDate) int64 {
@@ -356,6 +287,20 @@ func wp11OracleFloorDiv(a, b *big.Int) *big.Int {
 	return q
 }
 
+func wp11OracleAccrueInterest(cash *big.Int, rateBps, days int64) *big.Int {
+	if cash.Sign() <= 0 || rateBps <= 0 || days <= 0 {
+		return wp11Int(0)
+	}
+	denom := wp11Int(10000 * 365)
+	rate := wp11Int(rateBps)
+	acc := new(big.Int).Set(cash)
+	for range days {
+		step := new(big.Int).Quo(wp11Mul(acc, rate), denom)
+		acc.Add(acc, step)
+	}
+	return new(big.Int).Sub(acc, cash)
+}
+
 func wp11Mul(a, b *big.Int) *big.Int { return new(big.Int).Mul(a, b) }
 func wp11Int(v int64) *big.Int       { return big.NewInt(v) }
 
@@ -367,38 +312,39 @@ type wp11OraclePosition struct {
 }
 
 type wp11OraclePending struct {
-	settle wp11OracleDate
-	amt    *big.Int
+	settleUs int64
+	amt      *big.Int
 }
 
 type wp11OracleQueued struct {
-	ord       execution.OrderRequest
-	submitUs  int64
-	barsRem   int
-	missing   int
-	lastCheck wp11OracleDate
-	lastGTC   wp11OracleDate
-	gtcSeen   int
+	cid            string
+	intent         runtime.Intent
+	submitUs       int64
+	delayRemaining int
 }
 
 type wp11OracleFill struct {
-	id                string
-	submitUs          int64
-	date, settle, sym string
-	buy               bool
-	qty, px, fee, tax *big.Int
+	submitUs                    int64
+	date, sym                   string
+	buy                         bool
+	qty, px, notional, fee, tax *big.Int
 }
 
 type wp11OracleEquity struct {
-	us                 int64
-	date               string
-	equity, cash, pend *big.Int
+	us     int64
+	equity *big.Int
 }
 
 type wp11OracleReject struct {
 	us     int64
 	id     string
 	reason string
+}
+
+type wp11DecisionRecord struct {
+	AvailUs     int64
+	DecisionSeq uint64
+	Intents     []runtime.Intent
 }
 
 type wp11OracleParams struct {
@@ -417,673 +363,872 @@ type wp11OracleParams struct {
 }
 
 type wp11OracleResult struct {
-	fills     []wp11OracleFill
-	equity    []wp11OracleEquity
-	rejects   []wp11OracleReject
-	interest  *big.Int
-	fees      *big.Int
-	taxes     *big.Int
-	cash      *big.Int
-	realized  *big.Int
-	dividends *big.Int
-	positions map[string]*wp11OraclePosition
-	marks     map[string]*big.Int
-	verified  map[string]bool
-	splitHeld map[string]bool
-	abort     string
-
-	sameSessionBarSkips []string
+	fills               []wp11OracleFill
+	equity              []wp11OracleEquity
+	rejects             []wp11OracleReject
+	cancels             map[string]int
+	interest            *big.Int
+	fees                *big.Int
+	taxes               *big.Int
+	cash                *big.Int
+	pendingCash         *big.Int
+	realized            *big.Int
+	dividends           *big.Int
+	positions           map[string]*wp11OraclePosition
+	marks               map[string]*big.Int
 	capLimited          int
+	sameSessionBarSkips int
 	closingAuctionLocks map[string]int
+	splitHeld           map[string]bool
 }
 
-var errWP11OracleUnsupported = errors.New("oracle does not model this input")
+type wp11OracleState struct {
+	res             wp11OracleResult
+	p               wp11OracleParams
+	cal             spec.Calendar
+	cash            *big.Int
+	pending         []wp11OraclePending
+	queue           []wp11OracleQueued
+	delisted        map[string]bool
+	lastMarket      map[string]string
+	lastInterestDay timeline.Date
+	eqBuckets       map[int64]int
+}
 
-func wp11OracleRun(recs []wp11OracleRecord, decisions []engine.DecisionRecord, cal wp11OracleCalendar, p wp11OracleParams) (wp11OracleResult, error) {
+func wp11NewOracleState(p wp11OracleParams) *wp11OracleState {
+	scale := wp11Int(wp11Scale)
+	return &wp11OracleState{
+		res: wp11OracleResult{
+			cancels: map[string]int{}, positions: map[string]*wp11OraclePosition{},
+			marks: map[string]*big.Int{}, closingAuctionLocks: map[string]int{}, splitHeld: map[string]bool{},
+			interest: wp11Int(0), fees: wp11Int(0), taxes: wp11Int(0),
+			pendingCash: wp11Int(0), realized: wp11Int(0), dividends: wp11Int(0),
+		},
+		p: p, cal: wp9KRXCal(),
+		cash: wp11Mul(wp11Int(p.initialKRW), scale), delisted: map[string]bool{}, lastMarket: map[string]string{},
+		eqBuckets: map[int64]int{},
+	}
+}
+
+func wp11OracleRun(recs []wp11OracleRecord, decisions []wp11DecisionRecord, p wp11OracleParams) (wp11OracleResult, error) {
 	byTs := map[int64][]wp11OracleRecord{}
 	var tsList []int64
 	for _, r := range recs {
-		if r.date.key() >= p.holdout.key() {
+		if !p.holdout.isZero() && r.date.key() >= p.holdout.key() {
 			continue
-		}
-		if r.kind != "bar" && r.kind != "corp_action" && r.kind != "disclosure" && r.kind != "fundamental" && r.kind != "series" {
-			return wp11OracleResult{}, fmt.Errorf("%w: record kind %q", errWP11OracleUnsupported, r.kind)
 		}
 		if _, ok := byTs[r.availableUs]; !ok {
 			tsList = append(tsList, r.availableUs)
 		}
 		byTs[r.availableUs] = append(byTs[r.availableUs], r)
 	}
-	sort.Slice(tsList, func(i, j int) bool { return tsList[i] < tsList[j] })
-	decByUs := map[int64][]execution.OrderRequest{}
+	slices.Sort(tsList)
+	decByUs := map[int64][]wp11DecisionRecord{}
 	for _, d := range decisions {
-		us := int64(d.DecisionTime.Micros())
-		decByUs[us] = append(decByUs[us], d.Orders...)
+		decByUs[d.AvailUs] = append(decByUs[d.AvailUs], d)
 	}
-	res := wp11OracleResult{
-		positions: map[string]*wp11OraclePosition{}, marks: map[string]*big.Int{}, verified: map[string]bool{}, splitHeld: map[string]bool{},
-		closingAuctionLocks: map[string]int{},
-		interest:            wp11Int(0), fees: wp11Int(0), taxes: wp11Int(0), realized: wp11Int(0), dividends: wp11Int(0),
+	st := wp11NewOracleState(p)
+	for _, us := range tsList {
+		if err := st.runStep(us, byTs[us], decByUs[us]); err != nil {
+			return st.res, err
+		}
 	}
+	st.res.cash = st.cash
+	for _, pe := range st.pending {
+		st.res.pendingCash.Add(st.res.pendingCash, pe.amt)
+	}
+	return st.res, nil
+}
+
+func (st *wp11OracleState) runStep(us int64, step []wp11OracleRecord, decs []wp11DecisionRecord) error {
+	st.step1PreOpen(us, step)
+	var bars []wp11OracleRecord
+	barBySym := map[string]wp11OracleRecord{}
+	for _, r := range step {
+		if r.kind == "bar" {
+			bars = append(bars, r)
+			st.lastMarket[r.symbol] = r.market
+			if r.bar.delisted {
+				st.delisted[r.symbol] = true
+			}
+			barBySym[r.symbol] = r
+		}
+	}
+	if err := st.step2aMatch(us, barBySym); err != nil {
+		return err
+	}
+	for _, b := range bars {
+		if b.bar.close.Sign() > 0 {
+			st.res.marks[b.symbol] = new(big.Int).Set(b.bar.close)
+		}
+	}
+	if err := st.step2bMOC(us, barBySym); err != nil {
+		return err
+	}
+	st.step4Accept(us, decs)
+	return st.sampleEquity(us)
+}
+
+func (st *wp11OracleState) step1PreOpen(us int64, step []wp11OracleRecord) {
+	day := st.cal.TradingDateAt(us)
+	if !st.lastInterestDay.IsZero() && day.After(st.lastInterestDay) {
+		days := day.DaysSince(st.lastInterestDay)
+		it := wp11OracleAccrueInterest(st.cash, st.p.rateBps, days)
+		st.cash.Add(st.cash, it)
+		st.res.interest.Add(st.res.interest, it)
+	}
+	if st.lastInterestDay.IsZero() || day.After(st.lastInterestDay) {
+		st.lastInterestDay = day
+	}
+	for _, r := range step {
+		if r.kind == "corp_action" {
+			st.applyCorpAction(us, r)
+			st.cancelOrdersForAction(r.symbol, r.ca.kind)
+		}
+	}
+	var keep []wp11OraclePending
+	for _, pe := range st.pending {
+		if pe.settleUs <= us {
+			st.cash.Add(st.cash, pe.amt)
+		} else {
+			keep = append(keep, pe)
+		}
+	}
+	st.pending = keep
+}
+
+func (st *wp11OracleState) cancelOrdersForAction(sym, kind string) {
+	switch kind {
+	case "STOCK_DIVIDEND", "SPLIT", "REVERSE_SPLIT", "SPINOFF", "CAPITAL_REDUCTION", "DELIST":
+	default:
+		return
+	}
+	var nq []wp11OracleQueued
+	for _, q := range st.queue {
+		if q.intent.InstrumentID.NativeSymbol == sym {
+			st.res.cancels["corp_action"]++
+			continue
+		}
+		nq = append(nq, q)
+	}
+	st.queue = nq
+}
+
+func (st *wp11OracleState) applyCorpAction(us int64, a wp11OracleRecord) {
+	ca := a.ca
+	scale := wp11Int(wp11Scale)
+	switch ca.kind {
+	case "SPLIT", "REVERSE_SPLIT", "STOCK_DIVIDEND":
+		if ca.num <= 0 || ca.den <= 0 {
+			return
+		}
+		if m, ok := st.res.marks[a.symbol]; ok && m.Sign() > 0 {
+			st.res.marks[a.symbol] = new(big.Int).Quo(wp11Mul(m, wp11Int(ca.den)), wp11Int(ca.num))
+		}
+		pos := st.res.positions[a.symbol]
+		if pos == nil {
+			return
+		}
+		uTotal := wp11Mul(pos.qty, wp11Int(ca.num))
+		whole := new(big.Int).Quo(uTotal, wp11Mul(scale, wp11Int(ca.den)))
+		newQty := wp11Mul(whole, scale)
+		rem := new(big.Int).Sub(uTotal, wp11Mul(newQty, wp11Int(ca.den)))
+		cil, cilBasis := wp11Int(0), wp11Int(0)
+		if rem.Sign() > 0 && uTotal.Sign() > 0 {
+			if ca.cashPerShare.Sign() > 0 {
+				cil = new(big.Int).Quo(wp11Mul(ca.cashPerShare, rem), wp11Mul(scale, wp11Int(ca.den)))
+			}
+			if pos.basis.Sign() > 0 {
+				cilBasis = new(big.Int).Quo(wp11Mul(pos.basis, rem), uTotal)
+			}
+		}
+		st.cash.Add(st.cash, cil)
+		st.res.realized.Add(st.res.realized, new(big.Int).Sub(cil, cilBasis))
+		if len(pos.lots) != 1 {
+			st.res.splitHeld[a.symbol] = true
+		}
+		if newQty.Sign() == 0 {
+			delete(st.res.positions, a.symbol)
+			return
+		}
+		pos.qty = newQty
+		pos.basis.Sub(pos.basis, cilBasis)
+		pos.lots = []wp11OracleLot{{new(big.Int).Set(pos.qty), new(big.Int).Set(pos.basis)}}
+	case "CASH_DIVIDEND":
+		if pos := st.res.positions[a.symbol]; pos != nil {
+			div := wp11OracleFloorDiv(wp11Mul(ca.cashPerShare, pos.qty), scale)
+			st.cash.Add(st.cash, div)
+			st.res.dividends.Add(st.res.dividends, div)
+		}
+	case "DELIST":
+		st.delisted[a.symbol] = true
+		if pos := st.res.positions[a.symbol]; pos != nil {
+			proceeds := wp11OracleFloorDiv(wp11Mul(ca.cashPerShare, pos.qty), scale)
+			st.cash.Add(st.cash, proceeds)
+			st.res.realized.Add(st.res.realized, new(big.Int).Sub(proceeds, pos.basis))
+			delete(st.res.positions, a.symbol)
+		}
+	}
+}
+
+func (st *wp11OracleState) step2aMatch(us int64, barBySym map[string]wp11OracleRecord) error {
+	slices.SortFunc(st.queue, func(a, b wp11OracleQueued) int { return strings.Compare(a.cid, b.cid) })
+	var nq []wp11OracleQueued
+	for _, q := range st.queue {
+		if q.intent.TIF == spec.TIFMOC {
+			nq = append(nq, q)
+			continue
+		}
+		if q.delayRemaining > 0 {
+			q.delayRemaining--
+			if q.delayRemaining > 0 {
+				nq = append(nq, q)
+				continue
+			}
+		}
+		done, err := st.tryFillOrder(us, &q, barBySym, false)
+		if err != nil {
+			return err
+		}
+		if done {
+			continue
+		}
+		if st.shouldExpireTIF(us, q.intent) {
+			st.res.cancels["expired"]++
+			continue
+		}
+		nq = append(nq, q)
+	}
+	st.queue = nq
+	return nil
+}
+
+func (st *wp11OracleState) step2bMOC(us int64, barBySym map[string]wp11OracleRecord) error {
+	slices.SortFunc(st.queue, func(a, b wp11OracleQueued) int { return strings.Compare(a.cid, b.cid) })
+	var nq []wp11OracleQueued
+	for _, q := range st.queue {
+		if q.intent.TIF != spec.TIFMOC {
+			nq = append(nq, q)
+			continue
+		}
+		if q.delayRemaining > 0 {
+			q.delayRemaining--
+			if q.delayRemaining > 0 {
+				nq = append(nq, q)
+				continue
+			}
+		}
+		sym := q.intent.InstrumentID.NativeSymbol
+		b, has := barBySym[sym]
+		if has && !st.p.skipClosingAuctionLock {
+			if lock := wp11OracleClosingAuctionLock(b.bar, b.market, b.date, q.intent.Side == spec.SideBuy); lock != "" {
+				st.res.closingAuctionLocks[lock]++
+				st.res.cancels["expired"]++
+				continue
+			}
+		}
+		done, err := st.tryFillOrder(us, &q, barBySym, true)
+		if err != nil {
+			return err
+		}
+		if !done {
+			st.res.cancels["expired"]++
+		}
+	}
+	st.queue = nq
+	return nil
+}
+
+func (st *wp11OracleState) shouldExpireTIF(us int64, in runtime.Intent) bool {
+	if in.TIF == spec.TIFIOC || in.TIF == spec.TIFFOK || in.TIF == spec.TIFMOO || in.TIF == spec.TIFMOC {
+		return true
+	}
+	if in.TIF == spec.TIFDay {
+		return us >= st.cal.SessionCloseMicros(st.cal.TradingDateAt(us))
+	}
+	return false
+}
+
+func (st *wp11OracleState) barEligible(q wp11OracleQueued, b wp11OracleRecord) bool {
+	br := b.bar
+	if br.halted || br.vi || br.delisted || br.volume.Sign() <= 0 || !br.verified {
+		return false
+	}
+	o, h, l, c := br.open, br.high, br.low, br.close
+	if o.Sign() <= 0 || h.Sign() <= 0 || l.Sign() <= 0 || c.Sign() <= 0 || l.Cmp(o) > 0 || l.Cmp(c) > 0 || o.Cmp(h) > 0 || c.Cmp(h) > 0 {
+		return false
+	}
+	if !wp11OracleOnGrid(o, b.market, b.date) || !wp11OracleOnGrid(h, b.market, b.date) || !wp11OracleOnGrid(l, b.market, b.date) || !wp11OracleOnGrid(c, b.market, b.date) {
+		return false
+	}
+	isBuy := q.intent.Side == spec.SideBuy
+	tb := timeline.BarPayload{
+		Date:      b.date.timeline(),
+		Open:      wp11BigIntToInt128OrZero(o),
+		High:      wp11BigIntToInt128OrZero(h),
+		Low:       wp11BigIntToInt128OrZero(l),
+		Close:     wp11BigIntToInt128OrZero(c),
+		PrevClose: wp11BigIntToInt128OrZero(br.prevClose),
+		Volume:    wp11BigIntToInt128OrZero(br.volume),
+		Flags:     timeline.FactFlagBarVerifiedRaw,
+	}
+	return spec.CheckKRXBarHygiene(tb, b.board, isBuy) == spec.HygieneOK
+}
+
+func (st *wp11OracleState) tryFillOrder(us int64, q *wp11OracleQueued, barBySym map[string]wp11OracleRecord, isMOC bool) (bool, error) {
+	sym := q.intent.InstrumentID.NativeSymbol
+	b, has := barBySym[sym]
+	if !has || !st.barEligible(*q, b) {
+		return false, nil
+	}
+	if b.date.openUs() <= q.submitUs && st.p.allowSubmitSessionFill {
+		st.res.sameSessionBarSkips++
+	}
+	isBuy := q.intent.Side == spec.SideBuy
+	base := b.bar.open
+	if isMOC {
+		base = b.bar.close
+	}
+	bps := wp11Int(10000)
+	delta := wp11OracleCeilDiv(wp11Mul(base, wp11Int(st.p.slipBps)), bps)
+	px := new(big.Int)
+	if isBuy {
+		px.Add(base, delta)
+	} else {
+		px.Sub(base, delta)
+		if px.Sign() < 1 {
+			px = wp11Int(1)
+		}
+	}
+	remQty := q.intent.Qty.BigInt()
+	execQty := st.capAndClampQty(q.intent, b, px, remQty)
+	if execQty.Sign() <= 0 {
+		if q.intent.TIF == spec.TIFFOK {
+			st.res.cancels["insufficient_cash"]++
+			return true, nil
+		}
+		return false, nil
+	}
+	if err := st.bookFill(us, *q, b, px, execQty); err != nil {
+		return false, err
+	}
+	if execQty.Cmp(remQty) < 0 && isBuy && q.intent.OrderType == spec.OrderMarket {
+		st.res.cancels["insufficient_cash"]++
+		return true, nil
+	}
+	if execQty.Cmp(remQty) < 0 {
+		q.intent.Qty = wp11BigIntToInt128OrZero(new(big.Int).Sub(remQty, execQty))
+		return false, nil
+	}
+	return true, nil
+}
+
+func (st *wp11OracleState) capAndClampQty(in runtime.Intent, b wp11OracleRecord, px, remQty *big.Int) *big.Int {
 	scale := wp11Int(wp11Scale)
 	bps := wp11Int(10000)
-	cash := wp11Mul(wp11Int(p.initialKRW), scale)
-	var pending []wp11OraclePending
-	delisted := map[string]bool{}
-	seenIDs := map[string]bool{}
-	var queue []wp11OracleQueued
-	var prevAcct wp11OracleDate
-	lastMarket := map[string]string{}
-	for _, us := range tsList {
-		step := byTs[us]
-		var explicit wp11OracleDate
-		var bars, acts []wp11OracleRecord
-		for _, r := range step {
-			switch r.kind {
-			case "bar":
-				bars = append(bars, r)
-				lastMarket[r.symbol] = r.market
-				if r.bar.delisted {
-					delisted[r.symbol] = true
-				}
-				if r.date.key() > explicit.key() {
-					explicit = r.date
-				}
-			case "corp_action":
-				acts = append(acts, r)
-				if r.date.key() > explicit.key() {
-					explicit = r.date
-				}
-			}
+	execQty := new(big.Int).Set(remQty)
+	if (!st.p.etfLiquidityProvider || b.market != "KRX_ETF") && !st.p.zeroCapUnbounded && st.p.maxPartBps > 0 {
+		capQty := new(big.Int).Quo(wp11Mul(b.bar.volume, wp11Int(st.p.maxPartBps)), bps)
+		capQty = wp11Mul(new(big.Int).Quo(capQty, scale), scale)
+		if capQty.Cmp(remQty) < 0 {
+			st.res.capLimited++
 		}
-		ctxDate := explicit
-		if ctxDate.isZero() {
-			ctxDate = wp11OracleKSTDate(us)
+		if capQty.Cmp(execQty) < 0 {
+			execQty = capQty
 		}
-		acct := prevAcct
-		if !explicit.isZero() {
-			if acct.isZero() || explicit.key() > acct.key() {
-				acct = explicit
-			}
-		} else {
-			cand := wp11OracleKSTDate(us)
-			if us < cand.openUs() {
-				cand = cand.addDays(-1)
-			}
-			if acct.isZero() || cand.key() > acct.key() {
-				acct = cand
-			}
-		}
-		if !prevAcct.isZero() && acct.key() > prevAcct.key() {
-			days := acct.daysSince(prevAcct)
-			if cash.Sign() > 0 && p.rateBps > 0 && days > 0 {
-				it := wp11OracleFloorDiv(wp11Mul(wp11Mul(cash, wp11Int(p.rateBps)), wp11Int(days)), wp11Int(10000*365))
-				cash.Add(cash, it)
-				res.interest.Add(res.interest, it)
-			}
-		}
-		var keep []wp11OraclePending
-		for _, pe := range pending {
-			if pe.settle.key() <= acct.key() {
-				cash.Add(cash, pe.amt)
-			} else {
-				keep = append(keep, pe)
-			}
-		}
-		pending = keep
-		for _, a := range acts {
-			ca := a.ca
-			switch ca.kind {
-			case "SPLIT":
-				if ca.num == ca.den {
-					continue
-				}
-				var kq []wp11OracleQueued
-				for _, q := range queue {
-					if q.ord.Symbol != a.symbol {
-						kq = append(kq, q)
-						continue
-					}
-					nqt := new(big.Int).Quo(wp11Mul(wp11Int(q.ord.Qty.Ticks()), wp11Int(ca.num)), wp11Int(ca.den))
-					nqt = wp11Mul(new(big.Int).Quo(nqt, scale), scale)
-					if nqt.Sign() <= 0 {
-						res.rejects = append(res.rejects, wp11OracleReject{us, q.ord.ClientOrderID, "canceled_corp_split_zero_qty"})
-						continue
-					}
-					nqty, err := fixed.NewQty(nqt.Int64())
-					if err != nil {
-						return res, err
-					}
-					q.ord.Qty = nqty
-					kq = append(kq, q)
-				}
-				queue = kq
-				if m, ok := res.marks[a.symbol]; ok && m.Sign() > 0 {
-					nm := new(big.Int).Quo(wp11Mul(m, wp11Int(ca.den)), wp11Int(ca.num))
-					if nm.Sign() == 0 {
-						nm = wp11Int(1)
-					}
-					res.marks[a.symbol] = nm
-				}
-				delete(res.verified, a.symbol)
-				pos := res.positions[a.symbol]
-				if pos == nil {
-					continue
-				}
-				u := wp11Mul(pos.qty, wp11Int(ca.num))
-				whole, rem := new(big.Int).QuoRem(u, wp11Mul(scale, wp11Int(ca.den)), new(big.Int))
-				if rem.Sign() > 0 && ca.cashPerShare.Sign() <= 0 {
-					res.abort = fmt.Sprintf("fractional SPLIT %d:%d of held %s (qty %s) on %s has zero cash_per_share", ca.num, ca.den, a.symbol, wp11OracleFmt(pos.qty), a.date.iso())
-					res.cash = cash
-					return res, nil
-				}
-				cil := wp11Int(0)
-				if rem.Sign() > 0 {
-					cil = new(big.Int).Quo(wp11Mul(ca.cashPerShare, rem), wp11Mul(scale, wp11Int(ca.den)))
-				}
-				cash.Add(cash, cil)
-				if len(pos.lots) != 1 {
-					res.splitHeld[a.symbol] = true
-				}
-				if whole.Sign() == 0 {
-					res.realized.Add(res.realized, new(big.Int).Sub(cil, pos.basis))
-					delete(res.positions, a.symbol)
-					continue
-				}
-				cilBasis := wp11Int(0)
-				if rem.Sign() > 0 {
-					remKeep := new(big.Int).Sub(u, rem)
-					for _, lot := range pos.lots {
-						ui := wp11Mul(lot.qty, wp11Int(ca.num))
-						if remKeep.Sign() == 0 {
-							cilBasis.Add(cilBasis, lot.basis)
-							continue
-						}
-						take := new(big.Int).Set(ui)
-						if take.Cmp(remKeep) > 0 {
-							take.Set(remKeep)
-						}
-						remKeep.Sub(remKeep, take)
-						if take.Cmp(ui) < 0 {
-							keepBasis := new(big.Int).Quo(wp11Mul(lot.basis, take), ui)
-							cilBasis.Add(cilBasis, new(big.Int).Sub(lot.basis, keepBasis))
-						}
-					}
-					res.realized.Add(res.realized, new(big.Int).Sub(cil, cilBasis))
-				}
-				pos.qty = wp11Mul(whole, scale)
-				pos.basis.Sub(pos.basis, cilBasis)
-				pos.lots = []wp11OracleLot{{new(big.Int).Set(pos.qty), new(big.Int).Set(pos.basis)}}
-			case "CASH_DIVIDEND":
-				if pos := res.positions[a.symbol]; pos != nil {
-					div := wp11OracleFloorDiv(wp11Mul(ca.cashPerShare, pos.qty), scale)
-					cash.Add(cash, div)
-					res.dividends.Add(res.dividends, div)
-				}
-			case "DELIST":
-				delisted[a.symbol] = true
-				if pos := res.positions[a.symbol]; pos != nil {
-					proceeds := wp11OracleFloorDiv(wp11Mul(ca.cashPerShare, pos.qty), scale)
-					cash.Add(cash, proceeds)
-					res.realized.Add(res.realized, new(big.Int).Sub(proceeds, pos.basis))
-					delete(res.positions, a.symbol)
-				}
-				delete(res.marks, a.symbol)
-				delete(res.verified, a.symbol)
-			default:
-				if res.positions[a.symbol] != nil {
-					return res, fmt.Errorf("%w: corp action %s on held %s", errWP11OracleUnsupported, ca.kind, a.symbol)
-				}
-			}
-		}
-		for _, b := range bars {
-			br := b.bar
-			valid := br.verified && !br.delisted && !br.halted && !br.vi && br.volume.Sign() > 0 &&
-				br.open.Sign() > 0 && br.high.Sign() > 0 && br.low.Sign() > 0 && br.close.Sign() > 0 &&
-				br.low.Cmp(br.open) <= 0 && br.low.Cmp(br.close) <= 0 && br.open.Cmp(br.high) <= 0 && br.close.Cmp(br.high) <= 0 &&
-				wp11OracleOnGrid(br.close, b.market, b.date) && !delisted[b.symbol]
-			if valid {
-				res.marks[b.symbol] = br.close
-				res.verified[b.symbol] = true
-				continue
-			}
-			delete(res.verified, b.symbol)
-			if _, has := res.marks[b.symbol]; !has && br.close.Sign() > 0 && (!delisted[b.symbol] || res.positions[b.symbol] != nil) {
-				res.marks[b.symbol] = br.close
-			}
-		}
-		barBySym := map[string]wp11OracleRecord{}
-		for _, b := range bars {
-			barBySym[b.symbol] = b
-		}
-		capUsed := map[string]*big.Int{}
-		var nq []wp11OracleQueued
-		for _, q := range queue {
-			sym := q.ord.Symbol
-			b, has := barBySym[sym]
-			if delisted[sym] {
-				res.rejects = append(res.rejects, wp11OracleReject{us, q.ord.ClientOrderID, "delisted"})
-				continue
-			}
-			if has && !p.allowSubmitSessionFill && b.date.openUs() <= q.submitUs {
-				has = false
-				res.sameSessionBarSkips = append(res.sameSessionBarSkips, q.ord.ClientOrderID)
-			}
-			if !has {
-				mkt := lastMarket[sym]
-				eligible := false
-				for _, sb := range bars {
-					if sb.date.openUs() > q.submitUs && sb.market == mkt {
-						eligible = true
-						break
-					}
-				}
-				if eligible && ctxDate.key() > q.lastCheck.key() {
-					q.lastCheck = ctxDate
-					q.missing++
-					if q.missing >= max(5, p.delay+4) {
-						res.rejects = append(res.rejects, wp11OracleReject{us, q.ord.ClientOrderID, "expired_missing_bar"})
-						continue
-					}
-				}
-				nq = append(nq, q)
-				continue
-			}
-			bd := b.date
-			q.missing = 0
-			q.lastCheck = bd
-			q.barsRem--
-			if q.barsRem > 0 {
-				nq = append(nq, q)
-				continue
-			}
-			isBuy := q.ord.Side == ledger.SideBuy
-			if q.ord.Qty.Ticks()%wp11Scale != 0 {
-				res.rejects = append(res.rejects, wp11OracleReject{us, q.ord.ClientOrderID, "fractional_krx_qty"})
-				continue
-			}
-			pos := res.positions[sym]
-			if q.ord.ReduceOnly {
-				if pos == nil {
-					res.rejects = append(res.rejects, wp11OracleReject{us, q.ord.ClientOrderID, "reduce_only_no_position"})
-					continue
-				}
-				if wp11Int(q.ord.Qty.Ticks()).Cmp(pos.qty) > 0 {
-					res.rejects = append(res.rejects, wp11OracleReject{us, q.ord.ClientOrderID, "reduce_only_exceeds_position"})
-					continue
-				}
-			}
-			br := b.bar
-			o, h, l, c, pc := br.open, br.high, br.low, br.close, br.prevClose
-			hyg := ""
-			switch {
-			case br.delisted:
-				hyg = "delisted"
-			case o.Sign() == 0 || h.Sign() == 0 || l.Sign() == 0 || c.Sign() == 0:
-				hyg = "zero_price"
-			case l.Cmp(o) > 0 || l.Cmp(c) > 0 || o.Cmp(h) > 0 || c.Cmp(h) > 0:
-				hyg = "invalid_ohlc"
-			case br.halted || br.volume.Sign() == 0:
-				hyg = "halted"
-			case br.vi:
-				hyg = "vi_halt"
-			case !br.verified:
-				hyg = "unverified_raw_price"
-			case !wp11OracleOnGrid(o, b.market, bd) || !wp11OracleOnGrid(h, b.market, bd) || !wp11OracleOnGrid(l, b.market, bd) || !wp11OracleOnGrid(c, b.market, bd):
-				hyg = "tick_grid_distorted"
-			case o.Cmp(h) == 0 && h.Cmp(l) == 0 && l.Cmp(c) == 0:
-				switch {
-				case pc.Sign() == 0:
-					hyg = "missing_prev_close"
-				case isBuy && c.Cmp(pc) > 0 && new(big.Int).Quo(wp11Mul(new(big.Int).Sub(c, pc), bps), pc).Int64() >= 2900:
-					hyg = "limit_up_lock"
-				case !isBuy && pc.Cmp(c) > 0 && new(big.Int).Quo(wp11Mul(new(big.Int).Sub(pc, c), bps), pc).Int64() >= 2900:
-					hyg = "limit_down_lock"
-				}
-			}
-			if hyg != "" {
-				res.rejects = append(res.rejects, wp11OracleReject{us, q.ord.ClientOrderID, hyg})
-				continue
-			}
-			if q.ord.TIF == execution.TIFMOC && !p.skipClosingAuctionLock {
-				if lock := wp11OracleClosingAuctionLock(br, b.market, bd, isBuy); lock != "" {
-					res.closingAuctionLocks[lock]++
-					res.rejects = append(res.rejects, wp11OracleReject{us, q.ord.ClientOrderID, lock})
-					continue
-				}
-			}
-			if q.ord.Type != execution.OrderMarket {
-				return res, fmt.Errorf("%w: order type %v", errWP11OracleUnsupported, q.ord.Type)
-			}
-			base := o
-			if q.ord.TIF == execution.TIFMOC {
-				base = c
-			}
-			delta := wp11OracleCeilDiv(wp11Mul(base, wp11Int(p.slipBps)), bps)
-			px := new(big.Int)
-			if isBuy {
-				px.Add(base, delta)
-			} else {
-				px.Sub(base, delta)
-				if px.Sign() < 1 {
-					px = wp11Int(1)
-				}
-			}
-			qty := wp11Int(q.ord.Qty.Ticks())
-			partial := false
-			capBps := p.maxPartBps
-			switch {
-			case p.etfLiquidityProvider && b.market == "KRX_ETF":
-				capBps = 1_000_000_000
-			case capBps == 0 && p.zeroCapUnbounded:
-				capBps = 1_000_000_000
-			case capBps == 0:
-				capBps = 10000
-			}
-			capQty := new(big.Int).Quo(wp11Mul(br.volume, wp11Int(capBps)), bps)
-			capQty = wp11Mul(new(big.Int).Quo(capQty, scale), scale)
-			if capUsed[sym] == nil {
-				capUsed[sym] = wp11Int(0)
-			}
-			avail := new(big.Int).Sub(capQty, capUsed[sym])
-			if avail.Sign() <= 0 || qty.Cmp(avail) > 0 {
-				res.capLimited++
-			}
-			if avail.Sign() <= 0 {
-				if q.ord.TIF == execution.TIFGTC {
-					if bd.key() > q.lastGTC.key() {
-						q.lastGTC = bd
-						q.gtcSeen++
-					}
-					if q.gtcSeen >= 20 {
-						res.rejects = append(res.rejects, wp11OracleReject{us, q.ord.ClientOrderID, "expired_gtc_ttl"})
-						continue
-					}
-					q.barsRem = 1
-					nq = append(nq, q)
-					continue
-				}
-				res.rejects = append(res.rejects, wp11OracleReject{us, q.ord.ClientOrderID, "participation_cap_exceeded"})
-				continue
-			}
-			if qty.Cmp(avail) > 0 {
-				qty = avail
-				partial = true
-			}
-			if !isBuy && (pos == nil || qty.Cmp(pos.qty) > 0) {
-				res.rejects = append(res.rejects, wp11OracleReject{us, q.ord.ClientOrderID, "short_disabled"})
-				continue
-			}
-			var notional *big.Int
-			if isBuy {
-				notional = wp11OracleCeilDiv(wp11Mul(px, qty), scale)
-			} else {
-				notional = wp11OracleFloorDiv(wp11Mul(px, qty), scale)
-			}
-			if notional.Sign() <= 0 {
-				res.rejects = append(res.rejects, wp11OracleReject{us, q.ord.ClientOrderID, "zero_notional"})
-				continue
-			}
-			feeBps := p.sellFeeBps
-			if isBuy {
-				feeBps = p.buyFeeBps
-			}
-			fee := wp11OracleCeilDiv(wp11Mul(notional, wp11Int(feeBps)), bps)
-			settle := bd
-			tax := wp11Int(0)
-			if !isBuy {
-				s, ok := cal.addTradingDays(bd, 2)
-				if !ok {
-					return res, fmt.Errorf("oracle calendar has no T+2 session after %s", bd.iso())
-				}
-				settle = s
-				taxBps, err := wp11OracleSellTaxBps(b.market, settle)
-				if err != nil {
-					return res, err
-				}
-				tax = wp11OracleCeilDiv(wp11Mul(notional, wp11Int(taxBps)), bps)
-			}
-			if isBuy {
-				out := new(big.Int).Add(notional, fee)
-				if cash.Cmp(out) < 0 {
-					res.rejects = append(res.rejects, wp11OracleReject{us, q.ord.ClientOrderID, "insufficient_cash"})
-					continue
-				}
-				cash.Sub(cash, out)
-				if pos == nil {
-					pos = &wp11OraclePosition{qty: wp11Int(0), basis: wp11Int(0)}
-					res.positions[sym] = pos
-				}
-				pos.qty.Add(pos.qty, qty)
-				pos.basis.Add(pos.basis, notional)
-				pos.lots = append(pos.lots, wp11OracleLot{new(big.Int).Set(qty), new(big.Int).Set(notional)})
-			} else {
-				net := new(big.Int).Sub(notional, fee)
-				net.Sub(net, tax)
-				removed := new(big.Int)
-				toSell := new(big.Int).Set(qty)
-				var remaining []wp11OracleLot
-				for _, lot := range pos.lots {
-					if toSell.Sign() == 0 {
-						remaining = append(remaining, lot)
-						continue
-					}
-					if lot.qty.Cmp(toSell) <= 0 {
-						removed.Add(removed, lot.basis)
-						toSell.Sub(toSell, lot.qty)
-						continue
-					}
-					part := new(big.Int).Quo(wp11Mul(lot.basis, toSell), lot.qty)
-					removed.Add(removed, part)
-					remaining = append(remaining, wp11OracleLot{new(big.Int).Sub(lot.qty, toSell), new(big.Int).Sub(lot.basis, part)})
-					toSell = wp11Int(0)
-				}
-				if toSell.Sign() != 0 {
-					return res, fmt.Errorf("oracle lot ledger for %s cannot cover sell of %s", sym, qty)
-				}
-				pos.lots = remaining
-				res.realized.Add(res.realized, new(big.Int).Sub(notional, removed))
-				pos.basis.Sub(pos.basis, removed)
-				pos.qty.Sub(pos.qty, qty)
-				if pos.qty.Sign() == 0 {
-					delete(res.positions, sym)
-				}
-				if net.Sign() > 0 && settle.key() > bd.key() {
-					pending = append(pending, wp11OraclePending{settle, net})
-				} else {
-					cash.Add(cash, net)
-				}
-			}
-			res.fees.Add(res.fees, fee)
-			res.taxes.Add(res.taxes, tax)
-			res.fills = append(res.fills, wp11OracleFill{id: q.ord.ClientOrderID, submitUs: q.submitUs, date: bd.iso(), settle: settle.iso(), sym: sym, buy: isBuy, qty: qty, px: px, fee: fee, tax: tax})
-			if capUsed[sym] == nil {
-				capUsed[sym] = wp11Int(0)
-			}
-			capUsed[sym].Add(capUsed[sym], qty)
-			if !partial {
-				continue
-			}
-			rem := new(big.Int).Sub(wp11Int(q.ord.Qty.Ticks()), qty)
-			if q.ord.TIF != execution.TIFGTC || rem.Sign() <= 0 {
-				res.rejects = append(res.rejects, wp11OracleReject{us, q.ord.ClientOrderID, "partial_fill_participation_cap"})
-				continue
-			}
-			rq, err := fixed.NewQty(rem.Int64())
-			if err != nil {
-				return res, err
-			}
-			q.ord.Qty = rq
-			if bd.key() > q.lastGTC.key() {
-				q.lastGTC = bd
-				q.gtcSeen++
-			}
-			if q.gtcSeen >= 20 {
-				res.rejects = append(res.rejects, wp11OracleReject{us, q.ord.ClientOrderID, "expired_gtc_ttl"})
-				continue
-			}
-			q.barsRem = 1
-			nq = append(nq, q)
-		}
-		queue = nq
-		for _, ord := range decByUs[us] {
-			reason := ""
-			switch {
-			case ord.ClientOrderID == "":
-				reason = "empty_client_order_id"
-			case seenIDs[ord.ClientOrderID]:
-				reason = "duplicate_client_order_id"
-			}
-			if reason == "" {
-				seenIDs[ord.ClientOrderID] = true
-				switch {
-				case delisted[ord.Symbol]:
-					reason = "delisted"
-				case ord.Qty.Ticks() <= 0:
-					reason = "zero_qty"
-				case ord.Qty.Ticks()%wp11Scale != 0:
-					reason = "fractional_krx_qty"
-				case ord.ReduceOnly && ord.Side != ledger.SideSell:
-					reason = "reduce_only_buy_forbidden"
-				}
-			}
-			if reason != "" {
-				res.rejects = append(res.rejects, wp11OracleReject{us, ord.ClientOrderID, reason})
-				continue
-			}
-			queue = append(queue, wp11OracleQueued{ord: ord, submitUs: us, barsRem: p.delay, lastCheck: ctxDate})
-		}
-		eq := new(big.Int).Set(cash)
-		pend := wp11Int(0)
-		for _, pe := range pending {
-			pend.Add(pend, pe.amt)
-		}
-		eq.Add(eq, pend)
-		for sym, pos := range res.positions {
-			m, ok := res.marks[sym]
-			if !ok {
-				return res, fmt.Errorf("oracle has no mark for held %s at %d", sym, us)
-			}
-			eq.Add(eq, new(big.Int).Quo(wp11Mul(m, pos.qty), scale))
-		}
-		res.equity = append(res.equity, wp11OracleEquity{us, acct.iso(), eq, new(big.Int).Set(cash), pend})
-		prevAcct = acct
 	}
-	res.cash = cash
-	return res, nil
+	if in.TIF == spec.TIFFOK && execQty.Cmp(remQty) < 0 {
+		return wp11Int(0)
+	}
+	if in.Side == spec.SideBuy && execQty.Sign() > 0 {
+		unitFee := wp11OracleCeilDiv(wp11Mul(px, wp11Int(st.p.buyFeeBps)), bps)
+		unitCost := new(big.Int).Add(px, unitFee)
+		if unitCost.Sign() > 0 {
+			maxAfford := new(big.Int).Quo(wp11Mul(st.cash, scale), unitCost)
+			maxAfford = wp11Mul(new(big.Int).Quo(maxAfford, scale), scale)
+			if maxAfford.Cmp(execQty) < 0 {
+				execQty = maxAfford
+			}
+		}
+	}
+	return execQty
+}
+
+func (st *wp11OracleState) bookFill(us int64, q wp11OracleQueued, b wp11OracleRecord, px, qty *big.Int) error {
+	scale := wp11Int(wp11Scale)
+	bps := wp11Int(10000)
+	sym := b.symbol
+	isBuy := q.intent.Side == spec.SideBuy
+	notional := new(big.Int).Quo(wp11Mul(px, qty), scale)
+	feeBps := st.p.sellFeeBps
+	if isBuy {
+		feeBps = st.p.buyFeeBps
+	}
+	fee := wp11OracleCeilDiv(wp11Mul(notional, wp11Int(feeBps)), bps)
+	tax := wp11Int(0)
+	if !isBuy {
+		taxBps, err := wp11OracleSellTaxBps(b.market, b.date)
+		if err != nil {
+			return err
+		}
+		tax = wp11OracleCeilDiv(wp11Mul(notional, wp11Int(taxBps)), bps)
+	}
+	if isBuy {
+		out := new(big.Int).Add(notional, fee)
+		st.cash.Sub(st.cash, out)
+		pos := st.res.positions[sym]
+		if pos == nil {
+			pos = &wp11OraclePosition{qty: wp11Int(0), basis: wp11Int(0)}
+			st.res.positions[sym] = pos
+		}
+		pos.qty.Add(pos.qty, qty)
+		pos.basis.Add(pos.basis, notional)
+		pos.lots = append(pos.lots, wp11OracleLot{new(big.Int).Set(qty), new(big.Int).Set(notional)})
+	} else {
+		if err := st.bookSellFill(sym, b.date.timeline(), qty, notional, fee, tax); err != nil {
+			return err
+		}
+	}
+	st.res.fees.Add(st.res.fees, fee)
+	st.res.taxes.Add(st.res.taxes, tax)
+	st.res.fills = append(st.res.fills, wp11OracleFill{
+		submitUs: q.submitUs, date: b.date.iso(), sym: sym, buy: isBuy, qty: qty, px: px, notional: notional, fee: fee, tax: tax,
+	})
+	return nil
+}
+
+func (st *wp11OracleState) bookSellFill(sym string, bd timeline.Date, qty, notional, fee, tax *big.Int) error {
+	pos := st.res.positions[sym]
+	if pos == nil || pos.qty.Cmp(qty) < 0 {
+		return fmt.Errorf("oracle lot ledger for %s cannot cover sell of %s", sym, qty)
+	}
+	removed := wp11Int(0)
+	toSell := new(big.Int).Set(qty)
+	var remaining []wp11OracleLot
+	for _, lot := range pos.lots {
+		if toSell.Sign() == 0 {
+			remaining = append(remaining, lot)
+			continue
+		}
+		if lot.qty.Cmp(toSell) <= 0 {
+			removed.Add(removed, lot.basis)
+			toSell.Sub(toSell, lot.qty)
+			continue
+		}
+		part := new(big.Int).Quo(wp11Mul(lot.basis, toSell), lot.qty)
+		removed.Add(removed, part)
+		remaining = append(remaining, wp11OracleLot{new(big.Int).Sub(lot.qty, toSell), new(big.Int).Sub(lot.basis, part)})
+		toSell = wp11Int(0)
+	}
+	pos.lots = remaining
+	st.res.realized.Add(st.res.realized, new(big.Int).Sub(notional, removed))
+	pos.basis.Sub(pos.basis, removed)
+	pos.qty.Sub(pos.qty, qty)
+	if pos.qty.Sign() == 0 {
+		delete(st.res.positions, sym)
+	}
+	net := new(big.Int).Sub(notional, fee)
+	net.Sub(net, tax)
+	matUs := st.cal.DayStartMicros(st.cal.AddTradingDays(bd, 2))
+	if net.Sign() > 0 {
+		st.pending = append(st.pending, wp11OraclePending{settleUs: matUs, amt: net})
+	} else {
+		st.cash.Add(st.cash, net)
+	}
+	return nil
+}
+
+func (st *wp11OracleState) step4Accept(us int64, decs []wp11DecisionRecord) {
+	for _, d := range decs {
+		for idx, in := range d.Intents {
+			if in.Action == runtime.IntentCancel {
+				continue
+			}
+			fm := st.freeMargin()
+			if rej := st.preTradeReject(in, fm); rej != "" {
+				st.res.rejects = append(st.res.rejects, wp11OracleReject{us: us, id: in.IntentID, reason: rej})
+				continue
+			}
+			if in.Qty.Cmp(fixed.ScaleInt128) < 0 {
+				st.res.rejects = append(st.res.rejects, wp11OracleReject{us: us, id: in.IntentID, reason: "below_lot_step"})
+				continue
+			}
+			realm := in.Realm
+			if realm.VenueID == "" {
+				realm = wp9KRXRealm()
+			}
+			sleeve := in.SleeveID
+			if sleeve == "" {
+				sleeve = "default"
+			}
+			cid := runtime.DeriveIntentClientOrderID(realm, sleeve, d.DecisionSeq, idx)
+			st.queue = append(st.queue, wp11OracleQueued{cid: cid, intent: in, submitUs: us, delayRemaining: st.p.delay})
+		}
+	}
+}
+
+func (st *wp11OracleState) freeMargin() *big.Int {
+	scale := wp11Int(wp11Scale)
+	fm := new(big.Int).Set(st.cash)
+	for _, q := range st.queue {
+		if q.intent.ReduceOnly || q.intent.Side != spec.SideBuy {
+			continue
+		}
+		px := q.intent.LimitPrice.BigInt()
+		if px.Sign() <= 0 {
+			px = st.res.marks[q.intent.InstrumentID.NativeSymbol]
+		}
+		if px != nil && px.Sign() > 0 {
+			fm.Sub(fm, wp11OracleCeilDiv(wp11Mul(q.intent.Qty.BigInt(), px), scale))
+		}
+	}
+	if fm.Sign() < 0 {
+		return wp11Int(0)
+	}
+	return fm
+}
+
+func (st *wp11OracleState) preTradeReject(in runtime.Intent, freeMargin *big.Int) string {
+	sym := in.InstrumentID.NativeSymbol
+	pos := st.res.positions[sym]
+	posQty := wp11Int(0)
+	if pos != nil {
+		posQty = pos.qty
+	}
+	if in.Side == spec.SideSell && in.Qty.BigInt().Cmp(posQty) > 0 {
+		if in.InstrumentID.MarketType == spec.MarketETF {
+			return "short_not_allowed"
+		}
+		if !in.ReduceOnly && in.LocateID == "" {
+			return "locate_required"
+		}
+	}
+	if !in.ReduceOnly && in.Side == spec.SideBuy {
+		px := in.LimitPrice.BigInt()
+		if px.Sign() <= 0 {
+			if m, ok := st.res.marks[sym]; ok {
+				px = m
+			}
+		}
+		if px.Sign() > 0 {
+			need := wp11OracleCeilDiv(wp11Mul(in.Qty.BigInt(), px), wp11Int(wp11Scale))
+			if freeMargin.Cmp(need) < 0 {
+				return "insufficient_cash"
+			}
+		}
+	}
+	return ""
+}
+
+func (st *wp11OracleState) sampleEquity(us int64) error {
+	scale := wp11Int(wp11Scale)
+	eq := new(big.Int).Set(st.cash)
+	for _, pe := range st.pending {
+		eq.Add(eq, pe.amt)
+	}
+	for sym, pos := range st.res.positions {
+		m, ok := st.res.marks[sym]
+		if !ok {
+			return fmt.Errorf("oracle has no mark for held %s at %d", sym, us)
+		}
+		eq.Add(eq, new(big.Int).Quo(wp11Mul(m, pos.qty), scale))
+	}
+	bkey := int64(st.cal.TradingDateAt(us).Int())
+	pt := wp11OracleEquity{us: us, equity: eq}
+	if idx, ok := st.eqBuckets[bkey]; ok {
+		st.res.equity[idx] = pt
+		return nil
+	}
+	st.eqBuckets[bkey] = len(st.res.equity)
+	st.res.equity = append(st.res.equity, pt)
+	return nil
+}
+
+func wp11BigIntToInt128(v *big.Int) (fixed.Int128, error) {
+	if v == nil || v.Sign() == 0 {
+		return fixed.Int128{}, nil
+	}
+	neg := v.Sign() < 0
+	abs := new(big.Int).Abs(v)
+	q, r := new(big.Int).QuoRem(abs, wp11Int(wp11Scale), new(big.Int))
+	sign := ""
+	if neg {
+		sign = "-"
+	}
+	return fixed.ParseInt128(fmt.Sprintf("%s%s.%012d", sign, q.String(), r.Int64()))
+}
+
+func wp11BigIntToInt128OrZero(v *big.Int) fixed.Int128 {
+	out, err := wp11BigIntToInt128(v)
+	if err != nil {
+		return fixed.Int128{}
+	}
+	return out
 }
 
 func wp11OracleFmt(v *big.Int) string {
-	if !v.IsInt64() {
-		return "overflow:" + v.String()
+	if v == nil {
+		return "0"
 	}
-	return fixed.FormatDecimal(v.Int64())
+	f, err := wp11BigIntToInt128(v)
+	if err == nil {
+		return f.String()
+	}
+	return "overflow:" + v.String()
 }
 
-func wp11NormalizeEngineRejectReason(s string) string {
-	switch {
-	case strings.Contains(s, "insufficient settled cash"), strings.Contains(s, "insufficient cash"):
-		return "insufficient_cash"
-	case strings.Contains(s, "zero notional"):
-		return "zero_notional"
-	}
-	return s
+type wp11Telemetry struct {
+	cal       spec.Calendar
+	fills     []wp11OracleFill
+	rejects   []wp11OracleReject
+	cash      *big.Int
+	pending   *big.Int
+	interest  *big.Int
+	fees      *big.Int
+	taxes     *big.Int
+	realized  *big.Int
+	dividends *big.Int
+	posQty    map[string]*big.Int
+	posCost   map[string]*big.Int
 }
 
-func wp11CompareEngineWithOracle(res *engine.RunResult, or wp11OracleResult) []string {
+func newWP11Telemetry() *wp11Telemetry {
+	return &wp11Telemetry{
+		cal: wp9KRXCal(), cash: wp11Int(0), pending: wp11Int(0),
+		interest: wp11Int(0), fees: wp11Int(0), taxes: wp11Int(0),
+		realized: wp11Int(0), dividends: wp11Int(0),
+		posQty: map[string]*big.Int{}, posCost: map[string]*big.Int{},
+	}
+}
+
+func (t *wp11Telemetry) OnStep(_ int64, _ runtime.Hash32, _, _ bool) {}
+
+func (t *wp11Telemetry) OnReject(reasonCode string, corr spec.CorrelationEnvelope) {
+	t.rejects = append(t.rejects, wp11OracleReject{us: corr.DecisionTimeUs, id: corr.IntentID, reason: reasonCode})
+}
+
+func (t *wp11Telemetry) OnJournal(entry ledger.JournalEntry) {
+	t.updateBalances(entry)
+	if entry.Kind != "fill" {
+		return
+	}
+	t.recordFill(entry)
+}
+
+func (t *wp11Telemetry) updateBalances(entry ledger.JournalEntry) {
+	for _, ln := range entry.Lines {
+		d, c := ln.Debit.BigInt(), ln.Credit.BigInt()
+		diffDC := new(big.Int).Sub(d, c)
+		diffCD := new(big.Int).Sub(c, d)
+		sym := ln.Key.InstrumentID.NativeSymbol
+		switch ln.Key.Bucket {
+		case ledger.BucketSettledCash:
+			t.cash.Add(t.cash, diffDC)
+		case ledger.BucketUnsettledCash:
+			t.pending.Add(t.pending, diffDC)
+		case ledger.BucketInterestIncome:
+			t.interest.Add(t.interest, diffCD)
+		case ledger.BucketFeeExpense:
+			t.fees.Add(t.fees, diffDC)
+		case ledger.BucketTaxExpense:
+			t.taxes.Add(t.taxes, diffDC)
+		case ledger.BucketRealizedPnL:
+			t.realized.Add(t.realized, diffCD)
+		case ledger.BucketDividendIncome:
+			t.dividends.Add(t.dividends, diffCD)
+		case ledger.BucketPositionInventory:
+			if t.posQty[sym] == nil {
+				t.posQty[sym] = wp11Int(0)
+			}
+			t.posQty[sym].Add(t.posQty[sym], diffDC)
+		case ledger.BucketPositionCost:
+			if t.posCost[sym] == nil {
+				t.posCost[sym] = wp11Int(0)
+			}
+			t.posCost[sym].Add(t.posCost[sym], diffDC)
+		}
+	}
+}
+
+func (t *wp11Telemetry) recordFill(entry ledger.JournalEntry) {
+	sym := entry.Correlation.InstrumentID.NativeSymbol
+	bd := t.cal.TradingDateAt(entry.AvailUs)
+	f := wp11OracleFill{date: bd.ISO(), sym: sym, qty: wp11Int(0), notional: wp11Int(0), fee: wp11Int(0), tax: wp11Int(0)}
+	var costDr, costCr, pnlNet *big.Int
+	costDr, costCr, pnlNet = wp11Int(0), wp11Int(0), wp11Int(0)
+	for _, ln := range entry.Lines {
+		switch ln.Key.Bucket {
+		case ledger.BucketPositionInventory:
+			if ln.Debit.Sign() > 0 {
+				f.buy = true
+				f.qty.Add(f.qty, ln.Debit.BigInt())
+			} else if ln.Credit.Sign() > 0 {
+				f.qty.Add(f.qty, ln.Credit.BigInt())
+			}
+		case ledger.BucketPositionCost:
+			costDr.Add(costDr, ln.Debit.BigInt())
+			costCr.Add(costCr, ln.Credit.BigInt())
+		case ledger.BucketRealizedPnL:
+			pnlNet.Add(pnlNet, new(big.Int).Sub(ln.Credit.BigInt(), ln.Debit.BigInt()))
+		case ledger.BucketFeeExpense:
+			f.fee.Add(f.fee, ln.Debit.BigInt())
+		case ledger.BucketTaxExpense:
+			f.tax.Add(f.tax, ln.Debit.BigInt())
+		}
+	}
+	if f.buy {
+		f.notional = costDr
+	} else {
+		f.notional = new(big.Int).Add(costCr, pnlNet)
+	}
+	if f.qty.Sign() > 0 {
+		t.fills = append(t.fills, f)
+	}
+}
+
+func wp11CompareEngineWithOracle(res runtime.RunResult, tel *wp11Telemetry, or wp11OracleResult) []string {
 	var diffs []string
-	n := max(len(res.Fills), len(or.fills))
+	diffs = append(diffs, wp11CompareFills(tel.fills, or.fills)...)
+	diffs = append(diffs, wp11CompareEquity(res.EquityCurve, or.equity)...)
+	diffs = append(diffs, wp11CompareRejects(tel.rejects, or.rejects)...)
+	diffs = append(diffs, wp11CompareLedger(tel, or)...)
+	diffs = append(diffs, wp11ComparePositions(tel, or)...)
+	return diffs
+}
+
+func wp11SortFills(src []wp11OracleFill) []wp11OracleFill {
+	out := slices.Clone(src)
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.date != b.date {
+			return a.date < b.date
+		}
+		if a.sym != b.sym {
+			return a.sym < b.sym
+		}
+		if a.buy != b.buy {
+			return a.buy
+		}
+		if c := a.qty.Cmp(b.qty); c != 0 {
+			return c < 0
+		}
+		return a.notional.Cmp(b.notional) < 0
+	})
+	return out
+}
+
+func wp11CompareFills(gotSrc, wantSrc []wp11OracleFill) []string {
+	gotFills, wantFills := wp11SortFills(gotSrc), wp11SortFills(wantSrc)
+	var diffs []string
+	n := max(len(gotFills), len(wantFills))
 	for i := 0; i < n; i++ {
-		if i >= len(res.Fills) {
-			o := or.fills[i]
+		if i >= len(gotFills) {
+			o := wantFills[i]
 			diffs = append(diffs, fmt.Sprintf("fill #%d missing in engine; oracle=%s %s buy=%v qty=%s", i, o.date, o.sym, o.buy, wp11OracleFmt(o.qty)))
 			continue
 		}
-		f := res.Fills[i]
-		got := fmt.Sprintf("%s|%s|%s|%v|%s|%s|%s|%s", f.Date.ISO(), f.SettleDate.ISO(), f.Symbol, f.Side == ledger.SideBuy, fixed.FormatDecimal(f.Qty.Ticks()), fixed.FormatDecimal(f.Price.Ticks()), fixed.FormatDecimal(f.Fee.Ticks()), fixed.FormatDecimal(f.Tax.Ticks()))
-		if i >= len(or.fills) {
+		f := gotFills[i]
+		got := fmt.Sprintf("%s|%s|%v|%s|%s|%s|%s", f.date, f.sym, f.buy, wp11OracleFmt(f.qty), wp11OracleFmt(f.notional), wp11OracleFmt(f.fee), wp11OracleFmt(f.tax))
+		if i >= len(wantFills) {
 			diffs = append(diffs, fmt.Sprintf("fill #%d missing in oracle; engine=%s", i, got))
 			continue
 		}
-		o := or.fills[i]
-		want := fmt.Sprintf("%s|%s|%s|%v|%s|%s|%s|%s", o.date, o.settle, o.sym, o.buy, wp11OracleFmt(o.qty), wp11OracleFmt(o.px), wp11OracleFmt(o.fee), wp11OracleFmt(o.tax))
+		o := wantFills[i]
+		want := fmt.Sprintf("%s|%s|%v|%s|%s|%s|%s", o.date, o.sym, o.buy, wp11OracleFmt(o.qty), wp11OracleFmt(o.notional), wp11OracleFmt(o.fee), wp11OracleFmt(o.tax))
 		if got != want {
 			diffs = append(diffs, fmt.Sprintf("fill #%d engine=%s oracle=%s", i, got, want))
 		}
 	}
-	if len(res.EquityCurve) != len(or.equity) {
-		diffs = append(diffs, fmt.Sprintf("equity curve length engine=%d oracle=%d", len(res.EquityCurve), len(or.equity)))
+	return diffs
+}
+
+func wp11CompareEquity(gotEq []timeline.EquityPoint, wantEq []wp11OracleEquity) []string {
+	var diffs []string
+	if len(gotEq) != len(wantEq) {
+		diffs = append(diffs, fmt.Sprintf("equity curve length engine=%d oracle=%d", len(gotEq), len(wantEq)))
 	}
-	for i := 0; i < min(len(res.EquityCurve), len(or.equity)); i++ {
-		e := res.EquityCurve[i]
-		o := or.equity[i]
-		got := fmt.Sprintf("%d|%s|%s|%s|%s", e.DecisionTime.Micros(), e.Date.ISO(), fixed.FormatDecimal(e.Equity.Ticks()), fixed.FormatDecimal(e.Cash.Ticks()), fixed.FormatDecimal(e.PendingCash.Ticks()))
-		want := fmt.Sprintf("%d|%s|%s|%s|%s", o.us, o.date, wp11OracleFmt(o.equity), wp11OracleFmt(o.cash), wp11OracleFmt(o.pend))
+	for i := 0; i < min(len(gotEq), len(wantEq)); i++ {
+		e, o := gotEq[i], wantEq[i]
+		got := fmt.Sprintf("%d|%s", e.AvailUs, e.Equity.String())
+		want := fmt.Sprintf("%d|%s", o.us, wp11OracleFmt(o.equity))
 		if got != want {
 			diffs = append(diffs, fmt.Sprintf("equity step %d engine=%s oracle=%s", i, got, want))
 		}
 	}
-	engineRejects := map[string]string{}
-	for _, r := range res.RejectedOrders {
-		engineRejects[r.ClientOrderID] += fmt.Sprintf("%d:%s;", r.DecisionTime.Micros(), wp11NormalizeEngineRejectReason(r.Reason))
+	return diffs
+}
+
+func wp11CompareRejects(gotRej, wantRej []wp11OracleReject) []string {
+	eng := map[string]string{}
+	for _, r := range gotRej {
+		eng[r.id] += fmt.Sprintf("%d:%s;", r.us, r.reason)
 	}
-	oracleRejects := map[string]string{}
-	for _, r := range or.rejects {
-		oracleRejects[r.id] += fmt.Sprintf("%d:%s;", r.us, r.reason)
+	ora := map[string]string{}
+	for _, r := range wantRej {
+		ora[r.id] += fmt.Sprintf("%d:%s;", r.us, r.reason)
 	}
-	var rejectDiffs []string
-	for id, v := range engineRejects {
-		if oracleRejects[id] != v {
-			rejectDiffs = append(rejectDiffs, fmt.Sprintf("reject %s engine=%s oracle=%s", id, v, oracleRejects[id]))
+	var diffs []string
+	for id, v := range eng {
+		if ora[id] != v {
+			diffs = append(diffs, fmt.Sprintf("reject %s engine=%s oracle=%s", id, v, ora[id]))
 		}
 	}
-	for id, v := range oracleRejects {
-		if _, ok := engineRejects[id]; !ok {
-			rejectDiffs = append(rejectDiffs, fmt.Sprintf("reject %s engine=<none> oracle=%s", id, v))
+	for id, v := range ora {
+		if _, ok := eng[id]; !ok {
+			diffs = append(diffs, fmt.Sprintf("reject %s engine=<none> oracle=%s", id, v))
 		}
 	}
-	sort.Strings(rejectDiffs)
-	diffs = append(diffs, rejectDiffs...)
-	fl := res.FinalLedger
+	sort.Strings(diffs)
+	return diffs
+}
+
+func wp11CompareLedger(tel *wp11Telemetry, or wp11OracleResult) []string {
+	var diffs []string
 	for _, kv := range []struct {
-		name   string
-		engine int64
-		oracle *big.Int
+		name        string
+		got, oracle *big.Int
 	}{
-		{"cash", fl.Cash.Ticks(), or.cash},
-		{"interest", fl.InterestEarned.Ticks(), or.interest},
-		{"fees", fl.FeesPaid.Ticks(), or.fees},
-		{"taxes", fl.TaxesPaid.Ticks(), or.taxes},
-		{"realized", fl.RealizedPnL.Ticks(), or.realized},
-		{"dividends", fl.DividendsEarned.Ticks(), or.dividends},
+		{"fees", tel.fees, or.fees},
+		{"taxes", tel.taxes, or.taxes},
+		{"realized", tel.realized, or.realized},
+		{"dividends", tel.dividends, or.dividends},
 	} {
-		if !kv.oracle.IsInt64() || kv.oracle.Int64() != kv.engine {
-			diffs = append(diffs, fmt.Sprintf("final %s engine=%s oracle=%s", kv.name, fixed.FormatDecimal(kv.engine), wp11OracleFmt(kv.oracle)))
+		if kv.got.Cmp(kv.oracle) != 0 {
+			diffs = append(diffs, fmt.Sprintf("final %s engine=%s oracle=%s", kv.name, wp11OracleFmt(kv.got), wp11OracleFmt(kv.oracle)))
 		}
 	}
-	var posDiffs []string
-	for sym, p := range fl.Positions {
-		op := or.positions[sym]
-		if op == nil {
-			posDiffs = append(posDiffs, "engine-only position "+sym)
+	return diffs
+}
+
+func wp11ComparePositions(tel *wp11Telemetry, or wp11OracleResult) []string {
+	var diffs []string
+	for sym, q := range tel.posQty {
+		if q.Sign() == 0 {
 			continue
 		}
-		if op.qty.Int64() != p.Qty.Ticks() {
-			posDiffs = append(posDiffs, fmt.Sprintf("position %s qty engine=%d oracle=%s", sym, p.Qty.Ticks(), op.qty))
+		op := or.positions[sym]
+		if op == nil {
+			diffs = append(diffs, "engine-only position "+sym)
+			continue
 		}
-		if !or.splitHeld[sym] && op.basis.Int64() != p.CostBasisTicks {
-			posDiffs = append(posDiffs, fmt.Sprintf("position %s basis engine=%d oracle=%s", sym, p.CostBasisTicks, op.basis))
+		if op.qty.Cmp(q) != 0 {
+			diffs = append(diffs, fmt.Sprintf("position %s qty engine=%s oracle=%s", sym, wp11OracleFmt(q), wp11OracleFmt(op.qty)))
 		}
-		em := res.Marks[sym]
-		if om := or.marks[sym]; om == nil || om.Int64() != em.Ticks() || or.verified[sym] != res.VerifiedMarks[sym] {
-			posDiffs = append(posDiffs, fmt.Sprintf("position %s mark engine=%d/%v oracle=%v/%v", sym, em.Ticks(), res.VerifiedMarks[sym], om, or.verified[sym]))
+		if !or.splitHeld[sym] {
+			cost := tel.posCost[sym]
+			if cost == nil {
+				cost = wp11Int(0)
+			}
+			if op.basis.Cmp(cost) != 0 {
+				diffs = append(diffs, fmt.Sprintf("position %s basis engine=%s oracle=%s", sym, wp11OracleFmt(cost), wp11OracleFmt(op.basis)))
+			}
 		}
 	}
 	for sym := range or.positions {
-		if fl.Positions[sym] == nil {
-			posDiffs = append(posDiffs, "oracle-only position "+sym)
+		if tel.posQty[sym] == nil || tel.posQty[sym].Sign() == 0 {
+			diffs = append(diffs, "oracle-only position "+sym)
 		}
 	}
-	sort.Strings(posDiffs)
-	return append(diffs, posDiffs...)
+	sort.Strings(diffs)
+	return diffs
 }

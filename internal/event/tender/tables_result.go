@@ -146,7 +146,7 @@ func extractWSResultQtys(afterLines []string, hdr string) multiColResult {
 	if len(m) != 4 {
 		return multiColResult{}
 	}
-	cellsByRank := [3]fixed.Qty{}
+	cellsByRank := [3]fixed.Int128{}
 	for k := 0; k < 3; k++ {
 		if q, ok := parseQtyCell(m[k+1]); ok {
 			cellsByRank[k] = q

@@ -5,10 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/broker/kis"
-	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/venue/kis"
 )
 
 type w2etfPayout struct {
@@ -19,27 +18,27 @@ type w2etfPayout struct {
 func w2etfDerivedPayouts(t *testing.T, dual []kis.DualDailyBar, from timeline.Date) []w2etfPayout {
 	t.Helper()
 	_, recs, err := ReconcileSymbolTimeline(reconcileRequest{
-		symbol: "136340", market: instrument.MarketKRXETF, fromDate: from, toDate: dual[len(dual)-1].Bar.Date, kisDualBars: dual,
+		symbol: "136340", board: spec.BoardETF, fromDate: from, toDate: dual[len(dual)-1].Bar.Date, kisDualBars: dual,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out []w2etfPayout
 	for _, r := range recs {
-		if r.CorpAction.ActionKind != "CASH_DIVIDEND" || r.CorpAction.Provenance != "derived" {
-			t.Fatalf("expected only derived distributions, got %+v / %+v", r, r.CorpAction)
+		if r.Payload.Kind != timeline.CorpActionCashDividend || !r.Derived {
+			t.Fatalf("expected only derived distributions, got %+v", r)
 		}
-		out = append(out, w2etfPayout{date: r.Date.ISO(), won: r.CorpAction.CashPerShare.Ticks() / fixed.Scale})
+		won, _ := r.Payload.CashPerShare.WholeInt64()
+		out = append(out, w2etfPayout{date: r.Date.ISO(), won: won})
 	}
 	return out
 }
 
 func TestW2ETFDistributionAroundAZeroVolumeSessionIsDatedByTheFactorOfItsRow(t *testing.T) {
 	t.Parallel()
-	etf := instrument.MarketKRXETF
 	d := func(day int) timeline.Date { return timeline.MakeDate(2013, time.December, day) }
 	row := func(day int, closeWon, volume, adjWon int64) kis.DualDailyBar {
-		return wp5Dual(t, "136340", etf, d(day), closeWon, closeWon, closeWon, closeWon, volume, adjWon)
+		return wp5Dual(t, "136340", spec.BoardETF, d(day), closeWon, closeWon, closeWon, closeWon, volume, adjWon)
 	}
 	exAfterIdle := []kis.DualDailyBar{row(4, 102_580, 20, 76_281), row(5, 102_620, 0, 76_310), row(6, 101_040, 56, 76_318), row(9, 101_050, 30, 76_326)}
 	exAfterTwoIdle := []kis.DualDailyBar{row(3, 102_580, 20, 76_281), row(4, 102_600, 0, 76_296), row(5, 102_620, 0, 76_310), row(6, 101_040, 56, 76_318)}

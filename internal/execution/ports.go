@@ -2,276 +2,245 @@ package execution
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-type OrderEntry struct {
+var (
+	ErrOrderNotFound  = errors.New("execution: order not found on venue")
+	ErrOrderRejected  = errors.New("execution: order rejected by venue")
+	ErrCancelRejected = errors.New("execution: cancel rejected by venue")
+	ErrUsage          = errors.New("execution: invalid usage or precondition")
+	ErrDiskFull       = errors.New("execution: insufficient free disk space")
+	ErrCorruptWAL     = errors.New("execution: corrupt write-ahead log")
+)
+
+type VenueRejectError struct {
+	Code    string
+	Message string
+	Base    error
+}
+
+func (e *VenueRejectError) Error() string {
+	if e == nil {
+		return ""
+	}
+	base := ErrOrderRejected
+	if e.Base != nil {
+		base = e.Base
+	}
+	return fmt.Sprintf("%v [%s]: %s", base, e.Code, e.Message)
+}
+
+func (e *VenueRejectError) Unwrap() error {
+	if e == nil || e.Base == nil {
+		return ErrOrderRejected
+	}
+	return e.Base
+}
+
+func UsageError(msg string) error {
+	return fmt.Errorf("%w: %s", ErrUsage, msg)
+}
+
+func ExitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	if errors.Is(err, ErrUsage) || errors.Is(err, forward.ErrInvalidReceipt) ||
+		errors.Is(err, forward.ErrCodeVersionMismatch) || errors.Is(err, forward.ErrCheckpointMismatch) ||
+		errors.Is(err, forward.ErrUnknownKeyID) || errors.Is(err, forward.ErrRevokedKey) ||
+		errors.Is(err, forward.ErrEmptyKeyring) {
+		return 2
+	}
+	return 1
+}
+
+type SubmitOrderReq struct {
+	Realm          spec.Realm
 	ClientOrderID  string
-	IntentID       string
-	Attempt        int
-	Symbol         string
-	Market         instrument.Market
-	Side           ledger.Side
-	Type           OrderType
-	TIF            TimeInForce
-	OrderQty       fixed.Qty
-	FilledQty      fixed.Qty
-	FilledNotional fixed.Notional
-	AvgFillPrice   fixed.Price
-	LimitPrice     fixed.Price
-	StopPrice      fixed.Price
-	RefPrice       fixed.Price
-	ExpectedPrice  fixed.Price
-	ExpectedCost   fixed.Notional
+	InstrumentID   spec.InstrumentID
+	Side           spec.Side
+	OrderType      spec.OrderType
+	TIF            spec.TimeInForce
+	Qty            fixed.Int128
+	LimitPrice     fixed.Int128
+	StopPrice      fixed.Int128
+	MarkPrice      fixed.Int128
+	MaxSlippageBps fixed.Bps
 	ReduceOnly     bool
 	LocateID       string
-	ApprovalEpoch  uint64
-	State          OrderState
-	Sent           bool
-	Acked          bool
-	CancelReq      bool
-	BrokerOrgNo    string
-	BrokerOrderID  string
-	SentAtMicros   timeline.UtcMicros
+	Nonce          uint64
+	ExpiresAfterMs uint64
 }
 
-type LiveSafetyFlags struct {
-	Mode                       Mode
-	ConfirmLive                bool
-	MaxOrderKRW                fixed.Notional
-	MaxDailyLossKRW            fixed.Notional
-	BaseCurrency               ledger.Currency
-	MaxOrderNotionalByCurrency map[ledger.Currency]fixed.Notional
-	FXRatesToBase              map[ledger.Currency]fixed.Price
-	StrategyName               string
-	Receipt                    *VerifiedReceipt
-	AllowUnverified            bool
+type SubmitOrderResp struct {
+	VenueOrderID string
+	AcceptedAtUs int64
 }
 
-func hasPositiveCurrencyCap(caps map[ledger.Currency]fixed.Notional) bool {
-	for _, v := range caps {
-		if v.Ticks() > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func validateCurrencyFlags(f LiveSafetyFlags) error {
-	if f.BaseCurrency != "" && !ledger.ValidCurrency(f.BaseCurrency) {
-		return fmt.Errorf("%w: invalid base currency %q", ErrUnsafeLiveFlags, f.BaseCurrency)
-	}
-	for ccy, capVal := range f.MaxOrderNotionalByCurrency {
-		if !ledger.ValidCurrency(ccy) || capVal.Ticks() < 0 {
-			return fmt.Errorf("%w: invalid currency notional cap for %q", ErrUnsafeLiveFlags, ccy)
-		}
-	}
-	for ccy, rate := range f.FXRatesToBase {
-		if !ledger.ValidCurrency(ccy) || rate.Ticks() < 0 {
-			return fmt.Errorf("%w: invalid FX rate for %q", ErrUnsafeLiveFlags, ccy)
-		}
-	}
-	return nil
-}
-
-func (f LiveSafetyFlags) Validate() error {
-	if err := validateCurrencyFlags(f); err != nil {
-		return err
-	}
-	switch f.Mode {
-	case ModeBacktest, ModePaper:
-		return nil
-	case ModeLive:
-		return f.validateLive()
-	default:
-		return fmt.Errorf("%w: mode unset", ErrUnsafeLiveFlags)
-	}
-}
-
-func (f LiveSafetyFlags) validateLive() error {
-	if !f.ConfirmLive {
-		return fmt.Errorf("%w: --confirm-live required", ErrUnsafeLiveFlags)
-	}
-	if f.MaxOrderKRW.Ticks() <= 0 && !hasPositiveCurrencyCap(f.MaxOrderNotionalByCurrency) {
-		return fmt.Errorf("%w: positive --max-order-krw required", ErrUnsafeLiveFlags)
-	}
-	if f.MaxDailyLossKRW.Ticks() <= 0 {
-		return fmt.Errorf("%w: positive --max-daily-loss-krw required", ErrUnsafeLiveFlags)
-	}
-	strat := strings.TrimSpace(f.StrategyName)
-	if strat == "" || f.StrategyName != strat {
-		return fmt.Errorf("%w: non-empty trimmed StrategyName required", ErrUnsafeLiveFlags)
-	}
-	if f.AllowUnverified {
-		return nil
-	}
-	if f.Receipt == nil || !f.Receipt.IsVerified() || !isLowerHex64(f.Receipt.SHA256) {
-		return fmt.Errorf("%w: %w", ErrUnsafeLiveFlags, ErrInvalidReceipt)
-	}
-	if err := checkVerifiedReceiptFields(*f.Receipt, strat); err != nil {
-		return fmt.Errorf("%w: %w", ErrUnsafeLiveFlags, err)
-	}
-	return nil
-}
-
-type OrderRequest struct {
+type CancelOrderReq struct {
+	Realm         spec.Realm
+	InstrumentID  spec.InstrumentID
 	ClientOrderID string
-	IntentID      string
-	ApprovalEpoch uint64
-	Symbol        string
-	Market        instrument.Market
-	Side          ledger.Side
-	Type          OrderType
-	TIF           TimeInForce
-	Qty           fixed.Qty
-	LimitPrice    fixed.Price
-	StopPrice     fixed.Price
-	ExpectedPrice fixed.Price
-	ExpectedCost  fixed.Notional
-	DecisionTime  timeline.DecisionTime
-	Date          timeline.Date
-	ReduceOnly    bool
-	LocateID      string
-	QuoteCurrency ledger.Currency
+	VenueOrderID  string
+	Nonce         uint64
 }
 
-type OrderReport struct {
-	ClientOrderID   string
-	BrokerOrgNo     string
-	BrokerOrderID   string
-	State           OrderState
-	FilledQty       fixed.Qty
-	AvgFillPrice    fixed.Price
-	CumFillNotional fixed.Notional
-	Fee             fixed.Notional
-	Tax             fixed.Notional
-	RejectReason    string
-	Timestamp       timeline.UtcMicros
-}
-
-type OpenBrokerOrder struct {
-	BrokerOrgNo   string
-	BrokerOrderID string
-	Symbol        string
-	Side          ledger.Side
-	OrderQty      fixed.Qty
-	FilledQty     fixed.Qty
-	RemainingQty  fixed.Qty
-}
-
-type AccountState struct {
-	Cash             fixed.Cash
-	SettledT2Cash    fixed.Cash
-	HasSettledT2Cash bool
-	CurrencyCash     map[ledger.Currency]fixed.Cash
-	Positions        map[string]fixed.Qty
-	SignedPositions  map[string]fixed.SignedQty
-	OpenOrders       []OpenBrokerOrder
-}
-
-type CancelRequest struct {
+type QueryOrderReq struct {
+	InstrumentID  spec.InstrumentID
 	ClientOrderID string
-	BrokerOrgNo   string
-	BrokerOrderID string
-	Symbol        string
-	Date          timeline.Date
+	VenueOrderID  string
+	SubmittedAtUs int64
 }
 
-type FillDelta struct {
+type FillReport struct {
+	VenueFillID  string
+	Qty          fixed.Int128
+	Price        fixed.Int128
+	Fee          fixed.Int128
+	Tax          fixed.Int128
+	FeeAsset     spec.AssetID
+	ExecutedAtUs int64
+}
+
+type OrderStatusReport struct {
 	ClientOrderID string
-	IntentID      string
-	Symbol        string
-	Market        instrument.Market
-	Side          ledger.Side
-	DeltaQty      fixed.Qty
-	DeltaNotional fixed.Notional
-	CumFilledQty  fixed.Qty
-	FillPrice     fixed.Price
-	State         OrderState
+	VenueOrderID  string
+	InstrumentID  spec.InstrumentID
+	Side          spec.Side
+	OrderType     spec.OrderType
+	State         spec.OrderState
+	Qty           fixed.Int128
+	LimitPrice    fixed.Int128
+	FilledQty     fixed.Int128
+	AvgFillPrice  fixed.Int128
+	Fee           fixed.Int128
+	Tax           fixed.Int128
+	FeeAsset      spec.AssetID
+	Fills         []FillReport
+	CancelReason  string
+	CreatedAtUs   int64
+	UpdatedAtUs   int64
 }
 
-type UnattributedOrderQuery struct {
-	ClientOrderID         string
-	Symbol                string
-	Side                  ledger.Side
-	OrderQty              fixed.Qty
-	SentAtMicros          timeline.UtcMicros
-	Date                  timeline.Date
-	ExcludeBrokerOrderIDs map[string]bool
+type VenuePositionReport struct {
+	InstrumentID   spec.InstrumentID
+	SignedQty      fixed.Int128
+	EntryPrice     fixed.Int128
+	MarkPrice      fixed.Int128
+	MarginMode     spec.MarginMode
+	InitialMargin  fixed.Int128
+	IsolatedLocked fixed.Int128
 }
 
-type UnattributedOrderPort interface {
-	QueryUnattributedOrder(ctx context.Context, q UnattributedOrderQuery) (OrderReport, error)
+type MarkReport struct {
+	Price              fixed.Int128
+	BidPrice           fixed.Int128
+	AskPrice           fixed.Int128
+	IndexPrice         fixed.Int128
+	UnderlyingRefClose fixed.Int128
+	TsUtcUs            int64
+	HasBid             bool
+	HasAsk             bool
 }
 
-type OrderValidator interface {
-	ValidateOrder(req OrderRequest) error
+type FXReport struct {
+	Rate    fixed.Int128
+	TsUtcUs int64
 }
 
-type ResidualRecord struct {
-	ClientOrderID  string `json:"client_order_id"`
-	Symbol         string `json:"symbol"`
-	Side           uint8  `json:"side"`
-	ExpectedTicks  int64  `json:"expected_ticks"`
-	ActualTicks    int64  `json:"actual_ticks"`
-	PriceDiffTicks int64  `json:"price_diff_ticks"`
-	ExpectedCost   int64  `json:"expected_cost_ticks"`
-	ActualCost     int64  `json:"actual_cost_ticks"`
-	CostDiffTicks  int64  `json:"cost_diff_ticks"`
+type AccountBalanceReport struct {
+	Cash           map[spec.AssetID]fixed.Int128
+	Unsettled      map[spec.AssetID]fixed.Int128
+	ProjectedTotal map[spec.AssetID]fixed.Int128
+	Marks          map[spec.InstrumentID]MarkReport
+	FX             map[string]FXReport
 }
 
-type QueryOrderRequest struct {
-	ClientOrderID string
-	BrokerOrgNo   string
-	BrokerOrderID string
-	Date          timeline.Date
+type DowntimeLedgerEvent struct {
+	VenueEventID string
+	EventKind    string
+	InstrumentID spec.InstrumentID
+	Asset        spec.AssetID
+	Amount       fixed.Int128
+	AvailUs      int64
+	PayloadJSON  []byte
+}
+
+type VenueMetaSnapshot struct {
+	Listings map[spec.InstrumentID]spec.ListingSpec
+	Tradable map[spec.InstrumentID]bool
+}
+
+type SignedTx struct {
+	ClientOrderID  string
+	Nonce          uint64
+	ExpiresAfterMs uint64
+	RawPayload     []byte
+}
+
+type AlertEvent struct {
+	Severity     string                   `json:"severity"`
+	Code         string                   `json:"code"`
+	Message      string                   `json:"message"`
+	Realm        spec.Realm               `json:"realm"`
+	HedgeGroupID string                   `json:"hedge_group_id,omitempty"`
+	AvailUs      int64                    `json:"avail_us"`
+	Correlation  spec.CorrelationEnvelope `json:"correlation"`
 }
 
 type ExecutionPort interface {
-	Mode() Mode
-	SubmitOrder(ctx context.Context, req OrderRequest) (OrderReport, error)
-	CancelOrder(ctx context.Context, req CancelRequest) (OrderReport, error)
-	QueryOrder(ctx context.Context, req QueryOrderRequest) (OrderReport, error)
-	FetchAccountState(ctx context.Context) (AccountState, error)
+	FetchVenueMeta(ctx context.Context, ids []spec.InstrumentID) (VenueMetaSnapshot, error)
+	SubmitOrder(ctx context.Context, req SubmitOrderReq) (SubmitOrderResp, error)
+	CancelOrder(ctx context.Context, req CancelOrderReq) error
+	QueryOrder(ctx context.Context, req QueryOrderReq) (OrderStatusReport, error)
+	QueryOpenOrders(ctx context.Context, ids []spec.InstrumentID) ([]OrderStatusReport, error)
+	QueryUnattributedOrders(ctx context.Context, fromUs, toUs int64) ([]OrderStatusReport, error)
+	QueryAccountState(ctx context.Context, ids []spec.InstrumentID) (AccountBalanceReport, []VenuePositionReport, error)
+	QueryDowntimeLedgerEvents(ctx context.Context, fromUs, toUs int64) ([]DowntimeLedgerEvent, error)
 }
 
-type WALRecord struct {
-	Kind               string             `json:"kind"`
-	Venue              string             `json:"venue,omitempty"`
-	TimestampUs        timeline.UtcMicros `json:"ts_us,omitempty"`
-	Date               string             `json:"date,omitempty"`
-	ClientOrderID      string             `json:"client_order_id,omitempty"`
-	IntentID           string             `json:"intent_id,omitempty"`
-	Attempt            int                `json:"attempt,omitempty"`
-	Symbol             string             `json:"symbol,omitempty"`
-	Market             instrument.Market  `json:"market,omitempty"`
-	Side               ledger.Side        `json:"side,omitempty"`
-	OrderType          OrderType          `json:"order_type,omitempty"`
-	TIF                TimeInForce        `json:"tif,omitempty"`
-	ReduceOnly         bool               `json:"reduce_only,omitempty"`
-	LocateID           string             `json:"locate_id,omitempty"`
-	ApprovalEpoch      uint64             `json:"approval_epoch,omitempty"`
-	State              OrderState         `json:"state,omitempty"`
-	Sent               bool               `json:"sent,omitempty"`
-	Acked              bool               `json:"acked,omitempty"`
-	OrderQtyTicks      int64              `json:"order_qty_ticks,omitempty"`
-	FillQtyTicks       int64              `json:"fill_qty_ticks,omitempty"`
-	FillNotionalTicks  int64              `json:"fill_notional_ticks,omitempty"`
-	AvgFillPriceTicks  int64              `json:"avg_fill_price_ticks,omitempty"`
-	LimitPriceTicks    int64              `json:"limit_price_ticks,omitempty"`
-	StopPriceTicks     int64              `json:"stop_price_ticks,omitempty"`
-	PriceTicks         int64              `json:"price_ticks,omitempty"`
-	ExpectedPriceTicks int64              `json:"expected_price_ticks,omitempty"`
-	ExpectedCostTicks  int64              `json:"expected_cost_ticks,omitempty"`
-	BrokerOrgNo        string             `json:"broker_org_no,omitempty"`
-	BrokerOrderID      string             `json:"broker_order_id,omitempty"`
-	LossTicks          int64              `json:"loss_ticks,omitempty"`
-	HaltEpoch          uint64             `json:"halt_epoch,omitempty"`
-	Reason             string             `json:"reason,omitempty"`
+type FeedEvent struct {
+	InstrumentID spec.InstrumentID
+	Board        spec.Board
+	Fact         timeline.Fact
 }
+
+type FeedEventSource interface {
+	BackfillRange(ctx context.Context, fromByInstrumentKind map[spec.InstrumentID]map[timeline.FactKind]int64, toUs int64) ([]FeedEvent, error)
+	Stream(ctx context.Context) (<-chan FeedEvent, <-chan error)
+}
+
+type ScheduleCancelPort interface {
+	ScheduleCancel(ctx context.Context, ids []spec.InstrumentID, countdownMs int64) error
+}
+
+type ServerTimePort interface {
+	ServerTimeMs(ctx context.Context) (int64, error)
+}
+
+type SignedOrderPort interface {
+	PrepareAndSignOrder(req SubmitOrderReq) (SignedTx, error)
+	PrepareAndSignCancel(req CancelOrderReq) (SignedTx, error)
+	PrepareAndSignScheduleCancel(nonce, deadlineMs uint64) (SignedTx, error)
+	BroadcastSigned(ctx context.Context, tx SignedTx) (SubmitOrderResp, error)
+}
+
+type AlertSink interface {
+	NotifyAlert(ctx context.Context, ev AlertEvent) error
+}
+
+type VenuePorts struct {
+	Exec           ExecutionPort
+	Signed         SignedOrderPort
+	ScheduleCancel ScheduleCancelPort
+	Feed           FeedEventSource
+}
+
+type PortFactory func(realm spec.Realm, marketType spec.MarketType) (VenuePorts, error)

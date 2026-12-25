@@ -14,8 +14,8 @@ type FileLock struct {
 	file *os.File
 }
 
-func AcquireFileLock(path string) (*FileLock, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+func AcquireFileLock(path string, dirPerm os.FileMode) (*FileLock, error) {
+	if err := os.MkdirAll(filepath.Dir(path), dirPerm); err != nil {
 		return nil, fmt.Errorf("lock mkdir: %w", err)
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)

@@ -1,8 +1,11 @@
 package secrets
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/KimSeogyu/parangsae/internal/spec"
 )
 
 type CredentialSet struct {
@@ -165,4 +168,139 @@ func (s *Store) ResolveSet(sets []CredentialSet) (ResolvedSet, error) {
 		return ResolvedSet{}, &incompleteSetError{Set: set.Name, Source: src.name, Found: found, Missing: missing}
 	}
 	return res, nil
+}
+
+func (s *Store) ResolveVenueCreds(realm spec.Realm, marketType spec.MarketType) (VenueCreds, error) {
+	if err := realm.Validate(); err != nil {
+		return VenueCreds{}, err
+	}
+	envTag, err := venueEnvTag(realm.Env)
+	if err != nil {
+		return VenueCreds{}, err
+	}
+	accTag, err := normalizeRealmAccount(realm.AccountID)
+	if err != nil {
+		return VenueCreds{}, err
+	}
+	switch realm.VenueID {
+	case spec.VenueIDKRX:
+		return s.resolveKISVenueCreds(envTag, accTag, marketType)
+	case spec.VenueIDBinance:
+		return s.resolveBinanceVenueCreds(envTag, accTag, marketType)
+	case spec.VenueIDHyperliquid:
+		return s.resolveHyperliquidVenueCreds(envTag, accTag, marketType)
+	default:
+		return VenueCreds{}, fmt.Errorf("secrets: unsupported venue %q", realm.VenueID)
+	}
+}
+
+func venueEnvTag(env spec.Env) (string, error) {
+	switch env {
+	case spec.EnvPaper:
+		return "PAPER", nil
+	case spec.EnvLive:
+		return "LIVE", nil
+	default:
+		return "", fmt.Errorf("secrets: unsupported realm env %q", env)
+	}
+}
+
+func normalizeRealmAccount(accountID string) (string, error) {
+	if accountID == "" {
+		return "", errors.New("secrets: empty account id")
+	}
+	if accountID == "default" {
+		return "", nil
+	}
+	upper := strings.ToUpper(accountID)
+	for i := 0; i < len(upper); i++ {
+		c := upper[i]
+		alnum := (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !alnum && (i == 0 || c != '_') {
+			return "", fmt.Errorf("secrets: invalid account id %q", accountID)
+		}
+	}
+	return upper, nil
+}
+
+func prefixedCredentialSet(prefix string, reqs, opts [][2]string) CredentialSet {
+	set := CredentialSet{
+		Name:     prefix,
+		Required: make([]Requirement, 0, len(reqs)),
+		Optional: make([]Requirement, 0, len(opts)),
+	}
+	for _, r := range reqs {
+		set.Required = append(set.Required, Requirement{Label: r[0], Names: []string{prefix + "_" + r[1]}})
+	}
+	for _, o := range opts {
+		set.Optional = append(set.Optional, Requirement{Label: o[0], Names: []string{prefix + "_" + o[1]}})
+	}
+	return set
+}
+
+func (s *Store) resolveKISVenueCreds(envTag, accTag string, marketType spec.MarketType) (VenueCreds, error) {
+	if marketType != spec.MarketEquity && marketType != spec.MarketETF {
+		return VenueCreds{}, fmt.Errorf("secrets: unsupported KRX market type %q", marketType)
+	}
+	prefix := "KIS_" + envTag
+	if accTag != "" {
+		prefix += "_" + accTag
+	}
+	set := prefixedCredentialSet(prefix, [][2]string{{"app_key", "APP_KEY"}, {"app_secret", "APP_SECRET"}, {"account_no", "ACCOUNT_NO"}}, [][2]string{{"prod_code", "PROD_CODE"}})
+	resolved, err := s.ResolveSet([]CredentialSet{set})
+	if err != nil {
+		return VenueCreds{}, err
+	}
+	prodCode := resolved.Values["prod_code"]
+	if prodCode == "" {
+		prodCode = "01"
+	}
+	return VenueCreds{KISAppKey: resolved.Values["app_key"], KISAppSecret: resolved.Values["app_secret"], KISAccountNo: resolved.Values["account_no"], KISProdCode: prodCode}, nil
+}
+
+func binanceMarketTag(marketType spec.MarketType) (string, error) {
+	switch marketType {
+	case spec.MarketSpot:
+		return "SPOT", nil
+	case spec.MarketPerp:
+		return "PERP", nil
+	default:
+		return "", fmt.Errorf("secrets: unsupported BINANCE market type %q", marketType)
+	}
+}
+
+func (s *Store) resolveBinanceVenueCreds(envTag, accTag string, marketType spec.MarketType) (VenueCreds, error) {
+	marketTag, err := binanceMarketTag(marketType)
+	if err != nil {
+		return VenueCreds{}, err
+	}
+	req := [][2]string{{"api_key", "API_KEY"}, {"api_secret", "API_SECRET"}}
+	sets := []CredentialSet{prefixedCredentialSet("BINANCE_"+envTag+"_ACC_"+accTag, req, nil)}
+	if accTag == "" {
+		sets = []CredentialSet{
+			prefixedCredentialSet("BINANCE_"+envTag+"_"+marketTag, req, nil),
+			prefixedCredentialSet("BINANCE_"+envTag, req, nil),
+		}
+	}
+	resolved, err := s.ResolveSet(sets)
+	if err != nil {
+		return VenueCreds{}, err
+	}
+	return VenueCreds{BinanceAPIKey: resolved.Values["api_key"], BinanceAPISecret: resolved.Values["api_secret"]}, nil
+}
+
+func (s *Store) resolveHyperliquidVenueCreds(envTag, accTag string, marketType spec.MarketType) (VenueCreds, error) {
+	if marketType != "" && marketType != spec.MarketPerp && marketType != spec.MarketSpot {
+		return VenueCreds{}, fmt.Errorf("secrets: unsupported HYPERLIQUID market type %q", marketType)
+	}
+	prefix := "HYPERLIQUID_" + envTag
+	if accTag != "" {
+		prefix += "_" + accTag
+	}
+	set := prefixedCredentialSet(prefix, [][2]string{{"agent_private_key", "AGENT_PRIVATE_KEY"}, {"account_address", "ACCOUNT_ADDRESS"}}, [][2]string{{"vault_address", "VAULT_ADDRESS"}})
+	resolved, err := s.ResolveSet([]CredentialSet{set})
+	if err != nil {
+		return VenueCreds{}, err
+	}
+	return VenueCreds{HLAgentPrivateKey: resolved.Values["agent_private_key"], HLAccountAddress: resolved.Values["account_address"], HLVaultAddress: resolved.Values["vault_address"]}, nil
 }

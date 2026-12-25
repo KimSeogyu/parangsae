@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -164,10 +163,10 @@ func TestFetchCorpActionsRatioRowsWithSingleShareCount(t *testing.T) {
 	if len(evs) != 2 {
 		t.Fatalf("expected 2 events, got %+v", evs)
 	}
-	if evs[0].Kind != ActionSplit || evs[0].Num != fixed.Scale+fixed.Scale/2 || evs[0].Den != fixed.Scale {
+	if evs[0].Kind != ActionSplit || evs[0].Num != 3 || evs[0].Den != 2 {
 		t.Fatalf("bonus ratio event: %+v", evs[0])
 	}
-	if evs[1].Kind != ActionRightsIssue || evs[1].Num != fixed.Scale*4/10 || evs[1].Den != fixed.Scale {
+	if evs[1].Kind != ActionRightsIssue || evs[1].Num != 2 || evs[1].Den != 5 {
 		t.Fatalf("rights ratio event: %+v", evs[1])
 	}
 }

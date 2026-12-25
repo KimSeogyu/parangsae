@@ -10,9 +10,14 @@ import (
 	"strings"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
+
+func krxCalendar() spec.Calendar {
+	cal, _ := spec.CalendarByName("KRX")
+	return cal
+}
 
 type CorpActionsRequest struct {
 	CorpCode  string
@@ -124,19 +129,19 @@ type fricRow struct {
 	Bddd            string `json:"bddd"`
 }
 
-func computeFricRatio(hasBoth bool, oldShares, bonusShares, ratioTicks int64) (int64, int64, error) {
+func computeFricRatio(hasBoth bool, oldShares, bonusShares int64, ratio fixed.Int128) (int64, int64, error) {
 	if hasBoth {
-		sum, err := fixed.CheckedAdd(oldShares, bonusShares)
+		sum, err := fixed.CheckedAddInt64(oldShares, bonusShares)
 		if err != nil {
 			return 0, 0, err
 		}
 		return sum, oldShares, nil
 	}
-	sum, err := fixed.CheckedAdd(fixed.Scale, ratioTicks)
+	sum, err := fixed.ScaleInt128.Add(ratio)
 	if err != nil {
 		return 0, 0, err
 	}
-	return sum, fixed.Scale, nil
+	return reduceRatio128(sum, fixed.ScaleInt128)
 }
 
 func exRightsDateIfValid(raw string) (timeline.Date, bool) {
@@ -144,7 +149,7 @@ func exRightsDateIfValid(raw string) (timeline.Date, bool) {
 	if !ok {
 		return timeline.Date{}, false
 	}
-	return instrument.KRXExRightsDate(recDate), true
+	return krxCalendar().ExRightsDate(recDate), true
 }
 
 func parseFricCandidate(req CorpActionsRequest, row fricRow) (dartCorpActionCandidate, bool, error) {
@@ -158,7 +163,7 @@ func parseFricCandidate(req CorpActionsRequest, row fricRow) (dartCorpActionCand
 	oldShares, okOld := parseOpenDARTInt(row.BficTisstkOstk)
 	bonusShares, okBonus := parseOpenDARTInt(row.NstkOstkCnt)
 	_, okPref := parseOpenDARTInt(row.NstkEstkCnt)
-	ratioTicks, okRatio := parseOpenDARTRatioTicks(row.NstkAscntPsOstk)
+	ratio, okRatio := parseOpenDARTRatio(row.NstkAscntPsOstk)
 	hasBoth := okOld && okBonus
 	useRatio := !hasBoth && !isExplicitZeroNumeric(row.NstkOstkCnt) && !isExplicitZeroNumeric(row.BficTisstkOstk) && okRatio
 	ev := CorpActionEvent{
@@ -171,7 +176,7 @@ func parseFricCandidate(req CorpActionsRequest, row fricRow) (dartCorpActionCand
 		}
 		return dartCorpActionCandidate{source: sourceFric, bddd: bddd, hasBddd: hasBddd, preShares: oldShares, withdrawn: true, event: ev}, true, nil
 	}
-	num, den, err := computeFricRatio(hasBoth, oldShares, bonusShares, ratioTicks)
+	num, den, err := computeFricRatio(hasBoth, oldShares, bonusShares, ratio)
 	if err != nil {
 		return dartCorpActionCandidate{}, false, err
 	}

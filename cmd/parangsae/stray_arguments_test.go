@@ -33,10 +33,11 @@ func TestEverySubcommandNamesTheStrayArgumentItRefuses(t *testing.T) {
 	for _, args := range [][]string{
 		{"collect", "--timeout=0s", "stray"},
 		{"court", "--track=bogus", "stray"},
-		{"forward", "--sleeve=bogus", "stray"},
-		{"live", "--poll-interval=0s", "stray"},
-		{"import", "--format=bogus", "stray"},
+		{"live", "stray"},
+		{"emergency-flatten", "--realm=paper/KRX/default", "stray"},
+		{"import", "--source=bogus", "stray"},
 		{"compare", "--track=bogus", "stray"},
+		{"export-jsonl", "--manifest=x", "stray"},
 	} {
 		t.Run(args[0], func(t *testing.T) {
 			rc, stderr := runCapturingStderr(t, args...)
@@ -48,45 +49,39 @@ func TestEverySubcommandNamesTheStrayArgumentItRefuses(t *testing.T) {
 }
 
 func TestBooleanFlagFollowedByFalseIsRefusedInsteadOfReadAsTrue(t *testing.T) {
-	if cf, err := parseCourtFlags([]string{"--unlock-holdout", "false", "--idle-rate-bps=0"}); err == nil {
-		t.Errorf("court read '--unlock-holdout false' as unlock=%v idle=%d", cf.unlockHoldout, cf.idleRateBps)
+	if cf, err := parseCourtFlags([]string{"--unlock-holdout", "false", "--max-participation-bps=500"}); err == nil {
+		t.Errorf("court read '--unlock-holdout false' as unlock=%v part=%d", cf.unlockHoldout, cf.maxPartBps)
 	}
-	if opt, err := parseLiveFlags([]string{"--allow-unverified", "false", "--once"}); err == nil {
-		t.Errorf("live read '--allow-unverified false' as allow=%v once=%v", opt.allowUnverified, opt.once)
-	}
-	if opt, err := parseCollectFlags([]string{"--allow-holdout", "false", "--to=20241231"}); err == nil {
-		t.Errorf("collect read '--allow-holdout false' as allow=%v", opt.allowHoldout)
-	}
-	if rc, stderr := runCapturingStderr(t, "forward", "--sleeve=bogus", "--force-rebalance", "false"); rc != 2 || !strings.Contains(stderr, "\"false\"") {
-		t.Errorf("forward '--force-rebalance false' exit=%d, want 2 with the argument named:\n%s", rc, stderr)
+	if opt, err := parseCollectFlags([]string{"--kis", "false", "--to=20241231"}); err == nil {
+		t.Errorf("collect read '--kis false' as kis=%v", opt.useKIS)
 	}
 }
 
 func TestBooleanFlagWithAnAttachedValueIsAccepted(t *testing.T) {
 	t.Parallel()
-	cf, err := parseCourtFlags([]string{"--unlock-holdout=false", "--idle-rate-bps=0"})
-	if err != nil || cf.unlockHoldout || cf.idleRateBps != 0 {
-		t.Fatalf("--unlock-holdout=false parsed as unlock=%v idle=%d err=%v", cf.unlockHoldout, cf.idleRateBps, err)
+	cf, err := parseCourtFlags([]string{"--unlock-holdout=false", "--max-participation-bps=500"})
+	if err != nil || cf.unlockHoldout || cf.maxPartBps != 500 {
+		t.Fatalf("--unlock-holdout=false parsed as unlock=%v part=%d err=%v", cf.unlockHoldout, cf.maxPartBps, err)
 	}
 }
 
 func TestCourtWithAStrayArgumentRecordsNoTrial(t *testing.T) {
 	f := wp6NewCourtFixture(t)
-	if rc := f.court("H_STRAY", "stray", "--idle-rate-bps=0"); rc != 2 {
+	if rc := f.court("H_STRAY", "stray", "--max-participation-bps=500"); rc != 2 {
 		t.Fatalf("court with a stray argument exit=%d, want 2", rc)
 	}
 	wp6AssertAbsent(t, f.canonical)
 }
 
-func TestImportWithAStrayArgumentWritesNoStream(t *testing.T) {
+func TestImportWithAStrayArgumentWritesNoDataset(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	in, out := filepath.Join(dir, "in.csv"), filepath.Join(dir, "out.jsonl")
+	in, outDir := filepath.Join(dir, "in.csv"), filepath.Join(dir, "out_ds")
 	if err := os.WriteFile(in, []byte("date,open,high,low,close,volume\n2024-01-02,100,102,99,101,50000\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if rc := run([]string{"import", "--format=csv", "--input=" + in, "--output=" + out, "--symbol=SPY", "stray", "--market=KRX_ETF"}); rc != 2 {
+	if rc := run([]string{"import", "--source=csv", "--asset-class=US_EQUITY", "--venue=US", "--market-type=equity", "--board=US", "--input=" + in, "--out-dir=" + outDir, "--symbol=SPY", "stray"}); rc != 2 {
 		t.Fatalf("import with a stray argument exit=%d, want 2", rc)
 	}
-	wp6AssertAbsent(t, out)
+	wp6AssertAbsent(t, filepath.Join(outDir, "manifest.json"))
 }

@@ -41,29 +41,31 @@ func TestCourtRefusesAnOutputPathThatNamesAnotherFileOfTheRun(t *testing.T) {
 	if rc := f.court("H_COLLISION_SETUP", "--scratch-trial-log="+scratch); rc != exitUncountedPass {
 		t.Fatalf("setup: scratch run exit=%d", rc)
 	}
-	streamLink := symlinkTo(t, f.dev, filepath.Join(f.dir, "dev_link.jsonl"))
+	streamLink := symlinkTo(t, f.dev, filepath.Join(f.dir, "dev_link.json"))
 	freshLog := filepath.Join(f.dir, "fresh.jsonl")
 	receipt := filepath.Join(f.dir, "receipt.json")
 	danglingLink := symlinkTo(t, filepath.Join(f.dir, "absent.json"), filepath.Join(t.TempDir(), "dangling.json"))
 	for name, extra := range map[string][]string{
 		"receipt over scratch log":           {"--receipt-out=" + scratch},
 		"receipt over a log not yet written": {"--scratch-trial-log=" + freshLog, "--receipt-out=" + freshLog},
-		"receipt over stream":                {"--receipt-out=" + f.dev},
-		"receipt over respelled stream":      {"--receipt-out=" + f.dir + "/research/../dev.jsonl"},
-		"receipt over link to stream":        {"--receipt-out=" + streamLink},
-		"receipt over holdout stream":        {"--holdout-stream=" + f.hold, "--receipt-out=" + f.hold},
+		"receipt over manifest":              {"--receipt-out=" + f.dev},
+		"receipt over respelled manifest":    {"--receipt-out=" + f.dir + "/research/../dev_ds/manifest.json"},
+		"receipt over link to manifest":      {"--receipt-out=" + streamLink},
+		"receipt over holdout manifest":      {"--holdout-manifest=" + f.hold, "--receipt-out=" + f.hold},
 		"receipt over prereg":                {"--receipt-out=" + f.prereg},
 		"receipt over report":                {"--receipt-out=" + receipt, "--report-html=" + receipt},
 		"receipt over report in other case":  {"--receipt-out=" + receipt, "--report-html=" + filepath.Join(f.dir, "Receipt.json")},
 		"receipt over dev report":            {"--receipt-out=" + receipt, "--dev-report-out=" + receipt, "--family-trials=1"},
-		"dev report over stream":             {"--dev-report-out=" + f.dev, "--family-trials=1"},
-		"report over stream":                 {"--report-html=" + f.dev},
+		"dev report over manifest":           {"--dev-report-out=" + f.dev, "--family-trials=1"},
+		"report over manifest":               {"--report-html=" + f.dev},
 		"receipt through a dangling link":    {"--receipt-out=" + danglingLink},
 		"report above a missing directory":   {"--report-html=" + f.dir + "/missing/../report.html"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			args := append([]string{
-				"court", "--strategy=tender", "--hypothesis=H_COLLISION", "--prereg=" + f.prereg, "--stream=" + f.dev, "--scratch-trial-log=" + scratch,
+				"court", "--strategy=tender", "--asset-class=KRX_EQUITY", "--hypothesis=H_COLLISION",
+				"--prereg=" + f.prereg, "--dev-manifest=" + f.dev, "--scratch-trial-log=" + scratch,
+				"--initial-capital=KRW:100000000", "--reporting-currency=KRW",
 			}, extra...)
 			requireRefusedWithoutTouchingFiles(t, f.dir, args)
 		})
@@ -91,7 +93,9 @@ func TestCourtRefusesAnOutputPathInsideAPreregDirectory(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			requireRefusedWithoutTouchingFiles(t, f.dir, []string{
-				"court", "--strategy=tender", "--hypothesis=H_PREREG_DIR", "--prereg=" + f.prereg, "--stream=" + f.dev, "--receipt-out=" + out,
+				"court", "--strategy=tender", "--asset-class=KRX_EQUITY", "--hypothesis=H_PREREG_DIR",
+				"--prereg=" + f.prereg, "--dev-manifest=" + f.dev, "--receipt-out=" + out,
+				"--initial-capital=KRW:100000000", "--reporting-currency=KRW",
 			})
 		})
 	}
@@ -107,14 +111,15 @@ func TestImportRefusesToReplaceItsInputOrWriteIntoAPreregDirectory(t *testing.T)
 	for name, out := range map[string]string{
 		"input":                in,
 		"link to input":        symlinkTo(t, in, filepath.Join(dir, "in_link.csv")),
-		"prereg directory":     filepath.Join(dir, "research", "prereg", "out.jsonl"),
+		"prereg directory":     filepath.Join(dir, "research", "prereg", "out_ds", "manifest.json"),
 		"input in other words": dir + "/research/../in.csv",
-		"dangling link":        symlinkTo(t, filepath.Join(dir, "absent.jsonl"), filepath.Join(t.TempDir(), "dangling.jsonl")),
-		"missing directory":    dir + "/missing/../out.jsonl",
+		"dangling link":        symlinkTo(t, filepath.Join(dir, "absent.json"), filepath.Join(t.TempDir(), "dangling.json")),
+		"missing directory":    dir + "/missing/../out.json",
 	} {
 		t.Run(name, func(t *testing.T) {
 			requireRefusedWithoutTouchingFiles(t, dir, []string{
-				"import", "--format=csv", "--input=" + in, "--output=" + out, "--symbol=SPY", "--market=US",
+				"import", "--source=csv", "--asset-class=US_EQUITY", "--venue=US", "--market-type=equity", "--board=US",
+				"--input=" + in, "--out-dir=" + filepath.Join(dir, "out_ds"), "--manifest-out=" + out, "--symbol=SPY",
 			})
 		})
 	}
@@ -124,14 +129,16 @@ func TestCompareRefusesAReportPathThatNamesAnotherFileOfTheRun(t *testing.T) {
 	f := wp6NewCourtFixture(t)
 	scratch := filepath.Join(f.dir, "scratch.jsonl")
 	for name, out := range map[string]string{
-		"stream":           f.dev,
+		"manifest":         f.dev,
 		"prereg":           f.prereg,
 		"scratch log":      scratch,
 		"prereg directory": filepath.Join(filepath.Dir(f.prereg), "compare.html"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			requireRefusedWithoutTouchingFiles(t, f.dir, []string{
-				"compare", "--strategies=tender", "--stream=" + f.dev, "--prereg=" + f.prereg, "--scratch-trial-log=" + scratch, "--report-html=" + out,
+				"compare", "--strategies=tender", "--asset-class=KRX_EQUITY", "--dev-manifest=" + f.dev,
+				"--initial-capital=KRW:100000000", "--reporting-currency=KRW",
+				"--prereg=" + f.prereg, "--scratch-trial-log=" + scratch, "--report-html=" + out,
 			})
 		})
 	}
@@ -139,9 +146,12 @@ func TestCompareRefusesAReportPathThatNamesAnotherFileOfTheRun(t *testing.T) {
 
 func TestCompareRefusesAnExplicitlyBlankPath(t *testing.T) {
 	t.Parallel()
-	stream := buildWave1CETFStreamFile(t, t.TempDir())
+	manifest := buildWave1CETFManifest(t, filepath.Join(t.TempDir(), "etf_ds"))
 	for _, blank := range []string{"--report-html=", "--report-html= ", "--scratch-trial-log=", "--scratch-trial-log= "} {
-		if rc := run([]string{"compare", "--strategies=etf_equal_weight", "--market=KRX_ETF", "--stream=" + stream, blank}); rc != 2 {
+		if rc := run([]string{
+			"compare", "--strategies=etf_equal_weight", "--asset-class=KRX_EQUITY", "--dev-manifest=" + manifest,
+			"--initial-capital=KRW:100000000", "--reporting-currency=KRW", blank,
+		}); rc != 2 {
 			t.Errorf("%q exit=%d, want 2", blank, rc)
 		}
 	}

@@ -11,7 +11,13 @@ import (
 func (c *typeCheckCtx) walkCallExpr(x *ast.CallExpr) {
 	if tv, ok := c.info.Types[x.Fun]; ok && tv.IsType() {
 		if len(x.Args) == 1 && isInterfaceSlot(tv.Type) {
-			c.emitInterfaceFlowViolations(c.fset.Position(x.Pos()), tv.Type, collectExprTypes(x.Args[0], c.info, c.varAssignedTypes), "interface conversion")
+			c.emitInterfaceFlowViolations(interfaceFlowCheck{
+				pos:        c.fset.Position(x.Pos()),
+				targetType: tv.Type,
+				argTypes:   collectExprTypes(x.Args[0], c.info, c.varAssignedTypes),
+				expr:       x.Args[0],
+				sinkDesc:   "interface conversion",
+			})
 		}
 		return
 	}
@@ -26,6 +32,7 @@ func (c *typeCheckCtx) checkCallCallee(x *ast.CallExpr, cid *ast.Ident) {
 	obj := c.info.Uses[cid]
 	resolvedObj := resolveCalleeObj(obj, c.aliasedCallee)
 	c.recordAllowedNewRequest(x, cid, obj)
+	c.recordAllowedLocalIPC(x, cid, obj)
 	if b, ok := resolvedObj.(*types.Builtin); ok {
 		c.checkBuiltinCall(x, b.Name())
 	}
@@ -35,7 +42,7 @@ func (c *typeCheckCtx) checkCallCallee(x *ast.CallExpr, cid *ast.Ident) {
 }
 
 func (c *typeCheckCtx) recordAllowedNewRequest(x *ast.CallExpr, cid *ast.Ident, obj types.Object) {
-	if c.allowLiveSubmit {
+	if c.allowNetWrite {
 		return
 	}
 	if !isPkgScopeObj(obj, "net/http", "NewRequest") && !isPkgScopeObj(obj, "net/http", "NewRequestWithContext") {
@@ -52,8 +59,34 @@ func (c *typeCheckCtx) recordAllowedNewRequest(x *ast.CallExpr, cid *ast.Ident, 
 	if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
 		return
 	}
-	if constant.StringVal(tv.Value) == "GET" && isUntypedNil(c.info, x.Args[bodyIdx]) {
+	method := constant.StringVal(tv.Value)
+	if method == "GET" && isUntypedNil(c.info, x.Args[bodyIdx]) {
 		c.allowedNewReqIdents[cid] = true
+		return
+	}
+	if c.allowReadRPCPost && method == "POST" && !isUntypedNil(c.info, x.Args[bodyIdx]) {
+		c.allowedNewReqIdents[cid] = true
+	}
+}
+
+func (c *typeCheckCtx) recordAllowedLocalIPC(x *ast.CallExpr, cid *ast.Ident, obj types.Object) {
+	if !c.allowLocalIPC {
+		return
+	}
+	if !isPkgScopeObj(obj, "net", "ListenUnix") &&
+		!isPkgScopeObj(obj, "net", "DialUnix") &&
+		!isPkgScopeObj(obj, "net", "ResolveUnixAddr") {
+		return
+	}
+	if x.Ellipsis.IsValid() || len(x.Args) < 1 {
+		return
+	}
+	tv, ok := c.info.Types[x.Args[0]]
+	if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+		return
+	}
+	if constant.StringVal(tv.Value) == "unix" {
+		c.allowedLocalIPCIdents[cid] = true
 	}
 }
 
@@ -91,11 +124,11 @@ func (c *typeCheckCtx) checkBuiltinMake(x *ast.CallExpr) {
 	if c.unit.modName != "internal/timeline" && makeTypeAllocatesTarget(tv.Type, c.matchCausal) {
 		c.emit(pos, "causal_sealed", "Causal values may only be constructed inside internal/timeline")
 	}
-	if !c.allowHoldoutRead && makeTypeAllocatesTarget(tv.Type, c.matchHoldoutTokenOrSession) {
-		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not allocate holdout token/session without holdout_read capability", c.unit.modName))
+	if !c.allowHoldoutRead && makeTypeAllocatesTarget(tv.Type, c.matchHoldoutToken) {
+		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not allocate holdout token without holdout_read capability", c.unit.modName))
 	}
-	if !c.allowLiveSubmit && makeTypeAllocatesTarget(tv.Type, matchHTTPRequest) {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not allocate net/http.Request without live_order_submit capability", c.unit.modName))
+	if !c.allowNetWrite && makeTypeAllocatesTarget(tv.Type, matchHTTPRequest) {
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not allocate net/http.Request without exec_net effect", c.unit.modName))
 	}
 }
 
@@ -116,11 +149,11 @@ func (c *typeCheckCtx) checkBuiltinClear(x *ast.CallExpr) {
 	if c.unit.modName != "internal/timeline" && typeAllocatesTarget(elem, c.matchCausal, make(map[types.Type]bool)) {
 		c.emit(pos, "causal_sealed", "Causal slice clear zeroing is forbidden outside internal/timeline")
 	}
-	if !c.allowHoldoutRead && typeAllocatesTarget(elem, c.matchHoldoutTokenOrSession, make(map[types.Type]bool)) {
-		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not clear holdout token/session slice without holdout_read capability", c.unit.modName))
+	if !c.allowHoldoutRead && typeAllocatesTarget(elem, c.matchHoldoutToken, make(map[types.Type]bool)) {
+		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not clear holdout token slice without holdout_read capability", c.unit.modName))
 	}
-	if !c.allowLiveSubmit && typeAllocatesTarget(elem, matchHTTPRequest, make(map[types.Type]bool)) {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not clear net/http.Request slice without live_order_submit capability", c.unit.modName))
+	if !c.allowNetWrite && typeAllocatesTarget(elem, matchHTTPRequest, make(map[types.Type]bool)) {
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not clear net/http.Request slice without exec_net effect", c.unit.modName))
 	}
 }
 
@@ -128,11 +161,11 @@ func (c *typeCheckCtx) checkAllocatedTarget(pos token.Position, elem types.Type,
 	if c.unit.modName != "internal/timeline" && typeAllocatesTarget(elem, c.matchCausal, make(map[types.Type]bool)) {
 		c.emit(pos, "causal_sealed", "Causal values may only be constructed inside internal/timeline")
 	}
-	if !c.allowHoldoutRead && typeAllocatesTarget(elem, c.matchHoldoutTokenOrSession, make(map[types.Type]bool)) {
-		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not %s holdout token/session without holdout_read capability", c.unit.modName, verb))
+	if !c.allowHoldoutRead && typeAllocatesTarget(elem, c.matchHoldoutToken, make(map[types.Type]bool)) {
+		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not %s holdout token without holdout_read capability", c.unit.modName, verb))
 	}
-	if !c.allowLiveSubmit && typeAllocatesTarget(elem, matchHTTPRequest, make(map[types.Type]bool)) {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not %s net/http.Request without live_order_submit capability", c.unit.modName, verb))
+	if !c.allowNetWrite && typeAllocatesTarget(elem, matchHTTPRequest, make(map[types.Type]bool)) {
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not %s net/http.Request without exec_net effect", c.unit.modName, verb))
 	}
 }
 
@@ -146,18 +179,22 @@ func (c *typeCheckCtx) checkReflectOrDecoderCall(x *ast.CallExpr, cid *ast.Ident
 			inspectTypes = append(inspectTypes, inst.TypeArgs.At(i))
 		}
 	}
-	c.emitInterfaceFlowViolations(c.fset.Position(x.Pos()), nil, inspectTypes, calleeName)
+	c.emitInterfaceFlowViolations(interfaceFlowCheck{
+		pos:      c.fset.Position(x.Pos()),
+		argTypes: inspectTypes,
+		sinkDesc: calleeName,
+	})
 }
 
 func (c *typeCheckCtx) checkCallHTTPRequestArgs(x *ast.CallExpr) {
-	if c.allowLiveSubmit || isAllowedHTTPRequestCall(x, c.info) {
+	if c.allowNetWrite || isAllowedHTTPRequestCall(x, c.info) {
 		return
 	}
 	pos := c.fset.Position(x.Pos())
 	for _, arg := range x.Args {
 		for _, argType := range collectExprTypes(arg, c.info, c.varAssignedTypes) {
 			if c.containsProtected(argType, matchHTTPRequest) {
-				c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not pass net/http.Request as call argument without live_order_submit capability", c.unit.modName))
+				c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not pass net/http.Request as call argument without exec_net effect", c.unit.modName))
 			}
 		}
 	}
@@ -182,7 +219,13 @@ func (c *typeCheckCtx) checkCallInterfaceArgs(x *ast.CallExpr) {
 			continue
 		}
 		targetT := unwrapVariadicTarget(paramT, isEllipsis)
-		c.emitInterfaceFlowViolations(c.fset.Position(arg.Pos()), targetT, collectExprTypes(arg, c.info, c.varAssignedTypes), "interface parameter")
+		c.emitInterfaceFlowViolations(interfaceFlowCheck{
+			pos:        c.fset.Position(arg.Pos()),
+			targetType: targetT,
+			argTypes:   collectExprTypes(arg, c.info, c.varAssignedTypes),
+			expr:       arg,
+			sinkDesc:   "interface parameter",
+		})
 	}
 }
 
@@ -197,7 +240,12 @@ func (c *typeCheckCtx) checkCallTupleArgs(x *ast.CallExpr, sig *types.Signature)
 	pos := c.fset.Position(x.Pos())
 	for i := 0; i < tup.Len(); i++ {
 		if paramT := signatureParamType(sig, i, false); isInterfaceSlot(paramT) {
-			c.emitInterfaceFlowViolations(pos, paramT, []types.Type{tup.At(i).Type()}, "interface parameter")
+			c.emitInterfaceFlowViolations(interfaceFlowCheck{
+				pos:        pos,
+				targetType: paramT,
+				argTypes:   []types.Type{tup.At(i).Type()},
+				sinkDesc:   "interface parameter",
+			})
 		}
 	}
 	return true

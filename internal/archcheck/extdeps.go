@@ -144,8 +144,16 @@ func unquoteModToken(s string) string {
 	return s
 }
 
-func checkExtDeps(repoRoot string, fset *token.FileSet, units []*pkgUnit) ([]Violation, goModInfo, error) {
-	goModPath := filepath.Join(repoRoot, "go.mod")
+type extDepsInput struct {
+	repoRoot   string
+	modulePath string
+	fset       *token.FileSet
+	units      []*pkgUnit
+	policy     *Policy
+}
+
+func checkExtDeps(in extDepsInput) ([]Violation, goModInfo, error) {
+	goModPath := filepath.Join(in.repoRoot, "go.mod")
 	modInfo, err := parseGoModFile(goModPath)
 	if err != nil {
 		return nil, goModInfo{}, err
@@ -161,17 +169,17 @@ func checkExtDeps(repoRoot string, fset *token.FileSet, units []*pkgUnit) ([]Vio
 			})
 		}
 	}
-	out = append(out, checkRequiredExtModules(goModPath, modInfo.requires)...)
-	for _, u := range units {
+	out = append(out, checkRequiredExtModules(goModPath, modInfo.requires, in.policy)...)
+	for _, u := range in.units {
 		if u.modName == "" || u.modName == "internal/archcheck" {
 			continue
 		}
-		out = append(out, checkUnitExtImports(fset, u)...)
+		out = append(out, checkUnitExtImports(in, u)...)
 	}
 	return out, modInfo, nil
 }
 
-func checkRequiredExtModules(goModPath string, requires map[string]string) []Violation {
+func checkRequiredExtModules(goModPath string, requires map[string]string, policy *Policy) []Violation {
 	mods := make([]string, 0, len(requires))
 	for m := range requires {
 		mods = append(mods, m)
@@ -186,40 +194,76 @@ func checkRequiredExtModules(goModPath string, requires map[string]string) []Vio
 				Rule: "forbid_ext_dep",
 				Msg:  fmt.Sprintf("external module %s is forbidden by process/CGO policy", m),
 			})
+			continue
+		}
+		if policy != nil && !policy.AllowedExtModules[m] {
+			out = append(out, Violation{
+				File: goModPath,
+				Line: 1,
+				Rule: "forbid_ext_dep",
+				Msg:  fmt.Sprintf("external module %s is not in allowed_ext_modules", m),
+			})
 		}
 	}
 	return out
 }
 
-func checkUnitExtImports(fset *token.FileSet, u *pkgUnit) []Violation {
+func checkUnitExtImports(in extDepsInput, u *pkgUnit) []Violation {
 	var out []Violation
-	for idx, f := range u.files {
-		filePath := u.filePaths[idx]
+	for idx, f := range u.allFiles {
+		filePath := u.allPaths[idx]
 		for _, impSpec := range f.Imports {
 			impPath, err := strconv.Unquote(impSpec.Path.Value)
 			if err != nil {
 				continue
 			}
-			line := fset.Position(impSpec.Pos()).Line
-			if impPath == "C" {
-				out = append(out, Violation{
-					File: filePath,
-					Line: line,
-					Rule: "forbid_cgo",
-					Msg:  "CGO import \"C\" is forbidden",
-				})
+			if isStdlibImport(impPath) || impPath == in.modulePath || strings.HasPrefix(impPath, in.modulePath+"/") {
+				continue
 			}
-			if isDisallowedExtModule(impPath) {
-				out = append(out, Violation{
-					File: filePath,
-					Line: line,
-					Rule: "forbid_ext_dep",
-					Msg:  fmt.Sprintf("external import %s is forbidden by process/CGO policy", impPath),
-				})
+			line := in.fset.Position(impSpec.Pos()).Line
+			if rule, msg, bad := checkExtImportViolation(impPath, u.modName, in.policy); bad {
+				out = append(out, Violation{File: filePath, Line: line, Rule: rule, Msg: msg})
 			}
 		}
 	}
 	return out
+}
+
+func checkExtImportViolation(impPath, modName string, policy *Policy) (string, string, bool) {
+	if impPath == "C" {
+		return "forbid_cgo", "CGO import \"C\" is forbidden", true
+	}
+	if isDisallowedExtModule(impPath) {
+		return "forbid_ext_dep", fmt.Sprintf("external import %s is forbidden by process/CGO policy", impPath), true
+	}
+	if policy == nil {
+		return "", "", false
+	}
+	if !matchesExtPrefixMap(impPath, policy.AllowedExtModules) {
+		return "forbid_ext_dep", fmt.Sprintf("external import %s is not in allowed_ext_modules", impPath), true
+	}
+	if !matchesExtPrefixSlice(impPath, policy.AllowedExtImporters[modName]) {
+		return "forbid_ext_dep", fmt.Sprintf("module %s is not allowed to import external dependency %s", modName, impPath), true
+	}
+	return "", "", false
+}
+
+func matchesExtPrefixMap(pkgPath string, allowed map[string]bool) bool {
+	for mod, ok := range allowed {
+		if ok && (pkgPath == mod || strings.HasPrefix(pkgPath, mod+"/")) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesExtPrefixSlice(pkgPath string, allowed []string) bool {
+	for _, pref := range allowed {
+		if pkgPath == pref || strings.HasPrefix(pkgPath, pref+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func isLocalReplacePath(target string) bool {

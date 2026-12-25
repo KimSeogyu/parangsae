@@ -1,23 +1,22 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/broker/kis"
 	"github.com/KimSeogyu/parangsae/internal/forward"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/venue/kis"
 )
 
 func TestWP5CorruptKISDualCacheFailsClosed(t *testing.T) {
@@ -25,25 +24,24 @@ func TestWP5CorruptKISDualCacheFailsClosed(t *testing.T) {
 	m := newWP5Market(t)
 	srv := m.start()
 	dir := t.TempDir()
-	outDir := filepath.Join(dir, "out")
-	if err := forward.WriteFileAtomic(filepath.Join(outDir, "kis_dual", "148070.json"), []byte("[{"), 0o600); err != nil {
+	cacheDir := filepath.Join(dir, "cache")
+	dsDir := filepath.Join(dir, "ds")
+	manifestPath := filepath.Join(dsDir, "manifest.json")
+	if err := forward.WriteFileAtomic(filepath.Join(cacheDir, "kis_dual", "148070.json"), []byte("[{"), 0o600, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	streamPath := filepath.Join(dir, "s.jsonl")
 	err := runCollectWithEnv([]string{
 		"--from=20241216",
 		"--to=20241220",
 		"--detail-ty=",
-		"--symbols=148070:KRX_ETF",
-		"--out-dir=" + outDir,
-		"--stream-out=" + streamPath,
+		"--symbols=148070:ETF",
+		"--cache-dir=" + cacheDir,
+		"--out-dir=" + dsDir,
 	}, wp5Env(t, srv, wp5KST(2025, time.January, 10, 12, 0)), wp5Logger(nil))
 	if err == nil {
 		t.Fatal("expected a corrupt kis_dual cache to fail collect instead of a WARN")
 	}
-	if _, statErr := os.Stat(streamPath); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("stream must not be written after a cache read failure: %v", statErr)
-	}
+	wp5EnsureNoFile(t, manifestPath)
 }
 
 func TestWP5KISCollectionResumesFromCoveringCache(t *testing.T) {
@@ -53,41 +51,36 @@ func TestWP5KISCollectionResumesFromCoveringCache(t *testing.T) {
 	m.kisRows["148070"] = wp5FlatRows(timeline.MakeDate(2024, time.December, 16), timeline.MakeDate(2024, time.December, 20), 117_000)
 	srv := m.start()
 	dir := t.TempDir()
+	cacheDir := filepath.Join(dir, "cache")
 	env := wp5Env(t, srv, wp5KST(2025, time.January, 10, 12, 0))
-	args := func(stream string) []string {
+	args := func(sub string) []string {
 		return []string{
 			"--from=20241216",
 			"--to=20241220",
 			"--detail-ty=",
-			"--symbols=069500:KRX_ETF,148070:KRX_ETF",
+			"--symbols=069500:ETF,148070:ETF",
 			"--kis",
-			"--out-dir=" + filepath.Join(dir, "out"),
-			"--stream-out=" + filepath.Join(dir, stream),
+			"--cache-dir=" + cacheDir,
+			"--out-dir=" + filepath.Join(dir, sub),
 		}
 	}
-	if err := runCollectWithEnv(args("first.jsonl"), env, wp5Logger(nil)); err != nil {
+	if err := runCollectWithEnv(args("ds1"), env, wp5Logger(nil)); err != nil {
 		t.Fatal(err)
 	}
 	before := m.chartCallCount("069500") + m.chartCallCount("148070")
 	if before == 0 {
 		t.Fatal("expected the first run to fetch KIS charts")
 	}
-	if err := runCollectWithEnv(args("second.jsonl"), env, wp5Logger(nil)); err != nil {
+	if err := runCollectWithEnv(args("ds2"), env, wp5Logger(nil)); err != nil {
 		t.Fatal(err)
 	}
 	if after := m.chartCallCount("069500") + m.chartCallCount("148070"); after != before {
 		t.Fatalf("expected the second run to reuse covering kis_dual caches, chart calls %d -> %d", before, after)
 	}
-	first, err := os.ReadFile(filepath.Join(dir, "first.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := os.ReadFile(filepath.Join(dir, "second.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(first, second) {
-		t.Fatal("resumed stream differs from the fetched stream")
+	firstFacts, _ := wp5ReadManifestFacts(t, filepath.Join(dir, "ds1", "manifest.json"))
+	secondFacts, _ := wp5ReadManifestFacts(t, filepath.Join(dir, "ds2", "manifest.json"))
+	if !reflect.DeepEqual(firstFacts, secondFacts) {
+		t.Fatal("resumed dataset differs from the fetched dataset")
 	}
 }
 
@@ -103,9 +96,9 @@ func TestWP5KISCollectionTimeoutIsReportedAndResumable(t *testing.T) {
 		"--from=20241216",
 		"--to=20241220",
 		"--detail-ty=",
-		"--symbols=069500:KRX_ETF,148070:KRX_ETF",
+		"--symbols=069500:ETF,148070:ETF",
 		"--kis",
-		"--out-dir=" + filepath.Join(dir, "out"),
+		"--cache-dir=" + filepath.Join(dir, "cache"),
 	}
 	err := runCollectWithEnv(append(append([]string(nil), args...), "--timeout=3s"), env, wp5Logger(nil))
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "1/2") {
@@ -143,39 +136,36 @@ func TestWP5WideKISCacheReuseMatchesFreshCollection(t *testing.T) {
 	srv := m.start()
 	dir := t.TempDir()
 	env := wp5Env(t, srv, wp5KST(2025, time.January, 10, 12, 0))
-	run := func(outDir, from, stream string) []byte {
+	run := func(cacheDir, from, sub string) ([]timeline.Fact, forward.ManifestMeta) {
 		t.Helper()
-		path := filepath.Join(dir, stream)
+		dsDir := filepath.Join(dir, sub)
 		if err := runCollectWithEnv([]string{
 			"--from=" + from,
 			"--to=20241220",
 			"--detail-ty=",
-			"--symbols=148070:KRX_ETF",
+			"--symbols=148070:ETF",
 			"--kis",
-			"--out-dir=" + outDir,
-			"--stream-out=" + path,
+			"--cache-dir=" + cacheDir,
+			"--out-dir=" + dsDir,
 		}, env, wp5Logger(nil)); err != nil {
-			t.Fatalf("%s: %v", stream, err)
+			t.Fatalf("%s: %v", sub, err)
 		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return raw
+		return wp5ReadManifestFacts(t, filepath.Join(dsDir, "manifest.json"))
 	}
 	shared := filepath.Join(dir, "shared")
-	run(shared, "20241209", "wide.jsonl")
-	if divs := wp5CorpRecords(wp5ReadStream(t, filepath.Join(dir, "wide.jsonl")), "CASH_DIVIDEND"); len(divs) != 1 || divs[0].Date != timeline.MakeDate(2024, time.December, 16) {
+	wideFacts, _ := run(shared, "20241209", "wide")
+	divs := wp5CorpActionFacts(wideFacts, timeline.CorpActionCashDividend)
+	if len(divs) != 1 || timeline.DateFromKSTMicros(timeline.UtcMicros(divs[0].TS.SourceEvent)) != timeline.MakeDate(2024, time.December, 16) {
 		t.Fatalf("expected the wide window to derive the 2024-12-16 distribution, got %+v", divs)
 	}
 	callsAfterWide := m.chartCallCount("148070")
-	reused := run(shared, "20241216", "reuse.jsonl")
+	reusedFacts, _ := run(shared, "20241216", "reuse")
 	if got := m.chartCallCount("148070"); got != callsAfterWide {
 		t.Fatalf("expected the narrower window to reuse the wide kis_dual cache, chart calls %d -> %d", callsAfterWide, got)
 	}
-	fresh := run(filepath.Join(dir, "fresh"), "20241216", "fresh.jsonl")
-	if !bytes.Equal(reused, fresh) {
-		t.Fatalf("stream from a reused wider cache differs from a fresh collection of the same window:\nreused:\n%s\nfresh:\n%s", reused, fresh)
+	freshFacts, _ := run(filepath.Join(dir, "fresh-cache"), "20241216", "fresh")
+	if !reflect.DeepEqual(reusedFacts, freshFacts) {
+		t.Fatalf("dataset from a reused wider cache differs from a fresh collection of the same window")
 	}
 }
 
@@ -184,31 +174,30 @@ func TestWP5CacheOnlyStreamRejectsNarrowerCache(t *testing.T) {
 	m := newWP5Market(t)
 	srv := m.start()
 	dir := t.TempDir()
-	outDir := filepath.Join(dir, "out")
+	cacheDir := filepath.Join(dir, "cache")
+	dsDir := filepath.Join(dir, "ds")
+	manifestPath := filepath.Join(dsDir, "manifest.json")
 	var bars []kis.DualDailyBar
 	for _, r := range wp5FlatRows(timeline.MakeDate(2024, time.December, 18), timeline.MakeDate(2024, time.December, 20), 35_000) {
-		bars = append(bars, wp5Dual(t, "069500", instrument.MarketKRXETF, r.date, r.open, r.high, r.low, r.rawClose, r.volume, r.adjClose))
+		bars = append(bars, wp5Dual(t, "069500", spec.BoardETF, r.date, r.open, r.high, r.low, r.rawClose, r.volume, r.adjClose))
 	}
-	wp5WriteBarCache(t, outDir, "kis_dual", "069500", bars, &barCacheRecord{
+	wp5WriteBarCache(t, cacheDir, "kis_dual", "069500", bars, &barCacheRecord{
 		CollectedAtUs: timeline.UtcMicros(wp5KST(2025, time.January, 10, 12, 0).UnixMicro()),
 		From:          timeline.MakeDate(2024, time.December, 18),
 		To:            timeline.MakeDate(2024, time.December, 20),
 	})
-	streamPath := filepath.Join(dir, "s.jsonl")
 	err := runCollectWithEnv([]string{
 		"--from=20241216",
 		"--to=20241220",
 		"--detail-ty=",
-		"--symbols=069500:KRX_ETF",
-		"--out-dir=" + outDir,
-		"--stream-out=" + streamPath,
+		"--symbols=069500:ETF",
+		"--cache-dir=" + cacheDir,
+		"--out-dir=" + dsDir,
 	}, wp5Env(t, srv, wp5KST(2025, time.January, 11, 12, 0)), wp5Logger(nil))
 	if !errors.Is(err, ErrBarCacheWindowNotCovered) {
 		t.Fatalf("expected a kis_dual cache collected for 2024-12-18.. to fail closed for --from=20241216, got %v", err)
 	}
-	if _, statErr := os.Stat(streamPath); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("a stream missing 2024-12-16..17 must not be written: %v", statErr)
-	}
+	wp5EnsureNoFile(t, manifestPath)
 }
 
 func TestWP5CollectUsesOneClockForEverySymbol(t *testing.T) {
@@ -218,7 +207,8 @@ func TestWP5CollectUsesOneClockForEverySymbol(t *testing.T) {
 	m.kisRows["148070"] = wp5FlatRows(timeline.MakeDate(2024, time.December, 16), timeline.MakeDate(2024, time.December, 20), 117_000)
 	srv := m.start()
 	dir := t.TempDir()
-	outDir := filepath.Join(dir, "out")
+	cacheDir := filepath.Join(dir, "cache")
+	dsDir := filepath.Join(dir, "ds")
 	before := wp5KST(2024, time.December, 20, 17, 59)
 	env := wp5Env(t, srv, before)
 	var mu sync.Mutex
@@ -232,25 +222,24 @@ func TestWP5CollectUsesOneClockForEverySymbol(t *testing.T) {
 		}
 		return wp5KST(2024, time.December, 20, 18, 1)
 	}
-	streamPath := filepath.Join(dir, "s.jsonl")
 	if err := runCollectWithEnv([]string{
 		"--from=20241216",
 		"--to=20241220",
 		"--detail-ty=",
-		"--symbols=069500:KRX_ETF,148070:KRX_ETF",
+		"--symbols=069500:ETF,148070:ETF",
 		"--kis",
-		"--out-dir=" + outDir,
-		"--stream-out=" + streamPath,
+		"--cache-dir=" + cacheDir,
+		"--out-dir=" + dsDir,
 	}, env, wp5Logger(nil)); err != nil {
 		t.Fatal(err)
 	}
-	recs := wp5ReadStream(t, streamPath)
+	facts, meta := wp5ReadManifestFacts(t, filepath.Join(dsDir, "manifest.json"))
 	want := "2024-12-16,2024-12-17,2024-12-18,2024-12-19"
 	for _, sym := range []string{"069500", "148070"} {
-		if got := strings.Join(wp5BarDates(recs, sym), ","); got != want {
+		if got := strings.Join(wp5BarDates(facts, meta.Interner, sym), ","); got != want {
 			t.Fatalf("%s: expected every symbol cut at the session final when collection started (%s), got %s", sym, want, got)
 		}
-		recRaw, err := os.ReadFile(filepath.Join(outDir, "kis_dual", sym+".collected.json"))
+		recRaw, err := os.ReadFile(filepath.Join(cacheDir, "kis_dual", sym+".collected.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -271,35 +260,34 @@ func wp5FChartEventRun(t *testing.T, rec *barCacheRecord) (string, error) {
 	m.filings = []opendart.ListItem{wp5TenderFiling("20241223000001")}
 	srv := m.start()
 	dir := t.TempDir()
-	outDir := filepath.Join(dir, "out")
-	var bars []pit.MarketBar
+	cacheDir := filepath.Join(dir, "cache")
+	dsDir := filepath.Join(dir, "ds")
+	var bars []timeline.BarPayload
 	for _, r := range wp5PartialSessionMarket(t).kisRows["005930"] {
-		bars = append(bars, pit.MarketBar{
-			Date:     r.date,
-			Symbol:   "005930",
-			Market:   instrument.MarketKRXKOSPI,
-			RawOpen:  wp5Price(t, r.open),
-			RawHigh:  wp5Price(t, r.high),
-			RawLow:   wp5Price(t, r.low),
-			RawClose: wp5Price(t, r.rawClose),
-			Volume:   wp5Qty(t, r.volume),
+		bars = append(bars, timeline.BarPayload{
+			Date:   r.date,
+			Symbol: "005930",
+			Open:   wp5Price(t, r.open),
+			High:   wp5Price(t, r.high),
+			Low:    wp5Price(t, r.low),
+			Close:  wp5Price(t, r.rawClose),
+			Volume: wp5Qty(t, r.volume),
 		})
 	}
-	wp5WriteBarCache(t, outDir, "fchart", "005930", bars, rec)
-	streamPath := filepath.Join(dir, "s.jsonl")
-	return streamPath, runCollectWithEnv([]string{
+	wp5WriteBarCache(t, cacheDir, "fchart", "005930", bars, rec)
+	return filepath.Join(dsDir, "manifest.json"), runCollectWithEnv([]string{
 		"--from=20241220",
 		"--to=20241227",
 		"--detail-ty=D004",
 		"--allow-missing-delisted",
-		"--out-dir=" + outDir,
-		"--stream-out=" + streamPath,
+		"--cache-dir=" + cacheDir,
+		"--out-dir=" + dsDir,
 	}, wp5Env(t, srv, wp5KST(2024, time.December, 30, 12, 0)), wp5Logger(nil))
 }
 
 func TestWP5CachedInSessionFChartBarIsDroppedOnReread(t *testing.T) {
 	t.Parallel()
-	streamPath, err := wp5FChartEventRun(t, &barCacheRecord{
+	manifestPath, err := wp5FChartEventRun(t, &barCacheRecord{
 		CollectedAtUs: timeline.UtcMicros(wp5KST(2024, time.December, 27, 9, 21).UnixMicro()),
 		From:          timeline.MakeDate(2024, time.December, 20),
 		To:            timeline.MakeDate(2024, time.December, 27),
@@ -307,7 +295,8 @@ func TestWP5CachedInSessionFChartBarIsDroppedOnReread(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect from fchart cache failed: %v", err)
 	}
-	dates := wp5BarDates(wp5ReadStream(t, streamPath), "005930")
+	facts, meta := wp5ReadManifestFacts(t, manifestPath)
+	dates := wp5BarDates(facts, meta.Interner, "005930")
 	if len(dates) == 0 {
 		t.Fatal("expected fchart bars for the event symbol")
 	}
@@ -333,20 +322,20 @@ func TestWP5FChartFetchRecordsCollectionTime(t *testing.T) {
 	m.corpCodes["005930"] = "00126380"
 	srv := m.start()
 	dir := t.TempDir()
-	outDir := filepath.Join(dir, "out")
+	cacheDir := filepath.Join(dir, "cache")
 	now := wp5KST(2025, time.January, 10, 12, 0)
 	if err := runCollectWithEnv([]string{
 		"--from=20241216",
 		"--to=20241220",
 		"--detail-ty=",
-		"--symbols=005930:KRX_KOSPI",
+		"--symbols=005930:KOSPI",
 		"--kis",
 		"--fchart",
-		"--out-dir=" + outDir,
+		"--cache-dir=" + cacheDir,
 	}, wp5Env(t, srv, now), wp5Logger(nil)); err != nil {
 		t.Fatal(err)
 	}
-	cached, err := readBarCache(outDir, fchartCacheSource, "005930", marketBarDate)
+	cached, err := readBarCache(cacheDir, fchartCacheSource, "005930", func(b timeline.BarPayload) timeline.Date { return b.Date })
 	if err != nil || cached == nil {
 		t.Fatalf("expected a verifiable fchart cache, got %+v err=%v", cached, err)
 	}

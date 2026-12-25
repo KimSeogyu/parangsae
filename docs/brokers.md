@@ -1,79 +1,44 @@
 # Brokers and live safety
 
-**What works from the command line:** `parangsae live` with `--mode=paper`, `sim` or `live` supports Korea Investment & Securities (KIS) only. There is no flag to choose another broker. Alpaca, Interactive Brokers (IBKR) and Binance exist as Go adapters in the [`broker`](../broker) package; you have to write the program that uses them.
+## Phase 2a–3b Live Execution & Venue Adapters
 
-## Modes of `parangsae live`
+`parangsae` drives paper (`--mode=paper`) and production (`--mode=live`) execution through `internal/execution` (`RunLiveSingleRealm`, `RunLiveMultiSleeve`, `RunEmergencyFlatten`), sharing the same deterministic `internal/runtime.Step` reducer used in backtests and court runs:
 
-| Mode | Quotes | Orders |
-| --- | --- | --- |
-| `paper` (default) | KIS paper server | KIS paper account |
-| `sim` | Real KIS server, read only | A local account file (`--sim-account`); nothing is sent to KIS |
-| `live` | Real KIS server | **Real money** |
+- **Cross-Realm Hedge Groups (`--hedge-group-config`, Phase 2b).** `RunLiveHedgeGroup` and `DissolveHedgeGroup` coordinate multi-`Realm` Spot+Perp hedge groups in a single process with `group.wal.jsonl`, `hedge_group.ref` bindings, and the Cross-Realm Risk Coordinator.
 
-The quote client of `sim` has no order method and no account number, and its HTTP transport refuses every path except the token and quotations.
+- **Korea Investment & Securities (`internal/venue/kis`).** Provides both the read-only `QuoteClient` (for `parangsae collect --kis`) and the live/paper `Client` implementing `execution.ExecutionPort` and `execution.FeedEventSource` over [internal/venue/venuehttp](../internal/venue/venuehttp/README.md) and [internal/secrets](../internal/secrets/README.md). Supports single-sleeve and KIS `MarginCashOnly` multi-sleeve execution (`--sleeves-config`), `CTRP6548R` live downtime ledger reconciliation (with T+2 snapshot synthesis in `EnvPaper`), and optional OpenDART live filing polling ([`internal/ingest/opendart/README.md`](../internal/ingest/opendart/README.md), `opendart/live_feed.go`) multiplexed when `--detail-ty` is set. See [`internal/venue/kis/README.md`](../internal/venue/kis/README.md).
+- **Binance Spot & USD-M Perpetuals (`internal/venue/binance`).** Implements `execution.ExecutionPort`, `execution.FeedEventSource`, and USD-M Futures `execution.ScheduleCancelPort` (`POST /fapi/v1/countdownCancelAll`) over REST and `github.com/coder/websocket`. Spot uses signed WS API `userDataStream.subscribe` (`ws-api/v3`); USD-M Futures manages `listenKey` `30m` keepalives; market streams handle `U`/`u` L2 depth sequence-gap resynchronization and `markPriceKlines` + `indexPriceKlines` backfill. See [`internal/venue/binance/README.md`](../internal/venue/binance/README.md).
+- **Hyperliquid L1 & HIP-3 Perpetuals (`internal/venue/hyperliquid`, Phase 3b).** Implements `execution.ExecutionPort`, `execution.SignedOrderPort`, `execution.ServerTimePort`, and `execution.FeedEventSource` under `OnChainCLOBProtocol` (`tx_sign` sole owner). Uses pure-Go canonical msgpack + Phantom Agent EIP-712 agent-key signing (`secp256k1/v4` + `x/crypto/sha3`), directional 5-significant-figure + `(6 - szDecimals)` quantization, `/info` routing via `venuehttp.PostReadRPC`, cross-margin collateral (`accountValue - sum(cross unrealizedPnl)`), HIP-3 `dex:asset` isolated markets (`internal/hlmargin`), monotonic nonce serialization (`[est-48h, +24h]`), `30s` remote clock-drift halt, mandatory `expiresAfter`, and `10`/UTC-day `scheduleCancel` dead-man's switch. See [`internal/venue/hyperliquid/README.md`](../internal/venue/hyperliquid/README.md).
+- **Historical Ingestion (`internal/ingest/*`).** `parangsae import` and `parangsae collect` write Parquet manifests (`manifest.json` + `partitions/`) for KRX, US, Binance Spot/Perp, and Hyperliquid/tokenized-equity datasets.
 
-## Safety gates
+## Live Safety Gates (`internal/execution`)
 
-These gates belong to `GuardedExecutor`. `parangsae live` sends every order through it and does everything in this section. Your own Go program must do [part of the work itself](#what-your-own-go-program-must-do).
+See [`internal/execution/README.md`](../internal/execution/README.md) for full implementation invariants:
 
-> **An adapter used directly has no limits, no receipt check and no order log.** `SubmitOrder` of a KIS, Alpaca, IBKR or Binance client created with `ModeLive` sends the order at once. Besides the terms of the order it checks only the points under [Go adapters](#go-adapters). In your own program, put the adapter into `broker.NewGuardedExecutor` and send orders with `Dispatch`, after the [three steps below](#what-your-own-go-program-must-do).
+1. **Physical `Realm` isolation (`0700`).** Every `(Env, VenueID, AccountID)` account keeps an isolated WAL, snapshot, `realm.lock`, and UID-checked `realm.sock` IPC listener (`peercred_{linux,darwin}.go`) under `./.parangsae_data/realms/<env>/<venue>/<account>/`, plus pre-submit disk-free checks (`diskfree_{linux,darwin}.go`).
+2. **`WAL-First` & `C0 -> C1 -> C2` compaction.** Every risk-increasing order writes and `fsync`s `PRE_SUBMIT` (CRC32C framed JSONL) before network dispatch; crash recovery runs Step 1 (WAL replay) -> Step 2 (unknown order / downtime ledger / balance / position reconciliation) -> Step 3 (warmup backfill before opening the order gate).
+3. **Ed25519 `PROVEN_VALID` receipt & `--confirm-live` gate.** `--mode=live` requires `--confirm-live`, explicit `--max-order-notional`, `--max-daily-loss`, `--reporting-currency`, and an Ed25519-verified `PROVEN_VALID` `SignedReceiptV2` matching `court_code_version`, `strategy_code_sha256`, `asset_spec_code_sha256`, `canonical_spec_sha256`, universe/cost floors (`ReconcileLiveSpecs`), and capital bounds (`--allow-unverified` is permanently removed).
+4. **Dual-protocol order FSM & kill-switches.** Order transitions follow the 170-cell `OrderBookProtocol` ([`transitions_orderbook.json`](../internal/runtime/testdata/transitions_orderbook.json)) and 228-cell `OnChainCLOBProtocol` ([`transitions_onchain_clob.json`](../internal/runtime/testdata/transitions_onchain_clob.json)) tables, guarded by MTM daily-loss, feed-staleness, and `ScheduleCancelPort` kill-switches.
+5. **Multi-`Realm` Hedge Groups (`--hedge-group-config`, `--dissolve`, Phase 2b).** Coordinates Spot+Perp or cross-exchange hedge legs in one process owning `group.wal.jsonl`, `hedge_group.ref` member locks (refusing standalone `live` or single-realm offline `emergency-flatten` on bound members), atomic multi-leg batch `PRE_SUBMIT`, `knownBaseFeeDust` imbalance tracking, `min_free_margin` deleveraging, `CoordGuardedWait` -> `CoordNeutralizing` / `CoordEscalated` recovery, and `--dissolve` flat-state unbinding.
+6. **Emergency flatten (`parangsae emergency-flatten`).** Executes `--reduce-only` cancellation and tick-quantized IOC limit flattening via online `realm.sock` IPC or offline WAL/broker recovery (`--force-venue-state`), including full multi-realm group flattening when `--hedge-group-config` is supplied.
 
-For `ModeLive` the executor requires:
+## Credentials and Signing Keys (`internal/secrets`)
 
-1. **Explicit consent:** `--confirm-live`.
-2. **Limits:** a positive `--max-order-krw` and `--max-daily-loss-krw`. Go callers can set limits per currency, and `MaxOrderKRW` covers an order in another currency only with a rate in `LiveSafetyFlags.FXRatesToBase`. Without a rate the limit of that currency applies alone; without both the order is refused. After the reported losses of a day reach the daily limit, only orders that reduce a position go out.
-3. **A receipt:** a `PROVEN_VALID` verdict (`--proven-receipt`) of the same strategy and court code, whose row is in `research/prereg/trials.jsonl` (`--trial-log`). No other verdict is accepted. `parangsae live` also checks that the receipt fits the run, which `GuardedExecutor` does not: the same strategy parameters, an idle-cash rate of 300 bps, KRX costs not below the default schedule, and for bar strategies the same symbols as `--universe`, each judged as a stock or as an ETF as it will be traded. A filing strategy has no `--universe` and trades only KOSPI and KOSDAQ stocks, so every symbol in its receipt must have been judged as a stock. `--allow-unverified` turns this gate off.
+`internal/secrets` is the sole module granted the `"env"` effect in `spec/arch/policy.json`. Set API credentials in environment variables or in `~/.config/parangsae/secrets.env` with file mode `0600` (`PARANGSAE_SECRETS_FILE` overrides the path; symlink and wide-mode files are refused fail-closed via TOCTOU-free `Lstat` + `f.Stat()` + `os.SameFile`). See [`.env.example`](../.env.example).
 
-In every mode `parangsae live` also:
+Multi-`Realm` credentials are resolved per `(Env, VenueID, AccountID)` and `MarketType` via `Store.ResolveVenueCreds` without silent cross-env or cross-account fallbacks:
 
-4. **Writes before it sends.** Each order gets a fixed id and is saved to the write-ahead log before the request. An order whose answer was lost becomes `Unknown` and is looked up at the broker before anything is retried. The allowed state changes are in [`transitions.json`](../internal/execution/testdata/transitions.json).
-5. **Compares accounts at the start.** The local ledger must match the broker's cash, positions and open orders, within `--cash-tolerance-krw`. A difference stops the start. `--bootstrap-from-broker` creates the first ledger. A halt stays after a restart until `--reset-halt`.
-
-### What your own Go program must do
-
-`NewGuardedExecutor` does not do these three things for you:
-
-- **Keep a log.** Open one with `broker.OpenWAL` (KIS) or `broker.OpenVenueWAL` (other brokers) and pass it in. With a `nil` log orders still go out, also in `ModeLive`, and nothing is recorded: a restart forgets sent orders, reported losses and halts.
-- **Compare accounts.** Call `Reconcile` before the first order. `ModeLive` refuses every order until it has succeeded once; `ModePaper` does not check.
-- **Report losses.** Pass every realized loss to `AddDailyLoss`. Without these reports the daily loss limit never triggers.
-
-An order whose answer was lost halts the executor, and only your program can end the halt: look the order up with `ResolveUnknown`, call `Reconcile`, then `OperatorReset`.
-
-**Limits for another module.** `Reconcile` and orders with `ReduceOnly` need a ledger from an internal package, and no public function creates one. A receipt can be made only inside this repository, and the public packages have no function that checks one, so gate 3 can be passed only with `AllowUnverified`. Whether the Go API should support `ModeLive` is not decided; treat the adapters as paper and quote clients until then.
-
-## Credentials
-
-Set environment variables, or put them in `~/.config/parangsae/secrets.env` with mode `0600`. `PARANGSAE_SECRETS_FILE` names another file. [`.env.example`](../.env.example) lists the KIS and OpenDART names.
+- **KIS (`KRX`)**: `KIS_{PAPER|LIVE}_{APP_KEY,APP_SECRET,ACCOUNT_NO,PROD_CODE}` for `default`, or `KIS_{PAPER|LIVE}_<ACC>_*` for named accounts.
+- **Binance (`BINANCE`)**: `BINANCE_{PAPER|LIVE}_{SPOT|PERP}_{API_KEY,API_SECRET}` (with single-market fallback `BINANCE_{PAPER|LIVE}_{API_KEY,API_SECRET}`) for `default`, or `BINANCE_{PAPER|LIVE}_ACC_<ACC>_{API_KEY,API_SECRET}` for named accounts.
+- **Hyperliquid (`HYPERLIQUID`)**: `HYPERLIQUID_{PAPER|LIVE}_{AGENT_PRIVATE_KEY,ACCOUNT_ADDRESS}` (+ optional `VAULT_ADDRESS`) for `default`, or `HYPERLIQUID_{PAPER|LIVE}_<ACC>_*` for named accounts.
+- **OpenDART**: `OPENDART_API_KEY`.
 
 ```bash
 ./parangsae collect --check-creds
 ```
 
-This shows which **OpenDART and KIS** keys are present, without their values. It does not look at the keys of the other brokers.
+This prints non-secret presence diagnostics (`opendart`, `kis_paper`, `kis_live` with `app_key`, `app_secret`, `account_no`, and optional `prod_code`) without revealing secret values.
 
-## KIS (KRX stocks and ETFs)
+For canonical `--unlock-holdout` runs that issue Ed25519-signed `PROVEN_VALID` receipts, `internal/secrets` loads the `0600` local signing seed from `PARANGSAE_SIGNING_KEY_FILE` or `~/.config/parangsae/receipt_signing.key` (matched against the embedded keyring in `internal/forward/keys/court_pubkeys.json`). Development runs, `--scratch-trial-log`, and CI do not require a signing key.
 
-- Whole shares on the KRX price grid, settlement on T+2.
-- Disclosure strategies (`tender`, `rights`) send market orders from 09:00 to 15:20 KST.
-- Bar strategies trade in the auctions: opening orders from 08:30 to 09:00, closing orders from 15:20 to 15:30. Closing buys are limit orders 1% above the current price.
-- Paper: `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET`, `KIS_PAPER_ACCOUNT_NO`. Live: the same names with `KIS_LIVE_`. `sim` needs only the live key and secret. Disclosure strategies also need `OPENDART_API_KEY`.
-
-The [command-line reference](../cmd/parangsae/README.md) describes every flag and the known differences between `court`, `sim` and a real account.
-
-## Go adapters
-
-| | Alpaca | IBKR (Client Portal) | Binance |
-| --- | --- | --- | --- |
-| Constructor | `NewAlpacaClient` | `NewIBKRClient` | `NewBinanceClient` |
-| Markets | US stocks | US stocks | Spot, USD-M perpetuals |
-| Keys | `ALPACA_API_KEY`, `ALPACA_API_SECRET` | `IBKR_ACCOUNT_ID`, and `IBKR_SESSION_COOKIE` or `IBKR_TOKEN` | `BINANCE_API_KEY`, and `BINANCE_API_SECRET` or `BINANCE_ED25519_PRIVATE_KEY` |
-| Other addresses | `ALPACA_BASE_URL`, `ALPACA_DATA_URL` | `IBKR_BASE_URL` | `BINANCE_BASE_URL`, `BINANCE_FAPI_BASE_URL`, `BINANCE_WS_URL` |
-
-- Each has a quote-only client (`NewAlpacaQuoteClient`, `NewIBKRQuoteClient`, `NewBinanceQuoteClient`) that refuses order and account requests.
-- **Server and mode.** The KIS, Alpaca and Binance clients refuse a server of the other mode: `ModePaper` refuses the known production servers, `ModeLive` the known paper and test servers. They know these servers by name only, so a proxy in front of a production server is not detected. A name with non-ASCII characters is refused in both modes.
-- **Shared Binance address.** Quotes and orders both read `BINANCE_BASE_URL` (perpetuals: `BINANCE_FAPI_BASE_URL`). With a production server there, quotes work and `NewBinanceClient` refuses `ModePaper`.
-- **Market of an order.** An Alpaca, IBKR or Binance order must set `Market`: `MarketUS` for the first two, `MarketCryptoSpot` or `MarketCryptoPerp` for Binance. Without it the order is refused. A Binance symbol must end in the `QuoteCurrency` of the client (`USDT` by default).
-- **IBKR paper login.** The gateway serves paper and live logins at one address. So before its first order or cancel, a `ModePaper` client asks `/v1/api/iserver/accounts` and sends only when the answer has `isPaper: true` and `IBKR_ACCOUNT_ID` as `selectedAccount`. After one good answer it does not ask again, and `ModeLive` does not check the login. **Not verified:** this was tested with a scripted gateway only, never with a real one. Check the answer of your gateway for a paper and a live login first.
-- **IBKR contracts:** if a symbol has more than one US contract, the order is refused until you name the contract in `Config.ConIDs`.
-- **Binance orders:** stop and stop-limit orders on perpetuals are refused, because they need an endpoint that is not supported. On spot, a reduce-only order must be a sell. `TIFDay` is sent as `GTC`, so it does not end with the day.
-- **Binance feed:** `NewBinanceFeed` emits trades, quotes and order books as facts. It reconnects by itself, also after `IdleTimeout` (one minute by default) without market data.
+See the [command-line reference](../cmd/parangsae/README.md) for all `live` and `emergency-flatten` flags and exit codes.

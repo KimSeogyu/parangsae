@@ -4,225 +4,169 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/event"
-	"github.com/KimSeogyu/parangsae/internal/execution"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func extractFactDocIDs(f timeline.Fact) []string {
-	var ids []string
-	addID := func(s string) {
-		if t := strings.TrimSpace(s); t != "" {
-			ids = append(ids, t)
-		}
-	}
-	switch p := f.Payload.(type) {
-	case pit.DisclosureRecord:
-		appendDisclosureRecordIDs(p, addID)
-	case *pit.DisclosureRecord:
-		if p != nil {
-			appendDisclosureRecordIDs(*p, addID)
-		}
-	case event.ParsedDisclosure:
-		addID(p.RceptNo)
-		addID(p.Supersedes)
-	case *event.ParsedDisclosure:
-		if p != nil {
-			addID(p.RceptNo)
-			addID(p.Supersedes)
-		}
-	case pit.FundamentalRecord:
-		addID(p.FilingID)
-	case *pit.FundamentalRecord:
-		if p != nil {
-			addID(p.FilingID)
-		}
-	}
-	return ids
+type holdoutPrecheckInput struct {
+	req      TrialRequest
+	devMeta  forward.ManifestMeta
+	holdMeta forward.ManifestMeta
+	existing forward.TrialLog
+	hyp      string
+	prereg   string
 }
 
-func appendDisclosureRecordIDs(p pit.DisclosureRecord, addID func(string)) {
-	addID(p.RceptNo)
-	addID(p.Supersedes)
-	if pd, ok := p.Payload.(event.ParsedDisclosure); ok {
-		addID(pd.RceptNo)
-		addID(pd.Supersedes)
-		return
+func prevalidateHoldoutManifests(in holdoutPrecheckInput) error {
+	if in.req.AssetClass == spec.AssetUSEquity {
+		return ErrUSEquityHoldoutForbidden
 	}
-	if pd, ok := p.Payload.(*event.ParsedDisclosure); ok && pd != nil {
-		addID(pd.RceptNo)
-		addID(pd.Supersedes)
+	if err := checkHoldoutMetaWindow(in.req, in.devMeta, in.holdMeta); err != nil {
+		return err
 	}
-}
-
-func isDisclosureOrFundamental(f timeline.Fact) bool {
-	return f.Kind == timeline.FactDisclosure || f.Kind == timeline.FactFundamental
-}
-
-func collectDisclosureRcepts(s *timeline.Stream) map[string]bool {
-	if s == nil || s.Len() == 0 {
+	if err := checkDisjointDisclosures(in.devMeta, in.holdMeta); err != nil {
+		return err
+	}
+	if err := checkHoldoutMarkets(in.req, in.devMeta, in.holdMeta); err != nil {
+		return err
+	}
+	if in.req.ValidateManifest != nil {
+		if err := in.req.ValidateManifest(in.holdMeta); err != nil {
+			return err
+		}
+	}
+	if !in.req.UnlockHoldout {
 		return nil
 	}
-	lastAv, ok := s.LastAvailable()
-	if !ok {
+	if isHoldoutAlreadyUnlocked(in.existing, holdoutUnlockQuery{
+		hyp:                in.hyp,
+		prereg:             in.prereg,
+		holdoutManifestSHA: in.holdMeta.ManifestSHA256,
+		assetClass:         in.req.AssetClass,
+		holdoutStart:       in.req.HoldoutStart,
+		holdoutEnd:         in.req.HoldoutEnd,
+	}) {
+		return forward.ErrHoldoutAlreadyUsed
+	}
+	return verifySignerInKeyring(in.req.ReceiptSigner, in.req.ReceiptKeyring)
+}
+
+func checkHoldoutMetaWindow(req TrialRequest, devMeta, holdMeta forward.ManifestMeta) error {
+	if holdMeta.Split != "holdout" {
+		return fmt.Errorf("%w: holdout manifest split=%q, want holdout", ErrInvalidManifest, holdMeta.Split)
+	}
+	if holdMeta.AssetClass != req.AssetClass {
+		return fmt.Errorf("%w: holdout manifest asset_class=%q, want %q", ErrInvalidManifest, holdMeta.AssetClass, req.AssetClass)
+	}
+	if devMeta.BarInterval != "" && holdMeta.BarInterval != devMeta.BarInterval {
+		return fmt.Errorf("%w: holdout bar_interval=%q != dev %q", ErrInvalidManifest, holdMeta.BarInterval, devMeta.BarInterval)
+	}
+	start, end := req.HoldoutStart, req.HoldoutEnd
+	if !req.UnlockHoldout && start == "" && end == "" {
+		start, end = holdMeta.HoldoutStart, holdMeta.HoldoutEnd
+	}
+	if holdMeta.HoldoutStart != start || holdMeta.HoldoutEnd != end {
+		return fmt.Errorf("%w: holdout window (%s..%s) != manifest (%s..%s)",
+			ErrMissingHoldoutWindow, start, end, holdMeta.HoldoutStart, holdMeta.HoldoutEnd)
+	}
+	lower, upper, err := holdoutWindowBounds(req.AssetClass, start, end)
+	if err != nil {
+		return err
+	}
+	if holdMeta.MinAvailUs <= 0 || holdMeta.MinAvailUs < lower || holdMeta.MaxAvailUs >= upper {
+		return fmt.Errorf("%w: holdout manifest timestamps [%d, %d] outside [%d, %d)",
+			ErrInvalidManifest, holdMeta.MinAvailUs, holdMeta.MaxAvailUs, lower, upper)
+	}
+	if len(holdMeta.TradableInstrumentKeys) == 0 {
+		return fmt.Errorf("%w: holdout manifest has 0 tradable instruments", ErrInvalidManifest)
+	}
+	return nil
+}
+
+func checkDisjointDisclosures(devMeta, holdMeta forward.ManifestMeta) error {
+	if len(devMeta.DisclosureRceptNos) == 0 || len(holdMeta.DisclosureRceptNos) == 0 {
 		return nil
 	}
-	out := make(map[string]bool)
-	cur := s.Cursor()
-	endDT := timeline.NewDecisionTime(lastAv.Micros())
-	for {
-		cf, ok := cur.NextAt(endDT)
-		if !ok {
-			break
-		}
-		f := cf.Value()
-		if !isDisclosureOrFundamental(f) {
-			continue
-		}
-		for _, id := range extractFactDocIDs(f) {
-			out[id] = true
+	devSet := make(map[string]bool, len(devMeta.DisclosureRceptNos))
+	for _, r := range devMeta.DisclosureRceptNos {
+		if t := strings.TrimSpace(r); t != "" {
+			devSet[t] = true
 		}
 	}
-	return out
+	for _, r := range holdMeta.DisclosureRceptNos {
+		if t := strings.TrimSpace(r); t != "" && devSet[t] {
+			return fmt.Errorf("%w: overlapping disclosure rcept_no %s between dev and holdout", ErrInvalidManifest, t)
+		}
+	}
+	return nil
 }
 
-func firstSeenDocID(f timeline.Fact, seen map[string]bool) string {
-	if !isDisclosureOrFundamental(f) {
-		return ""
-	}
-	for _, id := range extractFactDocIDs(f) {
-		if seen[id] {
-			return id
-		}
-	}
-	return ""
+type holdoutGuardIterator struct {
+	inner     forward.FactIterator
+	lowerUs   int64
+	upperUs   int64
+	devRcepts map[string]bool
+	err       error
 }
 
-func firstOverlappingDisclosureRcept(s *timeline.Stream, seen map[string]bool) string {
-	if s == nil || s.Len() == 0 || len(seen) == 0 {
-		return ""
+type holdoutGuardSpec struct {
+	ac        spec.AssetClass
+	start     string
+	end       string
+	devRcepts []string
+}
+
+func newHoldoutGuardIterator(inner forward.FactIterator, spec holdoutGuardSpec) (*holdoutGuardIterator, error) {
+	lower, upper, err := holdoutWindowBounds(spec.ac, spec.start, spec.end)
+	if err != nil {
+		return nil, err
 	}
-	lastAv, ok := s.LastAvailable()
+	seen := make(map[string]bool, len(spec.devRcepts))
+	for _, r := range spec.devRcepts {
+		if t := strings.TrimSpace(r); t != "" {
+			seen[t] = true
+		}
+	}
+	return &holdoutGuardIterator{inner: inner, lowerUs: lower, upperUs: upper, devRcepts: seen}, nil
+}
+
+func (g *holdoutGuardIterator) Next() (timeline.Fact, bool) {
+	if g.err != nil || g.inner == nil {
+		return timeline.Fact{}, false
+	}
+	f, ok := g.inner.Next()
 	if !ok {
-		return ""
+		return timeline.Fact{}, false
 	}
-	cur := s.Cursor()
-	endDT := timeline.NewDecisionTime(lastAv.Micros())
-	for {
-		cf, ok := cur.NextAt(endDT)
-		if !ok {
-			break
-		}
-		if dup := firstSeenDocID(cf.Value(), seen); dup != "" {
-			return dup
+	if f.TS.SourceAvailable < g.lowerUs || f.TS.SourceAvailable >= g.upperUs {
+		g.err = fmt.Errorf("%w: holdout fact ts=%d outside [%d, %d)", ErrInvalidManifest, f.TS.SourceAvailable, g.lowerUs, g.upperUs)
+		return timeline.Fact{}, false
+	}
+	if f.Kind == timeline.FactDisclosure {
+		if meta, ok := f.DisclosureMeta(); ok {
+			if g.devRcepts[meta.RceptNo] || (meta.Supersedes != "" && g.devRcepts[meta.Supersedes]) {
+				g.err = fmt.Errorf("%w: holdout disclosure %s overlaps dev window", ErrInvalidManifest, meta.RceptNo)
+				return timeline.Fact{}, false
+			}
 		}
 	}
-	return ""
+	return f, true
 }
 
-func prevalidateHoldout(req TrialRequest, devStream *timeline.Stream) holdoutPrecheck {
-	if fail, hasFail := checkHoldoutRequiredFields(req); hasFail {
-		return fail
+func (g *holdoutGuardIterator) Err() error {
+	if g.err != nil {
+		return g.err
 	}
-	lastAv, ok := req.HoldoutStream.LastAvailable()
-	if !ok || req.HoldoutStream.Len() == 0 {
-		return holdoutPrecheck{
-			summary:        "holdout stream empty or contains pre-holdout facts < HoldoutStart 00:00 KST",
-			counterexample: "holdout stream has 0 facts",
-		}
+	if g.inner == nil {
+		return nil
 	}
-	if fail, hasFail := checkHoldoutFactDates(req.HoldoutStream, lastAv, req.Config.HoldoutStart); hasFail {
-		return fail
-	}
-	devRcepts := collectDisclosureRcepts(devStream)
-	if dup := firstOverlappingDisclosureRcept(req.HoldoutStream, devRcepts); dup != "" {
-		return holdoutPrecheck{
-			summary:        "holdout stream shares disclosure RceptNo with dev window",
-			counterexample: fmt.Sprintf("overlapping rcept_no=%s across dev and holdout", dup),
-		}
-	}
-	return holdoutPrecheck{ok: true}
+	return g.inner.Err()
 }
 
-type idleStrategy struct{}
-
-func (idleStrategy) Name() string { return "idle" }
-
-func (idleStrategy) OnDecision(*engine.CausalContext) ([]execution.OrderRequest, error) {
-	return nil, nil
-}
-
-func checkHoldoutReplay(req TrialRequest, devStream *timeline.Stream) holdoutPrecheck {
-	if len(terminalWindowOf(req.HoldoutStream).bars) == 0 {
-		return holdoutPrecheck{
-			summary:        "holdout window is empty",
-			counterexample: fmt.Sprintf("no bar, trade or quote from %s on", req.Config.HoldoutStart.ISO()),
-		}
+func (g *holdoutGuardIterator) Close() error {
+	if g.inner == nil {
+		return nil
 	}
-	if markets := checkHoldoutMarkets(req, devStream); !markets.ok {
-		return markets
-	}
-	if !anyOrderCanFill(req.HoldoutStream, req.Config) {
-		return holdoutPrecheck{
-			summary: "no order can fill in the holdout stream",
-			counterexample: fmt.Sprintf("no symbol priced in %s has a verified bar or a book %d bars or more after the first decision, which the +1 bar delay run needs",
-				ledger.MarketCurrency(req.Config.Costs.Market), req.Config.FillDelayBars+1),
-		}
-	}
-	if err := CheckSharedSymbol(req); err != nil {
-		return holdoutPrecheck{summary: "holdout stream shares no tradable symbol with dev", counterexample: err.Error()}
-	}
-	if _, fail := runHoldoutBase(req, holdoutRefOf(req), idleStrategy{}); fail != nil {
-		return holdoutPrecheck{summary: "holdout stream cannot be replayed", counterexample: fail.counterexample}
-	}
-	return holdoutPrecheck{ok: true}
-}
-
-func checkHoldoutRequiredFields(req TrialRequest) (holdoutPrecheck, bool) {
-	if req.Config.HoldoutStart.IsZero() {
-		return holdoutPrecheck{
-			summary:        "HoldoutStart date required",
-			counterexample: "HoldoutStart is zero",
-		}, true
-	}
-	if strings.TrimSpace(req.PreregSHA256) == "" {
-		return holdoutPrecheck{
-			summary:        "missing preregistration sha256",
-			counterexample: "prereg_sha256 is empty",
-		}, true
-	}
-	if strings.TrimSpace(req.HypothesisID) == "" {
-		return holdoutPrecheck{
-			summary:        "missing hypothesis id",
-			counterexample: "hypothesis_id is empty",
-		}, true
-	}
-	if req.HoldoutStream == nil {
-		return holdoutPrecheck{
-			summary:        "missing holdout stream",
-			counterexample: "holdout_stream is nil",
-		}, true
-	}
-	return holdoutPrecheck{}, false
-}
-
-func checkHoldoutFactDates(s *timeline.Stream, lastAv timeline.AvailableTs, start timeline.Date) (holdoutPrecheck, bool) {
-	cur := s.Cursor()
-	endDT := timeline.NewDecisionTime(lastAv.Micros())
-	for {
-		cf, hasNext := cur.NextAt(endDT)
-		if !hasNext {
-			break
-		}
-		if valid, reason := engine.IsValidHoldoutFact(cf.Value(), start); !valid {
-			return holdoutPrecheck{
-				summary:        "holdout stream empty or contains pre-holdout facts < HoldoutStart 00:00 KST",
-				counterexample: reason,
-			}, true
-		}
-	}
-	return holdoutPrecheck{}, false
+	return g.inner.Close()
 }

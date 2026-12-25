@@ -1,0 +1,25 @@
+package main
+
+var strategyCodeVersions = map[string]string{
+	"crypto_funding_carry_v1":      "72e506614b992290930f6eb9868b0c7a2de9bc008a4edae11fa8dc93bd1088c8",
+	"kr_buyback_cliff_v1":          "d6ab4e54c4ac3e37c64e6d576e9b48889cd33ae9de910aee605c5f502925a9c6",
+	"kr_cb_refix_v1":               "3e282b4c7722c21ce9d9835b639a640e0a59982598196113cf30ace4f210ebbc",
+	"kr_dividend_carry_v1":         "08e573a315f55b2e05be1fffcb4610dce78c3a983607dc7e5f237abd6d5ee8eb",
+	"kr_etf_cta_v1":                "9b3fabd85f0053a01ca02a79c5de0cd6f4cf0ed383cb5cfdfb1a59530a18d50b",
+	"kr_etf_equal_weight_v1":       "253c93d1c2ccf828ecf9338179bf631440189e7ab9a8eccba7d3d8d0dc1e29c0",
+	"kr_etf_relative_strength_v1":  "b392f56922391f7bc53561b918550dab379cee6f0fe32e487aa79f846d8988cf",
+	"kr_etf_risk_parity_v1":        "98f01ef91cb52689bc4aa13b893f870a79412c21fda1494565cff13eba76b09d",
+	"kr_etf_risk_parity_v2":        "57d903d2410bc2206bf8ee231755e26677417295cbf4efdb73ebc5649a854b47",
+	"kr_etf_sector_lowvol_v1":      "5ac5ce45dc709dd2414d989df23642e9aca34db0fe54490234569c80b1bc42c8",
+	"kr_etf_sector_mom_12_1_v1":    "d3b2120ed8fc3c04b35fa2d9d594795f8a5b981d593d1d481452d4a2696f3ab1",
+	"kr_etf_sector_reversal_1m_v1": "f228a5b436bb246d6c36e355142999aec5533b62b4ae545c52ef55d8af91381e",
+	"kr_etf_trend_10m_v1":          "3e32097748a1a834208ef3f590afceeb5f70f031de53f3b98e89bf1b6c095aa1",
+	"kr_etf_tsmom_12_1_v1":         "e925cfc7e2f59377fee851d837521ad0a828472887f4612df0cb93bebc70f6d5",
+	"kr_flow_smart_money_v1":       "2e2d974785733270d728986bf35930f92a0b54e0001d080cebb5a29b4012fc1a",
+	"kr_long_short_pair_v1":        "f89a27d0db19c872e9d268e15a5e60bb07e1b582332242b95a4a33957dd720e7",
+	"kr_nxt_post_disclosure_v1":    "02f5820e1db474c749facc0cbea67d0b7124ac2954738e8f4c1fb4f005f56d9a",
+	"kr_regime_switch_v1":          "14a0121fde7bfc4621c55c1232b1fba7c2c19853a1d11d2bad7f37e3a86b2071",
+	"kr_residual_mom_v1":           "7032dd9a9674397eb0d0594775002ad580fca1de9d38c0ad5c359a5efea4449a",
+	"kr_rights_exrights_v1":        "15ccf773be53285453c1682ceb6f2e4508818c3c4a33646cefecd28972f3631c",
+	"kr_tender_exchange_v1":        "8a4c63e3d2d783311b12297ca962411bf8783e9565cb2be8dcc434d350cccf9c",
+}

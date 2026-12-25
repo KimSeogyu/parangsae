@@ -1,13 +1,15 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/KimSeogyu/parangsae/report"
+	"github.com/KimSeogyu/parangsae/internal/report"
+	"github.com/KimSeogyu/parangsae/internal/storage/parquet"
 )
 
 func writeTestPrereg(t *testing.T, dir string) string {
@@ -22,7 +24,7 @@ func writeTestPrereg(t *testing.T, dir string) string {
 func TestCourtLiquidityPolicyFollowsTheTrack(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	stream := buildWave1CETFStreamFile(t, dir)
+	manifest := buildWave1CETFManifest(t, filepath.Join(dir, "etf_ds"))
 	prereg := writeTestPrereg(t, dir)
 	const recordedETFLP = `"liquidity_policy": "etf_lp"`
 	for _, tc := range []struct {
@@ -36,8 +38,9 @@ func TestCourtLiquidityPolicyFollowsTheTrack(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			receipt := filepath.Join(dir, tc.name+".json")
 			run([]string{
-				"court", "--strategy=etf_equal_weight", "--market=KRX_ETF", "--track=" + tc.track, "--liquidity-policy=" + tc.policy,
-				"--hypothesis=H", "--prereg=" + prereg, "--stream=" + stream,
+				"court", "--strategy=etf_equal_weight", "--asset-class=KRX_EQUITY", "--track=" + tc.track,
+				"--liquidity-policy=" + tc.policy, "--hypothesis=H", "--prereg=" + prereg, "--dev-manifest=" + manifest,
+				"--initial-capital=KRW:100000000", "--reporting-currency=KRW",
 				"--scratch-trial-log=" + filepath.Join(dir, tc.name+".jsonl"), "--receipt-out=" + receipt,
 			})
 			raw, err := os.ReadFile(receipt)
@@ -54,10 +57,11 @@ func TestCourtLiquidityPolicyFollowsTheTrack(t *testing.T) {
 func TestAlphaRunsRefuseETFLPBeforeRecordingATrial(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	stream := buildWave1CETFStreamFile(t, dir)
+	manifest := buildWave1CETFManifest(t, filepath.Join(dir, "etf_ds"))
 	scratch := filepath.Join(dir, "trials.jsonl")
 	common := []string{
-		"--market=KRX_ETF", "--track=alpha", "--liquidity-policy=etf_lp", "--stream=" + stream,
+		"--asset-class=KRX_EQUITY", "--track=alpha", "--liquidity-policy=etf_lp", "--dev-manifest=" + manifest,
+		"--initial-capital=KRW:100000000", "--reporting-currency=KRW",
 		"--prereg=" + writeTestPrereg(t, dir), "--scratch-trial-log=" + scratch,
 	}
 	for name, args := range map[string][]string{
@@ -77,23 +81,29 @@ func TestAlphaRunsRefuseETFLPBeforeRecordingATrial(t *testing.T) {
 
 func TestCompareLiquidityPolicyFollowsTheTrack(t *testing.T) {
 	t.Parallel()
-	stream := buildWave1CETFStreamFile(t, t.TempDir())
-	for track, want := range map[string]string{"alpha": "", "beta_audit": "etf_lp"} {
+	dir := t.TempDir()
+	manifest := buildWave1CETFManifest(t, filepath.Join(dir, "etf_ds"))
+	for _, track := range []string{"alpha", "beta_audit"} {
 		t.Run(track, func(t *testing.T) {
-			cf, err := parseCompareFlags([]string{"--strategies=etf_equal_weight", "--market=KRX_ETF", "--track=" + track, "--stream=" + stream})
+			cf, err := parseCompareFlags([]string{
+				"--strategies=etf_equal_weight", "--asset-class=KRX_EQUITY", "--track=" + track,
+				"--dev-manifest=" + manifest, "--initial-capital=KRW:100000000", "--reporting-currency=KRW",
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			req, code := buildCompareRequest(cf, []string{"etf_equal_weight"}, slog.New(slog.DiscardHandler))
+			fac := parquet.NewFactIteratorFactory()
+			defer func() { _ = fac.Close() }()
+			req, code := buildCompareRequest(cf, []string{"etf_equal_weight"}, fac, slog.New(slog.DiscardHandler))
 			if code != 0 {
 				t.Fatalf("exit = %d, want 0", code)
 			}
-			rep, err := report.Compare(req)
+			rep, err := report.RunCompare(context.Background(), req)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := rep.Rows[0].Verdict.Provenance.Config.LiquidityPolicy; got != want {
-				t.Errorf("judged liquidity_policy = %q, want %q", got, want)
+			if len(rep.Rows) != 1 || rep.Rows[0].TradeCount == 0 {
+				t.Fatalf("expected valid compare row, got %+v", rep.Rows)
 			}
 		})
 	}

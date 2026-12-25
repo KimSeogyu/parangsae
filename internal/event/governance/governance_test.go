@@ -15,7 +15,7 @@ func TestGovernanceParserDividendAGMAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	d1 := div.Detail.(Doc)
-	if div.Family != event.FamilyGovernance || d1.Kind != EventDividend || d1.DPS != 1500 || d1.RecordDate != timeline.MakeDate(2026, time.March, 31) {
+	if div.Family != event.FamilyGovernance || div.AvailableTs != 0 || d1.DisclosureFamily() != event.FamilyGovernance || d1.Kind != EventDividend || d1.DPS != 1500 || d1.RecordDate != timeline.MakeDate(2026, time.March, 31) {
 		t.Fatalf("unexpected dividend doc: %+v", d1)
 	}
 

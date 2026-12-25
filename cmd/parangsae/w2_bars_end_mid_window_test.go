@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,22 +18,24 @@ func w2MidWindowRun(t *testing.T, logs *bytes.Buffer, rows map[string][]wp5KISRo
 	for _, sym := range []string{"069500", "130680", "148070"} {
 		if rows[sym] != nil {
 			m.kisRows[sym] = rows[sym]
-			symbols = append(symbols, sym+":KRX_ETF")
+			symbols = append(symbols, sym+":ETF")
 		}
 	}
 	srv := m.start()
 	dir := t.TempDir()
-	streamPath := filepath.Join(dir, "s.jsonl")
+	dsDir := filepath.Join(dir, "ds")
+	manifestPath := filepath.Join(dsDir, "manifest.json")
 	args := []string{
 		"--from=20241202",
 		"--to=20241230",
 		"--detail-ty=",
 		"--symbols=" + strings.Join(symbols, ","),
 		"--kis",
-		"--out-dir=" + filepath.Join(dir, "out"),
-		"--stream-out=" + streamPath,
+		"--cache-dir=" + filepath.Join(dir, "cache"),
+		"--out-dir=" + dsDir,
+		"--manifest-out=" + manifestPath,
 	}
-	return streamPath, runCollectWithEnv(append(args, extra...), wp5Env(t, srv, wp5KST(2026, time.January, 10, 12, 0)), wp5Logger(logs))
+	return manifestPath, runCollectWithEnv(append(args, extra...), wp5Env(t, srv, wp5KST(2026, time.January, 10, 12, 0)), wp5Logger(logs))
 }
 
 func w2DecemberRows(lastDay int) []wp5KISRow {
@@ -43,7 +44,7 @@ func w2DecemberRows(lastDay int) []wp5KISRow {
 
 func TestW2BarsEndingMidWindowWithoutDelistingFailClosed(t *testing.T) {
 	t.Parallel()
-	streamPath, err := w2MidWindowRun(t, nil, map[string][]wp5KISRow{"069500": w2DecemberRows(30), "130680": w2DecemberRows(10), "148070": w2DecemberRows(12)})
+	manifestPath, err := w2MidWindowRun(t, nil, map[string][]wp5KISRow{"069500": w2DecemberRows(30), "130680": w2DecemberRows(10), "148070": w2DecemberRows(12)})
 	if !errors.Is(err, ErrBarsEndMidWindow) {
 		t.Fatalf("expected symbols whose bars stop mid-window without a DELIST record to fail closed, got %v", err)
 	}
@@ -55,9 +56,7 @@ func TestW2BarsEndingMidWindowWithoutDelistingFailClosed(t *testing.T) {
 	if strings.Contains(err.Error(), "069500") {
 		t.Fatalf("069500 trades through the window end, got %v", err)
 	}
-	if _, statErr := os.Stat(streamPath); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("stream must not be written: %v", statErr)
-	}
+	wp5EnsureNoFile(t, manifestPath)
 }
 
 func TestW2BarsEndingMidWindowPassWithAMarketMapDelisting(t *testing.T) {
@@ -73,11 +72,12 @@ func TestW2BarsEndingMidWindowPassWithAMarketMapDelisting(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			streamPath, err := w2MidWindowRun(t, nil, rows, w2MarketMap(t, tc.body))
+			manifestPath, err := w2MidWindowRun(t, nil, rows, w2MarketMap(t, tc.body))
 			if err != nil {
 				t.Fatalf("a market-map delisting explains the early end: %v", err)
 			}
-			if delists := wp5CorpRecords(wp5ReadStream(t, streamPath), "DELIST"); len(delists) != tc.wantDelist {
+			facts, _ := wp5ReadManifestFacts(t, manifestPath)
+			if delists := wp5CorpActionFacts(facts, timeline.CorpActionDelist); len(delists) != tc.wantDelist {
 				t.Fatalf("expected %d DELIST records, got %+v", tc.wantDelist, delists)
 			}
 		})
@@ -100,12 +100,13 @@ func TestW2HaltedRowsThroughTheWindowEndAreNotAnEarlyEnd(t *testing.T) {
 func TestW2AllowMissingDelistedLogsTheEarlyEnd(t *testing.T) {
 	t.Parallel()
 	var logs bytes.Buffer
-	streamPath, err := w2MidWindowRun(t, &logs, map[string][]wp5KISRow{"069500": w2DecemberRows(30), "130680": w2DecemberRows(10)}, "--allow-missing-delisted")
+	manifestPath, err := w2MidWindowRun(t, &logs, map[string][]wp5KISRow{"069500": w2DecemberRows(30), "130680": w2DecemberRows(10)}, "--allow-missing-delisted")
 	if err != nil {
-		t.Fatalf("--allow-missing-delisted must write the stream: %v", err)
+		t.Fatalf("--allow-missing-delisted must write the dataset: %v", err)
 	}
-	if got := wp5BarDates(wp5ReadStream(t, streamPath), "130680"); len(got) != 7 {
-		t.Fatalf("expected the 7 collected sessions of 130680 in the stream, got %v", got)
+	facts, meta := wp5ReadManifestFacts(t, manifestPath)
+	if got := wp5BarDates(facts, meta.Interner, "130680"); len(got) != 7 {
+		t.Fatalf("expected the 7 collected sessions of 130680 in the dataset, got %v", got)
 	}
 	if !strings.Contains(logs.String(), "130680") || !strings.Contains(logs.String(), "2024-12-10") {
 		t.Fatalf("expected the bypassed early end to be logged, got %s", logs.String())

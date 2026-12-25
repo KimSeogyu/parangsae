@@ -6,9 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/pit"
-	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
+	"github.com/KimSeogyu/parangsae/internal/event/codec"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -26,18 +25,18 @@ const (
 	filingMissing
 )
 
-func isVerifiedSessionBar(b pit.MarketBar) bool {
-	return b.VerifiedRaw && !b.IsDelisted && !b.IsHalted
+func isVerifiedSessionBar(b timeline.BarPayload) bool {
+	return isBarVerifiedRaw(b) && !isBarDelisted(b) && !isBarHalted(b)
 }
 
-func filingAvailMicros(filingDate timeline.Date, filingAvail timeline.AvailableTs) timeline.UtcMicros {
-	if availUs := filingAvail.Micros(); availUs > 0 {
-		return availUs
+func filingAvailMicros(filingDate timeline.Date, filingAvail timeline.UtcMicros) timeline.UtcMicros {
+	if filingAvail > 0 {
+		return filingAvail
 	}
-	return filingDate.KSTMarketOpenMicros() + streamjsonl.EOD1800OffsetMicros
+	return filingDate.KSTMarketOpenMicros() + timeline.UtcMicros(spec.KRXEOD1800OffsetMicros)
 }
 
-func isFilingCoveredByVerifiedBars(bars []pit.MarketBar, delistAvailUs timeline.UtcMicros, filingDate timeline.Date, filingAvail timeline.AvailableTs) bool {
+func isFilingCoveredByVerifiedBars(bars []timeline.BarPayload, delistAvailUs timeline.UtcMicros, filingDate timeline.Date, filingAvail timeline.UtcMicros) bool {
 	if !slices.ContainsFunc(bars, isVerifiedSessionBar) {
 		return false
 	}
@@ -55,15 +54,16 @@ func isFilingCoveredByVerifiedBars(bars []pit.MarketBar, delistAvailUs timeline.
 }
 
 func firstSessionAfterFiling(filingDate timeline.Date, availUs timeline.UtcMicros) timeline.Date {
+	cal, _ := spec.CalendarByName("KRX")
 	needNextDay := availUs >= filingDate.KSTMarketCloseMicros()
-	d := instrument.NextOrSameKRXTradingDay(filingDate)
+	d := cal.NextOrSameTradingDay(filingDate)
 	for d.KSTMarketCloseMicros() <= availUs || (needNextDay && !d.After(filingDate)) {
-		d = instrument.AddKRXTradingDays(d, 1)
+		d = cal.AddTradingDays(d, 1)
 	}
 	return d
 }
 
-func (cs *collectState) classifyFilingCoverage(bars []pit.MarketBar, delistAvailUs timeline.UtcMicros, filingDate timeline.Date, filingAvail timeline.AvailableTs) filingCoverage {
+func (cs *collectState) classifyFilingCoverage(bars []timeline.BarPayload, delistAvailUs timeline.UtcMicros, filingDate timeline.Date, filingAvail timeline.UtcMicros) filingCoverage {
 	if isFilingCoveredByVerifiedBars(bars, delistAvailUs, filingDate, filingAvail) {
 		return filingCovered
 	}
@@ -114,7 +114,7 @@ func (cs *collectState) requireFChartCorpActions(sym string) error {
 	return collectExitError{code: 1, err: err}
 }
 
-func (cs *collectState) enforceExplicitUniverse(reconciled map[string][]pit.MarketBar) error {
+func (cs *collectState) enforceExplicitUniverse(reconciled map[string][]timeline.BarPayload) error {
 	var withoutBars []string
 	for _, sym := range cs.explicitSyms {
 		if !slices.ContainsFunc(reconciled[sym], isVerifiedSessionBar) {
@@ -129,10 +129,10 @@ func (cs *collectState) enforceExplicitUniverse(reconciled map[string][]pit.Mark
 	return collectExitError{code: 1, err: err}
 }
 
-func (cs *collectState) enforceSurvivorshipGate(reconciled map[string][]pit.MarketBar, delistAvail map[string]timeline.UtcMicros) error {
+func (cs *collectState) enforceSurvivorshipGate(reconciled map[string][]timeline.BarPayload, delistAvail map[string]timeline.UtcMicros) error {
 	var missing, pending []string
 	for _, ld := range cs.linkedDocs {
-		if _, ok := streamjsonl.DisclosureFamily(ld.Item.ReportNm); !ok {
+		if _, ok := codec.DisclosureFamily(ld.Item.ReportNm); !ok {
 			continue
 		}
 		sym := ld.Item.StockCode
@@ -141,7 +141,7 @@ func (cs *collectState) enforceSurvivorshipGate(reconciled map[string][]pit.Mark
 			return collectExitError{code: 1, err: err}
 		}
 		desc := fmt.Sprintf("%s(corp_code=%s,corp_name=%s,rcept_no=%s,rcept_dt=%s)", sym, cs.corpCodeBySym[sym], cs.corpNameBySym[sym], ld.Item.RceptNo, fdt.Compact())
-		switch cs.classifyFilingCoverage(cs.filingWindowBars(fdt, reconciled[sym]), delistAvail[sym], fdt, ld.AvailableTs) {
+		switch cs.classifyFilingCoverage(cs.filingWindowBars(fdt, reconciled[sym]), delistAvail[sym], fdt, timeline.UtcMicros(ld.AvailableTs)) {
 		case filingPending:
 			pending = append(pending, desc)
 		case filingMissing:
@@ -163,11 +163,11 @@ func (cs *collectState) reportSurvivorshipGate(pending, missing []string) error 
 		cs.logger.Error("survivorship gate blocked stream output", "err", err)
 		return collectExitError{code: 1, err: err}
 	}
-	cs.logger.Warn("survivorship gate bypassed by --allow-missing-delisted; uncovered filings kept in stream", "count", len(missing), "err", err)
+	cs.logger.Warn("survivorship gate bypassed by --allow-missing-delisted; uncovered filings kept in dataset", "count", len(missing), "err", err)
 	return nil
 }
 
-func lastBarDate(bars []pit.MarketBar) timeline.Date {
+func lastBarDate(bars []timeline.BarPayload) timeline.Date {
 	var last timeline.Date
 	for _, b := range bars {
 		if b.Date.After(last) {
@@ -178,11 +178,12 @@ func lastBarDate(bars []pit.MarketBar) timeline.Date {
 }
 
 func (cs *collectState) earlyBarEnds(sym string, acc *streamCollectAcc) []string {
+	cal, _ := spec.CalendarByName("KRX")
 	bars := acc.reconciled[sym]
 	delisted := acc.delistAvail[sym] > 0 || cs.fileMarketMap[sym].HasDelist
 	var early []string
 	for _, span := range cs.requiredSpans(sym) {
-		final := instrument.PrevOrSameKRXTradingDay(span.To)
+		final := cal.PrevOrSameTradingDay(span.To)
 		last := lastBarDate(barsInSpans(bars, marketBarDate, []sessionSpan{{From: cs.bgnDate, To: final}}))
 		resumes := lastBarDate(bars).After(final)
 		if last.IsZero() || !last.Before(final) || (delisted && !resumes) {

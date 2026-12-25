@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/KimSeogyu/parangsae/internal/court"
-	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/report"
 )
 
 func validDevReportFlags(cf courtFlags) bool {
@@ -25,8 +25,8 @@ func verifyCourtOutputPaths(cf courtFlags, trialLog court.TrialLog) error {
 		{Flag: "--report-html", Path: cf.reportHTMLOut},
 	}
 	if err := court.VerifyOutputPaths(trialLog, outputs, []court.FlagPath{
-		{Flag: "--stream", Path: cf.streamPath},
-		{Flag: "--holdout-stream", Path: cf.holdoutPath},
+		{Flag: "--dev-manifest", Path: cf.devManifest},
+		{Flag: "--holdout-manifest", Path: cf.holdoutManifest},
 		{Flag: "--prereg", Path: cf.preregPath},
 	}); err != nil {
 		return err
@@ -38,7 +38,7 @@ func verifyCourtOutputPaths(cf courtFlags, trialLog court.TrialLog) error {
 		if out.Path == "" {
 			continue
 		}
-		if err := forward.VerifyWritable(out.Path); err != nil {
+		if err := report.VerifyWritablePath(out.Path); err != nil {
 			return fmt.Errorf("%s cannot be written: %w", out.Flag, err)
 		}
 	}
@@ -60,7 +60,7 @@ func writeCourtOutput(name, path string, marshal func() ([]byte, error)) error {
 	if err != nil {
 		return fmt.Errorf("marshal %s: %w", name, err)
 	}
-	if err := forward.WriteFileAtomic(path, b, 0o600); err != nil {
+	if err := report.WriteArtifactFile(path, b); err != nil {
 		fmt.Printf("%s not saved to %s, its content is:\n%s\n", name, path, b)
 		return fmt.Errorf("write %s: %w", name, err)
 	}

@@ -182,7 +182,7 @@ func resolveConditionKind(hasCancelCond, hasProRata, hasBuyAll bool) ConditionKi
 	}
 }
 
-func detectWasCancelled(reportName, plainText string, tenderedShares, boughtShares fixed.Qty) bool {
+func detectWasCancelled(reportName, plainText string, tenderedShares, boughtShares fixed.Int128) bool {
 	if strings.Contains(reportName, "철회") || strings.Contains(reportName, "취소") {
 		return true
 	}
