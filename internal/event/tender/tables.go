@@ -7,16 +7,16 @@ import (
 )
 
 type multiColOffer struct {
-	price    fixed.Price
-	qty      fixed.Qty
+	price    fixed.Int128
+	qty      fixed.Int128
 	hasPrice bool
 	hasQty   bool
 }
 
 type multiColResult struct {
-	target   fixed.Qty
-	tendered fixed.Qty
-	bought   fixed.Qty
+	target   fixed.Int128
+	tendered fixed.Int128
+	bought   fixed.Int128
 	ok       bool
 }
 

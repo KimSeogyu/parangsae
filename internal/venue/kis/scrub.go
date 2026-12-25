@@ -1,0 +1,104 @@
+package kis
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/KimSeogyu/parangsae/internal/venue/venuehttp"
+)
+
+type kisErrorPayload struct {
+	ErrorCode        string `json:"error_code"`
+	ErrorDescription string `json:"error_description"`
+	RtCd             string `json:"rt_cd"`
+	MsgCd            string `json:"msg_cd"`
+	Msg1             string `json:"msg1"`
+}
+
+func extractKISErrorCode(body []byte) string {
+	var parsed kisErrorPayload
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return ""
+	}
+	if code := strings.TrimSpace(parsed.MsgCd); code != "" {
+		return code
+	}
+	return strings.TrimSpace(parsed.ErrorCode)
+}
+
+func isRateLimitBody(body []byte) bool {
+	return extractKISErrorCode(body) == "EGW00201"
+}
+
+func isTokenIssuanceLimitBody(body []byte) bool {
+	return extractKISErrorCode(body) == "EGW00133"
+}
+
+func isExpiredTokenCode(code string) bool {
+	switch strings.TrimSpace(code) {
+	case "EGW00121", "EGW00122", "EGW00123":
+		return true
+	default:
+		return false
+	}
+}
+
+func isExpiredTokenBody(body []byte) bool {
+	return isExpiredTokenCode(extractKISErrorCode(body))
+}
+
+func scrubberFor(secrets ...string) venuehttp.Scrubber {
+	return venuehttp.Scrubber{
+		Names:   []string{"CANO", "ACNT_PRDT_CD", "appkey", "appsecret", "access_token"},
+		Secrets: secrets,
+	}
+}
+
+func (c *client) scrubber(tok string) venuehttp.Scrubber {
+	return scrubberFor(c.cfg.appSecret, c.cfg.appKey, tok)
+}
+
+func (c *client) scrubWithToken(s, tok string) string { return c.scrubber(tok).Text(s) }
+
+func (c *client) scrubErrWithToken(err error, tok string) error { return c.scrubber(tok).Error(err) }
+
+func extractAPIErrorCodeMsg(body []byte) (string, string, bool) {
+	var parsed kisErrorPayload
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", "", false
+	}
+	code := strings.TrimSpace(parsed.MsgCd)
+	if code == "" {
+		code = strings.TrimSpace(parsed.ErrorCode)
+	}
+	msg := strings.TrimSpace(parsed.Msg1)
+	if msg == "" {
+		msg = strings.TrimSpace(parsed.ErrorDescription)
+	}
+	return code, msg, true
+}
+
+func (c *client) diagnostic(trID string) string {
+	var b strings.Builder
+	b.WriteString("env=")
+	b.WriteString(string(c.cfg.env))
+	if trID != "" {
+		b.WriteString(" tr_id=")
+		b.WriteString(trID)
+	}
+	b.WriteString(" credentials=")
+	b.WriteString(c.cfg.provenance.String())
+	return b.String()
+}
+
+func (c *client) apiErrorWithToken(op string, res httpResult) error {
+	if code, msg, ok := extractAPIErrorCodeMsg(res.body); ok {
+		code = c.scrubWithToken(code, res.token)
+		msg = c.scrubWithToken(msg, res.token)
+		if code != "" || msg != "" {
+			return fmt.Errorf("%w: %s status=%d code=%s msg=%s [%s]", ErrAPIRejected, op, res.statusCode, code, msg, c.diagnostic(res.trID))
+		}
+	}
+	return fmt.Errorf("%w: %s status=%d [%s]", ErrAPIRejected, op, res.statusCode, c.diagnostic(res.trID))
+}

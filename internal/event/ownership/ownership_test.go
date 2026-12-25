@@ -13,7 +13,7 @@ func TestOwnershipParserMajor5AndInsider(t *testing.T) {
 		t.Fatal(err)
 	}
 	d1 := m5.Detail.(Doc)
-	if m5.Family != event.FamilyOwnership || d1.Kind != KindMajor5 || d1.Purpose != PurposeManagement || d1.PrevRatioBps.Int64() != 490 || d1.CurrRatioBps.Int64() != 615 || d1.DeltaShares != 120_000 || !d1.IsOnMarketBuy {
+	if m5.Family != event.FamilyOwnership || m5.AvailableTs != 0 || d1.DisclosureFamily() != event.FamilyOwnership || d1.Kind != KindMajor5 || d1.Purpose != PurposeManagement || d1.PrevRatioBps.Int64() != 490 || d1.CurrRatioBps.Int64() != 615 || d1.DeltaShares != 120_000 || !d1.IsOnMarketBuy {
 		t.Fatalf("unexpected major5 doc: %+v", d1)
 	}
 

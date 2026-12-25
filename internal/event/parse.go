@@ -105,11 +105,11 @@ func addScaledFracPart(res int64, fracPart string, mult int64) (int64, bool) {
 		if m == 0 {
 			break
 		}
-		add, err := fixed.CheckedMul(int64(ch-'0'), m)
+		add, err := fixed.CheckedMulInt64(int64(ch-'0'), m)
 		if err != nil {
 			return 0, false
 		}
-		res, err = fixed.CheckedAdd(res, add)
+		res, err = fixed.CheckedAddInt64(res, add)
 		if err != nil {
 			return 0, false
 		}
@@ -130,7 +130,7 @@ func parseScaledDecimalInt64(numStr string, mult int64, neg bool) (int64, bool) 
 	if err != nil || whole < 0 {
 		return 0, false
 	}
-	res, err := fixed.CheckedMul(whole, mult)
+	res, err := fixed.CheckedMulInt64(whole, mult)
 	if err != nil {
 		return 0, false
 	}
@@ -213,16 +213,16 @@ func ParseShares(segment, headerUnit string) (int64, bool) {
 	return 0, false
 }
 
-func ParsePctBps(segment string) (fixed.Bps, bool) {
+func ParsePctBps(segment string) (fixed.SignedBps, bool) {
 	m := rePct.FindStringSubmatch(segment)
 	if len(m) != 3 {
-		return fixed.Bps{}, false
+		return fixed.SignedBps{}, false
 	}
 	bps, ok := parseScaledDecimalInt64(m[2], 100, m[1] != "")
 	if !ok {
-		return fixed.Bps{}, false
+		return fixed.SignedBps{}, false
 	}
-	return fixed.NewBps(bps), true
+	return fixed.NewSignedBps(bps), true
 }
 
 func AnchorTail(text string, re *Pattern, maxBytes int) string {

@@ -2,6 +2,7 @@ package court
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
 )
 
 func wp6WriteReceipt(t *testing.T, dir, name string, raw []byte) string {
@@ -24,27 +25,33 @@ func wp6WriteReceipt(t *testing.T, dir, name string, raw []byte) string {
 
 func TestWP6VerifyProvenReceiptBindsReceiptToTrialLogRecord(t *testing.T) {
 	dir := t.TempDir()
-	raw, trialLog := wp6ProvenReceipt(t)
+	raw, trialLog, signer, kr := wp6ProvenReceipt(t)
+	verifier, err := forward.NewReceiptVerifier(kr, *zeroPrefixCheckpoint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := expectedCodeVersionsFromReceipt(t, raw)
+
 	good := wp6WriteReceipt(t, dir, "good.json", raw)
-	if _, err := VerifyProvenReceipt(good, trialLog.path, "multi_trade_event"); err != nil {
+	goodBytes, err := os.ReadFile(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifier.Verify(goodBytes, expected, trialLog.path); err != nil {
 		t.Fatalf("genuine receipt must verify against its trial log: %v", err)
 	}
 
-	edits := map[string]func(prov map[string]any){
-		"config": func(prov map[string]any) {
-			prov["config"].(map[string]any)["idle_cash_rate_bps"] = 0
-		},
-		"data_sha256": func(prov map[string]any) { prov["data_sha256"] = strings.Repeat("9", 64) },
-		"stream_sha256": func(prov map[string]any) {
-			prov["stream_sha256"] = strings.Repeat("8", 64)
-		},
-		"record_sha256": func(prov map[string]any) {
-			prov["trial_log"].(map[string]any)["record_sha256"] = strings.Repeat("7", 64)
+	edits := map[string]func(p map[string]any){
+		"max_participation_bps": func(p map[string]any) { p["max_participation_bps"] = 500 },
+		"dev_manifest_sha256":   func(p map[string]any) { p["dev_manifest_sha256"] = strings.Repeat("9", 64) },
+		"holdout_manifest":      func(p map[string]any) { p["holdout_manifest_sha256"] = strings.Repeat("8", 64) },
+		"record_sha256": func(p map[string]any) {
+			p["trial_log_anchor"].(map[string]any)["record_sha256"] = strings.Repeat("7", 64)
 		},
 	}
 	for name, mutate := range edits {
-		p := wp6WriteReceipt(t, dir, name+".json", wp6MutateReceipt(t, raw, mutate))
-		if _, err := VerifyProvenReceipt(p, trialLog.path, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) {
+		bad := wp6MutateAndResignReceipt(t, raw, signer, mutate)
+		if _, err := verifier.Verify(bad, expected, trialLog.path); !errors.Is(err, forward.ErrInvalidReceipt) {
 			t.Fatalf("receipt with edited %s must be rejected against the trial log, got %v", name, err)
 		}
 	}
@@ -52,83 +59,96 @@ func TestWP6VerifyProvenReceiptBindsReceiptToTrialLogRecord(t *testing.T) {
 	if err := os.WriteFile(trialLog.path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyProvenReceipt(good, trialLog.path, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) || !strings.Contains(err.Error(), "absent") {
+	if _, err := verifier.Verify(goodBytes, expected, trialLog.path); !errors.Is(err, forward.ErrInvalidReceipt) || !strings.Contains(err.Error(), "absent") {
 		t.Fatalf("truncating the anchored record must invalidate the receipt, got %v", err)
 	}
 
-	if _, err := Judge(TrialRequest{
-		HypothesisID:    "H_WP6_REFILL",
-		PreregSHA256:    strings.Repeat("c", 64),
-		DataSHA256:      strings.Repeat("d", 64),
-		TrialLog:        trialLog,
-		Stream:          buildSyntheticEdgeStream(2024),
-		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-		Config:          defaultCourtTestConfig(),
-	}); err != nil {
+	fac := newTestSplitFactFactory()
+	devFacts, devMeta := buildSyntheticEdgeDataset(t, 2024, "dev")
+	fac.addDataset("dev.manifest.json", devFacts, devMeta)
+	refillReq := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	refillReq.HypothesisID = "H_WP6_REFILL"
+	refillReq.TrialLog = trialLog
+	refillReq.PreregPath = preregPathFor(trialLog)
+	refillReq.PreregSHA256 = ""
+	refillReq.TrialLogCheckpoint = zeroPrefixCheckpoint()
+	refillReq.StrategyFactory = func() runtime.Strategy { return &multiTradeStrat{} }
+	if _, err := Judge(context.Background(), refillReq); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyProvenReceipt(good, trialLog.path, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) || !strings.Contains(err.Error(), "record_sha256") {
+	if _, err := verifier.Verify(goodBytes, expected, trialLog.path); !errors.Is(err, forward.ErrInvalidReceipt) || !strings.Contains(err.Error(), "trial_log_anchor") {
 		t.Fatalf("a different record re-filling the anchored seq must not satisfy the receipt, got %v", err)
 	}
 }
 
 func TestWP6VerifyProvenReceiptRejectsEditedTrialLog(t *testing.T) {
-	dir := t.TempDir()
-	raw, trialLog := wp6ProvenReceipt(t)
-	good := wp6WriteReceipt(t, dir, "good.json", raw)
+	raw, trialLog, _, kr := wp6ProvenReceipt(t)
+	verifier, err := forward.NewReceiptVerifier(kr, *zeroPrefixCheckpoint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := expectedCodeVersionsFromReceipt(t, raw)
+
 	logBytes, err := os.ReadFile(trialLog.path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	edited := bytes.Replace(logBytes, []byte(`"idle_cash_rate_bps":350`), []byte(`"idle_cash_rate_bps":0`), 1)
+	edited := bytes.Replace(logBytes, []byte(`"max_participation_bps":1000`), []byte(`"max_participation_bps":100`), 1)
 	if bytes.Equal(edited, logBytes) {
-		t.Fatal("trial log lacks the recorded idle rate")
+		t.Fatal("trial log lacks recorded max_participation_bps")
 	}
 	if err := os.WriteFile(trialLog.path, edited, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyProvenReceipt(good, trialLog.path, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) {
+	if _, err := verifier.Verify(raw, expected, trialLog.path); !errors.Is(err, forward.ErrInvalidReceipt) {
 		t.Fatalf("an edited trial log must break the chain and reject the receipt, got %v", err)
 	}
 }
 
-func TestWP6VerifyProvenReceiptRequiresProvenanceAndCanonicalLog(t *testing.T) {
-	dir := t.TempDir()
-	raw, trialLog := wp6ProvenReceipt(t)
+func TestWP6VerifyProvenReceiptRequiresSignaturePayloadAndCanonicalAnchor(t *testing.T) {
+	raw, trialLog, signer, kr := wp6ProvenReceipt(t)
+	verifier, err := forward.NewReceiptVerifier(kr, *zeroPrefixCheckpoint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := expectedCodeVersionsFromReceipt(t, raw)
+
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
 	}
-	delete(m, "provenance")
-	stripped, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		t.Fatal(err)
+	delete(m, "signature_base64")
+	stripped := mustMarshalIndentJSON(t, m)
+	if _, err := verifier.Verify(stripped, expected, trialLog.path); !errors.Is(err, forward.ErrInvalidReceipt) || !strings.Contains(err.Error(), "signature") {
+		t.Fatalf("a receipt without signature must be rejected, got %v", err)
 	}
-	p := wp6WriteReceipt(t, dir, "stripped.json", stripped)
-	if _, err := VerifyProvenReceipt(p, trialLog.path, "multi_trade_event"); !errors.Is(err, execution.ErrInvalidReceipt) || !strings.Contains(err.Error(), "provenance") {
-		t.Fatalf("a receipt without provenance must be rejected by the live gate, got %v", err)
-	}
-	side := wp6WriteReceipt(t, dir, "side.json", wp6MutateReceipt(t, raw, func(prov map[string]any) {
-		prov["trial_log"].(map[string]any)["canonical"] = false
-	}))
-	if _, err := VerifyProvenReceipt(side, trialLog.path, "multi_trade_event"); !errors.Is(err, execution.ErrInvalidReceipt) || !strings.Contains(err.Error(), "canonical") {
+
+	side := wp6MutateAndResignReceipt(t, raw, signer, func(p map[string]any) {
+		p["trial_log_anchor"].(map[string]any)["canonical"] = false
+	})
+	if _, err := verifier.Verify(side, expected, trialLog.path); !errors.Is(err, forward.ErrInvalidReceipt) || !strings.Contains(err.Error(), "canonical") {
 		t.Fatalf("a holdout proof anchored to a non-canonical log must be rejected, got %v", err)
 	}
 }
 
-func TestVerifyProvenReceiptRejectsEmptyOrMissingReceiptFile(t *testing.T) {
-	dir := t.TempDir()
-	raw, trialLog := wp6ProvenReceipt(t)
-	rec, err := VerifyProvenReceipt(wp6WriteReceipt(t, dir, "good.json", raw), trialLog.path, "multi_trade_event")
+func TestVerifyProvenReceiptRejectsTamperedOrMalformedBytes(t *testing.T) {
+	raw, trialLog, _, kr := wp6ProvenReceipt(t)
+	verifier, err := forward.NewReceiptVerifier(kr, *zeroPrefixCheckpoint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := expectedCodeVersionsFromReceipt(t, raw)
+
+	verified, err := verifier.Verify(raw, expected, trialLog.path)
 	if err != nil {
 		t.Fatalf("genuine receipt must verify: %v", err)
 	}
-	if want, _ := execution.VerifyProvenReceiptBytes(raw, "multi_trade_event"); rec.SHA256 != want.SHA256 || len(rec.SHA256) != 64 {
-		t.Fatalf("receipt SHA256 %q must hash the file bytes (%q)", rec.SHA256, want.SHA256)
+	if len(verified.PayloadSHA256) != 64 {
+		t.Fatalf("PayloadSHA256 %q must be 64-char sha256", verified.PayloadSHA256)
 	}
-	for _, p := range []string{os.DevNull, filepath.Join(dir, "missing.json")} {
-		if _, err := VerifyProvenReceipt(p, trialLog.path, "multi_trade_event"); !errors.Is(err, execution.ErrInvalidReceipt) {
-			t.Fatalf("receipt file %s must fail with ErrInvalidReceipt, got %v", p, err)
+	for _, bad := range [][]byte{nil, {}, []byte("{}")} {
+		if _, err := verifier.Verify(bad, expected, trialLog.path); !errors.Is(err, forward.ErrInvalidReceipt) {
+			t.Fatalf("invalid receipt bytes %q must fail with ErrInvalidReceipt, got %v", string(bad), err)
 		}
 	}
 }

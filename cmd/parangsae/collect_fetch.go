@@ -6,45 +6,48 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 
-	"github.com/KimSeogyu/parangsae/internal/broker/kis"
-	"github.com/KimSeogyu/parangsae/internal/execution"
-	"github.com/KimSeogyu/parangsae/internal/forward"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/pit"
 	"github.com/KimSeogyu/parangsae/internal/secrets"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/venue/kis"
+	"github.com/KimSeogyu/parangsae/internal/venue/venuehttp"
 )
 
 type collectState struct {
 	opt              collectOptions
 	env              collectEnv
 	store            *secrets.Store
+	registry         *spec.Registry
 	logger           *slog.Logger
 	bgnDate          timeline.Date
 	endDate          timeline.Date
-	holdoutCutoff    timeline.Date
+	holdoutStart     timeline.Date
+	holdoutEnd       timeline.Date
 	collectStartUs   timeline.UtcMicros
 	lastFinalSession timeline.Date
 	dartBaseURL      string
 	fchartBaseURL    string
 	dartClient       *opendart.Client
-	kisClient        *kis.Client
+	kisClient        *kis.QuoteClient
 	kisInitAttempted bool
 	explicitSyms     []string
 	explicitSymSet   map[string]bool
-	explicitMkts     map[string]instrument.Market
+	explicitBoards   map[string]spec.Board
 	fileMarketMap    map[string]marketMapEntry
 	detailTypes      []string
-	wantStream       bool
+	wantDataset      bool
 	wantDocs         bool
 	wantCorpActions  bool
-	importedSeries   []pit.SeriesRecord
+	importedSeries   []timeline.SeriesPayload
 	matchedFilings   []opendart.ListItem
-	filingMktBySym   map[string]instrument.Market
+	filingBoardBySym map[string]spec.Board
 	unlistedFilers   map[string]bool
 	corpCodeBySym    map[string]string
 	corpNameBySym    map[string]string
@@ -52,12 +55,12 @@ type collectState struct {
 	eventSpans       map[string][]sessionSpan
 	filteredReports  map[string]int
 	targetSyms       []string
-	resolvedMarket   map[string]instrument.Market
+	resolvedBoard    map[string]spec.Board
 	kisMetaBySym     map[string]kis.SymbolMeta
 	linkedDocs       []opendart.RawDisclosure
 	kisBarsBySym     map[string][]kis.DualDailyBar
-	fchartBarsBySym  map[string][]pit.MarketBar
-	krxRawBarsBySym  map[string][]pit.MarketBar
+	fchartBarsBySym  map[string][]timeline.BarPayload
+	krxRawBarsBySym  map[string][]timeline.BarPayload
 	dartActionsBySym map[string][]opendart.CorpActionEvent
 	dartActionsOK    map[string]bool
 	fchartRecBySym   map[string]barCacheRecord
@@ -75,7 +78,33 @@ func (cs *collectState) getDARTClient() (*opendart.Client, error) {
 	return cs.dartClient, nil
 }
 
-func (cs *collectState) getKISClient() (*kis.Client, error) {
+func loopbackKRXRegistry(base *spec.Registry, rawURL string) (*spec.Registry, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || !venuehttp.IsLoopbackHost(u.Hostname()) || base == nil {
+		return base, nil
+	}
+	v, err := base.Venue(spec.VenueIDKRX)
+	if err != nil {
+		return base, nil
+	}
+	v.AllowedEndpointsByEnv = maps.Clone(v.AllowedEndpointsByEnv)
+	if v.AllowedEndpointsByEnv == nil {
+		v.AllowedEndpointsByEnv = make(map[spec.Env][]spec.EndpointSpec)
+	}
+	v.AllowedEndpointsByEnv[spec.EnvLive] = append(slices.Clone(v.AllowedEndpointsByEnv[spec.EnvLive]), spec.EndpointSpec{
+		Scheme: u.Scheme, Host: u.Host, Path: "/",
+	})
+	v.ReadOrAuthPostEndpointsByEnv = maps.Clone(v.ReadOrAuthPostEndpointsByEnv)
+	if v.ReadOrAuthPostEndpointsByEnv == nil {
+		v.ReadOrAuthPostEndpointsByEnv = make(map[spec.Env][]spec.EndpointSpec)
+	}
+	v.ReadOrAuthPostEndpointsByEnv[spec.EnvLive] = append(slices.Clone(v.ReadOrAuthPostEndpointsByEnv[spec.EnvLive]), spec.EndpointSpec{
+		Scheme: u.Scheme, Host: u.Host, Path: "/oauth2/tokenP",
+	})
+	return spec.NewRegistry([]spec.VenueSpec{v}, nil, nil)
+}
+
+func (cs *collectState) getKISClient() (*kis.QuoteClient, error) {
 	if cs.kisClient != nil {
 		return cs.kisClient, nil
 	}
@@ -83,17 +112,21 @@ func (cs *collectState) getKISClient() (*kis.Client, error) {
 		return nil, kis.ErrMissingCreds
 	}
 	cs.kisInitAttempted = true
-	cfg, err := kis.LoadConfigFromStore(cs.store, execution.ModePaper)
+	cfg, err := kis.LoadQuoteConfigFromStore(cs.store)
 	if err != nil {
 		return nil, err
 	}
+	cfg.Registry = cs.registry
 	if cs.env.kisBaseURL != "" {
 		cfg.BaseURL = cs.env.kisBaseURL
+		if cfg.Registry, err = loopbackKRXRegistry(cs.registry, cs.env.kisBaseURL); err != nil {
+			return nil, err
+		}
 	}
 	if cs.env.kisTokenCachePath != "" {
 		cfg.TokenCachePath = cs.env.kisTokenCachePath
 	}
-	c, err := kis.NewClient(cfg)
+	c, err := kis.NewQuoteClient(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -134,8 +167,8 @@ func (cs *collectState) saveDARTListFile(dtTy string, filtered []opendart.ListIt
 		cs.logger.Error("marshal dart list failed", "err", err)
 		return collectExitError{code: 1, err: err}
 	}
-	outPath := filepath.Join(cs.opt.outDir, fmt.Sprintf("dart_%s_%s_%s.json", strings.ToLower(dtTy), cs.bgnDate.Compact(), cs.endDate.Compact()))
-	if err := forward.WriteFileAtomic(outPath, raw, 0o600); err != nil {
+	outPath := filepath.Join(cs.opt.cacheDir, fmt.Sprintf("dart_%s_%s_%s.json", strings.ToLower(dtTy), cs.bgnDate.Compact(), cs.endDate.Compact()))
+	if err := opendart.WriteCacheFile(outPath, raw); err != nil {
 		cs.logger.Error("write dart list failed", "err", err)
 		return collectExitError{code: 1, err: err}
 	}
@@ -178,7 +211,7 @@ func (cs *collectState) fetchAndLinkDocs(ctx context.Context) error {
 		cs.logger.Error("load opendart key for docs failed", "err", err)
 		return collectExitError{code: 1, err: err}
 	}
-	docDir := filepath.Join(cs.opt.outDir, "dart_docs")
+	docDir := filepath.Join(cs.opt.cacheDir, "dart_docs")
 	rawDisclosures := make([]opendart.RawDisclosure, 0, len(cs.matchedFilings))
 	for _, it := range cs.matchedFilings {
 		zipPath, err := dc.FetchDocumentZipCached(ctx, it.RceptNo, docDir)

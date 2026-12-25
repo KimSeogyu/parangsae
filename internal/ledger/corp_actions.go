@@ -2,284 +2,312 @@ package ledger
 
 import (
 	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/spec"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func (l *Ledger) hasShort(symbol string) bool {
-	sp := l.ShortPositions[symbol]
-	return sp != nil && !sp.Qty.IsZero()
+type CorpActionPosting struct {
+	AvailUs                 int64
+	SleeveID                string
+	InstrumentID            spec.InstrumentID
+	Kind                    timeline.CorpActionKind
+	EntitlementInstrumentID spec.InstrumentID
+	CashPerShare            fixed.Int128
+	Num, Den                int64
+	TaxBps                  fixed.Bps
+	AllocationOverride      *timeline.CorpActionAllocationOverride
+	Correlation             spec.CorrelationEnvelope
 }
 
-func (l *Ledger) applyRightsExerciseAction(act CorpAction) error {
-	if l.hasShort(act.Symbol) || l.hasShort(act.EntitlementSymbol) {
-		return ErrShortCorpActionConflict
-	}
-	entPos := l.Positions[act.EntitlementSymbol]
-	if entPos == nil || entPos.Qty.IsZero() {
-		return nil
-	}
-	if entPos.LockedQty.Ticks() > 0 {
-		return ErrSharesLocked
-	}
-	snap := l.Clone()
-	if err := l.applyRightsExerciseUnchecked(entPos, act); err != nil {
-		l.restoreFrom(snap)
-		return err
-	}
-	return nil
+type caExecCtx struct {
+	req               CorpActionPosting
+	inst              spec.InstrumentSpec
+	listing           spec.ListingSpec
+	openQty, shortQty fixed.Int128
 }
 
-func (l *Ledger) applyLongOnlyCorpAction(pos *Position, act CorpAction) error {
-	if l.hasShort(act.Symbol) {
-		return ErrShortCorpActionConflict
+func (g *GLControl) ApplyCorpAction(req CorpActionPosting) ([]JournalEntry, error) {
+	if err := validateCorpAction(req); err != nil {
+		return nil, err
 	}
-	if act.Kind == CorpSpinOff && l.hasShort(act.EntitlementSymbol) {
-		return ErrShortCorpActionConflict
-	}
-	if pos == nil || pos.Qty.IsZero() {
-		return nil
-	}
-	if (act.Kind == CorpTenderProRata || act.Kind == CorpSpinOff) && pos.LockedQty.Ticks() > 0 {
-		return ErrSharesLocked
-	}
-	snap := l.Clone()
-	var err error
-	switch act.Kind {
-	case CorpTenderProRata:
-		err = l.applyTenderProRataUnchecked(pos, act)
-	case CorpAppraisalLock:
-		err = applyAppraisalLockUnchecked(pos, act)
-	case CorpAppraisalSettle:
-		err = l.applyAppraisalSettleUnchecked(pos, act)
-	case CorpSpinOff:
-		err = l.applySpinOffUnchecked(pos, act)
-	}
-	if err != nil {
-		l.restoreFrom(snap)
-		return err
-	}
-	return nil
-}
-
-func (l *Ledger) applyStandardCorpAction(pos *Position, act CorpAction) error {
-	if act.Kind == CorpRightsEntitlement && l.hasShort(act.EntitlementSymbol) {
-		return ErrShortCorpActionConflict
-	}
-	hasLong := pos != nil && !pos.Qty.IsZero()
-	hasShort := l.hasShort(act.Symbol)
-	if act.Kind == CorpSplit && hasLong && pos.LockedQty.Ticks() > 0 {
-		return ErrSharesLocked
-	}
-	if !hasLong && !hasShort {
-		return nil
-	}
-	snap := l.Clone()
-	if hasLong {
-		if err := l.applyCorpActionUnchecked(pos, act); err != nil {
-			l.restoreFrom(snap)
-			return err
-		}
-	}
-	if hasShort {
-		if err := l.applyShortCorpActionUnchecked(l.ShortPositions[act.Symbol], act); err != nil {
-			l.restoreFrom(snap)
-			return err
-		}
-	}
-	return nil
-}
-
-func (l *Ledger) ApplyCorpAction(act CorpAction) error {
-	if !validAccounting(l.Accounting) {
-		return ErrInvalidAccounting
-	}
-	if err := validateCorpAction(act); err != nil {
-		return err
-	}
-	if act.Kind == CorpRightsExercise {
-		return l.applyRightsExerciseAction(act)
-	}
-	pos := l.Positions[act.Symbol]
-	if isLongOnlyCorpAction(act.Kind) {
-		return l.applyLongOnlyCorpAction(pos, act)
-	}
-	return l.applyStandardCorpAction(pos, act)
-}
-
-func (l *Ledger) applyRightsExerciseUnchecked(entPos *Position, act CorpAction) error {
-	if !validAccounting(l.Accounting) {
-		return ErrInvalidAccounting
-	}
-	newSharesTicks, err := fixed.MulDivFloor(entPos.Qty.Ticks(), act.Num, act.Den)
-	if err != nil {
-		return err
-	}
-	newSharesWhole := newSharesTicks / fixed.Scale
-	if newSharesWhole <= 0 {
-		nextRealized, err := fixed.CheckedSub(l.RealizedPnL.Ticks(), entPos.CostBasisTicks)
+	return g.withRollback(func() ([]JournalEntry, error) {
+		inst, err := g.instrument(req.InstrumentID)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		l.RealizedPnL = fixed.NewCash(nextRealized)
-		delete(l.Positions, act.EntitlementSymbol)
-		return nil
-	}
-	return l.exerciseRightsShares(entPos, act, newSharesWhole)
+		listing, err := g.listingAt(req.InstrumentID, req.AvailUs)
+		if err != nil {
+			return nil, err
+		}
+		ctx := caExecCtx{
+			req: req, inst: inst, listing: listing,
+			openQty:  g.balance(CoAKey{Realm: g.realm, SleeveID: req.SleeveID, AssetID: inst.BaseCurrency, InstrumentID: req.InstrumentID, Bucket: BucketPositionInventory}),
+			shortQty: g.balance(CoAKey{Realm: g.realm, SleeveID: req.SleeveID, AssetID: inst.BaseCurrency, InstrumentID: req.InstrumentID, Bucket: BucketShortInventory}),
+		}
+		return g.dispatchCorpAction(ctx)
+	})
 }
 
-func (l *Ledger) exerciseRightsShares(entPos *Position, act CorpAction, newSharesWhole int64) error {
-	newQty, err := fixed.QtyFromInt(newSharesWhole)
+func (g *GLControl) dispatchCorpAction(ctx caExecCtx) ([]JournalEntry, error) {
+	req := ctx.req
+	switch req.Kind {
+	case timeline.CorpActionCashDividend:
+		return g.applyCashDividend(ctx)
+	case timeline.CorpActionStockDividend, timeline.CorpActionSplit, timeline.CorpActionReverseSplit:
+		return g.applySplitAction(ctx)
+	case timeline.CorpActionSpinoff:
+		return g.applySpinoffAction(ctx)
+	case timeline.CorpActionCapitalReduction:
+		return g.applyCapitalReduction(ctx)
+	case timeline.CorpActionRightsEntitlement:
+		return g.applyRightsEntitlement(ctx)
+	case timeline.CorpActionRightsExercise:
+		return g.applyRightsExercise(ctx)
+	case timeline.CorpActionDelist:
+		return g.applyDelist(ctx)
+	case timeline.CorpActionTenderProRata:
+		return g.applyTenderProRata(req, ctx.inst, ctx.listing, ctx.openQty)
+	case timeline.CorpActionAppraisalLock:
+		return g.applyAppraisalLock(req, ctx.inst, ctx.openQty)
+	case timeline.CorpActionAppraisalSettle:
+		return g.applyAppraisalSettle(req, ctx.inst, ctx.listing)
+	default:
+		return nil, timeline.ErrInvalidCorpActionKind
+	}
+}
+
+func (g *GLControl) applyCashDividend(ctx caExecCtx) ([]JournalEntry, error) {
+	req, listing := ctx.req, ctx.listing
+	hasOv := req.AllocationOverride != nil && req.AllocationOverride.GrossCashOverride.Sign() > 0
+	if ctx.openQty.IsZero() && ctx.shortQty.IsZero() && !hasOv {
+		return nil, nil
+	}
+	b := newEntryBuilder(g.realm)
+	if ctx.openQty.Sign() > 0 || hasOv {
+		if err := appendLongDividend(b, ctx, hasOv); err != nil {
+			return nil, err
+		}
+	}
+	if ctx.shortQty.Sign() > 0 {
+		if pil, err := ctx.shortQty.MulDivFloor(req.CashPerShare, fixed.ScaleInt128); err != nil {
+			return nil, err
+		} else if pil.Sign() > 0 {
+			g.postCashOrBorrowPayable(b, cashOrPayableReq{sleeve: req.SleeveID, quote: listing.QuoteAsset, id: req.InstrumentID, expBucket: BucketBorrowExpense, amt: pil})
+		}
+	}
+	if err := g.appendBorrowPayableOffsets(b, req.SleeveID, listing.QuoteAsset); err != nil {
+		return nil, err
+	}
+	return b.postSlice(g, journalMeta{availUs: req.AvailUs, kind: "corp_action", corr: req.Correlation})
+}
+
+func appendLongDividend(b *entryBuilder, ctx caExecCtx, hasOv bool) error {
+	req, listing := ctx.req, ctx.listing
+	gross, err := ctx.openQty.MulDivFloor(req.CashPerShare, fixed.ScaleInt128)
 	if err != nil {
 		return err
 	}
-	subCost, err := fixed.CalcNotionalCeil(act.CashPerShare, newQty)
+	if hasOv {
+		gross = req.AllocationOverride.GrossCashOverride
+	}
+	taxBps := req.TaxBps
+	if taxBps.Int64() == 0 {
+		taxBps = listing.DividendWithholdingTaxBps
+	}
+	tax, err := gross.FeeCeil(taxBps)
 	if err != nil {
 		return err
 	}
-	if l.Cash.Ticks() < subCost.Ticks() {
+	if ov := req.AllocationOverride; ov != nil && (ov.WithholdingTax.Sign() > 0 || (hasOv && req.TaxBps.Int64() == 0)) {
+		tax = ov.WithholdingTax
+	}
+	b.pair(b.acct(req.SleeveID, listing.QuoteAsset, BucketSettledCash), b.inst(req.SleeveID, listing.QuoteAsset, req.InstrumentID, BucketDividendIncome), gross)
+	b.pair(b.inst(req.SleeveID, listing.QuoteAsset, req.InstrumentID, BucketTaxExpense), b.acct(req.SleeveID, listing.QuoteAsset, BucketSettledCash), tax)
+	return nil
+}
+
+func (g *GLControl) hasShort(sleeve string, id spec.InstrumentID) bool {
+	inst, err := g.instrument(id)
+	if err != nil {
+		return false
+	}
+	return g.balance(CoAKey{Realm: g.realm, SleeveID: sleeve, AssetID: inst.BaseCurrency, InstrumentID: id, Bucket: BucketShortInventory}).Sign() > 0
+}
+
+func (g *GLControl) applyRightsEntitlement(ctx caExecCtx) ([]JournalEntry, error) {
+	req := ctx.req
+	if ctx.shortQty.Sign() > 0 || g.hasShort(req.SleeveID, req.EntitlementInstrumentID) {
+		return nil, ErrShortCorpActionConflict
+	}
+	grantedQty, err := resolveActionTargetQty(ctx.openQty, req, ctx.inst.AllowFractionalQty)
+	if err != nil || grantedQty.Sign() <= 0 {
+		return nil, err
+	}
+	entInst, err := g.instrument(req.EntitlementInstrumentID)
+	if err != nil {
+		return nil, err
+	}
+	b := newEntryBuilder(g.realm)
+	b.pair(b.inst(req.SleeveID, entInst.BaseCurrency, req.EntitlementInstrumentID, BucketPositionInventory), b.acct(req.SleeveID, entInst.BaseCurrency, BucketTradingClearing), grantedQty)
+	g.appendOpenLot(CostLot{SleeveID: req.SleeveID, InstrumentID: req.EntitlementInstrumentID, Qty: grantedQty, OpenedAvailUs: req.AvailUs})
+	if g.entitlementSpecs[req.SleeveID] == nil {
+		g.entitlementSpecs[req.SleeveID] = make(map[spec.InstrumentID]EntitlementSpec)
+	}
+	g.entitlementSpecs[req.SleeveID][req.EntitlementInstrumentID] = EntitlementSpec{
+		UnderlyingInstrumentID: req.InstrumentID, SubscriptionPrice: req.CashPerShare, GrantAvailUs: req.AvailUs,
+	}
+	return b.postSlice(g, journalMeta{availUs: req.AvailUs, kind: "corp_action", corr: req.Correlation})
+}
+
+func (g *GLControl) applyRightsExercise(ctx caExecCtx) ([]JournalEntry, error) {
+	req := ctx.req
+	if ctx.shortQty.Sign() > 0 || g.hasShort(req.SleeveID, req.EntitlementInstrumentID) {
+		return nil, ErrShortCorpActionConflict
+	}
+	entInst, err := g.instrument(req.EntitlementInstrumentID)
+	if err != nil {
+		return nil, err
+	}
+	entQty := g.balance(CoAKey{Realm: g.realm, SleeveID: req.SleeveID, AssetID: entInst.BaseCurrency, InstrumentID: req.EntitlementInstrumentID, Bucket: BucketPositionInventory})
+	if entQty.Sign() <= 0 {
+		return nil, nil
+	}
+	if g.lockedQtyVal(req.SleeveID, entInst.BaseCurrency, req.EntitlementInstrumentID).Sign() > 0 {
+		return nil, ErrSharesLocked
+	}
+	exQty, err := resolveActionTargetQty(entQty, req, ctx.inst.AllowFractionalQty)
+	if err != nil {
+		return nil, err
+	}
+	entCost, err := g.consumeOpenLotsFIFO(req.SleeveID, req.EntitlementInstrumentID, entQty)
+	if err != nil {
+		return nil, err
+	}
+	g.deleteEntitlementSpec(req.SleeveID, req.EntitlementInstrumentID)
+	b := newEntryBuilder(g.realm)
+	b.pair(b.acct(req.SleeveID, entInst.BaseCurrency, BucketTradingClearing), b.inst(req.SleeveID, entInst.BaseCurrency, req.EntitlementInstrumentID, BucketPositionInventory), entQty)
+	if err := g.exerciseRightsBookOutcome(b, ctx, exQty, entCost); err != nil {
+		return nil, err
+	}
+	return b.postSlice(g, journalMeta{availUs: req.AvailUs, kind: "corp_action", corr: req.Correlation})
+}
+
+func (g *GLControl) deleteEntitlementSpec(sleeve string, entID spec.InstrumentID) {
+	if m := g.entitlementSpecs[sleeve]; m != nil {
+		delete(m, entID)
+		if len(m) == 0 {
+			delete(g.entitlementSpecs, sleeve)
+		}
+	}
+}
+
+func (g *GLControl) exerciseRightsBookOutcome(b *entryBuilder, ctx caExecCtx, exQty, entCost fixed.Int128) error {
+	req := ctx.req
+	if exQty.Sign() <= 0 {
+		b.pair(b.inst(req.SleeveID, ctx.listing.QuoteAsset, req.EntitlementInstrumentID, BucketRealizedPnL), b.inst(req.SleeveID, ctx.listing.QuoteAsset, req.EntitlementInstrumentID, BucketPositionCost), entCost)
+		return nil
+	}
+	subCost, err := exQty.MulDivCeil(req.CashPerShare, fixed.ScaleInt128)
+	if err != nil {
+		return err
+	}
+	if g.settledCash(req.SleeveID, ctx.listing.QuoteAsset).Cmp(subCost) < 0 {
 		return ErrInsufficientCash
 	}
-	nextCash, err := fixed.CheckedSub(l.Cash.Ticks(), subCost.Ticks())
+	b.pair(b.inst(req.SleeveID, ctx.listing.QuoteAsset, req.InstrumentID, BucketPositionCost), b.acct(req.SleeveID, ctx.listing.QuoteAsset, BucketSettledCash), subCost)
+	b.pair(b.inst(req.SleeveID, ctx.listing.QuoteAsset, req.InstrumentID, BucketPositionCost), b.inst(req.SleeveID, ctx.listing.QuoteAsset, req.EntitlementInstrumentID, BucketPositionCost), entCost)
+	b.pair(b.inst(req.SleeveID, ctx.inst.BaseCurrency, req.InstrumentID, BucketPositionInventory), b.acct(req.SleeveID, ctx.inst.BaseCurrency, BucketTradingClearing), exQty)
+	totalBasis, err := subCost.Add(entCost)
 	if err != nil {
 		return err
 	}
-	addedBasis, err := fixed.CheckedAdd(entPos.CostBasisTicks, subCost.Ticks())
-	if err != nil {
-		return err
+	g.appendOpenLot(CostLot{SleeveID: req.SleeveID, InstrumentID: req.InstrumentID, Qty: exQty, CostBasis: totalBasis, OpenedAvailUs: req.AvailUs})
+	return nil
+}
+
+func (g *GLControl) applyDelist(ctx caExecCtx) ([]JournalEntry, error) {
+	req, inst, listing := ctx.req, ctx.inst, ctx.listing
+	g.setLockedQtyVal(req.SleeveID, inst.BaseCurrency, req.InstrumentID, fixed.Int128{})
+	if ctx.openQty.IsZero() && ctx.shortQty.IsZero() {
+		return nil, nil
 	}
-	uPos := l.Positions[act.Symbol]
-	if uPos == nil {
-		uPos = &Position{Symbol: act.Symbol}
-		l.Positions[act.Symbol] = uPos
-	}
-	nextUQtyTicks, err := fixed.CheckedAdd(uPos.Qty.Ticks(), newQty.Ticks())
-	if err != nil {
-		return err
-	}
-	nextUQty, err := fixed.NewQty(nextUQtyTicks)
-	if err != nil {
-		return err
-	}
-	nextUBasis, err := fixed.CheckedAdd(uPos.CostBasisTicks, addedBasis)
-	if err != nil {
-		return err
-	}
-	if l.Accounting == AccountingFIFO {
-		lotPrice, err := splitLotCostPrice(addedBasis, newQty.Ticks())
+	b := newEntryBuilder(g.realm)
+	if ctx.openQty.Sign() > 0 {
+		proceeds, err := ctx.openQty.MulDivFloor(req.CashPerShare, fixed.ScaleInt128)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		uPos.Lots = append(uPos.Lots, TaxLot{
-			Qty:            newQty,
-			CostPrice:      lotPrice,
-			CostBasisTicks: addedBasis,
-			AcquiredDate:   act.Date,
-		})
-	} else {
-		uPos.Lots = nil
+		totalCost, err := g.consumeOpenLotsFIFO(req.SleeveID, req.InstrumentID, ctx.openQty)
+		if err != nil {
+			return nil, err
+		}
+		b.dr(b.acct(req.SleeveID, listing.QuoteAsset, BucketSettledCash), proceeds)
+		b.cr(b.inst(req.SleeveID, listing.QuoteAsset, req.InstrumentID, BucketPositionCost), totalCost)
+		b.signed(b.inst(req.SleeveID, listing.QuoteAsset, req.InstrumentID, BucketRealizedPnL), mustSub(totalCost, proceeds))
+		b.pair(b.acct(req.SleeveID, inst.BaseCurrency, BucketTradingClearing), b.inst(req.SleeveID, inst.BaseCurrency, req.InstrumentID, BucketPositionInventory), ctx.openQty)
 	}
-	l.Cash = fixed.NewCash(nextCash)
-	uPos.Qty = nextUQty
-	uPos.CostBasisTicks = nextUBasis
-	delete(l.Positions, act.EntitlementSymbol)
+	if ctx.shortQty.Sign() > 0 {
+		if err := g.delistShortLeg(b, ctx); err != nil {
+			return nil, err
+		}
+	}
+	if err := g.appendBorrowPayableOffsets(b, req.SleeveID, listing.QuoteAsset); err != nil {
+		return nil, err
+	}
+	return b.postSlice(g, journalMeta{availUs: req.AvailUs, kind: "corp_action", corr: req.Correlation})
+}
+
+func (g *GLControl) delistShortLeg(b *entryBuilder, ctx caExecCtx) error {
+	req, inst, listing := ctx.req, ctx.inst, ctx.listing
+	shortBasis, err := g.consumeShortLotsFIFO(req.SleeveID, req.InstrumentID, ctx.shortQty)
+	if err != nil {
+		return err
+	}
+	coverCost, err := ctx.shortQty.MulDivFloor(req.CashPerShare, fixed.ScaleInt128)
+	if err != nil {
+		return err
+	}
+	unsettledUsed, settledUsed, err := g.splitCoverSettlement(coverSettleReq{sleeve: req.SleeveID, id: req.InstrumentID, listing: listing, totalCashOut: coverCost, availUs: req.AvailUs})
+	if err != nil {
+		return err
+	}
+	b.dr(b.inst(req.SleeveID, listing.QuoteAsset, req.InstrumentID, BucketShortLiability), shortBasis)
+	b.cr(b.acct(req.SleeveID, listing.QuoteAsset, BucketUnsettledCash), unsettledUsed)
+	b.cr(b.acct(req.SleeveID, listing.QuoteAsset, BucketSettledCash), settledUsed)
+	b.signed(b.inst(req.SleeveID, listing.QuoteAsset, req.InstrumentID, BucketRealizedPnL), mustSub(coverCost, shortBasis))
+	b.pair(b.inst(req.SleeveID, inst.BaseCurrency, req.InstrumentID, BucketShortInventory), b.acct(req.SleeveID, inst.BaseCurrency, BucketTradingClearing), ctx.shortQty)
+	delete(g.lastBorrowAccrualUs, req.InstrumentID)
 	return nil
 }
 
-func (l *Ledger) applyCashDividendUnchecked(pos *Position, act CorpAction) error {
-	div, err := fixed.CalcNotionalFloor(act.CashPerShare, pos.Qty)
-	if err != nil {
-		return err
+func consumeLotsFIFO(lots *[]CostLot, sleeve string, id spec.InstrumentID, qty fixed.Int128) (fixed.Int128, error) {
+	var m errMath
+	var basis fixed.Int128
+	rem := qty
+	out := make([]CostLot, 0, len(*lots))
+	for _, lot := range *lots {
+		if lot.SleeveID != sleeve || lot.InstrumentID != id || rem.IsZero() {
+			out = append(out, lot)
+			continue
+		}
+		if lot.Qty.Cmp(rem) <= 0 {
+			basis = m.add(basis, lot.CostBasis)
+			rem = m.sub(rem, lot.Qty)
+			continue
+		}
+		partBasis := m.mulFloor(lot.CostBasis, rem, lot.Qty)
+		basis = m.add(basis, partBasis)
+		lot.Qty, lot.CostBasis = m.sub(lot.Qty, rem), m.sub(lot.CostBasis, partBasis)
+		lot.UnitCost = computeUnitCost(lot.CostBasis, lot.Qty)
+		rem = fixed.Int128{}
+		out = append(out, lot)
 	}
-	inc := fixed.NewCash(div.Ticks())
-	nextCash, err := l.Cash.Add(inc)
-	if err != nil {
-		return err
+	if m.err != nil {
+		return fixed.Int128{}, m.err
 	}
-	nextDiv, err := l.DividendsEarned.Add(inc)
-	if err != nil {
-		return err
+	if !rem.IsZero() {
+		return fixed.Int128{}, ErrConservationViolation
 	}
-	l.Cash = nextCash
-	l.DividendsEarned = nextDiv
-	return nil
-}
-
-func (l *Ledger) applyRightsEntitlementUnchecked(pos *Position, act CorpAction) error {
-	entTicks, err := fixed.MulDivFloor(pos.Qty.Ticks(), act.Num, act.Den)
-	if err != nil {
-		return err
-	}
-	wholeEnt := (entTicks / fixed.Scale) * fixed.Scale
-	if wholeEnt <= 0 {
-		return nil
-	}
-	entQty, err := fixed.NewQty(wholeEnt)
-	if err != nil {
-		return err
-	}
-	entPos := l.Positions[act.EntitlementSymbol]
-	if entPos == nil {
-		entPos = &Position{Symbol: act.EntitlementSymbol}
-		l.Positions[act.EntitlementSymbol] = entPos
-	}
-	nextQ, err := fixed.CheckedAdd(entPos.Qty.Ticks(), entQty.Ticks())
-	if err != nil {
-		return err
-	}
-	entPos.Qty, err = fixed.NewQty(nextQ)
-	if err != nil {
-		return err
-	}
-	if l.Accounting == AccountingFIFO {
-		zeroP, _ := fixed.NewPrice(0)
-		entPos.Lots = append(entPos.Lots, TaxLot{
-			Qty:            entQty,
-			CostPrice:      zeroP,
-			CostBasisTicks: 0,
-			AcquiredDate:   act.Date,
-		})
-	} else {
-		entPos.Lots = nil
-	}
-	return nil
-}
-
-func (l *Ledger) applyDelistUnchecked(pos *Position, act CorpAction) error {
-	proceeds, err := fixed.CalcNotionalFloor(act.CashPerShare, pos.Qty)
-	if err != nil {
-		return err
-	}
-	pnl, err := fixed.CheckedSub(proceeds.Ticks(), pos.CostBasisTicks)
-	if err != nil {
-		return err
-	}
-	nextCash, err := fixed.CheckedAdd(l.Cash.Ticks(), proceeds.Ticks())
-	if err != nil {
-		return err
-	}
-	nextRealized, err := fixed.CheckedAdd(l.RealizedPnL.Ticks(), pnl)
-	if err != nil {
-		return err
-	}
-	l.Cash = fixed.NewCash(nextCash)
-	l.RealizedPnL = fixed.NewCash(nextRealized)
-	delete(l.Positions, act.Symbol)
-	return nil
-}
-
-func (l *Ledger) applyCorpActionUnchecked(pos *Position, act CorpAction) error {
-	if !validAccounting(l.Accounting) {
-		return ErrInvalidAccounting
-	}
-	switch act.Kind {
-	case CorpCashDividend:
-		return l.applyCashDividendUnchecked(pos, act)
-	case CorpSplit:
-		return l.applySplitUnchecked(pos, act)
-	case CorpRightsEntitlement:
-		return l.applyRightsEntitlementUnchecked(pos, act)
-	case CorpDelist:
-		return l.applyDelistUnchecked(pos, act)
-	default:
-		return ErrInvalidAction
-	}
+	*lots = out
+	return basis, nil
 }

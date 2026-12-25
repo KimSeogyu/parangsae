@@ -12,11 +12,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/broker/kis"
-	"github.com/KimSeogyu/parangsae/internal/forward"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/venue/kis"
 )
 
 var (
@@ -67,9 +66,10 @@ func isKRXDailyBarFinal(d timeline.Date, collectedAtUs timeline.UtcMicros) bool 
 }
 
 func lastFinalKRXSession(onOrBefore timeline.Date, collectedAtUs timeline.UtcMicros) timeline.Date {
-	d := instrument.PrevOrSameKRXTradingDay(onOrBefore)
+	cal, _ := spec.CalendarByName("KRX")
+	d := cal.PrevOrSameTradingDay(onOrBefore)
 	for !isKRXDailyBarFinal(d, collectedAtUs) {
-		d = instrument.AddKRXTradingDays(d, -1)
+		d = cal.AddTradingDays(d, -1)
 	}
 	return d
 }
@@ -89,7 +89,7 @@ func dropUnfinishedSessionBars[T any](bars []T, barDate func(T) timeline.Date, c
 
 func kisDualBarDate(db kis.DualDailyBar) timeline.Date { return db.Bar.Date }
 
-func marketBarDate(b pit.MarketBar) timeline.Date { return b.Date }
+func marketBarDate(b timeline.BarPayload) timeline.Date { return b.Date }
 
 func (r barCacheRecord) heldSpans() []sessionSpan {
 	if len(r.Spans) > 0 {
@@ -112,8 +112,8 @@ func (r barCacheRecord) describes(barsSHA256 string) bool {
 	return r.BarsSHA256 == barsSHA256 && r.CollectedAtUs > 0 && !r.From.IsZero() && !r.To.IsZero() && !r.From.After(r.To)
 }
 
-func barCachePaths(outDir string, src barCacheSource, sym string) barCacheFiles {
-	dir := filepath.Join(outDir, src.dir)
+func barCachePaths(cacheDir string, src barCacheSource, sym string) barCacheFiles {
+	dir := filepath.Join(cacheDir, src.dir)
 	return barCacheFiles{bars: filepath.Join(dir, sym+".json"), record: filepath.Join(dir, sym+".collected.json")}
 }
 
@@ -122,8 +122,8 @@ func sha256Hex(raw []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func writeBarCache[T any](outDir string, src barCacheSource, sym string, cache barCache[T]) error {
-	files := barCachePaths(outDir, src, sym)
+func writeBarCache[T any](cacheDir string, src barCacheSource, sym string, cache barCache[T]) error {
+	files := barCachePaths(cacheDir, src, sym)
 	raw, err := json.Marshal(cache.bars)
 	if err != nil {
 		return err
@@ -134,13 +134,13 @@ func writeBarCache[T any](outDir string, src barCacheSource, sym string, cache b
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(files.record); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := opendart.RemoveCacheFile(files.record); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := forward.WriteFileAtomic(files.bars, raw, 0o600); err != nil {
+	if err := opendart.WriteCacheFile(files.bars, raw); err != nil {
 		return err
 	}
-	return forward.WriteFileAtomic(files.record, recRaw, 0o600)
+	return opendart.WriteCacheFile(files.record, recRaw)
 }
 
 func readBarCacheRecord(src barCacheSource, files barCacheFiles, barsRaw []byte) (barCacheRecord, error) {
@@ -163,8 +163,8 @@ func readBarCacheRecord(src barCacheSource, files barCacheFiles, barsRaw []byte)
 	return rec, nil
 }
 
-func readBarCache[T any](outDir string, src barCacheSource, sym string, barDate func(T) timeline.Date) (*barCache[T], error) {
-	files := barCachePaths(outDir, src, sym)
+func readBarCache[T any](cacheDir string, src barCacheSource, sym string, barDate func(T) timeline.Date) (*barCache[T], error) {
+	files := barCachePaths(cacheDir, src, sym)
 	raw, err := os.ReadFile(files.bars)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil

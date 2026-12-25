@@ -94,11 +94,11 @@ func (bc *boundaryChecker) checkEffectImport(filePath string, line int, impPath 
 	hasNetRead := hasNetReadEff(bc.policy, mod)
 	isLocalIPC := bc.policy.AllowedCaps[mod]["local_ipc"]
 	if isNetImport(impPath) && (!isLocalIPC || impPath != "net") && !hasNetRead {
-		bc.emit(filePath, line, "effect_net", fmt.Sprintf("module %s is not allowed net effect (%s)", mod, impPath))
+		bc.emit(filePath, line, "effect_market_net", fmt.Sprintf("module %s is not allowed market_net effect (%s)", mod, impPath))
 	}
-	hasNetWrite := bc.policy.AllowedCaps[mod]["live_order_submit"] || bc.policy.AllowedEff[mod]["exec_net"]
+	hasNetWrite := bc.policy.AllowedEff[mod]["exec_net"]
 	if isRPCOrSMTPImport(impPath) && !hasNetWrite {
-		bc.emit(filePath, line, "cap_live_order_submit", fmt.Sprintf("module %s may not import %s without live_order_submit capability", mod, impPath))
+		bc.emit(filePath, line, "effect_exec_net", fmt.Sprintf("module %s may not import %s without exec_net effect", mod, impPath))
 	}
 	if isProcessImport(impPath) && !bc.policy.AllowedEff[mod]["process"] {
 		bc.emit(filePath, line, "effect_process", fmt.Sprintf("module %s is not allowed process effect (%s)", mod, impPath))

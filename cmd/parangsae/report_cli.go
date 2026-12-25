@@ -5,14 +5,26 @@ import (
 	"os"
 
 	"github.com/KimSeogyu/parangsae/internal/court"
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/report"
+	"github.com/KimSeogyu/parangsae/internal/report"
 )
 
 func runCourtCLI(args []string) int {
+	return runCourtCLIWithEnv(args, courtEnv{})
+}
+
+func runCourtCLIWithEnv(args []string, env courtEnv) int {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	judged, code := runCourt(args, logger)
-	if judged == nil || judged.flags.reportHTMLOut == "" {
+	if env.registry == nil {
+		if reg, err := loadCLIRegistry("spec/markets", false); err == nil {
+			env.registry = reg
+		}
+	}
+	judged, code := runCourtWithEnv(args, env, logger)
+	if judged == nil {
+		return code
+	}
+	defer judged.close()
+	if judged.flags.reportHTMLOut == "" {
 		return code
 	}
 	if err := writeCourtTearsheetHTML(judged.request, judged.verdict, judged.flags.reportHTMLOut); err != nil {
@@ -23,11 +35,14 @@ func runCourtCLI(args []string) int {
 }
 
 func writeCourtTearsheetHTML(req court.TrialRequest, verdict court.Verdict, reportHTMLPath string) error {
-	devRun, err := court.DevRunOf(verdict)
+	bench, err := report.ExtractBenchmarkCurve(report.BenchmarkCurveRequest{
+		Factory:      req.FactFactory,
+		ManifestPath: req.DevManifestPath,
+		BenchmarkID:  req.BenchmarkID,
+		Interval:     req.EvalReturnInterval,
+	})
 	if err != nil {
 		return err
 	}
-	devStream := engine.FilterDevStream(req.Stream, req.Config.HoldoutStart)
-	bench := report.ExtractBenchmarkCurve(devStream, req.BenchmarkSymbol)
-	return report.WriteInternalHTMLFile(reportHTMLPath, verdict, devRun, bench)
+	return report.WriteInternalHTMLFile(reportHTMLPath, verdict, verdict.DevEquityCurve, bench)
 }

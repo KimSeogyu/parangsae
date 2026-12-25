@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -31,15 +30,17 @@ func TestW2CollectRejectsAFractionalSplitWithoutACashPrice(t *testing.T) {
 	}))
 	defer srv.Close()
 	dir := t.TempDir()
-	streamPath := filepath.Join(dir, "s.jsonl")
+	dsDir := filepath.Join(dir, "ds")
+	manifestPath := filepath.Join(dsDir, "manifest.json")
 	err := runCollectWithEnv([]string{
 		"--from=20241202",
 		"--to=20241230",
 		"--detail-ty=",
-		"--symbols=085370:KRX_KOSDAQ",
+		"--symbols=085370:KOSDAQ",
 		"--kis",
-		"--out-dir=" + filepath.Join(dir, "out"),
-		"--stream-out=" + streamPath,
+		"--cache-dir=" + filepath.Join(dir, "cache"),
+		"--out-dir=" + dsDir,
+		"--manifest-out=" + manifestPath,
 	}, wp5Env(t, srv, wp5KST(2025, time.January, 10, 12, 0)), wp5Logger(nil))
 	if !errors.Is(err, ErrSurvivorshipGap) {
 		t.Fatalf("expected a fractional SPLIT with cash_per_share 0 to stop collect, got %v", err)
@@ -49,7 +50,5 @@ func TestW2CollectRejectsAFractionalSplitWithoutACashPrice(t *testing.T) {
 			t.Fatalf("expected the error to name %q, got %v", want, err)
 		}
 	}
-	if _, statErr := os.Stat(streamPath); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("stream must not be written: %v", statErr)
-	}
+	wp5EnsureNoFile(t, manifestPath)
 }

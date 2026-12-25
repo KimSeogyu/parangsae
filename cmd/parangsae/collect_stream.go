@@ -4,35 +4,38 @@ import (
 	"context"
 	"errors"
 
-	"github.com/KimSeogyu/parangsae/internal/broker/kis"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/pit"
-	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
+	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/event/codec"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
+	"github.com/KimSeogyu/parangsae/internal/spec"
+	"github.com/KimSeogyu/parangsae/internal/storage/parquet"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/venue/kis"
 )
 
 func lastActiveKISDualBarDate(bars []kis.DualDailyBar) timeline.Date {
 	var last timeline.Date
 	for _, db := range bars {
 		b := db.Bar
-		if !b.IsDelisted && !b.IsHalted && b.Date.After(last) {
+		if !isBarDelisted(b) && !isBarHalted(b) && b.Date.After(last) {
 			last = b.Date
 		}
 	}
 	return last
 }
 
-func lastActiveBarDate(bars []pit.MarketBar) timeline.Date {
+func lastActiveBarDate(bars []timeline.BarPayload) timeline.Date {
 	var last timeline.Date
 	for _, b := range bars {
-		if !b.IsDelisted && !b.IsHalted && b.Date.After(last) {
+		if !isBarDelisted(b) && !isBarHalted(b) && b.Date.After(last) {
 			last = b.Date
 		}
 	}
 	return last
 }
 
-func hasAnyBarAfterDate(kisBars []kis.DualDailyBar, krxBars, fcBars []pit.MarketBar, after timeline.Date) bool {
+func hasAnyBarAfterDate(kisBars []kis.DualDailyBar, krxBars, fcBars []timeline.BarPayload, after timeline.Date) bool {
 	if len(kisBars) > 0 {
 		for _, db := range kisBars {
 			if db.Bar.Date.After(after) {
@@ -57,9 +60,10 @@ func (cs *collectState) symbolFinalSession(sym string, onOrAfter timeline.Date) 
 	if cs.usesFChartTier(sym) {
 		return lastFinalKRXSession(cs.endDate, cs.fchartRecBySym[sym].CollectedAtUs)
 	}
+	cal, _ := spec.CalendarByName("KRX")
 	for _, span := range cs.requiredSpans(sym) {
 		if !onOrAfter.After(span.To) {
-			return instrument.PrevOrSameKRXTradingDay(span.To)
+			return cal.PrevOrSameTradingDay(span.To)
 		}
 	}
 	return cs.lastFinalSession
@@ -102,32 +106,73 @@ func (cs *collectState) checkKISDelisted(ctx context.Context, sym string) bool {
 	return hasMeta && meta.IsDelisted
 }
 
-func (cs *collectState) appendDisclosureStreamRecords(out []streamjsonl.Record) ([]streamjsonl.Record, error) {
+func (cs *collectState) buildDisclosureFacts(acc *streamCollectAcc) error {
+	cal, err := spec.CalendarByName("KRX")
+	if err != nil {
+		return collectExitError{code: 1, err: err}
+	}
 	for _, ld := range cs.linkedDocs {
-		fam, ok := streamjsonl.DisclosureFamily(ld.Item.ReportNm)
-		if !ok {
+		if _, ok := codec.DisclosureFamily(ld.Item.ReportNm); !ok {
 			continue
 		}
-		sym := ld.Item.StockCode
-		fdt, err := parseFilingDate(ld.Item)
+		f, q, err := cs.convertOneDisclosure(ld, cal, acc)
 		if err != nil {
-			return nil, collectExitError{code: 1, err: err}
+			return collectExitError{code: 1, err: err}
 		}
-		mktStr, err := FormatMarket(cs.resolvedMarket[sym])
-		if err != nil {
-			return nil, collectExitError{code: 1, err: err}
+		acc.facts = append(acc.facts, f)
+		if q != nil {
+			acc.quarantined = append(acc.quarantined, *q)
 		}
-		out = append(out, streamjsonl.Record{
-			Kind: "disclosure", Date: fdt, EventTs: ld.EventTs, AvailableTs: ld.AvailableTs,
-			ReceivedTs: timeline.NewReceivedTs(ld.AvailableTs.Micros()), Symbol: sym, Market: mktStr,
-			Disclosure: &streamjsonl.Disclosure{
-				Family: fam, RceptNo: ld.Item.RceptNo, Supersedes: ld.Supersedes,
-				CorpCode: ld.Item.CorpCode, CorpName: ld.Item.CorpName,
-				ReportName: ld.Item.ReportNm, PlainText: ld.PlainText, TimeSource: ld.TimeSource,
-			},
-		})
 	}
-	return out, nil
+	return nil
+}
+
+func (cs *collectState) convertOneDisclosure(ld opendart.RawDisclosure, cal spec.Calendar, acc *streamCollectAcc) (timeline.Fact, *forward.QuarantinedDisclosureMeta, error) {
+	sym := ld.Item.StockCode
+	board := cs.resolvedBoard[sym]
+	key := acc.interner.Intern(krxBoardInstrumentID(board, sym), board)
+	in := event.DisclosureInput{
+		RceptNo: ld.Item.RceptNo, RceptDt: ld.Item.RceptDt, StockCode: sym,
+		CorpName: ld.Item.CorpName, ReportName: ld.Item.ReportNm, PlainText: ld.PlainText,
+	}
+	parsed, err := codec.ParseDisclosure(in)
+	if err != nil {
+		return timeline.Fact{}, nil, err
+	}
+	parsed.Supersedes = ld.Supersedes
+	if ld.AvailableTs > 0 {
+		parsed.AvailableTs = ld.AvailableTs
+	}
+	if parsed.EventDate.IsZero() {
+		if parsed.EventDate, err = parseFilingDate(ld.Item); err != nil {
+			return timeline.Fact{}, nil, err
+		}
+	}
+	fact, err := codec.ToDisclosureFact(parsed, key, cal, acc.nextSeq())
+	if err != nil {
+		return timeline.Fact{}, nil, err
+	}
+	if q, isQ := parsed.StreamPayload().(event.QuarantinedDisclosure); isQ {
+		meta := forward.QuarantinedDisclosureMeta{RceptNo: q.RceptNo, Family: string(q.Family), UnreadFields: q.UnreadFields}
+		return fact, &meta, nil
+	}
+	return fact, nil, nil
+}
+
+func (cs *collectState) appendSeriesFacts(acc *streamCollectAcc) {
+	for _, sr := range cs.importedSeries {
+		var key uint32
+		if sr.Symbol != "" {
+			board := cs.resolvedBoard[sr.Symbol]
+			if board == "" {
+				board = spec.BoardKOSPI
+			}
+			key = acc.interner.Intern(krxBoardInstrumentID(board, sr.Symbol), board)
+		}
+		evUs := int64(sr.Date.KSTDayStartMicros())
+		ts := timeline.Timestamps{SourceEvent: evUs, SourceAvailable: sr.AvailableTs, LocalReceived: sr.AvailableTs, IngestSeq: acc.nextSeq()}
+		acc.facts = append(acc.facts, timeline.NewSeriesFact(ts, key, sr))
+	}
 }
 
 func (cs *collectState) reconcileTargets(ctx context.Context, acc *streamCollectAcc) error {
@@ -144,10 +189,12 @@ func (cs *collectState) reconcileTargets(ctx context.Context, acc *streamCollect
 }
 
 func (cs *collectState) writeCollectStream(ctx context.Context) error {
+	cal, _ := spec.CalendarByName("KRX")
 	todayKST := timeline.DateFromKSTMicros(cs.collectStartUs)
 	acc := &streamCollectAcc{
-		windowNearLive: todayKST.DaysSince(instrument.PrevOrSameKRXTradingDay(cs.endDate)) <= 10,
-		reconciled:     make(map[string][]pit.MarketBar, len(cs.targetSyms)),
+		windowNearLive: todayKST.DaysSince(cal.PrevOrSameTradingDay(cs.endDate)) <= 10,
+		interner:       spec.NewMutableInternerFrom(nil),
+		reconciled:     make(map[string][]timeline.BarPayload, len(cs.targetSyms)),
 		delistAvail:    make(map[string]timeline.UtcMicros, len(cs.targetSyms)),
 	}
 	if err := cs.reconcileTargets(ctx, acc); err != nil {
@@ -162,27 +209,40 @@ func (cs *collectState) writeCollectStream(ctx context.Context) error {
 	if err := cs.enforceBarsReachWindowEnd(acc); err != nil {
 		return err
 	}
-	allRecords, err := cs.appendDisclosureStreamRecords(acc.records)
-	if err != nil {
+	if err := cs.buildDisclosureFacts(acc); err != nil {
 		return err
 	}
-	for _, sr := range cs.importedSeries {
-		allRecords = append(allRecords, streamjsonl.Record{
-			Kind: "series", Date: sr.Date, EventTs: timeline.NewEventTs(sr.Date.KSTDayStartMicros()),
-			AvailableTs: sr.AvailableTs, ReceivedTs: timeline.NewReceivedTs(sr.AvailableTs.Micros()),
-			Symbol: sr.Symbol, Series: &streamjsonl.Series{
-				Series: sr.Series, Unit: sr.Unit, Value: sr.Value, ScaleExp: sr.ScaleExp, RevisionID: sr.RevisionID,
-			},
-		})
+	cs.appendSeriesFacts(acc)
+	return cs.commitParquetDataset(acc)
+}
+
+func (cs *collectState) commitParquetDataset(acc *streamCollectAcc) error {
+	if len(acc.quarantined) > 0 {
+		cs.logger.Warn("quarantined unreadable disclosures", "count", len(acc.quarantined), "quarantined", acc.quarantined)
 	}
-	if err := WriteStreamJSONL(cs.opt.streamOut, allRecords); err != nil {
-		cs.logger.Error("write stream jsonl failed", "path", cs.opt.streamOut, "err", err)
+	meta := parquet.WriteMeta{
+		Split: cs.opt.split, BarInterval: cs.opt.interval, AssetClass: spec.AssetClass(cs.opt.assetClass),
+		Interner: acc.interner, QuarantinedDisclosures: acc.quarantined,
+	}
+	if cs.opt.split == "holdout" {
+		meta.HoldoutStart, meta.HoldoutEnd = cs.holdoutStart.ISO(), cs.holdoutEnd.ISO()
+	}
+	bw, err := parquet.NewBucketWriter(cs.opt.outDir, cs.opt.manifestOut, meta, false)
+	if err != nil {
+		cs.logger.Error("init parquet writer failed", "err", err)
 		return collectExitError{code: 1, err: err}
 	}
-	if _, _, err := loadReportedStream(cs.opt.streamOut, cs.logger); err != nil {
-		cs.logger.Error("written stream jsonl does not load", "path", cs.opt.streamOut, "err", err)
+	defer func() { _ = bw.Close() }()
+	for _, f := range acc.facts {
+		if err := bw.Add(f); err != nil {
+			cs.logger.Error("add parquet fact failed", "kind", f.Kind.String(), "err", err)
+			return collectExitError{code: 1, err: err}
+		}
+	}
+	if _, err := bw.Commit(); err != nil {
+		cs.logger.Error("commit parquet dataset failed", "err", err)
 		return collectExitError{code: 1, err: err}
 	}
-	cs.logger.Info("canonical stream jsonl written", "path", cs.opt.streamOut, "records", len(allRecords))
+	cs.logger.Info("parquet dataset written", "out_dir", cs.opt.outDir, "manifest", cs.opt.manifestOut, "facts", len(acc.facts))
 	return nil
 }

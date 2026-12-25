@@ -18,9 +18,11 @@ func (c *typeCheckCtx) walkCompositeLit(x *ast.CompositeLit) {
 	}
 	c.checkTransportLiteral(x, baseType)
 	if !c.allowNetWrite && typeAllocatesTarget(baseType, matchHTTPRequest, make(map[types.Type]bool)) {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not construct net/http.Request literal without live_order_submit capability", c.unit.modName))
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not construct net/http.Request literal without exec_net effect", c.unit.modName))
 	}
-	c.checkRunConfigPositional(x, baseType)
+	if !c.allowHoldoutRead && typeAllocatesTarget(baseType, c.matchHoldoutToken, make(map[types.Type]bool)) {
+		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not construct holdout token literal without holdout_read capability", c.unit.modName))
+	}
 	c.checkCompositeLitInterfaceFlow(x, baseType)
 }
 
@@ -34,20 +36,8 @@ func (c *typeCheckCtx) checkTransportLiteral(x *ast.CompositeLit, baseType types
 			continue
 		}
 		if keyIdent, ok := kv.Key.(*ast.Ident); ok && httpTransportDialFields[keyIdent.Name] {
-			c.emit(c.fset.Position(kv.Pos()), "cap_live_order_submit", fmt.Sprintf("module %s may not configure net/http.Transport.%s without live_order_submit capability", c.unit.modName, keyIdent.Name))
+			c.emit(c.fset.Position(kv.Pos()), "effect_exec_net", fmt.Sprintf("module %s may not configure net/http.Transport.%s without exec_net effect", c.unit.modName, keyIdent.Name))
 		}
-	}
-}
-
-func (c *typeCheckCtx) checkRunConfigPositional(x *ast.CompositeLit, baseType types.Type) {
-	if c.allowHoldoutRead || len(x.Elts) == 0 {
-		return
-	}
-	if !isTargetNamedOrDefinedStruct(baseType, c.enginePkgPath, "RunConfig") && !hasHoldoutRunConfigField(baseType, c.enginePkgPath) {
-		return
-	}
-	if _, isKV := x.Elts[0].(*ast.KeyValueExpr); !isKV {
-		c.emit(c.fset.Position(x.Pos()), "cap_holdout_read", fmt.Sprintf("module %s may not construct positional %s.RunConfig literal without holdout_read capability", c.unit.modName, c.enginePkgPath))
 	}
 }
 

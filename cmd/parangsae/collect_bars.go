@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/KimSeogyu/parangsae/internal/forward"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/venue/kis"
 )
 
 func (cs *collectState) loadKRXRawCSVBars() error {
@@ -27,7 +27,7 @@ func (cs *collectState) loadKRXRawCSVBars() error {
 			return collectExitError{code: 1, err: statErr}
 		}
 		bars, err := LoadKRXRawCSV(krxCSVRequest{
-			path: csvPath, symbol: sym, market: cs.resolvedMarket[sym],
+			path: csvPath, symbol: sym, board: cs.resolvedBoard[sym],
 			fromDate: cs.bgnDate, toDate: cs.endDate,
 		})
 		if err != nil {
@@ -48,11 +48,6 @@ func (cs *collectState) persistSymbolCorpActions(sym string, actions []opendart.
 		if !act.RceptDate.IsZero() && act.RceptDate.After(cs.endDate) {
 			continue
 		}
-		afterHoldout := (!act.RceptDate.IsZero() && act.RceptDate.After(cs.holdoutCutoff)) ||
-			(!act.EffectiveDate.IsZero() && act.EffectiveDate.After(cs.holdoutCutoff))
-		if !cs.opt.allowHoldout && afterHoldout {
-			continue
-		}
 		persisted = append(persisted, act)
 	}
 	if len(persisted) == 0 {
@@ -62,8 +57,8 @@ func (cs *collectState) persistSymbolCorpActions(sym string, actions []opendart.
 	if err != nil {
 		return collectExitError{code: 1, err: err}
 	}
-	actPath := filepath.Join(cs.opt.outDir, "corp_actions", fmt.Sprintf("%s_%s_%s.json", sym, cs.bgnDate.Compact(), cs.endDate.Compact()))
-	if err := forward.WriteFileAtomic(actPath, raw, 0o600); err != nil {
+	actPath := filepath.Join(cs.opt.cacheDir, "corp_actions", fmt.Sprintf("%s_%s_%s.json", sym, cs.bgnDate.Compact(), cs.endDate.Compact()))
+	if err := opendart.WriteCacheFile(actPath, raw); err != nil {
 		return collectExitError{code: 1, err: err}
 	}
 	return nil
@@ -74,7 +69,7 @@ func (cs *collectState) resolveCorpCode(ctx context.Context, dc *opendart.Client
 		return code, corpTable, nil
 	}
 	if corpTable == nil {
-		loaded, err := dc.FetchCorpCodesCached(ctx, cs.opt.outDir)
+		loaded, err := dc.FetchCorpCodesCached(ctx, cs.opt.cacheDir)
 		if err != nil {
 			cs.logger.Error("fetch opendart corp codes failed", "err", err)
 			return "", nil, collectExitError{code: 1, err: err}
@@ -129,17 +124,47 @@ func (cs *collectState) fetchCorpActions(ctx context.Context) error {
 
 func (cs *collectState) corpQueryEndDate(sym string) timeline.Date {
 	corpQueryEnd := cs.endDate
-	if (cs.opt.useFChart || cs.usesFChartTier(sym)) && cs.opt.allowHoldout {
-		if todayKST := timeline.DateFromKSTMicros(cs.collectStartUs); todayKST.After(corpQueryEnd) {
-			corpQueryEnd = todayKST
-		}
-	}
-	if !cs.opt.allowHoldout && corpQueryEnd.After(cs.holdoutCutoff) {
-		corpQueryEnd = cs.holdoutCutoff
+	if cs.opt.split == "holdout" && !cs.holdoutEnd.IsZero() && corpQueryEnd.After(cs.holdoutEnd) {
+		corpQueryEnd = cs.holdoutEnd
 	}
 	delisted := cs.fileMarketMap[sym].DelistDate
 	if !delisted.IsZero() && delisted.Before(corpQueryEnd) && !delisted.Before(cs.bgnDate) {
 		corpQueryEnd = delisted
 	}
 	return corpQueryEnd
+}
+
+type delistDateWindow struct {
+	endDate     timeline.Date
+	tLast       timeline.Date
+	windowFinal timeline.Date
+}
+
+func lookupDelistFromMap(entry marketMapEntry, ok bool, win delistDateWindow) DelistInfo {
+	if !ok || !entry.HasDelist {
+		return DelistInfo{}
+	}
+	if !entry.DelistDate.IsZero() {
+		if !entry.DelistDate.After(win.endDate) {
+			return DelistInfo{IsDelisted: true, DelistDate: entry.DelistDate, CashPerShare: entry.CashPerShare}
+		}
+		return DelistInfo{}
+	}
+	if entry.IsDelisted && !win.tLast.IsZero() && win.tLast.Before(win.windowFinal) {
+		return DelistInfo{IsDelisted: true, CashPerShare: entry.CashPerShare}
+	}
+	return DelistInfo{}
+}
+
+func lastActiveSymbolDate(kisBars []kis.DualDailyBar, krxBars, fcBars []timeline.BarPayload) timeline.Date {
+	switch {
+	case len(kisBars) > 0:
+		return lastActiveKISDualBarDate(kisBars)
+	case len(krxBars) > 0:
+		return lastActiveBarDate(krxBars)
+	case len(fcBars) > 0:
+		return lastActiveBarDate(fcBars)
+	default:
+		return timeline.Date{}
+	}
 }

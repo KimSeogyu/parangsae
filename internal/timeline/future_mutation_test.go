@@ -2,29 +2,33 @@ package timeline
 
 import (
 	"errors"
-	"fmt"
 	"math/rand/v2"
 	"testing"
+
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 func mutationTestFacts(rng *rand.Rand, n int) []Fact {
 	facts := make([]Fact, n)
 	for i := range facts {
-		us := UtcMicros(100 + 10*rng.IntN(n/3+1))
-		facts[i] = Fact{
-			TS:      Timestamps{Event: NewEventTs(us), Available: NewAvailableTs(us + UtcMicros(rng.IntN(3)))},
-			Seq:     uint64(i + 1),
-			Symbol:  fmt.Sprintf("S%d", rng.IntN(4)),
-			Kind:    FactBar,
-			Payload: int64(i),
-		}
+		us := int64(100 + 10*rng.IntN(n/3+1))
+		facts[i] = NewBarFact(
+			Timestamps{
+				SourceEvent:     us,
+				SourceAvailable: us + int64(rng.IntN(3)),
+				IngestSeq:       uint64(i + 1),
+			},
+			uint32(1+rng.IntN(4)),
+			BarPayload{Close: fixed.Int128FromRaw(int64(i))},
+		)
 	}
 	return facts
 }
 
 func delayAndNegate(f Fact) Fact {
-	f.Payload = -f.Payload.(int64) - 1
-	f.TS.Available = NewAvailableTs(f.TS.Available.Micros() + UtcMicros(f.Seq%5))
+	neg, _ := f.Slots[3].Neg()
+	f.Slots[3] = neg
+	f.TS.SourceAvailable += int64(f.TS.IngestSeq % 5)
 	return f
 }
 
@@ -48,7 +52,7 @@ func mutatedAfterOracle(t *testing.T, s *Stream, cutoff DecisionTime, mutate fun
 	t.Helper()
 	facts := streamFacts(s)
 	for i, f := range facts {
-		if f.TS.Available.Micros() > cutoff.Micros() {
+		if f.TS.SourceAvailable > int64(cutoff.Micros()) {
 			facts[i] = mutate(f)
 		}
 	}
@@ -57,6 +61,25 @@ func mutatedAfterOracle(t *testing.T, s *Stream, cutoff DecisionTime, mutate fun
 		t.Fatal(err)
 	}
 	return streamFacts(want)
+}
+
+func TestHorizonWatermarkMonotonic(t *testing.T) {
+	var hw HorizonWatermark
+	if hw.Current() != 0 {
+		t.Fatalf("expected 0 initial watermark")
+	}
+	if got := hw.Advance(500); got != 500 || hw.Current() != 500 {
+		t.Fatalf("Advance(500) = %d", got)
+	}
+	if got := hw.Advance(300); got != 500 || hw.Current() != 500 {
+		t.Fatalf("Advance(300) regressed to %d", got)
+	}
+	if got := AdvanceHorizonWatermark(500, 400); got != 500 {
+		t.Fatalf("AdvanceHorizonWatermark regressed to %d", got)
+	}
+	if got := AdvanceHorizonWatermark(500, 900); got != 900 {
+		t.Fatalf("AdvanceHorizonWatermark(500, 900) = %d", got)
+	}
 }
 
 func TestMutateFutureEqualsMutatingEveryFactAfterEachCutoff(t *testing.T) {
@@ -112,7 +135,7 @@ func assertStreamViewsAgree(t *testing.T, s *Stream) {
 				t.Fatalf("causal slice at %d exposes a wrong fact %d", dt.Micros(), i)
 			}
 		}
-		if n := len(visible); n < len(facts) && facts[n].TS.Available.Micros() <= dt.Micros() {
+		if n := len(visible); n < len(facts) && facts[n].TS.SourceAvailable <= int64(dt.Micros()) {
 			t.Fatalf("causal slice at %d hides visible fact %d", dt.Micros(), n)
 		}
 	}
@@ -169,8 +192,8 @@ func TestMutateFutureRejectsOnlyViolationsAfterTheCutoff(t *testing.T) {
 	times := s.DecisionTimes()
 	breaks := times[3]
 	mutation := s.MutateFuture(func(f Fact) Fact {
-		if f.TS.Available.Micros() == breaks.Micros() {
-			f.TS.Event, f.TS.Available = NewEventTs(1), NewAvailableTs(1)
+		if f.TS.SourceAvailable == int64(breaks.Micros()) {
+			f.TS.SourceEvent, f.TS.SourceAvailable = 1, 1
 		}
 		return f
 	})

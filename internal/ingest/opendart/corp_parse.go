@@ -1,6 +1,7 @@
 package opendart
 
 import (
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -40,6 +41,18 @@ func parseOpenDARTDate(raw string) (timeline.Date, bool) {
 	return dt, true
 }
 
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func parseOpenDARTInt(raw string) (int64, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" || s == "-" {
@@ -74,20 +87,49 @@ func isExplicitZeroNumeric(raw string) bool {
 	return hasZero
 }
 
-func parseOpenDARTRatioTicks(raw string) (int64, bool) {
+func parseOpenDARTRatio(raw string) (fixed.Int128, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" || s == "-" {
-		return 0, false
+		return fixed.Int128{}, false
 	}
 	s = strings.ReplaceAll(s, ",", "")
-	if dot := strings.IndexByte(s, '.'); dot >= 0 && len(s)-(dot+1) > 8 {
-		s = s[:dot+1+8]
+	if dot := strings.IndexByte(s, '.'); dot >= 0 && len(s)-(dot+1) > 12 {
+		s = s[:dot+1+12]
 	}
-	ticks, err := fixed.ParseDecimal(s)
-	if err != nil || ticks <= 0 {
-		return 0, false
+	v, err := fixed.ParseInt128(s)
+	if err != nil || v.Sign() <= 0 {
+		return fixed.Int128{}, false
 	}
-	return ticks, true
+	return v, true
+}
+
+func bigIntToRawInt64(v *big.Int) (int64, error) {
+	if v.Sign() < 0 || v.BitLen() > 127 {
+		return 0, fixed.ErrOverflow
+	}
+	var buf [16]byte
+	v.FillBytes(buf[:])
+	return fixed.Int128FromBytes16(buf).RawToInt64()
+}
+
+func reduceRatio128(num, den fixed.Int128) (int64, int64, error) {
+	if num.Sign() <= 0 || den.Sign() <= 0 {
+		return 0, 0, fixed.ErrNegative
+	}
+	nb := num.BigInt()
+	db := den.BigInt()
+	g := new(big.Int).GCD(nil, nil, nb, db)
+	nb.Quo(nb, g)
+	db.Quo(db, g)
+	n64, err := bigIntToRawInt64(nb)
+	if err != nil {
+		return 0, 0, err
+	}
+	d64, err := bigIntToRawInt64(db)
+	if err != nil {
+		return 0, 0, err
+	}
+	return n64, d64, nil
 }
 
 func parseRceptDate(rceptNo, rceptDt string) (timeline.Date, error) {

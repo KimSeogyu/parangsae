@@ -209,18 +209,11 @@ var (
 		"Sendmsg":     true,
 		"SendmsgN":    true,
 	}
-	holdoutEngineSymbols = map[string]bool{
-		"HoldoutUnlockToken":    true,
-		"HoldoutSession":        true,
-		"NewHoldoutUnlockToken": true,
-		"AuthorizeHoldout":      true,
-	}
-	holdoutRunConfigFields = map[string]bool{
-		"AllowHoldout":   true,
-		"UnlockToken":    true,
-		"HoldoutSession": true,
-	}
-	holdoutRunConfigMethods = map[string]bool{
-		"AuthorizeHoldout": true,
+	forwardFSWriteCalls = map[string]bool{
+		"WriteFileAtomic": true,
+		"RemoveFile":      true,
+		"SyncDir":         true,
+		"AcquireFileLock": true,
+		"VerifyWritable":  true,
 	}
 )

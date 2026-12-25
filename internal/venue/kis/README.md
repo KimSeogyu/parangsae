@@ -1,0 +1,23 @@
+# `internal/venue/kis`
+
+## Overview
+`internal/venue/kis` implements the Phase 1 read-only Korea Investment & Securities (KIS) OpenAPI market-data adapter (`QuoteClient`) over [internal/venue/venuehttp](../venuehttp/README.md) and [internal/secrets](../../secrets/README.md). It uses `fixed.Int128` (`10^12` scale), `timeline.BarPayload`, and `spec.Board` / `spec.Env` / `spec.Registry` with zero floating-point arithmetic, zero `unsafe` or `reflect` in production code, and zero direct filesystem writes (`"market_net"` effect only; no `"fs_write"` or `"exec_net"`).
+
+## Interface
+- `type QuoteConfig struct` (`[quote_config.go:QuoteConfig]`), `func LoadQuoteConfigFromStore(store *secrets.Store) (QuoteConfig, error)` (`[quote_config.go:LoadQuoteConfigFromStore]`), and `func CredentialStatus(store *secrets.Store, env spec.Env) []secrets.FieldStatus` (`[quote_config.go:CredentialStatus]`): Resolves live quote credentials (`KIS_LIVE_APP_KEY`/`KIS_LIVE_APP_SECRET`, falling back to `KIS_APP_KEY`/`KIS_APP_SECRET`) without reading account numbers, redacts secrets in `String()`/`GoString()`, and reports the 3 required (`app_key`, `app_secret`, `account_no`) plus 1 optional (`prod_code`) credential status entries.
+- `type QuoteClient struct` (`[quote_client.go:QuoteClient]`), `func NewQuoteClient(cfg QuoteConfig) (*QuoteClient, error)` (`[quote_client.go:NewQuoteClient]`): Read-only client validated against `QuoteConfig.Registry` (`spec.VenueIDKRX`, `spec.EnvLive`) that exposes only `FetchSymbolMeta` (`[quote_client.go:(*QuoteClient).FetchSymbolMeta]`) and `FetchDailyDualOHLCV` (`[quote_client.go:(*QuoteClient).FetchDailyDualOHLCV]`).
+- `type SymbolMeta struct` (`[client_base.go:SymbolMeta]`), `type DualDailyBar struct` (`[client_base.go:DualDailyBar]`), `type DualOHLCVRequest struct` (`[client_base.go:DualOHLCVRequest]`): `spec.Board`-typed KRX symbol metadata and dual raw/adjusted daily OHLCV bars (`timeline.BarPayload` + `fixed.Int128` `AdjClose`).
+- `const DailyRowFinalAfterClose` (`[client_base.go:DailyRowFinalAfterClose]`): 150-minute post-close finality offset (`18:00` KST).
+- `func (db DualDailyBar) HasAdjFactor() bool` (`[adj_factor.go:DualDailyBar.HasAdjFactor]`), `func AdjFactorCross(prev, cur DualDailyBar) *big.Int` (`[adj_factor.go:AdjFactorCross]`), `func ClassifyAdjFactorStep(prev, cur DualDailyBar) AdjFactorStep` (`[adj_factor.go:ClassifyAdjFactorStep]`): Exact `Int128.BigInt()` cross-product adjustment-factor step classifier (`AdjFactorFlat`, `AdjFactorUp`, `AdjFactorDown`).
+
+## Invariants
+- Endpoint allowlisting and read-only transport: `[quote_config.go:quoteServerURL]` rejects the KIS paper host, URL paths/queries/fragments/userinfo, and endpoints not allowlisted for `spec.VenueIDKRX` + `spec.EnvLive` in `QuoteConfig.Registry`. `[quote_client.go:NewQuoteClient]` wraps `http.DefaultTransport` in `venuehttp.QuoteOnlyTransport` allowing only `POST /oauth2/tokenP` and `GET /uapi/domestic-stock/v1/quotations/...` (`[quote_client.go:allowsQuoteRequest]`), and `[client_base.go:newPacedClient]` configures `venuehttp.RefuseRedirects`.
+- Delegated OAuth token RPC and token cache I/O: `[token.go:(*client).fetchTokenBody]` sends `POST /oauth2/tokenP` strictly via `venuehttp.PostReadRPC`, and `[token.go:(*client).loadCachedToken]`, `[token.go:(*client).saveCachedToken]`, and `[token.go:(*client).invalidateToken]` delegate `0600` cache file reads/writes exclusively to `secrets.ReadTokenCacheFile` and `secrets.WriteTokenCacheFile`.
+- Header-only request mutation and bounded reads: `[transport.go:(*client).setHeaders]` mutates `http.Header` directly (without passing `*http.Request` across helper calls), `[transport.go:(*client).pace]` reserves monotonic cancellation-safe intervals, `[http_transient.go:(*client).readTransportBody]` enforces `MaxResponseBytes` via `[client_base.go:readBounded]` (`venuehttp.ReadBounded`), and `[scrub.go:(*client).apiErrorWithToken]` scrubs error payloads against the token used in that request.
+- Backward dual-series pagination and OHLC validation: `[market_data.go:(*client).fetchDailyDualOHLCV]` fetches raw (`adjFlag="1"`) and adjusted (`adjFlag="0"`) daily series starting `AddTradingDays(FromDate, -5)` via `spec.CalendarByName("KRX")`, checks overlapping page joins in `[market_data.go:(*client).fetchDailySeries]`, seeds `PrevClose`, and emits `timeline.FactFlagBarHalted` / `timeline.FactFlagBarVerifiedRaw` flags.
+
+## Side Effects
+- Holds `"market_net"` only in Phase 1 (outbound `GET` quotation requests and delegated `venuehttp.PostReadRPC` token issuance); zero `"fs_write"` or `"exec_net"` permissions.
+
+## Verification
+- Run: `go test -count=1 -race ./internal/venue/kis`

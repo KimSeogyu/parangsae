@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,34 +14,83 @@ import (
 
 type wp6CourtFixture struct {
 	dir, prereg, dev, hold, canonical string
+	env                               courtEnv
+}
+
+type wp6TestSigner struct {
+	keyID string
+	pub   []byte
+	priv  ed25519.PrivateKey
+}
+
+func (s *wp6TestSigner) KeyID() string                   { return s.keyID }
+func (s *wp6TestSigner) PublicKey() []byte               { return append([]byte(nil), s.pub...) }
+func (s *wp6TestSigner) Sign(msg []byte) ([]byte, error) { return ed25519.Sign(s.priv, msg), nil }
+
+func wp6ZeroCheckpoint() *forward.TrialLogCheckpoint {
+	return &forward.TrialLogCheckpoint{
+		PrefixBytes:  0,
+		PrefixSHA256: forward.SHA256Bytes(nil),
+	}
+}
+
+func wp6TestKeyringAndSigner(t *testing.T) (forward.ReceiptSigner, *forward.Keyring) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := &wp6TestSigner{keyID: "wp6-test-key", pub: pub, priv: priv}
+	kr := &forward.Keyring{
+		SchemaVersion: 2,
+		Keys: []forward.KeyringEntry{{
+			KeyID:        "wp6-test-key",
+			PubKeyBase64: base64.StdEncoding.EncodeToString(pub),
+			CreatedAt:    "2026-12-01T00:00:00Z",
+		}},
+	}
+	return signer, kr
 }
 
 func wp6NewCourtFixture(t *testing.T) wp6CourtFixture {
 	t.Helper()
 	dir := courtTestRepo(t, "github.com/KimSeogyu/parangsae")
+	signer, kr := wp6TestKeyringAndSigner(t)
 	f := wp6CourtFixture{
 		dir:       dir,
 		prereg:    filepath.Join(dir, "research", "prereg", "prereg.md"),
-		dev:       filepath.Join(dir, "dev.jsonl"),
-		hold:      filepath.Join(dir, "hold.jsonl"),
+		dev:       buildCLITenderManifest(t, filepath.Join(dir, "dev_ds"), "dev", "", "", 2024, 25),
+		hold:      buildCLITenderManifest(t, filepath.Join(dir, "hold_ds"), "holdout", "2025-01-01", "2025-12-31", 2025, 10),
 		canonical: filepath.Join(dir, "research", "prereg", "trials.jsonl"),
+		env: courtEnv{
+			checkpoint: wp6ZeroCheckpoint(),
+			keyring:    kr,
+			signer:     signer,
+		},
 	}
 	if err := os.WriteFile(f.prereg, []byte("# Frozen WP6 Canonical Trial Log Prereg\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteStreamJSONL(f.dev, buildCLITenderRecords(2024, 5)); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteStreamJSONL(f.hold, buildCLITenderRecords(2025, 3)); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(t.TempDir())
 	return f
 }
 
+func (f wp6CourtFixture) withPrereg(prereg string) wp6CourtFixture {
+	f.prereg = prereg
+	return f
+}
+
 func (f wp6CourtFixture) court(hyp string, extra ...string) int {
-	args := []string{"court", "--strategy=tender", "--hypothesis=" + hyp, "--prereg=" + f.prereg, "--stream=" + f.dev}
-	return run(append(args, extra...))
+	args := []string{
+		"--strategy=tender",
+		"--asset-class=KRX_EQUITY",
+		"--hypothesis=" + hyp,
+		"--prereg=" + f.prereg,
+		"--dev-manifest=" + f.dev,
+		"--initial-capital=KRW:100000000",
+		"--reporting-currency=KRW",
+	}
+	return runCourtCLIWithEnv(append(args, extra...), f.env)
 }
 
 func wp6FileBytes(t *testing.T, p string) []byte {
@@ -67,9 +118,9 @@ func TestWP6CourtCountsEveryPreregOfTheRepositoryInOneLog(t *testing.T) {
 			t.Fatalf("--prereg=%s lives in research/prereg and must be judged, got exit %d", prereg, rc)
 		}
 	}
-	rows, err := forward.ReadTrials(f.canonical)
-	if err != nil || len(rows) != 3 {
-		t.Fatalf("every run must be counted in research/prereg/trials.jsonl: rows=%+v err=%v", rows, err)
+	tlog, err := forward.ReadTrialLog(f.canonical)
+	if err != nil || len(tlog.TrialsV2) != 3 {
+		t.Fatalf("every run must be counted in research/prereg/trials.jsonl: rows=%d err=%v", len(tlog.TrialsV2), err)
 	}
 	wp6AssertAbsent(t, filepath.Join("data", "trials.jsonl"))
 	wp6AssertAbsent(t, filepath.Join(filepath.Dir(nested), "trials.jsonl"))
@@ -87,13 +138,11 @@ func TestWP6CourtHasNoTrialLogFlag(t *testing.T) {
 
 func wp6ReceiptM(t *testing.T, receipt string) int {
 	t.Helper()
-	var v struct {
-		M int `json:"cumulative_trials_m"`
-	}
+	var v forward.SignedReceiptV2
 	if err := json.Unmarshal(wp6FileBytes(t, receipt), &v); err != nil {
 		t.Fatal(err)
 	}
-	return v.M
+	return v.Payload.CumulativeTrialsM
 }
 
 func TestWP6CourtScratchTuningNeverPassesAndNeverCounts(t *testing.T) {
@@ -109,10 +158,12 @@ func TestWP6CourtScratchTuningNeverPassesAndNeverCounts(t *testing.T) {
 	f.court("H_TUNE")
 	f.court("H_TUNE_RENAMED")
 	rcpt := filepath.Join(f.dir, "final.json")
-	f.court("H_TUNE", "--holdout-stream="+f.hold, "--unlock-holdout", "--receipt-out="+rcpt)
-	rows, err := forward.ReadTrials(f.canonical)
-	if err != nil || len(rows) != 4 {
-		t.Fatalf("every court run, same or renamed hypothesis, must land in the canonical log: rows=%d err=%v", len(rows), err)
+	if rc := f.court("H_TUNE", "--holdout-manifest="+f.hold, "--holdout-start=2025-01-01", "--holdout-end=2025-12-31", "--unlock-holdout", "--receipt-out="+rcpt); rc != 0 {
+		t.Fatalf("unlock exit=%d, want 0", rc)
+	}
+	tlog, err := forward.ReadTrialLog(f.canonical)
+	if err != nil || len(tlog.TrialsV2) != 4 {
+		t.Fatalf("every court run must land in canonical log: rows=%d err=%v", len(tlog.TrialsV2), err)
 	}
 	if m := wp6ReceiptM(t, rcpt); m != 4 {
 		t.Fatalf("the unlock receipt must count all 4 canonical trials as M, got M=%d", m)
@@ -122,20 +173,20 @@ func TestWP6CourtScratchTuningNeverPassesAndNeverCounts(t *testing.T) {
 func TestWP6CourtHoldoutUnlockOnlyOnCanonicalLog(t *testing.T) {
 	f := wp6NewCourtFixture(t)
 	side := filepath.Join(f.dir, "side.jsonl")
-	if rc := f.court("H_WP6_UNLOCK", "--holdout-stream="+f.hold, "--unlock-holdout", "--scratch-trial-log="+side); rc != 2 {
+	if rc := f.court("H_WP6_UNLOCK", "--holdout-manifest="+f.hold, "--holdout-start=2025-01-01", "--holdout-end=2025-12-31", "--unlock-holdout", "--scratch-trial-log="+side); rc != 2 {
 		t.Fatalf("--unlock-holdout on a scratch log must exit 2, got %d", rc)
 	}
 	wp6AssertAbsent(t, side)
-	if rc := f.court("H_WP6_UNLOCK", "--holdout-stream="+f.hold, "--unlock-holdout", "--receipt-out="+filepath.Join(f.dir, "proven.json")); rc != 0 {
+	if rc := f.court("H_WP6_UNLOCK", "--holdout-manifest="+f.hold, "--holdout-start=2025-01-01", "--holdout-end=2025-12-31", "--unlock-holdout", "--receipt-out="+filepath.Join(f.dir, "proven.json")); rc != 0 {
 		t.Fatalf("unlock on the canonical log must reach PROVEN_VALID, got %d", rc)
 	}
 	other := filepath.Join(f.dir, "other.jsonl")
-	if rc := f.court("H_WP6_UNLOCK_AGAIN", "--holdout-stream="+f.hold, "--unlock-holdout", "--scratch-trial-log="+other); rc != 2 {
+	if rc := f.court("H_WP6_UNLOCK_AGAIN", "--holdout-manifest="+f.hold, "--unlock-holdout", "--scratch-trial-log="+other); rc != 2 {
 		t.Fatalf("re-unlocking the same holdout through a fresh log must be refused, got %d", rc)
 	}
 	wp6AssertAbsent(t, other)
 	copied := f.withPrereg(copyTestFile(t, f.prereg, filepath.Join(t.TempDir(), "prereg.md")))
-	if rc := copied.court("H_WP6_UNLOCK_COPY", "--holdout-stream="+f.hold, "--unlock-holdout"); rc != 2 {
+	if rc := copied.court("H_WP6_UNLOCK_COPY", "--holdout-manifest="+f.hold, "--unlock-holdout"); rc != 2 {
 		t.Fatalf("re-unlocking the same holdout through a copied prereg must be refused, got %d", rc)
 	}
 }
@@ -162,20 +213,14 @@ func TestWP6CourtRefusesToExtendLegacyCanonicalLog(t *testing.T) {
 
 func wp6ReceiptCanonical(t *testing.T, receipt string) bool {
 	t.Helper()
-	var v struct {
-		Provenance struct {
-			TrialLog *struct {
-				Canonical bool `json:"canonical"`
-			} `json:"trial_log"`
-		} `json:"provenance"`
-	}
+	var v forward.SignedReceiptV2
 	if err := json.Unmarshal(wp6FileBytes(t, receipt), &v); err != nil {
 		t.Fatal(err)
 	}
-	if v.Provenance.TrialLog == nil {
-		t.Fatalf("receipt %s lacks provenance.trial_log", receipt)
+	if v.Payload.TrialLogAnchor == nil {
+		t.Fatalf("receipt %s lacks payload.trial_log_anchor", receipt)
 	}
-	return v.Provenance.TrialLog.Canonical
+	return v.Payload.TrialLogAnchor.Canonical
 }
 
 func TestWP6CourtReceiptAnchorsTheCanonicalLog(t *testing.T) {

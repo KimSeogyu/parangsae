@@ -1,6 +1,8 @@
 name: heavy verification
 
 on:
+  schedule:
+    - cron: '0 3 * * 0'
   workflow_dispatch:
     inputs:
       fuzztime:
@@ -19,7 +21,7 @@ jobs:
   fuzz:
     name: go-fuzz
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -30,3 +32,16 @@ jobs:
         env:
           FUZZTIME: ${{ inputs.fuzztime || '60s' }}
         run: ./scripts/verify.sh heavy-fuzz
+
+  parquet-bench:
+    name: parquet-and-bench
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go test -count=1 -race ./internal/storage/parquet
+      - run: go test -bench=. -benchmem -run='^$' ./benchmarks/...

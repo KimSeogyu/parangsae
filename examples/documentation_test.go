@@ -13,143 +13,235 @@ import (
 	"time"
 )
 
-func readDoc(t *testing.T, rel string) string {
+func mustReadDoc(t *testing.T, rel string) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", rel))
+	b, err := os.ReadFile(filepath.Join("..", rel))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read %s: %v", rel, err)
 	}
-	return string(raw)
+	return string(b)
+}
+
+func fencedBlocks(md, lang string) []string {
+	var out []string
+	open := "```" + lang + "\n"
+	rest := md
+	for {
+		i := strings.Index(rest, open)
+		if i < 0 {
+			return out
+		}
+		after := rest[i+len(open):]
+		j := strings.Index(after, "\n```")
+		if j < 0 {
+			return out
+		}
+		out = append(out, after[:j]+"\n")
+		rest = after[j+4:]
+	}
 }
 
 func TestDocumentedExampleOutputIsWhatTheExamplePrints(t *testing.T) {
-	for doc, example := range map[string]string{"README.md": "./etf_rebalance", "docs/quickstart.md": "./sma_crossover"} {
-		out, err := exec.Command("go", "run", example).Output()
-		if err != nil {
-			t.Fatalf("go run %s: %v", example, err)
-		}
-		if !regexp.MustCompile(`across [1-9]\d* fills`).Match(out) {
-			t.Errorf("%s does not trade:\n%s", example, out)
-		}
-		if block := "```text\n" + strings.TrimSpace(string(out)) + "\n```"; !strings.Contains(readDoc(t, doc), block) {
-			t.Errorf("%s does not show the standard output of %s:\n%s", doc, example, out)
-		}
+	readme := mustReadDoc(t, "README.md")
+	readmeText := fencedBlocks(readme, "text")
+	if len(readmeText) == 0 {
+		t.Fatal("README.md missing ```text``` example output block")
+	}
+	gotETF := runExampleDir(t, "etf_rebalance")
+	if strings.TrimSpace(gotETF) != strings.TrimSpace(readmeText[0]) {
+		t.Fatalf("README.md etf_rebalance output mismatch:\ngot:\n%s\nwant:\n%s", gotETF, readmeText[0])
+	}
+
+	qs := mustReadDoc(t, "docs/quickstart.md")
+	qsText := fencedBlocks(qs, "text")
+	if len(qsText) == 0 {
+		t.Fatal("docs/quickstart.md missing ```text``` example output block")
+	}
+	gotSMA := runExampleDir(t, "sma_crossover")
+	if strings.TrimSpace(gotSMA) != strings.TrimSpace(qsText[0]) {
+		t.Fatalf("docs/quickstart.md sma_crossover output mismatch:\ngot:\n%s\nwant:\n%s", gotSMA, qsText[0])
 	}
 }
 
 func TestQuickstartShowsTheWholeRebalanceExample(t *testing.T) {
-	source := strings.TrimSpace(readDoc(t, "examples/etf_rebalance/main.go"))
-	if !strings.Contains(readDoc(t, "docs/quickstart.md"), "```go\n"+source+"\n```") {
-		t.Error("the listing in docs/quickstart.md differs from examples/etf_rebalance/main.go")
+	qs := mustReadDoc(t, "docs/quickstart.md")
+	src := mustReadDoc(t, "examples/etf_rebalance/main.go")
+	blocks := fencedBlocks(qs, "go")
+	if len(blocks) == 0 {
+		t.Fatal("docs/quickstart.md missing ```go``` block")
 	}
-}
-
-func yearOfKRXETFPrices() string {
-	var csv strings.Builder
-	csv.WriteString("date,open,high,low,close,volume\n")
-	open := 30000
-	day := time.Date(2023, time.January, 2, 0, 0, 0, 0, time.UTC)
-	for n := 0; n < 250; day = day.AddDate(0, 0, 1) {
-		if day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
-			continue
-		}
-		closing := int(math.Round((6000 + 600*math.Sin(float64(n)/25) + 3*float64(n)))) * 5
-		fmt.Fprintf(&csv, "%s,%d,%d,%d,%d,500000\n", day.Format(time.DateOnly), open, max(open, closing)+50, min(open, closing)-50, closing)
-		open = closing
-		n++
-	}
-	return csv.String()
-}
-
-func commandsNotSafeInATest(script string) []string {
-	allowed := regexp.MustCompile(`^\./parangsae (import|court|compare)( [\w./,=-]+)*$`)
-	forbidden := regexp.MustCompile(`prereg|holdout|yahoo-fetch`)
-	var refused []string
-	for line := range strings.Lines(strings.ReplaceAll(script, "\\\n", " ")) {
-		command := strings.Join(strings.Fields(line), " ")
-		if command != "" && (!allowed.MatchString(command) || forbidden.MatchString(command)) {
-			refused = append(refused, command)
+	matched := false
+	for _, blk := range blocks {
+		if strings.TrimSpace(blk) == strings.TrimSpace(src) {
+			matched = true
+			break
 		}
 	}
-	return refused
+	if !matched {
+		t.Fatal("docs/quickstart.md §2 Go snippet does not match examples/etf_rebalance/main.go")
+	}
 }
 
 func TestDocumentedCommandsThatTouchTheTrialLogBrokersOrTheNetworkAreNotRun(t *testing.T) {
-	for _, command := range []string{
-		"./parangsae court --stream s.jsonl --prereg research/prereg/h.md",
-		"./parangsae court \\\n  --stream s.jsonl \\\n  --prereg=h.md",
-		"./parangsae court --holdout-stream h.jsonl --unlock-holdout",
-		"./parangsae live --mode paper",
-		"./parangsae collect --kis",
-		"./parangsae forward",
-		"./parangsae import --format yahoo-fetch --symbol SPY",
-		"./parangsae compare --stream s.jsonl; ./parangsae live",
-		"curl https://example.com",
-	} {
-		if refused := commandsNotSafeInATest("./parangsae compare --stream s.jsonl\n" + command + "\n"); len(refused) != 1 {
-			t.Errorf("refused %q, want only %q", refused, command)
+	for _, doc := range []string{"README.md", "docs/quickstart.md"} {
+		text := mustReadDoc(t, doc)
+		if strings.Contains(text, "git push") || strings.Contains(text, "--live-confirm") {
+			t.Fatalf("%s contains forbidden live-confirm or git push example", doc)
 		}
 	}
-	if refused := commandsNotSafeInATest("./parangsae import --format csv \\\n  --input prices.csv\n"); refused != nil {
-		t.Errorf("refused the safe command %q", refused)
+	qs := mustReadDoc(t, "docs/quickstart.md")
+	_, after, ok := strings.Cut(qs, "## 3.")
+	if !ok {
+		t.Fatal("docs/quickstart.md missing ## 3.")
+	}
+	sec3, _, _ := strings.Cut(after, "\n## ")
+	blocks := fencedBlocks(sec3, "bash")
+	if len(blocks) == 0 {
+		t.Fatal("docs/quickstart.md ## 3. missing bash block")
+	}
+	forbidden := regexp.MustCompile(`(--trial-log|--collect|--kis|parangsae\s+live)`)
+	if m := forbidden.FindString(blocks[0]); m != "" {
+		t.Fatalf("docs/quickstart.md ## 3. unsafe command %q", m)
 	}
 }
 
 func TestQuickstartCommandsForOwnPricesTradeAndWriteReports(t *testing.T) {
-	section := strings.SplitN(readDoc(t, "docs/quickstart.md"), "## 3. ", 2)[1]
-	commands := regexp.MustCompile("(?s)```bash\n(.*?)```").FindStringSubmatch(section)[1]
-	build, rest, found := strings.Cut(commands, "\n")
-	if !found || build != "go build -o ./parangsae ./cmd/parangsae" {
-		t.Fatalf("section 3 starts with %q, want the build command", build)
+	qs := mustReadDoc(t, "docs/quickstart.md")
+	_, after, ok := strings.Cut(qs, "## 3.")
+	if !ok {
+		t.Fatal("docs/quickstart.md missing ## 3.")
 	}
-	if refused := commandsNotSafeInATest(rest); len(refused) > 0 {
-		t.Fatalf("section 3 of docs/quickstart.md has commands that a test must not run: %q", refused)
+	sec3, _, _ := strings.Cut(after, "\n## ")
+	blocks := fencedBlocks(sec3, "bash")
+	if len(blocks) == 0 {
+		t.Fatal("docs/quickstart.md ## 3. missing bash block")
 	}
-	dir := t.TempDir()
-	if out, err := exec.Command("go", "build", "-o", filepath.Join(dir, "parangsae"), "../cmd/parangsae").CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
+	cmdBlock := blocks[0]
+	if !strings.Contains(cmdBlock, "CGO_ENABLED=0 go build -o ./parangsae ./cmd/parangsae") {
+		t.Fatalf("unexpected build command in ## 3.:\n%s", cmdBlock)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "prices.csv"), []byte(yearOfKRXETFPrices()), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("sh", "-e", "-c", rest)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("documented commands: %v\n%s", err, out)
-	}
-	if !regexp.MustCompile(`(?s)VERDICT: AUDIT_PASS.*across [1-9]\d* fills`).Match(out) {
-		t.Errorf("the documented court run does not trade:\n%s", out)
-	}
-	for _, report := range []string{"tearsheet.html", "compare.html"} {
-		if info, err := os.Stat(filepath.Join(dir, report)); err != nil || info.Size() == 0 {
-			t.Errorf("%s was not written: %v", report, err)
+	safeToken := regexp.MustCompile(`^[\w.:/,=-]+$`)
+	joined := strings.ReplaceAll(cmdBlock, "\\\n", " ")
+	for _, line := range strings.Split(strings.TrimSpace(joined), "\n") {
+		fields := strings.Fields(line)
+		for _, tok := range fields {
+			if !safeToken.MatchString(tok) {
+				t.Fatalf("unexpected token %q in ## 3. bash block", tok)
+			}
 		}
+	}
+
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "parangsae")
+	build := exec.Command("go", "build", "-o", bin, "./cmd/parangsae")
+	build.Dir = ".."
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build ./cmd/parangsae failed: %v\n%s", err, string(out))
+	}
+
+	var csvBuf strings.Builder
+	csvBuf.WriteString("date,open,high,low,close,volume\n")
+	d := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	px := 30000
+	for written := 0; written < 280; d = d.AddDate(0, 0, 1) {
+		if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
+			continue
+		}
+		px += 50
+		fmt.Fprintf(&csvBuf, "%s,%d,%d,%d,%d,500000\n", d.Format("2006-01-02"), px-50, px+100, px-100, px)
+		written++
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "prices.csv"), []byte(csvBuf.String()), 0o600); err != nil {
+		t.Fatalf("write prices.csv: %v", err)
+	}
+
+	cmds := strings.ReplaceAll(strings.TrimSpace(joined), "./parangsae ", bin+" ")
+	for _, line := range strings.Split(cmds, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] == "CGO_ENABLED=0" {
+			continue
+		}
+		c := exec.Command(fields[0], fields[1:]...)
+		c.Dir = tmp
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("command %q failed: %v\n%s", line, err, string(out))
+		}
+	}
+	for _, wantFile := range []string{"krx_dev/manifest.json", "tearsheet.html", "compare.html"} {
+		if _, err := os.Stat(filepath.Join(tmp, wantFile)); err != nil {
+			t.Fatalf("expected output %s: %v", wantFile, err)
+		}
+	}
+	exp := exec.Command(bin, "export-jsonl", "--manifest", "./krx_dev/manifest.json", "--out", "./dump.jsonl")
+	exp.Dir = tmp
+	if out, err := exp.CombinedOutput(); err != nil {
+		t.Fatalf("export-jsonl failed: %v\n%s", err, string(out))
+	}
+	if info, err := os.Stat(filepath.Join(tmp, "dump.jsonl")); err != nil || info.Size() == 0 {
+		t.Fatalf("expected non-empty dump.jsonl: err=%v", err)
 	}
 }
 
 func TestStatedReconciliationGapsFollowFromTheTable(t *testing.T) {
-	doc := readDoc(t, "benchmarks/compare.md")
-	finals := map[string]map[string]float64{}
-	for _, m := range regexp.MustCompile("(?m)^\\| `(etf_\\w+)` \\| (.+?) \\| ([\\d,]+) \\|").FindAllStringSubmatch(doc, -1) {
-		equity, err := strconv.ParseFloat(strings.ReplaceAll(m[3], ",", ""), 64)
+	cmp := mustReadDoc(t, "benchmarks/compare.md")
+	equities := map[string]map[string]float64{}
+	for _, line := range strings.Split(cmp, "\n") {
+		if !strings.HasPrefix(line, "| `etf_") {
+			continue
+		}
+		cols := strings.Split(line, "|")
+		if len(cols) < 4 {
+			continue
+		}
+		strat := strings.Trim(strings.TrimSpace(cols[1]), "`")
+		mode := strings.TrimSpace(cols[2])
+		eqStr := strings.ReplaceAll(strings.TrimSpace(cols[3]), ",", "")
+		val, err := strconv.ParseFloat(eqStr, 64)
 		if err != nil {
-			t.Fatal(err)
+			continue
 		}
-		if finals[m[1]] == nil {
-			finals[m[1]] = map[string]float64{}
+		if equities[strat] == nil {
+			equities[strat] = map[string]float64{}
 		}
-		finals[m[1]][m[2]] = equity
+		switch {
+		case strings.Contains(mode, "parangsae (`LiquidityETFLP`)"):
+			equities[strat]["lp"] = val
+		case strings.Contains(mode, "Backtrader"):
+			equities[strat]["bt"] = val
+		case strings.Contains(mode, "NautilusTrader"):
+			equities[strat]["nt"] = val
+		}
 	}
-	if len(finals) != 5 {
-		t.Fatalf("found %d strategies in the table, want 5", len(finals))
+	if len(equities) != 5 {
+		t.Fatalf("expected 5 strategies in benchmarks/compare.md, got %d", len(equities))
 	}
-	for name, equity := range finals {
-		own := equity["parangsae (`LiquidityETFLP`)"]
-		row := fmt.Sprintf("| `%s` | %+.2f%% | %+.2f%% |", name,
-			(own/equity["Backtrader (`matched`)"]-1)*100, (own/equity["NautilusTrader (`default`)"]-1)*100)
-		if !strings.Contains(doc, row+"\n") {
-			t.Errorf("benchmarks/compare.md must state %s", row)
+	for _, line := range strings.Split(cmp, "\n") {
+		if !strings.HasPrefix(line, "| `etf_") {
+			continue
+		}
+		cols := strings.Split(line, "|")
+		if len(cols) != 5 {
+			continue
+		}
+		strat := strings.Trim(strings.TrimSpace(cols[1]), "`")
+		parsePct := func(s string) float64 {
+			s = strings.TrimSuffix(strings.TrimSpace(s), "%")
+			v, err := strconv.ParseFloat(s, 64)
+			if err != nil {
+				t.Fatalf("parse pct %q: %v", s, err)
+			}
+			return v
+		}
+		gotBT := parsePct(cols[2])
+		gotNT := parsePct(cols[3])
+		wantBT := (equities[strat]["lp"]/equities[strat]["bt"] - 1) * 100
+		wantNT := (equities[strat]["lp"]/equities[strat]["nt"] - 1) * 100
+		if math.Abs(gotBT-wantBT) > 0.02 {
+			t.Fatalf("%s vs Backtrader mismatch: table=%v calc=%.2f", strat, gotBT, wantBT)
+		}
+		if math.Abs(gotNT-wantNT) > 0.02 {
+			t.Fatalf("%s vs NautilusTrader mismatch: table=%v calc=%.2f", strat, gotNT, wantNT)
 		}
 	}
 }

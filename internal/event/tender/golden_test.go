@@ -46,12 +46,17 @@ func goldenInput(row map[string]string, plainText string) event.DisclosureInput 
 	}
 }
 
-func wholeWon(t *testing.T, px fixed.Price) string {
+func wholeWon(t *testing.T, px fixed.Int128) string {
 	t.Helper()
-	if px.Ticks()%fixed.Scale != 0 {
-		t.Fatalf("price ticks %d is not a whole won amount", px.Ticks())
+	won, err := px.WholeInt64()
+	if err != nil {
+		t.Fatalf("WholeInt64(%s): %v", px.String(), err)
 	}
-	return strconv.FormatInt(px.Ticks()/fixed.Scale, 10)
+	expected, err := fixed.Int128FromInt(won)
+	if err != nil || px.Cmp(expected) != 0 {
+		t.Fatalf("price %s is not a whole won amount", px.String())
+	}
+	return strconv.FormatInt(won, 10)
 }
 
 func offerColumns(t *testing.T, d OfferDoc) map[string]string {
@@ -59,7 +64,7 @@ func offerColumns(t *testing.T, d OfferDoc) map[string]string {
 	return map[string]string{
 		"is_amendment": strconv.FormatBool(d.IsAmendment), "is_cash": strconv.FormatBool(d.IsCash),
 		"is_share_swap": strconv.FormatBool(d.IsShareSwap), "is_preferred": strconv.FormatBool(d.IsPreferred),
-		"offer_price": wholeWon(t, d.OfferPrice), "target_shares": strconv.FormatInt(d.TargetShares.WholeInt(), 10),
+		"offer_price": wholeWon(t, d.OfferPrice), "target_shares": strconv.FormatInt(wholeInt64(t, d.TargetShares), 10),
 		"target_pct_bps": strconv.FormatInt(d.TargetPctBps.Int64(), 10), "condition": string(d.Condition),
 		"start": d.StartDate.ISO(), "end": d.EndDate.ISO(), "settle": d.SettleDate.ISO(),
 	}
@@ -69,9 +74,9 @@ func resultColumns(t *testing.T, d ResultDoc) map[string]string {
 	t.Helper()
 	return map[string]string{
 		"is_amendment": strconv.FormatBool(d.IsAmendment), "offer_price": wholeWon(t, d.OfferPrice),
-		"target_shares":   strconv.FormatInt(d.TargetShares.WholeInt(), 10),
-		"tendered_shares": strconv.FormatInt(d.TenderedShares.WholeInt(), 10),
-		"bought_shares":   strconv.FormatInt(d.BoughtShares.WholeInt(), 10),
+		"target_shares":   strconv.FormatInt(wholeInt64(t, d.TargetShares), 10),
+		"tendered_shares": strconv.FormatInt(wholeInt64(t, d.TenderedShares), 10),
+		"bought_shares":   strconv.FormatInt(wholeInt64(t, d.BoughtShares), 10),
 		"was_cancelled":   strconv.FormatBool(d.WasCancelled),
 	}
 }

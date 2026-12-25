@@ -18,12 +18,14 @@ type Doc struct {
 	ContractAmountKRW int64
 	PrevSalesKRW      int64
 	HasPrevSales      bool
-	SalesRatioBps     fixed.Bps
+	SalesRatioBps     fixed.SignedBps
 	StartDate         timeline.Date
 	EndDate           timeline.Date
 	IsTerminated      bool
 	IsAmendment       bool
 }
+
+func (Doc) DisclosureFamily() event.Family { return event.FamilyContract }
 
 type Parser struct{}
 
@@ -61,18 +63,21 @@ func parseContractAmounts(plainText, wonUnit string) (int64, int64, bool) {
 	return amt, prevSales, hasPrev
 }
 
-func parseSalesRatio(plainText string, amt, prevSales int64, hasPrev bool) fixed.Bps {
+func parseSalesRatio(plainText string, amt, prevSales int64, hasPrev bool) fixed.SignedBps {
 	if tail := event.AnchorTail(plainText, reRatioAnchor, 64); tail != "" {
 		if b, ok := event.ParsePctBps(tail); ok {
 			return b
 		}
 	}
 	if hasPrev && prevSales > 0 {
-		if b, err := fixed.MulDivFloor(amt, fixed.BpsDenom, prevSales); err == nil {
-			return fixed.NewBps(b)
+		bpsVal, err := fixed.Int128FromRaw(amt).MulDivFloor(fixed.Int128FromRaw(fixed.BpsDenom), fixed.Int128FromRaw(prevSales))
+		if err == nil {
+			if bps, err := bpsVal.RawToInt64(); err == nil {
+				return fixed.NewSignedBps(bps)
+			}
 		}
 	}
-	return fixed.Bps{}
+	return fixed.SignedBps{}
 }
 
 func parseContractPeriod(plainText string) (timeline.Date, timeline.Date) {
@@ -126,14 +131,13 @@ func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
 		unread = "contract_amount"
 	}
 	return event.ParsedDisclosure{
-		Family:      event.FamilyContract,
-		RceptNo:     in.RceptNo,
-		Supersedes:  supersedes,
-		StockCode:   in.StockCode,
-		ReportName:  in.ReportName,
-		EventDate:   dt,
-		AvailableTs: timeline.NewAvailableTs(dt.KSTMarketCloseMicros()),
-		Unread:      unread,
-		Detail:      doc,
+		Family:     event.FamilyContract,
+		RceptNo:    in.RceptNo,
+		Supersedes: supersedes,
+		StockCode:  in.StockCode,
+		ReportName: in.ReportName,
+		EventDate:  dt,
+		Unread:     unread,
+		Detail:     doc,
 	}, nil
 }

@@ -1,26 +1,43 @@
 package main
 
 import (
-	"fmt"
+	"encoding/json"
+	"strconv"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/event/rights"
-	"github.com/KimSeogyu/parangsae/internal/execution"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type rightsExchangeStrat struct {
+	feed         stratFeedState
+	discs        stratDisclosureIndex
 	targetExit   map[string]timeline.Date
 	pendingRcept map[string]string
 	filledRcepts map[string]bool
 }
 
-func (*rightsExchangeStrat) Name() string { return "kr_rights_exrights_v1" }
+type rightsExchangeSnapshot struct {
+	Feed         stratFeedState           `json:"feed"`
+	RawDiscs     []stratDisclosureRaw     `json:"raw_discs"`
+	TargetExit   map[string]timeline.Date `json:"target_exit"`
+	PendingRcept map[string]string        `json:"pending_rcept"`
+	FilledRcepts map[string]bool          `json:"filled_rcepts"`
+}
+
+func newRightsExchangeStrat() *rightsExchangeStrat {
+	return &rightsExchangeStrat{}
+}
+
+func newDefaultRightsExchangeStrat() runtime.Strategy {
+	return newRightsExchangeStrat()
+}
 
 func (s *rightsExchangeStrat) ensureInit() {
+	s.feed.ensureInit()
+	s.discs.ensureInit()
 	if s.targetExit != nil {
 		return
 	}
@@ -29,98 +46,164 @@ func (s *rightsExchangeStrat) ensureInit() {
 	s.filledRcepts = make(map[string]bool)
 }
 
-func (s *rightsExchangeStrat) syncHeldAndCleanup(ctx *engine.CausalContext, heldSyms []string) {
-	for _, sym := range heldSyms {
-		if r := s.pendingRcept[sym]; r != "" {
+func (*rightsExchangeStrat) CanonicalSpec() string { return "kr_rights_exrights_v1()" }
+
+func (*rightsExchangeStrat) Ready() bool { return true }
+
+func (s *rightsExchangeStrat) OnFact(ev timeline.Causal[timeline.Fact], view runtime.PortfolioView) error {
+	s.ensureInit()
+	f, availUs := ev.Value(), ev.AvailableTs()
+	s.feed.onFact(f, availUs, view)
+	s.discs.addFact(f, availUs, view)
+	return nil
+}
+
+func (s *rightsExchangeStrat) OnWarmupFact(ev timeline.Causal[timeline.Fact], view runtime.PortfolioView) error {
+	if err := s.OnFact(ev, view); err != nil {
+		return err
+	}
+	if ev.Value().Kind == timeline.FactBar {
+		s.feed.clearStep()
+	}
+	return nil
+}
+
+func (s *rightsExchangeStrat) Snapshot() ([]byte, error) {
+	s.ensureInit()
+	return json.Marshal(rightsExchangeSnapshot{
+		Feed: s.feed, RawDiscs: s.discs.rawSnapshot(),
+		TargetExit: s.targetExit, PendingRcept: s.pendingRcept, FilledRcepts: s.filledRcepts,
+	})
+}
+
+func (s *rightsExchangeStrat) Restore(data []byte) error {
+	var snap rightsExchangeSnapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return err
+	}
+	s.feed = snap.Feed
+	s.discs.restoreRaw(snap.RawDiscs)
+	s.targetExit = snap.TargetExit
+	s.pendingRcept = snap.PendingRcept
+	s.filledRcepts = snap.FilledRcepts
+	s.ensureInit()
+	return nil
+}
+
+func (s *rightsExchangeStrat) syncHeldAndCleanup(view runtime.PortfolioView, heldIDs []spec.InstrumentID) {
+	for _, id := range heldIDs {
+		if r := s.pendingRcept[id.NativeSymbol]; r != "" {
 			s.filledRcepts[r] = true
 		}
 	}
 	for sym := range s.targetExit {
-		if ctx.PositionQty(sym).IsZero() && !ctx.HasPendingOrder(sym) {
-			delete(s.targetExit, sym)
-			delete(s.pendingRcept, sym)
+		id, ok := s.feed.idForSymbol(sym, view)
+		if ok && (!longPositionQty(view, id).IsZero() || hasWorkingOrder(view, id)) {
+			continue
 		}
+		delete(s.targetExit, sym)
+		delete(s.pendingRcept, sym)
 	}
 }
 
-func (s *rightsExchangeStrat) buildRightsExitOrders(ctx *engine.CausalContext, heldSyms []string) []execution.OrderRequest {
-	var orders []execution.OrderRequest
-	for _, sym := range heldSyms {
+func (s *rightsExchangeStrat) buildRightsExitOrders(availUs int64, view runtime.PortfolioView, heldIDs []spec.InstrumentID) []runtime.Intent {
+	today := timeline.DateFromKSTMicros(timeline.UtcMicros(availUs))
+	var intents []runtime.Intent
+	for _, id := range heldIDs {
+		sym := id.NativeSymbol
 		exitDate, hasExit := s.targetExit[sym]
-		if !hasExit || ctx.Date().Before(exitDate) || ctx.HasPendingOrder(sym) {
+		if !hasExit || today.Before(exitDate) || hasWorkingOrder(view, id) {
 			continue
 		}
-		qty := ctx.PositionQty(sym)
+		qty := longPositionQty(view, id)
 		if qty.IsZero() {
 			continue
 		}
-		mkt := instrument.MarketKRXKOSPI
-		if bar, hasBar := ctx.LatestBar(sym); hasBar {
-			mkt = resolveBarMarket(bar)
-		}
-		orders = append(orders, execution.OrderRequest{
-			ClientOrderID: fmt.Sprintf("rights-exit:%s:%d", sym, ctx.DecisionTime().Micros()),
-			Symbol:        sym,
-			Market:        mkt,
-			Side:          ledger.SideSell,
-			Type:          execution.OrderMarket,
-			Qty:           qty,
-			Date:          ctx.Date(),
-			ReduceOnly:    true,
-		})
+		intents = append(intents, buildIntent(intentBuildReq{
+			id: id, realm: realmForInstrument(view, id), side: spec.SideSell,
+			orderType: spec.OrderMarket, tif: spec.TIFDay, qty: qty,
+			reduce: true, intentID: makeIntentID("rights-exit", sym, availUs),
+		}))
 	}
-	return orders
+	return intents
 }
 
-func (s *rightsExchangeStrat) tryRightsEntry(ctx *engine.CausalContext, disc pit.DisclosureRecord, remCashTicks int64) (execution.OrderRequest, int64, bool) {
-	doc, ok := disc.Payload.(rights.RightsOfferingDoc)
+type rightsEntryReq struct {
+	availUs int64
+	view    runtime.PortfolioView
+	disc    stratDisclosure
+	remCash fixed.Int128
+}
+
+func (s *rightsExchangeStrat) eligibleRightsDoc(req rightsEntryReq) (rights.RightsOfferingDoc, bool) {
+	doc, ok := req.disc.Detail.(rights.RightsOfferingDoc)
 	if !ok || doc.IsWithdrawn || doc.IsPreferred || doc.Method != rights.MethodShareholderAllotment || doc.ExRightsDate.IsZero() {
-		return execution.OrderRequest{}, 0, false
+		return rights.RightsOfferingDoc{}, false
 	}
-	if ctx.Date() != doc.ExRightsDate || s.filledRcepts[doc.RceptNo] {
-		return execution.OrderRequest{}, 0, false
+	today := timeline.DateFromKSTMicros(timeline.UtcMicros(req.availUs))
+	if today != doc.ExRightsDate || s.filledRcepts[doc.RceptNo] {
+		return rights.RightsOfferingDoc{}, false
 	}
 	if _, hasTarget := s.targetExit[doc.StockCode]; hasTarget {
-		return execution.OrderRequest{}, 0, false
+		return rights.RightsOfferingDoc{}, false
 	}
-	if !ctx.PositionQty(doc.StockCode).IsZero() || ctx.HasPendingOrder(doc.StockCode) {
-		return execution.OrderRequest{}, 0, false
-	}
-	bar, hasBar := ctx.LatestBar(doc.StockCode)
-	if !hasBar || bar.Date != doc.ExRightsDate || bar.RawClose.IsZero() {
-		return execution.OrderRequest{}, 0, false
-	}
-	qty, reservedTicks, ok := sizeFiveSlotEntry(remCashTicks, bar.RawClose)
-	if !ok {
-		return execution.OrderRequest{}, 0, false
-	}
-	s.targetExit[doc.StockCode] = instrument.AddKRXTradingDays(doc.ExRightsDate, 5)
-	s.pendingRcept[doc.StockCode] = doc.RceptNo
-	return execution.OrderRequest{
-		ClientOrderID: fmt.Sprintf("rights-entry:%s:%s:%d", doc.StockCode, doc.RceptNo, ctx.DecisionTime().Micros()),
-		Symbol:        doc.StockCode,
-		Market:        resolveBarMarket(bar),
-		Side:          ledger.SideBuy,
-		Type:          execution.OrderMarket,
-		Qty:           qty,
-		ExpectedPrice: bar.RawClose,
-		Date:          ctx.Date(),
-	}, reservedTicks, true
+	return doc, true
 }
 
-func (s *rightsExchangeStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
+func (s *rightsExchangeStrat) tryRightsEntry(req rightsEntryReq) (runtime.Intent, fixed.Int128, bool) {
+	doc, ok := s.eligibleRightsDoc(req)
+	if !ok {
+		return runtime.Intent{}, fixed.Int128{}, false
+	}
+	id, hasID := s.feed.idForSymbol(doc.StockCode, req.view)
+	if !hasID || id.IsZero() || !longPositionQty(req.view, id).IsZero() || hasWorkingOrder(req.view, id) {
+		return runtime.Intent{}, fixed.Int128{}, false
+	}
+	bar, hasBar := s.feed.LatestBars[id]
+	if !hasBar || bar.Date != doc.ExRightsDate || bar.Close.IsZero() {
+		return runtime.Intent{}, fixed.Int128{}, false
+	}
+	qty, reserved, ok := sizeFiveSlotEntry(req.remCash, bar.Close)
+	if !ok {
+		return runtime.Intent{}, fixed.Int128{}, false
+	}
+	s.targetExit[doc.StockCode] = krxCalendar().AddTradingDays(doc.ExRightsDate, 5)
+	s.pendingRcept[doc.StockCode] = doc.RceptNo
+	cid := "rights-entry:" + doc.StockCode + ":" + doc.RceptNo + ":" + strconv.FormatInt(req.availUs, 10)
+	return buildIntent(intentBuildReq{
+		id: id, realm: realmForInstrument(req.view, id), side: spec.SideBuy,
+		orderType: spec.OrderMarket, tif: spec.TIFDay, qty: qty, intentID: cid,
+	}), reserved, true
+}
+
+func heldLongInstruments(view runtime.PortfolioView) []spec.InstrumentID {
+	var ids []spec.InstrumentID
+	for _, r := range view.Realms() {
+		for _, id := range view.HeldInstruments(r) {
+			if longPositionQty(view, id).Sign() > 0 {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+func (s *rightsExchangeStrat) OnDecision(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
 	s.ensureInit()
-	heldSyms := ctx.HeldSymbols()
-	s.syncHeldAndCleanup(ctx, heldSyms)
-	orders := s.buildRightsExitOrders(ctx, heldSyms)
-	remCashTicks := ctx.Cash().Ticks()
-	for _, disc := range ctx.ActiveDisclosures() {
-		ord, reserved, ok := s.tryRightsEntry(ctx, disc, remCashTicks)
+	defer s.feed.clearStep()
+	heldIDs := heldLongInstruments(view)
+	s.syncHeldAndCleanup(view, heldIDs)
+	intents := s.buildRightsExitOrders(availUs, view, heldIDs)
+	remCash := view.Cash(view.DefaultRealm(), spec.AssetKRW)
+	for _, disc := range s.discs.activeList() {
+		ord, reserved, ok := s.tryRightsEntry(rightsEntryReq{
+			availUs: availUs, view: view, disc: disc, remCash: remCash,
+		})
 		if !ok {
 			continue
 		}
-		remCashTicks -= reserved
-		orders = append(orders, ord)
+		remCash, _ = remCash.Sub(reserved)
+		intents = append(intents, ord)
 	}
-	return orders, nil
+	return intents, nil
 }

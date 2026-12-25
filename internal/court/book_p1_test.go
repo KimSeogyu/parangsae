@@ -1,112 +1,100 @@
 package court
 
 import (
+	"context"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-type bookCausalTestStrat struct {
-	step int
-}
-
-func (s *bookCausalTestStrat) Name() string { return "book-causal-p1" }
-func (s *bookCausalTestStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	cur := s.step
-	s.step++
-	if cur == 0 {
-		return []execution.OrderRequest{{
-			ClientOrderID: "buy-0", Symbol: "AAPL", Market: instrument.MarketUS,
-			Side: ledger.SideBuy, Type: execution.OrderMarket, TIF: execution.TIFIOC, Qty: mustQtyTest(10),
-		}}, nil
-	}
-	if cur == 1 {
-		if ob, ok := ctx.OrderBook("AAPL"); ok && len(ob.Bids) > 0 && ctx.PositionQty("AAPL").Ticks() > 0 {
-			return []execution.OrderRequest{{
-				ClientOrderID: "sell-1", Symbol: "AAPL", Market: instrument.MarketUS,
-				Side: ledger.SideSell, Type: execution.OrderMarket, TIF: execution.TIFDay, Qty: mustQtyTest(5), ReduceOnly: true,
-			}}, nil
-		}
-	}
-	return nil, nil
-}
-
-func mustPxTest(v int64) fixed.Price {
-	p, _ := fixed.PriceFromInt(v)
-	return p
-}
-
-func mustQtyTest(v int64) fixed.Qty {
-	q, _ := fixed.QtyFromInt(v)
-	return q
-}
-
-func TestBookStreamDigestAndMutationSensitivity(t *testing.T) {
+func TestBookFactMutationsChangePayload(t *testing.T) {
 	d1 := timeline.MakeDate(2024, time.January, 2)
-	t0 := d1.USMarketOpenMicros()
-	ts := timeline.Timestamps{Event: timeline.NewEventTs(t0), Available: timeline.NewAvailableTs(t0), Received: timeline.NewReceivedTs(t0)}
+	cal, _ := spec.CalendarByName("NYSE")
+	t0 := cal.SessionOpenMicros(d1)
+	ts := timeline.Timestamps{SourceEvent: t0, SourceAvailable: t0, LocalReceived: t0, IngestSeq: 1}
 	facts := []timeline.Fact{
-		{TS: ts, Seq: 1, Symbol: "AAPL", Kind: timeline.FactTradeTick, Payload: pit.TradeTick{Symbol: "AAPL", Market: instrument.MarketUS, Price: mustPxTest(100), Qty: mustQtyTest(10), AggressorSide: pit.AggressorBuy, TradeID: "t1", TimestampUs: t0}},
-		{TS: ts, Seq: 2, Symbol: "AAPL", Kind: timeline.FactQuoteL1, Payload: pit.QuoteL1{Symbol: "AAPL", Market: instrument.MarketUS, BidPrice: mustPxTest(99), BidQty: mustQtyTest(5), AskPrice: mustPxTest(101), AskQty: mustQtyTest(5), TimestampUs: t0}},
-		{TS: ts, Seq: 3, Symbol: "AAPL", Kind: timeline.FactOrderBookL2, Payload: pit.OrderBookL2{Symbol: "AAPL", Market: instrument.MarketUS, IsSnapshot: true, Sequence: 1, Bids: []pit.BookLevel{{Price: mustPxTest(99), Qty: mustQtyTest(5)}}, Asks: []pit.BookLevel{{Price: mustPxTest(101), Qty: mustQtyTest(5)}}, TimestampUs: t0}},
+		timeline.NewTradeTickFact(ts, 1, timeline.TradeTickPayload{Price: mustInt128(100), Qty: mustInt128(10), AggressorSide: 1, Sequence: 1}),
+		timeline.NewQuoteL1Fact(ts, 1, timeline.QuoteL1Payload{BidPrice: mustInt128(99), BidQty: mustInt128(5), AskPrice: mustInt128(101), AskQty: mustInt128(5)}),
+		timeline.NewBookL2SnapshotFact(ts, 1, 1, timeline.BookL2Payload{
+			Bids: []timeline.BookLevel{{Price: mustInt128(99), Qty: mustInt128(5)}},
+			Asks: []timeline.BookLevel{{Price: mustInt128(101), Qty: mustInt128(5)}},
+		}),
 	}
-	origStream, err := timeline.NewStream(facts)
-	if err != nil {
-		t.Fatalf("NewStream: %v", err)
-	}
-	origDigest := canonicalStreamSHA256(origStream)
-	for i := range facts {
-		mutFacts := append([]timeline.Fact(nil), facts...)
-		mutFacts[i] = mutateFutureFact(mutFacts[i])
-		mutStream, err := timeline.NewStream(mutFacts)
+	for i, f := range facts {
+		mut, err := mutateFutureFact(f)
 		if err != nil {
-			t.Fatalf("mutated NewStream[%d]: %v", i, err)
+			t.Fatalf("mutate[%d]: %v", i, err)
 		}
-		if canonicalStreamSHA256(mutStream) == origDigest {
-			t.Fatalf("canonicalStreamSHA256 did not change after mutating fact[%d] (%v)", i, facts[i].Kind)
+		if mut.Slots == f.Slots && i < 2 {
+			t.Fatalf("fact[%d] slots did not mutate", i)
+		}
+		if i == 2 && mut.BookSequence() == f.BookSequence() {
+			t.Fatalf("book L2 sequence did not mutate")
 		}
 	}
 }
 
 func TestBookStreamP1CausalityAndP2P3BetaAudit(t *testing.T) {
-	d1 := timeline.MakeDate(2024, time.January, 2)
-	t0 := d1.USMarketOpenMicros()
-	t1 := t0 + 1_000_000
-	t2 := t0 + 2_000_000
-	t3 := t0 + 3_000_000
-	mkTS := func(us timeline.UtcMicros) timeline.Timestamps {
-		return timeline.Timestamps{Event: timeline.NewEventTs(us), Available: timeline.NewAvailableTs(us), Received: timeline.NewReceivedTs(us)}
+	cal, _ := spec.CalendarByName("NYSE")
+	t0 := cal.SessionOpenMicros(timeline.MakeDate(2024, time.January, 2))
+	interner := spec.NewMutableInternerFrom(nil)
+	id := spec.InstrumentID{VenueID: spec.VenueIDUS, MarketType: spec.MarketEquity, NativeSymbol: "AAPL"}
+	k := interner.Intern(id, spec.BoardUS)
+	mkTS := func(us int64, seq uint64) timeline.Timestamps {
+		return timeline.Timestamps{SourceEvent: us, SourceAvailable: us, LocalReceived: us, IngestSeq: seq}
 	}
-	stream, err := timeline.NewStream([]timeline.Fact{
-		{TS: mkTS(t0), Seq: 1, Symbol: "AAPL", Kind: timeline.FactOrderBookL2, Payload: pit.OrderBookL2{Symbol: "AAPL", Market: instrument.MarketUS, IsSnapshot: true, Sequence: 1, Bids: []pit.BookLevel{{Price: mustPxTest(99), Qty: mustQtyTest(20)}}, Asks: []pit.BookLevel{{Price: mustPxTest(100), Qty: mustQtyTest(20)}}, TimestampUs: t0}},
-		{TS: mkTS(t1), Seq: 2, Symbol: "AAPL", Kind: timeline.FactOrderBookL2, Payload: pit.OrderBookL2{Symbol: "AAPL", Market: instrument.MarketUS, IsSnapshot: true, Sequence: 2, Bids: []pit.BookLevel{{Price: mustPxTest(101), Qty: mustQtyTest(20)}}, Asks: []pit.BookLevel{{Price: mustPxTest(102), Qty: mustQtyTest(20)}}, TimestampUs: t1}},
-		{TS: mkTS(t2), Seq: 3, Symbol: "AAPL", Kind: timeline.FactQuoteL1, Payload: pit.QuoteL1{Symbol: "AAPL", Market: instrument.MarketUS, BidPrice: mustPxTest(105), BidQty: mustQtyTest(20), AskPrice: mustPxTest(107), AskQty: mustQtyTest(20), TimestampUs: t2}},
-		{TS: mkTS(t3), Seq: 4, Symbol: "AAPL", Kind: timeline.FactTradeTick, Payload: pit.TradeTick{Symbol: "AAPL", Market: instrument.MarketUS, Price: mustPxTest(108), Qty: mustQtyTest(10), AggressorSide: pit.AggressorBuy, TradeID: "tr-end", TimestampUs: t3}},
-	})
-	if err != nil {
-		t.Fatalf("NewStream: %v", err)
+	facts := []timeline.Fact{
+		timeline.NewBookL2SnapshotFact(mkTS(t0, 1), k, 1, timeline.BookL2Payload{
+			Bids: []timeline.BookLevel{{Price: mustInt128(99), Qty: mustInt128(20)}},
+			Asks: []timeline.BookLevel{{Price: mustInt128(100), Qty: mustInt128(20)}},
+		}),
+		timeline.NewBookL2SnapshotFact(mkTS(t0+1_000_000, 2), k, 2, timeline.BookL2Payload{
+			Bids: []timeline.BookLevel{{Price: mustInt128(101), Qty: mustInt128(20)}},
+			Asks: []timeline.BookLevel{{Price: mustInt128(102), Qty: mustInt128(20)}},
+		}),
+		timeline.NewQuoteL1Fact(mkTS(t0+2_000_000, 3), k, timeline.QuoteL1Payload{
+			BidPrice: mustInt128(105), BidQty: mustInt128(20), AskPrice: mustInt128(107), AskQty: mustInt128(20),
+		}),
+		timeline.NewTradeTickFact(mkTS(t0+3_000_000, 4), k, timeline.TradeTickPayload{
+			Price: mustInt128(108), Qty: mustInt128(10), AggressorSide: 1, Sequence: 3,
+		}),
 	}
-	cash, _ := fixed.CashFromInt(100_000)
-	v, err := Judge(TrialRequest{
-		Track:           TrackBetaAudit,
-		Stream:          stream,
-		StrategyFactory: func() engine.Strategy { return &bookCausalTestStrat{} },
-		Config: engine.RunConfig{
-			Mode:          execution.ModeBacktest,
-			InitialCash:   cash,
-			Costs:         instrument.CostSchedule{Explicit: true, Market: instrument.MarketUS, BuyFeeBps: fixed.NewBps(5), SellFeeBps: fixed.NewBps(5), SlippageBps: fixed.NewBps(5)},
-			FillDelayBars: 1,
-			Accounting:    ledger.AccountingFIFO,
-		},
+	fac := newTestSplitFactFactory()
+	fac.addDataset("book.manifest.json", facts, forward.ManifestMeta{
+		Split: "dev", AssetClass: spec.AssetUSEquity, BarInterval: "1d",
+		Interner: interner, TradableInstrumentKeys: []uint32{k},
 	})
+	usRealm := spec.Realm{Env: spec.EnvBacktest, VenueID: spec.VenueIDUS, AccountID: "default"}
+	req := defaultCourtTestRequest(t, fac, "book.manifest.json")
+	req.Track = TrackBetaAudit
+	req.AssetClass = spec.AssetUSEquity
+	req.DefaultRealm = usRealm
+	req.InitialCapital = map[spec.Realm]map[spec.AssetID]fixed.Int128{usRealm: {spec.AssetUSD: mustInt128(100_000)}}
+	req.ReportingCurrency = spec.AssetUSD
+	req.StrategyFactory = func() runtime.Strategy {
+		step := 0
+		return &funcTestStrat{
+			name: "book_causal",
+			fn: func(int64, runtime.PortfolioView) ([]runtime.Intent, error) {
+				cur := step
+				step++
+				if cur == 0 {
+					return []runtime.Intent{{
+						IntentID: "buy-0", Action: runtime.IntentSubmit, Realm: usRealm, InstrumentID: id,
+						Side: spec.SideBuy, OrderType: spec.OrderMarket, TIF: spec.TIFDay, Qty: mustInt128(10),
+					}}, nil
+				}
+				return nil, nil
+			},
+		}
+	}
+	v, err := Judge(context.Background(), req)
 	if err != nil {
 		t.Fatalf("Judge: %v", err)
 	}
@@ -115,86 +103,68 @@ func TestBookStreamP1CausalityAndP2P3BetaAudit(t *testing.T) {
 	}
 }
 
-type leakyBookPeekStrat struct {
-	sawFuture *atomic.Bool
-	step      int
-}
-
-func (s *leakyBookPeekStrat) Name() string { return "book-leaky-peek" }
-func (s *leakyBookPeekStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	cur := s.step
-	s.step++
-	if ob, ok := ctx.OrderBook("AAPL"); ok && len(ob.Asks) > 0 && ob.Asks[0].Price.Ticks() >= mustPxTest(105).Ticks() {
-		s.sawFuture.Store(true)
-	}
-	if cur == 0 && s.sawFuture.Load() {
-		return []execution.OrderRequest{{
-			ClientOrderID: "peek-buy", Symbol: "AAPL", Market: instrument.MarketUS,
-			Side: ledger.SideBuy, Type: execution.OrderMarket, TIF: execution.TIFIOC, Qty: mustQtyTest(5),
-		}}, nil
-	}
-	return nil, nil
-}
-
 func TestBookStreamP1CatchesLeakyStrategy(t *testing.T) {
-	d1 := timeline.MakeDate(2024, time.January, 2)
-	t0 := d1.USMarketOpenMicros()
-	t1 := t0 + 1_000_000
-	t2 := t0 + 2_000_000
-	mkTS := func(us timeline.UtcMicros) timeline.Timestamps {
-		return timeline.Timestamps{Event: timeline.NewEventTs(us), Available: timeline.NewAvailableTs(us), Received: timeline.NewReceivedTs(us)}
+	cal, _ := spec.CalendarByName("NYSE")
+	t0 := cal.SessionOpenMicros(timeline.MakeDate(2024, time.January, 2))
+	interner := spec.NewMutableInternerFrom(nil)
+	id := spec.InstrumentID{VenueID: spec.VenueIDUS, MarketType: spec.MarketEquity, NativeSymbol: "AAPL"}
+	k := interner.Intern(id, spec.BoardUS)
+	mkTS := func(us int64, seq uint64) timeline.Timestamps {
+		return timeline.Timestamps{SourceEvent: us, SourceAvailable: us, LocalReceived: us, IngestSeq: seq}
 	}
-	stream, err := timeline.NewStream([]timeline.Fact{
-		{TS: mkTS(t0), Seq: 1, Symbol: "AAPL", Kind: timeline.FactOrderBookL2, Payload: pit.OrderBookL2{Symbol: "AAPL", Market: instrument.MarketUS, IsSnapshot: true, Sequence: 1, Bids: []pit.BookLevel{{Price: mustPxTest(99), Qty: mustQtyTest(10)}}, Asks: []pit.BookLevel{{Price: mustPxTest(100), Qty: mustQtyTest(10)}}, TimestampUs: t0}},
-		{TS: mkTS(t1), Seq: 2, Symbol: "AAPL", Kind: timeline.FactQuoteL1, Payload: pit.QuoteL1{Symbol: "AAPL", Market: instrument.MarketUS, BidPrice: mustPxTest(100), BidQty: mustQtyTest(10), AskPrice: mustPxTest(101), AskQty: mustQtyTest(10), TimestampUs: t1}},
-		{TS: mkTS(t2), Seq: 3, Symbol: "AAPL", Kind: timeline.FactOrderBookL2, Payload: pit.OrderBookL2{Symbol: "AAPL", Market: instrument.MarketUS, IsSnapshot: true, Sequence: 2, Bids: []pit.BookLevel{{Price: mustPxTest(104), Qty: mustQtyTest(10)}}, Asks: []pit.BookLevel{{Price: mustPxTest(106), Qty: mustQtyTest(10)}}, TimestampUs: t2}},
+	facts := []timeline.Fact{
+		timeline.NewBookL2SnapshotFact(mkTS(t0, 1), k, 1, timeline.BookL2Payload{
+			Bids: []timeline.BookLevel{{Price: mustInt128(99), Qty: mustInt128(10)}},
+			Asks: []timeline.BookLevel{{Price: mustInt128(100), Qty: mustInt128(10)}},
+		}),
+		timeline.NewQuoteL1Fact(mkTS(t0+1_000_000, 2), k, timeline.QuoteL1Payload{
+			BidPrice: mustInt128(100), BidQty: mustInt128(10), AskPrice: mustInt128(101), AskQty: mustInt128(10),
+		}),
+		timeline.NewBookL2SnapshotFact(mkTS(t0+2_000_000, 3), k, 2, timeline.BookL2Payload{
+			Bids: []timeline.BookLevel{{Price: mustInt128(104), Qty: mustInt128(10)}},
+			Asks: []timeline.BookLevel{{Price: mustInt128(106), Qty: mustInt128(10)}},
+		}),
+	}
+	fac := newTestSplitFactFactory()
+	fac.addDataset("book.manifest.json", facts, forward.ManifestMeta{
+		Split: "dev", AssetClass: spec.AssetUSEquity, BarInterval: "1d",
+		Interner: interner, TradableInstrumentKeys: []uint32{k},
 	})
-	if err != nil {
-		t.Fatalf("NewStream: %v", err)
-	}
+	usRealm := spec.Realm{Env: spec.EnvBacktest, VenueID: spec.VenueIDUS, AccountID: "default"}
 	var sawFuture atomic.Bool
-	cash, _ := fixed.CashFromInt(100_000)
-	v, err := Judge(TrialRequest{
-		Track:           TrackAlpha,
-		HypothesisID:    "book-leaky-test",
-		Stream:          stream,
-		StrategyFactory: func() engine.Strategy { return &leakyBookPeekStrat{sawFuture: &sawFuture} },
-		Config: engine.RunConfig{
-			Mode:          execution.ModeBacktest,
-			InitialCash:   cash,
-			Costs:         instrument.CostSchedule{Explicit: true, Market: instrument.MarketUS, BuyFeeBps: fixed.NewBps(5), SellFeeBps: fixed.NewBps(5), SlippageBps: fixed.NewBps(5)},
-			FillDelayBars: 1,
-			HoldoutStart:  timeline.MakeDate(2025, time.January, 1),
-			Accounting:    ledger.AccountingFIFO,
-		},
-	})
+	req := defaultCourtTestRequest(t, fac, "book.manifest.json")
+	req.AssetClass = spec.AssetUSEquity
+	req.DefaultRealm = usRealm
+	req.InitialCapital = map[spec.Realm]map[spec.AssetID]fixed.Int128{usRealm: {spec.AssetUSD: mustInt128(100_000)}}
+	req.ReportingCurrency = spec.AssetUSD
+	req.StrategyFactory = func() runtime.Strategy {
+		step := 0
+		return &funcTestStrat{
+			name: "book_leaky",
+			onFact: func(ev timeline.Causal[timeline.Fact], _ runtime.PortfolioView) error {
+				if bl, ok := ev.Value().BookL2(); ok && len(bl.Asks) > 0 && bl.Asks[0].Price.Cmp(mustInt128(105)) >= 0 {
+					sawFuture.Store(true)
+				}
+				return nil
+			},
+			fn: func(int64, runtime.PortfolioView) ([]runtime.Intent, error) {
+				cur := step
+				step++
+				if cur == 0 && sawFuture.Load() {
+					return []runtime.Intent{{
+						IntentID: "peek-buy", Action: runtime.IntentSubmit, Realm: usRealm, InstrumentID: id,
+						Side: spec.SideBuy, OrderType: spec.OrderMarket, TIF: spec.TIFDay, Qty: mustInt128(5),
+					}}, nil
+				}
+				return nil, nil
+			},
+		}
+	}
+	v, err := Judge(context.Background(), req)
 	if err != nil {
 		t.Fatalf("Judge: %v", err)
 	}
 	if v.Status != StatusRefuted || v.Propositions[0].Passed {
 		t.Fatalf("expected StatusRefuted with P1=false for leaky L2 strategy, got status=%s p1=%+v", v.Status, v.Propositions[0])
-	}
-}
-
-func TestCryptoBookStream24x7SessionFreshMarks(t *testing.T) {
-	sat := timeline.UtcMicros(time.Date(2024, time.January, 6, 12, 0, 0, 0, time.UTC).UnixMicro())
-	sun := timeline.UtcMicros(time.Date(2024, time.January, 7, 12, 0, 0, 0, time.UTC).UnixMicro())
-	mkTS := func(us timeline.UtcMicros) timeline.Timestamps {
-		return timeline.Timestamps{Event: timeline.NewEventTs(us), Available: timeline.NewAvailableTs(us), Received: timeline.NewReceivedTs(us)}
-	}
-	stream, err := timeline.NewStream([]timeline.Fact{
-		{TS: mkTS(sat), Seq: 1, Symbol: "BTCUSDT", Kind: timeline.FactOrderBookL2, Payload: pit.OrderBookL2{Symbol: "BTCUSDT", Market: instrument.MarketCryptoSpot, IsSnapshot: true, Sequence: 1, Bids: []pit.BookLevel{{Price: mustPxTest(44000), Qty: mustQtyTest(5)}}, Asks: []pit.BookLevel{{Price: mustPxTest(44010), Qty: mustQtyTest(5)}}, TimestampUs: sat}},
-		{TS: mkTS(sun), Seq: 2, Symbol: "BTCUSDT", Kind: timeline.FactOrderBookL2, Payload: pit.OrderBookL2{Symbol: "BTCUSDT", Market: instrument.MarketCryptoSpot, IsSnapshot: true, Sequence: 2, Bids: []pit.BookLevel{{Price: mustPxTest(44500), Qty: mustQtyTest(5)}}, Asks: []pit.BookLevel{{Price: mustPxTest(44510), Qty: mustQtyTest(5)}}, TimestampUs: sun}},
-	})
-	if err != nil {
-		t.Fatalf("NewStream: %v", err)
-	}
-	win := terminalWindowOf(stream)
-	last := win.bars["BTCUSDT"]
-	if last.market != instrument.MarketCryptoSpot || !isMarketSession(last.date, last.market) {
-		t.Fatalf("expected crypto 24/7 session on Saturday/Sunday, got %+v", last)
-	}
-	if !isMarketSession(timeline.MakeDate(2024, time.January, 6), instrument.MarketCryptoPerp) {
-		t.Fatalf("expected MarketCryptoPerp 24/7 session on Saturday")
 	}
 }

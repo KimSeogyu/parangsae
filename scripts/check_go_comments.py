@@ -12,15 +12,6 @@ TOOL_DIRECTIVE = re.compile(
 ALLOWED_GO_DIRECTIVE = re.compile(r"^//go:(build|embed)(?:[ \t]|$)")
 
 SCOPE_B_DIRS = {
-    "fixed",
-    "timeline",
-    "instrument",
-    "strategy",
-    "data",
-    "engine",
-    "court",
-    "report",
-    "broker",
     "examples",
     "benchmarks",
 }

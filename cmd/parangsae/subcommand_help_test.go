@@ -8,7 +8,7 @@ import (
 )
 
 func TestSubcommandHelpExitsZero(t *testing.T) {
-	for _, name := range []string{"collect", "court", "live", "import", "compare"} {
+	for _, name := range []string{"collect", "court", "live", "import", "compare", "export-jsonl"} {
 		rc, stderr := runCapturingStderr(t, name, "--help")
 		if rc != 0 || !strings.Contains(stderr, "Usage of "+name) {
 			t.Errorf("%s --help exit=%d, want 0 with its usage:\n%s", name, rc, stderr)
@@ -17,7 +17,7 @@ func TestSubcommandHelpExitsZero(t *testing.T) {
 }
 
 func TestUnknownFlagStillExitsTwo(t *testing.T) {
-	for _, name := range []string{"collect", "court", "live", "import", "compare"} {
+	for _, name := range []string{"collect", "court", "live", "import", "compare", "export-jsonl"} {
 		if rc, _ := runCapturingStderr(t, name, "--no-such-flag"); rc != 2 {
 			t.Errorf("%s --no-such-flag exit=%d, want 2", name, rc)
 		}
@@ -43,7 +43,7 @@ func TestCourtRefusesABlankReportPathBeforeRecordingATrial(t *testing.T) {
 func TestCourtWritesTheReportOfARefutedRun(t *testing.T) {
 	f := wp6NewCourtFixture(t)
 	report := filepath.Join(f.dir, "refuted.html")
-	if rc := f.court("H_REFUTED_REPORT", "--idle-rate-bps=100000", "--report-html", report); rc != 1 {
+	if rc := f.court("H_REFUTED_REPORT", "--strategy=rights", "--report-html", report); rc != 1 {
 		t.Fatalf("refuted run exit=%d, want 1", rc)
 	}
 	html, err := os.ReadFile(report)

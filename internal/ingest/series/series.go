@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -14,81 +13,76 @@ import (
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func splitDecimalDigits(s, raw string) (string, int8, error) {
+const (
+	MaxCSVBytes        int64 = 64 << 20
+	maxSeriesFracDigit int   = 12
+)
+
+func validateDecimalSyntax(s, raw string) error {
 	wholePart, fracPart, hasDot := strings.Cut(s, ".")
 	if strings.Contains(fracPart, ".") || wholePart == "" {
-		return "", 0, fmt.Errorf("%w: invalid decimal %q", pit.ErrInvalidMetricValue, raw)
+		return fmt.Errorf("%w: invalid decimal %q", timeline.ErrInvalidSeriesPayload, raw)
 	}
 	if hasDot && len(fracPart) == 0 {
-		return "", 0, fmt.Errorf("%w: trailing dot in %q", pit.ErrInvalidMetricValue, raw)
+		return fmt.Errorf("%w: trailing dot in %q", timeline.ErrInvalidSeriesPayload, raw)
 	}
-	if len(fracPart) > int(-pit.MinMetricScaleExp) {
-		return "", 0, fmt.Errorf("%w: exceeds 8 fractional digits in %q", pit.ErrInvalidMetricValue, raw)
+	if len(fracPart) > maxSeriesFracDigit {
+		return fmt.Errorf("%w: exceeds %d fractional digits in %q", fixed.ErrPrecisionLoss, maxSeriesFracDigit, raw)
 	}
 	digits := wholePart + fracPart
 	for i := 0; i < len(digits); i++ {
 		if digits[i] < '0' || digits[i] > '9' {
-			return "", 0, fmt.Errorf("%w: non-digit in %q", pit.ErrInvalidMetricValue, raw)
+			return fmt.Errorf("%w: non-digit in %q", timeline.ErrInvalidSeriesPayload, raw)
 		}
 	}
-	return digits, int8(-len(fracPart)), nil
+	return nil
 }
 
-func ParseDecimalMetric(raw string) (int64, int8, error) {
+func ParseDecimalMetric(raw string) (fixed.Int128, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return 0, 0, fmt.Errorf("%w: empty value", pit.ErrInvalidMetricValue)
+		return fixed.Int128{}, fmt.Errorf("%w: empty value", timeline.ErrInvalidSeriesPayload)
 	}
 	if strings.ContainsAny(s, "eE, \t\r\n") {
-		return 0, 0, fmt.Errorf("%w: invalid decimal %q", pit.ErrInvalidMetricValue, raw)
+		return fixed.Int128{}, fmt.Errorf("%w: invalid decimal %q", timeline.ErrInvalidSeriesPayload, raw)
 	}
 	neg := strings.HasPrefix(s, "-")
+	body := s
 	if neg || strings.HasPrefix(s, "+") {
-		s = s[1:]
+		body = s[1:]
 	}
-	if s == "" {
-		return 0, 0, fmt.Errorf("%w: invalid decimal %q", pit.ErrInvalidMetricValue, raw)
+	if body == "" {
+		return fixed.Int128{}, fmt.Errorf("%w: invalid decimal %q", timeline.ErrInvalidSeriesPayload, raw)
 	}
-	digits, exp, err := splitDecimalDigits(s, raw)
-	if err != nil {
-		return 0, 0, err
-	}
-	digits = strings.TrimLeft(digits, "0")
-	if digits == "" {
-		return 0, 0, nil
-	}
-	mag, err := strconv.ParseInt(digits, 10, 64)
-	if err != nil || mag < 0 || mag == math.MinInt64 {
-		return 0, 0, fmt.Errorf("%w: overflow parsing %q", pit.ErrInvalidMetricValue, raw)
+	if err := validateDecimalSyntax(body, raw); err != nil {
+		return fixed.Int128{}, err
 	}
 	if neg {
-		mag = -mag
+		return fixed.ParseInt128("-" + body)
 	}
-	return pit.CanonicalMetricValue(mag, exp)
+	return fixed.ParseInt128(body)
 }
 
-func parseAvailableTs(raw string) (timeline.AvailableTs, error) {
+func parseAvailableTs(raw string) (int64, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return timeline.AvailableTs{}, fmt.Errorf("series: available_ts required")
+		return 0, fmt.Errorf("series: available_ts required")
 	}
 	if us, err := strconv.ParseInt(s, 10, 64); err == nil {
 		if us < 1_000_000_000_000 {
-			return timeline.AvailableTs{}, fmt.Errorf("series: available_ts %q must be unix microseconds or RFC3339", raw)
+			return 0, fmt.Errorf("series: available_ts %q must be unix microseconds or RFC3339", raw)
 		}
-		return timeline.NewAvailableTs(timeline.UtcMicros(us)), nil
+		return us, nil
 	}
 	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return timeline.NewAvailableTs(timeline.UtcMicros(t.UnixMicro())), nil
+		return t.UnixMicro(), nil
 	}
-	return timeline.AvailableTs{}, fmt.Errorf("series: invalid available_ts %q", raw)
+	return 0, fmt.Errorf("series: invalid available_ts %q", raw)
 }
-
-const MaxCSVBytes int64 = 64 << 20
 
 func requiresKRXSymbol(seriesName string) bool {
 	return strings.HasPrefix(seriesName, "FLOW_") ||
@@ -97,29 +91,29 @@ func requiresKRXSymbol(seriesName string) bool {
 		strings.HasPrefix(seriesName, "LENDING_")
 }
 
-func validateSeriesUnit(seriesName string, unit pit.MetricUnit) error {
+func validateSeriesUnit(seriesName string, unit timeline.MetricUnit) error {
 	upper := strings.ToUpper(strings.TrimSpace(seriesName))
-	var want pit.MetricUnit
+	var want timeline.MetricUnit
 	switch {
 	case strings.HasSuffix(upper, "_KRW"):
-		want = pit.UnitKRW
+		want = timeline.UnitKRW
 	case strings.HasSuffix(upper, "_USD"):
-		want = pit.UnitUSD
+		want = timeline.UnitUSD
 	case strings.HasSuffix(upper, "_SHARES"):
-		want = pit.UnitShares
+		want = timeline.UnitSHARES
 	case strings.HasSuffix(upper, "_BPS"):
-		want = pit.UnitBps
+		want = timeline.UnitBPS
 	case strings.HasSuffix(upper, "_RATIO"):
-		want = pit.UnitRatio
+		want = timeline.UnitRATIO
 	case strings.HasSuffix(upper, "_INDEX"):
-		want = pit.UnitIndex
+		want = timeline.UnitINDEX
 	case strings.HasSuffix(upper, "_COUNT"):
-		want = pit.UnitCount
+		want = timeline.UnitCOUNT
 	default:
 		return nil
 	}
 	if unit != want {
-		return fmt.Errorf("%w: series %q requires unit %s, got %s", pit.ErrInvalidMetricUnit, seriesName, want, unit)
+		return fmt.Errorf("%w: series %q requires unit %s, got %s", timeline.ErrInvalidMetricUnit, seriesName, want, unit)
 	}
 	return nil
 }
@@ -170,61 +164,63 @@ func csvCell(row []string, colIdx map[string]int, name string) string {
 	return strings.TrimSpace(row[i])
 }
 
-func parseCSVRow(row []string, colIdx map[string]int, lineNo int) (pit.SeriesRecord, error) {
+func parseCSVRow(row []string, colIdx map[string]int, lineNo int, krxCal spec.Calendar) (timeline.SeriesPayload, error) {
 	dt, err := timeline.ParseDate(csvCell(row, colIdx, "date"))
 	if err != nil {
-		return pit.SeriesRecord{}, fmt.Errorf("series csv line %d: %w", lineNo, err)
+		return timeline.SeriesPayload{}, fmt.Errorf("series csv line %d: %w", lineNo, err)
 	}
 	seriesName := csvCell(row, colIdx, "series")
 	sym := csvCell(row, colIdx, "symbol")
 	if requiresKRXSymbol(seriesName) {
 		if err := opendart.ValidateKRXSymbol(sym); err != nil {
-			return pit.SeriesRecord{}, fmt.Errorf("series csv line %d: %w", lineNo, err)
+			return timeline.SeriesPayload{}, fmt.Errorf("series csv line %d: %w", lineNo, err)
 		}
 	}
-	unit := pit.MetricUnit(strings.ToUpper(csvCell(row, colIdx, "unit")))
-	if err := validateSeriesUnit(seriesName, unit); err != nil {
-		return pit.SeriesRecord{}, fmt.Errorf("series csv line %d: %w", lineNo, err)
-	}
-	val, exp, err := ParseDecimalMetric(csvCell(row, colIdx, "value"))
+	unit, err := timeline.ParseMetricUnit(csvCell(row, colIdx, "unit"))
 	if err != nil {
-		return pit.SeriesRecord{}, fmt.Errorf("series csv line %d: %w", lineNo, err)
+		return timeline.SeriesPayload{}, fmt.Errorf("series csv line %d: %w", lineNo, err)
+	}
+	if err := validateSeriesUnit(seriesName, unit); err != nil {
+		return timeline.SeriesPayload{}, fmt.Errorf("series csv line %d: %w", lineNo, err)
+	}
+	val, err := ParseDecimalMetric(csvCell(row, colIdx, "value"))
+	if err != nil {
+		return timeline.SeriesPayload{}, fmt.Errorf("series csv line %d: %w", lineNo, err)
 	}
 	av, err := parseAvailableTs(csvCell(row, colIdx, "available_ts"))
 	if err != nil {
-		return pit.SeriesRecord{}, fmt.Errorf("series csv line %d: %w", lineNo, err)
+		return timeline.SeriesPayload{}, fmt.Errorf("series csv line %d: %w", lineNo, err)
 	}
-	if av.Micros() < dt.KSTDayStartMicros() {
-		return pit.SeriesRecord{}, fmt.Errorf("series csv line %d: available_ts precedes date %s", lineNo, dt.ISO())
+	if av < krxCal.DayStartMicros(dt) {
+		return timeline.SeriesPayload{}, fmt.Errorf("series csv line %d: available_ts precedes date %s", lineNo, dt.ISO())
 	}
-	rec, err := pit.ValidateSeriesRecord(pit.SeriesRecord{
+	rec := timeline.SeriesPayload{
 		Date:        dt,
 		Series:      seriesName,
 		Symbol:      sym,
 		Unit:        unit,
 		Value:       val,
-		ScaleExp:    exp,
 		RevisionID:  csvCell(row, colIdx, "revision_id"),
 		AvailableTs: av,
-	})
-	if err != nil {
-		return pit.SeriesRecord{}, fmt.Errorf("series csv line %d: %w", lineNo, err)
+	}
+	if err := timeline.ValidateSeriesPayload(rec); err != nil {
+		return timeline.SeriesPayload{}, fmt.Errorf("series csv line %d: %w", lineNo, err)
 	}
 	return rec, nil
 }
 
-func sameSeriesRecord(a, b pit.SeriesRecord) bool {
-	return a.Value == b.Value && a.ScaleExp == b.ScaleExp && a.Unit == b.Unit && a.AvailableTs == b.AvailableTs
+func sameSeriesPayload(a, b timeline.SeriesPayload) bool {
+	return a.Value == b.Value && a.Unit == b.Unit && a.AvailableTs == b.AvailableTs
 }
 
 func isBlankCSVRow(row []string) bool {
 	return len(row) == 0 || (len(row) == 1 && strings.TrimSpace(row[0]) == "")
 }
 
-func recordUniqueSeries(seen map[seriesDupKey]pit.SeriesRecord, rec pit.SeriesRecord, lineNo int) (bool, error) {
+func recordUniqueSeries(seen map[seriesDupKey]timeline.SeriesPayload, rec timeline.SeriesPayload, lineNo int) (bool, error) {
 	dk := seriesDupKey{date: rec.Date.Int(), series: rec.Series, symbol: rec.Symbol, revID: rec.RevisionID}
 	if prev, dup := seen[dk]; dup {
-		if !sameSeriesRecord(prev, rec) {
+		if !sameSeriesPayload(prev, rec) {
 			return false, fmt.Errorf("series csv line %d: conflicting duplicate (%s,%s,%s,%s)", lineNo, rec.Date.ISO(), rec.Series, rec.Symbol, rec.RevisionID)
 		}
 		return false, nil
@@ -236,25 +232,26 @@ func recordUniqueSeries(seen map[seriesDupKey]pit.SeriesRecord, rec pit.SeriesRe
 type csvRowParser struct {
 	headerLen int
 	colIdx    map[string]int
-	seen      map[seriesDupKey]pit.SeriesRecord
+	seen      map[seriesDupKey]timeline.SeriesPayload
+	krxCal    spec.Calendar
 }
 
-func (p *csvRowParser) processRow(row []string, lineNo int) (pit.SeriesRecord, bool, error) {
+func (p *csvRowParser) processRow(row []string, lineNo int) (timeline.SeriesPayload, bool, error) {
 	if isBlankCSVRow(row) {
-		return pit.SeriesRecord{}, false, nil
+		return timeline.SeriesPayload{}, false, nil
 	}
 	if len(row) != p.headerLen {
-		return pit.SeriesRecord{}, false, fmt.Errorf("series csv line %d: expected %d fields, got %d", lineNo, p.headerLen, len(row))
+		return timeline.SeriesPayload{}, false, fmt.Errorf("series csv line %d: expected %d fields, got %d", lineNo, p.headerLen, len(row))
 	}
-	rec, err := parseCSVRow(row, p.colIdx, lineNo)
+	rec, err := parseCSVRow(row, p.colIdx, lineNo, p.krxCal)
 	if err != nil {
-		return pit.SeriesRecord{}, false, err
+		return timeline.SeriesPayload{}, false, err
 	}
 	added, err := recordUniqueSeries(p.seen, rec, lineNo)
 	return rec, added, err
 }
 
-func ParseCSV(r io.Reader) ([]pit.SeriesRecord, error) {
+func ParseCSV(r io.Reader) ([]timeline.SeriesPayload, error) {
 	raw, err := readBoundedCSV(r)
 	if err != nil {
 		return nil, err
@@ -269,12 +266,17 @@ func ParseCSV(r io.Reader) ([]pit.SeriesRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	krxCal, err := spec.CalendarByName("KRX")
+	if err != nil {
+		return nil, err
+	}
 	p := &csvRowParser{
 		headerLen: len(header),
 		colIdx:    colIdx,
-		seen:      make(map[seriesDupKey]pit.SeriesRecord),
+		seen:      make(map[seriesDupKey]timeline.SeriesPayload),
+		krxCal:    krxCal,
 	}
-	var out []pit.SeriesRecord
+	var out []timeline.SeriesPayload
 	for lineNo := 2; ; lineNo++ {
 		row, err := cr.Read()
 		if errors.Is(err, io.EOF) {
@@ -293,7 +295,7 @@ func ParseCSV(r io.Reader) ([]pit.SeriesRecord, error) {
 	}
 }
 
-func LoadCSVFile(path string) ([]pit.SeriesRecord, error) {
+func LoadCSVFile(path string) ([]timeline.SeriesPayload, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -301,5 +303,3 @@ func LoadCSVFile(path string) ([]pit.SeriesRecord, error) {
 	defer func() { _ = f.Close() }()
 	return ParseCSV(f)
 }
-
-var _ = fixed.Scale

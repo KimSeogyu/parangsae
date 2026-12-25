@@ -34,36 +34,40 @@ func isExcludedRightsMethod(icMthn string) bool {
 	return strings.Contains(mth, "일반공모") && !strings.Contains(mth, "주주")
 }
 
-func firstValidIssuePrice(candidates []string) (fixed.Price, error) {
+func firstValidIssuePrice(candidates []string) (fixed.Int128, error) {
 	for _, rawPx := range candidates {
 		won, ok := parseOpenDARTInt(rawPx)
 		if !ok {
 			continue
 		}
-		px, err := fixed.PriceFromInt(won)
+		px, err := fixed.Int128FromInt(won)
 		if err != nil {
-			return fixed.Price{}, err
+			return fixed.Int128{}, err
 		}
 		return px, nil
 	}
-	return fixed.Price{}, nil
+	return fixed.Int128{}, nil
+}
+
+func resolvePiicRatio(hasBoth bool, newShares, oldShares int64, ratio fixed.Int128) (int64, int64, error) {
+	if hasBoth {
+		return newShares, oldShares, nil
+	}
+	return reduceRatio128(ratio, fixed.ScaleInt128)
 }
 
 func parsePiicCandidate(req CorpActionsRequest, row piicRow) (dartCorpActionCandidate, bool, error) {
 	rceptNo := strings.TrimSpace(row.RceptNo)
 	rceptDate, err := parseRceptDate(rceptNo, row.RceptDt)
-	if err != nil {
+	if err != nil || isExcludedRightsMethod(row.IcMthn) {
 		return dartCorpActionCandidate{}, false, err
-	}
-	if isExcludedRightsMethod(row.IcMthn) {
-		return dartCorpActionCandidate{}, false, nil
 	}
 	bddd, hasBddd := parseOpenDARTDate(row.Bddd)
 	effDate, okDate := exRightsDateIfValid(row.NstkAsstd)
 	oldShares, okOld := parseOpenDARTInt(row.BficTisstkOstk)
 	newShares, okNew := parseOpenDARTInt(row.NstkOstkCnt)
 	_, okPref := parseOpenDARTInt(row.NstkEstkCnt)
-	ratioTicks, okRatio := parseOpenDARTRatioTicks(row.NstkAscntPsOstk)
+	ratio, okRatio := parseOpenDARTRatio(row.NstkAscntPsOstk)
 	hasBoth := okOld && okNew
 	useRatio := !hasBoth && !isExplicitZeroNumeric(row.NstkOstkCnt) && !isExplicitZeroNumeric(row.BficTisstkOstk) && okRatio
 	ev := CorpActionEvent{
@@ -76,10 +80,9 @@ func parsePiicCandidate(req CorpActionsRequest, row piicRow) (dartCorpActionCand
 		}
 		return dartCorpActionCandidate{source: sourcePiic, bddd: bddd, hasBddd: hasBddd, preShares: oldShares, withdrawn: true, event: ev}, true, nil
 	}
-	if hasBoth {
-		ev.Num, ev.Den = newShares, oldShares
-	} else {
-		ev.Num, ev.Den = ratioTicks, fixed.Scale
+	ev.Num, ev.Den, err = resolvePiicRatio(hasBoth, newShares, oldShares, ratio)
+	if err != nil {
+		return dartCorpActionCandidate{}, false, err
 	}
 	issuePx, err := firstValidIssuePrice([]string{row.DfnIssuPrcOstk, row.NstkIssuPrcOstk, row.PlandIssuPrcOstk, row.IssuPrcOstk})
 	if err != nil {

@@ -21,7 +21,7 @@ func isqrtBig(n *big.Int) int64 {
 	return r.Int64()
 }
 
-func wp9OracleRealizedVolBps(seq []fixed.Price, window int) (int64, bool) {
+func wp9OracleRealizedVolBps(seq []fixed.Int128, window int) (int64, bool) {
 	if window < 2 || len(seq) < window+1 {
 		return 0, false
 	}
@@ -101,14 +101,14 @@ func wp9TicksFromPair(sel, mag byte) int64 {
 	return ticks
 }
 
-func wp9PricesFromBytes(raw []byte) []fixed.Price {
-	out := make([]fixed.Price, 0, len(raw)/2)
+func wp9PricesFromBytes(raw []byte) []fixed.Int128 {
+	out := make([]fixed.Int128, 0, len(raw)/2)
 	for i := 0; i+1 < len(raw); i += 2 {
-		p, err := fixed.NewPrice(wp9TicksFromPair(raw[i], raw[i+1]))
-		if err != nil {
+		v := wp9TicksFromPair(raw[i], raw[i+1])
+		if v <= 0 {
 			continue
 		}
-		out = append(out, p)
+		out = append(out, fixed.Int128FromRaw(v))
 	}
 	return out
 }
@@ -132,11 +132,11 @@ func wp9VolsFromBytes(raw []byte) (map[string]int64, []string) {
 	return vols, syms
 }
 
-func wp9CheckVolAgainstOracle(t *testing.T, prices []fixed.Price, window int) {
+func wp9CheckVolAgainstOracle(t *testing.T, prices []fixed.Int128, window int) {
 	t.Helper()
 	h := newBarHistory(len(prices))
 	for _, p := range prices {
-		h.symbol("X").push(p, h.maxKeep)
+		h.symbol("X").push(p, h.MaxKeep)
 	}
 	got, gotOK := h.realizedVolBps("X", window)
 	want, wantOK := wp9OracleRealizedVolBps(prices, window)

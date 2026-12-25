@@ -3,19 +3,18 @@ package main
 import (
 	"math/big"
 
-	"github.com/KimSeogyu/parangsae/internal/broker/kis"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/venue/kis"
 )
 
-func isBarOnKRXTickGrid(b streamjsonl.OHLC, market instrument.Market, dt timeline.Date) bool {
-	return instrument.IsOnKRXTickGrid(b.Open, market, dt) &&
-		instrument.IsOnKRXTickGrid(b.High, market, dt) &&
-		instrument.IsOnKRXTickGrid(b.Low, market, dt) &&
-		instrument.IsOnKRXTickGrid(b.Close, market, dt)
+func isBarOnKRXTickGrid(b timeline.BarPayload, board spec.Board, dt timeline.Date) bool {
+	return spec.IsOnKRXTickGrid(b.Open, board, dt) &&
+		spec.IsOnKRXTickGrid(b.High, board, dt) &&
+		spec.IsOnKRXTickGrid(b.Low, board, dt) &&
+		spec.IsOnKRXTickGrid(b.Close, board, dt)
 }
 
 type splitRatio struct {
@@ -31,7 +30,7 @@ type dayCorpActions struct {
 type parSplitDetection struct {
 	num      int64
 	den      int64
-	basePrev fixed.Price
+	basePrev fixed.Int128
 }
 
 func gcdInt64(a, b int64) int64 {
@@ -56,8 +55,8 @@ func combineSplitChains(chain []splitRatio, num, den int64) []splitRatio {
 	last := chain[len(chain)-1]
 	g1 := gcdInt64(last.num, den)
 	g2 := gcdInt64(num, last.den)
-	prodNum, err1 := fixed.CheckedMul(last.num/g1, num/g2)
-	prodDen, err2 := fixed.CheckedMul(last.den/g2, den/g1)
+	prodNum, err1 := fixed.CheckedMulInt64(last.num/g1, num/g2)
+	prodDen, err2 := fixed.CheckedMulInt64(last.den/g2, den/g1)
 	if err1 == nil && err2 == nil && prodNum > 0 && prodDen > 0 {
 		chain[len(chain)-1] = splitRatio{num: prodNum, den: prodDen}
 		return chain
@@ -65,28 +64,24 @@ func combineSplitChains(chain []splitRatio, num, den int64) []splitRatio {
 	return append(chain, splitRatio{num: num, den: den})
 }
 
-func applySplitChainToPrice(px fixed.Price, chain []splitRatio) (fixed.Price, error) {
-	cur := px.Ticks()
+func applySplitChainToPrice(px fixed.Int128, chain []splitRatio) (fixed.Int128, error) {
+	cur := px
 	for _, r := range chain {
-		next, err := fixed.MulDivTrunc(cur, r.num, r.den)
+		next, err := cur.MulDivTrunc(fixed.Int128FromRaw(r.num), fixed.Int128FromRaw(r.den))
 		if err != nil {
-			return fixed.Price{}, err
+			return fixed.Int128{}, err
 		}
 		cur = next
 	}
-	return fixed.NewPrice(cur)
+	return cur, nil
 }
 
-func adjustPrevCloseForSplit(prevClose fixed.Price, split *opendart.CorpActionEvent) fixed.Price {
+func adjustPrevCloseForSplit(prevClose fixed.Int128, split *opendart.CorpActionEvent) fixed.Int128 {
 	if prevClose.IsZero() || split == nil || split.Num <= 0 || split.Den <= 0 {
 		return prevClose
 	}
-	adjTicks, err := fixed.MulDivTrunc(prevClose.Ticks(), split.Den, split.Num)
-	if err != nil || adjTicks <= 0 {
-		return prevClose
-	}
-	adjPx, err := fixed.NewPrice(adjTicks)
-	if err != nil {
+	adjPx, err := prevClose.MulDivTrunc(fixed.Int128FromRaw(split.Den), fixed.Int128FromRaw(split.Num))
+	if err != nil || adjPx.Sign() <= 0 {
 		return prevClose
 	}
 	return adjPx
@@ -113,36 +108,48 @@ func roundHalfUpToStep(numTicks, denomTicks *big.Int, step int64) (int64, bool) 
 	return v, true
 }
 
-func roundKRXSplitBasePrice(prevClose fixed.Price, ratio splitRatio, market instrument.Market, dt timeline.Date) (fixed.Price, bool) {
-	if prevClose.Ticks() <= 0 || ratio.num <= 0 || ratio.den <= 0 {
-		return fixed.Price{}, false
+func krxTickSizeWonAt(won int64, board spec.Board, dt timeline.Date) int64 {
+	px, err := fixed.Int128FromInt(won)
+	if err != nil {
+		return 1
 	}
-	numTicks := new(big.Int).Mul(big.NewInt(prevClose.Ticks()), big.NewInt(ratio.den))
-	denomTicks := new(big.Int).Mul(big.NewInt(ratio.num), big.NewInt(fixed.Scale))
+	step, err := spec.KRXTickSize(px, board, dt).WholeInt64()
+	if err != nil || step <= 0 {
+		return 1
+	}
+	return step
+}
+
+func roundKRXSplitBasePrice(prevClose fixed.Int128, ratio splitRatio, board spec.Board, dt timeline.Date) (fixed.Int128, bool) {
+	if prevClose.Sign() <= 0 || ratio.num <= 0 || ratio.den <= 0 {
+		return fixed.Int128{}, false
+	}
+	numTicks := new(big.Int).Mul(prevClose.BigInt(), big.NewInt(ratio.den))
+	denomTicks := new(big.Int).Mul(big.NewInt(ratio.num), fixed.ScaleInt128.BigInt())
 	floorWonBig := new(big.Int).Quo(numTicks, denomTicks)
 	if !floorWonBig.IsInt64() {
-		return fixed.Price{}, false
+		return fixed.Int128{}, false
 	}
-	step1 := instrument.KRXTickSizeWon(floorWonBig.Int64(), market, dt)
+	step1 := krxTickSizeWonAt(floorWonBig.Int64(), board, dt)
 	roundedWon, ok := roundHalfUpToStep(numTicks, denomTicks, step1)
 	if !ok {
-		return fixed.Price{}, false
+		return fixed.Int128{}, false
 	}
-	step2 := instrument.KRXTickSizeWon(roundedWon, market, dt)
+	step2 := krxTickSizeWonAt(roundedWon, board, dt)
 	if step2 != step1 && roundedWon%step2 != 0 {
 		roundedWon, ok = roundHalfUpToStep(numTicks, denomTicks, step2)
 		if !ok {
-			return fixed.Price{}, false
+			return fixed.Int128{}, false
 		}
 	}
-	px, err := fixed.PriceFromInt(roundedWon)
+	px, err := fixed.Int128FromInt(roundedWon)
 	if err != nil {
-		return fixed.Price{}, false
+		return fixed.Int128{}, false
 	}
 	return px, true
 }
 
-func adjustPrevCloseForCorpActions(prevClose fixed.Price, day dayCorpActions, market instrument.Market, dt timeline.Date) fixed.Price {
+func adjustPrevCloseForCorpActions(prevClose fixed.Int128, day dayCorpActions, board spec.Board, dt timeline.Date) fixed.Int128 {
 	if prevClose.IsZero() {
 		return prevClose
 	}
@@ -150,22 +157,22 @@ func adjustPrevCloseForCorpActions(prevClose fixed.Price, day dayCorpActions, ma
 		if split == nil || split.Num <= 0 || split.Den <= 0 {
 			continue
 		}
-		if basePx, ok := roundKRXSplitBasePrice(prevClose, splitRatio{num: split.Num, den: split.Den}, market, dt); ok {
+		if basePx, ok := roundKRXSplitBasePrice(prevClose, splitRatio{num: split.Num, den: split.Den}, board, dt); ok {
 			prevClose = basePx
 		} else {
 			prevClose = adjustPrevCloseForSplit(prevClose, split)
 		}
 	}
 	rights := day.rights
-	if rights == nil || rights.CashPerShare.Ticks() <= 0 || rights.Num <= 0 || rights.Den <= 0 {
+	if rights == nil || rights.CashPerShare.Sign() <= 0 || rights.Num <= 0 || rights.Den <= 0 {
 		return prevClose
 	}
-	if terpBase, ok := instrument.KRXExRightsBasePrice(instrument.ExRightsRequest{
+	if terpBase, ok := spec.KRXExRightsBasePrice(spec.ExRightsRequest{
 		PrevClose:  prevClose,
 		IssuePrice: rights.CashPerShare,
 		Num:        rights.Num,
 		Den:        rights.Den,
-		Market:     market,
+		Board:      board,
 		ExDate:     dt,
 	}); ok {
 		prevClose = terpBase
@@ -174,7 +181,7 @@ func adjustPrevCloseForCorpActions(prevClose fixed.Price, day dayCorpActions, ma
 }
 
 func isDualBarHalted(db kis.DualDailyBar) bool {
-	return db.Bar.IsHalted || db.Bar.RawOpen.IsZero() || db.Bar.Volume.IsZero()
+	return isBarHalted(db.Bar)
 }
 
 func roundedQuotientInRange(num, den *big.Int) (int64, bool) {
@@ -207,54 +214,52 @@ func estimateParSplitRatio(bigPrevRaw, bigCurRaw, bigPrevAdj, bigCurAdj *big.Int
 	}
 }
 
-func isParSplitWithinJumpBounds(prevRaw, curRaw, prevAdj, curAdj int64) bool {
-	bigPrevAdj := big.NewInt(prevAdj)
-	adjDiff := new(big.Int).Abs(new(big.Int).Sub(big.NewInt(curAdj), bigPrevAdj))
-	if new(big.Int).Mul(adjDiff, big.NewInt(100)).Cmp(new(big.Int).Mul(bigPrevAdj, big.NewInt(35))) > 0 {
+func isParSplitWithinJumpBounds(prevRaw, curRaw, prevAdj, curAdj *big.Int) bool {
+	adjDiff := new(big.Int).Abs(new(big.Int).Sub(curAdj, prevAdj))
+	if new(big.Int).Mul(adjDiff, big.NewInt(100)).Cmp(new(big.Int).Mul(prevAdj, big.NewInt(35))) > 0 {
 		return false
 	}
-	minRaw := min(prevRaw, curRaw)
-	rawDiff := new(big.Int).Abs(new(big.Int).Sub(big.NewInt(curRaw), big.NewInt(prevRaw)))
-	return new(big.Int).Mul(rawDiff, big.NewInt(100)).Cmp(new(big.Int).Mul(big.NewInt(minRaw), big.NewInt(40))) >= 0
+	minRaw := prevRaw
+	if curRaw.Cmp(minRaw) < 0 {
+		minRaw = curRaw
+	}
+	rawDiff := new(big.Int).Abs(new(big.Int).Sub(curRaw, prevRaw))
+	return new(big.Int).Mul(rawDiff, big.NewInt(100)).Cmp(new(big.Int).Mul(minRaw, big.NewInt(40))) >= 0
 }
 
-func isSplitPredictionClose(basePrev fixed.Price, cur kis.DualDailyBar, prevAdj int64, market instrument.Market) bool {
-	bigCurRaw := big.NewInt(cur.Bar.RawClose.Ticks())
-	bigPrevAdj := big.NewInt(prevAdj)
-	bigCurAdj := big.NewInt(cur.AdjClose.Ticks())
-	bigBase := big.NewInt(basePrev.Ticks())
+func isSplitPredictionClose(basePrev fixed.Int128, cur kis.DualDailyBar, prevAdj *big.Int, board spec.Board) bool {
+	bigCurRaw := cur.Bar.Close.BigInt()
+	bigCurAdj := cur.AdjClose.BigInt()
+	bigBase := basePrev.BigInt()
 	twoExp := new(big.Int).Lsh(new(big.Int).Mul(bigBase, bigCurAdj), 1)
-	twoExp.Add(twoExp, bigPrevAdj)
-	expectedCur := new(big.Int).Quo(twoExp, new(big.Int).Lsh(bigPrevAdj, 1))
+	twoExp.Add(twoExp, prevAdj)
+	expectedCur := new(big.Int).Quo(twoExp, new(big.Int).Lsh(prevAdj, 1))
 	diffTicks := new(big.Int).Abs(new(big.Int).Sub(bigCurRaw, expectedCur))
-	twoTickStep := 2 * instrument.KRXTickSizeWon(cur.Bar.RawClose.Ticks()/fixed.Scale, market, cur.Bar.Date) * fixed.Scale
-	if diffTicks.Cmp(big.NewInt(twoTickStep)) <= 0 {
+	twoTickStep := new(big.Int).Mul(big.NewInt(2), spec.KRXTickSize(cur.Bar.Close, board, cur.Bar.Date).BigInt())
+	if diffTicks.Cmp(twoTickStep) <= 0 {
 		return true
 	}
 	relDen := new(big.Int).Mul(bigBase, bigCurAdj)
-	relNum := new(big.Int).Abs(new(big.Int).Sub(new(big.Int).Mul(bigCurRaw, bigPrevAdj), relDen))
+	relNum := new(big.Int).Abs(new(big.Int).Sub(new(big.Int).Mul(bigCurRaw, prevAdj), relDen))
 	relNum.Mul(relNum, big.NewInt(100))
 	return relNum.Cmp(relDen) <= 0
 }
 
-func detectUnfiledKISParSplit(prev, cur kis.DualDailyBar, market instrument.Market) (parSplitDetection, bool) {
-	if isDualBarHalted(prev) || isDualBarHalted(cur) {
+func detectUnfiledKISParSplit(prev, cur kis.DualDailyBar, board spec.Board) (parSplitDetection, bool) {
+	if isDualBarHalted(prev) || isDualBarHalted(cur) || !prev.HasAdjFactor() || !cur.HasAdjFactor() {
 		return parSplitDetection{}, false
 	}
-	prevRaw, curRaw := prev.Bar.RawClose.Ticks(), cur.Bar.RawClose.Ticks()
-	prevAdj, curAdj := prev.AdjClose.Ticks(), cur.AdjClose.Ticks()
-	if prevRaw <= 0 || curRaw <= 0 || prevAdj <= 0 || curAdj <= 0 {
-		return parSplitDetection{}, false
-	}
+	prevRaw, curRaw := prev.Bar.Close.BigInt(), cur.Bar.Close.BigInt()
+	prevAdj, curAdj := prev.AdjClose.BigInt(), cur.AdjClose.BigInt()
 	if !isParSplitWithinJumpBounds(prevRaw, curRaw, prevAdj, curAdj) {
 		return parSplitDetection{}, false
 	}
-	ratio, ok := estimateParSplitRatio(big.NewInt(prevRaw), big.NewInt(curRaw), big.NewInt(prevAdj), big.NewInt(curAdj))
+	ratio, ok := estimateParSplitRatio(prevRaw, curRaw, prevAdj, curAdj)
 	if !ok {
 		return parSplitDetection{}, false
 	}
-	basePrev, ok := roundKRXSplitBasePrice(prev.Bar.RawClose, ratio, market, cur.Bar.Date)
-	if !ok || !isSplitPredictionClose(basePrev, cur, prevAdj, market) {
+	basePrev, ok := roundKRXSplitBasePrice(prev.Bar.Close, ratio, board, cur.Bar.Date)
+	if !ok || !isSplitPredictionClose(basePrev, cur, prevAdj, board) {
 		return parSplitDetection{}, false
 	}
 	return parSplitDetection{num: ratio.num, den: ratio.den, basePrev: basePrev}, true

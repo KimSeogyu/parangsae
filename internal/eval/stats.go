@@ -3,6 +3,11 @@ package eval
 import (
 	"errors"
 	"math"
+	"math/big"
+	"strconv"
+	"strings"
+
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 const float64Eps = 0x1p-52
@@ -202,4 +207,56 @@ type AppendixStats struct {
 	DSR           float64 `json:"dsr"`
 	PnLHHI        float64 `json:"pnl_hhi"`
 	RejectedCount int     `json:"rejected_count"`
+}
+
+func FormatStatFloat(v float64) (string, error) {
+	if !isFinite(v) {
+		return "", ErrInvalidInput
+	}
+	s := strconv.FormatFloat(v, 'f', 6, 64)
+	if strings.ContainsRune(s, '.') {
+		s = strings.TrimRight(s, "0")
+		s = strings.TrimRight(s, ".")
+	}
+	if s == "-0" || s == "" {
+		return "0", nil
+	}
+	return s, nil
+}
+
+func int128RawFloat64(v fixed.Int128) float64 {
+	if v.IsZero() {
+		return 0
+	}
+	if raw, err := v.RawToInt64(); err == nil {
+		return float64(raw)
+	}
+	f, _ := new(big.Float).SetInt(v.BigInt()).Float64()
+	return f
+}
+
+func ratioReturn(prev, cur fixed.Int128) (float64, error) {
+	diff, err := cur.Sub(prev)
+	if err != nil {
+		return 0, err
+	}
+	den := int128RawFloat64(prev)
+	if !isFinite(den) || den <= 0 {
+		return 0, ErrInvalidInput
+	}
+	r := int128RawFloat64(diff) / den
+	if !isFinite(r) {
+		return 0, ErrInvalidInput
+	}
+	return r, nil
+}
+
+func rfRatioReturn(prev, cur fixed.Int128) (float64, error) {
+	if prev.IsZero() && cur.IsZero() {
+		return 0, nil
+	}
+	if prev.Sign() <= 0 || cur.Sign() <= 0 {
+		return 0, ErrInvalidInput
+	}
+	return ratioReturn(prev, cur)
 }

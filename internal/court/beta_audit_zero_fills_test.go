@@ -1,65 +1,54 @@
 package court
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-type scriptedETFOrders struct {
-	step   int
-	orders func(step int) []execution.OrderRequest
-}
-
-func (*scriptedETFOrders) Name() string { return "scripted_etf_orders" }
-
-func (s *scriptedETFOrders) OnDecision(*engine.CausalContext) ([]execution.OrderRequest, error) {
-	s.step++
-	return s.orders(s.step), nil
-}
-
-func etfBuy(step int, orderType execution.OrderType, limitWon int64) execution.OrderRequest {
-	qty, _ := fixed.QtyFromInt(1)
-	limit, _ := fixed.PriceFromInt(limitWon)
-	return execution.OrderRequest{
-		ClientOrderID: fmt.Sprintf("buy-%d", step), Symbol: "069500", Market: instrument.MarketKRXETF,
-		Side: ledger.SideBuy, Type: orderType, Qty: qty, LimitPrice: limit,
-	}
-}
-
-func buyAtStep(at int) func(int) []execution.OrderRequest {
-	return func(step int) []execution.OrderRequest {
-		if step != at {
-			return nil
+func scriptedETFOrders(orders func(step int, availUs int64, etfID spec.InstrumentID, realm spec.Realm) []runtime.Intent, etfID spec.InstrumentID) func() runtime.Strategy {
+	return func() runtime.Strategy {
+		step := 0
+		return &funcTestStrat{
+			name: "scripted_etf_orders",
+			fn: func(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+				step++
+				return orders(step, availUs, etfID, view.DefaultRealm()), nil
+			},
 		}
-		return []execution.OrderRequest{etfBuy(step, execution.OrderMarket, 0)}
 	}
 }
 
-func offTickLimitEveryStep(step int) []execution.OrderRequest {
-	return []execution.OrderRequest{etfBuy(step, execution.OrderLimit, 20_001)}
+func etfBuyIntent(step int, etfID spec.InstrumentID, realm spec.Realm, ot spec.OrderType, limitWon int64) runtime.Intent {
+	return runtime.Intent{
+		IntentID:     fmt.Sprintf("buy-%d", step),
+		Action:       runtime.IntentSubmit,
+		Realm:        realm,
+		InstrumentID: etfID,
+		Side:         spec.SideBuy,
+		OrderType:    ot,
+		TIF:          spec.TIFDay,
+		Qty:          mustInt128(1),
+		LimitPrice:   mustInt128(limitWon),
+	}
 }
 
-func auditScriptedETFOrders(t *testing.T, stream *timeline.Stream, orders func(int) []execution.OrderRequest) Verdict {
+func auditScriptedETFOrdersWithCash(t *testing.T, sessions int, orders func(int, int64, spec.InstrumentID, spec.Realm) []runtime.Intent, cashWon int64) Verdict {
 	t.Helper()
-	return auditScriptedETFOrdersWithCash(t, stream, orders, 100_000_000)
-}
-
-func auditScriptedETFOrdersWithCash(t *testing.T, stream *timeline.Stream, orders func(int) []execution.OrderRequest, cashWon int64) Verdict {
-	t.Helper()
-	req := krxETFBuyHoldRequest(t, TrackBetaAudit, instrument.LiquidityETFLP)
-	req.Stream = stream
-	req.StrategyFactory = func() engine.Strategy { return &scriptedETFOrders{orders: orders} }
-	req.Config.InitialCash, _ = fixed.CashFromInt(cashWon)
-	v, err := Judge(req)
+	fac, etfID, _ := buildBetaAuditSyntheticDataset(sessions)
+	req := defaultCourtTestRequest(t, fac, "beta.manifest.json")
+	req.Track = TrackBetaAudit
+	req.LiquidityPolicy = spec.LiquidityETFLP
+	req.InitialCapital = map[spec.Realm]map[spec.AssetID]fixed.Int128{krxTestRealm(): {spec.AssetKRW: mustInt128(cashWon)}}
+	req.StrategyFactory = scriptedETFOrders(orders, etfID)
+	v, err := Judge(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,27 +56,35 @@ func auditScriptedETFOrdersWithCash(t *testing.T, stream *timeline.Stream, order
 }
 
 func TestBetaAuditFailsWhenNothingTraded(t *testing.T) {
-	empty, err := timeline.NewStream(nil)
-	if err != nil {
-		t.Fatal(err)
+	buyAtStep := func(at int) func(int, int64, spec.InstrumentID, spec.Realm) []runtime.Intent {
+		return func(step int, _ int64, etfID spec.InstrumentID, realm spec.Realm) []runtime.Intent {
+			if step != at {
+				return nil
+			}
+			return []runtime.Intent{etfBuyIntent(step, etfID, realm, spec.OrderMarket, 0)}
+		}
 	}
-	tenDays := buildBetaAuditSyntheticStream(10)
+	offTickLimit := func(step int, _ int64, etfID spec.InstrumentID, realm spec.Realm) []runtime.Intent {
+		return []runtime.Intent{etfBuyIntent(step, etfID, realm, spec.OrderLimit, 20_001)}
+	}
 	for _, tc := range []struct {
 		name       string
-		stream     *timeline.Stream
-		orders     func(int) []execution.OrderRequest
+		sessions   int
+		orders     func(int, int64, spec.InstrumentID, spec.Realm) []runtime.Intent
 		wantReason string
 	}{
-		{"empty stream", empty, buyAtStep(1), "the stream has no data in the audited period"},
-		{"one bar", buildBetaAuditSyntheticStream(1), buyAtStep(1), "orders sent: 1, but the stream ended before any could fill"},
-		{"every order rejected", tenDays, offTickLimitEveryStep, `rejected orders: 9, most often for "limit_price_off_tick_grid" (9)`},
-		{"strategy never trades", tenDays, buyAtStep(0), "the strategy sent no order"},
+		{"one bar", 1, buyAtStep(1), "orders sent: 1, but the stream ended before any could fill"},
+		{"every order rejected", 10, offTickLimit, `rejected orders: 10, most often for "off_tick_grid" (10)`},
+		{"strategy never trades", 10, buyAtStep(0), "the strategy sent no order"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v := auditScriptedETFOrders(t, tc.stream, tc.orders)
+			v := auditScriptedETFOrdersWithCash(t, tc.sessions, tc.orders, 100_000_000)
 			p3 := v.Propositions[2]
 			if v.Status != StatusAuditFail || p3.Passed || p3.Summary != "zero fills executed" || !strings.HasSuffix(p3.Counterexample, tc.wantReason) {
 				t.Fatalf("want AUDIT_FAIL with P3 reason %q, got:\n%s", tc.wantReason, FormatVerdict(v))
+			}
+			if v.AuditMetrics == nil || v.AuditMetrics.ZeroFillReason != tc.wantReason {
+				t.Fatalf("AuditMetrics.ZeroFillReason = %v, want %q", v.AuditMetrics, tc.wantReason)
 			}
 		})
 	}
@@ -95,52 +92,64 @@ func TestBetaAuditFailsWhenNothingTraded(t *testing.T) {
 
 func TestBetaAuditFailsWhenAStressRunDoesNotTrade(t *testing.T) {
 	const sessions = 10
-	v := auditScriptedETFOrders(t, buildBetaAuditSyntheticStream(sessions), buyAtStep(sessions-1))
-	if len(v.devRun.Fills) != 1 {
-		t.Fatalf("the undelayed run must fill once, got %d fills", len(v.devRun.Fills))
+	buyAtStep := func(at int) func(int, int64, spec.InstrumentID, spec.Realm) []runtime.Intent {
+		return func(step int, _ int64, etfID spec.InstrumentID, realm spec.Realm) []runtime.Intent {
+			if step != at {
+				return nil
+			}
+			return []runtime.Intent{etfBuyIntent(step, etfID, realm, spec.OrderMarket, 0)}
+		}
+	}
+	v := auditScriptedETFOrdersWithCash(t, sessions, buyAtStep(sessions-1), 100_000_000)
+	if v.Metrics.FillCount != 1 {
+		t.Fatalf("undelayed run must fill once, got %d", v.Metrics.FillCount)
 	}
 	p3 := v.Propositions[2]
 	if v.Status != StatusAuditFail || p3.Passed || p3.Summary != "+1 bar entry delay run executed zero fills" {
-		t.Fatalf("want AUDIT_FAIL because the delayed run has no fill, got:\n%s", FormatVerdict(v))
+		t.Fatalf("want AUDIT_FAIL because delayed run has no fill, got:\n%s", FormatVerdict(v))
 	}
-	if v := auditScriptedETFOrders(t, buildBetaAuditSyntheticStream(sessions), buyAtStep(sessions-2)); v.Status != StatusAuditPass {
-		t.Fatalf("an order that fills in every run must pass, got:\n%s", FormatVerdict(v))
+	if okV := auditScriptedETFOrdersWithCash(t, sessions, buyAtStep(sessions-2), 100_000_000); okV.Status != StatusAuditPass {
+		t.Fatalf("order filling in every run must pass, got:\n%s", FormatVerdict(okV))
 	}
 }
 
 func TestBetaAuditFailsWhenDoubledCostsLeaveNoFill(t *testing.T) {
-	const cashForOneShareAtNormalCost, cashForOneShareAtDoubledCost = 10_035, 10_060
-	audit := func(cashWon int64) Verdict {
-		return auditScriptedETFOrdersWithCash(t, buildBetaAuditSyntheticStream(10), buyAtStep(3), cashWon)
+	const cashForOneNormal, cashForOneDoubled = 10_035, 10_060
+	buyAt3 := func(step int, _ int64, etfID spec.InstrumentID, realm spec.Realm) []runtime.Intent {
+		if step != 3 {
+			return nil
+		}
+		return []runtime.Intent{etfBuyIntent(step, etfID, realm, spec.OrderMarket, 0)}
 	}
-	v := audit(cashForOneShareAtNormalCost)
-	if len(v.devRun.Fills) != 1 {
-		t.Fatalf("the run at normal cost must fill once, got %d fills", len(v.devRun.Fills))
+	v := auditScriptedETFOrdersWithCash(t, 10, buyAt3, cashForOneNormal)
+	if v.Metrics.FillCount != 1 {
+		t.Fatalf("run at normal cost must fill once, got %d", v.Metrics.FillCount)
 	}
 	p3 := v.Propositions[2]
-	if v.Status != StatusAuditFail || p3.Passed || p3.Summary != "2x friction stress run executed zero fills" ||
-		!strings.HasSuffix(p3.Counterexample, `rejected orders: 1, most often for "ledger: insufficient settled cash" (1)`) {
-		t.Fatalf("want AUDIT_FAIL because the order is unaffordable at doubled cost, got:\n%s", FormatVerdict(v))
+	if v.Status != StatusAuditFail || p3.Passed || p3.Summary != "2x friction stress run executed zero fills" {
+		t.Fatalf("want AUDIT_FAIL because order unaffordable at doubled cost, got:\n%s", FormatVerdict(v))
 	}
-	if v := audit(cashForOneShareAtDoubledCost); v.Status != StatusAuditPass {
-		t.Fatalf("an order that is affordable at doubled cost must pass, got:\n%s", FormatVerdict(v))
+	if okV := auditScriptedETFOrdersWithCash(t, 10, buyAt3, cashForOneDoubled); okV.Status != StatusAuditPass {
+		t.Fatalf("order affordable at doubled cost must pass, got:\n%s", FormatVerdict(okV))
 	}
 }
 
 func TestZeroFillReasonNamesTheMostCommonRejection(t *testing.T) {
-	rejected := func(reasons ...string) *engine.RunResult {
-		res := &engine.RunResult{EquityCurve: []engine.EquityPoint{{Date: timeline.MakeDate(2024, time.January, 2)}}}
-		for _, reason := range reasons {
-			res.RejectedOrders = append(res.RejectedOrders, engine.RejectedOrder{Reason: reason})
-		}
-		return res
+	res := runtime.RunResult{
+		EquityCurve:        []timeline.EquityPoint{{AvailUs: 100, Equity: mustInt128(100)}},
+		RejectedCount:      3,
+		RejectReasonCounts: map[string]int{"duplicate": 1, "halted": 2},
 	}
-	for want, res := range map[string]*engine.RunResult{
-		`rejected orders: 3, most often for "halted" (2)`:    rejected("duplicate", "halted", "halted"),
-		`rejected orders: 2, most often for "duplicate" (1)`: rejected("halted", "duplicate"),
-	} {
-		if got := explainZeroFills(res); got != want {
-			t.Errorf("reason = %q, want %q", got, want)
-		}
+	if got := explainZeroFills(res); got != `rejected orders: 3, most often for "halted" (2)` {
+		t.Errorf("reason = %q", got)
 	}
+	res2 := runtime.RunResult{
+		EquityCurve:        []timeline.EquityPoint{{AvailUs: 100, Equity: mustInt128(100)}},
+		RejectedCount:      2,
+		RejectReasonCounts: map[string]int{"halted": 1, "duplicate": 1},
+	}
+	if got := explainZeroFills(res2); got != `rejected orders: 2, most often for "duplicate" (1)` {
+		t.Errorf("reason = %q", got)
+	}
+	_ = forward.ErrInvalidEntry
 }

@@ -31,6 +31,8 @@ type Doc struct {
 	IsAmendment            bool
 }
 
+func (Doc) DisclosureFamily() event.Family { return event.FamilyGovernance }
+
 type Parser struct{}
 
 var (
@@ -107,13 +109,12 @@ func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
 		IsAmendment:            isAmend,
 	}
 	return event.ParsedDisclosure{
-		Family:      event.FamilyGovernance,
-		RceptNo:     in.RceptNo,
-		Supersedes:  supersedes,
-		StockCode:   in.StockCode,
-		ReportName:  in.ReportName,
-		EventDate:   dt,
-		AvailableTs: timeline.NewAvailableTs(dt.KSTMarketCloseMicros()),
-		Detail:      doc,
+		Family:     event.FamilyGovernance,
+		RceptNo:    in.RceptNo,
+		Supersedes: supersedes,
+		StockCode:  in.StockCode,
+		ReportName: in.ReportName,
+		EventDate:  dt,
+		Detail:     doc,
 	}, nil
 }

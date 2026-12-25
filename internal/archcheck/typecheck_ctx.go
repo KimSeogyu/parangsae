@@ -24,7 +24,9 @@ type typeCheckCtx struct {
 	modulePath            string
 	policy                *Policy
 	facadePkgPath         string
-	enginePkgPath         string
+	forwardPkgPath        string
+	parquetPkgPath        string
+	secretsPkgPath        string
 	timelinePkgPath       string
 	allowNetRead          bool
 	allowNetWrite         bool
@@ -36,6 +38,7 @@ type typeCheckCtx struct {
 	allowProc             bool
 	allowEnv              bool
 	allowFSW              bool
+	allowHoldoutMint      bool
 	allowHoldoutRead      bool
 	allowedNewReqIdents   map[*ast.Ident]bool
 	allowedLocalIPCIdents map[*ast.Ident]bool
@@ -59,10 +62,12 @@ func newTypeCheckCtx(in typeCheckInput) *typeCheckCtx {
 		modulePath:            in.modulePath,
 		policy:                in.policy,
 		facadePkgPath:         in.modulePath,
-		enginePkgPath:         in.modulePath + "/internal/engine",
+		forwardPkgPath:        in.modulePath + "/internal/forward",
+		parquetPkgPath:        in.modulePath + "/internal/storage/parquet",
+		secretsPkgPath:        in.modulePath + "/internal/secrets",
 		timelinePkgPath:       in.modulePath + "/internal/timeline",
-		allowNetRead:          eff["net"] || eff["market_net"] || eff["exec_net"],
-		allowNetWrite:         eff["exec_net"] || caps["live_order_submit"],
+		allowNetRead:          eff["market_net"] || eff["exec_net"],
+		allowNetWrite:         eff["exec_net"],
 		allowReadRPCPost:      caps["read_rpc_post"],
 		allowLocalIPC:         caps["local_ipc"],
 		allowTxSign:           caps["tx_sign"],
@@ -71,6 +76,7 @@ func newTypeCheckCtx(in typeCheckInput) *typeCheckCtx {
 		allowProc:             eff["process"],
 		allowEnv:              eff["env"],
 		allowFSW:              eff["fs_write"],
+		allowHoldoutMint:      caps["holdout_mint"],
 		allowHoldoutRead:      caps["holdout_read"],
 		allowedNewReqIdents:   make(map[*ast.Ident]bool),
 		allowedLocalIPCIdents: make(map[*ast.Ident]bool),
@@ -292,12 +298,12 @@ func (c *typeCheckCtx) checkGenericInstances() {
 
 func (c *typeCheckCtx) checkGenericTypeArg(pos token.Position, ta types.Type) {
 	if !c.allowNetWrite && c.containsProtected(ta, matchHTTPRequest) {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not instantiate generic with net/http.Request without live_order_submit capability", c.unit.modName))
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not instantiate generic with net/http.Request without exec_net effect", c.unit.modName))
 	}
 	if c.unit.modName != "internal/timeline" && c.containsProtected(ta, c.matchCausal) {
 		c.emit(pos, "causal_sealed", fmt.Sprintf("module %s may not instantiate generic with timeline.Causal outside internal/timeline", c.unit.modName))
 	}
 	if !c.allowHoldoutRead && c.containsProtected(ta, c.matchHoldout) {
-		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not instantiate generic with holdout-protected engine type without holdout_read capability", c.unit.modName))
+		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not instantiate generic with holdout-protected type without holdout_read capability", c.unit.modName))
 	}
 }

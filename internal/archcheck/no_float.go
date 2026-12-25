@@ -2,6 +2,7 @@ package archcheck
 
 import (
 	"fmt"
+	"go/token"
 	"go/types"
 	"strings"
 )
@@ -15,19 +16,16 @@ func checkNoFloat(ctx *typeCheckCtx) []Violation {
 	return out
 }
 
+func appendNoFloat(out *[]Violation, pos token.Position, msg string) {
+	*out = append(*out, Violation{File: pos.Filename, Line: pos.Line, Rule: "no_float", Msg: msg})
+}
+
 func checkNoFloatTypes(ctx *typeCheckCtx) []Violation {
 	var out []Violation
 	for expr, tv := range ctx.info.Types {
-		if tv.Type == nil || !ctx.hasFloat(tv.Type) {
-			continue
+		if tv.Type != nil && ctx.hasFloat(tv.Type) {
+			appendNoFloat(&out, ctx.fset.Position(expr.Pos()), fmt.Sprintf("floating-point type %s is forbidden in module %s", tv.Type.String(), ctx.unit.modName))
 		}
-		pos := ctx.fset.Position(expr.Pos())
-		out = append(out, Violation{
-			File: pos.Filename,
-			Line: pos.Line,
-			Rule: "no_float",
-			Msg:  fmt.Sprintf("floating-point type %s is forbidden in module %s", tv.Type.String(), ctx.unit.modName),
-		})
 	}
 	return out
 }
@@ -35,16 +33,9 @@ func checkNoFloatTypes(ctx *typeCheckCtx) []Violation {
 func checkNoFloatDefs(ctx *typeCheckCtx) []Violation {
 	var out []Violation
 	for ident, obj := range ctx.info.Defs {
-		if obj == nil || obj.Type() == nil || !ctx.hasFloat(obj.Type()) {
-			continue
+		if obj != nil && obj.Type() != nil && ctx.hasFloat(obj.Type()) {
+			appendNoFloat(&out, ctx.fset.Position(ident.Pos()), fmt.Sprintf("floating-point definition %s (%s) is forbidden in module %s", ident.Name, obj.Type().String(), ctx.unit.modName))
 		}
-		pos := ctx.fset.Position(ident.Pos())
-		out = append(out, Violation{
-			File: pos.Filename,
-			Line: pos.Line,
-			Rule: "no_float",
-			Msg:  fmt.Sprintf("floating-point definition %s (%s) is forbidden in module %s", ident.Name, obj.Type().String(), ctx.unit.modName),
-		})
 	}
 	return out
 }
@@ -58,16 +49,14 @@ func checkNoFloatUses(ctx *typeCheckCtx) []Violation {
 		if _, isPkg := obj.(*types.PkgName); isPkg {
 			continue
 		}
-		if !ctx.hasFloat(obj.Type()) {
-			continue
+		targetType := obj.Type()
+		var typeArgs *types.TypeList
+		if inst, ok := ctx.info.Instances[ident]; ok && inst.Type != nil {
+			targetType, typeArgs = inst.Type, inst.TypeArgs
 		}
-		pos := ctx.fset.Position(ident.Pos())
-		out = append(out, Violation{
-			File: pos.Filename,
-			Line: pos.Line,
-			Rule: "no_float",
-			Msg:  fmt.Sprintf("floating-point reference %s (%s) is forbidden in module %s", ident.Name, obj.Type().String(), ctx.unit.modName),
-		})
+		if ctx.hasFloat(targetType) || ctx.hasFloatTypeList(typeArgs) {
+			appendNoFloat(&out, ctx.fset.Position(ident.Pos()), fmt.Sprintf("floating-point reference %s (%s) is forbidden in module %s", ident.Name, targetType.String(), ctx.unit.modName))
+		}
 	}
 	return out
 }
@@ -75,28 +64,25 @@ func checkNoFloatUses(ctx *typeCheckCtx) []Violation {
 func checkNoFloatSelections(ctx *typeCheckCtx) []Violation {
 	var out []Violation
 	for selExpr, sel := range ctx.info.Selections {
-		if sel == nil || sel.Type() == nil || !ctx.hasFloat(sel.Type()) {
-			continue
+		if sel != nil && sel.Type() != nil && ctx.hasFloat(sel.Type()) {
+			appendNoFloat(&out, ctx.fset.Position(selExpr.Pos()), fmt.Sprintf("floating-point selection %s (%s) is forbidden in module %s", selExpr.Sel.Name, sel.Type().String(), ctx.unit.modName))
 		}
-		pos := ctx.fset.Position(selExpr.Pos())
-		out = append(out, Violation{
-			File: pos.Filename,
-			Line: pos.Line,
-			Rule: "no_float",
-			Msg:  fmt.Sprintf("floating-point selection %s (%s) is forbidden in module %s", selExpr.Sel.Name, sel.Type().String(), ctx.unit.modName),
-		})
 	}
 	return out
 }
 
+func (c *typeCheckCtx) newFloatChecker() floatChecker {
+	return floatChecker{modulePath: c.modulePath, policy: c.policy, parquetIO: c.policy.AllowedCaps[c.unit.modName]["parquet_io"], visited: make(map[types.Type]bool)}
+}
+
 func (c *typeCheckCtx) hasFloat(t types.Type) bool {
-	fc := floatChecker{
-		modulePath: c.modulePath,
-		policy:     c.policy,
-		parquetIO:  c.policy.AllowedCaps[c.unit.modName]["parquet_io"],
-		visited:    make(map[types.Type]bool),
-	}
+	fc := c.newFloatChecker()
 	return fc.check(t)
+}
+
+func (c *typeCheckCtx) hasFloatTypeList(ta *types.TypeList) bool {
+	fc := c.newFloatChecker()
+	return fc.typeArgsContainFloat(ta)
 }
 
 type floatChecker struct {
@@ -130,6 +116,22 @@ func (fc *floatChecker) check(t types.Type) bool {
 		}
 	}
 	return fc.checkUnderlying(t.Underlying())
+}
+
+func (fc *floatChecker) checkConstraintTerm(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	t = types.Unalias(t)
+	if union, ok := t.(*types.Union); ok {
+		for i := 0; i < union.Len(); i++ {
+			if !fc.checkConstraintTerm(union.Term(i).Type()) {
+				return false
+			}
+		}
+		return union.Len() > 0
+	}
+	return fc.check(t)
 }
 
 func (fc *floatChecker) unwrapAlias(t types.Type) (types.Type, bool, bool) {
@@ -180,14 +182,8 @@ func (fc *floatChecker) checkUnderlying(u types.Type) bool {
 	switch x := u.(type) {
 	case *types.Basic:
 		return isFloatBasicKind(x.Kind())
-	case *types.Slice:
-		return fc.check(x.Elem())
-	case *types.Array:
-		return fc.check(x.Elem())
-	case *types.Pointer:
-		return fc.check(x.Elem())
-	case *types.Chan:
-		return fc.check(x.Elem())
+	case *types.Slice, *types.Array, *types.Pointer, *types.Chan:
+		return fc.check(u.(interface{ Elem() types.Type }).Elem())
 	case *types.Map:
 		return fc.check(x.Key()) || fc.check(x.Elem())
 	case *types.Tuple:
@@ -202,11 +198,6 @@ func (fc *floatChecker) checkUnderlying(u types.Type) bool {
 		return fc.checkUnion(x)
 	}
 	return false
-}
-
-func isFloatBasicKind(k types.BasicKind) bool {
-	return k == types.Float32 || k == types.Float64 || k == types.UntypedFloat ||
-		k == types.Complex64 || k == types.Complex128 || k == types.UntypedComplex
 }
 
 func (fc *floatChecker) checkTuple(u *types.Tuple) bool {
@@ -275,7 +266,7 @@ func (fc *floatChecker) checkInterface(u *types.Interface) bool {
 		}
 	}
 	for i := 0; i < u.NumEmbeddeds(); i++ {
-		if fc.check(u.EmbeddedType(i)) {
+		if fc.checkConstraintTerm(u.EmbeddedType(i)) {
 			return true
 		}
 	}

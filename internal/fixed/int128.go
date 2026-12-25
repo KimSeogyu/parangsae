@@ -2,27 +2,16 @@ package fixed
 
 import (
 	"encoding/binary"
-	"errors"
 	"math"
 	"math/big"
 	"math/bits"
 )
 
-const ScaleInt128Val int64 = 1_000_000_000_000
-
 var (
-	ScaleInt128      = Int128{hi: 0, lo: uint64(ScaleInt128Val)}
-	ErrPrecisionLoss = errors.New("fixed: precision exceeds 12 fractional digits")
-	BpsZero          = Bps{ticks: 0}
-	BpsFull          = Bps{ticks: BpsDenom}
+	ScaleInt128 = Int128{hi: 0, lo: uint64(Scale)}
+	BpsZero     = Bps{ticks: 0}
+	BpsFull     = Bps{ticks: BpsDenom}
 )
-
-func MustBps(v int64) Bps {
-	if v < 0 || v > BpsDenom {
-		panic(ErrInvalidBps)
-	}
-	return Bps{ticks: v}
-}
 
 type RoundMode uint8
 
@@ -53,7 +42,7 @@ func Int128FromInt(n int64) (Int128, error) {
 	if n == 0 {
 		return Int128{}, nil
 	}
-	hi, lo := bits.Mul64(absUint64(n), uint64(ScaleInt128Val))
+	hi, lo := bits.Mul64(absUint64(n), uint64(Scale))
 	return int128FromMag(hi, lo, n < 0)
 }
 
@@ -66,11 +55,11 @@ func (a Int128) RawToInt64() (int64, error) {
 
 func (a Int128) WholeInt64() (int64, error) {
 	mag := mag128(a)
-	qHi, remHi := bits.Div64(0, mag[1], uint64(ScaleInt128Val))
+	qHi, remHi := bits.Div64(0, mag[1], uint64(Scale))
 	if qHi != 0 {
 		return 0, ErrOverflow
 	}
-	qLo, _ := bits.Div64(remHi, mag[0], uint64(ScaleInt128Val))
+	qLo, _ := bits.Div64(remHi, mag[0], uint64(Scale))
 	return signedFromMag(qLo, a.hi < 0)
 }
 

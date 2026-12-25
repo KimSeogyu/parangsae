@@ -429,10 +429,30 @@ func TestRegistryMultiBoardAndValidationFailures(t *testing.T) {
 		t.Fatalf("multi-board static resolve failed: (%+v, %v)", got, err)
 	}
 
-	badBpsVenue := baseV
-	badBpsVenue.MarginCollateralHaircutBps = map[AssetID]fixed.Bps{AssetUSD: fixed.NewBps(10001)}
-	if _, err := NewRegistry([]VenueSpec{badBpsVenue}, nil, nil); !errors.Is(err, fixed.ErrInvalidBps) {
-		t.Fatalf("out-of-range Bps in map expected ErrInvalidBps, got %v", err)
+	if _, err := fixed.NewBps(-1); !errors.Is(err, fixed.ErrInvalidBps) {
+		t.Fatalf("NewBps(-1) expected ErrInvalidBps, got %v", err)
+	}
+	if _, err := fixed.NewBps(10001); !errors.Is(err, fixed.ErrInvalidBps) {
+		t.Fatalf("NewBps(10001) expected ErrInvalidBps, got %v", err)
+	}
+
+	badBpsFS := fstest.MapFS{
+		"venues.json": {Data: []byte(`{"schema_version": 2, "venues": [{
+			"venue_id": "US", "protocol_class": "order_book", "settlement_cycle": "T+1",
+			"default_fee_asset": "USD", "account_base_currency": "USD",
+			"margin_collateral_haircut_bps": {"USD": 10001},
+			"market_order_reserve_buffer_bps": 500, "max_fx_staleness_sessions": 2,
+			"max_feed_silence": "30s", "max_mark_jump_bps": 500,
+			"execution_calendar": "NYSE",
+			"rollover_rule": {"timezone": "America/New_York", "hour": 0, "minute": 0},
+			"allowed_tifs": ["day"], "risk_free_rate_bps_by_currency": {"USD": 400},
+			"allowed_endpoints_by_env": {}, "read_or_auth_post_endpoints_by_env": {}
+		}]}`)},
+		"instruments.json": {Data: []byte(`{"schema_version": 2, "instruments": []}`)},
+		"listings.json":    {Data: []byte(`{"schema_version": 2, "listings": []}`)},
+	}
+	if _, err := LoadRegistryFS(badBpsFS); !errors.Is(err, fixed.ErrInvalidBps) {
+		t.Fatalf("out-of-range Bps in venues JSON expected ErrInvalidBps, got %v", err)
 	}
 
 	badStaleVenue := baseV
@@ -452,12 +472,12 @@ func TestRegistryMultiBoardAndValidationFailures(t *testing.T) {
 	badTierListing := baseL
 	badTierListing.MarginTiers = []MarginTier{{
 		MaxNotional: one,
-		IMRBps:      fixed.NewBps(10001),
+		IMRBps:      fixed.MustBps(400),
 		MMRBps:      fixed.MustBps(500),
 		MaxLeverage: one,
 	}}
-	if _, err := NewRegistry([]VenueSpec{baseV}, []InstrumentSpec{baseI}, []ListingSpec{badTierListing}); !errors.Is(err, fixed.ErrInvalidBps) {
-		t.Fatalf("out-of-range MarginTier Bps expected ErrInvalidBps, got %v", err)
+	if _, err := NewRegistry([]VenueSpec{baseV}, []InstrumentSpec{baseI}, []ListingSpec{badTierListing}); err == nil {
+		t.Fatalf("expected imr_bps < mmr_bps error")
 	}
 
 	overlapA := baseL
@@ -635,5 +655,111 @@ func TestKRXRulesTickTaxLimitAndExRights(t *testing.T) {
 	gotHuge, ok := KRXExRightsBasePrice(ExRightsRequest{PrevClose: p50k, IssuePrice: p35k, Num: math.MaxInt64, Den: math.MaxInt64, Board: BoardKOSPI, ExDate: d2024})
 	if !ok || gotHuge.String() != "42500" {
 		t.Fatalf("KRXExRightsBasePrice huge = (%s, %v), want 42500", gotHuge, ok)
+	}
+}
+
+func makeTestBar(t *testing.T, d timeline.Date, o, h, l, c, prev, vol int64, flags uint16) timeline.BarPayload {
+	t.Helper()
+	i128 := func(n int64) fixed.Int128 {
+		v, err := fixed.Int128FromInt(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	return timeline.BarPayload{
+		Symbol:    "005930",
+		Date:      d,
+		Open:      i128(o),
+		High:      i128(h),
+		Low:       i128(l),
+		Close:     i128(c),
+		PrevClose: i128(prev),
+		Volume:    i128(vol),
+		Flags:     flags,
+	}
+}
+
+func TestKRXBarHygieneAll11StatesAndClosingAuctionLock(t *testing.T) {
+	d2024 := timeline.MakeDate(2024, time.June, 13)
+	raw := timeline.FactFlagBarVerifiedRaw
+
+	wantNames := map[BarHygiene]string{
+		HygieneOK:             "ok",
+		HygieneZeroPrice:      "zero_price",
+		HygieneOHLCOrder:      "ohlc_order",
+		HygieneOffTickGrid:    "off_tick_grid",
+		HygieneNegativeVolume: "negative_volume",
+		HygieneZeroVolume:     "zero_volume",
+		HygieneHalted:         "halted",
+		HygieneDelisted:       "delisted",
+		HygieneVITriggered:    "vi_triggered",
+		HygieneUnverifiedRaw:  "unverified_raw",
+		HygieneLimitLock:      "limit_lock",
+		BarHygiene(99):        "unknown",
+	}
+	for h, want := range wantNames {
+		if got := h.String(); got != want {
+			t.Fatalf("BarHygiene(%d).String() = %q, want %q", h, got, want)
+		}
+	}
+
+	hygieneCases := []struct {
+		name  string
+		bar   timeline.BarPayload
+		board Board
+		isBuy bool
+		want  BarHygiene
+	}{
+		{"ok", makeTestBar(t, d2024, 50_000, 51_000, 49_500, 50_500, 50_000, 1_000, raw), BoardKOSPI, true, HygieneOK},
+		{"delisted", makeTestBar(t, d2024, 50_000, 51_000, 49_500, 50_500, 50_000, 1_000, raw|timeline.FactFlagBarDelisted), BoardKOSPI, true, HygieneDelisted},
+		{"zero_price", makeTestBar(t, d2024, 0, 51_000, 49_500, 50_500, 50_000, 1_000, raw), BoardKOSPI, true, HygieneZeroPrice},
+		{"ohlc_order", makeTestBar(t, d2024, 50_000, 50_500, 50_100, 50_200, 50_000, 1_000, raw), BoardKOSPI, true, HygieneOHLCOrder},
+		{"negative_volume", makeTestBar(t, d2024, 50_000, 51_000, 49_500, 50_500, 50_000, -1, raw), BoardKOSPI, true, HygieneNegativeVolume},
+		{"halted", makeTestBar(t, d2024, 50_000, 51_000, 49_500, 50_500, 50_000, 1_000, raw|timeline.FactFlagBarHalted), BoardKOSPI, true, HygieneHalted},
+		{"zero_volume", makeTestBar(t, d2024, 50_000, 51_000, 49_500, 50_500, 50_000, 0, raw), BoardKOSPI, true, HygieneZeroVolume},
+		{"vi_triggered", makeTestBar(t, d2024, 50_000, 51_000, 49_500, 50_500, 50_000, 1_000, raw|timeline.FactFlagBarVITriggered), BoardKOSPI, true, HygieneVITriggered},
+		{"unverified_raw", makeTestBar(t, d2024, 50_000, 51_000, 49_500, 50_500, 50_000, 1_000, 0), BoardKOSPI, true, HygieneUnverifiedRaw},
+		{"off_tick_grid", makeTestBar(t, d2024, 35_003, 35_005, 35_000, 35_005, 35_000, 1_000, raw), BoardETF, true, HygieneOffTickGrid},
+		{"non_krx_skips_tick_grid", makeTestBar(t, d2024, 100, 100, 100, 100, 0, 1_000, raw), BoardUS, true, HygieneOK},
+		{"flat_missing_prev_close", makeTestBar(t, d2024, 50_000, 50_000, 50_000, 50_000, 0, 1_000, raw), BoardKOSPI, true, HygieneLimitLock},
+		{"flat_limit_up_buy", makeTestBar(t, d2024, 13_000, 13_000, 13_000, 13_000, 10_000, 1_000, raw), BoardKOSPI, true, HygieneLimitLock},
+		{"flat_limit_up_sell_ok", makeTestBar(t, d2024, 13_000, 13_000, 13_000, 13_000, 10_000, 1_000, raw), BoardKOSPI, false, HygieneOK},
+		{"flat_limit_down_sell", makeTestBar(t, d2024, 7_000, 7_000, 7_000, 7_000, 10_000, 1_000, raw), BoardKOSPI, false, HygieneLimitLock},
+		{"flat_limit_down_buy_ok", makeTestBar(t, d2024, 7_000, 7_000, 7_000, 7_000, 10_000, 1_000, raw), BoardKOSPI, true, HygieneOK},
+	}
+	for _, tc := range hygieneCases {
+		if got := CheckKRXBarHygiene(tc.bar, tc.board, tc.isBuy); got != tc.want {
+			t.Fatalf("%s: CheckKRXBarHygiene = %s, want %s", tc.name, got, tc.want)
+		}
+	}
+
+	lockCases := []struct {
+		name     string
+		bar      timeline.BarPayload
+		board    Board
+		buyWant  bool
+		sellWant bool
+	}{
+		{"kosdaq_limit_up_46850", makeTestBar(t, d2024, 37_900, 46_850, 37_450, 46_850, 36_050, 1_000, raw), BoardKOSDAQ, true, false},
+		{"kosdaq_one_tick_below_limit_up", makeTestBar(t, d2024, 37_900, 46_850, 37_450, 46_800, 36_050, 1_000, raw), BoardKOSDAQ, false, false},
+		{"kospi_limit_down_1081000", makeTestBar(t, timeline.MakeDate(2024, time.October, 30), 1_486_000, 1_519_000, 1_081_000, 1_081_000, 1_543_000, 1_000, raw), BoardKOSPI, false, true},
+		{"legacy_limit_down_width_5760", makeTestBar(t, timeline.MakeDate(2023, time.January, 2), 4_500, 4_600, 4_040, 4_040, 5_760, 1_000, raw), BoardKOSPI, false, true},
+		{"legacy_one_tick_above_limit_down_5760", makeTestBar(t, timeline.MakeDate(2023, time.January, 2), 4_500, 4_600, 4_040, 4_045, 5_760, 1_000, raw), BoardKOSPI, false, false},
+		{"band_crossing_limit_up_20000", makeTestBar(t, d2024, 15_500, 20_000, 15_500, 20_000, 15_400, 1_000, raw), BoardKOSPI, true, false},
+		{"etf_limit_up_13000", makeTestBar(t, d2024, 10_100, 13_000, 10_050, 13_000, 10_000, 1_000, raw), BoardETF, true, false},
+		{"pre_2015_band_15pct", makeTestBar(t, timeline.MakeDate(2015, time.June, 12), 10_100, 11_500, 10_050, 11_500, 10_000, 1_000, raw), BoardKOSPI, true, false},
+		{"post_2015_band_30pct", makeTestBar(t, timeline.MakeDate(2015, time.June, 15), 10_100, 11_500, 10_050, 11_500, 10_000, 1_000, raw), BoardKOSPI, false, false},
+		{"missing_prev_close_high", makeTestBar(t, d2024, 10_000, 12_000, 9_000, 12_000, 0, 1_000, raw), BoardKOSPI, true, false},
+		{"missing_prev_close_low", makeTestBar(t, d2024, 10_000, 12_000, 9_000, 9_000, 0, 1_000, raw), BoardKOSPI, false, true},
+		{"us_board_unlocked", makeTestBar(t, d2024, 100, 200, 100, 200, 100, 1_000, raw), BoardUS, false, false},
+	}
+	for _, tc := range lockCases {
+		if got := CheckKRXClosingAuctionLock(tc.bar, tc.board, true); got != tc.buyWant {
+			t.Fatalf("%s buy: got %v, want %v", tc.name, got, tc.buyWant)
+		}
+		if got := CheckKRXClosingAuctionLock(tc.bar, tc.board, false); got != tc.sellWant {
+			t.Fatalf("%s sell: got %v, want %v", tc.name, got, tc.sellWant)
+		}
 	}
 }

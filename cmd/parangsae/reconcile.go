@@ -5,14 +5,11 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/KimSeogyu/parangsae/internal/broker/kis"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/pit"
-	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/venue/kis"
 )
 
 var ErrSurvivorshipGap = errors.New("collect: missing verified raw bars for event symbol")
@@ -20,17 +17,25 @@ var ErrSurvivorshipGap = errors.New("collect: missing verified raw bars for even
 type DelistInfo struct {
 	IsDelisted   bool
 	DelistDate   timeline.Date
-	CashPerShare fixed.Price
+	CashPerShare fixed.Int128
+}
+
+type reconciledCorpAction struct {
+	Date    timeline.Date
+	Symbol  string
+	Board   spec.Board
+	Payload timeline.CorpActionPayload
+	Derived bool
 }
 
 type reconcileRequest struct {
 	symbol            string
-	market            instrument.Market
+	board             spec.Board
 	fromDate          timeline.Date
 	toDate            timeline.Date
 	kisDualBars       []kis.DualDailyBar
-	krxRawBars        []pit.MarketBar
-	fchartBars        []pit.MarketBar
+	krxRawBars        []timeline.BarPayload
+	fchartBars        []timeline.BarPayload
 	fchartCollectedOn timeline.Date
 	dartActions       []opendart.CorpActionEvent
 	delist            DelistInfo
@@ -58,7 +63,7 @@ type corpActionIndex struct {
 	byDate           map[int]dayCorpActions
 	delist           DelistInfo
 	synthesizedDates map[int]bool
-	derived          []ledger.CorpAction
+	derived          []reconciledCorpAction
 	lastTradedDual   kis.DualDailyBar
 }
 
@@ -74,23 +79,23 @@ func (idx *corpActionIndex) addSynthesizedSplits(evs []opendart.CorpActionEvent)
 	sortCorpActionEvents(idx.sorted)
 }
 
-func reconcileKRXRawBars(req reconcileRequest, byDate map[int]dayCorpActions) ([]pit.MarketBar, error) {
-	if req.market == instrument.MarketKRXETF {
+func reconcileKRXRawBars(req reconcileRequest, byDate map[int]dayCorpActions) ([]timeline.BarPayload, error) {
+	if req.board == spec.BoardETF {
 		return nil, fmt.Errorf("%w: %s KRX raw CSV bars carry no KIS adjusted close, so ETF distributions cannot be derived from them; collect the symbol with --kis", ErrUnmappedKISAdjFactorJump, req.symbol)
 	}
 	src, err := dedupAndSortMarketBars(req.symbol, req.krxRawBars)
 	if err != nil {
 		return nil, err
 	}
-	var prevClose fixed.Price
-	outBars := make([]pit.MarketBar, 0, len(src))
+	var prevClose fixed.Int128
+	outBars := make([]timeline.BarPayload, 0, len(src))
 	for _, b := range src {
 		if b.Date.After(req.toDate) {
 			continue
 		}
 		if b.Date.Before(req.fromDate) {
-			if !b.RawClose.IsZero() {
-				prevClose = b.RawClose
+			if !b.Close.IsZero() {
+				prevClose = b.Close
 			}
 			continue
 		}
@@ -99,40 +104,41 @@ func reconcileKRXRawBars(req reconcileRequest, byDate map[int]dayCorpActions) ([
 			return nil, err
 		}
 		outBars = append(outBars, b)
-		if !b.RawClose.IsZero() {
-			prevClose = b.RawClose
+		if !b.Close.IsZero() {
+			prevClose = b.Close
 		}
 	}
 	return outBars, nil
 }
 
-func normalizeKRXRawBar(req reconcileRequest, b pit.MarketBar, prevClose fixed.Price, day dayCorpActions) (pit.MarketBar, error) {
-	isHalted := b.IsHalted || b.RawOpen.IsZero() || b.Volume.IsZero()
-	b.Symbol, b.Market, b.IsHalted = req.symbol, req.market, isHalted
-	if !isHalted && !barToOHLC(b).Valid() {
-		return pit.MarketBar{}, fmt.Errorf("reconcile krx raw %s %s: invalid OHLC bounds", req.symbol, b.Date.ISO())
+func normalizeKRXRawBar(req reconcileRequest, b timeline.BarPayload, prevClose fixed.Int128, day dayCorpActions) (timeline.BarPayload, error) {
+	halted := isBarHalted(b)
+	b.Symbol = req.symbol
+	b.Flags = setBarFlag(b.Flags, timeline.FactFlagBarHalted, halted)
+	if !halted && !isBarOHLCValid(b) {
+		return timeline.BarPayload{}, fmt.Errorf("reconcile krx raw %s %s: invalid OHLC bounds", req.symbol, b.Date.ISO())
 	}
 	effPrev := prevClose
 	if effPrev.IsZero() {
 		effPrev = b.PrevClose
 	}
-	b.PrevClose = adjustPrevCloseForCorpActions(effPrev, day, req.market, b.Date)
-	b.VerifiedRaw = !isHalted && isBarOnKRXTickGrid(barToOHLC(b), req.market, b.Date)
+	b.PrevClose = adjustPrevCloseForCorpActions(effPrev, day, req.board, b.Date)
+	b.Flags = setBarFlag(b.Flags, timeline.FactFlagBarVerifiedRaw, !halted && isBarOnKRXTickGrid(b, req.board, b.Date))
 	return b, nil
 }
 
-func applySplitChainToBar(b *pit.MarketBar, chain []splitRatio) error {
+func applySplitChainToBar(b *timeline.BarPayload, chain []splitRatio) error {
 	var err error
-	if b.RawOpen, err = applySplitChainToPrice(b.RawOpen, chain); err != nil {
+	if b.Open, err = applySplitChainToPrice(b.Open, chain); err != nil {
 		return err
 	}
-	if b.RawHigh, err = applySplitChainToPrice(b.RawHigh, chain); err != nil {
+	if b.High, err = applySplitChainToPrice(b.High, chain); err != nil {
 		return err
 	}
-	if b.RawLow, err = applySplitChainToPrice(b.RawLow, chain); err != nil {
+	if b.Low, err = applySplitChainToPrice(b.Low, chain); err != nil {
 		return err
 	}
-	b.RawClose, err = applySplitChainToPrice(b.RawClose, chain)
+	b.Close, err = applySplitChainToPrice(b.Close, chain)
 	return err
 }
 
@@ -149,7 +155,7 @@ func splitsEffectiveThroughDesc(sortedActions []opendart.CorpActionEvent, collec
 	return activeSplits
 }
 
-func reverseAdjustFChartBars(src []pit.MarketBar, req reconcileRequest, sortedActions []opendart.CorpActionEvent) error {
+func reverseAdjustFChartBars(src []timeline.BarPayload, req reconcileRequest, sortedActions []opendart.CorpActionEvent) error {
 	activeSplits := splitsEffectiveThroughDesc(sortedActions, req.fchartCollectedOn)
 	var chain []splitRatio
 	splitIdx := 0
@@ -159,21 +165,22 @@ func reverseAdjustFChartBars(src []pit.MarketBar, req reconcileRequest, sortedAc
 			chain = combineSplitChains(chain, activeSplits[splitIdx].Num, activeSplits[splitIdx].Den)
 			splitIdx++
 		}
-		b.Symbol, b.Market = req.symbol, req.market
-		b.IsHalted = b.IsHalted || b.RawOpen.IsZero() || b.Volume.IsZero()
-		if !b.IsHalted && len(chain) > 0 {
+		b.Symbol = req.symbol
+		halted := isBarHalted(*b)
+		b.Flags = setBarFlag(b.Flags, timeline.FactFlagBarHalted, halted)
+		if !halted && len(chain) > 0 {
 			if err := applySplitChainToBar(b, chain); err != nil {
 				return err
 			}
 		}
-		if !b.IsHalted && !barToOHLC(*b).Valid() {
+		if !halted && !isBarOHLCValid(*b) {
 			return fmt.Errorf("reconcile fchart %s %s: invalid reconstructed OHLC bounds", req.symbol, b.Date.ISO())
 		}
 	}
 	return nil
 }
 
-func reconcileFChartBars(req reconcileRequest, idx corpActionIndex) ([]pit.MarketBar, error) {
+func reconcileFChartBars(req reconcileRequest, idx corpActionIndex) ([]timeline.BarPayload, error) {
 	if req.fchartCollectedOn.IsZero() {
 		return nil, fmt.Errorf("reconcile fchart %s: the collection date of today-anchored adjusted bars is required to reverse their splits", req.symbol)
 	}
@@ -184,15 +191,15 @@ func reconcileFChartBars(req reconcileRequest, idx corpActionIndex) ([]pit.Marke
 	if err := reverseAdjustFChartBars(src, req, idx.sorted); err != nil {
 		return nil, err
 	}
-	var prevClose fixed.Price
-	outBars := make([]pit.MarketBar, 0, len(src))
+	var prevClose fixed.Int128
+	outBars := make([]timeline.BarPayload, 0, len(src))
 	for _, b := range src {
 		if b.Date.After(req.toDate) {
 			continue
 		}
 		if b.Date.Before(req.fromDate) {
-			if !b.RawClose.IsZero() {
-				prevClose = b.RawClose
+			if !b.Close.IsZero() {
+				prevClose = b.Close
 			}
 			continue
 		}
@@ -200,33 +207,31 @@ func reconcileFChartBars(req reconcileRequest, idx corpActionIndex) ([]pit.Marke
 		for _, sp := range idx.byDate[b.Date.Int()].splits {
 			adjPrev = adjustPrevCloseForSplit(adjPrev, sp)
 		}
-		b.PrevClose, b.VerifiedRaw = adjPrev, false
+		b.PrevClose = adjPrev
+		b.Flags = setBarFlag(b.Flags, timeline.FactFlagBarVerifiedRaw, false)
 		outBars = append(outBars, b)
-		if !b.RawClose.IsZero() {
-			prevClose = b.RawClose
+		if !b.Close.IsZero() {
+			prevClose = b.Close
 		}
 	}
 	return outBars, nil
 }
 
-func ReconcileSymbolTimeline(req reconcileRequest) ([]pit.MarketBar, []streamjsonl.Record, error) {
+func ReconcileSymbolTimeline(req reconcileRequest) ([]timeline.BarPayload, []reconciledCorpAction, error) {
 	if err := opendart.ValidateKRXSymbol(req.symbol); err != nil {
 		return nil, nil, err
 	}
-	if !instrument.IsKRXExchangeMarket(req.market) {
-		return nil, nil, fmt.Errorf("%w: %d", instrument.ErrInvalidMarket, req.market)
+	if !isKRXBoard(req.board) {
+		return nil, nil, fmt.Errorf("%w: %q", spec.ErrInvalidID, req.board)
 	}
 	if req.fromDate.IsZero() || req.toDate.IsZero() || req.fromDate.After(req.toDate) {
 		return nil, nil, fmt.Errorf("reconcile %s: invalid date range %s..%s", req.symbol, req.fromDate.ISO(), req.toDate.ISO())
-	}
-	if _, err := FormatMarket(req.market); err != nil {
-		return nil, nil, err
 	}
 	idx, err := indexCorpActions(req)
 	if err != nil {
 		return nil, nil, err
 	}
-	var outBars []pit.MarketBar
+	var outBars []timeline.BarPayload
 	usedTier3FChart := false
 	switch {
 	case len(req.kisDualBars) > 0:

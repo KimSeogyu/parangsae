@@ -47,6 +47,8 @@ for target in "$@"; do
   CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "$stage/parangsae" ./cmd/parangsae
   require_clean_stamp "$stage/parangsae" "$target"
   cp README.md LICENSE "$stage/"
+  mkdir -p "$stage/spec/markets"
+  cp spec/markets/*.json "$stage/spec/markets/"
   tar -czf "$WORK_DIR/out/parangsae_${TAG}_${os}_${arch}.tar.gz" -C "$stage" .
 done
 (cd "$WORK_DIR/out" && write_checksums parangsae_*.tar.gz)

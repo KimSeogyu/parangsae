@@ -1,51 +1,20 @@
 package main
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 )
 
 func wp6ResolvableStrategyKeys(t *testing.T) []string {
 	t.Helper()
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "strategy_common.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
+	keys := make([]string, 0, len(strategyRegistryEntries))
+	for _, entry := range strategyRegistryEntries {
+		keys = append(keys, entry.CLIKey)
 	}
-	var keys []string
-	ast.Inspect(f, func(n ast.Node) bool {
-		fn, ok := n.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "resolveStrategyFactory" {
-			return true
-		}
-		ast.Inspect(fn.Body, func(m ast.Node) bool {
-			cc, ok := m.(*ast.CaseClause)
-			if !ok {
-				return true
-			}
-			for _, e := range cc.List {
-				lit, ok := e.(*ast.BasicLit)
-				if !ok || lit.Kind != token.STRING {
-					continue
-				}
-				k, err := strconv.Unquote(lit.Value)
-				if err != nil {
-					t.Fatal(err)
-				}
-				keys = append(keys, k)
-			}
-			return true
-		})
-		return false
-	})
 	if len(keys) == 0 {
-		t.Fatal("found no resolveStrategyFactory case keys")
+		t.Fatal("found no strategyRegistryEntries keys")
 	}
 	return keys
 }
@@ -77,8 +46,9 @@ func TestWP6CourtHelpListsEveryStrategyWithOnHoldStatus(t *testing.T) {
 	usage := wp6CourtUsage(t)
 	onHold := map[string]bool{"long_short_pair": true, "nxt_post_disclosure": true, "flow_smart_money": true}
 	for _, key := range wp6ResolvableStrategyKeys(t) {
-		if _, err := resolveStrategyFactory(key); err != nil {
-			t.Fatalf("parsed key %q does not resolve: %v", key, err)
+		desc, ok := lookupStrategyByCLIKey(key)
+		if !ok || desc.Factory == nil {
+			t.Fatalf("key %q does not resolve via lookupStrategyByCLIKey", key)
 		}
 		if !strings.Contains(usage, key) {
 			t.Fatalf("court help omits resolvable strategy %q:\n%s", key, usage)
@@ -101,8 +71,8 @@ func TestWP6CourtHelpListsEveryStrategyWithOnHoldStatus(t *testing.T) {
 	}
 	for _, name := range strings.Split(line, " | ") {
 		key := strings.TrimSuffix(strings.TrimSpace(name), " (on hold)")
-		if _, err := resolveStrategyFactory(key); err != nil {
-			t.Fatalf("court help lists %q which does not resolve: %v", key, err)
+		if desc, ok := lookupStrategyByCLIKey(key); !ok || desc.Factory == nil {
+			t.Fatalf("court help lists %q which does not resolve", key)
 		}
 	}
 }

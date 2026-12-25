@@ -46,3 +46,18 @@ jobs:
           go-version-file: go.mod
           cache: true
       - run: go test -count=1 -race ./internal/archcheck
+
+  signal:
+    name: signal (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go test -count=1 ./internal/signal

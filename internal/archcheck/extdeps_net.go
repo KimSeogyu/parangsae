@@ -187,7 +187,7 @@ func selectorUsesNet(x *ast.SelectorExpr, aliases extNetAliases) bool {
 
 func hasNetReadEff(policy *Policy, mod string) bool {
 	eff := policy.AllowedEff[mod]
-	return eff["net"] || eff["market_net"] || eff["exec_net"]
+	return eff["market_net"] || eff["exec_net"]
 }
 
 func checkUnitBlankExtNetImports(fset *token.FileSet, u *pkgUnit, policy *Policy, extUsesNet map[string]bool) []Violation {
@@ -213,8 +213,8 @@ func checkUnitBlankExtNetImports(fset *token.FileSet, u *pkgUnit, policy *Policy
 			out = append(out, Violation{
 				File: u.allPaths[idx],
 				Line: fset.Position(impSpec.Pos()).Line,
-				Rule: "effect_net",
-				Msg:  fmt.Sprintf("module %s is not allowed net effect (%s)", u.modName, impPath),
+				Rule: "effect_market_net",
+				Msg:  fmt.Sprintf("module %s is not allowed market_net effect (%s)", u.modName, impPath),
 			})
 		}
 	}

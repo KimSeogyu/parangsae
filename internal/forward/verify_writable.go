@@ -23,11 +23,11 @@ func VerifyWritable(path string) error {
 	if existing := nearestExisting(dir); existing != dir {
 		return rehearseWriteInside(existing, path)
 	}
-	tmpName, err := stageBeside(path, nil, 0o600)
+	tmpName, err := stageBeside(path, nil, 0o600, 0o755)
 	if err != nil {
 		return err
 	}
-	return cmp.Or(os.Remove(tmpName), syncDir(dir))
+	return cmp.Or(os.Remove(tmpName), SyncDir(dir))
 }
 
 func nearestExisting(dir string) string {
@@ -48,5 +48,5 @@ func rehearseWriteInside(existing, path string) error {
 	if err != nil {
 		return err
 	}
-	return errors.Join(WriteFileAtomic(filepath.Join(private, missing), nil, 0o600), os.RemoveAll(private))
+	return errors.Join(WriteFileAtomic(filepath.Join(private, missing), nil, 0o600, 0o755), os.RemoveAll(private))
 }

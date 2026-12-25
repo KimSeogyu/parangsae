@@ -10,14 +10,16 @@ import (
 )
 
 func w2RawCSVCollectArgs(dir, csvDir, symbol string) []string {
+	dsDir := filepath.Join(dir, "ds")
 	return []string{
 		"--from=20241224",
 		"--to=20241230",
 		"--detail-ty=",
 		"--symbols=" + symbol,
 		"--krx-raw-dir=" + csvDir,
-		"--out-dir=" + filepath.Join(dir, "out"),
-		"--stream-out=" + filepath.Join(dir, "s.jsonl"),
+		"--cache-dir=" + filepath.Join(dir, "cache"),
+		"--out-dir=" + dsDir,
+		"--manifest-out=" + filepath.Join(dsDir, "manifest.json"),
 	}
 }
 
@@ -39,23 +41,21 @@ func TestW2ETFRawCSVWithoutKISFactorFailsClosed(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(csvDir, "148070.csv"), []byte(rows), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := runCollectWithEnv(w2RawCSVCollectArgs(dir, csvDir, "148070:KRX_ETF"), wp5Env(t, srv, wp5KST(2025, time.January, 10, 12, 0)), wp5Logger(nil))
+	err := runCollectWithEnv(w2RawCSVCollectArgs(dir, csvDir, "148070:ETF"), wp5Env(t, srv, wp5KST(2025, time.January, 10, 12, 0)), wp5Logger(nil))
 	if !errors.Is(err, ErrUnmappedKISAdjFactorJump) {
 		t.Fatalf("expected raw CSV ETF bars spanning the 4001 KRW distribution on 2024-12-27 to fail closed, got %v", err)
 	}
 	if !strings.Contains(err.Error(), "148070") || !strings.Contains(err.Error(), "--kis") {
 		t.Fatalf("expected the error to name 148070 and point to --kis, got %v", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(dir, "s.jsonl")); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("a stream without the distribution must not be written: %v", statErr)
-	}
+	wp5EnsureNoFile(t, filepath.Join(dir, "ds", "manifest.json"))
 }
 
 func TestW2ETFWithoutAnyBarsKeepsTheEmptyUniverseError(t *testing.T) {
 	t.Parallel()
 	srv := newWP5Market(t).start()
 	dir := t.TempDir()
-	err := runCollectWithEnv(w2RawCSVCollectArgs(dir, dir, "148070:KRX_ETF"), wp5Env(t, srv, wp5KST(2025, time.January, 10, 12, 0)), wp5Logger(nil))
+	err := runCollectWithEnv(w2RawCSVCollectArgs(dir, dir, "148070:ETF"), wp5Env(t, srv, wp5KST(2025, time.January, 10, 12, 0)), wp5Logger(nil))
 	if !errors.Is(err, ErrExplicitSymbolWithoutVerifiedBars) || errors.Is(err, ErrUnmappedKISAdjFactorJump) {
 		t.Fatalf("expected an ETF without any bars to stay an empty-universe error, got %v", err)
 	}

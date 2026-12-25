@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/KimSeogyu/parangsae/internal/event"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -18,8 +19,8 @@ type RawDisclosure struct {
 	Item        ListItem
 	PlainText   string
 	Supersedes  string
-	AvailableTs timeline.AvailableTs
-	EventTs     timeline.EventTs
+	AvailableTs int64
+	EventTs     int64
 	TimeSource  string
 }
 
@@ -90,13 +91,14 @@ func buildChainOwners(work []indexedDisclosure) (map[string]chainOwner, error) {
 }
 
 func resolveEstimatedTimestamps(d *RawDisclosure, dt timeline.Date) error {
-	if d.EventTs.Micros() > 0 && d.EventTs.Micros() < dt.KSTDayStartMicros() {
+	cal := krxCalendar()
+	if d.EventTs > 0 && d.EventTs < cal.DayStartMicros(dt) {
 		return fmt.Errorf("opendart amend %s: event_ts precedes filing date %s: %w", d.Item.RceptNo, dt.ISO(), timeline.ErrAcausalTimestamp)
 	}
-	eod := dt.KSTMarketOpenMicros() + 9*3600*1_000_000
-	d.AvailableTs = timeline.NewAvailableTs(eod)
-	if d.EventTs.Micros() <= 0 || d.EventTs.Micros() > d.AvailableTs.Micros() {
-		d.EventTs = timeline.NewEventTs(eod)
+	eod := cal.SessionOpenMicros(dt) + spec.KRXEOD1800OffsetMicros
+	d.AvailableTs = eod
+	if d.EventTs <= 0 || d.EventTs > d.AvailableTs {
+		d.EventTs = eod
 	}
 	if d.TimeSource == "" {
 		d.TimeSource = TimeSourceEstimatedEOD1800KST
@@ -105,19 +107,21 @@ func resolveEstimatedTimestamps(d *RawDisclosure, dt timeline.Date) error {
 }
 
 func resolveObservedTimestamps(d *RawDisclosure, dt timeline.Date) error {
-	if d.AvailableTs.Micros() < dt.KSTDayStartMicros() {
+	cal := krxCalendar()
+	dayStart := cal.DayStartMicros(dt)
+	if d.AvailableTs < dayStart {
 		return fmt.Errorf("opendart amend %s: available_ts precedes filing date %s: %w", d.Item.RceptNo, dt.ISO(), timeline.ErrAcausalTimestamp)
 	}
-	if d.EventTs.Micros() <= 0 {
-		ev := d.AvailableTs.Micros()
-		if closeUs := dt.KSTMarketCloseMicros(); closeUs < ev {
+	if d.EventTs <= 0 {
+		ev := d.AvailableTs
+		if closeUs := cal.SessionCloseMicros(dt); closeUs < ev {
 			ev = closeUs
 		}
-		d.EventTs = timeline.NewEventTs(ev)
-	} else if d.EventTs.Micros() < dt.KSTDayStartMicros() {
+		d.EventTs = ev
+	} else if d.EventTs < dayStart {
 		return fmt.Errorf("opendart amend %s: event_ts precedes filing date %s: %w", d.Item.RceptNo, dt.ISO(), timeline.ErrAcausalTimestamp)
 	}
-	if d.EventTs.Micros() > d.AvailableTs.Micros() {
+	if d.EventTs > d.AvailableTs {
 		return fmt.Errorf("opendart amend %s: %w", d.Item.RceptNo, timeline.ErrAcausalTimestamp)
 	}
 	if d.TimeSource == "" {
@@ -127,7 +131,7 @@ func resolveObservedTimestamps(d *RawDisclosure, dt timeline.Date) error {
 }
 
 func resolveDisclosureTimestamps(d *RawDisclosure, dt timeline.Date) error {
-	if d.AvailableTs.Micros() <= 0 {
+	if d.AvailableTs <= 0 {
 		return resolveEstimatedTimestamps(d, dt)
 	}
 	return resolveObservedTimestamps(d, dt)

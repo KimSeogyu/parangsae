@@ -27,8 +27,8 @@ type OfferDoc struct {
 	IsCash       bool
 	IsShareSwap  bool
 	IsPreferred  bool
-	OfferPrice   fixed.Price
-	TargetShares fixed.Qty
+	OfferPrice   fixed.Int128
+	TargetShares fixed.Int128
 	TargetPctBps fixed.Bps
 	Condition    ConditionKind
 	StartDate    timeline.Date
@@ -37,19 +37,23 @@ type OfferDoc struct {
 	IsAmendment  bool
 }
 
+func (OfferDoc) DisclosureFamily() event.Family { return event.FamilyTender }
+
 type ResultDoc struct {
 	RceptNo        string
 	RceptDate      timeline.Date
 	StockCode      string
 	CorpName       string
 	ReportName     string
-	OfferPrice     fixed.Price
-	TargetShares   fixed.Qty
-	TenderedShares fixed.Qty
-	BoughtShares   fixed.Qty
+	OfferPrice     fixed.Int128
+	TargetShares   fixed.Int128
+	TenderedShares fixed.Int128
+	BoughtShares   fixed.Int128
 	WasCancelled   bool
 	IsAmendment    bool
 }
+
+func (ResultDoc) DisclosureFamily() event.Family { return event.FamilyTender }
 
 type tenderDocMeta struct {
 	rceptNo    string
@@ -191,8 +195,12 @@ func extractTargetPctBps(body string) fixed.Bps {
 	if len(m) != 2 {
 		return fixed.Bps{}
 	}
-	bps, _ := pctToBps(m[1])
-	return bps
+	if sb, ok := pctToBps(m[1]); ok {
+		if b, err := fixed.NewBps(sb.Int64()); err == nil {
+			return b
+		}
+	}
+	return fixed.Bps{}
 }
 
 func ParseResultDoc(in event.DisclosureInput) (ResultDoc, error) {
@@ -280,17 +288,21 @@ func isResultOrWithdrawalReport(reportName string) bool {
 		strings.Contains(reportName, "철회")
 }
 
-func DiscountBps(offerPrice, marketPrice fixed.Price) (fixed.Bps, error) {
+func DiscountBps(offerPrice, marketPrice fixed.Int128) (fixed.SignedBps, error) {
 	if marketPrice.IsZero() {
-		return fixed.Bps{}, fmt.Errorf("tender: zero market price")
+		return fixed.SignedBps{}, fmt.Errorf("tender: zero market price")
 	}
-	diff, err := fixed.CheckedSub(offerPrice.Ticks(), marketPrice.Ticks())
+	diff, err := offerPrice.Sub(marketPrice)
 	if err != nil {
-		return fixed.Bps{}, err
+		return fixed.SignedBps{}, err
 	}
-	bps, err := fixed.MulDivFloor(diff, fixed.BpsDenom, marketPrice.Ticks())
+	bpsVal, err := diff.MulDivFloor(fixed.Int128FromRaw(fixed.BpsDenom), marketPrice)
 	if err != nil {
-		return fixed.Bps{}, err
+		return fixed.SignedBps{}, err
 	}
-	return fixed.NewBps(bps), nil
+	bps, err := bpsVal.RawToInt64()
+	if err != nil {
+		return fixed.SignedBps{}, err
+	}
+	return fixed.NewSignedBps(bps), nil
 }

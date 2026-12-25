@@ -7,13 +7,13 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
-func parsePriceCell(cell string) (fixed.Price, bool) {
+func parsePriceCell(cell string) (fixed.Int128, bool) {
 	cleaned := strings.TrimSpace(reFootnoteOrPerShare.ReplaceAllString(cell, " "))
 	if cleaned == "" {
-		return fixed.Price{}, false
+		return fixed.Int128{}, false
 	}
 	if isEmptyPriceCell(cleaned) {
-		return fixed.Price{}, true
+		return fixed.Int128{}, true
 	}
 	if idx := strings.Index(cleaned, "액면"); idx >= 0 {
 		cleaned = cleaned[:idx]
@@ -28,7 +28,7 @@ func parsePriceCell(cell string) (fixed.Price, bool) {
 			return px, true
 		}
 	}
-	return fixed.Price{}, false
+	return fixed.Int128{}, false
 }
 
 func isEmptyPriceCell(cleaned string) bool {
@@ -36,27 +36,27 @@ func isEmptyPriceCell(cleaned string) bool {
 		strings.Contains(cleaned, "해당사항 없음") || strings.Contains(cleaned, "해당 없음")
 }
 
-func priceFromSubmatch(s string, re *event.Pattern) (fixed.Price, bool) {
+func priceFromSubmatch(s string, re *event.Pattern) (fixed.Int128, bool) {
 	m := re.FindStringSubmatch(s)
 	if len(m) != 2 {
-		return fixed.Price{}, false
+		return fixed.Int128{}, false
 	}
 	return positivePriceFromToken(m[1])
 }
 
-func positivePriceFromToken(tok string) (fixed.Price, bool) {
+func positivePriceFromToken(tok string) (fixed.Int128, bool) {
 	v, err := parseCommaInt(tok)
 	if err != nil || v <= 0 {
-		return fixed.Price{}, false
+		return fixed.Int128{}, false
 	}
-	px, err := fixed.PriceFromInt(v)
+	px, err := fixed.Int128FromInt(v)
 	if err != nil {
-		return fixed.Price{}, false
+		return fixed.Int128{}, false
 	}
 	return px, true
 }
 
-func extractOfferPriceForClass(txt string, wantPreferred bool) fixed.Price {
+func extractOfferPriceForClass(txt string, wantPreferred bool) fixed.Int128 {
 	targetClassRe, otherClassRe := classRegexPair(wantPreferred)
 	for _, loc := range reOfferPriceAnchor.FindAllStringIndex(txt, -1) {
 		tail := txt[loc[1]:]
@@ -95,7 +95,7 @@ func extractClassSubWindow(tail string, targetClassRe, otherClassRe *event.Patte
 	return sub, true
 }
 
-func extractOfferPrice(txt string) fixed.Price {
+func extractOfferPrice(txt string) fixed.Int128 {
 	locs := reOfferPriceAnchor.FindAllStringIndex(txt, -1)
 	for _, loc := range locs {
 		if px, ok := extractOfferPriceTableTail(txt, loc); ok {
@@ -107,39 +107,39 @@ func extractOfferPrice(txt string) fixed.Price {
 			return px
 		}
 	}
-	return fixed.Price{}
+	return fixed.Int128{}
 }
 
-func extractOfferPriceTableTail(txt string, loc []int) (fixed.Price, bool) {
+func extractOfferPriceTableTail(txt string, loc []int) (fixed.Int128, bool) {
 	if isMultiColumnAnchorLine(txt, loc[0], loc[1]) {
-		return fixed.Price{}, false
+		return fixed.Int128{}, false
 	}
 	tail := txt[loc[1]:]
 	if reOfferPriceSkipTail.MatchString(tail) {
-		return fixed.Price{}, false
+		return fixed.Int128{}, false
 	}
 	m := reOfferPriceTableTail.FindStringSubmatchIndex(tail)
 	if len(m) < 6 {
-		return fixed.Price{}, false
+		return fixed.Int128{}, false
 	}
 	numStr := tail[m[2]:m[3]]
 	if numStr == "-" {
-		return fixed.Price{}, false
+		return fixed.Int128{}, false
 	}
 	hasWon := m[4] >= 0 && m[5] > m[4]
 	if !hasWon && isDisallowedBarePriceSuffix(tail[m[1]:]) {
-		return fixed.Price{}, false
+		return fixed.Int128{}, false
 	}
 	return positivePriceFromToken(numStr)
 }
 
-func extractOfferPriceWonWindow(txt string, loc []int) (fixed.Price, bool) {
+func extractOfferPriceWonWindow(txt string, loc []int) (fixed.Int128, bool) {
 	if isMultiColumnAnchorLine(txt, loc[0], loc[1]) {
-		return fixed.Price{}, false
+		return fixed.Int128{}, false
 	}
 	tail := txt[loc[1]:]
 	if reOfferPriceSkipTail.MatchString(tail) {
-		return fixed.Price{}, false
+		return fixed.Int128{}, false
 	}
 	win := sliceRunes(tail, 120)
 	if idx := strings.Index(win, "액면"); idx >= 0 {

@@ -12,20 +12,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/pit"
-	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 type w2FChartCacheRun struct {
-	market      *wp5Market
-	outDir      string
-	streamPath  string
-	args        []string
-	logs        bytes.Buffer
-	bonusExDate bool
+	market       *wp5Market
+	cacheDir     string
+	manifestPath string
+	args         []string
+	logs         bytes.Buffer
+	bonusExDate  bool
 }
 
 func newW2FChartCacheRun(t *testing.T, collectedTo timeline.Date, collectedAt time.Time) *w2FChartCacheRun {
@@ -34,15 +33,14 @@ func newW2FChartCacheRun(t *testing.T, collectedTo timeline.Date, collectedAt ti
 	m.corpCodes["005930"] = "00126380"
 	m.filings = []opendart.ListItem{wp5TenderFiling("20241203000001")}
 	dir := t.TempDir()
-	run := &w2FChartCacheRun{market: m, outDir: filepath.Join(dir, "out"), streamPath: filepath.Join(dir, "s.jsonl")}
+	dsDir := filepath.Join(dir, "ds")
+	run := &w2FChartCacheRun{market: m, cacheDir: filepath.Join(dir, "cache"), manifestPath: filepath.Join(dsDir, "manifest.json")}
 	lastBar := timeline.DateFromKSTMicros(timeline.UtcMicros(collectedAt.UnixMicro()))
-	var bars []pit.MarketBar
+	var bars []timeline.BarPayload
 	for _, r := range wp5FlatRows(timeline.MakeDate(2024, time.December, 2), lastBar, 50_000) {
-		b := wp5Dual(t, "005930", instrument.MarketKRXKOSPI, r.date, r.open, r.high, r.low, r.rawClose, r.volume, r.adjClose).Bar
-		b.VerifiedRaw = false
-		bars = append(bars, b)
+		bars = append(bars, wp5Dual(t, "005930", spec.BoardKOSPI, r.date, r.open, r.high, r.low, r.rawClose, r.volume, r.adjClose).Bar)
 	}
-	wp5WriteBarCache(t, run.outDir, "fchart", "005930", bars, &barCacheRecord{
+	wp5WriteBarCache(t, run.cacheDir, "fchart", "005930", bars, &barCacheRecord{
 		CollectedAtUs: timeline.UtcMicros(collectedAt.UnixMicro()),
 		From:          timeline.MakeDate(2024, time.December, 2),
 		To:            collectedTo,
@@ -52,8 +50,9 @@ func newW2FChartCacheRun(t *testing.T, collectedTo timeline.Date, collectedAt ti
 		"--to=20241230",
 		"--detail-ty=D004",
 		"--allow-missing-delisted",
-		"--out-dir=" + run.outDir,
-		"--stream-out=" + run.streamPath,
+		"--cache-dir=" + run.cacheDir,
+		"--out-dir=" + dsDir,
+		"--manifest-out=" + run.manifestPath,
 	}
 	return run
 }
@@ -85,15 +84,15 @@ func (run *w2FChartCacheRun) collect(t *testing.T) error {
 	return runCollectWithEnv(run.args, wp5Env(t, srv, wp5KST(2025, time.January, 10, 12, 0)), wp5Logger(&run.logs))
 }
 
-func w2FirstRawClose(t *testing.T, recs []streamjsonl.Record) int64 {
+func w2FirstRawClose(t *testing.T, facts []timeline.Fact) fixed.Int128 {
 	t.Helper()
-	for _, r := range recs {
-		if r.Bar != nil {
-			return r.Bar.RawClose.Ticks()
+	for _, f := range facts {
+		if b, ok := f.Bar(); ok {
+			return b.Close
 		}
 	}
-	t.Fatal("expected at least one bar in the stream")
-	return 0
+	t.Fatal("expected at least one bar in the dataset")
+	return fixed.Int128{}
 }
 
 func TestW2FChartCacheCollectedForAShorterWindowFailsClosed(t *testing.T) {
@@ -104,9 +103,7 @@ func TestW2FChartCacheCollectedForAShorterWindowFailsClosed(t *testing.T) {
 	if !errors.Is(err, ErrBarCacheWindowNotCovered) || !strings.Contains(err.Error(), "005930") || !strings.Contains(err.Error(), "--fchart") {
 		t.Fatalf("expected an fchart cache recorded through 2024-12-10 to be refused for a window through 2024-12-30, got %v", err)
 	}
-	if _, statErr := os.Stat(run.streamPath); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("stream must not be written from a shorter fchart cache: %v", statErr)
-	}
+	wp5EnsureNoFile(t, run.manifestPath)
 }
 
 func TestW2StaleFChartCacheDoesNotBlockAKISCoveredSymbol(t *testing.T) {
@@ -136,12 +133,12 @@ func TestW2FChartReconstructionIgnoresSplitsAfterCollection(t *testing.T) {
 			if err := run.collect(t); err != nil {
 				t.Fatal(err)
 			}
-			recs := wp5ReadStream(t, run.streamPath)
-			if splits := wp5CorpRecords(recs, "SPLIT"); len(splits) != 1 || splits[0].Date != timeline.MakeDate(2024, time.December, 20) {
+			facts, _ := wp5ReadManifestFacts(t, run.manifestPath)
+			if splits := wp5CorpActionFacts(facts, timeline.CorpActionSplit); len(splits) != 1 || timeline.DateFromKSTMicros(timeline.UtcMicros(splits[0].TS.SourceEvent)) != timeline.MakeDate(2024, time.December, 20) {
 				t.Fatalf("expected the filed 2:1 bonus issue on 2024-12-20, got %+v", splits)
 			}
-			if got := w2FirstRawClose(t, recs); got != wp5Price(t, tc.wantClose).Ticks() {
-				t.Fatalf("expected reconstructed raw close %d KRW, got ticks %d", tc.wantClose, got)
+			if got := w2FirstRawClose(t, facts); got.Cmp(wp5Price(t, tc.wantClose)) != 0 {
+				t.Fatalf("expected reconstructed raw close %d KRW, got %s", tc.wantClose, fixed.FormatInt128(got))
 			}
 		})
 	}
@@ -154,7 +151,8 @@ func TestW2EarlyCollectedFChartCacheWarnsAndInfersNoDelisting(t *testing.T) {
 	if err := run.collect(t); err != nil {
 		t.Fatal(err)
 	}
-	if delists := wp5CorpRecords(wp5ReadStream(t, run.streamPath), "DELIST"); len(delists) != 0 {
+	facts, _ := wp5ReadManifestFacts(t, run.manifestPath)
+	if delists := wp5CorpActionFacts(facts, timeline.CorpActionDelist); len(delists) != 0 {
 		t.Fatalf("bars that stop at the collection date are not evidence of a delisting date, got %+v", delists)
 	}
 	if !strings.Contains(run.logs.String(), "fchart cache was collected before the window's last final session") {
@@ -166,7 +164,7 @@ func TestW2FChartCacheCollectedAfterTheWindowStillInfersTheDelisting(t *testing.
 	t.Parallel()
 	run := newW2FChartCacheRun(t, timeline.MakeDate(2024, time.December, 30), wp5KST(2024, time.December, 10, 19, 0))
 	run.withUndatedDelisting(t)
-	files := barCachePaths(run.outDir, fchartCacheSource, "005930")
+	files := barCachePaths(run.cacheDir, fchartCacheSource, "005930")
 	raw, err := os.ReadFile(files.record)
 	if err != nil {
 		t.Fatal(err)
@@ -185,8 +183,9 @@ func TestW2FChartCacheCollectedAfterTheWindowStillInfersTheDelisting(t *testing.
 	if err := run.collect(t); err != nil {
 		t.Fatal(err)
 	}
-	delists := wp5CorpRecords(wp5ReadStream(t, run.streamPath), "DELIST")
-	if len(delists) != 1 || delists[0].Date != timeline.MakeDate(2024, time.December, 11) {
+	facts, _ := wp5ReadManifestFacts(t, run.manifestPath)
+	delists := wp5CorpActionFacts(facts, timeline.CorpActionDelist)
+	if len(delists) != 1 || timeline.DateFromKSTMicros(timeline.UtcMicros(delists[0].TS.SourceEvent)) != timeline.MakeDate(2024, time.December, 11) {
 		t.Fatalf("expected bars ending 2024-12-10 in a complete cache to date the undated delisting 2024-12-11, got %+v", delists)
 	}
 }

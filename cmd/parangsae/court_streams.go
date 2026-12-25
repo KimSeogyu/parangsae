@@ -4,162 +4,252 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"slices"
 	"strings"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae"
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-var errEventSelectedUniverse = errors.New("cross-sectional strategy refuses an event-selected stream")
+var errEventSelectedManifest = errors.New("cross-sectional strategy refuses an event-selected manifest with disclosures")
 
-type courtStreams struct {
-	dev        *timeline.Stream
-	devSHA     string
-	holdout    *timeline.Stream
-	holdoutSHA string
-}
-
-func loadCourtStreams(cf courtFlags, logger *slog.Logger) (courtStreams, error) {
-	var s courtStreams
-	var err error
-	s.dev, s.devSHA, err = loadReportedStream(cf.streamPath, logger)
-	if err != nil {
-		return courtStreams{}, fmt.Errorf("load --stream: %w", err)
+func singleTradableVenue(meta forward.ManifestMeta) (spec.VenueID, error) {
+	if meta.Interner == nil {
+		return "", errors.New("manifest missing interner")
 	}
-	if strings.TrimSpace(cf.holdoutPath) == "" {
-		return s, nil
-	}
-	s.holdout, s.holdoutSHA, err = loadReportedStream(cf.holdoutPath, logger)
-	if err != nil {
-		return courtStreams{}, fmt.Errorf("load --holdout-stream: %w", err)
-	}
-	return s, nil
-}
-
-func firstFilingSymbol(s *timeline.Stream) (string, bool) {
-	if s == nil {
-		return "", false
-	}
-	last, ok := s.LastAvailable()
-	if !ok {
-		return "", false
-	}
-	cur := s.Cursor()
-	end := timeline.NewDecisionTime(last.Micros())
-	for {
-		cf, more := cur.NextAt(end)
-		if !more {
-			return "", false
+	venues := make(map[spec.VenueID]bool)
+	for _, entry := range meta.Interner.Entries() {
+		id := entry.ID
+		if id.VenueID == "" || id.VenueID == spec.VenueIDFX || id.VenueID == spec.VenueIDRegime {
+			continue
 		}
-		if f := cf.Value(); f.Kind == timeline.FactDisclosure {
-			return f.Symbol, true
-		}
+		venues[id.VenueID] = true
 	}
+	if len(venues) != 1 {
+		return "", fmt.Errorf("--initial-capital shorthand <asset>:<amount> requires a single-venue manifest (found %d venues); use <venue>:<account>:<asset>:<amount>", len(venues))
+	}
+	for v := range venues {
+		return v, nil
+	}
+	return "", errors.New("unreachable")
 }
 
-func requireStrategyInputs(strategyKey string, s courtStreams) error {
-	factory, err := resolveStrategyFactory(strategyKey)
-	if err != nil {
-		return err
-	}
-	var check func(*timeline.Stream) error
-	switch factory().(type) {
-	case *monthlyETFStrat:
-		check = func(in *timeline.Stream) error { return requirePinnedUniverse(factory().(*monthlyETFStrat), in) }
-	case *regimeSwitchStrat:
-		check = func(in *timeline.Stream) error { return requireRegimeSeries(factory().(*regimeSwitchStrat), in) }
+type capitalEntry struct {
+	realm  spec.Realm
+	asset  spec.AssetID
+	amount fixed.Int128
+}
+
+type parsedCapitalRealms struct {
+	defaultRealm     spec.Realm
+	instrumentRealms map[spec.InstrumentID]spec.Realm
+	initialCapital   map[spec.Realm]map[spec.AssetID]fixed.Int128
+}
+
+func parseCapitalEntry(raw string, shorthandVenue spec.VenueID) (capitalEntry, error) {
+	parts := strings.Split(strings.TrimSpace(raw), ":")
+	var venue spec.VenueID
+	var acct, assetRaw, amtRaw string
+	switch len(parts) {
+	case 2:
+		if shorthandVenue == "" {
+			return capitalEntry{}, errors.New("--initial-capital shorthand <asset>:<amount> forbidden on multi-venue manifest")
+		}
+		venue, acct, assetRaw, amtRaw = shorthandVenue, "default", parts[0], parts[1]
+	case 4:
+		venue, acct, assetRaw, amtRaw = spec.VenueID(strings.TrimSpace(parts[0])), strings.TrimSpace(parts[1]), parts[2], parts[3]
 	default:
-		return nil
+		return capitalEntry{}, fmt.Errorf("invalid --initial-capital %q: want <venue>:<account>:<asset>:<amount> or <asset>:<amount>", raw)
 	}
-	if s.dev != nil {
-		if err := check(engine.FilterDevStream(s.dev, courtHoldoutStart())); err != nil {
-			return fmt.Errorf("--stream: %w", err)
-		}
+	realm := spec.Realm{Env: spec.EnvBacktest, VenueID: venue, AccountID: acct}
+	if err := realm.Validate(); err != nil {
+		return capitalEntry{}, fmt.Errorf("invalid realm in --initial-capital %q: %w", raw, err)
 	}
-	if s.holdout != nil {
-		if err := check(s.holdout); err != nil {
-			return fmt.Errorf("--holdout-stream: %w", err)
-		}
+	asset := spec.AssetID(strings.TrimSpace(assetRaw))
+	amt, err := fixed.ParseInt128(amtRaw)
+	if asset == "" || err != nil || amt.Sign() <= 0 {
+		return capitalEntry{}, fmt.Errorf("invalid asset/amount in --initial-capital %q", raw)
 	}
-	return nil
+	return capitalEntry{realm: realm, asset: asset, amount: amt}, nil
 }
 
-func requireRegimeSeries(strat *regimeSwitchStrat, stream *timeline.Stream) error {
-	seen := make(map[string]bool)
-	traded := false
-	cur := stream.Cursor()
-	for _, step := range stream.DecisionTimes() {
-		for cf, more := cur.NextAt(step); more; cf, more = cur.NextAt(step) {
-			switch p := cf.Value().Payload.(type) {
-			case pit.MarketBar:
-				traded = traded || (isVerifiedTradedBar(p) && resolveBarMarket(p) == instrument.MarketKRXETF)
-			case pit.SeriesRecord:
-				seen[p.Series] = true
+func parseCapitalAndRealms(capFlags, realmFlags []string, metas ...forward.ManifestMeta) (parsedCapitalRealms, error) {
+	shorthandVenue, err := singleTradableVenue(metas[0])
+	if err != nil {
+		shorthandVenue = ""
+	}
+	capitals := make(map[spec.Realm]map[spec.AssetID]fixed.Int128)
+	var firstRealm spec.Realm
+	for _, raw := range capFlags {
+		entry, err := parseCapitalEntry(raw, shorthandVenue)
+		if err != nil {
+			return parsedCapitalRealms{}, err
+		}
+		if capitals[entry.realm] == nil {
+			capitals[entry.realm] = make(map[spec.AssetID]fixed.Int128)
+			if firstRealm == (spec.Realm{}) {
+				firstRealm = entry.realm
+			}
+		}
+		if _, dup := capitals[entry.realm][entry.asset]; dup {
+			return parsedCapitalRealms{}, fmt.Errorf("duplicate --initial-capital for %s %s", entry.realm.String(), entry.asset)
+		}
+		capitals[entry.realm][entry.asset] = entry.amount
+	}
+	instRealms, err := parseRealmMapFlags(realmFlags, capitals)
+	if err != nil {
+		return parsedCapitalRealms{}, err
+	}
+	if len(capitals) > 1 {
+		if err := requireAllTradableMapped(instRealms, metas...); err != nil {
+			return parsedCapitalRealms{}, err
+		}
+	}
+	return parsedCapitalRealms{defaultRealm: firstRealm, instrumentRealms: instRealms, initialCapital: capitals}, nil
+}
+
+func parseRealmMapFlags(realmFlags []string, capitals map[spec.Realm]map[spec.AssetID]fixed.Int128) (map[spec.InstrumentID]spec.Realm, error) {
+	if len(realmFlags) == 0 {
+		return nil, nil
+	}
+	out := make(map[spec.InstrumentID]spec.Realm, len(realmFlags))
+	for _, raw := range realmFlags {
+		lhs, rhs, ok := strings.Cut(raw, "=")
+		v, a, ok2 := strings.Cut(rhs, ":")
+		if !ok || !ok2 {
+			return nil, fmt.Errorf("invalid --realm-map %q: want <instrument_id>=<venue>:<account>", raw)
+		}
+		id, err := spec.ParseInstrumentID(lhs)
+		if err != nil {
+			return nil, fmt.Errorf("invalid instrument in --realm-map %q: %w", raw, err)
+		}
+		realm := spec.Realm{Env: spec.EnvBacktest, VenueID: spec.VenueID(strings.TrimSpace(v)), AccountID: strings.TrimSpace(a)}
+		if err := realm.Validate(); err != nil {
+			return nil, fmt.Errorf("invalid realm in --realm-map %q: %w", raw, err)
+		}
+		if _, exists := out[id]; exists {
+			return nil, fmt.Errorf("duplicate --realm-map for %s", id.String())
+		}
+		if capitals[realm] == nil {
+			return nil, fmt.Errorf("--realm-map target %s has no --initial-capital", realm.String())
+		}
+		out[id] = realm
+	}
+	return out, nil
+}
+
+func requireAllTradableMapped(instRealms map[spec.InstrumentID]spec.Realm, metas ...forward.ManifestMeta) error {
+	for _, m := range metas {
+		if m.Interner == nil {
+			continue
+		}
+		for _, k := range m.TradableInstrumentKeys {
+			id, ok := m.Interner.InstrumentByKey(k)
+			if !ok {
+				continue
+			}
+			if _, mapped := instRealms[id]; !mapped {
+				return fmt.Errorf("unmapped tradable instrument %s with multiple --initial-capital realms; add --realm-map", id.String())
 			}
 		}
 	}
-	for _, ind := range strat.indicators() {
-		if traded && !seen[ind.query.series] {
-			return fmt.Errorf("%w: no %s print in the stream", errRegimeSeriesMissing, ind.query.series)
-		}
-	}
 	return nil
 }
 
-func requirePinnedUniverse(strat *monthlyETFStrat, stream *timeline.Stream) error {
-	cur := stream.Cursor()
-	opened := false
-	for _, step := range stream.DecisionTimes() {
-		session, err := ingestPinnedStep(strat, &cur, step)
-		if err != nil {
-			return err
-		}
-		if opened || session.IsZero() {
-			continue
-		}
-		opened = true
-		if err := strat.universe.requireSeen(strat.seen, lastCompletedMonth(session)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func ingestPinnedStep(strat *monthlyETFStrat, cur *timeline.StreamCursor, step timeline.DecisionTime) (timeline.Date, error) {
-	var session timeline.Date
-	for cf, more := cur.NextAt(step); more; cf, more = cur.NextAt(step) {
-		var err error
-		switch p := cf.Value().Payload.(type) {
-		case pit.MarketBar:
-			session = p.Date
-			err = strat.ingestBar(p)
-		case ledger.CorpAction:
-			err = strat.ingestCorpAction(p)
-		}
-		if err != nil {
-			return timeline.Date{}, err
-		}
-	}
-	return session, nil
-}
-
-func refuseUnsuitableStreams(strategyKey string, s courtStreams) error {
-	if err := requireStrategyInputs(strategyKey, s); err != nil {
-		return err
-	}
-	if !courtStrategyOf(strategyKey).ranksWholeStream {
+func refuseUnsuitableManifest(desc strategyDescriptor, devMeta forward.ManifestMeta, holdMeta *forward.ManifestMeta) error {
+	if !desc.RanksWholeStream {
 		return nil
 	}
-	for _, in := range [...]struct {
-		flag   string
-		stream *timeline.Stream
-	}{{"--stream", s.dev}, {"--holdout-stream", s.holdout}} {
-		if sym, found := firstFilingSymbol(in.stream); found {
-			return fmt.Errorf("%w: %s carries a filing for %s, so its bar symbols were assembled around events; build the universe from a preregistered symbol list", errEventSelectedUniverse, in.flag, sym)
+	checkOne := func(flag string, m forward.ManifestMeta) error {
+		if len(m.DisclosureRceptNos) > 0 || len(m.DisclosureInstrumentKeys) > 0 || slices.Contains(m.PresentKinds, timeline.FactDisclosure) {
+			return fmt.Errorf("%w: %s carries disclosures (%s)", errEventSelectedManifest, flag, desc.CLIKey)
 		}
+		return nil
+	}
+	if err := checkOne("--dev-manifest", devMeta); err != nil {
+		return err
+	}
+	if holdMeta != nil {
+		return checkOne("--holdout-manifest", *holdMeta)
 	}
 	return nil
+}
+
+func logQuarantinedManifest(logger *slog.Logger, flag string, m forward.ManifestMeta) {
+	if len(m.QuarantinedDisclosures) > 0 {
+		logger.Warn("manifest contains quarantined unreadable disclosures", "flag", flag, "count", len(m.QuarantinedDisclosures), "quarantined", m.QuarantinedDisclosures)
+	}
+}
+
+func loadManifestInputs(cf courtFlags, fac forward.FactIteratorFactory, logger *slog.Logger) (forward.ManifestMeta, *forward.ManifestMeta, int) {
+	devMeta, err := fac.InspectManifest(cf.devManifest)
+	if err != nil {
+		logger.Error("inspect --dev-manifest failed", "err", err)
+		return forward.ManifestMeta{}, nil, 1
+	}
+	logQuarantinedManifest(logger, "--dev-manifest", devMeta)
+	if strings.TrimSpace(cf.holdoutManifest) == "" {
+		return devMeta, nil, 0
+	}
+	hm, err := fac.InspectManifest(cf.holdoutManifest)
+	if err != nil {
+		logger.Error("inspect --holdout-manifest failed", "err", err)
+		return forward.ManifestMeta{}, nil, 1
+	}
+	logQuarantinedManifest(logger, "--holdout-manifest", hm)
+	return devMeta, &hm, 0
+}
+
+func resolveHoldoutWindowArgs(cf courtFlags, holdMeta *forward.ManifestMeta, logger *slog.Logger) (string, string, bool) {
+	if holdMeta == nil {
+		return "", "", true
+	}
+	hs, he := strings.TrimSpace(cf.holdoutStart), strings.TrimSpace(cf.holdoutEnd)
+	if (hs != "" && hs != holdMeta.HoldoutStart) || (he != "" && he != holdMeta.HoldoutEnd) {
+		logger.Error("--holdout-start/--holdout-end mismatch with --holdout-manifest")
+		return "", "", false
+	}
+	if hs == "" {
+		hs = holdMeta.HoldoutStart
+	}
+	if he == "" {
+		he = holdMeta.HoldoutEnd
+	}
+	return hs, he, true
+}
+
+func resolveCourtPreregHash(cf courtFlags, logger *slog.Logger) (string, int) {
+	if strings.TrimSpace(cf.preregPath) == "" {
+		return "", 0
+	}
+	sum, err := forward.SHA256File(cf.preregPath)
+	if err != nil {
+		logger.Error("hash --prereg failed", "err", err)
+		return "", 1
+	}
+	want := strings.ToLower(strings.TrimSpace(cf.preregSHA256))
+	if want != "" && want != sum {
+		logger.Error("--prereg-sha256 does not match --prereg", "want", want, "got", sum)
+		return "", 2
+	}
+	return sum, 0
+}
+
+func loadCourtRegistry(specDir string, explicit bool) (*spec.Registry, error) {
+	if explicit {
+		return spec.LoadRegistry(strings.TrimSpace(specDir))
+	}
+	resolved := resolveCourtSpecDir(specDir, false)
+	if st, err := os.Stat(resolved); err == nil && st.IsDir() {
+		return spec.LoadRegistry(resolved)
+	}
+	fsys, err := parangsae.EmbeddedMarketsFS()
+	if err != nil {
+		return nil, err
+	}
+	return spec.LoadRegistryFS(fsys)
 }

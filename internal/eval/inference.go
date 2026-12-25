@@ -152,3 +152,34 @@ func BHFDR(pvals []float64) ([]float64, error) {
 	}
 	return qvals, nil
 }
+
+const minEmpiricalSRSamples = 5
+
+func EmpiricalSRVariance(annualSRs []float64) (float64, int) {
+	n := len(annualSRs)
+	if n == 0 || !allFinite(annualSRs) {
+		return 0, 0
+	}
+	if n < minEmpiricalSRSamples {
+		return 0, n
+	}
+	m := Mean(annualSRs)
+	maxDev, ok := maxAbsDev(annualSRs, m)
+	if !ok {
+		return 0, n
+	}
+	ss := 0.0
+	for _, v := range annualSRs {
+		u := (v - m) / maxDev
+		ss += u * u
+	}
+	sd := maxDev * math.Sqrt(ss/float64(n-1))
+	if !isFinite(sd) || sd <= dispersionTol(annualSRs) {
+		return 0, n
+	}
+	variance := (maxDev * (ss / float64(n-1))) * maxDev
+	if !isFinite(variance) || variance < 0 {
+		return 0, n
+	}
+	return variance, n
+}

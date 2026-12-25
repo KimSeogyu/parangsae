@@ -10,6 +10,31 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
+func mustInt128(n int64) fixed.Int128 {
+	v, err := fixed.Int128FromInt(n)
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func mustParse128(s string) fixed.Int128 {
+	v, err := fixed.ParseInt128(s)
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func wholeInt64(t testing.TB, v fixed.Int128) int64 {
+	t.Helper()
+	n, err := v.WholeInt64()
+	if err != nil {
+		t.Fatalf("WholeInt64(%s): %v", v.String(), err)
+	}
+	return n
+}
+
 func TestParseRightsOfferingAndTheoreticalExRightsPrice(t *testing.T) {
 	sample := `주요사항보고서(유상증자결정) 주주배정후 실권주 일반공모 신주의 종류와 수 보통주식 5,000,000주 예정발행가액 7,000원 신주배정기준일 2024년 06월 14일 1주당 신주배정주식수 0.5 할인율 20.0%`
 	doc, err := ParseRightsDoc(event.DisclosureInput{RceptNo: "20240501000099", RceptDt: "20240501", StockCode: "005930", CorpName: "테스트", ReportName: "주요사항보고서(유상증자결정)", PlainText: sample})
@@ -19,7 +44,7 @@ func TestParseRightsOfferingAndTheoreticalExRightsPrice(t *testing.T) {
 	if doc.Method != MethodShareholderAllotment {
 		t.Fatalf("method got %s", doc.Method)
 	}
-	if doc.NewShares.WholeInt() != 5_000_000 || doc.IssuePrice.Ticks() != 7_000*fixed.Scale {
+	if wholeInt64(t, doc.NewShares) != 5_000_000 || doc.IssuePrice != mustInt128(7_000) {
 		t.Fatalf("parsed shares/price mismatch: %+v", doc)
 	}
 	if doc.ExRightsDate.ISO() != "2024-06-13" {
@@ -28,13 +53,13 @@ func TestParseRightsOfferingAndTheoreticalExRightsPrice(t *testing.T) {
 	if doc.DiscountBps.Int64() != 2000 {
 		t.Fatalf("discount bps got %d want 2000", doc.DiscountBps.Int64())
 	}
-	cum, _ := fixed.PriceFromInt(10_000)
-	terp, err := TheoreticalExRightsPrice(cum, doc.IssuePrice, doc.AllotRatioTicks)
+	cum := mustInt128(10_000)
+	terp, err := TheoreticalExRightsPrice(cum, doc.IssuePrice, doc.AllotRatio)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if terp.Ticks() != 9_000*fixed.Scale {
-		t.Fatalf("TERP got %s want 9000", fixed.FormatDecimal(terp.Ticks()))
+	if terp != mustInt128(9_000) {
+		t.Fatalf("TERP got %s want 9000", terp.String())
 	}
 }
 
@@ -94,23 +119,26 @@ func TestMultiRowOpenDARTTableConfirmedPriceBeatsPlannedAnd10DecimalRatio(t *tes
 	if !ok {
 		t.Fatalf("expected RightsOfferingDoc detail, got %T", parsed.Detail)
 	}
+	if parsed.AvailableTs != 0 || doc.DisclosureFamily() != event.FamilyRights {
+		t.Fatalf("unexpected AvailableTs=%d family=%s", parsed.AvailableTs, doc.DisclosureFamily())
+	}
 	if !doc.IsAmendment || doc.IsWithdrawn || doc.IsPreferred {
 		t.Fatalf("unexpected flags: amend=%v withdrawn=%v pref=%v", doc.IsAmendment, doc.IsWithdrawn, doc.IsPreferred)
 	}
 	if doc.Method != MethodShareholderAllotment {
 		t.Fatalf("Method got %s want %s", doc.Method, MethodShareholderAllotment)
 	}
-	if doc.NewShares.WholeInt() != 5_000_000 {
-		t.Fatalf("NewShares got %d want 5000000", doc.NewShares.WholeInt())
+	if doc.NewShares != mustInt128(5_000_000) {
+		t.Fatalf("NewShares got %s want 5000000", doc.NewShares.String())
 	}
-	if doc.IssuePrice.Ticks() != 6_850*fixed.Scale {
-		t.Fatalf("IssuePrice got %d want %d (확정발행가액 must beat 예정발행가액 and never match 액면가액 500)", doc.IssuePrice.Ticks(), 6_850*fixed.Scale)
+	if doc.IssuePrice != mustInt128(6_850) {
+		t.Fatalf("IssuePrice got %s want 6850 (확정발행가액 must beat 예정발행가액 and never match 액면가액 500)", doc.IssuePrice.String())
 	}
 	if doc.RecordDate.ISO() != "2024-06-30" || doc.ExRightsDate.ISO() != "2024-06-27" {
 		t.Fatalf("dates got record=%s ex=%s want 2024-06-30 / 2024-06-27", doc.RecordDate.ISO(), doc.ExRightsDate.ISO())
 	}
-	if doc.AllotRatioTicks != 34_567_891 {
-		t.Fatalf("AllotRatioTicks got %d want 34567891", doc.AllotRatioTicks)
+	if doc.AllotRatio != mustParse128("0.3456789123") {
+		t.Fatalf("AllotRatio got %s want 0.3456789123", doc.AllotRatio.String())
 	}
 	if doc.DiscountBps.Int64() != 2500 {
 		t.Fatalf("DiscountBps got %d want 2500", doc.DiscountBps.Int64())
@@ -131,7 +159,7 @@ func TestTwoColumnHeaderOpenDARTTableAndPreferredCodeDetection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !doc.IsAmendment || doc.IsPreferred || doc.NewShares.WholeInt() != 3_200_000 || doc.IssuePrice.Ticks() != 8_400*fixed.Scale {
+	if !doc.IsAmendment || doc.IsPreferred || doc.NewShares != mustInt128(3_200_000) || doc.IssuePrice != mustInt128(8_400) {
 		t.Fatalf("two-column common table mismatch: %+v", doc)
 	}
 
@@ -162,11 +190,11 @@ func TestPlannedPriceFallbackWhenConfirmedDashAndPreferredTableDetection(t *test
 	if !doc.IsPreferred {
 		t.Fatalf("expected IsPreferred=true when 보통주식 is - and 기타주식 > 0")
 	}
-	if doc.NewShares.WholeInt() != 1_200_000 {
-		t.Fatalf("expected NewShares=1200000 from 기타주식, got %d (must not bleed into 증자전 30,000,000)", doc.NewShares.WholeInt())
+	if doc.NewShares != mustInt128(1_200_000) {
+		t.Fatalf("expected NewShares=1200000 from 기타주식, got %s (must not bleed into 증자전 30,000,000)", doc.NewShares.String())
 	}
-	if doc.IssuePrice.Ticks() != 14_200*fixed.Scale {
-		t.Fatalf("expected IssuePrice=14200, got %d", doc.IssuePrice.Ticks())
+	if doc.IssuePrice != mustInt128(14_200) {
+		t.Fatalf("expected IssuePrice=14200, got %s", doc.IssuePrice.String())
 	}
 	if doc.ExRightsDate.ISO() != "2024-12-27" {
 		t.Fatalf("expected ExRightsDate=2024-12-27 for 2024-12-31 record date, got %s", doc.ExRightsDate.ISO())
@@ -188,7 +216,7 @@ func TestThirdPartyNotOverriddenByPastShareholderNoteAndWithdrawnRights(t *testi
 	if doc1.Method != MethodThirdParty {
 		t.Fatalf("anchored 증자방식 expected MethodThirdParty, got %s", doc1.Method)
 	}
-	if doc1.NewShares.WholeInt() != 800_000 || doc1.IssuePrice.Ticks() != 12_500*fixed.Scale {
+	if doc1.NewShares != mustInt128(800_000) || doc1.IssuePrice != mustInt128(12_500) {
 		t.Fatalf("inline NewShares/IssuePrice mismatch: %+v", doc1)
 	}
 
@@ -269,17 +297,17 @@ func TestRightsAmendmentComparisonTableAndStandaloneAfterColumn(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected RightsOfferingDoc, got %T", parsed.Detail)
 	}
-	if doc.NewShares.WholeInt() != 3_500_000 {
-		t.Fatalf("NewShares got %d want 3500000", doc.NewShares.WholeInt())
+	if doc.NewShares != mustInt128(3_500_000) {
+		t.Fatalf("NewShares got %s want 3500000", doc.NewShares.String())
 	}
-	if doc.IssuePrice.Ticks() != 10_200*fixed.Scale {
-		t.Fatalf("IssuePrice got %d want %d", doc.IssuePrice.Ticks(), 10_200*fixed.Scale)
+	if doc.IssuePrice != mustInt128(10_200) {
+		t.Fatalf("IssuePrice got %s want 10200", doc.IssuePrice.String())
 	}
 	if doc.RecordDate.ISO() != "2024-07-19" || doc.ExRightsDate.ISO() != "2024-07-18" {
 		t.Fatalf("dates got record=%s ex=%s want 2024-07-19 / 2024-07-18", doc.RecordDate.ISO(), doc.ExRightsDate.ISO())
 	}
-	if doc.AllotRatioTicks != 35_000_000 {
-		t.Fatalf("AllotRatioTicks got %d want 35000000", doc.AllotRatioTicks)
+	if doc.AllotRatio != mustParse128("0.35") {
+		t.Fatalf("AllotRatio got %s want 0.35", doc.AllotRatio.String())
 	}
 
 	standaloneRights := `[기재정정]주요사항보고서(유상증자결정)
@@ -295,10 +323,10 @@ func TestRightsAmendmentComparisonTableAndStandaloneAfterColumn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sDoc.NewShares.WholeInt() != 3_500_000 ||
-		sDoc.IssuePrice.Ticks() != 10_200*fixed.Scale ||
+	if sDoc.NewShares != mustInt128(3_500_000) ||
+		sDoc.IssuePrice != mustInt128(10_200) ||
 		sDoc.RecordDate.ISO() != "2024-07-19" ||
-		sDoc.AllotRatioTicks != 35_000_000 {
+		sDoc.AllotRatio != mustParse128("0.35") {
 		t.Fatalf("standalone rights 정정후 mismatch: %+v", sDoc)
 	}
 
@@ -314,10 +342,10 @@ func TestRightsAmendmentComparisonTableAndStandaloneAfterColumn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spDoc.NewShares.WholeInt() != 3_500_000 ||
-		spDoc.IssuePrice.Ticks() != 10_200*fixed.Scale ||
+	if spDoc.NewShares != mustInt128(3_500_000) ||
+		spDoc.IssuePrice != mustInt128(10_200) ||
 		spDoc.RecordDate.ISO() != "2024-07-19" ||
-		spDoc.AllotRatioTicks != 35_000_000 {
+		spDoc.AllotRatio != mustParse128("0.35") {
 		t.Fatalf("space-delimited rights 정정후 mismatch: %+v", spDoc)
 	}
 }
@@ -338,11 +366,11 @@ func TestRightsSideBySideIssuePriceAndMultiColumnAllotRatio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d1.IssuePrice.Ticks() != 12_500*fixed.Scale {
-		t.Fatalf("planned fallback side-by-side IssuePrice got %d want %d", d1.IssuePrice.Ticks(), 12_500*fixed.Scale)
+	if d1.IssuePrice != mustInt128(12_500) {
+		t.Fatalf("planned fallback side-by-side IssuePrice got %s want 12500", d1.IssuePrice.String())
 	}
-	if d1.AllotRatioTicks != 25_000_000 {
-		t.Fatalf("multi-col AllotRatioTicks got %d want 25000000", d1.AllotRatioTicks)
+	if d1.AllotRatio != mustParse128("0.25") {
+		t.Fatalf("multi-col AllotRatio got %s want 0.25", d1.AllotRatio.String())
 	}
 
 	reversedConfirmedWins := `[발행조건확정]주요사항보고서(유상증자결정)
@@ -360,11 +388,11 @@ func TestRightsSideBySideIssuePriceAndMultiColumnAllotRatio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d2.IssuePrice.Ticks() != 11_800*fixed.Scale {
-		t.Fatalf("reversed header confirmed IssuePrice got %d want %d", d2.IssuePrice.Ticks(), 11_800*fixed.Scale)
+	if d2.IssuePrice != mustInt128(11_800) {
+		t.Fatalf("reversed header confirmed IssuePrice got %s want 11800", d2.IssuePrice.String())
 	}
-	if d2.AllotRatioTicks != 25_000_000 {
-		t.Fatalf("two-col space AllotRatioTicks got %d want 25000000", d2.AllotRatioTicks)
+	if d2.AllotRatio != mustParse128("0.25") {
+		t.Fatalf("two-col space AllotRatio got %s want 0.25", d2.AllotRatio.String())
 	}
 
 	wsSideBySide := `[발행조건확정]주요사항보고서(유상증자결정)
@@ -375,8 +403,8 @@ func TestRightsSideBySideIssuePriceAndMultiColumnAllotRatio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d3.IssuePrice.Ticks() != 11_800*fixed.Scale {
-		t.Fatalf("whitespace side-by-side IssuePrice got %d want %d", d3.IssuePrice.Ticks(), 11_800*fixed.Scale)
+	if d3.IssuePrice != mustInt128(11_800) {
+		t.Fatalf("whitespace side-by-side IssuePrice got %s want 11800", d3.IssuePrice.String())
 	}
 
 	mijeongAmend := `[발행조건확정]주요사항보고서(유상증자결정)
@@ -391,7 +419,7 @@ func TestRightsSideBySideIssuePriceAndMultiColumnAllotRatio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d4.NewShares.WholeInt() != 3_500_000 || d4.IssuePrice.Ticks() != 10_200*fixed.Scale || d4.RecordDate.ISO() != "2024-07-19" || d4.AllotRatioTicks != 35_000_000 {
+	if d4.NewShares != mustInt128(3_500_000) || d4.IssuePrice != mustInt128(10_200) || d4.RecordDate.ISO() != "2024-07-19" || d4.AllotRatio != mustParse128("0.35") {
 		t.Fatalf("mijeongAmend mismatch: %+v", d4)
 	}
 }
@@ -466,16 +494,16 @@ func TestRightsTieredIssuePriceHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.IssuePrice.Ticks() != 8_500*fixed.Scale {
-		t.Fatalf("2차 발행가액 must win: %d", doc.IssuePrice.Ticks())
+	if doc.IssuePrice != mustInt128(8_500) {
+		t.Fatalf("2차 발행가액 must win: %s", doc.IssuePrice.String())
 	}
 	text = strings.Replace(text, "2차 발행가액 보통주식 8,500원 ", "", 1)
 	doc, err = ParseRightsDoc(event.DisclosureInput{RceptNo: "20240501000005", RceptDt: "20240501", StockCode: "005930", CorpName: "테스트", ReportName: "주요사항보고서(유상증자결정)", PlainText: text})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.IssuePrice.Ticks() != 10_000*fixed.Scale {
-		t.Fatalf("1차 발행가액 fallback: %d", doc.IssuePrice.Ticks())
+	if doc.IssuePrice != mustInt128(10_000) {
+		t.Fatalf("1차 발행가액 fallback: %s", doc.IssuePrice.String())
 	}
 }
 
@@ -485,8 +513,8 @@ func TestRightsWhitespaceSideBySidePriceSkipsParColumn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.IssuePrice.Ticks() != 8_500*fixed.Scale {
-		t.Fatalf("got %d", doc.IssuePrice.Ticks())
+	if doc.IssuePrice != mustInt128(8_500) {
+		t.Fatalf("got %s", doc.IssuePrice.String())
 	}
 }
 
@@ -496,8 +524,8 @@ func TestRightsAmendmentMultilineCellsFoldAfterValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.IssuePrice.Ticks() != 8_000*fixed.Scale {
-		t.Fatalf("stale 정정전 leaked: %d", doc.IssuePrice.Ticks())
+	if doc.IssuePrice != mustInt128(8_000) {
+		t.Fatalf("stale 정정전 leaked: %s", doc.IssuePrice.String())
 	}
 }
 
@@ -507,8 +535,8 @@ func TestRightsAmendmentPipeTableFollowedByReasonProse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.IssuePrice.Ticks() != 8_000*fixed.Scale {
-		t.Fatalf("reason prose overrode 정정후: %d", doc.IssuePrice.Ticks())
+	if doc.IssuePrice != mustInt128(8_000) {
+		t.Fatalf("reason prose overrode 정정후: %s", doc.IssuePrice.String())
 	}
 }
 
@@ -518,7 +546,7 @@ func TestRightsPreferredDocPrefersOtherClassRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !doc.IsPreferred || doc.NewShares.WholeInt() != 500_000 {
-		t.Fatalf("got preferred=%v shares=%d", doc.IsPreferred, doc.NewShares.WholeInt())
+	if !doc.IsPreferred || doc.NewShares != mustInt128(500_000) {
+		t.Fatalf("got preferred=%v shares=%s", doc.IsPreferred, doc.NewShares.String())
 	}
 }

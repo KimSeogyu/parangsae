@@ -48,14 +48,14 @@ func wsPriceColumnRanks(hdr string, confLoc, planLoc []int) [2]int {
 	return ranks
 }
 
-func extractSideBySideIssuePrice(txt string, allowPreferredFallback bool) (fixed.Price, fixed.Price) {
+func extractSideBySideIssuePrice(txt string, allowPreferredFallback bool) (fixed.Int128, fixed.Int128) {
 	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(txt, "\r\n", "\n"), "\r", "\n"), "\n")
 	for i := 0; i+1 < len(lines); i++ {
 		hdr := strings.TrimSpace(lines[i])
 		if !isSideBySidePriceHeaderLine(hdr) {
 			continue
 		}
-		var confPx, planPx fixed.Price
+		var confPx, planPx fixed.Int128
 		if strings.Contains(hdr, "|") {
 			confPx, planPx = extractSideBySidePipe(lines[i+1:], hdr, allowPreferredFallback)
 		} else {
@@ -65,20 +65,20 @@ func extractSideBySideIssuePrice(txt string, allowPreferredFallback bool) (fixed
 			return confPx, planPx
 		}
 	}
-	return fixed.Price{}, fixed.Price{}
+	return fixed.Int128{}, fixed.Int128{}
 }
 
-func extractSideBySidePipe(afterLines []string, hdr string, allowPreferredFallback bool) (fixed.Price, fixed.Price) {
+func extractSideBySidePipe(afterLines []string, hdr string, allowPreferredFallback bool) (fixed.Int128, fixed.Int128) {
 	confCol, planCol := findConfPlanPipeCols(splitRightsPipeRow(hdr))
 	if confCol < 0 || planCol < 0 {
-		return fixed.Price{}, fixed.Price{}
+		return fixed.Int128{}, fixed.Int128{}
 	}
 	commonCells, otherCells, fallbackCells := pickPipePriceRows(afterLines)
-	readRow := func(cells []string) (fixed.Price, fixed.Price) {
+	readRow := func(cells []string) (fixed.Int128, fixed.Int128) {
 		if cells == nil {
-			return fixed.Price{}, fixed.Price{}
+			return fixed.Int128{}, fixed.Int128{}
 		}
-		var cPx, pPx fixed.Price
+		var cPx, pPx fixed.Int128
 		if confCol < len(cells) {
 			cPx = parseRightsPriceCell(cells[confCol])
 		}
@@ -87,7 +87,7 @@ func extractSideBySidePipe(afterLines []string, hdr string, allowPreferredFallba
 		}
 		return cPx, pPx
 	}
-	return pickConfPlanPair(commonCells != nil, otherCells != nil, allowPreferredFallback, func(kind int) (fixed.Price, fixed.Price) {
+	return pickConfPlanPair(commonCells != nil, otherCells != nil, allowPreferredFallback, func(kind int) (fixed.Int128, fixed.Int128) {
 		switch kind {
 		case 0:
 			return readRow(otherCells)
@@ -141,23 +141,23 @@ func assignPipeClassRow(cells []string, commonCells, otherCells, fallbackCells *
 	}
 }
 
-func extractSideBySideWS(afterLines []string, hdr string, allowPreferredFallback bool) (fixed.Price, fixed.Price) {
+func extractSideBySideWS(afterLines []string, hdr string, allowPreferredFallback bool) (fixed.Int128, fixed.Int128) {
 	lc := reConfirmedPriceHeader.FindStringIndex(hdr)
 	lp := rePlannedPriceHeader.FindStringIndex(hdr)
 	commonLine, otherLine, fallbackLine := pickWSPriceLines(afterLines)
 	ranks := wsPriceColumnRanks(hdr, lc, lp)
-	parseLine := func(line string) (fixed.Price, fixed.Price) {
+	parseLine := func(line string) (fixed.Int128, fixed.Int128) {
 		if line == "" {
-			return fixed.Price{}, fixed.Price{}
+			return fixed.Int128{}, fixed.Int128{}
 		}
 		stripped := reFootnoteTag.ReplaceAllString(reLeadingPriceClass.ReplaceAllString(line, ""), " ")
 		toks := rePriceCellTok.FindAllString(stripped, -1)
 		if len(toks) < 2 || ranks[0] >= len(toks) || ranks[1] >= len(toks) {
-			return fixed.Price{}, fixed.Price{}
+			return fixed.Int128{}, fixed.Int128{}
 		}
 		return parseRightsPriceCell(toks[ranks[0]]), parseRightsPriceCell(toks[ranks[1]])
 	}
-	return pickConfPlanPair(commonLine != "", otherLine != "", allowPreferredFallback, func(kind int) (fixed.Price, fixed.Price) {
+	return pickConfPlanPair(commonLine != "", otherLine != "", allowPreferredFallback, func(kind int) (fixed.Int128, fixed.Int128) {
 		switch kind {
 		case 0:
 			return parseLine(otherLine)
@@ -201,8 +201,8 @@ func assignWSClassLine(rowStr string, commonLine, otherLine, fallbackLine *strin
 	}
 }
 
-func pickConfPlanPair(hasCom, hasOth, allowPref bool, read func(int) (fixed.Price, fixed.Price)) (fixed.Price, fixed.Price) {
-	var confPx, planPx fixed.Price
+func pickConfPlanPair(hasCom, hasOth, allowPref bool, read func(int) (fixed.Int128, fixed.Int128)) (fixed.Int128, fixed.Int128) {
+	var confPx, planPx fixed.Int128
 	if allowPref && hasOth {
 		confPx, planPx = read(0)
 	}

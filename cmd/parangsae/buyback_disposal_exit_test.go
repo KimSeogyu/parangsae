@@ -1,21 +1,19 @@
 package main
 
 import (
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/event"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
+	"github.com/KimSeogyu/parangsae/internal/event/buyback"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func TestBuybackCliffExitsEarlyOnlyWhenTreasurySharesReachAnOutsider(t *testing.T) {
 	t.Parallel()
 	const holdDays = 8
+	acquireText := "1. 취득예정주식(주) | 보통주식 | 10,000\n2. 취득예정금액(원) | 보통주식 | 150,000,000\n"
 	disposal := func(purpose, counterparty string) string {
 		text := "1. 처분예정주식(주) | 보통주식 | 12,000\n기타주식 | -\n3. 처분예정금액(원) | 보통주식 | 180,000,000\n기타주식 | -\n5. 처분목적 | " + purpose +
 			"\n6. 처분방법 | 시장을 통한 매도(주) | -\n시간외대량매매(주) | -\n장외처분(주) | 12,000\n기 타(주) | -\n"
@@ -25,24 +23,25 @@ func TestBuybackCliffExitsEarlyOnlyWhenTreasurySharesReachAnOutsider(t *testing.
 		return text
 	}
 	dates := wp9Sessions(timeline.MakeDate(2024, time.March, 4), 16)
+	parseBB := func(d timeline.Date, rcept, reportNm, plain string) buyback.Doc {
+		p, err := buyback.Parser{}.Parse(event.DisclosureInput{
+			RceptNo: rcept, RceptDt: d.Compact(), StockCode: "005930", ReportName: reportNm, PlainText: plain,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Detail.(buyback.Doc)
+	}
 	soldOn := func(plain string) timeline.Date {
 		t.Helper()
-		lines := []string{
-			wp4DisclosureLine(t, dates[0], "005930", event.FamilyBuyback, "20240304000001", "", quarantineAcquireName, quarantineAcquireText),
-			wp4DisclosureLine(t, dates[3], "005930", event.FamilyBuyback, "20240307000001", "", "주요사항보고서(자기주식처분결정)", plain),
-		}
-		for _, d := range dates {
-			lines = append(lines, wp4BarLine(d, "005930", 15_000, 15_000, 15_000, 15_000))
-		}
-		stream, _, err := streamjsonl.Decode(strings.NewReader(wp4JoinLines(lines...)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		res, err := engine.Run(stream, &buybackCliffStrat{holdDays: holdDays}, wp9CourtConfig(instrument.MarketKRXKOSPI))
-		if err != nil {
-			t.Fatal(err)
-		}
-		sells := wp9FillDates(res, "005930", ledger.SideSell)
+		var w wp9Facts
+		w.flatBars(dates, "005930", spec.MarketEquity, 15_000)
+		w.disclosure(int64(dates[0].KSTMarketCloseMicros()), "005930", "20240304000001", "",
+			parseBB(dates[0], "20240304000001", "주요사항보고서(자기주식취득결정)", acquireText))
+		w.disclosure(int64(dates[3].KSTMarketCloseMicros()), "005930", "20240307000001", "",
+			parseBB(dates[3], "20240307000001", "주요사항보고서(자기주식처분결정)", plain))
+		_, tel := wp9Run(t, &w, newBuybackCliffStrat(holdDays))
+		sells := wp9FillDates(tel, "005930", spec.SideSell)
 		if len(sells) != 1 {
 			t.Fatalf("sells = %v, want one exit", wp9ISO(sells))
 		}

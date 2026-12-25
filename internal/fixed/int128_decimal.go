@@ -31,8 +31,8 @@ func FormatInt128(a Int128) string {
 	}
 	neg := a.hi < 0
 	mag := mag128(a)
-	qHi, rHi := bits.Div64(0, mag[1], uint64(ScaleInt128Val))
-	qLo, frac := bits.Div64(rHi, mag[0], uint64(ScaleInt128Val))
+	qHi, rHi := bits.Div64(0, mag[1], uint64(Scale))
+	qLo, frac := bits.Div64(rHi, mag[0], uint64(Scale))
 	wholeStr := formatWhole128([2]uint64{qLo, qHi})
 	sign := ""
 	if neg {
@@ -167,8 +167,8 @@ func parseFrac128(fracPart string) uint64 {
 }
 
 func scaleWhole128(whole [2]uint64, frac uint64, neg bool) (Int128, error) {
-	h0, l0 := bits.Mul64(whole[0], uint64(ScaleInt128Val))
-	h1, l1 := bits.Mul64(whole[1], uint64(ScaleInt128Val))
+	h0, l0 := bits.Mul64(whole[0], uint64(Scale))
+	h1, l1 := bits.Mul64(whole[1], uint64(Scale))
 	if h1 != 0 {
 		return Int128{}, ErrOverflow
 	}

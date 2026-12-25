@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"go/types"
 	"strconv"
-	"strings"
 )
 
 type clockVarEntry struct {
@@ -32,11 +31,7 @@ func checkClockWall(ctx *typeCheckCtx) []Violation {
 	if !wholeUnit && ctx.unit.importPath != ctx.modulePath+"/cmd/parangsae" {
 		return nil
 	}
-	cw := &clockWallChecker{
-		ctx: ctx, wholeUnit: wholeUnit,
-		pkgVars: make(map[types.Object]*clockVarEntry),
-		roCache: make(map[*types.Func]bool),
-	}
+	cw := &clockWallChecker{ctx: ctx, wholeUnit: wholeUnit, pkgVars: make(map[types.Object]*clockVarEntry), roCache: make(map[*types.Func]bool)}
 	for idx, f := range ctx.unit.files {
 		if wholeUnit || isStrategyFilePath(ctx.unit.filePaths[idx]) {
 			cw.scanTargetFile(f)
@@ -50,10 +45,7 @@ func checkClockWall(ctx *typeCheckCtx) []Violation {
 	}
 	cw.funcDecls = collectPkgFuncDecls(cw.ctx.info, ctx.unit.files)
 	for _, f := range ctx.unit.files {
-		ast.Inspect(f, func(n ast.Node) bool {
-			cw.checkMutateNode(n, nil, make(map[*types.Func]bool))
-			return true
-		})
+		ast.Inspect(f, func(n ast.Node) bool { return !cw.checkMutateNode(n, nil, make(map[*types.Func]bool)) || true })
 	}
 	return cw.out
 }
@@ -79,11 +71,13 @@ func (cw *clockWallChecker) scanTargetDecl(decl ast.Decl) {
 		cw.emit(cw.ctx.fset.Position(fd.Pos()), "init() is forbidden in strategy_*.go")
 		return
 	}
-	if gd, ok := decl.(*ast.GenDecl); ok && gd.Tok == token.VAR {
-		for _, spec := range gd.Specs {
-			if vs, ok := spec.(*ast.ValueSpec); ok {
-				cw.collectValueSpec(vs)
-			}
+	gd, ok := decl.(*ast.GenDecl)
+	if !ok || gd.Tok != token.VAR {
+		return
+	}
+	for _, spec := range gd.Specs {
+		if vs, ok := spec.(*ast.ValueSpec); ok {
+			cw.collectValueSpec(vs)
 		}
 	}
 }
@@ -110,7 +104,10 @@ func (cw *clockWallChecker) inspectClockIdent(n ast.Node) bool {
 func (cw *clockWallChecker) collectValueSpec(vs *ast.ValueSpec) {
 	lazyPkg := cw.ctx.modulePath + "/internal/event"
 	if len(vs.Values) == 0 {
-		if t := lookupTypeExpr(cw.ctx.info, vs.Type); t != nil && isNamedType(types.Unalias(t), lazyPkg, "LazyPattern") {
+		if t := lookupTypeExpr(cw.ctx.info, vs.Type); t != nil && isLazyPatternType(t, lazyPkg) {
+			for _, id := range vs.Names {
+				cw.collectInitializedVar(id, nil, lazyPkg)
+			}
 			return
 		}
 		for _, id := range vs.Names {
@@ -123,12 +120,21 @@ func (cw *clockWallChecker) collectValueSpec(vs *ast.ValueSpec) {
 		return
 	}
 	for i, id := range vs.Names {
-		obj := cw.ctx.info.Defs[id]
-		entry := &clockVarEntry{obj: obj, name: id.Name, expr: vs.Values[i], pos: cw.ctx.fset.Position(id.Pos())}
+		cw.collectInitializedVar(id, vs.Values[i], lazyPkg)
+	}
+}
+
+func (cw *clockWallChecker) collectInitializedVar(id *ast.Ident, val ast.Expr, lazyPkg string) {
+	obj := cw.ctx.info.Defs[id]
+	entry := &clockVarEntry{obj: obj, name: id.Name, expr: val, pos: cw.ctx.fset.Position(id.Pos())}
+	arg, isLazy := isLazyPatternArg(cw.ctx.info, obj, val, lazyPkg)
+	if val == nil || (isLazy && cw.isPureInitExpr(arg)) {
+		entry.state = 2
+	} else {
 		cw.allVars = append(cw.allVars, entry)
-		if id.Name != "_" && obj != nil && !isNamedType(types.Unalias(obj.Type()), lazyPkg, "LazyPattern") {
-			cw.pkgVars[obj] = entry
-		}
+	}
+	if id.Name != "_" && obj != nil {
+		cw.pkgVars[obj] = entry
 	}
 }
 
@@ -202,7 +208,7 @@ func (cw *clockWallChecker) isPureCallExpr(call *ast.CallExpr) bool {
 	}
 	cid := extractCalleeIdent(call.Fun)
 	fn, ok := cw.ctx.info.Uses[cid].(*types.Func)
-	if cid == nil || !ok || !cw.isAllowedInitCall(fn) {
+	if cid == nil || !ok || !isAllowedClockWallInitCall(fn, cw.ctx.modulePath, cw.ctx.unit.importPath) {
 		return false
 	}
 	for _, arg := range call.Args {
@@ -211,15 +217,6 @@ func (cw *clockWallChecker) isPureCallExpr(call *ast.CallExpr) bool {
 		}
 	}
 	return true
-}
-
-func (cw *clockWallChecker) isAllowedInitCall(fn *types.Func) bool {
-	mod := cw.ctx.modulePath
-	if isPkgScopeObj(fn, "errors", "New") || isPkgScopeObj(fn, "time", "FixedZone") || isPkgScopeObj(fn, mod+"/internal/timeline", "MakeDate") || isPkgScopeObj(fn, mod+"/internal/fixed", "MustBps") || isPkgScopeObj(fn, mod+"/internal/event", "NewFormLabel") {
-		return true
-	}
-	sig, ok := fn.Type().(*types.Signature)
-	return ok && sig.Recv() == nil && fn.Pkg() != nil && fn.Pkg().Path() == cw.ctx.unit.importPath && strings.HasPrefix(fn.Name(), "build")
 }
 
 func (cw *clockWallChecker) reportMutate(target types.Object, pos token.Pos, msg string) bool {
@@ -278,7 +275,7 @@ func (cw *clockWallChecker) checkPtrMethodMutate(selExpr *ast.SelectorExpr, targ
 	}
 	obj := cw.matchingRootObj(selExpr.X, target)
 	fn, ok := sel.Obj().(*types.Func)
-	if obj == nil || !ok || !isPtrReceiverMethod(fn) || cw.isReadOnlyPtrMethod(fn, visiting) {
+	if obj == nil || !ok || !isPtrReceiverMethod(fn) || isLazyPatternType(obj.Type(), cw.ctx.modulePath+"/internal/event") || cw.isReadOnlyPtrMethod(fn, visiting) {
 		return false
 	}
 	return cw.reportMutate(target, selExpr.Pos(), fmt.Sprintf("mutating method call (%s).%s on read-only package-level var is forbidden", obj.Name(), fn.Name()))

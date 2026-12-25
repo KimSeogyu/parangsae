@@ -31,7 +31,7 @@ func w2Filing(sym, reportName, rceptNo string) opendart.ListItem {
 func newW2SelectionRun(t *testing.T, filings ...opendart.ListItem) *w2SelectionRun {
 	t.Helper()
 	dir := t.TempDir()
-	run := &w2SelectionRun{market: newWP5Market(t), outDir: filepath.Join(dir, "out"), stream: filepath.Join(dir, "s.jsonl"), kisArgs: []string{"--kis"}}
+	run := &w2SelectionRun{market: newWP5Market(t), outDir: filepath.Join(dir, "cache"), stream: filepath.Join(dir, "ds", "manifest.json"), kisArgs: []string{"--kis"}}
 	run.market.filings = filings
 	for _, f := range filings {
 		run.market.corpCodes[f.StockCode] = f.CorpCode
@@ -46,8 +46,9 @@ func (run *w2SelectionRun) collect(t *testing.T, extra ...string) error {
 		"--from=20240102",
 		"--to=20241231",
 		"--detail-ty=D004",
-		"--out-dir=" + run.outDir,
-		"--stream-out=" + run.stream,
+		"--cache-dir=" + run.outDir,
+		"--out-dir=" + filepath.Dir(run.stream),
+		"--manifest-out=" + run.stream,
 	}, run.kisArgs...)
 	srv := run.market.start()
 	return runCollectWithEnv(append(args, extra...), wp5Env(t, srv, wp5KST(2025, time.January, 10, 12, 0)), wp5Logger(&run.logs))
@@ -55,9 +56,7 @@ func (run *w2SelectionRun) collect(t *testing.T, extra ...string) error {
 
 func w2RequireNoStream(t *testing.T, path string) {
 	t.Helper()
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("stream must not be written: %v", err)
-	}
+	wp5EnsureNoFile(t, path)
 }
 
 func TestW2ReportNameRegexLimitsDocumentsAndBars(t *testing.T) {
@@ -70,11 +69,11 @@ func TestW2ReportNameRegexLimitsDocumentsAndBars(t *testing.T) {
 	if err := run.collect(t, "--report-name-regex=^(\\[[^]]+\\])?공개매수신고서$"); err != nil {
 		t.Fatal(err)
 	}
-	recs := wp5ReadStream(t, run.stream)
-	if got := strings.Join(wp5Disclosures(recs), ","); got != "20240305000001" {
-		t.Fatalf("expected only the matching filing in the stream, got %q", got)
+	facts, meta := wp5ReadManifestFacts(t, run.stream)
+	if got := strings.Join(wp5DisclosureRceptNos(facts), ","); got != "20240305000001" {
+		t.Fatalf("expected only the matching filing in the dataset, got %q", got)
 	}
-	if n := run.market.chartCallCount("000660"); n != 0 || len(wp5BarDates(recs, "000660")) != 0 {
+	if n := run.market.chartCallCount("000660"); n != 0 || len(wp5BarDates(facts, meta.Interner, "000660")) != 0 {
 		t.Fatalf("a symbol without a matching filing must not be fetched, got %d chart calls", n)
 	}
 	docs, err := filepath.Glob(filepath.Join(run.outDir, "dart_docs", "*.zip"))

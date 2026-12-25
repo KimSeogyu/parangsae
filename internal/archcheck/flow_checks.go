@@ -62,10 +62,10 @@ func (c *typeCheckCtx) emitInterfaceFlowViolations(chk interfaceFlowCheck) {
 
 func (c *typeCheckCtx) emitSingleInterfaceFlow(chk interfaceFlowCheck, argType types.Type) {
 	if !c.allowNetWrite && c.containsProtected(argType, matchHTTPRequest) {
-		c.emit(chk.pos, "cap_live_order_submit", fmt.Sprintf("module %s may not pass or assign net/http.Request to %s without live_order_submit capability", c.unit.modName, chk.sinkDesc))
+		c.emit(chk.pos, "effect_exec_net", fmt.Sprintf("module %s may not pass or assign net/http.Request to %s without exec_net effect", c.unit.modName, chk.sinkDesc))
 	}
 	if !c.allowNetWrite && c.containsProtected(argType, matchRawDialer) {
-		c.emit(chk.pos, "cap_live_order_submit", fmt.Sprintf("module %s may not pass or assign raw dialer to %s without live_order_submit capability", c.unit.modName, chk.sinkDesc))
+		c.emit(chk.pos, "effect_exec_net", fmt.Sprintf("module %s may not pass or assign raw dialer to %s without exec_net effect", c.unit.modName, chk.sinkDesc))
 	}
 	if c.unit.modName != "internal/timeline" && c.containsProtected(argType, c.matchCausal) {
 		if c.unit.modName != "." || !isFacadeCausalSlot(chk.targetType, c.facadePkgPath) {
@@ -73,7 +73,7 @@ func (c *typeCheckCtx) emitSingleInterfaceFlow(chk interfaceFlowCheck, argType t
 		}
 	}
 	if !c.allowHoldoutRead && c.containsProtected(argType, c.matchHoldout) {
-		c.emit(chk.pos, "cap_holdout_read", fmt.Sprintf("module %s may not pass or assign holdout-protected engine type to %s without holdout_read capability", c.unit.modName, chk.sinkDesc))
+		c.emit(chk.pos, "cap_holdout_read", fmt.Sprintf("module %s may not pass or assign holdout-protected type to %s without holdout_read capability", c.unit.modName, chk.sinkDesc))
 	}
 }
 
@@ -85,10 +85,10 @@ func (c *typeCheckCtx) emitTypeAssertionViolations(pos token.Position, assertedT
 		c.emit(pos, "causal_sealed", fmt.Sprintf("module %s may not %s timeline.Causal outside internal/timeline", c.unit.modName, actionDesc))
 	}
 	if !c.allowNetWrite && c.containsProtected(assertedType, matchHTTPRequest) {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not %s net/http.Request without live_order_submit capability", c.unit.modName, actionDesc))
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not %s net/http.Request without exec_net effect", c.unit.modName, actionDesc))
 	}
 	if !c.allowHoldoutRead && c.containsProtected(assertedType, c.matchHoldout) {
-		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not %s holdout-protected engine type without holdout_read capability", c.unit.modName, actionDesc))
+		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not %s holdout-protected type without holdout_read capability", c.unit.modName, actionDesc))
 	}
 	c.emitTypeAssertionFSWrite(pos, assertedType, actionDesc)
 }

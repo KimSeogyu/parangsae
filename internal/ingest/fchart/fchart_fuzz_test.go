@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -19,7 +19,7 @@ func FuzzParseFChartXML(f *testing.F) {
 	}
 	maxDate := timeline.MakeDate(2024, time.December, 31)
 	f.Fuzz(func(t *testing.T, body string) {
-		bars, _, err := ParseFChartXMLReport(body, "000001", instrument.MarketKRXKOSPI, DateWindow{Through: maxDate})
+		bars, _, err := ParseFChartXMLReport(body, "000001", spec.BoardKOSPI, DateWindow{Through: maxDate})
 		if err != nil {
 			return
 		}
@@ -27,10 +27,10 @@ func FuzzParseFChartXML(f *testing.F) {
 			if b.Date.After(maxDate) {
 				t.Fatalf("accepted bar after maxDate: %+v", b)
 			}
-			if b.IsHalted {
+			if b.Flags&timeline.FactFlagBarHalted != 0 {
 				continue
 			}
-			if b.RawLow.Ticks() > b.RawOpen.Ticks() || b.RawLow.Ticks() > b.RawClose.Ticks() || b.RawHigh.Ticks() < b.RawOpen.Ticks() || b.RawHigh.Ticks() < b.RawClose.Ticks() {
+			if b.Low.Cmp(b.Open) > 0 || b.Low.Cmp(b.Close) > 0 || b.High.Cmp(b.Open) < 0 || b.High.Cmp(b.Close) < 0 {
 				t.Fatalf("accepted bar violates OHLC bounds: %+v", b)
 			}
 		}

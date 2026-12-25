@@ -9,7 +9,7 @@ import (
 
 	"github.com/KimSeogyu/parangsae/internal/court"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 )
 
 func flagExitCode(err error) int {
@@ -31,50 +31,72 @@ func parseFlagsOnly(fs *flag.FlagSet, args []string) error {
 	return err
 }
 
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string { return strings.Join(*s, ",") }
+
+func (s *stringSliceFlag) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
 type courtFlags struct {
-	strategyName    string
-	marketName      string
-	trackName       string
-	liquidityPolicy string
-	benchmarkSymbol string
-	maxPartBps      int64
-	hypothesisID    string
-	preregPath      string
-	streamPath      string
-	holdoutPath     string
-	unlockHoldout   bool
-	scratchLogPath  string
-	scratchLogSet   bool
-	receiptOut      string
-	devReportOut    string
-	reportHTMLOut   string
-	reportHTMLSet   bool
-	familyTrials    int
-	initialKRW      int64
-	idleRateBps     int64
+	strategyName       string
+	assetClass         string
+	specDir            string
+	specDirSet         bool
+	trackName          string
+	liquidityPolicy    string
+	benchmarkSymbol    string
+	maxPartBps         int64
+	hypothesisID       string
+	preregPath         string
+	preregSHA256       string
+	devManifest        string
+	holdoutManifest    string
+	holdoutStart       string
+	holdoutEnd         string
+	unlockHoldout      bool
+	scratchLogPath     string
+	scratchLogSet      bool
+	receiptOut         string
+	devReportOut       string
+	reportHTMLOut      string
+	reportHTMLSet      bool
+	familyTrials       int
+	initialCapitals    stringSliceFlag
+	realmMaps          stringSliceFlag
+	reportingCurrency  string
+	evalReturnInterval string
 }
 
 func parseCourtFlags(args []string) (courtFlags, error) {
 	fs := flag.NewFlagSet("court", flag.ContinueOnError)
 	var cf courtFlags
 	fs.StringVar(&cf.strategyName, "strategy", "tender", courtStrategyUsage())
-	fs.StringVar(&cf.marketName, "market", "KRX_KOSPI", "default cost market: KRX_KOSPI | KRX_KOSDAQ | KRX_ETF | US | CRYPTO_SPOT | CRYPTO_PERP")
+	fs.StringVar(&cf.assetClass, "asset-class", "", "required asset class: KRX_EQUITY | CRYPTO_SPOT_PERP | TOKENIZED_EQUITY | US_EQUITY")
+	fs.StringVar(&cf.specDir, "spec-dir", "spec/markets", "market specification directory")
 	fs.StringVar(&cf.trackName, "track", "alpha", "evaluation track: alpha | beta_audit")
-	fs.StringVar(&cf.liquidityPolicy, "liquidity-policy", "auto", "liquidity policy: auto | volume_cap | etf_lp; etf_lp has no fill size limit and is for beta_audit only; auto is etf_lp for KRX_ETF under beta_audit and volume_cap otherwise")
-	fs.StringVar(&cf.benchmarkSymbol, "benchmark", "", "optional benchmark symbol in --stream for beta_audit")
-	fs.Int64Var(&cf.maxPartBps, "max-participation-bps", 1000, "per-bar volume participation cap in bps [0..10000]; recorded in the receipt config")
+	fs.StringVar(&cf.liquidityPolicy, "liquidity-policy", "auto", "liquidity policy: auto | volume_cap | etf_lp")
+	fs.StringVar(&cf.benchmarkSymbol, "benchmark", "", "optional benchmark instrument id (<venue>:<market_type>:<native_symbol>)")
+	fs.Int64Var(&cf.maxPartBps, "max-participation-bps", 1000, "per-bar volume participation cap in bps [0..10000]")
 	fs.StringVar(&cf.hypothesisID, "hypothesis", "", "unique hypothesis id")
-	fs.StringVar(&cf.preregPath, "prereg", "", "path to frozen preregistration markdown; must live in <repo root>/research/prereg, whose trials.jsonl counts the run, unless --scratch-trial-log is set (exit 2)")
-	fs.StringVar(&cf.streamPath, "stream", "", "path to dev bitemporal fact stream JSONL; exits 2 before a trial is recorded when --market can trade nothing in it before 2025-01-01")
-	fs.StringVar(&cf.holdoutPath, "holdout-stream", "", "optional sealed holdout stream JSONL; exits 2 when it shares no tradable symbol with --stream, unless the strategy chooses symbols from filings and a tradable symbol has a filing in it")
-	fs.BoolVar(&cf.unlockHoldout, "unlock-holdout", false, "run the sealed --holdout-stream; the unlock is recorded before the run and cannot be repeated, so it needs a --receipt-out that can be written; exits 2 without one, with --scratch-trial-log, or on --track=beta_audit")
-	fs.StringVar(&cf.scratchLogPath, "scratch-trial-log", "", "record the run in this scratch log instead of the canonical <repo root>/research/prereg/trials.jsonl, for reproduction and benchmarks: --prereg may live anywhere, a pass is UNCOUNTED_PASS (exit 4), the receipt says canonical=false and never supports live; exits 2 with --unlock-holdout, or when the path is blank, padded with whitespace, inside a research/prereg directory or a hard link")
-	fs.StringVar(&cf.receiptOut, "receipt-out", "", "path to save the verdict JSON receipt; optional, but --unlock-holdout requires it; exits 2 before a trial is recorded when it cannot be written, like the other output paths")
-	fs.StringVar(&cf.devReportOut, "dev-report-out", "", "optional path to save the dev run's daily equity, realized volatility and drawdown, and DSR at --family-trials; requires --family-trials")
-	fs.StringVar(&cf.reportHTMLOut, "report-html", "", "optional path to save an offline HTML tearsheet of the dev run and its verdict")
-	fs.IntVar(&cf.familyTrials, "family-trials", 0, "preregistered trial count of the whole strategy family (>= 1), used only for the --dev-report-out DSR; the verdict keeps the trial log's M")
-	fs.Int64Var(&cf.initialKRW, "initial-krw", 100_000_000, "initial cash in KRW, above 0")
-	fs.Int64Var(&cf.idleRateBps, "idle-rate-bps", 300, "risk-free idle cash parking rate in bps, 0 or more")
+	fs.StringVar(&cf.preregPath, "prereg", "", "path to frozen preregistration markdown")
+	fs.StringVar(&cf.preregSHA256, "prereg-sha256", "", "optional expected SHA-256 hex digest of --prereg")
+	fs.StringVar(&cf.devManifest, "dev-manifest", "", "path to dev dataset manifest.json")
+	fs.StringVar(&cf.holdoutManifest, "holdout-manifest", "", "optional sealed holdout manifest.json")
+	fs.StringVar(&cf.holdoutStart, "holdout-start", "", "inclusive holdout start date YYYY-MM-DD")
+	fs.StringVar(&cf.holdoutEnd, "holdout-end", "", "inclusive holdout end date YYYY-MM-DD")
+	fs.BoolVar(&cf.unlockHoldout, "unlock-holdout", false, "run the sealed --holdout-manifest")
+	fs.StringVar(&cf.scratchLogPath, "scratch-trial-log", "", "record the run in this scratch trial log")
+	fs.StringVar(&cf.receiptOut, "receipt-out", "", "path to save the verdict JSON receipt")
+	fs.StringVar(&cf.devReportOut, "dev-report-out", "", "optional path to save the dev run report JSON")
+	fs.StringVar(&cf.reportHTMLOut, "report-html", "", "optional path to save an offline HTML tearsheet")
+	fs.IntVar(&cf.familyTrials, "family-trials", 0, "preregistered trial count of the whole strategy family (>= 1)")
+	fs.Var(&cf.initialCapitals, "initial-capital", "repeatable <venue>:<account>:<asset>:<amount> or single-venue shorthand <asset>:<amount>")
+	fs.Var(&cf.realmMaps, "realm-map", "repeatable <instrument_id>=<venue>:<account>")
+	fs.StringVar(&cf.reportingCurrency, "reporting-currency", "", "required reporting currency asset ID")
+	fs.StringVar(&cf.evalReturnInterval, "eval-return-interval", "1d", "evaluation return interval: 1d | 1h")
 	if err := parseFlagsOnly(fs, args); err != nil {
 		return courtFlags{}, err
 	}
@@ -84,6 +106,8 @@ func parseCourtFlags(args []string) (courtFlags, error) {
 			cf.scratchLogSet = true
 		case "report-html":
 			cf.reportHTMLSet = true
+		case "spec-dir":
+			cf.specDirSet = true
 		}
 	})
 	cf.reportHTMLOut = strings.TrimSpace(cf.reportHTMLOut)
@@ -91,49 +115,43 @@ func parseCourtFlags(args []string) (courtFlags, error) {
 }
 
 func validateCourtFlags(cf courtFlags, logger *slog.Logger) bool {
-	track, err := parseCourtTrack(cf.trackName)
-	if err != nil {
+	if _, err := parseCourtTrack(cf.trackName); err != nil {
 		logger.Error("invalid --track", "track", cf.trackName, "err", err)
 		return false
 	}
+	if !spec.AssetClass(strings.TrimSpace(cf.assetClass)).Valid() {
+		logger.Error("invalid or missing --asset-class", "asset_class", cf.assetClass)
+		return false
+	}
 	if lp := strings.TrimSpace(cf.liquidityPolicy); lp != "" && lp != "auto" {
-		if _, err := instrument.ParseLiquidityPolicy(lp); err != nil {
+		if _, err := parseCourtLiquidityPolicyStr(lp); err != nil {
 			logger.Error("invalid --liquidity-policy", "liquidity_policy", cf.liquidityPolicy, "err", err)
 			return false
 		}
 	}
-	if !validateCourtRequiredFlags(cf, track, logger) {
-		return false
-	}
-	if cf.scratchLogSet && cf.unlockHoldout {
-		logger.Error("--unlock-holdout needs the canonical trial log and cannot run with --scratch-trial-log")
-		return false
-	}
-	if cf.unlockHoldout && strings.TrimSpace(cf.holdoutPath) == "" {
-		logger.Error("--holdout-stream is required when --unlock-holdout is set")
-		return false
-	}
-	if !validDevReportFlags(cf) {
-		logger.Error("--dev-report-out and --family-trials (>= 1) must be set together", "dev_report_out", cf.devReportOut, "family_trials", cf.familyTrials)
-		return false
-	}
-	if cf.reportHTMLSet && cf.reportHTMLOut == "" {
-		logger.Error("--report-html path must be non-empty")
-		return false
-	}
-	if cf.maxPartBps < 0 || cf.maxPartBps > fixed.BpsDenom {
-		logger.Error("invalid max-participation-bps", "value", cf.maxPartBps)
-		return false
-	}
-	return true
+	return validateCourtRequiredFlags(cf, logger) && validateCourtExtras(cf, logger)
 }
 
-func validateCourtRequiredFlags(cf courtFlags, track court.Track, logger *slog.Logger) bool {
+func parseCourtLiquidityPolicyStr(raw string) (spec.LiquidityPolicy, error) {
+	switch spec.LiquidityPolicy(strings.TrimSpace(raw)) {
+	case spec.LiquidityAuto, spec.LiquidityVolumeCap, spec.LiquidityETFLP:
+		return spec.LiquidityPolicy(strings.TrimSpace(raw)), nil
+	default:
+		return "", fmt.Errorf("invalid liquidity policy %q", raw)
+	}
+}
+
+func validateCourtRequiredFlags(cf courtFlags, logger *slog.Logger) bool {
+	track, _ := parseCourtTrack(cf.trackName)
+	if len(cf.initialCapitals) == 0 || strings.TrimSpace(cf.reportingCurrency) == "" {
+		logger.Error("required flags: --initial-capital, --reporting-currency")
+		return false
+	}
+	if strings.TrimSpace(cf.devManifest) == "" {
+		logger.Error("required flag: --dev-manifest")
+		return false
+	}
 	if track == court.TrackBetaAudit {
-		if strings.TrimSpace(cf.streamPath) == "" {
-			logger.Error("required flag for beta_audit: --stream")
-			return false
-		}
 		if cf.unlockHoldout {
 			logger.Error("--unlock-holdout is forbidden on --track=beta_audit")
 			return false
@@ -145,8 +163,41 @@ func validateCourtRequiredFlags(cf courtFlags, track court.Track, logger *slog.L
 		}
 		return true
 	}
-	if strings.TrimSpace(cf.hypothesisID) == "" || strings.TrimSpace(cf.preregPath) == "" || strings.TrimSpace(cf.streamPath) == "" {
-		logger.Error("required flags: --hypothesis, --prereg, --stream")
+	if strings.TrimSpace(cf.hypothesisID) == "" || strings.TrimSpace(cf.preregPath) == "" {
+		logger.Error("required flags for alpha: --hypothesis, --prereg")
+		return false
+	}
+	return true
+}
+
+func validateCourtExtras(cf courtFlags, logger *slog.Logger) bool {
+	if cf.scratchLogSet && cf.unlockHoldout {
+		logger.Error("--unlock-holdout cannot run with --scratch-trial-log")
+		return false
+	}
+	if cf.unlockHoldout && strings.TrimSpace(cf.holdoutManifest) == "" {
+		logger.Error("--holdout-manifest is required when --unlock-holdout is set")
+		return false
+	}
+	if strings.TrimSpace(cf.holdoutManifest) == "" && (strings.TrimSpace(cf.holdoutStart) != "" || strings.TrimSpace(cf.holdoutEnd) != "") {
+		logger.Error("--holdout-start and --holdout-end require --holdout-manifest")
+		return false
+	}
+	if !validDevReportFlags(cf) {
+		logger.Error("--dev-report-out and --family-trials (>= 1) must be set together")
+		return false
+	}
+	if cf.reportHTMLSet && cf.reportHTMLOut == "" {
+		logger.Error("--report-html path must be non-empty")
+		return false
+	}
+	if cf.maxPartBps < 0 || cf.maxPartBps > fixed.BpsDenom {
+		logger.Error("invalid --max-participation-bps", "value", cf.maxPartBps)
+		return false
+	}
+	iv := spec.ReturnInterval(strings.TrimSpace(cf.evalReturnInterval))
+	if iv != spec.ReturnInterval1D && iv != spec.ReturnInterval1H {
+		logger.Error("invalid --eval-return-interval", "value", cf.evalReturnInterval)
 		return false
 	}
 	return true

@@ -1,103 +1,131 @@
 package court
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/execution"
-	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func wp6KRXSessions(start timeline.Date, n int) []timeline.Date {
-	var out []timeline.Date
-	for d := start; len(out) < n; d = d.AddDays(1) {
-		if instrument.IsKRXTradingDay(d) {
-			out = append(out, d)
-		}
-	}
-	return out
-}
+func buildStaleMarkDataset(totalSessions, holdSessions int) ([]timeline.Fact, forward.ManifestMeta, spec.InstrumentID) {
+	cal, _ := spec.CalendarByName("KRX")
+	interner := spec.NewMutableInternerFrom(nil)
+	staleID := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "000001"}
+	freshID := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "000002"}
+	kStale := interner.Intern(staleID, spec.BoardKOSPI)
+	kFresh := interner.Intern(freshID, spec.BoardKOSPI)
 
-func wp6HoldStaleScenario(totalSessions, staleLastIdx int) (*timeline.Stream, func() engine.Strategy) {
-	days := wp6KRXSessions(timeline.MakeDate(2024, time.January, 2), totalSessions)
 	var facts []timeline.Fact
 	seq := uint64(1)
-	for i, d := range days {
-		if i <= staleLastIdx {
-			facts = append(facts, mkCourtBarFact(seq, d, "STALE1", 13_000, 0, true))
+	d := timeline.MakeDate(2024, time.January, 2)
+	for i := 0; i < totalSessions; i++ {
+		d = cal.NextOrSameTradingDay(d)
+		if i < holdSessions {
+			facts = append(facts, buildKRXBarFact(seq, d, kStale, 10_000+int64(i)*100, timeline.FactFlagBarVerifiedRaw))
 			seq++
 		}
-		facts = append(facts, mkCourtBarFact(seq, d, "LIVE02", 10_000, 0, true))
+		facts = append(facts, buildKRXBarFact(seq, d, kFresh, 20_000+int64(i)*100, timeline.FactFlagBarVerifiedRaw))
 		seq++
+		d = d.AddDays(1)
 	}
-	s, err := timeline.NewStream(facts)
-	if err != nil {
-		panic(err)
+	meta := forward.ManifestMeta{
+		Split:                  "dev",
+		AssetClass:             spec.AssetKRXEquity,
+		BarInterval:            "1d",
+		Interner:               interner,
+		PresentKinds:           []timeline.FactKind{timeline.FactBar},
+		TradableInstrumentKeys: []uint32{kStale, kFresh},
 	}
-	factory := func() engine.Strategy {
-		return &funcTestStrat{name: "hold_stale", fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-			if ctx.Date() != days[1] {
-				return nil, nil
-			}
-			q, _ := fixed.QtyFromInt(10)
-			return []execution.OrderRequest{{
-				ClientOrderID: "stale-buy",
-				Symbol:        "STALE1",
-				Market:        instrument.MarketKRXKOSPI,
-				Side:          ledger.SideBuy,
-				Type:          execution.OrderMarket,
-				Qty:           q,
-			}}, nil
-		}}
-	}
-	return s, factory
+	return facts, meta, staleID
 }
 
-func wp6JudgeStale(t *testing.T, totalSessions, staleLastIdx int) Verdict {
-	t.Helper()
-	s, factory := wp6HoldStaleScenario(totalSessions, staleLastIdx)
-	v, err := Judge(TrialRequest{
-		HypothesisID:      "H_WP6_STALE",
-		PreregSHA256:      "wp6_stale_prereg",
-		CumulativeTrialsM: 1,
-		Stream:            s,
-		StrategyFactory:   factory,
-		Config:            defaultCourtTestConfig(),
-	})
-	if err != nil {
-		t.Fatalf("Judge error: %v", err)
-	}
-	return v
+type buySingleSymbolStrat struct {
+	id     spec.InstrumentID
+	bought bool
 }
+
+func (s *buySingleSymbolStrat) OnFact(timeline.Causal[timeline.Fact], runtime.PortfolioView) error {
+	return nil
+}
+func (s *buySingleSymbolStrat) OnWarmupFact(timeline.Causal[timeline.Fact], runtime.PortfolioView) error {
+	return nil
+}
+func (s *buySingleSymbolStrat) OnDecision(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+	if s.bought {
+		return nil, nil
+	}
+	if _, _, ok := view.MarkPrice(s.id); !ok {
+		return nil, nil
+	}
+	s.bought = true
+	return []runtime.Intent{{
+		IntentID:     "buy-" + s.id.NativeSymbol,
+		Action:       runtime.IntentSubmit,
+		Realm:        view.DefaultRealm(),
+		InstrumentID: s.id,
+		Side:         spec.SideBuy,
+		OrderType:    spec.OrderMarket,
+		TIF:          spec.TIFDay,
+		Qty:          mustInt128(100),
+	}}, nil
+}
+func (s *buySingleSymbolStrat) Ready() bool               { return true }
+func (s *buySingleSymbolStrat) CanonicalSpec() string     { return "buy_single_symbol" }
+func (s *buySingleSymbolStrat) Snapshot() ([]byte, error) { return nil, nil }
+func (s *buySingleSymbolStrat) Restore([]byte) error      { return nil }
 
 func TestWP6P2RejectsStaleVerifiedTerminalMark(t *testing.T) {
-	v := wp6JudgeStale(t, 200, 10)
-	p2 := v.Propositions[1]
-	if p2.Passed {
-		t.Fatalf("P2 must refute a held position whose last verified bar is 189 sessions older than the run end:\n%s", FormatVerdict(v))
+	facts, meta, staleID := buildStaleMarkDataset(10, 5)
+	fac := newTestSplitFactFactory()
+	fac.addDataset("dev.manifest.json", facts, meta)
+
+	req := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	req.StrategyFactory = func() runtime.Strategy { return &buySingleSymbolStrat{id: staleID} }
+
+	v, err := Judge(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(p2.Summary, "stale terminal mark") || !strings.Contains(p2.Counterexample, "symbol=STALE1") {
-		t.Fatalf("P2 refutation must name the stale terminal mark and symbol, got summary=%q counterexample=%q", p2.Summary, p2.Counterexample)
+	if v.Status != StatusRefuted || v.Propositions[1].Passed {
+		t.Fatalf("stale terminal mark must refute P2, got status=%s p2=%+v", v.Status, v.Propositions[1])
 	}
-	if v.Status == StatusProvenValid {
-		t.Fatalf("stale terminal mark must never be PROVEN_VALID")
+	if !strings.Contains(v.Propositions[1].Summary, "stale terminal mark") || !strings.Contains(v.Propositions[1].Counterexample, staleID.String()) {
+		t.Fatalf("P2 failure must name stale terminal mark and %s, got %+v", staleID.String(), v.Propositions[1])
 	}
 }
 
 func TestWP6P2StaleTerminalMarkBoundaryInKRXSessions(t *testing.T) {
-	const total = 40
-	limit := engine.MaxMissingBarSessions
-	atLimit := wp6JudgeStale(t, total, total-1-limit)
-	if !atLimit.Propositions[1].Passed {
-		t.Fatalf("a terminal mark exactly %d sessions old must still pass P2:\n%s", limit, FormatVerdict(atLimit))
+	const totalSessions = 10
+	limit := defaultMaxMarkSessions
+
+	runWithHoldSessions := func(holdSessions int) Verdict {
+		facts, meta, staleID := buildStaleMarkDataset(totalSessions, holdSessions)
+		fac := newTestSplitFactFactory()
+		fac.addDataset("dev.manifest.json", facts, meta)
+		req := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+		req.StrategyFactory = func() runtime.Strategy { return &buySingleSymbolStrat{id: staleID} }
+		v, err := Judge(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
 	}
-	overLimit := wp6JudgeStale(t, total, total-2-limit)
-	if overLimit.Propositions[1].Passed {
-		t.Fatalf("a terminal mark %d sessions old must refute P2:\n%s", limit+1, FormatVerdict(overLimit))
+
+	atBoundary := runWithHoldSessions(totalSessions - limit)
+	if !atBoundary.Propositions[1].Passed {
+		t.Fatalf("mark exactly %d sessions behind run_end must pass P2, got %+v", limit, atBoundary.Propositions[1])
+	}
+
+	beyondBoundary := runWithHoldSessions(totalSessions - limit - 1)
+	if beyondBoundary.Status != StatusRefuted || beyondBoundary.Propositions[1].Passed {
+		t.Fatalf("mark %d sessions behind run_end (> %d) must refute P2, got %+v", limit+1, limit, beyondBoundary.Propositions[1])
+	}
+	if !strings.Contains(beyondBoundary.Propositions[1].Summary, "stale terminal mark") {
+		t.Fatalf("expected stale terminal mark summary, got %+v", beyondBoundary.Propositions[1])
 	}
 }

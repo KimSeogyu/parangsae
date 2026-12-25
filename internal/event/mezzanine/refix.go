@@ -131,8 +131,10 @@ func extractFloorBps(form string) fixed.Bps {
 	if tail == "" {
 		return fixed.Bps{}
 	}
-	if b, ok := event.ParsePctBps(tail); ok && b.Int64() > 0 && b.Int64() <= fixed.BpsDenom {
-		return b
+	if sb, ok := event.ParsePctBps(tail); ok && sb.Int64() > 0 {
+		if b, err := fixed.NewBps(sb.Int64()); err == nil {
+			return b
+		}
 	}
 	return fixed.Bps{}
 }

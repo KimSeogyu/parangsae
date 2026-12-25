@@ -4,291 +4,304 @@ import (
 	"math/big"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 )
 
-type splitPlan struct {
-	bigS         *big.Int
-	bigD         *big.Int
-	bigNum       *big.Int
-	uTotal       *big.Int
-	wBig         *big.Int
-	rBig         *big.Int
-	cilCashTicks int64
-	nextQty      fixed.Qty
-}
-
-func computeSplitPlan(qtyTicks int64, act CorpAction) (splitPlan, error) {
-	bigS := big.NewInt(fixed.Scale)
-	bigD := new(big.Int).Mul(bigS, big.NewInt(act.Den))
-	bigNum := big.NewInt(act.Num)
-	uTotal := new(big.Int).Mul(big.NewInt(qtyTicks), bigNum)
-	wBig := new(big.Int)
-	rBig := new(big.Int)
-	wBig.QuoRem(uTotal, bigD, rBig)
-	if rBig.Sign() > 0 && act.CashPerShare.Ticks() <= 0 {
-		return splitPlan{}, ErrInvalidAction
+func (g *GLControl) applySplitAction(ctx caExecCtx) ([]JournalEntry, error) {
+	req, listing := ctx.req, ctx.listing
+	g.rescaleEntitlementSpecs(req.SleeveID, req.InstrumentID, req.Num, req.Den)
+	hasOv := req.AllocationOverride != nil
+	if ctx.openQty.IsZero() && ctx.shortQty.IsZero() && !hasOv {
+		return nil, nil
 	}
-	var cilCashTicks int64
-	if rBig.Sign() > 0 {
-		cilNum := new(big.Int).Mul(big.NewInt(act.CashPerShare.Ticks()), rBig)
-		cilBig := new(big.Int).Quo(cilNum, bigD)
-		if !cilBig.IsInt64() {
-			return splitPlan{}, fixed.ErrOverflow
-		}
-		cilCashTicks = cilBig.Int64()
-	}
-	plan := splitPlan{
-		bigS:         bigS,
-		bigD:         bigD,
-		bigNum:       bigNum,
-		uTotal:       uTotal,
-		wBig:         wBig,
-		rBig:         rBig,
-		cilCashTicks: cilCashTicks,
-	}
-	if wBig.Sign() == 0 {
-		return plan, nil
-	}
-	if !wBig.IsInt64() {
-		return splitPlan{}, fixed.ErrOverflow
-	}
-	wholeQtyTicks, err := fixed.CheckedMul(wBig.Int64(), fixed.Scale)
-	if err != nil {
-		return splitPlan{}, err
-	}
-	nextQty, err := fixed.NewQty(wholeQtyTicks)
-	if err != nil {
-		return splitPlan{}, err
-	}
-	plan.nextQty = nextQty
-	return plan, nil
-}
-
-func (l *Ledger) applySplitAllCIL(symbol string, costBasisTicks, cilCashTicks int64) error {
-	pnl, err := fixed.CheckedSub(cilCashTicks, costBasisTicks)
-	if err != nil {
-		return err
-	}
-	nextCash, err := fixed.CheckedAdd(l.Cash.Ticks(), cilCashTicks)
-	if err != nil {
-		return err
-	}
-	nextRealized, err := fixed.CheckedAdd(l.RealizedPnL.Ticks(), pnl)
-	if err != nil {
-		return err
-	}
-	l.Cash = fixed.NewCash(nextCash)
-	l.RealizedPnL = fixed.NewCash(nextRealized)
-	delete(l.Positions, symbol)
-	return nil
-}
-
-func computeSplitAvgCostCIL(pos *Position, plan splitPlan) (int64, error) {
-	pos.Lots = nil
-	if plan.rBig.Sign() <= 0 || pos.CostBasisTicks <= 0 {
-		return 0, nil
-	}
-	cbBig := new(big.Int).Mul(big.NewInt(pos.CostBasisTicks), plan.rBig)
-	cbBig.Quo(cbBig, plan.uTotal)
-	if !cbBig.IsInt64() {
-		return 0, fixed.ErrOverflow
-	}
-	return cbBig.Int64(), nil
-}
-
-type fifoSplitState struct {
-	plan       splitPlan
-	remKeep    *big.Int
-	cPrev      *big.Int
-	prevTicks  *big.Int
-	cilBasis   int64
-	carryBasis int64
-	newLots    []TaxLot
-}
-
-func (s *fifoSplitState) stepLot(lot TaxLot) error {
-	if s.remKeep.Sign() == 0 {
-		var err error
-		s.cilBasis, err = fixed.CheckedAdd(s.cilBasis, lot.CostBasisTicks)
-		return err
-	}
-	ui := new(big.Int).Mul(big.NewInt(lot.Qty.Ticks()), s.plan.bigNum)
-	take := new(big.Int).Set(ui)
-	if take.Cmp(s.remKeep) > 0 {
-		take.Set(s.remKeep)
-	}
-	s.remKeep.Sub(s.remKeep, take)
-
-	cCurr := new(big.Int).Add(s.cPrev, take)
-	currTicks := new(big.Int).Mul(new(big.Int).Quo(cCurr, s.plan.bigD), s.plan.bigS)
-	lotTicksBig := new(big.Int).Sub(currTicks, s.prevTicks)
-	s.cPrev = cCurr
-	s.prevTicks = currTicks
-	if !lotTicksBig.IsInt64() {
-		return fixed.ErrOverflow
-	}
-	lotQtyTicks := lotTicksBig.Int64()
-
-	keepB, err := s.splitLotBasis(lot.CostBasisTicks, take, ui)
-	if err != nil {
-		return err
-	}
-	if lotQtyTicks == 0 {
-		s.carryBasis, err = fixed.CheckedAdd(s.carryBasis, keepB)
-		return err
-	}
-	return s.appendKeptLot(lot, lotQtyTicks, keepB)
-}
-
-func (s *fifoSplitState) splitLotBasis(costBasisTicks int64, take, ui *big.Int) (int64, error) {
-	if take.Cmp(ui) >= 0 {
-		return costBasisTicks, nil
-	}
-	kbBig := new(big.Int).Mul(big.NewInt(costBasisTicks), take)
-	kbBig.Quo(kbBig, ui)
-	keepB := kbBig.Int64()
-	var err error
-	s.cilBasis, err = fixed.CheckedAdd(s.cilBasis, costBasisTicks-keepB)
-	if err != nil {
-		return 0, err
-	}
-	return keepB, nil
-}
-
-func (s *fifoSplitState) appendKeptLot(lot TaxLot, lotQtyTicks, keepB int64) error {
-	lotBasis, err := fixed.CheckedAdd(keepB, s.carryBasis)
-	if err != nil {
-		return err
-	}
-	s.carryBasis = 0
-	lotQty, err := fixed.NewQty(lotQtyTicks)
-	if err != nil {
-		return err
-	}
-	cpPrice, err := splitLotCostPrice(lotBasis, lotQtyTicks)
-	if err != nil {
-		return err
-	}
-	s.newLots = append(s.newLots, TaxLot{
-		Qty:            lotQty,
-		CostPrice:      cpPrice,
-		CostBasisTicks: lotBasis,
-		AcquiredDate:   lot.AcquiredDate,
-	})
-	return nil
-}
-
-func mergeCarryIntoLastLot(newLots []TaxLot, carryBasis int64) error {
-	if carryBasis <= 0 {
-		return nil
-	}
-	if len(newLots) == 0 {
-		return ErrLotMismatch
-	}
-	last := &newLots[len(newLots)-1]
-	mergedBasis, err := fixed.CheckedAdd(last.CostBasisTicks, carryBasis)
-	if err != nil {
-		return err
-	}
-	cpPrice, err := splitLotCostPrice(mergedBasis, last.Qty.Ticks())
-	if err != nil {
-		return err
-	}
-	last.CostBasisTicks = mergedBasis
-	last.CostPrice = cpPrice
-	return nil
-}
-
-func splitFIFOLots(lots []TaxLot, plan splitPlan) ([]TaxLot, int64, error) {
-	uKeep := new(big.Int).Sub(plan.uTotal, plan.rBig)
-	state := fifoSplitState{
-		plan:      plan,
-		remKeep:   new(big.Int).Set(uKeep),
-		cPrev:     big.NewInt(0),
-		prevTicks: big.NewInt(0),
-	}
-	for _, lot := range lots {
-		if err := state.stepLot(lot); err != nil {
-			return nil, 0, err
+	b := newEntryBuilder(g.realm)
+	if ctx.openQty.Sign() > 0 || hasOv {
+		if err := g.applySplitLong(b, ctx); err != nil {
+			return nil, err
 		}
 	}
-	if err := mergeCarryIntoLastLot(state.newLots, state.carryBasis); err != nil {
-		return nil, 0, err
+	if ctx.shortQty.Sign() > 0 {
+		if err := g.applySplitShort(b, ctx); err != nil {
+			return nil, err
+		}
 	}
-	return state.newLots, state.cilBasis, nil
+	if err := g.appendBorrowPayableOffsets(b, req.SleeveID, listing.QuoteAsset); err != nil {
+		return nil, err
+	}
+	if len(b.lines) == 0 {
+		return nil, b.err
+	}
+	return b.postSlice(g, journalMeta{availUs: req.AvailUs, kind: "corp_action", corr: req.Correlation})
 }
 
-func (l *Ledger) applyLongCILCash(cilCashTicks, cilBasis int64) error {
-	pnl, err := fixed.CheckedSub(cilCashTicks, cilBasis)
-	if err != nil {
-		return err
+func (g *GLControl) rescaleEntitlementSpecs(sleeve string, underlyingID spec.InstrumentID, num, den int64) {
+	m := g.entitlementSpecs[sleeve]
+	if len(m) == 0 || num <= 0 || den <= 0 {
+		return
 	}
-	nextCash, err := fixed.CheckedAdd(l.Cash.Ticks(), cilCashTicks)
-	if err != nil {
-		return err
+	numI, denI := fixed.Int128FromRaw(num), fixed.Int128FromRaw(den)
+	for entID, sp := range m {
+		if sp.UnderlyingInstrumentID == underlyingID {
+			if scaled, err := sp.SubscriptionPrice.MulDivFloor(denI, numI); err == nil {
+				sp.SubscriptionPrice = scaled
+				m[entID] = sp
+			}
+		}
 	}
-	nextRealized, err := fixed.CheckedAdd(l.RealizedPnL.Ticks(), pnl)
-	if err != nil {
-		return err
-	}
-	l.Cash = fixed.NewCash(nextCash)
-	l.RealizedPnL = fixed.NewCash(nextRealized)
-	return nil
 }
 
-func (l *Ledger) validateSplitPreconditions(pos *Position) error {
-	if pos.CostBasisTicks < 0 {
-		return ErrConservationDrift
-	}
-	if l.Accounting == AccountingFIFO {
-		return verifyFIFOLotsMatchPosition(pos)
-	}
-	if l.Accounting != AccountingAvgCost {
-		return ErrInvalidAccounting
-	}
-	return nil
+type splitAmounts struct {
+	newQty, cilCash, cilCost, deltaCost fixed.Int128
 }
 
-func (l *Ledger) applySplitLots(pos *Position, plan splitPlan) (int64, error) {
-	if l.Accounting == AccountingAvgCost {
-		return computeSplitAvgCostCIL(pos, plan)
-	}
-	newLots, cilBasis, err := splitFIFOLots(pos.Lots, plan)
-	if err != nil {
-		return 0, err
-	}
-	pos.Lots = newLots
-	return cilBasis, nil
+type invDeltaReq struct {
+	sleeve         string
+	base           spec.AssetID
+	id             spec.InstrumentID
+	newQty, oldQty fixed.Int128
 }
 
-func (l *Ledger) applySplitUnchecked(pos *Position, act CorpAction) error {
-	if err := l.validateSplitPreconditions(pos); err != nil {
-		return err
+func postInventoryDelta(b *entryBuilder, req invDeltaReq) {
+	delta, err := req.newQty.Sub(req.oldQty)
+	if err != nil {
+		b.err = err
+		return
 	}
-	if act.Num == act.Den {
-		return nil
-	}
-	plan, err := computeSplitPlan(pos.Qty.Ticks(), act)
+	b.signed(b.inst(req.sleeve, req.base, req.id, BucketPositionInventory), delta)
+	b.signed(b.acct(req.sleeve, req.base, BucketTradingClearing), mustNeg(delta))
+}
+
+func (g *GLControl) applySplitLong(b *entryBuilder, ctx caExecCtx) error {
+	req, inst, listing, oldQty := ctx.req, ctx.inst, ctx.listing, ctx.openQty
+	oldCost := g.balance(CoAKey{Realm: g.realm, SleeveID: req.SleeveID, AssetID: listing.QuoteAsset, InstrumentID: req.InstrumentID, Bucket: BucketPositionCost})
+	amt, err := computeSplitQuantities(ctx, oldCost)
 	if err != nil {
 		return err
 	}
-	if plan.wBig.Sign() == 0 {
-		return l.applySplitAllCIL(act.Symbol, pos.CostBasisTicks, plan.cilCashTicks)
+	if err := g.rescaleLockedQtyRatio(lockedRescaleReq{sleeve: req.SleeveID, base: inst.BaseCurrency, id: req.InstrumentID, num: req.Num, den: req.Den, capQty: amt.newQty}); err != nil {
+		return err
 	}
-	cilBasis, err := l.applySplitLots(pos, plan)
+	postInventoryDelta(b, invDeltaReq{sleeve: req.SleeveID, base: inst.BaseCurrency, id: req.InstrumentID, newQty: amt.newQty, oldQty: oldQty})
+	b.dr(b.acct(req.SleeveID, listing.QuoteAsset, BucketSettledCash), amt.cilCash)
+	b.cr(b.inst(req.SleeveID, listing.QuoteAsset, req.InstrumentID, BucketPositionCost), amt.cilCost)
+	b.signed(b.inst(req.SleeveID, listing.QuoteAsset, req.InstrumentID, BucketRealizedPnL), mustSub(amt.cilCost, amt.cilCash))
+	b.signed(b.inst(req.SleeveID, listing.QuoteAsset, req.InstrumentID, BucketPositionCost), amt.deltaCost)
+	b.signed(b.acct(req.SleeveID, listing.QuoteAsset, BucketSleeveTransferClearing), mustNeg(amt.deltaCost))
+	return g.rescaleSplitOpenLots(ctx, oldCost, amt)
+}
+
+func computeSplitQuantities(ctx caExecCtx, oldCost fixed.Int128) (splitAmounts, error) {
+	req := ctx.req
+	if ov := req.AllocationOverride; ov != nil {
+		return splitAmounts{newQty: ov.NewShares, cilCash: ov.CILCash, cilCost: ov.CILCostBasis, deltaCost: ov.CostBasisDelta}, nil
+	}
+	newQty, err := scaleQtyFloor(ctx.openQty, req.Num, req.Den, ctx.inst.AllowFractionalQty)
+	if err != nil {
+		return splitAmounts{}, err
+	}
+	out := splitAmounts{newQty: newQty}
+	uTotal := new(big.Int).Mul(ctx.openQty.BigInt(), big.NewInt(req.Num))
+	rem := new(big.Int).Sub(uTotal, new(big.Int).Mul(newQty.BigInt(), big.NewInt(req.Den)))
+	if rem.Sign() > 0 && uTotal.Sign() > 0 {
+		if req.CashPerShare.Sign() > 0 {
+			denScale := new(big.Int).Mul(big.NewInt(req.Den), big.NewInt(fixed.Scale))
+			cilBig := new(big.Int).Quo(new(big.Int).Mul(req.CashPerShare.BigInt(), rem), denScale)
+			if out.cilCash, err = bigIntToInt128Raw(cilBig); err != nil {
+				return splitAmounts{}, err
+			}
+		}
+		if oldCost.Sign() > 0 {
+			costBig := new(big.Int).Quo(new(big.Int).Mul(oldCost.BigInt(), rem), uTotal)
+			if out.cilCost, err = bigIntToInt128Raw(costBig); err != nil {
+				return splitAmounts{}, err
+			}
+		}
+	}
+	return out, nil
+}
+
+func (g *GLControl) rescaleSplitOpenLots(ctx caExecCtx, oldCost fixed.Int128, amt splitAmounts) error {
+	req := ctx.req
+	ownCost, err := oldCost.Sub(amt.cilCost)
 	if err != nil {
 		return err
 	}
-	if plan.rBig.Sign() > 0 {
-		if err := l.applyLongCILCash(plan.cilCashTicks, cilBasis); err != nil {
+	if amt.deltaCost.Sign() <= 0 {
+		finalCost, err := ownCost.Add(amt.deltaCost)
+		if err != nil {
 			return err
 		}
+		return g.rescaleOpenLots(lotRescaleReq{
+			sleeve: req.SleeveID, id: req.InstrumentID,
+			ownTargetQty: amt.newQty, ownTargetCost: finalCost,
+			availUs: req.AvailUs, allowFractional: ctx.inst.AllowFractionalQty,
+		})
 	}
-	nextBasis, err := fixed.CheckedSub(pos.CostBasisTicks, cilBasis)
+	ownNewQty, err := scaleQtyFloor(ctx.openQty, req.Num, req.Den, ctx.inst.AllowFractionalQty)
 	if err != nil {
 		return err
 	}
-	pos.Qty = plan.nextQty
-	pos.CostBasisTicks = nextBasis
+	ownNewQty = minInt128(ownNewQty, amt.newQty)
+	extraQty, err := amt.newQty.Sub(ownNewQty)
+	if err != nil {
+		return err
+	}
+	extraCost := amt.deltaCost
+	if extraQty.IsZero() {
+		if ownCost, err = ownCost.Add(amt.deltaCost); err != nil {
+			return err
+		}
+		extraCost = fixed.Int128{}
+	}
+	return g.rescaleOpenLots(lotRescaleReq{
+		sleeve: req.SleeveID, id: req.InstrumentID,
+		ownTargetQty: ownNewQty, ownTargetCost: ownCost,
+		extraQty: extraQty, extraCost: extraCost,
+		availUs: req.AvailUs, allowFractional: ctx.inst.AllowFractionalQty,
+	})
+}
+
+func (g *GLControl) applySplitShort(b *entryBuilder, ctx caExecCtx) error {
+	req, inst, shortQty := ctx.req, ctx.inst, ctx.shortQty
+	newQty, err := scaleQtyFloor(shortQty, req.Num, req.Den, inst.AllowFractionalQty)
+	if err != nil {
+		return err
+	}
+	uTotal := new(big.Int).Mul(shortQty.BigInt(), big.NewInt(req.Num))
+	kept := new(big.Int).Mul(newQty.BigInt(), big.NewInt(req.Den))
+	if uTotal.Cmp(kept) != 0 {
+		return ErrShortCorpActionConflict
+	}
+	delta, err := newQty.Sub(shortQty)
+	if err != nil {
+		return err
+	}
+	b.signed(b.acct(req.SleeveID, inst.BaseCurrency, BucketTradingClearing), delta)
+	b.signed(b.inst(req.SleeveID, inst.BaseCurrency, req.InstrumentID, BucketShortInventory), mustNeg(delta))
+	return g.rescaleShortLotsExact(req.SleeveID, req.InstrumentID, req.Num, req.Den)
+}
+
+func (g *GLControl) rescaleShortLotsExact(sleeve string, id spec.InstrumentID, num, den int64) error {
+	numI, denI := fixed.Int128FromRaw(num), fixed.Int128FromRaw(den)
+	for i := range g.shortLots {
+		lot := &g.shortLots[i]
+		if lot.SleeveID != sleeve || lot.InstrumentID != id {
+			continue
+		}
+		scaled, err := lot.Qty.MulDivFloor(numI, denI)
+		if err != nil {
+			return err
+		}
+		lot.Qty = scaled
+		lot.UnitCost = computeUnitCost(lot.CostBasis, lot.Qty)
+	}
 	return nil
+}
+
+func (g *GLControl) applyCapitalReduction(ctx caExecCtx) ([]JournalEntry, error) {
+	req, inst, listing := ctx.req, ctx.inst, ctx.listing
+	if ctx.shortQty.Sign() > 0 {
+		return nil, ErrShortCorpActionConflict
+	}
+	if ctx.openQty.IsZero() && req.AllocationOverride == nil {
+		return nil, nil
+	}
+	g.rescaleEntitlementSpecs(req.SleeveID, req.InstrumentID, req.Num, req.Den)
+	oldCost := g.balance(CoAKey{Realm: g.realm, SleeveID: req.SleeveID, AssetID: listing.QuoteAsset, InstrumentID: req.InstrumentID, Bucket: BucketPositionCost})
+	amt, err := computeCapRedParams(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := g.rescaleLockedQtyRatio(lockedRescaleReq{sleeve: req.SleeveID, base: inst.BaseCurrency, id: req.InstrumentID, num: req.Num, den: req.Den, capQty: amt.newQty}); err != nil {
+		return nil, err
+	}
+	b := newEntryBuilder(g.realm)
+	basisOffset := minInt128(oldCost, amt.cilCash)
+	postCapRedEntries(b, ctx, oldCost, amt)
+	if err := g.rescaleCapRedLots(ctx, oldCost, basisOffset, amt); err != nil {
+		return nil, err
+	}
+	if err := g.appendBorrowPayableOffsets(b, req.SleeveID, listing.QuoteAsset); err != nil {
+		return nil, err
+	}
+	entry, err := b.post(g, journalMeta{availUs: req.AvailUs, kind: "corp_action", corr: req.Correlation})
+	if err != nil {
+		return nil, err
+	}
+	return []JournalEntry{entry}, nil
+}
+
+func postCapRedEntries(b *entryBuilder, ctx caExecCtx, oldCost fixed.Int128, amt splitAmounts) {
+	req, inst, listing := ctx.req, ctx.inst, ctx.listing
+	postInventoryDelta(b, invDeltaReq{sleeve: req.SleeveID, base: inst.BaseCurrency, id: req.InstrumentID, newQty: amt.newQty, oldQty: ctx.openQty})
+	refund := amt.cilCash
+	basisOffset := minInt128(oldCost, refund)
+	if refund.Sign() > 0 {
+		b.dr(b.acct(req.SleeveID, listing.QuoteAsset, BucketSettledCash), refund)
+		b.cr(b.inst(req.SleeveID, listing.QuoteAsset, req.InstrumentID, BucketPositionCost), basisOffset)
+		b.cr(b.inst(req.SleeveID, listing.QuoteAsset, req.InstrumentID, BucketRealizedPnL), mustSub(refund, basisOffset))
+	}
+	b.signed(b.inst(req.SleeveID, listing.QuoteAsset, req.InstrumentID, BucketPositionCost), amt.deltaCost)
+	b.signed(b.acct(req.SleeveID, listing.QuoteAsset, BucketSleeveTransferClearing), mustNeg(amt.deltaCost))
+	postCost, _ := oldCost.Sub(basisOffset)
+	if postCost, err := postCost.Add(amt.deltaCost); err == nil && amt.newQty.IsZero() && postCost.Sign() > 0 {
+		b.pair(b.inst(req.SleeveID, listing.QuoteAsset, req.InstrumentID, BucketRealizedPnL), b.inst(req.SleeveID, listing.QuoteAsset, req.InstrumentID, BucketPositionCost), postCost)
+	}
+}
+
+func (g *GLControl) rescaleCapRedLots(ctx caExecCtx, oldCost, basisOffset fixed.Int128, amt splitAmounts) error {
+	if amt.newQty.IsZero() {
+		return g.rescaleOpenLots(lotRescaleReq{sleeve: ctx.req.SleeveID, id: ctx.req.InstrumentID})
+	}
+	amt.cilCost = basisOffset
+	return g.rescaleSplitOpenLots(ctx, oldCost, amt)
+}
+
+func computeCapRedParams(ctx caExecCtx) (splitAmounts, error) {
+	req := ctx.req
+	if ov := req.AllocationOverride; ov != nil {
+		return splitAmounts{newQty: ov.NewShares, cilCash: ov.GrossCashOverride, deltaCost: ov.CostBasisDelta}, nil
+	}
+	newQty, err := scaleQtyFloor(ctx.openQty, req.Num, req.Den, ctx.inst.AllowFractionalQty)
+	if err != nil {
+		return splitAmounts{}, err
+	}
+	reduced, err := ctx.openQty.Sub(newQty)
+	if err != nil {
+		return splitAmounts{}, err
+	}
+	refund, err := reduced.MulDivFloor(req.CashPerShare, fixed.ScaleInt128)
+	return splitAmounts{newQty: newQty, cilCash: refund}, err
+}
+
+func scaleQtyFloor(qty fixed.Int128, num, den int64, allowFractional bool) (fixed.Int128, error) {
+	if qty.Sign() <= 0 || num <= 0 || den <= 0 {
+		return fixed.Int128{}, nil
+	}
+	numBig := new(big.Int).Mul(qty.BigInt(), big.NewInt(num))
+	denBig := big.NewInt(den)
+	if !allowFractional {
+		whole := new(big.Int).Quo(numBig, new(big.Int).Mul(denBig, big.NewInt(fixed.Scale)))
+		if !whole.IsInt64() {
+			return fixed.Int128{}, fixed.ErrOverflow
+		}
+		return fixed.Int128FromInt(whole.Int64())
+	}
+	return bigIntToInt128Raw(new(big.Int).Quo(numBig, denBig))
+}
+
+func bigIntToInt128Raw(v *big.Int) (fixed.Int128, error) {
+	if v.Sign() < 0 {
+		neg, err := bigIntToInt128Raw(new(big.Int).Neg(v))
+		if err != nil {
+			return fixed.Int128{}, err
+		}
+		return neg.Neg()
+	}
+	if v.BitLen() > 127 {
+		return fixed.Int128{}, fixed.ErrOverflow
+	}
+	var buf [16]byte
+	v.FillBytes(buf[:])
+	return fixed.Int128FromBytes16(buf), nil
 }

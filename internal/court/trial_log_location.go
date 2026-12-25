@@ -22,6 +22,10 @@ type TrialLog struct {
 	canonical bool
 }
 
+func (l TrialLog) IsZero() bool      { return l.path == "" }
+func (l TrialLog) Path() string      { return l.path }
+func (l TrialLog) IsCanonical() bool { return l.canonical }
+
 func preregDirOf(root string) string {
 	return filepath.Join(root, "research", "prereg")
 }
@@ -162,18 +166,10 @@ func verifyRequestedTrialLog(req TrialRequest) error {
 	if _, err := req.TrialLog.verified(); err != nil {
 		return err
 	}
-	if req.UnlockHoldout && !req.TrialLog.canonical {
+	if req.UnlockHoldout && !req.TrialLog.IsZero() && !req.TrialLog.canonical {
 		return fmt.Errorf("unlock holdout: %w: %s", ErrTrialLogNotCanonical, req.TrialLog.path)
 	}
 	return nil
-}
-
-func existingCanonicalTrialLog(path string) (TrialLog, error) {
-	resolved, err := resolveExisting(path)
-	if err != nil {
-		return TrialLog{}, fmt.Errorf("resolve trial log %s: %w", path, err)
-	}
-	return TrialLog{path: resolved, canonical: true}.verified()
 }
 
 func CanonicalTrialLog(preregPath string) (TrialLog, error) {

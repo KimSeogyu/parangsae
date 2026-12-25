@@ -26,11 +26,11 @@ func FuzzParserParse(f *testing.F) {
 				}
 				switch d := pd.Detail.(type) {
 				case OfferDoc:
-					if d.OfferPrice.Ticks() < 0 || d.TargetShares.Ticks() < 0 || d.TargetPctBps.Int64() < 0 {
+					if d.OfferPrice.Sign() < 0 || d.TargetShares.Sign() < 0 || d.TargetPctBps.Int64() < 0 {
 						t.Fatalf("%s accepted negative offer fields: %+v", reportName, d)
 					}
 				case ResultDoc:
-					if d.OfferPrice.Ticks() < 0 || d.TargetShares.Ticks() < 0 || d.TenderedShares.Ticks() < 0 || d.BoughtShares.Ticks() < 0 {
+					if d.OfferPrice.Sign() < 0 || d.TargetShares.Sign() < 0 || d.TenderedShares.Sign() < 0 || d.BoughtShares.Sign() < 0 {
 						t.Fatalf("%s accepted negative result fields: %+v", reportName, d)
 					}
 				default:

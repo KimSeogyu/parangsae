@@ -10,16 +10,18 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/forward"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/secrets"
-	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
+	"github.com/KimSeogyu/parangsae/internal/spec"
+	"github.com/KimSeogyu/parangsae/internal/storage/parquet"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/venue/kis"
 )
 
 type wp5KISRow struct {
@@ -30,17 +32,16 @@ type wp5KISRow struct {
 }
 
 type wp5Market struct {
-	t          *testing.T
-	mu         sync.Mutex
-	kisRows    map[string][]wp5KISRow
-	fchartXML  map[string]string
-	corpCodes  map[string]string
-	filings    []opendart.ListItem
-	docText    string
-	chartCalls map[string]int
-	chartDelay map[string]time.Duration
-	kisMeta    map[string]wp5KISMeta
-
+	t           *testing.T
+	mu          sync.Mutex
+	kisRows     map[string][]wp5KISRow
+	fchartXML   map[string]string
+	corpCodes   map[string]string
+	filings     []opendart.ListItem
+	docText     string
+	chartCalls  map[string]int
+	chartDelay  map[string]time.Duration
+	kisMeta     map[string]wp5KISMeta
 	bonusIssues map[string]string
 }
 
@@ -169,10 +170,9 @@ func (m *wp5Market) start() *httptest.Server {
 
 func wp5Env(t *testing.T, srv *httptest.Server, now time.Time) collectEnv {
 	keys := map[string]string{
-		"OPENDART_API_KEY":     "wp5-dart-key",
-		"KIS_PAPER_APP_KEY":    "wp5-kis-key",
-		"KIS_PAPER_APP_SECRET": "wp5-kis-secret",
-		"KIS_PAPER_ACCOUNT_NO": "50123456-01",
+		"OPENDART_API_KEY":    "wp5-dart-key",
+		"KIS_LIVE_APP_KEY":    "wp5-kis-key",
+		"KIS_LIVE_APP_SECRET": "wp5-kis-secret",
 	}
 	return collectEnv{
 		store:             secrets.LoadFrom(nil, func(k string) string { return keys[k] }),
@@ -196,9 +196,10 @@ func wp5Logger(buf *bytes.Buffer) *slog.Logger {
 }
 
 func wp5FlatRows(from, to timeline.Date, px int64) []wp5KISRow {
+	cal, _ := spec.CalendarByName("KRX")
 	var rows []wp5KISRow
 	for d := from; !d.After(to); d = d.AddDays(1) {
-		if !instrument.IsKRXTradingDay(d) {
+		if !cal.IsTradingDay(d) {
 			continue
 		}
 		rows = append(rows, wp5KISRow{date: d, open: px, high: px + 100, low: px - 100, rawClose: px, adjClose: px, volume: 50_000})
@@ -206,32 +207,123 @@ func wp5FlatRows(from, to timeline.Date, px int64) []wp5KISRow {
 	return rows
 }
 
-func wp5ReadStream(t *testing.T, path string) []streamjsonl.Record {
+func wp5Price(t *testing.T, won int64) fixed.Int128 {
 	t.Helper()
-	raw, err := os.ReadFile(path)
+	px, err := fixed.Int128FromInt(won)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out []streamjsonl.Record
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-		if strings.TrimSpace(line) == "" {
+	return px
+}
+
+func wp5Qty(t *testing.T, n int64) fixed.Int128 {
+	return wp5Price(t, n)
+}
+
+func wp5Dual(t *testing.T, sym string, _ spec.Board, d timeline.Date, o, h, l, c, vol, adj int64) kis.DualDailyBar {
+	t.Helper()
+	flags := timeline.FactFlagBarVerifiedRaw
+	if o == 0 || vol == 0 {
+		flags = timeline.FactFlagBarHalted
+	}
+	return kis.DualDailyBar{
+		Bar: timeline.BarPayload{
+			Date: d, Symbol: sym, Open: wp5Price(t, o), High: wp5Price(t, h), Low: wp5Price(t, l),
+			Close: wp5Price(t, c), Volume: wp5Price(t, vol), Flags: flags,
+		},
+		AdjClose: wp5Price(t, adj),
+	}
+}
+
+func wp5WriteParquetManifest(t *testing.T, dir, split string, assetClass spec.AssetClass, barIV, hStart, hEnd string, interner spec.InstrumentInterner, facts []timeline.Fact) string {
+	t.Helper()
+	mfOut := filepath.Join(dir, "manifest.json")
+	meta := parquet.WriteMeta{
+		Split: split, BarInterval: barIV, AssetClass: assetClass,
+		HoldoutStart: hStart, HoldoutEnd: hEnd, Interner: interner,
+	}
+	if _, err := commitParquetDataset(dir, mfOut, meta, facts); err != nil {
+		t.Fatalf("commitParquetDataset: %v", err)
+	}
+	return mfOut
+}
+
+func wp5ReadManifestFacts(t *testing.T, manifestPath string) ([]timeline.Fact, forward.ManifestMeta) {
+	t.Helper()
+	fac := parquet.NewFactIteratorFactory()
+	defer func() { _ = fac.Close() }()
+	it, meta, err := fac.Open(manifestPath, forward.RangeFilter{})
+	if err != nil {
+		t.Fatalf("open parquet manifest %s: %v", manifestPath, err)
+	}
+	defer func() { _ = it.Close() }()
+	var out []timeline.Fact
+	for f, ok := it.Next(); ok; f, ok = it.Next() {
+		out = append(out, f)
+	}
+	if err := it.Err(); err != nil {
+		t.Fatalf("iterate parquet manifest %s: %v", manifestPath, err)
+	}
+	return out, meta
+}
+
+func wp5BarDates(facts []timeline.Fact, interner spec.InstrumentInterner, sym string) []string {
+	var out []string
+	for _, f := range facts {
+		if f.Kind != timeline.FactBar {
 			continue
 		}
-		var rec streamjsonl.Record
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
-			t.Fatalf("decode stream line %q: %v", line, err)
+		if id, ok := interner.InstrumentByKey(f.InstrumentKey); ok && id.NativeSymbol == sym {
+			if b, ok := f.Bar(); ok {
+				d := b.Date
+				if d.IsZero() {
+					d = timeline.DateFromKSTMicros(timeline.UtcMicros(f.TS.SourceAvailable))
+				}
+				out = append(out, d.ISO())
+			}
 		}
-		out = append(out, rec)
 	}
 	return out
 }
 
-func wp5BarDates(recs []streamjsonl.Record, sym string) []string {
+func wp5DisclosureRceptNos(facts []timeline.Fact) []string {
 	var out []string
-	for _, r := range recs {
-		if r.Kind == "bar" && r.Symbol == sym {
-			out = append(out, r.Date.ISO())
+	for _, f := range facts {
+		if f.Kind != timeline.FactDisclosure {
+			continue
+		}
+		if dm, ok := f.DisclosureMeta(); ok {
+			out = append(out, dm.RceptNo)
 		}
 	}
 	return out
+}
+
+func wp5CorpRecords(recs []reconciledCorpAction, kind timeline.CorpActionKind) []reconciledCorpAction {
+	var out []reconciledCorpAction
+	for _, r := range recs {
+		if r.Payload.Kind == kind {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func wp5CorpActionFacts(facts []timeline.Fact, kind timeline.CorpActionKind) []timeline.Fact {
+	var out []timeline.Fact
+	for _, f := range facts {
+		if f.Kind == timeline.FactCorpAction {
+			if ca, ok := f.CorpActionData(); ok && ca.Kind == kind {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
+}
+
+func wp5EnsureNoFile(t *testing.T, p string) {
+	t.Helper()
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Fatalf("%s must not exist (err=%v)", p, err)
+	}
 }

@@ -78,7 +78,7 @@ func (s offerSummary) targetForClass(wantPreferred bool) (targetCell, bool) {
 	return parseTargetCell(s.target)
 }
 
-func (s offerSummary) resolveCondition(body ConditionKind, target fixed.Qty) ConditionKind {
+func (s offerSummary) resolveCondition(body ConditionKind, target fixed.Int128) ConditionKind {
 	stated := classifyCondition(s.condition)
 	switch {
 	case stated == ConditionConditionalMinCancel || stated == ConditionPartialProRata:
@@ -90,7 +90,7 @@ func (s offerSummary) resolveCondition(body ConditionKind, target fixed.Qty) Con
 	}
 }
 
-func (s offerSummary) coversEveryRemainingShare(target fixed.Qty) bool {
+func (s offerSummary) coversEveryRemainingShare(target fixed.Int128) bool {
 	m := reEveryRemainingShare.FindStringSubmatch(s.condition)
 	if m == nil || !strings.Contains(s.condition, "응모율에 관계없이") {
 		return false

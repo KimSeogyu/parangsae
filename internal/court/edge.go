@@ -1,107 +1,68 @@
 package court
 
 import (
+	"context"
 	"fmt"
 	"sync"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
 )
 
-func computeRiskFreeEnd(cfg engine.RunConfig, curve []engine.EquityPoint) int64 {
-	if len(curve) < 2 {
-		return cfg.InitialCash.Ticks()
-	}
-	rfLed := ledger.New(cfg.InitialCash, ledger.AccountingFIFO)
-	for i := 1; i < len(curve); i++ {
-		days := curve[i].Date.DaysSince(curve[i-1].Date)
-		if days > 0 {
-			_ = rfLed.AccrueIdleCashInterest(cfg.IdleCashRateBps, days)
-		}
-	}
-	return rfLed.Cash.Ticks()
-}
-
-func finalEquityTicksOf(cfg engine.RunConfig, curve []engine.EquityPoint) int64 {
-	if len(curve) == 0 {
-		return cfg.InitialCash.Ticks()
-	}
-	return curve[len(curve)-1].Equity.Ticks()
-}
-
-func computeWindfallMaxInterest(principalTicks int64, rateBps fixed.Bps, sinceDate timeline.Date, curve []engine.EquityPoint) int64 {
-	if principalTicks <= 0 || rateBps.Int64() <= 0 || len(curve) < 2 {
-		return 0
-	}
-	rfLed := ledger.New(fixed.NewCash(principalTicks), ledger.AccountingFIFO)
-	for i := 1; i < len(curve); i++ {
-		if !sinceDate.IsZero() && !curve[i].Date.After(sinceDate) {
-			continue
-		}
-		prev := curve[i-1].Date
-		if !sinceDate.IsZero() && prev.Before(sinceDate) {
-			prev = sinceDate
-		}
-		days := curve[i].Date.DaysSince(prev)
-		if days > 0 {
-			_ = rfLed.AccrueIdleCashInterest(rateBps, days)
-		}
-	}
-	return rfLed.InterestEarned.Ticks()
-}
-
 type stressOutcome struct {
-	res *engine.RunResult
+	res runtime.RunResult
 	err error
 }
 
-type stressSpec struct {
-	stream   *timeline.Stream
-	cfg      engine.RunConfig
-	hold     holdoutRef
-	scaleErr error
-	delayCfg engine.RunConfig
-	costCfg  engine.RunConfig
+type stressPairResult struct {
+	delayOut stressOutcome
+	costOut  stressOutcome
+	delayCfg runtime.RunConfig
+	costCfg  runtime.RunConfig
 }
 
 type edgeRunSpec struct {
-	stream *timeline.Stream
-	cfg    engine.RunConfig
-	hold   holdoutRef
+	req           TrialRequest
+	cfg           runtime.RunConfig
+	hold          holdoutRef
+	initReporting fixed.Int128
 }
 
-func judgeRealEdgeAndFragility(stream *timeline.Stream, factory func() engine.Strategy, cfg engine.RunConfig, baseRes *engine.RunResult) (Proposition, edgeMetrics) {
-	return judgeRealEdgeAndFragilityWithHoldout(edgeRunSpec{stream: stream, cfg: cfg}, factory, baseRes)
-}
-
-func judgeRealEdgeAndFragilityWithHoldout(spec edgeRunSpec, factory func() engine.Strategy, baseRes *engine.RunResult) (Proposition, edgeMetrics) {
-	prop := Proposition{
-		Index: 3,
-		Name:  "Real Edge & Fragility Survival",
+func equitySummaryFromResult(res runtime.RunResult, initReporting fixed.Int128) (fixed.Int128, fixed.Int128, fixed.Int128) {
+	if len(res.EquityCurve) == 0 {
+		return initReporting, initReporting, fixed.Int128{}
 	}
-	rfEnd := computeRiskFreeEnd(spec.cfg, baseRes.EquityCurve)
-	finalEq := finalEquityTicksOf(spec.cfg, baseRes.EquityCurve)
-	em := edgeMetrics{netExcess: finalEq - rfEnd, rfEnd: rfEnd, finalEq: finalEq}
-	if len(baseRes.Fills) == 0 {
+	last := res.EquityCurve[len(res.EquityCurve)-1]
+	ex, err := last.Equity.Sub(last.RFBenchmark)
+	if err != nil {
+		return last.Equity, last.RFBenchmark, fixed.Int128{}
+	}
+	return last.Equity, last.RFBenchmark, ex
+}
+
+func judgeRealEdgeAndFragility(ctx context.Context, runSpec edgeRunSpec, baseRes runtime.RunResult) (forward.PropositionSummary, edgeMetrics) {
+	prop := forward.PropositionSummary{ID: "P3"}
+	finalEq, rfEnd, netExcess := equitySummaryFromResult(baseRes, runSpec.initReporting)
+	em := edgeMetrics{netExcess: netExcess, rfEnd: rfEnd, finalEq: finalEq}
+	if baseRes.FillCount == 0 {
 		prop.Summary = "zero fills executed"
 		prop.Counterexample = "no executed trades to prove edge"
 		return prop, em
 	}
-	if em.netExcess <= 0 {
+	if netExcess.Sign() <= 0 {
 		prop.Summary = "failed to beat risk-free cash baseline"
-		prop.Counterexample = fmt.Sprintf("final=%s <= rf=%s", fixed.FormatDecimal(finalEq), fixed.FormatDecimal(rfEnd))
+		prop.Counterexample = fmt.Sprintf("final=%s <= rf=%s", finalEq.String(), rfEnd.String())
 		return prop, em
 	}
-	delayExcess, costExcess, fail := evaluateStressRuns(spec.stream, factory, spec.cfg, spec.hold)
+	delayEx, costEx, fail := evaluateAlphaStressRuns(ctx, runSpec)
 	if fail.summary != "" {
 		em.runErr = fail.runErr
 		prop.Summary = fail.summary
 		prop.Counterexample = fail.counterexample
 		return prop, em
 	}
-	remainingExcess, fail := checkDropTop1Outlier(spec.cfg, baseRes, em.netExcess)
+	remainingEx, fail := checkDropTop1Outlier(baseRes, netExcess)
 	if fail.summary != "" {
 		prop.Summary = fail.summary
 		prop.Counterexample = fail.counterexample
@@ -109,135 +70,83 @@ func judgeRealEdgeAndFragilityWithHoldout(spec edgeRunSpec, factory func() engin
 	}
 	prop.Passed = true
 	prop.Summary = fmt.Sprintf("excess=%s survives +1bar(%s), 2x_cost(%s), drop_top1(%s)",
-		fixed.FormatDecimal(em.netExcess),
-		fixed.FormatDecimal(delayExcess),
-		fixed.FormatDecimal(costExcess),
-		fixed.FormatDecimal(remainingExcess),
-	)
+		netExcess.String(), delayEx.String(), costEx.String(), remainingEx.String())
 	return prop, em
 }
 
-func runWithOptionalHoldout(stream *timeline.Stream, strat engine.Strategy, cfg engine.RunConfig, hold holdoutRef) stressOutcome {
-	if hold.active() {
-		sess, sErr := openSingleUseHoldoutSession(hold.prereg, hold.hyp)
-		if sErr != nil {
-			return stressOutcome{err: sErr}
-		}
-		defer sess.Close()
-		cfg.AuthorizeHoldout(sess)
+func runStressVariant(ctx context.Context, runSpec edgeRunSpec, cfg runtime.RunConfig, strat runtime.Strategy) stressOutcome {
+	it, err := openFactSource(runSpec.req, runSpec.hold)
+	if err != nil {
+		return stressOutcome{err: err}
 	}
-	res, err := engine.Run(stream, strat, cfg)
+	res, err := runtime.Run(ctx, cfg, it, strat)
 	return stressOutcome{res: res, err: err}
 }
 
-func evaluateStressRuns(stream *timeline.Stream, factory func() engine.Strategy, cfg engine.RunConfig, hold holdoutRef) (int64, int64, holdoutPrecheck) {
-	delayCfg := cfg
-	delayCfg.FillDelayBars = cfg.FillDelayBars + 1
-	delayStrat := factory()
-	scaledCosts, scaleErr := cfg.Costs.Scaled(2)
-	costCfg := cfg
-	var costStrat engine.Strategy
-	if scaleErr == nil {
-		costCfg.Costs = scaledCosts
-		costStrat = factory()
-	}
-	spec := stressSpec{stream: stream, cfg: cfg, hold: hold, scaleErr: scaleErr, delayCfg: delayCfg, costCfg: costCfg}
-	delayOut, costOut := runStressPair(spec, delayStrat, costStrat)
-	window := terminalWindowOf(activeWindowStreamForMode(stream, cfg, hold.active()))
-	delayExcess, fail := checkDelayStressOutcome(delayCfg, delayOut, window)
-	if fail.summary != "" {
-		return 0, 0, fail
-	}
-	costExcess, fail := checkCostStressOutcome(costCfg, scaleErr, costOut, window)
-	if fail.summary != "" {
-		return 0, 0, fail
-	}
-	return delayExcess, costExcess, holdoutPrecheck{}
-}
+func runStressPair(ctx context.Context, runSpec edgeRunSpec) stressPairResult {
+	delayCfg := runSpec.cfg
+	delayCfg.FillDelayBars = runSpec.cfg.FillDelayBars + 1
+	costCfg := runSpec.cfg
+	costCfg.CostStressMultiplier = 2
 
-func runStressPair(spec stressSpec, delayStrat, costStrat engine.Strategy) (stressOutcome, stressOutcome) {
+	delayStrat := runSpec.req.StrategyFactory()
+	costStrat := runSpec.req.StrategyFactory()
+
 	var delayOut, costOut stressOutcome
 	var wg sync.WaitGroup
-	wg.Add(1)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		delayOut = runWithOptionalHoldout(spec.stream, delayStrat, spec.delayCfg, spec.hold)
+		delayOut = runStressVariant(ctx, runSpec, delayCfg, delayStrat)
 	}()
-	if spec.scaleErr == nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			costOut = runWithOptionalHoldout(spec.stream, costStrat, spec.costCfg, spec.hold)
-		}()
-	}
+	go func() {
+		defer wg.Done()
+		costOut = runStressVariant(ctx, runSpec, costCfg, costStrat)
+	}()
 	wg.Wait()
-	return delayOut, costOut
+	return stressPairResult{delayOut: delayOut, costOut: costOut, delayCfg: delayCfg, costCfg: costCfg}
 }
 
-func checkDelayStressOutcome(delayCfg engine.RunConfig, out stressOutcome, window terminalWindow) (int64, holdoutPrecheck) {
+func evaluateAlphaStressRuns(ctx context.Context, runSpec edgeRunSpec) (fixed.Int128, fixed.Int128, holdoutPrecheck) {
+	pair := runStressPair(ctx, runSpec)
+	delayEx, fail := checkAlphaStressOutcome("+1 bar entry delay", pair.delayCfg, pair.delayOut, runSpec.initReporting)
+	if fail.summary != "" {
+		return fixed.Int128{}, fixed.Int128{}, fail
+	}
+	costEx, fail := checkAlphaStressOutcome("2x friction stress", pair.costCfg, pair.costOut, runSpec.initReporting)
+	if fail.summary != "" {
+		return fixed.Int128{}, fixed.Int128{}, fail
+	}
+	return delayEx, costEx, holdoutPrecheck{}
+}
+
+func checkAlphaStressOutcome(label string, cfg runtime.RunConfig, out stressOutcome, initRep fixed.Int128) (fixed.Int128, holdoutPrecheck) {
 	if out.err != nil {
-		return 0, holdoutPrecheck{
-			summary:        "+1 bar entry delay run failed",
-			counterexample: fmt.Sprintf("+1 bar delay run error: %v", out.err),
+		return fixed.Int128{}, holdoutPrecheck{
+			summary:        fmt.Sprintf("%s run failed", label),
+			counterexample: fmt.Sprintf("%s error: %v", label, out.err),
 			runErr:         out.err,
 		}
 	}
-	p2 := judgeRealFillsAndFreshMarks(out.res, window)
+	p2 := judgeRealFillsAndFreshMarks(TrackAlpha, cfg, out.res)
 	if !p2.Passed {
-		return 0, holdoutPrecheck{
-			summary:        "+1 bar entry delay run failed accounting/mark check",
-			counterexample: fmt.Sprintf("+1 bar delay P2 failed: %s (%s)", p2.Summary, p2.Counterexample),
+		return fixed.Int128{}, holdoutPrecheck{
+			summary:        fmt.Sprintf("%s run failed accounting/mark check", label),
+			counterexample: fmt.Sprintf("%s P2 failed: %s (%s)", label, p2.Summary, p2.Counterexample),
 		}
 	}
-	if len(out.res.Fills) == 0 {
-		return 0, holdoutPrecheck{
-			summary:        "+1 bar entry delay run executed zero fills",
-			counterexample: "+1 bar delay run has 0 fills",
+	if out.res.FillCount == 0 {
+		return fixed.Int128{}, holdoutPrecheck{
+			summary:        fmt.Sprintf("%s run executed zero fills", label),
+			counterexample: fmt.Sprintf("%s run has 0 fills", label),
 		}
 	}
-	excess := finalEquityTicksOf(delayCfg, out.res.EquityCurve) - computeRiskFreeEnd(delayCfg, out.res.EquityCurve)
-	if excess <= 0 {
-		return 0, holdoutPrecheck{
-			summary:        "edge collapses under +1 bar entry delay",
-			counterexample: fmt.Sprintf("delay+1 excess=%s <= 0", fixed.FormatDecimal(excess)),
+	_, _, ex := equitySummaryFromResult(out.res, initRep)
+	if ex.Sign() <= 0 {
+		return fixed.Int128{}, holdoutPrecheck{
+			summary:        fmt.Sprintf("edge collapses under %s", label),
+			counterexample: fmt.Sprintf("%s excess=%s <= 0", label, ex.String()),
 		}
 	}
-	return excess, holdoutPrecheck{}
-}
-
-func checkCostStressOutcome(costCfg engine.RunConfig, scaleErr error, out stressOutcome, window terminalWindow) (int64, holdoutPrecheck) {
-	if scaleErr != nil {
-		return 0, holdoutPrecheck{
-			summary:        "invalid 2x friction schedule",
-			counterexample: fmt.Sprintf("2x cost scale error: %v", scaleErr),
-		}
-	}
-	if out.err != nil {
-		return 0, holdoutPrecheck{
-			summary:        "2x friction stress run failed",
-			counterexample: fmt.Sprintf("2x cost run error: %v", out.err),
-			runErr:         out.err,
-		}
-	}
-	p2 := judgeRealFillsAndFreshMarks(out.res, window)
-	if !p2.Passed {
-		return 0, holdoutPrecheck{
-			summary:        "2x friction stress run failed accounting/mark check",
-			counterexample: fmt.Sprintf("2x cost P2 failed: %s (%s)", p2.Summary, p2.Counterexample),
-		}
-	}
-	if len(out.res.Fills) == 0 {
-		return 0, holdoutPrecheck{
-			summary:        "2x friction stress run executed zero fills",
-			counterexample: "2x cost run has 0 fills",
-		}
-	}
-	excess := finalEquityTicksOf(costCfg, out.res.EquityCurve) - computeRiskFreeEnd(costCfg, out.res.EquityCurve)
-	if excess <= 0 {
-		return 0, holdoutPrecheck{
-			summary:        "edge collapses under 2x friction stress",
-			counterexample: fmt.Sprintf("2x_cost excess=%s <= 0", fixed.FormatDecimal(excess)),
-		}
-	}
-	return excess, holdoutPrecheck{}
+	return ex, holdoutPrecheck{}
 }

@@ -190,12 +190,12 @@ func TestInt128MulDivMatchesBigRatOracle(t *testing.T) {
 
 	vals := []Int128{
 		{}, Int128FromRaw(1), Int128FromRaw(-1), Int128FromRaw(7), Int128FromRaw(-7),
-		ScaleInt128, Int128FromRaw(-ScaleInt128Val),
+		ScaleInt128, Int128FromRaw(-Scale),
 		big64, negBig64, huge128, negHuge128, max128, min128,
 	}
 	denoms := []Int128{
 		Int128FromRaw(1), Int128FromRaw(-1), Int128FromRaw(3), Int128FromRaw(-3),
-		Int128FromRaw(BpsDenom), ScaleInt128, Int128FromRaw(-ScaleInt128Val),
+		Int128FromRaw(BpsDenom), ScaleInt128, Int128FromRaw(-Scale),
 		{hi: 1, lo: 7}, {hi: -2, lo: 99}, max128, min128,
 	}
 

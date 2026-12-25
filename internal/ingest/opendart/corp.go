@@ -17,7 +17,7 @@ import (
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/forward"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -45,26 +45,26 @@ type CorpActionEvent struct {
 	EffectiveDate timeline.Date
 	Num           int64
 	Den           int64
-	CashPerShare  fixed.Price
+	CashPerShare  fixed.Int128
 }
 
-func ResolveMarketFromFiling(corpCls, rm string) (instrument.Market, bool) {
+func ResolveMarketFromFiling(corpCls, rm string) (spec.Board, bool) {
 	if strings.Contains(rm, "넥") {
-		return 0, false
+		return "", false
 	}
 	if strings.Contains(rm, "유") {
-		return instrument.MarketKRXKOSPI, true
+		return spec.BoardKOSPI, true
 	}
 	if strings.Contains(rm, "코") {
-		return instrument.MarketKRXKOSDAQ, true
+		return spec.BoardKOSDAQ, true
 	}
 	switch strings.TrimSpace(corpCls) {
 	case "Y":
-		return instrument.MarketKRXKOSPI, true
+		return spec.BoardKOSPI, true
 	case "K":
-		return instrument.MarketKRXKOSDAQ, true
+		return spec.BoardKOSDAQ, true
 	default:
-		return 0, false
+		return "", false
 	}
 }
 
@@ -241,7 +241,7 @@ func (c *Client) FetchCorpCodesCached(ctx context.Context, cacheDir string) (map
 		return nil, c.scrub(err)
 	}
 	if dst != "" {
-		if err := forward.WriteFileAtomic(dst, body, 0o600); err != nil {
+		if err := forward.WriteFileAtomic(dst, body, 0o600, 0o755); err != nil {
 			return nil, c.scrub(err)
 		}
 	}

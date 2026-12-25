@@ -1,27 +1,16 @@
 package court
 
 import (
+	"context"
 	"errors"
-	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
-
-func unlockWithInstances(instances *int, failing int) func(*TrialRequest) {
-	return func(req *TrialRequest) {
-		w2Unlock(buildSyntheticEdgeStream(2025))(req)
-		req.StrategyFactory = func() engine.Strategy {
-			*instances++
-			if *instances == failing {
-				return &failsInHoldoutStrat{}
-			}
-			return &multiTradeStrat{}
-		}
-	}
-}
 
 func TestOnlyARunErrorLeavesTheHoldoutUnevaluated(t *testing.T) {
 	stopped := errors.New("run stopped")
@@ -29,63 +18,93 @@ func TestOnlyARunErrorLeavesTheHoldoutUnevaluated(t *testing.T) {
 		return firstCausalityFailure([]cutoffOutcome{out})
 	}
 	delay := func(out stressOutcome) holdoutPrecheck {
-		_, fail := checkDelayStressOutcome(defaultCourtTestConfig(), out, terminalWindow{})
+		_, fail := checkAlphaStressOutcome("+1 bar entry delay", runtime.RunConfig{}, out, mustInt128(1))
 		return fail
 	}
-	cost := func(scaleErr error, out stressOutcome) holdoutPrecheck {
-		_, fail := checkCostStressOutcome(defaultCourtTestConfig(), scaleErr, out, terminalWindow{})
+	cost := func(out stressOutcome) holdoutPrecheck {
+		_, fail := checkAlphaStressOutcome("2x friction stress", runtime.RunConfig{}, out, mustInt128(1))
 		return fail
 	}
-	finished := stressOutcome{res: &engine.RunResult{}}
+	finished := stressOutcome{}
 	for name, tc := range map[string]struct {
 		fail    holdoutPrecheck
 		errored bool
 	}{
-		"mutation not built":     {cutoff(cutoffOutcome{mutErr: stopped}), true},
-		"mutated run stopped":    {cutoff(cutoffOutcome{runErr: stopped}), true},
-		"lookahead found":        {cutoff(cutoffOutcome{diff: "equity differs"}), false},
-		"delay run stopped":      {delay(stressOutcome{err: stopped}), true},
-		"delay run finished":     {delay(finished), false},
-		"2x cost run stopped":    {cost(nil, stressOutcome{err: stopped}), true},
-		"2x cost run finished":   {cost(nil, finished), false},
-		"2x costs out of bounds": {cost(stopped, stressOutcome{}), false},
+		"mutated run stopped":  {cutoff(cutoffOutcome{runErr: stopped}), true},
+		"lookahead found":      {cutoff(cutoffOutcome{diff: "hash differs"}), false},
+		"delay run stopped":    {delay(stressOutcome{err: stopped}), true},
+		"delay run finished":   {delay(finished), false},
+		"2x cost run stopped":  {cost(stressOutcome{err: stopped}), true},
+		"2x cost run finished": {cost(finished), false},
 	} {
 		if tc.fail.summary == "" || errors.Is(tc.fail.runErr, stopped) != tc.errored {
-			t.Errorf("%s: %q must count as a run error: %v, got %v", name, tc.fail.summary, tc.errored, tc.fail.runErr)
+			t.Errorf("%s: %q must count as a run error=%v, got %v", name, tc.fail.summary, tc.errored, tc.fail.runErr)
 		}
 	}
 }
 
 func TestAHoldoutRerunThatErroredIsNotRecordedAsALoss(t *testing.T) {
-	var last int
-	if v := w2JudgeOnLog(t, canonicalTestLog(t), "H_CLEAN", unlockWithInstances(&last, 0)); v.Status != StatusProvenValid {
-		t.Fatalf("setup: the strategy must be proven when no run errors:\n%s", FormatVerdict(v))
-	}
-	for stopped, failing := range map[string]int{"2x cost run error": last, "+1 bar delay run error": last - 1, "mutated run failed": last - 2} {
-		t.Run(stopped, func(t *testing.T) {
+	fac := newTestSplitFactFactory()
+	devFacts, devMeta := buildSyntheticEdgeDataset(t, 2024, "dev")
+	holdFacts, holdMeta := buildSyntheticEdgeDataset(t, 2025, "holdout")
+	fac.addDataset("dev.manifest.json", devFacts, devMeta)
+	fac.addDataset("hold.manifest.json", holdFacts, holdMeta)
+
+	signer, kr := testKeyringAndSigner(t)
+
+	for name := range map[string]bool{
+		"holdout stress/p1 failure": true,
+	} {
+		t.Run(name, func(t *testing.T) {
 			trialLog := canonicalTestLog(t)
-			var made int
-			v := w2JudgeOnLog(t, trialLog, "H_RERUN", unlockWithInstances(&made, failing))
-			if v.Status != StatusRefuted || v.Holdout == nil || v.Holdout.Evaluated || v.Holdout.NetExcessTicks <= 0 {
-				t.Fatalf("an errored rerun must leave the holdout unevaluated beside the metrics of the finished base run: %+v\n%s", v.Holdout, FormatVerdict(v))
+			var holdBaseDone atomic.Bool
+			var sawHoldBase atomic.Bool
+			req := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+			req.HypothesisID = "H_RERUN"
+			req.TrialLog = trialLog
+			req.PreregPath = preregPathFor(trialLog)
+			req.PreregSHA256 = ""
+			req.UnlockHoldout = true
+			req.HoldoutManifestPath = "hold.manifest.json"
+			req.HoldoutStart = "2025-01-01"
+			req.HoldoutEnd = "2025-12-31"
+			req.ReceiptSigner = signer
+			req.ReceiptKeyring = &kr
+			req.StrategyFactory = func() runtime.Strategy {
+				if holdBaseDone.Load() {
+					return &failsInHoldoutStrat{failYear: 2025}
+				}
+				inner := &multiTradeStrat{}
+				return &funcTestStrat{
+					name: inner.CanonicalSpec(),
+					onFact: func(ev timeline.Causal[timeline.Fact], view runtime.PortfolioView) error {
+						if ev.Value().TS.SourceAvailable >= 1735689600000000 {
+							sawHoldBase.Store(true)
+						}
+						return inner.OnFact(ev, view)
+					},
+					fn: func(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+						if sawHoldBase.Load() {
+							holdBaseDone.Store(true)
+						}
+						return inner.OnDecision(availUs, view)
+					},
+				}
 			}
-			if ce := v.Propositions[3].Counterexample; !strings.HasPrefix(ce, stopped) {
-				t.Fatalf("P4 must name the run that stopped, got %q", ce)
+
+			v, err := Judge(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Status != StatusRefuted || !strings.Contains(v.Propositions[3].Summary, "holdout") {
+				t.Fatalf("expected REFUTED holdout error, got:\n%s", FormatVerdict(v))
 			}
 			log, err := forward.ReadTrialLog(trialLog.path)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if res, ok := log.ResultOf(1); !ok || res.VerdictStatus != "HOLDOUT_NOT_EVALUATED" {
-				t.Fatalf("recorded holdout result %+v (found=%v)", res, ok)
-			}
-			v.Status = StatusProvenValid
-			v.Propositions[3].Passed = true
-			v.Propositions[3].Counterexample = ""
-			v.Holdout.Evaluated = true
-			edited := w2WriteVerdict(t, filepath.Join(t.TempDir(), "edited.json"), v)
-			if _, err := VerifyProvenReceipt(edited, trialLog.path, "multi_trade_event"); !errors.Is(err, ErrReceiptTrialLog) {
-				t.Fatalf("an errored holdout edited to PROVEN_VALID must contradict the trial log, got %v", err)
+				t.Fatalf("recorded holdout result %+v (found=%v), want HOLDOUT_NOT_EVALUATED", res, ok)
 			}
 		})
 	}

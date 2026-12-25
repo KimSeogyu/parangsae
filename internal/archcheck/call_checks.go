@@ -124,11 +124,11 @@ func (c *typeCheckCtx) checkBuiltinMake(x *ast.CallExpr) {
 	if c.unit.modName != "internal/timeline" && makeTypeAllocatesTarget(tv.Type, c.matchCausal) {
 		c.emit(pos, "causal_sealed", "Causal values may only be constructed inside internal/timeline")
 	}
-	if !c.allowHoldoutRead && makeTypeAllocatesTarget(tv.Type, c.matchHoldoutTokenOrSession) {
-		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not allocate holdout token/session without holdout_read capability", c.unit.modName))
+	if !c.allowHoldoutRead && makeTypeAllocatesTarget(tv.Type, c.matchHoldoutToken) {
+		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not allocate holdout token without holdout_read capability", c.unit.modName))
 	}
 	if !c.allowNetWrite && makeTypeAllocatesTarget(tv.Type, matchHTTPRequest) {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not allocate net/http.Request without live_order_submit capability", c.unit.modName))
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not allocate net/http.Request without exec_net effect", c.unit.modName))
 	}
 }
 
@@ -149,11 +149,11 @@ func (c *typeCheckCtx) checkBuiltinClear(x *ast.CallExpr) {
 	if c.unit.modName != "internal/timeline" && typeAllocatesTarget(elem, c.matchCausal, make(map[types.Type]bool)) {
 		c.emit(pos, "causal_sealed", "Causal slice clear zeroing is forbidden outside internal/timeline")
 	}
-	if !c.allowHoldoutRead && typeAllocatesTarget(elem, c.matchHoldoutTokenOrSession, make(map[types.Type]bool)) {
-		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not clear holdout token/session slice without holdout_read capability", c.unit.modName))
+	if !c.allowHoldoutRead && typeAllocatesTarget(elem, c.matchHoldoutToken, make(map[types.Type]bool)) {
+		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not clear holdout token slice without holdout_read capability", c.unit.modName))
 	}
 	if !c.allowNetWrite && typeAllocatesTarget(elem, matchHTTPRequest, make(map[types.Type]bool)) {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not clear net/http.Request slice without live_order_submit capability", c.unit.modName))
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not clear net/http.Request slice without exec_net effect", c.unit.modName))
 	}
 }
 
@@ -161,11 +161,11 @@ func (c *typeCheckCtx) checkAllocatedTarget(pos token.Position, elem types.Type,
 	if c.unit.modName != "internal/timeline" && typeAllocatesTarget(elem, c.matchCausal, make(map[types.Type]bool)) {
 		c.emit(pos, "causal_sealed", "Causal values may only be constructed inside internal/timeline")
 	}
-	if !c.allowHoldoutRead && typeAllocatesTarget(elem, c.matchHoldoutTokenOrSession, make(map[types.Type]bool)) {
-		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not %s holdout token/session without holdout_read capability", c.unit.modName, verb))
+	if !c.allowHoldoutRead && typeAllocatesTarget(elem, c.matchHoldoutToken, make(map[types.Type]bool)) {
+		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not %s holdout token without holdout_read capability", c.unit.modName, verb))
 	}
 	if !c.allowNetWrite && typeAllocatesTarget(elem, matchHTTPRequest, make(map[types.Type]bool)) {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not %s net/http.Request without live_order_submit capability", c.unit.modName, verb))
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not %s net/http.Request without exec_net effect", c.unit.modName, verb))
 	}
 }
 
@@ -194,7 +194,7 @@ func (c *typeCheckCtx) checkCallHTTPRequestArgs(x *ast.CallExpr) {
 	for _, arg := range x.Args {
 		for _, argType := range collectExprTypes(arg, c.info, c.varAssignedTypes) {
 			if c.containsProtected(argType, matchHTTPRequest) {
-				c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not pass net/http.Request as call argument without live_order_submit capability", c.unit.modName))
+				c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not pass net/http.Request as call argument without exec_net effect", c.unit.modName))
 			}
 		}
 	}

@@ -3,6 +3,7 @@ package archcheck
 import (
 	"go/ast"
 	"go/types"
+	"strings"
 )
 
 func matchHTTPRequest(t types.Type) bool {
@@ -26,15 +27,12 @@ func (c *typeCheckCtx) matchCausal(t types.Type) bool {
 	return isTargetNamedOrDefinedStruct(t, c.timelinePkgPath, "Causal")
 }
 
-func (c *typeCheckCtx) matchHoldoutTokenOrSession(t types.Type) bool {
-	return isTargetNamedOrDefinedStruct(t, c.enginePkgPath, "HoldoutUnlockToken") ||
-		isTargetNamedOrDefinedStruct(t, c.enginePkgPath, "HoldoutSession")
+func (c *typeCheckCtx) matchHoldoutToken(t types.Type) bool {
+	return isTargetNamedOrDefinedStruct(t, c.forwardPkgPath, "HoldoutUnlockToken")
 }
 
 func (c *typeCheckCtx) matchHoldout(t types.Type) bool {
-	return isTargetNamedOrDefinedStruct(t, c.enginePkgPath, "RunConfig") ||
-		c.matchHoldoutTokenOrSession(t) ||
-		hasHoldoutRunConfigField(t, c.enginePkgPath)
+	return c.matchHoldoutToken(t)
 }
 
 func (c *typeCheckCtx) containsProtected(t types.Type, match func(types.Type) bool) bool {
@@ -154,4 +152,51 @@ func isAllowedLocalIPCSelection(sel *types.Selection) bool {
 			isNamedType(recvBase, "golang.org/x/sys/unix", "Xucred")
 	}
 	return true
+}
+
+func isFloatBasicKind(k types.BasicKind) bool {
+	return k == types.Float32 || k == types.Float64 || k == types.UntypedFloat ||
+		k == types.Complex64 || k == types.Complex128 || k == types.UntypedComplex
+}
+
+func isAllowedClockWallInitCall(fn *types.Func, mod, importPath string) bool {
+	if isPkgScopeObj(fn, "errors", "New") || isPkgScopeObj(fn, "time", "FixedZone") || isPkgScopeObj(fn, mod+"/internal/timeline", "MakeDate") || isPkgScopeObj(fn, mod+"/internal/fixed", "MustBps") || isPkgScopeObj(fn, mod+"/internal/event", "NewFormLabel") {
+		return true
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	return ok && sig.Recv() == nil && fn.Pkg() != nil && fn.Pkg().Path() == importPath && strings.HasPrefix(fn.Name(), "build")
+}
+
+func isLazyPatternType(t types.Type, lazyPkg string) bool {
+	if t == nil {
+		return false
+	}
+	t = types.Unalias(t)
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(ptr.Elem())
+	}
+	return isNamedType(t, lazyPkg, "Pattern")
+}
+
+func isLazyPatternArg(info *types.Info, obj types.Object, expr ast.Expr, lazyPkg string) (ast.Expr, bool) {
+	if obj == nil || !isLazyPatternType(obj.Type(), lazyPkg) {
+		return nil, false
+	}
+	return isLazyPatternCall(info, expr, lazyPkg)
+}
+
+func isLazyPatternCall(info *types.Info, expr ast.Expr, lazyPkg string) (ast.Expr, bool) {
+	call, ok := unwrapParens(expr).(*ast.CallExpr)
+	if !ok || call.Ellipsis.IsValid() || len(call.Args) != 1 {
+		return nil, false
+	}
+	cid := extractCalleeIdent(call.Fun)
+	if cid == nil {
+		return nil, false
+	}
+	fn, ok := info.Uses[cid].(*types.Func)
+	if !ok || !isPkgScopeObj(fn, lazyPkg, "LazyPattern") {
+		return nil, false
+	}
+	return call.Args[0], true
 }

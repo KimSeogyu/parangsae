@@ -51,7 +51,7 @@ func TestVerifyWritableAgreesWithWriteFileAtomicAndLeavesNothing(t *testing.T) {
 			if err != nil || string(raw) != "kept" || len(left) != 3 {
 				t.Errorf("the check must leave only the directory, the file and the subdirectory of the setup: %q left=%v err=%v", raw, left, err)
 			}
-			if err := WriteFileAtomic(path, []byte("x"), 0o600); (err == nil) != tc.writable {
+			if err := WriteFileAtomic(path, []byte("x"), 0o600, 0o755); (err == nil) != tc.writable {
 				t.Errorf("writing disagrees with the check: writable=%v, got %v", tc.writable, err)
 			}
 		})
@@ -69,7 +69,7 @@ func TestVerifyWritableDoesNotDisturbRunsThatShareANewDirectory(t *testing.T) {
 				if err := VerifyWritable(path); err != nil {
 					t.Errorf("a writable path was refused: %v", err)
 				}
-				if err := WriteFileAtomic(path, []byte("x"), 0o600); err != nil {
+				if err := WriteFileAtomic(path, []byte("x"), 0o600, 0o755); err != nil {
 					t.Errorf("another run's check broke this write: %v", err)
 				}
 			})

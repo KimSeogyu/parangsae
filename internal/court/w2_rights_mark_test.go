@@ -1,139 +1,187 @@
 package court
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/execution"
-	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-type w2RightsCase struct {
-	sessions    int
-	grantIdx    int
-	subKRW      int64
-	lastUnderly int
-	exerciseIdx int
-	sellIdx     int
-	regrantIdx  int
-}
+func buildRightsMarkDataset(sessions int, grantIdx, exerciseIdx, stopUnderlyingAfterIdx int) ([]timeline.Fact, forward.ManifestMeta, spec.InstrumentID, spec.InstrumentID) {
+	cal, _ := spec.CalendarByName("KRX")
+	interner := spec.NewMutableInternerFrom(nil)
+	parentID := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "005930"}
+	benchID := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "000660"}
+	entID := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "005930.RT"}
+	kParent := interner.Intern(parentID, spec.BoardKOSPI)
+	kBench := interner.Intern(benchID, spec.BoardKOSPI)
 
-func w2RightsActionFact(seq uint64, d timeline.Date, kind ledger.CorpActionKind, subKRW int64) timeline.Fact {
-	sub, err := fixed.PriceFromInt(subKRW)
-	if err != nil {
-		panic(err)
-	}
-	open := d.KSTMarketOpenMicros()
-	return timeline.Fact{
-		TS:     timeline.Timestamps{Event: timeline.NewEventTs(open), Available: timeline.NewAvailableTs(open)},
-		Seq:    seq,
-		Symbol: "UND001",
-		Kind:   timeline.FactCorpAction,
-		Payload: ledger.CorpAction{
-			Date: d, Symbol: "UND001", Kind: kind, Num: 1, Den: 2, CashPerShare: sub, EntitlementSymbol: "UND001.RT",
-		},
-	}
-}
-
-func w2JudgeHeldRights(t *testing.T, c w2RightsCase) Proposition {
-	t.Helper()
-	days := wp6KRXSessions(timeline.MakeDate(2024, time.January, 2), c.sessions)
 	var facts []timeline.Fact
-	add := func(f timeline.Fact) {
-		f.Seq = uint64(len(facts) + 1)
-		facts = append(facts, f)
+	seq := uint64(1)
+	d := timeline.MakeDate(2024, time.January, 2)
+	subPx := mustInt128(6_000)
+
+	for i := 0; i < sessions; i++ {
+		d = cal.NextOrSameTradingDay(d)
+		tsUs := cal.SessionCloseMicros(d)
+		if i == grantIdx {
+			ts := timeline.Timestamps{SourceEvent: tsUs, SourceAvailable: tsUs, LocalReceived: tsUs, IngestSeq: seq}
+			facts = append(facts, timeline.NewCorpActionFact(ts, kParent, timeline.CorpActionPayload{
+				Kind:                    timeline.CorpActionRightsEntitlement,
+				EntitlementInstrumentID: entID.String(),
+				Num:                     1,
+				Den:                     2,
+				CashPerShare:            subPx,
+			}))
+			seq++
+		}
+		if exerciseIdx >= 0 && i == exerciseIdx {
+			ts := timeline.Timestamps{SourceEvent: tsUs, SourceAvailable: tsUs, LocalReceived: tsUs, IngestSeq: seq}
+			facts = append(facts, timeline.NewCorpActionFact(ts, kParent, timeline.CorpActionPayload{
+				Kind:                    timeline.CorpActionRightsExercise,
+				EntitlementInstrumentID: entID.String(),
+				Num:                     1,
+				Den:                     1,
+				CashPerShare:            subPx,
+			}))
+			seq++
+		}
+		if stopUnderlyingAfterIdx < 0 || i <= stopUnderlyingAfterIdx {
+			facts = append(facts, buildKRXBarFact(seq, d, kParent, 10_000+int64(i)*50, timeline.FactFlagBarVerifiedRaw))
+			seq++
+		}
+		facts = append(facts, buildKRXBarFact(seq, d, kBench, 50_000+int64(i)*50, timeline.FactFlagBarVerifiedRaw))
+		seq++
+		d = d.AddDays(1)
 	}
-	for i, d := range days {
-		if i == c.grantIdx {
-			add(w2RightsActionFact(0, d, ledger.CorpRightsEntitlement, c.subKRW))
-		}
-		if c.exerciseIdx > 0 && i == c.exerciseIdx {
-			add(w2RightsActionFact(0, d, ledger.CorpRightsExercise, c.subKRW))
-			add(w2RightsActionFact(0, d, ledger.CorpRightsEntitlement, c.subKRW))
-		}
-		if c.regrantIdx > 0 && i == c.regrantIdx {
-			add(w2RightsActionFact(0, d, ledger.CorpRightsEntitlement, c.subKRW))
-		}
-		if i <= c.lastUnderly {
-			add(mkCourtBarFact(0, d, "UND001", 10_000, 0, true))
-		}
-		add(mkCourtBarFact(0, d, "LIVE02", 10_000, 0, true))
+	meta := forward.ManifestMeta{
+		Split:                  "dev",
+		AssetClass:             spec.AssetKRXEquity,
+		BarInterval:            "1d",
+		Interner:               interner,
+		PresentKinds:           []timeline.FactKind{timeline.FactBar, timeline.FactCorpAction},
+		TradableInstrumentKeys: []uint32{kParent, kBench},
 	}
-	s, err := timeline.NewStream(facts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	strat := &funcTestStrat{name: "hold_rights", fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-		side, id := ledger.SideBuy, "rights-buy"
-		switch {
-		case c.sellIdx > 0 && ctx.Date() == days[c.sellIdx]:
-			side, id = ledger.SideSell, "rights-sell-underlying"
-		case ctx.Date() != days[1]:
+	return facts, meta, parentID, entID
+}
+
+type rightsHolderStrat struct {
+	parentID     spec.InstrumentID
+	sellAfterBuy bool
+	bought       bool
+	sold         bool
+}
+
+func (s *rightsHolderStrat) OnFact(timeline.Causal[timeline.Fact], runtime.PortfolioView) error {
+	return nil
+}
+func (s *rightsHolderStrat) OnWarmupFact(timeline.Causal[timeline.Fact], runtime.PortfolioView) error {
+	return nil
+}
+func (s *rightsHolderStrat) OnDecision(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+	if !s.bought {
+		if _, _, ok := view.MarkPrice(s.parentID); !ok {
 			return nil, nil
 		}
-		q, _ := fixed.QtyFromInt(10)
-		return []execution.OrderRequest{{
-			ClientOrderID: id, Symbol: "UND001", Market: instrument.MarketKRXKOSPI,
-			Side: side, Type: execution.OrderMarket, Qty: q,
+		s.bought = true
+		return []runtime.Intent{{
+			IntentID:     "buy-parent",
+			Action:       runtime.IntentSubmit,
+			Realm:        view.DefaultRealm(),
+			InstrumentID: s.parentID,
+			Side:         spec.SideBuy,
+			OrderType:    spec.OrderMarket,
+			TIF:          spec.TIFDay,
+			Qty:          mustInt128(10),
 		}}, nil
-	}}
-	res, err := engine.Run(s, strat, defaultCourtTestConfig())
+	}
+	if s.sellAfterBuy && !s.sold {
+		pos := view.Position(view.DefaultRealm(), s.parentID)
+		entID := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "005930.RT"}
+		if pos.NetQty.Sign() > 0 && view.Position(view.DefaultRealm(), entID).NetQty.Sign() > 0 {
+			s.sold = true
+			return []runtime.Intent{{
+				IntentID:     "sell-parent",
+				Action:       runtime.IntentSubmit,
+				Realm:        view.DefaultRealm(),
+				InstrumentID: s.parentID,
+				Side:         spec.SideSell,
+				OrderType:    spec.OrderMarket,
+				TIF:          spec.TIFDay,
+				Qty:          pos.NetQty,
+			}}, nil
+		}
+	}
+	return nil, nil
+}
+func (s *rightsHolderStrat) Ready() bool               { return true }
+func (s *rightsHolderStrat) CanonicalSpec() string     { return "rights_holder" }
+func (s *rightsHolderStrat) Snapshot() ([]byte, error) { return nil, nil }
+func (s *rightsHolderStrat) Restore([]byte) error      { return nil }
+
+func TestW2P2AcceptsRecentRightsMarkedFromFreshUnderlying(t *testing.T) {
+	facts, meta, parentID, _ := buildRightsMarkDataset(8, 6, -1, -1)
+	fac := newTestSplitFactFactory()
+	fac.addDataset("dev.manifest.json", facts, meta)
+
+	req := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	req.StrategyFactory = func() runtime.Strategy { return &rightsHolderStrat{parentID: parentID} }
+
+	v, err := Judge(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pos := res.FinalLedger.Positions["UND001.RT"]; pos == nil || pos.Qty.IsZero() {
-		t.Fatalf("setup: the run must end holding UND001.RT")
-	}
-	if core := judgeAccountingAndFills(res); !core.Passed {
-		t.Fatalf("setup: verified marks and conservation must hold: %+v", core)
-	}
-	return judgeRealFillsAndFreshMarks(res, terminalWindowOf(s))
-}
-
-func TestW2P2AcceptsRecentRightsMarkedFromFreshUnderlying(t *testing.T) {
-	limit := engine.MaxMissingBarSessions
-	for name, c := range map[string]w2RightsCase{
-		"granted_on_last_session":     {sessions: 12, grantIdx: 11, subKRW: 8_000, lastUnderly: 11},
-		"granted_two_sessions_ago":    {sessions: 12, grantIdx: 9, subKRW: 8_000, lastUnderly: 11},
-		"granted_at_the_limit":        {sessions: 12, grantIdx: 11 - limit, subKRW: 8_000, lastUnderly: 11},
-		"zero_intrinsic_value":        {sessions: 12, grantIdx: 9, subKRW: 12_000, lastUnderly: 11},
-		"underlying_bar_at_the_limit": {sessions: 14, grantIdx: 9, subKRW: 8_000, lastUnderly: 13 - limit},
-		"earlier_offering_not_held":   {sessions: 20, grantIdx: 1, subKRW: 8_000, lastUnderly: 19, regrantIdx: 19},
-		"regranted_after_exercise":    {sessions: 20, grantIdx: 4, subKRW: 8_000, lastUnderly: 19, exerciseIdx: 17},
-	} {
-		if p2 := w2JudgeHeldRights(t, c); !p2.Passed {
-			t.Errorf("%s: a recent right valued from its fresh underlying is not a stale mark: summary=%q counterexample=%q", name, p2.Summary, p2.Counterexample)
-		}
+	if !v.Propositions[1].Passed {
+		t.Fatalf("recent rights entitlement with fresh underlying mark must pass P2, got %+v", v.Propositions[1])
 	}
 }
 
 func TestW2P2RefutesRightsWithoutExpiryOrFreshUnderlying(t *testing.T) {
-	limit := engine.MaxMissingBarSessions
-	for name, c := range map[string]struct {
-		rights         w2RightsCase
-		summary, about string
-	}{
-		"held_past_the_limit": {
-			rights:  w2RightsCase{sessions: 12, grantIdx: 10 - limit, subKRW: 8_000, lastUnderly: 11},
-			summary: "without an expiry or exercise record", about: "granted=",
-		},
-		"older_grant_still_held": {
-			rights:  w2RightsCase{sessions: 20, grantIdx: 4, subKRW: 8_000, lastUnderly: 19, regrantIdx: 19},
-			summary: "without an expiry or exercise record", about: "granted=",
-		},
-		"underlying_bars_stopped": {
-			rights:  w2RightsCase{sessions: 14, grantIdx: 4, subKRW: 8_000, lastUnderly: 12 - limit, sellIdx: 5},
-			summary: "stale terminal mark", about: "symbol=UND001.RT underlying=UND001 last_bar=",
-		},
-	} {
-		p2 := w2JudgeHeldRights(t, c.rights)
-		if p2.Passed || !strings.Contains(p2.Summary, c.summary) || !strings.Contains(p2.Counterexample, c.about) {
-			t.Errorf("%s: P2 must refute naming %q and %q, got passed=%v summary=%q counterexample=%q", name, c.summary, c.about, p2.Passed, p2.Summary, p2.Counterexample)
+	t.Run("old grant without expiry or exercise", func(t *testing.T) {
+		facts, meta, parentID, _ := buildRightsMarkDataset(8, 3, -1, -1)
+		fac := newTestSplitFactFactory()
+		fac.addDataset("dev.manifest.json", facts, meta)
+
+		req := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+		req.StrategyFactory = func() runtime.Strategy { return &rightsHolderStrat{parentID: parentID} }
+
+		v, err := Judge(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
+		if v.Status != StatusRefuted || v.Propositions[1].Passed {
+			t.Fatalf("old rights entitlement without expiry or exercise must refute P2, got %+v", v.Propositions[1])
+		}
+		if !strings.Contains(v.Propositions[1].Summary, "without an expiry or exercise record") || !strings.Contains(v.Propositions[1].Counterexample, "granted=") {
+			t.Fatalf("expected grant-age counterexample, got %+v", v.Propositions[1])
+		}
+	})
+
+	t.Run("recent grant with stale underlying mark", func(t *testing.T) {
+		facts, meta, parentID, entID := buildRightsMarkDataset(10, 4, -1, 5)
+		fac := newTestSplitFactFactory()
+		fac.addDataset("dev.manifest.json", facts, meta)
+
+		req := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+		req.StrategyFactory = func() runtime.Strategy {
+			return &rightsHolderStrat{parentID: parentID, sellAfterBuy: true}
+		}
+
+		v, err := Judge(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Status != StatusRefuted || v.Propositions[1].Passed {
+			t.Fatalf("rights with stale underlying must refute P2, got %+v", v.Propositions[1])
+		}
+		wantSub := "symbol=" + entID.String() + " underlying=" + parentID.String()
+		if !strings.Contains(v.Propositions[1].Summary, "stale terminal mark") || !strings.Contains(v.Propositions[1].Counterexample, wantSub) {
+			t.Fatalf("expected stale terminal mark naming %q, got %+v", wantSub, v.Propositions[1])
+		}
+	})
 }

@@ -7,11 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/broker/kis"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/venue/kis"
 )
 
 type w2FactorCase struct {
@@ -20,9 +19,9 @@ type w2FactorCase struct {
 	filed  []opendart.CorpActionEvent
 }
 
-func (c w2FactorCase) reconcile() ([]streamjsonl.Record, error) {
+func (c w2FactorCase) reconcile() ([]reconciledCorpAction, error) {
 	_, recs, err := ReconcileSymbolTimeline(reconcileRequest{
-		symbol: c.symbol, market: instrument.MarketKRXKOSPI,
+		symbol: c.symbol, board: spec.BoardKOSPI,
 		fromDate: c.bars[0].Bar.Date, toDate: c.bars[len(c.bars)-1].Bar.Date, kisDualBars: c.bars, dartActions: c.filed,
 	})
 	return recs, err
@@ -30,7 +29,7 @@ func (c w2FactorCase) reconcile() ([]streamjsonl.Record, error) {
 
 func w2Bar(t *testing.T, sym string, d timeline.Date, raw, vol, adj int64) kis.DualDailyBar {
 	t.Helper()
-	return wp5Dual(t, sym, instrument.MarketKRXKOSPI, d, raw, raw, raw, raw, vol, adj)
+	return wp5Dual(t, sym, spec.BoardKOSPI, d, raw, raw, raw, raw, vol, adj)
 }
 
 func w2Filed(sym string, kind opendart.CorpActionKind, d timeline.Date, num, den int64) opendart.CorpActionEvent {
@@ -77,7 +76,7 @@ func TestW2ExplainedKISFactorStepsPass(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(recs) != 1 || recs[0].Date != tc.filed[0].EffectiveDate || recs[0].CorpAction.Provenance != "" {
+			if len(recs) != 1 || recs[0].Date != tc.filed[0].EffectiveDate || recs[0].Derived {
 				t.Fatalf("expected only the filed action, got %+v", recs)
 			}
 		})
@@ -173,14 +172,15 @@ func TestW2CollectReportsEverySymbolThatFailsToReconcile(t *testing.T) {
 	}
 	srv := m.start()
 	dir := t.TempDir()
+	dsDir := filepath.Join(dir, "ds")
 	err := runCollectWithEnv([]string{
 		"--from=20240311",
 		"--to=20240315",
 		"--detail-ty=",
-		"--symbols=018670:KRX_KOSPI,078520:KRX_KOSPI",
+		"--symbols=018670:KOSPI,078520:KOSPI",
 		"--kis",
-		"--out-dir=" + filepath.Join(dir, "out"),
-		"--stream-out=" + filepath.Join(dir, "s.jsonl"),
+		"--cache-dir=" + filepath.Join(dir, "cache"),
+		"--out-dir=" + dsDir,
 	}, wp5Env(t, srv, wp5KST(2025, time.January, 10, 12, 0)), wp5Logger(nil))
 	if !errors.Is(err, ErrUnmappedKISAdjFactorJump) {
 		t.Fatalf("expected unfiled factor steps to fail collect, got %v", err)

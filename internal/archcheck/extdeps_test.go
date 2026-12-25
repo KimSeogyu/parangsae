@@ -40,8 +40,8 @@ func TestExtDepsTempGOMODCACHEResolutionAndNoFloat(t *testing.T) {
 		t,
 		[]string{"example.com/safeext", "example.com/floatext"},
 		map[string][]string{
-			"internal/broker": {"example.com/safeext", "example.com/floatext"},
-			"strategy":        {"example.com/floatext"},
+			"internal/venue/kis": {"example.com/safeext", "example.com/floatext"},
+			"internal/signal":    {"example.com/floatext"},
 		},
 	)
 
@@ -58,7 +58,7 @@ func TestExtDepsTempGOMODCACHEResolutionAndNoFloat(t *testing.T) {
 		tmp := t.TempDir()
 		writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n\nrequire example.com/safeext v1.0.0\n")
 		writeTemp(t, tmp, "spec/arch/policy.json", policySrc)
-		writeTemp(t, tmp, "internal/broker/ok.go", "package broker\nimport \"example.com/safeext\"\nfunc Build() safeext.Tick { return safeext.NewTick(\"AAPL\", 100) }\n")
+		writeTemp(t, tmp, "internal/venue/kis/ok.go", "package kis\nimport \"example.com/safeext\"\nfunc Build() safeext.Tick { return safeext.NewTick(\"AAPL\", 100) }\n")
 
 		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
 		if err != nil {
@@ -73,7 +73,7 @@ func TestExtDepsTempGOMODCACHEResolutionAndNoFloat(t *testing.T) {
 		tmp := t.TempDir()
 		writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n\nrequire example.com/floatext v1.2.3\n")
 		writeTemp(t, tmp, "spec/arch/policy.json", policySrc)
-		writeTemp(t, tmp, "internal/broker/bad.go", "package broker\nimport \"example.com/floatext/sub\"\nfunc Bad() sub.Quote { return sub.Quote{} }\n")
+		writeTemp(t, tmp, "internal/venue/kis/bad.go", "package kis\nimport \"example.com/floatext/sub\"\nfunc Bad() sub.Quote { return sub.Quote{} }\n")
 
 		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
 		if err != nil {
@@ -86,7 +86,7 @@ func TestExtDepsTempGOMODCACHEResolutionAndNoFloat(t *testing.T) {
 		tmp := t.TempDir()
 		writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n\nrequire example.com/floatext v1.2.3\n")
 		writeTemp(t, tmp, "spec/arch/policy.json", policySrc)
-		writeTemp(t, tmp, "strategy/ok.go", "package strategy\nimport \"example.com/floatext/sub\"\nfunc Ok() float64 { _ = sub.Quote{}; return sub.Mid() }\n")
+		writeTemp(t, tmp, "internal/signal/ok.go", "package signal\nimport \"example.com/floatext/sub\"\nfunc Ok() float64 { _ = sub.Quote{}; return sub.Mid() }\n")
 
 		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
 		if err != nil {
@@ -103,7 +103,7 @@ func TestExtDepsPolicyViolations(t *testing.T) {
 		t,
 		[]string{"example.com/procext", "example.com/safeext", "example.com/unsafext"},
 		map[string][]string{
-			"internal/broker": {"example.com/procext", "example.com/safeext", "example.com/unsafext"},
+			"internal/venue/kis": {"example.com/procext", "example.com/safeext", "example.com/unsafext"},
 		},
 	)
 
@@ -160,7 +160,7 @@ func TestExtDepsPolicyViolations(t *testing.T) {
 		writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n")
 		writeTemp(t, tmp, "spec/arch/policy.json", policySrc)
 		writeTemp(t, tmp, "vendor/example.com/unlisted/x.go", "package unlisted\nvar X = 1\n")
-		writeTemp(t, tmp, "internal/broker/bad.go", "package broker\nimport \"example.com/unlisted\"\nvar _ = unlisted.X\n")
+		writeTemp(t, tmp, "internal/venue/kis/bad.go", "package kis\nimport \"example.com/unlisted\"\nvar _ = unlisted.X\n")
 
 		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
 		if err != nil {
@@ -186,7 +186,7 @@ func TestExtDepsPolicyViolations(t *testing.T) {
 		tmp := t.TempDir()
 		writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n\nrequire example.com/procext v1.0.0\n")
 		writeTemp(t, tmp, "spec/arch/policy.json", policySrc)
-		writeTemp(t, tmp, "internal/broker/bad.go", "package broker\nimport \"example.com/procext\"\nfunc Bad() error { return procext.Run() }\n")
+		writeTemp(t, tmp, "internal/venue/kis/bad.go", "package kis\nimport \"example.com/procext\"\nfunc Bad() error { return procext.Run() }\n")
 
 		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
 		if err != nil {
@@ -199,7 +199,7 @@ func TestExtDepsPolicyViolations(t *testing.T) {
 		tmp := t.TempDir()
 		writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n\nrequire example.com/unsafext v1.0.0\n")
 		writeTemp(t, tmp, "spec/arch/policy.json", policySrc)
-		writeTemp(t, tmp, "internal/broker/ok.go", "package broker\nimport \"example.com/unsafext\"\nfunc Ok() uintptr { return unsafext.SizeOfInt() }\n")
+		writeTemp(t, tmp, "internal/venue/kis/ok.go", "package kis\nimport \"example.com/unsafext\"\nfunc Ok() uintptr { return unsafext.SizeOfInt() }\n")
 
 		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
 		if err != nil {
@@ -214,7 +214,7 @@ func TestExtDepsPolicyViolations(t *testing.T) {
 		tmp := t.TempDir()
 		writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n")
 		writeTemp(t, tmp, "spec/arch/policy.json", policySrc)
-		writeTemp(t, tmp, "internal/broker/bad.go", "package broker\nimport (\n\t\"reflect\"\n\t\"unsafe\"\n)\nfunc Bad(x *int) uintptr { return unsafe.Sizeof(*x) + uintptr(reflect.Int) }\n")
+		writeTemp(t, tmp, "internal/venue/kis/bad.go", "package kis\nimport (\n\t\"reflect\"\n\t\"unsafe\"\n)\nfunc Bad(x *int) uintptr { return unsafe.Sizeof(*x) + uintptr(reflect.Int) }\n")
 
 		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
 		if err != nil {
@@ -237,8 +237,8 @@ func TestExtDepsTransitiveNetEnforcement(t *testing.T) {
 		t,
 		extMods,
 		map[string][]string{
-			"internal/fixed":  extMods,
-			"internal/broker": extMods,
+			"internal/fixed":     extMods,
+			"internal/venue/kis": extMods,
 		},
 	)
 
@@ -323,8 +323,8 @@ func TestExtDepsTransitiveNetEnforcement(t *testing.T) {
 		},
 		{
 			name:    "net_external_in_net_allowed_module_passes",
-			relPath: "internal/broker/ok.go",
-			src:     "package broker\nimport \"example.com/netext\"\nfunc Ok() error { return netext.Open() }\n",
+			relPath: "internal/venue/kis/ok.go",
+			src:     "package kis\nimport \"example.com/netext\"\nfunc Ok() error { return netext.Open() }\n",
 			wantOK:  true,
 		},
 	} {
@@ -344,7 +344,7 @@ func TestExtDepsTransitiveNetEnforcement(t *testing.T) {
 				}
 				return
 			}
-			assertHasRule(t, violations, "effect_net")
+			assertHasRule(t, violations, "effect_market_net")
 		})
 	}
 }

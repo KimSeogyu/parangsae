@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/event"
-	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -93,7 +92,7 @@ func TestRightsAmendmentUsesPostAmendmentValues(t *testing.T) {
 			text := amendedOffering(tc.cover, tc.form, tc.notes)
 			for layout, plain := range map[string]string{"rows": text, "one_cell_per_line": strings.ReplaceAll(text, " | ", "\n")} {
 				pd, d := parseOffering(t, tc.rceptNo, plain)
-				if got := (terms{d.NewShares.Ticks() / fixed.Scale, d.IssuePrice.Ticks() / fixed.Scale, d.RecordDate, d.ExRightsDate}); got != tc.want {
+				if got := (terms{wholeInt64(t, d.NewShares), wholeInt64(t, d.IssuePrice), d.RecordDate, d.ExRightsDate}); got != tc.want {
 					t.Fatalf("%s: terms = %+v, want %+v", layout, got, tc.want)
 				}
 				if d.IsWithdrawn || pd.Unread != "" {

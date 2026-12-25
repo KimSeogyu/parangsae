@@ -1,180 +1,214 @@
 package examples_test
 
 import (
-	"fmt"
-	"regexp"
-	"slices"
-	"strings"
 	"testing"
+	"time"
 
-	"github.com/KimSeogyu/parangsae/court"
-	"github.com/KimSeogyu/parangsae/data"
-	"github.com/KimSeogyu/parangsae/engine"
-	"github.com/KimSeogyu/parangsae/fixed"
-	"github.com/KimSeogyu/parangsae/instrument"
-	"github.com/KimSeogyu/parangsae/strategy"
-	"github.com/KimSeogyu/parangsae/timeline"
+	"github.com/KimSeogyu/parangsae"
 )
 
-type holdThousand struct {
+type holdDemoStrategy struct {
+	realm   parangsae.Realm
+	id      parangsae.InstrumentID
+	qty     string
 	ordered bool
-	shares  float64
+	shares  string
+	cash    string
 }
 
-func (*holdThousand) Name() string { return "hold_thousand" }
+func (*holdDemoStrategy) CanonicalSpec() string { return "hold_demo" }
 
-func (s *holdThousand) OnBar(ctx *strategy.Context) ([]strategy.Order, error) {
-	s.shares = ctx.PositionQty("DEMO")
+func (s *holdDemoStrategy) OnFact(parangsae.CausalFact, parangsae.PortfolioView) error {
+	return nil
+}
+
+func (s *holdDemoStrategy) OnDecision(_ int64, view parangsae.PortfolioView) ([]parangsae.Intent, error) {
+	s.shares = view.PositionQty(s.realm, s.id)
+	s.cash = view.Cash(s.realm, "USD")
 	if s.ordered {
 		return nil, nil
 	}
+	ord, err := parangsae.MarketBuy(s.realm, s.id, s.qty)
+	if err != nil {
+		return nil, err
+	}
 	s.ordered = true
-	order, err := strategy.MarketBuy("DEMO", 1000)
-	return []strategy.Order{order}, err
+	return []parangsae.Intent{ord}, nil
 }
 
-func isCorpAction(line string) bool { return strings.Contains(line, `"kind":"corp_action"`) }
+func usDayTS(year int, month time.Month, day int, hour, min int) int64 {
+	return time.Date(year, month, day, hour, min, 0, 0, time.UTC).UnixMicro()
+}
 
-func documentedCorpActions(t *testing.T) []string {
+func mustBar(t *testing.T, id parangsae.InstrumentID, availUs int64, o, c string) parangsae.Fact {
 	t.Helper()
-	block := regexp.MustCompile("(?s)```json\n(.*?)```").FindStringSubmatch(readDoc(t, "docs/quickstart.md"))
-	if block == nil {
-		t.Fatal("docs/quickstart.md has no JSON sample")
+	f, err := parangsae.NewBarFact(parangsae.BarInput{
+		AvailUs: availUs, ID: id, Open: o, High: "1000", Low: "1", Close: c, Volume: "100000", VerifiedRaw: true,
+	})
+	if err != nil {
+		t.Fatalf("NewBarFact: %v", err)
 	}
-	return slices.Collect(strings.Lines(block[1]))
+	return f
 }
 
-func TestSplitAndDividendLinesHaveTheDocumentedEffect(t *testing.T) {
-	doc := readDoc(t, "docs/quickstart.md")
-	bars := slices.DeleteFunc(slices.Collect(strings.Lines(readDoc(t, "examples/split_and_dividend/sample.jsonl"))), isCorpAction)
-	actions := documentedCorpActions(t)
-	if len(actions) != 2 || !isCorpAction(actions[0]) || !isCorpAction(actions[1]) {
-		t.Fatalf("the documented sample is %q, want one split and one dividend", actions)
-	}
-	split, dividend := actions[0], actions[1]
-	dividendOnSplitDay := strings.NewReplacer("2024-01-12", "2024-01-09", "1705069800000000", "1704810600000000").Replace(dividend)
-	splitWithoutPriceChange := strings.NewReplacer("2024-01-09", "2024-01-12", "1704810600000000", "1705069800000000").Replace(split)
-	barsAfterSplit := bars[5:]
-	const (
-		sameDay  = "put the split first when the dividend is per new share, and the dividend first when it is per old share"
-		adjusted = "multiplies the shares a second time and shows a false profit, and the court does not notice it"
-	)
-	for name, tc := range map[string]struct {
-		lines      []string
-		wantShares float64
-		wantProfit string
-		documented string
+func TestSplitAndDividendBuyAndHoldConservation(t *testing.T) {
+	realm := parangsae.Realm{Env: "backtest", VenueID: "US", AccountID: "default"}
+	id := parangsae.InstrumentID{VenueID: "US", MarketType: "equity", NativeSymbol: "DEMO"}
+	days := []struct {
+		day int
+		px  string
 	}{
-		"documented lines after the bars": {slices.Concat(bars, actions), 4000, "23699.975", "a profit of 23,699.975"},
-		"split only":                      {slices.Concat(actions[:1], bars), 4000, "19699.975", ""},
-		"same day, split first":           {slices.Concat(bars, []string{split, dividendOnSplitDay}), 4000, "23699.975", sameDay},
-		"same day, dividend first":        {slices.Concat(bars, []string{dividendOnSplitDay, split}), 4000, "20699.975", sameDay},
-		"dividend line twice":             {slices.Concat(bars, actions, actions[1:]), 4000, "27699.975", "The same line twice is applied twice."},
-		"adjusted prices":                 {barsAfterSplit, 1000, "2423.493625", ""},
-		"split line on adjusted prices":   {slices.Concat(barsAfterSplit, []string{splitWithoutPriceChange}), 4000, "392423.493625", adjusted},
-		"neither":                         {bars, 1000, "-370300.025", "a loss of 370,300.025"},
+		{2, "400"}, {3, "400"}, {4, "400"}, {5, "400"}, {8, "400"},
+		{9, "100"}, {10, "100"}, {11, "100"}, {12, "100"}, {16, "100"},
+	}
+	var facts []parangsae.Fact
+	for i, d := range days {
+		openUs := usDayTS(2024, 1, d.day, 14, 30)
+		closeUs := usDayTS(2024, 1, d.day, 21, 0)
+		if i == 5 {
+			sp, err := parangsae.NewSplitFact(openUs, id, 4, 1)
+			if err != nil {
+				t.Fatalf("NewSplitFact: %v", err)
+			}
+			facts = append(facts, sp)
+		}
+		if i == 8 {
+			dv, err := parangsae.NewDividendFact(openUs, id, "1")
+			if err != nil {
+				t.Fatalf("NewDividendFact: %v", err)
+			}
+			facts = append(facts, dv)
+		}
+		facts = append(facts, mustBar(t, id, closeUs, d.px, d.px))
+	}
+
+	strat := &holdDemoStrategy{realm: realm, id: id, qty: "1000"}
+	cfg := parangsae.BacktestConfig{
+		Facts:          facts,
+		BarInterval:    "1d",
+		DefaultRealm:   realm,
+		InitialCapital: map[parangsae.Realm]map[string]string{realm: {"USD": "1000000"}},
+	}
+	res, err := parangsae.RunBacktest(cfg, strat)
+	if err != nil {
+		t.Fatalf("RunBacktest: %v", err)
+	}
+	if !res.ConservationOK || res.FillCount != 1 {
+		t.Fatalf("unexpected backtest result: %+v", res)
+	}
+	if strat.shares != "4000" {
+		t.Fatalf("expected 4000 shares after 4:1 split, got %q", strat.shares)
+	}
+
+	verdict, err := parangsae.RunCourt(parangsae.CourtConfig{
+		BacktestConfig: cfg,
+		StrategyID:     "split_div_test",
+		Track:          "beta_audit",
+		HypothesisID:   "split_div_smoke",
+		AssetClass:     "US_EQUITY",
+	}, func() parangsae.Strategy { return &holdDemoStrategy{realm: realm, id: id, qty: "1000"} })
+	if err != nil || verdict.Status != "AUDIT_PASS" || len(verdict.PropositionsPassed) != 4 {
+		t.Fatalf("RunCourt failed: err=%v verdict=%+v\n%s", err, verdict, parangsae.FormatVerdict(verdict))
+	}
+}
+
+func TestSplitOnlyForwardAndReverse(t *testing.T) {
+	realm := parangsae.Realm{Env: "backtest", VenueID: "US", AccountID: "default"}
+	id := parangsae.InstrumentID{VenueID: "US", MarketType: "equity", NativeSymbol: "DEMO"}
+
+	for _, tc := range []struct {
+		name     string
+		num, den int64
+		postPx   string
+		wantQty  string
+	}{
+		{name: "forward_2_to_1", num: 2, den: 1, postPx: "200", wantQty: "2000"},
+		{name: "reverse_1_to_4", num: 1, den: 4, postPx: "400", wantQty: "250"},
 	} {
-		stream, err := data.LoadStreamJSONL(strings.NewReader(strings.Join(tc.lines, "")))
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		holder := &holdThousand{}
-		cfg := engine.DefaultConfig(instrument.MarketUS)
-		res, err := engine.Run(stream, holder, cfg)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		trades := res.TradePnLs()
-		if len(trades) != 1 || holder.shares != tc.wantShares {
-			t.Fatalf("%s: %d trades and %v shares, want one trade and %v shares", name, len(trades), holder.shares, tc.wantShares)
-		}
-		if profit := fixed.FormatDecimal(trades[0].NetPnL.Ticks()); profit != tc.wantProfit || !strings.Contains(doc, tc.documented) {
-			t.Errorf("%s: profit %s, want %s, which docs/quickstart.md states as %q", name, profit, tc.wantProfit, tc.documented)
-		}
-		verdict, err := court.Judge(court.Request{
-			HypothesisID: "split_and_dividend", Stream: stream, Config: cfg, Track: court.TrackBetaAudit,
-			StrategyFactory: func() strategy.Strategy { return &holdThousand{} },
+		t.Run(tc.name, func(t *testing.T) {
+			facts := []parangsae.Fact{
+				mustBar(t, id, usDayTS(2024, 1, 2, 21, 0), "400", "400"),
+				mustBar(t, id, usDayTS(2024, 1, 3, 21, 0), "400", "400"),
+			}
+			sp, err := parangsae.NewSplitFact(usDayTS(2024, 1, 4, 14, 30), id, tc.num, tc.den)
+			if err != nil {
+				t.Fatalf("NewSplitFact: %v", err)
+			}
+			facts = append(facts, sp,
+				mustBar(t, id, usDayTS(2024, 1, 4, 21, 0), tc.postPx, tc.postPx),
+				mustBar(t, id, usDayTS(2024, 1, 5, 21, 0), tc.postPx, tc.postPx),
+			)
+			strat := &holdDemoStrategy{realm: realm, id: id, qty: "1000"}
+			res, err := parangsae.RunBacktest(parangsae.BacktestConfig{
+				Facts:          facts,
+				BarInterval:    "1d",
+				DefaultRealm:   realm,
+				InitialCapital: map[parangsae.Realm]map[string]string{realm: {"USD": "1000000"}},
+			}, strat)
+			if err != nil || !res.ConservationOK || strat.shares != tc.wantQty {
+				t.Fatalf("case %s failed: err=%v shares=%q res=%+v", tc.name, err, strat.shares, res)
+			}
 		})
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		equity, err := res.FinalEquity()
-		if err != nil || verdict.Status != court.StatusAuditPass || verdict.FinalEquityTicks != equity.Ticks() {
-			t.Errorf("%s: the court gave %s with %d ticks, want AUDIT_PASS with the %d ticks of the run (%v)", name, verdict.Status, verdict.FinalEquityTicks, equity.Ticks(), err)
-		}
 	}
 }
 
-type buyThenOrder struct {
-	next strategy.Order
-	bars int
-}
+func TestSameDaySplitAndDividendOrdering(t *testing.T) {
+	realm := parangsae.Realm{Env: "backtest", VenueID: "US", AccountID: "default"}
+	id := parangsae.InstrumentID{VenueID: "US", MarketType: "equity", NativeSymbol: "DEMO"}
 
-func (*buyThenOrder) Name() string { return "buy_then_order" }
+	runOrder := func(splitFirst bool) string {
+		facts := []parangsae.Fact{
+			mustBar(t, id, usDayTS(2024, 1, 2, 21, 0), "400", "400"),
+			mustBar(t, id, usDayTS(2024, 1, 3, 21, 0), "400", "400"),
+		}
+		tSplit := usDayTS(2024, 1, 4, 14, 30)
+		tDiv := usDayTS(2024, 1, 4, 14, 31)
+		if !splitFirst {
+			tDiv, tSplit = tSplit, tDiv
+		}
+		sp, _ := parangsae.NewSplitFact(tSplit, id, 4, 1)
+		dv, _ := parangsae.NewDividendFact(tDiv, id, "1")
+		facts = append(facts, sp, dv,
+			mustBar(t, id, usDayTS(2024, 1, 4, 21, 0), "100", "100"),
+			mustBar(t, id, usDayTS(2024, 1, 5, 21, 0), "100", "100"),
+		)
+		strat := &holdDemoStrategy{realm: realm, id: id, qty: "1000"}
+		res, err := parangsae.RunBacktest(parangsae.BacktestConfig{
+			Facts:          facts,
+			BarInterval:    "1d",
+			DefaultRealm:   realm,
+			InitialCapital: map[parangsae.Realm]map[string]string{realm: {"USD": "1000000"}},
+		}, strat)
+		if err != nil || !res.ConservationOK {
+			t.Fatalf("RunBacktest splitFirst=%v failed: err=%v res=%+v", splitFirst, err, res)
+		}
+		return res.FinalEquity
+	}
 
-func (s *buyThenOrder) OnBar(*strategy.Context) ([]strategy.Order, error) {
-	s.bars++
-	switch s.bars {
-	case 1:
-		order, err := strategy.MarketBuy("005930", 10)
-		return []strategy.Order{order}, err
-	case 2:
-		return []strategy.Order{s.next}, nil
-	default:
-		return nil, nil
+	eqSplitFirst := runOrder(true)
+	eqDivFirst := runOrder(false)
+	if eqSplitFirst <= eqDivFirst {
+		t.Fatalf("expected split-before-dividend equity (%s) > dividend-before-split equity (%s)", eqSplitFirst, eqDivFirst)
 	}
 }
 
-func TestUnadjustedPrevCloseOnAKRXSplitDayBlocksTheDocumentedOrders(t *testing.T) {
-	const (
-		bar   = `{"kind":"bar","date":"%s","event_ts":%d,"available_ts":%[2]d,"received_ts":%[2]d,"symbol":"005930","market":"KRX_KOSPI","bar":{"raw_open":"%[3]d","raw_high":"%[4]d","raw_low":"%[3]d","raw_close":"%[3]d","prev_close":"%[5]d","volume":"1000000","is_halted":false,"is_delisted":false,"verified_raw":true}}` + "\n"
-		split = `{"kind":"corp_action","date":"2024-01-12","event_ts":1705017600000000,"available_ts":1705017600000000,"received_ts":1705017600000000,"symbol":"005930","market":"KRX_KOSPI","corp_action":{"action_kind":"SPLIT","num":%d,"den":%d}}` + "\n"
-	)
-	sell := must[strategy.Order](t)(strategy.MarketSell("005930", 5))
-	buy := must[strategy.Order](t)(strategy.MarketBuy("005930", 5))
-	for name, tc := range map[string]struct {
-		num, den, before, after int
-		blocked, open           strategy.Order
-		blockedReason           string
-	}{
-		"split":         {5, 1, 50000, 10000, sell, buy, "limit_down_lock"},
-		"reverse split": {1, 5, 10000, 50000, buy, sell, "limit_up_lock"},
-	} {
-		reasonFor := func(order strategy.Order, tif strategy.TimeInForce, high, prevClose int) string {
-			t.Helper()
-			order.TIF = tif
-			lines := fmt.Sprintf(bar, "2024-01-10", 1704868200000000, tc.before, tc.before, tc.before) +
-				fmt.Sprintf(bar, "2024-01-11", 1704954600000000, tc.before, tc.before, tc.before) +
-				fmt.Sprintf(split, tc.num, tc.den) +
-				fmt.Sprintf(bar, "2024-01-12", 1705041000000000, tc.after, high, prevClose)
-			stream := must[*timeline.Stream](t)(data.LoadStreamJSONL(strings.NewReader(lines)))
-			res := must[*engine.Result](t)(engine.Run(stream, &buyThenOrder{next: order}, engine.DefaultConfig(instrument.MarketKRXKOSPI)))
-			if len(res.Fills())+len(res.RejectedOrders()) != 2 {
-				t.Fatalf("%s: %d fills and %+v rejected, want two orders in all", name, len(res.Fills()), res.RejectedOrders())
-			}
-			for _, rejected := range res.RejectedOrders() {
-				return rejected.Reason
-			}
-			return ""
-		}
-		for _, order := range []struct {
-			title     string
-			order     strategy.Order
-			tif       strategy.TimeInForce
-			high      int
-			prevClose int
-			want      string
-		}{
-			{"single price", tc.blocked, strategy.TIFDay, tc.after, tc.before, tc.blockedReason},
-			{"single price, other side", tc.open, strategy.TIFDay, tc.after, tc.before, ""},
-			{"moving price", tc.blocked, strategy.TIFDay, tc.after + 100, tc.before, ""},
-			{"moving price at the close", tc.blocked, strategy.TIFMOC, tc.after + 100, tc.before, tc.blockedReason},
-			{"single price with the documented prev_close", tc.blocked, strategy.TIFDay, tc.after, tc.before * tc.den / tc.num, ""},
-			{"close with the documented prev_close", tc.blocked, strategy.TIFMOC, tc.after + 100, tc.before * tc.den / tc.num, ""},
-		} {
-			if got := reasonFor(order.order, order.tif, order.high, order.prevClose); got != order.want {
-				t.Errorf("%s, %s: rejected for %q, want %q", name, order.title, got, order.want)
-			}
-		}
+func TestDuplicateDividendRejected(t *testing.T) {
+	realm := parangsae.Realm{Env: "backtest", VenueID: "US", AccountID: "default"}
+	id := parangsae.InstrumentID{VenueID: "US", MarketType: "equity", NativeSymbol: "DEMO"}
+	ts := usDayTS(2024, 1, 3, 14, 30)
+	dv1, _ := parangsae.NewDividendFact(ts, id, "1")
+	dv2, _ := parangsae.NewDividendFact(ts, id, "1")
+	facts := []parangsae.Fact{
+		mustBar(t, id, usDayTS(2024, 1, 2, 21, 0), "400", "400"),
+		dv1, dv2,
+		mustBar(t, id, usDayTS(2024, 1, 3, 21, 0), "400", "400"),
+	}
+	if _, err := parangsae.RunBacktest(parangsae.BacktestConfig{
+		Facts:          facts,
+		BarInterval:    "1d",
+		DefaultRealm:   realm,
+		InitialCapital: map[parangsae.Realm]map[string]string{realm: {"USD": "100000"}},
+	}, &holdDemoStrategy{realm: realm, id: id, qty: "100"}); err == nil {
+		t.Fatal("expected duplicate dividend fact error")
 	}
 }

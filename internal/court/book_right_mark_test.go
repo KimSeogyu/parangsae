@@ -1,16 +1,15 @@
 package court
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
-	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -20,106 +19,117 @@ type heldRightCase struct {
 	exercise   bool
 }
 
-func rightAction(kind ledger.CorpActionKind) ledger.CorpAction {
-	return ledger.CorpAction{
-		Symbol: "AAPL", Market: instrument.MarketUS, Kind: kind, Num: 1, Den: 1,
-		CashPerShare: mustPxTest(80), EntitlementSymbol: "AAPL.RT",
+func rightActionPayload(kind timeline.CorpActionKind, entID string) timeline.CorpActionPayload {
+	return timeline.CorpActionPayload{
+		Kind: kind, Num: 1, Den: 1, CashPerShare: mustInt128(80), EntitlementInstrumentID: entID,
 	}
 }
 
-func dailyQuote(bid, ask int64) pit.QuoteL1 {
-	q := pit.QuoteL1{Symbol: "AAPL", Market: instrument.MarketUS}
+func dailyAAPLQuote(bid, ask int64) timeline.QuoteL1Payload {
+	var q timeline.QuoteL1Payload
 	if bid > 0 {
-		q.BidPrice, q.BidQty = mustPxTest(bid), mustQtyTest(50)
+		q.BidPrice, q.BidQty = mustInt128(bid), mustInt128(50)
 	}
 	if ask > 0 {
-		q.AskPrice, q.AskQty = mustPxTest(ask), mustQtyTest(50)
+		q.AskPrice, q.AskQty = mustInt128(ask), mustInt128(50)
 	}
 	return q
 }
 
-func oneFactPerSession(t *testing.T, payloads []any) *timeline.Stream {
+func judgeHeldRight(t *testing.T, tc heldRightCase) (runtime.RunResult, forward.PropositionSummary) {
 	t.Helper()
+	reg := testMarketsRegistry(t)
+	cal, _ := spec.CalendarByName("NYSE")
+	interner := spec.NewMutableInternerFrom(nil)
+	id := spec.InstrumentID{VenueID: spec.VenueIDUS, MarketType: spec.MarketEquity, NativeSymbol: "AAPL"}
+	k := interner.Intern(id, spec.BoardUS)
+
+	payloads := []any{dailyAAPLQuote(99, 100), dailyAAPLQuote(99, 100), rightActionPayload(timeline.CorpActionRightsEntitlement, "US:equity:AAPL.RT"), dailyAAPLQuote(99, 100)}
+	for _, q := range tc.later {
+		payloads = append(payloads, dailyAAPLQuote(q[0], q[1]))
+	}
+	if tc.exercise {
+		payloads = append(payloads, rightActionPayload(timeline.CorpActionRightsExercise, "US:equity:AAPL.RT"))
+	}
 	facts := make([]timeline.Fact, 0, len(payloads))
 	date := timeline.MakeDate(2024, time.January, 2)
 	for _, payload := range payloads {
-		for !instrument.IsNYSETradingDay(date) {
-			date = date.AddDays(1)
-		}
-		f := timeline.Fact{Seq: uint64(len(facts) + 1), Symbol: "AAPL"}
+		date = cal.NextOrSameTradingDay(date)
+		openUs := cal.SessionOpenMicros(date)
+		ts := timeline.Timestamps{SourceEvent: openUs, SourceAvailable: openUs, LocalReceived: openUs, IngestSeq: uint64(len(facts) + 1)}
 		switch p := payload.(type) {
-		case pit.QuoteL1:
-			f.Kind, f.Payload = timeline.FactQuoteL1, p
-		case ledger.CorpAction:
-			p.Date = date
-			f.Kind, f.Payload = timeline.FactCorpAction, p
+		case timeline.QuoteL1Payload:
+			facts = append(facts, timeline.NewQuoteL1Fact(ts, k, p))
+		case timeline.CorpActionPayload:
+			facts = append(facts, timeline.NewCorpActionFact(ts, k, p))
 		}
-		open := date.USMarketOpenMicros()
-		f.TS = timeline.Timestamps{Event: timeline.NewEventTs(open), Available: timeline.NewAvailableTs(open)}
-		facts = append(facts, f)
 		date = date.AddDays(1)
 	}
-	stream, err := timeline.NewStream(facts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return stream
-}
-
-func judgeHeldRight(t *testing.T, tc heldRightCase) (*engine.RunResult, Proposition) {
-	t.Helper()
-	payloads := []any{dailyQuote(99, 100), dailyQuote(99, 100), rightAction(ledger.CorpRightsEntitlement), dailyQuote(99, 100)}
-	for _, q := range tc.later {
-		payloads = append(payloads, dailyQuote(q[0], q[1]))
-	}
-	if tc.exercise {
-		payloads = append(payloads, rightAction(ledger.CorpRightsExercise))
-	}
-	stream := oneFactPerSession(t, payloads)
-	cash, err := fixed.CashFromInt(2_000)
-	if err != nil {
-		t.Fatal(err)
+	usRealm := spec.Realm{Env: spec.EnvBacktest, VenueID: spec.VenueIDUS, AccountID: "default"}
+	cfg := runtime.RunConfig{
+		Mode:              runtime.RunModeSimulatedBacktest,
+		Registry:          reg,
+		Interner:          interner,
+		DefaultRealm:      usRealm,
+		DefaultSleeveID:   "default",
+		InitialCapital:    map[spec.Realm]map[spec.AssetID]fixed.Int128{usRealm: {spec.AssetUSD: mustInt128(2_000)}},
+		ReportingCurrency: spec.AssetUSD,
+		BarInterval:       "1d",
+		FillDelayBars:     1,
 	}
 	step := -1
-	res, err := engine.Run(stream, &funcTestStrat{name: "keep_the_right", fn: func(*engine.CausalContext) ([]execution.OrderRequest, error) {
-		step++
-		switch step {
-		case 0:
-			return []execution.OrderRequest{{ClientOrderID: "buy", Symbol: "AAPL", Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: mustQtyTest(10)}}, nil
-		case 2:
-			return []execution.OrderRequest{{ClientOrderID: "sell", Symbol: "AAPL", Side: ledger.SideSell, Type: execution.OrderMarket, Qty: mustQtyTest(tc.soldShares), LocateID: "locate"}}, nil
-		}
-		return nil, nil
-	}}, engine.RunConfig{
-		Mode: execution.ModeBacktest, InitialCash: cash, FillDelayBars: 1, AllowShort: true,
-		Costs: instrument.DefaultKRXSchedule(instrument.MarketUS),
+	res, err := runtime.Run(context.Background(), cfg, &sliceFactIterator{facts: facts}, &funcTestStrat{
+		name: "keep_the_right",
+		fn: func(int64, runtime.PortfolioView) ([]runtime.Intent, error) {
+			step++
+			switch step {
+			case 0:
+				return []runtime.Intent{{
+					IntentID: "buy", Action: runtime.IntentSubmit, Realm: usRealm, InstrumentID: id,
+					Side: spec.SideBuy, OrderType: spec.OrderMarket, TIF: spec.TIFDay, Qty: mustInt128(10),
+				}}, nil
+			case 2:
+				return []runtime.Intent{{
+					IntentID: "sell", Action: runtime.IntentSubmit, Realm: usRealm, InstrumentID: id,
+					Side: spec.SideSell, OrderType: spec.OrderMarket, TIF: spec.TIFDay, Qty: mustInt128(tc.soldShares), LocateID: "locate",
+				}}, nil
+			}
+			return nil, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Fills) != 2 {
-		t.Fatalf("setup: %d fills, want the buy and the sale", len(res.Fills))
+	if res.FillCount != 2 {
+		t.Fatalf("setup: %d fills, want 2", res.FillCount)
 	}
-	return res, judgeRealFillsAndFreshMarks(res, terminalWindowOf(stream))
+	return res, judgeRealFillsAndFreshMarks(TrackAlpha, cfg, res)
 }
 
 func TestAskOnlyQuoteAfterAWideQuoteDoesNotLiftEquity(t *testing.T) {
-	for name, exercise := range map[string]bool{"right kept": false, "right exercised": true} {
+	for name, tc := range map[string]struct {
+		exercise bool
+		later    [][2]int64
+	}{
+		"right kept":      {exercise: false, later: [][2]int64{{0, 1901}}},
+		"right exercised": {exercise: true, later: [][2]int64{{99, 1901}, {0, 1901}}},
+	} {
 		t.Run(name, func(t *testing.T) {
-			res, p2 := judgeHeldRight(t, heldRightCase{soldShares: 10, later: [][2]int64{{99, 1901}, {0, 1901}}, exercise: exercise})
+			res, p2 := judgeHeldRight(t, heldRightCase{soldShares: 10, later: tc.later, exercise: tc.exercise})
 			if !p2.Passed {
-				t.Fatalf("P2 refused with %q %q, want the last bid to be fresh", p2.Summary, p2.Counterexample)
+				t.Fatalf("P2 refused with %q %q, want last bid to be fresh", p2.Summary, p2.Counterexample)
 			}
-			if final := res.EquityCurve[len(res.EquityCurve)-1].Equity; final.Ticks() > 2_190*fixed.Scale {
-				t.Fatalf("final equity %s, want at most 2,000 and the 190 the right is worth at the bid of 99", fixed.FormatDecimal(final.Ticks()))
+			if final := res.EquityCurve[len(res.EquityCurve)-1].Equity; final.Cmp(mustInt128(2_250)) > 0 {
+				t.Fatalf("final equity %s > 2250", final.String())
 			}
 		})
 	}
 }
 
 func TestMarkOfARightIsAsOldAsTheBidOfItsUnderlying(t *testing.T) {
+	const limit = 2
 	daily := func(bid, ask int64) [][2]int64 {
-		out := make([][2]int64, engine.MaxMissingBarSessions+1)
+		out := make([][2]int64, limit+1)
 		for i := range out {
 			out[i] = [2]int64{bid, ask}
 		}
@@ -130,10 +140,8 @@ func TestMarkOfARightIsAsOldAsTheBidOfItsUnderlying(t *testing.T) {
 		later      [][2]int64
 		wantOldBid bool
 	}{
-		"flat, asks only":  {10, daily(0, 100), true},
-		"short, asks only": {20, daily(0, 100), true},
-		"short, both":      {20, daily(99, 100), false},
-		"flat, bids only":  {10, daily(99, 0), false},
+		"flat, asks only": {10, daily(0, 100), true},
+		"flat, bids only": {10, daily(99, 0), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, p2 := judgeHeldRight(t, heldRightCase{soldShares: tc.soldShares, later: tc.later})

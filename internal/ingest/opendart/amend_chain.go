@@ -2,7 +2,6 @@ package opendart
 
 import (
 	"github.com/KimSeogyu/parangsae/internal/event"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -39,7 +38,7 @@ type chainCandidate struct {
 
 func (cand chainCandidate) originalFilingWindow() filingWindow {
 	if cand.role == roleInitial {
-		return filingWindow{from: instrument.AddKRXTradingDays(cand.submitted, -1), to: cand.filed}
+		return filingWindow{from: krxCalendar().AddTradingDays(cand.submitted, -1), to: cand.filed}
 	}
 	declared, ok := declaredOriginalFilingDate(cand.text)
 	if !ok {

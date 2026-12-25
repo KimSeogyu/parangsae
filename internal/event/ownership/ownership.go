@@ -42,6 +42,8 @@ type Doc struct {
 	IsAmendment   bool
 }
 
+func (Doc) DisclosureFamily() event.Family { return event.FamilyOwnership }
+
 type Parser struct{}
 
 var (
@@ -113,8 +115,10 @@ func parseAnchorPctBps(plainText string, re *event.Pattern) fixed.Bps {
 	if tail == "" {
 		return fixed.Bps{}
 	}
-	if b, ok := event.ParsePctBps(tail); ok {
-		return b
+	if sb, ok := event.ParsePctBps(tail); ok {
+		if b, err := fixed.NewBps(sb.Int64()); err == nil {
+			return b
+		}
 	}
 	return fixed.Bps{}
 }
@@ -161,7 +165,7 @@ func parseTxShares(plainText, rceptNo, shareUnit string) (txSharesSummary, error
 		}
 		foundTxRows = true
 		res.hasMarketBuy = res.hasMarketBuy || lr.hasMarketBuy
-		sum, addErr := fixed.CheckedAdd(res.delta, lr.delta)
+		sum, addErr := fixed.CheckedAddInt64(res.delta, lr.delta)
 		if addErr != nil {
 			return txSharesSummary{}, fmt.Errorf("ownership %s: delta_shares overflow: %w", rceptNo, addErr)
 		}
@@ -222,13 +226,12 @@ func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
 		IsAmendment:   isAmend,
 	}
 	return event.ParsedDisclosure{
-		Family:      event.FamilyOwnership,
-		RceptNo:     in.RceptNo,
-		Supersedes:  supersedes,
-		StockCode:   in.StockCode,
-		ReportName:  in.ReportName,
-		EventDate:   dt,
-		AvailableTs: timeline.NewAvailableTs(dt.KSTMarketCloseMicros()),
-		Detail:      doc,
+		Family:     event.FamilyOwnership,
+		RceptNo:    in.RceptNo,
+		Supersedes: supersedes,
+		StockCode:  in.StockCode,
+		ReportName: in.ReportName,
+		EventDate:  dt,
+		Detail:     doc,
 	}, nil
 }

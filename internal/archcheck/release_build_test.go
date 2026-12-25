@@ -26,11 +26,14 @@ func newReleaseRepo(t *testing.T) releaseRepo {
 	}
 	r := releaseRepo{root: t.TempDir(), env: []string{"GOCACHE=" + strings.TrimSpace(string(cache)), "TMPDIR=" + os.TempDir(), "HOME=" + t.TempDir()}}
 	for rel, content := range map[string]string{
-		"go.mod":                   "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n",
-		"cmd/parangsae/main.go":    "package main\nfunc main() {}\n",
-		"README.md":                "readme\n",
-		"LICENSE":                  "license\n",
-		"scripts/build_release.sh": readRepoFile(t, root, "scripts", "build_release.sh"),
+		"go.mod":                        "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n",
+		"cmd/parangsae/main.go":         "package main\nfunc main() {}\n",
+		"README.md":                     "readme\n",
+		"LICENSE":                       "license\n",
+		"spec/markets/venues.json":      readRepoFile(t, root, "spec", "markets", "venues.json"),
+		"spec/markets/instruments.json": readRepoFile(t, root, "spec", "markets", "instruments.json"),
+		"spec/markets/listings.json":    readRepoFile(t, root, "spec", "markets", "listings.json"),
+		"scripts/build_release.sh":      readRepoFile(t, root, "scripts", "build_release.sh"),
 	} {
 		writeTemp(t, r.root, rel, content)
 	}
@@ -72,7 +75,13 @@ func TestReleaseBinariesAreAllStampedWithTheCleanTag(t *testing.T) {
 		if !strings.Contains(stamp, "\tv1.0.0\t") || !strings.Contains(stamp, "vcs.modified=false") {
 			t.Errorf("%s does not say it was built from the clean tag:\n%s", archive, stamp)
 		}
-		for _, rel := range []string{"README.md", "LICENSE"} {
+		for _, rel := range []string{
+			"README.md",
+			"LICENSE",
+			"spec/markets/venues.json",
+			"spec/markets/instruments.json",
+			"spec/markets/listings.json",
+		} {
 			if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
 				t.Errorf("%s: %v", archive, err)
 			}

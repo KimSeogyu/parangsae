@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/KimSeogyu/parangsae/internal/forward"
 )
 
 func TestWP6CourtDefaultParticipationCapIs1000Bps(t *testing.T) {
@@ -15,21 +17,11 @@ func TestWP6CourtDefaultParticipationCapIs1000Bps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var v struct {
-		Provenance struct {
-			Config struct {
-				MaxParticipationBps *int64 `json:"max_participation_bps"`
-			} `json:"config"`
-		} `json:"provenance"`
-	}
+	var v forward.SignedReceiptV2
 	if err := json.Unmarshal(raw, &v); err != nil {
 		t.Fatal(err)
 	}
-	got := v.Provenance.Config.MaxParticipationBps
-	if got == nil {
-		t.Fatalf("receipt lacks provenance.config.max_participation_bps")
-	}
-	if *got != 1000 {
-		t.Fatalf("court must default --max-participation-bps to 1000 (10%% of bar volume), receipt records %d", *got)
+	if got := v.Payload.MaxParticipationBps.Int64(); got != 1000 {
+		t.Fatalf("court must default --max-participation-bps to 1000 (10%% of bar volume), receipt records %d", got)
 	}
 }

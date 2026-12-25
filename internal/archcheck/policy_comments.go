@@ -14,15 +14,6 @@ var (
 
 var scopeBModules = map[string]bool{
 	".":          true,
-	"fixed":      true,
-	"timeline":   true,
-	"instrument": true,
-	"strategy":   true,
-	"data":       true,
-	"engine":     true,
-	"court":      true,
-	"report":     true,
-	"broker":     true,
 	"examples":   true,
 	"benchmarks": true,
 }

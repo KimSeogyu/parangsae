@@ -4,32 +4,53 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/KimSeogyu/parangsae/internal/broker/kis"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/pit"
-	"github.com/KimSeogyu/parangsae/internal/streamjsonl"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/venue/kis"
 )
 
-func barToOHLC(b pit.MarketBar) streamjsonl.OHLC {
-	return streamjsonl.OHLC{Open: b.RawOpen, High: b.RawHigh, Low: b.RawLow, Close: b.RawClose}
+func isKRXBoard(b spec.Board) bool {
+	return b == spec.BoardKOSPI || b == spec.BoardKOSDAQ || b == spec.BoardETF
 }
 
-func sameMarketBarOHLCV(a, b pit.MarketBar) bool {
-	ah := a.IsHalted || a.RawOpen.IsZero() || a.Volume.IsZero()
-	bh := b.IsHalted || b.RawOpen.IsZero() || b.Volume.IsZero()
-	return a.RawOpen == b.RawOpen &&
-		a.RawHigh == b.RawHigh &&
-		a.RawLow == b.RawLow &&
-		a.RawClose == b.RawClose &&
+func isBarHalted(b timeline.BarPayload) bool {
+	return b.Flags&timeline.FactFlagBarHalted != 0 || b.Open.IsZero() || b.Volume.IsZero()
+}
+
+func isBarDelisted(b timeline.BarPayload) bool {
+	return b.Flags&timeline.FactFlagBarDelisted != 0
+}
+
+func isBarVerifiedRaw(b timeline.BarPayload) bool {
+	return b.Flags&timeline.FactFlagBarVerifiedRaw != 0
+}
+
+func setBarFlag(flags, mask uint16, on bool) uint16 {
+	if on {
+		return flags | mask
+	}
+	return flags &^ mask
+}
+
+func isBarOHLCValid(b timeline.BarPayload) bool {
+	return b.Open.Sign() > 0 && b.High.Sign() > 0 && b.Low.Sign() > 0 && b.Close.Sign() > 0 &&
+		b.Low.Cmp(b.Open) <= 0 && b.Low.Cmp(b.Close) <= 0 &&
+		b.Open.Cmp(b.High) <= 0 && b.Close.Cmp(b.High) <= 0
+}
+
+func sameMarketBarOHLCV(a, b timeline.BarPayload) bool {
+	return a.Open == b.Open &&
+		a.High == b.High &&
+		a.Low == b.Low &&
+		a.Close == b.Close &&
 		a.Volume == b.Volume &&
-		ah == bh
+		isBarHalted(a) == isBarHalted(b)
 }
 
-func dedupAndSortMarketBars(symbol string, in []pit.MarketBar) ([]pit.MarketBar, error) {
-	byDate := make(map[int]pit.MarketBar, len(in))
-	out := make([]pit.MarketBar, 0, len(in))
+func dedupAndSortMarketBars(symbol string, in []timeline.BarPayload) ([]timeline.BarPayload, error) {
+	byDate := make(map[int]timeline.BarPayload, len(in))
+	out := make([]timeline.BarPayload, 0, len(in))
 	for _, b := range in {
 		if b.Date.IsZero() {
 			return nil, fmt.Errorf("reconcile %s: bar has zero date", symbol)
@@ -126,7 +147,7 @@ func indexCorpActions(req reconcileRequest) (corpActionIndex, error) {
 	return idx, nil
 }
 
-func applyDelistFlags(bars []pit.MarketBar, delist DelistInfo) timeline.Date {
+func applyDelistFlags(bars []timeline.BarPayload, delist DelistInfo) timeline.Date {
 	if !delist.IsDelisted {
 		return timeline.Date{}
 	}
@@ -136,7 +157,7 @@ func applyDelistFlags(bars []pit.MarketBar, delist DelistInfo) timeline.Date {
 	}
 	var tLast timeline.Date
 	for i := range bars {
-		if !bars[i].IsDelisted && !bars[i].IsHalted {
+		if !isBarDelisted(bars[i]) && !isBarHalted(bars[i]) {
 			tLast = bars[i].Date
 		}
 	}
@@ -144,14 +165,16 @@ func applyDelistFlags(bars []pit.MarketBar, delist DelistInfo) timeline.Date {
 	if tLast.IsZero() {
 		return timeline.Date{}
 	}
-	return instrument.AddKRXTradingDays(tLast, 1)
+	cal, _ := spec.CalendarByName("KRX")
+	return cal.AddTradingDays(tLast, 1)
 }
 
-func markDelistedFrom(bars []pit.MarketBar, ref timeline.Date, strictlyAfter bool) {
+func markDelistedFrom(bars []timeline.BarPayload, ref timeline.Date, strictlyAfter bool) {
 	for i := range bars {
 		match := ref.IsZero() || (!strictlyAfter && !bars[i].Date.Before(ref)) || (strictlyAfter && bars[i].Date.After(ref))
 		if match {
-			bars[i].IsDelisted, bars[i].VerifiedRaw = true, false
+			bars[i].Flags = setBarFlag(bars[i].Flags, timeline.FactFlagBarDelisted, true)
+			bars[i].Flags = setBarFlag(bars[i].Flags, timeline.FactFlagBarVerifiedRaw, false)
 		}
 	}
 }

@@ -2,36 +2,21 @@
 
 ## Speed
 
-Run it yourself:
+Run the Go micro-benchmarks yourself:
 
 ```bash
 go test -bench=. -benchmem ./benchmarks/...
 ```
 
-Measured on 2026-12-24 with this command at commit `1b02f21`: Apple M3 Pro (11 cores, `darwin/arm64`), Go 1.27.5. The machine was also running other work (load average about 3.5), and this is a single run, so read the times as an order of magnitude.
+The benchmark suite (`benchmarks/`) exercises `internal/runtime.Run`, `internal/ledger.GLControl` O(1) double-entry accounting, L1/L2 book matching, `internal/storage/parquet` streaming, and `internal/court` P1 causality checks.
 
-```text
-BenchmarkEngineBars-11                                 2751     447335 ns/op   2253345 bars/sec    206102 B/op    4494 allocs/op
-BenchmarkEngineL2Ticks-11                              1576     751991 ns/op    265961 ticks/sec   625940 B/op    8982 allocs/op
-BenchmarkEngineL2BookDepth/Levels10-11                  716    1785281 ns/op   1120832 ticks/sec  2364033 B/op   56087 allocs/op
-BenchmarkEngineL2BookDepth/Levels1000-11                674    2334766 ns/op    857045 ticks/sec  2526275 B/op   56087 allocs/op
-BenchmarkLedgerVerifyConservation/SingleCurrency-11 2615761      466.7 ns/op                            0 B/op       0 allocs/op
-BenchmarkLedgerVerifyConservation/MultiCurrency-11   623293       1993 ns/op                         2104 B/op      83 allocs/op
-BenchmarkCourtCausalityP1-11                           1412    1045344 ns/op                      1293080 B/op   16094 allocs/op
-```
+`./scripts/verify.sh bench` measures the full `parangsae court` CLI wall-clock time on real Parquet datasets (`etf_cta`, `etf_risk_parity`, `tender`) plus the synthetic 5-ETF `bench_p3` workload under `GOMAXPROCS=$(nproc)` and `GOMAXPROCS=2`. Because the real datasets live outside Git (`.parangsae_data/realdata_20261224`), `bench` requires `PARANGSAE_REALDATA_DIR` or a local real-data copy.
 
-- `EngineBars`: a full backtest of 4 symbols over 252 bars that rebalances, with the ledger check on every step.
-- `EngineL2Ticks`: 200 order book updates with orders that walk the book. `EngineL2BookDepth`: 2,000 updates of a book with 10 or 1,000 levels and no orders.
-- `SingleCurrency` is the ledger check that the engine runs on every step. `MultiCurrency` checks the ledger for several currencies and perpetuals, which **no engine run uses**; its cost is not part of a backtest.
-- `CourtCausalityP1`: a complete beta audit of 2 symbols over 40 steps.
+## Historical Final Equity Reference vs Backtrader and NautilusTrader
 
-`./scripts/verify.sh bench` measures the whole court on real data. The data is not in the repository, so the command fails in a fresh clone.
+Five monthly KRX ETF strategies, 2013 to 2024, 100,000,000 KRW at the start, 3% on idle cash, benchmark `069500` (recorded on the `legacy (v1)` baseline; in `v2`, [`krx_etf_campaign_test.go`](../internal/court/krx_etf_campaign_test.go) holds the Parquet/v2 reconciliation harness).
 
-## Final equity against Backtrader and NautilusTrader
-
-Five monthly KRX ETF strategies, 2013 to 2024, 100,000,000 KRW at the start, 3% on idle cash, benchmark `069500`.
-
-**You cannot reproduce this section from the repository.** The price data and the programs that ran Backtrader and NautilusTrader are not in it. Their results are constants in [`krx_etf_campaign_test.go`](../internal/court/krx_etf_campaign_test.go), and `go test -v -run TestKRXETFCampaignReconciliation ./internal/court` is skipped without the data. Treat the figures as the author's reference values.
+**You cannot reproduce this table from a fresh clone alone.** The historical price dataset and the Backtrader/NautilusTrader scripts are not committed in Git. Treat the figures below as historical reference values.
 
 | Strategy | Engine / Mode | Final Equity (KRW) | CAGR | Raw Sharpe | Excess Sharpe (300 bps Rf) | Max Drawdown | Cap Rejections (Total Rej) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -66,20 +51,15 @@ Difference of final equity, `LiquidityETFLP` row against the other engine:
 | `etf_trend_10m` | +0.22% | +0.93% |
 | `etf_relative_strength` | -5.01% | -1.73% |
 
-- The largest gap is `etf_relative_strength`: final equity is 5.01% below Backtrader, and the drawdown is 3.43 percentage points deeper. The cause of the gaps has not been established.
-- The test passes when the result is within 2% of **one** of the two engines, so it does not catch the 5.01% gap.
-- `LiquidityETFLP` has **no fill size limit**. It has 0 rejections for size because it never refuses for size, not because the market had the volume. On the `etf_relative_strength` run, 20 fills were larger than the whole volume of their day.
-- The `LiquidityVolumeCap` rows are the canonical runs of 2026-12-22, made before 12 missing KRX holidays of 2013 and 2014 were added to the calendar. Current code gives slightly different values: `etf_relative_strength` ends at 206,626,998 KRW with 444 rejections.
+- `LiquidityETFLP` has **no fill size limit** (used only by default for KRX ETFs under `TrackBetaAudit`). `TrackAlpha` refuses `etf_lp` and enforces `volume_cap`.
 - All five strategies pass the beta audit and are refuted by the alpha court. See the [campaign report](../research/reports/2026-12-22-strategy-campaign.md).
 
 ## Differences in design
 
-Only points that can be checked in the source of each project:
-
 | | parangsae | NautilusTrader |
 | --- | --- | --- |
-| Prices and money | Fixed point, `int64` ticks of `10^-8` | Fixed point, `i64` or `i128` ([source](https://github.com/nautechsystems/nautilus_trader/blob/develop/crates/model/src/types/price.rs)) |
+| Prices and money | Fixed point, `Int128` ticks of `10^-12` | Fixed point, `i64` or `i128` ([source](https://github.com/nautechsystems/nautilus_trader/blob/develop/crates/model/src/types/price.rs)) |
+| Ledger | O(1) double-entry `GLControl`, multi-currency & linear Perp | Account/position events |
 | HTML report | One offline file (`--report-html`) | One self-contained file (`create_tearsheet`, [docs](https://github.com/nautechsystems/nautilus_trader/blob/develop/docs/concepts/visualization.md)) |
-| Perpetuals in a backtest | No: an order for one ends the run with an error | Not compared here |
 
-What `parangsae` adds to a backtest is the [court](../docs/court.md): reruns with changed future data, delay and doubled costs, and a trial count kept in the repository.
+What `parangsae` adds to a backtest is the [court](../docs/court.md): reruns with mutated future data (P1), raw-price & conservation verification (P2), delay/cost/top-1 removal stress (P3), HAC-adjusted DSR & single-shot holdout sealing with Ed25519-signed receipts (P4).

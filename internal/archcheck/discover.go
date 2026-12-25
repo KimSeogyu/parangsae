@@ -58,7 +58,7 @@ func (d *pkgDiscoverer) walk(path string, entry fs.DirEntry, err error) error {
 		return err
 	}
 	if entry.IsDir() {
-		if path != d.repoRoot && (shouldSkipDir(entry.Name()) || d.isRootOutputDir(path)) {
+		if path != d.repoRoot && (shouldSkipDir(entry.Name()) || path == filepath.Join(d.repoRoot, "target")) {
 			return filepath.SkipDir
 		}
 		return nil

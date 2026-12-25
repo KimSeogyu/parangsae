@@ -34,7 +34,6 @@ var (
 	knownEffects = map[string]bool{
 		"env":        true,
 		"fs_write":   true,
-		"net":        true,
 		"market_net": true,
 		"exec_net":   true,
 		"process":    true,
@@ -42,7 +41,6 @@ var (
 	knownCapabilities = map[string]bool{
 		"holdout_mint":      true,
 		"holdout_read":      true,
-		"live_order_submit": true,
 		"causal_combinator": true,
 		"fact_seal":         true,
 		"parquet_io":        true,

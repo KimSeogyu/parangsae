@@ -11,20 +11,24 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/KimSeogyu/parangsae/internal/spec"
 )
 
 func wp6RecordN(t *testing.T, path string, n int) {
 	t.Helper()
 	for i := 1; i <= n; i++ {
-		seq, err := RecordTrial(path, TrialRecord{
-			HypothesisID: fmt.Sprintf("H_WP6_%d", i),
-			PreregSHA256: strings.Repeat("a", 64),
-			DataSHA256:   strings.Repeat("b", 64),
-			Status:       "DEV",
-			Date:         "2026-12-22",
-		})
-		if err != nil || seq != i {
-			t.Fatalf("RecordTrial #%d: seq=%d err=%v", i, seq, err)
+		anchor, err := RecordTrialV2(path, TrialRecordV2{
+			AssetClass:        spec.AssetKRXEquity,
+			HypothesisID:      fmt.Sprintf("H_WP6_%d", i),
+			StrategyID:        "kr_etf_cta_v1",
+			PreregSHA256:      strings.Repeat("a", 64),
+			DevManifestSHA256: strings.Repeat("b", 64),
+			Status:            "DEV_PASS",
+			Date:              "2026-12-24",
+		}, true)
+		if err != nil || anchor.TrialSeq != i {
+			t.Fatalf("RecordTrialV2 #%d: anchor=%+v err=%v", i, anchor, err)
 		}
 	}
 }
@@ -44,11 +48,16 @@ func wp6AssertRefusedUnchanged(t *testing.T, path string, label string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadTrials(path); !errors.Is(err, ErrCorruptLedger) {
-		t.Fatalf("%s: ReadTrials must refuse the log with ErrCorruptLedger, got %v", label, err)
+	if _, err := ReadTrialLog(path); !errors.Is(err, ErrCorruptLedger) {
+		t.Fatalf("%s: ReadTrialLog must refuse the log with ErrCorruptLedger, got %v", label, err)
 	}
-	if _, err := RecordTrial(path, TrialRecord{HypothesisID: "H_WP6_NEXT", PreregSHA256: "p", Status: "DEV"}); !errors.Is(err, ErrCorruptLedger) {
-		t.Fatalf("%s: RecordTrial must refuse to extend the log with ErrCorruptLedger, got %v", label, err)
+	if _, err := RecordTrialV2(path, TrialRecordV2{
+		AssetClass:   spec.AssetKRXEquity,
+		HypothesisID: "H_WP6_NEXT",
+		PreregSHA256: strings.Repeat("p", 64),
+		Status:       "DEV_PASS",
+	}, true); !errors.Is(err, ErrCorruptLedger) {
+		t.Fatalf("%s: RecordTrialV2 must refuse to extend the log with ErrCorruptLedger, got %v", label, err)
 	}
 	after, err := os.ReadFile(path)
 	if err != nil {

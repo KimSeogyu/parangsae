@@ -1,8 +1,10 @@
 package timeline
 
 import (
-	"fmt"
+	"bytes"
 	"sort"
+
+	"github.com/KimSeogyu/parangsae/internal/fixed"
 )
 
 type Observation[T any] struct {
@@ -17,32 +19,36 @@ func NewObservation[T any](ts Timestamps, value T) Observation[T] {
 func (o Observation[T]) Timestamps() Timestamps { return o.ts }
 
 type Causal[T any] struct {
-	available AvailableTs
+	available int64
 	value     T
 	sealed    bool
-	mutable   bool
 }
 
+func (Causal[T]) CausalMarker() {}
+
 func (o Observation[T]) CausalAt(decision DecisionTime) (Causal[T], bool) {
-	if o.ts.Available.Micros() > decision.Micros() {
+	if o.ts.SourceAvailable > int64(decision.Micros()) {
 		return Causal[T]{}, false
 	}
-	mut := isMutablePayload(o.value)
-	val := o.value
-	if mut {
-		if cloned, ok := clonePayload(o.value).(T); ok {
-			val = cloned
-		}
-	}
-	return Causal[T]{
-		available: o.ts.Available,
-		value:     val,
-		sealed:    true,
-		mutable:   mut,
-	}, true
+	return Causal[T]{available: o.ts.SourceAvailable, value: o.value, sealed: true}, true
+}
+
+func SealFact[T any](avail int64, v T) Causal[T] {
+	return Causal[T]{available: avail, value: v, sealed: true}
+}
+
+func SealDerived[T any](avail int64, v T) Causal[T] {
+	return Causal[T]{available: avail, value: v, sealed: true}
 }
 
 func (c Causal[T]) Available() AvailableTs {
+	if !c.sealed {
+		panic("timeline: unsealed Causal value")
+	}
+	return NewAvailableTs(UtcMicros(c.available))
+}
+
+func (c Causal[T]) AvailableTs() int64 {
 	if !c.sealed {
 		panic("timeline: unsealed Causal value")
 	}
@@ -53,69 +59,127 @@ func (c Causal[T]) Value() T {
 	if !c.sealed {
 		panic("timeline: unsealed Causal value")
 	}
-	if !c.mutable {
-		return c.value
-	}
-	if cloned, ok := clonePayload(c.value).(T); ok {
-		return cloned
-	}
 	return c.value
 }
 
-type FactKind uint8
+func NewBarFact(ts Timestamps, key uint32, p BarPayload) Fact {
+	return Fact{TS: ts, InstrumentKey: key, Flags: p.Flags, Kind: FactBar, Slots: [6]fixed.Int128{p.Open, p.High, p.Low, p.Close, p.Volume, p.PrevClose}}
+}
 
-const (
-	FactBar FactKind = iota + 1
-	FactDisclosure
-	FactCorpAction
-	FactOrderUpdate
-	FactSettlement
-	FactRiskHalt
-	FactFundamental
-	FactSeries
-	FactTradeTick
-	FactQuoteL1
-	FactOrderBookL2
-)
+func NewTradeTickFact(ts Timestamps, key uint32, p TradeTickPayload) Fact {
+	return Fact{TS: ts, InstrumentKey: key, Kind: FactTradeTick, Slots: [6]fixed.Int128{p.Price, p.Qty, fixed.Int128FromRaw(int64(p.AggressorSide)), uint64ToSlot(p.Sequence)}}
+}
 
-type Fact struct {
-	TS      Timestamps
-	Seq     uint64
-	Symbol  string
-	Kind    FactKind
-	Payload any
+func NewQuoteL1Fact(ts Timestamps, key uint32, p QuoteL1Payload) Fact {
+	return Fact{TS: ts, InstrumentKey: key, Kind: FactQuoteL1, Slots: [6]fixed.Int128{p.BidPrice, p.BidQty, p.AskPrice, p.AskQty}}
+}
+
+func NewFundingRateFact(ts Timestamps, key uint32, rate, override fixed.Int128) Fact {
+	return Fact{TS: ts, InstrumentKey: key, Kind: FactFundingRate, Slots: [6]fixed.Int128{rate, override}}
+}
+
+func NewSettledFundingRateFact(ts Timestamps, key uint32, settled fixed.Int128, meta ControlMeta) Fact {
+	return Fact{TS: ts, InstrumentKey: key, Flags: FactFlagFundingSettledOverride, Kind: FactFundingRate, Slots: [6]fixed.Int128{1: settled}, aux: &sparseFact{hasControl: true, control: cloneControlMeta(meta)}}
+}
+
+func NewMarkIndexFact(ts Timestamps, key uint32, p MarkIndexPayload) Fact {
+	return Fact{TS: ts, InstrumentKey: key, Kind: FactMarkIndex, Slots: [6]fixed.Int128{p.Mark, p.Index, p.UnderlyingRefClose}}
+}
+
+func NewFXRateFact(ts Timestamps, key uint32, rate fixed.Int128) Fact {
+	return Fact{TS: ts, InstrumentKey: key, Kind: FactFXRate, Slots: [6]fixed.Int128{rate}}
+}
+
+func NewUniverseStatusFact(ts Timestamps, key uint32, status uint8) Fact {
+	return Fact{TS: ts, InstrumentKey: key, Kind: FactUniverseStatus, Slots: [6]fixed.Int128{fixed.Int128FromRaw(int64(status))}}
+}
+
+func NewSeriesFact(ts Timestamps, key uint32, p SeriesPayload) Fact {
+	return Fact{TS: ts, InstrumentKey: key, Kind: FactSeries, Slots: [6]fixed.Int128{p.Value}, aux: &sparseFact{series: p}}
+}
+
+func NewBookL2SnapshotFact(ts Timestamps, key uint32, seq uint64, p BookL2Payload) Fact {
+	return Fact{TS: ts, InstrumentKey: key, Kind: FactBookL2Snapshot, Slots: [6]fixed.Int128{uint64ToSlot(seq)}, aux: &sparseFact{bids: cloneBookLevels(p.Bids), asks: cloneBookLevels(p.Asks), bookSeq: seq}}
+}
+
+func NewBookL2DeltaFact(ts Timestamps, key uint32, seq uint64, p BookL2Payload) Fact {
+	return Fact{TS: ts, InstrumentKey: key, Kind: FactBookL2Delta, Slots: [6]fixed.Int128{uint64ToSlot(seq)}, aux: &sparseFact{bids: cloneBookLevels(p.Bids), asks: cloneBookLevels(p.Asks), bookSeq: seq}}
+}
+
+func NewDisclosureFact(ts Timestamps, key uint32, meta DisclosureMeta, rawJSON []byte) Fact {
+	return Fact{TS: ts, InstrumentKey: key, Kind: FactDisclosure, aux: &sparseFact{disclosureMeta: meta, disclosureJSON: bytes.Clone(rawJSON)}}
+}
+
+func NewCorpActionFact(ts Timestamps, key uint32, p CorpActionPayload) Fact {
+	return Fact{TS: ts, InstrumentKey: key, Kind: FactCorpAction, aux: &sparseFact{corpAction: cloneCorpActionPayload(p)}}
+}
+
+func NewSettledCorpActionFact(ts Timestamps, key uint32, p CorpActionPayload, meta ControlMeta) Fact {
+	return Fact{TS: ts, InstrumentKey: key, Flags: FactFlagCorpActionSettled, Kind: FactCorpAction, aux: &sparseFact{corpAction: cloneCorpActionPayload(p), hasControl: true, control: cloneControlMeta(meta)}}
+}
+
+func NewHorizonWatermarkFact(ts Timestamps, clockOffsetUs int64, barrier bool) Fact {
+	var flags uint16
+	if barrier {
+		flags = FactFlagDecisionBarrier
+	}
+	return Fact{TS: ts, Flags: flags, Kind: FactHorizonWatermark, Slots: [6]fixed.Int128{fixed.Int128FromRaw(clockOffsetUs)}}
+}
+
+func NewControlFact(ts Timestamps, kind FactKind, key uint32, meta ControlMeta) Fact {
+	return Fact{TS: ts, InstrumentKey: key, Kind: kind, aux: &sparseFact{hasControl: true, control: cloneControlMeta(meta)}}
+}
+
+func (f Fact) WithWarmup() Fact {
+	f.Flags |= FactFlagWarmup
+	return f
 }
 
 func validateFactTS(f Fact) error {
-	if f.TS.Event.Micros() <= 0 || f.TS.Available.Micros() <= 0 {
+	if f.TS.SourceEvent <= 0 || f.TS.SourceAvailable <= 0 {
 		return ErrInvalidTimestamp
 	}
-	if f.TS.Available.Micros() < f.TS.Event.Micros() {
+	if f.TS.SourceAvailable < f.TS.SourceEvent {
 		return ErrAcausalTimestamp
 	}
 	return nil
 }
 
 func factLess(a, b Fact) bool {
-	if a.TS.Available.Micros() != b.TS.Available.Micros() {
-		return a.TS.Available.Micros() < b.TS.Available.Micros()
+	if a.TS.SourceAvailable != b.TS.SourceAvailable {
+		return a.TS.SourceAvailable < b.TS.SourceAvailable
 	}
-	if a.TS.Event.Micros() != b.TS.Event.Micros() {
-		return a.TS.Event.Micros() < b.TS.Event.Micros()
+	if pA, pB := FactKindPriority(a.Kind), FactKindPriority(b.Kind); pA != pB {
+		return pA < pB
 	}
-	if a.Seq != b.Seq {
-		return a.Seq < b.Seq
+	if a.TS.SourceEvent != b.TS.SourceEvent {
+		return a.TS.SourceEvent < b.TS.SourceEvent
 	}
-	if a.Kind != b.Kind {
-		return a.Kind < b.Kind
+	if a.InstrumentKey != b.InstrumentKey {
+		return a.InstrumentKey < b.InstrumentKey
 	}
-	if a.Symbol != b.Symbol {
-		return a.Symbol < b.Symbol
+	if dA, dB := FactDiscriminator(a), FactDiscriminator(b); dA != dB {
+		return dA < dB
 	}
-	if a.TS.Received.Micros() != b.TS.Received.Micros() {
-		return a.TS.Received.Micros() < b.TS.Received.Micros()
+	if a.TS.IngestSeq != b.TS.IngestSeq {
+		return a.TS.IngestSeq < b.TS.IngestSeq
 	}
-	return fmt.Sprintf("%T:%#v", a.Payload, a.Payload) < fmt.Sprintf("%T:%#v", b.Payload, b.Payload)
+	return factTieLess(a, b)
+}
+
+func factTieLess(a, b Fact) bool {
+	if a.TS.LocalReceived != b.TS.LocalReceived {
+		return a.TS.LocalReceived < b.TS.LocalReceived
+	}
+	if a.Flags != b.Flags {
+		return a.Flags < b.Flags
+	}
+	for i := range a.Slots {
+		if c := a.Slots[i].Cmp(b.Slots[i]); c != 0 {
+			return c < 0
+		}
+	}
+	return false
 }
 
 type Stream struct {
@@ -164,14 +228,14 @@ func (s *Stream) FirstAvailable() (AvailableTs, bool) {
 	if s.Len() == 0 {
 		return AvailableTs{}, false
 	}
-	return s.at(0).TS.Available, true
+	return NewAvailableTs(UtcMicros(s.at(0).TS.SourceAvailable)), true
 }
 
 func (s *Stream) LastAvailable() (AvailableTs, bool) {
 	if s.Len() == 0 {
 		return AvailableTs{}, false
 	}
-	return s.at(s.Len() - 1).TS.Available, true
+	return NewAvailableTs(UtcMicros(s.at(s.Len() - 1).TS.SourceAvailable)), true
 }
 
 func (s *Stream) Cursor() StreamCursor {
@@ -183,46 +247,28 @@ func (c *StreamCursor) NextAt(decision DecisionTime) (Causal[Fact], bool) {
 		return Causal[Fact]{}, false
 	}
 	f := *c.stream.at(c.idx)
-	if f.TS.Available.Micros() > decision.Micros() {
+	if f.TS.SourceAvailable > int64(decision.Micros()) {
 		return Causal[Fact]{}, false
 	}
 	c.idx++
-	mut := isMutablePayload(f.Payload)
-	if mut {
-		f.Payload = clonePayload(f.Payload)
-	}
-	return Causal[Fact]{
-		available: f.TS.Available,
-		value:     f,
-		sealed:    true,
-		mutable:   mut,
-	}, true
+	return SealFact(f.TS.SourceAvailable, cloneFact(f)), true
 }
 
 func (s *Stream) CausalSlice(decision DecisionTime) []Causal[Fact] {
 	if s.Len() == 0 {
 		return nil
 	}
-	n := s.firstIndex(func(f *Fact) bool { return f.TS.Available.Micros() > decision.Micros() })
+	n := s.firstIndex(func(f *Fact) bool { return f.TS.SourceAvailable > int64(decision.Micros()) })
 	out := make([]Causal[Fact], n)
 	for i := range out {
 		f := *s.at(i)
-		mut := isMutablePayload(f.Payload)
-		if mut {
-			f.Payload = clonePayload(f.Payload)
-		}
-		out[i] = Causal[Fact]{
-			available: f.TS.Available,
-			value:     f,
-			sealed:    true,
-			mutable:   mut,
-		}
+		out[i] = SealFact(f.TS.SourceAvailable, cloneFact(f))
 	}
 	return out
 }
 
 func (s *Stream) startsDecision(i int) bool {
-	return i == 0 || s.at(i).TS.Available != s.at(i-1).TS.Available
+	return i == 0 || s.at(i).TS.SourceAvailable != s.at(i-1).TS.SourceAvailable
 }
 
 func (s *Stream) DecisionTimes() []DecisionTime {
@@ -238,30 +284,8 @@ func (s *Stream) DecisionTimes() []DecisionTime {
 	out := make([]DecisionTime, 0, n)
 	for i := range s.Len() {
 		if s.startsDecision(i) {
-			out = append(out, NewDecisionTime(s.at(i).TS.Available.Micros()))
+			out = append(out, NewDecisionTime(UtcMicros(s.at(i).TS.SourceAvailable)))
 		}
 	}
 	return out
-}
-
-func (s *Stream) cloneRange(from, to int) *Stream {
-	cp := make([]Fact, to-from)
-	for i := range cp {
-		cp[i] = cloneFact(*s.at(from + i))
-	}
-	return &Stream{facts: cp}
-}
-
-func (s *Stream) FilterBefore(cutoff DecisionTime) *Stream {
-	if s.Len() == 0 {
-		return &Stream{}
-	}
-	return s.cloneRange(0, s.firstIndex(func(f *Fact) bool { return f.TS.Available.Micros() >= cutoff.Micros() }))
-}
-
-func (s *Stream) FilterFrom(start DecisionTime) *Stream {
-	if s.Len() == 0 {
-		return &Stream{}
-	}
-	return s.cloneRange(s.firstIndex(func(f *Fact) bool { return f.TS.Available.Micros() >= start.Micros() }), s.Len())
 }

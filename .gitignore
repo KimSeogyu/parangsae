@@ -26,7 +26,7 @@
 
 # Local market data and forward paper caches
 /data/*
-!/data/*.go
+/.parangsae_data/
 
 # Python bytecode from guardrail scripts
 __pycache__/

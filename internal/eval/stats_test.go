@@ -76,7 +76,7 @@ func TestCompensatedMeanAndScaleRelativeDispersionGuard(t *testing.T) {
 }
 
 func TestIdleCashZeroTradeYieldsZeroExcessSharpeAndDSR(t *testing.T) {
-	rate := fixed.NewBps(350)
+	rate := fixed.MustBps(350)
 	sessionDates := []timeline.Date{
 		timeline.MakeDate(2024, time.September, 9),
 		timeline.MakeDate(2024, time.September, 10),
@@ -95,13 +95,20 @@ func TestIdleCashZeroTradeYieldsZeroExcessSharpeAndDSR(t *testing.T) {
 		timeline.MakeDate(2024, time.October, 4),
 	}
 
-	cashTicks := int64(100_000_000) * fixed.Scale
+	cashTicks := int64(100_000) * fixed.Scale
 	var dates []timeline.Date
 	var eqTicks []int64
 	for i, d := range sessionDates {
 		if i > 0 {
 			days := d.DaysSince(sessionDates[i-1])
-			inc, err := fixed.MulDivFloor(cashTicks, rate.Int64()*days, fixed.BpsDenom*365)
+			inc128, err := fixed.Int128FromRaw(cashTicks).MulDivFloor(
+				fixed.Int128FromRaw(rate.Int64()*days),
+				fixed.Int128FromRaw(fixed.BpsDenom*365),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inc, err := inc128.RawToInt64()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,9 +142,9 @@ func TestIdleCashZeroTradeYieldsZeroExcessSharpeAndDSR(t *testing.T) {
 	base := timeline.MakeDate(2024, time.January, 5)
 	for k := 0; k <= 10; k++ {
 		weeklyDates = append(weeklyDates, base.AddDays(7*k))
-		weeklyEq = append(weeklyEq, int64(10_000_000+k*100_000)*fixed.Scale)
+		weeklyEq = append(weeklyEq, int64(100_000+k*1_000)*fixed.Scale)
 	}
-	_, weeklyPPY := DailyExcessReturns(weeklyDates, weeklyEq, fixed.NewBps(0))
+	_, weeklyPPY := DailyExcessReturns(weeklyDates, weeklyEq, fixed.MustBps(0))
 	if math.Abs(weeklyPPY-(365.25/7.0)) > 1e-9 {
 		t.Fatalf("weekly periodsPerYear = %v, want %v", weeklyPPY, 365.25/7.0)
 	}
@@ -149,9 +156,9 @@ func TestIdleCashZeroTradeYieldsZeroExcessSharpeAndDSR(t *testing.T) {
 		d := timeline.MakeDate(2023+(k/12), time.Month((k%12)+1), 1)
 		_ = mStart
 		monthlyDates = append(monthlyDates, d)
-		monthlyEq = append(monthlyEq, int64(10_000_000+k*200_000)*fixed.Scale)
+		monthlyEq = append(monthlyEq, int64(100_000+k*2_000)*fixed.Scale)
 	}
-	_, monthlyPPY := DailyExcessReturns(monthlyDates, monthlyEq, fixed.NewBps(0))
+	_, monthlyPPY := DailyExcessReturns(monthlyDates, monthlyEq, fixed.MustBps(0))
 	if math.Abs(monthlyPPY-(365.25*12.0/365.0)) > 1e-9 {
 		t.Fatalf("monthly periodsPerYear = %v, want %v", monthlyPPY, 365.25*12.0/365.0)
 	}
@@ -262,12 +269,12 @@ func TestWipeoutDailyExcessReturnsPSRCliffScaleInvarianceAndNegativeMaxDD(t *tes
 	dates := make([]timeline.Date, 252)
 	eqTicks := make([]int64, 252)
 	dates[0] = baseDate
-	eqTicks[0] = 100_000_000 * fixed.Scale
+	eqTicks[0] = 100_000 * fixed.Scale
 	for i := 1; i < 252; i++ {
 		dates[i] = baseDate.AddDays(i)
 		eqTicks[i] = 0
 	}
-	ex, ppy := DailyExcessReturns(dates, eqTicks, fixed.NewBps(350))
+	ex, ppy := DailyExcessReturns(dates, eqTicks, fixed.MustBps(350))
 	if len(ex) != 251 {
 		t.Fatalf("post-wipeout DailyExcessReturns len = %d, want 251", len(ex))
 	}
@@ -283,7 +290,7 @@ func TestWipeoutDailyExcessReturnsPSRCliffScaleInvarianceAndNegativeMaxDD(t *tes
 		baseDate.AddDays(4),
 	}
 	leadEq := []int64{0, 0, 100 * fixed.Scale, 110 * fixed.Scale, 121 * fixed.Scale}
-	leadEx, _ := DailyExcessReturns(leadDates, leadEq, fixed.NewBps(0))
+	leadEx, _ := DailyExcessReturns(leadDates, leadEq, fixed.MustBps(0))
 	if len(leadEx) != 2 || math.Abs(leadEx[0]-0.10) > 1e-12 || math.Abs(leadEx[1]-0.10) > 1e-12 {
 		t.Fatalf("leading-zero DailyExcessReturns = %v, want [0.10, 0.10]", leadEx)
 	}

@@ -1,57 +1,87 @@
 package court
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/forward"
-	"github.com/KimSeogyu/parangsae/internal/timeline"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
 )
-
-type wp6NamedStrat struct {
-	multiTradeStrat
-	name string
-}
-
-func (s *wp6NamedStrat) Name() string { return s.name }
-
-func wp6ShiftedHoldout() *timeline.Stream {
-	var facts []timeline.Fact
-	seq := uint64(1)
-	for _, d := range wp6KRXSessions(timeline.MakeDate(2025, time.March, 10), 40) {
-		facts = append(facts, mkCourtBarFact(seq, d, "009990", 10_000, 0, true))
-		seq++
-	}
-	s, err := timeline.NewStream(facts)
-	if err != nil {
-		panic(err)
-	}
-	return s
-}
 
 func TestWP6HoldoutSealIsWindowGlobalAcrossStrategyNames(t *testing.T) {
 	trialLog := canonicalTestLog(t)
-	unlock := func(hyp, prereg, name string, hold *timeline.Stream) (Verdict, error) {
-		return Judge(TrialRequest{
-			HypothesisID:    hyp,
-			PreregSHA256:    prereg,
-			DataSHA256:      strings.Repeat("d", 64),
-			TrialLog:        trialLog,
-			Stream:          buildSyntheticEdgeStream(2024),
-			StrategyFactory: func() engine.Strategy { return &wp6NamedStrat{name: name} },
-			Config:          defaultCourtTestConfig(),
-			UnlockHoldout:   true,
-			HoldoutStream:   hold,
-		})
+	preregA := preregPathFor(trialLog)
+	preregB := filepath.Join(filepath.Dir(preregA), "prereg_b.md")
+	if err := os.WriteFile(preregB, []byte("# prereg B\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	first, err := unlock("H_WP6_SEAL_A", strings.Repeat("a", 64), "strat_a", buildSyntheticEdgeStream(2025))
-	if err != nil || first.Holdout == nil || !first.Holdout.Evaluated {
-		t.Fatalf("first unlock must evaluate the holdout, err=%v:\n%s", err, FormatVerdict(first))
+
+	fac := newTestSplitFactFactory()
+	devFacts, devMeta := buildSyntheticEdgeDataset(t, 2024, "dev")
+	holdFacts, holdMeta := buildSyntheticEdgeDataset(t, 2025, "holdout")
+	holdFactsB, holdMetaB := buildSyntheticEdgeDataset(t, 2025, "holdout")
+	const ninetyDaysUs = int64(90 * 24 * time.Hour / time.Microsecond)
+	for i := range holdFactsB {
+		holdFactsB[i].TS.SourceEvent += ninetyDaysUs
+		holdFactsB[i].TS.SourceAvailable += ninetyDaysUs
+		holdFactsB[i].TS.LocalReceived += ninetyDaysUs
 	}
-	if _, err := unlock("H_WP6_SEAL_B", strings.Repeat("b", 64), "strat_b", wp6ShiftedHoldout()); !errors.Is(err, forward.ErrHoldoutAlreadyUsed) {
-		t.Fatalf("a different strategy name, hypothesis, prereg and holdout stream over an overlapping window must stay sealed, got %v", err)
+	holdMetaB.ManifestSHA256 = strings.Repeat("9", 64)
+	holdMetaB.HoldoutStart = "2025-06-01"
+	holdMetaB.HoldoutEnd = "2026-03-31"
+	fac.addDataset("dev.manifest.json", devFacts, devMeta)
+	fac.addDataset("hold.manifest.json", holdFacts, holdMeta)
+	fac.addDataset("hold_b.manifest.json", holdFactsB, holdMetaB)
+
+	signer, kr := testKeyringAndSigner(t)
+
+	reqA := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	reqA.HypothesisID = "H_SEAL_A"
+	reqA.StrategyID = "strat_a"
+	reqA.TrialLog = trialLog
+	reqA.PreregPath = preregA
+	reqA.PreregSHA256 = ""
+	reqA.UnlockHoldout = true
+	reqA.HoldoutManifestPath = "hold.manifest.json"
+	reqA.HoldoutStart = "2025-01-01"
+	reqA.HoldoutEnd = "2025-12-31"
+	reqA.ReceiptSigner = signer
+	reqA.ReceiptKeyring = &kr
+	reqA.TrialLogCheckpoint = zeroPrefixCheckpoint()
+	reqA.StrategyFactory = func() runtime.Strategy {
+		inner := &multiTradeStrat{}
+		return &funcTestStrat{name: "strat_a", onFact: inner.OnFact, fn: inner.OnDecision}
+	}
+
+	first, err := Judge(context.Background(), reqA)
+	if err != nil || first.Status != StatusProvenValid {
+		t.Fatalf("first unlock must succeed with PROVEN_VALID, err=%v:\n%s", err, FormatVerdict(first))
+	}
+
+	reqB := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	reqB.HypothesisID = "H_SEAL_B"
+	reqB.StrategyID = "strat_b"
+	reqB.TrialLog = trialLog
+	reqB.PreregPath = preregB
+	reqB.PreregSHA256 = ""
+	reqB.UnlockHoldout = true
+	reqB.HoldoutManifestPath = "hold_b.manifest.json"
+	reqB.HoldoutStart = "2025-06-01"
+	reqB.HoldoutEnd = "2026-03-31"
+	reqB.ReceiptSigner = signer
+	reqB.ReceiptKeyring = &kr
+	reqB.TrialLogCheckpoint = zeroPrefixCheckpoint()
+	reqB.StrategyFactory = func() runtime.Strategy {
+		inner := &multiTradeStrat{}
+		return &funcTestStrat{name: "strat_b", onFact: inner.OnFact, fn: inner.OnDecision}
+	}
+
+	if _, err := Judge(context.Background(), reqB); !errors.Is(err, forward.ErrHoldoutAlreadyUsed) {
+		t.Fatalf("overlapping holdout unlock under a second strategy must fail with ErrHoldoutAlreadyUsed, got %v", err)
 	}
 }

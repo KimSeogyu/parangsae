@@ -39,7 +39,7 @@ func (c *typeCheckCtx) checkExtNetImports() {
 				continue
 			}
 			if c.isBlockedExtNetPkg(impPath) {
-				c.emit(c.fset.Position(impSpec.Pos()), "effect_net", fmt.Sprintf("module %s is not allowed net effect (external package %s)", c.unit.modName, impPath))
+				c.emit(c.fset.Position(impSpec.Pos()), "effect_market_net", fmt.Sprintf("module %s is not allowed market_net effect (external package %s)", c.unit.modName, impPath))
 			}
 		}
 	}
@@ -53,8 +53,11 @@ func (c *typeCheckCtx) checkUseObj(ident *ast.Ident, obj types.Object) {
 	if !c.allowNetWrite {
 		c.checkUseLiveSubmitMethod(pos, obj)
 	}
+	if !c.allowHoldoutMint && isPkgScopeObj(obj, c.forwardPkgPath, "NewHoldoutUnlockToken") {
+		c.emit(pos, "cap_holdout_mint", fmt.Sprintf("module %s may not reference %s.NewHoldoutUnlockToken without holdout_mint capability", c.unit.modName, c.forwardPkgPath))
+	}
 	if !c.allowHoldoutRead {
-		if sym, banned := isHoldoutProtectedObj(obj, c.enginePkgPath); banned {
+		if sym, banned := isHoldoutProtectedObj(obj, c.forwardPkgPath, c.parquetPkgPath); banned {
 			c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not reference %s without holdout_read capability", c.unit.modName, sym))
 		}
 	}
@@ -66,7 +69,7 @@ func (c *typeCheckCtx) checkUsePkgAccess(pos token.Position, ident *ast.Ident, o
 		c.emit(pos, "forbid_reflect", fmt.Sprintf("reflect reference %s.%s is forbidden in production code", pkgPath, obj.Name()))
 	}
 	if c.isBlockedExtNetPkg(pkgPath) {
-		c.emit(pos, "effect_net", fmt.Sprintf("module %s is not allowed net effect (%s.%s)", c.unit.modName, pkgPath, obj.Name()))
+		c.emit(pos, "effect_market_net", fmt.Sprintf("module %s is not allowed market_net effect (%s.%s)", c.unit.modName, pkgPath, obj.Name()))
 	}
 	if !c.allowTxSign && isTxSignImport(pkgPath) {
 		c.emit(pos, "cap_tx_sign", fmt.Sprintf("module %s may not reference %s.%s without tx_sign capability", c.unit.modName, pkgPath, obj.Name()))
@@ -80,7 +83,7 @@ func (c *typeCheckCtx) checkUsePkgScope(pos token.Position, ident *ast.Ident, ob
 	pkgPath := obj.Pkg().Path()
 	name := obj.Name()
 	if !c.allowNetRead && pkgPath == "syscall" && syscallNetCalls[name] {
-		c.emit(pos, "effect_net", fmt.Sprintf("module %s is not allowed net effect (syscall.%s)", c.unit.modName, name))
+		c.emit(pos, "effect_market_net", fmt.Sprintf("module %s is not allowed market_net effect (syscall.%s)", c.unit.modName, name))
 	}
 	if !c.allowProc && isDisallowedProcessCall(pkgPath, name) {
 		c.emit(pos, "effect_process", fmt.Sprintf("module %s is not allowed process effect (%s.%s)", c.unit.modName, pkgPath, name))
@@ -91,12 +94,22 @@ func (c *typeCheckCtx) checkUsePkgScope(pos token.Position, ident *ast.Ident, ob
 	if !c.allowFSW && isDisallowedFSWriteCall(pkgPath, name) {
 		c.emit(pos, "effect_fs_write", fmt.Sprintf("module %s is not allowed fs_write effect (%s.%s)", c.unit.modName, pkgPath, name))
 	}
+	c.checkUseFSWriteBypass(pos, pkgPath, name)
 	c.checkUseTimelineCaps(pos, obj)
 	if c.allowLocalIPC && !c.allowNetRead {
 		c.checkUseLocalIPCPkg(pos, ident, pkgPath, name)
 	}
 	if !c.allowNetWrite {
 		c.checkUseLiveSubmitPkg(pos, ident, obj)
+	}
+}
+
+func (c *typeCheckCtx) checkUseFSWriteBypass(pos token.Position, pkgPath, name string) {
+	if !c.allowFSW && pkgPath == c.forwardPkgPath && forwardFSWriteCalls[name] {
+		c.emit(pos, "effect_fs_write", fmt.Sprintf("module %s is not allowed fs_write effect (%s.%s)", c.unit.modName, pkgPath, name))
+	}
+	if pkgPath == c.secretsPkgPath && name == "WriteTokenCacheFile" && c.unit.modName != "internal/venue/kis" {
+		c.emit(pos, "effect_fs_write", fmt.Sprintf("module %s may not call %s.WriteTokenCacheFile (restricted to internal/venue/kis)", c.unit.modName, pkgPath))
 	}
 }
 
@@ -147,7 +160,7 @@ func (c *typeCheckCtx) checkUseLiveSubmitPkg(pos token.Position, ident *ast.Iden
 	pkgPath := obj.Pkg().Path()
 	name := obj.Name()
 	if isRPCOrSMTPImport(pkgPath) {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not use %s.%s without live_order_submit capability", c.unit.modName, pkgPath, name))
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not use %s.%s without exec_net effect", c.unit.modName, pkgPath, name))
 	}
 	c.checkUseLiveSubmitHTTP(pos, ident, pkgPath, name)
 	c.checkUseLiveSubmitDial(pos, ident, pkgPath, name)
@@ -158,20 +171,20 @@ func (c *typeCheckCtx) checkUseLiveSubmitHTTP(pos token.Position, ident *ast.Ide
 		return
 	}
 	if name == "Post" || name == "PostForm" || name == "ReadRequest" {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not call http.%s without live_order_submit capability", c.unit.modName, name))
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not call http.%s without exec_net effect", c.unit.modName, name))
 	}
 	if (name == "NewRequest" || name == "NewRequestWithContext") && !c.allowedNewReqIdents[ident] {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may only call http.%s with compile-time constant GET method and untyped nil body", c.unit.modName, name))
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may only call http.%s with compile-time constant GET method and untyped nil body", c.unit.modName, name))
 	}
 }
 
 func (c *typeCheckCtx) checkUseLiveSubmitDial(pos token.Position, ident *ast.Ident, pkgPath, name string) {
 	isLocalDialUnix := pkgPath == "net" && name == "DialUnix" && c.allowLocalIPC && c.allowedLocalIPCIdents[ident]
 	if isRawDialCall(pkgPath, name) && !isLocalDialUnix {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not use raw dialer %s.%s without live_order_submit capability", c.unit.modName, pkgPath, name))
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not use raw dialer %s.%s without exec_net effect", c.unit.modName, pkgPath, name))
 	}
 	if (pkgPath == "net" || pkgPath == "crypto/tls") && name == "Dialer" {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not reference %s.%s without live_order_submit capability", c.unit.modName, pkgPath, name))
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not reference %s.%s without exec_net effect", c.unit.modName, pkgPath, name))
 	}
 }
 
@@ -192,10 +205,10 @@ func (c *typeCheckCtx) checkUseLiveSubmitMethod(pos token.Position, obj types.Ob
 	}
 	recvType := derefUnalias(sig.Recv().Type())
 	if isNamedType(recvType, "net/http", "Client") && (fn.Name() == "Post" || fn.Name() == "PostForm") {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not call (*http.Client).%s without live_order_submit capability", c.unit.modName, fn.Name()))
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not call (*http.Client).%s without exec_net effect", c.unit.modName, fn.Name()))
 	}
 	if isDialerNamedType(recvType) && (fn.Name() == "Dial" || fn.Name() == "DialContext") {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not call Dialer.%s without live_order_submit capability", c.unit.modName, fn.Name()))
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not call Dialer.%s without exec_net effect", c.unit.modName, fn.Name()))
 	}
 }
 
@@ -225,7 +238,7 @@ func (c *typeCheckCtx) checkSelectionExtNetAndTxSign(pos token.Position, sel *ty
 	}
 	pkgPath := pkg.Path()
 	if c.isBlockedExtNetPkg(pkgPath) {
-		c.emit(pos, "effect_net", fmt.Sprintf("module %s is not allowed net effect (%s.%s)", c.unit.modName, pkgPath, sel.Obj().Name()))
+		c.emit(pos, "effect_market_net", fmt.Sprintf("module %s is not allowed market_net effect (%s.%s)", c.unit.modName, pkgPath, sel.Obj().Name()))
 	}
 	if !c.allowTxSign && isTxSignImport(pkgPath) {
 		c.emit(pos, "cap_tx_sign", fmt.Sprintf("module %s may not select %s.%s without tx_sign capability", c.unit.modName, pkgPath, sel.Obj().Name()))
@@ -279,10 +292,10 @@ func (c *typeCheckCtx) checkSelectionLiveSubmit(pos token.Position, sel *types.S
 		isHTTPTransport = true
 	}
 	if isHTTPTransport && httpTransportDialFields[name] {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not access net/http.Transport.%s without live_order_submit capability", c.unit.modName, name))
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not access net/http.Transport.%s without exec_net effect", c.unit.modName, name))
 	}
 	if matchRawDialer(owner) && (name == "Dial" || name == "DialContext") {
-		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not access Dialer.%s without live_order_submit capability", c.unit.modName, name))
+		c.emit(pos, "effect_exec_net", fmt.Sprintf("module %s may not access Dialer.%s without exec_net effect", c.unit.modName, name))
 	}
 }
 
@@ -290,12 +303,16 @@ func (c *typeCheckCtx) checkSelectionHoldout(pos token.Position, sel *types.Sele
 	if c.allowHoldoutRead {
 		return
 	}
-	if sym, banned := isHoldoutProtectedObj(sel.Obj(), c.enginePkgPath); banned {
+	if sym, banned := isHoldoutProtectedObj(sel.Obj(), c.forwardPkgPath, c.parquetPkgPath); banned {
 		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not select %s without holdout_read capability", c.unit.modName, sym))
 		return
 	}
 	recvBase := derefUnalias(sel.Recv())
-	if isNamedType(recvBase, c.enginePkgPath, "HoldoutUnlockToken") || isNamedType(recvBase, c.enginePkgPath, "HoldoutSession") {
+	if isNamedType(recvBase, c.forwardPkgPath, "HoldoutUnlockToken") {
 		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not select on %s without holdout_read capability", c.unit.modName, recvBase.String()))
+		return
+	}
+	if sel.Obj().Name() == "OpenHoldout" && isHoldoutFactoryReceiver(recvBase, c.forwardPkgPath, c.parquetPkgPath) {
+		c.emit(pos, "cap_holdout_read", fmt.Sprintf("module %s may not select OpenHoldout on %s without holdout_read capability", c.unit.modName, recvBase.String()))
 	}
 }

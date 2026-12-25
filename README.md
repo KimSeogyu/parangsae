@@ -7,13 +7,13 @@
 
 **A Go backtester that tries to prove your trading strategy wrong.**
 
-You write a strategy in Go. `parangsae` replays market data through it, keeps the books in exact integer arithmetic, and then attacks the result: it changes future prices to see whether the strategy peeked, delays every order by one bar, and doubles the costs. If you claim the strategy beats cash, it also takes away the best trade and counts how many strategies were tried. You get a verdict with the numbers behind it, not only an equity curve.
+You write a strategy in Go using the unified `parangsae` facade. `parangsae` replays bitemporal market data through it, keeps the books in `Int128` (`10^12`) double-entry integer arithmetic (`GLControl`), and then attacks the result: it mutates future prices, books, corporate actions, and filings to see whether the strategy peeked (P1), checks raw fills and O(1) ledger conservation (P2), delays every order by one bar, doubles transaction costs, and drops the top-1 underlying contributor (P3), and adjusts for multiple testing with HAC-DSR and a single-shot sealed holdout (P4).
 
-It is built around daily data of the Korean market (KRX). The command-line tool can also run its built-in strategies on a paper, simulated or live account at Korea Investment & Securities (KIS).
+It supports KRX equities/ETFs, US equities (dev/audit), and crypto spot & linear perpetual futures (`MarginCross` / `MarginIsolated`) over pure-Go Parquet streaming datasets.
 
 ## Quickstart
 
-You need Go 1.27 or later. You do not need an API key or market data; the example brings its own sample.
+You need Go 1.27 or later. You do not need an API key or external market data; the bundled examples run on embedded synthetic data.
 
 ```bash
 git clone https://github.com/KimSeogyu/parangsae.git
@@ -21,52 +21,48 @@ cd parangsae
 go run ./examples/etf_rebalance
 ```
 
-This holds two ETFs at equal weight over 20 sessions and prints:
+This holds two KRX ETFs at equal weight over 20 synthetic sessions and prints:
 
 ```text
-FinalEquityTicks=10671757010016223
+FinalEquity=106720359.375070590235
 VERDICT: AUDIT_PASS | Strategy=etf_equal_weight | Hypothesis=etf_rebalance_demo | M=1 | Prereg=
-  [TRUE ] P1 Causality (No Lookahead): 0-tick prefix diff across future price, disclosure, corporate action, fundamental & series mutations
-  [TRUE ] P2 Real Fills & Exact Conservation: 0-tick conservation & verified raw marks across 33 fills (0 unfillable orders rejected)
-  [TRUE ] P3 Portfolio Survival (Delay & 2x Cost): final=106717570.10016223 > 0; survives +1bar(106387837.19266627), 2x_cost(106587803.3161571)
-  [TRUE ] P4 Beta Audit Metrics & Benchmark: raw_sr=156.7757 ex_sr=151.5393 cagr=1.4097 vol=0.0056 mdd=0.0000 rejected=0 bench(069500 cagr=1.8751 sr=691.8825 te=0.0061 ir=-28.8461 beta=-0.8178)
+  [TRUE ] P1: 0-ULP prefix hash invariance across future market, book, disclosure, corp_action, series, funding & fx mutations
+  [TRUE ] P2: 0-ULP conservation & fresh marks across 32 fills (0 rejected)
+  [TRUE ] P3: final=106720359.375070590235 > 0; survives +1bar(106394206.237036004654), 2x_cost(106590386.127946996192)
+  [TRUE ] P4: raw_sr=157.732888 ex_sr=152.403167 cagr=1.410588 vol=0.005588 mdd=0 rejected=0
 ```
 
-How to read it:
+Other bundled examples:
 
-- `33 fills`: the strategy really traded. An audit with `0 fills` is an `AUDIT_FAIL`.
-- `P1`: changing prices after a decision did not change anything before it.
-- `P2`: cash, positions, fees and profit add up exactly after every step.
-- `P3`: the final equity in KRW, and the same run with a one-bar delay and with doubled costs.
-- `P4`: return and risk figures. The sample prices are **synthetic** and rise almost every day, so a Sharpe ratio of 156 says nothing about a real market.
+- `go run ./examples/sma_crossover`: moving-average crossover (`NewSMAOperator`) on two synthetic US stocks.
+- `go run ./examples/split_and_dividend`: buy-and-hold across a 4:1 stock split and cash dividend (`NewSplitFact`, `NewDividendFact`).
+- `go run ./examples/crypto_funding_carry`: BTC/ETH spot + linear perpetual carry using `NewFundingCarryOperator`.
 
-The strategy is a few lines in [`examples/etf_rebalance/main.go`](./examples/etf_rebalance/main.go). `go run ./examples/sma_crossover` runs a moving-average crossover on two synthetic US stocks. The [quickstart guide](./docs/quickstart.md) continues with your own data, HTML reports and the command-line tool.
+See the [quickstart guide](./docs/quickstart.md) to write your own strategy, import CSV/Binance/Yahoo datasets into Parquet manifests, render offline HTML tearsheets, and run the command-line tool.
 
 ## Concepts
 
-**Facts have three times.** Every bar, quote, filing and corporate action carries when it happened, when it could first be known, and when it was received. A strategy sees only what was known at its decision time. See [architecture](./docs/architecture.md).
+**Facts carry explicit timing.** Every bar, trade tick, L1/L2 book update, filing, corporate action, FX rate, funding rate, mark/index print, and series observation is a `144 B` `Fact` with `SourceEvent`, `SourceAvailable`, `LocalReceived`, and `IngestSeq`, gated by `Causal[T]`. See [architecture](./docs/architecture.md).
 
-**Money is integers.** Prices, quantities and cash are `int64` ticks of `10^-8`. The engine checks after every step that the ledger balances to zero ticks.
+**Money is `Int128` (`10^12`).** Prices, quantities, cash, margin, and fees use `128`-bit integer arithmetic at `10^-12` scale with O(1) double-entry `GLControl` conservation (`ΣDebit == ΣCredit`, `|RoundingDust| <= 1 ULP`).
 
 **Two kinds of verdict.** See [the court](./docs/court.md).
 
 | Track | Question | Verdicts |
 | --- | --- | --- |
 | `TrackBetaAudit` | Is this portfolio computed correctly, and does it survive delay and doubled costs? | `AUDIT_PASS`, `AUDIT_FAIL` |
-| `TrackAlpha` | Does it beat idle cash by more than luck, given how many strategies were tried? | `PROVEN_VALID`, `DEV_PASS`, `UNCOUNTED_PASS`, `REFUTED` |
-
-`AUDIT_PASS` is not a claim that a strategy makes money. Live trading asks for a `PROVEN_VALID` receipt that [fits the run](./docs/brokers.md#safety-gates) unless the operator overrides it.
+| `TrackAlpha` | Does it beat idle cash by more than luck, given asset-class trial count `M`? | `PROVEN_VALID`, `DEV_PASS`, `UNCOUNTED_PASS`, `REFUTED` |
 
 ## Limits
 
-- **Brokers.** `parangsae live` (modes `paper`, `sim` and `live`) works with KIS only. Binance is a Go adapter in [`broker`](./broker); no command uses it. The order limits, the receipt check and the order log belong to `GuardedExecutor`; an adapter called directly has none of them, and a Go program that uses the executor must open the log, compare accounts and report losses itself. See [brokers](./docs/brokers.md).
-- **Perpetual futures, margin, funding, FX and liquidation** exist only as code in `internal/ledger`. No engine, court or command uses them. An order for a `CRYPTO_PERP` instrument, or for one in another currency than the account, ends a run with an error. The account currency is the currency of the cost market.
-- **Short selling** through the public Go API is always rejected, also with `AllowShort`, because `strategy.Order` has no locate field.
-- **Counted alpha verdicts** (`DEV_PASS`, `PROVEN_VALID`) are possible only inside a clone or fork of this repository. In your own module the best alpha result is `UNCOUNTED_PASS`.
-- **KRX ETF fills have no size limit by default in a command-line beta audit.** The `etf_lp` policy ignores the traded volume of the day. Use `volume_cap` to limit fills to a share of it. The alpha track refuses `etf_lp`.
-- **Timestamps without a time zone are read as the local time of the market**: Korean time for KRX, New York time for US, UTC for crypto.
-- **Intraday bars** can be 1, 5, 15 or 60 minutes long. An order fills on the next bar that opens after it was placed, also within the same day.
-- **No release yet.** There is no version tag, so `go get` resolves to a commit.
+- **Live execution status (Phase 1 / PR 1b).** `internal/venue/kis` is read-only (`QuoteClient` for `parangsae collect --kis`), and `parangsae live` is a CLI stub pending Phase 2a (`internal/execution` `Realm` isolation, `WAL-First`, KIS/Binance order adapters, and Ed25519 `PROVEN_VALID` receipt verification without `--allow-unverified`). See [brokers](./docs/brokers.md).
+- **Multi-currency & perpetuals.** `GLControl` and `internal/runtime` support multi-currency cash, FX conversion, funding rates, and linear perpetual futures (`MarginCross` and `MarginIsolated`) across `RunBacktest`, `RunCourt`, and `parangsae court`.
+- **Short selling.** Short orders require a locate ID (`Intent.LocateID`) or `AllowShort` on the listing; unlocated short orders are rejected (`ErrLocateRequired`).
+- **Counted alpha verdicts (`DEV_PASS`, `PROVEN_VALID`)** are possible only inside a clone or fork whose root `go.mod` declares `module github.com/KimSeogyu/parangsae`, with preregistration in `research/prereg/` and canonical `research/prereg/trials.jsonl` (`PROVEN_VALID` additionally requires a `0600` local Ed25519 signing key). External Go modules reach at most `UNCOUNTED_PASS`. `US_EQUITY` holdout unlocks are forbidden on `TrackAlpha`.
+- **KRX ETF fills in beta audits.** Under `TrackBetaAudit` for KRX ETF-only universes, `auto` liquidity policy resolves to `etf_lp` (no bar-volume fill cap). `TrackAlpha` refuses `etf_lp` and enforces `volume_cap` (`--max-participation-bps`).
+- **Timestamps without a time zone** are parsed in the local calendar of the listing's `ExecutionCalendar` (`KRX` = KST, `NYSE` = US/Eastern, `24x7` = UTC).
+- **Intraday bars** (`1m`, `5m`, `15m`, `1h`, `1d`) fill on the next bar opening after order submission (`FillDelayBars >= 1`).
+- **No release tag yet.** `go get github.com/KimSeogyu/parangsae` resolves to a commit until a version tag is published.
 
 ## Use it as a library
 
@@ -74,15 +70,16 @@ The strategy is a few lines in [`examples/etf_rebalance/main.go`](./examples/etf
 go get github.com/KimSeogyu/parangsae
 ```
 
-| Package | Purpose |
-| --- | --- |
-| [`data`](./data) | Load CSV, Yahoo Finance, Binance Vision and order book files |
-| [`strategy`](./strategy) | The `Strategy` interface, market data access and order builders |
-| [`engine`](./engine) | Run a backtest |
-| [`court`](./court) | Judge a strategy |
-| [`report`](./report) | Write HTML reports and compare strategies |
-| [`broker`](./broker) | KIS and Binance adapters |
-| [`instrument`](./instrument), [`timeline`](./timeline), [`fixed`](./fixed) | Market rules, time types and fixed-point numbers |
+The root package `github.com/KimSeogyu/parangsae` exposes the public Go research facade:
+
+- Market & portfolio primitives: `Realm`, `InstrumentID`, `Fact`, `Intent`, `PortfolioView`, `Causal[T]`, `CausalFact`, `Strategy`
+- Causal signal operators (`internal/signal` wrappers): `SignalOperator`, `NewSMAOperator`, `NewEMAOperator`, `NewVolOperator`, `NewFundingCarryOperator`, `NewCSRankOperator`, `NewCSZScoreOperator`, `NewWinsorizeOperator`, `NewVolTargetWeightsOperator`, `NewRegime4AxisOperator`
+- Fact builders & loaders: `LoadOHLCVCSV`, `NewBarFact`, `NewDividendFact`, `NewSplitFact`, `NewFundingRateFact`, `NewMarkIndexFact`, `NewFXRateFact`, `NewUniverseStatusFact`, `NewSeriesFact`
+- Order helpers & runners: `MarketBuy`, `MarketSell`, `CancelOrder`, `RebalanceWeights`, `RunBacktest`, `RunCourt`, `FormatVerdict`
+
+## Command-line tool (`cmd/parangsae`)
+
+`parangsae` provides six subcommands: `collect` (KRX daily collection & `--check-creds`), `import` (Parquet dataset ingestion), `export-jsonl` (canonical dev Parquet-to-JSONL export), `court` (adversarial P1–P4 refutation & Ed25519 receipt issuance), `compare` (uncounted side-by-side ranking & HTML report), and `live` (Phase 1 stub). See the [command-line reference](./cmd/parangsae/README.md).
 
 ## Documentation
 

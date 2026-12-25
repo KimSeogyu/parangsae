@@ -38,6 +38,8 @@ type Doc struct {
 	IsAmendment      bool
 }
 
+func (Doc) DisclosureFamily() event.Family { return event.FamilyBuyback }
+
 type Parser struct{}
 
 var (
@@ -166,14 +168,13 @@ func (Parser) Parse(in event.DisclosureInput) (event.ParsedDisclosure, error) {
 		doc.IsThirdPartyOrEB = movesSharesToOutsider(in.PlainText, form, disposal, hasMethodRows)
 	}
 	return event.ParsedDisclosure{
-		Family:      event.FamilyBuyback,
-		RceptNo:     in.RceptNo,
-		Supersedes:  supersedes,
-		StockCode:   in.StockCode,
-		ReportName:  in.ReportName,
-		EventDate:   dt,
-		AvailableTs: timeline.NewAvailableTs(dt.KSTMarketCloseMicros()),
-		Unread:      unreadTerms(action, shares, amount),
-		Detail:      doc,
+		Family:     event.FamilyBuyback,
+		RceptNo:    in.RceptNo,
+		Supersedes: supersedes,
+		StockCode:  in.StockCode,
+		ReportName: in.ReportName,
+		EventDate:  dt,
+		Unread:     unreadTerms(action, shares, amount),
+		Detail:     doc,
 	}, nil
 }

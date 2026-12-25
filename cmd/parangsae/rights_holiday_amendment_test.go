@@ -6,13 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/event"
 	"github.com/KimSeogyu/parangsae/internal/event/rights"
 	"github.com/KimSeogyu/parangsae/internal/ingest/opendart"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
@@ -47,22 +44,19 @@ func postponedRightsBuyDates(t *testing.T, disclosedOn string) []string {
 		t.Fatal(err)
 	}
 	var w wp9Facts
-	w.flatBars(wp9Sessions(timeline.MakeDate(2024, time.September, 2), 70), "000300", instrument.MarketKRXKOSPI, 5_000)
+	w.flatBars(wp9Sessions(timeline.MakeDate(2024, time.September, 2), 70), "000300", spec.MarketEquity, 5_000)
 	for _, ld := range linked {
-		p, err := rights.Parser{}.Parse(event.DisclosureInput{RceptNo: ld.Item.RceptNo, RceptDt: ld.Item.RceptNo[:8], StockCode: "000300", ReportName: ld.Item.ReportNm, PlainText: ld.PlainText})
+		p, err := rights.Parser{}.Parse(event.DisclosureInput{
+			RceptNo: ld.Item.RceptNo, RceptDt: ld.Item.RceptNo[:8], StockCode: "000300",
+			ReportName: ld.Item.ReportNm, PlainText: ld.PlainText,
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		w.add(timeline.FactDisclosure, "000300", ld.EventTs.Micros(), ld.AvailableTs.Micros(), pit.DisclosureRecord{
-			RceptNo: ld.Item.RceptNo, Supersedes: ld.Supersedes, StockCode: "000300", ReportName: ld.Item.ReportNm,
-			EventTs: ld.EventTs, AvailableTs: ld.AvailableTs, Payload: p.Detail,
-		})
+		w.disclosure(ld.AvailableTs, "000300", ld.Item.RceptNo, ld.Supersedes, p.Detail)
 	}
-	res, err := engine.Run(w.stream(t), &rightsExchangeStrat{}, wp9CourtConfig(instrument.MarketKRXKOSPI))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return wp9ISO(wp9FillDates(res, "000300", ledger.SideBuy))
+	_, tel := wp9Run(t, &w, newRightsExchangeStrat())
+	return wp9ISO(wp9FillDates(tel, "000300", spec.SideBuy))
 }
 
 func TestPostponedRightsOfferingTradesOnlyTheAmendedExRightsDate(t *testing.T) {

@@ -1,255 +1,518 @@
 package court
 
 import (
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/engine"
 	"github.com/KimSeogyu/parangsae/internal/event"
-	"github.com/KimSeogyu/parangsae/internal/event/tender"
-	"github.com/KimSeogyu/parangsae/internal/execution"
+	"github.com/KimSeogyu/parangsae/internal/event/buyback"
+	"github.com/KimSeogyu/parangsae/internal/event/codec"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/forward"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/ledger"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/runtime"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-type multiTradeStrat struct {
-	heldSym string
-	seq     int
+type testEd25519Signer struct {
+	keyID string
+	pub   []byte
+	priv  ed25519.PrivateKey
 }
 
-func (s *multiTradeStrat) Name() string { return "multi_trade_event" }
+func (s *testEd25519Signer) KeyID() string                   { return s.keyID }
+func (s *testEd25519Signer) PublicKey() []byte               { return append([]byte(nil), s.pub...) }
+func (s *testEd25519Signer) Sign(msg []byte) ([]byte, error) { return ed25519.Sign(s.priv, msg), nil }
 
-func (s *multiTradeStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	discs := ctx.ActiveDisclosures()
-	d := ctx.Date()
-	if s.heldSym == "" && len(discs) > s.seq {
-		sym := discs[len(discs)-1].StockCode
-		s.heldSym = sym
-		s.seq = len(discs)
-		q, _ := fixed.QtyFromInt(100)
-		return []execution.OrderRequest{{
-			ClientOrderID: "buy-" + sym + "-" + d.Compact(),
-			Symbol:        sym,
-			Market:        instrument.MarketKRXKOSPI,
-			Side:          ledger.SideBuy,
-			Type:          execution.OrderMarket,
-			Qty:           q,
+func zeroPrefixCheckpoint() *forward.TrialLogCheckpoint {
+	return &forward.TrialLogCheckpoint{
+		PrefixBytes:  0,
+		PrefixSHA256: forward.SHA256Bytes(nil),
+	}
+}
+
+func testKeyringAndSigner(t *testing.T) (*testEd25519Signer, forward.Keyring) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := &testEd25519Signer{keyID: "test-key-1", pub: pub, priv: priv}
+	kr := forward.Keyring{
+		SchemaVersion: 2,
+		Keys: []forward.KeyringEntry{{
+			KeyID:        "test-key-1",
+			PubKeyBase64: base64.StdEncoding.EncodeToString(pub),
+			CreatedAt:    "2026-12-01T00:00:00Z",
+		}},
+	}
+	return signer, kr
+}
+
+func mustMarshalJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func mustMarshalIndentJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func testMarketsRegistry(t *testing.T) *spec.Registry {
+	t.Helper()
+	reg, err := spec.LoadRegistry("../../spec/markets")
+	if err != nil {
+		t.Fatalf("LoadRegistry: %v", err)
+	}
+	return reg
+}
+
+func mustInt128(v int64) fixed.Int128 {
+	q, err := fixed.Int128FromInt(v)
+	if err != nil {
+		panic(err)
+	}
+	return q
+}
+
+func krxTestRealm() spec.Realm {
+	return spec.Realm{Env: spec.EnvBacktest, VenueID: spec.VenueIDKRX, AccountID: "default"}
+}
+
+func preregPathFor(trialLog TrialLog) string {
+	if trialLog.path == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(trialLog.path), "prereg.md")
+}
+
+type manifestDataset struct {
+	meta  forward.ManifestMeta
+	facts []timeline.Fact
+}
+
+type testSplitFactFactory struct {
+	mu       sync.Mutex
+	datasets map[string]manifestDataset
+	closed   bool
+}
+
+func newTestSplitFactFactory() *testSplitFactFactory {
+	return &testSplitFactFactory{datasets: make(map[string]manifestDataset)}
+}
+
+func (f *testSplitFactFactory) addDataset(path string, facts []timeline.Fact, meta forward.ManifestMeta) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp := make([]timeline.Fact, len(facts))
+	copy(cp, facts)
+	sort.SliceStable(cp, func(i, j int) bool {
+		if cp[i].TS.SourceAvailable != cp[j].TS.SourceAvailable {
+			return cp[i].TS.SourceAvailable < cp[j].TS.SourceAvailable
+		}
+		if pi, pj := timeline.FactKindPriority(cp[i].Kind), timeline.FactKindPriority(cp[j].Kind); pi != pj {
+			return pi < pj
+		}
+		return cp[i].TS.IngestSeq < cp[j].TS.IngestSeq
+	})
+	if meta.MinAvailUs == 0 && len(cp) > 0 {
+		meta.MinAvailUs = cp[0].TS.SourceAvailable
+		meta.MaxAvailUs = cp[len(cp)-1].TS.SourceAvailable
+	}
+	if meta.ManifestSHA256 == "" {
+		meta.ManifestSHA256 = forward.SHA256Bytes([]byte(fmt.Sprintf("%s|%s|%d|%d", path, meta.Split, len(cp), meta.MinAvailUs)))
+	}
+	f.datasets[path] = manifestDataset{meta: meta, facts: cp}
+}
+
+func (f *testSplitFactFactory) InspectManifest(manifestPath string) (forward.ManifestMeta, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ds, ok := f.datasets[manifestPath]
+	if !ok {
+		return forward.ManifestMeta{}, fmt.Errorf("test factory: unknown manifest %q", manifestPath)
+	}
+	return ds.meta, nil
+}
+
+func (f *testSplitFactFactory) Open(manifestPath string, filter forward.RangeFilter) (forward.FactIterator, forward.ManifestMeta, error) {
+	f.mu.Lock()
+	ds, ok := f.datasets[manifestPath]
+	f.mu.Unlock()
+	if !ok {
+		return nil, forward.ManifestMeta{}, fmt.Errorf("test factory: unknown manifest %q", manifestPath)
+	}
+	if ds.meta.Split != "" && ds.meta.Split != "dev" {
+		return nil, forward.ManifestMeta{}, fmt.Errorf("test factory: cannot open split %q without token", ds.meta.Split)
+	}
+	return &sliceFactIterator{facts: filterTestFacts(ds.facts, filter)}, ds.meta, nil
+}
+
+func (f *testSplitFactFactory) OpenHoldout(token *forward.HoldoutUnlockToken, manifestPath string, filter forward.RangeFilter) (forward.FactIterator, forward.ManifestMeta, error) {
+	f.mu.Lock()
+	ds, ok := f.datasets[manifestPath]
+	f.mu.Unlock()
+	if !ok {
+		return nil, forward.ManifestMeta{}, fmt.Errorf("test factory: unknown manifest %q", manifestPath)
+	}
+	if err := token.Consume(ds.meta.ManifestSHA256); err != nil {
+		return nil, forward.ManifestMeta{}, err
+	}
+	return &sliceFactIterator{facts: filterTestFacts(ds.facts, filter)}, ds.meta, nil
+}
+
+func (f *testSplitFactFactory) Close() error {
+	f.closed = true
+	return nil
+}
+
+func filterTestFacts(facts []timeline.Fact, filter forward.RangeFilter) []timeline.Fact {
+	out := make([]timeline.Fact, 0, len(facts))
+	for _, fact := range facts {
+		if filter.MinAvailUs > 0 && fact.TS.SourceAvailable < filter.MinAvailUs {
+			continue
+		}
+		if filter.MaxAvailUs > 0 && fact.TS.SourceAvailable > filter.MaxAvailUs {
+			continue
+		}
+		if len(filter.Kinds) > 0 && !slices.Contains(filter.Kinds, fact.Kind) {
+			continue
+		}
+		if len(filter.InstrumentKeys) > 0 && !slices.Contains(filter.InstrumentKeys, fact.InstrumentKey) {
+			continue
+		}
+		out = append(out, fact)
+	}
+	return out
+}
+
+type sliceFactIterator struct {
+	facts  []timeline.Fact
+	idx    int
+	closed bool
+}
+
+func (it *sliceFactIterator) Next() (timeline.Fact, bool) {
+	if it.closed || it.idx >= len(it.facts) {
+		return timeline.Fact{}, false
+	}
+	f := it.facts[it.idx]
+	it.idx++
+	return f, true
+}
+func (*sliceFactIterator) Err() error      { return nil }
+func (it *sliceFactIterator) Close() error { it.closed = true; it.facts = nil; return nil }
+
+type multiTradeStrat struct {
+	disclosures []spec.InstrumentID
+	nextIdx     int
+	heldID      spec.InstrumentID
+}
+
+func (s *multiTradeStrat) OnFact(ev timeline.Causal[timeline.Fact], view runtime.PortfolioView) error {
+	f := ev.Value()
+	if f.Kind == timeline.FactDisclosure {
+		if id, ok := view.InstrumentByKey(f.InstrumentKey); ok {
+			s.disclosures = append(s.disclosures, id)
+		}
+	}
+	return nil
+}
+func (s *multiTradeStrat) OnWarmupFact(timeline.Causal[timeline.Fact], runtime.PortfolioView) error {
+	return nil
+}
+func (s *multiTradeStrat) OnDecision(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+	r := view.DefaultRealm()
+	if s.heldID.IsZero() && s.nextIdx < len(s.disclosures) {
+		id := s.disclosures[s.nextIdx]
+		s.nextIdx++
+		s.heldID = id
+		return []runtime.Intent{{
+			IntentID:     fmt.Sprintf("buy-%s-%d", id.NativeSymbol, availUs),
+			Action:       runtime.IntentSubmit,
+			Realm:        r,
+			InstrumentID: id,
+			Side:         spec.SideBuy,
+			OrderType:    spec.OrderMarket,
+			TIF:          spec.TIFDay,
+			Qty:          mustInt128(100),
 		}}, nil
 	}
-	if s.heldSym != "" {
-		b, ok := ctx.LatestBar(s.heldSym)
-		if ok && b.RawClose.Ticks() >= 11_000*fixed.Scale {
-			sym := s.heldSym
-			s.heldSym = ""
-			q, _ := fixed.QtyFromInt(100)
-			return []execution.OrderRequest{{
-				ClientOrderID: "sell-" + sym + "-" + d.Compact(),
-				Symbol:        sym,
-				Market:        instrument.MarketKRXKOSPI,
-				Side:          ledger.SideSell,
-				Type:          execution.OrderMarket,
-				Qty:           q,
+	if !s.heldID.IsZero() {
+		px, _, ok := view.MarkPrice(s.heldID)
+		if ok && px.Cmp(mustInt128(11_000)) >= 0 {
+			id := s.heldID
+			s.heldID = spec.InstrumentID{}
+			return []runtime.Intent{{
+				IntentID:     fmt.Sprintf("sell-%s-%d", id.NativeSymbol, availUs),
+				Action:       runtime.IntentSubmit,
+				Realm:        r,
+				InstrumentID: id,
+				Side:         spec.SideSell,
+				OrderType:    spec.OrderMarket,
+				TIF:          spec.TIFDay,
+				Qty:          mustInt128(100),
 			}}, nil
 		}
 	}
 	return nil, nil
 }
-
-type funcTestStrat struct {
-	name string
-	fn   func(ctx *engine.CausalContext) ([]execution.OrderRequest, error)
+func (s *multiTradeStrat) Ready() bool           { return true }
+func (s *multiTradeStrat) CanonicalSpec() string { return "multi_trade_event" }
+func (s *multiTradeStrat) Snapshot() ([]byte, error) {
+	return json.Marshal(struct {
+		NextIdx int
+		HeldID  spec.InstrumentID
+		Discs   []spec.InstrumentID
+	}{s.nextIdx, s.heldID, s.disclosures})
+}
+func (s *multiTradeStrat) Restore(b []byte) error {
+	if len(b) == 0 {
+		return nil
+	}
+	var p struct {
+		NextIdx int
+		HeldID  spec.InstrumentID
+		Discs   []spec.InstrumentID
+	}
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	s.nextIdx, s.heldID, s.disclosures = p.NextIdx, p.HeldID, p.Discs
+	return nil
 }
 
-func (s *funcTestStrat) Name() string {
+type funcTestStrat struct {
+	name   string
+	onFact func(ev timeline.Causal[timeline.Fact], view runtime.PortfolioView) error
+	fn     func(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error)
+}
+
+func (s *funcTestStrat) OnFact(ev timeline.Causal[timeline.Fact], view runtime.PortfolioView) error {
+	if s.onFact != nil {
+		return s.onFact(ev, view)
+	}
+	return nil
+}
+func (s *funcTestStrat) OnWarmupFact(timeline.Causal[timeline.Fact], runtime.PortfolioView) error {
+	return nil
+}
+func (s *funcTestStrat) OnDecision(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+	if s.fn != nil {
+		return s.fn(availUs, view)
+	}
+	return nil, nil
+}
+func (s *funcTestStrat) Ready() bool { return true }
+func (s *funcTestStrat) CanonicalSpec() string {
 	if s.name == "" {
 		return "func_test_strat"
 	}
 	return s.name
 }
+func (s *funcTestStrat) Snapshot() ([]byte, error) { return nil, nil }
+func (s *funcTestStrat) Restore([]byte) error      { return nil }
 
-func (s *funcTestStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	return s.fn(ctx)
+func buildKRXBarFact(seq uint64, d timeline.Date, key uint32, px int64, flags uint16) timeline.Fact {
+	cal, _ := spec.CalendarByName("KRX")
+	closeUs := cal.SessionCloseMicros(d)
+	p := mustInt128(px)
+	vol := mustInt128(50_000)
+	return timeline.NewBarFact(
+		timeline.Timestamps{SourceEvent: closeUs, SourceAvailable: closeUs, LocalReceived: closeUs, IngestSeq: seq},
+		key,
+		timeline.BarPayload{Date: d, Open: p, High: p, Low: p, Close: p, PrevClose: p, Volume: vol, Flags: flags},
+	)
 }
 
-func buildSyntheticEdgeStream(startYear int) *timeline.Stream {
-	var facts []timeline.Fact
-	seq := uint64(1)
-	syms := []string{"001010", "001110", "001210", "001310", "001410"}
-	mkBar := func(d timeline.Date, sym string, px int64) {
-		p, _ := fixed.PriceFromInt(px)
-		vol, _ := fixed.QtyFromInt(50_000)
-		ts := timeline.Timestamps{
-			Event:     timeline.NewEventTs(d.KSTMarketCloseMicros()),
-			Available: timeline.NewAvailableTs(d.KSTMarketCloseMicros()),
-		}
-		facts = append(facts, timeline.Fact{
-			TS: ts, Seq: seq, Symbol: sym, Kind: timeline.FactBar,
-			Payload: pit.MarketBar{
-				Date: d, Symbol: sym, Market: instrument.MarketKRXKOSPI,
-				RawOpen: p, RawHigh: p, RawLow: p, RawClose: p, PrevClose: p,
-				Volume: vol, VerifiedRaw: true,
-			},
-		})
-		seq++
+func buildBuybackDisclosureFact(t *testing.T, seq uint64, d timeline.Date, sym string, key uint32, rcept string) timeline.Fact {
+	t.Helper()
+	cal, _ := spec.CalendarByName("KRX")
+	pd := event.ParsedDisclosure{
+		Family:     event.FamilyBuyback,
+		RceptNo:    rcept,
+		StockCode:  sym,
+		ReportName: "주요사항보고서(자기주식취득결정)",
+		EventDate:  d,
+		Detail: buyback.Doc{
+			RceptNo: rcept, RceptDate: d, StockCode: sym, Action: buyback.ActionAcquire, Shares: 1000, AmountKRW: 10_000_000,
+		},
 	}
-	mkDisc := func(d timeline.Date, sym, id string) {
-		ts := timeline.Timestamps{
-			Event:     timeline.NewEventTs(d.KSTMarketCloseMicros()),
-			Available: timeline.NewAvailableTs(d.KSTMarketCloseMicros()),
-		}
-		facts = append(facts, timeline.Fact{
-			TS: ts, Seq: seq, Symbol: sym, Kind: timeline.FactDisclosure,
-			Payload: pit.DisclosureRecord{RceptNo: id, StockCode: sym, EventTs: ts.Event, AvailableTs: ts.Available},
-		})
-		seq++
+	f, err := codec.ToDisclosureFact(pd, key, cal, seq)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return f
+}
 
-	base := timeline.MakeDate(startYear, time.March, 4)
+func buildSyntheticEdgeDataset(t *testing.T, startYear int, split string) ([]timeline.Fact, forward.ManifestMeta) {
+	t.Helper()
+	cal, _ := spec.CalendarByName("KRX")
+	interner := spec.NewMutableInternerFrom(nil)
+	syms := []string{"001010", "001110", "001210", "001310", "001410"}
+	var tradableKeys, discKeys []uint32
+	for _, sym := range syms {
+		id := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: sym}
+		k := interner.Intern(id, spec.BoardKOSPI)
+		tradableKeys = append(tradableKeys, k)
+		discKeys = append(discKeys, k)
+	}
+	var facts []timeline.Fact
+	var rcepts []string
+	seq := uint64(1)
+	cur := timeline.MakeDate(startYear, time.March, 4)
 	cycle := []int64{10_000, 10_000, 10_000, 11_500, 11_500, 11_500}
-	cur := base
-	for c := 0; c < len(syms); c++ {
-		sym := syms[c]
+	for c, sym := range syms {
+		k := tradableKeys[c]
 		for i, px := range cycle {
-			for !instrument.IsKRXTradingDay(cur) {
-				cur = cur.AddDays(1)
-			}
-			mkBar(cur, sym, px)
+			cur = cal.NextOrSameTradingDay(cur)
+			facts = append(facts, buildKRXBarFact(seq, cur, k, px, timeline.FactFlagBarVerifiedRaw))
+			seq++
 			if i == 0 {
-				mkDisc(cur, sym, fmt.Sprintf("RCEPT-%d-%s-%s", startYear, sym, cur.Compact()))
+				rcept := fmt.Sprintf("%04d%02d%02d%06d", cur.Year(), cur.Month(), cur.Day(), seq)
+				facts = append(facts, buildBuybackDisclosureFact(t, seq, cur, sym, k, rcept))
+				rcepts = append(rcepts, rcept)
+				seq++
 			}
 			cur = cur.AddDays(1)
 		}
 	}
-	s, err := timeline.NewStream(facts)
-	if err != nil {
-		panic(err)
+	meta := forward.ManifestMeta{
+		Split:                    split,
+		AssetClass:               spec.AssetKRXEquity,
+		BarInterval:              "1d",
+		Interner:                 interner,
+		PresentKinds:             []timeline.FactKind{timeline.FactBar, timeline.FactDisclosure},
+		DisclosureRceptNos:       rcepts,
+		DisclosureInstrumentKeys: discKeys,
+		TradableInstrumentKeys:   tradableKeys,
 	}
-	return s
+	if split == "holdout" {
+		meta.HoldoutStart = fmt.Sprintf("%04d-01-01", startYear)
+		meta.HoldoutEnd = fmt.Sprintf("%04d-12-31", startYear)
+	}
+	return facts, meta
 }
 
-func defaultCourtTestConfig() engine.RunConfig {
-	initCash, _ := fixed.CashFromInt(5_000_000)
-	return engine.RunConfig{
-		Mode:            execution.ModeBacktest,
-		InitialCash:     initCash,
-		Costs:           instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
-		IdleCashRateBps: fixed.NewBps(350),
-		FillDelayBars:   1,
-		HoldoutStart:    timeline.MakeDate(2025, time.January, 1),
-	}
-}
-
-func mkCourtBarFact(seq uint64, d timeline.Date, sym string, px, _ int64, verified bool) timeline.Fact {
-	p, _ := fixed.PriceFromInt(px)
-	vol, _ := fixed.QtyFromInt(50_000)
-	ts := timeline.Timestamps{
-		Event:     timeline.NewEventTs(d.KSTMarketCloseMicros()),
-		Available: timeline.NewAvailableTs(d.KSTMarketCloseMicros()),
-	}
-	return timeline.Fact{
-		TS: ts, Seq: seq, Symbol: sym, Kind: timeline.FactBar,
-		Payload: pit.MarketBar{
-			Date: d, Symbol: sym, Market: instrument.MarketKRXKOSPI,
-			RawOpen: p, RawHigh: p, RawLow: p, RawClose: p, PrevClose: p,
-			Volume: vol, VerifiedRaw: verified,
-		},
+func defaultCourtTestRequest(t *testing.T, fac *testSplitFactFactory, devPath string) TrialRequest {
+	t.Helper()
+	return TrialRequest{
+		Track:               TrackAlpha,
+		HypothesisID:        "H_TEST_DEFAULT",
+		StrategyID:          "multi_trade_event",
+		StrategyCodeSHA256:  strings.Repeat("a", 64),
+		StrategyFactory:     func() runtime.Strategy { return &multiTradeStrat{} },
+		Registry:            testMarketsRegistry(t),
+		FactFactory:         fac,
+		DevManifestPath:     devPath,
+		AssetClass:          spec.AssetKRXEquity,
+		DefaultRealm:        krxTestRealm(),
+		InitialCapital:      map[spec.Realm]map[spec.AssetID]fixed.Int128{krxTestRealm(): {spec.AssetKRW: mustInt128(5_000_000)}},
+		ReportingCurrency:   spec.AssetKRW,
+		EvalReturnInterval:  spec.ReturnInterval1D,
+		LiquidityPolicy:     spec.LiquidityVolumeCap,
+		MaxParticipationBps: fixed.MustBps(1000),
+		PreregSHA256:        strings.Repeat("c", 64),
+		TrialLogCheckpoint:  zeroPrefixCheckpoint(),
+		Now:                 func() time.Time { return time.Date(2026, time.December, 22, 12, 0, 0, 0, time.UTC) },
 	}
 }
 
 func TestCourtFourPropositionsDevAndHoldout(t *testing.T) {
-	devStream := buildSyntheticEdgeStream(2024)
-	holdStream := buildSyntheticEdgeStream(2025)
-	cfg := defaultCourtTestConfig()
+	fac := newTestSplitFactFactory()
+	devFacts, devMeta := buildSyntheticEdgeDataset(t, 2024, "dev")
+	holdFacts, holdMeta := buildSyntheticEdgeDataset(t, 2025, "holdout")
+	fac.addDataset("dev.manifest.json", devFacts, devMeta)
+	fac.addDataset("hold.manifest.json", holdFacts, holdMeta)
 
-	noHoldoutCfg := cfg
-	noHoldoutCfg.HoldoutStart = timeline.Date{}
-	if _, err := Judge(TrialRequest{
-		HypothesisID:    "H1_EVENT",
-		PreregSHA256:    "deadbeef12345678",
-		Stream:          devStream,
-		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-		Config:          noHoldoutCfg,
-	}); !errors.Is(err, ErrMissingHoldoutStart) {
-		t.Fatalf("expected ErrMissingHoldoutStart, got %v", err)
+	signer, kr := testKeyringAndSigner(t)
+	trialLog := canonicalTestLog(t)
+
+	noHoldoutReq := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	noHoldoutReq.UnlockHoldout = true
+	noHoldoutReq.TrialLog = trialLog
+	noHoldoutReq.PreregPath = preregPathFor(trialLog)
+	noHoldoutReq.PreregSHA256 = ""
+	noHoldoutReq.ReceiptSigner = signer
+	noHoldoutReq.ReceiptKeyring = &kr
+	if _, err := Judge(context.Background(), noHoldoutReq); !errors.Is(err, ErrMissingHoldoutManifest) {
+		t.Fatalf("expected ErrMissingHoldoutManifest, got %v", err)
 	}
 
-	if _, err := Judge(TrialRequest{
-		HypothesisID:    "H1_EVENT",
-		PreregSHA256:    "deadbeef12345678",
-		Stream:          devStream,
-		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-		Config:          cfg,
-		UnlockHoldout:   true,
-		HoldoutStream:   holdStream,
-	}); !errors.Is(err, ErrMissingTrialLog) {
+	missingLogReq := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	missingLogReq.UnlockHoldout = true
+	missingLogReq.HoldoutManifestPath = "hold.manifest.json"
+	missingLogReq.HoldoutStart = "2025-01-01"
+	missingLogReq.HoldoutEnd = "2025-12-31"
+	missingLogReq.ReceiptSigner = signer
+	missingLogReq.ReceiptKeyring = &kr
+	if _, err := Judge(context.Background(), missingLogReq); !errors.Is(err, ErrMissingTrialLog) {
 		t.Fatalf("expected ErrMissingTrialLog without a TrialLog, got %v", err)
 	}
 
-	trialLog := canonicalTestLog(t)
-	devOnly, err := Judge(TrialRequest{
-		HypothesisID:    "H1_EVENT",
-		PreregSHA256:    "deadbeef12345678",
-		DataSHA256:      "dev_sha_1",
-		TrialLog:        trialLog,
-		Date:            "2026-12-21",
-		Stream:          devStream,
-		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-		Config:          cfg,
-	})
+	devReq := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	devReq.TrialLog = trialLog
+	devReq.PreregPath = preregPathFor(trialLog)
+	devReq.PreregSHA256 = ""
+	devOnly, err := Judge(context.Background(), devReq)
 	if err != nil {
 		t.Fatalf("dev Judge error: %v", err)
 	}
-	if devOnly.StrategyName != "multi_trade_event" {
-		t.Fatalf("unexpected StrategyName: %q", devOnly.StrategyName)
+	if devOnly.Receipt.Payload.StrategyID != "multi_trade_event" {
+		t.Fatalf("unexpected StrategyID: %q", devOnly.Receipt.Payload.StrategyID)
 	}
-	if devOnly.CumulativeTrialsM != 1 {
-		t.Fatalf("expected M=1 on first trial, got %d", devOnly.CumulativeTrialsM)
+	if devOnly.Receipt.Payload.CumulativeTrialsM != 1 {
+		t.Fatalf("expected M=1 on first trial, got %d", devOnly.Receipt.Payload.CumulativeTrialsM)
 	}
-	if devOnly.Appendix.DSR < MinDeflatedSharpeProb {
-		t.Fatalf("expected dev DSR >= %.2f at M=1, got %.4f", MinDeflatedSharpeProb, devOnly.Appendix.DSR)
-	}
-	if devOnly.Holdout != nil {
-		t.Fatalf("dev-only verdict must leave Holdout nil")
+	if devOnly.HoldoutMetrics != nil {
+		t.Fatalf("dev-only verdict must leave HoldoutMetrics nil")
 	}
 	if devOnly.Status != StatusDevPass || !devOnly.Propositions[0].Passed || !devOnly.Propositions[1].Passed || !devOnly.Propositions[2].Passed || devOnly.Propositions[3].Passed {
 		t.Fatalf("dev-only must be DEV_PASS: pass P1..P3 and keep P4 FALSE until holdout:\n%s", FormatVerdict(devOnly))
 	}
 
-	full, err := Judge(TrialRequest{
-		HypothesisID:    "H1_EVENT",
-		PreregSHA256:    "deadbeef12345678",
-		DataSHA256:      "dev_sha_1",
-		HoldoutSHA256:   "hold_sha_1",
-		TrialLog:        trialLog,
-		Date:            "2026-12-21",
-		Stream:          devStream,
-		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-		Config:          cfg,
-		UnlockHoldout:   true,
-		HoldoutStream:   holdStream,
-	})
+	fullReq := devReq
+	fullReq.UnlockHoldout = true
+	fullReq.HoldoutManifestPath = "hold.manifest.json"
+	fullReq.HoldoutStart = "2025-01-01"
+	fullReq.HoldoutEnd = "2025-12-31"
+	fullReq.ReceiptSigner = signer
+	fullReq.ReceiptKeyring = &kr
+	fullReq.TrialLogCheckpoint = zeroPrefixCheckpoint()
+	full, err := Judge(context.Background(), fullReq)
 	if err != nil {
 		t.Fatalf("holdout Judge error: %v", err)
 	}
 	if full.Status != StatusProvenValid {
 		t.Fatalf("expected PROVEN_VALID with holdout:\n%s", FormatVerdict(full))
 	}
-	if full.CumulativeTrialsM != 2 {
-		t.Fatalf("expected M to increment by 1 to 2, got %d", full.CumulativeTrialsM)
+	if full.Receipt.Payload.CumulativeTrialsM != 2 {
+		t.Fatalf("expected M to increment by 1 to 2, got %d", full.Receipt.Payload.CumulativeTrialsM)
 	}
-	if full.Holdout == nil || !full.Holdout.Evaluated || full.Holdout.NetExcessTicks <= 0 {
-		t.Fatalf("expected evaluated positive HoldoutMetrics, got %+v", full.Holdout)
+	if full.HoldoutMetrics == nil || full.HoldoutMetrics.FillCount == 0 {
+		t.Fatalf("expected evaluated HoldoutMetrics, got %+v", full.HoldoutMetrics)
 	}
 	if !strings.Contains(FormatVerdict(full), "VERDICT: PROVEN_VALID") {
 		t.Fatalf("unexpected formatted verdict")
@@ -259,1793 +522,434 @@ func TestCourtFourPropositionsDevAndHoldout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MarshalVerdictJSON failed: %v", err)
 	}
-	var decoded map[string]any
-	if err := json.Unmarshal(rawJSON, &decoded); err != nil {
-		t.Fatalf("unmarshal verdict JSON: %v", err)
+	verifier, err := forward.NewReceiptVerifier(kr, *zeroPrefixCheckpoint())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if decoded["strategy_name"] != "multi_trade_event" || decoded["status"] != string(StatusProvenValid) {
-		t.Fatalf("unexpected JSON fields: %+v", decoded)
+	if _, err := verifier.Verify(rawJSON, forward.ExpectedCodeVersions{
+		Court:     forward.CourtCodeVersion,
+		Strategy:  fullReq.StrategyCodeSHA256,
+		AssetSpec: full.Receipt.Payload.AssetSpecCodeSHA256,
+	}, trialLog.path); err != nil {
+		t.Fatalf("ReceiptVerifier rejected PROVEN_VALID signed receipt: %v", err)
 	}
-	if _, hasHoldout := decoded["holdout"]; !hasHoldout {
-		t.Fatalf("expected holdout object in marshaled verdict JSON")
-	}
-
-	badNaN := full
-	badNaN.Appendix.DSR = math.NaN()
-	if _, err := MarshalVerdictJSON(badNaN); !errors.Is(err, ErrNonFiniteMetric) {
-		t.Fatalf("expected ErrNonFiniteMetric for NaN appendix, got %v", err)
-	}
-	badHoldInf := full
-	hmCopy := *full.Holdout
-	hmCopy.Appendix.AnnualSharpe = math.Inf(1)
-	badHoldInf.Holdout = &hmCopy
-	if _, err := MarshalVerdictJSON(badHoldInf); !errors.Is(err, ErrNonFiniteMetric) {
-		t.Fatalf("expected ErrNonFiniteMetric for Inf holdout appendix, got %v", err)
+	if _, err := MarshalVerdictJSON(Verdict{Status: StatusRefuted}); !errors.Is(err, ErrMissingReceipt) {
+		t.Fatalf("expected ErrMissingReceipt for nil Receipt, got %v", err)
 	}
 }
 
-func TestP1CausalityAdversarialPeeksAndWindowClamping(t *testing.T) {
-	cfg := defaultCourtTestConfig()
+func TestP1CausalityMutationsAcrossAllFactKinds(t *testing.T) {
+	d := timeline.MakeDate(2024, time.May, 2)
+	cal, _ := spec.CalendarByName("KRX")
+	ts := timeline.Timestamps{SourceEvent: cal.SessionCloseMicros(d), SourceAvailable: cal.SessionCloseMicros(d), LocalReceived: cal.SessionCloseMicros(d), IngestSeq: 1}
 
-	t.Run("mutate_future_fact_all_payloads", func(t *testing.T) {
-		d := timeline.MakeDate(2024, time.May, 2)
-		barFact := mkCourtBarFact(1, d, "005930", 10_000, 12_000, true)
-		mutBar := mutateFutureFact(barFact).Payload.(pit.MarketBar)
-		if mutBar.RawOpen == barFact.Payload.(pit.MarketBar).RawOpen ||
-			mutBar.RawHigh == barFact.Payload.(pit.MarketBar).RawHigh ||
-			mutBar.RawLow == barFact.Payload.(pit.MarketBar).RawLow ||
-			mutBar.RawClose == barFact.Payload.(pit.MarketBar).RawClose ||
-			mutBar.PrevClose == barFact.Payload.(pit.MarketBar).PrevClose ||
-			mutBar.Volume == barFact.Payload.(pit.MarketBar).Volume ||
-			!mutBar.IsHalted ||
-			!mutBar.IsDelisted {
-			t.Fatalf("unexpected mutated MarketBar: %+v", mutBar)
-		}
+	barFact := buildKRXBarFact(1, d, 1, 10_000, timeline.FactFlagBarVerifiedRaw)
+	mutBarFact, err := mutateFutureFact(barFact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origBar, _ := barFact.Bar()
+	mutBar, _ := mutBarFact.Bar()
+	if mutBar.Open.Cmp(origBar.Open) == 0 || mutBar.Close.Cmp(origBar.Close) == 0 || mutBar.Volume.Cmp(origBar.Volume) == 0 || mutBar.Flags == origBar.Flags {
+		t.Fatalf("bar mutation failed: orig=%+v mut=%+v", origBar, mutBar)
+	}
 
-		discFact := timeline.Fact{
-			Kind: timeline.FactDisclosure,
-			Payload: pit.DisclosureRecord{
-				RceptNo:    "R1",
-				Supersedes: "R0",
-				ReportName: "ORIG",
-				Payload:    123,
-			},
-		}
-		mutDisc := mutateFutureFact(discFact).Payload.(pit.DisclosureRecord)
-		if mutDisc.ReportName != "MUTATED_FUTURE_DISCLOSURE" || mutDisc.Supersedes != "" || mutDisc.Payload != "MUTATED_PAYLOAD" {
-			t.Fatalf("unexpected mutated DisclosureRecord: %+v", mutDisc)
-		}
+	discFact := buildBuybackDisclosureFact(t, 2, d, "005930", 1, "20240502000001")
+	mutDiscFact, err := mutateFutureFact(discFact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origJSON, _ := discFact.DisclosureJSON()
+	mutJSON, _ := mutDiscFact.DisclosureJSON()
+	if string(origJSON) == string(mutJSON) {
+		t.Fatalf("disclosure mutation produced identical JSON")
+	}
 
-		parsedFact := timeline.Fact{
-			Kind: timeline.FactDisclosure,
-			Payload: event.ParsedDisclosure{
-				RceptNo:    "R2",
-				Supersedes: "R1",
-				ReportName: "ORIG_PARSED",
-				Detail:     "ORIG_DETAIL",
-			},
-		}
-		mutParsed := mutateFutureFact(parsedFact).Payload.(event.ParsedDisclosure)
-		if mutParsed.ReportName != "MUTATED_FUTURE_DISCLOSURE" || mutParsed.Supersedes != "" || mutParsed.Detail != "MUTATED_DETAIL" {
-			t.Fatalf("unexpected mutated ParsedDisclosure: %+v", mutParsed)
-		}
+	fundFact := timeline.NewFundingRateFact(ts, 1, mustInt128(1), fixed.Int128{})
+	mutFundFact, err := mutateFutureFact(fundFact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r0, _, _ := fundFact.FundingRate()
+	r1, _, _ := mutFundFact.FundingRate()
+	if r0.Cmp(r1) == 0 {
+		t.Fatalf("funding rate mutation failed")
+	}
 
-		caFact := timeline.Fact{
-			Symbol: "005930",
-			Kind:   timeline.FactCorpAction,
-			Payload: ledger.CorpAction{
-				Date:              d,
-				Symbol:            "005930",
-				Kind:              ledger.CorpSplit,
-				Num:               2,
-				Den:               1,
-				EntitlementSymbol: "005930R",
-			},
-		}
-		mutCA := mutateFutureFact(caFact).Payload.(ledger.CorpAction)
-		if mutCA.Kind != ledger.CorpCashDividend ||
-			mutCA.CashPerShare.Ticks() != 1*fixed.Scale ||
-			mutCA.Num != 1 ||
-			mutCA.Den != 1 ||
-			mutCA.EntitlementSymbol != "" {
-			t.Fatalf("unexpected mutated CorpAction: %+v", mutCA)
-		}
+	miFact := timeline.NewMarkIndexFact(ts, 1, timeline.MarkIndexPayload{Mark: mustInt128(100), Index: mustInt128(100), UnderlyingRefClose: mustInt128(100)})
+	mutMiFact, err := mutateFutureFact(miFact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m0, _ := miFact.MarkIndex()
+	m1, _ := mutMiFact.MarkIndex()
+	if m0.Mark.Cmp(m1.Mark) == 0 || m0.Index.Cmp(m1.Index) == 0 || m0.UnderlyingRefClose.Cmp(m1.UnderlyingRefClose) == 0 {
+		t.Fatalf("mark index mutation failed")
+	}
+
+	fxFact := timeline.NewFXRateFact(ts, 1, mustInt128(1300))
+	mutFxFact, err := mutateFutureFact(fxFact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx0, _ := fxFact.FXRate()
+	fx1, _ := mutFxFact.FXRate()
+	if fx0.Cmp(fx1) == 0 {
+		t.Fatalf("fx rate mutation failed")
+	}
+
+	usFact := timeline.NewUniverseStatusFact(ts, 1, timeline.UniverseListed)
+	mutUsFact, err := mutateFutureFact(usFact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u0, _ := usFact.UniverseStatus()
+	u1, _ := mutUsFact.UniverseStatus()
+	if u0 == u1 {
+		t.Fatalf("universe status mutation failed")
+	}
+
+	serFact := timeline.NewSeriesFact(ts, 1, timeline.SeriesPayload{
+		Date: d, Series: "VKOSPI", Unit: timeline.UnitINDEX, Value: mustInt128(20), RevisionID: "r1", AvailableTs: ts.SourceAvailable,
 	})
+	mutSerFact, err := mutateFutureFact(serFact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s0, _ := serFact.SeriesMeta()
+	s1, _ := mutSerFact.SeriesMeta()
+	if s0.Value.Cmp(s1.Value) == 0 || s0.RevisionID == s1.RevisionID || s0.Date == s1.Date || s0.Unit != s1.Unit {
+		t.Fatalf("series mutation failed: orig=%+v mut=%+v", s0, s1)
+	}
 
-	t.Run("causal_500krw_180k_shares_post_cutoff_split_passes_p1", func(t *testing.T) {
-		d0 := timeline.MakeDate(2024, time.May, 2)
-		d1 := timeline.MakeDate(2024, time.May, 3)
-		d2 := timeline.MakeDate(2024, time.May, 7)
-		d3 := timeline.MakeDate(2024, time.May, 8)
-		tsCA := timeline.Timestamps{
-			Event:     timeline.NewEventTs(d3.KSTMarketOpenMicros()),
-			Available: timeline.NewAvailableTs(d3.KSTMarketOpenMicros()),
-		}
-		s, err := timeline.NewStream([]timeline.Fact{
-			mkCourtBarFact(1, d0, "005930", 500, 500, true),
-			mkCourtBarFact(2, d1, "005930", 500, 500, true),
-			mkCourtBarFact(3, d2, "005930", 500, 500, true),
-			{
-				TS: tsCA, Seq: 4, Symbol: "005930", Kind: timeline.FactCorpAction,
-				Payload: ledger.CorpAction{
-					Date:   d3,
-					Symbol: "005930",
-					Kind:   ledger.CorpSplit,
-					Num:    2,
-					Den:    1,
-				},
-			},
-			mkCourtBarFact(5, d3, "005930", 250, 250, true),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		bigCfg := cfg
-		bigCfg.InitialCash, _ = fixed.CashFromInt(100_000_000)
-		verdict, err := Judge(TrialRequest{
-			HypothesisID:      "H_ASTRA19_500KRW",
-			PreregSHA256:      "sha_500krw",
-			CumulativeTrialsM: 1,
-			Stream:            s,
-			Config:            bigCfg,
-			StrategyFactory: func() engine.Strategy {
-				bought := false
-				return &funcTestStrat{
-					name: "causal_low_price_large_qty",
-					fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-						if !bought && ctx.Date() == d0 {
-							bought = true
-							q, _ := fixed.QtyFromInt(180_000)
-							return []execution.OrderRequest{{
-								ClientOrderID: "buy-180k",
-								Symbol:        "005930",
-								Market:        instrument.MarketKRXKOSPI,
-								Side:          ledger.SideBuy,
-								Type:          execution.OrderMarket,
-								Qty:           q,
-							}}, nil
-						}
-						return nil, nil
-					},
+	caFact := timeline.NewCorpActionFact(ts, 1, timeline.CorpActionPayload{Kind: timeline.CorpActionSplit, Num: 2, Den: 1})
+	mutCaFact, err := mutateFutureFact(caFact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca1, ok := mutCaFact.CorpActionData()
+	if !ok || ca1.Kind != timeline.CorpActionCashDividend || ca1.Num != 0 || ca1.Den != 0 || ca1.CashPerShare.Sign() <= 0 || ca1.EntitlementInstrumentID != "" {
+		t.Fatalf("corp action mutation produced invalid cash dividend: %+v", ca1)
+	}
+}
+
+func TestP1CausalityDetectsFutureLookahead(t *testing.T) {
+	fac := newTestSplitFactFactory()
+	devFacts, devMeta := buildSyntheticEdgeDataset(t, 2024, "dev")
+	fac.addDataset("dev.manifest.json", devFacts, devMeta)
+
+	var sharedPeak atomic.Int64
+	req := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	req.StrategyFactory = func() runtime.Strategy {
+		var sawHigh bool
+		return &funcTestStrat{
+			name: "leaky_peeker",
+			onFact: func(ev timeline.Causal[timeline.Fact], _ runtime.PortfolioView) error {
+				if b, ok := ev.Value().Bar(); ok && b.Close.Cmp(mustInt128(11_500)) == 0 {
+					sharedPeak.Store(1)
+					sawHigh = true
 				}
+				return nil
 			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !verdict.Propositions[0].Passed {
-			t.Fatalf("ASTRA-19: 100%% causal 500-KRW 180,000-share strategy falsely refuted on P1:\n%s", FormatVerdict(verdict))
-		}
-	})
-
-	t.Run("stateless_non_causal_strategy_refuted_on_p1", func(t *testing.T) {
-		d0 := timeline.MakeDate(2024, time.May, 2)
-		d1 := timeline.MakeDate(2024, time.May, 3)
-		d2 := timeline.MakeDate(2024, time.May, 7)
-		s, err := timeline.NewStream([]timeline.Fact{
-			mkCourtBarFact(1, d0, "005930", 10_000, 10_000, true),
-			mkCourtBarFact(2, d1, "005930", 10_000, 10_000, true),
-			mkCourtBarFact(3, d2, "005930", 12_000, 12_000, true),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var nonce atomic.Int64
-		verdict, err := Judge(TrialRequest{
-			HypothesisID:      "H_STATELESS_NONCAUSAL",
-			PreregSHA256:      "sha_stateless",
-			CumulativeTrialsM: 1,
-			Stream:            s,
-			Config:            cfg,
-			StrategyFactory: func() engine.Strategy {
-				runID := nonce.Add(1)
-				return &funcTestStrat{
-					name: "stateless_oracle_leak",
-					fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-						if ctx.Date() == d0 && runID > 1 {
-							q, _ := fixed.QtyFromInt(10)
-							return []execution.OrderRequest{{
-								ClientOrderID: "oracle-buy",
-								Symbol:        "005930",
-								Market:        instrument.MarketKRXKOSPI,
-								Side:          ledger.SideBuy,
-								Type:          execution.OrderMarket,
-								Qty:           q,
-							}}, nil
-						}
-						return nil, nil
-					},
+			fn: func(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+				if !sawHigh && sharedPeak.Load() == 1 {
+					id, _ := view.InstrumentByKey(1)
+					return []runtime.Intent{{
+						IntentID: fmt.Sprintf("peek-%d", availUs), Action: runtime.IntentSubmit,
+						Realm: view.DefaultRealm(), InstrumentID: id, Side: spec.SideBuy, OrderType: spec.OrderMarket, TIF: spec.TIFDay, Qty: mustInt128(10),
+					}}, nil
 				}
+				return nil, nil
 			},
-		})
-		if err != nil {
-			t.Fatal(err)
 		}
-		if verdict.Propositions[0].Passed || verdict.Status != StatusRefuted {
-			t.Fatalf("expected P1 to refute non-invariant prefix:\n%s", FormatVerdict(verdict))
-		}
-	})
-
-	t.Run("corp_action_peek_caught", func(t *testing.T) {
-		d0 := timeline.MakeDate(2024, time.May, 2)
-		d1 := timeline.MakeDate(2024, time.May, 3)
-		d2 := timeline.MakeDate(2024, time.May, 7)
-		tsCA := timeline.Timestamps{
-			Event:     timeline.NewEventTs(d2.KSTMarketCloseMicros()),
-			Available: timeline.NewAvailableTs(d2.KSTMarketCloseMicros()),
-		}
-		s, err := timeline.NewStream([]timeline.Fact{
-			mkCourtBarFact(1, d0, "005930", 10_000, 10_000, true),
-			mkCourtBarFact(2, d1, "005930", 10_000, 10_000, true),
-			mkCourtBarFact(3, d2, "005930", 5_000, 10_000, true),
-			{
-				TS: tsCA, Seq: 4, Symbol: "005930", Kind: timeline.FactCorpAction,
-				Payload: ledger.CorpAction{
-					Date:   d2,
-					Symbol: "005930",
-					Kind:   ledger.CorpSplit,
-					Num:    2,
-					Den:    1,
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		mutCheck, err := s.MutateFuture(mutateFutureFact).After(timeline.NewDecisionTime(d1.KSTMarketCloseMicros()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		foundMutatedCA := false
-		for _, cf := range mutCheck.CausalSlice(timeline.NewDecisionTime(d2.KSTMarketCloseMicros())) {
-			if cf.Value().Kind == timeline.FactCorpAction {
-				act := cf.Value().Payload.(ledger.CorpAction)
-				if act.Kind == ledger.CorpCashDividend && act.CashPerShare.Ticks() == 1*fixed.Scale {
-					foundMutatedCA = true
-				}
-			}
-		}
-		if !foundMutatedCA {
-			t.Fatalf("expected MutateFuture to mutate post-cutoff FactCorpAction into overflow-safe 1 KRW dividend")
-		}
-		var sawFutureSplit atomic.Bool
-		verdict, err := Judge(TrialRequest{
-			HypothesisID:      "H_CA_PEEK",
-			PreregSHA256:      "sha_ca",
-			CumulativeTrialsM: 1,
-			Stream:            s,
-			Config:            cfg,
-			StrategyFactory: func() engine.Strategy {
-				return &funcTestStrat{
-					name: "ca_peek",
-					fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-						for cf := range ctx.StepFacts() {
-							f := cf.Value()
-							if f.Kind == timeline.FactCorpAction {
-								if act, ok := f.Payload.(ledger.CorpAction); ok {
-									if act.Kind == ledger.CorpSplit && act.Num == 2 {
-										sawFutureSplit.Store(true)
-									}
-								}
-							}
-						}
-						if ctx.Date() == d0 && sawFutureSplit.Load() {
-							q, _ := fixed.QtyFromInt(10)
-							return []execution.OrderRequest{{
-								ClientOrderID: "peek-ca-buy",
-								Symbol:        "005930",
-								Market:        instrument.MarketKRXKOSPI,
-								Side:          ledger.SideBuy,
-								Type:          execution.OrderMarket,
-								Qty:           q,
-							}}, nil
-						}
-						return nil, nil
-					},
-				}
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if verdict.Propositions[0].Passed || verdict.Status != StatusRefuted {
-			t.Fatalf("expected P1 to catch FactCorpAction peek:\n%s", FormatVerdict(verdict))
-		}
-	})
-
-	t.Run("len_times_2_future_peek_caught", func(t *testing.T) {
-		if got := causalityCutoffIndices(2); len(got) != 1 || got[0] != 0 {
-			t.Fatalf("expected causalityCutoffIndices(2) == [0], got %v", got)
-		}
-		d0 := timeline.MakeDate(2024, time.May, 2)
-		d1 := timeline.MakeDate(2024, time.May, 3)
-		s, err := timeline.NewStream([]timeline.Fact{
-			mkCourtBarFact(1, d0, "005930", 10_000, 10_000, true),
-			mkCourtBarFact(2, d1, "005930", 12_000, 12_000, true),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var leakedT1 atomic.Bool
-		verdict, err := Judge(TrialRequest{
-			HypothesisID:      "H_LEN2",
-			PreregSHA256:      "sha_len2",
-			CumulativeTrialsM: 1,
-			Stream:            s,
-			Config:            cfg,
-			StrategyFactory: func() engine.Strategy {
-				return &funcTestStrat{
-					name: "len2_peek",
-					fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-						if ctx.Date() == d1 {
-							leakedT1.Store(true)
-						}
-						if ctx.Date() == d0 && leakedT1.Load() {
-							q, _ := fixed.QtyFromInt(5)
-							return []execution.OrderRequest{{
-								ClientOrderID: "len2-buy",
-								Symbol:        "005930",
-								Market:        instrument.MarketKRXKOSPI,
-								Side:          ledger.SideBuy,
-								Type:          execution.OrderMarket,
-								Qty:           q,
-							}}, nil
-						}
-						return nil, nil
-					},
-				}
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if verdict.Propositions[0].Passed || verdict.Status != StatusRefuted {
-			t.Fatalf("expected P1 to catch len(times)==2 future peek:\n%s", FormatVerdict(verdict))
-		}
-	})
-
-	t.Run("combined_dev_holdout_stream_clamps_cutoffs_to_active_window", func(t *testing.T) {
-		var facts []timeline.Fact
-		seq := uint64(1)
-		d0 := timeline.MakeDate(2024, time.May, 2)
-		d1 := timeline.MakeDate(2024, time.May, 3)
-		facts = append(facts, mkCourtBarFact(seq, d0, "005930", 10_000, 10_000, true))
-		seq++
-		facts = append(facts, mkCourtBarFact(seq, d1, "005930", 11_000, 11_000, true))
-		seq++
-
-		cur := timeline.MakeDate(2025, time.January, 2)
-		for k := 0; k < 20; k++ {
-			for !instrument.IsKRXTradingDay(cur) {
-				cur = cur.AddDays(1)
-			}
-			facts = append(facts, mkCourtBarFact(seq, cur, "005930", 12_000, 12_000, true))
-			seq++
-			cur = cur.AddDays(1)
-		}
-		combined, err := timeline.NewStream(facts)
-		if err != nil {
-			t.Fatal(err)
-		}
-		winDev := activeWindowStream(combined, cfg)
-		if len(winDev.DecisionTimes()) != 2 {
-			t.Fatalf("expected dev window to clamp combined stream to 2 decision times, got %d", len(winDev.DecisionTimes()))
-		}
-		var leakedDevT1 atomic.Bool
-		verdict, err := Judge(TrialRequest{
-			HypothesisID:      "H_CLAMP",
-			PreregSHA256:      "sha_clamp",
-			CumulativeTrialsM: 1,
-			Stream:            combined,
-			Config:            cfg,
-			StrategyFactory: func() engine.Strategy {
-				return &funcTestStrat{
-					name: "clamp_peek",
-					fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-						if ctx.Date() == d1 {
-							leakedDevT1.Store(true)
-						}
-						if ctx.Date() == d0 && leakedDevT1.Load() {
-							q, _ := fixed.QtyFromInt(5)
-							return []execution.OrderRequest{{
-								ClientOrderID: "clamp-buy",
-								Symbol:        "005930",
-								Market:        instrument.MarketKRXKOSPI,
-								Side:          ledger.SideBuy,
-								Type:          execution.OrderMarket,
-								Qty:           q,
-							}}, nil
-						}
-						return nil, nil
-					},
-				}
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if verdict.Propositions[0].Passed || verdict.Status != StatusRefuted {
-			t.Fatalf("expected P1 to fail on dev window leak:\n%s", FormatVerdict(verdict))
-		}
-	})
-
-	t.Run("first_prefix_diff_covers_pending_orders_fills_and_rejections", func(t *testing.T) {
-		dt := timeline.NewDecisionTime(timeline.MakeDate(2024, time.May, 2).KSTMarketCloseMicros())
-		d := timeline.MakeDate(2024, time.May, 2)
-		px1, _ := fixed.PriceFromInt(10_000)
-		px2, _ := fixed.PriceFromInt(10_100)
-		q, _ := fixed.QtyFromInt(10)
-
-		base := &engine.RunResult{
-			EquityCurve: []engine.EquityPoint{{Date: d, DecisionTime: dt, Equity: fixed.NewCash(100), Cash: fixed.NewCash(50), PendingCash: fixed.NewCash(50)}},
-			Decisions: []engine.DecisionRecord{{
-				DecisionTime: dt,
-				Orders:       []execution.OrderRequest{{ClientOrderID: "id1", Symbol: "005930", Side: ledger.SideBuy, Qty: q, ExpectedPrice: px1}},
-			}},
-			Fills:             []ledger.FillEvent{{Date: d, SettleDate: d, Symbol: "005930", Side: ledger.SideBuy, Qty: q, Price: px1}},
-			FillDecisionTimes: []timeline.DecisionTime{dt},
-			RejectedOrders:    []engine.RejectedOrder{{DecisionTime: dt, Date: d, ClientOrderID: "r1", Symbol: "005930", Side: ledger.SideBuy, Reason: "halted"}},
-		}
-		if diff := firstPrefixDiff(base, base, dt); diff != "" {
-			t.Fatalf("identical result must have empty diff, got %q", diff)
-		}
-
-		diffPend := *base
-		diffPend.EquityCurve = []engine.EquityPoint{{Date: d, DecisionTime: dt, Equity: fixed.NewCash(100), Cash: fixed.NewCash(50), PendingCash: fixed.NewCash(40)}}
-		if firstPrefixDiff(base, &diffPend, dt) == "" {
-			t.Fatalf("expected PendingCash diff to be detected")
-		}
-
-		diffOrd := *base
-		diffOrd.Decisions = []engine.DecisionRecord{{
-			DecisionTime: dt,
-			Orders:       []execution.OrderRequest{{ClientOrderID: "id1", Symbol: "005930", Side: ledger.SideBuy, Qty: q, ExpectedPrice: px2}},
-		}}
-		if firstPrefixDiff(base, &diffOrd, dt) == "" {
-			t.Fatalf("expected ExpectedPrice order diff to be detected")
-		}
-
-		diffFill := *base
-		fee1, _ := fixed.NotionalFromInt(5)
-		diffFill.Fills = []ledger.FillEvent{{Date: d, SettleDate: d, Symbol: "005930", Side: ledger.SideBuy, Qty: q, Price: px1, Fee: fee1}}
-		if firstPrefixDiff(base, &diffFill, dt) == "" {
-			t.Fatalf("expected FillEvent.Fee diff to be detected")
-		}
-
-		diffRej := *base
-		diffRej.RejectedOrders = []engine.RejectedOrder{{DecisionTime: dt, Date: d, ClientOrderID: "r1", Symbol: "005930", Side: ledger.SideBuy, Reason: "limit_up_lock"}}
-		if firstPrefixDiff(base, &diffRej, dt) == "" {
-			t.Fatalf("expected RejectedOrder.Reason diff to be detected")
-		}
-	})
+	}
+	v, err := Judge(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Status != StatusRefuted || v.Propositions[0].Passed {
+		t.Fatalf("expected P1 refutation on lookahead strategy:\n%s", FormatVerdict(v))
+	}
 }
 
 func TestP2RejectsUnverifiedMarkOnHeldPosition(t *testing.T) {
-	initCash, _ := fixed.CashFromInt(1_000_000)
-	led := ledger.New(initCash, ledger.AccountingFIFO)
-	d := timeline.MakeDate(2024, time.May, 2)
-	px, _ := fixed.PriceFromInt(10_000)
-	qty, _ := fixed.QtyFromInt(10)
-	zeroNotional, _ := fixed.NewNotional(0)
-	if err := led.ApplyFill(ledger.FillEvent{
-		Date:       d,
-		SettleDate: d,
-		Symbol:     "005930",
-		Side:       ledger.SideBuy,
-		Qty:        qty,
-		Price:      px,
-		Fee:        zeroNotional,
-		Tax:        zeroNotional,
-	}); err != nil {
-		t.Fatal(err)
+	fac := newTestSplitFactFactory()
+	cal, _ := spec.CalendarByName("KRX")
+	interner := spec.NewMutableInternerFrom(nil)
+	id := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "005930"}
+	k := interner.Intern(id, spec.BoardKOSPI)
+	d1 := timeline.MakeDate(2024, time.March, 4)
+	d2 := cal.NextOrSameTradingDay(d1.AddDays(1))
+	d3 := cal.NextOrSameTradingDay(d2.AddDays(1))
+	facts := []timeline.Fact{
+		buildKRXBarFact(1, d1, k, 10_000, timeline.FactFlagBarVerifiedRaw),
+		buildKRXBarFact(2, d2, k, 10_000, timeline.FactFlagBarVerifiedRaw),
+		buildKRXBarFact(3, d3, k, 10_000, 0),
 	}
-	dt := timeline.NewDecisionTime(d.KSTMarketCloseMicros())
-
-	unverifiedMarkRes := &engine.RunResult{
-		FinalLedger:           led,
-		Fills:                 []ledger.FillEvent{{Date: d, SettleDate: d, Symbol: "005930", Side: ledger.SideBuy, Qty: qty, Price: px}},
-		FillDecisionTimes:     []timeline.DecisionTime{dt},
-		AllFillsVerifiedRaw:   true,
-		Marks:                 map[string]fixed.Price{"005930": px},
-		VerifiedMarks:         map[string]bool{"005930": false},
-		ZeroBasisEntitlements: map[string]bool{},
-	}
-	if err := led.VerifyConservation(unverifiedMarkRes.Marks); err != nil {
-		t.Fatalf("precondition conservation must hold: %v", err)
-	}
-	p2Unverified := judgeAccountingAndFills(unverifiedMarkRes)
-	if p2Unverified.Passed || !strings.Contains(p2Unverified.Counterexample, "005930") {
-		t.Fatalf("expected P2 to reject unverified terminal mark on held position, got %+v", p2Unverified)
-	}
-
-	unverifiedFillRes := *unverifiedMarkRes
-	unverifiedFillRes.VerifiedMarks = map[string]bool{"005930": true}
-	unverifiedFillRes.AllFillsVerifiedRaw = false
-	if p := judgeAccountingAndFills(&unverifiedFillRes); p.Passed {
-		t.Fatalf("expected P2 to reject AllFillsVerifiedRaw=false")
-	}
-
-	mismatchTimesRes := *unverifiedMarkRes
-	mismatchTimesRes.VerifiedMarks = map[string]bool{"005930": true}
-	mismatchTimesRes.FillDecisionTimes = nil
-	if p := judgeAccountingAndFills(&mismatchTimesRes); p.Passed {
-		t.Fatalf("expected P2 to reject Fills/FillDecisionTimes length mismatch")
-	}
-
-	entLed := led.Clone()
-	zeroPx, _ := fixed.NewPrice(0)
-	if err := entLed.ApplyCorpAction(ledger.CorpAction{
-		Date:              d,
-		Symbol:            "005930",
-		Kind:              ledger.CorpRightsEntitlement,
-		Num:               1,
-		Den:               2,
-		CashPerShare:      zeroPx,
-		EntitlementSymbol: "005930R",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	validZeroEntRes := &engine.RunResult{
-		FinalLedger:           entLed,
-		Fills:                 unverifiedMarkRes.Fills,
-		FillDecisionTimes:     unverifiedMarkRes.FillDecisionTimes,
-		AllFillsVerifiedRaw:   true,
-		Marks:                 map[string]fixed.Price{"005930": px, "005930R": zeroPx},
-		VerifiedMarks:         map[string]bool{"005930": true},
-		ZeroBasisEntitlements: map[string]bool{"005930R": true},
-	}
-	if p := judgeAccountingAndFills(validZeroEntRes); !p.Passed {
-		t.Fatalf("expected valid zero-basis entitlement to pass P2, got %+v", p)
-	}
-}
-
-func TestP3DefeatsSellOrderSplittingAndOpenMTMWinner(t *testing.T) {
-	cfg := defaultCourtTestConfig()
-
-	t.Run("defeats_four_way_sell_order_splitting", func(t *testing.T) {
-		var facts []timeline.Fact
-		seq := uint64(1)
-		prices := []int64{10_000, 10_000, 10_000, 15_000, 15_000, 15_000, 15_000, 15_000, 15_000, 15_000}
-		cur := timeline.MakeDate(2024, time.April, 1)
-		var dates []timeline.Date
-		for _, px := range prices {
-			for !instrument.IsKRXTradingDay(cur) {
-				cur = cur.AddDays(1)
-			}
-			dates = append(dates, cur)
-			facts = append(facts, mkCourtBarFact(seq, cur, "005930", px, px, true))
-			seq++
-			cur = cur.AddDays(1)
-		}
-		stream, err := timeline.NewStream(facts)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		verdict, err := Judge(TrialRequest{
-			HypothesisID:      "H_SPLIT_SELL",
-			PreregSHA256:      "sha_split_sell",
-			CumulativeTrialsM: 1,
-			Stream:            stream,
-			Config:            cfg,
-			StrategyFactory: func() engine.Strategy {
-				return &funcTestStrat{
-					name: "four_way_sell_split",
-					fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-						d := ctx.Date()
-						if d == dates[0] {
-							q, _ := fixed.QtyFromInt(100)
-							return []execution.OrderRequest{{
-								ClientOrderID: "buy-full",
-								Symbol:        "005930",
-								Market:        instrument.MarketKRXKOSPI,
-								Side:          ledger.SideBuy,
-								Type:          execution.OrderMarket,
-								Qty:           q,
-							}}, nil
-						}
-						for k := 3; k <= 6; k++ {
-							if d == dates[k] {
-								q, _ := fixed.QtyFromInt(25)
-								return []execution.OrderRequest{{
-									ClientOrderID: fmt.Sprintf("sell-part-%d", k),
-									Symbol:        "005930",
-									Market:        instrument.MarketKRXKOSPI,
-									Side:          ledger.SideSell,
-									Type:          execution.OrderMarket,
-									Qty:           q,
-									ReduceOnly:    true,
-								}}, nil
-							}
-						}
-						return nil, nil
-					},
-				}
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if verdict.Appendix.TotalTrades != 1 {
-			t.Fatalf("expected 4 partial sells to collapse into 1 Symbol Episode, got %d", verdict.Appendix.TotalTrades)
-		}
-		if verdict.Propositions[2].Passed || verdict.Status != StatusRefuted {
-			t.Fatalf("expected P3 to defeat 4-way sell order-splitting:\n%s", FormatVerdict(verdict))
-		}
+	fac.addDataset("dev.manifest.json", facts, forward.ManifestMeta{
+		Split: "dev", AssetClass: spec.AssetKRXEquity, BarInterval: "1d",
+		Interner: interner, TradableInstrumentKeys: []uint32{k},
 	})
-
-	t.Run("defeats_huge_open_unrealized_mtm_winner", func(t *testing.T) {
-		var facts []timeline.Fact
-		seq := uint64(1)
-		cur := timeline.MakeDate(2024, time.April, 1)
-		var dates []timeline.Date
-		for i := 0; i < 10; i++ {
-			for !instrument.IsKRXTradingDay(cur) {
-				cur = cur.AddDays(1)
-			}
-			dates = append(dates, cur)
-			pBig := int64(10_000)
-			if i >= 4 {
-				pBig = 25_000
-			}
-			pSmall := int64(10_000)
-			if i >= 3 {
-				pSmall = 10_200
-			}
-			facts = append(facts, mkCourtBarFact(seq, cur, "005930", pBig, pBig, true))
-			seq++
-			facts = append(facts, mkCourtBarFact(seq, cur, "000660", pSmall, pSmall, true))
-			seq++
-			facts = append(facts, mkCourtBarFact(seq, cur, "035420", pSmall, pSmall, true))
-			seq++
-			cur = cur.AddDays(1)
-		}
-		stream, err := timeline.NewStream(facts)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		verdict, err := Judge(TrialRequest{
-			HypothesisID:      "H_OPEN_MTM",
-			PreregSHA256:      "sha_open_mtm",
-			CumulativeTrialsM: 1,
-			Stream:            stream,
-			Config:            cfg,
-			StrategyFactory: func() engine.Strategy {
-				return &funcTestStrat{
-					name: "open_mtm_outlier",
-					fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-						d := ctx.Date()
-						if d == dates[0] {
-							qBig, _ := fixed.QtyFromInt(100)
-							qTiny, _ := fixed.QtyFromInt(1)
-							return []execution.OrderRequest{
-								{ClientOrderID: "buy-big-open", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: qBig},
-								{ClientOrderID: "buy-tiny-1", Symbol: "000660", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: qTiny},
-								{ClientOrderID: "buy-tiny-2", Symbol: "035420", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: qTiny},
-							}, nil
-						}
-						if d == dates[4] {
-							qTiny, _ := fixed.QtyFromInt(1)
-							return []execution.OrderRequest{
-								{ClientOrderID: "sell-tiny-1", Symbol: "000660", Market: instrument.MarketKRXKOSPI, Side: ledger.SideSell, Type: execution.OrderMarket, Qty: qTiny, ReduceOnly: true},
-								{ClientOrderID: "sell-tiny-2", Symbol: "035420", Market: instrument.MarketKRXKOSPI, Side: ledger.SideSell, Type: execution.OrderMarket, Qty: qTiny, ReduceOnly: true},
-							}, nil
-						}
-						return nil, nil
-					},
-				}
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if verdict.Appendix.TotalTrades != 3 {
-			t.Fatalf("expected 2 closed + 1 open MTM episode = 3 episodes, got %d", verdict.Appendix.TotalTrades)
-		}
-		if verdict.Propositions[2].Passed || verdict.Status != StatusRefuted {
-			t.Fatalf("expected P3 drop_top1 to include open unrealized MTM winner and refute:\n%s", FormatVerdict(verdict))
-		}
-	})
-}
-
-func TestP4HoldoutPrechecksSingleShotSealAndDSRGates(t *testing.T) {
-	devStream := buildSyntheticEdgeStream(2024)
-	holdStream := buildSyntheticEdgeStream(2025)
-	cfg := defaultCourtTestConfig()
-	trialLog := canonicalTestLog(t)
-
-	badDevAsHoldout, err := Judge(TrialRequest{
-		HypothesisID:    "H4_SEAL",
-		PreregSHA256:    "prereg_sha_seal_1",
-		TrialLog:        trialLog,
-		Stream:          devStream,
-		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-		Config:          cfg,
-		UnlockHoldout:   true,
-		HoldoutStream:   devStream,
-	})
-	if err != nil {
-		t.Fatalf("devStream-as-holdout must fail P4 cleanly without returning error: %v", err)
-	}
-	if badDevAsHoldout.Status != StatusRefuted || badDevAsHoldout.Propositions[3].Passed ||
-		!strings.Contains(badDevAsHoldout.Propositions[3].Summary, "holdout stream empty or contains pre-holdout facts < HoldoutStart 00:00 KST") {
-		t.Fatalf("expected pre-holdout timestamp P4 failure, got:\n%s", FormatVerdict(badDevAsHoldout))
-	}
-
-	devRcepts := collectDisclosureRcepts(devStream)
-	var sampleDevRcept string
-	for r := range devRcepts {
-		sampleDevRcept = r
-		break
-	}
-	holdDate := timeline.MakeDate(2025, time.January, 2)
-	holdTS := timeline.Timestamps{
-		Event:     timeline.NewEventTs(holdDate.KSTMarketCloseMicros()),
-		Available: timeline.NewAvailableTs(holdDate.KSTMarketCloseMicros()),
-	}
-	overlapHoldStream, err := timeline.NewStream([]timeline.Fact{
-		mkCourtBarFact(1, holdDate, "005930", 10_000, 10_000, true),
-		{
-			TS: holdTS, Seq: 2, Symbol: "005930", Kind: timeline.FactDisclosure,
-			Payload: pit.DisclosureRecord{RceptNo: sampleDevRcept, StockCode: "005930", EventTs: holdTS.Event, AvailableTs: holdTS.Available},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	badOverlap, err := Judge(TrialRequest{
-		HypothesisID:    "H4_SEAL",
-		PreregSHA256:    "prereg_sha_seal_1",
-		TrialLog:        trialLog,
-		Stream:          devStream,
-		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-		Config:          cfg,
-		UnlockHoldout:   true,
-		HoldoutStream:   overlapHoldStream,
-	})
-	if err != nil {
-		t.Fatalf("overlapping RceptNo must fail P4 cleanly without returning error: %v", err)
-	}
-	if badOverlap.Status != StatusRefuted || badOverlap.Propositions[3].Passed ||
-		!strings.Contains(badOverlap.Propositions[3].Counterexample, sampleDevRcept) {
-		t.Fatalf("expected overlapping RceptNo P4 failure, got:\n%s", FormatVerdict(badOverlap))
-	}
-
-	trialsBeforeUnlock, err := forward.ReadTrials(trialLog.path)
-	if err != nil || len(trialsBeforeUnlock) != 2 {
-		t.Fatalf("expected 2 non-burning trial records, got len=%d err=%v", len(trialsBeforeUnlock), err)
-	}
-	for i, tr := range trialsBeforeUnlock {
-		if tr.HoldoutUnlocked {
-			t.Fatalf("precheck-failed trial %d must NOT burn HoldoutUnlocked: %+v", i, tr)
-		}
-	}
-
-	proven, err := Judge(TrialRequest{
-		HypothesisID:    "H4_SEAL",
-		PreregSHA256:    "prereg_sha_seal_1",
-		TrialLog:        trialLog,
-		Stream:          devStream,
-		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-		Config:          cfg,
-		UnlockHoldout:   true,
-		HoldoutStream:   holdStream,
-	})
-	if err != nil {
-		t.Fatalf("valid holdout unlock failed after non-burning prechecks: %v", err)
-	}
-	if proven.Status != StatusProvenValid || proven.CumulativeTrialsM != 3 {
-		t.Fatalf("expected PROVEN_VALID at M=3:\n%s", FormatVerdict(proven))
-	}
-
-	if _, err := Judge(TrialRequest{
-		HypothesisID:    "H4_SEAL",
-		PreregSHA256:    "different_prereg_sha",
-		TrialLog:        trialLog,
-		Stream:          devStream,
-		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-		Config:          cfg,
-		UnlockHoldout:   true,
-		HoldoutStream:   holdStream,
-	}); !errors.Is(err, forward.ErrHoldoutAlreadyUsed) {
-		t.Fatalf("expected forward.ErrHoldoutAlreadyUsed on second holdout unlock for same hypothesis, got %v", err)
-	}
-
-	if _, err := Judge(TrialRequest{
-		HypothesisID:    "DIFFERENT_HYPOTHESIS",
-		PreregSHA256:    "prereg_sha_seal_1",
-		TrialLog:        trialLog,
-		Stream:          devStream,
-		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-		Config:          cfg,
-		UnlockHoldout:   true,
-		HoldoutStream:   holdStream,
-	}); !errors.Is(err, forward.ErrHoldoutAlreadyUsed) {
-		t.Fatalf("expected forward.ErrHoldoutAlreadyUsed on second holdout unlock for same prereg, got %v", err)
-	}
-
-	highTrials, err := Judge(TrialRequest{
-		HypothesisID:      "H4_M10000",
-		PreregSHA256:      "prereg_m10000",
-		CumulativeTrialsM: 10_000,
-		Stream:            devStream,
-		StrategyFactory:   func() engine.Strategy { return &multiTradeStrat{} },
-		Config:            cfg,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !highTrials.Propositions[0].Passed || !highTrials.Propositions[1].Passed || !highTrials.Propositions[2].Passed {
-		t.Fatalf("expected P1..P3 to pass at M=10_000:\n%s", FormatVerdict(highTrials))
-	}
-	if highTrials.Appendix.DSR >= MinDeflatedSharpeProb || highTrials.Propositions[3].Passed || highTrials.Status != StatusRefuted ||
-		!strings.Contains(highTrials.Propositions[3].Summary, "deflated sharpe DSR=") {
-		t.Fatalf("expected M=10_000 to fail DSR < 0.95 in P4, got DSR=%.4f:\n%s", highTrials.Appendix.DSR, FormatVerdict(highTrials))
-	}
-
-	capExceeded, err := Judge(TrialRequest{
-		HypothesisID:      "H4_CAP",
-		PreregSHA256:      "prereg_cap",
-		CumulativeTrialsM: 5,
-		MaxTrialsM:        3,
-		Stream:            devStream,
-		StrategyFactory:   func() engine.Strategy { return &multiTradeStrat{} },
-		Config:            cfg,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if capExceeded.Propositions[3].Passed || !strings.Contains(capExceeded.Propositions[3].Summary, "trial budget M exceeded prereg cap") {
-		t.Fatalf("expected MaxTrialsM cap rejection, got:\n%s", FormatVerdict(capExceeded))
-	}
-
-	idleOnly, err := Judge(TrialRequest{
-		HypothesisID:      "H4_IDLE_ZERO_TRADES",
-		PreregSHA256:      "prereg_idle",
-		CumulativeTrialsM: 1,
-		Stream:            devStream,
-		Config:            cfg,
-		StrategyFactory: func() engine.Strategy {
-			return &funcTestStrat{
-				name: "noop_idle_cash",
-				fn: func(*engine.CausalContext) ([]execution.OrderRequest, error) {
+	req := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	req.StrategyFactory = func() runtime.Strategy {
+		bought := false
+		return &funcTestStrat{
+			name: "hold_unverified",
+			fn: func(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+				if bought {
 					return nil, nil
-				},
-			}
-		},
-	})
+				}
+				bought = true
+				return []runtime.Intent{{
+					IntentID: fmt.Sprintf("b-%d", availUs), Action: runtime.IntentSubmit,
+					Realm: view.DefaultRealm(), InstrumentID: id, Side: spec.SideBuy, OrderType: spec.OrderMarket, TIF: spec.TIFDay, Qty: mustInt128(10),
+				}}, nil
+			},
+		}
+	}
+	v, err := Judge(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if idleOnly.Status != StatusRefuted || idleOnly.Appendix.TotalTrades != 0 || idleOnly.Appendix.DSR != 0 || idleOnly.Appendix.AnnualSharpe != 0 {
-		t.Fatalf("expected 0-trade idle-cash run to return DSR==0, Sharpe==0, and REFUTED; got DSR=%v Sharpe=%v:\n%s",
-			idleOnly.Appendix.DSR, idleOnly.Appendix.AnnualSharpe, FormatVerdict(idleOnly))
-	}
-	if idleOnly.Propositions[2].Passed || idleOnly.Propositions[3].Passed {
-		t.Fatalf("expected 0-trade run to fail P3 and P4:\n%s", FormatVerdict(idleOnly))
+	if v.Status != StatusRefuted || v.Propositions[1].Passed || !strings.Contains(v.Propositions[1].Summary, "unverified") {
+		t.Fatalf("expected P2 refutation on unverified terminal mark, got:\n%s", FormatVerdict(v))
 	}
 }
 
-func TestASTRA04SplitFollowedByUnverifiedAndDelistedBarsRefutesP2(t *testing.T) {
-	cfg := defaultCourtTestConfig()
-	d0 := timeline.MakeDate(2024, time.May, 2)
-	d1 := timeline.MakeDate(2024, time.May, 3)
-	d2 := timeline.MakeDate(2024, time.May, 7)
-	d3 := timeline.MakeDate(2024, time.May, 8)
-	p10k, _ := fixed.PriceFromInt(10_000)
-	p1k, _ := fixed.PriceFromInt(1_000)
-	p100, _ := fixed.PriceFromInt(100)
-	vol, _ := fixed.QtyFromInt(50_000)
-
-	s, err := timeline.NewStream([]timeline.Fact{
-		mkCourtBarFact(1, d0, "005930", 10_000, 10_000, true),
-		mkCourtBarFact(2, d1, "005930", 10_000, 10_000, true),
-		{
-			TS:     timeline.Timestamps{Event: timeline.NewEventTs(d2.KSTMarketOpenMicros()), Available: timeline.NewAvailableTs(d2.KSTMarketOpenMicros())},
-			Seq:    3,
-			Symbol: "005930",
-			Kind:   timeline.FactCorpAction,
-			Payload: ledger.CorpAction{
-				Date:   d2,
-				Symbol: "005930",
-				Kind:   ledger.CorpSplit,
-				Num:    10,
-				Den:    1,
-			},
-		},
-		{
-			TS:     timeline.Timestamps{Event: timeline.NewEventTs(d2.KSTMarketCloseMicros()), Available: timeline.NewAvailableTs(d2.KSTMarketCloseMicros())},
-			Seq:    4,
-			Symbol: "005930",
-			Kind:   timeline.FactBar,
-			Payload: pit.MarketBar{
-				Date: d2, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
-				RawOpen: p1k, RawHigh: p1k, RawLow: p1k, RawClose: p1k, PrevClose: p10k,
-				Volume: vol, VerifiedRaw: false,
-			},
-		},
-		{
-			TS:     timeline.Timestamps{Event: timeline.NewEventTs(d3.KSTMarketCloseMicros()), Available: timeline.NewAvailableTs(d3.KSTMarketCloseMicros())},
-			Seq:    5,
-			Symbol: "005930",
-			Kind:   timeline.FactBar,
-			Payload: pit.MarketBar{
-				Date: d3, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
-				RawOpen: p100, RawHigh: p100, RawLow: p100, RawClose: p100, PrevClose: p1k,
-				Volume: vol, IsDelisted: true, VerifiedRaw: false,
-			},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	verdict, err := Judge(TrialRequest{
-		HypothesisID:      "H_ASTRA04",
-		PreregSHA256:      "sha_astra04",
-		CumulativeTrialsM: 1,
-		Stream:            s,
-		Config:            cfg,
-		StrategyFactory: func() engine.Strategy {
-			bought := false
-			return &funcTestStrat{
-				name: "buy_hold_split_delist",
-				fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-					if !bought && ctx.Date() == d0 {
-						bought = true
-						q, _ := fixed.QtyFromInt(100)
-						return []execution.OrderRequest{{
-							ClientOrderID: "buy-100",
-							Symbol:        "005930",
-							Market:        instrument.MarketKRXKOSPI,
-							Side:          ledger.SideBuy,
-							Type:          execution.OrderMarket,
-							Qty:           q,
-						}}, nil
-					}
-					return nil, nil
-				},
-			}
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if verdict.Status != StatusRefuted || verdict.Propositions[1].Passed {
-		t.Fatalf("ASTRA-04: expected StatusRefuted with P2 == false, got:\n%s", FormatVerdict(verdict))
-	}
-}
-
-func TestASTRA17SameSymbolReentryDefeatedBySymbolAggregatedDropTop1(t *testing.T) {
-	cfg := defaultCourtTestConfig()
-	var facts []timeline.Fact
-	seq := uint64(1)
-	cur := timeline.MakeDate(2024, time.April, 1)
-	prices := []int64{10_000, 10_000, 10_000, 12_000, 12_000, 12_000, 12_000, 12_000, 14_500, 14_500, 14_500}
-	var dates []timeline.Date
-	for _, px := range prices {
-		for !instrument.IsKRXTradingDay(cur) {
-			cur = cur.AddDays(1)
-		}
-		dates = append(dates, cur)
-		facts = append(facts, mkCourtBarFact(seq, cur, "005930", px, px, true))
-		seq++
-		cur = cur.AddDays(1)
-	}
-	stream, err := timeline.NewStream(facts)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	verdict, err := Judge(TrialRequest{
-		HypothesisID:      "H_ASTRA17_REENTRY",
-		PreregSHA256:      "sha_astra17",
-		CumulativeTrialsM: 1,
-		Stream:            stream,
-		Config:            cfg,
-		StrategyFactory: func() engine.Strategy {
-			return &funcTestStrat{
-				name: "same_symbol_one_bar_gap_reentry",
-				fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-					q, _ := fixed.QtyFromInt(100)
-					switch ctx.Date() {
-					case dates[0]:
-						return []execution.OrderRequest{{ClientOrderID: "b1", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q}}, nil
-					case dates[3]:
-						return []execution.OrderRequest{{ClientOrderID: "s1", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideSell, Type: execution.OrderMarket, Qty: q, ReduceOnly: true}}, nil
-					case dates[5]:
-						return []execution.OrderRequest{{ClientOrderID: "b2", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q}}, nil
-					case dates[8]:
-						return []execution.OrderRequest{{ClientOrderID: "s2", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideSell, Type: execution.OrderMarket, Qty: q, ReduceOnly: true}}, nil
-					}
-					return nil, nil
-				},
-			}
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if verdict.Appendix.TotalTrades != 2 {
-		t.Fatalf("expected 2 separate episodes on 005930, got %d", verdict.Appendix.TotalTrades)
-	}
-	if verdict.Propositions[2].Passed || !strings.Contains(verdict.Propositions[2].Summary, "top-1") {
-		t.Fatalf("ASTRA-17: expected same-symbol 1-bar re-entry to fail symbol-aggregated drop_top1:\n%s", FormatVerdict(verdict))
-	}
-}
-
-func TestASTRA05TrialLogDeferredBurnAndMarketDateBoundaries(t *testing.T) {
-	devStream := buildSyntheticEdgeStream(2024)
-	holdStream := buildSyntheticEdgeStream(2025)
-	cfg := defaultCourtTestConfig()
-
-	t.Run("trial_log_requires_hypothesis_and_prereg_upfront", func(t *testing.T) {
-		trialLog := canonicalTestLog(t)
-		if _, err := Judge(TrialRequest{
-			HypothesisID:    "",
-			PreregSHA256:    "sha1",
-			TrialLog:        trialLog,
-			Stream:          devStream,
-			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-			Config:          cfg,
-		}); err == nil {
-			t.Fatalf("expected error when TrialLog is set with empty HypothesisID")
-		}
-		if _, err := Judge(TrialRequest{
-			HypothesisID:    "H_REQ_PREREG",
-			PreregSHA256:    "",
-			TrialLog:        trialLog,
-			Stream:          devStream,
-			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-			Config:          cfg,
-		}); !errors.Is(err, forward.ErrMissingPrereg) {
-			t.Fatalf("expected forward.ErrMissingPrereg when TrialLog is set with empty PreregSHA256, got %v", err)
-		}
-	})
-
-	t.Run("failed_dev_run_with_unlock_holdout_increments_m_without_burning_holdout", func(t *testing.T) {
-		trialLog := canonicalTestLog(t)
-		failedDev, err := Judge(TrialRequest{
-			HypothesisID:  "H_DEFERRED_BURN",
-			PreregSHA256:  "prereg_deferred_burn",
-			HoldoutSHA256: "hold_sha_deferred",
-			TrialLog:      trialLog,
-			Stream:        devStream,
-			Config:        cfg,
-			UnlockHoldout: true,
-			HoldoutStream: holdStream,
-			StrategyFactory: func() engine.Strategy {
-				return &funcTestStrat{
-					name: "noop_fail_dev",
-					fn: func(*engine.CausalContext) ([]execution.OrderRequest, error) {
-						return nil, nil
-					},
-				}
-			},
-		})
-		if err != nil {
-			t.Fatalf("failed dev Judge returned unexpected error: %v", err)
-		}
-		if failedDev.Status != StatusRefuted || failedDev.Holdout != nil || failedDev.CumulativeTrialsM != 1 {
-			t.Fatalf("expected refuted dev verdict with Holdout==nil and M==1, got M=%d Holdout=%+v:\n%s",
-				failedDev.CumulativeTrialsM, failedDev.Holdout, FormatVerdict(failedDev))
-		}
-		trials, err := forward.ReadTrials(trialLog.path)
-		if err != nil || len(trials) != 1 || trials[0].HoldoutUnlocked {
-			t.Fatalf("expected 1 DEV_REFUTED record with HoldoutUnlocked==false, got %+v err=%v", trials, err)
-		}
-
-		proven, err := Judge(TrialRequest{
-			HypothesisID:    "H_DEFERRED_BURN",
-			PreregSHA256:    "prereg_deferred_burn",
-			HoldoutSHA256:   "hold_sha_deferred",
-			TrialLog:        trialLog,
-			Stream:          devStream,
-			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-			Config:          cfg,
-			UnlockHoldout:   true,
-			HoldoutStream:   holdStream,
-		})
-		if err != nil {
-			t.Fatalf("subsequent valid holdout unlock failed because prior dev failure burned holdout: %v", err)
-		}
-		if proven.Status != StatusProvenValid || proven.CumulativeTrialsM != 2 {
-			t.Fatalf("expected PROVEN_VALID at M=2:\n%s", FormatVerdict(proven))
-		}
-
-		if _, err := Judge(TrialRequest{
-			HypothesisID:    "H_NEW_HYP",
-			PreregSHA256:    "prereg_new_sha",
-			HoldoutSHA256:   "hold_sha_deferred",
-			TrialLog:        trialLog,
-			Stream:          devStream,
-			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-			Config:          cfg,
-			UnlockHoldout:   true,
-			HoldoutStream:   holdStream,
-		}); !errors.Is(err, forward.ErrHoldoutAlreadyUsed) {
-			t.Fatalf("expected ErrHoldoutAlreadyUsed on reused (StrategyName, HoldoutSHA256), got %v", err)
-		}
-	})
-
-	t.Run("holdout_rejects_pre_cutoff_bar_date_event_ts_and_2024_12_31_us_bar_while_dev_keeps_2024_12_31_us_bar", func(t *testing.T) {
-		trialLog := canonicalTestLog(t)
-		dHold := timeline.MakeDate(2025, time.January, 2)
-		dPreBar := timeline.MakeDate(2024, time.December, 20)
-		dPreEvent := timeline.MakeDate(2024, time.June, 1)
-		dUSDev := timeline.MakeDate(2024, time.December, 31)
-		p100, _ := fixed.PriceFromInt(100)
-		vol, _ := fixed.QtyFromInt(10_000)
-
-		forgedBarDateHold, err := timeline.NewStream([]timeline.Fact{
-			{
-				TS:     timeline.Timestamps{Event: timeline.NewEventTs(dHold.KSTMarketCloseMicros()), Available: timeline.NewAvailableTs(dHold.KSTMarketCloseMicros())},
-				Seq:    1,
-				Symbol: "005930",
-				Kind:   timeline.FactBar,
-				Payload: pit.MarketBar{
-					Date: dPreBar, Symbol: "005930", Market: instrument.MarketKRXKOSPI,
-					RawOpen: p100, RawHigh: p100, RawLow: p100, RawClose: p100, PrevClose: p100,
-					Volume: vol, VerifiedRaw: true,
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		v1, err := Judge(TrialRequest{
-			HypothesisID:    "H_BOUNDS",
-			PreregSHA256:    "prereg_bounds",
-			TrialLog:        trialLog,
-			Stream:          devStream,
-			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-			Config:          cfg,
-			UnlockHoldout:   true,
-			HoldoutStream:   forgedBarDateHold,
-		})
-		if err != nil || v1.Propositions[3].Passed || v1.Status != StatusRefuted {
-			t.Fatalf("expected 2024-12-20 MarketBar.Date inside HoldoutStream to fail P4, err=%v:\n%s", err, FormatVerdict(v1))
-		}
-
-		forgedEventTsHold, err := timeline.NewStream([]timeline.Fact{
-			{
-				TS:     timeline.Timestamps{Event: timeline.NewEventTs(dPreEvent.KSTMarketCloseMicros()), Available: timeline.NewAvailableTs(dHold.KSTMarketCloseMicros())},
-				Seq:    1,
-				Symbol: "005930",
-				Kind:   timeline.FactDisclosure,
-				Payload: pit.DisclosureRecord{
-					RceptNo:     "20250102999999",
-					StockCode:   "005930",
-					EventTs:     timeline.NewEventTs(dPreEvent.KSTMarketCloseMicros()),
-					AvailableTs: timeline.NewAvailableTs(dHold.KSTMarketCloseMicros()),
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		v2, err := Judge(TrialRequest{
-			HypothesisID:    "H_BOUNDS",
-			PreregSHA256:    "prereg_bounds",
-			TrialLog:        trialLog,
-			Stream:          devStream,
-			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-			Config:          cfg,
-			UnlockHoldout:   true,
-			HoldoutStream:   forgedEventTsHold,
-		})
-		if err != nil || v2.Propositions[3].Passed || v2.Status != StatusRefuted {
-			t.Fatalf("expected 2024-06-01 EventTs inside HoldoutStream to fail P4, err=%v:\n%s", err, FormatVerdict(v2))
-		}
-
-		usDec31Fact := timeline.Fact{
-			TS:     timeline.Timestamps{Event: timeline.NewEventTs(dUSDev.USMarketCloseMicros()), Available: timeline.NewAvailableTs(dUSDev.USMarketCloseMicros())},
-			Seq:    999,
-			Symbol: "AAPL",
-			Kind:   timeline.FactBar,
-			Payload: pit.MarketBar{
-				Date: dUSDev, Symbol: "AAPL", Market: instrument.MarketUS,
-				RawOpen: p100, RawHigh: p100, RawLow: p100, RawClose: p100, PrevClose: p100,
-				Volume: vol, VerifiedRaw: true,
-			},
-		}
-		usDec31Hold, err := timeline.NewStream([]timeline.Fact{usDec31Fact})
-		if err != nil {
-			t.Fatal(err)
-		}
-		v3, err := Judge(TrialRequest{
-			HypothesisID:    "H_BOUNDS",
-			PreregSHA256:    "prereg_bounds",
-			TrialLog:        trialLog,
-			Stream:          devStream,
-			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-			Config:          cfg,
-			UnlockHoldout:   true,
-			HoldoutStream:   usDec31Hold,
-		})
-		if err != nil || v3.Propositions[3].Passed || v3.Status != StatusRefuted {
-			t.Fatalf("expected 2024-12-31 MarketUS bar inside HoldoutStream to fail P4, err=%v:\n%s", err, FormatVerdict(v3))
-		}
-
-		dUSJan2 := timeline.MakeDate(2025, time.January, 2)
-		usMixedStream, err := timeline.NewStream([]timeline.Fact{
-			usDec31Fact,
-			{
-				TS:     timeline.Timestamps{Event: timeline.NewEventTs(dUSJan2.USMarketCloseMicros()), Available: timeline.NewAvailableTs(dUSJan2.USMarketCloseMicros())},
-				Seq:    1000,
-				Symbol: "AAPL",
-				Kind:   timeline.FactBar,
-				Payload: pit.MarketBar{
-					Date: dUSJan2, Symbol: "AAPL", Market: instrument.MarketUS,
-					RawOpen: p100, RawHigh: p100, RawLow: p100, RawClose: p100, PrevClose: p100,
-					Volume: vol, VerifiedRaw: true,
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var sawDec31, sawJan2 atomic.Bool
-		_, err = Judge(TrialRequest{
-			HypothesisID:      "H_US_DEV_FILTER",
-			PreregSHA256:      "prereg_us_dev",
-			CumulativeTrialsM: 1,
-			Stream:            usMixedStream,
-			Config:            cfg,
-			StrategyFactory: func() engine.Strategy {
-				return &funcTestStrat{
-					name: "us_dev_boundary_probe",
-					fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-						if b, ok := ctx.LatestBar("AAPL"); ok {
-							if b.Date == dUSDev {
-								sawDec31.Store(true)
-							}
-							if b.Date == dUSJan2 {
-								sawJan2.Store(true)
-							}
-						}
-						return nil, nil
-					},
-				}
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !sawDec31.Load() || sawJan2.Load() {
-			t.Fatalf("expected 2024-12-31 MarketUS bar to stay in Dev and 2025-01-02 to be excluded; sawDec31=%v sawJan2=%v", sawDec31.Load(), sawJan2.Load())
-		}
-	})
-}
-
-func TestAstraR203JudgeCanonicalHoldoutStreamSealDefeatsEmptyAndSpoofedSHA(t *testing.T) {
-	devStream := buildSyntheticEdgeStream(2024)
-	holdStream := buildSyntheticEdgeStream(2025)
-	cfg := defaultCourtTestConfig()
-	trialLog := canonicalTestLog(t)
-
-	shot1, err := Judge(TrialRequest{
-		HypothesisID:    "H_EMPTY_SHA_1",
-		PreregSHA256:    strings.Repeat("1", 64),
-		HoldoutSHA256:   "",
-		TrialLog:        trialLog,
-		Stream:          devStream,
-		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-		Config:          cfg,
-		UnlockHoldout:   true,
-		HoldoutStream:   holdStream,
-	})
-	if err != nil || shot1.Status != StatusProvenValid || shot1.Holdout == nil || !shot1.Holdout.Evaluated {
-		t.Fatalf("expected Shot 1 holdout unlock with empty HoldoutSHA256 to compute canonical stream digest and pass, got err=%v:\n%s", err, FormatVerdict(shot1))
-	}
-
-	if _, err := Judge(TrialRequest{
-		HypothesisID:    "H_EMPTY_SHA_2",
-		PreregSHA256:    strings.Repeat("2", 64),
-		HoldoutSHA256:   "",
-		TrialLog:        trialLog,
-		Stream:          devStream,
-		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-		Config:          cfg,
-		UnlockHoldout:   true,
-		HoldoutStream:   holdStream,
-	}); !errors.Is(err, forward.ErrHoldoutAlreadyUsed) {
-		t.Fatalf("ASTRA-R2-03: Shot 2 on identical HoldoutStream with empty HoldoutSHA256 must fail with ErrHoldoutAlreadyUsed, got %v", err)
-	}
-
-	spoofLog := canonicalTestLog(t)
-	if _, err := Judge(TrialRequest{
-		HypothesisID:    "H_SPOOF_1",
-		PreregSHA256:    strings.Repeat("a", 64),
-		HoldoutSHA256:   strings.Repeat("c", 64),
-		TrialLog:        spoofLog,
-		Stream:          devStream,
-		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-		Config:          cfg,
-		UnlockHoldout:   true,
-		HoldoutStream:   holdStream,
-	}); err != nil {
-		t.Fatalf("spoof shot 1 failed: %v", err)
-	}
-	if _, err := Judge(TrialRequest{
-		HypothesisID:    "H_SPOOF_2",
-		PreregSHA256:    strings.Repeat("b", 64),
-		HoldoutSHA256:   strings.Repeat("d", 64),
-		TrialLog:        spoofLog,
-		Stream:          devStream,
-		StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-		Config:          cfg,
-		UnlockHoldout:   true,
-		HoldoutStream:   holdStream,
-	}); !errors.Is(err, forward.ErrHoldoutAlreadyUsed) {
-		t.Fatalf("ASTRA-R2-03: Shot 2 on identical HoldoutStream with spoofed distinct HoldoutSHA256 must fail with ErrHoldoutAlreadyUsed, got %v", err)
-	}
-}
-
-func cloneStreamWithTweakedNonCausalMeta(s *timeline.Stream, receivedDeltaMicros timeline.UtcMicros, seqDelta uint64, prependFacts []timeline.Fact) *timeline.Stream {
-	var facts []timeline.Fact
-	facts = append(facts, prependFacts...)
-	lastAv, ok := s.LastAvailable()
-	if ok {
-		cur := s.Cursor()
-		endDT := timeline.NewDecisionTime(lastAv.Micros())
-		for {
-			cf, hasNext := cur.NextAt(endDT)
-			if !hasNext {
-				break
-			}
-			f := cf.Value()
-			baseRecv := f.TS.Received.Micros()
-			if baseRecv < f.TS.Available.Micros() {
-				baseRecv = f.TS.Available.Micros()
-			}
-			f.TS.Received = timeline.NewReceivedTs(baseRecv + receivedDeltaMicros)
-			f.Seq += seqDelta
-			facts = append(facts, f)
-		}
-	}
-	out, err := timeline.NewStream(facts)
-	if err != nil {
-		panic(err)
-	}
-	return out
-}
-
-func TestAstraR301ConcurrentSpoofedHoldoutSHAAndNonCausalMetadataSeal(t *testing.T) {
-	devStream := buildSyntheticEdgeStream(2024)
-	holdStream := buildSyntheticEdgeStream(2025)
-	cfg := defaultCourtTestConfig()
-
-	t.Run("T3_X1_concurrent_spoofed_holdout_sha_on_identical_holdout_stream", func(t *testing.T) {
-		trialLog := canonicalTestLog(t)
-		const workers = 6
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		var provenCount atomic.Int32
-		var usedErrCount atomic.Int32
-
-		for i := 0; i < workers; i++ {
-			wg.Add(1)
-			go func(id int) {
-				defer wg.Done()
-				<-start
-				v, err := Judge(TrialRequest{
-					HypothesisID:    fmt.Sprintf("H_T3_X1_%d", id),
-					PreregSHA256:    fmt.Sprintf("%064x", 0x1000+id),
-					HoldoutSHA256:   fmt.Sprintf("%064x", 0xaaaa0000+id),
-					TrialLog:        trialLog,
-					Stream:          devStream,
-					StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-					Config:          cfg,
-					UnlockHoldout:   true,
-					HoldoutStream:   holdStream,
-				})
-				if err == nil {
-					if v.Status == StatusProvenValid {
-						provenCount.Add(1)
-					} else {
-						t.Errorf("worker %d expected PROVEN_VALID on winning unlock, got %s", id, v.Status)
-					}
-					return
-				}
-				if errors.Is(err, forward.ErrHoldoutAlreadyUsed) {
-					usedErrCount.Add(1)
-					return
-				}
-				t.Errorf("worker %d unexpected error: %v", id, err)
-			}(i)
-		}
-		close(start)
-		wg.Wait()
-
-		if provenCount.Load() != 1 || usedErrCount.Load() != workers-1 {
-			t.Fatalf("T3-X1 expected 1 PROVEN_VALID and %d ErrHoldoutAlreadyUsed, got proven=%d usedErr=%d",
-				workers-1, provenCount.Load(), usedErrCount.Load())
-		}
-		trials, err := forward.ReadTrials(trialLog.path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		unlockedTrials := 0
-		for _, tr := range trials {
-			if tr.HoldoutUnlocked {
-				unlockedTrials++
-				if tr.HoldoutStreamSHA256 == "" {
-					t.Fatalf("expected persisted HoldoutStreamSHA256 on unlocked trial: %+v", tr)
-				}
-			}
-		}
-		if unlockedTrials != 1 {
-			t.Fatalf("T3-X1 expected unlockedTrials=1, got %d (%+v)", unlockedTrials, trials)
-		}
-	})
-
-	t.Run("T3_X2_sequential_received_ts_seq_and_pre_holdout_padding_rejected", func(t *testing.T) {
-		trialLog := canonicalTestLog(t)
-		shot1, err := Judge(TrialRequest{
-			HypothesisID:    "H_T3_X2_SHOT1",
-			PreregSHA256:    strings.Repeat("1", 64),
-			HoldoutSHA256:   strings.Repeat("a", 64),
-			TrialLog:        trialLog,
-			Stream:          devStream,
-			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-			Config:          cfg,
-			UnlockHoldout:   true,
-			HoldoutStream:   holdStream,
-		})
-		if err != nil || shot1.Status != StatusProvenValid {
-			t.Fatalf("shot 1 expected PROVEN_VALID, got err=%v:\n%s", err, FormatVerdict(shot1))
-		}
-
-		tweakedHold := cloneStreamWithTweakedNonCausalMeta(holdStream, 1, 1000, nil)
-		if canonicalStreamSHA256(tweakedHold) != canonicalStreamSHA256(holdStream) {
-			t.Fatalf("T3-X2 canonicalStreamSHA256 must be invariant to +1us ReceivedTs and +1000 Seq renumbering")
-		}
-
-		if _, err := Judge(TrialRequest{
-			HypothesisID:    "H_T3_X2_SHOT2_RECV_SEQ",
-			PreregSHA256:    strings.Repeat("2", 64),
-			HoldoutSHA256:   strings.Repeat("b", 64),
-			TrialLog:        trialLog,
-			Stream:          devStream,
-			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-			Config:          cfg,
-			UnlockHoldout:   true,
-			HoldoutStream:   tweakedHold,
-		}); !errors.Is(err, forward.ErrHoldoutAlreadyUsed) {
-			t.Fatalf("T3-X2 Shot 2 (+1us ReceivedTs + Seq shift) must fail with ErrHoldoutAlreadyUsed, got %v", err)
-		}
-
-		preDate := timeline.MakeDate(2024, time.December, 20)
-		padFact := mkCourtBarFact(1, preDate, "005930", 50_000, 50_000, true)
-		paddedHold := cloneStreamWithTweakedNonCausalMeta(holdStream, 5, 5000, []timeline.Fact{padFact})
-		if canonicalStreamSHA256(engine.FilterHoldoutStream(paddedHold, cfg.HoldoutStart)) != canonicalStreamSHA256(holdStream) {
-			t.Fatalf("T3-X2 filtered holdout digest must match holdStream regardless of pre-HoldoutStart padding")
-		}
-
-		if _, err := Judge(TrialRequest{
-			HypothesisID:    "H_T3_X2_SHOT3_PRE_PADDING",
-			PreregSHA256:    strings.Repeat("3", 64),
-			HoldoutSHA256:   strings.Repeat("c", 64),
-			TrialLog:        trialLog,
-			Stream:          devStream,
-			StrategyFactory: func() engine.Strategy { return &multiTradeStrat{} },
-			Config:          cfg,
-			UnlockHoldout:   true,
-			HoldoutStream:   paddedHold,
-		}); !errors.Is(err, forward.ErrHoldoutAlreadyUsed) {
-			t.Fatalf("T3-X2 Shot 3 (pre-HoldoutStart padding + ReceivedTs/Seq tweak) must fail with ErrHoldoutAlreadyUsed, got %v", err)
-		}
-
-		d := timeline.MakeDate(2025, time.January, 2)
-		ts := timeline.Timestamps{
-			Event:     timeline.NewEventTs(d.KSTMarketCloseMicros()),
-			Available: timeline.NewAvailableTs(d.KSTMarketCloseMicros()),
-		}
-		p1, _ := fixed.PriceFromInt(10_000)
-		p2, _ := fixed.PriceFromInt(12_000)
-		sA, err := timeline.NewStream([]timeline.Fact{{
-			TS: ts, Seq: 1, Symbol: "005930", Kind: timeline.FactDisclosure,
-			Payload: event.ParsedDisclosure{
-				Family:      event.FamilyTender,
-				RceptNo:     "20250102000001",
-				StockCode:   "005930",
-				ReportName:  "공개매수신고서",
-				EventDate:   d,
-				AvailableTs: ts.Available,
-				Detail:      tender.OfferDoc{RceptNo: "20250102000001", StockCode: "005930", OfferPrice: p1, IsCash: true},
-			},
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		sB, err := timeline.NewStream([]timeline.Fact{{
-			TS: ts, Seq: 99, Symbol: "005930", Kind: timeline.FactDisclosure,
-			Payload: event.ParsedDisclosure{
-				Family:      event.FamilyTender,
-				RceptNo:     "20250102000001",
-				StockCode:   "005930",
-				ReportName:  "공개매수신고서",
-				EventDate:   d,
-				AvailableTs: ts.Available,
-				Detail:      tender.OfferDoc{RceptNo: "20250102000001", StockCode: "005930", OfferPrice: p2, IsCash: true},
-			},
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if canonicalStreamSHA256(sA) == canonicalStreamSHA256(sB) {
-			t.Fatalf("causal ParsedDisclosure.Detail mutation must change canonicalStreamSHA256")
-		}
-	})
-}
-
-type astra2DelayUnverifiedStrat struct {
-	step int
-}
-
-func (s *astra2DelayUnverifiedStrat) Name() string { return "astra2_delay_unverified" }
-
-func (s *astra2DelayUnverifiedStrat) OnDecision(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-	s.step++
-	d := ctx.Date()
-	q, _ := fixed.QtyFromInt(10)
-	if s.step == 1 {
-		return []execution.OrderRequest{{
-			ClientOrderID: "b1-" + d.Compact(), Symbol: "AAA", Market: instrument.MarketKRXKOSPI,
-			Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q, Date: d,
-		}}, nil
-	}
-	if s.step == 2 {
-		return []execution.OrderRequest{{
-			ClientOrderID: "s1-" + d.Compact(), Symbol: "AAA", Market: instrument.MarketKRXKOSPI,
-			Side: ledger.SideSell, Type: execution.OrderMarket, Qty: q, Date: d, ReduceOnly: true,
-		}}, nil
-	}
-	if s.step == 3 {
-		return []execution.OrderRequest{{
-			ClientOrderID: "b2-" + d.Compact(), Symbol: "BBB", Market: instrument.MarketKRXKOSPI,
-			Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q, Date: d,
-		}}, nil
-	}
-	if s.step == 4 {
-		return []execution.OrderRequest{{
-			ClientOrderID: "s2-" + d.Compact(), Symbol: "BBB", Market: instrument.MarketKRXKOSPI,
-			Side: ledger.SideSell, Type: execution.OrderMarket, Qty: q, Date: d, ReduceOnly: true,
-		}}, nil
-	}
-	return nil, nil
-}
-
-func TestAstra2P3RefutesStressRunWithoutVerifiedMarkOrFills(t *testing.T) {
-	d1 := timeline.MakeDate(2024, time.May, 2)
-	d2 := timeline.MakeDate(2024, time.May, 3)
-	d3 := timeline.MakeDate(2024, time.May, 7)
-	d4 := timeline.MakeDate(2024, time.May, 8)
-	d5 := timeline.MakeDate(2024, time.May, 9)
-	d6 := timeline.MakeDate(2024, time.May, 10)
-	dates := []timeline.Date{d1, d2, d3, d4, d5, d6}
-	prices := []int64{10_000, 10_000, 12_000, 14_000, 16_000, 18_000}
+func TestP3DropTop1RefutesSingleUnderlyingWinner(t *testing.T) {
+	fac := newTestSplitFactFactory()
+	cal, _ := spec.CalendarByName("KRX")
+	interner := spec.NewMutableInternerFrom(nil)
+	idA := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "001010"}
+	idB := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "001110"}
+	kA := interner.Intern(idA, spec.BoardKOSPI)
+	kB := interner.Intern(idB, spec.BoardKOSPI)
 
 	var facts []timeline.Fact
 	seq := uint64(1)
-	for i, d := range dates {
-		ver := i < len(dates)-1
-		facts = append(facts, mkCourtBarFact(seq, d, "AAA", prices[i], prices[i], ver))
+	d := timeline.MakeDate(2024, time.March, 4)
+	var days []timeline.Date
+	for len(days) < 10 {
+		d = cal.NextOrSameTradingDay(d)
+		days = append(days, d)
+		pxA := int64(10_000)
+		if len(days) >= 4 {
+			pxA = 15_000
+		}
+		facts = append(facts, buildKRXBarFact(seq, d, kA, pxA, timeline.FactFlagBarVerifiedRaw))
 		seq++
-		facts = append(facts, mkCourtBarFact(seq, d, "BBB", prices[i], prices[i], ver))
+		facts = append(facts, buildKRXBarFact(seq, d, kB, 10_000, timeline.FactFlagBarVerifiedRaw))
 		seq++
+		d = d.AddDays(1)
 	}
-	stream, err := timeline.NewStream(facts)
+	fac.addDataset("dev.manifest.json", facts, forward.ManifestMeta{
+		Split: "dev", AssetClass: spec.AssetKRXEquity, BarInterval: "1d",
+		Interner: interner, TradableInstrumentKeys: []uint32{kA, kB},
+	})
+
+	req := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	req.StrategyFactory = func() runtime.Strategy {
+		step := 0
+		return &funcTestStrat{
+			name: "single_winner",
+			fn: func(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+				step++
+				if step == 1 {
+					return []runtime.Intent{{
+						IntentID: "buy-a", Action: runtime.IntentSubmit, Realm: view.DefaultRealm(),
+						InstrumentID: idA, Side: spec.SideBuy, OrderType: spec.OrderMarket, TIF: spec.TIFDay, Qty: mustInt128(100),
+					}}, nil
+				}
+				if step == 4 {
+					return []runtime.Intent{{
+						IntentID: "sell-a", Action: runtime.IntentSubmit, Realm: view.DefaultRealm(),
+						InstrumentID: idA, Side: spec.SideSell, OrderType: spec.OrderMarket, TIF: spec.TIFDay, Qty: mustInt128(100),
+					}}, nil
+				}
+				return nil, nil
+			},
+		}
+	}
+	v, err := Judge(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	initCash, _ := fixed.CashFromInt(1_000_000)
-	cfg := engine.RunConfig{
-		Mode:          execution.ModeBacktest,
-		InitialCash:   initCash,
-		Costs:         instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI),
-		FillDelayBars: 1,
-		HoldoutStart:  timeline.MakeDate(2025, time.January, 1),
-	}
-	baseRes, err := engine.Run(stream, &astra2DelayUnverifiedStrat{}, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p2 := judgeAccountingAndFills(baseRes)
-	if !p2.Passed {
-		t.Fatalf("expected base run to pass P2 (flat before unverified final bar), got %+v", p2)
-	}
-	p3, _ := judgeRealEdgeAndFragility(stream, func() engine.Strategy { return &astra2DelayUnverifiedStrat{} }, cfg, baseRes)
-	if p3.Passed {
-		t.Fatalf("expected P3 to refute when +1 bar delay run leaves unverified terminal mark, got %+v", p3)
+	if v.Status != StatusRefuted || v.Propositions[2].Passed {
+		t.Fatalf("single underlying winner must fail P3 drop-top-1:\n%s", FormatVerdict(v))
 	}
 }
 
-func TestWave2P1CatchesFundamentalAndSeriesLookaheadAndStopPriceDiff(t *testing.T) {
-	d1 := timeline.MakeDate(2024, time.May, 2)
-	d2 := timeline.MakeDate(2024, time.May, 3)
-	d3 := timeline.MakeDate(2024, time.May, 7)
-	av1 := timeline.NewAvailableTs(d1.KSTMarketCloseMicros())
-	av3 := timeline.NewAvailableTs(d3.KSTMarketCloseMicros())
-	q10, _ := fixed.QtyFromInt(10)
-	sp1, _ := fixed.PriceFromInt(10_000)
-	sp2, _ := fixed.PriceFromInt(10_100)
+func TestP4RefusesUSEquityHoldoutAndSplitsByAssetClass(t *testing.T) {
+	fac := newTestSplitFactFactory()
+	devFacts, devMeta := buildSyntheticEdgeDataset(t, 2024, "dev")
+	holdFacts, holdMeta := buildSyntheticEdgeDataset(t, 2025, "holdout")
+	fac.addDataset("dev.manifest.json", devFacts, devMeta)
+	fac.addDataset("hold.manifest.json", holdFacts, holdMeta)
 
-	if sameOrderRequestFields(
-		execution.OrderRequest{ClientOrderID: "x", Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderStop, Qty: q10, StopPrice: sp1},
-		execution.OrderRequest{ClientOrderID: "x", Symbol: "005930", Side: ledger.SideBuy, Type: execution.OrderStop, Qty: q10, StopPrice: sp2},
-	) {
-		t.Fatalf("sameOrderRequestFields must detect StopPrice difference")
+	signer, kr := testKeyringAndSigner(t)
+	trialLog := canonicalTestLog(t)
+
+	usReq := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	usReq.AssetClass = spec.AssetUSEquity
+	usReq.UnlockHoldout = true
+	usReq.HoldoutManifestPath = "hold.manifest.json"
+	usReq.HoldoutStart = "2025-01-01"
+	usReq.HoldoutEnd = "2025-12-31"
+	usReq.TrialLog = trialLog
+	usReq.PreregPath = preregPathFor(trialLog)
+	usReq.PreregSHA256 = ""
+	usReq.ReceiptSigner = signer
+	usReq.ReceiptKeyring = &kr
+	if _, err := Judge(context.Background(), usReq); !errors.Is(err, ErrUSEquityHoldoutForbidden) {
+		t.Fatalf("expected ErrUSEquityHoldoutForbidden, got %v", err)
 	}
+}
 
-	initCash, _ := fixed.CashFromInt(1_000_000)
-	cfg := engine.RunConfig{
-		Mode: execution.ModeBacktest, InitialCash: initCash,
-		Costs: instrument.DefaultKRXSchedule(instrument.MarketKRXKOSPI), FillDelayBars: 1,
-		HoldoutStart: timeline.MakeDate(2025, time.January, 1),
+func TestP3DropTop1ExcludesFXFromUnderlyingCountAndHHI(t *testing.T) {
+	res := runtime.RunResult{
+		UnderlyingPnL: map[string]runtime.UnderlyingPnL{
+			"FX:KRW/USD": {UnderlyingCode: "FX:KRW/USD", RealizedNetPnL: mustInt128(50_000)},
+			"005930":     {UnderlyingCode: "005930", RealizedNetPnL: mustInt128(100_000)},
+		},
 	}
+	_, fail := checkDropTop1Outlier(res, mustInt128(150_000))
+	if fail.summary == "" {
+		t.Fatalf("expected P3 drop-top-1 to fail when only 1 non-FX underlying exists")
+	}
+	if hhi := computeNonFXPnLHHI(res.UnderlyingPnL); math.Abs(hhi-1.0) > 1e-9 {
+		t.Fatalf("FX: must be excluded from non-FX HHI, got %.6f want 1.0", hhi)
+	}
+	res.UnderlyingPnL["000660"] = runtime.UnderlyingPnL{UnderlyingCode: "000660", RealizedNetPnL: mustInt128(100_000)}
+	if hhi := computeNonFXPnLHHI(res.UnderlyingPnL); math.Abs(hhi-0.5) > 1e-9 {
+		t.Fatalf("equal 2 non-FX underlyings HHI=%.6f want 0.5", hhi)
+	}
+}
 
-	fundStream, err := timeline.NewStream([]timeline.Fact{
-		mkCourtBarFact(1, d1, "005930", 10_000, 10_000, true),
-		mkCourtBarFact(2, d2, "005930", 10_000, 10_000, true),
-		mkCourtBarFact(3, d3, "005930", 10_000, 10_000, true),
-		{
-			TS: timeline.Timestamps{Event: timeline.NewEventTs(d1.KSTMarketCloseMicros()), Available: av1}, Seq: 4, Symbol: "005930", Kind: timeline.FactFundamental,
-			Payload: pit.FundamentalRecord{Symbol: "005930", Metric: "OP", PeriodEnd: d1, ReportCode: "11011", FilingID: "20240502000001", Unit: pit.UnitKRW, Value: 100, AvailableTs: av1},
-		},
-		{
-			TS: timeline.Timestamps{Event: timeline.NewEventTs(d3.KSTMarketCloseMicros()), Available: av3}, Seq: 5, Symbol: "005930", Kind: timeline.FactFundamental,
-			Payload: pit.FundamentalRecord{Symbol: "005930", Metric: "OP", PeriodEnd: d3, ReportCode: "11011", FilingID: "20240507000002", Unit: pit.UnitKRW, Value: 500, AvailableTs: av3},
-		},
+func TestP1MutatedCorpActionReplaySucceedsInLedger(t *testing.T) {
+	cal, _ := spec.CalendarByName("KRX")
+	interner := spec.NewMutableInternerFrom(nil)
+	idA := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "005930"}
+	idB := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "000660"}
+	kA := interner.Intern(idA, spec.BoardKOSPI)
+	kB := interner.Intern(idB, spec.BoardKOSPI)
+
+	var facts []timeline.Fact
+	seq := uint64(1)
+	d := timeline.MakeDate(2024, time.March, 4)
+	for i := 0; i < 8; i++ {
+		d = cal.NextOrSameTradingDay(d)
+		tsUs := cal.SessionCloseMicros(d)
+		pxA := int64(20_000)
+		if i >= 4 {
+			pxA = 10_000
+		}
+		if i == 4 {
+			ts := timeline.Timestamps{SourceEvent: tsUs, SourceAvailable: tsUs, LocalReceived: tsUs, IngestSeq: seq}
+			facts = append(facts, timeline.NewCorpActionFact(ts, kA, timeline.CorpActionPayload{Kind: timeline.CorpActionSplit, Num: 2, Den: 1}))
+			seq++
+		}
+		facts = append(facts, buildKRXBarFact(seq, d, kA, pxA, timeline.FactFlagBarVerifiedRaw))
+		seq++
+		facts = append(facts, buildKRXBarFact(seq, d, kB, 50_000+int64(i)*200, timeline.FactFlagBarVerifiedRaw))
+		seq++
+		d = d.AddDays(1)
+	}
+	fac := newTestSplitFactFactory()
+	fac.addDataset("dev.manifest.json", facts, forward.ManifestMeta{
+		Split: "dev", AssetClass: spec.AssetKRXEquity, BarInterval: "1d",
+		Interner: interner, TradableInstrumentKeys: []uint32{kA, kB},
+		PresentKinds: []timeline.FactKind{timeline.FactBar, timeline.FactCorpAction},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mutFund, err := fundStream.MutateFuture(mutateFutureFact).After(timeline.NewDecisionTime(av1.Micros()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if canonicalStreamSHA256(fundStream) == canonicalStreamSHA256(mutFund) {
-		t.Fatalf("MutateFuture on FactFundamental must change canonicalStreamSHA256")
-	}
-
-	var sawFutureFund atomic.Bool
-	peekFundFactory := func() engine.Strategy {
+	req := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	req.StrategyFactory = func() runtime.Strategy {
+		bought := false
 		return &funcTestStrat{
-			name: "peek_fund",
-			fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-				if rec, ok := ctx.LatestFundamental("005930", "OP"); ok && rec.Value == 500 {
-					sawFutureFund.Store(true)
+			name: "hold_through_split",
+			fn: func(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+				if bought {
+					return nil, nil
 				}
-				if ctx.Date() == d1 && sawFutureFund.Load() {
-					return []execution.OrderRequest{{ClientOrderID: "pf1", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}}, nil
-				}
-				return nil, nil
+				bought = true
+				return []runtime.Intent{{
+					IntentID: fmt.Sprintf("b-%d", availUs), Action: runtime.IntentSubmit,
+					Realm: view.DefaultRealm(), InstrumentID: idA, Side: spec.SideBuy, OrderType: spec.OrderMarket, TIF: spec.TIFDay, Qty: mustInt128(10),
+				}}, nil
 			},
 		}
 	}
-	vFund, err := Judge(TrialRequest{HypothesisID: "h_fund_peek", PreregSHA256: "sha_fp", CumulativeTrialsM: 1, Stream: fundStream, Config: cfg, StrategyFactory: peekFundFactory})
+	v, err := Judge(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if vFund.Propositions[0].Passed || vFund.Status != StatusRefuted {
-		t.Fatalf("expected P1 to catch FactFundamental peek:\n%s", FormatVerdict(vFund))
+	if !v.Propositions[0].Passed {
+		t.Fatalf("expected P1 to pass on stream with CorpAction, got %+v", v.Propositions[0])
 	}
+}
 
-	causalFundFactory := func() engine.Strategy {
-		return &funcTestStrat{
-			name: "causal_fund",
-			fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-				if rec, ok := ctx.LatestFundamental("005930", "OP"); ok && rec.Value > 0 && ctx.Date() == d1 {
-					return []execution.OrderRequest{{ClientOrderID: "cf1", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}}, nil
-				}
-				return nil, nil
-			},
-		}
-	}
-	baseCausal, err := engine.Run(fundStream, causalFundFactory(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p1 := judgeCausality(fundStream, causalFundFactory, cfg, baseCausal); !p1.Passed {
-		t.Fatalf("causal fundamental strategy must pass P1: %+v", p1)
-	}
+func TestP1MutatedSeriesPreservesSchemaUnitAndPassesCausality(t *testing.T) {
+	cal, _ := spec.CalendarByName("KRX")
+	interner := spec.NewMutableInternerFrom(nil)
+	idA := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "005930"}
+	idB := spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: "000660"}
+	kA := interner.Intern(idA, spec.BoardKOSPI)
+	kB := interner.Intern(idB, spec.BoardKOSPI)
 
-	seriesStream, err := timeline.NewStream([]timeline.Fact{
-		mkCourtBarFact(1, d1, "005930", 10_000, 10_000, true),
-		mkCourtBarFact(2, d2, "005930", 10_000, 10_000, true),
-		mkCourtBarFact(3, d3, "005930", 10_000, 10_000, true),
-		{
-			TS: timeline.Timestamps{Event: timeline.NewEventTs(d1.KSTMarketCloseMicros()), Available: av1}, Seq: 4, Symbol: "", Kind: timeline.FactSeries,
-			Payload: pit.SeriesRecord{Date: d1, Series: "USDKRW", Symbol: "", Unit: pit.UnitIndex, Value: 1350, ScaleExp: 0, RevisionID: "r1", AvailableTs: av1},
-		},
-		{
-			TS: timeline.Timestamps{Event: timeline.NewEventTs(d3.KSTMarketCloseMicros()), Available: av3}, Seq: 5, Symbol: "", Kind: timeline.FactSeries,
-			Payload: pit.SeriesRecord{Date: d3, Series: "USDKRW", Symbol: "", Unit: pit.UnitIndex, Value: 1400, ScaleExp: 0, RevisionID: "r1", AvailableTs: av3},
-		},
+	var facts []timeline.Fact
+	seq := uint64(1)
+	d := timeline.MakeDate(2024, time.March, 4)
+	for i := 0; i < 8; i++ {
+		d = cal.NextOrSameTradingDay(d)
+		tsUs := cal.SessionCloseMicros(d)
+		ts := timeline.Timestamps{SourceEvent: tsUs, SourceAvailable: tsUs, LocalReceived: tsUs, IngestSeq: seq}
+		facts = append(facts, timeline.NewSeriesFact(ts, 0, timeline.SeriesPayload{
+			Date: d, Series: "VKOSPI", Unit: timeline.UnitINDEX, Value: mustInt128(18 + int64(i)),
+			RevisionID: "r1", AvailableTs: tsUs,
+		}))
+		seq++
+		facts = append(facts, buildKRXBarFact(seq, d, kA, 10_000+int64(i)*100, timeline.FactFlagBarVerifiedRaw))
+		seq++
+		facts = append(facts, buildKRXBarFact(seq, d, kB, 50_000+int64(i)*100, timeline.FactFlagBarVerifiedRaw))
+		seq++
+		d = d.AddDays(1)
+	}
+	fac := newTestSplitFactFactory()
+	fac.addDataset("dev.manifest.json", facts, forward.ManifestMeta{
+		Split: "dev", AssetClass: spec.AssetKRXEquity, BarInterval: "1d",
+		Interner: interner, TradableInstrumentKeys: []uint32{kA, kB},
+		SeriesIDs:    []string{"VKOSPI"},
+		PresentKinds: []timeline.FactKind{timeline.FactBar, timeline.FactSeries},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mutSeries, err := seriesStream.MutateFuture(mutateFutureFact).After(timeline.NewDecisionTime(av1.Micros()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if canonicalStreamSHA256(seriesStream) == canonicalStreamSHA256(mutSeries) {
-		t.Fatalf("MutateFuture on FactSeries must change canonicalStreamSHA256")
-	}
-
-	var sawFutureSeries atomic.Bool
-	peekSeriesFactory := func() engine.Strategy {
+	req := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	req.StrategyFactory = func() runtime.Strategy {
+		bought := false
 		return &funcTestStrat{
-			name: "peek_series",
-			fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-				if rec, ok := ctx.LatestSeries("USDKRW", ""); ok && rec.Value == 1400 {
-					sawFutureSeries.Store(true)
+			name: "series_unit_strict",
+			onFact: func(ev timeline.Causal[timeline.Fact], _ runtime.PortfolioView) error {
+				f := ev.Value()
+				if f.Kind == timeline.FactSeries {
+					if sm, ok := f.SeriesMeta(); ok && sm.Unit != timeline.UnitINDEX {
+						return fmt.Errorf("unexpected series unit %s", sm.Unit)
+					}
 				}
-				if ctx.Date() == d1 && sawFutureSeries.Load() {
-					return []execution.OrderRequest{{ClientOrderID: "ps1", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}}, nil
+				return nil
+			},
+			fn: func(availUs int64, view runtime.PortfolioView) ([]runtime.Intent, error) {
+				if bought {
+					return nil, nil
 				}
-				return nil, nil
+				bought = true
+				return []runtime.Intent{{
+					IntentID: fmt.Sprintf("b-%d", availUs), Action: runtime.IntentSubmit,
+					Realm: view.DefaultRealm(), InstrumentID: idA, Side: spec.SideBuy, OrderType: spec.OrderMarket, TIF: spec.TIFDay, Qty: mustInt128(10),
+				}}, nil
 			},
 		}
 	}
-	vSeries, err := Judge(TrialRequest{HypothesisID: "h_series_peek", PreregSHA256: "sha_sp", CumulativeTrialsM: 1, Stream: seriesStream, Config: cfg, StrategyFactory: peekSeriesFactory})
+	v, err := Judge(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if vSeries.Propositions[0].Passed || vSeries.Status != StatusRefuted {
-		t.Fatalf("expected P1 to catch FactSeries peek:\n%s", FormatVerdict(vSeries))
-	}
-
-	causalSeriesFactory := func() engine.Strategy {
-		return &funcTestStrat{
-			name: "causal_series",
-			fn: func(ctx *engine.CausalContext) ([]execution.OrderRequest, error) {
-				if rec, ok := ctx.LatestSeries("USDKRW", ""); ok && rec.Value > 1300 && ctx.Date() == d1 {
-					return []execution.OrderRequest{{ClientOrderID: "cs1", Symbol: "005930", Market: instrument.MarketKRXKOSPI, Side: ledger.SideBuy, Type: execution.OrderMarket, Qty: q10}}, nil
-				}
-				return nil, nil
-			},
-		}
-	}
-	baseSeries, err := engine.Run(seriesStream, causalSeriesFactory(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p1 := judgeCausality(seriesStream, causalSeriesFactory, cfg, baseSeries); !p1.Passed {
-		t.Fatalf("causal series strategy must pass P1: %+v", p1)
-	}
-
-	holdStart := timeline.MakeDate(2025, time.January, 1)
-	holdAv := timeline.NewAvailableTs(timeline.MakeDate(2025, time.March, 15).KSTMarketCloseMicros())
-	fy24End := timeline.MakeDate(2024, time.December, 31)
-	holdLagStream, err := timeline.NewStream([]timeline.Fact{{
-		TS: timeline.Timestamps{Event: timeline.NewEventTs(fy24End.KSTMarketCloseMicros()), Available: holdAv}, Seq: 1, Symbol: "005930", Kind: timeline.FactFundamental,
-		Payload: pit.FundamentalRecord{Symbol: "005930", Metric: "REVENUE", PeriodEnd: fy24End, ReportCode: "11011", FilingID: "20250315000001", Unit: pit.UnitKRW, Value: 300_000_000_000_000, AvailableTs: holdAv},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reqOK := TrialRequest{
-		Config:        engine.RunConfig{HoldoutStart: holdStart},
-		PreregSHA256:  "abc",
-		HypothesisID:  "h1",
-		HoldoutStream: holdLagStream,
-	}
-	if pre := prevalidateHoldout(reqOK, fundStream); !pre.ok {
-		t.Fatalf("lagging FY2024 fundamental filed in holdout should pass prevalidateHoldout: %+v", pre)
-	}
-	devDupStream, err := timeline.NewStream([]timeline.Fact{{
-		TS: timeline.Timestamps{Event: timeline.NewEventTs(d1.KSTMarketCloseMicros()), Available: av1}, Seq: 1, Symbol: "005930", Kind: timeline.FactFundamental,
-		Payload: pit.FundamentalRecord{Symbol: "005930", Metric: "REVENUE", PeriodEnd: d1, ReportCode: "11011", FilingID: "20250315000001", Unit: pit.UnitKRW, Value: 1, AvailableTs: av1},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pre := prevalidateHoldout(reqOK, devDupStream); pre.ok {
-		t.Fatalf("overlapping FundamentalRecord.FilingID across dev/holdout must fail prevalidateHoldout")
+	if !v.Propositions[0].Passed {
+		t.Fatalf("expected P1 to pass on unit-strict series strategy, got %+v", v.Propositions[0])
 	}
 }

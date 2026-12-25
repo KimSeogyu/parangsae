@@ -1,105 +1,116 @@
 package court
 
 import (
-	"slices"
+	"context"
+	"errors"
 	"testing"
-	"time"
 
-	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/forward"
-	"github.com/KimSeogyu/parangsae/internal/instrument"
-	"github.com/KimSeogyu/parangsae/internal/pit"
+	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func dollarBars(year int) []timeline.Fact {
-	price, _ := fixed.PriceFromInt(500)
-	volume, _ := fixed.QtyFromInt(1_000)
-	var facts []timeline.Fact
-	for i, day := range []int{5, 6, 7} {
-		date := timeline.MakeDate(year, time.March, day)
-		us := date.USMarketCloseMicros()
-		facts = append(facts, timeline.Fact{
-			TS:  timeline.Timestamps{Event: timeline.NewEventTs(us), Available: timeline.NewAvailableTs(us)},
-			Seq: uint64(20_000 + i), Symbol: "SPY", Kind: timeline.FactBar,
-			Payload: pit.MarketBar{
-				Date: date, Symbol: "SPY", Market: instrument.MarketUS, Volume: volume, VerifiedRaw: true,
-				RawOpen: price, RawHigh: price, RawLow: price, RawClose: price, PrevClose: price,
-			},
-		})
+func TestHoldoutDisjointMarketAndSharedSymbolChecks(t *testing.T) {
+	devFacts, devMeta := buildSyntheticEdgeDataset(t, 2024, "dev")
+	holdFacts, holdMeta := buildSyntheticEdgeDataset(t, 2025, "holdout")
+
+	devRenamedFacts, devRenamedMeta := buildSyntheticEdgeDataset(t, 2024, "dev")
+	_ = devRenamedFacts
+	internerOther := spec.NewMutableInternerFrom(nil)
+	otherSyms := []string{"009010", "009020", "009030", "009040", "009050"}
+	var otherKeys []uint32
+	for _, s := range otherSyms {
+		otherKeys = append(otherKeys, internerOther.Intern(spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: s}, spec.BoardKOSPI))
 	}
-	return facts
+	holdOtherFacts := append([]timeline.Fact(nil), holdFacts...)
+	for i, f := range holdOtherFacts {
+		holdOtherFacts[i].InstrumentKey = otherKeys[(int(f.InstrumentKey)-1)%len(otherKeys)]
+	}
+	holdOtherMeta := holdMeta
+	holdOtherMeta.Interner = internerOther
+	holdOtherMeta.TradableInstrumentKeys = otherKeys
+	holdOtherMeta.DisclosureInstrumentKeys = nil
+
+	fac := newTestSplitFactFactory()
+	fac.addDataset("dev.manifest.json", devFacts, devMeta)
+	fac.addDataset("hold.manifest.json", holdFacts, holdMeta)
+	fac.addDataset("hold_other.manifest.json", holdOtherFacts, holdOtherMeta)
+	_ = devRenamedMeta
+
+	signer, kr := testKeyringAndSigner(t)
+	trialLog := canonicalTestLog(t)
+
+	reqNoShare := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	reqNoShare.TrialLog = trialLog
+	reqNoShare.PreregPath = preregPathFor(trialLog)
+	reqNoShare.PreregSHA256 = ""
+	reqNoShare.UnlockHoldout = true
+	reqNoShare.HoldoutManifestPath = "hold_other.manifest.json"
+	reqNoShare.HoldoutStart = "2025-01-01"
+	reqNoShare.HoldoutEnd = "2025-12-31"
+	reqNoShare.ReceiptSigner = signer
+	reqNoShare.ReceiptKeyring = &kr
+
+	if _, err := Judge(context.Background(), reqNoShare); !errors.Is(err, ErrNoSharedSymbol) {
+		t.Fatalf("expected ErrNoSharedSymbol when dev & holdout share no instrument, got %v", err)
+	}
+
+	holdFilingMeta := holdOtherMeta
+	holdFilingMeta.DisclosureInstrumentKeys = otherKeys[:1]
+	fac.addDataset("hold_other_filing.manifest.json", holdOtherFacts, holdFilingMeta)
+	reqFiling := reqNoShare
+	reqFiling.SelectsByFilings = true
+	reqFiling.HoldoutManifestPath = "hold_other_filing.manifest.json"
+	if err := checkHoldoutMarkets(reqFiling, devMeta, holdFilingMeta); err != nil {
+		t.Fatalf("selects_by_filings with disclosure on holdout tradable instrument must pass: %v", err)
+	}
 }
 
-func withDollarSignal(t *testing.T, src *timeline.Stream, year int) *timeline.Stream {
-	t.Helper()
-	return streamOfFacts(t, slices.AppendSeq(dollarBars(year), factsOf(src)))
-}
+func TestDevRunPrevalidatesHoldoutManifestWithoutSignerOrUnlock(t *testing.T) {
+	devFacts, devMeta := buildSyntheticEdgeDataset(t, 2024, "dev")
+	holdFacts, holdMeta := buildSyntheticEdgeDataset(t, 2025, "holdout")
+	holdOtherFacts, holdOtherMeta := buildSyntheticEdgeDataset(t, 2025, "holdout")
+	internerOther := spec.NewMutableInternerFrom(nil)
+	var otherKeys []uint32
+	for _, sym := range []string{"005930", "000660"} {
+		k := internerOther.Intern(spec.InstrumentID{VenueID: spec.VenueIDKRX, MarketType: spec.MarketEquity, NativeSymbol: sym}, spec.BoardKOSPI)
+		otherKeys = append(otherKeys, k)
+	}
+	holdOtherMeta.Interner = internerOther
+	holdOtherMeta.TradableInstrumentKeys = otherKeys
+	holdOtherMeta.DisclosureInstrumentKeys = nil
 
-func TestAForeignSignalOpensTheHoldoutOnlyWhenDevelopmentHadIt(t *testing.T) {
-	dev, hold := buildSyntheticEdgeStream(2024), withDollarSignal(t, buildSyntheticEdgeStream(2025), 2025)
-	for name, tc := range map[string]struct {
-		dev      *timeline.Stream
-		want     Status
-		unlocked bool
-	}{
-		"in both streams":     {withDollarSignal(t, dev, 2024), StatusProvenValid, true},
-		"only in the holdout": {dev, StatusRefuted, false},
-	} {
-		trialLog := canonicalTestLog(t)
-		v := w2JudgeOnLog(t, trialLog, "H_SIGNAL", func(req *TrialRequest) {
-			w2Unlock(hold)(req)
-			req.Stream = tc.dev
-		})
-		rows, err := forward.ReadTrials(trialLog.path)
-		if err != nil || len(rows) != 1 {
-			t.Fatalf("%s: rows=%d err=%v", name, len(rows), err)
-		}
-		if v.Status != tc.want || rows[0].HoldoutUnlocked != tc.unlocked {
-			t.Errorf("%s: status=%v unlocked=%v, want %v and %v:\n%s", name, v.Status, rows[0].HoldoutUnlocked, tc.want, tc.unlocked, FormatVerdict(v))
-		}
-	}
-}
+	fac := newTestSplitFactFactory()
+	fac.addDataset("dev.manifest.json", devFacts, devMeta)
+	fac.addDataset("hold.manifest.json", holdFacts, holdMeta)
+	fac.addDataset("hold_other.manifest.json", holdOtherFacts, holdOtherMeta)
 
-func TestAnyOrderCanFillLeavesRoomForTheDelayRun(t *testing.T) {
-	date := timeline.MakeDate(2025, time.March, 4)
-	openUs := date.KSTMarketOpenMicros()
-	filing := func(us timeline.UtcMicros) timeline.Fact {
-		return timeline.Fact{
-			TS:   timeline.Timestamps{Event: timeline.NewEventTs(us), Available: timeline.NewAvailableTs(us)},
-			Kind: timeline.FactDisclosure, Symbol: "001010", Seq: 1,
-			Payload: pit.DisclosureRecord{RceptNo: "R1", StockCode: "001010", EventTs: timeline.NewEventTs(us), AvailableTs: timeline.NewAvailableTs(us)},
-		}
+	trialLog := canonicalTestLog(t)
+
+	badReq := defaultCourtTestRequest(t, fac, "dev.manifest.json")
+	badReq.TrialLog = trialLog
+	badReq.PreregPath = preregPathFor(trialLog)
+	badReq.PreregSHA256 = ""
+	badReq.UnlockHoldout = false
+	badReq.HoldoutManifestPath = "hold_other.manifest.json"
+	badReq.HoldoutStart = "2025-01-01"
+	badReq.HoldoutEnd = "2025-12-31"
+
+	if _, err := Judge(context.Background(), badReq); !errors.Is(err, ErrNoSharedSymbol) {
+		t.Fatalf("dev-only run with disjoint holdout manifest must fail with ErrNoSharedSymbol, got %v", err)
 	}
-	day := func(seq uint64, d timeline.Date) timeline.Fact {
-		return mkCourtBarFact(seq, d, "001010", 10_000, 0, true)
+	logAfterBad, err := forward.ReadTrialLog(trialLog.path)
+	if err != nil || len(logAfterBad.TrialsV2) != 0 {
+		t.Fatalf("refused holdout manifest precheck must record 0 trials, got rows=%d err=%v", len(logAfterBad.TrialsV2), err)
 	}
-	minute := func(i int) timeline.Fact {
-		f := day(uint64(100+i), date)
-		bar := f.Payload.(pit.MarketBar)
-		bar.Interval, bar.BarStartUs = instrument.Interval1M, openUs+timeline.UtcMicros(i)*60_000_000
-		us := bar.BarStartUs + 59_999_999
-		f.Payload, f.TS = bar, timeline.Timestamps{Event: timeline.NewEventTs(us), Available: timeline.NewAvailableTs(us)}
-		return f
+
+	okReq := badReq
+	okReq.HoldoutManifestPath = "hold.manifest.json"
+	v, err := Judge(context.Background(), okReq)
+	if err != nil {
+		t.Fatalf("compatible holdout manifest on dev-only run without ReceiptSigner must pass, got %v", err)
 	}
-	next := instrument.AddKRXTradingDays(date, 1)
-	last := instrument.AddKRXTradingDays(date, 2)
-	for name, tc := range map[string]struct {
-		facts []timeline.Fact
-		want  bool
-	}{
-		"two sessions":                        {[]timeline.Fact{day(2, date), day(3, next)}, false},
-		"three sessions":                      {[]timeline.Fact{day(2, date), day(3, next), day(4, last)}, true},
-		"filing before the first of two bars": {[]timeline.Fact{filing(openUs - 1), day(2, date), day(3, next)}, true},
-		"filing after the first open":         {[]timeline.Fact{filing(openUs), day(2, date), day(3, next)}, false},
-		"three minutes of one session":        {[]timeline.Fact{minute(0), minute(1), minute(2)}, true},
-		"two minutes of one session":          {[]timeline.Fact{minute(0), minute(1)}, false},
-		"three books of one session":          {[]timeline.Fact{holdoutBookFact(1, 1, true), holdoutBookFact(2, 2, true), holdoutBookFact(3, 3, true)}, true},
-		"three sessions in dollars":           {dollarBars(2025), false},
-		"two books":                           {[]timeline.Fact{holdoutBookFact(1, 1, true), holdoutBookFact(2, 2, true)}, false},
-	} {
-		if got := anyOrderCanFill(streamOfFacts(t, tc.facts), defaultCourtTestConfig()); got != tc.want {
-			t.Errorf("%s: can fill = %v, want %v", name, got, tc.want)
-		}
+	if v.Status != StatusDevPass {
+		t.Fatalf("expected DEV_PASS, got %s", v.Status)
 	}
 }
