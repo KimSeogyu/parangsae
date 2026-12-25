@@ -33,7 +33,6 @@ func TestEverySubcommandNamesTheStrayArgumentItRefuses(t *testing.T) {
 	for _, args := range [][]string{
 		{"collect", "--timeout=0s", "stray"},
 		{"court", "--track=bogus", "stray"},
-		{"forward", "--sleeve=bogus", "stray"},
 		{"live", "--poll-interval=0s", "stray"},
 		{"import", "--format=bogus", "stray"},
 		{"compare", "--track=bogus", "stray"},
@@ -56,9 +55,6 @@ func TestBooleanFlagFollowedByFalseIsRefusedInsteadOfReadAsTrue(t *testing.T) {
 	}
 	if opt, err := parseCollectFlags([]string{"--allow-holdout", "false", "--to=20241231"}); err == nil {
 		t.Errorf("collect read '--allow-holdout false' as allow=%v", opt.allowHoldout)
-	}
-	if rc, stderr := runCapturingStderr(t, "forward", "--sleeve=bogus", "--force-rebalance", "false"); rc != 2 || !strings.Contains(stderr, "\"false\"") {
-		t.Errorf("forward '--force-rebalance false' exit=%d, want 2 with the argument named:\n%s", rc, stderr)
 	}
 }
 

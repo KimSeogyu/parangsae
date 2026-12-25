@@ -1,6 +1,6 @@
 # Brokers and live safety
 
-**What works from the command line:** `parangsae live` with `--mode=paper`, `sim` or `live` supports Korea Investment & Securities (KIS) only. There is no flag to choose another broker. Alpaca, Interactive Brokers (IBKR) and Binance exist as Go adapters in the [`broker`](../broker) package; you have to write the program that uses them.
+**What works from the command line:** `parangsae live` with `--mode=paper`, `sim` or `live` supports Korea Investment & Securities (KIS) only. There is no flag to choose another broker. Binance exists as a Go adapter in the [`broker`](../broker) package; you have to write the program that uses it.
 
 ## Modes of `parangsae live`
 
@@ -16,7 +16,7 @@ The quote client of `sim` has no order method and no account number, and its HTT
 
 These gates belong to `GuardedExecutor`. `parangsae live` sends every order through it and does everything in this section. Your own Go program must do [part of the work itself](#what-your-own-go-program-must-do).
 
-> **An adapter used directly has no limits, no receipt check and no order log.** `SubmitOrder` of a KIS, Alpaca, IBKR or Binance client created with `ModeLive` sends the order at once. Besides the terms of the order it checks only the points under [Go adapters](#go-adapters). In your own program, put the adapter into `broker.NewGuardedExecutor` and send orders with `Dispatch`, after the [three steps below](#what-your-own-go-program-must-do).
+> **An adapter used directly has no limits, no receipt check and no order log.** `SubmitOrder` of a KIS or Binance client created with `ModeLive` sends the order at once. Besides the terms of the order it checks only the points under [Go adapters](#go-adapters). In your own program, put the adapter into `broker.NewGuardedExecutor` and send orders with `Dispatch`, after the [three steps below](#what-your-own-go-program-must-do).
 
 For `ModeLive` the executor requires:
 
@@ -62,18 +62,16 @@ The [command-line reference](../cmd/parangsae/README.md) describes every flag an
 
 ## Go adapters
 
-| | Alpaca | IBKR (Client Portal) | Binance |
-| --- | --- | --- | --- |
-| Constructor | `NewAlpacaClient` | `NewIBKRClient` | `NewBinanceClient` |
-| Markets | US stocks | US stocks | Spot, USD-M perpetuals |
-| Keys | `ALPACA_API_KEY`, `ALPACA_API_SECRET` | `IBKR_ACCOUNT_ID`, and `IBKR_SESSION_COOKIE` or `IBKR_TOKEN` | `BINANCE_API_KEY`, and `BINANCE_API_SECRET` or `BINANCE_ED25519_PRIVATE_KEY` |
-| Other addresses | `ALPACA_BASE_URL`, `ALPACA_DATA_URL` | `IBKR_BASE_URL` | `BINANCE_BASE_URL`, `BINANCE_FAPI_BASE_URL`, `BINANCE_WS_URL` |
+| | Binance |
+| --- | --- |
+| Constructor | `NewBinanceClient` |
+| Markets | Spot, USD-M perpetuals |
+| Keys | `BINANCE_API_KEY`, and `BINANCE_API_SECRET` or `BINANCE_ED25519_PRIVATE_KEY` |
+| Other addresses | `BINANCE_BASE_URL`, `BINANCE_FAPI_BASE_URL`, `BINANCE_WS_URL` |
 
-- Each has a quote-only client (`NewAlpacaQuoteClient`, `NewIBKRQuoteClient`, `NewBinanceQuoteClient`) that refuses order and account requests.
-- **Server and mode.** The KIS, Alpaca and Binance clients refuse a server of the other mode: `ModePaper` refuses the known production servers, `ModeLive` the known paper and test servers. They know these servers by name only, so a proxy in front of a production server is not detected. A name with non-ASCII characters is refused in both modes.
+- Binance also has a quote-only client (`NewBinanceQuoteClient`) that refuses order and account requests.
+- **Server and mode.** The KIS and Binance clients refuse a server of the other mode: `ModePaper` refuses the known production servers, `ModeLive` the known paper and test servers. They know these servers by name only, so a proxy in front of a production server is not detected. A name with non-ASCII characters is refused in both modes.
 - **Shared Binance address.** Quotes and orders both read `BINANCE_BASE_URL` (perpetuals: `BINANCE_FAPI_BASE_URL`). With a production server there, quotes work and `NewBinanceClient` refuses `ModePaper`.
-- **Market of an order.** An Alpaca, IBKR or Binance order must set `Market`: `MarketUS` for the first two, `MarketCryptoSpot` or `MarketCryptoPerp` for Binance. Without it the order is refused. A Binance symbol must end in the `QuoteCurrency` of the client (`USDT` by default).
-- **IBKR paper login.** The gateway serves paper and live logins at one address. So before its first order or cancel, a `ModePaper` client asks `/v1/api/iserver/accounts` and sends only when the answer has `isPaper: true` and `IBKR_ACCOUNT_ID` as `selectedAccount`. After one good answer it does not ask again, and `ModeLive` does not check the login. **Not verified:** this was tested with a scripted gateway only, never with a real one. Check the answer of your gateway for a paper and a live login first.
-- **IBKR contracts:** if a symbol has more than one US contract, the order is refused until you name the contract in `Config.ConIDs`.
+- **Market of an order.** A Binance order must set `Market`: `MarketCryptoSpot` or `MarketCryptoPerp`. Without it the order is refused. A Binance symbol must end in the `QuoteCurrency` of the client (`USDT` by default).
 - **Binance orders:** stop and stop-limit orders on perpetuals are refused, because they need an endpoint that is not supported. On spot, a reduce-only order must be a sell. `TIFDay` is sent as `GTC`, so it does not end with the day.
 - **Binance feed:** `NewBinanceFeed` emits trades, quotes and order books as facts. It reconnects by itself, also after `IdleTimeout` (one minute by default) without market data.

@@ -59,7 +59,7 @@ The strategy is a few lines in [`examples/etf_rebalance/main.go`](./examples/etf
 
 ## Limits
 
-- **Brokers.** `parangsae live` (modes `paper`, `sim` and `live`) works with KIS only. Alpaca, IBKR and Binance are Go adapters in [`broker`](./broker); no command uses them. The order limits, the receipt check and the order log belong to `GuardedExecutor`; an adapter called directly has none of them, and a Go program that uses the executor must open the log, compare accounts and report losses itself. See [brokers](./docs/brokers.md).
+- **Brokers.** `parangsae live` (modes `paper`, `sim` and `live`) works with KIS only. Binance is a Go adapter in [`broker`](./broker); no command uses it. The order limits, the receipt check and the order log belong to `GuardedExecutor`; an adapter called directly has none of them, and a Go program that uses the executor must open the log, compare accounts and report losses itself. See [brokers](./docs/brokers.md).
 - **Perpetual futures, margin, funding, FX and liquidation** exist only as code in `internal/ledger`. No engine, court or command uses them. An order for a `CRYPTO_PERP` instrument, or for one in another currency than the account, ends a run with an error. The account currency is the currency of the cost market.
 - **Short selling** through the public Go API is always rejected, also with `AllowShort`, because `strategy.Order` has no locate field.
 - **Counted alpha verdicts** (`DEV_PASS`, `PROVEN_VALID`) are possible only inside a clone or fork of this repository. In your own module the best alpha result is `UNCOUNTED_PASS`.
@@ -81,7 +81,7 @@ go get github.com/KimSeogyu/parangsae
 | [`engine`](./engine) | Run a backtest |
 | [`court`](./court) | Judge a strategy |
 | [`report`](./report) | Write HTML reports and compare strategies |
-| [`broker`](./broker) | KIS, Alpaca, IBKR and Binance adapters |
+| [`broker`](./broker) | KIS and Binance adapters |
 | [`instrument`](./instrument), [`timeline`](./timeline), [`fixed`](./fixed) | Market rules, time types and fixed-point numbers |
 
 ## Documentation

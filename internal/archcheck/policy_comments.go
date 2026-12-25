@@ -5,12 +5,15 @@ import (
 	"go/ast"
 	"go/token"
 	"regexp"
-	"strings"
 )
 
-var toolDirective = regexp.MustCompile(`^(//([a-z][a-z0-9_-]*:|[/ \t]*(nolint\b|revive:(enable|disable)))|/[/*]line )|(?m:^// Code generated .* DO NOT EDIT\.$)`)
+var (
+	toolDirective      = regexp.MustCompile(`^(//([a-z][a-z0-9_-]*:|[/ \t]*(nolint\b|revive:(enable|disable)))|/[/*]line )|(?m:^// Code generated .* DO NOT EDIT\.$)`)
+	allowedGoDirective = regexp.MustCompile(`^//go:(build|embed)(?:[ \t]|$)`)
+)
 
 var scopeBModules = map[string]bool{
+	".":          true,
 	"fixed":      true,
 	"timeline":   true,
 	"instrument": true,
@@ -28,10 +31,10 @@ func checkUnitComments(fset *token.FileSet, u *pkgUnit) []Violation {
 	var out []Violation
 	out = append(out, checkZeroComments(fset, u.testFiles, u.testPaths)...)
 	if scopeBModules[u.modName] {
-		out = append(out, checkDocOnlyComments(fset, u.files, u.filePaths)...)
+		out = append(out, checkDocOnlyComments(fset, u.allFiles, u.allPaths)...)
 		return out
 	}
-	out = append(out, checkZeroComments(fset, u.files, u.filePaths)...)
+	out = append(out, checkZeroComments(fset, u.allFiles, u.allPaths)...)
 	return out
 }
 
@@ -40,7 +43,7 @@ func checkZeroComments(fset *token.FileSet, files []*ast.File, paths []string) [
 	for idx, f := range files {
 		for _, cg := range f.Comments {
 			for _, c := range cg.List {
-				if strings.HasPrefix(c.Text, "//go:") {
+				if allowedGoDirective.MatchString(c.Text) {
 					continue
 				}
 				pos := fset.Position(c.Pos())
@@ -62,7 +65,7 @@ func checkDocOnlyComments(fset *token.FileSet, files []*ast.File, paths []string
 		allowed := collectAllowedDocComments(f)
 		for _, cg := range f.Comments {
 			for _, c := range cg.List {
-				if strings.HasPrefix(c.Text, "//go:") || allowed[c] {
+				if allowedGoDirective.MatchString(c.Text) || allowed[c] {
 					continue
 				}
 				pos := fset.Position(c.Pos())

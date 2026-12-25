@@ -33,7 +33,7 @@ Enforced automatically by `scripts/check_go_comments.py` (pre-commit hook) and `
   - Every package must belong to a registered module in `Modules` and respect the acyclic `AllowedDependencies` DAG.
   - `os/exec` (`"process"` effect) is forbidden across all modules.
   - `"env"` (`os.Getenv`, `os.TempDir`, `os.UserHomeDir`, etc.) is owned exclusively by `internal/secrets`.
-  - `float32`, `float64`, `complex*`, and `unsafe` are forbidden outside `FloatAllowed` (`internal/court`, `internal/eval`, `internal/sleeves`, `strategy`, `court`, `report`, `examples`, `benchmarks`).
+  - `float32`, `float64`, `complex*`, and `unsafe` are forbidden outside `FloatAllowed` (`internal/court`, `internal/eval`, `strategy`, `court`, `report`, `examples`, `benchmarks`).
   - `timeline.Causal[T]` may only be constructed in `internal/timeline` (`causal_sealed`).
 - **File & Function Ceilings ([`.golangci.yml`](./.golangci.yml))**:
   - Production `.go` files: `<= 300` LOC (excluding comments/blanks) and `<= 32,768` bytes.

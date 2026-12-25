@@ -13,11 +13,11 @@ func (c *typeCheckCtx) walkCompositeLit(x *ast.CompositeLit) {
 	}
 	baseType := derefUnalias(tv.Type)
 	pos := c.fset.Position(x.Pos())
-	if c.unit.modName != "internal/timeline" && compositeLitZeroConstructsTarget(x, baseType, c.info, c.matchCausal) {
+	if c.unit.modName != "internal/timeline" && !c.allowedCausalZeroLits[x] && compositeLitZeroConstructsTarget(x, baseType, c.info, c.matchCausal) {
 		c.emit(pos, "causal_sealed", "Causal values may only be constructed inside internal/timeline")
 	}
 	c.checkTransportLiteral(x, baseType)
-	if !c.allowLiveSubmit && typeAllocatesTarget(baseType, matchHTTPRequest, make(map[types.Type]bool)) {
+	if !c.allowNetWrite && typeAllocatesTarget(baseType, matchHTTPRequest, make(map[types.Type]bool)) {
 		c.emit(pos, "cap_live_order_submit", fmt.Sprintf("module %s may not construct net/http.Request literal without live_order_submit capability", c.unit.modName))
 	}
 	c.checkRunConfigPositional(x, baseType)
@@ -25,7 +25,7 @@ func (c *typeCheckCtx) walkCompositeLit(x *ast.CompositeLit) {
 }
 
 func (c *typeCheckCtx) checkTransportLiteral(x *ast.CompositeLit, baseType types.Type) {
-	if c.allowLiveSubmit || !isTargetNamedOrDefinedStruct(baseType, "net/http", "Transport") {
+	if c.allowNetWrite || !isTargetNamedOrDefinedStruct(baseType, "net/http", "Transport") {
 		return
 	}
 	for _, elt := range x.Elts {
@@ -73,7 +73,13 @@ func (c *typeCheckCtx) checkSeqLitInterfaceFlow(elts []ast.Expr, elem types.Type
 		if kv, ok := elt.(*ast.KeyValueExpr); ok {
 			valExpr = kv.Value
 		}
-		c.emitInterfaceFlowViolations(c.fset.Position(valExpr.Pos()), elem, collectExprTypes(valExpr, c.info, c.varAssignedTypes), sink)
+		c.emitInterfaceFlowViolations(interfaceFlowCheck{
+			pos:        c.fset.Position(valExpr.Pos()),
+			targetType: elem,
+			argTypes:   collectExprTypes(valExpr, c.info, c.varAssignedTypes),
+			expr:       valExpr,
+			sinkDesc:   sink,
+		})
 	}
 }
 
@@ -89,10 +95,22 @@ func (c *typeCheckCtx) checkMapLitInterfaceFlow(elts []ast.Expr, mapT *types.Map
 			continue
 		}
 		if keyIface {
-			c.emitInterfaceFlowViolations(c.fset.Position(kv.Key.Pos()), mapT.Key(), collectExprTypes(kv.Key, c.info, c.varAssignedTypes), "interface map key")
+			c.emitInterfaceFlowViolations(interfaceFlowCheck{
+				pos:        c.fset.Position(kv.Key.Pos()),
+				targetType: mapT.Key(),
+				argTypes:   collectExprTypes(kv.Key, c.info, c.varAssignedTypes),
+				expr:       kv.Key,
+				sinkDesc:   "interface map key",
+			})
 		}
 		if valIface {
-			c.emitInterfaceFlowViolations(c.fset.Position(kv.Value.Pos()), mapT.Elem(), collectExprTypes(kv.Value, c.info, c.varAssignedTypes), "interface map value")
+			c.emitInterfaceFlowViolations(interfaceFlowCheck{
+				pos:        c.fset.Position(kv.Value.Pos()),
+				targetType: mapT.Elem(),
+				argTypes:   collectExprTypes(kv.Value, c.info, c.varAssignedTypes),
+				expr:       kv.Value,
+				sinkDesc:   "interface map value",
+			})
 		}
 	}
 }
@@ -104,7 +122,13 @@ func (c *typeCheckCtx) checkStructLitInterfaceFlow(elts []ast.Expr, st *types.St
 	if _, isKV := elts[0].(*ast.KeyValueExpr); !isKV {
 		for i, elt := range elts {
 			if i < st.NumFields() && isInterfaceSlot(st.Field(i).Type()) {
-				c.emitInterfaceFlowViolations(c.fset.Position(elt.Pos()), st.Field(i).Type(), collectExprTypes(elt, c.info, c.varAssignedTypes), "interface struct field")
+				c.emitInterfaceFlowViolations(interfaceFlowCheck{
+					pos:        c.fset.Position(elt.Pos()),
+					targetType: st.Field(i).Type(),
+					argTypes:   collectExprTypes(elt, c.info, c.varAssignedTypes),
+					expr:       elt,
+					sinkDesc:   "interface struct field",
+				})
 			}
 		}
 		return
@@ -125,6 +149,12 @@ func (c *typeCheckCtx) checkStructKVInterfaceFlow(elt ast.Expr, st *types.Struct
 	}
 	fldT := structFieldTypeByName(st, id, c.info)
 	if isInterfaceSlot(fldT) {
-		c.emitInterfaceFlowViolations(c.fset.Position(kv.Value.Pos()), fldT, collectExprTypes(kv.Value, c.info, c.varAssignedTypes), "interface struct field")
+		c.emitInterfaceFlowViolations(interfaceFlowCheck{
+			pos:        c.fset.Position(kv.Value.Pos()),
+			targetType: fldT,
+			argTypes:   collectExprTypes(kv.Value, c.info, c.varAssignedTypes),
+			expr:       kv.Value,
+			sinkDesc:   "interface struct field",
+		})
 	}
 }

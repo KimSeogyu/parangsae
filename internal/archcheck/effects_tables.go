@@ -27,7 +27,36 @@ func isEnvImport(impPath string) bool {
 		strings.HasPrefix(impPath, "os/user/")
 }
 
+func isTxSignImport(impPath string) bool {
+	if txSignPkgs[impPath] {
+		return true
+	}
+	return strings.HasPrefix(impPath, "github.com/decred/dcrd/dcrec/secp256k1/v4/") ||
+		strings.HasPrefix(impPath, "golang.org/x/crypto/sha3/")
+}
+
 var (
+	localIPCAllowedNetSymbols = map[string]bool{
+		"UnixAddr":        true,
+		"UnixConn":        true,
+		"UnixListener":    true,
+		"ErrClosed":       true,
+		"ListenUnix":      true,
+		"DialUnix":        true,
+		"ResolveUnixAddr": true,
+	}
+	localIPCAllowedUnixSymbols = map[string]bool{
+		"GetsockoptXucred": true,
+		"Xucred":           true,
+		"SOL_LOCAL":        true,
+		"LOCAL_PEERCRED":   true,
+	}
+	txSignPkgs = map[string]bool{
+		"crypto/ecdsa":    true,
+		"crypto/elliptic": true,
+		"github.com/decred/dcrd/dcrec/secp256k1/v4": true,
+		"golang.org/x/crypto/sha3":                  true,
+	}
 	syscallNetCalls = map[string]bool{
 		"Socket":        true,
 		"Socketpair":    true,

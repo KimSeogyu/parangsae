@@ -34,7 +34,7 @@ type LiveSafetyFlags = execution.LiveSafetyFlags
 type AccountState = execution.AccountState
 
 // OrderRequest specifies a single broker order submission.
-// Alpaca, IBKR, and Binance clients refuse an order without a Market.
+// Binance clients refuse an order without a Market.
 type OrderRequest = execution.OrderRequest
 
 // OrderReport describes the acknowledged, filled, canceled, or rejected state of an order.

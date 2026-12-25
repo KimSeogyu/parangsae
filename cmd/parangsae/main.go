@@ -19,8 +19,6 @@ func run(args []string) int {
 		return runCollect(args[1:])
 	case "court":
 		return runCourtCLI(args[1:])
-	case "forward":
-		return runForward(args[1:])
 	case "live":
 		return runLive(args[1:])
 	case "import":
@@ -38,5 +36,5 @@ func run(args []string) int {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "usage: parangsae <collect|court|forward|live|import|compare> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: parangsae <collect|court|live|import|compare> [flags]")
 }

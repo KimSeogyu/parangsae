@@ -30,3 +30,19 @@ jobs:
           path: ~/.cache/parangsae-tools
           key: parangsae-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'scripts/verify.sh') }}
       - run: ./scripts/verify.sh go
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  archcheck:
+    name: archcheck (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go test -count=1 -race ./internal/archcheck

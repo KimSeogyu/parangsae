@@ -22,8 +22,6 @@ func TestForeignVenuesRefuseOrdersTheKRWCapCannotValue(t *testing.T) {
 		market instrument.Market
 		symbol string
 	}{
-		{"alpaca order without a market", openPaperAlpaca, 0, "AAPL"},
-		{"ibkr order without a market", openPaperIBKR, 0, "AAPL"},
 		{"binance spot order without a market", openPaperBinance(broker.BinanceSpot), 0, "BTCUSDT"},
 		{"binance perp order without a market", openPaperBinance(broker.BinancePerp), 0, "BTCUSDT"},
 		{"binance spot pair quoted in BTC", openPaperBinance(broker.BinanceSpot), instrument.MarketCryptoSpot, "ETHBTC"},
@@ -73,14 +71,6 @@ func TestForeignVenuesRefuseOrdersTheKRWCapCannotValue(t *testing.T) {
 			}
 		})
 	}
-}
-
-func openPaperAlpaca(baseURL string) (broker.Port, error) {
-	return broker.NewAlpacaClient(broker.AlpacaConfig{Mode: broker.ModePaper, BaseURL: baseURL, APIKey: "k", APISecret: "s"})
-}
-
-func openPaperIBKR(baseURL string) (broker.Port, error) {
-	return broker.NewIBKRClient(broker.IBKRConfig{Mode: broker.ModePaper, BaseURL: baseURL, AccountID: "U1", Token: "t"})
 }
 
 func openPaperBinance(venue broker.BinanceVenue) func(string) (broker.Port, error) {

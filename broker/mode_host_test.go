@@ -14,12 +14,6 @@ func TestTradingClientsRefuseServersOfTheOtherMode(t *testing.T) {
 		sandbox    []string
 	}{
 		{
-			name:       "alpaca",
-			open:       openAlpaca,
-			production: []string{"https://api.alpaca.markets", "https://API.alpaca.markets:443/", " https://api.alpaca.markets. "},
-			sandbox:    []string{"https://paper-api.alpaca.markets", "https://broker-api.sandbox.alpaca.markets"},
-		},
-		{
 			name:       "kis",
 			open:       openKIS,
 			production: []string{"https://openapi.koreainvestment.com:9443", "https://OpenAPI.koreainvestment.com./"},
@@ -77,8 +71,6 @@ func TestTradingClientsRefuseServerNamesThatHideTheirRealHost(t *testing.T) {
 		{openBinance(broker.BinanceSpot), "https://api.binance.com.."},
 		{openBinance(broker.BinanceSpot), "https://api.binance..com"},
 		{openBinance(broker.BinanceSpot), "https://testnet.\uff42inance.vision"},
-		{openAlpaca, "https://api.\uff41lpaca.markets"},
-		{openAlpaca, "https://paper-api.alpaca\u3002markets"},
 	} {
 		for _, mode := range []broker.Mode{broker.ModePaper, broker.ModeLive} {
 			if err := server.open(mode, server.raw); err == nil {
@@ -87,7 +79,7 @@ func TestTradingClientsRefuseServerNamesThatHideTheirRealHost(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{"http://[::1]:8080", "http://localhost.:8080"} {
-		if err := openAlpaca(broker.ModePaper, raw); err != nil {
+		if err := openKIS(broker.ModePaper, raw); err != nil {
 			t.Errorf("paper mode refused server %q: %v", raw, err)
 		}
 	}
@@ -95,11 +87,6 @@ func TestTradingClientsRefuseServerNamesThatHideTheirRealHost(t *testing.T) {
 
 func openKIS(mode broker.Mode, baseURL string) error {
 	_, err := broker.NewKISClient(broker.KISConfig{Mode: mode, BaseURL: baseURL, AppKey: "k", AppSecret: "s", AccountNo: "12345678"})
-	return err
-}
-
-func openAlpaca(mode broker.Mode, baseURL string) error {
-	_, err := broker.NewAlpacaClient(broker.AlpacaConfig{Mode: mode, BaseURL: baseURL, APIKey: "k", APISecret: "s"})
 	return err
 }
 

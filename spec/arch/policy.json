@@ -10,7 +10,6 @@
     "internal/engine",
     "internal/court",
     "internal/eval",
-    "internal/sleeves",
     "internal/forward",
     "internal/secrets",
     "internal/ingest",
@@ -28,12 +27,12 @@
     "broker",
     "examples",
     "benchmarks",
-    "cmd"
+    "cmd",
+    "."
   ],
   "float_allowed": [
     "internal/court",
     "internal/eval",
-    "internal/sleeves",
     "strategy",
     "court",
     "report",
@@ -77,13 +76,6 @@
     ["internal/court", "internal/forward"],
     ["internal/eval", "internal/fixed"],
     ["internal/eval", "internal/timeline"],
-    ["internal/sleeves", "internal/fixed"],
-    ["internal/sleeves", "internal/timeline"],
-    ["internal/sleeves", "internal/instrument"],
-    ["internal/sleeves", "internal/pit"],
-    ["internal/sleeves", "internal/eval"],
-    ["internal/sleeves", "internal/forward"],
-    ["internal/sleeves", "internal/ingest"],
     ["internal/forward", "internal/fixed"],
     ["internal/forward", "internal/timeline"],
     ["internal/ingest", "internal/fixed"],
@@ -222,7 +214,6 @@
     ["cmd", "internal/engine"],
     ["cmd", "internal/court"],
     ["cmd", "internal/eval"],
-    ["cmd", "internal/sleeves"],
     ["cmd", "internal/forward"],
     ["cmd", "internal/secrets"],
     ["cmd", "internal/ingest"],
@@ -232,8 +223,6 @@
   "allowed_effects": [
     ["internal/execution", "fs_write"],
     ["internal/forward", "fs_write"],
-    ["internal/sleeves", "fs_write"],
-    ["internal/sleeves", "net"],
     ["internal/secrets", "env"],
     ["internal/ingest", "fs_write"],
     ["internal/ingest", "net"],
@@ -248,5 +237,18 @@
     ["internal/court", "holdout_read"],
     ["internal/engine", "holdout_read"],
     ["internal/broker", "live_order_submit"]
+  ],
+  "allowed_ext_modules": [
+    "github.com/coder/websocket"
+  ],
+  "allowed_ext_importers": {
+    "internal/broker": ["github.com/coder/websocket"]
+  },
+  "no_clock_wall_modules": [
+    "internal/fixed",
+    "internal/timeline",
+    "internal/instrument",
+    "internal/ledger",
+    "internal/engine"
   ]
 }

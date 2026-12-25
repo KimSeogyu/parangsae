@@ -132,7 +132,7 @@ func TestDocumentationStatesCurrentLimits(t *testing.T) {
 			"fills on the next bar that opens after it was placed, also within the same day",
 		},
 		"internal/README.md": {
-			"([./broker/kis/README.md](./broker/kis/README.md)), the local simulated account ([./broker/sim/README.md](./broker/sim/README.md)), and Alpaca",
+			"([./broker/kis/README.md](./broker/kis/README.md)), the local simulated account ([./broker/sim/README.md](./broker/sim/README.md)), and the Binance client",
 		},
 		"docs/architecture.md": {
 			"It does **not** check `Received`",
@@ -147,9 +147,8 @@ func TestDocumentationStatesCurrentLimits(t *testing.T) {
 			"An adapter used directly has no limits, no receipt check and no order log",
 			"which `GuardedExecutor` does not",
 			"`ModePaper` refuses the known production servers",
-			"An Alpaca, IBKR or Binance order must set `Market`",
+			"A Binance order must set `Market`",
 			"only with a rate in `LiveSafetyFlags.FXRatesToBase`",
-			"tested with a scripted gateway only, never with a real one",
 			"It does not look at the keys of the other brokers",
 			"`NewGuardedExecutor` does not do these three things for you",
 			"With a `nil` log orders still go out, also in `ModeLive`, and nothing is recorded",

@@ -1,6 +1,7 @@
 package archcheck
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,7 +67,10 @@ func TestParsePolicyValidation(t *testing.T) {
   "float_allowed": ["a"],
   "allowed_dependencies": [["a", "b"], ["b", "c"]],
   "allowed_effects": [["internal/secrets", "env"]],
-  "allowed_capability_callers": [["b", "live_order_submit"]]
+  "allowed_capability_callers": [["b", "live_order_submit"]],
+  "allowed_ext_modules": ["example.com/ext"],
+  "allowed_ext_importers": {"a": ["example.com/ext/sub"]},
+  "no_clock_wall_modules": ["a"]
 }`
 
 	p, err := ParsePolicy(validJSON)
@@ -78,6 +82,9 @@ func TestParsePolicyValidation(t *testing.T) {
 	}
 	if p.AllowedEff["cmd"]["env"] || p.AllowedEff["a"]["process"] || !p.AllowedEff["internal/secrets"]["env"] {
 		t.Fatalf("unexpected AllowedEffects parsed: %+v", p.AllowedEff)
+	}
+	if !p.AllowedExtModules["example.com/ext"] || len(p.AllowedExtImporters["a"]) != 1 || !p.NoClockWallModules["a"] {
+		t.Fatalf("unexpected v2 policy fields parsed: ext=%+v importers=%+v clock=%+v", p.AllowedExtModules, p.AllowedExtImporters, p.NoClockWallModules)
 	}
 
 	badPolicies := []struct {
@@ -123,6 +130,46 @@ func TestParsePolicyValidation(t *testing.T) {
 		{
 			name:    "unknown_module_in_float_allowed",
 			src:     `{"modules": ["a"], "float_allowed": ["ghost"]}`,
+			wantSub: "unknown module",
+		},
+		{
+			name:    "allowed_ext_modules_empty_string",
+			src:     `{"modules": ["a"], "allowed_ext_modules": [""]}`,
+			wantSub: "empty module path",
+		},
+		{
+			name:    "allowed_ext_modules_cgo",
+			src:     `{"modules": ["a"], "allowed_ext_modules": ["C"]}`,
+			wantSub: "forbidden module",
+		},
+		{
+			name:    "allowed_ext_modules_disallowed_cgo_module",
+			src:     `{"modules": ["a"], "allowed_ext_modules": ["github.com/mattn/go-sqlite3"]}`,
+			wantSub: "forbidden module",
+		},
+		{
+			name:    "allowed_ext_importers_unknown_module",
+			src:     `{"modules": ["a"], "allowed_ext_modules": ["example.com/ext"], "allowed_ext_importers": {"ghost": ["example.com/ext"]}}`,
+			wantSub: "unknown module",
+		},
+		{
+			name:    "allowed_ext_importers_empty_slice",
+			src:     `{"modules": ["a"], "allowed_ext_modules": ["example.com/ext"], "allowed_ext_importers": {"a": []}}`,
+			wantSub: "must be non-empty",
+		},
+		{
+			name:    "allowed_ext_importers_unapproved_prefix",
+			src:     `{"modules": ["a"], "allowed_ext_modules": ["example.com/ext"], "allowed_ext_importers": {"a": ["example.com/other"]}}`,
+			wantSub: "unapproved external module",
+		},
+		{
+			name:    "allowed_ext_importers_empty_path",
+			src:     `{"modules": ["a"], "allowed_ext_modules": ["example.com/ext"], "allowed_ext_importers": {"a": [""]}}`,
+			wantSub: "empty path",
+		},
+		{
+			name:    "no_clock_wall_modules_unknown_module",
+			src:     `{"modules": ["a"], "no_clock_wall_modules": ["ghost"]}`,
 			wantSub: "unknown module",
 		},
 	}
@@ -896,5 +943,593 @@ func writeTemp(t *testing.T, root, rel, content string) {
 	}
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
+	}
+}
+
+const testTimelineStubSrc = `package timeline
+
+type Causal[T any] struct{ v T }
+
+func (Causal[T]) CausalMarker() {}
+
+func SealFact[T any](v T) Causal[T] { return Causal[T]{v: v} }
+
+func SealDerived[T any](v T) Causal[T] { return Causal[T]{v: v} }
+`
+
+const testVendorUnixStubSrc = `package unix
+
+type Xucred struct{ Uid uint32 }
+
+const (
+	SOL_LOCAL      = 0
+	LOCAL_PEERCRED = 1
+)
+
+func GetsockoptXucred(fd, level, opt int) (*Xucred, error) { return &Xucred{}, nil }
+
+func Socket(domain, typ, proto int) (int, error) { return 0, nil }
+`
+
+func mutateTestPolicy(t *testing.T, fn func(*rawPolicyJSON)) string {
+	t.Helper()
+	root, err := FindRepoRoot()
+	if err != nil {
+		t.Fatalf("find repo root: %v", err)
+	}
+	rawBytes, err := os.ReadFile(filepath.Join(root, "spec", "arch", "policy.json"))
+	if err != nil {
+		t.Fatalf("read policy: %v", err)
+	}
+	var raw rawPolicyJSON
+	if err := json.Unmarshal(rawBytes, &raw); err != nil {
+		t.Fatalf("unmarshal policy: %v", err)
+	}
+	if fn != nil {
+		fn(&raw)
+	}
+	out, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal policy: %v", err)
+	}
+	return string(out)
+}
+
+func checkTempRepo(t *testing.T, policySrc string, files map[string]string) []Violation {
+	t.Helper()
+	tmp := t.TempDir()
+	writeTemp(t, tmp, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n")
+	writeTemp(t, tmp, "spec/arch/policy.json", policySrc)
+	defaults := map[string]string{
+		"internal/timeline/stub.go": testTimelineStubSrc,
+		"internal/event/stub.go":    "package event\ntype LazyPattern struct{}\n",
+		"internal/engine/stub.go":   testEngineStubSrc,
+	}
+	for rel, src := range defaults {
+		if _, overridden := files[rel]; !overridden {
+			writeTemp(t, tmp, rel, src)
+		}
+	}
+	for rel, src := range files {
+		writeTemp(t, tmp, rel, src)
+	}
+	violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
+	if err != nil {
+		t.Fatalf("CheckRepo error: %v", err)
+	}
+	return violations
+}
+
+func assertNoViolations(t *testing.T, violations []Violation) {
+	t.Helper()
+	if len(violations) != 0 {
+		t.Fatalf("expected 0 violations, got %v", violations)
+	}
+}
+
+func assertViolationRule(t *testing.T, violations []Violation, wantRule string) {
+	t.Helper()
+	for _, v := range violations {
+		if v.Rule == wantRule {
+			return
+		}
+	}
+	t.Fatalf("expected rule %q to fire, got %v", wantRule, violations)
+}
+
+func TestNoClockWallGuards(t *testing.T) {
+	policySrc := mutateTestPolicy(t, nil)
+	cases := []struct {
+		name     string
+		files    map[string]string
+		wantRule string
+	}{
+		{
+			name:     "time_now_in_fixed",
+			files:    map[string]string{"internal/fixed/bad.go": "package fixed\nimport \"time\"\nfunc Bad() time.Time { return time.Now() }\n"},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name:     "time_since_in_fixed",
+			files:    map[string]string{"internal/fixed/bad.go": "package fixed\nimport \"time\"\nfunc Bad(t time.Time) time.Duration { return time.Since(t) }\n"},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name:     "time_until_in_fixed",
+			files:    map[string]string{"internal/fixed/bad.go": "package fixed\nimport \"time\"\nfunc Bad(t time.Time) time.Duration { return time.Until(t) }\n"},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name:     "math_rand_in_fixed",
+			files:    map[string]string{"internal/fixed/bad.go": "package fixed\nimport \"math/rand\"\nfunc Bad() int { return rand.Intn(10) }\n"},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name:     "math_rand_v2_in_fixed",
+			files:    map[string]string{"internal/fixed/bad.go": "package fixed\nimport \"math/rand/v2\"\nfunc Bad() int { return rand.IntN(10) }\n"},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name:     "crypto_rand_in_fixed",
+			files:    map[string]string{"internal/fixed/bad.go": "package fixed\nimport \"crypto/rand\"\nfunc Bad(b []byte) (int, error) { return rand.Read(b) }\n"},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name:     "uninitialized_var_in_fixed",
+			files:    map[string]string{"internal/fixed/bad.go": "package fixed\nvar count int\n"},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name:     "non_pure_init_call_in_fixed",
+			files:    map[string]string{"internal/fixed/bad.go": "package fixed\nfunc makeVal() int { return 1 }\nvar x = makeVal()\n"},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name:     "closure_in_composite_lit_in_fixed",
+			files:    map[string]string{"internal/fixed/bad.go": "package fixed\nvar fns = []func() int{func() int { return 1 }}\n"},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name:     "mutated_map_var_in_fixed",
+			files:    map[string]string{"internal/fixed/bad.go": "package fixed\nvar tbl = map[string]int{\"a\": 1}\nfunc Bad() { tbl[\"b\"] = 2 }\n"},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name:     "address_of_var_in_fixed",
+			files:    map[string]string{"internal/fixed/bad.go": "package fixed\ntype cfg struct{ X int }\nvar c = cfg{X: 1}\nfunc Bad() *cfg { return &c }\n"},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name:     "mutating_ptr_method_in_fixed",
+			files:    map[string]string{"internal/fixed/bad.go": "package fixed\ntype cal struct{ x int }\nfunc (c *cal) set(v int) { c.x = v }\nvar k = cal{x: 1}\nfunc Bad() { k.set(2) }\n"},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name:     "strategy_os_import_blocked",
+			files:    map[string]string{"cmd/parangsae/strategy_bad.go": "package main\nimport \"os\"\nvar _ = os.PathSeparator\n"},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name:     "strategy_net_import_blocked",
+			files:    map[string]string{"cmd/parangsae/strategy_bad.go": "package main\nimport \"net\"\nvar _ = net.IPv4len\n"},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name:     "strategy_net_http_import_blocked",
+			files:    map[string]string{"cmd/parangsae/strategy_bad.go": "package main\nimport \"net/http\"\nvar _ = http.MethodGet\n"},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name:     "strategy_init_func_blocked",
+			files:    map[string]string{"cmd/parangsae/strategy_bad.go": "package main\nfunc init() {}\n"},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name:     "strategy_time_now_blocked",
+			files:    map[string]string{"cmd/parangsae/strategy_bad.go": "package main\nimport \"time\"\nfunc Bad() time.Time { return time.Now() }\n"},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name: "strategy_var_mutated_by_non_strategy_file",
+			files: map[string]string{
+				"cmd/parangsae/strategy_s.go": "package main\nvar weights = map[string]int{\"SPY\": 1}\n",
+				"cmd/parangsae/main.go":       "package main\nfunc main() { weights[\"QQQ\"] = 2 }\n",
+			},
+			wantRule: "no_clock_wall",
+		},
+		{
+			name: "non_strategy_cmd_file_allowed",
+			files: map[string]string{
+				"cmd/parangsae/main.go": "package main\nimport (\n\t\"fmt\"\n\t\"net/http\"\n\t\"os\"\n\t\"time\"\n)\nvar runs int\nfunc init() {}\nfunc main() {\n\truns++\n\t_, _ = fmt.Fprintln(os.Stdout, time.Now().Unix(), http.MethodGet, runs)\n}\n",
+			},
+		},
+		{
+			name:  "errors_new_var_allowed",
+			files: map[string]string{"internal/fixed/ok.go": "package fixed\nimport \"errors\"\nvar ErrBad = errors.New(\"bad\")\n"},
+		},
+		{
+			name:  "build_prefixed_init_allowed",
+			files: map[string]string{"internal/fixed/ok.go": "package fixed\nfunc buildCal() map[int]bool { return map[int]bool{1: true} }\nvar cal = buildCal()\n"},
+		},
+		{
+			name: "order_independent_cross_file_var_allowed",
+			files: map[string]string{
+				"internal/fixed/a.go": "package fixed\nvar first = second\n",
+				"internal/fixed/z.go": "package fixed\nvar second = []string{\"ok\"}\n",
+			},
+		},
+		{
+			name:  "struct_field_key_in_composite_lit_allowed",
+			files: map[string]string{"internal/fixed/ok.go": "package fixed\ntype item struct {\n\tName string\n\tVal  int\n}\nvar items = []item{{Name: \"a\", Val: 1}}\n"},
+		},
+		{
+			name:  "readonly_ptr_receiver_method_allowed",
+			files: map[string]string{"internal/fixed/ok.go": "package fixed\ntype cal struct{ m map[int]bool }\nfunc (c *cal) isClosed(d int) bool { return c.m[d] }\nvar kCal = cal{m: map[int]bool{1: true}}\nfunc Use() bool { return kCal.isClosed(1) }\n"},
+		},
+		{
+			name:  "corp_action_validators_named_func_map_allowed",
+			files: map[string]string{"internal/fixed/ok.go": "package fixed\nfunc checkSplit(v int) bool { return v > 0 }\nvar corpActionValidators = map[string]func(int) bool{\"split\": checkSplit}\n"},
+		},
+		{
+			name:  "event_lazy_pattern_allowed",
+			files: map[string]string{"internal/engine/ok.go": "package engine\nimport \"github.com/KimSeogyu/parangsae/internal/event\"\nvar pat event.LazyPattern\n"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			violations := checkTempRepo(t, policySrc, tc.files)
+			if tc.wantRule == "" {
+				assertNoViolations(t, violations)
+				return
+			}
+			assertViolationRule(t, violations, tc.wantRule)
+		})
+	}
+}
+
+func TestForbidAsm(t *testing.T) {
+	policySrc := mutateTestPolicy(t, nil)
+	violations := checkTempRepo(t, policySrc, map[string]string{
+		"internal/fixed/ok.go":        "package fixed\nvar X = 1\n",
+		"internal/fixed/fast_amd64.s": "TEXT ·Fast(SB),$0-0\n\tRET\n",
+	})
+	assertViolationRule(t, violations, "forbid_asm")
+}
+
+func TestCrossOSBuildTagASTGuards(t *testing.T) {
+	basePolicy := mutateTestPolicy(t, nil)
+	ipcPolicy := mutateTestPolicy(t, func(raw *rawPolicyJSON) {
+		raw.Modules = append(raw.Modules, "internal/ipc")
+		raw.AllowedCapabilityCallers = append(raw.AllowedCapabilityCallers, []string{"internal/ipc", "local_ipc"})
+		raw.AllowedExtModules = append(raw.AllowedExtModules, "golang.org/x/sys")
+		if raw.AllowedExtImporters == nil {
+			raw.AllowedExtImporters = make(map[string][]string)
+		}
+		raw.AllowedExtImporters["internal/ipc"] = []string{"golang.org/x/sys/unix"}
+	})
+
+	for _, osTag := range []string{"linux", "darwin"} {
+		t.Run("no_float_"+osTag, func(t *testing.T) {
+			violations := checkTempRepo(t, basePolicy, map[string]string{
+				"internal/fixed/base.go":               "package fixed\nvar Base = 1\n",
+				"internal/fixed/plat_" + osTag + ".go": "package fixed\nfunc F() float64 { return 1.5 }\n",
+			})
+			assertViolationRule(t, violations, "no_float")
+		})
+
+		t.Run("local_ipc_unix_alias_bad_"+osTag, func(t *testing.T) {
+			violations := checkTempRepo(t, ipcPolicy, map[string]string{
+				"vendor/golang.org/x/sys/unix/unix.go": testVendorUnixStubSrc,
+				"internal/ipc/base.go":                 "package ipc\nvar Base = 1\n",
+				"internal/ipc/plat_" + osTag + ".go":   "package ipc\nimport u \"golang.org/x/sys/unix\"\nfunc Bad() { _, _ = u.Socket(0, 0, 0) }\n",
+			})
+			assertViolationRule(t, violations, "cap_local_ipc")
+		})
+
+		t.Run("local_ipc_unix_alias_ok_"+osTag, func(t *testing.T) {
+			violations := checkTempRepo(t, ipcPolicy, map[string]string{
+				"vendor/golang.org/x/sys/unix/unix.go": testVendorUnixStubSrc,
+				"internal/ipc/base.go":                 "package ipc\nvar Base = 1\n",
+				"internal/ipc/plat_" + osTag + ".go":   "package ipc\nimport u \"golang.org/x/sys/unix\"\nfunc Ok(fd int) (*u.Xucred, error) { return u.GetsockoptXucred(fd, u.SOL_LOCAL, u.LOCAL_PEERCRED) }\n",
+			})
+			assertNoViolations(t, violations)
+		})
+
+		t.Run("no_clock_wall_time_alias_"+osTag, func(t *testing.T) {
+			violations := checkTempRepo(t, basePolicy, map[string]string{
+				"internal/fixed/base.go":              "package fixed\nvar Base = 1\n",
+				"internal/fixed/clk_" + osTag + ".go": "package fixed\nimport t \"time\"\nfunc Bad() t.Time { return t.Now() }\n",
+			})
+			assertViolationRule(t, violations, "no_clock_wall")
+		})
+
+		t.Run("strategy_net_http_"+osTag, func(t *testing.T) {
+			violations := checkTempRepo(t, basePolicy, map[string]string{
+				"cmd/parangsae/main.go":                   "package main\nfunc main() {}\n",
+				"cmd/parangsae/strategy_" + osTag + ".go": "package main\nimport \"net/http\"\nvar _ = http.MethodGet\n",
+			})
+			assertViolationRule(t, violations, "no_clock_wall")
+		})
+	}
+}
+
+func TestStdStreamsVsArbitraryOSFile(t *testing.T) {
+	policySrc := mutateTestPolicy(t, nil)
+	cases := []struct {
+		name     string
+		src      string
+		wantRule string
+	}{
+		{
+			name: "stdout_stderr_interface_flow_allowed",
+			src:  "package fixed\nimport (\n\t\"fmt\"\n\t\"os\"\n)\nfunc Ok() {\n\t_, _ = fmt.Fprintln(os.Stdout, \"ok\")\n\t_, _ = fmt.Fprintln(os.Stderr, \"err\")\n}\n",
+		},
+		{
+			name: "stdout_stderr_direct_write_allowed",
+			src:  "package fixed\nimport \"os\"\nfunc Ok() {\n\t_, _ = os.Stdout.Write([]byte(\"ok\"))\n\t_, _ = os.Stderr.WriteString(\"err\")\n}\n",
+		},
+		{
+			name:     "arbitrary_os_file_var_interface_flow_blocked",
+			src:      "package fixed\nimport (\n\t\"fmt\"\n\t\"os\"\n)\nfunc Bad(f *os.File) { _, _ = fmt.Fprintln(f, \"bad\") }\n",
+			wantRule: "effect_fs_write",
+		},
+		{
+			name:     "arbitrary_os_file_call_expr_interface_flow_blocked",
+			src:      "package fixed\nimport (\n\t\"fmt\"\n\t\"os\"\n)\nfunc pick() *os.File { return os.Stdout }\nfunc Bad() { _, _ = fmt.Fprintln(pick(), \"bad\") }\n",
+			wantRule: "effect_fs_write",
+		},
+		{
+			name:     "arbitrary_os_file_write_blocked",
+			src:      "package fixed\nimport \"os\"\nfunc Bad(f *os.File) { _, _ = f.Write([]byte(\"bad\")) }\n",
+			wantRule: "effect_fs_write",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			violations := checkTempRepo(t, policySrc, map[string]string{"internal/fixed/stream.go": tc.src})
+			if tc.wantRule == "" {
+				assertNoViolations(t, violations)
+				return
+			}
+			assertViolationRule(t, violations, tc.wantRule)
+		})
+	}
+}
+
+func TestRootFacadeCausalFlowExemption(t *testing.T) {
+	policySrc := mutateTestPolicy(t, func(raw *rawPolicyJSON) {
+		raw.AllowedDependencies = append(raw.AllowedDependencies, []string{".", "internal/timeline"})
+	})
+
+	t.Run("root_causal_and_causalfact_interfaces_allowed", func(t *testing.T) {
+		violations := checkTempRepo(t, policySrc, map[string]string{
+			"parangsae.go": "package parangsae\n\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\n\ntype Causal interface {\n\tCausalMarker()\n}\n\ntype CausalFact interface {\n\tCausalMarker()\n}\n\nfunc Wrap(c timeline.Causal[int]) Causal { return c }\n\nfunc WrapFact(c timeline.Causal[int]) CausalFact { return c }\n",
+		})
+		assertNoViolations(t, violations)
+	})
+
+	t.Run("root_any_interface_flow_blocked", func(t *testing.T) {
+		violations := checkTempRepo(t, policySrc, map[string]string{
+			"parangsae.go": "package parangsae\n\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\n\nfunc Leak(c timeline.Causal[int]) any { return c }\n",
+		})
+		assertViolationRule(t, violations, "causal_sealed")
+	})
+}
+
+func TestV2Capabilities(t *testing.T) {
+	basePolicy := mutateTestPolicy(t, nil)
+
+	t.Run("tx_sign_blocked_without_cap_and_allowed_with_cap", func(t *testing.T) {
+		src := "package broker\nimport \"crypto/ecdsa\"\nvar _ *ecdsa.PrivateKey\n"
+		assertViolationRule(t, checkTempRepo(t, basePolicy, map[string]string{"internal/broker/sign.go": src}), "cap_tx_sign")
+
+		txPolicy := mutateTestPolicy(t, func(raw *rawPolicyJSON) {
+			raw.AllowedCapabilityCallers = append(raw.AllowedCapabilityCallers, []string{"internal/broker", "tx_sign"})
+		})
+		assertNoViolations(t, checkTempRepo(t, txPolicy, map[string]string{"internal/broker/sign.go": src}))
+	})
+
+	t.Run("fact_seal_blocked_without_cap_and_allowed_with_cap", func(t *testing.T) {
+		src := "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\nfunc Seal() timeline.Causal[int] { return timeline.SealFact(1) }\n"
+		assertViolationRule(t, checkTempRepo(t, basePolicy, map[string]string{"internal/pit/seal.go": src}), "cap_fact_seal")
+
+		sealPolicy := mutateTestPolicy(t, func(raw *rawPolicyJSON) {
+			raw.AllowedCapabilityCallers = append(raw.AllowedCapabilityCallers, []string{"internal/pit", "fact_seal"})
+		})
+		assertNoViolations(t, checkTempRepo(t, sealPolicy, map[string]string{"internal/pit/seal.go": src}))
+	})
+
+	t.Run("causal_combinator_seal_derived_and_zero_lit_returns", func(t *testing.T) {
+		combPolicy := mutateTestPolicy(t, func(raw *rawPolicyJSON) {
+			raw.AllowedCapabilityCallers = append(raw.AllowedCapabilityCallers, []string{"internal/pit", "causal_combinator"})
+		})
+		derivedSrc := "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\nfunc Derive() timeline.Causal[int] { return timeline.SealDerived(1) }\n"
+		assertViolationRule(t, checkTempRepo(t, basePolicy, map[string]string{"internal/pit/comb.go": derivedSrc}), "cap_causal_combinator")
+
+		cleanSrc := `package pit
+
+import (
+	"errors"
+	"fmt"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
+)
+
+var ErrInvalid = errors.New("invalid")
+
+func Good(mode int) (timeline.Causal[int], error) {
+	switch mode {
+	case 0:
+		return timeline.Causal[int]{}, errors.New("err")
+	case 1:
+		return timeline.Causal[int]{}, fmt.Errorf("err %d", mode)
+	case 2:
+		return timeline.Causal[int]{}, ErrInvalid
+	default:
+		return timeline.SealDerived(1), nil
+	}
+}
+`
+		assertNoViolations(t, checkTempRepo(t, combPolicy, map[string]string{"internal/pit/comb.go": cleanSrc}))
+
+		localErrSrc := "package pit\nimport \"github.com/KimSeogyu/parangsae/internal/timeline\"\nfunc Bad(err error) (timeline.Causal[int], error) { return timeline.Causal[int]{}, err }\n"
+		assertViolationRule(t, checkTempRepo(t, combPolicy, map[string]string{"internal/pit/comb.go": localErrSrc}), "causal_sealed")
+	})
+
+	t.Run("local_ipc_unix_allowed_vs_tcp_or_non_unix_blocked", func(t *testing.T) {
+		ipcPolicy := mutateTestPolicy(t, func(raw *rawPolicyJSON) {
+			raw.Modules = append(raw.Modules, "internal/ipc")
+			raw.AllowedCapabilityCallers = append(raw.AllowedCapabilityCallers, []string{"internal/ipc", "local_ipc"})
+			raw.AllowedExtModules = append(raw.AllowedExtModules, "golang.org/x/sys")
+			if raw.AllowedExtImporters == nil {
+				raw.AllowedExtImporters = make(map[string][]string)
+			}
+			raw.AllowedExtImporters["internal/ipc"] = []string{"golang.org/x/sys/unix"}
+		})
+
+		okSrc := `package ipc
+
+import (
+	"net"
+	"golang.org/x/sys/unix"
+)
+
+func Ok() error {
+	addr, err := net.ResolveUnixAddr("unix", "/tmp/s.sock")
+	if err != nil {
+		return err
+	}
+	ln, err := net.ListenUnix("unix", addr)
+	if err != nil {
+		return err
+	}
+	_ = ln.Close()
+	conn, err := net.DialUnix("unix", nil, addr)
+	if err != nil {
+		return err
+	}
+	_, _ = conn.SyscallConn()
+	_, _ = unix.GetsockoptXucred(0, unix.SOL_LOCAL, unix.LOCAL_PEERCRED)
+	return conn.Close()
+}
+`
+		assertNoViolations(t, checkTempRepo(t, ipcPolicy, map[string]string{
+			"vendor/golang.org/x/sys/unix/unix.go": testVendorUnixStubSrc,
+			"internal/ipc/ok.go":                   okSrc,
+		}))
+
+		badCases := map[string]string{
+			"net_listen_tcp":    "package ipc\nimport \"net\"\nfunc Bad() { _, _ = net.Listen(\"tcp\", \":80\") }\n",
+			"net_dial_tcp":      "package ipc\nimport \"net\"\nfunc Bad() { _, _ = net.Dial(\"tcp\", \"127.0.0.1:80\") }\n",
+			"non_unix_resolve":  "package ipc\nimport \"net\"\nfunc Bad() { _, _ = net.ResolveUnixAddr(\"unixgram\", \"/tmp/s\") }\n",
+			"non_const_network": "package ipc\nimport \"net\"\nfunc Bad(n string) { _, _ = net.DialUnix(n, nil, nil) }\n",
+		}
+		for name, src := range badCases {
+			t.Run(name, func(t *testing.T) {
+				assertViolationRule(t, checkTempRepo(t, ipcPolicy, map[string]string{"internal/ipc/bad.go": src}), "cap_local_ipc")
+			})
+		}
+	})
+
+	t.Run("read_rpc_post_allowed_for_post_with_non_nil_body", func(t *testing.T) {
+		postSrc := "package ingest\nimport (\n\t\"context\"\n\t\"net/http\"\n\t\"strings\"\n)\nfunc PostReq(ctx context.Context) (*http.Request, error) {\n\treturn http.NewRequestWithContext(ctx, http.MethodPost, \"https://example.com\", strings.NewReader(\"{}\"))\n}\n"
+		assertViolationRule(t, checkTempRepo(t, basePolicy, map[string]string{"internal/ingest/rpc.go": postSrc}), "cap_live_order_submit")
+
+		rpcPolicy := mutateTestPolicy(t, func(raw *rawPolicyJSON) {
+			raw.AllowedCapabilityCallers = append(raw.AllowedCapabilityCallers, []string{"internal/ingest", "read_rpc_post"})
+		})
+		assertNoViolations(t, checkTempRepo(t, rpcPolicy, map[string]string{"internal/ingest/rpc.go": postSrc}))
+
+		nilBodySrc := "package ingest\nimport \"net/http\"\nfunc Bad() (*http.Request, error) { return http.NewRequest(http.MethodPost, \"https://example.com\", nil) }\n"
+		assertViolationRule(t, checkTempRepo(t, rpcPolicy, map[string]string{"internal/ingest/rpc.go": nilBodySrc}), "cap_live_order_submit")
+	})
+
+	t.Run("parquet_io_skips_uncalled_ext_float_fields_and_methods", func(t *testing.T) {
+		modCache := t.TempDir()
+		t.Setenv("GOMODCACHE", modCache)
+		writeTemp(t, modCache, "example.com/pqext@v1.0.0/go.mod", "module example.com/pqext\n\ngo 1.27\n")
+		writeTemp(t, modCache, "example.com/pqext@v1.0.0/pq.go", "package pqext\ntype Row struct { Name string; Price float64 }\ntype Reader interface { Close() error; ReadFloat() float64 }\n")
+
+		pqPolicyBase := mutateTestPolicy(t, func(raw *rawPolicyJSON) {
+			raw.AllowedExtModules = append(raw.AllowedExtModules, "example.com/pqext")
+			if raw.AllowedExtImporters == nil {
+				raw.AllowedExtImporters = make(map[string][]string)
+			}
+			raw.AllowedExtImporters["internal/ingest"] = []string{"example.com/pqext"}
+		})
+		pqPolicyCap := mutateTestPolicy(t, func(raw *rawPolicyJSON) {
+			raw.AllowedExtModules = append(raw.AllowedExtModules, "example.com/pqext")
+			if raw.AllowedExtImporters == nil {
+				raw.AllowedExtImporters = make(map[string][]string)
+			}
+			raw.AllowedExtImporters["internal/ingest"] = []string{"example.com/pqext"}
+			raw.AllowedCapabilityCallers = append(raw.AllowedCapabilityCallers, []string{"internal/ingest", "parquet_io"})
+		})
+
+		safeUse := "package ingest\nimport \"example.com/pqext\"\nfunc ReadName(r pqext.Reader, row pqext.Row) string { _ = r.Close(); return row.Name }\n"
+		tmpNoCap := t.TempDir()
+		writeTemp(t, tmpNoCap, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n\nrequire example.com/pqext v1.0.0\n")
+		writeTemp(t, tmpNoCap, "spec/arch/policy.json", pqPolicyBase)
+		writeTemp(t, tmpNoCap, "internal/ingest/pq.go", safeUse)
+		vNoCap, err := CheckRepo(tmpNoCap, "github.com/KimSeogyu/parangsae", filepath.Join(tmpNoCap, "spec/arch/policy.json"))
+		if err != nil {
+			t.Fatalf("CheckRepo error: %v", err)
+		}
+		assertViolationRule(t, vNoCap, "no_float")
+
+		tmpCap := t.TempDir()
+		writeTemp(t, tmpCap, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n\nrequire example.com/pqext v1.0.0\n")
+		writeTemp(t, tmpCap, "spec/arch/policy.json", pqPolicyCap)
+		writeTemp(t, tmpCap, "internal/ingest/pq.go", safeUse)
+		vCap, err := CheckRepo(tmpCap, "github.com/KimSeogyu/parangsae", filepath.Join(tmpCap, "spec/arch/policy.json"))
+		if err != nil {
+			t.Fatalf("CheckRepo error: %v", err)
+		}
+		assertNoViolations(t, vCap)
+
+		badCall := "package ingest\nimport \"example.com/pqext\"\nfunc Bad(r pqext.Reader) float64 { return r.ReadFloat() }\n"
+		tmpBadCall := t.TempDir()
+		writeTemp(t, tmpBadCall, "go.mod", "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n\nrequire example.com/pqext v1.0.0\n")
+		writeTemp(t, tmpBadCall, "spec/arch/policy.json", pqPolicyCap)
+		writeTemp(t, tmpBadCall, "internal/ingest/pq.go", badCall)
+		vBadCall, err := CheckRepo(tmpBadCall, "github.com/KimSeogyu/parangsae", filepath.Join(tmpBadCall, "spec/arch/policy.json"))
+		if err != nil {
+			t.Fatalf("CheckRepo error: %v", err)
+		}
+		assertViolationRule(t, vBadCall, "no_float")
+	})
+}
+
+func TestNoClockWallRangeAndBuiltinMutations(t *testing.T) {
+	policySrc := mutateTestPolicy(t, nil)
+	cases := []struct {
+		name  string
+		files map[string]string
+	}{
+		{
+			name:  "range_assign_scalar_var",
+			files: map[string]string{"internal/fixed/bad.go": "package fixed\nvar k = 0\nfunc Bad() { for k = range []int{1, 2} {} }\n"},
+		},
+		{
+			name:  "range_assign_subfield_var",
+			files: map[string]string{"internal/fixed/bad.go": "package fixed\ntype s struct{ x int }\nvar k = s{x: 0}\nfunc Bad() { for _, k.x = range []int{1, 2} {} }\n"},
+		},
+		{
+			name:  "delete_map_var",
+			files: map[string]string{"internal/fixed/bad.go": "package fixed\nvar tbl = map[string]int{\"a\": 1}\nfunc Bad() { delete(tbl, \"a\") }\n"},
+		},
+		{
+			name:  "clear_map_var",
+			files: map[string]string{"internal/fixed/bad.go": "package fixed\nvar tbl = map[string]int{\"a\": 1}\nfunc Bad() { clear(tbl) }\n"},
+		},
+		{
+			name:  "copy_slice_var",
+			files: map[string]string{"internal/fixed/bad.go": "package fixed\nvar sl = []int{1, 2}\nfunc Bad() { copy(sl, []int{9}) }\n"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			violations := checkTempRepo(t, policySrc, tc.files)
+			assertViolationRule(t, violations, "no_clock_wall")
+		})
 	}
 }

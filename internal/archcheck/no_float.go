@@ -93,6 +93,7 @@ func (c *typeCheckCtx) hasFloat(t types.Type) bool {
 	fc := floatChecker{
 		modulePath: c.modulePath,
 		policy:     c.policy,
+		parquetIO:  c.policy.AllowedCaps[c.unit.modName]["parquet_io"],
 		visited:    make(map[types.Type]bool),
 	}
 	return fc.check(t)
@@ -101,6 +102,7 @@ func (c *typeCheckCtx) hasFloat(t types.Type) bool {
 type floatChecker struct {
 	modulePath string
 	policy     *Policy
+	parquetIO  bool
 	visited    map[types.Type]bool
 }
 
@@ -248,17 +250,27 @@ func (fc *floatChecker) checkStruct(u *types.Struct) bool {
 	return false
 }
 
+func (fc *floatChecker) isFirstPartyPkg(pkgPath string) bool {
+	return pkgPath == fc.modulePath || strings.HasPrefix(pkgPath, fc.modulePath+"/")
+}
+
 func (fc *floatChecker) shouldInspectField(fld *types.Var) bool {
-	if fld.Exported() || fld.Pkg() == nil {
+	if fld.Pkg() == nil || fc.isFirstPartyPkg(fld.Pkg().Path()) {
 		return true
 	}
-	p := fld.Pkg().Path()
-	return p == fc.modulePath || strings.HasPrefix(p, fc.modulePath+"/")
+	if fc.parquetIO {
+		return false
+	}
+	return fld.Exported()
 }
 
 func (fc *floatChecker) checkInterface(u *types.Interface) bool {
 	for i := 0; i < u.NumMethods(); i++ {
-		if fc.check(u.Method(i).Type()) {
+		m := u.Method(i)
+		if fc.parquetIO && m.Pkg() != nil && !fc.isFirstPartyPkg(m.Pkg().Path()) {
+			continue
+		}
+		if fc.check(m.Type()) {
 			return true
 		}
 	}

@@ -110,12 +110,13 @@ func mergeExternalGoModRequires(modRoot string, requires map[string]string) {
 	}
 }
 
-func parseExternalPkgFiles(fset *token.FileSet, pkgDir string) ([]*ast.File, []Violation, error) {
+func parseExternalPkgFiles(fset *token.FileSet, pkgDir string, policy *Policy) ([]*ast.File, []Violation, error) {
 	entries, err := os.ReadDir(pkgDir)
 	if err != nil {
 		return nil, nil, err
 	}
 	ctxt := build.Default
+	ctxt.CgoEnabled = false
 	ctxt.UseAllFiles = false
 	var files []*ast.File
 	var violations []Violation
@@ -133,13 +134,13 @@ func parseExternalPkgFiles(fset *token.FileSet, pkgDir string) ([]*ast.File, []V
 		if parseErr != nil {
 			return nil, nil, fmt.Errorf("parse external %s: %w", fullPath, parseErr)
 		}
-		violations = append(violations, checkExternalFileImports(fset, f, fullPath)...)
+		violations = append(violations, checkExternalFileImports(fset, f, fullPath, policy)...)
 		files = append(files, f)
 	}
 	return files, violations, nil
 }
 
-func checkExternalFileImports(fset *token.FileSet, f *ast.File, filePath string) []Violation {
+func checkExternalFileImports(fset *token.FileSet, f *ast.File, filePath string, policy *Policy) []Violation {
 	var out []Violation
 	for _, impSpec := range f.Imports {
 		impPath, err := strconv.Unquote(impSpec.Path.Value)
@@ -149,9 +150,14 @@ func checkExternalFileImports(fset *token.FileSet, f *ast.File, filePath string)
 		line := fset.Position(impSpec.Pos()).Line
 		if impPath == "C" {
 			out = append(out, Violation{File: filePath, Line: line, Rule: "forbid_cgo", Msg: "external package uses CGO import \"C\""})
+			continue
 		}
 		if isProcessImport(impPath) || isDisallowedExtModule(impPath) {
 			out = append(out, Violation{File: filePath, Line: line, Rule: "forbid_ext_dep", Msg: fmt.Sprintf("external package imports forbidden dependency %s", impPath)})
+			continue
+		}
+		if !isStdlibImport(impPath) && policy != nil && !matchesExtPrefixMap(impPath, policy.AllowedExtModules) {
+			out = append(out, Violation{File: filePath, Line: line, Rule: "forbid_ext_dep", Msg: fmt.Sprintf("external package imports unallowed dependency %s", impPath)})
 		}
 	}
 	return out
