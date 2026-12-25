@@ -15,7 +15,8 @@ import (
 func flattenSingleStateOnline(ctx context.Context, h *singleHost, slip fixed.Bps) (EmergencyFlattenResult, error) {
 	sent, err := executeStateFlatten(ctx, flattenCtx{
 		realm: h.cfg.Realm, state: h.state, wal: h.wal, interner: h.interner, reg: h.reg,
-		exec: h.ports.Exec, alert: h.cfg.AlertSink, slip: slip, nowUs: h.nowUs(),
+		exec: h.ports.Exec, signed: h.ports.Signed, onchain: h.onchain, clockOffsetUs: h.clockOffsetUs,
+		nowFn: h.nowFn, alert: h.cfg.AlertSink, slip: slip, nowUs: h.nowUs(),
 	})
 	if err != nil {
 		return EmergencyFlattenResult{}, err
@@ -74,17 +75,21 @@ func flattenAllHostSleeves(ctx context.Context, r multiFlattenExecReq) (int, err
 }
 
 type flattenCtx struct {
-	realm    spec.Realm
-	state    *runtime.RuntimeState
-	wal      *FramedLog
-	interner spec.MutableInterner
-	reg      *spec.Registry
-	exec     ExecutionPort
-	alert    AlertSink
-	slip     fixed.Bps
-	nowUs    int64
-	sleeves  *MultiSleeveHost
-	sleeveID string
+	realm         spec.Realm
+	state         *runtime.RuntimeState
+	wal           *FramedLog
+	interner      spec.MutableInterner
+	reg           *spec.Registry
+	exec          ExecutionPort
+	signed        SignedOrderPort
+	onchain       *OnChainCLOBTracker
+	clockOffsetUs int64
+	nowFn         func() int64
+	alert         AlertSink
+	slip          fixed.Bps
+	nowUs         int64
+	sleeves       *MultiSleeveHost
+	sleeveID      string
 }
 
 func executeStateFlatten(ctx context.Context, fc flattenCtx) (int, error) {
@@ -94,6 +99,9 @@ func executeStateFlatten(ctx context.Context, fc flattenCtx) (int, error) {
 		HaltReasonMask: uint16(runtime.HaltManual), RealmKey: fc.realm.String(), SleeveID: fc.sleeveID,
 	})
 	if err := commitFlattenFact(fc, hf, WALKindHalt, spec.StateNone); err != nil {
+		return 0, err
+	}
+	if err := waitFlattenInflight(ctx, fc); err != nil {
 		return 0, err
 	}
 	for _, wo := range fc.state.WorkingOrders() {
@@ -107,16 +115,28 @@ func executeStateFlatten(ctx context.Context, fc flattenCtx) (int, error) {
 	if err := verifyNoOpenFlattenOrders(ctx, fc); err != nil {
 		return 0, err
 	}
-	return submitFlatReduceOnlyOrders(ctx, fc)
+	sent, err := submitFlatReduceOnlyOrders(ctx, fc)
+	if err != nil {
+		return sent, err
+	}
+	if err := verifyNoOpenOrUnknownFlattenOrders(ctx, fc); err != nil {
+		return sent, err
+	}
+	return sent, nil
 }
 
 func cancelAndConfirmFlattenOrder(ctx context.Context, fc flattenCtx, wo runtime.WorkingOrderView) error {
 	s2 := &Step2Context{
 		Realm: fc.realm, State: fc.state, WAL: fc.wal, Interner: fc.interner, Registry: fc.reg,
-		Exec: fc.exec, AlertSink: fc.alert, Sleeves: fc.sleeves, NowFn: func() int64 { return fc.nowUs },
+		Exec: fc.exec, Signed: fc.signed, OnChain: fc.onchain, AlertSink: fc.alert,
+		Sleeves: fc.sleeves, ClockOffsetUs: fc.clockOffsetUs, NowFn: flattenNowFn(fc),
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		done, err := tryFlattenCancelOnce(ctx, fc, s2, wo)
+		cur, ok := s2.lookupOrder(wo.SleeveID, wo.ClientOrderID)
+		if !ok || cur.Realm != fc.realm || isTerminalState(cur.State) {
+			return nil
+		}
+		done, err := tryFlattenCancelOnce(ctx, fc, s2, cur)
 		if err != nil && (attempt == 2 || done) {
 			return err
 		}
@@ -131,6 +151,16 @@ func cancelAndConfirmFlattenOrder(ctx context.Context, fc flattenCtx, wo runtime
 }
 
 func tryFlattenCancelOnce(ctx context.Context, fc flattenCtx, s2 *Step2Context, wo runtime.WorkingOrderView) (bool, error) {
+	if wo.State != spec.StateAcked && wo.State != spec.StatePartialFill {
+		done, next, err := reconcileFlattenNonAckedOnce(ctx, fc, s2, wo)
+		if done || err != nil {
+			return done, err
+		}
+		wo = next
+	}
+	if fc.signed != nil && IsOnChainCLOBVenue(fc.reg, fc.realm.VenueID) && fc.onchain != nil {
+		return tryOnChainFlattenCancelOnce(ctx, fc, s2, wo)
+	}
 	err := fc.exec.CancelOrder(ctx, CancelOrderReq{
 		Realm: fc.realm, InstrumentID: wo.InstrumentID, ClientOrderID: wo.ClientOrderID, VenueOrderID: wo.VenueOrderID,
 	})
@@ -156,8 +186,9 @@ func verifyNoOpenFlattenOrders(ctx context.Context, fc flattenCtx) error {
 		return err
 	}
 	for _, oo := range open {
-		if wo, ok := fc.state.OrderIncludingTerminal(oo.ClientOrderID); ok && wo.Realm == fc.realm && wo.SleeveID == fc.sleeveID {
-			return fmt.Errorf("execution: open order %s remained after cancel", oo.ClientOrderID)
+		cid := ResolveWorkingClientOrderID(fc.state, fc.reg, fc.realm, oo.ClientOrderID)
+		if wo, ok := fc.state.OrderIncludingTerminal(cid); ok && wo.Realm == fc.realm && (fc.sleeveID == "" || wo.SleeveID == fc.sleeveID) {
+			return fmt.Errorf("execution: open order %s remained after cancel", cid)
 		}
 	}
 	return nil
@@ -174,12 +205,16 @@ func submitFlatReduceOnlyOrders(ctx context.Context, fc flattenCtx) (int, error)
 	}
 	sent := 0
 	seq := fc.state.ExternalOrderSeq()
-	for id, qty := range netPositionsByInstrument(snap, fc.sleeveID) {
-		if qty.IsZero() {
-			continue
+	posByID := netPositionsByInstrument(snap, fc.sleeveID)
+	ids := make([]spec.InstrumentID, 0, len(posByID))
+	for id, qty := range posByID {
+		if !qty.IsZero() {
+			ids = append(ids, id)
 		}
+	}
+	for _, id := range sortedIDs(ids) {
 		seq++
-		if err := submitOneFlattenOrder(ctx, fc, flattenOrderArgs{id: id, qty: qty, seq: seq}); err != nil {
+		if err := submitOneFlattenOrder(ctx, fc, flattenOrderArgs{id: id, qty: posByID[id], seq: &seq}); err != nil {
 			return sent, err
 		}
 		sent++
@@ -190,7 +225,7 @@ func submitFlatReduceOnlyOrders(ctx context.Context, fc flattenCtx) (int, error)
 type flattenOrderArgs struct {
 	id  spec.InstrumentID
 	qty fixed.Int128
-	seq uint64
+	seq *uint64
 }
 
 func submitOneFlattenOrder(ctx context.Context, fc flattenCtx, a flattenOrderArgs) error {
@@ -199,12 +234,20 @@ func submitOneFlattenOrder(ctx context.Context, fc flattenCtx, a flattenOrderArg
 	if sid == "" {
 		sid = "DEFAULT"
 	}
-	cid := runtime.DeriveExternalClientOrderID(fc.realm, sid, a.seq)
+	cid := runtime.DeriveExternalClientOrderID(fc.realm, sid, *a.seq)
 	markPx := resolveFlattenMarkPrice(fc, a.id)
 	px := resolveFlattenLimitPx(flattenPxReq{
 		reg: fc.reg, id: a.id, side: side, mark: markPx, slippage: fc.slip, nowUs: fc.nowUs,
 	})
 	key := fc.interner.Intern(a.id, "")
+	req := SubmitOrderReq{
+		Realm: fc.realm, InstrumentID: a.id, ClientOrderID: cid,
+		Side: side, OrderType: spec.OrderLimit, TIF: spec.TIFIOC, Qty: absQty,
+		LimitPrice: px, MarkPrice: markPx, MaxSlippageBps: fc.slip, ReduceOnly: true,
+	}
+	if fc.signed != nil && IsOnChainCLOBVenue(fc.reg, fc.realm.VenueID) && fc.onchain != nil {
+		return submitOnChainFlattenOrder(ctx, fc, a, req)
+	}
 	ts := timeline.Timestamps{SourceEvent: fc.nowUs, SourceAvailable: fc.nowUs, LocalReceived: fc.nowUs}
 	f := timeline.NewControlFact(ts, timeline.FactExternalOrderSubmitted, key, timeline.ControlMeta{
 		ControlSource: timeline.ControlSourceEmergencyFlatten, OrderAction: timeline.OrderActionSubmit,
@@ -215,11 +258,7 @@ func submitOneFlattenOrder(ctx context.Context, fc flattenCtx, a flattenOrderArg
 	if err := commitFlattenFact(fc, f, WALKindPreSubmit, spec.StateDispatching); err != nil {
 		return err
 	}
-	return submitFlattenOrderWithRetry(ctx, fc.exec, SubmitOrderReq{
-		Realm: fc.realm, InstrumentID: a.id, ClientOrderID: cid,
-		Side: side, OrderType: spec.OrderLimit, TIF: spec.TIFIOC, Qty: absQty,
-		LimitPrice: px, MarkPrice: markPx, MaxSlippageBps: fc.slip, ReduceOnly: true,
-	})
+	return submitFlattenOrderWithRetry(ctx, fc.exec, req)
 }
 
 func resolveFlattenMarkPrice(fc flattenCtx, id spec.InstrumentID) fixed.Int128 {
@@ -247,27 +286,4 @@ func submitFlattenOrderWithRetry(ctx context.Context, exec ExecutionPort, req Su
 		}
 	}
 	return lastErr
-}
-
-type flattenRestoreReq struct {
-	reg      *spec.Registry
-	interner spec.MutableInterner
-	snap     RealmSnapshot
-	recs     []WALRecord
-	realm    spec.Realm
-}
-
-func restoreOfflineFlattenState(r flattenRestoreReq) (*runtime.RuntimeState, error) {
-	rcfg := runtime.RunConfig{Mode: runtime.RunModeOnline, Registry: r.reg, Interner: r.interner, DefaultRealm: r.realm, DefaultSleeveID: "DEFAULT"}
-	st, err := runtime.NewRuntimeState(rcfg, noopFlattenStrategy{})
-	if err != nil {
-		return nil, err
-	}
-	if err := st.Restore(stateSnapshotFromRealmSnapshot(r.snap)); err != nil {
-		return nil, err
-	}
-	if err := replaySingleRealmStep1(st, r.interner, r.recs); err != nil {
-		return nil, err
-	}
-	return st, nil
 }

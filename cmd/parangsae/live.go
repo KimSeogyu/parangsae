@@ -102,7 +102,7 @@ func buildSingleRealmConfig(f liveFlags, rc liveRunCtx) (execution.SingleRealmCo
 		rc.logger.Error("missing code version for strategy", "strategy_id", desc.StrategyID)
 		return execution.SingleRealmConfig{}, false
 	}
-	specProv, ok := loadLiveAssetSpecProvider(desc, rc.logger)
+	provs, ok := resolveLiveProviders(desc, realm.VenueID == spec.VenueIDHyperliquid, rc.logger)
 	if !ok {
 		return execution.SingleRealmConfig{}, false
 	}
@@ -119,8 +119,8 @@ func buildSingleRealmConfig(f liveFlags, rc liveRunCtx) (execution.SingleRealmCo
 	return execution.SingleRealmConfig{
 		Realm: realm, RealmRoot: f.realmRoot, SpecDir: rc.specDir, Registry: rc.reg, StrategyID: desc.StrategyID,
 		AssetClass: desc.AssetClass, SelectsByFilings: desc.SelectsByFilings,
-		StrategyFactory: desc.Factory, AssetSpecProvider: specProv,
-		ExpectedVersions: forward.ExpectedCodeVersions{Court: forward.CourtCodeVersion, Strategy: codeSHA},
+		StrategyFactory: desc.Factory, AssetSpecProvider: provs.assetProv, PositionRiskRules: provs.positionRules,
+		ExpectedVersions: forward.ExpectedCodeVersions{Court: forward.CourtCodeVersion, Strategy: codeSHA, AssetSpec: provs.expectedAssetSHA},
 		ReceiptPath:      strings.TrimSpace(f.receiptPath), TrialLogPath: strings.TrimSpace(f.trialLogPath),
 		ReportingCurrency: limits.reportingCcy, BarInterval: barInterval,
 		Universe: universe, Boards: boards, DetailTy: detailTypes, CacheDir: strings.TrimSpace(f.cacheDir),
@@ -146,8 +146,8 @@ func loadLiveAssetSpecProvider(desc strategyDescriptor, logger *slog.Logger) (sp
 
 func resolveSingleRealmIdentity(f liveFlags, rc liveRunCtx) (spec.Realm, strategyDescriptor, bool) {
 	venue := spec.VenueID(strings.TrimSpace(f.venue))
-	if venue != spec.VenueIDKRX && venue != spec.VenueIDBinance {
-		rc.logger.Error("unsupported or missing --venue (want KRX | BINANCE)", "venue", f.venue)
+	if venue != spec.VenueIDKRX && venue != spec.VenueIDBinance && venue != spec.VenueIDHyperliquid {
+		rc.logger.Error("unsupported or missing --venue (want KRX | BINANCE | HYPERLIQUID)", "venue", f.venue)
 		return spec.Realm{}, strategyDescriptor{}, false
 	}
 	realm := spec.Realm{Env: rc.mode, VenueID: venue, AccountID: strings.TrimSpace(f.account)}
@@ -168,13 +168,16 @@ func resolveSingleRealmIdentity(f liveFlags, rc liveRunCtx) (spec.Realm, strateg
 }
 
 func strategyMatchesVenue(ac spec.AssetClass, venue spec.VenueID) bool {
-	if venue == spec.VenueIDKRX {
+	switch venue {
+	case spec.VenueIDKRX:
 		return ac == spec.AssetKRXEquity
-	}
-	if venue == spec.VenueIDBinance {
+	case spec.VenueIDBinance:
 		return ac == spec.AssetCryptoSpotPerp
+	case spec.VenueIDHyperliquid:
+		return ac == spec.AssetCryptoSpotPerp || ac == spec.AssetTokenizedEquity
+	default:
+		return false
 	}
-	return false
 }
 
 type parsedSingleLimits struct {

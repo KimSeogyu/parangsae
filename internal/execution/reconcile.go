@@ -25,6 +25,8 @@ type Step2Context struct {
 	Interner               spec.MutableInterner
 	Registry               *spec.Registry
 	Exec                   ExecutionPort
+	Signed                 SignedOrderPort
+	OnChain                *OnChainCLOBTracker
 	AlertSink              AlertSink
 	Universe               []spec.InstrumentID
 	CashTolerance          map[spec.AssetID]fixed.Int128
@@ -45,6 +47,9 @@ func (c *Step2Context) nowUs() int64 {
 }
 
 func RunStep2Reconcile(ctx context.Context, c *Step2Context) error {
+	if err := c.syncStep2ClockOffset(ctx); err != nil {
+		return err
+	}
 	if err := c.promoteInflightToUnknown(); err != nil {
 		return err
 	}
@@ -56,6 +61,9 @@ func RunStep2Reconcile(ctx context.Context, c *Step2Context) error {
 		return err
 	}
 	if err := c.reconcileUnknownOrders(ctx); err != nil {
+		return err
+	}
+	if err := c.reconcileOpenOrdersCloid(ctx); err != nil {
 		return err
 	}
 	if err := c.reconcileDowntimeLedger(ctx, bal); err != nil {
@@ -78,18 +86,18 @@ func RunStep2Reconcile(ctx context.Context, c *Step2Context) error {
 	return c.evaluatePositionRiskRules(ctx, bal, positions)
 }
 
+type unknownPromote struct {
+	fact  timeline.Fact
+	state spec.OrderState
+}
+
 func (c *Step2Context) promoteInflightToUnknown() error {
 	orders := c.collectAllWorkingOrders()
-	var unknowns []timeline.Fact
+	var unknowns []unknownPromote
 	nowUs := c.nowUs()
 	for _, wo := range orders {
-		var action timeline.OrderAction
-		switch wo.State {
-		case spec.StateDispatching, spec.StateSigned, spec.StateSubmitted:
-			action = timeline.OrderActionSubmit
-		case spec.StateCancelPending, spec.StateCancelSigned:
-			action = timeline.OrderActionCancel
-		default:
+		action, nextState, ok := classifyInflightOrder(wo.State)
+		if !ok {
 			continue
 		}
 		key := c.Interner.Intern(wo.InstrumentID, "")
@@ -98,13 +106,13 @@ func (c *Step2Context) promoteInflightToUnknown() error {
 			ControlSource: timeline.ControlSourceReconcile, OrderAction: action,
 			RealmKey: wo.Realm.String(), SleeveID: wo.SleeveID, ClientOrderID: wo.ClientOrderID, VenueOrderID: wo.VenueOrderID,
 		})
-		unknowns = append(unknowns, f)
+		unknowns = append(unknowns, unknownPromote{fact: f, state: nextState})
 	}
 	if len(unknowns) == 0 {
 		return nil
 	}
-	for _, f := range unknowns {
-		if err := c.commitAndStepControl(f, WALKindEvent, spec.StateUnknownSubmit); err != nil {
+	for _, u := range unknowns {
+		if err := c.commitAndStepControl(u.fact, WALKindEvent, u.state); err != nil {
 			return err
 		}
 	}
@@ -212,11 +220,18 @@ func (c *Step2Context) clearReconcileUnknownIfReady(_ context.Context) error {
 }
 
 func (c *Step2Context) dispatchSurvivingCancels(ctx context.Context) error {
+	onchain := c.Signed != nil && IsOnChainCLOBVenue(c.Registry, c.Realm.VenueID) && c.OnChain != nil
 	for _, wo := range c.collectAllWorkingOrders() {
 		if !wo.CancelRequested || (wo.State != spec.StateAcked && wo.State != spec.StatePartialFill) {
 			continue
 		}
 		nowUs := c.nowUs()
+		if onchain {
+			if err := c.dispatchSignedSurvivingCancel(ctx, wo, nowUs); err != nil {
+				return err
+			}
+			continue
+		}
 		key := c.Interner.Intern(wo.InstrumentID, "")
 		ts := timeline.Timestamps{SourceEvent: nowUs, SourceAvailable: nowUs, LocalReceived: nowUs}
 		f := timeline.NewControlFact(ts, timeline.FactOrderDispatched, key, timeline.ControlMeta{
@@ -271,13 +286,6 @@ func (c *Step2Context) latchManualHalt(ctx context.Context, code, msg string) er
 		Severity: "ERROR", Code: code, Message: msg, Realm: c.Realm, AvailUs: nowUs,
 		Correlation: spec.CorrelationEnvelope{Realm: c.Realm},
 	})
-	return nil
-}
-
-func (c *Step2Context) dropMultiQueueOnHalt(nowUs int64) error {
-	if c.Sleeves != nil && c.Sleeves.Queue != nil {
-		return c.Sleeves.Queue.DropAll(c.WAL, c.Sleeves, "halted_before_send", nowUs)
-	}
 	return nil
 }
 

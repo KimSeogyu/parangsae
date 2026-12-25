@@ -170,16 +170,16 @@ Counted verdicts (`DEV_PASS` or `PROVEN_VALID`) require running inside a clone o
 
 Read [the court rules](./court.md) before calling `--unlock-holdout`: a holdout unlock seals `(AssetClass, HoldoutStart..HoldoutEnd)` permanently across the repository and cannot be undone.
 
-## 6. Run live/paper execution, multi-realm hedge groups, and emergency flatten (Phase 2a–2b)
+## 6. Run live/paper execution, multi-realm hedge groups, and emergency flatten (Phase 2a–3b)
 
-Once a strategy earns a `PROVEN_VALID` receipt (or in `--mode=paper` for paper validation), `parangsae live` runs it inside an isolated `Realm` (`./.parangsae_data/realms/<env>/<venue>/<account>/`) over KIS (single- or multi-sleeve `--sleeves-config` with optional OpenDART `--detail-ty` polling) or single-market Binance Spot / USD-M Perp:
+Once a strategy earns a `PROVEN_VALID` receipt (or in `--mode=paper` for paper validation), `parangsae live` runs it inside an isolated `Realm` (`./.parangsae_data/realms/<env>/<venue>/<account>/`) over KIS (single- or multi-sleeve `--sleeves-config` with optional OpenDART `--detail-ty` polling), single-market Binance Spot / USD-M Perp, or Hyperliquid L1 / HIP-3 Perp (`--venue HYPERLIQUID`, `OnChainCLOBProtocol`):
 
 ```bash
 ./parangsae live --mode=paper --venue KRX --strategy etf_cta --universe KRX:etf:069500,KRX:etf:114800 --reporting-currency KRW
 ./parangsae emergency-flatten --realm paper/KRX/default --reduce-only=true
 ```
 
-Single-realm `BINANCE` runs target either `spot` or `perp` (mixing `spot` and `perp` in one realm exits `2`). To run cross-realm Spot+Perp carry (`crypto_funding_carry` across `BINANCE:spot` and `BINANCE:perp`) under the Cross-Realm Risk Coordinator, pass `--hedge-group-config` (and `--dissolve` once flat to unbind `hedge_group.ref`):
+Single-realm `BINANCE` runs target either `spot` or `perp` (mixing `spot` and `perp` in one realm exits `2`). To run cross-realm Spot+Perp or cross-exchange (`BINANCE:spot` + `HYPERLIQUID:perp`) carry (`crypto_funding_carry`) under the Cross-Realm Risk Coordinator, pass `--hedge-group-config` (and `--dissolve` once flat to unbind `hedge_group.ref`):
 
 ```bash
 ./parangsae live --mode=paper --strategy crypto_funding_carry --hedge-group-config ./hedge_group.json

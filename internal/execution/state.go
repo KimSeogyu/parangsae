@@ -57,6 +57,8 @@ type RealmSnapshot struct {
 	LastAvailUs                 int64                                                             `json:"last_avail_us"`
 	LastCausalHorizonUs         map[spec.VenueID]int64                                            `json:"last_causal_horizon_us"`
 	LastNonceByVenue            map[spec.VenueID]uint64                                           `json:"last_nonce_by_venue"`
+	ScheduleCancelDate          string                                                            `json:"schedule_cancel_date,omitempty"`
+	ScheduleCancelCount         int                                                               `json:"schedule_cancel_count,omitempty"`
 	LastMarks                   map[spec.InstrumentID]runtime.MarkSnapshot                        `json:"last_marks"`
 	LastFX                      map[string]runtime.FXSnapshot                                     `json:"last_fx"`
 	WorkingOrders               map[string]runtime.WorkingOrderView                               `json:"working_orders"`

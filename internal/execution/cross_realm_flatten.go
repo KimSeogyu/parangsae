@@ -2,9 +2,7 @@ package execution
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
@@ -42,8 +40,9 @@ func flattenGroupOnline(ctx context.Context, h *groupHost, slip fixed.Bps) (Emer
 	for _, r := range h.realms {
 		n, err := executeStateFlatten(ctx, flattenCtx{
 			realm: r, state: h.state, wal: h.wal, interner: h.interner, reg: h.reg,
-			exec: h.ports[r].Exec, alert: h.cfg.AlertSink, slip: slip, nowUs: nowUs,
-			sleeveID: h.doc.Legs[0].SleeveID,
+			exec: h.ports[r].Exec, signed: h.ports[r].Signed, onchain: h.onchain[r.VenueID],
+			clockOffsetUs: h.clockOffsets[r], nowFn: h.nowFn,
+			alert: h.cfg.AlertSink, slip: slip, nowUs: nowUs, sleeveID: h.doc.Legs[0].SleeveID,
 		})
 		if err != nil {
 			return EmergencyFlattenResult{}, err
@@ -106,10 +105,17 @@ func runGroupForceVenueFlatten(ctx context.Context, a groupForceReq) (EmergencyF
 		if err != nil {
 			return EmergencyFlattenResult{}, err
 		}
-		if err := cancelVenueOpenOrders(ctx, r, ports.Exec); err != nil {
+		tr, offsetUs, err := prepareForceOnChain(ctx, forceSeedReq{realm: r, reg: a.reg, ports: ports, alert: a.req.AlertSink})
+		if err != nil {
 			return EmergencyFlattenResult{}, err
 		}
-		n, err := flattenForcePositions(ctx, forcePosReq{realm: r, reg: a.reg, exec: ports.Exec, slip: slip, nowUs: nowUs})
+		if err := cancelVenueOpenOrdersSigned(ctx, forceCancelReq{realm: r, ports: ports, tracker: tr, clockOffsetUs: offsetUs}); err != nil {
+			return EmergencyFlattenResult{}, err
+		}
+		n, err := flattenForcePositions(ctx, forcePosReq{
+			realm: r, reg: a.reg, exec: ports.Exec, signed: ports.Signed,
+			onchain: tr, clockOffsetUs: offsetUs, slip: slip, nowUs: nowUs,
+		})
 		if err != nil {
 			return EmergencyFlattenResult{}, err
 		}
@@ -159,7 +165,7 @@ func runGroupWALOfflineFlatten(ctx context.Context, a groupWALFlattenReq) (Emerg
 		wal: wal, coord: coord, primary: a.realms[0], ingestSeq: snap.LastIngestSeq, nowUs: nowUs,
 	})
 	return executeGroupOfflinePortsFlatten(ctx, groupPortFlattenArgs{
-		a: a, st: st, wal: wal, interner: interner, lastRec: restoreLastReconciledLedgerUs(snap, st), nowUs: nowUs,
+		a: a, st: st, wal: wal, interner: interner, snap: snap, recs: recs, lastRec: restoreLastReconciledLedgerUs(snap, st), nowUs: nowUs,
 	})
 }
 
@@ -220,6 +226,8 @@ type groupPortFlattenArgs struct {
 	st       *runtime.RuntimeState
 	wal      *FramedLog
 	interner spec.MutableInterner
+	snap     RealmSnapshot
+	recs     []WALRecord
 	lastRec  map[spec.Realm]int64
 	nowUs    int64
 }
@@ -235,17 +243,27 @@ func executeGroupOfflinePortsFlatten(ctx context.Context, g groupPortFlattenArgs
 		if err != nil {
 			return EmergencyFlattenResult{}, err
 		}
+		tr, offsetUs, err := seedGroupOfflineMember(ctx, g, r, ports)
+		if err != nil {
+			return EmergencyFlattenResult{}, err
+		}
+		if err := waitOfflineMemberInflight(ctx, offlineWaitReq{
+			ports: ports, reg: g.a.reg, st: g.st, realm: r, offsetUs: offsetUs,
+		}); err != nil {
+			return EmergencyFlattenResult{}, err
+		}
 		s2 := &Step2Context{
 			Realm: r, State: g.st, WAL: g.wal, Interner: g.interner, Registry: g.a.reg,
-			Exec: ports.Exec, AlertSink: g.a.req.AlertSink, Universe: ids, LastReconciledLedgerUs: g.lastRec,
+			Exec: ports.Exec, Signed: ports.Signed, OnChain: tr, ClockOffsetUs: offsetUs,
+			AlertSink: g.a.req.AlertSink, Universe: ids, LastReconciledLedgerUs: g.lastRec,
 		}
 		if err := RunStep2Reconcile(ctx, s2); err != nil {
 			return EmergencyFlattenResult{}, err
 		}
 		n, err := executeStateFlatten(ctx, flattenCtx{
 			realm: r, state: g.st, wal: g.wal, interner: g.interner, reg: g.a.reg,
-			exec: ports.Exec, alert: g.a.req.AlertSink, slip: slip, nowUs: g.nowUs,
-			sleeveID: g.a.doc.Legs[0].SleeveID,
+			exec: ports.Exec, signed: ports.Signed, onchain: tr, clockOffsetUs: s2.ClockOffsetUs,
+			alert: g.a.req.AlertSink, slip: slip, nowUs: g.nowUs, sleeveID: g.a.doc.Legs[0].SleeveID,
 		})
 		if err != nil {
 			return EmergencyFlattenResult{}, err
@@ -260,55 +278,25 @@ func executeGroupOfflinePortsFlatten(ctx context.Context, g groupPortFlattenArgs
 	return EmergencyFlattenResult{FlattenedOrders: sent, RemainingPositions: remMap, OfflinePath: true}, nil
 }
 
+func seedGroupOfflineMember(ctx context.Context, g groupPortFlattenArgs, r spec.Realm, ports VenuePorts) (*OnChainCLOBTracker, int64, error) {
+	if ports.Signed == nil || !IsOnChainCLOBVenue(g.a.reg, r.VenueID) {
+		return nil, 0, nil
+	}
+	tr, offsetUs, err := seedTrackerForOffline(ctx, offlineSeedReq{Exec: ports.Exec, Snap: g.snap, Recs: g.recs, Venue: r.VenueID})
+	if err != nil {
+		sendAlert(ctx, g.a.req.AlertSink, AlertEvent{
+			Severity: "CRITICAL", Code: "clock_drift", Message: err.Error(),
+			Realm: r, AvailUs: time.Now().UTC().UnixMicro(), Correlation: spec.CorrelationEnvelope{Realm: r},
+		})
+		return nil, 0, err
+	}
+	return tr, offsetUs, nil
+}
+
 func sumRemainingMap(m map[spec.Realm]int) int {
 	tot := 0
 	for _, v := range m {
 		tot += v
 	}
 	return tot
-}
-
-func verifyGroupWALFlatForDissolve(a groupFlatCheckArgs, snap RealmSnapshot) error {
-	segs, err := ListRotatedSegments(RealmWALDir(a.groupDir), "group")
-	if err != nil {
-		return err
-	}
-	walPath := HedgeGroupWALPath(a.groupDir)
-	_, walErr := os.Lstat(walPath)
-	if len(segs) == 0 && errors.Is(walErr, os.ErrNotExist) {
-		return nil
-	} else if walErr != nil && !errors.Is(walErr, os.ErrNotExist) {
-		return walErr
-	}
-	recs, err := readWALRecordsAfterWithPrefix(a.groupDir, "group", walPath, snap.SnapshotWALSeq)
-	if err != nil {
-		return err
-	}
-	if len(recs) == 0 {
-		return nil
-	}
-	interner := spec.NewMutableInternerFrom(nil)
-	RestoreInternerFromEntries(interner, snap.InternedInstruments)
-	reg, err := loadConfigRegistry(a.cfg.SpecDir, a.cfg.Registry)
-	if err != nil {
-		return err
-	}
-	st, _, err := restoreOfflineGroupState(groupWALFlattenReq{
-		groupDir: a.groupDir, reg: reg, doc: a.doc, realms: a.realms,
-	}, interner, snap, recs)
-	if err != nil {
-		return err
-	}
-	if len(st.WorkingOrders()) > 0 {
-		return UsageError(fmt.Sprintf("cannot dissolve %s: uncompacted WAL has %d working/unknown order(s)", a.doc.HedgeGroupID, len(st.WorkingOrders())))
-	}
-	postSnap, err := st.Snapshot()
-	if err != nil {
-		return err
-	}
-	outSnap := RealmSnapshot{WorkingOrders: postSnap.WorkingOrders, Accounts: postSnap.Accounts}
-	if !isSnapshotFlat(outSnap) {
-		return UsageError(fmt.Sprintf("cannot dissolve %s: uncompacted WAL has non-flat positions or orders", a.doc.HedgeGroupID))
-	}
-	return nil
 }

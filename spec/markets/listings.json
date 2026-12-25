@@ -510,7 +510,12 @@
       "effective_from": "2023-01-01T00:00:00Z",
       "effective_to": "",
       "tick_table": [
-        {"min_price": "0", "tick_size": "1"}
+        {"min_price": "0", "tick_size": "0.1"},
+        {"min_price": "10000", "tick_size": "1"},
+        {"min_price": "100000", "tick_size": "10"},
+        {"min_price": "1000000", "tick_size": "100"},
+        {"min_price": "10000000", "tick_size": "1000"},
+        {"min_price": "100000000", "tick_size": "10000"}
       ],
       "lot_step": "0.00001",
       "min_notional": "10",
@@ -552,7 +557,13 @@
       "effective_from": "2023-01-01T00:00:00Z",
       "effective_to": "",
       "tick_table": [
-        {"min_price": "0", "tick_size": "0.1"}
+        {"min_price": "0", "tick_size": "0.01"},
+        {"min_price": "1000", "tick_size": "0.1"},
+        {"min_price": "10000", "tick_size": "1"},
+        {"min_price": "100000", "tick_size": "10"},
+        {"min_price": "1000000", "tick_size": "100"},
+        {"min_price": "10000000", "tick_size": "1000"},
+        {"min_price": "100000000", "tick_size": "10000"}
       ],
       "lot_step": "0.0001",
       "min_notional": "10",
@@ -594,7 +605,14 @@
       "effective_from": "2024-01-01T00:00:00Z",
       "effective_to": "",
       "tick_table": [
-        {"min_price": "0", "tick_size": "0.01"}
+        {"min_price": "0", "tick_size": "0.001"},
+        {"min_price": "100", "tick_size": "0.01"},
+        {"min_price": "1000", "tick_size": "0.1"},
+        {"min_price": "10000", "tick_size": "1"},
+        {"min_price": "100000", "tick_size": "10"},
+        {"min_price": "1000000", "tick_size": "100"},
+        {"min_price": "10000000", "tick_size": "1000"},
+        {"min_price": "100000000", "tick_size": "10000"}
       ],
       "lot_step": "0.001",
       "min_notional": "10",
@@ -637,7 +655,14 @@
       "effective_from": "2024-01-01T00:00:00Z",
       "effective_to": "",
       "tick_table": [
-        {"min_price": "0", "tick_size": "0.01"}
+        {"min_price": "0", "tick_size": "0.001"},
+        {"min_price": "100", "tick_size": "0.01"},
+        {"min_price": "1000", "tick_size": "0.1"},
+        {"min_price": "10000", "tick_size": "1"},
+        {"min_price": "100000", "tick_size": "10"},
+        {"min_price": "1000000", "tick_size": "100"},
+        {"min_price": "10000000", "tick_size": "1000"},
+        {"min_price": "100000000", "tick_size": "10000"}
       ],
       "lot_step": "0.001",
       "min_notional": "10",

@@ -22,10 +22,8 @@ func (h *groupHost) recoverAndBindGroupIPC(ctx context.Context, bootReqs []ledge
 			return err
 		}
 	}
-	for _, r := range h.realms {
-		if err := RunStep2Reconcile(ctx, h.newStep2CtxForRealm(r)); err != nil {
-			return err
-		}
+	if err := h.runGroupStep2All(ctx); err != nil {
+		return err
 	}
 	postStep2Us := h.nowFn()
 	if err := h.handleGroupResetHalt(postStep2Us); err != nil {
@@ -39,6 +37,23 @@ func (h *groupHost) recoverAndBindGroupIPC(ctx context.Context, bootReqs []ledge
 		return err
 	}
 	return h.bindAndPersistGroupIPC(ctx, postStep2Us)
+}
+
+func (h *groupHost) runGroupStep2All(ctx context.Context) error {
+	for _, r := range h.realms {
+		s2 := h.newStep2CtxForRealm(r)
+		if err := RunStep2Reconcile(ctx, s2); err != nil {
+			return err
+		}
+		if h.clockOffsets == nil {
+			h.clockOffsets = make(map[spec.Realm]int64)
+		}
+		h.clockOffsets[r] = s2.ClockOffsetUs
+		if tr := h.onchain[r.VenueID]; tr != nil && tr.LastNonce() > h.nonces[r.VenueID] {
+			h.nonces[r.VenueID] = tr.LastNonce()
+		}
+	}
+	return nil
 }
 
 func (h *groupHost) bindAndPersistGroupIPC(ctx context.Context, nowUs int64) error {
@@ -172,7 +187,7 @@ func (h *groupHost) processGroupFeedEvent(ctx context.Context, r spec.Realm, ev 
 			_ = h.latchRealmHalt(r, runtime.HaltManual, msg, nowUs)
 		}
 	}
-	f := ev.Fact
+	f := resolveFeedFactCloid(h.state, h.reg, r, ev.Fact)
 	f.InstrumentKey = h.interner.Intern(ev.InstrumentID, ev.Board)
 	h.ingestSeq++
 	f.TS.IngestSeq = h.ingestSeq
@@ -213,6 +228,9 @@ func (h *groupHost) runGroupMaintenance(ctx context.Context) error {
 }
 
 func (h *groupHost) maintainMemberRealm(ctx context.Context, r spec.Realm, nowUs int64) error {
+	if err := h.syncGroupMemberClock(ctx, r, nowUs); err != nil {
+		return err
+	}
 	s2 := h.newStep2CtxForRealm(r)
 	if err := h.pollRealmOrders(ctx, s2); err != nil {
 		return err
@@ -226,8 +244,8 @@ func (h *groupHost) maintainMemberRealm(ctx context.Context, r spec.Realm, nowUs
 	if err := s2.reconcileDowntimeLedger(ctx, bal); err != nil {
 		return err
 	}
-	if h.ports[r].ScheduleCancel != nil && !h.state.IsHalted(r) {
-		_ = h.ports[r].ScheduleCancel.ScheduleCancel(ctx, s2.Universe, 10_000)
+	if err := h.dispatchGroupMemberScheduleCancel(ctx, r, s2.Universe, nowUs); err != nil {
+		return err
 	}
 	if bad, msg := h.watchdogs[r].CheckFeedAndFX(nowUs, h.state.LastFX()); bad {
 		_ = h.latchRealmHalt(r, runtime.HaltManual, msg, nowUs)
@@ -265,10 +283,19 @@ func (h *groupHost) maybeCompactGroup(nowUs int64) error {
 	if !ShouldCompact(h.wal, nowUs, h.lastCompactUs, ccfg) {
 		return nil
 	}
+	var schedDate string
+	var schedCount int
+	if tr := h.onchain[spec.VenueIDHyperliquid]; tr != nil {
+		schedDate, schedCount = tr.ScheduleCancelState()
+		if tr.LastNonce() > h.nonces[spec.VenueIDHyperliquid] {
+			h.nonces[spec.VenueIDHyperliquid] = tr.LastNonce()
+		}
+	}
 	newWAL, err := CompactHedgeGroup(CompactGroupRequest{
 		GroupDir: h.groupDir, PrimaryRealm: h.primary, WAL: h.wal, State: h.state,
 		Coordinator: h.coord, Interner: h.interner, Header: h.header,
 		LastReconciledLedgerUs: h.lastReconcile, Nonces: h.nonces,
+		ScheduleCancelDate: schedDate, ScheduleCancelCount: schedCount,
 		NowUs: nowUs, RetentionDays: ccfg.RetentionDays,
 	})
 	if err != nil {

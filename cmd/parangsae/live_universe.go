@@ -71,7 +71,7 @@ func defaultBoardForMarket(venue spec.VenueID, mkt spec.MarketType) spec.Board {
 		return spec.BoardETF
 	case venue == spec.VenueIDBinance && mkt == spec.MarketSpot:
 		return spec.BoardSPOT
-	case venue == spec.VenueIDBinance && mkt == spec.MarketPerp:
+	case (venue == spec.VenueIDBinance || venue == spec.VenueIDHyperliquid) && mkt == spec.MarketPerp:
 		return spec.BoardPERP
 	default:
 		return ""

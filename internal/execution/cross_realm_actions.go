@@ -44,6 +44,9 @@ func (h *groupHost) cancelAndConfirmBarrierOrder(ctx context.Context, wo runtime
 	if wo.State != spec.StateAcked && wo.State != spec.StatePartialFill {
 		return h.reconcileNonAckedBarrierOrder(ctx, ports.Exec, wo, nowUs)
 	}
+	if ports.Signed != nil && IsOnChainCLOBVenue(h.reg, wo.Realm.VenueID) && h.onchain[wo.Realm.VenueID] != nil {
+		return h.cancelAndConfirmOnChainBarrier(ctx, wo, nowUs)
+	}
 	key := h.interner.Intern(wo.InstrumentID, "")
 	ts := timeline.Timestamps{SourceEvent: nowUs, SourceAvailable: nowUs, LocalReceived: nowUs}
 	f := timeline.NewControlFact(ts, timeline.FactOrderDispatched, key, timeline.ControlMeta{

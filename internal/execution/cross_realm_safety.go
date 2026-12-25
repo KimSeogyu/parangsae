@@ -9,6 +9,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/ledger"
 	"github.com/KimSeogyu/parangsae/internal/runtime"
 	"github.com/KimSeogyu/parangsae/internal/spec"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func (h *groupHost) triggerLegDailyLossHalt(ctx context.Context, r spec.Realm, nowUs int64) {
@@ -209,4 +210,59 @@ func (h *groupHost) legNetQty(leg HedgeGroupLegConfig) fixed.Int128 {
 	sq := gl.Balance(ledger.CoAKey{Realm: leg.Realm, SleeveID: leg.SleeveID, AssetID: inst.BaseCurrency, InstrumentID: leg.InstrumentID, Bucket: ledger.BucketShortInventory})
 	net, _ := lq.Sub(sq)
 	return net
+}
+
+func (h *groupHost) syncGroupMemberClock(ctx context.Context, r spec.Realm, nowUs int64) error {
+	offset, err := refreshClockOffset(ctx, h.ports[r].Exec, h.clockOffsets[r], nowUs)
+	if err != nil {
+		return err
+	}
+	if h.clockOffsets == nil {
+		h.clockOffsets = make(map[spec.Realm]int64)
+	}
+	h.clockOffsets[r] = offset
+	if IsOnChainCLOBVenue(h.reg, r.VenueID) {
+		if derr := ValidateClockOffset(offset); derr != nil {
+			_ = h.latchRealmHalt(r, runtime.HaltClockDrift, derr.Error(), nowUs)
+			h.coord.EntryHalted = true
+			if h.coord.EntryHaltReason == "" {
+				h.coord.EntryHaltReason = "clock_drift"
+			}
+			_ = h.persistCoordIfChanged(nowUs)
+			sendAlert(ctx, h.cfg.AlertSink, AlertEvent{
+				Severity: "CRITICAL", Code: "clock_drift", Message: derr.Error(),
+				Realm: r, HedgeGroupID: h.doc.HedgeGroupID, AvailUs: nowUs,
+				Correlation: spec.CorrelationEnvelope{Realm: r},
+			})
+		}
+	}
+	return nil
+}
+
+func (h *groupHost) dispatchGroupMemberScheduleCancel(ctx context.Context, r spec.Realm, ids []spec.InstrumentID, nowUs int64) error {
+	if h.state.IsHalted(r) {
+		return nil
+	}
+	if h.ports[r].ScheduleCancel != nil {
+		_ = h.ports[r].ScheduleCancel.ScheduleCancel(ctx, ids, 10_000)
+		return nil
+	}
+	if h.ports[r].Signed == nil || !IsOnChainCLOBVenue(h.reg, r.VenueID) || h.coord.EntryHalted {
+		return nil
+	}
+	tr := h.onchain[r.VenueID]
+	return dispatchOnChainScheduleCancel(ctx, onchainSchedReq{
+		Realm: r, Exec: h.ports[r].Exec, Signed: h.ports[r].Signed, Tracker: tr,
+		Nonces: h.nonces, ClockOffsetUs: h.clockOffsets[r], NowUs: nowUs,
+		CommitFn: func(f timeline.Fact, k string, s spec.OrderState) error {
+			return h.commitAndStepControlFact(f, k, s)
+		},
+		FallbackFn: func(reason string) {
+			sendAlert(ctx, h.cfg.AlertSink, AlertEvent{
+				Severity: "WARN", Code: "schedule_cancel_fallback", Message: reason,
+				Realm: r, HedgeGroupID: h.doc.HedgeGroupID, AvailUs: nowUs,
+				Correlation: spec.CorrelationEnvelope{Realm: r},
+			})
+		},
+	})
 }

@@ -105,7 +105,7 @@ CLI entrypoint routing `parangsae` subcommands (`collect`, `import`, `export-jso
 - `parangsae live` (`[live.go:runLive]`, `[live.go:runLiveWithEnv]`, `[live_flags.go:parseLiveFlags]`, `[live_ports.go:buildLivePortFactory]`, `[live_feed_mux.go:muxFeedSource]`, `[live_hedge_group.go:runHedgeGroupLive]`):
   - `--mode` (`string`, default `"paper"`): Execution mode (`paper | live`) (`[live_flags.go:--mode]`).
   - `--confirm-live` (`bool`, default `false`): Explicit confirmation required when `--mode=live` (`[live_flags.go:--confirm-live]`).
-  - `--venue` (`string`, default `""`): Venue ID (`KRX | BINANCE`; required for single-realm, optional check for `--sleeves-config`) (`[live_flags.go:--venue]`).
+  - `--venue` (`string`, default `""`): Venue ID (`KRX | BINANCE | HYPERLIQUID`; required for single-realm, optional check for `--sleeves-config`) (`[live_flags.go:--venue]`).
   - `--account` (`string`, default `"default"`): Realm account ID (`[live_flags.go:--account]`).
   - `--strategy` (`string`, default `""`): Strategy CLI key resolved by `lookupStrategyByCLIKey` (single-realm only) (`[live_flags.go:--strategy]`).
   - `--bar-interval` (`string`, default `"1d"`): Live bar interval (`1m | 5m | 15m | 1h | 1d | tick`; defaults to strategy `BarInterval` when omitted) (`[live_flags.go:--bar-interval]`).
@@ -131,7 +131,7 @@ CLI entrypoint routing `parangsae` subcommands (`collect`, `import`, `export-jso
   - `--realm-root` (`string`, default `"./.parangsae_data/realms"`): Root directory for isolated realm WAL and snapshot state (`[live_flags.go:--realm-root]`).
 - `parangsae emergency-flatten` (`[emergency_flatten.go:runEmergencyFlatten]`, `[emergency_flatten.go:parseFlattenFlags]`):
   - `--realm` (`string`, required): Target realm `<env>/<venue>/<account>` (`[emergency_flatten.go:--realm]`).
-  - `--market-type` (`string`, default `""`): Market type (`spot | perp | equity | etf`; required for `BINANCE` `--force-venue-state` or empty interner offline flatten) (`[emergency_flatten.go:--market-type]`).
+  - `--market-type` (`string`, default `""`): Market type (`spot | perp | equity | etf`; required for `BINANCE` `--force-venue-state` or empty interner offline flatten, defaults to `perp` for `HYPERLIQUID` `--force-venue-state`) (`[emergency_flatten.go:--market-type]`).
   - `--hedge-group-config` (`string`, default `""`): Multi-realm hedge group config path (requires `--realm` membership; flattens all member legs online or offline) (`[emergency_flatten.go:--hedge-group-config]`).
   - `--realm-root` (`string`, default `"./.parangsae_data/realms"`): Root directory for isolated realm WAL and snapshot state (`[emergency_flatten.go:--realm-root]`).
   - `--spec-dir` (`string`, default `"spec/markets"`): Market specification directory (`[emergency_flatten.go:--spec-dir]`).

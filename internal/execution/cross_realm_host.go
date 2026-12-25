@@ -34,6 +34,8 @@ type groupHost struct {
 	coord          CoordinatorSnapshot
 	lastCoordBytes string
 	lastReconcile  map[spec.Realm]int64
+	clockOffsets   map[spec.Realm]int64
+	onchain        map[spec.VenueID]*OnChainCLOBTracker
 	nonces         map[spec.VenueID]uint64
 	prevSpotQty    map[string]fixed.Int128
 	pendingLiqU    map[string]string
@@ -100,7 +102,8 @@ func initGroupHost(ctx context.Context, r groupHostInitReq) (*groupHost, error) 
 		cfg: r.cfg, doc: r.doc, groupDir: r.groupDir, primary: r.realms[0], realms: r.realms, reg: r.reg,
 		interner: spec.NewMutableInternerFrom(nil), ports: make(map[spec.Realm]VenuePorts, len(r.realms)),
 		watchdogs: make(map[spec.Realm]*Watchdog, len(r.realms)), metaCaches: make(map[spec.Realm]*SessionMetaCache),
-		lastReconcile: make(map[spec.Realm]int64), nonces: make(map[spec.VenueID]uint64),
+		lastReconcile: make(map[spec.Realm]int64), clockOffsets: make(map[spec.Realm]int64),
+		onchain: make(map[spec.VenueID]*OnChainCLOBTracker), nonces: make(map[spec.VenueID]uint64),
 		prevSpotQty: make(map[string]fixed.Int128), pendingLiqU: make(map[string]string),
 		nowFn: func() int64 { return time.Now().UTC().UnixMicro() },
 		ipcCh: make(chan groupIPCReq, 8),

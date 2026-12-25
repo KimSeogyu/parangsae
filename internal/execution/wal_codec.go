@@ -170,13 +170,34 @@ func populateMarketFields(p *walFactPayload, f timeline.Fact) {
 }
 
 func decodeMarketFactPayload(raw []byte, interner spec.MutableInterner) (timeline.Fact, error) {
+	return decodeMarketFactPayloadCached(raw, interner, nil)
+}
+
+type instBoardCacheKey struct {
+	idStr string
+	board spec.Board
+}
+
+func decodeMarketFactPayloadCached(raw []byte, interner spec.MutableInterner, cache map[instBoardCacheKey]uint32) (timeline.Fact, error) {
 	var p walFactPayload
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return timeline.Fact{}, err
 	}
-	key, err := internPayloadInst(p.InstrumentID, p.Board, interner)
-	if err != nil {
-		return timeline.Fact{}, err
+	var key uint32
+	if p.InstrumentID != "" {
+		ck := instBoardCacheKey{idStr: p.InstrumentID, board: p.Board}
+		if cached, ok := cache[ck]; ok {
+			key = cached
+		} else {
+			var err error
+			key, err = internPayloadInst(p.InstrumentID, p.Board, interner)
+			if err != nil {
+				return timeline.Fact{}, err
+			}
+			if cache != nil {
+				cache[ck] = key
+			}
+		}
 	}
 	ts := timeline.Timestamps{
 		SourceEvent: p.SourceEvent, SourceAvailable: p.SourceAvail,

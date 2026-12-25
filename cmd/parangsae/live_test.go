@@ -4,9 +4,13 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +22,7 @@ import (
 
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/hlmargin"
 	"github.com/KimSeogyu/parangsae/internal/runtime"
 	"github.com/KimSeogyu/parangsae/internal/secrets"
 	"github.com/KimSeogyu/parangsae/internal/spec"
@@ -1314,5 +1319,780 @@ func TestHedgeGroupCoordinatorDeleverageCLI(t *testing.T) {
 	}
 	if res.CoordinatorState.HedgeGroupID != doc.HedgeGroupID || res.FinalWALSeq == 0 {
 		t.Fatalf("unexpected replay coordinator state: %+v seq=%d", res.CoordinatorState, res.FinalWALSeq)
+	}
+}
+
+type mockHLOrder struct {
+	oid    int64
+	cloid  string
+	sz     string
+	px     string
+	side   string
+	status string
+}
+
+type mockHLState struct {
+	mu             sync.Mutex
+	exchanges      []string
+	orders         map[int64]*mockHLOrder
+	cloidToOID     map[string]int64
+	fills          []map[string]any
+	positions      []map[string]any
+	accountValue   string
+	nextOID        int64
+	fillNextOrder  bool
+	enableBackfill bool
+	wsQueue        chan string
+}
+
+func newMockHLState(acctVal string) *mockHLState {
+	return &mockHLState{
+		orders:       make(map[int64]*mockHLOrder),
+		cloidToOID:   make(map[string]int64),
+		accountValue: acctVal,
+		nextOID:      100,
+		wsQueue:      make(chan string, 32),
+	}
+}
+
+func newMockHyperliquidServer(t *testing.T, st *mockHLState) (*httptest.Server, string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/info":
+			handleMockHLInfo(w, r, st)
+		case "/exchange":
+			handleMockHLExchange(w, r, st)
+		case "/ws":
+			handleMockHLWS(w, r, st)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+	return srv, wsURL
+}
+
+func handleMockHLInfo(w http.ResponseWriter, r *http.Request, st *mockHLState) {
+	body, _ := io.ReadAll(r.Body)
+	var req struct {
+		Type string `json:"type"`
+		OID  any    `json:"oid"`
+	}
+	_ = json.Unmarshal(body, &req)
+	nowMs := time.Now().UTC().UnixMilli()
+	w.Header().Set("Date", time.UnixMilli(nowMs).UTC().Format(http.TimeFormat))
+	switch req.Type {
+	case "exchangeStatus":
+		_ = json.NewEncoder(w).Encode(map[string]any{"time": nowMs})
+	case "perpDexs":
+		_, _ = w.Write([]byte(`[null]`))
+	case "metaAndAssetCtxs":
+		_, _ = w.Write([]byte(`[{"universe":[{"name":"BTC","szDecimals":5,"maxLeverage":40}],"marginTables":[]},[{"markPx":"50000","oraclePx":"50000","funding":"0.0005"}]]`))
+	case "clearinghouseState":
+		st.mu.Lock()
+		acctVal := st.accountValue
+		pos := append([]map[string]any(nil), st.positions...)
+		st.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"marginSummary":      map[string]any{"accountValue": acctVal, "totalRawUsd": acctVal},
+			"crossMarginSummary": map[string]any{"accountValue": acctVal, "totalRawUsd": acctVal},
+			"assetPositions":     pos,
+		})
+	case "frontendOpenOrders":
+		writeMockHLOpenOrders(w, st)
+	case "orderStatus":
+		writeMockHLOrderStatus(w, st, req.OID)
+	case "userFillsByTime":
+		st.mu.Lock()
+		fills := append([]map[string]any(nil), st.fills...)
+		st.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(fills)
+	case "userFunding", "userNonFundingLedgerUpdates":
+		_, _ = w.Write([]byte(`[]`))
+	case "candleSnapshot":
+		st.mu.Lock()
+		on := st.enableBackfill
+		st.mu.Unlock()
+		if !on {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]map[string]any{{
+			"t": nowMs - 3600_000, "T": nowMs - 1000, "s": "BTC", "i": "1h",
+			"o": "50000", "c": "50000", "h": "50100", "l": "49900", "v": "10",
+		}})
+	case "fundingHistory":
+		st.mu.Lock()
+		on := st.enableBackfill
+		st.mu.Unlock()
+		if !on {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]map[string]any{{
+			"coin": "BTC", "time": nowMs - 1000, "fundingRate": "0.0005", "premium": "0.0001",
+		}})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func writeMockHLOpenOrders(w http.ResponseWriter, st *mockHLState) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	out := make([]map[string]any, 0)
+	for _, ord := range st.orders {
+		if ord.status != "open" {
+			continue
+		}
+		out = append(out, map[string]any{
+			"coin": "BTC", "oid": ord.oid, "cloid": ord.cloid, "side": ord.side,
+			"limitPx": ord.px, "sz": ord.sz, "origSz": ord.sz, "timestamp": time.Now().UTC().UnixMilli(),
+		})
+	}
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+func writeMockHLOrderStatus(w http.ResponseWriter, st *mockHLState, rawOID any) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	var target *mockHLOrder
+	switch v := rawOID.(type) {
+	case float64:
+		target = st.orders[int64(v)]
+	case string:
+		if oid, ok := st.cloidToOID[strings.ToLower(v)]; ok {
+			target = st.orders[oid]
+		}
+	}
+	if target == nil {
+		_, _ = w.Write([]byte(`{"status":"unknownOid"}`))
+		return
+	}
+	remSz := target.sz
+	if target.status == "filled" {
+		remSz = "0"
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"status": "order",
+		"order": map[string]any{
+			"order": map[string]any{
+				"coin": "BTC", "oid": target.oid, "cloid": target.cloid,
+				"side": target.side, "limitPx": target.px, "sz": remSz, "origSz": target.sz,
+			},
+			"status":          target.status,
+			"statusTimestamp": time.Now().UTC().UnixMilli(),
+		},
+	})
+}
+
+func handleMockHLExchange(w http.ResponseWriter, r *http.Request, st *mockHLState) {
+	body, _ := io.ReadAll(r.Body)
+	var env struct {
+		Action struct {
+			Type   string `json:"type"`
+			Orders []struct {
+				IsBuy      bool   `json:"b"`
+				Px         string `json:"p"`
+				Sz         string `json:"s"`
+				ReduceOnly bool   `json:"r"`
+				Cloid      string `json:"c"`
+			} `json:"orders"`
+			Cancels []struct {
+				OID   int64  `json:"o"`
+				Cloid string `json:"cloid"`
+			} `json:"cancels"`
+		} `json:"action"`
+	}
+	_ = json.Unmarshal(body, &env)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.exchanges = append(st.exchanges, env.Action.Type)
+	switch env.Action.Type {
+	case "order":
+		statuses := applyMockHLOrderExchange(st, env.Action.Orders)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "ok",
+			"response": map[string]any{
+				"type": "order",
+				"data": map[string]any{"statuses": statuses},
+			},
+		})
+	case "cancel", "cancelByCloid":
+		for _, c := range env.Action.Cancels {
+			if c.OID > 0 {
+				if ord := st.orders[c.OID]; ord != nil {
+					ord.status = "canceled"
+				}
+			}
+			if c.Cloid != "" {
+				if oid, ok := st.cloidToOID[strings.ToLower(c.Cloid)]; ok && st.orders[oid] != nil {
+					st.orders[oid].status = "canceled"
+				}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":   "ok",
+			"response": map[string]any{"type": "cancel", "data": map[string]any{"statuses": []string{"success"}}},
+		})
+	default:
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":   "ok",
+			"response": map[string]any{"type": env.Action.Type, "data": map[string]any{"statuses": []string{"success"}}},
+		})
+	}
+}
+
+func applyMockHLOrderExchange(st *mockHLState, orders []struct {
+	IsBuy      bool   `json:"b"`
+	Px         string `json:"p"`
+	Sz         string `json:"s"`
+	ReduceOnly bool   `json:"r"`
+	Cloid      string `json:"c"`
+}) []map[string]any {
+	statuses := make([]map[string]any, 0, len(orders))
+	nowMs := time.Now().UTC().UnixMilli()
+	for _, o := range orders {
+		st.nextOID++
+		oid := st.nextOID
+		side := "A"
+		if o.IsBuy {
+			side = "B"
+		}
+		rec := &mockHLOrder{oid: oid, cloid: o.Cloid, sz: o.Sz, px: o.Px, side: side, status: "open"}
+		if st.fillNextOrder {
+			rec.status = "filled"
+			st.fills = append(st.fills, map[string]any{
+				"coin": "BTC", "px": o.Px, "sz": o.Sz, "side": side,
+				"time": nowMs, "oid": oid, "tid": oid + 8000, "fee": "0.25", "feeToken": "USDC", "cloid": o.Cloid,
+			})
+			if o.ReduceOnly {
+				st.positions = nil
+			} else {
+				st.positions = []map[string]any{{
+					"position": map[string]any{
+						"coin": "BTC", "szi": o.Sz, "entryPx": o.Px,
+						"positionValue": "500", "unrealizedPnl": "0", "marginUsed": "12.5",
+					},
+				}}
+			}
+			statuses = append(statuses, map[string]any{"filled": map[string]any{"oid": oid}})
+		} else {
+			statuses = append(statuses, map[string]any{"resting": map[string]any{"oid": oid}})
+		}
+		st.orders[oid] = rec
+		if o.Cloid != "" {
+			st.cloidToOID[strings.ToLower(o.Cloid)] = oid
+		}
+	}
+	return statuses
+}
+
+func handleMockHLWS(w http.ResponseWriter, r *http.Request, st *mockHLState) {
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+		return
+	}
+	key := r.Header.Get("Sec-WebSocket-Key")
+	sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	accept := base64.StdEncoding.EncodeToString(sum[:])
+	conn, rw, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n")
+	_ = rw.Flush()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buf := make([]byte, 4096)
+		for {
+			if _, err := conn.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+	for {
+		select {
+		case <-done:
+			return
+		case msg := <-st.wsQueue:
+			_ = writeUnmaskedWSTextFrame(conn, []byte(msg))
+		}
+	}
+}
+
+func writeUnmaskedWSTextFrame(w io.Writer, payload []byte) error {
+	hdr := []byte{0x81}
+	n := len(payload)
+	switch {
+	case n < 126:
+		hdr = append(hdr, byte(n))
+	default:
+		hdr = append(hdr, 126, 0, 0)
+		binary.BigEndian.PutUint16(hdr[2:4], uint16(n))
+	}
+	if _, err := w.Write(hdr); err != nil {
+		return err
+	}
+	_, err := w.Write(payload)
+	return err
+}
+
+const (
+	hlTestPrivHex = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+	hlTestAcct    = "0x1111111111111111111111111111111111111111"
+)
+
+func hlTestSecretsMap(accts ...string) map[string]string {
+	m := make(map[string]string, len(accts)*2)
+	for _, acct := range accts {
+		upper := strings.ToUpper(acct)
+		m["HYPERLIQUID_PAPER_"+upper+"_AGENT_PRIVATE_KEY"] = hlTestPrivHex
+		m["HYPERLIQUID_PAPER_"+upper+"_ACCOUNT_ADDRESS"] = hlTestAcct
+	}
+	return m
+}
+
+func TestLiveHyperliquidSingleRealmPaperAndForensic(t *testing.T) {
+	st := newMockHLState("10000")
+	st.enableBackfill = true
+	hlSrv, wsURL := newMockHyperliquidServer(t, st)
+	defer hlSrv.Close()
+	store := liveTestStore(hlTestSecretsMap("hl1"))
+	realmRoot := t.TempDir()
+
+	rc := runLiveWithEnv([]string{
+		"--mode=paper", "--venue=HYPERLIQUID", "--account=hl1", "--strategy=crypto_funding_carry",
+		"--universe=HYPERLIQUID:perp:BTC", "--bootstrap-from-broker=true", "--once=true", "--realm-root=" + realmRoot,
+	}, liveEnv{store: store, hlRESTURL: hlSrv.URL, hlWSURL: wsURL})
+	if rc != 0 {
+		t.Fatalf("HYPERLIQUID paper live failed: exit=%d", rc)
+	}
+	realm := spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDHyperliquid, AccountID: "hl1"}
+	realmDir := execution.RealmDir(realmRoot, realm)
+	_, recs, err := execution.ReadFramedLogReadOnly(execution.RealmActiveWALPath(realmDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawBar, sawBootstrap bool
+	for _, rec := range recs {
+		switch rec.Kind {
+		case execution.WALKindFACT:
+			if len(rec.PayloadJSON) > 0 && strings.Contains(string(rec.PayloadJSON), `"Open"`) {
+				sawBar = true
+			}
+		case execution.WALKindLedgerEvent:
+			if strings.Contains(string(rec.PayloadJSON), `"bootstrap"`) {
+				sawBootstrap = true
+			}
+		}
+	}
+	if !sawBootstrap || !sawBar {
+		t.Fatalf("missing expected WAL records on HYPERLIQUID once run: boot=%v bar=%v", sawBootstrap, sawBar)
+	}
+	snap, err := execution.LoadAndVerifySnapshot(execution.RealmSnapshotPath(realmDir))
+	if err != nil || snap.StrategyID != "crypto_funding_carry_v1" || snap.SHA256 == "" {
+		t.Fatalf("LoadAndVerifySnapshot HYPERLIQUID: snap=%+v err=%v", snap, err)
+	}
+	if badRC := runLiveWithEnv([]string{
+		"--mode=live", "--venue=HYPERLIQUID", "--account=hl1", "--strategy=crypto_funding_carry",
+		"--universe=HYPERLIQUID:perp:BTC", "--realm-root=" + realmRoot,
+	}, liveEnv{store: store, hlRESTURL: hlSrv.URL, hlWSURL: wsURL}); badRC != 2 {
+		t.Fatalf("expected exit 2 for live HYPERLIQUID missing receipt/confirm, got %d", badRC)
+	}
+	if badMktRC := runEmergencyFlattenWithEnv([]string{
+		"--realm=paper/HYPERLIQUID/hl1", "--market-type=spot", "--realm-root=" + realmRoot,
+	}, liveEnv{store: store, hlRESTURL: hlSrv.URL, hlWSURL: wsURL}); badMktRC != 2 {
+		t.Fatalf("expected exit 2 for HYPERLIQUID --market-type=spot, got %d", badMktRC)
+	}
+}
+
+type barBarrierFeed struct {
+	inner execution.FeedEventSource
+}
+
+func (b *barBarrierFeed) BackfillRange(ctx context.Context, fromByInstrumentKind map[spec.InstrumentID]map[timeline.FactKind]int64, toUs int64) ([]execution.FeedEvent, error) {
+	return b.inner.BackfillRange(ctx, fromByInstrumentKind, toUs)
+}
+
+func (b *barBarrierFeed) Stream(ctx context.Context) (<-chan execution.FeedEvent, <-chan error) {
+	inEv, inErr := b.inner.Stream(ctx)
+	outEv := make(chan execution.FeedEvent, 64)
+	go func() {
+		defer close(outEv)
+		for ev := range inEv {
+			select {
+			case outEv <- ev:
+			case <-ctx.Done():
+				return
+			}
+			if ev.Fact.Kind == timeline.FactBar {
+				wm := execution.FeedEvent{
+					InstrumentID: ev.InstrumentID, Board: ev.Board,
+					Fact: timeline.NewHorizonWatermarkFact(ev.Fact.TS, 0, true),
+				}
+				select {
+				case outEv <- wm:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return outEv, inErr
+}
+
+type hlOnChainScriptStrat struct {
+	mu          sync.Mutex
+	t           *testing.T
+	realm       spec.Realm
+	id          spec.InstrumentID
+	step        int
+	cancelSent  bool
+	fillOrdSent bool
+}
+
+func (s *hlOnChainScriptStrat) Ready() bool           { return true }
+func (s *hlOnChainScriptStrat) CanonicalSpec() string { return "{}" }
+func (s *hlOnChainScriptStrat) OnWarmupFact(_ timeline.Causal[timeline.Fact], _ runtime.PortfolioView) error {
+	return nil
+}
+func (s *hlOnChainScriptStrat) OnFact(_ timeline.Causal[timeline.Fact], _ runtime.PortfolioView) error {
+	return nil
+}
+func (s *hlOnChainScriptStrat) Snapshot() ([]byte, error) { return []byte("{}"), nil }
+func (s *hlOnChainScriptStrat) Restore([]byte) error      { return nil }
+func (s *hlOnChainScriptStrat) OnDecision(availUs int64, v runtime.PortfolioView) ([]runtime.Intent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.step++
+	wo := v.WorkingOrders(s.realm, s.id)
+	switch {
+	case s.step == 1:
+		return []runtime.Intent{{
+			IntentID: fmt.Sprintf("hl-sub-%d", availUs), Action: runtime.IntentSubmit, Realm: s.realm,
+			InstrumentID: s.id, Side: spec.SideBuy, OrderType: spec.OrderLimit, TIF: spec.TIFGTC,
+			Qty: fixedInt(s.t, "0.01"), LimitPrice: fixedInt(s.t, "49000"),
+		}}, nil
+	case !s.cancelSent && len(wo) > 0:
+		s.cancelSent = true
+		return []runtime.Intent{{
+			IntentID: fmt.Sprintf("hl-can-%d", availUs), Action: runtime.IntentCancel, Realm: s.realm,
+			InstrumentID: s.id, TargetClientOrderID: wo[0].ClientOrderID,
+		}}, nil
+	case s.cancelSent && !s.fillOrdSent && len(wo) == 0:
+		s.fillOrdSent = true
+		return []runtime.Intent{{
+			IntentID: fmt.Sprintf("hl-fill-%d", availUs), Action: runtime.IntentSubmit, Realm: s.realm,
+			InstrumentID: s.id, Side: spec.SideBuy, OrderType: spec.OrderLimit, TIF: spec.TIFIOC,
+			Qty: fixedInt(s.t, "0.01"), LimitPrice: fixedInt(s.t, "50000"),
+		}}, nil
+	default:
+		return nil, nil
+	}
+}
+
+func TestLiveHyperliquidOnChainCLOBSubmitCancelFill(t *testing.T) {
+	st := newMockHLState("10000")
+	hlSrv, wsURL := newMockHyperliquidServer(t, st)
+	defer hlSrv.Close()
+	store := liveTestStore(hlTestSecretsMap("hl_clob"))
+	realmRoot := t.TempDir()
+
+	f, err := parseLiveFlags([]string{
+		"--mode=paper", "--venue=HYPERLIQUID", "--account=hl_clob", "--strategy=crypto_funding_carry",
+		"--universe=HYPERLIQUID:perp:BTC", "--bar-interval=1h", "--bootstrap-from-broker=true",
+		"--poll-interval=150ms", "--poll-timeout=2s", "--realm-root=" + realmRoot,
+	})
+	if err != nil {
+		t.Fatalf("parseLiveFlags: %v", err)
+	}
+	reg := loadTestCLIRegistry(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rc := liveRunCtx{
+		mode: spec.EnvPaper, reg: reg,
+		env: liveEnv{ctx: ctx, store: store, registry: reg, hlRESTURL: hlSrv.URL, hlWSURL: wsURL},
+	}
+	cfg, ok := buildSingleRealmConfig(f, rc)
+	if !ok {
+		t.Fatal("buildSingleRealmConfig failed for HYPERLIQUID")
+	}
+	if cfg.AssetSpecProvider == nil || cfg.ExpectedVersions.AssetSpec != "" {
+		t.Fatalf("unexpected provider/assetSpec: prov=%v spec=%q", cfg.AssetSpecProvider != nil, cfg.ExpectedVersions.AssetSpec)
+	}
+	basePF := cfg.PortFactory
+	cfg.PortFactory = func(r spec.Realm, mkt spec.MarketType) (execution.VenuePorts, error) {
+		ports, err := basePF(r, mkt)
+		if err != nil {
+			return execution.VenuePorts{}, err
+		}
+		if ports.Feed != nil {
+			ports.Feed = &barBarrierFeed{inner: ports.Feed}
+		}
+		return ports, nil
+	}
+	realm := spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDHyperliquid, AccountID: "hl_clob"}
+	btc := spec.InstrumentID{VenueID: spec.VenueIDHyperliquid, MarketType: spec.MarketPerp, NativeSymbol: "BTC"}
+	newScript := func() runtime.Strategy { return &hlOnChainScriptStrat{t: t, realm: realm, id: btc} }
+	cfg.StrategyFactory = newScript
+
+	done := make(chan error, 1)
+	go func() { done <- execution.RunLiveSingleRealm(ctx, cfg) }()
+
+	baseMs := time.Now().UTC().Add(-4 * time.Hour).Truncate(time.Hour).UnixMilli()
+	pushCandle := func(i int64) {
+		msg, _ := json.Marshal(map[string]any{
+			"channel": "candle",
+			"data": map[string]any{
+				"t": baseMs + i*3600_000, "T": baseMs + (i+1)*3600_000, "s": "BTC", "i": "1h",
+				"o": "50000", "c": "50000", "h": "50100", "l": "49900", "v": "10", "x": true,
+			},
+		})
+		st.wsQueue <- string(msg)
+	}
+	waitExchange := func(wantType string, wantCount int) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for {
+			select {
+			case rerr := <-done:
+				t.Fatalf("RunLiveSingleRealm exited prematurely while waiting for %q: %v", wantType, rerr)
+			default:
+			}
+			st.mu.Lock()
+			cnt := 0
+			for _, ex := range st.exchanges {
+				if ex == wantType {
+					cnt++
+				}
+			}
+			st.mu.Unlock()
+			if cnt >= wantCount {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %d %q exchanges", wantCount, wantType)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+
+	walPath := execution.RealmActiveWALPath(execution.RealmDir(realmRoot, realm))
+	waitWAL := func(pred func(execution.WALRecord) bool, label string) {
+		t.Helper()
+		deadline := time.Now().Add(8 * time.Second)
+		for {
+			_, recs, rerr := execution.ReadFramedLogReadOnly(walPath)
+			if rerr == nil {
+				for _, rec := range recs {
+					if pred(rec) {
+						return
+					}
+				}
+			}
+			select {
+			case rerr := <-done:
+				t.Fatalf("RunLiveSingleRealm exited prematurely while waiting for %s: %v", label, rerr)
+			default:
+			}
+			if time.Now().After(deadline) {
+				cancel()
+				if dErr := <-done; dErr != nil && !errors.Is(dErr, context.Canceled) {
+					t.Fatalf("RunLiveSingleRealm error before %s: %v", label, dErr)
+				}
+				t.Fatalf("timed out waiting for WAL %s record", label)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+
+	pushCandle(1)
+	waitExchange("order", 1)
+	waitWAL(func(rec execution.WALRecord) bool { return rec.StateAfter == spec.StateAcked.String() }, "StateAcked")
+	pushCandle(2)
+	waitExchange("cancelByCloid", 1)
+	waitWAL(func(rec execution.WALRecord) bool { return rec.StateAfter == spec.StateCanceled.String() }, "StateCanceled")
+	st.mu.Lock()
+	st.fillNextOrder = true
+	st.mu.Unlock()
+	pushCandle(3)
+	waitExchange("order", 2)
+	waitWAL(func(rec execution.WALRecord) bool { return rec.Kind == execution.WALKindFill }, "WALKindFill")
+	cancel()
+	if rerr := <-done; rerr != nil && !errors.Is(rerr, context.Canceled) {
+		t.Fatalf("RunLiveSingleRealm(HYPERLIQUID): %v", rerr)
+	}
+
+	_, recs, err := execution.ReadFramedLogReadOnly(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawSigned, sawSubmitted, sawCancel, sawFill bool
+	for _, rec := range recs {
+		if rec.Kind == execution.WALKindPreSubmit && rec.StateAfter == spec.StateSigned.String() {
+			sawSigned = true
+		}
+		if rec.Kind == execution.WALKindEvent && rec.StateAfter == spec.StateAcked.String() {
+			sawSubmitted = true
+		}
+		if rec.StateAfter == spec.StateCanceled.String() {
+			sawCancel = true
+		}
+		if rec.Kind == execution.WALKindFill {
+			sawFill = true
+		}
+	}
+	if !sawSigned || !sawSubmitted || !sawCancel || !sawFill {
+		t.Fatalf("missing WAL lifecycle flags: signed=%v acked=%v canceled=%v filled=%v", sawSigned, sawSubmitted, sawCancel, sawFill)
+	}
+	realmDir := execution.RealmDir(realmRoot, realm)
+	interner := spec.NewMutableInternerFrom(nil)
+	src, err := execution.OpenForensic(realmDir, execution.RealmSnapshotPath(realmDir), interner)
+	if err != nil {
+		t.Fatalf("OpenForensic: %v", err)
+	}
+	fRes, err := runtime.Run(context.Background(), runtime.RunConfig{
+		Mode: runtime.RunModeForensicReplay, Registry: reg, Interner: interner,
+		DefaultRealm: realm, DefaultSleeveID: "DEFAULT", ReportingCurrency: spec.AssetUSDC, BarInterval: "1h",
+		AssetSpecProvider: hlmargin.NewProvider(), MarginRules: hlmargin.NewProvider().MarginRules(),
+	}, src, newScript())
+	if err != nil || !fRes.ConservationOK || fRes.RollingHash == (runtime.Hash32{}) {
+		t.Fatalf("forensic replay HYPERLIQUID CLOB failed: ok=%v err=%v hash=%x", fRes.ConservationOK, err, fRes.RollingHash)
+	}
+}
+
+func writeTestBinanceHLHedgeGroupJSON(t *testing.T, path, groupID string) execution.HedgeGroupConfigDoc {
+	t.Helper()
+	btcSpot := spec.InstrumentID{VenueID: spec.VenueIDBinance, MarketType: spec.MarketSpot, NativeSymbol: "BTCUSDT"}
+	btcHL := spec.InstrumentID{VenueID: spec.VenueIDHyperliquid, MarketType: spec.MarketPerp, NativeSymbol: "BTC"}
+	doc := execution.HedgeGroupConfigDoc{
+		HedgeGroupID:         groupID,
+		ReportingCurrency:    spec.AssetUSDC,
+		BarInterval:          "1h",
+		RolloverRule:         spec.RolloverRule{Timezone: "UTC"},
+		GracePeriodSec:       1,
+		ImbalanceGraceSec:    1,
+		MaxDeltaImbalanceBps: fixed.MustBps(100),
+		MaxUnhedgedNotional:  execution.MoneyLimit{Asset: spec.AssetUSDC, Amount: fixedInt(t, "500")},
+		MaxGroupDailyLoss:    execution.MoneyLimit{Asset: spec.AssetUSDC, Amount: fixedInt(t, "5000")},
+		MaxSlippageBps:       fixed.MustBps(50),
+		PriceRelaxSteps:      2,
+		Legs: []execution.HedgeGroupLegConfig{
+			{
+				Realm:            spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDBinance, AccountID: "spot_leg"},
+				SleeveID:         "CARRY",
+				InstrumentID:     btcSpot,
+				Board:            spec.BoardSPOT,
+				HedgeRatio:       fixedInt(t, "1"),
+				MaxOrderNotional: execution.MoneyLimit{Asset: spec.AssetUSDC, Amount: fixedInt(t, "200000")},
+			},
+			{
+				Realm:            spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDHyperliquid, AccountID: "hl_leg"},
+				SleeveID:         "CARRY",
+				InstrumentID:     btcHL,
+				Board:            spec.BoardPERP,
+				HedgeRatio:       fixedInt(t, "1"),
+				MaxOrderNotional: execution.MoneyLimit{Asset: spec.AssetUSDC, Amount: fixedInt(t, "200000")},
+				MinFreeMargin:    execution.MoneyLimit{Asset: spec.AssetUSDC, Amount: fixedInt(t, "100")},
+			},
+		},
+	}
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+func TestHedgeGroupBinanceSpotHyperliquidPerpAndEmergencyFlattenE2E(t *testing.T) {
+	binSrv := newMockBinanceRESTServer(t)
+	defer binSrv.Close()
+	hlSt := newMockHLState("10000")
+	hlSrv, hlWSURL := newMockHyperliquidServer(t, hlSt)
+	defer hlSrv.Close()
+
+	secs := hlTestSecretsMap("hl_leg", "flat_hl")
+	secs["BINANCE_PAPER_ACC_SPOT_LEG_API_KEY"] = "sk"
+	secs["BINANCE_PAPER_ACC_SPOT_LEG_API_SECRET"] = "ss"
+	store := liveTestStore(secs)
+
+	dir, err := os.MkdirTemp("", "ps-bhl-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	realmRoot := filepath.Join(dir, "r")
+	hgPath := filepath.Join(dir, "hg_bhl.json")
+	doc := writeTestBinanceHLHedgeGroupJSON(t, hgPath, "carry_bhl")
+
+	rc := runLiveWithEnv([]string{
+		"--mode=paper", "--hedge-group-config=" + hgPath, "--strategy=crypto_funding_carry",
+		"--bootstrap-from-broker=true", "--once=true", "--realm-root=" + realmRoot,
+	}, liveEnv{store: store, binanceRESTURL: binSrv.URL, hlRESTURL: hlSrv.URL, hlWSURL: hlWSURL})
+	if rc != 0 {
+		t.Fatalf("Binance+HL hedge group live failed: exit=%d", rc)
+	}
+
+	spotRealm := spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDBinance, AccountID: "spot_leg"}
+	hlRealm := spec.Realm{Env: spec.EnvPaper, VenueID: spec.VenueIDHyperliquid, AccountID: "hl_leg"}
+	for _, r := range []spec.Realm{spotRealm, hlRealm} {
+		if _, ok, err := execution.ReadHedgeGroupRef(execution.RealmDir(realmRoot, r)); err != nil || !ok {
+			t.Fatalf("expected hedge_group.ref in %s: ok=%v err=%v", r, ok, err)
+		}
+	}
+
+	groupDir := execution.HedgeGroupDir(realmRoot, spec.EnvPaper, doc.HedgeGroupID)
+	res, err := execution.ReplayMultiRealmForensic(groupDir, execution.MultiRealmReplayConfig{
+		Registry:          loadTestCLIRegistry(t),
+		HedgeGroupPath:    hgPath,
+		StrategyFactory:   newCryptoFundingCarryStrat,
+		AssetSpecProvider: hlmargin.NewProvider(),
+	})
+	if err != nil {
+		t.Fatalf("ReplayMultiRealmForensic Binance+HL: %v", err)
+	}
+	if res.FinalWALSeq == 0 || res.RollingHash == (runtime.Hash32{}) {
+		t.Fatalf("unexpected Binance+HL group replay: seq=%d hash=%x", res.FinalWALSeq, res.RollingHash)
+	}
+
+	if rc := runEmergencyFlattenWithEnv([]string{
+		"--realm=paper/HYPERLIQUID/hl_leg", "--hedge-group-config=" + hgPath, "--realm-root=" + realmRoot,
+	}, liveEnv{store: store, binanceRESTURL: binSrv.URL, hlRESTURL: hlSrv.URL, hlWSURL: hlWSURL}); rc != 0 {
+		t.Fatalf("multi-realm emergency-flatten on HYPERLIQUID leg failed: exit=%d", rc)
+	}
+
+	hlSt.mu.Lock()
+	hlSt.fillNextOrder = true
+	hlSt.positions = []map[string]any{{
+		"position": map[string]any{
+			"coin": "BTC", "szi": "-0.1", "entryPx": "50000",
+			"positionValue": "5000", "unrealizedPnl": "0", "marginUsed": "125",
+		},
+	}}
+	hlSt.exchanges = nil
+	hlSt.mu.Unlock()
+	if rc := runEmergencyFlattenWithEnv([]string{
+		"--realm=paper/HYPERLIQUID/flat_hl", "--force-venue-state=true", "--realm-root=" + realmRoot,
+	}, liveEnv{store: store, hlRESTURL: hlSrv.URL, hlWSURL: hlWSURL}); rc != 0 {
+		t.Fatalf("HYPERLIQUID force-venue-state emergency-flatten without --market-type failed: exit=%d", rc)
+	}
+	hlSt.mu.Lock()
+	sawReduceOrder := false
+	for _, ex := range hlSt.exchanges {
+		if ex == "order" {
+			sawReduceOrder = true
+		}
+	}
+	hlSt.mu.Unlock()
+	if !sawReduceOrder {
+		t.Fatal("expected emergency-flatten on HYPERLIQUID to submit signed order on /exchange")
 	}
 }

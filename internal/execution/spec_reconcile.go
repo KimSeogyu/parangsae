@@ -75,15 +75,6 @@ func matchBinanceListingMeta(id spec.InstrumentID, local, remote spec.ListingSpe
 	return nil
 }
 
-func matchHyperliquidListingMeta(id spec.InstrumentID, local, remote spec.ListingSpec) error {
-	if remote.QuoteAsset != local.QuoteAsset || remote.MarginAsset != local.MarginAsset ||
-		remote.MarginMode != local.MarginMode || remote.LotStep != local.LotStep ||
-		!tickTablesEqual(local.TickTable, remote.TickTable) || !marginTiersEqual(local.MarginTiers, remote.MarginTiers) {
-		return UsageError(fmt.Sprintf("Hyperliquid spec mismatch for %s", id))
-	}
-	return nil
-}
-
 func tickTablesEqual(a, b []spec.TickBand) bool {
 	if len(a) != len(b) {
 		return false

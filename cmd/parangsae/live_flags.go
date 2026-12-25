@@ -51,7 +51,7 @@ type liveFlags struct {
 func registerLiveIdentityFlags(fs *flag.FlagSet, f *liveFlags) {
 	fs.StringVar(&f.mode, "mode", "paper", "execution mode: paper | live")
 	fs.BoolVar(&f.confirmLive, "confirm-live", false, "explicit confirmation required when --mode=live")
-	fs.StringVar(&f.venue, "venue", "", "target venue ID: KRX | BINANCE")
+	fs.StringVar(&f.venue, "venue", "", "target venue ID: KRX | BINANCE | HYPERLIQUID")
 	fs.StringVar(&f.account, "account", "default", "realm account ID")
 	fs.StringVar(&f.strategyName, "strategy", "", courtStrategyUsage())
 	fs.StringVar(&f.barInterval, "bar-interval", "1d", "live bar interval: 1m | 5m | 15m | 1h | 1d | tick")

@@ -30,6 +30,8 @@ type singleHost struct {
 	cancelRetry   map[string]*cancelRetryState
 	lastCompactUs int64
 	startAvailUs  int64
+	clockOffsetUs int64
+	onchain       *OnChainCLOBTracker
 	nowFn         func() int64
 	ipc           *RealmIPCServer
 }
@@ -149,7 +151,8 @@ func initSingleHost(ctx context.Context, cfg SingleRealmConfig, realmDir string,
 	h := &singleHost{
 		cfg: cfg, realmDir: realmDir, reg: reg, ports: ports,
 		interner: spec.NewMutableInternerFrom(nil), cancelRetry: make(map[string]*cancelRetryState),
-		nowFn: func() int64 { return time.Now().UTC().UnixMicro() },
+		clockOffsetUs: cfg.ClockOffsetUs,
+		nowFn:         func() int64 { return time.Now().UTC().UnixMicro() },
 	}
 	for _, id := range cfg.Universe {
 		h.interner.Intern(id, cfg.Boards[id])
@@ -236,9 +239,12 @@ func (h *singleHost) initRuntimeAndWatchdog(snap RealmSnapshot, recs []WALRecord
 	if nonces == nil {
 		nonces = make(map[spec.VenueID]uint64)
 	}
-	nonces[h.cfg.Realm.VenueID] = maxNonceFromWAL(recs, h.cfg.Realm.VenueID, nonces[h.cfg.Realm.VenueID])
+	onchain := NewOnChainCLOBTracker(0, "", 0)
+	onchain.RestoreFromStep1(snap, recs, h.cfg.Realm.VenueID, nowUs)
+	nonces[h.cfg.Realm.VenueID] = max(nonces[h.cfg.Realm.VenueID], onchain.LastNonce())
 	h.state = st
 	h.watchdog = wd
+	h.onchain = onchain
 	h.lastReconcile = restoreLastReconciledLedgerUs(snap, st)
 	h.nonces = nonces
 	h.lastCompactUs = nowUs
@@ -276,14 +282,13 @@ func (h *singleHost) bootstrapOrRecover(ctx context.Context, bootReq *ledger.Boo
 			return err
 		}
 	}
-	step2 := &Step2Context{
-		Realm: h.cfg.Realm, State: h.state, WAL: h.wal, Interner: h.interner, Registry: h.reg,
-		Exec: h.ports.Exec, AlertSink: h.cfg.AlertSink, Universe: h.cfg.Universe,
-		CashTolerance: h.cfg.CashTolerance, LastReconciledLedgerUs: h.lastReconcile,
-		PollTimeout: h.cfg.PollTimeout, ClockOffsetUs: h.cfg.ClockOffsetUs, PositionRules: h.cfg.PositionRiskRules,
-	}
+	step2 := h.newStep2Context()
 	if err := RunStep2Reconcile(ctx, step2); err != nil {
 		return err
+	}
+	h.clockOffsetUs = step2.ClockOffsetUs
+	if h.onchain != nil && h.onchain.LastNonce() > h.nonces[h.cfg.Realm.VenueID] {
+		h.nonces[h.cfg.Realm.VenueID] = h.onchain.LastNonce()
 	}
 	if err := h.handleResetHaltIfRequested(nowUs); err != nil {
 		return err

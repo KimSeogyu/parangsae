@@ -221,6 +221,10 @@ type ScheduleCancelPort interface {
 	ScheduleCancel(ctx context.Context, ids []spec.InstrumentID, countdownMs int64) error
 }
 
+type ServerTimePort interface {
+	ServerTimeMs(ctx context.Context) (int64, error)
+}
+
 type SignedOrderPort interface {
 	PrepareAndSignOrder(req SubmitOrderReq) (SignedTx, error)
 	PrepareAndSignCancel(req CancelOrderReq) (SignedTx, error)

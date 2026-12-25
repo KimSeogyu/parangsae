@@ -2,15 +2,12 @@ package execution
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
-	"github.com/KimSeogyu/parangsae/internal/forward"
 	"github.com/KimSeogyu/parangsae/internal/runtime"
 	"github.com/KimSeogyu/parangsae/internal/spec"
 )
@@ -123,16 +120,25 @@ func runForceVenueFlatten(ctx context.Context, realmDir string, reg *spec.Regist
 	if req.Realm.VenueID == spec.VenueIDBinance && req.MarketType == "" {
 		return EmergencyFlattenResult{}, UsageError("--market-type required with --force-venue-state on BINANCE")
 	}
-	ports, err := req.PortFactory(req.Realm, req.MarketType)
+	mkt := req.MarketType
+	if mkt == "" && req.Realm.VenueID == spec.VenueIDHyperliquid {
+		mkt = spec.MarketPerp
+	}
+	ports, err := req.PortFactory(req.Realm, mkt)
 	if err != nil {
 		return EmergencyFlattenResult{}, err
 	}
-	if err := cancelVenueOpenOrders(ctx, req.Realm, ports.Exec); err != nil {
+	tr, offsetUs, err := prepareForceOnChain(ctx, forceSeedReq{realm: req.Realm, reg: reg, ports: ports, alert: req.AlertSink})
+	if err != nil {
+		return EmergencyFlattenResult{}, err
+	}
+	if err := cancelVenueOpenOrdersSigned(ctx, forceCancelReq{realm: req.Realm, ports: ports, tracker: tr, clockOffsetUs: offsetUs}); err != nil {
 		return EmergencyFlattenResult{}, err
 	}
 	nowUs := time.Now().UTC().UnixMicro()
 	sent, err := flattenForcePositions(ctx, forcePosReq{
-		realm: req.Realm, reg: reg, exec: ports.Exec, slip: defaultSlippage(req.MaxSlippageBps), nowUs: nowUs,
+		realm: req.Realm, reg: reg, exec: ports.Exec, signed: ports.Signed,
+		onchain: tr, clockOffsetUs: offsetUs, slip: defaultSlippage(req.MaxSlippageBps), nowUs: nowUs,
 	})
 	if err != nil {
 		return EmergencyFlattenResult{}, err
@@ -153,25 +159,15 @@ func runForceVenueFlatten(ctx context.Context, realmDir string, reg *spec.Regist
 	}, nil
 }
 
-func cancelVenueOpenOrders(ctx context.Context, realm spec.Realm, exec ExecutionPort) error {
-	openOrders, err := exec.QueryOpenOrders(ctx, nil)
-	if err != nil {
-		return err
-	}
-	for _, oo := range openOrders {
-		_ = exec.CancelOrder(ctx, CancelOrderReq{
-			Realm: realm, InstrumentID: oo.InstrumentID, ClientOrderID: oo.ClientOrderID, VenueOrderID: oo.VenueOrderID,
-		})
-	}
-	return nil
-}
-
 type forcePosReq struct {
-	realm spec.Realm
-	reg   *spec.Registry
-	exec  ExecutionPort
-	slip  fixed.Bps
-	nowUs int64
+	realm         spec.Realm
+	reg           *spec.Registry
+	exec          ExecutionPort
+	signed        SignedOrderPort
+	onchain       *OnChainCLOBTracker
+	clockOffsetUs int64
+	slip          fixed.Bps
+	nowUs         int64
 }
 
 func flattenForcePositions(ctx context.Context, r forcePosReq) (int, error) {
@@ -194,7 +190,7 @@ func flattenForcePositions(ctx context.Context, r forcePosReq) (int, error) {
 			fallback: pos.MarkPrice, slippage: r.slip, nowUs: r.nowUs,
 		})
 		cid := runtime.DeriveExternalClientOrderID(r.realm, "FORCE", uint64(i+1))
-		if _, err := r.exec.SubmitOrder(ctx, SubmitOrderReq{
+		if err := submitForceReduceOnlySigned(ctx, r, SubmitOrderReq{
 			Realm: r.realm, InstrumentID: pos.InstrumentID, ClientOrderID: cid,
 			Side: side, OrderType: spec.OrderLimit, TIF: spec.TIFIOC, Qty: qty,
 			LimitPrice: px, MarkPrice: markPx, MaxSlippageBps: r.slip, ReduceOnly: true,
@@ -204,42 +200,6 @@ func flattenForcePositions(ctx context.Context, r forcePosReq) (int, error) {
 		sent++
 	}
 	return sent, nil
-}
-
-type forceFlattenReportArgs struct {
-	realmDir string
-	realm    spec.Realm
-	nowUs    int64
-	sent     int
-	rem      int
-}
-
-func writeForceFlattenJSON(a forceFlattenReportArgs) error {
-	raw, err := json.Marshal(struct {
-		Realm              string `json:"realm"`
-		AvailUs            int64  `json:"avail_us"`
-		FlattenedOrders    int    `json:"flattened_orders"`
-		RemainingPositions int    `json:"remaining_positions"`
-	}{Realm: a.realm.String(), AvailUs: a.nowUs, FlattenedOrders: a.sent, RemainingPositions: a.rem})
-	if err != nil {
-		return err
-	}
-	return forward.WriteFileAtomic(filepath.Join(a.realmDir, "force_venue_flatten.json"), raw, 0o600, 0o700)
-}
-
-func walHeaderFromSnapshot(realm spec.Realm, snap RealmSnapshot) WALHeader {
-	hdr := WALHeader{Env: realm.Env, Venue: realm.VenueID, Account: realm.AccountID}
-	if len(snap.Sleeves) == 0 {
-		return hdr
-	}
-	hdr.Sleeves = make(map[string]WALSleeveHeader, len(snap.Sleeves))
-	for sid, ss := range snap.Sleeves {
-		hdr.Sleeves[sid] = WALSleeveHeader{
-			StrategyID: ss.StrategyID, CanonicalSpecSHA256: ss.CanonicalSpecSHA256,
-			StrategyCodeSHA256: ss.StrategyCodeSHA256,
-		}
-	}
-	return hdr
 }
 
 func runWALBackedOfflineFlatten(ctx context.Context, realmDir string, reg *spec.Registry, req EmergencyFlattenRequest) (EmergencyFlattenResult, error) {
@@ -265,7 +225,7 @@ func runWALBackedOfflineFlatten(ctx context.Context, realmDir string, reg *spec.
 		})
 	}
 	return runSingleOfflineFlatten(ctx, offlineSingleReq{
-		wal: wal, recs: recs, reg: reg, interner: interner, snap: snap, req: req, exec: ports.Exec, ids: ids,
+		wal: wal, recs: recs, reg: reg, interner: interner, snap: snap, req: req, ports: ports, ids: ids,
 	})
 }
 
@@ -273,6 +233,9 @@ func openFlattenPorts(req EmergencyFlattenRequest, ids []spec.InstrumentID) (Ven
 	mkt := req.MarketType
 	if mkt == "" && len(ids) > 0 {
 		mkt = ids[0].MarketType
+	}
+	if mkt == "" && req.Realm.VenueID == spec.VenueIDHyperliquid {
+		mkt = spec.MarketPerp
 	}
 	return req.PortFactory(req.Realm, mkt)
 }
@@ -284,18 +247,38 @@ type offlineSingleReq struct {
 	interner spec.MutableInterner
 	snap     RealmSnapshot
 	req      EmergencyFlattenRequest
-	exec     ExecutionPort
+	ports    VenuePorts
 	ids      []spec.InstrumentID
 }
 
 func runSingleOfflineFlatten(ctx context.Context, r offlineSingleReq) (EmergencyFlattenResult, error) {
-	st, err := restoreOfflineFlattenState(flattenRestoreReq{reg: r.reg, interner: r.interner, snap: r.snap, recs: r.recs, realm: r.req.Realm})
+	st, err := restoreOfflineFlattenState(flattenRestoreReq{
+		reg: r.reg, interner: r.interner, snap: r.snap, recs: r.recs, realm: r.req.Realm, provider: r.req.AssetSpecProvider,
+	})
 	if err != nil {
 		return EmergencyFlattenResult{}, err
 	}
+	var tr *OnChainCLOBTracker
+	var offsetUs int64
+	if r.ports.Signed != nil && IsOnChainCLOBVenue(r.reg, r.req.Realm.VenueID) {
+		tr, offsetUs, err = seedTrackerForOffline(ctx, offlineSeedReq{Exec: r.ports.Exec, Snap: r.snap, Recs: r.recs, Venue: r.req.Realm.VenueID})
+		if err != nil {
+			sendAlert(ctx, r.req.AlertSink, AlertEvent{
+				Severity: "CRITICAL", Code: "clock_drift", Message: err.Error(),
+				Realm: r.req.Realm, AvailUs: time.Now().UTC().UnixMicro(), Correlation: spec.CorrelationEnvelope{Realm: r.req.Realm},
+			})
+			return EmergencyFlattenResult{}, err
+		}
+		if err := waitOfflineMemberInflight(ctx, offlineWaitReq{
+			ports: r.ports, reg: r.reg, st: st, realm: r.req.Realm, offsetUs: offsetUs,
+		}); err != nil {
+			return EmergencyFlattenResult{}, err
+		}
+	}
 	s2 := &Step2Context{
 		Realm: r.req.Realm, State: st, WAL: r.wal, Interner: r.interner, Registry: r.reg,
-		Exec: r.exec, AlertSink: r.req.AlertSink, Universe: r.ids, LastReconciledLedgerUs: restoreLastReconciledLedgerUs(r.snap, st),
+		Exec: r.ports.Exec, Signed: r.ports.Signed, OnChain: tr, ClockOffsetUs: offsetUs,
+		AlertSink: r.req.AlertSink, Universe: r.ids, LastReconciledLedgerUs: restoreLastReconciledLedgerUs(r.snap, st),
 	}
 	if err := RunStep2Reconcile(ctx, s2); err != nil {
 		return EmergencyFlattenResult{}, err
@@ -303,12 +286,13 @@ func runSingleOfflineFlatten(ctx context.Context, r offlineSingleReq) (Emergency
 	nowUs := time.Now().UTC().UnixMicro()
 	sent, err := executeStateFlatten(ctx, flattenCtx{
 		realm: r.req.Realm, state: st, wal: r.wal, interner: r.interner, reg: r.reg,
-		exec: r.exec, alert: r.req.AlertSink, slip: defaultSlippage(r.req.MaxSlippageBps), nowUs: nowUs,
+		exec: r.ports.Exec, signed: r.ports.Signed, onchain: tr, clockOffsetUs: s2.ClockOffsetUs,
+		alert: r.req.AlertSink, slip: defaultSlippage(r.req.MaxSlippageBps), nowUs: nowUs,
 	})
 	if err != nil {
 		return EmergencyFlattenResult{}, err
 	}
-	rem, err := countRemainingBrokerPositions(ctx, r.exec)
+	rem, err := countRemainingBrokerPositions(ctx, r.ports.Exec)
 	if err != nil {
 		return EmergencyFlattenResult{}, err
 	}

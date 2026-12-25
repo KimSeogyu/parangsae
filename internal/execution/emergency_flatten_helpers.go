@@ -2,10 +2,13 @@ package execution
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
+	"path/filepath"
 	"time"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/forward"
 	"github.com/KimSeogyu/parangsae/internal/ledger"
 	"github.com/KimSeogyu/parangsae/internal/runtime"
 	"github.com/KimSeogyu/parangsae/internal/spec"
@@ -211,7 +214,7 @@ type multiFlattenReq struct {
 }
 
 func restoreOfflineMultiHost(r multiFlattenReq) (*MultiSleeveHost, error) {
-	host, err := NewMultiSleeveHost(r.req.Realm, r.reg, r.interner, nil)
+	host, err := NewMultiSleeveHost(r.req.Realm, r.reg, r.interner, r.req.AssetSpecProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -224,8 +227,15 @@ func restoreOfflineMultiHost(r multiFlattenReq) (*MultiSleeveHost, error) {
 	if ids := r.snap.AppliedLedgerEventIDs[r.req.Realm]; ids != nil {
 		host.AppliedEventIDs = maps.Clone(ids)
 	}
+	marginRules := map[spec.VenueID]spec.MarginRule{
+		r.req.Realm.VenueID: lookupMarginRule(r.req.AssetSpecProvider, r.req.Realm.VenueID),
+	}
 	for sid, ss := range r.snap.Sleeves {
-		rcfg := runtime.RunConfig{Mode: runtime.RunModeOnline, Registry: r.reg, Interner: r.interner, DefaultRealm: r.req.Realm, DefaultSleeveID: sid}
+		rcfg := runtime.RunConfig{
+			Mode: runtime.RunModeOnline, Registry: r.reg, Interner: r.interner,
+			DefaultRealm: r.req.Realm, DefaultSleeveID: sid,
+			AssetSpecProvider: r.req.AssetSpecProvider, MarginRules: marginRules,
+		}
 		st, err := runtime.NewRuntimeState(rcfg, noopFlattenStrategy{})
 		if err != nil {
 			return nil, err
@@ -281,4 +291,25 @@ func runMultiOfflineFlatten(ctx context.Context, r multiFlattenReq) (EmergencyFl
 		return EmergencyFlattenResult{}, err
 	}
 	return EmergencyFlattenResult{FlattenedOrders: sent, RemainingPositions: map[spec.Realm]int{r.req.Realm: rem}, OfflinePath: true}, nil
+}
+
+type forceFlattenReportArgs struct {
+	realmDir string
+	realm    spec.Realm
+	nowUs    int64
+	sent     int
+	rem      int
+}
+
+func writeForceFlattenJSON(a forceFlattenReportArgs) error {
+	raw, err := json.Marshal(struct {
+		Realm              string `json:"realm"`
+		AvailUs            int64  `json:"avail_us"`
+		FlattenedOrders    int    `json:"flattened_orders"`
+		RemainingPositions int    `json:"remaining_positions"`
+	}{Realm: a.realm.String(), AvailUs: a.nowUs, FlattenedOrders: a.sent, RemainingPositions: a.rem})
+	if err != nil {
+		return err
+	}
+	return forward.WriteFileAtomic(filepath.Join(a.realmDir, "force_venue_flatten.json"), raw, 0o600, 0o700)
 }

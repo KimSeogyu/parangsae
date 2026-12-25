@@ -14,6 +14,7 @@ import (
 
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/hlmargin"
 	"github.com/KimSeogyu/parangsae/internal/spec"
 )
 
@@ -34,7 +35,7 @@ func parseFlattenFlags(args []string) (flattenFlags, error) {
 	fs := flag.NewFlagSet("emergency-flatten", flag.ContinueOnError)
 	var f flattenFlags
 	fs.StringVar(&f.realmRaw, "realm", "", "required target realm <env>/<venue>/<account>")
-	fs.StringVar(&f.marketTypeRaw, "market-type", "", "market type (spot | perp; required for BINANCE --force-venue-state or empty interner)")
+	fs.StringVar(&f.marketTypeRaw, "market-type", "", "market type (spot | perp; required for BINANCE --force-venue-state or empty interner, defaults to perp for HYPERLIQUID --force-venue-state)")
 	fs.StringVar(&f.hedgeGroupPath, "hedge-group-config", "", "multi-realm hedge group configuration JSON path")
 	fs.StringVar(&f.realmRoot, "realm-root", "./.parangsae_data/realms", "root directory for isolated realm WAL and snapshot state")
 	fs.StringVar(&f.specDir, "spec-dir", "spec/markets", "market specification directory")
@@ -114,46 +115,61 @@ func buildFlattenRequest(f flattenFlags, env liveEnv, logger *slog.Logger) (exec
 		}
 	}
 	specDir := resolveLiveSpecDir(f.specDir, f.specDirSet)
-	maps, barInterval, ok := resolveFlattenGroupMaps(f.hedgeGroupPath, realm, logger)
+	grpMeta, ok := resolveFlattenGroupMaps(f.hedgeGroupPath, realm, logger)
 	if !ok {
 		return execution.EmergencyFlattenRequest{}, false
 	}
 	pf, err := buildLivePortFactory(portBuildOpts{
 		env: env, reg: reg, specDir: specDir, realmRoot: f.realmRoot,
-		barInterval: barInterval, pollTimeout: f.timeout,
-		realmUniverses: maps.universes, realmBoards: maps.boards,
+		barInterval: grpMeta.barInterval, pollTimeout: f.timeout,
+		realmUniverses: grpMeta.maps.universes, realmBoards: grpMeta.maps.boards,
 	})
 	if err != nil {
 		logger.Error("configure venue ports failed", "err", err)
 		return execution.EmergencyFlattenRequest{}, false
 	}
+	var assetProv spec.AssetSpecProvider
+	if realm.VenueID == spec.VenueIDHyperliquid || grpMeta.hasHL {
+		assetProv = hlmargin.NewProvider()
+	}
 	return execution.EmergencyFlattenRequest{
-		RealmRoot:       f.realmRoot,
-		Realm:           realm,
-		MarketType:      mkt,
-		HedgeGroupPath:  strings.TrimSpace(f.hedgeGroupPath),
-		SpecDir:         specDir,
-		Registry:        reg,
-		ReduceOnly:      f.reduceOnly,
-		MaxSlippageBps:  fixed.MustBps(f.maxSlippageBps),
-		ForceVenueState: f.forceVenueState,
-		Timeout:         f.timeout,
-		PortFactory:     pf,
-		AlertSink:       resolveLiveAlertSink(env, f.realmRoot, realm.Env),
+		RealmRoot:         f.realmRoot,
+		Realm:             realm,
+		MarketType:        mkt,
+		HedgeGroupPath:    strings.TrimSpace(f.hedgeGroupPath),
+		SpecDir:           specDir,
+		Registry:          reg,
+		AssetSpecProvider: assetProv,
+		ReduceOnly:        f.reduceOnly,
+		MaxSlippageBps:    fixed.MustBps(f.maxSlippageBps),
+		ForceVenueState:   f.forceVenueState,
+		Timeout:           f.timeout,
+		PortFactory:       pf,
+		AlertSink:         resolveLiveAlertSink(env, f.realmRoot, realm.Env),
 	}, true
 }
 
-func resolveFlattenGroupMaps(path string, realm spec.Realm, logger *slog.Logger) (groupPortMaps, string, bool) {
+type flattenGroupMeta struct {
+	maps        groupPortMaps
+	barInterval string
+	hasHL       bool
+}
+
+func resolveFlattenGroupMaps(path string, realm spec.Realm, logger *slog.Logger) (flattenGroupMeta, bool) {
 	trimmed := strings.TrimSpace(path)
 	if trimmed == "" {
-		return groupPortMaps{}, "", true
+		return flattenGroupMeta{}, true
 	}
 	doc, err := execution.ParseHedgeGroupConfig(trimmed, realm.Env)
 	if err != nil {
 		logger.Error("invalid --hedge-group-config", "err", err)
-		return groupPortMaps{}, "", false
+		return flattenGroupMeta{}, false
 	}
-	return buildGroupPortMaps(doc.Legs), doc.BarInterval, true
+	return flattenGroupMeta{
+		maps:        buildGroupPortMaps(doc.Legs),
+		barInterval: doc.BarInterval,
+		hasHL:       hedgeGroupHasVenue(doc, spec.VenueIDHyperliquid),
+	}, true
 }
 
 func validateFlattenIdentity(f flattenFlags, logger *slog.Logger) (spec.Realm, spec.MarketType, bool) {
@@ -171,6 +187,9 @@ func validateFlattenIdentity(f flattenFlags, logger *slog.Logger) (spec.Realm, s
 		return spec.Realm{}, "", false
 	}
 	mkt := spec.MarketType(strings.TrimSpace(f.marketTypeRaw))
+	if mkt == "" && realm.VenueID == spec.VenueIDHyperliquid && f.forceVenueState {
+		mkt = spec.MarketPerp
+	}
 	if mkt != "" && !validMarketTypeForVenue(realm.VenueID, mkt) {
 		logger.Error("invalid --market-type for venue", "venue", realm.VenueID, "market_type", mkt)
 		return spec.Realm{}, "", false
@@ -184,6 +203,8 @@ func validMarketTypeForVenue(venue spec.VenueID, mkt spec.MarketType) bool {
 		return mkt == spec.MarketEquity || mkt == spec.MarketETF
 	case spec.VenueIDBinance:
 		return mkt == spec.MarketSpot || mkt == spec.MarketPerp
+	case spec.VenueIDHyperliquid:
+		return mkt == spec.MarketPerp
 	default:
 		return false
 	}

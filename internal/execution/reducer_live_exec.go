@@ -48,6 +48,9 @@ func (h *singleHost) drainOnce(ctx context.Context) error {
 
 func (h *singleHost) runPeriodicMaintenance(ctx context.Context) error {
 	nowUs := h.nowUs()
+	if err := h.syncSingleClockOffset(ctx, nowUs); err != nil {
+		return err
+	}
 	if err := h.pollActiveOrders(ctx); err != nil {
 		return err
 	}
@@ -57,8 +60,8 @@ func (h *singleHost) runPeriodicMaintenance(ctx context.Context) error {
 	if err := h.processCancelRetries(ctx, nowUs); err != nil {
 		return err
 	}
-	if h.ports.ScheduleCancel != nil && !h.state.IsHalted(h.cfg.Realm) {
-		_ = h.ports.ScheduleCancel.ScheduleCancel(ctx, h.cfg.Universe, 10_000)
+	if err := h.dispatchSingleScheduleCancel(ctx, nowUs); err != nil {
+		return err
 	}
 	if err := h.evaluatePostFeedSafety(ctx, nowUs); err != nil {
 		return err
@@ -113,6 +116,9 @@ func (h *singleHost) dispatchSubmitIntent(ctx context.Context, bi runtime.BoundI
 }
 
 func (h *singleHost) sendSubmitIntent(ctx context.Context, bi runtime.BoundIntent, dispatchEpoch uint64, nowUs int64) error {
+	if h.ports.Signed != nil && IsOnChainCLOBVenue(h.reg, h.cfg.Realm.VenueID) && h.onchain != nil {
+		return h.sendOnChainSubmitIntent(ctx, bi, dispatchEpoch, nowUs)
+	}
 	key := h.interner.Intern(bi.Intent.InstrumentID, h.cfg.Boards[bi.Intent.InstrumentID])
 	ts := timeline.Timestamps{SourceEvent: nowUs, SourceAvailable: nowUs, LocalReceived: nowUs}
 	h.nonces[h.cfg.Realm.VenueID]++
@@ -149,15 +155,6 @@ func (h *singleHost) execSubmitOnPort(ctx context.Context, bi runtime.BoundInten
 		if err != nil {
 			return SubmitOrderResp{}, err
 		}
-		nowUs := h.nowUs()
-		ts := timeline.Timestamps{SourceEvent: nowUs, SourceAvailable: nowUs, LocalReceived: nowUs}
-		key := h.interner.Intern(bi.Intent.InstrumentID, "")
-		signedFact := timeline.NewControlFact(ts, timeline.FactOrderDispatched, key, timeline.ControlMeta{
-			ControlSource: timeline.ControlSourceOperator, OrderAction: timeline.OrderActionSubmit,
-			RealmKey: bi.Intent.Realm.String(), SleeveID: bi.Intent.SleeveID,
-			ClientOrderID: bi.ClientOrderID, Nonce: nonce, ExpiresAfterMs: tx.ExpiresAfterMs,
-		})
-		_ = h.commitAndStepControl(signedFact, WALKindPreSubmit, spec.StateSigned)
 		return h.ports.Signed.BroadcastSigned(ctx, tx)
 	}
 	return h.ports.Exec.SubmitOrder(ctx, req)
@@ -234,6 +231,9 @@ func (h *singleHost) dispatchCancelIntent(ctx context.Context, bi runtime.BoundI
 }
 
 func (h *singleHost) sendWorkingCancel(ctx context.Context, wo runtime.WorkingOrderView, key uint32, ts timeline.Timestamps) error {
+	if h.ports.Signed != nil && IsOnChainCLOBVenue(h.reg, h.cfg.Realm.VenueID) && h.onchain != nil {
+		return h.sendOnChainWorkingCancel(ctx, wo, key, ts)
+	}
 	f := timeline.NewControlFact(ts, timeline.FactOrderDispatched, key, timeline.ControlMeta{
 		ControlSource: timeline.ControlSourceOperator, OrderAction: timeline.OrderActionCancel,
 		CancelStage: timeline.CancelStageDispatched, CancelSticky: true,

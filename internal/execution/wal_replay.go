@@ -10,6 +10,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/ledger"
 	"github.com/KimSeogyu/parangsae/internal/runtime"
 	"github.com/KimSeogyu/parangsae/internal/spec"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
 func loadOrInitRealmWAL(realmDir string, snap RealmSnapshot, expectedHdr WALHeader) (*FramedLog, []WALRecord, error) {
@@ -251,8 +252,17 @@ func maxNonceFromWAL(recs []WALRecord, venue spec.VenueID, base uint64) uint64 {
 }
 
 func replaySingleRealmStep1(st *runtime.RuntimeState, interner spec.MutableInterner, recs []WALRecord) error {
+	instCache := make(map[instBoardCacheKey]uint32, 8)
 	for _, rec := range recs {
-		f, isFact, err := DecodeWALRecordToFact(rec, interner)
+		var f timeline.Fact
+		var isFact bool
+		var err error
+		if rec.Kind == WALKindFACT {
+			f, err = decodeMarketFactPayloadCached(rec.PayloadJSON, interner, instCache)
+			isFact = err == nil
+		} else {
+			f, isFact, err = DecodeWALRecordToFact(rec, interner)
+		}
 		if err != nil {
 			return err
 		}
@@ -264,4 +274,19 @@ func replaySingleRealmStep1(st *runtime.RuntimeState, interner spec.MutableInter
 		}
 	}
 	return nil
+}
+
+func walHeaderFromSnapshot(realm spec.Realm, snap RealmSnapshot) WALHeader {
+	hdr := WALHeader{Env: realm.Env, Venue: realm.VenueID, Account: realm.AccountID}
+	if len(snap.Sleeves) == 0 {
+		return hdr
+	}
+	hdr.Sleeves = make(map[string]WALSleeveHeader, len(snap.Sleeves))
+	for sid, ss := range snap.Sleeves {
+		hdr.Sleeves[sid] = WALSleeveHeader{
+			StrategyID: ss.StrategyID, CanonicalSpecSHA256: ss.CanonicalSpecSHA256,
+			StrategyCodeSHA256: ss.StrategyCodeSHA256,
+		}
+	}
+	return hdr
 }

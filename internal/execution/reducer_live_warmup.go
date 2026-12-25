@@ -268,7 +268,7 @@ func (h *singleHost) processFeedEvent(ctx context.Context, ev FeedEvent) error {
 		}
 	}
 	key := h.interner.Intern(ev.InstrumentID, ev.Board)
-	f := ev.Fact
+	f := resolveFeedFactCloid(h.state, h.reg, h.cfg.Realm, ev.Fact)
 	f.InstrumentKey = key
 	if err := h.commitFactAndStep(f); err != nil {
 		return err

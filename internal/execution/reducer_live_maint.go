@@ -57,11 +57,50 @@ func (h *singleHost) processCancelRetries(ctx context.Context, nowUs int64) erro
 func (h *singleHost) newStep2Context() *Step2Context {
 	return &Step2Context{
 		Realm: h.cfg.Realm, State: h.state, WAL: h.wal, Interner: h.interner, Registry: h.reg,
-		Exec: h.ports.Exec, AlertSink: h.cfg.AlertSink, Universe: h.cfg.Universe,
+		Exec: h.ports.Exec, Signed: h.ports.Signed, OnChain: h.onchain,
+		AlertSink: h.cfg.AlertSink, Universe: h.cfg.Universe,
 		CashTolerance: h.cfg.CashTolerance, LastReconciledLedgerUs: h.lastReconcile,
-		PollTimeout: h.cfg.PollTimeout, ClockOffsetUs: h.cfg.ClockOffsetUs,
+		PollTimeout: h.cfg.PollTimeout, ClockOffsetUs: h.clockOffsetUs,
 		PositionRules: h.cfg.PositionRiskRules, NowFn: h.nowFn,
 	}
+}
+
+func (h *singleHost) syncSingleClockOffset(ctx context.Context, nowUs int64) error {
+	offset, err := refreshClockOffset(ctx, h.ports.Exec, h.clockOffsetUs, nowUs)
+	if err != nil {
+		return err
+	}
+	h.clockOffsetUs = offset
+	if IsOnChainCLOBVenue(h.reg, h.cfg.Realm.VenueID) {
+		if derr := ValidateClockOffset(offset); derr != nil {
+			return h.triggerWatchdogHalt(ctx, "clock_drift", derr.Error(), runtime.HaltClockDrift)
+		}
+	}
+	return nil
+}
+
+func (h *singleHost) dispatchSingleScheduleCancel(ctx context.Context, nowUs int64) error {
+	if h.state.IsHalted(h.cfg.Realm) {
+		return nil
+	}
+	if h.ports.ScheduleCancel != nil {
+		_ = h.ports.ScheduleCancel.ScheduleCancel(ctx, h.cfg.Universe, 10_000)
+		return nil
+	}
+	if h.ports.Signed == nil || !IsOnChainCLOBVenue(h.reg, h.cfg.Realm.VenueID) || h.onchain == nil {
+		return nil
+	}
+	return dispatchOnChainScheduleCancel(ctx, onchainSchedReq{
+		Realm: h.cfg.Realm, Exec: h.ports.Exec, Signed: h.ports.Signed, Tracker: h.onchain,
+		Nonces: h.nonces, ClockOffsetUs: h.clockOffsetUs, NowUs: nowUs,
+		CommitFn: h.commitAndStepControl,
+		FallbackFn: func(reason string) {
+			sendAlert(ctx, h.cfg.AlertSink, AlertEvent{
+				Severity: "WARN", Code: "schedule_cancel_fallback", Message: reason,
+				Realm: h.cfg.Realm, AvailUs: nowUs, Correlation: spec.CorrelationEnvelope{Realm: h.cfg.Realm},
+			})
+		},
+	})
 }
 
 func (h *singleHost) reconcileCancelNotFound(ctx context.Context, wo runtime.WorkingOrderView, key uint32, ts timeline.Timestamps) error {
@@ -123,10 +162,19 @@ func (h *singleHost) maybeCompact(nowUs int64) error {
 	if !ShouldCompact(h.wal, nowUs, h.lastCompactUs, ccfg) {
 		return nil
 	}
+	var schedDate string
+	var schedCount int
+	if h.onchain != nil {
+		schedDate, schedCount = h.onchain.ScheduleCancelState()
+		if h.onchain.LastNonce() > h.nonces[h.cfg.Realm.VenueID] {
+			h.nonces[h.cfg.Realm.VenueID] = h.onchain.LastNonce()
+		}
+	}
 	newWAL, err := CompactSingleRealm(CompactSingleRequest{
 		RealmDir: h.realmDir, WAL: h.wal, State: h.state, Interner: h.interner,
 		Realm: h.cfg.Realm, Header: h.header, LastReconciledLedgerUs: h.lastReconcile,
-		Nonces: h.nonces, NowUs: nowUs, RetentionDays: ccfg.RetentionDays,
+		Nonces: h.nonces, ScheduleCancelDate: schedDate, ScheduleCancelCount: schedCount,
+		NowUs: nowUs, RetentionDays: ccfg.RetentionDays,
 	})
 	if err != nil {
 		return err

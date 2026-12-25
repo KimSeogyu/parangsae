@@ -231,7 +231,7 @@ func (h *groupHost) reconcileReduceOnlyResp(ctx context.Context, a roRespArgs) (
 		InstrumentID: a.leg.InstrumentID, ClientOrderID: a.cid, VenueOrderID: a.resp.VenueOrderID, SubmittedAtUs: a.nowUs,
 	})
 	if qerr != nil {
-		if wo, ok := h.state.OrderIncludingTerminal(a.cid); ok && wo.State == spec.StateDispatching {
+		if wo, ok := h.state.OrderIncludingTerminal(a.cid); ok && (wo.State == spec.StateDispatching || wo.State == spec.StateSigned || wo.State == spec.StateSubmitted) {
 			ts := timeline.Timestamps{SourceEvent: a.nowUs, SourceAvailable: a.nowUs, LocalReceived: a.nowUs}
 			uf := timeline.NewControlFact(ts, timeline.FactOrderUnknown, a.key, timeline.ControlMeta{
 				ControlSource: timeline.ControlSourceOperator, OrderAction: timeline.OrderActionSubmit,

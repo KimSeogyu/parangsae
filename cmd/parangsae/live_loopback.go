@@ -20,7 +20,7 @@ func withLoopbackLiveEndpoints(base *spec.Registry, specDir string, env liveEnv)
 	if base == nil {
 		return nil, execution.UsageError("nil spec registry")
 	}
-	if env.kisBaseURL == "" && env.binanceRESTURL == "" && env.binanceWSURL == "" && env.binanceWSAPIURL == "" {
+	if env.kisBaseURL == "" && env.binanceRESTURL == "" && env.binanceWSURL == "" && env.binanceWSAPIURL == "" && env.hlRESTURL == "" && env.hlWSURL == "" {
 		return base, nil
 	}
 	raw, err := loadRawSpecSlices(specDir)
@@ -83,18 +83,25 @@ func decodeFSJSON(fsys fs.FS, name string, dst any) error {
 func patchLoopbackVenues(venues []spec.VenueSpec, env liveEnv) ([]spec.VenueSpec, error) {
 	out := slices.Clone(venues)
 	for i := range out {
-		if out[i].VenueID == spec.VenueIDKRX && env.kisBaseURL != "" {
-			if err := appendLoopbackToVenue(&out[i], env.kisBaseURL, true); err != nil {
-				return nil, err
-			}
-		}
-		if out[i].VenueID == spec.VenueIDBinance {
-			if err := patchBinanceLoopback(&out[i], env); err != nil {
-				return nil, err
-			}
+		if err := patchOneLoopbackVenue(&out[i], env); err != nil {
+			return nil, err
 		}
 	}
 	return out, nil
+}
+
+func patchOneLoopbackVenue(v *spec.VenueSpec, env liveEnv) error {
+	switch v.VenueID {
+	case spec.VenueIDKRX:
+		if env.kisBaseURL != "" {
+			return appendLoopbackToVenue(v, env.kisBaseURL, "/oauth2/tokenP")
+		}
+	case spec.VenueIDBinance:
+		return patchBinanceLoopback(v, env)
+	case spec.VenueIDHyperliquid:
+		return patchHyperliquidLoopback(v, env)
+	}
+	return nil
 }
 
 func patchBinanceLoopback(v *spec.VenueSpec, env liveEnv) error {
@@ -102,14 +109,28 @@ func patchBinanceLoopback(v *spec.VenueSpec, env liveEnv) error {
 		if raw == "" {
 			continue
 		}
-		if err := appendLoopbackToVenue(v, raw, false); err != nil {
+		if err := appendLoopbackToVenue(v, raw, ""); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func appendLoopbackToVenue(v *spec.VenueSpec, rawURL string, withKISToken bool) error {
+func patchHyperliquidLoopback(v *spec.VenueSpec, env liveEnv) error {
+	if env.hlRESTURL != "" {
+		if err := appendLoopbackToVenue(v, env.hlRESTURL, "/info"); err != nil {
+			return err
+		}
+	}
+	if env.hlWSURL != "" {
+		if err := appendLoopbackToVenue(v, env.hlWSURL, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func appendLoopbackToVenue(v *spec.VenueSpec, rawURL, readPostPath string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || !venuehttp.IsLoopbackHost(u.Hostname()) {
 		return execution.UsageError(fmt.Sprintf("invalid non-loopback test URL %q", rawURL))
@@ -122,12 +143,13 @@ func appendLoopbackToVenue(v *spec.VenueSpec, rawURL string, withKISToken bool) 
 	for _, envName := range []spec.Env{spec.EnvPaper, spec.EnvLive} {
 		v.AllowedEndpointsByEnv[envName] = append(slices.Clone(v.AllowedEndpointsByEnv[envName]), ep)
 	}
-	if withKISToken {
+	if readPostPath != "" {
 		v.ReadOrAuthPostEndpointsByEnv = maps.Clone(v.ReadOrAuthPostEndpointsByEnv)
 		if v.ReadOrAuthPostEndpointsByEnv == nil {
 			v.ReadOrAuthPostEndpointsByEnv = make(map[spec.Env][]spec.EndpointSpec)
 		}
-		tokEP := spec.EndpointSpec{Scheme: u.Scheme, Host: u.Host, Path: "/oauth2/tokenP"}
+		basePath := strings.TrimRight(u.Path, "/")
+		tokEP := spec.EndpointSpec{Scheme: u.Scheme, Host: u.Host, Path: basePath + readPostPath}
 		for _, envName := range []spec.Env{spec.EnvPaper, spec.EnvLive} {
 			v.ReadOrAuthPostEndpointsByEnv[envName] = append(slices.Clone(v.ReadOrAuthPostEndpointsByEnv[envName]), tokEP)
 		}

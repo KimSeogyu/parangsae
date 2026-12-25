@@ -58,6 +58,8 @@ type CompactSingleRequest struct {
 	Header                 WALHeader
 	LastReconciledLedgerUs map[spec.Realm]int64
 	Nonces                 map[spec.VenueID]uint64
+	ScheduleCancelDate     string
+	ScheduleCancelCount    int
 	NowUs                  int64
 	RetentionDays          int
 }
@@ -133,6 +135,8 @@ func buildCompactedSingleSnapshot(req CompactSingleRequest, stSnap runtime.State
 		SavedAtUtcUs:           req.NowUs,
 		LastReconciledLedgerUs: req.LastReconciledLedgerUs,
 		LastNonceByVenue:       req.Nonces,
+		ScheduleCancelDate:     req.ScheduleCancelDate,
+		ScheduleCancelCount:    req.ScheduleCancelCount,
 	}
 	applyRuntimeSnapshotToRealm(&snap, stSnap)
 	ensureSnapshotNonNilMaps(&snap)

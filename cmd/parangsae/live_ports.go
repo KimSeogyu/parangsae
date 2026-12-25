@@ -14,6 +14,7 @@ import (
 	"github.com/KimSeogyu/parangsae/internal/secrets"
 	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/venue/binance"
+	"github.com/KimSeogyu/parangsae/internal/venue/hyperliquid"
 	"github.com/KimSeogyu/parangsae/internal/venue/kis"
 )
 
@@ -28,6 +29,8 @@ type liveEnv struct {
 	binanceRESTURL  string
 	binanceWSURL    string
 	binanceWSAPIURL string
+	hlRESTURL       string
+	hlWSURL         string
 }
 
 type portBuildOpts struct {
@@ -73,6 +76,8 @@ func buildLivePortFactory(opts portBuildOpts) (execution.PortFactory, error) {
 			return buildKRXVenePorts(scoped, realm)
 		case spec.VenueIDBinance:
 			return buildBinanceVenuePorts(scoped, realm, marketType)
+		case spec.VenueIDHyperliquid:
+			return buildHyperliquidVenuePorts(scoped, realm, marketType)
 		default:
 			return execution.VenuePorts{}, execution.UsageError(fmt.Sprintf("unsupported live venue %s", realm.VenueID))
 		}
@@ -182,6 +187,33 @@ func buildBinanceVenuePorts(opts portBuildOpts, realm spec.Realm, marketType spe
 		cfg.WSAPIBaseURL = opts.env.binanceWSAPIURL
 	}
 	ports, err := binance.NewVenuePorts(cfg)
+	if err != nil {
+		return execution.VenuePorts{}, execution.UsageError(err.Error())
+	}
+	if opts.once && ports.Feed != nil {
+		ports.Feed = &onceFeedSource{inner: ports.Feed}
+	}
+	return ports, nil
+}
+
+func buildHyperliquidVenuePorts(opts portBuildOpts, realm spec.Realm, marketType spec.MarketType) (execution.VenuePorts, error) {
+	if marketType != "" && marketType != spec.MarketPerp {
+		return execution.VenuePorts{}, execution.UsageError(fmt.Sprintf("HYPERLIQUID requires perp market_type, got %q", marketType))
+	}
+	cfg, err := hyperliquid.LoadConfigFromStore(opts.store, realm, spec.MarketPerp, opts.reg)
+	if err != nil {
+		return execution.VenuePorts{}, execution.UsageError(err.Error())
+	}
+	cfg.Universe = filterUniverseByMarket(opts.universe, spec.MarketPerp)
+	cfg.BarInterval = opts.barInterval
+	cfg.HTTPTimeout = opts.pollTimeout
+	if opts.env.hlRESTURL != "" {
+		cfg.RESTBaseURL = opts.env.hlRESTURL
+	}
+	if opts.env.hlWSURL != "" {
+		cfg.WSBaseURL = opts.env.hlWSURL
+	}
+	ports, err := hyperliquid.NewVenuePorts(cfg)
 	if err != nil {
 		return execution.VenuePorts{}, execution.UsageError(err.Error())
 	}

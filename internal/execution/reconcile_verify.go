@@ -264,50 +264,43 @@ func (c *Step2Context) trimPositionReq(ctx context.Context, a posTrimArgs) error
 	return c.submitRuleTrimOrder(ctx, a, side, trimQty)
 }
 
-func minRuleCap(rules []spec.PositionRiskRule, pctx spec.PositionRiskContext) *fixed.Int128 {
-	var best *fixed.Int128
-	for _, r := range rules {
-		lim, err := r.MaxPositionAbsQty(pctx)
-		if err != nil || lim == nil {
-			continue
-		}
-		if best == nil || lim.Cmp(*best) < 0 {
-			cp := *lim
-			best = &cp
-		}
-	}
-	return best
-}
-
 func (c *Step2Context) submitRuleTrimOrder(ctx context.Context, a posTrimArgs, side spec.Side, trimQty fixed.Int128) error {
 	px := resolveFlattenLimitPx(flattenPxReq{
 		reg: c.Registry, id: a.pos.InstrumentID, side: side,
 		mark: a.pos.MarkPrice, slippage: fixed.MustBps(500), nowUs: a.nowUs,
 	})
-	sid := "DEFAULT"
-	var seq uint64 = 1
-	if c.State != nil {
-		seq = c.State.ExternalOrderSeq() + 1
-	} else if c.Sleeves != nil && len(c.Sleeves.SortedSleeveIDs()) > 0 {
-		sid = c.Sleeves.SortedSleeveIDs()[0]
-		seq = c.Sleeves.Sleeves[sid].State.ExternalOrderSeq() + 1
-	}
+	sid, seq := c.nextTrimSleeveAndSeq()
 	cid := runtime.DeriveExternalClientOrderID(c.Realm, sid, seq)
 	key := c.Interner.Intern(a.pos.InstrumentID, "")
-	ts := timeline.Timestamps{SourceEvent: a.nowUs, SourceAvailable: a.nowUs, LocalReceived: a.nowUs}
-	f := timeline.NewControlFact(ts, timeline.FactExternalOrderSubmitted, key, timeline.ControlMeta{
-		ControlSource: timeline.ControlSourceReconcile, OrderAction: timeline.OrderActionSubmit,
-		RealmKey: c.Realm.String(), SleeveID: sid, ClientOrderID: cid,
-		Side: encodeSideUint8(side), OrderType: encodeOrderTypeUint8(spec.OrderLimit), TIF: encodeTIFUint8(spec.TIFIOC),
-		ReduceOnly: true, Qty: trimQty, LimitPrice: px, SubmittedAtUs: a.nowUs,
-	})
-	if err := c.commitAndStepControl(f, WALKindPreSubmit, spec.StateDispatching); err != nil {
-		return err
-	}
-	_, err := c.Exec.SubmitOrder(ctx, SubmitOrderReq{
+	req := SubmitOrderReq{
 		Realm: c.Realm, InstrumentID: a.pos.InstrumentID, ClientOrderID: cid,
 		Side: side, OrderType: spec.OrderLimit, TIF: spec.TIFIOC, Qty: trimQty, LimitPrice: px,
 		MarkPrice: a.pos.MarkPrice, MaxSlippageBps: fixed.MustBps(500), ReduceOnly: true,
-	})
-	return err
+	}
+	onchain := c.Signed != nil && IsOnChainCLOBVenue(c.Registry, c.Realm.VenueID) && c.OnChain != nil
+	if onchain {
+		nonce, exp, err := c.OnChain.NextOrderNonce(a.nowUs, c.ClockOffsetUs)
+		if err != nil {
+			_ = c.latchClockDriftHalt(ctx, err.Error(), a.nowUs)
+			return err
+		}
+		req.Nonce, req.ExpiresAfterMs = nonce, exp
+	}
+	tx, err := c.prepareSignedTrimTx(req, onchain)
+	if err != nil {
+		return err
+	}
+	preState := spec.StateDispatching
+	if onchain {
+		preState = spec.StateSigned
+	}
+	f := buildTrimControlFact(req, key, sid, a.nowUs)
+	if err := c.commitAndStepControl(f, WALKindPreSubmit, preState); err != nil {
+		return err
+	}
+	resp, berr := c.broadcastOrSubmitTrim(ctx, req, tx, onchain)
+	return c.commitStep2SubmitOutcome(onchainOutcomeReq{
+		realm: c.Realm, sleeve: sid, cid: cid, key: key,
+		nonce: req.Nonce, nowUs: a.nowUs, control: timeline.ControlSourceReconcile,
+	}, resp, berr, onchain)
 }

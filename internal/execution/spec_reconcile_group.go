@@ -118,6 +118,50 @@ func findLegJudgedFloor(p forward.ReceiptPayloadV2, leg HedgeGroupLegConfig) (fo
 	return forward.JudgedCostFloors{}, false
 }
 
+func matchHyperliquidListingMeta(id spec.InstrumentID, local, remote spec.ListingSpec) error {
+	if remote.QuoteAsset != local.QuoteAsset || remote.MarginAsset != local.MarginAsset ||
+		remote.MarginMode != local.MarginMode || remote.LotStep != local.LotStep ||
+		!tickTablesEqual(local.TickTable, remote.TickTable) {
+		return UsageError(fmt.Sprintf("Hyperliquid spec mismatch for %s", id))
+	}
+	return matchHyperliquidMarginTiers(id, local.MarginTiers, remote.MarginTiers)
+}
+
+func matchHyperliquidMarginTiers(id spec.InstrumentID, local, remote []spec.MarginTier) error {
+	if len(remote) == 0 {
+		return UsageError(fmt.Sprintf("Hyperliquid margin tiers missing for %s", id))
+	}
+	if len(remote) > 1 || remote[0].MaxNotional.Sign() > 0 {
+		if !marginTiersEqual(local, remote) {
+			return UsageError(fmt.Sprintf("Hyperliquid margin tiers mismatch for %s", id))
+		}
+		return nil
+	}
+	if len(local) != 1 || remote[0].MaxLeverage.Sign() <= 0 || remote[0].MaxLeverage.Cmp(local[0].MaxLeverage) != 0 {
+		return UsageError(fmt.Sprintf("Hyperliquid single-tier leverage mismatch for %s", id))
+	}
+	imrRaw, err := fixed.Int128FromRaw(fixed.BpsDenom).MulDivCeil(fixed.ScaleInt128, remote[0].MaxLeverage)
+	if err != nil {
+		return UsageError(fmt.Sprintf("Hyperliquid tier IMR math error for %s: %v", id, err))
+	}
+	imrBps, err := imrRaw.RawToInt64()
+	if err != nil {
+		return UsageError(fmt.Sprintf("Hyperliquid tier IMR overflow for %s: %v", id, err))
+	}
+	mmrRaw, err := imrRaw.MulDivCeil(fixed.Int128FromRaw(1), fixed.Int128FromRaw(2))
+	if err != nil {
+		return UsageError(fmt.Sprintf("Hyperliquid tier MMR math error for %s: %v", id, err))
+	}
+	mmrBps, err := mmrRaw.RawToInt64()
+	if err != nil {
+		return UsageError(fmt.Sprintf("Hyperliquid tier MMR overflow for %s: %v", id, err))
+	}
+	if local[0].IMRBps.Int64() != imrBps || local[0].MMRBps.Int64() != mmrBps {
+		return UsageError(fmt.Sprintf("Hyperliquid derived IMR/MMR mismatch for %s", id))
+	}
+	return nil
+}
+
 func checkHedgeGroupCapitals(req HedgeGroupReceiptReq, p forward.ReceiptPayloadV2, initRep fixed.Int128) error {
 	if !req.IsFreshRealm || len(req.MemberInitialCapitals) == 0 {
 		return nil

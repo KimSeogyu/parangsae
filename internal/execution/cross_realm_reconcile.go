@@ -2,7 +2,6 @@ package execution
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -118,29 +117,26 @@ func (h *groupHost) reconcileMemberViaREST(ctx context.Context, r spec.Realm, _ 
 	if !ok || ports.Exec == nil {
 		return UsageError(fmt.Sprintf("missing execution port for %s", r))
 	}
-	if _, err := ports.Exec.QueryOpenOrders(ctx, legIDs(legsByRealm(h.doc)[r])); err != nil {
+	open, err := ports.Exec.QueryOpenOrders(ctx, legIDs(legsByRealm(h.doc)[r]))
+	if err != nil {
 		return err
 	}
 	s2 := h.newStep2CtxForRealm(r)
-	for _, wo := range h.state.WorkingOrders() {
-		if wo.Realm != r || (wo.State != spec.StateAcked && wo.State != spec.StatePartialFill) {
-			continue
-		}
-		rep, err := ports.Exec.QueryOrder(ctx, QueryOrderReq{
-			InstrumentID: wo.InstrumentID, ClientOrderID: wo.ClientOrderID,
-			VenueOrderID: wo.VenueOrderID, SubmittedAtUs: wo.SubmittedAtUs,
-		})
-		if err != nil {
-			if !errors.Is(err, ErrOrderNotFound) {
-				return err
-			}
-			continue
-		}
-		if err := s2.applyOrderStatusReport(ctx, wo, rep); err != nil {
-			return err
-		}
+	if err := s2.applyOpenOrderReports(ctx, open); err != nil {
+		return err
 	}
-	return RunStep2Reconcile(ctx, s2)
+	if err := h.pollAckedOrdersViaREST(ctx, r, ports.Exec, s2); err != nil {
+		return err
+	}
+	err = RunStep2Reconcile(ctx, s2)
+	if h.clockOffsets == nil {
+		h.clockOffsets = make(map[spec.Realm]int64)
+	}
+	h.clockOffsets[r] = s2.ClockOffsetUs
+	if tr := h.onchain[r.VenueID]; tr != nil && tr.LastNonce() > h.nonces[r.VenueID] {
+		h.nonces[r.VenueID] = tr.LastNonce()
+	}
+	return err
 }
 
 func (h *groupHost) realmHasUnknownOrUnconfirmed(r spec.Realm) bool {

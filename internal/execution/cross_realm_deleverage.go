@@ -251,10 +251,13 @@ func (h *groupHost) submitAndReconcileReduceOnly(ctx context.Context, r reduceOn
 	px := resolveFlattenLimitPx(flattenPxReq{
 		reg: h.reg, id: r.leg.InstrumentID, side: r.side, mark: markPx, slippage: r.slip, nowUs: r.nowUs,
 	})
-	h.nonces[r.leg.Realm.VenueID]++
-	nonce := h.nonces[r.leg.Realm.VenueID]
 	cid := runtime.DeriveExternalClientOrderID(r.leg.Realm, r.leg.SleeveID, h.state.ExternalOrderSeq()+1)
 	key := h.interner.Intern(r.leg.InstrumentID, r.leg.Board)
+	if ports.Signed != nil && IsOnChainCLOBVenue(h.reg, r.leg.Realm.VenueID) && h.onchain[r.leg.Realm.VenueID] != nil {
+		return h.submitOnChainReduceOnly(ctx, r, ports.Signed, onchainROArgs{cid: cid, key: key, px: px, markPx: markPx})
+	}
+	h.nonces[r.leg.Realm.VenueID]++
+	nonce := h.nonces[r.leg.Realm.VenueID]
 	ts := timeline.Timestamps{SourceEvent: r.nowUs, SourceAvailable: r.nowUs, LocalReceived: r.nowUs}
 	pre := timeline.NewControlFact(ts, timeline.FactExternalOrderSubmitted, key, timeline.ControlMeta{
 		ControlSource: timeline.ControlSourceOperator, OrderAction: timeline.OrderActionSubmit,

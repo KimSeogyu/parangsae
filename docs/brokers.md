@@ -1,6 +1,6 @@
 # Brokers and live safety
 
-## Phase 2a–2b Live Execution & Venue Adapters
+## Phase 2a–3b Live Execution & Venue Adapters
 
 `parangsae` drives paper (`--mode=paper`) and production (`--mode=live`) execution through `internal/execution` (`RunLiveSingleRealm`, `RunLiveMultiSleeve`, `RunEmergencyFlatten`), sharing the same deterministic `internal/runtime.Step` reducer used in backtests and court runs:
 
@@ -8,7 +8,8 @@
 
 - **Korea Investment & Securities (`internal/venue/kis`).** Provides both the read-only `QuoteClient` (for `parangsae collect --kis`) and the live/paper `Client` implementing `execution.ExecutionPort` and `execution.FeedEventSource` over [internal/venue/venuehttp](../internal/venue/venuehttp/README.md) and [internal/secrets](../internal/secrets/README.md). Supports single-sleeve and KIS `MarginCashOnly` multi-sleeve execution (`--sleeves-config`), `CTRP6548R` live downtime ledger reconciliation (with T+2 snapshot synthesis in `EnvPaper`), and optional OpenDART live filing polling ([`internal/ingest/opendart/README.md`](../internal/ingest/opendart/README.md), `opendart/live_feed.go`) multiplexed when `--detail-ty` is set. See [`internal/venue/kis/README.md`](../internal/venue/kis/README.md).
 - **Binance Spot & USD-M Perpetuals (`internal/venue/binance`).** Implements `execution.ExecutionPort`, `execution.FeedEventSource`, and USD-M Futures `execution.ScheduleCancelPort` (`POST /fapi/v1/countdownCancelAll`) over REST and `github.com/coder/websocket`. Spot uses signed WS API `userDataStream.subscribe` (`ws-api/v3`); USD-M Futures manages `listenKey` `30m` keepalives; market streams handle `U`/`u` L2 depth sequence-gap resynchronization and `markPriceKlines` + `indexPriceKlines` backfill. See [`internal/venue/binance/README.md`](../internal/venue/binance/README.md).
-- **Historical Ingestion (`internal/ingest/*`).** `parangsae import` and `parangsae collect` write Parquet manifests (`manifest.json` + `partitions/`) for KRX, US, and Binance Spot/Perp datasets.
+- **Hyperliquid L1 & HIP-3 Perpetuals (`internal/venue/hyperliquid`, Phase 3b).** Implements `execution.ExecutionPort`, `execution.SignedOrderPort`, `execution.ServerTimePort`, and `execution.FeedEventSource` under `OnChainCLOBProtocol` (`tx_sign` sole owner). Uses pure-Go canonical msgpack + Phantom Agent EIP-712 agent-key signing (`secp256k1/v4` + `x/crypto/sha3`), directional 5-significant-figure + `(6 - szDecimals)` quantization, `/info` routing via `venuehttp.PostReadRPC`, cross-margin collateral (`accountValue - sum(cross unrealizedPnl)`), HIP-3 `dex:asset` isolated markets (`internal/hlmargin`), monotonic nonce serialization (`[est-48h, +24h]`), `30s` remote clock-drift halt, mandatory `expiresAfter`, and `10`/UTC-day `scheduleCancel` dead-man's switch. See [`internal/venue/hyperliquid/README.md`](../internal/venue/hyperliquid/README.md).
+- **Historical Ingestion (`internal/ingest/*`).** `parangsae import` and `parangsae collect` write Parquet manifests (`manifest.json` + `partitions/`) for KRX, US, Binance Spot/Perp, and Hyperliquid/tokenized-equity datasets.
 
 ## Live Safety Gates (`internal/execution`)
 
@@ -29,6 +30,7 @@ Multi-`Realm` credentials are resolved per `(Env, VenueID, AccountID)` and `Mark
 
 - **KIS (`KRX`)**: `KIS_{PAPER|LIVE}_{APP_KEY,APP_SECRET,ACCOUNT_NO,PROD_CODE}` for `default`, or `KIS_{PAPER|LIVE}_<ACC>_*` for named accounts.
 - **Binance (`BINANCE`)**: `BINANCE_{PAPER|LIVE}_{SPOT|PERP}_{API_KEY,API_SECRET}` (with single-market fallback `BINANCE_{PAPER|LIVE}_{API_KEY,API_SECRET}`) for `default`, or `BINANCE_{PAPER|LIVE}_ACC_<ACC>_{API_KEY,API_SECRET}` for named accounts.
+- **Hyperliquid (`HYPERLIQUID`)**: `HYPERLIQUID_{PAPER|LIVE}_{AGENT_PRIVATE_KEY,ACCOUNT_ADDRESS}` (+ optional `VAULT_ADDRESS`) for `default`, or `HYPERLIQUID_{PAPER|LIVE}_<ACC>_*` for named accounts.
 - **OpenDART**: `OPENDART_API_KEY`.
 
 ```bash

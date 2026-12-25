@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 
 	"github.com/KimSeogyu/parangsae/internal/execution"
 	"github.com/KimSeogyu/parangsae/internal/forward"
+	"github.com/KimSeogyu/parangsae/internal/hlmargin"
 	"github.com/KimSeogyu/parangsae/internal/spec"
 )
 
@@ -97,7 +99,7 @@ func buildHedgeGroupLiveConfig(f liveFlags, rc liveRunCtx, doc execution.HedgeGr
 		rc.logger.Error("missing code version for strategy", "strategy_id", desc.StrategyID)
 		return execution.HedgeGroupLiveConfig{}, false
 	}
-	specProv, ok := loadLiveAssetSpecProvider(desc, rc.logger)
+	provs, ok := resolveLiveProviders(desc, hedgeGroupHasVenue(doc, spec.VenueIDHyperliquid), rc.logger)
 	if !ok {
 		return execution.HedgeGroupLiveConfig{}, false
 	}
@@ -105,13 +107,22 @@ func buildHedgeGroupLiveConfig(f liveFlags, rc liveRunCtx, doc execution.HedgeGr
 		Env: rc.mode, RealmRoot: f.realmRoot, SpecDir: rc.specDir, Registry: rc.reg,
 		HedgeGroupPath: f.hedgeGroupConfig, StrategyID: desc.StrategyID,
 		AssetClass: desc.AssetClass, SelectsByFilings: desc.SelectsByFilings,
-		StrategyFactory: desc.Factory, AssetSpecProvider: specProv,
-		ExpectedVersions: forward.ExpectedCodeVersions{Court: forward.CourtCodeVersion, Strategy: codeSHA},
+		StrategyFactory: desc.Factory, AssetSpecProvider: provs.assetProv, PositionRiskRules: provs.positionRules,
+		ExpectedVersions: forward.ExpectedCodeVersions{Court: forward.CourtCodeVersion, Strategy: codeSHA, AssetSpec: provs.expectedAssetSHA},
 		ReceiptPath:      strings.TrimSpace(f.receiptPath), TrialLogPath: strings.TrimSpace(f.trialLogPath),
 		CashTolerance: rc.cashTol, PollInterval: f.pollInterval, PollTimeout: f.pollTimeout,
 		Once: f.once, BootstrapFromBroker: f.bootstrapFromBroker, ResetHalt: f.resetHalt,
 		PortFactory: pf, AlertSink: resolveLiveAlertSink(rc.env, f.realmRoot, rc.mode),
 	}, true
+}
+
+func hedgeGroupHasVenue(doc execution.HedgeGroupConfigDoc, venue spec.VenueID) bool {
+	for _, leg := range doc.Legs {
+		if leg.Realm.VenueID == venue {
+			return true
+		}
+	}
+	return false
 }
 
 func strategyMatchesHedgeGroup(ac spec.AssetClass, doc execution.HedgeGroupConfigDoc) bool {
@@ -121,4 +132,53 @@ func strategyMatchesHedgeGroup(ac spec.AssetClass, doc execution.HedgeGroupConfi
 		}
 	}
 	return true
+}
+
+type resolvedLiveProviders struct {
+	assetProv        spec.AssetSpecProvider
+	positionRules    []spec.PositionRiskRule
+	expectedAssetSHA string
+}
+
+func resolveLiveProviders(desc strategyDescriptor, hasHyperliquid bool, logger *slog.Logger) (resolvedLiveProviders, bool) {
+	stratProv, ok := loadLiveAssetSpecProvider(desc, logger)
+	if !ok {
+		return resolvedLiveProviders{}, false
+	}
+	var expectedAssetSHA string
+	if stratProv != nil {
+		expectedAssetSHA = stratProv.AssetSpecCodeSHA256()
+	}
+	assetProv := stratProv
+	if hasHyperliquid {
+		assetProv, ok = withHyperliquidMarginProvider(stratProv, logger)
+		if !ok {
+			return resolvedLiveProviders{}, false
+		}
+	}
+	var posRules []spec.PositionRiskRule
+	if assetProv != nil {
+		posRules = assetProv.PositionRiskRules()
+	}
+	return resolvedLiveProviders{
+		assetProv:        assetProv,
+		positionRules:    posRules,
+		expectedAssetSHA: expectedAssetSHA,
+	}, true
+}
+
+func withHyperliquidMarginProvider(stratProv spec.AssetSpecProvider, logger *slog.Logger) (spec.AssetSpecProvider, bool) {
+	hlProv := hlmargin.NewProvider()
+	if stratProv == nil {
+		return hlProv, true
+	}
+	if stratProv.MarginRules()[spec.VenueIDHyperliquid] != nil {
+		return stratProv, true
+	}
+	combined, err := spec.CombineAssetSpecProviders(stratProv, hlProv)
+	if err != nil {
+		logger.Error("combine asset spec providers failed", "err", err)
+		return nil, false
+	}
+	return combined, true
 }

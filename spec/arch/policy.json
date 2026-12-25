@@ -23,6 +23,7 @@
     "internal/timeline",
     "internal/tokenizedspec",
     "internal/venue/binance",
+    "internal/venue/hyperliquid",
     "internal/venue/kis",
     "internal/venue/venuehttp"
   ],
@@ -104,6 +105,12 @@
     ["internal/venue/binance", "internal/secrets"],
     ["internal/venue/binance", "internal/venue/venuehttp"],
     ["internal/venue/binance", "internal/execution"],
+    ["internal/venue/hyperliquid", "internal/fixed"],
+    ["internal/venue/hyperliquid", "internal/timeline"],
+    ["internal/venue/hyperliquid", "internal/spec"],
+    ["internal/venue/hyperliquid", "internal/secrets"],
+    ["internal/venue/hyperliquid", "internal/venue/venuehttp"],
+    ["internal/venue/hyperliquid", "internal/execution"],
     ["internal/ingest", "internal/fixed"],
     ["internal/ingest", "internal/timeline"],
     ["internal/ingest", "internal/spec"],
@@ -149,6 +156,7 @@
     ["cmd", "internal/venue/venuehttp"],
     ["cmd", "internal/venue/kis"],
     ["cmd", "internal/venue/binance"],
+    ["cmd", "internal/venue/hyperliquid"],
     ["cmd", "internal/ingest"]
   ],
   "allowed_effects": [
@@ -164,6 +172,8 @@
     ["internal/venue/kis", "exec_net"],
     ["internal/venue/binance", "market_net"],
     ["internal/venue/binance", "exec_net"],
+    ["internal/venue/hyperliquid", "market_net"],
+    ["internal/venue/hyperliquid", "exec_net"],
     ["internal/venue/venuehttp", "market_net"]
   ],
   "allowed_capability_callers": [
@@ -175,17 +185,20 @@
     ["internal/runtime", "fact_seal"],
     ["internal/storage/parquet", "parquet_io"],
     ["internal/venue/venuehttp", "read_rpc_post"],
+    ["internal/venue/hyperliquid", "tx_sign"],
     ["internal/execution", "local_ipc"]
   ],
   "allowed_ext_modules": [
     "github.com/parquet-go/parquet-go",
     "github.com/andybalholm/brotli",
     "github.com/coder/websocket",
+    "github.com/decred/dcrd/dcrec/secp256k1/v4",
     "github.com/google/uuid",
     "github.com/hexops/gotextdiff",
     "github.com/klauspost/compress",
     "github.com/olekukonko/tablewriter",
     "github.com/pierrec/lz4/v4",
+    "golang.org/x/crypto",
     "golang.org/x/sys",
     "google.golang.org/protobuf",
     "github.com/mattn/go-runewidth",
@@ -200,6 +213,11 @@
     ],
     "internal/venue/binance": [
       "github.com/coder/websocket"
+    ],
+    "internal/venue/hyperliquid": [
+      "github.com/coder/websocket",
+      "github.com/decred/dcrd/dcrec/secp256k1/v4",
+      "golang.org/x/crypto"
     ]
   },
   "no_clock_wall_modules": [

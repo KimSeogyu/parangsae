@@ -117,7 +117,15 @@ func (h *groupHost) replaySingleWALRecord(rec WALRecord, postCoord bool) error {
 
 func (h *groupHost) initGroupBookkeeping(snap RealmSnapshot, recs []WALRecord, nowUs int64) error {
 	h.nonces = maxGroupSeqFromSnapshot(snap)
+	if h.onchain == nil {
+		h.onchain = make(map[spec.VenueID]*OnChainCLOBTracker)
+	}
 	for _, r := range h.realms {
+		if _, exists := h.onchain[r.VenueID]; !exists {
+			tr := NewOnChainCLOBTracker(0, "", 0)
+			tr.RestoreFromStep1(snap, recs, r.VenueID, nowUs)
+			h.onchain[r.VenueID] = tr
+		}
 		if err := h.initOneMemberWatchdog(r, recs); err != nil {
 			return err
 		}
@@ -129,9 +137,16 @@ func (h *groupHost) initGroupBookkeeping(snap RealmSnapshot, recs []WALRecord, n
 }
 
 func (h *groupHost) initOneMemberWatchdog(r spec.Realm, recs []WALRecord) error {
-	if n := maxNonceFromWAL(recs, r.VenueID, h.nonces[r.VenueID]); n > h.nonces[r.VenueID] {
-		h.nonces[r.VenueID] = n
+	if h.onchain == nil {
+		h.onchain = make(map[spec.VenueID]*OnChainCLOBTracker)
 	}
+	tr := h.onchain[r.VenueID]
+	if tr == nil {
+		tr = NewOnChainCLOBTracker(0, "", 0)
+		h.onchain[r.VenueID] = tr
+	}
+	h.nonces[r.VenueID] = maxNonceFromWAL(recs, r.VenueID, max(h.nonces[r.VenueID], tr.LastNonce()))
+	tr.SeedNonce(h.nonces[r.VenueID])
 	venue, err := h.reg.Venue(r.VenueID)
 	if err != nil {
 		return err
@@ -292,14 +307,4 @@ func (h *groupHost) commitAndStepControlFact(f timeline.Fact, walKind string, st
 	}
 	h.observeFactSideEffects(f)
 	return nil
-}
-
-func (h *groupHost) newStep2CtxForRealm(r spec.Realm) *Step2Context {
-	return &Step2Context{
-		Realm: r, State: h.state, WAL: h.wal, Interner: h.interner, Registry: h.reg,
-		Exec: h.ports[r].Exec, AlertSink: h.cfg.AlertSink, Universe: legIDs(legsByRealm(h.doc)[r]),
-		CashTolerance: h.cfg.CashTolerance, LastReconciledLedgerUs: h.lastReconcile,
-		PollTimeout: h.cfg.PollTimeout, ClockOffsetUs: h.cfg.ClockOffsetUs,
-		PositionRules: h.cfg.PositionRiskRules, NowFn: h.nowFn, OnLedgerFact: h.observeFactSideEffects,
-	}
 }

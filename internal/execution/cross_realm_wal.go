@@ -160,6 +160,8 @@ type CompactGroupRequest struct {
 	Header                 WALHeader
 	LastReconciledLedgerUs map[spec.Realm]int64
 	Nonces                 map[spec.VenueID]uint64
+	ScheduleCancelDate     string
+	ScheduleCancelCount    int
 	NowUs                  int64
 	RetentionDays          int
 }
@@ -169,6 +171,7 @@ func CompactHedgeGroup(req CompactGroupRequest) (*FramedLog, error) {
 		RealmDir: req.GroupDir, WAL: req.WAL, State: req.State, Interner: req.Interner,
 		Realm: req.PrimaryRealm, Header: req.Header,
 		LastReconciledLedgerUs: req.LastReconciledLedgerUs, Nonces: req.Nonces,
+		ScheduleCancelDate: req.ScheduleCancelDate, ScheduleCancelCount: req.ScheduleCancelCount,
 		NowUs: req.NowUs, RetentionDays: req.RetentionDays,
 	}
 	if err := appendCompactionPruneFact(singleReq); err != nil {

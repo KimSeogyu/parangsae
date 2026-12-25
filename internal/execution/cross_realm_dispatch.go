@@ -11,11 +11,14 @@ import (
 )
 
 type groupBatchSubmit struct {
-	bi    runtime.BoundIntent
-	key   uint32
-	pre   timeline.Fact
-	nonce uint64
-	epoch uint64
+	bi      runtime.BoundIntent
+	key     uint32
+	pre     timeline.Fact
+	req     SubmitOrderReq
+	tx      SignedTx
+	nonce   uint64
+	epoch   uint64
+	onchain bool
 }
 
 type groupSubmitResult struct {
@@ -52,29 +55,59 @@ func (h *groupHost) dispatchGroupIntents(ctx context.Context, intents []runtime.
 func (h *groupHost) prepareGroupSubmitBatch(ctx context.Context, intents []runtime.BoundIntent) ([]groupBatchSubmit, error) {
 	var batch []groupBatchSubmit
 	nowUs := h.nowFn()
+	pendingNonce := make(map[spec.VenueID]uint64)
 	for _, bi := range intents {
 		if bi.Intent.Action != runtime.IntentSubmit {
 			continue
 		}
-		item, ok, err := h.validateAndStageSubmit(ctx, bi, nowUs)
+		item, ok, err := h.validateAndSignBatchItem(ctx, bi, nowUs, pendingNonce)
 		if err != nil {
 			return nil, err
 		}
-		if ok {
-			batch = append(batch, item)
+		if !ok {
+			return nil, nil
 		}
+		batch = append(batch, item)
 	}
-	return batch, nil
+	return h.commitBatchPreSubmits(batch)
 }
 
-func (h *groupHost) validateAndStageSubmit(ctx context.Context, bi runtime.BoundIntent, nowUs int64) (groupBatchSubmit, bool, error) {
+func (h *groupHost) validateAndSignBatchItem(ctx context.Context, bi runtime.BoundIntent, nowUs int64, pendingNonce map[spec.VenueID]uint64) (groupBatchSubmit, bool, error) {
 	if !bi.Intent.ReduceOnly {
 		ok, err := h.checkSubmitAllowed(ctx, bi, nowUs)
 		if err != nil || !ok {
 			return groupBatchSubmit{}, false, err
 		}
 	}
-	return h.appendGroupPreSubmit(bi, nowUs)
+	r := bi.Intent.Realm
+	onchain := h.ports[r].Signed != nil && IsOnChainCLOBVenue(h.reg, r.VenueID) && h.onchain[r.VenueID] != nil
+	var nonce, exp uint64
+	if onchain {
+		var err error
+		nonce, exp, err = h.onchain[r.VenueID].PeekNextOrderNonce(nowUs, h.clockOffsets[r], pendingNonce[r.VenueID])
+		if err != nil {
+			if errors.Is(err, ErrClockDrift) {
+				_ = h.latchRealmHalt(r, runtime.HaltClockDrift, err.Error(), nowUs)
+				h.coord.EntryHalted = true
+				h.coord.EntryHaltReason = "clock_drift"
+				sendAlert(ctx, h.cfg.AlertSink, AlertEvent{
+					Severity: "CRITICAL", Code: "clock_drift", Message: err.Error(),
+					Realm: r, HedgeGroupID: h.doc.HedgeGroupID, AvailUs: nowUs,
+					Correlation: spec.CorrelationEnvelope{Realm: r},
+				})
+				_ = h.persistCoordIfChanged(nowUs)
+				_ = h.emitGroupReject(bi, nowUs, "clock_drift")
+				return groupBatchSubmit{}, false, nil
+			}
+			return groupBatchSubmit{}, false, h.emitGroupReject(bi, nowUs, err.Error())
+		}
+		pendingNonce[r.VenueID] = nonce
+	} else {
+		prev := max(h.nonces[r.VenueID], pendingNonce[r.VenueID])
+		nonce = prev + 1
+		pendingNonce[r.VenueID] = nonce
+	}
+	return h.prepareSignedBatchStruct(batchPrepReq{bi: bi, nonce: nonce, exp: exp, nowUs: nowUs, onchain: onchain})
 }
 
 func (h *groupHost) checkSubmitAllowed(ctx context.Context, bi runtime.BoundIntent, nowUs int64) (bool, error) {
@@ -100,34 +133,6 @@ func (h *groupHost) checkSubmitAllowed(ctx context.Context, bi runtime.BoundInte
 	return true, nil
 }
 
-func (h *groupHost) appendGroupPreSubmit(bi runtime.BoundIntent, nowUs int64) (groupBatchSubmit, bool, error) {
-	key := h.interner.Intern(bi.Intent.InstrumentID, "")
-	ts := timeline.Timestamps{SourceEvent: nowUs, SourceAvailable: nowUs, LocalReceived: nowUs}
-	h.nonces[bi.Intent.Realm.VenueID]++
-	nonce := h.nonces[bi.Intent.Realm.VenueID]
-	h.ingestSeq++
-	ts.IngestSeq = h.ingestSeq
-	pre := timeline.NewControlFact(ts, timeline.FactOrderDispatched, key, timeline.ControlMeta{
-		ControlSource: timeline.ControlSourceOperator, OrderAction: timeline.OrderActionSubmit,
-		RealmKey: bi.Intent.Realm.String(), SleeveID: bi.Intent.SleeveID, IntentID: bi.Intent.IntentID,
-		ClientOrderID: bi.ClientOrderID, DecisionTimeUs: nowUs, SubmittedAtUs: nowUs, Nonce: nonce,
-		Side: encodeSideUint8(bi.Intent.Side), OrderType: encodeOrderTypeUint8(bi.Intent.OrderType), TIF: encodeTIFUint8(bi.Intent.TIF),
-		ReduceOnly: bi.Intent.ReduceOnly, Qty: bi.Intent.Qty, LimitPrice: bi.Intent.LimitPrice,
-		StopPrice: bi.Intent.StopPrice, LocateID: bi.Intent.LocateID,
-	})
-	if err := prevalidateStateFact(h.state, pre); err != nil {
-		return groupBatchSubmit{}, false, err
-	}
-	rec, err := EncodeFactWALRecord(pre, WALTransition{Kind: WALKindPreSubmit, After: spec.StateDispatching}, h.interner)
-	if err != nil {
-		return groupBatchSubmit{}, false, err
-	}
-	if _, err := h.wal.Append(rec); err != nil {
-		return groupBatchSubmit{}, false, err
-	}
-	return groupBatchSubmit{bi: bi, key: key, pre: pre, nonce: nonce, epoch: h.state.HaltEpoch()}, true, nil
-}
-
 func (h *groupHost) stepGroupPreSubmits(batch []groupBatchSubmit) ([]groupBatchSubmit, error) {
 	active := make([]groupBatchSubmit, 0, len(batch))
 	for _, item := range batch {
@@ -151,19 +156,15 @@ func (h *groupHost) fanOutAndReconcileBatch(ctx context.Context, active []groupB
 	var wg sync.WaitGroup
 	for i, item := range active {
 		ports := h.ports[item.bi.Intent.Realm]
-		markPx := h.state.LastMarks()[item.bi.Intent.InstrumentID].Price
-		slip := h.doc.MaxSlippageBps
 		wg.Add(1)
 		go func(idx int, it groupBatchSubmit, p VenuePorts) {
 			defer wg.Done()
-			req := SubmitOrderReq{
-				Realm: it.bi.Intent.Realm, InstrumentID: it.bi.Intent.InstrumentID,
-				ClientOrderID: it.bi.ClientOrderID, Side: it.bi.Intent.Side, OrderType: it.bi.Intent.OrderType,
-				TIF: it.bi.Intent.TIF, Qty: it.bi.Intent.Qty, LimitPrice: it.bi.Intent.LimitPrice,
-				StopPrice: it.bi.Intent.StopPrice, MarkPrice: markPx, MaxSlippageBps: slip,
-				ReduceOnly: it.bi.Intent.ReduceOnly, LocateID: it.bi.Intent.LocateID, Nonce: it.nonce,
+			if it.onchain {
+				resp, err := p.Signed.BroadcastSigned(ctx, it.tx)
+				results[idx] = groupSubmitResult{item: it, resp: resp, err: err}
+				return
 			}
-			resp, err := p.Exec.SubmitOrder(ctx, req)
+			resp, err := p.Exec.SubmitOrder(ctx, it.req)
 			results[idx] = groupSubmitResult{item: it, resp: resp, err: err}
 		}(i, item, ports)
 	}
@@ -178,8 +179,19 @@ func (h *groupHost) fanOutAndReconcileBatch(ctx context.Context, active []groupB
 
 func (h *groupHost) handleGroupSubmitResp(res groupSubmitResult) error {
 	nowUs := h.nowFn()
-	ts := timeline.Timestamps{SourceEvent: nowUs, SourceAvailable: nowUs, LocalReceived: nowUs}
 	bi := res.item.bi
+	if res.item.onchain {
+		for _, st := range buildBroadcastSubmitSteps(onchainOutcomeReq{
+			realm: bi.Intent.Realm, sleeve: bi.Intent.SleeveID, cid: bi.ClientOrderID,
+			key: res.item.key, nonce: res.item.nonce, nowUs: nowUs, control: timeline.ControlSourceOperator,
+		}, res.resp, res.err) {
+			if err := h.commitAndStepControlFact(st.fact, st.walKind, st.stateAfter); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	ts := timeline.Timestamps{SourceEvent: nowUs, SourceAvailable: nowUs, LocalReceived: nowUs}
 	if res.err != nil {
 		if code, isRej := extractVenueRejectCode(res.err); isRej {
 			f := timeline.NewControlFact(ts, timeline.FactOrderReject, res.item.key, timeline.ControlMeta{
@@ -239,6 +251,9 @@ func (h *groupHost) dispatchGroupCancel(ctx context.Context, bi runtime.BoundInt
 }
 
 func (h *groupHost) sendGroupWorkingCancel(ctx context.Context, wo runtime.WorkingOrderView, nowUs int64) error {
+	if h.ports[wo.Realm].Signed != nil && IsOnChainCLOBVenue(h.reg, wo.Realm.VenueID) && h.onchain[wo.Realm.VenueID] != nil {
+		return h.sendOnChainGroupWorkingCancel(ctx, wo, nowUs)
+	}
 	key := h.interner.Intern(wo.InstrumentID, "")
 	ts := timeline.Timestamps{SourceEvent: nowUs, SourceAvailable: nowUs, LocalReceived: nowUs}
 	f := timeline.NewControlFact(ts, timeline.FactOrderDispatched, key, timeline.ControlMeta{
@@ -278,27 +293,4 @@ func (h *groupHost) sendGroupWorkingCancel(ctx context.Context, wo runtime.Worki
 		RealmKey: wo.Realm.String(), SleeveID: wo.SleeveID, ClientOrderID: wo.ClientOrderID, VenueOrderID: wo.VenueOrderID,
 	})
 	return h.commitAndStepControlFact(uf, WALKindEvent, spec.StateUnknownCancel)
-}
-
-func (h *groupHost) findLegConfig(r spec.Realm, id spec.InstrumentID) (HedgeGroupLegConfig, bool) {
-	for _, leg := range h.doc.Legs {
-		if leg.Realm == r && leg.InstrumentID == id {
-			return leg, true
-		}
-	}
-	return HedgeGroupLegConfig{}, false
-}
-
-func extractVenueRejectCode(err error) (string, bool) {
-	var rej *VenueRejectError
-	if errors.As(err, &rej) {
-		if rej.Code != "" {
-			return rej.Code, true
-		}
-		return ErrOrderRejected.Error(), true
-	}
-	if errors.Is(err, ErrOrderRejected) {
-		return ErrOrderRejected.Error(), true
-	}
-	return "", false
 }

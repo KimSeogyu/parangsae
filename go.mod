@@ -4,8 +4,10 @@ go 1.27
 
 require (
 	github.com/coder/websocket v1.8.17
+	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1
 	github.com/parquet-go/parquet-go v0.24.0
-	golang.org/x/sys v0.44.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/sys v0.50.0
 )
 
 require (
