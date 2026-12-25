@@ -17,6 +17,11 @@ Core corporate-event disclosure taxonomy, `DisclosureDetail` / `Parser` contract
 - `func IsAmendmentTitle(reportName string) bool` (`[event.go:IsAmendmentTitle]`): Reports whether a disclosure report title marks an amendment or finalization (`"정정"` or `"발행조건확정"`).
 - `func ExtractParentRceptNo(plainText, selfRceptNo string) string` (`[amendment.go:ExtractParentRceptNo]`): Single authoritative parent `rcept_no` extractor shared across `internal/event/*` and `internal/ingest/opendart`, requiring explicit parent-citation anchors (`최초`, `접수번호`, `기제출`, `정정대상`, `원신고서`, `원공시`, `직전`, `관련공시`, `차정정`), enforcing `cand < selfRceptNo`, rejecting 30-rune rival cues (`대항`, `경쟁`, `상대방`), and performing zero unanchored fallback.
 - Child event-family parser packages:
+  - `buyback`: [./buyback/README.md](./buyback/README.md) - OpenDART treasury-share (`자기주식`) acquisition, trust, disposal, cancellation, and result parser (`buyback.Parser`, `Doc`, `DisposalShares`).
+  - `contract`: [./contract/README.md](./contract/README.md) - OpenDART single-sale / supply-contract (`단일판매·공급계약`) parser (`contract.Parser`, `Doc`, `fixed.SignedBps` sales ratio).
+  - `governance`: [./governance/README.md](./governance/README.md) - OpenDART dividend, AGM, and audit-opinion parser (`governance.Parser`, `Doc`, share-class-aware DPS and negation-safe opinion classification).
+  - `mezzanine`: [./mezzanine/README.md](./mezzanine/README.md) - OpenDART CB/BW/EB issuance, refix, conversion, retirement, and resale parser (`mezzanine.Parser`, `Doc`).
+  - `ownership`: [./ownership/README.md](./ownership/README.md) - OpenDART 5% major-shareholder and insider ownership parser (`ownership.Parser`, `Doc`, checked share-delta accumulation).
   - `rights`: [./rights/README.md](./rights/README.md) - Production Korean OpenDART rights offering (`유상증자결정`, `[기재정정]`/`[발행조건확정]`/`철회`) disclosure parser (`rights.Parser`, `RightsOfferingDoc`), KRX T+2 ex-rights date resolver (`ComputeKRXExRightsDate`), and fixed-point theoretical ex-rights price calculator (`TheoreticalExRightsPrice`).
   - `tender`: [./tender/README.md](./tender/README.md) - Production Korean OpenDART tender offer (`공개매수신고서`, `공개매수정정신고서`, `공개매수결과보고서`, `공개매수철회신고서`) disclosure parser (`tender.Parser`, `OfferDoc`, `ResultDoc`) and fixed-point offer spread calculator (`DiscountBps`).
 
