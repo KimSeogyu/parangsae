@@ -1,8 +1,13 @@
 package secrets
 
 import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -259,5 +264,259 @@ func TestLoadFromUnattachedFIFONonBlocking(t *testing.T) {
 	}
 	if warns := res.store.PermissionWarnings(); len(warns) != 1 || !strings.Contains(warns[0], "not a regular file") {
 		t.Fatalf("expected non-regular file warning for symlink to FIFO, got %v", warns)
+	}
+}
+
+func TestReadSecureFile(t *testing.T) {
+	dir := t.TempDir()
+	valid := filepath.Join(dir, "valid.dat")
+	want := []byte("secret-payload-bytes")
+	if err := os.WriteFile(valid, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(valid, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadSecureFile(valid, 1024)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("ReadSecureFile valid: got %q err=%v", got, err)
+	}
+
+	if _, err := ReadSecureFile(valid, 0); !errors.Is(err, ErrSecretFileTooLarge) {
+		t.Fatalf("expected ErrSecretFileTooLarge for non-positive maxBytes, got %v", err)
+	}
+
+	missing := filepath.Join(dir, "missing.dat")
+	if _, err := ReadSecureFile(missing, 1024); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected fs.ErrNotExist, got %v", err)
+	}
+
+	sym := filepath.Join(dir, "link.dat")
+	if err := os.Symlink(valid, sym); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadSecureFile(sym, 1024); !errors.Is(err, ErrSecretFileSymlink) {
+		t.Fatalf("expected ErrSecretFileSymlink, got %v", err)
+	}
+
+	wide := filepath.Join(dir, "wide.dat")
+	if err := os.WriteFile(wide, want, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(wide, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadSecureFile(wide, 1024); !errors.Is(err, ErrSecretFilePermission) {
+		t.Fatalf("expected ErrSecretFilePermission for 0644, got %v", err)
+	}
+
+	subDir := filepath.Join(dir, "subdir")
+	if err := os.Mkdir(subDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadSecureFile(subDir, 1024); !errors.Is(err, ErrSecretFilePermission) {
+		t.Fatalf("expected ErrSecretFilePermission for directory, got %v", err)
+	}
+
+	fifo := filepath.Join(dir, "pipe.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadSecureFile(fifo, 1024); !errors.Is(err, ErrSecretFilePermission) {
+		t.Fatalf("expected ErrSecretFilePermission for FIFO, got %v", err)
+	}
+
+	if _, err := ReadSecureFile(valid, int64(len(want)-1)); !errors.Is(err, ErrSecretFileTooLarge) {
+		t.Fatalf("expected ErrSecretFileTooLarge for oversized file, got %v", err)
+	}
+}
+
+func TestDefaultSigningKeyPath(t *testing.T) {
+	override := filepath.Join(t.TempDir(), "nested", "..", "court.key")
+	t.Setenv("PARANGSAE_SIGNING_KEY_FILE", override)
+	got, err := DefaultSigningKeyPath()
+	if err != nil || got != filepath.Clean(override) {
+		t.Fatalf("DefaultSigningKeyPath override: got %q err=%v", got, err)
+	}
+
+	home := t.TempDir()
+	t.Setenv("PARANGSAE_SIGNING_KEY_FILE", "")
+	t.Setenv("HOME", home)
+	got, err = DefaultSigningKeyPath()
+	want := filepath.Join(home, ".config", "parangsae", "receipt_signing.key")
+	if err != nil || got != want {
+		t.Fatalf("DefaultSigningKeyPath home fallback: got %q want %q err=%v", got, want, err)
+	}
+
+	t.Setenv("HOME", "")
+	if _, err := DefaultSigningKeyPath(); err == nil {
+		t.Fatalf("expected error when HOME and PARANGSAE_SIGNING_KEY_FILE are unset")
+	}
+}
+
+func TestLoadReceiptSigningKey(t *testing.T) {
+	dir := t.TempDir()
+	seed := bytes.Repeat([]byte{0x2a}, ed25519.SeedSize)
+	seedB64 := base64.StdEncoding.EncodeToString(seed)
+	validJSON := fmt.Sprintf(`{"key_id":"court-2026","seed_base64":%q}`, seedB64)
+
+	keyPath := filepath.Join(dir, "receipt_signing.key")
+	if err := os.WriteFile(keyPath, []byte(validJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(keyPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	signer, err := LoadReceiptSigningKey(keyPath)
+	if err != nil {
+		t.Fatalf("LoadReceiptSigningKey valid: %v", err)
+	}
+	if signer.KeyID() != "court-2026" {
+		t.Fatalf("KeyID: got %q want court-2026", signer.KeyID())
+	}
+	expectedPriv := ed25519.NewKeyFromSeed(seed)
+	expectedPub := expectedPriv.Public().(ed25519.PublicKey)
+	pub := signer.PublicKey()
+	if !bytes.Equal(pub, expectedPub) {
+		t.Fatalf("PublicKey mismatch")
+	}
+	pub[0] ^= 0xff
+	if !bytes.Equal(signer.PublicKey(), expectedPub) {
+		t.Fatalf("PublicKey must return defensive copy")
+	}
+
+	msg := []byte("parangsae:receipt:v2\n{}")
+	sig, err := signer.Sign(msg)
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if !ed25519.Verify(expectedPub, msg, sig) {
+		t.Fatalf("ed25519.Verify failed")
+	}
+
+	for _, formatted := range []string{
+		fmt.Sprintf("%v", signer),
+		fmt.Sprintf("%+v", signer),
+		fmt.Sprintf("%#v", signer),
+	} {
+		if !strings.Contains(formatted, "court-2026") || strings.Contains(formatted, seedB64) {
+			t.Fatalf("signer fmt unexpected or leaked seed: %s", formatted)
+		}
+	}
+
+	t.Setenv("PARANGSAE_SIGNING_KEY_FILE", keyPath)
+	defaultSigner, err := LoadReceiptSigningKey("")
+	if err != nil || defaultSigner.KeyID() != "court-2026" {
+		t.Fatalf("LoadReceiptSigningKey empty path via env: got %v err=%v", defaultSigner, err)
+	}
+
+	if _, err := LoadReceiptSigningKey(filepath.Join(dir, "missing.key")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected fs.ErrNotExist for missing key, got %v", err)
+	}
+
+	symPath := filepath.Join(dir, "link.key")
+	if err := os.Symlink(keyPath, symPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadReceiptSigningKey(symPath); !errors.Is(err, ErrSigningKeySymlink) {
+		t.Fatalf("expected ErrSigningKeySymlink, got %v", err)
+	}
+
+	widePath := filepath.Join(dir, "wide.key")
+	if err := os.WriteFile(widePath, []byte(validJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(widePath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadReceiptSigningKey(widePath); !errors.Is(err, ErrSigningKeyPermission) {
+		t.Fatalf("expected ErrSigningKeyPermission, got %v", err)
+	}
+
+	bigPath := filepath.Join(dir, "big.key")
+	if err := os.WriteFile(bigPath, bytes.Repeat([]byte(" "), int(maxSigningKeyBytes)+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bigPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadReceiptSigningKey(bigPath); !errors.Is(err, ErrSigningKeyInvalid) {
+		t.Fatalf("expected ErrSigningKeyInvalid for oversized key, got %v", err)
+	}
+
+	invalidCases := map[string]string{
+		"malformed_json": `{`,
+		"unknown_field":  fmt.Sprintf(`{"key_id":"court-2026","seed_base64":%q,"extra":1}`, seedB64),
+		"trailing_json":  validJSON + `{}`,
+		"empty_key_id":   fmt.Sprintf(`{"key_id":"   ","seed_base64":%q}`, seedB64),
+		"padded_key_id":  fmt.Sprintf(`{"key_id":" court-2026 ","seed_base64":%q}`, seedB64),
+		"bad_base64":     `{"key_id":"court-2026","seed_base64":"!!!"}`,
+		"short_seed":     fmt.Sprintf(`{"key_id":"court-2026","seed_base64":%q}`, base64.StdEncoding.EncodeToString([]byte("short"))),
+	}
+	for name, body := range invalidCases {
+		t.Run(name, func(t *testing.T) {
+			p := filepath.Join(dir, name+".key")
+			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(p, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadReceiptSigningKey(p); !errors.Is(err, ErrSigningKeyInvalid) {
+				t.Fatalf("%s: expected ErrSigningKeyInvalid, got %v", name, err)
+			}
+		})
+	}
+
+	var nilSigner *ed25519ReceiptSigner
+	if nilSigner.KeyID() != "" || nilSigner.PublicKey() != nil || nilSigner.GoString() == "" {
+		t.Fatalf("unexpected nilSigner metadata")
+	}
+	if _, err := nilSigner.Sign(msg); !errors.Is(err, ErrSigningKeyInvalid) {
+		t.Fatalf("expected ErrSigningKeyInvalid for nilSigner.Sign, got %v", err)
+	}
+}
+
+func TestTokenCacheFileReadWrite(t *testing.T) {
+	dir := t.TempDir()
+	cacheDir := filepath.Join(dir, "nested", "cache")
+	cachePath := filepath.Join(cacheDir, "kis_token_paper.json")
+	payload := []byte(`{"access_token":"tok-123","expires_at_unix":1800000000}`)
+
+	if err := WriteTokenCacheFile(cachePath, payload); err != nil {
+		t.Fatalf("WriteTokenCacheFile: %v", err)
+	}
+	dirInfo, err := os.Stat(cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dirInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("cache dir perm: got %04o want 0700", dirInfo.Mode().Perm())
+	}
+	fileInfo, err := os.Lstat(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fileInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("cache file perm: got %04o want 0600", fileInfo.Mode().Perm())
+	}
+
+	got, err := ReadTokenCacheFile(cachePath, 4096)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("ReadTokenCacheFile: got %q err=%v", got, err)
+	}
+
+	for _, bad := range []string{"", ".", dir + string(filepath.Separator)} {
+		if err := WriteTokenCacheFile(bad, payload); err == nil {
+			t.Fatalf("expected WriteTokenCacheFile(%q) to fail", bad)
+		}
+	}
+
+	if err := os.Chmod(cachePath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadTokenCacheFile(cachePath, 4096); !errors.Is(err, ErrSecretFilePermission) {
+		t.Fatalf("expected ErrSecretFilePermission for 0644 token cache, got %v", err)
 	}
 }

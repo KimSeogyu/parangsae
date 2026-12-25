@@ -2,6 +2,7 @@
   "modules": [
     "internal/fixed",
     "internal/timeline",
+    "internal/spec",
     "internal/instrument",
     "internal/pit",
     "internal/event",
@@ -15,6 +16,7 @@
     "internal/ingest",
     "internal/streamjsonl",
     "internal/broker",
+    "internal/venue/venuehttp",
     "internal/archcheck",
     "fixed",
     "timeline",
@@ -41,6 +43,8 @@
   ],
   "allowed_dependencies": [
     ["internal/timeline", "internal/fixed"],
+    ["internal/spec", "internal/fixed"],
+    ["internal/spec", "internal/timeline"],
     ["internal/instrument", "internal/fixed"],
     ["internal/instrument", "internal/timeline"],
     ["internal/pit", "internal/fixed"],
@@ -78,6 +82,7 @@
     ["internal/eval", "internal/timeline"],
     ["internal/forward", "internal/fixed"],
     ["internal/forward", "internal/timeline"],
+    ["internal/secrets", "internal/forward"],
     ["internal/ingest", "internal/fixed"],
     ["internal/ingest", "internal/timeline"],
     ["internal/ingest", "internal/instrument"],
@@ -100,6 +105,7 @@
     ["internal/broker", "internal/execution"],
     ["internal/broker", "internal/forward"],
     ["internal/broker", "internal/secrets"],
+    ["internal/venue/venuehttp", "internal/spec"],
     ["fixed", "internal/fixed"],
     ["timeline", "fixed"],
     ["timeline", "internal/fixed"],
@@ -224,9 +230,11 @@
     ["internal/execution", "fs_write"],
     ["internal/forward", "fs_write"],
     ["internal/secrets", "env"],
+    ["internal/secrets", "fs_write"],
     ["internal/ingest", "fs_write"],
     ["internal/ingest", "net"],
     ["internal/broker", "net"],
+    ["internal/venue/venuehttp", "market_net"],
     ["data", "net"],
     ["data", "fs_write"],
     ["report", "fs_write"],
@@ -236,7 +244,8 @@
   "allowed_capability_callers": [
     ["internal/court", "holdout_read"],
     ["internal/engine", "holdout_read"],
-    ["internal/broker", "live_order_submit"]
+    ["internal/broker", "live_order_submit"],
+    ["internal/venue/venuehttp", "read_rpc_post"]
   ],
   "allowed_ext_modules": [
     "github.com/coder/websocket"
@@ -247,6 +256,7 @@
   "no_clock_wall_modules": [
     "internal/fixed",
     "internal/timeline",
+    "internal/spec",
     "internal/instrument",
     "internal/ledger",
     "internal/engine"

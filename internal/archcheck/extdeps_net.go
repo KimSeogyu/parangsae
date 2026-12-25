@@ -4,46 +4,71 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"path"
 	"strconv"
 	"strings"
 )
 
-var extNetSymbols = map[string]bool{
-	"Dial":            true,
-	"DialTimeout":     true,
-	"DialIP":          true,
-	"DialTCP":         true,
-	"DialUDP":         true,
-	"DialUnix":        true,
-	"Dialer":          true,
-	"Listen":          true,
-	"ListenPacket":    true,
-	"ListenTCP":       true,
-	"ListenUDP":       true,
-	"ListenIP":        true,
-	"ListenUnix":      true,
-	"ListenConfig":    true,
-	"Resolver":        true,
-	"DefaultResolver": true,
-	"LookupHost":      true,
-	"LookupIP":        true,
-	"LookupAddr":      true,
-	"LookupCNAME":     true,
-	"LookupMX":        true,
-	"LookupNS":        true,
-	"LookupPort":      true,
-	"LookupSRV":       true,
-	"LookupTXT":       true,
-	"Conn":            true,
-	"PacketConn":      true,
-	"Listener":        true,
-	"TCPConn":         true,
-	"UDPConn":         true,
-	"IPConn":          true,
-	"UnixConn":        true,
-	"TCPListener":     true,
-	"UnixListener":    true,
-}
+var (
+	extNetSymbols = map[string]bool{
+		"Dial":            true,
+		"DialTimeout":     true,
+		"DialIP":          true,
+		"DialTCP":         true,
+		"DialUDP":         true,
+		"DialUnix":        true,
+		"Dialer":          true,
+		"Listen":          true,
+		"ListenPacket":    true,
+		"ListenTCP":       true,
+		"ListenUDP":       true,
+		"ListenIP":        true,
+		"ListenUnix":      true,
+		"ListenConfig":    true,
+		"Resolver":        true,
+		"DefaultResolver": true,
+		"LookupHost":      true,
+		"LookupIP":        true,
+		"LookupAddr":      true,
+		"LookupCNAME":     true,
+		"LookupMX":        true,
+		"LookupNS":        true,
+		"LookupPort":      true,
+		"LookupSRV":       true,
+		"LookupTXT":       true,
+		"Conn":            true,
+		"PacketConn":      true,
+		"Listener":        true,
+		"TCPConn":         true,
+		"UDPConn":         true,
+		"IPConn":          true,
+		"UnixConn":        true,
+		"TCPListener":     true,
+		"UnixListener":    true,
+	}
+	extHTTPSymbols = map[string]bool{
+		"Client":                true,
+		"DefaultClient":         true,
+		"Transport":             true,
+		"DefaultTransport":      true,
+		"RoundTripper":          true,
+		"Get":                   true,
+		"Head":                  true,
+		"Post":                  true,
+		"PostForm":              true,
+		"NewRequest":            true,
+		"NewRequestWithContext": true,
+		"ReadRequest":           true,
+		"ReadResponse":          true,
+		"Server":                true,
+		"ListenAndServe":        true,
+		"ListenAndServeTLS":     true,
+		"Serve":                 true,
+		"ServeTLS":              true,
+		"ProxyURL":              true,
+		"ProxyFromEnvironment":  true,
+	}
+)
 
 func analyzeExternalPkgNet(pkgPath string, files []*ast.File, extUsesNet map[string]bool) {
 	if pkgPath == "golang.org/x/sys/unix" {
@@ -60,14 +85,21 @@ func analyzeExternalPkgNet(pkgPath string, files []*ast.File, extUsesNet map[str
 type extNetAliases struct {
 	net     map[string]bool
 	syscall map[string]bool
+	http    map[string]bool
 	netDot  bool
 	sysDot  bool
+	httpDot bool
+}
+
+func (a extNetAliases) hasAny() bool {
+	return len(a.net) > 0 || len(a.syscall) > 0 || len(a.http) > 0 || a.netDot || a.sysDot || a.httpDot
 }
 
 func fileUsesNet(f *ast.File, extUsesNet map[string]bool) bool {
 	aliases := extNetAliases{
 		net:     make(map[string]bool),
 		syscall: make(map[string]bool),
+		http:    make(map[string]bool),
 	}
 	for _, impSpec := range f.Imports {
 		impPath, err := strconv.Unquote(impSpec.Path.Value)
@@ -79,43 +111,45 @@ func fileUsesNet(f *ast.File, extUsesNet map[string]bool) bool {
 		}
 		recordNetAlias(impSpec, impPath, &aliases)
 	}
-	if len(aliases.net) == 0 && len(aliases.syscall) == 0 && !aliases.netDot && !aliases.sysDot {
+	if !aliases.hasAny() {
 		return false
 	}
 	return astUsesNetSymbol(f, aliases)
 }
 
 func isDirectNetTransportImport(impPath string) bool {
-	return impPath == "net/http" ||
-		strings.HasPrefix(impPath, "net/http/") ||
+	return strings.HasPrefix(impPath, "net/http/") ||
 		impPath == "crypto/tls" ||
 		isRPCOrSMTPImport(impPath)
 }
 
 func recordNetAlias(impSpec *ast.ImportSpec, impPath string, aliases *extNetAliases) {
-	if impPath != "net" && impPath != "syscall" {
+	if impPath != "net" && impPath != "syscall" && impPath != "net/http" {
 		return
 	}
-	local := impPath
+	local := path.Base(impPath)
 	if impSpec.Name != nil {
 		local = impSpec.Name.Name
 	}
 	if local == "_" {
 		return
 	}
+	switch impPath {
+	case "net":
+		recordPkgAlias(local, aliases.net, &aliases.netDot)
+	case "syscall":
+		recordPkgAlias(local, aliases.syscall, &aliases.sysDot)
+	case "net/http":
+		recordPkgAlias(local, aliases.http, &aliases.httpDot)
+	}
+}
+
+func recordPkgAlias(local string, names map[string]bool, dot *bool) {
 	if local == "." {
-		if impPath == "net" {
-			aliases.netDot = true
-		} else {
-			aliases.sysDot = true
-		}
+		*dot = true
 		return
 	}
-	if impPath == "net" {
-		aliases.net[local] = true
-		return
-	}
-	aliases.syscall[local] = true
+	names[local] = true
 }
 
 func astUsesNetSymbol(f *ast.File, aliases extNetAliases) bool {
@@ -131,7 +165,7 @@ func astUsesNetSymbol(f *ast.File, aliases extNetAliases) bool {
 				return false
 			}
 		case *ast.Ident:
-			if (aliases.netDot && extNetSymbols[x.Name]) || (aliases.sysDot && syscallNetCalls[x.Name]) {
+			if (aliases.netDot && extNetSymbols[x.Name]) || (aliases.sysDot && syscallNetCalls[x.Name]) || (aliases.httpDot && extHTTPSymbols[x.Name]) {
 				found = true
 				return false
 			}
@@ -146,10 +180,9 @@ func selectorUsesNet(x *ast.SelectorExpr, aliases extNetAliases) bool {
 	if !ok || x.Sel == nil {
 		return false
 	}
-	if aliases.net[id.Name] && extNetSymbols[x.Sel.Name] {
-		return true
-	}
-	return aliases.syscall[id.Name] && syscallNetCalls[x.Sel.Name]
+	return (aliases.net[id.Name] && extNetSymbols[x.Sel.Name]) ||
+		(aliases.syscall[id.Name] && syscallNetCalls[x.Sel.Name]) ||
+		(aliases.http[id.Name] && extHTTPSymbols[x.Sel.Name])
 }
 
 func hasNetReadEff(policy *Policy, mod string) bool {

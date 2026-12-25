@@ -77,17 +77,19 @@ func TestAgentGuardrailsAskBeforeEditingTheRuleEngineWorkflowsAndTrialLog(t *tes
 		t.Fatal(err)
 	}
 	for rel, want := range map[string]string{
-		"internal/archcheck/policy.go":       "ask",
-		"internal/archcheck/new_rule.go":     "ask",
-		".github/workflows/ci.yml":           "ask",
-		".github/workflows/release.yml":      "ask",
-		"research/prereg/trials.jsonl":       "ask",
-		"spec/arch/policy.json":              "ask",
-		"scripts/verify.sh":                  "ask",
-		"scripts/build_release.sh":           "ask",
-		"internal/archcheckers/unrelated.go": "allow",
-		"internal/fixed/fixed.go":            "allow",
-		"research/prereg/new-hypothesis.md":  "allow",
+		"internal/archcheck/policy.go":                    "ask",
+		"internal/archcheck/new_rule.go":                  "ask",
+		".github/workflows/ci.yml":                        "ask",
+		".github/workflows/release.yml":                   "ask",
+		"research/prereg/trials.jsonl":                    "ask",
+		"internal/forward/keys/court_pubkeys.json":        "ask",
+		"internal/forward/keys/trial_log_checkpoint.json": "ask",
+		"spec/arch/policy.json":                           "ask",
+		"scripts/verify.sh":                               "ask",
+		"scripts/build_release.sh":                        "ask",
+		"internal/archcheckers/unrelated.go":              "allow",
+		"internal/fixed/fixed.go":                         "allow",
+		"research/prereg/new-hypothesis.md":               "allow",
 	} {
 		for _, tool := range []string{"edit_file", "write_file"} {
 			if got := guardrailDecision(t, tool, map[string]string{"Path": filepath.Join(root, rel)}); got != want {

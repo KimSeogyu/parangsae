@@ -228,6 +228,7 @@ func TestExtDepsPolicyViolations(t *testing.T) {
 func TestExtDepsTransitiveNetEnforcement(t *testing.T) {
 	extMods := []string{
 		"example.com/uuidlike",
+		"example.com/passivehttp",
 		"example.com/netext",
 		"example.com/httpext",
 		"example.com/wrapnet",
@@ -246,22 +247,40 @@ func TestExtDepsTransitiveNetEnforcement(t *testing.T) {
 	writeTemp(t, modCache, "example.com/uuidlike@v1.0.0/go.mod", "module example.com/uuidlike\n\ngo 1.27\n")
 	writeTemp(t, modCache, "example.com/uuidlike@v1.0.0/node_net.go", "package uuidlike\nimport \"net\"\nfunc Node() int { ifaces, _ := net.Interfaces(); return len(ifaces) }\n")
 
+	writeTemp(t, modCache, "example.com/passivehttp@v1.0.0/go.mod", "module example.com/passivehttp\n\ngo 1.27\n")
+	writeTemp(t, modCache, "example.com/passivehttp@v1.0.0/http.go", "package passivehttp\nimport \"net/http\"\nfunc Wrap(w http.ResponseWriter, r *http.Request) bool { return w != nil && r != nil && r.Method == http.MethodGet }\n")
+
 	writeTemp(t, modCache, "example.com/netext@v1.0.0/go.mod", "module example.com/netext\n\ngo 1.27\n")
 	writeTemp(t, modCache, "example.com/netext@v1.0.0/dial.go", "package netext\nimport \"net\"\nfunc Open() error { c, err := net.Dial(\"tcp\", \"127.0.0.1:80\"); if c != nil { _ = c.Close() }; return err }\n")
 
 	writeTemp(t, modCache, "example.com/httpext@v1.0.0/go.mod", "module example.com/httpext\n\ngo 1.27\n")
-	writeTemp(t, modCache, "example.com/httpext@v1.0.0/client.go", "package httpext\nimport \"net/http\"\nfunc Method() string { return http.MethodGet }\n")
+	writeTemp(t, modCache, "example.com/httpext@v1.0.0/client.go", "package httpext\nimport \"net/http\"\nfunc Fetch(u string) error { req, err := http.NewRequest(http.MethodGet, u, nil); if err != nil { return err }; resp, err := (&http.Client{}).Do(req); if resp != nil { _ = resp.Body.Close() }; return err }\n")
 
 	writeTemp(t, modCache, "example.com/wrapnet@v1.0.0/go.mod", "module example.com/wrapnet\n\ngo 1.27\n\nrequire example.com/netext v1.0.0\n")
 	writeTemp(t, modCache, "example.com/wrapnet@v1.0.0/wrap.go", "package wrapnet\nimport \"example.com/netext\"\nfunc Run() error { return netext.Open() }\n")
 
-	goModReq := "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n\nrequire (\n\texample.com/uuidlike v1.0.0\n\texample.com/netext v1.0.0\n\texample.com/httpext v1.0.0\n\texample.com/wrapnet v1.0.0\n)\n"
+	goModReq := "module github.com/KimSeogyu/parangsae\n\ngo 1.27\n\nrequire (\n\texample.com/uuidlike v1.0.0\n\texample.com/passivehttp v1.0.0\n\texample.com/netext v1.0.0\n\texample.com/httpext v1.0.0\n\texample.com/wrapnet v1.0.0\n)\n"
 
 	t.Run("node_net_style_interfaces_passes_without_net_effect", func(t *testing.T) {
 		tmp := t.TempDir()
 		writeTemp(t, tmp, "go.mod", goModReq)
 		writeTemp(t, tmp, "spec/arch/policy.json", policySrc)
 		writeTemp(t, tmp, "internal/fixed/ok.go", "package fixed\nimport \"example.com/uuidlike\"\nfunc Ok() int { return uuidlike.Node() }\n")
+
+		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
+		if err != nil {
+			t.Fatalf("CheckRepo error: %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("expected 0 violations, got %v", violations)
+		}
+	})
+
+	t.Run("passive_http_types_and_consts_pass_without_net_effect", func(t *testing.T) {
+		tmp := t.TempDir()
+		writeTemp(t, tmp, "go.mod", goModReq)
+		writeTemp(t, tmp, "spec/arch/policy.json", policySrc)
+		writeTemp(t, tmp, "internal/fixed/ok.go", "package fixed\nimport \"example.com/passivehttp\"\nfunc Ok() bool { return passivehttp.Wrap(nil, nil) }\n")
 
 		violations, err := CheckRepo(tmp, "github.com/KimSeogyu/parangsae", filepath.Join(tmp, "spec/arch/policy.json"))
 		if err != nil {
@@ -287,7 +306,7 @@ func TestExtDepsTransitiveNetEnforcement(t *testing.T) {
 		{
 			name:    "direct_http_external_requires_net_effect",
 			relPath: "internal/fixed/bad.go",
-			src:     "package fixed\nimport \"example.com/httpext\"\nfunc Bad() string { return httpext.Method() }\n",
+			src:     "package fixed\nimport \"example.com/httpext\"\nfunc Bad() error { return httpext.Fetch(\"https://example.com\") }\n",
 			wantOK:  false,
 		},
 		{

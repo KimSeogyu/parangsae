@@ -1,0 +1,246 @@
+{
+  "schema_version": 2,
+  "venues": [
+    {
+      "venue_id": "KRX",
+      "protocol_class": "order_book",
+      "settlement_cycle": "T+2",
+      "default_fee_asset": "KRW",
+      "allow_third_party_fee_asset": false,
+      "account_base_currency": "KRW",
+      "margin_collateral_haircut_bps": {
+        "KRW": 0
+      },
+      "market_order_reserve_buffer_bps": 3000,
+      "max_fx_staleness_duration": "",
+      "max_fx_staleness_sessions": 2,
+      "max_feed_silence": "30s",
+      "max_mark_jump_bps": 1500,
+      "execution_calendar": "KRX",
+      "rollover_rule": {
+        "timezone": "Asia/Seoul",
+        "hour": 0,
+        "minute": 0
+      },
+      "allowed_tifs": ["day", "ioc", "fok", "moo", "moc"],
+      "risk_free_rate_bps_by_currency": {
+        "KRW": 300
+      },
+      "allowed_endpoints_by_env": {
+        "paper": [
+          {
+            "scheme": "https",
+            "host": "openapivts.koreainvestment.com:29443",
+            "path": "/"
+          }
+        ],
+        "live": [
+          {
+            "scheme": "https",
+            "host": "openapi.koreainvestment.com:9443",
+            "path": "/"
+          }
+        ]
+      },
+      "read_or_auth_post_endpoints_by_env": {
+        "paper": [
+          {
+            "scheme": "https",
+            "host": "openapivts.koreainvestment.com:29443",
+            "path": "/oauth2/tokenP"
+          }
+        ],
+        "live": [
+          {
+            "scheme": "https",
+            "host": "openapi.koreainvestment.com:9443",
+            "path": "/oauth2/tokenP"
+          }
+        ]
+      }
+    },
+    {
+      "venue_id": "BINANCE",
+      "protocol_class": "order_book",
+      "settlement_cycle": "T+0",
+      "default_fee_asset": "",
+      "allow_third_party_fee_asset": true,
+      "account_base_currency": "USDT",
+      "margin_collateral_haircut_bps": {
+        "USDT": 0,
+        "USDC": 0,
+        "USD": 0
+      },
+      "market_order_reserve_buffer_bps": 500,
+      "max_fx_staleness_duration": "5m",
+      "max_fx_staleness_sessions": 0,
+      "max_feed_silence": "15s",
+      "max_mark_jump_bps": 500,
+      "execution_calendar": "24x7",
+      "rollover_rule": {
+        "timezone": "UTC",
+        "hour": 0,
+        "minute": 0
+      },
+      "allowed_tifs": ["gtc", "ioc", "fok", "post_only"],
+      "risk_free_rate_bps_by_currency": {
+        "USDT": 0,
+        "USD": 400
+      },
+      "allowed_endpoints_by_env": {
+        "paper": [
+          {
+            "scheme": "https",
+            "host": "testnet.binance.vision",
+            "path": "/"
+          },
+          {
+            "scheme": "wss",
+            "host": "stream.testnet.binance.vision",
+            "path": "/ws"
+          },
+          {
+            "scheme": "wss",
+            "host": "ws-api.testnet.binance.vision",
+            "path": "/ws-api/v3"
+          },
+          {
+            "scheme": "https",
+            "host": "testnet.binancefuture.com",
+            "path": "/"
+          },
+          {
+            "scheme": "wss",
+            "host": "stream.binancefuture.com",
+            "path": "/ws"
+          }
+        ],
+        "live": [
+          {
+            "scheme": "https",
+            "host": "api.binance.com",
+            "path": "/"
+          },
+          {
+            "scheme": "wss",
+            "host": "stream.binance.com:9443",
+            "path": "/ws"
+          },
+          {
+            "scheme": "wss",
+            "host": "ws-api.binance.com:443",
+            "path": "/ws-api/v3"
+          },
+          {
+            "scheme": "https",
+            "host": "fapi.binance.com",
+            "path": "/"
+          },
+          {
+            "scheme": "wss",
+            "host": "fstream.binance.com",
+            "path": "/ws"
+          }
+        ]
+      },
+      "read_or_auth_post_endpoints_by_env": {}
+    },
+    {
+      "venue_id": "US",
+      "protocol_class": "order_book",
+      "settlement_cycle": "T+1",
+      "default_fee_asset": "USD",
+      "allow_third_party_fee_asset": false,
+      "account_base_currency": "USD",
+      "margin_collateral_haircut_bps": {
+        "USD": 0
+      },
+      "market_order_reserve_buffer_bps": 500,
+      "max_fx_staleness_duration": "",
+      "max_fx_staleness_sessions": 2,
+      "max_feed_silence": "30s",
+      "max_mark_jump_bps": 1500,
+      "execution_calendar": "NYSE",
+      "rollover_rule": {
+        "timezone": "America/New_York",
+        "hour": 0,
+        "minute": 0
+      },
+      "allowed_tifs": ["day", "gtc", "ioc", "fok", "moo", "moc"],
+      "risk_free_rate_bps_by_currency": {
+        "USD": 400
+      },
+      "allowed_endpoints_by_env": {},
+      "read_or_auth_post_endpoints_by_env": {}
+    },
+    {
+      "venue_id": "HYPERLIQUID",
+      "protocol_class": "onchain_clob",
+      "settlement_cycle": "single_slot_final",
+      "default_fee_asset": "USDC",
+      "allow_third_party_fee_asset": false,
+      "account_base_currency": "USDC",
+      "margin_collateral_haircut_bps": {
+        "USDC": 0,
+        "USD": 0
+      },
+      "market_order_reserve_buffer_bps": 500,
+      "max_fx_staleness_duration": "5m",
+      "max_fx_staleness_sessions": 0,
+      "max_feed_silence": "15s",
+      "max_mark_jump_bps": 500,
+      "execution_calendar": "24x7",
+      "rollover_rule": {
+        "timezone": "UTC",
+        "hour": 0,
+        "minute": 0
+      },
+      "allowed_tifs": ["gtc", "ioc", "post_only"],
+      "risk_free_rate_bps_by_currency": {
+        "USDC": 0
+      },
+      "allowed_endpoints_by_env": {
+        "paper": [
+          {
+            "scheme": "https",
+            "host": "api.hyperliquid-testnet.xyz",
+            "path": "/"
+          },
+          {
+            "scheme": "wss",
+            "host": "api.hyperliquid-testnet.xyz",
+            "path": "/ws"
+          }
+        ],
+        "live": [
+          {
+            "scheme": "https",
+            "host": "api.hyperliquid.xyz",
+            "path": "/"
+          },
+          {
+            "scheme": "wss",
+            "host": "api.hyperliquid.xyz",
+            "path": "/ws"
+          }
+        ]
+      },
+      "read_or_auth_post_endpoints_by_env": {
+        "paper": [
+          {
+            "scheme": "https",
+            "host": "api.hyperliquid-testnet.xyz",
+            "path": "/info"
+          }
+        ],
+        "live": [
+          {
+            "scheme": "https",
+            "host": "api.hyperliquid.xyz",
+            "path": "/info"
+          }
+        ]
+      }
+    }
+  ]
+}

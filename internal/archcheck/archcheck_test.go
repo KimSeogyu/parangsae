@@ -349,9 +349,9 @@ func TestPlantedViolationsAreCaught(t *testing.T) {
 			wantRule: "effect_fs_write",
 		},
 		{
-			name:     "syscall_open_in_secrets",
-			relPath:  "internal/secrets/bad.go",
-			src:      "package secrets\nimport \"syscall\"\nvar _ = syscall.Open\n",
+			name:     "syscall_open_in_fixed",
+			relPath:  "internal/fixed/bad.go",
+			src:      "package fixed\nimport \"syscall\"\nvar _ = syscall.Open\n",
 			wantRule: "effect_fs_write",
 		},
 		{
