@@ -175,7 +175,7 @@ func restoreOfflineGroupState(a groupWALFlattenReq, interner spec.MutableInterne
 		marginRules[r.VenueID] = lookupMarginRule(a.req.AssetSpecProvider, r.VenueID)
 	}
 	rcfg := runtime.RunConfig{
-		Mode: runtime.RunModeOnline, Registry: a.reg, Interner: interner,
+		Mode: runtime.RunModeForensicReplay, Registry: a.reg, Interner: interner,
 		DefaultRealm: a.realms[0], DefaultSleeveID: a.doc.Legs[0].SleeveID,
 		InstrumentRealms:  groupInstrumentRealms(a.doc),
 		ReportingCurrency: a.doc.ReportingCurrency, BarInterval: a.doc.BarInterval,

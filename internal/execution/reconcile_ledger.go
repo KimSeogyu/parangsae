@@ -30,7 +30,7 @@ func (c *Step2Context) reconcileDowntimeLedger(ctx context.Context, bal AccountB
 			return c.latchManualHalt(ctx, "invalid_ledger_event", fmt.Sprintf("invalid venue ledger kind %q", ev.EventKind))
 		}
 		if pruneWM > 0 && ev.AvailUs > 0 && ev.AvailUs < pruneWM {
-			continue
+			return c.latchManualHalt(ctx, "downtime_ledger_before_prune", fmt.Sprintf("venue ledger event %s avail_us=%d < prune_watermark=%d", ev.VenueEventID, ev.AvailUs, pruneWM))
 		}
 		if err := c.applyDowntimeLedgerEvent(ev); err != nil {
 			return err

@@ -292,7 +292,7 @@ func isStricterMoneyLimit(cand, cur MoneyLimit, fxMap map[string]runtime.FXSnaps
 func (h *groupHost) commitAndStepControlFact(f timeline.Fact, walKind string, stateAfter spec.OrderState) error {
 	h.ingestSeq++
 	f.TS.IngestSeq = h.ingestSeq
-	if err := prevalidateStateFact(h.state, f); err != nil {
+	if err := prevalidateStateFact(h.state, h.reg, f); err != nil {
 		return err
 	}
 	rec, err := EncodeFactWALRecord(f, WALTransition{Kind: walKind, After: stateAfter}, h.interner)

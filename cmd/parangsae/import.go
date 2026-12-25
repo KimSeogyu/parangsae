@@ -202,7 +202,7 @@ func executeImportPlan(f importFlags, plan importPlan) ([]timeline.Fact, forward
 		allFacts = append(allFacts, facts...)
 	}
 	if f.split == "holdout" {
-		if err := checkFactAvailWindow(allFacts, f.holdoutStart, f.holdoutEnd); err != nil {
+		if err := checkFactAvailWindow(allFacts, spec.AssetClass(strings.TrimSpace(f.assetClass)), f.holdoutStart, f.holdoutEnd); err != nil {
 			return nil, forward.ManifestMeta{}, err
 		}
 	}

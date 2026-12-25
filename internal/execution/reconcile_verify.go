@@ -118,7 +118,11 @@ func (c *Step2Context) verifyIsolatedLocked(ctx context.Context, snap ledger.GLS
 				ledLocked, _ = ledLocked.Add(v)
 			}
 		}
-		tol := c.CashTolerance[spec.AssetUSDC]
+		marginAsset := spec.AssetUSDC
+		if l, err := c.Registry.ListingAt(p.InstrumentID, "", c.nowUs()); err == nil && l.MarginAsset != "" {
+			marginAsset = l.MarginAsset
+		}
+		tol := c.CashTolerance[marginAsset]
 		if !withinTolerance(p.IsolatedLocked, ledLocked, tol) {
 			return c.latchManualHalt(ctx, "isolated_margin_mismatch", fmt.Sprintf("isolated locked mismatch on %s", p.InstrumentID))
 		}

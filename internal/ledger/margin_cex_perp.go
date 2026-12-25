@@ -226,8 +226,10 @@ func (g *GLControl) applyPerpOpenOrScale(req FillPosting, inst spec.InstrumentSp
 		return JournalEntry{}, err
 	}
 	feeAsset := g.fillFeeAsset(req, listing)
-	if err := g.checkPerpOpenCash(req, listing.MarginAsset, feeAsset, deltaIM); err != nil {
-		return JournalEntry{}, err
+	if listing.MarginMode != spec.MarginCross {
+		if err := g.checkPerpOpenCash(req, listing.MarginAsset, feeAsset, deltaIM); err != nil {
+			return JournalEntry{}, err
+		}
 	}
 	b := newEntryBuilder(g.realm)
 	b.signed(b.inst(req.SleeveID, listing.MarginAsset, req.InstrumentID, BucketLockedCollateral), deltaIM)

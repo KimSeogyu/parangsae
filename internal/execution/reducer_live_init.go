@@ -147,6 +147,9 @@ func buildSingleRuntimeState(req singleStateReq) (*runtime.RuntimeState, error) 
 		return nil, err
 	}
 	if !req.fresh {
+		if mut, ok := req.interner.(spec.MutableInterner); ok {
+			RestoreInternerFromEntries(mut, req.snap.InternedInstruments)
+		}
 		stSnap := stateSnapshotFromRealmSnapshot(req.snap)
 		if len(stSnap.StrategySnapshot) == 0 && req.snap.SnapshotWALSeq == 0 {
 			if curSnap, err := st.Snapshot(); err == nil {
@@ -155,9 +158,6 @@ func buildSingleRuntimeState(req singleStateReq) (*runtime.RuntimeState, error) 
 		}
 		if err := st.Restore(stSnap); err != nil {
 			return nil, err
-		}
-		if mut, ok := req.interner.(spec.MutableInterner); ok {
-			RestoreInternerFromEntries(mut, req.snap.InternedInstruments)
 		}
 	}
 	return st, nil

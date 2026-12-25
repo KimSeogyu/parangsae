@@ -1,24 +1,28 @@
 package runtime
 
 import (
+	"maps"
+	"slices"
+
 	"github.com/KimSeogyu/parangsae/internal/fixed"
 	"github.com/KimSeogyu/parangsae/internal/spec"
+	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
 
-func (acc *runAcc) enforcePositionRiskRules(ts int64, intents []BoundIntent) []BoundIntent {
-	if len(acc.st.positionRiskRules) == 0 {
-		return intents
+func (a *stepAcc) enforcePositionRiskRules(ts int64) {
+	if len(a.st.positionRiskRules) == 0 {
+		return
 	}
-	limits := acc.collectPositionLimits(ts)
-	out := acc.filterOverLimitIntents(ts, intents)
-	return acc.appendPositionTrimIntents(limits, out)
+	limits := collectPositionLimits(a.st, ts)
+	out := a.filterOverLimitIntents(ts, a.out.Intents)
+	a.out.Intents = appendPositionTrimIntents(a.st, limits, out)
 }
 
-func (acc *runAcc) collectPositionLimits(ts int64) map[spec.InstrumentID]fixed.Int128 {
+func collectPositionLimits(st *RuntimeState, ts int64) map[spec.InstrumentID]fixed.Int128 {
 	limits := make(map[spec.InstrumentID]fixed.Int128)
-	for _, r := range acc.st.realms {
-		for _, id := range acc.st.View().HeldInstruments(r) {
-			if capQty, has := minPositionLimit(acc.st, r, id, ts); has {
+	for _, r := range st.realms {
+		for _, id := range st.View().HeldInstruments(r) {
+			if capQty, has := minPositionLimit(st, r, id, ts); has {
 				limits[id] = capQty
 			}
 		}
@@ -26,17 +30,18 @@ func (acc *runAcc) collectPositionLimits(ts int64) map[spec.InstrumentID]fixed.I
 	return limits
 }
 
-func (acc *runAcc) filterOverLimitIntents(ts int64, intents []BoundIntent) []BoundIntent {
+func (a *stepAcc) filterOverLimitIntents(ts int64, intents []BoundIntent) []BoundIntent {
 	var out []BoundIntent
 	for _, bi := range intents {
 		if bi.Intent.Action == IntentSubmit && !bi.Intent.ReduceOnly {
-			if capQty, has := minPositionLimit(acc.st, bi.Intent.Realm, bi.Intent.InstrumentID, ts); has {
-				pos := acc.st.View().Position(bi.Intent.Realm, bi.Intent.InstrumentID).NetQty
+			if capQty, has := minPositionLimit(a.st, bi.Intent.Realm, bi.Intent.InstrumentID, ts); has {
+				pos := a.st.View().Position(bi.Intent.Realm, bi.Intent.InstrumentID).NetQty
 				delta := bi.Intent.Qty
 				if bi.Intent.Side == spec.SideSell {
 					delta, _ = delta.Neg()
 				}
 				if proj, _ := pos.Add(delta); absCmp(proj, capQty) > 0 {
+					a.emitReject("position_risk_limit", bi.Intent, bi.ClientOrderID)
 					continue
 				}
 			}
@@ -59,27 +64,27 @@ type trimOverrideReq struct {
 	qty  fixed.Int128
 }
 
-func (acc *runAcc) appendPositionTrimIntents(limits map[spec.InstrumentID]fixed.Int128, out []BoundIntent) []BoundIntent {
+func appendPositionTrimIntents(st *RuntimeState, limits map[spec.InstrumentID]fixed.Int128, out []BoundIntent) []BoundIntent {
 	for _, id := range sortedInstrumentKeys(limits) {
-		r, _ := acc.st.realmForInstrument(id)
-		pos := acc.st.View().Position(r, id).NetQty
+		r, _ := st.realmForInstrument(id)
+		pos := st.View().Position(r, id).NetQty
 		absPos, _ := pos.Abs()
 		if absPos.Cmp(limits[id]) <= 0 {
 			continue
 		}
 		side := trimSideForPos(pos)
-		workingTrim, cancels := cancelNonTrimOrders(acc.st, r, id, side)
+		workingTrim, cancels := cancelNonTrimOrders(st, r, id, side)
 		out = append(out, cancels...)
 		excess, _ := absPos.Sub(limits[id])
 		trimQty, _ := excess.Sub(workingTrim)
 		if trimQty.Sign() <= 0 || overrideTrimIntent(trimOverrideReq{out: out, r: r, id: id, side: side, qty: trimQty}) {
 			continue
 		}
-		acc.st.externalOrderSeq++
+		st.externalOrderSeq++
 		out = append(out, BoundIntent{
-			ClientOrderID: DeriveExternalClientOrderID(r, acc.st.cfg.DefaultSleeveID, acc.st.externalOrderSeq),
+			ClientOrderID: DeriveExternalClientOrderID(r, st.cfg.DefaultSleeveID, st.externalOrderSeq),
 			Intent: Intent{
-				Action: IntentSubmit, Realm: r, SleeveID: acc.st.cfg.DefaultSleeveID, InstrumentID: id,
+				Action: IntentSubmit, Realm: r, SleeveID: st.cfg.DefaultSleeveID, InstrumentID: id,
 				Side: side, OrderType: spec.OrderMarket, TIF: spec.TIFIOC, Qty: trimQty, ReduceOnly: true,
 			},
 		})
@@ -108,7 +113,7 @@ func cancelNonTrimOrders(st *RuntimeState, r spec.Realm, id spec.InstrumentID, t
 			}
 			continue
 		}
-		cancels = append(cancels, BoundIntent{ClientOrderID: wo.ClientOrderID, Intent: Intent{Action: IntentCancel, TargetClientOrderID: wo.ClientOrderID, Realm: r}})
+		cancels = append(cancels, BoundIntent{ClientOrderID: wo.ClientOrderID, Intent: Intent{Action: IntentCancel, TargetClientOrderID: wo.ClientOrderID, Realm: r, CancelSticky: true}})
 	}
 	return workingTrim, cancels
 }
@@ -174,4 +179,52 @@ func otherGrossNotional(st *RuntimeState, realm spec.Realm, skip spec.Instrument
 		sum, _ = sum.Add(conv)
 	}
 	return sum
+}
+
+func shouldAutoEmitCancel(prev spec.OrderState, ev OrderFSMEvent, next spec.OrderState) bool {
+	if next != spec.StateAcked && next != spec.StatePartialFill {
+		return false
+	}
+	switch prev {
+	case spec.StateDispatching, spec.StateUnknownSubmit, spec.StateSigned, spec.StateSubmitted:
+		return ev == FSMEvOrderAck || ev == FSMEvPartialFill || ev == FSMEvQueryWorking
+	case spec.StateCancelPending, spec.StateCancelSigned, spec.StateUnknownCancel:
+		return ev == FSMEvQueryWorking || ev == FSMEvPartialFill
+	default:
+		return false
+	}
+}
+
+func cloneOrEmpty[K comparable, V any](src map[K]V) map[K]V {
+	if src == nil {
+		return make(map[K]V)
+	}
+	return maps.Clone(src)
+}
+func cloneFillRecords(src map[string]AppliedFillRecord) map[string]AppliedFillRecord {
+	out := make(map[string]AppliedFillRecord, len(src))
+	for k, v := range src {
+		v.FillIDs = slices.Clone(v.FillIDs)
+		out[k] = v
+	}
+	return out
+}
+func cloneRealmEventMap(src map[spec.Realm]map[string]int64) map[spec.Realm]map[string]int64 {
+	out := make(map[spec.Realm]map[string]int64, len(src))
+	for r, m := range src {
+		out[r] = maps.Clone(m)
+	}
+	return out
+}
+func cloneWatermarkMap(src map[spec.InstrumentID]map[timeline.FactKind]FactWatermark) map[spec.InstrumentID]map[timeline.FactKind]FactWatermark {
+	out := make(map[spec.InstrumentID]map[timeline.FactKind]FactWatermark, len(src))
+	for id, m := range src {
+		inner := make(map[timeline.FactKind]FactWatermark, len(m))
+		for k, fw := range m {
+			fw.SeenDiscriminators = slices.Clone(fw.SeenDiscriminators)
+			inner[k] = fw
+		}
+		out[id] = inner
+	}
+	return out
 }

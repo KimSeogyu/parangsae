@@ -1,7 +1,7 @@
 package main
 
 var strategyCodeVersions = map[string]string{
-	"crypto_funding_carry_v1":      "72e506614b992290930f6eb9868b0c7a2de9bc008a4edae11fa8dc93bd1088c8",
+	"crypto_funding_carry_v1":      "94a9f547d629c6f76a61284fdd6db81c78f126c5a82e013778b593e3931740e7",
 	"kr_buyback_cliff_v1":          "d6ab4e54c4ac3e37c64e6d576e9b48889cd33ae9de910aee605c5f502925a9c6",
 	"kr_cb_refix_v1":               "3e282b4c7722c21ce9d9835b639a640e0a59982598196113cf30ace4f210ebbc",
 	"kr_dividend_carry_v1":         "08e573a315f55b2e05be1fffcb4610dce78c3a983607dc7e5f237abd6d5ee8eb",

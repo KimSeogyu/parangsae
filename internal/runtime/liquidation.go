@@ -117,7 +117,7 @@ func (acc *runAcc) evalPosLiqMargin(c liqRealmCtx, id spec.InstrumentID, crossEq
 		locked := c.gl.Balance(ledger.CoAKey{Realm: c.r, SleeveID: acc.st.cfg.DefaultSleeveID, AssetID: listing.MarginAsset, InstrumentID: id, Bucket: ledger.BucketLockedCollateral})
 		mm, mmErr := evalMaintenanceMargin(c.rule, ctx)
 		isoEq, _ := locked.Add(pos.Unrealized)
-		return mmErr == nil && isoEq.Cmp(mm) < 0, false, fixed.Int128{}
+		return locked.Sign() < 0 || (mmErr == nil && isoEq.Cmp(mm) < 0), false, fixed.Int128{}
 	}
 	if id.MarketType == spec.MarketPerp || pos.NetQty.Sign() < 0 {
 		if mm, mmErr := evalMaintenanceMargin(c.rule, ctx); mmErr == nil {

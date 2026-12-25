@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/KimSeogyu/parangsae/internal/fixed"
+	"github.com/KimSeogyu/parangsae/internal/ledger"
 	"github.com/KimSeogyu/parangsae/internal/spec"
 	"github.com/KimSeogyu/parangsae/internal/timeline"
 )
@@ -133,12 +134,9 @@ func checkKRXLimitTick(st *RuntimeState, in Intent, listing spec.ListingSpec, av
 
 func (a *stepAcc) checkPreTradeAndCash(batch *decisionBatch, in Intent, env preTradeEnv) string {
 	pos := a.st.View().Position(in.Realm, in.InstrumentID)
-	if in.InstrumentID.MarketType != spec.MarketPerp && in.Side == spec.SideSell && in.Qty.Cmp(pos.NetQty) > 0 {
-		if !env.listing.AllowShort {
-			return "short_not_allowed"
-		}
-		if !in.ReduceOnly && in.LocateID == "" {
-			return "locate_required"
+	if in.InstrumentID.MarketType != spec.MarketPerp && in.Side == spec.SideSell {
+		if reason := a.checkNonPerpSellQty(in, pos.NetQty, env.listing); reason != "" {
+			return reason
 		}
 	}
 	mq, _ := a.st.markLookup(in.InstrumentID)
@@ -194,13 +192,49 @@ func (a *stepAcc) checkMarginReserve(batch *decisionBatch, in Intent, px fixed.I
 	}
 	fm, err := a.st.View().FreeMargin(in.Realm, env.venue.AccountBaseCurrency)
 	if err != nil {
-		return ""
+		return "insufficient_margin"
 	}
 	if rem, _ := fm.Sub(batch.batchIM[in.Realm]); rem.Cmp(deltaIM) < 0 {
 		return "insufficient_margin"
 	}
 	batch.batchIM[in.Realm], _ = batch.batchIM[in.Realm].Add(deltaIM)
 	return ""
+}
+
+func (a *stepAcc) checkNonPerpSellQty(in Intent, netQty fixed.Int128, listing spec.ListingSpec) string {
+	sellable := netQty
+	if gl := a.st.accounts[in.Realm]; gl != nil && netQty.Sign() > 0 {
+		if locked := lockedQtyForInstrument(gl, in.Realm, in.SleeveID, in.InstrumentID); locked.Sign() > 0 {
+			sellable, _ = sellable.Sub(locked)
+		}
+	}
+	if in.Qty.Cmp(sellable) <= 0 {
+		return ""
+	}
+	if in.Qty.Cmp(netQty) <= 0 {
+		return "shares_locked"
+	}
+	if !listing.AllowShort {
+		return "short_not_allowed"
+	}
+	if !in.ReduceOnly && in.Realm.Env != spec.EnvBacktest && in.LocateID == "" {
+		return "locate_required"
+	}
+	return ""
+}
+
+func lockedQtyForInstrument(gl *ledger.GLControl, r spec.Realm, sleeve string, id spec.InstrumentID) fixed.Int128 {
+	snap, err := gl.Snapshot()
+	if err != nil {
+		return fixed.Int128{}
+	}
+	var sum fixed.Int128
+	for k, v := range snap.LockedQty {
+		if k.Realm == r && k.SleeveID == sleeve && k.InstrumentID == id {
+			sum, _ = sum.Add(v)
+		}
+	}
+	return sum
 }
 
 func intentRefPrice(in Intent, mq MarkSnapshot) fixed.Int128 {
@@ -211,17 +245,13 @@ func intentRefPrice(in Intent, mq MarkSnapshot) fixed.Int128 {
 }
 
 func estimateIntentIM(st *RuntimeState, in Intent, px fixed.Int128, env preTradeEnv) fixed.Int128 {
-	notional, _ := in.Qty.MulDivCeil(px, fixed.ScaleInt128)
 	if in.InstrumentID.MarketType == spec.MarketPerp {
-		imBps := fixed.MustBps(1000)
-		if len(env.listing.MarginTiers) > 0 {
-			imBps = env.listing.MarginTiers[0].IMRBps
-		}
-		imReq, _ := notional.FeeCeil(imBps)
+		imReq := perpInitialMarginReq(st, in, px, env)
 		conv, _ := imReq.MulDivCeil(resolveReportingRate(st, env.listing.MarginAsset, env.venue.AccountBaseCurrency), fixed.ScaleInt128)
 		return conv
 	}
 	if in.Side == spec.SideBuy {
+		notional, _ := in.Qty.MulDivCeil(px, fixed.ScaleInt128)
 		conv, _ := notional.MulDivCeil(resolveReportingRate(st, env.listing.QuoteAsset, env.venue.AccountBaseCurrency), fixed.ScaleInt128)
 		hc, _ := conv.FeeCeil(env.listing.CollateralHaircutBps)
 		return hc

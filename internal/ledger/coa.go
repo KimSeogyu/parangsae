@@ -221,9 +221,16 @@ type GLSnapshot struct {
 }
 
 type MarkQuote struct {
-	Price, BidPrice, AskPrice, IndexPrice, UnderlyingRefClose fixed.Int128
-	TsUtcUs, BidTsUtcUs, AskTsUtcUs                           int64
-	HasBid, HasAsk                                            bool
+	Price              fixed.Int128 `json:"price"`
+	BidPrice           fixed.Int128 `json:"bid_price,omitzero"`
+	AskPrice           fixed.Int128 `json:"ask_price,omitzero"`
+	IndexPrice         fixed.Int128 `json:"index_price,omitzero"`
+	UnderlyingRefClose fixed.Int128 `json:"underlying_ref_close,omitzero"`
+	TsUtcUs            int64        `json:"ts_utc_us"`
+	BidTsUtcUs         int64        `json:"bid_ts_utc_us,omitempty"`
+	AskTsUtcUs         int64        `json:"ask_ts_utc_us,omitempty"`
+	HasBid             bool         `json:"has_bid,omitempty"`
+	HasAsk             bool         `json:"has_ask,omitempty"`
 }
 
 type MarkLookup func(spec.InstrumentID) (MarkQuote, bool)
@@ -307,28 +314,4 @@ type perpCloseCtx struct {
 	req                                         perpCloseReq
 	wasLong, isFull                             bool
 	openAbs, curNotional, releasedNotional, pnl fixed.Int128
-}
-
-func minInt128(a, b fixed.Int128) fixed.Int128 {
-	if a.Cmp(b) < 0 {
-		return a
-	}
-	return b
-}
-
-func maxInt128(a, b fixed.Int128) fixed.Int128 {
-	if a.Cmp(b) > 0 {
-		return a
-	}
-	return b
-}
-
-func mustNeg(v fixed.Int128) fixed.Int128 {
-	n, _ := v.Neg()
-	return n
-}
-
-func mustSub(a, b fixed.Int128) fixed.Int128 {
-	d, _ := a.Sub(b)
-	return d
 }

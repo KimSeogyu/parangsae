@@ -64,10 +64,10 @@ func (h *groupHost) commitOneWarmupFact(ev FeedEvent) error {
 	wf = wf.WithWarmup()
 	h.ingestSeq++
 	wf.TS.IngestSeq = h.ingestSeq
-	if err := prevalidateStateFact(h.state, wf); err != nil {
+	if err := prevalidateStateFact(h.state, h.reg, wf); err != nil {
 		return err
 	}
-	rec, err := EncodeFactWALRecord(wf, WALTransition{Kind: WALKindFACT}, h.interner)
+	rec, err := EncodeFactWALRecord(wf, WALTransition{Kind: walKindForFeedFact(wf)}, h.interner)
 	if err != nil {
 		return err
 	}

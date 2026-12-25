@@ -176,35 +176,6 @@ func FactToFSMEvent(f timeline.Fact, meta timeline.ControlMeta, isFull bool) (Or
 	}
 }
 
-func specialFSMEvent(kind timeline.FactKind, meta timeline.ControlMeta) (OrderFSMEvent, error) {
-	if kind == timeline.FactOrderUnknown {
-		if meta.OrderAction == timeline.OrderActionSubmit {
-			return FSMEvSubmitTimeout, nil
-		}
-		if meta.OrderAction == timeline.OrderActionCancel {
-			return FSMEvCancelTimeout, nil
-		}
-		return 0, ErrIllegalTransition
-	}
-	if meta.OrderAction == timeline.OrderActionSubmit {
-		return FSMEvOrderDispatched, nil
-	}
-	if meta.OrderAction == timeline.OrderActionCancel && meta.CancelStage == timeline.CancelStageLatched {
-		return FSMEvCancelRequested, nil
-	}
-	if meta.OrderAction == timeline.OrderActionCancel && meta.CancelStage == timeline.CancelStageDispatched {
-		return FSMEvCancelDispatched, nil
-	}
-	return 0, ErrIllegalTransition
-}
-
-func condEv(cond bool, t, f OrderFSMEvent) OrderFSMEvent {
-	if cond {
-		return t
-	}
-	return f
-}
-
 func (a *stepAcc) applyExecFact(f timeline.Fact) error {
 	meta, ok := f.ControlMeta()
 	if !ok {
@@ -268,6 +239,16 @@ func (a *stepAcc) commitExec(r commitExecReq) error {
 	}
 	isTerm := r.next == spec.StateFilled || r.next == spec.StateCanceled || r.next == spec.StateRejected
 	a.storeOrder(wo, isTerm)
+	if !isTerm && wo.CancelRequested && shouldAutoEmitCancel(r.wo.State, r.ev, r.next) {
+		a.out.Intents = append(a.out.Intents, BoundIntent{
+			ClientOrderID: wo.ClientOrderID,
+			Intent: Intent{
+				Action: IntentCancel, TargetClientOrderID: wo.ClientOrderID,
+				Realm: r.realm, SleeveID: wo.SleeveID, InstrumentID: wo.InstrumentID,
+				CancelSticky: wo.CancelSticky,
+			},
+		})
+	}
 	return nil
 }
 

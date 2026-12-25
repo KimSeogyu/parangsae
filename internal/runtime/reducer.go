@@ -159,6 +159,7 @@ func (a *stepAcc) applyHorizonFact(f timeline.Fact) error {
 		return err
 	}
 	a.bindDecisionIntents(rawIntents)
+	a.enforcePositionRiskRules(a.availUs)
 	return nil
 }
 

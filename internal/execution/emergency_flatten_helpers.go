@@ -102,31 +102,6 @@ func quantizeToTick(px, tick fixed.Int128, ceil bool) fixed.Int128 {
 	return floored
 }
 
-func encodeSideUint8(s spec.Side) uint8 {
-	if s == spec.SideSell {
-		return 2
-	}
-	return 1
-}
-
-func encodeOrderTypeUint8(o spec.OrderType) uint8 {
-	if o == spec.OrderMarket {
-		return 1
-	}
-	return 2
-}
-
-func encodeTIFUint8(t spec.TimeInForce) uint8 {
-	switch t {
-	case spec.TIFIOC:
-		return 2
-	case spec.TIFFOK:
-		return 3
-	default:
-		return 1
-	}
-}
-
 func tickFromTable(table []spec.TickBand, px fixed.Int128) fixed.Int128 {
 	var tick fixed.Int128
 	for _, b := range table {
@@ -232,7 +207,7 @@ func restoreOfflineMultiHost(r multiFlattenReq) (*MultiSleeveHost, error) {
 	}
 	for sid, ss := range r.snap.Sleeves {
 		rcfg := runtime.RunConfig{
-			Mode: runtime.RunModeOnline, Registry: r.reg, Interner: r.interner,
+			Mode: runtime.RunModeForensicReplay, Registry: r.reg, Interner: r.interner,
 			DefaultRealm: r.req.Realm, DefaultSleeveID: sid,
 			AssetSpecProvider: r.req.AssetSpecProvider, MarginRules: marginRules,
 		}

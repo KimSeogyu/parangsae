@@ -88,6 +88,7 @@ type Intent struct {
 	StopPrice           fixed.Int128      `json:"stop_price,omitempty"`
 	ReduceOnly          bool              `json:"reduce_only,omitempty"`
 	LocateID            string            `json:"locate_id,omitempty"`
+	CancelSticky        bool              `json:"cancel_sticky,omitempty"`
 }
 
 type BoundIntent struct {

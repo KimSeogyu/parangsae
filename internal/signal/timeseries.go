@@ -147,10 +147,10 @@ func (op *tsOperator) consumeFact(availUs int64, f timeline.Fact, interner spec.
 
 func extractTSValue(mode tsMode, f timeline.Fact) (fixed.Int128, bool) {
 	if mode == tsFunding {
-		rate, override, ok := f.FundingRate()
 		if f.Flags&timeline.FactFlagFundingSettledOverride != 0 {
-			return override, ok
+			return fixed.Int128{}, false
 		}
+		rate, _, ok := f.FundingRate()
 		return rate, ok
 	}
 	bar, ok := f.Bar()

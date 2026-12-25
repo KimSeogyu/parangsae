@@ -237,11 +237,20 @@ func (f *WSFeed) parseWSUserFills(data json.RawMessage) ([]execution.FeedEvent, 
 			VenueOrderID: formatUintID(wf.OID), VenueFillID: fr.VenueFillID,
 			FeeAsset: string(fr.FeeAsset), Qty: fr.Qty, Price: fr.Price, Fee: fr.Fee,
 		}
+		kind := timeline.FactOrderFill
+		if wf.Liquidation != nil && string(*wf.Liquidation) != "null" {
+			kind = timeline.FactLiquidationOrADL
+			meta.VenueEventID = formatLiqEventID(wf.TID)
+		}
 		out = append(out, execution.FeedEvent{
-			InstrumentID: id, Board: spec.BoardPERP, Fact: timeline.NewControlFact(ts, timeline.FactOrderFill, 0, meta),
+			InstrumentID: id, Board: spec.BoardPERP, Fact: timeline.NewControlFact(ts, kind, 0, meta),
 		})
 	}
 	return out, nil
+}
+
+func formatLiqEventID(tid uint64) string {
+	return "hl:liq:" + formatUintID(tid)
 }
 
 func (f *WSFeed) parseWSOrderUpdates(data json.RawMessage) ([]execution.FeedEvent, error) {

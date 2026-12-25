@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"maps"
 	"slices"
 	"strings"
 
@@ -33,7 +32,21 @@ func (v stateView) UnsettledCash(r spec.Realm, a spec.AssetID) fixed.Int128 {
 	return v.bucket(r, a, ledger.BucketUnsettledCash)
 }
 func (v stateView) LockedCollateral(r spec.Realm, a spec.AssetID) fixed.Int128 {
-	return v.bucket(r, a, ledger.BucketLockedCollateral)
+	gl := v.st.accounts[r]
+	if gl == nil {
+		return fixed.Int128{}
+	}
+	snap, err := gl.Snapshot()
+	if err != nil {
+		return fixed.Int128{}
+	}
+	var sum fixed.Int128
+	for k, val := range snap.Balances {
+		if k.Realm == r && k.SleeveID == v.st.cfg.DefaultSleeveID && k.AssetID == a && k.Bucket == ledger.BucketLockedCollateral {
+			sum, _ = sum.Add(val)
+		}
+	}
+	return sum
 }
 func (v stateView) bucket(r spec.Realm, a spec.AssetID, b ledger.Bucket) fixed.Int128 {
 	if gl := v.st.accounts[r]; gl != nil {
@@ -255,12 +268,8 @@ func applyQuoteToMark(st *RuntimeState, q quoteMarkReq) {
 		return
 	}
 	mq := st.lastMarks[q.id]
-	if q.bid.Sign() > 0 {
-		mq.BidPrice, mq.BidTsUtcUs, mq.HasBid = q.bid, q.ts, true
-	}
-	if q.ask.Sign() > 0 {
-		mq.AskPrice, mq.AskTsUtcUs, mq.HasAsk = q.ask, q.ts, true
-	}
+	applyBidQuote(&mq, q)
+	applyAskQuote(&mq, q)
 	if q.bid.Sign() > 0 && q.ask.Sign() > 0 && q.id.MarketType != spec.MarketPerp {
 		sum, _ := q.bid.Add(q.ask)
 		mq.Price, _ = sum.MulDivFloor(fixed.Int128FromRaw(1), fixed.Int128FromRaw(2))
@@ -269,43 +278,29 @@ func applyQuoteToMark(st *RuntimeState, q quoteMarkReq) {
 	st.setMark(q.id, q.key, mq)
 }
 
+func applyBidQuote(mq *ledger.MarkQuote, q quoteMarkReq) {
+	if q.bid.Sign() <= 0 {
+		return
+	}
+	mq.BidPrice, mq.BidTsUtcUs, mq.HasBid = q.bid, q.ts, true
+	if q.ask.Sign() <= 0 && mq.HasAsk && mq.AskPrice.Sign() > 0 && mq.AskPrice.Cmp(q.bid) < 0 {
+		mq.AskPrice = q.bid
+	}
+}
+
+func applyAskQuote(mq *ledger.MarkQuote, q quoteMarkReq) {
+	if q.ask.Sign() <= 0 {
+		return
+	}
+	mq.AskPrice, mq.AskTsUtcUs, mq.HasAsk = q.ask, q.ts, true
+	if q.bid.Sign() <= 0 && mq.HasBid && mq.BidPrice.Sign() > 0 && mq.BidPrice.Cmp(q.ask) > 0 {
+		mq.BidPrice = q.ask
+	}
+}
+
 func normalizeFXPair(sym string) string {
 	if strings.ContainsRune(sym, '/') || len(sym) != 6 {
 		return sym
 	}
 	return sym[:3] + "/" + sym[3:]
-}
-
-func cloneOrEmpty[K comparable, V any](src map[K]V) map[K]V {
-	if src == nil {
-		return make(map[K]V)
-	}
-	return maps.Clone(src)
-}
-func cloneFillRecords(src map[string]AppliedFillRecord) map[string]AppliedFillRecord {
-	out := make(map[string]AppliedFillRecord, len(src))
-	for k, v := range src {
-		v.FillIDs = slices.Clone(v.FillIDs)
-		out[k] = v
-	}
-	return out
-}
-func cloneRealmEventMap(src map[spec.Realm]map[string]int64) map[spec.Realm]map[string]int64 {
-	out := make(map[spec.Realm]map[string]int64, len(src))
-	for r, m := range src {
-		out[r] = maps.Clone(m)
-	}
-	return out
-}
-func cloneWatermarkMap(src map[spec.InstrumentID]map[timeline.FactKind]FactWatermark) map[spec.InstrumentID]map[timeline.FactKind]FactWatermark {
-	out := make(map[spec.InstrumentID]map[timeline.FactKind]FactWatermark, len(src))
-	for id, m := range src {
-		inner := make(map[timeline.FactKind]FactWatermark, len(m))
-		for k, fw := range m {
-			fw.SeenDiscriminators = slices.Clone(fw.SeenDiscriminators)
-			inner[k] = fw
-		}
-		out[id] = inner
-	}
-	return out
 }
